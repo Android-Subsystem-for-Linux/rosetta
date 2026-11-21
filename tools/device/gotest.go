@@ -2,10 +2,38 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+func runRunscTests(t *tool, arguments []string) error {
+	set := t.flags("-serial SERIAL -rootfs ANDROID_PATH [-run REGEX]")
+	rootfs := set.String("rootfs", "", "existing Android rootfs with /bin/busybox")
+	filter := set.String("run", "^TestAndroid", "go test -run expression")
+	if err := t.parse(set, arguments); err != nil {
+		return err
+	}
+	if t.serial == "" || *rootfs == "" || set.NArg() != 0 {
+		return fmt.Errorf("runsc tests require -serial and -rootfs and take no positional arguments")
+	}
+	log, err := os.Create(filepath.Join(t.report, "runsc.log"))
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	command := t.command("core", "go", "test", "./cmd/runsc", "-run", *filter, "-count=1", "-timeout=10m", "-v")
+	command.Env = append(os.Environ(),
+		"CGO_ENABLED=0",
+		"RUNSC_ANDROID_DEVICE="+t.serial,
+		"RUNSC_ANDROID_CLI="+filepath.Join(t.root, "core/build/bin/runsc"),
+		"RUNSC_ANDROID_ROOTFS="+*rootfs,
+	)
+	output := io.MultiWriter(log, os.Stdout)
+	command.Stdout, command.Stderr = output, output
+	return run(command)
+}
 
 // runGoTests cross-compiles every core package with tests and runs the binaries one by one,
 // since most packages depend on linux/android gVisor code. Only the go:embed resource backend

@@ -57,7 +57,9 @@ func TestAndroidBindingCallbacks(t *testing.T) {
 		stderr := &bytes.Buffer{}
 		count := &atomic.Int32{}
 		session := &edge{
-			start: &runscpb.Start{Command: &runscpb.Start_ListContainers{ListContainers: &runscpb.ListContainers{}}},
+			start: &runscpb.Start{Command: &runscpb.Start_ListContainers{
+				ListContainers: &runscpb.ListContainers{Format: runscpb.ListContainers_TEXT},
+			}},
 			token: prefix + "." + label, stdin: bytes.NewReader(nil), stdout: io.Discard, stderr: stderr,
 			ready: make(chan struct{}), finished: make(chan int, 1), retry: make(chan struct{}, 1), accepted: make(chan struct{}),
 			startSupervisor: func(context.Context) error { count.Add(1); return nil },

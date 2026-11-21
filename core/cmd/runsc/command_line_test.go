@@ -150,6 +150,7 @@ func TestInvalidCommandArguments(t *testing.T) {
 		{"status", "c"},
 		{"help", "run", "exec"},
 		{"list", "--device", "phone"},
+		{"list", "--quiet", "--format=yaml"},
 		{"list", "extra"},
 		{"state", ""},
 		{"pause", "c", "extra"},

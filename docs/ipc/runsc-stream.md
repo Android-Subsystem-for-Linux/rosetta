@@ -46,7 +46,7 @@
 | cpu-features | `cpu_features`（`CpuFeaturesRequest`） | `container_id` 和 `bitmask` |
 | help syscalls | `syscalls`（`SyscallsRequest`） | `container_id`、`os`、`arch` 和 `format`。`--filename` 由 Mac 处理 |
 | events | events：`Events` | container_id：Protobuf string；stats：Protobuf bool，单次采样；interval_seconds：正 int32 |
-| list | list_containers：`ListContainers` | 无字段 |
+| list | list_containers：`ListContainers` | format：`ListContainers.Format`，TEXT、JSON 或 IDS；未指定或未知枚举报错 |
 | features | features：`FeaturesRequest` | 无字段 |
 | help platforms | list_platforms：`ListPlatforms` | 无字段 |
 

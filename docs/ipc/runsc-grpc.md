@@ -57,7 +57,7 @@ runsc --device emulator-5554 checkpoint --image-path /data/user/0/com.github.ros
 runsc --device emulator-5554 restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
 runsc --device emulator-5554 usage --full demo
 runsc --device emulator-5554 events --stats demo
-runsc --device emulator-5554 list
+runsc --device emulator-5554 list --format=json
 runsc --device emulator-5554 help platforms
 runsc help run
 ```
@@ -78,6 +78,7 @@ runsc help run
 | `restore --detach` | 从镜像恢复成功即返回 0，保留容器；stdio 和生命周期与 `run --detach` 相同 |
 | `kill --all` | 向容器内全部进程发送信号，默认 false；信号默认 TERM |
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`，CLI 成功退出码为 0；信号退出按 `128 + 信号编号` 表示 |
+| `list [--quiet] [--format text\|json]` | 通过 `ISupervisor.listContainers()` 查询容器。默认每行输出 ID、数字状态和退出码；`--quiet` 优先于 `--format`，只输出 ID，每行一个，无容器时不输出。JSON 输出数组，元素为 `id`、`status`（`creating`、`created`、`running`、`paused` 或 `stopped`）、`exitCode`（仅在 `stopped` 时表示最终退出码）；无容器时为 `[]`。这是 Rosetta 的容器摘要，不包含 OCI `state` 的宿主 PID、bundle 或 annotations |
 | `ps [--format table\|json] <ID>` | 查询运行或暂停容器的 guest 进程，按 PID 排序；默认 table，json 按上游语义只输出 PID 数组 |
 | `usage [--full] <ID>` | 输出[容器内存用量](../runtime/memory.md#容器内存用量)的 JSON，字段名与上游一致。上游的 `--fd` 选项不适用于此接入 |
 | `events [--stats] [--interval <秒>] <ID>` | 立即输出一行统计 JSON，默认每 5 秒继续采样。`--stats` 只采一次 |

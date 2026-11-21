@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -308,11 +309,11 @@ func (f *androidFixture) waitAbsent(t *testing.T, id string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	for {
-		output, err := exec.CommandContext(ctx, f.binary, "--device", f.bridge.serial, "list").CombinedOutput()
+		output, err := exec.CommandContext(ctx, f.binary, "--device", f.bridge.serial, "list", "--quiet").CombinedOutput()
 		if err != nil {
 			t.Fatalf("list failed: %v %s", err, output)
 		}
-		if (id == "" && strings.TrimSpace(string(output)) == "") || (id != "" && !strings.Contains(string(output), id)) {
+		if (id == "" && len(output) == 0) || (id != "" && !slices.Contains(strings.Split(string(output), "\n"), id)) {
 			return
 		}
 		if ctx.Err() != nil {

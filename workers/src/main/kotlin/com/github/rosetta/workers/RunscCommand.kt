@@ -6,6 +6,7 @@ import android.util.Log
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.proto.hosted.SyscallCompatibility
+import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.parcel.SharedByteStream
@@ -171,11 +172,7 @@ internal class RunscCommand(
             RunscEdgeProto.Start.CommandCase.LIST_PLATFORMS ->
                 stdout(supervisor.listPlatforms().joinToString("") { "$it\n" })
 
-            RunscEdgeProto.Start.CommandCase.LIST_CONTAINERS -> stdout(
-                supervisor.listContainers().joinToString("\n") {
-                    "${it.containerId} ${it.state} ${it.exitCode}"
-                } + "\n",
-            )
+            RunscEdgeProto.Start.CommandCase.LIST_CONTAINERS -> listContainers(start.listContainers)
 
             else -> error("runsc: 命令 ${start.commandCase} 不是控制命令")
         }
@@ -215,6 +212,37 @@ internal class RunscCommand(
             else -> error("runsc ps: 不支持的格式 ${request.formatValue}")
         }
         stdout(text + "\n")
+    }
+
+    private suspend fun listContainers(request: RunscEdgeProto.ListContainers) {
+        val containers = supervisor.listContainers()
+        val text = when (request.format) {
+            RunscEdgeProto.ListContainers.Format.TEXT -> containers.joinToString("\n") {
+                "${it.containerId} ${it.state} ${it.exitCode}"
+            } + "\n"
+
+            RunscEdgeProto.ListContainers.Format.JSON -> {
+                val summaries = containers.map {
+                    ListedContainer(it.containerId, statusName(it.state), it.exitCode)
+                }
+                Json.encodeToString(summaries) + "\n"
+            }
+
+            RunscEdgeProto.ListContainers.Format.IDS ->
+                containers.joinToString("") { "${it.containerId}\n" }
+
+            else -> error("runsc list: 不支持的格式 ${request.formatValue}")
+        }
+        if (text.isNotEmpty()) stdout(text)
+    }
+
+    private fun statusName(state: Int): String = when (state) {
+        ContainerInfo.STATE_CREATING -> "creating"
+        ContainerInfo.STATE_CREATED -> "created"
+        ContainerInfo.STATE_RUNNING -> "running"
+        ContainerInfo.STATE_PAUSED -> "paused"
+        ContainerInfo.STATE_STOPPED -> "stopped"
+        else -> error("runsc list: 未知容器状态 $state")
     }
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
@@ -484,6 +512,9 @@ internal class RunscCommand(
 
     @Serializable
     private data class WaitResult(val id: String, val exitStatus: Int)
+
+    @Serializable
+    private data class ListedContainer(val id: String, val status: String, val exitCode: Int)
 
     companion object {
         private const val TAG = "RunscCommand"

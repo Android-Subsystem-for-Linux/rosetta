@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -148,6 +149,19 @@ func (f *androidFixture) detachedExit(t *testing.T) {
 	f.startWait(t, id, false).result(t, id, 37)
 	if state := f.controlOutput(t, "state", id); state != id+" 4 37\n" {
 		t.Fatalf("detached exit status lost: %q", state)
+	}
+	if ids := f.controlOutput(t, "list", "--format=json", "--quiet"); !slices.Contains(strings.Split(ids, "\n"), id) {
+		t.Fatalf("quiet list missing exact ID %q: %q", id, ids)
+	}
+	type summary struct {
+		ID       string `json:"id"`
+		Status   string `json:"status"`
+		ExitCode int    `json:"exitCode"`
+	}
+	var listed []summary
+	output := f.controlOutput(t, "list", "--format=json")
+	if err := json.Unmarshal([]byte(output), &listed); err != nil || !slices.Contains(listed, summary{id, "stopped", 37}) {
+		t.Fatalf("JSON list missing stopped container %q with exit code 37: %q (%v)", id, output, err)
 	}
 }
 

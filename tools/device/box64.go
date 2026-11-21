@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -329,14 +330,15 @@ func (t *tool) summarizeBox64(state *box64Run, tests []box64Test, junit string, 
 	for _, c := range suite.Cases {
 		passed[c.Name] = c.Failure == nil && c.Skipped == nil
 	}
-	list := exec.Command(state.Runsc, "list")
+	list := exec.Command(state.Runsc, "list", "--quiet")
 	if state.Serial != "" {
-		list.Args = append(list.Args[:1], "--device", state.Serial, "list")
+		list.Args = slices.Insert(list.Args, 1, "--device", state.Serial)
 	}
 	containers, err := list.Output()
 	if err != nil {
 		return fmt.Errorf("runsc list: %w", err)
 	}
+	ids := strings.Split(string(containers), "\n")
 	type result struct {
 		Name   string `json:"name"`
 		Passed bool   `json:"passed"`
@@ -345,7 +347,7 @@ func (t *tool) summarizeBox64(state *box64Run, tests []box64Test, junit string, 
 	total := 0
 	for _, test := range tests {
 		id := state.ID + "-" + strings.ToLower(strings.ReplaceAll(test.Name, "_", "-"))
-		ok := passed[test.Name] && !strings.Contains(string(containers), id)
+		ok := passed[test.Name] && !slices.Contains(ids, id)
 		if ok {
 			total++
 		}

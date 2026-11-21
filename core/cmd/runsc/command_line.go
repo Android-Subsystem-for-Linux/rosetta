@@ -44,7 +44,7 @@ runsc --version
   export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <正则表达式>] <容器 ID>
   features
   cpu-features [--bitmask] <容器 ID>
-  list
+  list [--quiet] [--format text|json]
   help platforms
   help syscalls [--format table|csv|json] [--os <系统>] [--arch <架构>] [--filename <Mac 文件>] <容器 ID>
   help [命令]
@@ -156,7 +156,9 @@ func (c *commandLine) parseCommand(name string, args []string, global *flag.Flag
 		return c.parseMetricExport(args)
 	case "read-control", "write-control":
 		return c.parseCgroupControl(name, args)
-	case "start", "state", "delete", "pause", "resume", "wait", "list", "metric-metadata":
+	case "list":
+		return c.parseList(args)
+	case "start", "state", "delete", "pause", "resume", "wait", "metric-metadata":
 		return c.parseControl(name, args)
 	default:
 		return nil, fmt.Errorf("runsc: 未知子命令 %q", name)
@@ -461,25 +463,20 @@ func (c *commandLine) parseUpdate(args []string) (*runscpb.Start, error) {
 }
 
 func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, error) {
-	usage, count := "runsc [全局选项] "+name+" <容器 ID>", 1
+	usage := "runsc [全局选项] " + name + " <容器 ID>"
 	if name == "start" {
 		usage += "\n启动已创建的容器并立即返回；stdin EOF，输出由 Android 丢弃，容器由 delete 删除。"
-	}
-	if name == "list" {
-		usage, count = "runsc [全局选项] list", 0
 	}
 	flags := flag.NewFlagSet("runsc "+name, flag.ContinueOnError)
 	args, err := c.parseFlags(flags, args, usage)
 	if err != nil {
 		return nil, err
 	}
-	if len(args) != count || (count == 1 && args[0] == "") {
-		return nil, fmt.Errorf("runsc %s: 需要 %d 个容器 ID，收到 %q", name, count, args)
+	id, err := c.containerID(name, args)
+	if err != nil {
+		return nil, err
 	}
-	if name == "list" {
-		return &runscpb.Start{Command: &runscpb.Start_ListContainers{ListContainers: &runscpb.ListContainers{}}}, nil
-	}
-	ref := &runscpb.ContainerRef{ContainerId: args[0]}
+	ref := &runscpb.ContainerRef{ContainerId: id}
 	start := &runscpb.Start{}
 	switch name {
 	case "start":
@@ -498,6 +495,32 @@ func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, 
 		start.Command = &runscpb.Start_MetricMetadata{MetricMetadata: ref}
 	}
 	return start, nil
+}
+
+func (c *commandLine) parseList(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc list", flag.ContinueOnError)
+	quiet := flags.Bool("quiet", false, "只输出容器 ID，每行一个")
+	format := flags.String("format", "text", "输出格式: text 或 json")
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] list [--quiet] [--format text|json]")
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != 0 {
+		return nil, fmt.Errorf("runsc list: 不接受位置参数，收到 %q", args)
+	}
+	request := &runscpb.ListContainers{}
+	switch *format {
+	case "text":
+		request.Format = runscpb.ListContainers_TEXT
+	case "json":
+		request.Format = runscpb.ListContainers_JSON
+	default:
+		return nil, fmt.Errorf("runsc list: 不支持的格式 %q", *format)
+	}
+	if *quiet {
+		request.Format = runscpb.ListContainers_IDS
+	}
+	return &runscpb.Start{Command: &runscpb.Start_ListContainers{ListContainers: request}}, nil
 }
 
 func (c *commandLine) parseRead(args []string) (*runscpb.Start, error) {

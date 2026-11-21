@@ -45,7 +45,7 @@ git submodule update --init third_party/box64
 ./gradlew device --args='box64 -serial <设备序列号>'
 ```
 
-结果目录默认是 `tests/build/reports/box64-<时间>`，也可用 `-report <新目录>` 指定。`manifest.json` 保存 CTest 原命令和环境变量，`logs/<测试名>/` 保存实际 OCI 配置，`junit.xml` 保存 CTest 的原始 stdout/stderr 与判定，`summary.json` 汇总每项结果：只有 CTest 通过且容器已不在 `runsc list` 中的项才计为通过。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。
+结果目录默认是 `tests/build/reports/box64-<时间>`，也可用 `-report <新目录>` 指定。`manifest.json` 保存 CTest 原命令和环境变量，`logs/<测试名>/` 保存实际 OCI 配置，`junit.xml` 保存 CTest 的原始 stdout/stderr 与判定，`summary.json` 汇总每项结果：只有 CTest 通过且 `runsc list --quiet` 不再返回对应容器 ID 的项才计为通过。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。
 
 测试入口以每项 600 秒作为防挂起上限；这是项目入口的选择，Box64 上游没有声明该时限，也没有把它作为正确性要求。超时先中止 CLI，再通过已有 kill/delete 回收该项容器；结果仍保留为超时。正常退出由 `runsc run` 自动删除容器，整套完成后再核对容器列表中没有本轮残留。测试环境只继承上游声明的 Box64 参数和 `runTest.cmake` 设置，不继承开发机的 `BOX64_*` 或 `INTERPRETER`。测试 rootfs 放在 App 私有目录，每轮使用新目录。
 

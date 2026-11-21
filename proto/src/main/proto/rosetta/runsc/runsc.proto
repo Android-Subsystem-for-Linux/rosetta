@@ -102,7 +102,15 @@ message Ps {
   Format format = 2;
 }
 
-message ListContainers {}
+message ListContainers {
+  enum Format {
+    FORMAT_UNSPECIFIED = 0;
+    TEXT = 1;
+    JSON = 2;
+    IDS = 3;
+  }
+  Format format = 1;
+}
 
 message ListPlatforms {}
 

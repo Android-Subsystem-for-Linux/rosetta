@@ -44,15 +44,13 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 
 ### Mac runsc
 
-先安装同次构建的 debug APK 与测试 APK，并在 App 数据目录准备包含 `/bin/busybox` 的 ARM64 rootfs。以下命令从仓库根目录运行；`DEVICE_SERIAL` 为设备序列号，`ANDROID_ROOTFS` 为该 rootfs 的 Android 绝对路径：
+先安装同次构建的 debug APK 与测试 APK，并在 App 数据目录准备包含 `/bin/busybox` 的 ARM64 rootfs。非 root 的 guest 用户也必须能进入根目录和 `/bin`、执行 BusyBox；可使用上游测试准备的 `files/upstream-rootfs-arm64`。以下命令从仓库根目录运行；`DEVICE_SERIAL` 为设备序列号，`ANDROID_ROOTFS` 为该 rootfs 的 Android 绝对路径：
 
 ```bash
-./gradlew :core:buildRunsc
-RUNSC_ANDROID_DEVICE="$DEVICE_SERIAL" \
-RUNSC_ANDROID_CLI="$PWD/core/build/bin/runsc" \
-RUNSC_ANDROID_ROOTFS="$ANDROID_ROOTFS" \
-go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
+./gradlew device --args="runsc -serial $DEVICE_SERIAL -rootfs $ANDROID_ROOTFS"
 ```
+
+可用 `-run` 选取定点用例，例如 `-run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
 宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `RunscEdgeBindingTest` 会因缺少驱动参数而跳过。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
 
@@ -60,7 +58,7 @@ go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
 
 `TestAndroidExecDefaults` 使用非默认的 OCI process 验证 exec 继承环境变量、工作目录、UID/GID、附加组、umask 和 capability bounding set，并验证没有配置 PATH 时不会擅自添加。
 
-`TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、Supervisor 进程死亡后分离容器继续写出、短 init 的退出码保留、启动失败时的所有权和清理。所有容器经公开 CLI 创建和删除，不引入专用产品入口。
+`TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、Supervisor 进程死亡后分离容器继续写出、短 init 退出后 `state` 与两种 `list` 格式的查询、启动失败时的所有权和清理。所有容器经公开 CLI 创建和删除，不引入专用产品入口。
 
 `TestAndroidRestore` 分别保存前台和分离容器，再各自恢复为两种模式：保留 tmpfs 内容、从原执行位置继续而非重跑 argv，验证 stdio 的文件类型、stdin EOF、超过管道容量的 stdout、stderr、最终退出码和删除语义，并检查镜像不存在时的新容器清理。
 

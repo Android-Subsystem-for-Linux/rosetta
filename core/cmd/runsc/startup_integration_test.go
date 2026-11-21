@@ -74,7 +74,9 @@ func TestAndroidStartupRetry(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	var fgs atomic.Int32
 	session := &edge{
-		start: &runscpb.Start{Command: &runscpb.Start_ListContainers{ListContainers: &runscpb.ListContainers{}}},
+		start: &runscpb.Start{Command: &runscpb.Start_ListContainers{
+			ListContainers: &runscpb.ListContainers{Format: runscpb.ListContainers_JSON},
+		}},
 		token: tok, stdin: bytes.NewReader(nil), stdout: &stdout, stderr: &stderr,
 		ready: make(chan struct{}), finished: make(chan int, 1), retry: make(chan struct{}, 1), accepted: make(chan struct{}),
 		startSupervisor: func(ctx context.Context) error { fgs.Add(1); return bridge.startSupervisor(ctx) },
@@ -98,7 +100,7 @@ func TestAndroidStartupRetry(t *testing.T) {
 	close(session.accepted)
 	select {
 	case code := <-session.finished:
-		if code != 0 || stdout.String() != "\n" || stderr.Len() != 0 {
+		if code != 0 || stdout.String() != "[]\n" || stderr.Len() != 0 {
 			t.Fatalf("retry exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
 	case <-ctx.Done():
