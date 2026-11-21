@@ -6,4 +6,8 @@ import android.os.Parcelable
 import kotlinx.parcelize.Parcelize
 
 @Parcelize
-data class ContainerParams(val containerId: String, val specJson: String) : Parcelable
+data class ContainerParams(
+    val containerId: String,
+    val specJson: String,
+    val bundlePath: String? = null,
+) : Parcelable

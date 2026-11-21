@@ -52,13 +52,13 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 
 可用 `-run` 选取定点用例，例如 `-run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
-宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `RunscEdgeBindingTest` 会因缺少驱动参数而跳过。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
+宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `RunscEdgeBindingTest` 会因缺少驱动参数而跳过。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
 
 `TestAndroidPS` 用普通 shell/fork 产生父子进程，将 `ps` 返回的 PID 与 guest 自报的 `$$`、`$!` 对照，核对表格中的 UID、父 PID、进程组和无 TTY 状态，并验证暂停/恢复时仍可查询以及容器删除后的错误。
 
 `TestAndroidExecDefaults` 使用非默认的 OCI process 验证 exec 继承环境变量、工作目录、UID/GID、附加组、umask 和 capability bounding set，并验证没有配置 PATH 时不会擅自添加。
 
-`TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、Supervisor 进程死亡后分离容器继续写出、短 init 退出后 `state` 与两种 `list` 格式的查询、启动失败时的所有权和清理。所有容器经公开 CLI 创建和删除，不引入专用产品入口。
+`TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、Supervisor 进程死亡后分离容器继续写出、短 init 退出后的 `state/list`，以及启动失败时的所有权和清理。它还核对 `state` 的实际 Android Worker PID、暂停标记，以及 Mac 配置文件删除后仍从保存的 OCI 配置返回 annotations。容器均经公开 CLI 创建和删除。
 
 `TestAndroidRestore` 分别保存前台和分离容器，再各自恢复为两种模式：保留 tmpfs 内容、从原执行位置继续而非重跑 argv，验证 stdio 的文件类型、stdin EOF、超过管道容量的 stdout、stderr、最终退出码和删除语义，并检查镜像不存在时的新容器清理。
 

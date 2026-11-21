@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 // TestAndroidWait uses retained containers so waiting after exit cannot race
@@ -54,6 +56,10 @@ func (f *androidFixture) checkWaitCases(t *testing.T, ctx context.Context, conta
 	running, stopped := containers.Running, containers.Stopped
 	t.Run("stopped_and_json_escaping", func(t *testing.T) {
 		f.startWait(t, stopped, false).result(t, stopped, 37)
+		state := f.checkState(t, stopped, specs.StateStopped, 37)
+		if state.Bundle != "" || state.Version != "" || state.Pid != 0 {
+			t.Fatalf("bundleless container returned OCI fields: %+v", state)
+		}
 	})
 	t.Run("cancel_preserves_container", func(t *testing.T) {
 		wait := f.startWait(t, running, true)
@@ -64,11 +70,7 @@ func (f *androidFixture) checkWaitCases(t *testing.T, ctx context.Context, conta
 		if wait.err == nil || wait.stdout.Len() != 0 {
 			t.Fatalf("cancelled wait: %v, stdout=%q", wait.err, &wait.stdout)
 		}
-		state, err := exec.CommandContext(ctx, f.binary, "--device", f.bridge.serial, "state", running).Output()
-		fields := strings.Fields(string(state))
-		if err != nil || len(fields) != 3 || fields[1] != "2" {
-			t.Fatalf("cancel stopped or deleted the container: %v %s", err, state)
-		}
+		f.checkState(t, running, specs.StateRunning, 0)
 	})
 	t.Run("independent_waiters_observe_signal_exit", func(t *testing.T) {
 		first, second := f.startWait(t, running, true), f.startWait(t, running, true)

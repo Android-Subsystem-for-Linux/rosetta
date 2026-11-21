@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,22 +31,26 @@ func (f *androidFixture) splitLifecycle(t *testing.T) {
 	command := f.command(t, []string{"sleep", "60"})
 	command.Args[slices.Index(command.Args, "run")] = "create"
 	id := command.Args[len(command.Args)-1]
+	bundle := command.Args[len(command.Args)-2]
 	f.cleanupContainer(t, id)
 	startCLI(t, command).success(t)
-	if state := f.controlOutput(t, "state", id); state != id+" 1 0\n" {
-		t.Fatalf("create did not retain a created container: %q", state)
-	}
+	created := f.checkState(t, id, specs.StateCreated, 0)
+	f.checkCreatedSnapshot(t, created, bundle)
 	duplicate := exec.CommandContext(t.Context(), f.binary, command.Args[1:]...)
 	if output, err := duplicate.CombinedOutput(); err == nil {
 		t.Fatalf("duplicate create succeeded: %s", output)
 	}
-	if state := f.controlOutput(t, "state", id); state != id+" 1 0\n" {
-		t.Fatalf("duplicate create changed the original container: %q", state)
+	if err := os.Remove(filepath.Join(bundle, "config.json")); err != nil {
+		t.Fatal(err)
 	}
+	f.checkState(t, id, specs.StateCreated, 0)
 	f.controlOutput(t, "start", id)
-	if state := f.controlOutput(t, "state", id); state != id+" 2 0\n" {
-		t.Fatalf("start did not retain a running container: %q", state)
+	f.controlOutput(t, "pause", id)
+	paused := f.checkState(t, id, specs.StateRunning, 0)
+	if !paused.Paused || paused.Pid != created.Pid || paused.Bundle != bundle || paused.Annotations[fixtureAnnotation] != fixtureAnnotationValue {
+		t.Fatalf("pause changed state identity or saved metadata: %+v", paused)
 	}
+	f.controlOutput(t, "resume", id)
 	if output, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "start", id).CombinedOutput(); err == nil {
 		t.Fatalf("repeated start succeeded: %s", output)
 	}
@@ -54,6 +60,9 @@ func (f *androidFixture) splitLifecycle(t *testing.T) {
 	f.controlOutput(t, "kill", id, "TERM")
 	f.startWait(t, id, false).result(t, id, 143)
 	f.startWait(t, id, false).result(t, id, 143)
+	if state := f.checkState(t, id, specs.StateStopped, 143); state.Pid != 0 || state.Paused {
+		t.Fatalf("stopped state still reports the running Sentry: %+v", state)
+	}
 	f.controlOutput(t, "delete", id)
 	f.waitAbsent(t, id)
 }
@@ -74,9 +83,7 @@ func (f *androidFixture) detachedLifecycle(t *testing.T) {
 	id := command.Args[len(command.Args)-1]
 	f.cleanupContainer(t, id)
 	startCLI(t, command).success(t)
-	if state := f.controlOutput(t, "state", id); state != id+" 2 0\n" {
-		t.Fatalf("CLI exit stopped or deleted the container: %q", state)
-	}
+	f.checkState(t, id, specs.StateRunning, 0)
 	readMarker := "while [ ! -f /tmp/lifecycle-ready ]; do /bin/busybox sleep 0.05; done; /bin/busybox cat /tmp/lifecycle-ready"
 	if output := f.controlOutput(t, "exec", id, "/bin/busybox", "sh", "-c", readMarker); output != "ready" {
 		t.Fatalf("detached stdio failed: %q", output)
@@ -131,8 +138,8 @@ func (f *androidFixture) detachedSupervisorDeath(t *testing.T) {
 			t.Fatalf("guest output stalled after Supervisor death: %s", f.controlOutput(t, "state", id))
 		}
 	}
-	if state := f.controlOutput(t, "state", id); state != id+" 2 0\n" {
-		t.Fatalf("Supervisor death stopped the detached container: %q", state)
+	if state := f.checkState(t, id, specs.StateRunning, 0); state.Bundle != command.Args[len(command.Args)-3] {
+		t.Fatalf("Supervisor recovery lost the bundle: %+v", state)
 	}
 	f.controlOutput(t, "kill", id, "KILL")
 	f.startWait(t, id, false).result(t, id, 137)
@@ -147,9 +154,7 @@ func (f *androidFixture) detachedExit(t *testing.T) {
 	f.cleanupContainer(t, id)
 	startCLI(t, command).success(t)
 	f.startWait(t, id, false).result(t, id, 37)
-	if state := f.controlOutput(t, "state", id); state != id+" 4 37\n" {
-		t.Fatalf("detached exit status lost: %q", state)
-	}
+	f.checkState(t, id, specs.StateStopped, 37)
 	if ids := f.controlOutput(t, "list", "--format=json", "--quiet"); !slices.Contains(strings.Split(ids, "\n"), id) {
 		t.Fatalf("quiet list missing exact ID %q: %q", id, ids)
 	}
@@ -191,14 +196,42 @@ func (f *androidFixture) lifecycleFailure(t *testing.T) {
 				// A failed init launch terminates Sentry; its existing Binder death
 				// path preserves the container with exit status 137.
 				f.startWait(t, id, false).result(t, id, 137)
-				if state := f.controlOutput(t, "state", id); state != id+" 4 137\n" {
-					t.Fatalf("failed start lost the stopped container: %q", state)
-				}
+				f.checkState(t, id, specs.StateStopped, 137)
 			} else {
 				f.waitAbsent(t, id)
 			}
 		})
 	}
+}
+
+type cliContainerState struct {
+	specs.State
+	Paused   bool `json:"paused"`
+	ExitCode int  `json:"exitCode"`
+}
+
+func (f *androidFixture) checkState(t *testing.T, id string, status specs.ContainerState, exitCode int) cliContainerState {
+	t.Helper()
+	output := f.controlOutput(t, "state", id)
+	var state cliContainerState
+	if err := json.Unmarshal([]byte(output), &state); err != nil || state.ID != id || state.Status != status || state.ExitCode != exitCode {
+		t.Fatalf("state for %q: got %s (%v), want %s exitCode=%d", id, output, err, status, exitCode)
+	}
+	return state
+}
+
+func (f *androidFixture) checkCreatedSnapshot(t *testing.T, state cliContainerState, bundle string) {
+	t.Helper()
+	if state.Version != "1.0.2" || state.Bundle != bundle || state.Annotations[fixtureAnnotation] != fixtureAnnotationValue {
+		t.Fatalf("created state does not describe the saved bundle: %+v", state)
+	}
+	for _, row := range strings.Split(f.adb(t, "shell", "ps", "-A", "-o", "PID,NAME"), "\n") {
+		fields := strings.Fields(row)
+		if len(fields) == 2 && fields[0] == strconv.Itoa(state.Pid) && strings.HasPrefix(fields[1], "com.github.rosetta.app:worker") {
+			return
+		}
+	}
+	t.Fatalf("created state PID %d is not an Android worker PID", state.Pid)
 }
 
 func (f *androidFixture) cleanupContainer(t *testing.T, id string) {

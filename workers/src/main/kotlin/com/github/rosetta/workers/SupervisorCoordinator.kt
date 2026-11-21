@@ -14,6 +14,7 @@ import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.workers.parcel.ContainerState
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage
@@ -45,6 +46,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 
 /** Container business uses the generic Worker lifecycle without owning role registration. */
 class SupervisorCoordinator(
@@ -140,6 +144,9 @@ class SupervisorCoordinator(
 
     suspend fun createContainer(params: ContainerParams): IContainer {
         require(params.containerId.isNotEmpty() && params.specJson.isNotEmpty())
+        require(params.bundlePath == null || params.bundlePath.startsWith('/')) {
+            "Container ${params.containerId} bundle path is not absolute: ${params.bundlePath}"
+        }
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             sentryFactory.key,
@@ -149,7 +156,11 @@ class SupervisorCoordinator(
             transaction {
                 check(containerDao.get(params.containerId) == null) { "Container already exists" }
                 containerDao.insert(
-                    SupervisorDatabase.ContainerRow(params.containerId, params.specJson),
+                    SupervisorDatabase.ContainerRow(
+                        params.containerId,
+                        params.specJson,
+                        params.bundlePath,
+                    ),
                 )
                 workers.reserve(launch)
                 sentries.insert(SupervisorDatabase.SentryRow(launch.id, params.containerId))
@@ -377,13 +388,14 @@ class SupervisorCoordinator(
         private suspend fun row(): SupervisorDatabase.ContainerRow {
             check(!deleted && containers[id] === this) { "Container destroyed" }
             val row = requireNotNull(containerDao.get(id))
-            val actualOwner = sentries.forContainer(id)?.id
-            check(
-                actualOwner == owner ||
-                    (actualOwner == null && row.status == ContainerInfo.STATE_STOPPED),
-            )
+            checkOwner(sentries.forContainer(id)?.id, row.status)
             return row
         }
+
+        private fun checkOwner(actual: WorkerId?, state: Int) {
+            check(actual == owner || (actual == null && state == ContainerInfo.STATE_STOPPED))
+        }
+
         private suspend fun liveOwner(): WorkerId {
             check(row().status != ContainerInfo.STATE_STOPPED) { "Container stopped" }
             return requireNotNull(owner)
@@ -466,9 +478,13 @@ class SupervisorCoordinator(
                 workers.call(requireNotNull(owner), sentryFactory) { it.signal(signo, all) }
             }
         }
-        override fun state(): ContainerInfo = fromBinder {
-            val record = row()
-            ContainerInfo(record.id, record.status, record.exitCode, owner)
+        override fun state(): ContainerState = fromBinder {
+            check(!deleted && containers[id] === this) { "Container destroyed" }
+            val record = requireNotNull(containerDao.snapshot(id))
+            checkOwner(record.info.sentryId, record.info.state)
+            val annotations = Json.parseToJsonElement(record.specJson).jsonObject["annotations"]
+                ?.let { Json.decodeFromJsonElement<Map<String, String>?>(it) }.orEmpty()
+            ContainerState(record.info, record.sentryPid, record.bundlePath, annotations)
         }
         override fun processes(): ParcelProtobufMessage<ProcessList> = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.processes() }

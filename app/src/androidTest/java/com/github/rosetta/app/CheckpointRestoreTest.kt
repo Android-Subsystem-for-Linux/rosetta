@@ -67,9 +67,9 @@ class CheckpointRestoreTest {
                     container.pause()
                     savedAt = lines(original)
                     container.checkpoint(image.absolutePath, true)
-                    assertEquals(ContainerInfo.STATE_PAUSED, container.state().state)
+                    assertEquals(ContainerInfo.STATE_PAUSED, container.state().info.state)
                     container.resume()
-                    assertEquals(ContainerInfo.STATE_RUNNING, container.state().state)
+                    assertEquals(ContainerInfo.STATE_RUNNING, container.state().info.state)
                 })
                 assertEquals(0, first.rc)
                 assertEquals(EXPECTED, lines(original))
@@ -101,7 +101,7 @@ class CheckpointRestoreTest {
                             container.checkpoint(image.absolutePath, false)
                         }
                         assertTrue(destination.isDirectory)
-                        assertEquals(ContainerInfo.STATE_RUNNING, container.state().state)
+                        assertEquals(ContainerInfo.STATE_RUNNING, container.state().info.state)
                     },
                 )
                 assertEquals(0, result.rc)
@@ -144,7 +144,7 @@ class CheckpointRestoreTest {
                         }
                     }
                     withTimeout(30.seconds) {
-                        while (container.state().state != ContainerInfo.STATE_STOPPED ||
+                        while (container.state().info.state != ContainerInfo.STATE_STOPPED ||
                             guest.supervisor.listWorkers().isNotEmpty()
                         ) {
                             delay(20.milliseconds)

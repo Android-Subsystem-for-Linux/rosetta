@@ -202,16 +202,12 @@ func (c *commandLine) parseRun(args []string) (*runscpb.Start, error) {
 	if err != nil {
 		return nil, err
 	}
-	id, err := c.containerID("run", args)
-	if err != nil {
-		return nil, err
-	}
-	spec, err := c.readSpec("run", *bundle)
+	config, err := c.readBundle("run", *bundle, args)
 	if err != nil {
 		return nil, err
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Run{Run: &runscpb.Run{
-		ContainerId: id, SpecJson: spec, Detach: *detach,
+		Container: config, Detach: *detach,
 	}}}, nil
 }
 
@@ -222,17 +218,11 @@ func (c *commandLine) parseCreate(args []string) (*runscpb.Start, error) {
 	if err != nil {
 		return nil, err
 	}
-	id, err := c.containerID("create", args)
+	config, err := c.readBundle("create", *bundle, args)
 	if err != nil {
 		return nil, err
 	}
-	spec, err := c.readSpec("create", *bundle)
-	if err != nil {
-		return nil, err
-	}
-	return &runscpb.Start{Command: &runscpb.Start_Create{Create: &runscpb.Create{
-		ContainerId: id, SpecJson: spec,
-	}}}, nil
+	return &runscpb.Start{Command: &runscpb.Start_Create{Create: config}}, nil
 }
 
 func (c *commandLine) parseCheckpoint(args []string) (*runscpb.Start, error) {
@@ -264,19 +254,15 @@ func (c *commandLine) parseRestore(args []string) (*runscpb.Start, error) {
 	if err != nil {
 		return nil, err
 	}
-	id, err := c.containerID("restore", args)
-	if err != nil {
-		return nil, err
-	}
 	if *image == "" {
 		return nil, errors.New("runsc restore: 缺 --image-path")
 	}
-	spec, err := c.readSpec("restore", *bundle)
+	config, err := c.readBundle("restore", *bundle, args)
 	if err != nil {
 		return nil, err
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Restore{Restore: &runscpb.Restore{
-		ContainerId: id, SpecJson: spec, ImagePath: *image, Detach: *detach,
+		Container: config, ImagePath: *image, Detach: *detach,
 	}}}, nil
 }
 
@@ -297,13 +283,21 @@ func (c *commandLine) containerID(name string, args []string) (string, error) {
 	return args[0], nil
 }
 
-func (c *commandLine) readSpec(name, bundle string) (string, error) {
-	path := filepath.Join(bundle, "config.json")
+func (c *commandLine) readBundle(name, bundle string, args []string) (*runscpb.ContainerConfig, error) {
+	id, err := c.containerID(name, args)
+	if err != nil {
+		return nil, err
+	}
+	bundlePath, err := filepath.Abs(bundle)
+	if err != nil {
+		return nil, fmt.Errorf("runsc %s: 解析 bundle 路径 %q: %w", name, bundle, err)
+	}
+	path := filepath.Join(bundlePath, "config.json")
 	spec, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("runsc %s: 读取配置 %q: %w", name, path, err)
+		return nil, fmt.Errorf("runsc %s: 读取配置 %q: %w", name, path, err)
 	}
-	return string(spec), nil
+	return &runscpb.ContainerConfig{ContainerId: id, SpecJson: string(spec), BundlePath: &bundlePath}, nil
 }
 
 func (c *commandLine) parseExec(args []string) (*runscpb.Start, error) {

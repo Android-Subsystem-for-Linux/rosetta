@@ -113,8 +113,8 @@ func (f *androidFixture) restoredLifecycle(t *testing.T, bundle, image, id strin
 	f.controlOutput(t, "exec", id, "/bin/busybox", "touch", "/tmp/continue")
 	if detach {
 		f.startWait(t, id, false).result(t, id, 37)
-		if state := f.controlOutput(t, "state", id); state != id+" 4 37\n" {
-			t.Fatalf("detached restore lost exit status: %q", state)
+		if state := f.checkState(t, id, specs.StateStopped, 37); state.Bundle != bundle {
+			t.Fatalf("detached restore lost the bundle: %+v", state)
 		}
 		f.controlOutput(t, "delete", id)
 	} else {

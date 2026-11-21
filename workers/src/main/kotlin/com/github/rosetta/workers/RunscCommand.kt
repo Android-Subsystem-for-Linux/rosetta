@@ -53,16 +53,12 @@ internal class RunscCommand(
 
     private suspend fun dispatch(start: RunscEdgeProto.Start): Int = when (start.commandCase) {
         RunscEdgeProto.Start.CommandCase.RUN ->
-            run(start.run.containerId, start.run.specJson, start.run.detach) { container, stdio ->
+            run(params(start.run.container), start.run.detach) { container, stdio ->
                 container.start(stdio)
             }
 
         RunscEdgeProto.Start.CommandCase.RESTORE ->
-            run(
-                start.restore.containerId,
-                start.restore.specJson,
-                start.restore.detach,
-            ) { container, stdio ->
+            run(params(start.restore.container), start.restore.detach) { container, stdio ->
                 container.restore(start.restore.imagePath, stdio)
             }
 
@@ -112,9 +108,7 @@ internal class RunscCommand(
         when (start.commandCase) {
             RunscEdgeProto.Start.CommandCase.CREATE -> {
                 session.stopInput()
-                supervisor.createContainer(
-                    ContainerParams(start.create.containerId, start.create.specJson),
-                )
+                supervisor.createContainer(params(start.create))
             }
 
             RunscEdgeProto.Start.CommandCase.START_CONTAINER -> {
@@ -125,10 +119,7 @@ internal class RunscCommand(
             RunscEdgeProto.Start.CommandCase.KILL ->
                 container(start.kill.containerId).signal(start.kill.signal, start.kill.all)
 
-            RunscEdgeProto.Start.CommandCase.STATE -> {
-                val state = container(start.state.containerId).state()
-                stdout("${state.containerId} ${state.state} ${state.exitCode}\n")
-            }
+            RunscEdgeProto.Start.CommandCase.STATE -> state(start.state.containerId)
 
             RunscEdgeProto.Start.CommandCase.DELETE -> container(start.delete.containerId).delete()
 
@@ -181,15 +172,18 @@ internal class RunscCommand(
     private fun container(id: String): IContainer =
         checkNotNull(supervisor.getContainer(id)) { "容器不存在: $id" }
 
+    private fun params(config: RunscEdgeProto.ContainerConfig) = ContainerParams(
+        config.containerId,
+        config.specJson,
+        if (config.hasBundlePath()) config.bundlePath else null,
+    )
+
     private suspend fun runDetached(
-        containerId: String,
-        specJson: String,
+        params: ContainerParams,
         launch: (IContainer, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int {
         session.stopInput()
-        val created = supervisor.createContainer(
-            ContainerParams(containerId, specJson),
-        )
+        val created = supervisor.createContainer(params)
         var started = false
         try {
             launch(created, DETACHED_STDIO)
@@ -222,10 +216,7 @@ internal class RunscCommand(
             } + "\n"
 
             RunscEdgeProto.ListContainers.Format.JSON -> {
-                val summaries = containers.map {
-                    ListedContainer(it.containerId, statusName(it.state), it.exitCode)
-                }
-                Json.encodeToString(summaries) + "\n"
+                Json.encodeToString(containers.map(::summary)) + "\n"
             }
 
             RunscEdgeProto.ListContainers.Format.IDS ->
@@ -236,13 +227,43 @@ internal class RunscCommand(
         if (text.isNotEmpty()) stdout(text)
     }
 
+    private suspend fun state(id: String) {
+        val snapshot = container(id).state()
+        val info = snapshot.info
+        val bundle = snapshot.bundlePath
+        val text = if (bundle == null) {
+            Json.encodeToString(summary(info))
+        } else {
+            val paused = info.state == ContainerInfo.STATE_PAUSED
+            val version = supervisor.features().protobuf().ociVersionMax
+            buildJsonObject {
+                put("ociVersion", version)
+                put("id", info.containerId)
+                put("status", if (paused) "running" else statusName(info.state))
+                put("bundle", bundle)
+                snapshot.sentryPid?.let { put("pid", it) }
+                if (paused) put("paused", true)
+                if (snapshot.annotations.isNotEmpty()) {
+                    putJsonObject("annotations") {
+                        snapshot.annotations.forEach { (key, value) -> put(key, value) }
+                    }
+                }
+                put("exitCode", info.exitCode)
+            }.toString()
+        }
+        stdout("$text\n")
+    }
+
+    private fun summary(info: ContainerInfo) =
+        ContainerSummary(info.containerId, statusName(info.state), info.exitCode)
+
     private fun statusName(state: Int): String = when (state) {
         ContainerInfo.STATE_CREATING -> "creating"
         ContainerInfo.STATE_CREATED -> "created"
         ContainerInfo.STATE_RUNNING -> "running"
         ContainerInfo.STATE_PAUSED -> "paused"
         ContainerInfo.STATE_STOPPED -> "stopped"
-        else -> error("runsc list: 未知容器状态 $state")
+        else -> error("runsc: 未知容器状态 $state")
     }
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
@@ -458,12 +479,11 @@ internal class RunscCommand(
 
     /** Owns a new container until foreground completion or successful detached launch. */
     private suspend fun run(
-        containerId: String,
-        specJson: String,
+        params: ContainerParams,
         detach: Boolean,
         launch: (IContainer, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int = coroutineScope {
-        if (detach) return@coroutineScope runDetached(containerId, specJson, launch)
+        if (detach) return@coroutineScope runDetached(params, launch)
         val stdio = RunscStdio(session, this)
         var created: IContainer? = null
         val exit = CompletableDeferred<Int>()
@@ -473,7 +493,7 @@ internal class RunscCommand(
             }
         }
         try {
-            val value = supervisor.createContainer(ContainerParams(containerId, specJson))
+            val value = supervisor.createContainer(params)
             created = value
             stdio.handoff { launch(value, it) }
             value.addListener(listener)
@@ -514,7 +534,7 @@ internal class RunscCommand(
     private data class WaitResult(val id: String, val exitStatus: Int)
 
     @Serializable
-    private data class ListedContainer(val id: String, val status: String, val exitCode: Int)
+    private data class ContainerSummary(val id: String, val status: String, val exitCode: Int)
 
     companion object {
         private const val TAG = "RunscCommand"

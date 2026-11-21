@@ -49,7 +49,7 @@ class ExecutorPressureTest {
         val sessions = mutableListOf<Pair<IExecSession, ParcelFileDescriptor>>()
         try {
             val container = fixture.start()
-            val owner = requireNotNull(fixture.call { container.state().sentryId })
+            val owner = requireNotNull(fixture.call { container.state().info.sentryId })
             var original = emptyMap<WorkerId, IBinder>()
             repeat(3) { round ->
                 val started = SystemClock.elapsedRealtimeNanos()
@@ -83,11 +83,11 @@ class ExecutorPressureTest {
         val fixture = Fixture(this)
         try {
             val container = fixture.start()
-            val owner = requireNotNull(fixture.call { container.state().sentryId })
+            val owner = requireNotNull(fixture.call { container.state().info.sentryId })
             fixture.rejectExec(container)
             fixture.exec(container)
             fixture.awaitIdle(owner)
-            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { container.state().state })
+            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { container.state().info.state })
         } finally {
             fixture.close()
         }
@@ -99,7 +99,7 @@ class ExecutorPressureTest {
         val fixture = Fixture(this)
         try {
             val container = fixture.start()
-            val owner = requireNotNull(fixture.call { container.state().sentryId })
+            val owner = requireNotNull(fixture.call { container.state().info.sentryId })
             fixture.exec(container)
             fixture.awaitIdle(owner)
             val idle = fixture.coordinator.listWorkers().single {
@@ -110,8 +110,8 @@ class ExecutorPressureTest {
             assertFalse("Stop returned before original executor death", original.isBinderAlive)
             fixture.exec(container)
             fixture.awaitIdle(owner)
-            assertEquals(owner, fixture.call { container.state().sentryId })
-            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { container.state().state })
+            assertEquals(owner, fixture.call { container.state().info.sentryId })
+            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { container.state().info.state })
             assertTrue(fixture.coordinator.listWorkers().none { it.id == idle.id })
         } finally {
             fixture.close()
@@ -138,7 +138,7 @@ class ExecutorPressureTest {
         val sessions = mutableListOf<Pair<IExecSession, ParcelFileDescriptor>>()
         try {
             val first = fixture.start()
-            val owner = requireNotNull(fixture.call { first.state().sentryId })
+            val owner = requireNotNull(fixture.call { first.state().info.sentryId })
             repeat(6) { sessions += fixture.holdExec(first) }
             sessions.forEach { it.second.close() }
             sessions.forEach { fixture.awaitExit(it.first) }
@@ -152,7 +152,7 @@ class ExecutorPressureTest {
             fixture.fillReservations(owner)
 
             val second = fixture.start(run = false)
-            val secondOwner = requireNotNull(fixture.call { second.state().sentryId })
+            val secondOwner = requireNotNull(fixture.call { second.state().info.sentryId })
             assertTrue(fixture.storeRecord(secondOwner).component in idle.map { it.component })
             fixture.run(second)
             val after = fixture.coordinator.listWorkers()
@@ -164,7 +164,7 @@ class ExecutorPressureTest {
             }
             assertTrue(replacement.id !in original)
             assertTrue(replacement.component != null)
-            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { first.state().state })
+            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { first.state().info.state })
             fixture.call { first.pause() }
             fixture.call { first.resume() }
 
@@ -196,7 +196,7 @@ class ExecutorPressureTest {
             assertTrue("Container deletion removed shared cache", original.isFile)
             assertTrue(fixture.platformCache.deleteRecursively())
             fixture.exec(second)
-            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { second.state().state })
+            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { second.state().info.state })
             val replacement = fixture.start()
             awaitPublishedCache(fixture.cacheDatabase)
             fixture.exec(replacement)
@@ -343,7 +343,7 @@ class ExecutorPressureTest {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
                     .use { fd -> container.start(arrayOf(fd, fd, fd)) }
             }
-            assertEquals(ContainerInfo.STATE_RUNNING, call { container.state().state })
+            assertEquals(ContainerInfo.STATE_RUNNING, call { container.state().info.state })
         }
 
         suspend fun storeRecord(id: WorkerId) = requireNotNull(store.get(id))
@@ -364,12 +364,12 @@ class ExecutorPressureTest {
                 "Missing executable must return a business error",
                 result.exceptionOrNull() is IllegalStateException,
             )
-            assertEquals(ContainerInfo.STATE_RUNNING, call { container.state().state })
+            assertEquals(ContainerInfo.STATE_RUNNING, call { container.state().info.state })
         }
 
         suspend fun awaitStopped(container: IContainer) {
             withTimeout(30.seconds) {
-                while (call { container.state().state } != ContainerInfo.STATE_STOPPED ||
+                while (call { container.state().info.state } != ContainerInfo.STATE_STOPPED ||
                     coordinator.listWorkers().isNotEmpty()
                 ) {
                     delay(20.milliseconds)

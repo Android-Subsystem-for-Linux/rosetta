@@ -29,6 +29,6 @@ func (c *commandLine) parseDo(args []string) (*runscpb.Start, error) {
 		return nil, fmt.Errorf("runsc do: 生成容器 ID: %w", err)
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Run{Run: &runscpb.Run{
-		ContainerId: "do-" + id, SpecJson: string(data),
+		Container: &runscpb.ContainerConfig{ContainerId: "do-" + id, SpecJson: string(data)},
 	}}}, nil
 }

@@ -22,7 +22,7 @@ flowchart TB
 | 接口 | 调用方向 | 方法与职责 |
 |---|---|---|
 | ISupervisor | UI/Provider → Supervisor | create/get/list 容器；`listPlatforms()` → `List<String>`；listWorkers → WorkerInfo[]；stopWorker(WorkerId) |
-| IContainer / IExecSession | 客户端 → Supervisor / sentry | start/exec、信号、暂停/恢复、状态、processes() → ProcessList、`memoryUsage(full)` → `MemoryUsage`、`stats()` → `ContainerStats`、[cgroup 控制](../runtime/kernel-capabilities.md#cgroup-控制)、退出订阅和删除 |
+| IContainer / IExecSession | 客户端 → Supervisor / sentry | start/exec、信号、暂停/恢复、`state()` → `ContainerState`、processes() → ProcessList、`memoryUsage(full)` → `MemoryUsage`、`stats()` → `ContainerStats`、[cgroup 控制](../runtime/kernel-capabilities.md#cgroup-控制)、退出订阅和删除 |
 | IWorker | 管理端 → WorkerService | connect() → WorkerConnection；oneway stop(expectedId：WorkerId) → void，匹配出生 ID 后关闭本实例，不等待会因进程退出丢失的回复 |
 | ISentry | Supervisor → sentry 角色 | initialize(ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；进程和[内存](../runtime/memory.md#容器内存用量)快照；运行/exec/状态控制 |
 | IExecutor | sentry / 管理端 → executor 角色 | attach(ExecutorBootstrap, memoryFD, controlFD, killFD) → ExecutorReady，一次；createThread(sysmsgId, interruptFD) → tid；startThread(sysmsgId) |
@@ -64,6 +64,8 @@ Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按
 AIDL 用 `ParcelProtobufMessage<T>` 传递生成的 Protobuf 消息。例如 `memoryUsage(full)` 返回 `ParcelProtobufMessage<MemoryUsage>`，调用方通过 record 生成的 `protobuf()` 读取消息字段。消息的 AIDL 声明只用来解析类型参数。共用的 `CREATOR` 通过生成消息的 Serializable 支持读回实际消息类型，结构由 `proto/` 中的 schema 定义。
 
 `IContainer.cpuFeatures()` 和 `syscallCompatibility()` 返回 `ParcelProtobufMessage<CpuFeatures>` 与 `ParcelProtobufMessage<SyscallCompatibility>`。两项都可以在容器启动前查询。数据口径见 [CPU 特征与 syscall 表](runsc-grpc.md#cpu-特征与-syscall-表)。
+
+`ISupervisor.createContainer()` 的 `ContainerParams` 可带 `bundlePath`。它是调用方已读取的配置所在的绝对目录，只作状态元数据，不用于 Android 挂载。`IContainer.state()` 返回 `ContainerState`，包含 `ContainerInfo`、可空的 `sentryPid` 与 `bundlePath`，以及从保存配置读取的 annotations；不调用 Sentry。`ISupervisor.listContainers()` 仍返回 `List<ContainerInfo>`，用于只需基本信息的列表。
 
 ## 容器输出流
 

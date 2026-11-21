@@ -95,8 +95,8 @@ Exec 在 Go 中复制容器创建时的 OCI Process，仅替换 argv；默认配
 | 场景 | 目标 |
 |---|---|
 | config.json / ContainerParams.specJson / SentryRole.Arguments.specJson | OCI 配置输入，原始 JSON 字符串到 Go 解析 |
-| RoleFactory KSerializer / WorkerStore.arguments_json / 容器 spec_json | 数据库参数持久化，继续 kotlinx.serialization JSON；不改变 Room schema |
-| runsc state/list 的 stdout | CLI 展示文本，原样经 gRPC bytes 输出；不作为内部参数容器 |
+| RoleFactory KSerializer / WorkerStore.arguments_json / 容器 spec_json | 角色参数用 kotlinx.serialization 编解码；容器配置保存 OCI 原文 |
+| runsc state/list 的 stdout | CLI 的 JSON 或文本输出经 gRPC bytes 原样返回；不作为内部参数容器 |
 
 App 和 Android 测试通过 `OciSpec` 与 kotlinx.serialization 构造各自使用的 OCI 字段；固定测试计划和报告使用各自的序列化类型。框架接口仍接收原始 OCI JSON，Mac CLI 读取用户 bundle 时不经过 App 的配置类型。
 

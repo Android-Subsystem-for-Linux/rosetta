@@ -36,6 +36,7 @@ Worker 的公共启动记录和容器关系在同一短事务中提交。事务�
 
 | 数据 | 契约 |
 |---|---|
+| containers.spec_json / bundle_path | 保存创建时的 OCI 原文及可选的 bundle 绝对路径；一次查询联结容器与 Sentry 出生记录，供 [state 快照](../ipc/runsc-grpc.md#state) 使用 |
 | WorkerId、role_key | 标识实例及角色；角色名来自 Factory 注册，不使用中央角色枚举 |
 | arguments_json | Factory 提供 KSerializer，用 kotlinx.serialization 保存不可变启动参数 |
 | component | 所有角色共用唯一约束；原实例死亡后才释放槽位 |

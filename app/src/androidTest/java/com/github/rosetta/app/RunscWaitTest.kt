@@ -48,7 +48,7 @@ class RunscWaitTest {
                     .also { containers += it }
                 val sentryDeath = start(guest.supervisor, sentryDeathID, root, "sleep", "120")
                     .also { containers += it }
-                val sentryID = sentryDeath.state().sentryId
+                val sentryID = sentryDeath.state().info.sentryId
                 val sentryPID = requireNotNull(
                     guest.supervisor.listWorkers().single { it.id == sentryID }.pid,
                 )
@@ -70,11 +70,14 @@ class RunscWaitTest {
                 withTimeout(120.seconds) {
                     while (!File(directory, "done").exists()) delay(50.milliseconds)
                 }
-                assertEquals(ContainerInfo.STATE_STOPPED, running.state().state)
-                assertEquals(143, running.state().exitCode)
-                assertEquals(37, stopped.state().exitCode)
-                assertEquals(ContainerInfo.STATE_STOPPED, sentryDeath.state().state)
-                assertEquals(137, sentryDeath.state().exitCode)
+                val signaled = running.state().info
+                assertEquals(ContainerInfo.STATE_STOPPED, signaled.state)
+                assertEquals(143, signaled.exitCode)
+                assertEquals(37, stopped.state().info.exitCode)
+                val dead = sentryDeath.state()
+                assertEquals(ContainerInfo.STATE_STOPPED, dead.info.state)
+                assertEquals(137, dead.info.exitCode)
+                assertEquals(null, dead.sentryPid)
             } finally {
                 containers.asReversed().forEach { it.delete() }
                 directory.deleteRecursively()

@@ -74,6 +74,6 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 |---|---|
 | 引导配置与就绪结果 | 各只有一份生成类型 ExecutorBootstrap / ExecutorReady |
 | ExecutorUsage / ExecRequest | 使用单源 PB；OCI root/bind 没有挂载批次消息 |
-| StateSnapshot / SentryState / ContainerInfo | 分别是 Go 内核运行状态、Binder 管理状态和持久化展示状态；现有代码执行状态语义转换，并非相同消息的镜像，不混为一份 |
+| StateSnapshot / SentryState / ContainerInfo、ContainerState | 分别是 Go 内核运行状态、Sentry 上报的 Binder 管理状态和 Supervisor 对外的管理快照；状态需要转换，不是同一消息的镜像 |
 | systrap 共享结构与 FilesUpdated 参数 | 保持原协议与类型化参数，不改为 PB 字节容器 |
 | WorkerLaunch 与角色参数 | Kotlin 管理模型；数据库继续 JSON，不因本次引导消息调整持久化 |

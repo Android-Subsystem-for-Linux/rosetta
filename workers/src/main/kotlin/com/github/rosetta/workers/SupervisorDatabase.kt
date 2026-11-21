@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -46,9 +47,17 @@ abstract class SupervisorDatabase : RoomDatabase() {
     data class ContainerRow(
         @PrimaryKey val id: String,
         @ColumnInfo(name = "spec_json") val specJson: String,
+        @ColumnInfo(name = "bundle_path") val bundlePath: String? = null,
         val status: Int = ContainerInfo.STATE_CREATING,
         @ColumnInfo(name = "exit_code") val exitCode: Int = 0,
         @ColumnInfo(name = "logical_capacity") val logicalCapacity: Long = 0,
+    )
+
+    data class ContainerSnapshot(
+        @Embedded val info: ContainerInfo,
+        val sentryPid: Int?,
+        val bundlePath: String?,
+        val specJson: String,
     )
 
     @Entity(tableName = "workers", indices = [Index(value = ["component"], unique = true)])
@@ -135,6 +144,21 @@ abstract class SupervisorDatabase : RoomDatabase() {
 
         @Query("SELECT * FROM containers ORDER BY id")
         suspend fun all(): List<ContainerRow>
+
+        @Query(
+            """
+            SELECT c.id AS containerId, c.status AS state, c.exit_code AS exitCode,
+                   s.worker_id AS sentryId, w.pid AS sentryPid,
+                   c.bundle_path AS bundlePath, c.spec_json AS specJson
+            FROM containers c
+            LEFT JOIN sentries s ON s.container_id=c.id
+            LEFT JOIN workers w ON w.worker_id=s.worker_id AND w.state='READY'
+                AND c.status IN (${ContainerInfo.STATE_CREATED},${ContainerInfo.STATE_RUNNING},
+                                 ${ContainerInfo.STATE_PAUSED})
+            WHERE c.id=:id
+            """,
+        )
+        suspend fun snapshot(id: String): ContainerSnapshot?
 
         @Insert suspend fun insert(row: ContainerRow)
 

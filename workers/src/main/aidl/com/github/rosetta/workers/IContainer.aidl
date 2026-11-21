@@ -11,7 +11,7 @@ import com.github.rosetta.proto.hosted.ProfileRequest;
 import com.github.rosetta.proto.hosted.SyscallCompatibility;
 import com.github.rosetta.workers.IContainerListener;
 import com.github.rosetta.workers.IExecSession;
-import com.github.rosetta.workers.parcel.ContainerInfo;
+import com.github.rosetta.workers.parcel.ContainerState;
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage;
 import com.github.rosetta.workers.parcel.SharedByteStream;
 
@@ -35,8 +35,8 @@ interface IContainer {
     /* 发信号(runsc kill 语义:all=false 只到 init,true 全容器);转发。 */
     void signal(int signo, boolean all);
 
-    /* supervisor 本地真相直接答(快、不穿透 sentry);含退出码。 */
-    ContainerInfo state();
+    /* Supervisor 管理快照，包含退出码、Sentry PID 与已保存的 OCI 元数据。 */
+    ContainerState state();
 
     /* 运行或暂停容器内的 guest 进程快照,按 PID 排序。 */
     ParcelProtobufMessage<ProcessList> processes();

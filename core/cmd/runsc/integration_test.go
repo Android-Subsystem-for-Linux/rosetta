@@ -25,6 +25,9 @@ type androidFixture struct {
 	directory string
 }
 
+const fixtureAnnotation = "com.github.rosetta.test"
+const fixtureAnnotationValue = "saved \"annotation\"\n雪"
+
 type cliClient struct {
 	command        *exec.Cmd
 	stdout, stderr bytes.Buffer
@@ -174,6 +177,7 @@ func (f *androidFixture) commandForProcess(t *testing.T, process specs.Process) 
 	}
 	spec := specs.Spec{
 		Version: "1.0.2", Root: &specs.Root{Path: f.root}, Process: &process,
+		Annotations: map[string]string{fixtureAnnotation: fixtureAnnotationValue},
 		Mounts: []specs.Mount{
 			{Destination: "/proc", Type: "proc"},
 			{Destination: "/dev", Type: "devtmpfs"},
@@ -261,9 +265,8 @@ func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		state, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "state", id).Output()
-		fields := strings.Fields(string(state))
-		// Existing display format uses ContainerInfo.STATE_RUNNING (2).
-		if err == nil && len(fields) == 3 && fields[0] == id && fields[1] == "2" {
+		var current cliContainerState
+		if err == nil && json.Unmarshal(state, &current) == nil && current.Status == specs.StateRunning {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -339,8 +342,8 @@ func (f *androidFixture) supervisorDeath(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		state, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "state", id).Output()
-		fields := strings.Fields(string(state))
-		if err == nil && len(fields) == 3 && fields[1] == "2" {
+		var current cliContainerState
+		if err == nil && json.Unmarshal(state, &current) == nil && current.Status == specs.StateRunning {
 			break
 		}
 		if time.Now().After(deadline) {

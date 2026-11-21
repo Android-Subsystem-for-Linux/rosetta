@@ -24,14 +24,14 @@
 
 | CLI 命令 | Start 的 oneof 字段 | 参数与完整类型 |
 |---|---|---|
-| run、do | `run`（`Run`） | `container_id` 和 `spec_json` 为字符串，`detach` 为 bool。`do` 在 Mac 生成容器 ID 和 OCI 配置，按前台模式启动 |
-| create | create：`Create` | container_id、spec_json 与 run 相同 |
+| run、do | `run`（`Run`） | `container` 为 `ContainerConfig`，`detach` 为 bool。`do` 在 Mac 生成 ID 和 OCI 配置，不传 bundle 路径，按前台模式启动 |
+| create | `create`（`ContainerConfig`） | `container_id`、`spec_json` 为字符串，`bundle_path` 为可选的 Mac 绝对路径 |
 | start | start_container：`ContainerRef` | container_id：Protobuf string |
 | exec | exec：`Exec` | container_id：Protobuf string；argv：repeated string，保留空格和空参数 |
 | port-forward | `port_forward`（`PortForward`） | `container_id` 和 guest TCP `port`。监听地址及 `--stream` 路径留在 Mac |
 | kill | kill：`Kill` | container_id：Protobuf string；signal：Protobuf int32，Linux 编号；all：Protobuf bool |
 | checkpoint | checkpoint：`Checkpoint` | container_id：Protobuf string；image_path：Protobuf string，Android 目录；leave_running：Protobuf bool |
-| restore | restore：`Restore` | container_id、spec_json、detach 与 run 相同；image_path：Protobuf string，Android 目录 |
+| restore | `restore`（`Restore`） | `container`、`detach` 与 run 相同；`image_path` 是 Android 目录 |
 | state/delete/pause/resume/wait | 各自同名字段：`ContainerRef` | container_id：Protobuf string |
 | ps | ps：`Ps` | container_id：Protobuf string；format：Ps.Format，TABLE 或 JSON，未指定/未知枚举报错 |
 | usage | memory_usage：`MemoryUsageRequest` | container_id：Protobuf string；full：Protobuf bool |

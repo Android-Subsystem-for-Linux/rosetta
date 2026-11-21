@@ -16,12 +16,17 @@ import (
 
 func TestRunUsesCurrentDirectoryByDefault(t *testing.T) {
 	t.Chdir(t.TempDir())
+	bundle, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile("config.json", []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	command := commandLine{output: io.Discard}
 	start, err := command.parse([]string{"run", "c"})
-	if run := start.GetRun(); err != nil || run.GetContainerId() != "c" || run.GetSpecJson() != "{}" || run.GetDetach() {
+	if run := start.GetRun(); err != nil || run.GetContainer().GetContainerId() != "c" ||
+		run.GetContainer().GetSpecJson() != "{}" || run.GetDetach() || run.GetContainer().GetBundlePath() != bundle {
 		t.Fatalf("run=%v error=%v", run, err)
 	}
 }
@@ -33,11 +38,13 @@ func TestDetachedAndSplitLifecycleOptions(t *testing.T) {
 	}
 	command := commandLine{output: io.Discard}
 	start, err := command.parse([]string{"run", "--bundle", bundle, "--detach", "c"})
-	if run := start.GetRun(); err != nil || run.GetContainerId() != "c" || run.GetSpecJson() != "{}" || !run.GetDetach() {
+	if run := start.GetRun(); err != nil || run.GetContainer().GetContainerId() != "c" ||
+		run.GetContainer().GetSpecJson() != "{}" || run.GetContainer().GetBundlePath() != bundle || !run.GetDetach() {
 		t.Fatalf("run=%v error=%v", run, err)
 	}
 	created, err := command.parse([]string{"create", "--bundle", bundle, "c"})
-	if err != nil || created.GetCreate().GetContainerId() != "c" || created.GetCreate().GetSpecJson() != "{}" {
+	if err != nil || created.GetCreate().GetContainerId() != "c" ||
+		created.GetCreate().GetSpecJson() != "{}" || created.GetCreate().GetBundlePath() != bundle {
 		t.Fatalf("create=%v error=%v", created, err)
 	}
 	started, err := command.parse([]string{"start", "c"})
@@ -86,7 +93,8 @@ func TestCheckpointAndRestoreOptions(t *testing.T) {
 		command := commandLine{output: io.Discard}
 		start, err := command.parse([]string{"restore", "--bundle", bundle, "--image-path", image, "--detach=" + strconv.FormatBool(detach), "c"})
 		restore := start.GetRestore()
-		if err != nil || restore.GetContainerId() != "c" || restore.GetImagePath() != image || restore.GetSpecJson() != "{}" || restore.GetDetach() != detach {
+		if err != nil || restore.GetContainer().GetContainerId() != "c" || restore.GetImagePath() != image ||
+			restore.GetContainer().GetSpecJson() != "{}" || restore.GetContainer().GetBundlePath() != bundle || restore.GetDetach() != detach {
 			t.Fatalf("restore=%v error=%v", restore, err)
 		}
 	}

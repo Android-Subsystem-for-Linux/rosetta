@@ -78,6 +78,7 @@ runsc help run
 | `restore --detach` | 从镜像恢复成功即返回 0，保留容器；stdio 和生命周期与 `run --detach` 相同 |
 | `kill --all` | 向容器内全部进程发送信号，默认 false；信号默认 TERM |
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`，CLI 成功退出码为 0；信号退出按 `128 + 信号编号` 表示 |
+| `state <ID>` | 查询单个容器的 [JSON 状态](#state)；不存在或已删除的容器报错 |
 | `list [--quiet] [--format text\|json]` | 通过 `ISupervisor.listContainers()` 查询容器。默认每行输出 ID、数字状态和退出码；`--quiet` 优先于 `--format`，只输出 ID，每行一个，无容器时不输出。JSON 输出数组，元素为 `id`、`status`（`creating`、`created`、`running`、`paused` 或 `stopped`）、`exitCode`（仅在 `stopped` 时表示最终退出码）；无容器时为 `[]`。这是 Rosetta 的容器摘要，不包含 OCI `state` 的宿主 PID、bundle 或 annotations |
 | `ps [--format table\|json] <ID>` | 查询运行或暂停容器的 guest 进程，按 PID 排序；默认 table，json 按上游语义只输出 PID 数组 |
 | `usage [--full] <ID>` | 输出[容器内存用量](../runtime/memory.md#容器内存用量)的 JSON，字段名与上游一致。上游的 `--fd` 选项不适用于此接入 |
@@ -104,6 +105,21 @@ runsc help run
 本项目只接受实际支持的选项。上游的 `--platform`、`--network`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。
 
 bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路径仍按原契约解释，宿主文件路径指向 Android，CLI 不猜测或自动改写成本机路径。信号名和数值采用 **Linux ABI**，不使用 Darwin 的信号编号。CLI、runner 与被测产物同次发布，没有设备版 CLI。
+
+### state
+
+`create`、`run`、`restore` 将读取 `config.json` 时使用的 Mac bundle 绝对路径交给 Supervisor 保存。`state` 经 `IContainer.state()` 查询已保存的配置与状态，不要求 bundle 仍存在，也不读取 Mac 或 Android 上的配置文件。
+
+| JSON 字段 | 来源与含义 |
+|---|---|
+| `ociVersion` | `ISupervisor.features()` 报告的最高支持 OCI 版本，不照抄输入配置的版本 |
+| `id`、`status` | Supervisor 的容器 ID 和生命周期；暂停时保留 OCI `running`，另输出 `paused: true` |
+| `bundle` | 创建或恢复本容器时记录的 bundle 路径，不是 Android 上的 rootfs 路径 |
+| `pid` | 对标 gVisor sandbox PID：快照中处于 READY 的 Android Sentry 进程 PID，不是 guest PID 或 Mac PID；创建完成、运行或暂停时才有此字段 |
+| `annotations` | 创建或恢复时提交的 OCI 配置中的 annotations；无内容时省略 |
+| `exitCode` | Rosetta 扩展，`stopped` 时为最终退出码 |
+
+`do` 或直接经 AIDL 创建且未提供 bundle 的容器，`state` 只输出 `id`、`status` 和 `exitCode`；状态名与 `list --format=json` 相同，包括 `paused`。不为此类容器合成 OCI 字段。
 
 ### spec
 
