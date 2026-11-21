@@ -194,7 +194,7 @@ func newBootProbeRuntime(t *testing.T, p platform.Platform, root string, readonl
 		},
 	}
 	spec.Mounts = append(spec.Mounts, extraMounts...)
-	mountOptions, err := MountOptionsForSpec(spec)
+	mountOptions, err := SourcesForSpec(spec, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

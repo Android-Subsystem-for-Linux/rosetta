@@ -6,6 +6,7 @@ import android.system.OsConstants
 import android.util.Log
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
+import com.github.rosetta.proto.hosted.Rootfs
 import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
@@ -144,7 +145,11 @@ class SupervisorCoordinator(
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             sentryFactory.key,
-            SentryRole.Arguments(params.containerId, params.specJson),
+            SentryRole.Arguments(
+                params.containerId,
+                params.specJson,
+                params.rootfs ?: Rootfs.getDefaultInstance(),
+            ),
         )
         reserveWithPressure {
             transaction {

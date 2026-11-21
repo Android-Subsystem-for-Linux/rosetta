@@ -24,32 +24,6 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 )
 
-// MountOptionsForSpec converts OCI root and bind sources into decorfs inputs.
-func MountOptionsForSpec(spec *specs.Spec) ([]decorfs.MountOptions, error) {
-	if spec == nil || spec.Root == nil || !path.IsAbs(spec.Root.Path) {
-		return nil, fmt.Errorf("boot: OCI root path must be absolute")
-	}
-	result := []decorfs.MountOptions{{
-		Source: spec.Root.Path, ReadOnly: spec.Root.Readonly, RequireDirectory: true,
-		HostUDS:  spec.Annotations["dev.gvisor.flag.host-uds"],
-		HostFIFO: spec.Annotations["dev.gvisor.flag.host-fifo"],
-	}}
-	for _, mount := range spec.Mounts {
-		if mount.Type != "bind" {
-			continue
-		}
-		if !path.IsAbs(mount.Source) {
-			return nil, fmt.Errorf("boot: bind source must be absolute: %q", mount.Source)
-		}
-		result = append(result, decorfs.MountOptions{
-			Source: mount.Source, ReadOnly: readOnly(mount.Options),
-			HostUDS:  spec.Annotations["dev.gvisor.flag.host-uds"],
-			HostFIFO: spec.Annotations["dev.gvisor.flag.host-fifo"],
-		})
-	}
-	return result, nil
-}
-
 func readOnly(options []string) bool {
 	value := false
 	for _, option := range options {
@@ -173,26 +147,25 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *d
 	return nil
 }
 
+// prepareMounts pins the root sources followed by the bind sources.
 func (r *Runtime) prepareMounts() ([]*decorfs.PreparedMount, error) {
 	if r.decorfs == nil {
 		return nil, fmt.Errorf("boot: decorfs 未初始化")
 	}
-	needed := 1
+	binds := 0
 	for _, mount := range r.Spec.Mounts {
 		if mount.Type == "bind" {
-			needed++
+			binds++
 		}
 	}
-	if len(r.mountOptions) != needed {
-		return nil, fmt.Errorf("boot: decorfs 挂载源数量不符: got=%d want=%d", len(r.mountOptions), needed)
+	if len(r.sources.Root) == 0 || len(r.sources.Binds) != binds {
+		return nil, fmt.Errorf("boot: decorfs 挂载源数量不符: root=%d binds=%d want binds=%d", len(r.sources.Root), len(r.sources.Binds), binds)
 	}
-	result := make([]*decorfs.PreparedMount, 0, needed)
-	for _, options := range r.mountOptions {
+	result := make([]*decorfs.PreparedMount, 0, len(r.sources.Root)+binds)
+	for _, options := range append(append([]decorfs.MountOptions(nil), r.sources.Root...), r.sources.Binds...) {
 		prepared, err := r.decorfs.PrepareMount(options)
 		if err != nil {
-			for _, held := range result {
-				held.Close()
-			}
+			closePreparedMounts(result)
 			return nil, err
 		}
 		result = append(result, prepared)
@@ -212,12 +185,12 @@ func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
 		return nil, err
 	}
 	ctx := r.Kernel.SupervisorContext()
-	mns, err := r.newRootMountNamespace(sources[0])
+	mns, err := r.newRootMountNamespace(sources[:len(r.sources.Root)])
 	if err != nil {
 		closePreparedMounts(sources)
 		return nil, fmt.Errorf("boot: 根文件系统: %w", err)
 	}
-	bindIndex := 1
+	bindIndex := len(r.sources.Root)
 	hasSysfs := false
 	for _, mount := range r.Spec.Mounts {
 		if path.Clean(mount.Destination) == "/sys" {
@@ -260,6 +233,16 @@ func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
 		mns.DecRef(ctx)
 		closePreparedMounts(sources)
 		return nil, fmt.Errorf("boot: runtime resources: %w", err)
+	}
+	// As in runsc, a missing working directory is created, before the root
+	// becomes read-only.
+	root := mns.Root(ctx)
+	err = r.Kernel.VFS().MkdirAllAt(ctx, r.Spec.Process.Cwd, root, r.SetupCreds, &vfs.MkdirOptions{Mode: 0o755}, true /* mustBeDir */)
+	root.DecRef(ctx)
+	if err != nil {
+		mns.DecRef(ctx)
+		closePreparedMounts(sources)
+		return nil, fmt.Errorf("boot: 创建工作目录 %q: %w", r.Spec.Process.Cwd, err)
 	}
 	if r.Spec.Root.Readonly {
 		root := mns.Root(ctx)

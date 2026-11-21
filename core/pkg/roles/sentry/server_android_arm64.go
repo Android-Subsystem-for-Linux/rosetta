@@ -23,7 +23,6 @@ import (
 	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -44,7 +43,7 @@ const (
 type Sentry struct {
 	containerID string
 	spec        specs.Spec
-	sources     []decorfs.MountOptions
+	sources     boot.Sources
 	host        *hostedhost.Host
 	platform    *systrap.Systrap
 
@@ -107,14 +106,10 @@ func detachStdio(stdio *[3]int) error {
 	return nil
 }
 
-func sources(spec *specs.Spec) ([]decorfs.MountOptions, error) {
-	return boot.MountOptionsForSpec(spec)
-}
-
-// Boot 是 attach 握手的首启语义:按 fixed OCI spec 准备平台与
-// 文件源,容器进入 created;真正的内核引导(boot.New/Stage/Start)在
-// Start 交付 stdio 时发生。
-func Boot(containerID, dataDir, specJSON string, process proxy.ProcessHost, apk proxy.AssetFiles) (*Sentry, error) {
+// Boot 是 attach 握手的首启语义:按 fixed OCI spec 与可选的 rootfs 挂载
+// (encoded Rootfs) 准备平台与文件源,容器进入 created;真正的内核引导
+// (boot.New/Stage/Start)在 Start 交付 stdio 时发生。
+func Boot(containerID, dataDir, specJSON string, rootfs []byte, process proxy.ProcessHost, apk proxy.AssetFiles) (*Sentry, error) {
 	if containerID == "" || !filepath.IsAbs(dataDir) || specJSON == "" || process == nil {
 		return nil, fmt.Errorf("sentry: 角色参数不完整")
 	}
@@ -122,7 +117,11 @@ func Boot(containerID, dataDir, specJSON string, process proxy.ProcessHost, apk 
 	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil {
 		return nil, fmt.Errorf("sentry: OCI spec: %w", err)
 	}
-	srcs, err := sources(&spec)
+	var mounts hostedpb.Rootfs
+	if err := proto.Unmarshal(rootfs, &mounts); err != nil {
+		return nil, fmt.Errorf("sentry: rootfs: %w", err)
+	}
+	srcs, err := boot.SourcesForSpec(&spec, &mounts)
 	if err != nil {
 		return nil, err
 	}

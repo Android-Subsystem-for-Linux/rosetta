@@ -55,11 +55,12 @@ func stateCause(err error) error {
 	return err
 }
 
-func mountFingerprint(spec *specs.Spec) (string, error) {
+func mountFingerprint(spec *specs.Spec, sources Sources) (string, error) {
 	data, err := json.Marshal(struct {
-		Root   *specs.Root
-		Mounts []specs.Mount
-	}{spec.Root, spec.Mounts})
+		Root    *specs.Root
+		Mounts  []specs.Mount
+		Sources Sources
+	}{spec.Root, spec.Mounts, sources})
 	return string(data), err
 }
 
@@ -73,7 +74,7 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	if !r.started || r.exited || r.closed.Load() {
 		return fmt.Errorf("boot: 容器未运行，不能 checkpoint")
 	}
-	mounts, err := mountFingerprint(r.Spec)
+	mounts, err := mountFingerprint(r.Spec, r.sources)
 	if err != nil {
 		return err
 	}
@@ -156,7 +157,7 @@ func (i *Image) Close() error { return i.reader.Close() }
 //
 // Restore owns memory. A failure after loading begins leaves a partially
 // restored kernel that is not released; as for New, the hosting process exits.
-func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, mountOptions []decorfs.MountOptions, image *Image, stdio [3]int) (result *Runtime, resultErr error) {
+func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources, image *Image, stdio [3]int) (result *Runtime, resultErr error) {
 	loading := false
 	defer func() {
 		if resultErr != nil && !loading && memory != nil {
@@ -166,7 +167,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	if resources == nil || plat == nil || memory == nil || image == nil || spec == nil || spec.Process == nil || spec.Root == nil {
 		return nil, fmt.Errorf("boot: 缺少平台、镜像或 OCI 配置")
 	}
-	mounts, err := mountFingerprint(spec)
+	mounts, err := mountFingerprint(spec, sources)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +218,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	initTG.Leader().UTSNamespace().RestoreSpecValues(spec.Hostname, domainname)
 	r := &Runtime{
 		ID: id, Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, decorfs: decorfsType, mountOptions: mountOptions,
+		UserNS: userNS, decorfs: decorfsType, sources: sources,
 		rootMount: initTG.Leader().GetMountNamespace(), initTG: initTG, staged: true, restored: true,
 		gateway: opts.network.gateway,
 	}

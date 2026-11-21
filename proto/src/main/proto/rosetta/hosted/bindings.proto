@@ -16,6 +16,21 @@ message AssetDirectory {
   repeated Entry entries = 1;
 }
 
+// The container root as a mount list, like containerd's
+// CreateTaskRequest.rootfs. The Sentry accepts one mount of OCI layer
+// directories: an overlay (lowerdir from top to bottom, optional upperdir,
+// workdir unused) or a bind of one directory. Without mounts the OCI root path
+// is the root.
+message Rootfs {
+  repeated Mount mounts = 1;
+}
+
+message Mount {
+  string type = 1;
+  string source = 2;
+  repeated string options = 3;
+}
+
 message ExecRequest {
   repeated string argv = 1;
   string cwd = 2;

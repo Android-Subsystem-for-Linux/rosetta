@@ -23,6 +23,19 @@ flowchart TB
 
 App 示例使用 `<filesDir>/rootfs`。控制台运行命令前，App 作为调用方从 APK 自带资源写入示例 BusyBox、常用 applet 链接（含 `ip`、`nc`、`nslookup`、`ping`、`wget`）、指向[网关 DNS](network.md#dns) 的 `/etc/resolv.conf` 与基础目录；已存在的文件保持原样。Sentry/decorfs 不参与该准备过程，文件缺失与权限错误按正常路径返回，已有程序和虚拟属性不会在挂载前被重置。
 
+## 分层 rootfs
+
+容器引擎这类调用方用镜像层组成 rootfs，按 containerd `CreateTaskRequest.rootfs` 的形式在 `ContainerParams.rootfs` 里给出一个挂载，这时 spec 的 `root.path` 不使用。宿主没有 mount 权限，overlay 在 Sentry 里用 gVisor overlay 组装，每层是一个普通的 decorfs 挂载：
+
+| 挂载 | 组装方式 |
+|---|---|
+| `overlay`，选项 `lowerdir=上层:…:底层`、可选 `upperdir=`、`workdir=` | upperdir 为可写层，lowerdir 依次为只读层；没有 upperdir 时整个根只读。`workdir`、`index`、`userxattr` 选项对 gVisor overlay 无作用，其他选项报错 |
+| `bind`，选项 `ro`/`rw`/`rbind` | 单个层目录直接作根 |
+
+层目录保存 OCI 层格式：App UID 不能创建 Linux overlayfs 用的 0:0 字符设备，删除 X 记为空的普通文件 `.wh.X`，由打开 [`OCIWhiteouts`](../gvisor/fork.md#补丁系列) 的 gVisor overlay 解释；`.wh.` 开头的名字对 guest 不存在，名字上限比宿主少 4。不透明目录是 decorfs 属性表里的 `trusted.overlay.opaque`。
+
+两种 rootfs 都与上游 runsc 相同：init 的工作目录不存在时由 Sentry 以 0755 创建，再按 `root.readonly` 设为只读。
+
 进入 guest 后，安装工具通过普通 create/write/chmod/rename 等操作管理文件，沿用 decorfs 的创建、属性与名称语义。完整内容替换由创建临时文件、写入、rename 完成，不增加整文件字节参数或软件专用 FFI。
 
 rootfs 中的程序是调用方提供的文件系统输入。APK 的只读运行资源按目录挂载，详见[资源供给](assets.md)。框架不把默认示例转换成资源落盘的例外。

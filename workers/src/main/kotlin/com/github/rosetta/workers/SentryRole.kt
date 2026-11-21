@@ -16,6 +16,7 @@ import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.proto.hosted.ProfileRequest
+import com.github.rosetta.proto.hosted.Rootfs
 import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.proto.hosted.TraceCreateRequest
 import com.github.rosetta.proto.hosted.TraceSessionList
@@ -28,17 +29,39 @@ import com.github.rosetta.workers.parcel.SentryState
 import com.github.rosetta.workers.parcel.SharedByteStream
 import com.google.auto.service.AutoService
 import go.Seq
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.parcelize.Parcelize
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     Role<SentryRole.Arguments, ISentry>(arguments, environment) {
+    // A rootfs without mounts uses the spec's root path.
     @Parcelize
     @Serializable
-    data class Arguments(val containerId: String, val specJson: String) : Parcelable
+    data class Arguments(
+        val containerId: String,
+        val specJson: String,
+        @Serializable(with = RootfsSerializer::class)
+        val rootfs: Rootfs = Rootfs.getDefaultInstance(),
+    ) : Parcelable {
+        /** Stores the protobuf encoding as Base64 in the persisted arguments. */
+        object RootfsSerializer : KSerializer<Rootfs> {
+            override val descriptor =
+                PrimitiveSerialDescriptor("rosetta.hosted.Rootfs", PrimitiveKind.STRING)
+            override fun serialize(encoder: Encoder, value: Rootfs) =
+                encoder.encodeString(Base64.getEncoder().encodeToString(value.toByteArray()))
+            override fun deserialize(decoder: Decoder): Rootfs =
+                Rootfs.parseFrom(Base64.getDecoder().decode(decoder.decodeString()))
+        }
+    }
 
     @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
@@ -122,6 +145,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                     arguments.containerId,
                     applicationContext.dataDir.absolutePath,
                     arguments.specJson,
+                    arguments.rootfs.toByteArray(),
                     adapter(host),
                 )
                 created = runtime

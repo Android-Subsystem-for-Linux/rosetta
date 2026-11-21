@@ -84,7 +84,7 @@ type Runtime struct {
 	mutexProfile sync.Mutex
 	fdTable      *kernel.FDTable
 	limits       *limits.LimitSet
-	mountOptions []decorfs.MountOptions
+	sources      Sources
 	decorfs      *decorfs.FilesystemType
 	initTG       *kernel.ThreadGroup
 	gateway      *gateway.Gateway
@@ -186,7 +186,7 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 }
 
 // New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
-func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, mountOptions []decorfs.MountOptions) (result *Runtime, resultErr error) {
+func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources) (result *Runtime, resultErr error) {
 	defer func() {
 		if resultErr != nil && memory != nil {
 			memory.Destroy()
@@ -270,7 +270,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}
 	r = &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, decorfs: decorfsType, mountOptions: mountOptions, gateway: opts.network.gateway,
+		UserNS: userNS, decorfs: decorfsType, sources: sources, gateway: opts.network.gateway,
 	}
 	defer func() {
 		if resultErr != nil {

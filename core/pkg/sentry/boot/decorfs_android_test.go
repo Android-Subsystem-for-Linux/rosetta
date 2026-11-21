@@ -34,7 +34,7 @@ func TestStageDecorFS(t *testing.T) {
 		Root:    &specs.Root{Path: root},
 		Mounts:  []specs.Mount{{Type: "bind", Source: filePath, Destination: "/bound-hello"}},
 	}
-	mountOptions, err := MountOptionsForSpec(spec)
+	mountOptions, err := SourcesForSpec(spec, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
