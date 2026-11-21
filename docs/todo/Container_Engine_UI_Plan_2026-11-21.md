@@ -15,7 +15,7 @@
 | daemon | 原版 dockerd 跑在 RootlessKit 的 user + net namespace 里 | 原版 dockerd 跑在 `:supervisor` 进程，containerd 用 Docker 29.10 上游的 embedded-containerd 模式 |
 | OCI 运行时 | runc / crun，或 runsc | containerd 的运行时插件把 task API 映射到 `ISupervisor`/`IContainer`，每个容器一个 Sentry |
 | 镜像层 | overlayfs snapshotter；无特权时 fuse-overlayfs | 原样使用 containerd 的 overlay snapshotter 管理分层目录；Sentry 用 gVisor overlay 组装，宿主不 mount |
-| 删除标记 | 有特权时是 0:0 字符设备；fuse-overlayfs 与 containers/storage 无特权时用 `.wh.<名字>` 文件 | `.wh.` 文件，即 OCI 层本身的格式；decorfs 挂载层目录时把它呈现为 overlay 认识的删除标记 |
+| 删除标记 | 有特权时是 0:0 字符设备；fuse-overlayfs 与 containers/storage 无特权时用 `.wh.<名字>` 文件 | `.wh.` 文件，即 OCI 层本身的格式，由 gVisor overlay 补丁识别；opaque 由解层器转换为 `trusted.overlay.opaque`，导出时写回 `.wh..wh..opq` |
 | 层里的设备节点 | rootless 下跳过 | 跳过 |
 | 无特权时的属主与 xattr | fuse-overlayfs 存在 `user.containers.override_stat` | decorfs 的属性表，解层器与 Sentry 共用 |
 | 外网 | slirp4netns / pasta | 用户态 NAT 网关（`core/pkg/sentry/gateway`），地址沿用 slirp4netns |
@@ -102,9 +102,9 @@ moby 补丁的范围（按需要逐项确认）：
 |---|---|
 | 内容与元数据 | containerd 的 content store、bolt 元数据原样使用，目录在 `<filesDir>/engine/` |
 | snapshot | 上游 overlay snapshotter：每层一个目录，容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir` 选项 |
-| 解层 | 自写 differ：按 OCI 层格式写入层目录，`.wh.` 文件原样保留；属主、`security.capability` 等 xattr 和硬链接经 decorfs 的宿主侧 API 写入属性表；设备节点按 rootless 跳过 |
-| 导出（commit、push 自建镜像） | upper 目录本身就是 OCI 层格式，直接打包，属主与 xattr 从 decorfs 读取 |
-| 容器 rootfs | 运行时插件把 overlay mount 交给 Supervisor；Sentry 把每层作为 decorfs 挂载（只读层和可写 upper），再用 gVisor overlay 组装 |
+| 解层 | 自写 differ：按 OCI 层格式写入层目录，`.wh.` 文件原样保留，`.wh..wh..opq` 转换为目录的 `trusted.overlay.opaque`；属主、`security.capability` 等 xattr 和硬链接经 decorfs 的宿主侧 API 写入属性表；设备节点按 rootless 跳过 |
+| 导出（commit、push 自建镜像） | 打包 upper 目录：`.wh.` 文件原样写入，带 `trusted.overlay.opaque` 的目录写回 `.wh..wh..opq`，属主与 xattr 从 decorfs 读取 |
+| 容器 rootfs | 运行时插件把 overlay mount 交给 Supervisor；Sentry 把每层作为 decorfs 挂载（只读层和可写 upper），再用打开 OCI 删除标记的 gVisor overlay 组装，见[分层 rootfs](../runtime/rootfs.md#分层-rootfs) |
 | 进程工作目录 | 不存在时由 Sentry 创建，与上游 runsc 的 `MkdirAllAt` 相同（dockerd 原本在宿主 rootfs 上创建） |
 | 卷 | local 驱动的目录卷原样使用，作为 decorfs bind；tmpfs 卷由 Sentry 挂载；需要宿主 mount 的选项（nfs、cifs）报错 |
 
@@ -144,7 +144,7 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 |---|---|
 | `ContainerParams` 增加 rootfs mount 列表 | 与 containerd `CreateTaskRequest.Rootfs` 相同的标准形式；给出时忽略 `root.path`，与 runc shim 一致 |
 | Sentry 用 gVisor overlay 组装分层 rootfs | gVisor 只在 mount(2) 路径限制 upper 为 tmpfs 或 9p（`third_party/gvisor/pkg/sentry/fsimpl/overlay/overlay.go:321`），Sentry 内部组装不受限，gVisor 树内代码不改 |
-| decorfs 的删除标记呈现 | 层目录里的 `.wh.<名字>` 呈现为 0:0 字符设备，`.wh..wh..opq` 呈现为 `trusted.overlay.opaque`；overlay 在 upper 上创建删除标记时写回 `.wh.` 文件 |
+| gVisor overlay 识别 `.wh.` 删除标记 | 子模块补丁 `overlay: support OCI-format whiteouts`，只由 Sentry 的内部挂载打开，见 [gVisor 分支](../gvisor/fork.md#补丁系列)；decorfs 只保存宿主文件与属性，不认识 overlay。opaque 仍是 `trusted.overlay.opaque`，由解层器写入、导出时写回 `.wh..wh..opq` |
 | decorfs 的宿主侧 API | 解层器与导出要读写属性表；`filesystem/` 的布局只能由 decorfs 定义 |
 | Sentry 创建缺失的工作目录 | 与上游 runsc 相同 |
 | `IContainer` 增加网卡热插拔与 `127.0.0.11` 转发 | libnetwork 在容器创建前后都会增删网卡 |
@@ -197,7 +197,7 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 
 | 阶段 | 内容 | 判定标准 |
 |---|---|---|
-| 1 存储与 rootfs | decorfs 删除标记呈现与宿主侧 API；Sentry 分层 rootfs 与工作目录；`ContainerParams` 的 rootfs | 设备测试：多层 rootfs 的读取、删除、copy-up、opaque 目录与宿主 `.wh.` 文件一致 |
+| 1 存储与 rootfs | gVisor overlay 的 OCI 删除标记；decorfs 宿主侧 API；Sentry 分层 rootfs 与工作目录；`ContainerParams` 的 rootfs | 设备测试：多层 rootfs 的读取、删除、copy-up、opaque 目录与宿主 `.wh.` 文件一致 |
 | 2 engine 骨架 | `engine/` 模块、EnginePlugin 与 gomobile 接口；moby fork 与 Android 补丁；embedded containerd 与三个插件 | Mac 上 `docker version`、`docker info` 可用；`docker pull alpine`、`docker run --rm --network none alpine echo hi` 成功，每个容器一个 Sentry |
 | 3 网络 | engine netstack、bridge 驱动、osl、端口映射、内嵌 DNS、网卡热插拔 | `docker run alpine wget` 出网；`-p 8080:80 nginx` 可从 Android 访问；gVisor 文档的 WordPress + MySQL compose 示例跑通 |
 | 4 其余 API | top、stats、exec -it、attach、logs、cp、export、commit、checkpoint、`--init` | 与 Linux 上 rootless Docker 逐项对照 |

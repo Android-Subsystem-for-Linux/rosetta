@@ -65,7 +65,7 @@ AIDL 用 `ParcelProtobufMessage<T>` 传递生成的 Protobuf 消息。例如 `me
 
 `IContainer.cpuFeatures()` 和 `syscallCompatibility()` 返回 `ParcelProtobufMessage<CpuFeatures>` 与 `ParcelProtobufMessage<SyscallCompatibility>`。两项都可以在容器启动前查询。数据口径见 [CPU 特征与 syscall 表](runsc-grpc.md#cpu-特征与-syscall-表)。
 
-`ISupervisor.createContainer()` 的 `ContainerParams` 可带 `bundlePath`。它是调用方已读取的配置所在的绝对目录，只作状态元数据，不用于 Android 挂载。`IContainer.state()` 返回 `ContainerState`，包含 `ContainerInfo`、可空的 `sentryPid` 与 `bundlePath`，以及从保存配置读取的 annotations；不调用 Sentry。`ISupervisor.listContainers()` 仍返回 `List<ContainerInfo>`，用于只需基本信息的列表。
+`ISupervisor.createContainer()` 的 `ContainerParams` 可带 `bundlePath`。它是调用方已读取的配置所在的绝对目录，只作状态元数据，不用于 Android 挂载。可选的 `rootfs` 是 protobuf `Rootfs`，与 containerd `CreateTaskRequest.rootfs` 相同，描述由镜像层组成的根；给出时 spec 的 `root.path` 不使用，见[分层 rootfs](../runtime/rootfs.md#分层-rootfs)。`IContainer.state()` 返回 `ContainerState`，包含 `ContainerInfo`、可空的 `sentryPid` 与 `bundlePath`，以及从保存配置读取的 annotations；不调用 Sentry。`ISupervisor.listContainers()` 仍返回 `List<ContainerInfo>`，用于只需基本信息的列表。
 
 `IContainer.createTrace()` 接收 `ParcelProtobufMessage<TraceCreateRequest>`，`listTrace()` 返回 `ParcelProtobufMessage<TraceSessionList>`；`traceMetadata()` 和 `streamTrace()` 返回由调用方关闭的 `SharedByteStream`。关闭流不删除会话，`deleteTrace()` 才结束会话。事件格式、Sentry 生命周期与丢弃规则见 [trace](runsc-grpc.md#trace)。
 

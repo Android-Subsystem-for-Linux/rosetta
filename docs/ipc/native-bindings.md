@@ -97,6 +97,7 @@ Exec 的 gRPC、`IContainer.exec` 和 `ISentry.exec` 共用 `ExecRequest`，Bind
 | 场景 | 目标 |
 |---|---|
 | config.json / ContainerParams.specJson / SentryRole.Arguments.specJson | OCI 配置输入，原始 JSON 字符串到 Go 解析 |
+| ContainerParams.rootfs / SentryRole.Arguments.rootfs | protobuf `Rootfs`；角色参数 JSON 里存为它的 Base64，经 `bind.SentryBoot` 以 protobuf 字节交给 Go |
 | RoleFactory KSerializer / WorkerStore.arguments_json / 容器 spec_json | 角色参数用 kotlinx.serialization 编解码；容器配置保存 OCI 原文 |
 | runsc state/list 的 stdout | CLI 的 JSON 或文本输出经 gRPC bytes 原样返回；不作为内部参数容器 |
 
