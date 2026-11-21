@@ -20,11 +20,8 @@ import (
 
 // MountOptions describes one trusted host mount supplied during kernel setup.
 type MountOptions struct {
-	Source   string
-	ReadOnly bool
-	// Layer mounts an OCI image layer directory for gVisor overlay: .wh.
-	// files appear as whiteouts and .wh..wh..opq as the opaque xattr.
-	Layer            bool
+	Source           string
+	ReadOnly         bool
 	HostUDS          string
 	HostFIFO         string
 	RequireDirectory bool
@@ -37,7 +34,6 @@ type PreparedMount struct {
 	file     *hostFile
 	resource bool
 	readonly bool
-	layer    bool
 	hostUDS  config.HostUDS
 	hostFIFO config.HostFifo
 }
@@ -67,12 +63,12 @@ func (ft *FilesystemType) PrepareMount(opts MountOptions) (*PreparedMount, error
 	if err := hostFIFO.Set(opts.HostFIFO); err != nil {
 		return nil, fmt.Errorf("decorfs: host FIFO policy for %q: %w", opts.Source, err)
 	}
-	file, err := ft.host.ResolveMount(opts.Source, opts.ReadOnly, opts.Layer)
+	file, err := ft.host.ResolveMount(opts.Source, opts.ReadOnly)
 	if err != nil {
 		return nil, fmt.Errorf("decorfs: resolve mount %q: %w", opts.Source, err)
 	}
-	m := &PreparedMount{fs: ft, source: opts.Source, file: file, readonly: opts.ReadOnly, layer: opts.Layer, hostUDS: hostUDS, hostFIFO: hostFIFO}
-	if err := m.validate(opts.RequireDirectory || opts.Layer); err != nil {
+	m := &PreparedMount{fs: ft, source: opts.Source, file: file, readonly: opts.ReadOnly, hostUDS: hostUDS, hostFIFO: hostFIFO}
+	if err := m.validate(opts.RequireDirectory); err != nil {
 		m.Close()
 		return nil, err
 	}
@@ -150,7 +146,6 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 		hostFIFO:      m.hostFIFO,
 		source:        m.source,
 		readonly:      m.readonly,
-		layer:         m.layer,
 		resourceMount: m.resource,
 	}
 	fs.dentryCache = &dentryCache{maxCachedDentries: defaultMaxCachedDentries}

@@ -12,20 +12,14 @@ import (
 // Recovery can acquire its exclusive lease only after all three finish or
 // after the creating process exits.
 func (f *hostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) (int, error)) (*hostFile, int, error) {
-	if !f.validName(name) || f.hidden(name) || f.reserved(name) {
-		return nil, -1, unix.EINVAL
-	}
-	return f.birthEntry(name, mode, uid, gid, create)
-}
-
-// birthEntry creates the directory entry name, which differs from the guest
-// name only for a layer whiteout.
-func (f *hostFile) birthEntry(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) (int, error)) (*hostFile, int, error) {
 	if uint32(uid) == ^uint32(0) || uint32(gid) == ^uint32(0) {
 		return nil, -1, unix.EINVAL
 	}
 	if f.readonly {
 		return nil, -1, unix.EROFS
+	}
+	if !f.validName(name) || f.hidden(name) {
+		return nil, -1, unix.EINVAL
 	}
 	lease, err := f.fs.lockSet(true, false, f)
 	if err != nil {
@@ -43,7 +37,6 @@ func (f *hostFile) birthEntry(name string, mode linux.FileMode, uid auth.KUID, g
 		err = op.publishCreate(f)
 	}
 	if err == nil {
-		child.layer = f.layer
 		return child, dataFD, nil
 	}
 	if len(op.records) != 0 {
@@ -163,9 +156,6 @@ func (f *hostFile) Mkdir(name string, mode linux.FileMode, uid auth.KUID, gid au
 }
 
 func (f *hostFile) Mknod(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, minor, major uint32) (*hostFile, error) {
-	if f.layer && mode.FileType() == linux.S_IFCHR && minor == 0 && major == 0 {
-		return f.createWhiteout(name, mode, uid, gid)
-	}
 	if mode.FileType() != linux.S_IFREG && mode.FileType() != linux.S_IFIFO && !(mode.FileType() == linux.S_IFCHR && minor == 0 && major == 0) {
 		return nil, unix.EPERM
 	}

@@ -160,7 +160,7 @@ func (fs *hostState) private(path string) bool {
 
 // ResolveMount pins the actual source before releasing namespace coordination.
 // The returned reference is owned by the caller, including across path removal.
-func (fs *hostState) ResolveMount(path string, readonly, layer bool) (*hostFile, error) {
+func (fs *hostState) ResolveMount(path string, readonly bool) (*hostFile, error) {
 	fs.lifetime.RLock()
 	defer fs.lifetime.RUnlock()
 	if fs.closed {
@@ -201,7 +201,7 @@ func (fs *hostState) ResolveMount(path string, readonly, layer bool) (*hostFile,
 		file.Close()
 		return nil, unix.ESTALE
 	}
-	file.readonly, file.layer = readonly, layer
+	file.readonly = readonly
 	return file, nil
 }
 
@@ -431,7 +431,7 @@ func (fs *hostState) searchAncestor(dir *hostFile, wait bool, denied error, open
 // participates too; absence of a slot is not a bypass.
 func (fs *hostState) lockNames(moveDirs bool, extra []*hostFile, names ...*nameRef) (func(), error) {
 	for _, n := range names {
-		if !n.parent.validName(n.name) || n.parent.hidden(n.name) || n.parent.reserved(n.name) {
+		if !n.parent.validName(n.name) || n.parent.hidden(n.name) {
 			return nil, unix.EINVAL
 		}
 	}

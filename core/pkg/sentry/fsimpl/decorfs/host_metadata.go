@@ -21,16 +21,6 @@ func (f *hostFile) GetXattr(name string, size uint64) (string, error) {
 	if !f.supportedXattr(name) {
 		return "", unix.EOPNOTSUPP
 	}
-	if f.opaqueDirectory(name) {
-		opaque, err := f.opaque()
-		if err != nil {
-			return "", err
-		}
-		if !opaque {
-			return "", unix.ENODATA
-		}
-		return "y", nil
-	}
 	var value string
 	err := f.fs.observe(func() error {
 		var err error
@@ -66,9 +56,6 @@ func (f *hostFile) SetXattr(name, value string, flags uint32) error {
 	if err := f.manageable(); err != nil {
 		return err
 	}
-	if f.opaqueDirectory(name) {
-		return f.setOpaqueLocked(value, flags)
-	}
 	return f.fs.store.set(f.id, name, value, flags)
 }
 
@@ -80,15 +67,6 @@ func (f *hostFile) ListXattr(size uint64) ([]string, error) {
 		return err
 	}, f); err != nil {
 		return nil, err
-	}
-	if f.opaqueDirectory(opaqueXattr) {
-		opaque, err := f.opaque()
-		if err != nil {
-			return nil, err
-		}
-		if opaque {
-			names = append(names, opaqueXattr)
-		}
 	}
 	sort.Strings(names)
 	var length uint64
@@ -112,9 +90,6 @@ func (f *hostFile) RemoveXattr(name string) error {
 	defer unlock()
 	if err := f.manageable(); err != nil {
 		return err
-	}
-	if f.opaqueDirectory(name) {
-		return f.removeOpaqueLocked()
 	}
 	return f.fs.store.remove(f.id, name, false)
 }

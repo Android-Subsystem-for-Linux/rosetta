@@ -28,14 +28,10 @@ func (f *hostFile) lookupEntryLocked(name string, stat *unix.Statx_t) (*hostFile
 	if !f.validName(name) {
 		return nil, nil, unix.EINVAL
 	}
-	if f.hidden(name) || f.reserved(name) {
+	if f.hidden(name) {
 		return nil, nil, unix.ENOENT
 	}
 	fd, err := unix.Openat(f.FD(), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err == unix.ENOENT && f.layer {
-		entry, err := f.lookupWhiteoutLocked(name, stat)
-		return entry, entry, err
-	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -43,7 +39,6 @@ func (f *hostFile) lookupEntryLocked(name string, stat *unix.Statx_t) (*hostFile
 	if err != nil {
 		return nil, nil, err
 	}
-	entry.layer = f.layer
 	if entry.fileType != unix.S_IFLNK {
 		return entry, entry, nil
 	}
@@ -77,7 +72,7 @@ func (f *hostFile) lookupEntryLocked(name string, stat *unix.Statx_t) (*hostFile
 		entry.Close()
 		return nil, nil, unix.ESTALE
 	}
-	child.alias, child.layer = true, f.layer
+	child.alias = true
 	return child, entry, nil
 }
 
@@ -121,7 +116,7 @@ func (f *hostFile) Lookup(name string) (*hostFile, error) {
 // buckets. Replacement identities are only used to invalidate the VFS cache,
 // never to return attrs.
 func (f *hostFile) revalidateChild(name string, cached *hostFile, stat *unix.Statx_t) error {
-	if f.hidden(name) || f.reserved(name) {
+	if f.hidden(name) {
 		return unix.ENOENT
 	}
 	if cached != nil {
@@ -130,7 +125,7 @@ func (f *hostFile) revalidateChild(name string, cached *hostFile, stat *unix.Sta
 			if cached.alias || cached.fileType == unix.S_IFLNK {
 				err = f.statResolvedChildLocked(name, stat)
 			} else {
-				err = hostcompat.Statx(f.FD(), cached.hostName(name), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat)
+				err = hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat)
 				if err == nil && uint32(stat.Mode)&unix.S_IFMT == unix.S_IFLNK {
 					err = f.statResolvedChildLocked(name, stat)
 				}

@@ -62,11 +62,10 @@ type filesystem struct {
 	hostUDS  config.HostUDS
 	hostFIFO config.HostFifo
 
-	// source, readonly and layer locate the pinned host root and its policy; a
-	// restore resolves them again. All are immutable.
+	// source and readonly locate the pinned host root; a restore resolves them
+	// again. Both are immutable.
 	source        string
 	readonly      bool
-	layer         bool
 	resourceMount bool
 
 	// clock is a realtime clock used to set timestamps in file operations.

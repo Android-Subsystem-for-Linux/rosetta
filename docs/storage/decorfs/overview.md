@@ -59,19 +59,6 @@ guest root 仍受 Android App UID 的宿主能力约束，不同容器也不获�
 | 块设备 | 不透传宿主块设备 |
 | PTY | 由 devpts 和既有宿主 FD 导入路径提供，宿主错误不降级隐藏 |
 
-## 镜像层挂载
-
-镜像的每一层是宿主上的一个目录，按 OCI 层格式保存删除标记：删除 `X` 记为空的普通文件 `.wh.X`，不透明目录（下层内容不再合并进来）里有 `.wh..wh..opq`。App UID 不能创建 0:0 字符设备，这与 fuse-overlayfs 无特权时的格式相同。以层模式（`MountOptions.Layer`）挂载时，decorfs 把这个格式转换成 gVisor overlay 认识的形式，overlay 本身不改：
-
-| 宿主目录里 | overlay 看到的 |
-|---|---|
-| `.wh.X` | 名为 `X` 的 0:0 字符设备；同目录有真实的 `X` 时以真实条目为准 |
-| `.wh..wh..opq` | 目录的 `trusted.overlay.opaque` 为 `y` |
-| 以 `.wh.` 开头的名字 | 不存在；创建返回 `EINVAL` |
-| 名字长度上限 | 宿主上限减 4，给 `.wh.` 前缀留位 |
-
-overlay 在可写层上创建删除标记、设置不透明属性时，decorfs 写入对应的 `.wh.` 文件；改名覆盖删除标记时一并删掉 `.wh.X`；删除只剩标记文件的目录时先移除 `.wh..wh..opq`。因此可写层始终是合法的 OCI 层，导出时直接打包。
-
 ## 需要知道的限制
 
 - decorfs 不是完整的 Linux 磁盘文件系统：不支持 `O_TMPFILE` 的匿名 inode 发布和 guest POSIX ACL。tmpfs 等其他 VFS 文件系统的能力独立决定。
