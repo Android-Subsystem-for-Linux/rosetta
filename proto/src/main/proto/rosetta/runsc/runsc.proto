@@ -3,6 +3,8 @@ syntax = "proto3";
 package rosetta.runsc;
 
 import "rosetta/hosted/bindings.proto";
+import "rosetta/hosted/trace.proto";
+import "google/protobuf/empty.proto";
 
 option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/runsc;runscpb";
 option java_package = "com.github.rosetta.workers.runsc";
@@ -41,6 +43,18 @@ message Start {
     CpuFeaturesRequest cpu_features = 27;
     SyscallsRequest syscalls = 28;
     PortForward port_forward = 29;
+    Trace trace = 30;
+  }
+}
+
+message Trace {
+  string container_id = 1;
+  oneof operation {
+    rosetta.hosted.TraceCreateRequest create = 2;
+    string delete_name = 3;
+    google.protobuf.Empty list = 4;
+    google.protobuf.Empty metadata = 5;
+    google.protobuf.Empty stream = 6;
   }
 }
 

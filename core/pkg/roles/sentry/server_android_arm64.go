@@ -58,6 +58,7 @@ type Sentry struct {
 	finish    context.CancelFunc
 	stopping  bool
 	starting  bool
+	trace     *traceCapture // protected by mu
 }
 
 func closeFDs(fds []int) {
@@ -275,6 +276,7 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 		// 正常 init 退出也要等执行端停止和死亡哨兵回收,不能先杀
 		// sentry 进程让 executor 把正常结束误判为控制连接突然死亡。
 		runtime.Close()
+		s.closeTrace()
 		s.finish()
 	}()
 	return nil
@@ -540,6 +542,7 @@ func (s *Sentry) Stop() {
 	if hosted != nil {
 		hosted.FinishHostedShutdown()
 	}
+	s.closeTrace()
 	s.finish()
 }
 

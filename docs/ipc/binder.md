@@ -67,6 +67,8 @@ AIDL 用 `ParcelProtobufMessage<T>` 传递生成的 Protobuf 消息。例如 `me
 
 `ISupervisor.createContainer()` 的 `ContainerParams` 可带 `bundlePath`。它是调用方已读取的配置所在的绝对目录，只作状态元数据，不用于 Android 挂载。`IContainer.state()` 返回 `ContainerState`，包含 `ContainerInfo`、可空的 `sentryPid` 与 `bundlePath`，以及从保存配置读取的 annotations；不调用 Sentry。`ISupervisor.listContainers()` 仍返回 `List<ContainerInfo>`，用于只需基本信息的列表。
 
+`IContainer.createTrace()` 接收 `ParcelProtobufMessage<TraceCreateRequest>`，`listTrace()` 返回 `ParcelProtobufMessage<TraceSessionList>`；`traceMetadata()` 和 `streamTrace()` 返回由调用方关闭的 `SharedByteStream`。关闭流不删除会话，`deleteTrace()` 才结束会话。事件格式、Sentry 生命周期与丢弃规则见 [trace](runsc-grpc.md#trace)。
+
 ## 容器输出流
 
 `IContainer.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()` 和 `exportMetrics()` 通过 AIDL 交付 `SharedByteStream`，由调用方读取和关闭。协议和 FD 所有权见 [共享内存字节流](shared-byte-stream.md)。

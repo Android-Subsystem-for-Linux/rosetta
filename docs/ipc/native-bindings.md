@@ -57,11 +57,12 @@ flowchart TB
 
 ## 批量方法
 
-唯一源文件为 `proto/src/main/proto/rosetta/hosted/bindings.proto`。生成的 Go/JVM 类型定义字段，业务不另写 JSON 键或镜像 DTO。
+消息定义在 `proto/src/main/proto/rosetta/hosted/bindings.proto` 与 `trace.proto`。生成的 Go/JVM 类型定义字段，业务不另写 JSON 键或镜像 DTO。
 
 | 方法 | 参数 | 返回结果 | 调用方向 |
 |---|---|---|---|
 | Sentry.Exec | request：`[]byte`，编码 ExecRequest；stdinFD/stdoutFD/stderrFD：各 int64 | *ExecSession，error | sentry Kotlin → Go |
+| Sentry.CreateTrace / ListTrace | 创建参数编码 `TraceCreateRequest`；枚举无参数 | 创建返回 error；枚举返回编码 `TraceSessionList` 的 `[]byte` 与 error | sentry Kotlin → Go |
 | Sentry.ExecutorUsage | 无 | `[]byte`，编码 ExecutorUsageSnapshot；error | sentry Kotlin → Go |
 | Sentry.Processes | 无 | `[]byte`，编码 ProcessList；error | sentry Kotlin → Go |
 | Sentry.MemoryUsage | full：bool | `[]byte`，编码 MemoryUsage；error | sentry Kotlin → Go |

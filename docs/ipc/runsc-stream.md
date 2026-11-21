@@ -28,6 +28,7 @@
 | create | `create`（`ContainerConfig`） | `container_id`、`spec_json` 为字符串，`bundle_path` 为可选的 Mac 绝对路径 |
 | start | start_container：`ContainerRef` | container_id：Protobuf string |
 | exec | `exec`（`Exec`） | `container_id` 和共用的 `ExecRequest`（`argv`、`cwd`、`env`），保留空格和空参数 |
+| trace | `trace`（`Trace`） | `container_id` 和单个操作；创建请求使用 `TraceCreateRequest`。事件流格式见 [trace](runsc-grpc.md#trace) |
 | port-forward | `port_forward`（`PortForward`） | `container_id` 和 guest TCP `port`。监听地址及 `--stream` 路径留在 Mac |
 | kill | kill：`Kill` | container_id：Protobuf string；signal：Protobuf int32，Linux 编号；all：Protobuf bool |
 | checkpoint | checkpoint：`Checkpoint` | container_id：Protobuf string；image_path：Protobuf string，Android 目录；leave_running：Protobuf bool |

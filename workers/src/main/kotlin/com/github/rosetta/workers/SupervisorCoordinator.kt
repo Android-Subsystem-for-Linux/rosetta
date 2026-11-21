@@ -4,14 +4,8 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.proto.hosted.ContainerStats
-import com.github.rosetta.proto.hosted.CpuFeatures
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
-import com.github.rosetta.proto.hosted.MemoryUsage
-import com.github.rosetta.proto.hosted.ProcessList
-import com.github.rosetta.proto.hosted.ProfileRequest
-import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
@@ -20,7 +14,6 @@ import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.parcel.ProcessState
-import com.github.rosetta.workers.parcel.SharedByteStream
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
 import com.github.rosetta.workers.parcel.WorkerLaunch
@@ -377,7 +370,7 @@ class SupervisorCoordinator(
         }
     }
 
-    private inner class ContainerBinder(val id: String, val owner: WorkerId?) : IContainer.Stub() {
+    private inner class ContainerBinder(val id: String, val owner: WorkerId?) : SentryContainer() {
         private val listenersMutex = Mutex()
         private val deletionMutex = Mutex()
         private val listeners = mutableListOf<IContainerListener>()
@@ -401,6 +394,9 @@ class SupervisorCoordinator(
             check(row().status != ContainerInfo.STATE_STOPPED) { "Container stopped" }
             return requireNotNull(owner)
         }
+
+        override fun <Result> callSentry(action: (ISentry) -> Result): Result =
+            fromBinder { workers.call(liveOwner(), sentryFactory, action) }
 
         suspend fun notifyExit(code: Int) {
             val targets = listenersMutex.withLock {
@@ -487,85 +483,10 @@ class SupervisorCoordinator(
                 ?.let { Json.decodeFromJsonElement<Map<String, String>?>(it) }.orEmpty()
             ContainerState(record.info, record.sentryPid, record.bundlePath, annotations)
         }
-        override fun processes(): ParcelProtobufMessage<ProcessList> = fromBinder {
-            workers.call(liveOwner(), sentryFactory) { it.processes() }
-        }
-        override fun memoryUsage(full: Boolean): ParcelProtobufMessage<MemoryUsage> = fromBinder {
-            workers.call(liveOwner(), sentryFactory) { it.memoryUsage(full) }
-        }
-        override fun stats(): ParcelProtobufMessage<ContainerStats> = fromBinder {
-            workers.call(liveOwner(), sentryFactory) { it.stats() }
-        }
-        override fun readCgroupControl(
-            controller: String,
-            groupPath: String,
-            name: String,
-        ): String = fromBinder {
-            workers.call(liveOwner(), sentryFactory) {
-                it.readCgroupControl(controller, groupPath, name)
-            }
-        }
-
-        override fun writeCgroupControl(
-            controller: String,
-            groupPath: String,
-            name: String,
-            value: String,
-        ) = fromBinder {
-            workers.call(liveOwner(), sentryFactory) {
-                it.writeCgroupControl(controller, groupPath, name, value)
-            }
-        }
-
-        override fun updatePidsLimit(limit: Long) = fromBinder {
-            workers.call(liveOwner(), sentryFactory) { it.updatePidsLimit(limit) }
-        }
-
-        override fun readFile(path: String, offset: Long, size: Long): SharedByteStream =
-            fromBinder {
-                workers.call(liveOwner(), sentryFactory) { it.readFile(path, offset, size) }
-            }
-
-        override fun dumpStacks(): SharedByteStream =
-            fromBinder { workers.call(liveOwner(), sentryFactory) { it.dumpStacks() } }
-
-        override fun profile(request: ParcelProtobufMessage<ProfileRequest>): SharedByteStream =
-            fromBinder { workers.call(liveOwner(), sentryFactory) { it.profile(request) } }
-
-        override fun metricMetadata(): SharedByteStream =
-            fromBinder { workers.call(liveOwner(), sentryFactory) { it.metricMetadata() } }
-
-        override fun exportMetrics(prefix: String, filter: String): SharedByteStream = fromBinder {
-            workers.call(liveOwner(), sentryFactory) { it.exportMetrics(prefix, filter) }
-        }
-
-        override fun cpuFeatures(): ParcelProtobufMessage<CpuFeatures> = fromBinder {
-            workers.call(liveOwner(), sentryFactory) { it.cpuFeatures() }
-        }
-
-        override fun syscallCompatibility(
-            os: String,
-            arch: String,
-        ): ParcelProtobufMessage<SyscallCompatibility> = fromBinder {
-            workers.call(liveOwner(), sentryFactory) { it.syscallCompatibility(os, arch) }
-        }
-
-        override fun setLogLevel(level: Int) = fromBinder {
-            workers.call(liveOwner(), sentryFactory) { it.setLogLevel(level) }
-        }
-
-        override fun connectLoopbackTcp(port: Int): ParcelFileDescriptor = fromBinder {
-            workers.call(liveOwner(), sentryFactory) { it.connectLoopbackTcp(port) }
-        }
-
         override fun exec(
             request: ParcelProtobufMessage<ExecRequest>,
             stdio: Array<ParcelFileDescriptor?>,
-        ): IExecSession = withStdio(stdio) {
-            fromBinder {
-                workers.call(liveOwner(), sentryFactory) { it.exec(request, stdio) }
-            }
-        }
+        ): IExecSession = withStdio(stdio) { callSentry { it.exec(request, stdio) } }
 
         private fun <Result> withStdio(
             stdio: Array<ParcelFileDescriptor?>,

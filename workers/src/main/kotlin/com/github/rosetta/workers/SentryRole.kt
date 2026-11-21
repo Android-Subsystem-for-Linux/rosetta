@@ -17,6 +17,8 @@ import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.proto.hosted.ProfileRequest
 import com.github.rosetta.proto.hosted.SyscallCompatibility
+import com.github.rosetta.proto.hosted.TraceCreateRequest
+import com.github.rosetta.proto.hosted.TraceSessionList
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage
@@ -229,6 +231,24 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun exportMetrics(prefix: String, filter: String): SharedByteStream =
             fromBinder { adoptStream(requireNative().exportMetrics(prefix, filter)) }
+
+        override fun createTrace(request: ParcelProtobufMessage<TraceCreateRequest>) = fromBinder {
+            requireNative().createTrace(request.protobuf().toByteArray())
+        }
+
+        override fun deleteTrace(name: String) = fromBinder { requireNative().deleteTrace(name) }
+
+        override fun listTrace(): ParcelProtobufMessage<TraceSessionList> = fromBinder {
+            // gomobile delivers a zero-byte Protobuf as null.
+            val encoded = requireNative().listTrace() ?: ByteArray(0)
+            ParcelProtobufMessage(TraceSessionList.parseFrom(encoded))
+        }
+
+        override fun traceMetadata(): SharedByteStream =
+            fromBinder { adoptStream(requireNative().traceMetadata()) }
+
+        override fun streamTrace(): SharedByteStream =
+            fromBinder { adoptStream(requireNative().streamTrace()) }
 
         override fun cpuFeatures(): ParcelProtobufMessage<CpuFeatures> = fromBinder {
             ParcelProtobufMessage(CpuFeatures.parseFrom(requireNative().cpuFeatures()))

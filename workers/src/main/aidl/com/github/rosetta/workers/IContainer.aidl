@@ -10,6 +10,8 @@ import com.github.rosetta.proto.hosted.MemoryUsage;
 import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.proto.hosted.ProfileRequest;
 import com.github.rosetta.proto.hosted.SyscallCompatibility;
+import com.github.rosetta.proto.hosted.TraceCreateRequest;
+import com.github.rosetta.proto.hosted.TraceSessionList;
 import com.github.rosetta.workers.IContainerListener;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.parcel.ContainerState;
@@ -61,6 +63,12 @@ interface IContainer {
     SharedByteStream profile(in ParcelProtobufMessage<ProfileRequest> request);
     SharedByteStream metricMetadata();
     SharedByteStream exportMetrics(String prefix, String filter);
+    /* Trace sessions live in Sentry. Closing a reader does not delete its session. */
+    void createTrace(in ParcelProtobufMessage<TraceCreateRequest> request);
+    void deleteTrace(String name);
+    ParcelProtobufMessage<TraceSessionList> listTrace();
+    SharedByteStream traceMetadata();
+    SharedByteStream streamTrace();
     ParcelProtobufMessage<CpuFeatures> cpuFeatures();
     ParcelProtobufMessage<SyscallCompatibility> syscallCompatibility(String os, String arch);
     /* 双向连接到 guest 127.0.0.1。调用方关闭 socket FD，可用 shutdown(SHUT_WR) 半关闭。 */

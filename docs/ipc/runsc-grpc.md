@@ -91,6 +91,7 @@ runsc help run
 | `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 调用 `IContainer.readFile()`，把运行或暂停容器中的文件原始字节写到 stdout。偏移从 0 开始，长度 0 表示读到 EOF |
 | `debug [--log-level warning\|info\|debug] [--stacks] [--ps] <ID>` | 至少指定一项。调整 Sentry 日志级别，或将 Go goroutine 栈与 guest 进程表写到 stdout。日志级别也可用 0、1、2 |
 | `profile <cpu\|heap\|goroutine\|block\|mutex\|trace> [选项] <ID>` | 调用 `IContainer.profile()`，采集目标容器 Sentry 的 Go 运行时数据 |
+| `trace <create\|delete\|list\|metadata\|stream> [选项] <ID>` | 管理目标 Sentry 的 [gVisor 事件会话](#trace)，不是 Go 运行时的 `profile trace` |
 | `metric-metadata <ID>` | 调用 `IContainer.metricMetadata()`，输出目标 Sentry 注册的 gVisor 指标定义，格式为文本 Protobuf |
 | `export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <表达式>] <ID>` | 调用 `IContainer.exportMetrics()`，按 Prometheus 文本格式输出目标 Sentry 的当前指标 |
 | `metric-server [--listen <Mac 回环地址:端口>] [--exporter-prefix <前缀>]` | 在 Mac 上提供 Prometheus 的 `GET /metrics`，聚合一台 Android 设备上运行或暂停的容器 |
@@ -185,6 +186,16 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 `metric-metadata` 和 `export-metrics` 查询运行或暂停容器的 Sentry，输出经 [SharedByteStream](shared-byte-stream.md) 返回。导出格式的指标名前缀默认为 `runsc_`，过滤表达式匹配加前缀前的 Prometheus 指标名。`sandbox` 标签是容器 ID，累计计数器从 Sentry 进程启动时开始记账。
 
 `runsc --device SERIAL metric-server` 默认在 Mac 的 `127.0.0.1:8080` 监听；`--listen 127.0.0.1:0` 由系统选端口，实际指标 URL 写到 stdout。服务仅接受回环 IP，在前台运行，退出时结束抓取并关闭监听。每次请求重新枚举容器，并合并同名指标的样本。`?runsc-sandbox-metrics-filter=<正则>` 与单容器导出使用相同的匹配口径。设备查询失败、抓取超时或已有抓取进行时返回 HTTP 503，不返回部分结果。不使用 Linux 状态目录，也不提供上游的宿主指标或 profiling 端点。
+
+### trace
+
+`trace metadata <ID>` 从 Android Sentry 列出可用事件点、字段及 sink。`trace create --config <Mac JSON> [--force] <ID>` 创建会话；`trace list <ID>` 列出会话和各 sink 的 `dropped` 计数；`trace delete --name Default <ID>` 结束会话。管理命令针对运行或暂停的容器，会话随原 Sentry 存活，不写数据库或 checkpoint。
+
+配置采用上游会话字段，例如 `{"name":"Default","points":[{"name":"sentry/execve"}],"sinks":[{"name":"remote"}]}`。每个容器支持一个 `Default` 会话与一个 sink：`null` 不交付事件，`remote` 由 Sentry 提供套接字，不接受配置中的 `endpoint`。`remote` 可选的 `retries`、`backoff` 与 `backoff_max` 仍由 gVisor 解释。
+
+`trace stream <ID>` 独占读取 `remote` 事件，stdout 中每条记录为 **4 字节小端长度 + 上游完整数据包**（原 `wire.Header` 与事件 Protobuf）。长度不计自身。关闭读者不删除会话；后续读者可取套接字里尚未转发的事件，不重放已经读走的数据。删除或替换会话后，原读者读完待发事件便收到 EOF；容器退出结束会话和流。
+
+Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等槽位；塞满的非阻塞 Unix 数据包套接字由 gVisor `remote` sink 按原有重试、丢弃和计数规则处理。默认不重试；显式开启重试会让触发事件的任务短暂退避。`trace procfs` 和上游直接连接外部 Unix socket 的模式不在此接口中。
 
 ### CPU 特征与 syscall 表
 

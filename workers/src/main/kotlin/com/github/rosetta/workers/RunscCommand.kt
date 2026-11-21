@@ -95,6 +95,8 @@ internal class RunscCommand(
             container(command.containerId).exportMetrics(command.prefix, command.filter)
         }
 
+        RunscEdgeProto.Start.CommandCase.TRACE -> trace(start.trace)
+
         RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
 
         else -> {
@@ -443,6 +445,44 @@ internal class RunscCommand(
     private suspend fun stream(open: () -> SharedByteStream): Int {
         session.stopInput()
         session.relayOutput(open())
+        return 0
+    }
+
+    private suspend fun trace(request: RunscEdgeProto.Trace): Int {
+        val target = container(request.containerId)
+        session.stopInput()
+        when (request.operationCase) {
+            RunscEdgeProto.Trace.OperationCase.CREATE -> {
+                target.createTrace(ParcelProtobufMessage(request.create))
+                stdout("Trace session \"${request.create.session.name}\" created.\n")
+            }
+
+            RunscEdgeProto.Trace.OperationCase.DELETE_NAME -> {
+                target.deleteTrace(request.deleteName)
+                stdout("Trace session \"${request.deleteName}\" deleted.\n")
+            }
+
+            RunscEdgeProto.Trace.OperationCase.LIST -> {
+                val snapshots = target.listTrace().protobuf()
+                val text = buildString {
+                    appendLine("SESSIONS (${snapshots.sessionsCount})")
+                    for (snapshot in snapshots.sessionsList) {
+                        appendLine("\"${snapshot.name}\"")
+                        for (sink in snapshot.sinksList) {
+                            appendLine("\tSink: \"${sink.name}\", dropped: ${sink.droppedCount}")
+                        }
+                    }
+                }
+                stdout(text)
+            }
+
+            RunscEdgeProto.Trace.OperationCase.METADATA ->
+                session.relayOutput(target.traceMetadata())
+
+            RunscEdgeProto.Trace.OperationCase.STREAM -> session.relayOutput(target.streamTrace())
+
+            RunscEdgeProto.Trace.OperationCase.OPERATION_NOT_SET, null -> error("runsc trace: 缺操作")
+        }
         return 0
     }
 

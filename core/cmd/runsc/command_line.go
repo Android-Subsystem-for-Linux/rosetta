@@ -42,6 +42,7 @@ runsc --version
   read [--offset <偏移>] [--size <字节数>] <容器 ID> <guest 绝对路径>
   debug [--stacks] [--ps] [--log-level warning|info|debug] <容器 ID>
   profile <cpu|heap|goroutine|block|mutex|trace> [选项] <容器 ID>
+  trace <create|delete|list|metadata|stream> [选项] <容器 ID>
   metric-metadata <容器 ID>
   export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <正则表达式>] <容器 ID>
   metric-server [--listen <Mac 回环地址:端口>] [--exporter-prefix <前缀>]
@@ -163,6 +164,8 @@ func (c *commandLine) parseCommand(name string, args []string, global *flag.Flag
 		return c.parseDebug(args)
 	case "profile":
 		return c.parseProfile(args)
+	case "trace":
+		return c.parseTrace(args)
 	case "export-metrics":
 		return c.parseMetricExport(args)
 	case "metric-server":
