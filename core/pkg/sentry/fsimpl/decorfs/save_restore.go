@@ -308,7 +308,7 @@ func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRest
 	fs.inoByKey = make(map[inoKey]uint64)
 	fs.inodeByKey = make(map[inoKey]*inode)
 	ft := fs.vfsfs.FilesystemType().(*FilesystemType)
-	root, err := ft.host.ResolveMount(fs.source, fs.readonly)
+	root, err := ft.host.ResolveMount(fs.source, fs.readonly, fs.layer)
 	if err != nil {
 		return vfs.PrependErrMsg(fmt.Sprintf("failed to resolve mount source %q", fs.source), err)
 	}

@@ -42,6 +42,7 @@ func (f *hostFile) sourceName() (*nameRef, error) {
 		if err != nil {
 			return nil, err
 		}
+		parent.layer = f.layer
 		name := filepath.Base(path)
 		var stat unix.Statx_t
 		err = parent.access(unix.S_IXUSR, func() error {

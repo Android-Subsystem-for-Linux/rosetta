@@ -6,6 +6,7 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/fsutil"
 	"gvisor.dev/gvisor/pkg/hostcompat"
+	"gvisor.dev/gvisor/pkg/log"
 )
 
 type hostDirent struct {
@@ -65,6 +66,9 @@ func (f *hostFile) ReadDir(fd int) ([]hostDirent, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if f.layer {
+		return layerDirents(entries), nil
 	}
 	return entries, nil
 }
@@ -185,7 +189,10 @@ func (f *hostFile) unlink(name string, flags uint32, expected *fileID) error {
 			return err
 		}
 	}
-	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Unlinkat(f.FD(), name, int(flags)) })
+	if f.layer && flags&unix.AT_REMOVEDIR != 0 && entry.file.fileType == unix.S_IFDIR {
+		return f.rmdirLayerLocked(entry.file, name)
+	}
+	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Unlinkat(f.FD(), entry.file.hostName(name), int(flags)) })
 	if op == nil {
 		return err
 	}
@@ -226,6 +233,11 @@ func (f *hostFile) Rename(oldName string, newParent *hostFile, newName string, f
 	if source.file == nil {
 		return unix.ENOENT
 	}
+	// gVisor overlay never moves a whiteout; it only replaces one.
+	replacesWhiteout := target.file != nil && target.file.whiteout
+	if source.file.whiteout || replacesWhiteout && flags&unix.RENAME_EXCHANGE != 0 {
+		return unix.EINVAL
+	}
 	if target.file != nil && flags&unix.RENAME_NOREPLACE != 0 {
 		return unix.EEXIST
 	}
@@ -259,6 +271,15 @@ func (f *hostFile) Rename(oldName string, newParent *hostFile, newName string, f
 	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
 		return dest.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Renameat2(f.FD(), oldName, dest.FD(), newName, uint(flags)) })
 	})
+	if err == nil && replacesWhiteout {
+		// The renamed entry now shadows the whiteout in lookup and enumeration,
+		// so a failed removal leaves a consistent view and the rename stands.
+		if err := dest.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+			return unix.Unlinkat(dest.FD(), target.file.hostName(newName), 0)
+		}); err != nil {
+			log.Warningf("decorfs: removing replaced whiteout %q: %v", newName, err)
+		}
+	}
 	if op == nil {
 		return err
 	}

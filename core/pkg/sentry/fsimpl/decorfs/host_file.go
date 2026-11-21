@@ -19,6 +19,8 @@ type hostFile struct {
 	id       fileID
 	fd       atomic.Int32
 	readonly bool
+	layer    bool // The mount stores overlay metadata in the OCI layer format.
+	whiteout bool // The entry is a .wh. file presented as an overlay whiteout.
 	fileType uint32
 	alias    bool // This reference was obtained through a managed l2s name.
 }
@@ -109,6 +111,10 @@ func (f *hostFile) Stat(fd int, stat *unix.Statx_t) error {
 // together with a host stat of that same pinned inode, so temporary modes and
 // unrelated owners cannot leak.
 func (f *hostFile) applyStatAttributes(stat *unix.Statx_t) error {
+	if f.whiteout {
+		stat.Mode = unix.S_IFCHR | stat.Mode&^unix.S_IFMT
+		stat.Rdev_major, stat.Rdev_minor = 0, 0
+	}
 	if stat.Uid == f.fs.hostUID {
 		stat.Uid = 0
 	}
@@ -295,6 +301,11 @@ func (f *hostFile) StatFS() (linux.Statfs, error) {
 	if err := unix.Fstatfs(f.FD(), &statFS); err != nil {
 		return linux.Statfs{}, err
 	}
+	nameLength := uint64(statFS.Namelen)
+	if f.layer {
+		// Every name in a layer must leave room for its whiteout.
+		nameLength -= uint64(len(whiteoutPrefix))
+	}
 	return linux.Statfs{
 		Type:            linux.V9FS_MAGIC,
 		BlockSize:       statFS.Bsize,
@@ -304,6 +315,6 @@ func (f *hostFile) StatFS() (linux.Statfs, error) {
 		BlocksAvailable: statFS.Bavail,
 		Files:           statFS.Files,
 		FilesFree:       statFS.Ffree,
-		NameLength:      uint64(statFS.Namelen),
+		NameLength:      nameLength,
 	}, nil
 }

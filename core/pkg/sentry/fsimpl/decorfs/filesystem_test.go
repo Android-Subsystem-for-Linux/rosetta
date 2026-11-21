@@ -338,7 +338,7 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer alias.Close()
-	mounted, err := f.fs.ResolveMount(filepath.Join(f.path, "b"), false)
+	mounted, err := f.fs.ResolveMount(filepath.Join(f.path, "b"), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("missing managed object: %v", err)
 	}
-	if _, err := f.fs.ResolveMount(f.fs.body(row), false); err != unix.EACCES {
+	if _, err := f.fs.ResolveMount(f.fs.body(row), false, false); err != unix.EACCES {
 		t.Fatalf("private backing path exported: %v", err)
 	}
 	if stat := f.stat(mounted); stat.Ino != original.id.ino || stat.Nlink != 2 {
