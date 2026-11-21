@@ -21,20 +21,47 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/link/veth"
 	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/icmp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 )
 
-// 地址沿用 slirp4netns 的约定。
+// family 是一个地址族在 eth0 上的地址，沿用 slirp4netns 的约定。
+type family struct {
+	protocol tcpip.NetworkProtocolNumber
+	guest    tcpip.AddressWithPrefix
+	router   tcpip.Address
+	dns      tcpip.Address
+	anywhere tcpip.Subnet
+}
+
 var (
-	guestSubnet   = tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4([4]byte{10, 0, 2, 0}), PrefixLen: 24}
-	guestNetwork  = guestSubnet.Subnet()
-	guestAddress  = tcpip.AddrFrom4([4]byte{10, 0, 2, 100})
-	routerAddress = tcpip.AddrFrom4([4]byte{10, 0, 2, 2})
-	dnsAddress    = tcpip.AddrFrom4([4]byte{10, 0, 2, 3})
+	ipv4Family = family{
+		protocol: ipv4.ProtocolNumber,
+		guest:    tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4([4]byte{10, 0, 2, 100}), PrefixLen: 24},
+		router:   tcpip.AddrFrom4([4]byte{10, 0, 2, 2}),
+		dns:      tcpip.AddrFrom4([4]byte{10, 0, 2, 3}),
+		anywhere: header.IPv4EmptySubnet,
+	}
+	ipv6Family = family{
+		protocol: ipv6.ProtocolNumber,
+		guest:    tcpip.AddressWithPrefix{Address: tcpip.AddrFrom16(netip.MustParseAddr("fd00::100").As16()), PrefixLen: 64},
+		router:   tcpip.AddrFrom16(netip.MustParseAddr("fd00::2").As16()),
+		dns:      tcpip.AddrFrom16(netip.MustParseAddr("fd00::3").As16()),
+		anywhere: header.IPv6EmptySubnet,
+	}
+	families = [...]*family{&ipv4Family, &ipv6Family}
 )
+
+// familyOf 返回 address 所属的地址族。
+func familyOf(address tcpip.Address) *family {
+	if address.Len() == header.IPv6AddressSize {
+		return &ipv6Family
+	}
+	return &ipv4Family
+}
 
 const (
 	gatewayNIC tcpip.NICID = 1
@@ -80,8 +107,8 @@ func Attach(guest *stack.Stack, ports []Port) (*Gateway, error) {
 	}
 	g := &Gateway{
 		stack: stack.New(stack.Options{
-			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
-			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4},
+			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol, arp.NewProtocol},
+			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
 			// 网关栈不进入 checkpoint，它关闭的端点不能留在随内核保存的
 			// 全局 dangling 集合里。
 			ExcludeFromSave: true,
@@ -92,8 +119,8 @@ func Attach(guest *stack.Stack, ports []Port) (*Gateway, error) {
 	}
 	g.ctx, g.stop = context.WithCancel(context.Background())
 	g.tcp.init(g)
-	g.udp.init(g, unix.IPPROTO_UDP, g.deliverUDP)
-	g.ping.init(g, unix.IPPROTO_ICMP, g.deliverEchoReply)
+	g.udp.init(g, true, g.deliverUDP)
+	g.ping.init(g, false, g.deliverEchoReply)
 
 	guestLink, gatewayLink := veth.NewPair(mtu, veth.DefaultBacklogSize)
 	if err := g.stack.CreateNICWithOptions(gatewayNIC, ethernet.NewWithNetworkMTU(gatewayLink), stack.NICOptions{Name: "gateway"}); err != nil {
@@ -125,19 +152,24 @@ func (g *Gateway) configure() error {
 	if err := s.SetSpoofing(gatewayNIC, true); err != nil {
 		return fmt.Errorf("gateway: 源地址伪装: %v", err)
 	}
-	router := tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddressWithPrefix{Address: routerAddress, PrefixLen: guestSubnet.PrefixLen}}
-	if err := s.AddProtocolAddress(gatewayNIC, router, stack.AddressProperties{}); err != nil {
-		return fmt.Errorf("gateway: 地址 %v: %v", router.AddressWithPrefix, err)
+	var routes []tcpip.Route
+	for _, f := range families {
+		router := tcpip.ProtocolAddress{Protocol: f.protocol, AddressWithPrefix: tcpip.AddressWithPrefix{Address: f.router, PrefixLen: f.guest.PrefixLen}}
+		if err := s.AddProtocolAddress(gatewayNIC, router, stack.AddressProperties{}); err != nil {
+			return fmt.Errorf("gateway: 地址 %v: %v", router.AddressWithPrefix, err)
+		}
+		// DNS 地址只用于应答，网关主动连接 guest 时以路由器地址为源。
+		dns := tcpip.ProtocolAddress{Protocol: f.protocol, AddressWithPrefix: f.dns.WithPrefix()}
+		if err := s.AddProtocolAddress(gatewayNIC, dns, stack.AddressProperties{PEB: stack.NeverPrimaryEndpoint}); err != nil {
+			return fmt.Errorf("gateway: 地址 %v: %v", dns.AddressWithPrefix, err)
+		}
+		routes = append(routes, tcpip.Route{Destination: f.guest.Subnet(), NIC: gatewayNIC})
 	}
-	// DNS 地址只用于应答，网关主动连接 guest 时以 10.0.2.2 为源。
-	dns := tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: dnsAddress.WithPrefix()}
-	if err := s.AddProtocolAddress(gatewayNIC, dns, stack.AddressProperties{PEB: stack.NeverPrimaryEndpoint}); err != nil {
-		return fmt.Errorf("gateway: 地址 %v: %v", dns.AddressWithPrefix, err)
-	}
-	s.SetRouteTable([]tcpip.Route{{Destination: guestNetwork, NIC: gatewayNIC}})
+	s.SetRouteTable(routes)
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, g.tcp.handle)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, g.handleUDP)
 	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, g.handleEcho)
+	s.SetTransportProtocolHandler(icmp.ProtocolNumber6, g.handleEcho)
 	return g.serveDNS()
 }
 
@@ -147,12 +179,14 @@ func attachGuest(guest *stack.Stack, link stack.LinkEndpoint) error {
 		link.Close()
 		return fmt.Errorf("gateway: 创建 eth0: %v", err)
 	}
-	address := tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddressWithPrefix{Address: guestAddress, PrefixLen: guestSubnet.PrefixLen}}
-	if err := guest.AddProtocolAddress(nic, address, stack.AddressProperties{}); err != nil {
-		return fmt.Errorf("gateway: eth0 地址 %v: %v", address.AddressWithPrefix, err)
+	for _, f := range families {
+		address := tcpip.ProtocolAddress{Protocol: f.protocol, AddressWithPrefix: f.guest}
+		if err := guest.AddProtocolAddress(nic, address, stack.AddressProperties{}); err != nil {
+			return fmt.Errorf("gateway: eth0 地址 %v: %v", address.AddressWithPrefix, err)
+		}
+		guest.AddRoute(tcpip.Route{Destination: f.guest.Subnet(), NIC: nic})
+		guest.AddRoute(tcpip.Route{Destination: f.anywhere, Gateway: f.router, NIC: nic})
 	}
-	guest.AddRoute(tcpip.Route{Destination: guestNetwork, NIC: nic})
-	guest.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, Gateway: routerAddress, NIC: nic})
 	return nil
 }
 
@@ -244,11 +278,21 @@ const (
 )
 
 func classify(address tcpip.Address) destination {
-	if address == routerAddress || address == dnsAddress {
+	f := familyOf(address)
+	subnet := f.guest.Subnet()
+	switch {
+	case address == f.router || address == f.dns:
 		return local
-	}
-	if address.Len() != header.IPv4AddressSize || guestNetwork.Contains(address) {
+	case subnet.Contains(address):
 		return unroutable
+	}
+	if f == &ipv6Family {
+		// 未指定、回环、链路本地、组播与 IPv4 映射地址不出本地网络。
+		if address == header.IPv6Any || header.IsV6LoopbackAddress(address) || header.IsV6LinkLocalUnicastAddress(address) ||
+			header.IsV6MulticastAddress(address) || header.IsV4MappedAddress(address) {
+			return unroutable
+		}
+		return external
 	}
 	// 0/8、127/8、169.254/16、组播与保留段（含受限广播）不出本地网络。
 	b := address.As4()
@@ -259,18 +303,27 @@ func classify(address tcpip.Address) destination {
 }
 
 func addrPort(address tcpip.Address, port uint16) netip.AddrPort {
-	return netip.AddrPortFrom(netip.AddrFrom4(address.As4()), port)
+	ip, _ := netip.AddrFromSlice(address.AsSlice())
+	return netip.AddrPortFrom(ip, port)
 }
 
-// unreachableCode 把 Android socket 的错误换成路由器为它返回的 ICMP 错误。
-func unreachableCode(err error) (header.ICMPv4Code, bool) {
+// unreachable 是路由器为 Android socket 的错误回给 guest 的 ICMP 不可达原因。
+type unreachable int
+
+const (
+	networkUnreachable unreachable = iota
+	hostUnreachable
+	prohibited
+)
+
+func unreachableReason(err error) (unreachable, bool) {
 	switch {
 	case errors.Is(err, unix.ENETUNREACH), errors.Is(err, unix.ENETDOWN):
-		return header.ICMPv4NetUnreachable, true
+		return networkUnreachable, true
 	case errors.Is(err, unix.EHOSTUNREACH), errors.Is(err, unix.EHOSTDOWN):
-		return header.ICMPv4HostUnreachable, true
+		return hostUnreachable, true
 	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM):
-		return header.ICMPv4AdminProhibited, true
+		return prohibited, true
 	}
 	return 0, false
 }

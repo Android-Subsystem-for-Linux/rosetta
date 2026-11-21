@@ -86,15 +86,15 @@ func (t *tcpNAT) connect(request *tcp.ForwarderRequest) {
 	}
 	defer t.g.releaseSocket()
 	destination := addrPort(id.LocalAddress, id.LocalPort)
-	host, err := t.dialer.DialContext(t.g.ctx, "tcp4", destination.String())
+	host, err := t.dialer.DialContext(t.g.ctx, "tcp", destination.String())
 	if err != nil {
-		code, unreachable := unreachableCode(err)
+		reason, unreachable := unreachableReason(err)
 		switch {
 		case errors.Is(err, unix.ECONNREFUSED):
 			complete(true)
 		case unreachable:
 			complete(false)
-			t.g.sendUnreachable(code, syn)
+			t.g.sendUnreachable(reason, syn)
 		case errors.Is(err, unix.ETIMEDOUT) || t.g.ctx.Err() != nil:
 			complete(false) // 不回包，guest 按自己的重传超时结束。
 		default:

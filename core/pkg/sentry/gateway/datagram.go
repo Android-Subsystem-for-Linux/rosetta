@@ -44,16 +44,17 @@ type flowKey struct {
 // 目的地址无关，过滤依赖对端地址与端口（RFC 4787），对外表现与 Linux 的
 // 源地址伪装一致。
 type datagramNAT struct {
-	g        *Gateway
-	protocol int
-	deliver  func(m *mapping, from netip.AddrPort, message []byte, ttl uint8)
+	g *Gateway
+	// udp 区分 UDP 与 ICMP echo 的映射；socket 的地址族随 guest 的地址。
+	udp     bool
+	deliver func(m *mapping, from netip.AddrPort, message []byte, ttl uint8)
 
 	mu       sync.Mutex
 	mappings map[flowKey]*mapping
 }
 
-func (n *datagramNAT) init(g *Gateway, protocol int, deliver func(*mapping, netip.AddrPort, []byte, uint8)) {
-	n.g, n.protocol, n.deliver = g, protocol, deliver
+func (n *datagramNAT) init(g *Gateway, udp bool, deliver func(*mapping, netip.AddrPort, []byte, uint8)) {
+	n.g, n.udp, n.deliver = g, udp, deliver
 	n.mappings = make(map[flowKey]*mapping)
 }
 
@@ -78,8 +79,8 @@ func (n *datagramNAT) send(key flowKey, to netip.AddrPort, message []byte, pkt *
 	n.mu.Unlock()
 	m.allow(to, now)
 	if err := m.write(message, to); err != nil {
-		if code, ok := unreachableCode(err); ok {
-			n.g.sendUnreachable(code, quote(pkt))
+		if reason, ok := unreachableReason(err); ok {
+			n.g.sendUnreachable(reason, quote(pkt))
 			return
 		}
 		// 发送队列已满等错误按路由器丢包处理。
@@ -92,7 +93,7 @@ func (n *datagramNAT) open(key flowKey, now time.Duration) (*mapping, error) {
 	if !n.g.acquireSocket() {
 		return nil, errSocketLimit
 	}
-	file, err := n.socket()
+	file, err := n.socket(familyOf(key.guest) == &ipv6Family)
 	if err != nil {
 		n.g.releaseSocket()
 		return nil, err
@@ -112,14 +113,22 @@ func (n *datagramNAT) open(key flowKey, now time.Duration) (*mapping, error) {
 	return m, nil
 }
 
-func (n *datagramNAT) socket() (*os.File, error) {
-	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, n.protocol)
+// socket 打开一个报告收到的 TTL 或跳数限制的数据报 socket。
+func (n *datagramNAT) socket(v6 bool) (*os.File, error) {
+	domain, protocol, level, option := unix.AF_INET, unix.IPPROTO_ICMP, unix.IPPROTO_IP, unix.IP_RECVTTL
+	if v6 {
+		domain, protocol, level, option = unix.AF_INET6, unix.IPPROTO_ICMPV6, unix.IPPROTO_IPV6, unix.IPV6_RECVHOPLIMIT
+	}
+	if n.udp {
+		protocol = unix.IPPROTO_UDP
+	}
+	fd, err := unix.Socket(domain, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, protocol)
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_RECVTTL, 1); err != nil {
+	if err := unix.SetsockoptInt(fd, level, option, 1); err != nil {
 		_ = unix.Close(fd) // 尚未使用的 socket。
-		return nil, fmt.Errorf("IP_RECVTTL: %w", err)
+		return nil, fmt.Errorf("接收 TTL 选项 %d/%d: %w", level, option, err)
 	}
 	return os.NewFile(uintptr(fd), "gateway"), nil
 }
@@ -211,15 +220,15 @@ func (m *mapping) close() {
 }
 
 func (m *mapping) timeout() time.Duration {
-	return m.age.timeout(m.nat.protocol == unix.IPPROTO_UDP)
+	return m.age.timeout(m.nat.udp)
 }
 
 func (m *mapping) deadline() time.Time {
-	return m.nat.g.epoch.Add(m.age.expiry(m.nat.protocol == unix.IPPROTO_UDP))
+	return m.nat.g.epoch.Add(m.age.expiry(m.nat.udp))
 }
 
 func (m *mapping) peer(address netip.Addr, port uint16) netip.AddrPort {
-	if m.nat.protocol != unix.IPPROTO_UDP {
+	if !m.nat.udp {
 		port = 0
 	}
 	return netip.AddrPortFrom(address, port)
@@ -258,7 +267,10 @@ func (m *mapping) accept(from netip.AddrPort, now time.Duration) bool {
 // write 不阻塞地发送：在 veth 的投递 goroutine 上运行，socket 发送队列
 // 满时返回 EAGAIN，由调用者丢包。
 func (m *mapping) write(message []byte, to netip.AddrPort) error {
-	address := &unix.SockaddrInet4{Port: int(to.Port()), Addr: to.Addr().As4()}
+	var address unix.Sockaddr = &unix.SockaddrInet6{Port: int(to.Port()), Addr: to.Addr().As16()}
+	if to.Addr().Is4() {
+		address = &unix.SockaddrInet4{Port: int(to.Port()), Addr: to.Addr().As4()}
+	}
 	var sendErr error
 	if err := m.conn.Write(func(fd uintptr) bool {
 		sendErr = unix.Sendto(int(fd), message, unix.MSG_DONTWAIT, address)
@@ -297,25 +309,31 @@ func (m *mapping) receive() {
 			log.Debugf("gateway: %v:%d 的 Android socket: %v", m.key.guest, m.key.id, recvErr)
 			return
 		}
-		source, ok := from.(*unix.SockaddrInet4)
-		if !ok {
+		var peer netip.AddrPort
+		switch source := from.(type) {
+		case *unix.SockaddrInet4:
+			peer = m.peer(netip.AddrFrom4(source.Addr), uint16(source.Port))
+		case *unix.SockaddrInet6:
+			peer = m.peer(netip.AddrFrom16(source.Addr), uint16(source.Port))
+		default:
 			continue
 		}
-		peer := m.peer(netip.AddrFrom4(source.Addr), uint16(source.Port))
 		if m.accept(peer, m.nat.g.now()) {
 			m.nat.deliver(m, peer, buf[:size], receivedTTL(oob[:oobSize]))
 		}
 	}
 }
 
-// receivedTTL 返回经网关这一跳之后的 TTL。
+// receivedTTL 返回经网关这一跳之后的 TTL 或跳数限制。
 func receivedTTL(oob []byte) uint8 {
 	for len(oob) > 0 {
 		hdr, data, rest, err := unix.ParseOneSocketControlMessage(oob)
 		if err != nil {
 			break
 		}
-		if hdr.Level == unix.IPPROTO_IP && hdr.Type == unix.IP_TTL && len(data) >= 4 {
+		ttl := (hdr.Level == unix.IPPROTO_IP && hdr.Type == unix.IP_TTL) ||
+			(hdr.Level == unix.IPPROTO_IPV6 && hdr.Type == unix.IPV6_HOPLIMIT)
+		if ttl && len(data) >= 4 {
 			return uint8(max(int32(binary.NativeEndian.Uint32(data))-1, 1))
 		}
 		oob = rest
@@ -342,9 +360,19 @@ func (g *Gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 
 // handleEcho 经 Android 的 ICMP 数据报 socket 转发 guest 的 echo 请求。
 func (g *Gateway) handleEcho(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
-	request := header.ICMPv4(pkt.TransportHeader().Slice())
-	if request.Type() != header.ICMPv4Echo {
-		return false
+	var ident uint16
+	if pkt.NetworkProtocolNumber == header.IPv6ProtocolNumber {
+		request := header.ICMPv6(pkt.TransportHeader().Slice())
+		if request.Type() != header.ICMPv6EchoRequest {
+			return false
+		}
+		ident = request.Ident()
+	} else {
+		request := header.ICMPv4(pkt.TransportHeader().Slice())
+		if request.Type() != header.ICMPv4Echo {
+			return false
+		}
+		ident = request.Ident()
 	}
 	switch classify(id.LocalAddress) {
 	case local:
@@ -355,7 +383,7 @@ func (g *Gateway) handleEcho(id stack.TransportEndpointID, pkt *stack.PacketBuff
 	// Android 内核把标识符改写为 socket 的端口，应答时换回 guest 的值。
 	message := stack.PayloadSince(pkt.TransportHeader())
 	defer message.Release()
-	g.ping.send(flowKey{guest: id.RemoteAddress, id: request.Ident()}, addrPort(id.LocalAddress, 0), message.AsSlice(), pkt)
+	g.ping.send(flowKey{guest: id.RemoteAddress, id: ident}, addrPort(id.LocalAddress, 0), message.AsSlice(), pkt)
 	return true
 }
 
@@ -364,14 +392,22 @@ func (g *Gateway) deliverUDP(m *mapping, from netip.AddrPort, payload []byte, tt
 	header.UDP(hdr[:]).Encode(&header.UDPFields{
 		SrcPort: from.Port(), DstPort: m.key.id, Length: uint16(header.UDPMinimumSize + len(payload)),
 	})
-	g.writeToGuest(tcpip.AddrFrom4(from.Addr().As4()), m.key.guest, header.UDPProtocolNumber, ttl, hdr[:], payload)
+	g.writeToGuest(tcpip.AddrFromSlice(from.Addr().AsSlice()), m.key.guest, header.UDPProtocolNumber, ttl, hdr[:], payload)
 }
 
+// deliverEchoReply 把 Android ping socket 收到的 echo 应答交给 guest；
+// ICMPv4 与 ICMPv6 的 echo 首部都是 8 字节。
 func (g *Gateway) deliverEchoReply(m *mapping, from netip.AddrPort, message []byte, ttl uint8) {
 	if len(message) < header.ICMPv4MinimumSize {
 		return
 	}
-	reply := header.ICMPv4(message[:header.ICMPv4MinimumSize])
-	reply.SetIdent(m.key.id)
-	g.writeToGuest(tcpip.AddrFrom4(from.Addr().As4()), m.key.guest, header.ICMPv4ProtocolNumber, ttl, reply, message[header.ICMPv4MinimumSize:])
+	reply, payload := message[:header.ICMPv4MinimumSize], message[header.ICMPv4MinimumSize:]
+	protocol := header.ICMPv4ProtocolNumber
+	if from.Addr().Is6() {
+		header.ICMPv6(reply).SetIdent(m.key.id)
+		protocol = header.ICMPv6ProtocolNumber
+	} else {
+		header.ICMPv4(reply).SetIdent(m.key.id)
+	}
+	g.writeToGuest(tcpip.AddrFromSlice(from.Addr().AsSlice()), m.key.guest, protocol, ttl, reply, payload)
 }

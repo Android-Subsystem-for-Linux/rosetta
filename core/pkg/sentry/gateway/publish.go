@@ -22,7 +22,7 @@ import (
 func (g *Gateway) publish(ports []Port) error {
 	config := net.ListenConfig{KeepAlive: -1}
 	for _, port := range ports {
-		target := tcpip.FullAddress{NIC: gatewayNIC, Addr: guestAddress, Port: port.Guest}
+		target := tcpip.FullAddress{NIC: gatewayNIC, Addr: ipv4Family.guest.Address, Port: port.Guest}
 		switch port.Protocol {
 		case "tcp":
 			listener, err := config.Listen(g.ctx, "tcp", port.Host.String())

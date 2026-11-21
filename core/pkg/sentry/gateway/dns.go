@@ -18,7 +18,6 @@ import (
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
-	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 )
 
 const (
@@ -31,22 +30,24 @@ const (
 	dnsIdleTimeout = 10 * time.Second
 )
 
-// serveDNS 在 10.0.2.3:53 的 UDP 与 TCP 上应答 guest 的查询。Android 的
-// getaddrinfo/getnameinfo 经 netd 解析，系统的私有 DNS 与 VPN 设置照常
-// 生效；它们只提供地址与反向名称，因此只回答 A、AAAA 与 PTR。
+// serveDNS 在 10.0.2.3 与 fd00::3 的 53 端口上以 UDP 与 TCP 应答 guest 的
+// 查询。Android 的 getaddrinfo/getnameinfo 经 netd 解析，系统的私有 DNS 与
+// VPN 设置照常生效；它们只提供地址与反向名称，因此只回答 A、AAAA 与 PTR。
 func (g *Gateway) serveDNS() error {
-	address := tcpip.FullAddress{NIC: gatewayNIC, Addr: dnsAddress, Port: 53}
-	conn, err := gonet.DialUDP(g.stack, &address, nil, ipv4.ProtocolNumber)
-	if err != nil {
-		return fmt.Errorf("gateway: DNS UDP 端点: %w", err)
-	}
-	listener, err := gonet.ListenTCP(g.stack, address, ipv4.ProtocolNumber)
-	if err != nil {
-		_ = conn.Close() // 尚未使用的端点。
-		return fmt.Errorf("gateway: DNS TCP 端点: %w", err)
-	}
-	if !g.spawn(func() { g.serveDNSUDP(conn) }) || !g.spawn(func() { g.serveDNSTCP(listener) }) {
-		return errClosing
+	for _, f := range families {
+		address := tcpip.FullAddress{NIC: gatewayNIC, Addr: f.dns, Port: 53}
+		conn, err := gonet.DialUDP(g.stack, &address, nil, f.protocol)
+		if err != nil {
+			return fmt.Errorf("gateway: DNS UDP 端点 %v: %w", f.dns, err)
+		}
+		listener, err := gonet.ListenTCP(g.stack, address, f.protocol)
+		if err != nil {
+			_ = conn.Close() // 尚未使用的端点。
+			return fmt.Errorf("gateway: DNS TCP 端点 %v: %w", f.dns, err)
+		}
+		if !g.spawn(func() { g.serveDNSUDP(conn) }) || !g.spawn(func() { g.serveDNSTCP(listener) }) {
+			return errClosing
+		}
 	}
 	return nil
 }
