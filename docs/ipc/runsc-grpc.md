@@ -71,6 +71,7 @@ runsc help run
 | 设备优先级 | 显式 `--device` 优先于 `ANDROID_SERIAL`；均未指定时由 adb 选择唯一设备，多设备歧义或不可用设备直接报错 |
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
+| `sandboxexec --rootfs <Android 目录> --options <Mac 文件> [--cwd <guest 目录>] -- <guest 程序> [参数…]` | 从上游 `SandboxOptions` 启动分离容器，成功后输出一行容器 ID |
 | `create --bundle <目录> <ID>` | 读取同一 bundle 格式，创建容器但不执行 init；成功返回后记录与 Sentry 由 Supervisor 持有 |
 | `port-forward [--stream <Mac Unix socket>] <ID> [本机端口:]guest端口` | 通过 [TCP 转发](#port-forward) 访问容器回环端口 |
 | `start <ID>` | 启动已创建容器并返回 0；不等待 init，也不自动删除容器 |
@@ -125,6 +126,12 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 ### spec
 
 `spec` 用 OCI 类型生成起始配置：UID/GID 为 0、terminal 为 false、rootfs 只读，挂载 `/proc`、`/dev`、`/dev/pts` 与可写的 `/tmp`。PATH 包含标准 bin/sbin 目录，其他配置可直接编辑 JSON。rootfs 和程序由调用方事先提供，见 [rootfs](../runtime/rootfs.md)；Android 路径不会在 Mac 上查询或改写。参数错误退出 2，文件创建或写入错误退出 1，成功静默退出 0。
+
+### sandboxexec
+
+Mac 从 `--options` 读取上游 `SandboxOptions`（textproto 或二进制 Protobuf），生成 OCI 配置并沿用 `run --detach`。必须显式传入 Android 上的只读 rootfs 和 guest 程序绝对路径。`host_mount` 的源是 Android 绝对路径，默认只读；显式设置 `options.passthrough` 才允许写回。`sandbox_tmpfs_mount` 创建独立的临时文件系统。环境默认不从 Mac 继承；`value`、`FORWARD`、`UNSET` 按配置顺序应用，`FORWARD` 仅查找指定的 Mac 环境变量。
+
+成功只输出容器 ID，不返回 Linux sandbox PID 或控制 socket。调用方通过 `exec`、`wait` 和 `delete` 管理容器。stdio 遵守分离模式；外部联网、端口映射、域名规则、`stdout_file`、`stderr_file`、`debug_options` 和 `start_timeout_ms` 会被拒绝。
 
 ### 分离模式
 

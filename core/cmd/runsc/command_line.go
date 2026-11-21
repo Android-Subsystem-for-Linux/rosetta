@@ -21,6 +21,7 @@ runsc --version
 命令:
   spec [--bundle <目录>] --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]
   do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数...]
+  sandboxexec --rootfs <Android 绝对路径> --options <Mac 文件> [--cwd <guest 目录>] [--] <程序> [参数...]
   run [--bundle <目录>] [--detach] <容器 ID>
   create [--bundle <目录>] <容器 ID>
   start <容器 ID>
@@ -61,6 +62,7 @@ type commandLine struct {
 	local        func() error
 	forward      *portForward
 	metricServer *metricServer
+	retainedID   string
 }
 
 func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
@@ -68,6 +70,7 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	c.stdoutPath = ""
 	c.forward = nil
 	c.metricServer = nil
+	c.retainedID = ""
 	flags := flag.NewFlagSet("runsc", flag.ContinueOnError)
 	flags.Func("device", "adb 设备`序列号`；优先于 ANDROID_SERIAL，缺省由 adb 选择", func(value string) error {
 		if value == "" {
@@ -121,6 +124,8 @@ func (c *commandLine) parseCommand(name string, args []string, global *flag.Flag
 		return nil, nil
 	case "do":
 		return c.parseDo(args)
+	case "sandboxexec":
+		return c.parseSandboxExec(args)
 	case "statefile":
 		return nil, c.parseStatefile(args)
 	case "run":

@@ -259,7 +259,14 @@ func run() (code int) {
 		return command.forward.run(ctx, command.device, start)
 	}
 	session := &edge{start: start, stdin: os.Stdin, stdout: output, stderr: os.Stderr}
-	return session.run(ctx, command.device)
+	code = session.run(ctx, command.device)
+	if code == 0 && command.retainedID != "" {
+		if _, err := fmt.Fprintln(output, command.retainedID); err != nil {
+			fmt.Fprintf(os.Stderr, "runsc: 容器 %q 已启动，但无法输出 ID: %v\n", command.retainedID, err)
+			return 1
+		}
+	}
+	return code
 }
 
 func (e *edge) run(ctx context.Context, serial string) int {
