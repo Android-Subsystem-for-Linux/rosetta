@@ -21,7 +21,7 @@ flowchart TB
 | Sentry / decorfs | 使用通用 OCI root/bind；不根据路径安装、补齐或覆盖程序 |
 | Sentry / VFS | 执行普通 guest 文件操作、权限与 ELF 装载；不认识 App 的示例内容 |
 
-App 示例使用 `<filesDir>/rootfs`。控制台运行命令前，App 作为调用方从 APK 自带资源写入示例 BusyBox、常用 applet 链接与基础目录；已存在的文件保持原样。Sentry/decorfs 不参与该准备过程，文件缺失与权限错误按正常路径返回，已有程序和虚拟属性不会在挂载前被重置。
+App 示例使用 `<filesDir>/rootfs`。控制台运行命令前，App 作为调用方从 APK 自带资源写入示例 BusyBox、常用 applet 链接（含 `ip`、`nc`、`nslookup`、`ping`、`wget`）、指向[网关 DNS](network.md#dns) 的 `/etc/resolv.conf` 与基础目录；已存在的文件保持原样。Sentry/decorfs 不参与该准备过程，文件缺失与权限错误按正常路径返回，已有程序和虚拟属性不会在挂载前被重置。
 
 进入 guest 后，安装工具通过普通 create/write/chmod/rename 等操作管理文件，沿用 decorfs 的创建、属性与名称语义。完整内容替换由创建临时文件、写入、rename 完成，不增加整文件字节参数或软件专用 FFI。
 

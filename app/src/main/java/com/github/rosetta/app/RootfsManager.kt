@@ -13,10 +13,13 @@ object RootfsManager {
     private val exampleFiles = listOf(
         "etc/hostname" to "rosetta\n",
         "etc/motd" to "欢迎使用 Rosetta\n",
+        // 容器网关在 10.0.2.3 提供 DNS。
+        "etc/resolv.conf" to "nameserver 10.0.2.3\n",
     )
     private val exampleApplets = listOf(
-        "cat", "cp", "date", "echo", "env", "false", "hostname", "id", "ls", "mkdir",
-        "mv", "ps", "pwd", "readlink", "rm", "sh", "sleep", "stat", "touch", "true", "uname",
+        "cat", "cp", "date", "echo", "env", "false", "hostname", "id", "ip", "ls", "mkdir",
+        "mv", "nc", "nslookup", "ping", "ps", "pwd", "readlink", "rm", "sh", "sleep", "stat",
+        "touch", "true", "uname", "wget",
     )
 
     fun location(context: Context): File = File(context.filesDir, "rootfs")
