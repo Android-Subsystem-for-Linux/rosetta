@@ -70,6 +70,7 @@ runsc help run
 | 全局 `--device <序列号>` | 放在子命令前，只影响这次 CLI 的 adb 连接，不进入 OCI 或 gRPC 业务消息 |
 | 设备优先级 | 显式 `--device` 优先于 `ANDROID_SERIAL`；均未指定时由 adb 选择唯一设备，多设备歧义或不可用设备直接报错 |
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
+| 全局 `--network sandbox\|none` | 放在子命令前，把 `dev.gvisor.flag.network` 写入 `run`、`create`、`restore`、`do`、`bwrap` 与 `sandboxexec` 提交的 OCI annotations；配置里已有不同取值时报错。未指定时按配置，没有时为 `sandbox`，见[容器网络](../runtime/network.md#网络模式) |
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
 | `sandboxexec --rootfs <Android 目录> --options <Mac 文件> [--cwd <guest 目录>] -- <guest 程序> [参数…]` | 从上游 `SandboxOptions` 启动分离容器，成功后输出一行容器 ID |
 | `bwrap (--bind\|--ro-bind) <Android 根目录> / [选项] -- <guest 程序> [参数…]` | 将支持的 bubblewrap 挂载、工作目录和环境选项转成 OCI，按前台模式执行 |
@@ -106,7 +107,7 @@ runsc help run
 | 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 在本机输出用法并退出 0。`help platforms` 与 `help syscalls` 沿用上游拼写查询设备 |
 | 参数错误 | 未知选项、错误位置、缺值或多余参数在本机报错并退出 2；运行或连接错误退出 1，guest 退出码沿原路径返回 |
 
-本项目只接受实际支持的选项。上游的 `--platform`、`--network`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。
+本项目只接受实际支持的选项。上游的 `--platform`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，`--network=host` 同样报错，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。
 
 bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路径仍按原契约解释，宿主文件路径指向 Android，CLI 不猜测或自动改写成本机路径。信号名和数值采用 **Linux ABI**，不使用 Darwin 的信号编号。CLI、runner 与被测产物同次发布，没有设备版 CLI。
 
@@ -133,7 +134,7 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 
 Mac 从 `--options` 读取上游 `SandboxOptions`（textproto 或二进制 Protobuf），生成 OCI 配置并沿用 `run --detach`。必须显式传入 Android 上的只读 rootfs 和 guest 程序绝对路径。`host_mount` 的源是 Android 绝对路径，默认只读；显式设置 `options.passthrough` 才允许写回。`sandbox_tmpfs_mount` 创建独立的临时文件系统。环境默认不从 Mac 继承；`value`、`FORWARD`、`UNSET` 按配置顺序应用，`FORWARD` 仅查找指定的 Mac 环境变量。
 
-成功只输出容器 ID，不返回 Linux sandbox PID 或控制 socket。调用方通过 `exec`、`wait` 和 `delete` 管理容器。stdio 遵守分离模式；外部联网、端口映射、域名规则、`stdout_file`、`stderr_file`、`debug_options` 和 `start_timeout_ms` 会被拒绝。
+成功只输出容器 ID，不返回 Linux sandbox PID 或控制 socket。调用方通过 `exec`、`wait` 和 `delete` 管理容器。stdio 遵守分离模式。给出 `networking_options` 时与上游一致：`enable_external_networking` 选择 `sandbox` 或 `none` 网络，`port_mappings` 发布在 Android 的 `127.0.0.1` 上且要求开启外部网络，见[容器网络](../runtime/network.md#发布端口)；域名规则、`stdout_file`、`stderr_file`、`debug_options` 和 `start_timeout_ms` 会被拒绝。
 
 ### bwrap
 

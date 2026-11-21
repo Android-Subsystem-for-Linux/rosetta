@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,9 +14,10 @@ import (
 	"strings"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 )
 
-const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
+const commandUsage = `runsc [--device <序列号>] [--network sandbox|none] <命令> [选项] [参数]
 runsc --version
 
 命令:
@@ -65,6 +67,8 @@ type commandLine struct {
 	forward      *portForward
 	metricServer *metricServer
 	retainedID   string
+	// network 是全局 --network 的取值，空表示未指定。
+	network string
 }
 
 func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
@@ -73,6 +77,7 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	c.forward = nil
 	c.metricServer = nil
 	c.retainedID = ""
+	c.network = ""
 	flags := flag.NewFlagSet("runsc", flag.ContinueOnError)
 	flags.Func("device", "adb 设备`序列号`；优先于 ANDROID_SERIAL，缺省由 adb 选择", func(value string) error {
 		if value == "" {
@@ -82,6 +87,13 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return nil
 	})
 	version := flags.Bool("version", false, "显示本机 runsc 的源码版本和 OCI 规范版本")
+	flags.Func("network", "新容器的网络：sandbox 经 NAT 网关出网，none 只有回环；缺省按 OCI annotation，没有时为 sandbox", func(value string) error {
+		if _, err := gateway.ParseNetwork(value); err != nil {
+			return err
+		}
+		c.network = value
+		return nil
+	})
 	args, err := c.parseFlags(flags, args, commandUsage)
 	if err != nil {
 		return nil, err
@@ -313,7 +325,51 @@ func (c *commandLine) readBundle(name, bundle string, args []string) (*runscpb.C
 	if err != nil {
 		return nil, fmt.Errorf("runsc %s: 读取配置 %q: %w", name, path, err)
 	}
+	if c.network != "" {
+		if spec, err = c.setBundleNetwork(spec); err != nil {
+			return nil, fmt.Errorf("runsc %s: %q: %w", name, path, err)
+		}
+	}
 	return &runscpb.ContainerConfig{ContainerId: id, SpecJson: string(spec), BundlePath: &bundlePath}, nil
+}
+
+// setBundleNetwork 把 --network 写入 config.json 的 annotations，其余字段
+// 原样保留。
+func (c *commandLine) setBundleNetwork(spec []byte) ([]byte, error) {
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(spec, &document); err != nil {
+		return nil, err
+	}
+	var annotations map[string]string
+	if raw, ok := document["annotations"]; ok {
+		if err := json.Unmarshal(raw, &annotations); err != nil {
+			return nil, fmt.Errorf("annotations: %w", err)
+		}
+	}
+	annotations, err := c.networkAnnotations(annotations)
+	if err != nil {
+		return nil, err
+	}
+	if document["annotations"], err = json.Marshal(annotations); err != nil {
+		return nil, err
+	}
+	return json.Marshal(document)
+}
+
+// networkAnnotations 返回加入 --network 后的 annotations；与配置中已有的
+// 取值不同时报错。
+func (c *commandLine) networkAnnotations(annotations map[string]string) (map[string]string, error) {
+	if c.network == "" {
+		return annotations, nil
+	}
+	if value, ok := annotations[gateway.NetworkAnnotation]; ok && value != c.network {
+		return nil, fmt.Errorf("--network=%s 与 annotation %s=%s 冲突", c.network, gateway.NetworkAnnotation, value)
+	}
+	if annotations == nil {
+		annotations = make(map[string]string, 1)
+	}
+	annotations[gateway.NetworkAnnotation] = c.network
+	return annotations, nil
 }
 
 func (c *commandLine) parseKill(args []string) (*runscpb.Start, error) {

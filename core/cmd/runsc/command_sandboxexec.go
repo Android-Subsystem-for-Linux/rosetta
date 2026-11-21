@@ -5,12 +5,15 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"math"
+	"net/netip"
 	"os"
 	"path"
 	"slices"
 	"strings"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
@@ -83,13 +86,56 @@ func hasUnknownFields(message protoreflect.Message) bool {
 	return unknown
 }
 
+// applyNetworkingOptions 与上游一致：给出 networking_options 时按
+// enable_external_networking 选择 sandbox 或 none。端口映射监听 Android
+// 的 127.0.0.1。
+func applyNetworkingOptions(spec *specs.Spec, net *sandboxpb.NetworkingOptions) error {
+	if len(net.DomainAllowlist)+len(net.DomainDenylist) != 0 {
+		return errors.New("不支持域名规则")
+	}
+	if len(net.PortMappings) != 0 && !net.EnableExternalNetworking {
+		return errors.New("端口映射需要 enable_external_networking")
+	}
+	if spec.Annotations == nil {
+		spec.Annotations = make(map[string]string, 2)
+	}
+	spec.Annotations[gateway.NetworkAnnotation] = "none"
+	if net.EnableExternalNetworking {
+		spec.Annotations[gateway.NetworkAnnotation] = "sandbox"
+	}
+	var ports []string
+	for _, mapping := range net.PortMappings {
+		if mapping.HostPort == 0 || mapping.HostPort > math.MaxUint16 || mapping.SandboxPort == 0 || mapping.SandboxPort > math.MaxUint16 {
+			return fmt.Errorf("端口映射 %d:%d 超出 1 到 65535", mapping.HostPort, mapping.SandboxPort)
+		}
+		port := gateway.Port{
+			Protocol: "tcp",
+			Host:     netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(mapping.HostPort)),
+			Guest:    uint16(mapping.SandboxPort),
+		}
+		switch mapping.PortMappingType {
+		case sandboxpb.PortMapping_PORT_MAPPING_TYPE_TCP:
+		case sandboxpb.PortMapping_PORT_MAPPING_TYPE_UDP:
+			port.Protocol = "udp"
+		default:
+			return fmt.Errorf("端口映射类型 %v 不支持", mapping.PortMappingType)
+		}
+		ports = append(ports, port.String())
+	}
+	if len(ports) != 0 {
+		spec.Annotations[gateway.PortsAnnotation] = strings.Join(ports, ",")
+	}
+	return nil
+}
+
 func (c *commandLine) applySandboxOptions(spec *specs.Spec, opts *sandboxpb.SandboxOptions) error {
 	if opts.StdoutFile != "" || opts.StderrFile != "" || opts.DebugOptions != nil || opts.StartTimeoutMs != 0 {
 		return errors.New("不支持 stdout_file、stderr_file、debug_options 或 start_timeout_ms")
 	}
-	if net := opts.NetworkingOptions; net != nil && (net.EnableExternalNetworking ||
-		len(net.PortMappings)+len(net.DomainAllowlist)+len(net.DomainDenylist) != 0) {
-		return errors.New("仅支持容器默认回环网络，不支持外网、端口映射或域名规则")
+	if net := opts.NetworkingOptions; net != nil {
+		if err := applyNetworkingOptions(spec, net); err != nil {
+			return err
+		}
 	}
 	environment := make(map[string]string, len(opts.EnvVars))
 	for _, env := range opts.EnvVars {

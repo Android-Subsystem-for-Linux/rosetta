@@ -71,6 +71,11 @@ func (s *specCommand) spec() specs.Spec {
 }
 
 func (c *commandLine) runSpec(name string, spec specs.Spec, detach bool) (*runscpb.Start, error) {
+	annotations, err := c.networkAnnotations(spec.Annotations)
+	if err != nil {
+		return nil, fmt.Errorf("runsc %s: %w", name, err)
+	}
+	spec.Annotations = annotations
 	data, err := json.Marshal(spec)
 	if err != nil {
 		return nil, fmt.Errorf("runsc %s: 编码配置: %w", name, err)

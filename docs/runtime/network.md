@@ -22,6 +22,7 @@ flowchart LR
 | 输入 | 取值 |
 |---|---|
 | OCI annotation `dev.gvisor.flag.network` | `sandbox`（缺省）：lo 加经网关出网的 eth0；`none`：只有 lo。`host` 报错，App UID 不能接管 Android 网卡 |
+| Mac CLI 全局 `--network sandbox\|none` | 写入新容器的这个 annotation；与配置中的不同值冲突时报错，见 [CLI](../ipc/runsc-grpc.md#命令与路径) |
 | `dev.rosetta.network.extra-nics` | 只能与 `none` 一起使用，eth0 的名字归网关，见[虚拟网卡](kernel-capabilities.md#虚拟网卡) |
 | `dev.rosetta.network.ports` | 只能与 `sandbox` 一起使用，见[发布端口](#发布端口) |
 
@@ -73,6 +74,8 @@ UDP 与 ping 的映射按 Linux nf_conntrack 的缺省值老化：没有应答�
 | UDP | 每个 Android 客户端对应网关上一个到 guest 服务的端点，老化规则与 UDP 映射相同 |
 | 从 Mac 访问 | 再用 `adb forward tcp:8080 tcp:8080`；只访问 guest 回环端口时用 [port-forward](../ipc/runsc-grpc.md#port-forward) |
 
+`runsc sandboxexec` 把上游 `networking_options` 换成这两个 annotation：`enable_external_networking` 选择 `sandbox` 或 `none`，`port_mappings` 发布在 Android 的 `127.0.0.1` 上，域名规则报错，见 [sandboxexec](../ipc/runsc-grpc.md#sandboxexec)。
+
 ## 资源与生命周期
 
 | 项目 | 规则 |
@@ -94,5 +97,6 @@ UDP 与 ping 的映射按 Linux nf_conntrack 的缺省值老化：没有应答�
 
 | 位置 | 职责 |
 |---|---|
-| `core/pkg/sentry/gateway` | 网关：地址与转发（`gateway.go`、`tcp.go`、`datagram.go`、`packet.go`）、DNS（`dns.go`）、发布端口（`publish.go`）、TCP 双向转发（`relay.go`，port-forward 共用）、annotation 解析（`config.go`） |
+| `core/pkg/sentry/gateway` | 网关：地址与转发（`gateway.go`、`tcp.go`、`datagram.go`、`packet.go`）、DNS（`dns.go`）、发布端口（`publish.go`）、TCP 双向转发（`relay.go`，port-forward 共用）、annotation 解析（`config.go`，Mac CLI 共用） |
 | `core/pkg/sentry/boot/network.go` | 为初始网络命名空间创建 lo 与网关；restore 时重建 |
+| `core/cmd/runsc` | `--network` 与 `sandboxexec` 的网络选项 |
