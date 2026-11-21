@@ -23,7 +23,7 @@ flowchart LR
 | 计数 | 承载对象在所属桶只有一个槽，`object[16]` + `links`，键是原 dev/ino；同一槽也保存 owner 与 xattr |
 | guest 看到的 nlink | `真实 nlink − 1 个承载目录项 + links`；原生与模拟硬链接可以混用 |
 | 呈现 | 类型、dev/ino、open、getdents、readlink 和 FD 语义都是原对象，不泄露内部软链接；原对象本身是用户软链接时，readlink 返回其原内容 |
-| 分区 | 不按容器、rootfs 或挂载源分区。容器启停、删除和 Supervisor 更替都不清除承载对象或计数，App 与 Supervisor 没有管理接口 |
+| 分区 | 不按容器、rootfs 或挂载源分区。容器启停、删除和 Supervisor 更替都不清除承载对象或计数；删除名字的调用方经 decorfs 删除，见[宿主侧调用方](implementation.md#宿主侧调用方) |
 
 ## 首次转换
 

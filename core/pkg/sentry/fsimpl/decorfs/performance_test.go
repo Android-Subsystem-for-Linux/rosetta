@@ -16,7 +16,7 @@ import (
 func BenchmarkDecorFSInitialize(b *testing.B) {
 	data := b.TempDir()
 	for range b.N {
-		fs, err := openHostState(data)
+		fs, err := OpenHost(data)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -58,9 +58,9 @@ func BenchmarkDecorFSNames(b *testing.B) {
 func BenchmarkDecorFSBucketWait(b *testing.B) {
 	data := b.TempDir()
 	workers := runtime.GOMAXPROCS(0)
-	filesystems := make([]*hostState, workers)
+	filesystems := make([]*Host, workers)
 	for i := range filesystems {
-		fs, err := openHostState(data)
+		fs, err := OpenHost(data)
 		if err != nil {
 			b.Fatal(err)
 		}

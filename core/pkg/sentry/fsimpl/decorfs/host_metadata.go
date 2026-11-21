@@ -13,11 +13,11 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-func (f *hostFile) supportedXattr(name string) bool {
+func (f *HostFile) supportedXattr(name string) bool {
 	return strings.HasPrefix(name, "user.") || strings.HasPrefix(name, "trusted.") || name == linux.XATTR_SECURITY_CAPABILITY
 }
 
-func (f *hostFile) GetXattr(name string, size uint64) (string, error) {
+func (f *HostFile) GetXattr(name string, size uint64) (string, error) {
 	if !f.supportedXattr(name) {
 		return "", unix.EOPNOTSUPP
 	}
@@ -30,7 +30,7 @@ func (f *hostFile) GetXattr(name string, size uint64) (string, error) {
 	return value, err
 }
 
-func (f *hostFile) manageable() error {
+func (f *HostFile) manageable() error {
 	if f.readonly {
 		return unix.EROFS
 	}
@@ -44,7 +44,7 @@ func (f *hostFile) manageable() error {
 	return nil
 }
 
-func (f *hostFile) SetXattr(name, value string, flags uint32) error {
+func (f *HostFile) SetXattr(name, value string, flags uint32) error {
 	if !f.supportedXattr(name) {
 		return unix.EOPNOTSUPP
 	}
@@ -59,7 +59,7 @@ func (f *hostFile) SetXattr(name, value string, flags uint32) error {
 	return f.fs.store.set(f.id, name, value, flags)
 }
 
-func (f *hostFile) ListXattr(size uint64) ([]string, error) {
+func (f *HostFile) ListXattr(size uint64) ([]string, error) {
 	var names []string
 	if err := f.fs.observe(func() error {
 		var err error
@@ -79,7 +79,7 @@ func (f *hostFile) ListXattr(size uint64) ([]string, error) {
 	return names, nil
 }
 
-func (f *hostFile) RemoveXattr(name string) error {
+func (f *HostFile) RemoveXattr(name string) error {
 	if !f.supportedXattr(name) {
 		return unix.EOPNOTSUPP
 	}
@@ -97,7 +97,7 @@ func (f *hostFile) RemoveXattr(name string) error {
 // DropCapability clears the capability xattr before a data write that holds no
 // lease. Almost no file carries one, so an observation decides whether the
 // exclusive lease is needed at all.
-func (f *hostFile) DropCapability() error {
+func (f *HostFile) DropCapability() error {
 	var present bool
 	if err := f.fs.observe(func() error {
 		var err error
@@ -115,11 +115,11 @@ func (f *hostFile) DropCapability() error {
 }
 
 // dropCapabilityLocked requires the inode bucket lease.
-func (f *hostFile) dropCapabilityLocked() error {
+func (f *HostFile) dropCapabilityLocked() error {
 	return f.fs.store.remove(f.id, linux.XATTR_SECURITY_CAPABILITY, true)
 }
 
-func (f *hostFile) setOwner(uid, gid uint32) error {
+func (f *HostFile) setOwner(uid, gid uint32) error {
 	if err := f.manageable(); err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (f *hostFile) setOwner(uid, gid uint32) error {
 }
 
 // SetStat applies native and virtual metadata changes and reports partial failures.
-func (f *hostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
+func (f *HostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 	if f.readonly {
 		return stat.Mask, unix.EROFS
 	}
@@ -197,7 +197,7 @@ func (f *hostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 
 // The inode lease protects the current mode, including changes from other
 // Kernels. Privilege clearing must not reuse a VFS cache's permission bits.
-func (f *hostFile) setModeLocked(stat *linux.Statx, clearPrivs bool) error {
+func (f *HostFile) setModeLocked(stat *linux.Statx, clearPrivs bool) error {
 	if clearPrivs {
 		mode := uint32(stat.Mode)
 		if stat.Mask&linux.STATX_MODE == 0 {
@@ -227,7 +227,7 @@ func (f *hostFile) setModeLocked(stat *linux.Statx, clearPrivs bool) error {
 	return nil
 }
 
-func (f *hostFile) clearModePrivileges() (uint32, error) {
+func (f *HostFile) clearModePrivileges() (uint32, error) {
 	if f.readonly {
 		return 0, unix.EROFS
 	}
@@ -241,7 +241,7 @@ func (f *hostFile) clearModePrivileges() (uint32, error) {
 	return uint32(stat.Mode), err
 }
 
-func (f *hostFile) setTimesLocked(stat *linux.Statx) error {
+func (f *HostFile) setTimesLocked(stat *linux.Statx) error {
 	times := [2]unix.Timespec{{Nsec: unix.UTIME_OMIT}, {Nsec: unix.UTIME_OMIT}}
 	if stat.Mask&linux.STATX_ATIME != 0 {
 		times[0] = unix.Timespec{Sec: stat.Atime.Sec, Nsec: int64(stat.Atime.Nsec)}

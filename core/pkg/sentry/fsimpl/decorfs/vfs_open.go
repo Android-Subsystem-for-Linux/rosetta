@@ -299,7 +299,7 @@ func (d *dentry) openSpecialFile(ctx context.Context, mnt *vfs.Mount, opts *vfs.
 	if opts.Flags&linux.O_DIRECT != 0 {
 		return nil, linuxerr.EINVAL
 	}
-	// hostFile.Open uses O_NONBLOCK so cancellation never waits in host open.
+	// HostFile.Open uses O_NONBLOCK so cancellation never waits in host open.
 	//
 	// NOTE(b/133875563): This makes named pipe opens racy, because the
 	// mechanisms for translating nonblocking to blocking opens can only detect

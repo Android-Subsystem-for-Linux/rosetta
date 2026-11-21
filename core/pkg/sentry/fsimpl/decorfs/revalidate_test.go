@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func (f *fixture) revalidate(name string, cached *hostFile) unix.Statx_t {
+func (f *fixture) revalidate(name string, cached *HostFile) unix.Statx_t {
 	f.t.Helper()
 	var stat unix.Statx_t
 	if err := f.root.revalidateChild(name, cached, &stat); err != nil {

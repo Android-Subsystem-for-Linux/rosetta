@@ -31,7 +31,7 @@ type MountOptions struct {
 type PreparedMount struct {
 	fs       *FilesystemType
 	source   string
-	file     *hostFile
+	file     *HostFile
 	resource bool
 	readonly bool
 	hostUDS  config.HostUDS
@@ -43,7 +43,7 @@ func NewFilesystemType(dataDir string, resources assets.Resources) (*FilesystemT
 	if resources == nil {
 		return nil, linuxerr.EINVAL
 	}
-	host, err := openHostState(dataDir)
+	host, err := OpenHost(dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func (ft *FilesystemType) PrepareMount(opts MountOptions) (*PreparedMount, error
 	if err := hostFIFO.Set(opts.HostFIFO); err != nil {
 		return nil, fmt.Errorf("decorfs: host FIFO policy for %q: %w", opts.Source, err)
 	}
-	file, err := ft.host.ResolveMount(opts.Source, opts.ReadOnly)
+	file, err := ft.host.Resolve(opts.Source, opts.ReadOnly)
 	if err != nil {
 		return nil, fmt.Errorf("decorfs: resolve mount %q: %w", opts.Source, err)
 	}
@@ -101,7 +101,7 @@ func (m *PreparedMount) Close() {
 	}
 }
 
-func (m *PreparedMount) take() *hostFile {
+func (m *PreparedMount) take() *HostFile {
 	file := m.file
 	m.file = nil
 	return file

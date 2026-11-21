@@ -11,7 +11,7 @@ import (
 // flush persists the tables this process wrote. Close holds the lifetime lock,
 // which keeps this process's leases out; peers may hold the buckets meanwhile,
 // so flush syncs the mappings without a lease and never waits for them.
-func (fs *hostState) flush() error {
+func (fs *Host) flush() error {
 	var failure error
 	for _, table := range fs.store.tables {
 		if table.dirty.Load() {
@@ -21,7 +21,7 @@ func (fs *hostState) flush() error {
 	return failure
 }
 
-func (f *hostFile) Sync(fd int, dataOnly bool) error {
+func (f *HostFile) Sync(fd int, dataOnly bool) error {
 	flags := uint32(unix.O_RDONLY)
 	if f.fileType == unix.S_IFDIR {
 		flags |= unix.O_DIRECTORY

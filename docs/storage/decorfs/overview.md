@@ -66,4 +66,4 @@ guest root 仍受 Android App UID 的宿主能力约束，不同容器也不获�
 - guest `flock` / `fcntl` 文件锁属于同一 decorfs inode 的 VFS 锁表，独立挂载实例或 Sentry 之间不共享。
 - 追加写对齐 Gofer Shared 模式：同一 inode 实例内串行，但其他 Sentry、独立挂载实例或宿主程序可能在查询大小与写入之间改变文件，不保证与这些外部写者原子追加。
 - 进程崩溃后有[操作恢复](recovery.md)；掉电和内核崩溃没有逐操作跨属性表和宿主目录的原子落盘保证。
-- 绕过 decorfs 直接修改宿主目录不受其桶锁约束；删除重建造成的 inode 复用见 [inode 生命周期](ownership.md#inode-生命周期)。不要自行编辑 `filesystem/` 下的属性表、`state` 页或 l2s 承载对象。
+- 绕过 decorfs 直接修改宿主目录不受其桶锁约束；删除重建造成的 inode 复用见 [inode 生命周期](ownership.md#inode-生命周期)。不要自行编辑 `filesystem/` 下的属性表、`state` 页或 l2s 承载对象；Sentry 之外写 guest 文件的进程使用[宿主侧调用方](implementation.md#宿主侧调用方)的接口。

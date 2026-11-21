@@ -8,7 +8,7 @@ import (
 	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
-type hostDirent struct {
+type HostDirent struct {
 	Name string
 	Dev  uint64
 	Ino  uint64
@@ -19,8 +19,8 @@ type hostDirent struct {
 // enumerates in an observation of the directory's bucket. Ordinary entries take
 // their identity and type from one host statx; only symlinks may be l2s
 // aliases and go through the full lookup.
-func (f *hostFile) ReadDir(fd int) ([]hostDirent, error) {
-	var entries []hostDirent
+func (f *HostFile) ReadDir(fd int) ([]HostDirent, error) {
+	var entries []HostDirent
 	err := f.observeAccess(unix.S_IXUSR, func() error {
 		if _, err := unix.Seek(fd, 0, unix.SEEK_SET); err != nil {
 			return err
@@ -33,7 +33,7 @@ func (f *hostFile) ReadDir(fd int) ([]hostDirent, error) {
 		}); err != nil {
 			return err
 		}
-		entries = make([]hostDirent, 0, len(names))
+		entries = make([]HostDirent, 0, len(names))
 		for _, name := range names {
 			if f.hidden(name) {
 				continue
@@ -59,7 +59,7 @@ func (f *hostFile) ReadDir(fd int) ([]hostDirent, error) {
 				id, fileType = child.id, child.fileType
 				child.Close()
 			}
-			entries = append(entries, hostDirent{Name: name, Dev: id.dev, Ino: id.ino, Type: uint8(fileType >> 12)})
+			entries = append(entries, HostDirent{Name: name, Dev: id.dev, Ino: id.ino, Type: uint8(fileType >> 12)})
 		}
 		return nil
 	})
@@ -69,7 +69,7 @@ func (f *hostFile) ReadDir(fd int) ([]hostDirent, error) {
 	return entries, nil
 }
 
-func (f *hostFile) Link(target *hostFile, name string) (*hostFile, error) {
+func (f *HostFile) Link(target *HostFile, name string) (*HostFile, error) {
 	source := target
 	if source == nil || source.fs != f.fs {
 		return nil, unix.EXDEV
@@ -104,7 +104,7 @@ func (f *hostFile) Link(target *hostFile, name string) (*hostFile, error) {
 
 // sourceName locates a movable name; it is not a mount-root registration.
 // Its parent joins the next complete lock set before any conversion occurs.
-func (f *hostFile) rawStatPath(path string, stat *unix.Statx_t) error {
+func (f *HostFile) rawStatPath(path string, stat *unix.Statx_t) error {
 	if err := hostcompat.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, stat); err != nil {
 		return err
 	}
@@ -115,7 +115,7 @@ func (f *hostFile) rawStatPath(path string, stat *unix.Statx_t) error {
 }
 
 // removeNameLocked compensates a native link only if its real inode matches.
-func (f *hostFile) removeNameLocked(name string, id fileID) (bool, error) {
+func (f *HostFile) removeNameLocked(name string, id fileID) (bool, error) {
 	removed := false
 	err := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
 		var stat unix.Statx_t
@@ -132,13 +132,57 @@ func (f *hostFile) removeNameLocked(name string, id fileID) (bool, error) {
 	return removed, err
 }
 
-func (f *hostFile) Unlink(name string, flags uint32) error {
+func (f *HostFile) Unlink(name string, flags uint32) error {
 	return f.unlink(name, flags, nil)
+}
+
+// RemoveAll removes the entry name and everything below it through Unlink, so
+// l2s names release their counts and backing objects; os.RemoveAll would leave
+// those objects behind. A missing name is not an error.
+func (f *HostFile) RemoveAll(name string) error {
+	child, err := f.Lookup(name)
+	if err == unix.ENOENT {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var flags uint32
+	if child.fileType == unix.S_IFDIR {
+		flags = unix.AT_REMOVEDIR
+		err = child.removeChildren()
+	}
+	child.Close()
+	if err != nil {
+		return err
+	}
+	if err := f.Unlink(name, flags); err != nil && err != unix.ENOENT {
+		return err
+	}
+	return nil
+}
+
+func (f *HostFile) removeChildren() error {
+	fd, err := f.Open(unix.O_RDONLY | unix.O_DIRECTORY)
+	if err != nil {
+		return err
+	}
+	entries, err := f.ReadDir(fd)
+	_ = unix.Close(fd)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := f.RemoveAll(entry.Name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UnlinkIfSame compensates creation only while the name still denotes the
 // original inode. A concurrent replacement must never become cleanup data.
-func (f *hostFile) UnlinkIfSame(name string, dev, ino uint64) error {
+func (f *HostFile) UnlinkIfSame(name string, dev, ino uint64) error {
 	if ino == 0 {
 		return unix.EINVAL
 	}
@@ -146,7 +190,7 @@ func (f *hostFile) UnlinkIfSame(name string, dev, ino uint64) error {
 	return f.unlink(name, 0, &expected)
 }
 
-func (f *hostFile) unlink(name string, flags uint32, expected *fileID) error {
+func (f *HostFile) unlink(name string, flags uint32, expected *fileID) error {
 	if f.readonly {
 		return unix.EROFS
 	}
@@ -205,7 +249,7 @@ func (f *hostFile) unlink(name string, flags uint32, expected *fileID) error {
 	return f.fs.failure(op.done(f.fs))
 }
 
-func (f *hostFile) Rename(oldName string, newParent *hostFile, newName string, flags uint32) error {
+func (f *HostFile) Rename(oldName string, newParent *HostFile, newName string, flags uint32) error {
 	dest := newParent
 	if dest == nil || f.fs != dest.fs {
 		return unix.EXDEV

@@ -193,7 +193,7 @@ func (op *operation) participants() []fileID {
 
 // start writes one copy per participant bucket. The caller holds every
 // participant bucket exclusively.
-func (op *operation) start(b *hostState) error {
+func (op *operation) start(b *Host) error {
 	if op.ID == 0 {
 		id, err := newOperationID()
 		if err != nil {
@@ -230,7 +230,7 @@ func (op *operation) start(b *hostState) error {
 
 // persist republishes the decision after the staged identity is known. It runs
 // while the parent bucket is leased, and only touches that bucket.
-func (op *operation) persist(b *hostState) error {
+func (op *operation) persist(b *Host) error {
 	table := b.store.tables[op.Target.Parent.bucket()]
 	slot, err := table.allocRecord(op.decision())
 	if err != nil {
@@ -241,14 +241,14 @@ func (op *operation) persist(b *hostState) error {
 }
 
 // failLocked retires a decision whose participant buckets are already held.
-func (op *operation) failLocked(b *hostState, files ...*hostFile) error {
+func (op *operation) failLocked(b *Host, files ...*HostFile) error {
 	if err := op.recover(b, files...); err != nil {
 		return err
 	}
 	return op.done(b)
 }
 
-func (op *operation) lockBuckets(b *hostState) (func(), error) {
+func (op *operation) lockBuckets(b *Host) (func(), error) {
 	var indices []uint8
 	for _, id := range op.lockScope() {
 		indices = append(indices, id.bucket())
@@ -265,7 +265,7 @@ func (record decisionRecord) touches(ids []fileID) bool {
 	return false
 }
 
-func (op *operation) clearRecords(b *hostState) {
+func (op *operation) clearRecords(b *Host) {
 	for _, ref := range op.records {
 		_ = b.store.tables[ref.bucket].clearRecordByID(op.ID)
 	}
@@ -273,7 +273,7 @@ func (op *operation) clearRecords(b *hostState) {
 }
 
 // done retires the decision. The caller still holds the participant buckets.
-func (op *operation) done(b *hostState) error {
+func (op *operation) done(b *Host) error {
 	var failure error
 	for _, ref := range op.records {
 		failure = errors.Join(failure, b.store.tables[ref.bucket].clearRecordByID(op.ID))
@@ -282,7 +282,7 @@ func (op *operation) done(b *hostState) error {
 	return failure
 }
 
-func (op *operation) parent(b *hostState, n operationName, files ...*hostFile) (*hostFile, error) {
+func (op *operation) parent(b *Host, n operationName, files ...*HostFile) (*HostFile, error) {
 	for _, f := range files {
 		if f.id == n.Parent {
 			fd, err := unix.FcntlInt(uintptr(f.FD()), unix.F_DUPFD_CLOEXEC, 0)
@@ -303,8 +303,8 @@ func (op *operation) parent(b *hostState, n operationName, files ...*hostFile) (
 	return f, nil
 }
 
-func (op *operation) entry(parent *hostFile, name string) (*hostFile, error) {
-	var result *hostFile
+func (op *operation) entry(parent *HostFile, name string) (*HostFile, error) {
+	var result *HostFile
 	err := parent.tryAccessLocked(unix.S_IXUSR, func() error {
 		fd, err := unix.Openat(parent.FD(), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
@@ -317,7 +317,7 @@ func (op *operation) entry(parent *hostFile, name string) (*hostFile, error) {
 }
 
 // nameAt reports the identity behind name, treating a missing entry as absent.
-func (op *operation) nameAt(parent *hostFile, name string) (fileID, bool, error) {
+func (op *operation) nameAt(parent *HostFile, name string) (fileID, bool, error) {
 	entry, err := op.entry(parent, name)
 	if err == unix.ENOENT {
 		return fileID{}, false, nil
@@ -330,7 +330,7 @@ func (op *operation) nameAt(parent *hostFile, name string) (fileID, bool, error)
 	return id, true, nil
 }
 
-func (op *operation) alias(parent *hostFile, name string, create bool) error {
+func (op *operation) alias(parent *HostFile, name string, create bool) error {
 	entry, err := op.entry(parent, name)
 	if err == nil {
 		defer entry.Close()
@@ -363,7 +363,7 @@ func (op *operation) alias(parent *hostFile, name string, create bool) error {
 
 // openBody pins the backing object. The private tree lies under the canonical
 // data directory and needs no locator walk.
-func (op *operation) openBody(b *hostState) (*hostFile, error) {
+func (op *operation) openBody(b *Host) (*HostFile, error) {
 	fd, err := unix.Open(b.body(op.row()), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -371,7 +371,7 @@ func (op *operation) openBody(b *hostState) (*hostFile, error) {
 	return b.newFile(fd, false)
 }
 
-func (op *operation) checkBody(b *hostState) error {
+func (op *operation) checkBody(b *Host) error {
 	body, err := op.openBody(b)
 	if err != nil {
 		return err
@@ -383,7 +383,7 @@ func (op *operation) checkBody(b *hostState) error {
 	return nil
 }
 
-func (op *operation) cleanupBody(b *hostState) error {
+func (op *operation) cleanupBody(b *Host) error {
 	if op.Count != 1 {
 		return nil
 	}
@@ -405,11 +405,11 @@ func (op *operation) cleanupBody(b *hostState) error {
 
 // settleLink applies the recorded link count for this object. Every branch is a
 // assignment, so replaying a record cannot double-count.
-func (op *operation) settleLink(b *hostState, count int64) error {
+func (op *operation) settleLink(b *Host, count int64) error {
 	return b.store.changeLink(op.Original, op.row(), count)
 }
 
-func (op *operation) recover(b *hostState, files ...*hostFile) error {
+func (op *operation) recover(b *Host, files ...*HostFile) error {
 	if err := op.validate(); err != nil {
 		return err
 	}
@@ -474,8 +474,8 @@ func (op *operation) validate() error {
 	return nil
 }
 
-func (op *operation) recoverDAC(b *hostState, files ...*hostFile) error {
-	var original *hostFile
+func (op *operation) recoverDAC(b *Host, files ...*HostFile) error {
+	var original *HostFile
 	for _, f := range files {
 		if f.id == op.Original {
 			original = f
@@ -516,7 +516,7 @@ func (op *operation) recoverDAC(b *hostState, files ...*hostFile) error {
 // name keeps the owner that was written before the rename, so there is nothing
 // left to do. Rolling back clears the slot before unlinking the staged node: the
 // inode number must not be reusable while we still write to its slot.
-func (op *operation) recoverCreate(b *hostState, parent *hostFile) error {
+func (op *operation) recoverCreate(b *Host, parent *HostFile) error {
 	staged, err := op.entry(parent, op.staged())
 	if err == unix.ENOENT {
 		if op.Created.ino == 0 {
@@ -552,7 +552,7 @@ func (op *operation) recoverCreate(b *hostState, parent *hostFile) error {
 
 // aliasState reports whether name is this object's simulated link. The entry is
 // opened without following, so its identity is the symlink and not the body.
-func (op *operation) aliasState(parent *hostFile, name string) (bool, error) {
+func (op *operation) aliasState(parent *HostFile, name string) (bool, error) {
 	entry, err := op.entry(parent, name)
 	if err == unix.ENOENT {
 		return false, nil
@@ -574,7 +574,7 @@ func (op *operation) aliasState(parent *hostFile, name string) (bool, error) {
 	return true, nil
 }
 
-func (op *operation) recoverAdd(b *hostState, parent *hostFile) error {
+func (op *operation) recoverAdd(b *Host, parent *HostFile) error {
 	exists, err := op.aliasState(parent, op.Target.Name)
 	if err != nil {
 		return err
@@ -585,7 +585,7 @@ func (op *operation) recoverAdd(b *hostState, parent *hostFile) error {
 	return op.settleLink(b, op.Count)
 }
 
-func (op *operation) recoverRemove(b *hostState, parent *hostFile) error {
+func (op *operation) recoverRemove(b *Host, parent *HostFile) error {
 	exists, err := op.aliasState(parent, op.Target.Name)
 	if err != nil {
 		return err
@@ -602,7 +602,7 @@ func (op *operation) recoverRemove(b *hostState, parent *hostFile) error {
 	return op.settleLink(b, op.Count-1)
 }
 
-func (op *operation) recoverConvert(b *hostState, source, target *hostFile) error {
+func (op *operation) recoverConvert(b *Host, source, target *HostFile) error {
 	body, err := op.openBody(b)
 	if err == unix.ENOENT {
 		// Nothing moved: the source name must still denote the original inode.
@@ -631,7 +631,7 @@ func (op *operation) recoverConvert(b *hostState, source, target *hostFile) erro
 	return op.settleLink(b, 2)
 }
 
-func (op *operation) recoverRename(b *hostState, source, target *hostFile) error {
+func (op *operation) recoverRename(b *Host, source, target *HostFile) error {
 	id, exists, err := op.nameAt(source, op.Source.Name)
 	if err != nil {
 		return err

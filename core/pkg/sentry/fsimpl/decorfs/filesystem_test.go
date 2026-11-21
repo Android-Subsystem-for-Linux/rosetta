@@ -18,14 +18,14 @@ type fixture struct {
 	t       testing.TB
 	dataDir string
 	path    string
-	fs      *hostState
-	root    *hostFile
+	fs      *Host
+	root    *HostFile
 }
 
 func (f *fixture) open(t testing.TB, dataDir, path string) {
 	t.Helper()
 	f.t, f.dataDir, f.path = t, dataDir, path
-	fs, err := openHostState(dataDir)
+	fs, err := OpenHost(dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +48,8 @@ func (f *fixture) open(t testing.TB, dataDir, path string) {
 }
 
 // importRoot pins an already opened host FD and settles its bucket, as a mount
-// root does through ResolveMount.
-func (fs *hostState) importRoot(fd int, readonly bool) (*hostFile, error) {
+// root does through Resolve.
+func (fs *Host) importRoot(fd int, readonly bool) (*HostFile, error) {
 	f, err := fs.newFile(fd, readonly)
 	if err != nil {
 		return nil, err
@@ -63,7 +63,7 @@ func (fs *hostState) importRoot(fd int, readonly bool) (*hostFile, error) {
 	return f, nil
 }
 
-func (f *fixture) lookup(name string) *hostFile {
+func (f *fixture) lookup(name string) *HostFile {
 	f.t.Helper()
 	file, err := f.root.Lookup(name)
 	if err != nil {
@@ -74,7 +74,7 @@ func (f *fixture) lookup(name string) *hostFile {
 	return result
 }
 
-func (f *fixture) stat(file *hostFile) unix.Statx_t {
+func (f *fixture) stat(file *HostFile) unix.Statx_t {
 	f.t.Helper()
 	var stat unix.Statx_t
 	if err := file.Stat(file.FD(), &stat); err != nil {
@@ -83,7 +83,7 @@ func (f *fixture) stat(file *hostFile) unix.Statx_t {
 	return stat
 }
 
-func (f *fixture) readDir(file *hostFile) ([]hostDirent, error) {
+func (f *fixture) readDir(file *HostFile) ([]HostDirent, error) {
 	f.t.Helper()
 	fd, err := file.Open(unix.O_RDONLY | unix.O_DIRECTORY)
 	if err != nil {
@@ -246,8 +246,8 @@ func TestExclusiveXattrCreationAcrossInstances(t *testing.T) {
 	var start sync.WaitGroup
 	start.Add(1)
 	results := make(chan error, 2)
-	for _, f := range []*hostFile{a.root, b.root} {
-		go func(file *hostFile) {
+	for _, f := range []*HostFile{a.root, b.root} {
+		go func(file *HostFile) {
 			start.Wait()
 			results <- file.SetXattr("user.race", "value", unix.XATTR_CREATE)
 		}(f)
@@ -338,7 +338,7 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer alias.Close()
-	mounted, err := f.fs.ResolveMount(filepath.Join(f.path, "b"), false)
+	mounted, err := f.fs.Resolve(filepath.Join(f.path, "b"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("missing managed object: %v", err)
 	}
-	if _, err := f.fs.ResolveMount(f.fs.body(row), false); err != unix.EACCES {
+	if _, err := f.fs.Resolve(f.fs.body(row), false); err != unix.EACCES {
 		t.Fatalf("private backing path exported: %v", err)
 	}
 	if stat := f.stat(mounted); stat.Ino != original.id.ino || stat.Nlink != 2 {
@@ -389,10 +389,10 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	}
 }
 
-func (f *fixture) convert(original *hostFile, oldName, newName string) (*hostFile, error) {
+func (f *fixture) convert(original *HostFile, oldName, newName string) (*HostFile, error) {
 	origin := nameRef{parent: f.root, name: oldName}
 	dest := nameRef{parent: f.root, name: newName}
-	unlock, err := f.fs.lockNames(false, []*hostFile{original}, &origin, &dest)
+	unlock, err := f.fs.lockNames(false, []*HostFile{original}, &origin, &dest)
 	if err != nil {
 		return nil, err
 	}

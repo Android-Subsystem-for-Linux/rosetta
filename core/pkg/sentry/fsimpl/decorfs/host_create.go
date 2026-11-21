@@ -11,7 +11,7 @@ import (
 // The namespace lease spans staging, owner initialization and publication.
 // Recovery can acquire its exclusive lease only after all three finish or
 // after the creating process exits.
-func (f *hostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) (int, error)) (*hostFile, int, error) {
+func (f *HostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) (int, error)) (*HostFile, int, error) {
 	if uint32(uid) == ^uint32(0) || uint32(gid) == ^uint32(0) {
 		return nil, -1, unix.EINVAL
 	}
@@ -57,7 +57,7 @@ func (f *hostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid au
 }
 
 // stageCreate transfers the acquired descriptors to birth, including on error.
-func (op *operation) stageCreate(parent *hostFile, name string, create func(string) (int, error)) (*hostFile, int, error) {
+func (op *operation) stageCreate(parent *HostFile, name string, create func(string) (int, error)) (*HostFile, int, error) {
 	if _, exists, err := op.nameAt(parent, name); err != nil {
 		return nil, -1, err
 	} else if exists {
@@ -95,7 +95,7 @@ func (op *operation) stageCreate(parent *hostFile, name string, create func(stri
 	return child, dataFD, op.persist(parent.fs)
 }
 
-func (f *hostFile) birthOwner(uid auth.KUID, gid auth.KGID) error {
+func (f *HostFile) birthOwner(uid auth.KUID, gid auth.KGID) error {
 	b := &f.fs.buckets[f.id.bucket()]
 	if err := b.lock(true); err != nil {
 		return err
@@ -117,7 +117,7 @@ func (f *hostFile) birthOwner(uid auth.KUID, gid auth.KGID) error {
 
 // publishCreate renames the staged node into place. The owner slot was written before
 // this point, so the name never becomes visible with an unpublished owner.
-func (op *operation) publishCreate(parent *hostFile) error {
+func (op *operation) publishCreate(parent *HostFile) error {
 	b := &parent.fs.buckets[parent.id.bucket()]
 	if err := b.lock(true); err != nil {
 		return err
@@ -140,22 +140,22 @@ func (op *operation) publishCreate(parent *hostFile) error {
 	return op.done(parent.fs)
 }
 
-func (f *hostFile) Create(name string, flags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*hostFile, int, error) {
+func (f *HostFile) Create(name string, flags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*HostFile, int, error) {
 	return f.birth(name, linux.ModeRegular|mode, uid, gid, func(staged string) (int, error) {
 		return unix.Openat(f.FD(), staged, int(flags)|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode)&0o7777)
 	})
 }
 
-func (f *hostFile) makeNode(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) error) (*hostFile, error) {
+func (f *HostFile) makeNode(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) error) (*HostFile, error) {
 	child, _, err := f.birth(name, mode, uid, gid, func(staged string) (int, error) { return -1, create(staged) })
 	return child, err
 }
 
-func (f *hostFile) Mkdir(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*hostFile, error) {
+func (f *HostFile) Mkdir(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*HostFile, error) {
 	return f.makeNode(name, linux.ModeDirectory|mode, uid, gid, func(staged string) error { return unix.Mkdirat(f.FD(), staged, uint32(mode)&0o7777) })
 }
 
-func (f *hostFile) Mknod(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, minor, major uint32) (*hostFile, error) {
+func (f *HostFile) Mknod(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, minor, major uint32) (*HostFile, error) {
 	if mode.FileType() != linux.S_IFREG && mode.FileType() != linux.S_IFIFO && !(mode.FileType() == linux.S_IFCHR && minor == 0 && major == 0) {
 		return nil, unix.EPERM
 	}
@@ -164,7 +164,7 @@ func (f *hostFile) Mknod(name string, mode linux.FileMode, uid auth.KUID, gid au
 	})
 }
 
-func (f *hostFile) Symlink(name, target string, uid auth.KUID, gid auth.KGID) (*hostFile, error) {
+func (f *HostFile) Symlink(name, target string, uid auth.KUID, gid auth.KGID) (*HostFile, error) {
 	if f.fs.private(target) {
 		return nil, unix.EACCES
 	}

@@ -22,10 +22,10 @@ import (
 const bucketCount = 256
 
 type nameRef struct {
-	parent *hostFile
+	parent *HostFile
 	name   string
-	file   *hostFile // Original inode, including through an l2s name.
-	entry  *hostFile // Actual directory entry, pinned until revalidation finishes.
+	file   *HostFile // Original inode, including through an l2s name.
+	entry  *HostFile // Actual directory entry, pinned until revalidation finishes.
 }
 
 func (n *nameRef) close() {
@@ -46,9 +46,11 @@ func (n *nameRef) matches(other *nameRef) bool {
 		n.file.id == other.file.id && n.file.fileType == other.file.fileType && n.file.alias == other.file.alias
 }
 
-// hostState owns metadata and inode coordination for all mounts in one Kernel.
-// Persistent attributes and link groups span Kernels sharing the data directory.
-type hostState struct {
+// Host owns metadata and inode coordination for one process: all mounts in a
+// Kernel, or a caller outside any Sentry that prepares files guests will see,
+// such as an image layer applier. Persistent attributes and link groups span
+// all processes sharing the data directory.
+type Host struct {
 	store    *store
 	linkRoot string
 	// linkParent is the host directory that contains linkRoot. Hiding the
@@ -65,11 +67,13 @@ type hostState struct {
 	closeError error
 }
 
-func openHostState(dataDir string) (*hostState, error) {
-	return (&hostState{}).open(dataDir)
+// OpenHost opens the shared state under dataDir/filesystem, creating it on
+// first use, and recovers operations left by killed processes.
+func OpenHost(dataDir string) (*Host, error) {
+	return (&Host{}).open(dataDir)
 }
 
-func (fs *hostState) open(dataDir string) (*hostState, error) {
+func (fs *Host) open(dataDir string) (*Host, error) {
 	if !filepath.IsAbs(dataDir) {
 		return nil, unix.EINVAL
 	}
@@ -128,7 +132,7 @@ func (fs *hostState) open(dataDir string) (*hostState, error) {
 	return fs, nil
 }
 
-func (fs *hostState) Close() error {
+func (fs *Host) Close() error {
 	fs.closeOnce.Do(func() {
 		// Every lock set holds a read lease, including while waiting for flock.
 		// Closing cannot invalidate a lock carrier still used by an operation.
@@ -149,18 +153,19 @@ func (fs *hostState) Close() error {
 	return fs.closeError
 }
 
-func (fs *hostState) procPath(fd int) string {
+func (fs *Host) procPath(fd int) string {
 	return "/proc/self/fd/" + strconv.Itoa(fd)
 }
 
-func (fs *hostState) private(path string) bool {
+func (fs *Host) private(path string) bool {
 	path = filepath.Clean(path)
 	return path == fs.linkRoot || strings.HasPrefix(path, fs.linkRoot+"/")
 }
 
-// ResolveMount pins the actual source before releasing namespace coordination.
-// The returned reference is owned by the caller, including across path removal.
-func (fs *hostState) ResolveMount(path string, readonly bool) (*hostFile, error) {
+// Resolve pins the inode at an absolute host path before releasing namespace
+// coordination. The returned reference is owned by the caller, including
+// across path removal.
+func (fs *Host) Resolve(path string, readonly bool) (*HostFile, error) {
 	fs.lifetime.RLock()
 	defer fs.lifetime.RUnlock()
 	if fs.closed {
@@ -207,7 +212,7 @@ func (fs *hostState) ResolveMount(path string, readonly bool) (*hostFile, error)
 
 // bodyIndex validates that path is a body inside the private tree and returns
 // the bucket directory it lives in.
-func (fs *hostState) bodyIndex(path string) (uint8, bool) {
+func (fs *Host) bodyIndex(path string) (uint8, bool) {
 	clean := filepath.Clean(path)
 	dir := filepath.Dir(clean)
 	name := filepath.Base(clean)
@@ -226,13 +231,13 @@ func (fs *hostState) bodyIndex(path string) (uint8, bool) {
 	return uint8(index), true
 }
 
-func (fs *hostState) body(row linkCount) string {
+func (fs *Host) body(row linkCount) string {
 	return filepath.Join(fs.buckets[row.id.bucket()].path, row.object)
 }
 
 // failure preserves cleanup diagnostics while returning the concrete errno
 // required by the VFS and host syscall error boundaries.
-func (fs *hostState) failure(failures ...error) error {
+func (fs *Host) failure(failures ...error) error {
 	err := errors.Join(failures...)
 	if err == nil {
 		return nil
@@ -245,13 +250,13 @@ func (fs *hostState) failure(failures ...error) error {
 	return unix.EIO
 }
 
-func (fs *hostState) step(point string, op *operation) {
+func (fs *Host) step(point string, op *operation) {
 	if fs.onStep != nil {
 		fs.onStep(point, op)
 	}
 }
 
-func (fs *hostState) recover() error {
+func (fs *Host) recover() error {
 	fs.lifetime.RLock()
 	defer fs.lifetime.RUnlock()
 	if fs.closed {
@@ -266,7 +271,7 @@ func (fs *hostState) recover() error {
 
 // recoverLocked runs under the exclusive name barrier, which drains every
 // writer, so each recorded decision belongs to an operation that ended.
-func (fs *hostState) recoverLocked(ids []fileID, files ...*hostFile) error {
+func (fs *Host) recoverLocked(ids []fileID, files ...*HostFile) error {
 	pending, err := fs.pendingRecords(ids...)
 	if err != nil {
 		return err
@@ -290,7 +295,7 @@ func (fs *hostState) recoverLocked(ids []fileID, files ...*hostFile) error {
 
 // pendingRecords collects the decisions that concern ids, one entry per record
 // with every copy that must be retired with it.
-func (fs *hostState) pendingRecords(ids ...fileID) ([]pendingDecision, error) {
+func (fs *Host) pendingRecords(ids ...fileID) ([]pendingDecision, error) {
 	var result []pendingDecision
 	position := make(map[uint64]int)
 	var buckets []uint8
@@ -364,7 +369,7 @@ func (fs *hostState) pendingRecords(ids ...fileID) ([]pendingDecision, error) {
 // so observations never see the temporary mode. A caller that already holds
 // participant buckets passes wait=false: it must not wait for another bucket,
 // and a busy ancestor leaves the decision to a later access.
-func (fs *hostState) openRecoveryPath(path string, wait bool) (*hostFile, error) {
+func (fs *Host) openRecoveryPath(path string, wait bool) (*HostFile, error) {
 	if !filepath.IsAbs(path) {
 		return nil, unix.EINVAL
 	}
@@ -408,7 +413,7 @@ func (fs *hostState) openRecoveryPath(path string, wait bool) (*hostFile, error)
 // searchAncestor retries a denied step of openRecoveryPath with temporary
 // search permission on dir. Under the exclusive name barrier, a bucket this
 // process holds exclusively can only be one of the recovery's participants.
-func (fs *hostState) searchAncestor(dir *hostFile, wait bool, denied error, open func() error) error {
+func (fs *Host) searchAncestor(dir *HostFile, wait bool, denied error, open func() error) error {
 	b := &fs.buckets[dir.id.bucket()]
 	if !b.table.exclusive.Load() {
 		if wait {
@@ -429,7 +434,7 @@ func (fs *hostState) searchAncestor(dir *hostFile, wait bool, denied error, open
 // lockNames observes entries, then takes the participating buckets exclusively
 // in a common order and revalidates the pinned names. An unconverted inode
 // participates too; absence of a slot is not a bypass.
-func (fs *hostState) lockNames(moveDirs bool, extra []*hostFile, names ...*nameRef) (func(), error) {
+func (fs *Host) lockNames(moveDirs bool, extra []*HostFile, names ...*nameRef) (func(), error) {
 	for _, n := range names {
 		if !n.parent.validName(n.name) || n.parent.hidden(n.name) {
 			return nil, unix.EINVAL
@@ -441,7 +446,7 @@ func (fs *hostState) lockNames(moveDirs bool, extra []*hostFile, names ...*nameR
 		}
 	}
 	for {
-		files := append([]*hostFile(nil), extra...)
+		files := append([]*HostFile(nil), extra...)
 		for _, n := range names {
 			err := n.parent.access(unix.S_IXUSR, func() error {
 				var err error

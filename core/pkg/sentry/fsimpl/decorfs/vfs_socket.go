@@ -139,7 +139,7 @@ func (e *endpoint) Passcred() bool {
 
 type hostBoundSocket struct {
 	fd   int
-	file *hostFile
+	file *HostFile
 }
 
 func (s *hostBoundSocket) Close(ctx context.Context) {
@@ -164,7 +164,7 @@ func (s *hostBoundSocket) Accept(ctx context.Context) (int, error) {
 	return fd, err
 }
 
-func bindSocket(parent *hostFile, policy config.HostUDS, name string, sockType linux.SockType, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*hostFile, transport.BoundSocketFD, error) {
+func bindSocket(parent *HostFile, policy config.HostUDS, name string, sockType linux.SockType, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*HostFile, transport.BoundSocketFD, error) {
 	file := parent
 	if file == nil || !policy.AllowCreate() {
 		return nil, nil, unix.EPERM
@@ -184,7 +184,7 @@ func bindSocket(parent *hostFile, policy config.HostUDS, name string, sockType l
 		return nil, nil, err
 	}
 	child := created
-	fail := func(cause error) (*hostFile, transport.BoundSocketFD, error) {
+	fail := func(cause error) (*HostFile, transport.BoundSocketFD, error) {
 		child.Close()
 		_ = unix.Close(listener)
 		return nil, nil, errors.Join(cause, file.UnlinkIfSame(name, child.id.dev, child.id.ino))
@@ -200,7 +200,7 @@ func bindSocket(parent *hostFile, policy config.HostUDS, name string, sockType l
 	return child, &hostBoundSocket{fd: listener, file: privateFile}, nil
 }
 
-func connectSocket(file *hostFile, policy config.HostUDS, sockType linux.SockType) (int, error) {
+func connectSocket(file *HostFile, policy config.HostUDS, sockType linux.SockType) (int, error) {
 	if file == nil || !policy.AllowOpen() {
 		return -1, unix.EPERM
 	}

@@ -37,7 +37,7 @@ func (errRevalidationStepDone) Error() string {
 	return "stop revalidation"
 }
 
-// revalidatePath checks cached dentries for external modification. hostFile
+// revalidatePath checks cached dentries for external modification. Host file
 // attributes are refreshed and cache is invalidated in case the dentry has been
 // deleted, or a new file/directory created in its place.
 //

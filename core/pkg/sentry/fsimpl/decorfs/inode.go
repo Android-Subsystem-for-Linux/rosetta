@@ -63,7 +63,7 @@ type inode struct {
 	// mask, so we cache that information here to avoid exposing a zero btime.
 	btimeValid atomicbitops.Bool
 
-	// hostFile size, which differs from other metadata in two ways:
+	// Host file size, which differs from other metadata in two ways:
 	//
 	//	- We make a best-effort attempt to keep it up to date even if
 	//		!dentry.isSynthetic() for the sake of O_APPEND writes.
@@ -329,7 +329,7 @@ func (d *dentry) mayDelete(creds *auth.Credentials, child *dentry) error {
 	)
 }
 
-func (i *inode) hostFile() *hostFile {
+func (i *inode) hostFile() *HostFile {
 	if i.host != nil {
 		return i.host.file
 	}

@@ -170,7 +170,7 @@ func (fd *directoryFD) IterDirents(ctx context.Context, cb vfs.IterDirentsCallba
 //   - There exists at least one directoryFD representing d.
 func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
 	// Each directory description iterates a snapshot. opMu stabilizes synthetic
-	// children; hostFile.ReadDir holds the host directory's bucket lease.
+	// children; HostFile.ReadDir holds the host directory's bucket lease.
 	// filesystem.renameMu is needed for d.parent, and must be locked before
 	// d.opMu.
 	d.inode.fs.renameMu.RLock()

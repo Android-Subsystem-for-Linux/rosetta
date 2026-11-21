@@ -41,7 +41,7 @@ type dentryCache struct {
 //
 // +stateify savable
 type FilesystemType struct {
-	host      *hostState       `state:"nosave"`
+	host      *Host            `state:"nosave"`
 	resources assets.Resources `state:"nosave"`
 
 	filesDir        string

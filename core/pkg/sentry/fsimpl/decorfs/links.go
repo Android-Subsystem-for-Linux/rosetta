@@ -10,7 +10,7 @@ import (
 	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
-func (f *hostFile) sourceName() (*nameRef, error) {
+func (f *HostFile) sourceName() (*nameRef, error) {
 	for {
 		var converted bool
 		var path string
@@ -64,13 +64,13 @@ func (f *hostFile) sourceName() (*nameRef, error) {
 	}
 }
 
-func (f *hostFile) linkAttempt(source *hostFile, name string, origin *nameRef) (*hostFile, error, bool) {
+func (f *HostFile) linkAttempt(source *HostFile, name string, origin *nameRef) (*HostFile, error, bool) {
 	dest := nameRef{parent: f, name: name}
 	names := []*nameRef{&dest}
 	if origin != nil {
 		names = append(names, origin)
 	}
-	unlock, err := f.fs.lockNames(false, []*hostFile{source}, names...)
+	unlock, err := f.fs.lockNames(false, []*HostFile{source}, names...)
 	if err != nil {
 		return nil, err, false
 	}
@@ -122,7 +122,7 @@ func (f *hostFile) linkAttempt(source *hostFile, name string, origin *nameRef) (
 	return child, err, false
 }
 
-func (f *hostFile) linkAliasLocked(row linkCount, name string) (*hostFile, error) {
+func (f *HostFile) linkAliasLocked(row linkCount, name string) (*HostFile, error) {
 	if row.count >= int64(^uint32(0))-1 {
 		return nil, unix.EMLINK
 	}
@@ -148,8 +148,8 @@ func (f *hostFile) linkAliasLocked(row linkCount, name string) (*hostFile, error
 	return f.linkResultLocked(name)
 }
 
-func (f *hostFile) linkResultLocked(name string) (*hostFile, error) {
-	var child *hostFile
+func (f *HostFile) linkResultLocked(name string) (*HostFile, error) {
+	var child *HostFile
 	err := f.tryAccessLocked(unix.S_IXUSR, func() error {
 		var err error
 		child, err = f.lookupLocked(name, nil)
@@ -164,7 +164,7 @@ func (f *hostFile) linkResultLocked(name string) (*hostFile, error) {
 // convertLinkLocked moves, rather than copies, the original inode. Only this
 // first conversion changes its host pathname; subsequent names point directly
 // to the fixed backing file and use a single shared count row.
-func (f *hostFile) convertLinkLocked(source *hostFile, origin *nameRef, name string) (*hostFile, error) {
+func (f *HostFile) convertLinkLocked(source *HostFile, origin *nameRef, name string) (*HostFile, error) {
 	parent, oldName := origin.parent, origin.name
 	if origin.file == nil || origin.file.id != source.id || origin.file.alias {
 		return nil, unix.ESTALE
@@ -182,7 +182,7 @@ func (f *hostFile) convertLinkLocked(source *hostFile, origin *nameRef, name str
 		return nil, err
 	}
 	row := op.row()
-	fail := func(cause error) (*hostFile, error) {
+	fail := func(cause error) (*HostFile, error) {
 		return nil, f.fs.failure(cause, op.failLocked(f.fs, f, parent, source))
 	}
 	err = parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {

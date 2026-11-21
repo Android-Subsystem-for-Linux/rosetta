@@ -2,17 +2,17 @@
 
 [decorfs](overview.md) · [并发协调](concurrency.md) · [存储布局](layout.md) · [性能](../../results/filesystem.md)
 
-**decorfs 只有一条文件实现路径：Sentry VFS 直接调用宿主 FD 操作，并按需要合成虚拟属性。** `hostState` 管理 Kernel 内共享的存储与协调资源，`hostFile` 拥有固定真实 inode 的控制 FD；它们是 decorfs 的内部状态和文件引用，不是另一套 VFS 或可替换的文件服务。
+**decorfs 只有一条文件实现路径：Sentry VFS 直接调用宿主 FD 操作，并按需要合成虚拟属性。** `Host` 管理一个进程内共享的存储与协调资源，`HostFile` 拥有固定真实 inode 的控制 FD。在 Sentry 里它们位于 VFS 之下；Sentry 之外准备 guest 文件的进程直接使用它们，见[宿主侧调用方](#宿主侧调用方)。它们不是另一套 VFS 或可替换的文件服务。
 
 ## 对象、职责与生命周期
 
 ```mermaid
 flowchart TB
-    Type["每 Kernel 一个 FilesystemType"] --> Shared["hostState：state 页 / 桶表 / 名称屏障"]
+    Type["每 Kernel 一个 FilesystemType"] --> Shared["Host：state 页 / 桶表 / 名称屏障"]
     Type --> Mounts["每次挂载的 filesystem"]
     Mounts --> Dentry["dentry：名称与父子关系"]
     Dentry --> Inode["inode：VFS 元数据 / 锁 / 映射"]
-    Inode --> Real["hostInode → hostFile：拥有 O_PATH FD"]
+    Inode --> Real["hostInode → HostFile：拥有 O_PATH FD"]
     Inode --> Synthetic["合成目录 / socket / pipe"]
     Real --> Shared
     Inode --> Data["共享读写 FD / mmap 引用"]
@@ -20,11 +20,11 @@ flowchart TB
 
 | 对象 | 所有权与关闭 |
 |---|---|
-| `FilesystemType` / `hostState` | 一个 Kernel 的挂载共享 `state` 页、256 个按需打开的桶和名称屏障。关闭时等活跃操作结束，再同步本实例写过的桶并释放资源 |
-| `PreparedMount` | 持有已解析来源的一个 `hostFile`。VFS 接纳时消费引用；失败或取消准备时由 `Close` 释放 |
+| `FilesystemType` / `Host` | 一个 Kernel 的挂载共享 `state` 页、256 个按需打开的桶和名称屏障。关闭时等活跃操作结束，再同步本实例写过的桶并释放资源 |
+| `PreparedMount` | 持有已解析来源的一个 `HostFile`。VFS 接纳时消费引用；失败或取消准备时由 `Close` 释放 |
 | `filesystem` | 持有该挂载的名称树、inode 编号映射、缓存和同步列表；不复制共享属性存储 |
 | `dentry` / `inode` | 多个名字可引用同一 inode。合成 inode 没有宿主文件，宿主 inode 使用明确的 `*hostInode` 类型 |
-| `hostFile` | 唯一拥有控制 FD，关闭后立即将 FD 置为无效，重复清理不会关闭已经复用的描述符 |
+| `HostFile` | 唯一拥有控制 FD，关闭后立即将 FD 置为无效，重复清理不会关闭已经复用的描述符 |
 | 普通文件数据句柄 | inode 共享 read/write 句柄，guest 文件描述分别保存偏移与 flags；追加与定位写入使用同一数据句柄 |
 | 映射 | `MmapCachedFile` 持有页引用与数据 FD，最后映射引用释放后回收。拆分读写句柄的真实回退保留页缓存和写回 |
 | `specialFileFD` | 只拥有宿主 FIFO/socket 的非阻塞 FD、就绪队列和 checkpoint 管道数据；不承担普通文件定位、追加或 mmap |
@@ -44,6 +44,21 @@ checkpoint 恢复时宿主 FD 不进入镜像，按挂载来源和名字重新�
 | 目录枚举 | 在目录桶的观察内复用已经打开的共享读 FD，重置位置后取得快照；普通条目只核对身份与类型，不逐项读取 owner/xattr |
 
 名称缓存采用共享重验证：真实宿主 mode、大小和时间按所需路径刷新，虚拟 owner 和 l2s 计数在 inode 桶的观察内读取当前桶表。
+
+## 宿主侧调用方
+
+Sentry 之外也有进程要写 guest 将看到的文件，例如容器引擎在 `:supervisor` 里把镜像层解到层目录。这类调用方使用同一套 `Host`/`HostFile`，与 Sentry 一样参与[并发协调](concurrency.md)和[操作恢复](recovery.md)，不另写一份 `filesystem/` 的读写。
+
+| 入口 | 作用 |
+|---|---|
+| `OpenHost(dataDir)` | 打开 `<dataDir>/filesystem/`（首次使用时创建），恢复被杀进程留下的待办操作；用完 `Close` |
+| `Host.Resolve(path, readonly)` | 固定绝对路径上的 inode，返回调用方拥有的 `HostFile`；`filesystem/` 内的路径返回 `EACCES` |
+| `Lookup` / `ReadDir` / `Stat` / `Readlink` / `Open` | guest 视角的查找、枚举、stat（guest UID/GID、含 l2s 的 nlink）、链接目标和数据 FD |
+| `Create` / `Mkdir` / `Mknod` / `Symlink` | 新建 inode：先重置同 ID 的旧属性，再记录非默认 owner |
+| `Link` / `Unlink` / `Rename` / `RemoveAll` | 名字变更；宿主拒绝硬链接时走 l2s。`RemoveAll` 逐项 `Unlink`，释放 l2s 计数与承载对象 |
+| `SetStat` / `Chmod` / `SetXattr` / `GetXattr` / `ListXattr` / `RemoveXattr` | mode、时间、owner 与 guest xattr |
+
+调用方传入的 UID/GID 就是 guest 看到的数值。用普通系统调用绕过这套接口的改动与其他绕过者限制相同：新建的 inode 可能继承旧槽，`os.RemoveAll` 会留下 l2s 承载对象。
 
 ## 与 Gofer 的取舍
 

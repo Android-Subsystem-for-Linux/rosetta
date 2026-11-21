@@ -63,7 +63,7 @@ func (ft *FilesystemType) afterLoad(ctx goContext.Context) {
 	if !ok {
 		panic("decorfs: restore context has no host state source")
 	}
-	host, err := openHostState(source.dataDir)
+	host, err := OpenHost(source.dataDir)
 	if err != nil {
 		panic(fmt.Sprintf("decorfs: open host state in %q: %v", source.dataDir, err))
 	}
@@ -308,7 +308,7 @@ func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRest
 	fs.inoByKey = make(map[inoKey]uint64)
 	fs.inodeByKey = make(map[inoKey]*inode)
 	ft := fs.vfsfs.FilesystemType().(*FilesystemType)
-	root, err := ft.host.ResolveMount(fs.source, fs.readonly)
+	root, err := ft.host.Resolve(fs.source, fs.readonly)
 	if err != nil {
 		return vfs.PrependErrMsg(fmt.Sprintf("failed to resolve mount source %q", fs.source), err)
 	}
@@ -429,7 +429,7 @@ func (d *dentry) restoreFile(ctx context.Context, opts *vfs.CompleteRestoreOptio
 }
 
 // restoreFile takes ownership of file.
-func (i *hostInode) restoreFile(ctx context.Context, file *hostFile, opts *vfs.CompleteRestoreOptions, d *dentry) error {
+func (i *hostInode) restoreFile(ctx context.Context, file *HostFile, opts *vfs.CompleteRestoreOptions, d *dentry) error {
 	var stat unix.Statx_t
 	if err := file.Stat(file.FD(), &stat); err != nil {
 		file.Close()

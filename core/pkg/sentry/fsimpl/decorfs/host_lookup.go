@@ -10,21 +10,21 @@ import (
 	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
-func (f *hostFile) validName(name string) bool {
+func (f *HostFile) validName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }
 
 // hidden reports the private l2s directory. Mounts never resolve into it and
 // its contents are not directories reachable by name, so only this entry needs
 // hiding.
-func (f *hostFile) hidden(name string) bool {
+func (f *HostFile) hidden(name string) bool {
 	return f.id == f.fs.linkParent && name == filepath.Base(f.fs.linkRoot)
 }
 
 // lookupEntryLocked keeps the actual name pinned separately from an l2s
 // backing inode. If stat is provided, it describes the resolved inode that
 // lookup pins, even when that inode differs from the literal directory entry.
-func (f *hostFile) lookupEntryLocked(name string, stat *unix.Statx_t) (*hostFile, *hostFile, error) {
+func (f *HostFile) lookupEntryLocked(name string, stat *unix.Statx_t) (*HostFile, *HostFile, error) {
 	if !f.validName(name) {
 		return nil, nil, unix.EINVAL
 	}
@@ -76,7 +76,7 @@ func (f *hostFile) lookupEntryLocked(name string, stat *unix.Statx_t) (*hostFile
 	return child, entry, nil
 }
 
-func (f *hostFile) lookupLocked(name string, stat *unix.Statx_t) (*hostFile, error) {
+func (f *HostFile) lookupLocked(name string, stat *unix.Statx_t) (*HostFile, error) {
 	child, entry, err := f.lookupEntryLocked(name, stat)
 	if entry != nil && entry != child {
 		entry.Close()
@@ -89,11 +89,11 @@ func (f *hostFile) lookupLocked(name string, stat *unix.Statx_t) (*hostFile, err
 // coordinate that inode before using them. A managed alias stays counted while
 // no writer holds its parent, so a name operation cannot retire its backing
 // entry unseen.
-func (f *hostFile) Lookup(name string) (*hostFile, error) {
+func (f *HostFile) Lookup(name string) (*HostFile, error) {
 	if !f.validName(name) {
 		return nil, unix.EINVAL
 	}
-	var child *hostFile
+	var child *HostFile
 	err := f.observeAccess(unix.S_IXUSR, func() error {
 		if child != nil {
 			child.Close()
@@ -115,7 +115,7 @@ func (f *hostFile) Lookup(name string) (*hostFile, error) {
 // ordinary name needs one statx in an observation of the parent and child
 // buckets. Replacement identities are only used to invalidate the VFS cache,
 // never to return attrs.
-func (f *hostFile) revalidateChild(name string, cached *hostFile, stat *unix.Statx_t) error {
+func (f *HostFile) revalidateChild(name string, cached *HostFile, stat *unix.Statx_t) error {
 	if f.hidden(name) {
 		return unix.ENOENT
 	}
@@ -149,7 +149,7 @@ func (f *hostFile) revalidateChild(name string, cached *hostFile, stat *unix.Sta
 	return file.Stat(file.FD(), stat)
 }
 
-func (f *hostFile) statResolvedChildLocked(name string, stat *unix.Statx_t) error {
+func (f *HostFile) statResolvedChildLocked(name string, stat *unix.Statx_t) error {
 	file, err := f.lookupLocked(name, stat)
 	if err != nil {
 		return err

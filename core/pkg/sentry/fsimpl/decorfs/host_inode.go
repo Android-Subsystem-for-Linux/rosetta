@@ -32,13 +32,13 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-// hostInode is an decorfs inode backed by a pinned hostFile. Host FDs are
+// hostInode is an decorfs inode backed by a pinned HostFile. Host FDs are
 // reopened by name from the parent during restore.
 //
 // +stateify savable
 type hostInode struct {
 	inode
-	file *hostFile `state:"nosave"`
+	file *HostFile `state:"nosave"`
 }
 
 // newHostDentry serves two purposes:
@@ -50,7 +50,7 @@ type hostInode struct {
 //     If not, it creates a new inode representing the given file.
 //
 // newHostDentry consumes file.
-func (fs *filesystem) newHostDentry(file *hostFile) (*dentry, error) {
+func (fs *filesystem) newHostDentry(file *HostFile) (*dentry, error) {
 	var stat unix.Statx_t
 	if err := file.Stat(file.FD(), &stat); err != nil {
 		log.Warningf("failed to stat FD %d: %v", file.FD(), err)
@@ -97,7 +97,7 @@ func (fs *filesystem) newHostDentry(file *hostFile) (*dentry, error) {
 }
 
 // initHost runs before the inode is published.
-func (i *hostInode) initHost(fs *filesystem, file *hostFile, stat *unix.Statx_t, key inoKey) *inode {
+func (i *hostInode) initHost(fs *filesystem, file *HostFile, stat *unix.Statx_t, key inoKey) *inode {
 	*i = hostInode{
 		inode: inode{
 			fs:        fs,

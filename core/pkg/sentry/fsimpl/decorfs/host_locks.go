@@ -12,7 +12,7 @@ import (
 
 // bucket coordinates real inodes hashed to one persistent directory inode.
 // The directory is also the backing-file directory; flock does not lock its
-// children automatically. Each hostState opens its own file description.
+// children automatically. Each Host opens its own file description.
 //
 // Within a process, gate keeps a writer apart from readers and observations;
 // readers share the single kernel SH taken by the first of them.
@@ -128,7 +128,7 @@ func (b *bucket) flock(operation int) error {
 // A create keeps the name barrier while switching from parent to child
 // buckets. Other operations release both together.
 type fileLease struct {
-	fs             *hostState
+	fs             *Host
 	namespace      bool
 	exclusive      bool
 	releaseBuckets func()
@@ -146,7 +146,7 @@ func (l fileLease) release() {
 	l.releaseNamespace()
 }
 
-func (fs *hostState) lockFiles(write bool, files ...*hostFile) (func(), error) {
+func (fs *Host) lockFiles(write bool, files ...*HostFile) (func(), error) {
 	lease, err := fs.lockSet(write, false, files...)
 	if err != nil {
 		return nil, err
@@ -157,7 +157,7 @@ func (fs *hostState) lockFiles(write bool, files ...*hostFile) (func(), error) {
 // lockSet takes the buckets of files. Writers also hold the name barrier SH,
 // so recovery and directory moves drain them by taking it EX. Readers skip the
 // barrier unless a pending decision sends them to recovery.
-func (fs *hostState) lockSet(write, exclusive bool, files ...*hostFile) (fileLease, error) {
+func (fs *Host) lockSet(write, exclusive bool, files ...*HostFile) (fileLease, error) {
 	indices := make([]uint8, 0, len(files))
 	ids := make([]fileID, 0, len(files))
 	for _, f := range files {
@@ -208,7 +208,7 @@ func (fs *hostState) lockSet(write, exclusive bool, files ...*hostFile) (fileLea
 	}
 }
 
-func (fs *hostState) acquireBuckets(write bool, indices ...uint8) (func(), error) {
+func (fs *Host) acquireBuckets(write bool, indices ...uint8) (func(), error) {
 	slices.Sort(indices)
 	var ordered []*bucket
 	for i, index := range indices {
@@ -237,7 +237,7 @@ func (fs *hostState) acquireBuckets(write bool, indices ...uint8) (func(), error
 // the same even value before and after, with no pending decision, read a state
 // no writer touched. Otherwise observe repeats it under shared leases: fn may
 // run twice and must release what an earlier run produced.
-func (fs *hostState) observe(fn func() error, files ...*hostFile) error {
+func (fs *Host) observe(fn func() error, files ...*HostFile) error {
 	var buffer [2]uint8
 	indices := buffer[:0]
 	for _, f := range files {

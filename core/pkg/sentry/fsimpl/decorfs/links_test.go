@@ -54,7 +54,7 @@ func TestGlobalLinksAcrossImportedDirectories(t *testing.T) {
 	if original.id != native.id {
 		t.Fatal("native link changed inode")
 	}
-	var alias *hostFile
+	var alias *HostFile
 	var err error
 	if nativeCreated {
 		alias, err = a.convert(original, "original", "alias")
@@ -170,7 +170,7 @@ func TestReadDirReportsHostAndAliasIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]hostDirent{}
+	got := map[string]HostDirent{}
 	for _, entry := range entries {
 		got[entry.Name] = entry
 	}
@@ -182,11 +182,11 @@ func TestReadDirReportsHostAndAliasIdentities(t *testing.T) {
 		if err := unix.Lstat(filepath.Join(path, name), &stat); err != nil {
 			t.Fatal(err)
 		}
-		want := hostDirent{Name: name, Dev: stat.Dev, Ino: stat.Ino, Type: uint8(stat.Mode >> 12)}
+		want := HostDirent{Name: name, Dev: stat.Dev, Ino: stat.Ino, Type: uint8(stat.Mode >> 12)}
 		// The first conversion moved the inode into its bucket; both names are now
 		// host symlinks that present the backing inode.
 		if name == "original" || name == "alias" {
-			want = hostDirent{Name: name, Dev: original.id.dev, Ino: original.id.ino, Type: uint8(unix.S_IFREG >> 12)}
+			want = HostDirent{Name: name, Dev: original.id.dev, Ino: original.id.ino, Type: uint8(unix.S_IFREG >> 12)}
 		}
 		if got[name] != want {
 			t.Fatalf("%s: got %+v, want %+v", name, got[name], want)
@@ -204,7 +204,7 @@ func TestManagedRenameOverwriteExchangeAndSameInode(t *testing.T) {
 	}
 	left, right := f.lookup("left"), f.lookup("right")
 	for _, item := range []struct {
-		file *hostFile
+		file *HostFile
 		name string
 	}{{left, "left"}, {right, "right"}} {
 		alias, err := f.convert(item.file, item.name, item.name+"-alias")
@@ -266,7 +266,7 @@ func TestFirstConversionCoordinatesWithNameOperations(t *testing.T) {
 				go func() {
 					defer workers.Done()
 					<-start
-					var alias *hostFile
+					var alias *HostFile
 					var err error
 					if operation == "public-rename" || operation == "public-unlink" {
 						alias, err = a.root.Link(original, aliasName)
@@ -333,7 +333,7 @@ func TestBucketCollisionKeepsBackingObjectsIndependent(t *testing.T) {
 	var f fixture
 	f.open(t, t.TempDir(), t.TempDir())
 	type candidate struct {
-		file *hostFile
+		file *HostFile
 		name string
 	}
 	seen := make(map[uint8]candidate)
@@ -448,8 +448,8 @@ func TestConcurrentPublicLinksShareFirstConversion(t *testing.T) {
 		start := make(chan struct{})
 		results := make(chan error, 2)
 		for _, operation := range []struct {
-			parent *hostFile
-			source *hostFile
+			parent *HostFile
+			source *HostFile
 			name   string
 		}{{a.root, first, name + "-first"}, {b.root, second, name + "-second"}} {
 			go func() {
@@ -485,5 +485,45 @@ func TestConcurrentPublicLinksShareFirstConversion(t *testing.T) {
 		}
 		first.Close()
 		second.Close()
+	}
+}
+
+func TestRemoveAllReleasesManagedLinks(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	sub := filepath.Join(path, "tree", "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "a"), []byte("linked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var outer, inner fixture
+	outer.open(t, data, path)
+	inner.open(t, data, sub)
+	original := inner.lookup("a")
+	alias, err := inner.convert(original, "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias.Close()
+	row, found, err := inner.fs.store.findLink(original.id)
+	if err != nil || !found {
+		t.Fatalf("missing managed object: %v", err)
+	}
+	// The owner cannot unlink entries of this directory without DAC widening.
+	if err := os.Chmod(sub, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := outer.root.RemoveAll("tree"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(path, "tree")); !os.IsNotExist(err) {
+		t.Fatalf("tree remains: %v", err)
+	}
+	if _, err := os.Lstat(inner.fs.body(row)); !os.IsNotExist(err) {
+		t.Fatalf("backing object remains: %v", err)
+	}
+	if _, found, err := outer.fs.store.findLink(original.id); err != nil || found {
+		t.Fatalf("link count remains: found=%v err=%v", found, err)
 	}
 }
