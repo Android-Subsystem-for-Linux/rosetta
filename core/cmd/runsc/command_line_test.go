@@ -57,11 +57,22 @@ func TestExecPreservesGuestOptionsAndEmptyArguments(t *testing.T) {
 	want := []string{"/bin/program", "--device", "guest-device", "--help", "", "two words", "--"}
 	for _, separator := range [][]string{nil, {"--"}} {
 		command := commandLine{output: io.Discard}
-		args := append([]string{"--device", "host-device", "exec", "c"}, separator...)
+		env := []string{"LANG=C", "X=two words=雪", "X="}
+		args := append([]string{"--device", "host-device", "exec",
+			"--cwd=/guest", "--env", env[0], "--env=" + env[1], "--env", env[2], "c"}, separator...)
 		args = append(args, want...)
 		start, err := command.parse(args)
-		if err != nil || command.device != "host-device" || !reflect.DeepEqual(start.GetExec().GetArgv(), want) {
+		request := start.GetExec().GetRequest()
+		if err != nil || command.device != "host-device" || request.GetCwd() != "/guest" ||
+			!reflect.DeepEqual(request.GetEnv(), env) || !reflect.DeepEqual(request.GetArgv(), want) {
 			t.Fatalf("device=%q exec=%v error=%v", command.device, start.GetExec(), err)
+		}
+	}
+	for _, invalid := range [][]string{{"--cwd", "relative"}, {"--env", "MISSING_VALUE"}} {
+		command := commandLine{output: io.Discard}
+		args := append([]string{"exec"}, invalid...)
+		if start, err := command.parse(append(args, "c", "/bin/program")); err == nil {
+			t.Fatalf("exec accepted %q: %v", invalid, start)
 		}
 	}
 }

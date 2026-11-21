@@ -61,7 +61,7 @@ message ContainerConfig {
 // exec:在运行中的容器里执行一个进程。
 message Exec {
   string container_id = 1;
-  repeated string argv = 2;
+  rosetta.hosted.ExecRequest request = 2;
 }
 
 // kill:向容器 init(all 时为全部进程)发送信号。

@@ -58,6 +58,19 @@ done < /proc/self/status`},
 			if child.err != nil || child.stdout.String() != test.want || child.stderr.Len() != 0 {
 				t.Fatalf("exec: %v stdout=%q stderr=%q want=%q", child.err, &child.stdout, &child.stderr, test.want)
 			}
+			if test.name == "configured_process" {
+				got := f.controlOutput(t, "exec", "--cwd", "/proc",
+					"--env", "PATH=/bin", "--env", "ROSETTA_EXEC_VALUE=first",
+					"--env", "ROSETTA_EXEC_VALUE=", "--env", "ROSETTA_EXTRA=two words=雪",
+					id, "--", "busybox", "sh", "-c",
+					`printf '%s\n' "$PWD" "$HOME" "${ROSETTA_EXEC_VALUE-unset}" "$ROSETTA_EXTRA"; /bin/busybox id -u`)
+				if want := "/proc\n/home/guest\n\ntwo words=雪\n1001\n"; got != want {
+					t.Fatalf("exec overrides: got %q, want %q", got, want)
+				}
+				if got := f.controlOutput(t, append([]string{"exec", id, "--"}, test.argv...)...); got != test.want {
+					t.Fatalf("exec overrides changed saved defaults: got %q, want %q", got, test.want)
+				}
+			}
 			f.processOutput(t, "kill", "--all", id, "KILL")
 			parent.finished(t)
 			exit, ok := parent.err.(*exec.ExitError)

@@ -8,7 +8,9 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -90,7 +92,9 @@ class UpstreamHostFixtureTest {
                                 if (operation == "start") {
                                     container.start(stdio)
                                 } else {
-                                    container.exec(arrayOf("/bin/true"), stdio)
+                                    val request = ExecRequest.newBuilder()
+                                        .addArgv("/bin/true").build()
+                                    container.exec(ParcelProtobufMessage(request), stdio)
                                 }
                             }
                         }

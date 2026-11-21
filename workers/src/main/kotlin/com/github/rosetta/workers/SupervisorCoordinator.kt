@@ -6,6 +6,7 @@ import android.system.OsConstants
 import android.util.Log
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.CpuFeatures
+import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.ProcessList
@@ -557,12 +558,14 @@ class SupervisorCoordinator(
             workers.call(liveOwner(), sentryFactory) { it.connectLoopbackTcp(port) }
         }
 
-        override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
-            withStdio(stdio) {
-                fromBinder {
-                    workers.call(liveOwner(), sentryFactory) { it.exec(argv, stdio) }
-                }
+        override fun exec(
+            request: ParcelProtobufMessage<ExecRequest>,
+            stdio: Array<ParcelFileDescriptor?>,
+        ): IExecSession = withStdio(stdio) {
+            fromBinder {
+                workers.call(liveOwner(), sentryFactory) { it.exec(request, stdio) }
             }
+        }
 
         private fun <Result> withStdio(
             stdio: Array<ParcelFileDescriptor?>,

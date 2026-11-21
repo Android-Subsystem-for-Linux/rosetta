@@ -56,7 +56,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 
 `TestAndroidPS` 用普通 shell/fork 产生父子进程，将 `ps` 返回的 PID 与 guest 自报的 `$$`、`$!` 对照，核对表格中的 UID、父 PID、进程组和无 TTY 状态，并验证暂停/恢复时仍可查询以及容器删除后的错误。
 
-`TestAndroidExecDefaults` 使用非默认的 OCI process 验证 exec 继承环境变量、工作目录、UID/GID、附加组、umask 和 capability bounding set，并验证没有配置 PATH 时不会擅自添加。
+`TestAndroidExecDefaults` 验证 exec 继承非默认 OCI process、没有配置 PATH 时不会擅自添加，以及 `--cwd` 和重复 `--env` 只影响当前调用。
 
 `TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、Supervisor 进程死亡后分离容器继续写出、短 init 退出后的 `state/list`，以及启动失败时的所有权和清理。它还核对 `state` 的实际 Android Worker PID、暂停标记，以及 Mac 配置文件删除后仍从保存的 OCI 配置返回 annotations。容器均经公开 CLI 创建和删除。
 

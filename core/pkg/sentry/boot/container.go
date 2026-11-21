@@ -368,11 +368,9 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	if err != nil {
 		return nil, err
 	}
-	mns.IncRef() // CreateProcess consumes this reference, including on error.
 	cgroupNS := r.initTG.Leader().GetCgroupNamespace()
 	defer cgroupNS.DecRef(ctx)
-	group, _, err := r.Kernel.CreateProcess(kernel.CreateProcessArgs{
-		Filename:         process.Args[0],
+	args := kernel.CreateProcessArgs{
 		Argv:             process.Args,
 		Envv:             environment,
 		WorkingDirectory: workingDirectory,
@@ -388,7 +386,13 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 		InitialCgroups:   groups,
 		ContainerID:      id,
 		Origin:           kernel.OriginExec,
-	})
+	}
+	args.Filename, err = user.ResolveExecutablePath(ctx, &args)
+	if err != nil {
+		return nil, fmt.Errorf("boot: 解析 exec 程序: %w", err)
+	}
+	mns.IncRef() // CreateProcess consumes this reference, including on error.
+	group, _, err := r.Kernel.CreateProcess(args)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 exec task: %w", err)
 	}

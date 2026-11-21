@@ -513,7 +513,7 @@ internal class RunscCommand(
         var running: IExecSession? = null
         var completed = false
         try {
-            val started = stdio.handoff { target.exec(request.argvList.toTypedArray(), it) }
+            val started = stdio.handoff { target.exec(ParcelProtobufMessage(request.request), it) }
             running = started
             val exit = CompletableDeferred<Int>()
             started.addListener(object : IExecSessionListener.Stub() {

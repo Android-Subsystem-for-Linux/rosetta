@@ -5,6 +5,7 @@ package com.github.rosetta.workers;
 import android.os.ParcelFileDescriptor;
 import com.github.rosetta.proto.hosted.ContainerStats;
 import com.github.rosetta.proto.hosted.CpuFeatures;
+import com.github.rosetta.proto.hosted.ExecRequest;
 import com.github.rosetta.proto.hosted.MemoryUsage;
 import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.proto.hosted.ProfileRequest;
@@ -68,7 +69,7 @@ interface IContainer {
     void setLogLevel(int level);
 
     /* 容器内起新进程;返回会话对象(exec 有自己的事件/信号生命周期)。 */
-    IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
+    IExecSession exec(in ParcelProtobufMessage<ExecRequest> request, in ParcelFileDescriptor[] stdio);
 
     /* 销毁:停 runtime、释放 slot、删行;此后调用返回 container-gone 错误。 */
     void delete();

@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.IContainer
 import com.github.rosetta.workers.IExecSession
@@ -20,6 +21,7 @@ import com.github.rosetta.workers.WorkerServiceGroup
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.ExecutorUsage
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
@@ -353,11 +355,12 @@ class ExecutorPressureTest {
         suspend fun rejectExec(container: IContainer) {
             val result = runCatching {
                 call {
+                    val request = execRequest("/missing-exec")
                     ParcelFileDescriptor.open(
                         File("/dev/null"),
                         ParcelFileDescriptor.MODE_READ_WRITE,
                     )
-                        .use { fd -> container.exec(arrayOf("/missing-exec"), arrayOf(fd, fd, fd)) }
+                        .use { fd -> container.exec(request, arrayOf(fd, fd, fd)) }
                 }
             }
             assertTrue(
@@ -384,7 +387,7 @@ class ExecutorPressureTest {
             val session = call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
                     .use { fd ->
-                        container.exec(argv, arrayOf(fd, fd, fd))
+                        container.exec(execRequest(*argv), arrayOf(fd, fd, fd))
                     }
             }
             awaitExit(session)
@@ -401,7 +404,7 @@ class ExecutorPressureTest {
                         )
                             .use { output ->
                                 container.exec(
-                                    arrayOf("/bin/busybox", "cat"),
+                                    execRequest("/bin/busybox", "cat"),
                                     arrayOf(input, output, output),
                                 )
                             }
@@ -413,6 +416,9 @@ class ExecutorPressureTest {
                 throw failure
             }
         }
+
+        private fun execRequest(vararg argv: String) =
+            ParcelProtobufMessage(ExecRequest.newBuilder().addAllArgv(argv.asList()).build())
 
         suspend fun awaitExit(session: IExecSession) {
             val exited = CompletableDeferred<Int>()

@@ -18,6 +18,8 @@ message AssetDirectory {
 
 message ExecRequest {
   repeated string argv = 1;
+  string cwd = 2;
+  repeated string env = 3;
 }
 
 message ProcessList {

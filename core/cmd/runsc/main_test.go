@@ -208,7 +208,7 @@ func TestAttachPreservesArgvAndBinaryStdio(t *testing.T) {
 	}
 	start, err := stream.Recv()
 	exec := start.GetStart().GetExec()
-	if err != nil || exec.GetContainerId() != "container" || !reflect.DeepEqual(exec.GetArgv(), want) {
+	if err != nil || exec.GetContainerId() != "container" || !reflect.DeepEqual(exec.GetRequest().GetArgv(), want) {
 		t.Fatalf("exec = %v, error = %v, want %v", start, err, want)
 	}
 	var received bytes.Buffer

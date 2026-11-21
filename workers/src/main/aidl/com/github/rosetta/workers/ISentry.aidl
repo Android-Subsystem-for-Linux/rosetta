@@ -2,6 +2,7 @@ package com.github.rosetta.workers;
 import android.os.ParcelFileDescriptor;
 import com.github.rosetta.proto.hosted.ContainerStats;
 import com.github.rosetta.proto.hosted.CpuFeatures;
+import com.github.rosetta.proto.hosted.ExecRequest;
 import com.github.rosetta.proto.hosted.MemoryUsage;
 import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.proto.hosted.ProfileRequest;
@@ -41,5 +42,5 @@ interface ISentry {
     ParcelProtobufMessage<SyscallCompatibility> syscallCompatibility(String os, String arch);
     ParcelFileDescriptor connectLoopbackTcp(int port);
     void setLogLevel(int level);
-    IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
+    IExecSession exec(in ParcelProtobufMessage<ExecRequest> request, in ParcelFileDescriptor[] stdio);
 }

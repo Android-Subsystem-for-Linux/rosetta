@@ -98,7 +98,7 @@ runsc help run
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
 | `statefile [--list \| --get <键>] [--key <密钥>] <Mac 镜像文件>` | 本机读取 checkpoint 镜像头，参见[检查镜像](../runtime/checkpoint.md#检查镜像) |
 | 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |
-| `exec` 的程序参数 | 容器 ID 后可用一个 `--` 分隔；其后的 argv 原样传递，程序自己的 `--device`、`--help` 和空参数不会被 CLI 消费 |
+| `exec [--cwd <guest 目录>] [--env <名称=值>]… <ID> [--] <命令>` | 在容器内启动新进程，可覆盖工作目录和环境变量。ID 后的程序参数原样传递，包括程序自己的 `--device`、`--help` 和空参数 |
 | 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 在本机输出用法并退出 0。`help platforms` 与 `help syscalls` 沿用上游拼写查询设备 |
 | 参数错误 | 未知选项、错误位置、缺值或多余参数在本机报错并退出 2；运行或连接错误退出 1，guest 退出码沿原路径返回 |
 
@@ -133,7 +133,7 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 
 ### exec
 
-`exec` 从容器创建时的 OCI `process` 继承环境变量、工作目录、UID/GID、附加组、capabilities 和 umask，只使用命令行提供的新 argv。默认值来自保存的配置，不读取 init 进程后来修改的环境或工作目录。未设置 HOME 时沿用 gVisor 的 exec 用户 HOME 补全，不额外插入 PATH。不支持用 `--env`、`--cwd`、`--user` 等选项覆盖这些配置。
+`exec` 从容器创建时的 OCI `process` 继承环境变量、工作目录、UID/GID、附加组、capabilities 和 umask，不读取 init 后来修改的环境或工作目录。`--cwd` 指定 guest 内的绝对路径；可重复指定 `--env 名称=值`，同名时最后一个值覆盖容器默认值，`名称=` 表示设置为空。覆盖只影响本次 exec，不修改 init 或保存的配置。程序名不含 `/` 时，按本次 exec 的 guest `PATH` 查找，不额外插入 PATH；未设置 HOME 时沿用 gVisor 的 exec 用户 HOME 补全。`--user` 等身份覆盖选项不支持。
 
 ### port-forward
 

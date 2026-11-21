@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
@@ -29,6 +31,7 @@ import (
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
+	"gvisor.dev/gvisor/runsc/specutils"
 )
 
 const (
@@ -442,6 +445,23 @@ func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecS
 	}
 	process := *s.spec.Process
 	process.Args = request.Argv
+	if request.Cwd != "" {
+		if !path.IsAbs(request.Cwd) || strings.ContainsRune(request.Cwd, 0) {
+			return nil, fmt.Errorf("sentry: 无效的 exec 工作目录 %q", request.Cwd)
+		}
+		process.Cwd = request.Cwd
+	}
+	if len(request.Env) != 0 {
+		for _, entry := range request.Env {
+			if strings.IndexByte(entry, '=') <= 0 || strings.ContainsRune(entry, 0) {
+				return nil, fmt.Errorf("sentry: 无效的 exec 环境变量，须为名称=值")
+			}
+		}
+		process.Env, err = specutils.ResolveEnvs(process.Env, request.Env)
+		if err != nil {
+			return nil, err
+		}
+	}
 	handle, err := runtime.ExecStart(&process, [3]int{stdio[0], stdio[1], stdio[2]})
 	if err != nil {
 		return nil, err

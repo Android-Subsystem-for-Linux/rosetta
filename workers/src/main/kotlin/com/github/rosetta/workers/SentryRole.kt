@@ -251,29 +251,28 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             ParcelFileDescriptor.adoptFd(requireNative().connectLoopbackTCP(port.toLong()).toInt())
         }
 
-        override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
-            fromBinder {
-                val params = ExecRequest.newBuilder().addAllArgv(
-                    argv.asList(),
-                ).build().toByteArray()
-                val session = requireNative().exec(
-                    params,
-                    fdOf(stdio, 0),
-                    fdOf(stdio, 1),
-                    fdOf(stdio, 2),
-                )
-                object : IExecSession.Stub() {
-                    override fun signal(signo: Int) = fromBinder {
-                        runCatching { session.signal(signo.toLong()) }
-                        Unit
-                    }
-                    override fun addListener(listener: IExecSessionListener) = fromBinder {
-                        session.addExitListener { code ->
-                            runCatching { listener.onExit(code.toInt()) }
-                        }
+        override fun exec(
+            request: ParcelProtobufMessage<ExecRequest>,
+            stdio: Array<ParcelFileDescriptor?>,
+        ): IExecSession = fromBinder {
+            val session = requireNative().exec(
+                request.protobuf().toByteArray(),
+                fdOf(stdio, 0),
+                fdOf(stdio, 1),
+                fdOf(stdio, 2),
+            )
+            object : IExecSession.Stub() {
+                override fun signal(signo: Int) = fromBinder {
+                    runCatching { session.signal(signo.toLong()) }
+                    Unit
+                }
+                override fun addListener(listener: IExecSessionListener) = fromBinder {
+                    session.addExitListener { code ->
+                        runCatching { listener.onExit(code.toInt()) }
                     }
                 }
             }
+        }
     }
 
     private companion object {

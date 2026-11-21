@@ -24,7 +24,7 @@ runsc --version
   run [--bundle <目录>] [--detach] <容器 ID>
   create [--bundle <目录>] <容器 ID>
   start <容器 ID>
-  exec <容器 ID> [--] <命令> [参数...]
+  exec [--cwd <guest 目录>] [--env <名称=值>]... <容器 ID> [--] <命令> [参数...]
   port-forward [--stream <Mac Unix socket>] <容器 ID> [本机端口:]guest 端口
   checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>
   restore [--bundle <目录>] --image-path <Android 目录> [--detach] <容器 ID>
@@ -298,27 +298,6 @@ func (c *commandLine) readBundle(name, bundle string, args []string) (*runscpb.C
 		return nil, fmt.Errorf("runsc %s: 读取配置 %q: %w", name, path, err)
 	}
 	return &runscpb.ContainerConfig{ContainerId: id, SpecJson: string(spec), BundlePath: &bundlePath}, nil
-}
-
-func (c *commandLine) parseExec(args []string) (*runscpb.Start, error) {
-	flags := flag.NewFlagSet("runsc exec", flag.ContinueOnError)
-	args, err := c.parseFlags(flags, args, "runsc [全局选项] exec <容器 ID> [--] <命令> [参数...]")
-	if err != nil {
-		return nil, err
-	}
-	if len(args) == 0 || args[0] == "" {
-		return nil, fmt.Errorf("runsc exec: 缺容器 ID，收到 %q", args)
-	}
-	command := args[1:]
-	if len(command) > 0 && command[0] == "--" {
-		command = command[1:]
-	}
-	if len(command) == 0 {
-		return nil, fmt.Errorf("runsc exec: 容器 %q 缺命令", args[0])
-	}
-	return &runscpb.Start{Command: &runscpb.Start_Exec{Exec: &runscpb.Exec{
-		ContainerId: args[0], Argv: command,
-	}}}, nil
 }
 
 func (c *commandLine) parseKill(args []string) (*runscpb.Start, error) {
