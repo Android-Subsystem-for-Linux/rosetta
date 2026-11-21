@@ -62,6 +62,8 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 
 `TestAndroidSandboxExec` 从上游 textproto 启动分离容器，核对 Android bind、guest tmpfs、选择性传入的 Mac 环境，以及返回的容器 ID 可用于 `exec` 和 `wait`。
 
+`TestAndroidBwrap` 经前台容器核对 Android 根与 bind、guest tmpfs/procfs、工作目录、按顺序修改环境以及原样传递 guest 参数。
+
 `TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、Supervisor 进程死亡后分离容器继续写出、短 init 退出后的 `state/list`，以及启动失败时的所有权和清理。它还核对 `state` 的实际 Android Worker PID、暂停标记，以及 Mac 配置文件删除后仍从保存的 OCI 配置返回 annotations。容器均经公开 CLI 创建和删除。
 
 `TestAndroidRestore` 分别保存前台和分离容器，再各自恢复为两种模式：保留 tmpfs 内容、从原执行位置继续而非重跑 argv，验证 stdio 的文件类型、stdin EOF、超过管道容量的 stdout、stderr、最终退出码和删除语义，并检查镜像不存在时的新容器清理。

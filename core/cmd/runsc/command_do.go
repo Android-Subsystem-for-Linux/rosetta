@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
-	"fmt"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
 )
@@ -20,15 +18,5 @@ func (c *commandLine) parseDo(args []string) (*runscpb.Start, error) {
 	if err := config.setProcess(flags.Name(), args); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(config.spec())
-	if err != nil {
-		return nil, fmt.Errorf("runsc do: 编码配置: %w", err)
-	}
-	id, err := token()
-	if err != nil {
-		return nil, fmt.Errorf("runsc do: 生成容器 ID: %w", err)
-	}
-	return &runscpb.Start{Command: &runscpb.Start_Run{Run: &runscpb.Run{
-		Container: &runscpb.ContainerConfig{ContainerId: "do-" + id, SpecJson: string(data)},
-	}}}, nil
+	return c.runSpec("do", config.spec(), false)
 }

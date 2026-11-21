@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 
+	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
@@ -67,6 +68,25 @@ func (s *specCommand) spec() specs.Spec {
 			{Type: specs.UTSNamespace}, {Type: specs.IPCNamespace}, {Type: specs.NetworkNamespace},
 		}},
 	}
+}
+
+func (c *commandLine) runSpec(name string, spec specs.Spec, detach bool) (*runscpb.Start, error) {
+	data, err := json.Marshal(spec)
+	if err != nil {
+		return nil, fmt.Errorf("runsc %s: 编码配置: %w", name, err)
+	}
+	suffix, err := token()
+	if err != nil {
+		return nil, fmt.Errorf("runsc %s: 生成容器 ID: %w", name, err)
+	}
+	id := name + "-" + suffix
+	if detach {
+		c.retainedID = id
+	}
+	return &runscpb.Start{Command: &runscpb.Start_Run{Run: &runscpb.Run{
+		Container: &runscpb.ContainerConfig{ContainerId: id, SpecJson: string(data)},
+		Detach:    detach,
+	}}}, nil
 }
 
 func (s *specCommand) write() error {

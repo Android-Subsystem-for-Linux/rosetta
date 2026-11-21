@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -46,19 +45,7 @@ func (c *commandLine) parseSandboxExec(args []string) (*runscpb.Start, error) {
 	if err := c.applySandboxOptions(&spec, opts); err != nil {
 		return nil, fmt.Errorf("runsc sandboxexec: %w", err)
 	}
-	data, err := json.Marshal(spec)
-	if err != nil {
-		return nil, err
-	}
-	id, err := token()
-	if err != nil {
-		return nil, err
-	}
-	c.retainedID = "sandboxexec-" + id
-	return &runscpb.Start{Command: &runscpb.Start_Run{Run: &runscpb.Run{
-		Container: &runscpb.ContainerConfig{ContainerId: c.retainedID, SpecJson: string(data)},
-		Detach:    true,
-	}}}, nil
+	return c.runSpec("sandboxexec", spec, true)
 }
 
 func (c *commandLine) readSandboxOptions(name string) (*sandboxpb.SandboxOptions, error) {

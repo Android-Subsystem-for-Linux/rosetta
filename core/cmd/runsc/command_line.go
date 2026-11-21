@@ -22,6 +22,7 @@ runsc --version
   spec [--bundle <目录>] --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]
   do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数...]
   sandboxexec --rootfs <Android 绝对路径> --options <Mac 文件> [--cwd <guest 目录>] [--] <程序> [参数...]
+  bwrap (--bind|--ro-bind) <Android 根目录> / [选项] -- <guest 程序> [参数...]
   run [--bundle <目录>] [--detach] <容器 ID>
   create [--bundle <目录>] <容器 ID>
   start <容器 ID>
@@ -126,6 +127,8 @@ func (c *commandLine) parseCommand(name string, args []string, global *flag.Flag
 		return c.parseDo(args)
 	case "sandboxexec":
 		return c.parseSandboxExec(args)
+	case "bwrap":
+		return c.parseBwrap(args)
 	case "statefile":
 		return nil, c.parseStatefile(args)
 	case "run":

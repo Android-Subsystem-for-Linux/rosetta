@@ -72,6 +72,7 @@ runsc help run
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
 | `sandboxexec --rootfs <Android 目录> --options <Mac 文件> [--cwd <guest 目录>] -- <guest 程序> [参数…]` | 从上游 `SandboxOptions` 启动分离容器，成功后输出一行容器 ID |
+| `bwrap (--bind\|--ro-bind) <Android 根目录> / [选项] -- <guest 程序> [参数…]` | 将支持的 bubblewrap 挂载、工作目录和环境选项转成 OCI，按前台模式执行 |
 | `create --bundle <目录> <ID>` | 读取同一 bundle 格式，创建容器但不执行 init；成功返回后记录与 Sentry 由 Supervisor 持有 |
 | `port-forward [--stream <Mac Unix socket>] <ID> [本机端口:]guest端口` | 通过 [TCP 转发](#port-forward) 访问容器回环端口 |
 | `start <ID>` | 启动已创建容器并返回 0；不等待 init，也不自动删除容器 |
@@ -121,7 +122,7 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 | `annotations` | 创建或恢复时提交的 OCI 配置中的 annotations；无内容时省略 |
 | `exitCode` | Rosetta 扩展，`stopped` 时为最终退出码 |
 
-`do` 或直接经 AIDL 创建且未提供 bundle 的容器，`state` 只输出 `id`、`status` 和 `exitCode`；状态名与 `list --format=json` 相同，包括 `paused`。不为此类容器合成 OCI 字段。
+`do`、`sandboxexec` 和 `bwrap` 不使用 bundle；直接经 AIDL 创建时也可以不提供 bundle。这些容器的 `state` 只输出 `id`、`status` 和 `exitCode`；状态名与 `list --format=json` 相同，包括 `paused`。
 
 ### spec
 
@@ -132,6 +133,12 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 Mac 从 `--options` 读取上游 `SandboxOptions`（textproto 或二进制 Protobuf），生成 OCI 配置并沿用 `run --detach`。必须显式传入 Android 上的只读 rootfs 和 guest 程序绝对路径。`host_mount` 的源是 Android 绝对路径，默认只读；显式设置 `options.passthrough` 才允许写回。`sandbox_tmpfs_mount` 创建独立的临时文件系统。环境默认不从 Mac 继承；`value`、`FORWARD`、`UNSET` 按配置顺序应用，`FORWARD` 仅查找指定的 Mac 环境变量。
 
 成功只输出容器 ID，不返回 Linux sandbox PID 或控制 socket。调用方通过 `exec`、`wait` 和 `delete` 管理容器。stdio 遵守分离模式；外部联网、端口映射、域名规则、`stdout_file`、`stderr_file`、`debug_options` 和 `start_timeout_ms` 会被拒绝。
+
+### bwrap
+
+`bwrap --ro-bind <Android rootfs> / --tmpfs /work --chdir /work -- /bin/sh` 使用指定 Android 目录作为 guest 根。`--bind` 可写，修改直接落到 Android 源；`--ro-bind` 只读。CLI 不在 Mac 上检查或解析挂载源。其他挂载用 `--bind`、`--ro-bind`、`--tmpfs`、`--proc`、`--dev` 显式指定，Sentry 的系统资源挂载保持不变。
+
+启动时不继承 Mac 环境；`--setenv 名称 值`、`--unsetenv 名称` 和 `--clearenv` 按顺序应用。程序使用 guest 绝对路径，`--` 后的参数原样传递。命令转发前台 stdio、返回 guest 退出码并删除容器。不支持宿主用户命名空间、宿主联网或终端控制选项，不建立独立的 bubblewrap 执行链。
 
 ### 分离模式
 
