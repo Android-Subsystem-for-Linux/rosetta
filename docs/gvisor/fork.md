@@ -18,7 +18,7 @@ flowchart LR
 |---|---|
 | 上游 release | `release-20261109.0`（master `a0e6be6f`） |
 | go 分支合并点 | `c36d70fce` |
-| 补丁系列 | 7 个提交，见下表 |
+| 补丁系列 | 8 个提交，见下表 |
 | 上游测试件 | 与基线同一 release，见[上游测试接入](../development/upstream-tests.md) |
 
 ## 补丁系列
@@ -34,6 +34,7 @@ flowchart LR
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝 | 具体的 binfmt 实现在树外 |
 | `procfs: add the /proc/sys/fs/binfmt_misc mountpoint` | 挂载点 | 同上 |
 | `procfs: report the binfmt_misc mountpoint as permanently empty` | 让 VFS 识别 binfmt_misc 挂载下方的 procfs 目录永久为空 | 该目录由 procfs 在树内创建，子用户命名空间挂载 proc 时依赖底层目录的可见性语义 |
+| `tcpip: let stacks opt out of the saved dangling endpoint set` | `stack.Options.ExcludeFromSave`：不随内核保存的栈关闭的 TCP 端点不进入 dangling 集合 | 该集合是 tcpip 包的进程级全局变量，随内核保存，TCP 端点关闭时直接加入；[NAT 网关](../runtime/network.md#资源与生命周期)的栈在树外无法把自己的端点排除出去 |
 
 `pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除，也不作为产品回退。上游 Gofer/LISAFS 的消息、布局、编解码与协商保持原样，产品不经过该通道。
 

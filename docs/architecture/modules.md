@@ -47,6 +47,7 @@ flowchart TB
 |---|---|
 | `core/pkg/roles/sentry` | sentry 角色 |
 | `core/pkg/sentry/fsimpl/decorfs` | [decorfs](../storage/decorfs/overview.md) |
+| `core/pkg/sentry/gateway` | 容器 eth0 的 NAT 网关、DNS 与发布端口，见[容器网络](../runtime/network.md) |
 | `core/pkg/hosted/{host,proxy,control}` | 宿主与地址空间代理，不识别 Worker 组件槽 |
 | `core/pkg/hosted/files` | 映射 FD 关联，执行端对应 `runtime::files`，见[映射文件](../ipc/mapping-files.md) |
 | `core/assets` | Resources/ResourceManager；Sentry 选择挂载点，decorfs 提供通用只读目录挂载，见[运行资源](../runtime/assets.md) |

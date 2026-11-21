@@ -261,7 +261,9 @@ func (r *upstreamRun) baseSpec(target string, arguments ...string) map[string]an
 	for _, field := range []string{"bounding", "effective", "inheritable", "permitted", "ambient"} {
 		capabilities[field] = allCapabilities
 	}
-	annotations := map[string]string{"dev.gvisor.flag.allow-suid": "true", "dev.gvisor.flag.allow-packet-socket-write": "true"}
+	// 上游 runner 以 --network=none 运行 netstack 目标。
+	annotations := map[string]string{"dev.gvisor.flag.allow-suid": "true", "dev.gvisor.flag.allow-packet-socket-write": "true",
+		"dev.gvisor.flag.network": "none"}
 	if extraNICTargets[target] {
 		annotations["dev.rosetta.network.extra-nics"] = "5"
 	}

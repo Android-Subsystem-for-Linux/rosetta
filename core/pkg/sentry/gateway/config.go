@@ -1,0 +1,102 @@
+// Package gateway 把容器的 eth0 经 Sentry 进程内的用户态 NAT 接到 Android：
+// guest 的 TCP、UDP 与 ICMP echo 由 App UID 的普通 socket 发出，DNS 查询交给
+// Android 解析器，发布的端口把 Android 上的连接转给 guest 服务。
+//
+// 本文件只有 OCI annotation 的取值契约，Mac 上的 runsc 与 Sentry 共用。
+package gateway
+
+import (
+	"fmt"
+	"net/netip"
+	"strconv"
+	"strings"
+)
+
+const (
+	// NetworkAnnotation 选择初始网络命名空间：sandbox 增加经网关出网的
+	// eth0，none 只保留 lo。缺省为 sandbox。
+	NetworkAnnotation = "dev.gvisor.flag.network"
+	// PortsAnnotation 是逗号分隔的发布端口列表，格式见 ParsePorts。
+	PortsAnnotation = "dev.rosetta.network.ports"
+)
+
+// ParseNetwork 解析 NetworkAnnotation 的取值，返回是否启用网关。
+func ParseNetwork(value string) (bool, error) {
+	switch value {
+	case "sandbox":
+		return true, nil
+	case "none":
+		return false, nil
+	case "host":
+		return false, fmt.Errorf("不支持 host 网络：Android 的 App UID 不能接管宿主网卡")
+	}
+	return false, fmt.Errorf("未知的网络模式 %q，可用 sandbox 或 none", value)
+}
+
+// Port 把 guest eth0 上的端口发布到 Android 地址。
+type Port struct {
+	Protocol string         // tcp 或 udp
+	Host     netip.AddrPort // Android 上的监听地址
+	Guest    uint16
+}
+
+// ParsePorts 解析 [IP:]宿主端口:guest端口[/tcp|/udp] 的逗号分隔列表。
+// IP 缺省为 127.0.0.1，协议缺省为 tcp；IPv6 地址写在方括号内。
+func ParsePorts(value string) ([]Port, error) {
+	var ports []Port
+	for item := range strings.SplitSeq(value, ",") {
+		port, err := parsePort(strings.TrimSpace(item))
+		if err != nil {
+			return nil, fmt.Errorf("发布端口 %q: %w", item, err)
+		}
+		ports = append(ports, port)
+	}
+	return ports, nil
+}
+
+func parsePort(item string) (Port, error) {
+	mapping, protocol, ok := strings.Cut(item, "/")
+	if !ok {
+		protocol = "tcp"
+	}
+	if protocol != "tcp" && protocol != "udp" {
+		return Port{}, fmt.Errorf("协议 %q 不是 tcp 或 udp", protocol)
+	}
+	split := strings.LastIndexByte(mapping, ':')
+	if split < 0 {
+		return Port{}, fmt.Errorf("缺少 guest 端口")
+	}
+	guest, err := parsePortNumber(mapping[split+1:])
+	if err != nil {
+		return Port{}, err
+	}
+	host := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0)
+	if hostPart := mapping[:split]; strings.ContainsRune(hostPart, ':') {
+		if host, err = netip.ParseAddrPort(hostPart); err != nil {
+			return Port{}, err
+		}
+		if host.Port() == 0 {
+			return Port{}, fmt.Errorf("宿主端口不能为 0")
+		}
+	} else {
+		number, err := parsePortNumber(hostPart)
+		if err != nil {
+			return Port{}, err
+		}
+		host = netip.AddrPortFrom(host.Addr(), number)
+	}
+	return Port{Protocol: protocol, Host: host, Guest: guest}, nil
+}
+
+func parsePortNumber(value string) (uint16, error) {
+	number, err := strconv.ParseUint(value, 10, 16)
+	if err != nil || number == 0 {
+		return 0, fmt.Errorf("端口 %q 不是 1 到 65535 的整数", value)
+	}
+	return uint16(number), nil
+}
+
+// String 返回 ParsePorts 接受的写法。
+func (p Port) String() string {
+	return fmt.Sprintf("%s:%d/%s", p.Host, p.Guest, p.Protocol)
+}

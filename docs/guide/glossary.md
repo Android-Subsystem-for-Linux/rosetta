@@ -24,6 +24,7 @@ flowchart LR
 | syscall | 系统调用，例如打开文件、创建线程；由 Sentry 提供 Linux 语义 | [总体架构](../architecture/overview.md) |
 | stdio | 标准输入 stdin、标准输出 stdout、错误输出 stderr | [命令与字节流](../ipc/runsc-stream.md) |
 | TTY / PTY | 终端 / 伪终端，用于终端属性、窗口大小和前台进程组等行为 | [内核装配](../runtime/kernel-capabilities.md#真实-pty-fd) |
+| NAT 网关 / 发布端口 | 容器 eth0 经 Sentry 内的网关以 App 的 socket 出网 / 把 Android 上的监听端口转给 guest 服务 | [容器网络](../runtime/network.md) |
 
 ## 进程与通信
 

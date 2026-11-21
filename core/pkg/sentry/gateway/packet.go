@@ -1,0 +1,70 @@
+//go:build linux || android
+
+package gateway
+
+import (
+	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/log"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/checksum"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+)
+
+// writeToGuest 以 src 为源经 eth0 向 guest 的 dst 发出一个传输层报文：
+// hdr 是已填好端口或类型的首部，校验和在组装后计算。网关栈的 IP 层负责
+// 邻居解析与分片。
+func (g *Gateway) writeToGuest(src, dst tcpip.Address, protocol tcpip.TransportProtocolNumber, ttl uint8, hdr, payload []byte) {
+	route, err := g.stack.FindRoute(gatewayNIC, src, dst, ipv4.ProtocolNumber, false)
+	if err != nil {
+		log.Debugf("gateway: 到 guest 的路由 %v→%v: %v", src, dst, err)
+		return
+	}
+	defer route.Release()
+	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
+		ReserveHeaderBytes: int(route.MaxHeaderLength()) + len(hdr),
+		Payload:            buffer.MakeWithData(payload),
+	})
+	defer pkt.DecRef()
+	pkt.TransportProtocolNumber = protocol
+	transport := pkt.TransportHeader().Push(len(hdr))
+	copy(transport, hdr)
+	switch protocol {
+	case header.ICMPv4ProtocolNumber:
+		icmp := header.ICMPv4(transport)
+		icmp.SetChecksum(0)
+		icmp.SetChecksum(header.ICMPv4Checksum(icmp, pkt.Data().Checksum()))
+	case header.UDPProtocolNumber:
+		udp := header.UDP(transport)
+		sum := header.PseudoHeaderChecksum(protocol, src, dst, udp.Length())
+		sum = checksum.Combine(sum, pkt.Data().Checksum())
+		// RFC 768：算得 0 时发送全 1，0 表示没有校验和。
+		if value := ^udp.CalculateChecksum(sum); value != 0 {
+			udp.SetChecksum(value)
+		} else {
+			udp.SetChecksum(0xffff)
+		}
+	}
+	params := stack.NetworkHeaderParams{Protocol: protocol, TTL: ttl, TOS: stack.DefaultTOS}
+	if err := route.WritePacket(params, pkt); err != nil {
+		log.Debugf("gateway: 向 guest 发送 %v→%v: %v", src, dst, err)
+	}
+}
+
+// sendUnreachable 以路由器地址向 guest 报告 quoted 引用的包不可达。
+func (g *Gateway) sendUnreachable(code header.ICMPv4Code, quoted []byte) {
+	message := header.ICMPv4(make([]byte, header.ICMPv4MinimumSize))
+	message.SetType(header.ICMPv4DstUnreachable)
+	message.SetCode(code)
+	g.writeToGuest(routerAddress, header.IPv4(quoted).SourceAddress(), header.ICMPv4ProtocolNumber, defaultTTL, message, quoted)
+}
+
+// quote 返回 ICMP 错误引用的原 IP 头与传输层头的前 8 字节（RFC 792）。
+func quote(pkt *stack.PacketBuffer) []byte {
+	network := pkt.NetworkHeader().Slice()
+	transport := pkt.TransportHeader().Slice()
+	quoted := make([]byte, 0, len(network)+8)
+	quoted = append(quoted, network...)
+	return append(quoted, transport[:min(len(transport), 8)]...)
+}

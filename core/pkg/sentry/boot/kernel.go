@@ -13,6 +13,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -86,6 +87,7 @@ type Runtime struct {
 	mountOptions []decorfs.MountOptions
 	decorfs      *decorfs.FilesystemType
 	initTG       *kernel.ThreadGroup
+	gateway      *gateway.Gateway
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -145,17 +147,34 @@ type kernelOptions struct {
 }
 
 func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
-	opts := kernelOptions{network: networkConfig{loopbackUp: true}}
+	opts := kernelOptions{network: networkConfig{loopbackUp: true, external: true}}
 	var err error
 	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-packet-socket-write"]; ok {
 		if opts.allowPacketWrite, err = strconv.ParseBool(raw); err != nil {
 			return opts, fmt.Errorf("boot: allow-packet-socket-write annotation: %w", err)
 		}
 	}
+	if raw, ok := spec.Annotations[gateway.NetworkAnnotation]; ok {
+		if opts.network.external, err = gateway.ParseNetwork(raw); err != nil {
+			return opts, fmt.Errorf("boot: %s annotation: %w", gateway.NetworkAnnotation, err)
+		}
+	}
+	if raw, ok := spec.Annotations[gateway.PortsAnnotation]; ok {
+		if !opts.network.external {
+			return opts, fmt.Errorf("boot: %s 需要 sandbox 网络", gateway.PortsAnnotation)
+		}
+		if opts.network.ports, err = gateway.ParsePorts(raw); err != nil {
+			return opts, fmt.Errorf("boot: %s annotation: %w", gateway.PortsAnnotation, err)
+		}
+	}
 	if raw, ok := spec.Annotations["dev.rosetta.network.extra-nics"]; ok {
 		opts.network.extraNICs, err = strconv.Atoi(raw)
 		if err != nil || opts.network.extraNICs < 0 {
 			return opts, fmt.Errorf("boot: extra-nics annotation must be a nonnegative integer: %q", raw)
+		}
+		// 额外网卡从 eth0 起编号，与网关的 eth0 同名。
+		if opts.network.extraNICs > 0 && opts.network.external {
+			return opts, fmt.Errorf("boot: extra-nics 需要 none 网络")
 		}
 	}
 	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-suid"]; ok {
@@ -195,6 +214,13 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err != nil {
 		return nil, fmt.Errorf("boot: 网络命名空间: %w", err)
 	}
+	// 创建 Runtime 之前失败时在这里关闭网关；之后由 Runtime.Close 关闭。
+	var r *Runtime
+	defer func() {
+		if resultErr != nil && r == nil && opts.network.gateway != nil {
+			opts.network.gateway.Close()
+		}
+	}()
 	k := &kernel.Kernel{Platform: plat, AllowSUID: opts.allowSUID}
 	if memory == nil {
 		memory, err = newMemoryFile()
@@ -242,9 +268,9 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		decorfsType.Release(k.SupervisorContext())
 		return nil, err
 	}
-	r := &Runtime{
+	r = &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, decorfs: decorfsType, mountOptions: mountOptions,
+		UserNS: userNS, decorfs: decorfsType, mountOptions: mountOptions, gateway: opts.network.gateway,
 	}
 	defer func() {
 		if resultErr != nil {
@@ -297,6 +323,9 @@ func (r *Runtime) Close() {
 			// Task 的终态和异步 I/O goroutine 的回收是两件事。
 			// 最后一次暂停等待全部 I/O 停止,随后内核不再恢复。
 			r.Kernel.Pause()
+		}
+		if r.gateway != nil {
+			r.gateway.Close()
 		}
 		ctx := r.Kernel.SupervisorContext()
 		if r.fdTable != nil {

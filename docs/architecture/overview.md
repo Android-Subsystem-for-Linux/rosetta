@@ -91,6 +91,7 @@ Protobuf schema 只在顶层 `proto/` 定义一次，Go、JVM、Rust 都从它�
 | TTY 降级不做 | 宿主拒绝的 ioctl 原样返回错误 |
 | 地址窗口 256 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；实验性的 io_uring 与 nftables 保持关闭 |
 | 安全模型 | 所有 Worker 共用应用 UID；native 代码被攻破后不保证 App 数据与其他容器的隔离，见[安全模型](security.md) |
+| 网络 | 只有 IPv4 NAT；远端 ICMP 错误不转发，traceroute 不可用；DNS 只答 A、AAAA 与 PTR，见[容器网络](../runtime/network.md#限制) |
 | fork 成本 | 无空闲 executor 时要等 Android 创建进程；复用仍有映射与页管理成本。并发 fork 的时限结果见[验收结果](../results/acceptance.md#arm64-baseline) |
 | 文件元数据操作 | stat、open 逐级重验宿主路径并合成共享属性，名字操作还要取跨进程桶锁；创建加删除一个文件约为原生的 3.3 倍，见[宿主文件系统成本](../results/filesystem.md) |
 | x86_64 | 能力边界取决于 Box64 兼容层与 shim x64 前端，见 [Box64](../x64/box64.md#已核实的上游行为) 与 [shim 能力边界](../shim/overview.md#能力边界) |

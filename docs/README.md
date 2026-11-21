@@ -29,6 +29,7 @@ flowchart TB
 | [安全模型](architecture/security.md) | 共用应用 UID 有什么影响？seccomp 保护哪里？ |
 | [rootfs 输入](runtime/rootfs.md) | 谁准备程序和根目录？ |
 | [内核装配](runtime/kernel-capabilities.md) | 挂载、网络、cgroup 与终端怎样提供？ |
+| [容器网络](runtime/network.md) | 容器怎样访问外网、解析域名、发布端口？ |
 | [运行资源](runtime/assets.md) | APK assets 怎样进入 guest？ |
 | [内存文件](runtime/memory.md) | memfd、代码内存怎样创建和释放？ |
 | [NT 同步设备](runtime/ntsync.md) | `/dev/ntsync` 的等待与对象语义是什么？ |

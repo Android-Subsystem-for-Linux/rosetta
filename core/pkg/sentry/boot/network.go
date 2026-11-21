@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/inet"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
@@ -28,7 +29,7 @@ import (
 
 var networkSequence atomic.Uint64
 
-func (c networkConfig) newStack(allowPacketWrite bool) (*netstack.Stack, error) {
+func (c *networkConfig) newStack(allowPacketWrite bool) (*netstack.Stack, error) {
 	stackImpl := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol, arp.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{
@@ -50,10 +51,15 @@ func (c networkConfig) newStack(allowPacketWrite bool) (*netstack.Stack, error) 
 type networkConfig struct {
 	loopbackUp bool
 	extraNICs  int
+	// external 为初始网络命名空间增加经 NAT 网关出网的 eth0。
+	external bool
+	ports    []gateway.Port
+	// gateway 是 configureLinks 为初始命名空间创建的网关，由 Runtime 关闭。
+	gateway *gateway.Gateway
 }
 
 // ConfigureNetwork implements inet.NetworkArgs.ConfigureNetwork.
-func (c networkConfig) ConfigureNetwork(s inet.Stack) error {
+func (c *networkConfig) ConfigureNetwork(s inet.Stack) error {
 	net, ok := s.(*netstack.Stack)
 	if !ok {
 		return fmt.Errorf("boot: 恢复的网络栈类型 %T 不是 netstack", s)
@@ -64,7 +70,7 @@ func (c networkConfig) ConfigureNetwork(s inet.Stack) error {
 	return c.configureLinks(net.Stack)
 }
 
-func (c networkConfig) configureLinks(stackImpl *stack.Stack) error {
+func (c *networkConfig) configureLinks(stackImpl *stack.Stack) error {
 	nic := stackImpl.NextNICID()
 	if nic != linux.LOOPBACK_IFINDEX {
 		return fmt.Errorf("boot: loopback NIC 编号 %d", nic)
@@ -94,6 +100,13 @@ func (c networkConfig) configureLinks(stackImpl *stack.Stack) error {
 			return fmt.Errorf("boot: 创建 eth%d: %v", index, err)
 		}
 	}
+	if c.external {
+		gw, err := gateway.Attach(stackImpl, c.ports)
+		if err != nil {
+			return err
+		}
+		c.gateway = gw
+	}
 	return nil
 }
 
@@ -104,15 +117,15 @@ type networkFactory struct{ allowPacketWrite bool }
 
 // CreateStack implements inet.NetworkStackCreator.CreateStack.
 func (f *networkFactory) CreateStack() (inet.Stack, error) {
-	return (networkConfig{}).newStack(f.allowPacketWrite)
+	return (&networkConfig{}).newStack(f.allowPacketWrite)
 }
 
 // gVisor restores non-root network namespaces with the default loopback addresses.
 func (f *networkFactory) CreateStackForRestore() (inet.Stack, error) {
-	return (networkConfig{loopbackUp: true}).newStack(f.allowPacketWrite)
+	return (&networkConfig{loopbackUp: true}).newStack(f.allowPacketWrite)
 }
 
-func (c networkConfig) newRootNamespace(userNS *auth.UserNamespace, allowPacketWrite bool) (*inet.Namespace, error) {
+func (c *networkConfig) newRootNamespace(userNS *auth.UserNamespace, allowPacketWrite bool) (*inet.Namespace, error) {
 	net, err := c.newStack(allowPacketWrite)
 	if err != nil {
 		return nil, err

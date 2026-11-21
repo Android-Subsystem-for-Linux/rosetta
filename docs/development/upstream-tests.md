@@ -100,7 +100,7 @@ flowchart TB
 | App 的 Android 测试代码 | UpstreamTarget 管理分片许可、截止时间与覆盖；UpstreamGuest 统一执行和回收，宿主夹具与隔离运行器复用公开 AIDL、退出监听与输出管道 |
 | `tools/device` 的 upstream 命令 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
 
-运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 AIDL。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Worker 和构建机制保持原设计。
+运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 AIDL。容器与上游 runner 的 `--network=none` 一样设置 `dev.gvisor.flag.network=none`，初始网络命名空间只有 lo 与按目标预置的虚拟网卡，没有[网关的 eth0](../runtime/network.md)。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Worker 和构建机制保持原设计。
 
 CLI 超时先发 SIGTERM，给现有清理路径一个有界收尾机会，再在确实不退出时 SIGKILL；结果仍记超时，收尾时间不能改为测试通过。SIGKILL 不能执行 CLI 的 finally，不能保证自动移除 adbd 中的 reverse；回收仅作用于本次拥有的映射，不使用 remove-all。
 

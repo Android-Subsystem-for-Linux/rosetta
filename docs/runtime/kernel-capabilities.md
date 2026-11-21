@@ -58,15 +58,17 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 | 输入 | 契约 |
 |---|---|
-| OCI annotation `dev.rosetta.network.extra-nics` | 非负整数；缺省为 0 |
+| OCI annotation `dev.rosetta.network.extra-nics` | 非负整数；缺省为 0。大于 0 时要求 `dev.gvisor.flag.network=none` |
 | 值为 N | 在初始 guest network namespace 创建 eth0…eth(N-1) |
 | 需要额外网卡的测试 | 设置为 5，提供 eth0…eth4；sequence 最多同时需要 eth1…eth4 |
+
+缺省的 `sandbox` 网络在初始网络命名空间创建经 NAT 网关出网的 eth0，地址、转发与发布端口见[容器网络](network.md)。本节的额外网卡只服务需要多张网卡的测试。
 
 网卡由原 netstack 的 NIC/link endpoint API 在 Sentry 内创建，不使用 Android 真实网卡、宿主 TUN、root 或额外服务。额外接口不配置外部地址/路由；lo 的 IPv4/IPv6 地址、路由和正常收发保持原行为。绑定到额外接口的 socket 不应收到经 lo 到达的数据。
 
 初始网络命名空间的 `lo` 已启用。guest 创建的新网络命名空间只有一个尚未启用的 `lo`，应用通过 Netlink 设置 `IFF_UP` 时，由 netstack 配置 `127.0.0.1/8`、`::1/128` 和路由。回环网卡的 MTU 使用网络层字节数。恢复非初始网络命名空间时沿用上游策略，重建已启用、带默认地址的 `lo`。
 
-宿主转发通过 [容器 TCP AIDL](../ipc/binder.md#容器-tcp-连接) 调用 Sentry，由 Sentry 用 netstack 在初始 guest 网络命名空间连接 IPv4 回环端口。Unix socket 与 guest TCP 各方向的 EOF 独立传递。转发的 TCP 端点在 checkpoint 或内核关闭前回收。
+宿主转发通过 [容器 TCP AIDL](../ipc/binder.md#容器-tcp-连接) 调用 Sentry，由 Sentry 用 netstack 在初始 guest 网络命名空间连接 IPv4 回环端口。Unix socket 与 guest TCP 各方向的 EOF 独立传递，转发与网关的发布端口共用同一套双向复制。转发的 TCP 端点在 checkpoint 或内核关闭前回收。
 
 ## 容器内的虚拟 PTY
 

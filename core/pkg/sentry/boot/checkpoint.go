@@ -184,8 +184,13 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	k := &kernel.Kernel{Platform: plat}
 	k.SetMemoryFile(memory)
 	loading = true
+	defer func() {
+		if resultErr != nil && opts.network.gateway != nil {
+			opts.network.gateway.Close()
+		}
+	}()
 	var decorfsType *decorfs.FilesystemType
-	if err := image.load(k, opts.network, stdio, dataDir, resources, &decorfsType); err != nil {
+	if err := image.load(k, &opts.network, stdio, dataDir, resources, &decorfsType); err != nil {
 		return nil, err
 	}
 	userNS := k.RootUserNamespace()
@@ -214,6 +219,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 		ID: id, Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
 		UserNS: userNS, decorfs: decorfsType, mountOptions: mountOptions,
 		rootMount: initTG.Leader().GetMountNamespace(), initTG: initTG, staged: true, restored: true,
+		gateway: opts.network.gateway,
 	}
 	if r.limits, err = r.processLimits(); err != nil {
 		return nil, err
@@ -222,7 +228,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 }
 
 // load reconnects process-local resources before starting restored tasks.
-func (i *Image) load(k *kernel.Kernel, network networkConfig, stdio [3]int, dataDir string, resources assets.Resources, decorfsType **decorfs.FilesystemType) error {
+func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, dataDir string, resources assets.Resources, decorfsType **decorfs.FilesystemType) error {
 	id := i.Metadata[metadataContainer]
 	fdmap := make(map[checkpoint.ResourceID]int, len(stdio))
 	for guest, source := range stdio {

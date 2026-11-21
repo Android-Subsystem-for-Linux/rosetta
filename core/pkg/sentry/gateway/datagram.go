@@ -1,0 +1,377 @@
+//go:build linux || android
+
+package gateway
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/log"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+)
+
+// 映射的老化时间取 Linux nf_conntrack 的缺省值：未见应答的 UDP 流与 ICMP
+// 为 30 秒；收到应答 2 秒后仍有往来的 UDP 流视为数据流，为 120 秒。
+const (
+	unrepliedTimeout = 30 * time.Second
+	streamTimeout    = 120 * time.Second
+	streamDelay      = 2 * time.Second
+	maxDatagram      = 65535
+)
+
+var (
+	errClosing     = errors.New("网关正在关闭")
+	errSocketLimit = errors.New("已达 Android socket 上限")
+)
+
+// flowKey 是 guest 的一个数据报来源；id 是 UDP 源端口或 ICMP echo 标识符。
+type flowKey struct {
+	guest tcpip.Address
+	id    uint16
+}
+
+// datagramNAT 为 guest 的每个数据报来源分配一个 Android socket：映射与
+// 目的地址无关，过滤依赖对端地址与端口（RFC 4787），对外表现与 Linux 的
+// 源地址伪装一致。
+type datagramNAT struct {
+	g        *Gateway
+	protocol int
+	deliver  func(m *mapping, from netip.AddrPort, message []byte, ttl uint8)
+
+	mu       sync.Mutex
+	mappings map[flowKey]*mapping
+}
+
+func (n *datagramNAT) init(g *Gateway, protocol int, deliver func(*mapping, netip.AddrPort, []byte, uint8)) {
+	n.g, n.protocol, n.deliver = g, protocol, deliver
+	n.mappings = make(map[flowKey]*mapping)
+}
+
+// send 经 key 的映射把 guest 报文发往 to。pkt 是 guest 的原包，宿主报告
+// 不可达时引用进 ICMP 错误。
+func (n *datagramNAT) send(key flowKey, to netip.AddrPort, message []byte, pkt *stack.PacketBuffer) {
+	now := n.g.now()
+	n.mu.Lock()
+	m := n.mappings[key]
+	if m == nil {
+		var err error
+		if m, err = n.open(key, now); err != nil {
+			n.mu.Unlock()
+			if !errors.Is(err, errClosing) && !errors.Is(err, errSocketLimit) {
+				limitedLog.Warningf("gateway: 为 %v:%d 打开 Android socket: %v", key.guest, key.id, err)
+			}
+			return
+		}
+		n.mappings[key] = m
+	}
+	m.age.touch(now)
+	n.mu.Unlock()
+	m.allow(to, now)
+	if err := m.write(message, to); err != nil {
+		if code, ok := unreachableCode(err); ok {
+			n.g.sendUnreachable(code, quote(pkt))
+			return
+		}
+		// 发送队列已满等错误按路由器丢包处理。
+		log.Debugf("gateway: 发往 %v: %v", to, err)
+	}
+}
+
+// open 创建映射与它的接收 goroutine；调用者持有 n.mu。
+func (n *datagramNAT) open(key flowKey, now time.Duration) (*mapping, error) {
+	if !n.g.acquireSocket() {
+		return nil, errSocketLimit
+	}
+	file, err := n.socket()
+	if err != nil {
+		n.g.releaseSocket()
+		return nil, err
+	}
+	conn, err := file.SyscallConn()
+	if err != nil {
+		_ = file.Close() // 尚未使用的 socket。
+		n.g.releaseSocket()
+		return nil, err
+	}
+	m := &mapping{nat: n, key: key, file: file, conn: conn, peers: make(map[netip.AddrPort]time.Duration), prune: minPrune}
+	m.age.touch(now)
+	if !n.g.spawn(m.receive) {
+		m.close()
+		return nil, errClosing
+	}
+	return m, nil
+}
+
+func (n *datagramNAT) socket() (*os.File, error) {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, n.protocol)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_RECVTTL, 1); err != nil {
+		_ = unix.Close(fd) // 尚未使用的 socket。
+		return nil, fmt.Errorf("IP_RECVTTL: %w", err)
+	}
+	return os.NewFile(uintptr(fd), "gateway"), nil
+}
+
+// expired 判断 m 是否已到老化时间；到期时从表中删除。
+func (n *datagramNAT) expired(m *mapping) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if deadline := m.deadline(); time.Now().Before(deadline) {
+		return m.file.SetReadDeadline(deadline) != nil
+	}
+	if n.mappings[m.key] == m {
+		delete(n.mappings, m.key)
+	}
+	return true
+}
+
+func (n *datagramNAT) remove(m *mapping) {
+	n.mu.Lock()
+	if n.mappings[m.key] == m {
+		delete(n.mappings, m.key)
+	}
+	n.mu.Unlock()
+	m.close()
+}
+
+func (n *datagramNAT) closeAll() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for key, m := range n.mappings {
+		delete(n.mappings, key)
+		m.close()
+	}
+}
+
+// flowAge 记录数据报流的往来时间（网关时钟），按 conntrack 的规则老化。
+type flowAge struct {
+	active  atomic.Int64
+	replied atomic.Int64 // 首次应答；0 表示尚未收到
+}
+
+func (a *flowAge) touch(now time.Duration) {
+	a.active.Store(int64(now))
+}
+
+func (a *flowAge) reply(now time.Duration) {
+	a.active.Store(int64(now))
+	a.replied.CompareAndSwap(0, int64(now))
+}
+
+// timeout 返回流的老化时长；stream 表示 UDP，可以升级为数据流。
+func (a *flowAge) timeout(stream bool) time.Duration {
+	replied := a.replied.Load()
+	if stream && replied != 0 && time.Duration(a.active.Load()-replied) >= streamDelay {
+		return streamTimeout
+	}
+	return unrepliedTimeout
+}
+
+func (a *flowAge) expiry(stream bool) time.Duration {
+	return time.Duration(a.active.Load()) + a.timeout(stream)
+}
+
+// minPrune 是对端表开始清理过期项的大小。
+const minPrune = 16
+
+// mapping 是一个 guest 数据报来源与 Android socket 的绑定。
+type mapping struct {
+	nat    *datagramNAT
+	key    flowKey
+	file   *os.File
+	conn   syscall.RawConn
+	closed sync.Once
+	age    flowAge
+
+	mu sync.Mutex
+	// peers 记录 guest 联系过的对端及最近一次往来，只接受其中未过期的
+	// 对端发来的报文。表长到 prune 时清理过期项。
+	peers map[netip.AddrPort]time.Duration
+	prune int
+}
+
+// close 关闭 socket，唤醒接收 goroutine；老化、接收出错与网关关闭都会调用。
+func (m *mapping) close() {
+	m.closed.Do(func() {
+		_ = m.file.Close() // 数据报 socket 的关闭没有待刷出的数据。
+		m.nat.g.releaseSocket()
+	})
+}
+
+func (m *mapping) timeout() time.Duration {
+	return m.age.timeout(m.nat.protocol == unix.IPPROTO_UDP)
+}
+
+func (m *mapping) deadline() time.Time {
+	return m.nat.g.epoch.Add(m.age.expiry(m.nat.protocol == unix.IPPROTO_UDP))
+}
+
+func (m *mapping) peer(address netip.Addr, port uint16) netip.AddrPort {
+	if m.nat.protocol != unix.IPPROTO_UDP {
+		port = 0
+	}
+	return netip.AddrPortFrom(address, port)
+}
+
+func (m *mapping) allow(to netip.AddrPort, now time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.peers[m.peer(to.Addr(), to.Port())] = now
+	if len(m.peers) < m.prune {
+		return
+	}
+	timeout := m.timeout()
+	for peer, last := range m.peers {
+		if now-last >= timeout {
+			delete(m.peers, peer)
+		}
+	}
+	m.prune = max(minPrune, 2*len(m.peers))
+}
+
+func (m *mapping) accept(from netip.AddrPort, now time.Duration) bool {
+	m.mu.Lock()
+	last, ok := m.peers[from]
+	ok = ok && now-last < m.timeout()
+	if ok {
+		m.peers[from] = now
+	}
+	m.mu.Unlock()
+	if ok {
+		m.age.reply(now)
+	}
+	return ok
+}
+
+// write 不阻塞地发送：在 veth 的投递 goroutine 上运行，socket 发送队列
+// 满时返回 EAGAIN，由调用者丢包。
+func (m *mapping) write(message []byte, to netip.AddrPort) error {
+	address := &unix.SockaddrInet4{Port: int(to.Port()), Addr: to.Addr().As4()}
+	var sendErr error
+	if err := m.conn.Write(func(fd uintptr) bool {
+		sendErr = unix.Sendto(int(fd), message, unix.MSG_DONTWAIT, address)
+		return true
+	}); err != nil {
+		return err
+	}
+	return sendErr
+}
+
+func (m *mapping) receive() {
+	defer m.nat.remove(m)
+	if m.file.SetReadDeadline(m.deadline()) != nil {
+		return
+	}
+	buf := make([]byte, maxDatagram)
+	oob := make([]byte, unix.CmsgSpace(4))
+	for {
+		var size, oobSize int
+		var from unix.Sockaddr
+		var recvErr error
+		err := m.conn.Read(func(fd uintptr) bool {
+			size, oobSize, _, from, recvErr = unix.Recvmsg(int(fd), buf, oob, unix.MSG_DONTWAIT)
+			return recvErr != unix.EAGAIN
+		})
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			if m.nat.expired(m) {
+				return
+			}
+			continue
+		}
+		if err != nil {
+			return // Close 关闭了 socket。
+		}
+		if recvErr != nil {
+			log.Debugf("gateway: %v:%d 的 Android socket: %v", m.key.guest, m.key.id, recvErr)
+			return
+		}
+		source, ok := from.(*unix.SockaddrInet4)
+		if !ok {
+			continue
+		}
+		peer := m.peer(netip.AddrFrom4(source.Addr), uint16(source.Port))
+		if m.accept(peer, m.nat.g.now()) {
+			m.nat.deliver(m, peer, buf[:size], receivedTTL(oob[:oobSize]))
+		}
+	}
+}
+
+// receivedTTL 返回经网关这一跳之后的 TTL。
+func receivedTTL(oob []byte) uint8 {
+	for len(oob) > 0 {
+		hdr, data, rest, err := unix.ParseOneSocketControlMessage(oob)
+		if err != nil {
+			break
+		}
+		if hdr.Level == unix.IPPROTO_IP && hdr.Type == unix.IP_TTL && len(data) >= 4 {
+			return uint8(max(int32(binary.NativeEndian.Uint32(data))-1, 1))
+		}
+		oob = rest
+	}
+	return defaultTTL
+}
+
+// handleUDP 转发 guest 发往外部地址的 UDP。
+func (g *Gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
+	switch classify(id.LocalAddress) {
+	case local:
+		return false // 没有监听者的端口，网关栈回 ICMP 端口不可达。
+	case unroutable:
+		return true
+	}
+	data := pkt.Data()
+	payload, ok := data.PullUp(data.Size())
+	if !ok {
+		return true
+	}
+	g.udp.send(flowKey{guest: id.RemoteAddress, id: id.RemotePort}, addrPort(id.LocalAddress, id.LocalPort), payload, pkt)
+	return true
+}
+
+// handleEcho 经 Android 的 ICMP 数据报 socket 转发 guest 的 echo 请求。
+func (g *Gateway) handleEcho(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
+	request := header.ICMPv4(pkt.TransportHeader().Slice())
+	if request.Type() != header.ICMPv4Echo {
+		return false
+	}
+	switch classify(id.LocalAddress) {
+	case local:
+		return false // 网关栈应答自己的地址。
+	case unroutable:
+		return true
+	}
+	// Android 内核把标识符改写为 socket 的端口，应答时换回 guest 的值。
+	message := stack.PayloadSince(pkt.TransportHeader())
+	defer message.Release()
+	g.ping.send(flowKey{guest: id.RemoteAddress, id: request.Ident()}, addrPort(id.LocalAddress, 0), message.AsSlice(), pkt)
+	return true
+}
+
+func (g *Gateway) deliverUDP(m *mapping, from netip.AddrPort, payload []byte, ttl uint8) {
+	var hdr [header.UDPMinimumSize]byte
+	header.UDP(hdr[:]).Encode(&header.UDPFields{
+		SrcPort: from.Port(), DstPort: m.key.id, Length: uint16(header.UDPMinimumSize + len(payload)),
+	})
+	g.writeToGuest(tcpip.AddrFrom4(from.Addr().As4()), m.key.guest, header.UDPProtocolNumber, ttl, hdr[:], payload)
+}
+
+func (g *Gateway) deliverEchoReply(m *mapping, from netip.AddrPort, message []byte, ttl uint8) {
+	if len(message) < header.ICMPv4MinimumSize {
+		return
+	}
+	reply := header.ICMPv4(message[:header.ICMPv4MinimumSize])
+	reply.SetIdent(m.key.id)
+	g.writeToGuest(tcpip.AddrFrom4(from.Addr().As4()), m.key.guest, header.ICMPv4ProtocolNumber, ttl, reply, message[header.ICMPv4MinimumSize:])
+}
