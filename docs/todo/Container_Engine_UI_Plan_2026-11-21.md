@@ -4,7 +4,7 @@
 
 ## 结论
 
-**在 Android 宿主侧运行移植后的 dockerd（Docker 29.10），用它的 embedded-containerd 模式把 containerd 跑在同一进程；Rosetta 作为 OCI 运行时，每个容器一个 Sentry。界面是完整的 Arcane（前端与后端），在 App 的 WebView 里打开。**
+**在 Android 宿主侧运行移植后的 dockerd（Docker 29.10），用它的 embedded-containerd 模式把 containerd 跑在同一进程；Rosetta 作为 OCI 运行时，每个容器一个 Sentry。界面是 Arcane：按它的标准部署方式，原版镜像作为容器跑在这个 dockerd 上并挂入 docker socket，App 的 WebView 打开它发布的端口。**
 
 做法与 gVisor 的移植相同：fork 上游，只在 Android 做不到的地方补丁，其余代码保持原样，Docker API、CLI、compose 和 Arcane 看到的都是原版 dockerd。宿主没有 root、user namespace、mount 和 FUSE，凡是 rootless Docker 靠这些实现的部分，改由 Sentry 和 engine 进程里的用户态实现完成，行为按 rootless Docker 与 rootless Podman 对齐。
 
@@ -27,24 +27,27 @@
 
 ```mermaid
 flowchart TB
-    UI["app：WebView"] -->|"HTTP · 127.0.0.1"| Arcane
+    UI["app：WebView"] -->|"HTTP · 127.0.0.1:3552"| PM
     Mac["Mac docker CLI / compose"] -->|"adb forward → 抽象 socket"| D
     subgraph Sup[":supervisor 进程"]
         SupSvc["SupervisorService"]
-        subgraph Engine["libengine.so（独立 Go 库）"]
-            Arcane["Arcane 后端"] --> D["dockerd（移植）"]
+        subgraph Engine["engine（Go，与 Sentry 同在 libgojni.so）"]
+            D["dockerd（移植）"]
             D --> CD["containerd（embedded）"]
             CD --> Snap["overlay snapshotter（上游原样）"]
             CD --> Diff["解层 / 导出（自写，经 decorfs）"]
             CD --> RT["运行时插件 task（自写）"]
             D --> LN["libnetwork：bridge 驱动、osl、端口映射（Android 实现）"]
-            LN --> NS["engine netstack：bridge、NAT 网关、端口代理"]
+            LN --> NS["engine netstack：bridge、NAT 网关"]
+            LN --> PM["端口映射器"]
         end
-        Plugin["EnginePlugin（Kotlin）"] <-->|"gRPC · 进程内抽象 socket"| RT
+        Plugin["EnginePlugin（Kotlin）"] <-->|"gomobile 调用与回调接口"| RT
         Plugin --> SupSvc
     end
-    SupSvc --> SA["容器 A：Sentry + executors"]
-    SupSvc --> SB["容器 B：Sentry + executors"]
+    SupSvc --> SA["Arcane 容器：Sentry + executors"]
+    SupSvc --> SB["其他容器：Sentry + executors"]
+    SA -->|"/var/run/docker.sock · decorfs 宿主 UDS"| D
+    PM --> NS
     NS <-->|"eth0 · unixgram"| SA
     NS <-->|"eth0 · unixgram"| SB
     NS -->|"Android socket"| Inet["Android 网络"]
@@ -53,7 +56,8 @@ flowchart TB
 
 | 标准部署 | Rosetta 里对应的部分 |
 |---|---|
-| dockerd + containerd 两个进程 | 同一个 Go 库，dockerd 用 embedded-containerd 模式 |
+| dockerd + containerd 两个进程 | `:supervisor` 进程里的 engine Go 包，dockerd 用 embedded-containerd 模式 |
+| 管理界面容器挂入 `/var/run/docker.sock` | Arcane 容器 bind 挂入 dockerd 的 unix socket，decorfs 按 HostUDS 策略连接宿主 socket |
 | 每个容器一个 shim 进程 | 运行时插件 + Supervisor，不新建进程 |
 | runc 容器 / runsc 沙箱 | Sentry Worker |
 | 宿主 mount overlayfs | 宿主上只有分层目录，overlay 在 Sentry 里组装 |
@@ -66,11 +70,11 @@ flowchart TB
 | 项目 | 做法 | 依据 |
 |---|---|---|
 | 运行位置 | `:supervisor` 进程，作为 [Supervisor 插件](../workers/management.md#supervisor-插件)随 SupervisorService 启动和关闭 | engine 属于 Supervisor 这一层；不占 Worker 组件，也不从 App 进程 exec 守护进程（Android 12 起会被 phantom process 机制限制） |
-| 原生库 | 独立的 `libengine.so`（Go c-shared），不并入 Sentry 加载的 gomobile 库 | 实测（Xiaomi 22101317C，Android 14）：并入后的库 85.8 MB，空 main 的进程启动从 143 ms 涨到 248 ms；Go 包初始化合计 2 ms，增量来自动态重定位，条目从 10.2 万增至 37.4 万，`.data.rel.ro` 从 2.6 MiB 增至 9.4 MiB，这些页每个进程私有。并入会让每个 Sentry 出生慢约 100 ms、多约 7 MiB 私有内存 |
-| 启动入口 | Kotlin 用已授权的 JNA 调用唯一的导出函数，传入配置 | 只有这一处 cgo 导出；其余交互不经 C ABI |
-| Kotlin ↔ Go | engine 在进程内抽象 socket 上提供 gRPC，Kotlin 用 grpc-android 的 `UdsChannelBuilder` 连接；运行时请求走一条双向流，由 Kotlin 执行 `ISupervisor`/`IContainer` 调用 | 与 runsc 接入相同的模式（Android 侧作客户端）；schema 只在 `proto/` |
-| FD | 同一进程，gRPC 消息直接携带 FD 编号；Kotlin 用 `ParcelFileDescriptor.fromFd` 复制后交给 Binder，Go 在应答后关闭自己的副本 | 无需 SCM_RIGHTS |
-| Docker API | dockerd 监听 App 私有目录里的 unix socket（Arcane 后端用）和一个抽象 socket（`adb forward tcp:2375 localabstract:…`），抽象 socket 用 SO_PEERCRED 只接受本 App UID 与 shell UID | adbd 连接 App 的抽象 socket 是 Chrome DevTools 的同一路径 |
+| 原生库 | engine 的 Go 包并入现有 gomobile 绑定，与 Sentry 同在 `libgojni.so` | gomobile 一次 bind 只产出一个带 Go 运行时的库，不支持把包拆进第二个库 |
+| 已知代价 | 实测（Xiaomi 22101317C，Android 14）：并入 moby 后库为 85.8 MB，空 main 的进程启动从 143 ms 涨到 248 ms。Go 包初始化合计 2 ms，增量来自动态重定位：条目从 10.2 万增至 37.4 万，`.data.rel.ro` 从 2.6 MiB 增至 9.4 MiB，这些页每个进程私有。因此每个 Sentry 出生慢约 100 ms、多约 7 MiB 私有内存 | 主线跑通后按[性能研究标准](../development/performance.md#优化分析的必需证据)处理，候选是 RELR 等紧凑重定位格式和框架已允许的 Worker 预热池 |
+| Kotlin ↔ Go | gomobile 生成的类与反向绑定接口，与 `proxy.SentryHostProxy` 相同：Kotlin 调用 engine 的启动与关闭入口，engine 通过 Kotlin 实现的 Go 接口执行 `ISupervisor`/`IContainer` 调用；结构化参数用 `proto/` 里的 protobuf 字节 | 沿用 Sentry 已有的接入方式，不新增 C ABI、JNA 入口或进程内 RPC |
+| FD | 同一进程内以整数传递，所有权在接口注释中声明：交给 Kotlin 的 FD 由 `ParcelFileDescriptor.adoptFd` 接管，交给 Go 的 FD 由 Kotlin 用 `detachFd` 放弃 | 无需 SCM_RIGHTS |
+| Docker API | dockerd 监听 App 私有目录里的 unix socket（容器里的 Arcane 挂入它）和一个抽象 socket（`adb forward tcp:2375 localabstract:…`），抽象 socket 用 SO_PEERCRED 只接受本 App UID 与 shell UID | adbd 连接 App 的抽象 socket 是 Chrome DevTools 的同一路径 |
 
 ## 4 上游代码
 
@@ -78,7 +82,7 @@ flowchart TB
 |---|---|---|
 | moby | fork `docker-v29.10.0`，`third_party/moby` 子模块，`rosetta` 分支 | 与 gVisor 子模块相同：补丁最小、按主题提交，Android 专属代码用 `android` 构建标签放在新文件里 |
 | containerd | 2.4.2 原样，经 moby 的 go.mod 引入 | 需要的改动放在 moby fork 的 embedded 包里：Android 版只注册上游 overlay snapshotter（不做 mount 探测）以及自写的 differ 和运行时插件 |
-| Arcane | fork，`third_party/arcane` 子模块，`rosetta` 分支 | 后端加一个可导出的启动入口；前端改主题、移动端布局和 Rosetta 页面，功能不删 |
+| Arcane | 原版镜像 `getarcaneapp/manager`（有 arm64），界面阶段 fork 为 `third_party/arcane` 子模块的 `rosetta` 分支 | 只改前端的主题、移动端布局和 Rosetta 页面，功能不删，后端不改；fork 构建出的镜像随 APK 携带，首次启动时导入 |
 
 moby 补丁的范围（按需要逐项确认）：
 
@@ -150,8 +154,9 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 
 ### 壳与前端
 
-- App 用 androidx.webkit 的 WebView 打开 Arcane 后端的 `http://127.0.0.1:<端口>`。前端由 Arcane 后端以 go:embed 提供，同一份界面也能在 Mac 浏览器里连真机调试。
-- 免登录：启动时由 Kotlin 经 CookieManager 写入 Arcane 的会话。
+- Arcane 按官方 compose 示例部署：镜像 `getarcaneapp/manager`，`127.0.0.1:3552:3552` 发布端口，dockerd 的 unix socket 挂到 `/var/run/docker.sock`，命名卷挂 `/app/data`，compose 项目目录以相同路径 bind 挂入，让 compose 文件里的相对路径在 dockerd 侧同样有效。Arcane 容器由 App 经 Docker API 创建，带 `restart: unless-stopped`，随 engine 启动。
+- App 用 androidx.webkit 的 WebView 打开 `http://127.0.0.1:3552`；同一个端口经 `adb forward` 也能在 Mac 浏览器里调试。
+- 免登录：App 首次创建 Arcane 容器时生成管理员密码与加密密钥，保存在 App 私有存储，经 Arcane 的 `ARCANE_DEFAULT_ADMIN_PASSWORD`、`ARCANE_ENCRYPTION_KEY` 环境变量传入；启动时用它向 Arcane 登录，再经 CookieManager 写入会话。
 - 正式页面完成后，删除 Compose 演示控制台（`MainActivity`、`MainViewModel`）和 Compose 依赖。`OciSpec`、`RootfsManager` 被设备测试使用，移入测试代码。
 
 ### 前端改造
@@ -166,7 +171,12 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 
 ### 镜像仓库
 
-拉取与认证由 containerd 完成，镜像源写进 containerd 的 hosts 目录。搜索：Docker Hub 走 Docker API 的 `/images/search`，Quay 用 `/api/v1/find/repositories`，Harbor 用 `/api/v2.0/search`，自建 registry 用 `/v2/_catalog`，GHCR 没有公开搜索接口，只列已知仓库的 tags。连通性测试在 engine 里执行，与拉取共用 hosts 解析和出口：先请求 `https://<host>/v2/`，200 或带 `WWW-Authenticate` 的 401 都算可达，再取 token 请求 manifest，报告 DNS、TCP、TLS、认证和 manifest 各步的耗时与失败位置。
+| 功能 | 做法 |
+|---|---|
+| 仓库凭据、浏览仓库与 tags、连接测试 | Arcane 已有的 registries 功能（`/registries`、`/registries/{id}/repositories`、`/registries/{id}/tags` 与 test 动作），原样使用 |
+| 搜索 | Docker Hub 走 Docker API 的 `/images/search`；其他仓库用 Arcane 的仓库浏览 |
+| 加速源与非 TLS 仓库 | 属于 daemon.json 的 `registry-mirrors`、`insecure-registries`，与 Docker Desktop 的 Docker Engine 设置页相同。Rosetta 页面编辑，经 `WebViewCompat.addWebMessageListener`（只接受 `http://127.0.0.1:3552` 来源）交给 Kotlin 写入，再让 dockerd 重新加载配置；dockerd 的 live reload 支持这两项 |
+| 加速源的连通性测试 | 由 engine 执行，与拉取共用解析与出口：先请求 `https://<host>/v2/`，200 或带 `WWW-Authenticate` 的 401 都算可达，再取 token 请求 manifest，报告 DNS、TCP、TLS、认证和 manifest 各步的耗时与失败位置 |
 
 ### 配色
 
@@ -188,7 +198,7 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 | 阶段 | 内容 | 判定标准 |
 |---|---|---|
 | 1 存储与 rootfs | decorfs 删除标记呈现与宿主侧 API；Sentry 分层 rootfs 与工作目录；`ContainerParams` 的 rootfs | 设备测试：多层 rootfs 的读取、删除、copy-up、opaque 目录与宿主 `.wh.` 文件一致 |
-| 2 engine 骨架 | `engine/` 模块、libengine.so、EnginePlugin、gRPC 桥；moby fork 与 Android 补丁；embedded containerd 与三个插件 | Mac 上 `docker version`、`docker info` 可用；`docker pull alpine`、`docker run --rm --network none alpine echo hi` 成功，每个容器一个 Sentry |
+| 2 engine 骨架 | `engine/` 模块、EnginePlugin 与 gomobile 接口；moby fork 与 Android 补丁；embedded containerd 与三个插件 | Mac 上 `docker version`、`docker info` 可用；`docker pull alpine`、`docker run --rm --network none alpine echo hi` 成功，每个容器一个 Sentry |
 | 3 网络 | engine netstack、bridge 驱动、osl、端口映射、内嵌 DNS、网卡热插拔 | `docker run alpine wget` 出网；`-p 8080:80 nginx` 可从 Android 访问；gVisor 文档的 WordPress + MySQL compose 示例跑通 |
 | 4 其余 API | top、stats、exec -it、attach、logs、cp、export、commit、checkpoint、`--init` | 与 Linux 上 rootless Docker 逐项对照 |
 | 5 构建 | BuildKit 执行器与文件操作 | `docker build` 多阶段 Dockerfile 成功 |
@@ -213,5 +223,4 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 - [fuse-overlayfs 的 `.wh.` 删除标记](https://github.com/containers/fuse-overlayfs/blob/main/src/whiteout.rs) · [containers/storage 的格式选择](https://github.com/containers/storage/blob/main/drivers/overlay/overlay.go)
 - [containerd tasks 服务](https://github.com/containerd/containerd/blob/v2.4.2/plugins/services/tasks/local.go)
 - [Android phantom process 机制](https://github.com/agnostic-apollo/Android-Docs/blob/master/en/docs/apps/processes/phantom-cached-and-empty-processes.md)
-- [gRPC Android UdsChannelBuilder](https://grpc.github.io/grpc-java/javadoc/io/grpc/android/UdsChannelBuilder.html)
-- [Arcane](https://github.com/getarcaneapp/arcane)
+- [Arcane](https://github.com/getarcaneapp/arcane) · [官方 compose 部署示例](https://github.com/getarcaneapp/arcane/blob/main/docker/examples/compose.basic.yaml)
