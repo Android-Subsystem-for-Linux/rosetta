@@ -6,7 +6,7 @@
 
 **容器引擎运行在 Android 宿主侧，Rosetta 作为它的 OCI 运行时，每个容器有自己的 Sentry。引擎以库的方式嵌入 containerd 2.x，自写运行时插件、基于 decorfs 的 snapshotter 和 Docker Engine API；界面 fork Arcane 的 SvelteKit 前端，在 App 的 WebView 里运行。**
 
-这套结构对应 Kata Containers 和 gVisor 接入 containerd 的标准部署：引擎在宿主上，沙箱按容器划分。Docker CLI、docker compose 和 Arcane 后端都只是 Docker API 的客户端，可以原样使用。
+这套结构对应 Kata Containers 和 gVisor 接入 containerd 的标准部署：引擎在宿主上，沙箱按容器划分。Docker CLI、docker compose 和 Arcane 后端都只是 Docker API 的客户端，可以原样使用。外网访问和发布端口由每个 Sentry 自带的 [NAT 网关](../runtime/network.md)提供，engine 只补容器之间的二层互通。
 
 ## 1 现状与缺口
 
@@ -32,13 +32,16 @@ flowchart TB
         API --> CD["containerd 2.x（库，自选插件）"]
         CD --> Snap["snapshotter + 解层器（自写）"]
         CD --> RT["运行时插件 task（自写）"]
-        API --> Net["容器网络<br/>gvisor-tap-vsock 交换机 + DNS"]
+        API --> Net["容器间二层交换机（自写）"]
     end
     RT -->|"公开 AIDL"| Sup["Supervisor"]
-    Sup --> SA["容器 A：Sentry A + executors"]
-    Sup --> SB["容器 B：Sentry B + executors"]
-    Net <-->|"unixgram"| SA
-    Net <-->|"unixgram"| SB
+    Sup --> SA["容器 A：Sentry A（含 NAT 网关）+ executors"]
+    Sup --> SB["容器 B：Sentry B（含 NAT 网关）+ executors"]
+    Net <-->|"eth1 · unixgram"| SA
+    Net <-->|"eth1 · unixgram"| SB
+    SA -->|"eth0 · Android socket"| Inet["Android 网络"]
+    SB -->|"eth0 · Android socket"| Inet
+    CD -->|"拉取镜像"| Inet
 ```
 
 | 标准部署 | Rosetta 里对应的部分 |
@@ -47,7 +50,8 @@ flowchart TB
 | 每个沙箱一个 shim 进程（runsc 或 Kata 的 shim） | 运行时插件 + Supervisor，不新建进程 |
 | runsc 沙箱 / Kata 虚拟机 | Sentry Worker |
 | 宿主上 mount overlayfs，或经 virtio-fs 共享进虚拟机 | 宿主上只有普通目录，由 decorfs 共享；overlay 在 Sentry 里组装 |
-| CNI bridge + veth | 虚拟交换机，每个 Sentry 一块网卡连上去 |
+| CNI bridge + veth | engine 里的二层交换机，容器经 eth1 连上去 |
+| 宿主 iptables 的 MASQUERADE 出网，docker-proxy 或 DNAT 发布端口 | 每个 Sentry 自带的 NAT 网关和发布端口 |
 | dockerd | 自写的 Docker API 层 |
 
 依赖方向是 app → engine → workers/core。engine 对框架来说是普通调用方，框架不认识 Docker。
@@ -77,6 +81,7 @@ dockerd 有三条主路径依赖宿主特权：
 | amd64 镜像直接可用 | 每个容器的 Sentry 照常注册 binfmt 规则并挂载 `/sys/kernel/xta64`，走现有 xta64 路径 |
 | `docker checkpoint` 可直接实现 | 一个容器对应一个 Sentry，直接映射到 `IContainer.checkpoint` / `restore` |
 | 故障隔离 | 一个容器的内核崩溃不影响其他容器 |
+| 外网与发布端口不依赖 engine | 网关在各自的 Sentry 进程里，engine 重启时容器的外网连接和已发布端口不受影响 |
 
 代价是资源：一个五服务的 compose 项目就是五个 Sentry，Kata 也做同样的取舍。成本见[设计要点](#6-设计要点)。
 
@@ -98,7 +103,7 @@ dockerd 有三条主路径依赖宿主特权：
 | 运行时插件 | 自写（Go） | Create、Start、Kill、Wait、Exec、Pids、Pause、Resume、Checkpoint、Update、Stats 一一对应 `IContainer`；自己发布 TaskExit 等事件；engine 重启后用 `listContainers` 和 Supervisor 对账 |
 | snapshotter + 解层器 | 自写（Go） | snapshot 是普通目录。App UID 在宿主上执行 chown、mknod 会失败，所以解层时的属主、mode、xattr 和删除标记（whiteout）通过 decorfs 的 Go API 写入 |
 | Docker API | 自写（Go） | 覆盖 containers、images、volumes、networks、exec、logs、events、system；按 Docker 的 swagger 定义和 socktainer 的覆盖清单排优先级 |
-| 容器间网络 | gvisor-tap-vsock（Apache-2.0） | 每个 docker network 对应一个虚拟交换机；compose 的服务名解析用它的 DNS 静态 zone；IP 由 engine 分配 |
+| 容器间二层交换机 | 自写（Go） | 每个 docker network 一个交换机：按源 MAC 学习，按目的 MAC 转发，广播和未知单播泛洪；IP 由 engine 分配。gvisor-tap-vsock 的 NAT、DNS、DHCP 已由 Sentry 网关承担，只剩二层转发，不再引入 |
 | Arcane 后端 | 复用 | 本身就是 Docker API 客户端，编进 engine 进程原生运行 |
 | 界面 | Arcane 前端 fork | 见[界面](#7-界面) |
 
@@ -109,24 +114,46 @@ dockerd 有三条主路径依赖宿主特权：
 | 分层根文件系统：rootfs 接受 containerd 的 overlay 描述（多个只读 lower 目录加一个可写 upper 目录，均为 Android 目录），每层作为 decorfs 挂载，再由 Sentry 用 gVisor overlay 组装。OCI 上的具体写法待定 | containerd 交给运行时的是一份 mount 列表，而 Android 宿主不能 mount。gVisor 只在 mount(2) 路径上要求 upper 是 tmpfs 或 9p（`third_party/gvisor/pkg/sentry/fsimpl/overlay/overlay.go:321`），Sentry 内部组装不受这个限制，不用改 gVisor 树内代码 |
 | decorfs 支持删除标记（0:0 字符设备）和虚拟设备节点 | overlay 用它们表示删除。目前 `core/pkg/sentry/fsimpl/decorfs/vfs_create.go` 的 `MknodAt` 创建字符设备返回 EPERM。overlay 需要的 `trusted.*` xattr 已经支持 |
 | decorfs 提供宿主侧写入 API，供 engine 进程里的解层器调用，沿用现有的跨进程桶锁 | `filesystem/` 的布局只能由 decorfs 定义，解层器不能另写一份 |
-| 网卡挂接：用 OCI 注解声明一块 ethN，底层是连到指定 unixgram socket 的 fdbased endpoint，带静态 IP、网关和 MAC | 容器之间互通。fdbased 是上游 netstack 已有的实现 |
+| `sandbox` 模式下额外挂接网卡：OCI 注解声明 eth1…，底层是连到 engine 交换机 unixgram socket 的 fdbased endpoint，带静态 IP、前缀和 MAC，只加本子网路由，默认路由仍走 eth0 的网关；子网与 `10.0.2.0/24` 重叠时报错 | 容器之间互通。现在 `dev.rosetta.network.extra-nics` 只能和 `none` 一起用，eth0 归网关。fdbased 是上游 netstack 已有的实现 |
 | Supervisor 新增按 RoleKey 启动常驻 Worker 的公开 AIDL | 现在只有 `createContainer` 会让 Worker 出生。engine 要由 Supervisor 持有绑定，界面关闭后才能继续存活 |
 
 ## 6 设计要点
 
 | 主题 | 做法 |
 |---|---|
-| 镜像拉取 | containerd 在 engine 进程里，拉取走 Android 网络（workers 已声明 INTERNET 权限），不依赖容器的外网出口 |
+| 镜像拉取 | containerd 在 engine 进程里，拉取直接走 Android 网络（workers 已声明 INTERNET 权限），与容器的网关无关 |
 | 镜像源 | 用 containerd 的 hosts.toml，按仓库分别配置镜像源、CA、跳过校验和明文 HTTP；docker.io、ghcr.io、quay.io 和私有仓库都可单独配置 |
 | 仓库凭据 | 经 Docker API 的 `/auth` 和 `X-Registry-Auth` 传入，由 engine 保存，用 Android Keystore 加密 |
-| 容器外网出口 | 建议由 Sentry 自带出口，对所有调用方可用；engine 的交换机只负责容器之间互通，不启用 gvisor-tap-vsock 的 NAT，出口只保留一套实现。具体形态待定，正在开发 |
-| 端口发布 `-p` | 复用 `IContainer.connectLoopbackTcp`，由 engine 在 Android 上监听端口；容器里监听 0.0.0.0 的服务都能连通 |
 | stdio 与日志 | engine 可能被系统杀掉或重启，后台容器的输出不写进连向 engine 的管道，而是由 engine 把日志文件的 FD 交给 `IContainer.start`，重启后接着读。原始字节文件没有逐行时间戳，`docker logs --timestamps` 和 stdout/stderr 的交错顺序需要另定 |
 | 交互终端 | `docker run -it` 和 `exec -it` 由 engine 在宿主侧创建 PTY，副端作为 stdio，沿用现有的真实 PTY 导入路径 |
 | engine 重启 | containerd 元数据在 engine 的数据目录；容器是否存活以 Supervisor 为准，重启后对账 |
 | API 访问控制 | Docker API 监听抽象 Unix socket，用 SO_PEERCRED 只接受本 App UID 和 shell UID（`adb forward` 的连接来自 adbd）。Arcane 后端监听 127.0.0.1，校验启动时生成的令牌 |
 | 资源成本 | 每个容器一个 Sentry 加若干 executor，统一组件池上限 512 由所有容器共享。Sentry 的常驻内存和出生耗时要在真机 release 包上测量 |
 | gomobile 打包 | 默认把 engine 的 Go 包并入现有的 gomobile 绑定，此时每个 Sentry 进程也会加载 containerd 的代码并执行它的 init。要测 Sentry 出生耗时的变化；回退明显时另定打包方式，一个 APK 里放两个 gomobile AAR 会类冲突 |
+
+### 网络
+
+每个容器的 Sentry 已有自己的 NAT 网关：eth0 是 `10.0.2.100/24`，经 `10.0.2.2` 访问外网，`10.0.2.3` 提供 DNS，发布端口由 Sentry 在 Android 上监听，细节见[容器网络](../runtime/network.md)。所有容器的 eth0 地址相同，互不相通，engine 只需要补上容器之间的互通。
+
+| Docker 概念 | 对应做法 |
+|---|---|
+| 外网访问 | 每个容器经自己 eth0 的网关出网，engine 不在数据路径上 |
+| `--network none` | `dev.gvisor.flag.network=none` |
+| `-p` / `-P` | 把 `HostConfig.PortBindings` 换成 `dev.rosetta.network.ports`，TCP 和 UDP 都支持。`HostIp` 为空时用引擎的默认绑定地址，对应 daemon.json 的 `ip` 选项：Docker 默认 `0.0.0.0`，手机上默认改为 `127.0.0.1`，避免直接暴露到局域网，设置里可以改。Android 上低于 1024 的端口 App 不能监听，`-p 80:80` 会在创建时返回原错误，界面提示改用 8080 这类端口 |
+| `bridge` 与自定义网络 | 每个网络一个二层交换机，在 engine 进程里。容器每加入一个网络就多一块 eth1…，带 engine 分配的静态地址，只有本子网的路由。IPAM 地址池沿用 Docker 的默认池，与 `10.0.2.0/24` 不重叠 |
+| 服务名解析 | engine 像 dockerd 一样为每个容器生成 `/etc/resolv.conf`、`/etc/hosts` 和 `/etc/hostname`，以单文件 bind 挂载进去。`resolv.conf` 写 `nameserver 10.0.2.3`；同一网络上其他容器的名字、别名和 compose 服务名写进 `/etc/hosts`，成员变化时 engine 改写 |
+| `--network host`、`container:<id>`，以及 compose 的 `network_mode: service:<名>` | 报错：App UID 不能接管 Android 网卡，各容器的 Sentry 也不能共享网络命名空间 |
+
+名字解析用 hosts 文件，不在 engine 里再跑一个 DNS 服务器。这样不用实现第二套上游转发，其他名字仍由网关 DNS 经 netd 解析。代价有两个：
+
+- **只覆盖读 hosts 的解析路径。** libc、Go、Java 的解析都会读 hosts；nslookup、dig 这类直接发 DNS 查询的工具查不到容器名。nginx 的 `resolver` 指令同样不行，它在 Docker 下指向的 `127.0.0.11` 本方案没有。
+- **改写时可能被读到一半。** bind 挂载固定来源 inode，所以 hosts 文件只能原地改写，不能写临时文件再 rename；读者在写入期间可能读到不完整的内容。engine 按成员变化批量改写，缩短这个窗口。
+
+其他限制：
+
+- 容器之间的流量经过 engine，engine 重启期间容器之间断开，外网和发布端口不受影响。
+- 没有 `host.docker.internal`：网关不把 `10.0.2.2` 映射到 Android 回环。
+- 网关自身的限制（地址族、DNS 记录类型等）沿用[容器网络的限制](../runtime/network.md#限制)。
 
 ## 7 界面
 
@@ -194,18 +221,17 @@ fork Arcane（BSD-3-Clause），在 fork 上保留一条补丁分支，维护方
 
 | 阶段 | 内容 | 判定标准 |
 |---|---|---|
-| 0 PoC（不改框架） | engine 暂放在 App 的普通 Service，Go 包临时并入现有 gomobile 绑定；嵌入 containerd，接上运行时插件，实现最小 Docker API。snapshotter 临时把镜像展平成一个目录、给每个容器复制一份，属主暂不处理 | Mac 的 docker CLI 经 `adb forward` 连到手机，`pull`、`run`、`exec`、`logs`、`ps`、`stop` 可用，每个容器各自一个 Sentry；在真机 release 包上记录容器启动耗时和内存 |
+| 0 PoC（不改框架） | engine 暂放在 App 的普通 Service，Go 包临时并入现有 gomobile 绑定；嵌入 containerd，接上运行时插件，实现最小 Docker API。snapshotter 临时把镜像展平成一个目录、给每个容器复制一份，属主暂不处理。容器直接用自带的网关出网，`-p` 换成发布端口注解，生成 `resolv.conf` | Mac 的 docker CLI 经 `adb forward` 连到手机，`pull`、`run`、`exec`、`logs`、`ps`、`stop` 可用，每个容器各自一个 Sentry；`docker run alpine wget` 能访问外网，`docker run -p 8080:80 nginx` 能从 Android 的 `127.0.0.1:8080` 访问；在真机 release 包上记录容器启动耗时和内存 |
 | 1 存储与常驻 | decorfs 删除标记和设备节点、宿主侧写入 API、解层器、Sentry 内的 overlay 组装；engine 改为由 Supervisor 持有的常驻 Worker | 镜像层在容器间共享、不再复制；容器 stop 再 start 后改动保留；在容器里用 apk 或 apt 装完软件，文件属主正确；关闭界面后容器继续运行 |
-| 2 网络 | 网卡挂接、交换机、DNS、`-p` | gVisor 文档里的 WordPress + MySQL compose 示例跑通 |
+| 2 容器间网络 | eth1 挂接、交换机、IPAM、`/etc/hosts` 维护 | gVisor 文档里的 WordPress + MySQL compose 示例跑通 |
 | 3 界面 | Arcane fork、主题、响应式布局、仓库搜索、镜像源配置、连通性测试 | 在手机、平板、折叠屏上走查通过 |
 | 4 之后 | BuildKit（支持 `docker build`）、`docker checkpoint` | 按需 |
 
 ## 9 待决定
 
-1. 外网出口是否按[设计要点](#6-设计要点)的建议由 Sentry 自带，交换机只管容器互通。
-2. 是否同意 Docker API 自写、不移植 dockerd。
-3. engine 的模块位置与 Go 打包方式。建议新建顶层 `engine/` 模块，Go 包并入现有 gomobile 绑定。
-4. [第 5 节](#5-需要授权的框架改动)的框架改动是否授权。
+1. 是否同意 Docker API 自写、不移植 dockerd。
+2. engine 的模块位置与 Go 打包方式。建议新建顶层 `engine/` 模块，Go 包并入现有 gomobile 绑定。
+3. [第 5 节](#5-需要授权的框架改动)的框架改动是否授权。
 
 ## 参考
 
@@ -213,7 +239,6 @@ fork Arcane（BSD-3-Clause），在 fork 上保留一条补丁分支，维护方
 - [containerd hosts 配置](https://containerd.io/docs/2.2/hosts/)
 - [Android phantom process 机制](https://github.com/agnostic-apollo/Android-Docs/blob/master/en/docs/apps/processes/phantom-cached-and-empty-processes.md)
 - [socktainer](https://github.com/socktainer/socktainer) · [API 覆盖率](https://github.com/socktainer/socktainer/issues/14)
-- [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock)
 - [gVisor：Docker in gVisor](https://gvisor.dev/docs/tutorials/docker-in-gvisor/) · [Docker Compose 示例](https://gvisor.dev/docs/tutorials/docker-compose/)
 - [Arcane](https://github.com/getarcaneapp/arcane)
 - [Wails 路线图](https://v3.wails.io/status/)
