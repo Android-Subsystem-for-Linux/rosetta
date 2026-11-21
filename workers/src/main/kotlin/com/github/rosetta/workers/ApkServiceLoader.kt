@@ -46,7 +46,7 @@ object ApkServiceLoader {
 
                 is ReflectiveOperationException, is IOException, is SecurityException,
                 is ClassCastException,
-                    -> error
+                -> error
 
                 else -> throw error
             }
@@ -66,6 +66,4 @@ object ApkServiceLoader {
             }
         }
     }
-
-
 }
