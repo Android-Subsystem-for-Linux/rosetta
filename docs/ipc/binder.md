@@ -21,7 +21,7 @@ flowchart TB
 
 | 接口 | 调用方向 | 方法与职责 |
 |---|---|---|
-| ISupervisor | UI/Provider → Supervisor | create/get/list 容器；`listPlatforms()` → `List<String>`；listWorkers → WorkerInfo[]；stopWorker(WorkerId) |
+| ISupervisor | UI/Provider/插件 → Supervisor | create/get/list 容器；`listPlatforms()` → `List<String>`；listWorkers → WorkerInfo[]；stopWorker(WorkerId)；`plugin(name)` → 同进程[插件](../workers/management.md#supervisor-插件)的 Binder |
 | IContainer / IExecSession | 客户端 → Supervisor / sentry | start/exec、信号、暂停/恢复、`state()` → `ContainerState`、processes() → ProcessList、`memoryUsage(full)` → `MemoryUsage`、`stats()` → `ContainerStats`、[cgroup 控制](../runtime/kernel-capabilities.md#cgroup-控制)、退出订阅和删除 |
 | IWorker | 管理端 → WorkerService | connect() → WorkerConnection；oneway stop(expectedId：WorkerId) → void，匹配出生 ID 后关闭本实例，不等待会因进程退出丢失的回复 |
 | ISentry | Supervisor → sentry 角色 | initialize(ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；进程和[内存](../runtime/memory.md#容器内存用量)快照；运行/exec/状态控制 |

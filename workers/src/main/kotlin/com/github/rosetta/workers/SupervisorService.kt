@@ -20,8 +20,11 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -35,10 +38,42 @@ class SupervisorService : ComponentService() {
     @Volatile
     private var coordinator: SupervisorCoordinator? = null
     private lateinit var workers: WorkerManager
+    private val plugins = CompletableDeferred<Map<String, HostedPlugin>>()
+
+    private class HostedPlugin(val plugin: SupervisorPlugin, val endpoint: Deferred<IBinder>)
 
     private suspend fun requireCoordinator(): SupervisorCoordinator {
         readyGate.await()
         return requireNotNull(coordinator)
+    }
+
+    // Plugins start after recovery, each on its own; a failed plugin only fails its own lookups.
+    private fun startPlugins() {
+        val loaded = ApkServiceLoader.load(this, SupervisorPlugin::class.java)
+        val hosted = buildMap {
+            for (plugin in loaded) {
+                val endpoint = scope.async { plugin.start(applicationContext, rootBinder) }
+                endpoint.invokeOnCompletion { error ->
+                    if (error != null) Log.e(TAG, "Supervisor 插件 ${plugin.name} 启动失败", error)
+                }
+                check(put(plugin.name, HostedPlugin(plugin, endpoint)) == null) {
+                    "Duplicate SupervisorPlugin: ${plugin.name}"
+                }
+            }
+        }
+        plugins.complete(hosted)
+    }
+
+    private suspend fun closePlugins() {
+        if (!plugins.isCompleted) return
+        for ((name, hosted) in plugins.await()) {
+            if (!hosted.endpoint.isCompleted) hosted.endpoint.cancelAndJoin()
+            if (hosted.endpoint.isCancelled) continue
+            runCatching { hosted.endpoint.await() }.onSuccess {
+                runCatching { hosted.plugin.close() }
+                    .onFailure { error -> Log.e(TAG, "Supervisor 插件 $name 关闭失败", error) }
+            }
+        }
     }
 
     // Startup owns partially created managers and must report failure to every waiter.
@@ -64,6 +99,7 @@ class SupervisorService : ComponentService() {
                 coordinator = manager
                 readyGate.complete(Unit)
                 Log.i(TAG, "Kotlin supervisor 就绪")
+                startPlugins()
             } catch (error: Throwable) {
                 readyGate.completeExceptionally(error)
                 Log.e(TAG, "supervisor 启动失败", error)
@@ -124,6 +160,12 @@ class SupervisorService : ComponentService() {
         override fun stopWorker(id: WorkerId) = fromBinder {
             requireCoordinator().stopWorker(id)
         }
+
+        override fun plugin(name: String): IBinder = fromBinder {
+            requireCoordinator()
+            val hosted = requireNotNull(plugins.await()[name]) { "未知的 Supervisor 插件: $name" }
+            hosted.endpoint.await()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -142,6 +184,7 @@ class SupervisorService : ComponentService() {
     private suspend fun closeManagers() {
         runCatching {
             withTimeout(SHUTDOWN_TIMEOUT) {
+                closePlugins()
                 coordinator.use { _ ->
                     if (::workers.isInitialized) workers.close()
                 }

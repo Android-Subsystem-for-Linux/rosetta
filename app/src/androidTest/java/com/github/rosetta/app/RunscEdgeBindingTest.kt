@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ProviderInfo
 import android.net.Uri
+import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
@@ -238,5 +239,6 @@ class RunscEdgeBindingTest {
         override fun features(): ParcelProtobufMessage<Features> = error("Unexpected features")
         override fun listWorkers(): MutableList<WorkerInfo> = error("Unexpected listWorkers")
         override fun stopWorker(id: WorkerId): Unit = error("Unexpected stopWorker")
+        override fun plugin(name: String): IBinder = error("Unexpected plugin")
     }
 }

@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [角色与 Factory](roles.md) · [生命周期](lifecycle.md) · [术语表](../guide/glossary.md)
 
-**Supervisor 是唯一 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。workers 的 RunscEdgeProvider 位于同一 `:supervisor` 进程，只通过公开 AIDL 接入。**
+**Supervisor 是唯一 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。workers 的 RunscEdgeProvider 和调用方注册的 [Supervisor 插件](#supervisor-插件)位于同一 `:supervisor` 进程，只通过公开 AIDL 接入。**
 
 FGS 是 Android 前台服务，Room 管理本地 SQLite，AIDL 定义 Binder 接口。Scope 是协程作用域，Job 表示其生命周期；这些对象各自属于一个 Android 进程。
 
@@ -27,7 +27,7 @@ flowchart TB
 | SupervisorDatabase / WorkerDao | Supervisor 公共出生/参数快照与容器关系的原子预留、条件状态更新和 FK 删除 |
 | RunscEdgeProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商、必要重绑与会话，通过公开 AIDL 使用管理服务 |
 
-WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB，公共出生/快照由 Supervisor 的 WorkerStore 保存。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go 或执行端。
+WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB，公共出生/快照由 Supervisor 的 WorkerStore 保存。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 自身不加载 Go 或执行端；插件按需加载自己的原生库。
 
 ```mermaid
 flowchart TB
@@ -89,6 +89,19 @@ flowchart LR
 进入挂起领域后不再次 runBlocking；同步 Binder/gomobile 桥接保留所属 Scope 的父 Job，不删除 Job 后创建独立根。生命周期与死亡回调投递到所有者作用域。Room 使用 sqlite-framework 的 AndroidSQLiteDriver 和挂起写事务，不使用 runInTransaction。主线程只处理轻量 Service 生命周期，原生装载和资源引导在后台。
 
 恢复方法只认养原实例，不调用新建的 initialize/attach；绑定与退役顺序见[生命周期](lifecycle.md#停止与删除)。跨角色依赖的停止由 Coordinator 编排。stub 高频借出/归还留在 sentry，查询 usage 按需取快照；统一 Worker 管理不把热路径变成 Binder 或 SQL 操作。
+
+## Supervisor 插件
+
+插件是调用方随 Supervisor 常驻的组件，用 `@AutoService(SupervisorPlugin::class)` 注册，框架不认识具体插件。它不占 Worker 组件，也不是 Role：容器的 Sentry 与 executor 才走 Worker 生命周期。
+
+| 阶段 | 行为 |
+|---|---|
+| 启动 | 恢复完成、就绪门打开后，SupervisorService 用 ApkServiceLoader 加载全部插件，各自在后台调用 `start(context, ISupervisor)`；插件名重复时报错 |
+| 查询 | `ISupervisor.plugin(name)` 等待该插件启动完成并返回它的 Binder；未知名字或启动失败时把错误交给调用方，不影响 Supervisor 与其他插件 |
+| 调用 Supervisor | 插件只用启动时拿到的公开 `ISupervisor`，不访问 Coordinator、WorkerManager 或内部 Scope。同进程调用不经 Parcel：传给 `IContainer` 的 ParcelFileDescriptor 由 Supervisor 转交后关闭，调用方应传入可交出所有权的副本 |
+| 关闭 | onDestroy 的有界清理段先取消未完成的启动、关闭已启动的插件，再关闭管理器；容器不因插件关闭而停止 |
+
+插件运行在 FGS 进程里，它的崩溃会让 Supervisor 一起重启，存活的 Sentry 按[恢复流程](lifecycle.md)重新认养。
 
 ## 身份与业务引用
 
