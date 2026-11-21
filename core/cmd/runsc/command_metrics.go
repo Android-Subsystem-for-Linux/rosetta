@@ -19,7 +19,11 @@ func (c *commandLine) parseMetricExport(args []string) (*runscpb.Start, error) {
 	if err != nil {
 		return nil, err
 	}
+	return metricExportRequest(id, *prefix, *filter), nil
+}
+
+func metricExportRequest(id, prefix, filter string) *runscpb.Start {
 	return &runscpb.Start{Command: &runscpb.Start_ExportMetrics{ExportMetrics: &runscpb.ExportMetrics{
-		ContainerId: id, Prefix: *prefix, Filter: *filter,
-	}}}, nil
+		ContainerId: id, Prefix: prefix, Filter: filter,
+	}}}
 }

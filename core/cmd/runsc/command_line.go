@@ -42,6 +42,7 @@ runsc --version
   profile <cpu|heap|goroutine|block|mutex|trace> [选项] <容器 ID>
   metric-metadata <容器 ID>
   export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <正则表达式>] <容器 ID>
+  metric-server [--listen <Mac 回环地址:端口>] [--exporter-prefix <前缀>]
   features
   cpu-features [--bitmask] <容器 ID>
   list [--quiet] [--format text|json]
@@ -54,17 +55,19 @@ runsc --version
 使用 runsc <命令> --help 查看命令帮助。`
 
 type commandLine struct {
-	device     string
-	output     io.Writer
-	stdoutPath string
-	local      func() error
-	forward    *portForward
+	device       string
+	output       io.Writer
+	stdoutPath   string
+	local        func() error
+	forward      *portForward
+	metricServer *metricServer
 }
 
 func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	c.local = nil
 	c.stdoutPath = ""
 	c.forward = nil
+	c.metricServer = nil
 	flags := flag.NewFlagSet("runsc", flag.ContinueOnError)
 	flags.Func("device", "adb 设备`序列号`；优先于 ANDROID_SERIAL，缺省由 adb 选择", func(value string) error {
 		if value == "" {
@@ -154,6 +157,8 @@ func (c *commandLine) parseCommand(name string, args []string, global *flag.Flag
 		return c.parseProfile(args)
 	case "export-metrics":
 		return c.parseMetricExport(args)
+	case "metric-server":
+		return nil, c.parseMetricServer(args)
 	case "read-control", "write-control":
 		return c.parseCgroupControl(name, args)
 	case "list":

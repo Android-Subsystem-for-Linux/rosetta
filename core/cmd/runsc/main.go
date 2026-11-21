@@ -248,6 +248,13 @@ func run() (code int) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if command.metricServer != nil {
+		if err := command.metricServer.run(ctx, command.device, output); err != nil {
+			fmt.Fprintf(os.Stderr, "runsc metric-server: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	if command.forward != nil {
 		return command.forward.run(ctx, command.device, start)
 	}

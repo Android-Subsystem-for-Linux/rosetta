@@ -91,6 +91,7 @@ runsc help run
 | `profile <cpu\|heap\|goroutine\|block\|mutex\|trace> [选项] <ID>` | 调用 `IContainer.profile()`，采集目标容器 Sentry 的 Go 运行时数据 |
 | `metric-metadata <ID>` | 调用 `IContainer.metricMetadata()`，输出目标 Sentry 注册的 gVisor 指标定义，格式为文本 Protobuf |
 | `export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <表达式>] <ID>` | 调用 `IContainer.exportMetrics()`，按 Prometheus 文本格式输出目标 Sentry 的当前指标 |
+| `metric-server [--listen <Mac 回环地址:端口>] [--exporter-prefix <前缀>]` | 在 Mac 上提供 Prometheus 的 `GET /metrics`，聚合一台 Android 设备上运行或暂停的容器 |
 | `features` | 调用 `ISupervisor.features()`，输出 OCI 能力 JSON。报告 OCI 版本范围、识别的挂载选项和启动时建立的 Linux 命名空间，查询无需创建容器 |
 | `cpu-features [--bitmask] <ID>` | 调用 `IContainer.cpuFeatures()`，输出目标 Sentry 看到的 Android 宿主 CPU 特征名称或十六进制位图 |
 | `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
@@ -168,6 +169,8 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 ### 指标
 
 `metric-metadata` 和 `export-metrics` 查询运行或暂停容器的 Sentry，输出经 [SharedByteStream](shared-byte-stream.md) 返回。导出格式的指标名前缀默认为 `runsc_`，过滤表达式匹配加前缀前的 Prometheus 指标名。`sandbox` 标签是容器 ID，累计计数器从 Sentry 进程启动时开始记账。
+
+`runsc --device SERIAL metric-server` 默认在 Mac 的 `127.0.0.1:8080` 监听；`--listen 127.0.0.1:0` 由系统选端口，实际指标 URL 写到 stdout。服务仅接受回环 IP，在前台运行，退出时结束抓取并关闭监听。每次请求重新枚举容器，并合并同名指标的样本。`?runsc-sandbox-metrics-filter=<正则>` 与单容器导出使用相同的匹配口径。设备查询失败、抓取超时或已有抓取进行时返回 HTTP 503，不返回部分结果。不使用 Linux 状态目录，也不提供上游的宿主指标或 profiling 端点。
 
 ### CPU 特征与 syscall 表
 
