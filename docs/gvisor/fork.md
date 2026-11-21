@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [systrap 副本](systrap.md) · [hostcompat](hostcompat.md) · [术语表](../guide/glossary.md)
 
-**`third_party/gvisor` 是 gVisor 的分支，工作分支为 `appfs-rosetta`。它以 gVisor `go` 分支上某个 release 的合并点为基，上面只放无法在树外实现的接入点。** 文件系统实现全部在树外的 [decorfs](../storage/decorfs/implementation.md)；systrap 平台不在这个分支里修改，它的副本在主仓 `core/`，见 [systrap 副本](systrap.md)。升级同时涉及子模块补丁和 systrap 副本，需要分别核对。
+**`third_party/gvisor` 是 gVisor 的分支，工作分支为 `rosetta`。它以 gVisor `go` 分支上某个 release 的合并点为基，上面只放无法在树外实现的接入点。** 文件系统实现全部在树外的 [decorfs](../storage/decorfs/implementation.md)；systrap 平台不在这个分支里修改，它的副本在主仓 `core/`，见 [systrap 副本](systrap.md)。升级同时涉及子模块补丁和 systrap 副本，需要分别核对。
 
 ```mermaid
 flowchart LR
