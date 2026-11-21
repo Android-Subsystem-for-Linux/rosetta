@@ -4,7 +4,6 @@ package decorfs
 
 import (
 	"fmt"
-	"path/filepath"
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
@@ -47,7 +46,7 @@ func NewFilesystemType(dataDir string, resources assets.Resources) (*FilesystemT
 	if err != nil {
 		return nil, err
 	}
-	return &FilesystemType{host: host, resources: resources, filesDir: filepath.Join(dataDir, "files")}, nil
+	return &FilesystemType{host: host, resources: resources, dataDir: dataDir}, nil
 }
 
 // PrepareMount resolves and pins a host source without donating an FD.

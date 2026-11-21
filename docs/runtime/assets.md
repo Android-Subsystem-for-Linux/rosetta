@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [rootfs](rootfs.md) · [映射文件](../ipc/mapping-files.md) · [术语表](../guide/glossary.md)
 
-Sentry 在自己的挂载命名空间中，把 APK 的整个 `assets/uncompressed/` 只读挂到应用的 `<dataDir>/files/assets/uncompressed/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 按源路径查找已有的 `xta64/` 目录，把它只读挂到容器的 `/sys/kernel/xta64/`。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
+Sentry 在自己的挂载命名空间中，把 APK 的整个 `assets/uncompressed/` 只读挂到源命名空间的 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 按源路径查找已有的 `xta64/` 目录，把它只读挂到容器的 `/sys/kernel/xta64/`。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid
 flowchart LR
@@ -12,7 +12,7 @@ flowchart LR
     Stage --> Embed["standalone 的 embed.FS"]
     APK --> R["Resources"]
     Embed --> R
-    R --> D["Sentry 的 decorfs 挂载<br/>&lt;filesDir&gt;/assets/uncompressed"]
+    R --> D["Sentry 的 decorfs 挂载<br/>&lt;dataDir&gt;/assets"]
     D -->|"查找 xta64 子目录并只读挂载"| G["容器 /sys/kernel/xta64"]
 ```
 
@@ -82,11 +82,10 @@ Supervisor 的资源代理和 RunscEdgeProvider 共用进程唯一的 AppFuse �
 
 | 访问位置 | 可见内容 |
 |---|---|
-| Android 宿主的 `<filesDir>/assets/uncompressed/` | 宿主目录提供挂载点，资源字节保存在 APK 中 |
-| Sentry VFS 的同一绝对路径 | 可用普通 VFS 目录操作枚举全部已打包子项，容器装配前即可访问 |
-| 容器的 `/sys/kernel/xta64/` | 源目录 `<filesDir>/assets/uncompressed/xta64/` 的只读挂载，同一文件在两处的设备号和 inode 号相同 |
+| Sentry 源命名空间的 `<dataDir>/assets/` | 挂载点由 Sentry 在命名空间内创建，宿主没有对应目录；资源字节保存在 APK 中，普通 VFS 目录操作可枚举全部已打包子项，容器装配前即可访问 |
+| 容器的 `/sys/kernel/xta64/` | 源目录 `<dataDir>/assets/xta64/` 的只读挂载，同一文件在两处的设备号和 inode 号相同 |
 
-Sentry 的源命名空间随内核创建和释放。容器 sysfs 发布前准备空的 `/sys/kernel/xta64` 挂载点，OCI 挂载与它重叠会在启动时报错。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
+Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<filesDir>` 的挂载点都在这个命名空间里创建；后者以宿主数据目录里的 `files/` 为内容来源（`files/` 不存在时 Sentry 先按 `0700` 建立），前者不需要宿主目录。容器 sysfs 发布前准备空的 `/sys/kernel/xta64` 挂载点，OCI 挂载与它重叠会在启动时报错。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
 
 checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两处路径继续引用同一 inode，已打开资源的数据 FD 从同一构建的 Resources 重新取得。
 

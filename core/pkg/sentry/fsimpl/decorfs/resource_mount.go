@@ -20,14 +20,16 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-// MountResources mounts the App's files directory at its Android path and covers
-// the resource mountpoint with the APK tree. Only Sentry holds this namespace.
+// MountResources creates the files mount source and the two mountpoints in the
+// source namespace, then mounts the host files directory and the APK tree at
+// them. Only Sentry holds this namespace.
 func (ft *FilesystemType) MountResources(k *kernel.Kernel, creds *auth.Credentials) error {
+	filesDir := ft.filesPath()
 	resourcePath := ft.ResourcePath()
-	if err := os.MkdirAll(resourcePath, 0o700); err != nil {
+	if err := os.MkdirAll(filesDir, 0o700); err != nil {
 		return err
 	}
-	files, err := ft.PrepareMount(MountOptions{Source: ft.filesDir, RequireDirectory: true})
+	files, err := ft.PrepareMount(MountOptions{Source: filesDir, RequireDirectory: true})
 	if err != nil {
 		return err
 	}
@@ -42,14 +44,17 @@ func (ft *FilesystemType) MountResources(k *kernel.Kernel, creds *auth.Credentia
 	ft.sourceNamespace = namespace
 	root := namespace.Root(ctx)
 	defer root.DecRef(ctx)
-	if err := fs.MkdirAllAt(ctx, ft.filesDir, root, creds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
+	if err := fs.MkdirAllAt(ctx, filesDir, root, creds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
+		return err
+	}
+	if err := fs.MkdirAllAt(ctx, resourcePath, root, creds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
 		return err
 	}
 	for _, mount := range []struct {
 		path   string
 		source *PreparedMount
 	}{
-		{ft.filesDir, files},
+		{filesDir, files},
 		{resourcePath, &PreparedMount{fs: ft, resource: true, readonly: true}},
 	} {
 		target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(mount.path)}
@@ -62,9 +67,15 @@ func (ft *FilesystemType) MountResources(k *kernel.Kernel, creds *auth.Credentia
 	return nil
 }
 
+// filesPath is the App's files directory's absolute path on the host; the source
+// namespace mirrors it as the mountpoint.
+func (ft *FilesystemType) filesPath() string {
+	return path.Join(ft.dataDir, "files")
+}
+
 // ResourcePath is the APK tree's absolute mountpoint in the source namespace.
 func (ft *FilesystemType) ResourcePath() string {
-	return path.Join(ft.filesDir, "assets/uncompressed")
+	return path.Join(ft.dataDir, "assets")
 }
 
 // SourceRoot returns an owned reference for path lookup outside the container.

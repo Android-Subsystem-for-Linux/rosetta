@@ -40,7 +40,7 @@ func TestRuntimeResourceBind(t *testing.T) {
 		defer source.DecRef(ctx)
 		guest := r.rootMount.Root(ctx)
 		defer guest.DecRef(ctx)
-		src := stat(source, filepath.Join(dataDir, "files/assets/uncompressed/xta64/loader"))
+		src := stat(source, filepath.Join(dataDir, "assets/xta64/loader"))
 		dst := stat(guest, xta64.LoaderPath)
 		if src.DevMajor != dst.DevMajor || src.DevMinor != dst.DevMinor || src.Ino != dst.Ino {
 			t.Fatalf("source %d:%d/%d, guest %d:%d/%d", src.DevMajor, src.DevMinor, src.Ino, dst.DevMajor, dst.DevMinor, dst.Ino)

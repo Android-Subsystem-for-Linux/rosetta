@@ -13,7 +13,7 @@ flowchart TB
     Root --> Host["原宿主 inode / 真实 I/O 错误"]
     Root --> Other["proc / sys / dev / 独立 tmpfs"]
     Other --> Loader["容器 /sys/kernel/xta64"]
-    Src["Sentry 源命名空间<br/>&lt;filesDir&gt;/assets/uncompressed/xta64"] -->|只读挂载| Loader
+    Src["Sentry 源命名空间<br/>&lt;dataDir&gt;/assets/xta64"] -->|只读挂载| Loader
 ```
 
 空 tmpfs 是 namespace 的固定底层根，被 decorfs 正式根覆盖；`MountNamespace.Root()` 返回顶层 decorfs。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。

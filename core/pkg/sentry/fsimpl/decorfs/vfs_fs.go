@@ -44,7 +44,9 @@ type FilesystemType struct {
 	host      *Host            `state:"nosave"`
 	resources assets.Resources `state:"nosave"`
 
-	filesDir        string
+	// dataDir is the App's data directory on the host. Source-namespace paths
+	// are derived from it.
+	dataDir         string
 	sourceNamespace *vfs.MountNamespace
 }
 

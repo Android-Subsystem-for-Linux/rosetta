@@ -62,9 +62,9 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 	if stat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(root, ordinary), &vfs.StatOptions{}); err != nil || stat.Size != 4 {
 		t.Fatalf("ordinary file under filesDir: size=%d err=%v", stat.Size, err)
 	}
-	resourcePath := filepath.Join(filesDir, "assets/uncompressed")
-	if entries, err := os.ReadDir(resourcePath); err != nil || len(entries) != 0 {
-		t.Fatalf("host resource mountpoint: entries=%v err=%v", entries, err)
+	resourcePath := filepath.Join(dataDir, "assets")
+	if _, err := os.Stat(resourcePath); !os.IsNotExist(err) {
+		t.Fatalf("host resource mountpoint exists: %v", err)
 	}
 	dir, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, resourcePath), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
 	if err != nil {
