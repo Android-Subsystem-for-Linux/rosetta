@@ -1,6 +1,6 @@
 # Rosetta
 
-Rosetta 是在普通 Android 应用中运行 Linux 程序的执行框架。它提供 Linux 容器和指令翻译，支持 arm64 程序，并通过 xta64 兼容层执行 x86_64 程序。使用时不需要宿主 root 或硬件虚拟化；具体兼容范围以[能力与限制](docs/architecture/overview.md#已知限制)和[验收结果](docs/results/acceptance.md)为准。
+Rosetta 又称为 ASL（Android Subsystem for Linux），是适用于 Android 的 Linux 子系统，让你在 Android 设备上直接运行 Linux 环境，无需 root 或硬件虚拟化。它面向需要在同一台设备上同时使用 Android 与 Linux 的用户，提供无缝、高效的体验。Rosetta 提供 Linux 容器与指令翻译：支持 arm64 程序，并通过 xta64 兼容层执行 x86_64 程序。具体兼容范围以[能力与限制](docs/architecture/overview.md#已知限制)和[验收结果](docs/results/acceptance.md)为准。
 
 ## 从哪里开始
 
