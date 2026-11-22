@@ -65,11 +65,11 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                         runCatching {
                             check(!closing.get()) { "Executor is stopping" }
                             check(
-                                config.payload().maximumThreads == arguments.nativeThreads + 1,
+                                config.payload.maximumThreads == arguments.nativeThreads + 1,
                             )
                             val cache = RoomArtifactCache(context)
                             val native = Executor(
-                                config.payload().toByteArray(),
+                                config.payload.toByteArray(),
                                 listOf(
                                     memory.detachFd(),
                                     socket.detachFd(),

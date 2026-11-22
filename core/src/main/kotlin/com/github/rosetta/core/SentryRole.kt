@@ -250,7 +250,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             fromBinder { adoptStream(requireNative().dumpStacks()) }
 
         override fun profile(request: Envelope<ProfileRequest>): SharedByteStream =
-            fromBinder { adoptStream(requireNative().profile(request.payload().toByteArray())) }
+            fromBinder { adoptStream(requireNative().profile(request.payload.toByteArray())) }
 
         override fun metricMetadata(): SharedByteStream =
             fromBinder { adoptStream(requireNative().metricMetadata()) }
@@ -259,7 +259,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             fromBinder { adoptStream(requireNative().exportMetrics(prefix, filter)) }
 
         override fun createTrace(request: Envelope<TraceCreateRequest>) = fromBinder {
-            requireNative().createTrace(request.payload().toByteArray())
+            requireNative().createTrace(request.payload.toByteArray())
         }
 
         override fun deleteTrace(name: String) = fromBinder { requireNative().deleteTrace(name) }
@@ -302,7 +302,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             config: Envelope<NetworkInterface>,
         ) = fromBinder {
             requireNative().addNetworkInterface(
-                config.payload().toByteArray(),
+                config.payload.toByteArray(),
                 link.detachFd().toLong(),
             )
         }
@@ -312,11 +312,11 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
 
         override fun addRoute(route: Envelope<Route>) = fromBinder {
-            requireNative().addRoute(route.payload().toByteArray())
+            requireNative().addRoute(route.payload.toByteArray())
         }
 
         override fun removeRoute(route: Envelope<Route>) = fromBinder {
-            requireNative().removeRoute(route.payload().toByteArray())
+            requireNative().removeRoute(route.payload.toByteArray())
         }
 
         override fun exec(
@@ -324,7 +324,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             stdio: Array<ParcelFileDescriptor?>,
         ): IExecSession = fromBinder {
             val session = requireNative().exec(
-                request.payload().toByteArray(),
+                request.payload.toByteArray(),
                 fdOf(stdio, 0),
                 fdOf(stdio, 1),
                 fdOf(stdio, 2),
