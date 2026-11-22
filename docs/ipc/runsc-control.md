@@ -32,7 +32,7 @@ sequenceDiagram
 
 | 项目 | 契约 |
 |---|---|
-| Provider | workers 模块，位于 `:supervisor`；会话、命令适配和 stdio 同属 workers |
+| Provider | core 的 RunscEdgeProvider，位于 `:supervisor`；会话、命令适配和 stdio 同在 core |
 | authority | `${applicationId}.runsc`；既定 CLI 使用 `com.github.rosetta.app.runsc` |
 | FGS | SupervisorService 是唯一 FGS；Provider 通过 gRPC 请求 Mac 执行既定 shell am 命令 |
 | 绑定 | Application Context、flags=0；整个 Provider 共用一条逻辑绑定，不使用 BIND_AUTO_CREATE |

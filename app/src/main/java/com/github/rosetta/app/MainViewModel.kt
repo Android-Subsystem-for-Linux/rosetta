@@ -12,11 +12,11 @@ import android.os.Process
 import android.os.RemoteException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.github.rosetta.workers.IContainer
-import com.github.rosetta.workers.IContainerListener
-import com.github.rosetta.workers.ISupervisor
-import com.github.rosetta.workers.SupervisorService
-import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.core.IContainer
+import com.github.rosetta.core.IContainerListener
+import com.github.rosetta.core.ISupervisor
+import com.github.rosetta.core.SupervisorService
+import com.github.rosetta.core.parcel.ContainerParams
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred

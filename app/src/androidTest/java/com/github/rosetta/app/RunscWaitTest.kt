@@ -2,11 +2,11 @@ package com.github.rosetta.app
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.workers.IContainer
-import com.github.rosetta.workers.IContainerListener
-import com.github.rosetta.workers.ISupervisor
-import com.github.rosetta.workers.parcel.ContainerInfo
-import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.core.IContainer
+import com.github.rosetta.core.IContainerListener
+import com.github.rosetta.core.ISupervisor
+import com.github.rosetta.core.parcel.ContainerInfo
+import com.github.rosetta.core.parcel.ContainerParams
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds

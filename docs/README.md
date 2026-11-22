@@ -25,7 +25,7 @@ flowchart TB
 | 文档 | 回答的问题 |
 |---|---|
 | [总体架构](architecture/overview.md) | 程序怎样执行？有哪些限制？ |
-| [模块职责](architecture/modules.md) | App、workers、core、shim 如何分工？KSP 生成什么？ |
+| [模块职责](architecture/modules.md) | App、core、shim 如何分工？KSP 生成什么？ |
 | [安全模型](architecture/security.md) | 共用应用 UID 有什么影响？seccomp 保护哪里？ |
 | [rootfs 输入](runtime/rootfs.md) | 谁准备程序和根目录？ |
 | [内核装配](runtime/kernel-capabilities.md) | 挂载、网络、cgroup 与终端怎样提供？ |

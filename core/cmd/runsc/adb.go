@@ -114,7 +114,7 @@ func (a *adbBridge) attach(ctx context.Context, token string) error {
 }
 
 func (a *adbBridge) startSupervisor(ctx context.Context) error {
-	output, err := a.execute(ctx, "shell", "am", "start-foreground-service", "-n", "com.github.rosetta.app/com.github.rosetta.workers.SupervisorService")
+	output, err := a.execute(ctx, "shell", "am", "start-foreground-service", "-n", "com.github.rosetta.app/com.github.rosetta.core.SupervisorService")
 	if err != nil {
 		return err
 	}

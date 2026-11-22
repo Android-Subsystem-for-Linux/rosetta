@@ -6,11 +6,11 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import com.github.rosetta.workers.IContainer
-import com.github.rosetta.workers.IContainerListener
-import com.github.rosetta.workers.ISupervisor
-import com.github.rosetta.workers.SupervisorService
-import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.core.IContainer
+import com.github.rosetta.core.IContainerListener
+import com.github.rosetta.core.ISupervisor
+import com.github.rosetta.core.SupervisorService
+import com.github.rosetta.core.parcel.ContainerParams
 import java.io.File
 import java.io.IOException
 import java.nio.Buffer

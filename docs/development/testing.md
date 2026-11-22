@@ -78,7 +78,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 
 ### DBT 缓存
 
-[RoomArtifactCacheTest](../../workers/src/androidTest/kotlin/com/github/rosetta/workers/RoomArtifactCacheTest.kt) 使用测试目录验证 Room 分批读取、独立连接的共享预算及事务回滚。`./gradlew :workers:assembleDebugAndroidTest` 构建该仪器测试 APK。[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 经正常 Worker 执行路径写入、读取持久包，并验证删除容器及清理 Android 的 `code_cache` 后仍可读。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
+[RoomArtifactCacheTest](../../core/src/androidTest/kotlin/com/github/rosetta/core/RoomArtifactCacheTest.kt) 使用测试目录验证 Room 分批读取、独立连接的共享预算及事务回滚。`./gradlew :core:assembleDebugAndroidTest` 构建该仪器测试 APK。[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 经正常 Worker 执行路径写入、读取持久包，并验证删除容器及清理 Android 的 `code_cache` 后仍可读。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
 
 ## 工具说明
 

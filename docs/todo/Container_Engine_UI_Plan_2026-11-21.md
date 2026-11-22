@@ -63,14 +63,14 @@ flowchart TB
 | 宿主 mount overlayfs | 宿主上只有分层目录，overlay 在 Sentry 里组装 |
 | RootlessKit 的 netns | engine 进程里的 gVisor netstack |
 
-依赖方向是 app → engine → workers、gobind；gobind 把 core 与 engine 的 Go 包绑定在一起。engine 通过 `SupervisorPlugin` 接入，只用公开的 `ISupervisor`/`IContainer`，框架不认识 Docker。
+engine 的 Go 包与 Kotlin 插件都在 core 里，app 只依赖 core。engine 通过 `SupervisorPlugin` 接入，只用公开的 `ISupervisor`/`IContainer`，框架不认识 Docker。
 
 ## 3 进程与打包
 
 | 项目 | 做法 | 依据 |
 |---|---|---|
 | 运行位置 | `:supervisor` 进程，作为 [Supervisor 插件](../workers/management.md#supervisor-插件)随 SupervisorService 启动和关闭 | engine 属于 Supervisor 这一层；不占 Worker 组件，也不从 App 进程 exec 守护进程（Android 12 起会被 phantom process 机制限制） |
-| 原生库 | engine 的 Go 包进入顶层 `gobind` 模块的绑定，与 Sentry 同在 `libgojni.so` | gomobile 一次 bind 只产出一个带 Go 运行时的库，不支持把包拆进第二个库 |
+| 原生库 | engine 的 Go 包 `core/pkg/engine` 进入 core 的 gomobile 绑定，与 Sentry 同在 `libgojni.so` | gomobile 一次 bind 只产出一个带 Go 运行时的库，不支持把包拆进第二个库 |
 | 已知代价 | 实测（Xiaomi 22101317C，Android 14）：并入 moby 后库为 85.8 MB，空 main 的进程启动从 143 ms 涨到 248 ms。Go 包初始化合计 2 ms，增量来自动态重定位：条目从 10.2 万增至 37.4 万，`.data.rel.ro` 从 2.6 MiB 增至 9.4 MiB，这些页每个进程私有。因此每个 Sentry 出生慢约 100 ms、多约 7 MiB 私有内存 | 主线跑通后按[性能研究标准](../development/performance.md#优化分析的必需证据)处理，候选是 RELR 等紧凑重定位格式和框架已允许的 Worker 预热池 |
 | Kotlin ↔ Go | gomobile 生成的类与反向绑定接口，与 `proxy.SentryHostProxy` 相同：Kotlin 调用 engine 的启动与关闭入口，engine 通过 Kotlin 实现的 Go 接口执行 `ISupervisor`/`IContainer` 调用；结构化参数用 `proto/` 里的 protobuf 字节 | 沿用 Sentry 已有的接入方式，不新增 C ABI、JNA 入口或进程内 RPC |
 | FD | 同一进程内以整数传递，所有权在接口注释中声明：交给 Kotlin 的 FD 由 `ParcelFileDescriptor.adoptFd` 接管，交给 Go 的 FD 由 Kotlin 用 `detachFd` 放弃 | 无需 SCM_RIGHTS |
@@ -198,7 +198,7 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 | 阶段 | 内容 | 判定标准 |
 |---|---|---|
 | 1 存储与 rootfs | gVisor overlay 的 OCI 删除标记；decorfs 宿主侧 API；Sentry 分层 rootfs 与工作目录；`ContainerParams` 的 rootfs | 设备测试：多层 rootfs 的读取、删除、copy-up、opaque 目录与宿主 `.wh.` 文件一致 |
-| 2 engine 骨架 | `engine/` 模块、EnginePlugin 与 gomobile 接口；moby fork 与 Android 补丁；embedded containerd 与三个插件 | Mac 上 `docker version`、`docker info` 可用；`docker pull alpine`、`docker run --rm --network none alpine echo hi` 成功，每个容器一个 Sentry |
+| 2 engine 骨架 | `core/pkg/engine`、EnginePlugin 与 gomobile 接口；moby fork 与 Android 补丁；embedded containerd 与三个插件 | Mac 上 `docker version`、`docker info` 可用；`docker pull alpine`、`docker run --rm --network none alpine echo hi` 成功，每个容器一个 Sentry |
 | 3 网络 | engine netstack、bridge 驱动、osl、端口映射、内嵌 DNS、网卡热插拔 | `docker run alpine wget` 出网；`-p 8080:80 nginx` 可从 Android 访问；gVisor 文档的 WordPress + MySQL compose 示例跑通 |
 | 4 其余 API | top、stats、exec -it、attach、logs、cp、export、commit、checkpoint、`--init` | 与 Linux 上 rootless Docker 逐项对照 |
 | 5 构建 | BuildKit 执行器与文件操作 | `docker build` 多阶段 Dockerfile 成功 |

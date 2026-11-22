@@ -2,23 +2,23 @@
 
 [文档目录](../README.md) · [总体架构](overview.md) · [构建](../development/building.md) · [术语表](../guide/glossary.md)
 
-**App 是框架的调用方。workers、core 与执行端的运行时库提供通用机制，不依赖 App 的业务代码、资源或示例配置；调用方更换 rootfs 或普通程序时，不需要修改框架。** 依赖方向和审查要求见[职责边界](../../AGENTS.md#框架与应用的职责边界)，SDK 级别与工具链见[构建](../development/building.md)。
+**App 是框架的调用方。core 与执行端的运行时库提供通用机制，不依赖 App 的业务代码、资源或示例配置；调用方更换 rootfs 或普通程序时，不需要修改框架。** 依赖方向和审查要求见[职责边界](../../AGENTS.md#框架与应用的职责边界)，SDK 级别与工具链见[构建](../development/building.md)。
 
 ```mermaid
 flowchart TB
-    App["app · UI / 业务调用方"] --> W["workers · Kotlin/AIDL<br/>Supervisor / RunscEdgeProvider<br/>WorkerService / 角色"]
-    App --> E["engine · Go + Kotlin<br/>dockerd / containerd 插件<br/>Supervisor 插件"]
-    E --> W
-    E --> Bind
-    W --> Bind["gobind · gomobile<br/>把 core 与 engine 的 Go 包<br/>绑定成唯一 libgojni.so"]
-    Bind --> Core["core · Go / gVisor<br/>sentry / decorfs"]
-    W --> Shim["shim · Rust<br/>executor 执行端"]
+    App["app · UI / 业务调用方"] --> Core
+    subgraph Core["core · Android 库"]
+        K["Kotlin/AIDL<br/>Supervisor / RunscEdgeProvider / WorkerService<br/>Role 与 SupervisorPlugin 的实现"]
+        G["Go<br/>gVisor / sentry / decorfs / engine"]
+        K -->|"gomobile · 唯一 libgojni.so"| G
+    end
+    K --> Shim["shim · Rust<br/>executor 执行端"]
     Shim --- X["xta64 · Rust + Box64<br/>x64 兼容层"]
     Proto["proto · 单源 schema"] --> JVM[":proto · JVM PB / gRPC 生成"]
-    JVM --> W
+    JVM --> K
     Proto --> GoPB["core/api · Go PB / gRPC 生成"]
-    GoPB --> Core
-    KSP["annotations / ksp<br/>Service 子类 + 索引 + manifest"] --> W
+    GoPB --> G
+    KSP["annotations / ksp<br/>Service 子类 + 索引 + manifest"] --> K
 ```
 
 ## 顶层模块
@@ -26,32 +26,32 @@ flowchart TB
 | 目录 | 语言 | 职责 |
 |---|---|---|
 | `app/` | Kotlin | 界面、默认选择和业务流程；通过通用管理 AIDL 使用框架 |
-| `workers/` | Kotlin/AIDL | Supervisor、RunscEdgeProvider、WorkerService 进程层与角色、`supervisor.db` 与 `cache.db` |
+| `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、RunscEdgeProvider、WorkerService 进程层、`supervisor.db` 与 `cache.db`，以及经 AutoService 注册的 Role（sentry、executor）和 Supervisor 插件（engine）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝、[容器引擎](../engine/overview.md)与 Mac 上的 `runsc` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
-| `core/` | Go | gVisor 接入、sentry 角色、decorfs、Resources、hosted 接缝与 Mac 上的 `runsc` |
-| `engine/` | Go + Kotlin | 容器引擎：移植的 dockerd 与 embedded containerd、engine 注册的 containerd 插件，以及接入 Supervisor 的 `EnginePlugin`；只用公开的 `ISupervisor`/`IContainer`，见[容器引擎](../engine/overview.md) |
-| `gobind/` | Go | 一个 App 只有一个 Go 运行时：把所有导出的 Go 包一次绑定成 `libgojni.so` 与 `com.github.rosetta.gobind` 下的 Java 类，并固定 gomobile 版本；`gobind/bind` 放只服务绑定的导出，见 [Kotlin ↔ Go](../ipc/native-bindings.md) |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |
 | `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，见 [xta64](../x64/xta64.md) |
 | `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，见 [Protobuf 生成](../development/protobuf.md) |
 
-不为每个角色新建 Android 模块。原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
+一个进程只能有一个 Go 运行时，所有导出的 Go 包在 core 里一次绑定成 `libgojni.so` 与 `com.github.rosetta.core.gobind` 下的 Java 类。不为每个角色或插件新建模块；原生库在对应角色或插件初始化时加载，模块依赖不触发 Go/Rust 初始化。
 
-## workers 的分层
+## Kotlin 的分层
 
 | 层 | 内容 |
 |---|---|
 | 共同进程层 | WorkerService、WorkerManager、WorkerId、WorkerLaunch、WorkerConnection、WorkerRef、WorkerInfo |
-| 角色层 | RoleFactory 接口、RoleFactoryRegistry 与具体 Role；Factory、Arguments 与 Binder 放在角色同名类内，AutoService 生成 SPI 注册 |
+| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责）与 `SupervisorPlugin`（随 Supervisor 常驻的组件），实现类标注 AutoService，由 ServiceLoader 发现 |
+| 角色与插件 | SentryRole、ExecutorRole、EnginePlugin；Factory、Arguments 与 Binder 放在同名类内 |
 | 记录层 | Supervisor 的 WorkerStore/WorkerDao 保存公共出生快照与容器关系；框架不强制 Role 依赖 SupervisorDatabase |
 
-角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色与 Factory](../workers/roles.md)。
+角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色与 Factory](../workers/roles.md)与 [Supervisor 插件](../workers/management.md#supervisor-插件)。
 
-## core 的主要位置
+## Go 的主要位置
 
 | 路径 | 内容 |
 |---|---|
+| `core/bind` | 只服务 gomobile 绑定的导出，见 [Kotlin ↔ Go](../ipc/native-bindings.md) |
 | `core/pkg/roles/sentry` | sentry 角色 |
+| `core/pkg/engine` | 容器引擎：进程内的 dockerd、differ 与 task 运行时，见[容器引擎](../engine/overview.md) |
 | `core/pkg/sentry/fsimpl/decorfs` | [decorfs](../storage/decorfs/overview.md) |
 | `core/pkg/sentry/gateway` | 容器 eth0 的 NAT 网关、DNS 与发布端口，见[容器网络](../runtime/network.md) |
 | `core/pkg/hosted/{host,proxy,control}` | 宿主与地址空间代理，不识别 Worker 组件槽 |

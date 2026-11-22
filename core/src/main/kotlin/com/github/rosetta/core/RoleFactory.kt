@@ -1,0 +1,28 @@
+package com.github.rosetta.core
+
+import android.os.IBinder
+import android.os.IInterface
+import android.os.Parcelable
+import com.github.rosetta.core.parcel.RoleKey
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
+
+interface RoleFactory<Arguments : Parcelable, Endpoint : IInterface> {
+    val key: RoleKey
+    val argumentsType: Class<Arguments>
+    val argumentsSerializer: KSerializer<Arguments>
+
+    fun create(arguments: Arguments, environment: WorkerEnvironment): Role<Arguments, Endpoint>
+    fun asInterface(binder: IBinder): Endpoint
+
+    /** The checked bridge keeps type erasure confined to the creation boundary. */
+    fun instantiate(arguments: Parcelable, environment: WorkerEnvironment): Role<*, *> =
+        create(requireNotNull(argumentsType.cast(arguments)), environment)
+
+    fun encodeArguments(arguments: Parcelable): String = Json.encodeToString(
+        argumentsSerializer,
+        requireNotNull(argumentsType.cast(arguments)),
+    )
+
+    fun decodeArguments(json: String): Arguments = Json.decodeFromString(argumentsSerializer, json)
+}

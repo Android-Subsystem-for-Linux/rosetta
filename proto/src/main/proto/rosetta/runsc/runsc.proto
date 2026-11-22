@@ -7,7 +7,7 @@ import "rosetta/hosted/trace.proto";
 import "google/protobuf/empty.proto";
 
 option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/runsc;runscpb";
-option java_package = "com.github.rosetta.workers.runsc";
+option java_package = "com.github.rosetta.core.runsc";
 option java_outer_classname = "RunscEdgeProto";
 
 // CLI 已解析好的命令。命令行语法与 bundle 读取都在 Go CLI 完成,

@@ -2,9 +2,9 @@ package com.github.rosetta.app
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.workers.IContainer
-import com.github.rosetta.workers.parcel.ContainerInfo
-import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.core.IContainer
+import com.github.rosetta.core.parcel.ContainerInfo
+import com.github.rosetta.core.parcel.ContainerParams
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID

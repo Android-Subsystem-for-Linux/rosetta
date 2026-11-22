@@ -25,7 +25,7 @@ flowchart LR
 
 | 项目 | 做法 |
 |---|---|
-| 模块 | `engine/` 同时是 Go 模块和 Android 库：Go 包经 [gobind](../architecture/modules.md#顶层模块) 进入唯一的 `libgojni.so`，Kotlin 的 `EnginePlugin` 以 `@AutoService(SupervisorPlugin::class)` 注册，名字为 `engine` |
+| 位置 | 都在 [core](../architecture/modules.md#顶层模块)：Go 包 `core/pkg/engine` 与 Sentry 一起绑定进唯一的 `libgojni.so`；Kotlin 的 `EnginePlugin` 以 `@AutoService(SupervisorPlugin::class)` 注册，名字为 `engine` |
 | 启动与关闭 | Supervisor 加载插件时调用 `Engine.start`；插件关闭时 `Daemon.stop` 取消 dockerd 的 context 并等它退出，容器不随之停止 |
 | 每个进程一次 | dockerd 与 containerd 注册进程级的全局状态（插件表、指标），同一进程第二次 `Engine.start` 返回错误 |
 | 日志 | logrus 的条目经 `engine.Logger` 写入 logcat，标签 `dockerd`，级别按 android.util.Log 映射 |
@@ -66,12 +66,12 @@ docker version
 | 插件 | 来源 | 作用 |
 |---|---|---|
 | overlayfs snapshotter | 上游原样，由 [embedded 补丁](fork.md#moby-补丁系列)注册 | 每层一个目录；容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir`，宿主不执行它 |
-| differ `rosetta` | `engine/differ.go` | 上游的 walking differ 要在宿主 mount snapshot；这里取 snapshot 的可写目录，解压、解密后按 OCI 层格式写入。`Compare`（生成新层）返回 `ErrNotImplemented` |
-| task 运行时 `task` | `engine/runtime.go`、`engine/task.go` | 替代 runtime v2 的 shim 管理器，把 task API 映射到 `ISupervisor`/`IContainer` |
+| differ `rosetta` | `core/pkg/engine/differ.go` | 上游的 walking differ 要在宿主 mount snapshot；这里取 snapshot 的可写目录，解压、解密后按 OCI 层格式写入。`Compare`（生成新层）返回 `ErrNotImplemented` |
+| task 运行时 `task` | `core/pkg/engine/runtime.go`、`task.go` | 替代 runtime v2 的 shim 管理器，把 task API 映射到 `ISupervisor`/`IContainer` |
 
 ## 解层
 
-`engine/internal/layer` 把未压缩的层 tar 写入层目录，文件全部经 [decorfs 的宿主侧 API](../storage/decorfs/implementation.md#宿主侧调用方)创建，因此属主、mode、xattr 和硬链接与 Sentry 看到的一致：
+`core/pkg/engine/internal/layer` 把未压缩的层 tar 写入层目录，文件全部经 [decorfs 的宿主侧 API](../storage/decorfs/implementation.md#宿主侧调用方)创建，因此属主、mode、xattr 和硬链接与 Sentry 看到的一致：
 
 | tar 条目 | 写法 |
 |---|---|

@@ -33,8 +33,8 @@
 ### 框架与应用的职责边界
 
 - 项目首先是通用执行框架，App 是建立在框架之上的调用方。设计必须有清楚的职责、抽象、生命周期与错误语义。
-- 依赖方向只能由 App 指向框架。workers、core 与执行端的运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供；既定 Supervisor 组件和 runsc 接入契约不因这项检查扩大重构。
-- workers/core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
+- 依赖方向只能由 App 指向框架。core 与执行端的运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供；既定 Supervisor 组件和 runsc 接入契约不因这项检查扩大重构。
+- core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
 - 普通软件必须走已有的 rootfs、文件操作、execve/ELF 装载路径。不得为某个 App 功能或具体测试程序新增专用 Go/Rust 绑定、RPC、路径识别或自动安装入口。
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
@@ -66,11 +66,11 @@
 
 ### 进程与 Worker
 
-- SupervisorService 是唯一 FGS，位于 `:supervisor`。workers 的 RunscEdgeProvider 同处该进程，只通过公开 AIDL 工作，不依赖 Supervisor 内部对象或私有作用域。
+- SupervisorService 是唯一 FGS，位于 `:supervisor`。RunscEdgeProvider 与 Supervisor 插件同处该进程，只通过公开 AIDL 工作，不依赖 Supervisor 内部对象或私有作用域。
 - content 只触发 gRPC 接入；Provider 与 Mac 经 gRPC 协商 FGS 启动和绑定，由 Mac 执行 `adb shell am start-foreground-service`。Provider 用 Application Context 维护唯一共享绑定，不使用 BIND_AUTO_CREATE，死绑定先解除后重绑。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
 - Supervisor 内部初始化沿用原管理调用的等待，不新增状态 AIDL。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
 - 组件选择只在 Kotlin 里做；Go/Rust 不理解 Worker 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
-- 两层进程抽象：所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 workers 公共进程表。ServiceLoader 一次加载 `@AutoService(RoleFactory::class)` 注册的实现并缓存为只读 map，Factory 按需创建 Role；Role 持有 Context、参数与作用域，业务可以自行使用 DB，框架不强制 Room/DAO。
+- 两层进程抽象：所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 supervisor.db 的公共进程表。扩展点只有 `Role`/`RoleFactory` 与 `SupervisorPlugin`：ServiceLoader 一次加载 `@AutoService` 注册的实现并缓存为只读 map，Factory 按需创建 Role；Role 持有 Context、参数与作用域，业务可以自行使用 DB，框架不强制 Room/DAO。
 - Worker 使用普通应用 UID，每个活进程只装一个固定角色（当前容器使用 sentry/executor），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
 - KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。
 - 允许 Worker 进程的预创建、预热与复用池，用于降低 fork 等热路径上的进程出生等待。进程池与补位策略归框架的进程管理，Android 生命周期、AMS 绑定与 Service 细节隔离在读端适配层，业务 Role 不感知池的存在；池的深度、淘汰与上限须有依据并可在压力下回收。
@@ -147,9 +147,9 @@
 
 - `core` 负责 Go 与 gVisor 接入。Go mobile 已有的 API 沿用上游；`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用。不自行编写 cgo 封装，不 fork 该库；已授权的 cgo 只有两处：启动时读取并缓存设备 API 级别，以及 Sentry 的 gVisor 日志直接写入 liblog。
 
-### workers 与 app（Kotlin）
+### core 与 app（Kotlin）
 
-- `workers` 负责 Android Service 进程。原生交互优先使用满足功能要求的 Android SDK 公开 API。功能需要隐藏 API 时，优先使用相应的隐藏 API。需要直接调用原生接口时，使用已授权的 JNA。替换既有接入以实际问题或功能需求为依据。
+- core 的 Kotlin 部分负责 Android Service 进程，全部在 `com.github.rosetta.core` 包。原生交互优先使用满足功能要求的 Android SDK 公开 API。功能需要隐藏 API 时，优先使用相应的隐藏 API。需要直接调用原生接口时，使用已授权的 JNA。替换既有接入以实际问题或功能需求为依据。
 - compileSdk 与 targetSdk 为 37，minSdk 26，三者在 `gradle.properties` 集中声明，通过 `providers.gradleProperty` 读取。
 - SupervisorService 与 WorkerService 继承 ComponentService，以 `lifecycleScope` 为生命周期根；WorkerManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder/gomobile 桥接不剥离父 Job。
 - 每个 `.kt` 文件只有一个同名顶层类型。

@@ -8,9 +8,9 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.core.parcel.ContainerParams
+import com.github.rosetta.core.parcel.ParcelProtobufMessage
 import com.github.rosetta.proto.hosted.ExecRequest
-import com.github.rosetta.workers.parcel.ContainerParams
-import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer

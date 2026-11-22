@@ -14,7 +14,7 @@ flowchart LR
 | 数据 | 保存内容 | 定义与执行者 | 引擎与配置 |
 |---|---|---|---|
 | `supervisor.db` | containers、workers、sentries、executors、supervisor_state | Room 定义管理表并生成 DAO，只有 Supervisor 写业务数据 | AndroidSQLiteDriver（系统 SQLite），WAL，`synchronous=NORMAL`，busy timeout 5 秒 |
-| `cache.db` | 完整翻译包、复用索引与共享用量 | [CacheDatabase](../../workers/src/main/kotlin/com/github/rosetta/workers/CacheDatabase.kt) 定义表和 DAO，只有 executor 的 Room 缓存执行 SQL | 系统 SQLiteOpenHelper，打开前配置 WAL，busy timeout 25 ms |
+| `cache.db` | 完整翻译包、复用索引与共享用量 | [CacheDatabase](../../core/src/main/kotlin/com/github/rosetta/core/CacheDatabase.kt) 定义表和 DAO，只有 executor 的 Room 缓存执行 SQL | 系统 SQLiteOpenHelper，打开前配置 WAL，busy timeout 25 ms |
 | `filesystem/` | guest owner、xattr、l2s 计数、待办记录与承载对象 | Go 的 decorfs | 共享 mmap 与目录 `flock`，见[并发协调](decorfs/concurrency.md) |
 
 DAO 是数据库访问对象，由 Room 根据 schema 和查询生成。各进程共用 Android UID，数据所有权由代码职责约束。每个数据库只由一套引擎打开，连接池互不共享，也没有跨数据库事务。同一 dataDir 只由同一次构建的进程共享；版本升级时清除应用数据后重装，从空数据开始，备份与设备迁移排除整个数据域。

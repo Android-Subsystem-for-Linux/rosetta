@@ -65,7 +65,7 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 | `proto/src/main/proto/rosetta/hosted/executor.proto` | 唯一 schema；Go 生成物在 `core/api/rosetta/hosted`，JVM 由 `:proto` 生成，Rust 由执行端的 `build.rs` 经 prost-build 生成到 Cargo OUT_DIR |
 | `core/pkg/sentry/platform/systrap/stubhost_arm64.go` | 构造 `ExecutorBootstrap` |
 | `core/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付，解析 `ExecutorReady` 并核对容量 |
-| `workers/.../SentryHostBinderAdapter.kt`、`SupervisorCoordinator.kt`、`ExecutorRole.kt` | 只包装或转交原 PB 对象；容量承诺由 Supervisor 用生成 builder 设置 |
+| `core/.../SentryHostBinderAdapter.kt`、`SupervisorCoordinator.kt`、`ExecutorRole.kt` | 只包装或转交原 PB 对象；容量承诺由 Supervisor 用生成 builder 设置 |
 | `shim/src/bootstrap.rs` | 布局校验；UniFFI 边界编解码，内部使用生成类型 |
 
 ## 同类结构的取舍

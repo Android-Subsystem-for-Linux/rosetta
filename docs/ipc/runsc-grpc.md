@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [启动与控制接口](runsc-control.md) · [参数、stdio 与取消](runsc-stream.md) · [术语表](../guide/glossary.md)
 
-**runsc 在 Mac 运行。workers 提供的 RunscEdgeProvider 位于 `:supervisor`，只通过公开 AIDL 管理容器；SupervisorService 是唯一 FGS。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
+**runsc 在 Mac 运行。core 的 RunscEdgeProvider 位于 `:supervisor`，只通过公开 AIDL 管理容器；SupervisorService 是唯一 FGS。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
 
 ```mermaid
 flowchart LR
@@ -19,7 +19,7 @@ flowchart LR
 | 层 | 负责什么 |
 |---|---|
 | Mac CLI | 标准命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、本机 stdin/stdout/stderr 和退出码 |
-| workers 的 Provider | 先连接 gRPC，再协商启动 FGS 与绑定/重绑；会话通过公开 AIDL 执行 gRPC 命令 |
+| RunscEdgeProvider | 先连接 gRPC，再协商启动 FGS 与绑定/重绑；会话通过公开 AIDL 执行 gRPC 命令 |
 | Supervisor 管理层 | 现有通用管理 AIDL、容器与 Worker 生命周期；不解释 CLI、port/token 或 gRPC 消息 |
 
 Provider、会话、命令适配和 stdio 都属于 workers 框架，不依赖 App 业务类、资源或示例配置。Provider 和 Supervisor 同进程，但仍只使用 `ISupervisor / IContainer / IExecSession`，不访问 Service、Coordinator、Room 或 Supervisor 的私有作用域。Provider 不加载 Go/Rust；普通程序走已有 rootfs 与 exec 路径。
@@ -219,8 +219,8 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 
 | 模块 | 职责 |
 |---|---|
-| `workers` 接入层 | Provider/manifest、会话/命令/stdio 类型；使用 workers 现有 grpc-okhttp 依赖 |
-| `workers` 管理层 | 通用管理 AIDL；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
+| `core` 接入层 | Provider/manifest、会话/命令/stdio 类型；使用 core 现有 grpc-okhttp 依赖 |
+| `core` 管理层 | 通用管理 AIDL；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
 | `proto` / `core/api` | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio；Provider 引导直接使用 Bundle 键值 |
 | `core/cmd/runsc` | 本机 CLI、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |

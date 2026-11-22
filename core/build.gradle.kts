@@ -1,6 +1,7 @@
 import groovy.json.JsonOutput
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 import javax.inject.Inject
 import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
@@ -17,6 +18,18 @@ buildscript {
 
 plugins {
     alias(libs.plugins.android.library)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.kotlin.serialization)
+    /* AGP 内置 Kotlin 已在 classpath,parcelize 插件按裸 id 应用(不带版本)。 */
+    id("org.jetbrains.kotlin.plugin.parcelize")
+}
+
+ksp {
+    arg(
+        "manifest.out",
+        layout.buildDirectory.file("generated/manifest/ksp/AndroidManifest.xml")
+            .get().asFile.absolutePath,
+    )
 }
 
 android {
@@ -25,13 +38,57 @@ android {
     ndkVersion = providers.gradleProperty("ndkVersion").get()
 
     defaultConfig {
+        /* 原生构建和运行均从 API 26 起支持。 */
         minSdk = providers.gradleProperty("androidMinSdk").get().toInt()
         ndk { abiFilters += "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        consumerProguardFiles("consumer-rules.pro")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    buildFeatures { aidl = true }
+}
+
+/* AGP 合并 KSP 生成的 Service 条目。 */
+tasks.matching { it.name == "processDebugManifest" || it.name == "processReleaseManifest" }
+    .configureEach {
+        dependsOn(if (name.contains("Debug")) "kspDebugKotlin" else "kspReleaseKotlin")
+    }
+
+/* KSP 增量状态在构建失败后可能丢失输出目录仍自认最新——本处理器输出
+ * 便宜(单文件+512 子类),一律强制重跑,杜绝陈旧状态。 */
+tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
+    .configureEach { outputs.upToDateWhen { false } }
+
+dependencies {
+    api(project(":proto")) // AIDL exposes generated types as ParcelProtobufMessage arguments.
+    implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
+    implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
+
+    // UniFFI uses JNA only when an executor initializes its native binding.
+    implementation(variantOf(libs.jna) { artifactType("aar") })
+    implementation(libs.grpc.okhttp)
+    implementation(libs.androidx.core)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.sqlite.framework)
+    ksp(libs.androidx.room.compiler)
+    compileOnly(libs.auto.service.annotations)
+
+    ksp(project(":ksp")) // 处理器(子类 + manifest 生成)
+    ksp(libs.auto.service.ksp)
+
+    testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+}
+
+kotlin {
+    compilerOptions { allWarningsAsErrors.set(true) }
 }
 
 val repository = rootProject.layout.projectDirectory
@@ -47,10 +104,15 @@ val androidClang = androidComponents.sdkComponents.ndkDirectory.map { ndk ->
         .singleFile
 }
 
-// 工具在独立的 tools/ 模块中固定版本，不进入产品模块的依赖图；gomobile 由 gobind 模块构建。
+// gomobile/gobind 必须与 core 依赖的 x/mobile 同版本；其余工具在独立的 tools/ 模块中固定版本，
+// 不进入产品模块的依赖图。
 val buildGoTools = tasks.register<BuildGoTools>("buildGoTools") {
     group = "build"
-    description = "Build the pinned Protobuf generator and golangci-lint tools."
+    description = "Build the pinned gomobile, Protobuf generator and golangci-lint tools."
+    modules.put(
+        layout.projectDirectory.asFile.absolutePath,
+        "golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind",
+    )
     modules.put(
         repository.dir("tools/protogen").asFile.absolutePath,
         "github.com/bufbuild/buf/cmd/buf google.golang.org/protobuf/cmd/protoc-gen-go " +
@@ -252,6 +314,71 @@ androidComponents {
         variant.sources.assets?.addGeneratedSourceDirectory(
             stageRuntimeAssets,
             RuntimeAssets::outputDirectory,
+        )
+        variant.sources.manifests.addStaticManifestFile(
+            "build/generated/manifest/ksp/AndroidManifest.xml",
+        )
+        val name = variant.name
+        val cap = name.replaceFirstChar { it.uppercase() }
+        val linkerFlags = buildList {
+            if (variant.buildType == "release") addAll(listOf("-s", "-w"))
+            add("-extldflags=-Wl,-z,max-page-size=16384")
+        }.joinToString(" ")
+        // A process has one Go runtime, so every exported Go package goes into this one binding.
+        val bind = tasks.register<GomobileBind>("bind${cap}Gomobile") {
+            group = "build"
+            description = "Build the $name Go AAR and Java sources."
+            dependsOn(buildGoTools, generateGoProto, generateExecutionConstants, generateStateify)
+            // Let Go check package dependencies and reuse its build cache.
+            outputs.upToDateWhen { false }
+            aarFile.set(layout.buildDirectory.file("gomobile/$name/core.aar"))
+            sourcesJar.set(layout.buildDirectory.file("gomobile/$name/core-sources.jar"))
+            workingDir(layout.projectDirectory)
+            // gomobile 生成 Android 绑定时沿用调用环境的 GOARCH。
+            environment("GOARCH", "arm64")
+            environment("CGO_ENABLED", "1")
+            environment("CGO_LDFLAGS", "-llog -lm -ldl")
+            environment("GOFLAGS", "-buildvcs=false")
+            environment(
+                "ANDROID_NDK_HOME",
+                androidComponents.sdkComponents.ndkDirectory.get().asFile,
+            )
+            environment("PATH", goPath)
+            commandLine(
+                goToolsDirectory.get().file("gomobile").asFile,
+                "bind",
+                "-target", "android/arm64", "-androidapi", "26",
+                "-tags", "rosetta_mobile_assets",
+                "-javapkg", "com.github.rosetta.core.gobind",
+                "-ldflags", linkerFlags,
+                "-o", aarFile.get().asFile,
+                "./bind", "./pkg/hosted/proxy", "./pkg/roles/sentry", "./pkg/engine",
+            )
+        }
+        val sources = tasks.register("explode${cap}GobindSources", ExplodeGobindSources::class) {
+            description = "Extract the $name gomobile Java sources."
+            sourcesJar.set(bind.flatMap { it.sourcesJar })
+            outputDir.set(layout.buildDirectory.dir("gobind/$name/src"))
+        }
+        variant.sources.java?.addGeneratedSourceDirectory(sources) { it.outputDir }
+
+        val native = tasks.register<ExtractGobindJni>("extract${cap}GobindJni") {
+            description = "Extract the $name gomobile JNI libraries."
+            from(bind.flatMap { it.aarFile }.map { zipTree(it) }) {
+                include("jni/**")
+                eachFile { path = path.removePrefix("jni/") }
+            }
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(native) { it.outputDir }
+        val rules = tasks.register<Copy>("extract${cap}GobindRules") {
+            description = "Extract the $name gomobile consumer ProGuard rules."
+            from(bind.flatMap { it.aarFile }.map { zipTree(it) }) {
+                include("proguard.txt")
+            }
+            into(layout.buildDirectory.dir("gobind/$name/rules"))
+        }
+        variant.consumerProguardFiles.add(
+            rules.map { layout.buildDirectory.file("gobind/$name/rules/proguard.txt").get() },
         )
     }
 }
@@ -465,5 +592,41 @@ abstract class RuntimeAssets : DefaultTask() {
             duplicatesStrategy = DuplicatesStrategy.FAIL
         }
         output.resolve("uncompressed.exec.json").writeText(JsonOutput.toJson(executableFiles))
+    }
+}
+
+abstract class GomobileBind : Exec() {
+    @get:OutputFile abstract val aarFile: RegularFileProperty
+
+    @get:OutputFile abstract val sourcesJar: RegularFileProperty
+}
+
+abstract class ExtractGobindJni : Sync() {
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    init {
+        into(outputDir)
+    }
+}
+
+abstract class ExplodeGobindSources : DefaultTask() {
+    @get:InputFile abstract val sourcesJar: RegularFileProperty
+
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun extract() {
+        val root = outputDir.get().asFile
+        root.deleteRecursively()
+        ZipFile(sourcesJar.get().asFile).use { archive ->
+            val entries = archive.entries()
+            while (entries.hasMoreElements()) {
+                val item = entries.nextElement()
+                if (item.isDirectory || !item.name.endsWith(".java")) continue
+                val output = File(root, item.name)
+                output.parentFile.mkdirs()
+                archive.getInputStream(item).use { it.copyTo(output.outputStream()) }
+            }
+        }
     }
 }

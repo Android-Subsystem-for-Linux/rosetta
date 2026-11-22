@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [角色与 Factory](roles.md) · [生命周期](lifecycle.md) · [术语表](../guide/glossary.md)
 
-**Supervisor 是唯一 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。workers 的 RunscEdgeProvider 和调用方注册的 [Supervisor 插件](#supervisor-插件)位于同一 `:supervisor` 进程，只通过公开 AIDL 接入。**
+**Supervisor 是唯一 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。RunscEdgeProvider 和以 AutoService 注册的 [Supervisor 插件](#supervisor-插件)位于同一 `:supervisor` 进程，只通过公开 AIDL 接入。**
 
 FGS 是 Android 前台服务，Room 管理本地 SQLite，AIDL 定义 Binder 接口。Scope 是协程作用域，Job 表示其生命周期；这些对象各自属于一个 Android 进程。
 

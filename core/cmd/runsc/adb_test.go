@@ -176,7 +176,7 @@ func TestReverseCollisionRetainsOnlyAcquiredMapping(t *testing.T) {
 }
 
 func TestAttachErrorPreservesStackTrace(t *testing.T) {
-	const text = "java.lang.IllegalArgumentException: bad port\n\tat com.github.rosetta.workers.RunscEdgeProvider.openFile(RunscEdgeProvider.kt:1)"
+	const text = "java.lang.IllegalArgumentException: bad port\n\tat com.github.rosetta.core.RunscEdgeProvider.openFile(RunscEdgeProvider.kt:1)"
 	log := fixtureADB(t, attachError(t, text))
 	bridge := adbBridge{serial: "fixture-device", port: 43210}
 	err := bridge.attach(t.Context(), "token")

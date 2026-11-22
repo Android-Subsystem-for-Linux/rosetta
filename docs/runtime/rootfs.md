@@ -2,7 +2,7 @@
 
 [总体架构](../architecture/overview.md) · [decorfs](../storage/decorfs/overview.md) · [运行资源](assets.md) · [术语表](../guide/glossary.md)
 
-**调用方提供已经准备好的 rootfs 和 OCI 配置。workers/core 不安装软件、不识别示例目录，也不为 BusyBox 或其他普通程序提供专用接口。**
+**调用方提供已经准备好的 rootfs 和 OCI 配置。core 不安装软件、不识别示例目录，也不为 BusyBox 或其他普通程序提供专用接口。**
 
 ```mermaid
 flowchart TB

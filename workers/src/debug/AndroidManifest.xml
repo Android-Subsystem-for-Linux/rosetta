@@ -1,3 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- debug 构建无附加服务;runsc 门铃入口已并入 SupervisorService(主 manifest)。 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" />

@@ -59,8 +59,7 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
-    implementation(project(":workers"))
-    implementation(project(":engine"))
+    implementation(project(":core"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.material)
