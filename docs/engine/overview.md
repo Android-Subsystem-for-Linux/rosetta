@@ -93,19 +93,32 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 
 | task API | 映射 |
 |---|---|
-| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；OCI spec 原样、snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 调用 `ISupervisor.createContainer` |
+| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；OCI spec 补上[网络 annotation](#容器网络)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 调用 `ISupervisor.createContainer` |
 | Start | 三个 stdio FD 交给 `Host.Start`，返回的 Sentry PID 作为 task 的 PID |
 | Kill / Pause / Resume / Delete | 转发到 `IContainer` 的对应方法；已退出的 task 被 Kill 时返回 `ErrNotFound` |
 | 退出 | `IContainerListener.onExit` 经 `Daemon.containerExited` 记录退出码并唤醒 Wait |
 | 事件 | 按 shim 的语义发布 TaskCreate、TaskStart、TaskExit、TaskDelete、TaskPaused 与 TaskResumed |
+
+### 容器网络
+
+Create 按 spec 里的网络命名空间设置 Sentry 的网络 annotation `dev.gvisor.flag.network`，对应 runsc 复制它所在命名空间的做法：
+
+| spec 的网络命名空间 | Docker 网络模式 | Sentry 网络 |
+|---|---|---|
+| 有，路径为空 | `none`、禁用网络，以及由 libnetwork 配置的网络 | `none`：只有 lo，与 runc 新建的命名空间相同；libnetwork 的配置记录在 [Android 版 osl](fork.md#moby-补丁系列) |
+| 没有 | `host` | `sandbox`：经 Sentry 的 [NAT 网关](../runtime/network.md)出网，对应 rootless Docker host 模式里的 slirp 网卡 |
+| 有，带路径 | `container:<id>` | 报 `ErrNotImplemented` |
+
+spec 已带这个 annotation 时以它为准，与 containerd-shim-runsc-v1 让 annotation 覆盖 runsc 参数相同。
 
 ## 能力边界
 
 | 功能 | 当前行为 |
 |---|---|
 | `docker version`、`info`、`pull`、`images` | 可用 |
-| 容器启动 | libnetwork 的 Linux sandbox 要创建网络命名空间并调用 umount2，App 的 seccomp 会因此终止 `:supervisor` 进程；需要 Android 版的 sandbox 实现 |
-| 网络驱动 | 只注册 host 与 null；bridge、端口发布与内嵌 DNS 不可用 |
+| `docker run`、`create`、`start`、`stop`、`rm`、`logs` | `--network none` 与 `host` 可用，每个容器一个 Sentry，退出码与日志正确 |
+| Mac 上的 attach | 前台 `docker run`、`-i` 与 `docker attach` 收不到输出：docker CLI 在 attach 连接上半关闭写端，adb forward（adb 37.0.0）把它当作整条连接关闭；`-d` 与 `docker logs` 不受影响 |
+| 网络驱动 | 只注册 host 与 null；bridge、端口发布与内嵌 DNS 不可用；`--network container:` 报未实现 |
 | 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |
 | `-t`、exec、top、stats、update、checkpoint | task 运行时返回 `ErrNotImplemented` |
 | `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |

@@ -12,7 +12,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 10 个提交 |
+| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 12 个提交 |
 | `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
 
@@ -32,6 +32,8 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `builder-next: use the stub executor on android` | BuildKit 用其他平台的占位执行器 | 上游执行器经 runc 运行构建步骤，找不到 runc 时 daemon 无法启动；没有 RUN 的构建可用，RUN 步骤报未实现 |
 | `daemon: report linux as the container OS on android` | 新常量 `daemon/internal/platform.OS`：Android 上为 `linux`，其余平台为 `runtime.GOOS`；info、version、镜像平台匹配、拉取、导入、commit、构建与 stats 改用它 | 容器和镜像都是 Linux 的；`runtime.GOOS` 在 Android 上是 `android`，客户端与镜像索引都不认识 |
 | `daemon: make no mount syscalls on android` | `daemon/internal/unix_noeintr` 的 Android 版 `Mount` 返回 EPERM、`Unmount` 返回 EINVAL；共享 IPC 的 tmpfs 与递归只读挂载的探测改经它调用 | 这两处直接调用 `unix.Mount`。共享 IPC（`--ipc shareable`）因此报 EPERM，只读 bind 挂载退回非递归只读，与内核不支持 mount_setattr 时相同 |
+| `libnetwork/osl: keep sandboxes without network namespaces on android` | Android 版 `osl.Namespace` 不持有内核对象：记录 libnetwork 恢复的网卡、网关与路由，起始只有 Sentry 的 lo，`IPv6LoEnabled` 恒为真；默认 Namespace 代表 dockerd 自己的网络，`InvokeFunc` 就地执行；要改 Sentry 网络栈的操作（加网卡、设网关与路由、nftables）返回 NotImplemented。overlay 驱动不在 Android 上编译 | Linux 版用 bind mount 把网络命名空间固定到 sandbox 的 key，并经 netlink 进入命名空间配置；App 不能 mount，也不能创建或进入网络命名空间。容器的网络栈是 Sentry 的 netstack |
+| `libcontainerd: create task bundles as the app identity on android` | 没有 user namespace 时，bundle 目录的属主取 `rootids.Pair`，Linux 上仍是 0:0 | 上游把新建的 bundle 目录 chown 成 0:0，App 做不到，任何 task 都创建失败 |
 
 ## platforms 补丁
 

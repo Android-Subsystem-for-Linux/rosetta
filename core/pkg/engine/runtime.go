@@ -72,6 +72,10 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if opts.IO.Terminal {
 		return nil, fmt.Errorf("task %s: terminal: %w", taskID, errdefs.ErrNotImplemented)
 	}
+	spec, err := withSentryNetwork(opts.Spec.GetValue())
+	if err != nil {
+		return nil, fmt.Errorf("task %s: %w", taskID, err)
+	}
 	rootfs, err := encodeRootfs(opts.Rootfs)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
@@ -92,7 +96,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	}
 	rt.tasks[t.container] = t
 	rt.mu.Unlock()
-	if err := t.create(opts.Spec.GetValue(), rootfs); err != nil {
+	if err := t.create(spec, rootfs); err != nil {
 		rt.remove(t)
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
