@@ -5,7 +5,7 @@ import android.system.OsConstants
 import android.util.Log
 import com.github.rosetta.core.parcel.ContainerInfo
 import com.github.rosetta.core.parcel.ContainerParams
-import com.github.rosetta.core.parcel.ParcelProtobufMessage
+import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.SharedByteStream
 import com.github.rosetta.core.runsc.RunscEdgeProto
 import com.github.rosetta.proto.hosted.ContainerStats
@@ -83,7 +83,7 @@ internal class RunscCommand(
 
         RunscEdgeProto.Start.CommandCase.PROFILE -> stream {
             val command = start.profile
-            container(command.containerId).profile(ParcelProtobufMessage(command.request))
+            container(command.containerId).profile(Envelope(command.request))
         }
 
         RunscEdgeProto.Start.CommandCase.METRIC_METADATA -> stream {
@@ -201,7 +201,7 @@ internal class RunscCommand(
     }
 
     private suspend fun processes(request: RunscEdgeProto.Ps) {
-        val processes = container(request.containerId).processes().protobuf().processesList
+        val processes = container(request.containerId).processes().payload().processesList
         val text = when (request.format) {
             RunscEdgeProto.Ps.Format.TABLE -> processTable(processes)
             RunscEdgeProto.Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
@@ -237,7 +237,7 @@ internal class RunscCommand(
             Json.encodeToString(summary(info))
         } else {
             val paused = info.state == ContainerInfo.STATE_PAUSED
-            val version = supervisor.features().protobuf().ociVersionMax
+            val version = supervisor.features().payload().ociVersionMax
             buildJsonObject {
                 put("ociVersion", version)
                 put("id", info.containerId)
@@ -269,7 +269,7 @@ internal class RunscCommand(
     }
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
-        val usage = container(request.containerId).memoryUsage(request.full).protobuf()
+        val usage = container(request.containerId).memoryUsage(request.full).payload()
         val json = buildJsonObject {
             put("Unknown", usage.unknown)
             put("System", usage.system)
@@ -284,7 +284,7 @@ internal class RunscCommand(
     }
 
     private suspend fun features() {
-        val features = supervisor.features().protobuf()
+        val features = supervisor.features().payload()
         val json = buildJsonObject {
             put("ociVersionMin", features.ociVersionMin)
             put("ociVersionMax", features.ociVersionMax)
@@ -297,7 +297,7 @@ internal class RunscCommand(
     }
 
     private suspend fun cpuFeatures(request: RunscEdgeProto.CpuFeaturesRequest) {
-        val features = container(request.containerId).cpuFeatures().protobuf()
+        val features = container(request.containerId).cpuFeatures().payload()
         val values = if (request.bitmask) {
             features.bitmaskList.joinToString(",") {
                 "0x${it.toUInt().toString(16).padStart(8, '0')}"
@@ -310,7 +310,7 @@ internal class RunscCommand(
 
     private suspend fun syscalls(request: RunscEdgeProto.SyscallsRequest) {
         val table = container(request.containerId)
-            .syscallCompatibility(request.os, request.arch).protobuf()
+            .syscallCompatibility(request.os, request.arch).payload()
         val text = when (request.format) {
             RunscEdgeProto.SyscallsRequest.Format.TABLE -> {
                 val rows = buildList {
@@ -381,7 +381,7 @@ internal class RunscCommand(
         session.stopInput()
         val target = container(request.containerId)
         while (true) {
-            val sample = statsJson(request.containerId, target.stats().protobuf())
+            val sample = statsJson(request.containerId, target.stats().payload())
             stdout("$sample\n")
             if (request.stats) return 0
             delay(request.intervalSeconds.seconds)
@@ -453,7 +453,7 @@ internal class RunscCommand(
         session.stopInput()
         when (request.operationCase) {
             RunscEdgeProto.Trace.OperationCase.CREATE -> {
-                target.createTrace(ParcelProtobufMessage(request.create))
+                target.createTrace(Envelope(request.create))
                 stdout("Trace session \"${request.create.session.name}\" created.\n")
             }
 
@@ -463,7 +463,7 @@ internal class RunscCommand(
             }
 
             RunscEdgeProto.Trace.OperationCase.LIST -> {
-                val snapshots = target.listTrace().protobuf()
+                val snapshots = target.listTrace().payload()
                 val text = buildString {
                     appendLine("SESSIONS (${snapshots.sessionsCount})")
                     for (snapshot in snapshots.sessionsList) {
@@ -491,7 +491,7 @@ internal class RunscCommand(
         val target = container(request.containerId)
         if (request.hasLogLevel()) target.setLogLevel(request.logLevel)
         if (request.stacks) session.relayOutput(target.dumpStacks())
-        if (request.ps) stdout(processTable(target.processes().protobuf().processesList) + "\n")
+        if (request.ps) stdout(processTable(target.processes().payload().processesList) + "\n")
         return 0
     }
 
@@ -553,7 +553,7 @@ internal class RunscCommand(
         var running: IExecSession? = null
         var completed = false
         try {
-            val started = stdio.handoff { target.exec(ParcelProtobufMessage(request.request), it) }
+            val started = stdio.handoff { target.exec(Envelope(request.request), it) }
             running = started
             val exit = CompletableDeferred<Int>()
             started.addListener(object : IExecSessionListener.Stub() {

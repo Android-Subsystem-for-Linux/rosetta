@@ -79,7 +79,7 @@ flowchart TB
 | RemoveNetworkInterface | containerID、网卡名 |
 | AddRoute / RemoveRoute | containerID、route（编码的 hosted `Route`） |
 
-[Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [ParcelProtobufMessage](binder.md#消息传输)交付生成的消息对象。
+[Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [Envelope](binder.md#消息传输)交付生成的消息对象。
 
 ## 批量方法
 
@@ -120,7 +120,7 @@ flowchart TB
 | ExecutorUsageEntry | worker_id | string | 既有 executor WorkerId |
 | ExecutorUsageEntry | phase | ExecutorPhase enum | ACTIVE、CLEANING、IDLE、RETIRING；UNSPECIFIED/未知值报错 |
 
-Exec 的 gRPC、`IContainer.exec` 和 `ISentry.exec` 共用 `ExecRequest`，Binder 用 `ParcelProtobufMessage<ExecRequest>` 交付。Go 复制容器创建时的 OCI Process 后应用 argv 和本次覆盖；默认值见 [exec 契约](runsc-grpc.md#exec)。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
+Exec 的 gRPC、`IContainer.exec` 和 `ISentry.exec` 共用 `ExecRequest`，Binder 用 `Envelope<ExecRequest>` 交付。Go 复制容器创建时的 OCI Process 后应用 argv 和本次覆盖；默认值见 [exec 契约](runsc-grpc.md#exec)。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
 
 `Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest。枚举期间持有 Runtime 的控制锁，防止并发关闭释放 Kernel；得到独立快照后释放锁，再编码并交付。快照由调用方持有，不保存到 Room，没有 FD 或进程所有权转移；RPC 失败沿既有异常路径传播。
 

@@ -10,8 +10,8 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.github.rosetta.core.gobind.proxy.AddressSpaceProxy
 import com.github.rosetta.core.gobind.proxy.SentryHostProxy
+import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.ExecutorBinding
-import com.github.rosetta.core.parcel.ParcelProtobufMessage
 import com.github.rosetta.proto.hosted.AssetDirectory
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import java.io.FileNotFoundException
@@ -65,7 +65,7 @@ class SentryHostBinderAdapter(
         /* systrap 原 fd 归 Go 的数据面所有——必须 dup 而非 adopt:
          * adopt 会把 Kotlin PFD 与 Go shared.close 置成双主(fdsan 崩进程)。
          * transact 内核再 dup 进 supervisor;本侧的 dup 副本用完即关。 */
-        val native = ParcelProtobufMessage(ExecutorBootstrap.parseFrom(config))
+        val native = Envelope(ExecutorBootstrap.parseFrom(config))
         val fds = mutableListOf<ParcelFileDescriptor>()
         val info = try {
             fds += ParcelFileDescriptor.fromFd(memoryFileFD.toInt())
@@ -103,7 +103,7 @@ class SentryHostBinderAdapter(
             children.awaitExecutorDeath(info)
         }
 
-        override fun ready(): ByteArray = info.ready.protobuf().toByteArray()
+        override fun ready(): ByteArray = info.ready.payload().toByteArray()
         override fun createThread(sysmsgID: Long, interruptFD: Long): Long =
             ParcelFileDescriptor.fromFd(interruptFD.toInt()).use { interrupt ->
                 info.service.createThread(sysmsgID, interrupt).toLong()

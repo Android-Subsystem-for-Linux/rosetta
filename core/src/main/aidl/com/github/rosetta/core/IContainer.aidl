@@ -17,7 +17,7 @@ import com.github.rosetta.proto.hosted.TraceSessionList;
 import com.github.rosetta.core.IContainerListener;
 import com.github.rosetta.core.IExecSession;
 import com.github.rosetta.core.parcel.ContainerState;
-import com.github.rosetta.core.parcel.ParcelProtobufMessage;
+import com.github.rosetta.core.parcel.Envelope;
 import com.github.rosetta.core.parcel.SharedByteStream;
 
 interface IContainer {
@@ -44,13 +44,13 @@ interface IContainer {
     ContainerState state();
 
     /* 运行或暂停容器内的 guest 进程快照,按 PID 排序。 */
-    ParcelProtobufMessage<ProcessList> processes();
+    Envelope<ProcessList> processes();
 
     /* 运行或暂停容器的内存用量,单位为字节。full 时按类别采集。 */
-    ParcelProtobufMessage<MemoryUsage> memoryUsage(boolean full);
+    Envelope<MemoryUsage> memoryUsage(boolean full);
 
     /* 运行或暂停容器的 CPU、内存、任务数和网卡快照。 */
-    ParcelProtobufMessage<ContainerStats> stats();
+    Envelope<ContainerStats> stats();
 
     /* 在容器内核的 cgroup 层级中访问控制文件。 */
     String readCgroupControl(String controller, String groupPath, String name);
@@ -62,34 +62,34 @@ interface IContainer {
     /* 流归调用方持有，关闭流即可取消本次输出。 */
     SharedByteStream readFile(String path, long offset, long size);
     SharedByteStream dumpStacks();
-    SharedByteStream profile(in ParcelProtobufMessage<ProfileRequest> request);
+    SharedByteStream profile(in Envelope<ProfileRequest> request);
     SharedByteStream metricMetadata();
     SharedByteStream exportMetrics(String prefix, String filter);
     /* Trace sessions live in Sentry. Closing a reader does not delete its session. */
-    void createTrace(in ParcelProtobufMessage<TraceCreateRequest> request);
+    void createTrace(in Envelope<TraceCreateRequest> request);
     void deleteTrace(String name);
-    ParcelProtobufMessage<TraceSessionList> listTrace();
+    Envelope<TraceSessionList> listTrace();
     SharedByteStream traceMetadata();
     SharedByteStream streamTrace();
-    ParcelProtobufMessage<CpuFeatures> cpuFeatures();
-    ParcelProtobufMessage<SyscallCompatibility> syscallCompatibility(String os, String arch);
+    Envelope<CpuFeatures> cpuFeatures();
+    Envelope<SyscallCompatibility> syscallCompatibility(String os, String arch);
     /* 双向连接到 guest 127.0.0.1。调用方关闭 socket FD，可用 shutdown(SHUT_WR) 半关闭。 */
     ParcelFileDescriptor connectLoopbackTcp(int port);
 
     /* 在初始网络命名空间加入一张以太网卡，对应运行时把 veth 的一端移入新的
      * 网络命名空间。link 是已连接 SOCK_DGRAM socket 的一端，每个数据报是一个以太网帧，
      * 调用后归容器所有。容器启动前的网卡与路由变更在内核创建时按顺序生效。 */
-    void addNetworkInterface(in ParcelFileDescriptor link, in ParcelProtobufMessage<NetworkInterface> config);
+    void addNetworkInterface(in ParcelFileDescriptor link, in Envelope<NetworkInterface> config);
     /* 移除 addNetworkInterface 加入的网卡及其路由。 */
     void removeNetworkInterface(String name);
     /* 初始网络命名空间的路由；已有相同路由时报错，与 RTM_NEWROUTE 带 NLM_F_EXCL 相同。 */
-    void addRoute(in ParcelProtobufMessage<Route> route);
-    void removeRoute(in ParcelProtobufMessage<Route> route);
+    void addRoute(in Envelope<Route> route);
+    void removeRoute(in Envelope<Route> route);
     /* Sentry 日志级别，0 为 warning、1 为 info、2 为 debug。 */
     void setLogLevel(int level);
 
     /* 容器内起新进程;返回会话对象(exec 有自己的事件/信号生命周期)。 */
-    IExecSession exec(in ParcelProtobufMessage<ExecRequest> request, in ParcelFileDescriptor[] stdio);
+    IExecSession exec(in Envelope<ExecRequest> request, in ParcelFileDescriptor[] stdio);
 
     /* 销毁:停 runtime、释放 slot、删行;此后调用返回 container-gone 错误。 */
     void delete();

@@ -9,7 +9,7 @@ import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.core.parcel.ContainerParams
-import com.github.rosetta.core.parcel.ParcelProtobufMessage
+import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.sun.jna.Library
 import com.sun.jna.Native
@@ -94,7 +94,7 @@ class UpstreamHostFixtureTest {
                                 } else {
                                     val request = ExecRequest.newBuilder()
                                         .addArgv("/bin/true").build()
-                                    container.exec(ParcelProtobufMessage(request), stdio)
+                                    container.exec(Envelope(request), stdio)
                                 }
                             }
                         }

@@ -8,8 +8,8 @@ import com.github.rosetta.core.gobind.bind.Bind
 import com.github.rosetta.core.gobind.sentry.Sentry_ as NativeSentry
 import com.github.rosetta.core.gobind.sentry.StreamDescriptors
 import com.github.rosetta.core.parcel.ContainerInfo
+import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.ExecutorUsage
-import com.github.rosetta.core.parcel.ParcelProtobufMessage
 import com.github.rosetta.core.parcel.RoleKey
 import com.github.rosetta.core.parcel.SentryChildren
 import com.github.rosetta.core.parcel.SentryState
@@ -213,14 +213,14 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun state(): SentryState = fromBinder {
             native?.let(::stateOf) ?: SentryState(ContainerInfo.STATE_CREATING, 0, 0)
         }
-        override fun processes(): ParcelProtobufMessage<ProcessList> = fromBinder {
-            ParcelProtobufMessage(ProcessList.parseFrom(requireNative().processes()))
+        override fun processes(): Envelope<ProcessList> = fromBinder {
+            Envelope(ProcessList.parseFrom(requireNative().processes()))
         }
-        override fun memoryUsage(full: Boolean): ParcelProtobufMessage<MemoryUsage> = fromBinder {
-            ParcelProtobufMessage(MemoryUsage.parseFrom(requireNative().memoryUsage(full)))
+        override fun memoryUsage(full: Boolean): Envelope<MemoryUsage> = fromBinder {
+            Envelope(MemoryUsage.parseFrom(requireNative().memoryUsage(full)))
         }
-        override fun stats(): ParcelProtobufMessage<ContainerStats> = fromBinder {
-            ParcelProtobufMessage(ContainerStats.parseFrom(requireNative().stats()))
+        override fun stats(): Envelope<ContainerStats> = fromBinder {
+            Envelope(ContainerStats.parseFrom(requireNative().stats()))
         }
         override fun readCgroupControl(
             controller: String,
@@ -249,8 +249,8 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun dumpStacks(): SharedByteStream =
             fromBinder { adoptStream(requireNative().dumpStacks()) }
 
-        override fun profile(request: ParcelProtobufMessage<ProfileRequest>): SharedByteStream =
-            fromBinder { adoptStream(requireNative().profile(request.protobuf().toByteArray())) }
+        override fun profile(request: Envelope<ProfileRequest>): SharedByteStream =
+            fromBinder { adoptStream(requireNative().profile(request.payload().toByteArray())) }
 
         override fun metricMetadata(): SharedByteStream =
             fromBinder { adoptStream(requireNative().metricMetadata()) }
@@ -258,16 +258,16 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun exportMetrics(prefix: String, filter: String): SharedByteStream =
             fromBinder { adoptStream(requireNative().exportMetrics(prefix, filter)) }
 
-        override fun createTrace(request: ParcelProtobufMessage<TraceCreateRequest>) = fromBinder {
-            requireNative().createTrace(request.protobuf().toByteArray())
+        override fun createTrace(request: Envelope<TraceCreateRequest>) = fromBinder {
+            requireNative().createTrace(request.payload().toByteArray())
         }
 
         override fun deleteTrace(name: String) = fromBinder { requireNative().deleteTrace(name) }
 
-        override fun listTrace(): ParcelProtobufMessage<TraceSessionList> = fromBinder {
+        override fun listTrace(): Envelope<TraceSessionList> = fromBinder {
             // gomobile delivers a zero-byte Protobuf as null.
             val encoded = requireNative().listTrace() ?: ByteArray(0)
-            ParcelProtobufMessage(TraceSessionList.parseFrom(encoded))
+            Envelope(TraceSessionList.parseFrom(encoded))
         }
 
         override fun traceMetadata(): SharedByteStream =
@@ -276,15 +276,15 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun streamTrace(): SharedByteStream =
             fromBinder { adoptStream(requireNative().streamTrace()) }
 
-        override fun cpuFeatures(): ParcelProtobufMessage<CpuFeatures> = fromBinder {
-            ParcelProtobufMessage(CpuFeatures.parseFrom(requireNative().cpuFeatures()))
+        override fun cpuFeatures(): Envelope<CpuFeatures> = fromBinder {
+            Envelope(CpuFeatures.parseFrom(requireNative().cpuFeatures()))
         }
 
         override fun syscallCompatibility(
             os: String,
             arch: String,
-        ): ParcelProtobufMessage<SyscallCompatibility> = fromBinder {
-            ParcelProtobufMessage(
+        ): Envelope<SyscallCompatibility> = fromBinder {
+            Envelope(
                 SyscallCompatibility.parseFrom(requireNative().syscallCompatibility(os, arch)),
             )
         }
@@ -299,10 +299,10 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun addNetworkInterface(
             link: ParcelFileDescriptor,
-            config: ParcelProtobufMessage<NetworkInterface>,
+            config: Envelope<NetworkInterface>,
         ) = fromBinder {
             requireNative().addNetworkInterface(
-                config.protobuf().toByteArray(),
+                config.payload().toByteArray(),
                 link.detachFd().toLong(),
             )
         }
@@ -311,20 +311,20 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             requireNative().removeNetworkInterface(name)
         }
 
-        override fun addRoute(route: ParcelProtobufMessage<Route>) = fromBinder {
-            requireNative().addRoute(route.protobuf().toByteArray())
+        override fun addRoute(route: Envelope<Route>) = fromBinder {
+            requireNative().addRoute(route.payload().toByteArray())
         }
 
-        override fun removeRoute(route: ParcelProtobufMessage<Route>) = fromBinder {
-            requireNative().removeRoute(route.protobuf().toByteArray())
+        override fun removeRoute(route: Envelope<Route>) = fromBinder {
+            requireNative().removeRoute(route.payload().toByteArray())
         }
 
         override fun exec(
-            request: ParcelProtobufMessage<ExecRequest>,
+            request: Envelope<ExecRequest>,
             stdio: Array<ParcelFileDescriptor?>,
         ): IExecSession = fromBinder {
             val session = requireNative().exec(
-                request.protobuf().toByteArray(),
+                request.payload().toByteArray(),
                 fdOf(stdio, 0),
                 fdOf(stdio, 1),
                 fdOf(stdio, 2),

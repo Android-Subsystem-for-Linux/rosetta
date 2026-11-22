@@ -1,7 +1,7 @@
 package com.github.rosetta.core
 
 import android.os.ParcelFileDescriptor
-import com.github.rosetta.core.parcel.ParcelProtobufMessage
+import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.SharedByteStream
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.CpuFeatures
@@ -18,12 +18,12 @@ import com.github.rosetta.proto.hosted.TraceSessionList
 internal abstract class SentryContainer : IContainer.Stub() {
     protected abstract fun <Result> callSentry(action: (ISentry) -> Result): Result
 
-    override fun processes(): ParcelProtobufMessage<ProcessList> = callSentry { it.processes() }
+    override fun processes(): Envelope<ProcessList> = callSentry { it.processes() }
 
-    override fun memoryUsage(full: Boolean): ParcelProtobufMessage<MemoryUsage> =
+    override fun memoryUsage(full: Boolean): Envelope<MemoryUsage> =
         callSentry { it.memoryUsage(full) }
 
-    override fun stats(): ParcelProtobufMessage<ContainerStats> = callSentry { it.stats() }
+    override fun stats(): Envelope<ContainerStats> = callSentry { it.stats() }
 
     override fun readCgroupControl(controller: String, groupPath: String, name: String): String =
         callSentry { it.readCgroupControl(controller, groupPath, name) }
@@ -42,7 +42,7 @@ internal abstract class SentryContainer : IContainer.Stub() {
 
     override fun dumpStacks(): SharedByteStream = callSentry { it.dumpStacks() }
 
-    override fun profile(request: ParcelProtobufMessage<ProfileRequest>): SharedByteStream =
+    override fun profile(request: Envelope<ProfileRequest>): SharedByteStream =
         callSentry { it.profile(request) }
 
     override fun metricMetadata(): SharedByteStream = callSentry { it.metricMetadata() }
@@ -50,24 +50,20 @@ internal abstract class SentryContainer : IContainer.Stub() {
     override fun exportMetrics(prefix: String, filter: String): SharedByteStream =
         callSentry { it.exportMetrics(prefix, filter) }
 
-    override fun createTrace(request: ParcelProtobufMessage<TraceCreateRequest>) =
+    override fun createTrace(request: Envelope<TraceCreateRequest>) =
         callSentry { it.createTrace(request) }
 
     override fun deleteTrace(name: String) = callSentry { it.deleteTrace(name) }
 
-    override fun listTrace(): ParcelProtobufMessage<TraceSessionList> =
-        callSentry { it.listTrace() }
+    override fun listTrace(): Envelope<TraceSessionList> = callSentry { it.listTrace() }
 
     override fun traceMetadata(): SharedByteStream = callSentry { it.traceMetadata() }
 
     override fun streamTrace(): SharedByteStream = callSentry { it.streamTrace() }
 
-    override fun cpuFeatures(): ParcelProtobufMessage<CpuFeatures> = callSentry { it.cpuFeatures() }
+    override fun cpuFeatures(): Envelope<CpuFeatures> = callSentry { it.cpuFeatures() }
 
-    override fun syscallCompatibility(
-        os: String,
-        arch: String,
-    ): ParcelProtobufMessage<SyscallCompatibility> =
+    override fun syscallCompatibility(os: String, arch: String): Envelope<SyscallCompatibility> =
         callSentry { it.syscallCompatibility(os, arch) }
 
     override fun setLogLevel(level: Int) = callSentry { it.setLogLevel(level) }
@@ -78,14 +74,13 @@ internal abstract class SentryContainer : IContainer.Stub() {
     // Binder hands the Sentry its own copy of the link.
     override fun addNetworkInterface(
         link: ParcelFileDescriptor,
-        config: ParcelProtobufMessage<NetworkInterface>,
+        config: Envelope<NetworkInterface>,
     ) = link.use { callSentry { it.addNetworkInterface(link, config) } }
 
     override fun removeNetworkInterface(name: String) =
         callSentry { it.removeNetworkInterface(name) }
 
-    override fun addRoute(route: ParcelProtobufMessage<Route>) = callSentry { it.addRoute(route) }
+    override fun addRoute(route: Envelope<Route>) = callSentry { it.addRoute(route) }
 
-    override fun removeRoute(route: ParcelProtobufMessage<Route>) =
-        callSentry { it.removeRoute(route) }
+    override fun removeRoute(route: Envelope<Route>) = callSentry { it.removeRoute(route) }
 }

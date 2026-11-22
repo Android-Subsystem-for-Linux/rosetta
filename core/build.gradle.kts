@@ -63,7 +63,7 @@ tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
     .configureEach { outputs.upToDateWhen { false } }
 
 dependencies {
-    api(project(":proto")) // AIDL exposes generated types as ParcelProtobufMessage arguments.
+    api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
 

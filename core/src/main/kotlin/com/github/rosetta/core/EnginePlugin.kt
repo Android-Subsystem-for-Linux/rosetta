@@ -10,7 +10,7 @@ import com.github.rosetta.core.gobind.engine.Engine
 import com.github.rosetta.core.gobind.engine.Host
 import com.github.rosetta.core.gobind.engine.Logger
 import com.github.rosetta.core.parcel.ContainerParams
-import com.github.rosetta.core.parcel.ParcelProtobufMessage
+import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.proto.hosted.NetworkInterface
 import com.github.rosetta.proto.hosted.Rootfs
 import com.github.rosetta.proto.hosted.Route
@@ -94,7 +94,7 @@ class EnginePlugin : SupervisorPlugin {
             ParcelFileDescriptor.adoptFd(link.toInt()).use {
                 container(containerID).addNetworkInterface(
                     it,
-                    ParcelProtobufMessage(NetworkInterface.parseFrom(config)),
+                    Envelope(NetworkInterface.parseFrom(config)),
                 )
             }
 
@@ -102,10 +102,10 @@ class EnginePlugin : SupervisorPlugin {
             container(containerID).removeNetworkInterface(name)
 
         override fun addRoute(containerID: String, route: ByteArray) =
-            container(containerID).addRoute(ParcelProtobufMessage(Route.parseFrom(route)))
+            container(containerID).addRoute(Envelope(Route.parseFrom(route)))
 
         override fun removeRoute(containerID: String, route: ByteArray) =
-            container(containerID).removeRoute(ParcelProtobufMessage(Route.parseFrom(route)))
+            container(containerID).removeRoute(Envelope(Route.parseFrom(route)))
 
         private fun container(containerID: String): IContainer =
             requireNotNull(supervisor.getContainer(containerID)) { "容器不存在: $containerID" }

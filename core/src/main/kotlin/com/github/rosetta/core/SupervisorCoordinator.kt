@@ -8,9 +8,9 @@ import com.github.rosetta.core.parcel.AssetFileResult
 import com.github.rosetta.core.parcel.ContainerInfo
 import com.github.rosetta.core.parcel.ContainerParams
 import com.github.rosetta.core.parcel.ContainerState
+import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.ExecutorBinding
 import com.github.rosetta.core.parcel.ExecutorUsage
-import com.github.rosetta.core.parcel.ParcelProtobufMessage
 import com.github.rosetta.core.parcel.ProcessState
 import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerInfo
@@ -279,7 +279,7 @@ class SupervisorCoordinator(
         }
 
         suspend fun spawnExecutor(
-            resources: ParcelProtobufMessage<ExecutorBootstrap>,
+            resources: Envelope<ExecutorBootstrap>,
             memory: ParcelFileDescriptor,
             control: ParcelFileDescriptor,
             kill: ParcelFileDescriptor,
@@ -287,7 +287,7 @@ class SupervisorCoordinator(
             val launch = WorkerLaunch(
                 WorkerId(UUID.randomUUID().toString()),
                 executorFactory.key,
-                ExecutorRole.Arguments(owner, resources.protobuf().maximumThreads - 1),
+                ExecutorRole.Arguments(owner, resources.payload().maximumThreads - 1),
             )
             reserveWithPressure {
                 transaction {
@@ -302,7 +302,7 @@ class SupervisorCoordinator(
                 val endpoint = executorFactory.asInterface(connection.roleEndpoint)
                 val ready = workers.call(launch.id, executorFactory) {
                     it.attach(resources, memory, control, kill)
-                }.protobuf()
+                }.payload()
                 val capacity = transaction {
                     requireOwner()
                     containerDao.initialCapacity(containerId, owner, ready.capacity)
@@ -314,7 +314,7 @@ class SupervisorCoordinator(
                 val binding = ExecutorBinding(
                     workers.reference(launch.id),
                     endpoint,
-                    ParcelProtobufMessage(ready.toBuilder().setCapacity(capacity).build()),
+                    Envelope(ready.toBuilder().setCapacity(capacity).build()),
                 )
                 attached = true
                 return binding
@@ -489,7 +489,7 @@ class SupervisorCoordinator(
             ContainerState(record.info, record.sentryPid, record.bundlePath, annotations)
         }
         override fun exec(
-            request: ParcelProtobufMessage<ExecRequest>,
+            request: Envelope<ExecRequest>,
             stdio: Array<ParcelFileDescriptor?>,
         ): IExecSession = withStdio(stdio) { callSentry { it.exec(request, stdio) } }
 

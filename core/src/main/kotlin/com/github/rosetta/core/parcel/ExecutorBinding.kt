@@ -10,12 +10,12 @@ import kotlinx.parcelize.Parcelize
 data class ExecutorBinding(
     val worker: WorkerRef,
     private val endpoint: IBinder,
-    val ready: ParcelProtobufMessage<ExecutorReady>,
+    val ready: Envelope<ExecutorReady>,
 ) : Parcelable {
     constructor(
         worker: WorkerRef,
         service: IExecutor,
-        ready: ParcelProtobufMessage<ExecutorReady>,
+        ready: Envelope<ExecutorReady>,
     ) : this(worker, service.asBinder(), ready)
 
     val id get() = worker.id

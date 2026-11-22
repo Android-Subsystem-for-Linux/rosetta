@@ -181,7 +181,7 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 
 `profile` 在目标容器 Sentry 中采集 Go 运行时数据，运行与暂停状态均可查询。`cpu`、`block`、`mutex` 和 `trace` 的 `--duration` 默认 30 秒，`heap --delay` 默认立即采集，`goroutine` 立即输出栈。`cpu`、`heap`、`block` 和 `mutex` 输出供 `go tool pprof` 读取的数据；`trace` 输出供 `go tool trace` 读取的数据，包含 Sentry 的 guest 任务跟踪。采集范围是 Sentry 进程中的 Go 运行时，executor 侧执行时间由执行端工具测量。
 
-默认写 stdout；`--output` 指定 Mac 上的文件。UI 调用 `IContainer.profile()` 时传入 `ParcelProtobufMessage<ProfileRequest>`，并读取返回的 [SharedByteStream](shared-byte-stream.md)。关闭流或断开 CLI 会结束采集。同一 Sentry 中，同种定时采集一次只能进行一项。
+默认写 stdout；`--output` 指定 Mac 上的文件。UI 调用 `IContainer.profile()` 时传入 `Envelope<ProfileRequest>`，并读取返回的 [SharedByteStream](shared-byte-stream.md)。关闭流或断开 CLI 会结束采集。同一 Sentry 中，同种定时采集一次只能进行一项。
 
 ### 指标
 
@@ -205,7 +205,7 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 
 ### events
 
-每次采样通过 `IContainer.stats().protobuf()` 取得 `ContainerStats`。CLI 沿用上游 `type: "stats"` 的 JSON 数据路径。
+每次采样通过 `IContainer.stats().payload()` 取得 `ContainerStats`。CLI 沿用上游 `type: "stats"` 的 JSON 数据路径。
 
 | 字段 | 口径 |
 |---|---|

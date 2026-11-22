@@ -61,13 +61,13 @@ Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按
 
 ## 消息传输
 
-AIDL 用 `ParcelProtobufMessage<T>` 传递生成的 Protobuf 消息。例如 `memoryUsage(full)` 返回 `ParcelProtobufMessage<MemoryUsage>`，调用方通过 record 生成的 `protobuf()` 读取消息字段。消息的 AIDL 声明只用来解析类型参数。共用的 `CREATOR` 通过生成消息的 Serializable 支持读回实际消息类型，结构由 `proto/` 中的 schema 定义。
+AIDL 用 `Envelope<T>` 传递跨 Binder 的载荷，当前实际载荷都是生成的 Protobuf 消息。例如 `memoryUsage(full)` 返回 `Envelope<MemoryUsage>`，调用方通过 record 生成的 `payload()` 读取消息字段。类型上界只到 `Serializable`，`Envelope` 不含业务语义：消息的真实类型由 AIDL 的类型参数规定，结构与默认值由 `proto/` 中的 schema 定义，共用的 `CREATOR` 通过 `readSerializable()` 读回实际类型。跨 Binder 的载荷统一走这条通道，不为单次调用另加 parcelable 或手写 `Parcel` 读写。
 
-`IContainer.cpuFeatures()` 和 `syscallCompatibility()` 返回 `ParcelProtobufMessage<CpuFeatures>` 与 `ParcelProtobufMessage<SyscallCompatibility>`。两项都可以在容器启动前查询。数据口径见 [CPU 特征与 syscall 表](runsc-grpc.md#cpu-特征与-syscall-表)。
+`IContainer.cpuFeatures()` 和 `syscallCompatibility()` 返回 `Envelope<CpuFeatures>` 与 `Envelope<SyscallCompatibility>`。两项都可以在容器启动前查询。数据口径见 [CPU 特征与 syscall 表](runsc-grpc.md#cpu-特征与-syscall-表)。
 
 `ISupervisor.createContainer()` 的 `ContainerParams` 可带 `bundlePath`。它是调用方已读取的配置所在的绝对目录，只作状态元数据，不用于 Android 挂载。可选的 `rootfs` 是 protobuf `Rootfs`，与 containerd `CreateTaskRequest.rootfs` 相同，描述由镜像层组成的根；给出时 spec 的 `root.path` 不使用，见[分层 rootfs](../runtime/rootfs.md#分层-rootfs)。`IContainer.state()` 返回 `ContainerState`，包含 `ContainerInfo`、可空的 `sentryPid` 与 `bundlePath`，以及从保存配置读取的 annotations；不调用 Sentry。`ISupervisor.listContainers()` 仍返回 `List<ContainerInfo>`，用于只需基本信息的列表。
 
-`IContainer.createTrace()` 接收 `ParcelProtobufMessage<TraceCreateRequest>`，`listTrace()` 返回 `ParcelProtobufMessage<TraceSessionList>`；`traceMetadata()` 和 `streamTrace()` 返回由调用方关闭的 `SharedByteStream`。关闭流不删除会话，`deleteTrace()` 才结束会话。事件格式、Sentry 生命周期与丢弃规则见 [trace](runsc-grpc.md#trace)。
+`IContainer.createTrace()` 接收 `Envelope<TraceCreateRequest>`，`listTrace()` 返回 `Envelope<TraceSessionList>`；`traceMetadata()` 和 `streamTrace()` 返回由调用方关闭的 `SharedByteStream`。关闭流不删除会话，`deleteTrace()` 才结束会话。事件格式、Sentry 生命周期与丢弃规则见 [trace](runsc-grpc.md#trace)。
 
 ## 容器输出流
 

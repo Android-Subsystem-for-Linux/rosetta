@@ -17,7 +17,7 @@ import com.github.rosetta.core.RunscEdgeProvider
 import com.github.rosetta.core.SupervisorService
 import com.github.rosetta.core.parcel.ContainerInfo
 import com.github.rosetta.core.parcel.ContainerParams
-import com.github.rosetta.core.parcel.ParcelProtobufMessage
+import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerInfo
 import com.github.rosetta.core.runsc.RunscEdgeProto
@@ -236,7 +236,7 @@ class RunscEdgeBindingTest {
             error("Unexpected create")
         override fun getContainer(containerId: String): IContainer? = error("Unexpected get")
         override fun listPlatforms(): MutableList<String> = error("Unexpected listPlatforms")
-        override fun features(): ParcelProtobufMessage<Features> = error("Unexpected features")
+        override fun features(): Envelope<Features> = error("Unexpected features")
         override fun listWorkers(): MutableList<WorkerInfo> = error("Unexpected listWorkers")
         override fun stopWorker(id: WorkerId): Unit = error("Unexpected stopWorker")
         override fun plugin(name: String): IBinder = error("Unexpected plugin")

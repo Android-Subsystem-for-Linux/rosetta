@@ -19,8 +19,8 @@ import com.github.rosetta.core.WorkerManager
 import com.github.rosetta.core.WorkerServiceGroup
 import com.github.rosetta.core.parcel.ContainerInfo
 import com.github.rosetta.core.parcel.ContainerParams
+import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.ExecutorUsage
-import com.github.rosetta.core.parcel.ParcelProtobufMessage
 import com.github.rosetta.core.parcel.RoleKey
 import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerLaunch
@@ -418,7 +418,7 @@ class ExecutorPressureTest {
         }
 
         private fun execRequest(vararg argv: String) =
-            ParcelProtobufMessage(ExecRequest.newBuilder().addAllArgv(argv.asList()).build())
+            Envelope(ExecRequest.newBuilder().addAllArgv(argv.asList()).build())
 
         suspend fun awaitExit(session: IExecSession) {
             val exited = CompletableDeferred<Int>()
