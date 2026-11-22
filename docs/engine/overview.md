@@ -6,9 +6,11 @@
 
 ```mermaid
 flowchart LR
-    Mac["Mac docker CLI"] -->|"adb forward → 抽象 socket"| D
+    Mac["Mac docker CLI"] -->|"Unix socket"| Fwd["runsc docker-forward"]
+    Fwd -->|"HTTP/2 CONNECT · adb forward"| T
     subgraph Sup[":supervisor 进程"]
         subgraph Go["engine（Go，在 libgojni.so 里）"]
+            T["API 隧道"] -->|"docker.sock"| D
             D["dockerd"] --> CD["containerd（embedded）"]
             CD --> Snap["overlay snapshotter（上游）"]
             CD --> Diff["differ rosetta"]
@@ -50,17 +52,19 @@ App 进程的 seccomp 对 mount(2) 与 umount2(2) 直接终止进程。dockerd �
 
 ## Docker API
 
-| 地址 | 访问者 |
-|---|---|
-| `unix://<filesDir>/engine/run/docker.sock` | 属于 App、权限 0660；容器可以 bind 挂入它，decorfs 按宿主 UDS 连接 |
-| `unix://@<包名>.docker` | 抽象 socket，SO_PEERCRED 只接受 App UID、root 与 shell UID |
+dockerd 只监听 `unix://<filesDir>/engine/run/docker.sock`：属于 App、权限 0660，容器可以 bind 挂入它，decorfs 按宿主 UDS 连接。
 
-从 Mac 使用：
+Mac 经 API 隧道访问它。adb forward 不传递 TCP 半关闭：Mac 一端关闭写方向时，adbd 关闭整条连接（adb 37.0.0 实测）。docker CLI 每次 attach 都会关闭写方向，直接转发时容器的输出因此丢失。隧道把每条 Docker API 连接放进 HTTP/2 的一个 CONNECT 流（[RFC 9113 §8.5](https://www.rfc-editor.org/rfc/rfc9113#section-8.5)），流的两个方向各自结束：
+
+| 一端 | 做法 |
+|---|---|
+| Mac：`runsc docker-forward <Mac Unix socket>` | 启动 SupervisorService，`adb forward tcp:0 localabstract:<包名>.docker`，在给定的 socket 上监听；所有连接共用一条经 forward 的 HTTP/2 连接，每条一个 CONNECT 流。docker CLI 关闭写方向时结束请求方向；中断时移除自己建立的 forward |
+| 设备：`core/pkg/engine/tunnel.go` | 在抽象 socket `@<包名>.docker` 上只接受 HTTP/2；所有 App 共用抽象命名空间，按 SO_PEERCRED 只接受 App UID、root 与 shell UID（adbd）。每个 CONNECT 流连接 `docker.sock`：请求方向结束时关闭到 dockerd 的写方向，dockerd 关闭连接时结束响应 |
 
 ```sh
-adb forward tcp:2375 localabstract:com.github.rosetta.app.docker
-export DOCKER_HOST=tcp://127.0.0.1:2375
-docker version
+runsc docker-forward ~/.rosetta/docker.sock &
+export DOCKER_HOST=unix://$HOME/.rosetta/docker.sock
+docker run --rm alpine echo hi
 ```
 
 ## containerd 插件
@@ -117,7 +121,7 @@ spec 已带这个 annotation 时以它为准，与 containerd-shim-runsc-v1 让 
 |---|---|
 | `docker version`、`info`、`pull`、`images` | 可用 |
 | `docker run`、`create`、`start`、`stop`、`rm`、`logs` | `--network none` 与 `host` 可用，每个容器一个 Sentry，退出码与日志正确 |
-| Mac 上的 attach | 前台 `docker run`、`-i` 与 `docker attach` 收不到输出：docker CLI 在 attach 连接上半关闭写端，adb forward（adb 37.0.0）把它当作整条连接关闭；`-d` 与 `docker logs` 不受影响 |
+| attach | 前台 `docker run`、`-i` 与 `docker attach` 经 [API 隧道](#docker-api) 可用 |
 | 网络驱动 | 只注册 host 与 null；bridge、端口发布与内嵌 DNS 不可用；`--network container:` 报未实现 |
 | 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |
 | `-t`、exec、top、stats、update、checkpoint | task 运行时返回 `ErrNotImplemented` |

@@ -61,7 +61,7 @@ flowchart TB
 |---|---|---|
 | root | string / String | engine 的状态目录 `<filesDir>/engine` |
 | dataDir | string / String | App 数据目录；解层器经 decorfs 写入与 Sentry 共用的 `filesystem/` |
-| apiSocket | string / String | Docker API 的抽象 socket 名 |
+| apiSocket | string / String | [Docker API 隧道](../engine/overview.md#docker-api)的抽象 socket 名 |
 | platformList | string / String | 逗号分隔的 OCI 平台，如 `linux/arm64,linux/amd64`；gomobile 不支持 `[]string` |
 | host | engine.Host / 生成接口 | Kotlin 实现，把 containerd task 映射到 `ISupervisor`/`IContainer` |
 | logger | engine.Logger / 生成接口 | 接收 dockerd 日志，`Log(priority, entry)` 的 priority 是 android.util.Log 的级别 |
@@ -71,7 +71,7 @@ flowchart TB
 
 | 方法 | 参数与结果 |
 |---|---|
-| Create | containerID、specJSON（OCI 原文）、rootfs（编码的 hosted `Rootfs`，即 task 的 snapshot mount 列表） |
+| Create | containerID、specJSON（task 的 OCI spec 加上[网络 annotation](../engine/overview.md#容器网络)）、rootfs（编码的 hosted `Rootfs`，即 task 的 snapshot mount 列表） |
 | Start | containerID 与 stdin/stdout/stderr 三个 FD（int64），FD 归 Kotlin，用 `adoptFd` 接管；返回 Sentry PID |
 | Signal | containerID、signal、all（是否发给全部进程） |
 | Pause / Resume / Delete | containerID |

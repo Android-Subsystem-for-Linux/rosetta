@@ -12,7 +12,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 12 个提交 |
+| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 13 个提交 |
 | `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
 
@@ -23,7 +23,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | 提交 | 内容 | 原因 |
 |---|---|---|
 | `daemon: use the app identity as root on android` | 新包 `daemon/internal/rootids` 的 `Pair` 代替 `IdentityMapping.RootPair`：Android 上没有 userns-remap 时返回 App 的 UID/GID，其余平台仍返回 `RootPair` | App 不能 chown 成 0:0，dockerd 创建的目录与文件只能属于 App；容器里的属主由 decorfs 的属性表表示 |
-| `listeners: listen on app-owned and abstract sockets on android` | 文件 socket 属于 App、权限 0660，不改属组；`unix://@名字` 监听抽象 socket，按 SO_PEERCRED 只接受 App UID、root 与 shell UID | App 不能 chgrp 到 docker 组；`adb forward` 只能连到抽象 socket |
+| `listeners: listen on app-owned and abstract sockets on android` | 文件 socket 属于 App、权限 0660，不改属组；`unix://@名字` 监听抽象 socket，按 SO_PEERCRED 只接受 App UID、root 与 shell UID。抽象 socket 部分由后面的 `listeners: stop listening on abstract sockets on android` 撤回，升级时两个提交合并 | App 不能 chgrp 到 docker 组 |
 | `embedded: register android's containerd plugins` | Android 版 embedded-containerd 只注册上游 overlay snapshotter，不加载 runtime v2 的 shim 管理器，并提供监听地址与 TTRPC 服务、关闭 cgroup 指标；Linux、Windows 的插件导入移到各自文件 | Android 上不能 fork shim 进程；task 运行时与 differ 由进程内的调用方注册到 containerd 的全局插件表 |
 | `daemon: keep plugin state under the exec-root on android` | 插件执行状态放在 exec-root 下的 `plugins/` | 上游固定为 `/run/docker/plugins`，App 只能写自己的数据目录 |
 | `libnetwork: register the host and null drivers on android` | 只注册 host 与 null 驱动，不注册端口映射器 | 上游 Linux 驱动依赖 netlink、iptables 与内核 bridge 设备 |
@@ -34,6 +34,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `daemon: make no mount syscalls on android` | `daemon/internal/unix_noeintr` 的 Android 版 `Mount` 返回 EPERM、`Unmount` 返回 EINVAL；共享 IPC 的 tmpfs 与递归只读挂载的探测改经它调用 | 这两处直接调用 `unix.Mount`。共享 IPC（`--ipc shareable`）因此报 EPERM，只读 bind 挂载退回非递归只读，与内核不支持 mount_setattr 时相同 |
 | `libnetwork/osl: keep sandboxes without network namespaces on android` | Android 版 `osl.Namespace` 不持有内核对象：记录 libnetwork 恢复的网卡、网关与路由，起始只有 Sentry 的 lo，`IPv6LoEnabled` 恒为真；默认 Namespace 代表 dockerd 自己的网络，`InvokeFunc` 就地执行；要改 Sentry 网络栈的操作（加网卡、设网关与路由、nftables）返回 NotImplemented。overlay 驱动不在 Android 上编译 | Linux 版用 bind mount 把网络命名空间固定到 sandbox 的 key，并经 netlink 进入命名空间配置；App 不能 mount，也不能创建或进入网络命名空间。容器的网络栈是 Sentry 的 netstack |
 | `libcontainerd: create task bundles as the app identity on android` | 没有 user namespace 时，bundle 目录的属主取 `rootids.Pair`，Linux 上仍是 0:0 | 上游把新建的 bundle 目录 chown 成 0:0，App 做不到，任何 task 都创建失败 |
+| `listeners: stop listening on abstract sockets on android` | 只保留 App 私有目录里的文件 socket | adb forward 不传递半关闭，Mac 经抽象 socket 收不到 attach 的输出；抽象 socket 改由 engine 的 [API 隧道](overview.md#docker-api)提供 |
 
 ## platforms 补丁
 

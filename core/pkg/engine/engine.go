@@ -47,6 +47,7 @@ type Host interface {
 type Daemon struct {
 	runtime *taskRuntime
 	files   *decorfs.Host
+	tunnel  *apiTunnel
 	cancel  context.CancelFunc
 	done    chan struct{}
 	err     error
@@ -60,10 +61,10 @@ var started atomic.Bool
 // Start runs dockerd until Stop. The engine keeps its state in root, where
 // daemon.json holds the user's daemon configuration. dataDir is the app data
 // directory whose decorfs state the image layers share with the Sentries.
-// apiSocket names the abstract Unix socket of the Docker API, which "adb
-// forward" reaches. platformList is the comma-separated OCI platforms that
-// host can run, such as "linux/arm64,linux/amd64". The daemon log goes to
-// logger.
+// apiSocket names the abstract Unix socket where "adb forward" clients tunnel
+// the Docker API, see apiTunnel. platformList is the comma-separated OCI
+// platforms that host can run, such as "linux/arm64,linux/amd64". The daemon
+// log goes to logger.
 func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logger) (*Daemon, error) {
 	var supported []ocispec.Platform
 	for _, p := range strings.Split(platformList, ",") {
@@ -91,6 +92,11 @@ func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logg
 	}
 	log.L.Logger.AddHook(logHook{logger})
 	run := filepath.Join(root, "run")
+	tunnel, err := startAPITunnel(apiSocket, filepath.Join(run, "docker.sock"))
+	if err != nil {
+		_ = files.Close()
+		return nil, fmt.Errorf("engine: listening on @%s: %w", apiSocket, err)
+	}
 	// The daemon command reads its arguments from os.Args unless they are set.
 	runner.(interface{ SetArgs([]string) }).SetArgs([]string{
 		"--config-file", configFile,
@@ -98,7 +104,6 @@ func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logg
 		"--exec-root", run,
 		"--pidfile", filepath.Join(run, "docker.pid"),
 		"--host", "unix://" + filepath.Join(run, "docker.sock"),
-		"--host", "unix://@" + apiSocket,
 		// An app cannot run a separate containerd.
 		"--feature", "embedded-containerd=true",
 		// An app has no netlink, iptables or docker-proxy binary.
@@ -110,7 +115,13 @@ func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logg
 
 	registerDiffer(files)
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &Daemon{runtime: registerTaskRuntime(host, supported), files: files, cancel: cancel, done: make(chan struct{})}
+	d := &Daemon{
+		runtime: registerTaskRuntime(host, supported),
+		files:   files,
+		tunnel:  tunnel,
+		cancel:  cancel,
+		done:    make(chan struct{}),
+	}
 	go func() {
 		defer close(d.done)
 		d.err = runner.Run(ctx)
@@ -123,9 +134,10 @@ func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logg
 
 // Stop stops dockerd and returns once it exits. Containers keep running.
 func (d *Daemon) Stop() error {
+	tunnelErr := d.tunnel.close()
 	d.cancel()
 	<-d.done
-	return errors.Join(d.err, d.files.Close())
+	return errors.Join(tunnelErr, d.err, d.files.Close())
 }
 
 // containerdConfig selects the engine's plugins in the embedded containerd, in

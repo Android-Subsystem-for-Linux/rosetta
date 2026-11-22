@@ -30,6 +30,7 @@ runsc --version
   start <容器 ID>
   exec [--cwd <guest 目录>] [--env <名称=值>]... <容器 ID> [--] <命令> [参数...]
   port-forward [--stream <Mac Unix socket>] <容器 ID> [本机端口:]guest 端口
+  docker-forward <Mac Unix socket>
   checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>
   restore [--bundle <目录>] --image-path <Android 目录> [--detach] <容器 ID>
   statefile [--list | --get <键>] [--key <密钥>] <Mac 镜像文件>
@@ -60,13 +61,14 @@ runsc --version
 使用 runsc <命令> --help 查看命令帮助。`
 
 type commandLine struct {
-	device       string
-	output       io.Writer
-	stdoutPath   string
-	local        func() error
-	forward      *portForward
-	metricServer *metricServer
-	retainedID   string
+	device        string
+	output        io.Writer
+	stdoutPath    string
+	local         func() error
+	forward       *portForward
+	dockerForward *dockerForward
+	metricServer  *metricServer
+	retainedID    string
 	// network 是全局 --network 的取值，空表示未指定。
 	network string
 }
@@ -75,6 +77,7 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	c.local = nil
 	c.stdoutPath = ""
 	c.forward = nil
+	c.dockerForward = nil
 	c.metricServer = nil
 	c.retainedID = ""
 	c.network = ""
@@ -156,6 +159,8 @@ func (c *commandLine) parseCommand(name string, args []string, global *flag.Flag
 		return c.parseExec(args)
 	case "port-forward":
 		return c.parsePortForward(args)
+	case "docker-forward":
+		return nil, c.parseDockerForward(args)
 	case "kill":
 		return c.parseKill(args)
 	case "ps":

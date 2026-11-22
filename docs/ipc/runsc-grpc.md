@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / port-forward / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / port-forward / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。另有 `docker-forward` 在 Mac 上提供设备的 Docker API，它不经下面的 gRPC 接入，见[容器引擎](../engine/overview.md#docker-api)。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -76,6 +76,7 @@ runsc help run
 | `bwrap (--bind\|--ro-bind) <Android 根目录> / [选项] -- <guest 程序> [参数…]` | 将支持的 bubblewrap 挂载、工作目录和环境选项转成 OCI，按前台模式执行 |
 | `create --bundle <目录> <ID>` | 读取同一 bundle 格式，创建容器但不执行 init；成功返回后记录与 Sentry 由 Supervisor 持有 |
 | `port-forward [--stream <Mac Unix socket>] <ID> [本机端口:]guest端口` | 通过 [TCP 转发](#port-forward) 访问容器回环端口 |
+| `docker-forward <Mac Unix socket>` | 在这个 socket 上提供设备 [Docker Engine 的 API](../engine/overview.md#docker-api)，直到中断 |
 | `start <ID>` | 启动已创建容器并返回 0；不等待 init，也不自动删除容器 |
 | `run --detach` | 合并 create 和 start，启动成功返回 0；启动失败删除本次创建的容器 |
 | `restore --detach` | 从镜像恢复成功即返回 0，保留容器；stdio 和生命周期与 `run --detach` 相同 |

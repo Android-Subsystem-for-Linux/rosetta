@@ -28,7 +28,7 @@
 ```mermaid
 flowchart TB
     UI["app：WebView"] -->|"HTTP · 127.0.0.1:3552"| PM
-    Mac["Mac docker CLI / compose"] -->|"adb forward → 抽象 socket"| D
+    Mac["Mac docker CLI / compose"] -->|"runsc docker-forward → HTTP/2 CONNECT · adb forward"| D
     subgraph Sup[":supervisor 进程"]
         SupSvc["SupervisorService"]
         subgraph Engine["engine（Go，与 Sentry 同在 libgojni.so）"]
@@ -74,7 +74,7 @@ engine 的 Go 包与 Kotlin 插件都在 core 里，app 只依赖 core。engine 
 | 已知代价 | 实测（Xiaomi 22101317C，Android 14）：并入 moby 后库为 85.8 MB，空 main 的进程启动从 143 ms 涨到 248 ms。Go 包初始化合计 2 ms，增量来自动态重定位：条目从 10.2 万增至 37.4 万，`.data.rel.ro` 从 2.6 MiB 增至 9.4 MiB，这些页每个进程私有。因此每个 Sentry 出生慢约 100 ms、多约 7 MiB 私有内存 | 主线跑通后按[性能研究标准](../development/performance.md#优化分析的必需证据)处理，候选是 RELR 等紧凑重定位格式和框架已允许的 Worker 预热池 |
 | Kotlin ↔ Go | gomobile 生成的类与反向绑定接口，与 `proxy.SentryHostProxy` 相同：Kotlin 调用 engine 的启动与关闭入口，engine 通过 Kotlin 实现的 Go 接口执行 `ISupervisor`/`IContainer` 调用；结构化参数用 `proto/` 里的 protobuf 字节 | 沿用 Sentry 已有的接入方式，不新增 C ABI、JNA 入口或进程内 RPC |
 | FD | 同一进程内以整数传递，所有权在接口注释中声明：交给 Kotlin 的 FD 由 `ParcelFileDescriptor.adoptFd` 接管，交给 Go 的 FD 由 Kotlin 用 `detachFd` 放弃 | 无需 SCM_RIGHTS |
-| Docker API | dockerd 监听 App 私有目录里的 unix socket（容器里的 Arcane 挂入它）和一个抽象 socket（`adb forward tcp:2375 localabstract:…`），抽象 socket 用 SO_PEERCRED 只接受本 App UID 与 shell UID | adbd 连接 App 的抽象 socket 是 Chrome DevTools 的同一路径 |
+| Docker API | dockerd 只监听 App 私有目录里的 unix socket（容器里的 Arcane 挂入它）；engine 在抽象 socket 上提供 HTTP/2 隧道，SO_PEERCRED 只接受本 App UID、root 与 shell UID，Mac 上的 `runsc docker-forward` 经 `adb forward` 连接它，每条 Docker API 连接是一个 CONNECT 流 | adbd 连接 App 的抽象 socket 是 Chrome DevTools 的同一路径；adb forward 不传递 TCP 半关闭，而 docker CLI 每次 attach 都关闭写方向，隧道让两个方向各自结束 |
 
 ## 4 上游代码
 
@@ -89,7 +89,7 @@ moby 补丁的范围（按需要逐项确认；已提交的见 [moby、platforms
 
 | 位置 | 原因 |
 |---|---|
-| `daemon/listeners` | 抽象 socket 与 SO_PEERCRED；数据目录等路径由 engine 以命令行参数给出 |
+| `daemon/listeners` | App 私有 socket 不改属组；数据目录等路径由 engine 以命令行参数给出 |
 | `daemon/internal/containerd/server/embedded` | Android 的插件集合；不创建 `/run/containerd` |
 | `daemon/containerd` 的 rwLayer 挂载 | 不在宿主 mount，像 nerdctl 一样把 snapshot 的 mount 列表随 task 交给运行时 |
 | `daemon/libnetwork` 的驱动注册、`osl`、端口映射、解析器的 socket 位置 | 见[网络](#6-网络) |

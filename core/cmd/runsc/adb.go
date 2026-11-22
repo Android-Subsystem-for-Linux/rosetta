@@ -124,6 +124,27 @@ func (a *adbBridge) startSupervisor(ctx context.Context) error {
 	return nil
 }
 
+// forward maps a free Mac TCP port to the device socket remote and returns
+// the port. The caller removes the mapping with removeForward.
+func (a *adbBridge) forward(ctx context.Context, remote string) (int, error) {
+	output, err := a.execute(ctx, "forward", "tcp:0", remote)
+	if err != nil {
+		return 0, err
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(string(output)))
+	if err != nil || port <= 0 || port > 65535 {
+		return 0, fmt.Errorf("adb forward 没有返回端口: %q", output)
+	}
+	return port, nil
+}
+
+func (a *adbBridge) removeForward(port int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := a.execute(ctx, "forward", "--remove", "tcp:"+strconv.Itoa(port))
+	return err
+}
+
 func (a *adbBridge) close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

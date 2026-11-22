@@ -258,6 +258,13 @@ func run() (code int) {
 	if command.forward != nil {
 		return command.forward.run(ctx, command.device, start)
 	}
+	if command.dockerForward != nil {
+		if err := command.dockerForward.run(ctx, command.device, output); err != nil {
+			fmt.Fprintf(os.Stderr, "runsc docker-forward: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	session := &edge{start: start, stdin: os.Stdin, stdout: output, stderr: os.Stderr}
 	code = session.run(ctx, command.device)
 	if code == 0 && command.retainedID != "" {
