@@ -13,10 +13,13 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/LukeXeon/rosetta/core/pkg/engine/internal/network"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	"github.com/moby/moby/v2/daemon/command"
+	"github.com/moby/moby/v2/daemon/libnetwork"
+	"github.com/moby/moby/v2/daemon/libnetwork/osl"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 )
@@ -30,8 +33,9 @@ type Logger interface {
 // Host runs the Rosetta containers that back containerd tasks. Container IDs
 // are Rosetta container IDs. FDs passed to Host belong to the callee.
 type Host interface {
-	// Create creates a container from an OCI spec and an encoded hosted Rootfs.
-	Create(containerID, specJSON string, rootfs []byte) error
+	// Create creates a container from an OCI spec and an encoded hosted
+	// Rootfs, and returns the Sentry PID.
+	Create(containerID, specJSON string, rootfs []byte) (int64, error)
 	// Start starts the init process with the given stdio and returns the
 	// Sentry PID.
 	Start(containerID string, stdin, stdout, stderr int64) (int64, error)
@@ -41,12 +45,22 @@ type Host interface {
 	Resume(containerID string) error
 	// Delete stops the container if needed and removes it.
 	Delete(containerID string) error
+	// AddNetworkInterface adds an Ethernet interface on link to the initial
+	// network namespace of the container, see IContainer. config is an
+	// encoded hosted NetworkInterface.
+	AddNetworkInterface(containerID string, link int64, config []byte) error
+	RemoveNetworkInterface(containerID, name string) error
+	// AddRoute and RemoveRoute change a route of the initial network
+	// namespace. route is an encoded hosted Route.
+	AddRoute(containerID string, route []byte) error
+	RemoveRoute(containerID string, route []byte) error
 }
 
 // Daemon is a running dockerd.
 type Daemon struct {
 	runtime *taskRuntime
 	files   *decorfs.Host
+	network *network.Host
 	tunnel  *apiTunnel
 	cancel  context.CancelFunc
 	done    chan struct{}
@@ -106,18 +120,26 @@ func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logg
 		"--host", "unix://" + filepath.Join(run, "docker.sock"),
 		// An app cannot run a separate containerd.
 		"--feature", "embedded-containerd=true",
-		// An app has no netlink, iptables or docker-proxy binary.
-		"--bridge", "none",
-		"--iptables=false",
-		"--ip6tables=false",
+		// There is no docker-proxy binary: the bridge driver publishes ports
+		// itself.
 		"--userland-proxy=false",
 	})
 
+	runtime := registerTaskRuntime(host, supported)
+	net, err := network.New(containerNetworks{host: host, runtime: runtime})
+	if err != nil {
+		_ = tunnel.close()
+		_ = files.Close()
+		return nil, err
+	}
+	libnetwork.SetDrivers(net.RegisterDrivers)
+	osl.SetNetwork(net)
 	registerDiffer(files)
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		runtime: registerTaskRuntime(host, supported),
+		runtime: runtime,
 		files:   files,
+		network: net,
 		tunnel:  tunnel,
 		cancel:  cancel,
 		done:    make(chan struct{}),
@@ -132,11 +154,13 @@ func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logg
 	return d, nil
 }
 
-// Stop stops dockerd and returns once it exits. Containers keep running.
+// Stop stops dockerd and returns once it exits. Containers keep running, but
+// their bridge networks end with the engine's network.
 func (d *Daemon) Stop() error {
 	tunnelErr := d.tunnel.close()
 	d.cancel()
 	<-d.done
+	d.network.Close()
 	return errors.Join(tunnelErr, d.err, d.files.Close())
 }
 

@@ -10,7 +10,10 @@ import com.github.rosetta.core.gobind.engine.Engine
 import com.github.rosetta.core.gobind.engine.Host
 import com.github.rosetta.core.gobind.engine.Logger
 import com.github.rosetta.core.parcel.ContainerParams
+import com.github.rosetta.core.parcel.ParcelProtobufMessage
+import com.github.rosetta.proto.hosted.NetworkInterface
 import com.github.rosetta.proto.hosted.Rootfs
+import com.github.rosetta.proto.hosted.Route
 import com.google.auto.service.AutoService
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -51,13 +54,17 @@ class EnginePlugin : SupervisorPlugin {
     private class ContainerHost(private val supervisor: ISupervisor) : Host {
         @Volatile lateinit var daemon: Daemon
 
-        override fun create(containerID: String, specJSON: String, rootfs: ByteArray) {
+        override fun create(containerID: String, specJSON: String, rootfs: ByteArray): Long {
             val params = ContainerParams(containerID, specJSON, rootfs = Rootfs.parseFrom(rootfs))
-            supervisor.createContainer(params).addListener(
+            val container = supervisor.createContainer(params)
+            container.addListener(
                 object : IContainerListener.Stub() {
                     override fun onExit(code: Int) = daemon.containerExited(containerID, code)
                 },
             )
+            return requireNotNull(container.state().sentryPid) {
+                "容器 $containerID 没有 Sentry PID"
+            }.toLong()
         }
 
         override fun start(containerID: String, stdin: Long, stdout: Long, stderr: Long): Long {
@@ -82,6 +89,23 @@ class EnginePlugin : SupervisorPlugin {
         override fun resume(containerID: String) = container(containerID).resume()
 
         override fun delete(containerID: String) = container(containerID).delete()
+
+        override fun addNetworkInterface(containerID: String, link: Long, config: ByteArray) =
+            ParcelFileDescriptor.adoptFd(link.toInt()).use {
+                container(containerID).addNetworkInterface(
+                    it,
+                    ParcelProtobufMessage(NetworkInterface.parseFrom(config)),
+                )
+            }
+
+        override fun removeNetworkInterface(containerID: String, name: String) =
+            container(containerID).removeNetworkInterface(name)
+
+        override fun addRoute(containerID: String, route: ByteArray) =
+            container(containerID).addRoute(ParcelProtobufMessage(Route.parseFrom(route)))
+
+        override fun removeRoute(containerID: String, route: ByteArray) =
+            container(containerID).removeRoute(ParcelProtobufMessage(Route.parseFrom(route)))
 
         private fun container(containerID: String): IContainer =
             requireNotNull(supervisor.getContainer(containerID)) { "容器不存在: $containerID" }

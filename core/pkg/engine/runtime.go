@@ -154,6 +154,21 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	return exit, nil
 }
 
+// containerByPID returns the Rosetta container of the task whose Sentry has pid.
+func (rt *taskRuntime) containerByPID(pid uint32) (string, bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for id, t := range rt.tasks {
+		t.mu.Lock()
+		match := t.pid == pid
+		t.mu.Unlock()
+		if match {
+			return id, true
+		}
+	}
+	return "", false
+}
+
 func (rt *taskRuntime) remove(t *task) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()

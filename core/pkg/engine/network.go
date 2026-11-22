@@ -4,10 +4,53 @@ import (
 	"encoding/json"
 	"fmt"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 )
+
+// containerNetworks gives the engine's network the network stacks of the
+// containers that host runs.
+type containerNetworks struct {
+	host    Host
+	runtime *taskRuntime
+}
+
+func (c containerNetworks) ContainerByPID(pid int) (string, bool) {
+	return c.runtime.containerByPID(uint32(pid))
+}
+
+func (c containerNetworks) AddNetworkInterface(containerID string, link int, config *hostedpb.NetworkInterface) error {
+	encoded, err := proto.Marshal(config)
+	if err != nil {
+		_ = unix.Close(link)
+		return err
+	}
+	return c.host.AddNetworkInterface(containerID, int64(link), encoded)
+}
+
+func (c containerNetworks) RemoveNetworkInterface(containerID, name string) error {
+	return c.host.RemoveNetworkInterface(containerID, name)
+}
+
+func (c containerNetworks) AddRoute(containerID string, route *hostedpb.Route) error {
+	encoded, err := proto.Marshal(route)
+	if err != nil {
+		return err
+	}
+	return c.host.AddRoute(containerID, encoded)
+}
+
+func (c containerNetworks) RemoveRoute(containerID string, route *hostedpb.Route) error {
+	encoded, err := proto.Marshal(route)
+	if err != nil {
+		return err
+	}
+	return c.host.RemoveRoute(containerID, encoded)
+}
 
 // withSentryNetwork selects the Sentry network of a container from the network
 // namespace in its OCI spec, as runsc reads the namespace that it runs in.

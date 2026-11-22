@@ -12,6 +12,7 @@ flowchart LR
         subgraph Go["engine（Go，在 libgojni.so 里）"]
             T["API 隧道"] -->|"docker.sock"| D
             D["dockerd"] --> CD["containerd（embedded）"]
+            D --> Net["bridge 驱动 · engine 网络"]
             CD --> Snap["overlay snapshotter（上游）"]
             CD --> Diff["differ rosetta"]
             CD --> RT["task 运行时"]
@@ -21,6 +22,7 @@ flowchart LR
     end
     Plugin -->|"ISupervisor / IContainer"| S["Sentry Worker"]
     S -->|"分层 rootfs"| FS
+    Net <-->|"eth0 · SOCK_DGRAM 链路"| S
 ```
 
 ## 进程与入口
@@ -47,7 +49,7 @@ engine 的状态在 `<filesDir>/engine/`：
 | `docker/` | data-root：containerd 的 content store、bolt 元数据与 snapshot 层目录 |
 | `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd 的 socket 与插件状态 |
 
-dockerd 的固定参数是 `--feature embedded-containerd=true`、`--bridge none`、`--iptables=false`、`--ip6tables=false` 与 `--userland-proxy=false`：App 不能运行独立的 containerd，也没有 netlink、iptables 和 docker-proxy 程序。
+dockerd 的固定参数是 `--feature embedded-containerd=true` 与 `--userland-proxy=false`：App 不能运行独立的 containerd，也没有 docker-proxy 程序。`iptables`、`ip6tables`、`ip-masq` 等网络选项保持上游缺省，含义见[容器网络](#容器网络)。
 
 App 进程的 seccomp 对 mount(2) 与 umount2(2) 直接终止进程。dockerd 里的挂载都经 `moby/sys/mount` 与 `unix_noeintr` 的 [Android 实现](fork.md#sys-补丁)：卸载按目标不是挂载点处理，挂载返回 EPERM。`libgojni.so` 以 `exclude_graphdriver_btrfs`、`exclude_graphdriver_fuseoverlayfs`、`exclude_graphdriver_overlay2`、`exclude_graphdriver_zfs` 构建，这些 graphdriver 要在宿主 mount；镜像与容器层走 containerd 的 snapshotter，只有 vfs graphdriver 保留。
 
@@ -98,32 +100,72 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 
 | task API | 映射 |
 |---|---|
-| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；OCI spec 补上[网络 annotation](#容器网络)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 调用 `ISupervisor.createContainer` |
+| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；OCI spec 补上[网络 annotation](#容器网络)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 调用 `ISupervisor.createContainer`。task 从此时起以 Sentry PID 为 PID，与 runc 的 init 进程相同：libnetwork 在启动前按它找到容器的网络命名空间 |
 | Start | 三个 stdio FD 交给 `Host.Start`，返回的 Sentry PID 作为 task 的 PID |
 | Kill / Pause / Resume / Delete | 转发到 `IContainer` 的对应方法；已退出的 task 被 Kill 时返回 `ErrNotFound` |
 | 退出 | `IContainerListener.onExit` 经 `Daemon.containerExited` 记录退出码并唤醒 Wait |
 | 事件 | 按 shim 的语义发布 TaskCreate、TaskStart、TaskExit、TaskDelete、TaskPaused 与 TaskResumed |
 
-### 容器网络
+## 容器网络
 
-Create 按 spec 里的网络命名空间设置 Sentry 的网络 annotation `dev.gvisor.flag.network`，对应 runsc 复制它所在命名空间的做法：
+**engine 进程里有一个 gVisor netstack，角色是 RootlessKit 为 rootless Docker 创建的网络命名空间：每个 bridge 网络是其中的一个 bridge 设备，每个 endpoint 是一对链路，一端接 bridge，另一端加入容器的 Sentry；它的 eth0 经 NAT 网关出网，即 rootless Docker 的 tap0 与 slirp4netns。** 驱动与 osl 的接缝见 [moby 补丁](fork.md#moby-补丁系列)，代码在 `core/pkg/engine/internal/network`。
+
+```mermaid
+flowchart LR
+    subgraph Sentry1["Sentry：容器 A"]
+        A["eth0 172.17.0.2"]
+    end
+    subgraph Sentry2["Sentry：容器 B"]
+        B["eth0 172.18.0.2"]
+    end
+    subgraph Engine["engine 网络（:supervisor 进程）"]
+        D0["docker0 172.17.0.1"]
+        BR["br-… 172.18.0.1"]
+        E0["eth0 10.0.2.100"]
+        GW["NAT 网关 10.0.2.2 · DNS 10.0.2.3"]
+        D0 -->|"转发 · MASQUERADE"| E0
+        BR -->|"转发 · MASQUERADE"| E0
+        E0 --- GW
+    end
+    A <-->|"SOCK_DGRAM 链路"| D0
+    B <-->|"SOCK_DGRAM 链路"| BR
+    GW --> Net["Android socket · App UID"]
+```
+
+Create 按 spec 里的网络命名空间设置 Sentry 的网络 annotation `dev.gvisor.flag.network`，对应 runsc 复制它所在命名空间的做法；spec 已带这个 annotation 时以它为准，与 containerd-shim-runsc-v1 让 annotation 覆盖 runsc 参数相同：
 
 | spec 的网络命名空间 | Docker 网络模式 | Sentry 网络 |
 |---|---|---|
-| 有，路径为空 | `none`、禁用网络，以及由 libnetwork 配置的网络 | `none`：只有 lo，与 runc 新建的命名空间相同；libnetwork 的配置记录在 [Android 版 osl](fork.md#moby-补丁系列) |
-| 没有 | `host` | `sandbox`：经 Sentry 的 [NAT 网关](../runtime/network.md)出网，对应 rootless Docker host 模式里的 slirp 网卡 |
+| 有，路径为空 | `none`、禁用网络、bridge 与自定义网络 | `none`：只有 lo，与 runc 新建的命名空间相同；bridge 网络的网卡随后由 libnetwork 加入 |
+| 没有 | `host` | `sandbox`：经 Sentry 自己的 [NAT 网关](../runtime/network.md)出网，对应 rootless Docker host 模式里的 slirp 网卡 |
 | 有，带路径 | `container:<id>` | 报 `ErrNotImplemented` |
 
-spec 已带这个 annotation 时以它为准，与 containerd-shim-runsc-v1 让 annotation 覆盖 runsc 参数相同。
+### bridge 驱动
+
+engine 向 libnetwork 注册名为 `bridge` 的驱动，缺省 bridge 网络（docker0）与 `docker network create` 的网络都由它承担。选项、地址与接口名与 Linux 驱动相同：
+
+| 环节 | 做法 |
+|---|---|
+| 网络 | 在 engine 网络里建 bridge 设备，名字取 `com.docker.network.bridge.name`，缺省为 `br-<网络 ID 前 12 位>`；IPAM 给出的网关地址设在 bridge 上，`DefaultGatewayIPv4/IPv6` 辅助地址给出时代替它作为容器的网关。网络配置存在 libnetwork 的 store 里，engine 启动时重建 bridge |
+| endpoint | 一对 `SOCK_DGRAM` socket，每个数据报一个以太网帧，相当于 veth：engine 一端是 bridge 的端口，接收任意目的地址的帧；另一端由 osl 经 [加入的网卡](../runtime/kernel-capabilities.md#加入的网卡)交给容器，名字为 `eth<N>`（或 `com.docker.network.container_iface_prefix`），MAC 由 libnetwork 指定或随机生成，MTU 取网络选项，缺省 1500 |
+| 网关与路由 | 非 internal 网络把 bridge 地址设为容器的缺省网关；osl 为网关、缺省路由与静态路由选择子网包含下一跳的网卡 |
+| 出网 | engine 网络开启 IPv4 与 IPv6 转发，`enable_ip_masquerade`（缺省开）的网络在离开本 bridge 时 MASQUERADE 成 eth0 的地址 |
+| 隔离 | 非 internal 网络只在本 bridge 与 eth0 之间转发；internal 网络不转发。容器可以访问 engine 在其他 bridge 上的地址，与 Linux 上这些包经 INPUT 链相同 |
+| `iptables`、`ip6tables` | 关闭时不设对应地址族的 MASQUERADE 与隔离规则，与 Linux 上 dockerd 不写 iptables 相同 |
+| 网络连接变更 | `docker network connect`/`disconnect` 对运行中的容器加入或移除网卡 |
+
+engine 网络里的 bridge 是 gVisor 的 `BridgeEndpoint`，它在二层转发同一网络内的帧，不经过防火墙；因此 `enable_icc=false` 报未实现。不经 NAT 的网关模式（`routed`、`isolated`）、`inhibit_ipv4`、`trusted_host_interfaces` 与 `host_ipv4`/`host_ipv6` 也报未实现：NAT 网关没有回到容器子网的路由。
+
+容器的 `/etc/resolv.conf` 取自宿主 resolv.conf；Android 没有这个文件，缺省 bridge 网络上的容器因此得到上游的缺省 DNS 8.8.8.8 与 8.8.4.4，经 NAT 网关访问。
 
 ## 能力边界
 
 | 功能 | 当前行为 |
 |---|---|
 | `docker version`、`info`、`pull`、`images` | 可用 |
-| `docker run`、`create`、`start`、`stop`、`rm`、`logs` | `--network none` 与 `host` 可用，每个容器一个 Sentry，退出码与日志正确 |
+| `docker run`、`create`、`start`、`stop`、`rm`、`logs` | 每个容器一个 Sentry，退出码与日志正确 |
 | attach | 前台 `docker run`、`-i` 与 `docker attach` 经 [API 隧道](#docker-api) 可用 |
-| 网络驱动 | 只注册 host 与 null；bridge、端口发布与内嵌 DNS 不可用；`--network container:` 报未实现 |
+| 网络 | host、null 与 [bridge](#bridge-驱动) 驱动可用：缺省 bridge 与自定义网络出网、容器互访、网络隔离、`network connect`/`disconnect`；`-p`/`-P` 发布端口报未实现；自定义网络的内嵌 DNS（`127.0.0.11`）尚未接入，这些容器解析不了任何名字；`--network container:` 报未实现 |
 | 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |
 | `-t`、exec、top、stats、update、checkpoint | task 运行时返回 `ErrNotImplemented` |
 | `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |

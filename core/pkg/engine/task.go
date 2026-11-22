@@ -51,11 +51,16 @@ func (t *task) create(spec, rootfs []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := t.runtime.host.Create(t.container, string(spec), rootfs); err != nil {
+	// As with runc, the task has a PID from creation: libnetwork names the
+	// task's network namespace by it before the task starts.
+	pid, err := t.runtime.host.Create(t.container, string(spec), rootfs)
+	if err != nil {
 		closeAll(stdio)
 		return err
 	}
-	t.stdio = stdio
+	t.mu.Lock()
+	t.stdio, t.pid = stdio, uint32(pid)
+	t.mu.Unlock()
 	return nil
 }
 

@@ -115,7 +115,7 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 
 | Docker 概念 | 做法 |
 |---|---|
-| `bridge` 与自定义网络 | Android 版 bridge 驱动实现 libnetwork 的 driverapi：每个网络在 engine netstack 里建一个 bridge 设备（gVisor 的 `stack.BridgeEndpoint`）并配网关地址；IPAM、选项和网络标签走 libnetwork 原有逻辑 |
+| `bridge` 与自定义网络 | engine 实现 libnetwork 的 driverapi，经 moby 分支的注册接缝作为 `bridge` 驱动：每个网络在 engine netstack 里建一个 bridge 设备（gVisor 的 `stack.BridgeEndpoint`）并配网关地址；IPAM、选项和网络标签走 libnetwork 原有逻辑 |
 | 容器网卡 | 每个 endpoint 一对 unixgram socket：一端是 engine netstack 里接到 bridge 的端点，另一端经 `IContainer` 交给 Sentry 作 fdbased 网卡，地址、MAC、路由由 libnetwork 决定 |
 | osl（容器 netns） | Android 实现记录 libnetwork 要配置的网卡、地址和路由；Sentry 存在时立即下发，`docker network connect`/`disconnect` 热插拔 |
 | 出网 | engine netstack 开启转发，默认路由指向 NAT 网关，网关经 App UID 的 Android socket 出网；对应 docker0 → MASQUERADE → tap0 |

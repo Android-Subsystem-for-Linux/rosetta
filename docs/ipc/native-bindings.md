@@ -71,10 +71,13 @@ flowchart TB
 
 | 方法 | 参数与结果 |
 |---|---|
-| Create | containerID、specJSON（task 的 OCI spec 加上[网络 annotation](../engine/overview.md#容器网络)）、rootfs（编码的 hosted `Rootfs`，即 task 的 snapshot mount 列表） |
+| Create | containerID、specJSON（task 的 OCI spec 加上[网络 annotation](../engine/overview.md#容器网络)）、rootfs（编码的 hosted `Rootfs`，即 task 的 snapshot mount 列表）；返回 Sentry PID |
 | Start | containerID 与 stdin/stdout/stderr 三个 FD（int64），FD 归 Kotlin，用 `adoptFd` 接管；返回 Sentry PID |
 | Signal | containerID、signal、all（是否发给全部进程） |
 | Pause / Resume / Delete | containerID |
+| AddNetworkInterface | containerID、link（int64 FD，归 Kotlin）、config（编码的 hosted `NetworkInterface`），转发 [`IContainer.addNetworkInterface`](../runtime/kernel-capabilities.md#加入的网卡) |
+| RemoveNetworkInterface | containerID、网卡名 |
+| AddRoute / RemoveRoute | containerID、route（编码的 hosted `Route`） |
 
 [Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [ParcelProtobufMessage](binder.md#消息传输)交付生成的消息对象。
 

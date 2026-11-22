@@ -12,7 +12,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 13 个提交 |
+| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 19 个提交 |
 | `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
 
@@ -26,15 +26,21 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `listeners: listen on app-owned and abstract sockets on android` | 文件 socket 属于 App、权限 0660，不改属组；`unix://@名字` 监听抽象 socket，按 SO_PEERCRED 只接受 App UID、root 与 shell UID。抽象 socket 部分由后面的 `listeners: stop listening on abstract sockets on android` 撤回，升级时两个提交合并 | App 不能 chgrp 到 docker 组 |
 | `embedded: register android's containerd plugins` | Android 版 embedded-containerd 只注册上游 overlay snapshotter，不加载 runtime v2 的 shim 管理器，并提供监听地址与 TTRPC 服务、关闭 cgroup 指标；Linux、Windows 的插件导入移到各自文件 | Android 上不能 fork shim 进程；task 运行时与 differ 由进程内的调用方注册到 containerd 的全局插件表 |
 | `daemon: keep plugin state under the exec-root on android` | 插件执行状态放在 exec-root 下的 `plugins/` | 上游固定为 `/run/docker/plugins`，App 只能写自己的数据目录 |
-| `libnetwork: register the host and null drivers on android` | 只注册 host 与 null 驱动，不注册端口映射器 | 上游 Linux 驱动依赖 netlink、iptables 与内核 bridge 设备 |
+| `libnetwork: register the host and null drivers on android` | 只注册 host 与 null 驱动，不注册端口映射器；后面的 `libnetwork: let the embedder register network drivers on android` 在此之上加入调用方的驱动，升级时两个提交合并 | 上游 Linux 驱动依赖 netlink、iptables 与内核 bridge 设备 |
 | `command: stop the daemon when the run context is cancelled` | `DaemonRunner.Run` 的 context 取消时走与 SIGINT/SIGTERM 相同的关闭路径 | 上游只响应信号；dockerd 在进程内运行时由调用方取消 context 来关闭 |
 | `daemon: run containers from snapshot mounts on android` | 不在宿主 mount 容器的读写层：`snapshotter.Mounter` 返回可写层目录（overlay 的 upperdir 或 bind 的源目录），init 层直接写可写层目录；containerd 的容器记录带上 snapshotter 与 snapshot key，tasks 服务据此把 mount 列表交给运行时；不在宿主创建工作目录 | App 不能 mount。与 nerdctl 相同，mount 列表随 task 交给运行时，overlay 由运行时组装，工作目录由运行时创建 |
 | `builder-next: use the stub executor on android` | BuildKit 用其他平台的占位执行器 | 上游执行器经 runc 运行构建步骤，找不到 runc 时 daemon 无法启动；没有 RUN 的构建可用，RUN 步骤报未实现 |
 | `daemon: report linux as the container OS on android` | 新常量 `daemon/internal/platform.OS`：Android 上为 `linux`，其余平台为 `runtime.GOOS`；info、version、镜像平台匹配、拉取、导入、commit、构建与 stats 改用它 | 容器和镜像都是 Linux 的；`runtime.GOOS` 在 Android 上是 `android`，客户端与镜像索引都不认识 |
 | `daemon: make no mount syscalls on android` | `daemon/internal/unix_noeintr` 的 Android 版 `Mount` 返回 EPERM、`Unmount` 返回 EINVAL；共享 IPC 的 tmpfs 与递归只读挂载的探测改经它调用 | 这两处直接调用 `unix.Mount`。共享 IPC（`--ipc shareable`）因此报 EPERM，只读 bind 挂载退回非递归只读，与内核不支持 mount_setattr 时相同 |
-| `libnetwork/osl: keep sandboxes without network namespaces on android` | Android 版 `osl.Namespace` 不持有内核对象：记录 libnetwork 恢复的网卡、网关与路由，起始只有 Sentry 的 lo，`IPv6LoEnabled` 恒为真；默认 Namespace 代表 dockerd 自己的网络，`InvokeFunc` 就地执行；要改 Sentry 网络栈的操作（加网卡、设网关与路由、nftables）返回 NotImplemented。overlay 驱动不在 Android 上编译 | Linux 版用 bind mount 把网络命名空间固定到 sandbox 的 key，并经 netlink 进入命名空间配置；App 不能 mount，也不能创建或进入网络命名空间。容器的网络栈是 Sentry 的 netstack |
+| `libnetwork/osl: keep sandboxes without network namespaces on android` | Android 版 `osl.Namespace` 不持有内核对象：记录 libnetwork 恢复的网卡、网关与路由，起始只有 Sentry 的 lo，`IPv6LoEnabled` 恒为真；默认 Namespace 代表 dockerd 自己的网络，`InvokeFunc` 就地执行。overlay 驱动不在 Android 上编译。后面的 `libnetwork/osl: configure the network namespaces of tasks through the embedder on android` 实现了这里原本返回 NotImplemented 的网卡与路由操作，升级时两个提交合并 | Linux 版用 bind mount 把网络命名空间固定到 sandbox 的 key，并经 netlink 进入命名空间配置；App 不能 mount，也不能创建或进入网络命名空间。容器的网络栈是 Sentry 的 netstack |
 | `libcontainerd: create task bundles as the app identity on android` | 没有 user namespace 时，bundle 目录的属主取 `rootids.Pair`，Linux 上仍是 0:0 | 上游把新建的 bundle 目录 chown 成 0:0，App 做不到，任何 task 都创建失败 |
 | `listeners: stop listening on abstract sockets on android` | 只保留 App 私有目录里的文件 socket | adb forward 不传递半关闭，Mac 经抽象 socket 收不到 attach 的输出；抽象 socket 改由 engine 的 [API 隧道](overview.md#docker-api)提供 |
+| `libnetwork/ns: do not panic without netlink on android` | `ns.NlHandle` 返回每次请求单开 socket 的句柄，与 netlink 包级函数相同，请求以内核的错误失败 | App 不能打开 netlink socket，上游在第一次取句柄时 panic，例如地址池避开 on-link 路由时 |
+| `daemon: read no bridge addresses from netlink on android` | `ifaceAddrs` 移到单独文件，Android 版不返回地址，缺省 bridge 网络从缺省地址池取子网 | bridge 设备在调用方的网络里，netlink 看不到；上游读 docker0 的地址失败会让 dockerd 启动失败 |
+| `libnetwork: let the embedder register network drivers on android` | `libnetwork.SetDrivers` 设置的函数在 host 与 null 之后注册调用方的驱动，参数是 controller 的配置与 store | engine 在用户态实现 bridge 驱动，见[容器网络](overview.md#容器网络) |
+| `libnetwork/osl: configure the network namespaces of tasks through the embedder on android` | `osl.SetNetwork` 设置的 `Network` 按 task 进程的 `/proc/<pid>/ns/net` 打开网络命名空间；Namespace 把网卡移入其中并按 Linux 的规则命名，为网关、缺省路由和静态路由加路由，网卡取子网包含下一跳的那张，与内核相同。sandbox 里的 bridge、在 sandbox 里创建的网卡与网卡 sysctl 仍返回 NotImplemented | 容器的网络栈在 Sentry 里，只有调用方能改 |
+| `libnetwork: skip the DOCKER-USER chain on android` | Android 上用其他平台的空实现 | 这条链要用 iptables 程序创建，App 没有所需权限；Android 上网络的防火墙在调用方的网络里，没有用户链 |
+| `sysinfo: report IPv4 forwarding as enabled on android` | `IPv4ForwardingDisabled` 恒为假 | 容器流量不经过内核的 IP 转发，由调用方在用户态路由；App 看到的 `net.ipv4.ip_forward` 为 0，上游会对每个 bridge 网络的容器警告网络不可用 |
 
 ## platforms 补丁
 

@@ -21,7 +21,7 @@ flowchart LR
 
 | 输入 | 取值 |
 |---|---|
-| OCI annotation `dev.gvisor.flag.network` | `sandbox`（缺省）：lo 加经网关出网的 eth0；`none`：只有 lo。`host` 报错，App UID 不能接管 Android 网卡 |
+| OCI annotation `dev.gvisor.flag.network` | `sandbox`（缺省）：lo 加经网关出网的 eth0；`none`：只有 lo，运行时可以再[加入网卡](kernel-capabilities.md#加入的网卡)。`host` 报错，App UID 不能接管 Android 网卡 |
 | Mac CLI 全局 `--network sandbox\|none` | 写入新容器的这个 annotation；与配置中的不同值冲突时报错，见 [CLI](../ipc/runsc-grpc.md#命令与路径) |
 | `dev.rosetta.network.extra-nics` | 只能与 `none` 一起使用，eth0 的名字归网关，见[虚拟网卡](kernel-capabilities.md#虚拟网卡) |
 | `dev.rosetta.network.ports` | 只能与 `sandbox` 一起使用，见[发布端口](#发布端口) |
