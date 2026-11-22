@@ -187,11 +187,9 @@ func (r *Runtime) Start() (int32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("boot: init 的 HOME: %w", err)
 	}
-	r.rootMount.IncRef() // CreateProcess consumes the donated reference, including on error.
 	cgroupNS := r.Kernel.NewCgroupNamespace(ctx, r.Kernel.Cgroup2FS().RootCgroup(), r.UserNS)
 	defer cgroupNS.DecRef(ctx)
-	group, _, err := r.Kernel.CreateProcess(kernel.CreateProcessArgs{
-		Filename:         process.Args[0],
+	args := kernel.CreateProcessArgs{
 		Argv:             process.Args,
 		Envv:             environment,
 		WorkingDirectory: process.Cwd,
@@ -207,7 +205,13 @@ func (r *Runtime) Start() (int32, error) {
 		InitialCgroups:   groups,
 		ContainerID:      r.ID,
 		Origin:           kernel.OriginExec,
-	})
+	}
+	args.Filename, err = user.ResolveExecutablePath(ctx, &args)
+	if err != nil {
+		return 0, fmt.Errorf("boot: 解析 init 程序: %w", err)
+	}
+	r.rootMount.IncRef() // CreateProcess consumes the donated reference, including on error.
+	group, _, err := r.Kernel.CreateProcess(args)
 	if err != nil {
 		return 0, fmt.Errorf("boot: 创建 init task: %w", err)
 	}

@@ -34,7 +34,7 @@ App 示例使用 `<filesDir>/rootfs`。控制台运行命令前，App 作为调�
 
 层目录保存 OCI 层格式：App UID 不能创建 Linux overlayfs 用的 0:0 字符设备，删除 X 记为空的普通文件 `.wh.X`，由打开 [`OCIWhiteouts`](../gvisor/fork.md#补丁系列) 的 gVisor overlay 解释；`.wh.` 开头的名字对 guest 不存在，名字上限比宿主少 4。不透明目录是 decorfs 属性表里的 `trusted.overlay.opaque`。
 
-两种 rootfs 都与上游 runsc 相同：init 的工作目录不存在时由 Sentry 以 0755 创建，再按 `root.readonly` 设为只读。
+两种 rootfs 都与上游 runsc 相同：init 的工作目录不存在时由 Sentry 以 0755 创建，再按 `root.readonly` 设为只读；`process.args[0]` 不含 `/` 时，按 `process.env` 的 `PATH` 在 guest 里查找。
 
 进入 guest 后，安装工具通过普通 create/write/chmod/rename 等操作管理文件，沿用 decorfs 的创建、属性与名称语义。完整内容替换由创建临时文件、写入、rename 完成，不增加整文件字节参数或软件专用 FFI。
 
