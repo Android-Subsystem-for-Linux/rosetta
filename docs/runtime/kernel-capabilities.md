@@ -66,6 +66,18 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 网卡由原 netstack 的 NIC/link endpoint API 在 Sentry 内创建，不使用 Android 真实网卡、宿主 TUN、root 或额外服务。额外接口不配置外部地址/路由；lo 的 IPv4/IPv6 地址、路由和正常收发保持原行为。绑定到额外接口的 socket 不应收到经 lo 到达的数据。
 
+### 加入的网卡
+
+运行时可以把网卡加入容器的初始网络命名空间，对应 runc 运行时把 veth 的一端移入新建的网络命名空间。[容器引擎](../engine/overview.md#容器网络)用它接入 Docker 的 bridge 网络。
+
+| `IContainer` 方法 | 行为 |
+|---|---|
+| `addNetworkInterface(link, NetworkInterface)` | `link` 是已连接 `SOCK_DGRAM` socket 的一端，每个数据报是一个以太网帧，调用后归容器所有。Sentry 以 gVisor 的 fdbased 端点创建网卡，按消息设置名字、MAC、MTU 与地址，并为每个地址的子网加路由，与 Linux 添加地址时相同。名字已存在时返回 `EEXIST` |
+| `removeNetworkInterface(name)` | 移除加入的网卡及经它的路由，关闭 `link`；不能移除 lo 或 annotation 创建的网卡 |
+| `addRoute(Route)` / `removeRoute(Route)` | 经指定网卡的路由，网关可选；已有相同路由时返回 `EEXIST`，网卡不存在时返回 `ENODEV` |
+
+容器启动前的变更由 Sentry 记下，内核创建后、init 运行前按调用顺序生效，因为 Sentry 的内核在 start 时才创建，而 dockerd 在 task 创建后、启动前配置网络。用数据报 socket 是因为对端关闭时它不会变为可读；`SOCK_SEQPACKET` 在对端关闭后一直读到 EOF，fdbased 会空转且不能停止。
+
 初始网络命名空间的 `lo` 已启用。guest 创建的新网络命名空间只有一个尚未启用的 `lo`，应用通过 Netlink 设置 `IFF_UP` 时，由 netstack 配置 `127.0.0.1/8`、`::1/128` 和路由。回环网卡的 MTU 使用网络层字节数。恢复非初始网络命名空间时沿用上游策略，重建已启用、带默认地址的 `lo`。
 
 宿主转发通过 [容器 TCP AIDL](../ipc/binder.md#容器-tcp-连接) 调用 Sentry，由 Sentry 用 netstack 在初始 guest 网络命名空间连接 IPv4 回环端口。Unix socket 与 guest TCP 各方向的 EOF 独立传递，转发与网关的发布端口共用同一套双向复制。转发的 TCP 端点在 checkpoint 或内核关闭前回收。

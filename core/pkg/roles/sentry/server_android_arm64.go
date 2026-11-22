@@ -57,7 +57,8 @@ type Sentry struct {
 	finish    context.CancelFunc
 	stopping  bool
 	starting  bool
-	trace     *traceCapture // protected by mu
+	trace     *traceCapture   // protected by mu
+	network   []networkChange // protected by mu; kept until the kernel exists
 }
 
 func closeFDs(fds []int) {
@@ -244,6 +245,13 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 		s.mu.Unlock()
 		runtime.Close()
 		return fmt.Errorf("sentry: 启动竞争")
+	}
+	// Under the same lock as publishing the runtime, so a concurrent change
+	// either is kept here or reaches the published runtime.
+	if err := s.applyNetworkLocked(runtime); err != nil {
+		s.mu.Unlock()
+		runtime.Close()
+		return err
 	}
 	s.runtime, s.status = runtime, hostedpb.ContainerStatus_CONTAINER_CREATED
 	s.mu.Unlock()
@@ -531,7 +539,10 @@ func (s *Sentry) Stop() {
 		s.status = hostedpb.ContainerStatus_CONTAINER_STOPPED
 		s.exitCode = -1
 	}
+	pending := s.network
+	s.network = nil
 	s.mu.Unlock()
+	releaseNetwork(pending)
 	if hosted != nil {
 		hosted.BeginHostedShutdown()
 	}

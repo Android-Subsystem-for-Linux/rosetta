@@ -88,6 +88,7 @@ type Runtime struct {
 	decorfs      *decorfs.FilesystemType
 	initTG       *kernel.ThreadGroup
 	gateway      *gateway.Gateway
+	links        map[string]hostLink // protected by mu
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -327,6 +328,9 @@ func (r *Runtime) Close() {
 		if r.gateway != nil {
 			r.gateway.Close()
 		}
+		r.mu.Lock()
+		r.removeLinksLocked()
+		r.mu.Unlock()
 		ctx := r.Kernel.SupervisorContext()
 		if r.fdTable != nil {
 			r.fdTable.DecRef(ctx)

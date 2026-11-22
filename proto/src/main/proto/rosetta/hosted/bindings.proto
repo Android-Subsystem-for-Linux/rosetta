@@ -72,6 +72,26 @@ message ContainerStats {
   repeated NetworkInterfaceStats network_interfaces = 4;
 }
 
+// An Ethernet interface that the caller adds to the initial network namespace
+// of a container, as a runtime moves one end of a veth pair into a new network
+// namespace. The link that carries it is passed beside this message.
+message NetworkInterface {
+  string name = 1;
+  bytes mac = 2;
+  uint32 mtu = 3;
+  // Addresses in CIDR notation. Each also routes its subnet to the interface.
+  repeated string addresses = 4;
+}
+
+// A route in the initial network namespace of a container.
+message Route {
+  // CIDR notation.
+  string destination = 1;
+  // Empty for a route without a next hop.
+  string gateway = 2;
+  string interface = 3;
+}
+
 message NetworkInterfaceStats {
   string name = 1;
   uint64 rx_bytes = 2;

@@ -6,8 +6,10 @@ import com.github.rosetta.core.parcel.SharedByteStream
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.CpuFeatures
 import com.github.rosetta.proto.hosted.MemoryUsage
+import com.github.rosetta.proto.hosted.NetworkInterface
 import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.proto.hosted.ProfileRequest
+import com.github.rosetta.proto.hosted.Route
 import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.proto.hosted.TraceCreateRequest
 import com.github.rosetta.proto.hosted.TraceSessionList
@@ -72,4 +74,18 @@ internal abstract class SentryContainer : IContainer.Stub() {
 
     override fun connectLoopbackTcp(port: Int): ParcelFileDescriptor =
         callSentry { it.connectLoopbackTcp(port) }
+
+    // Binder hands the Sentry its own copy of the link.
+    override fun addNetworkInterface(
+        link: ParcelFileDescriptor,
+        config: ParcelProtobufMessage<NetworkInterface>,
+    ) = link.use { callSentry { it.addNetworkInterface(link, config) } }
+
+    override fun removeNetworkInterface(name: String) =
+        callSentry { it.removeNetworkInterface(name) }
+
+    override fun addRoute(route: ParcelProtobufMessage<Route>) = callSentry { it.addRoute(route) }
+
+    override fun removeRoute(route: ParcelProtobufMessage<Route>) =
+        callSentry { it.removeRoute(route) }
 }

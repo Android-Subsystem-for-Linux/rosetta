@@ -21,9 +21,11 @@ import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.proto.hosted.MemoryUsage
+import com.github.rosetta.proto.hosted.NetworkInterface
 import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.proto.hosted.ProfileRequest
 import com.github.rosetta.proto.hosted.Rootfs
+import com.github.rosetta.proto.hosted.Route
 import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.proto.hosted.TraceCreateRequest
 import com.github.rosetta.proto.hosted.TraceSessionList
@@ -293,6 +295,28 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun connectLoopbackTcp(port: Int): ParcelFileDescriptor = fromBinder {
             ParcelFileDescriptor.adoptFd(requireNative().connectLoopbackTCP(port.toLong()).toInt())
+        }
+
+        override fun addNetworkInterface(
+            link: ParcelFileDescriptor,
+            config: ParcelProtobufMessage<NetworkInterface>,
+        ) = fromBinder {
+            requireNative().addNetworkInterface(
+                config.protobuf().toByteArray(),
+                link.detachFd().toLong(),
+            )
+        }
+
+        override fun removeNetworkInterface(name: String) = fromBinder {
+            requireNative().removeNetworkInterface(name)
+        }
+
+        override fun addRoute(route: ParcelProtobufMessage<Route>) = fromBinder {
+            requireNative().addRoute(route.protobuf().toByteArray())
+        }
+
+        override fun removeRoute(route: ParcelProtobufMessage<Route>) = fromBinder {
+            requireNative().removeRoute(route.protobuf().toByteArray())
         }
 
         override fun exec(

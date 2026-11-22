@@ -4,8 +4,10 @@ import com.github.rosetta.proto.hosted.ContainerStats;
 import com.github.rosetta.proto.hosted.CpuFeatures;
 import com.github.rosetta.proto.hosted.ExecRequest;
 import com.github.rosetta.proto.hosted.MemoryUsage;
+import com.github.rosetta.proto.hosted.NetworkInterface;
 import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.proto.hosted.ProfileRequest;
+import com.github.rosetta.proto.hosted.Route;
 import com.github.rosetta.proto.hosted.SyscallCompatibility;
 import com.github.rosetta.proto.hosted.TraceCreateRequest;
 import com.github.rosetta.proto.hosted.TraceSessionList;
@@ -48,6 +50,10 @@ interface ISentry {
     ParcelProtobufMessage<CpuFeatures> cpuFeatures();
     ParcelProtobufMessage<SyscallCompatibility> syscallCompatibility(String os, String arch);
     ParcelFileDescriptor connectLoopbackTcp(int port);
+    void addNetworkInterface(in ParcelFileDescriptor link, in ParcelProtobufMessage<NetworkInterface> config);
+    void removeNetworkInterface(String name);
+    void addRoute(in ParcelProtobufMessage<Route> route);
+    void removeRoute(in ParcelProtobufMessage<Route> route);
     void setLogLevel(int level);
     IExecSession exec(in ParcelProtobufMessage<ExecRequest> request, in ParcelFileDescriptor[] stdio);
 }

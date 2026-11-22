@@ -7,8 +7,10 @@ import com.github.rosetta.proto.hosted.ContainerStats;
 import com.github.rosetta.proto.hosted.CpuFeatures;
 import com.github.rosetta.proto.hosted.ExecRequest;
 import com.github.rosetta.proto.hosted.MemoryUsage;
+import com.github.rosetta.proto.hosted.NetworkInterface;
 import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.proto.hosted.ProfileRequest;
+import com.github.rosetta.proto.hosted.Route;
 import com.github.rosetta.proto.hosted.SyscallCompatibility;
 import com.github.rosetta.proto.hosted.TraceCreateRequest;
 import com.github.rosetta.proto.hosted.TraceSessionList;
@@ -73,6 +75,16 @@ interface IContainer {
     ParcelProtobufMessage<SyscallCompatibility> syscallCompatibility(String os, String arch);
     /* 双向连接到 guest 127.0.0.1。调用方关闭 socket FD，可用 shutdown(SHUT_WR) 半关闭。 */
     ParcelFileDescriptor connectLoopbackTcp(int port);
+
+    /* 在初始网络命名空间加入一张以太网卡，对应运行时把 veth 的一端移入新的
+     * 网络命名空间。link 是已连接 SOCK_DGRAM socket 的一端，每个数据报是一个以太网帧，
+     * 调用后归容器所有。容器启动前的网卡与路由变更在内核创建时按顺序生效。 */
+    void addNetworkInterface(in ParcelFileDescriptor link, in ParcelProtobufMessage<NetworkInterface> config);
+    /* 移除 addNetworkInterface 加入的网卡及其路由。 */
+    void removeNetworkInterface(String name);
+    /* 初始网络命名空间的路由；已有相同路由时报错，与 RTM_NEWROUTE 带 NLM_F_EXCL 相同。 */
+    void addRoute(in ParcelProtobufMessage<Route> route);
+    void removeRoute(in ParcelProtobufMessage<Route> route);
     /* Sentry 日志级别，0 为 warning、1 为 info、2 为 debug。 */
     void setLogLevel(int level);
 
