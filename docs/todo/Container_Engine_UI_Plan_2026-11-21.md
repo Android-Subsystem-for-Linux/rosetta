@@ -81,10 +81,11 @@ engine 的 Go 包与 Kotlin 插件都在 core 里，app 只依赖 core。engine 
 | 组件 | 来源 | 维护方式 |
 |---|---|---|
 | moby | fork `docker-v29.10.0`，`third_party/moby` 子模块，`rosetta` 分支 | 与 gVisor 子模块相同：补丁最小、按主题提交，Android 专属代码用 `android` 构建标签放在新文件里 |
+| moby/sys 的 mount 模块 | fork `mount/v0.3.5`，`third_party/sys` 子模块，`rosetta` 分支 | App 的 seccomp 对 mount 与 umount2 直接终止进程；Android 版卸载按目标不是挂载点处理、挂载返回 EPERM，moby、BuildKit 的调用方不用改 |
 | containerd | 2.4.2 原样，经 moby 的 go.mod 引入 | 需要的改动放在 moby fork 的 embedded 包里：Android 版只注册上游 overlay snapshotter（不做 mount 探测）以及自写的 differ 和运行时插件 |
 | Arcane | 原版镜像 `getarcaneapp/manager`（有 arm64），界面阶段 fork 为 `third_party/arcane` 子模块的 `rosetta` 分支 | 只改前端的主题、移动端布局和 Rosetta 页面，功能不删，后端不改；fork 构建出的镜像随 APK 携带，首次启动时导入 |
 
-moby 补丁的范围（按需要逐项确认；已提交的见 [moby 与 platforms 分支](../engine/fork.md)，engine 的现状见[容器引擎](../engine/overview.md)）：
+moby 补丁的范围（按需要逐项确认；已提交的见 [moby、platforms 与 sys 分支](../engine/fork.md)，engine 的现状见[容器引擎](../engine/overview.md)）：
 
 | 位置 | 原因 |
 |---|---|

@@ -1,6 +1,6 @@
 # 容器引擎
 
-[文档目录](../README.md) · [moby 与 platforms 分支](fork.md) · [Supervisor 插件](../workers/management.md#supervisor-插件) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [moby、platforms 与 sys 分支](fork.md) · [Supervisor 插件](../workers/management.md#supervisor-插件) · [术语表](../guide/glossary.md)
 
 **engine 在 `:supervisor` 进程里运行移植的 dockerd（Docker 29.10），containerd 用上游的 embedded 模式跑在同一进程。Docker API、CLI 与 compose 看到的是原版 dockerd；每个 containerd task 是一个 Rosetta 容器，即一个 Sentry。** 宿主不能 mount、chown 或起 shim 进程，这些位置由 engine 注册的 containerd 插件和 [moby 分支](fork.md)的补丁替代。
 
@@ -45,6 +45,8 @@ engine 的状态在 `<filesDir>/engine/`：
 | `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd 的 socket 与插件状态 |
 
 dockerd 的固定参数是 `--feature embedded-containerd=true`、`--bridge none`、`--iptables=false`、`--ip6tables=false` 与 `--userland-proxy=false`：App 不能运行独立的 containerd，也没有 netlink、iptables 和 docker-proxy 程序。
+
+App 进程的 seccomp 对 mount(2) 与 umount2(2) 直接终止进程。dockerd 里的挂载都经 `moby/sys/mount` 与 `unix_noeintr` 的 [Android 实现](fork.md#sys-补丁)：卸载按目标不是挂载点处理，挂载返回 EPERM。`libgojni.so` 以 `exclude_graphdriver_btrfs`、`exclude_graphdriver_fuseoverlayfs`、`exclude_graphdriver_overlay2`、`exclude_graphdriver_zfs` 构建，这些 graphdriver 要在宿主 mount；镜像与容器层走 containerd 的 snapshotter，只有 vfs graphdriver 保留。
 
 ## Docker API
 
@@ -104,6 +106,7 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 | `docker version`、`info`、`pull`、`images` | 可用 |
 | 容器启动 | libnetwork 的 Linux sandbox 要创建网络命名空间并调用 umount2，App 的 seccomp 会因此终止 `:supervisor` 进程；需要 Android 版的 sandbox 实现 |
 | 网络驱动 | 只注册 host 与 null；bridge、端口发布与内嵌 DNS 不可用 |
+| 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |
 | `-t`、exec、top、stats、update、checkpoint | task 运行时返回 `ErrNotImplemented` |
 | `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |
 | commit、export、cp | differ 的 `Compare` 与宿主侧的合并视图未实现 |

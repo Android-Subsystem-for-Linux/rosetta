@@ -1,8 +1,10 @@
-# moby 与 platforms 分支
+# moby、platforms 与 sys 分支
 
 [文档目录](../README.md) · [gVisor 分支](../gvisor/fork.md) · [术语表](../guide/glossary.md)
 
-**`third_party/moby` 是 moby（Docker Engine）的分支，`third_party/platforms` 是 containerd/platforms 的分支，工作分支都是 `rosetta`。补丁只放 Android 应用做不到的地方：没有 root、不能 chown、不能 mount、不能起 shim 进程。Linux 上的行为保持上游原样。**
+**`third_party/moby` 是 moby（Docker Engine）的分支，`third_party/platforms` 是 containerd/platforms 的分支，`third_party/sys` 是 moby/sys 的分支，工作分支都是 `rosetta`。补丁只放 Android 应用做不到的地方：没有 root、不能 chown、不能 mount、不能起 shim 进程。Linux 上的行为保持上游原样。**
+
+App 进程的 seccomp 过滤器对 mount(2) 与 umount2(2) 直接终止进程，而不是返回错误，所以 Android 上任何代码路径都不能发出这两个系统调用；上游假定它们在无权限时返回 EPERM。
 
 Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go` 文件。所以补丁把要替换的 Linux 实现加上 `!android`，Android 版本放在新的 `_android.go` 文件里，调用点不感知平台。
 
@@ -10,8 +12,9 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 9 个提交 |
+| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 10 个提交 |
 | `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
+| `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
 
 ## moby 补丁系列
 
@@ -28,6 +31,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `daemon: run containers from snapshot mounts on android` | 不在宿主 mount 容器的读写层：`snapshotter.Mounter` 返回可写层目录（overlay 的 upperdir 或 bind 的源目录），init 层直接写可写层目录；containerd 的容器记录带上 snapshotter 与 snapshot key，tasks 服务据此把 mount 列表交给运行时；不在宿主创建工作目录 | App 不能 mount。与 nerdctl 相同，mount 列表随 task 交给运行时，overlay 由运行时组装，工作目录由运行时创建 |
 | `builder-next: use the stub executor on android` | BuildKit 用其他平台的占位执行器 | 上游执行器经 runc 运行构建步骤，找不到 runc 时 daemon 无法启动；没有 RUN 的构建可用，RUN 步骤报未实现 |
 | `daemon: report linux as the container OS on android` | 新常量 `daemon/internal/platform.OS`：Android 上为 `linux`，其余平台为 `runtime.GOOS`；info、version、镜像平台匹配、拉取、导入、commit、构建与 stats 改用它 | 容器和镜像都是 Linux 的；`runtime.GOOS` 在 Android 上是 `android`，客户端与镜像索引都不认识 |
+| `daemon: make no mount syscalls on android` | `daemon/internal/unix_noeintr` 的 Android 版 `Mount` 返回 EPERM、`Unmount` 返回 EINVAL；共享 IPC 的 tmpfs 与递归只读挂载的探测改经它调用 | 这两处直接调用 `unix.Mount`。共享 IPC（`--ipc shareable`）因此报 EPERM，只读 bind 挂载退回非递归只读，与内核不支持 mount_setattr 时相同 |
 
 ## platforms 补丁
 
@@ -35,10 +39,16 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 |---|---|---|
 | `Use linux as the default OS on android` | `DefaultSpec`、OS 规范化和只写架构时的 `Parse` 在 Android 上取 `linux` | moby 与 containerd 用默认平台选择镜像清单；上游取 `runtime.GOOS`，在 Android 上匹配不到任何 Linux 镜像 |
 
+## sys 补丁
+
+| 提交 | 内容 | 原因 |
+|---|---|---|
+| `mount: do not call mount(2) or umount2(2) on android` | Android 上 `Unmount` 与 `RecursiveUnmount` 返回 nil，与目标不是挂载点时相同；`Mount` 及 `MakePrivate` 等传播类型调用返回 EPERM，与无权限进程相同 | App 进程自己不可能有挂载。moby、BuildKit 与 go-archive 清理容器、删除目录和卷时都经这个包卸载，例如容器退出时的 `UnmountIpcMount` 与 `docker rm` 的 `EnsureRemoveAll` |
+
 ## 升级
 
 1. 在 moby 子模块里以新的 `docker-v*` tag 为基新建分支，按上表顺序逐个 cherry-pick，解决冲突时保持每个提交的主题不变。
-2. 以新 moby go.mod 要求的 `containerd/platforms` 版本为基重放 platforms 补丁。
+2. 以新 moby go.mod 要求的 `containerd/platforms` 与 `moby/sys/mount` 版本为基分别重放 platforms 与 sys 补丁。
 3. 在子模块里分别以 `GOOS=linux` 和 `GOOS=android GOARCH=arm64 CGO_ENABLED=1` 运行 `go build ./daemon/... ./cmd/dockerd`。
 4. 在引用这两个子模块的 Go 模块里运行 `go mod tidy`，跑 `./gradlew qualityCheck --warning-mode fail` 与设备验收。
 5. 子模块指针与 go.mod 的变化放在同一个主仓提交里；旧分支在子模块里保留为 `backup/*`。

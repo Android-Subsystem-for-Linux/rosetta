@@ -348,7 +348,15 @@ androidComponents {
                 goToolsDirectory.get().file("gomobile").asFile,
                 "bind",
                 "-target", "android/arm64", "-androidapi", "26",
-                "-tags", "rosetta_mobile_assets",
+                // The excluded graphdrivers mount on the host, which an app cannot do.
+                "-tags",
+                listOf(
+                    "rosetta_mobile_assets",
+                    "exclude_graphdriver_btrfs",
+                    "exclude_graphdriver_fuseoverlayfs",
+                    "exclude_graphdriver_overlay2",
+                    "exclude_graphdriver_zfs",
+                ).joinToString(","),
                 "-javapkg", "com.github.rosetta.core.gobind",
                 "-ldflags", linkerFlags,
                 "-o", aarFile.get().asFile,

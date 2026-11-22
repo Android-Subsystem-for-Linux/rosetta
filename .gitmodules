@@ -16,3 +16,7 @@
 	path = third_party/platforms
 	url = https://github.com/LukeXeon/platforms.git
 	branch = rosetta
+[submodule "third_party/sys"]
+	path = third_party/sys
+	url = https://github.com/LukeXeon/sys.git
+	branch = rosetta

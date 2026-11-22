@@ -309,6 +309,7 @@ replace (
 	github.com/moby/moby/api => ../third_party/moby/api
 	github.com/moby/moby/client => ../third_party/moby/client
 	github.com/moby/moby/v2 => ../third_party/moby
+	github.com/moby/sys/mount => ../third_party/sys/mount
 	gvisor.dev/gvisor => ../third_party/gvisor
 )
 
