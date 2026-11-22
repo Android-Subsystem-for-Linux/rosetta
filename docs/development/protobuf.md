@@ -19,7 +19,7 @@ flowchart TB
 
 `:proto` 是普通 Android library 模块，只承载生成协议与运行依赖；compileSdk/minSdk 沿用 gradle.properties。schema 使用默认 src/main/proto，产物使用默认 proto/build；Protobuf 插件负责标准生成源码与任务接入，不手工注册 IDE 目录。Buf 的输入根同为 src/main/proto，构建副本不在输入范围内。Go 输出到 core/api，由 `:core:generateGoProto` 生成，不随源码提交；直接用 `go build` 前先运行一次 `:core:generateGoSources`，见[生成物](building.md#生成物)。生成代码不手改。
 
-`:core` 通过普通 Gradle 任务构建锁定的 Go 工具、执行 Buf，再按变体调用上游 gomobile；工具二进制位于 core/build/go-tools，产物位于 core/build/gomobile/<variant>，均由 clean 清理。Go 缓存、GOPATH 和临时目录继承调用环境及 Go 默认配置。Java、JNI 和 consumer ProGuard 从生产任务的 Provider 获取输入，Java/JNI 使用 AGP 公开生成源码 API 接入。发布参数见[发布构建](building.md#发布构建)。
+`:core` 通过普通 Gradle 任务构建锁定的 Go 工具并执行 Buf；`:gobind` 构建 gomobile 并按变体调用它。工具二进制位于各模块的 build/go-tools，绑定产物位于 gobind/build/gomobile/<variant>，均由 clean 清理。Go 缓存、GOPATH 和临时目录继承调用环境及 Go 默认配置。Java、JNI 和 consumer ProGuard 从生产任务的 Provider 获取输入，Java/JNI 使用 AGP 公开生成源码 API 接入。发布参数见[发布构建](building.md#发布构建)。
 
 每次构建调用 Go/gomobile，由 Go 模块解析源码依赖并复用编译缓存；Gradle 只管理命令顺序及 Android 产物交付，不另行扫描 Go/gVisor 源码或判断是否跳过 Go 构建。
 

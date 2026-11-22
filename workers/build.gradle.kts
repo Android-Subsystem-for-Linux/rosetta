@@ -51,7 +51,8 @@ tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
     .configureEach { outputs.upToDateWhen { false } }
 
 dependencies {
-    /* core 提供 gomobile 生成的 Java 类和唯一 libgojni.so。 */
+    /* gobind 提供 gomobile 生成的 Java 类和唯一 libgojni.so；core 提供 Go 读取的 APK 资源。 */
+    implementation(project(":gobind"))
     implementation(project(":core"))
     api(project(":proto")) // AIDL exposes generated types as ParcelProtobufMessage arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定

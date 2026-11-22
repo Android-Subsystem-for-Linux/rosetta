@@ -7,7 +7,8 @@
 ```mermaid
 flowchart TB
     App["app · UI / 业务调用方"] --> W["workers · Kotlin/AIDL<br/>Supervisor / RunscEdgeProvider<br/>WorkerService / 角色"]
-    W --> Core["core · Go / gVisor<br/>sentry / decorfs"]
+    W --> Bind["gobind · gomobile<br/>唯一 libgojni.so"]
+    Bind --> Core["core · Go / gVisor<br/>sentry / decorfs"]
     W --> Shim["shim · Rust<br/>executor 执行端"]
     Shim --- X["xta64 · Rust + Box64<br/>x64 兼容层"]
     Proto["proto · 单源 schema"] --> JVM[":proto · JVM PB / gRPC 生成"]
@@ -25,6 +26,7 @@ flowchart TB
 | `workers/` | Kotlin/AIDL | Supervisor、RunscEdgeProvider、WorkerService 进程层与角色、`supervisor.db` 与 `cache.db` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
 | `core/` | Go | gVisor 接入、sentry 角色、decorfs、Resources、hosted 接缝与 Mac 上的 `runsc` |
+| `gobind/` | Go | 一个 App 只有一个 Go 运行时：把所有导出的 Go 包一次绑定成 `libgojni.so` 与 `com.github.rosetta.gobind` 下的 Java 类，并固定 gomobile 版本；`gobind/bind` 放只服务绑定的导出，见 [Kotlin ↔ Go](../ipc/native-bindings.md) |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |
 | `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，见 [xta64](../x64/xta64.md) |
 | `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，见 [Protobuf 生成](../development/protobuf.md) |
@@ -51,7 +53,6 @@ flowchart TB
 | `core/pkg/hosted/{host,proxy,control}` | 宿主与地址空间代理，不识别 Worker 组件槽 |
 | `core/pkg/hosted/files` | 映射 FD 关联，执行端对应 `runtime::files`，见[映射文件](../ipc/mapping-files.md) |
 | `core/assets` | Resources/ResourceManager；Sentry 选择挂载点，decorfs 提供通用只读目录挂载，见[运行资源](../runtime/assets.md) |
-| `core/bind/roles_android_arm64.go` | gomobile 导出，见 [Kotlin ↔ Go](../ipc/native-bindings.md) |
 | `core/cmd/runsc` | Mac 命令行，见 [runsc 接入](../ipc/runsc-grpc.md) |
 
 ## KSP 的职责
