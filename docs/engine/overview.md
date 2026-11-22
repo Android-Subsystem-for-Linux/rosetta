@@ -30,9 +30,9 @@ flowchart LR
 | 项目 | 做法 |
 |---|---|
 | 位置 | 都在 [core](../architecture/modules.md#顶层模块)：Go 包 `core/pkg/engine` 与 Sentry 一起绑定进唯一的 `libgojni.so`；Kotlin 的 `EnginePlugin` 以 `@AutoService(SupervisorPlugin::class)` 注册，名字为 `engine` |
-| 启动与关闭 | Supervisor 加载插件时调用 `Engine.start`；插件关闭时 `Daemon.stop` 取消 dockerd 的 context 并等它退出，容器不随之停止 |
-| 每个进程一次 | dockerd 与 containerd 注册进程级的全局状态（插件表、指标），同一进程第二次 `Engine.start` 返回错误 |
-| 日志 | logrus 的条目经 `engine.Logger` 写入 logcat，标签 `dockerd`，级别按 android.util.Log 映射 |
+| 启动与关闭 | Supervisor 加载插件时调用 `bind.EngineStart`；插件关闭时 `Daemon.stop` 取消 dockerd 的 context 并等它退出，容器不随之停止 |
+| 每个进程一次 | dockerd 与 containerd 注册进程级的全局状态（插件表、指标），同一进程第二次 `bind.EngineStart` 返回错误 |
+| 日志 | logrus 的条目由 engine 用 cgo 的 `__android_log_write` 直接写入 logcat，标签 `dockerd`，级别按 android.util.Log 映射 |
 | 平台 | containerd 报告 `linux/arm64` 与 `linux/amd64`；x86_64 镜像由 Sentry 经 [xta64](../x64/xta64.md) 运行 |
 | 版本 | 与上游构建相同，链接时写入 `dockerversion`：Version 是 moby 分支所基于的 `docker-v*` tag，GitCommit 与 BuildTime 是分支当前提交的短哈希和提交时间 |
 

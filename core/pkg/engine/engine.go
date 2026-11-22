@@ -24,12 +24,6 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Logger receives the daemon log, one entry per call.
-type Logger interface {
-	// Log writes an entry with an android.util.Log priority.
-	Log(priority int32, entry string)
-}
-
 // Host runs the Rosetta containers that back containerd tasks. Container IDs
 // are Rosetta container IDs. FDs passed to Host belong to the callee.
 type Host interface {
@@ -78,8 +72,8 @@ var started atomic.Bool
 // apiSocket names the abstract Unix socket where "adb forward" clients tunnel
 // the Docker API, see apiTunnel. platformList is the comma-separated OCI
 // platforms that host can run, such as "linux/arm64,linux/amd64". The daemon
-// log goes to logger.
-func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logger) (*Daemon, error) {
+// log goes to logcat under the dockerd tag.
+func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, error) {
 	var supported []ocispec.Platform
 	for _, p := range strings.Split(platformList, ",") {
 		platform, err := platforms.Parse(p)
@@ -104,7 +98,7 @@ func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logg
 		_ = files.Close()
 		return nil, err
 	}
-	log.L.Logger.AddHook(logHook{logger})
+	log.L.Logger.AddHook(logHook{})
 	run := filepath.Join(root, "run")
 	tunnel, err := startAPITunnel(apiSocket, filepath.Join(run, "docker.sock"))
 	if err != nil {
@@ -205,16 +199,16 @@ func (d *Daemon) ContainerExited(containerID string, code int32) {
 	d.runtime.exited(containerID, uint32(code))
 }
 
-type logHook struct{ logger Logger }
+type logHook struct{}
 
 func (logHook) Levels() []logrus.Level { return logrus.AllLevels }
 
-func (h logHook) Fire(entry *logrus.Entry) error {
+func (logHook) Fire(entry *logrus.Entry) error {
 	line, err := entry.String()
 	if err != nil {
 		return err
 	}
-	h.logger.Log(androidPriority(entry.Level), strings.TrimSuffix(line, "\n"))
+	logWrite(androidPriority(entry.Level), strings.TrimSuffix(line, "\n"))
 	return nil
 }
 

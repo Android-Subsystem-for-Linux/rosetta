@@ -4,11 +4,9 @@ import android.content.Context
 import android.os.Binder
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.util.Log
+import com.github.rosetta.core.gobind.bind.Bind
 import com.github.rosetta.core.gobind.engine.Daemon
-import com.github.rosetta.core.gobind.engine.Engine
 import com.github.rosetta.core.gobind.engine.Host
-import com.github.rosetta.core.gobind.engine.Logger
 import com.github.rosetta.core.parcel.ContainerParams
 import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.proto.hosted.NetworkInterface
@@ -32,13 +30,12 @@ class EnginePlugin : SupervisorPlugin {
     override suspend fun start(context: Context, supervisor: ISupervisor): IBinder {
         val host = ContainerHost(supervisor)
         val started = withContext(Dispatchers.IO) {
-            Engine.start(
+            Bind.engineStart(
                 File(context.filesDir, "engine").path,
                 context.dataDir.path,
                 "${context.packageName}.docker",
                 PLATFORMS,
                 host,
-                DaemonLog,
             )
         }
         host.daemon = started
@@ -109,12 +106,6 @@ class EnginePlugin : SupervisorPlugin {
 
         private fun container(containerID: String): IContainer =
             requireNotNull(supervisor.getContainer(containerID)) { "容器不存在: $containerID" }
-    }
-
-    private object DaemonLog : Logger {
-        override fun log(priority: Int, entry: String) {
-            Log.println(priority, "dockerd", entry)
-        }
     }
 
     private companion object {

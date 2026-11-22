@@ -53,9 +53,9 @@ flowchart TB
 
 `ConnectLoopbackTCP(port)` 的端口是 `int64`，返回双向 Unix socket 的 FD 和错误。Sentry 完成 guest TCP 连接后才交付 FD，Kotlin 通过 `adoptFd` 转交给 [Binder 调用方](binder.md#容器-tcp-连接)。
 
-### engine
+### EngineStart
 
-`Engine.start` 在 `:supervisor` 进程启动 dockerd，见[容器引擎](../engine/overview.md)。
+`bind.EngineStart` 在 `:supervisor` 进程启动 dockerd，见[容器引擎](../engine/overview.md)。
 
 | 参数 | Go 类型 / Kotlin 类型 | 含义 |
 |---|---|---|
@@ -64,8 +64,9 @@ flowchart TB
 | apiSocket | string / String | [Docker API 隧道](../engine/overview.md#docker-api)的抽象 socket 名 |
 | platformList | string / String | 逗号分隔的 OCI 平台，如 `linux/arm64,linux/amd64`；gomobile 不支持 `[]string` |
 | host | engine.Host / 生成接口 | Kotlin 实现，把 containerd task 映射到 `ISupervisor`/`IContainer` |
-| logger | engine.Logger / 生成接口 | 接收 dockerd 日志，`Log(priority, entry)` 的 priority 是 android.util.Log 的级别 |
 | 返回结果 | *engine.Daemon，error / 生成对象，异常 | `Stop()` 关闭 dockerd；`ContainerExited(containerID, code)` 报告 init 进程退出 |
+
+dockerd 的日志不经过 Kotlin：engine 在 Go 内用 cgo 的 `__android_log_write` 直接写 logcat，标签 `dockerd`，优先级按 android.util.Log 映射。
 
 `engine.Host` 由 Go 同步调用，Kotlin 的异常回到 Go 成为 error：
 

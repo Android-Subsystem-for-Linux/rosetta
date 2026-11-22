@@ -1,6 +1,6 @@
 //go:build android && arm64 && cgo
 
-// Package bind exposes the Worker role bootstraps to gomobile.
+// Package bind exposes the Go entry points that Kotlin calls through gomobile.
 package bind
 
 import (
