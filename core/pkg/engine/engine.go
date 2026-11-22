@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/LukeXeon/rosetta/core/pkg/engine/internal/network"
+	"github.com/LukeXeon/rosetta/core/pkg/logcat"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
@@ -199,6 +200,9 @@ func (d *Daemon) ContainerExited(containerID string, code int32) {
 	d.runtime.exited(containerID, uint32(code))
 }
 
+// daemonLog carries dockerd's logrus entries to logcat.
+var daemonLog = logcat.New("dockerd")
+
 type logHook struct{}
 
 func (logHook) Levels() []logrus.Level { return logrus.AllLevels }
@@ -208,22 +212,22 @@ func (logHook) Fire(entry *logrus.Entry) error {
 	if err != nil {
 		return err
 	}
-	logWrite(androidPriority(entry.Level), strings.TrimSuffix(line, "\n"))
+	daemonLog.Write(androidPriority(entry.Level), strings.TrimSuffix(line, "\n"))
 	return nil
 }
 
-// androidPriority maps a logrus level to android.util.Log's DEBUG..ASSERT.
+// androidPriority maps a logrus level to an android.util.Log priority.
 func androidPriority(level logrus.Level) int32 {
 	switch level {
 	case logrus.TraceLevel, logrus.DebugLevel:
-		return 3
+		return logcat.Debug
 	case logrus.InfoLevel:
-		return 4
+		return logcat.Info
 	case logrus.WarnLevel:
-		return 5
+		return logcat.Warn
 	case logrus.ErrorLevel:
-		return 6
+		return logcat.Error
 	default:
-		return 7
+		return logcat.Fatal
 	}
 }

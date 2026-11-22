@@ -52,6 +52,7 @@ flowchart TB
 | `core/bind` | 只服务 gomobile 绑定的导出，见 [Kotlin ↔ Go](../ipc/native-bindings.md) |
 | `core/pkg/roles/sentry` | sentry 角色 |
 | `core/pkg/engine` | 容器引擎：进程内的 dockerd、differ、task 运行时与 bridge 网络，见[容器引擎](../engine/overview.md) |
+| `core/pkg/logcat` | Go 侧写 Android 日志缓冲的唯一包装：Sentry 的 gVisor 日志与 engine 的 dockerd 日志 |
 | `core/pkg/sentry/fsimpl/decorfs` | [decorfs](../storage/decorfs/overview.md) |
 | `core/pkg/sentry/gateway` | 容器 eth0 的 NAT 网关、DNS 与发布端口，见[容器网络](../runtime/network.md) |
 | `core/pkg/hosted/{host,proxy,control}` | 宿主与地址空间代理，不识别 Worker 组件槽 |
