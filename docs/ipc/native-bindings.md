@@ -53,6 +53,29 @@ flowchart TB
 
 `ConnectLoopbackTCP(port)` 的端口是 `int64`，返回双向 Unix socket 的 FD 和错误。Sentry 完成 guest TCP 连接后才交付 FD，Kotlin 通过 `adoptFd` 转交给 [Binder 调用方](binder.md#容器-tcp-连接)。
 
+### engine
+
+`Engine.start` 在 `:supervisor` 进程启动 dockerd，见[容器引擎](../engine/overview.md)。
+
+| 参数 | Go 类型 / Kotlin 类型 | 含义 |
+|---|---|---|
+| root | string / String | engine 的状态目录 `<filesDir>/engine` |
+| dataDir | string / String | App 数据目录；解层器经 decorfs 写入与 Sentry 共用的 `filesystem/` |
+| apiSocket | string / String | Docker API 的抽象 socket 名 |
+| platformList | string / String | 逗号分隔的 OCI 平台，如 `linux/arm64,linux/amd64`；gomobile 不支持 `[]string` |
+| host | engine.Host / 生成接口 | Kotlin 实现，把 containerd task 映射到 `ISupervisor`/`IContainer` |
+| logger | engine.Logger / 生成接口 | 接收 dockerd 日志，`Log(priority, entry)` 的 priority 是 android.util.Log 的级别 |
+| 返回结果 | *engine.Daemon，error / 生成对象，异常 | `Stop()` 关闭 dockerd；`ContainerExited(containerID, code)` 报告 init 进程退出 |
+
+`engine.Host` 由 Go 同步调用，Kotlin 的异常回到 Go 成为 error：
+
+| 方法 | 参数与结果 |
+|---|---|
+| Create | containerID、specJSON（OCI 原文）、rootfs（编码的 hosted `Rootfs`，即 task 的 snapshot mount 列表） |
+| Start | containerID 与 stdin/stdout/stderr 三个 FD（int64），FD 归 Kotlin，用 `adoptFd` 接管；返回 Sentry PID |
+| Signal | containerID、signal、all（是否发给全部进程） |
+| Pause / Resume / Delete | containerID |
+
 [Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [ParcelProtobufMessage](binder.md#消息传输)交付生成的消息对象。
 
 ## 批量方法

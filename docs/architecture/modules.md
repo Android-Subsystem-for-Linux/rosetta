@@ -7,7 +7,10 @@
 ```mermaid
 flowchart TB
     App["app · UI / 业务调用方"] --> W["workers · Kotlin/AIDL<br/>Supervisor / RunscEdgeProvider<br/>WorkerService / 角色"]
-    W --> Bind["gobind · gomobile<br/>唯一 libgojni.so"]
+    App --> E["engine · Go + Kotlin<br/>dockerd / containerd 插件<br/>Supervisor 插件"]
+    E --> W
+    E --> Bind
+    W --> Bind["gobind · gomobile<br/>把 core 与 engine 的 Go 包<br/>绑定成唯一 libgojni.so"]
     Bind --> Core["core · Go / gVisor<br/>sentry / decorfs"]
     W --> Shim["shim · Rust<br/>executor 执行端"]
     Shim --- X["xta64 · Rust + Box64<br/>x64 兼容层"]
@@ -26,6 +29,7 @@ flowchart TB
 | `workers/` | Kotlin/AIDL | Supervisor、RunscEdgeProvider、WorkerService 进程层与角色、`supervisor.db` 与 `cache.db` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
 | `core/` | Go | gVisor 接入、sentry 角色、decorfs、Resources、hosted 接缝与 Mac 上的 `runsc` |
+| `engine/` | Go + Kotlin | 容器引擎：移植的 dockerd 与 embedded containerd、engine 注册的 containerd 插件，以及接入 Supervisor 的 `EnginePlugin`；只用公开的 `ISupervisor`/`IContainer`，见[容器引擎](../engine/overview.md) |
 | `gobind/` | Go | 一个 App 只有一个 Go 运行时：把所有导出的 Go 包一次绑定成 `libgojni.so` 与 `com.github.rosetta.gobind` 下的 Java 类，并固定 gomobile 版本；`gobind/bind` 放只服务绑定的导出，见 [Kotlin ↔ Go](../ipc/native-bindings.md) |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |
 | `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，见 [xta64](../x64/xta64.md) |

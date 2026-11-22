@@ -118,6 +118,7 @@ androidComponents {
                 "./bind",
                 "github.com/LukeXeon/rosetta/core/pkg/hosted/proxy",
                 "github.com/LukeXeon/rosetta/core/pkg/roles/sentry",
+                "github.com/LukeXeon/rosetta/engine",
             )
         }
         val sources = tasks.register("explode${cap}GobindSources", ExplodeGobindSources::class) {

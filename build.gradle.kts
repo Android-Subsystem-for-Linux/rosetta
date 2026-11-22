@@ -244,7 +244,7 @@ tasks.register<GoRun>("systrapSync") {
 tasks.register("qualityFormat") {
     group = "formatting"
     description = "Format handwritten Kotlin, Gradle scripts, Go and Rust sources."
-    dependsOn("ktlintFormat", ":core:goFormat", ":gobind:goFormat", rustFormat)
+    dependsOn("ktlintFormat", ":core:goFormat", ":engine:goFormat", ":gobind:goFormat", rustFormat)
 }
 
 tasks.register("qualityCheck") {
@@ -254,6 +254,7 @@ tasks.register("qualityCheck") {
         "ktlintCheck",
         rustLint,
         ":core:goLint",
+        ":engine:goLint",
         ":gobind:goLint",
         ":core:goTest",
         ":shim:cargoTest",
@@ -262,6 +263,7 @@ tasks.register("qualityCheck") {
         ":app:lintDebug",
         ":workers:lintDebug",
         ":core:lintDebug",
+        ":engine:lintDebug",
         ":gobind:lintDebug",
         ":proto:lintDebug",
     )

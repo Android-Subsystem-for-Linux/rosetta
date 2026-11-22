@@ -1,0 +1,188 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	eventstypes "github.com/containerd/containerd/api/events"
+	"github.com/containerd/containerd/v2/core/events"
+	"github.com/containerd/containerd/v2/core/runtime"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/protobuf"
+	"github.com/containerd/containerd/v2/plugins"
+	"github.com/containerd/errdefs"
+	"github.com/containerd/log"
+	"github.com/containerd/plugin"
+	"github.com/containerd/plugin/registry"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+)
+
+// taskRuntime is containerd's task runtime, the RuntimePluginV2 "task" that
+// the tasks service drives. Where containerd starts a shim process that runs
+// runc, each task here is a Rosetta container run by Host, and the runtime
+// publishes the task events that a shim would.
+type taskRuntime struct {
+	host      Host
+	publisher events.Publisher
+
+	mu sync.Mutex
+	// tasks is keyed by Rosetta container ID, which encodes the namespace.
+	tasks map[string]*task
+}
+
+func registerTaskRuntime(host Host, supported []ocispec.Platform) *taskRuntime {
+	rt := &taskRuntime{host: host, tasks: make(map[string]*task)}
+	registry.Register(&plugin.Registration{
+		Type:     plugins.RuntimePluginV2,
+		ID:       "task",
+		Requires: []plugin.Type{plugins.EventPlugin},
+		InitFn: func(ic *plugin.InitContext) (any, error) {
+			ic.Meta.Platforms = append(ic.Meta.Platforms, supported...)
+			ep, err := ic.GetSingle(plugins.EventPlugin)
+			if err != nil {
+				return nil, err
+			}
+			rt.publisher = ep.(events.Publisher)
+			return rt, nil
+		},
+	})
+	return rt
+}
+
+// containerID returns the Rosetta container ID of a task. Task IDs are unique
+// only within a containerd namespace.
+func containerID(namespace, taskID string) string {
+	return namespace + ":" + taskID
+}
+
+func (rt *taskRuntime) ID() string {
+	return plugins.RuntimePluginV2.String() + ".task"
+}
+
+func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.CreateOpts) (runtime.Task, error) {
+	namespace, err := namespaces.NamespaceRequired(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Checkpoint != "" {
+		return nil, fmt.Errorf("task %s: restoring a checkpoint: %w", taskID, errdefs.ErrNotImplemented)
+	}
+	if opts.IO.Terminal {
+		return nil, fmt.Errorf("task %s: terminal: %w", taskID, errdefs.ErrNotImplemented)
+	}
+	rootfs, err := encodeRootfs(opts.Rootfs)
+	if err != nil {
+		return nil, fmt.Errorf("task %s: %w", taskID, err)
+	}
+	t := &task{
+		runtime:   rt,
+		namespace: namespace,
+		id:        taskID,
+		container: containerID(namespace, taskID),
+		io:        opts.IO,
+		status:    runtime.CreatedStatus,
+		exited:    make(chan struct{}),
+	}
+	rt.mu.Lock()
+	if _, ok := rt.tasks[t.container]; ok {
+		rt.mu.Unlock()
+		return nil, fmt.Errorf("task %s: %w", taskID, errdefs.ErrAlreadyExists)
+	}
+	rt.tasks[t.container] = t
+	rt.mu.Unlock()
+	if err := t.create(opts.Spec.GetValue(), rootfs); err != nil {
+		rt.remove(t)
+		return nil, fmt.Errorf("task %s: %w", taskID, err)
+	}
+	rt.publish(ctx, runtime.TaskCreateEventTopic, &eventstypes.TaskCreate{
+		ContainerID: taskID,
+		IO:          &eventstypes.TaskIO{Stdin: opts.IO.Stdin, Stdout: opts.IO.Stdout, Stderr: opts.IO.Stderr},
+	})
+	return t, nil
+}
+
+func (rt *taskRuntime) Get(ctx context.Context, taskID string) (runtime.Task, error) {
+	namespace, err := namespaces.NamespaceRequired(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	t, ok := rt.tasks[containerID(namespace, taskID)]
+	if !ok {
+		return nil, fmt.Errorf("task %s: %w", taskID, errdefs.ErrNotFound)
+	}
+	return t, nil
+}
+
+func (rt *taskRuntime) Tasks(ctx context.Context, all bool) ([]runtime.Task, error) {
+	namespace, _ := namespaces.Namespace(ctx)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var result []runtime.Task
+	for _, t := range rt.tasks {
+		if all || t.namespace == namespace {
+			result = append(result, t)
+		}
+	}
+	return result, nil
+}
+
+func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit, error) {
+	value, err := rt.Get(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	t := value.(*task)
+	if err := rt.host.Delete(t.container); err != nil {
+		return nil, fmt.Errorf("task %s: %w", taskID, err)
+	}
+	rt.remove(t)
+	exit := t.exitOrNow()
+	rt.publish(ctx, runtime.TaskDeleteEventTopic, &eventstypes.TaskDelete{
+		ContainerID: taskID,
+		Pid:         exit.Pid,
+		ExitStatus:  exit.Status,
+		ExitedAt:    protobuf.ToTimestamp(exit.Timestamp),
+	})
+	return exit, nil
+}
+
+func (rt *taskRuntime) remove(t *task) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.tasks[t.container] == t {
+		delete(rt.tasks, t.container)
+	}
+}
+
+// exited records the exit of a container's init process.
+func (rt *taskRuntime) exited(container string, status uint32) {
+	rt.mu.Lock()
+	t, ok := rt.tasks[container]
+	rt.mu.Unlock()
+	if !ok {
+		log.L.WithField("container", container).Warn("exit of a container without a task")
+		return
+	}
+	exit, ok := t.setExited(status, time.Now())
+	if !ok {
+		return
+	}
+	ctx := namespaces.WithNamespace(context.Background(), t.namespace)
+	rt.publish(ctx, runtime.TaskExitEventTopic, &eventstypes.TaskExit{
+		ContainerID: t.id,
+		ID:          t.id,
+		Pid:         exit.Pid,
+		ExitStatus:  exit.Status,
+		ExitedAt:    protobuf.ToTimestamp(exit.Timestamp),
+	})
+}
+
+func (rt *taskRuntime) publish(ctx context.Context, topic string, event events.Event) {
+	if err := rt.publisher.Publish(ctx, topic, event); err != nil {
+		log.G(ctx).WithError(err).WithField("topic", topic).Error("publishing a task event")
+	}
+}

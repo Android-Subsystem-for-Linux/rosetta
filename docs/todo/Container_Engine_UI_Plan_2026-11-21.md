@@ -63,14 +63,14 @@ flowchart TB
 | 宿主 mount overlayfs | 宿主上只有分层目录，overlay 在 Sentry 里组装 |
 | RootlessKit 的 netns | engine 进程里的 gVisor netstack |
 
-依赖方向是 app → engine → workers/core。engine 通过 `SupervisorPlugin` 接入，只用公开的 `ISupervisor`/`IContainer`，框架不认识 Docker。
+依赖方向是 app → engine → workers、gobind；gobind 把 core 与 engine 的 Go 包绑定在一起。engine 通过 `SupervisorPlugin` 接入，只用公开的 `ISupervisor`/`IContainer`，框架不认识 Docker。
 
 ## 3 进程与打包
 
 | 项目 | 做法 | 依据 |
 |---|---|---|
 | 运行位置 | `:supervisor` 进程，作为 [Supervisor 插件](../workers/management.md#supervisor-插件)随 SupervisorService 启动和关闭 | engine 属于 Supervisor 这一层；不占 Worker 组件，也不从 App 进程 exec 守护进程（Android 12 起会被 phantom process 机制限制） |
-| 原生库 | engine 的 Go 包并入现有 gomobile 绑定，与 Sentry 同在 `libgojni.so` | gomobile 一次 bind 只产出一个带 Go 运行时的库，不支持把包拆进第二个库 |
+| 原生库 | engine 的 Go 包进入顶层 `gobind` 模块的绑定，与 Sentry 同在 `libgojni.so` | gomobile 一次 bind 只产出一个带 Go 运行时的库，不支持把包拆进第二个库 |
 | 已知代价 | 实测（Xiaomi 22101317C，Android 14）：并入 moby 后库为 85.8 MB，空 main 的进程启动从 143 ms 涨到 248 ms。Go 包初始化合计 2 ms，增量来自动态重定位：条目从 10.2 万增至 37.4 万，`.data.rel.ro` 从 2.6 MiB 增至 9.4 MiB，这些页每个进程私有。因此每个 Sentry 出生慢约 100 ms、多约 7 MiB 私有内存 | 主线跑通后按[性能研究标准](../development/performance.md#优化分析的必需证据)处理，候选是 RELR 等紧凑重定位格式和框架已允许的 Worker 预热池 |
 | Kotlin ↔ Go | gomobile 生成的类与反向绑定接口，与 `proxy.SentryHostProxy` 相同：Kotlin 调用 engine 的启动与关闭入口，engine 通过 Kotlin 实现的 Go 接口执行 `ISupervisor`/`IContainer` 调用；结构化参数用 `proto/` 里的 protobuf 字节 | 沿用 Sentry 已有的接入方式，不新增 C ABI、JNA 入口或进程内 RPC |
 | FD | 同一进程内以整数传递，所有权在接口注释中声明：交给 Kotlin 的 FD 由 `ParcelFileDescriptor.adoptFd` 接管，交给 Go 的 FD 由 Kotlin 用 `detachFd` 放弃 | 无需 SCM_RIGHTS |
@@ -84,11 +84,11 @@ flowchart TB
 | containerd | 2.4.2 原样，经 moby 的 go.mod 引入 | 需要的改动放在 moby fork 的 embedded 包里：Android 版只注册上游 overlay snapshotter（不做 mount 探测）以及自写的 differ 和运行时插件 |
 | Arcane | 原版镜像 `getarcaneapp/manager`（有 arm64），界面阶段 fork 为 `third_party/arcane` 子模块的 `rosetta` 分支 | 只改前端的主题、移动端布局和 Rosetta 页面，功能不删，后端不改；fork 构建出的镜像随 APK 携带，首次启动时导入 |
 
-moby 补丁的范围（按需要逐项确认）：
+moby 补丁的范围（按需要逐项确认；已提交的见 [moby 与 platforms 分支](../engine/fork.md)，engine 的现状见[容器引擎](../engine/overview.md)）：
 
 | 位置 | 原因 |
 |---|---|
-| `daemon/command` 的监听与路径默认值 | 抽象 socket 与 SO_PEERCRED；数据目录在 App 私有目录 |
+| `daemon/listeners` | 抽象 socket 与 SO_PEERCRED；数据目录等路径由 engine 以命令行参数给出 |
 | `daemon/internal/containerd/server/embedded` | Android 的插件集合；不创建 `/run/containerd` |
 | `daemon/containerd` 的 rwLayer 挂载 | 不在宿主 mount，像 nerdctl 一样把 snapshot 的 mount 列表随 task 交给运行时 |
 | `daemon/libnetwork` 的驱动注册、`osl`、端口映射、解析器的 socket 位置 | 见[网络](#6-网络) |

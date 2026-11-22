@@ -1,0 +1,199 @@
+// Package engine runs Docker Engine in the app's :supervisor process: moby's
+// dockerd with containerd embedded in the same process. Containers run as
+// Rosetta containers that the Kotlin EnginePlugin creates through ISupervisor.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/containerd/log"
+	"github.com/containerd/platforms"
+	"github.com/moby/moby/v2/daemon/command"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/sirupsen/logrus"
+)
+
+// Logger receives the daemon log, one entry per call.
+type Logger interface {
+	// Log writes an entry with an android.util.Log priority.
+	Log(priority int32, entry string)
+}
+
+// Host runs the Rosetta containers that back containerd tasks. Container IDs
+// are Rosetta container IDs. FDs passed to Host belong to the callee.
+type Host interface {
+	// Create creates a container from an OCI spec and an encoded hosted Rootfs.
+	Create(containerID, specJSON string, rootfs []byte) error
+	// Start starts the init process with the given stdio and returns the
+	// Sentry PID.
+	Start(containerID string, stdin, stdout, stderr int64) (int64, error)
+	// Signal sends a signal to the init process, or to all processes.
+	Signal(containerID string, signal int32, all bool) error
+	Pause(containerID string) error
+	Resume(containerID string) error
+	// Delete stops the container if needed and removes it.
+	Delete(containerID string) error
+}
+
+// Daemon is a running dockerd.
+type Daemon struct {
+	runtime *taskRuntime
+	files   *decorfs.Host
+	cancel  context.CancelFunc
+	done    chan struct{}
+	err     error
+}
+
+// started records that this process has run dockerd. dockerd and containerd
+// register process-global state, such as metrics and plugins, so a process
+// runs the daemon at most once.
+var started atomic.Bool
+
+// Start runs dockerd until Stop. The engine keeps its state in root, where
+// daemon.json holds the user's daemon configuration. dataDir is the app data
+// directory whose decorfs state the image layers share with the Sentries.
+// apiSocket names the abstract Unix socket of the Docker API, which "adb
+// forward" reaches. platformList is the comma-separated OCI platforms that
+// host can run, such as "linux/arm64,linux/amd64". The daemon log goes to
+// logger.
+func Start(root, dataDir, apiSocket, platformList string, host Host, logger Logger) (*Daemon, error) {
+	var supported []ocispec.Platform
+	for _, p := range strings.Split(platformList, ",") {
+		platform, err := platforms.Parse(p)
+		if err != nil {
+			return nil, err
+		}
+		supported = append(supported, platform)
+	}
+	if !started.CompareAndSwap(false, true) {
+		return nil, errors.New("engine: dockerd already ran in this process")
+	}
+	configFile, err := writeConfig(root)
+	if err != nil {
+		return nil, err
+	}
+	files, err := decorfs.OpenHost(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("engine: opening decorfs state in %s: %w", dataDir, err)
+	}
+	runner, err := command.NewDaemonRunner(io.Discard, io.Discard)
+	if err != nil {
+		_ = files.Close()
+		return nil, err
+	}
+	log.L.Logger.AddHook(logHook{logger})
+	run := filepath.Join(root, "run")
+	// The daemon command reads its arguments from os.Args unless they are set.
+	runner.(interface{ SetArgs([]string) }).SetArgs([]string{
+		"--config-file", configFile,
+		"--data-root", filepath.Join(root, "docker"),
+		"--exec-root", run,
+		"--pidfile", filepath.Join(run, "docker.pid"),
+		"--host", "unix://" + filepath.Join(run, "docker.sock"),
+		"--host", "unix://@" + apiSocket,
+		// An app cannot run a separate containerd.
+		"--feature", "embedded-containerd=true",
+		// An app has no netlink, iptables or docker-proxy binary.
+		"--bridge", "none",
+		"--iptables=false",
+		"--ip6tables=false",
+		"--userland-proxy=false",
+	})
+
+	registerDiffer(files)
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &Daemon{runtime: registerTaskRuntime(host, supported), files: files, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(d.done)
+		d.err = runner.Run(ctx)
+		if d.err != nil {
+			log.G(ctx).WithError(d.err).Error("dockerd exited")
+		}
+	}()
+	return d, nil
+}
+
+// Stop stops dockerd and returns once it exits. Containers keep running.
+func (d *Daemon) Stop() error {
+	d.cancel()
+	<-d.done
+	return errors.Join(d.err, d.files.Close())
+}
+
+// containerdConfig selects the engine's plugins in the embedded containerd, in
+// a drop-in that dockerd merges before the user's.
+const containerdConfig = `version = 4
+required_plugins = [
+  "io.containerd.runtime.v2.task",
+  "io.containerd.differ.v1.` + differID + `",
+  "io.containerd.snapshotter.v1.overlayfs",
+]
+
+[plugins."io.containerd.service.v1.diff-service"]
+  default = ["` + differID + `"]
+`
+
+// writeConfig creates an empty daemon.json in root unless one exists, and
+// writes the containerd drop-in next to it, where dockerd reads drop-ins. It
+// returns the path of daemon.json.
+func writeConfig(root string) (string, error) {
+	dropIns := filepath.Join(root, "containerd.d")
+	if err := os.MkdirAll(dropIns, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dropIns, "00-rosetta.toml"), []byte(containerdConfig), 0o600); err != nil {
+		return "", err
+	}
+	configFile := filepath.Join(root, "daemon.json")
+	f, err := os.OpenFile(configFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return configFile, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString("{}\n")
+	return configFile, errors.Join(err, f.Close())
+}
+
+// ContainerExited reports that the init process of a container exited.
+func (d *Daemon) ContainerExited(containerID string, code int32) {
+	d.runtime.exited(containerID, uint32(code))
+}
+
+type logHook struct{ logger Logger }
+
+func (logHook) Levels() []logrus.Level { return logrus.AllLevels }
+
+func (h logHook) Fire(entry *logrus.Entry) error {
+	line, err := entry.String()
+	if err != nil {
+		return err
+	}
+	h.logger.Log(androidPriority(entry.Level), strings.TrimSuffix(line, "\n"))
+	return nil
+}
+
+// androidPriority maps a logrus level to android.util.Log's DEBUG..ASSERT.
+func androidPriority(level logrus.Level) int32 {
+	switch level {
+	case logrus.TraceLevel, logrus.DebugLevel:
+		return 3
+	case logrus.InfoLevel:
+		return 4
+	case logrus.WarnLevel:
+		return 5
+	case logrus.ErrorLevel:
+		return 6
+	default:
+		return 7
+	}
+}
