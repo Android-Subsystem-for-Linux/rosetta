@@ -1,0 +1,50 @@
+# moby 与 platforms 分支
+
+[文档目录](../README.md) · [gVisor 分支](../gvisor/fork.md) · [术语表](../guide/glossary.md)
+
+**`third_party/moby` 是 moby（Docker Engine）的分支，`third_party/platforms` 是 containerd/platforms 的分支，工作分支都是 `rosetta`。补丁只放 Android 应用做不到的地方：没有 root、不能 chown、不能 mount、不能起 shim 进程。Linux 上的行为保持上游原样。**
+
+Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go` 文件。所以补丁把要替换的 Linux 实现加上 `!android`，Android 版本放在新的 `_android.go` 文件里，调用点不感知平台。
+
+## 当前基线
+
+| 子模块 | 上游基线 | 补丁 |
+|---|---|---|
+| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 9 个提交 |
+| `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
+
+## moby 补丁系列
+
+按依赖顺序排列，每个提交只做一件事：
+
+| 提交 | 内容 | 原因 |
+|---|---|---|
+| `daemon: use the app identity as root on android` | 新包 `daemon/internal/rootids` 的 `Pair` 代替 `IdentityMapping.RootPair`：Android 上没有 userns-remap 时返回 App 的 UID/GID，其余平台仍返回 `RootPair` | App 不能 chown 成 0:0，dockerd 创建的目录与文件只能属于 App；容器里的属主由 decorfs 的属性表表示 |
+| `listeners: listen on app-owned and abstract sockets on android` | 文件 socket 属于 App、权限 0660，不改属组；`unix://@名字` 监听抽象 socket，按 SO_PEERCRED 只接受 App UID、root 与 shell UID | App 不能 chgrp 到 docker 组；`adb forward` 只能连到抽象 socket |
+| `embedded: register android's containerd plugins` | Android 版 embedded-containerd 只注册上游 overlay snapshotter，不加载 runtime v2 的 shim 管理器，并提供监听地址与 TTRPC 服务、关闭 cgroup 指标；Linux、Windows 的插件导入移到各自文件 | Android 上不能 fork shim 进程；task 运行时与 differ 由进程内的调用方注册到 containerd 的全局插件表 |
+| `daemon: keep plugin state under the exec-root on android` | 插件执行状态放在 exec-root 下的 `plugins/` | 上游固定为 `/run/docker/plugins`，App 只能写自己的数据目录 |
+| `libnetwork: register the host and null drivers on android` | 只注册 host 与 null 驱动，不注册端口映射器 | 上游 Linux 驱动依赖 netlink、iptables 与内核 bridge 设备 |
+| `command: stop the daemon when the run context is cancelled` | `DaemonRunner.Run` 的 context 取消时走与 SIGINT/SIGTERM 相同的关闭路径 | 上游只响应信号；dockerd 在进程内运行时由调用方取消 context 来关闭 |
+| `daemon: run containers from snapshot mounts on android` | 不在宿主 mount 容器的读写层：`snapshotter.Mounter` 返回可写层目录（overlay 的 upperdir 或 bind 的源目录），init 层直接写可写层目录；containerd 的容器记录带上 snapshotter 与 snapshot key，tasks 服务据此把 mount 列表交给运行时；不在宿主创建工作目录 | App 不能 mount。与 nerdctl 相同，mount 列表随 task 交给运行时，overlay 由运行时组装，工作目录由运行时创建 |
+| `builder-next: use the stub executor on android` | BuildKit 用其他平台的占位执行器 | 上游执行器经 runc 运行构建步骤，找不到 runc 时 daemon 无法启动；没有 RUN 的构建可用，RUN 步骤报未实现 |
+| `daemon: report linux as the container OS on android` | 新常量 `daemon/internal/platform.OS`：Android 上为 `linux`，其余平台为 `runtime.GOOS`；info、version、镜像平台匹配、拉取、导入、commit、构建与 stats 改用它 | 容器和镜像都是 Linux 的；`runtime.GOOS` 在 Android 上是 `android`，客户端与镜像索引都不认识 |
+
+## platforms 补丁
+
+| 提交 | 内容 | 原因 |
+|---|---|---|
+| `Use linux as the default OS on android` | `DefaultSpec`、OS 规范化和只写架构时的 `Parse` 在 Android 上取 `linux` | moby 与 containerd 用默认平台选择镜像清单；上游取 `runtime.GOOS`，在 Android 上匹配不到任何 Linux 镜像 |
+
+## 升级
+
+1. 在 moby 子模块里以新的 `docker-v*` tag 为基新建分支，按上表顺序逐个 cherry-pick，解决冲突时保持每个提交的主题不变。
+2. 以新 moby go.mod 要求的 `containerd/platforms` 版本为基重放 platforms 补丁。
+3. 在子模块里分别以 `GOOS=linux` 和 `GOOS=android GOARCH=arm64 CGO_ENABLED=1` 运行 `go build ./daemon/... ./cmd/dockerd`。
+4. 在引用这两个子模块的 Go 模块里运行 `go mod tidy`，跑 `./gradlew qualityCheck --warning-mode fail` 与设备验收。
+5. 子模块指针与 go.mod 的变化放在同一个主仓提交里；旧分支在子模块里保留为 `backup/*`。
+
+## 规则
+
+- 新补丁先确认无法在树外实现：能由调用方注册插件、传配置或实现接口解决的，不改树内代码。
+- 一个提交一个主题，提交说明用英文、遵循上游风格；不在补丁里顺带格式化或重构上游代码。
+- Android 专属代码只进 `_android.go` 文件或 `android` 构建标签，Linux 上的行为与上游相同。

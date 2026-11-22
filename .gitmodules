@@ -8,3 +8,11 @@
 [submodule "third_party/box64"]
 	path = third_party/box64
 	url = https://github.com/ptitSeb/box64.git
+[submodule "third_party/moby"]
+	path = third_party/moby
+	url = https://github.com/LukeXeon/moby.git
+	branch = rosetta
+[submodule "third_party/platforms"]
+	path = third_party/platforms
+	url = https://github.com/LukeXeon/platforms.git
+	branch = rosetta
