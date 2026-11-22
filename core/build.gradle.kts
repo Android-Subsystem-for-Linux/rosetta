@@ -92,6 +92,12 @@ kotlin {
 }
 
 val repository = rootProject.layout.projectDirectory
+
+/** Runs git in the moby submodule and returns its trimmed output. */
+fun mobyGit(vararg arguments: String): String = providers.exec {
+    commandLine("git", "-C", repository.dir("third_party/moby").asFile.path, *arguments)
+}.standardOutput.asText.get().trim()
+
 val goBin = rootProject.extra["goBin"] as String
 val cargoBin = rootProject.extra["cargoBin"] as String
 val goToolsDirectory = layout.buildDirectory.dir("go-tools")
@@ -323,6 +329,12 @@ androidComponents {
         val linkerFlags = buildList {
             if (variant.buildType == "release") addAll(listOf("-s", "-w"))
             add("-extldflags=-Wl,-z,max-page-size=16384")
+            // dockerd reports the moby release it is built from, as upstream sets at build time.
+            val dockerversion = "github.com/moby/moby/v2/dockerversion"
+            val release = mobyGit("describe", "--tags", "--match", "docker-v*", "--abbrev=0")
+            add("-X=$dockerversion.Version=${release.removePrefix("docker-v")}")
+            add("-X=$dockerversion.GitCommit=${mobyGit("rev-parse", "--short=7", "HEAD")}")
+            add("-X=$dockerversion.BuildTime=${mobyGit("log", "-1", "--format=%cI")}")
         }.joinToString(" ")
         // A process has one Go runtime, so every exported Go package goes into this one binding.
         val bind = tasks.register<GomobileBind>("bind${cap}Gomobile") {
