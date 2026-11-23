@@ -120,7 +120,7 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 | osl（容器 netns） | Android 实现记录 libnetwork 要配置的网卡、地址和路由；Sentry 存在时立即下发，`docker network connect`/`disconnect` 热插拔 |
 | 出网 | engine netstack 开启转发，默认路由指向 NAT 网关，网关经 App UID 的 Android socket 出网；对应 docker0 → MASQUERADE → tap0 |
 | `-p` / `-P` | libnetwork 的端口分配器原样使用；Android 版端口映射器在 Android 上监听，经 engine netstack 连接容器地址，即 docker-proxy 的行为。默认绑定地址沿用 daemon.json 的 `ip` 选项，界面默认填 `127.0.0.1`；Android 上低于 1024 的端口 App 不能监听，按原错误返回 |
-| 内嵌 DNS | libnetwork 的解析器原样运行在 engine；Sentry 把 guest 发往 `127.0.0.11:53` 的 UDP 与 TCP 查询经一个 socket 交给对应容器的解析器 |
+| 内嵌 DNS | libnetwork 的解析器原样运行在 engine，监听在 Android 回环上；Sentry 把 guest 发往 `127.0.0.11:53` 的 UDP 与 TCP 转给它，解析器经 engine 网络连接 resolv.conf 里的网关 DNS |
 | `--network none` | Sentry 只有 lo |
 | `--network host` | 对应 rootless Docker 的 host 模式（RootlessKit netns 里的 slirp 网卡）：Sentry 自带的 NAT 网关，`10.0.2.100` |
 | `--network container:<id>` 与 compose 的 `network_mode: service:` | 需要两个容器共享网络栈；后续让一个 Sentry 承载多个容器（gVisor 的 subcontainer，Kubernetes pod 的做法）来实现 |
@@ -148,7 +148,7 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 | gVisor overlay 识别 `.wh.` 删除标记 | 子模块补丁 `overlay: support OCI-format whiteouts`，只由 Sentry 的内部挂载打开，见 [gVisor 分支](../gvisor/fork.md#补丁系列)；decorfs 只保存宿主文件与属性，不认识 overlay。opaque 仍是 `trusted.overlay.opaque`，由解层器写入、导出时写回 `.wh..wh..opq` |
 | decorfs 的宿主侧 API | 解层器与导出要读写属性表；`filesystem/` 的布局只能由 decorfs 定义 |
 | Sentry 创建缺失的工作目录 | 与上游 runsc 相同 |
-| `IContainer` 增加网卡热插拔与 `127.0.0.11` 转发 | libnetwork 在容器创建前后都会增删网卡 |
+| `IContainer` 增加网卡热插拔、连出（`connect`）与转发（`redirect`） | libnetwork 在容器创建前后都会增删网卡；内嵌 DNS 在容器的命名空间里转发查询并连接外部服务器 |
 | `IContainer` 增加按路径读写 tar | 运行中容器的 `docker cp`；宿主侧写 upper 会与 Sentry 里的 overlay 缓存不一致 |
 
 ## 9 界面

@@ -47,7 +47,7 @@ engine 的状态在 `<filesDir>/engine/`：
 | `daemon.json` | 用户的 daemon 配置，首次启动写入 `{}`，之后不覆盖。`registry-mirrors`、`insecure-registries` 等支持上游的 live reload：向 `:supervisor` 进程发 SIGHUP 后生效 |
 | `containerd.d/00-rosetta.toml` | 每次启动重写的 containerd 配置片段：要求 task 运行时、differ `rosetta` 与 overlayfs snapshotter 加载成功，diff 服务默认用 `rosetta`；dockerd 先合并它再合并用户配置 |
 | `docker/` | data-root：containerd 的 content store、bolt 元数据与 snapshot 层目录 |
-| `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd 的 socket 与插件状态 |
+| `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd 的 socket 与插件状态，以及每次启动写入的 [engine 网络的 resolv.conf](#内嵌-dns) |
 
 dockerd 的固定参数是 `--feature embedded-containerd=true` 与 `--userland-proxy=false`：App 不能运行独立的 containerd，也没有 docker-proxy 程序，发布端口由 bridge 驱动在进程内代理，见[端口发布](#端口发布)。`iptables`、`ip6tables`、`ip-masq` 等网络选项保持上游缺省，含义见[容器网络](#容器网络)。
 
@@ -168,7 +168,18 @@ engine 网络里的 bridge 是 gVisor 的 `BridgeEndpoint`，它在二层转发�
 | 网关 | 一个容器只经它的 IPv4 与 IPv6 网关所在的 endpoint 发布对应地址族的端口；`network connect`/`disconnect` 改变网关时，按地址族撤回或重新发布 |
 | 限制 | Android 上低于 1024 的端口 App 不能监听，容器启动失败并返回 `permission denied`；SCTP 报未实现，App 不能创建 SCTP socket |
 
-容器的 `/etc/resolv.conf` 取自宿主 resolv.conf；Android 没有这个文件，缺省 bridge 网络上的容器因此得到上游的缺省 DNS 8.8.8.8 与 8.8.4.4，经 NAT 网关访问。
+### 内嵌 DNS
+
+Android 没有 `/etc/resolv.conf`。engine 每次启动把 engine 网络的 resolv.conf 写到 `run/resolv.conf`，内容是 NAT 网关的 DNS `10.0.2.3` 与 `fd00::3`，并经 [moby 补丁](fork.md#moby-补丁系列)的 `resolvconf.SetPath` 交给 dockerd，与 RootlessKit 为 rootless Docker 提供它的命名空间里的 resolv.conf 相同。网关 DNS 经 Android 的解析器应答，私有 DNS 与 VPN 照常生效，记录类型的限制见[网关 DNS](../runtime/network.md#dns)。
+
+| 网络 | 容器的 resolv.conf 与解析路径 |
+|---|---|
+| 缺省 bridge | `nameserver 10.0.2.3`：查询经 docker0、engine 网络的转发与 MASQUERADE 到达网关 DNS |
+| 自定义网络 | `nameserver 127.0.0.11`，即 libnetwork 的内嵌解析器。解析器原样运行在 engine，监听开在 Android 回环的 `127.0.0.11` 上；Sentry 经[转发](../runtime/kernel-capabilities.md#连接与转发)把 guest 发往 `127.0.0.11:53` 的 UDP 与 TCP 交给它，代替上游在容器命名空间里的 DNAT 规则。容器与服务名由解析器应答；其他名字按上游转给 resolv.conf 里的服务器，从 engine 网络连出。`--dns` 指定的服务器从容器的网络命名空间连接，即 Sentry 的 `connect` |
+| `internal` 网络 | 与自定义网络相同，但解析器不转发到 resolv.conf 里的服务器，外部名字返回 SERVFAIL，与上游相同 |
+| host | 与宿主相同的 resolv.conf，查询到达 Sentry 自己的 [NAT 网关](../runtime/network.md#dns) |
+
+解析器的监听在 Android 回环地址上，同一设备上的其他 App 也能向它查询容器名，这是上游所没有的暴露面。
 
 ## 能力边界
 
@@ -177,7 +188,7 @@ engine 网络里的 bridge 是 gVisor 的 `BridgeEndpoint`，它在二层转发�
 | `docker version`、`info`、`pull`、`images` | 可用 |
 | `docker run`、`create`、`start`、`stop`、`rm`、`logs` | 每个容器一个 Sentry，退出码与日志正确 |
 | attach | 前台 `docker run`、`-i` 与 `docker attach` 经 [API 隧道](#docker-api) 可用 |
-| 网络 | host、null 与 [bridge](#bridge-驱动) 驱动可用：缺省 bridge 与自定义网络出网、容器互访、网络隔离、`network connect`/`disconnect`、`-p`/`-P` [发布端口](#端口发布)；自定义网络的内嵌 DNS（`127.0.0.11`）尚未接入，这些容器解析不了任何名字；`--network container:` 报未实现 |
+| 网络 | host、null 与 [bridge](#bridge-驱动) 驱动可用：缺省 bridge 与自定义网络出网、容器互访、网络隔离、`network connect`/`disconnect`、`-p`/`-P` [发布端口](#端口发布)、自定义网络的[内嵌 DNS](#内嵌-dns)；`--network container:` 报未实现 |
 | 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |
 | `-t`、exec、top、stats、update、checkpoint | task 运行时返回 `ErrNotImplemented` |
 | `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |

@@ -16,11 +16,13 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/engine/internal/network"
 	"github.com/LukeXeon/rosetta/core/pkg/logcat"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	"github.com/moby/moby/v2/daemon/command"
 	"github.com/moby/moby/v2/daemon/libnetwork"
 	"github.com/moby/moby/v2/daemon/libnetwork/osl"
+	"github.com/moby/moby/v2/daemon/libnetwork/resolvconf"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 )
@@ -49,6 +51,13 @@ type Host interface {
 	// namespace. route is an encoded hosted Route.
 	AddRoute(containerID string, route []byte) error
 	RemoveRoute(containerID string, route []byte) error
+	// Connect connects to address from the initial network namespace over
+	// network, tcp or udp, and returns a socket FD that the caller owns, see
+	// IContainer.
+	Connect(containerID, network, address string) (int64, error)
+	// Redirect makes what the initial network namespace sends to
+	// guestAddress over network reach hostAddress on Android.
+	Redirect(containerID, network, guestAddress, hostAddress string) error
 }
 
 // Daemon is a running dockerd.
@@ -101,6 +110,15 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	}
 	log.L.Logger.AddHook(logHook{})
 	run := filepath.Join(root, "run")
+	// The daemon's network resolves names through the DNS of its gateway:
+	// Android has no /etc/resolv.conf, and RootlessKit likewise gives rootless
+	// Docker the resolv.conf of its network namespace.
+	resolvConf := filepath.Join(run, "resolv.conf")
+	if err := writeResolvConf(resolvConf); err != nil {
+		_ = files.Close()
+		return nil, fmt.Errorf("engine: writing %s: %w", resolvConf, err)
+	}
+	resolvconf.SetPath(resolvConf)
 	tunnel, err := startAPITunnel(apiSocket, filepath.Join(run, "docker.sock"))
 	if err != nil {
 		_ = files.Close()
@@ -171,6 +189,13 @@ required_plugins = [
 [plugins."io.containerd.service.v1.diff-service"]
   default = ["` + differID + `"]
 `
+
+func writeResolvConf(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, gateway.ResolvConf(), 0o644)
+}
 
 // writeConfig creates an empty daemon.json in root unless one exists, and
 // writes the containerd drop-in next to it, where dockerd reads drop-ins. It

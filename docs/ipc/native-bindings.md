@@ -79,6 +79,8 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 | AddNetworkInterface | containerID、link（int64 FD，归 Kotlin）、config（编码的 hosted `NetworkInterface`），转发 [`IContainer.addNetworkInterface`](../runtime/kernel-capabilities.md#加入的网卡) |
 | RemoveNetworkInterface | containerID、网卡名 |
 | AddRoute / RemoveRoute | containerID、route（编码的 hosted `Route`） |
+| Connect | containerID、network、address，转发 [`IContainer.connect`](../runtime/kernel-capabilities.md#连接与转发)；返回的 socket FD 由 Kotlin `detachFd` 交给 Go |
+| Redirect | containerID、network、guestAddress、hostAddress，转发 `IContainer.redirect` |
 
 [Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [Envelope](binder.md#消息传输)交付生成的消息对象。
 

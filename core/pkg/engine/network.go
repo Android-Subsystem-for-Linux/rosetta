@@ -52,6 +52,15 @@ func (c containerNetworks) RemoveRoute(containerID string, route *hostedpb.Route
 	return c.host.RemoveRoute(containerID, encoded)
 }
 
+func (c containerNetworks) Connect(containerID, network, address string) (int, error) {
+	fd, err := c.host.Connect(containerID, network, address)
+	return int(fd), err
+}
+
+func (c containerNetworks) Redirect(containerID, network, guestAddress, hostAddress string) error {
+	return c.host.Redirect(containerID, network, guestAddress, hostAddress)
+}
+
 // withSentryNetwork selects the Sentry network of a container from the network
 // namespace in its OCI spec, as runsc reads the namespace that it runs in.
 // dockerd asks for a new network namespace when libnetwork configures the

@@ -1,14 +1,23 @@
 package network
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"net/netip"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	"github.com/moby/moby/v2/daemon/libnetwork/osl"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 )
 
 // Containers changes the network stacks of containers: the initial network
@@ -21,6 +30,10 @@ type Containers interface {
 	RemoveNetworkInterface(containerID, name string) error
 	AddRoute(containerID string, route *hostedpb.Route) error
 	RemoveRoute(containerID string, route *hostedpb.Route) error
+	// Connect connects from the namespace and returns a socket FD that the
+	// caller owns: a stream for tcp, SOCK_SEQPACKET for udp.
+	Connect(containerID, network, address string) (int, error)
+	Redirect(containerID, network, guestAddress, hostAddress string) error
 }
 
 // Namespace implements osl.Network. libnetwork names the network namespace
@@ -40,6 +53,43 @@ func (h *Host) Namespace(path string) (osl.NetworkNamespace, error) {
 		return nil, fmt.Errorf("network: no container has its Sentry at PID %d: %w", pid, unix.ESRCH)
 	}
 	return &namespace{host: h, container: container}, nil
+}
+
+// dialTimeout bounds a TCP dial from the engine's network, as the Sentry
+// bounds one from a container.
+const dialTimeout = 5 * time.Second
+
+// Dial implements osl.Network: it connects from the engine's network, the
+// network namespace of the daemon, which reaches addresses outside the
+// bridges through eth0 and the NAT gateway.
+func (h *Host) Dial(network, address string) (net.Conn, error) {
+	remote, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("network: dialing %s: %w", address, err)
+	}
+	ip := remote.Addr().Unmap()
+	target := tcpip.FullAddress{Addr: tcpip.AddrFromSlice(ip.AsSlice()), Port: remote.Port()}
+	switch network {
+	case "tcp":
+		ctx, cancel := context.WithTimeout(h.ctx, dialTimeout)
+		defer cancel()
+		conn, _, err := gateway.DialTCP(ctx, h.stack, target)
+		if err != nil {
+			return nil, fmt.Errorf("network: dialing tcp %s: %w", address, err)
+		}
+		return conn, nil
+	case "udp":
+		protocol := ipv4.ProtocolNumber
+		if ip.Is6() {
+			protocol = ipv6.ProtocolNumber
+		}
+		conn, err := gonet.DialUDP(h.stack, nil, &target, protocol)
+		if err != nil {
+			return nil, fmt.Errorf("network: dialing udp %s: %w", address, err)
+		}
+		return conn, nil
+	}
+	return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, unix.EPROTONOSUPPORT)
 }
 
 // namespace is the initial network namespace of a container.
@@ -70,6 +120,22 @@ func (n *namespace) AddRoute(destination *net.IPNet, gateway net.IP, dstName str
 
 func (n *namespace) RemoveRoute(destination *net.IPNet, gateway net.IP, dstName string) error {
 	return n.host.containers.RemoveRoute(n.container, route(destination, gateway, dstName))
+}
+
+func (n *namespace) Redirect(network string, from, to netip.AddrPort) error {
+	return n.host.containers.Redirect(n.container, network, from.String(), to.String())
+}
+
+// Dial returns the Sentry's socket as the connection: a SOCK_SEQPACKET
+// socket for udp keeps one datagram per message, as a UDP socket does.
+func (n *namespace) Dial(network, address string) (net.Conn, error) {
+	fd, err := n.host.containers.Connect(n.container, network, address)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), network+" "+address)
+	defer func() { _ = file.Close() }() // The connection has its own descriptor.
+	return net.FileConn(file)
 }
 
 func route(destination *net.IPNet, gateway net.IP, dstName string) *hostedpb.Route {

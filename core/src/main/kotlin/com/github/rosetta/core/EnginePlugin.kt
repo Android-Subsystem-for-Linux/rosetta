@@ -104,6 +104,16 @@ class EnginePlugin : SupervisorPlugin {
         override fun removeRoute(containerID: String, route: ByteArray) =
             container(containerID).removeRoute(Envelope(Route.parseFrom(route)))
 
+        override fun connect(containerID: String, network: String, address: String): Long =
+            container(containerID).connect(network, address).detachFd().toLong()
+
+        override fun redirect(
+            containerID: String,
+            network: String,
+            guestAddress: String,
+            hostAddress: String,
+        ) = container(containerID).redirect(network, guestAddress, hostAddress)
+
         private fun container(containerID: String): IContainer =
             requireNotNull(supervisor.getContainer(containerID)) { "容器不存在: $containerID" }
     }

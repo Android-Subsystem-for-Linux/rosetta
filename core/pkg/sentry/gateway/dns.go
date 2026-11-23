@@ -30,6 +30,16 @@ const (
 	dnsIdleTimeout = 10 * time.Second
 )
 
+// ResolvConf 返回以网关 DNS 为服务器的 resolv.conf，与 slirp4netns 为
+// RootlessKit 的网络命名空间写出的相同。
+func ResolvConf() []byte {
+	var b strings.Builder
+	for _, f := range families {
+		fmt.Fprintf(&b, "nameserver %v\n", f.dns)
+	}
+	return []byte(b.String())
+}
+
 // serveDNS 在 10.0.2.3 与 fd00::3 的 53 端口上以 UDP 与 TCP 应答 guest 的
 // 查询。Android 的 getaddrinfo/getnameinfo 经 netd 解析，系统的私有 DNS 与
 // VPN 设置照常生效；它们只提供地址与反向名称，因此只回答 A、AAAA 与 PTR。

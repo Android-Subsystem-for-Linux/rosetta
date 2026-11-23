@@ -12,7 +12,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 19 个提交 |
+| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 22 个提交 |
 | `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
 
@@ -41,6 +41,9 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `libnetwork/osl: configure the network namespaces of tasks through the embedder on android` | `osl.SetNetwork` 设置的 `Network` 按 task 进程的 `/proc/<pid>/ns/net` 打开网络命名空间；Namespace 把网卡移入其中并按 Linux 的规则命名，为网关、缺省路由和静态路由加路由，网卡取子网包含下一跳的那张，与内核相同。sandbox 里的 bridge、在 sandbox 里创建的网卡与网卡 sysctl 仍返回 NotImplemented | 容器的网络栈在 Sentry 里，只有调用方能改 |
 | `libnetwork: skip the DOCKER-USER chain on android` | Android 上用其他平台的空实现 | 这条链要用 iptables 程序创建，App 没有所需权限；Android 上网络的防火墙在调用方的网络里，没有用户链 |
 | `sysinfo: report IPv4 forwarding as enabled on android` | `IPv4ForwardingDisabled` 恒为假 | 容器流量不经过内核的 IP 转发，由调用方在用户态路由；App 看到的 `net.ipv4.ip_forward` 为 0，上游会对每个 bridge 网络的容器警告网络不可用 |
+| `libnetwork: run the embedded resolver through the embedder on android` | 所有 Namespace 的 `InvokeFunc` 都在 dockerd 自己的网络里执行，解析器的监听因此在 Android 上；调用方的 `NetworkNamespace` 增加 `Redirect`（把 task 发往某地址的流量转到 dockerd 网络里的地址）与 `Dial`（从 task 连出）。Android 版 `setupNAT` 把 `127.0.0.11:53` 转给监听，`dialExtDNS` 中从容器命名空间连接外部服务器的部分拆成 `dialInSandbox`，Android 上经 `Dial` | 上游在容器的网络命名空间里监听、用 DNAT 规则转发并连接外部服务器；task 的网络栈在 Sentry 里，dockerd 进不去，也没有可写的 iptables |
+| `resolvconf: let the embedder name the daemon's resolv.conf on android` | `resolvconf.SetPath` 设置 `Path` 返回的文件；host 网络与自定义网络的容器原本直接读 `/etc/resolv.conf`，Android 上也读这个文件 | Android 没有 `/etc/resolv.conf`，容器只能拿到上游缺省的公共 DNS；dockerd 看到的网络属于调用方，与 rootless Docker 由 RootlessKit 提供它的命名空间里的 resolv.conf 相同 |
+| `libnetwork: reach the host's nameservers through the embedder's network on android` | 调用方的 `Network` 增加 `Dial`；连接宿主 resolv.conf 里的服务器（`HostLoopback`）拆成 `dialInHost`，Android 上经它从调用方的网络连出 | 上游从 dockerd 进程的网络连接这些服务器；Android 上 dockerd 的网络属于调用方，resolv.conf 里的网关 DNS 只在调用方的网络里可达 |
 
 ## platforms 补丁
 
