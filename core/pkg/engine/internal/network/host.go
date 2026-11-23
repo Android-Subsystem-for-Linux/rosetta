@@ -9,6 +9,7 @@
 package network
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
@@ -33,6 +34,9 @@ type Host struct {
 	stack      *stack.Stack
 	gateway    *gateway.Gateway
 	containers Containers
+	// ctx ends the proxies of published ports when the host closes.
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	mu       sync.Mutex
 	bridges  map[string]*bridgeDevice
@@ -75,15 +79,18 @@ func New(containers Containers) (*Host, error) {
 		s.Destroy()
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Host{
 		stack: s, gateway: gw, containers: containers,
+		ctx: ctx, cancel: cancel,
 		bridges: make(map[string]*bridgeDevice),
 		pairs:   make(map[string]*pair),
 	}, nil
 }
 
-// Close closes the gateway, the bridges and the links.
+// Close closes the published ports, the gateway, the bridges and the links.
 func (h *Host) Close() {
+	h.cancel()
 	h.gateway.Close()
 	h.mu.Lock()
 	defer h.mu.Unlock()

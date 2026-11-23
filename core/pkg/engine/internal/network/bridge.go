@@ -18,6 +18,8 @@ import (
 	"github.com/moby/moby/v2/daemon/libnetwork/drivers/bridge"
 	"github.com/moby/moby/v2/daemon/libnetwork/netlabel"
 	"github.com/moby/moby/v2/daemon/libnetwork/netutils"
+	"github.com/moby/moby/v2/daemon/libnetwork/portmapperapi"
+	"github.com/moby/moby/v2/daemon/libnetwork/portmappers/nat"
 	"github.com/moby/moby/v2/daemon/libnetwork/scope"
 	"github.com/moby/moby/v2/daemon/libnetwork/types"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -41,6 +43,9 @@ const (
 type driver struct {
 	host  *Host
 	store *datastore.Store
+	// mapper allocates the published ports on Android, with the sockets that
+	// hold them for the proxies.
+	mapper nat.PortMapper
 
 	mu       sync.Mutex
 	networks map[string]*bridgeNetwork
@@ -54,6 +59,14 @@ type bridgeNetwork struct {
 type bridgeEndpoint struct {
 	host, peer string
 	mac        net.HardwareAddr
+	ipv4, ipv6 netip.Addr
+
+	// bindings and exposed are the ports of the sandbox that joined.
+	bindings []types.PortBinding
+	exposed  []types.TransportPort
+	// ports are the published ports, for families.
+	ports    []portmapperapi.PortBinding
+	families families
 }
 
 // RegisterDrivers registers the bridge driver, restoring the networks that
@@ -61,7 +74,7 @@ type bridgeEndpoint struct {
 // libnetwork.RegisterDrivers.
 func (h *Host) RegisterDrivers(r driverapi.Registerer, cfg *config.Config, store *datastore.Store) error {
 	h.setFirewall(cfg.BridgeConfig.EnableIPTables, cfg.BridgeConfig.EnableIP6Tables)
-	d := &driver{host: h, store: store, networks: make(map[string]*bridgeNetwork)}
+	d := &driver{host: h, store: store, mapper: nat.NewPortMapper(nat.Config{}), networks: make(map[string]*bridgeNetwork)}
 	if err := d.restore(); err != nil {
 		return err
 	}
@@ -193,6 +206,12 @@ func (d *driver) CreateEndpoint(_ context.Context, nid, eid string, ifInfo drive
 		return driverapi.ErrEndpointExists(eid)
 	}
 	endpoint := &bridgeEndpoint{mac: ifInfo.MacAddress()}
+	if address := ifInfo.Address(); address != nil {
+		endpoint.ipv4, _ = netip.AddrFromSlice(address.IP.To4())
+	}
+	if address := ifInfo.AddressIPv6(); address != nil {
+		endpoint.ipv6, _ = netip.AddrFromSlice(address.IP)
+	}
 	if endpoint.host, err = netutils.GenerateRandomName(vethPrefix, vethLen); err != nil {
 		return err
 	}
@@ -239,12 +258,24 @@ func (d *driver) EndpointOperInfo(nid, eid string) (map[string]any, error) {
 	if !ok {
 		return nil, driverapi.ErrNoEndpoint(eid)
 	}
-	return map[string]any{netlabel.MacAddress: endpoint.mac}, nil
+	info := map[string]any{netlabel.MacAddress: endpoint.mac}
+	if endpoint.exposed != nil {
+		info[netlabel.ExposedPorts] = slices.Clone(endpoint.exposed)
+	}
+	if endpoint.ports != nil {
+		bindings := make([]types.PortBinding, 0, len(endpoint.ports))
+		for _, port := range endpoint.ports {
+			bindings = append(bindings, port.PortBinding.Copy())
+		}
+		info[netlabel.PortMap] = bindings
+	}
+	return info, nil
 }
 
 func (d *driver) Join(_ context.Context, nid, eid string, _ string, jinfo driverapi.JoinInfo, epOpts, sbOpts map[string]any) error {
-	if bindings, ok := sbOpts[netlabel.PortMap].([]types.PortBinding); ok && len(bindings) > 0 {
-		return types.NotImplementedErrorf("bridge: publishing ports is not supported")
+	bindings, exposed, err := connectivity(sbOpts)
+	if err != nil {
+		return err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -256,6 +287,7 @@ func (d *driver) Join(_ context.Context, nid, eid string, _ string, jinfo driver
 	if !ok {
 		return driverapi.ErrNoEndpoint(eid)
 	}
+	endpoint.bindings, endpoint.exposed = bindings, exposed
 	prefix := defaultContainerVethPrefix
 	if n.config.ContainerIfacePrefix != "" {
 		prefix = n.config.ContainerIfacePrefix
@@ -279,10 +311,14 @@ func (d *driver) Leave(nid, eid string) error {
 	if err != nil {
 		return types.InternalMaskableErrorf("%v", err)
 	}
-	if _, ok := n.endpoints[eid]; !ok {
+	endpoint, ok := n.endpoints[eid]
+	if !ok {
 		return driverapi.ErrNoEndpoint(eid)
 	}
-	return nil
+	// libnetwork withdraws the ports before, but only logs if that fails.
+	err = d.unpublish(context.TODO(), endpoint, families{ipv4: true, ipv6: true})
+	endpoint.bindings, endpoint.exposed = nil, nil
+	return err
 }
 
 func (d *driver) IsBuiltIn() bool {
@@ -308,6 +344,9 @@ type networkConfig struct {
 	// user chose instead of the bridge.
 	DefaultGatewayIPv4 netip.Addr
 	DefaultGatewayIPv6 netip.Addr
+	// DefaultBindingIP is the Android address of published ports that name
+	// none, 0.0.0.0 if not valid.
+	DefaultBindingIP netip.Addr
 
 	dbIndex  uint64
 	dbExists bool
@@ -386,6 +425,10 @@ func (c *networkConfig) fromLabels(labels map[string]string) error {
 			}
 		case netlabel.ContainerIfacePrefix:
 			c.ContainerIfacePrefix = value
+		case bridge.DefaultBindingIP:
+			if c.DefaultBindingIP, err = netip.ParseAddr(value); err == nil {
+				c.DefaultBindingIP = c.DefaultBindingIP.Unmap()
+			}
 		}
 		if err != nil {
 			return types.InvalidParameterErrorf("failed to parse %s value: %v (%s)", label, value, err)

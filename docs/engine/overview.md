@@ -49,7 +49,7 @@ engine 的状态在 `<filesDir>/engine/`：
 | `docker/` | data-root：containerd 的 content store、bolt 元数据与 snapshot 层目录 |
 | `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd 的 socket 与插件状态 |
 
-dockerd 的固定参数是 `--feature embedded-containerd=true` 与 `--userland-proxy=false`：App 不能运行独立的 containerd，也没有 docker-proxy 程序。`iptables`、`ip6tables`、`ip-masq` 等网络选项保持上游缺省，含义见[容器网络](#容器网络)。
+dockerd 的固定参数是 `--feature embedded-containerd=true` 与 `--userland-proxy=false`：App 不能运行独立的 containerd，也没有 docker-proxy 程序，发布端口由 bridge 驱动在进程内代理，见[端口发布](#端口发布)。`iptables`、`ip6tables`、`ip-masq` 等网络选项保持上游缺省，含义见[容器网络](#容器网络)。
 
 App 进程的 seccomp 对 mount(2) 与 umount2(2) 直接终止进程。dockerd 里的挂载都经 `moby/sys/mount` 与 `unix_noeintr` 的 [Android 实现](fork.md#sys-补丁)：卸载按目标不是挂载点处理，挂载返回 EPERM。`libgojni.so` 以 `exclude_graphdriver_btrfs`、`exclude_graphdriver_fuseoverlayfs`、`exclude_graphdriver_overlay2`、`exclude_graphdriver_zfs` 构建，这些 graphdriver 要在宿主 mount；镜像与容器层走 containerd 的 snapshotter，只有 vfs graphdriver 保留。
 
@@ -156,6 +156,18 @@ engine 向 libnetwork 注册名为 `bridge` 的驱动，缺省 bridge 网络（d
 
 engine 网络里的 bridge 是 gVisor 的 `BridgeEndpoint`，它在二层转发同一网络内的帧，不经过防火墙；因此 `enable_icc=false` 报未实现。不经 NAT 的网关模式（`routed`、`isolated`）、`inhibit_ipv4`、`trusted_host_interfaces` 与 `host_ipv4`/`host_ipv6` 也报未实现：NAT 网关没有回到容器子网的路由。
 
+### 端口发布
+
+`-p`/`-P` 的端口在 Android 上监听，连接经 engine 网络转到容器，即 rootless Docker 里 RootlessKit 端口驱动加 docker-proxy 的行为，与 `--userland-proxy` 的取值无关：
+
+| 环节 | 做法 |
+|---|---|
+| 分配 | libnetwork 的 nat 端口映射器原样使用：在 Android 上绑定宿主端口占住它，显式端口、端口范围与 `-P` 都按上游处理。`-P` 的临时端口取自 `ip_local_port_range`，App 读不到这个文件，用上游的缺省范围 49153–65535；同一条规则的 IPv4 与 IPv6 绑定分到同一端口 |
+| 地址 | 规则不写地址时用网络的 `com.docker.network.bridge.host_binding_ipv4`，缺省 bridge 网络的这个选项来自 daemon.json 的 `ip`；缺省值 `0.0.0.0` 同时发布在 `[::]`，同一局域网的其他设备也能访问。容器没有 IPv6 网关时，IPv4 网关所在的 endpoint 也发布 `[::]`，连接转到容器的 IPv4 地址 |
+| 转发 | 与 docker-proxy 相同：TCP 在 Android 上 accept 后从 engine 网络连接容器地址，容器看到的客户端是 bridge 的地址，容器没有监听时客户端收到 RST；UDP 每个客户端地址一个到容器的端点，客户端 90 秒没有发送时删除，应答从客户端发往的地址发出 |
+| 网关 | 一个容器只经它的 IPv4 与 IPv6 网关所在的 endpoint 发布对应地址族的端口；`network connect`/`disconnect` 改变网关时，按地址族撤回或重新发布 |
+| 限制 | Android 上低于 1024 的端口 App 不能监听，容器启动失败并返回 `permission denied`；SCTP 报未实现，App 不能创建 SCTP socket |
+
 容器的 `/etc/resolv.conf` 取自宿主 resolv.conf；Android 没有这个文件，缺省 bridge 网络上的容器因此得到上游的缺省 DNS 8.8.8.8 与 8.8.4.4，经 NAT 网关访问。
 
 ## 能力边界
@@ -165,7 +177,7 @@ engine 网络里的 bridge 是 gVisor 的 `BridgeEndpoint`，它在二层转发�
 | `docker version`、`info`、`pull`、`images` | 可用 |
 | `docker run`、`create`、`start`、`stop`、`rm`、`logs` | 每个容器一个 Sentry，退出码与日志正确 |
 | attach | 前台 `docker run`、`-i` 与 `docker attach` 经 [API 隧道](#docker-api) 可用 |
-| 网络 | host、null 与 [bridge](#bridge-驱动) 驱动可用：缺省 bridge 与自定义网络出网、容器互访、网络隔离、`network connect`/`disconnect`；`-p`/`-P` 发布端口报未实现；自定义网络的内嵌 DNS（`127.0.0.11`）尚未接入，这些容器解析不了任何名字；`--network container:` 报未实现 |
+| 网络 | host、null 与 [bridge](#bridge-驱动) 驱动可用：缺省 bridge 与自定义网络出网、容器互访、网络隔离、`network connect`/`disconnect`、`-p`/`-P` [发布端口](#端口发布)；自定义网络的内嵌 DNS（`127.0.0.11`）尚未接入，这些容器解析不了任何名字；`--network container:` 报未实现 |
 | 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |
 | `-t`、exec、top、stats、update、checkpoint | task 运行时返回 `ErrNotImplemented` |
 | `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |

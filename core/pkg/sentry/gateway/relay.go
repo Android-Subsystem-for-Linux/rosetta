@@ -15,7 +15,9 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -28,13 +30,18 @@ type HostConn interface {
 	SyscallConn() (syscall.RawConn, error)
 }
 
-// DialTCP 用 s 的新端点连接 remote，并返回端点供 Relay 复位连接。
+// DialTCP 用 s 的新端点连接 remote，并返回端点供 Relay 复位连接。地址族
+// 由 remote 的地址长度决定。
 func DialTCP(ctx context.Context, s *stack.Stack, remote tcpip.FullAddress) (*gonet.TCPConn, tcpip.Endpoint, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+	protocol := ipv4.ProtocolNumber
+	if remote.Addr.Len() == header.IPv6AddressSize {
+		protocol = ipv6.ProtocolNumber
+	}
 	var queue waiter.Queue
-	endpoint, tcpErr := s.NewEndpoint(tcp.ProtocolNumber, ipv4.ProtocolNumber, &queue)
+	endpoint, tcpErr := s.NewEndpoint(tcp.ProtocolNumber, protocol, &queue)
 	if tcpErr != nil {
 		return nil, nil, fmt.Errorf("创建 TCP 端点: %v", tcpErr)
 	}
