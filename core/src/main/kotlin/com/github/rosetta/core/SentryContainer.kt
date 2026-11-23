@@ -68,8 +68,11 @@ internal abstract class SentryContainer : IContainer.Stub() {
 
     override fun setLogLevel(level: Int) = callSentry { it.setLogLevel(level) }
 
-    override fun connectLoopbackTcp(port: Int): ParcelFileDescriptor =
-        callSentry { it.connectLoopbackTcp(port) }
+    override fun connect(network: String, address: String): ParcelFileDescriptor =
+        callSentry { it.connect(network, address) }
+
+    override fun redirect(network: String, guestAddress: String, hostAddress: String) =
+        callSentry { it.redirect(network, guestAddress, hostAddress) }
 
     // Binder hands the Sentry its own copy of the link.
     override fun addNetworkInterface(

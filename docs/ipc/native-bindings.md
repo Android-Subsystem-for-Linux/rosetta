@@ -51,7 +51,7 @@ flowchart TB
 
 `ReadFile()`、`DumpStacks()`、`Profile()`、`MetricMetadata()` 和 `ExportMetrics()` 返回消费端的 `StreamDescriptors`。`Profile()` 接收 `ProfileRequest` 的 Protobuf bytes，`ExportMetrics()` 接收前缀和过滤表达式。Kotlin 使用 `adoptFd` 取得两个 FD 的所有权并构造 [SharedByteStream](shared-byte-stream.md)。`SetLogLevel(level)` 通过单个整数改变 Sentry 日志级别。
 
-`ConnectLoopbackTCP(port)` 的端口是 `int64`，返回双向 Unix socket 的 FD 和错误。Sentry 完成 guest TCP 连接后才交付 FD，Kotlin 通过 `adoptFd` 转交给 [Binder 调用方](binder.md#容器-tcp-连接)。
+`Connect(network, address)` 的两个参数都是字符串，返回 Unix socket 的 FD 和错误。Sentry 连上目的地址后才交付 FD，Kotlin 通过 `adoptFd` 转交给 [Binder 调用方](binder.md#容器连接)。`Redirect(network, guestAddress, hostAddress)` 同样取字符串地址，容器启动前调用时由 Sentry 记下，与加入网卡的变更一起在内核创建时生效。
 
 ### EngineStart
 

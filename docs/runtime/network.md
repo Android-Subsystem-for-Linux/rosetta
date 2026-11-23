@@ -108,6 +108,6 @@ UDP 与 ping 的映射按 Linux nf_conntrack 的缺省值老化：没有应答�
 
 | 位置 | 职责 |
 |---|---|
-| `core/pkg/sentry/gateway` | 网关：地址与转发（`gateway.go`、`tcp.go`、`datagram.go`、`packet.go`）、DNS（`dns.go`）、发布端口（`publish.go`）、TCP 双向转发（`relay.go`，port-forward 共用）、annotation 解析（`config.go`，Mac CLI 共用） |
+| `core/pkg/sentry/gateway` | 网关：地址与转发（`gateway.go`、`tcp.go`、`datagram.go`、`packet.go`）、DNS（`dns.go`）、发布端口（`publish.go`）、TCP 双向转发（`relay.go`，port-forward 共用）、guest 到 Android 服务的转发（`redirect.go`，见[连接与转发](kernel-capabilities.md#连接与转发)）、annotation 解析（`config.go`，Mac CLI 共用） |
 | `core/pkg/sentry/boot/network.go` | 为初始网络命名空间创建 lo 与网关；restore 时重建 |
 | `core/cmd/runsc` | `--network` 与 `sandboxexec` 的网络选项 |

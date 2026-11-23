@@ -73,8 +73,14 @@ interface IContainer {
     SharedByteStream streamTrace();
     Envelope<CpuFeatures> cpuFeatures();
     Envelope<SyscallCompatibility> syscallCompatibility(String os, String arch);
-    /* 双向连接到 guest 127.0.0.1。调用方关闭 socket FD，可用 shutdown(SHUT_WR) 半关闭。 */
-    ParcelFileDescriptor connectLoopbackTcp(int port);
+    /* 从初始网络命名空间连接 address（"IP:端口"，IPv6 地址写在方括号内），对应容器里的
+     * 进程 connect。network 为 tcp 时返回双向流 socket，可用 shutdown(SHUT_WR) 半关闭；
+     * 为 udp 时返回 SOCK_SEQPACKET socket，每条消息一个报文。调用方关闭 FD 即断开。 */
+    ParcelFileDescriptor connect(String network, String address);
+    /* guest 在初始网络命名空间里经 network（tcp 或 udp）发往 guestAddress 的连接或报文
+     * 转给 Android 上的 hostAddress，对应网络命名空间里一条 DNAT 到宿主服务的规则。
+     * 替换相同 network 与 guestAddress 的转发；容器启动前的设置在内核创建时生效。 */
+    void redirect(String network, String guestAddress, String hostAddress);
 
     /* 在初始网络命名空间加入一张以太网卡，对应运行时把 veth 的一端移入新的
      * 网络命名空间。link 是已连接 SOCK_DGRAM socket 的一端，每个数据报是一个以太网帧，

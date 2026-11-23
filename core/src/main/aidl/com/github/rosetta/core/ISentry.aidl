@@ -49,7 +49,8 @@ interface ISentry {
     SharedByteStream streamTrace();
     Envelope<CpuFeatures> cpuFeatures();
     Envelope<SyscallCompatibility> syscallCompatibility(String os, String arch);
-    ParcelFileDescriptor connectLoopbackTcp(int port);
+    ParcelFileDescriptor connect(String network, String address);
+    void redirect(String network, String guestAddress, String hostAddress);
     void addNetworkInterface(in ParcelFileDescriptor link, in Envelope<NetworkInterface> config);
     void removeNetworkInterface(String name);
     void addRoute(in Envelope<Route> route);

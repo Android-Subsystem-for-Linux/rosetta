@@ -88,7 +88,8 @@ type Runtime struct {
 	decorfs      *decorfs.FilesystemType
 	initTG       *kernel.ThreadGroup
 	gateway      *gateway.Gateway
-	links        map[string]hostLink // protected by mu
+	links        map[string]hostLink               // protected by mu
+	redirects    map[redirectKey]*gateway.Redirect // protected by mu
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -329,6 +330,7 @@ func (r *Runtime) Close() {
 			r.gateway.Close()
 		}
 		r.mu.Lock()
+		r.removeRedirectsLocked()
 		r.removeLinksLocked()
 		r.mu.Unlock()
 		ctx := r.Kernel.SupervisorContext()

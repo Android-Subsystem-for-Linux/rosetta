@@ -159,7 +159,7 @@ Mac 从 `--options` 读取上游 `SandboxOptions`（textproto 或二进制 Proto
 
 Mac 在启动时固定 adb 设备。每条连接各用一个 gRPC 会话，数据和半关闭按原顺序传递。一端关闭写方向后，对端仍可发送数据。双方完成传输、连接出错或 CLI 结束时释放本次会话，容器 init 退出时关闭监听和活动连接。运行或暂停中的容器均可建立连接，暂停中的 guest 程序在恢复后继续处理数据。
 
-UI 经 `ISupervisor.getContainer()` 取得 `IContainer` 后调用 `connectLoopbackTcp(port)`，直接读写返回的 socket FD。连接拒绝或 5 秒内未完成连接时，调用返回错误。checkpoint 会结束已有连接，容器继续运行时，Mac 监听端可接收新连接。连接边界见 [Binder](binder.md#容器-tcp-连接) 和 [checkpoint](../runtime/checkpoint.md)。
+UI 经 `ISupervisor.getContainer()` 取得 `IContainer` 后调用 `connect("tcp", "127.0.0.1:<端口>")`，直接读写返回的 socket FD。连接拒绝或 5 秒内未完成连接时，调用返回错误。checkpoint 会结束已有连接，容器继续运行时，Mac 监听端可接收新连接。连接边界见 [Binder](binder.md#容器连接) 和 [checkpoint](../runtime/checkpoint.md)。
 
 ### wait 与进程死亡
 

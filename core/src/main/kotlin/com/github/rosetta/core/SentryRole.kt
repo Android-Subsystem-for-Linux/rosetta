@@ -293,9 +293,14 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             requireNative().setLogLevel(level.toLong())
         }
 
-        override fun connectLoopbackTcp(port: Int): ParcelFileDescriptor = fromBinder {
-            ParcelFileDescriptor.adoptFd(requireNative().connectLoopbackTCP(port.toLong()).toInt())
+        override fun connect(network: String, address: String): ParcelFileDescriptor = fromBinder {
+            ParcelFileDescriptor.adoptFd(requireNative().connect(network, address).toInt())
         }
+
+        override fun redirect(network: String, guestAddress: String, hostAddress: String) =
+            fromBinder {
+                requireNative().redirect(network, guestAddress, hostAddress)
+            }
 
         override fun addNetworkInterface(
             link: ParcelFileDescriptor,

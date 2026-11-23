@@ -66,7 +66,8 @@ internal class RunscCommand(
 
         RunscEdgeProto.Start.CommandCase.PORT_FORWARD -> {
             val request = start.portForward
-            session.relaySocket(container(request.containerId).connectLoopbackTcp(request.port))
+            val address = "127.0.0.1:${request.port}"
+            session.relaySocket(container(request.containerId).connect("tcp", address))
             0
         }
 

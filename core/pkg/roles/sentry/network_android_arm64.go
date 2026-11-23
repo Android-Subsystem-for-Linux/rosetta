@@ -4,6 +4,7 @@ package sentry
 
 import (
 	"fmt"
+	"net/netip"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
@@ -65,6 +66,24 @@ func (s *Sentry) RemoveRoute(encoded []byte) error {
 	}
 	return s.changeNetwork(networkChange{
 		apply: func(r *boot.Runtime) error { return r.RemoveRoute(route) },
+		link:  -1,
+	})
+}
+
+// Redirect forwards what the initial network namespace sends to guest over
+// network, tcp or udp, to host on Android. Addresses are "IP:port".
+func (s *Sentry) Redirect(network, guest, host string) error {
+	from, err := netip.ParseAddrPort(guest)
+	if err != nil {
+		return fmt.Errorf("sentry: 转发的 guest 地址: %w", err)
+	}
+	to, err := netip.ParseAddrPort(host)
+	if err != nil {
+		return fmt.Errorf("sentry: 转发的 Android 地址: %w", err)
+	}
+	from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+	return s.changeNetwork(networkChange{
+		apply: func(r *boot.Runtime) error { return r.Redirect(network, from, to) },
 		link:  -1,
 	})
 }
