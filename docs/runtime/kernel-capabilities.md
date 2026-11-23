@@ -22,6 +22,8 @@ flowchart TB
 
 PreparedMount 把固定宿主引用直接交给根 inode，没有独立文件进程或挂载 socketpair。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 decorfs 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
 
+OCI 挂载在 `/dev` 的文件系统不论声明什么类型，都换成 gVisor 的设备文件系统 `dev`，与 runsc 相同：其中有 Sentry 注册的全部设备节点、`fd`/`stdin`/`stdout`/`stderr`/`ptmx` 链接与 `shm`、`pts` 目录，挂载选项不使用。Docker 在 `/dev` 挂的是 tmpfs，设备与链接由 runc 填入；Sentry 不执行 spec 的 `linux.devices`，所以这里必须是设备文件系统。
+
 ## 宿主 UDS 的身份
 
 ```mermaid

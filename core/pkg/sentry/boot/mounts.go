@@ -12,6 +12,7 @@ import (
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/dev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devtmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/mqfs"
@@ -111,6 +112,11 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *d
 		options.GetFilesystemOptions = vfs.GetFilesystemOptions{
 			InternalMount: true, InternalData: source,
 		}
+	} else if path.Clean(mount.Destination) == "/dev" {
+		// As in runsc, /dev is gVisor's device filesystem whatever the type:
+		// runc fills the tmpfs that Docker mounts there with the devices and
+		// the fd, stdin, stdout and stderr links, which this one has.
+		name = dev.Name
 	} else {
 		var err error
 		name, err = mountType(mount.Type)

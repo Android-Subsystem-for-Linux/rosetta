@@ -188,7 +188,8 @@ func newBootProbeRuntime(t *testing.T, p platform.Platform, root string, readonl
 		Root: &specs.Root{Path: root, Readonly: readonly},
 		Mounts: []specs.Mount{
 			{Type: "proc", Source: "proc", Destination: "/proc"},
-			{Type: "devtmpfs", Source: "devtmpfs", Destination: "/dev"},
+			// The tmpfs that Docker mounts on /dev.
+			{Type: "tmpfs", Source: "tmpfs", Destination: "/dev", Options: []string{"nosuid", "strictatime", "mode=755", "size=65536k"}},
 			{Type: "devpts", Source: "devpts", Destination: "/dev/pts"},
 			{Type: "tmpfs", Source: "tmpfs", Destination: "/tmp"},
 		},
@@ -291,6 +292,25 @@ func TestInitialNamespaceAndOCIIdentity(t *testing.T) {
 			t.Fatal("host user namespace request accepted")
 		}
 	}
+}
+
+func TestDevHasDevicesAndStdioLinks(t *testing.T) {
+	bootProbePlatform{}.stageDecorFSRoot(t, false, func(r *Runtime, _ string) {
+		ctx := r.Kernel.SupervisorContext()
+		root := r.rootMount.Root(ctx)
+		defer root.DecRef(ctx)
+		at := func(name string) *vfs.PathOperation {
+			return &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(name)}
+		}
+		target, err := r.Kernel.VFS().ReadlinkAt(ctx, r.SetupCreds, at("/dev/stdout"))
+		if err != nil || target != "/proc/self/fd/1" {
+			t.Fatalf("/dev/stdout links to %q: %v", target, err)
+		}
+		stat, err := r.Kernel.VFS().StatAt(ctx, r.SetupCreds, at("/dev/null"), &vfs.StatOptions{Mask: linux.STATX_MODE})
+		if err != nil || stat.Mode&linux.S_IFMT != linux.S_IFCHR {
+			t.Fatalf("/dev/null: %+v %v", stat, err)
+		}
+	})
 }
 
 func TestNTSyncDeviceInDevtmpfs(t *testing.T) {
