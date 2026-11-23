@@ -40,7 +40,7 @@ Kotlin 与 Go 之间的参数与 FD 所有权见 [Kotlin ↔ Go](../ipc/native-b
 
 ## 目录与配置
 
-engine 的状态在 `<filesDir>/engine/`：
+engine 的状态在 `<dataDir>/engine/`。`files/` 是容器看到的宿主数据目录，engine 自己的层与元数据与它同级、不在其中：
 
 | 路径 | 内容 |
 |---|---|
@@ -55,7 +55,7 @@ App 进程的 seccomp 对 mount(2) 与 umount2(2) 直接终止进程。dockerd �
 
 ## Docker API
 
-dockerd 只监听 `unix://<filesDir>/engine/run/docker.sock`：属于 App、权限 0660，容器可以 bind 挂入它，decorfs 按宿主 UDS 连接。
+dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`：属于 App、权限 0660，容器可以 bind 挂入它，decorfs 按宿主 UDS 连接。
 
 Mac 经 API 隧道访问它。adb forward 不传递 TCP 半关闭：Mac 一端关闭写方向时，adbd 关闭整条连接（adb 37.0.0 实测）。docker CLI 每次 attach 都会关闭写方向，直接转发时容器的输出因此丢失。隧道把每条 Docker API 连接放进 HTTP/2 的一个 CONNECT 流（[RFC 9113 §8.5](https://www.rfc-editor.org/rfc/rfc9113#section-8.5)），流的两个方向各自结束：
 

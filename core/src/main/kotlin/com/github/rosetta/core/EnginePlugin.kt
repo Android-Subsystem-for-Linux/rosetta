@@ -31,7 +31,7 @@ class EnginePlugin : SupervisorPlugin {
         val host = ContainerHost(supervisor)
         val started = withContext(Dispatchers.IO) {
             Bind.engineStart(
-                File(context.filesDir, "engine").path,
+                File(context.dataDir, "engine").path,
                 context.dataDir.path,
                 "${context.packageName}.docker",
                 PLATFORMS,

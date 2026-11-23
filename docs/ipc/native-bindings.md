@@ -59,7 +59,7 @@ flowchart TB
 
 | 参数 | Go 类型 / Kotlin 类型 | 含义 |
 |---|---|---|
-| root | string / String | engine 的状态目录 `<filesDir>/engine` |
+| root | string / String | engine 的状态目录 `<dataDir>/engine` |
 | dataDir | string / String | App 数据目录；解层器经 decorfs 写入与 Sentry 共用的 `filesystem/` |
 | apiSocket | string / String | [Docker API 隧道](../engine/overview.md#docker-api)的抽象 socket 名 |
 | platformList | string / String | 逗号分隔的 OCI 平台，如 `linux/arm64,linux/amd64`；gomobile 不支持 `[]string` |

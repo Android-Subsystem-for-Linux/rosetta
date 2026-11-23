@@ -101,7 +101,7 @@ moby 补丁的范围（按需要逐项确认；已提交的见 [moby、platforms
 
 | 环节 | 做法 |
 |---|---|
-| 内容与元数据 | containerd 的 content store、bolt 元数据原样使用，目录在 `<filesDir>/engine/` |
+| 内容与元数据 | containerd 的 content store、bolt 元数据原样使用，目录在 `<dataDir>/engine/` |
 | snapshot | 上游 overlay snapshotter：每层一个目录，容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir` 选项 |
 | 解层 | 自写 differ：按 OCI 层格式写入层目录，`.wh.` 文件原样保留，`.wh..wh..opq` 转换为目录的 `trusted.overlay.opaque`；属主、`security.capability` 等 xattr 和硬链接经 decorfs 的宿主侧 API 写入属性表；设备节点按 rootless 跳过 |
 | 导出（commit、push 自建镜像） | 打包 upper 目录：`.wh.` 文件原样写入，带 `trusted.overlay.opaque` 的目录写回 `.wh..wh..opq`，属主与 xattr 从 decorfs 读取 |
