@@ -99,6 +99,12 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	if err != nil {
 		return nil, err
 	}
+	// dockerd resolves symlinks in its data-root only when the directory
+	// already exists, but the local volume driver compares resolved volume
+	// paths with it; the app's /data/user/0 is a symlink to /data/data.
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		return nil, err
+	}
 	files, err := decorfs.OpenHost(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("engine: opening decorfs state in %s: %w", dataDir, err)

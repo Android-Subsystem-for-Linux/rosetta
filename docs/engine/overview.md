@@ -40,7 +40,7 @@ Kotlin 与 Go 之间的参数与 FD 所有权见 [Kotlin ↔ Go](../ipc/native-b
 
 ## 目录与配置
 
-engine 的状态在 `<dataDir>/engine/`。`files/` 是容器看到的宿主数据目录，engine 自己的层与元数据与它同级、不在其中：
+engine 的状态在 `<dataDir>/engine/`。`files/` 是容器看到的宿主数据目录，engine 自己的层与元数据与它同级、不在其中。dockerd 拿到的是解析符号链接后的路径（`/data/user/0` 是 `/data/data` 的链接）：上游只在 data-root 已存在时才解析它，而 local 卷驱动删除卷时比较的是解析后的路径，全新安装时两者不一致会让 `docker volume rm` 失败。
 
 | 路径 | 内容 |
 |---|---|
