@@ -7,7 +7,7 @@ use crate::{
 use std::thread;
 
 static ATTACHED: Mutex<bool> = Mutex::new(false);
-const DEFAULT_CAPACITY: u64 = 256 << 30;
+const DEFAULT_CAPACITY: u64 = 336 << 30;
 
 impl Executor {
     pub(super) fn attach(

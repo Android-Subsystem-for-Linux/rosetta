@@ -71,6 +71,5 @@ flowchart TB
 | 测试方法 | [测试与工具索引](development/testing.md) · [验收契约](development/validation.md) · [性能测量](development/performance.md) |
 | 专项运行 | [gVisor 上游测试](development/upstream-tests.md) · [Box64 官方测试](development/x64-validation.md) · [ntsync 测试](development/ntsync-validation.md) |
 | 当前结果 | [验收结果](results/acceptance.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
-| 已知问题 | [guest 地址空间 256GiB 上限](issues/address-space-capacity.md) |
 
 设计页说明当前契约，开发页说明如何操作，结果页只报告注明产物与条件的测量。仓库协作规则见 [AGENTS.md](../AGENTS.md)。
