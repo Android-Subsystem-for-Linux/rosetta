@@ -24,7 +24,7 @@ flowchart TB
 | App 拥有的已有文件 | App UID 对应 guest 0，主 GID 同样投影；导入时不写槽 |
 | 其他宿主 UID/GID | 保留其数值，不一律变成 65534，也不伪造 App 对它的宿主控制权 |
 | guest chown/chgrp 到非默认身份 | 在 App 可管理的 inode 上保存覆盖，不真实切换 Android 文件所有者；单字段 chown 只改请求中的一项 |
-| 新建文件 | 原内核计算创建者、umask、SGID；真实文件由 App 身份创建，mode 真实应用，只为非默认 owner 建槽 |
+| 新建文件 | 属主取调用者的 fsuid/fsgid，与 Linux 和 gVisor 的 tmpfs、gofer 相同；umask 由原内核应用，SGID 目录里属组取目录的属组。gVisor overlay 在 upper 层创建时只把调用者的 fsuid/fsgid 换进自己的凭据，有效 UID 仍是挂载者。真实文件由 App 身份创建，mode 真实应用，只为非默认 owner 建槽 |
 | guest 进程身份 | 沿用原虚拟初始 namespace、子 namespace、credentials 与 capabilities，不变成宿主线程身份 |
 
 默认投影固定，不随执行 stat 的 guest 用户改变。

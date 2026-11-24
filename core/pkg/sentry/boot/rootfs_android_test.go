@@ -15,6 +15,7 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
@@ -195,6 +196,29 @@ func TestStageOverlayRootfs(t *testing.T) {
 	}
 	if names := g.list("/opq"); len(names) != 0 {
 		t.Fatalf("recreated directory shows lower entries: %v", names)
+	}
+	// The overlay creates upper files with its own credentials and only the
+	// caller's fsuid and fsgid; a sticky /tmp lets only that owner remove them.
+	if err := vfsObj.MkdirAt(ctx, runtime.SetupCreds, g.path("/tmp"), &vfs.MkdirOptions{Mode: 0o1777}); err != nil {
+		t.Fatal(err)
+	}
+	nobody := auth.NewUserCredentials(65534, 65534, nil, nil, runtime.UserNS)
+	created, err := vfsObj.OpenAt(ctx, nobody, g.path("/tmp/file"), &vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_WRONLY, Mode: 0o644})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.DecRef(ctx)
+	if err := vfsObj.MkdirAt(ctx, nobody, g.path("/tmp/dir"), &vfs.MkdirOptions{Mode: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	if err := vfsObj.SymlinkAt(ctx, nobody, g.path("/tmp/link"), "file"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"/tmp/file", "/tmp/dir", "/tmp/link"} {
+		stat, err := vfsObj.StatAt(ctx, nobody, g.path(name), &vfs.StatOptions{Mask: linux.STATX_UID | linux.STATX_GID})
+		if err != nil || stat.UID != 65534 || stat.GID != 65534 {
+			t.Fatalf("%s created by 65534:65534: %+v %v", name, stat, err)
+		}
 	}
 	upperMount := layerMount(t, runtime, upper)
 	defer upperMount.DecRef(ctx)

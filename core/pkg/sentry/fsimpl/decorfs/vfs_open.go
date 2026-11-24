@@ -369,12 +369,12 @@ func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.Resolving
 	name := rp.Component()
 	// If the parent is a setgid directory, use the parent's GID rather
 	// than the caller's.
-	kgid := creds.EffectiveKGID
+	kgid := creds.FilesystemKGID
 	if d.inode.mode.Load()&linux.S_ISGID != 0 {
 		kgid = auth.KGID(d.inode.gid.Load())
 	}
 
-	child, h, err := d.inode.host.openCreate(name, opts.Flags&linux.O_ACCMODE, opts.Mode, creds.EffectiveKUID, kgid, true /* createDentry */)
+	child, h, err := d.inode.host.openCreate(name, opts.Flags&linux.O_ACCMODE, opts.Mode, creds.FilesystemKUID, kgid, true /* createDentry */)
 	if err != nil {
 		return nil, err
 	}

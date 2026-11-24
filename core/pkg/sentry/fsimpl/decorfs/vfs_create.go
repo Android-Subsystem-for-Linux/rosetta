@@ -175,14 +175,14 @@ func (fs *filesystem) MkdirAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 	return fs.doCreateAt(ctx, rp, true /* dir */, func(parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
 		// If the parent is a setgid directory, use the parent's GID
 		// rather than the caller's and enable setgid.
-		kgid := creds.EffectiveKGID
+		kgid := creds.FilesystemKGID
 		mode := opts.Mode
 		if parent.inode.mode.Load()&linux.S_ISGID != 0 {
 			kgid = auth.KGID(parent.inode.gid.Load())
 			mode |= linux.S_ISGID
 		}
 
-		child, err := parent.inode.host.mkdir(name, mode, creds.EffectiveKUID, kgid, true /* createDentry */)
+		child, err := parent.inode.host.mkdir(name, mode, creds.FilesystemKUID, kgid, true /* createDentry */)
 		if err == nil {
 			child.forMountpoint = opts.ForSyntheticMountpoint
 			return child, nil
@@ -195,8 +195,8 @@ func (fs *filesystem) MkdirAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 		child = fs.newSyntheticDentry(&createSyntheticOpts{
 			name: name,
 			mode: linux.S_IFDIR | opts.Mode,
-			kuid: creds.EffectiveKUID,
-			kgid: creds.EffectiveKGID,
+			kuid: creds.FilesystemKUID,
+			kgid: creds.FilesystemKGID,
 		})
 
 		return child, nil
@@ -208,8 +208,8 @@ func (fs *filesystem) MkdirAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 		child := fs.newSyntheticDentry(&createSyntheticOpts{
 			name: name,
 			mode: linux.S_IFDIR | opts.Mode,
-			kuid: creds.EffectiveKUID,
-			kgid: creds.EffectiveKGID,
+			kuid: creds.FilesystemKUID,
+			kgid: creds.FilesystemKGID,
 		})
 		parent.incLinks()
 		return child, nil
@@ -245,16 +245,16 @@ func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 			return fs.newSyntheticDentry(&createSyntheticOpts{
 				name:     name,
 				mode:     opts.Mode,
-				kuid:     creds.EffectiveKUID,
-				kgid:     creds.EffectiveKGID,
+				kuid:     creds.FilesystemKUID,
+				kgid:     creds.FilesystemKGID,
 				endpoint: opts.Endpoint,
 			}), nil
 		case linux.S_IFIFO:
 			return fs.newSyntheticDentry(&createSyntheticOpts{
 				name: name,
 				mode: opts.Mode,
-				kuid: creds.EffectiveKUID,
-				kgid: creds.EffectiveKGID,
+				kuid: creds.FilesystemKUID,
+				kgid: creds.FilesystemKGID,
 				pipe: pipe.NewVFSPipe(true /* isNamed */, pipe.DefaultPipeSize),
 			}), nil
 		}

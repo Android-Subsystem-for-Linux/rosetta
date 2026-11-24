@@ -256,7 +256,7 @@ func (i *hostInode) mknod(ctx context.Context, name string, creds *auth.Credenti
 	if _, ok := opts.Endpoint.(transport.HostBoundEndpoint); ok {
 		return i.bindAt(ctx, name, creds, opts, d)
 	}
-	file, err := i.file.Mknod(name, opts.Mode, creds.EffectiveKUID, creds.EffectiveKGID, opts.DevMinor, opts.DevMajor)
+	file, err := i.file.Mknod(name, opts.Mode, creds.FilesystemKUID, creds.FilesystemKGID, opts.DevMinor, opts.DevMajor)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +266,7 @@ func (i *hostInode) mknod(ctx context.Context, name string, creds *auth.Credenti
 // Precondition: opts.Endpoint != nil and is transport.HostBoundEndpoint type.
 func (i *hostInode) bindAt(ctx context.Context, name string, creds *auth.Credentials, opts *vfs.MknodOptions, d *dentry) (*dentry, error) {
 	sockType := opts.Endpoint.(transport.Endpoint).Type()
-	file, bound, err := bindSocket(i.file, i.fs.hostUDS, name, sockType, opts.Mode, creds.EffectiveKUID, creds.EffectiveKGID)
+	file, bound, err := bindSocket(i.file, i.fs.hostUDS, name, sockType, opts.Mode, creds.FilesystemKUID, creds.FilesystemKGID)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +311,7 @@ func (i *hostInode) mkdir(name string, mode linux.FileMode, uid auth.KUID, gid a
 }
 
 func (i *hostInode) symlink(name, target string, creds *auth.Credentials) (*dentry, error) {
-	file, err := i.file.Symlink(name, target, creds.EffectiveKUID, creds.EffectiveKGID)
+	file, err := i.file.Symlink(name, target, creds.FilesystemKUID, creds.FilesystemKGID)
 	if err != nil {
 		return nil, err
 	}
