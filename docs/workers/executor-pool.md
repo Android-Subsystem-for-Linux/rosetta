@@ -4,7 +4,7 @@
 
 **stub 是 systrap 的原 subprocess 承载空间，在 Android 中由一个 Worker/executor 承载；不是第三类进程或新角色。**
 
-上游 Release 撤销非 stub 映射，最后一个 context 引用释放后把存活 subprocess 放进 available，newSubprocess 优先取回。available 不限制空闲数量，Android 接入保持同样策略。创建其他 stub 的 source stub 是另一概念；这里仅保留使用后空闲的 executor，不预启动实例。
+上游 Release 撤销非 stub 映射，最后一个 context 引用释放后把存活 subprocess 放进 available，newSubprocess 优先取回。available 按下面的自适应目标保留，Android 接入在此基础上增加空闲回收。创建其他 stub 的 source stub 是另一概念；这里仅保留使用后空闲的 executor，不预启动实例。
 
 [原 Release/newSubprocess](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess.go)、[原池](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess_pool.go)
 
@@ -22,7 +22,7 @@ flowchart TB
 | 边界 | 目标 |
 |---|---|
 | 所有权 | 每个 sentry/platform 独立池；executor 固定属于该 sentry，不跨容器、不跨角色复用活进程 |
-| 规模 | 活跃实例按需求创建；清理完成的存活实例全部进入 available，不另设空闲数量或保留时长限制；仍占用统一的 512 个 Worker 组件 |
+| 规模 | 活跃实例按需求创建；清理完成的存活实例按自适应目标保留，目标为并发峰值的一半（下限 1、上限 4），超出目标的实例在归还时立即退役；空闲实例满 45 s 退役，最近归还的一个保留到 90 s，池清空后峰值归零；仍占用统一的 512 个 Worker 组件 |
 | 保留 | WorkerId、角色、出生配置、窗口、线程及已安装 seccomp、原共享区、本容器 D-Bus；已交付映射文件的闲置引用（见[映射文件](../ipc/mapping-cache.md#批量退役与结束)） |
 | 清理 | guest 映射、关联的翻译产物入口、寄存器/TLS/信号；新 Context 沿初始化路径恢复完整现场 |
 | 机制 | unmap/mprotect 与执行端代码范围失效；不扫描全窗口 |
@@ -56,7 +56,7 @@ flowchart TB
 
 容器关闭先封池、阻止新借出/归还，停止 guest、退役所有 idle/active 实例，最后销毁平台 MemoryFile 并终结 sentry。executor 的进程资源由内核回收，共享磁盘包保留供其他实例复用。Supervisor 更替保留存活 sentry 的原池；sentry 死亡时回收其全部 executor，不把池迁移到新 sentry。
 
-保留量随本容器实际并发峰值增长，成本是这些空闲进程的内存、线程、FD 与组件占用；组件压力、原进程死亡或容器关闭时回收。重复并发负载可省去再次 AMS/ART 出生与原生引导，原有 unmap/失效、上下文恢复与执行交接仍然发生；持续计算的翻译指令成本不因空闲保留策略下降。验证项见[测试](../development/testing.md#worker-与空闲-stub)。
+保留量随本容器实际并发峰值增长：目标是峰值的一半，下限 1、上限 4，超出目标的归还在 `put` 时直接退役。池里出现空闲实例后挂 45 s 定时器（只在有空闲实例时存在，不是常驻扫描），到期按实例自身的空闲时长判定：满 45 s 的退役，最热的一个（最近归还的）保留到 90 s；池被清空后峰值归零。任何一次借出都取消定时器。成本是这些空闲进程的内存、线程、FD 与组件占用；组件压力、原进程死亡或容器关闭时仍按原路径回收。重复并发负载可省去再次 AMS/ART 出生与原生引导，原有 unmap/失效、上下文恢复与执行交接仍然发生；持续计算的翻译指令成本不因空闲保留策略下降。验证项见[测试](../development/testing.md#worker-与空闲-stub)。
 
 ## 最终退役
 

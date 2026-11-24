@@ -22,6 +22,7 @@ import (
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
+	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/pool"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/hostmm"
@@ -49,6 +50,16 @@ type stubHost struct {
 	// A lost bootstrap reply can leave an unconfirmed holder of the message.
 	// Preserve this private MemoryFile until Sentry process exit in that case.
 	retainMemoryFile atomic.Bool
+	// 自适应空闲池：active/peak 跟随本容器的实际并发，idleAt/sweep 负责
+	// 空闲回收。全部字段受 pool.mu 保护。
+	active   int
+	peak     int
+	sweepGen int
+	sweep    *time.Timer
+	// retire/retireDone 是串行退役队列：归还时的超额实例在这里异步退役，
+	// 避免在 Release 调用线程上同步等待 Binder 死亡。
+	retire     chan *subprocess
+	retireDone chan struct{}
 }
 
 // fetch follows the upstream available-list/refcount semantics. The list is
@@ -68,9 +79,9 @@ func (h *stubHost) fetch(disablePatching bool) (*subprocess, error) {
 		s := h.pool.available[index]
 		h.pool.available = h.pool.available[:index]
 		if s.alive() {
-			s.host.phase.Store(uint32(executorActive))
 			s.subprocessRefs.InitRefs()
 			s.usertrap = usertrap.New(disablePatching)
+			h.acquireLocked(s)
 			h.pool.mu.Unlock()
 			return s, nil
 		}
@@ -79,15 +90,153 @@ func (h *stubHost) fetch(disablePatching bool) (*subprocess, error) {
 	}
 }
 
+// acquireLocked 记录一次借出：active/peak 跟随真实并发，并取消当前空闲周期。
+// 调用方须持有 pool.mu。
+func (h *stubHost) acquireLocked(s *subprocess) {
+	h.active++
+	if h.active > h.peak {
+		h.peak = h.active
+	}
+	s.host.counted = true
+	s.host.phase.Store(uint32(executorActive))
+	if h.sweep != nil {
+		h.sweep.Stop()
+		h.sweep = nil
+		h.sweepGen++
+	}
+}
+
 func (h *stubHost) put(s *subprocess) bool {
 	h.pool.mu.Lock()
 	defer h.pool.mu.Unlock()
+	// 计数放在所有出口之前：借出期间死亡的实例也必须归还名额。
+	if s.host.counted {
+		s.host.counted = false
+		if h.active > 0 {
+			h.active--
+		}
+	}
 	if h.closing || !s.alive() || !s.host.initialized.Load() {
 		return false
 	}
 	s.host.phase.Store(uint32(executorIdle))
+	// 归还时按当前并发目标裁剪，超额的交给串行退役队列。
+	if len(h.pool.available) >= h.idleTarget() {
+		return false
+	}
+	s.host.idleAt = time.Now()
 	h.pool.available = append(h.pool.available, s)
+	h.scheduleIdleSweepLocked()
 	return true
+}
+
+// idleTarget 是空闲池的保留数量：并发峰值的一半，至少 1 个、至多 4 个。
+// 峰值只反映本容器的真实并发，空闲周期结束后由 sweepIdle 衰减或归零。
+func (h *stubHost) idleTarget() int {
+	keep := h.peak / 2
+	if keep < minIdleExecutors {
+		keep = minIdleExecutors
+	}
+	if keep > maxIdleExecutors {
+		keep = maxIdleExecutors
+	}
+	return keep
+}
+
+// scheduleIdleSweepLocked 为当前空闲周期挂一个回收定时器，调用方须持有 pool.mu。
+// generation 让过期回调在抢到锁后直接放弃，不会误清别的定时器。
+func (h *stubHost) scheduleIdleSweepLocked() {
+	if h.sweep != nil {
+		return
+	}
+	h.sweepGen++
+	gen := h.sweepGen
+	h.sweep = time.AfterFunc(idleExecutorTTL, func() { h.sweepIdle(gen) })
+}
+
+// sweepIdle 按实例空龄回收：满一个 TTL 的退役，但最热的实例保留到两个 TTL；
+// 全部超过两个 TTL 时清空并把峰值归零。有借出时峰值按当前并发衰减。
+func (h *stubHost) sweepIdle(gen int) {
+	h.pool.mu.Lock()
+	if gen != h.sweepGen {
+		h.pool.mu.Unlock()
+		return
+	}
+	h.sweep = nil
+	if h.closing || len(h.pool.available) == 0 {
+		h.pool.mu.Unlock()
+		return
+	}
+	if h.active > 0 {
+		if h.active > h.peak/2 {
+			h.peak = h.active
+		} else {
+			h.peak /= 2
+		}
+		h.scheduleIdleSweepLocked()
+		h.pool.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	last := len(h.pool.available) - 1
+	kept := make([]*subprocess, 0, len(h.pool.available))
+	var retire []*subprocess
+	for i, s := range h.pool.available {
+		age := now.Sub(s.host.idleAt)
+		// 尾部是最近归还的实例，至少留到第二个 TTL。
+		if i == last && age < 2*idleExecutorTTL {
+			kept = append(kept, s)
+			continue
+		}
+		if age >= idleExecutorTTL {
+			retire = append(retire, s)
+			continue
+		}
+		kept = append(kept, s)
+	}
+	h.pool.available = kept
+	if len(kept) == 0 {
+		h.peak = 0
+	} else {
+		h.scheduleIdleSweepLocked()
+	}
+	h.pool.mu.Unlock()
+	for _, s := range retire {
+		h.enqueueRetire(s)
+	}
+}
+
+// enqueueRetire 把实例交给串行退役队列，避免在归还线程上同步等待 Binder。
+// 队列未创建或已满时退回同步退役。
+func (h *stubHost) enqueueRetire(s *subprocess) {
+	h.pool.mu.Lock()
+	ch := h.retire
+	h.pool.mu.Unlock()
+	if ch == nil {
+		s.disposeHosted()
+		return
+	}
+	select {
+	case ch <- s:
+	default:
+		s.disposeHosted()
+	}
+}
+
+func (h *stubHost) retireLoop(ch <-chan *subprocess, done chan<- struct{}) {
+	defer close(done)
+	for s := range ch {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					// Binder 死亡未确认时不能回收共享内存，保留到进程退出。
+					h.retainMemoryFile.Store(true)
+					log.Warningf("executor 退役失败，保留 MemoryFile: %v", r)
+				}
+			}()
+			s.disposeHosted()
+		}()
+	}
 }
 
 func (h *stubHost) isClosing() bool {
@@ -105,11 +254,23 @@ func (p *Systrap) BeginHostedShutdown() {
 	h := p.stubHost
 	h.pool.mu.Lock()
 	h.closing = true
+	h.sweepGen++
+	if h.sweep != nil {
+		h.sweep.Stop()
+		h.sweep = nil
+	}
 	idle := h.pool.available
 	h.pool.available = nil
+	ch, done := h.retire, h.retireDone
+	h.retire, h.retireDone = nil, nil
 	h.pool.mu.Unlock()
 	for _, s := range idle {
 		s.disposeHosted()
+	}
+	// 关闭退役队列，等在途实例完成退役后才销毁 MemoryFile。
+	if ch != nil {
+		close(ch)
+		<-done
 	}
 }
 
@@ -129,6 +290,14 @@ type sharedRegion struct {
 
 // executorPhase is private management state; it is never part of the systrap ABI.
 type executorPhase uint32
+
+// 空闲池的自适应边界：保留量跟随并发峰值，空闲时长按实例空龄分两级回收。
+const (
+	minIdleExecutors = 1
+	maxIdleExecutors = 4
+	idleExecutorTTL  = 45 * time.Second
+	retireQueueDepth = 64
+)
 
 const (
 	executorActive executorPhase = iota
@@ -165,8 +334,12 @@ type stubSession struct {
 	initialized          atomic.Bool
 	deadOnce             sync.Once
 	shared               []sharedRegion
-	reclaimWake          chan struct{}
-	reclaimDone          chan struct{}
+	// counted 表示本次借出已计入 owner.active；idleAt 是归还进池的时刻。
+	// 两者都受 owner.pool.mu 保护。
+	counted     bool
+	idleAt      time.Time
+	reclaimWake chan struct{}
+	reclaimDone chan struct{}
 }
 
 // NewHosted 不预拉进程、不创建 source；地址空间按需创建并在本容器复用。首个真正的地址
@@ -191,8 +364,12 @@ func NewHosted(opts platform.Options, host *hostedhost.Host, nativeThreads int, 
 		latencyMonitoring.Do(func() { go controlFastPath() })
 	}
 	memBarrier := <-hostmm.Probe(false)
+	stub := &stubHost{host: host, sessions: make(map[string]*stubSession)}
+	stub.retire = make(chan *subprocess, retireQueueDepth)
+	stub.retireDone = make(chan struct{})
+	go stub.retireLoop(stub.retire, stub.retireDone)
 	return &Systrap{UseHostGlobalMemoryBarrier: platform.UseHostGlobalMemoryBarrier{MemBarrier: memBarrier},
-		memoryFile: memory, stubHost: &stubHost{host: host, sessions: make(map[string]*stubSession)}}, nil
+		memoryFile: memory, stubHost: stub}, nil
 }
 
 func initHostedLayout() {
@@ -291,6 +468,9 @@ func (p *Systrap) newHostedSubprocess(disablePatching bool) (result *subprocess,
 	if p.stubHost.isClosing() {
 		return nil, errDeadSubprocess
 	}
+	p.stubHost.pool.mu.Lock()
+	p.stubHost.acquireLocked(s)
+	p.stubHost.pool.mu.Unlock()
 	return s, nil
 }
 
@@ -463,7 +643,7 @@ func (s *subprocess) releaseHosted() {
 	if err == nil && s.host.owner.put(s) {
 		return
 	}
-	s.disposeHosted()
+	s.host.owner.enqueueRetire(s)
 }
 
 func (s *subprocess) disposeHosted() {
@@ -535,8 +715,15 @@ func (p *Systrap) TrimHostedIdle() {
 	}
 	h := p.stubHost
 	h.pool.mu.Lock()
+	h.sweepGen++
+	if h.sweep != nil {
+		h.sweep.Stop()
+		h.sweep = nil
+	}
 	idle := h.pool.available
 	h.pool.available = nil
+	// trim 只回收空闲实例，峰值收敛到仍然活跃的并发。
+	h.peak = h.active
 	h.pool.mu.Unlock()
 	for _, s := range idle {
 		s.disposeHosted()
