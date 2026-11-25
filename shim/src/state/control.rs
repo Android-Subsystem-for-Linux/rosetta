@@ -31,7 +31,8 @@ pub(crate) struct JumpLayout;
 
 impl JumpLayout {
     /// guest 地址窗口的位宽上限；更高位非零的目标直接回 Rust 交付故障。
-    pub const GUEST_BITS: u32 = 38;
+    /// 窗口不能超过它：其上的代码不进跳转表，每次出口都回 Rust 重验。
+    pub const GUEST_BITS: u32 = 39;
     pub const ROOT_SHIFT: u32 = 20;
     pub const ROOT_BITS: u32 = Self::GUEST_BITS - Self::ROOT_SHIFT;
 

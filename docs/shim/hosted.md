@@ -26,7 +26,7 @@ flowchart TB
 |---|---|
 | Attach 的三个 FD | memoryFile、控制 socket、kill pipe（[执行端信号](../ipc/executor-signals.md)）；负值、重复或配置失败都释放已接管的副本。一个进程只允许一次成功 Attach |
 | Bootstrap | 结构只来自 `proto/`；冷构造按生成的 Go ABI 核对 queue、ThreadContext、spinning 区、syscall 双页与线程槽 |
-| 地址空间 | 初次承诺为零时申请 336 GiB 连续 VA，已有承诺则精确申请；两端保护页。失败返回实际错误，不降档。要求 4 KiB 宿主页 |
+| 地址空间 | 初次承诺为零时申请 336 GiB 连续 VA，已有承诺则精确申请，都不能超过[跳转表](coherence.md#原生分派与发布同步)覆盖的 512 GiB；两端保护页。失败返回实际错误，不降档。要求 4 KiB 宿主页 |
 | syscall 服务 | 固定 R 请求页 / RW 回复页后启动，报告真实 PID/TID 与容量；协议沿用上游序号与 futex 握手 |
 | 控制服务 | Ready 前同步核对 socket 与 UID，异步完成 P2P 认证与首次压力报告；构造不等待认证 |
 | 执行线程 | Create 在已验证的布局中按线程 ID 取得 Msg 逻辑地址，越界或占用 syscall 槽时返回 EINVAL。未安装执行线程过滤器的调用线程创建 pthread，执行线程设置信号 mask、登记、控制 pipe、Wake、优先级与 [seccomp](../architecture/security.md)，成功后才返回 TID。Go 完成 Msg.Init 后发送 Start，执行线程才核对并固定 Queue/Msg 映射，领取 Context |

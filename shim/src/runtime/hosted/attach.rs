@@ -2,12 +2,15 @@ use super::*;
 use crate::{
     bootstrap::Bootstrap,
     runtime::{Arena, control::ControlServer, files::Table, memory::AddressSpace, syscall},
+    state::JumpLayout,
     target::{A64Features, Target, X64AddressWidth},
 };
 use std::thread;
 
 static ATTACHED: Mutex<bool> = Mutex::new(false);
 const DEFAULT_CAPACITY: u64 = 336 << 30;
+const MAXIMUM_CAPACITY: u64 = 1 << JumpLayout::GUEST_BITS;
+const _: () = assert!(DEFAULT_CAPACITY <= MAXIMUM_CAPACITY);
 
 impl Executor {
     pub(super) fn attach(
@@ -28,7 +31,7 @@ impl Executor {
         } else {
             config.minimum_capacity
         };
-        if capacity > config.stub_start {
+        if capacity > config.stub_start || capacity > MAXIMUM_CAPACITY {
             return Err(io::Error::from_raw_os_error(libc::ENOMEM));
         }
         let capacity =
