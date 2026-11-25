@@ -1,118 +1,284 @@
-//! 后台准备 Artifact；执行线程只访问有界内存索引。
+//! 同一 App 的 executor 进程共享的持久翻译缓存：每组编译条件一个目录，按代追加。
+//!
+//! 一代由两个文件组成：`<代>.data` 依次追加完整包，`<代>.index` 为每个包追加一项
+//! 定长索引。读者只读索引建立进程内键表，命中时按偏移读取并校验单个包；写者在
+//! 目录锁内追加。当前代超出一半预算时开新一代并删除更早的一代，旧一代里仍被命中的
+//! 包复制到当前代。这是 Bitcask 的追加数据文件、hint 文件与内存键表，淘汰用两代
+//! 分段代替逐项 LRU，文件只追加、不原地修改。
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
 pub(in crate::runtime) mod tests;
 
 use crate::{backend::Artifact, source::Source, target::Target};
-use futures_lite::future::block_on;
+use rustix::fs::{FlockOperation, flock};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
     io,
+    os::unix::fs::{FileExt, MetadataExt},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread::JoinHandle,
 };
 
-const PREPARED_RECORDS: usize = 4096;
-const PREPARED_BYTES: usize = 32 << 20;
 const PENDING_COMMANDS: usize = 64;
 const MIN_INSTRUCTIONS: usize = 8;
+const MAX_PACKAGE: usize = 1 << 20;
+/// 包头：魔数、负载长度、键。负载是 [`Artifact::encode`] 的带校验和信封。
+const HEADER_BYTES: usize = 24;
+const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"SHC1");
+/// 索引项：键、包偏移、负载长度、保留。
+const ENTRY_BYTES: usize = 32;
 
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-pub enum ArtifactCacheError {
-    #[error("{detail}")]
-    Storage { detail: String },
+/// 两代合计的上限；每代各占一半。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Budget {
+    pub bytes: u64,
+    pub packages: usize,
 }
 
-impl From<uniffi::UnexpectedUniFFICallbackError> for ArtifactCacheError {
-    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        Self::Storage {
-            detail: error.to_string(),
-        }
-    }
-}
-
-#[derive(uniffi::Record)]
-pub struct CachedArtifact {
-    pub id: i64,
-    pub key: String,
-    pub payload: Vec<u8>,
-}
-
-#[derive(uniffi::Record)]
-pub struct ArtifactCachePage {
-    pub through_id: i64,
-    pub artifacts: Vec<CachedArtifact>,
-}
-
-#[uniffi::export(foreign)]
-#[async_trait::async_trait]
-pub trait ArtifactCacheStore: Send + Sync {
-    async fn load(
-        &self,
-        group: String,
-        after_id: i64,
-        through_id: Option<i64>,
-    ) -> Result<ArtifactCachePage, ArtifactCacheError>;
-
-    async fn store(
-        &self,
-        group: String,
-        key: String,
-        payload: Vec<u8>,
-    ) -> Result<(), ArtifactCacheError>;
-
-    async fn touch(&self, group: String, key: String) -> Result<(), ArtifactCacheError>;
-
-    async fn remove(&self, ids: Vec<i64>) -> Result<(), ArtifactCacheError>;
+impl Budget {
+    pub(super) const DEFAULT: Self = Self {
+        bytes: 256 << 20,
+        packages: 16_384,
+    };
 }
 
 enum Command {
-    Store(String, Arc<Artifact>),
-    Touch(String),
+    Store(u128, Arc<Artifact>),
+    /// 旧一代的命中复制到当前代，相当于 LRU 的 touch。
+    Promote(u128, Vec<u8>),
     #[cfg(test)]
     Flush(mpsc::SyncSender<()>),
     Stop,
 }
 
-#[derive(Default)]
-struct Index {
-    entries: BTreeMap<String, (Arc<Artifact>, usize)>,
-    order: VecDeque<String>,
-    bytes: usize,
+#[derive(Clone, Copy)]
+struct Location {
+    offset: u64,
+    len: u32,
 }
 
-impl Index {
-    fn insert(&mut self, key: String, artifact: Arc<Artifact>, bytes: usize) {
-        self.remove(&key);
-        self.order.push_back(key.clone());
-        self.entries.insert(key, (artifact, bytes));
-        self.bytes += bytes;
-        while self.entries.len() > PREPARED_RECORDS || self.bytes > PREPARED_BYTES {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
+struct Generation {
+    number: u64,
+    data: File,
+    index: File,
+    keys: HashMap<u128, Location>,
+    /// 已读入键表的索引字节数，总是 ENTRY_BYTES 的倍数。
+    scanned: u64,
+}
+
+impl Generation {
+    fn path(directory: &Path, number: u64, suffix: &str) -> PathBuf {
+        directory.join(format!("{number:016}.{suffix}"))
+    }
+
+    fn open(directory: &Path, number: u64) -> io::Result<Self> {
+        let open = |suffix| {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(Self::path(directory, number, suffix))
+        };
+        // 索引先于数据创建：只有数据没有索引的一代是删到一半的残留，见 Store::open。
+        let index = open("index")?;
+        let data = open("data")?;
+        let mut generation = Self {
+            number,
+            data,
+            index,
+            keys: HashMap::new(),
+            scanned: 0,
+        };
+        generation.refresh()?;
+        Ok(generation)
+    }
+
+    fn remove(directory: &Path, number: u64) -> io::Result<()> {
+        for suffix in ["index", "data"] {
+            match fs::remove_file(Self::path(directory, number, suffix)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// 读入其他进程追加的索引项；不完整的尾项是写到一半的追加，留给下一个写者截断。
+    fn refresh(&mut self) -> io::Result<()> {
+        let size = self.index.metadata()?.len();
+        let end = size - size % ENTRY_BYTES as u64;
+        if end <= self.scanned {
+            return Ok(());
+        }
+        let mut bytes = vec![0; (end - self.scanned) as usize];
+        self.index.read_exact_at(&mut bytes, self.scanned)?;
+        for entry in bytes.as_chunks::<ENTRY_BYTES>().0 {
+            let key = u128::from_le_bytes(entry[0..16].try_into().expect("key field"));
+            let offset = u64::from_le_bytes(entry[16..24].try_into().expect("offset field"));
+            let len = u32::from_le_bytes(entry[24..28].try_into().expect("length field"));
+            self.keys.insert(key, Location { offset, len });
+        }
+        self.scanned = end;
+        Ok(())
+    }
+
+    fn unlinked(&self) -> io::Result<bool> {
+        Ok(self.index.metadata()?.nlink() == 0)
+    }
+
+    /// 读取并核对包头；任何不一致都按未命中处理。
+    fn read(&self, key: u128, location: Location) -> Option<Vec<u8>> {
+        let len = location.len as usize;
+        if len > MAX_PACKAGE {
+            return None;
+        }
+        let mut bytes = vec![0; HEADER_BYTES + len];
+        self.data.read_exact_at(&mut bytes, location.offset).ok()?;
+        let (header, payload) = bytes.split_at(HEADER_BYTES);
+        let magic = u32::from_le_bytes(header[0..4].try_into().expect("magic field"));
+        let stored_len = u32::from_le_bytes(header[4..8].try_into().expect("length field"));
+        let stored_key = u128::from_le_bytes(header[8..24].try_into().expect("key field"));
+        (magic == RECORD_MAGIC && stored_len == location.len && stored_key == key)
+            .then(|| payload.to_vec())
+    }
+
+    /// 调用方持目录锁且刚 refresh 过，`scanned` 就是索引的完整长度。
+    fn append(&mut self, key: u128, payload: &[u8]) -> io::Result<()> {
+        let len =
+            u32::try_from(payload.len()).map_err(|_| io::Error::other("package too large"))?;
+        let offset = self.data.metadata()?.len().next_multiple_of(8);
+        let mut record = Vec::with_capacity(HEADER_BYTES + payload.len());
+        record.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
+        record.extend_from_slice(&len.to_le_bytes());
+        record.extend_from_slice(&key.to_le_bytes());
+        record.extend_from_slice(payload);
+        self.data.write_all_at(&record, offset)?;
+        // 写者在追加索引项前崩溃留下的半项。
+        if self.index.metadata()?.len() != self.scanned {
+            self.index.set_len(self.scanned)?;
+        }
+        let mut entry = [0; ENTRY_BYTES];
+        entry[0..16].copy_from_slice(&key.to_le_bytes());
+        entry[16..24].copy_from_slice(&offset.to_le_bytes());
+        entry[24..28].copy_from_slice(&len.to_le_bytes());
+        self.index.write_all_at(&entry, self.scanned)?;
+        self.scanned += ENTRY_BYTES as u64;
+        self.keys.insert(key, Location { offset, len });
+        Ok(())
+    }
+}
+
+/// 一组编译条件的当前代与上一代。
+struct Store {
+    directory: PathBuf,
+    lock: File,
+    current: Generation,
+    previous: Option<Generation>,
+}
+
+impl Store {
+    fn open(directory: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(&directory)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join("lock"))?;
+        let mut numbers = Vec::new();
+        let mut data = Vec::new();
+        for entry in fs::read_dir(&directory)? {
+            let name = entry?.file_name();
+            let Some((number, suffix)) = name.to_str().and_then(|name| name.split_once('.')) else {
+                continue;
             };
-            self.remove(&oldest);
+            match (number.parse::<u64>(), suffix) {
+                (Ok(number), "index") => numbers.push(number),
+                (Ok(number), "data") => data.push(number),
+                _ => {}
+            }
         }
+        numbers.sort_unstable();
+        // 只有最新的两代有效；更早的是轮换时没删完的残留，打开着它们的读者不受删除影响。
+        // 并发轮换中的新一代号码更大，不会被当成残留。
+        let live = numbers.split_off(numbers.len().saturating_sub(2));
+        let oldest = live.first().copied().unwrap_or(1);
+        for number in numbers
+            .into_iter()
+            .chain(data)
+            .filter(|&number| number < oldest)
+        {
+            Generation::remove(&directory, number)?;
+        }
+        let current = Generation::open(&directory, live.last().copied().unwrap_or(1))?;
+        let previous = match live.len() {
+            2 => Some(Generation::open(&directory, live[0])?),
+            _ => None,
+        };
+        Ok(Self {
+            directory,
+            lock,
+            current,
+            previous,
+        })
     }
 
-    fn remove(&mut self, key: &str) {
-        if let Some((_, bytes)) = self.entries.remove(key) {
-            self.bytes -= bytes;
-            self.order.retain(|current| current != key);
+    fn refresh(&mut self) -> io::Result<()> {
+        // 轮换总会先创建下一代；平台清掉缓存目录时当前代已无名字。
+        let rotated = self.current.unlinked()?
+            || Generation::path(&self.directory, self.current.number + 1, "index").exists();
+        if rotated {
+            *self = Self::open(self.directory.clone())?;
+            return Ok(());
         }
+        self.current.refresh()?;
+        if let Some(previous) = &mut self.previous {
+            previous.refresh()?;
+        }
+        Ok(())
     }
 
-    fn touch(&mut self, key: &str) {
-        if self.entries.contains_key(key) {
-            self.order.retain(|current| current != key);
-            self.order.push_back(key.to_owned());
+    /// 返回负载与它是否在上一代。
+    fn find(&mut self, key: u128) -> Option<(Vec<u8>, bool)> {
+        for (generation, old) in std::iter::once((&mut self.current, false))
+            .chain(self.previous.as_mut().map(|it| (it, true)))
+        {
+            if let Some(&location) = generation.keys.get(&key) {
+                let payload = generation.read(key, location);
+                if payload.is_none() {
+                    generation.keys.remove(&key);
+                }
+                return payload.map(|payload| (payload, old));
+            }
         }
+        None
+    }
+
+    /// 调用方持目录锁。
+    fn append(&mut self, key: u128, payload: &[u8], budget: Budget) -> io::Result<()> {
+        self.refresh()?;
+        if self.current.keys.contains_key(&key) {
+            return Ok(());
+        }
+        let bytes = self.current.data.metadata()?.len() + (HEADER_BYTES + payload.len()) as u64;
+        if bytes > budget.bytes / 2 || self.current.keys.len() >= budget.packages / 2 {
+            let next = Generation::open(&self.directory, self.current.number + 1)?;
+            if let Some(old) = self.previous.take() {
+                Generation::remove(&self.directory, old.number)?;
+            }
+            self.previous = Some(std::mem::replace(&mut self.current, next));
+        }
+        self.current.append(key, payload)
     }
 }
 
 pub(crate) struct Cache {
-    index: Arc<Mutex<Index>>,
+    target: Target,
+    store: Arc<Mutex<Option<Store>>>,
     sender: mpsc::SyncSender<Command>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
@@ -128,30 +294,39 @@ impl Cache {
         )
     }
 
-    pub(super) fn start(
+    /// `directory` 为 None 时不使用持久缓存。目录在缓存线程里打开，attach 不等待。
+    pub(super) fn start(target: Target, directory: Option<PathBuf>) -> io::Result<Self> {
+        Self::start_with(target, directory, Budget::DEFAULT)
+    }
+
+    pub(super) fn start_with(
         target: Target,
-        storage: Option<Arc<dyn ArtifactCacheStore>>,
+        directory: Option<PathBuf>,
+        budget: Budget,
     ) -> io::Result<Self> {
-        let group = Self::group(target);
-        let index = Arc::new(Mutex::new(Index::default()));
+        let store = Arc::new(Mutex::new(None));
         let (sender, receiver) = mpsc::sync_channel(PENDING_COMMANDS);
-        let shared = Arc::clone(&index);
+        let shared = Arc::clone(&store);
+        let directory = directory.map(|directory| directory.join(Self::group(target)));
         let join = std::thread::Builder::new()
             .name("shim-cache".into())
-            .spawn(move || Self::run(group, target, storage, shared, receiver))?;
+            .spawn(move || Self::run(directory, budget, shared, receiver))?;
         Ok(Self {
-            index,
+            target,
+            store,
             sender,
             join: Mutex::new(Some(join)),
         })
     }
 
-    fn key(entry: u64, source: &Source, deferred: &[u64]) -> String {
+    fn key(entry: u64, source: &Source, deferred: &[u64]) -> u128 {
         let identity = Artifact::identity(entry, source, deferred).expect("cache identity");
         let bytes = postcard::to_stdvec(&identity).expect("cache key serialization");
-        format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&bytes))
+        xxhash_rust::xxh3::xxh3_128(&bytes)
     }
 
+    /// 编译路径上的查询：只尝试取锁，缓存线程正在写或尚未打开目录时按未命中处理。
+    /// 读取在页缓存命中时只是一次 pread，总比重新编译便宜。
     pub(super) fn candidate(
         &self,
         entry: u64,
@@ -162,26 +337,38 @@ impl Cache {
             return None;
         }
         let key = Self::key(entry, source, deferred);
-        let artifact = {
-            let mut index = self.index.try_lock().ok()?;
-            let artifact = index.entries.get(&key)?.0.clone();
-            index.touch(&key);
-            artifact
+        let (payload, old) = {
+            let mut guard = self.store.try_lock().ok()?;
+            let store = guard.as_mut()?;
+            match store.find(key) {
+                Some(found) => found,
+                // 其他 executor 可能刚发布了这个包。
+                None => {
+                    store.refresh().ok()?;
+                    store.find(key)?
+                }
+            }
         };
+        let artifact = Artifact::decode(&payload, self.target).ok()?;
+        if Self::key(artifact.entry(), artifact.source(), artifact.deferred()) != key {
+            return None;
+        }
+        if old {
+            self.sender.try_send(Command::Promote(key, payload)).ok();
+        }
         let artifact = if artifact.entry() == entry
             && artifact.source() == source
             && artifact.deferred() == deferred
         {
             artifact
         } else {
-            Arc::new(artifact.rebase_to(entry, source.clone(), deferred.to_vec())?)
+            artifact.rebase_to(entry, source.clone(), deferred.to_vec())?
         };
         log::debug!(
             "persistent cache hit: isa={:?} entry={entry:#x}",
             source.isa()
         );
-        self.sender.try_send(Command::Touch(key)).ok();
-        Some(artifact)
+        Some(Arc::new(artifact))
     }
 
     pub(super) fn store(&self, artifact: Arc<Artifact>) {
@@ -199,94 +386,67 @@ impl Cache {
     }
 
     fn run(
-        group: String,
-        target: Target,
-        storage: Option<Arc<dyn ArtifactCacheStore>>,
-        index: Arc<Mutex<Index>>,
+        directory: Option<PathBuf>,
+        budget: Budget,
+        store: Arc<Mutex<Option<Store>>>,
         receiver: mpsc::Receiver<Command>,
     ) {
-        if let Some(storage) = &storage
-            && let Err(error) = block_on(Self::load(storage.as_ref(), &group, target, &index))
-        {
-            log::debug!("persistent cache group={group} load skipped: {error}");
+        if let Some(directory) = &directory {
+            match Store::open(directory.clone()) {
+                Ok(opened) => *store.lock().expect("cache store poisoned") = Some(opened),
+                Err(error) => {
+                    log::warn!(
+                        "persistent cache {} unavailable: {error}",
+                        directory.display()
+                    )
+                }
+            }
         }
         while let Ok(command) = receiver.recv() {
-            match command {
+            let (key, payload) = match command {
                 Command::Store(key, artifact) => match artifact.encode() {
-                    Ok(bytes) => {
-                        let len = bytes.len();
-                        if let Some(storage) = &storage
-                            && let Err(error) =
-                                block_on(storage.store(group.clone(), key.clone(), bytes))
-                        {
-                            log::debug!(
-                                "persistent cache group={group} key={key} store skipped: {error}"
-                            );
-                        }
-                        if let Ok(mut index) = index.lock() {
-                            index.insert(key, artifact, len);
-                        }
+                    Ok(payload) => (key, payload),
+                    Err(error) => {
+                        log::debug!("persistent cache encode skipped: {error}");
+                        continue;
                     }
-                    Err(error) => log::debug!("persistent cache encode skipped: {error}"),
                 },
-                Command::Touch(key) => {
-                    if let Some(storage) = &storage
-                        && let Err(error) = block_on(storage.touch(group.clone(), key.clone()))
-                    {
-                        log::debug!(
-                            "persistent cache group={group} key={key} touch skipped: {error}"
-                        );
-                    }
-                }
+                Command::Promote(key, payload) => (key, payload),
                 #[cfg(test)]
                 Command::Flush(done) => {
                     let _ = done.send(());
+                    continue;
                 }
                 Command::Stop => break,
+            };
+            if payload.len() > MAX_PACKAGE {
+                continue;
+            }
+            if let Err(error) = Self::append(&store, key, &payload, budget) {
+                log::debug!("persistent cache store skipped: key={key:032x} {error}");
             }
         }
     }
 
-    async fn load(
-        storage: &dyn ArtifactCacheStore,
-        group: &str,
-        target: Target,
-        index: &Mutex<Index>,
-    ) -> Result<(), ArtifactCacheError> {
-        let mut after_id = 0;
-        let mut through_id = None;
-        loop {
-            let page = storage.load(group.to_owned(), after_id, through_id).await?;
-            if page.artifacts.is_empty() {
-                return Ok(());
-            }
-            let mut invalid = Vec::new();
-            for CachedArtifact { id, key, payload } in page.artifacts {
-                after_id = id;
-                match Artifact::decode(&payload, target) {
-                    Ok(artifact)
-                        if Self::key(artifact.entry(), artifact.source(), artifact.deferred())
-                            == key =>
-                    {
-                        if let Ok(mut index) = index.lock() {
-                            index.insert(key, Arc::new(artifact), payload.len());
-                        }
-                    }
-                    _ => invalid.push(id),
-                }
-            }
-            if !invalid.is_empty()
-                && let Err(error) = storage.remove(invalid).await
-            {
-                log::debug!(
-                    "persistent cache group={group} corrupt artifact removal skipped: {error}"
-                );
-            }
-            if after_id >= page.through_id {
-                return Ok(());
-            }
-            through_id = Some(page.through_id);
-        }
+    /// 先取目录锁再取进程内锁：等待其他进程的写者时，执行线程仍能查询。
+    fn append(
+        store: &Mutex<Option<Store>>,
+        key: u128,
+        payload: &[u8],
+        budget: Budget,
+    ) -> io::Result<()> {
+        let lock = match store.lock().expect("cache store poisoned").as_ref() {
+            Some(opened) => opened.lock.try_clone()?,
+            None => return Ok(()),
+        };
+        flock(&lock, FlockOperation::LockExclusive)?;
+        let result = store
+            .lock()
+            .expect("cache store poisoned")
+            .as_mut()
+            .map_or(Ok(()), |opened| opened.append(key, payload, budget));
+        flock(&lock, FlockOperation::Unlock)?;
+        result
     }
 
     #[cfg(test)]
@@ -297,9 +457,14 @@ impl Cache {
         }
     }
 
+    /// 两代里的包数。
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.index.lock().expect("cache index").entries.len()
+        let mut guard = self.store.lock().expect("cache store poisoned");
+        guard.as_mut().map_or(0, |store| {
+            store.refresh().expect("cache refresh");
+            store.current.keys.len() + store.previous.as_ref().map_or(0, |it| it.keys.len())
+        })
     }
 }
 

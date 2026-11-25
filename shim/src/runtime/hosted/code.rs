@@ -49,7 +49,7 @@ impl Code {
     pub(super) fn new(
         target: Target,
         arena_bytes: usize,
-        artifact_cache: Option<Arc<dyn crate::runtime::ArtifactCacheStore>>,
+        cache_directory: Option<std::path::PathBuf>,
     ) -> io::Result<Self> {
         let tables = Arc::new(JumpTables::new()?);
         let mut arena = Arena::linked(arena_bytes, Arc::clone(&tables))?;
@@ -61,7 +61,7 @@ impl Code {
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&fetch);
         let fetch = arena.publish_unlinked(Arc::new(fetch))?;
-        let cache = Cache::start(target, artifact_cache)?;
+        let cache = Cache::start(target, cache_directory)?;
         Ok(Self {
             target,
             x64_target: target,

@@ -4,7 +4,7 @@ mod run;
 mod source;
 mod synchronization;
 
-use super::{ArtifactCacheStore, code::Code};
+use super::code::Code;
 use crate::{
     bootstrap::Bootstrap,
     runtime::{
@@ -40,7 +40,7 @@ impl State {
         message: Message,
         files: Arc<Table>,
         target: Target,
-        artifact_cache: Option<Arc<dyn ArtifactCacheStore>>,
+        cache_directory: Option<std::path::PathBuf>,
     ) -> io::Result<Self> {
         let window_size = space.capacity()?;
         Ok(Self {
@@ -50,7 +50,7 @@ impl State {
             queue: OnceLock::new(),
             files,
             control: RunControl::default(),
-            code: Mutex::new(Code::new(target, Code::ARENA_BYTES, artifact_cache)?),
+            code: Mutex::new(Code::new(target, Code::ARENA_BYTES, cache_directory)?),
             writebacks: Mutex::default(),
             instruction_line: Self::cache_geometry()?,
             window_size,

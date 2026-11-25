@@ -10,6 +10,7 @@ import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.proto.hosted.ExecutorReady
 import com.github.rosetta.shim.Executor
 import com.google.auto.service.AutoService
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.parcelize.Parcelize
@@ -67,7 +68,6 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                             check(
                                 config.payload.maximumThreads == arguments.nativeThreads + 1,
                             )
-                            val cache = RoomArtifactCache(context)
                             val native = Executor(
                                 config.payload.toByteArray(),
                                 listOf(
@@ -76,7 +76,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                                     termination.detachFd(),
                                 ),
                                 context.applicationInfo.uid.toUInt(),
-                                cache,
+                                File(context.codeCacheDir, CODE_CACHE).path,
                             )
                             check(!closing.get()) { "Executor stopped during attach" }
                             ready.complete(native)
@@ -101,5 +101,10 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
             require(sysmsgId in 0..UInt.MAX_VALUE.toLong())
             ready.await().startThread(sysmsgId.toUInt())
         }
+    }
+
+    private companion object {
+        /** The shim persistent translation cache; the platform empties code_cache on app updates. */
+        const val CODE_CACHE = "shim"
     }
 }

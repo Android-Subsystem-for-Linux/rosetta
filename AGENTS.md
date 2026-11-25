@@ -22,7 +22,7 @@
 - 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言共享的契约只定义一处：Protobuf schema 只在 `proto/`；`filesystem/` 的存储布局只归 Go 的 decorfs；`supervisor.db` 与 `cache.db` 各自由独立的 Room 数据库定义和执行 SQL。
+- 跨语言共享的契约只定义一处：Protobuf schema 只在 `proto/`；`filesystem/` 的存储布局只归 Go 的 decorfs；`supervisor.db` 由 Room 定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim。
 
 ### 仓库卫生
 
@@ -93,7 +93,7 @@
 ### 内存
 
 - 动态 MemoryFile 直接使用普通 memfd，创建失败返回错误；没有普通文件降级、后端选择、探测或专用目录/锁/残留清理。
-- DBT 持久缓存由 executor 进程内的 Kotlin Room 独占 `databases/cache.db` 的 schema、SQL 与连接，使用 Android 系统 SQLite，供同一 App 的 executor 按源码与编译条件复用。Rust 负责 Artifact 编解码、校验和进程内索引，缓存线程经同进程 UniFFI 回调交换 BLOB。执行线程只查有界内存索引，磁盘访问全部在后台。Room 在同一短事务内发布完整包、淘汰并更新共享用量，按索引管理预算并限制主库与日志增长。
+- DBT 持久缓存是 `code_cache/shim/` 下按代追加的数据与索引文件，由 shim 的 Rust 代码直接读写，不经 Kotlin，供同一 App 的 executor 按源码与编译条件复用。进程内只保存键表；编译路径命中时 pread 单个包，写入与目录打开在缓存线程，写者用目录 flock 串行化；两代分段淘汰，文件只追加。
 - 不删除上游 pgalloc 的通用能力，也不删除独立的 Android statx/membarrier/I/O 兼容。
 - 内存以最后一个 FD/映射释放为准；不承诺只重启 Supervisor 就能全部回收。
 

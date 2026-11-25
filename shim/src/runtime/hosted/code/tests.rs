@@ -155,7 +155,8 @@ fn persistent_candidates_distinguish_entries_within_the_same_source() {
     let first = block(0x1000);
     let second = block(0x1010);
     assert_eq!(first.source(), second.source());
-    let mut code = Code::new(target, Code::ARENA_BYTES, None).unwrap();
+    let directory = crate::runtime::cache::tests::Directory::new();
+    let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
     let first = code.publish(first).unwrap();
     code.cache.flush();
     let second = code.publish(second).unwrap();
@@ -176,7 +177,8 @@ fn rewritten_pages_bypass_the_persistent_cache() {
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
         Block::linear(Source::new(Isa::A64, 0x1000, bytes).unwrap(), features).unwrap()
     };
-    let mut code = Code::new(target, Code::ARENA_BYTES, None).unwrap();
+    let directory = crate::runtime::cache::tests::Directory::new();
+    let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
     code.publish(block(1)).unwrap();
     code.cache.flush();
     assert_eq!(code.cache.len(), 1);
@@ -277,7 +279,8 @@ fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_ca
     let target = Target::new(features, features)
         .unwrap()
         .with_x64_address_width(X64AddressWidth::Bits48);
-    let mut code = Code::new(target, Code::ARENA_BYTES, None).unwrap();
+    let directory = crate::runtime::cache::tests::Directory::new();
+    let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
     let linear = |isa, bytes: &[u8]| {
         Block::linear(Source::new(isa, 0x1000, bytes).unwrap(), features).unwrap()
     };
@@ -327,7 +330,7 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
     let _execution = source_thread();
     let features = A64Features::new(false, false);
     let target = Target::new(features, features).unwrap();
-    let storage = Arc::new(crate::runtime::cache::tests::TestStore::default());
+    let directory = crate::runtime::cache::tests::Directory::new();
     let mut words = vec![0xd503_201fu32; 8];
     words.push(0xd65f_03c0);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
@@ -337,11 +340,11 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
         .with_trap(0);
     let expected = cached.code().to_vec();
     {
-        let cache = Cache::start(target, Some(storage.clone())).unwrap();
+        let cache = Cache::start(target, directory.path()).unwrap();
         cache.store(Arc::new(cached));
         cache.flush();
     }
-    let mut code = Code::new(target, Code::ARENA_BYTES, Some(storage)).unwrap();
+    let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
     code.cache.flush();
     let published = code
         .publish(Block::linear(source, features).unwrap())

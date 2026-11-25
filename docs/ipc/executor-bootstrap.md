@@ -46,13 +46,13 @@ flowchart TB
 |---|---|
 | Go → Kotlin `SpawnAddressSpace` | `ExecutorBootstrap` PB bytes，memory/control/kill FD；返回原 AddressSpaceProxy |
 | Binder `spawnAddressSpace / attach` | [Envelope](binder.md#消息传输) 包装引导配置和就绪消息。FD 用 ParcelFileDescriptor |
-| Kotlin → Rust `Executor` | `ExecutorBootstrap` PB bytes，按 memory/control/kill 顺序交付的 FD 列表、trusted UID 与 Context.dataDir 字符串 |
+| Kotlin → Rust `Executor` | `ExecutorBootstrap` PB bytes，按 memory/control/kill 顺序交付的 FD 列表、trusted UID 与持久缓存目录 `<Context.codeCacheDir>/shim` |
 | Rust → Kotlin `ready` | `ExecutorReady` PB bytes，Kotlin 解析为原 PB 类型 |
 | Kotlin → Go `AddressSpaceProxy.Ready` | 同一 `ExecutorReady` PB bytes |
 
 gomobile 与 UniFFI 的 bytes 是生成消息的传输编码。Go 与 Rust 内部直接使用生成类型。
 
-dataDir 只来自 Kotlin 的 Context，由执行端拼出缓存路径，不进入 Go 构造的 PB。缓存身份由源码与编译条件决定，不进入 Worker 出生参数。
+缓存目录只来自 Kotlin 的 Context，不进入 Go 构造的 PB；执行端在它下面按 group 建子目录，见[持久缓存的文件](../shim/cache.md#持久缓存的文件)。缓存身份由源码与编译条件决定，不进入 Worker 出生参数。
 
 信号 pipe 的创建、绑定、移交和回收见[执行端信号](executor-signals.md)。
 

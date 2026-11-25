@@ -1,76 +1,34 @@
 use super::*;
 use crate::{backend::Compiler, source::Isa, target::A64Features};
-use std::sync::atomic::{AtomicI64, Ordering};
 
-#[derive(Default)]
-pub(in crate::runtime) struct TestStore {
-    next_id: AtomicI64,
-    rows: Mutex<Vec<(String, CachedArtifact)>>,
-    unavailable: bool,
-}
+/// 测试用的缓存根目录，离开作用域时删除。
+pub(in crate::runtime) struct Directory(PathBuf);
 
-impl TestStore {
-    fn check_available(&self) -> Result<(), ArtifactCacheError> {
-        if self.unavailable {
-            return Err(ArtifactCacheError::Storage {
-                detail: "test storage unavailable".into(),
-            });
-        }
-        Ok(())
+impl Directory {
+    pub(in crate::runtime) fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "{}-{}-{}",
+            module_path!().replace("::", "-"),
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub(in crate::runtime) fn path(&self) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn group(&self, target: Target) -> PathBuf {
+        self.0.join(Cache::group(target))
     }
 }
 
-#[async_trait::async_trait]
-impl ArtifactCacheStore for TestStore {
-    async fn load(
-        &self,
-        group: String,
-        after_id: i64,
-        through_id: Option<i64>,
-    ) -> Result<ArtifactCachePage, ArtifactCacheError> {
-        self.check_available()?;
-        let rows = self.rows.lock().unwrap();
-        let through_id = through_id.unwrap_or_else(|| rows.last().map_or(0, |(_, row)| row.id));
-        let artifacts = rows
-            .iter()
-            .filter(|(owner, row)| *owner == group && row.id > after_id && row.id <= through_id)
-            .take(1)
-            .map(|(_, row)| CachedArtifact {
-                id: row.id,
-                key: row.key.clone(),
-                payload: row.payload.clone(),
-            })
-            .collect();
-        Ok(ArtifactCachePage {
-            through_id,
-            artifacts,
-        })
-    }
-
-    async fn store(
-        &self,
-        group: String,
-        key: String,
-        payload: Vec<u8>,
-    ) -> Result<(), ArtifactCacheError> {
-        self.check_available()?;
-        let mut rows = self.rows.lock().unwrap();
-        rows.retain(|(owner, row)| *owner != group || row.key != key);
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        rows.push((group, CachedArtifact { id, key, payload }));
-        Ok(())
-    }
-
-    async fn touch(&self, _: String, _: String) -> Result<(), ArtifactCacheError> {
-        self.check_available()
-    }
-
-    async fn remove(&self, ids: Vec<i64>) -> Result<(), ArtifactCacheError> {
-        self.rows
-            .lock()
-            .unwrap()
-            .retain(|(_, row)| !ids.contains(&row.id));
-        Ok(())
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -86,36 +44,33 @@ fn artifact(pc: u64, fill: u32) -> Arc<Artifact> {
     Arc::new(Compiler::compile(Source::new(Isa::A64, pc, bytes).unwrap(), target()).unwrap())
 }
 
+fn hit(cache: &Cache, artifact: &Artifact) -> Option<Arc<Artifact>> {
+    cache.candidate(artifact.entry(), artifact.source(), artifact.deferred())
+}
+
 #[test]
 fn packages_survive_reconstruction_and_require_the_complete_key() {
-    let storage = Arc::new(TestStore::default());
+    let directory = Directory::new();
     let target = target();
     let original = artifact(0x1000, 0xd503_201f);
     {
-        let cache = Cache::start(target, Some(storage.clone())).unwrap();
+        let cache = Cache::start(target, directory.path()).unwrap();
         cache.store(Arc::clone(&original));
         cache.flush();
         assert_eq!(cache.len(), 1);
         assert_eq!(
-            cache
-                .candidate(original.entry(), original.source(), original.deferred())
-                .unwrap()
-                .encode()
-                .unwrap(),
+            hit(&cache, &original).unwrap().encode().unwrap(),
             original.encode().unwrap()
         );
     }
     {
-        let cache = Cache::start(target, Some(storage.clone())).unwrap();
+        let cache = Cache::start(target, directory.path()).unwrap();
         cache.flush();
-        let loaded = cache
-            .candidate(original.entry(), original.source(), original.deferred())
-            .expect("the reconstructed index contains the stored package");
+        let loaded = hit(&cache, &original).expect("a new process finds the stored package");
         assert_eq!(loaded.encode().unwrap(), original.encode().unwrap());
         crate::runtime::tests::assert_cached_return(loaded);
         let other = artifact(0x2000, 0xd503_201f);
-        let rebased = cache
-            .candidate(other.entry(), other.source(), other.deferred())
+        let rebased = hit(&cache, &other)
             .expect("the same address-independent source can move to another page");
         assert_eq!(rebased.entry(), 0x2000);
         assert!(
@@ -129,21 +84,121 @@ fn packages_survive_reconstruction_and_require_the_complete_key() {
         A64Features::new(false, false),
     )
     .unwrap();
-    let cache = Cache::start(other_target, Some(storage)).unwrap();
+    let cache = Cache::start(other_target, directory.path()).unwrap();
     cache.flush();
-    assert!(
-        cache
-            .candidate(original.entry(), original.source(), original.deferred())
-            .is_none()
-    );
+    assert!(hit(&cache, &original).is_none());
+}
+
+#[test]
+fn a_package_published_by_another_process_is_found_on_the_next_miss() {
+    let directory = Directory::new();
+    let target = target();
+    let reader = Cache::start(target, directory.path()).unwrap();
+    reader.flush();
+    let published = artifact(0x1000, 0xd503_201f);
+    let writer = Cache::start(target, directory.path()).unwrap();
+    writer.store(Arc::clone(&published));
+    writer.flush();
+    assert!(hit(&reader, &published).is_some());
+
+    // 写者在索引项中途崩溃：读者忽略半项，下一个写者把它截掉。
+    let index = Generation::path(&directory.group(target), 1, "index");
+    let mut torn = fs::read(&index).unwrap();
+    torn.extend_from_slice(&[0xff; 10]);
+    fs::write(&index, &torn).unwrap();
+    let next = artifact(0x2000, 0xd503_203f);
+    writer.store(Arc::clone(&next));
+    writer.flush();
+    assert_eq!(fs::metadata(&index).unwrap().len(), 2 * ENTRY_BYTES as u64);
+    assert!(hit(&reader, &next).is_some());
+    assert!(hit(&reader, &published).is_some());
+}
+
+#[test]
+fn generations_rotate_and_hits_in_the_previous_one_move_forward() {
+    let directory = Directory::new();
+    let target = target();
+    let budget = Budget {
+        bytes: Budget::DEFAULT.bytes,
+        packages: 4,
+    };
+    let cache = Cache::start_with(target, directory.path(), budget).unwrap();
+    let [a, b, c, d] =
+        [0xd503_201f, 0xd503_203f, 0xd503_205f, 0xd503_207f].map(|fill| artifact(0x1000, fill));
+    for package in [&a, &b, &c, &d] {
+        cache.store(Arc::clone(package));
+        cache.flush();
+    }
+    // 第 1 代 {a, b}，第 2 代 {c, d}。命中 a 把它复制到当前代，当前代已满，轮换到
+    // 第 3 代并删除第 1 代。
+    assert!(hit(&cache, &a).is_some());
+    cache.flush();
+    assert!(!Generation::path(&directory.group(target), 1, "data").exists());
+    assert!(hit(&cache, &b).is_none());
+    for package in [&a, &c, &d] {
+        assert!(hit(&cache, package).is_some());
+    }
+    assert_eq!(cache.len(), 3);
+}
+
+#[test]
+fn a_corrupt_package_is_a_miss_without_discarding_valid_packages() {
+    let directory = Directory::new();
+    let target = target();
+    let corrupt = artifact(0x1000, 0xd503_201f);
+    let valid = artifact(0x2000, 0xd503_203f);
+    {
+        let cache = Cache::start(target, directory.path()).unwrap();
+        cache.store(Arc::clone(&corrupt));
+        cache.store(Arc::clone(&valid));
+        cache.flush();
+    }
+    let data = Generation::path(&directory.group(target), 1, "data");
+    let mut bytes = fs::read(&data).unwrap();
+    bytes[HEADER_BYTES + 20] ^= 0x80;
+    fs::write(&data, &bytes).unwrap();
+    let cache = Cache::start(target, directory.path()).unwrap();
+    cache.flush();
+    assert!(hit(&cache, &corrupt).is_none());
+    assert!(hit(&cache, &valid).is_some());
+}
+
+#[test]
+fn an_unusable_directory_compiles_without_a_persistent_cache() {
+    let directory = Directory::new();
+    let target = target();
+    fs::write(directory.group(target), b"not a directory").unwrap();
+    let cache = Cache::start(target, directory.path()).unwrap();
+    let package = artifact(0x1000, 0xd503_201f);
+    cache.store(Arc::clone(&package));
+    cache.flush();
+    assert!(hit(&cache, &package).is_none());
+}
+
+#[test]
+fn a_cleared_directory_is_recreated_by_the_next_writer() {
+    let directory = Directory::new();
+    let target = target();
+    let cache = Cache::start(target, directory.path()).unwrap();
+    let first = artifact(0x1000, 0xd503_201f);
+    cache.store(Arc::clone(&first));
+    cache.flush();
+    fs::remove_dir_all(directory.group(target)).unwrap();
+    let second = artifact(0x2000, 0xd503_203f);
+    cache.store(Arc::clone(&second));
+    cache.flush();
+    let fresh = Cache::start(target, directory.path()).unwrap();
+    fresh.flush();
+    assert!(hit(&fresh, &second).is_some());
+    assert!(hit(&fresh, &first).is_none());
 }
 
 #[test]
 fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
-    let storage = Arc::new(TestStore::default());
+    let directory = Directory::new();
     let target = target();
     let original = artifact(0x1000, 0xd503_201f);
-    let cache = Cache::start(target, Some(storage.clone())).unwrap();
+    let cache = Cache::start(target, directory.path()).unwrap();
     cache.store(Arc::clone(&original));
     cache.flush();
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
@@ -276,6 +331,7 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     crate::runtime::tests::assert_cached_local_return(cached, 0x902c);
 
     let target = target.with_x64_address_width(crate::target::X64AddressWidth::Bits48);
+    let cache = Cache::start(target, directory.path()).unwrap();
     let mut bytes = vec![0x90; MIN_INSTRUCTIONS];
     bytes.extend_from_slice(&[0xe8, 0xf3, 0x0f, 0, 0]);
     let dependent = Arc::new(
@@ -304,82 +360,4 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     cache.flush();
     let source = Source::new(Isa::X64, 0x9000, bytes).unwrap();
     assert!(cache.candidate(0x9000, &source, &[]).is_none());
-}
-
-#[test]
-fn prepared_index_enforces_byte_and_record_budgets_with_lru_order() {
-    let artifact = artifact(0x1000, 0xd503_201f);
-    let mut index = Index::default();
-    index.insert("old".into(), Arc::clone(&artifact), PREPARED_BYTES);
-    index.insert("new".into(), Arc::clone(&artifact), 1);
-    assert!(!index.entries.contains_key("old"));
-    assert!(index.entries.contains_key("new"));
-    assert_eq!(index.bytes, 1);
-
-    let mut index = Index::default();
-    for key in 0..PREPARED_RECORDS {
-        index.insert(key.to_string(), Arc::clone(&artifact), 0);
-    }
-    index.touch("0");
-    index.insert(PREPARED_RECORDS.to_string(), artifact, 0);
-    assert_eq!(index.entries.len(), PREPARED_RECORDS);
-    assert!(index.entries.contains_key("0"));
-    assert!(!index.entries.contains_key("1"));
-    assert!(index.entries.contains_key(&PREPARED_RECORDS.to_string()));
-}
-
-#[test]
-fn unavailable_storage_keeps_memory_reuse_and_stops_cleanly() {
-    let storage = TestStore {
-        unavailable: true,
-        ..TestStore::default()
-    };
-    let cache = Cache::start(target(), Some(Arc::new(storage))).unwrap();
-    let artifact = artifact(0x1000, 0xd503_201f);
-    cache.store(Arc::clone(&artifact));
-    cache.flush();
-    assert_eq!(cache.len(), 1);
-    assert_eq!(
-        cache
-            .candidate(artifact.entry(), artifact.source(), artifact.deferred())
-            .unwrap()
-            .encode()
-            .unwrap(),
-        artifact.encode().unwrap()
-    );
-}
-
-#[test]
-fn a_corrupt_package_is_deleted_without_discarding_valid_packages() {
-    let storage = Arc::new(TestStore::default());
-    let target = target();
-    let corrupt = artifact(0x1000, 0xd503_201f);
-    let valid = artifact(0x2000, 0xd503_203f);
-    let corrupt_key = Cache::key(corrupt.entry(), corrupt.source(), corrupt.deferred());
-    {
-        let cache = Cache::start(target, Some(storage.clone())).unwrap();
-        cache.store(Arc::clone(&corrupt));
-        cache.store(Arc::clone(&valid));
-        cache.flush();
-    }
-    let mut payload = corrupt.encode().unwrap();
-    *payload.last_mut().unwrap() ^= 0x80;
-    block_on(storage.store(Cache::group(target), corrupt_key.clone(), payload)).unwrap();
-    {
-        let cache = Cache::start(target, Some(storage.clone())).unwrap();
-        cache.flush();
-        assert!(
-            cache
-                .candidate(corrupt.entry(), corrupt.source(), corrupt.deferred())
-                .is_none()
-        );
-        assert!(
-            cache
-                .candidate(valid.entry(), valid.source(), valid.deferred())
-                .is_some()
-        );
-    }
-    let page = block_on(storage.load(Cache::group(target), 0, None)).unwrap();
-    assert_eq!(page.artifacts.len(), 1);
-    assert_ne!(page.artifacts[0].key, corrupt_key);
 }

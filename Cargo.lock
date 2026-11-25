@@ -1070,7 +1070,6 @@ name = "shim"
 version = "0.1.0"
 dependencies = [
  "android_logger",
- "async-trait",
  "dynasm",
  "dynasmrt",
  "foldhash 0.2.0",

@@ -47,7 +47,7 @@ flowchart LR
 | 跨容器文件所有权 | 1/1（较早专项） | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |
 | decorfs Go 包 | API 26、36 通过 | 跨实例换表与 fsync、已换代映射释放、创建与恢复并发、更换所有者清除文件能力，以及原有桶、名字和 FD 用例 |
 | decorfs VFS 定点 | 12/12（较早专项） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
-| cache.db 存储 | 7/7（较早专项） | 独立 Android 测试二进制；替换增大/缩小、配额淘汰、回滚和 SIGKILL 事务边界 |
+| 持久翻译缓存 | 7/7 | 设备上的 shim 库测试 `runtime::cache::`（YAL-AL10，Android 10）：跨实例可见、半个索引项截断、两代轮换、坏包、不可用目录、目录清空后重建、重定位 |
 | 质量与构建 | 通过 | `./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail` |
 
 Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。API 36 普通 shell 创建宿主 UDS/FIFO 时返回 EACCES。API 26、29 的 userdebug 镜像以 root 通过宿主 UDS/FIFO 与挂载测试，API 36 的完整基线另经测试 APK 运行真实 App 域夹具。

@@ -17,7 +17,7 @@ impl Executor {
         config: Vec<u8>,
         mut fds: Vec<OwnedFd>,
         trusted_uid: u32,
-        artifact_cache: Option<Arc<dyn ArtifactCacheStore>>,
+        cache_directory: Option<std::path::PathBuf>,
     ) -> io::Result<Arc<Self>> {
         let mut attached = ATTACHED.lock().expect("hosted attachment poisoned");
         if *attached || fds.len() != 3 {
@@ -106,7 +106,7 @@ impl Executor {
         .with_x64_address_width(X64AddressWidth::Bits48);
         let state = Arc::new(Self::attach_stage(
             "initialize executor state",
-            State::new(config, space, message, files, target, artifact_cache),
+            State::new(config, space, message, files, target, cache_directory),
         )?);
         let control = Self::attach_stage(
             "start control transport",
