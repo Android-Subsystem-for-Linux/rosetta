@@ -12,10 +12,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
@@ -30,7 +28,6 @@ import (
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
-	"gvisor.dev/gvisor/runsc/specutils"
 )
 
 const (
@@ -433,101 +430,6 @@ func (s *Sentry) UpdatePidsLimit(limit int64) error {
 		return err
 	}
 	return runtime.UpdatePidsLimit(limit)
-}
-
-// Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
-func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
-	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
-	waitOwnsFDs := false
-	defer func() {
-		if !waitOwnsFDs {
-			closeFDs(stdio)
-		}
-	}()
-	runtime, err := s.current()
-	if err != nil {
-		return nil, err
-	}
-	var request hostedpb.ExecRequest
-	if err := proto.Unmarshal(encoded, &request); err != nil {
-		return nil, err
-	}
-	process := *s.spec.Process
-	process.Args = request.Argv
-	if request.Cwd != "" {
-		if !path.IsAbs(request.Cwd) || strings.ContainsRune(request.Cwd, 0) {
-			return nil, fmt.Errorf("sentry: 无效的 exec 工作目录 %q", request.Cwd)
-		}
-		process.Cwd = request.Cwd
-	}
-	if len(request.Env) != 0 {
-		for _, entry := range request.Env {
-			if strings.IndexByte(entry, '=') <= 0 || strings.ContainsRune(entry, 0) {
-				return nil, fmt.Errorf("sentry: 无效的 exec 环境变量，须为名称=值")
-			}
-		}
-		process.Env, err = specutils.ResolveEnvs(process.Env, request.Env)
-		if err != nil {
-			return nil, err
-		}
-	}
-	handle, err := runtime.ExecStart(&process, [3]int{stdio[0], stdio[1], stdio[2]})
-	if err != nil {
-		return nil, err
-	}
-	session := &ExecSession{handle: handle}
-	waitOwnsFDs = true
-	go func() {
-		defer closeFDs(stdio)
-		code, err := handle.Wait()
-		if err != nil {
-			code = -1
-		}
-		session.fire(code)
-	}()
-	return session, nil
-}
-
-// ExecSession 是 IExecSession 的 Go 端。
-type ExecSession struct {
-	handle    *boot.ExecHandle
-	mu        sync.Mutex
-	listeners []ExitListener
-	fired     bool
-	lastCode  int32
-}
-
-// Signal 向 exec 进程组投递信号(Ctrl-C 转发);进程已退出时报错,
-// 调用方按弱保证忽略。
-func (s *ExecSession) Signal(signo int64) error {
-	return s.handle.Signal(int32(signo))
-}
-
-// ExitListener 由 Kotlin 的 IExecSession.Stub 实现。
-type ExitListener interface {
-	NotifyExit(code int64)
-}
-
-func (s *ExecSession) AddExitListener(l ExitListener) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.fired {
-		go l.NotifyExit(int64(s.lastCode))
-		return
-	}
-	s.listeners = append(s.listeners, l)
-}
-
-func (s *ExecSession) fire(code int32) {
-	s.mu.Lock()
-	s.fired = true
-	s.lastCode = code
-	listeners := s.listeners
-	s.listeners = nil
-	s.mu.Unlock()
-	for _, l := range listeners {
-		l.NotifyExit(int64(code))
-	}
 }
 
 // Stop 关停内核 runtime;地址空间随进程消亡(self-termination 兜底)。

@@ -62,7 +62,7 @@ func TestExecPreservesGuestOptionsAndEmptyArguments(t *testing.T) {
 			"--cwd=/guest", "--env", env[0], "--env=" + env[1], "--env", env[2], "c"}, separator...)
 		args = append(args, want...)
 		start, err := command.parse(args)
-		request := start.GetExec().GetRequest()
+		request := start.GetExec().GetRequest().GetOverrides()
 		if err != nil || command.device != "host-device" || request.GetCwd() != "/guest" ||
 			!reflect.DeepEqual(request.GetEnv(), env) || !reflect.DeepEqual(request.GetArgv(), want) {
 			t.Fatalf("device=%q exec=%v error=%v", command.device, start.GetExec(), err)

@@ -31,7 +31,17 @@ message Mount {
   repeated string options = 3;
 }
 
+// A process to start in a running container, given the way runsc exec takes
+// it: as flags that change a copy of the container's OCI process, or as a
+// complete OCI runtime-spec Process in JSON (runsc exec --process).
 message ExecRequest {
+  oneof process {
+    ExecOverrides overrides = 1;
+    string process_json = 2;
+  }
+}
+
+message ExecOverrides {
   repeated string argv = 1;
   string cwd = 2;
   repeated string env = 3;

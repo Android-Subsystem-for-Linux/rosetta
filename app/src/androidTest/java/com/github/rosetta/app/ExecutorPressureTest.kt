@@ -24,6 +24,7 @@ import com.github.rosetta.core.parcel.ExecutorUsage
 import com.github.rosetta.core.parcel.RoleKey
 import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerLaunch
+import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
 import java.io.File
 import java.util.UUID
@@ -417,8 +418,11 @@ class ExecutorPressureTest {
             }
         }
 
-        private fun execRequest(vararg argv: String) =
-            Envelope(ExecRequest.newBuilder().addAllArgv(argv.asList()).build())
+        private fun execRequest(vararg argv: String) = Envelope(
+            ExecRequest.newBuilder()
+                .setOverrides(ExecOverrides.newBuilder().addAllArgv(argv.asList()))
+                .build(),
+        )
 
         suspend fun awaitExit(session: IExecSession) {
             val exited = CompletableDeferred<Int>()

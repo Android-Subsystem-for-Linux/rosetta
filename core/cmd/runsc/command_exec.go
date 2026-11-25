@@ -13,7 +13,7 @@ import (
 
 func (c *commandLine) parseExec(args []string) (*runscpb.Start, error) {
 	flags := flag.NewFlagSet("runsc exec", flag.ContinueOnError)
-	request := new(hostedpb.ExecRequest)
+	request := new(hostedpb.ExecOverrides)
 	flags.Func("cwd", "覆盖 guest 工作目录（绝对路径）", func(dir string) error {
 		if !path.IsAbs(dir) {
 			return fmt.Errorf("guest 工作目录 %q 不是绝对路径", dir)
@@ -44,6 +44,7 @@ func (c *commandLine) parseExec(args []string) (*runscpb.Start, error) {
 		return nil, fmt.Errorf("runsc exec: 容器 %q 缺命令", args[0])
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Exec{Exec: &runscpb.Exec{
-		ContainerId: args[0], Request: request,
+		ContainerId: args[0],
+		Request:     &hostedpb.ExecRequest{Process: &hostedpb.ExecRequest_Overrides{Overrides: request}},
 	}}}, nil
 }

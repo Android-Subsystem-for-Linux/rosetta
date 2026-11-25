@@ -106,8 +106,9 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 
 | 消息 | 字段 | Protobuf 类型 | 含义 |
 |---|---|---|---|
-| ExecRequest | argv | repeated string | exec 参数列表，顺序不变 |
-| ExecRequest | cwd、env | string、repeated string | guest 绝对工作目录和按顺序覆盖的环境变量；未提供则使用 OCI 默认值 |
+| ExecRequest | overrides 或 process_json | oneof：ExecOverrides、string | 二选一，与 runsc exec 的两种用法相同：命令行选项修改容器 OCI process 的副本，或 `--process` 给出完整的 OCI runtime-spec Process（JSON） |
+| ExecOverrides | argv | repeated string | exec 参数列表，顺序不变 |
+| ExecOverrides | cwd、env | string、repeated string | guest 绝对工作目录和按顺序覆盖的环境变量；未提供则使用 OCI 默认值 |
 | ProcessList | processes | repeated ProcessInfo | 按 guest PID 排序的进程快照 |
 | ProcessInfo | uid | uint32 | guest 有效 UID |
 | ProcessInfo | pid / ppid / pgid | int32 | guest PID / 父 PID / 进程组 ID |
@@ -123,7 +124,7 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 | ExecutorUsageEntry | worker_id | string | 既有 executor WorkerId |
 | ExecutorUsageEntry | phase | ExecutorPhase enum | ACTIVE、CLEANING、IDLE、RETIRING；UNSPECIFIED/未知值报错 |
 
-Exec 的 gRPC、`IContainer.exec` 和 `ISentry.exec` 共用 `ExecRequest`，Binder 用 `Envelope<ExecRequest>` 交付。Go 复制容器创建时的 OCI Process 后应用 argv 和本次覆盖；默认值见 [exec 契约](runsc-grpc.md#exec)。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
+Exec 的 gRPC、`IContainer.exec` 和 `ISentry.exec` 共用 `ExecRequest`，Binder 用 `Envelope<ExecRequest>` 交付。CLI 发送 `overrides`：Go 复制容器创建时的 OCI Process 后应用 argv 和本次覆盖，默认值见 [exec 契约](runsc-grpc.md#exec)。[容器引擎](../engine/overview.md#task-运行时)发送 dockerd 给出的完整 Process，其中的用户、附加组、capabilities 与 umask 按 OCI 原样生效；工作目录必须是绝对路径，`terminal` 为真时报未实现。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
 
 `Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest。枚举期间持有 Runtime 的控制锁，防止并发关闭释放 Kernel；得到独立快照后释放锁，再编码并交付。快照由调用方持有，不保存到 Room，没有 FD 或进程所有权转移；RPC 失败沿既有异常路径传播。
 

@@ -10,6 +10,7 @@ import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.core.parcel.ContainerParams
 import com.github.rosetta.core.parcel.Envelope
+import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.sun.jna.Library
 import com.sun.jna.Native
@@ -92,8 +93,10 @@ class UpstreamHostFixtureTest {
                                 if (operation == "start") {
                                     container.start(stdio)
                                 } else {
+                                    val command = ExecOverrides.newBuilder().addArgv("/bin/true")
                                     val request = ExecRequest.newBuilder()
-                                        .addArgv("/bin/true").build()
+                                        .setOverrides(command)
+                                        .build()
                                     container.exec(Envelope(request), stdio)
                                 }
                             }
