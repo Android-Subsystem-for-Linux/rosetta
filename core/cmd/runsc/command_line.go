@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -309,9 +310,13 @@ func (c *commandLine) imagePathFlag(flags *flag.FlagSet) *string {
 	return flags.String("image-path", "", "Android 上保存 checkpoint 镜像的绝对路径`目录`")
 }
 
+// validContainerID is upstream runsc's container ID syntax. IDs with ':' are
+// left to the Docker engine, whose task IDs are "<namespace>:<task ID>".
+var validContainerID = regexp.MustCompile(`^[\w+\.-]+$`)
+
 func (c *commandLine) containerID(name string, args []string) (string, error) {
-	if len(args) != 1 || args[0] == "" {
-		return "", fmt.Errorf("runsc %s: 需要一个容器 ID，收到 %q", name, args)
+	if len(args) != 1 || !validContainerID.MatchString(args[0]) {
+		return "", fmt.Errorf("runsc %s: 需要一个容器 ID（字母、数字、_、+、.、-），收到 %q", name, args)
 	}
 	return args[0], nil
 }

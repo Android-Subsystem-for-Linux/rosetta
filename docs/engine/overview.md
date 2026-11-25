@@ -104,6 +104,7 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 | Start | 三个 stdio FD 交给 `Host.Start`，返回的 Sentry PID 作为 task 的 PID |
 | Kill / Pause / Resume / Delete | 转发到 `IContainer` 的对应方法；已退出的 task 被 Kill 时返回 `ErrNotFound` |
 | 退出 | `IContainerListener.onExit` 经 `Daemon.containerExited` 记录退出码并唤醒 Wait |
+| engine 启动 | task 只在内存中，无法认养上一个 engine 的容器。Rosetta 容器 ID 为 `<命名空间>:<task ID>`，runsc 的 ID 不含 `:`；启动时删除所有带 `:` 的容器，dockerd 随后把它们记为已退出并按重启策略处理，与 dockerd 重启后找不到 task 时相同 |
 | Exec | 加入进程时打开 stdio FIFO，Start 时把 dockerd 给的 OCI Process 原样交给 `IContainer.exec`，用户、附加组、capabilities、环境与工作目录由 Sentry 按它设置；退出码经 `IExecSessionListener` 回来。init 退出时仍在运行的 exec 进程按 SIGKILL（137）结束，与内核随 init 杀掉它们相同，Sentry 意外死亡时也不会让 `docker exec` 挂住。exec 的 PID 报告 Sentry 的 PID |
 | Pids | `IContainer.processes()` 的 guest 进程，每个进程的 info 是带 `ps -ef` 各列的 `google.protobuf.Struct`；Android 上 dockerd 的 `docker top` 按它输出（见 [moby 补丁](fork.md#moby-补丁系列)），只接受缺省的 `-ef` |
 | Stats | `IContainer.stats()` 转为 cgroup v2 的 Metrics：CPU 时间、内存用量与任务数，内存与任务数上限取 spec 的资源限制，没有限制时与 cgroup 的 `max` 相同；网卡计数由 osl 的 Statistics 取同一份采样 |

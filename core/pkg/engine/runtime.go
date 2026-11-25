@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,9 +56,31 @@ func registerTaskRuntime(host Host, supported []ocispec.Platform) *taskRuntime {
 }
 
 // containerID returns the Rosetta container ID of a task. Task IDs are unique
-// only within a containerd namespace.
+// only within a containerd namespace. runsc container IDs cannot contain ':'.
 func containerID(namespace, taskID string) string {
 	return namespace + ":" + taskID
+}
+
+// removeStale deletes the containers of a previous engine. The task runtime
+// keeps its tasks in memory only, like containerd's shim manager would after
+// losing its state directory, so they cannot be adopted; dockerd then records
+// their containers as exited and applies their restart policies, as it does
+// for containers whose task is gone after a daemon restart.
+func (rt *taskRuntime) removeStale() error {
+	list, err := rt.host.Containers()
+	if err != nil {
+		return fmt.Errorf("listing containers: %w", err)
+	}
+	for _, id := range strings.Split(list, "\n") {
+		if !strings.Contains(id, ":") {
+			continue
+		}
+		if err := rt.host.Delete(id); err != nil {
+			return fmt.Errorf("removing stale container %s: %w", id, err)
+		}
+		log.L.WithField("container", id).Info("removed the container of a previous engine")
+	}
+	return nil
 }
 
 func (rt *taskRuntime) ID() string {

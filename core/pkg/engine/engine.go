@@ -65,6 +65,8 @@ type Host interface {
 	Processes(containerID string) ([]byte, error)
 	// Stats returns an encoded hosted ContainerStats of the container.
 	Stats(containerID string) ([]byte, error)
+	// Containers returns the IDs of all Rosetta containers, one per line.
+	Containers() (string, error)
 }
 
 // ExecSession is a process that Host.Exec started.
@@ -162,6 +164,11 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	})
 
 	runtime := registerTaskRuntime(host, supported)
+	if err := runtime.removeStale(); err != nil {
+		_ = tunnel.close()
+		_ = files.Close()
+		return nil, err
+	}
 	net, err := network.New(containerNetworks{host: host, runtime: runtime})
 	if err != nil {
 		_ = tunnel.close()

@@ -151,6 +151,9 @@ class EnginePlugin : SupervisorPlugin {
         override fun stats(containerID: String): ByteArray =
             container(containerID).stats().payload.toByteArray()
 
+        override fun containers(): String =
+            supervisor.listContainers().joinToString("\n") { it.containerId }
+
         private fun container(containerID: String): IContainer =
             requireNotNull(supervisor.getContainer(containerID)) { "容器不存在: $containerID" }
     }
