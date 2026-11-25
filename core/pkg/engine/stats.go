@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -24,14 +23,10 @@ type limits struct {
 	pids   uint64
 }
 
-func specLimits(raw []byte) (limits, error) {
-	var spec specs.Spec
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		return limits{}, fmt.Errorf("decoding the OCI spec: %w", err)
-	}
+func specLimits(spec *specs.Spec) limits {
 	l := limits{memory: math.MaxUint64, pids: math.MaxUint64}
 	if spec.Linux == nil || spec.Linux.Resources == nil {
-		return l, nil
+		return l
 	}
 	resources := spec.Linux.Resources
 	if resources.Memory != nil && resources.Memory.Limit != nil && *resources.Memory.Limit > 0 {
@@ -40,7 +35,7 @@ func specLimits(raw []byte) (limits, error) {
 	if resources.Pids != nil && resources.Pids.Limit != nil && *resources.Pids.Limit > 0 {
 		l.pids = uint64(*resources.Pids.Limit)
 	}
-	return l, nil
+	return l
 }
 
 // Stats returns the cgroup v2 metrics of the container, as runc's shim does

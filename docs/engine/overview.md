@@ -55,7 +55,7 @@ App 进程的 seccomp 对 mount(2) 与 umount2(2) 直接终止进程。dockerd �
 
 ## Docker API
 
-dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`：属于 App、权限 0660，容器可以 bind 挂入它，decorfs 按宿主 UDS 连接。
+dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`：属于 App、权限 0660，容器可以 bind 挂入它，decorfs 按宿主 UDS 连接。Create 给每个 task 的 Sentry 设 annotation `dev.gvisor.flag.host-uds=open`（spec 已带这个 annotation 时以它为准）：bind 挂载里的宿主 UNIX socket 可以连接，Arcane 这类管理界面就是这样使用 Docker API 的，与 runc 容器连接挂入的 socket 相同；容器自己 bind 的 socket 仍在它的 Sentry 内，不出现在宿主上。
 
 Mac 经 API 隧道访问它。adb forward 不传递 TCP 半关闭：Mac 一端关闭写方向时，adbd 关闭整条连接（adb 37.0.0 实测）。docker CLI 每次 attach 都会关闭写方向，直接转发时容器的输出因此丢失。隧道把每条 Docker API 连接放进 HTTP/2 的一个 CONNECT 流（[RFC 9113 §8.5](https://www.rfc-editor.org/rfc/rfc9113#section-8.5)），流的两个方向各自结束：
 
@@ -100,7 +100,7 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 
 | task API | 映射 |
 |---|---|
-| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；OCI spec 补上[网络 annotation](#容器网络)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 调用 `ISupervisor.createContainer`。task 从此时起以 Sentry PID 为 PID，与 runc 的 init 进程相同：libnetwork 在启动前按它找到容器的网络命名空间 |
+| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；OCI spec 补上[网络 annotation](#容器网络)与 [host-uds annotation](#docker-api)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 调用 `ISupervisor.createContainer`。task 从此时起以 Sentry PID 为 PID，与 runc 的 init 进程相同：libnetwork 在启动前按它找到容器的网络命名空间 |
 | Start | 三个 stdio FD 交给 `Host.Start`，返回的 Sentry PID 作为 task 的 PID |
 | Kill / Pause / Resume / Delete | 转发到 `IContainer` 的对应方法；已退出的 task 被 Kill 时返回 `ErrNotFound` |
 | 退出 | `IContainerListener.onExit` 经 `Daemon.containerExited` 记录退出码并唤醒 Wait |

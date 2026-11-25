@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	eventstypes "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/core/events"
 	"github.com/containerd/containerd/v2/core/runtime"
@@ -17,6 +19,7 @@ import (
 	"github.com/containerd/plugin"
 	"github.com/containerd/plugin/registry"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 // taskRuntime is containerd's task runtime, the RuntimePluginV2 "task" that
@@ -72,15 +75,15 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if opts.IO.Terminal {
 		return nil, fmt.Errorf("task %s: terminal: %w", taskID, errdefs.ErrNotImplemented)
 	}
-	spec, err := withSentryNetwork(opts.Spec.GetValue())
+	spec, err := sentrySpec(opts.Spec.GetValue())
+	if err != nil {
+		return nil, fmt.Errorf("task %s: %w", taskID, err)
+	}
+	encoded, err := json.Marshal(spec)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	rootfs, err := encodeRootfs(opts.Rootfs)
-	if err != nil {
-		return nil, fmt.Errorf("task %s: %w", taskID, err)
-	}
-	limits, err := specLimits(spec)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
@@ -90,7 +93,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		id:        taskID,
 		container: containerID(namespace, taskID),
 		io:        opts.IO,
-		limits:    limits,
+		limits:    specLimits(spec),
 		status:    runtime.CreatedStatus,
 		exited:    make(chan struct{}),
 		execs:     make(map[string]*execProcess),
@@ -102,7 +105,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	}
 	rt.tasks[t.container] = t
 	rt.mu.Unlock()
-	if err := t.create(spec, rootfs); err != nil {
+	if err := t.create(encoded, rootfs); err != nil {
 		rt.remove(t)
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
@@ -111,6 +114,37 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		IO:          &eventstypes.TaskIO{Stdin: opts.IO.Stdin, Stdout: opts.IO.Stdout, Stderr: opts.IO.Stderr},
 	})
 	return t, nil
+}
+
+// hostUDSAnnotation is the runsc flag --host-uds as an annotation.
+const hostUDSAnnotation = "dev.gvisor.flag.host-uds"
+
+// sentrySpec decodes the OCI spec of a task and sets the runsc flags that the
+// engine chooses as annotations, the way containerd-shim-runsc-v1 takes runsc
+// flags; an annotation in the spec takes precedence:
+//   - the network, see sentryNetwork;
+//   - host-uds=open: bind mounts may carry host Unix sockets, such as the
+//     Docker API socket of a management UI, which a runc container connects
+//     to. Sockets that the container binds stay inside its Sentry.
+func sentrySpec(raw []byte) (*specs.Spec, error) {
+	var spec specs.Spec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return nil, fmt.Errorf("decoding the OCI spec: %w", err)
+	}
+	if spec.Annotations == nil {
+		spec.Annotations = make(map[string]string)
+	}
+	if _, ok := spec.Annotations[gateway.NetworkAnnotation]; !ok {
+		network, err := sentryNetwork(&spec)
+		if err != nil {
+			return nil, err
+		}
+		spec.Annotations[gateway.NetworkAnnotation] = network
+	}
+	if _, ok := spec.Annotations[hostUDSAnnotation]; !ok {
+		spec.Annotations[hostUDSAnnotation] = "open"
+	}
+	return &spec, nil
 }
 
 func (rt *taskRuntime) Get(ctx context.Context, taskID string) (runtime.Task, error) {
