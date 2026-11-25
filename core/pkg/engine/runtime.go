@@ -80,14 +80,20 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
+	limits, err := specLimits(spec)
+	if err != nil {
+		return nil, fmt.Errorf("task %s: %w", taskID, err)
+	}
 	t := &task{
 		runtime:   rt,
 		namespace: namespace,
 		id:        taskID,
 		container: containerID(namespace, taskID),
 		io:        opts.IO,
+		limits:    limits,
 		status:    runtime.CreatedStatus,
 		exited:    make(chan struct{}),
+		execs:     make(map[string]*execProcess),
 	}
 	rt.mu.Lock()
 	if _, ok := rt.tasks[t.container]; ok {
@@ -190,6 +196,7 @@ func (rt *taskRuntime) exited(container string, status uint32) {
 	if !ok {
 		return
 	}
+	t.killExecs(exit.Timestamp)
 	ctx := namespaces.WithNamespace(context.Background(), t.namespace)
 	rt.publish(ctx, runtime.TaskExitEventTopic, &eventstypes.TaskExit{
 		ContainerID: t.id,

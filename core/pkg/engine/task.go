@@ -26,6 +26,7 @@ type task struct {
 	id        string
 	container string
 	io        runtime.IO
+	limits    limits
 
 	mu     sync.Mutex
 	stdio  []int
@@ -33,6 +34,7 @@ type task struct {
 	pid    uint32
 	exit   *runtime.Exit
 	exited chan struct{}
+	execs  map[string]*execProcess
 }
 
 var _ runtime.Task = (*task)(nil)
@@ -99,9 +101,15 @@ func (t *task) ID() string { return t.id }
 func (t *task) Namespace() string { return t.namespace }
 
 func (t *task) PID(context.Context) (uint32, error) {
+	return t.pidOf(), nil
+}
+
+// pidOf returns the Sentry PID, which also stands for exec processes: their
+// guest PIDs mean nothing on Android.
+func (t *task) pidOf() uint32 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.pid, nil
+	return t.pid
 }
 
 func (t *task) State(context.Context) (runtime.State, error) {
@@ -221,28 +229,12 @@ func (t *task) ResizePty(context.Context, runtime.ConsoleSize) error {
 	return t.unsupported("terminal")
 }
 
-func (t *task) Exec(context.Context, string, runtime.ExecOpts) (runtime.ExecProcess, error) {
-	return nil, t.unsupported("exec")
-}
-
-func (t *task) Process(_ context.Context, id string) (runtime.ExecProcess, error) {
-	return nil, fmt.Errorf("task %s: process %s: %w", t.id, id, errdefs.ErrNotFound)
-}
-
-func (t *task) Pids(context.Context) ([]runtime.ProcessInfo, error) {
-	return nil, t.unsupported("listing processes")
-}
-
 func (t *task) Checkpoint(context.Context, string, *types.Any) error {
 	return t.unsupported("checkpoint")
 }
 
 func (t *task) Update(context.Context, *types.Any, map[string]string) error {
 	return t.unsupported("updating resources")
-}
-
-func (t *task) Stats(context.Context) (*types.Any, error) {
-	return nil, t.unsupported("stats")
 }
 
 func (t *task) unsupported(operation string) error {

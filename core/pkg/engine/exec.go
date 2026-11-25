@@ -1,0 +1,222 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	eventstypes "github.com/containerd/containerd/api/events"
+	"github.com/containerd/containerd/v2/core/runtime"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/protobuf"
+	"github.com/containerd/errdefs"
+)
+
+// execProcess is a process that docker exec adds to a task. As a shim does,
+// it opens the stdio FIFOs when the process is added and starts the process
+// in the container at Start.
+type execProcess struct {
+	task    *task
+	id      string
+	process []byte // OCI runtime-spec Process in JSON
+	io      runtime.IO
+
+	mu      sync.Mutex
+	stdio   []int
+	session ExecSession
+	status  runtime.Status
+	exit    *runtime.Exit
+	exited  chan struct{}
+}
+
+var _ runtime.ExecProcess = (*execProcess)(nil)
+
+func (t *task) Exec(ctx context.Context, id string, opts runtime.ExecOpts) (runtime.ExecProcess, error) {
+	if opts.IO.Terminal {
+		return nil, t.unsupported("exec with a terminal")
+	}
+	stdio, err := openStdio(opts.IO)
+	if err != nil {
+		return nil, fmt.Errorf("task %s: exec %s: %w", t.id, id, err)
+	}
+	p := &execProcess{
+		task:    t,
+		id:      id,
+		process: opts.Spec.GetValue(),
+		io:      opts.IO,
+		stdio:   stdio,
+		status:  runtime.CreatedStatus,
+		exited:  make(chan struct{}),
+	}
+	t.mu.Lock()
+	if t.status != runtime.RunningStatus {
+		t.mu.Unlock()
+		closeAll(stdio)
+		return nil, fmt.Errorf("task %s is not running: %w", t.id, errdefs.ErrFailedPrecondition)
+	}
+	if _, ok := t.execs[id]; ok {
+		t.mu.Unlock()
+		closeAll(stdio)
+		return nil, fmt.Errorf("task %s: exec %s: %w", t.id, id, errdefs.ErrAlreadyExists)
+	}
+	t.execs[id] = p
+	t.mu.Unlock()
+	t.runtime.publish(ctx, runtime.TaskExecAddedEventTopic, &eventstypes.TaskExecAdded{ContainerID: t.id, ExecID: id})
+	return p, nil
+}
+
+func (t *task) Process(_ context.Context, id string) (runtime.ExecProcess, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p, ok := t.execs[id]
+	if !ok {
+		return nil, fmt.Errorf("task %s: process %s: %w", t.id, id, errdefs.ErrNotFound)
+	}
+	return p, nil
+}
+
+// killExecs records the exit of the exec processes that are still running
+// when the container's init exits: the container's kernel ends them with
+// SIGKILL, and a Sentry that died reports nothing for them.
+func (t *task) killExecs(at time.Time) {
+	t.mu.Lock()
+	execs := make([]*execProcess, 0, len(t.execs))
+	for _, p := range t.execs {
+		execs = append(execs, p)
+	}
+	t.mu.Unlock()
+	for _, p := range execs {
+		p.exitedWith(128+9, at)
+	}
+}
+
+func (p *execProcess) ID() string { return p.id }
+
+func (p *execProcess) State(context.Context) (runtime.State, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := runtime.State{
+		Status: p.status,
+		Pid:    p.task.pidOf(),
+		Stdin:  p.io.Stdin,
+		Stdout: p.io.Stdout,
+		Stderr: p.io.Stderr,
+	}
+	if p.exit != nil {
+		state.ExitStatus = p.exit.Status
+		state.ExitedAt = p.exit.Timestamp
+	}
+	return state, nil
+}
+
+func (p *execProcess) Start(ctx context.Context) error {
+	p.mu.Lock()
+	if p.status != runtime.CreatedStatus {
+		p.mu.Unlock()
+		return fmt.Errorf("task %s: exec %s is not created: %w", p.task.id, p.id, errdefs.ErrFailedPrecondition)
+	}
+	stdio := p.stdio
+	p.stdio = nil
+	p.status = runtime.RunningStatus
+	p.mu.Unlock()
+	session, err := p.task.runtime.host.Exec(p.task.container, string(p.process),
+		int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), execListener{p})
+	if err != nil {
+		p.setStatus(runtime.StoppedStatus)
+		return fmt.Errorf("task %s: exec %s: %w", p.task.id, p.id, err)
+	}
+	p.mu.Lock()
+	p.session = session
+	p.mu.Unlock()
+	p.task.runtime.publish(ctx, runtime.TaskExecStartedEventTopic, &eventstypes.TaskExecStarted{
+		ContainerID: p.task.id, ExecID: p.id, Pid: p.task.pidOf(),
+	})
+	return nil
+}
+
+func (p *execProcess) setStatus(status runtime.Status) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.status = status
+}
+
+// execListener carries the exit of an exec process from its container.
+type execListener struct{ p *execProcess }
+
+func (l execListener) OnExit(code int32) { l.p.exitedWith(uint32(code), time.Now()) }
+
+// exitedWith records the exit once and publishes it.
+func (p *execProcess) exitedWith(status uint32, at time.Time) {
+	p.mu.Lock()
+	if p.exit != nil {
+		p.mu.Unlock()
+		return
+	}
+	p.exit = &runtime.Exit{Pid: p.task.pidOf(), Status: status, Timestamp: at}
+	p.status = runtime.StoppedStatus
+	closeAll(p.stdio)
+	p.stdio = nil
+	close(p.exited)
+	exit := p.exit
+	p.mu.Unlock()
+	ctx := namespaces.WithNamespace(context.Background(), p.task.namespace)
+	p.task.runtime.publish(ctx, runtime.TaskExitEventTopic, &eventstypes.TaskExit{
+		ContainerID: p.task.id,
+		ID:          p.id,
+		Pid:         exit.Pid,
+		ExitStatus:  exit.Status,
+		ExitedAt:    protobuf.ToTimestamp(exit.Timestamp),
+	})
+}
+
+func (p *execProcess) Kill(_ context.Context, signal uint32, _ bool) error {
+	p.mu.Lock()
+	session, finished := p.session, p.exit != nil
+	p.mu.Unlock()
+	if finished || session == nil {
+		return fmt.Errorf("task %s: exec %s is not running: %w", p.task.id, p.id, errdefs.ErrNotFound)
+	}
+	return session.Signal(int32(signal))
+}
+
+func (p *execProcess) Wait(ctx context.Context) (*runtime.Exit, error) {
+	select {
+	case <-p.exited:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.exit, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Delete removes the process from its task. A process that has not exited
+// keeps running, as with runc, whose shim refuses to delete it.
+func (p *execProcess) Delete(context.Context) (*runtime.Exit, error) {
+	p.mu.Lock()
+	exit, status := p.exit, p.status
+	p.mu.Unlock()
+	if status == runtime.RunningStatus {
+		return nil, fmt.Errorf("task %s: exec %s is running: %w", p.task.id, p.id, errdefs.ErrFailedPrecondition)
+	}
+	p.task.mu.Lock()
+	delete(p.task.execs, p.id)
+	p.task.mu.Unlock()
+	if exit == nil {
+		// Never started.
+		p.mu.Lock()
+		closeAll(p.stdio)
+		p.stdio = nil
+		p.mu.Unlock()
+		exit = &runtime.Exit{Pid: p.task.pidOf(), Timestamp: time.Now()}
+	}
+	return exit, nil
+}
+
+// CloseIO has nothing to close, as for the task.
+func (p *execProcess) CloseIO(context.Context) error { return nil }
+
+func (p *execProcess) ResizePty(context.Context, runtime.ConsoleSize) error {
+	return p.task.unsupported("terminal")
+}

@@ -6,9 +6,12 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.github.rosetta.core.gobind.bind.Bind
 import com.github.rosetta.core.gobind.engine.Daemon
+import com.github.rosetta.core.gobind.engine.ExecSession
+import com.github.rosetta.core.gobind.engine.ExecSessionListener
 import com.github.rosetta.core.gobind.engine.Host
 import com.github.rosetta.core.parcel.ContainerParams
 import com.github.rosetta.core.parcel.Envelope
+import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.NetworkInterface
 import com.github.rosetta.proto.hosted.Rootfs
 import com.github.rosetta.proto.hosted.Route
@@ -113,6 +116,40 @@ class EnginePlugin : SupervisorPlugin {
             guestAddress: String,
             hostAddress: String,
         ) = container(containerID).redirect(network, guestAddress, hostAddress)
+
+        override fun exec(
+            containerID: String,
+            processJSON: String,
+            stdin: Long,
+            stdout: Long,
+            stderr: Long,
+            listener: ExecSessionListener,
+        ): ExecSession {
+            val stdio = longArrayOf(stdin, stdout, stderr)
+                .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
+                .toTypedArray()
+            try {
+                val request = ExecRequest.newBuilder().setProcessJson(processJSON).build()
+                val session = container(containerID).exec(Envelope(request), stdio)
+                session.addListener(
+                    object : IExecSessionListener.Stub() {
+                        override fun onExit(code: Int) = listener.onExit(code)
+                    },
+                )
+                return object : ExecSession {
+                    override fun signal(signal: Int) = session.signal(signal)
+                }
+            } finally {
+                // Supervisor hands the FDs to the Sentry; closing again is a no-op.
+                stdio.forEach(ParcelFileDescriptor::close)
+            }
+        }
+
+        override fun processes(containerID: String): ByteArray =
+            container(containerID).processes().payload.toByteArray()
+
+        override fun stats(containerID: String): ByteArray =
+            container(containerID).stats().payload.toByteArray()
 
         private fun container(containerID: String): IContainer =
             requireNotNull(supervisor.getContainer(containerID)) { "容器不存在: $containerID" }

@@ -13,6 +13,7 @@ import (
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	"github.com/moby/moby/v2/daemon/libnetwork/osl"
+	"github.com/moby/moby/v2/daemon/libnetwork/types"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -34,6 +35,9 @@ type Containers interface {
 	// caller owns: a stream for tcp, SOCK_SEQPACKET for udp.
 	Connect(containerID, network, address string) (int, error)
 	Redirect(containerID, network, guestAddress, hostAddress string) error
+	// Stats samples the container, including the counters of its
+	// interfaces.
+	Stats(containerID string) (*hostedpb.ContainerStats, error)
 }
 
 // Namespace implements osl.Network. libnetwork names the network namespace
@@ -136,6 +140,24 @@ func (n *namespace) Dial(network, address string) (net.Conn, error) {
 	file := os.NewFile(uintptr(fd), network+" "+address)
 	defer func() { _ = file.Close() }() // The connection has its own descriptor.
 	return net.FileConn(file)
+}
+
+// Statistics returns the counters that the Sentry keeps for the interface.
+// gVisor counts no receive or transmit errors or drops per interface.
+func (n *namespace) Statistics(dstName string) (*types.InterfaceStatistics, error) {
+	stats, err := n.host.containers.Stats(n.container)
+	if err != nil {
+		return nil, err
+	}
+	for _, nic := range stats.GetNetworkInterfaces() {
+		if nic.GetName() == dstName {
+			return &types.InterfaceStatistics{
+				RxBytes: nic.GetRxBytes(), RxPackets: nic.GetRxPackets(),
+				TxBytes: nic.GetTxBytes(), TxPackets: nic.GetTxPackets(),
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("network: container %s has no interface %s: %w", n.container, dstName, unix.ENODEV)
 }
 
 func route(destination *net.IPNet, gateway net.IP, dstName string) *hostedpb.Route {

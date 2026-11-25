@@ -58,6 +58,23 @@ type Host interface {
 	// Redirect makes what the initial network namespace sends to
 	// guestAddress over network reach hostAddress on Android.
 	Redirect(containerID, network, guestAddress, hostAddress string) error
+	// Exec starts a process in a running container from an OCI runtime-spec
+	// Process in JSON with the given stdio. listener receives its exit code.
+	Exec(containerID, processJSON string, stdin, stdout, stderr int64, listener ExecSessionListener) (ExecSession, error)
+	// Processes returns an encoded hosted ProcessList of the container.
+	Processes(containerID string) ([]byte, error)
+	// Stats returns an encoded hosted ContainerStats of the container.
+	Stats(containerID string) ([]byte, error)
+}
+
+// ExecSession is a process that Host.Exec started.
+type ExecSession interface {
+	Signal(signal int32) error
+}
+
+// ExecSessionListener receives the exit code of an exec process.
+type ExecSessionListener interface {
+	OnExit(code int32)
 }
 
 // Daemon is a running dockerd.

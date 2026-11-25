@@ -81,6 +81,8 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 | AddRoute / RemoveRoute | containerID、route（编码的 hosted `Route`） |
 | Connect | containerID、network、address，转发 [`IContainer.connect`](../runtime/kernel-capabilities.md#连接与转发)；返回的 socket FD 由 Kotlin `detachFd` 交给 Go |
 | Redirect | containerID、network、guestAddress、hostAddress，转发 `IContainer.redirect` |
+| Exec | containerID、processJSON（OCI runtime-spec Process）、三个 stdio FD（归 Kotlin）与 Go 实现的 `ExecSessionListener`；以 `process_json` 调用 `IContainer.exec`，返回 Kotlin 实现的 `ExecSession`（`Signal`），退出码经监听者的 `OnExit` 回到 Go |
+| Processes / Stats | containerID；返回 `IContainer.processes()` 的 ProcessList 与 `stats()` 的 ContainerStats 编码 |
 
 [Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [Envelope](binder.md#消息传输)交付生成的消息对象。
 

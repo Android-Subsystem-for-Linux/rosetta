@@ -61,6 +61,15 @@ func (c containerNetworks) Redirect(containerID, network, guestAddress, hostAddr
 	return c.host.Redirect(containerID, network, guestAddress, hostAddress)
 }
 
+func (c containerNetworks) Stats(containerID string) (*hostedpb.ContainerStats, error) {
+	encoded, err := c.host.Stats(containerID)
+	if err != nil {
+		return nil, err
+	}
+	stats := new(hostedpb.ContainerStats)
+	return stats, proto.Unmarshal(encoded, stats)
+}
+
 // withSentryNetwork selects the Sentry network of a container from the network
 // namespace in its OCI spec, as runsc reads the namespace that it runs in.
 // dockerd asks for a new network namespace when libnetwork configures the

@@ -12,7 +12,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 22 个提交 |
+| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 26 个提交 |
 | `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
 
@@ -44,6 +44,10 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `libnetwork: run the embedded resolver through the embedder on android` | 所有 Namespace 的 `InvokeFunc` 都在 dockerd 自己的网络里执行，解析器的监听因此在 Android 上；调用方的 `NetworkNamespace` 增加 `Redirect`（把 task 发往某地址的流量转到 dockerd 网络里的地址）与 `Dial`（从 task 连出）。Android 版 `setupNAT` 把 `127.0.0.11:53` 转给监听，`dialExtDNS` 中从容器命名空间连接外部服务器的部分拆成 `dialInSandbox`，Android 上经 `Dial` | 上游在容器的网络命名空间里监听、用 DNAT 规则转发并连接外部服务器；task 的网络栈在 Sentry 里，dockerd 进不去，也没有可写的 iptables |
 | `resolvconf: let the embedder name the daemon's resolv.conf on android` | `resolvconf.SetPath` 设置 `Path` 返回的文件；host 网络与自定义网络的容器原本直接读 `/etc/resolv.conf`，Android 上也读这个文件 | Android 没有 `/etc/resolv.conf`，容器只能拿到上游缺省的公共 DNS；dockerd 看到的网络属于调用方，与 rootless Docker 由 RootlessKit 提供它的命名空间里的 resolv.conf 相同 |
 | `libnetwork: reach the host's nameservers through the embedder's network on android` | 调用方的 `Network` 增加 `Dial`；连接宿主 resolv.conf 里的服务器（`HostLoopback`）拆成 `dialInHost`，Android 上经它从调用方的网络连出 | 上游从 dockerd 进程的网络连接这些服务器；Android 上 dockerd 的网络属于调用方，resolv.conf 里的网关 DNS 只在调用方的网络里可达 |
+| `libnetwork/osl: read interface statistics through the embedder on android` | 调用方的 `NetworkNamespace` 增加 `Statistics`，task 网卡的计数从它读取 | 上游经 netlink 在容器的网络命名空间里读网卡计数；网卡在调用方的网络栈里，`docker stats` 原本因网卡计数未实现而失败 |
+| `daemon: list container processes from the runtime on android` | Android 版 `ContainerTop` 不执行 `ps`：运行时在 task 进程列表的 info 里给出每个进程的 `ps -ef` 各列（`google.protobuf.Struct`），dockerd 按列输出；其他 ps 参数报 InvalidParameter | 上游用 task 的 PID 在宿主执行 `ps`；容器的进程在运行时的内核里，宿主的 ps 看不到 |
+| `daemon: sample the system CPU time without /proc/stat on android` | 打开 `/proc/stat` 的 `getSystemCPUUsage` 移到单独文件；Android 版返回开机时钟乘 `/sys/devices/system/cpu/online` 的 CPU 数 | App 读不到 `/proc/stat`，`docker stats` 每次采样都失败；`/proc/stat` 的合计包括空闲时间，同样随时间按在线 CPU 数增长，CPU 百分比只用两次采样之差 |
+| `daemon: read the machine's memory on android` | 读取 `/proc/meminfo` 的条件加入 Android | Android 是 Linux 内核，有这个文件；上游只在 GOOS 为 linux 时读取，`docker stats` 没有内存限制时的上限因此变成 16 EiB |
 
 ## platforms 补丁
 
