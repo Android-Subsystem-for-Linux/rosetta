@@ -34,6 +34,9 @@ pub(super) struct Code {
     /// 折叠了 guest 数据的产物按数据页登记（页，入口，ISA）。数据不在来源附近，按页查
     /// 找；只增不减，查询时跳过已不在目录或不再读该页的项，整体回收时清空。
     readers: BTreeSet<(u64, u64, Isa)>,
+    /// 写入过跳转表的产物，可能多出已被撤下的项。映射编辑与写入只需撤下准入的产物，
+    /// 地址随机化下 `entries` 会积累大量不再准入的旧地址产物，不必逐个查看。
+    admitted: BTreeSet<(u64, Isa)>,
     fetch: Arc<Executable>,
     /// 常驻取码探针之后的 Arena 位置；整体回收退回到这里。
     reusable: usize,
@@ -72,6 +75,7 @@ impl Code {
             retired: Vec::new(),
             rewritten: BTreeSet::new(),
             readers: BTreeSet::new(),
+            admitted: BTreeSet::new(),
             fetch,
             tables,
             cache,
@@ -94,6 +98,7 @@ impl Code {
         self.entries.clear();
         self.retired.clear();
         self.readers.clear();
+        self.admitted.clear();
         // 跳转表随之清空；新代码覆盖旧地址，每个执行线程重新入场时先执行 ISB。
         unsafe { self.arena.rewind(self.reusable) }
     }
@@ -127,6 +132,7 @@ impl Code {
             .collect();
         for ((entry, isa), code) in stale {
             self.arena.withdraw(isa, entry, code.native_entry());
+            self.admitted.remove(&(entry, isa));
             self.retired.push(code);
         }
         self.x64_target = target;
@@ -158,8 +164,10 @@ impl Code {
             return Ok(());
         }
         let artifact = executable.artifact();
-        self.arena
-            .admit(artifact.source().isa(), artifact.entry(), entry)
+        let key = (artifact.entry(), artifact.source().isa());
+        self.arena.admit(key.1, key.0, entry)?;
+        self.admitted.insert(key);
+        Ok(())
     }
 
     /// 跳转表仍指向该产物：自准入以来没有撤销或撤下准入的事件，入场不必再核对。

@@ -62,6 +62,7 @@ impl Code {
     pub(in super::super) fn revoke(&mut self, entry: u64, isa: Isa) {
         if let Some(code) = self.entries.remove(&(entry, isa)) {
             self.arena.withdraw(isa, entry, code.native_entry());
+            self.admitted.remove(&(entry, isa));
             for segment in code.artifact().source().segments() {
                 let first = segment.start() / AddressSpace::PAGE_SIZE;
                 let last = (segment.end() - 1) / AddressSpace::PAGE_SIZE;
@@ -83,11 +84,11 @@ impl Code {
     /// 映射或写入可能使来源或折叠的数据改变时只撤下原生准入，保留产物；下一次从
     /// Rust 入场时按实际字节与权限重验，未改变的产物直接重新准入。
     pub(in super::super) fn unadmit(&mut self, range: Range<u64>) {
-        for (&(entry, isa), code) in Self::overlapping(&self.entries, range.clone())
-            .chain(Self::readers(&self.entries, &self.readers, range))
-        {
-            self.arena.withdraw(isa, entry, code.native_entry());
-        }
+        let withdrawn: Vec<_> = self
+            .admitted_overlapping(range.clone())
+            .chain(self.admitted_readers(range))
+            .collect();
+        self.withdraw(withdrawn);
     }
 
     /// Sentry 经自己的映射写入监视页，不经过写保护：来源与 range 相交的产物撤下准入，
@@ -105,11 +106,42 @@ impl Code {
                         .is_ok_and(|bytes| bytes == segment.bytes())
                 })
         };
-        for (&(entry, isa), code) in Self::overlapping(&self.entries, range.clone()).chain(
-            Self::readers(&self.entries, &self.readers, range).filter(|(_, code)| changed(code)),
-        ) {
-            self.arena.withdraw(isa, entry, code.native_entry());
+        let withdrawn: Vec<_> = self
+            .admitted_overlapping(range.clone())
+            .chain(
+                self.admitted_readers(range)
+                    .filter(|key| self.entries.get(key).is_some_and(changed)),
+            )
+            .collect();
+        self.withdraw(withdrawn);
+    }
+
+    fn withdraw(&mut self, keys: Vec<(u64, Isa)>) {
+        for key @ (entry, isa) in keys {
+            if let Some(code) = self.entries.get(&key) {
+                self.arena.withdraw(isa, entry, code.native_entry());
+            }
+            self.admitted.remove(&key);
         }
+    }
+
+    /// 已准入、来源或延迟边与 range 相交的产物。
+    fn admitted_overlapping(&self, range: Range<u64>) -> impl Iterator<Item = (u64, Isa)> + '_ {
+        self.admitted
+            .range(Self::window(range.clone()))
+            .filter(move |key| {
+                self.entries
+                    .get(key)
+                    .is_some_and(|code| Self::depends_on(code, range.clone()))
+            })
+            .copied()
+    }
+
+    /// 已准入、折叠了 range 内数据的产物。
+    fn admitted_readers(&self, range: Range<u64>) -> impl Iterator<Item = (u64, Isa)> + '_ {
+        Self::readers(&self.entries, &self.readers, range)
+            .map(|(&key, _)| key)
+            .filter(|key| self.admitted.contains(key))
     }
 
     /// 调用方持 RunControl 写许可且已排空全部执行者。
@@ -135,16 +167,19 @@ impl Code {
         entries: &BTreeMap<(u64, Isa), Arc<Executable>>,
         range: Range<u64>,
     ) -> impl Iterator<Item = (&(u64, Isa), &Arc<Executable>)> {
+        entries
+            .range(Self::window(range.clone()))
+            .filter(move |(_, code)| Self::depends_on(code, range.clone()))
+    }
+
+    /// 入口可能与 range 相交的键范围：入口可在来源中间，按跨度预算向两侧放宽。
+    fn window(range: Range<u64>) -> Range<(u64, Isa)> {
+        if range.start >= range.end {
+            return (0, Isa::A64)..(0, Isa::A64);
+        }
         let first = range.start.saturating_sub(MAX_SOURCE_BYTES as u64);
         let last = range.end.saturating_add(MAX_SOURCE_BYTES as u64);
-        let window = if range.start < range.end {
-            (first, Isa::A64)..(last, Isa::A64)
-        } else {
-            (0, Isa::A64)..(0, Isa::A64)
-        };
-        entries
-            .range(window)
-            .filter(move |(_, code)| Self::depends_on(code, range.clone()))
+        (first, Isa::A64)..(last, Isa::A64)
     }
 
     /// 折叠了 range 内数据的产物；见 `readers`。
