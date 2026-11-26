@@ -1,0 +1,268 @@
+package layer
+
+import (
+	"archive/tar"
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"golang.org/x/sys/unix"
+)
+
+type inodeID struct {
+	dev uint64
+	ino uint64
+}
+
+// Export writes dir as an uncompressed OCI layer tar to w. Whiteout files
+// (.wh.<name>) are kept as-is, directories with OpaqueXattr emit .wh..wh..opq,
+// and virtual owners, xattrs and hardlinks are read through decorfs.
+// If sourceDateEpoch is non-nil, timestamps newer than it are clamped.
+func Export(host *decorfs.Host, dir string, w io.Writer, sourceDateEpoch *time.Time) (retErr error) {
+	root, err := host.Resolve(dir, false)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	tw := tar.NewWriter(w)
+	defer func() {
+		if closeErr := tw.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
+	}()
+
+	e := &exporter{
+		tw:    tw,
+		epoch: sourceDateEpoch,
+		links: make(map[inodeID]string),
+	}
+	opaque, _, err := readXattrs(root)
+	if err != nil {
+		return fmt.Errorf("layer root %s: %w", dir, err)
+	}
+	if opaque {
+		var stat unix.Statx_t
+		if err := root.Stat(root.FD(), &stat); err != nil {
+			return fmt.Errorf("layer root %s: %w", dir, err)
+		}
+		if err := e.writeOpaque("", statTime(stat.Mtime)); err != nil {
+			return err
+		}
+	}
+	return e.walkDir(root, "")
+}
+
+type exporter struct {
+	tw    *tar.Writer
+	epoch *time.Time
+	links map[inodeID]string
+}
+
+func (e *exporter) walkDir(dir *decorfs.HostFile, prefix string) error {
+	fd, err := dir.Open(unix.O_RDONLY | unix.O_DIRECTORY)
+	if err != nil {
+		return err
+	}
+	entries, err := dir.ReadDir(fd)
+	_ = unix.Close(fd)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(entries, func(a, b decorfs.HostDirent) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	for _, entry := range entries {
+		child, err := dir.Lookup(entry.Name)
+		if errors.Is(err, unix.ENOENT) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("layer entry %q: %w", path.Join(prefix, entry.Name), err)
+		}
+		rel := entry.Name
+		if prefix != "" {
+			rel = prefix + "/" + entry.Name
+		}
+		err = e.exportEntry(child, rel)
+		child.Close()
+		if err != nil {
+			return fmt.Errorf("layer entry %q: %w", rel, err)
+		}
+	}
+	return nil
+}
+
+func (e *exporter) exportEntry(file *decorfs.HostFile, rel string) error {
+	var stat unix.Statx_t
+	if err := file.Stat(file.FD(), &stat); err != nil {
+		return err
+	}
+	fileType := uint32(stat.Mode) & unix.S_IFMT
+	if fileType == unix.S_IFSOCK {
+		// Tar archives cannot represent sockets, matching containerd/moby archive.
+		return nil
+	}
+
+	opaque, paxRecords, err := readXattrs(file)
+	if err != nil {
+		return err
+	}
+	hdr := &tar.Header{
+		Name:       rel,
+		Mode:       int64(stat.Mode & 0o7777),
+		Uid:        int(stat.Uid),
+		Gid:        int(stat.Gid),
+		ModTime:    e.clampTime(statTime(stat.Mtime)),
+		AccessTime: e.clampTime(statTime(stat.Atime)),
+		Format:     tar.FormatPAX,
+		PAXRecords: paxRecords,
+	}
+
+	switch fileType {
+	case unix.S_IFDIR:
+		hdr.Typeflag = tar.TypeDir
+		hdr.Name = rel + "/"
+		if err := e.tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if opaque {
+			if err := e.writeOpaque(rel, statTime(stat.Mtime)); err != nil {
+				return err
+			}
+		}
+		return e.walkDir(file, rel)
+	case unix.S_IFLNK:
+		target, err := file.Readlink()
+		if err != nil {
+			return err
+		}
+		hdr.Typeflag = tar.TypeSymlink
+		hdr.Linkname = target
+		hdr.Mode = 0o777
+		return e.tw.WriteHeader(hdr)
+	case unix.S_IFREG:
+		if linked, err := e.writeHardlinkIfSeen(&stat, hdr, rel); linked || err != nil {
+			return err
+		}
+		return e.writeRegular(file, hdr, int64(stat.Size))
+	case unix.S_IFIFO:
+		if linked, err := e.writeHardlinkIfSeen(&stat, hdr, rel); linked || err != nil {
+			return err
+		}
+		hdr.Typeflag = tar.TypeFifo
+		return e.tw.WriteHeader(hdr)
+	case unix.S_IFCHR, unix.S_IFBLK:
+		if linked, err := e.writeHardlinkIfSeen(&stat, hdr, rel); linked || err != nil {
+			return err
+		}
+		if fileType == unix.S_IFCHR {
+			hdr.Typeflag = tar.TypeChar
+		} else {
+			hdr.Typeflag = tar.TypeBlock
+		}
+		hdr.Devmajor = int64(stat.Rdev_major)
+		hdr.Devminor = int64(stat.Rdev_minor)
+		return e.tw.WriteHeader(hdr)
+	default:
+		return fmt.Errorf("unsupported file mode %#o", stat.Mode)
+	}
+}
+
+func (e *exporter) writeRegular(file *decorfs.HostFile, hdr *tar.Header, size int64) error {
+	hdr.Typeflag = tar.TypeReg
+	hdr.Size = size
+	if size == 0 {
+		// Empty files (including 0000-mode .wh.* markers) need no data FD open.
+		return e.tw.WriteHeader(hdr)
+	}
+	fd, err := file.Open(unix.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	data := os.NewFile(uintptr(fd), hdr.Name)
+	defer func() { _ = data.Close() }()
+	if err := e.tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err = io.CopyN(e.tw, data, size)
+	return err
+}
+
+func (e *exporter) writeHardlinkIfSeen(stat *unix.Statx_t, hdr *tar.Header, rel string) (bool, error) {
+	if stat.Nlink <= 1 {
+		return false, nil
+	}
+	id := inodeID{dev: unix.Mkdev(stat.Dev_major, stat.Dev_minor), ino: stat.Ino}
+	if first, seen := e.links[id]; seen {
+		hdr.Typeflag = tar.TypeLink
+		hdr.Linkname = first
+		hdr.Size = 0
+		hdr.PAXRecords = nil
+		return true, e.tw.WriteHeader(hdr)
+	}
+	e.links[id] = rel
+	return false, nil
+}
+
+func (e *exporter) writeOpaque(dir string, mtime time.Time) error {
+	name := opaqueMarker
+	if dir != "" {
+		name = dir + "/" + opaqueMarker
+	}
+	return e.tw.WriteHeader(&tar.Header{
+		Name:     name,
+		Typeflag: tar.TypeReg,
+		Mode:     0,
+		ModTime:  e.clampTime(mtime),
+		Format:   tar.FormatPAX,
+	})
+}
+
+func (e *exporter) clampTime(t time.Time) time.Time {
+	if e.epoch != nil && t.After(*e.epoch) {
+		return *e.epoch
+	}
+	return t
+}
+
+func readXattrs(file *decorfs.HostFile) (bool, map[string]string, error) {
+	names, err := file.ListXattr(0)
+	if err != nil {
+		return false, nil, err
+	}
+	var opaque bool
+	var records map[string]string
+	for _, name := range names {
+		val, err := file.GetXattr(name, 0)
+		if errors.Is(err, unix.ENODATA) {
+			continue
+		}
+		if err != nil {
+			return false, nil, fmt.Errorf("reading xattr %q: %w", name, err)
+		}
+		if name == OpaqueXattr && val == "y" {
+			opaque = true
+			continue
+		}
+		if strings.HasPrefix(name, "trusted.overlay.") || strings.HasPrefix(name, "user.overlay.") {
+			continue
+		}
+		if records == nil {
+			records = make(map[string]string)
+		}
+		records[xattrRecord+name] = val
+	}
+	return opaque, records, nil
+}
+
+func statTime(ts unix.StatxTimestamp) time.Time {
+	return time.Unix(ts.Sec, int64(ts.Nsec)).UTC()
+}
