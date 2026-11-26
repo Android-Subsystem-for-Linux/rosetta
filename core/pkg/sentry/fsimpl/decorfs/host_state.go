@@ -210,6 +210,26 @@ func (fs *Host) Resolve(path string, readonly bool) (*HostFile, error) {
 	return file, nil
 }
 
+// RemoveAll removes target and everything below it through decorfs, adding
+// missing owner permissions on read-only directories and releasing l2s
+// backing objects. A missing path is not an error.
+func (fs *Host) RemoveAll(target string) error {
+	clean := filepath.Clean(target)
+	parentPath := filepath.Dir(clean)
+	if parentPath == clean {
+		return unix.EINVAL
+	}
+	parent, err := fs.Resolve(parentPath, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return parent.RemoveAll(filepath.Base(clean))
+}
+
 // bodyIndex validates that path is a body inside the private tree and returns
 // the bucket directory it lives in.
 func (fs *Host) bodyIndex(path string) (uint8, bool) {

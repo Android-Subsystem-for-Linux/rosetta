@@ -47,7 +47,7 @@ checkpoint 恢复时宿主 FD 不进入镜像，按挂载来源和名字重新�
 
 ## 宿主侧调用方
 
-Sentry 之外也有进程要写 guest 将看到的文件，例如容器引擎在 engine 进程里把镜像层解到层目录、删除不再引用的层目录。这类调用方使用同一套 `Host`/`HostFile`，与 Sentry 一样参与[并发协调](concurrency.md)和[操作恢复](recovery.md)，不另写一份 `filesystem/` 的读写。
+Sentry 之外也有进程要写 guest 将看到的文件，例如容器引擎在 engine 进程里把镜像层解到层目录、删除不再引用的层目录和 local 卷目录。这类调用方使用同一套 `Host`/`HostFile`，与 Sentry 一样参与[并发协调](concurrency.md)和[操作恢复](recovery.md)，不另写一份 `filesystem/` 的读写。
 
 | 入口 | 作用 |
 |---|---|
@@ -55,7 +55,7 @@ Sentry 之外也有进程要写 guest 将看到的文件，例如容器引擎在
 | `Host.Resolve(path, readonly)` | 固定绝对路径上的 inode，返回调用方拥有的 `HostFile`；`filesystem/` 内的路径返回 `EACCES` |
 | `Lookup` / `ReadDir` / `Stat` / `Readlink` / `Open` | guest 视角的查找、枚举、stat（guest UID/GID、含 l2s 的 nlink）、链接目标和数据 FD |
 | `Create` / `Mkdir` / `Mknod` / `Symlink` | 新建 inode：先重置同 ID 的旧属性，再记录非默认 owner |
-| `Link` / `Unlink` / `Rename` / `RemoveAll` | 名字变更；宿主拒绝硬链接时走 l2s。`RemoveAll` 逐项 `Unlink`，释放 l2s 计数与承载对象 |
+| `Link` / `Unlink` / `Rename` / `RemoveAll` | 名字变更；宿主拒绝硬链接时走 l2s。`Host.RemoveAll` 与 `HostFile.RemoveAll` 逐项 `Unlink`，补足只读目录缺少的属主权限并释放 l2s 计数与承载对象 |
 | `SetStat` / `Chmod` / `SetXattr` / `GetXattr` / `ListXattr` / `RemoveXattr` | mode、时间、owner 与 guest xattr |
 
 调用方传入的 UID/GID 就是 guest 看到的数值。用普通系统调用绕过这套接口的改动与其他绕过者限制相同：新建的 inode 可能继承旧槽，`os.RemoveAll` 会留下 l2s 承载对象。
