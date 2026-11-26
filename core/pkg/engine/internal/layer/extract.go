@@ -1,0 +1,403 @@
+package layer
+
+import (
+	"archive/tar"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/containerd/errdefs"
+	"github.com/containerd/log"
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+)
+
+// ExtractOptions configures tar extraction into a container directory.
+type ExtractOptions struct {
+	AllowOverwriteDirWithFile bool
+	ChownUID                  *int
+	ChownGID                  *int
+}
+
+// ExtractToDir extracts an uncompressed tar stream r into containerDir in the
+// merged view (writing to the writable upper layer or to writable bind/volume
+// mounts through decorfs).
+func (v *View) ExtractToDir(containerDir string, readonlyRootfs bool, opts ExtractOptions, r io.Reader) error {
+	destNode, err := v.resolve(containerDir, true)
+	if err != nil {
+		return err
+	}
+	destPath := destNode.path
+	destMount := destNode.mount
+	isDir := destNode.isDir()
+	destNode.close()
+	if !isDir {
+		return fmt.Errorf("extraction point is not a directory: %w", errdefs.ErrInvalidArgument)
+	}
+	if err := v.checkWritable(destMount, readonlyRootfs); err != nil {
+		return err
+	}
+
+	ex := &viewExtractor{
+		v:              v,
+		destPath:       destPath,
+		readonlyRootfs: readonlyRootfs,
+		opts:           opts,
+	}
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if err := ex.entry(hdr, tr); err != nil {
+			return fmt.Errorf("extracting %q: %w", hdr.Name, err)
+		}
+	}
+	return ex.finishDirs()
+}
+
+func (v *View) checkWritable(m *Mount, readonlyRootfs bool) error {
+	if m != nil {
+		if m.ReadOnly {
+			return fmt.Errorf("mounted volume is marked read-only: %w", errdefs.ErrInvalidArgument)
+		}
+		return nil
+	}
+	if readonlyRootfs || !v.writable {
+		return fmt.Errorf("container rootfs is marked read-only: %w", errdefs.ErrInvalidArgument)
+	}
+	return nil
+}
+
+type deferredDir struct {
+	targetPath string
+	hdr        *tar.Header
+}
+
+type viewExtractor struct {
+	v              *View
+	destPath       string
+	readonlyRootfs bool
+	opts           ExtractOptions
+	dirs           []deferredDir
+}
+
+func (e *viewExtractor) entry(hdr *tar.Header, r io.Reader) error {
+	if hdr.Typeflag == tar.TypeXGlobalHeader {
+		return nil
+	}
+	if hdr.Typeflag == tar.TypeChar || hdr.Typeflag == tar.TypeBlock {
+		log.L.WithField("path", hdr.Name).Debug("skipping a device node during extract")
+		return nil
+	}
+	rel := clean(hdr.Name)
+	if rel == "" {
+		return nil
+	}
+	targetPath := path.Join(e.destPath, rel)
+	base := path.Base(targetPath)
+	if strings.HasPrefix(base, whiteoutPrefix) {
+		return fmt.Errorf("invalid whiteout name %q: %w", base, errdefs.ErrInvalidArgument)
+	}
+
+	parentDir, parentMount, resolvedParent, err := e.ensureWritableDir(path.Dir(targetPath))
+	if err != nil {
+		return err
+	}
+	defer parentDir.Close()
+
+	fullTarget := path.Join(resolvedParent, base)
+	if m, _ := e.v.matchMount(fullTarget); m != nil && m.ReadOnly {
+		return fmt.Errorf("mounted volume is marked read-only: %w", errdefs.ErrInvalidArgument)
+	}
+
+	existingNode, existErr := e.v.lookupNoFollow(fullTarget)
+	var existed, existingIsDir bool
+	if existErr == nil {
+		existed = true
+		existingIsDir = existingNode.isDir()
+		existingNode.close()
+	} else if !errors.Is(existErr, os.ErrNotExist) {
+		return existErr
+	}
+
+	isNewDir := hdr.Typeflag == tar.TypeDir
+	if existed && existingIsDir != isNewDir && !e.opts.AllowOverwriteDirWithFile {
+		if existingIsDir {
+			return fmt.Errorf("cannot overwrite directory %s with non-directory: %w", fullTarget, errdefs.ErrInvalidArgument)
+		}
+		return fmt.Errorf("cannot overwrite non-directory %s with directory: %w", fullTarget, errdefs.ErrInvalidArgument)
+	}
+
+	uid, gid := e.resolveOwner(hdr)
+	if isNewDir && existed && existingIsDir {
+		return e.mergeExistingDir(parentDir, parentMount, fullTarget, base, hdr, uid, gid)
+	}
+	return e.createEntry(parentDir, parentMount, fullTarget, base, existed, existingIsDir, hdr, uid, gid, r)
+}
+
+func (e *viewExtractor) resolveOwner(hdr *tar.Header) (auth.KUID, auth.KGID) {
+	uid, gid := hdr.Uid, hdr.Gid
+	if e.opts.ChownUID != nil {
+		uid = *e.opts.ChownUID
+	}
+	if e.opts.ChownGID != nil {
+		gid = *e.opts.ChownGID
+	}
+	return auth.KUID(uid), auth.KGID(gid)
+}
+
+func (e *viewExtractor) mergeExistingDir(parentDir *decorfs.HostFile, parentMount *Mount, fullTarget, base string, hdr *tar.Header, uid auth.KUID, gid auth.KGID) error {
+	dir, err := parentDir.Lookup(base)
+	if errors.Is(err, unix.ENOENT) && parentMount == nil {
+		dir, err = parentDir.Mkdir(base, 0o700, uid, gid)
+	}
+	if err != nil {
+		return mapHostErr(err)
+	}
+	defer dir.Close()
+	if _, err := dir.SetStat(&linux.Statx{Mask: linux.STATX_UID | linux.STATX_GID, UID: uint32(uid), GID: uint32(gid)}, false); err != nil {
+		return err
+	}
+	if err := setXattrs(dir, hdr); err != nil {
+		return err
+	}
+	h := *hdr
+	e.dirs = append(e.dirs, deferredDir{targetPath: fullTarget, hdr: &h})
+	return nil
+}
+
+func (e *viewExtractor) createEntry(parentDir *decorfs.HostFile, parentMount *Mount, fullTarget, base string, existed, existingIsDir bool, hdr *tar.Header, uid auth.KUID, gid auth.KGID, r io.Reader) error {
+	if err := parentDir.RemoveAll(base); err != nil {
+		return mapHostErr(err)
+	}
+	var needOpaque bool
+	if parentMount == nil {
+		if err := parentDir.Unlink(whiteoutPrefix+base, 0); err == nil {
+			needOpaque = true
+		} else if !errors.Is(err, unix.ENOENT) {
+			return mapHostErr(err)
+		}
+		if hdr.Typeflag == tar.TypeDir && existed && !existingIsDir {
+			needOpaque = true
+		}
+	}
+
+	perm := linux.FileMode(hdr.Mode & 0o7777)
+	var file *decorfs.HostFile
+	var err error
+	switch hdr.Typeflag {
+	case tar.TypeDir:
+		file, err = parentDir.Mkdir(base, 0o700, uid, gid)
+		if err != nil {
+			return mapHostErr(err)
+		}
+		defer file.Close()
+		if needOpaque {
+			if err := file.SetXattr(OpaqueXattr, "y", 0); err != nil {
+				return err
+			}
+		}
+		if err := setXattrs(file, hdr); err != nil {
+			return err
+		}
+		h := *hdr
+		e.dirs = append(e.dirs, deferredDir{targetPath: fullTarget, hdr: &h})
+		return nil
+	case tar.TypeReg:
+		var fd int
+		file, fd, err = parentDir.Create(base, unix.O_WRONLY, 0o600, uid, gid)
+		if err != nil {
+			return mapHostErr(err)
+		}
+		data := os.NewFile(uintptr(fd), fullTarget)
+		_, copyErr := io.Copy(data, r)
+		err = errors.Join(copyErr, data.Close())
+	case tar.TypeSymlink:
+		file, err = parentDir.Symlink(base, hdr.Linkname, uid, gid)
+	case tar.TypeLink:
+		linkTargetPath := path.Join(e.destPath, clean(hdr.Linkname))
+		targetFile, linkErr := e.openWritableFile(linkTargetPath)
+		if linkErr != nil {
+			return linkErr
+		}
+		file, err = parentDir.Link(targetFile, base)
+		targetFile.Close()
+		if err == nil {
+			file.Close()
+			return nil
+		}
+	case tar.TypeFifo:
+		file, err = parentDir.Mknod(base, linux.ModeNamedPipe|perm, uid, gid, 0, 0)
+	default:
+		return fmt.Errorf("unsupported tar type %q", hdr.Typeflag)
+	}
+	if file != nil {
+		defer file.Close()
+	}
+	if err != nil {
+		return mapHostErr(err)
+	}
+	if err := setXattrs(file, hdr); err != nil {
+		return err
+	}
+	return setModeAndTimes(file, hdr)
+}
+
+func (e *viewExtractor) openWritableFile(containerPath string) (*decorfs.HostFile, error) {
+	node, err := e.v.resolve(containerPath, false)
+	if err != nil {
+		return nil, err
+	}
+	f := node.file
+	for i := 1; i < len(node.dirs); i++ {
+		node.dirs[i].Close()
+	}
+	return f, nil
+}
+
+func (e *viewExtractor) ensureWritableDir(containerDir string) (*decorfs.HostFile, *Mount, string, error) {
+	parts := splitSegments(containerDir)
+	curPath := "/"
+	linksLeft := maxSymlinkDepth
+
+	for len(parts) > 0 {
+		seg := parts[0]
+		parts = parts[1:]
+		nextPath := path.Join(curPath, seg)
+		node, err := e.v.lookupNoFollow(nextPath)
+		if err == nil {
+			if node.isSymlink() {
+				if linksLeft <= 0 {
+					node.close()
+					return nil, nil, "", unix.ELOOP
+				}
+				linksLeft--
+				target, readErr := node.file.Readlink()
+				node.close()
+				if readErr != nil {
+					return nil, nil, "", mapHostErr(readErr)
+				}
+				if strings.HasPrefix(target, "/") {
+					curPath = "/"
+				}
+				parts = append(splitSegments(target), parts...)
+				continue
+			}
+			if !node.isDir() {
+				node.close()
+				return nil, nil, "", fmt.Errorf("%s is not a directory: %w", nextPath, errdefs.ErrInvalidArgument)
+			}
+			node.close()
+			curPath = nextPath
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, "", err
+		}
+		parent, parentMount, err := e.openOrCopyUpDir(curPath)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if parentMount == nil {
+			if unlinkErr := parent.Unlink(whiteoutPrefix+seg, 0); unlinkErr != nil && !errors.Is(unlinkErr, unix.ENOENT) {
+				parent.Close()
+				return nil, nil, "", mapHostErr(unlinkErr)
+			}
+		}
+		created, err := parent.Mkdir(seg, 0o755, 0, 0)
+		parent.Close()
+		if err != nil {
+			return nil, nil, "", mapHostErr(err)
+		}
+		created.Close()
+		curPath = nextPath
+	}
+
+	dir, mount, err := e.openOrCopyUpDir(curPath)
+	return dir, mount, curPath, err
+}
+
+func (e *viewExtractor) openOrCopyUpDir(cleanPath string) (*decorfs.HostFile, *Mount, error) {
+	if m, rel := e.v.matchMount(cleanPath); m != nil {
+		if m.ReadOnly {
+			return nil, nil, fmt.Errorf("mounted volume is marked read-only: %w", errdefs.ErrInvalidArgument)
+		}
+		cur, err := e.v.host.Resolve(m.Source, false)
+		if err != nil {
+			return nil, nil, mapHostErr(err)
+		}
+		for _, seg := range splitSegments(rel) {
+			next, err := cur.Lookup(seg)
+			if errors.Is(err, unix.ENOENT) {
+				next, err = cur.Mkdir(seg, 0o755, 0, 0)
+			}
+			cur.Close()
+			if err != nil {
+				return nil, nil, mapHostErr(err)
+			}
+			cur = next
+		}
+		return cur, m, nil
+	}
+	if e.readonlyRootfs || !e.v.writable {
+		return nil, nil, fmt.Errorf("container rootfs is marked read-only: %w", errdefs.ErrInvalidArgument)
+	}
+	cur, err := e.v.host.Resolve(e.v.layers[0].dir, false)
+	if err != nil {
+		return nil, nil, mapHostErr(err)
+	}
+	walkPath := "/"
+	for _, seg := range splitSegments(cleanPath) {
+		walkPath = path.Join(walkPath, seg)
+		next, err := cur.Lookup(seg)
+		if errors.Is(err, unix.ENOENT) {
+			mode := linux.FileMode(0o755)
+			uid, gid := auth.KUID(0), auth.KGID(0)
+			if lower, lerr := e.v.lookupInOverlay(walkPath, e.v.layers[1:]); lerr == nil {
+				mode = linux.FileMode(lower.stat.Mode & 0o7777)
+				uid, gid = auth.KUID(lower.stat.Uid), auth.KGID(lower.stat.Gid)
+				lower.close()
+			}
+			var hadWhiteout bool
+			if uerr := cur.Unlink(whiteoutPrefix+seg, 0); uerr == nil {
+				hadWhiteout = true
+			}
+			next, err = cur.Mkdir(seg, mode, uid, gid)
+			if err == nil && hadWhiteout {
+				err = next.SetXattr(OpaqueXattr, "y", 0)
+			}
+		}
+		cur.Close()
+		if err != nil {
+			return nil, nil, mapHostErr(err)
+		}
+		cur = next
+	}
+	return cur, nil, nil
+}
+
+func (e *viewExtractor) finishDirs() error {
+	for _, d := range slices.Backward(e.dirs) {
+		dir, _, err := e.openOrCopyUpDir(d.targetPath)
+		if err != nil {
+			return fmt.Errorf("finalizing directory %s: %w", d.targetPath, err)
+		}
+		err = setModeAndTimes(dir, d.hdr)
+		dir.Close()
+		if err != nil {
+			return fmt.Errorf("finalizing directory %s: %w", d.targetPath, err)
+		}
+	}
+	return nil
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/moby/moby/v2/daemon/libnetwork"
 	"github.com/moby/moby/v2/daemon/libnetwork/osl"
 	"github.com/moby/moby/v2/daemon/libnetwork/resolvconf"
+	"github.com/moby/moby/v2/daemon/snapshotter"
 	"github.com/moby/moby/v2/daemon/volume/local"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
@@ -204,6 +205,7 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	libnetwork.SetDrivers(net.RegisterDrivers)
 	osl.SetNetwork(net)
 	local.SetRemoveAll(files.RemoveAll)
+	snapshotter.SetContainerFS(&containerFS{host: files})
 	registerSnapshotter(files)
 	registerDiffer(files)
 	ctx, cancel := context.WithCancel(context.Background())

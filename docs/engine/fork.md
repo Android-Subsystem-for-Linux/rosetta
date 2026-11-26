@@ -12,7 +12,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 8 个提交 |
+| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 9 个提交 |
 | `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
 
@@ -30,6 +30,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `daemon: read container processes and machine stats on android` | `ContainerTop` 不执行 `ps`，按运行时在 task 进程列表 info 里给出的 `ps -ef` 各列（`google.protobuf.Struct`）输出，其他 ps 参数报 InvalidParameter；系统 CPU 时间取开机时钟乘在线 CPU 数；读取 `/proc/meminfo` 的条件加入 Android | 容器的进程在运行时的内核里，宿主的 ps 看不到；App 读不到 `/proc/stat`，它的合计同样随时间按在线 CPU 数增长，CPU 百分比只用两次采样之差；上游只在 GOOS 为 linux 时读 meminfo，没有内存限制时上限变成 16 EiB |
 | `sysinfo: report runtime cgroup capabilities on android` | `pkg/sysinfo` 的 Linux 实现加上 `!android`（共享 cpuset 解析），新的 `sysinfo_android.go` 直接报告运行时提供的 cgroup 能力（memory limit/reservation、cpu shares/cfs、cpuset、pids limit、cgroup namespaces）与网络转发 | App 读不到宿主的 cgroup 层次；容器的 cgroup 由 Sentry 内的 gVisor `cgroupfs` 提供，否则 `docker info` 报缺限额支持，且 `docker run`/`update` 拒绝资源参数 |
 | `libcontainerd: reuse existing checkpoint content blob on android` | `writeContent` 在 Android 上遇到 `writer.Commit` 返回 `AlreadyExists` 时刷新 `containerd.io/gc.root` 标签并复用已有 blob | `docker checkpoint create` 在解包后只删掉临时镜像、blob 待异步 GC 回收；紧接着 `docker start --checkpoint` 重新归档出同一 SHA-256 时上游 `Commit` 会报 `already exists` |
+| `daemon: access merged container filesystems through embedder on android` | `daemon/snapshotter.SetContainerFS` 注册宿主侧合并文件系统接口；Android 上 `withUser`/`execUser`、`containerExport`、`ImageService.Changes`、`checkVolumeDestination`/`populateVolume` 与 `archive_android.go`（`docker cp`）经该接口访问容器的叠加层与卷挂载，绕开宿主 `mount(2)` 与 `unshare(CLONE_NEWNS)` | App 不能在宿主挂载 overlayfs 或 `SwitchRoot`；只看可写层时镜像层里的 `/etc/passwd`、`/etc/group`、卷初始文件与未修改文件都不可见 |
 
 ## platforms 补丁
 

@@ -200,7 +200,7 @@ Android 没有 `/etc/resolv.conf`。engine 每次启动把 engine 网络的 reso
 | 网络 | host、null 与 [bridge](#bridge-驱动) 驱动可用：缺省 bridge 与自定义网络出网、容器互访、网络隔离、`network connect`/`disconnect`、`-p`/`-P` [发布端口](#端口发布)、自定义网络的[内嵌 DNS](#内嵌-dns)；`--network container:` 报未实现 |
 | 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |
 | exec、top、stats、`-t` | 均可用；`run -it`、`exec -it`、终端窗口调整与 `Ctrl-C`/`Ctrl-Z`/`Ctrl-\` 均经宿主 PTY 与前台进程组信号工作。`docker stats` 的 CPU 百分比要用整机 CPU 时间，App 读不到 `/proc/stat`，dockerd 改用开机时钟乘在线 CPU 数，两次采样之差与 `/proc/stat` 的合计相同 |
-| `-u <用户名>` 与镜像的 `USER <用户名>` | `run` 与 `exec` 都由 dockerd 在宿主读容器的 `/etc/passwd` 与 `/etc/group` 解析用户名，宿主上的容器根目录只有可写层，镜像层里的文件不可见，报 `unable to find user`；数字 UID/GID 可用 |
-| update、checkpoint、commit | 均可用：`docker update` 更新运行中容器的 Sentry cgroup 控制文件（`pids.max` 在 gVisor 内核强制拦截 `fork`/`clone`，内存与 CPU 控制文件供容器内读取与 `docker stats` 汇报）；`docker checkpoint create`/`ls`/`rm` 与 `docker start --checkpoint` 经 Sentry checkpoint/restore 恢复运行状态；`docker commit` 经 differ `Compare` 把可写层导出为新镜像层 |
+| `-u <用户名>` 与镜像的 `USER <用户名>` | 均可用：`run`、`exec` 与 `cp -a` 经宿主侧合并视图读取叠加层中的 `/etc/passwd` 与 `/etc/group` 解析用户名与附加组 |
+| update、checkpoint、commit、export、diff、卷初始内容复制 | 均可用：`docker update` 更新运行中容器的 Sentry cgroup 控制文件（`pids.max` 在 gVisor 内核强制拦截 `fork`/`clone`，内存与 CPU 控制文件供容器内读取与 `docker stats` 汇报）；`docker checkpoint create`/`ls`/`rm` 与 `docker start --checkpoint` 经 Sentry checkpoint/restore 恢复运行状态；`docker commit` 经 differ `Compare` 把可写层导出为新镜像层；`docker export`、`docker diff` 与空卷初始内容复制由 `core/pkg/engine/internal/layer` 的宿主侧合并视图经 decorfs 完成 |
+| `docker cp` | 已停止容器双向可用（经宿主侧合并视图覆盖叠加层与 bind/卷挂载，遵守只读根与只读卷约束）；运行中容器返回未实现 |
 | `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |
-| export、cp | 宿主侧合并视图与运行中容器 tar 读写未实现 |
