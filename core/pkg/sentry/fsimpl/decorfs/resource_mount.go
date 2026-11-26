@@ -73,9 +73,15 @@ func (ft *FilesystemType) filesPath() string {
 	return path.Join(ft.dataDir, "files")
 }
 
+// ResourcePath returns the APK tree's absolute mountpoint in the source
+// namespace for dataDir.
+func ResourcePath(dataDir string) string {
+	return path.Join(dataDir, "assets")
+}
+
 // ResourcePath is the APK tree's absolute mountpoint in the source namespace.
 func (ft *FilesystemType) ResourcePath() string {
-	return path.Join(ft.dataDir, "assets")
+	return ResourcePath(ft.dataDir)
 }
 
 // SourceRoot returns an owned reference for path lookup outside the container.

@@ -20,3 +20,6 @@
 	path = third_party/sys
 	url = https://github.com/LukeXeon/sys.git
 	branch = rosetta
+[submodule "third_party/tini"]
+	path = third_party/tini
+	url = https://github.com/krallin/tini.git

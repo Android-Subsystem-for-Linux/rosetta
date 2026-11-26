@@ -25,25 +25,7 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 			return fmt.Errorf("boot: OCI mount %q overlaps runtime resource %q", destination, target)
 		}
 	}
-	ctx := r.Kernel.SupervisorContext()
-	fs := r.Kernel.VFS()
-	sourceRoot := r.decorfs.SourceRoot(ctx)
-	defer sourceRoot.DecRef(ctx)
-	sourcePath := path.Join(r.decorfs.ResourcePath(), xta64.ResourceDir)
-	source, err := fs.GetDentryAt(ctx, r.SetupCreds, &vfs.PathOperation{
-		Root: sourceRoot, Start: sourceRoot, Path: fspath.Parse(sourcePath),
-	}, &vfs.GetDentryOptions{CheckSearchable: true})
-	if err != nil {
-		return fmt.Errorf("boot: 查找运行资源 %q: %w", sourcePath, err)
-	}
-	defer source.DecRef(ctx)
-	mount := fs.NewDisconnectedMount(source.Mount().Filesystem(), source.Dentry(), &vfs.MountOptions{ReadOnly: true})
-	defer mount.DecRef(ctx)
-	namespaceRoot := namespace.Root(ctx)
-	defer namespaceRoot.DecRef(ctx)
-	return fs.ConnectMountAt(ctx, r.SetupCreds, mount, &vfs.PathOperation{
-		Root: namespaceRoot, Start: namespaceRoot, Path: fspath.Parse(xta64.BasePath),
-	})
+	return r.bindResource(namespace, path.Join(r.decorfs.ResourcePath(), xta64.ResourceDir), xta64.BasePath, true)
 }
 
 // runtimeMountpoint covers a permanently empty sysfs directory, so a locked

@@ -9,8 +9,11 @@ import (
 	"testing"
 
 	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
@@ -101,5 +104,63 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 		if n != 3 || err != nil || string(data[:]) != "abc" || r.opens != 1 {
 			t.Fatalf("resource read %q n=%d opens=%d err=%v", data, n, r.opens, err)
 		}
+	}
+}
+
+func TestResourceBindMount(t *testing.T) {
+	dataDir := t.TempDir()
+	initSource := filepath.Join(decorfs.ResourcePath(dataDir), "docker/docker-init")
+	bind := specs.Mount{
+		Type:        "bind",
+		Source:      initSource,
+		Destination: "/sbin/docker-init",
+		Options:     []string{"bind", "ro"},
+	}
+	bootProbePlatform{}.stageDecorFSRootWithDataDir(t, dataDir, true, func(runtime *Runtime, _ string) {
+		ctx := runtime.Kernel.SupervisorContext()
+		vfsObj := runtime.Kernel.VFS()
+		sourceRoot := runtime.decorfs.SourceRoot(ctx)
+		defer sourceRoot.DecRef(ctx)
+		guestRoot := runtime.rootMount.Root(ctx)
+		defer guestRoot.DecRef(ctx)
+		srcStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(sourceRoot, initSource), &vfs.StatOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dstStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(guestRoot, "/sbin/docker-init"), &vfs.StatOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if srcStat.DevMajor != dstStat.DevMajor || srcStat.DevMinor != dstStat.DevMinor || srcStat.Ino != dstStat.Ino {
+			t.Fatalf("source %d:%d/%d, guest %d:%d/%d", srcStat.DevMajor, srcStat.DevMinor, srcStat.Ino, dstStat.DevMajor, dstStat.DevMinor, dstStat.Ino)
+		}
+		if dstStat.Mode != linux.ModeRegular|0o555 {
+			t.Fatalf("docker-init mode=%#o, want regular 0555", dstStat.Mode)
+		}
+		file, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(guestRoot, "/sbin/docker-init"), &vfs.OpenOptions{Flags: linux.O_RDONLY})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var magic [4]byte
+		n, err := file.PRead(ctx, usermem.BytesIOSequence(magic[:]), 0, vfs.ReadOptions{})
+		file.DecRef(ctx)
+		if err != nil || n != 4 || string(magic[:]) != "\x7fELF" {
+			t.Fatalf("docker-init header=%x n=%d err=%v", magic, n, err)
+		}
+		if _, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(guestRoot, "/sbin/docker-init"), &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
+			t.Fatalf("writable open err=%v, want EROFS", err)
+		}
+	}, bind)
+
+	rwBind := specs.Mount{
+		Type:        "bind",
+		Source:      initSource,
+		Destination: "/sbin/docker-init",
+		Options:     []string{"bind", "rw"},
+	}
+	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, assets.New(nil), dataDir, rwBind)
+	defer runtime.Close()
+	if err := runtime.Stage("rw-resource-bind", bootProbeStdio(t)); err == nil {
+		t.Fatal("writable resource bind succeeded")
 	}
 }

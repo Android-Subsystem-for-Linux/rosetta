@@ -95,6 +95,9 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *d
 	if err := r.ensureMountTarget(mns, mount.Destination); err != nil {
 		return fmt.Errorf("boot: 准备挂载点 %q: %w", mount.Destination, err)
 	}
+	if mount.Type == "bind" && source == nil {
+		return r.bindResource(mns, path.Clean(mount.Source), mount.Destination, false)
+	}
 	ctx := r.Kernel.SupervisorContext()
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
@@ -153,7 +156,35 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *d
 	return nil
 }
 
-// prepareMounts pins the root sources followed by the bind sources.
+func (r *Runtime) isResourceSource(source string) bool {
+	root := r.decorfs.ResourcePath()
+	clean := path.Clean(source)
+	return clean == root || strings.HasPrefix(clean, root+"/")
+}
+
+func (r *Runtime) bindResource(namespace *vfs.MountNamespace, sourcePath, destination string, requireDir bool) error {
+	ctx := r.Kernel.SupervisorContext()
+	fs := r.Kernel.VFS()
+	sourceRoot := r.decorfs.SourceRoot(ctx)
+	defer sourceRoot.DecRef(ctx)
+	source, err := fs.GetDentryAt(ctx, r.SetupCreds, &vfs.PathOperation{
+		Root: sourceRoot, Start: sourceRoot, Path: fspath.Parse(sourcePath),
+	}, &vfs.GetDentryOptions{CheckSearchable: requireDir})
+	if err != nil {
+		return fmt.Errorf("boot: 查找运行资源 %q: %w", sourcePath, err)
+	}
+	defer source.DecRef(ctx)
+	mount := fs.NewDisconnectedMount(source.Mount().Filesystem(), source.Dentry(), &vfs.MountOptions{ReadOnly: true})
+	defer mount.DecRef(ctx)
+	namespaceRoot := namespace.Root(ctx)
+	defer namespaceRoot.DecRef(ctx)
+	return fs.ConnectMountAt(ctx, r.SetupCreds, mount, &vfs.PathOperation{
+		Root: namespaceRoot, Start: namespaceRoot, Path: fspath.Parse(destination),
+	})
+}
+
+// prepareMounts pins the root sources followed by the bind sources. Read-only
+// bind sources under the resource tree stay nil and mount from sourceNamespace.
 func (r *Runtime) prepareMounts() ([]*decorfs.PreparedMount, error) {
 	if r.decorfs == nil {
 		return nil, fmt.Errorf("boot: decorfs 未初始化")
@@ -168,7 +199,23 @@ func (r *Runtime) prepareMounts() ([]*decorfs.PreparedMount, error) {
 		return nil, fmt.Errorf("boot: decorfs 挂载源数量不符: root=%d binds=%d want binds=%d", len(r.sources.Root), len(r.sources.Binds), binds)
 	}
 	result := make([]*decorfs.PreparedMount, 0, len(r.sources.Root)+binds)
-	for _, options := range append(append([]decorfs.MountOptions(nil), r.sources.Root...), r.sources.Binds...) {
+	for _, options := range r.sources.Root {
+		prepared, err := r.decorfs.PrepareMount(options)
+		if err != nil {
+			closePreparedMounts(result)
+			return nil, err
+		}
+		result = append(result, prepared)
+	}
+	for _, options := range r.sources.Binds {
+		if r.isResourceSource(options.Source) {
+			if !options.ReadOnly {
+				closePreparedMounts(result)
+				return nil, fmt.Errorf("boot: 运行资源挂载 %q 必须只读", options.Source)
+			}
+			result = append(result, nil)
+			continue
+		}
 		prepared, err := r.decorfs.PrepareMount(options)
 		if err != nil {
 			closePreparedMounts(result)

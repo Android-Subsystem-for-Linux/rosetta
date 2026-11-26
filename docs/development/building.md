@@ -14,8 +14,8 @@
 | Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具；可执行文件优先取 `local.properties` 的 `go.bin`，缺失时按构建 PATH、登录 shell 发现 |
 | Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置同样先取 `local.properties` 的 `cargo.bin` |
 | libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
-| CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 xta64 构建与 `./gradlew device` 的 PATH，Box64 的 CMakeLists 与上游 CTest 也由它执行 |
-| Zig / patchelf | 构建 xta64 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序；链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
+| CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 xta64、docker-init（tini）与 `./gradlew device` 的 PATH，Box64/tini 的 CMakeLists 与上游 CTest 也由它执行 |
+| Zig / patchelf | 构建 xta64 与 docker-init 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序，tini 用 Zig 的 aarch64 musl 工具链静态构建；xta64 链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器 |
 
 本机工具位置与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径：
@@ -37,7 +37,7 @@ git lfs install
 git lfs pull
 ```
 
-子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和 xta64 的兼容层源码，`moby`、`platforms` 与 `sys` 是 Docker Engine、它的平台匹配库与 mount 库的分支（见 [moby、platforms 与 sys 分支](../engine/fork.md)）。xta64 只复用 Box64 的 `mainobj`，不构建解释器或 dynarec；原版 Box64 不参与 shim 的运行时。
+子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和 xta64 的兼容层源码，`tini` 是只读上游 `krallin/tini`（`v0.19.0`），用于构建 `docker-init`，`moby`、`platforms` 与 `sys` 是 Docker Engine、它的平台匹配库与 mount 库的分支（见 [moby、platforms 与 sys 分支](../engine/fork.md)）。xta64 只复用 Box64 的 `mainobj`，不构建解释器或 dynarec；原版 Box64 不参与 shim 的运行时。
 
 ## 常用命令
 
@@ -59,7 +59,8 @@ git lfs pull
 
 ```mermaid
 flowchart TB
-    Xta64["xta64(Rust crate + Box64 兼容层)"] --> Files[":core:buildXta64Payload<br/>core/assets/files"]
+    Xta64["xta64(Rust crate + Box64 兼容层)"] --> Files[":core:stageRuntimeAssets<br/>core/assets/files"]
+    Tini["third_party/tini"] --> Files
     Files --> Runtime["AGP 静态 assets"]
     Proto["proto/src/main/proto"] --> Buf["Buf + protoc-gen-go<br/>(tools/protogen)"]
     Buf --> GoApi["core/api"]
@@ -90,7 +91,7 @@ flowchart TB
 | UniFFI | `shim/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc，在宿主上从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
-| assets | `core/assets/files` | 构建生成的运行资源（xta64，见 [Box64](../x64/box64.md#资源与固定版本)）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
+| assets | `core/assets/files` | 构建生成的运行资源：`xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:buildDockerInit` 经 `core/cmake/docker-init.cmake` 从 `third_party/tini` 静态构建）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
 
 ## 发布构建
 

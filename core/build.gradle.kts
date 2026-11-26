@@ -100,6 +100,7 @@ fun mobyGit(vararg arguments: String): String = providers.exec {
 
 val goBin = rootProject.extra["goBin"] as String
 val cargoBin = rootProject.extra["cargoBin"] as String
+val cmakeBin = rootProject.extra["cmakeBin"] as String
 val goToolsDirectory = layout.buildDirectory.dir("go-tools")
 val goPath = goToolsDirectory.get().asFile.absolutePath + File.pathSeparator +
     (rootProject.extra["toolPath"] as String)
@@ -251,9 +252,37 @@ val buildXta64Payload = tasks.register<Xta64Payload>("buildXta64Payload") {
     outputDirectory.set(layout.buildDirectory.dir("generated/xta64Assets"))
 }
 
+val buildDockerInit = tasks.register<DockerInitPayload>("buildDockerInit") {
+    group = "build"
+    description = "Build the static tini binary packaged as docker-init."
+    tini.set(repository.dir("third_party/tini"))
+    tiniSources.from(
+        repository.dir("third_party/tini").asFileTree.matching { exclude(".git") },
+    )
+    revision.set(
+        providers.exec {
+            commandLine(
+                "git",
+                "-C",
+                repository.dir("third_party/tini").asFile.path,
+                "rev-parse",
+                "HEAD",
+            )
+        }.standardOutput.asText.map { it.trim() },
+    )
+    toolchain.set(layout.projectDirectory.file("cmake/docker-init.cmake"))
+    cmakeCommand.set(cmakeBin)
+    searchPath.set(rootProject.extra["toolPath"] as String)
+    buildDirectory.set(layout.buildDirectory.dir("docker-init"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/dockerInitAssets"))
+}
+
 val stageRuntimeAssets = tasks.register<RuntimeAssets>("stageRuntimeAssets") {
     sourceAssets.set(layout.projectDirectory.dir("src/main/assets"))
-    generated.set(buildXta64Payload.flatMap { it.outputDirectory })
+    generated.from(
+        buildXta64Payload.flatMap { it.outputDirectory },
+        buildDockerInit.flatMap { it.outputDirectory },
+    )
     outputDirectory.set(layout.projectDirectory.dir("assets/files"))
 }
 
@@ -584,6 +613,62 @@ abstract class Xta64Payload : DefaultTask() {
         }
 }
 
+abstract class DockerInitPayload : DefaultTask() {
+    @get:Internal abstract val tini: DirectoryProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val tiniSources: ConfigurableFileCollection
+
+    @get:Input abstract val revision: Property<String>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val toolchain: RegularFileProperty
+
+    @get:Internal abstract val cmakeCommand: Property<String>
+
+    @get:Internal abstract val searchPath: Property<String>
+
+    @get:Internal abstract val buildDirectory: DirectoryProperty
+
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject abstract val execOperations: ExecOperations
+
+    @TaskAction
+    fun assemble() {
+        val source = tini.get().asFile
+        val build = buildDirectory.get().asFile
+        build.deleteRecursively()
+        execOperations.exec {
+            environment("PATH", searchPath.get())
+            commandLine(
+                cmakeCommand.get(),
+                "-S", source,
+                "-B", build,
+                "-G", "Ninja",
+                "-DCMAKE_TOOLCHAIN_FILE=${toolchain.get().asFile.absolutePath}",
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-Wno-dev",
+                "-Wno-deprecated",
+            )
+        }
+        execOperations.exec {
+            environment("PATH", searchPath.get())
+            commandLine(cmakeCommand.get(), "--build", build, "--target", "tini-static")
+        }
+        val root = outputDirectory.get().asFile
+        root.deleteRecursively()
+        val binary = File(root, "docker/docker-init").apply { parentFile.mkdirs() }
+        File(build, "tini-static").copyTo(binary)
+        binary.setExecutable(true, false)
+        File(source, "LICENSE").copyTo(
+            File(root, "docker/licenses/tini").apply { parentFile.mkdirs() },
+        )
+    }
+}
+
 abstract class RuntimeAssets : DefaultTask() {
     @get:Internal abstract val sourceAssets: DirectoryProperty
 
@@ -591,9 +676,9 @@ abstract class RuntimeAssets : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     val sourceFiles: FileTree get() = sourceAssets.asFileTree
 
-    @get:InputDirectory
+    @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val generated: DirectoryProperty
+    abstract val generated: ConfigurableFileCollection
 
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
 
@@ -602,20 +687,20 @@ abstract class RuntimeAssets : DefaultTask() {
     // Gradle's file-content snapshots do not include changes to the execute bit.
     @get:Input
     val executableFiles: List<String>
-        get() = listOf(
-            sourceAssets.dir("uncompressed").get().asFile,
-            generated.get().asFile,
-        ).flatMap { root ->
-            root.walkTopDown().filter { it.isFile && it.canExecute() }
-                .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
-        }.sorted()
+        get() = (listOf(sourceAssets.dir("uncompressed").get().asFile) + generated.files)
+            .flatMap { root ->
+                root.walkTopDown().filter { it.isFile && it.canExecute() }
+                    .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
+            }.sorted()
 
     @TaskAction
     fun stage() {
         val output = outputDirectory.get().asFile
         fileOperations.sync {
             from(sourceAssets)
-            from(generated) { into("uncompressed") }
+            for (dir in generated.files) {
+                from(dir) { into("uncompressed") }
+            }
             into(output)
             duplicatesStrategy = DuplicatesStrategy.FAIL
         }

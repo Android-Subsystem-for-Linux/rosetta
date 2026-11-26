@@ -60,7 +60,7 @@ val androidSdk = File(
         ?: throw GradleException("未找到 Android SDK：local.properties 的 sdk.dir 与 ANDROID_HOME 都未设置"),
 )
 
-// shim 的 AGP 构建与 xta64 的 Box64 构建共用 SDK 里同一版 CMake 及其自带的 Ninja。
+// shim 的 AGP 构建、xta64 的 Box64 构建与 docker-init (tini) 共用 SDK 里同一版 CMake 及其自带的 Ninja。
 val cmakeBin = androidSdk.resolve("cmake/${providers.gradleProperty("cmakeVersion").get()}/bin")
 if (!cmakeBin.resolve("ninja").canExecute()) throw GradleException("缺少 SDK CMake：$cmakeBin")
 
@@ -69,6 +69,7 @@ val cargoBin = resolveTool("cargo")
 val ambientPath = providers.environmentVariable("PATH").orNull.orEmpty()
 extra["goBin"] = goBin
 extra["cargoBin"] = cargoBin
+extra["cmakeBin"] = cmakeBin.resolve("cmake").absolutePath
 val toolPath = listOf(File(goBin).parent, File(cargoBin).parent, cmakeBin.path).distinct()
     .joinToString(File.pathSeparator) +
     if (ambientPath.isEmpty()) "" else File.pathSeparator + ambientPath
