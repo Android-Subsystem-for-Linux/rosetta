@@ -181,6 +181,9 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	if err := initProcessGlobals(); err != nil {
 		return nil, err
 	}
+	if err := configureTotalMemory(spec); err != nil {
+		return nil, err
+	}
 	id := image.Metadata[metadataContainer]
 	k := &kernel.Kernel{Platform: plat}
 	k.SetMemoryFile(memory)

@@ -17,10 +17,12 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
+	"gvisor.dev/gvisor/pkg/hostos"
 	"gvisor.dev/gvisor/pkg/memutil"
 	"gvisor.dev/gvisor/pkg/metric"
 	"gvisor.dev/gvisor/pkg/rand"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/limits"
@@ -59,6 +61,27 @@ func initProcessGlobals() error {
 		}
 	})
 	return initGlobal.err
+}
+
+// configureTotalMemory mirrors runsc's boot memory setup: tmpfs derives its
+// default size limit from physical RAM, while /proc/meminfo and sysinfo report
+// host RAM capped by the container's OCI memory limit when set.
+func configureTotalMemory(spec *specs.Spec) error {
+	totalHostMem, err := hostos.TotalSystemMemory()
+	if err != nil {
+		return fmt.Errorf("boot: 宿主机总内存: %w", err)
+	}
+	tmpfs.SetTotalHostMem(totalHostMem)
+	totalMem := totalHostMem
+	if spec.Linux != nil && spec.Linux.Resources != nil && spec.Linux.Resources.Memory != nil &&
+		spec.Linux.Resources.Memory.Limit != nil && *spec.Linux.Resources.Memory.Limit > 0 {
+		if limit := uint64(*spec.Linux.Resources.Memory.Limit); limit < totalMem {
+			totalMem = limit
+		}
+	}
+	usage.MinimumTotalMemoryBytes = totalMem
+	usage.MaximumTotalMemoryBytes = totalMem
+	return nil
 }
 
 type Runtime struct {
@@ -198,6 +221,9 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		return nil, fmt.Errorf("boot: 缺少平台或 OCI 配置")
 	}
 	if err := initProcessGlobals(); err != nil {
+		return nil, err
+	}
+	if err := configureTotalMemory(spec); err != nil {
 		return nil, err
 	}
 	if numCPU <= 0 {

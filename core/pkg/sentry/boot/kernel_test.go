@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,9 +19,12 @@ import (
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/hostos"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
+	"gvisor.dev/gvisor/pkg/sentry/usage"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -337,4 +341,94 @@ func TestNTSyncDeviceInDevtmpfs(t *testing.T) {
 			t.Fatalf("ntsync device metadata: %+v %v", stat, err)
 		}
 	})
+}
+
+func readMeminfoFirstLine(t *testing.T, r *Runtime, root vfs.VirtualDentry) string {
+	t.Helper()
+	ctx := r.Kernel.SupervisorContext()
+	pop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/proc/meminfo")}
+	file, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, pop, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.DecRef(ctx)
+	buf := make([]byte, 512)
+	n, err := file.PRead(ctx, usermem.BytesIOSequence(buf), 0, vfs.ReadOptions{})
+	if err != nil || n == 0 {
+		t.Fatalf("read /proc/meminfo: n=%d err=%v", n, err)
+	}
+	firstLine, _, _ := strings.Cut(string(buf[:n]), "\n")
+	return firstLine
+}
+
+func TestTotalMemoryReporting(t *testing.T) {
+	origMin, origMax := usage.MinimumTotalMemoryBytes, usage.MaximumTotalMemoryBytes
+	t.Cleanup(func() {
+		usage.MinimumTotalMemoryBytes = origMin
+		usage.MaximumTotalMemoryBytes = origMax
+		tmpfs.SetTotalHostMem(0)
+	})
+	hostMem, err := hostos.TotalSystemMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	belowHost := min(int64(512<<20), int64(hostMem/2))
+	aboveHost := int64(hostMem) + (1 << 30)
+	cases := []struct {
+		name     string
+		limit    *int64
+		wantMem  uint64
+		checkTmp bool
+	}{
+		{name: "unlimited", wantMem: hostMem, checkTmp: true},
+		{name: "below-host", limit: &belowHost, wantMem: uint64(belowHost)},
+		{name: "above-host", limit: &aboveHost, wantMem: hostMem},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &specs.Spec{
+				Version: "1.0.2",
+				Process: &specs.Process{User: specs.User{UID: 0, GID: 0}, Cwd: "/", Args: []string{"/bin/true"}},
+				Root:    &specs.Root{Path: t.TempDir()},
+				Mounts: []specs.Mount{
+					{Type: "proc", Source: "proc", Destination: "/proc"},
+					{Type: "tmpfs", Source: "tmpfs", Destination: "/tmp"},
+				},
+			}
+			if tc.limit != nil {
+				spec.Linux = &specs.Linux{Resources: &specs.LinuxResources{Memory: &specs.LinuxMemory{Limit: tc.limit}}}
+			}
+			sources, err := SourcesForSpec(spec, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if err := r.Stage("mem-probe", bootProbeStdio(t)); err != nil {
+				t.Fatal(err)
+			}
+			ctx := r.Kernel.SupervisorContext()
+			root := r.rootMount.Root(ctx)
+			defer root.DecRef(ctx)
+			wantLine := fmt.Sprintf("MemTotal:       %8d kB", tc.wantMem/1024)
+			if gotLine := readMeminfoFirstLine(t, r, root); gotLine != wantLine {
+				t.Fatalf("MemTotal = %q, want %q", gotLine, wantLine)
+			}
+			if tc.checkTmp {
+				tmpPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/tmp")}
+				statfs, err := r.Kernel.VFS().StatFSAt(ctx, r.SetupCreds, tmpPop)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotBytes := statfs.Blocks * uint64(statfs.BlockSize)
+				wantBytes := (hostMem / 2) &^ uint64(hostarch.PageSize-1)
+				if gotBytes != wantBytes {
+					t.Fatalf("/tmp size = %d bytes, want %d bytes", gotBytes, wantBytes)
+				}
+			}
+		})
+	}
 }
