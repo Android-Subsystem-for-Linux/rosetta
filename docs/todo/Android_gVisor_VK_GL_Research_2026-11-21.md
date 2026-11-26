@@ -98,21 +98,44 @@ done
 - **传输成本。** 用只加计数器的独立构建重放相同 60 帧和末尾图像检查。256 绘制场景中，GL4ES 与 MobileGL 单体经同一个 gfxstream 的 `readFully` 分别是 62 和 63 次，非空 `commitBuffer` 却是 **62 和 14,524 次**，`notifyAvailable` 为 **73 和 50,142 次**。单次大上传的 commit 则为 122 和 123 次。频繁绘制放大了提交和通知次数。计数器记录的是用户态函数调用。保留可延迟的状态变更与批量编码，仅在 GL 规定可见性的边界提交或等待。将整个 Espryt 搬到 guest 再接 gfxstream 已有实测代价。[ASG 实现][asg-io]
 - **其他可复用代码。** LTW 的上游目标是 Minecraft 的薄桌面 Core → ES 包装，SimpleFPEWrapper 专做固定管线。可按缺失函数借鉴。Gladio 固定版有跳过 `glFinish` 的选项，同步语义对齐后才可用作性能参照。三者不承担产品传输。物理 GLES 3.2 与此次虚拟 ES 3.1 相差的功能，按 Khronos 接口表贯通 guest encoder、wire、decoder、宿主 dispatch 和 ESSL，再跑 GLES CTS。固定 gfxstream 的版本探测有以 3.1 为上限的路径。改变上报值本身不会增加命令。[LTW][mgl-ltw] · [SimpleFPEWrapper][sfpe] · [Gladio 完成调用][gladio-handler] · [gfxstream 版本选择][gfx-version]
 
-## guest 图形驱动的打包与挂载
+## APK 资源统一挂载到 `/mnt/rosetta`
 
-**guest 图形运行库随 APK 发布到 `assets/uncompressed/gfxstream/`，Sentry 在每个容器内将整棵子树只读挂到 `/mnt/gfxstream/`。** 沿用 `/mnt/xta64` 的系统资源挂载，runsc 和 engine 共用这条路径。挂载只提供文件，renderer 仍由图形会话按需启动。[现有资源契约][runtime-assets] · [xta64 系统挂载][system-runtime]
+**每个容器只用一个 Rosetta 系统资源挂载点。** APK 的整个 `assets/uncompressed/` 只读挂到 guest 的 `/mnt/rosetta/`。任意文件都保留相对路径，例如 `assets/uncompressed/xta64/boot` 在 guest 中就是 `/mnt/rosetta/xta64/boot`。runsc 与 engine 使用同一布局。
 
-构建时由 Gradle 调用组件原有构建系统，生成以 `gfxstream/` 为顶层的 Linux 载荷，作为 `:core:stageRuntimeAssets` 的生成输入。该任务将其汇入 `core/assets/files/uncompressed/gfxstream/`，Debug、Release APK 和 standalone 的 Go embed 使用同一份产物。最终 APK 逐文件使用 ZIP STORED，沿用 `uncompressed.exec.json` 保存执行位。Android 端的 Kumquat、renderer 及其 Bionic 依赖随宿主原生库发布，由 Worker 装载。[Gradle 资源汇集][core-build] · [APK 无压缩配置][app-build]
+```text
+/mnt/rosetta/                       # APK 的 assets/uncompressed/
+├── runtime/
+│   ├── lib/                        # 一份 AArch64 glibc、动态加载器及 libgcc_s.so.1
+│   ├── licenses/
+│   └── SHA256SUMS
+├── xta64/
+│   ├── boot
+│   ├── etc/box64rc
+│   ├── licenses/
+│   └── SHA256SUMS
+├── gfxstream/
+│   ├── glibc/
+│   │   ├── lib/                    # AArch64 glibc 版图形库
+│   │   └── share/vulkan/icd.d/
+│   ├── musl/
+│   │   ├── lib/                    # 使用 Alpine rootfs 所提供的 musl
+│   │   └── share/vulkan/icd.d/
+│   ├── licenses/
+│   └── SHA256SUMS
+└── docker/
+    ├── docker-init
+    └── licenses/tini
+```
 
-| 相对于 `/mnt/gfxstream/` 的路径 | 内容与发现方式 |
+**构建与装载使用同一套路径。** Gradle 将原属 xta64 的 glibc、libgcc 和对应许可证移交给 `runtime/`，由 `:core:stageRuntimeAssets` 把各组件产物汇入 `core/assets/files/uncompressed/`。Debug、Release APK 和 standalone 的 Go embed 使用同源文件。APK 中这棵树的文件逐个以 ZIP STORED 保存，执行位沿用树外的 `uncompressed.exec.json`。Android 侧的 Kumquat、renderer 和 Bionic 依赖由 Worker 从宿主原生库装载。[资源汇集][core-build] · [APK 无压缩配置][app-build] · [资源 FD 契约][runtime-assets]
+
+| 使用者 | guest 中的装载契约 |
 | --- | --- |
-| `<abi>/lib/` | 统一的桌面 GL、GLX、EGL 和 GLES 入口、gfxstream guest 编码器、`libvulkan_gfxstream.so` 及其私有运行依赖。公开库按运行时 SONAME 打包。图形会话将此目录加入对应 guest loader 的搜索路径。带私有 `DT_NEEDED` 依赖的库设置 `DT_RUNPATH=$ORIGIN`，从自己的目录解析同包依赖 |
-| `<abi>/share/vulkan/icd.d/` | 构建生成对应 ABI 的 gfxstream ICD JSON，`library_path` 指向上述驱动在 guest 中的绝对路径。发行版 Vulkan loader 可通过 `VK_DRIVER_FILES` 直接选择这份清单。[Vulkan 驱动发现][vk-loader] |
-| `licenses/`、`SHA256SUMS` | 随载荷交付的许可证及按子树相对路径生成的文件摘要，供构建和设备验收核对 |
+| xta64 | x86_64 的 binfmt 解释器指向 `/mnt/rosetta/xta64/boot`，`BOX64_RCFILE` 指向 `/mnt/rosetta/xta64/etc/box64rc`。`boot` 的 ELF `PT_INTERP` 写为 `/mnt/rosetta/runtime/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 写为 `/mnt/rosetta/runtime/lib`，使空环境重新 `execve` 时也能装入公共运行库。[binfmt 装配][x64-binfmt] · [ELF 装载路径生成][x64-build-elf] · [链接参数][x64-link] |
+| GL / EGL / GLES | 两份 AArch64 guest 客户端向同一个 Android renderer 提交命令。原生 glibc 程序和 xta64 的 x86_64 包装入口共用 `gfxstream/glibc/lib/`。原生 Alpine 程序使用 `gfxstream/musl/lib/`，musl 本体由镜像提供。两个目录都按 SONAME 交付图形入口和编码器，私有依赖以 `DT_RUNPATH=$ORIGIN` 从同目录解析。[xta64 包装库装载][xta64] |
+| Vulkan | 每份客户端的 `share/vulkan/icd.d/` 存放对应 ICD JSON。`VK_DRIVER_FILES` 指向选定清单，清单中的 `library_path` 指向同一变体的驱动，例如 `/mnt/rosetta/gfxstream/glibc/lib/libvulkan_gfxstream.so`。xta64 的包装入口使用 glibc 目录中的 AArch64 `libvulkan.so.1`。[Vulkan 驱动发现][vk-loader] |
 
-`<abi>` 同时标识 Linux ELF 架构和 libc，例如 `aarch64-linux-gnu`、`aarch64-linux-musl`。x86_64 应用经 xta64 调用 wrapped A64 库时，包装入口从匹配的 AArch64 目录装载。由 xta64 作为 x86_64 ELF 装载的图形库使用相应的 x86_64 目录。验收覆盖重新 `execve` 后的库选择，包括 xta64 以空环境重启 A64 loader 的路径。[xta64 装载约定][xta64]
-
-容器装配时，Sentry 从自身源命名空间的 `<dataDir>/assets/gfxstream` 复用 `ensureMountTarget` 和 `bindResource` 完成挂载。沿用 xta64 的目标路径冲突规则，OCI 挂载覆盖该路径、父路径或子路径时报告冲突，无可写层的 overlay 镜像预置 `/mnt/gfxstream` 目录。移动端由 decorfs 首次打开文件时向 Resources 按需取 FD，沿用 AppFuse 或按文件生成匿名 memfd 的映射机制，整个过程无需解包到宿主目录或复制进镜像。[只读资源绑定][resource-bind] · [资源 FD 生命周期][runtime-assets]
+**Sentry 直接绑定资源根。** 源命名空间的 `<dataDir>/assets` 已由 decorfs 提供。容器装配时，对 `/mnt/rosetta` 调用一次 `ensureMountTarget`，再以整个 `r.decorfs.ResourcePath()` 为源调用一次只读 `bindResource`。OCI 冲突检查改为保护 `/mnt/rosetta` 及其父、子路径，`/mnt/data` 等兄弟路径可正常挂载。无可写层的 overlay 镜像预置 `/mnt/rosetta`。新增打包文件随资源根自动可见。Docker 启用 `--init` 时仍从同一源文件单独只读绑定到标准入口 `/sbin/docker-init`。图形会话的 socket 单独由 OCI bind 提供。[现行系统挂载入口][system-runtime] · [只读资源绑定][resource-bind] · [docker-init 源路径][docker-init-source]
 
 ## 本工程已经具备的条件
 
@@ -178,7 +201,7 @@ EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe \
 
 Kumquat 是单独构建的 Rust 服务。固定版在项目 Rust 1.100.0 下执行 `cargo check -p kumquat_virtio --target aarch64-linux-android --features gfxstream` 时，Cargo 缺少 Android 平台注入的 `libnativewindow_rs`，`nativewindow::{AhbInfo, HardwareBuffer}` 出现两个 `E0432`。本次 release 图形包已链接并在 Android 上运行 GLES-only 的 Kumquat，该构建遇到 AHB 导出会返回错误。Vulkan 产品构建必须用公开 NDK 实现真实 AHB 分支，核查动态依赖、API 26 符号以及 Worker 内加载。[Rust 引用][ruta-gfx] · [Cargo 清单][ruta-cargo] · [Android 平台依赖][ruta-deps]
 
-guest 应构建 **Linux** Mesa `-Dvulkan-drivers=gfxstream -Dvirtgpu_kumquat=true`，得到 `libvulkan_gfxstream.so` 和生成的 `gfxstream_vk_icd.*.json`。把 `VK_DRIVER_FILES` 设为挂载树中同 ABI 清单的完整路径，并设 `VIRTGPU_KUMQUAT=1`，用发行版 loader 跑 `vulkaninfo --summary` 并记录实际装载库。Mesa 未启用 Kumquat 时会编入 stub。gfxstream 端到端测试则直接打开 `vulkan.ranchu.so` 调用 `vk_icdGetInstanceProcAddr`。首个应用必须走前一种入口。[Mesa ICD 构建][mesa-icd] · [Kumquat 构建选择][mesa-kum-build] · [测试装载方式][gfx-e2e]
+guest 应构建 **Linux** Mesa `-Dvulkan-drivers=gfxstream -Dvirtgpu_kumquat=true`，得到 `libvulkan_gfxstream.so` 和生成的 `gfxstream_vk_icd.*.json`。从 `/mnt/rosetta/gfxstream/<libc>/share/vulkan/icd.d/` 选取对应清单，将完整文件路径赋给 `VK_DRIVER_FILES`，并设 `VIRTGPU_KUMQUAT=1`。用发行版 loader 跑 `vulkaninfo --summary` 并记录实际装载库。Mesa 未启用 Kumquat 时会编入 stub。gfxstream 端到端测试则直接打开 `vulkan.ranchu.so` 调用 `vk_icdGetInstanceProcAddr`。首个应用必须走前一种入口。[Mesa ICD 构建][mesa-icd] · [Kumquat 构建选择][mesa-kum-build] · [测试装载方式][gfx-e2e]
 
 ### 二、按真实方向验证协议
 
@@ -233,10 +256,10 @@ flowchart LR
 
 | 责任方 | 产品接口与生命周期 |
 | --- | --- |
-| 调用方 / App | 提供应用 rootfs、窗口系统、输入及渲染 socket 的 OCI bind，为图形会话选择挂载树中匹配 ABI 的驱动入口。在有图形需求时经现有 `ISupervisor.spawn` 建一个具名 renderer Worker，容器关闭时释放。上游插件的 Activity、FGS 和网络 broker 都由本工程现有的 App/Worker 职责承接。[Worker 接口][workers] · [Supervisor AIDL][supervisor] |
+| 调用方 / App | 提供应用 rootfs、窗口系统、输入及渲染 socket 的 OCI bind，为图形会话选择与加载方 libc 匹配的驱动入口。在有图形需求时经现有 `ISupervisor.spawn` 建一个具名 renderer Worker，容器关闭时释放。上游插件的 Activity、FGS 和网络 broker 都由本工程现有的 App/Worker 职责承接。[Worker 接口][workers] · [Supervisor AIDL][supervisor] |
 | guest GL / WSI | 标准 GLX drawable、EGLSurface 或 Vulkan swapchain 与宿主可显示资源绑定。GL 沿用 gfxstream 的 color-buffer ID、窗口 surface 和 flush，Vulkan 遵循 ICD 的 acquire/present 语义。两者均传资源标识、尺寸、代次与完成顺序。Linux 的 XID 或 `wl_surface` 由窗口系统解释。上游 guest EGL 的 Android native window/gralloc 只适用于相应 ABI。GL4ES 的 XPutImage 只用于研究对照。[guest EGL 与 color buffer][gfx-egl] · [Linux Vulkan WSI][mesa-wsi] |
 | renderer / presenter | 同一 Worker 按客户端隔离 context、资源 ID 和引用。保持 Android 设备内存和显示图像所有权。App 在角色接口上交付、替换或撤回 Java `Surface`。renderer 取得 `ANativeWindow`，API 26 起用 EGL window surface 或 Vulkan Android surface 呈现。允许由 GPU 完成一次格式转换或合成。Binder 只运送低频窗口控制。[宿主 FrameBuffer][gfx-fb] · [Android window API][native-window] |
-| Sentry / executor | Sentry 装配只读图形资源挂载，guest 通过标准 ELF 路径装载图形库，decorfs 按路径提供 UDS。executor 沿用现有映射机制。Supervisor 只管理进程树。x86_64 单独核对 xta64 所装载的库、GL/VK 函数指针、回调、TLS、结构体及对象句柄宽度。[装载契约][xta64] · [映射职责][mapping] |
+| Sentry / executor | Sentry 只读挂载整个资源根，guest 通过标准 ELF 路径装载图形库，decorfs 按路径提供 UDS。executor 沿用现有映射机制。Supervisor 只管理进程树。x86_64 单独核对 xta64 所装载的库、GL/VK 函数指针、回调、TLS、结构体及对象句柄宽度。[装载契约][xta64] · [映射职责][mapping] |
 
 每个 drawable 区分应用提交、GPU 完成、消费者释放三个时点。按 acquire/release fence 归还 buffer，窗口销毁回调返回前停止向旧 Surface 提交。resize、后台恢复或设备丢失时按 EGL、GLX 或 Vulkan 契约向调用方报告。X11 与 Wayland 都验多窗口、遮挡、输入、重绘、共享 context 和进程退出。API 29 以上采用 `ASurfaceControl` 时单验该路径。对 Vulkan 的 XCB/Wayland WSI，要实际 acquire/present 并检查可见帧。[Surface 生命周期][surface] · [SurfaceControl][surface-control] · [GPU fence][egl-fence]
 
@@ -247,7 +270,8 @@ flowchart LR
 | 工作 | 完成条件 |
 | --- | --- |
 | 客户端与宿主打包 | 固定 gfxstream、AOSP guest、Kumquat、GL4ES 和 MobileGlues 的版本、源码差异与产物指纹。GL4ES 主库使用 MIT，MobileGlues 主库使用 LGPL-2.1，各依赖分别保留来源。普通 Worker 探测实际 GLES context ≥ 3.2、驱动和扩展。关闭 Vulkan、ANGLE 与软件渲染后，合格手机仍须通过 GL 测试。[GL4ES 许可证][gl4es-license] · [MobileGlues 许可证][mgl-license] |
-| guest 载荷交付 | 检查最终 APK 的 gfxstream 条目均为 STORED。用未预装产品驱动的 rootfs 分别从 runsc 和 engine 启动，核对挂载文件摘要、源与目标的设备号和 inode 相同、写入返回 `EROFS`。分别运行普通 GL 程序和 `vulkaninfo`，核对实际装入的产品库来自 `/mnt/gfxstream/<abi>/`。standalone 另验同源 embed。[现有资源挂载验收][resource-mount-tests] |
+| guest 资源根 | 核对最终 APK 的 `assets/uncompressed/` 文件均为 STORED。分别从 runsc 和 engine 启动，在 guest 的 `/proc/self/mountinfo` 中确认 Rosetta 在 `/mnt` 下只有一条系统资源挂载，目标为 `/mnt/rosetta`、标志为只读。按相对路径比对 APK 和 guest 的文件摘要，抽查 glibc、`xta64/boot`、图形驱动与 `docker/docker-init` 在源命名空间及 guest 中的设备号和 inode 相同，写入返回 `EROFS`。standalone 另验同源 embed。[现有资源挂载验收][resource-mount-tests] |
+| 装载路径 | 用 `readelf -lW` 和 `readelf -dW` 核对 `boot` 的解释器与 RPATH，实际运行 x86_64 ELF 并覆盖空环境重新 exec。分别用 glibc 和 Alpine rootfs 启动未修改的 GL 程序，在有硬件 Vulkan 的设备运行 `vulkaninfo`，核对实际装入的产品驱动来自 `/mnt/rosetta/gfxstream/` 下对应的 libc 目录 |
 | 一套完整的桌面 GL 驱动 | 保持旧 GLX/EGL context、显式 Core context、profile/version 协商、动态符号及指向当前 context 的 dispatch。按 GL 2.1 兼容、Core 3.3/4.3 和实际扩展跑适用的 Khronos CTS 与 Mesa Piglit。覆盖固定管线、着色器转换、遮挡、同步、共享对象、持久映射与多线程。每项核对像素、数值或规定错误。补齐未满足的必需语义后才能声明整版支持。[Khronos CTS][cts] · [Mesa Piglit][piglit] |
 | gfxstream GPU 呈现 | 在未修改的 X11/GLX、EGL/Wayland 应用及 Vulkan WSI 程序中验证真实 Android 屏幕。用颜色、序号和 PixelCopy 作独立抽查，结合 API/资源跟踪核实正常帧的整帧 GPU→CPU→GPU 搬运为零。比较上文 MobileGL 的实屏路径，覆盖前后台、旋转、重建、双客户端及 renderer 崩溃时阻塞线程退出 |
 | 硬件 Vulkan | 在 Android 服务中解决 AHB 构建和句柄传递。普通 Linux loader 枚举正确 GPU，`vkMapMemory` 跨 CPU/GPU 可见性和同步闭环通过。先验 compute/transfer，再用未改动的 `vkcube` 跑 swapchain、fence 与重建。发布与否由这三个 Vulkan 条件决定，GL 独立发布 |
@@ -260,6 +284,10 @@ flowchart LR
 [core-build]: ../../core/build.gradle.kts
 [runtime-assets]: ../runtime/assets.md
 [system-runtime]: ../../core/pkg/sentry/boot/system_runtime_arm64.go
+[x64-binfmt]: ../../core/pkg/sentry/boot/system_formats_arm64.go
+[x64-build-elf]: ../../xta64/tools/xta64-build/src/main.rs
+[x64-link]: ../../xta64/build_script/box64.rs
+[docker-init-source]: ../../core/pkg/engine/engine.go
 [resource-bind]: ../../core/pkg/sentry/boot/mounts.go
 [resource-mount-tests]: ../../core/pkg/sentry/boot/system_runtime_arm64_test.go
 [vk-loader]: https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md
