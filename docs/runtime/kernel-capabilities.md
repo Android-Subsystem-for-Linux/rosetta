@@ -12,7 +12,7 @@ flowchart TB
     Anchor -->|"MountDisconnected + ConnectMountAt"| Root["正式根：decorfs<br/>计入 mounts，guest 看到这一层"]
     Root --> Host["原宿主 inode / 真实 I/O 错误"]
     Root --> Other["proc / sys / dev / 独立 tmpfs"]
-    Other --> Loader["容器 /sys/kernel/xta64"]
+    Root --> Loader["容器 /mnt/xta64"]
     Src["Sentry 源命名空间<br/>&lt;dataDir&gt;/assets/xta64"] -->|只读挂载| Loader
 ```
 

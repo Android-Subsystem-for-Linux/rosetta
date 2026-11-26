@@ -5,8 +5,8 @@ package xta64
 
 const (
 	ResourceDir    = "xta64"
-	BasePath       = "/sys/kernel/xta64"
-	LoaderPath     = BasePath + "/loader"
+	BasePath       = "/mnt/xta64"
+	LoaderPath     = BasePath + "/boot"
 	LibrariesPath  = BasePath + "/lib"
 	Box64CachePath = "/var/cache/x64loader"
 	LicensesPath   = BasePath + "/licenses"

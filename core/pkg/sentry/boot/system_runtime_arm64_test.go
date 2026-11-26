@@ -40,7 +40,7 @@ func TestRuntimeResourceBind(t *testing.T) {
 		defer source.DecRef(ctx)
 		guest := r.rootMount.Root(ctx)
 		defer guest.DecRef(ctx)
-		src := stat(source, filepath.Join(dataDir, "assets/xta64/loader"))
+		src := stat(source, filepath.Join(dataDir, "assets/xta64/boot"))
 		dst := stat(guest, xta64.LoaderPath)
 		if src.DevMajor != dst.DevMajor || src.DevMinor != dst.DevMinor || src.Ino != dst.Ino {
 			t.Fatalf("source %d:%d/%d, guest %d:%d/%d", src.DevMajor, src.DevMinor, src.Ino, dst.DevMajor, dst.DevMinor, dst.Ino)
@@ -155,7 +155,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 }
 
 func TestBox64InterpreterAndLoadSegments(t *testing.T) {
-	data, err := assets.New(nil).ReadFile("xta64/loader")
+	data, err := assets.New(nil).ReadFile("xta64/boot")
 	if err != nil {
 		t.Fatal(err)
 	}

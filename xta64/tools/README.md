@@ -2,23 +2,23 @@
 
 设计见 [xta64 与跨 ISA 调用](../../docs/x64/xta64.md)。xta64 是顶层 Rust crate，与 shim 同属根 Cargo workspace；Box64 兼容层由 Box64 自己的 CMakeLists 构建，Rust 构建驱动 [xta64-build](xta64-build) 负责复制只读源码、生成绑定和最终链接。设备命令统一经 `./gradlew device --args=...` 运行，通用参数与规则见 [shim/tools](../../shim/tools/README.md)；设备规则（串行、不在容器或 baseline 运行时实验）见[测试](../../docs/development/testing.md)。
 
-产品构建里由 `:core:buildXta64Payload` 构建 `loader`，`:core:stageRuntimeAssets` 将其与 glibc 运行库一起放到 `core/assets/files/uncompressed/xta64/`，`qualityCheck` 的 `clippyXta64` 检查同一 crate。需要 CMake/Ninja、Zig（CI 固定 0.16.0）、patchelf 与 libclang（bindgen）。`loader` 由 Rust 静态库（`loader` feature）与 Box64 的 `mainobj` 按 Box64 CMakeLists 导出的链接设置经 Zig 的 clang 驱动链接；Box64 的 C `main` 保持为进程入口，链接后写入 guest 动态链接器与 RPATH。`xta64_floating_test` 是普通 Rust bin，只链接转换函数并使用普通 A64 Linux 解释器。
+产品构建里由 `:core:buildXta64Payload` 构建 `boot`，`:core:stageRuntimeAssets` 将其与 glibc 运行库一起放到 `core/assets/files/uncompressed/xta64/`，`qualityCheck` 的 `clippyXta64` 检查同一 crate。需要 CMake/Ninja、Zig（CI 固定 0.16.0）、patchelf 与 libclang（bindgen）。`boot` 由 Rust 静态库（`loader` feature）与 Box64 的 `mainobj` 按 Box64 CMakeLists 导出的链接设置经 Zig 的 clang 驱动链接；Box64 的 C `main` 保持为进程入口，链接后写入 guest 动态链接器与 RPATH。`xta64_floating_test` 是普通 Rust bin，只链接转换函数并使用普通 A64 Linux 解释器。
 
 | 命令 | 内容 |
 |---|---|
 | `./gradlew device --args='floating -serial SERIAL'` | 按 loader 的 glibc 编译条件构建 Rust 探针 `xta64/tests/device/floating_test.rs`，经 Hosted 路径核对 x87/MMX 转换的编码、舍入、80 位缓存与 MMX |
-| `./gradlew device --args='x64-inputs -output DIR [-manifest FILE]'` | 构建 `loader` 与原始 x64 测试输入的 rootfs，见下文 |
+| `./gradlew device --args='x64-inputs -output DIR [-manifest FILE]'` | 构建 `boot` 与原始 x64 测试输入的 rootfs，见下文 |
 
 ## 静态与动态启动纵切片
 
-先构建 Box64 兼容层加执行入口的动态 A64 glibc `loader` 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行。A64 运行库只放在 `/sys/kernel/xta64/lib/`，不复制 x64 运行库：
+先构建 Box64 兼容层加执行入口的动态 A64 glibc `boot` 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行。A64 运行库只放在 `/mnt/xta64/lib/`，不复制 x64 运行库：
 
 ```bash
 ./gradlew device --args='x64-inputs -output tests/build/xta64'
-./gradlew device --args='hosted -serial SERIAL -mask MASK -rootfs tests/build/xta64/rootfs -- /loader /dynamic'
+./gradlew device --args='hosted -serial SERIAL -mask MASK -rootfs tests/build/xta64/rootfs -- /boot /dynamic'
 ```
 
-把最后的 `/dynamic` 依次换成 `/guest`、`/bss`、`/smc`、`/brk`、`/clone-stack`、`/signal-ymm` 运行其余输入。`/loader` 是加载器，`/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `xta64 static write: ok`；`/bss` 预期退出 38 并输出 `xta64 bss write: ok`；`/smc` 预期退出 0；`/brk` 用于诊断 program break 与 ELF 尾页的兼容差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在 shim 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
+把最后的 `/dynamic` 依次换成 `/guest`、`/bss`、`/smc`、`/brk`、`/clone-stack`、`/signal-ymm` 运行其余输入。`/boot` 是加载器，`/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `xta64 static write: ok`；`/bss` 预期退出 38 并输出 `xta64 bss write: ok`；`/smc` 预期退出 0；`/brk` 用于诊断 program break 与 ELF 尾页的兼容差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在 shim 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
 
 xta64 使用 Box64 的装载、A64 库 wrapping 和 Linux ABI 兼容层，shim 负责全部 x64/A64 指令执行。产品 binfmt 的 `xta64` 规则把 x86_64 ELF 交给它执行（`core/pkg/sentry/boot/system_formats_arm64.go`），资源随 APK 发布在 `core/assets/files/uncompressed/xta64/`。官方测试的产物与结果见[验收结果](../../docs/results/acceptance.md#box64-官方测试)；完整普通软件、信号、回调、线程和生命周期仍未验收。
 

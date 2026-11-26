@@ -136,7 +136,7 @@ pub fn write_link_state(repo: &Path, prepared: &Prepared) -> Result<()> {
         }
     }
     after.push("-Wl,--disable-new-dtags".into());
-    after.push("-Wl,-rpath,/sys/kernel/xta64/lib".into());
+    after.push("-Wl,-rpath,/mnt/xta64/lib".into());
     let state = repo.join("target/xta64-link.state");
     fs::create_dir_all(state.parent().context("target 目录")?)?;
     fs::write(

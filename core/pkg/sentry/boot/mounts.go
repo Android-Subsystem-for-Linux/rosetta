@@ -128,20 +128,7 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *d
 		}
 		options.GetFilesystemOptions.Data = mountData(mount)
 	}
-	fs := r.Kernel.VFS()
-	if name == sys.Name && path.Clean(mount.Destination) == "/sys" {
-		staged, err := fs.MountDisconnected(ctx, r.SetupCreds, "", name, options)
-		if err != nil {
-			return err
-		}
-		defer staged.DecRef(ctx)
-		if err := r.prepareSystemRuntimeMountpoint(vfs.MakeVirtualDentry(staged, staged.Root())); err != nil {
-			return fmt.Errorf("boot: sysfs runtime mountpoint: %w", err)
-		}
-		if err := fs.ConnectMountAt(ctx, r.SetupCreds, staged, target); err != nil {
-			return err
-		}
-	} else if _, err := fs.MountAt(ctx, r.SetupCreds, "", target, name, options); err != nil {
+	if _, err := r.Kernel.VFS().MountAt(ctx, r.SetupCreds, "", target, name, options); err != nil {
 		return fmt.Errorf("boot: 挂载 %s 到 %s: %w", mount.Type, mount.Destination, err)
 	}
 	if mount.Type == "proc" {

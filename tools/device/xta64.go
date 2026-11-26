@@ -20,9 +20,9 @@ var guestPrograms = map[string]string{
 	"smc":         "smc.s",
 }
 
-// runX64Inputs assembles a rootfs with the xta64 loader at /loader, Box64's dynamic test01
+// runX64Inputs assembles a rootfs with the xta64 loader at /boot, Box64's dynamic test01
 // at /dynamic and the raw guest programs; with -manifest it adds the official Box64 tests.
-// The A64 glibc closure comes from the runtime mount at /sys/kernel/xta64 as in the product.
+// The A64 glibc closure comes from the runtime mount at /mnt/xta64 as in the product.
 func runX64Inputs(t *tool, arguments []string) error {
 	set := t.flags("-output DIR [-manifest FILE]")
 	output := set.String("output", "tests/build/xta64", "directory that receives rootfs/")
@@ -162,7 +162,7 @@ func runBox64Suite(t *tool, arguments []string) error {
 		if err != nil {
 			return err
 		}
-		argv := []string{"/loader", "/box64/" + filepath.ToSlash(relative)}
+		argv := []string{"/boot", "/box64/" + filepath.ToSlash(relative)}
 		if extra := definitions["TEST_ARGS2"]; extra != "" {
 			argv = append(argv, extra)
 		}

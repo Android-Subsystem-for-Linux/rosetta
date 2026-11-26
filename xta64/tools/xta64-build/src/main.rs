@@ -12,7 +12,7 @@ use std::{
 };
 
 const TARGET: &str = "aarch64-unknown-linux-gnu";
-const LIBRARY_DIR: &str = "/sys/kernel/xta64/lib";
+const LIBRARY_DIR: &str = "/mnt/xta64/lib";
 
 fn main() -> Result<()> {
     if env::var_os("XTA64_LINK_DRIVER").is_some() {
@@ -78,7 +78,7 @@ fn build_loader(output: &Path, strip: bool) -> Result<()> {
         .join("libxta64.a");
     ensure!(rustlib.is_file(), "缺少 Rust 静态库 {}", rustlib.display());
     fs::create_dir_all(output).with_context(|| format!("创建 {}", output.display()))?;
-    let loader = output.join("loader");
+    let loader = output.join("boot");
     let zig = env::var_os("XTA64_ZIG").unwrap_or_else(|| "zig".into());
     let status = Command::new(zig)
         .args(["cc", "-target", &glibc])

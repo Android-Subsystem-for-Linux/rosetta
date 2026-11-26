@@ -2,14 +2,14 @@
 
 [文档目录](../README.md) · [xta64 与跨 ISA 调用](xta64.md) · [/dev/shim 执行接口](execution-device.md) · [Box64 官方测试](../development/x64-validation.md) · [术语表](../guide/glossary.md)
 
-**容器里的 x86_64 ELF 由 `/sys/kernel/xta64/loader` 启动。`loader` 由 Box64 的 `mainobj` 兼容层加本项目的 Rust crate `xta64` 构成，经 [/dev/shim](execution-device.md) 进入 x64：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64，不使用 Box64 的解释器或 dynarec。**
+**容器里的 x86_64 ELF 由 `/mnt/xta64/boot` 启动。`boot` 由 Box64 的 `mainobj` 兼容层加本项目的 Rust crate `xta64` 构成，经 [/dev/shim](execution-device.md) 进入 x64：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64，不使用 Box64 的解释器或 dynarec。**
 
 本专题有三页：本页说明兼容层的构成、资源与失败归属；[xta64](xta64.md) 说明执行循环、跨 ISA 切换与直接调用；[/dev/shim](execution-device.md) 是普通 A64 程序进入 x64 的接口契约。指令翻译见 [x64 前端](../shim/x64/overview.md)。
 
 ```mermaid
 flowchart LR
     X["x86_64 ELF"] --> F["binfmt"]
-    F --> B["/sys/kernel/xta64/loader<br/>decorfs 只读资源挂载"]
+    F --> B["/mnt/xta64/boot<br/>decorfs 只读资源挂载"]
     B --> C["Box64 兼容层<br/>装载 / wrapping / ABI（A64 代码）"]
     B --> X["guest x64 代码"]
     C --> E["shim<br/>A64 与 x64 前端"]
@@ -26,10 +26,10 @@ xta64 的兼容层由 `third_party/box64` 固定到上游正式版 [v0.4.4](http
 ```mermaid
 flowchart TB
     Package["固定版本源码与运行库包"] --> Prepare[":core:buildXta64Payload<br/>校验 / 构建 mainobj + 执行入口<br/>适配 ELF 装载元数据"]
-    Prepare --> Assets["core/assets/files/uncompressed/xta64<br/>loader / 运行库 / 配置 / 许可证"]
+    Prepare --> Assets["core/assets/files/uncompressed/xta64<br/>boot / 运行库 / 配置 / 许可证"]
     Assets --> APK["AGP 打包 assets"]
     APK --> API["运行时 APK assets API"]
-    API --> Guest["decorfs 只读资源挂载<br/>/sys/kernel/xta64"]
+    API --> Guest["decorfs 只读资源挂载<br/>/mnt/xta64"]
     Assets --> Embed["standalone 同源 go:embed"]
 ```
 
@@ -44,9 +44,9 @@ flowchart TB
 
 ## 装载适配
 
-`loader` 的 interpreter 设为 `/sys/kernel/xta64/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。
+`boot` 的 interpreter 设为 `/mnt/xta64/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。
 
-Box64 包装 x64 `execve` 时会直接以空环境重启 A64 `loader`，因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
+Box64 包装 x64 `execve` 时会直接以空环境重启 A64 `boot`，因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
 
 ## 已核实的上游行为
 
