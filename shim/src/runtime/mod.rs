@@ -6,6 +6,7 @@ use crate::{backend::Artifact, ir::ExitKind, state::Frame};
 use std::io;
 use std::sync::Arc;
 
+use crate::{source::Isa, target::Target};
 use arena::Mapping;
 
 mod arena;
@@ -45,14 +46,46 @@ pub use signal::pipe::KillReceiver;
 pub use signal::wake::Wake;
 pub use signal::{Fault, SignalInfo};
 
-/// 不可变产物与其在执行映射中的位置；持有唯一源码字节。
+/// 强制回收当前线程的 mimalloc 堆页并向内核归还空闲段。
+/// mimalloc v3 的 `mi_collect` 只作用于调用线程的 `theap`，因此回收代码区后
+/// 需要由释放线程和唤醒后的执行线程各自调用。
+pub(in crate::runtime) fn purge_thread_heap() {
+    unsafe extern "C" {
+        fn mi_collect(force: bool);
+    }
+    // SAFETY: 全局分配器固定为 mimalloc，mi_collect 对任意线程均安全可重入。
+    unsafe { mi_collect(true) };
+}
+
+/// 罕见的产物元数据：多段源码、折叠数据读取、缺边、原子续点与执行映像入口。
+/// 绝大多数块五项全空，收进单个 Option<Box<_>> 避免每块内联上百字节空字段。
+struct RareMetadata {
+    extra_segments: Box<[(u64, Box<[u8]>)]>,
+    reads: crate::source::Reads,
+    deferred: Box<[u64]>,
+    atomic_resumes: Box<[(u64, u32)]>,
+    execution_entry: Option<crate::execution::ExecutionBinding>,
+}
+
+/// L1 驻留态产物：机器码留在 Mapping，不重复存 code 字节、exit_slots 或展开态恢复表。
+/// 首段 guest 源码与紧凑编码的恢复表合并在单次 `payload` 分配中以消除堆碎片。
 pub struct Executable {
-    artifact: Arc<crate::backend::Artifact>,
+    id: u64,
+    entry: u64,
+    /// 跳转表中的产物入口宿主地址；不可衔接的产物为 0。
+    native_entry: u64,
+    source_start: u64,
     mapping: Arc<Mapping>,
     offset: usize,
-    /// 跳转表中的产物入口宿主地址；不可衔接的产物为 0。
-    entry: u64,
+    payload: Box<[u8]>,
+    rare: Option<Box<RareMetadata>>,
+    code_len: u32,
+    source_len: u32,
+    target: Target,
+    isa: Isa,
 }
+
+const _: () = assert!(std::mem::size_of::<Executable>() <= 104);
 
 #[cfg(any(test, feature = "emission"))]
 #[path = "tests/emission.rs"]

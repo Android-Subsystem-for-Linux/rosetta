@@ -37,14 +37,14 @@ fn target() -> Target {
     Target::new(features, features).unwrap()
 }
 
-fn artifact(pc: u64, fill: u32) -> Arc<Artifact> {
+fn artifact(pc: u64, fill: u32) -> Artifact {
     let mut words = vec![fill; MIN_INSTRUCTIONS];
     words.push(0xd65f_03c0);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    Arc::new(Compiler::compile(Source::new(Isa::A64, pc, bytes).unwrap(), target()).unwrap())
+    Compiler::compile(Source::new(Isa::A64, pc, bytes).unwrap(), target()).unwrap()
 }
 
-fn hit(cache: &Cache, artifact: &Artifact) -> Option<Arc<Artifact>> {
+fn hit(cache: &Cache, artifact: &Artifact) -> Option<Artifact> {
     cache.candidate(artifact.entry(), artifact.source(), artifact.deferred())
 }
 
@@ -55,7 +55,7 @@ fn packages_survive_reconstruction_and_require_the_complete_key() {
     let original = artifact(0x1000, 0xd503_201f);
     {
         let cache = Cache::start(target, directory.path()).unwrap();
-        cache.store(Arc::clone(&original));
+        cache.store(original.clone());
         cache.flush();
         assert_eq!(cache.len(), 1);
         assert_eq!(
@@ -68,7 +68,7 @@ fn packages_survive_reconstruction_and_require_the_complete_key() {
         cache.flush();
         let loaded = hit(&cache, &original).expect("a new process finds the stored package");
         assert_eq!(loaded.encode().unwrap(), original.encode().unwrap());
-        crate::runtime::tests::assert_cached_return(loaded);
+        crate::runtime::tests::assert_cached_return(&loaded);
         let other = artifact(0x2000, 0xd503_201f);
         let rebased = hit(&cache, &other)
             .expect("the same address-independent source can move to another page");
@@ -97,7 +97,7 @@ fn a_package_published_by_another_process_is_found_on_the_next_miss() {
     reader.flush();
     let published = artifact(0x1000, 0xd503_201f);
     let writer = Cache::start(target, directory.path()).unwrap();
-    writer.store(Arc::clone(&published));
+    writer.store(published.clone());
     writer.flush();
     assert!(hit(&reader, &published).is_some());
 
@@ -107,7 +107,7 @@ fn a_package_published_by_another_process_is_found_on_the_next_miss() {
     torn.extend_from_slice(&[0xff; 10]);
     fs::write(&index, &torn).unwrap();
     let next = artifact(0x2000, 0xd503_203f);
-    writer.store(Arc::clone(&next));
+    writer.store(next.clone());
     writer.flush();
     assert_eq!(fs::metadata(&index).unwrap().len(), 2 * ENTRY_BYTES as u64);
     assert!(hit(&reader, &next).is_some());
@@ -126,7 +126,7 @@ fn generations_rotate_and_hits_in_the_previous_one_move_forward() {
     let [a, b, c, d] =
         [0xd503_201f, 0xd503_203f, 0xd503_205f, 0xd503_207f].map(|fill| artifact(0x1000, fill));
     for package in [&a, &b, &c, &d] {
-        cache.store(Arc::clone(package));
+        cache.store(package.clone());
         cache.flush();
     }
     // 第 1 代 {a, b}，第 2 代 {c, d}。命中 a 把它复制到当前代，当前代已满，轮换到
@@ -134,11 +134,12 @@ fn generations_rotate_and_hits_in_the_previous_one_move_forward() {
     assert!(hit(&cache, &a).is_some());
     cache.flush();
     assert!(!Generation::path(&directory.group(target), 1, "data").exists());
+    // 在查询上一代 c/d（会异步 Promote 进第 3 代）前检查总包数，避免与后台线程竞态。
+    assert_eq!(cache.len(), 3);
     assert!(hit(&cache, &b).is_none());
     for package in [&a, &c, &d] {
         assert!(hit(&cache, package).is_some());
     }
-    assert_eq!(cache.len(), 3);
 }
 
 #[test]
@@ -149,8 +150,8 @@ fn a_corrupt_package_is_a_miss_without_discarding_valid_packages() {
     let valid = artifact(0x2000, 0xd503_203f);
     {
         let cache = Cache::start(target, directory.path()).unwrap();
-        cache.store(Arc::clone(&corrupt));
-        cache.store(Arc::clone(&valid));
+        cache.store(corrupt.clone());
+        cache.store(valid.clone());
         cache.flush();
     }
     let data = Generation::path(&directory.group(target), 1, "data");
@@ -170,7 +171,7 @@ fn an_unusable_directory_compiles_without_a_persistent_cache() {
     fs::write(directory.group(target), b"not a directory").unwrap();
     let cache = Cache::start(target, directory.path()).unwrap();
     let package = artifact(0x1000, 0xd503_201f);
-    cache.store(Arc::clone(&package));
+    cache.store(package.clone());
     cache.flush();
     assert!(hit(&cache, &package).is_none());
 }
@@ -181,11 +182,11 @@ fn a_cleared_directory_is_recreated_by_the_next_writer() {
     let target = target();
     let cache = Cache::start(target, directory.path()).unwrap();
     let first = artifact(0x1000, 0xd503_201f);
-    cache.store(Arc::clone(&first));
+    cache.store(first.clone());
     cache.flush();
     fs::remove_dir_all(directory.group(target)).unwrap();
     let second = artifact(0x2000, 0xd503_203f);
-    cache.store(Arc::clone(&second));
+    cache.store(second.clone());
     cache.flush();
     let fresh = Cache::start(target, directory.path()).unwrap();
     fresh.flush();
@@ -199,7 +200,7 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     let target = target();
     let original = artifact(0x1000, 0xd503_201f);
     let cache = Cache::start(target, directory.path()).unwrap();
-    cache.store(Arc::clone(&original));
+    cache.store(original.clone());
     cache.flush();
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
     words.push(0xd65f_03c0);
@@ -214,76 +215,68 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
             .iter()
             .all(|point| { !matches!(point.pc, crate::recovery::Pc::Guest(pc) if pc < 0x9000) })
     );
-    crate::runtime::tests::assert_cached_return(rebased);
+    crate::runtime::tests::assert_cached_return(&rebased);
 
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
     words.push(0x1400_0400);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    let dependent = Arc::new(
-        Compiler::compile(
-            Source::new(Isa::A64, 0x1000, bytes.clone()).unwrap(),
-            target,
-        )
-        .unwrap(),
-    );
-    cache.store(Arc::clone(&dependent));
+    let dependent = Compiler::compile(
+        Source::new(Isa::A64, 0x1000, bytes.clone()).unwrap(),
+        target,
+    )
+    .unwrap();
+    cache.store(dependent.clone());
     cache.flush();
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
     let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
     assert_eq!(rebased.entry(), 0x9000);
     assert_ne!(rebased.code(), dependent.code());
-    crate::runtime::tests::assert_cached_jump(rebased, 0xa020);
+    crate::runtime::tests::assert_cached_jump(&rebased, 0xa020);
 
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
     words.push(0x9400_0400);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    let dependent = Arc::new(
-        Compiler::compile(
-            Source::new(Isa::A64, 0x1000, bytes.clone()).unwrap(),
-            target,
-        )
-        .unwrap(),
-    );
+    let dependent = Compiler::compile(
+        Source::new(Isa::A64, 0x1000, bytes.clone()).unwrap(),
+        target,
+    )
+    .unwrap();
     cache.store(dependent);
     cache.flush();
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
     let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
-    crate::runtime::tests::assert_cached_call(rebased, 0xa020, 0x9024);
+    crate::runtime::tests::assert_cached_call(&rebased, 0xa020, 0x9024);
 
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
     words.push(0x5800_0040);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    let dependent = Arc::new(
-        Compiler::compile(
-            Source::new(Isa::A64, 0x1000, bytes.clone()).unwrap(),
-            target,
-        )
-        .unwrap(),
-    );
-    cache.store(Arc::clone(&dependent));
+    let dependent = Compiler::compile(
+        Source::new(Isa::A64, 0x1000, bytes.clone()).unwrap(),
+        target,
+    )
+    .unwrap();
+    cache.store(dependent);
     cache.flush();
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
     let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
     assert_eq!(rebased.entry(), 0x9000);
-    crate::runtime::tests::assert_cached_load(rebased, 0x9028, 0x1122_3344_5566_7788);
+    crate::runtime::tests::assert_cached_load(&rebased, 0x9028, 0x1122_3344_5566_7788);
 
     for (word, expected) in [(0x1000_0080, 0x9010), (0xb000_0000, 0xa000)] {
         let mut words = vec![word];
         words.extend([0xd503_201f; MIN_INSTRUCTIONS - 1]);
         words.push(0xd65f_03c0);
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        let dependent = Arc::new(
-            Compiler::compile(
-                Source::new(Isa::A64, 0x1000, bytes.clone()).unwrap(),
-                target,
-            )
-            .unwrap(),
-        );
+        let dependent = Compiler::compile(
+            Source::new(Isa::A64, 0x1000, bytes.clone()).unwrap(),
+            target,
+        )
+        .unwrap();
         cache.store(dependent);
         cache.flush();
         let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
         let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
-        crate::runtime::tests::assert_cached_return_value(rebased, expected);
+        crate::runtime::tests::assert_cached_return_value(&rebased, expected);
     }
 
     let mut words = vec![0xd503_201f; 6];
@@ -301,10 +294,10 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     else {
         panic!("complete local call region");
     };
-    let dependent = Arc::new(Compiler::compile_block(block, target).unwrap());
+    let dependent = Compiler::compile_block(block, target).unwrap();
     assert!(dependent.instruction_count() >= MIN_INSTRUCTIONS);
     let records = cache.len();
-    cache.store(Arc::clone(&dependent));
+    cache.store(dependent.clone());
     cache.flush();
     assert_eq!(cache.len(), records + 1);
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
@@ -328,34 +321,30 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
         .candidate(block.entry(), block.source(), block.deferred())
         .expect("local call region remains in the persistent index");
     assert_eq!(cached.encode().unwrap(), rebased.encode().unwrap());
-    crate::runtime::tests::assert_cached_local_return(cached, 0x902c);
+    crate::runtime::tests::assert_cached_local_return(&cached, 0x902c);
 
     let target = target.with_x64_address_width(crate::target::X64AddressWidth::Bits48);
     let cache = Cache::start(target, directory.path()).unwrap();
     let mut bytes = vec![0x90; MIN_INSTRUCTIONS];
     bytes.extend_from_slice(&[0xe8, 0xf3, 0x0f, 0, 0]);
-    let dependent = Arc::new(
-        Compiler::compile(
-            Source::new(Isa::X64, 0x1000, bytes.clone()).unwrap(),
-            target,
-        )
-        .unwrap(),
-    );
+    let dependent = Compiler::compile(
+        Source::new(Isa::X64, 0x1000, bytes.clone()).unwrap(),
+        target,
+    )
+    .unwrap();
     cache.store(dependent);
     cache.flush();
     let source = Source::new(Isa::X64, 0x9000, bytes).unwrap();
     let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
-    crate::runtime::tests::assert_cached_x64_call(rebased, 0xa000, 0x900d);
+    crate::runtime::tests::assert_cached_x64_call(&rebased, 0xa000, 0x900d);
 
     let mut bytes = vec![0x90; MIN_INSTRUCTIONS];
     bytes.extend_from_slice(&[0xa1, 0x00, 0x10, 0, 0, 0, 0, 0, 0]);
-    let dependent = Arc::new(
-        Compiler::compile(
-            Source::new(Isa::X64, 0x1000, bytes.clone()).unwrap(),
-            target,
-        )
-        .unwrap(),
-    );
+    let dependent = Compiler::compile(
+        Source::new(Isa::X64, 0x1000, bytes.clone()).unwrap(),
+        target,
+    )
+    .unwrap();
     cache.store(dependent);
     cache.flush();
     let source = Source::new(Isa::X64, 0x9000, bytes).unwrap();

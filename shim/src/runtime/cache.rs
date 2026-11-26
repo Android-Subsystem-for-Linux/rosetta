@@ -47,7 +47,7 @@ impl Budget {
 }
 
 enum Command {
-    Store(u128, Arc<Artifact>),
+    Store(u128, Box<Artifact>),
     /// 旧一代的命中复制到当前代，相当于 LRU 的 touch。
     Promote(u128, Vec<u8>),
     #[cfg(test)]
@@ -333,7 +333,7 @@ impl Cache {
         entry: u64,
         source: &Source,
         deferred: &[u64],
-    ) -> Option<Arc<Artifact>> {
+    ) -> Option<Artifact> {
         if source.execution_entry().is_some() {
             return None;
         }
@@ -369,10 +369,10 @@ impl Cache {
             "persistent cache hit: isa={:?} entry={entry:#x}",
             source.isa()
         );
-        Some(Arc::new(artifact))
+        Some(artifact)
     }
 
-    pub(super) fn store(&self, artifact: Arc<Artifact>) {
+    pub(super) fn store(&self, artifact: Artifact) {
         if artifact.source().execution_entry().is_some()
             || artifact.instruction_count() < MIN_INSTRUCTIONS
         {
@@ -381,7 +381,7 @@ impl Cache {
         self.sender
             .try_send(Command::Store(
                 Self::key(artifact.entry(), artifact.source(), artifact.deferred()),
-                artifact,
+                Box::new(artifact),
             ))
             .ok();
     }

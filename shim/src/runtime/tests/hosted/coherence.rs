@@ -72,3 +72,50 @@ fn instruction_cache_boundary_reenters_changed_code_and_keeps_unchanged_sources(
     fixture.finish(Some(tid));
     Fixture::complete();
 }
+
+#[test]
+fn full_guest_unmap_flushes_code_and_allows_reusing_the_executor() {
+    if Fixture::child("coherence::full_guest_unmap_flushes_code_and_allows_reusing_the_executor") {
+        return;
+    }
+    let mut fixture = Fixture::new(CAPACITY);
+    let tid = fixture.start();
+    let input = Fixture::frame(FIRST);
+    fixture.enqueue(&input, false);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
+    let mut primed = input.clone();
+    primed.gpr[0] += 7;
+    primed.gpr[1] = primed.gpr[0] + 9;
+    primed.gpr[2] = input.tls[0];
+    primed.pc = SECOND + 12;
+    assert_eq!(fixture.read_frame(), primed);
+
+    // 模拟上游 subprocess.Release() 归还空闲 executor 前的整窗 munmap(0, stubStart)。
+    assert_eq!(fixture.request(libc::SYS_munmap, [0, STUB, 0, 0, 0, 0]), 0);
+
+    // 同一 executor 复用：映射新代码并确认执行线程经 collect 唤醒后仍正常执行。
+    fixture
+        .extra
+        .words(0, &[0x9100_0c01, 0xd53b_d042, 0xd400_0001]); // add x1,x0,#3; mrs x2,tpidr_el0; svc
+    fixture.map(FIRST, PAGE, RX, 3, CODE_FILE, false);
+    fixture.map(SECOND, PAGE, RX, 11, 0, false);
+    fixture.enqueue(&input, false);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
+    let mut reused = input.clone();
+    reused.gpr[0] += 7;
+    reused.gpr[1] = reused.gpr[0] + 3;
+    reused.gpr[2] = input.tls[0];
+    reused.pc = SECOND + 12;
+    assert_eq!(fixture.read_frame(), reused);
+
+    fixture.executor.close().unwrap();
+    fixture.stopped_counts();
+    fixture.finish(Some(tid));
+    Fixture::complete();
+}

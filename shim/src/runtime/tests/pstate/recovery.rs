@@ -28,8 +28,11 @@ fn native_brk_recovery_keeps_opaque_pstate_for_default_binary_and_cold_exit_layo
         .into_iter()
         .filter(|case| case.name != "native-add")
     {
-        let code = executable(Isa::A64, &case.word.to_le_bytes());
-        let artifact = code.artifact();
+        let artifact = Compiler::compile(
+            Source::new(Isa::A64, PC, &case.word.to_le_bytes()[..]).unwrap(),
+            target(),
+        )
+        .unwrap();
         let completion = matches!(case.name, "binary-adds" | "binary-add");
         assert_eq!(
             artifact
@@ -38,7 +41,7 @@ fn native_brk_recovery_keeps_opaque_pstate_for_default_binary_and_cold_exit_layo
                 .any(|layout| layout.complete_binary.is_some()),
             completion
         );
-        let exit_commit = first_exit_commit(artifact);
+        let exit_commit = first_exit_commit(&artifact);
         let native_adds = artifact
             .code()
             .as_chunks::<4>()
@@ -77,7 +80,7 @@ fn native_brk_recovery_keeps_opaque_pstate_for_default_binary_and_cold_exit_layo
                 )
                 .unwrap();
             }
-            let instrumented = arena.publish(Arc::new(instrumented)).unwrap();
+            let instrumented = arena.publish(&instrumented).unwrap();
             let mut state = before.clone();
             match unsafe { thread.run(&instrumented, &mut state, 0) }.unwrap() {
                 Stop::Interrupted => panic!("unexpected control notice in unbound recovery test"),

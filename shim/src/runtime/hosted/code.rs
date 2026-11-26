@@ -46,8 +46,8 @@ pub(super) struct Code {
 }
 
 impl Code {
-    /// 每个 Hosted 实例的代码区预算。
-    pub(super) const ARENA_BYTES: usize = 64 * 1024 * 1024;
+    /// 每个 Hosted 实例的 L1 代码区预算；满额后整体回收并按需从 L2 持久缓存回填。
+    pub(super) const ARENA_BYTES: usize = 24 * 1024 * 1024;
 
     pub(super) fn new(
         target: Target,
@@ -63,7 +63,7 @@ impl Code {
         let fetch = Compiler::compile(source, target).map_err(io::Error::other)?;
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&fetch);
-        let fetch = arena.publish_unlinked(Arc::new(fetch))?;
+        let fetch = arena.publish_unlinked(&fetch)?;
         let cache = Cache::start(target, cache_directory)?;
         Ok(Self {
             target,
@@ -97,6 +97,7 @@ impl Code {
     pub(super) unsafe fn flush(&mut self) -> io::Result<()> {
         self.entries.clear();
         self.retired.clear();
+        self.retired.shrink_to_fit();
         self.readers.clear();
         self.admitted.clear();
         // 跳转表随之清空；新代码覆盖旧地址，每个执行线程重新入场时先执行 ISB。
@@ -163,8 +164,7 @@ impl Code {
         if entry == 0 {
             return Ok(());
         }
-        let artifact = executable.artifact();
-        let key = (artifact.entry(), artifact.source().isa());
+        let key = (executable.entry(), executable.isa());
         self.arena.admit(key.1, key.0, entry)?;
         self.admitted.insert(key);
         Ok(())
@@ -173,8 +173,7 @@ impl Code {
     /// 跳转表仍指向该产物：自准入以来没有撤销或撤下准入的事件，入场不必再核对。
     pub(super) fn is_admitted(&self, executable: &Executable) -> bool {
         let entry = executable.native_entry();
-        let artifact = executable.artifact();
-        entry != 0 && self.tables.get(artifact.source().isa(), artifact.entry()) == entry
+        entry != 0 && self.tables.get(executable.isa(), executable.entry()) == entry
     }
 
     pub(super) fn publish(&mut self, block: Block) -> io::Result<Arc<Executable>> {
@@ -187,8 +186,7 @@ impl Code {
             ));
         }
         if let Some(code) = self.entries.get(&(block.entry(), isa)) {
-            if code.artifact().source() == source && code.artifact().deferred() == block.deferred()
-            {
+            if code.source_matches(source) && code.deferred() == block.deferred() {
                 return Ok(Arc::clone(code));
             }
             return Err(io::Error::new(
@@ -202,26 +200,25 @@ impl Code {
         // guest 数据的产物不进缓存。
         let persistent =
             target == self.target && !self.rewritten_source(source) && source.reads().is_empty();
-        let artifact = if let Some(artifact) = persistent
+        let (artifact, should_store) = if let Some(artifact) = persistent
             .then(|| self.cache.candidate(block.entry(), source, deferred))
             .flatten()
         {
-            artifact
+            (artifact, false)
         } else {
-            let artifact =
-                Arc::new(Compiler::compile_block(block, target).map_err(io::Error::other)?);
-            if persistent {
-                self.cache.store(Arc::clone(&artifact));
-            }
-            artifact
+            let artifact = Compiler::compile_block(block, target).map_err(io::Error::other)?;
+            (artifact, persistent)
         };
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&artifact);
-        let executable = self.arena.publish(artifact)?;
+        let executable = self.arena.publish(&artifact)?;
+        if should_store {
+            self.cache.store(artifact);
+        }
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture_published(&executable);
-        let entry = executable.artifact().entry();
-        for segment in executable.artifact().source().reads().segments() {
+        let entry = executable.entry();
+        for segment in executable.source_reads() {
             let first = segment.start() / AddressSpace::PAGE_SIZE;
             let last = (segment.end() - 1) / AddressSpace::PAGE_SIZE;
             self.readers
@@ -236,7 +233,7 @@ impl Code {
     pub(super) fn publish_transient(&mut self, source: Source) -> io::Result<Arc<Executable>> {
         let target = self.target_for(source.isa());
         let artifact = Compiler::compile(source, target).map_err(io::Error::other)?;
-        let executable = self.arena.publish(Arc::new(artifact))?;
+        let executable = self.arena.publish(&artifact)?;
         self.retired.push(Arc::clone(&executable));
         Ok(executable)
     }

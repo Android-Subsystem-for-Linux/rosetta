@@ -25,6 +25,10 @@ impl ExecutionThread {
         self.registration.bind_interrupt(fd)
     }
 
+    pub(in crate::runtime) fn clear_recovery_cache(&mut self) {
+        self.registration.clear_recovery_cache();
+    }
+
     /// 先确认旧通知，再读取当前 Context 的共享 Interrupt。不能反序。
     pub fn acknowledge_interrupt(&mut self) -> io::Result<bool> {
         self.registration.acknowledge_interrupt()
@@ -82,7 +86,7 @@ impl ExecutionThread {
         message: Option<&AtomicU32>,
         tables: Option<&JumpTables>,
     ) -> io::Result<Stop> {
-        if frame.isa() != executable.artifact.source().isa() {
+        if frame.isa() != executable.isa() {
             return Err(io::Error::other("frame ISA differs from artifact"));
         }
         // 当前 SIMD Q pair 最宽为 32 字节。平移必须保留天然对齐及
@@ -97,7 +101,7 @@ impl ExecutionThread {
             frame.resolve_noop_flags().map_err(io::Error::other)?;
         }
         frame.window_base = window_base;
-        frame.pc = executable.artifact.entry();
+        frame.pc = executable.entry();
         let address = unsafe {
             executable
                 .mapping
@@ -170,7 +174,6 @@ impl ExecutionThread {
             let offset = owner
                 .and_then(|owner| {
                     owner
-                        .artifact()
                         .atomic_resume(frame.pc)
                         .map(|offset| owner.code_address() + u64::from(offset))
                 })

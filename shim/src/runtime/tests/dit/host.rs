@@ -135,7 +135,7 @@ fn raw_normal_thunk_restores_host_dit_nzcv_and_returns_guest_pstate() {
                     state.entry = 0;
                     record(
                         &format!("{name}-{host_dit:x}-{host_nzcv:x}"),
-                        code.artifact(),
+                        &code,
                         &format!(
                             "host_dit={host_dit:#x} host_nzcv={host_nzcv:#x} output={output:x?}\nframe={state:#?}"
                         ),
@@ -198,7 +198,7 @@ fn real_fault_callback_restores_both_host_dit_values_before_rust_returns() {
                 let restored = RestoreDit::capture();
                 record(
                     &format!("{name}-{host_dit:x}"),
-                    code.artifact(),
+                    &code,
                     &format!(
                         "host_dit={host_dit:#x} observed={observed:#x} result={result:?}\nframe={state:#?}"
                     ),

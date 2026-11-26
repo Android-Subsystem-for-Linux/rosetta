@@ -42,6 +42,7 @@ pub struct Thread<'q> {
     message: NonNull<u8>,
     id: u32,
     active: bool,
+    collect_epoch: u64,
     /// 当前 Context 的执行现场。每次认领都从 Context 载入架构状态；它留在线程里，
     /// 不随 Context 令牌在调用之间整块搬运。
     frame: Frame,

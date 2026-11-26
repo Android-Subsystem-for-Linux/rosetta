@@ -52,13 +52,7 @@ fn folded_data_pages_find_their_readers() {
     let slot = space.read_source_bytes(SLOT, 8).unwrap().into();
     let reads = Reads::new(vec![(SLOT, slot)], None).unwrap();
     let executable = code.publish(block.with_reads(reads)).unwrap();
-    assert!(
-        executable
-            .artifact()
-            .exit_slots()
-            .iter()
-            .any(|slot| slot.pc == 0x2000)
-    );
+    assert!(!code.arena.exit_slots_for(Isa::X64, 0x2000).is_empty());
     let admit = |code: &mut Code, space: &AddressSpace| {
         let _permit = control.enter().unwrap().unwrap();
         assert!(unsafe { Code::runnable(space, &executable) });

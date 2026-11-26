@@ -21,8 +21,8 @@ fn guest_accesses_fault_at_both_guards_and_after_reset_without_losing_the_window
         };
         assert_eq!(fault.signal(), libc::SIGSEGV);
         assert_eq!(fault.address(), logical);
-        let memory_pc = code
-            .artifact()
+        let recovery = code.decode_recovery().unwrap();
+        let memory_pc = recovery
             .state_points()
             .iter()
             .find(|point| point.memory)

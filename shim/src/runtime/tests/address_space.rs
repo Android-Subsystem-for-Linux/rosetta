@@ -92,8 +92,8 @@ unsafe fn check_unmapped_fault(code: &Executable, fault: &Fault, host: u64, logi
     assert_eq!(native.address, host);
     assert_eq!((fault.signal(), fault.code()), (native.signal, native.code));
     assert_eq!(fault.address(), logical);
-    let memory_points: Vec<_> = code
-        .artifact()
+    let recovery = code.decode_recovery().unwrap();
+    let memory_points: Vec<_> = recovery
         .state_points()
         .iter()
         .filter(|point| point.memory)

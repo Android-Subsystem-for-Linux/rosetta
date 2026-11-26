@@ -199,11 +199,11 @@ impl State {
             return Ok(Some(current));
         }
         if isa.watches_code_writes() {
-            for segment in current.artifact().source().segments() {
-                space.watch_code(segment.start()..segment.end())?;
+            for (start, bytes) in current.source_segments() {
+                space.watch_code(start..start + bytes.len() as u64)?;
             }
         }
-        for segment in current.artifact().source().reads().segments() {
+        for segment in current.source_reads() {
             if !space.watch_data(segment.start()..segment.end())? {
                 code.revoke(pc, isa);
                 return Ok(None);

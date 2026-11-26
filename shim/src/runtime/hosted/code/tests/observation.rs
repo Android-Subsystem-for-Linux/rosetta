@@ -18,13 +18,12 @@ impl Executor {
             .entries
             .iter()
             .map(|(&(pc, isa), executable)| {
-                let artifact = executable.artifact();
                 (
                     pc,
                     isa,
                     Arc::as_ptr(executable) as usize,
-                    artifact.code().len(),
-                    artifact.source().byte_len(),
+                    executable.code_len(),
+                    executable.source_byte_len(),
                 )
             })
             .collect();
@@ -38,26 +37,22 @@ impl Executor {
         fs::create_dir_all(directory)?;
         let code = self.state.code.lock().unwrap();
         for (&(pc, isa), executable) in &code.entries {
-            let artifact = executable.artifact();
+            let recovery = executable.decode_recovery().map_err(io::Error::other)?;
             let stem = directory.join(format!("{pc:x}-{isa:?}"));
-            fs::write(stem.with_extension("code"), artifact.code())?;
+            fs::write(stem.with_extension("code"), executable.code_bytes())?;
             fs::write(
                 stem.with_extension("points"),
-                format!("{:#?}", artifact.state_points()),
+                format!("{:#?}", recovery.state_points()),
             )?;
             fs::write(
                 stem.with_extension("layouts"),
-                format!("{:#?}", artifact.layouts()),
+                format!("{:#?}", recovery.layouts()),
             )?;
             let mut segments = String::new();
-            for (index, segment) in artifact.source().segments().iter().enumerate() {
+            for (index, (start, bytes)) in executable.source_segments().enumerate() {
                 let filename = format!("{pc:x}-{isa:?}-{index}.source");
-                fs::write(directory.join(&filename), segment.bytes())?;
-                segments.push_str(&format!(
-                    "{:x} {} {filename}\n",
-                    segment.start(),
-                    segment.bytes().len()
-                ));
+                fs::write(directory.join(&filename), bytes)?;
+                segments.push_str(&format!("{start:x} {} {filename}\n", bytes.len()));
             }
             fs::write(stem.with_extension("segments"), segments)?;
         }

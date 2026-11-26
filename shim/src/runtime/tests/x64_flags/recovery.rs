@@ -16,7 +16,7 @@ fn every_reachable_condition_word_preserves_architecture_and_deferred_flags() {
         for offset in (0..artifact.code().len()).step_by(4) {
             let trapped = artifact.with_trap(offset);
             capture(&trapped);
-            let code = arena.publish(Arc::new(trapped)).unwrap();
+            let code = arena.publish(&trapped).unwrap();
             for record in [None].into_iter().chain(DEFERRED.into_iter().map(Some)) {
                 for status in [0, 0x8d5] {
                     let mut before = frame(Isa::X64);

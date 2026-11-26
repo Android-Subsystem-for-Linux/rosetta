@@ -228,7 +228,7 @@ fn address_override_truncates_the_index_before_adding_the_full_segment_base() {
     for (prefix, segment) in [(0x64, Tls::Fs), (0x65, Tls::Gs)] {
         let bytes = [prefix, 0x67, 0x48, 0xad];
         let code = arena
-            .publish(Arc::new(Fixture::artifact(PC, &bytes, target())))
+            .publish(&Fixture::artifact(PC, &bytes, target()))
             .unwrap();
         let mut actual = frame(Isa::X64);
         actual.pc = PC;

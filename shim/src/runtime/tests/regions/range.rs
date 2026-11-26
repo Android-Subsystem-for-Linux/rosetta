@@ -19,7 +19,7 @@ fn far_native_test_bit_branch_executes_both_paths_without_changing_flags() {
     capture(&artifact);
     let code = Arena::new(4 * 1024 * 1024)
         .unwrap()
-        .publish(Arc::new(artifact))
+        .publish(&artifact)
         .unwrap();
     for taken in [false, true] {
         let mut state = frame(Isa::A64);
@@ -78,10 +78,7 @@ fn loop_heads_start_on_32_byte_boundaries_behind_nops_of_the_same_point() {
         .unwrap();
     assert_eq!(padding.pc, Pc::Guest(0x1014));
     capture(&artifact);
-    let code = Arena::new(1024 * 1024)
-        .unwrap()
-        .publish(Arc::new(artifact))
-        .unwrap();
+    let code = Arena::new(1024 * 1024).unwrap().publish(&artifact).unwrap();
     let mut state = frame(Isa::A64);
     state.pc = 0x1000;
     let mut expected = state.clone();

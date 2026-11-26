@@ -46,6 +46,8 @@ unsafe impl Sync for Mapping {}
 /// `OutOfMemory`，由所有者决定是否整体回收（见 `rewind`）。
 pub struct Arena {
     mapping: Arc<Mapping>,
+    fd: OwnedFd,
+    page_size: usize,
     used: usize,
     links: Option<Links>,
 }
@@ -163,6 +165,8 @@ impl Arena {
                 bytes: budget,
                 owners,
             }),
+            fd,
+            page_size,
             used: 0,
             links,
         })
@@ -176,9 +180,39 @@ impl Arena {
         self.mapping.bytes - self.used
     }
 
+    #[cfg(test)]
+    pub(super) fn backing_blocks(&self) -> io::Result<i64> {
+        let stat = rustix::fs::fstat(&self.fd)?;
+        Ok(stat.st_blocks)
+    }
+
     /// 已发布字节的末尾，供所有者记录回收点。
     pub(super) fn used(&self) -> usize {
         self.used
+    }
+
+    #[cfg(test)]
+    pub(super) fn exit_slots_for(&self, isa: Isa, pc: u64) -> &[(usize, u64)] {
+        self.links
+            .as_ref()
+            .and_then(|links| links.slots.get(&(isa, pc)))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_slot(&self, offset: usize) -> u64 {
+        // SAFETY: offset 来自本 Arena 已发布的出口槽，8 字节对齐且在映射范围内。
+        unsafe {
+            AtomicU64::from_ptr(
+                self.mapping
+                    .execute
+                    .as_ptr()
+                    .cast::<u8>()
+                    .add(offset)
+                    .cast(),
+            )
+            .load(Ordering::Acquire)
+        }
     }
 
     /// 把分配点退回 `mark`，此后的空间被新产物覆盖；接入的跳转表整体清空，
@@ -196,11 +230,30 @@ impl Arena {
                 slots.retain(|&(slot, _)| slot < mark);
                 !slots.is_empty()
             });
+            if links.slots.is_empty() {
+                links.slots.shrink_to_fit();
+            }
             for &(slot, vacant) in links.slots.values().flatten() {
                 Self::store_slot(&self.mapping, slot, vacant);
             }
         }
-        self.mapping.owners.truncate(mark);
+        self.mapping.owners.truncate(mark, self.page_size)?;
+        let page_start = mark.next_multiple_of(self.page_size);
+        if page_start < self.mapping.bytes {
+            let length = self.mapping.bytes - page_start;
+            // SAFETY: fd 是 memfd（shmem），调用方已排空全部执行者，page_start 之后无活代码。
+            if unsafe {
+                libc::fallocate(
+                    self.fd.as_raw_fd(),
+                    libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+                    page_start as libc::off_t,
+                    length as libc::off_t,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
         self.used = mark;
         Ok(())
     }
@@ -245,24 +298,17 @@ impl Arena {
 
     /// 发布并登记产物；返回的 Arc 地址就是信号处理找回的产物。常数出口槽填入
     /// 目标当前的入口，此后随准入与撤销更新。
-    pub fn publish(&mut self, artifact: Arc<Artifact>) -> io::Result<Arc<Executable>> {
+    pub fn publish(&mut self, artifact: &Artifact) -> io::Result<Arc<Executable>> {
         self.publish_with(artifact, true)
     }
 
     /// 常数出口槽写为离场桩且不随准入更新，出口总是回 Rust：供不带跳转表执行的
     /// 产物（取码探针），它们执行一条指令后必须停下。
-    pub(super) fn publish_unlinked(
-        &mut self,
-        artifact: Arc<Artifact>,
-    ) -> io::Result<Arc<Executable>> {
+    pub(super) fn publish_unlinked(&mut self, artifact: &Artifact) -> io::Result<Arc<Executable>> {
         self.publish_with(artifact, false)
     }
 
-    fn publish_with(
-        &mut self,
-        artifact: Arc<Artifact>,
-        linked: bool,
-    ) -> io::Result<Arc<Executable>> {
+    fn publish_with(&mut self, artifact: &Artifact, linked: bool) -> io::Result<Arc<Executable>> {
         // Executable 的唯一构造口。条件、系统 HWCAP 和发布后的产物均不变，
         // 因而无需在每次 run 或每条 guest 指令里重复校验。
         artifact
@@ -281,6 +327,11 @@ impl Arena {
             ));
         }
         let offset = self.used;
+        let executable = Arc::new(Executable::new(
+            artifact,
+            Arc::clone(&self.mapping),
+            offset,
+        )?);
         let write = unsafe { self.mapping.write.as_ptr().cast::<u8>().add(offset) };
         let execute = unsafe { self.mapping.execute.as_ptr().cast::<u8>().add(offset) };
         // 已发布的指令永不重写；只持有映射的私有写视图，不对外暴露写指针。
@@ -305,7 +356,6 @@ impl Arena {
         }
         unsafe { asm::publish(write, execute, length) };
         self.used += consumed;
-        let executable = Arc::new(Executable::new(artifact, Arc::clone(&self.mapping), offset));
         // SAFETY: 只有本 Arena 在 &mut 下追加；起点严格递增。
         unsafe { self.mapping.owners.push(offset, Arc::as_ptr(&executable)) };
         Ok(executable)
@@ -326,7 +376,7 @@ impl Mapping {
         // SAFETY: 见函数前提；登记项只指向本映射中的产物。
         let executable = unsafe { &*owner.executable };
         let inside = offset - owner.start;
-        (inside < executable.artifact.code().len()).then_some((executable, inside as u32))
+        (inside < executable.code_len()).then_some((executable, inside as u32))
     }
 }
 
@@ -386,9 +436,25 @@ impl Owners {
     }
 
     /// 起点不小于 mark 的产物都已撤销且没有执行者。
-    fn truncate(&self, mark: usize) {
+    fn truncate(&self, mark: usize, page_size: usize) -> io::Result<()> {
         let keep = self.published().partition_point(|owner| owner.start < mark);
         self.len.store(keep, Ordering::Release);
+        let used_bytes = (keep * size_of::<Owner>()).next_multiple_of(page_size);
+        let total_bytes = self.capacity * size_of::<Owner>();
+        if used_bytes < total_bytes {
+            // SAFETY: 范围在本 Owners 匿名私有映射内；调用方已排空全部读者。
+            if unsafe {
+                libc::madvise(
+                    self.entries.as_ptr().cast::<u8>().add(used_bytes).cast(),
+                    total_bytes - used_bytes,
+                    libc::MADV_DONTNEED,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
     }
 }
 

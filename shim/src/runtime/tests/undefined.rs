@@ -80,13 +80,17 @@ fn internal_branch_can_skip_a_dit_instruction_missing_from_the_guest_cpu() {
 
 #[test]
 fn every_reachable_word_in_the_undefined_exit_recovers_the_original_guest_pc() {
-    let code = executable(Isa::A64, &0xd503_4f5fu32.to_le_bytes());
+    let original = Compiler::compile(
+        Source::new(Isa::A64, 0x1000, &0xd503_4f5fu32.to_le_bytes()[..]).unwrap(),
+        target(),
+    )
+    .unwrap();
     let mut arena = Arena::new(65536).unwrap();
     let mut thread = ExecutionThread::new().unwrap();
     let mut captured = 0;
     let mut unreachable = 0;
-    for offset in (0..code.artifact().code().len()).step_by(4) {
-        let artifact = code.artifact().with_trap(offset);
+    for offset in (0..original.code().len()).step_by(4) {
+        let artifact = original.with_trap(offset);
         if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
             let stem = std::path::Path::new(&directory).join(format!("undefined-{offset:04}"));
             std::fs::write(stem.with_extension("code"), artifact.code()).unwrap();
@@ -97,7 +101,7 @@ fn every_reachable_word_in_the_undefined_exit_recovers_the_original_guest_pc() {
             )
             .unwrap();
         }
-        let instrumented = arena.publish(Arc::new(artifact)).unwrap();
+        let instrumented = arena.publish(&artifact).unwrap();
         let mut state = frame(Isa::A64);
         state.flags = 0x9d63_b58a_95c3_6a91;
         let mut expected = state.clone();

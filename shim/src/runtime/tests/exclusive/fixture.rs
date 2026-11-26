@@ -83,7 +83,8 @@ impl Fixture {
     }
 
     pub fn assert_lanes(code: &Executable) {
-        assert!(code.artifact().layouts().iter().any(|layout| {
+        let recovery = code.decode_recovery().unwrap();
+        assert!(recovery.layouts().iter().any(|layout| {
             layout.saved_vectors != 0
                 && layout
                     .bindings

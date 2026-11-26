@@ -21,10 +21,7 @@ fn nested_notice_drained_inside_the_old_handler_still_interrupts_guest_reentry()
     let mut fixture = Fixture::new();
     let forever = executable(Isa::A64, &0x1400_0000u32.to_le_bytes()); // b .
     let finite = executable(Isa::A64, &0xd503_201fu32.to_le_bytes()); // nop
-    assert_eq!(
-        &forever.artifact().code()[..4],
-        &0x1400_0000u32.to_le_bytes()
-    );
+    assert_eq!(&forever.code_bytes()[..4], &0x1400_0000u32.to_le_bytes());
     let entry = forever.mapping.execute.as_ptr() as u64 + forever.offset as u64;
     {
         let mut current = ExecutionThread::new().unwrap();

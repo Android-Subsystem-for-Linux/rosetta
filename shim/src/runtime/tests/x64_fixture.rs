@@ -31,7 +31,7 @@ impl Fixture {
     }
 
     pub fn publish(&mut self, artifact: Artifact) -> Arc<Executable> {
-        self.arena.publish(Arc::new(artifact)).unwrap()
+        self.arena.publish(&artifact).unwrap()
     }
 
     pub fn code(&mut self, pc: u64, bytes: &[u8]) -> Arc<Executable> {

@@ -114,51 +114,19 @@ impl Registration {
             if let Some((executable, offset)) = unsafe { active.owner(context.uc_mcontext.pc) } {
                 // 同线程恢复期间不允许递归使用正在改写的记录。
                 slot.active.store(std::ptr::null_mut(), Ordering::Release);
-                let mut context = SignalContext::new(context);
-                // SAFETY: 当前线程持有活产物与 Frame；signal 已通过同步故障分类。
-                let result = unsafe {
-                    active.recover(
-                        &mut context,
+                // SAFETY: active 已撤下，当前 handler 独占本次调用的栈槽与内核 ucontext。
+                unsafe {
+                    Self::capture_fault(
+                        active,
+                        context,
                         executable,
                         offset,
-                        matches!(signal, libc::SIGSEGV | libc::SIGBUS),
-                    )
-                };
-                if let Ok(recovered) = result {
-                    let saved = unsafe { &*active.frame };
-                    let address =
-                        if recovered.memory && matches!(signal, libc::SIGSEGV | libc::SIGBUS) {
-                            native_address.wrapping_sub(saved.window_base)
-                        } else {
-                            saved.pc
-                        };
-                    match captured.with_fault_address(address) {
-                        None => unsafe {
-                            *active.failed.get() = Some(SignalFailure::SignalInfo { signal, code });
-                        },
-                        Some(_)
-                            if !recovered.memory
-                                && matches!(signal, libc::SIGSEGV | libc::SIGBUS) =>
-                        unsafe {
-                            *active.failed.get() = Some(SignalFailure::Internal {
-                                signal,
-                                pc: recovered.native_pc,
-                            });
-                        },
-                        Some(captured) => unsafe {
-                            *active.fault.get() = Some(Fault::native(
-                                captured,
-                                recovered.native_pc,
-                                recovered.syndrome,
-                            ));
-                        },
-                    }
-                } else if let Err(error) = result {
-                    unsafe {
-                        *active.failed.get() = Some(error);
-                    }
+                        signal,
+                        code,
+                        captured,
+                        native_address,
+                    );
                 }
-                unsafe { active.redirect(&mut context, false) };
                 return;
             }
         }
@@ -167,5 +135,45 @@ impl Registration {
         unsafe {
             Self::forward_pending(signal, info, raw);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "outlined signal fault capture avoids bloating the hot SIGCHLD handler stack frame"
+    )]
+    unsafe fn capture_fault(
+        active: &Active,
+        raw: &mut libc::ucontext_t,
+        executable: &Executable,
+        offset: u32,
+        signal: i32,
+        code: i32,
+        captured: SignalInfo,
+        native_address: u64,
+    ) {
+        let mut context = SignalContext::new(raw);
+        // SAFETY: 当前线程持有活产物与栈上 Active；信号侧只捕获定长寄存器现场，
+        // 不分配、不取锁，紧凑恢复表在 redirect 返回普通栈后再解码。
+        match context.capture() {
+            Ok(native) => unsafe {
+                *active.pending.get() = Some(PendingRecovery {
+                    executable,
+                    offset,
+                    native,
+                    kind: RecoveryKind::Fault {
+                        signal,
+                        code,
+                        captured,
+                        native_address,
+                    },
+                });
+            },
+            Err(error) => unsafe {
+                *active.failed.get() = Some(SignalFailure::Context(error));
+            },
+        }
+        unsafe { active.redirect(&mut context, false) };
     }
 }

@@ -278,8 +278,7 @@ fn an_elided_multiply_writes_only_the_low_product() {
     let mut fixture = Fixture::new(CAPACITY);
     let code = fixture.code(PC, &[0x48, 0x0f, 0xaf, 0xc1, 0x48, 0x01, 0xcb]);
     let words: Vec<u32> = code
-        .artifact()
-        .code()
+        .code_bytes()
         .as_chunks::<4>()
         .0
         .iter()

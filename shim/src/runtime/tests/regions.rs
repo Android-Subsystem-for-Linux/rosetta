@@ -16,6 +16,6 @@ fn region(entry: u64, words: &[u32]) -> Arc<Executable> {
     capture(&artifact);
     Arena::new(4 * 1024 * 1024)
         .unwrap()
-        .publish(Arc::new(artifact))
+        .publish(&artifact)
         .unwrap()
 }

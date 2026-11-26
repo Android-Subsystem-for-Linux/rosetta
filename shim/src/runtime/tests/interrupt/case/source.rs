@@ -40,10 +40,7 @@ impl Case {
             .with_x64_address_width(crate::target::X64AddressWidth::Bits48);
         let artifact =
             Compiler::compile(Source::new(self.isa, pc, bytes).unwrap(), target).unwrap();
-        Arena::new(65536)
-            .unwrap()
-            .publish(Arc::new(artifact))
-            .unwrap()
+        Arena::new(65536).unwrap().publish(&artifact).unwrap()
     }
 
     fn emit(self, code: &Executable, label: &str) {
@@ -55,15 +52,13 @@ impl Case {
                 std::process::id(),
                 self.file_tag()
             );
-            capture_source(code.artifact().source(), &path.join(&stem));
-            std::fs::write(path.join(format!("{stem}.code")), code.artifact().code()).unwrap();
+            let source = code.source_for_test();
+            let recovery = code.decode_recovery().unwrap();
+            capture_source(&source, &path.join(&stem));
+            std::fs::write(path.join(format!("{stem}.code")), code.code_bytes()).unwrap();
             std::fs::write(
                 path.join(format!("{stem}.points")),
-                format!(
-                    "target={:?}\n{:#?}",
-                    code.artifact().target(),
-                    code.artifact().state_points()
-                ),
+                format!("target={:?}\n{:#?}", code.target(), recovery.state_points()),
             )
             .unwrap();
         }

@@ -36,7 +36,7 @@ impl Context<'_, '_> {
         if let Some(stop) = self.poll_interrupt(execution, control)? {
             return Ok(stop);
         }
-        if code.artifact().entry() != self.thread.frame.pc {
+        if code.entry() != self.thread.frame.pc {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "compiled entry differs from current Context PC",

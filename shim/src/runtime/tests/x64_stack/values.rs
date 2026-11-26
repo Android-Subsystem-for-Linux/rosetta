@@ -155,7 +155,7 @@ fn leave_uses_full_rbp_above_four_gibibytes_even_with_address_override() {
         (vec![0x67, 0xc9], 8),
     ] {
         let code = arena
-            .publish(Arc::new(Fixture::artifact(PC, &bytes, target())))
+            .publish(&Fixture::artifact(PC, &bytes, target()))
             .unwrap();
         // SAFETY: Only these two owned pages are writable; neither aliases Rust objects.
         unsafe {

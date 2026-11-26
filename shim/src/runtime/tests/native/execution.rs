@@ -291,14 +291,24 @@ fn every_reachable_entry_word_retries_the_uncommitted_call() {
     let mut fixture = Fixture::new();
     let registers = Call::registers(41);
     let entry = Call::prepare(&mut fixture, &registers);
+    let _ = entry;
+    let artifact = Compiler::compile(
+        Source::for_execution_entry(
+            IMAGE + EXECUTION_ENTER as u64,
+            Call::binding(EXECUTION_ENTER, 0),
+        )
+        .unwrap(),
+        target(),
+    )
+    .unwrap();
     // 越过 gate 的运行回到调用方的 BRK，原生 PC 不在被替换的字上。
     fixture.publish_x64(CALLEE, &X64_CODE);
     let input = Call::caller(&mut fixture);
     let mut captured = 0;
-    for offset in (0..entry.artifact().code().len()).step_by(4) {
+    for offset in (0..artifact.code().len()).step_by(4) {
         // 完成的往返会写回状态；每次从同一现场开始。
         Call::write(&fixture, REGISTERS, registers.as_bytes());
-        let trapped = fixture.install(entry.artifact().with_trap(offset));
+        let trapped = fixture.install(artifact.with_trap(offset));
         let mut actual = input.clone();
         let stop = fixture.execute(&trapped, &mut actual);
         let Stop::Fault(fault) = stop else {

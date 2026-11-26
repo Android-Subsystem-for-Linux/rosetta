@@ -11,12 +11,16 @@ fn every_reachable_ic_step_keeps_the_line_once_the_guest_pc_advances() {
     let mut arena = Arena::new(1 << 20).unwrap();
     let mut thread = ExecutionThread::new().unwrap();
     let address = window.page_size() as u64 + 7;
-    let code = executable(Isa::A64, &0xd50b_753cu32.to_le_bytes());
+    let artifact = Compiler::compile(
+        Source::new(Isa::A64, PC, &0xd50b_753cu32.to_le_bytes()[..]).unwrap(),
+        target(),
+    )
+    .unwrap();
     let (mut retried, mut advanced) = (0, 0);
-    for offset in (0..code.artifact().code().len()).step_by(4) {
-        let artifact = code.artifact().with_trap(offset);
-        capture(&artifact);
-        let instrumented = arena.publish(Arc::new(artifact)).unwrap();
+    for offset in (0..artifact.code().len()).step_by(4) {
+        let trapped = artifact.with_trap(offset);
+        capture(&trapped);
+        let instrumented = arena.publish(&trapped).unwrap();
         let mut state = input();
         state.gpr[28] = address;
         let before = state.clone();

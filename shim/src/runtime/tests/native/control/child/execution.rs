@@ -67,14 +67,14 @@ impl Program {
                     std::thread::yield_now();
                 }
                 capture(&artifact);
-                let target = arena.publish(Arc::new(artifact)).unwrap();
+                let target = arena.publish(&artifact).unwrap();
                 owners.push(Arc::clone(&target));
                 let permit = control.enter().unwrap().unwrap();
-                for segment in target.artifact().source().segments() {
-                    assert!(unsafe { space.matches_code(segment.start(), segment.bytes()) });
+                for (start, bytes) in target.source_segments() {
+                    assert!(unsafe { space.matches_code(start, bytes) });
                 }
                 arena
-                    .admit(Isa::A64, target.artifact().entry(), target.native_entry())
+                    .admit(Isa::A64, target.entry(), target.native_entry())
                     .unwrap();
                 drop(permit);
                 ready.store(1, Ordering::Release);

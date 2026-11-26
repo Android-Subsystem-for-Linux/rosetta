@@ -118,7 +118,7 @@ impl Contention {
                     assert!(self.controlled);
                     interruptions += 1;
                     assert!(execution.acknowledge_interrupt().unwrap());
-                    if guest.pc == code.artifact().source().end() {
+                    if guest.pc == code.source_end() {
                         return interruptions;
                     }
                     assert_eq!(guest.pc, PC, "only an uncommitted instruction may retry");

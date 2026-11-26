@@ -127,6 +127,9 @@ impl<'q> Thread<'q> {
             if control.is_stopping() {
                 return Ok(None);
             }
+            if control.take_collect(&mut self.collect_epoch) {
+                crate::runtime::purge_thread_heap();
+            }
             if self.decrement_wakeup() {
                 if let Some(id) = self.take_id(control)? {
                     self.activate();

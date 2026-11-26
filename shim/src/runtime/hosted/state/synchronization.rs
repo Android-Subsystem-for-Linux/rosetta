@@ -13,7 +13,10 @@ impl State {
         space.unwatch_all()?;
         drop(code);
         drop(space);
-        pause.resume()
+        pause.resume()?;
+        crate::runtime::purge_thread_heap();
+        self.control.request_collect();
+        self.notify()
     }
 
     /// guest 对受监视来源页的写入：恢复该页写权限并撤下页上产物的原生准入，

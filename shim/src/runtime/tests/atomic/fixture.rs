@@ -42,7 +42,7 @@ impl Fixture {
 
     pub fn publish(&mut self, artifact: Artifact) -> Arc<Executable> {
         capture(&artifact);
-        self.arena.publish(Arc::new(artifact)).unwrap()
+        self.arena.publish(&artifact).unwrap()
     }
 
     pub fn reset(&self, old: u64) {

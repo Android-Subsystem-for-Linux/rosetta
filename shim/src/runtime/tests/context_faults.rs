@@ -91,8 +91,8 @@ fn real_load_store_faults_retain_native_esr_and_allow_same_thread_retry() {
 fn checked_access(source: u32, expected: u32) -> (Arc<Executable>, u64) {
     // LDR X1,[X1] keeps its base as the destination, whose value is defined on abort.
     let code = executable(Isa::A64, &source.to_le_bytes());
-    let memory: Vec<_> = code
-        .artifact()
+    let recovery = code.decode_recovery().unwrap();
+    let memory: Vec<_> = recovery
         .state_points()
         .iter()
         .filter(|point| point.memory)
@@ -101,7 +101,7 @@ fn checked_access(source: u32, expected: u32) -> (Arc<Executable>, u64) {
     let point = memory[0];
     assert_eq!(point.end - point.start, 4);
     let word = u32::from_le_bytes(
-        code.artifact().code()[point.start as usize..point.end as usize]
+        code.code_bytes()[point.start as usize..point.end as usize]
             .try_into()
             .unwrap(),
     );

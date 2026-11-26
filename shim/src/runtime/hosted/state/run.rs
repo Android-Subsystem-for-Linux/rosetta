@@ -19,7 +19,12 @@ impl State {
     ) -> io::Result<()> {
         // 上一次交给 Sentry 的 syscall 可能经 Sentry 自己的映射写入 guest 缓冲。
         let mut sentry_wrote = false;
+        let mut collect_epoch = 0u64;
         while let Some(context) = thread.wait(&self.control)? {
+            if self.control.take_collect(&mut collect_epoch) {
+                execution.clear_recovery_cache();
+                crate::runtime::purge_thread_heap();
+            }
             if std::mem::take(&mut sentry_wrote) {
                 self.sentry_writes()?;
             }

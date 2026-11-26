@@ -1,5 +1,11 @@
 use super::*;
-use crate::{recovery::Pc, state::Frame};
+use crate::{
+    backend::Compiler,
+    recovery::Pc,
+    runtime::{Arena, tests::target},
+    source::Source,
+    state::Frame,
+};
 
 #[repr(align(64))]
 struct Marker(AtomicU64);
@@ -25,17 +31,22 @@ pub(super) const CASES: [Case; 2] = [
 
 impl Case {
     fn execute(&self) {
-        let code = executable(self.isa, self.source);
-        assert_eq!(code.artifact().instruction_count(), 2);
+        let artifact = Compiler::compile(
+            Source::new(self.isa, 0x1000, self.source).unwrap(),
+            target(),
+        )
+        .unwrap();
+        assert_eq!(artifact.instruction_count(), 2);
+        let code = Arena::new(65536).unwrap().publish(&artifact).unwrap();
+        let recovery = code.decode_recovery().unwrap();
         assert!(
-            code.artifact()
+            recovery
                 .state_points()
                 .iter()
                 .any(|point| point.pc == Pc::Guest(self.loop_pc))
         );
         assert!(
-            code.artifact()
-                .code()
+            code.code_bytes()
                 .as_chunks::<4>()
                 .0
                 .iter()

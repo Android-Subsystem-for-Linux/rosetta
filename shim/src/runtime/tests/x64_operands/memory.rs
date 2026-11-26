@@ -285,9 +285,11 @@ fn partial_and_extending_memory_moves_preserve_full_frame_and_old_address() {
     let mut thread = ExecutionThread::new().unwrap();
     let mut memory = Bytes([0xa5; 65536]);
     let base = memory.as_mut_ptr() as u64;
+    let mut arena = Arena::new(1 << 20).unwrap();
     for case in MemoryCase::all() {
-        let code = executable(Isa::X64, &case.bytes);
-        case.memory_end(code.artifact());
+        let compiled = artifact(&case.bytes);
+        case.memory_end(&compiled);
+        let code = arena.publish(&compiled).unwrap();
         for address in [0x123, 0x180, 0x7f10, 0x8010, 0xff10] {
             for value in case.values() {
                 let length = case.from() as usize / 8;
@@ -320,9 +322,11 @@ fn partial_destination_and_aliased_address_remain_original_on_real_fault() {
     let mut thread = ExecutionThread::new().unwrap();
     let page = memory.page_size();
     let address = page as u64 + 0x180;
+    let mut arena = Arena::new(1 << 20).unwrap();
     for case in MemoryCase::all() {
-        let code = executable(Isa::X64, &case.bytes);
-        case.memory_end(code.artifact());
+        let compiled = artifact(&case.bytes);
+        case.memory_end(&compiled);
+        let code = arena.publish(&compiled).unwrap();
         // SAFETY: The fixture owns this writable byte range and guest execution is stopped.
         unsafe { ((memory.base() + address) as *mut u64).write_unaligned(0x8877_6655_4433_2280) };
         let mut state = case.input(memory.base(), address);

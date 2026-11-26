@@ -42,52 +42,54 @@ impl Catalog {
     }
 }
 
-/// 第 index 个常数出口槽未准入时的值：产物内本槽离场桩的执行地址。
-fn vacant(executable: &Executable, index: usize) -> u64 {
-    executable.code_address() + u64::from(executable.artifact().exit_slots()[index].vacant)
-}
-
-/// 产物末尾第 index 个常数出口槽在执行映射中的当前值。
-fn exit_slot(executable: &Executable, index: usize) -> u64 {
-    let slot = executable.artifact().exit_slots()[index];
-    let address = executable.code_address() + u64::from(slot.offset);
-    // SAFETY: 槽在已发布产物内、8 字节对齐；执行映射可读，这里只读取。
-    unsafe { std::sync::atomic::AtomicU64::from_ptr(address as *mut u64) }
-        .load(std::sync::atomic::Ordering::Acquire)
-}
-
 #[test]
 fn constant_exit_slots_follow_admission_and_withdrawal() {
     let mut catalog = Catalog::new();
     // B 0x2000：先于目标发布的调用方。
-    let early = catalog.publish(0x1000, 0x1400_0400);
-    assert_eq!(early.artifact().exit_slots()[0].pc, 0x2000);
+    let _early = catalog.publish(0x1000, 0x1400_0400);
+    let (early_slot, early_vacant) = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[0];
     let target = catalog.publish(0x2000, 0xd503_201f);
-    assert_eq!(exit_slot(&early, 0), vacant(&early, 0));
+    assert_eq!(catalog.code.arena.read_slot(early_slot), early_vacant);
     let permit = catalog.control.enter().unwrap().unwrap();
     Catalog::admit(&mut catalog.code, &catalog.space, &target);
-    assert_eq!(exit_slot(&early, 0), target.native_entry());
+    assert_eq!(
+        catalog.code.arena.read_slot(early_slot),
+        target.native_entry()
+    );
     drop(permit);
     // 目标准入之后发布的调用方在发布时就读到入口。
-    let late = catalog.publish(0x1008, 0x1400_03fe);
-    assert_eq!(exit_slot(&late, 0), target.native_entry());
+    let _late = catalog.publish(0x1008, 0x1400_03fe);
+    let (late_slot, late_vacant) = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[1];
+    assert_eq!(
+        catalog.code.arena.read_slot(late_slot),
+        target.native_entry()
+    );
 
     catalog.code.unadmit(0x2000..0x2004);
     assert_eq!(
-        (exit_slot(&early, 0), exit_slot(&late, 0)),
-        (vacant(&early, 0), vacant(&late, 0))
+        (
+            catalog.code.arena.read_slot(early_slot),
+            catalog.code.arena.read_slot(late_slot)
+        ),
+        (early_vacant, late_vacant)
     );
     let permit = catalog.control.enter().unwrap().unwrap();
     Catalog::admit(&mut catalog.code, &catalog.space, &target);
-    assert_eq!(exit_slot(&late, 0), target.native_entry());
+    assert_eq!(
+        catalog.code.arena.read_slot(late_slot),
+        target.native_entry()
+    );
     drop(permit);
 
     // 来源改变后撤销；指向别的产物的槽不受影响。
     segments::words(&catalog.space, 0x2000, &[0x9100_0800]);
     assert!(unsafe { catalog.code.validate(&catalog.space, 0x2000, Isa::A64) }.is_none());
     assert_eq!(
-        (exit_slot(&early, 0), exit_slot(&late, 0)),
-        (vacant(&early, 0), vacant(&late, 0))
+        (
+            catalog.code.arena.read_slot(early_slot),
+            catalog.code.arena.read_slot(late_slot)
+        ),
+        (early_vacant, late_vacant)
     );
 }
 

@@ -15,7 +15,7 @@ fn local_pause_and_stop_never_consume_a_real_context_interrupt() {
             let control = RunControl::default();
             let code = executable(Isa::A64, &0xd400_0001u32.to_le_bytes());
             let mut input = Fixture::frame(0x71c4);
-            input.pc = code.artifact().source().start();
+            input.pc = code.source_start();
             fixture.peer.seed(2, &input);
             fixture
                 .peer

@@ -68,7 +68,7 @@ fn prefetch_does_not_prove_sp_alignment_for_a_later_data_access() {
         let artifact =
             Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap(), target()).unwrap();
         let mut arena = Arena::new(65536).unwrap();
-        let code = arena.publish(Arc::new(artifact)).unwrap();
+        let code = arena.publish(&artifact).unwrap();
         let mut thread = ExecutionThread::new().unwrap();
         let mut memory = memory::<2048>();
         let mut state = initial();

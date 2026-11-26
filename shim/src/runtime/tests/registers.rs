@@ -47,12 +47,12 @@ fn protected_register_combinations_match_full_a64_state() {
                     let word =
                         0x9b00_0000 | destination | (left << 5) | (right << 16) | (addend << 10);
                     let source = Source::new(Isa::A64, 0x1000, &word.to_le_bytes()[..]).unwrap();
-                    let artifact = Arc::new(Compiler::compile(source, target()).unwrap());
+                    let artifact = Compiler::compile(source, target()).unwrap();
                     if std::env::var_os("SHIM_EMIT_DIR").is_some() {
                         emitted.extend_from_slice(artifact.code());
                         original.extend_from_slice(&word.to_le_bytes());
                     }
-                    let code = arena.publish(artifact).unwrap();
+                    let code = arena.publish(&artifact).unwrap();
                     let mut state = frame(Isa::A64);
                     let before = state.clone();
                     let value = |index: u32| {

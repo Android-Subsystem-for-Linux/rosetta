@@ -35,7 +35,7 @@ impl Fixture {
     }
     pub fn publish(&mut self, artifact: Artifact) -> Arc<Executable> {
         capture(&artifact);
-        self.arena.publish(Arc::new(artifact)).unwrap()
+        self.arena.publish(&artifact).unwrap()
     }
     pub fn reference_code(&self, case: Case) -> *const u8 {
         unsafe {

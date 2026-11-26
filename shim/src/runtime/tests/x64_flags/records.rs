@@ -220,7 +220,7 @@ fn outlined_record_paths_keep_each_consumers_pc_and_prior_writes() {
         for offset in (0..artifact.code().len()).step_by(4) {
             let trapped = artifact.with_trap(offset);
             capture(&trapped);
-            let code = arena.publish(Arc::new(trapped)).unwrap();
+            let code = arena.publish(&trapped).unwrap();
             let mut actual = original.clone();
             // SAFETY: 片段只写 AL/CL，不访问 guest 内存；所有产物在执行期间存活。
             let stop = unsafe { execution.run(&code, &mut actual, 0) }.unwrap();

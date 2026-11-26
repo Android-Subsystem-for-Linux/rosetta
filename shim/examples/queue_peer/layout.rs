@@ -124,7 +124,7 @@ impl Layout {
                 format!("{:#?}", artifact.state_points()),
             )?;
         }
-        let code = Arena::new(65536)?.publish(Arc::new(artifact))?;
+        let code = Arena::new(65536)?.publish(&artifact)?;
         Ok((space, resource, code))
     }
 }

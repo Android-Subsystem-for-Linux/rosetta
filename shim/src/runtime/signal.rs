@@ -36,6 +36,23 @@ struct Slot {
     error: AtomicI32,
 }
 
+struct PendingRecovery {
+    executable: *const Executable,
+    offset: u32,
+    native: crate::recovery::NativeState,
+    kind: RecoveryKind,
+}
+
+enum RecoveryKind {
+    Interrupt,
+    Fault {
+        signal: i32,
+        code: i32,
+        captured: SignalInfo,
+        native_address: u64,
+    },
+}
+
 struct Active {
     /// 本次调用的代码区；handler 按实际 PC 找回所在产物，生成码跨产物
     /// 衔接时不记录当前产物。
@@ -43,7 +60,8 @@ struct Active {
     /// 本次调用经 DIT 入场；同一 Code 的产物共用 Target。
     dit: bool,
     frame: *mut Frame,
-    fault: UnsafeCell<Option<Fault>>,
+    /// 信号处理器只把寄存器现场与产物指针写进本栈槽，离开信号上下文后在普通栈解码恢复。
+    pending: UnsafeCell<Option<PendingRecovery>>,
     failed: UnsafeCell<Option<SignalFailure>>,
 }
 
@@ -87,6 +105,8 @@ pub struct Registration {
     atomic: super::atomic_sync::AtomicSlot,
     /// 本线程的出口查找缓存，经 Frame.lookup 交给生成码。
     lookup: std::sync::Arc<super::native::LookupCache>,
+    /// 仅在普通 Rust 栈使用的冷恢复解码 LRU，避免重复故障/抢占反复解码同一块。
+    recovery_cache: recovery::RecoveryCache,
     _owner: PhantomData<Rc<()>>,
 }
 
@@ -144,8 +164,13 @@ impl Registration {
             previous_blocked: None,
             atomic,
             lookup,
+            recovery_cache: recovery::RecoveryCache::default(),
             _owner: PhantomData,
         })
+    }
+
+    pub(in crate::runtime) fn clear_recovery_cache(&mut self) {
+        self.recovery_cache.clear();
     }
 }
 

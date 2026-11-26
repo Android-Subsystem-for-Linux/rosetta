@@ -63,8 +63,8 @@ impl Drop for Page {
 }
 
 pub(super) fn memory_pc(code: &Executable, source: u32) -> u64 {
-    let points: Vec<_> = code
-        .artifact()
+    let recovery = code.decode_recovery().unwrap();
+    let points: Vec<_> = recovery
         .state_points()
         .iter()
         .filter(|p| p.memory)
@@ -73,7 +73,7 @@ pub(super) fn memory_pc(code: &Executable, source: u32) -> u64 {
     let point = points[0];
     assert_eq!(point.end - point.start, 4);
     let word = u32::from_le_bytes(
-        code.artifact().code()[point.start as usize..point.end as usize]
+        code.code_bytes()[point.start as usize..point.end as usize]
             .try_into()
             .unwrap(),
     );
@@ -116,7 +116,7 @@ fn load_store_faults_keep_changed_dit_and_allow_same_thread_retry() {
             let error = unsafe { *errno };
             record(
                 &name,
-                code.artifact(),
+                &code,
                 &format!(
                     "result={result:?} errno={error} expected_native_pc={native_pc:#x}\nframe={state:#?}"
                 ),

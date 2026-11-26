@@ -105,13 +105,13 @@ fn every_reachable_word_recovers_current_dit_across_completion_and_cold_exits() 
             for offset in (0..artifact.code().len()).step_by(4) {
                 let instrumented = artifact.with_trap(offset);
                 let name = format!("brk-{}-{initial}-{offset:04}", case.name);
-                let code = arena.publish(Arc::new(instrumented)).unwrap();
+                let code = arena.publish(&instrumented).unwrap();
                 let mut state = before.clone();
                 let result = unsafe { thread.run(&code, &mut state, 0) }.unwrap();
                 // 先保留每个 captured/unreachable 的观测，避免全局计数掩盖漏跑。
                 record(
                     &name,
-                    code.artifact(),
+                    &code,
                     &format!("offset={offset} stop={result:?}\nframe={state:#?}"),
                 );
                 match result {

@@ -7,8 +7,10 @@ use crate::{
     target::Target,
 };
 
+mod recovery;
 mod relocation;
 
+pub use recovery::RecoveryTable;
 pub use relocation::{ExitSlot, GuestPcRelocation};
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -98,11 +100,24 @@ impl Artifact {
             reason = "atomic continuations are consumed by the native runtime"
         )
     )]
-    pub(crate) fn atomic_resume(&self, pc: u64) -> Option<u32> {
-        self.atomic_resumes
-            .binary_search_by_key(&pc, |(pc, _)| *pc)
-            .ok()
-            .map(|index| self.atomic_resumes[index].1)
+    pub(crate) fn atomic_resumes(&self) -> &[(u64, u32)] {
+        &self.atomic_resumes
+    }
+    #[cfg_attr(
+        all(
+            not(test),
+            not(all(
+                target_arch = "aarch64",
+                any(target_os = "android", target_os = "linux")
+            ))
+        ),
+        expect(
+            dead_code,
+            reason = "compact recovery is encoded when publishing into the native runtime"
+        )
+    )]
+    pub(crate) fn encode_recovery(&self) -> Result<Box<[u8]>, postcard::Error> {
+        RecoveryTable::encode(self.entry, &self.points, &self.layouts)
     }
     pub fn deferred(&self) -> &[u64] {
         &self.deferred
@@ -332,40 +347,17 @@ impl Artifact {
         saved: &Frame,
         memory_fault: bool,
     ) -> Result<Frame, RecoveryError> {
-        if saved.isa() != self.source.isa() {
-            return Err(RecoveryError::Isa);
-        }
-        let index = self
-            .points
-            .partition_point(|point| point.start <= offset)
-            .checked_sub(1)
-            .ok_or(RecoveryError::Pc)?;
-        let point = &self.points[index];
-        if offset >= point.end {
-            return Err(RecoveryError::Pc);
-        }
-        let layout = &self.layouts[point.layout as usize];
-        let mut result = layout.recover(point.pc, native, saved, self.target)?;
-        let mut clear = point.clear_vectors;
-        while clear != 0 {
-            let index = clear.trailing_zeros() as usize;
-            result.q[index].fill(0);
-            clear &= clear - 1;
-        }
-        if memory_fault
-            && point.memory
-            && let Some(register) = layout.fault_flags
-        {
-            result.flags = *native
-                .gpr
-                .get(usize::from(register))
-                .ok_or(RecoveryError::Register)?;
-            result.deferred = saved.deferred;
-            result
-                .materialize_flags()
-                .map_err(|_| RecoveryError::Flags)?;
-        }
-        Ok(result)
+        RecoveryTable::recover_from(
+            &self.points,
+            &self.layouts,
+            self.source.isa(),
+            self.target,
+            offset,
+            native,
+            saved,
+            memory_fault,
+        )
+        .map(|(frame, _)| frame)
     }
     pub fn instruction_count(&self) -> usize {
         self.instruction_count

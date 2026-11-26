@@ -39,7 +39,7 @@ impl Probe {
     }
 
     pub fn publish(&mut self, artifact: Artifact) -> Arc<Executable> {
-        self.arena.publish(Arc::new(artifact)).unwrap()
+        self.arena.publish(&artifact).unwrap()
     }
 
     pub fn run(&mut self, code: &Executable, state: &mut Frame) -> Stop {

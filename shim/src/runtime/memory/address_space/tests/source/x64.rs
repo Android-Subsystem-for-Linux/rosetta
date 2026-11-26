@@ -115,7 +115,7 @@ impl Fixture {
         let artifact = Compiler::compile_block(block, target).unwrap();
         crate::runtime::tests::capture(&artifact);
         let mut arena = Arena::new(65536).unwrap();
-        let code = arena.publish(Arc::new(artifact)).unwrap();
+        let code = arena.publish(&artifact).unwrap();
         let mut thread = ExecutionThread::new().unwrap();
         let mut state = Frame::new(Isa::X64);
         state.pc = entry;

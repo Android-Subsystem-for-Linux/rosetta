@@ -85,10 +85,7 @@ fn capture_child() {
     } else {
         artifact
     });
-    let executable = Arena::new(65536)
-        .unwrap()
-        .publish(Arc::clone(&artifact))
-        .unwrap();
+    let executable = Arena::new(65536).unwrap().publish(&artifact).unwrap();
     let mut state = initial(artifact.source().isa());
     // 与 Registration::execute 相同的入场契约：没有跳转表时使用空查找缓存。
     state.lookup = crate::runtime::native::LookupCache::empty();

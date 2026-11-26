@@ -183,16 +183,37 @@ impl Registration {
             return true;
         }
         slot.active.store(std::ptr::null_mut(), Ordering::Release);
+        // SAFETY: active 已撤下，当前 handler 独占本次调用的栈槽与内核 ucontext。
+        unsafe { Self::interrupt_active(active, raw, owner) };
+        true
+    }
+
+    #[cold]
+    #[inline(never)]
+    unsafe fn interrupt_active(
+        active: &Active,
+        raw: &mut libc::ucontext_t,
+        owner: Option<(&Executable, u32)>,
+    ) {
         let mut context = SignalContext::new(raw);
-        if let Some((executable, offset)) = owner
-            // SAFETY: 当前执行者与信号现场在同线程恢复期间保持存活。
-            && let Err(error) = unsafe { active.recover(&mut context, executable, offset, false) }
-        {
-            // SAFETY: active已经撤下，当前handler独占本次调用的错误槽。
-            unsafe { *active.failed.get() = Some(error) };
+        if let Some((executable, offset)) = owner {
+            // SAFETY: active 已经撤下，当前 handler 独占本次调用的栈槽；
+            // 只捕获定长寄存器现场，不在信号栈内分配或解码恢复表。
+            match context.capture() {
+                Ok(native) => unsafe {
+                    *active.pending.get() = Some(PendingRecovery {
+                        executable,
+                        offset,
+                        native,
+                        kind: RecoveryKind::Interrupt,
+                    });
+                },
+                Err(error) => unsafe {
+                    *active.failed.get() = Some(SignalFailure::Context(error));
+                },
+            }
         }
         // SAFETY: host保存区仍归被暂停的调用，按同一Frame重定向至固定离场入口。
         unsafe { active.redirect(&mut context, true) };
-        true
     }
 }

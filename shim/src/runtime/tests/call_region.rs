@@ -52,7 +52,7 @@ fn program(multiple: bool, register: u8, stack_return: bool) -> Vec<u32> {
 }
 
 fn publish(arena: &mut Arena, artifact: Artifact) -> Arc<Executable> {
-    arena.publish(Arc::new(artifact)).unwrap()
+    arena.publish(&artifact).unwrap()
 }
 
 fn initial(pc: u64, flags: u64) -> Frame {

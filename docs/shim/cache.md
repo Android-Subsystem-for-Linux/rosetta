@@ -2,7 +2,7 @@
 
 [shim 概览](overview.md) · [Hosted 执行](hosted.md) · [代码一致性](coherence.md) · [术语表](../guide/glossary.md)
 
-持久缓存命中可以省掉编译，但不能省掉本进程的代码发布和来源核对。已准入的进程内产物直接执行，直到[失效事件](coherence.md#源码一致性)撤销其入口。Artifact 是不可变的翻译产物，Arena 是存放可执行机器码的内存区；持久缓存只保存可重用的 Artifact，不保存活线程或映射。
+持久缓存命中可以省掉编译，但不能省掉本进程的代码发布和来源核对。已准入的进程内产物直接执行，直到[失效事件](coherence.md#源码一致性)撤销其入口。Artifact 是编译和 L2 持久缓存的不可变翻译产物；发布到本进程 Arena 后只驻留精简的 L1 `Executable`（机器码只存一份在 Arena，主源码段与紧凑编码的恢复表拼在同一块缓冲区，按需才在普通栈上解码恢复），不保存活线程或映射。
 
 Source 保存实际译码的 guest 字节，Target 保存编译条件；group 把兼容条件相同的磁盘包归到一组。这里的 deferred 是尚未补齐的区域边，和 x64 延迟标志不是同一份数据。
 
@@ -32,7 +32,7 @@ flowchart TB
 | 复用键 | `Code.entries` 以 `(入口 PC, ISA)` 为键，入口可位于来源中部；同一 PC 的 A64/x64 产物分别有 owner |
 | 准入 | 尚未准入的产物逐段核对 READ/EXEC 与精确字节，再写入原生索引；已准入入口直接复用 |
 | 缺边 | 独占活动路径可发布已知子图并记录缺边；缺边变为可读时撤销并重建。普通区域不登记缺边 |
-| Arena | 每实例 64 MiB 双映射代码区，追加发布。满额时取得写许可、排空执行者，清空索引、entries 与已撤销产物，把分配点退回常驻取码探针之后，再按需重新编译（与 QEMU 的 tb_flush 相同）；这是代码区的整体回收方式。单个产物超过整个代码区才报错 |
+| Arena | 每实例 24 MiB 双映射代码区（L1），追加发布。满额或空闲归还（整窗 `munmap`）时取得写许可、排空执行者，清空索引、entries 与已撤销产物，把分配点退回常驻取码探针之后，对未用代码页执行 `fallocate(FALLOC_FL_PUNCH_HOLE \| FALLOC_FL_KEEP_SIZE)`、对未用 owner 页执行 `MADV_DONTNEED`，并唤醒执行线程清空冷恢复 LRU 与执行 `mi_collect(true)` 把堆页归还内核，随后按需从共享 L2 持久缓存回填或重新编译（与 QEMU 的 tb_flush 相同）；这是代码区的整体回收方式。单个产物超过整个代码区才报错 |
 
 磁盘包命中后，executor 在本进程 Arena 发布产物，并逐段核对实际来源。持久缓存是 `<dataDir>/code_cache/shim/` 下的文件，由 Rust 直接读写，同一 App 的 executor 共享，不经 Kotlin。
 

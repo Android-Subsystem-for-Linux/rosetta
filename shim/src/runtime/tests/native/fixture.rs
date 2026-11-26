@@ -126,20 +126,19 @@ impl Fixture {
 
     pub fn install(&mut self, artifact: Artifact) -> Arc<Executable> {
         capture(&artifact);
-        let executable = self.arena.publish(Arc::new(artifact)).unwrap();
+        assert!(artifact.chain_offset().is_some());
+        let executable = self.arena.publish(&artifact).unwrap();
         self.owners.push(Arc::clone(&executable));
         let permit = self.control.enter().unwrap().unwrap();
-        assert!(executable.artifact().chain_offset().is_some());
-        for segment in executable.artifact().source().segments() {
-            assert!(unsafe { self.space.matches_code(segment.start(), segment.bytes()) });
+        for (start, bytes) in executable.source_segments() {
+            assert!(unsafe { self.space.matches_code(start, bytes) });
         }
         // Fixture owners and the permit implement the same lifetime as Code:
         // no map edits or owner removal can occur during this native call.
-        let isa = executable.artifact().source().isa();
         self.arena
             .admit(
-                isa,
-                executable.artifact().entry(),
+                executable.isa(),
+                executable.entry(),
                 executable.native_entry(),
             )
             .unwrap();

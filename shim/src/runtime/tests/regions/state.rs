@@ -4,7 +4,7 @@ use super::*;
 fn always_taken_branches_skip_dead_exclusive_instructions_in_one_entry() {
     for branch in [0x5400_006e, 0x5400_006f, 0xb400_007f, 0x3600_007f] {
         let code = region(0x1000, &[branch, 0xc85f_7c02, 0xc803_7c02, 0xd400_0001]);
-        assert_eq!(code.artifact().source().byte_len(), 8);
+        assert_eq!(code.source_byte_len(), 8);
         let mut state = frame(Isa::A64);
         state.pc = 0x1000;
         state.flags = 0x95c3_6a91;
@@ -39,8 +39,8 @@ fn forward_test_backward_body_stays_native_and_matches_complete_state() {
                     0xd400_0001,
                 ],
             );
-            assert_eq!(code.artifact().source().byte_len(), 24);
-            assert_eq!(code.artifact().source().segments().len(), 2);
+            assert_eq!(code.source_byte_len(), 24);
+            assert_eq!(code.source_segments().count(), 2);
             for count in [1, 2, 257] {
                 let mut state = frame(Isa::A64);
                 state.pc = 0x1000;
@@ -82,8 +82,8 @@ fn forward_test_backward_body_stays_native_and_matches_complete_state() {
 #[test]
 fn earlier_target_keeps_actual_entry_and_future_unsupported_is_only_taken() {
     let code = region(0x1010, &[0x9100_0c42, 0xd400_0001, 0, 0, 0x17ff_fffc]);
-    assert_eq!(code.artifact().entry(), 0x1010);
-    assert_eq!(code.artifact().source().start(), 0x1000);
+    assert_eq!(code.entry(), 0x1010);
+    assert_eq!(code.source_start(), 0x1000);
     let mut state = frame(Isa::A64);
     state.pc = 0x1010;
     let mut expected = state.clone();

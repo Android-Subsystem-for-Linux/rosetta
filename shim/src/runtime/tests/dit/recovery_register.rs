@@ -37,12 +37,12 @@ fn register_msr_recovers_before_preload_at_commit_and_after_commit() {
             let mut captured = 0;
             let mut unreachable = 0;
             for offset in (0..artifact.code().len()).step_by(4) {
-                let code = arena.publish(Arc::new(artifact.with_trap(offset))).unwrap();
+                let code = arena.publish(&artifact.with_trap(offset)).unwrap();
                 let mut state = before.clone();
                 let stop = unsafe { thread.run(&code, &mut state, 0) }.unwrap();
                 record(
                     &format!("msr-source-{register}-{initial}-{offset:04}"),
-                    code.artifact(),
+                    &code,
                     &format!("commit={commit} stop={stop:?}\nframe={state:#?}"),
                 );
                 match stop {

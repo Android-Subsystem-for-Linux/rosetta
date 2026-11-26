@@ -60,6 +60,7 @@ impl<'q> Thread<'q> {
             message,
             id,
             active: false,
+            collect_epoch: 0,
             frame: Frame::new(Isa::A64),
             _native_thread: PhantomData,
         };

@@ -83,11 +83,15 @@ impl Case {
         expected
     }
 
-    fn caller(fixture: &mut Fixture) -> Arc<Executable> {
+    fn caller_bytes() -> Vec<u8> {
         // cmp rax,1; jmp CALLEE：产生不同于入口 RFLAGS 的记录，再跨产物消费。
         let mut bytes = vec![0x48, 0x83, 0xf8, 0x01, 0xe9];
         bytes.extend(((CALLEE as i64 - (CALLER + 9) as i64) as i32).to_le_bytes());
-        fixture.publish_x64(CALLER, &bytes)
+        bytes
+    }
+
+    fn caller(fixture: &mut Fixture) -> Arc<Executable> {
+        fixture.publish_x64(CALLER, &Self::caller_bytes())
     }
 }
 
@@ -108,8 +112,12 @@ fn chained_flag_consumers_recover_each_native_word_with_the_incoming_record() {
         let input = case.input(&fixture);
         let before = case.compared(&input);
         let after = case.completed(&input);
-        let target = fixture.publish_x64(CALLEE, case.bytes);
-        let artifact = target.artifact();
+        fixture.publish_x64(CALLEE, case.bytes);
+        let artifact = Compiler::compile(
+            Source::new(Isa::X64, CALLEE, case.bytes.to_vec()).unwrap(),
+            target(),
+        )
+        .unwrap();
         let mut actual = input.clone();
         let stop = fixture.execute(&caller, &mut actual);
         // 低层 execute 可保留延迟表示；这里比较架构标志而非记录的存储形态。
@@ -200,11 +208,15 @@ fn every_x64_exit_word_recovers_the_predecessors_flags() {
         return;
     }
     let mut fixture = Fixture::new();
-    let caller = Case::caller(&mut fixture);
+    let _caller = Case::caller(&mut fixture);
     fixture.publish_x64(CALLEE, &[0x90]);
     let input = CASES[0].input(&fixture);
     let expected = CASES[0].compared(&input);
-    let artifact = caller.artifact();
+    let artifact = Compiler::compile(
+        Source::new(Isa::X64, CALLER, Case::caller_bytes()).unwrap(),
+        target(),
+    )
+    .unwrap();
     let mut captured = 0;
     let mut unreached = 0;
     for point in artifact

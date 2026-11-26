@@ -34,7 +34,7 @@ fn entry_loads_guest_dit_before_any_guest_pstate_write() {
                 state.entry = 0;
                 record(
                     &format!("{name}-host{host_dit:x}"),
-                    code.artifact(),
+                    &code,
                     &format!("output={output:x?}\nframe={state:#?}"),
                 );
                 assert_eq!(restored.0, original.0);

@@ -140,7 +140,7 @@ fn drive(
     for boundary in 0..=boundaries {
         let code = snippets
             .iter()
-            .find(|code| code.artifact().entry() == state.pc)
+            .find(|code| code.entry() == state.pc)
             .unwrap_or_else(|| panic!("unmapped test snippet pc={:#x}", state.pc));
         let stop = fixture.execute(code, state);
         if boundary == boundaries {

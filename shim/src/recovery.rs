@@ -149,6 +149,8 @@ pub enum RecoveryError {
     Pc,
     #[error("非法的执行出口描述")]
     Exit,
+    #[error("紧凑恢复表编码损坏")]
+    Encoding,
 }
 
 impl Layout {

@@ -14,24 +14,16 @@ impl Code {
     /// 与 AddressSpace::matches_code 相同；生产调用来自已完成 BirthMask::execution
     /// 和 ExecutionThread 登记的 native 循环，持有执行许可或暂停编辑权。
     pub(in super::super) unsafe fn runnable(space: &AddressSpace, code: &Executable) -> bool {
-        let source = code.artifact().source();
-        if space
-            .execution_entry(code.artifact().entry(), source.isa())
-            .ok()
-            != Some(source.execution_entry())
-        {
+        if space.execution_entry(code.entry(), code.isa()).ok() != Some(code.execution_entry()) {
             return false;
         }
-        source
-            .segments()
-            .iter()
-            .all(|segment| unsafe { space.matches_code(segment.start(), segment.bytes()) })
-            && source
-                .reads()
-                .segments()
+        code.source_segments()
+            .all(|(start, bytes)| unsafe { space.matches_code(start, bytes) })
+            && code
+                .source_reads()
                 .iter()
                 .all(|segment| unsafe { space.matches_data(segment.start(), segment.bytes()) })
-            && !code.artifact().deferred().iter().any(|&pc| {
+            && !code.deferred().iter().any(|&pc| {
                 !space.is_execution_mapping(pc).unwrap_or(false)
                     // SAFETY: 调用方持有地址空间执行许可，已放行同步信号。
                     && unsafe { space.code_readable(pc) }
@@ -63,9 +55,9 @@ impl Code {
         if let Some(code) = self.entries.remove(&(entry, isa)) {
             self.arena.withdraw(isa, entry, code.native_entry());
             self.admitted.remove(&(entry, isa));
-            for segment in code.artifact().source().segments() {
-                let first = segment.start() / AddressSpace::PAGE_SIZE;
-                let last = (segment.end() - 1) / AddressSpace::PAGE_SIZE;
+            for (start, bytes) in code.source_segments() {
+                let first = start / AddressSpace::PAGE_SIZE;
+                let last = (start + bytes.len() as u64 - 1) / AddressSpace::PAGE_SIZE;
                 self.rewritten
                     .extend((first..=last).map(|page| page * AddressSpace::PAGE_SIZE));
             }
@@ -95,16 +87,11 @@ impl Code {
     /// 折叠了 range 内数据的产物只在读到的字节确已改变时撤下。
     pub(in super::super) fn unadmit_written(&mut self, space: &AddressSpace, range: Range<u64>) {
         let changed = |code: &Arc<Executable>| {
-            code.artifact()
-                .source()
-                .reads()
-                .segments()
-                .iter()
-                .any(|segment| {
-                    !space
-                        .read_source_bytes(segment.start(), segment.bytes().len())
-                        .is_ok_and(|bytes| bytes == segment.bytes())
-                })
+            code.source_reads().iter().any(|segment| {
+                !space
+                    .read_source_bytes(segment.start(), segment.bytes().len())
+                    .is_ok_and(|bytes| bytes == segment.bytes())
+            })
         };
         let withdrawn: Vec<_> = self
             .admitted_overlapping(range.clone())
@@ -196,24 +183,17 @@ impl Code {
     }
 
     fn reads_in(code: &Executable, range: Range<u64>) -> bool {
-        code.artifact()
-            .source()
-            .reads()
-            .segments()
+        code.source_reads()
             .iter()
             .any(|segment| segment.start() < range.end && segment.end() > range.start)
     }
 
     /// 产物的来源字节、折叠的数据或延迟边是否落在 range 内。
     pub(in super::super) fn depends_on(code: &Executable, range: Range<u64>) -> bool {
-        code.artifact()
-            .source()
-            .segments()
-            .iter()
-            .any(|segment| segment.start() < range.end && segment.end() > range.start)
+        code.source_segments()
+            .any(|(start, bytes)| start < range.end && start + bytes.len() as u64 > range.start)
             || Self::reads_in(code, range.clone())
             || code
-                .artifact()
                 .deferred()
                 .iter()
                 .any(|&pc| pc < range.end && pc.saturating_add(4) > range.start)
@@ -228,12 +208,11 @@ impl Code {
     ) -> Vec<(u64, Isa)> {
         Self::overlapping(&self.entries, range)
             .filter(|(_, code)| {
-                let source = code.artifact().source();
-                !source.segments().iter().all(|segment| {
+                !code.source_segments().all(|(start, expected)| {
                     space
-                        .read_source_bytes(segment.start(), segment.bytes().len())
-                        .is_ok_and(|bytes| segment.bytes() == bytes)
-                }) || Self::deferred_ready(space, code.artifact().deferred())
+                        .read_source_bytes(start, expected.len())
+                        .is_ok_and(|bytes| expected == &*bytes)
+                }) || Self::deferred_ready(space, code.deferred())
             })
             .map(|(&key, _)| key)
             .collect()

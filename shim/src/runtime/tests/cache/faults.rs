@@ -53,8 +53,8 @@ fn inaccessible_cache_addresses_match_native_faults_and_restore_guest_state() {
                     (fault.signal(), fault.address(), state.pc),
                     (libc::SIGSEGV, logical, PC)
                 );
-                let point = code
-                    .artifact()
+                let recovery = code.decode_recovery().unwrap();
+                let point = recovery
                     .state_points()
                     .iter()
                     .find(|point| point.memory)

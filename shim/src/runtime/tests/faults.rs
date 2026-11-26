@@ -97,7 +97,7 @@ fn x64_fault_materializes_flags_and_resumes_without_repeating_arithmetic() {
     let source = Source::new(Isa::X64, state.pc, &[0x48, 0x8b, 0x11, 0x0f, 0x05][..]).unwrap();
     let resume = Arena::new(65536)
         .unwrap()
-        .publish(Arc::new(Compiler::compile(source, target()).unwrap()))
+        .publish(&Compiler::compile(source, target()).unwrap())
         .unwrap();
     assert_eq!(
         unsafe { thread.run(&resume, &mut state, memory as u64) }.unwrap(),
@@ -146,7 +146,7 @@ fn concurrent_faults_keep_thread_identity_across_registration_lifetimes() {
         )
         .unwrap();
     }
-    let code = Arc::new(Arena::new(65536).unwrap().publish(artifact).unwrap());
+    let code = Arc::new(Arena::new(65536).unwrap().publish(&artifact).unwrap());
     for wave in 0..2 {
         let barrier = Arc::new(std::sync::Barrier::new(130));
         let mut threads = Vec::new();

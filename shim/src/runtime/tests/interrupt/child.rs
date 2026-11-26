@@ -35,7 +35,7 @@ pub(super) fn run(case: Case) -> ! {
         std::process::id(),
         unsafe { libc::syscall(libc::SYS_gettid) },
         code_start,
-        code_start + code.artifact().code().len() as u64,
+        code_start + code.code_len() as u64,
         ranges[0].1,
         ranges[0].2,
         ranges[1].1,
@@ -93,7 +93,7 @@ pub(super) fn run(case: Case) -> ! {
         }
     }
     let mut pending_expected = current.clone();
-    pending_expected.pc = nop.artifact().source().start();
+    pending_expected.pc = nop.source_start();
     assert_eq!(
         dit::execute(
             case,
@@ -119,7 +119,7 @@ pub(super) fn run(case: Case) -> ! {
         Stop::Boundary(ExitKind::Fallthrough)
     );
     let mut expected = pending_expected;
-    expected.pc = nop.artifact().source().end();
+    expected.pc = nop.source_end();
     case.check(&current, &expected, "acknowledged NOP completes");
     assert_eq!(message.load(Ordering::Acquire), PREP);
     assert!(!execution.acknowledge_interrupt().unwrap());

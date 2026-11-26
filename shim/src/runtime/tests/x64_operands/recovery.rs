@@ -220,7 +220,7 @@ fn every_reachable_register_word_recovers_a_complete_before_or_after_instruction
         for offset in (0..artifact.code().len()).step_by(4) {
             let trapped = artifact.with_trap(offset);
             capture(&trapped);
-            let code = arena.publish(Arc::new(trapped)).unwrap();
+            let code = arena.publish(&trapped).unwrap();
             let mut state = case.before.clone();
             // SAFETY: Only the finite register fragment contains BRK; there is no guest memory.
             match unsafe { thread.run(&code, &mut state, 0) }.unwrap() {
@@ -264,7 +264,7 @@ fn every_reachable_memory_word_recovers_committed_data_without_repeating_the_acc
             let expected = case.expected(&before, value);
             let mut data = memory.to_vec();
             let mut state = before.clone();
-            let code = arena.publish(Arc::new(artifact.with_trap(offset))).unwrap();
+            let code = arena.publish(&artifact.with_trap(offset)).unwrap();
             // SAFETY: The aligned array owns the full transfer; only the generated word is trapped.
             match unsafe { thread.run(&code, &mut state, base) }.unwrap() {
                 Stop::Fault(fault) => {

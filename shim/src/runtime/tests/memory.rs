@@ -102,7 +102,7 @@ impl Harness {
         self.count += 1;
         self.code.extend_from_slice(artifact.code());
         self.source.extend_from_slice(&word.to_le_bytes());
-        self.arena.publish(Arc::new(artifact)).unwrap()
+        self.arena.publish(&artifact).unwrap()
     }
 
     fn execute(&mut self, word: u32, frame: &mut Frame, memory: &mut [u8]) -> Stop {

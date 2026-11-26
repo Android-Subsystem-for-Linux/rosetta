@@ -5,7 +5,7 @@ use std::{
     io,
     sync::{
         Mutex, RwLock, RwLockReadGuard,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
 };
 
@@ -17,6 +17,8 @@ const PAUSE: u32 = 2;
 #[derive(Default)]
 pub struct RunControl {
     command: AtomicU32,
+    /// 代码区回收后递增，通知执行线程各自回收其 mimalloc 线程堆与冷恢复缓存。
+    collect_epoch: AtomicU64,
     execution: RwLock<()>,
     edit: Mutex<()>,
 }
@@ -33,6 +35,20 @@ impl RunControl {
 
     pub fn is_paused_or_stopping(&self) -> bool {
         self.command.load(Ordering::Acquire) != 0
+    }
+
+    pub(in crate::runtime) fn request_collect(&self) {
+        self.collect_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    pub(in crate::runtime) fn take_collect(&self, seen: &mut u64) -> bool {
+        let current = self.collect_epoch.load(Ordering::Acquire);
+        if current != *seen {
+            *seen = current;
+            true
+        } else {
+            false
+        }
     }
 
     /// STOP 永不复位；同时唤醒暂停等待者，不能依赖下一次恢复。

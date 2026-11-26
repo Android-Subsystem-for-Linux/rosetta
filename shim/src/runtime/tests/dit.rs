@@ -60,20 +60,22 @@ fn compile(words: &[u32]) -> Artifact {
     Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap(), target).unwrap()
 }
 
-fn record(name: &str, artifact: &Artifact, observation: &str) {
+fn record(name: &str, code: &Executable, observation: &str) {
     if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
         let directory = std::path::Path::new(&directory);
         std::fs::create_dir_all(directory).unwrap();
         let stem = format!("dit-{}-{name}", std::process::id());
-        capture_source(artifact.source(), &directory.join(&stem));
-        std::fs::write(directory.join(format!("{stem}.code")), artifact.code()).unwrap();
+        let source = code.source_for_test();
+        let recovery = code.decode_recovery().unwrap();
+        capture_source(&source, &directory.join(&stem));
+        std::fs::write(directory.join(format!("{stem}.code")), code.code_bytes()).unwrap();
         std::fs::write(
             directory.join(format!("{stem}.points")),
             format!(
                 "target={:?}\n{:#?}\n{:#?}\n{observation}",
-                artifact.target(),
-                artifact.state_points(),
-                artifact.layouts()
+                code.target(),
+                recovery.state_points(),
+                recovery.layouts()
             ),
         )
         .unwrap();
@@ -82,8 +84,9 @@ fn record(name: &str, artifact: &Artifact, observation: &str) {
 
 fn publish(arena: &mut Arena, name: &str, words: &[u32]) -> Arc<Executable> {
     let artifact = compile(words);
-    record(name, &artifact, "");
-    arena.publish(Arc::new(artifact)).unwrap()
+    let code = arena.publish(&artifact).unwrap();
+    record(name, &code, "");
+    code
 }
 
 fn msr_immediate(immediate: u32) -> u32 {

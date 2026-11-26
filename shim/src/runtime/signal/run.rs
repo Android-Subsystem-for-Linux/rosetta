@@ -38,7 +38,7 @@ impl Registration {
         if !exclusive {
             self.atomic.enter()?;
         }
-        let target = executable.artifact.target();
+        let target = executable.target();
         // gate 可在本次调用内切换 ISA：入场方式只由 A64 目标的 DIT 决定，x64
         // 入场时 DIT 取 RFLAGS 第 24 位（恒 0），离场后的 PSTATE 按最终 ISA 合并。
         let dit = target.guest_a64().dit();
@@ -50,7 +50,7 @@ impl Registration {
             mapping: Arc::as_ptr(&executable.mapping),
             dit,
             frame,
-            fault: UnsafeCell::new(None),
+            pending: UnsafeCell::new(None),
             failed: UnsafeCell::new(None),
         };
         let entry = NativeControl {
@@ -69,12 +69,17 @@ impl Registration {
         if let Some(error) = unsafe { *active.failed.get() } {
             return Err(io::Error::other(error));
         }
-        let error = slot.error.load(Ordering::Acquire);
+        // SAFETY: 本线程仍处于外层调用的执行许可内，pending.executable 指向活产物。
+        let fault = if let Some(pending) = unsafe { (*active.pending.get()).take() } {
+            unsafe { self.finish_recovery(pending, frame) }.map_err(io::Error::other)?
+        } else {
+            None
+        };
+        let error = self.slot().error.load(Ordering::Acquire);
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error));
         }
-        // SAFETY: 与failed相同，当前线程独占已经停止的调用结果。
-        if let Some(fault) = unsafe { *active.fault.get() } {
+        if let Some(fault) = fault {
             return Ok(Some(Stop::Fault(fault)));
         }
         if pstate == asm::INTERRUPTED {

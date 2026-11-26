@@ -11,18 +11,19 @@ fn sending_during_detach_and_the_live_exit_tail_never_calls_the_old_handler() {
     let fixture = Fixture::new();
     Fixture::warm();
     let before = Fixture::descriptors();
+    let code = executable(Isa::A64, &0xd503_201fu32.to_le_bytes());
     let mut total_sent = 0;
     for iteration in 0..16 {
         let (ready, receive) = mpsc::sync_channel(0);
         let (retire, retiring) = mpsc::sync_channel(0);
         let (detached, detached_receive) = mpsc::sync_channel(0);
         let (exit, exiting) = mpsc::sync_channel(0);
+        let code = Arc::clone(&code);
         let worker = thread::spawn(move || {
             Fixture::set_blocked(libc::SIGCHLD, true);
             let (mut execution, wake) = ExecutionThread::new_with_wake().unwrap();
             ready.send(wake).unwrap();
             retiring.recv().unwrap();
-            let code = executable(Isa::A64, &0xd503_201fu32.to_le_bytes());
             let mut state = frame(Isa::A64);
             // SAFETY: NOP片段无guest访存；真实并发通知可以在入场前或执行中退出。
             let stop = unsafe { execution.run(&code, &mut state, 0) }.unwrap();

@@ -15,7 +15,7 @@ mod registers;
 mod shadow;
 mod vector;
 
-pub use artifact::{Artifact, ExitSlot, GuestPcRelocation, StatePoint};
+pub use artifact::{Artifact, ExitSlot, GuestPcRelocation, RecoveryTable, StatePoint};
 
 use crate::{
     frontend::{self, DecodeError},

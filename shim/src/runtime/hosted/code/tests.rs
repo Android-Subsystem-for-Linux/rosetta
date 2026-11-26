@@ -84,8 +84,8 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
         .unwrap();
     assert!(!Arc::ptr_eq(&original, &changed));
     assert!(Arc::ptr_eq(&changed, &code.get(0x1ffc, Isa::A64).unwrap()));
-    assert_eq!(original.artifact().source().segments()[0].bytes(), nop);
-    assert_eq!(changed.artifact().source().segments()[0].bytes(), add);
+    assert_eq!(original.source_segments().next().unwrap().1, nop);
+    assert_eq!(changed.source_segments().next().unwrap().1, add);
     let pause = control.suspend(|| Ok(())).unwrap();
     segments::words(&space, 0x1ffc, &[0xd503_201f]);
     unsafe { code.validate(&space, 0x1ffc, Isa::A64) };
@@ -95,9 +95,9 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     let crossing = code
         .publish(Block::linear(crossing, features).unwrap())
         .unwrap();
-    assert_eq!(crossing.artifact().source().end(), 0x2004);
+    assert_eq!(crossing.source_end(), 0x2004);
     assert_eq!(
-        crossing.artifact().source().segments()[0].bytes(),
+        crossing.source_segments().next().unwrap().1,
         [nop, nop].concat()
     );
 }
@@ -123,8 +123,8 @@ fn entry_in_the_middle_is_the_cache_key() {
         panic!("the provided source covers its backward branch");
     };
     let executable = code.publish(block).unwrap();
-    assert_eq!(executable.artifact().source().start(), 0x1000);
-    assert_eq!(executable.artifact().entry(), 0x1008);
+    assert_eq!(executable.source_start(), 0x1000);
+    assert_eq!(executable.entry(), 0x1008);
     assert!(code.get(0x1000, Isa::A64).is_none());
     assert!(Arc::ptr_eq(
         &executable,
@@ -160,8 +160,8 @@ fn persistent_candidates_distinguish_entries_within_the_same_source() {
     let first = code.publish(first).unwrap();
     code.cache.flush();
     let second = code.publish(second).unwrap();
-    assert_eq!(first.artifact().entry(), 0x1000);
-    assert_eq!(second.artifact().entry(), 0x1010);
+    assert_eq!(first.entry(), 0x1000);
+    assert_eq!(second.entry(), 0x1010);
     code.cache.flush();
     assert_eq!(code.cache.len(), 2);
 }
@@ -184,7 +184,7 @@ fn rewritten_pages_bypass_the_persistent_cache() {
     assert_eq!(code.cache.len(), 1);
     code.revoke(0x1000, Isa::A64);
     let replacement = code.publish(block(2)).unwrap();
-    assert_eq!(replacement.artifact().entry(), 0x1000);
+    assert_eq!(replacement.entry(), 0x1000);
     code.cache.flush();
     assert_eq!(code.cache.len(), 1);
 }
@@ -235,7 +235,7 @@ fn partial_source_keeps_missing_edges_in_the_published_artifact() {
     )
     .unwrap();
     let executable = code.publish(block).unwrap();
-    assert_eq!(executable.artifact().deferred(), [0x2000]);
+    assert_eq!(executable.deferred(), [0x2000]);
     assert!(Arc::ptr_eq(
         &executable,
         &code.get(0x1ffc, Isa::A64).unwrap()
@@ -320,7 +320,7 @@ fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_ca
     let expected = target
         .with_x64_fast_nan(false)
         .with_x64_fast_round(X64FastRound::Precise);
-    assert_eq!(recompiled.artifact().target(), expected);
+    assert_eq!(recompiled.target(), expected);
     code.cache.flush();
     assert_eq!(code.cache.len(), cached);
 }
@@ -341,7 +341,7 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
     let expected = cached.code().to_vec();
     {
         let cache = Cache::start(target, directory.path()).unwrap();
-        cache.store(Arc::new(cached));
+        cache.store(cached);
         cache.flush();
     }
     let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
@@ -349,5 +349,5 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
     let published = code
         .publish(Block::linear(source, features).unwrap())
         .unwrap();
-    assert_eq!(published.artifact().code(), expected);
+    assert_eq!(published.code_bytes(), expected);
 }

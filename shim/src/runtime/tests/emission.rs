@@ -36,18 +36,14 @@ pub(super) fn capture(artifact: &Artifact) {
 pub(super) fn capture_published(executable: &Executable) {
     if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
         let index = INDEX.load(Ordering::Relaxed) - 1;
-        let stem = format!(
-            "{}-{index:02}-{:?}",
-            std::process::id(),
-            executable.artifact().source().isa()
-        );
+        let stem = format!("{}-{index:02}-{:?}", std::process::id(), executable.isa());
         let address = executable.mapping.execute.as_ptr() as usize + executable.offset;
         std::fs::write(
             std::path::Path::new(&directory).join(format!("{stem}.address")),
             format!(
                 "entry={:#x}\naddress={address:#x}\ncode_len={}\n",
-                executable.artifact().entry(),
-                executable.artifact().code().len()
+                executable.entry(),
+                executable.code_len()
             ),
         )
         .unwrap();

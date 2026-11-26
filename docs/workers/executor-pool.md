@@ -24,8 +24,8 @@ flowchart TB
 | 所有权 | 每个 sentry/platform 独立池；executor 固定属于该 sentry，不跨容器、不跨角色复用活进程 |
 | 规模 | 活跃实例按需求创建；清理完成的存活实例按自适应目标保留，目标为并发峰值的一半向上取整（下限 1、上限 4，保证单父进程串行 fork+exec 的 peak=3 保留 2 个空闲实例），超出目标的实例在归还时立即退役；空闲实例满 45 s 退役，最近归还的一个保留到 90 s，池清空后峰值归零；仍占用统一的 512 个 Worker 组件 |
 | 保留 | WorkerId、角色、出生配置、窗口、线程及已安装 seccomp、原共享区、本容器 D-Bus；已交付映射文件的闲置引用（见[映射文件](../ipc/mapping-cache.md#批量退役与结束)） |
-| 清理 | guest 映射、关联的翻译产物入口、寄存器/TLS/信号；新 Context 沿初始化路径恢复完整现场 |
-| 机制 | unmap/mprotect 与执行端代码范围失效；不扫描全窗口 |
+| 清理 | guest 映射、关联的翻译产物入口、寄存器/TLS/信号；整窗 `unmap` 时同时清空执行端 L1 代码区（对未用代码页打洞释放物理页）并通知执行线程清空冷恢复 LRU、执行 `mi_collect(true)` 归还堆页；新 Context 沿初始化路径恢复完整现场，热代码按需从共享 L2 持久缓存回填 |
+| 机制 | unmap/mprotect 与执行端代码范围失效；整窗 `unmap`（`addr=0, len>=capacity`）触发整体 L1 回收，无需新增协议字段，不扫描全窗口 |
 | 存储/调度 | Active/Cleaning/Idle/Retiring 在 sentry 内存，借出/归还不调用 Supervisor、不写 Room、不重新 attach；`ISentry.executorUsage()` 按需给出快照 |
 
 “空闲”表示暂无 guest MemoryManager；这个进程仍活着、仍占 Worker 组件、仍有重要绑定和 PSS。池与子绑定生命周期必须一致，不能因为进入 available 就释放组件。清理无法证明完整、控制链不确定或死亡时直接退役（[systrap 边界](../gvisor/systrap.md#规则)）。

@@ -24,8 +24,8 @@ fn defined_memory_fault_state_preserves_full_guest_pstate_on_public_entry() {
             let mut state = input(opaque);
             state.gpr[1] = 32; // load 的目的也是 base，原值是架构 defined 状态。
             let expected = state.clone();
-            let memory: Vec<_> = code
-                .artifact()
+            let recovery = code.decode_recovery().unwrap();
+            let memory: Vec<_> = recovery
                 .state_points()
                 .iter()
                 .filter(|point| point.memory)

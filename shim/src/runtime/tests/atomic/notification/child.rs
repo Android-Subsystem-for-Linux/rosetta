@@ -34,8 +34,8 @@ pub(super) fn run(variant: u8) -> ! {
     let expected = fixture.completed(case.after(&state, INITIAL), PC + 4);
     let message = AtomicU32::new(PREP);
     let start = code.mapping.execute.as_ptr() as u64 + code.offset as u64;
-    let access = code
-        .artifact()
+    let recovery = code.decode_recovery().unwrap();
+    let access = recovery
         .state_points()
         .iter()
         .find(|point| point.memory)

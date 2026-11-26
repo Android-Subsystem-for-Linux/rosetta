@@ -28,8 +28,9 @@ fn all_gprs_live_force_q_lanes_without_leaking_vectors_or_virtual_tls() {
         words.extend((0..31).map(|register| 0xaa1f_001f | (register << 5)));
         let code = Fixture::code(&words);
         Fixture::assert_lanes(&code);
+        let recovery = code.decode_recovery().unwrap();
         assert!(
-            code.artifact()
+            recovery
                 .layouts()
                 .iter()
                 .any(|layout| !layout.tls.is_empty())

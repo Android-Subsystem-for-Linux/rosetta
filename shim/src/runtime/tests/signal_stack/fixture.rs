@@ -78,7 +78,7 @@ impl Fixture {
             )
             .unwrap();
         }
-        Arena::new(65536).unwrap().publish(artifact).unwrap()
+        Arena::new(65536).unwrap().publish(&artifact).unwrap()
     }
 }
 
