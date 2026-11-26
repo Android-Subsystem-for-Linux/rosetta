@@ -12,13 +12,11 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.core.ExecutorRole
-import com.github.rosetta.core.IContainerListener
+import com.github.rosetta.core.ISentryListener
 import com.github.rosetta.core.ISupervisor
 import com.github.rosetta.core.SentryRole
 import com.github.rosetta.core.SupervisorDatabase
 import com.github.rosetta.core.SupervisorService
-import com.github.rosetta.core.parcel.ContainerInfo
-import com.github.rosetta.core.parcel.ContainerParams
 import com.github.rosetta.core.parcel.ProcessState
 import com.github.rosetta.core.parcel.RoleKey
 import com.github.rosetta.core.parcel.WorkerDescription
@@ -54,16 +52,13 @@ class ProcessDatabaseTest {
                 RoleKey("sentry"),
                 SentryRole.Arguments("test", "{\"args\":[\"quote\\\"\",\"snowman\\u2603\"]}"),
             ),
-            WorkerLaunch(executor, RoleKey("executor"), ExecutorRole.Arguments(owner, 2)),
+            WorkerLaunch(executor, RoleKey("executor"), ExecutorRole.Arguments(2)),
         )
         try {
             var store = database.workerStore(context)
-            database.transaction {
-                database.containers().insert(SupervisorDatabase.ContainerRow("test", "{}"))
-                births.forEach { store.reserve(it, listOf("worker0", "worker1", "worker2")) }
-                database.sentries().insert(SupervisorDatabase.SentryRow(owner, "test"))
-                database.executors().insert(SupervisorDatabase.ExecutorRow(executor, owner))
-            }
+            val components = listOf("worker0", "worker1", "worker2")
+            store.reserve(births[0], components, null, "test")
+            store.reserve(births[1], components, owner, null)
             assertEquals(births, store.all().map { it.launch })
             assertJsonEncoding(database, births)
             assertEquals(2, store.all().size)
@@ -78,7 +73,8 @@ class ProcessDatabaseTest {
             assertEquals(births, store.all().map { it.launch })
             assertEquals(ProcessState.READY, store.get(executor)?.state)
             assertEquals("birth", store.get(executor)?.instanceToken)
-            assertEquals(owner, database.executors().get(executor)?.ownerSentryId)
+            assertEquals(owner, store.get(executor)?.parent)
+            assertEquals(owner, store.named("test")?.id)
 
             store.stopping(executor)
             assertTrue(store.dead(executor, executorComponent))
@@ -86,11 +82,11 @@ class ProcessDatabaseTest {
             val generic = WorkerLaunch(
                 WorkerId(UUID.randomUUID().toString()),
                 RoleKey("executor"),
-                ExecutorRole.Arguments(owner, 2),
+                ExecutorRole.Arguments(2),
             )
-            assertEquals("worker2", store.reserve(generic, listOf("worker2")))
+            assertEquals("worker2", store.reserve(generic, listOf("worker2"), null, null))
             assertEquals(generic, store.get(generic.id)?.launch)
-            assertNull(database.executors().get(generic.id))
+            assertNull(store.get(generic.id)?.parent)
         } finally {
             database.close()
             directory.deleteRecursively()
@@ -112,11 +108,10 @@ class ProcessDatabaseTest {
             requireNotNull(database.workers().get(births[1].id)).argumentsJson,
         )
         assertEquals(2, executor.nativeThreads)
-        assertEquals(births[0].id, executor.ownerSentryId)
     }
 
     @Test
-    fun deviceBootRetiresWorkersWithoutErasingBusinessData() = runBlocking(Dispatchers.IO) {
+    fun deviceBootRetiresWorkers() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "worker-boot-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory)
@@ -124,21 +119,16 @@ class ProcessDatabaseTest {
         val owner = WorkerId(UUID.randomUUID().toString())
         try {
             assertEquals(false, database.enterDeviceBoot(10))
-            database.transaction {
-                database.containers().insert(SupervisorDatabase.ContainerRow("test", "{}"))
-                database.workerStore(context).reserve(
-                    WorkerLaunch(owner, RoleKey("sentry"), SentryRole.Arguments("test", "{}")),
-                    listOf("worker0"),
-                )
-                database.sentries().insert(SupervisorDatabase.SentryRow(owner, "test"))
-            }
+            database.workerStore(context).reserve(
+                WorkerLaunch(owner, RoleKey("sentry"), SentryRole.Arguments("test", "{}")),
+                listOf("worker0"),
+                null,
+                "test",
+            )
             assertEquals(false, database.enterDeviceBoot(10))
             assertNotNull(database.workers().get(owner))
             assertEquals(true, database.enterDeviceBoot(11))
             assertTrue(database.workers().all().isEmpty())
-            assertNull(database.sentries().get(owner))
-            assertEquals(ContainerInfo.STATE_STOPPED, database.containers().get("test")?.status)
-            assertEquals(-1, database.containers().get("test")?.exitCode)
             SQLiteDatabase.openDatabase(
                 context.getDatabasePath("supervisor.db").path,
                 null,
@@ -185,13 +175,10 @@ class ProcessDatabaseTest {
                 }.pid
             assertNoGoRuntime(supervisorPid)
             val id = "decorfs-rootfs-" + UUID.randomUUID()
-            val container = supervisor.createContainer(
-                ContainerParams(id, decorFSRootSpec(root)),
-            )
-            val database = SupervisorDatabase.open(app)
+            val container = GuestContainer.create(supervisor, id, decorFSRootSpec(root))
             try {
                 val exit = CompletableDeferred<Int>()
-                container.addListener(object : IContainerListener.Stub() {
+                container.addListener(object : ISentryListener.Stub() {
                     override fun onExit(code: Int) {
                         exit.complete(code)
                     }
@@ -210,12 +197,11 @@ class ProcessDatabaseTest {
                     stdio.forEach { it.close() }
                 }
                 assertEquals(0, withTimeout(60.seconds) { exit.await() })
-                assertNotNull(database.containers().get(id))
+                assertNotNull(supervisor.find(id))
                 assertOnlyContainerWorkers(supervisor)
                 assertNoGoRuntime(Process.myPid())
                 assertNoGoRuntime(supervisorPid)
             } finally {
-                database.close()
                 container.delete()
             }
         }
@@ -236,9 +222,8 @@ class ProcessDatabaseTest {
     private fun assertOnlyContainerWorkers(supervisor: ISupervisor) {
         val workers = supervisor.listWorkers()
         assertTrue(workers.isNotEmpty())
-        assertTrue(
-            workers.all { it.role == RoleKey("sentry") || it.role == RoleKey("executor") },
-        )
+        val roles = setOf(RoleKey("sentry"), RoleKey("executor"), RoleKey("engine"))
+        assertTrue(workers.all { it.role in roles })
     }
 
     private fun assertRootfsLocationDoesNotPrepareFiles(app: Context) {
@@ -294,7 +279,7 @@ class ProcessDatabaseTest {
         )
         try {
             val supervisor = withTimeout(30.seconds) { ready.await() }
-            supervisor.listContainers()
+            supervisor.listWorkers()
             return action(supervisor)
         } finally {
             context.unbindService(connection)

@@ -1,0 +1,16 @@
+package com.github.rosetta.core;
+import com.github.rosetta.core.parcel.AssetFileResult;
+import com.github.rosetta.core.parcel.SpawnedWorker;
+import com.github.rosetta.core.parcel.WorkerId;
+import com.github.rosetta.core.parcel.WorkerRequest;
+/* Supervisor 交给每个 Worker 的一个对象，对象本身确定调用方。 */
+interface IWorkerHost {
+    /* 创建这个 Worker 的子 Worker。 */
+    SpawnedWorker spawn(in WorkerRequest request);
+    /* 停止这个 Worker 的一个子 Worker 与它的后代，并等待它们死亡。 */
+    void stop(in WorkerId child);
+    /* 记录这个 Worker 的退出码；命名的顶层 Worker 死亡后保留它，没有记录时为 128 + SIGKILL。 */
+    void exited(int code);
+    /* Supervisor 持有的 APK 资源 FD 的副本。 */
+    AssetFileResult openAsset(String name);
+}

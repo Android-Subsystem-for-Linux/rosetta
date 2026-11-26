@@ -11,13 +11,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.core.ComponentService
+import com.github.rosetta.core.ExecutorBinding
 import com.github.rosetta.core.ExecutorRole
 import com.github.rosetta.core.RoleFactoryRegistry
 import com.github.rosetta.core.SentryChildBindings
 import com.github.rosetta.core.SupervisorDatabase
 import com.github.rosetta.core.WorkerManager
-import com.github.rosetta.core.parcel.Envelope
-import com.github.rosetta.core.parcel.ExecutorBinding
 import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerLaunch
 import com.github.rosetta.proto.hosted.ExecutorReady
@@ -59,17 +58,17 @@ class ComponentServiceTest {
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
+            ExecutorRole.Arguments(2),
         )
         try {
-            manager.reserve(launch)
+            manager.reserve(launch, null, null)
             val connected = manager.connect(launch)
             val reference = manager.reference(launch.id)
             context.original = reference.binder
             val value = ExecutorBinding(
                 reference,
                 factory.asInterface(connected.roleEndpoint),
-                Envelope(ExecutorReady.getDefaultInstance()),
+                ExecutorReady.getDefaultInstance(),
             )
             children.retainExecutor(value)
             val entered = CompletableDeferred<Unit>()
@@ -88,7 +87,7 @@ class ComponentServiceTest {
             // A late duplicate retirement must use the same dead Binder, even
             // after its entry has already been removed by the death callback.
             children.awaitExecutorDeath(value)
-            assertTrue(children.snapshot(emptyMap()).executors.isEmpty())
+            assertTrue(children.adoptable(emptySet()).isEmpty())
         } finally {
             manager.stop(launch.id)
             manager.awaitDeath(launch.id)
@@ -149,9 +148,9 @@ class ComponentServiceTest {
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
+            ExecutorRole.Arguments(2),
         )
-        manager.reserve(launch)
+        manager.reserve(launch, null, null)
         val pending = async { manager.connect(launch) }
         try {
             withTimeout(5.seconds) {
@@ -192,9 +191,9 @@ class ComponentServiceTest {
                 val launch = WorkerLaunch(
                     WorkerId(UUID.randomUUID().toString()),
                     factory.key,
-                    ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
+                    ExecutorRole.Arguments(2),
                 )
-                val component = manager.reserve(launch)
+                val component = manager.reserve(launch, null, null)
                 active = launch.id
                 val connected = manager.connect(launch)
                 val original = manager.reference(launch.id).binder

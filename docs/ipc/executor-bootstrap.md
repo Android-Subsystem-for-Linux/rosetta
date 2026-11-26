@@ -65,7 +65,7 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 | `proto/src/main/proto/rosetta/hosted/executor.proto` | 唯一 schema；Go 生成物在 `core/api/rosetta/hosted`，JVM 由 `:proto` 生成，Rust 由执行端的 `build.rs` 经 prost-build 生成到 Cargo OUT_DIR |
 | `core/pkg/sentry/platform/systrap/stubhost_arm64.go` | 构造 `ExecutorBootstrap` |
 | `core/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付，解析 `ExecutorReady` 并核对容量 |
-| `core/.../SentryHostBinderAdapter.kt`、`SupervisorCoordinator.kt`、`ExecutorRole.kt` | 只包装或转交原 PB 对象；容量承诺由 Supervisor 用生成 builder 设置 |
+| `core/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt` | 只包装或转交原 PB 对象；容量承诺在 Sentry 的 Go 侧完成 |
 | `shim/src/bootstrap.rs` | 布局校验；UniFFI 边界编解码，内部使用生成类型 |
 
 ## 同类结构的取舍
@@ -74,6 +74,6 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 |---|---|
 | 引导配置与就绪结果 | 各只有一份生成类型 ExecutorBootstrap / ExecutorReady |
 | ExecutorUsage / ExecRequest | 使用单源 PB；OCI root/bind 没有挂载批次消息 |
-| StateSnapshot / SentryState / ContainerInfo、ContainerState | 分别是 Go 内核运行状态、Sentry 上报的 Binder 管理状态和 Supervisor 对外的管理快照；状态需要转换，不是同一消息的镜像 |
+| StateSnapshot / SentryState / WorkerInfo | 分别是 Go 内核运行状态、Sentry 经 Binder 报告的容器状态和 Supervisor 的 Worker 记录；状态需要转换，不是同一消息的镜像 |
 | systrap 共享结构与 FilesUpdated 参数 | 保持原协议与类型化参数，不改为 PB 字节容器 |
 | WorkerLaunch 与角色参数 | Kotlin 管理模型；数据库继续 JSON，不因本次引导消息调整持久化 |

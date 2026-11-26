@@ -2,40 +2,62 @@
 
 [文档目录](../README.md) · [角色与 Factory](roles.md) · [生命周期](lifecycle.md) · [术语表](../guide/glossary.md)
 
-**Supervisor 是唯一 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。RunscEdgeProvider 和以 AutoService 注册的 [Supervisor 插件](#supervisor-插件)位于同一 `:supervisor` 进程，只通过公开 AIDL 接入。**
+**Supervisor 是唯一 FGS，只管理一棵 Worker 进程树：创建、停止、父进程死亡时级联回收、组件压力和常驻角色。它不认识容器、Docker 或 runsc。容器引擎是常驻角色 `engine`，runsc 的容器是命名的顶层 Sentry；它们都直接调用 Sentry 的 `ISentry`。**
 
 FGS 是 Android 前台服务，Room 管理本地 SQLite，AIDL 定义 Binder 接口。Scope 是协程作用域，Job 表示其生命周期；这些对象各自属于一个 Android 进程。
 
 ```mermaid
 flowchart TB
-    Entry["UI / runsc"] --> Service["SupervisorService<br/>同步入口 / 就绪门"]
-    Service --> C["SupervisorCoordinator<br/>容器与资源编排"]
-    C --> WM["WorkerManager<br/>统一出生 / 绑定 / 认养 / 回收"]
+    Entry["App / RunscEdgeProvider / 测试"] -->|"ISupervisor"| Service["SupervisorService<br/>同步入口 / 就绪门"]
+    Service --> Tree["WorkerTree<br/>父子关系 / 级联 / 命名 / 常驻角色"]
+    Tree --> WM["WorkerManager<br/>出生 / 绑定 / 认养 / 死亡"]
     WM --> DB[("Room / supervisor.db")]
     WM --> WS["WorkerService"]
-    C --> Session["每容器一个运行引用<br/>sentry + executor 集合"]
-    Session --> Host["本容器 ISentryHost"]
-    Host --> WM
+    WS -->|"IWorkerHost（每个 Worker 一个）"| Tree
 ```
 
 | 对象 | 职责 |
 |---|---|
-| SupervisorService | FGS、公开 AIDL 和启动恢复后的就绪门 |
-| SupervisorCoordinator | 容器状态、容量、退出回放、删除与统一池压力处理 |
-| WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接；角色初始化通过类型明确的调用者动作注入 |
-| 每容器运行引用 | 一个 sentry；executor 可有多个活跃、清理或空闲实例，使用集合 |
-| SupervisorDatabase / WorkerDao | Supervisor 公共出生/参数快照与容器关系的原子预留、条件状态更新和 FK 删除 |
-| RunscEdgeProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商、必要重绑与会话，通过公开 AIDL 使用管理服务 |
+| SupervisorService | FGS、公开 `ISupervisor` 和启动恢复后的就绪门 |
+| WorkerTree | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Worker 创建绑定到其 ID 的 `IWorkerHost`；子进程随父进程停止；命名顶层 Worker 的死亡记录；常驻角色的启动与退避重启；组件压力 |
+| WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接，报告死亡 |
+| SupervisorDatabase / WorkerStore | 出生记录、父子关系、名字与退出码的原子预留和条件状态更新 |
+| RunscEdgeProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商与会话，只用公开 `ISupervisor` 与 `ISentry` |
 
-WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB，公共出生/快照由 Supervisor 的 WorkerStore 保存。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 自身不加载 Go 或执行端；插件按需加载自己的原生库。
+WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。`:supervisor` 不加载 Go 或执行端。
+
+## 接口
+
+| 接口 | 调用方 | 方法 |
+|---|---|---|
+| `ISupervisor` | App、Provider、测试；创建顶层 Worker | `spawn(WorkerRequest)`、`find(name)`、`listWorkers()`、`stopWorker(id)` |
+| `IWorkerHost` | 每个 Worker 一个，只能管理自己的子进程 | `spawn(WorkerRequest)`、`stop(child)`、`exited(code)`、`openAsset(name)` |
+| `IWorker` | Supervisor 对每个 Worker | `connect()`、`attachHost(host)`、`children()`、`trim()`、`stop(id)` |
+
+`WorkerRequest` 是角色 Key、角色参数与可选的名字；`spawn` 返回 `SpawnedWorker`，即子进程的 `WorkerRef` 与角色 endpoint，调用方按 Factory 适配为 `ISentry`、`IExecutor` 等专属接口。Supervisor 以 BIND_IMPORTANT 绑定每个 Worker，OOM 优先级随 FGS 传给整棵树；Sentry 另用 executor 的 `WorkerRef` 建立[重要绑定](lifecycle.md#启动)，用于共享页回收前的死亡确认。`find(name)` 返回 `NamedWorker`：记录、出生参数与 endpoint；进程已死时 endpoint 为空，记录里仍有退出码。
+
+`IWorkerHost` 对象本身就是调用者身份：Supervisor 凭它所属的 Worker 确定父进程，不按 PID/UID 区分调用方。`openAsset` 交付 Supervisor 所持 AppFuse 资源 FD 的副本，见[资源](../runtime/assets.md)。`exited` 记录角色报告的退出码，Sentry 在 init 退出时调用它，使 `runsc state` 在 Sentry 进程结束后仍能回答。
+
+## 进程树
+
+| 规则 | 内容 |
+|---|---|
+| 父子关系 | `workers.parent` 记录创建者。顶层 Worker 由 `ISupervisor.spawn` 创建；子进程由父进程的 `IWorkerHost.spawn` 创建，父进程不在世时拒绝 |
+| 级联 | 停止一个 Worker 先停止它的全部后代；父进程死亡时 Supervisor 停止其后代。executor 不会比所属 Sentry、engine 的 Sentry 不会比 engine 活得久，对应 Linux 的 `PR_SET_PDEATHSIG` 与 cgroup 整体回收 |
+| 名字 | 只有顶层 Worker 可以命名，名字全局唯一；同名记录存在时 `spawn` 报错 |
+| 死亡记录 | 命名的非常驻顶层 Worker 意外死亡后，记录保留为 DEAD 和退出码（未报告时记 137），直到 `stopWorker`，类似未被 wait 的进程。请求停止和未命名的 Worker 死亡后记录直接删除 |
+| 常驻角色 | Factory 声明 `persistentArguments` 的角色由 Supervisor 保持一个以 RoleKey 命名的顶层实例。意外死亡后从 1 s 起翻倍退避重启，上限 60 s；存活满 60 s 后退避归位。当前只有 `engine` |
+| 组件压力 | 组件用尽时对所有 READY Worker 调用 `IWorker.trim()`，等待组件释放（20 s 内），再重试一次。Role 默认不做事；Sentry 借此退役[空闲 executor](executor-pool.md) |
+
+## 管理器与事务
 
 ```mermaid
 flowchart TB
-    Reserve["挂起短事务<br/>占组件 + 出生/角色行"] --> Bind["事务外 AMS 绑定"]
-    Bind --> Init["事务外专属资源引导"]
-    Init --> Commit["短事务条件提交 READY"]
+    Reserve["挂起短事务<br/>核对父进程/名字，占组件 + 出生行"] --> Bind["事务外 AMS 绑定"]
+    Bind --> Host["attachHost：交付 IWorkerHost"]
+    Host --> Commit["短事务条件提交 READY"]
     Bind --> Failure["失败 / 取消"]
-    Init --> Failure
+    Host --> Failure
     Failure --> Stop["回收原实例 / 确认死亡"]
     Stop --> Free["事务释放占用"]
 ```
@@ -55,7 +77,7 @@ flowchart TB
     S["SupervisorService.lifecycleScope"] --> Startup["启动恢复"]
     S --> Manager["WorkerManager 连接任务"]
     Manager --> B["ServiceBinding 子 Job"]
-    S --> C["Coordinator 子 Job"]
+    S --> T["WorkerTree 子 Job<br/>常驻角色的保持任务"]
     Edge["workers Provider 的进程生命周期 Scope"] --> Connection["公开 AIDL 绑定"]
     Edge --> Sessions["CLI 会话 → 命令 → stdio 子任务"]
 ```
@@ -65,11 +87,11 @@ flowchart TB
 ```mermaid
 flowchart TB
     W["WorkerService.lifecycleScope"] --> R["Role 任务"]
-    W --> Children["sentry 子绑定组 Job"]
+    W --> Children["子绑定组 Job"]
     Children --> Bindings["ServiceBinding 子 Job"]
 ```
 
-Coordinator、子绑定组与单条 ServiceBinding 需要独立关闭自己的工作，因此持有显式挂到父 Job 的子 Job；不建立游离根。不同 Android 进程通过原 Binder 管理生命周期，各自的协程树不能跨进程共享 Job。
+WorkerTree、子绑定组与单条 ServiceBinding 需要独立关闭自己的工作，因此持有显式挂到父 Job 的子 Job；不建立游离根。不同 Android 进程通过原 Binder 管理生命周期，各自的协程树不能跨进程共享 Job。
 
 Provider 与 Supervisor 同进程，但职责和作用域独立。Provider 会话、命令和 stdio 属于 workers 接入对象的进程生命周期树，不访问 Supervisor 的内部 Scope；进程死亡时不保证 finally 执行。绑定、取消与资源边界见[CLI 生命周期](../ipc/runsc-stream.md#作用域与-fd-所有权)。
 
@@ -88,37 +110,25 @@ flowchart LR
 
 进入挂起领域后不再次 runBlocking；同步 Binder/gomobile 桥接保留所属 Scope 的父 Job，不删除 Job 后创建独立根。生命周期与死亡回调投递到所有者作用域。Room 使用 sqlite-framework 的 AndroidSQLiteDriver 和挂起写事务，不使用 runInTransaction。主线程只处理轻量 Service 生命周期，原生装载和资源引导在后台。
 
-恢复方法只认养原实例，不调用新建的 initialize/attach；绑定与退役顺序见[生命周期](lifecycle.md#停止与删除)。跨角色依赖的停止由 Coordinator 编排。stub 高频借出/归还留在 sentry，查询 usage 按需取快照；统一 Worker 管理不把热路径变成 Binder 或 SQL 操作。
-
-## Supervisor 插件
-
-插件是调用方随 Supervisor 常驻的组件，用 `@AutoService(SupervisorPlugin::class)` 注册，框架不认识具体插件。它不占 Worker 组件，也不是 Role：容器的 Sentry 与 executor 才走 Worker 生命周期。
-
-| 阶段 | 行为 |
-|---|---|
-| 启动 | 恢复完成、就绪门打开后，SupervisorService 用 ApkServiceLoader 加载全部插件，各自在后台调用 `start(context, ISupervisor)`；插件名重复时报错 |
-| 查询 | `ISupervisor.plugin(name)` 等待该插件启动完成并返回它的 Binder；未知名字或启动失败时把错误交给调用方，不影响 Supervisor 与其他插件 |
-| 调用 Supervisor | 插件只用启动时拿到的公开 `ISupervisor`，不访问 Coordinator、WorkerManager 或内部 Scope。同进程调用不经 Parcel：传给 `IContainer` 的 ParcelFileDescriptor 由 Supervisor 转交后关闭，调用方应传入可交出所有权的副本 |
-| 关闭 | onDestroy 的有界清理段先取消未完成的启动、关闭已启动的插件，再关闭管理器；容器不因插件关闭而停止 |
-
-插件运行在 FGS 进程里，它的崩溃会让 Supervisor 一起重启，存活的 Sentry 按[恢复流程](lifecycle.md)重新认养。
+恢复只认养原实例，不重复角色的首次初始化；顺序见[生命周期](lifecycle.md#认养存活实例)。stub 高频借出/归还留在 Sentry，查询 usage 按需取快照；Worker 管理不把热路径变成 Binder 或 SQL 操作。
 
 ## 身份与业务引用
 
 | 信息 | 来源与用途 |
 |---|---|
-| 角色、归属、出生配置 | Supervisor 事务创建；活进程不可重设 |
+| 角色、父进程、名字、出生配置 | Supervisor 事务创建；活进程不可重设 |
 | 组件与 endpoint | WorkerManager 发起的实际绑定，不靠自注册 |
 | instanceToken | WorkerService 进程出生时固定；辅助区分重建，不授予权限 |
-| executor PID/TID/容量 | 原运行协商与诊断，不用于授权、认养或杀其他进程 |
+| executor PID/TID/容量 | Sentry 内的运行协商与诊断，不用于授权、认养或杀其他进程 |
 | 组件释放 | 原实例 Binder 死亡和创建操作终态；不靠超时猜测 |
-| executor 认养 | 存活 sentry 的原 WorkerRef、原 Binder 与固定 ownerSentryId |
+| 子进程认养 | 父进程经 `IWorker.children()` 列出的原 WorkerRef、原 Binder 与记录中的父进程 |
 
 WorkerId 表示一次 Android 进程出生，guest PID/task 属于 gVisor。固定描述与原 Binder 用于生命周期匹配，PID/UID/令牌不作为恶意同 UID 代码的安全凭证。
 
-| 角色 | 正常业务交付的能力 |
-|---|---|
-| sentry | 本容器子实例申请/退出上报、子实例重要绑定；在同一 Sentry 进程以 decorfs 原生 VFS 执行文件操作 |
-| executor | 一次执行资源、原 systrap、控制 D-Bus；执行线程附加过滤 |
+| 角色 | 父进程 | 业务能力 |
+|---|---|---|
+| engine | 无（常驻、名为 `engine`） | dockerd 与 containerd；经 `IWorkerHost.spawn` 为每个 task 创建 Sentry |
+| sentry | engine，或无（runsc 容器，名为容器 ID） | 容器 Kernel；经 `IWorkerHost.spawn` 创建 executor 并持有其重要绑定；同进程以 decorfs 原生 VFS 执行文件操作 |
+| executor | sentry | 一次执行资源、原 systrap、控制 D-Bus；执行线程附加过滤 |
 
-executor 不接收 ISupervisor、ISentryHost 或 Registry，不自注册；停止只针对原出生实例，不依据它自报的 PID 操作其他进程。普通 UID 的权限共享与 seccomp 边界见[安全模型](../architecture/security.md)。
+executor 不调用 `IWorkerHost`，不接收 `ISupervisor` 或 Registry，不自注册；停止只针对原出生实例，不依据它自报的 PID 操作其他进程。普通 UID 的权限共享与 seccomp 边界见[安全模型](../architecture/security.md)。

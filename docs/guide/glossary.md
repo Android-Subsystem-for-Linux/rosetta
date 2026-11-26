@@ -32,7 +32,9 @@ flowchart LR
 |---|---|
 | Sentry | gVisor 的用户态内核；每个容器有自己的 Sentry |
 | executor / Worker | executor 是执行 guest 指令的角色；Worker 是承载某个固定角色的 Android Service 进程 |
-| Supervisor | 管理容器和 Worker 生命周期的组件 |
+| Supervisor | 唯一 FGS，管理 Worker 进程树：创建、停止、级联回收与常驻角色；不认识容器 |
+| 常驻角色 | Factory 声明了 `persistentArguments` 的角色，Supervisor 保持它的一个以 RoleKey 命名的顶层实例，死亡后退避重启；当前是 engine |
+| IWorkerHost | Supervisor 交给每个 Worker 的对象；Worker 凭它创建和停止自己的子进程、报告退出码、取得 APK 资源 FD |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
 | Binder / AIDL | Android 的进程间通信机制 / 描述 Binder 接口的方法定义语言 |
 | gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；这里用于 Mac 与设备接入及部分引导数据 |

@@ -1,14 +1,20 @@
 package com.github.rosetta.core
 
+import android.os.DeadObjectException
+import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.core.parcel.ContainerInfo
-import com.github.rosetta.core.parcel.ContainerParams
 import com.github.rosetta.core.parcel.Envelope
+import com.github.rosetta.core.parcel.NamedWorker
+import com.github.rosetta.core.parcel.SentryState
 import com.github.rosetta.core.parcel.SharedByteStream
+import com.github.rosetta.core.parcel.WorkerId
+import com.github.rosetta.core.parcel.WorkerInfo
+import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.core.runsc.RunscEdgeProto
 import com.github.rosetta.proto.hosted.ContainerStats
+import com.github.rosetta.proto.hosted.Features
 import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.google.protobuf.ByteString
@@ -23,9 +29,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -53,12 +61,12 @@ internal class RunscCommand(
 
     private suspend fun dispatch(start: RunscEdgeProto.Start): Int = when (start.commandCase) {
         RunscEdgeProto.Start.CommandCase.RUN ->
-            run(params(start.run.container), start.run.detach) { container, stdio ->
+            run(start.run.container, start.run.detach) { container, stdio ->
                 container.start(stdio)
             }
 
         RunscEdgeProto.Start.CommandCase.RESTORE ->
-            run(params(start.restore.container), start.restore.detach) { container, stdio ->
+            run(start.restore.container, start.restore.detach) { container, stdio ->
                 container.restore(start.restore.imagePath, stdio)
             }
 
@@ -111,7 +119,7 @@ internal class RunscCommand(
         when (start.commandCase) {
             RunscEdgeProto.Start.CommandCase.CREATE -> {
                 session.stopInput()
-                supervisor.createContainer(params(start.create))
+                create(start.create)
             }
 
             RunscEdgeProto.Start.CommandCase.START_CONTAINER -> {
@@ -124,7 +132,8 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.STATE -> state(start.state.containerId)
 
-            RunscEdgeProto.Start.CommandCase.DELETE -> container(start.delete.containerId).delete()
+            RunscEdgeProto.Start.CommandCase.DELETE ->
+                supervisor.stopWorker(named(start.delete.containerId).info.id)
 
             RunscEdgeProto.Start.CommandCase.PAUSE -> container(start.pause.containerId).pause()
 
@@ -164,7 +173,7 @@ internal class RunscCommand(
             }
 
             RunscEdgeProto.Start.CommandCase.LIST_PLATFORMS ->
-                stdout(supervisor.listPlatforms().joinToString("") { "$it\n" })
+                stdout(PLATFORMS.joinToString("") { "$it\n" })
 
             RunscEdgeProto.Start.CommandCase.LIST_CONTAINERS -> listContainers(start.listContainers)
 
@@ -172,30 +181,85 @@ internal class RunscCommand(
         }
     }
 
-    private fun container(id: String): IContainer =
-        checkNotNull(supervisor.getContainer(id)) { "容器不存在: $id" }
+    private fun named(id: String): NamedWorker = checkNotNull(supervisor.find(id)) { "容器不存在: $id" }
 
-    private fun params(config: RunscEdgeProto.ContainerConfig) = ContainerParams(
-        config.containerId,
-        config.specJson,
-        if (config.hasBundlePath()) config.bundlePath else null,
+    /** The Sentry of a runsc container, a named top-level Worker. */
+    private fun container(id: String): ISentry = ISentry.Stub.asInterface(
+        checkNotNull(named(id).endpoint) { "容器 $id 的 Sentry 已经退出" },
     )
 
+    private class Created(val worker: WorkerId, val sentry: ISentry)
+
+    /**
+     * The exit code of the container's init. When the Sentry dies first, the code is the one
+     * that it reported to Supervisor before dying, or the kill status.
+     */
+    private inner class ExitWatch(private val id: String, private val sentry: ISentry) :
+        AutoCloseable {
+        private val exit = CompletableDeferred<Int>()
+        private val listener = object : ISentryListener.Stub() {
+            override fun onExit(code: Int) {
+                exit.complete(code)
+            }
+        }
+        private val death = IBinder.DeathRecipient {
+            val recorded = runCatching { supervisor.find(id)?.info?.exitCode }
+                .onFailure { error -> Log.w(TAG, "Reading the exit code of $id failed", error) }
+                .getOrNull()
+            exit.complete(recorded ?: WorkerInfo.KILLED_EXIT_CODE)
+        }
+
+        init {
+            try {
+                sentry.asBinder().linkToDeath(death, 0)
+                sentry.addListener(listener)
+            } catch (_: DeadObjectException) {
+                death.binderDied()
+            }
+        }
+
+        suspend fun await(): Int = exit.await()
+
+        override fun close() {
+            sentry.asBinder().unlinkToDeath(death, 0)
+            // The run owner may already have deleted the container after exit.
+            runCatching { sentry.removeListener(listener) }
+        }
+    }
+
+    private fun create(config: RunscEdgeProto.ContainerConfig): Created {
+        val arguments = SentryRole.Arguments(
+            config.containerId,
+            config.specJson,
+            bundlePath = if (config.hasBundlePath()) config.bundlePath else null,
+        )
+        val spawned = supervisor.spawn(WorkerRequest(SENTRY, arguments, config.containerId))
+        var initialized = false
+        try {
+            val sentry = ISentry.Stub.asInterface(spawned.endpoint)
+            sentry.initialize()
+            initialized = true
+            return Created(spawned.id, sentry)
+        } finally {
+            if (!initialized) runCatching { supervisor.stopWorker(spawned.id) }
+        }
+    }
+
     private suspend fun runDetached(
-        params: ContainerParams,
-        launch: (IContainer, Array<ParcelFileDescriptor?>) -> Unit,
+        config: RunscEdgeProto.ContainerConfig,
+        launch: (ISentry, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int {
         session.stopInput()
-        val created = supervisor.createContainer(params)
+        val created = create(config)
         var started = false
         try {
-            launch(created, DETACHED_STDIO)
+            launch(created.sentry, DETACHED_STDIO)
             started = true
             return 0
         } finally {
             if (!started) {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { created.delete() }
+                    runCatching { supervisor.stopWorker(created.worker) }
                 }
             }
         }
@@ -212,61 +276,75 @@ internal class RunscCommand(
     }
 
     private suspend fun listContainers(request: RunscEdgeProto.ListContainers) {
-        val containers = supervisor.listContainers()
+        val containers = supervisor.listWorkers()
+            .filter { it.role == SENTRY && it.parent == null && it.name != null }
+            .map { summary(requireNotNull(it.name)) }
         val text = when (request.format) {
             RunscEdgeProto.ListContainers.Format.TEXT -> containers.joinToString("\n") {
-                "${it.containerId} ${it.state} ${it.exitCode}"
+                "${it.id} ${it.state} ${it.exitCode}"
             } + "\n"
 
             RunscEdgeProto.ListContainers.Format.JSON -> {
-                Json.encodeToString(containers.map(::summary)) + "\n"
+                Json.encodeToString(containers.map(Summary::json)) + "\n"
             }
 
             RunscEdgeProto.ListContainers.Format.IDS ->
-                containers.joinToString("") { "${it.containerId}\n" }
+                containers.joinToString("") { "${it.id}\n" }
 
             else -> error("runsc list: 不支持的格式 ${request.formatValue}")
         }
         if (text.isNotEmpty()) stdout(text)
     }
 
+    /**
+     * A container's state. A Sentry whose process is gone reports its last exit code, or the
+     * exit status of its kill; its bundle comes from its birth arguments.
+     */
+    private class Summary(
+        val id: String,
+        val state: Int,
+        val exitCode: Int,
+        val pid: Int?,
+        val arguments: SentryRole.Arguments,
+    ) {
+        fun json() = ContainerSummary(id, statusName(state), exitCode)
+    }
+
+    private fun summary(id: String): Summary {
+        val worker = named(id)
+        val arguments = worker.launch.arguments as SentryRole.Arguments
+        val endpoint = worker.endpoint ?: return Summary(
+            id,
+            SentryState.STATE_STOPPED,
+            worker.info.exitCode ?: WorkerInfo.KILLED_EXIT_CODE,
+            null,
+            arguments,
+        )
+        val state = ISentry.Stub.asInterface(endpoint).state()
+        return Summary(id, state.state, state.exitCode, state.pid, arguments)
+    }
+
     private suspend fun state(id: String) {
-        val snapshot = container(id).state()
-        val info = snapshot.info
-        val bundle = snapshot.bundlePath
+        val summary = summary(id)
+        val bundle = summary.arguments.bundlePath
         val text = if (bundle == null) {
-            Json.encodeToString(summary(info))
+            Json.encodeToString(summary.json())
         } else {
-            val paused = info.state == ContainerInfo.STATE_PAUSED
-            val version = supervisor.features().payload.ociVersionMax
+            val paused = summary.state == SentryState.STATE_PAUSED
+            val annotations = Json.parseToJsonElement(summary.arguments.specJson)
+                .jsonObject["annotations"]?.jsonObject.orEmpty()
             buildJsonObject {
-                put("ociVersion", version)
-                put("id", info.containerId)
-                put("status", if (paused) "running" else statusName(info.state))
+                put("ociVersion", FEATURES.ociVersionMax)
+                put("id", id)
+                put("status", if (paused) "running" else statusName(summary.state))
                 put("bundle", bundle)
-                snapshot.sentryPid?.let { put("pid", it) }
+                summary.pid?.let { put("pid", it) }
                 if (paused) put("paused", true)
-                if (snapshot.annotations.isNotEmpty()) {
-                    putJsonObject("annotations") {
-                        snapshot.annotations.forEach { (key, value) -> put(key, value) }
-                    }
-                }
-                put("exitCode", info.exitCode)
+                if (annotations.isNotEmpty()) put("annotations", JsonObject(annotations))
+                put("exitCode", summary.exitCode)
             }.toString()
         }
         stdout("$text\n")
-    }
-
-    private fun summary(info: ContainerInfo) =
-        ContainerSummary(info.containerId, statusName(info.state), info.exitCode)
-
-    private fun statusName(state: Int): String = when (state) {
-        ContainerInfo.STATE_CREATING -> "creating"
-        ContainerInfo.STATE_CREATED -> "created"
-        ContainerInfo.STATE_RUNNING -> "running"
-        ContainerInfo.STATE_PAUSED -> "paused"
-        ContainerInfo.STATE_STOPPED -> "stopped"
-        else -> error("runsc: 未知容器状态 $state")
     }
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
@@ -285,7 +363,7 @@ internal class RunscCommand(
     }
 
     private suspend fun features() {
-        val features = supervisor.features().payload
+        val features = FEATURES
         val json = buildJsonObject {
             put("ociVersionMin", features.ociVersionMin)
             put("ociVersionMax", features.ociVersionMax)
@@ -498,52 +576,42 @@ internal class RunscCommand(
 
     private suspend fun waitForContainer(id: String): Int {
         session.stopInput()
-        val target = container(id)
-        val exit = CompletableDeferred<Int>()
-        val listener = object : IContainerListener.Stub() {
-            override fun onExit(code: Int) {
-                exit.complete(code)
-            }
+        val worker = named(id)
+        val endpoint = worker.endpoint
+        if (endpoint == null) {
+            val code = worker.info.exitCode ?: WorkerInfo.KILLED_EXIT_CODE
+            stdout(Json.encodeToString(WaitResult(id, code)) + "\n")
+            return 0
         }
+        val watch = ExitWatch(id, ISentry.Stub.asInterface(endpoint))
         try {
-            target.addListener(listener)
-            val result = WaitResult(id, exit.await())
-            stdout(Json.encodeToString(result) + "\n")
+            stdout(Json.encodeToString(WaitResult(id, watch.await())) + "\n")
             return 0
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) {
-                // The run owner may already have deleted the container after exit.
-                runCatching { target.removeListener(listener) }
-            }
+            withContext(NonCancellable + Dispatchers.IO) { watch.close() }
         }
     }
 
     /** Owns a new container until foreground completion or successful detached launch. */
     private suspend fun run(
-        params: ContainerParams,
+        config: RunscEdgeProto.ContainerConfig,
         detach: Boolean,
-        launch: (IContainer, Array<ParcelFileDescriptor?>) -> Unit,
+        launch: (ISentry, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int = coroutineScope {
-        if (detach) return@coroutineScope runDetached(params, launch)
+        if (detach) return@coroutineScope runDetached(config, launch)
         val stdio = RunscStdio(session, this)
-        var created: IContainer? = null
-        val exit = CompletableDeferred<Int>()
-        val listener = object : IContainerListener.Stub() {
-            override fun onExit(code: Int) {
-                exit.complete(code)
-            }
-        }
+        var created: Created? = null
+        var watch: ExitWatch? = null
         try {
-            val value = supervisor.createContainer(params)
+            val value = create(config)
             created = value
-            stdio.handoff { launch(value, it) }
-            value.addListener(listener)
-            exit.await()
+            stdio.handoff { launch(value.sentry, it) }
+            ExitWatch(config.containerId, value.sentry).also { watch = it }.await()
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
                 stdio.finish()
-                runCatching { created?.removeListener(listener) }
-                runCatching { created?.delete() }
+                watch?.close()
+                runCatching { created?.let { supervisor.stopWorker(it.worker) } }
             }
         }
     }
@@ -584,5 +652,23 @@ internal class RunscCommand(
 
         /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */
         private val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)
+
+        private val SENTRY = SentryRole.Factory().key
+        private val PLATFORMS = listOf("systrap")
+        private val FEATURES: Features = Features.newBuilder()
+            .setOciVersionMin("1.0.0")
+            .setOciVersionMax("1.0.2")
+            .addAllMountOptions(listOf("ro", "rw"))
+            .addAllLinuxNamespaces(listOf("ipc", "mount", "network", "pid", "uts"))
+            .build()
+
+        private fun statusName(state: Int): String = when (state) {
+            SentryState.STATE_CREATING -> "creating"
+            SentryState.STATE_CREATED -> "created"
+            SentryState.STATE_RUNNING -> "running"
+            SentryState.STATE_PAUSED -> "paused"
+            SentryState.STATE_STOPPED -> "stopped"
+            else -> error("runsc: 未知容器状态 $state")
+        }
     }
 }

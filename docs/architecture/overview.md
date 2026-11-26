@@ -11,10 +11,13 @@ guest 是容器内运行的 Linux 程序，host 是承载它的 Android 系统�
 ```mermaid
 flowchart TB
     CLI["Mac runsc"] -->|gRPC| Edge["RunscEdgeProvider：CLI 接入"]
-    UI["App 界面"] --> Sup["Supervisor：容器与进程管理"]
-    Edge -->|公开 AIDL| Sup
-    Sup --> S["Sentry Worker：Linux 内核语义"]
-    Sup --> E["executor Worker：指令执行"]
+    Docker["Mac docker CLI"] -->|"Docker API 隧道"| Eng["engine Worker：dockerd + containerd"]
+    UI["App 界面"] --> Sup["Supervisor：Worker 进程树"]
+    Edge -->|ISupervisor| Sup
+    Sup -.->|常驻角色| Eng
+    Edge -->|"ISentry（命名的顶层 Sentry）"| S
+    Eng -->|"ISentry（子进程）"| S["Sentry Worker：Linux 内核语义"]
+    S -->|"IWorkerHost.spawn"| E["executor Worker：指令执行"]
     S <-->|systrap 共享现场| E
     S --> F["同进程 decorfs：宿主文件与虚拟属性"]
     E --> Shim["shim：A64 / x64 翻译与恢复"]
@@ -22,9 +25,10 @@ flowchart TB
 
 | 角色 | 职责 |
 |---|---|
-| Supervisor | 容器编排、Worker 出生与回收；通用管理 AIDL 与唯一的 FGS |
-| RunscEdgeProvider | workers 框架的 CLI 接入组件，位于 `:supervisor` 进程；只绑定并使用公开 AIDL，没有独立 FGS |
-| sentry | 一个容器的 gVisor Kernel；同一进程运行 decorfs 原生 VFS，并持有 executor 地址空间集合 |
+| Supervisor | Worker 进程树：创建、停止、父进程死亡时级联回收、组件压力与常驻角色；唯一的 FGS，不认识容器 |
+| RunscEdgeProvider | workers 框架的 CLI 接入组件，位于 `:supervisor` 进程；把 runsc 容器创建为以容器 ID 命名的顶层 Sentry，没有独立 FGS |
+| engine | 常驻角色，运行 dockerd 与内嵌的 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../engine/overview.md) |
+| sentry | 一个容器的 gVisor Kernel；同一进程运行 decorfs 原生 VFS，executor 是它的子进程 |
 | executor | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；guest 线程在它的原生线程间迁移 |
 | 空闲 stub | 暂时没有 guest 使用者的 executor，按[上游 available 策略](../workers/executor-pool.md)留在所属 sentry 复用 |
 
@@ -48,10 +52,10 @@ sequenceDiagram
     participant S as sentry
     participant E as executor
     C->>P: 接入、Start 与字节流
-    P->>Sup: 公开 AIDL run/exec
-    Sup->>S: 启动容器
-    S->>Sup: 需要地址空间
-    Sup->>E: 连接 Worker
+    P->>Sup: spawn(sentry, 容器 ID)
+    P->>S: ISentry.initialize / start
+    S->>Sup: IWorkerHost.spawn(executor)
+    Sup->>E: 创建并连接 Worker
     S->>E: 共享现场与队列
     E->>E: 翻译并执行
     E->>S: syscall / 缺页 / 信号
@@ -64,7 +68,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 
 | 边界 | 机制 | 契约 |
 |---|---|---|
-| Mac CLI ↔ workers Provider | adb content 接入引导；命令、参数与 stdio 统一走 gRPC；Provider 通过公开 AIDL 使用 Supervisor | [runsc 接入](../ipc/runsc-grpc.md) |
+| Mac CLI ↔ workers Provider | adb content 接入引导；命令、参数与 stdio 统一走 gRPC；Provider 通过 `ISupervisor` 与 `ISentry` 工作 | [runsc 接入](../ipc/runsc-grpc.md) |
 | Kotlin ↔ Go | gomobile；集合类数据用同源 Protobuf 批量传递 | [参数与 FD](../ipc/native-bindings.md) |
 | Kotlin ↔ Rust | UniFFI；引导消息是同源 Protobuf，`Context.dataDir` 直接传字符串 | [Executor 引导](../ipc/executor-bootstrap.md) |
 | 进程之间 | Binder 传代理和 FD，不传原生堆指针 | [Binder 接口](../ipc/binder.md) |

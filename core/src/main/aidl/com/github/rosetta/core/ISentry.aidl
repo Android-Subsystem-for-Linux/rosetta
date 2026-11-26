@@ -3,6 +3,7 @@ import android.os.ParcelFileDescriptor;
 import com.github.rosetta.proto.hosted.ContainerStats;
 import com.github.rosetta.proto.hosted.CpuFeatures;
 import com.github.rosetta.proto.hosted.ExecRequest;
+import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot;
 import com.github.rosetta.proto.hosted.MemoryUsage;
 import com.github.rosetta.proto.hosted.NetworkInterface;
 import com.github.rosetta.proto.hosted.ProcessList;
@@ -12,25 +13,26 @@ import com.github.rosetta.proto.hosted.SyscallCompatibility;
 import com.github.rosetta.proto.hosted.TraceCreateRequest;
 import com.github.rosetta.proto.hosted.TraceSessionList;
 import com.github.rosetta.core.IExecSession;
-import com.github.rosetta.core.ISentryHost;
+import com.github.rosetta.core.ISentryListener;
 import com.github.rosetta.core.parcel.Envelope;
-import com.github.rosetta.core.parcel.SentryChildren;
 import com.github.rosetta.core.parcel.SentryState;
 import com.github.rosetta.core.parcel.SharedByteStream;
-import com.github.rosetta.core.parcel.WorkerId;
+/* 一个容器的 gVisor 内核。init 退出后 Sentry 通知监听者、经 IWorkerHost.exited 报告退出码，然后结束进程。 */
 interface ISentry {
-    SentryState initialize(in ISentryHost host);
-    SentryState reconnectHost(in ISentryHost host);
-    SentryChildren children();
-    void trimIdleExecutors();
+    /* 按出生参数启动内核，只调用一次。 */
+    SentryState initialize();
+    /* 订阅 init 的退出；已退出时立即通知。 */
+    void addListener(ISentryListener listener);
+    void removeListener(ISentryListener listener);
     void start(in ParcelFileDescriptor[] stdio);
     void pause();
     void resume();
     void checkpoint(String imagePath, boolean leaveRunning);
     void restore(String imagePath, in ParcelFileDescriptor[] stdio);
     void signal(int signo, boolean all);
-    oneway void stop();
     SentryState state();
+    /* 这个 Sentry 的 executor 子 Worker 各自处在哪个阶段（活跃、清理、空闲、退役）。 */
+    Envelope<ExecutorUsageSnapshot> executorUsage();
     Envelope<ProcessList> processes();
     Envelope<MemoryUsage> memoryUsage(boolean full);
     Envelope<ContainerStats> stats();

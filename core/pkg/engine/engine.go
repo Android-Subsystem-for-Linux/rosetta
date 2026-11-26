@@ -1,6 +1,6 @@
-// Package engine runs Docker Engine in the app's :supervisor process: moby's
-// dockerd with containerd embedded in the same process. Containers run as
-// Rosetta containers that the Kotlin EnginePlugin creates through ISupervisor.
+// Package engine runs Docker Engine in the engine Worker process: moby's
+// dockerd with containerd embedded in the same process. Each container runs
+// in a Sentry Worker that the Kotlin EngineRole creates as its child.
 package engine
 
 import (
@@ -43,7 +43,7 @@ type Host interface {
 	// Delete stops the container if needed and removes it.
 	Delete(containerID string) error
 	// AddNetworkInterface adds an Ethernet interface on link to the initial
-	// network namespace of the container, see IContainer. config is an
+	// network namespace of the container, see ISentry. config is an
 	// encoded hosted NetworkInterface.
 	AddNetworkInterface(containerID string, link int64, config []byte) error
 	RemoveNetworkInterface(containerID, name string) error
@@ -53,7 +53,7 @@ type Host interface {
 	RemoveRoute(containerID string, route []byte) error
 	// Connect connects to address from the initial network namespace over
 	// network, tcp or udp, and returns a socket FD that the caller owns, see
-	// IContainer.
+	// ISentry.
 	Connect(containerID, network, address string) (int64, error)
 	// Redirect makes what the initial network namespace sends to
 	// guestAddress over network reach hostAddress on Android.
@@ -65,8 +65,6 @@ type Host interface {
 	Processes(containerID string) ([]byte, error)
 	// Stats returns an encoded hosted ContainerStats of the container.
 	Stats(containerID string) ([]byte, error)
-	// Containers returns the IDs of all Rosetta containers, one per line.
-	Containers() (string, error)
 }
 
 // ExecSession is a process that Host.Exec started.
@@ -164,11 +162,6 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	})
 
 	runtime := registerTaskRuntime(host, supported)
-	if err := runtime.removeStale(); err != nil {
-		_ = tunnel.close()
-		_ = files.Close()
-		return nil, err
-	}
 	net, err := network.New(containerNetworks{host: host, runtime: runtime})
 	if err != nil {
 		_ = tunnel.close()

@@ -12,6 +12,7 @@ import com.github.rosetta.core.parcel.WorkerConnection
 import com.github.rosetta.core.parcel.WorkerDescription
 import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerLaunch
+import com.github.rosetta.core.parcel.WorkerRef
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
@@ -83,10 +84,25 @@ open class WorkerService : ComponentService() {
             }
         }
 
+        override fun attachHost(host: IWorkerHost) = fromSupervisor { it.attachHost(host) }
+
+        override fun children(): List<WorkerRef> = fromSupervisor { it.children() }
+
+        override fun trim() = fromSupervisor { it.trim() }
+
         override fun stop(expectedId: WorkerId) {
             check(getCallingUid() == applicationInfo.uid)
             if (!::launch.isInitialized || launch.id != expectedId) return
             terminate()
+        }
+    }
+
+    private fun <Result> fromSupervisor(action: suspend (Role<*, *>) -> Result): Result {
+        check(Binder.getCallingUid() == applicationInfo.uid)
+        return runBlocking(scope.coroutineContext) {
+            val selected = roleResult.await()
+            check(!ending.get()) { "Worker is stopping" }
+            action(selected)
         }
     }
 

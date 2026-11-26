@@ -2,8 +2,7 @@ package com.github.rosetta.core
 
 import android.content.Context
 import android.content.Intent
-import android.os.IInterface
-import android.os.Parcelable
+import android.os.IBinder
 import android.os.Process
 import com.github.rosetta.core.parcel.ProcessState
 import com.github.rosetta.core.parcel.WorkerConnection
@@ -62,13 +61,15 @@ class WorkerManager(
 
     @Volatile
     private var closed = false
+
+    /** Runs after a Worker's death is recorded; it decides when the DEAD record is retired. */
     var onDeath: suspend (WorkerId) -> Unit = {}
 
-    suspend fun reserve(launch: WorkerLaunch): String {
+    suspend fun reserve(launch: WorkerLaunch, parent: WorkerId?, name: String?): String {
         check(!closed)
         val factory = factories.get(launch.role)
         require(factory.argumentsType.isInstance(launch.arguments))
-        return store.reserve(launch, components)
+        return store.reserve(launch, components, parent, name)
     }
 
     suspend fun connect(
@@ -153,25 +154,19 @@ class WorkerManager(
         ready(value.id)
     }
 
-    suspend fun <Arguments : Parcelable, Endpoint : IInterface, Result> call(
-        id: WorkerId,
-        factory: RoleFactory<Arguments, Endpoint>,
-        action: (Endpoint) -> Result,
-    ): Result {
+    /** Calls the Worker's management interface, which every role shares. */
+    suspend fun <Result> callWorker(id: WorkerId, action: (IWorker) -> Result): Result {
         val connection = requireNotNull(mutex.withLock { connections[id] })
-        check(connection.launch.role == factory.key)
-        val value = connection.ready.await()
-        return connection.binding.call { action(factory.asInterface(value.roleEndpoint)) }
+        connection.ready.await()
+        val remote = requireNotNull(connection.binding.endpoint)
+        return connection.binding.call { action(remote) }
     }
 
-    suspend fun <Arguments : Parcelable, Endpoint : IInterface> endpoint(
-        id: WorkerId,
-        factory: RoleFactory<Arguments, Endpoint>,
-    ): Endpoint? {
+    /** The role endpoint of a connected Worker, or null. */
+    suspend fun roleEndpoint(id: WorkerId): IBinder? {
         val connection = mutex.withLock { connections[id] } ?: return null
         if (!connection.ready.isCompleted || connection.ready.isCancelled) return null
-        check(connection.launch.role == factory.key)
-        return factory.asInterface(connection.ready.await().roleEndpoint)
+        return connection.ready.await().roleEndpoint
     }
 
     suspend fun stop(id: WorkerId) {
@@ -209,7 +204,6 @@ class WorkerManager(
         if (closed || !store.dead(id, component)) return
         try {
             onDeath(id)
-            store.retire(id)
         } finally {
             mutex.withLock { connections.remove(id) }
         }

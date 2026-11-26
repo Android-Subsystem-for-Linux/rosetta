@@ -7,21 +7,18 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ProviderInfo
 import android.net.Uri
-import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.core.IContainer
 import com.github.rosetta.core.ISupervisor
 import com.github.rosetta.core.RunscEdgeProvider
 import com.github.rosetta.core.SupervisorService
-import com.github.rosetta.core.parcel.ContainerInfo
-import com.github.rosetta.core.parcel.ContainerParams
-import com.github.rosetta.core.parcel.Envelope
+import com.github.rosetta.core.parcel.NamedWorker
+import com.github.rosetta.core.parcel.SpawnedWorker
 import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerInfo
+import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.core.runsc.RunscEdgeProto
-import com.github.rosetta.proto.hosted.Features
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
@@ -227,18 +224,13 @@ class RunscEdgeBindingTest {
     }
 
     private class Supervisor(private val calls: AtomicInteger) : ISupervisor.Stub() {
-        override fun listContainers(): MutableList<ContainerInfo> {
+        override fun listWorkers(): MutableList<WorkerInfo> {
             check(calls.get() >= 0) { "stale Binder used" }
             calls.incrementAndGet()
             return mutableListOf()
         }
-        override fun createContainer(params: ContainerParams): IContainer =
-            error("Unexpected create")
-        override fun getContainer(containerId: String): IContainer? = error("Unexpected get")
-        override fun listPlatforms(): MutableList<String> = error("Unexpected listPlatforms")
-        override fun features(): Envelope<Features> = error("Unexpected features")
-        override fun listWorkers(): MutableList<WorkerInfo> = error("Unexpected listWorkers")
+        override fun spawn(request: WorkerRequest): SpawnedWorker = error("Unexpected spawn")
+        override fun find(name: String): NamedWorker? = error("Unexpected find")
         override fun stopWorker(id: WorkerId): Unit = error("Unexpected stopWorker")
-        override fun plugin(name: String): IBinder = error("Unexpected plugin")
     }
 }

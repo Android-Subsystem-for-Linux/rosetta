@@ -8,8 +8,10 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.core.parcel.ContainerParams
+import com.github.rosetta.core.ISentry
+import com.github.rosetta.core.SentryRole
 import com.github.rosetta.core.parcel.Envelope
+import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.sun.jna.Library
@@ -72,38 +74,48 @@ class UpstreamHostFixtureTest {
 
     @Test fun rejectedStdioCallsReleaseDescriptors() = runBlocking(Dispatchers.IO) {
         UpstreamGuest.withSupervisor(context) { guest ->
-            val container = guest.supervisor.createContainer(
-                ContainerParams(
-                    "stdio-rejected-${UUID.randomUUID()}",
-                    Json.encodeToString(baseSpec("connect_external_test")),
-                ),
+            // A Sentry that was never initialized rejects stdio calls after receiving the FDs.
+            val arguments = SentryRole.Arguments(
+                "stdio-rejected-${UUID.randomUUID()}",
+                Json.encodeToString(baseSpec("connect_external_test")),
             )
-            container.delete()
-            for (operation in listOf("start", "exec")) {
-                val directory = File(outputRoot, "stdio-rejected/$operation").also { it.mkdirs() }
-                coroutineScope {
-                    val output = UpstreamGuest.Output(directory, this)
-                    try {
-                        ParcelFileDescriptor.open(
-                            File("/dev/null"),
-                            ParcelFileDescriptor.MODE_READ_ONLY,
-                        ).use { input ->
-                            val stdio = arrayOf(input, output.stdout[1], output.stderr[1])
-                            assertThrows(IllegalStateException::class.java) {
-                                if (operation == "start") {
-                                    container.start(stdio)
-                                } else {
-                                    val command = ExecOverrides.newBuilder().addArgv("/bin/true")
-                                    val request = ExecRequest.newBuilder()
-                                        .setOverrides(command)
-                                        .build()
-                                    container.exec(Envelope(request), stdio)
-                                }
+            val spawned = guest.supervisor.spawn(
+                WorkerRequest(SentryRole.Factory().key, arguments, arguments.containerId),
+            )
+            val container = ISentry.Stub.asInterface(spawned.endpoint)
+            try {
+                rejectStdio(container)
+            } finally {
+                guest.supervisor.stopWorker(spawned.id)
+            }
+        }
+    }
+
+    private suspend fun rejectStdio(container: ISentry) {
+        for (operation in listOf("start", "exec")) {
+            val directory = File(outputRoot, "stdio-rejected/$operation").also { it.mkdirs() }
+            coroutineScope {
+                val output = UpstreamGuest.Output(directory, this)
+                try {
+                    ParcelFileDescriptor.open(
+                        File("/dev/null"),
+                        ParcelFileDescriptor.MODE_READ_ONLY,
+                    ).use { input ->
+                        val stdio = arrayOf(input, output.stdout[1], output.stderr[1])
+                        assertThrows(IllegalStateException::class.java) {
+                            if (operation == "start") {
+                                container.start(stdio)
+                            } else {
+                                val command = ExecOverrides.newBuilder().addArgv("/bin/true")
+                                val request = ExecRequest.newBuilder()
+                                    .setOverrides(command)
+                                    .build()
+                                container.exec(Envelope(request), stdio)
                             }
                         }
-                    } finally {
-                        output.finish(System.nanoTime() + 5.seconds.inWholeNanoseconds)
                     }
+                } finally {
+                    output.finish(System.nanoTime() + 5.seconds.inWholeNanoseconds)
                 }
             }
         }

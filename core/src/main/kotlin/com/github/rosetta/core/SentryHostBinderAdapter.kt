@@ -1,7 +1,6 @@
-/* sentry 进程的反向绑定实现:binder 对象(IExecutor/
- * ISentryHost)的包装,供 Go 经 gomobile 反向调用。
- * fd 以 Long 穿越(边界 fromFd=dup/detachFd=移交 交接所有权)。
- * session 死亡通知 Android 宿主恢复绑定。
+/* sentry 进程的反向绑定实现：IWorkerHost 与 IExecutor 的包装，供 Go 经 gomobile 反向调用。
+ * fd 以 Long 穿越（边界 fromFd=dup/detachFd=移交 交接所有权）。
+ * host 死亡即 Supervisor 死亡，等待它重启后经 attachHost 换上新的 host。
  * executor 的故障交给地址空间的原生死亡哨兵。 */
 package com.github.rosetta.core
 
@@ -11,7 +10,8 @@ import android.util.Log
 import com.github.rosetta.core.gobind.proxy.AddressSpaceProxy
 import com.github.rosetta.core.gobind.proxy.SentryHostProxy
 import com.github.rosetta.core.parcel.Envelope
-import com.github.rosetta.core.parcel.ExecutorBinding
+import com.github.rosetta.core.parcel.RoleKey
+import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.proto.hosted.AssetDirectory
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import java.io.FileNotFoundException
@@ -20,16 +20,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 
 class SentryHostBinderAdapter(
-    private val session: ISentryHost,
+    private val host: IWorkerHost,
     private val children: SentryChildBindings,
     private val assets: AssetManager,
+    private val executorRole: RoleKey,
+    private val onExit: (Int) -> Unit,
     onSupervisorLost: () -> Unit,
     private val scope: CoroutineScope,
 ) : SentryHostProxy {
     init {
-        /* session 宿主是 supervisor 进程:它的死亡 = supervisor 死亡。 */
-        runCatching { session.asBinder().linkToDeath({ onSupervisorLost() }, 0) }
-            .onFailure { Log.w(TAG, "session linkToDeath 装配失败: $it") }
+        runCatching { host.asBinder().linkToDeath({ onSupervisorLost() }, 0) }
+            .onFailure { Log.w(TAG, "host linkToDeath 装配失败: $it") }
     }
 
     override fun readDir(name: String): ByteArray {
@@ -52,7 +53,7 @@ class SentryHostBinderAdapter(
     }
 
     override fun openProxyFD(name: String): Int {
-        val result = session.openAssetProxy(name)
+        val result = host.openAsset(name)
         return result.file?.use { it.detachFd() } ?: -result.errno
     }
 
@@ -62,36 +63,37 @@ class SentryHostBinderAdapter(
         controlFD: Long,
         killFD: Long,
     ): AddressSpaceProxy = runBlocking(scope.coroutineContext) {
-        /* systrap 原 fd 归 Go 的数据面所有——必须 dup 而非 adopt:
-         * adopt 会把 Kotlin PFD 与 Go shared.close 置成双主(fdsan 崩进程)。
-         * transact 内核再 dup 进 supervisor;本侧的 dup 副本用完即关。 */
-        val native = Envelope(ExecutorBootstrap.parseFrom(config))
-        val fds = mutableListOf<ParcelFileDescriptor>()
-        val info = try {
-            fds += ParcelFileDescriptor.fromFd(memoryFileFD.toInt())
-            fds += ParcelFileDescriptor.fromFd(controlFD.toInt())
-            fds += ParcelFileDescriptor.fromFd(killFD.toInt())
-            session.spawnAddressSpace(native, fds[0], fds[1], fds[2])
-        } finally {
-            fds.forEach { runCatching { it.close() } }
-        }
+        val bootstrap = ExecutorBootstrap.parseFrom(config)
+        val spawned = host.spawn(
+            WorkerRequest(executorRole, ExecutorRole.Arguments(bootstrap.maximumThreads - 1)),
+        )
         var retained = false
         try {
+            val service = IExecutor.Stub.asInterface(spawned.endpoint)
+            /* systrap 原 fd 归 Go 的数据面所有，必须 dup 而非 adopt：adopt 会让 Kotlin PFD
+             * 与 Go shared.close 成为双主（fdsan 崩进程）。transact 再 dup 进 executor。 */
+            val fds = listOf(memoryFileFD, controlFD, killFD).map {
+                ParcelFileDescriptor.fromFd(it.toInt())
+            }
+            val ready = try {
+                service.attach(Envelope(bootstrap), fds[0], fds[1], fds[2]).payload
+            } finally {
+                fds.forEach { runCatching { it.close() } }
+            }
+            val info = ExecutorBinding(spawned.worker, service, ready)
             children.retainExecutor(info)
             retained = true
+            AddressSpaceProxyImpl(info, children, scope)
         } finally {
-            if (!retained) runCatching { info.worker.service.stop(info.id) }
+            if (!retained) runCatching { host.stop(spawned.id) }
         }
-        AddressSpaceProxyImpl(info, children, scope)
     }
 
     private companion object {
         const val TAG = "SentryHostBinderAdapter"
     }
 
-    override fun containerExited(code: Long) {
-        session.containerExited(code.toInt())
-    }
+    override fun containerExited(code: Long) = onExit(code.toInt())
 
     private class AddressSpaceProxyImpl(
         private val info: ExecutorBinding,
@@ -103,7 +105,7 @@ class SentryHostBinderAdapter(
             children.awaitExecutorDeath(info)
         }
 
-        override fun ready(): ByteArray = info.ready.payload.toByteArray()
+        override fun ready(): ByteArray = info.ready.toByteArray()
         override fun createThread(sysmsgID: Long, interruptFD: Long): Long =
             ParcelFileDescriptor.fromFd(interruptFD.toInt()).use { interrupt ->
                 info.service.createThread(sysmsgID, interrupt).toLong()

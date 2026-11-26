@@ -52,9 +52,9 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 ### cgroup 控制
 
-`IContainer.readCgroupControl(controller, groupPath, name)` 与 `writeCgroupControl(controller, groupPath, name, value)` 复用 gVisor 的 cgroup 控制接口。运行和暂停状态均可调用。路径是虚拟 cgroup 层级内的绝对路径，文件名是组中的控制文件。v1 用控制器选择层级，例如 `cpu /<容器 ID> cpu.shares`。v2 用统一层级路径，例如 `memory / memory.current`。
+`ISentry.readCgroupControl(controller, groupPath, name)` 与 `writeCgroupControl(controller, groupPath, name, value)` 复用 gVisor 的 cgroup 控制接口。运行和暂停状态均可调用。路径是虚拟 cgroup 层级内的绝对路径，文件名是组中的控制文件。v1 用控制器选择层级，例如 `cpu /<容器 ID> cpu.shares`。v2 用统一层级路径，例如 `memory / memory.current`。
 
-`IContainer.updatePidsLimit(limit)` 将正整数写入 guest init 所在的 cgroup v2 子组的 `pids.max`，要求该子组已启用 pids 控制器。gVisor 在 guest fork 和 clone 时执行上限，现有任务保留。当前 `runsc update` 接受 `--pids-limit`。
+`ISentry.updatePidsLimit(limit)` 将正整数写入 guest init 所在的 cgroup v2 子组的 `pids.max`，要求该子组已启用 pids 控制器。gVisor 在 guest fork 和 clone 时执行上限，现有任务保留。当前 `runsc update` 接受 `--pids-limit`。
 
 ## 虚拟网卡
 
@@ -72,7 +72,7 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 运行时可以把网卡加入容器的初始网络命名空间，对应 runc 运行时把 veth 的一端移入新建的网络命名空间。[容器引擎](../engine/overview.md#容器网络)用它接入 Docker 的 bridge 网络。
 
-| `IContainer` 方法 | 行为 |
+| `ISentry` 方法 | 行为 |
 |---|---|
 | `addNetworkInterface(link, NetworkInterface)` | `link` 是已连接 `SOCK_DGRAM` socket 的一端，每个数据报是一个以太网帧，调用后归容器所有。Sentry 以 gVisor 的 fdbased 端点创建网卡，按消息设置名字、MAC、MTU 与地址，并为每个地址的子网加路由，与 Linux 添加地址时相同。名字已存在时返回 `EEXIST` |
 | `removeNetworkInterface(name)` | 移除加入的网卡及经它的路由，关闭 `link`；不能移除 lo 或 annotation 创建的网卡 |
@@ -86,7 +86,7 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 宿主可以代容器的初始网络命名空间连出，也可以把 guest 发往某个地址的流量转给 Android 上的服务，分别对应在容器的网络命名空间里 connect 与设一条 DNAT 到宿主的规则。[容器引擎](../engine/overview.md#内嵌-dns)用这两项接入 libnetwork 的内嵌 DNS，`runsc port-forward` 用前者连接 guest 回环端口。
 
-| `IContainer` 方法 | 行为 |
+| `ISentry` 方法 | 行为 |
 |---|---|
 | `connect(network, address)` | Sentry 用 netstack 从初始网络命名空间连接 `address`，连上后交付 Unix socket 的一端：`tcp` 是流 socket，Unix socket 与 guest TCP 各方向的 EOF 独立传递，与网关的发布端口共用同一套双向复制；`udp` 是 `SOCK_SEQPACKET`，每条消息一个报文，调用方关闭 FD 时结束，发不出的报文像网络上一样丢失。TCP 连接被拒或 5 秒内未完成时返回错误；只接受运行或暂停中的容器 |
 | `redirect(network, guestAddress, hostAddress)` | Sentry 在初始网络命名空间监听 `guestAddress`，每条 TCP 连接各自连接 Android 上的 `hostAddress` 后双向复制，Android 侧连不上时 guest 收到 RST；UDP 的每个 guest 来源对应一个 Android socket，应答以 `guestAddress` 为源发回，按 conntrack 的缺省时长老化（见[转发规则](network.md#转发规则)）。相同协议与 guest 地址的转发被替换；容器启动前的设置与加入的网卡一样在内核创建时生效 |
@@ -102,7 +102,7 @@ Sentry 挂载 OCI 声明的 `devpts` 时，默认将主端设备 `pts/ptmx` 的�
 ```mermaid
 flowchart TB
     Fixture["App UID / 相同 SELinux 域的夹具<br/>创建 PTY 主、副端"] --> FD["保留主端<br/>副端作为 stdin PFD"]
-    FD --> Binder["既有 IContainer.start(stdio)<br/>Binder 交付真实 FD"]
+    FD --> Binder["既有 ISentry.start(stdio)<br/>Binder 交付真实 FD"]
     Binder --> Import["host.IsTTY + host.NewFD(IsTTY)<br/>guest FD 0"]
     Import --> Test["TEST_HOST_PTY_FD=0<br/>原版 ELF 的 termios / winsize / SIGWINCH"]
 ```

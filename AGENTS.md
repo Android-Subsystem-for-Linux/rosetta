@@ -66,16 +66,17 @@
 
 ### 进程与 Worker
 
-- SupervisorService 是唯一 FGS，位于 `:supervisor`。RunscEdgeProvider 与 Supervisor 插件同处该进程，只通过公开 AIDL 工作，不依赖 Supervisor 内部对象或私有作用域。
+- SupervisorService 是唯一 FGS，位于 `:supervisor`，只管理 Worker 进程树：创建、停止、父进程死亡时级联停止后代、命名顶层 Worker 的死亡记录、组件压力和常驻角色；不认识容器、Docker 或 runsc。RunscEdgeProvider 同处该进程，只通过公开 AIDL 工作，不依赖 Supervisor 内部对象或私有作用域。
+- 容器引擎是常驻角色 `engine`，独占一个 Worker 进程，task 的 Sentry 是它的子进程；runsc 的容器是以容器 ID 命名的顶层 Sentry。engine、runsc 接入与 App 直接调用 `ISentry`，Sentry 经自己的 `IWorkerHost` 创建 executor 子进程。
 - content 只触发 gRPC 接入；Provider 与 Mac 经 gRPC 协商 FGS 启动和绑定，由 Mac 执行 `adb shell am start-foreground-service`。Provider 用 Application Context 维护唯一共享绑定，不使用 BIND_AUTO_CREATE，死绑定先解除后重绑。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
 - Supervisor 内部初始化沿用原管理调用的等待，不新增状态 AIDL。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
 - 组件选择只在 Kotlin 里做；Go/Rust 不理解 Worker 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
-- 两层进程抽象：所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 supervisor.db 的公共进程表。扩展点只有 `Role`/`RoleFactory` 与 `SupervisorPlugin`：ServiceLoader 一次加载 `@AutoService` 注册的实现并缓存为只读 map，Factory 按需创建 Role；Role 持有 Context、参数与作用域，业务可以自行使用 DB，框架不强制 Room/DAO。
-- Worker 使用普通应用 UID，每个活进程只装一个固定角色（当前容器使用 sentry/executor），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
+- 两层进程抽象：所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 supervisor.db 的公共进程表。扩展点只有 `Role`/`RoleFactory`：ServiceLoader 一次加载 `@AutoService` 注册的实现并缓存为只读 map，Factory 按需创建 Role；Role 持有 Context、参数与作用域，业务可以自行使用 DB，框架不强制 Room/DAO。
+- Worker 使用普通应用 UID，每个活进程只装一个固定角色（当前有 engine、sentry、executor），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
 - KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。
 - 允许 Worker 进程的预创建、预热与复用池，用于降低 fork 等热路径上的进程出生等待。进程池与补位策略归框架的进程管理，Android 生命周期、AMS 绑定与 Service 细节隔离在读端适配层，业务 Role 不感知池的存在；池的深度、淘汰与上限须有依据并可在压力下回收。
 - 空闲 stub 属于原 sentry，仍占 Worker 组件；对标上游 available 列表，不设置额外空闲数量上限，只保留按需创建且清理完成的实例。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
-- Supervisor 的启动记录是生命周期身份的权威来源；活进程的角色、归属与启动配置固定。WorkerService 提供共同的 IWorker 连接/自终止，业务走角色专属接口；executor 不接收全局管理或注册 Binder，也不自注册。认养核对原 Binder、固定描述与出生令牌，初始化与重连分开；PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
+- Supervisor 的启动记录是生命周期身份的权威来源；活进程的角色、父进程与启动配置固定。WorkerService 提供共同的 IWorker 连接/自终止，业务走角色专属接口；每个 Worker 只凭自己的 `IWorkerHost` 管理子进程，executor 不接收全局管理或注册 Binder，也不自注册。认养沿进程树核对原 Binder、固定描述与出生令牌，初始化与重连分开；PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
 
 ### 资源
 

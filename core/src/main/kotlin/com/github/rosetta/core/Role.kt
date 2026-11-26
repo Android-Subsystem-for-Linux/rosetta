@@ -5,6 +5,7 @@ import android.os.Binder
 import android.os.IInterface
 import android.os.Parcelable
 import android.os.RemoteException
+import com.github.rosetta.core.parcel.WorkerRef
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 
@@ -18,6 +19,16 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 
     abstract val endpoint: Endpoint
     open suspend fun bound() {}
+
+    /** Supervisor's object for this Worker, delivered after creation and after each restart. */
+    open suspend fun attachHost(host: IWorkerHost) {}
+
+    /** The child Workers this Worker binds itself, for adoption by a restarted Supervisor. */
+    open suspend fun children(): List<WorkerRef> = emptyList()
+
+    /** Releases children that can be recreated when Worker components run out. */
+    open suspend fun trim() {}
+
     abstract suspend fun close()
 
     protected fun <Result> fromBinder(action: suspend () -> Result): Result {

@@ -1,6 +1,6 @@
 //go:build android && arm64
 
-// Package host 把 gVisor 地址空间请求经 ISentryHost 接到 supervisor。
+// Package host 把 gVisor 地址空间请求经 IWorkerHost 交给 supervisor 创建 executor。
 // 容量延迟学习:首个 attach 的实际容量成为本 sentry 的逻辑上限,
 // 后续实例的容量不得低于它(拒绝并拆除)。
 package host
@@ -144,11 +144,7 @@ func (a *Attachment) Close() error {
 }
 
 // Attach 引导共享页与 native D-Bus。首个实例的实际容量成为
-// 逻辑上限(延迟学习,不再有 PrepareInitial 预拉);后续实例容量
-// 须覆盖同一上限。
-//
-// 宿主回执已使用 supervisor 事务确定的容器容量;物理窗口可以更大。
-// 首次并发创建也必须回报相同的逻辑承诺,这里只锁本地容量发布。
+// 逻辑上限;后续实例的物理窗口可以更大,但须覆盖同一上限。
 func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, memory *pgalloc.MemoryFile) (*Attachment, error) {
 	config.MemoryDescriptorId = h.descriptorIDs.Add(1)
 	encoded, err := proto.Marshal(config)

@@ -2,11 +2,8 @@ package com.github.rosetta.core
 
 import android.content.Context
 import android.content.Intent
-import com.github.rosetta.core.parcel.ExecutorBinding
-import com.github.rosetta.core.parcel.ExecutorSnapshot
-import com.github.rosetta.core.parcel.ExecutorUsage
-import com.github.rosetta.core.parcel.SentryChildren
 import com.github.rosetta.core.parcel.WorkerId
+import com.github.rosetta.core.parcel.WorkerRef
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -70,12 +67,11 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
         }
     }
 
-    suspend fun snapshot(usage: Map<String, ExecutorUsage>): SentryChildren = mutex.withLock {
-        SentryChildren(
-            executors.values.filter { it.value.worker.binder.isBinderAlive }.map {
-                ExecutorSnapshot(it.value, usage[it.value.id.value] ?: ExecutorUsage.RETIRING)
-            },
-        )
+    /** The live executors other than those in retiring, for adoption by a new Supervisor. */
+    suspend fun adoptable(retiring: Set<String>): List<WorkerRef> = mutex.withLock {
+        executors.values
+            .filter { it.value.worker.binder.isBinderAlive && it.value.id.value !in retiring }
+            .map { it.value.worker }
     }
 
     suspend fun awaitExecutorDeath(value: ExecutorBinding) {

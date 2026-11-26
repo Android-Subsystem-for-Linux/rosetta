@@ -34,7 +34,7 @@ class UpstreamGuestTest {
                 assertNull(result.error)
                 assertEquals("output", File(directory, "stdout.log").readText())
                 assertEquals("error", File(directory, "stderr.log").readText())
-                assertNull(guest.supervisor.getContainer(result.containerId))
+                assertNull(guest.supervisor.find(result.containerId))
             }
         } finally {
             directory.deleteRecursively()
@@ -51,12 +51,9 @@ class UpstreamGuestTest {
                     System.nanoTime() + 4.seconds.inWholeNanoseconds,
                 )
                 assertEquals(124, result.rc)
-                assertNull(guest.supervisor.getContainer(result.containerId))
+                assertNull(guest.supervisor.find(result.containerId))
                 assertFalse(
-                    guest.supervisor.listWorkers().any {
-                        it.containerId ==
-                            result.containerId
-                    },
+                    guest.supervisor.listWorkers().any { it.name == result.containerId },
                 )
             }
         } finally {
@@ -68,7 +65,7 @@ class UpstreamGuestTest {
         val directory = directory()
         try {
             UpstreamGuest.withSupervisor(context) { guest ->
-                val before = guest.supervisor.listContainers().map { it.containerId }.toSet()
+                val before = GuestContainer.names(guest.supervisor).toSet()
                 val execution = async {
                     guest.run(
                         spec("printf 'entered'; /bin/busybox sleep 30"),
@@ -89,12 +86,7 @@ class UpstreamGuestTest {
                     withTimeout(10.seconds) { execution.cancelAndJoin() }
                 }
                 assertTrue(execution.isCancelled)
-                assertEquals(
-                    before,
-                    guest.supervisor.listContainers().map {
-                        it.containerId
-                    }.toSet(),
-                )
+                assertEquals(before, GuestContainer.names(guest.supervisor).toSet())
             }
         } finally {
             directory.deleteRecursively()

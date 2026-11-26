@@ -22,7 +22,7 @@ import (
 )
 
 // Containers changes the network stacks of containers: the initial network
-// namespaces of their Sentries, which IContainer configures.
+// namespaces of their Sentries, which ISentry configures.
 type Containers interface {
 	// ContainerByPID returns the Rosetta container whose Sentry has pid.
 	ContainerByPID(pid int) (string, bool)

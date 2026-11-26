@@ -1,4 +1,4 @@
-/* UI 经 ISupervisor/IContainer 对象协议管理容器;耗时工作在后台执行。 */
+/* UI 经 ISupervisor 创建 Sentry Worker、经 ISentry 运行容器;耗时工作在后台执行。 */
 package com.github.rosetta.app
 
 import android.app.Application
@@ -12,11 +12,13 @@ import android.os.Process
 import android.os.RemoteException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.github.rosetta.core.IContainer
-import com.github.rosetta.core.IContainerListener
+import com.github.rosetta.core.ISentry
+import com.github.rosetta.core.ISentryListener
 import com.github.rosetta.core.ISupervisor
+import com.github.rosetta.core.SentryRole
 import com.github.rosetta.core.SupervisorService
-import com.github.rosetta.core.parcel.ContainerParams
+import com.github.rosetta.core.parcel.WorkerId
+import com.github.rosetta.core.parcel.WorkerRequest
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -86,7 +88,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         command,
     )
 
-    /** 容器三段:create+start+onExit 监听;输出经管道回收;终结即 delete。 */
+    /** 容器三段：创建 Sentry Worker 并启动 init、监听退出；输出经管道回收；结束时停止 Worker。 */
     private fun runContainer(argv: List<String>, display: String) {
         if (_ui.value.running) return
         val api = supervisor ?: run {
@@ -110,16 +112,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val id = "ui-${Process.myPid()}-$seq"
 
         viewModelScope.launch(Dispatchers.IO) {
-            var container: IContainer? = null
+            var worker: WorkerId? = null
             val code = try {
                 val rootfs = RootfsManager.prepareExample(getApplication())
                 val specJson = buildSpecJson(rootfs, argv)
-                container = api.createContainer(ContainerParams(id, specJson))
-                val c = requireNotNull(container)
+                val spawned = api.spawn(
+                    WorkerRequest(SentryRole.Factory().key, SentryRole.Arguments(id, specJson), id),
+                )
+                worker = spawned.id
+                val c = ISentry.Stub.asInterface(spawned.endpoint)
+                c.initialize()
                 c.start(arrayOf(null, outPipe[1], errPipe[1]))
                 /* Binder 回调完成 Deferred，等待时不占 IO 线程。 */
                 val exit = CompletableDeferred<Int>()
-                c.addListener(object : IContainerListener.Stub() {
+                c.addListener(object : ISentryListener.Stub() {
                     override fun onExit(code: Int) {
                         exit.complete(code)
                     }
@@ -141,7 +147,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 runCatching { outPipe[1].close() }
                 runCatching { errPipe[1].close() }
-                runCatching { container?.delete() }
+                runCatching { worker?.let(api::stopWorker) }
             }
             _ui.update {
                 it.copy(

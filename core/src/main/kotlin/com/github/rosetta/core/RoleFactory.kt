@@ -12,6 +12,12 @@ interface RoleFactory<Arguments : Parcelable, Endpoint : IInterface> {
     val argumentsType: Class<Arguments>
     val argumentsSerializer: KSerializer<Arguments>
 
+    /**
+     * Non-null for a persistent role: Supervisor keeps one top-level Worker of it, named after
+     * the role key, with these arguments, and restarts it with a growing delay when it dies.
+     */
+    val persistentArguments: Arguments? get() = null
+
     fun create(arguments: Arguments, environment: WorkerEnvironment): Role<Arguments, Endpoint>
     fun asInterface(binder: IBinder): Endpoint
 

@@ -8,22 +8,24 @@ import android.os.SystemClock
 import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.core.ExecutorRole
-import com.github.rosetta.core.IContainer
 import com.github.rosetta.core.IExecSession
 import com.github.rosetta.core.IExecSessionListener
-import com.github.rosetta.core.SupervisorCoordinator
+import com.github.rosetta.core.ISentry
+import com.github.rosetta.core.SentryRole
 import com.github.rosetta.core.SupervisorDatabase
 import com.github.rosetta.core.WorkerManager
 import com.github.rosetta.core.WorkerServiceGroup
-import com.github.rosetta.core.parcel.ContainerInfo
-import com.github.rosetta.core.parcel.ContainerParams
+import com.github.rosetta.core.WorkerTree
 import com.github.rosetta.core.parcel.Envelope
-import com.github.rosetta.core.parcel.ExecutorUsage
 import com.github.rosetta.core.parcel.RoleKey
+import com.github.rosetta.core.parcel.SentryState
 import com.github.rosetta.core.parcel.WorkerId
+import com.github.rosetta.core.parcel.WorkerInfo
 import com.github.rosetta.core.parcel.WorkerLaunch
+import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
+import com.github.rosetta.proto.hosted.ExecutorPhase
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
@@ -50,21 +52,18 @@ class ExecutorPressureTest {
         val sessions = mutableListOf<Pair<IExecSession, ParcelFileDescriptor>>()
         try {
             val container = fixture.start()
-            val owner = requireNotNull(fixture.call { container.state().info.sentryId })
             var original = emptyMap<WorkerId, IBinder>()
             repeat(3) { round ->
                 val started = SystemClock.elapsedRealtimeNanos()
                 repeat(6) { sessions += fixture.holdExec(container) }
-                val running = fixture.coordinator.listWorkers().filter {
-                    it.ownerSentryId == owner && it.usage == ExecutorUsage.ACTIVE
-                }
+                val running = fixture.executors(container, ExecutorPhase.ACTIVE)
                 assertEquals(7, running.size)
                 val current = running.associate { it.id to fixture.workerBinder(it.id) }
                 if (round == 0) original = current else assertEquals(original, current)
                 sessions.forEach { it.second.close() }
                 sessions.forEach { fixture.awaitExit(it.first) }
                 sessions.clear()
-                fixture.awaitIdle(owner, count = 6, active = 1)
+                fixture.awaitIdle(container, count = 6, active = 1)
                 assertTrue(original.values.all { it.isBinderAlive })
                 println(
                     "STUB_REUSE round=$round executors=${current.size} idle=6 " +
@@ -84,11 +83,10 @@ class ExecutorPressureTest {
         val fixture = Fixture(this)
         try {
             val container = fixture.start()
-            val owner = requireNotNull(fixture.call { container.state().info.sentryId })
             fixture.rejectExec(container)
             fixture.exec(container)
-            fixture.awaitIdle(owner)
-            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { container.state().info.state })
+            fixture.awaitIdle(container)
+            assertEquals(SentryState.STATE_RUNNING, fixture.call { container.state().state })
         } finally {
             fixture.close()
         }
@@ -100,20 +98,16 @@ class ExecutorPressureTest {
         val fixture = Fixture(this)
         try {
             val container = fixture.start()
-            val owner = requireNotNull(fixture.call { container.state().info.sentryId })
             fixture.exec(container)
-            fixture.awaitIdle(owner)
-            val idle = fixture.coordinator.listWorkers().single {
-                it.ownerSentryId == owner && it.usage == ExecutorUsage.IDLE
-            }
+            fixture.awaitIdle(container)
+            val idle = fixture.executors(container, ExecutorPhase.IDLE).single()
             val original = fixture.workerBinder(idle.id)
-            fixture.coordinator.stopWorker(idle.id)
+            fixture.tree.stop(idle.id)
             assertFalse("Stop returned before original executor death", original.isBinderAlive)
             fixture.exec(container)
-            fixture.awaitIdle(owner)
-            assertEquals(owner, fixture.call { container.state().info.sentryId })
-            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { container.state().info.state })
-            assertTrue(fixture.coordinator.listWorkers().none { it.id == idle.id })
+            fixture.awaitIdle(container)
+            assertEquals(SentryState.STATE_RUNNING, fixture.call { container.state().state })
+            assertTrue(fixture.tree.list().none { it.id == idle.id })
         } finally {
             fixture.close()
         }
@@ -125,7 +119,7 @@ class ExecutorPressureTest {
             val container = fixture.start(run = false, command = listOf("/missing-init"))
             assertTrue(runCatching { fixture.run(container) }.isFailure)
             fixture.awaitStopped(container)
-            assertTrue(fixture.coordinator.listWorkers().isEmpty())
+            assertTrue(fixture.tree.list().none { it.parent == container.worker })
             fixture.delete(container)
             val replacement = fixture.start()
             fixture.exec(replacement)
@@ -139,42 +133,40 @@ class ExecutorPressureTest {
         val sessions = mutableListOf<Pair<IExecSession, ParcelFileDescriptor>>()
         try {
             val first = fixture.start()
-            val owner = requireNotNull(fixture.call { first.state().info.sentryId })
+            val owner = first.worker
             repeat(6) { sessions += fixture.holdExec(first) }
             sessions.forEach { it.second.close() }
             sessions.forEach { fixture.awaitExit(it.first) }
             sessions.clear()
-            fixture.awaitIdle(owner, count = 6, active = 1)
-            val before = fixture.coordinator.listWorkers().filter { it.ownerSentryId == owner }
-            val active = before.single { it.usage == ExecutorUsage.ACTIVE }
-            val idle = before.filter { it.usage == ExecutorUsage.IDLE }
+            fixture.awaitIdle(first, count = 6, active = 1)
+            val active = fixture.executors(first, ExecutorPhase.ACTIVE).single()
+            val idle = fixture.executors(first, ExecutorPhase.IDLE)
             assertEquals(6, idle.size)
             val original = idle.associate { it.id to fixture.workerBinder(it.id) }
             fixture.fillReservations(owner)
 
             val second = fixture.start(run = false)
-            val secondOwner = requireNotNull(fixture.call { second.state().info.sentryId })
-            assertTrue(fixture.storeRecord(secondOwner).component in idle.map { it.component })
+            assertTrue(fixture.storeRecord(second.worker).component in idle.map { it.component })
             fixture.run(second)
-            val after = fixture.coordinator.listWorkers()
             idle.forEach { assertNull(fixture.database.workers().get(it.id)) }
             assertTrue(original.values.none { it.isBinderAlive })
-            assertEquals(ExecutorUsage.ACTIVE, after.single { it.id == active.id }.usage)
-            val replacement = after.single {
-                it.ownerSentryId == secondOwner && it.usage == ExecutorUsage.ACTIVE
-            }
+            assertEquals(
+                listOf(active.id),
+                fixture.executors(first, ExecutorPhase.ACTIVE).map { it.id },
+            )
+            val replacement = fixture.executors(second, ExecutorPhase.ACTIVE).single()
             assertTrue(replacement.id !in original)
             assertTrue(replacement.component != null)
-            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { first.state().info.state })
+            assertEquals(SentryState.STATE_RUNNING, fixture.call { first.state().state })
             fixture.call { first.pause() }
             fixture.call { first.resume() }
 
             fixture.delete(second)
             fixture.exec(first)
-            fixture.awaitIdle(owner)
+            fixture.awaitIdle(first)
             assertEquals(
-                ExecutorUsage.ACTIVE,
-                fixture.coordinator.listWorkers().single { it.id == active.id }.usage,
+                listOf(active.id),
+                fixture.executors(first, ExecutorPhase.ACTIVE).map { it.id },
             )
         } finally {
             sessions.forEach { runCatching { it.second.close() } }
@@ -196,7 +188,7 @@ class ExecutorPressureTest {
             assertTrue("Container deletion removed shared cache", original.isFile)
             assertTrue(fixture.platformCache.deleteRecursively())
             fixture.exec(second)
-            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { second.state().info.state })
+            assertEquals(SentryState.STATE_RUNNING, fixture.call { second.state().state })
             val replacement = fixture.start()
             awaitPublishedCache(fixture.platformCache)
             fixture.exec(replacement)
@@ -247,7 +239,7 @@ class ExecutorPressureTest {
             fixture.exec(second, check)
             fixture.delete(first)
             fixture.delete(second)
-            assertTrue(fixture.coordinator.listWorkers().isEmpty())
+            assertTrue(fixture.tree.list().isEmpty())
             val later = fixture.start()
             fixture.exec(later, check)
             val current = Os.stat(file.absolutePath)
@@ -271,15 +263,18 @@ class ExecutorPressureTest {
         val database = SupervisorDatabase.open(context)
         private val store = database.workerStore(context)
         private val workers = WorkerManager(context, store, scope)
-        val coordinator = SupervisorCoordinator(context, workers, database, scope)
-        private val containers = mutableListOf<IContainer>()
+        val tree = WorkerTree(context, workers, database, scope)
+        private val containers = mutableListOf<Container>()
+
+        /** A test container: a named top-level Sentry of this fixture's tree. */
+        class Container(val id: String, val worker: WorkerId, sentry: ISentry) : ISentry by sentry
         private val reservations = mutableListOf<Pair<WorkerId, String>>()
 
         suspend fun start(
             run: Boolean = true,
             command: List<String> = listOf("/bin/busybox", "sleep", "300"),
             capabilities: List<String> = emptyList(),
-        ): IContainer {
+        ): Container {
             val root = File(app.filesDir, "upstream-rootfs-arm64")
             check(File(root, "bin/busybox").isFile) { "Prepare the upstream ARM64 rootfs first" }
             val spec = OciSpec(
@@ -305,27 +300,38 @@ class ExecutorPressureTest {
                     OciSpec.Mount("/dev", "devtmpfs"),
                 ),
             )
-            val container = coordinator.createContainer(
-                ContainerParams("pressure-" + UUID.randomUUID(), Json.encodeToString(spec)),
-            )
+            val id = "pressure-" + UUID.randomUUID()
+            val arguments = SentryRole.Arguments(id, Json.encodeToString(spec))
+            val spawned = tree.spawn(WorkerRequest(SENTRY, arguments, id), null)
+            val container = Container(id, spawned.id, ISentry.Stub.asInterface(spawned.endpoint))
             containers.add(container)
+            call { container.initialize() }
             if (run) run(container)
             return container
         }
 
-        suspend fun run(container: IContainer) {
+        suspend fun run(container: Container) {
             call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
                     .use { fd -> container.start(arrayOf(fd, fd, fd)) }
             }
-            assertEquals(ContainerInfo.STATE_RUNNING, call { container.state().info.state })
+            assertEquals(SentryState.STATE_RUNNING, call { container.state().state })
+        }
+
+        /** The container's executors in phase, by the Sentry's own report. */
+        suspend fun executors(container: Container, phase: ExecutorPhase): List<WorkerInfo> {
+            val phases = call { container.executorUsage() }.payload.executorsList
+                .associate { it.workerId to it.phase }
+            return tree.list().filter {
+                it.parent == container.worker && phases[it.id.value] == phase
+            }
         }
 
         suspend fun storeRecord(id: WorkerId) = requireNotNull(store.get(id))
 
         suspend fun workerBinder(id: WorkerId) = workers.reference(id).binder
 
-        suspend fun rejectExec(container: IContainer) {
+        suspend fun rejectExec(container: Container) {
             val result = runCatching {
                 call {
                     val request = execRequest("/missing-exec")
@@ -340,21 +346,24 @@ class ExecutorPressureTest {
                 "Missing executable must return a business error",
                 result.exceptionOrNull() is IllegalStateException,
             )
-            assertEquals(ContainerInfo.STATE_RUNNING, call { container.state().info.state })
+            assertEquals(SentryState.STATE_RUNNING, call { container.state().state })
         }
 
-        suspend fun awaitStopped(container: IContainer) {
+        /** Until init stopped, or the Sentry died, and no executor is left. */
+        suspend fun awaitStopped(container: Container) {
             withTimeout(30.seconds) {
-                while (call { container.state().info.state } != ContainerInfo.STATE_STOPPED ||
-                    coordinator.listWorkers().isNotEmpty()
-                ) {
+                while (true) {
+                    val named = tree.find(container.id)
+                    val stopped = named?.endpoint == null ||
+                        call { container.state().state } == SentryState.STATE_STOPPED
+                    if (stopped && tree.list().none { it.parent == container.worker }) break
                     delay(20.milliseconds)
                 }
             }
         }
 
         suspend fun exec(
-            container: IContainer,
+            container: Container,
             argv: Array<String> = arrayOf("/bin/busybox", "true"),
         ) {
             val session = call {
@@ -366,7 +375,7 @@ class ExecutorPressureTest {
             awaitExit(session)
         }
 
-        suspend fun holdExec(container: IContainer): Pair<IExecSession, ParcelFileDescriptor> {
+        suspend fun holdExec(container: Container): Pair<IExecSession, ParcelFileDescriptor> {
             val pipe = ParcelFileDescriptor.createPipe()
             try {
                 val session = call {
@@ -408,28 +417,26 @@ class ExecutorPressureTest {
             assertEquals(0, withTimeout(TEST_TIMEOUT) { exited.await() })
         }
 
-        suspend fun awaitIdle(owner: WorkerId, count: Int = 1, active: Int? = null) = withTimeout(
-            TEST_TIMEOUT,
-        ) {
-            while (true) {
-                val executors = coordinator.listWorkers().filter {
-                    it.ownerSentryId == owner && it.role == RoleKey("executor")
+        suspend fun awaitIdle(container: Container, count: Int = 1, active: Int? = null) =
+            withTimeout(TEST_TIMEOUT) {
+                while (true) {
+                    val phases = call { container.executorUsage() }.payload.executorsList
+                        .map { it.phase }
+                    val activeReady = active?.let { expected ->
+                        phases.size == count + expected &&
+                            phases.count { it == ExecutorPhase.ACTIVE } == expected
+                    } ?: true
+                    val cleanupPending = phases.any {
+                        it == ExecutorPhase.CLEANING || it == ExecutorPhase.RETIRING
+                    }
+                    if (phases.count { it == ExecutorPhase.IDLE } == count &&
+                        activeReady && !cleanupPending
+                    ) {
+                        return@withTimeout
+                    }
+                    delay(POLL_INTERVAL)
                 }
-                val activeReady = active?.let { expected ->
-                    executors.size == count + expected &&
-                        executors.count { it.usage == ExecutorUsage.ACTIVE } == expected
-                } ?: true
-                val cleanupPending = executors.any {
-                    it.usage == ExecutorUsage.CLEANING || it.usage == ExecutorUsage.RETIRING
-                }
-                if (executors.count { it.usage == ExecutorUsage.IDLE } == count &&
-                    activeReady && !cleanupPending
-                ) {
-                    return@withTimeout
-                }
-                delay(POLL_INTERVAL)
             }
-        }
 
         suspend fun fillReservations(owner: WorkerId) {
             val occupied = database.workers().all().mapNotNull { it.component }.toSet()
@@ -442,9 +449,11 @@ class ExecutorPressureTest {
                         WorkerLaunch(
                             id,
                             RoleKey("executor"),
-                            ExecutorRole.Arguments(owner, NATIVE_THREADS),
+                            ExecutorRole.Arguments(NATIVE_THREADS),
                         ),
                         listOf(component),
+                        owner,
+                        null,
                     )
                     reservations.add(id to component)
                 }
@@ -462,8 +471,8 @@ class ExecutorPressureTest {
             }
         }
 
-        suspend fun delete(container: IContainer) {
-            call { container.delete() }
+        suspend fun delete(container: Container) {
+            tree.stop(container.worker)
             containers.remove(container)
         }
 
@@ -487,7 +496,7 @@ class ExecutorPressureTest {
                 assertTrue(database.workers().all().isEmpty())
             } finally {
                 workers.close()
-                coordinator.close()
+                tree.close()
                 directory.deleteRecursively()
             }
         }
@@ -507,5 +516,6 @@ class ExecutorPressureTest {
         val TEST_TIMEOUT = 30.seconds
         val POLL_INTERVAL = 20.milliseconds
         const val NATIVE_THREADS = 2
+        val SENTRY = SentryRole.Factory().key
     }
 }

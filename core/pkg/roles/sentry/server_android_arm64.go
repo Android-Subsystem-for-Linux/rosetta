@@ -1,8 +1,8 @@
 //go:build android && arm64
 
 // Package sentry 在 Sentry PID 内装配容器唯一的 gVisor 内核。
-// 角色对象由 Kotlin 的 ISentry.Stub 经 gomobile 驱动;地址空间经
-// ISentryHost(反向通道)向 supervisor 请求。
+// 角色对象由 Kotlin 的 ISentry.Stub 经 gomobile 驱动;地址空间所需的
+// executor 经本 Worker 的 IWorkerHost 向 supervisor 申请。
 package sentry
 
 import (
@@ -384,28 +384,20 @@ func (s *Sentry) Signal(signo int64, all bool) error {
 
 // StateSnapshot 是一次状态查询的只读结果,不引用可变运行状态。
 type StateSnapshot struct {
-	status          hostedpb.ContainerStatus
-	exitCode        int64
-	containerID     string
-	logicalCapacity int64
+	status   hostedpb.ContainerStatus
+	exitCode int64
 }
 
 // Status 是 hostedpb.ContainerStatus 的数值;gomobile 不传 proto 枚举类型。
-func (s *StateSnapshot) Status() int64          { return int64(s.status) }
-func (s *StateSnapshot) ExitCode() int64        { return s.exitCode }
-func (s *StateSnapshot) ContainerID() string    { return s.containerID }
-func (s *StateSnapshot) LogicalCapacity() int64 { return s.logicalCapacity }
+func (s *StateSnapshot) Status() int64   { return int64(s.status) }
+func (s *StateSnapshot) ExitCode() int64 { return s.exitCode }
 
-// State 回报内核侧真相;containerId is the cache/kernel partition
-// (认养时校验回报身份与台账一致,识破占用槽位的陈旧进程)。
+// State 回报内核侧的容器状态与退出码。
 func (s *Sentry) State() (*StateSnapshot, error) {
 	s.mu.Lock()
 	status, code := s.status, s.exitCode
 	s.mu.Unlock()
-	return &StateSnapshot{
-		status: status, exitCode: int64(code),
-		containerID: s.containerID, logicalCapacity: int64(s.host.LogicalCapacity()),
-	}, nil
+	return &StateSnapshot{status: status, exitCode: int64(code)}, nil
 }
 
 func (s *Sentry) ReadCgroupControl(controller, groupPath, name string) (string, error) {

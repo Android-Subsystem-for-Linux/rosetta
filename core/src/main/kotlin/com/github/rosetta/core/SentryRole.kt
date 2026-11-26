@@ -3,17 +3,16 @@ package com.github.rosetta.core
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
+import android.os.Process
 import android.util.Log
 import com.github.rosetta.core.gobind.bind.Bind
 import com.github.rosetta.core.gobind.sentry.Sentry_ as NativeSentry
 import com.github.rosetta.core.gobind.sentry.StreamDescriptors
-import com.github.rosetta.core.parcel.ContainerInfo
 import com.github.rosetta.core.parcel.Envelope
-import com.github.rosetta.core.parcel.ExecutorUsage
 import com.github.rosetta.core.parcel.RoleKey
-import com.github.rosetta.core.parcel.SentryChildren
 import com.github.rosetta.core.parcel.SentryState
 import com.github.rosetta.core.parcel.SharedByteStream
+import com.github.rosetta.core.parcel.WorkerRef
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ContainerStatus
 import com.github.rosetta.proto.hosted.CpuFeatures
@@ -53,6 +52,8 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         val specJson: String,
         @Serializable(with = RootfsSerializer::class)
         val rootfs: Rootfs = Rootfs.getDefaultInstance(),
+        /** The OCI bundle that `runsc state` reports; null for containers of the engine. */
+        val bundlePath: String? = null,
     ) : Parcelable {
         /** Stores the protobuf encoding as Base64 in the persisted arguments. */
         object RootfsSerializer : KSerializer<Rootfs> {
@@ -80,7 +81,15 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     private val closing = AtomicBoolean(false)
     private val ready = CompletableDeferred<NativeSentry>()
     private val children = SentryChildBindings(applicationContext, scope)
+    private val executorRole =
+        RoleFactoryRegistry.getInstance(
+            applicationContext,
+        ).get(ExecutorRole.Factory::class.java).key
+    private val listeners = mutableListOf<ISentryListener>()
+    private var exited: Int? = null
     private var selfHold: AutoCloseable? = null
+
+    @Volatile private var host: IWorkerHost? = null
 
     @Volatile private var native: NativeSentry? = null
 
@@ -90,37 +99,75 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     override suspend fun close() {
         closing.set(true)
-        selfHold?.close()
-        selfHold = null
-        if (initialized.get()) {
-            runCatching { ready.await() }.getOrNull()?.stop()
+        try {
+            if (initialized.get()) {
+                runCatching { ready.await() }.getOrNull()?.stop()
+            }
+            children.close()
+        } finally {
+            // With no other client, releasing the hold lets AMS destroy the Service and cancel
+            // the executor death waits that the kernel's shutdown still needs.
+            selfHold?.close()
+            selfHold = null
         }
-        children.close()
     }
 
-    private fun adapter(host: ISentryHost) = SentryHostBinderAdapter(
+    override suspend fun attachHost(host: IWorkerHost) {
+        this.host = host
+        native?.swapHost(adapter(host))
+    }
+
+    override suspend fun children(): List<WorkerRef> {
+        val runtime = native ?: return emptyList()
+        val retiring = ExecutorUsageSnapshot.parseFrom(runtime.executorUsage()).executorsList
+            .filter { it.phase == ExecutorPhase.RETIRING }
+            .map { it.workerId }
+            .toSet()
+        return children.adoptable(retiring)
+    }
+
+    override suspend fun trim() {
+        native?.trimIdleExecutors()
+    }
+
+    private fun adapter(host: IWorkerHost) = SentryHostBinderAdapter(
         host,
         children,
         applicationContext.assets,
+        executorRole,
+        ::exitedWith,
         { Log.w(TAG, "Waiting for Supervisor adoption") },
         scope,
     )
 
-    private fun stateOf(runtime: NativeSentry): SentryState {
-        val value = runtime.state()
+    private fun exitedWith(code: Int) {
+        val targets = synchronized(listeners) {
+            if (exited != null) return
+            exited = code
+            listeners.toList().also { listeners.clear() }
+        }
+        // Supervisor keeps the code for runsc state after this process dies.
+        runCatching { host?.exited(code) }
+            .onFailure { error -> Log.w(TAG, "Reporting exit code $code failed", error) }
+        targets.forEach { runCatching { it.onExit(code) } }
+    }
+
+    private fun stateOf(runtime: NativeSentry?): SentryState {
+        val value = runtime?.state()
+            ?: return SentryState(SentryState.STATE_CREATING, 0, Process.myPid())
         val state = when (ContainerStatus.forNumber(value.status().toInt())) {
-            ContainerStatus.CONTAINER_CREATED -> ContainerInfo.STATE_CREATED
+            ContainerStatus.CONTAINER_CREATED -> SentryState.STATE_CREATED
 
-            ContainerStatus.CONTAINER_RUNNING -> ContainerInfo.STATE_RUNNING
+            ContainerStatus.CONTAINER_RUNNING -> SentryState.STATE_RUNNING
 
-            ContainerStatus.CONTAINER_PAUSED -> ContainerInfo.STATE_PAUSED
+            ContainerStatus.CONTAINER_PAUSED -> SentryState.STATE_PAUSED
 
-            ContainerStatus.CONTAINER_STOPPED -> ContainerInfo.STATE_STOPPED
+            ContainerStatus.CONTAINER_STOPPED -> SentryState.STATE_STOPPED
 
             ContainerStatus.CONTAINER_STATUS_UNSPECIFIED, ContainerStatus.UNRECOGNIZED, null ->
                 error("Unknown container status: ${value.status()}")
         }
-        return SentryState(state, value.exitCode().toInt(), value.logicalCapacity())
+        return SentryState(state, value.exitCode().toInt(), Process.myPid())
     }
 
     private fun requireNative(): NativeSentry =
@@ -128,6 +175,16 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     private fun fdOf(files: Array<ParcelFileDescriptor?>, index: Int): Long =
         files.getOrNull(index)?.detachFd()?.toLong() ?: -1L
+
+    /** Go owns the FDs that it took; a rejected call closes the rest at once. */
+    private fun <Result> withStdio(
+        files: Array<ParcelFileDescriptor?>,
+        action: () -> Result,
+    ): Result = try {
+        action()
+    } finally {
+        files.forEach { runCatching { it?.close() } }
+    }
 
     private fun adoptStream(descriptors: StreamDescriptors) = SharedByteStream(
         ParcelFileDescriptor.adoptFd(descriptors.memoryFD().toInt()),
@@ -137,18 +194,19 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     )
 
     override val endpoint: ISentry = object : ISentry.Stub() {
-        override fun initialize(host: ISentryHost): SentryState = fromBinder {
+        override fun initialize(): SentryState = fromBinder {
             check(initialized.compareAndSet(false, true)) { "Sentry already initialized" }
             var created: NativeSentry? = null
             runCatching {
                 check(!closing.get()) { "Sentry is stopping" }
+                val supervisor = checkNotNull(host) { "Sentry has no Supervisor host" }
                 Seq.setContext(applicationContext)
                 val runtime = Bind.sentryBoot(
                     arguments.containerId,
                     applicationContext.dataDir.absolutePath,
                     arguments.specJson,
                     arguments.rootfs.toByteArray(),
-                    adapter(host),
+                    adapter(supervisor),
                 )
                 created = runtime
                 check(!closing.get()) { "Sentry stopped during initialization" }
@@ -165,53 +223,38 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             }.getOrThrow()
         }
 
-        override fun reconnectHost(host: ISentryHost): SentryState = fromBinder {
-            val runtime = requireNative()
-            runtime.swapHost(adapter(host))
-            stateOf(runtime)
+        override fun addListener(listener: ISentryListener) {
+            val code = synchronized(listeners) {
+                exited.also { if (it == null) listeners.add(listener) }
+            }
+            code?.let { runCatching { listener.onExit(it) } }
         }
 
-        override fun children(): SentryChildren = fromBinder {
-            val values = ExecutorUsageSnapshot.parseFrom(requireNative().executorUsage())
-            children.snapshot(
-                values.executorsList.associate { entry ->
-                    entry.workerId to when (requireNotNull(entry.phase)) {
-                        ExecutorPhase.ACTIVE -> ExecutorUsage.ACTIVE
-
-                        ExecutorPhase.CLEANING -> ExecutorUsage.CLEANING
-
-                        ExecutorPhase.IDLE -> ExecutorUsage.IDLE
-
-                        ExecutorPhase.RETIRING -> ExecutorUsage.RETIRING
-
-                        ExecutorPhase.UNSPECIFIED, ExecutorPhase.UNRECOGNIZED ->
-                            error("Unknown executor phase: ${entry.phaseValue}")
-                    }
-                },
-            )
+        override fun removeListener(listener: ISentryListener) {
+            synchronized(listeners) { listeners.remove(listener) }
         }
 
-        override fun trimIdleExecutors() = fromBinder { requireNative().trimIdleExecutors() }
-
-        override fun start(stdio: Array<ParcelFileDescriptor?>) = fromBinder {
-            requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
+        override fun start(stdio: Array<ParcelFileDescriptor?>) = withStdio(stdio) {
+            fromBinder { requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2)) }
         }
         override fun pause() = fromBinder { requireNative().pause() }
         override fun resume() = fromBinder { requireNative().resume() }
         override fun checkpoint(imagePath: String, leaveRunning: Boolean) = fromBinder {
             requireNative().checkpoint(imagePath, leaveRunning)
         }
-        override fun restore(imagePath: String, stdio: Array<ParcelFileDescriptor?>) = fromBinder {
-            requireNative().restore(imagePath, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
-        }
+        override fun restore(imagePath: String, stdio: Array<ParcelFileDescriptor?>) =
+            withStdio(stdio) {
+                fromBinder {
+                    val runtime = requireNative()
+                    runtime.restore(imagePath, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
+                }
+            }
         override fun signal(signo: Int, all: Boolean) = fromBinder {
             requireNative().signal(signo.toLong(), all)
         }
-        override fun stop() = fromBinder {
-            native?.stop() ?: environment.terminate()
-        }
-        override fun state(): SentryState = fromBinder {
-            native?.let(::stateOf) ?: SentryState(ContainerInfo.STATE_CREATING, 0, 0)
+        override fun state(): SentryState = fromBinder { stateOf(native) }
+        override fun executorUsage(): Envelope<ExecutorUsageSnapshot> = fromBinder {
+            Envelope(ExecutorUsageSnapshot.parseFrom(requireNative().executorUsage()))
         }
         override fun processes(): Envelope<ProcessList> = fromBinder {
             Envelope(ProcessList.parseFrom(requireNative().processes()))
@@ -327,21 +370,23 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun exec(
             request: Envelope<ExecRequest>,
             stdio: Array<ParcelFileDescriptor?>,
-        ): IExecSession = fromBinder {
-            val session = requireNative().exec(
-                request.payload.toByteArray(),
-                fdOf(stdio, 0),
-                fdOf(stdio, 1),
-                fdOf(stdio, 2),
-            )
-            object : IExecSession.Stub() {
-                override fun signal(signo: Int) = fromBinder {
-                    runCatching { session.signal(signo.toLong()) }
-                    Unit
-                }
-                override fun addListener(listener: IExecSessionListener) = fromBinder {
-                    session.addExitListener { code ->
-                        runCatching { listener.onExit(code.toInt()) }
+        ): IExecSession = withStdio(stdio) {
+            fromBinder {
+                val session = requireNative().exec(
+                    request.payload.toByteArray(),
+                    fdOf(stdio, 0),
+                    fdOf(stdio, 1),
+                    fdOf(stdio, 2),
+                )
+                object : IExecSession.Stub() {
+                    override fun signal(signo: Int) = fromBinder {
+                        runCatching { session.signal(signo.toLong()) }
+                        Unit
+                    }
+                    override fun addListener(listener: IExecSessionListener) = fromBinder {
+                        session.addExitListener { code ->
+                            runCatching { listener.onExit(code.toInt()) }
+                        }
                     }
                 }
             }

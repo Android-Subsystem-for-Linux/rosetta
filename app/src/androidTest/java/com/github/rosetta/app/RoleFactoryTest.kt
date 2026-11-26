@@ -11,6 +11,7 @@ import com.github.rosetta.core.RoleFactory
 import com.github.rosetta.core.RoleFactoryRegistry
 import com.github.rosetta.core.SupervisorDatabase
 import com.github.rosetta.core.WorkerManager
+import com.github.rosetta.core.parcel.ProcessState
 import com.github.rosetta.core.parcel.RoleKey
 import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerLaunch
@@ -66,16 +67,14 @@ class RoleFactoryTest {
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
+            ExecutorRole.Arguments(2),
         )
         try {
-            manager.reserve(launch)
+            manager.reserve(launch, null, null)
             val connected = manager.connect(launch)
             manager.ready(launch.id)
             assertEquals(launch, connected.description.launch)
             assertEquals(Process.myUid(), connected.description.uid)
-            assertNull(database.executors().get(launch.id))
-            assertTrue(database.containers().all().isEmpty())
             val reference = manager.reference(launch.id)
             assertTrue(reference.binder.isBinderAlive)
             reference.service.stop(WorkerId(UUID.randomUUID().toString()))
@@ -83,7 +82,8 @@ class RoleFactoryTest {
             manager.stop(launch.id)
             manager.awaitDeath(launch.id)
             assertFalse(reference.binder.isBinderAlive)
-            assertNull(store.get(launch.id))
+            // WorkerManager records the death; retiring the record is WorkerTree's decision.
+            assertEquals(ProcessState.DEAD, store.get(launch.id)?.state)
         } finally {
             manager.close()
             database.close()
@@ -103,10 +103,10 @@ class RoleFactoryTest {
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
+            ExecutorRole.Arguments(2),
         )
         try {
-            original.reserve(launch)
+            original.reserve(launch, null, null)
             val connected = original.connect(launch)
             original.ready(launch.id)
             val reference = original.reference(launch.id)
@@ -118,7 +118,8 @@ class RoleFactoryTest {
             replacement.stop(launch.id)
             replacement.awaitDeath(launch.id)
             assertFalse(reference.binder.isBinderAlive)
-            assertNull(store.get(launch.id))
+            // WorkerManager records the death; retiring the record is WorkerTree's decision.
+            assertEquals(ProcessState.DEAD, store.get(launch.id)?.state)
         } finally {
             original.close()
             replacement.close()
@@ -139,15 +140,15 @@ class RoleFactoryTest {
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
+            ExecutorRole.Arguments(2),
         )
         val retired = CompletableDeferred<Unit>()
         manager.onDeath = { id ->
-            assertTrue(runCatching { manager.call(id, factory) { it.asBinder() } }.isFailure)
+            assertTrue(runCatching { manager.callWorker(id) { it.asBinder() } }.isFailure)
             retired.complete(Unit)
         }
         try {
-            manager.reserve(launch)
+            manager.reserve(launch, null, null)
             withTimeout(5.seconds) {
                 assertTrue(runCatching { manager.connect(launch) }.isFailure)
                 retired.await()

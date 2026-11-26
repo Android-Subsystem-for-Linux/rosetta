@@ -1,2 +1,2 @@
 package com.github.rosetta.core.parcel;
-parcelable ContainerState;
+parcelable WorkerRequest;

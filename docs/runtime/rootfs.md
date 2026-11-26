@@ -25,7 +25,7 @@ App 示例使用 `<filesDir>/rootfs`。控制台运行命令前，App 作为调�
 
 ## 分层 rootfs
 
-容器引擎这类调用方用镜像层组成 rootfs，按 containerd `CreateTaskRequest.rootfs` 的形式在 `ContainerParams.rootfs` 里给出一个挂载，这时 spec 的 `root.path` 不使用。宿主没有 mount 权限，overlay 在 Sentry 里用 gVisor overlay 组装，每层是一个普通的 decorfs 挂载：
+容器引擎这类调用方用镜像层组成 rootfs，按 containerd `CreateTaskRequest.rootfs` 的形式在 `SentryRole.Arguments.rootfs` 里给出一个挂载，这时 spec 的 `root.path` 不使用。宿主没有 mount 权限，overlay 在 Sentry 里用 gVisor overlay 组装，每层是一个普通的 decorfs 挂载：
 
 | 挂载 | 组装方式 |
 |---|---|

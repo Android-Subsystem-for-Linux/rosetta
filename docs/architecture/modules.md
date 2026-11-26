@@ -8,7 +8,7 @@
 flowchart TB
     App["app · UI / 业务调用方"] --> Core
     subgraph Core["core · Android 库"]
-        K["Kotlin/AIDL<br/>Supervisor / RunscEdgeProvider / WorkerService<br/>Role 与 SupervisorPlugin 的实现"]
+        K["Kotlin/AIDL<br/>Supervisor / RunscEdgeProvider / WorkerService<br/>Role 的实现"]
         G["Go<br/>gVisor / sentry / decorfs / engine"]
         K -->|"gomobile · 唯一 libgojni.so"| G
     end
@@ -26,24 +26,24 @@ flowchart TB
 | 目录 | 语言 | 职责 |
 |---|---|---|
 | `app/` | Kotlin | 界面、默认选择和业务流程；通过通用管理 AIDL 使用框架 |
-| `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、RunscEdgeProvider、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（sentry、executor）和 Supervisor 插件（engine）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝、[容器引擎](../engine/overview.md)与 Mac 上的 `runsc` |
+| `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、RunscEdgeProvider、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（engine、sentry、executor）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝、[容器引擎](../engine/overview.md)与 Mac 上的 `runsc` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |
 | `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，见 [xta64](../x64/xta64.md) |
 | `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，见 [Protobuf 生成](../development/protobuf.md) |
 
-一个进程只能有一个 Go 运行时，所有导出的 Go 包在 core 里一次绑定成 `libgojni.so` 与 `com.github.rosetta.core.gobind` 下的 Java 类。不为每个角色或插件新建模块；原生库在对应角色或插件初始化时加载，模块依赖不触发 Go/Rust 初始化。
+一个进程只能有一个 Go 运行时，所有导出的 Go 包在 core 里一次绑定成 `libgojni.so` 与 `com.github.rosetta.core.gobind` 下的 Java 类。不为每个角色新建模块；原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
 
 ## Kotlin 的分层
 
 | 层 | 内容 |
 |---|---|
 | 共同进程层 | WorkerService、WorkerManager、WorkerId、WorkerLaunch、WorkerConnection、WorkerRef、WorkerInfo |
-| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责）与 `SupervisorPlugin`（随 Supervisor 常驻的组件），实现类标注 AutoService，由 ServiceLoader 发现 |
-| 角色与插件 | SentryRole、ExecutorRole、EnginePlugin；Factory、Arguments 与 Binder 放在同名类内 |
-| 记录层 | Supervisor 的 WorkerStore/WorkerDao 保存公共出生快照与容器关系；框架不强制 Role 依赖 SupervisorDatabase |
+| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责），实现类标注 AutoService，由 ServiceLoader 发现；常驻角色由 Factory 声明 |
+| 角色 | EngineRole、SentryRole、ExecutorRole；Factory、Arguments 与 Binder 放在同名类内 |
+| 记录层 | Supervisor 的 WorkerStore/WorkerDao 保存公共出生快照与 Worker 父子关系；框架不强制 Role 依赖 SupervisorDatabase |
 
-角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色与 Factory](../workers/roles.md)与 [Supervisor 插件](../workers/management.md#supervisor-插件)。
+角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色与 Factory](../workers/roles.md)与 [Worker 进程树](../workers/management.md#进程树)。
 
 ## Go 的主要位置
 

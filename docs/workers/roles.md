@@ -10,7 +10,7 @@ Role 是固定在一个 Worker 进程中的职责实现，由 Factory 创建。�
 flowchart TB
     S["SentryRole.Factory"] --> A["@AutoService(RoleFactory::class)"]
     E["ExecutorRole.Factory"] --> A
-    GPU["后续GpuRole.Factory"] --> A
+    En["EngineRole.Factory"] --> A
     A --> Gen["AutoService / KSP"]
     Gen --> SPI["META-INF/services/<RoleFactory全名>"]
     SPI --> Loader["ApkServiceLoader"]
@@ -25,7 +25,7 @@ Factory 的泛型参数保持类型安全；SPI 注解的类字面量本身会�
 
 | 类型 | 职责 |
 |---|---|
-| RoleFactory<Arguments, Endpoint> | 声明 RoleKey、参数类型及 KSerializer，创建 Role，将业务 Binder 适配为专属 AIDL |
+| RoleFactory<Arguments, Endpoint> | 声明 RoleKey、参数类型及 KSerializer，创建 Role，将业务 Binder 适配为专属 AIDL；常驻角色另外声明 `persistentArguments` |
 | Role<Arguments, Endpoint> | 一个 Worker 的真实运行角色；持有参数/Context/作用域，提供 endpoint 与挂起生命周期 |
 | RoleFactoryRegistry | 从 APK 发现 Factory，用接口的 ClassLoader 加载，建立按 RoleKey 和 Factory 类型查询的只读 map |
 | WorkerEnvironment | 当前 Worker 的 Context、固定出生信息、父协程作用域、自终止动作 |
@@ -38,6 +38,7 @@ interface RoleFactory<Arguments : Parcelable, Endpoint : IInterface> {
     val key: RoleKey
     val argumentsType: Class<Arguments>
     val argumentsSerializer: KSerializer<Arguments>
+    val persistentArguments: Arguments? get() = null
     fun create(
         arguments: Arguments,
         environment: WorkerEnvironment,
@@ -55,9 +56,20 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 
     abstract val endpoint: Endpoint
     open suspend fun bound() {}
+    open suspend fun attachHost(host: IWorkerHost) {}
+    open suspend fun children(): List<WorkerRef> = emptyList()
+    open suspend fun trim() {}
     abstract suspend fun close()
 }
 ```
+
+| 方法 | 调用时机 | 默认 |
+|---|---|---|
+| `attachHost` | 创建后、READY 之前；Supervisor 重启认养时再次调用，交付新的 host | 不保存 |
+| `children` | Supervisor 认养时列出本 Worker 绑定的子进程 | 无子进程 |
+| `trim` | Worker 组件用尽时；释放可以重建的子进程 | 不做事 |
+
+`persistentArguments` 非空的角色由 Supervisor 保持一个以 RoleKey 命名的顶层实例，见[进程树](management.md#进程树)。
 
 SentryRole 可直接使用带 Arguments/WorkerEnvironment 的构造器。其内部公开、非 inner 的 Factory 标注 AutoService 并实现 RoleFactory；create 普通调用 SentryRole(arguments, environment)，不反射构造 Role。Arguments、Factory、业务 Binder 与专用实现都留在 SentryRole 同名文件的类内部。
 
@@ -67,8 +79,9 @@ SentryRole 可直接使用带 Arguments/WorkerEnvironment 的构造器。其内�
 
 | 角色 | 出生参数 | 资源引导 |
 |---|---|---|
-| sentry | containerId、specJson | ISentryHost，Go Kernel；文件系统由 Context 提供目录给 decorfs |
-| executor | 所属 sentry、nativeThreads | 原 ExecutorBootstrap 与共享/control FD |
+| engine | 无（常驻） | 首次 `attachHost` 时启动 dockerd 与 containerd |
+| sentry | containerId、specJson、rootfs，runsc 容器另有 bundlePath | `ISentry.initialize` 启动 Go Kernel；文件系统由 Context 提供目录给 decorfs |
+| executor | nativeThreads | 原 ExecutorBootstrap 与共享/control FD，由父 Sentry 经 `IExecutor.attach` 交付 |
 | 自定义角色（扩展方式） | 由自己的 Arguments 定义 | 专属 AIDL/资源，存储按业务需要 |
 
 ## 创建与固定身份
@@ -125,10 +138,10 @@ flowchart TB
     Registry --> Life["直接使用共同Worker生命周期"]
 ```
 
-新增角色不修改中央枚举、注册名单、参数/endpoint 联合或数据库角色恢复分派；不假设 GPU 需要 Room 表。当前容器关系及 sentry 与多个 executor 的归属由 Supervisor 业务层维护，不成为注册条件。
+新增角色不修改中央枚举、注册名单、参数/endpoint 联合或数据库角色恢复分派，也不要求 Room 表。父子关系由创建者经 `IWorkerHost.spawn` 建立，不是注册条件。
 
 ## 构建边界
 
-`@AutoService` 由 KSP 处理器（auto-service-ksp）生成标准 META-INF/services 元数据，不手写第二份 SPI 文件；它与 Room、普通 Service 组件生成同在 KSP 上，各自独立。release 只为 RoleFactory 与 SupervisorPlugin 的提供者及其无参构造器保留混淆规则；普通 Role 由 Factory 直接构造，不需要 keep 规则。
+`@AutoService` 由 KSP 处理器（auto-service-ksp）生成标准 META-INF/services 元数据，不手写第二份 SPI 文件；它与 Room、普通 Service 组件生成同在 KSP 上，各自独立。release 只为 RoleFactory 的提供者及其无参构造器保留混淆规则；普通 Role 由 Factory 直接构造，不需要 keep 规则。
 
 通用 `ApkServiceLoader` 接收 Context、服务类型和可选的 ClassLoader，返回服务实例。服务由应用 ClassLoader 加载且只有一个 APK 时，优先用 `AssetManager.openNonAsset(String)` 流式读取 APK 根目录的 SPI 配置，压缩条目由 AssetManager 解压。系统限制该接口、读取或解析失败时，使用同一 ClassLoader 交给系统 `ServiceLoader`。带 split 的安装或其他 ClassLoader 也走系统 `ServiceLoader`，以枚举完整的配置。快路径先解析全部构造器，再创建服务实例。角色注册表在进程内发布只读 map。验收项见[测试](../development/testing.md#worker-与空闲-stub)。

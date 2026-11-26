@@ -12,8 +12,8 @@
 
 | 问题 | rootless Docker / rootless Podman | 本方案 |
 |---|---|---|
-| daemon | 原版 dockerd 跑在 RootlessKit 的 user + net namespace 里 | 原版 dockerd 跑在 `:supervisor` 进程，containerd 用 Docker 29.10 上游的 embedded-containerd 模式 |
-| OCI 运行时 | runc / crun，或 runsc | containerd 的运行时插件把 task API 映射到 `ISupervisor`/`IContainer`，每个容器一个 Sentry |
+| daemon | 原版 dockerd 跑在 RootlessKit 的 user + net namespace 里 | 原版 dockerd 跑在常驻的 engine Worker 进程，containerd 用 Docker 29.10 上游的 embedded-containerd 模式 |
+| OCI 运行时 | runc / crun，或 runsc | containerd 的运行时插件把 task API 映射到子 Sentry 的 `ISentry`，每个容器一个 Sentry 子进程 |
 | 镜像层 | overlayfs snapshotter；无特权时 fuse-overlayfs | 原样使用 containerd 的 overlay snapshotter 管理分层目录；Sentry 用 gVisor overlay 组装，宿主不 mount |
 | 删除标记 | 有特权时是 0:0 字符设备；fuse-overlayfs 与 containers/storage 无特权时用 `.wh.<名字>` 文件 | `.wh.` 文件，即 OCI 层本身的格式，由 gVisor overlay 补丁识别；opaque 由解层器转换为 `trusted.overlay.opaque`，导出时写回 `.wh..wh..opq` |
 | 层里的设备节点 | rootless 下跳过 | 跳过 |
@@ -29,7 +29,7 @@
 flowchart TB
     UI["app：WebView"] -->|"HTTP · 127.0.0.1:3552"| PM
     Mac["Mac docker CLI / compose"] -->|"runsc docker-forward → HTTP/2 CONNECT · adb forward"| D
-    subgraph Sup[":supervisor 进程"]
+    subgraph Sup["engine Worker 进程"]
         SupSvc["SupervisorService"]
         subgraph Engine["engine（Go，与 Sentry 同在 libgojni.so）"]
             D["dockerd（移植）"]
@@ -41,7 +41,7 @@ flowchart TB
             LN --> NS["engine netstack：bridge、NAT 网关"]
             LN --> PM["端口映射器"]
         end
-        Plugin["EnginePlugin（Kotlin）"] <-->|"gomobile 调用与回调接口"| RT
+        Plugin["EngineRole（Kotlin）"] <-->|"gomobile 调用与回调接口"| RT
         Plugin --> SupSvc
     end
     SupSvc --> SA["Arcane 容器：Sentry + executors"]
@@ -56,23 +56,23 @@ flowchart TB
 
 | 标准部署 | Rosetta 里对应的部分 |
 |---|---|
-| dockerd + containerd 两个进程 | `:supervisor` 进程里的 engine Go 包，dockerd 用 embedded-containerd 模式 |
+| dockerd + containerd 两个进程 | engine Worker 进程里的 engine Go 包，dockerd 用 embedded-containerd 模式 |
 | 管理界面容器挂入 `/var/run/docker.sock` | Arcane 容器 bind 挂入 dockerd 的 unix socket，decorfs 按 HostUDS 策略连接宿主 socket |
-| 每个容器一个 shim 进程 | 运行时插件 + Supervisor，不新建进程 |
+| 每个容器一个 shim 进程 | 运行时插件直接驱动 Sentry 子进程，不另起 shim |
 | runc 容器 / runsc 沙箱 | Sentry Worker |
 | 宿主 mount overlayfs | 宿主上只有分层目录，overlay 在 Sentry 里组装 |
 | RootlessKit 的 netns | engine 进程里的 gVisor netstack |
 
-engine 的 Go 包与 Kotlin 插件都在 core 里，app 只依赖 core。engine 通过 `SupervisorPlugin` 接入，只用公开的 `ISupervisor`/`IContainer`，框架不认识 Docker。
+engine 的 Go 包与 Kotlin 角色都在 core 里，app 只依赖 core。engine 是常驻角色 `EngineRole`，经自己的 `IWorkerHost` 创建 Sentry 子进程并直接调用 `ISentry`，Supervisor 不认识 Docker。
 
 ## 3 进程与打包
 
 | 项目 | 做法 | 依据 |
 |---|---|---|
-| 运行位置 | `:supervisor` 进程，作为 [Supervisor 插件](../workers/management.md#supervisor-插件)随 SupervisorService 启动和关闭 | engine 属于 Supervisor 这一层；不占 Worker 组件，也不从 App 进程 exec 守护进程（Android 12 起会被 phantom process 机制限制） |
+| 运行位置 | 独立的 engine Worker 进程，作为[常驻角色](../workers/management.md#进程树)由 Supervisor 保持 | dockerd 的堆与崩溃不算在 FGS 进程上；不从 App 进程 exec 守护进程（Android 12 起会被 phantom process 机制限制） |
 | 原生库 | engine 的 Go 包 `core/pkg/engine` 进入 core 的 gomobile 绑定，与 Sentry 同在 `libgojni.so` | gomobile 一次 bind 只产出一个带 Go 运行时的库，不支持把包拆进第二个库 |
 | 已知代价 | 实测（Xiaomi 22101317C，Android 14）：并入 moby 后库为 85.8 MB，空 main 的进程启动从 143 ms 涨到 248 ms。Go 包初始化合计 2 ms，增量来自动态重定位：条目从 10.2 万增至 37.4 万，`.data.rel.ro` 从 2.6 MiB 增至 9.4 MiB，这些页每个进程私有。因此每个 Sentry 出生慢约 100 ms、多约 7 MiB 私有内存 | 主线跑通后按[性能研究标准](../development/performance.md#优化分析的必需证据)处理，候选是 RELR 等紧凑重定位格式和框架已允许的 Worker 预热池 |
-| Kotlin ↔ Go | gomobile 生成的类与反向绑定接口，与 `proxy.SentryHostProxy` 相同：Kotlin 调用 engine 的启动与关闭入口，engine 通过 Kotlin 实现的 Go 接口执行 `ISupervisor`/`IContainer` 调用；结构化参数用 `proto/` 里的 protobuf 字节 | 沿用 Sentry 已有的接入方式，不新增 C ABI、JNA 入口或进程内 RPC |
+| Kotlin ↔ Go | gomobile 生成的类与反向绑定接口，与 `proxy.SentryHostProxy` 相同：Kotlin 调用 engine 的启动与关闭入口，engine 通过 Kotlin 实现的 Go 接口执行 `IWorkerHost`/`ISentry` 调用；结构化参数用 `proto/` 里的 protobuf 字节 | 沿用 Sentry 已有的接入方式，不新增 C ABI、JNA 入口或进程内 RPC |
 | FD | 同一进程内以整数传递，所有权在接口注释中声明：交给 Kotlin 的 FD 由 `ParcelFileDescriptor.adoptFd` 接管，交给 Go 的 FD 由 Kotlin 用 `detachFd` 放弃 | 无需 SCM_RIGHTS |
 | Docker API | dockerd 只监听 App 私有目录里的 unix socket（容器里的 Arcane 挂入它）；engine 在抽象 socket 上提供 HTTP/2 隧道，SO_PEERCRED 只接受本 App UID、root 与 shell UID，Mac 上的 `runsc docker-forward` 经 `adb forward` 连接它，每条 Docker API 连接是一个 CONNECT 流 | adbd 连接 App 的抽象 socket 是 Chrome DevTools 的同一路径；adb forward 不传递 TCP 半关闭，而 docker CLI 每次 attach 都关闭写方向，隧道让两个方向各自结束 |
 
@@ -105,7 +105,7 @@ moby 补丁的范围（按需要逐项确认；已提交的见 [moby、platforms
 | snapshot | 上游 overlay snapshotter：每层一个目录，容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir` 选项 |
 | 解层 | 自写 differ：按 OCI 层格式写入层目录，`.wh.` 文件原样保留，`.wh..wh..opq` 转换为目录的 `trusted.overlay.opaque`；属主、`security.capability` 等 xattr 和硬链接经 decorfs 的宿主侧 API 写入属性表；设备节点按 rootless 跳过 |
 | 导出（commit、push 自建镜像） | 打包 upper 目录：`.wh.` 文件原样写入，带 `trusted.overlay.opaque` 的目录写回 `.wh..wh..opq`，属主与 xattr 从 decorfs 读取 |
-| 容器 rootfs | 运行时插件把 overlay mount 交给 Supervisor；Sentry 把每层作为 decorfs 挂载（只读层和可写 upper），再用打开 OCI 删除标记的 gVisor overlay 组装，见[分层 rootfs](../runtime/rootfs.md#分层-rootfs) |
+| 容器 rootfs | 运行时插件把 overlay mount 放进 Sentry 的出生参数；Sentry 把每层作为 decorfs 挂载（只读层和可写 upper），再用打开 OCI 删除标记的 gVisor overlay 组装，见[分层 rootfs](../runtime/rootfs.md#分层-rootfs) |
 | 进程工作目录 | 不存在时由 Sentry 创建，与上游 runsc 的 `MkdirAllAt` 相同（dockerd 原本在宿主 rootfs 上创建） |
 | 卷 | local 驱动的目录卷原样使用，作为 decorfs bind；tmpfs 卷由 Sentry 挂载；需要宿主 mount 的选项（nfs、cifs）报错 |
 
@@ -116,7 +116,7 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 | Docker 概念 | 做法 |
 |---|---|
 | `bridge` 与自定义网络 | engine 实现 libnetwork 的 driverapi，经 moby 分支的注册接缝作为 `bridge` 驱动：每个网络在 engine netstack 里建一个 bridge 设备（gVisor 的 `stack.BridgeEndpoint`）并配网关地址；IPAM、选项和网络标签走 libnetwork 原有逻辑 |
-| 容器网卡 | 每个 endpoint 一对 unixgram socket：一端是 engine netstack 里接到 bridge 的端点，另一端经 `IContainer` 交给 Sentry 作 fdbased 网卡，地址、MAC、路由由 libnetwork 决定 |
+| 容器网卡 | 每个 endpoint 一对 unixgram socket：一端是 engine netstack 里接到 bridge 的端点，另一端经 `ISentry` 交给 Sentry 作 fdbased 网卡，地址、MAC、路由由 libnetwork 决定 |
 | osl（容器 netns） | Android 实现记录 libnetwork 要配置的网卡、地址和路由；Sentry 存在时立即下发，`docker network connect`/`disconnect` 热插拔 |
 | 出网 | engine netstack 开启转发，默认路由指向 NAT 网关，网关经 App UID 的 Android socket 出网；对应 docker0 → MASQUERADE → tap0 |
 | `-p` / `-P` | libnetwork 的端口分配器原样使用；Android 版端口映射器在 Android 上监听，经 engine netstack 连接容器地址，即 docker-proxy 的行为。默认绑定地址沿用 daemon.json 的 `ip` 选项，界面默认填 `127.0.0.1`；Android 上低于 1024 的端口 App 不能监听，按原错误返回 |
@@ -131,13 +131,13 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 
 | task API | 映射 |
 |---|---|
-| Create | `ISupervisor.createContainer`，spec 原样传递，rootfs mount 列表一并交给 Supervisor；stdio 是 dockerd 给的 FIFO，由插件打开 |
-| Start / Kill / Pause / Resume / Delete | `IContainer` 对应方法；退出经 `IContainerListener` 发布 containerd 的 TaskExit 事件 |
-| Exec / ResizePty / CloseIO | `IContainer.exec`；`-t` 时插件在宿主创建 PTY，副端交给 Sentry（现有的真实 PTY 导入路径），调整大小后向进程组发 SIGWINCH |
+| Create | `IWorkerHost.spawn` 创建 Sentry 子进程，spec 与 rootfs mount 列表作为出生参数；stdio 是 dockerd 给的 FIFO，由插件打开 |
+| Start / Kill / Pause / Resume / Delete | `ISentry` 对应方法，Delete 停止 Sentry 子进程；退出经 `ISentryListener` 发布 containerd 的 TaskExit 事件 |
+| Exec / ResizePty / CloseIO | `ISentry.exec`；`-t` 时插件在宿主创建 PTY，副端交给 Sentry（现有的真实 PTY 导入路径），调整大小后向进程组发 SIGWINCH |
 | Pids / Stats | `processes()`、`stats()`、`memoryUsage()`，指标按 cgroup v2 的 Metrics 类型返回，`docker stats` 原样可用 |
 | Update | 写 Sentry 的 cgroup 控制文件 |
-| Checkpoint / Restore | `IContainer.checkpoint` / `restore` |
-| engine 重启 | 插件按 Supervisor 的容器列表与自己的状态目录重建 task，对应 shim 管理器重连已有 shim |
+| Checkpoint / Restore | `ISentry.checkpoint` / `restore` |
+| engine 重启 | Sentry 随 engine 级联停止，dockerd 按没有 live-restore 时的上游流程把容器记为退出并执行重启策略 |
 
 ## 8 框架改动
 
@@ -148,8 +148,8 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 | gVisor overlay 识别 `.wh.` 删除标记 | 子模块补丁 `overlay: support OCI-format whiteouts`，只由 Sentry 的内部挂载打开，见 [gVisor 分支](../gvisor/fork.md#补丁系列)；decorfs 只保存宿主文件与属性，不认识 overlay。opaque 仍是 `trusted.overlay.opaque`，由解层器写入、导出时写回 `.wh..wh..opq` |
 | decorfs 的宿主侧 API | 解层器与导出要读写属性表；`filesystem/` 的布局只能由 decorfs 定义 |
 | Sentry 创建缺失的工作目录 | 与上游 runsc 相同 |
-| `IContainer` 增加网卡热插拔、连出（`connect`）与转发（`redirect`） | libnetwork 在容器创建前后都会增删网卡；内嵌 DNS 在容器的命名空间里转发查询并连接外部服务器 |
-| `IContainer` 增加按路径读写 tar | 运行中容器的 `docker cp`；宿主侧写 upper 会与 Sentry 里的 overlay 缓存不一致 |
+| `ISentry` 增加网卡热插拔、连出（`connect`）与转发（`redirect`） | libnetwork 在容器创建前后都会增删网卡；内嵌 DNS 在容器的命名空间里转发查询并连接外部服务器 |
+| `ISentry` 增加按路径读写 tar | 运行中容器的 `docker cp`；宿主侧写 upper 会与 Sentry 里的 overlay 缓存不一致 |
 
 ## 9 界面
 
@@ -198,8 +198,8 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 
 | 阶段 | 内容 | 判定标准 |
 |---|---|---|
-| 1 存储与 rootfs | gVisor overlay 的 OCI 删除标记；decorfs 宿主侧 API；Sentry 分层 rootfs 与工作目录；`ContainerParams` 的 rootfs | 设备测试：多层 rootfs 的读取、删除、copy-up、opaque 目录与宿主 `.wh.` 文件一致 |
-| 2 engine 骨架 | `core/pkg/engine`、EnginePlugin 与 gomobile 接口；moby fork 与 Android 补丁；embedded containerd 与三个插件 | Mac 上 `docker version`、`docker info` 可用；`docker pull alpine`、`docker run --rm --network none alpine echo hi` 成功，每个容器一个 Sentry |
+| 1 存储与 rootfs | gVisor overlay 的 OCI 删除标记；decorfs 宿主侧 API；Sentry 分层 rootfs 与工作目录；Sentry 出生参数的 rootfs | 设备测试：多层 rootfs 的读取、删除、copy-up、opaque 目录与宿主 `.wh.` 文件一致 |
+| 2 engine 骨架 | `core/pkg/engine`、EngineRole 与 gomobile 接口；moby fork 与 Android 补丁；embedded containerd 与三个插件 | Mac 上 `docker version`、`docker info` 可用；`docker pull alpine`、`docker run --rm --network none alpine echo hi` 成功，每个容器一个 Sentry |
 | 3 网络 | engine netstack、bridge 驱动、osl、端口映射、内嵌 DNS、网卡热插拔 | `docker run alpine wget` 出网；`-p 8080:80 nginx` 可从 Android 访问；gVisor 文档的 WordPress + MySQL compose 示例跑通 |
 | 4 其余 API | top、stats、exec -it、attach、logs、cp、export、commit、checkpoint、`--init` | 与 Linux 上 rootless Docker 逐项对照 |
 | 5 构建 | BuildKit 执行器与文件操作 | `docker build` 多阶段 Dockerfile 成功 |

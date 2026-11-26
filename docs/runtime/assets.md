@@ -33,7 +33,7 @@ flowchart LR
 | `ReadFile(name)` | 返回调用方拥有的字节副本，适合 XML 和小配置。 |
 | `OpenFD(name)` | 交付可读、可共享映射的文件 FD。逻辑偏移从 0 开始，EOF 等于单个资源长度。调用方接管所有权。 |
 
-产品构建用 `rosetta_mobile_assets` 明确选择 APK。Kotlin 入口把同一个宿主适配器作为进程回调和 APK 资源接口交给 Sentry。目录元数据在 Sentry 读取，代理 FD 通过 ISentryHost 向 Supervisor 取得。Supervisor 重连后，后续请求使用新会话。Android shell 下的 standalone 驱动只提供进程回调，资源与其他 Linux 测试一样来自同源 embed。普通消费者只依赖 Resources。
+产品构建用 `rosetta_mobile_assets` 明确选择 APK。Kotlin 入口把同一个宿主适配器作为进程回调和 APK 资源接口交给 Sentry。目录元数据在 Sentry 读取，代理 FD 通过本 Worker 的 `IWorkerHost.openAsset` 向 Supervisor 取得。Supervisor 重启认养后，后续请求使用新交付的 host。Android shell 下的 standalone 驱动只提供进程回调，资源与其他 Linux 测试一样来自同源 embed。普通消费者只依赖 Resources。
 
 ## FD 的取得与释放
 

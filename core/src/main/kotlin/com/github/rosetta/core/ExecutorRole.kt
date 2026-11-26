@@ -5,7 +5,6 @@ import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.RoleKey
-import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.proto.hosted.ExecutorReady
 import com.github.rosetta.shim.Executor
@@ -20,7 +19,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
     Role<ExecutorRole.Arguments, IExecutor>(arguments, environment) {
     @Parcelize
     @Serializable
-    data class Arguments(val ownerSentryId: WorkerId, val nativeThreads: Int) : Parcelable {
+    data class Arguments(val nativeThreads: Int) : Parcelable {
         init {
             require(nativeThreads in 1..MAX_NATIVE_THREADS)
         }

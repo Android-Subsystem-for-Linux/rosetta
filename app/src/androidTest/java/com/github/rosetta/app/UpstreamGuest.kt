@@ -6,11 +6,9 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import com.github.rosetta.core.IContainer
-import com.github.rosetta.core.IContainerListener
+import com.github.rosetta.core.ISentryListener
 import com.github.rosetta.core.ISupervisor
 import com.github.rosetta.core.SupervisorService
-import com.github.rosetta.core.parcel.ContainerParams
 import java.io.File
 import java.io.IOException
 import java.nio.Buffer
@@ -73,10 +71,10 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
         directory: File,
         deadline: Long,
         input: ParcelFileDescriptor? = null,
-        launch: (IContainer, Array<ParcelFileDescriptor>) -> Unit = { container, stdio ->
+        launch: (GuestContainer, Array<ParcelFileDescriptor>) -> Unit = { container, stdio ->
             container.start(stdio)
         },
-        onStarted: suspend (IContainer) -> Unit = {},
+        onStarted: suspend (GuestContainer) -> Unit = {},
     ): Result = coroutineScope {
         directory.mkdirs()
         File(directory, "config.json").writeText(specJson)
@@ -88,20 +86,20 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
         directory: File,
         private val deadline: Long,
         private val input: ParcelFileDescriptor?,
-        private val launch: (IContainer, Array<ParcelFileDescriptor>) -> Unit,
-        private val onStarted: suspend (IContainer) -> Unit,
+        private val launch: (GuestContainer, Array<ParcelFileDescriptor>) -> Unit,
+        private val onStarted: suspend (GuestContainer) -> Unit,
         scope: CoroutineScope,
     ) {
         private val output = Output(directory, scope)
         private val id = "upstream-${UUID.randomUUID()}"
         private val exited = CompletableDeferred<Int>(scope.coroutineContext.job)
-        private val listener = object : IContainerListener.Stub() {
+        private val listener = object : ISentryListener.Stub() {
             override fun onExit(code: Int) {
                 exited.complete(code)
             }
         }
         private val timings = linkedMapOf<String, Double>()
-        private var container: IContainer? = null
+        private var container: GuestContainer? = null
         private var rc = 1
         private var failure: String? = null
         private var cancelled = false
@@ -141,7 +139,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
 
         private suspend fun start() {
             var stage = System.nanoTime()
-            val created = supervisor.createContainer(ContainerParams(id, specJson))
+            val created = GuestContainer.create(supervisor, id, specJson)
             container = created
             currentCoroutineContext().ensureActive()
             timings["create"] = secondsSince(stage)

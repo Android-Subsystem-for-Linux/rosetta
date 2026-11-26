@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [启动与控制接口](runsc-control.md) · [参数、stdio 与取消](runsc-stream.md) · [术语表](../guide/glossary.md)
 
-**runsc 在 Mac 运行。core 的 RunscEdgeProvider 位于 `:supervisor`，只通过公开 AIDL 管理容器；SupervisorService 是唯一 FGS。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
+**runsc 在 Mac 运行。core 的 RunscEdgeProvider 位于 `:supervisor`，经公开 `ISupervisor` 把每个容器创建为以容器 ID 命名的顶层 Sentry Worker，其余命令直接调用它的 `ISentry`；SupervisorService 是唯一 FGS。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
 
 ```mermaid
 flowchart LR
@@ -10,19 +10,20 @@ flowchart LR
     CLI -->|"未连接时：am start-foreground-service"| S
     CLI <-->|"gRPC · adb reverse"| P
     subgraph Phone["Android · :supervisor"]
-        P["workers：RunscEdgeProvider<br/>共享绑定 / CLI 会话"] -->|"公开 AIDL"| S["workers：SupervisorService<br/>唯一 FGS / 容器管理"]
+        P["workers：RunscEdgeProvider<br/>共享绑定 / CLI 会话"] -->|"ISupervisor"| S["workers：SupervisorService<br/>唯一 FGS / Worker 进程树"]
     end
     UI["App UI"] -->|"同一公开 AIDL"| S
-    S --> W["sentry / executor"]
+    S --> W["sentry（容器 ID 命名）/ executor"]
+    P -->|"ISentry"| W
 ```
 
 | 层 | 负责什么 |
 |---|---|
 | Mac CLI | 标准命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、本机 stdin/stdout/stderr 和退出码 |
 | RunscEdgeProvider | 先连接 gRPC，再协商启动 FGS 与绑定/重绑；会话通过公开 AIDL 执行 gRPC 命令 |
-| Supervisor 管理层 | 现有通用管理 AIDL、容器与 Worker 生命周期；不解释 CLI、port/token 或 gRPC 消息 |
+| Supervisor 管理层 | Worker 进程树：命名的顶层 Worker、级联停止、死亡记录与退出码；不解释 CLI、port/token、gRPC 消息或容器语义 |
 
-Provider、会话、命令适配和 stdio 都属于 workers 框架，不依赖 App 业务类、资源或示例配置。Provider 和 Supervisor 同进程，但仍只使用 `ISupervisor / IContainer / IExecSession`，不访问 Service、Coordinator、Room 或 Supervisor 的私有作用域。Provider 不加载 Go/Rust；普通程序走已有 rootfs 与 exec 路径。
+Provider、会话、命令适配和 stdio 都属于 workers 框架，不依赖 App 业务类、资源或示例配置。Provider 和 Supervisor 同进程，但仍只使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 Service、WorkerTree、Room 或 Supervisor 的私有作用域。Provider 不加载 Go/Rust；普通程序走已有 rootfs 与 exec 路径。
 
 ## 一次命令
 
@@ -74,7 +75,7 @@ runsc help run
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
 | `sandboxexec --rootfs <Android 目录> --options <Mac 文件> [--cwd <guest 目录>] -- <guest 程序> [参数…]` | 从上游 `SandboxOptions` 启动分离容器，成功后输出一行容器 ID |
 | `bwrap (--bind\|--ro-bind) <Android 根目录> / [选项] -- <guest 程序> [参数…]` | 将支持的 bubblewrap 挂载、工作目录和环境选项转成 OCI，按前台模式执行 |
-| `create --bundle <目录> <ID>` | 读取同一 bundle 格式，创建容器但不执行 init；成功返回后记录与 Sentry 由 Supervisor 持有 |
+| `create --bundle <目录> <ID>` | 读取同一 bundle 格式，创建容器但不执行 init；成功返回后 Sentry 作为命名的顶层 Worker 由 Supervisor 持有 |
 | `port-forward [--stream <Mac Unix socket>] <ID> [本机端口:]guest端口` | 通过 [TCP 转发](#port-forward) 访问容器回环端口 |
 | `docker-forward <Mac Unix socket>` | 在这个 socket 上提供设备 [Docker Engine 的 API](../engine/overview.md#docker-api)，直到中断 |
 | `start <ID>` | 启动已创建容器并返回 0；不等待 init，也不自动删除容器 |
@@ -83,24 +84,24 @@ runsc help run
 | `kill --all` | 向容器内全部进程发送信号，默认 false；信号默认 TERM |
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`，CLI 成功退出码为 0；信号退出按 `128 + 信号编号` 表示 |
 | `state <ID>` | 查询单个容器的 [JSON 状态](#state)；不存在或已删除的容器报错 |
-| `list [--quiet] [--format text\|json]` | 通过 `ISupervisor.listContainers()` 查询容器。默认每行输出 ID、数字状态和退出码；`--quiet` 优先于 `--format`，只输出 ID，每行一个，无容器时不输出。JSON 输出数组，元素为 `id`、`status`（`creating`、`created`、`running`、`paused` 或 `stopped`）、`exitCode`（仅在 `stopped` 时表示最终退出码）；无容器时为 `[]`。这是 Rosetta 的容器摘要，不包含 OCI `state` 的宿主 PID、bundle 或 annotations |
+| `list [--quiet] [--format text\|json]` | 列出 `ISupervisor.listWorkers()` 中命名的顶层 Sentry，状态逐个取自 `ISentry.state()`，Sentry 已退出的取记录中的退出码。默认每行输出 ID、数字状态和退出码；`--quiet` 优先于 `--format`，只输出 ID，每行一个，无容器时不输出。JSON 输出数组，元素为 `id`、`status`（`creating`、`created`、`running`、`paused` 或 `stopped`）、`exitCode`（仅在 `stopped` 时表示最终退出码）；无容器时为 `[]`。这是 Rosetta 的容器摘要，不包含 OCI `state` 的宿主 PID、bundle 或 annotations |
 | `ps [--format table\|json] <ID>` | 查询运行或暂停容器的 guest 进程，按 PID 排序；默认 table，json 按上游语义只输出 PID 数组 |
 | `usage [--full] <ID>` | 输出[容器内存用量](../runtime/memory.md#容器内存用量)的 JSON，字段名与上游一致。上游的 `--fd` 选项不适用于此接入 |
 | `events [--stats] [--interval <秒>] <ID>` | 立即输出一行统计 JSON，默认每 5 秒继续采样。`--stats` 只采一次 |
 | `read-control <ID> <控制器> <路径> <文件>` | 读取 [guest cgroup 控制文件](../runtime/kernel-capabilities.md#cgroup-控制)，将去掉首尾空白的结果输出到 stdout |
 | `write-control <ID> <控制器> <路径> <文件> <值>` | 将值写入同一类 guest cgroup 控制文件，成功时静默返回 |
-| `update --pids-limit <上限> <ID>` | 调用 `IContainer.updatePidsLimit(limit)`，更新 [guest cgroup v2 子组的任务数上限](../runtime/kernel-capabilities.md#cgroup-控制) |
-| `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 调用 `IContainer.readFile()`，把运行或暂停容器中的文件原始字节写到 stdout。偏移从 0 开始，长度 0 表示读到 EOF |
+| `update --pids-limit <上限> <ID>` | 调用 `ISentry.updatePidsLimit(limit)`，更新 [guest cgroup v2 子组的任务数上限](../runtime/kernel-capabilities.md#cgroup-控制) |
+| `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 调用 `ISentry.readFile()`，把运行或暂停容器中的文件原始字节写到 stdout。偏移从 0 开始，长度 0 表示读到 EOF |
 | `debug [--log-level warning\|info\|debug] [--stacks] [--ps] <ID>` | 至少指定一项。调整 Sentry 日志级别，或将 Go goroutine 栈与 guest 进程表写到 stdout。日志级别也可用 0、1、2 |
-| `profile <cpu\|heap\|goroutine\|block\|mutex\|trace> [选项] <ID>` | 调用 `IContainer.profile()`，采集目标容器 Sentry 的 Go 运行时数据 |
+| `profile <cpu\|heap\|goroutine\|block\|mutex\|trace> [选项] <ID>` | 调用 `ISentry.profile()`，采集目标容器 Sentry 的 Go 运行时数据 |
 | `trace <create\|delete\|list\|metadata\|stream> [选项] <ID>` | 管理目标 Sentry 的 [gVisor 事件会话](#trace)，不是 Go 运行时的 `profile trace` |
-| `metric-metadata <ID>` | 调用 `IContainer.metricMetadata()`，输出目标 Sentry 注册的 gVisor 指标定义，格式为文本 Protobuf |
-| `export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <表达式>] <ID>` | 调用 `IContainer.exportMetrics()`，按 Prometheus 文本格式输出目标 Sentry 的当前指标 |
+| `metric-metadata <ID>` | 调用 `ISentry.metricMetadata()`，输出目标 Sentry 注册的 gVisor 指标定义，格式为文本 Protobuf |
+| `export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <表达式>] <ID>` | 调用 `ISentry.exportMetrics()`，按 Prometheus 文本格式输出目标 Sentry 的当前指标 |
 | `metric-server [--listen <Mac 回环地址:端口>] [--exporter-prefix <前缀>]` | 在 Mac 上提供 Prometheus 的 `GET /metrics`，聚合一台 Android 设备上运行或暂停的容器 |
-| `features` | 调用 `ISupervisor.features()`，输出 OCI 能力 JSON。报告 OCI 版本范围、识别的挂载选项和启动时建立的 Linux 命名空间，查询无需创建容器 |
-| `cpu-features [--bitmask] <ID>` | 调用 `IContainer.cpuFeatures()`，输出目标 Sentry 看到的 Android 宿主 CPU 特征名称或十六进制位图 |
-| `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
-| `help syscalls [--format table\|csv\|json] [--os <系统>] [--arch <架构>] [--filename <Mac 文件>] <ID>` | 调用 `IContainer.syscallCompatibility()`，以表格、CSV 或 JSON 显示目标 Sentry 实际使用的 gVisor syscall 表，可按系统和架构筛选 |
+| `features` | 输出 Provider 的 OCI 能力常量（JSON）。报告 OCI 版本范围、识别的挂载选项和启动时建立的 Linux 命名空间，查询无需创建容器 |
+| `cpu-features [--bitmask] <ID>` | 调用 `ISentry.cpuFeatures()`，输出目标 Sentry 看到的 Android 宿主 CPU 特征名称或十六进制位图 |
+| `help platforms` | 每行输出一个 Android 运行时支持的 Sentry 平台，取自 Provider 的常量。当前仅有 `systrap`，查询无需创建容器 |
+| `help syscalls [--format table\|csv\|json] [--os <系统>] [--arch <架构>] [--filename <Mac 文件>] <ID>` | 调用 `ISentry.syscallCompatibility()`，以表格、CSV 或 JSON 显示目标 Sentry 实际使用的 gVisor syscall 表，可按系统和架构筛选 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
 | `statefile [--list \| --get <键>] [--key <密钥>] <Mac 镜像文件>` | 本机读取 checkpoint 镜像头，参见[检查镜像](../runtime/checkpoint.md#检查镜像) |
 | 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |
@@ -114,16 +115,16 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 
 ### state
 
-`create`、`run`、`restore` 将读取 `config.json` 时使用的 Mac bundle 绝对路径交给 Supervisor 保存。`state` 经 `IContainer.state()` 查询已保存的配置与状态，不要求 bundle 仍存在，也不读取 Mac 或 Android 上的配置文件。
+`create`、`run`、`restore` 把读取 `config.json` 时使用的 Mac bundle 绝对路径放进 Sentry 的出生参数 `bundlePath`，随 Worker 记录保存在 Supervisor。`state` 用 `ISupervisor.find` 取得记录与出生参数，Sentry 活着时再调用 `ISentry.state()`；不要求 bundle 仍存在，也不读取 Mac 或 Android 上的配置文件。
 
 | JSON 字段 | 来源与含义 |
 |---|---|
-| `ociVersion` | `ISupervisor.features()` 报告的最高支持 OCI 版本，不照抄输入配置的版本 |
-| `id`、`status` | Supervisor 的容器 ID 和生命周期；暂停时保留 OCI `running`，另输出 `paused: true` |
+| `ociVersion` | `features` 报告的最高支持 OCI 版本，不照抄输入配置的版本 |
+| `id`、`status` | 容器 ID 即 Worker 名字；状态取自 `ISentry.state()`，Sentry 已退出时为 `stopped`；暂停时保留 OCI `running`，另输出 `paused: true` |
 | `bundle` | 创建或恢复本容器时记录的 bundle 路径，不是 Android 上的 rootfs 路径 |
-| `pid` | 对标 gVisor sandbox PID：快照中处于 READY 的 Android Sentry 进程 PID，不是 guest PID 或 Mac PID；创建完成、运行或暂停时才有此字段 |
+| `pid` | 对标 gVisor sandbox PID：Android Sentry 进程的 PID，不是 guest PID 或 Mac PID；Sentry 进程活着时才有此字段 |
 | `annotations` | 创建或恢复时提交的 OCI 配置中的 annotations；无内容时省略 |
-| `exitCode` | Rosetta 扩展，`stopped` 时为最终退出码 |
+| `exitCode` | Rosetta 扩展，`stopped` 时为最终退出码；Sentry 退出后取自 Supervisor 的记录 |
 
 `do`、`sandboxexec` 和 `bwrap` 不使用 bundle；直接经 AIDL 创建时也可以不提供 bundle。这些容器的 `state` 只输出 `id`、`status` 和 `exitCode`；状态名与 `list --format=json` 相同，包括 `paused`。
 
@@ -159,13 +160,13 @@ Mac 从 `--options` 读取上游 `SandboxOptions`（textproto 或二进制 Proto
 
 Mac 在启动时固定 adb 设备。每条连接各用一个 gRPC 会话，数据和半关闭按原顺序传递。一端关闭写方向后，对端仍可发送数据。双方完成传输、连接出错或 CLI 结束时释放本次会话，容器 init 退出时关闭监听和活动连接。运行或暂停中的容器均可建立连接，暂停中的 guest 程序在恢复后继续处理数据。
 
-UI 经 `ISupervisor.getContainer()` 取得 `IContainer` 后调用 `connect("tcp", "127.0.0.1:<端口>")`，直接读写返回的 socket FD。连接拒绝或 5 秒内未完成连接时，调用返回错误。checkpoint 会结束已有连接，容器继续运行时，Mac 监听端可接收新连接。连接边界见 [Binder](binder.md#容器连接) 和 [checkpoint](../runtime/checkpoint.md)。
+UI 对容器的 `ISentry` 调用 `connect("tcp", "127.0.0.1:<端口>")`，直接读写返回的 socket FD。连接拒绝或 5 秒内未完成连接时，调用返回错误。checkpoint 会结束已有连接，容器继续运行时，Mac 监听端可接收新连接。连接边界见 [Binder](binder.md#容器连接) 和 [checkpoint](../runtime/checkpoint.md)。
 
 ### wait 与进程死亡
 
 `wait` 复用容器退出通知，不创建或持有目标容器。已退出且管理记录仍存在的容器立即返回已保存的退出码；并发等待者各自获得结果。取消只解除本次订阅，容器继续运行。前台 `run` / `restore` 正常结束会自动删除容器，它们的独立 `wait` 要在记录删除前接入；不存在或已删除的 ID 报错。`wait --pid`、`--rootpid`、`--checkpoint` 等上游选项没有实现，会明确拒绝。
 
-Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通知，`wait` 返回保存的退出码（运行中死亡为 137）。Supervisor 进程死亡会同时中断同进程 Provider 的 gRPC 连接，CLI 报错退出；业务 Start 已发送，不重连重放等待操作。
+Sentry 进程在报告退出码之前意外死亡时，Supervisor 在它的死亡记录里写入 137，`wait` 返回它。Supervisor 进程死亡会同时中断同进程 Provider 的 gRPC 连接，CLI 报错退出；业务 Start 已发送，不重连重放等待操作。
 
 ### ps
 
@@ -175,13 +176,13 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 
 `read` 在 guest init 的挂载命名空间内按路径打开一次文件，遇到符号链接仍从该命名空间解析。特殊文件按非阻塞方式打开和读取。容器关闭或 checkpoint 会中止仍在进行的读取，避免文件传输拖住内核释放或保存。
 
-`debug --log-level` 调用 `IContainer.setLogLevel()`，改变当前 Sentry 进程的日志级别。Go 日志继续写入 Android 的 `Sentry` 标签。`--stacks` 通过 `IContainer.dumpStacks()` 获取 Go goroutine 栈，`--ps` 复用 `IContainer.processes()`。文件和栈都经 [SharedByteStream](shared-byte-stream.md) 交付。
+`debug --log-level` 调用 `ISentry.setLogLevel()`，改变当前 Sentry 进程的日志级别。Go 日志继续写入 Android 的 `Sentry` 标签。`--stacks` 通过 `ISentry.dumpStacks()` 获取 Go goroutine 栈，`--ps` 复用 `ISentry.processes()`。文件和栈都经 [SharedByteStream](shared-byte-stream.md) 交付。
 
 ### profile
 
 `profile` 在目标容器 Sentry 中采集 Go 运行时数据，运行与暂停状态均可查询。`cpu`、`block`、`mutex` 和 `trace` 的 `--duration` 默认 30 秒，`heap --delay` 默认立即采集，`goroutine` 立即输出栈。`cpu`、`heap`、`block` 和 `mutex` 输出供 `go tool pprof` 读取的数据；`trace` 输出供 `go tool trace` 读取的数据，包含 Sentry 的 guest 任务跟踪。采集范围是 Sentry 进程中的 Go 运行时，executor 侧执行时间由执行端工具测量。
 
-默认写 stdout；`--output` 指定 Mac 上的文件。UI 调用 `IContainer.profile()` 时传入 `Envelope<ProfileRequest>`，并读取返回的 [SharedByteStream](shared-byte-stream.md)。关闭流或断开 CLI 会结束采集。同一 Sentry 中，同种定时采集一次只能进行一项。
+默认写 stdout；`--output` 指定 Mac 上的文件。UI 调用 `ISentry.profile()` 时传入 `Envelope<ProfileRequest>`，并读取返回的 [SharedByteStream](shared-byte-stream.md)。关闭流或断开 CLI 会结束采集。同一 Sentry 中，同种定时采集一次只能进行一项。
 
 ### 指标
 
@@ -205,7 +206,7 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 
 ### events
 
-每次采样通过 `IContainer.stats().payload()` 取得 `ContainerStats`。CLI 沿用上游 `type: "stats"` 的 JSON 数据路径。
+每次采样通过 `ISentry.stats().payload()` 取得 `ContainerStats`。CLI 沿用上游 `type: "stats"` 的 JSON 数据路径。
 
 | 字段 | 口径 |
 |---|---|
@@ -221,7 +222,7 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 | 模块 | 职责 |
 |---|---|
 | `core` 接入层 | Provider/manifest、会话/命令/stdio 类型；使用 core 现有 grpc-okhttp 依赖 |
-| `core` 管理层 | 通用管理 AIDL；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
+| `core` 管理层 | `ISupervisor` 与 `ISentry`；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
 | `proto` / `core/api` | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio；Provider 引导直接使用 Bundle 键值 |
 | `core/cmd/runsc` | 本机 CLI、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |

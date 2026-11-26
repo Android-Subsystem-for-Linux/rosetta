@@ -1,14 +1,14 @@
 # 容器引擎
 
-[文档目录](../README.md) · [moby、platforms 与 sys 分支](fork.md) · [Supervisor 插件](../workers/management.md#supervisor-插件) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [moby、platforms 与 sys 分支](fork.md) · [Worker 进程树](../workers/management.md#进程树) · [术语表](../guide/glossary.md)
 
-**engine 在 `:supervisor` 进程里运行移植的 dockerd（Docker 29.10），containerd 用上游的 embedded 模式跑在同一进程。Docker API、CLI 与 compose 看到的是原版 dockerd；每个 containerd task 是一个 Rosetta 容器，即一个 Sentry。** 宿主不能 mount、chown 或起 shim 进程，这些位置由 engine 注册的 containerd 插件和 [moby 分支](fork.md)的补丁替代。
+**engine 是常驻的 Worker 角色，在自己的进程里运行移植的 dockerd（Docker 29.10），containerd 用上游的 embedded 模式跑在同一进程。Docker API、CLI 与 compose 看到的是原版 dockerd；每个 containerd task 是一个 Rosetta 容器，即 engine 的一个 Sentry 子进程。** 宿主不能 mount、chown 或起 shim 进程，这些位置由 engine 注册的 containerd 插件和 [moby 分支](fork.md)的补丁替代。
 
 ```mermaid
 flowchart LR
     Mac["Mac docker CLI"] -->|"Unix socket"| Fwd["runsc docker-forward"]
     Fwd -->|"HTTP/2 CONNECT · adb forward"| T
-    subgraph Sup[":supervisor 进程"]
+    subgraph EngP["engine Worker 进程"]
         subgraph Go["engine（Go，在 libgojni.so 里）"]
             T["API 隧道"] -->|"docker.sock"| D
             D["dockerd"] --> CD["containerd（embedded）"]
@@ -17,10 +17,10 @@ flowchart LR
             CD --> Diff["differ rosetta"]
             CD --> RT["task 运行时"]
         end
-        RT <-->|"engine.Host"| Plugin["EnginePlugin（Kotlin）"]
+        RT <-->|"engine.Host"| Role["EngineRole（Kotlin）"]
         Diff -->|"decorfs 宿主侧 API"| FS["层目录 + filesystem/"]
     end
-    Plugin -->|"ISupervisor / IContainer"| S["Sentry Worker"]
+    Role -->|"IWorkerHost.spawn · ISentry"| S["Sentry Worker（子进程）"]
     S -->|"分层 rootfs"| FS
     Net <-->|"eth0 · SOCK_DGRAM 链路"| S
 ```
@@ -29,8 +29,8 @@ flowchart LR
 
 | 项目 | 做法 |
 |---|---|
-| 位置 | 都在 [core](../architecture/modules.md#顶层模块)：Go 包 `core/pkg/engine` 与 Sentry 一起绑定进唯一的 `libgojni.so`；Kotlin 的 `EnginePlugin` 以 `@AutoService(SupervisorPlugin::class)` 注册，名字为 `engine` |
-| 启动与关闭 | Supervisor 加载插件时调用 `bind.EngineStart`；插件关闭时 `Daemon.stop` 取消 dockerd 的 context 并等它退出，容器不随之停止 |
+| 位置 | 都在 [core](../architecture/modules.md#顶层模块)：Go 包 `core/pkg/engine` 与 Sentry 一起绑定进唯一的 `libgojni.so`；Kotlin 的 `EngineRole` 是声明了 `persistentArguments` 的角色，key 为 `engine`。`:supervisor` 不加载 Go |
+| 启动与关闭 | Supervisor 启动后保持一个名为 `engine` 的顶层 Worker；它在首次 `attachHost` 时调用 `bind.EngineStart`，Supervisor 重启认养时只换 host。Worker 停止时 `Daemon.stop` 取消 dockerd 的 context 并等它退出，task 的 Sentry 作为子进程随之停止 |
 | 每个进程一次 | dockerd 与 containerd 注册进程级的全局状态（插件表、指标），同一进程第二次 `bind.EngineStart` 返回错误 |
 | 日志 | logrus 的条目经 `core/pkg/logcat` 直接写入 logcat（与 Sentry 共用同一 Cgo 包装），标签 `dockerd`，级别按 android.util.Log 映射 |
 | 平台 | containerd 报告 `linux/arm64` 与 `linux/amd64`；x86_64 镜像由 Sentry 经 [xta64](../x64/xta64.md) 运行 |
@@ -44,7 +44,7 @@ engine 的状态在 `<dataDir>/engine/`。`files/` 是容器看到的宿主数�
 
 | 路径 | 内容 |
 |---|---|
-| `daemon.json` | 用户的 daemon 配置，首次启动写入 `{}`，之后不覆盖。`registry-mirrors`、`insecure-registries` 等支持上游的 live reload：向 `:supervisor` 进程发 SIGHUP 后生效 |
+| `daemon.json` | 用户的 daemon 配置，首次启动写入 `{}`，之后不覆盖。`registry-mirrors`、`insecure-registries` 等支持上游的 live reload：向 engine 进程发 SIGHUP 后生效 |
 | `containerd.d/00-rosetta.toml` | 每次启动重写的 containerd 配置片段：要求 task 运行时、differ `rosetta` 与 overlayfs snapshotter 加载成功，diff 服务默认用 `rosetta`；dockerd 先合并它再合并用户配置 |
 | `docker/` | data-root：containerd 的 content store、bolt 元数据与 snapshot 层目录 |
 | `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd 的 socket 与插件状态，以及每次启动写入的 [engine 网络的 resolv.conf](#内嵌-dns) |
@@ -76,7 +76,7 @@ docker run --rm alpine echo hi
 |---|---|---|
 | overlayfs snapshotter | 上游原样，由 [embedded 补丁](fork.md#moby-补丁系列)注册 | 每层一个目录；容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir`，宿主不执行它 |
 | differ `rosetta` | `core/pkg/engine/differ.go` | 上游的 walking differ 要在宿主 mount snapshot；这里取 snapshot 的可写目录，解压、解密后按 OCI 层格式写入。`Compare`（生成新层）返回 `ErrNotImplemented` |
-| task 运行时 `task` | `core/pkg/engine/runtime.go`、`task.go` | 替代 runtime v2 的 shim 管理器，把 task API 映射到 `ISupervisor`/`IContainer` |
+| task 运行时 `task` | `core/pkg/engine/runtime.go`、`task.go` | 替代 runtime v2 的 shim 管理器，把 task API 映射到子 Sentry 的 `ISentry` |
 
 ## 解层
 
@@ -100,14 +100,14 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 
 | task API | 映射 |
 |---|---|
-| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；OCI spec 补上[网络 annotation](#容器网络)与 [host-uds annotation](#docker-api)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 调用 `ISupervisor.createContainer`。task 从此时起以 Sentry PID 为 PID，与 runc 的 init 进程相同：libnetwork 在启动前按它找到容器的网络命名空间 |
+| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；OCI spec 补上[网络 annotation](#容器网络)与 [host-uds annotation](#docker-api)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 以 `IWorkerHost.spawn` 创建 Sentry 子进程并调用 `ISentry.initialize`。task 从此时起以 Sentry PID 为 PID，与 runc 的 init 进程相同：libnetwork 在启动前按它找到容器的网络命名空间 |
 | Start | 三个 stdio FD 交给 `Host.Start`，返回的 Sentry PID 作为 task 的 PID |
-| Kill / Pause / Resume / Delete | 转发到 `IContainer` 的对应方法；已退出的 task 被 Kill 时返回 `ErrNotFound` |
-| 退出 | `IContainerListener.onExit` 经 `Daemon.containerExited` 记录退出码并唤醒 Wait |
-| engine 启动 | task 只在内存中，无法认养上一个 engine 的容器。Rosetta 容器 ID 为 `<命名空间>:<task ID>`，runsc 的 ID 不含 `:`；启动时删除所有带 `:` 的容器，dockerd 随后把它们记为已退出并按重启策略处理，与 dockerd 重启后找不到 task 时相同 |
-| Exec | 加入进程时打开 stdio FIFO，Start 时把 dockerd 给的 OCI Process 原样交给 `IContainer.exec`，用户、附加组、capabilities、环境与工作目录由 Sentry 按它设置；退出码经 `IExecSessionListener` 回来。init 退出时仍在运行的 exec 进程按 SIGKILL（137）结束，与内核随 init 杀掉它们相同，Sentry 意外死亡时也不会让 `docker exec` 挂住。exec 的 PID 报告 Sentry 的 PID |
-| Pids | `IContainer.processes()` 的 guest 进程，每个进程的 info 是带 `ps -ef` 各列的 `google.protobuf.Struct`；Android 上 dockerd 的 `docker top` 按它输出（见 [moby 补丁](fork.md#moby-补丁系列)），只接受缺省的 `-ef` |
-| Stats | `IContainer.stats()` 转为 cgroup v2 的 Metrics：CPU 时间、内存用量与任务数，内存与任务数上限取 spec 的资源限制，没有限制时与 cgroup 的 `max` 相同；网卡计数由 osl 的 Statistics 取同一份采样 |
+| Kill / Pause / Resume / Delete | 转发到 `ISentry` 的对应方法，Delete 用 `IWorkerHost.stop` 停止 Sentry；已退出的 task 被 Kill 时返回 `ErrNotFound` |
+| 退出 | `ISentryListener.onExit` 经 `Daemon.containerExited` 记录退出码并唤醒 Wait |
+| engine 重启 | task 只在 engine 进程的内存中。engine 死亡时它的 Sentry 被 Supervisor 级联停止；重启后的 dockerd 看到 task 都不在，把容器记为已退出并按重启策略处理，与没有 live-restore 的 dockerd 重启相同，见 [Worker 生命周期](../workers/lifecycle.md#engine-重启) |
+| Exec | 加入进程时打开 stdio FIFO，Start 时把 dockerd 给的 OCI Process 原样交给 `ISentry.exec`，用户、附加组、capabilities、环境与工作目录由 Sentry 按它设置；退出码经 `IExecSessionListener` 回来。init 退出时仍在运行的 exec 进程按 SIGKILL（137）结束，与内核随 init 杀掉它们相同，Sentry 意外死亡时也不会让 `docker exec` 挂住。exec 的 PID 报告 Sentry 的 PID |
+| Pids | `ISentry.processes()` 的 guest 进程，每个进程的 info 是带 `ps -ef` 各列的 `google.protobuf.Struct`；Android 上 dockerd 的 `docker top` 按它输出（见 [moby 补丁](fork.md#moby-补丁系列)），只接受缺省的 `-ef` |
+| Stats | `ISentry.stats()` 转为 cgroup v2 的 Metrics：CPU 时间、内存用量与任务数，内存与任务数上限取 spec 的资源限制，没有限制时与 cgroup 的 `max` 相同；网卡计数由 osl 的 Statistics 取同一份采样 |
 | 事件 | 按 shim 的语义发布 TaskCreate、TaskStart、TaskExit、TaskDelete、TaskPaused、TaskResumed、TaskExecAdded 与 TaskExecStarted |
 
 ## 容器网络
@@ -122,7 +122,7 @@ flowchart LR
     subgraph Sentry2["Sentry：容器 B"]
         B["eth0 172.18.0.2"]
     end
-    subgraph Engine["engine 网络（:supervisor 进程）"]
+    subgraph Engine["engine 网络（engine 进程）"]
         D0["docker0 172.17.0.1"]
         BR["br-… 172.18.0.1"]
         E0["eth0 10.0.2.100"]

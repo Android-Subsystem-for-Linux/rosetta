@@ -4,9 +4,7 @@ import android.content.Context
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
-import androidx.room.Embedded
 import androidx.room.Entity
-import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.PrimaryKey
@@ -19,20 +17,13 @@ import androidx.room.TypeConverters
 import androidx.room.useWriterConnection
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
-import com.github.rosetta.core.parcel.ContainerInfo
 import com.github.rosetta.core.parcel.ProcessState
 import com.github.rosetta.core.parcel.RoleKey
 import com.github.rosetta.core.parcel.WorkerId
 
 @Database(
-    entities = [
-        SupervisorDatabase.SupervisorState::class,
-        SupervisorDatabase.ContainerRow::class,
-        SupervisorDatabase.WorkerRow::class,
-        SupervisorDatabase.SentryRow::class,
-        SupervisorDatabase.ExecutorRow::class,
-    ],
-    version = 1,
+    entities = [SupervisorDatabase.SupervisorState::class, SupervisorDatabase.WorkerRow::class],
+    version = 2,
     exportSchema = false,
 )
 @TypeConverters(SupervisorDatabase.Values::class)
@@ -43,79 +34,27 @@ abstract class SupervisorDatabase : RoomDatabase() {
         @ColumnInfo(name = "boot_count") val bootCount: Int,
     )
 
-    @Entity(tableName = "containers")
-    data class ContainerRow(
-        @PrimaryKey val id: String,
-        @ColumnInfo(name = "spec_json") val specJson: String,
-        @ColumnInfo(name = "bundle_path") val bundlePath: String? = null,
-        val status: Int = ContainerInfo.STATE_CREATING,
-        @ColumnInfo(name = "exit_code") val exitCode: Int = 0,
-        @ColumnInfo(name = "logical_capacity") val logicalCapacity: Long = 0,
+    /**
+     * One Worker birth. parent is the Worker that created it; name is unique among top-level
+     * Workers. A named top-level Worker whose process died stays DEAD with exit_code until it is
+     * stopped, like a process that its parent has not reaped.
+     */
+    @Entity(
+        tableName = "workers",
+        indices = [Index(value = ["component"], unique = true), Index("parent"), Index("name")],
     )
-
-    data class ContainerSnapshot(
-        @Embedded val info: ContainerInfo,
-        val sentryPid: Int?,
-        val bundlePath: String?,
-        val specJson: String,
-    )
-
-    @Entity(tableName = "workers", indices = [Index(value = ["component"], unique = true)])
     data class WorkerRow(
         @PrimaryKey @ColumnInfo(name = "worker_id") val id: WorkerId,
         @ColumnInfo(name = "role_key") val role: RoleKey,
         @ColumnInfo(name = "arguments_json") val argumentsJson: String,
         val component: String?,
+        val parent: WorkerId? = null,
+        val name: String? = null,
         val state: ProcessState = ProcessState.STARTING,
         @ColumnInfo(name = "instance_token") val instanceToken: String? = null,
         val pid: Int? = null,
         val uid: Int? = null,
-    )
-
-    @Entity(
-        tableName = "sentries",
-        indices = [Index(value = ["container_id"], unique = true)],
-        foreignKeys = [
-            ForeignKey(
-                entity = WorkerRow::class,
-                parentColumns = ["worker_id"],
-                childColumns = ["worker_id"],
-                onDelete = ForeignKey.RESTRICT,
-            ),
-            ForeignKey(
-                entity = ContainerRow::class,
-                parentColumns = ["id"],
-                childColumns = ["container_id"],
-                onDelete = ForeignKey.RESTRICT,
-            ),
-        ],
-    )
-    data class SentryRow(
-        @PrimaryKey @ColumnInfo(name = "worker_id") val id: WorkerId,
-        @ColumnInfo(name = "container_id") val containerId: String,
-    )
-
-    @Entity(
-        tableName = "executors",
-        indices = [Index("sentry_id")],
-        foreignKeys = [
-            ForeignKey(
-                entity = WorkerRow::class,
-                parentColumns = ["worker_id"],
-                childColumns = ["worker_id"],
-                onDelete = ForeignKey.RESTRICT,
-            ),
-            ForeignKey(
-                entity = SentryRow::class,
-                parentColumns = ["worker_id"],
-                childColumns = ["sentry_id"],
-                onDelete = ForeignKey.RESTRICT,
-            ),
-        ],
-    )
-    data class ExecutorRow(
-        @PrimaryKey @ColumnInfo(name = "worker_id") val id: WorkerId,
-        @ColumnInfo(name = "sentry_id") val ownerSentryId: WorkerId,
+        @ColumnInfo(name = "exit_code") val exitCode: Int? = null,
     )
 
     class Values {
@@ -133,79 +72,18 @@ abstract class SupervisorDatabase : RoomDatabase() {
     }
 
     @Dao
-    interface Containers {
-        private companion object {
-            // Room 的查询必须是编译期常量;状态值仍只在 ContainerInfo 定义。
-            const val STOPPED = ContainerInfo.STATE_STOPPED
-        }
-
-        @Query("SELECT * FROM containers WHERE id=:id")
-        suspend fun get(id: String): ContainerRow?
-
-        @Query("SELECT * FROM containers ORDER BY id")
-        suspend fun all(): List<ContainerRow>
-
-        @Query(
-            """
-            SELECT c.id AS containerId, c.status AS state, c.exit_code AS exitCode,
-                   s.worker_id AS sentryId, w.pid AS sentryPid,
-                   c.bundle_path AS bundlePath, c.spec_json AS specJson
-            FROM containers c
-            LEFT JOIN sentries s ON s.container_id=c.id
-            LEFT JOIN workers w ON w.worker_id=s.worker_id AND w.state='READY'
-                AND c.status IN (${ContainerInfo.STATE_CREATED},${ContainerInfo.STATE_RUNNING},
-                                 ${ContainerInfo.STATE_PAUSED})
-            WHERE c.id=:id
-            """,
-        )
-        suspend fun snapshot(id: String): ContainerSnapshot?
-
-        @Insert suspend fun insert(row: ContainerRow)
-
-        @Query(
-            """
-            UPDATE containers SET status=:next, exit_code=CASE WHEN :next=$STOPPED THEN :code
-            ELSE exit_code END WHERE id=:id AND status IN (:expected) AND EXISTS (SELECT 1
-            FROM sentries WHERE container_id=:id AND worker_id=:owner)
-            """,
-        )
-        suspend fun state(
-            id: String,
-            owner: WorkerId,
-            expected: List<Int>,
-            next: Int,
-            code: Int,
-        ): Int
-
-        @Query(
-            """
-            UPDATE containers SET status=:state, exit_code=CASE WHEN :state=$STOPPED THEN :code
-            ELSE exit_code END WHERE id=:id AND EXISTS (SELECT 1 FROM sentries WHERE
-            container_id=:id AND worker_id=:owner)
-            """,
-        )
-        suspend fun recover(id: String, owner: WorkerId, state: Int, code: Int): Int
-
-        @Query(
-            """
-            UPDATE containers SET logical_capacity=:capacity WHERE id=:id AND status<>$STOPPED
-            AND logical_capacity=0 AND EXISTS (SELECT 1 FROM sentries WHERE
-            container_id=:id AND worker_id=:owner)
-            """,
-        )
-        suspend fun initialCapacity(id: String, owner: WorkerId, capacity: Long): Int
-
-        @Query("DELETE FROM containers WHERE id=:id")
-        suspend fun delete(id: String): Int
-    }
-
-    @Dao
     interface WorkerDao {
         @Query("SELECT * FROM workers WHERE worker_id=:id")
         suspend fun get(id: WorkerId): WorkerRow?
 
         @Query("SELECT * FROM workers ORDER BY rowid")
         suspend fun all(): List<WorkerRow>
+
+        @Query("SELECT * FROM workers WHERE parent=:parent ORDER BY rowid")
+        suspend fun children(parent: WorkerId): List<WorkerRow>
+
+        @Query("SELECT * FROM workers WHERE parent IS NULL AND name=:name")
+        suspend fun named(name: String): WorkerRow?
 
         @Insert suspend fun insert(row: WorkerRow)
 
@@ -242,44 +120,21 @@ abstract class SupervisorDatabase : RoomDatabase() {
         )
         suspend fun dead(id: WorkerId, component: String): Int
 
+        @Query("UPDATE workers SET exit_code=:code WHERE worker_id=:id")
+        suspend fun reportExit(id: WorkerId, code: Int): Int
+
+        @Query(
+            """
+            UPDATE workers SET exit_code=:code WHERE worker_id=:id AND state='DEAD'
+            AND exit_code IS NULL
+            """,
+        )
+        suspend fun killed(id: WorkerId, code: Int): Int
+
         @Query("DELETE FROM workers WHERE worker_id=:id AND state='DEAD'")
         suspend fun deleteDead(id: WorkerId): Int
 
         @Query("DELETE FROM workers")
-        suspend fun clear()
-    }
-
-    @Dao
-    interface SentryDao {
-        @Query("SELECT * FROM sentries WHERE worker_id=:id")
-        suspend fun get(id: WorkerId): SentryRow?
-
-        @Query("SELECT * FROM sentries WHERE container_id=:id")
-        suspend fun forContainer(id: String): SentryRow?
-
-        @Insert suspend fun insert(row: SentryRow)
-
-        @Query("DELETE FROM sentries WHERE worker_id=:id")
-        suspend fun delete(id: WorkerId)
-
-        @Query("DELETE FROM sentries")
-        suspend fun clear()
-    }
-
-    @Dao
-    interface ExecutorDao {
-        @Query("SELECT * FROM executors WHERE worker_id=:id")
-        suspend fun get(id: WorkerId): ExecutorRow?
-
-        @Query("SELECT * FROM executors WHERE sentry_id=:owner")
-        suspend fun forSentry(owner: WorkerId): List<ExecutorRow>
-
-        @Insert suspend fun insert(row: ExecutorRow)
-
-        @Query("DELETE FROM executors WHERE worker_id=:id")
-        suspend fun delete(id: WorkerId)
-
-        @Query("DELETE FROM executors")
         suspend fun clear()
     }
 
@@ -290,40 +145,21 @@ abstract class SupervisorDatabase : RoomDatabase() {
 
         @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE)
         suspend fun save(state: SupervisorState)
-
-        @Query("UPDATE containers SET status=:stopped, exit_code=:code WHERE status<>:stopped")
-        suspend fun stopContainers(stopped: Int, code: Int)
     }
 
-    abstract fun containers(): Containers
     abstract fun workers(): WorkerDao
-    abstract fun sentries(): SentryDao
-    abstract fun executors(): ExecutorDao
     abstract fun supervisorState(): SupervisorStateDao
 
     fun workerStore(context: Context): WorkerStore =
         WorkerStore(this, RoleFactoryRegistry.getInstance(context))
 
-    /** Business relationships are not a requirement for a generic Role. */
-    suspend fun retireWorker(id: WorkerId) = transaction {
-        val row = workers().get(id) ?: return@transaction
-        check(row.state == ProcessState.DEAD)
-        executors().delete(id)
-        sentries().delete(id)
-        check(workers().deleteDead(id) == 1)
-    }
-
+    /** After a device reboot no Worker of the previous boot is alive. */
     suspend fun enterDeviceBoot(bootCount: Int): Boolean = transaction {
         require(bootCount >= 0)
         val state = supervisorState()
         val previous = state.get()
         val changed = previous != null && previous.bootCount != bootCount
-        if (changed) {
-            state.stopContainers(ContainerInfo.STATE_STOPPED, -1)
-            executors().clear()
-            sentries().clear()
-            workers().clear()
-        }
+        if (changed) workers().clear()
         if (previous == null || changed) state.save(SupervisorState(bootCount = bootCount))
         changed
     }
@@ -333,6 +169,7 @@ abstract class SupervisorDatabase : RoomDatabase() {
     }
 
     companion object {
+        // Deployment starts from empty data; a schema change drops the old tables.
         fun open(context: Context): SupervisorDatabase = Room.databaseBuilder(
             context.applicationContext,
             SupervisorDatabase::class.java,
@@ -340,6 +177,7 @@ abstract class SupervisorDatabase : RoomDatabase() {
         )
             .setDriver(AndroidSQLiteDriver())
             .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+            .fallbackToDestructiveMigration(dropAllTables = true)
             .addCallback(object : Callback() {
                 override fun onOpen(connection: SQLiteConnection) {
                     execute(connection, "PRAGMA synchronous=NORMAL")

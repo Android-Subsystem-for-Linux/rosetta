@@ -2,11 +2,9 @@ package com.github.rosetta.app
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.core.IContainer
-import com.github.rosetta.core.IContainerListener
+import com.github.rosetta.core.ISentryListener
 import com.github.rosetta.core.ISupervisor
-import com.github.rosetta.core.parcel.ContainerInfo
-import com.github.rosetta.core.parcel.ContainerParams
+import com.github.rosetta.core.parcel.SentryState
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -31,7 +29,7 @@ class RunscWaitTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.cacheDir, "runsc-wait-$token").apply { check(mkdir()) }
         UpstreamGuest.withSupervisor(context) { guest ->
-            val containers = mutableListOf<IContainer>()
+            val containers = mutableListOf<GuestContainer>()
             try {
                 val runningID = "wait-α-$token"
                 val stoppedID = "wait-\"stopped\"-$token"
@@ -48,12 +46,11 @@ class RunscWaitTest {
                     .also { containers += it }
                 val sentryDeath = start(guest.supervisor, sentryDeathID, root, "sleep", "120")
                     .also { containers += it }
-                val sentryID = sentryDeath.state().info.sentryId
                 val sentryPID = requireNotNull(
-                    guest.supervisor.listWorkers().single { it.id == sentryID }.pid,
+                    guest.supervisor.listWorkers().single { it.id == sentryDeath.worker }.pid,
                 )
                 val exit = CompletableDeferred<Int>()
-                val listener = object : IContainerListener.Stub() {
+                val listener = object : ISentryListener.Stub() {
                     override fun onExit(code: Int) {
                         exit.complete(code)
                     }
@@ -70,14 +67,14 @@ class RunscWaitTest {
                 withTimeout(120.seconds) {
                     while (!File(directory, "done").exists()) delay(50.milliseconds)
                 }
-                val signaled = running.state().info
-                assertEquals(ContainerInfo.STATE_STOPPED, signaled.state)
+                val signaled = running.state()
+                assertEquals(SentryState.STATE_STOPPED, signaled.state)
                 assertEquals(143, signaled.exitCode)
-                assertEquals(37, stopped.state().info.exitCode)
-                val dead = sentryDeath.state()
-                assertEquals(ContainerInfo.STATE_STOPPED, dead.info.state)
+                assertEquals(37, stopped.state().exitCode)
+                // The killed Sentry's record stays until it is deleted.
+                val dead = requireNotNull(guest.supervisor.find(sentryDeathID))
+                assertEquals(null, dead.endpoint)
                 assertEquals(137, dead.info.exitCode)
-                assertEquals(null, dead.sentryPid)
             } finally {
                 containers.asReversed().forEach { it.delete() }
                 directory.deleteRecursively()
@@ -90,13 +87,13 @@ class RunscWaitTest {
         id: String,
         root: String,
         vararg arguments: String,
-    ): IContainer {
+    ): GuestContainer {
         val spec = OciSpec(
             "1.0.2",
             OciSpec.Root(root),
             OciSpec.Process("/", listOf("/bin/busybox") + arguments),
         )
-        val container = supervisor.createContainer(ContainerParams(id, Json.encodeToString(spec)))
+        val container = GuestContainer.create(supervisor, id, Json.encodeToString(spec))
         var started = false
         try {
             ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)

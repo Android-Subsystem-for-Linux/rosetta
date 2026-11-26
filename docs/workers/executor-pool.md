@@ -12,7 +12,7 @@
 flowchart TB
     N["需要 guest 地址空间"] --> I{"本 Sentry 有空闲 executor？"}
     I -->|有| U["复用原实例"]
-    I -->|无| B["Supervisor 创建并引导 Worker"]
+    I -->|无| B["经 IWorkerHost 创建子 Worker 并引导"]
     U --> G["映射文件并执行 guest"]
     B --> G
     G --> C["释放 guest 映射与全部 Context 引用"]
@@ -26,7 +26,7 @@ flowchart TB
 | 保留 | WorkerId、角色、出生配置、窗口、线程及已安装 seccomp、原共享区、本容器 D-Bus；已交付映射文件的闲置引用（见[映射文件](../ipc/mapping-cache.md#批量退役与结束)） |
 | 清理 | guest 映射、关联的翻译产物入口、寄存器/TLS/信号；新 Context 沿初始化路径恢复完整现场 |
 | 机制 | unmap/mprotect 与执行端代码范围失效；不扫描全窗口 |
-| 存储/调度 | Active/Cleaning/Idle/Retiring 在 sentry 内存，借出/归还不调用 Supervisor、不写 Room、不重新 attach |
+| 存储/调度 | Active/Cleaning/Idle/Retiring 在 sentry 内存，借出/归还不调用 Supervisor、不写 Room、不重新 attach；`ISentry.executorUsage()` 按需给出快照 |
 
 “空闲”表示暂无 guest MemoryManager；这个进程仍活着、仍占 Worker 组件、仍有重要绑定和 PSS。池与子绑定生命周期必须一致，不能因为进入 available 就释放组件。清理无法证明完整、控制链不确定或死亡时直接退役（[systrap 边界](../gvisor/systrap.md#规则)）。
 
@@ -45,14 +45,14 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TB
-    Full["Worker 组件耗尽"] --> C["SupervisorCoordinator"]
-    C --> S["可信 ISentry.trimIdleExecutors"]
+    Full["Worker 组件耗尽"] --> C["WorkerTree"]
+    C --> S["每个 READY Worker 的 IWorker.trim<br/>Sentry 退役空闲 executor"]
     S --> Drain["池锁内仅取出 idle，锁外正常退役"]
     Drain --> Death["WorkerManager 等实际死亡"]
     Death --> Retry["重新申请空组件"]
 ```
 
-组件压力只触发一次有界回收/重试，没有周期扫描线程，不终止活跃 guest，不把别的容器空闲 executor 改角色或改归属。trimIdleExecutors 是 Supervisor 到 sentry 的管理方法，不交给 executor，不改变原 systrap 协议。退役遵循[原实例停止顺序](lifecycle.md#停止与删除)，原 Binder 死亡后才释放组件。清理后池仍可正常使用；仍无空组件时返回明确资源不足。
+组件压力只触发一次有界回收/重试，没有周期扫描线程，不终止活跃 guest，不把别的容器空闲 executor 改角色或改归属。`trim` 是 Supervisor 对每个 Worker 的通用管理方法，Sentry 用它退役空闲 executor，其他角色默认不做事；它不改变原 systrap 协议。退役遵循[原实例停止顺序](lifecycle.md#停止与级联)，原 Binder 死亡后才释放组件。清理后池仍可正常使用；仍无空组件时返回明确资源不足。
 
 容器关闭先封池、阻止新借出/归还，停止 guest、退役所有 idle/active 实例，最后销毁平台 MemoryFile 并终结 sentry。executor 的进程资源由内核回收，共享磁盘包保留供其他实例复用。Supervisor 更替保留存活 sentry 的原池；sentry 死亡时回收其全部 executor，不把池迁移到新 sentry。
 

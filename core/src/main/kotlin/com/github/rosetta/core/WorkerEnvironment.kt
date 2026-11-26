@@ -15,7 +15,7 @@ class WorkerEnvironment internal constructor(
     val terminate: () -> Unit,
     private val component: Class<out WorkerService>,
 ) {
-    /** A sentry can retain its own Service while its Supervisor is reconnecting. */
+    /** A Worker that must outlive a Supervisor restart retains its own Service until it closes. */
     fun retainSelf(): AutoCloseable {
         val connection = object : ServiceConnection, AutoCloseable {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {

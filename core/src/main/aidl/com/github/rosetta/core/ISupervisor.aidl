@@ -1,19 +1,17 @@
 package com.github.rosetta.core;
-import com.github.rosetta.proto.hosted.Features;
-import com.github.rosetta.core.IContainer;
-import com.github.rosetta.core.parcel.ContainerParams;
-import com.github.rosetta.core.parcel.ContainerInfo;
-import com.github.rosetta.core.parcel.Envelope;
+import com.github.rosetta.core.parcel.NamedWorker;
+import com.github.rosetta.core.parcel.SpawnedWorker;
 import com.github.rosetta.core.parcel.WorkerId;
 import com.github.rosetta.core.parcel.WorkerInfo;
+import com.github.rosetta.core.parcel.WorkerRequest;
+/* Supervisor 只管理 Worker 进程树：创建、查询与停止顶层 Worker。子 Worker 由父进程经
+ * IWorkerHost 创建，父进程死亡或停止时一并停止。 */
 interface ISupervisor {
-    IContainer createContainer(in ContainerParams params);
-    IContainer getContainer(String containerId);
-    List<ContainerInfo> listContainers();
-    List<String> listPlatforms();
-    Envelope<Features> features();
+    /* 创建顶层 Worker。name 非空时在顶层唯一，已存在时报错。 */
+    SpawnedWorker spawn(in WorkerRequest request);
+    /* 名为 name 的顶层 Worker，没有时为 null。意外死亡的仍在，endpoint 为 null，直到 stopWorker。 */
+    NamedWorker find(String name);
     List<WorkerInfo> listWorkers();
+    /* 停止 Worker 与它的后代并等待它们死亡，然后删除记录。 */
     void stopWorker(in WorkerId id);
-    /* 同进程 SupervisorPlugin 的 Binder 接口;等待该插件启动完成,未知名字或启动失败时报错。 */
-    IBinder plugin(String name);
 }

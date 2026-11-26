@@ -2,9 +2,7 @@ package com.github.rosetta.app
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.core.IContainer
-import com.github.rosetta.core.parcel.ContainerInfo
-import com.github.rosetta.core.parcel.ContainerParams
+import com.github.rosetta.core.parcel.SentryState
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
@@ -67,9 +65,9 @@ class CheckpointRestoreTest {
                     container.pause()
                     savedAt = lines(original)
                     container.checkpoint(image.absolutePath, true)
-                    assertEquals(ContainerInfo.STATE_PAUSED, container.state().info.state)
+                    assertEquals(SentryState.STATE_PAUSED, container.state().state)
                     container.resume()
-                    assertEquals(ContainerInfo.STATE_RUNNING, container.state().info.state)
+                    assertEquals(SentryState.STATE_RUNNING, container.state().state)
                 })
                 assertEquals(0, first.rc)
                 assertEquals(EXPECTED, lines(original))
@@ -101,7 +99,7 @@ class CheckpointRestoreTest {
                             container.checkpoint(image.absolutePath, false)
                         }
                         assertTrue(destination.isDirectory)
-                        assertEquals(ContainerInfo.STATE_RUNNING, container.state().info.state)
+                        assertEquals(SentryState.STATE_RUNNING, container.state().state)
                     },
                 )
                 assertEquals(0, result.rc)
@@ -131,8 +129,10 @@ class CheckpointRestoreTest {
                 val truncated = File(image, "checkpoint.img")
                     .copyTo(File(damaged, "checkpoint.img"))
                 RandomAccessFile(truncated, "rw").use { it.setLength(it.length() / 2) }
-                val container = guest.supervisor.createContainer(
-                    ContainerParams("damaged-${UUID.randomUUID()}", spec),
+                val container = GuestContainer.create(
+                    guest.supervisor,
+                    "damaged-${UUID.randomUUID()}",
+                    spec,
                 )
                 try {
                     ParcelFileDescriptor.open(
@@ -144,7 +144,7 @@ class CheckpointRestoreTest {
                         }
                     }
                     withTimeout(30.seconds) {
-                        while (container.state().info.state != ContainerInfo.STATE_STOPPED ||
+                        while (container.state().state != SentryState.STATE_STOPPED ||
                             guest.supervisor.listWorkers().isNotEmpty()
                         ) {
                             delay(20.milliseconds)
@@ -163,7 +163,7 @@ class CheckpointRestoreTest {
         }
     }
 
-    private fun restoreFrom(image: File): (IContainer, Array<ParcelFileDescriptor>) -> Unit =
+    private fun restoreFrom(image: File): (GuestContainer, Array<ParcelFileDescriptor>) -> Unit =
         { container, stdio -> container.restore(image.absolutePath, stdio) }
 
     private suspend fun awaitLine(file: File, line: String) = withTimeout(30.seconds) {

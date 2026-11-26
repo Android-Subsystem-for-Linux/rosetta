@@ -1,2 +1,2 @@
 package com.github.rosetta.core.parcel;
-parcelable ExecutorSnapshot;
+parcelable SpawnedWorker;

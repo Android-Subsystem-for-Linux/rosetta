@@ -24,7 +24,7 @@ type ProcessHost interface {
 	// SpawnAddressSpace 请求 supervisor 拉起 executor 并交付 memoryFile、FD 通道和强制终止 pipe 读端,
 	// config is ExecutorBootstrap protobuf; Ready returns the typed handshake.
 	SpawnAddressSpace(config []byte, memoryFileFD, controlFD, killFD int64) (AddressSpaceProxy, error)
-	// ContainerExited 上报 guest init 死亡(supervisor 落库并 reap)。
+	// ContainerExited 上报 guest init 的退出码,由 Kotlin 交给监听者与 supervisor 的记录。
 	ContainerExited(code int64)
 }
 
