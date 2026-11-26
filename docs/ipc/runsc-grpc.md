@@ -41,7 +41,7 @@ flowchart LR
 
 公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / port-forward / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。另有 `docker-forward` 在 Mac 上提供设备的 Docker API，它不经下面的 gRPC 接入，见[容器引擎](../engine/overview.md#docker-api)。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
-参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。容器 ID 与上游相同，只能由字母、数字和 `_+.-` 组成；带 `:` 的 ID 属于[容器引擎](../engine/overview.md)。本项目增加 `--device` 选择 Android 设备：
+参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。`run`、`create` 与 `restore` 新建的容器 ID 与上游相同，只能由字母、数字和 `_+.-` 组成；带 `:` 的 ID 属于[容器引擎](../engine/overview.md)，其他命令可以用它查看引擎的容器。本项目增加 `--device` 选择 Android 设备：
 
 ```sh
 runsc spec --bundle ./bundle --rootfs /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh
