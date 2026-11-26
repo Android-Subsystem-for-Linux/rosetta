@@ -32,6 +32,8 @@ App 示例使用 `<filesDir>/rootfs`。控制台运行命令前，App 作为调�
 | `overlay`，选项 `lowerdir=上层:…:底层`、可选 `upperdir=`、`workdir=` | upperdir 为可写层，lowerdir 依次为只读层；没有 upperdir 时整个根只读。`workdir`、`index`、`userxattr` 选项对 gVisor overlay 无作用，其他选项报错 |
 | `bind`，选项 `ro`/`rw`/`rbind` | 单个层目录直接作根 |
 
+overlay 保留 4096 个无引用的 dentry（[`MaxCachedDentries`](../gvisor/fork.md#补丁系列)）：只有这个 Sentry 改动这些层，下层是不可变的镜像快照，上层是容器自己的可写层。不缓存时每次路径解析都要在每一层重新查找每一级目录；真机（YAL-AL10，debug APK，dsh 镜像）上对同一目录里 200 个文件轮流 stat 每次从 77 µs 降到 13 µs，目录枚举每项从 9.4 µs 降到 2.0 µs。每个缓存的 dentry 在找到这个名字的每一层固定一个 decorfs dentry 与宿主 FD，Sentry 的 RLIMIT_NOFILE 是 32768。
+
 层目录保存 OCI 层格式：App UID 不能创建 Linux overlayfs 用的 0:0 字符设备，删除 X 记为空的普通文件 `.wh.X`，由打开 [`OCIWhiteouts`](../gvisor/fork.md#补丁系列) 的 gVisor overlay 解释；`.wh.` 开头的名字对 guest 不存在，名字上限比宿主少 4。不透明目录是 decorfs 属性表里的 `trusted.overlay.opaque`。
 
 两种 rootfs 都与上游 runsc 相同：init 的工作目录不存在时由 Sentry 以 0755 创建，再按 `root.readonly` 设为只读；`process.args[0]` 不含 `/` 时，按 `process.env` 的 `PATH` 在 guest 里查找。

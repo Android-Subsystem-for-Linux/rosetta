@@ -174,12 +174,21 @@ func (r *Runtime) mountDecorFS(source *decorfs.PreparedMount, readonly bool) (*v
 	return mount, nil
 }
 
+// layerCachedDentries is how many unreferenced overlay dentries the layered
+// rootfs keeps. Without them every path resolution looks each component up in
+// the upper layer and every lower layer again, each a revalidated decorfs
+// lookup. A cached dentry pins one decorfs dentry, and a host FD, per layer
+// that has the name; the Sentry's RLIMIT_NOFILE is 32768.
+const layerCachedDentries = 4096
+
 // mountLayers assembles the layer directories with gVisor overlay, as runsc
 // does for its rootfs overlay. The App UID cannot create the character device
-// whiteouts of Linux overlayfs, so the layers keep the OCI .wh. format.
+// whiteouts of Linux overlayfs, so the layers keep the OCI .wh. format. Only
+// this Sentry changes the layers: the lower ones are immutable snapshots and
+// the upper one is the container's own, so the overlay may cache dentries.
 func (r *Runtime) mountLayers(sources []*decorfs.PreparedMount) (*vfs.Mount, error) {
 	ctx := r.Kernel.SupervisorContext()
-	opts := overlay.FilesystemOptions{OCIWhiteouts: true}
+	opts := overlay.FilesystemOptions{OCIWhiteouts: true, MaxCachedDentries: layerCachedDentries}
 	for i, source := range sources {
 		readonly := r.sources.Root[i].ReadOnly
 		layer, err := r.mountDecorFS(source, readonly)
