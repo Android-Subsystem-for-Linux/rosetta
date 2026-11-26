@@ -145,7 +145,7 @@ engine 进程里有一个 gVisor netstack，角色对应 rootless Docker 里 Roo
 |---|---|
 | `ContainerParams` 增加 rootfs mount 列表 | 与 containerd `CreateTaskRequest.Rootfs` 相同的标准形式；给出时忽略 `root.path`，与 runc shim 一致 |
 | Sentry 用 gVisor overlay 组装分层 rootfs | gVisor 只在 mount(2) 路径限制 upper 为 tmpfs 或 9p（`third_party/gvisor/pkg/sentry/fsimpl/overlay/overlay.go:321`），Sentry 内部组装不受限，gVisor 树内代码不改 |
-| gVisor overlay 识别 `.wh.` 删除标记 | 子模块补丁 `overlay: support OCI-format whiteouts`，只由 Sentry 的内部挂载打开，见 [gVisor 分支](../gvisor/fork.md#补丁系列)；decorfs 只保存宿主文件与属性，不认识 overlay。opaque 仍是 `trusted.overlay.opaque`，由解层器写入、导出时写回 `.wh..wh..opq` |
+| gVisor overlay 识别 `.wh.` 删除标记 | 子模块补丁 `overlay: support OCI-format whiteouts and caching unreferenced dentries`，只由 Sentry 的内部挂载打开，见 [gVisor 分支](../gvisor/fork.md#补丁系列)；decorfs 只保存宿主文件与属性，不认识 overlay。opaque 仍是 `trusted.overlay.opaque`，由解层器写入、导出时写回 `.wh..wh..opq` |
 | decorfs 的宿主侧 API | 解层器与导出要读写属性表；`filesystem/` 的布局只能由 decorfs 定义 |
 | Sentry 创建缺失的工作目录 | 与上游 runsc 相同 |
 | `ISentry` 增加网卡热插拔、连出（`connect`）与转发（`redirect`） | libnetwork 在容器创建前后都会增删网卡；内嵌 DNS 在容器的命名空间里转发查询并连接外部服务器 |
