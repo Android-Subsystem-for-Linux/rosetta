@@ -29,6 +29,11 @@ import (
 // externalInterface is the interface of the gateway, tap0 in RootlessKit.
 const externalInterface = "eth0"
 
+// linkSocketBuffer sizes both ends of each container SOCK_DGRAM link pair so a
+// 1 MiB gVisor TCP window does not overflow the default 224 KiB socket buffer
+// and trigger repeated RTO stalls when engine and Sentry share CPUs.
+const linkSocketBuffer = 4 << 20
+
 // Host is the engine's network namespace.
 type Host struct {
 	stack      *stack.Stack
@@ -160,6 +165,15 @@ func (h *Host) addPair(bridge, host, peer string, mtu uint32) error {
 	if err != nil {
 		return fmt.Errorf("network: link pair %s: %w", host, err)
 	}
+	for _, fd := range fds {
+		for _, opt := range []int{unix.SO_SNDBUF, unix.SO_RCVBUF} {
+			if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, opt, linkSocketBuffer); err != nil {
+				_ = unix.Close(fds[0])
+				_ = unix.Close(fds[1])
+				return fmt.Errorf("network: link pair %s buffer size %d: %w", host, linkSocketBuffer, err)
+			}
+		}
+	}
 	p := &pair{host: host, peer: peer, mtu: mtu, peerFD: fds[1]}
 	if p.link, err = newPortLink(fds[0], mtu); err != nil {
 		_ = unix.Close(p.peerFD)
@@ -168,6 +182,7 @@ func (h *Host) addPair(bridge, host, peer string, mtu uint32) error {
 	p.nic = h.stack.NextNICID()
 	if err := h.stack.CreateNICWithOptions(p.nic, p.link, stack.NICOptions{Name: host}); err != nil {
 		p.link.Close()
+		p.link.Wait()
 		_ = unix.Close(p.peerFD)
 		return fmt.Errorf("network: creating link %s: %v", host, err)
 	}

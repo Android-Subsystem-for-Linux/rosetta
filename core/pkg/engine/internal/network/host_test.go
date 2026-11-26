@@ -2,12 +2,14 @@ package network
 
 import (
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/link/fdbased"
@@ -170,5 +172,134 @@ func TestDeletedPairLeavesTheBridge(t *testing.T) {
 	}
 	if err := h.addBridge("br0", defaultMTU, nil); err != nil {
 		t.Fatalf("recreating a deleted bridge: %v", err)
+	}
+}
+
+func transferDirectTCP(t *testing.T, h *Host, dst *guest, total int) (time.Duration, uint64) {
+	t.Helper()
+	ln, err := gonet.ListenTCP(dst.stack, tcpip.FullAddress{Addr: dst.address, Port: 9001}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	done := make(chan int64, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			done <- -1
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		n, _ := io.Copy(io.Discard, conn)
+		done <- n
+	}()
+	c, _, err := gateway.DialTCP(t.Context(), h.stack, tcpip.FullAddress{Addr: dst.address, Port: 9001})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retransBefore := h.stack.Stats().TCP.Retransmits.Value()
+	buf := make([]byte, 32*1024)
+	t0 := time.Now()
+	for rem := total; rem > 0; {
+		n, err := c.Write(buf[:min(len(buf), rem)])
+		if err != nil {
+			t.Fatal(err)
+		}
+		rem -= n
+	}
+	_ = c.Close()
+	if got := <-done; got != int64(total) {
+		t.Fatalf("direct bridge transfer got %d bytes, want %d", got, total)
+	}
+	return time.Since(t0), h.stack.Stats().TCP.Retransmits.Value() - retransBefore
+}
+
+func firstNonLoopbackIPv4() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, addr := range addrs {
+		if ipnet, ok := addr.(*net.IPNet); ok && ipnet.IP.To4() != nil && !ipnet.IP.IsLoopback() {
+			return ipnet.IP.String()
+		}
+	}
+	return ""
+}
+
+func transferGatewayTCP(t *testing.T, dst *guest, lanIP string, total int) time.Duration {
+	t.Helper()
+	hostLn, err := net.Listen("tcp4", lanIP+":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hostLn.Close() }()
+	go func() {
+		hc, err := hostLn.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = hc.Close() }()
+		buf := make([]byte, 32*1024)
+		for rem := total; rem > 0; {
+			n, err := hc.Write(buf[:min(len(buf), rem)])
+			if err != nil {
+				return
+			}
+			rem -= n
+		}
+	}()
+	tcpAddr := hostLn.Addr().(*net.TCPAddr)
+	t0 := time.Now()
+	gc, _, err := gateway.DialTCP(t.Context(), dst.stack, tcpip.FullAddress{
+		Addr: tcpip.AddrFrom4Slice(tcpAddr.IP.To4()),
+		Port: uint16(tcpAddr.Port),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.Copy(io.Discard, gc)
+	_ = gc.Close()
+	if err != nil || got != int64(total) {
+		t.Fatalf("gateway transfer got %d bytes err=%v, want %d", got, err, total)
+	}
+	return time.Since(t0)
+}
+
+func TestBridgeTCPUnicastAndNoBurstDrops(t *testing.T) {
+	h := newHost(t)
+	addBridge(t, h, "br0", "172.20.0.1/16", false)
+	a := join(t, h, "br0", "veth-a", "172.20.0.2/16", "172.20.0.1")
+	_ = join(t, h, "br0", "veth-b", "172.20.0.3/16", "172.20.0.1")
+
+	const total = 8 * 1024 * 1024
+	dtDirect, retrans := transferDirectTCP(t, h, a, total)
+	t.Logf("direct 8MiB: %v (%.2f MB/s), retrans=%d", dtDirect, float64(total)/1048576/dtDirect.Seconds(), retrans)
+	if retrans != 0 {
+		t.Fatalf("direct bridge transfer retransmitted %d segments", retrans)
+	}
+
+	if lanIP := firstNonLoopbackIPv4(); lanIP != "" {
+		dtGW := transferGatewayTCP(t, a, lanIP, total)
+		t.Logf("gateway 8MiB (%s): %v (%.2f MB/s)", lanIP, dtGW, float64(total)/1048576/dtGW.Seconds())
+	}
+
+	var activeTX, idleTX uint64
+	for _, info := range h.stack.NICInfo() {
+		switch info.Name {
+		case "veth-a-host":
+			activeTX = info.Stats.Tx.Packets.Value()
+		case "veth-b-host":
+			idleTX = info.Stats.Tx.Packets.Value()
+		}
+	}
+	t.Logf("port tx packets: active(veth-a-host)=%d idle(veth-b-host)=%d", activeTX, idleTX)
+	if activeTX == 0 {
+		t.Fatal("expected traffic on active port veth-a-host")
+	}
+	// Only initial ARP broadcasts before FDB learning may reach the idle port;
+	// unicast traffic for veth-a or br0 must not flood veth-b.
+	if idleTX > 8 {
+		t.Fatalf("idle port veth-b-host flooded with %d packets (active=%d)", idleTX, activeTX)
 	}
 }

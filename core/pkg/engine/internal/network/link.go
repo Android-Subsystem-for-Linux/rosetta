@@ -14,11 +14,20 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
+const (
+	// portTXQueueSize buffers outbound frames ahead of the socketpair so brief
+	// EAGAIN backpressure waits in the Go netpoller instead of dropping TCP
+	// bursts. A stalled peer still hits a bounded queue and drops cleanly.
+	portTXQueueSize = 1024
+	portRXBatchSize = 8
+)
+
 // portLink is the host end of a link pair. Like a port of a Linux bridge, it
 // delivers every frame whatever its destination; fdbased delivers only the
 // frames for its own address, which would drop the traffic between
-// containers. Reads wait in the Go runtime's poller, and writes that find the
-// socket full drop the frame, as a NIC whose queue is full does.
+// containers. Reads and writes wait in the Go runtime's poller; writes flow
+// through a bounded per-port queue so transient socketpair backpressure does
+// not drop packets or block the bridge lock.
 type portLink struct {
 	file *os.File
 	conn syscall.RawConn
@@ -27,7 +36,11 @@ type portLink struct {
 
 	mu         sync.RWMutex
 	dispatcher stack.NetworkDispatcher
-	reading    sync.WaitGroup
+
+	txMu   sync.RWMutex
+	closed bool
+	tx     chan *stack.PacketBuffer
+	wg     sync.WaitGroup
 }
 
 var _ stack.LinkEndpoint = (*portLink)(nil)
@@ -44,7 +57,16 @@ func newPortLink(fd int, mtu uint32) (*portLink, error) {
 		_ = file.Close()
 		return nil, err
 	}
-	return &portLink{file: file, conn: conn, mtu: mtu, addr: tcpip.GetRandMacAddr()}, nil
+	l := &portLink{
+		file: file,
+		conn: conn,
+		mtu:  mtu,
+		addr: tcpip.GetRandMacAddr(),
+		tx:   make(chan *stack.PacketBuffer, portTXQueueSize),
+	}
+	l.wg.Add(1)
+	go l.write()
+	return l, nil
 }
 
 // MTU implements stack.LinkEndpoint.
@@ -79,7 +101,7 @@ func (l *portLink) Attach(dispatcher stack.NetworkDispatcher) {
 	l.dispatcher = dispatcher
 	l.mu.Unlock()
 	if start {
-		l.reading.Add(1)
+		l.wg.Add(1)
 		go l.read()
 	}
 }
@@ -92,37 +114,75 @@ func (l *portLink) IsAttached() bool {
 }
 
 func (l *portLink) read() {
-	defer l.reading.Done()
-	frame := make([]byte, header.EthernetMinimumSize+int(l.mtu))
+	defer l.wg.Done()
+	frameSize := header.EthernetMinimumSize + int(l.mtu)
+	backing := make([]byte, portRXBatchSize*frameSize)
+	frames := make([][]byte, portRXBatchSize)
+	for i := range frames {
+		frames[i] = backing[i*frameSize : (i+1)*frameSize]
+	}
+	var sizes [portRXBatchSize]int
 	for {
-		var n int
+		count := 0
 		var readErr error
 		if err := l.conn.Read(func(fd uintptr) bool {
-			n, readErr = unix.Read(int(fd), frame)
-			return readErr != unix.EAGAIN
+			for count < len(frames) {
+				n, err := unix.Read(int(fd), frames[count])
+				if err == unix.EAGAIN {
+					return count > 0
+				}
+				if err != nil {
+					readErr = err
+					return true
+				}
+				sizes[count] = n
+				count++
+			}
+			return true
 		}); err != nil {
 			return // Close closed the file.
+		}
+		l.mu.RLock()
+		dispatcher := l.dispatcher
+		l.mu.RUnlock()
+		for i := range count {
+			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(frames[i][:sizes[i]])})
+			if l.ParseHeader(pkt) && dispatcher != nil {
+				pkt.RXChecksumValidated = true
+				dispatcher.DeliverNetworkPacket(header.Ethernet(pkt.LinkHeader().Slice()).Type(), pkt)
+			}
+			pkt.DecRef()
 		}
 		if readErr != nil {
 			log.L.WithError(readErr).Warn("network: reading a link")
 			return
 		}
-		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(frame[:n])})
-		if l.ParseHeader(pkt) {
-			pkt.RXChecksumValidated = true
-			l.mu.RLock()
-			dispatcher := l.dispatcher
-			l.mu.RUnlock()
-			if dispatcher != nil {
-				dispatcher.DeliverNetworkPacket(header.Ethernet(pkt.LinkHeader().Slice()).Type(), pkt)
-			}
-		}
+	}
+}
+
+func (l *portLink) write() {
+	defer l.wg.Done()
+	for pkt := range l.tx {
+		var writeErr error
+		err := l.conn.Write(func(fd uintptr) bool {
+			_, writeErr = unix.Writev(int(fd), pkt.AsSlices())
+			return writeErr != unix.EAGAIN
+		})
 		pkt.DecRef()
+		if err != nil {
+			for rest := range l.tx {
+				rest.DecRef()
+			}
+			return // Close closed the file.
+		}
+		if writeErr != nil {
+			log.L.WithError(writeErr).Warn("network: writing a link")
+		}
 	}
 }
 
 // Wait implements stack.LinkEndpoint.
-func (l *portLink) Wait() { l.reading.Wait() }
+func (l *portLink) Wait() { l.wg.Wait() }
 
 // ARPHardwareType implements stack.LinkEndpoint.
 func (l *portLink) ARPHardwareType() header.ARPHardwareType { return header.ARPHardwareEther }
@@ -144,29 +204,36 @@ func (l *portLink) ParseHeader(pkt *stack.PacketBuffer) bool {
 
 // WritePackets implements stack.LinkWriter.
 func (l *portLink) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
+	l.txMu.RLock()
+	defer l.txMu.RUnlock()
+	if l.closed {
+		return 0, &tcpip.ErrClosedForSend{}
+	}
 	written := 0
 	for _, pkt := range pkts.AsSlice() {
-		var writeErr error
-		if err := l.conn.Write(func(fd uintptr) bool {
-			_, writeErr = unix.Writev(int(fd), pkt.AsSlices())
-			return true
-		}); err != nil {
-			return written, &tcpip.ErrClosedForSend{}
+		pkt.IncRef()
+		select {
+		case l.tx <- pkt:
+			written++
+		default:
+			pkt.DecRef()
+			return written, &tcpip.ErrNoBufferSpace{}
 		}
-		switch {
-		case errors.Is(writeErr, unix.EAGAIN):
-			return written, &tcpip.ErrWouldBlock{}
-		case writeErr != nil:
-			return written, &tcpip.ErrClosedForSend{}
-		}
-		written++
 	}
 	return written, nil
 }
 
-// Close implements stack.LinkEndpoint. It stops the reader and closes the
-// socket.
+// Close implements stack.LinkEndpoint. It stops the reader and writer and
+// closes the socket.
 func (l *portLink) Close() {
+	l.txMu.Lock()
+	if l.closed {
+		l.txMu.Unlock()
+		return
+	}
+	l.closed = true
+	close(l.tx)
+	l.txMu.Unlock()
 	if err := l.file.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
 		log.L.WithError(err).Warn("network: closing a link")
 	}
