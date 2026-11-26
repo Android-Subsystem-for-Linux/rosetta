@@ -170,6 +170,7 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	}
 	libnetwork.SetDrivers(net.RegisterDrivers)
 	osl.SetNetwork(net)
+	registerSnapshotter(files)
 	registerDiffer(files)
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{

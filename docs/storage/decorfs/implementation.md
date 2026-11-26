@@ -47,7 +47,7 @@ checkpoint 恢复时宿主 FD 不进入镜像，按挂载来源和名字重新�
 
 ## 宿主侧调用方
 
-Sentry 之外也有进程要写 guest 将看到的文件，例如容器引擎在 `:supervisor` 里把镜像层解到层目录。这类调用方使用同一套 `Host`/`HostFile`，与 Sentry 一样参与[并发协调](concurrency.md)和[操作恢复](recovery.md)，不另写一份 `filesystem/` 的读写。
+Sentry 之外也有进程要写 guest 将看到的文件，例如容器引擎在 engine 进程里把镜像层解到层目录、删除不再引用的层目录。这类调用方使用同一套 `Host`/`HostFile`，与 Sentry 一样参与[并发协调](concurrency.md)和[操作恢复](recovery.md)，不另写一份 `filesystem/` 的读写。
 
 | 入口 | 作用 |
 |---|---|

@@ -14,7 +14,7 @@
 |---|---|---|
 | daemon | 原版 dockerd 跑在 RootlessKit 的 user + net namespace 里 | 原版 dockerd 跑在常驻的 engine Worker 进程，containerd 用 Docker 29.10 上游的 embedded-containerd 模式 |
 | OCI 运行时 | runc / crun，或 runsc | containerd 的运行时插件把 task API 映射到子 Sentry 的 `ISentry`，每个容器一个 Sentry 子进程 |
-| 镜像层 | overlayfs snapshotter；无特权时 fuse-overlayfs | 原样使用 containerd 的 overlay snapshotter 管理分层目录；Sentry 用 gVisor overlay 组装，宿主不 mount |
+| 镜像层 | overlayfs snapshotter；无特权时 fuse-overlayfs | 使用 containerd 的 overlay snapshotter 管理分层目录，删除层目录经 decorfs；Sentry 用 gVisor overlay 组装，宿主不 mount |
 | 删除标记 | 有特权时是 0:0 字符设备；fuse-overlayfs 与 containers/storage 无特权时用 `.wh.<名字>` 文件 | `.wh.` 文件，即 OCI 层本身的格式，由 gVisor overlay 补丁识别；opaque 由解层器转换为 `trusted.overlay.opaque`，导出时写回 `.wh..wh..opq` |
 | 层里的设备节点 | rootless 下跳过 | 跳过 |
 | 无特权时的属主与 xattr | fuse-overlayfs 存在 `user.containers.override_stat` | decorfs 的属性表，解层器与 Sentry 共用 |
@@ -34,7 +34,7 @@ flowchart TB
         subgraph Engine["engine（Go，与 Sentry 同在 libgojni.so）"]
             D["dockerd（移植）"]
             D --> CD["containerd（embedded）"]
-            CD --> Snap["overlay snapshotter（上游原样）"]
+            CD --> Snap["overlay snapshotter（上游，清理经 decorfs）"]
             CD --> Diff["解层 / 导出（自写，经 decorfs）"]
             CD --> RT["运行时插件 task（自写）"]
             D --> LN["libnetwork：bridge 驱动、osl、端口映射（Android 实现）"]
@@ -82,7 +82,7 @@ engine 的 Go 包与 Kotlin 角色都在 core 里，app 只依赖 core。engine 
 |---|---|---|
 | moby | fork `docker-v29.10.0`，`third_party/moby` 子模块，`rosetta` 分支 | 与 gVisor 子模块相同：补丁最小、按主题提交，Android 专属代码用 `android` 构建标签放在新文件里 |
 | moby/sys 的 mount 模块 | fork `mount/v0.3.5`，`third_party/sys` 子模块，`rosetta` 分支 | App 的 seccomp 对 mount 与 umount2 直接终止进程；Android 版卸载按目标不是挂载点处理、挂载返回 EPERM，moby、BuildKit 的调用方不用改 |
-| containerd | 2.4.2 原样，经 moby 的 go.mod 引入 | 需要的改动放在 moby fork 的 embedded 包里：Android 版只注册上游 overlay snapshotter（不做 mount 探测）以及自写的 differ 和运行时插件 |
+| containerd | 2.4.2 原样，经 moby 的 go.mod 引入 | 需要的改动放在 moby fork 的 embedded 包里：Android 版不注册平台插件，overlayfs snapshotter（包装上游，清理经 decorfs）、自写的 differ 和运行时插件由 engine 注册 |
 | Arcane | 原版镜像 `getarcaneapp/manager`（有 arm64），界面阶段 fork 为 `third_party/arcane` 子模块的 `rosetta` 分支 | 只改前端的主题、移动端布局和 Rosetta 页面，功能不删，后端不改；fork 构建出的镜像随 APK 携带，首次启动时导入 |
 
 moby 补丁的范围（按需要逐项确认；已提交的见 [moby、platforms 与 sys 分支](../engine/fork.md)，engine 的现状见[容器引擎](../engine/overview.md)）：
@@ -102,7 +102,7 @@ moby 补丁的范围（按需要逐项确认；已提交的见 [moby、platforms
 | 环节 | 做法 |
 |---|---|
 | 内容与元数据 | containerd 的 content store、bolt 元数据原样使用，目录在 `<dataDir>/engine/` |
-| snapshot | 上游 overlay snapshotter：每层一个目录，容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir` 选项 |
+| snapshot | 上游 overlay snapshotter：每层一个目录，容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir` 选项；不再引用的层目录经 decorfs 删除 |
 | 解层 | 自写 differ：按 OCI 层格式写入层目录，`.wh.` 文件原样保留，`.wh..wh..opq` 转换为目录的 `trusted.overlay.opaque`；属主、`security.capability` 等 xattr 和硬链接经 decorfs 的宿主侧 API 写入属性表；设备节点按 rootless 跳过 |
 | 导出（commit、push 自建镜像） | 打包 upper 目录：`.wh.` 文件原样写入，带 `trusted.overlay.opaque` 的目录写回 `.wh..wh..opq`，属主与 xattr 从 decorfs 读取 |
 | 容器 rootfs | 运行时插件把 overlay mount 放进 Sentry 的出生参数；Sentry 把每层作为 decorfs 挂载（只读层和可写 upper），再用打开 OCI 删除标记的 gVisor overlay 组装，见[分层 rootfs](../runtime/rootfs.md#分层-rootfs) |

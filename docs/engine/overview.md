@@ -13,7 +13,7 @@ flowchart LR
             T["API 隧道"] -->|"docker.sock"| D
             D["dockerd"] --> CD["containerd（embedded）"]
             D --> Net["bridge 驱动 · engine 网络"]
-            CD --> Snap["overlay snapshotter（上游）"]
+            CD --> Snap["overlay snapshotter（上游，清理经 decorfs）"]
             CD --> Diff["differ rosetta"]
             CD --> RT["task 运行时"]
         end
@@ -77,7 +77,7 @@ docker context use rosetta             # 或者设为当前 context
 
 | 插件 | 来源 | 作用 |
 |---|---|---|
-| overlayfs snapshotter | 上游原样，由 [embedded 补丁](fork.md#moby-补丁系列)注册 | 每层一个目录；容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir`，宿主不执行它 |
+| overlayfs snapshotter | `core/pkg/engine/snapshotter.go`，包装上游的 overlay snapshotter | 每层一个目录；容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir`，宿主不执行它。布局、元数据与异步删除都是上游的；只替换清理：层目录保留镜像目录的 mode，App 没有 CAP_DAC_OVERRIDE，上游的 `os.RemoveAll` 删不空只读目录，这里改由 decorfs 的 `RemoveAll` 删除，缺少的属主权限由 decorfs 补上，模拟硬链接的承载对象随之释放 |
 | differ `rosetta` | `core/pkg/engine/differ.go` | 上游的 walking differ 要在宿主 mount snapshot；这里取 snapshot 的可写目录，解压、解密后按 OCI 层格式写入。`Compare`（生成新层）返回 `ErrNotImplemented` |
 | task 运行时 `task` | `core/pkg/engine/runtime.go`、`task.go` | 替代 runtime v2 的 shim 管理器，把 task API 映射到子 Sentry 的 `ISentry` |
 
@@ -202,4 +202,3 @@ Android 没有 `/etc/resolv.conf`。engine 每次启动把 engine 网络的 reso
 | `-t`、update、checkpoint | task 运行时返回 `ErrNotImplemented` |
 | `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |
 | commit、export、cp | differ 的 `Compare` 与宿主侧的合并视图未实现 |
-| 删除镜像层 | overlay snapshotter 用 `os.RemoveAll` 删除层目录，层里由 decorfs 模拟的硬链接所占的承载对象不会释放 |
