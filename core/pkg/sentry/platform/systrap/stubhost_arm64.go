@@ -130,10 +130,12 @@ func (h *stubHost) put(s *subprocess) bool {
 	return true
 }
 
-// idleTarget 是空闲池的保留数量：并发峰值的一半，至少 1 个、至多 4 个。
+// idleTarget 是空闲池的保留数量：并发峰值的一半（向上取整），至少 1 个、至多 4 个。
+// 向上取整使单父进程串行 fork+exec（execve 建新 MM 时尚未释放旧 MM，peak=3）
+// 保留 2 个空闲实例，避免每次子进程退出退役后下次 execve 再次经 AMS 创建。
 // 峰值只反映本容器的真实并发，空闲周期结束后由 sweepIdle 衰减或归零。
 func (h *stubHost) idleTarget() int {
-	keep := h.peak / 2
+	keep := (h.peak + 1) / 2
 	if keep < minIdleExecutors {
 		keep = minIdleExecutors
 	}

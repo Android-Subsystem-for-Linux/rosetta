@@ -131,3 +131,26 @@ func TestHostedSyscallDeathCancelsWait(t *testing.T) {
 		})
 	}
 }
+
+func TestStubHostIdleTargetCoversSerialForkExec(t *testing.T) {
+	cases := []struct {
+		peak int
+		want int
+	}{
+		{peak: 0, want: 1},
+		{peak: 1, want: 1},
+		{peak: 2, want: 1},
+		{peak: 3, want: 2}, // parent + forked child + execve overlap
+		{peak: 4, want: 2},
+		{peak: 5, want: 3},
+		{peak: 6, want: 3},
+		{peak: 7, want: 4},
+		{peak: 16, want: 4},
+	}
+	for _, tc := range cases {
+		h := &stubHost{peak: tc.peak}
+		if got := h.idleTarget(); got != tc.want {
+			t.Errorf("peak=%d: idleTarget() = %d, want %d", tc.peak, got, tc.want)
+		}
+	}
+}
