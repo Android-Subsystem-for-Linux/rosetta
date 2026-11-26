@@ -19,12 +19,7 @@ import (
 // Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
 func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
-	waitOwnsFDs := false
-	defer func() {
-		if !waitOwnsFDs {
-			closeFDs(stdio)
-		}
-	}()
+	defer closeFDs(stdio)
 	runtime, err := s.current()
 	if err != nil {
 		return nil, err
@@ -42,9 +37,7 @@ func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecS
 		return nil, err
 	}
 	session := &ExecSession{handle: handle}
-	waitOwnsFDs = true
 	go func() {
-		defer closeFDs(stdio)
 		code, err := handle.Wait()
 		if err != nil {
 			code = -1
@@ -88,9 +81,6 @@ func (s *Sentry) execProcess(request *hostedpb.ExecRequest) (*specs.Process, err
 		if !path.IsAbs(process.Cwd) {
 			return nil, fmt.Errorf("sentry: exec 的工作目录 %q 不是绝对路径", process.Cwd)
 		}
-		if process.Terminal {
-			return nil, fmt.Errorf("sentry: exec 的终端未实现")
-		}
 		return &process, nil
 	default:
 		return nil, fmt.Errorf("sentry: exec 请求缺少进程")
@@ -106,10 +96,14 @@ type ExecSession struct {
 	lastCode  int32
 }
 
-// Signal 向 exec 进程组投递信号(Ctrl-C 转发);进程已退出时报错,
-// 调用方按弱保证忽略。
+// Signal 向该 exec 进程投递信号;进程已退出时报错。
 func (s *ExecSession) Signal(signo int64) error {
 	return s.handle.Signal(int32(signo))
+}
+
+// SignalForeground 向该 exec 终端的前台进程组投递信号。
+func (s *ExecSession) SignalForeground(signo int64) error {
+	return s.handle.SignalForeground(int32(signo))
 }
 
 // ExitListener 由 Kotlin 的 IExecSession.Stub 实现。

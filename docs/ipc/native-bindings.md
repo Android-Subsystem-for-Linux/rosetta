@@ -72,14 +72,14 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 |---|---|
 | Create | containerID、specJSON（task 的 OCI spec 加上[网络 annotation](../engine/overview.md#容器网络)）、rootfs（编码的 hosted `Rootfs`，即 task 的 snapshot mount 列表）；返回 Sentry PID |
 | Start | containerID 与 stdin/stdout/stderr 三个 FD（int64），FD 归 Kotlin，用 `adoptFd` 接管；返回 Sentry PID |
-| Signal | containerID、signal、all（是否发给全部进程） |
+| Signal / SignalForeground | containerID、signal、all（`Signal` 是否发给全部进程；`SignalForeground` 发给控制终端前台进程组） |
 | Pause / Resume / Delete | containerID |
 | AddNetworkInterface | containerID、link（int64 FD，归 Kotlin）、config（编码的 hosted `NetworkInterface`），转发 [`ISentry.addNetworkInterface`](../runtime/kernel-capabilities.md#加入的网卡) |
 | RemoveNetworkInterface | containerID、网卡名 |
 | AddRoute / RemoveRoute | containerID、route（编码的 hosted `Route`） |
 | Connect | containerID、network、address，转发 [`ISentry.connect`](../runtime/kernel-capabilities.md#连接与转发)；返回的 socket FD 由 Kotlin `detachFd` 交给 Go |
 | Redirect | containerID、network、guestAddress、hostAddress，转发 `ISentry.redirect` |
-| Exec | containerID、processJSON（OCI runtime-spec Process）、三个 stdio FD（归 Kotlin）与 Go 实现的 `ExecSessionListener`；以 `process_json` 调用 `ISentry.exec`，返回 Kotlin 实现的 `ExecSession`（`Signal`），退出码经监听者的 `OnExit` 回到 Go |
+| Exec | containerID、processJSON（OCI runtime-spec Process）、三个 stdio FD（归 Kotlin）与 Go 实现的 `ExecSessionListener`；以 `process_json` 调用 `ISentry.exec`，返回 Kotlin 实现的 `ExecSession`（`Signal`、`SignalForeground`），退出码经监听者的 `OnExit` 回到 Go |
 | Processes / Stats | containerID；返回 `ISentry.processes()` 的 ProcessList 与 `stats()` 的 ContainerStats 编码 |
 
 [Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [Envelope](binder.md#消息传输)交付生成的消息对象。
@@ -124,7 +124,7 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 | ExecutorUsageEntry | worker_id | string | 既有 executor WorkerId |
 | ExecutorUsageEntry | phase | ExecutorPhase enum | ACTIVE、CLEANING、IDLE、RETIRING；UNSPECIFIED/未知值报错 |
 
-Exec 的 gRPC 与 `ISentry.exec` 共用 `ExecRequest`，Binder 用 `Envelope<ExecRequest>` 交付。CLI 发送 `overrides`：Go 复制容器创建时的 OCI Process 后应用 argv 和本次覆盖，默认值见 [exec 契约](runsc-grpc.md#exec)。[容器引擎](../engine/overview.md#task-运行时)发送 dockerd 给出的完整 Process，其中的用户、附加组、capabilities 与 umask 按 OCI 原样生效；工作目录必须是绝对路径，`terminal` 为真时报未实现。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
+Exec 的 gRPC 与 `ISentry.exec` 共用 `ExecRequest`，Binder 用 `Envelope<ExecRequest>` 交付。CLI 发送 `overrides`：Go 复制容器创建时的 OCI Process 后应用 argv 和本次覆盖，默认值见 [exec 契约](runsc-grpc.md#exec)。[容器引擎](../engine/overview.md#task-运行时)发送 dockerd 给出的完整 Process，其中的用户、附加组、capabilities、umask 与 `terminal` 按 OCI 原样生效；工作目录必须是绝对路径。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
 
 `Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest。枚举期间持有 Runtime 的控制锁，防止并发关闭释放 Kernel；得到独立快照后释放锁，再编码并交付。快照由调用方持有，不保存到 Room，没有 FD 或进程所有权转移；RPC 失败沿既有异常路径传播。
 

@@ -30,6 +30,7 @@ interface ISentry {
     void checkpoint(String imagePath, boolean leaveRunning);
     void restore(String imagePath, in ParcelFileDescriptor[] stdio);
     void signal(int signo, boolean all);
+    void signalForeground(int signo);
     SentryState state();
     /* 这个 Sentry 的 executor 子 Worker 各自处在哪个阶段（活跃、清理、空闲、退役）。 */
     Envelope<ExecutorUsageSnapshot> executorUsage();

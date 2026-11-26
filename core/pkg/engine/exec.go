@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/protobuf"
 	"github.com/containerd/errdefs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
 )
 
 // execProcess is a process that docker exec adds to a task. As a shim does,
@@ -24,6 +27,7 @@ type execProcess struct {
 
 	mu      sync.Mutex
 	stdio   []int
+	pty     *terminalIO
 	session ExecSession
 	status  runtime.Status
 	exit    *runtime.Exit
@@ -33,10 +37,20 @@ type execProcess struct {
 var _ runtime.ExecProcess = (*execProcess)(nil)
 
 func (t *task) Exec(ctx context.Context, id string, opts runtime.ExecOpts) (runtime.ExecProcess, error) {
+	var (
+		stdio []int
+		pty   *terminalIO
+		err   error
+	)
 	if opts.IO.Terminal {
-		return nil, t.unsupported("exec with a terminal")
+		var proc specs.Process
+		if err := json.Unmarshal(opts.Spec.GetValue(), &proc); err != nil {
+			return nil, fmt.Errorf("task %s: exec %s: decoding process: %w", t.id, id, err)
+		}
+		pty, stdio, err = openTerminal(opts.IO, proc.ConsoleSize)
+	} else {
+		stdio, err = openStdio(opts.IO)
 	}
-	stdio, err := openStdio(opts.IO)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: exec %s: %w", t.id, id, err)
 	}
@@ -46,6 +60,7 @@ func (t *task) Exec(ctx context.Context, id string, opts runtime.ExecOpts) (runt
 		process: opts.Spec.GetValue(),
 		io:      opts.IO,
 		stdio:   stdio,
+		pty:     pty,
 		status:  runtime.CreatedStatus,
 		exited:  make(chan struct{}),
 	}
@@ -53,11 +68,17 @@ func (t *task) Exec(ctx context.Context, id string, opts runtime.ExecOpts) (runt
 	if t.status != runtime.RunningStatus {
 		t.mu.Unlock()
 		closeAll(stdio)
+		if pty != nil {
+			pty.close()
+		}
 		return nil, fmt.Errorf("task %s is not running: %w", t.id, errdefs.ErrFailedPrecondition)
 	}
 	if _, ok := t.execs[id]; ok {
 		t.mu.Unlock()
 		closeAll(stdio)
+		if pty != nil {
+			pty.close()
+		}
 		return nil, fmt.Errorf("task %s: exec %s: %w", t.id, id, errdefs.ErrAlreadyExists)
 	}
 	t.execs[id] = p
@@ -97,11 +118,12 @@ func (p *execProcess) State(context.Context) (runtime.State, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	state := runtime.State{
-		Status: p.status,
-		Pid:    p.task.pidOf(),
-		Stdin:  p.io.Stdin,
-		Stdout: p.io.Stdout,
-		Stderr: p.io.Stderr,
+		Status:   p.status,
+		Pid:      p.task.pidOf(),
+		Stdin:    p.io.Stdin,
+		Stdout:   p.io.Stdout,
+		Stderr:   p.io.Stderr,
+		Terminal: p.io.Terminal,
 	}
 	if p.exit != nil {
 		state.ExitStatus = p.exit.Status
@@ -116,19 +138,25 @@ func (p *execProcess) Start(ctx context.Context) error {
 		p.mu.Unlock()
 		return fmt.Errorf("task %s: exec %s is not created: %w", p.task.id, p.id, errdefs.ErrFailedPrecondition)
 	}
-	stdio := p.stdio
+	stdio, pty := p.stdio, p.pty
 	p.stdio = nil
 	p.status = runtime.RunningStatus
 	p.mu.Unlock()
 	session, err := p.task.runtime.host.Exec(p.task.container, string(p.process),
 		int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), execListener{p})
 	if err != nil {
+		if pty != nil {
+			pty.close()
+		}
 		p.setStatus(runtime.StoppedStatus)
 		return fmt.Errorf("task %s: exec %s: %w", p.task.id, p.id, err)
 	}
 	p.mu.Lock()
 	p.session = session
 	p.mu.Unlock()
+	if pty != nil {
+		pty.start(session.SignalForeground)
+	}
 	p.task.runtime.publish(ctx, runtime.TaskExecStartedEventTopic, &eventstypes.TaskExecStarted{
 		ContainerID: p.task.id, ExecID: p.id, Pid: p.task.pidOf(),
 	})
@@ -195,7 +223,7 @@ func (p *execProcess) Wait(ctx context.Context) (*runtime.Exit, error) {
 // keeps running, as with runc, whose shim refuses to delete it.
 func (p *execProcess) Delete(context.Context) (*runtime.Exit, error) {
 	p.mu.Lock()
-	exit, status := p.exit, p.status
+	exit, status, pty := p.exit, p.status, p.pty
 	p.mu.Unlock()
 	if status == runtime.RunningStatus {
 		return nil, fmt.Errorf("task %s: exec %s is running: %w", p.task.id, p.id, errdefs.ErrFailedPrecondition)
@@ -211,12 +239,36 @@ func (p *execProcess) Delete(context.Context) (*runtime.Exit, error) {
 		p.mu.Unlock()
 		exit = &runtime.Exit{Pid: p.task.pidOf(), Timestamp: time.Now()}
 	}
+	if pty != nil {
+		pty.waitAndClose()
+	}
 	return exit, nil
 }
 
-// CloseIO has nothing to close, as for the task.
-func (p *execProcess) CloseIO(context.Context) error { return nil }
+// CloseIO closes the stdin side of a terminal exec process, as for the task.
+func (p *execProcess) CloseIO(context.Context) error {
+	p.mu.Lock()
+	pty := p.pty
+	p.mu.Unlock()
+	if pty != nil {
+		pty.closeStdin()
+	}
+	return nil
+}
 
-func (p *execProcess) ResizePty(context.Context, runtime.ConsoleSize) error {
-	return p.task.unsupported("terminal")
+func (p *execProcess) ResizePty(_ context.Context, size runtime.ConsoleSize) error {
+	p.mu.Lock()
+	pty, session, finished := p.pty, p.session, p.exit != nil
+	p.mu.Unlock()
+	if pty == nil {
+		return fmt.Errorf("task %s: exec %s has no terminal: %w", p.task.id, p.id, errdefs.ErrFailedPrecondition)
+	}
+	if err := pty.resize(size); err != nil {
+		return fmt.Errorf("task %s: exec %s: resizing pty: %w", p.task.id, p.id, err)
+	}
+	if !finished && session != nil {
+		// The process may have exited concurrently; the winsize is already set.
+		_ = session.SignalForeground(int32(unix.SIGWINCH))
+	}
+	return nil
 }

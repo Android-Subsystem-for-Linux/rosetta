@@ -148,6 +148,9 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun signal(containerID: String, signal: Int, all: Boolean) =
             sentry(containerID).signal(signal, all)
 
+        override fun signalForeground(containerID: String, signal: Int) =
+            sentry(containerID).signalForeground(signal)
+
         override fun pause(containerID: String) = sentry(containerID).pause()
 
         override fun resume(containerID: String) = sentry(containerID).resume()
@@ -210,7 +213,10 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
                         override fun onExit(code: Int) = listener.onExit(code)
                     },
                 )
-                return ExecSession { signal -> session.signal(signal) }
+                return object : ExecSession {
+                    override fun signal(signal: Int) = session.signal(signal)
+                    override fun signalForeground(signal: Int) = session.signalForeground(signal)
+                }
             } finally {
                 // Binder hands copies to the Sentry; these are this side's.
                 stdio.forEach(ParcelFileDescriptor::close)

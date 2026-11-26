@@ -6,8 +6,10 @@ package com.github.rosetta.core;
 import com.github.rosetta.core.IExecSessionListener;
 
 interface IExecSession {
-    /* 给 exec 进程发信号(终端 Ctrl-C 转发路径)。 */
+    /* 给 exec 进程发信号。 */
     void signal(int signo);
+    /* 给 exec 终端前台进程组发信号（如 SIGWINCH、Ctrl-C）。 */
+    void signalForeground(int signo);
 
     /* 退出事件订阅。 */
     void addListener(IExecSessionListener l);

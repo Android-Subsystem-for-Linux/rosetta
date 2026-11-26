@@ -382,6 +382,14 @@ func (s *Sentry) Signal(signo int64, all bool) error {
 	return runtime.Signal(int32(signo), all)
 }
 
+func (s *Sentry) SignalForeground(signo int64) error {
+	runtime, err := s.current()
+	if err != nil {
+		return err
+	}
+	return runtime.SignalForeground(int32(signo))
+}
+
 // StateSnapshot 是一次状态查询的只读结果,不引用可变运行状态。
 type StateSnapshot struct {
 	status   hostedpb.ContainerStatus

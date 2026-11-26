@@ -72,9 +72,6 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if opts.Checkpoint != "" {
 		return nil, fmt.Errorf("task %s: restoring a checkpoint: %w", taskID, errdefs.ErrNotImplemented)
 	}
-	if opts.IO.Terminal {
-		return nil, fmt.Errorf("task %s: terminal: %w", taskID, errdefs.ErrNotImplemented)
-	}
 	spec, err := sentrySpec(opts.Spec.GetValue())
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
@@ -86,6 +83,10 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	rootfs, err := encodeRootfs(opts.Rootfs)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
+	}
+	var consoleSize *specs.Box
+	if spec.Process != nil {
+		consoleSize = spec.Process.ConsoleSize
 	}
 	t := &task{
 		runtime:   rt,
@@ -105,13 +106,18 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	}
 	rt.tasks[t.container] = t
 	rt.mu.Unlock()
-	if err := t.create(encoded, rootfs); err != nil {
+	if err := t.create(encoded, rootfs, consoleSize); err != nil {
 		rt.remove(t)
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	rt.publish(ctx, runtime.TaskCreateEventTopic, &eventstypes.TaskCreate{
 		ContainerID: taskID,
-		IO:          &eventstypes.TaskIO{Stdin: opts.IO.Stdin, Stdout: opts.IO.Stdout, Stderr: opts.IO.Stderr},
+		IO: &eventstypes.TaskIO{
+			Stdin:    opts.IO.Stdin,
+			Stdout:   opts.IO.Stdout,
+			Stderr:   opts.IO.Stderr,
+			Terminal: opts.IO.Terminal,
+		},
 	})
 	return t, nil
 }
@@ -185,6 +191,7 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	}
 	rt.remove(t)
 	exit := t.exitOrNow()
+	t.closePTY()
 	rt.publish(ctx, runtime.TaskDeleteEventTopic, &eventstypes.TaskDelete{
 		ContainerID: taskID,
 		Pid:         exit.Pid,

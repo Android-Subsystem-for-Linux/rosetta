@@ -252,6 +252,9 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun signal(signo: Int, all: Boolean) = fromBinder {
             requireNative().signal(signo.toLong(), all)
         }
+        override fun signalForeground(signo: Int) = fromBinder {
+            requireNative().signalForeground(signo.toLong())
+        }
         override fun state(): SentryState = fromBinder { stateOf(native) }
         override fun executorUsage(): Envelope<ExecutorUsageSnapshot> = fromBinder {
             Envelope(ExecutorUsageSnapshot.parseFrom(requireNative().executorUsage()))
@@ -381,6 +384,10 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                 object : IExecSession.Stub() {
                     override fun signal(signo: Int) = fromBinder {
                         runCatching { session.signal(signo.toLong()) }
+                        Unit
+                    }
+                    override fun signalForeground(signo: Int) = fromBinder {
+                        runCatching { session.signalForeground(signo.toLong()) }
                         Unit
                     }
                     override fun addListener(listener: IExecSessionListener) = fromBinder {

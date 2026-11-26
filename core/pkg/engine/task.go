@@ -13,6 +13,7 @@ import (
 	"github.com/containerd/containerd/v2/core/runtime"
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
 	"github.com/containerd/errdefs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
@@ -30,6 +31,7 @@ type task struct {
 
 	mu     sync.Mutex
 	stdio  []int
+	pty    *terminalIO
 	status runtime.Status
 	pid    uint32
 	exit   *runtime.Exit
@@ -48,8 +50,17 @@ func encodeRootfs(mounts []mount.Mount) ([]byte, error) {
 	return proto.Marshal(rootfs)
 }
 
-func (t *task) create(spec, rootfs []byte) error {
-	stdio, err := openStdio(t.io)
+func (t *task) create(spec, rootfs []byte, consoleSize *specs.Box) error {
+	var (
+		stdio []int
+		pty   *terminalIO
+		err   error
+	)
+	if t.io.Terminal {
+		pty, stdio, err = openTerminal(t.io, consoleSize)
+	} else {
+		stdio, err = openStdio(t.io)
+	}
 	if err != nil {
 		return err
 	}
@@ -58,10 +69,13 @@ func (t *task) create(spec, rootfs []byte) error {
 	pid, err := t.runtime.host.Create(t.container, string(spec), rootfs)
 	if err != nil {
 		closeAll(stdio)
+		if pty != nil {
+			pty.close()
+		}
 		return err
 	}
 	t.mu.Lock()
-	t.stdio, t.pid = stdio, uint32(pid)
+	t.stdio, t.pty, t.pid = stdio, pty, uint32(pid)
 	t.mu.Unlock()
 	return nil
 }
@@ -116,11 +130,12 @@ func (t *task) State(context.Context) (runtime.State, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	state := runtime.State{
-		Status: t.status,
-		Pid:    t.pid,
-		Stdin:  t.io.Stdin,
-		Stdout: t.io.Stdout,
-		Stderr: t.io.Stderr,
+		Status:   t.status,
+		Pid:      t.pid,
+		Stdin:    t.io.Stdin,
+		Stdout:   t.io.Stdout,
+		Stderr:   t.io.Stderr,
+		Terminal: t.io.Terminal,
 	}
 	if t.exit != nil {
 		state.ExitStatus = t.exit.Status
@@ -135,12 +150,20 @@ func (t *task) Start(ctx context.Context) error {
 		t.mu.Unlock()
 		return fmt.Errorf("task %s is not created: %w", t.id, errdefs.ErrFailedPrecondition)
 	}
-	stdio := t.stdio
+	stdio, pty := t.stdio, t.pty
 	t.stdio = nil
 	t.mu.Unlock()
 	pid, err := t.runtime.host.Start(t.container, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]))
 	if err != nil {
+		if pty != nil {
+			pty.close()
+		}
 		return fmt.Errorf("task %s: %w", t.id, err)
+	}
+	if pty != nil {
+		pty.start(func(sig int32) error {
+			return t.runtime.host.SignalForeground(t.container, sig)
+		})
 	}
 	t.mu.Lock()
 	t.pid = uint32(pid)
@@ -221,12 +244,42 @@ func (t *task) setStatus(status runtime.Status) {
 	}
 }
 
-// CloseIO has nothing to close: the container holds the stdin FIFO itself and
-// reads EOF once dockerd closes its end.
-func (t *task) CloseIO(context.Context) error { return nil }
+// CloseIO closes the stdin side of a terminal task. Non-terminal tasks hold
+// the stdin FIFO directly and read EOF once dockerd closes its end.
+func (t *task) CloseIO(context.Context) error {
+	t.mu.Lock()
+	pty := t.pty
+	t.mu.Unlock()
+	if pty != nil {
+		pty.closeStdin()
+	}
+	return nil
+}
 
-func (t *task) ResizePty(context.Context, runtime.ConsoleSize) error {
-	return t.unsupported("terminal")
+func (t *task) ResizePty(_ context.Context, size runtime.ConsoleSize) error {
+	t.mu.Lock()
+	pty, running := t.pty, t.status == runtime.RunningStatus
+	t.mu.Unlock()
+	if pty == nil {
+		return fmt.Errorf("task %s has no terminal: %w", t.id, errdefs.ErrFailedPrecondition)
+	}
+	if err := pty.resize(size); err != nil {
+		return fmt.Errorf("task %s: resizing pty: %w", t.id, err)
+	}
+	if running {
+		// The process may have exited concurrently; the winsize is already set.
+		_ = t.runtime.host.SignalForeground(t.container, int32(unix.SIGWINCH))
+	}
+	return nil
+}
+
+func (t *task) closePTY() {
+	t.mu.Lock()
+	pty := t.pty
+	t.mu.Unlock()
+	if pty != nil {
+		pty.waitAndClose()
+	}
 }
 
 func (t *task) Checkpoint(context.Context, string, *types.Any) error {

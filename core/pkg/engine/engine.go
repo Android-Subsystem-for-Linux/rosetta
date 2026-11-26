@@ -39,6 +39,9 @@ type Host interface {
 	Start(containerID string, stdin, stdout, stderr int64) (int64, error)
 	// Signal sends a signal to the init process, or to all processes.
 	Signal(containerID string, signal int32, all bool) error
+	// SignalForeground sends a signal to the foreground process group of the
+	// container's controlling terminal.
+	SignalForeground(containerID string, signal int32) error
 	Pause(containerID string) error
 	Resume(containerID string) error
 	// Delete stops the container if needed and removes it.
@@ -71,6 +74,7 @@ type Host interface {
 // ExecSession is a process that Host.Exec started.
 type ExecSession interface {
 	Signal(signal int32) error
+	SignalForeground(signal int32) error
 }
 
 // ExecSessionListener receives the exit code of an exec process.

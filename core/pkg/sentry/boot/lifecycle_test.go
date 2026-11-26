@@ -16,9 +16,10 @@ func TestClosedRuntimeRejectsControlOperations(t *testing.T) {
 	runtime := &Runtime{started: true, paused: true, initTG: &kernel.ThreadGroup{}}
 	runtime.closed.Store(true)
 	for name, operation := range map[string]func() error{
-		"pause":  runtime.Pause,
-		"resume": runtime.Resume,
-		"signal": func() error { return runtime.Signal(9, true) },
+		"pause":             runtime.Pause,
+		"resume":            runtime.Resume,
+		"signal":            func() error { return runtime.Signal(9, true) },
+		"signal_foreground": func() error { return runtime.SignalForeground(28) },
 		"pids_limit": func() error {
 			return runtime.UpdatePidsLimit(32)
 		},
@@ -39,6 +40,9 @@ func TestClosedRuntimeRejectsControlOperations(t *testing.T) {
 		},
 		"exec_signal": func() error {
 			return (&ExecHandle{runtime: runtime, group: &kernel.ThreadGroup{}}).Signal(9)
+		},
+		"exec_signal_foreground": func() error {
+			return (&ExecHandle{runtime: runtime, group: &kernel.ThreadGroup{}}).SignalForeground(28)
 		},
 		"exec": func() error {
 			_, err := runtime.ExecStart(&specs.Process{Args: []string{"/bin/true"}}, [3]int{-1, -1, -1})

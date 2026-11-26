@@ -58,21 +58,54 @@ func (r *Runtime) processLimits() (*limits.LimitSet, error) {
 	return set, nil
 }
 
-// importStdio installs host stdio as guest FDs 0-2. restorable marks the init
+// importStdio installs host stdio as guest FDs 0-2. When terminal is true,
+// stdio[0] is imported once as a TTY and shared across 0-2 so all three FDs
+// refer to the same controlling terminal state. restorable marks the init
 // stdio, which the restoring caller replaces under the same keys; exec stdio has
 // no caller after restore, so restore kills those processes instead.
-func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials, restorable bool) (*kernel.FDTable, error) {
+func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials, terminal, restorable bool) (*kernel.FDTable, *kernel.TTY, error) {
 	ctx := r.Kernel.SupervisorContext()
 	table := r.Kernel.NewFDTable()
+	if terminal {
+		if stdio[0] < 0 {
+			table.DecRef(ctx)
+			return nil, nil, fmt.Errorf("boot: 终端 stdio 0 描述符缺失")
+		}
+		owned, err := unix.FcntlInt(uintptr(stdio[0]), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			table.DecRef(ctx)
+			return nil, nil, err
+		}
+		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{
+			IsTTY: true, VirtualOwner: true,
+			UID: creds.EffectiveKUID, GID: creds.EffectiveKGID,
+			Savable: true, Restorable: restorable, RestoreKey: host.MakeResourceID(r.ID, 0),
+		})
+		if err != nil {
+			_ = unix.Close(owned)
+			table.DecRef(ctx)
+			return nil, nil, fmt.Errorf("boot: 导入终端 stdio: %w", err)
+		}
+		for guest := range 3 {
+			if _, err := table.NewFDAt(ctx, int32(guest), file, kernel.FDFlags{}); err != nil {
+				file.DecRef(ctx)
+				table.DecRef(ctx)
+				return nil, nil, fmt.Errorf("boot: 安装终端 stdio %d: %w", guest, err)
+			}
+		}
+		tty := file.Impl().(*host.TTYFileDescription).TTY()
+		file.DecRef(ctx)
+		return table, tty, nil
+	}
 	for guest, source := range stdio {
 		if source < 0 {
 			table.DecRef(ctx)
-			return nil, fmt.Errorf("boot: stdio %d 描述符缺失", guest)
+			return nil, nil, fmt.Errorf("boot: stdio %d 描述符缺失", guest)
 		}
-		owned, err := unix.Dup(source)
+		owned, err := unix.FcntlInt(uintptr(source), unix.F_DUPFD_CLOEXEC, 0)
 		if err != nil {
 			table.DecRef(ctx)
-			return nil, err
+			return nil, nil, err
 		}
 		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{
 			IsTTY: host.IsTTY(owned), VirtualOwner: true,
@@ -82,16 +115,16 @@ func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials, restorable 
 		if err != nil {
 			_ = unix.Close(owned)
 			table.DecRef(ctx)
-			return nil, fmt.Errorf("boot: 导入 stdio %d: %w", guest, err)
+			return nil, nil, fmt.Errorf("boot: 导入 stdio %d: %w", guest, err)
 		}
 		_, err = table.NewFDAt(ctx, int32(guest), file, kernel.FDFlags{})
 		file.DecRef(ctx)
 		if err != nil {
 			table.DecRef(ctx)
-			return nil, fmt.Errorf("boot: 安装 stdio %d: %w", guest, err)
+			return nil, nil, fmt.Errorf("boot: 安装 stdio %d: %w", guest, err)
 		}
 	}
-	return table, nil
+	return table, nil, nil
 }
 
 func processUmask(process *specs.Process) uint {
@@ -150,13 +183,14 @@ func (r *Runtime) Stage(id string, stdio [3]int) error {
 		return err
 	}
 	r.ID = id
-	table, err := r.importStdio(stdio, r.TaskCreds, true)
+	table, tty, err := r.importStdio(stdio, r.TaskCreds, r.Spec.Process.Terminal, true)
 	if err != nil {
 		cleanupMount()
 		return err
 	}
 	r.rootMount = mns
 	r.fdTable = table
+	r.initTTY = tty
 	r.limits = limitSet
 	r.staged = true
 	return nil
@@ -205,6 +239,7 @@ func (r *Runtime) Start() (int32, error) {
 		InitialCgroups:   groups,
 		ContainerID:      r.ID,
 		Origin:           kernel.OriginExec,
+		TTY:              r.initTTY,
 	}
 	args.Filename, err = user.ResolveExecutablePath(ctx, &args)
 	if err != nil {
@@ -215,6 +250,10 @@ func (r *Runtime) Start() (int32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("boot: 创建 init task: %w", err)
 	}
+	// CreateProcess took its own reference; drop the staged one so host stdio
+	// (such as a PTY slave) closes as soon as the guest releases its FDs.
+	r.fdTable.DecRef(ctx)
+	r.fdTable = nil
 	if err := r.Kernel.Start(); err != nil {
 		return 0, fmt.Errorf("boot: 启动 Kernel: %w", err)
 	}
@@ -335,6 +374,27 @@ func (r *Runtime) Signal(signo int32, all bool) error {
 	return r.Kernel.SendContainerSignal(id, info)
 }
 
+func (r *Runtime) SignalForeground(signo int32) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.initTG == nil || r.closed.Load() {
+		return fmt.Errorf("boot: init 尚未启动")
+	}
+	return r.signalTTYLocked(r.initTG, r.initTTY, signo)
+}
+
+func (r *Runtime) signalTTYLocked(group *kernel.ThreadGroup, tty *kernel.TTY, signo int32) error {
+	info := &linux.SignalInfo{Signo: signo}
+	if tty != nil {
+		if ttyTG := tty.ThreadGroup(); ttyTG != nil {
+			if pg, _ := ttyTG.ForegroundProcessGroup(tty); pg != nil {
+				return r.Kernel.SendExternalSignalProcessGroup(pg, info)
+			}
+		}
+	}
+	return r.Kernel.SendExternalSignalThreadGroup(group, info)
+}
+
 // ExecStart 在同一个 Kernel 和 mount namespace 中创建第二个 OCI 进程,
 // 返回句柄;退出等待与定向信号都经句柄完成。
 func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, error) {
@@ -351,7 +411,7 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	if err != nil {
 		return nil, err
 	}
-	fdTable, err := r.importStdio(stdio, credentials, false)
+	fdTable, tty, err := r.importStdio(stdio, credentials, process.Terminal, false)
 	if err != nil {
 		return nil, err
 	}
@@ -390,6 +450,7 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 		InitialCgroups:   groups,
 		ContainerID:      id,
 		Origin:           kernel.OriginExec,
+		TTY:              tty,
 	}
 	args.Filename, err = user.ResolveExecutablePath(ctx, &args)
 	if err != nil {
@@ -403,13 +464,14 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	// CreateProcess 只建立 task;运行中的 Kernel 不会自动启动新 task。
 	// 与关闭共用 r.mu,保证 Close 不会在创建与启动之间释放内核。
 	r.Kernel.StartProcess(group)
-	return &ExecHandle{runtime: r, group: group}, nil
+	return &ExecHandle{runtime: r, group: group, tty: tty}, nil
 }
 
 // ExecHandle 是一个 exec 进程的句柄:等待退出与定向信号都经它。
 type ExecHandle struct {
 	runtime *Runtime
 	group   *kernel.ThreadGroup
+	tty     *kernel.TTY
 }
 
 // Wait 阻塞至进程退出并返回退出码。
@@ -426,6 +488,16 @@ func (h *ExecHandle) Signal(signo int32) error {
 		return fmt.Errorf("boot: exec 所属内核已关闭")
 	}
 	return h.runtime.Kernel.SendExternalSignalThreadGroup(h.group, &linux.SignalInfo{Signo: signo})
+}
+
+// SignalForeground 向该 exec 会话的终端前台进程组投递信号。
+func (h *ExecHandle) SignalForeground(signo int32) error {
+	h.runtime.mu.Lock()
+	defer h.runtime.mu.Unlock()
+	if h.runtime.closed.Load() {
+		return fmt.Errorf("boot: exec 所属内核已关闭")
+	}
+	return h.runtime.signalTTYLocked(h.group, h.tty, signo)
 }
 
 func (r *Runtime) Pause() error {

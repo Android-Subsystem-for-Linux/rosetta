@@ -110,6 +110,7 @@ type Runtime struct {
 	sources      Sources
 	decorfs      *decorfs.FilesystemType
 	initTG       *kernel.ThreadGroup
+	initTTY      *kernel.TTY
 	gateway      *gateway.Gateway
 	links        map[string]hostLink               // protected by mu
 	redirects    map[redirectKey]*gateway.Redirect // protected by mu

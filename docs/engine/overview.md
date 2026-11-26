@@ -103,12 +103,13 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 
 | task API | 映射 |
 |---|---|
-| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；OCI spec 补上[网络 annotation](#容器网络)与 [host-uds annotation](#docker-api)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 以 `IWorkerHost.spawn` 创建 Sentry 子进程并调用 `ISentry.initialize`。task 从此时起以 Sentry PID 为 PID，与 runc 的 init 进程相同：libnetwork 在启动前按它找到容器的网络命名空间 |
-| Start | 三个 stdio FD 交给 `Host.Start`，返回的 Sentry PID 作为 task 的 PID |
+| Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；`-t` 时在宿主 `/dev/ptmx` 分配 PTY 并把副端交给 Sentry 作为控制终端（0/1/2 共用同一 `host.TTYFileDescription`），同时建立主端与 FIFO 间的转发。OCI spec 补上[网络 annotation](#容器网络)与 [host-uds annotation](#docker-api)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 以 `IWorkerHost.spawn` 创建 Sentry 子进程并调用 `ISentry.initialize`。task 从此时起以 Sentry PID 为 PID，与 runc 的 init 进程相同：libnetwork 在启动前按它找到容器的网络命名空间 |
+| Start | 三个 stdio FD（`-t` 时为 PTY 副端的三份复制）交给 `Host.Start`，返回的 Sentry PID 作为 task 的 PID；`-t` 时开始转发主端与 FIFO，并在宿主 termios 打开 `ISIG` 时把 `VINTR`/`VQUIT`/`VSUSP` 转发为前台进程组的 `SIGINT`/`SIGQUIT`/`SIGTSTP` |
+| ResizePty / CloseIO | `-t` 时在主端执行 `TIOCSWINSZ` 并经 `SignalForeground` 向终端前台进程组发送 `SIGWINCH`；`CloseIO` 关闭终端的 stdin FIFO 读端 |
 | Kill / Pause / Resume / Delete | 转发到 `ISentry` 的对应方法，Delete 用 `IWorkerHost.stop` 停止 Sentry；已退出的 task 被 Kill 时返回 `ErrNotFound` |
 | 退出 | `ISentryListener.onExit` 经 `Daemon.containerExited` 记录退出码并唤醒 Wait |
 | engine 重启 | task 只在 engine 进程的内存中。engine 死亡时它的 Sentry 被 Supervisor 级联停止；重启后的 dockerd 看到 task 都不在，把容器记为已退出并按重启策略处理，与没有 live-restore 的 dockerd 重启相同，见 [Worker 生命周期](../workers/lifecycle.md#engine-重启) |
-| Exec | 加入进程时打开 stdio FIFO，Start 时把 dockerd 给的 OCI Process 原样交给 `ISentry.exec`，用户、附加组、capabilities、环境与工作目录由 Sentry 按它设置；退出码经 `IExecSessionListener` 回来。init 退出时仍在运行的 exec 进程按 SIGKILL（137）结束，与内核随 init 杀掉它们相同，Sentry 意外死亡时也不会让 `docker exec` 挂住。exec 的 PID 报告 Sentry 的 PID |
+| Exec | 加入进程时打开 stdio FIFO（`-t` 时同样分配宿主 PTY），Start 时把 dockerd 给的 OCI Process 原样交给 `ISentry.exec`，用户、附加组、capabilities、环境、工作目录与控制终端由 Sentry 按它设置；退出码经 `IExecSessionListener` 回来，`ResizePty` 与 `ISIG` 信号经 `IExecSession.signalForeground` 送达 exec 终端的前台进程组。init 退出时仍在运行的 exec 进程按 SIGKILL（137）结束，与内核随 init 杀掉它们相同，Sentry 意外死亡时也不会让 `docker exec` 挂住。exec 的 PID 报告 Sentry 的 PID |
 | Pids | `ISentry.processes()` 的 guest 进程，每个进程的 info 是带 `ps -ef` 各列的 `google.protobuf.Struct`；Android 上 dockerd 的 `docker top` 按它输出（见 [moby 补丁](fork.md#moby-补丁系列)），只接受缺省的 `-ef` |
 | Stats | `ISentry.stats()` 转为 cgroup v2 的 Metrics：CPU 时间、内存用量与任务数，内存与任务数上限取 spec 的资源限制，没有限制时与 cgroup 的 `max` 相同；网卡计数由 osl 的 Statistics 取同一份采样 |
 | 事件 | 按 shim 的语义发布 TaskCreate、TaskStart、TaskExit、TaskDelete、TaskPaused、TaskResumed、TaskExecAdded 与 TaskExecStarted |
@@ -197,8 +198,8 @@ Android 没有 `/etc/resolv.conf`。engine 每次启动把 engine 网络的 reso
 | attach | 前台 `docker run`、`-i` 与 `docker attach` 经 [API 隧道](#docker-api) 可用 |
 | 网络 | host、null 与 [bridge](#bridge-驱动) 驱动可用：缺省 bridge 与自定义网络出网、容器互访、网络隔离、`network connect`/`disconnect`、`-p`/`-P` [发布端口](#端口发布)、自定义网络的[内嵌 DNS](#内嵌-dns)；`--network container:` 报未实现 |
 | 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |
-| exec、top、stats | 可用，`-t` 除外。`docker stats` 的 CPU 百分比要用整机 CPU 时间，App 读不到 `/proc/stat`，dockerd 改用开机时钟乘在线 CPU 数，两次采样之差与 `/proc/stat` 的合计相同 |
+| exec、top、stats、`-t` | 均可用；`run -it`、`exec -it`、终端窗口调整与 `Ctrl-C`/`Ctrl-Z`/`Ctrl-\` 均经宿主 PTY 与前台进程组信号工作。`docker stats` 的 CPU 百分比要用整机 CPU 时间，App 读不到 `/proc/stat`，dockerd 改用开机时钟乘在线 CPU 数，两次采样之差与 `/proc/stat` 的合计相同 |
 | `-u <用户名>` 与镜像的 `USER <用户名>` | `run` 与 `exec` 都由 dockerd 在宿主读容器的 `/etc/passwd` 与 `/etc/group` 解析用户名，宿主上的容器根目录只有可写层，镜像层里的文件不可见，报 `unable to find user`；数字 UID/GID 可用 |
-| `-t`、update、checkpoint | task 运行时返回 `ErrNotImplemented` |
+| update、checkpoint | task 运行时返回 `ErrNotImplemented` |
 | `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |
 | commit、export、cp | differ 的 `Compare` 与宿主侧的合并视图未实现 |
