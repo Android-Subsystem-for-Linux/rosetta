@@ -180,24 +180,24 @@ impl Compiler {
         };
         // 本条被打断时按原操作数完成，与普通寄存器 ALU 相同。
         let completion = self.layout(Layout {
-            complete_binary: Some(BinaryCompletion {
+            complete_binary: Some(Box::new(BinaryCompletion {
                 kind,
                 destination: Some(destination),
                 left: left.into(),
                 right: right.into(),
                 width,
                 flags,
-            }),
+            })),
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), completion, false);
         let rebuilt = self.layout(Layout {
-            x64_flags: Some(X64FlagsResult {
+            x64_flags: Some(Box::new(X64FlagsResult {
                 kind,
                 width,
                 result: Location::Frame(destination),
                 right: right.into(),
-            }),
+            })),
             ..Layout::default()
         });
         let logical = matches!(kind, Binary::Or | Binary::Xor);

@@ -12,6 +12,7 @@ fn non_flag_setting_binary_completion_keeps_host_nzcv_and_guest_other_bits() {
         .find(|point| {
             code.layouts()[point.layout as usize]
                 .complete_binary
+                .as_deref()
                 .is_some_and(|operation| operation.flags == Flags::Preserve)
         })
         .unwrap();
@@ -60,6 +61,7 @@ fn flag_setting_binary_completion_uses_computed_nzcv_without_erasing_guest_pstat
             .find(|point| {
                 code.layouts()[point.layout as usize]
                     .complete_binary
+                    .as_deref()
                     .is_some_and(|operation| operation.flags == Flags::A64)
             })
             .unwrap();

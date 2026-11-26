@@ -68,7 +68,7 @@ impl Compiler {
             self.vector_capture(instruction, completion);
         } else {
             let layout = self.layout(Layout {
-                complete_vector: Some(completion),
+                complete_vector: Some(Box::new(completion)),
                 ..Layout::default()
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
@@ -151,11 +151,11 @@ impl Compiler {
         };
         let source = self.vector_index(source)?;
         let layout = self.layout(Layout {
-            complete_vector: Some(VectorCompletion::Mask {
+            complete_vector: Some(Box::new(VectorCompletion::Mask {
                 destination: Register::Gpr(destination),
                 source: source as u8,
                 width,
-            }),
+            })),
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
@@ -233,7 +233,7 @@ impl Compiler {
             self.vector_capture(instruction, completion);
         } else {
             let layout = self.layout(Layout {
-                complete_vector: Some(completion),
+                complete_vector: Some(Box::new(completion)),
                 ..Layout::default()
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);

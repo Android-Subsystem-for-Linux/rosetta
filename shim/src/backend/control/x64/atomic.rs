@@ -43,13 +43,13 @@ impl Compiler {
         width: Width,
     ) {
         let layout = self.layout(Layout {
-            complete_atomic: Some(X64AtomicCompletion {
+            complete_atomic: Some(Box::new(X64AtomicCompletion {
                 pc: instruction.pc,
                 next_pc: instruction.next_pc(),
                 kind,
                 outcome,
                 width,
-            }),
+            })),
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);

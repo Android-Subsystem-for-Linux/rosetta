@@ -120,7 +120,7 @@ fn x64_vector_completion_uses_captured_values_and_keeps_the_scratch_bank_private
         ),
     ] {
         let layout = Layout {
-            complete_vector: Some(completion),
+            complete_vector: Some(Box::new(completion)),
             ..Layout::default()
         };
         let mut expected = fixture.expected(0);
@@ -137,10 +137,10 @@ fn x64_reciprocal_completion_uses_the_captured_source_and_rounds_to_nearest() {
     let expected_lanes: [u32; 4] = [0x40d4_d6f3, 0xac3c_d433, 0x18a9_aed3, 0x8419_580a];
     fixture.native.q[16] = core::array::from_fn(|index| lanes[index / 4].to_le_bytes()[index % 4]);
     let layout = Layout {
-        complete_vector: Some(VectorCompletion::Reciprocal {
+        complete_vector: Some(Box::new(VectorCompletion::Reciprocal {
             destination: 2,
             source: 16,
-        }),
+        })),
         ..Layout::default()
     };
     let mut expected = fixture.expected(0);
@@ -277,7 +277,7 @@ fn x64_atomic_retry_outcomes_restore_the_original_instruction() {
         native.gpr[17] = 2;
         native.gpr[16] = 1;
         let layout = Layout {
-            complete_atomic: Some(X64AtomicCompletion {
+            complete_atomic: Some(Box::new(X64AtomicCompletion {
                 pc: original.pc,
                 next_pc: next,
                 kind: X64AtomicKind::Xadd {
@@ -286,7 +286,7 @@ fn x64_atomic_retry_outcomes_restore_the_original_instruction() {
                 },
                 outcome,
                 width: Width::Word,
-            }),
+            })),
             ..Layout::default()
         };
         assert_eq!(
@@ -322,7 +322,7 @@ fn x64_atomic_commit_uses_actual_old_value_for_registers_and_flags() {
         native.gpr[16] = 0;
         let input = native.gpr[2];
         let layout = Layout {
-            complete_atomic: Some(X64AtomicCompletion {
+            complete_atomic: Some(Box::new(X64AtomicCompletion {
                 pc: saved.pc,
                 next_pc: next,
                 kind: X64AtomicKind::Xadd {
@@ -331,7 +331,7 @@ fn x64_atomic_commit_uses_actual_old_value_for_registers_and_flags() {
                 },
                 outcome,
                 width: Width::Word,
-            }),
+            })),
             ..Layout::default()
         };
         let mut expected = fixture.expected(0);
@@ -361,13 +361,13 @@ fn x64_atomic_commit_uses_actual_old_value_for_registers_and_flags() {
         let mut native = fixture.native.clone();
         native.gpr[26] = old;
         let layout = Layout {
-            complete_atomic: Some(X64AtomicCompletion {
+            complete_atomic: Some(Box::new(X64AtomicCompletion {
                 pc: saved.pc,
                 next_pc: next,
                 kind: X64AtomicKind::Cmpxchg { old: 26 },
                 outcome: X64AtomicOutcome::Always,
                 width: Width::Word,
-            }),
+            })),
             ..Layout::default()
         };
         let mut expected = fixture.expected(0);
@@ -400,7 +400,7 @@ fn atomic_bit_test_completion_replaces_an_existing_cf_patch() {
     let next = fixture.saved.pc + 4;
     let layout = Layout {
         preserve_deferred: true,
-        complete_atomic: Some(X64AtomicCompletion {
+        complete_atomic: Some(Box::new(X64AtomicCompletion {
             pc: fixture.saved.pc,
             next_pc: next,
             kind: X64AtomicKind::BitTest {
@@ -409,7 +409,7 @@ fn atomic_bit_test_completion_replaces_an_existing_cf_patch() {
             },
             outcome: X64AtomicOutcome::Always,
             width: Width::Double,
-        }),
+        })),
         ..Layout::default()
     };
     let mut expected = fixture.expected(0);

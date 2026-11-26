@@ -249,10 +249,10 @@ impl Compiler {
         if let Some(destination) = self.vector_state.destination {
             let source = 24 + self.vector_state.destination_slot;
             let layout = self.layout(Layout {
-                complete_vector: Some(VectorCompletion::Move {
+                complete_vector: Some(Box::new(VectorCompletion::Move {
                     destination: 16 + destination,
                     source,
-                }),
+                })),
                 ..Layout::default()
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);

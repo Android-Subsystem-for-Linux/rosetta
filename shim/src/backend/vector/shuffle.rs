@@ -112,7 +112,7 @@ impl Compiler {
 
     fn shuffle_checkpoint(&mut self, instruction: &Instruction, completion: VectorCompletion) {
         let layout = self.layout(Layout {
-            complete_vector: Some(completion),
+            complete_vector: Some(Box::new(completion)),
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);

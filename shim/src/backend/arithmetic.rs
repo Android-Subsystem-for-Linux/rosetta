@@ -36,14 +36,14 @@ impl Compiler {
                 Some(BinaryDestination::LeftMemory) => return Err(CompileError::Register),
             };
             let layout = self.layout(Layout {
-                complete_binary: Some(BinaryCompletion {
+                complete_binary: Some(Box::new(BinaryCompletion {
                     kind,
                     destination,
                     left: left.into(),
                     right: right.into(),
                     width,
                     flags,
-                }),
+                })),
                 ..Layout::default()
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);

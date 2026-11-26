@@ -92,14 +92,14 @@ impl Compiler {
             (other, memory)
         };
         let completion = |left, right| Layout {
-            complete_binary: Some(BinaryCompletion {
+            complete_binary: Some(Box::new(BinaryCompletion {
                 kind,
                 destination,
                 left,
                 right,
                 width,
                 flags: Flags::X64,
-            }),
+            })),
             ..Layout::default()
         };
         let captured = self.layout(completion(left, right));

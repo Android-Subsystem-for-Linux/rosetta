@@ -114,10 +114,12 @@ pub struct Layout {
     pub tls: Vec<(Tls, Location)>,
     /// 位 n 表示 Qn 被借用，其 guest 值已保存到同一 Frame.q[n]。
     pub saved_vectors: u32,
-    pub complete_binary: Option<BinaryCompletion>,
-    pub complete_vector: Option<VectorCompletion>,
+    /// 完成记录与 x64 标志结果只在少数布局里出现，放在堆上：内联时每个布局多占
+    /// 168 字节，而布局是常驻产物元数据的主要部分。
+    pub complete_binary: Option<Box<BinaryCompletion>>,
+    pub complete_vector: Option<Box<VectorCompletion>>,
     pub complete_mmx: Option<MmxCompletion>,
-    pub complete_atomic: Option<X64AtomicCompletion>,
+    pub complete_atomic: Option<Box<X64AtomicCompletion>>,
     /// 临时改变宿主浮点环境时，在原始 PC 的冷恢复中还原入口值。
     pub fpcr: Option<Location>,
     pub fpsr: Option<Location>,
@@ -127,7 +129,7 @@ pub struct Layout {
     /// REP CMPS/SCAS 的访存故障回退到整条指令入口的 RFLAGS：该原生寄存器
     /// 保存入口 Frame.flags，Frame.deferred 保存入口算术记录。控制通知仍取当前迭代。
     pub fault_flags: Option<u8>,
-    pub x64_flags: Option<X64FlagsResult>,
+    pub x64_flags: Option<Box<X64FlagsResult>>,
 }
 
 #[derive(
@@ -159,7 +161,7 @@ impl Layout {
     ) -> Result<Frame, RecoveryError> {
         let mut result = saved.clone();
         self.recover_registers(native, saved, target, &mut result)?;
-        if let Some(operation) = self.complete_vector {
+        if let Some(&operation) = self.complete_vector.as_deref() {
             operation.recover(native, &mut result)?;
         }
         if let Some(operation) = self.complete_mmx {
@@ -185,7 +187,7 @@ impl Layout {
                 ExitKind::recover_pc(saved.exit, saved.pc).map_err(|_| RecoveryError::Exit)?
             }
         };
-        if let Some(operation) = self.complete_atomic {
+        if let Some(&operation) = self.complete_atomic.as_deref() {
             operation.recover(native, &mut result)?;
         }
         Ok(result)
@@ -267,7 +269,7 @@ impl Layout {
         saved: &Frame,
         result: &mut Frame,
     ) -> Result<(), RecoveryError> {
-        if let Some(operation) = self.complete_binary {
+        if let Some(&operation) = self.complete_binary.as_deref() {
             if (saved.isa() == Isa::A64 && !matches!(operation.width, Width::Word | Width::Double))
                 || (operation.flags == Flags::A64 && saved.isa() != Isa::A64)
                 || (operation.flags == Flags::X64 && saved.isa() != Isa::X64)
@@ -302,7 +304,7 @@ impl Layout {
                         .map_err(|_| RecoveryError::Flags)?;
                 }
             }
-        } else if let Some(flags) = self.x64_flags {
+        } else if let Some(&flags) = self.x64_flags.as_deref() {
             let mask = flags.width.mask();
             let value = flags.result.read(native, result)? & mask;
             let right = flags.right.read(native, result)? & mask;

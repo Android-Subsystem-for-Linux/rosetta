@@ -89,7 +89,7 @@ impl Compiler {
             self.vector_capture(instruction, completion);
         } else {
             let layout = self.layout(Layout {
-                complete_vector: Some(completion),
+                complete_vector: Some(Box::new(completion)),
                 ..Layout::default()
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
@@ -400,7 +400,7 @@ impl Compiler {
             self.vector_capture(instruction, completion);
         } else {
             let layout = self.layout(Layout {
-                complete_vector: Some(completion),
+                complete_vector: Some(Box::new(completion)),
                 ..Layout::default()
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
@@ -425,13 +425,13 @@ impl Compiler {
             self.vector_capture(instruction, completion);
         } else {
             let layout = self.layout(Layout {
-                complete_vector: Some(completion),
+                complete_vector: Some(Box::new(completion)),
                 ..Layout::default()
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
         }
         let preserved = self.layout(Layout {
-            complete_vector: Some(completion),
+            complete_vector: Some(Box::new(completion)),
             fpcr: Some(Location::Hardware(16)),
             fpsr: Some(Location::Hardware(17)),
             ..Layout::default()
