@@ -31,7 +31,8 @@ const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"SHC1");
 /// 索引项：键、包偏移、负载长度、保留。
 const ENTRY_BYTES: usize = 32;
 
-/// 两代合计的上限；每代各占一半。
+/// 两代合计的上限；每代各占一半。包数只限制进程内键表（每项约 40 字节），
+/// 容量由字节数决定：node 一次启动约发布 14 万个包，平均约 1.7 KiB。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Budget {
     pub bytes: u64,
@@ -40,8 +41,8 @@ pub(super) struct Budget {
 
 impl Budget {
     pub(super) const DEFAULT: Self = Self {
-        bytes: 256 << 20,
-        packages: 16_384,
+        bytes: 512 << 20,
+        packages: 1 << 18,
     };
 }
 
