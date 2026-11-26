@@ -176,3 +176,35 @@ enum ContainerStatus {
   CONTAINER_PAUSED = 3;
   CONTAINER_STOPPED = 4;
 }
+
+// Structured status for Sentry live-VFS file/archive operations (docker cp).
+enum FileStatus {
+  FILE_STATUS_UNSPECIFIED = 0;
+  FILE_STATUS_OK = 1;
+  FILE_STATUS_NOT_FOUND = 2;
+  FILE_STATUS_INVALID_ARGUMENT = 3;
+}
+
+message PathStat {
+  FileStatus status = 1;
+  string error = 2;
+  string name = 3;
+  int64 size = 4;
+  // Linux st_mode bits (file type + permissions + special bits).
+  uint32 mode = 5;
+  int64 mtime_sec = 6;
+  int64 mtime_nsec = 7;
+  string link_target = 8;
+}
+
+message ExtractOptions {
+  bool allow_overwrite_dir_with_file = 1;
+  bool has_chown = 2;
+  uint32 chown_uid = 3;
+  uint32 chown_gid = 4;
+}
+
+message FileOpResult {
+  FileStatus status = 1;
+  string error = 2;
+}

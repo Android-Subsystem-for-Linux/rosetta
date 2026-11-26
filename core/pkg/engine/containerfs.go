@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"time"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/pkg/engine/internal/layer"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/containerd/containerd/v2/core/mount"
@@ -14,12 +16,18 @@ import (
 	"github.com/moby/go-archive"
 	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/v2/daemon/snapshotter"
+	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 )
 
-// containerFS implements moby's Android snapshotter.ContainerFS hook over the
-// container's snapshot layer directories (via layer.View and decorfs).
+// containerFS implements moby's Android snapshotter.ContainerFS hook. Offline
+// containers are accessed through layer.View and decorfs; running containers'
+// docker cp operations route through the live Sentry VFS so overlay caches and
+// tmpfs mounts stay coherent.
 type containerFS struct {
-	host *decorfs.Host
+	host    *decorfs.Host
+	runtime *taskRuntime
+	sentry  Host
 }
 
 var _ snapshotter.ContainerFS = (*containerFS)(nil)
@@ -86,9 +94,9 @@ func (f *containerFS) CopyDir(_ context.Context, rootfs []mount.Mount, srcPath, 
 	return v.CopyDir(srcPath, destDir)
 }
 
-func (f *containerFS) StatPath(_ context.Context, containerID string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, p string) (*containertypes.PathStat, error) {
+func (f *containerFS) StatPath(_ context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, p string) (*containertypes.PathStat, error) {
 	if running {
-		return nil, fmt.Errorf("cp on running container %s: %w", containerID, errdefs.ErrNotImplemented)
+		return f.statRunning(id, p)
 	}
 	v, err := f.openView(rootfs, mounts)
 	if err != nil {
@@ -108,9 +116,9 @@ func (f *containerFS) StatPath(_ context.Context, containerID string, running bo
 	}, nil
 }
 
-func (f *containerFS) ArchivePath(_ context.Context, containerID string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, p string, w io.Writer) error {
+func (f *containerFS) ArchivePath(_ context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, p string, w io.Writer) error {
 	if running {
-		return fmt.Errorf("cp on running container %s: %w", containerID, errdefs.ErrNotImplemented)
+		return f.archiveRunning(id, p, w)
 	}
 	v, err := f.openView(rootfs, mounts)
 	if err != nil {
@@ -120,9 +128,9 @@ func (f *containerFS) ArchivePath(_ context.Context, containerID string, running
 	return v.ArchivePath(p, w)
 }
 
-func (f *containerFS) ExtractToDir(_ context.Context, containerID string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, readonlyRootfs bool, p string, opts snapshotter.ExtractOptions, r io.Reader) error {
+func (f *containerFS) ExtractToDir(_ context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, readonlyRootfs bool, p string, opts snapshotter.ExtractOptions, r io.Reader) error {
 	if running {
-		return fmt.Errorf("cp on running container %s: %w", containerID, errdefs.ErrNotImplemented)
+		return f.extractRunning(id, p, opts, r)
 	}
 	v, err := f.openView(rootfs, mounts)
 	if err != nil {
@@ -134,4 +142,166 @@ func (f *containerFS) ExtractToDir(_ context.Context, containerID string, runnin
 		ChownUID:                  opts.ChownUID,
 		ChownGID:                  opts.ChownGID,
 	}, r)
+}
+
+func (f *containerFS) runningContainer(taskID string) (string, error) {
+	if f.runtime == nil || f.sentry == nil {
+		return "", fmt.Errorf("container %s: runtime unavailable", taskID)
+	}
+	cid, ok := f.runtime.containerByTaskID(taskID)
+	if !ok {
+		return "", fmt.Errorf("container %s: no running task: %w", taskID, errdefs.ErrNotFound)
+	}
+	return cid, nil
+}
+
+func (f *containerFS) statRunning(taskID, p string) (*containertypes.PathStat, error) {
+	cid, err := f.runningContainer(taskID)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := f.sentry.StatPath(cid, p)
+	if err != nil {
+		return nil, err
+	}
+	var st hostedpb.PathStat
+	if err := proto.Unmarshal(encoded, &st); err != nil {
+		return nil, fmt.Errorf("decoding PathStat for %s: %w", p, err)
+	}
+	if err := fileStatusError(st.GetStatus(), st.GetError()); err != nil {
+		return nil, err
+	}
+	return &containertypes.PathStat{
+		Name:       st.GetName(),
+		Size:       st.GetSize(),
+		Mode:       unixModeToFileMode(st.GetMode()),
+		Mtime:      time.Unix(st.GetMtimeSec(), st.GetMtimeNsec()),
+		LinkTarget: st.GetLinkTarget(),
+	}, nil
+}
+
+func (f *containerFS) archiveRunning(taskID, p string, w io.Writer) error {
+	cid, err := f.runningContainer(taskID)
+	if err != nil {
+		return err
+	}
+	var pipeFDs [2]int
+	if err := unix.Pipe2(pipeFDs[:], unix.O_CLOEXEC); err != nil {
+		return fmt.Errorf("creating archive pipe: %w", err)
+	}
+	reader := os.NewFile(uintptr(pipeFDs[0]), "sentry-archive-in")
+	writeFD := int64(pipeFDs[1])
+
+	errCh := make(chan error, 1)
+	go func() {
+		encoded, callErr := f.sentry.ArchivePath(cid, p, writeFD)
+		if callErr != nil {
+			errCh <- callErr
+			return
+		}
+		var res hostedpb.FileOpResult
+		if err := proto.Unmarshal(encoded, &res); err != nil {
+			errCh <- fmt.Errorf("decoding archive result: %w", err)
+			return
+		}
+		errCh <- fileStatusError(res.GetStatus(), res.GetError())
+	}()
+
+	_, copyErr := io.Copy(w, reader)
+	_ = reader.Close()
+	sentryErr := <-errCh
+	if sentryErr != nil {
+		return sentryErr
+	}
+	return copyErr
+}
+
+func (f *containerFS) extractRunning(taskID, p string, opts snapshotter.ExtractOptions, r io.Reader) error {
+	cid, err := f.runningContainer(taskID)
+	if err != nil {
+		return err
+	}
+	pbOpts := &hostedpb.ExtractOptions{
+		AllowOverwriteDirWithFile: opts.AllowOverwriteDirWithFile,
+	}
+	if opts.ChownUID != nil && opts.ChownGID != nil {
+		pbOpts.HasChown = true
+		pbOpts.ChownUid = uint32(*opts.ChownUID)
+		pbOpts.ChownGid = uint32(*opts.ChownGID)
+	}
+	encodedOpts, err := proto.Marshal(pbOpts)
+	if err != nil {
+		return fmt.Errorf("encoding extract options: %w", err)
+	}
+
+	var pipeFDs [2]int
+	if err := unix.Pipe2(pipeFDs[:], unix.O_CLOEXEC); err != nil {
+		return fmt.Errorf("creating extract pipe: %w", err)
+	}
+	readFD := int64(pipeFDs[0])
+	writer := os.NewFile(uintptr(pipeFDs[1]), "sentry-extract-out")
+
+	copyDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(writer, r)
+		closeErr := writer.Close()
+		copyDone <- errors.Join(err, closeErr)
+	}()
+
+	encoded, callErr := f.sentry.ExtractToDir(cid, p, encodedOpts, readFD)
+	// f.sentry.ExtractToDir has closed its copy of readFD (and Sentry closed its
+	// copy), so an early error unblocks the writer goroutine with EPIPE.
+	copyErr := <-copyDone
+	if callErr != nil {
+		return callErr
+	}
+	var res hostedpb.FileOpResult
+	if err := proto.Unmarshal(encoded, &res); err != nil {
+		return fmt.Errorf("decoding extract result: %w", err)
+	}
+	if err := fileStatusError(res.GetStatus(), res.GetError()); err != nil {
+		return err
+	}
+	return copyErr
+}
+
+func fileStatusError(status hostedpb.FileStatus, msg string) error {
+	switch status {
+	case hostedpb.FileStatus_FILE_STATUS_OK:
+		return nil
+	case hostedpb.FileStatus_FILE_STATUS_NOT_FOUND:
+		return fmt.Errorf("%s: %w", msg, os.ErrNotExist)
+	case hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT:
+		return fmt.Errorf("%s: %w", msg, errdefs.ErrInvalidArgument)
+	default:
+		return fmt.Errorf("unexpected file operation status %v (%s)", status, msg)
+	}
+}
+
+func unixModeToFileMode(m uint32) os.FileMode {
+	fm := os.FileMode(m & 0o777)
+	switch m & unix.S_IFMT {
+	case unix.S_IFDIR:
+		fm |= os.ModeDir
+	case unix.S_IFLNK:
+		fm |= os.ModeSymlink
+	case unix.S_IFIFO:
+		fm |= os.ModeNamedPipe
+	case unix.S_IFSOCK:
+		fm |= os.ModeSocket
+	case unix.S_IFCHR:
+		fm |= os.ModeDevice | os.ModeCharDevice
+	case unix.S_IFBLK:
+		fm |= os.ModeDevice
+	}
+	if m&unix.S_ISUID != 0 {
+		fm |= os.ModeSetuid
+	}
+	if m&unix.S_ISGID != 0 {
+		fm |= os.ModeSetgid
+	}
+	if m&unix.S_ISVTX != 0 {
+		fm |= os.ModeSticky
+	}
+	return fm
 }

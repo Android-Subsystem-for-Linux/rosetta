@@ -82,6 +82,7 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 | Redirect | containerID、network、guestAddress、hostAddress，转发 `ISentry.redirect` |
 | Exec | containerID、processJSON（OCI runtime-spec Process）、三个 stdio FD（归 Kotlin）与 Go 实现的 `ExecSessionListener`；以 `process_json` 调用 `ISentry.exec`，返回 Kotlin 实现的 `ExecSession`（`Signal`、`SignalForeground`），退出码经监听者的 `OnExit` 回到 Go |
 | Processes / Stats | containerID；返回 `ISentry.processes()` 的 ProcessList 与 `stats()` 的 ContainerStats 编码 |
+| StatPath / ArchivePath / ExtractToDir | containerID、容器内路径；`ArchivePath` 传输出管道 FD、`ExtractToDir` 传编码 `ExtractOptions` 与输入管道 FD（均归 Kotlin，用 `adoptFd` 接管）；转发 `ISentry.statPath`/`archivePath`/`extractToDir`，返回编码 `PathStat` 或 `FileOpResult` |
 
 [Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [Envelope](binder.md#消息传输)交付生成的消息对象。
 
@@ -102,6 +103,9 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 | Sentry.AddNetworkInterface | config：`[]byte`，编码 NetworkInterface；link：int64，FD 由 Kotlin `detachFd` 交给 Go | error；出错时 Go 已关闭 link | sentry Kotlin → Go |
 | Sentry.RemoveNetworkInterface | name：string | error | sentry Kotlin → Go |
 | Sentry.AddRoute / RemoveRoute | `[]byte`，编码 Route | error | sentry Kotlin → Go |
+| Sentry.StatPath | path：string | `[]byte`，编码 PathStat；error | sentry Kotlin → Go |
+| Sentry.ArchivePath | path：string；outputFD：int64（由 Kotlin `detachFd` 交给 Go） | `[]byte`，编码 FileOpResult；error | sentry Kotlin → Go |
+| Sentry.ExtractToDir | path：string；options：`[]byte`，编码 ExtractOptions；inputFD：int64（由 Kotlin `detachFd` 交给 Go） | `[]byte`，编码 FileOpResult；error | sentry Kotlin → Go |
 
 `[]byte` 在 Kotlin 对应 ByteArray，不保证零拷贝。参数仅在同步调用期间借用，Go 如需跨调用保留必须复制。PB 解析/编码失败通过现有 error → 异常通路传播，不返回假成功或忽略编码错误。
 

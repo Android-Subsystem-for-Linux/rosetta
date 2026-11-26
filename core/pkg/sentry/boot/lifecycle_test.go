@@ -30,6 +30,18 @@ func TestClosedRuntimeRejectsControlOperations(t *testing.T) {
 		"read_file": func() error {
 			return runtime.ReadFile(context.Background(), "/file", 0, 0, nil)
 		},
+		"stat_path": func() error {
+			_, err := runtime.StatPath(context.Background(), "/file")
+			return err
+		},
+		"archive_path": func() error {
+			_, err := runtime.ArchivePath(context.Background(), "/file", nil)
+			return err
+		},
+		"extract_to_dir": func() error {
+			_, err := runtime.ExtractToDir(context.Background(), "/", nil, nil)
+			return err
+		},
 		"memory_usage": func() error {
 			_, err := runtime.MemoryUsage(true)
 			return err

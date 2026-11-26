@@ -15,6 +15,7 @@ import com.github.rosetta.core.parcel.WorkerInfo
 import com.github.rosetta.core.parcel.WorkerRef
 import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.proto.hosted.ExecRequest
+import com.github.rosetta.proto.hosted.ExtractOptions
 import com.github.rosetta.proto.hosted.NetworkInterface
 import com.github.rosetta.proto.hosted.Rootfs
 import com.github.rosetta.proto.hosted.Route
@@ -106,8 +107,10 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         fun workers(): List<WorkerRef> = running.values.map { it.spawned.worker }
 
-        override fun create(containerID: String, specJSON: String, rootfs: ByteArray): Long {
-            val arguments = SentryRole.Arguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
+        override fun create(containerID: String, specJSON: String, rootfs: ByteArray?): Long {
+            // gomobile delivers a zero-byte Protobuf as null.
+            val parsedRootfs = Rootfs.parseFrom(rootfs ?: ByteArray(0))
+            val arguments = SentryRole.Arguments(containerID, specJSON, parsedRootfs)
             val child = Child(containerID, host.spawn(WorkerRequest(sentryRole, arguments)))
             var created = false
             try {
@@ -259,6 +262,29 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun stats(containerID: String): ByteArray =
             sentry(containerID).stats().payload.toByteArray()
+
+        override fun statPath(containerID: String, path: String): ByteArray =
+            sentry(containerID).statPath(path).payload.toByteArray()
+
+        override fun archivePath(containerID: String, path: String, outputFD: Long): ByteArray =
+            ParcelFileDescriptor.adoptFd(outputFD.toInt()).use {
+                sentry(containerID).archivePath(path, it).payload.toByteArray()
+            }
+
+        override fun extractToDir(
+            containerID: String,
+            path: String,
+            options: ByteArray?,
+            inputFD: Long,
+        ): ByteArray = ParcelFileDescriptor.adoptFd(inputFD.toInt()).use {
+            // gomobile delivers a zero-byte Protobuf as null.
+            val parsedOptions = ExtractOptions.parseFrom(options ?: ByteArray(0))
+            sentry(containerID).extractToDir(
+                path,
+                Envelope(parsedOptions),
+                it,
+            ).payload.toByteArray()
+        }
 
         private fun sentry(containerID: String): ISentry =
             (running[containerID] ?: error("No container $containerID")).sentry

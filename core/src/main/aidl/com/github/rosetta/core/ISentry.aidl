@@ -4,8 +4,11 @@ import com.github.rosetta.proto.hosted.ContainerStats;
 import com.github.rosetta.proto.hosted.CpuFeatures;
 import com.github.rosetta.proto.hosted.ExecRequest;
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot;
+import com.github.rosetta.proto.hosted.ExtractOptions;
+import com.github.rosetta.proto.hosted.FileOpResult;
 import com.github.rosetta.proto.hosted.MemoryUsage;
 import com.github.rosetta.proto.hosted.NetworkInterface;
+import com.github.rosetta.proto.hosted.PathStat;
 import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.proto.hosted.ProfileRequest;
 import com.github.rosetta.proto.hosted.Route;
@@ -59,5 +62,12 @@ interface ISentry {
     void addRoute(in Envelope<Route> route);
     void removeRoute(in Envelope<Route> route);
     void setLogLevel(int level);
+    Envelope<PathStat> statPath(String path);
+    Envelope<FileOpResult> archivePath(String path, in ParcelFileDescriptor output);
+    Envelope<FileOpResult> extractToDir(
+        String path,
+        in Envelope<ExtractOptions> options,
+        in ParcelFileDescriptor input
+    );
     IExecSession exec(in Envelope<ExecRequest> request, in ParcelFileDescriptor[] stdio);
 }

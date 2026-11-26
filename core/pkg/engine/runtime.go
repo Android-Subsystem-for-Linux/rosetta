@@ -217,6 +217,18 @@ func (rt *taskRuntime) containerByPID(pid uint32) (string, bool) {
 	return "", false
 }
 
+// containerByTaskID returns the Rosetta container ID of the active task with taskID.
+func (rt *taskRuntime) containerByTaskID(taskID string) (string, bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for id, t := range rt.tasks {
+		if t.id == taskID {
+			return id, true
+		}
+	}
+	return "", false
+}
+
 func (rt *taskRuntime) remove(t *task) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()

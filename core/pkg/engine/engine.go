@@ -77,6 +77,15 @@ type Host interface {
 	Processes(containerID string) ([]byte, error)
 	// Stats returns an encoded hosted ContainerStats of the container.
 	Stats(containerID string) ([]byte, error)
+	// StatPath returns an encoded hosted PathStat for path in a running container.
+	StatPath(containerID, path string) ([]byte, error)
+	// ArchivePath writes an uncompressed tar of path in a running container to
+	// outputFD (owned by callee) and returns an encoded hosted FileOpResult.
+	ArchivePath(containerID, path string, outputFD int64) ([]byte, error)
+	// ExtractToDir unpacks an uncompressed tar from inputFD (owned by callee)
+	// into path in a running container with encoded ExtractOptions, returning
+	// an encoded hosted FileOpResult.
+	ExtractToDir(containerID, path string, options []byte, inputFD int64) ([]byte, error)
 }
 
 // ExecSession is a process that Host.Exec started.
@@ -205,7 +214,7 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	libnetwork.SetDrivers(net.RegisterDrivers)
 	osl.SetNetwork(net)
 	local.SetRemoveAll(files.RemoveAll)
-	snapshotter.SetContainerFS(&containerFS{host: files})
+	snapshotter.SetContainerFS(&containerFS{host: files, runtime: runtime, sentry: host})
 	registerSnapshotter(files)
 	registerDiffer(files)
 	ctx, cancel := context.WithCancel(context.Background())

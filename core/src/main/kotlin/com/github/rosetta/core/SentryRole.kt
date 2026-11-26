@@ -19,8 +19,11 @@ import com.github.rosetta.proto.hosted.CpuFeatures
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
+import com.github.rosetta.proto.hosted.ExtractOptions
+import com.github.rosetta.proto.hosted.FileOpResult
 import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.NetworkInterface
+import com.github.rosetta.proto.hosted.PathStat
 import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.proto.hosted.ProfileRequest
 import com.github.rosetta.proto.hosted.Rootfs
@@ -337,6 +340,36 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun setLogLevel(level: Int) = fromBinder {
             requireNative().setLogLevel(level.toLong())
+        }
+
+        override fun statPath(path: String): Envelope<PathStat> = fromBinder {
+            Envelope(PathStat.parseFrom(requireNative().statPath(path)))
+        }
+
+        override fun archivePath(
+            path: String,
+            output: ParcelFileDescriptor,
+        ): Envelope<FileOpResult> = output.use { pfd ->
+            fromBinder {
+                val runtime = requireNative()
+                Envelope(FileOpResult.parseFrom(runtime.archivePath(path, pfd.detachFd().toLong())))
+            }
+        }
+
+        override fun extractToDir(
+            path: String,
+            options: Envelope<ExtractOptions>,
+            input: ParcelFileDescriptor,
+        ): Envelope<FileOpResult> = input.use { pfd ->
+            fromBinder {
+                val runtime = requireNative()
+                val encoded = options.payload.toByteArray()
+                Envelope(
+                    FileOpResult.parseFrom(
+                        runtime.extractToDir(path, encoded, pfd.detachFd().toLong()),
+                    ),
+                )
+            }
         }
 
         override fun connect(network: String, address: String): ParcelFileDescriptor = fromBinder {
