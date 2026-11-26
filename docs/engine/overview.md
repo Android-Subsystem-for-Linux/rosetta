@@ -1,6 +1,6 @@
 # 容器引擎
 
-[文档目录](../README.md) · [moby、platforms 与 sys 分支](fork.md) · [Worker 进程树](../workers/management.md#进程树) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [moby、buildkit、platforms 与 sys 分支](fork.md) · [Worker 进程树](../workers/management.md#进程树) · [术语表](../guide/glossary.md)
 
 **engine 是常驻的 Worker 角色，在自己的进程里运行移植的 dockerd（Docker 29.10），containerd 用上游的 embedded 模式跑在同一进程。Docker API、CLI 与 compose 看到的是原版 dockerd；每个 containerd task 是一个 Rosetta 容器，即 engine 的一个 Sentry 子进程。** 宿主不能 mount、chown 或起 shim 进程，这些位置由 engine 注册的 containerd 插件和 [moby 分支](fork.md)的补丁替代。
 
@@ -203,4 +203,4 @@ Android 没有 `/etc/resolv.conf`。engine 每次启动把 engine 网络的 reso
 | `-u <用户名>` 与镜像的 `USER <用户名>` | 均可用：`run`、`exec` 与 `cp -a` 经宿主侧合并视图读取叠加层中的 `/etc/passwd` 与 `/etc/group` 解析用户名与附加组 |
 | update、checkpoint、commit、export、diff、卷初始内容复制 | 均可用：`docker update` 更新运行中容器的 Sentry cgroup 控制文件（`pids.max` 在 gVisor 内核强制拦截 `fork`/`clone`，内存与 CPU 控制文件供容器内读取与 `docker stats` 汇报）；`docker checkpoint create`/`ls`/`rm` 与 `docker start --checkpoint` 经 Sentry checkpoint/restore 恢复运行状态；`docker commit` 经 differ `Compare` 把可写层导出为新镜像层；`docker export`、`docker diff` 与空卷初始内容复制由 `core/pkg/engine/internal/layer` 的宿主侧合并视图经 decorfs 完成 |
 | `docker cp` | 已停止与运行中容器双向均可用：已停止容器经宿主侧合并视图操作叠加层与 bind/卷挂载；运行中容器经 `ISentry.statPath`/`archivePath`/`extractToDir` 通过容器实时 VFS 读写，保持 overlay dentry 缓存与 `tmpfs` 一致，并遵守只读根与只读卷约束 |
-| `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |
+| `docker build` | 完整 BuildKit 可用：支持多阶段构建、`RUN`（经嵌入 containerd 运行时启动 Sentry，FIFO 置于 `buildkit/fifo`）、`COPY`/`ADD`（含 `--chmod`、`--chown`、`--from`、通配符、heredoc、`.tar.*` 自动解压、硬链接与 whiteout）、内容哈希缓存命中与失效、`--mount=type=tmpfs|cache|bind|secret`、默认 bridge / `none` / `host` 网络模式，以及经 `rosetta` differ 导出与解包镜像；可写多层附加挂载（`--mount=type=bind,rw` 指向多层 overlay 源）报 `ErrNotImplemented` |

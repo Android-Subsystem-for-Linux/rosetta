@@ -23,3 +23,7 @@
 [submodule "third_party/tini"]
 	path = third_party/tini
 	url = https://github.com/krallin/tini.git
+[submodule "third_party/buildkit"]
+	path = third_party/buildkit
+	url = https://github.com/LukeXeon/buildkit.git
+	branch = rosetta

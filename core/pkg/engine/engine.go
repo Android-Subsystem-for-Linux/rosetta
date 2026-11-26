@@ -19,6 +19,11 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
+	"github.com/moby/buildkit/cache/contenthash"
+	cacheutil "github.com/moby/buildkit/cache/util"
+	bkfile "github.com/moby/buildkit/solver/llbsolver/file"
+	"github.com/moby/buildkit/util/archutil"
+	"github.com/moby/moby/v2/daemon/builder"
 	"github.com/moby/moby/v2/daemon/command"
 	"github.com/moby/moby/v2/daemon/libnetwork"
 	"github.com/moby/moby/v2/daemon/libnetwork/osl"
@@ -215,6 +220,12 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	osl.SetNetwork(net)
 	local.SetRemoveAll(files.RemoveAll)
 	snapshotter.SetContainerFS(&containerFS{host: files, runtime: runtime, sentry: host})
+	archutil.SetSupportedPlatforms(supported)
+	bkFS := &buildkitFS{host: files}
+	bkfile.SetBackend(bkFS)
+	contenthash.SetChecksummer(bkFS.Checksum)
+	cacheutil.SetMountReader(bkFS)
+	builder.SetBuildkitExecutorFactory(newBuildkitExecutor(files))
 	registerSnapshotter(files)
 	registerDiffer(files)
 	ctx, cancel := context.WithCancel(context.Background())

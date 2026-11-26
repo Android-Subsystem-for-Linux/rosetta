@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/containerd/errdefs"
@@ -110,7 +111,7 @@ func (e *viewExtractor) entry(hdr *tar.Header, r io.Reader) error {
 		return fmt.Errorf("invalid whiteout name %q: %w", base, errdefs.ErrInvalidArgument)
 	}
 
-	parentDir, parentMount, resolvedParent, err := e.ensureWritableDir(path.Dir(targetPath))
+	parentDir, parentMount, resolvedParent, err := e.v.ensureWritableDir(path.Dir(targetPath), e.readonlyRootfs, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -266,7 +267,7 @@ func (e *viewExtractor) openWritableFile(containerPath string) (*decorfs.HostFil
 	return f, nil
 }
 
-func (e *viewExtractor) ensureWritableDir(containerDir string) (*decorfs.HostFile, *Mount, string, error) {
+func (v *View) ensureWritableDir(containerDir string, readonlyRootfs bool, owner *Owner, mtime *time.Time) (*decorfs.HostFile, *Mount, string, error) {
 	parts := splitSegments(containerDir)
 	curPath := "/"
 	linksLeft := maxSymlinkDepth
@@ -275,7 +276,7 @@ func (e *viewExtractor) ensureWritableDir(containerDir string) (*decorfs.HostFil
 		seg := parts[0]
 		parts = parts[1:]
 		nextPath := path.Join(curPath, seg)
-		node, err := e.v.lookupNoFollow(nextPath)
+		node, err := v.lookupNoFollow(nextPath)
 		if err == nil {
 			if node.isSymlink() {
 				if linksLeft <= 0 {
@@ -305,35 +306,55 @@ func (e *viewExtractor) ensureWritableDir(containerDir string) (*decorfs.HostFil
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, nil, "", err
 		}
-		parent, parentMount, err := e.openOrCopyUpDir(curPath)
+		parent, parentMount, err := v.openOrCopyUpDir(curPath, readonlyRootfs)
 		if err != nil {
 			return nil, nil, "", err
 		}
+		var hadWhiteout bool
 		if parentMount == nil {
-			if unlinkErr := parent.Unlink(whiteoutPrefix+seg, 0); unlinkErr != nil && !errors.Is(unlinkErr, unix.ENOENT) {
+			if unlinkErr := parent.Unlink(whiteoutPrefix+seg, 0); unlinkErr == nil {
+				hadWhiteout = true
+			} else if !errors.Is(unlinkErr, unix.ENOENT) {
 				parent.Close()
 				return nil, nil, "", mapHostErr(unlinkErr)
 			}
 		}
-		created, err := parent.Mkdir(seg, 0o755, 0, 0)
+		uid, gid := auth.KUID(0), auth.KGID(0)
+		if owner != nil {
+			uid, gid = auth.KUID(owner.UID), auth.KGID(owner.GID)
+		}
+		created, err := parent.Mkdir(seg, 0o755, uid, gid)
 		parent.Close()
 		if err != nil {
 			return nil, nil, "", mapHostErr(err)
+		}
+		if hadWhiteout {
+			if xerr := created.SetXattr(OpaqueXattr, "y", 0); xerr != nil {
+				created.Close()
+				return nil, nil, "", xerr
+			}
+		}
+		if mtime != nil {
+			ts := timestamp(*mtime)
+			if _, serr := created.SetStat(&linux.Statx{Mask: linux.STATX_ATIME | linux.STATX_MTIME, Atime: ts, Mtime: ts}, false); serr != nil {
+				created.Close()
+				return nil, nil, "", serr
+			}
 		}
 		created.Close()
 		curPath = nextPath
 	}
 
-	dir, mount, err := e.openOrCopyUpDir(curPath)
+	dir, mount, err := v.openOrCopyUpDir(curPath, readonlyRootfs)
 	return dir, mount, curPath, err
 }
 
-func (e *viewExtractor) openOrCopyUpDir(cleanPath string) (*decorfs.HostFile, *Mount, error) {
-	if m, rel := e.v.matchMount(cleanPath); m != nil {
+func (v *View) openOrCopyUpDir(cleanPath string, readonlyRootfs bool) (*decorfs.HostFile, *Mount, error) {
+	if m, rel := v.matchMount(cleanPath); m != nil {
 		if m.ReadOnly {
 			return nil, nil, fmt.Errorf("mounted volume is marked read-only: %w", errdefs.ErrInvalidArgument)
 		}
-		cur, err := e.v.host.Resolve(m.Source, false)
+		cur, err := v.host.Resolve(m.Source, false)
 		if err != nil {
 			return nil, nil, mapHostErr(err)
 		}
@@ -350,10 +371,10 @@ func (e *viewExtractor) openOrCopyUpDir(cleanPath string) (*decorfs.HostFile, *M
 		}
 		return cur, m, nil
 	}
-	if e.readonlyRootfs || !e.v.writable {
+	if readonlyRootfs || !v.writable {
 		return nil, nil, fmt.Errorf("container rootfs is marked read-only: %w", errdefs.ErrInvalidArgument)
 	}
-	cur, err := e.v.host.Resolve(e.v.layers[0].dir, false)
+	cur, err := v.host.Resolve(v.layers[0].dir, false)
 	if err != nil {
 		return nil, nil, mapHostErr(err)
 	}
@@ -364,7 +385,7 @@ func (e *viewExtractor) openOrCopyUpDir(cleanPath string) (*decorfs.HostFile, *M
 		if errors.Is(err, unix.ENOENT) {
 			mode := linux.FileMode(0o755)
 			uid, gid := auth.KUID(0), auth.KGID(0)
-			if lower, lerr := e.v.lookupInOverlay(walkPath, e.v.layers[1:]); lerr == nil {
+			if lower, lerr := v.lookupInOverlay(walkPath, v.layers[1:]); lerr == nil {
 				mode = linux.FileMode(lower.stat.Mode & 0o7777)
 				uid, gid = auth.KUID(lower.stat.Uid), auth.KGID(lower.stat.Gid)
 				lower.close()
@@ -389,7 +410,7 @@ func (e *viewExtractor) openOrCopyUpDir(cleanPath string) (*decorfs.HostFile, *M
 
 func (e *viewExtractor) finishDirs() error {
 	for _, d := range slices.Backward(e.dirs) {
-		dir, _, err := e.openOrCopyUpDir(d.targetPath)
+		dir, _, err := e.v.openOrCopyUpDir(d.targetPath, e.readonlyRootfs)
 		if err != nil {
 			return fmt.Errorf("finalizing directory %s: %w", d.targetPath, err)
 		}

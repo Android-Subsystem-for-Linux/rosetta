@@ -81,6 +81,7 @@ engine 的 Go 包与 Kotlin 角色都在 core 里，app 只依赖 core。engine 
 | 组件 | 来源 | 维护方式 |
 |---|---|---|
 | moby | fork `docker-v29.10.0`，`third_party/moby` 子模块，`rosetta` 分支 | 与 gVisor 子模块相同：补丁最小、按主题提交，Android 专属代码用 `android` 构建标签放在新文件里 |
+| buildkit | fork `v0.35.0`，`third_party/buildkit` 子模块，`rosetta` 分支 | 为平台探测、differ 层导出、多层 snapshot 文件操作/哈希/读取与资源采样增加 Android 注册接缝，Linux 保持上游原样 |
 | moby/sys 的 mount 模块 | fork `mount/v0.3.5`，`third_party/sys` 子模块，`rosetta` 分支 | App 的 seccomp 对 mount 与 umount2 直接终止进程；Android 版卸载按目标不是挂载点处理、挂载返回 EPERM，moby、BuildKit 的调用方不用改 |
 | containerd | 2.4.2 原样，经 moby 的 go.mod 引入 | 需要的改动放在 moby fork 的 embedded 包里：Android 版不注册平台插件，overlayfs snapshotter（包装上游，清理经 decorfs）、自写的 differ 和运行时插件由 engine 注册 |
 | Arcane | 原版镜像 `getarcaneapp/manager`（有 arm64），界面阶段 fork 为 `third_party/arcane` 子模块的 `rosetta` 分支 | 只改前端的主题、移动端布局和 Rosetta 页面，功能不删，后端不改；fork 构建出的镜像随 APK 携带，首次启动时导入 |

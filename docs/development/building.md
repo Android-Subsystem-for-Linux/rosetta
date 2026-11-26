@@ -37,7 +37,7 @@ git lfs install
 git lfs pull
 ```
 
-子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和 xta64 的兼容层源码，`tini` 是只读上游 `krallin/tini`（`v0.19.0`），用于构建 `docker-init`，`moby`、`platforms` 与 `sys` 是 Docker Engine、它的平台匹配库与 mount 库的分支（见 [moby、platforms 与 sys 分支](../engine/fork.md)）。xta64 只复用 Box64 的 `mainobj`，不构建解释器或 dynarec；原版 Box64 不参与 shim 的运行时。
+子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和 xta64 的兼容层源码，`tini` 是只读上游 `krallin/tini`（`v0.19.0`），用于构建 `docker-init`，`moby`、`buildkit`、`platforms` 与 `sys` 是 Docker Engine、BuildKit、平台匹配库与 mount 库的分支（见 [moby、buildkit、platforms 与 sys 分支](../engine/fork.md)）。xta64 只复用 Box64 的 `mainobj`，不构建解释器或 dynarec；原版 Box64 不参与 shim 的运行时。
 
 ## 常用命令
 
