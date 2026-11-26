@@ -26,7 +26,7 @@ func TestAndroidMetricServer(t *testing.T) {
 		ids = append(ids, id)
 	}
 	f.controlOutput(t, "pause", ids[1])
-	command := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial,
+	command := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial,
 		"metric-server", "--listen", "127.0.0.1:0", "--exporter-prefix", "test_")
 	stdout, err := command.StdoutPipe()
 	if err != nil {

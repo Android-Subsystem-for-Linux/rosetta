@@ -26,7 +26,7 @@ flowchart TB
 | 目录 | 语言 | 职责 |
 |---|---|---|
 | `app/` | Kotlin | 界面、默认选择和业务流程；通过通用管理 AIDL 使用框架 |
-| `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、RunscEdgeProvider、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（engine、sentry、executor）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝、[容器引擎](../engine/overview.md)与 Mac 上的 `runsc` |
+| `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、RunscEdgeProvider、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（engine、sentry、executor）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝、[容器引擎](../engine/overview.md)与 Mac 上的 `runsc`、`pier` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |
 | `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，见 [xta64](../x64/xta64.md) |
@@ -59,6 +59,8 @@ flowchart TB
 | `core/pkg/hosted/files` | 映射 FD 关联，执行端对应 `runtime::files`，见[映射文件](../ipc/mapping-files.md) |
 | `core/assets` | Resources/ResourceManager；Sentry 选择挂载点，decorfs 提供通用只读目录挂载，见[运行资源](../runtime/assets.md) |
 | `core/cmd/runsc` | Mac 命令行，见 [runsc 接入](../ipc/runsc-grpc.md) |
+| `core/cmd/pier` | Mac 上的 Docker API 隧道与 docker context，见[容器引擎](../engine/overview.md#docker-api) |
+| `core/cmd/internal/adb` | Mac 程序共用的 adb 调用：选设备、启动 SupervisorService、端口转发 |
 
 ## KSP 的职责
 

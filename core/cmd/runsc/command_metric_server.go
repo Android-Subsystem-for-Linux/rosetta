@@ -18,6 +18,7 @@ import (
 	"time"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
@@ -61,11 +62,11 @@ func (c *commandLine) parseMetricServer(args []string) error {
 }
 
 func (m *metricServer) run(ctx context.Context, serial string, output io.Writer) error {
-	device := adbBridge{serial: serial}
-	if err := device.resolve(ctx); err != nil {
+	device := adbBridge{Device: adb.Device{Serial: serial}}
+	if err := device.Resolve(ctx); err != nil {
 		return err
 	}
-	m.serial = device.serial
+	m.serial = device.Serial
 	listener, err := net.Listen("tcp", m.address)
 	if err != nil {
 		return err

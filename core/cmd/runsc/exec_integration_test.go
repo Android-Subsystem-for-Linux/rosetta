@@ -52,7 +52,7 @@ done < /proc/self/status`},
 			parent := startCLI(t, command)
 			id := command.Args[len(command.Args)-1]
 			f.waitForProcesses(t, id, 1)
-			args := append([]string{"--device", f.bridge.serial, "exec", id, "--"}, test.argv...)
+			args := append([]string{"--device", f.bridge.Serial, "exec", id, "--"}, test.argv...)
 			child := startCLI(t, exec.CommandContext(t.Context(), f.binary, args...))
 			child.finished(t)
 			if child.err != nil || child.stdout.String() != test.want || child.stderr.Len() != 0 {

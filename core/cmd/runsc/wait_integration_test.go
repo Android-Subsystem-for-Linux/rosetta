@@ -25,7 +25,7 @@ func TestAndroidWait(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
 	path := "cache/runsc-wait-" + key
-	driver := exec.CommandContext(ctx, "adb", "-s", f.bridge.serial, "shell", "am", "instrument", "-w",
+	driver := exec.CommandContext(ctx, "adb", "-s", f.bridge.Serial, "shell", "am", "instrument", "-w",
 		"-e", "class", "com.github.rosetta.app.RunscWaitTest", "-e", "runsc_wait_token", key,
 		"-e", "runsc_wait_root", f.root, "com.github.rosetta.app.test/androidx.test.runner.AndroidJUnitRunner")
 	var log bytes.Buffer
@@ -37,7 +37,7 @@ func TestAndroidWait(t *testing.T) {
 	var driverError error
 	go func() { driverError = driver.Wait(); close(done) }()
 	defer func() {
-		_, cleanupError := f.bridge.execute(ctx, "shell", "run-as", "com.github.rosetta.app", "touch", path+"/done")
+		_, cleanupError := f.bridge.Run(ctx, "shell", "run-as", "com.github.rosetta.app", "touch", path+"/done")
 		select {
 		case <-done:
 			if driverError != nil || !strings.Contains(log.String(), "OK (1 test)") {
@@ -74,7 +74,7 @@ func (f *androidFixture) checkWaitCases(t *testing.T, ctx context.Context, conta
 	})
 	t.Run("independent_waiters_observe_signal_exit", func(t *testing.T) {
 		first, second := f.startWait(t, running, true), f.startWait(t, running, true)
-		if output, err := exec.CommandContext(ctx, f.binary, "--device", f.bridge.serial, "kill", running, "TERM").CombinedOutput(); err != nil {
+		if output, err := exec.CommandContext(ctx, f.binary, "--device", f.bridge.Serial, "kill", running, "TERM").CombinedOutput(); err != nil {
 			t.Fatalf("kill: %v %s", err, output)
 		}
 		first.result(t, running, 143)
@@ -88,7 +88,7 @@ func (f *androidFixture) checkWaitCases(t *testing.T, ctx context.Context, conta
 		f.startWait(t, containers.SentryDeath, false).result(t, containers.SentryDeath, 137)
 	})
 	t.Run("unknown_container", func(t *testing.T) {
-		command := exec.CommandContext(ctx, f.binary, "--device", f.bridge.serial, "wait", "missing-"+key)
+		command := exec.CommandContext(ctx, f.binary, "--device", f.bridge.Serial, "wait", "missing-"+key)
 		var stderr bytes.Buffer
 		command.Stderr = &stderr
 		stdout, err := command.Output()
@@ -108,7 +108,7 @@ func (f *androidFixture) waitFixture(t *testing.T, ctx context.Context, done <-c
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for {
-		data, err := f.bridge.execute(ctx, "shell", "run-as", "com.github.rosetta.app", "cat", path+"/ready.json")
+		data, err := f.bridge.Run(ctx, "shell", "run-as", "com.github.rosetta.app", "cat", path+"/ready.json")
 		if err == nil {
 			var containers waitContainers
 			if err := json.Unmarshal(data, &containers); err != nil || containers.Running == "" || containers.Stopped == "" || containers.SentryDeath == "" || containers.SentryPID <= 0 {
@@ -128,7 +128,7 @@ func (f *androidFixture) waitFixture(t *testing.T, ctx context.Context, done <-c
 
 func (f *androidFixture) startWait(t *testing.T, id string, expectRunning bool) *cliClient {
 	t.Helper()
-	command := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "wait", id)
+	command := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "wait", id)
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

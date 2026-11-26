@@ -43,13 +43,13 @@ cd rosetta
 adb -s "$DEVICE_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.rosetta.app
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
-./gradlew :core:buildRunsc
+./gradlew :core:buildRunsc :core:buildPier
 runsc=core/build/bin/runsc
 ```
 
 安装会重启应用并终止现有容器，先确认没有运行中的工作。首次安装后打开 App，使设备满足正常启动前台服务的条件。
 
-`runsc` 是 **Mac 程序**，通过 adb 连接设备，不需要推送到 Android。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../development/testing.md#设备规则)操作。
+`runsc` 与 `pier` 是 **Mac 程序**，通过 adb 连接设备，不需要推送到 Android；`pier` 让 Mac 上的 `docker` CLI 使用设备的 Docker Engine，见[容器引擎](../engine/overview.md#docker-api)。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../development/testing.md#设备规则)操作。
 
 ## 2. 在设备上准备 rootfs
 

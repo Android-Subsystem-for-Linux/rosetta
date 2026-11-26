@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
 )
 
 func TestCommandLineProcess(t *testing.T) {
@@ -68,7 +70,7 @@ func TestCommandLineProcess(t *testing.T) {
 func TestSelectedDeviceFailureDoesNotUseAnotherDevice(t *testing.T) {
 	log := fixtureADB(t)
 	t.Setenv("ROSETTA_ADB_REJECT_DEVICE", "missing-device")
-	bridge := adbBridge{serial: "missing-device"}
+	bridge := adbBridge{Device: adb.Device{Serial: "missing-device"}}
 	if err := bridge.open(t.Context(), 43210); err == nil {
 		t.Fatal("unavailable device accepted")
 	}
@@ -80,13 +82,13 @@ func TestSelectedDeviceFailureDoesNotUseAnotherDevice(t *testing.T) {
 
 func TestDeviceRemainsPinnedAfterEnvironmentChanges(t *testing.T) {
 	log := fixtureADB(t, attachAccepted(t))
-	bridge := adbBridge{serial: "chosen"}
+	bridge := adbBridge{Device: adb.Device{Serial: "chosen"}}
 	if err := bridge.open(t.Context(), 43210); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ANDROID_SERIAL", "another-device")
 	for _, operation := range []func() error{
-		func() error { return bridge.startSupervisor(t.Context()) },
+		func() error { return bridge.StartSupervisor(t.Context()) },
 		func() error { return bridge.attach(t.Context(), "token") },
 		bridge.close,
 	} {

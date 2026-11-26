@@ -43,7 +43,7 @@ func TestAndroidTrace(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	stream := exec.CommandContext(ctx, f.binary, "--device", f.bridge.serial, "trace", "stream", id)
+	stream := exec.CommandContext(ctx, f.binary, "--device", f.bridge.Serial, "trace", "stream", id)
 	packets, err := stream.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

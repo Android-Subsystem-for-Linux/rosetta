@@ -51,7 +51,7 @@ func (f *androidFixture) splitLifecycle(t *testing.T) {
 		t.Fatalf("pause changed state identity or saved metadata: %+v", paused)
 	}
 	f.controlOutput(t, "resume", id)
-	if output, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "start", id).CombinedOutput(); err == nil {
+	if output, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "start", id).CombinedOutput(); err == nil {
 		t.Fatalf("repeated start succeeded: %s", output)
 	}
 	if output := f.controlOutput(t, "exec", id, "/bin/busybox", "echo", "still-running"); output != "still-running\n" {
@@ -183,7 +183,7 @@ func (f *androidFixture) lifecycleFailure(t *testing.T) {
 			if split {
 				command.Args[slices.Index(command.Args, "run")] = "create"
 				startCLI(t, command).success(t)
-				command = exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "start", id)
+				command = exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "start", id)
 			} else {
 				command.Args = slices.Insert(command.Args, len(command.Args)-1, "--detach")
 			}
@@ -240,7 +240,7 @@ func (f *androidFixture) cleanupContainer(t *testing.T, id string) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Second)
 		defer cancel()
 		// Explicit delete in the test may already have removed this record.
-		_ = exec.CommandContext(ctx, f.binary, "--device", f.bridge.serial, "delete", id).Run()
+		_ = exec.CommandContext(ctx, f.binary, "--device", f.bridge.Serial, "delete", id).Run()
 	})
 }
 
@@ -248,7 +248,7 @@ func (f *androidFixture) controlOutput(t *testing.T, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, f.binary, append([]string{"--device", f.bridge.serial}, args...)...)
+	command := exec.CommandContext(ctx, f.binary, append([]string{"--device", f.bridge.Serial}, args...)...)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %v %s", args, err, output)

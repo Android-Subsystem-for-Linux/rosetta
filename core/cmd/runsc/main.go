@@ -18,6 +18,7 @@ import (
 	"time"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -258,13 +259,6 @@ func run() (code int) {
 	if command.forward != nil {
 		return command.forward.run(ctx, command.device, start)
 	}
-	if command.dockerForward != nil {
-		if err := command.dockerForward.run(ctx, command.device, output); err != nil {
-			fmt.Fprintf(os.Stderr, "runsc docker-forward: %v\n", err)
-			return 1
-		}
-		return 0
-	}
 	session := &edge{start: start, stdin: os.Stdin, stdout: output, stderr: os.Stderr}
 	code = session.run(ctx, command.device)
 	if code == 0 && command.retainedID != "" {
@@ -295,8 +289,8 @@ func (e *edge) run(ctx context.Context, serial string) int {
 	e.finished = make(chan int, 1)
 	e.accepted = make(chan struct{})
 	e.retry = make(chan struct{}, 1)
-	bridge := adbBridge{serial: serial}
-	e.startSupervisor = bridge.startSupervisor
+	bridge := adbBridge{Device: adb.Device{Serial: serial}}
+	e.startSupervisor = bridge.StartSupervisor
 	runscpb.RegisterRunscEdgeServer(server, e)
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- server.Serve(listener) }()

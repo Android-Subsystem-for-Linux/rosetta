@@ -14,6 +14,7 @@ import (
 	"time"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -73,7 +74,7 @@ func TestAndroidBindingCallbacks(t *testing.T) {
 	t.Cleanup(server.Stop)
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	bridge := adbBridge{serial: serial}
+	bridge := adbBridge{Device: adb.Device{Serial: serial}}
 	if err := bridge.open(ctx, listener.Addr().(*net.TCPAddr).Port); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,7 @@ func TestAndroidBindingCallbacks(t *testing.T) {
 	if starts["false"].Load() < 1 || starts["false"].Load() > 2 {
 		t.Error("false binding did not retry within bounds")
 	}
-	if _, err := bridge.execute(ctx, "shell", "run-as", "com.github.rosetta.app", "touch", "cache/runsc-binding-"+prefix+".done"); err != nil {
+	if _, err := bridge.Run(ctx, "shell", "run-as", "com.github.rosetta.app", "touch", "cache/runsc-binding-"+prefix+".done"); err != nil {
 		t.Fatal(err)
 	}
 	select {

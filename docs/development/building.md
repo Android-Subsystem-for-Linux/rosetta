@@ -49,8 +49,8 @@ git lfs pull
 ./gradlew qualityFormat                      # 自动格式化
 ./gradlew device --args='COMMAND [flags]'    # 设备测试与诊断
 
-# runsc CLI（在 Mac 运行，经 adb 连接指定设备），输出 core/build/bin/runsc
-./gradlew :core:buildRunsc
+# Mac 程序，经 adb 连接指定设备：runsc 与 Docker API 隧道 pier，输出到 core/build/bin/
+./gradlew :core:buildRunsc :core:buildPier
 ```
 
 质量检查的范围见[质量检查](quality.md)，设备测试见[测试](testing.md#测试层次)，安装与设备准备见[运行指南](../guide/running.md#1-构建与安装)。`cmd package compile -m speed -f` 是请求 Android 提前编译应用字节码（dexopt）；实际编译状态受 ROM 与 debuggable 属性影响，测量时应记录状态，不假定每次请求都有同样效果。

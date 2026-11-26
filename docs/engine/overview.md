@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    Mac["Mac docker CLI"] -->|"Unix socket"| Fwd["runsc docker-forward"]
+    Mac["Mac docker CLI"] -->|"Unix socket · docker context rosetta"| Fwd["pier"]
     Fwd -->|"HTTP/2 CONNECT · adb forward"| T
     subgraph EngP["engine Worker 进程"]
         subgraph Go["engine（Go，在 libgojni.so 里）"]
@@ -61,14 +61,17 @@ Mac 经 API 隧道访问它。adb forward 不传递 TCP 半关闭：Mac 一端�
 
 | 一端 | 做法 |
 |---|---|
-| Mac：`runsc docker-forward <Mac Unix socket>` | 启动 SupervisorService，`adb forward tcp:0 localabstract:<包名>.docker`，在给定的 socket 上监听；所有连接共用一条经 forward 的 HTTP/2 连接，每条一个 CONNECT 流。docker CLI 关闭写方向时结束请求方向；中断时移除自己建立的 forward |
+| Mac：`pier` | 启动 SupervisorService，`adb forward tcp:0 localabstract:<包名>.docker`，在 Mac 的 Unix socket（缺省 `~/.rosetta/docker.sock`）上监听，并创建或更新指向它的 docker context（缺省 `rosetta`）。所有连接共用一条经 forward 的 HTTP/2 连接，每条一个 CONNECT 流。docker CLI 关闭写方向时结束请求方向；隧道建立失败时再次请求启动 SupervisorService，App 重装或被停止后下一条命令即可恢复；中断时移除自己建立的 forward |
 | 设备：`core/pkg/engine/tunnel.go` | 在抽象 socket `@<包名>.docker` 上只接受 HTTP/2；所有 App 共用抽象命名空间，按 SO_PEERCRED 只接受 App UID、root 与 shell UID（adbd）。每个 CONNECT 流连接 `docker.sock`：请求方向结束时关闭到 dockerd 的写方向，dockerd 关闭连接时结束响应 |
 
 ```sh
-runsc docker-forward ~/.rosetta/docker.sock &
-export DOCKER_HOST=unix://$HOME/.rosetta/docker.sock
-docker run --rm alpine echo hi
+./gradlew :core:buildPier
+core/build/bin/pier &                  # --device、--socket、--context 可改缺省值
+docker --context rosetta run --rm alpine echo hi
+docker context use rosetta             # 或者设为当前 context
 ```
+
+`pier` 只做 API 隧道，镜像、容器、compose 都用原版 `docker` CLI 操作。
 
 ## containerd 插件
 

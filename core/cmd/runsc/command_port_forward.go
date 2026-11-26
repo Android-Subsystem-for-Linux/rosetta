@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
 )
 
 type portForward struct {
@@ -69,8 +70,8 @@ func (c *commandLine) parsePortForward(args []string) (*runscpb.Start, error) {
 }
 
 func (f *portForward) run(ctx context.Context, serial string, start *runscpb.Start) int {
-	device := adbBridge{serial: serial}
-	if err := device.resolve(ctx); err != nil {
+	device := adbBridge{Device: adb.Device{Serial: serial}}
+	if err := device.Resolve(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "runsc port-forward: %v\n", err)
 		return 1
 	}
@@ -81,9 +82,9 @@ func (f *portForward) run(ctx context.Context, serial string, start *runscpb.Sta
 			fmt.Fprintf(os.Stderr, "runsc port-forward: %v\n", err)
 			return 1
 		}
-		return f.relay(ctx, device.serial, start, conn.(*net.UnixConn))
+		return f.relay(ctx, device.Serial, start, conn.(*net.UnixConn))
 	}
-	return f.listen(ctx, device.serial, start)
+	return f.listen(ctx, device.Serial, start)
 }
 
 func (f *portForward) listen(ctx context.Context, serial string, start *runscpb.Start) int {

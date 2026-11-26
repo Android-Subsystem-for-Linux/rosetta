@@ -275,9 +275,12 @@ tasks.register<Exec>("goFormat") {
     argumentProviders.add { listOf("-w") + goSources.files.map { it.absolutePath }.sorted() }
 }
 
+// The Mac programs: runsc and pier, the Docker API tunnel.
+val hostCommands = listOf("./cmd/runsc", "./cmd/pier", "./cmd/internal/...")
+
 val goLint = tasks.register<GoLint>("goLint") {
     group = "verification"
-    description = "Check Go formatting and run golangci-lint for Android arm64 and the host CLI."
+    description = "Check Go formatting and run golangci-lint for Android arm64 and the Mac."
     dependsOn(buildGoTools, generateGoSources)
     sources.from(goSources)
     golangci.set(goToolsDirectory.map { it.file("golangci-lint") })
@@ -286,29 +289,32 @@ val goLint = tasks.register<GoLint>("goLint") {
     searchPath.set(goPath)
     compiler.set(androidClang.map { it.absolutePath })
     moduleDirectory.set(layout.projectDirectory)
+    hostPackages.set(hostCommands)
 }
 
 val goTest = tasks.register<Exec>("goTest") {
     group = "verification"
-    description = "Run the host tests of the runsc CLI."
+    description = "Run the host tests of the Mac programs."
     dependsOn(generateGoProto)
     workingDir(layout.projectDirectory)
     environment("PATH", goPath)
     environment("CGO_ENABLED", "0")
-    commandLine(goBin, "test", "./cmd/runsc")
+    commandLine(listOf(goBin, "test") + hostCommands)
 }
 
-tasks.register<Exec>("buildRunsc") {
-    group = "build"
-    description = "Build the runsc CLI for the development host."
-    dependsOn(generateGoProto)
-    val output = layout.buildDirectory.file("bin/runsc")
-    outputs.file(output)
-    outputs.upToDateWhen { false }
-    workingDir(layout.projectDirectory)
-    environment("PATH", goPath)
-    environment("CGO_ENABLED", "0")
-    commandLine(goBin, "build", "-buildvcs=auto", "-o", output.get().asFile, "./cmd/runsc")
+for ((task, program) in listOf("buildRunsc" to "runsc", "buildPier" to "pier")) {
+    tasks.register<Exec>(task) {
+        group = "build"
+        description = "Build $program for the development host."
+        dependsOn(generateGoProto)
+        val output = layout.buildDirectory.file("bin/$program")
+        outputs.file(output)
+        outputs.upToDateWhen { false }
+        workingDir(layout.projectDirectory)
+        environment("PATH", goPath)
+        environment("CGO_ENABLED", "0")
+        commandLine(goBin, "build", "-buildvcs=auto", "-o", output.get().asFile, "./cmd/$program")
+    }
 }
 
 tasks.named("check") { dependsOn(goLint, goTest) }
@@ -449,6 +455,8 @@ abstract class GoLint : DefaultTask() {
 
     @get:Internal abstract val moduleDirectory: DirectoryProperty
 
+    @get:Input abstract val hostPackages: ListProperty<String>
+
     @get:Inject abstract val execOperations: ExecOperations
 
     init {
@@ -479,8 +487,8 @@ abstract class GoLint : DefaultTask() {
         )
         lint(android, run + "./...")
         lint(android, run + listOf("--build-tags", "rosetta_mobile_assets", "./..."))
-        // runsc 运行在开发主机上，按主机环境另查一遍。
-        lint(mapOf("CGO_ENABLED" to "0"), run + "./cmd/runsc")
+        // The Mac programs run on the development host; lint them for it as well.
+        lint(mapOf("CGO_ENABLED" to "0"), run + hostPackages.get())
     }
 
     private fun lint(target: Map<String, String>, command: List<String>) {

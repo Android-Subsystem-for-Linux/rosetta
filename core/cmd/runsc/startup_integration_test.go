@@ -11,6 +11,7 @@ import (
 	"time"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -51,15 +52,15 @@ func TestAndroidStartupRetry(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	bridge := adbBridge{serial: serial}
-	processes, err := bridge.execute(ctx, "shell", "ps", "-A")
+	bridge := adbBridge{Device: adb.Device{Serial: serial}}
+	processes, err := bridge.Run(ctx, "shell", "ps", "-A")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(processes), "com.github.rosetta.app:worker") {
 		t.Fatal("active Worker; do not stop the application")
 	}
-	if _, err := bridge.execute(ctx, "shell", "am", "force-stop", "com.github.rosetta.app"); err != nil {
+	if _, err := bridge.Run(ctx, "shell", "am", "force-stop", "com.github.rosetta.app"); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -79,7 +80,7 @@ func TestAndroidStartupRetry(t *testing.T) {
 		}},
 		token: tok, stdin: bytes.NewReader(nil), stdout: &stdout, stderr: &stderr,
 		ready: make(chan struct{}), finished: make(chan int, 1), retry: make(chan struct{}, 1), accepted: make(chan struct{}),
-		startSupervisor: func(ctx context.Context) error { fgs.Add(1); return bridge.startSupervisor(ctx) },
+		startSupervisor: func(ctx context.Context) error { fgs.Add(1); return bridge.StartSupervisor(ctx) },
 	}
 	fixture := &startupFixtureServer{session: session}
 	server := grpc.NewServer()

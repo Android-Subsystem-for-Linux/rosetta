@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
@@ -76,7 +77,7 @@ func newAndroidFixture(t *testing.T) *androidFixture {
 	if !filepath.IsAbs(binary) || !strings.HasPrefix(root, "/data/") {
 		t.Fatal("explicit absolute CLI/rootfs inputs required")
 	}
-	fixture := &androidFixture{bridge: adbBridge{serial: serial}, binary: binary, root: root, directory: t.TempDir()}
+	fixture := &androidFixture{bridge: adbBridge{Device: adb.Device{Serial: serial}}, binary: binary, root: root, directory: t.TempDir()}
 	if value := fixture.adb(t, "shell", "id", "-u"); strings.TrimSpace(value) != "2000" {
 		t.Fatalf("ordinary shell UID required: %s", value)
 	}
@@ -107,7 +108,7 @@ func TestAndroidProvider(t *testing.T) {
 		}
 	})
 	t.Run("invalid_bootstrap", func(t *testing.T) {
-		bridge := adbBridge{serial: fixture.bridge.serial}
+		bridge := adbBridge{Device: adb.Device{Serial: fixture.bridge.Serial}}
 		if err := bridge.attach(t.Context(), "invalid-port"); err == nil || !strings.Contains(err.Error(), "设备接入拒绝:") {
 			t.Fatalf("invalid bootstrap = %v", err)
 		}
@@ -150,7 +151,7 @@ func TestAndroidProvider(t *testing.T) {
 
 func (f *androidFixture) adb(t *testing.T, args ...string) string {
 	t.Helper()
-	value, err := f.bridge.execute(t.Context(), args...)
+	value, err := f.bridge.Run(t.Context(), args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +205,7 @@ func (f *androidFixture) commandForProcess(t *testing.T, process specs.Process) 
 	if err := os.WriteFile(filepath.Join(wrapper, "adb"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "run", "--bundle", directory, "runsc-test-"+id)
+	command := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "run", "--bundle", directory, "runsc-test-"+id)
 	command.Env = append(os.Environ(), "PATH="+wrapper+string(os.PathListSeparator)+os.Getenv("PATH"), "ROSETTA_RUNSC_TRACE="+filepath.Join(directory, "adb.log"))
 	return command
 }
@@ -264,7 +265,7 @@ func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 	}()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		state, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "state", id).Output()
+		state, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "state", id).Output()
 		var current cliContainerState
 		if err == nil && json.Unmarshal(state, &current) == nil && current.Status == specs.StateRunning {
 			break
@@ -279,18 +280,18 @@ func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 			t.Fatal(err)
 		}
 	} else {
-		execCommand := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "exec", id, "/bin/busybox", "sh", "-c", "printf 'two words'; exit 23")
+		execCommand := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "exec", id, "/bin/busybox", "sh", "-c", "printf 'two words'; exit 23")
 		value, err := execCommand.Output()
 		exit, ok := err.(*exec.ExitError)
 		if !ok || exit.ExitCode() != 23 || string(value) != "two words" {
 			t.Fatalf("exec: %q, %v", value, err)
 		}
 		for _, operation := range []string{"pause", "resume"} {
-			if value, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, operation, id).CombinedOutput(); err != nil {
+			if value, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, operation, id).CombinedOutput(); err != nil {
 				t.Fatalf("%s: %v, %s", operation, err, value)
 			}
 		}
-		if value, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "kill", "--all", id, "KILL").CombinedOutput(); err != nil {
+		if value, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "kill", "--all", id, "KILL").CombinedOutput(); err != nil {
 			t.Fatalf("kill: %v, %s", err, value)
 		}
 	}
@@ -312,7 +313,7 @@ func (f *androidFixture) waitAbsent(t *testing.T, id string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	for {
-		output, err := exec.CommandContext(ctx, f.binary, "--device", f.bridge.serial, "list", "--quiet").CombinedOutput()
+		output, err := exec.CommandContext(ctx, f.binary, "--device", f.bridge.Serial, "list", "--quiet").CombinedOutput()
 		if err != nil {
 			t.Fatalf("list failed: %v %s", err, output)
 		}
@@ -341,7 +342,7 @@ func (f *androidFixture) supervisorDeath(t *testing.T) {
 	}()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		state, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "state", id).Output()
+		state, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "state", id).Output()
 		var current cliContainerState
 		if err == nil && json.Unmarshal(state, &current) == nil && current.Status == specs.StateRunning {
 			break
@@ -372,7 +373,7 @@ func (f *androidFixture) supervisorDeath(t *testing.T) {
 		t.Fatalf("wait did not report Supervisor death: %v stdout=%q stderr=%q", wait.err, &wait.stdout, &wait.stderr)
 	}
 	// The original run owner died; explicit management cleanup uses the recovered public API.
-	if output, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "delete", id).CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "delete", id).CombinedOutput(); err != nil {
 		t.Fatalf("recovered delete: %v %s", err, output)
 	}
 	f.waitAbsent(t, id)

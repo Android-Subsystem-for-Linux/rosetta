@@ -40,7 +40,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / port-forward / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。另有 `docker-forward` 在 Mac 上提供设备的 Docker API，它不经下面的 gRPC 接入，见[容器引擎](../engine/overview.md#docker-api)。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / port-forward / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。Docker API 由另一个 Mac 程序 `pier` 提供，不经下面的 gRPC 接入，见[容器引擎](../engine/overview.md#docker-api)。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。`run`、`create` 与 `restore` 新建的容器 ID 与上游相同，只能由字母、数字和 `_+.-` 组成；带 `:` 的 ID 属于[容器引擎](../engine/overview.md)，其他命令可以用它查看引擎的容器。本项目增加 `--device` 选择 Android 设备：
 
@@ -71,13 +71,11 @@ runsc help run
 | 全局 `--device <序列号>` | 放在子命令前，只影响这次 CLI 的 adb 连接，不进入 OCI 或 gRPC 业务消息 |
 | 设备优先级 | 显式 `--device` 优先于 `ANDROID_SERIAL`；均未指定时由 adb 选择唯一设备，多设备歧义或不可用设备直接报错 |
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
-| 全局 `--network sandbox\|none` | 放在子命令前，把 `dev.gvisor.flag.network` 写入 `run`、`create`、`restore`、`do`、`bwrap` 与 `sandboxexec` 提交的 OCI annotations；配置里已有不同取值时报错。未指定时按配置，没有时为 `sandbox`，见[容器网络](../runtime/network.md#网络模式) |
+| 全局 `--network sandbox\|none` | 放在子命令前，把 `dev.gvisor.flag.network` 写入 `run`、`create`、`restore`、`do` 与 `sandboxexec` 提交的 OCI annotations；配置里已有不同取值时报错。未指定时按配置，没有时为 `sandbox`，见[容器网络](../runtime/network.md#网络模式) |
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
 | `sandboxexec --rootfs <Android 目录> --options <Mac 文件> [--cwd <guest 目录>] -- <guest 程序> [参数…]` | 从上游 `SandboxOptions` 启动分离容器，成功后输出一行容器 ID |
-| `bwrap (--bind\|--ro-bind) <Android 根目录> / [选项] -- <guest 程序> [参数…]` | 将支持的 bubblewrap 挂载、工作目录和环境选项转成 OCI，按前台模式执行 |
 | `create --bundle <目录> <ID>` | 读取同一 bundle 格式，创建容器但不执行 init；成功返回后 Sentry 作为命名的顶层 Worker 由 Supervisor 持有 |
 | `port-forward [--stream <Mac Unix socket>] <ID> [本机端口:]guest端口` | 通过 [TCP 转发](#port-forward) 访问容器回环端口 |
-| `docker-forward <Mac Unix socket>` | 在这个 socket 上提供设备 [Docker Engine 的 API](../engine/overview.md#docker-api)，直到中断 |
 | `start <ID>` | 启动已创建容器并返回 0；不等待 init，也不自动删除容器 |
 | `run --detach` | 合并 create 和 start，启动成功返回 0；启动失败删除本次创建的容器 |
 | `restore --detach` | 从镜像恢复成功即返回 0，保留容器；stdio 和生命周期与 `run --detach` 相同 |
@@ -126,7 +124,7 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 | `annotations` | 创建或恢复时提交的 OCI 配置中的 annotations；无内容时省略 |
 | `exitCode` | Rosetta 扩展，`stopped` 时为最终退出码；Sentry 退出后取自 Supervisor 的记录 |
 
-`do`、`sandboxexec` 和 `bwrap` 不使用 bundle；直接经 AIDL 创建时也可以不提供 bundle。这些容器的 `state` 只输出 `id`、`status` 和 `exitCode`；状态名与 `list --format=json` 相同，包括 `paused`。
+`do` 和 `sandboxexec` 不使用 bundle；直接经 `ISupervisor.spawn` 创建的 Sentry 也可以不带 bundle。这些容器的 `state` 只输出 `id`、`status` 和 `exitCode`；状态名与 `list --format=json` 相同，包括 `paused`。
 
 ### spec
 
@@ -137,12 +135,6 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 Mac 从 `--options` 读取上游 `SandboxOptions`（textproto 或二进制 Protobuf），生成 OCI 配置并沿用 `run --detach`。必须显式传入 Android 上的只读 rootfs 和 guest 程序绝对路径。`host_mount` 的源是 Android 绝对路径，默认只读；显式设置 `options.passthrough` 才允许写回。`sandbox_tmpfs_mount` 创建独立的临时文件系统。环境默认不从 Mac 继承；`value`、`FORWARD`、`UNSET` 按配置顺序应用，`FORWARD` 仅查找指定的 Mac 环境变量。
 
 成功只输出容器 ID，不返回 Linux sandbox PID 或控制 socket。调用方通过 `exec`、`wait` 和 `delete` 管理容器。stdio 遵守分离模式。给出 `networking_options` 时与上游一致：`enable_external_networking` 选择 `sandbox` 或 `none` 网络，`port_mappings` 发布在 Android 的 `127.0.0.1` 上且要求开启外部网络，见[容器网络](../runtime/network.md#发布端口)；域名规则、`stdout_file`、`stderr_file`、`debug_options` 和 `start_timeout_ms` 会被拒绝。
-
-### bwrap
-
-`bwrap --ro-bind <Android rootfs> / --tmpfs /work --chdir /work -- /bin/sh` 使用指定 Android 目录作为 guest 根。`--bind` 可写，修改直接落到 Android 源；`--ro-bind` 只读。CLI 不在 Mac 上检查或解析挂载源。其他挂载用 `--bind`、`--ro-bind`、`--tmpfs`、`--proc`、`--dev` 显式指定，Sentry 的系统资源挂载保持不变。
-
-启动时不继承 Mac 环境；`--setenv 名称 值`、`--unsetenv 名称` 和 `--clearenv` 按顺序应用。程序使用 guest 绝对路径，`--` 后的参数原样传递。命令转发前台 stdio、返回 guest 退出码并删除容器。不支持宿主用户命名空间、宿主联网或终端控制选项，不建立独立的 bubblewrap 执行链。
 
 ### 分离模式
 

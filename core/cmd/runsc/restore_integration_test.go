@@ -24,7 +24,7 @@ func TestAndroidRestore(t *testing.T) {
 			t.Run("missing_image", func(t *testing.T) {
 				failedID := id + "-missing"
 				f.cleanupContainer(t, failedID)
-				client := startCLI(t, exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial,
+				client := startCLI(t, exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial,
 					"restore", "--detach", "--bundle", bundle, "--image-path", image+"-missing", failedID))
 				client.finished(t)
 				if client.err == nil || client.stdout.Len() != 0 || !strings.Contains(client.stderr.String(), "checkpoint.img") {
@@ -47,7 +47,7 @@ func (f *androidFixture) checkpointForRestore(t *testing.T, detach bool) (string
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Second)
 		defer cancel()
-		if _, err := f.bridge.execute(ctx, "shell", "run-as", "com.github.rosetta.app", "rm", "-rf", image); err != nil {
+		if _, err := f.bridge.Run(ctx, "shell", "run-as", "com.github.rosetta.app", "rm", "-rf", image); err != nil {
 			t.Errorf("checkpoint cleanup: %v", err)
 		}
 	})
@@ -96,7 +96,7 @@ func (f *androidFixture) checkpointForRestore(t *testing.T, detach bool) (string
 func (f *androidFixture) restoredLifecycle(t *testing.T, bundle, image, id string, detach bool) {
 	t.Helper()
 	f.cleanupContainer(t, id)
-	args := []string{"--device", f.bridge.serial, "restore", "--bundle", bundle, "--image-path", image}
+	args := []string{"--device", f.bridge.Serial, "restore", "--bundle", bundle, "--image-path", image}
 	if detach {
 		args = append(args, "--detach")
 	}

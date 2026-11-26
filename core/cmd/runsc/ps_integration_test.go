@@ -48,7 +48,7 @@ func TestAndroidPS(t *testing.T) {
 	}
 	f.checkProcessTable(t, table, guestPIDs)
 	f.waitAbsent(t, id)
-	missing := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "ps", "--format=json", id)
+	missing := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.Serial, "ps", "--format=json", id)
 	if output, err := missing.CombinedOutput(); err == nil || !strings.Contains(string(output), id) {
 		t.Fatalf("deleted container ps: %v %s", err, output)
 	}
@@ -56,7 +56,7 @@ func TestAndroidPS(t *testing.T) {
 
 func (f *androidFixture) processOutput(t *testing.T, args ...string) string {
 	t.Helper()
-	command := exec.CommandContext(t.Context(), f.binary, append([]string{"--device", f.bridge.serial}, args...)...)
+	command := exec.CommandContext(t.Context(), f.binary, append([]string{"--device", f.bridge.Serial}, args...)...)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %v %s", args, err, output)
@@ -69,7 +69,7 @@ func (f *androidFixture) waitForProcesses(t *testing.T, id string, count int) []
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	for {
-		output, err := exec.CommandContext(ctx, f.binary, "--device", f.bridge.serial, "ps", "--format=json", id).CombinedOutput()
+		output, err := exec.CommandContext(ctx, f.binary, "--device", f.bridge.Serial, "ps", "--format=json", id).CombinedOutput()
 		var pids []int
 		if err == nil && json.Unmarshal(output, &pids) == nil && len(pids) == count {
 			return pids

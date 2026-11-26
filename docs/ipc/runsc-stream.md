@@ -24,7 +24,7 @@
 
 | CLI 命令 | Start 的 oneof 字段 | 参数与完整类型 |
 |---|---|---|
-| run、do、sandboxexec、bwrap | `run`（`Run`） | `container` 为 `ContainerConfig`，`detach` 为 bool。除 `run` 外，由 Mac 生成 ID 和 OCI 配置，不传 bundle 路径；`sandboxexec` 分离启动，`do` 和 `bwrap` 在前台执行 |
+| run、do、sandboxexec | `run`（`Run`） | `container` 为 `ContainerConfig`，`detach` 为 bool。除 `run` 外，由 Mac 生成 ID 和 OCI 配置，不传 bundle 路径；`sandboxexec` 分离启动，`do` 在前台执行 |
 | create | `create`（`ContainerConfig`） | `container_id`、`spec_json` 为字符串，`bundle_path` 为可选的 Mac 绝对路径 |
 | start | start_container：`ContainerRef` | container_id：Protobuf string |
 | exec | `exec`（`Exec`） | `container_id` 和共用的 `ExecRequest`，CLI 填其中的 `overrides`（`argv`、`cwd`、`env`），保留空格和空参数 |

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -103,9 +104,9 @@ func TestConnectedBootstrapUsesOneCallAndOwnsOneReverse(t *testing.T) {
 
 func TestFGSRequestsAreExplicitAndNotPermanentlyCached(t *testing.T) {
 	log := fixtureADB(t)
-	bridge := adbBridge{serial: "fixture-device", port: 43210}
+	bridge := adbBridge{Device: adb.Device{Serial: "fixture-device"}, port: 43210}
 	for range 2 {
-		if err := bridge.startSupervisor(t.Context()); err != nil {
+		if err := bridge.StartSupervisor(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -121,8 +122,8 @@ func TestFGSRequestsAreExplicitAndNotPermanentlyCached(t *testing.T) {
 func TestFGSRejectedWithSuccessfulADBExitIsFailure(t *testing.T) {
 	fixtureADB(t)
 	t.Setenv("ROSETTA_ADB_AM_ERROR", "1")
-	bridge := adbBridge{serial: "fixture-device"}
-	if err := bridge.startSupervisor(t.Context()); err == nil {
+	bridge := adbBridge{Device: adb.Device{Serial: "fixture-device"}}
+	if err := bridge.StartSupervisor(t.Context()); err == nil {
 		t.Fatal("am error accepted")
 	}
 }
@@ -139,7 +140,7 @@ func TestInvalidAttachRepliesAreNotRetried(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			log := fixtureADB(t, test.reply)
-			bridge := adbBridge{serial: "fixture-device", port: 43210}
+			bridge := adbBridge{Device: adb.Device{Serial: "fixture-device"}, port: 43210}
 			if err := bridge.attach(t.Context(), "token"); err == nil {
 				t.Fatal("invalid result accepted")
 			}
@@ -178,7 +179,7 @@ func TestReverseCollisionRetainsOnlyAcquiredMapping(t *testing.T) {
 func TestAttachErrorPreservesStackTrace(t *testing.T) {
 	const text = "java.lang.IllegalArgumentException: bad port\n\tat com.github.rosetta.core.RunscEdgeProvider.openFile(RunscEdgeProvider.kt:1)"
 	log := fixtureADB(t, attachError(t, text))
-	bridge := adbBridge{serial: "fixture-device", port: 43210}
+	bridge := adbBridge{Device: adb.Device{Serial: "fixture-device"}, port: 43210}
 	err := bridge.attach(t.Context(), "token")
 	if err == nil || !strings.Contains(err.Error(), text) {
 		t.Fatalf("rejection = %v", err)
@@ -190,7 +191,7 @@ func TestAttachErrorPreservesStackTrace(t *testing.T) {
 
 func TestBootstrapCancellationDoesNotWaitForFullDeadline(t *testing.T) {
 	fixtureADB(t, attachAccepted(t))
-	bridge := adbBridge{serial: "fixture-device", port: 43210}
+	bridge := adbBridge{Device: adb.Device{Serial: "fixture-device"}, port: 43210}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Nanosecond)
 	defer cancel()
 	if err := bridge.attach(ctx, "token"); err == nil {
