@@ -12,7 +12,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 6 个提交 |
+| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 8 个提交 |
 | `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
 
@@ -28,6 +28,8 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `daemon: report linux as the container OS on android` | 新常量 `daemon/internal/platform.OS`：Android 上为 `linux`，其余平台为 `runtime.GOOS`；info、version、镜像平台匹配、拉取、导入、commit、构建与 stats 改用它 | 容器和镜像都是 Linux 的；`runtime.GOOS` 在 Android 上是 `android`，客户端与镜像索引都不认识 |
 | `libnetwork: run container networks through the embedder on android` | 只内建 host 与 null 驱动，`libnetwork.SetDrivers` 注册调用方的驱动，overlay 驱动不编译；`osl.Namespace` 不持有内核对象，`osl.SetNetwork` 设置的 `Network` 按 task 进程打开网络命名空间，Namespace 把网卡移入、按 Linux 规则命名、加路由并经它读网卡计数，默认 Namespace 代表 dockerd 自己的网络；内嵌 DNS 在 dockerd 的网络里监听，`Redirect` 把 task 发往 `127.0.0.11:53` 的流量转过来，`Dial` 从 task 或调用方的网络连接外部与宿主的服务器；`resolvconf.SetPath` 指定 dockerd 的 resolv.conf；`ns.NlHandle` 不再 panic，缺省 bridge 从地址池取子网；跳过 DOCKER-USER 链，sysinfo 报告 IPv4 转发已开启 | App 没有 netlink、iptables 与网络命名空间；容器的网络栈是 Sentry 的 netstack，dockerd 的网络属于调用方，与 rootless Docker 的网络属于 RootlessKit 的命名空间相同。sandbox 里的 bridge、在 sandbox 里创建的网卡与网卡 sysctl 仍返回 NotImplemented，见[容器网络](overview.md#容器网络) |
 | `daemon: read container processes and machine stats on android` | `ContainerTop` 不执行 `ps`，按运行时在 task 进程列表 info 里给出的 `ps -ef` 各列（`google.protobuf.Struct`）输出，其他 ps 参数报 InvalidParameter；系统 CPU 时间取开机时钟乘在线 CPU 数；读取 `/proc/meminfo` 的条件加入 Android | 容器的进程在运行时的内核里，宿主的 ps 看不到；App 读不到 `/proc/stat`，它的合计同样随时间按在线 CPU 数增长，CPU 百分比只用两次采样之差；上游只在 GOOS 为 linux 时读 meminfo，没有内存限制时上限变成 16 EiB |
+| `sysinfo: report runtime cgroup capabilities on android` | `pkg/sysinfo` 的 Linux 实现加上 `!android`（共享 cpuset 解析），新的 `sysinfo_android.go` 直接报告运行时提供的 cgroup 能力（memory limit/reservation、cpu shares/cfs、cpuset、pids limit、cgroup namespaces）与网络转发 | App 读不到宿主的 cgroup 层次；容器的 cgroup 由 Sentry 内的 gVisor `cgroupfs` 提供，否则 `docker info` 报缺限额支持，且 `docker run`/`update` 拒绝资源参数 |
+| `libcontainerd: reuse existing checkpoint content blob on android` | `writeContent` 在 Android 上遇到 `writer.Commit` 返回 `AlreadyExists` 时刷新 `containerd.io/gc.root` 标签并复用已有 blob | `docker checkpoint create` 在解包后只删掉临时镜像、blob 待异步 GC 回收；紧接着 `docker start --checkpoint` 重新归档出同一 SHA-256 时上游 `Commit` 会报 `already exists` |
 
 ## platforms 补丁
 

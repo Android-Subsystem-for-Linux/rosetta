@@ -71,9 +71,10 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 | 方法 | 参数与结果 |
 |---|---|
 | Create | containerID、specJSON（task 的 OCI spec 加上[网络 annotation](../engine/overview.md#容器网络)）、rootfs（编码的 hosted `Rootfs`，即 task 的 snapshot mount 列表）；返回 Sentry PID |
-| Start | containerID 与 stdin/stdout/stderr 三个 FD（int64），FD 归 Kotlin，用 `adoptFd` 接管；返回 Sentry PID |
+| Start / Restore | containerID 与 stdin/stdout/stderr 三个 FD（int64），FD 归 Kotlin，用 `adoptFd` 接管；`Restore` 另传 checkpoint 目录路径，调用 `ISentry.restore`；均返回 Sentry PID |
 | Signal / SignalForeground | containerID、signal、all（`Signal` 是否发给全部进程；`SignalForeground` 发给控制终端前台进程组） |
-| Pause / Resume / Delete | containerID |
+| Pause / Resume / Checkpoint / Delete | containerID；`Checkpoint` 另传目录路径与 `leaveRunning`，转发 `ISentry.checkpoint` |
+| WriteCgroupControl | containerID、controller、groupPath、name、value，转发 `ISentry.writeCgroupControl` |
 | AddNetworkInterface | containerID、link（int64 FD，归 Kotlin）、config（编码的 hosted `NetworkInterface`），转发 [`ISentry.addNetworkInterface`](../runtime/kernel-capabilities.md#加入的网卡) |
 | RemoveNetworkInterface | containerID、网卡名 |
 | AddRoute / RemoveRoute | containerID、route（编码的 hosted `Route`） |

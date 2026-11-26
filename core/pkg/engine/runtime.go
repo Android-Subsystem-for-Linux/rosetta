@@ -69,9 +69,6 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if err != nil {
 		return nil, err
 	}
-	if opts.Checkpoint != "" {
-		return nil, fmt.Errorf("task %s: restoring a checkpoint: %w", taskID, errdefs.ErrNotImplemented)
-	}
 	spec, err := sentrySpec(opts.Spec.GetValue())
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
@@ -89,15 +86,17 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		consoleSize = spec.Process.ConsoleSize
 	}
 	t := &task{
-		runtime:   rt,
-		namespace: namespace,
-		id:        taskID,
-		container: containerID(namespace, taskID),
-		io:        opts.IO,
-		limits:    specLimits(spec),
-		status:    runtime.CreatedStatus,
-		exited:    make(chan struct{}),
-		execs:     make(map[string]*execProcess),
+		runtime:          rt,
+		namespace:        namespace,
+		id:               taskID,
+		container:        containerID(namespace, taskID),
+		io:               opts.IO,
+		checkpoint:       opts.Checkpoint,
+		removeCheckpoint: opts.Checkpoint != "" && !opts.RestoreFromPath,
+		limits:           specLimits(spec),
+		status:           runtime.CreatedStatus,
+		exited:           make(chan struct{}),
+		execs:            make(map[string]*execProcess),
 	}
 	rt.mu.Lock()
 	if _, ok := rt.tasks[t.container]; ok {
@@ -108,6 +107,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	rt.mu.Unlock()
 	if err := t.create(encoded, rootfs, consoleSize); err != nil {
 		rt.remove(t)
+		t.cleanupCheckpoint()
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	rt.publish(ctx, runtime.TaskCreateEventTopic, &eventstypes.TaskCreate{
@@ -192,6 +192,7 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	rt.remove(t)
 	exit := t.exitOrNow()
 	t.closePTY()
+	t.cleanupCheckpoint()
 	rt.publish(ctx, runtime.TaskDeleteEventTopic, &eventstypes.TaskDelete{
 		ContainerID: taskID,
 		Pid:         exit.Pid,

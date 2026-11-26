@@ -44,6 +44,13 @@ type Host interface {
 	SignalForeground(containerID string, signal int32) error
 	Pause(containerID string) error
 	Resume(containerID string) error
+	// Checkpoint saves the running container kernel into imagePath.
+	Checkpoint(containerID, imagePath string, leaveRunning bool) error
+	// Restore rebuilds the container kernel from imagePath with the given stdio
+	// and returns the Sentry PID.
+	Restore(containerID, imagePath string, stdin, stdout, stderr int64) (int64, error)
+	// WriteCgroupControl writes a cgroup control file of the container.
+	WriteCgroupControl(containerID, controller, groupPath, name, value string) error
 	// Delete stops the container if needed and removes it.
 	Delete(containerID string) error
 	// AddNetworkInterface adds an Ethernet interface on link to the initial
@@ -138,6 +145,22 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	}
 	log.L.Logger.AddHook(logHook{})
 	run := filepath.Join(root, "run")
+	// containerd's tasks service stages checkpoints under XDG_RUNTIME_DIR and
+	// moby creates temporary directories under TMPDIR; Android's default temp
+	// directory is not writable by an app.
+	tmpDir := filepath.Join(run, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		_ = files.Close()
+		return nil, fmt.Errorf("engine: creating %s: %w", tmpDir, err)
+	}
+	if err := os.Setenv("TMPDIR", tmpDir); err != nil {
+		_ = files.Close()
+		return nil, fmt.Errorf("engine: setting TMPDIR: %w", err)
+	}
+	if err := os.Setenv("XDG_RUNTIME_DIR", run); err != nil {
+		_ = files.Close()
+		return nil, fmt.Errorf("engine: setting XDG_RUNTIME_DIR: %w", err)
+	}
 	// The daemon's network resolves names through the DNS of its gateway:
 	// Android has no /etc/resolv.conf, and RootlessKit likewise gives rootless
 	// Docker the resolv.conf of its network namespace.
@@ -161,6 +184,8 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		"--host", "unix://" + filepath.Join(run, "docker.sock"),
 		// An app cannot run a separate containerd.
 		"--feature", "embedded-containerd=true",
+		// Enables the checkpoint API routes backed by Sentry checkpoint/restore.
+		"--experimental",
 		// There is no docker-proxy binary: the bridge driver publishes ports
 		// itself.
 		"--userland-proxy=false",

@@ -47,9 +47,9 @@ engine 的状态在 `<dataDir>/engine/`。`files/` 是容器看到的宿主数�
 | `daemon.json` | 用户的 daemon 配置，首次启动写入 `{}`，之后不覆盖。`registry-mirrors`、`insecure-registries` 等支持上游的 live reload：向 engine 进程发 SIGHUP 后生效 |
 | `containerd.d/00-rosetta.toml` | 每次启动重写的 containerd 配置片段：要求 task 运行时、differ `rosetta` 与 overlayfs snapshotter 加载成功，diff 服务默认用 `rosetta`；dockerd 先合并它再合并用户配置 |
 | `docker/` | data-root：containerd 的 content store、bolt 元数据与 snapshot 层目录 |
-| `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd 的 socket 与插件状态，以及每次启动写入的 [engine 网络的 resolv.conf](#内嵌-dns) |
+| `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd 的 socket 与插件状态、checkpoint 与临时目录（`XDG_RUNTIME_DIR` 指向 `run/`、`TMPDIR` 指向 `run/tmp/`），以及每次启动写入的 [engine 网络的 resolv.conf](#内嵌-dns) |
 
-dockerd 的固定参数是 `--feature embedded-containerd=true` 与 `--userland-proxy=false`：App 不能运行独立的 containerd，也没有 docker-proxy 程序，发布端口由 bridge 驱动在进程内代理，见[端口发布](#端口发布)。`iptables`、`ip6tables`、`ip-masq` 等网络选项保持上游缺省，含义见[容器网络](#容器网络)。
+dockerd 的固定参数是 `--feature embedded-containerd=true`、`--experimental` 与 `--userland-proxy=false`：App 不能运行独立的 containerd，`--experimental` 打开 checkpoint API 路由；也没有 docker-proxy 程序，发布端口由 bridge 驱动在进程内代理，见[端口发布](#端口发布)。`iptables`、`ip6tables`、`ip-masq` 等网络选项保持上游缺省，含义见[容器网络](#容器网络)。
 
 App 进程的 seccomp 对 mount(2) 与 umount2(2) 直接终止进程。dockerd 里的挂载都经 `moby/sys/mount` 与 `unix_noeintr` 的 [Android 实现](fork.md#sys-补丁)：卸载按目标不是挂载点处理，挂载返回 EPERM。`libgojni.so` 以 `exclude_graphdriver_btrfs`、`exclude_graphdriver_fuseoverlayfs`、`exclude_graphdriver_overlay2`、`exclude_graphdriver_zfs` 构建，这些 graphdriver 要在宿主 mount；镜像与容器层走 containerd 的 snapshotter，只有 vfs graphdriver 保留。
 
@@ -78,7 +78,7 @@ docker context use rosetta             # 或者设为当前 context
 | 插件 | 来源 | 作用 |
 |---|---|---|
 | overlayfs snapshotter | `core/pkg/engine/snapshotter.go`，包装上游的 overlay snapshotter | 每层一个目录；容器的 mount 是 `overlay` 加 `lowerdir`/`upperdir`，宿主不执行它。布局、元数据与异步删除都是上游的；只替换清理：层目录保留镜像目录的 mode，App 没有 CAP_DAC_OVERRIDE，上游的 `os.RemoveAll` 删不空只读目录，这里改由 decorfs 的 `RemoveAll` 删除，缺少的属主权限由 decorfs 补上，模拟硬链接的承载对象随之释放 |
-| differ `rosetta` | `core/pkg/engine/differ.go` | 上游的 walking differ 要在宿主 mount snapshot；这里取 snapshot 的可写目录，解压、解密后按 OCI 层格式写入。`Compare`（生成新层）返回 `ErrNotImplemented` |
+| differ `rosetta` | `core/pkg/engine/differ.go` | 上游的 walking differ 要在宿主 mount snapshot；这里 `Apply` 取 snapshot 的可写目录解压写入，`Compare` 把新增的单层目录经 decorfs 导出为 OCI 层 tar 并写入 content store（附 `containerd.io/uncompressed` diffID 标签），支撑 `docker commit` 与 containerd 的 checkpoint 层导出 |
 | task 运行时 `task` | `core/pkg/engine/runtime.go`、`task.go` | 替代 runtime v2 的 shim 管理器，把 task API 映射到子 Sentry 的 `ISentry` |
 
 ## 解层
@@ -104,8 +104,9 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 | task API | 映射 |
 |---|---|
 | Create | dockerd 创建的 stdio FIFO 在此打开（与 shim 相同）；`-t` 时在宿主 `/dev/ptmx` 分配 PTY 并把副端交给 Sentry 作为控制终端（0/1/2 共用同一 `host.TTYFileDescription`），同时建立主端与 FIFO 间的转发。OCI spec 补上[网络 annotation](#容器网络)与 [host-uds annotation](#docker-api)，snapshot 的 mount 列表编码为 hosted `Rootfs`，经 `Host.Create` 以 `IWorkerHost.spawn` 创建 Sentry 子进程并调用 `ISentry.initialize`。task 从此时起以 Sentry PID 为 PID，与 runc 的 init 进程相同：libnetwork 在启动前按它找到容器的网络命名空间 |
-| Start | 三个 stdio FD（`-t` 时为 PTY 副端的三份复制）交给 `Host.Start`，返回的 Sentry PID 作为 task 的 PID；`-t` 时开始转发主端与 FIFO，并在宿主 termios 打开 `ISIG` 时把 `VINTR`/`VQUIT`/`VSUSP` 转发为前台进程组的 `SIGINT`/`SIGQUIT`/`SIGTSTP` |
+| Start | 三个 stdio FD（`-t` 时为 PTY 副端的三份复制）交给 `Host.Start`（带 checkpoint 时改为 `Host.Restore` 从 `checkpoint.img` 恢复内核并清理临时解包目录），返回的 Sentry PID 作为 task 的 PID；`-t` 时开始转发主端与 FIFO，并在宿主 termios 打开 `ISIG` 时把 `VINTR`/`VQUIT`/`VSUSP` 转发为前台进程组的 `SIGINT`/`SIGQUIT`/`SIGTSTP` |
 | ResizePty / CloseIO | `-t` 时在主端执行 `TIOCSWINSZ` 并经 `SignalForeground` 向终端前台进程组发送 `SIGWINCH`；`CloseIO` 关闭终端的 stdin FIFO 读端 |
+| Checkpoint / Update | `Checkpoint` 解码 `runcoptions.CheckpointOptions` 并调用 `ISentry.checkpoint`，非 `--leave-running` 时等容器 init 退出后再返回，避免紧随其后的 restore 竞态；`Update` 解码 `specs.LinuxResources`，经 `ISentry.writeCgroupControl` 写入容器 cgroup 控制文件（memory、cpu、cpuset、pids）并刷新 `Stats` 的上限 |
 | Kill / Pause / Resume / Delete | 转发到 `ISentry` 的对应方法，Delete 用 `IWorkerHost.stop` 停止 Sentry；已退出的 task 被 Kill 时返回 `ErrNotFound` |
 | 退出 | `ISentryListener.onExit` 经 `Daemon.containerExited` 记录退出码并唤醒 Wait |
 | engine 重启 | task 只在 engine 进程的内存中。engine 死亡时它的 Sentry 被 Supervisor 级联停止；重启后的 dockerd 看到 task 都不在，把容器记为已退出并按重启策略处理，与没有 live-restore 的 dockerd 重启相同，见 [Worker 生命周期](../workers/lifecycle.md#engine-重启) |
@@ -200,6 +201,6 @@ Android 没有 `/etc/resolv.conf`。engine 每次启动把 engine 网络的 reso
 | 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |
 | exec、top、stats、`-t` | 均可用；`run -it`、`exec -it`、终端窗口调整与 `Ctrl-C`/`Ctrl-Z`/`Ctrl-\` 均经宿主 PTY 与前台进程组信号工作。`docker stats` 的 CPU 百分比要用整机 CPU 时间，App 读不到 `/proc/stat`，dockerd 改用开机时钟乘在线 CPU 数，两次采样之差与 `/proc/stat` 的合计相同 |
 | `-u <用户名>` 与镜像的 `USER <用户名>` | `run` 与 `exec` 都由 dockerd 在宿主读容器的 `/etc/passwd` 与 `/etc/group` 解析用户名，宿主上的容器根目录只有可写层，镜像层里的文件不可见，报 `unable to find user`；数字 UID/GID 可用 |
-| update、checkpoint | task 运行时返回 `ErrNotImplemented` |
+| update、checkpoint、commit | 均可用：`docker update` 更新运行中容器的 Sentry cgroup 控制文件（`pids.max` 在 gVisor 内核强制拦截 `fork`/`clone`，内存与 CPU 控制文件供容器内读取与 `docker stats` 汇报）；`docker checkpoint create`/`ls`/`rm` 与 `docker start --checkpoint` 经 Sentry checkpoint/restore 恢复运行状态；`docker commit` 经 differ `Compare` 把可写层导出为新镜像层 |
 | `docker build` | 没有 RUN 的步骤可用，RUN 报执行器未实现 |
-| commit、export、cp | differ 的 `Compare` 与宿主侧的合并视图未实现 |
+| export、cp | 宿主侧合并视图与运行中容器 tar 读写未实现 |

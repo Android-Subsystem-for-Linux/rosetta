@@ -5,6 +5,7 @@ package boot
 import (
 	"fmt"
 	"math"
+	"path"
 	"strconv"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/shim"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/sentry/control"
 	"gvisor.dev/gvisor/pkg/sentry/control/controlapi"
 	"gvisor.dev/gvisor/pkg/sentry/devices/memdev"
@@ -32,6 +34,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/usermem"
 )
 
 func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType *decorfs.FilesystemType) (*binfmt.Registry, error) {
@@ -92,6 +95,12 @@ func (r *Runtime) initCgroups() error {
 			switch ctrl {
 			case kernel.CgroupControllerCPU:
 				if cpu := resources.CPU; cpu != nil {
+					if cpu.Shares != nil && *cpu.Shares > 0 {
+						if *cpu.Shares > math.MaxInt64 {
+							return fmt.Errorf("boot: cgroup CPU shares exceeds int64")
+						}
+						defaults["cpu.shares"] = int64(*cpu.Shares)
+					}
 					if cpu.Quota != nil && *cpu.Quota > 0 {
 						defaults["cpu.cfs_quota_us"] = *cpu.Quota
 					}
@@ -103,8 +112,13 @@ func (r *Runtime) initCgroups() error {
 					}
 				}
 			case kernel.CgroupControllerMemory:
-				if memory := resources.Memory; memory != nil && memory.Limit != nil && *memory.Limit > 0 {
-					defaults["memory.limit_in_bytes"] = *memory.Limit
+				if memory := resources.Memory; memory != nil {
+					if memory.Limit != nil && *memory.Limit > 0 {
+						defaults["memory.limit_in_bytes"] = *memory.Limit
+					}
+					if memory.Reservation != nil && *memory.Reservation > 0 {
+						defaults["memory.soft_limit_in_bytes"] = *memory.Reservation
+					}
 				}
 			}
 		}
@@ -154,6 +168,19 @@ func (r *Runtime) WriteCgroupControl(controller, groupPath, name, value string) 
 	if err := r.requireRunningLocked(); err != nil {
 		return err
 	}
+	return r.writeCgroupControlLocked(controller, groupPath, name, value)
+}
+
+func (r *Runtime) writeCgroupControlLocked(controller, groupPath, name, value string) error {
+	// gVisor's cgroupInode.WriteControl only accepts stubControllerFile
+	// (cpu.*, memory.*) and rejects newControllerWritableFile controls such as
+	// pids.max and cpuset.cpus. Writing through the internal controller mount
+	// reaches every writable cgroup v1 control file via VFS.
+	if !r.Kernel.Cgroup2FS().EverMounted() {
+		if cm := r.Kernel.GetCgroupMount(controller); cm != nil {
+			return r.writeCgroupV1FileLocked(cm, controller, groupPath, name, value)
+		}
+	}
 	cgroups := control.Cgroups{Kernel: r.Kernel}
 	file := controlapi.CgroupControlFile{Controller: controller, Path: groupPath, Name: name}
 	request := &controlapi.CgroupsWriteArgs{Args: []controlapi.CgroupsWriteArg{{File: file, Value: value}}}
@@ -163,6 +190,29 @@ func (r *Runtime) WriteCgroupControl(controller, groupPath, name, value string) 
 	}
 	if err := results.Results[0].AsError(); err != nil {
 		return fmt.Errorf("boot: 写入容器 %q 的 cgroup %q %q %q: %w", r.ID, controller, groupPath, name, err)
+	}
+	return nil
+}
+
+func (r *Runtime) writeCgroupV1FileLocked(cm *kernel.CgroupMount, controller, groupPath, name, value string) error {
+	ctx := r.Kernel.SupervisorContext()
+	root := vfs.MakeVirtualDentry(cm.Mount, cm.Root)
+	pop := &vfs.PathOperation{
+		Root:  root,
+		Start: root,
+		Path:  fspath.Parse(path.Join("/", groupPath, name)),
+	}
+	fd, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, pop, &vfs.OpenOptions{Flags: linux.O_WRONLY})
+	if err != nil {
+		return fmt.Errorf("boot: 写入容器 %q 的 cgroup %q %q %q: %w", r.ID, controller, groupPath, name, err)
+	}
+	defer fd.DecRef(ctx)
+	n, err := fd.Write(ctx, usermem.BytesIOSequence([]byte(value)), vfs.WriteOptions{})
+	if err != nil {
+		return fmt.Errorf("boot: 写入容器 %q 的 cgroup %q %q %q: %w", r.ID, controller, groupPath, name, err)
+	}
+	if n != int64(len(value)) {
+		return fmt.Errorf("boot: 写入容器 %q 的 cgroup %q %q %q: short write (%d/%d)", r.ID, controller, groupPath, name, n, len(value))
 	}
 	return nil
 }

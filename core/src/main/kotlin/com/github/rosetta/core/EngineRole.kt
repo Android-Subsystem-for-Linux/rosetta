@@ -155,6 +155,37 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun resume(containerID: String) = sentry(containerID).resume()
 
+        override fun checkpoint(containerID: String, imagePath: String, leaveRunning: Boolean) =
+            sentry(containerID).checkpoint(imagePath, leaveRunning)
+
+        override fun restore(
+            containerID: String,
+            imagePath: String,
+            stdin: Long,
+            stdout: Long,
+            stderr: Long,
+        ): Long {
+            val stdio = longArrayOf(stdin, stdout, stderr)
+                .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
+                .toTypedArray()
+            try {
+                val sentry = sentry(containerID)
+                sentry.restore(imagePath, stdio)
+                return sentry.state().pid.toLong()
+            } finally {
+                // Binder hands copies to the Sentry; these are this side's.
+                stdio.forEach(ParcelFileDescriptor::close)
+            }
+        }
+
+        override fun writeCgroupControl(
+            containerID: String,
+            controller: String,
+            groupPath: String,
+            name: String,
+            value: String,
+        ) = sentry(containerID).writeCgroupControl(controller, groupPath, name, value)
+
         override fun delete(containerID: String) {
             val child = running[containerID] ?: error("No container $containerID")
             stop(child)

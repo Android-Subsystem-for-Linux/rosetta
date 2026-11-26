@@ -49,10 +49,13 @@ func (t *task) Stats(context.Context) (*types.Any, error) {
 	if err := proto.Unmarshal(encoded, &sample); err != nil {
 		return nil, fmt.Errorf("task %s: stats: %w", t.id, err)
 	}
+	t.mu.Lock()
+	limits := t.limits
+	t.mu.Unlock()
 	return typeurl.MarshalAnyToProto(&statsv2.Metrics{
 		CPU:    &statsv2.CPUStat{UsageUsec: sample.GetCpuUsageNanos() / 1000},
-		Memory: &statsv2.MemoryStat{Usage: sample.GetMemoryUsageBytes(), UsageLimit: t.limits.memory},
-		Pids:   &statsv2.PidsStat{Current: sample.GetPidsCurrent(), Limit: t.limits.pids},
+		Memory: &statsv2.MemoryStat{Usage: sample.GetMemoryUsageBytes(), UsageLimit: limits.memory},
+		Pids:   &statsv2.PidsStat{Current: sample.GetPidsCurrent(), Limit: limits.pids},
 	})
 }
 

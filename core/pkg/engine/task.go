@@ -3,16 +3,21 @@ package engine
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	eventstypes "github.com/containerd/containerd/api/events"
+	runcoptions "github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/runtime"
+	_ "github.com/containerd/containerd/v2/pkg/oci" // Registers specs.LinuxResources with typeurl.
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/typeurl/v2"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
@@ -22,12 +27,14 @@ import (
 // is the container's init; the stdio FIFOs that dockerd created are opened at
 // creation, as a shim opens them, and handed to the container at start.
 type task struct {
-	runtime   *taskRuntime
-	namespace string
-	id        string
-	container string
-	io        runtime.IO
-	limits    limits
+	runtime          *taskRuntime
+	namespace        string
+	id               string
+	container        string
+	io               runtime.IO
+	checkpoint       string
+	removeCheckpoint bool
+	limits           limits
 
 	mu     sync.Mutex
 	stdio  []int
@@ -153,7 +160,16 @@ func (t *task) Start(ctx context.Context) error {
 	stdio, pty := t.stdio, t.pty
 	t.stdio = nil
 	t.mu.Unlock()
-	pid, err := t.runtime.host.Start(t.container, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]))
+	var (
+		pid int64
+		err error
+	)
+	if t.checkpoint != "" {
+		pid, err = t.runtime.host.Restore(t.container, t.checkpoint, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]))
+		t.cleanupCheckpoint()
+	} else {
+		pid, err = t.runtime.host.Start(t.container, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]))
+	}
 	if err != nil {
 		if pty != nil {
 			pty.close()
@@ -282,14 +298,127 @@ func (t *task) closePTY() {
 	}
 }
 
-func (t *task) Checkpoint(context.Context, string, *types.Any) error {
-	return t.unsupported("checkpoint")
+func (t *task) cleanupCheckpoint() {
+	if t.removeCheckpoint && t.checkpoint != "" {
+		_ = os.RemoveAll(t.checkpoint)
+	}
 }
 
-func (t *task) Update(context.Context, *types.Any, map[string]string) error {
-	return t.unsupported("updating resources")
+func (t *task) Checkpoint(ctx context.Context, path string, opts *types.Any) error {
+	leaveRunning := false
+	if opts != nil {
+		v, err := typeurl.UnmarshalAny(opts)
+		if err != nil {
+			return fmt.Errorf("task %s: decoding checkpoint options: %w", t.id, err)
+		}
+		if cpOpts, ok := v.(*runcoptions.CheckpointOptions); ok {
+			leaveRunning = !cpOpts.Exit
+		}
+	}
+	if err := t.runtime.host.Checkpoint(t.container, path, leaveRunning); err != nil {
+		return fmt.Errorf("task %s: checkpoint: %w", t.id, err)
+	}
+	if !leaveRunning {
+		// Wait until init's exit event has been observed so an immediate
+		// restore does not race with stopping the container.
+		select {
+		case <-t.exited:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
-func (t *task) unsupported(operation string) error {
-	return fmt.Errorf("task %s: %s: %w", t.id, operation, errdefs.ErrNotImplemented)
+func (t *task) Update(_ context.Context, resources *types.Any, _ map[string]string) error {
+	if resources == nil {
+		return nil
+	}
+	v, err := typeurl.UnmarshalAny(resources)
+	if err != nil {
+		return fmt.Errorf("task %s: decoding update resources: %w", t.id, err)
+	}
+	res, ok := v.(*specs.LinuxResources)
+	if !ok {
+		return fmt.Errorf("task %s: unsupported update resources %T: %w", t.id, v, errdefs.ErrInvalidArgument)
+	}
+	return t.applyResources(res)
+}
+
+func (t *task) applyResources(res *specs.LinuxResources) error {
+	group := "/" + t.container
+	write := func(controller, name, value string) error {
+		return t.runtime.host.WriteCgroupControl(t.container, controller, group, name, value)
+	}
+	if mem := res.Memory; mem != nil {
+		if mem.Limit != nil {
+			limit := *mem.Limit
+			val := strconv.FormatInt(limit, 10)
+			statsLimit := uint64(limit)
+			if limit <= 0 {
+				val = strconv.FormatInt(math.MaxInt64, 10)
+				statsLimit = math.MaxUint64
+			}
+			if err := write("memory", "memory.limit_in_bytes", val); err != nil {
+				return fmt.Errorf("task %s: updating memory limit: %w", t.id, err)
+			}
+			t.mu.Lock()
+			t.limits.memory = statsLimit
+			t.mu.Unlock()
+		}
+		if mem.Reservation != nil {
+			val := strconv.FormatInt(*mem.Reservation, 10)
+			if *mem.Reservation <= 0 {
+				val = strconv.FormatInt(math.MaxInt64, 10)
+			}
+			if err := write("memory", "memory.soft_limit_in_bytes", val); err != nil {
+				return fmt.Errorf("task %s: updating memory reservation: %w", t.id, err)
+			}
+		}
+	}
+	if cpu := res.CPU; cpu != nil {
+		if cpu.Shares != nil {
+			if err := write("cpu", "cpu.shares", strconv.FormatUint(*cpu.Shares, 10)); err != nil {
+				return fmt.Errorf("task %s: updating cpu shares: %w", t.id, err)
+			}
+		}
+		if cpu.Period != nil {
+			if err := write("cpu", "cpu.cfs_period_us", strconv.FormatUint(*cpu.Period, 10)); err != nil {
+				return fmt.Errorf("task %s: updating cpu period: %w", t.id, err)
+			}
+		}
+		if cpu.Quota != nil {
+			if err := write("cpu", "cpu.cfs_quota_us", strconv.FormatInt(*cpu.Quota, 10)); err != nil {
+				return fmt.Errorf("task %s: updating cpu quota: %w", t.id, err)
+			}
+		}
+		if cpu.Cpus != "" {
+			if err := write("cpuset", "cpuset.cpus", cpu.Cpus); err != nil {
+				return fmt.Errorf("task %s: updating cpuset.cpus: %w", t.id, err)
+			}
+		}
+		if cpu.Mems != "" {
+			if err := write("cpuset", "cpuset.mems", cpu.Mems); err != nil {
+				return fmt.Errorf("task %s: updating cpuset.mems: %w", t.id, err)
+			}
+		}
+	}
+	if pids := res.Pids; pids != nil && pids.Limit != nil {
+		// gVisor's cgroupfs pidsMaxData.WriteBackground checks the full 4 KiB
+		// scratch buffer against "max" and rejects it with EINVAL; writing
+		// PID_MAX_LIMIT (4 Mi) removes the effective limit without modifying gVisor.
+		val := strconv.Itoa(4 * 1024 * 1024)
+		statsLimit := uint64(math.MaxUint64)
+		if *pids.Limit > 0 {
+			val = strconv.FormatInt(*pids.Limit, 10)
+			statsLimit = uint64(*pids.Limit)
+		}
+		if err := write("pids", "pids.max", val); err != nil {
+			return fmt.Errorf("task %s: updating pids limit: %w", t.id, err)
+		}
+		t.mu.Lock()
+		t.limits.pids = statsLimit
+		t.mu.Unlock()
+	}
+	return nil
 }

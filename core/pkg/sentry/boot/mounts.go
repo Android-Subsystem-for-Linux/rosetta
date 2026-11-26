@@ -5,6 +5,7 @@ package boot
 import (
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
@@ -335,6 +336,35 @@ func (r *Runtime) mountCgroups(mns *vfs.MountNamespace, mount specs.Mount, id st
 		target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(destination)}
 		if err := fs.BindAt(ctx, r.SetupCreds, source, target, false); err != nil {
 			return fmt.Errorf("boot: bind cgroup %s: %w", ctrl, err)
+		}
+	}
+	return r.applyInitialCgroupControlsLocked(id)
+}
+
+// applyInitialCgroupControlsLocked configures per-container controls that
+// cgroupfs does not populate from root DefaultControlValues (pids.max is only
+// present on child cgroups, and cpuset initializes from host core count).
+func (r *Runtime) applyInitialCgroupControlsLocked(id string) error {
+	if r.Spec.Linux == nil || r.Spec.Linux.Resources == nil {
+		return nil
+	}
+	groupPath := "/" + id
+	resources := r.Spec.Linux.Resources
+	if resources.Pids != nil && resources.Pids.Limit != nil && *resources.Pids.Limit > 0 {
+		if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerPIDs), groupPath, "pids.max", strconv.FormatInt(*resources.Pids.Limit, 10)); err != nil {
+			return err
+		}
+	}
+	if cpu := resources.CPU; cpu != nil {
+		if cpu.Cpus != "" {
+			if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerCPUSet), groupPath, "cpuset.cpus", cpu.Cpus); err != nil {
+				return err
+			}
+		}
+		if cpu.Mems != "" {
+			if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerCPUSet), groupPath, "cpuset.mems", cpu.Mems); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
