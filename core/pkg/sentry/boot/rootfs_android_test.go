@@ -12,10 +12,14 @@ import (
 	"github.com/LukeXeon/rosetta/core/assets"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
@@ -245,4 +249,135 @@ func layerMount(t *testing.T, r *Runtime, dir string) *vfs.Mount {
 		t.Fatal(err)
 	}
 	return mount
+}
+
+func readTranslatedPrefix(t *testing.T, ctx context.Context, mappable memmap.Mappable, length int) (memmap.File, string) {
+	t.Helper()
+	r := memmap.MappableRange{Start: 0, End: 4096}
+	translations, err := mappable.Translate(ctx, r, r, hostarch.Read)
+	if err != nil || len(translations) != 1 {
+		t.Fatalf("translate: %v err=%v", translations, err)
+	}
+	mappedFile := translations[0].File
+	fr := translations[0].FileRange()
+	mappedFile.IncRef(fr, 0)
+	defer mappedFile.DecRef(fr)
+	fd, err := mappedFile.DataFD(fr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping, err := unix.Mmap(fd, 0, 4096, unix.PROT_READ, unix.MAP_SHARED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Munmap(mapping) }()
+	return mappedFile, string(mapping[:length])
+}
+
+func mapOverlayFile(t *testing.T, ctx context.Context, g *guestFS, name string, ar hostarch.AddrRange) (memmap.Mappable, func()) {
+	t.Helper()
+	file, err := g.r.Kernel.VFS().OpenAt(ctx, g.r.SetupCreds, g.path(name), &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := memmap.MMapOpts{Length: uint64(ar.Length()), MaxPerms: hostarch.ReadExecute, Perms: hostarch.ReadExecute, Private: true}
+	if err := file.ConfigureMMap(ctx, &opts); err != nil {
+		file.DecRef(ctx)
+		t.Fatal(err)
+	}
+	space := &decorFSProbeMappingSpace{}
+	if err := opts.Mappable.AddMapping(ctx, space, ar, 0, false); err != nil {
+		opts.MappingIdentity.DecRef(ctx)
+		file.DecRef(ctx)
+		t.Fatal(err)
+	}
+	return opts.Mappable, func() {
+		opts.Mappable.RemoveMapping(ctx, space, ar, 0, false)
+		opts.MappingIdentity.DecRef(ctx)
+		file.DecRef(ctx)
+	}
+}
+
+// TestCopyUpMappedLowerFile verifies that copying up a memory-mapped lower
+// regular file (such as ld-linux during dpkg backup linking or chmod) opens the
+// upper decorfs file read-write so ConfigureMMap switches the mapping instead
+// of failing with ENODEV.
+func TestCopyUpMappedLowerFile(t *testing.T) {
+	const ldData = "ld-linux-payload"
+	const libcData = "libc-payload"
+	lower := writeLayer(t, map[string]string{
+		"lib/ld.so":   ldData,
+		"lib/libc.so": libcData,
+	})
+	if err := os.Chmod(filepath.Join(lower, "lib/ld.so"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(lower, "lib/libc.so"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	upper := t.TempDir()
+	spec := &specs.Spec{
+		Version: "1.0.2",
+		Process: &specs.Process{User: specs.User{UID: 0, GID: 0}, Cwd: "/", Args: []string{"/bin/true"}},
+		Root:    &specs.Root{Path: "/unused"},
+	}
+	rootfs := &hostedpb.Rootfs{Mounts: []*hostedpb.Mount{{
+		Type: "overlay", Source: "overlay",
+		Options: []string{"index=off", "workdir=" + t.TempDir(), "upperdir=" + upper, "lowerdir=" + lower},
+	}}}
+	sources, err := SourcesForSpec(spec, rootfs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if err := runtime.Stage("overlay-mmap-copyup", bootProbeStdio(t)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
+	g := &guestFS{t: t, r: runtime, root: runtime.rootMount.Root(ctx)}
+	defer g.root.DecRef(ctx)
+	vfsObj := runtime.Kernel.VFS()
+
+	ldMap, cleanupLD := mapOverlayFile(t, ctx, g, "/lib/ld.so", hostarch.AddrRange{Start: 0x1000, End: 0x2000})
+	defer cleanupLD()
+	lowerLDFile, got := readTranslatedPrefix(t, ctx, ldMap, len(ldData))
+	if got != ldData {
+		t.Fatalf("lower ld.so data: %q", got)
+	}
+	if err := vfsObj.LinkAt(ctx, runtime.SetupCreds, g.path("/lib/ld.so"), g.path("/lib/ld.so.dpkg-tmp")); err != nil {
+		t.Fatalf("LinkAt mapped lower file failed: %v", err)
+	}
+	if content, err := g.read("/lib/ld.so.dpkg-tmp"); err != nil || content != ldData {
+		t.Fatalf("linked backup content: %q %v", content, err)
+	}
+	upperLDFile, got := readTranslatedPrefix(t, ctx, ldMap, len(ldData))
+	if got != ldData {
+		t.Fatalf("upper ld.so data after copy-up: %q", got)
+	}
+	if upperLDFile == lowerLDFile {
+		t.Fatal("overlay mapping did not switch from lower file to upper file on copy-up")
+	}
+
+	libcMap, cleanupLibc := mapOverlayFile(t, ctx, g, "/lib/libc.so", hostarch.AddrRange{Start: 0x3000, End: 0x4000})
+	defer cleanupLibc()
+	lowerLibcFile, got := readTranslatedPrefix(t, ctx, libcMap, len(libcData))
+	if got != libcData {
+		t.Fatalf("lower libc.so data: %q", got)
+	}
+	if err := vfsObj.SetStatAt(ctx, runtime.SetupCreds, g.path("/lib/libc.so"), &vfs.SetStatOptions{
+		Stat: linux.Statx{Mask: linux.STATX_MODE, Mode: 0o644},
+	}); err != nil {
+		t.Fatalf("SetStatAt mapped lower file failed: %v", err)
+	}
+	upperLibcFile, got := readTranslatedPrefix(t, ctx, libcMap, len(libcData))
+	if got != libcData {
+		t.Fatalf("upper libc.so data after chmod copy-up: %q", got)
+	}
+	if upperLibcFile == lowerLibcFile {
+		t.Fatal("overlay mapping did not switch to upper file on chmod copy-up")
+	}
 }
