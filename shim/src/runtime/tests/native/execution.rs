@@ -2,7 +2,7 @@
 //! 回到调用方；相同字节的普通源码没有入口身份。
 use super::*;
 use crate::execution::ExecutionBinding;
-use sabi::{
+use shim_abi::{
     EXECUTION_ENTER, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig, ExecutionExit,
     ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments, ExecutionStateView,
 };

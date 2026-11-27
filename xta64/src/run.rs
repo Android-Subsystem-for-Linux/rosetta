@@ -11,7 +11,7 @@ use core::{
     ptr,
     sync::atomic::{Ordering, compiler_fence},
 };
-use sabi::{ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionStateView};
+use shim_abi::{ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionStateView};
 
 /// 一次 Run 的执行状态。Box64 的信号处理器可以 `siglongjmp` 回 `EmuRun` 的 jmpbuf，
 /// 从而跳过本次 `Run` 的 Rust 帧；因此这里只能放无析构的 POD 状态，不能加入需要

@@ -20,7 +20,7 @@ impl FileResource {
         }
         let execution = match kind {
             0 => None,
-            sabi::EXECUTION_RESOURCE_IMAGE => Some(super::ExecutionImage::import(&file)?),
+            shim_abi::EXECUTION_RESOURCE_IMAGE => Some(super::ExecutionImage::import(&file)?),
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

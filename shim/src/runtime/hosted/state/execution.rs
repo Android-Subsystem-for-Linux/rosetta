@@ -9,7 +9,7 @@ use crate::{
     },
     state::Frame,
 };
-use sabi::{ExecutionEvent, ExecutionExit};
+use shim_abi::{ExecutionEvent, ExecutionExit};
 use std::collections::HashMap;
 
 // x16 是 enter 返回时的 AAPCS64 易失寄存器。A64 信号送达保留 x16，

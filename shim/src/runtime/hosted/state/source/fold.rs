@@ -7,7 +7,7 @@ use crate::{
     ir::{ExitKind, Operand, Operation},
     source::{Bridge, Reads},
 };
-use sabi::{EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge};
+use shim_abi::{EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge};
 use zerocopy::FromBytes;
 
 impl State {

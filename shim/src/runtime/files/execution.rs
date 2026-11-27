@@ -1,6 +1,6 @@
 //! Sentry 交付的执行映像：一页只读文件，`EXECUTION_CONFIG` 处是建立时的配置。
 //! 身份来自 FilesUpdated 的资源种类，不按文件名或字节推断。
-use sabi::{EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, ExecutionConfig};
+use shim_abi::{EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, ExecutionConfig};
 use std::{io, os::fd::AsFd};
 use zerocopy::FromBytes;
 

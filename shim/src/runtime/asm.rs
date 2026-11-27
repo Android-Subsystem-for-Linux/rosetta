@@ -4,7 +4,7 @@ use crate::{
     source::Isa,
     state::{ExecutionBridgeRecord, ExecutionCall, Frame, JumpLayout, NativeControl},
 };
-use sabi::{
+use shim_abi::{
     EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionFloatingPoint,
     ExecutionRegisters, ExecutionSegments, ExecutionStateView,
 };

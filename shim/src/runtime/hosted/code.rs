@@ -7,7 +7,7 @@ use crate::{
     source::{Isa, Source},
     target::{Target, X64FastRound},
 };
-use sabi::ExecutionConfig;
+use shim_abi::ExecutionConfig;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,

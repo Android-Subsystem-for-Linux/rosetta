@@ -5,7 +5,7 @@ mod segments;
 
 use super::*;
 use crate::target::{A64Features, X64AddressWidth};
-use sabi::{EXECUTION_ISA_X64, ExecutionConfig};
+use shim_abi::{EXECUTION_ISA_X64, ExecutionConfig};
 
 fn source_thread() -> crate::runtime::ExecutionThread {
     let mut mask = unsafe { std::mem::zeroed() };

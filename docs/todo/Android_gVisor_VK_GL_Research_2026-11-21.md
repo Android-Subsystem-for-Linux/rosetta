@@ -1,12 +1,15 @@
 # Android gVisor 图形加速实施计划
 
-**实施路线定为 gfxstream 同时承载 Vulkan 和 OpenGL ES（GLES）。** 容器里的 Linux 程序（guest）照常使用桌面 OpenGL。guest 用户态驱动完成 OpenGL → GLES 转译，再把 GLES 命令交给 gfxstream。兼容管线复用 **GL4ES**，现代 Core 管线以 **MobileGlues** 的轻量实现为基础，补齐通用桌面语义。产品把两者的实现收进同一个对应用公开的 GL 驱动。Vulkan 应用则通过 Linux gfxstream ICD（由 Vulkan loader 装载的驱动）使用 Android 硬件 Vulkan。
+**产品目标是运行选定的现代 Linux 桌面会话及其应用。** 合成器、工具包和应用各自选择图形 API。原生 EGL/GLES 程序直接走 gfxstream。经 EGL 请求桌面 OpenGL Core 的程序，优先使用固定提交的上游 **MobileGlues** 把 GL 转为 GLES。使用 GLX（X11 的 OpenGL 接口）的应用由 winsys 接入窗口和上下文。产品使用固定提交的原版 gfxstream。Vulkan 应用由 Linux Vulkan loader 装载 gfxstream ICD。默认方案无需自研统一 GL 驱动，GL4ES 保留作旧式固定管线的对照。[MobileGlues 上游范围][mg-glues] · [按应用选择入口](#现代桌面-gl-的接入边界)
+
+**容器负责运行应用，Android App 单独打开一个 Activity 显示完整桌面。** 桌面合成结果留在宿主 GPU 时，正常每帧为上屏触发的整屏 GPU→CPU 读回和 CPU→GPU 再上传可以各为 **0 次**。这是产品设计目标。荣耀真机已经验证的是 Xvfb 的 XImage 路径，宿主 GPU 直接向 Activity 的 Surface 呈现仍待产品集成和真机验收。[完整桌面的宿主呈现](#完整桌面的宿主呈现) · [荣耀实测](../graphics/winsys-performance.md)
 
 **MobileGL 自带跨进程渲染在本机跑通了桌面 GL 4.3 计算和真实屏幕呈现。** GL4ES → gfxstream 在共同通过图像校验的 Linux `glmark2` 上领先，分数中位数为读回 **945 对 268**、交换到 Xvfb **130 对 120**。同场 VirGL 为 **185 / 81**。现代 Core 的轻量转译也已在 gfxstream 上完成逐像素验证。由此选择轻量前端加 gfxstream 的性能方向，MobileGL 的正确性与呈现实现用作工程参照，VirGL 保留为 Mesa 行为对照。分块上传是 MobileGL 自带协议胜出的负载，产品要针对它优化。以下测量来自 Adreno 619。
 
 | 宿主条件与应用请求 | 固定的数据路径 | 发布条件 |
 | --- | --- | --- |
-| **系统 GLES ≥ 3.2**，桌面 GL，含无可用硬件 Vulkan 的手机 | Linux GLX/EGL → 桌面 GL 用户态前端 → gfxstream GLES → Android EGL/GLES | 产品目标是桌面 GL 2.1 兼容管线和 Core 3.3/4.3。按通过 API 正确性、真实窗口和普通应用性能验收的版本与扩展公布能力 |
+| **系统 GLES ≥ 3.2**，应用通过 EGL 请求桌面 Core GL，含无可用硬件 Vulkan 的手机 | Linux EGL/桌面 GL → 上游 MobileGlues → gfxstream GLES → Android EGL/GLES | 按应用核对实际请求的 profile、GLSL、扩展、图像和窗口交换。已有 Core 3.3 绘制与 4.3 compute 的逐项结果见下文 |
+| 系统 GLES ≥ 3.2，应用通过 GLX 请求桌面 GL | X11 应用 → winsys GLX → MobileGlues → 原版 gfxstream | 使用实际 X visual 创建 context、绑定 drawable 并核对交换后的窗口图像。[winsys 的窗口接入][winsys] |
 | 系统 GLES ≥ 3.2，原生 Linux GLES | Linux EGL/GLES → gfxstream GLES → Android EGL/GLES | 实测虚拟 ES 上限为 3.1。完整客体 ES 3.2 须补全命令和扩展并通过对应 CTS。设备门槛以宿主真实 context 为准 |
 | 系统 GLES ≥ 3.2，应用请求 Vulkan | Linux Vulkan loader → gfxstream ICD → Kumquat → Android gfxstream → 系统 Vulkan | 同时具备可用硬件 Vulkan、符合规范的 guest 可见内存、同步及窗口系统集成（WSI）。设备缺 Vulkan 时保留硬件 GL，Vulkan loader 看到零个可用硬件设备或相应初始化错误 |
 | 系统 GLES < 3.2 | 此设备不开放图形加速会话 | 返回实际 GPU、版本和不满足的准入条件 |
@@ -18,12 +21,12 @@
 | 实际连接的进程和协议 | 验证结果与接入条件 |
 | --- | --- |
 | Linux GL4ES 1.1.7 → gfxstream GLES 编码器 → Kumquat/ASG 共享环 → Android gfxstream → 系统 GLES | 旧式固定管线和桌面 GLSL 可复用 GL4ES。它在 guest 用 GLES2 后端，基础绘制走共享环，能在关闭 Vulkan 的构建中运行。宿主 EGL 还需提供 `EGL_KHR_gl_texture_2D_image`。Linux EGL 胶合须把桌面可渲染位映射到对应 ES 位，GLX 须按分量报告真实的 `GLX_BUFFER_SIZE`。[GL4ES 能力与限制][gl4es] · [gfxstream guest EGL][gfx-egl] · [宿主 EGL 要求][gfx-gl-ext] |
-| Linux MobileGlues → 同一 gfxstream GLES → 系统 GLES | AArch64 Linux 库直接处理 Core GL 与 GLSL，底层明确装载 gfxstream EGL/GLES。强制关闭 ANGLE 和错误忽略后，Core 3.3 的三项图像负载均通过。默认 4.0 配置会拒绝 4.3 context。单独启用上游的 4.3 和 compute 配置后，SSBO 结果 64/64 正确。完整 4.3 仍须逐项验证。[MobileGlues EGL][mgl-egl] · [上游设置][mgl-settings] |
+| Linux MobileGlues → 同一 gfxstream GLES → 系统 GLES | AArch64 Linux 库直接处理 Core GL 与 GLSL，底层明确装载 gfxstream EGL/GLES。强制关闭 ANGLE 和错误忽略后，Core 3.3 的三项图像负载均通过。默认 4.0 配置会拒绝 4.3 context。单独启用上游的 4.3 和 compute 配置后，SSBO 结果 64/64 正确。完整 4.3 仍须逐项验证。[MobileGlues EGL][mobileglues-egl] · [上游设置][mobileglues-settings] |
 | Linux MobileGL → 上游自带 MGPipe 共享内存 → Android MobileGL Espryt → 系统 GLES | 选 `MOBILEGL_TRANSPORT=spawn`、`MOBILEGL_IPC_DATA=shm`、`MOBILEGL_BACKEND_TYPE=DirectGLES`。服务端通过路径型 socket 交付 command、staging、reply、event 四个共享段和三个唤醒用 socket 描述符。Android 的 `ASharedMemory_create` 在此机上产生的段，guest 映射 8,392,704 字节时报 `ENODEV`。改为服务端用普通 `memfd_create + ftruncate` 分配后，同版 Linux 客户端、Android 服务和原有同步协议工作。共享段承载命令与数据，显示 buffer 留在宿主。[共享段布局][mg-rings] · [分配实现][mg-shm] · [握手与唤醒][mg-client] |
 | Linux MobileGL 单进程转译 → 同一套 gfxstream GLES → 系统 GLES | 让同版 Espryt 在 guest 执行并显式装载 gfxstream EGL/GLES。私有 GLES1/2 编码库须隐藏重复导出的公共 `gl*` 符号，否则 GLES2 查符号会误入 GLES1 的 `glLogicOp`。修正后离屏图像正确、正常退出。底层虚拟上下文报告 ES 3.1 / ESSL 3.10。该组合运行 X11 `glmark2` 时，请求 ES 3.2 被编码器以 `EGL_BAD_CONFIG` 拒绝，随后客户端退出 139。[gfxstream 版本检查][gfx-egl] · [MobileGL Linux 窗口接口][mg-linux] |
 | Linux Mesa 25.1.9 virpipe → vtest → Android virglrenderer 1.3.0 → 系统 GLES | 使用上文已验证的双源混合修正。普通资源由服务端创建 memfd，宿主接收 Gallium 批次。此版 `virgl_vtest_flush_frontbuffer` 在已有 displaytarget 时调用 `transfer_get_internal` 再显示，常规 X11 路径包含像素读回。[vtest 传输][vtest-client] · [frontbuffer 与资源映射][vtest-winsys] · [服务端资源][vtest-server] |
 
-gfxstream 的 ASG（address-space graphics）在可映射的共享环里批量提交命令。固定版 Linux GLES 首连把 ASG 的 capset 写成 Vulkan。显式设置名为 `virtio-gpu-asg` 的环境值还会在这条 GLES 客户端路径选中 pipe。验证构建按实际 API 选择 `gfxstream-gles`、让 Linux 走 ASG，修正 transfer 的完成 FD 方向，选择 Android 的 EGL-on-EGL 与 native-window 实现，并用 API 26 可用的对齐分配入口。宿主只启动 `gfxstream-gles` capset。以上改动都在图形用户态，沿用既有 Sentry、executor 和 decorfs。[GLES 建连][gfx-hostconn] · [Linux ASG][asg] · [Kumquat transfer][kum-client] · [Android 窗口实现][gfx-android-window]
+gfxstream 的 ASG（address-space graphics）在可映射的共享环里批量提交命令。固定版 Linux GLES 首连把 ASG 的 capset 写成 Vulkan。显式设置名为 `virtio-gpu-asg` 的环境值还会在这条 GLES 客户端路径选中 pipe。验证构建按实际 API 选择 `gfxstream-gles`、让 Linux 走 ASG，修正 transfer 的完成 FD 方向，选择 Android 的 EGL-on-EGL 与 native-window 实现，并用 API 26 可用的对齐分配入口。宿主只启动 `gfxstream-gles` capset。本节的 Adreno 测量使用了这套实验构建。产品保留原版 gfxstream 的传输和 capset 选择。上游记录，在 Cuttlefish 上让 gfxstream GLES 走 ASG 曾出现音频卡顿，因此在显式配置 virtio 传输的分支中让 GLES 与 Ranchu 硬件合成器使用 pipe，Vulkan 与 ANGLE 使用 ASG。[上游设计原因][gfx-transport-reason][GLES 建连][gfx-hostconn] · [Linux ASG][asg] · [Kumquat transfer][kum-client] · [Android 窗口实现][gfx-android-window]
 
 ### 普通 Linux 图形程序
 
@@ -88,15 +91,24 @@ done
 
 **MobileGL 的自带跨进程路径已在手机屏幕上验证。** Linux 程序选择 `MOBILEGL_IPC_SURFACE=server`，Android 端通过上游 `mobilegl_server_display_install_android/attach_android` 把真实 SurfaceView 的 ANativeWindow 交给嵌入式 server。640×360、swap interval 1，连续交换 150 帧。客户端每帧没有像素读回。最后对可见 Surface 做一次 32×32 PixelCopy，得到红 512、绿 512、杂色 0，左右采样与预期相符。提交端 p50/p95 为 8.22/11.30 ms。SurfaceFlinger 保留的 127 个有效上屏时间戳给出 126 个相邻间隔，p50/p95 为 8.36/8.69 ms，屏幕周期 8.33 ms。这组数对应简单标记画面。普通 GLX 应用和手机 Surface 的整条显示管线仍须按后文的窗口契约验收。[Android server 模式][mg-android] · [嵌入式显示 API][mg-display]
 
-## 通用桌面 GL 的实现边界
+## 现代桌面 GL 的接入边界
 
-**对应用只提供一组标准 EGL、GLX 和 GL 入口。** 复用 GL4ES 的固定管线模拟和旧 GLSL 处理，复用 MobileGlues 的 Core 调用及 glslang/SPIRV-Cross 着色器转换。真机分别测了这两个前端，产品阶段把它们接入同一套 guest 状态与调度。公开的入口表、每线程 current context、共享组的对象名和删除语义各有一个所有者。按应用请求的 context、着色器版本和真实扩展选择实现。GLVND 按 X screen 选 GLX vendor，简单地把两套 `libGL.so` 并排安装无法实现这个契约。多个 context 的纹理、buffer、program 和 sync 在同一 share group 验证，VAO 等非共享状态留在各自 context。[GL4ES][gl4es] · [MobileGlues 的 EGL 实现][mgl-egl] · [Linux vendor 选择][mg-linux]
+**以目标进程实际创建的 context 决定依赖。** 同一发行版的合成器可以使用 GLES，另一个 X11 客户端可以通过 GLX 请求桌面 Core。GTK 4 提供 GL/GLES 后端选择，验收时记录程序实际装载的库、窗口接口和渲染 API。[GTK 运行时选项][gtk-runtime]
 
-- **兼容管线。** GL4ES 负责矩阵栈、立即模式、客户端数组、display list 和旧着色器转换。本机用普通桌面 `glBegin/glVertex2f/glEnd` 绘制红三角，GL4ES 和 VirGL 都读到 RGBA `255,0,0,255`。MobileGL Espryt 读到黑色且 `glGetError()==0`，固定提交的 `glBegin`、`glMatrixMode`、`glGenLists` 都可解析到 stub。MobileGlues 原样编译 GLSL 1.20 也实际报了 `Invalid #version`。这两处需要真正的旧语义实现。[GL4ES 的固定管线][gl4es] · [MobileGL 的旧 API 实现][mg-stubs]
-- **Core 管线。** MobileGlues 与 MobileGL 是两个项目。前者直接适配系统 ES 3.x，可复用其 Core 调用映射和着色器转换。固定版的 Linux 库导出 EGL 及 `glXGetProcAddress*`，完整 GLX 窗口、共享语义和桌面扩展由产品驱动补齐。核心热路径继续执行 GLES 批次。后者的 Espryt 可作为高版本着色器、FBO、查询、同步语义的现成参照。Linux 的 MobileGL 单体经 gfxstream 以及 MobileGL 自带 IPC 都运行了 GLSL 430 计算着色器，着色器存储缓冲区（SSBO）的 64 个输出逐字正确，unmap 成功，GL 错误为零。[MobileGlues 项目范围][mg-glues] · [MobileGL 功能与 profile][mg-readme]
-- **能力公布。** 分别用 8×8 和零面积 scissor 检查可见与完全裁掉的图元。在这组 `GL_SAMPLES_PASSED` 查询中，GL4ES 返回 0/0，MobileGlues 返回 0/0，MobileGL 两种传输返回 1/0，Mesa VirGL 返回 1024/0。virglrenderer 在缺少精确计数时，把布尔查询的结果乘以默认系数 1024，解释了这里的读数。GL4ES 的此类查询在源码中声明 0 个计数位。依赖可见性时应实现并验证真正的布尔查询，依赖样本数时按格式、采样数和规范允许精度验证计数。同步、MRT、多上下文、depth/stencil 读回和 GLSL 边界也以实际结果为准。错误忽略、忽略 shader 编译失败、仅改版本串均不计入通过。[GL4ES 查询实现][gl4es-queries] · [VirGL 查询转换][vrend-query] · [MobileGlues 未实现入口][mgl-stubs]
+| 目标程序的入口 | 上游覆盖与支持边界 |
+| --- | --- |
+| EGL + GLES | 直接使用 gfxstream guest EGL/GLES。按选定桌面会话实际采用的 X11 或 Wayland 平台验证 surface、交换和重建。 |
+| EGL + 桌面 Core GL | 使用基于 MobileGlues `97558a69` 的前端和上游配置，显式装载 gfxstream EGL/GLES，关闭 ANGLE 和错误忽略。该版以 Minecraft Java 版为主要工作负载。Adreno 619 已通过三项 Core 3.3 图像负载和单项 GLSL 430 SSBO 数值用例。通用应用还需核对具体调用，例如该版的 `glPolygonMode`、`glGetBufferSubData` 是占位入口。[上游说明][mg-glues] · [设置][mobileglues-settings] · [占位定义][mobileglues-stubs] |
+| GLX + 桌面 Core GL | 固定版的 `glXGetProcAddress` 和 `glXGetProcAddressARB` 提供符号查找。普通 GLX 客户端另外需要 `glXChooseFBConfig`、`glXCreateContextAttribsARB`、`glXMakeCurrent`、`glXSwapBuffers` 等窗口接口。GLVND 负责选择 vendor，窗口操作由对应实现提供。目标程序若支持 EGL，可按它的正式 EGL 后端验收。winsys 提供这些 GLX 入口，并通过同一套 EGL 窗口路径接入原版 gfxstream。[winsys 窗口实现][winsys][MobileGlues 的 GLX 源码][mobileglues-glx] · [上游构建清单][mobileglues-build] · [GLVND 分派][glvnd] |
+| 固定管线或旧 GLSL | GL4ES 模拟矩阵栈、立即模式、客户端数组、display list 和旧 GLSL。实测 `glBegin/glVertex2f/glEnd` 红色三角的读回为 RGBA `255,0,0,255`。只有支持清单中的软件实际依赖这些语义时，才单列旧应用兼容包。[GL4ES 的固定管线][gl4es] |
+
+产品的 MobileGlues 前端在固定提交上应用多段着色器修复，gfxstream 使用表中的原始上游提交。独立 winsys 模块已在荣耀 Mali-G76 的 Xfce 会话中运行发行版 glmark2 和 GTK 4.14.2 的 GLArea，按 API 26 构建的宿主通过 GLX、桌面 EGL、原生 GLES 及屏幕像素验收。这条 GLES-only 路径使用 virtio pipe 与 XImage/Present，包含整帧读回。模块文档列出 GTK 配置、物理设备的 DMA-BUF 能力与服务实际导出的 FD。实屏和离屏成本分别与同机原生 GLES 对照。零读回的发布条件见下文。[winsys 的构建、运行与验收][winsys] · [winsys 的真机性能](../graphics/winsys-performance.md)
+
+MobileGL 的 Espryt 和 MGPipe 是另一套实现。它们的计算和 Android 屏幕呈现测量归入对照组。MobileGlues 原版的适用结论绑定到所测的后端、上游设置和输入。若目标应用失败，先定位到窗口入口、GL 调用、着色器或 gfxstream 传输，按实际使用的原版组合记录支持范围。
+
+- **能力公布。** 分别用 8×8 和零面积 scissor 检查可见与完全裁掉的图元。在这组 `GL_SAMPLES_PASSED` 查询中，GL4ES 返回 0/0，MobileGlues 返回 0/0，MobileGL 两种传输返回 1/0，Mesa VirGL 返回 1024/0。virglrenderer 在缺少精确计数时，把布尔查询的结果乘以默认系数 1024，解释了这里的读数。GL4ES 的此类查询在源码中声明 0 个计数位。依赖可见性时应实现并验证真正的布尔查询，依赖样本数时按格式、采样数和规范允许精度验证计数。同步、MRT、多上下文、depth/stencil 读回和 GLSL 边界也以实际结果为准。错误忽略、忽略 shader 编译失败、仅改版本串均不计入通过。[GL4ES 查询实现][gl4es-queries] · [VirGL 查询转换][vrend-query] · [MobileGlues 未实现入口][mobileglues-stubs]
 - **传输成本。** 用只加计数器的独立构建重放相同 60 帧和末尾图像检查。256 绘制场景中，GL4ES 与 MobileGL 单体经同一个 gfxstream 的 `readFully` 分别是 62 和 63 次，非空 `commitBuffer` 却是 **62 和 14,524 次**，`notifyAvailable` 为 **73 和 50,142 次**。单次大上传的 commit 则为 122 和 123 次。频繁绘制放大了提交和通知次数。计数器记录的是用户态函数调用。保留可延迟的状态变更与批量编码，仅在 GL 规定可见性的边界提交或等待。将整个 Espryt 搬到 guest 再接 gfxstream 已有实测代价。[ASG 实现][asg-io]
-- **其他可复用代码。** LTW 的上游目标是 Minecraft 的薄桌面 Core → ES 包装，SimpleFPEWrapper 专做固定管线。可按缺失函数借鉴。Gladio 固定版有跳过 `glFinish` 的选项，同步语义对齐后才可用作性能参照。三者不承担产品传输。物理 GLES 3.2 与此次虚拟 ES 3.1 相差的功能，按 Khronos 接口表贯通 guest encoder、wire、decoder、宿主 dispatch 和 ESSL，再跑 GLES CTS。固定 gfxstream 的版本探测有以 3.1 为上限的路径。改变上报值本身不会增加命令。[LTW][mgl-ltw] · [SimpleFPEWrapper][sfpe] · [Gladio 完成调用][gladio-handler] · [gfxstream 版本选择][gfx-version]
+- **其他可复用代码。** LTW 的上游目标是 Minecraft 的薄桌面 Core → ES 包装，SimpleFPEWrapper 专做固定管线。可按缺失函数借鉴。Gladio 固定版有跳过 `glFinish` 的选项，同步语义对齐后才可用作性能参照。三者不承担产品传输。物理 GLES 3.2 与此次虚拟 ES 3.1 相差的功能，按 Khronos 接口表贯通 guest encoder、wire、decoder、宿主 dispatch 和 ESSL，再跑 GLES CTS。固定 gfxstream 的版本探测有以 3.1 为上限的路径。改变上报值本身不会增加命令。[LTW][ltw] · [SimpleFPEWrapper][sfpe] · [Gladio 完成调用][gladio-handler] · [gfxstream 版本选择][gfx-version]
 
 ## APK 资源统一挂载到 `/mnt/rosetta`
 
@@ -197,7 +209,7 @@ EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe \
 
 ### 一、分别产出 Android renderer 和 Linux ICD
 
-固定 gfxstream 提交的 Android ARM64 CI 已成功构建 `//host:gfxstream_backend_static` 和 `//host:gfxstream_backend`，该作业关闭运行测试。其 Bazel native-window 在 Android 选中 stub。Soong 的 `native_sub_window_android.cpp` 能持有并释放传入的 `ANativeWindow`，但 `moveSubWindow` 不调整尺寸。接入时要实测尺寸变化、Surface 重建和进程退出。[上游 CI 结果][ci-job] · [作业定义][ci-config] · [Bazel 窗口选择][gfx-window] · [Android 实现][gfx-android-window]
+固定 gfxstream 提交的 Android ARM64 CI 已成功构建 `//host:gfxstream_backend_static` 和 `//host:gfxstream_backend`，该作业关闭运行测试。Android 窗口实现的构建选择与 Surface 生命周期见下文。[上游 CI 结果][ci-job] · [作业定义][ci-config] · [完整桌面的宿主呈现](#完整桌面的宿主呈现)
 
 Kumquat 是单独构建的 Rust 服务。固定版在项目 Rust 1.100.0 下执行 `cargo check -p kumquat_virtio --target aarch64-linux-android --features gfxstream` 时，Cargo 缺少 Android 平台注入的 `libnativewindow_rs`，`nativewindow::{AhbInfo, HardwareBuffer}` 出现两个 `E0432`。本次 release 图形包已链接并在 Android 上运行 GLES-only 的 Kumquat，该构建遇到 AHB 导出会返回错误。Vulkan 产品构建必须用公开 NDK 实现真实 AHB 分支，核查动态依赖、API 26 符号以及 Worker 内加载。[Rust 引用][ruta-gfx] · [Cargo 清单][ruta-cargo] · [Android 平台依赖][ruta-deps]
 
@@ -238,30 +250,36 @@ guest 的 `VirtGpuKumquatResource::createMapping` 对带有效 Vulkan 标识的�
 
 ## 容器、窗口和 Android 进程
 
+### 完整桌面的宿主呈现
+
+Linux 窗口系统掌握各窗口的位置、层叠、裁剪和遮挡。每个应用的 GLX drawable 或 EGLSurface 只提供该窗口的内容。产品的 X11 或 Wayland 输出后端需要让桌面合成器使用宿主 GPU 可访问的窗口资源，把应用内容、窗口装饰、壁纸和面板合成为一张桌面颜色缓冲。合成器可以在容器里发出命令，由宿主 GPU 绘制。输出后端须把最终缓冲关联到同一渲染会话中可提交的 gfxstream 资源 ID，显示端按这个 ID 上屏。[客体窗口颜色缓冲][gfx-egl] · [宿主按资源 ID 呈现][gfx-flush]
+
 ```mermaid
 flowchart LR
-    A["Linux 应用 · AArch64 / x86_64"] --> L["GLX / EGL · 桌面 GL 转 GLES"]
-    A --> E["原生 Linux GLES"]
-    A --> V["Linux Vulkan loader / gfxstream ICD"]
-    L --> G["gfxstream GLES encoder"]
-    E --> G
-    G --> S["共享环与 Kumquat 路径型 socket"]
-    V --> S
-    S --> R["Android renderer Worker · 系统 EGL/GLES 或 Vulkan"]
-    A --> W["X11 / Wayland 窗口系统"]
-    W -->|"drawable、尺寸、可见区域与交换"| R
-    UI["App SurfaceView"] -->|"Surface 及其代次"| R
-    R -->|"GPU 呈现与 fence"| D["Android BufferQueue / 屏幕"]
+    A["容器内的普通 Linux 应用 · AArch64 / x86_64"] --> G["GLX / EGL · 桌面 GL 经 MobileGlues，原生 GLES 直接编码"]
+    G -->|"gfxstream GLES 命令经 virtio pipe / Kumquat"| R["Android 渲染服务 · GPU 窗口资源"]
+    A --> V["可用时 · Linux Vulkan loader / gfxstream ICD"]
+    V -->|"Vulkan 命令"| R
+    A --> W["Linux 窗口系统与桌面合成器"]
+    W -->|"层叠、裁剪、装饰和面板的合成命令"| C["宿主 GPU 合成完整桌面"]
+    R --> C
+    C -->|"最终颜色缓冲的资源 ID、完成同步"| P["宿主显示端 · EGL 窗口表面"]
+    UI["Android App 的桌面 Activity / SurfaceView"] -->|"交付、替换或撤回 Surface"| P
+    P -->|"eglSwapBuffers"| Q["BufferQueue → SurfaceFlinger → 屏幕"]
 ```
 
 | 责任方 | 产品接口与生命周期 |
 | --- | --- |
-| 调用方 / App | 提供应用 rootfs、窗口系统、输入及渲染 socket 的 OCI bind，为图形会话选择与加载方 libc 匹配的驱动入口。在有图形需求时经现有 `ISupervisor.spawn` 建一个具名 renderer Worker，容器关闭时释放。上游插件的 Activity、FGS 和网络 broker 都由本工程现有的 App/Worker 职责承接。[Worker 接口][workers] · [Supervisor AIDL][supervisor] |
+| 调用方 / App | 提供 rootfs、客户端驱动、窗口系统、输入和 OCI bind，为图形会话选择与加载方 libc 匹配的驱动入口。App 用独立的桌面 Activity 持有 SurfaceView，把 Java `Surface` 和对应代次交给具名 renderer Worker。Worker 通过现有 `ISupervisor.spawn` 创建，容器关闭时释放。[Worker 接口][workers] · [Supervisor AIDL][supervisor] |
 | guest GL / WSI | 标准 GLX drawable、EGLSurface 或 Vulkan swapchain 与宿主可显示资源绑定。GL 沿用 gfxstream 的 color-buffer ID、窗口 surface 和 flush，Vulkan 遵循 ICD 的 acquire/present 语义。两者均传资源标识、尺寸、代次与完成顺序。Linux 的 XID 或 `wl_surface` 由窗口系统解释。上游 guest EGL 的 Android native window/gralloc 只适用于相应 ABI。GL4ES 的 XPutImage 只用于研究对照。[guest EGL 与 color buffer][gfx-egl] · [Linux Vulkan WSI][mesa-wsi] |
-| renderer / presenter | 同一 Worker 按客户端隔离 context、资源 ID 和引用。保持 Android 设备内存和显示图像所有权。App 在角色接口上交付、替换或撤回 Java `Surface`。renderer 取得 `ANativeWindow`，API 26 起用 EGL window surface 或 Vulkan Android surface 呈现。允许由 GPU 完成一次格式转换或合成。Binder 只运送低频窗口控制。[宿主 FrameBuffer][gfx-fb] · [Android window API][native-window] |
-| Sentry / executor | Sentry 只读挂载整个资源根，guest 通过标准 ELF 路径装载图形库，decorfs 按路径提供 UDS。executor 沿用现有映射机制。Supervisor 只管理进程树。x86_64 单独核对 xta64 所装载的库、GL/VK 函数指针、回调、TLS、结构体及对象句柄宽度。[装载契约][xta64] · [映射职责][mapping] |
+| renderer / presenter | 同一 Worker 按客户端管理 context、资源 ID 和引用，在本进程从 Surface 取得 `ANativeWindow`，绑定为 GL 显示端的 EGL window surface。最终桌面资源可由 GPU 采样、blit 或转换格式。EGL 向该 Surface 的 BufferQueue 提交显示缓冲，SurfaceFlinger 接收其句柄。Binder 只运送低频窗口控制。[宿主 FrameBuffer][gfx-fb] · [Android window API][native-window] · [BufferQueue][android-bq] |
+| Sentry / executor | Sentry 只读挂载整个资源根，照常执行 Linux ELF、处理内存映射与系统调用。普通 rootfs 通过标准 ELF 路径装载图形库，decorfs 按路径提供 UDS。Supervisor 只管理进程树。x86_64 单独核对 xta64 所装载的库、GL/VK 函数指针、回调、TLS、结构体及对象句柄宽度。[装载契约][xta64] · [映射职责][mapping] |
 
-每个 drawable 区分应用提交、GPU 完成、消费者释放三个时点。按 acquire/release fence 归还 buffer，窗口销毁回调返回前停止向旧 Surface 提交。resize、后台恢复或设备丢失时按 EGL、GLX 或 Vulkan 契约向调用方报告。X11 与 Wayland 都验多窗口、遮挡、输入、重绘、共享 context 和进程退出。API 29 以上采用 `ASurfaceControl` 时单验该路径。对 Vulkan 的 XCB/Wayland WSI，要实际 acquire/present 并检查可见帧。[Surface 生命周期][surface] · [SurfaceControl][surface-control] · [GPU fence][egl-fence]
+固定版 gfxstream 的 unstable 宿主接口提供 `gfxstream_backend_setup_window` 和 `stream_renderer_flush(res_handle)`。前者接收本进程的原生窗口，后者按资源 ID 调用 `FrameBuffer::postWithCallback`。窗口绑定成功后，GL 路径的 `DisplayGl` 将颜色缓冲画到 EGL 窗口并调用 `eglSwapBuffers`。正常呈现使用宿主内部的资源引用，客体无需导出 DMA-BUF。读取屏幕像素的回调只在显式捕获时启用。若合成与呈现跨 GL/Vulkan，还要验证双方共享 GPU backing，固定版在两份 backing 间同步时可能经 CPU 读回。[上游宿主接口][gfx-present-api] · [资源提交][gfx-flush] · [窗口与读回分支][gfx-post] · [GPU 绘制与交换][gfx-display-gl] · [跨 API 的颜色缓冲同步][gfx-color-sync]
+
+当前 `winsysAndroidRenderer` 使用原版 Bazel 的 Android ARM64 目标。生成的 ELF 导出了这两个入口，链接的 `native_sub_window_stub.cpp` 在 `createSubWindow` 中返回空。上游 Soong 的 Android 源清单另列有 `native_sub_window_android.cpp`。该实现创建窗口时持有 `ANativeWindow` 并设置尺寸和格式，销毁时释放引用，`moveSubWindow` 直接返回成功。产品若采用这组接口，须保持 gfxstream 源码原样，在宿主产物中实际链接可用的 Android 窗口实现。公开的 `setup_window` 无返回值，内部调用固定传入 `deleteExisting=false`。替换 Surface 须验证旧 EGL 窗口解绑和新窗口重建。[Bazel 选择][gfx-window] · [stub 实现][gfx-window-stub] · [Soong 源清单][gfx-window-bp] · [Android 窗口实现][gfx-android-window] · [窗口绑定调用][gfx-setup]
+
+合成器等窗口图像绘制完成再采样，显示端等整桌面合成完成再读取。最后一个 GPU 读者完成后，生产者才能覆写对应资源。`flushResource` 的完成回调推进 gfxstream 时间线。Android 显示缓冲另由 BufferQueue 交接，SurfaceFlinger 等待生产者的完成 fence 后消费图像，生产者等待显示消费者的释放 fence 后复用缓冲。Activity 替换或销毁 Surface 时须停投旧代次，处理在途帧，在 `surfaceDestroyed` 返回前结束对旧 Surface 的访问。新 Surface 按实际尺寸绑定后恢复提交。API 29 以上采用 `ASurfaceControl` 时单验该路径，Vulkan 的 XCB/Wayland WSI 单独验 acquire/present。[上游提交回调][gfx-flush] · [Android 图形同步][android-sync] · [Surface 生命周期][surface] · [SurfaceControl][surface-control]
 
 外部 GPU 状态决定 checkpoint 语义。现有 `SCMSender.beforeSave` 会切断宿主连接，普通宿主 FD 的缺省导入未设 `Savable`。产品在有活动图形会话时于保存开始前拒绝 checkpoint，拒绝和 `--leave-running` 都须保持正在绘制的进程可用。销毁会话后遵循现有保存契约，runsc 与 engine 两种入口都要覆盖。[checkpoint 契约][checkpoint] · [socket 保存钩子][host-socket] · [宿主 inode 保存][host-save]
 
@@ -269,13 +287,14 @@ flowchart LR
 
 | 工作 | 完成条件 |
 | --- | --- |
-| 客户端与宿主打包 | 固定 gfxstream、AOSP guest、Kumquat、GL4ES 和 MobileGlues 的版本、源码差异与产物指纹。GL4ES 主库使用 MIT，MobileGlues 主库使用 LGPL-2.1，各依赖分别保留来源。普通 Worker 探测实际 GLES context ≥ 3.2、驱动和扩展。关闭 Vulkan、ANGLE 与软件渲染后，合格手机仍须通过 GL 测试。[GL4ES 许可证][gl4es-license] · [MobileGlues 许可证][mgl-license] |
+| 客户端与宿主打包 | 固定 gfxstream、AOSP guest 和 Kumquat。桌面 Core GL 路径另固定上游 MobileGlues 及其依赖，保留源码版本、配置、许可证和产物指纹。对照用的 GL4ES 独立记录版本与 MIT 许可证。Gradle 与组件原有构建系统生成 Linux rootfs 库和 Android Worker 库。普通 Worker 探测实际 GLES context ≥ 3.2、驱动和扩展。关闭 Vulkan、ANGLE 与软件渲染后，合格手机仍须通过 GL 测试。[GL4ES 许可证][gl4es-license] · [MobileGlues 许可证][mobileglues-license] |
 | guest 资源根 | 核对最终 APK 的 `assets/uncompressed/` 文件均为 STORED。分别从 runsc 和 engine 启动，在 guest 的 `/proc/self/mountinfo` 中确认 Rosetta 在 `/mnt` 下只有一条系统资源挂载，目标为 `/mnt/rosetta`、标志为只读。按相对路径比对 APK 和 guest 的文件摘要，抽查 glibc、`xta64/boot`、图形驱动与 `docker/docker-init` 在源命名空间及 guest 中的设备号和 inode 相同，写入返回 `EROFS`。standalone 另验同源 embed。[现有资源挂载验收][resource-mount-tests] |
 | 装载路径 | 用 `readelf -lW` 和 `readelf -dW` 核对 `boot` 的解释器与 RPATH，实际运行 x86_64 ELF 并覆盖空环境重新 exec。分别用 glibc 和 Alpine rootfs 启动未修改的 GL 程序，在有硬件 Vulkan 的设备运行 `vulkaninfo`，核对实际装入的产品驱动来自 `/mnt/rosetta/gfxstream/` 下对应的 libc 目录 |
-| 一套完整的桌面 GL 驱动 | 保持旧 GLX/EGL context、显式 Core context、profile/version 协商、动态符号及指向当前 context 的 dispatch。按 GL 2.1 兼容、Core 3.3/4.3 和实际扩展跑适用的 Khronos CTS 与 Mesa Piglit。覆盖固定管线、着色器转换、遮挡、同步、共享对象、持久映射与多线程。每项核对像素、数值或规定错误。补齐未满足的必需语义后才能声明整版支持。[Khronos CTS][cts] · [Mesa Piglit][piglit] |
-| gfxstream GPU 呈现 | 在未修改的 X11/GLX、EGL/Wayland 应用及 Vulkan WSI 程序中验证真实 Android 屏幕。用颜色、序号和 PixelCopy 作独立抽查，结合 API/资源跟踪核实正常帧的整帧 GPU→CPU→GPU 搬运为零。比较上文 MobileGL 的实屏路径，覆盖前后台、旋转、重建、双客户端及 renderer 崩溃时阻塞线程退出 |
+| 桌面会话与 GL 应用 | 固定发行版、合成器、目标应用及版本，分别记录 EGL/GLES、EGL/Core GL 或 GLX 的实际选择。验证窗口、图像、着色器编译、资源共享与同步。对使用的 Core 版本和扩展跑适用的 CTS 与 Piglit，按通过范围公布能力。GLX 客户端还需验证 visual、drawable 和普通窗口交换。[Khronos CTS][cts] · [Mesa Piglit][piglit] |
+| gfxstream GPU 呈现 | 在 Rosetta 容器中运行普通应用，由独立 Activity 的 Surface 显示完整桌面。至少两个窗口交叠、移动、缩放、销毁和重建时，装饰、面板和露出的区域均正确。旋转、前后台切换及 Surface 销毁重建后，帧提交到正确代次。末帧用序号与 PixelCopy 核对可见内容，renderer 退出时阻塞线程能结束 |
+| 上屏的整屏 CPU 往返 | 在同一真机产物上按帧关联窗口资源、合成后的资源 ID、Surface 代次和 fence。跟踪颜色缓冲读回（含 `TransferRead`）、CPU 像素转发和纹理上传，核对稳态帧因上屏触发的**整屏读回 0 次、整屏 CPU 转发 0 字节、整屏再上传 0 次**。观察缓冲只在最后的消费者释放后复用。单列应用主动的 `glReadPixels`、纹理上传及验收末帧 PixelCopy。完整桌面、生命周期和这些计数全部通过后，才标记产品 GPU 呈现已实现 |
 | 硬件 Vulkan | 在 Android 服务中解决 AHB 构建和句柄传递。普通 Linux loader 枚举正确 GPU，`vkMapMemory` 跨 CPU/GPU 可见性和同步闭环通过。先验 compute/transfer，再用未改动的 `vkcube` 跑 swapchain、fence 与重建。发布与否由这三个 Vulkan 条件决定，GL 独立发布 |
-| 整程序与真机矩阵 | 固定版本的 GLX `glmark2`、使用兼容管线的桌面应用、现代工作站负载和 Vulkan 应用都通过。现代工作负载采用 Blender 4.x 的固定场景，实际打开、旋转、拾取和重绘，并对照该版本要求的 GPU 扩展。覆盖 AArch64、x86_64、Adreno、Mali，以及一台真实无可用硬件 Vulkan 的 GLES 3.2 设备。已有 ARM64 gVisor、x64 Box64 验收仍按原要求执行。[Blender GPU 要求][blender] · [既有设备验收][validation] |
+| 整程序与真机矩阵 | 在目标桌面中启动合成器和选定应用，验证实际渲染后端与交互。GLX `glmark2` 保留为窗口与性能对照。工作站支持项采用 Blender 4.x 的固定场景，实际打开、旋转、拾取和重绘，并对照该版本要求的 GPU 扩展。覆盖 AArch64、x86_64、Adreno、Mali，以及一台真实无可用硬件 Vulkan 的 GLES 3.2 设备。已有 ARM64 gVisor、x64 Box64 验收仍按原要求执行。[Blender GPU 要求][blender] · [既有设备验收][validation] |
 
 正式设备验收统一从 `./gradlew device` 接入。以同一 release APK、多核、同分辨率/画质、相同同步语义、刷新率和稳态温度，依次测原生 Android 等价负载、同一转译器的原生执行，以及 Linux AArch64/x64 的完整程序。记录帧时间 p50/p95/p99、真实上屏掉帧、CPU/GPU 时间、上传/读回量、内存与 FD。普通程序有图像错误、未实现的必需调用或持续性能回退时，修对应前端、传输或呈现层。产品架构固定，机型与 API 的支持声明以通过的实测范围为准。[性能标准][perf]
 
@@ -319,6 +338,16 @@ flowchart LR
 [ci-job]: https://github.com/google/gfxstream/actions/runs/44638808969/job/135964191897
 [ci-config]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/.github/workflows/presubmit.yaml
 [gfx-window]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/native_window/BUILD.bazel
+[gfx-window-stub]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/native_window/native_sub_window_stub.cpp#L21-L32
+[gfx-window-bp]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/native_window/Android.bp#L5-L23
+[gfx-present-api]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/include/gfxstream/virtio-gpu-gfxstream-renderer-unstable.h#L57-L67
+[gfx-setup]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/virtio_gpu_frontend.cpp#L982-L999
+[gfx-flush]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/virtio_gpu_frontend.cpp#L797-L804
+[gfx-post]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/frame_buffer.cpp#L2791-L2894
+[gfx-display-gl]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/gl/display_gl.cpp#L39-L79
+[gfx-color-sync]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/color_buffer.cpp#L447-L550
+[android-bq]: https://source.android.com/docs/core/graphics/arch-bq-gralloc
+[android-sync]: https://source.android.com/docs/core/graphics/sync
 [gfx-android-window]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/native_window/native_sub_window_android.cpp
 [ruta-gfx]: https://github.com/magma-gpu/rutabaga_gfx/blob/9f22cc994019486a03086992609c0aa4769ae4b0/src/gfxstream.rs
 [ruta-cargo]: https://github.com/magma-gpu/rutabaga_gfx/blob/9f22cc994019486a03086992609c0aa4769ae4b0/Cargo.toml
@@ -366,6 +395,8 @@ flowchart LR
 [vk-handle]: https://docs.vulkan.org/refpages/latest/refpages/source/VkExternalMemoryHandleTypeFlagBits.html
 [gfx-gl-ext]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/gl/emulation_gl.cpp
 [gladio-handler]: https://github.com/brunodev85/winlator-app/blob/a030f552f452158a2db64fdb32b490fa19c0b48d/app/src/main/cpp/gladiorenderer/src/request_handler.c
+[winsys]: ../graphics/winsys.md
+[gfx-transport-reason]: https://android.googlesource.com/platform/hardware/google/gfxstream/+/6079f8d8350b6db7223d8e99209b54c228c6b739
 [gfx-hostconn]: https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/guest/OpenglSystemCommon/HostConnection.cpp
 [mg-client]: https://github.com/MobileGL-Dev/MobileGL/blob/9df3600f878b2059012b4057bcb560daba816f06/MobileGL/MG_Remote/Client/ClientSession.cpp
 [mg-rings]: https://github.com/MobileGL-Dev/MobileGL/blob/9df3600f878b2059012b4057bcb560daba816f06/MobileGL/MG_Remote/Transport/SessionRings.h
@@ -376,9 +407,13 @@ flowchart LR
 [mg-readme]: https://github.com/MobileGL-Dev/MobileGL/blob/9df3600f878b2059012b4057bcb560daba816f06/README.md
 [mg-stubs]: https://github.com/MobileGL-Dev/MobileGL/blob/9df3600f878b2059012b4057bcb560daba816f06/MobileGL/MG_Impl/GLImpl/Exporting/Definitions.cpp
 [mg-glues]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/README.md
-[mgl-egl]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/MobileGlues-cpp/egl/egl.cpp
-[mgl-stubs]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/MobileGlues-cpp/gl/gl_stub.cpp
-[mgl-ltw]: https://github.com/MojoLauncher/LTW/blob/3f1f4df6c80c925ea34067b1d943a84acce0184d/README.md
+[mobileglues-glx]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/MobileGlues-cpp/glx/lookup.cpp
+[mobileglues-build]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/MobileGlues-cpp/CMakeLists.txt
+[glvnd]: https://github.com/NVIDIA/libglvnd#architecture
+[gtk-runtime]: https://docs.gtk.org/gtk4/running.html
+[mobileglues-egl]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/MobileGlues-cpp/egl/egl.cpp
+[mobileglues-stubs]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/MobileGlues-cpp/gl/gl_stub.cpp
+[ltw]: https://github.com/MojoLauncher/LTW/blob/3f1f4df6c80c925ea34067b1d943a84acce0184d/README.md
 [sfpe]: https://github.com/MobileGL-Dev/SimpleFPEWrapper/tree/e78ea3398a73b372715235aa09d9912aca2f966e
 [gl4es-queries]: https://github.com/ptitSeb/gl4es/blob/8b1a3da5d2331d0f88b70be25963182d46eed857/src/gl/queries.c
 [gl4es-usage]: https://github.com/ptitSeb/gl4es/blob/8b1a3da5d2331d0f88b70be25963182d46eed857/USAGE.md
@@ -389,8 +424,8 @@ flowchart LR
 [blender]: https://www.blender.org/download/requirements/
 [piglit]: https://piglit.freedesktop.org/
 [mg-driverbench]: https://github.com/MobileGL-Dev/MobileGL/blob/9df3600f878b2059012b4057bcb560daba816f06/MobileGL/MG_Benchmark/Driver/DriverBench.c
-[mgl-settings]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/MobileGlues-cpp/config/settings.cpp
+[mobileglues-settings]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/MobileGlues-cpp/config/settings.cpp
 [ahb-spec]: https://docs.vulkan.org/refpages/latest/refpages/source/VK_ANDROID_external_memory_android_hardware_buffer.html
 [gl4es-license]: https://github.com/ptitSeb/gl4es/blob/8b1a3da5d2331d0f88b70be25963182d46eed857/LICENSE
-[mgl-license]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/LICENSE
+[mobileglues-license]: https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/LICENSE
 [vrend-query]: https://gitlab.freedesktop.org/virgl/virglrenderer/-/blob/virglrenderer-1.3.0/src/vrend/vrend_renderer.c#L11670

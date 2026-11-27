@@ -1,9 +1,12 @@
 [workspace]
 members = [
-    "sabi",
     "shim",
+    "shim/abi",
     "shim/tools/uniffi-bindgen",
     "shim/tools/xta64-bindings",
+    "winsys",
+    "winsys/gfxstream",
+    "winsys/platform",
     "xta64",
     "xta64/tools/xta64-build",
 ]

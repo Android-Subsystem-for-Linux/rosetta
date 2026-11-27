@@ -11,7 +11,7 @@ use core::{
     ptr,
     sync::atomic::{AtomicU64, Ordering},
 };
-use sabi::{
+use shim_abi::{
     EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache,
 };
 use std::sync::OnceLock;

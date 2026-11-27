@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.22.1)
+set(flags [==[@flags@]==])
+if(@winsys_android_api@ LESS 28)
+    # The upstream shared target accepts ordinary linker arguments. Name the
+    # archive by its bytes so that Bazel's link action changes with the provider.
+    file(SHA256 "@archive@" digest)
+    set(runtime "@CMAKE_CURRENT_BINARY_DIR@/link-inputs/${digest}/libwinsys_bionic26.a")
+    configure_file("@archive@" "${runtime}" COPYONLY)
+    list(APPEND flags "--linkopt=-Wl,-u,aligned_alloc" "--linkopt=${runtime}"
+        "--linkopt=-Wl,--exclude-libs,libwinsys_bionic26.a")
+endif()
+execute_process(COMMAND "@CMAKE_COMMAND@" -E env "ANDROID_NDK_HOME=@ANDROID_NDK@" "@BAZEL@" build
+    ${flags} //host:gfxstream_backend WORKING_DIRECTORY "@gfx@" COMMAND_ERROR_IS_FATAL ANY)
+
+set(elf "@CMAKE_CURRENT_BINARY_DIR@/bazel-bin/host/libgfxstream_backend.so")
+set(stubs "@ndk_bin@/../sysroot/usr/lib/aarch64-linux-android/@winsys_android_api@")
+execute_process(COMMAND "@ndk_bin@/llvm-readelf" -d "${elf}" OUTPUT_VARIABLE dynamic COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX MATCHALL "Shared library: \\[[^]]+\\]" needed "${dynamic}")
+set(available)
+foreach(entry IN LISTS needed)
+    string(REGEX REPLACE "^Shared library: \\[([^]]+)\\]$" "\\1" lib "${entry}")
+    execute_process(COMMAND "@ndk_bin@/llvm-nm" -D --defined-only --format=posix "${stubs}/${lib}"
+        OUTPUT_VARIABLE exports COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX MATCHALL "[^\n]+" lines "${exports}")
+    foreach(line IN LISTS lines)
+        string(REGEX MATCH "^[^ \t]+" symbol "${line}")
+        if(symbol MATCHES "^([^@]+)@@")
+            list(APPEND available "${CMAKE_MATCH_1}")
+            string(REPLACE "@@" "@" symbol "${symbol}")
+        endif()
+        list(APPEND available "${symbol}")
+    endforeach()
+endforeach()
+
+execute_process(COMMAND "@ndk_bin@/llvm-nm" -D --undefined-only --format=posix "${elf}"
+    OUTPUT_VARIABLE imports COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX MATCHALL "[^\n]+" lines "${imports}")
+foreach(line IN LISTS lines)
+    string(REGEX MATCH "^[^ \t]+" symbol "${line}")
+    list(FIND available "${symbol}" index)
+    if(index EQUAL -1)
+        message(FATAL_ERROR "gfxstream imports ${symbol}, absent from its NDK API @winsys_android_api@ dependencies")
+    endif()
+endforeach()
+list(LENGTH lines count)
+message(STATUS "Verified ${count} dynamic imports against Android API @winsys_android_api@")
+configure_file("${elf}" "@renderer@" COPYONLY)
