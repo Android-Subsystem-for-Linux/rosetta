@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(mgl VERSION 0.1.0 LANGUAGES C CXX)
+project(mgl VERSION 0.1.1 LANGUAGES C CXX)
 include(GNUInstallDirs)
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "mgl is a Linux guest window-system library")
@@ -55,6 +55,8 @@ if(BUILD_TESTING)
     add_executable(mgl-gles-window-test tests/egl-window.c)
     target_compile_definitions(mgl-gles-window-test PRIVATE MGL_TEST_GLES)
     target_link_libraries(mgl-gles-window-test PRIVATE OpenGL::EGL "${system_gles}" X11::X11 Threads::Threads dl)
+    add_executable(mgl-shader-segments-test tests/shader-segments.c)
+    target_link_libraries(mgl-shader-segments-test PRIVATE OpenGL::EGL OpenGL::OpenGL)
     function(mgl_x11_test name target libpath)
         add_test(NAME "${name}" COMMAND ${test_display} "${CMAKE_COMMAND}" -E env
             "LD_LIBRARY_PATH=${libpath}" "MG_DIR_PATH=${CMAKE_BINARY_DIR}/test-settings"
@@ -64,6 +66,7 @@ if(BUILD_TESTING)
     mgl_x11_test(mgl.glx mgl-window-test "${mgl_libdir}")
     mgl_x11_test(mgl.egl-window mgl-egl-window-test "${mgl_libdir}")
     mgl_x11_test(mgl.gles-window mgl-gles-window-test "${mgl_libdir}/mgl")
+    mgl_x11_test(mgl.shader-segments mgl-shader-segments-test "${mgl_libdir}")
 endif()
 
 set(CPACK_GENERATOR TGZ)

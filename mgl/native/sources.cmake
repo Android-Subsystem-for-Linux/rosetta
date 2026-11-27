@@ -2,18 +2,30 @@ include(FetchContent)
 include(ExternalProject)
 set(MGL_ARCHIVE_DIR "" CACHE PATH "Directory containing the pinned upstream archives")
 
-function(mgl_source name repo commit digest destination)
+function(mgl_archive_url result name repo commit)
     set(url "https://codeload.github.com/${repo}/tar.gz/${commit}")
     if(MGL_ARCHIVE_DIR)
         set(url "${MGL_ARCHIVE_DIR}/${name}.tar.gz")
     endif()
+    set(${result} "${url}" PARENT_SCOPE)
+endfunction()
+
+function(mgl_source name repo commit digest destination)
+    mgl_archive_url(url "${name}" "${repo}" "${commit}")
     FetchContent_Populate(${name} URL "${url}" URL_HASH SHA256=${digest}
         SOURCE_DIR "${destination}")
 endfunction()
 
-set(upstream "${CMAKE_CURRENT_BINARY_DIR}/upstream")
-mgl_source(mobileglues MobileGL-Dev/MobileGlues 97558a69157b033b890958b1e49258c5b51a80c6
-    63f5e0721c04101a692dcaeb2c6c0f5ea966b3f96e423026590399360f13769a "${upstream}")
+find_program(MGL_PATCH patch REQUIRED)
+set(mg_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobileglues-shader-source-count.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mg_patch}")
+file(SHA256 "${mg_patch}" mg_patch_hash)
+set(upstream "${CMAKE_CURRENT_BINARY_DIR}/mobileglues-src-${mg_patch_hash}")
+mgl_archive_url(mobileglues_url mobileglues MobileGL-Dev/MobileGlues 97558a69157b033b890958b1e49258c5b51a80c6)
+FetchContent_Populate(mobileglues URL "${mobileglues_url}"
+    URL_HASH SHA256=63f5e0721c04101a692dcaeb2c6c0f5ea966b3f96e423026590399360f13769a
+    SOURCE_DIR "${upstream}" SUBBUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/mobileglues-prepare-${mg_patch_hash}"
+    PATCH_COMMAND "${MGL_PATCH}" -f -F 0 -p1 -i "${mg_patch}")
 set(mg "${upstream}/MobileGlues-cpp")
 mgl_source(glslang KhronosGroup/glslang f5f664dee8146676b04a332a7233959fc3ce9681
     c69d1d5b7c40024f001b7e82f93bb51cfe657d1357feed8a103609d8bdd177a5 "${mg}/3rdparty/glslang")
@@ -28,7 +40,7 @@ mgl_source(vulkan-headers KhronosGroup/Vulkan-Headers v1.3.275
     7161da645dbd33fd4ea61eec08e0d77389a640010acbf4afc00234f84df9b314 "${CMAKE_BINARY_DIR}/vulkan-headers")
 
 set(mobileglues_so "${mgl_libdir}/libmobileglues.so")
-ExternalProject_Add(mobileglues-build SOURCE_DIR "${mg}" BINARY_DIR "${CMAKE_BINARY_DIR}/mobileglues"
+ExternalProject_Add(mobileglues-build SOURCE_DIR "${mg}" BINARY_DIR "${CMAKE_BINARY_DIR}/mobileglues-${mg_patch_hash}"
     DOWNLOAD_COMMAND "" UPDATE_COMMAND "" INSTALL_COMMAND ""
     CMAKE_ARGS "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
         "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS} -I${CMAKE_BINARY_DIR}/vulkan-headers/include"

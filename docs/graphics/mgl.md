@@ -1,13 +1,13 @@
 # mgl 的 Linux 窗口接入
 
-mgl 让 Linux X11 程序通过原版 gfxstream 渲染。GLX 和 EGL 桌面 OpenGL 程序使用原版 MobileGlues。原生 EGL/GLES 程序可以直接使用同一个 X11 平台层和 gfxstream GLES 客户端。已在 ARM64 Linux 上用仅开放 GLES 的 Kumquat 服务运行 Xfce、GLX/EGL 客户端及发行版 glmark2。该配置使用 XImage 呈现，每次换帧都包含像素读回。[图形研究与真机对照](../todo/Android_gVisor_VK_GL_Research_2026-11-21.md#现代桌面-gl-的接入边界)
+mgl 让 Linux X11 程序通过原版 gfxstream 渲染。GLX 和 EGL 桌面 OpenGL 程序使用带多段着色器修复的 MobileGlues。原生 EGL/GLES 程序可以直接使用同一个 X11 平台层和 gfxstream GLES 客户端。已在 ARM64 Linux 上用仅开放 GLES 的 Kumquat 服务运行 Xfce、GLX/EGL 客户端及发行版 glmark2。该配置使用 XImage 呈现，每次换帧都包含像素读回。[图形研究与真机对照](../todo/Android_gVisor_VK_GL_Research_2026-11-21.md#现代桌面-gl-的接入边界)
 
 | 职责 | 实现 |
 | --- | --- |
 | GLX visual、配置、上下文及 drawable | Rust 将 GLX 操作映射到 MobileGlues 的 EGL 入口。XID 从 Xlib 持有的同一 XCB 连接分配，协议错误由 Xlib 的应用错误处理器接收。[GLX 实现](../../mgl/src/glx.rs) |
 | EGL 的 X11 平台 | Rust 把 X11 screen 映射到原版 gfxstream 接受的默认 EGL display，把 XID 转成匹配版本的 guest native window。当前线程保留读写 surface 的窗口引用，直到解除绑定或退出。[EGL 平台层](../../mgl/platform/src/display.rs) |
 | 原生窗口、GPU 资源与同步 | Rust 负责分配、缓冲区队列、尺寸变化、fence 与 FD 生命周期。CXX 根据 Rust 声明及固定版本的 C++ 头文件生成调用胶合，直接链接原版 `libOpenglSystemCommon.so`。头文件提供 native window 和 hardware buffer 的两个构造适配。[Rust 资源管理](../../mgl/gfxstream/src/native.rs) · [CXX 接口](../../mgl/gfxstream/src/bridge.rs) · [构造适配](../../mgl/gfxstream/include/window.hpp) |
-| GL 语义与传输 | MobileGlues `97558a69` 负责桌面 GL 和着色器。gfxstream `5c921810` 负责 GLES 编码、传输和 capset 选择。构建校验源码归档的 SHA-256，直接构建并复制原版 guest 共享库。[前端构建](../../mgl/native/sources.cmake) · [gfxstream 构建](../../mgl/native/gfxstream.cmake) |
+| GL 语义与传输 | MobileGlues 以 `97558a69` 为基线，多段源码转译合并后按一个字符串提交给 GLES。gfxstream `5c921810` 负责 GLES 编码、传输和 capset 选择。构建校验源码归档的 SHA-256，直接构建并复制原版 guest 共享库。[前端构建](../../mgl/native/sources.cmake) · [gfxstream 构建](../../mgl/native/gfxstream.cmake) |
 
 ## 构建与安装
 
@@ -60,7 +60,7 @@ LD_LIBRARY_PATH="$mgl_lib/mgl" glmark2-es2 --validate -b build:use-vbo=true
 | --- | --- |
 | ARM64 Ubuntu 22.04、Xvfb、Xfce 4.16、Mesa llvmpipe 宿主 | 原版 Kumquat 仅开放 `gfxstream-gles`，普通 X11 客户端使用上面的 pipe 和 `ximage` 配置。GLX、EGL 桌面 Core、EGL 原生 GLES 三个测试各连续运行 12 次，覆盖可见像素、双窗口交替提交、resize、对象销毁、线程退出和重建 |
 | 发行版 glmark2、glmark2-es2 2021.02 | 两个程序的 VBO build 场景均通过原程序图像校验。桌面程序报告 MobileGlues 4.0，GLES 程序报告 gfxstream ES 3.1 |
-| GTK 4.6.9 GLArea | `GSK_RENDERER=cairo` 负责 GTK 界面合成，GLArea 仍通过 MobileGlues/gfxstream 绘制，已核对 560×520 窗口中的可见图形。GTK 的 GSK GL 渲染器会提交多段 shader 源码。固定版 MobileGlues 把内容合并成一段后仍将原段数传给 GLES。此运行组合排除在支持范围外。[上游 glShaderSource](https://github.com/MobileGL-Dev/MobileGlues/blob/97558a69157b033b890958b1e49258c5b51a80c6/MobileGlues-cpp/gl/shader.cpp#L55-L104) |
+| GTK 4.6.9 GLArea | Xfce 中以 `GSK_RENDERER=gl` 运行发行版 GLArea，调整到 560×520 后从 X server 核对了可见图形。独立回归分别传入 3 段顶点源码和 10 段片元源码，覆盖空段、显式长度和以 NUL 结尾的源码，16×16 像素全部符合预期。[MobileGlues 修复](../../mgl/native/patches/mobileglues-shader-source-count.patch) · [着色器回归](../../mgl/tests/shader-segments.c) |
 
 复验时先启动匹配的原版渲染服务。Linux 验证使用 `kumquat_virtio --capset-names=gfxstream-gles --gpu-socket-path=/tmp/kumquat-gpu-0`，宿主选用系统 EGL。保留上文的客体连接参数后执行下列命令。
 
