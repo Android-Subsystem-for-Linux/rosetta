@@ -31,14 +31,9 @@ git clone --recursive git@github.com:Android-Subsystem-for-Linux/rosetta.git
 git submodule update --init --recursive
 ```
 
-## 规则
+设备基准的公开语料（coremark、scimark2、7-Zip、SQLite、ntsync 用的 Linux 头文件）不是构建依赖，由 `tools/device` 按 SHA-256 下载到 `tests/build/`。
 
-- 源码依赖一律挂子模块，不在 CMake、Gradle 或 build.rs 里按 URL 下载源码。设备基准的公开语料（coremark、scimark2、7-Zip、SQLite、ntsync 用的 Linux 头文件）不是构建依赖，由 `tools/device` 按 SHA-256 下载到 `tests/build/`。
-- 构建只读子模块：中间产物和安装结果写进构建目录，不在子模块里生成文件、安装依赖或打补丁。需要改上游源码时进 fork 的 `rosetta` 分支提交。
-- 补丁先确认无法在树外实现：能由调用方注册插件、传配置或实现接口解决的，不改树内代码。
-- fork 里一个提交一个主题，提交说明用英文、遵循上游风格；不在补丁里顺带格式化或重构上游代码。撤销或收窄已有补丁时重做该主题的提交，不追加反向补丁。
-- 改写已发布的 `rosetta` 分支（rebase 到新基线）前，把旧分支头推成 `archive/rosetta-<日期>` tag，主仓历史引用的提交因此仍可取得。
-- 主仓的子模块指针与依赖它的改动（go.mod、生成器版本、测试件版本）放在同一个提交里。
+补丁、提交与分支改写的规则见 [third_party/AGENTS.md](../../third_party/AGENTS.md)。
 
 ## fork 的提交与推送
 

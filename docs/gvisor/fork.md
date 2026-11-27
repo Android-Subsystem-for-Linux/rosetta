@@ -52,11 +52,8 @@ flowchart LR
 4. 在 `tools/stateify` 里运行 `go get gvisor.dev/gvisor@<新 release 的 master 提交>`，让树外包的保存代码由同一 release 的 `go_stateify` 生成（构建时由 `:core:generateStateify` 产生）。
 5. 更新 `tools/device/upstream_policy.go` 里的 release、commit 和 Bazel 版本，用 `./gradlew device --args='upstream-build'` 重新构建测试件。
 6. 编译 `core`（`GOOS=android GOARCH=arm64`，默认与 `rosetta_mobile_assets` 两种标签），跑完整 baseline，用 `upstream-compare` 与上一轮逐 target/shard/body 对照。
-7. 子模块指针、systrap 副本、生成器版本与测试件版本放在同一个主仓提交里；旧分支在子模块里保留为 `backup/*`。
+7. 子模块指针、systrap 副本、生成器版本与测试件版本放在同一个主仓提交里；旧分支头在 fork 里保留为 `archive/*` tag。
 
 ## 规则
 
-- 新补丁先确认无法在树外实现。能用接口、钩子或树外包解决的，不改树内代码。
-- 一个提交一个主题，提交说明用英文、遵循上游风格。撤销或收窄已有补丁时重做该主题提交，不追加反向补丁；不自动推送改写后的历史。
-- 不在补丁里顺带格式化或重构上游代码。
-- 不修改 systrap，也不为产品接入修改上游 Gofer/LISAFS。
+补丁、提交与分支改写的规则见 [third_party/AGENTS.md](../../third_party/AGENTS.md#gvisor)。

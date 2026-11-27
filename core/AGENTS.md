@@ -1,0 +1,55 @@
+# core 的约定
+
+本文件是 `core/`（Go 与 Kotlin/AIDL）的模块规则，与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [third_party/AGENTS.md](../third_party/AGENTS.md)，执行端见 [shim/AGENTS.md](../shim/AGENTS.md)。
+
+## systrap
+
+- `core/pkg/sentry/platform/systrap` 是有意保留的上游副本，只在 hosted 接缝上定制，其余部分贴近上游。轮询与休眠时长允许偏离上游，但必须按运行时测量自适应，不写死新的固定值。用 `./gradlew systrapSync --args='diff'` 审计偏离，用 `merge OLD NEW` 同步上游。
+- 消息、寄存器布局、Context、队列、futex 与映射顺序保持上游，不自建替代协议。与原生 stub 的映射 FD 差异用 D-Bus（MappingControl）补齐；中断与强制终止使用线程创建/引导时交付、由 executor 自行绑定线程/进程身份的信号 pipe。
+- 执行端在 AMS 创建的 executor 进程里复刻上游 stub 的执行环境，让 Sentry 尽量运行原版代码；bug 优先隔离在执行端。
+- DBT 的代码缓存一致性由执行端承担，不添加内核通知、systrap 写入协调或替代协议。
+- 考虑任何内核或 systrap 功能扩展前，先核对能否在用户态实现；仍然必要时，向用户提交依据与方案，取得明确授权后才修改。
+
+## 进程与 Worker
+
+- SupervisorService 是唯一 FGS，位于 `:supervisor`，只管理 Worker 进程树：创建、停止、父进程死亡时级联停止后代、命名顶层 Worker 的死亡记录、组件压力和常驻角色；不认识容器、Docker 或 runsc。RunscEdgeProvider 同处该进程，只通过公开 AIDL 工作，不依赖 Supervisor 内部对象或私有作用域。
+- 容器引擎是常驻角色 `engine`，独占一个 Worker 进程，task 的 Sentry 是它的子进程；runsc 的容器是以容器 ID 命名的顶层 Sentry。engine、runsc 接入与 App 直接调用 `ISentry`，Sentry 经自己的 `IWorkerHost` 创建 executor 子进程。
+- content 只触发 gRPC 接入；Provider 与 Mac 经 gRPC 协商 FGS 启动和绑定，由 Mac 执行 `adb shell am start-foreground-service`。Provider 用 Application Context 维护唯一共享绑定，不使用 BIND_AUTO_CREATE，死绑定先解除后重绑。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
+- Supervisor 内部初始化沿用原管理调用的等待，不新增状态 AIDL。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
+- 组件选择只在 Kotlin 里做；Go/Rust 不理解 Worker 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
+- 两层进程抽象：所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 supervisor.db 的公共进程表。扩展点只有 `Role`/`RoleFactory`：ServiceLoader 一次加载 `@AutoService` 注册的实现并缓存为只读 map，Factory 按需创建 Role；Role 持有 Context、参数与作用域，业务可以自行使用 DB，框架不强制 Room/DAO。
+- Worker 使用普通应用 UID，每个活进程只装一个固定角色（当前有 engine、sentry、executor），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
+- KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。
+- 允许 Worker 进程的预创建、预热与复用池，用于降低 fork 等热路径上的进程出生等待。进程池与补位策略归框架的进程管理，Android 生命周期、AMS 绑定与 Service 细节隔离在读端适配层，业务 Role 不感知池的存在；池的深度、淘汰与上限须有依据并可在压力下回收。
+- 空闲 stub 属于原 sentry，仍占 Worker 组件；对标上游 available 列表，不设置额外空闲数量上限，只保留按需创建且清理完成的实例。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
+- Supervisor 的启动记录是生命周期身份的权威来源；活进程的角色、父进程与启动配置固定。WorkerService 提供共同的 IWorker 连接/自终止，业务走角色专属接口；每个 Worker 只凭自己的 `IWorkerHost` 管理子进程，executor 不接收全局管理或注册 Binder，也不自注册。认养沿进程树核对原 Binder、固定描述与出生令牌，初始化与重连分开；PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
+
+## 资源
+
+- assets 资源统一由 `core/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
+- Go mobile 产品只经 APK assets API 读取运行时载荷（含 xta64），禁止解包或复制成宿主资源文件、禁止从副本目录读取。可挂载资源来自未压缩的 APK 子树，decorfs 按目录只读挂载。Supervisor 按规范路径持有成功打开的原始 AppFuse FD 直到进程退出，并通过 AIDL 向 Sentry 交付副本，系统不支持其映射时按文件生成匿名 memfd。必要的宿主挂载点和文件操作允许；禁止的是把 assets 内容另存为宿主资源文件。
+- 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源，挂载的普通文件按需生成 memfd；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
+- Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
+- systrap 生成的执行代码保留上游形态，不纳入 Resources 改造。资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
+
+## 文件元数据
+
+- 宿主文件由 Sentry 进程内的 decorfs 原生 VFS 实现；宿主 FD 保存真实内容、inode、mode、大小和时间，稀疏 owner、guest xattr、l2s 与恢复信息由 decorfs 存在与 `files/` 同级的 `filesystem/`。没有独立 FileBackend、Gofer 文件进程、LISAFS 文件通道或树内可选后端回退。
+- 虚拟所有权/xattr 以真实 dev/ino 关联，不含 container_id；跨容器 hardlink/bind/l2s 共享，容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效；确认新 inode 创建时重置同 ID 旧记录。宿主绕过 decorfs 的删除重建保留同类限制；不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
+
+## 内存
+
+- 动态 MemoryFile 直接使用普通 memfd，创建失败返回错误；没有普通文件降级、后端选择、探测或专用目录/锁/残留清理。
+- 不删除上游 pgalloc 的通用能力，也不删除独立的 Android statx/membarrier/I/O 兼容。
+- 内存以最后一个 FD/映射释放为准；不承诺只重启 Supervisor 就能全部回收。
+
+## Go
+
+- `core` 负责 Go 与 gVisor 接入。Go mobile 已有的 API 沿用上游；`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用。不自行编写 cgo 封装，不 fork 该库；已授权的 cgo 只有两处：启动时读取并缓存设备 API 级别，以及 Sentry 的 gVisor 日志直接写入 liblog。
+
+## Kotlin
+
+- core 的 Kotlin 部分负责 Android Service 进程，全部在 `com.github.rosetta.core` 包。原生交互优先使用满足功能要求的 Android SDK 公开 API。功能需要隐藏 API 时，优先使用相应的隐藏 API。需要直接调用原生接口时，使用已授权的 JNA。替换既有接入以实际问题或功能需求为依据。
+- SupervisorService 与 WorkerService 继承 ComponentService，以 `lifecycleScope` 为生命周期根；WorkerManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder/gomobile 桥接不剥离父 Job。
+- 管理链、DAO、事务与等待使用挂起函数与协程 Mutex。`runBlocking` 只用于同步 Binder/gomobile/测试入口，进入挂起领域后不再嵌套。Binder 的 UID/PID 在进入协程前捕获。
+- Parcelable 只用于 IPC，不把 Parcel 字节持久化；Worker 参数由 Factory 提供 KSerializer，用 kotlinx.serialization 存为 JSON。

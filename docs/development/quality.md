@@ -38,7 +38,7 @@ Go 缓存键包含 core、宿主工具与 Arcane 工作区的依赖校验文件�
 
 ## 例外与覆盖边界
 
-质量规则本身在 [AGENTS.md](../../AGENTS.md#5-质量) 维护。Lint 口径由 build-logic 的约定插件统一配置：警告即错误，SDK/依赖升级提示保留为信息级报告，不自动改变目标 SDK 或工具链。
+质量规则本身在 [AGENTS.md](../../AGENTS.md#4-质量) 维护。Lint 口径由 build-logic 的约定插件统一配置：警告即错误，SDK/依赖升级提示保留为信息级报告，不自动改变目标 SDK 或工具链。
 
 - 原版 systrap 的汇编入口、序列化钩子和特定宿主指针转换按 `.golangci.yml` 的具体规则保留；Rust 的局部例外就地写明原因，例如保持发布后节点地址稳定的 Box、dynasm 生成的寄存器转换。
 - `rosetta_mobile_assets` 资源后端要求 APK 进程里的 JVM，宿主上只做编译检查，由 APK 实测覆盖。

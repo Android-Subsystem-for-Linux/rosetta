@@ -68,6 +68,4 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 ## 规则
 
-- 新补丁先确认无法在树外实现：能由调用方注册插件、传配置或实现接口解决的，不改树内代码。
-- 一个提交一个主题，提交说明用英文、遵循上游风格；不在补丁里顺带格式化或重构上游代码。
-- Android 专属代码只进 `_android.go` 文件或 `android` 构建标签，Linux 上的行为与上游相同。
+补丁、提交与分支改写的规则见 [third_party/AGENTS.md](../../third_party/AGENTS.md#docker-engine-系列与-arcane)。
