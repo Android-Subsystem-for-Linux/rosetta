@@ -96,13 +96,10 @@ ctest --test-dir mgl/build/guest --repeat until-fail:12 --output-on-failure
 | Android 8.0 / API 26 官方 ARM64 模拟器 | 系统链接器立即加载渲染库并解析公开入口，对齐内存的分配、释放和错误用例通过，Kumquat 能执行。虚拟 EGL 将上下文绑定到 pbuffer 时返回 `EGL_BAD_MATCH`，服务未进入监听。模拟器的宿主 GPU 和 SwiftShader 两种配置均复现。 |
 | Android 10 / API 29，荣耀 YAL-AL10，Mali-G76，系统 GLES 3.2 | 普通应用成功加载渲染库并启动 GLES 服务。ARM64 Linux 客体通过 GLX、桌面 EGL、原生 GLES、3 段顶点与 10 段片元源码用例，以及发行版 glmark2 和 glmark2-es2 的 VBO 图像校验。桌面 API 报告 OpenGL 4.0（MobileGlues 2.0.0），原生 GLES 报告 3.1，渲染器标出 Mali-G76。 |
 
-真机上用同一 release 探针、同一 320×240 场景和 60 Hz 的同一 SurfaceView 对照。原生组直接用 Android GLES 绘制。客体组在 PRoot 内运行 Linux 客户端和 Xvfb，每帧在 X11 窗口核对序号，再将窗口像素通过本机 TCP 交给探针上传到 SurfaceView。四轮按原生、客体、客体、原生运行，CPU 掩码均为 `0xff`。每轮预热 30 帧、测量 150 帧，末帧由 PixelCopy 独立核对，四轮均为 76,800/76,800 像素匹配。
+真机的临时 ARM64 Linux 用户空间通过 PRoot 运行发行版 Xfce 4.16。X11 确认窗口管理器为 Xfwm4，面板和桌面均已映射。发行版 glmark2 的 VBO 场景通过自身校验，3D 窗口在桌面移动前后由 Android SurfaceView 显示。两张 800×600 的实际桌面帧由 PixelCopy 分别核对 480,000 个像素，均零差异。此验收覆盖 mgl 窗口和真实手机 GPU，Rosetta 容器启动与 Android 显示服务由调用方集成。[原生对照、实屏帧时间与离屏性能](mgl-performance.md)
 
-| 荣耀 YAL-AL10，mgl 客体 `308cc36d`、gfxstream `5c921810`，release | 第一轮 p50 / p95（ms） | 第二轮 p50 / p95（ms） |
-| --- | ---: | ---: |
-| 原生 GLES，两次实际呈现之间的间隔 | 16.66 / 16.67 | 16.66 / 16.67 |
-| Linux GLX 经探针显示，两次实际呈现之间的间隔 | 66.63 / 83.31 | 66.63 / 83.30 |
-| Linux 客户端从更新画面到 `glXSwapBuffers` 返回 | 6.08 / 7.19 | 6.06 / 7.07 |
-| Linux 客户端从更新画面到在 X11 窗口读到本帧序号 | 22.56 / 31.20 | 21.76 / 30.27 |
+窗口左上角的菜单图标由 Xfwm4 的 Default 主题绘制。Ubuntu 22.04 的精简用户空间缺少 `librsvg2-common` 时，Xfwm4 4.16.1 选取 48×48 的 `xfwm4-default.png`，窄按钮中只显示原图的左上部分。同一真机上关闭窗口合成、用普通 Xlib 创建窗口也得到相同图案。补齐发行版的 SVG 加载器并生成 GdkPixbuf 加载器缓存后，默认图标按按钮尺寸完整显示。普通窗口显式提供的 16×16 应用图标在两组中均保留四条边。[Xfwm4 4.16.1 源码](https://archive.xfce.org/src/xfce/xfwm4/4.16/xfwm4-4.16.1.tar.bz2)
 
-实际呈现间隔取自 SurfaceFlinger 对应图层，每轮取得 126 个相邻间隔。客体组的上屏时间包含 XImage 读回、探针再次读取 X11 窗口、回环传输和纹理上传。这组结果反映该验证路径的可见成本，使用 DMA-BUF 的 DRI3 路径仍缺真机上屏样本。
+在同一手机和 Xfce 会话中，Ubuntu 24.04 的原版 GTK 4.14.2 GLArea 通过两种配置。使用 `GSK_RENDERER=gl` 时沿用 mgl 的默认配置。使用 `GSK_RENDERER=ngl` 时，在该会话复制的 MobileGlues 配置中将 `customGLVersion` 设置为 `33`。两种配置都在 560×520 与 520×480 的窗口中绘出了一个完整的金色渐变三角形，四个背景取样点均符合着色器的清除值。每次调整后，Android PixelCopy 与整张 X11 桌面的 480,000 个像素逐个相同。
+
+NGL 在桌面 GLSL 4.00 路径为采样器数组生成变量索引。这组 gfxstream ES 3.1 和 Mali 驱动拒绝该着色器并报 `S0015`。GLSL 3.30 路径使用 GTK 自带的常量索引分支。GTK 4.14 的 GLArea 在支持同步对象时将 GPU fence 随纹理交给合成器。GTK 4.6.9 的纹理交接缺少这一步，在同机 Cairo 对照中，生产上下文调用 `glFinish` 后才得到完整的渐变图形。该旧版本的真机组合有此限制。[GTK 的采样器选择](https://gitlab.gnome.org/GNOME/gtk/-/blob/4.14.2/gsk/gpu/shaders/common-gl.glsl#L94) · [GTK 4.14 的纹理交接](https://gitlab.gnome.org/GNOME/gtk/-/blob/4.14.2/gtk/gtkglarea.c#L779) · [GDK 纹理同步接口](https://docs.gtk.org/gdk4/method.GLTextureBuilder.set_sync.html)
