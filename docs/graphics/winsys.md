@@ -13,7 +13,7 @@ winsys 当前把**单个窗口**交给 X server。产品设计由容器显示系
 
 ## 构建与安装
 
-三个 Rust crate 都属于仓库根 Cargo workspace，共用根目录的 `Cargo.lock` 和构建 profile。C/C++ 源码依赖都是子模块，构建不联网下载源码；`git submodule update --init --recursive` 会一并取得 MobileGlues 自带的 glslang、SPIRV-Cross、xxhash 与 flat_hash_map，跳过只在 `PROFILING` 下使用的 perfetto。gfxstream 子模块直接作为 Bazel 工作区，便捷链接写到构建目录，不改动子模块。winsys 的 CMake 入口单独构建 Linux 客体库、测试程序和分发包。使用 Linux/glibc、仓库固定的 Rust、CMake 3.22.1 或更高版本、Bazel、libclang、Clang/LLD/libc++ 及 X11/XCB 开发头文件。构建窗口测试还需要发行版的 OpenGL、GLX、EGL、GLES 开发包和 Xvfb/xauth。Linux ARM64 构建使用过 Bazel 8.4.2 和 Clang 15。
+三个 Rust crate 都属于仓库根 Cargo workspace，共用根目录的 `Cargo.lock` 和构建 profile。C/C++ 源码依赖都是子模块，构建不联网下载源码；`git submodule update --init --recursive` 会一并取得 MobileGlues 自带的 glslang、SPIRV-Cross、xxhash 与 flat_hash_map。gfxstream 子模块直接作为 Bazel 工作区，便捷链接写到构建目录，不改动子模块。winsys 的 CMake 入口单独构建 Linux 客体库、测试程序和分发包。使用 Linux/glibc、仓库固定的 Rust、CMake 3.22.1 或更高版本、Bazel、libclang、Clang/LLD/libc++ 及 X11/XCB 开发头文件。构建窗口测试还需要发行版的 OpenGL、GLX、EGL、GLES 开发包和 Xvfb/xauth。Linux ARM64 构建使用过 Bazel 8.4.2 和 Clang 15。
 
 ```sh
 cmake -S winsys -B winsys/build/guest -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \

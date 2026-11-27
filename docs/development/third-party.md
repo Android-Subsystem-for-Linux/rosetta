@@ -21,7 +21,7 @@
 | `gfxstream` | google/gfxstream | 原版 | `5c921810` | winsys 的 GLES 客户端与 Android 渲染库 | — |
 | `vulkan-headers` | KhronosGroup/Vulkan-Headers | 原版 | `v1.3.275` | 编译 MobileGlues | — |
 
-MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。它的 perfetto 子模块只在 `-DPROFILING=ON` 时编译，分支里标为 `update = none`，递归更新时跳过；需要性能剖析时单独执行 `git -C third_party/mobileglues submodule update --init --checkout MobileGlues-cpp/3rdparty/perfetto`。
+MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 
 取得源码：
 
