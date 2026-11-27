@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,10 +16,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  winsys:
+    name: Linux 窗口库 Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      USE_BAZEL_VERSION: 8.4.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 安装窗口库开发依赖
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            clang libclang-dev libc++-dev libc++abi-dev libx11-dev libxcb1-dev x11proto-dev
+      - name: 检查 GLX、EGL 和 gfxstream 窗口库
+        run: |
+          cmake -S winsys -B winsys/build/lint -G Ninja -DBUILD_TESTING=OFF
+          cmake --build winsys/build/lint --target winsys-clippy
+
   quality:
     name: 质量门与 APK 构建
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: 释放构建磁盘空间
         if: runner.environment == 'github-hosted'
@@ -30,10 +51,13 @@ jobs:
           submodules: recursive
           lfs: true
       - name: 取 moby 的版本标签与提交历史
-        # core 在配置阶段用 git describe 取 dockerd 报告的 moby 版本。checkout
-        # 默认浅克隆子模块，没有 docker-v* 标签也无法回溯到它，describe 以 128 退出。
-        # 只取提交与标签（filter=tree:0），构建不读 moby 的历史树与 blob。
-        run: git -C third_party/moby fetch --unshallow --tags --filter=tree:0 origin
+        working-directory: third_party/moby
+        shell: bash
+        run: |
+          depth=()
+          if [[ $(git rev-parse --is-shallow-repository) == true ]]; then depth=(--unshallow); fi
+          git fetch "${depth[@]}" --no-tags origin "$(git rev-parse HEAD)" 'refs/tags/docker-v*:refs/tags/docker-v*'
+          git describe --tags --match 'docker-v*' --abbrev=0
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -56,14 +80,15 @@ jobs:
             "ndk;$ndk" "platforms;android-${sdk}.0" "cmake;$cmake"
       - name: 安装 xta64 构建工具
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libclang-dev patchelf
-          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libclang-dev patchelf
+          curl --retry 3 -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
           echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" | sha256sum -c -
           sudo tar -C /opt -xf /tmp/zig.tar.xz
           sudo ln -sf /opt/zig-x86_64-linux-0.16.0/zig /usr/local/bin/zig
       - run: rustup show active-toolchain
-      - name: 质量门与 APK
-        env:
-          CARGO_INCREMENTAL: "0"
-        run: ./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
+      - name: 质量门与宿主测试
+        # Linux 图形 SDK 和 Android 构建各使用一台 runner 的磁盘。
+        run: ./gradlew qualityCheck -x clippyWinsys --warning-mode fail
+      - name: 构建应用与设备测试 APK
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail

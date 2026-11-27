@@ -28,6 +28,10 @@ flowchart LR
 
 工具版本由 [libs.versions.toml](../../gradle/libs.versions.toml)、[Rust 工具链](../../rust-toolchain.toml)和 [Go lint 工具模块](../../tools/golangci/go.mod)固定。
 
+Linux 上的 `qualityCheck` 还通过 `clippyWinsys` 检查 GLX、EGL 和 gfxstream 窗口库。CMake 把构建窗口库所用的 gfxstream SDK 和 C++ 标准库交给 Clippy。Linux 主机依赖见[窗口库构建](../graphics/winsys.md#构建与安装)。
+
+GitHub Actions 在主分支推送、拉取请求和手动触发时运行。窗口库检查独占一台 Ubuntu runner，另一台执行其余质量检查、宿主测试、调试 APK 和设备测试 APK 的构建。两个作业都通过才算 CI 通过。
+
 ## 规则
 
 - Kotlin 源码与 Gradle Kotlin DSL 的编译警告作为错误；Android API、资源、并发和代码问题必须修复。SDK/依赖升级提示保留为信息级报告，不自动改变目标 SDK 或工具链。

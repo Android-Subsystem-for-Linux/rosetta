@@ -183,6 +183,12 @@ fun cargo(name: String, description: String, arguments: String, android: Boolean
     }
 
 val clippy = "--locked --all-targets -- -D warnings"
+val linuxHost = providers.systemProperty("os.name").get() == "Linux"
+val toolsPackages = if (linuxHost) {
+    "--workspace --exclude shim --exclude xta64 --exclude winsys --exclude winsys-platform --exclude winsys-window"
+} else {
+    "--workspace --exclude shim --exclude xta64"
+}
 val rustChecks = listOf(
     cargo("rustFormatCheck", "Check Rust formatting.", "fmt --all --check"),
     cargo(
@@ -206,7 +212,7 @@ val rustChecks = listOf(
     cargo(
         "clippyTools",
         "Clippy for the workspace tools.",
-        "clippy --workspace --exclude shim --exclude xta64 $clippy",
+        "clippy $toolsPackages $clippy",
     ),
     cargo(
         "clippyA64bench",
@@ -214,11 +220,33 @@ val rustChecks = listOf(
         "clippy --manifest-path $a64bench --target aarch64-unknown-linux-musl $clippy",
     ),
 )
+val winsysLintDir = file("winsys/build/lint")
+val configureWinsysLint = tasks.register<Exec>("configureWinsysLint") {
+    environment("PATH", toolPath)
+    commandLine(
+        cmakeBin.resolve("cmake"),
+        "-S",
+        file("winsys"),
+        "-B",
+        winsysLintDir,
+        "-G",
+        "Ninja",
+        "-DBUILD_TESTING=OFF",
+    )
+}
+val clippyWinsys = tasks.register<Exec>("clippyWinsys") {
+    group = "verification"
+    description = "Check the Linux window libraries against their pinned gfxstream SDK."
+    dependsOn(configureWinsysLint)
+    environment("PATH", toolPath)
+    commandLine(cmakeBin.resolve("cmake"), "--build", winsysLintDir, "--target", "winsys-clippy")
+}
 val rustLint = tasks.register("rustLint") {
     group = "verification"
     description =
         "Check Rust formatting and Clippy diagnostics for every target the product builds."
     dependsOn(rustChecks)
+    if (linuxHost) dependsOn(clippyWinsys)
 }
 
 val rustFormats = listOf(

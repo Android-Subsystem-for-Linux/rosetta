@@ -40,13 +40,17 @@ if(WINSYS_BUILD_GFXSTREAM_WINDOW)
     else()
         find_program(window_cxx NAMES clang++ clang++-20 clang++-19 clang++-18 clang++-17 clang++-16 clang++-15 REQUIRED)
     endif()
+    set(window_env "CXX=${window_cxx}" "CXXFLAGS=-stdlib=libc++" "CXXSTDLIB=c++"
+        "WINSYS_BAZEL=${BAZEL}" "WINSYS_GFXSTREAM_SOURCE=${gfx}" "WINSYS_GFXSTREAM_LIBDIR=${winsys_libdir}/winsys")
+    add_custom_target(winsys-clippy
+        COMMAND "${CMAKE_COMMAND}" -E env ${window_env}
+            "${CARGO}" clippy --locked --all-targets -p winsys -p winsys-platform -p winsys-window -- -D warnings
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" VERBATIM)
     set(companion "${winsys_libdir}/winsys/libwinsys-window.so")
     file(GLOB_RECURSE window_sources CONFIGURE_DEPENDS gfxstream/src/*.rs gfxstream/include/*.hpp)
     add_custom_command(OUTPUT "${companion}"
         COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${cargo_dir}"
-            "CARGO_ENCODED_RUSTFLAGS=-Crelocation-model=pic" "CXX=${window_cxx}"
-            "CXXFLAGS=-stdlib=libc++" "CXXSTDLIB=c++" "WINSYS_BAZEL=${BAZEL}"
-            "WINSYS_GFXSTREAM_SOURCE=${gfx}" "WINSYS_GFXSTREAM_LIBDIR=${winsys_libdir}/winsys"
+            "CARGO_ENCODED_RUSTFLAGS=-Crelocation-model=pic" ${window_env}
             "${CARGO}" build --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/gfxstream/Cargo.toml"
             --locked --release --target "${WINSYS_RUST_TARGET}"
         COMMAND "${CMAKE_COMMAND}" -E copy
