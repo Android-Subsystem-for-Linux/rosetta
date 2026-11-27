@@ -32,11 +32,11 @@ import org.junit.Test
 class ConsoleRootfsTest {
     @Test
     fun exampleRootfsRunsAppletsThroughSentry() = runBlocking(Dispatchers.IO) {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-            as Application
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as Application
         val (supervisor, unbind) = bindSupervisor(app)
         try {
-            val root = RootfsManager.prepareExample(app)
+            val root = RootfsManager.prepareExample(app, instrumentation.context.assets)
             val outputs = StringBuilder()
             val commands = listOf(
                 listOf("/bin/busybox", "uname", "-m"),

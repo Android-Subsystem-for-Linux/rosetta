@@ -2,6 +2,7 @@ package com.github.rosetta.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.AssetManager
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -28,10 +29,10 @@ object RootfsManager {
      * 写入测试示例的 busybox、applet 链接与基础目录;已存在的文件保留调用方提供的内容。
      *
      * decorfs 直接以宿主 mode 作为 guest mode,busybox 需要 0755 才能被 guest 非属主用户执行;
-     * 文件位于 App 私有目录内,内容是 APK 自带的公开程序。
+     * 文件位于目标 App 私有目录内，内容来自测试 APK。
      */
     @SuppressLint("SetWorldReadable")
-    fun prepareExample(context: Context): File {
+    fun prepareExample(context: Context, testAssets: AssetManager): File {
         val root = location(context)
         for (path in exampleDirectories) {
             val directory = File(root, path)
@@ -41,7 +42,7 @@ object RootfsManager {
         }
         val busybox = File(root, "bin/busybox")
         if (!busybox.isFile) {
-            context.assets.open("rootfs/busybox-aarch64").use { input ->
+            testAssets.open("rootfs/busybox-aarch64").use { input ->
                 busybox.outputStream().use { output -> input.copyTo(output) }
             }
             check(busybox.setReadable(true, false) && busybox.setExecutable(true, false)) {

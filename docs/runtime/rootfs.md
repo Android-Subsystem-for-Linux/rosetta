@@ -16,12 +16,12 @@ flowchart TB
 
 | 层次 | 职责 |
 |---|---|
-| App / 调用方 | 选择或自行写入 rootfs、程序及参数；控制台示例由 App 准备 |
+| App / 调用方 | 选择或自行准备 rootfs、程序及参数；容器引擎用镜像层组成 rootfs |
 | 测试工具 | 在启动前显式提供 Linux 测试件和夹具；不是产品的自动安装逻辑 |
 | Sentry / decorfs | 使用通用 OCI root/bind；不根据路径安装、补齐或覆盖程序 |
-| Sentry / VFS | 执行普通 guest 文件操作、权限与 ELF 装载；不认识 App 的示例内容 |
+| Sentry / VFS | 执行普通 guest 文件操作、权限与 ELF 装载；不识别程序的来源 |
 
-App 示例使用 `<filesDir>/rootfs`。控制台运行命令前，App 作为调用方从 APK 自带资源写入示例 BusyBox、常用 applet 链接（含 `ip`、`nc`、`nslookup`、`ping`、`wget`）、指向[网关 DNS](network.md#dns) 的 `/etc/resolv.conf` 与基础目录；已存在的文件保持原样。Sentry/decorfs 不参与该准备过程，文件缺失与权限错误按正常路径返回，已有程序和虚拟属性不会在挂载前被重置。
+正式 APK 不自带 BusyBox。设备测试 `ConsoleRootfsTest` 从测试 APK 读取 BusyBox，在目标 App 的 `<filesDir>/rootfs` 中准备程序、applet 链接和基础目录，保留已有文件。gVisor 上游测试工具从同一份源码资源构建独立的测试 rootfs。Sentry/decorfs 不参与准备，文件缺失和权限错误按普通文件操作返回。
 
 ## 分层 rootfs
 
