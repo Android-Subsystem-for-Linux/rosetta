@@ -9,6 +9,16 @@ endif()
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "winsys is a Linux guest window-system library")
 endif()
+# MobileGlues is C++20 built upstream with NDK r27, i.e. Clang and libc++ 18. The guest
+# encoders expose libc++ types at the native-window boundary, so the whole build uses Clang.
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS 18)
+    message(FATAL_ERROR "winsys needs Clang 18 or later, got "
+        "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${CMAKE_CXX_COMPILER})")
+endif()
+string(APPEND CMAKE_CXX_FLAGS " -stdlib=libc++")
+# Link with lld as the NDK does; MobileGlues enables ThinLTO when its -flto probe links.
+string(APPEND CMAKE_EXE_LINKER_FLAGS " -fuse-ld=lld")
+string(APPEND CMAKE_SHARED_LINKER_FLAGS " -fuse-ld=lld")
 set(winsys_libdir "${CMAKE_CURRENT_BINARY_DIR}/lib")
 file(MAKE_DIRECTORY "${winsys_libdir}/winsys")
 include(native/sources.cmake)

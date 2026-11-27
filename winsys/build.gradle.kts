@@ -22,7 +22,14 @@ val clippy = if (providers.systemProperty("os.name").get() == "Linux") {
         description = "Check the Linux window libraries against their pinned gfxstream SDK."
         sourceDirectory.set(layout.projectDirectory)
         buildDirectory.set(layout.buildDirectory.dir("lint"))
-        definitions.put("BUILD_TESTING", "OFF")
+        // CMake 要求 Clang 18 或更新；Ubuntu 24.04 的 clang 包即是 18。
+        definitions.putAll(
+            mapOf(
+                "BUILD_TESTING" to "OFF",
+                "CMAKE_C_COMPILER" to "clang",
+                "CMAKE_CXX_COMPILER" to "clang++",
+            ),
+        )
         targets.add("winsys-clippy")
     }
 } else {

@@ -35,13 +35,7 @@ if(WINSYS_BUILD_GFXSTREAM_WINDOW)
         BYPRODUCTS ${outputs}
         WORKING_DIRECTORY "${gfx}" VERBATIM)
 
-    # The stock Linux guest exposes libc++ types at its native-window boundary.
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        set(window_cxx "${CMAKE_CXX_COMPILER}")
-    else()
-        find_program(window_cxx NAMES clang++ clang++-20 clang++-19 clang++-18 clang++-17 clang++-16 clang++-15 REQUIRED)
-    endif()
-    set(window_env "CXX=${window_cxx}" "CXXFLAGS=-stdlib=libc++" "CXXSTDLIB=c++"
+    set(window_env "CXX=${CMAKE_CXX_COMPILER}" "CXXFLAGS=-stdlib=libc++" "CXXSTDLIB=c++"
         "WINSYS_BAZEL=${BAZEL}" "WINSYS_GFXSTREAM_SOURCE=${gfx}" "WINSYS_GFXSTREAM_LIBDIR=${winsys_libdir}/winsys")
     add_custom_target(winsys-clippy
         COMMAND "${CMAKE_COMMAND}" -E env ${window_env}
