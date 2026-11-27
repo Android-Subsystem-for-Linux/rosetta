@@ -3,7 +3,7 @@
 use super::*;
 use crate::runtime::gate::{AccessFault, Gate};
 use dynasmrt::{DynasmApi, VecAssembler, aarch64::Aarch64Relocation, dynasm};
-use sabi::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache};
+use shim_abi::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache};
 
 struct Bridge;
 

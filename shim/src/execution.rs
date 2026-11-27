@@ -1,7 +1,7 @@
 //! 执行映像在 shim 内的入口身份。
 #![forbid(unsafe_code)]
 
-use sabi::{EXECUTION_ENTER, EXECUTION_RETURN, ExecutionConfig};
+use shim_abi::{EXECUTION_ENTER, EXECUTION_RETURN, ExecutionConfig};
 
 /// 执行映像内的入口，由映像偏移决定，不从指令字节推断。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

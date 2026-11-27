@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::memory::FixedError;
-use sabi::ExecutionBridgeCache;
+use shim_abi::ExecutionBridgeCache;
 use std::{mem::ManuallyDrop, os::fd::AsFd};
 
 impl AddressSpace {

@@ -7,12 +7,12 @@ use std::{
 };
 
 pub(super) fn header(output: &Path) -> Result<()> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sabi/src/lib.rs");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../abi/src/lib.rs");
     let config = cbindgen::Config {
         language: cbindgen::Language::C,
         include_guard: Some("SHIM_EXECUTION_H".into()),
         autogen_warning: Some(
-            "/* 由 shim/tools/xta64-bindings 从 sabi/src/lib.rs 生成，不要手改。 */".into(),
+            "/* 由 shim/tools/xta64-bindings 从 shim/abi/src/lib.rs 生成，不要手改。 */".into(),
         ),
         no_includes: true,
         sys_includes: vec!["stdint.h".into(), "stddef.h".into()],
@@ -57,7 +57,7 @@ pub(super) fn header(output: &Path) -> Result<()> {
 }
 
 pub(super) fn go(output: &Path) -> Result<()> {
-    use sabi::*;
+    use shim_abi::*;
     let constants = [
         ("PrepareExecution", SHIM_PREPARE_EXECUTION as u64),
         ("ConfigSize", size_of::<ExecutionConfig>() as u64),
@@ -83,7 +83,7 @@ pub(super) fn go(output: &Path) -> Result<()> {
         ("ResourceImage", EXECUTION_RESOURCE_IMAGE as u64),
     ];
     let mut text = String::from(
-        "// Code generated from sabi/src/lib.rs by xta64-bindings; DO NOT EDIT.\n\n\
+        "// Code generated from shim/abi/src/lib.rs by xta64-bindings; DO NOT EDIT.\n\n\
          package shim\n\nconst (\n",
     );
     for (name, value) in constants {

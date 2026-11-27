@@ -9,7 +9,7 @@ use crate::{
     source::Isa,
     state::Frame,
 };
-use sabi::{ExecutionEvent, ExecutionExit};
+use shim_abi::{ExecutionEvent, ExecutionExit};
 
 impl State {
     pub(in super::super) fn run(

@@ -9,7 +9,7 @@ use crate::{
     source::Isa,
     state::{ExecutionBridgeRecord, Frame},
 };
-use sabi::{
+use shim_abi::{
     ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
     ExecutionStateView,
 };

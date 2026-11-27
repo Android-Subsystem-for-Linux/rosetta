@@ -1,7 +1,3 @@
-use sabi::{
-    EXECUTION_ENTER, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig, ExecutionFloatingPoint,
-    ExecutionRegisters, ExecutionSegments, ExecutionStateView,
-};
 use shim::{
     execution::ExecutionBinding,
     frontend::{Block, DecodeError},
@@ -9,6 +5,10 @@ use shim::{
     source::{Isa, Source},
     state::Frame,
     target::A64Features,
+};
+use shim_abi::{
+    EXECUTION_ENTER, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig, ExecutionFloatingPoint,
+    ExecutionRegisters, ExecutionSegments, ExecutionStateView,
 };
 
 #[test]

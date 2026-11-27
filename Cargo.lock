@@ -1113,13 +1113,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "sabi"
-version = "0.1.0"
-dependencies = [
- "zerocopy",
-]
-
-[[package]]
 name = "scratch"
 version = "1.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1237,8 +1230,8 @@ dependencies = [
  "prost-build",
  "protoc-bin-vendored",
  "rustix",
- "sabi",
  "serde",
+ "shim-abi",
  "thiserror",
  "uniffi",
  "xxhash-rust",
@@ -1248,6 +1241,13 @@ dependencies = [
  "zbus",
  "zerocopy",
  "zruntime",
+]
+
+[[package]]
+name = "shim-abi"
+version = "0.1.0"
+dependencies = [
+ "zerocopy",
 ]
 
 [[package]]
@@ -1777,8 +1777,8 @@ dependencies = [
  "bindgen",
  "cbindgen",
  "libc",
- "sabi",
  "serde_json",
+ "shim-abi",
  "shlex",
 ]
 
@@ -1788,7 +1788,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "cbindgen",
- "sabi",
+ "shim-abi",
 ]
 
 [[package]]

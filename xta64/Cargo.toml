@@ -18,7 +18,7 @@ path = "tests/device/floating_test.rs"
 loader = []
 
 [dependencies]
-sabi = { path = "../sabi" }
+shim-abi = { path = "../shim/abi" }
 libc = "0.2"
 
 [build-dependencies]
