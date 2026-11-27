@@ -1,5 +1,8 @@
 [workspace]
 members = [
+    "mgl",
+    "mgl/gfxstream",
+    "mgl/platform",
     "sabi",
     "shim",
     "shim/tools/uniffi-bindgen",

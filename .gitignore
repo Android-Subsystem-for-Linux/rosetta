@@ -8,6 +8,8 @@
 *.iml
 **/build/
 **/target/
+/mgl/core
+/mgl/core.[0-9]*
 local.properties
 captures/
 gradle/gradle-daemon-jvm.properties
