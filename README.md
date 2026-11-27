@@ -1,5 +1,7 @@
 # Rosetta
 
+![Rosetta · Android Subsystem for Linux](https://raw.githubusercontent.com/Android-Subsystem-for-Linux/.github/main/profile/assets/rosetta.jpg)
+
 Rosetta 又称为 ASL（Android Subsystem for Linux），是适用于 Android 的 Linux 子系统，让你在 Android 设备上直接运行 Linux 环境，无需 root 或硬件虚拟化。它面向需要在同一台设备上同时使用 Android 与 Linux 的用户，提供无缝、高效的体验。Rosetta 提供 Linux 容器与指令翻译：支持 arm64 程序，并通过 xta64 兼容层执行 x86_64 程序。具体兼容范围以[能力与限制](docs/architecture/overview.md#已知限制)和[验收结果](docs/results/acceptance.md)为准。
 
 ## 从哪里开始
