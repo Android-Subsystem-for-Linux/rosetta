@@ -100,5 +100,5 @@ jobs:
         if: runner.environment == 'github-hosted' && steps.go.outputs.cache-hit != 'true'
         run: |
           ./gradlew --stop
-          rm -rf -- target shim/.cxx core/build app/build/intermediates "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
+          rm -rf -- target shim/.cxx core/build app/build/intermediates app/build/arcane "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
           df -h .
