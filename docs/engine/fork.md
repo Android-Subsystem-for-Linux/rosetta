@@ -16,7 +16,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `third_party/buildkit` | `v0.35.0`（`f55949d`），即 moby 的 go.mod 要求的版本 | 4 个提交 |
 | `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
-| `third_party/arcane` | `v3.1.1`（`eb6438a`），容器管理界面（Svelte 5 前端 + Go 后端） | 1 个提交（仅前端） |
+| `third_party/arcane` | `v3.1.1`（`eb6438a`），容器管理界面（Svelte 5 前端 + Go 后端） | 2 个提交（前端定制 + 后端启动加速） |
 
 ## moby 补丁系列
 
@@ -56,6 +56,13 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | 提交 | 内容 | 原因 |
 |---|---|---|
 | `mount: do not call mount(2) or umount2(2) on android` | Android 上 `Unmount` 与 `RecursiveUnmount` 返回 nil，与目标不是挂载点时相同；`Mount` 及 `MakePrivate` 等传播类型调用返回 EPERM，与无权限进程相同 | App 进程自己不可能有挂载。moby、BuildKit 与 go-archive 清理容器、删除目录和卷时都经这个包卸载，例如容器退出时的 `UnmountIpcMount` 与 `docker rm` 的 `EnsureRemoveAll` |
+
+## arcane 补丁系列
+
+| 提交 | 内容 | 原因 |
+|---|---|---|
+| `frontend: add Rosetta mascot theme, responsive layout, and settings page` | 为前端接入 Rosetta 吉祥物主题、移动端响应式布局与嵌入式设置页 | 适配 Android WebView 竖屏展示与 App 内嵌容器管理入口 |
+| `backend: clear stale local SQLite actor leases and accelerate startup` | 启动前在确认 loopback UDP 端口未占用后清理本地 SQLite 中同地址的过期 Francis 宿主租约；HTTP 监听提前到调度器初始化之前；卷清理异步化、工作流根扫描合并为单次、跳过未变化或禁用任务的 actor 激活、只读 SQLite 连接去掉写 PRAGMA、存在本地用户时跳过无用的 Argon2id 占位哈希 | 进程被系统强杀（如 MIUI SwipeUpClean）后旧租约最长阻塞 150 秒；并发与串行启动开销使冷启动耗时过长 |
 
 ## 升级
 

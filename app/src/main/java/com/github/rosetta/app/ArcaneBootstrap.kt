@@ -74,7 +74,7 @@ class ArcaneBootstrap(private val context: Context) {
             awaitArcaneHealth(docker)
 
             onStatus(R.string.status_signing_in)
-            loginAndStoreCookies(secrets)
+            ensureAuthenticated(secrets)
 
             Session(
                 origin = ARCANE_ORIGIN,
@@ -263,6 +263,9 @@ class ArcaneBootstrap(private val context: Context) {
             add(JsonPrimitive("ARCANE_DEFAULT_ADMIN_USERNAME=${secrets.username}"))
             add(JsonPrimitive("ARCANE_DEFAULT_ADMIN_PASSWORD=${secrets.password}"))
             add(JsonPrimitive("ARCANE_PROJECTS_DIRECTORY=$projectsDir"))
+            add(JsonPrimitive("ARCANE_UPDATE_CHECK_ENABLED=false"))
+            add(JsonPrimitive("ARCANE_ANALYTICS_ENABLED=false"))
+            add(JsonPrimitive("GOMEMLIMIT=256MiB"))
             add(JsonPrimitive("PUID=0"))
             add(JsonPrimitive("PGID=0"))
             add(JsonPrimitive("DOCKER_HOST=unix:///var/run/docker.sock"))
@@ -310,7 +313,7 @@ class ArcaneBootstrap(private val context: Context) {
                 }.getOrDefault(false)
                 if (healthy) return@withTimeout
                 checks++
-                if (checks % 10 == 0) checkContainerStillRunning(docker)
+                if (checks % HEALTH_LIVENESS_INTERVAL == 0) checkContainerStillRunning(docker)
                 delay(POLL_INTERVAL)
             }
         }
@@ -327,6 +330,51 @@ class ArcaneBootstrap(private val context: Context) {
             }.getOrDefault("")
             throw IOException("Arcane container $status (exit $exitCode): ${logs.takeLast(500)}")
         }
+    }
+
+    private suspend fun ensureAuthenticated(secrets: ArcaneCredentials.Secrets) {
+        val cookies = withContext(Dispatchers.Main) {
+            CookieManager.getInstance().getCookie(ARCANE_ORIGIN).orEmpty()
+        }
+        if (cookies.isNotBlank() && (hasValidSession(cookies) || refreshAndStoreCookies(cookies))) {
+            return
+        }
+        loginAndStoreCookies(secrets)
+    }
+
+    private fun hasValidSession(cookieHeader: String): Boolean = runCatching {
+        val conn = URL("$ARCANE_ORIGIN/api/auth/me").openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 5_000
+        conn.setRequestProperty("Cookie", cookieHeader)
+        try {
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrDefault(false)
+
+    private suspend fun refreshAndStoreCookies(cookieHeader: String): Boolean {
+        val cookies = runCatching {
+            val conn = URL("$ARCANE_ORIGIN/api/auth/refresh").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 5_000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Cookie", cookieHeader)
+            try {
+                conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) return@runCatching emptyList()
+                extractSetCookies(conn)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(emptyList())
+        if (cookies.isEmpty()) return false
+        storeCookies(cookies)
+        return true
     }
 
     private suspend fun loginAndStoreCookies(secrets: ArcaneCredentials.Secrets) {
@@ -350,21 +398,26 @@ class ArcaneBootstrap(private val context: Context) {
             }.getOrDefault("")
             check(code in 200..299) { "Arcane auto-login failed ($code): $body" }
 
-            val cookies = conn.headerFields.entries
-                .filter { (key, _) -> key.equals("Set-Cookie", ignoreCase = true) }
-                .flatMap { it.value }
+            val cookies = extractSetCookies(conn)
             check(cookies.isNotEmpty()) { "Arcane login returned no Set-Cookie headers" }
-
-            withContext(Dispatchers.Main) {
-                val manager = CookieManager.getInstance()
-                manager.setAcceptCookie(true)
-                for (cookie in cookies) {
-                    manager.setCookie(ARCANE_ORIGIN, cookie)
-                }
-                manager.flush()
-            }
+            storeCookies(cookies)
         } finally {
             conn.disconnect()
+        }
+    }
+
+    private fun extractSetCookies(conn: HttpURLConnection): List<String> = conn.headerFields.entries
+        .filter { (key, _) -> key.equals("Set-Cookie", ignoreCase = true) }
+        .flatMap { it.value }
+
+    private suspend fun storeCookies(cookies: List<String>) {
+        withContext(Dispatchers.Main) {
+            val manager = CookieManager.getInstance()
+            manager.setAcceptCookie(true)
+            for (cookie in cookies) {
+                manager.setCookie(ARCANE_ORIGIN, cookie)
+            }
+            manager.flush()
         }
     }
 
@@ -376,7 +429,8 @@ class ArcaneBootstrap(private val context: Context) {
         private const val IMAGE_META_ASSET = "arcane-image.json"
         private const val IMAGE_TAR_ASSET = "arcane-image.tar"
         private const val TAG = "ArcaneBootstrap"
-        private val POLL_INTERVAL = 250.milliseconds
+        private const val HEALTH_LIVENESS_INTERVAL = 25
+        private val POLL_INTERVAL = 100.milliseconds
         private val ENGINE_TIMEOUT = 45.seconds
         private val ARCANE_START_TIMEOUT = 120.seconds
     }
