@@ -26,7 +26,7 @@ flowchart LR
 | `dev.rosetta.network.extra-nics` | 只能与 `none` 一起使用，eth0 的名字归网关，见[虚拟网卡](kernel-capabilities.md#虚拟网卡) |
 | `dev.rosetta.network.ports` | 只能与 `sandbox` 一起使用，见[发布端口](#发布端口) |
 
-只有初始网络命名空间有 eth0；guest 新建的网络命名空间仍只有 lo。[gVisor 上游测试](../development/upstream-tests.md)与上游 runner 一样用 `none` 运行。
+只有初始网络命名空间有 eth0；guest 新建的网络命名空间仍只有 lo。[gVisor 上游测试](../testing/upstream-tests.md)与上游 runner 一样用 `none` 运行。
 
 ## 地址
 

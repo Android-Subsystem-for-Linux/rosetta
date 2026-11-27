@@ -144,4 +144,4 @@ flowchart TB
 
 `@AutoService` 由 KSP 处理器（auto-service-ksp）生成标准 META-INF/services 元数据，不手写第二份 SPI 文件；它与 Room、普通 Service 组件生成同在 KSP 上，各自独立。release 只为 RoleFactory 的提供者及其无参构造器保留混淆规则；普通 Role 由 Factory 直接构造，不需要 keep 规则。
 
-通用 `ApkServiceLoader` 接收 Context、服务类型和可选的 ClassLoader，返回服务实例。服务由应用 ClassLoader 加载且只有一个 APK 时，优先用 `AssetManager.openNonAsset(String)` 流式读取 APK 根目录的 SPI 配置，压缩条目由 AssetManager 解压。系统限制该接口、读取或解析失败时，使用同一 ClassLoader 交给系统 `ServiceLoader`。带 split 的安装或其他 ClassLoader 也走系统 `ServiceLoader`，以枚举完整的配置。快路径先解析全部构造器，再创建服务实例。角色注册表在进程内发布只读 map。验收项见[测试](../development/testing.md#worker-与空闲-stub)。
+通用 `ApkServiceLoader` 接收 Context、服务类型和可选的 ClassLoader，返回服务实例。服务由应用 ClassLoader 加载且只有一个 APK 时，优先用 `AssetManager.openNonAsset(String)` 流式读取 APK 根目录的 SPI 配置，压缩条目由 AssetManager 解压。系统限制该接口、读取或解析失败时，使用同一 ClassLoader 交给系统 `ServiceLoader`。带 split 的安装或其他 ClassLoader 也走系统 `ServiceLoader`，以枚举完整的配置。快路径先解析全部构造器，再创建服务实例。角色注册表在进程内发布只读 map。验收项见[测试](../testing/overview.md#worker-与空闲-stub)。

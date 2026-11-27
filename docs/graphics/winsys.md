@@ -62,7 +62,7 @@ LD_LIBRARY_PATH="$winsys_lib/winsys" glmark2-es2 --validate -b build:use-vbo=tru
 | `WINSYS_X11_PRESENT` | 每帧的路径 | 适用条件 |
 | --- | --- | --- |
 | `dri3`，默认 | 将可共享的 BGRA 缓冲区作为 DMA-BUF 导入 X pixmap，通过 Present 提交。收到 X server 的 IdleNotify 后才复用该缓冲区 | X server 支持 DRI3/Present，原版资源导出返回真正的 DMA-BUF，且渲染器和显示端都支持该格式。任何一项缺失都会报告窗口创建失败 |
-| `ximage`，显式选择 | 等待 gfxstream 的完成同步，按窗口尺寸将 RGBA8 资源传回客体。Rust 重排为 X visual 的 BGRA 字节，用 X11 `PutImage` 写入普通 pixmap，再用 Present 提交 | Xvfb 将 X11 屏幕维护为可读取的内存图像，普通发行版程序可原样打开窗口，测试可独立读取其可见像素。[资源读回](../../winsys/gfxstream/src/native.rs) · [探针的逐段成本](winsys-performance.md#窗口实际呈现) |
+| `ximage`，显式选择 | 等待 gfxstream 的完成同步，按窗口尺寸将 RGBA8 资源传回客体。Rust 重排为 X visual 的 BGRA 字节，用 X11 `PutImage` 写入普通 pixmap，再用 Present 提交 | Xvfb 将 X11 屏幕维护为可读取的内存图像，普通发行版程序可原样打开窗口，测试可独立读取其可见像素。[资源读回](../../winsys/gfxstream/src/native.rs) · [探针的逐段成本](../results/winsys.md#窗口实际呈现) |
 
 两个模式都按窗口的 ConfigureNotify 处理 resize，以不超过三个缓冲区维持生产者和 X server 的交接。EGL 交换时取得新尺寸的后缓冲。如果交回的绘制缓冲仍是旧尺寸，winsys 等待其完成，跳过该帧并通过 X11 请求全窗口 Expose。按事件绘制的工具包此时可在正确尺寸的缓冲上重画整窗。[呈现实现](../../winsys/gfxstream/src/present.rs)
 
@@ -100,7 +100,7 @@ ctest --test-dir winsys/build/guest --repeat until-fail:12 --output-on-failure
 | Android 8.0 / API 26 官方 ARM64 模拟器 | 系统链接器立即加载渲染库并解析公开入口，对齐内存的分配、释放和错误用例通过，Kumquat 能执行。虚拟 EGL 将上下文绑定到 pbuffer 时返回 `EGL_BAD_MATCH`，服务未进入监听。模拟器的宿主 GPU 和 SwiftShader 两种配置均复现。 |
 | Android 10 / API 29，荣耀 YAL-AL10，Mali-G76，系统 GLES 3.2 | 普通应用成功加载渲染库并启动 GLES 服务。ARM64 Linux 客体通过 GLX、桌面 EGL、原生 GLES、3 段顶点与 10 段片元源码用例，以及发行版 glmark2 和 glmark2-es2 的 VBO 图像校验。桌面 API 报告 OpenGL 4.0（MobileGlues 2.0.0），原生 GLES 报告 3.1，渲染器标出 Mali-G76。 |
 
-真机的临时 ARM64 Linux 用户空间通过 PRoot 运行发行版 Xfce 4.16。X11 确认窗口管理器为 Xfwm4，面板和桌面均已映射。发行版 glmark2 的 VBO 场景通过自身校验，3D 窗口在桌面移动前后由 Android SurfaceView 显示。两张 800×600 的实际桌面帧由 PixelCopy 分别核对 480,000 个像素，均零差异。此验收覆盖 winsys 窗口和真实手机 GPU，Rosetta 容器启动与 Android 显示服务由调用方集成。[原生对照、实屏帧时间与离屏性能](winsys-performance.md)
+真机的临时 ARM64 Linux 用户空间通过 PRoot 运行发行版 Xfce 4.16。X11 确认窗口管理器为 Xfwm4，面板和桌面均已映射。发行版 glmark2 的 VBO 场景通过自身校验，3D 窗口在桌面移动前后由 Android SurfaceView 显示。两张 800×600 的实际桌面帧由 PixelCopy 分别核对 480,000 个像素，均零差异。此验收覆盖 winsys 窗口和真实手机 GPU，Rosetta 容器启动与 Android 显示服务由调用方集成。[原生对照、实屏帧时间与离屏性能](../results/winsys.md)
 
 窗口左上角的菜单图标由 Xfwm4 的 Default 主题绘制。Ubuntu 22.04 的精简用户空间缺少 `librsvg2-common` 时，Xfwm4 4.16.1 选取 48×48 的 `xfwm4-default.png`，窄按钮中只显示原图的左上部分。同一真机上关闭窗口合成、用普通 Xlib 创建窗口也得到相同图案。补齐发行版的 SVG 加载器并生成 GdkPixbuf 加载器缓存后，默认图标按按钮尺寸完整显示。普通窗口显式提供的 16×16 应用图标在两组中均保留四条边。[Xfwm4 4.16.1 源码](https://archive.xfce.org/src/xfce/xfwm4/4.16/xfwm4-4.16.1.tar.bz2)
 

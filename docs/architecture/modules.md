@@ -25,12 +25,31 @@ flowchart TB
 
 | 目录 | 语言 | 职责 |
 |---|---|---|
-| `app/` | Kotlin | 应用界面与业务流程：内置 Arcane 容器镜像（由 `:app:buildArcaneImage` 从 `third_party/arcane` 构建）、通过 `ISupervisor`/`IEngine` 与 `docker.sock` 自动拉起 Arcane 容器并在全屏 WebView 中托管，经本机网页桥完成[首屏交接](../development/splash-screen.md)、引擎配置与镜像源探测；核心框架不感知 Arcane |
+| `app/` | Kotlin | 应用界面与业务流程：内置 Arcane 容器镜像（由 `:app:buildArcaneImage` 从 `third_party/arcane` 构建）、通过 `ISupervisor`/`IEngine` 与 `docker.sock` 自动拉起 Arcane 容器并在全屏 WebView 中托管，经本机网页桥完成[首屏交接](../design/splash-screen.md)、引擎配置与镜像源探测；核心框架不感知 Arcane |
 | `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、RunscEdgeProvider、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（engine、sentry、executor）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝、[容器引擎](../engine/overview.md)与 Mac 上的 `runsc`、`pier` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |
-| `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，见 [xta64](../x64/xta64.md) |
+| `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，`:xta64` 把加载器与 glibc 闭包交给 core 的运行资源，见 [xta64](../x64/xta64.md) |
 | `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，见 [Protobuf 生成](../development/protobuf.md) |
+| `winsys/` | Rust + C/C++ | 可选的 Linux 客体窗口库与 Android 宿主渲染库，不在 APK 的依赖链上，见 [winsys](../graphics/winsys.md) |
+| `build-logic/` | Kotlin（Gradle） | 约定插件与任务类型：每类构建（Go、Cargo、CMake、pnpm、资源打包）只有一份实现，见[构建](../development/building.md#构建脚本的组织) |
+| `third_party/` | — | 全部第三方源码依赖，均为子模块，见[第三方依赖](../development/third-party.md) |
+| `tools/`、`tests/` | Go、C、汇编 | 开发与设备测试工具（`./gradlew device` 的实现、生成器、lint 版本固定）和测试输入，不进入产品 |
+
+依赖只沿一个方向：
+
+```mermaid
+flowchart LR
+    App[":app"] --> Core[":core"]
+    Core --> Proto[":proto"]
+    Core --> Shim[":shim"]
+    Core --> Xta64[":xta64 payload"]
+    Core -.KSP.-> Ksp[":ksp / :annotations"]
+    Shim --> Abi["shim/abi<br/>/dev/shim 契约"]
+    Xta64 --> Abi
+    Winsys[":winsys（可选）"]
+    Core & Shim & Xta64 & Winsys --> Third["third_party 子模块"]
+```
 
 一个进程只能有一个 Go 运行时，所有导出的 Go 包在 core 里一次绑定成 `libgojni.so` 与 `com.github.rosetta.core.gobind` 下的 Java 类。不为每个角色新建模块；原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
 

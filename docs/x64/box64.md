@@ -1,6 +1,6 @@
 # x86_64 程序与 Box64 兼容层
 
-[文档目录](../README.md) · [xta64 与跨 ISA 调用](xta64.md) · [/dev/shim 执行接口](execution-device.md) · [Box64 官方测试](../development/x64-validation.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [xta64 与跨 ISA 调用](xta64.md) · [/dev/shim 执行接口](execution-device.md) · [Box64 官方测试](../testing/x64-validation.md) · [术语表](../guide/glossary.md)
 
 **容器里的 x86_64 ELF 由 `/mnt/xta64/boot` 启动。`boot` 由 Box64 的 `mainobj` 兼容层加本项目的 Rust crate `xta64` 构成，经 [/dev/shim](execution-device.md) 进入 x64：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64，不使用 Box64 的解释器或 dynarec。**
 

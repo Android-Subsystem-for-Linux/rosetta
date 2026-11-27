@@ -65,7 +65,7 @@ UDS 树包含上游要求的 `stream/echo-group`，权限为 0660，组保持普
 
 宿主夹具和隔离目标共用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。隔离目标通过公开 AIDL 运行，最多两个活动 Kernel；每子项仍创建并删除独立容器，计时包含枚举、创建、执行和收尾。执行结构见[隔离目标的执行](#隔离目标的执行)。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品角色、Service 或协议。
 
-两阶段之间先打开已安装 App 的主界面：部分真机 ROM 在 instrumentation 结束后拒绝 shell 从后台启动前台服务，打开界面恢复正常启动条件（见[测试](testing.md#设备规则)）。此步骤不安装 APK、不更改系统后台策略，也不改变 guest 输入或目标计时预算。
+两阶段之间先打开已安装 App 的主界面：部分真机 ROM 在 instrumentation 结束后拒绝 shell 从后台启动前台服务，打开界面恢复正常启动条件（见[测试](overview.md#设备规则)）。此步骤不安装 APK、不更改系统后台策略，也不改变 guest 输入或目标计时预算。
 
 ## 隔离目标的执行
 

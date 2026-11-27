@@ -1,6 +1,6 @@
 # shim 测试与诊断工具
 
-设计见 [shim 概览](../../docs/shim/overview.md)。设备测试统一经 `./gradlew device --args='COMMAND [flags]'` 运行（实现在 [tools/device](../../tools/device)）：Gradle 提供 NDK 工具链并生成 core 所需的 Go 源码，工具在设备的临时 `/data/local/tmp` 目录里工作、结束后删除，报告写到 `tests/build/reports/COMMAND-时间/`（`-report` 可指定）。设备工具都不安装 APK；设备规则（串行、不在容器或 baseline 运行时实验）见[测试](../../docs/development/testing.md)。
+设计见 [shim 概览](../../docs/shim/overview.md)。设备测试统一经 `./gradlew device --args='COMMAND [flags]'` 运行（实现在 [tools/device](../../tools/device)）：Gradle 提供 NDK 工具链并生成 core 所需的 Go 源码，工具在设备的临时 `/data/local/tmp` 目录里工作、结束后删除，报告写到 `tests/build/reports/COMMAND-时间/`（`-report` 可指定）。设备工具都不安装 APK；设备规则（串行、不在容器或 baseline 运行时实验）见[测试](../../docs/testing/overview.md)。
 
 每个命令都接受 `-serial`（缺省取 `ANDROID_SERIAL`）与 `-mask`（taskset 的十六进制 CPU 掩码）。
 

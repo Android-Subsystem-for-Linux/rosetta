@@ -219,4 +219,4 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 | `core/cmd/runsc` | 本机 CLI、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |
 
-测试入口见 [Mac runsc 测试](../development/testing.md#mac-runsc)，结果见[验收结果](../results/acceptance.md)。
+测试入口见 [Mac runsc 测试](../testing/overview.md#mac-runsc)，结果见[验收结果](../results/acceptance.md)。

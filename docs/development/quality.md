@@ -1,8 +1,8 @@
 # 质量检查
 
-[文档目录](../README.md) · [构建](building.md) · [测试](testing.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [构建](building.md) · [测试](../testing/overview.md) · [术语表](../guide/glossary.md)
 
-**提交前运行 `./gradlew qualityCheck --warning-mode fail`。它检查格式、静态问题并运行宿主测试；需要 Android 设备的验证不在其中，入口见[测试](testing.md#测试层次)。**
+**提交前运行 `./gradlew qualityCheck --warning-mode fail`。它检查格式、静态问题并运行宿主测试；需要 Android 设备的验证不在其中，入口见[测试](../testing/overview.md#测试层次)。**
 
 ```mermaid
 flowchart LR
@@ -17,7 +17,7 @@ flowchart LR
 |---|---|
 | Go | golangci-lint：govet、staticcheck、ineffassign、unused、errcheck，覆盖 Android/arm64 的 core 全部包。`tools/device` 的宿主测试（`deviceToolTest`）覆盖 baseline 的判定与比较规则 |
 | Rust | 固定工具链的 rustfmt、Clippy，警告作为错误；根 workspace 覆盖 shim、xta64 与生成工具，另有 Android/arm64 执行端与探针、arm64 宿主工具、arm64 musl 客体基准 |
-| Kotlin | ktlint、Android Lint；覆盖手写 Kotlin、Gradle Kotlin DSL 与测试 |
+| Kotlin | ktlint、Android Lint；覆盖手写 Kotlin、Gradle Kotlin DSL（含 `build-logic/`）与测试 |
 
 ```sh
 ./gradlew qualityFormat                      # 自动格式化
@@ -28,7 +28,7 @@ flowchart LR
 
 工具版本由 [libs.versions.toml](../../gradle/libs.versions.toml)、[Rust 工具链](../../rust-toolchain.toml)和 [Go lint 工具模块](../../tools/golangci/go.mod)固定。
 
-Linux 上的 `qualityCheck` 还通过 `:winsys:clippy` 检查 GLX、EGL 和 gfxstream 窗口库。CMake 把构建窗口库所用的 gfxstream SDK 和 C++ 标准库交给 Clippy。Linux 主机依赖见[窗口库构建](../graphics/winsys.md#构建与安装)。
+`:winsys:clippy` 检查 GLX、EGL 和 gfxstream 窗口库。在 Linux 上它经 CMake 把构建窗口库所用的 gfxstream SDK 和 C++ 标准库交给 Clippy，Linux 主机依赖见[窗口库构建](../graphics/winsys.md#构建与安装)；其他宿主上窗口 crate 的构建脚本不读取 SDK，按普通 crate 检查。
 
 GitHub Actions 在主分支推送、拉取请求和手动触发时运行。窗口库检查独占一台 Ubuntu runner，另一台执行其余质量检查、宿主测试、调试 APK 和设备测试 APK 的构建。两个作业都通过才算 CI 通过。
 
@@ -36,9 +36,9 @@ GitHub Actions 在主分支推送、拉取请求和手动触发时运行。窗�
 
 Go 缓存键包含 core、宿主工具与 Arcane 工作区的依赖校验文件。冷构建在两个 APK 打包完成后释放 Rust、Android 和 Gradle 的中间产物，为 Go 模块及编译缓存的压缩归档留出磁盘空间。
 
-## 规则
+## 例外与覆盖边界
 
-- Kotlin 源码与 Gradle Kotlin DSL 的编译警告作为错误；Android API、资源、并发和代码问题必须修复。SDK/依赖升级提示保留为信息级报告，不自动改变目标 SDK 或工具链。
-- 生成代码与 third_party 不格式化、不修改。原版 systrap 的汇编入口、序列化钩子和特定宿主指针转换按 `.golangci.yml` 的具体规则保留；Rust 的局部例外就地写明原因，例如保持发布后节点地址稳定的 Box、dynasm 生成的寄存器转换。
-- 每个 `.kt` 文件只有一个同名顶层类型；专用实现类型和函数保留在所属类内，由代码审查保证。
+质量规则本身在 [AGENTS.md](../../AGENTS.md#5-质量) 维护。Lint 口径由 build-logic 的约定插件统一配置：警告即错误，SDK/依赖升级提示保留为信息级报告，不自动改变目标 SDK 或工具链。
+
+- 原版 systrap 的汇编入口、序列化钩子和特定宿主指针转换按 `.golangci.yml` 的具体规则保留；Rust 的局部例外就地写明原因，例如保持发布后节点地址稳定的 Box、dynasm 生成的寄存器转换。
 - `rosetta_mobile_assets` 资源后端要求 APK 进程里的 JVM，宿主上只做编译检查，由 APK 实测覆盖。

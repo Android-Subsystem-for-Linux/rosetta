@@ -1,6 +1,6 @@
 # 测试
 
-[文档目录](../README.md) · [构建](building.md) · [验收契约](validation.md) · [测量方法](performance.md)
+[文档目录](../README.md) · [构建](../development/building.md) · [验收契约](validation.md) · [测量方法](performance.md)
 
 按改动影响选择定点测试，再用完整验收检查回退。要验证什么见[验收契约](validation.md)，结果见[验收结果](../results/acceptance.md)。
 
@@ -17,7 +17,7 @@ flowchart LR
 ## 设备规则
 
 - 正在运行容器或 baseline 时不安装 APK：包管理器会重启应用，所有容器随之终止。
-- 安装后执行一次 dexopt（`cmd package compile -m speed -f com.github.rosetta.app`），原因见[构建](building.md#常用命令)。
+- 安装后执行一次 dexopt（`cmd package compile -m speed -f com.github.rosetta.app`），原因见[构建](../development/building.md#常用命令)。
 - 版本升级按空数据部署。需要保留设备安装状态的定点实验，应单独记录清数据与安装方式，不能把它当作升级兼容验证。
 - 测试入口先正常打开已安装 App 的主界面并保持前台。部分真机 ROM 在 instrumentation 结束或覆盖安装后会拒绝 shell 从后台启动前台服务，或使后台执行线程停滞且不消耗 CPU；打开主界面后恢复，根因未定位。不修改电源或后台策略；停滞或超时的原记录不改写为通过。
 - 模拟器只证明正确性；性能结论在真机得出，条件见[测量方法](performance.md#条件)。
@@ -33,7 +33,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 
 | 层次 | 入口 |
 |---|---|
-| 静态检查与宿主测试 | `./gradlew qualityCheck --warning-mode fail`（含 Kotlin 单元测试、shim 的宿主 `cargo test` 与全部 Clippy），见[质量检查](quality.md) |
+| 静态检查与宿主测试 | `./gradlew qualityCheck --warning-mode fail`（含 Kotlin 单元测试、shim 的宿主 `cargo test` 与全部 Clippy），见[质量检查](../development/quality.md) |
 | 设备测试入口 | `./gradlew device --args='COMMAND [flags]'`，不带参数时列出全部命令；报告写到 `tests/build/reports/` |
 | Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `./gradlew device --args='instrument -serial <序列号> com.github.rosetta.app.DashboardLaunchTest'`。在第一个网页文档交付启动错误，检查错误直接可见，原位重试后实际触摸新页面的链接并验证导航 |
 | Rust 设备测试 | [shim/tools](../../shim/tools/README.md)；xta64 见 [xta64/tools](../../xta64/tools/README.md) |

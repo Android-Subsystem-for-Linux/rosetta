@@ -1,6 +1,6 @@
 # decorfs：容器的宿主文件系统
 
-[文档目录](../../README.md) · [性能](../../results/filesystem.md) · [验收](../../development/validation.md#宿主文件系统验收) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [性能](../../results/filesystem.md) · [验收](../../testing/validation.md#宿主文件系统验收) · [术语表](../../guide/glossary.md)
 
 **容器的 rootfs 和宿主 bind 挂载由 decorfs 提供。文件内容直接保存在宿主文件中；容器删除不会删除这些文件，也不会清除仍属于原文件的 guest 所有权和扩展属性。** 调用方通过标准 OCI root/bind 指定来源，普通程序使用 Linux 文件调用，没有专用文件接口。准备 rootfs 的方法见 [rootfs](../../runtime/rootfs.md)。
 

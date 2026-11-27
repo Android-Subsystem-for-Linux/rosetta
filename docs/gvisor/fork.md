@@ -19,7 +19,7 @@ flowchart LR
 | 上游 release | `release-20261109.0`（master `a0e6be6f`） |
 | go 分支合并点 | `c36d70fce` |
 | 补丁系列 | 8 个提交，见下表 |
-| 上游测试件 | 与基线同一 release，见[上游测试接入](../development/upstream-tests.md) |
+| 上游测试件 | 与基线同一 release，见[上游测试接入](../testing/upstream-tests.md) |
 
 ## 补丁系列
 

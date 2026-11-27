@@ -97,4 +97,4 @@ checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两
 ./gradlew device --args='go -serial <设备序列号> -root -run Test(ArbitraryResourceDirectory|ResourceFDMappingFallback|RuntimeResourceMounts|RuntimeResourceBind)$'
 ```
 
-APK 的完整执行通过 [Box64 官方测试](../development/x64-validation.md)验证。跨容器共享可通过对照不同 Sentry 与 Supervisor 所持资源 FD 的设备号和 inode 检查。
+APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验证。跨容器共享可通过对照不同 Sentry 与 Supervisor 所持资源 FD 的设备号和 inode 检查。

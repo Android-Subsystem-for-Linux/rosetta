@@ -1,6 +1,6 @@
 # a64bench:rosetta a64 性能对账基准
 
-容器集成与端到端基准，musl 静态自包含，同一份二进制可在 adb shell 原生运行或作为 guest 运行。两侧相除得到该执行条件下的总体损失；纯 DBT 优化使用[分层性能规范](../../../docs/development/performance.md)定义的产品 Engine 对照。
+容器集成与端到端基准，musl 静态自包含，同一份二进制可在 adb shell 原生运行或作为 guest 运行。两侧相除得到该执行条件下的总体损失；纯 DBT 优化使用[分层性能规范](../../../docs/testing/performance.md)定义的产品 Engine 对照。
 
 维度:整数 ALU(cpu_int ×2 遍)、NEON(cpu_simd ×2)、顺序访存(mem_seq 1MB×4;rmw_64k/256k/1m)、系统调用握手(syscall_null=getpid ×20000)、fork 生命周期(fork_loop ×5)、页填充(page_touch 256MB×3)。
 

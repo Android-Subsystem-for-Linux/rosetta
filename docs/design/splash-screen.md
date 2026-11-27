@@ -1,6 +1,6 @@
 # App 启动页
 
-[文档目录](../README.md) · [构建](building.md) · [安装](../guide/running.md#1-构建与安装)
+[文档目录](../README.md) · [构建](../development/building.md) · [安装](../guide/running.md#1-构建与安装)
 
 打开 App 时，Android 显示角色图案，MainActivity 同时准备本机 Arcane 服务和 WebView。容器页挂载首批列表或空状态、绑定交互后通知 Android。WebView 确认这帧可绘制，启动界面才把画面、触控和焦点交给它。
 
@@ -74,7 +74,7 @@ Gradle 按完整画布用预乘透明度逐级缩小静帧，生成 ldpi 至 xxx
 
 `docs/design/` 下的设定图、头像、肖像和静帧，以及动画矢量底图，通过 Git LFS 保存，动画入口、animator 和渐变使用普通 Git 文本。[Git LFS 规则](../../.gitattributes)
 
-Git LFS 的安装与拉取见[构建环境](building.md#环境)，CI checkout 同样拉取 LFS 内容。
+Git LFS 的安装与拉取见[构建环境](../development/building.md#环境)，CI checkout 同样拉取 LFS 内容。
 
 [App 的 Lint 特许](../../app/lint.xml)仅覆盖动画矢量底图的 `VectorPath` 长路径提示与 `VectorRaster` 普通图标尺寸建议，分别用于保留绘画轮廓和官方 288 dp 画布。
 

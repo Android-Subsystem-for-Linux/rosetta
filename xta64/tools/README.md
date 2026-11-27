@@ -1,6 +1,6 @@
 # xta64 构建与设备工具
 
-设计见 [xta64 与跨 ISA 调用](../../docs/x64/xta64.md)。xta64 是顶层 Rust crate，与 shim 同属根 Cargo workspace；Box64 兼容层由 Box64 自己的 CMakeLists 构建，Rust 构建驱动 [xta64-build](xta64-build) 负责复制只读源码、生成绑定和最终链接。设备命令统一经 `./gradlew device --args=...` 运行，通用参数与规则见 [shim/tools](../../shim/tools/README.md)；设备规则（串行、不在容器或 baseline 运行时实验）见[测试](../../docs/development/testing.md)。
+设计见 [xta64 与跨 ISA 调用](../../docs/x64/xta64.md)。xta64 是顶层 Rust crate，与 shim 同属根 Cargo workspace；Box64 兼容层由 Box64 自己的 CMakeLists 构建，Rust 构建驱动 [xta64-build](xta64-build) 负责复制只读源码、生成绑定和最终链接。设备命令统一经 `./gradlew device --args=...` 运行，通用参数与规则见 [shim/tools](../../shim/tools/README.md)；设备规则（串行、不在容器或 baseline 运行时实验）见[测试](../../docs/testing/overview.md)。
 
 产品构建里由 `:xta64:payload` 构建 `boot`，`:core:stageRuntimeAssets` 将其与 glibc 运行库一起放到 `core/assets/files/uncompressed/xta64/`，`qualityCheck` 的 `:xta64:clippy` 检查同一 crate。需要 CMake/Ninja、Zig（CI 固定 0.16.0）、patchelf 与 libclang（bindgen）。`boot` 由 Rust 静态库（`loader` feature）与 Box64 的 `mainobj` 按 Box64 CMakeLists 导出的链接设置经 Zig 的 clang 驱动链接；Box64 的 C `main` 保持为进程入口，链接后写入 guest 动态链接器与 RPATH。`xta64_floating_test` 是普通 Rust bin，只链接转换函数并使用普通 A64 Linux 解释器。
 
@@ -32,7 +32,7 @@ xta64 使用 Box64 的装载、A64 库 wrapping 和 Linux ABI 兼容层，shim �
 ./gradlew device --args='box64-suite -serial SERIAL -manifest tests/build/box64-manifest/manifest.json -rootfs tests/build/xta64-suite/rootfs'
 ```
 
-经已安装 APK 与 Mac runsc 运行同一套测试用 `./gradlew device --args='box64 -serial SERIAL'`，见 [Box64 官方测试](../../docs/development/x64-validation.md)。
+经已安装 APK 与 Mac runsc 运行同一套测试用 `./gradlew device --args='box64 -serial SERIAL'`，见 [Box64 官方测试](../../docs/testing/x64-validation.md)。
 
 suite 按清单里每项测试的 `ENVIRONMENT` 属性把上游 CTest 环境变量（如 `BOX64_DYNAREC_FASTNAN=0`）传给 guest；xta64 取得执行映像时把其中的代码生成选项作为配置交给 /dev/shim，shim 不读执行端进程环境。清单中的 `BOX64_LD_LIBRARY_PATH` 是宿主路径，运行器改用 guest 内的 `/box64/x64lib`。
 

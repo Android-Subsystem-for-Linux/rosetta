@@ -1,6 +1,6 @@
 # 验收契约
 
-[文档目录](../README.md) · [上游测试接入](upstream-tests.md) · [测试](testing.md) · [验收结果](../results/acceptance.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [上游测试接入](upstream-tests.md) · [测试](overview.md) · [验收结果](../results/acceptance.md) · [术语表](../guide/glossary.md)
 
 **一组改动完成后，用同一份安装产物验证 ARM64 gVisor baseline、相关定点功能和分层性能；涉及 x64 时另验证 Box64 官方测试集。** 普通 ARM64 优化不自动排入 x64 测试；开发过程中使用编译、单元测试和定点测试。本页只定义要验证什么，结果见[验收结果](../results/acceptance.md)。同一产物贯穿各项验证，单项成绩不能替代完整验收。
 

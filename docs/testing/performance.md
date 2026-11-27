@@ -1,6 +1,6 @@
 # 性能测量方法
 
-[文档目录](../README.md) · [shim 分层成本](../results/shim.md) · [测试](testing.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [shim 分层成本](../results/shim.md) · [测试](overview.md) · [术语表](../guide/glossary.md)
 
 **优化先回答当前产物的时间花在哪里，再用同层对照解释原因；局部候选隔离验证，最后以完整程序和功能回归验收。**
 

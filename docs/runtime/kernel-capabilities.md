@@ -1,6 +1,6 @@
 # 容器内核装配
 
-[文档目录](../README.md) · [上游测试接入](../development/upstream-tests.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [上游测试接入](../testing/upstream-tests.md) · [术语表](../guide/glossary.md)
 
 **Sentry 使用上游 VFS、cgroupfs、netstack 和 host TTY 装配容器内核；本页说明根挂载、宿主 UDS 身份、虚拟 cgroup、虚拟网卡和真实 PTY 的接入方式。**
 

@@ -46,4 +46,4 @@ flowchart TD
 | 原命令、OCI 配置、程序与库的版本 | 重现输入；报告前删去其中的私密数据 |
 | 完整退出码、stdout/stderr、最小复现步骤 | 区分启动失败、程序失败、超时和缺失输出 |
 
-维护者的进一步验证入口见[测试](../development/testing.md)。已有结论和未覆盖范围见[验收结果](../results/acceptance.md)。
+维护者的进一步验证入口见[测试](../testing/overview.md)。已有结论和未覆盖范围见[验收结果](../results/acceptance.md)。

@@ -1,6 +1,6 @@
 # NT 同步设备
 
-[文档目录](../README.md) · [内核装配](kernel-capabilities.md) · [测试与复现](../development/ntsync-validation.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [内核装配](kernel-capabilities.md) · [测试与复现](../testing/ntsync-validation.md) · [术语表](../guide/glossary.md)
 
 容器通过 `/dev/ntsync` 使用 Linux 的 NT 同步接口。NT 指 Windows NT；Wine 等程序用这些同步原语实现 Windows 的信号量、递归互斥量和事件。设备由 Go 编写的 `core/pkg/sentry/extensions/ntsync` 提供，在 gVisor Sentry 内执行；Android 宿主无需 ntsync 模块，guest 程序使用标准 ioctl，无需改调用接口。
 
@@ -28,7 +28,7 @@ flowchart LR
 
 ## 同步语义
 
-实现以 Linux 官方 `drivers/misc/ntsync.c`、UAPI 和原版 selftests 为依据；固定来源见[测试输入来源](../development/ntsync-validation.md#测试输入来源)。
+实现以 Linux 官方 `drivers/misc/ntsync.c`、UAPI 和原版 selftests 为依据；固定来源见[测试输入来源](../testing/ntsync-validation.md#测试输入来源)。
 
 | 接口 | 行为 |
 |---|---|

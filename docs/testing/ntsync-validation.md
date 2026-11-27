@@ -32,7 +32,7 @@ flowchart LR
 
 ## 运行
 
-安装与设备规则见[测试](testing.md#设备规则)。
+安装与设备规则见[测试](overview.md#设备规则)。
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail

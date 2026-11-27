@@ -2,7 +2,7 @@
 
 **产品目标是运行选定的现代 Linux 桌面会话及其应用。** 合成器、工具包和应用各自选择图形 API。原生 EGL/GLES 程序直接走 gfxstream。经 EGL 请求桌面 OpenGL Core 的程序，优先使用固定提交的上游 **MobileGlues** 把 GL 转为 GLES。使用 GLX（X11 的 OpenGL 接口）的应用由 winsys 接入窗口和上下文。产品使用固定提交的原版 gfxstream。Vulkan 应用由 Linux Vulkan loader 装载 gfxstream ICD。默认方案无需自研统一 GL 驱动，GL4ES 保留作旧式固定管线的对照。[MobileGlues 上游范围][mg-glues] · [按应用选择入口](#现代桌面-gl-的接入边界)
 
-**容器负责运行应用，Android App 单独打开一个 Activity 显示完整桌面。** 桌面合成结果留在宿主 GPU 时，正常每帧为上屏触发的整屏 GPU→CPU 读回和 CPU→GPU 再上传可以各为 **0 次**。这是产品设计目标。荣耀真机已经验证的是 Xvfb 的 XImage 路径，宿主 GPU 直接向 Activity 的 Surface 呈现仍待产品集成和真机验收。[完整桌面的宿主呈现](#完整桌面的宿主呈现) · [荣耀实测](../graphics/winsys-performance.md)
+**容器负责运行应用，Android App 单独打开一个 Activity 显示完整桌面。** 桌面合成结果留在宿主 GPU 时，正常每帧为上屏触发的整屏 GPU→CPU 读回和 CPU→GPU 再上传可以各为 **0 次**。这是产品设计目标。荣耀真机已经验证的是 Xvfb 的 XImage 路径，宿主 GPU 直接向 Activity 的 Surface 呈现仍待产品集成和真机验收。[完整桌面的宿主呈现](#完整桌面的宿主呈现) · [荣耀实测](../results/winsys.md)
 
 **MobileGL 自带跨进程渲染在本机跑通了桌面 GL 4.3 计算和真实屏幕呈现。** GL4ES → gfxstream 在共同通过图像校验的 Linux `glmark2` 上领先，分数中位数为读回 **945 对 268**、交换到 Xvfb **130 对 120**。同场 VirGL 为 **185 / 81**。现代 Core 的轻量转译也已在 gfxstream 上完成逐像素验证。由此选择轻量前端加 gfxstream 的性能方向，MobileGL 的正确性与呈现实现用作工程参照，VirGL 保留为 Mesa 行为对照。分块上传是 MobileGL 自带协议胜出的负载，产品要针对它优化。以下测量来自 Adreno 619。
 
@@ -102,7 +102,7 @@ done
 | GLX + 桌面 Core GL | 固定版的 `glXGetProcAddress` 和 `glXGetProcAddressARB` 提供符号查找。普通 GLX 客户端另外需要 `glXChooseFBConfig`、`glXCreateContextAttribsARB`、`glXMakeCurrent`、`glXSwapBuffers` 等窗口接口。GLVND 负责选择 vendor，窗口操作由对应实现提供。目标程序若支持 EGL，可按它的正式 EGL 后端验收。winsys 提供这些 GLX 入口，并通过同一套 EGL 窗口路径接入原版 gfxstream。[winsys 窗口实现][winsys][MobileGlues 的 GLX 源码][mobileglues-glx] · [上游构建清单][mobileglues-build] · [GLVND 分派][glvnd] |
 | 固定管线或旧 GLSL | GL4ES 模拟矩阵栈、立即模式、客户端数组、display list 和旧 GLSL。实测 `glBegin/glVertex2f/glEnd` 红色三角的读回为 RGBA `255,0,0,255`。只有支持清单中的软件实际依赖这些语义时，才单列旧应用兼容包。[GL4ES 的固定管线][gl4es] |
 
-产品的 MobileGlues 前端在固定提交上应用多段着色器修复，gfxstream 使用表中的原始上游提交。独立 winsys 模块已在荣耀 Mali-G76 的 Xfce 会话中运行发行版 glmark2 和 GTK 4.14.2 的 GLArea，按 API 26 构建的宿主通过 GLX、桌面 EGL、原生 GLES 及屏幕像素验收。这条 GLES-only 路径使用 virtio pipe 与 XImage/Present，包含整帧读回。模块文档列出 GTK 配置、物理设备的 DMA-BUF 能力与服务实际导出的 FD。实屏和离屏成本分别与同机原生 GLES 对照。零读回的发布条件见下文。[winsys 的构建、运行与验收][winsys] · [winsys 的真机性能](../graphics/winsys-performance.md)
+产品的 MobileGlues 前端在固定提交上应用多段着色器修复，gfxstream 使用表中的原始上游提交。独立 winsys 模块已在荣耀 Mali-G76 的 Xfce 会话中运行发行版 glmark2 和 GTK 4.14.2 的 GLArea，按 API 26 构建的宿主通过 GLX、桌面 EGL、原生 GLES 及屏幕像素验收。这条 GLES-only 路径使用 virtio pipe 与 XImage/Present，包含整帧读回。模块文档列出 GTK 配置、物理设备的 DMA-BUF 能力与服务实际导出的 FD。实屏和离屏成本分别与同机原生 GLES 对照。零读回的发布条件见下文。[winsys 的构建、运行与验收][winsys] · [winsys 的真机性能](../results/winsys.md)
 
 MobileGL 的 Espryt 和 MGPipe 是另一套实现。它们的计算和 Android 屏幕呈现测量归入对照组。MobileGlues 原版的适用结论绑定到所测的后端、上游设置和输入。若目标应用失败，先定位到窗口入口、GL 调用、着色器或 gfxstream 传输，按实际使用的原版组合记录支持范围。
 

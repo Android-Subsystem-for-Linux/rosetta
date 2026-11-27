@@ -1,6 +1,6 @@
 # 验收结果
 
-[文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [验收契约](../testing/validation.md) · [Box64 官方测试](../testing/x64-validation.md) · [文件系统性能](filesystem.md) · [术语表](../guide/glossary.md)
 
 **`9c7e988c` 的 debug APK 在 API 36 ARM64 模拟器上通过 255/259 个基线目标。** 全量通过 254 项，五个未通过目标以同一安装产物分别完整复验，`sigstop_test` 单跑通过。与 Redmi 参考轮相比，目标、分片和测试体三层零回退。API 36 模拟器上的 Box64 官方测试在 `5a489d7d` 通过 34/34 项。
 
@@ -54,7 +54,7 @@ Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与�
 
 ## ARM64 baseline
 
-采用 gVisor `release-20261109.0` 的原 ELF 和[上游执行策略](../development/upstream-tests.md)。每个上游分片单独计时，使用显式 timeout 或目标 size 对应的 Bazel 默认时限。
+采用 gVisor `release-20261109.0` 的原 ELF 和[上游执行策略](../testing/upstream-tests.md)。每个上游分片单独计时，使用显式 timeout 或目标 size 对应的 Bazel 默认时限。
 
 | 层次 | 结果 |
 |---|---|
@@ -80,7 +80,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 
 ## x64 gVisor 诊断
 
-完整诊断使用 `1e30cbca8ce75292d921d0473c3a4b196738a84e` 的 debug APK，SHA-256 `29e608967e90acda50f351de4fd284246777ba45aab024a670ed7cc7ae637cf7`。API36.1 ARM64 模拟器，8 vCPU，4 KiB，dexopt `verify`，Jobs2，沿用原版 ELF、辅助输入、分片及上游时限。[执行口径](../development/upstream-tests.md#x86_64-诊断)
+完整诊断使用 `1e30cbca8ce75292d921d0473c3a4b196738a84e` 的 debug APK，SHA-256 `29e608967e90acda50f351de4fd284246777ba45aab024a670ed7cc7ae637cf7`。API36.1 ARM64 模拟器，8 vCPU，4 KiB，dexopt `verify`，Jobs2，沿用原版 ELF、辅助输入、分片及上游时限。[执行口径](../testing/upstream-tests.md#x86_64-诊断)
 
 | 层次 | 结果 |
 |---|---|

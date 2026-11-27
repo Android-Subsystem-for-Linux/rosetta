@@ -1,8 +1,8 @@
 # arm64 系统调用基线
 
-使用 gVisor `release-20261109.0`（`a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9`，与 `third_party/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 259 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/development/upstream-tests.md#超时口径)。执行器直接解析并核对上游目标配置；254 个声明目标按原分片时限验收，其余 5 个 ELF 完整保留为单列补充诊断。相对上一 release 新增 `cgroup2_transfer_test`、`overlay_test`、`proc_keys_test`，没有删除。
+使用 gVisor `release-20261109.0`（`a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9`，与 `third_party/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 259 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/testing/upstream-tests.md#超时口径)。执行器直接解析并核对上游目标配置；254 个声明目标按原分片时限验收，其余 5 个 ELF 完整保留为单列补充诊断。相对上一 release 新增 `cgroup2_transfer_test`、`overlay_test`、`proc_keys_test`，没有删除。
 
-这套 baseline 用于 **ARM64 验收**。保留 `-arch x86_64` 主动诊断能力，但 x64 的结果不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/development/x64-validation.md)。
+这套 baseline 用于 **ARM64 验收**。保留 `-arch x86_64` 主动诊断能力，但 x64 的结果不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/testing/x64-validation.md)。
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
@@ -20,15 +20,15 @@ adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
 
 `upstream-build` 在 Linux 容器（Docker，arm64）里用固定 release 指定的 Bazel 构建测试件，并用 Bazel 自己对同一组规则的求值逐项核对解析出的执行策略；产物在 `tests/build/upstream/<架构>/`，已有测试件时无需重跑。宿主上的 Docker 须能挂载仓库所在目录（colima 需 `--mount`）。
 
-`-supplemental-timeout 900` 仅给没有上游测试声明的 5 个 ELF 设置补充诊断预算，不覆盖任何上游目标。缺少该值时停止运行并报告来源缺口；完整名单与预算来源见[时限规则](../../docs/development/upstream-tests.md#超时口径)。
+`-supplemental-timeout 900` 仅给没有上游测试声明的 5 个 ELF 设置补充诊断预算，不覆盖任何上游目标。缺少该值时停止运行并报告来源缺口；完整名单与预算来源见[时限规则](../../docs/testing/upstream-tests.md#超时口径)。
 
-全量并发未过、完整单跑通过的目标计为验收通过。原全量 `summary.json` 保留实际退出结果，比较器在本轮和参考轮中读取各自的 `single-runs/<目标名>/`。[单跑的证据与验收口径](../../docs/development/upstream-tests.md#超时口径)
+全量并发未过、完整单跑通过的目标计为验收通过。原全量 `summary.json` 保留实际退出结果，比较器在本轮和参考轮中读取各自的 `single-runs/<目标名>/`。[单跑的证据与验收口径](../../docs/testing/upstream-tests.md#超时口径)
 
 `upstream-compare` 先核对两轮的实际分片、截止时间和固定 release 策略，并要求原 ELF 与 rootfs 输入指纹一致，再以 `-reference-run` 指定的上一轮完整结果为参考，逐 target、shard、GTest body 检查零回退。body 通过集合是 `completed-failed`，所以参考目标或 shard 已失败时，其中原先通过的 body 也不能回退；参考中已通过但本轮未计划执行的覆盖同样不通过。另按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)检查目标，并要求至少 229 项通过；不满足时以非零退出。
 
 runsc 是 Mac 本机程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。运行器在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
 
-设备规则（清数据、安装时机、前台条件）见[测试](../../docs/development/testing.md#设备规则)。
+设备规则（清数据、安装时机、前台条件）见[测试](../../docs/testing/overview.md#设备规则)。
 
 安装后按[构建说明](../../docs/development/building.md#常用命令)执行 dexopt。`freeze.json` 的 `dexopt` 取自产品包的 ARM64 编译状态。如果 ROM 的包信息缺少该字段，运行器用 `oatdump --header-only` 读取已安装 APK 对应的 `base.odex` 中的 `compiler-filter`。
 
@@ -54,7 +54,7 @@ flowchart LR
 
 `freeze.json` 绑定实际安装 APK/测试 APK、runsc、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整目标集与历史 231、240、250 及上一冻结 252 通过集合逐项比较，至少 229 项通过且零回退。
 
-隔离、夹具和验收细节见[测试接入](../../docs/development/upstream-tests.md)、[内核装配](../../docs/runtime/kernel-capabilities.md)和[统一验收](../../docs/development/validation.md)。产品使用 [decorfs 只读资源目录](../../docs/runtime/assets.md)，原 Linux 测试件由测试 rootfs 提供。部署卸载重装，不迁移旧 DB。
+隔离、夹具和验收细节见[测试接入](../../docs/testing/upstream-tests.md)、[内核装配](../../docs/runtime/kernel-capabilities.md)和[统一验收](../../docs/testing/validation.md)。产品使用 [decorfs 只读资源目录](../../docs/runtime/assets.md)，原 Linux 测试件由测试 rootfs 提供。部署卸载重装，不迁移旧 DB。
 
 独占指令、x18、向量访存、字面量和缓存维护的独立探针保留原入口，以 `-probe` 运行；它们不是 GTest，也不计入 baseline 成绩。上游模式没有枚举失败后的通过兜底。
 
@@ -63,4 +63,4 @@ flowchart LR
 ./gradlew device --args='upstream -serial <设备> -probe -bin tests/build/probes/arm64/bin exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test'
 ```
 
-隔离目标通过测试APK的公开AIDL执行器运行，每子项独立Kernel；两个执行入口共用由上游解析的分片清单与独立时限。普通目标继续走Mac CLI。CLI 超时先 SIGTERM 有界收尾，再必要时强杀，结果仍记超时。详见[隔离目标的执行](../../docs/development/upstream-tests.md#隔离目标的执行)。
+隔离目标通过测试APK的公开AIDL执行器运行，每子项独立Kernel；两个执行入口共用由上游解析的分片清单与独立时限。普通目标继续走Mac CLI。CLI 超时先 SIGTERM 有界收尾，再必要时强杀，结果仍记超时。详见[隔离目标的执行](../../docs/testing/upstream-tests.md#隔离目标的执行)。

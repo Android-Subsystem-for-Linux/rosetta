@@ -33,7 +33,7 @@ flowchart TB
 
 需要 CMake/CTest 3.22 及以上、adb 与已安装的产品 APK；Mac runsc 由入口经 `:core:buildRunsc` 构建。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
 
-入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](testing.md#设备规则)），不修改电源策略。
+入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](overview.md#设备规则)），不修改电源策略。
 
 ```sh
 git submodule update --init third_party/box64

@@ -1,6 +1,6 @@
 # 普通程序的执行成本
 
-[文档目录](../README.md) · [测量方法](../development/performance.md) · [文件操作成本](filesystem.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [测量方法](../testing/performance.md) · [文件操作成本](filesystem.md) · [术语表](../guide/glossary.md)
 
 在四个公开的单线程基准中，shim A64 的速度为原生的 0.63–0.90 倍，shim x64 为同机原版 Box64 的 0.94–1.31 倍：CoreMark 比 Box64 快 31%，SciMark2 与 Box64 持平，7-Zip 与 SQLite speedtest1 仍慢 5% 与 6%。这是 release 独立 Hosted 路径上程序自报的计算成绩，不能代表 APK 启动、多线程或系统调用密集的程序。
 
@@ -82,7 +82,7 @@ shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64
 | 当前产物的 DBT 微基准与 syscall 分段 | 只测了 getpid 往返总时间；Sentry、systrap 与切换各段未分别计时，不能沿用旧版本的 CPU 比例 |
 | 公开基准的全进程成本归因 | 只有 speedtest1 在较早的源码上做了计数与按指令采样（见[归因](#归因)），当前产物没有重新采样；静态指令数不能换算为动态耗时占比。shim A64 在 speedtest1 上为原生的 0.63 倍，此前定位的两大项是跨产物出口与访存的窗口加法 |
 | SciMark2 的结果正确性 | 程序不校验计算结果，只核对五个核都完成 |
-| JIT 负载 | LuaJIT 这类自己生成代码的程序只用于检查 JIT 路径有没有严重问题，不计入本页结论，见[测量方法](../development/performance.md#条件) |
+| JIT 负载 | LuaJIT 这类自己生成代码的程序只用于检查 JIT 路径有没有严重问题，不计入本页结论，见[测量方法](../testing/performance.md#条件) |
 | 更多普通程序与并发负载 | 四个单线程计算基准不能覆盖 shell、编译器、长期服务、多线程、fork 密集或映射密集工作负载 |
 
 文件程序的当前完整时间与 CPU 采样见[文件操作成本](filesystem.md)。正确性通过集合另见[验收结果](acceptance.md)，不能由性能样本推导。
