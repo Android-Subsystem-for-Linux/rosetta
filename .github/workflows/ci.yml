@@ -63,12 +63,14 @@ jobs:
           distribution: temurin
           java-version: "25"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
         with:
           go-version-file: core/go.mod
           cache-dependency-path: |
             core/go.sum
-            tools/golangci/go.sum
-            tools/protogen/go.sum
+            tools/*/go.sum
+            third_party/arcane/go.work.sum
+            third_party/arcane/*/go.sum
       - name: 安装 Android SDK 平台、NDK 与 CMake
         run: |
           ndk=$(sed -n 's/^ndkVersion=//p' gradle.properties)
@@ -92,3 +94,9 @@ jobs:
         run: ./gradlew qualityCheck -x clippyWinsys --warning-mode fail
       - name: 构建应用与设备测试 APK
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
+      - name: 为 Go 缓存归档释放构建空间
+        if: runner.environment == 'github-hosted' && steps.go.outputs.cache-hit != 'true'
+        run: |
+          ./gradlew --stop
+          rm -rf -- target shim/.cxx core/build app/build/intermediates "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
+          df -h .
