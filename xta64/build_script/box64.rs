@@ -8,6 +8,9 @@ use std::{
     process::Command,
 };
 
+/// File in OUT_DIR with the mainobj archive and the link options before and after it.
+const LINK_STATE: &str = "link.state";
+
 pub struct Prepared {
     source: PathBuf,
     build: PathBuf,
@@ -96,7 +99,7 @@ pub fn build(prepared: &Prepared) -> Result<()> {
 
 /// 把 Box64 的链接设置与静态库位置写给构建驱动；最终 loader 由 zig cc 链接，
 /// 保持 Box64 CMakeLists 选择的段布局，并由 xta64-build 写入 guest 解释器。
-pub fn write_link_state(repo: &Path, prepared: &Prepared) -> Result<()> {
+pub fn write_link_state(out: &Path, prepared: &Prepared) -> Result<()> {
     let text = fs::read_to_string(prepared.build.join("xta64_link.txt"))
         .context("读取 Box64 链接设置；CMake 注入未运行")?;
     let mut libraries = Vec::new();
@@ -137,8 +140,9 @@ pub fn write_link_state(repo: &Path, prepared: &Prepared) -> Result<()> {
     }
     after.push("-Wl,--disable-new-dtags".into());
     after.push("-Wl,-rpath,/mnt/xta64/lib".into());
-    let state = repo.join("target/xta64-link.state");
-    fs::create_dir_all(state.parent().context("target 目录")?)?;
+    // 每次构建脚本运行各有自己的 OUT_DIR；xta64-build 从 Cargo 的构建消息取得它，
+    // 链接时用的设置与静态库因此总是同一次运行的产物。
+    let state = out.join(LINK_STATE);
     fs::write(
         &state,
         format!(

@@ -1796,6 +1796,7 @@ name = "xta64-build"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "serde_json",
  "shlex",
 ]
 

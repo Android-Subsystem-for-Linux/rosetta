@@ -5,14 +5,27 @@
 //!   过滤它不接受的参数，并在链接后写入 guest 的动态链接器与 RPATH。
 
 use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
 use std::{
+    collections::HashMap,
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 const TARGET: &str = "aarch64-unknown-linux-gnu";
 const LIBRARY_DIR: &str = "/mnt/xta64/lib";
+/// guest 程序非 PIE，与 Box64 的 `--image-base` 链接设置一致。它只能作用于 `--target` 的产物：
+/// 在 aarch64 Linux 宿主上，proc macro 与构建脚本是同一三元组的宿主产物，静态重定位会让它们失效。
+const STATIC_RELOCATION: &str = "-C relocation-model=static";
+
+/// The Cargo environment variable that configures `name` for [`TARGET`] only.
+fn target_variable(name: &str) -> String {
+    format!(
+        "CARGO_TARGET_{}_{name}",
+        TARGET.to_uppercase().replace('-', "_")
+    )
+}
 
 fn main() -> Result<()> {
     if env::var_os("XTA64_LINK_DRIVER").is_some() {
@@ -43,40 +56,15 @@ fn workspace_root() -> PathBuf {
 fn build_loader(output: &Path, strip: bool) -> Result<()> {
     let root = workspace_root();
     let glibc = glibc_target(&root)?;
-    let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .arg("build")
-        .arg("--locked")
-        .arg("--profile")
-        .arg("xta64")
-        .arg("--manifest-path")
-        .arg(root.join("Cargo.toml"))
-        .args([
-            "--package",
-            "xta64",
-            "--target",
-            TARGET,
-            "--lib",
-            "--features",
-            "loader",
-        ])
-        .status()
-        .context("运行 cargo build --lib")?;
-    ensure!(status.success(), "cargo build --lib 失败: {status}");
-
-    let state = fs::read_to_string(root.join("target/xta64-link.state"))
-        .context("读取 Box64 链接设置；xta64 构建脚本未运行")?;
+    let (rustlib, out_dir) = build_library(&root)?;
+    let state = fs::read_to_string(out_dir.join("link.state"))
+        .with_context(|| format!("读取 {} 中的 Box64 链接设置", out_dir.display()))?;
     let mut lines = state.lines();
     let archive = lines.next().context("链接设置缺少 mainobj")?;
     let before =
         shlex::split(lines.next().context("链接设置缺少前置参数")?).context("拆分前置参数")?;
     let after =
         shlex::split(lines.next().context("链接设置缺少后置参数")?).context("拆分后置参数")?;
-    let rustlib = root
-        .join("target")
-        .join(TARGET)
-        .join("xta64")
-        .join("libxta64.a");
-    ensure!(rustlib.is_file(), "缺少 Rust 静态库 {}", rustlib.display());
     fs::create_dir_all(output).with_context(|| format!("创建 {}", output.display()))?;
     let loader = output.join("boot");
     let zig = env::var_os("XTA64_ZIG").unwrap_or_else(|| "zig".into());
@@ -99,13 +87,76 @@ fn build_loader(output: &Path, strip: bool) -> Result<()> {
     patch_interpreter(&loader)
 }
 
+/// Builds the loader's Rust static library and returns it with the OUT_DIR of the build script
+/// run it was built against, both taken from Cargo's build messages.
+fn build_library(root: &Path) -> Result<(PathBuf, PathBuf)> {
+    let built = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .env(target_variable("RUSTFLAGS"), STATIC_RELOCATION)
+        .arg("build")
+        .arg("--locked")
+        .arg("--profile")
+        .arg("xta64")
+        .arg("--manifest-path")
+        .arg(root.join("Cargo.toml"))
+        .args([
+            "--package",
+            "xta64",
+            "--target",
+            TARGET,
+            "--lib",
+            "--features",
+            "loader",
+        ])
+        .arg("--message-format=json-render-diagnostics")
+        .stderr(Stdio::inherit())
+        .output()
+        .context("运行 cargo build --lib")?;
+    ensure!(
+        built.status.success(),
+        "cargo build --lib 失败: {}",
+        built.status
+    );
+    let mut out_dirs = HashMap::new();
+    let mut library = None;
+    for line in built.stdout.split(|&byte| byte == b'\n') {
+        let Ok(message) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let package = message["package_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        match message["reason"].as_str() {
+            Some("build-script-executed") => {
+                if let Some(out_dir) = message["out_dir"].as_str() {
+                    out_dirs.insert(package, PathBuf::from(out_dir));
+                }
+            }
+            Some("compiler-artifact") if message["target"]["name"] == "xta64" => {
+                let archive = message["filenames"].as_array().and_then(|files| {
+                    files
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .find(|f| f.ends_with(".a"))
+                });
+                if let Some(archive) = archive {
+                    library = Some((package, PathBuf::from(archive)));
+                }
+            }
+            _ => {}
+        }
+    }
+    let (package, library) = library.context("cargo 没有报告 xta64 的静态库")?;
+    let out_dir = out_dirs
+        .remove(&package)
+        .with_context(|| format!("cargo 没有报告 {package} 的构建脚本输出目录"))?;
+    Ok((library, out_dir))
+}
+
 fn build_test(bin: &str, output: &Path) -> Result<()> {
     let root = workspace_root();
     let glibc = glibc_target(&root)?;
     let driver = env::current_exe()?;
-    let target_env = TARGET.to_uppercase().replace('-', "_");
-    let linker = format!("CARGO_TARGET_{target_env}_LINKER");
-    let rustflags = format!("CARGO_TARGET_{target_env}_RUSTFLAGS");
     let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .arg("build")
         .arg("--locked")
@@ -114,8 +165,8 @@ fn build_test(bin: &str, output: &Path) -> Result<()> {
         .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))
         .args(["--package", "xta64", "--target", TARGET, "--bin", bin])
-        .env(linker, &driver)
-        .env(rustflags, "-C relocation-model=static")
+        .env(target_variable("LINKER"), &driver)
+        .env(target_variable("RUSTFLAGS"), STATIC_RELOCATION)
         .env("XTA64_LINK_DRIVER", "1")
         .env("XTA64_GLIBC_TARGET", &glibc)
         .status()

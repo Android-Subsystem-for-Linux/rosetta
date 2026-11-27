@@ -77,6 +77,8 @@ configurations.consumable("xta64Payload") {
 val clippy = tasks.register<CargoExec>("clippy") {
     group = "verification"
     description = "Clippy for the xta64 guest loader."
+    // 与 xta64-build 相同的编译参数，检查与构建共用同一份构建脚本输出。
+    environment("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "-C relocation-model=static")
     args("clippy", "--package", "xta64", "--profile", "xta64", "--features", "loader")
     args("--target", "aarch64-unknown-linux-gnu", "--locked", "--all-targets")
     args("--", "-D", "warnings")
