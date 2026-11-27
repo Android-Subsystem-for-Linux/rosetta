@@ -43,9 +43,11 @@ Redmi sunstone 的 Android 14 系统构建 `OS2.0.6.0.UMQCNXM` 在转交动画�
 
 静态肖像取自 AVD 在 570 ms 的画面。此时手臂回弹已结束，左眼闭合，右眼的金色钥匙瞳带有高光。静帧保留动画的构图、轮廓和渐变，并沿同一个圆裁切。人物外的透明区域透出启动主题的浅粉色。
 
+角色素材归档在 `docs/design/`：`mascot-character-sheet.png` 是含正、侧、背三视图与表情、配色的设定表，`mascot-avatar.png` 与 `mascot-portrait.png` 是头像和肖像，文中所述的静态肖像对应 `mascot-splash-still.png`。
+
 | 仓库资源 | 用途 | 大小（未编译） |
 |---|---|---|
-| `app/src/main/artwork/mascot_splash_still.png` | 2048 × 2048 像素的透明静帧，用于构建期采样 | 约 1.25 MiB |
+| `docs/design/mascot-splash-still.png` | 2048 × 2048 像素的透明静帧，用于构建期采样 | 约 1.25 MiB |
 | `app/src/main/res/drawable-v31/mascot_splash_vector.xml` | API 31+ 动画矢量，6,008 条绘制路径 | 约 1.21 MiB |
 | `app/src/main/res/drawable-anydpi-v31/mascot_splash.xml`、`app/src/main/res/animator-v31/`、`app/src/main/res/interpolator-v31/` | 动画入口、109 个目标、106 份 animator 和袖口共用的回弹曲线 | 合计约 96.5 KiB |
 | `app/src/main/res/color/mascot_splash_gradient_*.xml` | 164 份动画渐变定义 | 合计约 62.2 KiB |
@@ -70,7 +72,7 @@ Gradle 按完整画布用预乘透明度逐级缩小静帧，生成 ldpi 至 xxx
 
 金色钥匙发夹下方的亮面和阴影沿发束延伸到左眼上方，随左侧刘海一起摆动。头顶与刘海相接的高光用同一粉色衔接，深色底层收在高光内侧。
 
-静帧和动画矢量底图通过 Git LFS 保存，动画入口、animator 和渐变使用普通 Git 文本。[Git LFS 规则](../../.gitattributes)
+`docs/design/` 下的设定图、头像、肖像和静帧，以及动画矢量底图，通过 Git LFS 保存，动画入口、animator 和渐变使用普通 Git 文本。[Git LFS 规则](../../.gitattributes)
 
 Git LFS 的安装与拉取见[构建环境](building.md#环境)，CI checkout 同样拉取 LFS 内容。
 

@@ -523,7 +523,8 @@ abstract class BuildArcaneImage : DefaultTask() {
 androidComponents.onVariants { variant ->
     val name = variant.name.replaceFirstChar { it.uppercaseChar() }
     val generate = tasks.register<GenerateSplashPortraits>("generate${name}SplashPortraits") {
-        portrait.set(layout.projectDirectory.file("src/main/artwork/mascot_splash_still.png"))
+        // 静帧原件归档在 docs/design, 移动或清理该目录会改变 App 的构建输入。
+        portrait.set(repository.file("docs/design/mascot-splash-still.png"))
     }
     variant.sources.res?.addGeneratedSourceDirectory(
         generate,
