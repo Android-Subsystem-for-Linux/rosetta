@@ -138,27 +138,27 @@ val ndkPrebuilt = providers.provider {
     File(ndk, "toolchains/llvm/prebuilt").listFiles()?.singleOrNull { it.isDirectory }
         ?: throw GradleException("缺少 Android NDK：$ndk")
 }
-val mglAndroidBuild = file("mgl/build/android-arm64")
-val configureMglAndroidRenderer = tasks.register<Exec>("configureMglAndroidRenderer") {
+val winsysAndroidBuild = file("winsys/build/android-arm64")
+val configureWinsysAndroidRenderer = tasks.register<Exec>("configureWinsysAndroidRenderer") {
     group = "build"
     description = "Configure the ARM64 gfxstream host with the application's Android minimum API."
     environment("PATH", toolPath)
     val ndk = androidSdk.resolve("ndk/${providers.gradleProperty("ndkVersion").get()}")
     val minSdk = providers.gradleProperty("androidMinSdk").get()
     commandLine(
-        cmakeBin.resolve("cmake"), "-S", file("mgl"), "-B", mglAndroidBuild, "-G", "Ninja",
+        cmakeBin.resolve("cmake"), "-S", file("winsys"), "-B", winsysAndroidBuild, "-G", "Ninja",
         "-DCMAKE_MAKE_PROGRAM=${cmakeBin.resolve("ninja")}",
         "-DCMAKE_TOOLCHAIN_FILE=${ndk.resolve("build/cmake/android.toolchain.cmake")}",
         "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-$minSdk",
         "-DCMAKE_BUILD_TYPE=Release",
     )
 }
-tasks.register<Exec>("mglAndroidRenderer") {
+tasks.register<Exec>("winsysAndroidRenderer") {
     group = "build"
-    description = "Build the optional Android gfxstream host for mgl."
-    dependsOn(configureMglAndroidRenderer)
+    description = "Build the optional Android gfxstream host for winsys."
+    dependsOn(configureWinsysAndroidRenderer)
     environment("PATH", toolPath)
-    commandLine(cmakeBin.resolve("cmake"), "--build", mglAndroidBuild)
+    commandLine(cmakeBin.resolve("cmake"), "--build", winsysAndroidBuild)
 }
 val a64bench = "tests/bench/a64bench/Cargo.toml"
 

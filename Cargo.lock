@@ -764,38 +764,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mgl"
-version = "0.1.2"
-dependencies = [
- "bindgen",
- "gl_generator",
- "libc",
- "x11-dl",
-]
-
-[[package]]
-name = "mgl-platform"
-version = "0.1.0"
-dependencies = [
- "gl_generator",
- "libc",
- "libloading",
- "x11-dl",
- "x11rb",
-]
-
-[[package]]
-name = "mgl-window"
-version = "0.1.0"
-dependencies = [
- "bindgen",
- "cxx",
- "cxx-build",
- "libc",
- "x11rb",
-]
-
-[[package]]
 name = "mimalloc"
 version = "0.1.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1724,6 +1692,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winsys"
+version = "0.1.2"
+dependencies = [
+ "bindgen",
+ "gl_generator",
+ "libc",
+ "x11-dl",
+]
+
+[[package]]
+name = "winsys-platform"
+version = "0.1.0"
+dependencies = [
+ "gl_generator",
+ "libc",
+ "libloading",
+ "x11-dl",
+ "x11rb",
+]
+
+[[package]]
+name = "winsys-window"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "cxx",
+ "cxx-build",
+ "libc",
+ "x11rb",
 ]
 
 [[package]]
