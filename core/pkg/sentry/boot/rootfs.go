@@ -127,9 +127,9 @@ func rootLayers(mount *hostedpb.Mount) ([]layerSource, bool, error) {
 	}
 }
 
-// newRootMountNamespace mounts the root sources. Data writes reach the host
+// newRootMountNamespaceFor mounts the root sources. Data writes reach the host
 // directories; independent tmpfs mounts have their own lifecycle.
-func (r *Runtime) newRootMountNamespace(sources []*decorfs.PreparedMount) (*vfs.MountNamespace, error) {
+func (r *Runtime) newRootMountNamespaceFor(specSources Sources, sources []*decorfs.PreparedMount) (*vfs.MountNamespace, error) {
 	ctx := r.Kernel.SupervisorContext()
 	fs := r.Kernel.VFS()
 	// As in runsc, the immutable namespace root only anchors the actual root
@@ -141,8 +141,8 @@ func (r *Runtime) newRootMountNamespace(sources []*decorfs.PreparedMount) (*vfs.
 	}
 	defer mns.DecRef(ctx)
 	var mount *vfs.Mount
-	if r.sources.Overlay {
-		mount, err = r.mountLayers(sources)
+	if specSources.Overlay {
+		mount, err = r.mountLayersFor(specSources, sources)
 	} else {
 		// decorfs enforces the OCI host readonly policy on the pinned source.
 		// Temporary VFS writability permits synthetic mountpoint creation.
@@ -186,14 +186,14 @@ const layerCachedDentries = 4096
 // whiteouts of Linux overlayfs, so the layers keep the OCI .wh. format. Only
 // this Sentry changes the layers: the lower ones are immutable snapshots and
 // the upper one is the container's own, so the overlay may cache dentries.
-func (r *Runtime) mountLayers(sources []*decorfs.PreparedMount) (*vfs.Mount, error) {
+func (r *Runtime) mountLayersFor(specSources Sources, sources []*decorfs.PreparedMount) (*vfs.Mount, error) {
 	ctx := r.Kernel.SupervisorContext()
 	opts := overlay.FilesystemOptions{OCIWhiteouts: true, MaxCachedDentries: layerCachedDentries}
 	for i, source := range sources {
-		readonly := r.sources.Root[i].ReadOnly
+		readonly := specSources.Root[i].ReadOnly
 		layer, err := r.mountDecorFS(source, readonly)
 		if err != nil {
-			return nil, fmt.Errorf("layer %q: %w", r.sources.Root[i].Source, err)
+			return nil, fmt.Errorf("layer %q: %w", specSources.Root[i].Source, err)
 		}
 		// overlay holds its own references to the layer roots.
 		defer layer.DecRef(ctx)

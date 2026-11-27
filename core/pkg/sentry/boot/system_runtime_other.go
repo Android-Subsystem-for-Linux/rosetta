@@ -2,6 +2,9 @@
 
 package boot
 
-import "gvisor.dev/gvisor/pkg/sentry/vfs"
+import (
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
+)
 
-func (*Runtime) installSystemRuntime(*vfs.MountNamespace) error { return nil }
+func (*Runtime) installSystemRuntimeFor(*vfs.MountNamespace, *specs.Spec) error { return nil }

@@ -41,6 +41,11 @@ import (
 	_ "gvisor.dev/gvisor/pkg/sentry/syscalls/linux"
 )
 
+// MultiContainerAnnotation enables isolated per-container child PID namespaces
+// with ReserveInitTID on the root PID namespace, so subcontainers can join this
+// Sentry and survive the root container's exit.
+const MultiContainerAnnotation = "dev.rosetta.sandbox.multi-container"
+
 var initGlobal struct {
 	once sync.Once
 	err  error
@@ -85,35 +90,40 @@ func configureTotalMemory(spec *specs.Spec) error {
 }
 
 type Runtime struct {
-	ID           string
-	Kernel       *kernel.Kernel
-	Spec         *specs.Spec
-	RootCreds    *auth.Credentials
-	SetupCreds   *auth.Credentials
-	TaskCreds    *auth.Credentials
-	UserNS       *auth.UserNamespace
-	closed       atomic.Bool
-	closeMu      sync.Mutex
-	mu           sync.Mutex
-	staged       bool
-	restored     bool
-	started      bool
-	paused       bool
-	exited       bool
-	exitCode     int32
-	rootMount    *vfs.MountNamespace
-	kernelIO     kernelIO
-	blockProfile sync.Mutex
-	mutexProfile sync.Mutex
-	fdTable      *kernel.FDTable
-	limits       *limits.LimitSet
-	sources      Sources
-	decorfs      *decorfs.FilesystemType
-	initTG       *kernel.ThreadGroup
-	initTTY      *kernel.TTY
-	gateway      *gateway.Gateway
-	links        map[string]hostLink               // protected by mu
-	redirects    map[redirectKey]*gateway.Redirect // protected by mu
+	ID             string
+	Kernel         *kernel.Kernel
+	Spec           *specs.Spec
+	RootCreds      *auth.Credentials
+	SetupCreds     *auth.Credentials
+	TaskCreds      *auth.Credentials
+	UserNS         *auth.UserNamespace
+	multiContainer bool
+	closed         atomic.Bool
+	closeMu        sync.Mutex
+	mu             sync.Mutex
+	staged         bool
+	restored       bool
+	started        bool
+	paused         bool
+	exited         bool
+	exitCode       int32
+	rootMount      *vfs.MountNamespace
+	pidNS          *kernel.PIDNamespace
+	utsNS          *kernel.UTSNamespace
+	ipcNS          *kernel.IPCNamespace
+	subs           map[string]*subcontainer // protected by mu
+	kernelIO       kernelIO
+	blockProfile   sync.Mutex
+	mutexProfile   sync.Mutex
+	fdTable        *kernel.FDTable
+	limits         *limits.LimitSet
+	sources        Sources
+	decorfs        *decorfs.FilesystemType
+	initTG         *kernel.ThreadGroup
+	initTTY        *kernel.TTY
+	gateway        *gateway.Gateway
+	links          map[string]hostLink               // protected by mu
+	redirects      map[redirectKey]*gateway.Redirect // protected by mu
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -169,6 +179,7 @@ func containerCredentials(spec *specs.Spec, userNS *auth.UserNamespace) (root, t
 type kernelOptions struct {
 	allowPacketWrite bool
 	allowSUID        bool
+	multiContainer   bool
 	network          networkConfig
 }
 
@@ -206,6 +217,11 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-suid"]; ok {
 		if opts.allowSUID, err = strconv.ParseBool(raw); err != nil {
 			return opts, fmt.Errorf("boot: allow-suid annotation: %w", err)
+		}
+	}
+	if raw, ok := spec.Annotations[MultiContainerAnnotation]; ok {
+		if opts.multiContainer, err = strconv.ParseBool(raw); err != nil {
+			return opts, fmt.Errorf("boot: %s annotation: %w", MultiContainerAnnotation, err)
 		}
 	}
 	return opts, nil
@@ -286,6 +302,9 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}); err != nil {
 		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
 	}
+	if opts.multiContainer {
+		k.RootPIDNamespace().ReserveInitTID()
+	}
 	decorfsType, err := decorfs.NewFilesystemType(dataDir, resources)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 decorfs: %w", err)
@@ -297,9 +316,23 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		decorfsType.Release(k.SupervisorContext())
 		return nil, err
 	}
+	ctx := k.SupervisorContext()
+	var pidNS *kernel.PIDNamespace
+	if opts.multiContainer {
+		pidNS = k.RootPIDNamespace().NewChild(ctx, k, userNS)
+	} else {
+		pidNS = k.RootPIDNamespace()
+		pidNS.IncRef()
+	}
+	utsNS := k.RootUTSNamespace()
+	utsNS.IncRef()
+	ipcNS := k.RootIPCNamespace()
+	ipcNS.IncRef()
 	r = &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, decorfs: decorfsType, sources: sources, gateway: opts.network.gateway,
+		UserNS: userNS, multiContainer: opts.multiContainer,
+		pidNS: pidNS, utsNS: utsNS, ipcNS: ipcNS,
+		decorfs: decorfsType, sources: sources, gateway: opts.network.gateway,
 	}
 	defer func() {
 		if resultErr != nil {
@@ -313,12 +346,9 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err := installSystemFormats(formats); err != nil {
 		return nil, fmt.Errorf("boot: 系统二进制格式: %w", err)
 	}
-	for _, mount := range spec.Mounts {
-		if mount.Type == "cgroup" {
-			if err := r.initCgroups(); err != nil {
-				return nil, err
-			}
-			break
+	if hasCgroupMount(spec) {
+		if err := r.initCgroups(spec); err != nil {
+			return nil, err
 		}
 	}
 	return r, nil
@@ -359,13 +389,27 @@ func (r *Runtime) Close() {
 		r.mu.Lock()
 		r.removeRedirectsLocked()
 		r.removeLinksLocked()
+		subs := r.subs
+		r.subs = nil
 		r.mu.Unlock()
 		ctx := r.Kernel.SupervisorContext()
+		for _, sub := range subs {
+			sub.release(ctx)
+		}
 		if r.fdTable != nil {
 			r.fdTable.DecRef(ctx)
 		}
 		if r.rootMount != nil {
 			r.rootMount.DecRef(ctx)
+		}
+		if r.pidNS != nil {
+			r.pidNS.DecRef(ctx)
+		}
+		if r.utsNS != nil {
+			r.utsNS.DecRef(ctx)
+		}
+		if r.ipcNS != nil {
+			r.ipcNS.DecRef(ctx)
 		}
 		r.Kernel.Release()
 	}

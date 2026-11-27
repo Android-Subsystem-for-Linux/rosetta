@@ -115,6 +115,14 @@ PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin �
 
 保留原生 ioctl 的真实错误；不增加 SIGSYS 模拟，不修改 SELinux/seccomp，不以 EACCES/EPERM 自动触发 TTY 降级。对受宿主策略拒绝的 ioctl 保留原版子测试失败及宿主证据，不伪造成功。
 
+## 多容器沙箱
+
+OCI annotation `dev.rosetta.sandbox.multi-container=true` 为单个 Sentry 启用多容器沙箱模式，对标上游 `runsc` 的单沙箱多容器模型：
+
+- 内核启动前对 `RootPIDNamespace` 调用 `ReserveInitTID()`，主容器与后续经 `CreateSubcontainer` 加入的子容器各自运行在独立的子 PID 命名空间内（也可在同沙箱内按目标容器 ID 共享 PID 或 IPC 命名空间）；`/proc` 与 `/dev/mqueue` 挂载绑定到对应容器的 PID/IPC 命名空间。
+- 所有容器共享该 Sentry 的初始网络命名空间（回环 `127.0.0.1`、已加入网卡、路由与发布端口），同时各自持有独立的 `MountNamespace`、`UTSNamespace`、`IPCNamespace` 与 `/<容器 ID>` cgroup 子目录。
+- 主容器退出不会向根 PID 命名空间内的兄弟容器发送 `SIGKILL`；只要沙箱内仍有未销毁的子容器，Sentry 保持内核运行，直到最后一个容器销毁或沙箱停止。未声明该 annotation 的单容器 Sentry 保持在根 PID 命名空间以 PID 1 运行，并拒绝创建子容器。
+
 ## NT 同步设备
 
 `core` 在设备文件系统挂载前通过上游 VFS 注册 `/dev/ntsync`，为 guest 提供 Linux NT 同步 ioctl。具体的对象、FD 生命周期、原子等待和时钟边界见 [NT 同步设备](ntsync.md)。

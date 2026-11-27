@@ -339,7 +339,7 @@ class ExecutorPressureTest {
                         File("/dev/null"),
                         ParcelFileDescriptor.MODE_READ_WRITE,
                     )
-                        .use { fd -> container.exec(request, arrayOf(fd, fd, fd)) }
+                        .use { fd -> container.exec(container.id, request, arrayOf(fd, fd, fd)) }
                 }
             }
             assertTrue(
@@ -369,7 +369,7 @@ class ExecutorPressureTest {
             val session = call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
                     .use { fd ->
-                        container.exec(execRequest(*argv), arrayOf(fd, fd, fd))
+                        container.exec(container.id, execRequest(*argv), arrayOf(fd, fd, fd))
                     }
             }
             awaitExit(session)
@@ -386,6 +386,7 @@ class ExecutorPressureTest {
                         )
                             .use { output ->
                                 container.exec(
+                                    container.id,
                                     execRequest("/bin/busybox", "cat"),
                                     arrayOf(input, output, output),
                                 )

@@ -10,6 +10,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
@@ -21,10 +22,53 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/ipc"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 )
+
+// containerMountContext scopes namespace-sensitive mounts (/proc, /dev/mqueue)
+// to one container's PID, UTS, and IPC namespaces while keeping supervisor
+// privileges for everything else.
+type containerMountContext struct {
+	context.Context
+	pidNS *kernel.PIDNamespace
+	utsNS *kernel.UTSNamespace
+	ipcNS *kernel.IPCNamespace
+}
+
+func (c *containerMountContext) Value(key any) any {
+	switch key {
+	case kernel.CtxPIDNamespace:
+		if c.pidNS != nil {
+			return c.pidNS
+		}
+	case kernel.CtxUTSNamespace:
+		if c.utsNS != nil {
+			c.utsNS.IncRef()
+			return c.utsNS
+		}
+	case ipc.CtxIPCNamespace:
+		if c.ipcNS != nil {
+			c.ipcNS.IncRef()
+			return c.ipcNS
+		}
+	}
+	return c.Context.Value(key)
+}
+
+func hasCgroupMount(spec *specs.Spec) bool {
+	if spec == nil {
+		return false
+	}
+	for _, mount := range spec.Mounts {
+		if mount.Type == "cgroup" {
+			return true
+		}
+	}
+	return false
+}
 
 func readOnly(options []string) bool {
 	value := false
@@ -92,14 +136,13 @@ func mountData(mount specs.Mount) string {
 	return strings.Join(options, ",")
 }
 
-func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *decorfs.PreparedMount) error {
+func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount specs.Mount, source *decorfs.PreparedMount) error {
 	if err := r.ensureMountTarget(mns, mount.Destination); err != nil {
 		return fmt.Errorf("boot: 准备挂载点 %q: %w", mount.Destination, err)
 	}
 	if mount.Type == "bind" && source == nil {
 		return r.bindResource(mns, path.Clean(mount.Source), mount.Destination, false)
 	}
-	ctx := r.Kernel.SupervisorContext()
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
 	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(mount.Destination)}
@@ -171,23 +214,23 @@ func (r *Runtime) bindResource(namespace *vfs.MountNamespace, sourcePath, destin
 	})
 }
 
-// prepareMounts pins the root sources followed by the bind sources. Read-only
+// prepareMountsFor pins the root sources followed by the bind sources. Read-only
 // bind sources under the resource tree stay nil and mount from sourceNamespace.
-func (r *Runtime) prepareMounts() ([]*decorfs.PreparedMount, error) {
+func (r *Runtime) prepareMountsFor(spec *specs.Spec, specSources Sources) ([]*decorfs.PreparedMount, error) {
 	if r.decorfs == nil {
 		return nil, fmt.Errorf("boot: decorfs 未初始化")
 	}
 	binds := 0
-	for _, mount := range r.Spec.Mounts {
+	for _, mount := range spec.Mounts {
 		if mount.Type == "bind" {
 			binds++
 		}
 	}
-	if len(r.sources.Root) == 0 || len(r.sources.Binds) != binds {
-		return nil, fmt.Errorf("boot: decorfs 挂载源数量不符: root=%d binds=%d want binds=%d", len(r.sources.Root), len(r.sources.Binds), binds)
+	if len(specSources.Root) == 0 || len(specSources.Binds) != binds {
+		return nil, fmt.Errorf("boot: decorfs 挂载源数量不符: root=%d binds=%d want binds=%d", len(specSources.Root), len(specSources.Binds), binds)
 	}
-	result := make([]*decorfs.PreparedMount, 0, len(r.sources.Root)+binds)
-	for _, options := range r.sources.Root {
+	result := make([]*decorfs.PreparedMount, 0, len(specSources.Root)+binds)
+	for _, options := range specSources.Root {
 		prepared, err := r.decorfs.PrepareMount(options)
 		if err != nil {
 			closePreparedMounts(result)
@@ -195,7 +238,7 @@ func (r *Runtime) prepareMounts() ([]*decorfs.PreparedMount, error) {
 		}
 		result = append(result, prepared)
 	}
-	for _, options := range r.sources.Binds {
+	for _, options := range specSources.Binds {
 		if r.isResourceSource(options.Source) {
 			if !options.ReadOnly {
 				closePreparedMounts(result)
@@ -221,19 +264,35 @@ func closePreparedMounts(sources []*decorfs.PreparedMount) {
 }
 
 func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
-	sources, err := r.prepareMounts()
+	return r.mountRootFor(id, r.Spec, r.sources, r.pidNS, r.utsNS, r.ipcNS)
+}
+
+func (r *Runtime) mountRootFor(
+	id string,
+	spec *specs.Spec,
+	specSources Sources,
+	pidNS *kernel.PIDNamespace,
+	utsNS *kernel.UTSNamespace,
+	ipcNS *kernel.IPCNamespace,
+) (*vfs.MountNamespace, error) {
+	sources, err := r.prepareMountsFor(spec, specSources)
 	if err != nil {
 		return nil, err
 	}
-	ctx := r.Kernel.SupervisorContext()
-	mns, err := r.newRootMountNamespace(sources[:len(r.sources.Root)])
+	ctx := &containerMountContext{
+		Context: r.Kernel.SupervisorContext(),
+		pidNS:   pidNS,
+		utsNS:   utsNS,
+		ipcNS:   ipcNS,
+	}
+	mns, err := r.newRootMountNamespaceFor(specSources, sources[:len(specSources.Root)])
 	if err != nil {
 		closePreparedMounts(sources)
 		return nil, fmt.Errorf("boot: 根文件系统: %w", err)
 	}
-	bindIndex := len(r.sources.Root)
+	bindIndex := len(specSources.Root)
 	hasSysfs := false
-	for _, mount := range r.Spec.Mounts {
+	for _, mount := range spec.Mounts {
 		if path.Clean(mount.Destination) == "/sys" {
 			if mount.Type != "sysfs" {
 				mns.DecRef(ctx)
@@ -246,13 +305,13 @@ func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
 	// A default sysfs must precede children such as /sys/fs/cgroup; mounting it
 	// afterwards would hide the already assembled controller mounts.
 	if !hasSysfs {
-		if err := r.mountOne(mns, specs.Mount{Type: "sysfs", Destination: "/sys"}, nil); err != nil {
+		if err := r.mountOne(ctx, mns, specs.Mount{Type: "sysfs", Destination: "/sys"}, nil); err != nil {
 			mns.DecRef(ctx)
 			closePreparedMounts(sources)
 			return nil, err
 		}
 	}
-	for _, mount := range r.Spec.Mounts {
+	for _, mount := range spec.Mounts {
 		var source *decorfs.PreparedMount
 		if mount.Type == "bind" {
 			source = sources[bindIndex]
@@ -260,9 +319,9 @@ func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
 		}
 		var mountErr error
 		if mount.Type == "cgroup" {
-			mountErr = r.mountCgroups(mns, mount, id)
+			mountErr = r.mountCgroupsFor(mns, mount, id, spec)
 		} else {
-			mountErr = r.mountOne(mns, mount, source)
+			mountErr = r.mountOne(ctx, mns, mount, source)
 		}
 		if mountErr != nil {
 			mns.DecRef(ctx)
@@ -270,22 +329,26 @@ func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
 			return nil, mountErr
 		}
 	}
-	if err := r.installSystemRuntime(mns); err != nil {
+	if err := r.installSystemRuntimeFor(mns, spec); err != nil {
 		mns.DecRef(ctx)
 		closePreparedMounts(sources)
 		return nil, fmt.Errorf("boot: runtime resources: %w", err)
 	}
 	// As in runsc, a missing working directory is created, before the root
 	// becomes read-only.
+	cwd := spec.Process.Cwd
+	if cwd == "" {
+		cwd = "/"
+	}
 	root := mns.Root(ctx)
-	err = r.Kernel.VFS().MkdirAllAt(ctx, r.Spec.Process.Cwd, root, r.SetupCreds, &vfs.MkdirOptions{Mode: 0o755}, true /* mustBeDir */)
+	err = r.Kernel.VFS().MkdirAllAt(ctx, cwd, root, r.SetupCreds, &vfs.MkdirOptions{Mode: 0o755}, true /* mustBeDir */)
 	root.DecRef(ctx)
 	if err != nil {
 		mns.DecRef(ctx)
 		closePreparedMounts(sources)
-		return nil, fmt.Errorf("boot: 创建工作目录 %q: %w", r.Spec.Process.Cwd, err)
+		return nil, fmt.Errorf("boot: 创建工作目录 %q: %w", cwd, err)
 	}
-	if r.Spec.Root.Readonly {
+	if spec.Root.Readonly {
 		root := mns.Root(ctx)
 		err := r.Kernel.VFS().SetMountReadOnly(root.Mount(), true)
 		root.DecRef(ctx)
@@ -297,7 +360,13 @@ func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
 	}
 	return mns, nil
 }
-func (r *Runtime) mountCgroups(mns *vfs.MountNamespace, mount specs.Mount, id string) (resultErr error) {
+
+func (r *Runtime) mountCgroupsFor(mns *vfs.MountNamespace, mount specs.Mount, id string, spec *specs.Spec) (resultErr error) {
+	if r.Kernel.GetCgroupMount(string(kernel.CgroupCtrls[0])) == nil {
+		if err := r.initCgroups(spec); err != nil {
+			return err
+		}
+	}
 	if err := r.ensureMountTarget(mns, mount.Destination); err != nil {
 		return err
 	}
@@ -338,24 +407,42 @@ func (r *Runtime) mountCgroups(mns *vfs.MountNamespace, mount specs.Mount, id st
 			return fmt.Errorf("boot: bind cgroup %s: %w", ctrl, err)
 		}
 	}
-	return r.applyInitialCgroupControlsLocked(id)
+	return r.applyInitialCgroupControlsLocked(id, spec)
 }
 
 // applyInitialCgroupControlsLocked configures per-container controls that
 // cgroupfs does not populate from root DefaultControlValues (pids.max is only
-// present on child cgroups, and cpuset initializes from host core count).
-func (r *Runtime) applyInitialCgroupControlsLocked(id string) error {
-	if r.Spec.Linux == nil || r.Spec.Linux.Resources == nil {
+// present on child cgroups, cpuset initializes from host core count, and
+// subcontainers may carry distinct CPU or memory limits).
+func (r *Runtime) applyInitialCgroupControlsLocked(id string, spec *specs.Spec) error {
+	if spec.Linux == nil || spec.Linux.Resources == nil {
 		return nil
 	}
 	groupPath := "/" + id
-	resources := r.Spec.Linux.Resources
+	resources := spec.Linux.Resources
 	if resources.Pids != nil && resources.Pids.Limit != nil && *resources.Pids.Limit > 0 {
 		if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerPIDs), groupPath, "pids.max", strconv.FormatInt(*resources.Pids.Limit, 10)); err != nil {
 			return err
 		}
 	}
 	if cpu := resources.CPU; cpu != nil {
+		if id != r.ID {
+			if cpu.Shares != nil && *cpu.Shares > 0 {
+				if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerCPU), groupPath, "cpu.shares", strconv.FormatUint(*cpu.Shares, 10)); err != nil {
+					return err
+				}
+			}
+			if cpu.Quota != nil && *cpu.Quota > 0 {
+				if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerCPU), groupPath, "cpu.cfs_quota_us", strconv.FormatInt(*cpu.Quota, 10)); err != nil {
+					return err
+				}
+			}
+			if cpu.Period != nil && *cpu.Period > 0 {
+				if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerCPU), groupPath, "cpu.cfs_period_us", strconv.FormatUint(*cpu.Period, 10)); err != nil {
+					return err
+				}
+			}
+		}
 		if cpu.Cpus != "" {
 			if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerCPUSet), groupPath, "cpuset.cpus", cpu.Cpus); err != nil {
 				return err
@@ -367,16 +454,32 @@ func (r *Runtime) applyInitialCgroupControlsLocked(id string) error {
 			}
 		}
 	}
+	if mem := resources.Memory; mem != nil && id != r.ID {
+		if mem.Limit != nil && *mem.Limit > 0 {
+			if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerMemory), groupPath, "memory.limit_in_bytes", strconv.FormatInt(*mem.Limit, 10)); err != nil {
+				return err
+			}
+		}
+		if mem.Reservation != nil && *mem.Reservation > 0 {
+			if err := r.writeCgroupControlLocked(string(kernel.CgroupControllerMemory), groupPath, "memory.soft_limit_in_bytes", strconv.FormatInt(*mem.Reservation, 10)); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
 func (r *Runtime) initialCgroups() (map[kernel.Cgroup]struct{}, error) {
-	if r.Kernel.GetCgroupMount(string(kernel.CgroupCtrls[0])) == nil {
+	return r.initialCgroupsFor(r.ID, r.Spec)
+}
+
+func (r *Runtime) initialCgroupsFor(id string, spec *specs.Spec) (map[kernel.Cgroup]struct{}, error) {
+	if !hasCgroupMount(spec) || r.Kernel.GetCgroupMount(string(kernel.CgroupCtrls[0])) == nil {
 		return nil, nil
 	}
 	groups := make(map[kernel.Cgroup]struct{}, len(kernel.CgroupCtrls))
 	for _, ctrl := range kernel.CgroupCtrls {
-		group, err := r.Kernel.CgroupRegistry().FindCgroup(r.Kernel.SupervisorContext(), ctrl, "/"+r.ID)
+		group, err := r.Kernel.CgroupRegistry().FindCgroup(r.Kernel.SupervisorContext(), ctrl, "/"+id)
 		if err != nil {
 			return nil, fmt.Errorf("boot: find container cgroup %s: %w", ctrl, err)
 		}

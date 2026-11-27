@@ -1,5 +1,6 @@
 package com.github.rosetta.core
 
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
@@ -22,6 +23,7 @@ import com.github.rosetta.proto.hosted.Route
 import com.google.auto.service.AutoService
 import go.Seq
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.parcelize.Parcelize
@@ -114,44 +116,105 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
         @Volatile lateinit var host: IWorkerHost
 
         @Volatile lateinit var daemon: Daemon
-        private val running = ConcurrentHashMap<String, Child>()
+        private val sandboxes = ConcurrentHashMap<String, Sandbox>()
+        private val containers = ConcurrentHashMap<String, Sandbox>()
 
         // A Sentry that dies without reporting init's exit was killed. The task keeps the first
         // exit, and a normal exit reaches the listener long before the process ends.
-        private inner class Child(val containerID: String, val spawned: SpawnedWorker) :
+        private inner class Sandbox(val rootID: String, val spawned: SpawnedWorker) :
             IBinder.DeathRecipient {
             val sentry: ISentry = ISentry.Stub.asInterface(spawned.endpoint)
+            val members: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
 
-            override fun binderDied() =
-                daemon.containerExited(containerID, WorkerInfo.KILLED_EXIT_CODE)
+            @Volatile var pid: Long = 0L
+            var closed: Boolean = false
+
+            init {
+                members.add(rootID)
+            }
+
+            override fun binderDied() {
+                members.toList().forEach { id ->
+                    daemon.containerExited(id, WorkerInfo.KILLED_EXIT_CODE)
+                }
+            }
         }
 
-        fun workers(): List<WorkerRef> = running.values.map { it.spawned.worker }
+        fun workers(): List<WorkerRef> = sandboxes.values.map { it.spawned.worker }
 
-        override fun create(containerID: String, specJSON: String, rootfs: ByteArray?): Long {
+        override fun create(
+            containerID: String,
+            sandboxID: String,
+            pidTargetID: String,
+            ipcTargetID: String,
+            specJSON: String,
+            rootfs: ByteArray?,
+        ): Long {
             // gomobile delivers a zero-byte Protobuf as null.
             val parsedRootfs = Rootfs.parseFrom(rootfs ?: ByteArray(0))
+            if (sandboxID.isNotEmpty()) {
+                return createSubcontainer(
+                    containerID,
+                    sandboxID,
+                    pidTargetID,
+                    ipcTargetID,
+                    specJSON,
+                    parsedRootfs,
+                )
+            }
             val arguments = SentryRole.Arguments(containerID, specJSON, parsedRootfs)
-            val child = Child(containerID, host.spawn(WorkerRequest(sentryRole, arguments)))
+            val sandbox = Sandbox(containerID, host.spawn(WorkerRequest(sentryRole, arguments)))
             var created = false
             try {
-                check(running.putIfAbsent(containerID, child) == null) {
+                check(sandboxes.putIfAbsent(containerID, sandbox) == null) {
                     "Container $containerID already exists"
                 }
-                child.spawned.endpoint.linkToDeath(child, 0)
-                child.sentry.addListener(
+                check(containers.putIfAbsent(containerID, sandbox) == null) {
+                    "Container $containerID already exists"
+                }
+                sandbox.spawned.endpoint.linkToDeath(sandbox, 0)
+                sandbox.sentry.addListener(
                     object : ISentryListener.Stub() {
                         override fun onExit(code: Int) = daemon.containerExited(containerID, code)
                     },
                 )
-                val pid = child.sentry.initialize().pid.toLong()
+                val pid = sandbox.sentry.initialize().pid.toLong()
+                sandbox.pid = pid
                 created = true
                 return pid
             } finally {
                 if (!created) {
-                    running.remove(containerID, child)
-                    runCatching { stop(child) }
+                    containers.remove(containerID, sandbox)
+                    sandboxes.remove(containerID, sandbox)
+                    runCatching { stop(sandbox) }
                 }
+            }
+        }
+
+        private fun createSubcontainer(
+            containerID: String,
+            sandboxID: String,
+            pidTargetID: String,
+            ipcTargetID: String,
+            specJSON: String,
+            rootfs: Rootfs,
+        ): Long {
+            val sandbox = containers[sandboxID] ?: error("No sandbox container $sandboxID")
+            synchronized(sandbox) {
+                check(!sandbox.closed) { "Sandbox $sandboxID is closing" }
+                check(!containers.containsKey(containerID)) {
+                    "Container $containerID already exists"
+                }
+                sandbox.sentry.createSubcontainer(
+                    containerID,
+                    specJSON,
+                    Envelope(rootfs),
+                    pidTargetID,
+                    ipcTargetID,
+                )
+                sandbox.members.add(containerID)
+                containers[containerID] = sandbox
+                return sandbox.pid
             }
         }
 
@@ -160,9 +223,20 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
                 .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
                 .toTypedArray()
             try {
-                val sentry = sentry(containerID)
-                sentry.start(stdio)
-                return sentry.state().pid.toLong()
+                val sandbox = sandbox(containerID)
+                if (containerID == sandbox.rootID) {
+                    sandbox.sentry.start(stdio)
+                } else {
+                    sandbox.sentry.startSubcontainer(
+                        containerID,
+                        stdio,
+                        object : ISentryListener.Stub() {
+                            override fun onExit(code: Int) =
+                                daemon.containerExited(containerID, code)
+                        },
+                    )
+                }
+                return sandbox.pid
             } finally {
                 // Binder hands copies to the Sentry; these are this side's.
                 stdio.forEach(ParcelFileDescriptor::close)
@@ -170,10 +244,10 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
 
         override fun signal(containerID: String, signal: Int, all: Boolean) =
-            sentry(containerID).signal(signal, all)
+            sentry(containerID).signal(containerID, signal, all)
 
         override fun signalForeground(containerID: String, signal: Int) =
-            sentry(containerID).signalForeground(signal)
+            sentry(containerID).signalForeground(containerID, signal)
 
         override fun pause(containerID: String) = sentry(containerID).pause()
 
@@ -193,9 +267,9 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
                 .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
                 .toTypedArray()
             try {
-                val sentry = sentry(containerID)
-                sentry.restore(imagePath, stdio)
-                return sentry.state().pid.toLong()
+                val sandbox = sandbox(containerID)
+                sandbox.sentry.restore(imagePath, stdio)
+                return sandbox.pid
             } finally {
                 // Binder hands copies to the Sentry; these are this side's.
                 stdio.forEach(ParcelFileDescriptor::close)
@@ -211,15 +285,33 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
         ) = sentry(containerID).writeCgroupControl(controller, groupPath, name, value)
 
         override fun delete(containerID: String) {
-            val child = running[containerID] ?: error("No container $containerID")
-            stop(child)
-            running.remove(containerID, child)
+            val sandbox = containers[containerID] ?: error("No container $containerID")
+            val isSub = containerID != sandbox.rootID
+            val lastMember = synchronized(sandbox) {
+                containers.remove(containerID, sandbox)
+                sandbox.members.remove(containerID)
+                sandbox.members.isEmpty().also { empty ->
+                    if (empty) {
+                        sandbox.closed = true
+                        sandboxes.remove(sandbox.rootID, sandbox)
+                    }
+                }
+            }
+            if (lastMember) {
+                stop(sandbox)
+            } else if (isSub) {
+                try {
+                    sandbox.sentry.destroySubcontainer(containerID)
+                } catch (_: DeadObjectException) {
+                    // The Sentry process already exited; no subcontainer cleanup remains.
+                }
+            }
         }
 
-        private fun stop(child: Child) {
+        private fun stop(sandbox: Sandbox) {
             // A deleted task has no exit to report. The link is gone if the Sentry already died.
-            runCatching { child.spawned.endpoint.unlinkToDeath(child, 0) }
-            host.stop(child.spawned.id)
+            runCatching { sandbox.spawned.endpoint.unlinkToDeath(sandbox, 0) }
+            host.stop(sandbox.spawned.id)
         }
 
         override fun addNetworkInterface(containerID: String, link: Long, config: ByteArray) =
@@ -262,7 +354,7 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
                 .toTypedArray()
             try {
                 val request = ExecRequest.newBuilder().setProcessJson(processJSON).build()
-                val session = sentry(containerID).exec(Envelope(request), stdio)
+                val session = sentry(containerID).exec(containerID, Envelope(request), stdio)
                 session.addListener(
                     object : IExecSessionListener.Stub() {
                         override fun onExit(code: Int) = listener.onExit(code)
@@ -279,17 +371,17 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
 
         override fun processes(containerID: String): ByteArray =
-            sentry(containerID).processes().payload.toByteArray()
+            sentry(containerID).processes(containerID).payload.toByteArray()
 
         override fun stats(containerID: String): ByteArray =
-            sentry(containerID).stats().payload.toByteArray()
+            sentry(containerID).stats(containerID).payload.toByteArray()
 
         override fun statPath(containerID: String, path: String): ByteArray =
-            sentry(containerID).statPath(path).payload.toByteArray()
+            sentry(containerID).statPath(containerID, path).payload.toByteArray()
 
         override fun archivePath(containerID: String, path: String, outputFD: Long): ByteArray =
             ParcelFileDescriptor.adoptFd(outputFD.toInt()).use {
-                sentry(containerID).archivePath(path, it).payload.toByteArray()
+                sentry(containerID).archivePath(containerID, path, it).payload.toByteArray()
             }
 
         override fun extractToDir(
@@ -301,14 +393,17 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
             // gomobile delivers a zero-byte Protobuf as null.
             val parsedOptions = ExtractOptions.parseFrom(options ?: ByteArray(0))
             sentry(containerID).extractToDir(
+                containerID,
                 path,
                 Envelope(parsedOptions),
                 it,
             ).payload.toByteArray()
         }
 
-        private fun sentry(containerID: String): ISentry =
-            (running[containerID] ?: error("No container $containerID")).sentry
+        private fun sandbox(containerID: String): Sandbox =
+            containers[containerID] ?: error("No container $containerID")
+
+        private fun sentry(containerID: String): ISentry = sandbox(containerID).sentry
     }
 
     private companion object {

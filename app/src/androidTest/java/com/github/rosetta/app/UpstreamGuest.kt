@@ -161,7 +161,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
                 if (rc == 124 || failure != null ||
                     cancelled
                 ) {
-                    recordFailure { target.signal(9, true) }
+                    recordFailure { target.signal(target.id, 9, true) }
                 }
                 recordFailure { target.removeListener(listener) }
                 recordFailure { target.delete() }

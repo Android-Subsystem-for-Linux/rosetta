@@ -11,19 +11,19 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (s *Sentry) StatPath(path string) ([]byte, error) {
+func (s *Sentry) StatPath(containerID, path string) ([]byte, error) {
 	runtime, err := s.current()
 	if err != nil {
 		return nil, err
 	}
-	stat, err := runtime.StatPath(s.done, path)
+	stat, err := runtime.StatPathFor(s.done, containerID, path)
 	if err != nil {
 		return nil, err
 	}
 	return proto.Marshal(stat)
 }
 
-func (s *Sentry) ArchivePath(path string, outputFD int64) ([]byte, error) {
+func (s *Sentry) ArchivePath(containerID, path string, outputFD int64) ([]byte, error) {
 	if outputFD < 0 {
 		return nil, fmt.Errorf("sentry: 无效的归档输出描述符 %d", outputFD)
 	}
@@ -34,14 +34,14 @@ func (s *Sentry) ArchivePath(path string, outputFD int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := runtime.ArchivePath(s.done, path, out)
+	res, err := runtime.ArchivePathFor(s.done, containerID, path, out)
 	if err != nil {
 		return nil, err
 	}
 	return proto.Marshal(res)
 }
 
-func (s *Sentry) ExtractToDir(path string, options []byte, inputFD int64) ([]byte, error) {
+func (s *Sentry) ExtractToDir(containerID, path string, options []byte, inputFD int64) ([]byte, error) {
 	if inputFD < 0 {
 		return nil, fmt.Errorf("sentry: 无效的解包输入描述符 %d", inputFD)
 	}
@@ -60,7 +60,7 @@ func (s *Sentry) ExtractToDir(path string, options []byte, inputFD int64) ([]byt
 	}
 	// Ensure non-blocking is cleared so tar reads block normally on the pipe.
 	_ = unix.SetNonblock(int(in.Fd()), false)
-	res, err := runtime.ExtractToDir(s.done, path, &opts, in)
+	res, err := runtime.ExtractToDirFor(s.done, containerID, path, &opts, in)
 	if err != nil {
 		return nil, err
 	}

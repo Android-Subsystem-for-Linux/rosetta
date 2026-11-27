@@ -22,6 +22,10 @@ import (
 // ExtractToDir unpacks an uncompressed tar stream from r into rawPath inside
 // the running container's live VFS, keeping overlay caches coherent.
 func (r *Runtime) ExtractToDir(caller stdcontext.Context, rawPath string, opts *hostedpb.ExtractOptions, rd io.Reader) (*hostedpb.FileOpResult, error) {
+	return r.ExtractToDirFor(caller, r.ID, rawPath, opts, rd)
+}
+
+func (r *Runtime) ExtractToDirFor(caller stdcontext.Context, cid, rawPath string, opts *hostedpb.ExtractOptions, rd io.Reader) (*hostedpb.FileOpResult, error) {
 	if !validGuestPath(rawPath) {
 		return &hostedpb.FileOpResult{
 			Status: hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
@@ -34,13 +38,13 @@ func (r *Runtime) ExtractToDir(caller stdcontext.Context, rawPath string, opts *
 	}
 	defer finish()
 	ctx := &fileReadContext{Context: r.Kernel.SupervisorContext(), request: request}
-	return r.extractToDir(ctx, rawPath, opts, rd)
+	return r.extractToDir(ctx, cid, rawPath, opts, rd)
 }
 
-func (r *Runtime) extractToDir(ctx context.Context, rawPath string, opts *hostedpb.ExtractOptions, rd io.Reader) (*hostedpb.FileOpResult, error) {
-	mounts := r.initTG.Leader().GetMountNamespace()
-	if mounts == nil {
-		return nil, fmt.Errorf("boot: 容器 %q 的挂载命名空间已退出", r.ID)
+func (r *Runtime) extractToDir(ctx context.Context, cid, rawPath string, opts *hostedpb.ExtractOptions, rd io.Reader) (*hostedpb.FileOpResult, error) {
+	mounts, err := r.containerMountNamespace(cid)
+	if err != nil {
+		return nil, err
 	}
 	defer mounts.DecRef(ctx)
 	root := mounts.Root(ctx)

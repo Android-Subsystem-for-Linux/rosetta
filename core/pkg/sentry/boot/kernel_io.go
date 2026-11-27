@@ -26,7 +26,7 @@ func (k *kernelIO) stop() {
 func (r *Runtime) beginKernelIO(caller context.Context) (context.Context, func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.requireRunningLocked(); err != nil {
+	if err := r.requireKernelLocked(); err != nil {
 		return nil, nil, err
 	}
 	k := &r.kernelIO

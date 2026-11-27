@@ -6,6 +6,7 @@ import android.os.Parcelable
 import android.os.Process
 import android.util.Log
 import com.github.rosetta.core.gobind.bind.Bind
+import com.github.rosetta.core.gobind.sentry.ExitListener
 import com.github.rosetta.core.gobind.sentry.Sentry_ as NativeSentry
 import com.github.rosetta.core.gobind.sentry.StreamDescriptors
 import com.github.rosetta.core.parcel.Envelope
@@ -240,6 +241,43 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun start(stdio: Array<ParcelFileDescriptor?>) = withStdio(stdio) {
             fromBinder { requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2)) }
         }
+        override fun createSubcontainer(
+            containerId: String,
+            specJson: String,
+            rootfs: Envelope<Rootfs>,
+            pidTargetId: String,
+            ipcTargetId: String,
+        ) = fromBinder {
+            requireNative().createSubcontainer(
+                containerId,
+                specJson,
+                rootfs.payload.toByteArray(),
+                pidTargetId,
+                ipcTargetId,
+            )
+        }
+        override fun startSubcontainer(
+            containerId: String,
+            stdio: Array<ParcelFileDescriptor?>,
+            listener: ISentryListener?,
+        ) = withStdio(stdio) {
+            fromBinder {
+                requireNative().startSubcontainer(
+                    containerId,
+                    fdOf(stdio, 0),
+                    fdOf(stdio, 1),
+                    fdOf(stdio, 2),
+                    listener?.let { target ->
+                        ExitListener { code ->
+                            runCatching { target.onExit(code.toInt()) }
+                        }
+                    },
+                )
+            }
+        }
+        override fun destroySubcontainer(containerId: String) = fromBinder {
+            requireNative().destroySubcontainer(containerId)
+        }
         override fun pause() = fromBinder { requireNative().pause() }
         override fun resume() = fromBinder { requireNative().resume() }
         override fun checkpoint(imagePath: String, leaveRunning: Boolean) = fromBinder {
@@ -252,24 +290,24 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                     runtime.restore(imagePath, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
                 }
             }
-        override fun signal(signo: Int, all: Boolean) = fromBinder {
-            requireNative().signal(signo.toLong(), all)
+        override fun signal(containerId: String, signo: Int, all: Boolean) = fromBinder {
+            requireNative().signal(containerId, signo.toLong(), all)
         }
-        override fun signalForeground(signo: Int) = fromBinder {
-            requireNative().signalForeground(signo.toLong())
+        override fun signalForeground(containerId: String, signo: Int) = fromBinder {
+            requireNative().signalForeground(containerId, signo.toLong())
         }
         override fun state(): SentryState = fromBinder { stateOf(native) }
         override fun executorUsage(): Envelope<ExecutorUsageSnapshot> = fromBinder {
             Envelope(ExecutorUsageSnapshot.parseFrom(requireNative().executorUsage()))
         }
-        override fun processes(): Envelope<ProcessList> = fromBinder {
-            Envelope(ProcessList.parseFrom(requireNative().processes()))
+        override fun processes(containerId: String): Envelope<ProcessList> = fromBinder {
+            Envelope(ProcessList.parseFrom(requireNative().processes(containerId)))
         }
         override fun memoryUsage(full: Boolean): Envelope<MemoryUsage> = fromBinder {
             Envelope(MemoryUsage.parseFrom(requireNative().memoryUsage(full)))
         }
-        override fun stats(): Envelope<ContainerStats> = fromBinder {
-            Envelope(ContainerStats.parseFrom(requireNative().stats()))
+        override fun stats(containerId: String): Envelope<ContainerStats> = fromBinder {
+            Envelope(ContainerStats.parseFrom(requireNative().stats(containerId)))
         }
         override fun readCgroupControl(
             controller: String,
@@ -342,21 +380,27 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             requireNative().setLogLevel(level.toLong())
         }
 
-        override fun statPath(path: String): Envelope<PathStat> = fromBinder {
-            Envelope(PathStat.parseFrom(requireNative().statPath(path)))
+        override fun statPath(containerId: String, path: String): Envelope<PathStat> = fromBinder {
+            Envelope(PathStat.parseFrom(requireNative().statPath(containerId, path)))
         }
 
         override fun archivePath(
+            containerId: String,
             path: String,
             output: ParcelFileDescriptor,
         ): Envelope<FileOpResult> = output.use { pfd ->
             fromBinder {
                 val runtime = requireNative()
-                Envelope(FileOpResult.parseFrom(runtime.archivePath(path, pfd.detachFd().toLong())))
+                Envelope(
+                    FileOpResult.parseFrom(
+                        runtime.archivePath(containerId, path, pfd.detachFd().toLong()),
+                    ),
+                )
             }
         }
 
         override fun extractToDir(
+            containerId: String,
             path: String,
             options: Envelope<ExtractOptions>,
             input: ParcelFileDescriptor,
@@ -366,7 +410,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                 val encoded = options.payload.toByteArray()
                 Envelope(
                     FileOpResult.parseFrom(
-                        runtime.extractToDir(path, encoded, pfd.detachFd().toLong()),
+                        runtime.extractToDir(containerId, path, encoded, pfd.detachFd().toLong()),
                     ),
                 )
             }
@@ -404,11 +448,13 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
 
         override fun exec(
+            containerId: String,
             request: Envelope<ExecRequest>,
             stdio: Array<ParcelFileDescriptor?>,
         ): IExecSession = withStdio(stdio) {
             fromBinder {
                 val session = requireNative().exec(
+                    containerId,
                     request.payload.toByteArray(),
                     fdOf(stdio, 0),
                     fdOf(stdio, 1),

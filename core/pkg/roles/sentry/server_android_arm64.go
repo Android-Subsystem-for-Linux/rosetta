@@ -44,18 +44,19 @@ type Sentry struct {
 	host        *hostedhost.Host
 	platform    *systrap.Systrap
 
-	mu        sync.Mutex
-	runtime   *boot.Runtime
-	resources assets.Resources
-	dataDir   string
-	status    hostedpb.ContainerStatus
-	exitCode  int32
-	done      context.Context
-	finish    context.CancelFunc
-	stopping  bool
-	starting  bool
-	trace     *traceCapture   // protected by mu
-	network   []networkChange // protected by mu; kept until the kernel exists
+	mu            sync.Mutex
+	runtime       *boot.Runtime
+	resources     assets.Resources
+	dataDir       string
+	status        hostedpb.ContainerStatus
+	exitCode      int32
+	done          context.Context
+	finish        context.CancelFunc
+	stopping      bool
+	starting      bool
+	trace         *traceCapture                 // protected by mu
+	network       []networkChange               // protected by mu; kept until the kernel exists
+	subcontainers map[string]*subcontainerEntry // protected by mu
 }
 
 func closeFDs(fds []int) {
@@ -275,8 +276,12 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 		}
 		s.mu.Lock()
 		s.status, s.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, code
+		shouldClose := len(s.subcontainers) == 0
 		s.mu.Unlock()
 		s.host.ContainerExited(int64(code))
+		if !shouldClose {
+			return
+		}
 		// 正常 init 退出也要等执行端停止和死亡哨兵回收,不能先杀
 		// sentry 进程让 executor 把正常结束误判为控制连接突然死亡。
 		runtime.Close()
@@ -374,20 +379,20 @@ func (s *Sentry) Resume() error {
 	return nil
 }
 
-func (s *Sentry) Signal(signo int64, all bool) error {
+func (s *Sentry) Signal(containerID string, signo int64, all bool) error {
 	runtime, err := s.current()
 	if err != nil {
 		return err
 	}
-	return runtime.Signal(int32(signo), all)
+	return runtime.SignalFor(containerID, int32(signo), all)
 }
 
-func (s *Sentry) SignalForeground(signo int64) error {
+func (s *Sentry) SignalForeground(containerID string, signo int64) error {
 	runtime, err := s.current()
 	if err != nil {
 		return err
 	}
-	return runtime.SignalForeground(int32(signo))
+	return runtime.SignalForegroundFor(containerID, int32(signo))
 }
 
 // StateSnapshot 是一次状态查询的只读结果,不引用可变运行状态。

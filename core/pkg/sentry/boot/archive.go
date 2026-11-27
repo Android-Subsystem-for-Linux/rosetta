@@ -58,6 +58,10 @@ func fileStatusFromVFSErr(err error) hostedpb.FileStatus {
 // container's live VFS (following symlinks on intermediate segments, and on
 // the final segment only when rawPath ends with "/" or "/.").
 func (r *Runtime) StatPath(caller stdcontext.Context, rawPath string) (*hostedpb.PathStat, error) {
+	return r.StatPathFor(caller, r.ID, rawPath)
+}
+
+func (r *Runtime) StatPathFor(caller stdcontext.Context, cid, rawPath string) (*hostedpb.PathStat, error) {
 	if !validGuestPath(rawPath) {
 		return &hostedpb.PathStat{
 			Status: hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
@@ -70,13 +74,13 @@ func (r *Runtime) StatPath(caller stdcontext.Context, rawPath string) (*hostedpb
 	}
 	defer finish()
 	ctx := &fileReadContext{Context: r.Kernel.SupervisorContext(), request: request}
-	return r.statPath(ctx, rawPath)
+	return r.statPath(ctx, cid, rawPath)
 }
 
-func (r *Runtime) statPath(ctx context.Context, rawPath string) (*hostedpb.PathStat, error) {
-	mounts := r.initTG.Leader().GetMountNamespace()
-	if mounts == nil {
-		return nil, fmt.Errorf("boot: 容器 %q 的挂载命名空间已退出", r.ID)
+func (r *Runtime) statPath(ctx context.Context, cid, rawPath string) (*hostedpb.PathStat, error) {
+	mounts, err := r.containerMountNamespace(cid)
+	if err != nil {
+		return nil, err
 	}
 	defer mounts.DecRef(ctx)
 	root := mounts.Root(ctx)
@@ -182,6 +186,10 @@ func (r *Runtime) resolveLinkTargetVFS(ctx context.Context, root vfs.VirtualDent
 // ArchivePath streams an uncompressed tar archive of rawPath from the live
 // container VFS to w, following docker cp archive semantics.
 func (r *Runtime) ArchivePath(caller stdcontext.Context, rawPath string, w io.Writer) (*hostedpb.FileOpResult, error) {
+	return r.ArchivePathFor(caller, r.ID, rawPath, w)
+}
+
+func (r *Runtime) ArchivePathFor(caller stdcontext.Context, cid, rawPath string, w io.Writer) (*hostedpb.FileOpResult, error) {
 	if !validGuestPath(rawPath) {
 		return &hostedpb.FileOpResult{
 			Status: hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
@@ -194,13 +202,13 @@ func (r *Runtime) ArchivePath(caller stdcontext.Context, rawPath string, w io.Wr
 	}
 	defer finish()
 	ctx := &fileReadContext{Context: r.Kernel.SupervisorContext(), request: request}
-	return r.archivePath(ctx, rawPath, w)
+	return r.archivePath(ctx, cid, rawPath, w)
 }
 
-func (r *Runtime) archivePath(ctx context.Context, rawPath string, w io.Writer) (*hostedpb.FileOpResult, error) {
-	mounts := r.initTG.Leader().GetMountNamespace()
-	if mounts == nil {
-		return nil, fmt.Errorf("boot: 容器 %q 的挂载命名空间已退出", r.ID)
+func (r *Runtime) archivePath(ctx context.Context, cid, rawPath string, w io.Writer) (*hostedpb.FileOpResult, error) {
+	mounts, err := r.containerMountNamespace(cid)
+	if err != nil {
+		return nil, err
 	}
 	defer mounts.DecRef(ctx)
 	root := mounts.Root(ctx)

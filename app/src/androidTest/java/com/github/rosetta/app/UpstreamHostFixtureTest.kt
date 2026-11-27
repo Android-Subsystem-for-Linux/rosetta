@@ -110,7 +110,7 @@ class UpstreamHostFixtureTest {
                                 val request = ExecRequest.newBuilder()
                                     .setOverrides(command)
                                     .build()
-                                container.exec(Envelope(request), stdio)
+                                container.exec("", Envelope(request), stdio)
                             }
                         }
                     }

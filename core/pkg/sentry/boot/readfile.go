@@ -80,9 +80,9 @@ func (r *Runtime) ReadFile(caller stdcontext.Context, name string, offset, size 
 }
 
 func (r *Runtime) readFile(ctx context.Context, name string, offset, size int64, consume func(stdcontext.Context, io.Reader) error) error {
-	mounts := r.initTG.Leader().GetMountNamespace()
-	if mounts == nil {
-		return fmt.Errorf("init 的挂载命名空间已退出")
+	mounts, err := r.containerMountNamespace(r.ID)
+	if err != nil {
+		return err
 	}
 	defer mounts.DecRef(ctx)
 	root := mounts.Root(ctx)

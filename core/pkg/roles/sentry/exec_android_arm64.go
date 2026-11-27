@@ -17,7 +17,7 @@ import (
 )
 
 // Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
-func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
+func (s *Sentry) Exec(containerID string, encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
 	defer closeFDs(stdio)
 	runtime, err := s.current()
@@ -28,11 +28,11 @@ func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecS
 	if err := proto.Unmarshal(encoded, &request); err != nil {
 		return nil, err
 	}
-	process, err := s.execProcess(&request)
+	process, err := s.execProcess(containerID, &request)
 	if err != nil {
 		return nil, err
 	}
-	handle, err := runtime.ExecStart(process, [3]int{stdio[0], stdio[1], stdio[2]})
+	handle, err := runtime.ExecStartFor(containerID, process, [3]int{stdio[0], stdio[1], stdio[2]})
 	if err != nil {
 		return nil, err
 	}
@@ -49,11 +49,15 @@ func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecS
 
 // execProcess returns the OCI process of an exec request: a copy of the
 // container's process with the overrides applied, or the given process.
-func (s *Sentry) execProcess(request *hostedpb.ExecRequest) (*specs.Process, error) {
+func (s *Sentry) execProcess(containerID string, request *hostedpb.ExecRequest) (*specs.Process, error) {
 	switch source := request.Process.(type) {
 	case *hostedpb.ExecRequest_Overrides:
+		spec, err := s.specForContainer(containerID)
+		if err != nil {
+			return nil, err
+		}
 		overrides := source.Overrides
-		process := *s.spec.Process
+		process := *spec.Process
 		process.Args = overrides.Argv
 		if overrides.Cwd != "" {
 			if !path.IsAbs(overrides.Cwd) || strings.ContainsRune(overrides.Cwd, 0) {

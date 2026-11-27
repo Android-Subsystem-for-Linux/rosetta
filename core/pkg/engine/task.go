@@ -31,6 +31,9 @@ type task struct {
 	namespace        string
 	id               string
 	container        string
+	sandbox          string
+	pidTarget        string
+	ipcTarget        string
 	io               runtime.IO
 	checkpoint       string
 	removeCheckpoint bool
@@ -73,7 +76,7 @@ func (t *task) create(spec, rootfs []byte, consoleSize *specs.Box) error {
 	}
 	// As with runc, the task has a PID from creation: libnetwork names the
 	// task's network namespace by it before the task starts.
-	pid, err := t.runtime.host.Create(t.container, string(spec), rootfs)
+	pid, err := t.runtime.host.Create(t.container, t.sandbox, t.pidTarget, t.ipcTarget, string(spec), rootfs)
 	if err != nil {
 		closeAll(stdio)
 		if pty != nil {

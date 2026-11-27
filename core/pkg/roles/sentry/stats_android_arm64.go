@@ -8,12 +8,12 @@ import (
 )
 
 // Processes 返回按 guest PID 排序的进程快照,使用共享 Protobuf 契约跨越 gomobile。
-func (s *Sentry) Processes() ([]byte, error) {
+func (s *Sentry) Processes(containerID string) ([]byte, error) {
 	runtime, err := s.current()
 	if err != nil {
 		return nil, err
 	}
-	processes, err := runtime.Processes()
+	processes, err := runtime.ProcessesFor(containerID)
 	if err != nil {
 		return nil, err
 	}
@@ -46,12 +46,12 @@ func (s *Sentry) MemoryUsage(full bool) ([]byte, error) {
 }
 
 // Stats returns one container sample encoded as ContainerStats.
-func (s *Sentry) Stats() ([]byte, error) {
+func (s *Sentry) Stats(containerID string) ([]byte, error) {
 	runtime, err := s.current()
 	if err != nil {
 		return nil, err
 	}
-	stats, err := runtime.Stats()
+	stats, err := runtime.StatsFor(containerID)
 	if err != nil {
 		return nil, err
 	}

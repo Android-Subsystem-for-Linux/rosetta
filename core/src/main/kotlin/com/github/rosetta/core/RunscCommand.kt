@@ -127,8 +127,11 @@ internal class RunscCommand(
                 container(start.startContainer.containerId).start(DETACHED_STDIO)
             }
 
-            RunscEdgeProto.Start.CommandCase.KILL ->
-                container(start.kill.containerId).signal(start.kill.signal, start.kill.all)
+            RunscEdgeProto.Start.CommandCase.KILL -> {
+                val request = start.kill
+                container(request.containerId)
+                    .signal(request.containerId, request.signal, request.all)
+            }
 
             RunscEdgeProto.Start.CommandCase.STATE -> state(start.state.containerId)
 
@@ -266,7 +269,8 @@ internal class RunscCommand(
     }
 
     private suspend fun processes(request: RunscEdgeProto.Ps) {
-        val processes = container(request.containerId).processes().payload.processesList
+        val processes = container(request.containerId)
+            .processes(request.containerId).payload.processesList
         val text = when (request.format) {
             RunscEdgeProto.Ps.Format.TABLE -> processTable(processes)
             RunscEdgeProto.Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
@@ -460,7 +464,10 @@ internal class RunscCommand(
         session.stopInput()
         val target = container(request.containerId)
         while (true) {
-            val sample = statsJson(request.containerId, target.stats().payload)
+            val sample = statsJson(
+                request.containerId,
+                target.stats(request.containerId).payload,
+            )
             stdout("$sample\n")
             if (request.stats) return 0
             delay(request.intervalSeconds.seconds)
@@ -570,7 +577,10 @@ internal class RunscCommand(
         val target = container(request.containerId)
         if (request.hasLogLevel()) target.setLogLevel(request.logLevel)
         if (request.stacks) session.relayOutput(target.dumpStacks())
-        if (request.ps) stdout(processTable(target.processes().payload.processesList) + "\n")
+        if (request.ps) {
+            val list = target.processes(request.containerId).payload.processesList
+            stdout(processTable(list) + "\n")
+        }
         return 0
     }
 
@@ -622,7 +632,9 @@ internal class RunscCommand(
         var running: IExecSession? = null
         var completed = false
         try {
-            val started = stdio.handoff { target.exec(Envelope(request.request), it) }
+            val started = stdio.handoff {
+                target.exec(request.containerId, Envelope(request.request), it)
+            }
             running = started
             val exit = CompletableDeferred<Int>()
             started.addListener(object : IExecSessionListener.Stub() {

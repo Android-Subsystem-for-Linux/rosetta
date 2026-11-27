@@ -43,12 +43,12 @@ func defaultLimits() (*limits.LimitSet, error) {
 	return set, nil
 }
 
-func (r *Runtime) processLimits() (*limits.LimitSet, error) {
+func processLimitsFor(spec *specs.Spec) (*limits.LimitSet, error) {
 	set, err := defaultLimits()
 	if err != nil {
 		return nil, err
 	}
-	for _, requested := range r.Spec.Process.Rlimits {
+	for _, requested := range spec.Process.Rlimits {
 		kind, ok := limits.FromLinuxResourceName[requested.Type]
 		if !ok || requested.Soft > requested.Hard {
 			return nil, fmt.Errorf("boot: OCI rlimit %q 非法", requested.Type)
@@ -58,12 +58,20 @@ func (r *Runtime) processLimits() (*limits.LimitSet, error) {
 	return set, nil
 }
 
+func (r *Runtime) processLimits() (*limits.LimitSet, error) {
+	return processLimitsFor(r.Spec)
+}
+
 // importStdio installs host stdio as guest FDs 0-2. When terminal is true,
 // stdio[0] is imported once as a TTY and shared across 0-2 so all three FDs
 // refer to the same controlling terminal state. restorable marks the init
 // stdio, which the restoring caller replaces under the same keys; exec stdio has
 // no caller after restore, so restore kills those processes instead.
 func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials, terminal, restorable bool) (*kernel.FDTable, *kernel.TTY, error) {
+	return r.importStdioFor(r.ID, stdio, creds, terminal, restorable)
+}
+
+func (r *Runtime) importStdioFor(id string, stdio [3]int, creds *auth.Credentials, terminal, restorable bool) (*kernel.FDTable, *kernel.TTY, error) {
 	ctx := r.Kernel.SupervisorContext()
 	table := r.Kernel.NewFDTable()
 	if terminal {
@@ -79,7 +87,7 @@ func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials, terminal, r
 		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{
 			IsTTY: true, VirtualOwner: true,
 			UID: creds.EffectiveKUID, GID: creds.EffectiveKGID,
-			Savable: true, Restorable: restorable, RestoreKey: host.MakeResourceID(r.ID, 0),
+			Savable: true, Restorable: restorable, RestoreKey: host.MakeResourceID(id, 0),
 		})
 		if err != nil {
 			_ = unix.Close(owned)
@@ -110,7 +118,7 @@ func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials, terminal, r
 		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{
 			IsTTY: host.IsTTY(owned), VirtualOwner: true,
 			UID: creds.EffectiveKUID, GID: creds.EffectiveKGID,
-			Savable: true, Restorable: restorable, RestoreKey: host.MakeResourceID(r.ID, guest),
+			Savable: true, Restorable: restorable, RestoreKey: host.MakeResourceID(id, guest),
 		})
 		if err != nil {
 			_ = unix.Close(owned)
@@ -231,9 +239,9 @@ func (r *Runtime) Start() (int32, error) {
 		FDTable:          r.fdTable,
 		Umask:            processUmask(process),
 		Limits:           r.limits,
-		UTSNamespace:     r.Kernel.RootUTSNamespace(),
-		IPCNamespace:     r.Kernel.RootIPCNamespace(),
-		PIDNamespace:     r.Kernel.RootPIDNamespace(),
+		UTSNamespace:     r.rootUTSNS(),
+		IPCNamespace:     r.rootIPCNS(),
+		PIDNamespace:     r.rootPIDNS(),
 		MountNamespace:   r.rootMount,
 		CgroupNamespace:  cgroupNS,
 		InitialCgroups:   groups,
@@ -290,21 +298,19 @@ func (r *Runtime) Wait() (int32, error) {
 	return code, nil
 }
 
-func (r *Runtime) requireRunningLocked() error {
-	if !r.started || r.exited || r.closed.Load() {
-		return fmt.Errorf("boot: 容器 %q 未运行", r.ID)
-	}
-	return nil
+func (r *Runtime) Processes() ([]*controlapi.Process, error) {
+	return r.ProcessesFor(r.ID)
 }
 
-func (r *Runtime) Processes() ([]*controlapi.Process, error) {
+func (r *Runtime) ProcessesFor(cid string) ([]*controlapi.Process, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.requireRunningLocked(); err != nil {
+	view, err := r.requireContainerRunningLocked(cid)
+	if err != nil {
 		return nil, err
 	}
 	var processes []*controlapi.Process
-	if err := control.Processes(r.Kernel, r.ID, &processes); err != nil {
+	if err := control.Processes(r.Kernel, view.id, &processes); err != nil {
 		return nil, err
 	}
 	return processes, nil
@@ -313,7 +319,7 @@ func (r *Runtime) Processes() ([]*controlapi.Process, error) {
 func (r *Runtime) MemoryUsage(full bool) (controlapi.MemoryUsage, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.requireRunningLocked(); err != nil {
+	if err := r.requireKernelLocked(); err != nil {
 		return controlapi.MemoryUsage{}, err
 	}
 	return r.collectMemoryUsageLocked(full)
@@ -329,9 +335,14 @@ func (r *Runtime) collectMemoryUsageLocked(full bool) (controlapi.MemoryUsage, e
 }
 
 func (r *Runtime) Stats() (sentryapi.Stats, error) {
+	return r.StatsFor(r.ID)
+}
+
+func (r *Runtime) StatsFor(cid string) (sentryapi.Stats, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.requireRunningLocked(); err != nil {
+	view, err := r.requireContainerRunningLocked(cid)
+	if err != nil {
 		return sentryapi.Stats{}, err
 	}
 	memory, err := r.collectMemoryUsageLocked(false)
@@ -340,14 +351,14 @@ func (r *Runtime) Stats() (sentryapi.Stats, error) {
 	}
 	var stats sentryapi.Stats
 	stats.Memory.Usage.Usage = memory.Total
-	stats.CPU.Usage.Total = control.ContainerUsage(r.Kernel)[r.ID]
-	stats.Pids.Current = uint64(r.Kernel.RootPIDNamespace().NumTasksPerContainer(r.ID))
+	stats.CPU.Usage.Total = control.ContainerUsage(r.Kernel)[view.id]
+	stats.Pids.Current = uint64(r.Kernel.RootPIDNamespace().NumTasksPerContainer(view.id))
 	network := r.Kernel.RootNetworkNamespace().Stack()
 	for _, nic := range network.Interfaces() {
 		// StatDev holds the columns of /proc/net/dev: RX starts at 0, TX at 8.
 		var counters inet.StatDev
 		if err := network.Statistics(&counters, nic.Name); err != nil {
-			return sentryapi.Stats{}, fmt.Errorf("boot: 容器 %q 采集网卡 %q: %w", r.ID, nic.Name, err)
+			return sentryapi.Stats{}, fmt.Errorf("boot: 容器 %q 采集网卡 %q: %w", view.id, nic.Name, err)
 		}
 		stats.NetworkInterfaces = append(stats.NetworkInterfaces, &sentryapi.NetworkInterface{
 			Name:    nic.Name,
@@ -359,28 +370,49 @@ func (r *Runtime) Stats() (sentryapi.Stats, error) {
 }
 
 func (r *Runtime) Signal(signo int32, all bool) error {
+	return r.SignalFor(r.ID, signo, all)
+}
+
+func (r *Runtime) SignalFor(cid string, signo int32, all bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	group, id := r.initTG, r.ID
-	if group == nil || r.closed.Load() {
+	if r.closed.Load() {
+		return fmt.Errorf("boot: 容器 %q 已关闭", cid)
+	}
+	view, err := r.containerLocked(cid)
+	if err != nil {
+		return err
+	}
+	if view.initTG == nil {
 		return fmt.Errorf("boot: init 尚未启动")
 	}
 	info := &linux.SignalInfo{Signo: signo}
 	if !all {
-		return r.Kernel.SendExternalSignalThreadGroup(group, info)
+		return r.Kernel.SendExternalSignalThreadGroup(view.initTG, info)
 	}
 	r.Kernel.Pause()
 	defer r.Kernel.Unpause()
-	return r.Kernel.SendContainerSignal(id, info)
+	return r.Kernel.SendContainerSignal(view.id, info)
 }
 
 func (r *Runtime) SignalForeground(signo int32) error {
+	return r.SignalForegroundFor(r.ID, signo)
+}
+
+func (r *Runtime) SignalForegroundFor(cid string, signo int32) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.initTG == nil || r.closed.Load() {
+	if r.closed.Load() {
+		return fmt.Errorf("boot: 容器 %q 已关闭", cid)
+	}
+	view, err := r.containerLocked(cid)
+	if err != nil {
+		return err
+	}
+	if view.initTG == nil {
 		return fmt.Errorf("boot: init 尚未启动")
 	}
-	return r.signalTTYLocked(r.initTG, r.initTTY, signo)
+	return r.signalTTYLocked(view.initTG, view.initTTY, signo)
 }
 
 func (r *Runtime) signalTTYLocked(group *kernel.ThreadGroup, tty *kernel.TTY, signo int32) error {
@@ -398,25 +430,30 @@ func (r *Runtime) signalTTYLocked(group *kernel.ThreadGroup, tty *kernel.TTY, si
 // ExecStart 在同一个 Kernel 和 mount namespace 中创建第二个 OCI 进程,
 // 返回句柄;退出等待与定向信号都经句柄完成。
 func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, error) {
+	return r.ExecStartFor(r.ID, process, stdio)
+}
+
+func (r *Runtime) ExecStartFor(cid string, process *specs.Process, stdio [3]int) (*ExecHandle, error) {
 	if process == nil || len(process.Args) == 0 {
 		return nil, fmt.Errorf("boot: exec 缺启动命令")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.started || r.exited || r.closed.Load() {
-		return nil, fmt.Errorf("boot: 容器未运行")
+	view, err := r.requireContainerRunningLocked(cid)
+	if err != nil {
+		return nil, err
 	}
-	mns, id, initial, limitSet := r.rootMount, r.ID, r.Spec.Process, r.limits
 	credentials, err := r.credentialsFor(process)
 	if err != nil {
 		return nil, err
 	}
-	fdTable, tty, err := r.importStdio(stdio, credentials, process.Terminal, false)
+	fdTable, tty, err := r.importStdioFor(view.id, stdio, credentials, process.Terminal, false)
 	if err != nil {
 		return nil, err
 	}
 	ctx := r.Kernel.SupervisorContext()
 	defer fdTable.DecRef(ctx)
+	initial := view.spec.Process
 	workingDirectory := process.Cwd
 	if workingDirectory == "" {
 		workingDirectory = initial.Cwd
@@ -425,14 +462,14 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	if environment == nil {
 		environment = initial.Env
 	}
-	if environment, err = user.MaybeAddExecUserHome(ctx, mns, credentials.RealKUID, environment); err != nil {
+	if environment, err = user.MaybeAddExecUserHome(ctx, view.rootMount, credentials.RealKUID, environment); err != nil {
 		return nil, fmt.Errorf("boot: exec 的 HOME: %w", err)
 	}
-	groups, err := r.initialCgroups()
+	groups, err := r.initialCgroupsFor(view.id, view.spec)
 	if err != nil {
 		return nil, err
 	}
-	cgroupNS := r.initTG.Leader().GetCgroupNamespace()
+	cgroupNS := view.initTG.Leader().GetCgroupNamespace()
 	defer cgroupNS.DecRef(ctx)
 	args := kernel.CreateProcessArgs{
 		Argv:             process.Args,
@@ -441,14 +478,14 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 		Credentials:      credentials,
 		FDTable:          fdTable,
 		Umask:            processUmask(process),
-		Limits:           limitSet,
-		UTSNamespace:     r.Kernel.RootUTSNamespace(),
-		IPCNamespace:     r.Kernel.RootIPCNamespace(),
-		PIDNamespace:     r.Kernel.RootPIDNamespace(),
-		MountNamespace:   mns,
+		Limits:           view.limits,
+		UTSNamespace:     view.utsNS,
+		IPCNamespace:     view.ipcNS,
+		PIDNamespace:     view.pidNS,
+		MountNamespace:   view.rootMount,
 		CgroupNamespace:  cgroupNS,
 		InitialCgroups:   groups,
-		ContainerID:      id,
+		ContainerID:      view.id,
 		Origin:           kernel.OriginExec,
 		TTY:              tty,
 	}
@@ -456,7 +493,7 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	if err != nil {
 		return nil, fmt.Errorf("boot: 解析 exec 程序: %w", err)
 	}
-	mns.IncRef() // CreateProcess consumes this reference, including on error.
+	view.rootMount.IncRef() // CreateProcess consumes this reference, including on error.
 	group, _, err := r.Kernel.CreateProcess(args)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 exec task: %w", err)
@@ -503,7 +540,7 @@ func (h *ExecHandle) SignalForeground(signo int32) error {
 func (r *Runtime) Pause() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.started || r.paused || r.exited || r.closed.Load() {
+	if !r.started || r.paused || r.closed.Load() {
 		return fmt.Errorf("boot: 容器状态不允许暂停")
 	}
 	r.Kernel.Pause()
@@ -514,7 +551,7 @@ func (r *Runtime) Pause() error {
 func (r *Runtime) Resume() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.paused || r.exited || r.closed.Load() {
+	if !r.paused || r.closed.Load() {
 		return fmt.Errorf("boot: 容器状态不允许恢复")
 	}
 	r.Kernel.Unpause()

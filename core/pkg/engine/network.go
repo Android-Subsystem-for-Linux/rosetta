@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/containerd/errdefs"
@@ -68,25 +70,68 @@ func (c containerNetworks) Stats(containerID string) (*hostedpb.ContainerStats, 
 	return stats, proto.Unmarshal(encoded, stats)
 }
 
-// sentryNetwork selects the Sentry network of a container from the network
-// namespace in its OCI spec, as runsc reads the namespace that it runs in.
-// dockerd asks for a new network namespace when libnetwork configures the
+// sharedNamespaces records /proc/<pid>/ns/* targets requested by an OCI spec.
+type sharedNamespaces struct {
+	netPID uint32
+	pidPID uint32
+	ipcPID uint32
+}
+
+func parseProcNamespacePID(nsType specs.LinuxNamespaceType, nsPath, suffix string) (uint32, error) {
+	raw, ok := strings.CutPrefix(nsPath, "/proc/")
+	if ok {
+		raw, ok = strings.CutSuffix(raw, "/ns/"+suffix)
+	}
+	pid, err := strconv.ParseUint(raw, 10, 32)
+	if !ok || err != nil || pid == 0 {
+		return 0, fmt.Errorf("joining %s namespace %s: %w", nsType, nsPath, errdefs.ErrNotImplemented)
+	}
+	return uint32(pid), nil
+}
+
+// parseSharedNamespaces extracts joined /proc/<pid>/ns/{net,pid,ipc} targets
+// from the OCI spec and rejects unsupported namespace join paths.
+func parseSharedNamespaces(spec *specs.Spec) (sharedNamespaces, error) {
+	var shared sharedNamespaces
+	if spec.Linux == nil {
+		return shared, nil
+	}
+	for _, ns := range spec.Linux.Namespaces {
+		if ns.Path == "" {
+			continue
+		}
+		var err error
+		switch ns.Type {
+		case specs.NetworkNamespace:
+			shared.netPID, err = parseProcNamespacePID(ns.Type, ns.Path, "net")
+		case specs.PIDNamespace:
+			shared.pidPID, err = parseProcNamespacePID(ns.Type, ns.Path, "pid")
+		case specs.IPCNamespace:
+			shared.ipcPID, err = parseProcNamespacePID(ns.Type, ns.Path, "ipc")
+		default:
+			return sharedNamespaces{}, fmt.Errorf("joining %s namespace %s: %w", ns.Type, ns.Path, errdefs.ErrNotImplemented)
+		}
+		if err != nil {
+			return sharedNamespaces{}, err
+		}
+	}
+	return shared, nil
+}
+
+// sentryNetwork selects the Sentry network of a standalone container from the
+// network namespace in its OCI spec, as runsc reads the namespace that it runs
+// in. dockerd asks for a new network namespace when libnetwork configures the
 // container's network: like the namespace that runc creates, the Sentry then
 // starts with only lo. Without a network namespace the container uses the
 // host's network, which for a Sentry is its NAT gateway, as the slirp
 // interface is in rootless Docker.
-func sentryNetwork(spec *specs.Spec) (string, error) {
-	network := "sandbox"
+func sentryNetwork(spec *specs.Spec) string {
 	if spec.Linux != nil {
 		for _, ns := range spec.Linux.Namespaces {
-			if ns.Type != specs.NetworkNamespace {
-				continue
+			if ns.Type == specs.NetworkNamespace {
+				return "none"
 			}
-			if ns.Path != "" {
-				return "", fmt.Errorf("joining network namespace %s: %w", ns.Path, errdefs.ErrNotImplemented)
-			}
-			network = "none"
 		}
 	}
-	return network, nil
+	return "sandbox"
 }

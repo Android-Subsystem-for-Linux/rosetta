@@ -78,8 +78,18 @@ func TestRejectedStartClosesIncomingStdio(t *testing.T) {
 func TestExecBeforeStartOrInvalidRequestClosesIncomingStdio(t *testing.T) {
 	for _, service := range []*Sentry{{}, {runtime: &boot.Runtime{}}} {
 		fds := receivedFDs(t, 3)
-		if _, err := service.Exec([]byte{0xff}, int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
+		if _, err := service.Exec("", []byte{0xff}, int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
 			t.Fatal("无效 Exec 意外成功")
+		}
+		assertReceivedFDsClosed(t, fds)
+	}
+}
+
+func TestRejectedStartSubcontainerClosesIncomingStdio(t *testing.T) {
+	for _, service := range []*Sentry{{}, {runtime: &boot.Runtime{}}} {
+		fds := receivedFDs(t, 3)
+		if err := service.StartSubcontainer("sub", int64(fds[0]), int64(fds[1]), int64(fds[2]), nil); err == nil {
+			t.Fatal("无效 StartSubcontainer 意外成功")
 		}
 		assertReceivedFDsClosed(t, fds)
 	}

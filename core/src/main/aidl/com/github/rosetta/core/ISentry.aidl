@@ -11,6 +11,7 @@ import com.github.rosetta.proto.hosted.NetworkInterface;
 import com.github.rosetta.proto.hosted.PathStat;
 import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.proto.hosted.ProfileRequest;
+import com.github.rosetta.proto.hosted.Rootfs;
 import com.github.rosetta.proto.hosted.Route;
 import com.github.rosetta.proto.hosted.SyscallCompatibility;
 import com.github.rosetta.proto.hosted.TraceCreateRequest;
@@ -28,18 +29,31 @@ interface ISentry {
     void addListener(ISentryListener listener);
     void removeListener(ISentryListener listener);
     void start(in ParcelFileDescriptor[] stdio);
+    void createSubcontainer(
+        String containerId,
+        String specJson,
+        in Envelope<Rootfs> rootfs,
+        String pidTargetId,
+        String ipcTargetId
+    );
+    void startSubcontainer(
+        String containerId,
+        in ParcelFileDescriptor[] stdio,
+        ISentryListener listener
+    );
+    void destroySubcontainer(String containerId);
     void pause();
     void resume();
     void checkpoint(String imagePath, boolean leaveRunning);
     void restore(String imagePath, in ParcelFileDescriptor[] stdio);
-    void signal(int signo, boolean all);
-    void signalForeground(int signo);
+    void signal(String containerId, int signo, boolean all);
+    void signalForeground(String containerId, int signo);
     SentryState state();
     /* 这个 Sentry 的 executor 子 Worker 各自处在哪个阶段（活跃、清理、空闲、退役）。 */
     Envelope<ExecutorUsageSnapshot> executorUsage();
-    Envelope<ProcessList> processes();
+    Envelope<ProcessList> processes(String containerId);
     Envelope<MemoryUsage> memoryUsage(boolean full);
-    Envelope<ContainerStats> stats();
+    Envelope<ContainerStats> stats(String containerId);
     String readCgroupControl(String controller, String groupPath, String name);
     void writeCgroupControl(String controller, String groupPath, String name, String value);
     void updatePidsLimit(long limit);
@@ -62,12 +76,21 @@ interface ISentry {
     void addRoute(in Envelope<Route> route);
     void removeRoute(in Envelope<Route> route);
     void setLogLevel(int level);
-    Envelope<PathStat> statPath(String path);
-    Envelope<FileOpResult> archivePath(String path, in ParcelFileDescriptor output);
+    Envelope<PathStat> statPath(String containerId, String path);
+    Envelope<FileOpResult> archivePath(
+        String containerId,
+        String path,
+        in ParcelFileDescriptor output
+    );
     Envelope<FileOpResult> extractToDir(
+        String containerId,
         String path,
         in Envelope<ExtractOptions> options,
         in ParcelFileDescriptor input
     );
-    IExecSession exec(in Envelope<ExecRequest> request, in ParcelFileDescriptor[] stdio);
+    IExecSession exec(
+        String containerId,
+        in Envelope<ExecRequest> request,
+        in ParcelFileDescriptor[] stdio
+    );
 }

@@ -38,8 +38,11 @@ import (
 // are Rosetta container IDs. FDs passed to Host belong to the callee.
 type Host interface {
 	// Create creates a container from an OCI spec and an encoded hosted
-	// Rootfs, and returns the Sentry PID.
-	Create(containerID, specJSON string, rootfs []byte) (int64, error)
+	// Rootfs, and returns the Sentry PID. When sandboxID is non-empty, the
+	// container joins that existing container's Sentry and shares its network
+	// namespace; pidTargetID and ipcTargetID optionally name a container in
+	// the same Sentry whose PID or IPC namespace to share.
+	Create(containerID, sandboxID, pidTargetID, ipcTargetID, specJSON string, rootfs []byte) (int64, error)
 	// Start starts the init process with the given stdio and returns the
 	// Sentry PID.
 	Start(containerID string, stdin, stdout, stderr int64) (int64, error)

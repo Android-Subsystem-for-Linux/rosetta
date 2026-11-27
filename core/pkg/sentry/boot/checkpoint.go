@@ -74,6 +74,9 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	if !r.started || r.exited || r.closed.Load() {
 		return fmt.Errorf("boot: 容器未运行，不能 checkpoint")
 	}
+	if len(r.subs) > 0 {
+		return fmt.Errorf("boot: 存在子容器，不支持 checkpoint")
+	}
 	mounts, err := mountFingerprint(r.Spec, r.sources)
 	if err != nil {
 		return err
@@ -203,7 +206,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 		return nil, err
 	}
 	pidns := k.RootPIDNamespace()
-	initTG := pidns.ThreadGroupWithID(1)
+	initTG := findContainerInit(pidns, id)
 	if initTG == nil {
 		return nil, fmt.Errorf("boot: 镜像中没有 init 进程")
 	}
@@ -218,17 +221,43 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	if domainname == "" {
 		domainname = "(none)"
 	}
-	initTG.Leader().UTSNamespace().RestoreSpecValues(spec.Hostname, domainname)
+	leader := initTG.Leader()
+	leader.UTSNamespace().RestoreSpecValues(spec.Hostname, domainname)
+	restoredPIDNS := leader.PIDNamespace()
+	restoredPIDNS.IncRef()
 	r := &Runtime{
 		ID: id, Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, decorfs: decorfsType, sources: sources,
-		rootMount: initTG.Leader().GetMountNamespace(), initTG: initTG, initTTY: initTG.TTY(), staged: true, restored: true,
+		UserNS: userNS, multiContainer: opts.multiContainer, decorfs: decorfsType, sources: sources,
+		rootMount: leader.GetMountNamespace(),
+		pidNS:     restoredPIDNS,
+		utsNS:     leader.GetUTSNamespace(),
+		ipcNS:     leader.GetIPCNamespace(),
+		initTG:    initTG, initTTY: initTG.TTY(), staged: true, restored: true,
 		gateway: opts.network.gateway,
 	}
 	if r.limits, err = r.processLimits(); err != nil {
 		return nil, err
 	}
 	return r, nil
+}
+
+// findContainerInit locates the init thread group of container id after
+// restore, whether it ran in the root PID namespace or in a child PID
+// namespace under multi-container mode.
+func findContainerInit(root *kernel.PIDNamespace, id string) *kernel.ThreadGroup {
+	if tg := root.ThreadGroupWithID(1); tg != nil {
+		return tg
+	}
+	for _, tg := range root.ThreadGroups() {
+		leader := tg.Leader()
+		if leader == nil || leader.Parent() != nil {
+			continue
+		}
+		if leader.ContainerID() == id && leader.PIDNamespace().IDOfThreadGroup(tg) == 1 {
+			return tg
+		}
+	}
+	return nil
 }
 
 // load reconnects process-local resources before starting restored tasks.

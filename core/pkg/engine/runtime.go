@@ -69,7 +69,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if err != nil {
 		return nil, err
 	}
-	spec, err := sentrySpec(opts.Spec.GetValue())
+	spec, shared, err := sentrySpec(opts.Spec.GetValue())
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
@@ -103,6 +103,16 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		rt.mu.Unlock()
 		return nil, fmt.Errorf("task %s: %w", taskID, errdefs.ErrAlreadyExists)
 	}
+	sandboxID, pidTargetID, ipcTargetID, err := rt.resolveSandboxLocked(shared)
+	if err != nil {
+		rt.mu.Unlock()
+		return nil, fmt.Errorf("task %s: %w", taskID, err)
+	}
+	if sandboxID != "" && opts.Checkpoint != "" {
+		rt.mu.Unlock()
+		return nil, fmt.Errorf("task %s: checkpoint restore into a shared-network sandbox: %w", taskID, errdefs.ErrNotImplemented)
+	}
+	t.sandbox, t.pidTarget, t.ipcTarget = sandboxID, pidTargetID, ipcTargetID
 	rt.tasks[t.container] = t
 	rt.mu.Unlock()
 	if err := t.create(encoded, rootfs, consoleSize); err != nil {
@@ -122,35 +132,78 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	return t, nil
 }
 
-// hostUDSAnnotation is the runsc flag --host-uds as an annotation.
-const hostUDSAnnotation = "dev.gvisor.flag.host-uds"
+const (
+	// hostUDSAnnotation is the runsc flag --host-uds as an annotation.
+	hostUDSAnnotation = "dev.gvisor.flag.host-uds"
+	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
+	// package builds without importing linux-only boot code.
+	multiContainerAnnotation = "dev.rosetta.sandbox.multi-container"
+)
 
-// sentrySpec decodes the OCI spec of a task and sets the runsc flags that the
-// engine chooses as annotations, the way containerd-shim-runsc-v1 takes runsc
-// flags; an annotation in the spec takes precedence:
-//   - the network, see sentryNetwork;
+// sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
+// and sets the runsc/rosetta annotations that the engine chooses; an annotation
+// already present in the spec takes precedence:
+//   - for standalone containers: the network (see sentryNetwork) and
+//     multi-container PID namespace isolation so later containers can join;
 //   - host-uds=open: bind mounts may carry host Unix sockets, such as the
 //     Docker API socket of a management UI, which a runc container connects
 //     to. Sockets that the container binds stay inside its Sentry.
-func sentrySpec(raw []byte) (*specs.Spec, error) {
+func sentrySpec(raw []byte) (*specs.Spec, sharedNamespaces, error) {
 	var spec specs.Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
-		return nil, fmt.Errorf("decoding the OCI spec: %w", err)
+		return nil, sharedNamespaces{}, fmt.Errorf("decoding the OCI spec: %w", err)
+	}
+	shared, err := parseSharedNamespaces(&spec)
+	if err != nil {
+		return nil, sharedNamespaces{}, err
 	}
 	if spec.Annotations == nil {
 		spec.Annotations = make(map[string]string)
 	}
-	if _, ok := spec.Annotations[gateway.NetworkAnnotation]; !ok {
-		network, err := sentryNetwork(&spec)
-		if err != nil {
-			return nil, err
+	if shared.netPID == 0 {
+		if _, ok := spec.Annotations[gateway.NetworkAnnotation]; !ok {
+			spec.Annotations[gateway.NetworkAnnotation] = sentryNetwork(&spec)
 		}
-		spec.Annotations[gateway.NetworkAnnotation] = network
+		if _, ok := spec.Annotations[multiContainerAnnotation]; !ok {
+			spec.Annotations[multiContainerAnnotation] = "true"
+		}
 	}
 	if _, ok := spec.Annotations[hostUDSAnnotation]; !ok {
 		spec.Annotations[hostUDSAnnotation] = "open"
 	}
-	return &spec, nil
+	return &spec, shared, nil
+}
+
+// resolveSandboxLocked validates namespace joins under Rosetta's single-netns
+// Sentry model (matching runsc's pod sandbox): sharing PID or IPC namespaces
+// requires also sharing the same target container's network namespace.
+func (rt *taskRuntime) resolveSandboxLocked(shared sharedNamespaces) (sandboxID, pidTargetID, ipcTargetID string, err error) {
+	if shared.netPID == 0 {
+		if shared.pidPID != 0 {
+			return "", "", "", fmt.Errorf("sharing PID namespace of PID %d requires sharing its network namespace (--network container:<id>): %w", shared.pidPID, errdefs.ErrNotImplemented)
+		}
+		if shared.ipcPID != 0 {
+			return "", "", "", fmt.Errorf("sharing IPC namespace of PID %d requires sharing its network namespace (--network container:<id>): %w", shared.ipcPID, errdefs.ErrNotImplemented)
+		}
+		return "", "", "", nil
+	}
+	sandboxID, ok := rt.containerByPIDLocked(shared.netPID)
+	if !ok {
+		return "", "", "", fmt.Errorf("joining network namespace of PID %d: target container not found: %w", shared.netPID, errdefs.ErrNotFound)
+	}
+	if shared.pidPID != 0 {
+		if shared.pidPID != shared.netPID {
+			return "", "", "", fmt.Errorf("sharing PID namespace of PID %d with network namespace of different container PID %d: %w", shared.pidPID, shared.netPID, errdefs.ErrNotImplemented)
+		}
+		pidTargetID = sandboxID
+	}
+	if shared.ipcPID != 0 {
+		if shared.ipcPID != shared.netPID {
+			return "", "", "", fmt.Errorf("sharing IPC namespace of PID %d with network namespace of different container PID %d: %w", shared.ipcPID, shared.netPID, errdefs.ErrNotImplemented)
+		}
+		ipcTargetID = sandboxID
+	}
+	return sandboxID, pidTargetID, ipcTargetID, nil
 }
 
 func (rt *taskRuntime) Get(ctx context.Context, taskID string) (runtime.Task, error) {
@@ -202,19 +255,31 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	return exit, nil
 }
 
-// containerByPID returns the Rosetta container of the task whose Sentry has pid.
+// containerByPID returns a Rosetta container whose Sentry has pid, preferring
+// the sandbox's root container when still present.
 func (rt *taskRuntime) containerByPID(pid uint32) (string, bool) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	return rt.containerByPIDLocked(pid)
+}
+
+func (rt *taskRuntime) containerByPIDLocked(pid uint32) (string, bool) {
+	var fallback string
 	for id, t := range rt.tasks {
 		t.mu.Lock()
 		match := t.pid == pid
 		t.mu.Unlock()
-		if match {
+		if !match {
+			continue
+		}
+		if t.sandbox == "" {
 			return id, true
 		}
+		if fallback == "" {
+			fallback = id
+		}
 	}
-	return "", false
+	return fallback, fallback != ""
 }
 
 // containerByTaskID returns the Rosetta container ID of the active task with taskID.

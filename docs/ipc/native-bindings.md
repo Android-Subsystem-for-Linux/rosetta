@@ -70,7 +70,7 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 
 | 方法 | 参数与结果 |
 |---|---|
-| Create | containerID、specJSON（task 的 OCI spec 加上[网络 annotation](../engine/overview.md#容器网络)）、rootfs（编码的 hosted `Rootfs`，即 task 的 snapshot mount 列表）；返回 Sentry PID |
+| Create | containerID、sandboxID（空表示新建 Sentry；非空表示加入该容器所在 Sentry 共享网络栈）、pidTargetID / ipcTargetID（可选，同 Sentry 内共享 PID/IPC 命名空间的目标容器 ID）、specJSON（task 的 OCI spec 与[引擎 annotation](../engine/overview.md#容器网络)）、rootfs（编码的 hosted `Rootfs`，即 task 的 snapshot mount 列表）；返回 Sentry PID |
 | Start / Restore | containerID 与 stdin/stdout/stderr 三个 FD（int64），FD 归 Kotlin，用 `adoptFd` 接管；`Restore` 另传 checkpoint 目录路径，调用 `ISentry.restore`；均返回 Sentry PID |
 | Signal / SignalForeground | containerID、signal、all（`Signal` 是否发给全部进程；`SignalForeground` 发给控制终端前台进程组） |
 | Pause / Resume / Checkpoint / Delete | containerID；`Checkpoint` 另传目录路径与 `leaveRunning`，转发 `ISentry.checkpoint` |
@@ -92,20 +92,21 @@ dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接
 
 | 方法 | 参数 | 返回结果 | 调用方向 |
 |---|---|---|---|
-| Sentry.Exec | request：`[]byte`，编码 ExecRequest；stdinFD/stdoutFD/stderrFD：各 int64 | *ExecSession，error | sentry Kotlin → Go |
+| Sentry.CreateSubcontainer / StartSubcontainer / DestroySubcontainer | `CreateSubcontainer` 取 containerID、specJSON、编码 `Rootfs`、pidTargetID、ipcTargetID；`StartSubcontainer` 取 containerID、三个 stdio FD（int64）与 `ExitListener`；`DestroySubcontainer` 取 containerID | error | sentry Kotlin → Go |
+| Sentry.Exec | containerID：string；request：`[]byte`，编码 ExecRequest；stdinFD/stdoutFD/stderrFD：各 int64 | *ExecSession，error | sentry Kotlin → Go |
 | Sentry.CreateTrace / ListTrace | 创建参数编码 `TraceCreateRequest`；枚举无参数 | 创建返回 error；枚举返回编码 `TraceSessionList` 的 `[]byte` 与 error | sentry Kotlin → Go |
 | Sentry.ExecutorUsage | 无 | `[]byte`，编码 ExecutorUsageSnapshot；error | sentry Kotlin → Go |
-| Sentry.Processes | 无 | `[]byte`，编码 ProcessList；error | sentry Kotlin → Go |
+| Sentry.Processes | containerID：string | `[]byte`，编码 ProcessList；error | sentry Kotlin → Go |
 | Sentry.MemoryUsage | full：bool | `[]byte`，编码 MemoryUsage；error | sentry Kotlin → Go |
-| Sentry.Stats | 无 | `[]byte`，编码 ContainerStats；error | sentry Kotlin → Go |
+| Sentry.Stats | containerID：string | `[]byte`，编码 ContainerStats；error | sentry Kotlin → Go |
 | Sentry.CPUFeatures | 无 | `[]byte`，编码 CpuFeatures，或返回 error | sentry Kotlin → Go |
 | Sentry.SyscallCompatibility | os 和 arch，均为字符串 | `[]byte`，编码 SyscallCompatibility，或返回 error | sentry Kotlin → Go |
 | Sentry.AddNetworkInterface | config：`[]byte`，编码 NetworkInterface；link：int64，FD 由 Kotlin `detachFd` 交给 Go | error；出错时 Go 已关闭 link | sentry Kotlin → Go |
 | Sentry.RemoveNetworkInterface | name：string | error | sentry Kotlin → Go |
 | Sentry.AddRoute / RemoveRoute | `[]byte`，编码 Route | error | sentry Kotlin → Go |
-| Sentry.StatPath | path：string | `[]byte`，编码 PathStat；error | sentry Kotlin → Go |
-| Sentry.ArchivePath | path：string；outputFD：int64（由 Kotlin `detachFd` 交给 Go） | `[]byte`，编码 FileOpResult；error | sentry Kotlin → Go |
-| Sentry.ExtractToDir | path：string；options：`[]byte`，编码 ExtractOptions；inputFD：int64（由 Kotlin `detachFd` 交给 Go） | `[]byte`，编码 FileOpResult；error | sentry Kotlin → Go |
+| Sentry.StatPath | containerID、path：string | `[]byte`，编码 PathStat；error | sentry Kotlin → Go |
+| Sentry.ArchivePath | containerID、path：string；outputFD：int64（由 Kotlin `detachFd` 交给 Go） | `[]byte`，编码 FileOpResult；error | sentry Kotlin → Go |
+| Sentry.ExtractToDir | containerID、path：string；options：`[]byte`，编码 ExtractOptions；inputFD：int64（由 Kotlin `detachFd` 交给 Go） | `[]byte`，编码 FileOpResult；error | sentry Kotlin → Go |
 
 `[]byte` 在 Kotlin 对应 ByteArray，不保证零拷贝。参数仅在同步调用期间借用，Go 如需跨调用保留必须复制。PB 解析/编码失败通过现有 error → 异常通路传播，不返回假成功或忽略编码错误。
 

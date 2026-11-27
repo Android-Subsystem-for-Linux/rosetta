@@ -12,6 +12,7 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/ntsync"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/shim"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/sentry/control"
@@ -85,13 +86,13 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 
 // initCgroups uses runsc's per-controller internal mounts. Only an OCI v1
 // request binds these controllers; a v2-only container keeps its controllers.
-func (r *Runtime) initCgroups() error {
+func (r *Runtime) initCgroups(spec *specs.Spec) error {
 	ctx := r.Kernel.SupervisorContext()
 	fsObj := r.Kernel.VFS()
 	for _, ctrl := range kernel.CgroupCtrls {
 		defaults := make(map[string]int64)
-		if r.Spec.Linux != nil && r.Spec.Linux.Resources != nil {
-			resources := r.Spec.Linux.Resources
+		if spec != nil && spec.Linux != nil && spec.Linux.Resources != nil {
+			resources := spec.Linux.Resources
 			switch ctrl {
 			case kernel.CgroupControllerCPU:
 				if cpu := resources.CPU; cpu != nil {
@@ -145,7 +146,7 @@ func (r *Runtime) initCgroups() error {
 func (r *Runtime) ReadCgroupControl(controller, groupPath, name string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.requireRunningLocked(); err != nil {
+	if err := r.requireKernelLocked(); err != nil {
 		return "", err
 	}
 	cgroups := control.Cgroups{Kernel: r.Kernel}
@@ -165,7 +166,7 @@ func (r *Runtime) ReadCgroupControl(controller, groupPath, name string) (string,
 func (r *Runtime) WriteCgroupControl(controller, groupPath, name, value string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.requireRunningLocked(); err != nil {
+	if err := r.requireKernelLocked(); err != nil {
 		return err
 	}
 	return r.writeCgroupControlLocked(controller, groupPath, name, value)
