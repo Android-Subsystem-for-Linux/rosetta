@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"

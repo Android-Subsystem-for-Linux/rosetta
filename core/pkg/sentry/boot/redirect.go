@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	"gvisor.dev/gvisor/pkg/sentry/socket/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip"
 )

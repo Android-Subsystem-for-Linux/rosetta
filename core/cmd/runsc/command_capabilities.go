@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
 )
 
 func (c *commandLine) parseCPUFeatures(args []string) (*runscpb.Start, error) {

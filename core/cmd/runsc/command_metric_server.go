@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
-	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/cmd/internal/adb"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/bytestream"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/bytestream"
 	"google.golang.org/protobuf/encoding/prototext"
 	"gvisor.dev/gvisor/pkg/metric"
 	"gvisor.dev/gvisor/pkg/prometheus"

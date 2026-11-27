@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	eventstypes "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/core/events"
 	"github.com/containerd/containerd/v2/core/runtime"

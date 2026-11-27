@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"

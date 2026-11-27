@@ -7,8 +7,8 @@ import (
 	"net"
 	"testing"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
-	"github.com/LukeXeon/rosetta/core/assets"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"

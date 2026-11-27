@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/control"
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/files"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/control"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/files"
 	"golang.org/x/sys/unix"
 )
 

@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	ctd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/cio"

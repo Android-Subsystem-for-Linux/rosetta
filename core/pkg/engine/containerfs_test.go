@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/v2/daemon/snapshotter"
 	"google.golang.org/protobuf/proto"

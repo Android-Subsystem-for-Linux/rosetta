@@ -1,4 +1,4 @@
-module github.com/LukeXeon/rosetta/core
+module github.com/Android-Subsystem-for-Linux/rosetta/core
 
 go 1.27.4
 

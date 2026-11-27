@@ -6,7 +6,7 @@ import "rosetta/hosted/bindings.proto";
 import "rosetta/hosted/trace.proto";
 import "google/protobuf/empty.proto";
 
-option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/runsc;runscpb";
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc;runscpb";
 option java_package = "com.github.rosetta.core.runsc";
 option java_outer_classname = "RunscEdgeProto";
 

@@ -10,7 +10,7 @@ import (
 	"time"
 	"unsafe"
 
-	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
+	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/arch"

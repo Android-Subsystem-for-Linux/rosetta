@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"

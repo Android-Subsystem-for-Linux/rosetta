@@ -60,7 +60,7 @@ func runGoTests(t *tool, arguments []string) error {
 	defer d.close()
 	failed := 0
 	for _, pkg := range strings.Fields(string(out)) {
-		name := strings.ReplaceAll(strings.TrimPrefix(pkg, "github.com/LukeXeon/rosetta/core/"), "/", "_") + ".test"
+		name := strings.ReplaceAll(strings.TrimPrefix(pkg, "github.com/Android-Subsystem-for-Linux/rosetta/core/"), "/", "_") + ".test"
 		binary := filepath.Join(t.report, name)
 		build, err := t.goAndroid("test", "-c", "-o", binary, pkg)
 		if err != nil {

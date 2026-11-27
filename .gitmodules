@@ -1,6 +1,6 @@
 [submodule "third_party/gvisor"]
 	path = third_party/gvisor
-	url = https://github.com/LukeXeon/gvisor.git
+	url = https://github.com/Android-Subsystem-for-Linux/gvisor.git
 	branch = rosetta
 [submodule "third_party/corrosion"]
 	path = third_party/corrosion
@@ -10,24 +10,24 @@
 	url = https://github.com/ptitSeb/box64.git
 [submodule "third_party/moby"]
 	path = third_party/moby
-	url = https://github.com/LukeXeon/moby.git
+	url = https://github.com/Android-Subsystem-for-Linux/moby.git
 	branch = rosetta
 [submodule "third_party/platforms"]
 	path = third_party/platforms
-	url = https://github.com/LukeXeon/platforms.git
+	url = https://github.com/Android-Subsystem-for-Linux/platforms.git
 	branch = rosetta
 [submodule "third_party/sys"]
 	path = third_party/sys
-	url = https://github.com/LukeXeon/sys.git
+	url = https://github.com/Android-Subsystem-for-Linux/sys.git
 	branch = rosetta
 [submodule "third_party/tini"]
 	path = third_party/tini
 	url = https://github.com/krallin/tini.git
 [submodule "third_party/buildkit"]
 	path = third_party/buildkit
-	url = https://github.com/LukeXeon/buildkit.git
+	url = https://github.com/Android-Subsystem-for-Linux/buildkit.git
 	branch = rosetta
 [submodule "third_party/arcane"]
 	path = third_party/arcane
-	url = https://github.com/LukeXeon/arcane.git
+	url = https://github.com/Android-Subsystem-for-Linux/arcane.git
 	branch = rosetta

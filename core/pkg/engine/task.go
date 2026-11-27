@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	eventstypes "github.com/containerd/containerd/api/events"
 	runcoptions "github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/v2/core/mount"

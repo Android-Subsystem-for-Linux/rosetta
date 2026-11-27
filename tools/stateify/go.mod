@@ -1,4 +1,4 @@
-module github.com/LukeXeon/rosetta/tools/stateify
+module github.com/Android-Subsystem-for-Linux/rosetta/tools/stateify
 
 go 1.27.4
 

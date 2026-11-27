@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	"github.com/moby/moby/v2/daemon/libnetwork/osl"
 	"github.com/moby/moby/v2/daemon/libnetwork/types"
 	"golang.org/x/sys/unix"

@@ -1,4 +1,4 @@
-module github.com/LukeXeon/rosetta/tools/device
+module github.com/Android-Subsystem-for-Linux/rosetta/tools/device
 
 go 1.27.4
 

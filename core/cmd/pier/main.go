@@ -20,7 +20,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/cmd/internal/adb"
 )
 
 // tunnel is the abstract socket where the device's engine tunnels the Docker API.

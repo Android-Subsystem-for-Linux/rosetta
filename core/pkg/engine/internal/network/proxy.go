@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	"github.com/containerd/log"
 	"github.com/moby/moby/v2/daemon/libnetwork/portallocator"
 	"github.com/moby/moby/v2/daemon/libnetwork/types"

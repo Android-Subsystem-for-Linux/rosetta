@@ -5,7 +5,7 @@ package systrap
 import (
 	"unsafe"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 )

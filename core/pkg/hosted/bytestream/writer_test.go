@@ -13,7 +13,7 @@ import (
 	"testing/iotest"
 	"time"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"google.golang.org/protobuf/encoding/protodelim"
 )
 

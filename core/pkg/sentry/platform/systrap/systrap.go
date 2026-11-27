@@ -60,8 +60,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/gomaxprocs"

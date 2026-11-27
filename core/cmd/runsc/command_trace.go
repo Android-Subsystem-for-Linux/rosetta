@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/emptypb"
 )

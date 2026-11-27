@@ -2,6 +2,6 @@
 
 package boot
 
-import "github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
+import "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
 
 func installSystemFormats(*binfmt.Registry) error { return nil }

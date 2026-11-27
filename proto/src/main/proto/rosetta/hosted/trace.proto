@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package rosetta.hosted;
 
-option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/hosted;hostedpb";
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted;hostedpb";
 option java_package = "com.github.rosetta.proto.hosted";
 option java_multiple_files = true;
 

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -17,7 +17,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/xta64"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/xta64"
 )
 
 // TestStageDecorFS 验证 decorfs root/bind、共享元数据与运行资源。

@@ -31,7 +31,7 @@ cargo.bin=/Users/<user>/.cargo/bin/cargo
 获取源码时带上子模块：
 
 ```sh
-git clone --recursive <仓库地址>
+git clone --recursive https://github.com/Android-Subsystem-for-Linux/rosetta.git
 # 或在已有仓库里
 git submodule update --init --recursive
 git lfs install

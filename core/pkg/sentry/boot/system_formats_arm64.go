@@ -3,8 +3,8 @@
 package boot
 
 import (
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/xta64"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/xta64"
 )
 
 // 魔数来自 Box64 官方的 binfmt 配置，匹配 x86_64 的 ELF64 可执行文件。

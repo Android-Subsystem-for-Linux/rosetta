@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/control"
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/control"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
 )
 

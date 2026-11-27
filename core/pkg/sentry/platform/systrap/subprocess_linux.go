@@ -20,7 +20,7 @@ package systrap
 import (
 	"fmt"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/stubfilter"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/stubfilter"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/bpf"
 	"gvisor.dev/gvisor/pkg/hostsyscall"

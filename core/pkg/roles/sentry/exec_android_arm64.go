@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/runsc/specutils"

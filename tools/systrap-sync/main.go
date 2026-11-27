@@ -27,7 +27,7 @@ import (
 const (
 	tree           = "pkg/sentry/platform/systrap"
 	upstreamImport = "gvisor.dev/gvisor/" + tree
-	copyImport     = "github.com/LukeXeon/rosetta/core/" + tree
+	copyImport     = "github.com/Android-Subsystem-for-Linux/rosetta/core/" + tree
 )
 
 func main() {

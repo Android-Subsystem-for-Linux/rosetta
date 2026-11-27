@@ -19,8 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/testutil"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/testutil"
 	"golang.org/x/sys/unix"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/cpuid"

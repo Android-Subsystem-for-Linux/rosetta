@@ -1,4 +1,4 @@
-module github.com/LukeXeon/rosetta/tools/protogen
+module github.com/Android-Subsystem-for-Linux/rosetta/tools/protogen
 
 go 1.27.4
 

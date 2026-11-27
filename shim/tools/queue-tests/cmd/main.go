@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap"
 )
 
 func main() {

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )

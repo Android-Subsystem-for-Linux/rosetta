@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/pkg/roles/sentry"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/roles/sentry"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 )

@@ -8,7 +8,7 @@ import (
 	"io/fs"
 	"os"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"golang.org/x/mobile/asset"
 	"google.golang.org/protobuf/proto"
 )

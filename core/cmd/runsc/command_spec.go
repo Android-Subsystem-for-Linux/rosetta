@@ -9,7 +9,7 @@ import (
 	"path"
 	"path/filepath"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/stubfilter"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/stubfilter"
 	"gvisor.dev/gvisor/pkg/seccomp/precompiledseccomp"
 )
 

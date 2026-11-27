@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
 )
 
 func (c *commandLine) parseProfile(args []string) (*runscpb.Start, error) {

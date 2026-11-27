@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"testing"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
 )
 
 func TestRunUsesCurrentDirectoryByDefault(t *testing.T) {

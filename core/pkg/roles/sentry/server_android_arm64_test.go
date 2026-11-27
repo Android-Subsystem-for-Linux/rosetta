@@ -7,9 +7,9 @@ import (
 	"os"
 	"testing"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
-	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot"
 	"golang.org/x/sys/unix"
 )
 

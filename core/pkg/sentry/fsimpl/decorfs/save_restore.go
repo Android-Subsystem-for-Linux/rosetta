@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/atomicbitops"

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LukeXeon/rosetta/core/cmd/internal/adb"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/cmd/internal/adb"
 )
 
 func TestCommandLineProcess(t *testing.T) {

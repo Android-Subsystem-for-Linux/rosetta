@@ -3,7 +3,7 @@
 package decorfs
 
 import (
-	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"

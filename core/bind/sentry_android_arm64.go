@@ -4,8 +4,8 @@
 package bind
 
 import (
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
-	"github.com/LukeXeon/rosetta/core/pkg/roles/sentry"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/roles/sentry"
 )
 
 // SentryBoot 是 ISentry.initialize 的首启语义入口(Kotlin SentryStub 调用):

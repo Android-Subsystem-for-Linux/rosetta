@@ -1,4 +1,4 @@
-module github.com/LukeXeon/rosetta/tools/golangci
+module github.com/Android-Subsystem-for-Linux/rosetta/tools/golangci
 
 go 1.27.4
 

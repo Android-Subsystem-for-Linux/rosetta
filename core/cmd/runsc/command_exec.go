@@ -7,8 +7,8 @@ import (
 	"path"
 	"strings"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
 )
 
 func (c *commandLine) parseExec(args []string) (*runscpb.Start, error) {

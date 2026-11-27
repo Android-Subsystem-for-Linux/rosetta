@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/gateway"
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 )
 
 const commandUsage = `runsc [--device <序列号>] [--network sandbox|none] <命令> [选项] [参数]

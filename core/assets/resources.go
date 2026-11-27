@@ -9,7 +9,7 @@ import (
 	"path"
 	"sync"
 
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
 )
 
 const directory = "uncompressed"

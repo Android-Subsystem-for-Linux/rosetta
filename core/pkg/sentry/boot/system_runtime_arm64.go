@@ -7,7 +7,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/xta64"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/xta64"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )

@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
 )
 

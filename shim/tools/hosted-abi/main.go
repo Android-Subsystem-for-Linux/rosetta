@@ -29,7 +29,7 @@ import (
 	"strings"
 )
 
-const systrap = "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
+const systrap = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap"
 
 // packageSpec names the shared structures and the constants the executor uses;
 // add a constant here when Rust starts to consume it.
@@ -64,7 +64,7 @@ var specs = []packageSpec{
 
 // dir maps an import path of the core module to its directory.
 func (s packageSpec) dir(core string) string {
-	return filepath.Join(core, strings.TrimPrefix(s.importPath, "github.com/LukeXeon/rosetta/core/"))
+	return filepath.Join(core, strings.TrimPrefix(s.importPath, "github.com/Android-Subsystem-for-Linux/rosetta/core/"))
 }
 
 var rustTypes = map[string]string{

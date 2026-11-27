@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/files"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/files"
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 )
