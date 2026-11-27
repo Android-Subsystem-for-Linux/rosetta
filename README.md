@@ -2,38 +2,57 @@
 
 ![Rosetta · Android Subsystem for Linux](https://raw.githubusercontent.com/Android-Subsystem-for-Linux/.github/main/profile/assets/rosetta.jpg)
 
-Rosetta 又称为 ASL（Android Subsystem for Linux），是适用于 Android 的 Linux 子系统，让你在 Android 设备上直接运行 Linux 环境，无需 root 或硬件虚拟化。它面向需要在同一台设备上同时使用 Android 与 Linux 的用户，提供无缝、高效的体验。Rosetta 提供 Linux 容器与指令翻译：支持 arm64 程序，并通过 xta64 兼容层执行 x86_64 程序。具体兼容范围以[能力与限制](docs/architecture/overview.md#已知限制)和[验收结果](docs/results/acceptance.md)为准。
+**Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程中运行 arm64 和 x86_64 Linux 程序，无需 root 或硬件虚拟化。** 随附的 App 在手机上运行 Docker Engine 和 Arcane 容器管理界面。你可以直接在手机上拉取镜像、管理容器和查看日志，也可以从 Mac 用标准 Docker CLI 和 Compose 操作同一个引擎。
 
-## 从哪里开始
+## 在手机上开始
 
-| 你的目标 | 入口 |
-|---|---|
-| 在设备上运行一个 Linux 程序 | [运行容器](docs/guide/running.md) |
-| 处理启动、文件或兼容问题 | [排查问题](docs/guide/troubleshooting.md) |
-| 理解进程、文件和指令如何配合 | [总体架构](docs/architecture/overview.md) |
-| 编译、集成或修改项目 | [文档目录](docs/README.md) · [构建](docs/development/building.md) |
-| 判断正确性和性能是否满足需求 | [验收结果](docs/results/acceptance.md) · [程序性能](docs/results/shim.md) · [文件性能](docs/results/filesystem.md) |
+1. 准备一台 **arm64、Android 8.0 或以上、系统页大小为 4 KiB** 的设备。在 Mac 上按构建指南准备工具链和子模块，运行 `./gradlew :app:assembleDebug`，通过 adb 安装生成的 APK。[构建环境](docs/development/building.md) · [检查设备与安装](docs/guide/running.md#需要什么)
+2. 打开 Rosetta。App 连接本机引擎，按需从 APK 导入内置的 Arcane 管理界面镜像，启动它并自动登录。已有同版本镜像时直接复用。首页列出的 `arcane` 就是提供当前管理界面的容器。[启动过程](docs/development/splash-screen.md)
+3. 在「镜像」中拉取自己的镜像，在「容器」中创建并打开容器。容器详情提供状态、日志和终端。从菜单可以进入 Compose 项目、数据卷和网络。点引擎状态栏的「Rosetta」可查看本机引擎信息、配置镜像源和诊断连通性。
 
-## 工作原理
+## 在 Mac 上使用 Docker
+
+连接启用了 USB 调试的手机，用 `adb devices` 查看序列号并将它赋给 `ANDROID_SERIAL`。在仓库根目录运行以下命令，让 `pier` 保持前台运行。它通过 adb 将手机的 Docker API 接到名为 `rosetta` 的 Docker context。
+
+```sh
+./gradlew :core:buildPier
+core/build/bin/pier --device "$ANDROID_SERIAL"
+```
+
+另开一个终端。下面两条命令分别列出手机上的容器，并在手机上运行一个用完即删除的 Alpine 容器。
+
+```sh
+docker --context rosetta ps
+docker --context rosetta run --rm alpine uname -m
+```
+
+已有 Compose 文件时，在项目目录运行 `docker --context rosetta compose up -d`。其中 bind mount 的源路径由手机上的引擎解析。如果你需要直接运行自己的 Linux 根文件系统和 OCI bundle，使用仓库随附的 Mac `runsc`。[Docker API 接入](docs/engine/overview.md#docker-api) · [runsc 运行指南](docs/guide/running.md)
+
+## 容器如何执行
 
 ```mermaid
 flowchart LR
-    User["你提供的 Linux 程序和文件"] --> Start["App 或 Mac 命令行启动容器"]
-    Start --> Kernel["Sentry：处理 Linux 系统调用"]
-    Kernel <--> Exec["shim：翻译并执行程序指令"]
-    Kernel --> Files["decorfs：访问 Android 上的文件"]
+    WebView["Android WebView"] -->|"127.0.0.1:3552"| Arcane["Arcane 管理容器"]
+    Arcane -->|"docker.sock"| Engine["engine Worker · dockerd + containerd"]
+    CLI["Mac Docker CLI / Compose"] -->|"pier + adb"| Engine
+    Engine -->|"创建容器 task"| Sentry["Sentry · gVisor 用户态内核"]
+    Sentry <-->|"系统调用与执行上下文"| Executor["executor · shim 指令翻译"]
+    Sentry --> Files["decorfs · 文件与元数据"]
 ```
 
-容器里的程序称为 **guest**，承载它的 Android 环境称为 **host（宿主）**。Sentry 是 gVisor 提供的用户态 Linux 内核；shim 是本项目的动态二进制翻译器（DBT）。x86_64 程序的装载和库调用由 Box64 的兼容层协助，指令由 shim 执行。
+Supervisor 管理 Android Worker 进程树。常驻的 engine Worker 运行 dockerd 与内嵌的 containerd。每个容器 task 由一个 Sentry 提供 Linux 内核语义，executor 中的 Rust 执行端 shim 将指令翻译成 A64。arm64 Linux 程序直接进入 shim。x86_64 程序先经 xta64 装载并完成库与 ABI 适配，x64 指令同样由 shim 翻译。[总体架构](docs/architecture/overview.md) · [容器引擎](docs/engine/overview.md) · [x64 兼容层](docs/x64/box64.md)
 
-所有 Worker 都是 Android 管理的普通进程，共用应用 UID（系统分配的用户身份）。这个边界决定了[安全模型](docs/architecture/security.md)：容器不是抵御恶意原生代码的独立应用沙箱。
+Worker 使用同一个 Android 应用 UID，共享应用权限。在决定运行哪些镜像时，应把容器内的原生代码与应用数据放在同一个信任边界内。[安全模型](docs/architecture/security.md)
 
-## 当前能确认什么
+## 能力与文档
 
-- 已安装产品的 ARM64 与 x64 测试范围、失败项和产物指纹，统一记录在[验收结果](docs/results/acceptance.md)。测试通过不代表所有 Linux 软件都可运行。
-- 运行前先检查[设备和程序要求](docs/guide/running.md#需要什么)。特别注意宿主页大小和 x64 指令支持范围。
-- 性能随程序、设备和构建方式变化。结果页分别说明独立执行器和 APK 的测量条件，不把两者混为同一种成绩。
+| 我想了解 | 入口 |
+|---|---|
+| 我的工作负载能否运行，有哪些已知限制？ | [内核能力](docs/runtime/kernel-capabilities.md) · [容器网络与端口发布](docs/runtime/network.md) · [ARM64 与 x64 验收结果](docs/results/acceptance.md) |
+| 普通程序和文件操作的实际成本如何？ | [程序性能](docs/results/shim.md) · [文件系统性能](docs/results/filesystem.md) |
+| Linux 窗口和图形接入进展如何？ | [winsys 的 X11、GLX 与 EGL 接入和验证范围](docs/graphics/winsys.md) |
+| 怎样排查故障或参与开发？ | [常见问题](docs/guide/troubleshooting.md) · [模块职责](docs/architecture/modules.md) · [测试方法](docs/development/testing.md) · [完整文档](docs/README.md) |
 
 ## 许可证与协作
 
-本仓库以 [GPL-3.0](LICENSE) 发布；第三方组件保留各自的许可证与版权头。贡献范围、提交和代码规则见 [AGENTS.md](AGENTS.md)。
+本仓库以 [GPL-3.0](LICENSE) 发布。第三方组件保留各自的许可证与版权头。贡献范围、提交和代码规则见 [AGENTS.md](AGENTS.md)。

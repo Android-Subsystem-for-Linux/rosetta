@@ -38,7 +38,7 @@ git lfs install
 git lfs pull
 ```
 
-子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和 xta64 的兼容层源码，`tini` 是只读上游 `krallin/tini`（`v0.19.0`），用于构建 `docker-init`，`moby`、`buildkit`、`platforms` 与 `sys` 是 Docker Engine、BuildKit、平台匹配库与 mount 库的分支（见 [moby、buildkit、platforms 与 sys 分支](../engine/fork.md)），`arcane` 是容器管理界面 `getarcaneapp/arcane` 的分支（只定制前端主题、响应式布局与 Rosetta 设置页，后端原样编译为 linux/arm64 静态二进制并由 `:app:buildArcaneImage` 打包为 OCI 镜像进入 APK assets）。xta64 只复用 Box64 的 `mainobj`，不构建解释器或 dynarec；原版 Box64 不参与 shim 的运行时。
+子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和 xta64 的兼容层源码，`tini` 是只读上游 `krallin/tini`（`v0.19.0`），用于构建 `docker-init`，`moby`、`buildkit`、`platforms` 与 `sys` 是 Docker Engine、BuildKit、平台匹配库与 mount 库的分支（见 [moby、buildkit、platforms 与 sys 分支](../engine/fork.md)），`arcane` 是容器管理界面 `getarcaneapp/arcane` 的分支，前端编入 linux/arm64 后端，由 `:app:buildArcaneImage` 打包为 OCI 镜像放入 APK assets。前后端补丁见 [Arcane 分支](../engine/fork.md#arcane-补丁系列)。xta64 只复用 Box64 的 `mainobj`，不构建解释器或 dynarec；原版 Box64 不参与 shim 的运行时。
 
 ## 常用命令
 
