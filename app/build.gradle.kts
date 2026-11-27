@@ -58,7 +58,17 @@ dependencies {
 val repository = rootProject.layout.projectDirectory
 
 // 内置的 Arcane 管理界面：Svelte 前端编入 linux/arm64 Go 后端，再打包为单层 OCI 镜像。
+// 构建在副本里进行，pnpm 依赖、前端生成物与 go:embed 读取的 dist 都留在构建目录，子模块只读。
 val arcane = repository.dir("third_party/arcane")
+val arcaneTree = layout.buildDirectory.dir("arcane")
+val arcaneBuildOutputs = listOf(
+    "**/node_modules/**",
+    "frontend/.svelte-kit/**",
+    "frontend/build/**",
+    "frontend/src/lib/paraglide/**",
+    "frontend/project.inlang/cache/**",
+    "backend/frontend/dist/**",
+)
 val pnpmPackage = "pnpm@12.22.0"
 val arcaneLock = arcane.files(
     "package.json",
@@ -71,42 +81,44 @@ fun arcaneGit(vararg arguments: String) = providers.exec {
     commandLine("git", "-C", arcane.asFile.path, *arguments)
 }.standardOutput.asText.map { it.trim() }
 
+val syncArcane = tasks.register<Sync>("syncArcane") {
+    description = "Copy the Arcane sources into the build directory."
+    from(arcane) { exclude(arcaneBuildOutputs) }
+    into(arcaneTree)
+    // 依赖与增量缓存跨构建保留，由 pnpm 与 vite 自己判断是否过期。
+    preserve { include(arcaneBuildOutputs) }
+}
+
 val installArcaneFrontend = tasks.register<PnpmExec>("installArcaneFrontend") {
     description = "Install the Arcane frontend dependencies from its lockfile."
+    dependsOn(syncArcane)
     pnpm.set(pnpmPackage)
-    workingDir(arcane)
+    workingDir(arcaneTree)
     args("install", "--frozen-lockfile", "--filter", "./frontend...")
     inputs.files(arcaneLock)
-    outputs.file(arcane.file("node_modules/.modules.yaml"))
+    outputs.file(arcaneTree.map { it.file("node_modules/.modules.yaml") })
 }
 
 val buildArcaneFrontend = tasks.register<PnpmExec>("buildArcaneFrontend") {
     description = "Build the Arcane frontend into the backend's embedded dist directory."
-    dependsOn(installArcaneFrontend)
+    dependsOn(syncArcane, installArcaneFrontend)
     pnpm.set(pnpmPackage)
-    workingDir(arcane)
+    workingDir(arcaneTree)
     environment("NODE_OPTIONS", "--max-old-space-size=4096")
     args("--filter", "./frontend", "run", "build")
-    inputs.files(
-        arcane.dir("frontend").asFileTree.matching {
-            exclude(
-                "node_modules/**",
-                ".svelte-kit/**",
-                "build/**",
-                "src/lib/paraglide/**",
-                "project.inlang/cache/**",
-            )
-        },
-        arcaneLock,
-    ).withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.dir(arcane.dir("backend/frontend/dist"))
+    val sources = arcane.asFileTree.matching {
+        include("frontend/**")
+        exclude(arcaneBuildOutputs)
+    }
+    inputs.files(sources, arcaneLock).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(arcaneTree.map { it.dir("backend/frontend/dist") })
 }
 
 // go build 自己判断后端是否过期；产物不变时镜像任务保持最新。
 val buildArcaneBackend = tasks.register<GoExec>("buildArcaneBackend") {
     description = "Build the Arcane backend for linux/arm64 with the frontend embedded."
-    dependsOn(buildArcaneFrontend)
-    workingDir(arcane.dir("backend"))
+    dependsOn(syncArcane, buildArcaneFrontend)
+    workingDir(arcaneTree.map { it.dir("backend") })
     environment(
         mapOf(
             "CGO_ENABLED" to "0",

@@ -16,7 +16,7 @@
 | libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
 | CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 xta64、docker-init（tini）与 `./gradlew device` 的 PATH，Box64/tini 的 CMakeLists 与上游 CTest 也由它执行 |
 | Zig / patchelf | 构建 xta64 与 docker-init 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序，tini 用 Zig 的 aarch64 musl 工具链静态构建；xta64 链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
-| Node.js / npx | 构建 Arcane 前端时需要 | `:app:buildArcaneImage` 通过 `npx --yes pnpm@12.22.0` 构建 `third_party/arcane/frontend`；可执行文件先取 `local.properties` 的 `npx.bin`，缺失时按构建 PATH、登录 shell 发现 |
+| Node.js / npx | 构建 Arcane 前端时需要 | `:app:buildArcaneImage` 把 `third_party/arcane` 复制到 `app/build/arcane`，在副本里通过 `npx --yes pnpm@12.22.0` 按锁文件安装依赖并构建前端，子模块保持只读；可执行文件先取 `local.properties` 的 `npx.bin`，缺失时按构建 PATH、登录 shell 发现 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane 镜像不依赖宿主 Docker） |
 
 本机工具位置与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径：
