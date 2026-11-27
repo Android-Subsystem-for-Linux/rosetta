@@ -62,7 +62,7 @@ flowchart TB
 | apiSocket | string / String | [Docker API 隧道](../engine/overview.md#docker-api)的抽象 socket 名 |
 | platformList | string / String | 逗号分隔的 OCI 平台，如 `linux/arm64,linux/amd64`；gomobile 不支持 `[]string` |
 | host | engine.Host / 生成接口 | `EngineRole` 实现，把 containerd task 映射到子 Sentry 的 `ISentry` |
-| 返回结果 | *engine.Daemon，error / 生成对象，异常 | `Stop()` 关闭 dockerd；`ContainerExited(containerID, code)` 报告 init 进程退出 |
+| 返回结果 | *engine.Daemon，error / 生成对象，异常 | `Stop()` 关闭 dockerd；`ContainerExited(containerID, code)` 报告 init 进程退出；`SocketPath()` 返回 `docker.sock` 路径；`ReadConfig()` / `UpdateConfig(json)` 读写并 `SIGHUP` 热重载 `daemon.json`；`ProbeRegistry(target)` 返回镜像源分步探测 JSON |
 
 dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接写 logcat，标签 `dockerd`，优先级按 android.util.Log 映射。
 

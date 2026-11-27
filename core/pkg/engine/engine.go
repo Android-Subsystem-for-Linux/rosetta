@@ -106,13 +106,15 @@ type ExecSessionListener interface {
 
 // Daemon is a running dockerd.
 type Daemon struct {
-	runtime *taskRuntime
-	files   *decorfs.Host
-	network *network.Host
-	tunnel  *apiTunnel
-	cancel  context.CancelFunc
-	done    chan struct{}
-	err     error
+	runtime    *taskRuntime
+	files      *decorfs.Host
+	network    *network.Host
+	tunnel     *apiTunnel
+	configFile string
+	socketPath string
+	cancel     context.CancelFunc
+	done       chan struct{}
+	err        error
 }
 
 // started records that this process has run dockerd. dockerd and containerd
@@ -185,7 +187,8 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		return nil, fmt.Errorf("engine: writing %s: %w", resolvConf, err)
 	}
 	resolvconf.SetPath(resolvConf)
-	tunnel, err := startAPITunnel(apiSocket, filepath.Join(run, "docker.sock"))
+	socketPath := filepath.Join(run, "docker.sock")
+	tunnel, err := startAPITunnel(apiSocket, socketPath)
 	if err != nil {
 		_ = files.Close()
 		return nil, fmt.Errorf("engine: listening on @%s: %w", apiSocket, err)
@@ -196,7 +199,7 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		"--data-root", filepath.Join(root, "docker"),
 		"--exec-root", run,
 		"--pidfile", filepath.Join(run, "docker.pid"),
-		"--host", "unix://" + filepath.Join(run, "docker.sock"),
+		"--host", "unix://" + socketPath,
 		// An app cannot run a separate containerd.
 		"--feature", "embedded-containerd=true",
 		// Enables the checkpoint API routes backed by Sentry checkpoint/restore.
@@ -230,12 +233,14 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	registerDiffer(files)
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		runtime: runtime,
-		files:   files,
-		network: net,
-		tunnel:  tunnel,
-		cancel:  cancel,
-		done:    make(chan struct{}),
+		runtime:    runtime,
+		files:      files,
+		network:    net,
+		tunnel:     tunnel,
+		configFile: configFile,
+		socketPath: socketPath,
+		cancel:     cancel,
+		done:       make(chan struct{}),
 	}
 	go func() {
 		defer close(d.done)

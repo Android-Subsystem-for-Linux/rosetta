@@ -23,6 +23,7 @@ import com.google.auto.service.AutoService
 import go.Seq
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 
@@ -52,10 +53,23 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
     private val sentryRole =
         RoleFactoryRegistry.getInstance(applicationContext).get(SentryRole.Factory::class.java).key
     private val containers = ContainerHost()
+    private val daemonReady = CompletableDeferred<Daemon>()
     private var daemon: Daemon? = null
     private var selfHold: AutoCloseable? = null
 
-    override val endpoint: IEngine = object : IEngine.Stub() {}
+    override val endpoint: IEngine = object : IEngine.Stub() {
+        override fun socketPath(): String = fromBinder { daemonReady.await().socketPath() }
+
+        override fun readConfig(): String = fromBinder { daemonReady.await().readConfig() }
+
+        override fun updateConfig(configJson: String) = fromBinder {
+            daemonReady.await().updateConfig(configJson)
+        }
+
+        override fun probeRegistry(target: String): String = fromBinder {
+            daemonReady.await().probeRegistry(target)
+        }
+    }
 
     // Keeps dockerd and its containers running while Supervisor restarts.
     override suspend fun bound() {
@@ -66,20 +80,27 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
         containers.host = host
         if (daemon != null) return
         Seq.setContext(applicationContext)
-        val started = Bind.engineStart(
-            File(applicationContext.dataDir, "engine").path,
-            applicationContext.dataDir.path,
-            "${applicationContext.packageName}.docker",
-            PLATFORMS,
-            containers,
-        )
+        val started = try {
+            Bind.engineStart(
+                File(applicationContext.dataDir, "engine").path,
+                applicationContext.dataDir.path,
+                "${applicationContext.packageName}.docker",
+                PLATFORMS,
+                containers,
+            )
+        } catch (error: Throwable) {
+            daemonReady.completeExceptionally(error)
+            throw error
+        }
         containers.daemon = started
         daemon = started
+        daemonReady.complete(started)
     }
 
     override suspend fun children(): List<WorkerRef> = containers.workers()
 
     override suspend fun close() {
+        daemonReady.cancel()
         try {
             daemon?.stop()
         } finally {

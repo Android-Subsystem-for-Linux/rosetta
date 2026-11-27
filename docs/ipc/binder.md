@@ -29,7 +29,7 @@ flowchart TB
 | IWorker | Supervisor → WorkerService | `connect()` → WorkerConnection；`attachHost(IWorkerHost)`，创建后与 Supervisor 重启后各一次；`children()` → WorkerRef[]；`trim()`；oneway `stop(expectedId)`，匹配出生 ID 后关闭本实例，不等待会因进程退出丢失的回复 |
 | ISentry | 父进程 / runsc 接入 → sentry | `initialize()` → SentryState，一次；`addListener`/`removeListener(ISentryListener)`；运行、exec、信号、暂停/恢复、checkpoint/restore；`state()`；进程、[内存](../runtime/memory.md#容器内存用量)与 executor 用量快照；[cgroup 控制](../runtime/kernel-capabilities.md#cgroup-控制)、[网卡与路由](../runtime/kernel-capabilities.md#加入的网卡)、连接与转发、trace 与诊断流 |
 | ISentryListener | sentry → 订阅者，oneway | `onExit(code)`，init 退出；订阅时已退出则立即通知 |
-| IEngine | — | engine 的角色接口，没有方法；Docker API 在 engine 自己的 socket 上 |
+| IEngine | App/测试 → engine | `socketPath()` 返回 `docker.sock` 路径；`readConfig()` / `updateConfig(json)` 读写 `daemon.json` 并经 `SIGHUP` 触发 dockerd 热重载；`probeRegistry(target)` 由 engine 进程执行镜像源连通性探测（DNS/TCP/TLS/v2/auth/manifest 分步耗时 JSON）。Docker API 仍走 `docker.sock`，不经过 Binder |
 | IExecutor | sentry → executor | `attach(ExecutorBootstrap, memoryFD, controlFD, killFD)` → ExecutorReady，一次；`createThread(sysmsgId, interruptFD)` → tid；`startThread(sysmsgId)` |
 
 IWorker 只承载进程层的共同动作，不接受任意 role 字符串、JSON 命令或通用 execute。角色业务不堆入 IWorker；AIDL 不要求角色接口继承 IWorker。WorkerConnection 用共同传输结构携带业务 Binder，再由该 Factory.asInterface 适配专属接口；没有中央 endpoint 联合分支。
