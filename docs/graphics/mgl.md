@@ -62,7 +62,9 @@ LD_LIBRARY_PATH="$mgl_lib/mgl" glmark2-es2 --validate -b build:use-vbo=true
 | `dri3`，默认 | 将可共享的 BGRA 缓冲区作为 DMA-BUF 导入 X pixmap，通过 Present 提交。收到 X server 的 IdleNotify 后才复用该缓冲区 | X server 支持 DRI3/Present，原版资源导出返回真正的 DMA-BUF，且渲染器和显示端都支持该格式。任何一项缺失都会报告窗口创建失败 |
 | `ximage`，显式选择 | 等待 gfxstream 的完成 fence，将 RGBA8 资源传回客体，转换为 X visual 的通道顺序并上传到普通 X pixmap，再通过相同的 Present 队列提交 | 适合 Xvfb 和使用普通共享内存的 GLES-only Kumquat 服务。此模式有整帧读回和 X11 上传成本 |
 
-两个模式都按窗口的 ConfigureNotify 处理 resize，以不超过三个缓冲区维持生产者和 X server 的交接。上游资源句柄类型 `2` 表示 DMA-BUF。固定版 gfxstream 的颜色缓冲导出依赖 Vulkan backing。下表是荣耀 YAL-AL10 上从两个入口取得的实际结果。[呈现实现](../../mgl/gfxstream/src/present.rs) · [上游颜色资源导出](https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/color_buffer.cpp#L554-L559)
+两个模式都按窗口的 ConfigureNotify 处理 resize，以不超过三个缓冲区维持生产者和 X server 的交接。EGL 交换时取得新尺寸的后缓冲。如果交回的绘制缓冲仍是旧尺寸，mgl 等待其完成，跳过该帧并通过 X11 请求全窗口 Expose。按事件绘制的工具包此时可在正确尺寸的缓冲上重画整窗。[呈现实现](../../mgl/gfxstream/src/present.rs)
+
+上游资源句柄类型 `2` 表示 DMA-BUF。固定版 gfxstream 的颜色缓冲导出依赖 Vulkan backing。下表是荣耀 YAL-AL10 上从两个入口取得的实际结果。[上游颜色资源导出](https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/color_buffer.cpp#L554-L559)
 
 | 分配与导出入口 | FD、同步及像素 |
 | --- | --- |

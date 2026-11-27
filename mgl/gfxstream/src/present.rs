@@ -205,6 +205,13 @@ impl Display {
                 return Err(format!("gfxstream release fence returned {:#x}", poll.revents).into());
             }
         }
+        if slot.size != self.size {
+            // The toolkit may already have handled ConfigureNotify while EGL still
+            // owned the old back buffer. Its replacement is now ready for a full redraw.
+            self.conn.clear_area(true, self.xid, 0, 0, 0, 0)?;
+            self.conn.flush()?;
+            return Ok(());
+        }
         if let Some(upload) = &mut self.upload {
             let (w, h) = slot.size;
             let pixels = slot.buffer.pixels()?;

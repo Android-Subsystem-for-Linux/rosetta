@@ -117,12 +117,16 @@ int main(void) {
         draw(d, surfaces[which], 80, 48, blue);
         expect_pixels(x, windows[which], v, 80, 48, v->green_mask, blue ? v->blue_mask : v->red_mask);
     }
+    XSelectInput(x, windows[1], StructureNotifyMask | ExposureMask);
     XResizeWindow(x, windows[1], 96, 64);
     XEvent event;
     do { XWindowEvent(x, windows[1], StructureNotifyMask, &event); }
     while (event.type != ConfigureNotify || event.xconfigure.width != 96 || event.xconfigure.height != 64);
-    // The superseded back buffer can be discarded at the resize boundary.
+    XSync(x, False);
+    while (XCheckTypedWindowEvent(x, windows[1], Expose, &event)) {}
     draw(d, surfaces[1], 96, 64, 0);
+    XWindowEvent(x, windows[1], ExposureMask, &event);
+    CHECK(event.type == Expose && event.xexpose.width == 96 && event.xexpose.height == 64);
     draw(d, surfaces[1], 96, 64, 1);
     expect_pixels(x, windows[1], v, 96, 64, v->green_mask, v->blue_mask);
     CHECK(eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
