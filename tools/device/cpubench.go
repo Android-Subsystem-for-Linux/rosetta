@@ -149,7 +149,7 @@ func (c *cpubenchBuild) run(label, directory string, argv ...string) error {
 	defer log.Close()
 	command := exec.Command(argv[0], argv[1:]...)
 	command.Dir, command.Stdout, command.Stderr = directory, log, log
-	command.Env = append(os.Environ(), "ZIG_GLOBAL_CACHE_DIR="+filepath.Join(c.t.root, ".tools/zig-cache"))
+	command.Env = append(os.Environ(), "ZIG_GLOBAL_CACHE_DIR="+filepath.Join(c.t.root, "tests/build/zig-cache"))
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("%s: %w; see %s", label, err, log.Name())
 	}

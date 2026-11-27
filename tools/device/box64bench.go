@@ -87,7 +87,7 @@ func runBox64BenchBuild(t *tool, arguments []string) error {
 			return err
 		}
 		compile := exec.Command(*zig, arguments...)
-		compile.Env = append(os.Environ(), "ZIG_GLOBAL_CACHE_DIR="+filepath.Join(t.root, ".tools/zig-cache"))
+		compile.Env = append(os.Environ(), "ZIG_GLOBAL_CACHE_DIR="+filepath.Join(t.root, "tests/build/zig-cache"))
 		compile.Stderr = os.Stderr
 		if err := run(compile); err != nil {
 			return err

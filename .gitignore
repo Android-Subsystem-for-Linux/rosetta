@@ -1,21 +1,22 @@
+# 本机与 IDE
 .DS_Store
 .idea/
+*.iml
+local.properties
+.tools/
+
+# 构建输出：Gradle、Kotlin daemon、AGP 原生构建、Cargo
 .gradle/
 .kotlin/
-.tools/
 .cxx/
-.externalNativeBuild/
-*.iml
-**/build/
-**/target/
+build/
+target/
+
+# winsys 的 X11 测试在 crate 目录运行，崩溃时留下 core 转储。
 /winsys/core
 /winsys/core.[0-9]*
-local.properties
-captures/
-gradle/gradle-daemon-jvm.properties
-__pycache__/
 
-# 构建生成的 Go 源码与资源（:core:generateGoSources），不随源码提交。
+# core 的 Go 包只能从模块目录内编译，下列生成物由 :core:generateGoSources 写在源码旁。
 /core/api/
 /core/assets/files/
 /core/pkg/sentry/extensions/shim/abi_generated.go
