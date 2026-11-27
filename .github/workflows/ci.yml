@@ -93,7 +93,7 @@ jobs:
       - run: rustup show active-toolchain
       - name: 质量门与宿主测试
         # Linux 图形 SDK 和 Android 构建各使用一台 runner 的磁盘。
-        run: ./gradlew qualityCheck -x clippyWinsys --warning-mode fail
+        run: ./gradlew qualityCheck -x :winsys:clippy --warning-mode fail
       - name: 构建应用与设备测试 APK
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
       - name: 为 Go 缓存归档释放构建空间

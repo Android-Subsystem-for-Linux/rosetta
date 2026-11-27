@@ -1,0 +1,150 @@
+package com.github.rosetta.gradle
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import javax.inject.Inject
+import org.gradle.api.GradleException
+import org.gradle.api.Project
+import org.gradle.api.Task
+import org.gradle.api.provider.MapProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+import org.gradle.process.ExecOperations
+
+/**
+ * The external tools of one build, each resolved on first use.
+ *
+ * A tool is taken from `local.properties` (`<name>.bin`, next to `sdk.dir`), then from the build
+ * PATH, then from a login shell: an IDE started from Finder and its daemon inherit launchd's
+ * minimal PATH and do not see Homebrew or rustup.
+ */
+abstract class Toolchain @Inject constructor(private val execOperations: ExecOperations) :
+    BuildService<Toolchain.Parameters> {
+    interface Parameters : BuildServiceParameters {
+        /** The entries of the root `local.properties`. */
+        val localProperties: MapProperty<String, String>
+        val ambientPath: Property<String>
+        val androidHome: Property<String>
+        val ndkVersion: Property<String>
+        val cmakeVersion: Property<String>
+        val minSdk: Property<String>
+    }
+
+    val go: String by lazy { resolve("go") }
+    val cargo: String by lazy { resolve("cargo") }
+    val npx: String by lazy { resolve("npx") }
+
+    /** Like AGP: `sdk.dir` from `local.properties`, then `ANDROID_HOME`. */
+    val sdk: File by lazy {
+        val path = parameters.localProperties.get()["sdk.dir"] ?: parameters.androidHome.orNull
+            ?: throw GradleException(
+                "未找到 Android SDK：local.properties 的 sdk.dir 与 ANDROID_HOME 都未设置",
+            )
+        File(path)
+    }
+
+    /** The SDK CMake, which ships the Ninja every CMake build here uses. */
+    val cmake: File by lazy {
+        val bin = sdk.resolve("cmake/${parameters.cmakeVersion.get()}/bin")
+        if (!bin.resolve("ninja").canExecute()) throw GradleException("缺少 SDK CMake：$bin")
+        bin.resolve("cmake")
+    }
+    val ninja: File get() = cmake.resolveSibling("ninja")
+
+    val ndk: File by lazy { sdk.resolve("ndk/${parameters.ndkVersion.get()}") }
+
+    val ndkBin: File by lazy {
+        ndk.resolve("toolchains/llvm/prebuilt").listFiles()?.singleOrNull { it.isDirectory }
+            ?.resolve("bin") ?: throw GradleException("缺少 Android NDK：$ndk")
+    }
+
+    val minSdk: String get() = parameters.minSdk.get()
+
+    /** The NDK clang for arm64 at the application's minimum API. */
+    val androidClang: File get() = ndkBin.resolve("aarch64-linux-android$minSdk-clang")
+
+    /** What Cargo and the cc crate need to build for aarch64-linux-android. */
+    val androidCargoEnvironment: Map<String, String> get() = mapOf(
+        "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" to androidClang.absolutePath,
+        "CC_aarch64_linux_android" to androidClang.absolutePath,
+        "AR_aarch64_linux_android" to ndkBin.resolve("llvm-ar").absolutePath,
+    )
+
+    /** The directories of go, cargo, npx (when present) and CMake ahead of the build PATH. */
+    val searchPath: String by lazy {
+        val tools = listOf(go, cargo) + listOfNotNull(find("npx")) + cmake.path
+        val ambient = parameters.ambientPath.get()
+        (tools.map { File(it).parent } + listOf(ambient).filter { it.isNotEmpty() })
+            .distinct().joinToString(File.pathSeparator)
+    }
+
+    private fun resolve(name: String): String = find(name) ?: throw GradleException(
+        "未找到 $name：local.properties 的 $name.bin、构建 PATH 与登录 shell 都没有可执行文件。" +
+            "从 Finder 启动的 IDE 看不到 Homebrew/rustup 的目录，可在 local.properties 写 " +
+            "$name.bin=/绝对路径。",
+    )
+
+    private fun find(name: String): String? {
+        parameters.localProperties.get()["$name.bin"]?.takeIf { it.isNotBlank() }?.let { declared ->
+            val binary = File(declared)
+            if (!binary.canExecute()) throw GradleException("$name.bin 不是可执行的 $name：$declared")
+            return binary.absolutePath
+        }
+        val names = if (File.separatorChar ==
+            '\\'
+        ) {
+            listOf("$name.exe", "$name.bat")
+        } else {
+            listOf(name)
+        }
+        for (directory in parameters.ambientPath.get().split(File.pathSeparator)) {
+            if (directory.isEmpty()) continue
+            for (candidate in names) {
+                val binary = File(directory, candidate)
+                if (binary.canExecute()) return binary.absolutePath
+            }
+        }
+        val shell =
+            listOf("/bin/zsh", "/bin/sh").firstOrNull { File(it).canExecute() } ?: return null
+        val output = ByteArrayOutputStream()
+        execOperations.exec {
+            commandLine(shell, "-lc", "command -v $name")
+            standardOutput = output
+            isIgnoreExitValue = true
+        }
+        return output.toString().lineSequence().map { it.trim() }
+            .lastOrNull { it.startsWith("/") && File(it).canExecute() }
+    }
+
+    companion object {
+        /** Points a task's toolchain property at the shared service and declares the use. */
+        fun attach(task: Task, property: Property<Toolchain>) {
+            val service = register(task.project)
+            property.set(service)
+            task.usesService(service)
+        }
+
+        /** The build's single instance; every project and task type obtains it here. */
+        fun register(project: Project): Provider<Toolchain> =
+            project.gradle.sharedServices.registerIfAbsent(
+                "rosettaToolchain",
+                Toolchain::class.java,
+            ) {
+                val root = project.rootDir
+                val properties = java.util.Properties()
+                root.resolve("local.properties").takeIf { it.isFile }
+                    ?.reader()?.use { properties.load(it) }
+                val providers = project.providers
+                parameters.localProperties.set(
+                    properties.stringPropertyNames().associateWith(properties::getProperty),
+                )
+                parameters.ambientPath.set(providers.environmentVariable("PATH").orElse(""))
+                parameters.androidHome.set(providers.environmentVariable("ANDROID_HOME"))
+                parameters.ndkVersion.set(providers.gradleProperty("ndkVersion"))
+                parameters.cmakeVersion.set(providers.gradleProperty("cmakeVersion"))
+                parameters.minSdk.set(providers.gradleProperty("androidMinSdk"))
+            }
+    }
+}

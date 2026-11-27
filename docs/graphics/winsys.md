@@ -30,7 +30,7 @@ Release 的 gfxstream guest 使用 Bazel `opt`，Rust 使用 Cargo `release`。T
 构建需要项目指定的 NDK、SDK CMake、Bazel 和 Rust `aarch64-linux-android` 目标。在仓库根目录运行以下命令。
 
 ```sh
-./gradlew winsysAndroidRenderer
+./gradlew :winsys:androidRenderer
 ```
 
 输出为 `winsys/build/android-arm64/libgfxstream_backend.so`，供调用方的 Android 渲染服务链接。构建直接读取根配置的 `androidMinSdk`，当前为 26。Linux 客体库使用 glibc，单独打包。Android 端给上游 Bazel NDK 工具链指定同一 API 级别的头文件和链接库，产出 ELF 后按该级别逐个核对动态导入符号及其版本，包含弱符号。[项目配置](../../gradle.properties) · [宿主构建](../../winsys/native/android/renderer.cmake)

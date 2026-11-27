@@ -6,7 +6,7 @@
 
 ## 制备与运行
 
-需要 Zig、ar、adb，以及已安装的 debug 产品。先运行 `./gradlew :core:buildXta64Payload` 生成产品运行库，再下载 Debian 的 [box64_0.4.3-3+dfsg-1_arm64.deb](https://deb.debian.org/debian/pool/main/b/box64/box64_0.4.3-3%2Bdfsg-1_arm64.deb)，构建命令按其中固定的 SHA-256 校验。两个命令都不会修改或安装 APK。
+需要 Zig、ar、adb，以及已安装的 debug 产品。先运行 `./gradlew :xta64:payload` 生成产品运行库，再下载 Debian 的 [box64_0.4.3-3+dfsg-1_arm64.deb](https://deb.debian.org/debian/pool/main/b/box64/box64_0.4.3-3%2Bdfsg-1_arm64.deb)，构建命令按其中固定的 SHA-256 校验。两个命令都不会修改或安装 APK。
 
 ```sh
 ./gradlew device --args='box64bench-build -box64-deb /path/to/box64_0.4.3-3+dfsg-1_arm64.deb'
