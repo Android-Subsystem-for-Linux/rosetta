@@ -25,7 +25,7 @@ flowchart TB
 
 | 目录 | 语言 | 职责 |
 |---|---|---|
-| `app/` | Kotlin | 界面、默认选择和业务流程；通过通用管理 AIDL 使用框架 |
+| `app/` | Kotlin | 应用界面与业务流程：内置 Arcane 容器镜像（由 `:app:buildArcaneImage` 从 `third_party/arcane` 构建）、通过 `ISupervisor`/`IEngine` 与 `docker.sock` 自动拉起 Arcane 容器并在全屏 WebView 中托管，经 `WebViewCompat.addWebMessageListener` 桥接引擎配置与镜像源探测；核心框架不感知 Arcane |
 | `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、RunscEdgeProvider、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（engine、sentry、executor）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝、[容器引擎](../engine/overview.md)与 Mac 上的 `runsc`、`pier` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |

@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF6200EE</color>
-    <color name="purple_700">#FF3700B3</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
-    <color name="black">#FF000000</color>
+    <color name="mascot_primary">#FFC2185B</color>
+    <color name="mascot_primary_dark">#FFFB639B</color>
+    <color name="mascot_primary_variant">#FFE24479</color>
+    <color name="mascot_accent">#FFEC972A</color>
+    <color name="mascot_background_light">#FFFBECEF</color>
+    <color name="mascot_foreground_light">#FF61354E</color>
+    <color name="mascot_background_dark">#FF241B2B</color>
+    <color name="mascot_foreground_dark">#FFFBECEF</color>
     <color name="white">#FFFFFFFF</color>
     <color name="mascot_splash_background">#FAD2E8</color>
     <color name="mascot_splash_navigation_bar">#241B2B</color>

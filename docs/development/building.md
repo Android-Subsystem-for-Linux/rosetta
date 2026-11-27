@@ -16,7 +16,8 @@
 | libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
 | CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 xta64、docker-init（tini）与 `./gradlew device` 的 PATH，Box64/tini 的 CMakeLists 与上游 CTest 也由它执行 |
 | Zig / patchelf | 构建 xta64 与 docker-init 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序，tini 用 Zig 的 aarch64 musl 工具链静态构建；xta64 链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
-| Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器 |
+| Node.js / npx | 构建 Arcane 前端时需要 | `:app:buildArcaneImage` 通过 `npx --yes pnpm@12.22.0` 构建 `third_party/arcane/frontend`；可执行文件先取 `local.properties` 的 `npx.bin`，缺失时按构建 PATH、登录 shell 发现 |
+| Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane 镜像不依赖宿主 Docker） |
 
 本机工具位置与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径：
 
@@ -37,7 +38,7 @@ git lfs install
 git lfs pull
 ```
 
-子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和 xta64 的兼容层源码，`tini` 是只读上游 `krallin/tini`（`v0.19.0`），用于构建 `docker-init`，`moby`、`buildkit`、`platforms` 与 `sys` 是 Docker Engine、BuildKit、平台匹配库与 mount 库的分支（见 [moby、buildkit、platforms 与 sys 分支](../engine/fork.md)）。xta64 只复用 Box64 的 `mainobj`，不构建解释器或 dynarec；原版 Box64 不参与 shim 的运行时。
+子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和 xta64 的兼容层源码，`tini` 是只读上游 `krallin/tini`（`v0.19.0`），用于构建 `docker-init`，`moby`、`buildkit`、`platforms` 与 `sys` 是 Docker Engine、BuildKit、平台匹配库与 mount 库的分支（见 [moby、buildkit、platforms 与 sys 分支](../engine/fork.md)），`arcane` 是容器管理界面 `getarcaneapp/arcane` 的分支（只定制前端主题、响应式布局与 Rosetta 设置页，后端原样编译为 linux/arm64 静态二进制并由 `:app:buildArcaneImage` 打包为 OCI 镜像进入 APK assets）。xta64 只复用 Box64 的 `mainobj`，不构建解释器或 dynarec；原版 Box64 不参与 shim 的运行时。
 
 ## 常用命令
 
@@ -116,6 +117,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 | `core/pkg/sentry/extensions/shim/abi_generated.go` | `:core:generateExecutionConstants` | `/dev/shim` 执行接口的尺寸、偏移与常量，由 `shim/tools/xta64-bindings go` 从契约源生成 |
 | 树外 Sentry 包的 `*_state_autogen.go` | `:core:generateStateify` | checkpoint/restore 的保存代码，由 `tools/stateify` 按 gVisor `go_library` 的分组规则生成；生成器固定在 `tools/stateify/go.mod` 的分支基线 |
 | `core/assets/files/` | `:core:buildXta64Payload` | `xta64/boot` 与 A64 glibc 运行库 |
+| `app/build/generated/arcaneAssets/` | `:app:buildArcaneImage` | 内置 Arcane `linux/arm64` OCI 镜像包（`arcane-image.tar`）与清单（`arcane-image.json`），随 APK assets 打包 |
 | Cargo `OUT_DIR` 里的 `hosted_arm64.rs` | `shim/build.rs` | systrap 的 Go ABI 布局常量，由 `shim/tools/hosted-abi` 生成 |
 
 `sabi/src/lib.rs` 定义 `/dev/shim` 的执行接口。shim、xta64 与绑定生成器通过 Cargo 依赖 `sabi`，C 头文件与 Go 常量来自同一契约。systrap 副本里的 `*_state_autogen.go` 与 sighandler 二进制是上游 go 分支的生成文件，随副本提交，不由本仓库重新生成。其余构建输出位于各模块 `build/`、Cargo `target/` 等目录；生成代码不手改。入口见[Protobuf 生成](protobuf.md)与 [shim 工具](../../shim/tools/README.md)。

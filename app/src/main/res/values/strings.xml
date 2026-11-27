@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">Rosetta</string>
+    <string name="status_starting_engine">Starting Rosetta engine…</string>
+    <string name="status_loading_image">Loading Arcane UI image (first launch)…</string>
+    <string name="status_starting_dashboard">Starting Arcane dashboard…</string>
+    <string name="status_signing_in">Signing in…</string>
+    <string name="status_startup_failed">Startup failed: %1$s</string>
+    <string name="action_retry">Retry</string>
 </resources>

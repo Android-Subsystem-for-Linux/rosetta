@@ -6,7 +6,6 @@ plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.jetbrains.kotlin.jvm) apply false
-    alias(libs.plugins.kotlin.compose.compiler) apply false
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.ksp) apply false
     alias(libs.plugins.protobuf) apply false
@@ -66,11 +65,14 @@ if (!cmakeBin.resolve("ninja").canExecute()) throw GradleException("缺少 SDK C
 
 val goBin = resolveTool("go")
 val cargoBin = resolveTool("cargo")
+val npxBin = resolveTool("npx")
 val ambientPath = providers.environmentVariable("PATH").orNull.orEmpty()
 extra["goBin"] = goBin
 extra["cargoBin"] = cargoBin
+extra["npxBin"] = npxBin
 extra["cmakeBin"] = cmakeBin.resolve("cmake").absolutePath
-val toolPath = listOf(File(goBin).parent, File(cargoBin).parent, cmakeBin.path).distinct()
+val toolPath = listOf(File(goBin).parent, File(cargoBin).parent, File(npxBin).parent, cmakeBin.path)
+    .distinct()
     .joinToString(File.pathSeparator) +
     if (ambientPath.isEmpty()) "" else File.pathSeparator + ambientPath
 extra["toolPath"] = toolPath

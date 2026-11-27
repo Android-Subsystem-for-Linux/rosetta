@@ -7,7 +7,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Paths
 
-/** App 提供控制台示例的 rootfs;框架不安装或改写其中的程序。 */
+/** Instrumentation fixture rootfs built from the bundled busybox binary. */
 object RootfsManager {
     private val exampleDirectories = listOf("bin", "etc", "proc", "sys", "dev/pts", "tmp")
     private val exampleFiles = listOf(
@@ -25,7 +25,7 @@ object RootfsManager {
     fun location(context: Context): File = File(context.filesDir, "rootfs")
 
     /**
-     * 写入控制台示例的 busybox、applet 链接与基础目录;已存在的文件保留调用方提供的内容。
+     * 写入测试示例的 busybox、applet 链接与基础目录;已存在的文件保留调用方提供的内容。
      *
      * decorfs 直接以宿主 mode 作为 guest mode,busybox 需要 0755 才能被 guest 非属主用户执行;
      * 文件位于 App 私有目录内,内容是 APK 自带的公开程序。

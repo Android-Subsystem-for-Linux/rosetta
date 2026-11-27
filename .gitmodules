@@ -27,3 +27,7 @@
 	path = third_party/buildkit
 	url = https://github.com/LukeXeon/buildkit.git
 	branch = rosetta
+[submodule "third_party/arcane"]
+	path = third_party/arcane
+	url = https://github.com/LukeXeon/arcane.git
+	branch = rosetta

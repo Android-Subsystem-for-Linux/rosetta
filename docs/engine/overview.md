@@ -44,7 +44,7 @@ engine 的状态在 `<dataDir>/engine/`。`files/` 是容器看到的宿主数�
 
 | 路径 | 内容 |
 |---|---|
-| `daemon.json` | 用户的 daemon 配置，首次启动写入 `{}`，之后不覆盖。`registry-mirrors`、`insecure-registries` 等支持上游的 live reload：向 engine 进程发 SIGHUP 后生效 |
+| `daemon.json` | 用户的 daemon 配置，首次启动写入 `{}`，之后不覆盖。`IEngine.readConfig`/`updateConfig` 提供校验、原子写入并向 engine 进程发 SIGHUP 热重载（`registry-mirrors`、`insecure-registries` 等）；`IEngine.probeRegistry` 在 engine 进程内分步探测镜像源连通性（DNS/TCP/TLS/`/v2/`/鉴权/manifest） |
 | `containerd.d/00-rosetta.toml` | 每次启动重写的 containerd 配置片段：要求 task 运行时、differ `rosetta` 与 overlayfs snapshotter 加载成功，diff 服务默认用 `rosetta`；dockerd 先合并它再合并用户配置 |
 | `docker/` | data-root：containerd 的 content store、bolt 元数据与 snapshot 层目录 |
 | `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd 的 socket 与插件状态、checkpoint 与临时目录（`XDG_RUNTIME_DIR` 指向 `run/`、`TMPDIR` 指向 `run/tmp/`），以及每次启动写入的 [engine 网络的 resolv.conf](#内嵌-dns) |
