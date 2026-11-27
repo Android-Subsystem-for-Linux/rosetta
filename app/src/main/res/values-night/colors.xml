@@ -1,0 +1,4 @@
+<resources>
+    <color name="launch_step_complete">#8BDCAF</color>
+    <color name="launch_step_check">#173D2B</color>
+</resources>

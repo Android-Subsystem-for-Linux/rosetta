@@ -34,6 +34,7 @@ var commands = map[string]command{
 	"box64-suite": {"the official Box64 tests of a manifest through hosted runs", runBox64Suite},
 	"go":          {"core Go package tests on the device", runGoTests},
 	"runsc":       {"Mac runsc integration tests against the installed APK", runRunscTests},
+	"instrument":  {"run a JUnit class or method from the installed Android test APK", runInstrumentation},
 	"probes":      {"build the tests/upstream guest instruction probes; no device", runUpstreamProbes},
 	"upstream":    {"the original gVisor syscall tests through the installed APK and runsc", runUpstream},
 	"upstream-build": {"build the original gVisor syscall tests in a Linux container; no device",

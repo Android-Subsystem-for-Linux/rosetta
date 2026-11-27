@@ -1,5 +1,6 @@
 package com.github.rosetta.app
 
+import android.annotation.SuppressLint
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
@@ -25,6 +26,7 @@ class RosettaWebBridge(
     private val scope: CoroutineScope,
     private val engine: IEngine,
     private val docker: DockerSocketClient,
+    private val onFirstPage: (JsonObject) -> Unit,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -43,15 +45,18 @@ class RosettaWebBridge(
         }
     }
 
+    @SuppressLint("RequiresFeature") // attach checks WEB_MESSAGE_LISTENER before registration.
     private fun handleMessage(message: WebMessageCompat, replyProxy: JavaScriptReplyProxy) {
         val raw = message.data ?: return
+        val request = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+        val method = (request["method"] as? JsonPrimitive)?.content ?: return
+        val params = request["params"] as? JsonObject
+        if (method == "firstPage") {
+            onFirstPage(params ?: JsonObject(emptyMap()))
+            return
+        }
+        val id = (request["id"] as? JsonPrimitive)?.content ?: return
         scope.launch(Dispatchers.IO) {
-            val request = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-                ?: return@launch
-            val id = request["id"]?.jsonPrimitive?.content ?: return@launch
-            val method = request["method"]?.jsonPrimitive?.content.orEmpty()
-            val params = request["params"] as? JsonObject
-
             val response = try {
                 val result = dispatch(method, params)
                 buildJsonObject {
@@ -67,9 +72,7 @@ class RosettaWebBridge(
                 }
             }
             withContext(Dispatchers.Main) {
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                    replyProxy.postMessage(response.toString())
-                }
+                replyProxy.postMessage(response.toString())
             }
         }
     }

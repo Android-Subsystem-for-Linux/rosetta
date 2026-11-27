@@ -55,6 +55,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | 提交 | 内容 | 原因 |
 |---|---|---|
 | `frontend: add Rosetta mascot theme, responsive layout, and settings page` | 为前端接入 Rosetta 吉祥物主题、移动端响应式布局与嵌入式设置页 | 适配 Android WebView 竖屏展示与 App 内嵌容器管理入口 |
+| `frontend: report the first interactive page to the Android host` | 容器列表、登录提示或首屏错误在挂载后通过本机网页桥报告一次 | 让 Android 在网页可操作、首帧可绘制时执行[启动转场](../development/splash-screen.md) |
 | `backend: clear stale local SQLite actor leases and accelerate startup` | 启动前在确认 loopback UDP 端口未占用后清理本地 SQLite 中同地址的过期 Francis 宿主租约；HTTP 监听提前到调度器初始化之前；卷清理异步化、工作流根扫描合并为单次、跳过未变化或禁用任务的 actor 激活、只读 SQLite 连接去掉写 PRAGMA、存在本地用户时跳过无用的 Argon2id 占位哈希 | 进程被系统强杀（如 MIUI SwipeUpClean）后旧租约最长阻塞 150 秒；并发与串行启动开销使冷启动耗时过长 |
 
 ## 升级

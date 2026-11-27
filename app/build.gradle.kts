@@ -144,6 +144,8 @@ abstract class GenerateSplashPortraits : DefaultTask() {
 
     @TaskAction
     fun generate() {
+        val output = resourceDirectory.get().asFile
+        output.deleteRecursively()
         var level = ImageIO.read(portrait.get().asFile)
         val sizes = listOf(
             "xxxhdpi" to 1152,
@@ -155,7 +157,7 @@ abstract class GenerateSplashPortraits : DefaultTask() {
         )
         for ((density, size) in sizes) {
             while (level.width / 2 >= size) level = resize(level, level.width / 2)
-            val file = resourceDirectory.file("drawable-$density/mascot_splash.png").get().asFile
+            val file = output.resolve("drawable-$density/mascot_splash_still.png")
             file.parentFile.mkdirs()
             ImageIO.write(resize(level, size), "png", file)
         }

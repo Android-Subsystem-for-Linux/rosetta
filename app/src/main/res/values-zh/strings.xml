@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Rosetta</string>
+    <string name="containers">容器</string>
+    <string name="status_starting_engine">正在连接本机引擎</string>
+    <string name="status_loading_image">正在导入内置管理界面</string>
+    <string name="status_image_hint">镜像保存在本机，后续启动可复用。</string>
+    <string name="status_starting_dashboard">正在启动管理界面</string>
+    <string name="status_signing_in">正在登录管理界面</string>
+    <string name="status_opening_page">正在打开容器页</string>
+    <string name="status_startup_failed">容器页未能打开</string>
+    <string name="status_failed_stage">出错的步骤：%1$s</string>
+    <string name="engine_connected">引擎已连接</string>
+    <string name="image_imported">镜像已导入</string>
+    <string name="dashboard_started">管理界面已启动</string>
+    <string name="session_ready">已登录</string>
+    <string name="action_retry">重试</string>
+</resources>

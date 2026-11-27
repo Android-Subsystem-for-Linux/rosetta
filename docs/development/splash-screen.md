@@ -2,16 +2,21 @@
 
 [文档目录](../README.md) · [构建](building.md) · [安装](../guide/running.md#1-构建与安装)
 
-App 使用 AndroidX SplashScreen，在系统启动窗口中显示角色图案；首页可绘制即进入 Compose 控制台，不等待图标动画播完，也不增加独立启动 Activity 或 Supervisor 就绪条件。
+打开 App 时，Android 显示角色图案，MainActivity 同时准备本机 Arcane 服务和 WebView。容器页挂载首批列表或空状态、绑定交互后通知 Android。WebView 确认这帧可绘制，启动界面才把画面、触控和焦点交给它。
 
 ## 启动契约
 
 ```mermaid
-flowchart LR
-    Launcher["Launcher / 冷启动与温启动"] --> Starting["MainActivity<br/>Theme.Rosetta.Starting"]
-    Starting --> Install["installSplashScreen()<br/>super.onCreate() 之前"]
-    Install --> Exit["首页已可绘制<br/>首帧后移除启动窗口"]
-    Exit --> Console["Theme.Rosetta 控制台"]
+flowchart TD
+    A["启动 MainActivity"] --> B["系统角色动画 → 同位静帧与启动面板"]
+    A --> C["连接引擎 → 按需导入镜像 → 启动管理界面 → 登录"]
+    A --> W["创建 WebView，附着在启动界面下面"]
+    C --> D["打开 /containers"]
+    W --> D
+    D --> E["Svelte 挂载当前环境的列表或空状态"]
+    E --> F["本机网页桥通知 → 应用安全区 → WebView 确认可绘制"]
+    F --> G["揭开真实页面"]
+    B --> G
 ```
 
 依赖版本以 [版本目录](../../gradle/libs.versions.toml) 的 `coreSplashscreen` 为准。启动主题只设在 `MainActivity`，Application 与 Worker、Supervisor 继续使用原主题，运行框架不依赖启动图案。
@@ -23,9 +28,16 @@ flowchart LR
 | API 26–30 | AndroidX 兼容启动窗口显示静态图标。系统按屏幕密度选择 PNG，画面取自 AVD 的眨眼比耶姿态 |
 | 构图 | 288 × 288 dp 画布，系统安全圆直径 192 dp。人物圆在 1024 × 1024 视口内的圆心为 (512, 512)，半径为 338，实际直径约 190.1 dp |
 | 浅色／深色 | 人物圆外的窗口背景统一为浅粉色 `#FAD2E8`。状态栏使用深色图标。API 27+ 导航栏同为浅粉色并使用深色按钮，API 26 为浅色按钮保留深色导航栏 |
-| 结束 | 首页可绘制后随首帧移除；不等待图标动画、容器或服务，静态图不额外停留 |
+| 系统图案交接 | AndroidX 的退出回调保留本次系统图标，清除退出层背景，让下方的准备面板可见。页面仍在准备时继续播放本次角色动作，结束时直接对系统图标与同源静帧做 100 ms 交叉淡变，完成后移除系统层。静帧对齐系统图标中心并使用完整 288 dp 画布 |
+| 系统栏 | 内容绘制到透明系统栏后方。导航栏关闭系统对比度底色，图标明暗随角色底色、面板和真实网页切换。网页的浮动按钮保留手势与显示切口安全区 |
 
-`windowSplashScreenAnimationDuration` 只描述图标动画自身的时长。App 不注册退出动画回调，也不计算剩余播放时间：首帧绘制完成即移除启动窗口，动画未播完时按实际绘制时间截断。返回前台且无需新建启动窗口时，不重播。
+Redmi sunstone 的 Android 14 系统构建 `OS2.0.6.0.UMQCNXM` 在转交动画图层时发生过 SystemUI 空指针崩溃。该构建用 `setKeepOnScreenCondition` 在会话准备期间显示系统角色，最迟在启动面板需要出现时放行，由系统自行退出并接到同尺寸静帧。Android 只有在应用接管退出动画时才请求复制启动窗口。[Android 14 的启动窗口交接条件](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-14.0.0_r1/services/core/java/com/android/server/wm/ActivityRecord.java#L2676-L2687)
+
+初始化持续 900 ms 后，底部露出「容器」面板。金色钥匙在当前步骤旁轻摆，实际进度推进时沿竖线移到下一行。已经完成的步骤原位变为绿底勾选标记。只有本地缺少内置镜像时出现导入说明。失败时原位直接显示出错步骤、原始原因和重试按钮。引擎或登录失败重新准备服务。已取得会话后的网页错误只重开网页。返回仍在运行的界面保留页面和滚动位置。
+
+容器页就绪由当前环境的真实查询结果驱动。登录提示可以单独接手，首屏路由错误、主文档错误或打开网页后 45 秒仍未得到可绘制首帧，都会结束等待。Android 通过已有的本机来源、主文档网页桥接收通知，先写入系统栏与折叠屏安全区，再读取网页标题位置并等待 `postVisualStateCallback`。引擎栏的 CPU 和内存采样独立更新。
+
+竖屏紧凑布局以真实标题的位置为终点，面板和网页一起上移 190 ms，最后 90 ms 显出引擎栏。首页先就绪时直接用 140 ms 淡入。宽屏、分隔铰链、标题语言不同和登录提示也使用淡入。网页减少动效时用 80 ms 淡变，系统关闭动画时直接切换。
 
 ## 发布素材与 LFS
 
@@ -38,7 +50,7 @@ flowchart LR
 | `app/src/main/res/drawable-anydpi-v31/mascot_splash.xml`、`app/src/main/res/animator-v31/`、`app/src/main/res/interpolator-v31/` | 动画入口、109 个目标、106 份 animator 和袖口共用的回弹曲线 | 合计约 96.5 KiB |
 | `app/src/main/res/color/mascot_splash_gradient_*.xml` | 164 份动画渐变定义 | 合计约 62.2 KiB |
 
-Gradle 按完整画布用预乘透明度逐级缩小静帧，生成 ldpi 至 xxxhdpi 六种标准密度的 PNG。缩放保留 288 dp 画布的透明边距，六档资源在通用 debug APK 中合计约 1.44 MiB。API 31+ 通过同名的 `anydpi-v31` 资源优先选择动画。
+Gradle 按完整画布用预乘透明度逐级缩小静帧，生成 ldpi 至 xxxhdpi 六种标准密度的 `mascot_splash_still` PNG。缩放保留 288 dp 画布的透明边距。系统图标在 API 26–30 引用这组静帧，API 31+ 优先选用 `anydpi-v31` 动画，App 内同位接续始终使用这组静帧。
 
 ### 动画图层
 
@@ -72,7 +84,7 @@ Git LFS 的安装与拉取见[构建环境](building.md#环境)，CI checkout �
 
 同一设备每轮新建进程，从打开 AVD 资源到矢量和动画轨道就绪，4 轮中位数为 309 ms。让 Android 渲染线程独立播放，5 轮首秒取得 17 至 18 个不同画面。这台真机的产品启动主题显示静态肖像。
 
-Android 15（API 35）Pixel 9a 模拟器上，同一动画在独立硬件表面自然播放，5 轮首秒取得 45 至 49 个不同画面。在系统创建的冷启动窗口中，测试 Activity 延后首页首帧以观察完整动画。用 Perfetto 对应图标图层和实际显示帧，排除丢弃帧与窗口转场，从图标首帧呈现起计一秒。6 轮分别呈现 33、27、33、32、31、32 帧，中位数为 32，最长的两帧间隔为 229 ms。正式 App 在首页就绪时立即结束启动窗口。
+Android 15（API 35）Pixel 9a 模拟器上，同一动画在独立硬件表面自然播放，5 轮首秒取得 45 至 49 个不同画面。在系统创建的冷启动窗口中，测试 Activity 延后首页首帧以观察完整动画。用 Perfetto 对应图标图层和实际显示帧，排除丢弃帧与窗口转场，从图标首帧呈现起计一秒。6 轮分别呈现 33、27、33、32、31、32 帧，中位数为 32，最长的两帧间隔为 229 ms。
 
 ## 官方接口
 

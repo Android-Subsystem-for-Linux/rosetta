@@ -1,59 +1,57 @@
 package com.github.rosetta.app
 
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
-import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /** Hosts the bundled Arcane web dashboard inside a full-screen edge-to-edge WebView. */
 class MainActivity : ComponentActivity() {
     private lateinit var rootContainer: FrameLayout
-    private lateinit var webView: WebView
-    private lateinit var loadingOverlay: LinearLayout
-    private lateinit var progressBar: ProgressBar
-    private lateinit var statusView: TextView
-    private lateinit var retryButton: MaterialButton
+    private var launchScreen: DashboardLaunchView? = null
+    private var page: ArcanePage? = null
 
     private var session: ArcaneBootstrap.Session? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var lastInsetCssVars: Map<String, String> = emptyMap()
     private var lastHingeCssVars: Map<String, String> = emptyMap()
     private var lastPosture: String = "flat"
-    private var pageLoaded = false
+    private var systemInsets = Insets.NONE
+    private var separatingHinge: Rect? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -64,23 +62,31 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        updateSystemBarAppearance()
+        val transparent = SystemBarStyle.dark(Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = transparent, navigationBarStyle = transparent)
+        updateBars(lightStatus = true, lightNavigation = true)
 
-        buildViews()
+        rootContainer =
+            FrameLayout(this).apply { setBackgroundResource(R.color.mascot_splash_background) }
+        val opening =
+            DashboardLaunchView(this, pageColor(), {
+                updateBars(true, !isNightMode())
+            }, ::startBootstrap)
+        launchScreen = opening
+        rootContainer.addView(opening)
         setContentView(rootContainer)
-        configureWebView()
+        // This SystemUI build can fail in onCopied() before it delivers the animated surface.
+        if (Build.FINGERPRINT == SYSTEM_OWNED_SPLASH_BUILD) {
+            splash.setKeepOnScreenCondition { session == null && opening.waitingForPanel }
+        } else {
+            splash.setOnExitAnimationListener(opening::takeSystemSplash)
+        }
         observeInsets()
         observeFoldableLayout()
         registerBackNavigation()
         startBootstrap()
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        updateSystemBarAppearance()
     }
 
     override fun onDestroy() {
@@ -88,71 +94,29 @@ class MainActivity : ComponentActivity() {
         fileChooserCallback = null
         session?.close()
         session = null
-        webView.destroy()
+        discardPage()
         super.onDestroy()
     }
 
-    private fun buildViews() {
-        val isNight = isNightMode()
-        val bgColor = ContextCompat.getColor(
-            this,
-            if (isNight) R.color.mascot_background_dark else R.color.mascot_background_light,
-        )
-        val fgColor = ContextCompat.getColor(
-            this,
-            if (isNight) R.color.mascot_foreground_dark else R.color.mascot_foreground_light,
-        )
+    private fun pageColor() = getColor(
+        if (isNightMode()) R.color.mascot_background_dark else R.color.mascot_background_light,
+    )
 
-        rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(bgColor)
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
+    private fun discardPage() {
+        page?.view?.let {
+            rootContainer.removeView(it)
+            it.destroy()
         }
-        webView = WebView(this).apply {
-            setBackgroundColor(bgColor)
-            visibility = View.INVISIBLE
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-        }
-
-        val pad = dpToPx(24)
-        progressBar = ProgressBar(this)
-        statusView = TextView(this).apply {
-            setTextColor(fgColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            gravity = Gravity.CENTER
-            text = getString(R.string.app_name)
-            setPadding(0, dpToPx(16), 0, dpToPx(16))
-        }
-        retryButton = MaterialButton(this).apply {
-            setText(R.string.action_retry)
-            isVisible = false
-            setOnClickListener { startBootstrap() }
-        }
-        loadingOverlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(bgColor)
-            setPadding(pad, pad, pad, pad)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            addView(progressBar)
-            addView(statusView)
-            addView(retryButton)
-        }
-
-        rootContainer.addView(webView)
-        rootContainer.addView(loadingOverlay)
+        page = null
     }
 
     @SuppressLint("SetJavaScriptEnabled") // Arcane's Svelte SPA requires JS on loopback origin.
-    private fun configureWebView() {
+    private fun createPage(): ArcanePage {
+        val webView = WebView(this)
+        val document = ArcanePage(webView, ::viewportScript)
+        webView.setBackgroundColor(pageColor())
+        webView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        webView.isFocusable = false
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
@@ -165,29 +129,7 @@ class MainActivity : ComponentActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = false
         }
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView,
-                request: WebResourceRequest,
-            ): Boolean {
-                val url = request.url
-                if (url.toString().startsWith(ArcaneBootstrap.ARCANE_ORIGIN)) return false
-                if (url.scheme == "http" || url.scheme == "https") {
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, url)) }
-                    return true
-                }
-                return false
-            }
-
-            override fun onPageFinished(view: WebView, url: String) {
-                pageLoaded = true
-                applyCssVariables()
-                if (loadingOverlay.isVisible) {
-                    webView.isVisible = true
-                    loadingOverlay.isVisible = false
-                }
-            }
-        }
+        webView.webViewClient = document
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
                 view: WebView,
@@ -206,33 +148,57 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        rootContainer.addView(webView, 0)
+        page = document
+        return document
     }
 
     private fun startBootstrap() {
-        retryButton.isVisible = false
-        progressBar.isVisible = true
-        loadingOverlay.isVisible = true
-        statusView.setText(R.string.status_starting_engine)
-
+        val opening = checkNotNull(launchScreen)
+        opening.begin(
+            if (session ==
+                null
+            ) {
+                R.string.status_starting_engine
+            } else {
+                R.string.status_opening_page
+            },
+        )
         lifecycleScope.launch {
             try {
-                session?.close()
-                session = null
-                val ready = ArcaneBootstrap(this@MainActivity).ensureReady { messageRes ->
-                    runOnUiThread { statusView.setText(messageRes) }
+                val (document, ready) = coroutineScope {
+                    val binding = async(start = CoroutineStart.UNDISPATCHED) {
+                        session ?: ArcaneBootstrap(this@MainActivity).ensureReady { label ->
+                            runOnUiThread { opening.stage(label) }
+                        }.also { session = it }
+                    }
+                    createPage() to binding.await()
                 }
-                session = ready
-                RosettaWebBridge(lifecycleScope, ready.engine, ready.docker)
-                    .attach(webView, ready.origin)
-                webView.loadUrl(ready.landingUrl)
-            } catch (error: Throwable) {
-                Log.e(TAG, "Arcane bootstrap failed", error)
-                progressBar.isVisible = false
-                retryButton.isVisible = true
-                statusView.text = getString(
-                    R.string.status_startup_failed,
-                    error.message ?: error.javaClass.simpleName,
-                )
+                opening.stage(R.string.status_opening_page)
+                RosettaWebBridge(lifecycleScope, ready.engine, ready.docker, document::pageReported)
+                    .attach(document.view, ready.origin)
+                val frame = document.open(ready.landingUrl)
+                opening.handOff(document.view, frame, { updateBars(!frame.dark, !frame.dark) }) {
+                    rootContainer.removeView(opening)
+                    launchScreen = null
+                    document.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    document.view.isFocusableInTouchMode = true
+                    if (frame.containers &&
+                        getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
+                    ) {
+                        document.view.requestFocus()
+                        document.view.evaluateJavascript(FOCUS_TITLE, null)
+                    }
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException &&
+                    error !is TimeoutCancellationException
+                ) {
+                    throw error
+                }
+                Log.e(TAG, "Dashboard launch failed", error)
+                discardPage()
+                opening.failed(error)
             }
         }
     }
@@ -249,7 +215,9 @@ class MainActivity : ComponentActivity() {
                 "--rosetta-inset-left" to "${bars.left / density}px",
                 "--rosetta-inset-right" to "${bars.right / density}px",
             )
-            applyCssVariables()
+            systemInsets = bars
+            launchScreen?.setSafeArea(bars, separatingHinge)
+            page?.updateViewport()
             insets
         }
     }
@@ -289,21 +257,17 @@ class MainActivity : ComponentActivity() {
                 "--rosetta-hinge-height" to "0px",
             )
         }
-        applyCssVariables()
+        separatingHinge = fold?.takeIf { it.isSeparating }?.bounds
+        launchScreen?.setSafeArea(systemInsets, separatingHinge)
+        page?.updateViewport()
     }
 
-    private fun applyCssVariables() {
-        if (!pageLoaded) return
-        val vars = lastInsetCssVars + lastHingeCssVars
-        val script = buildString {
-            append("(function(){var r=document.documentElement;")
-            for ((name, value) in vars) {
-                append("r.style.setProperty('$name','$value');")
-            }
-            append("r.setAttribute('data-rosetta-posture','$lastPosture');")
-            append("})();")
+    private fun viewportScript() = buildString {
+        append("const r=document.documentElement;")
+        for ((name, value) in lastInsetCssVars + lastHingeCssVars) {
+            append("r.style.setProperty('$name','$value');")
         }
-        webView.evaluateJavascript(script, null)
+        append("r.setAttribute('data-rosetta-posture','$lastPosture');")
     }
 
     private fun registerBackNavigation() {
@@ -311,7 +275,8 @@ class MainActivity : ComponentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (webView.canGoBack()) {
+                    val webView = page?.view
+                    if (launchScreen == null && webView != null && webView.canGoBack()) {
                         webView.goBack()
                     } else {
                         isEnabled = false
@@ -323,20 +288,21 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun updateSystemBarAppearance() {
+    private fun updateBars(lightStatus: Boolean, lightNavigation: Boolean) {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        val lightIcons = !isNightMode()
-        controller.isAppearanceLightStatusBars = lightIcons
-        controller.isAppearanceLightNavigationBars = lightIcons
+        controller.isAppearanceLightStatusBars = lightStatus
+        controller.isAppearanceLightNavigationBars = lightNavigation
     }
 
     private fun isNightMode(): Boolean =
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
-
     private companion object {
         const val TAG = "MainActivity"
+        const val SYSTEM_OWNED_SPLASH_BUILD =
+            "Redmi/sunstone/sunstone:14/UKQ1.240624.001/OS2.0.6.0.UMQCNXM:user/release-keys"
+        const val FOCUS_TITLE =
+            "(()=>{const h=document.querySelector('main h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true});}})()"
     }
 }

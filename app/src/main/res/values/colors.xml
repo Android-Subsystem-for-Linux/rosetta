@@ -4,6 +4,8 @@
     <color name="mascot_primary_dark">#FFFB639B</color>
     <color name="mascot_primary_variant">#FFE24479</color>
     <color name="mascot_accent">#FFEC972A</color>
+    <color name="launch_step_complete">#267951</color>
+    <color name="launch_step_check">#FFFFFF</color>
     <color name="mascot_background_light">#FFFBECEF</color>
     <color name="mascot_foreground_light">#FF61354E</color>
     <color name="mascot_background_dark">#FF241B2B</color>

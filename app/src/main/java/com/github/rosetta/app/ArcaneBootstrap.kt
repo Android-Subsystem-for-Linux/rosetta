@@ -54,37 +54,33 @@ class ArcaneBootstrap(private val context: Context) {
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun ensureReady(onStatus: (Int) -> Unit): Session = withContext(Dispatchers.IO) {
-        onStatus(R.string.status_starting_engine)
-        val (supervisor, unbind) = bindSupervisor()
-        try {
-            val engine = awaitEngine(supervisor)
-            val socketPath = engine.socketPath()
-            val docker = DockerSocketClient(socketPath)
-            awaitDockerPing(docker)
-            ensureLoopbackDefaultIp(engine)
+    suspend fun ensureReady(onStatus: (Int) -> Unit): Session {
+        var release: (() -> Unit)? = null
+        return try {
+            withContext(Dispatchers.IO) {
+                val (supervisor, unbind) = bindSupervisor()
+                release = unbind
+                val engine = awaitEngine(supervisor)
+                val socketPath = engine.socketPath()
+                val docker = DockerSocketClient(socketPath)
+                awaitDockerPing(docker)
+                ensureLoopbackDefaultIp(engine)
 
-            val bundled = readBundledImage()
-            ensureImageLoaded(docker, bundled, onStatus)
-            val secrets = ArcaneCredentials.loadOrCreate(appContext)
-            val projectsDir = ensureProjectsDir()
+                val bundled = readBundledImage()
+                ensureImageLoaded(docker, bundled, onStatus)
+                val secrets = ArcaneCredentials.loadOrCreate(appContext)
+                val projectsDir = ensureProjectsDir()
 
-            onStatus(R.string.status_starting_dashboard)
-            ensureArcaneContainer(docker, bundled.imageRef, socketPath, projectsDir, secrets)
-            awaitArcaneHealth(docker)
+                onStatus(R.string.status_starting_dashboard)
+                ensureArcaneContainer(docker, bundled.imageRef, socketPath, projectsDir, secrets)
+                awaitArcaneHealth(docker)
+                onStatus(R.string.status_signing_in)
+                ensureAuthenticated(secrets)
 
-            onStatus(R.string.status_signing_in)
-            ensureAuthenticated(secrets)
-
-            Session(
-                origin = ARCANE_ORIGIN,
-                landingUrl = "$ARCANE_ORIGIN/containers",
-                engine = engine,
-                docker = docker,
-                unbindAction = unbind,
-            )
+                Session(ARCANE_ORIGIN, "$ARCANE_ORIGIN/containers", engine, docker, unbind)
+            }
         } catch (error: Throwable) {
-            unbind()
+            release?.invoke()
             throw error
         }
     }
@@ -93,7 +89,6 @@ class ArcaneBootstrap(private val context: Context) {
         val intent = Intent(appContext, SupervisorService::class.java)
         appContext.startForegroundService(intent)
         val ready = CompletableDeferred<ISupervisor>()
-        var bound = false
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
                 ready.complete(ISupervisor.Stub.asInterface(service))
@@ -105,14 +100,10 @@ class ArcaneBootstrap(private val context: Context) {
                 }
             }
         }
-        bound = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-        check(bound) { "Failed to bind SupervisorService" }
-        val unbind = {
-            if (bound) {
-                bound = false
-                runCatching { appContext.unbindService(connection) }
-            }
+        check(appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+            "Failed to bind SupervisorService"
         }
+        val unbind = { appContext.unbindService(connection) }
         return try {
             withTimeout(ENGINE_TIMEOUT) { ready.await() } to unbind
         } catch (error: Throwable) {
@@ -167,6 +158,9 @@ class ArcaneBootstrap(private val context: Context) {
     ) {
         val inspect = docker.get("/images/${Uri.encode(bundled.imageRef)}/json")
         if (inspect.code == 200) return
+        check(inspect.code == 404) {
+            "Inspecting bundled image ${bundled.imageRef} failed (${inspect.code}): ${inspect.body}"
+        }
 
         onStatus(R.string.status_loading_image)
         val response = try {
