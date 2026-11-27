@@ -1,13 +1,20 @@
+# 打过补丁的依赖：组织内 fork 的 rosetta 分支，补丁系列见 docs/development/third-party.md。
+[submodule "third_party/arcane"]
+	path = third_party/arcane
+	url = https://github.com/Android-Subsystem-for-Linux/arcane.git
+	branch = rosetta
+[submodule "third_party/buildkit"]
+	path = third_party/buildkit
+	url = https://github.com/Android-Subsystem-for-Linux/buildkit.git
+	branch = rosetta
 [submodule "third_party/gvisor"]
 	path = third_party/gvisor
 	url = https://github.com/Android-Subsystem-for-Linux/gvisor.git
 	branch = rosetta
-[submodule "third_party/corrosion"]
-	path = third_party/corrosion
-	url = https://github.com/corrosion-rs/corrosion.git
-[submodule "third_party/box64"]
-	path = third_party/box64
-	url = https://github.com/ptitSeb/box64.git
+[submodule "third_party/mobileglues"]
+	path = third_party/mobileglues
+	url = https://github.com/Android-Subsystem-for-Linux/MobileGlues.git
+	branch = rosetta
 [submodule "third_party/moby"]
 	path = third_party/moby
 	url = https://github.com/Android-Subsystem-for-Linux/moby.git
@@ -20,14 +27,19 @@
 	path = third_party/sys
 	url = https://github.com/Android-Subsystem-for-Linux/sys.git
 	branch = rosetta
+# 原版上游，只读。
+[submodule "third_party/box64"]
+	path = third_party/box64
+	url = https://github.com/ptitSeb/box64.git
+[submodule "third_party/corrosion"]
+	path = third_party/corrosion
+	url = https://github.com/corrosion-rs/corrosion.git
+[submodule "third_party/gfxstream"]
+	path = third_party/gfxstream
+	url = https://github.com/google/gfxstream.git
 [submodule "third_party/tini"]
 	path = third_party/tini
 	url = https://github.com/krallin/tini.git
-[submodule "third_party/buildkit"]
-	path = third_party/buildkit
-	url = https://github.com/Android-Subsystem-for-Linux/buildkit.git
-	branch = rosetta
-[submodule "third_party/arcane"]
-	path = third_party/arcane
-	url = https://github.com/Android-Subsystem-for-Linux/arcane.git
-	branch = rosetta
+[submodule "third_party/vulkan-headers"]
+	path = third_party/vulkan-headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers.git

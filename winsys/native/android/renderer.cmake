@@ -8,12 +8,12 @@ set(winsys_android_api "${CMAKE_MATCH_1}")
 if(winsys_android_api LESS 26)
     message(FATAL_ERROR "Android hardware buffers require API 26 or later, got ${winsys_android_api}")
 endif()
-include("${CMAKE_CURRENT_LIST_DIR}/../archives.cmake")
-winsys_gfxstream_source(gfx)
+set(gfx "${winsys_third_party}/gfxstream")
 find_program(BAZEL NAMES bazelisk bazel REQUIRED)
 
 # The upstream MODULE uses the NDK rule's default API. Generate its official
 # SDK repository with the Android toolchain's actual minSdk, including its link stubs.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${gfx}/MODULE.bazel")
 file(STRINGS "${gfx}/MODULE.bazel" ndk_dependency REGEX "^bazel_dep\\(name = \"rules_android_ndk\",")
 set(ndk_config "${CMAKE_CURRENT_BINARY_DIR}/ndk-${winsys_android_api}")
 file(MAKE_DIRECTORY "${ndk_config}")
@@ -54,9 +54,10 @@ endif()
 get_filename_component(ndk_bin "${CMAKE_AR}" DIRECTORY)
 set(renderer "${CMAKE_CURRENT_BINARY_DIR}/libgfxstream_backend.so")
 configure_file("${CMAKE_CURRENT_LIST_DIR}/link.cmake.in" "${CMAKE_CURRENT_BINARY_DIR}/link-renderer.cmake" @ONLY)
-add_custom_command(OUTPUT "${renderer}"
+# gfxstream 源码在子模块里，每次构建都交给 Bazel 自己的增量判断。
+add_custom_target(winsys-android-renderer ALL
     COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_BINARY_DIR}/link-renderer.cmake"
-    DEPENDS ${archive} "${CMAKE_CURRENT_BINARY_DIR}/link-renderer.cmake" "${ndk_config}/MODULE.bazel"
+    DEPENDS ${archive}
+    BYPRODUCTS "${renderer}"
     WORKING_DIRECTORY "${gfx}" VERBATIM)
-add_custom_target(winsys-android-renderer ALL DEPENDS "${renderer}")
 install(FILES "${renderer}" DESTINATION "${CMAKE_INSTALL_LIBDIR}")

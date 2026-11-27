@@ -1,7 +1,7 @@
 option(WINSYS_BUILD_GFXSTREAM_WINDOW "Build the Linux guest encoder libraries and native-window companion" ON)
 if(WINSYS_BUILD_GFXSTREAM_WINDOW)
     find_program(BAZEL NAMES bazelisk bazel REQUIRED)
-    winsys_gfxstream_source(gfx)
+    set(gfx "${winsys_third_party}/gfxstream")
     set(gfx_output "${CMAKE_CURRENT_BINARY_DIR}/gfxstream-output")
     file(MAKE_DIRECTORY "${gfx_output}")
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -18,10 +18,11 @@ if(WINSYS_BUILD_GFXSTREAM_WINDOW)
     foreach(path IN LISTS gfx_libraries)
         get_filename_component(name "${path}" NAME)
         list(APPEND outputs "${winsys_libdir}/winsys/${name}")
-        list(APPEND copies COMMAND "${CMAKE_COMMAND}" -E copy
+        list(APPEND copies COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${gfx_output}/bazel-bin/${path}" "${winsys_libdir}/winsys/${name}")
     endforeach()
-    add_custom_command(OUTPUT ${outputs}
+    # 源码在子模块里，每次构建都交给 Bazel 自己的增量判断；未变化的库不改动时间戳。
+    add_custom_target(gfxstream-guest
         COMMAND "${BAZEL}" build ${gfx_flags}
             //guest/egl:gfxstream_guest_egl
             //guest/GLESv1:gfxstream_guest_glesv1
@@ -31,7 +32,7 @@ if(WINSYS_BUILD_GFXSTREAM_WINDOW)
             //guest/OpenglCodecCommon:gfxstream_guest_openglcodeccommon_shared
             //guest/OpenglSystemCommon:gfxstream_guest_openglsystemcommon_shared
         ${copies}
-        DEPENDS "${CMAKE_CURRENT_LIST_FILE}"
+        BYPRODUCTS ${outputs}
         WORKING_DIRECTORY "${gfx}" VERBATIM)
 
     # The stock Linux guest exposes libc++ types at its native-window boundary.
@@ -55,7 +56,7 @@ if(WINSYS_BUILD_GFXSTREAM_WINDOW)
             --locked --release --target "${WINSYS_RUST_TARGET}"
         COMMAND "${CMAKE_COMMAND}" -E copy
             "${cargo_dir}/${WINSYS_RUST_TARGET}/release/libwinsys_window.so" "${companion}"
-        DEPENDS ${outputs} ${window_sources} gfxstream/api.rs gfxstream/build.rs gfxstream/Cargo.toml ../Cargo.toml ../Cargo.lock
+        DEPENDS gfxstream-guest ${outputs} ${window_sources} gfxstream/api.rs gfxstream/build.rs gfxstream/Cargo.toml ../Cargo.toml ../Cargo.lock
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" VERBATIM)
     add_custom_target(winsys-window ALL DEPENDS "${companion}")
     install(FILES ${outputs} "${companion}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/winsys")

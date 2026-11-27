@@ -67,7 +67,7 @@ flowchart TB
 
 | 主题 | 文档 |
 |---|---|
-| 日常开发 | [构建](development/building.md) · [参与开发](development/contributing.md) · [质量检查](development/quality.md) · [Protobuf 生成](development/protobuf.md) · [App 启动页](development/splash-screen.md) |
+| 日常开发 | [构建](development/building.md) · [第三方依赖](development/third-party.md) · [参与开发](development/contributing.md) · [质量检查](development/quality.md) · [Protobuf 生成](development/protobuf.md) · [App 启动页](development/splash-screen.md) |
 | 测试方法 | [测试与工具索引](development/testing.md) · [验收契约](development/validation.md) · [性能测量](development/performance.md) |
 | 专项运行 | [gVisor 上游测试](development/upstream-tests.md) · [Box64 官方测试](development/x64-validation.md) · [ntsync 测试](development/ntsync-validation.md) |
 | 当前结果 | [验收结果](results/acceptance.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |

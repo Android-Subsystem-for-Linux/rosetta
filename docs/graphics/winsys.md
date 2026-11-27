@@ -9,11 +9,11 @@ winsys 当前把**单个窗口**交给 X server。产品设计由容器显示系
 | GLX visual、配置、上下文及 drawable | Rust 将 GLX 操作映射到 MobileGlues 的 EGL 入口。XID 从 Xlib 持有的同一 XCB 连接分配。上报错误时持有 Xlib 的内部显示锁，Xlib 在调用应用错误处理器前释放该锁。启用线程的应用可以在上下文请求被拒后继续协商。[GLX 实现](../../winsys/src/glx.rs) · [Xlib 错误上报](../../winsys/src/glx/display.rs) |
 | EGL 的 X11 平台 | Rust 把 X11 screen 映射到原版 gfxstream 接受的默认 EGL display，把 XID 转成匹配版本的 guest native window。当前线程保留读写 surface 的窗口引用，直到解除绑定或退出。[EGL 平台层](../../winsys/platform/src/display.rs) |
 | 原生窗口、GPU 资源与同步 | Rust 负责分配、缓冲区队列、尺寸变化、fence 与 FD 生命周期。CXX 根据 Rust 声明及固定版本的 C++ 头文件生成调用胶合，直接链接原版 `libOpenglSystemCommon.so`。头文件提供 native window 和 hardware buffer 的两个构造适配。[Rust 资源管理](../../winsys/gfxstream/src/native.rs) · [CXX 接口](../../winsys/gfxstream/src/bridge.rs) · [构造适配](../../winsys/gfxstream/include/window.hpp) |
-| GL 语义与传输 | MobileGlues 以 `97558a69` 为基线，多段源码转译合并后按一个字符串提交给 GLES。gfxstream `5c921810` 负责 GLES 编码、传输和 capset 选择。构建校验源码归档的 SHA-256，直接构建并复制原版 guest 共享库。[前端构建](../../winsys/native/sources.cmake) · [gfxstream 构建](../../winsys/native/gfxstream.cmake) |
+| GL 语义与传输 | MobileGlues 来自子模块 `third_party/mobileglues`（组织 fork 的 `rosetta` 分支，上游基线 `97558a69`），多段源码转译合并后按一个字符串提交给 GLES。gfxstream 是原版子模块 `third_party/gfxstream`（`5c921810`），负责 GLES 编码、传输和 capset 选择；构建直接复制它的原版 guest 共享库。Vulkan 头文件取自原版子模块 `third_party/vulkan-headers`（`v1.3.275`）。[前端构建](../../winsys/native/sources.cmake) · [gfxstream 构建](../../winsys/native/gfxstream.cmake) |
 
 ## 构建与安装
 
-三个 Rust crate 都属于仓库根 Cargo workspace，共用根目录的 `Cargo.lock` 和构建 profile。winsys 的 CMake 入口单独构建 Linux 客体库、测试程序和分发包。使用 Linux/glibc、仓库固定的 Rust、CMake 3.22.1 或更高版本、Bazel、libclang、Clang/LLD/libc++ 及 X11/XCB 开发头文件。构建窗口测试还需要发行版的 OpenGL、GLX、EGL、GLES 开发包和 Xvfb/xauth。Linux ARM64 构建使用过 Bazel 8.4.2 和 Clang 15。
+三个 Rust crate 都属于仓库根 Cargo workspace，共用根目录的 `Cargo.lock` 和构建 profile。C/C++ 源码依赖都是子模块，构建不联网下载源码；`git submodule update --init --recursive` 会一并取得 MobileGlues 自带的 glslang、SPIRV-Cross、xxhash 与 flat_hash_map，跳过只在 `PROFILING` 下使用的 perfetto。gfxstream 子模块直接作为 Bazel 工作区，便捷链接写到构建目录，不改动子模块。winsys 的 CMake 入口单独构建 Linux 客体库、测试程序和分发包。使用 Linux/glibc、仓库固定的 Rust、CMake 3.22.1 或更高版本、Bazel、libclang、Clang/LLD/libc++ 及 X11/XCB 开发头文件。构建窗口测试还需要发行版的 OpenGL、GLX、EGL、GLES 开发包和 Xvfb/xauth。Linux ARM64 构建使用过 Bazel 8.4.2 和 Clang 15。
 
 ```sh
 cmake -S winsys -B winsys/build/guest -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
@@ -83,7 +83,7 @@ DMA-BUF 导出和 X server 的导入能力决定这里的 DRI3 窗口路径能�
 | --- | --- |
 | ARM64 Ubuntu 22.04、Xvfb、Xfce 4.16、Mesa llvmpipe 宿主 | 原版 Kumquat 仅开放 `gfxstream-gles`，普通 X11 客户端使用上面的 pipe 和 `ximage` 配置。GLX、EGL 桌面 Core、EGL 原生 GLES 三个测试各连续运行 12 次，覆盖可见像素、双窗口交替提交、resize、对象销毁、线程退出和重建 |
 | 发行版 glmark2、glmark2-es2 2021.02 | 两个程序的 VBO build 场景均通过原程序图像校验。桌面程序通过 MobileGlues 取得 OpenGL 4.0，GLES 程序报告 gfxstream ES 3.1 |
-| GTK 4.6.9 GLArea | Xfce 中以 `GSK_RENDERER=gl` 运行发行版 GLArea，调整到 560×520 后从 X server 核对了可见图形。独立回归分别传入 3 段顶点源码和 10 段片元源码，覆盖空段、显式长度和以 NUL 结尾的源码，16×16 像素全部符合预期。[MobileGlues 修复](../../winsys/native/patches/mobileglues-shader-source-count.patch) · [着色器回归](../../winsys/tests/shader-segments.c) |
+| GTK 4.6.9 GLArea | Xfce 中以 `GSK_RENDERER=gl` 运行发行版 GLArea，调整到 560×520 后从 X server 核对了可见图形。独立回归分别传入 3 段顶点源码和 10 段片元源码，覆盖空段、显式长度和以 NUL 结尾的源码，16×16 像素全部符合预期。[MobileGlues 修复](https://github.com/Android-Subsystem-for-Linux/MobileGlues/commit/ccf107e) · [着色器回归](../../winsys/tests/shader-segments.c) |
 
 复验时先启动匹配的原版渲染服务。Linux 验证使用 `kumquat_virtio --capset-names=gfxstream-gles --gpu-socket-path=/tmp/kumquat-gpu-0`，宿主选用系统 EGL。保留上文的客体连接参数后执行下列命令。
 
