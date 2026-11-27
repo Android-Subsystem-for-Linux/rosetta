@@ -100,7 +100,7 @@ done
 | GLX + 桌面 Core GL | 固定版的 `glXGetProcAddress` 和 `glXGetProcAddressARB` 提供符号查找。普通 GLX 客户端另外需要 `glXChooseFBConfig`、`glXCreateContextAttribsARB`、`glXMakeCurrent`、`glXSwapBuffers` 等窗口接口。GLVND 负责选择 vendor，窗口操作由对应实现提供。目标程序若支持 EGL，可按它的正式 EGL 后端验收。mgl 提供这些 GLX 入口，并通过同一套 EGL 窗口路径接入原版 gfxstream。[mgl 窗口实现][mgl-wsi][MobileGlues 的 GLX 源码][mgl-glx] · [上游构建清单][mgl-build] · [GLVND 分派][glvnd] |
 | 固定管线或旧 GLSL | GL4ES 模拟矩阵栈、立即模式、客户端数组、display list 和旧 GLSL。实测 `glBegin/glVertex2f/glEnd` 红色三角的读回为 RGBA `255,0,0,255`。只有支持清单中的软件实际依赖这些语义时，才单列旧应用兼容包。[GL4ES 的固定管线][gl4es] |
 
-产品的 MobileGlues 前端在固定提交上应用多段着色器修复，gfxstream 使用表中的原始上游提交。独立 mgl 模块已在 ARM64 Linux 的 Xfce 会话中用原版 GLES-only 服务验证 GLX、桌面 EGL 和原生 GLES 窗口。该验收使用 virtio pipe 与 XImage/Present，包含整帧读回。Android 屏幕与零读回的发布条件见下文。[mgl 的构建、运行与验收][mgl-wsi]
+产品的 MobileGlues 前端在固定提交上应用多段着色器修复，gfxstream 使用表中的原始上游提交。独立 mgl 模块已在 ARM64 Linux 的 Xfce 会话中验证窗口接入，也在荣耀 Mali-G76 上用按 API 26 构建的宿主完成 GLX、桌面 EGL、原生 GLES 和屏幕像素验收。这条 GLES-only 路径使用 virtio pipe 与 XImage/Present，包含整帧读回。物理设备的 DMA-BUF 能力与该服务向客体导出的 FD 分别实测，结果及帧时间见模块文档。零读回的发布条件见下文。[mgl 的构建、运行与验收][mgl-wsi]
 
 MobileGL 的 Espryt 和 MGPipe 是另一套实现。它们的计算和 Android 屏幕呈现测量归入对照组。MobileGlues 原版的适用结论绑定到所测的后端、上游设置和输入。若目标应用失败，先定位到窗口入口、GL 调用、着色器或 gfxstream 传输，按实际使用的原版组合记录支持范围。
 

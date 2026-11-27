@@ -1,6 +1,6 @@
 # mgl 的 Linux 窗口接入
 
-mgl 让 Linux X11 程序通过原版 gfxstream 渲染。GLX 和 EGL 桌面 OpenGL 程序使用带多段着色器修复的 MobileGlues。原生 EGL/GLES 程序可以直接使用同一个 X11 平台层和 gfxstream GLES 客户端。已在 ARM64 Linux 上用仅开放 GLES 的 Kumquat 服务运行 Xfce、GLX/EGL 客户端及发行版 glmark2。该配置使用 XImage 呈现，每次换帧都包含像素读回。[图形研究与真机对照](../todo/Android_gVisor_VK_GL_Research_2026-11-21.md#现代桌面-gl-的接入边界)
+mgl 让 Linux X11 程序通过原版 gfxstream 渲染。GLX 和 EGL 桌面 OpenGL 程序使用带多段着色器修复的 MobileGlues，原生 EGL/GLES 程序直接使用同一个 X11 平台层和 gfxstream GLES 客户端。ARM64 Linux 上已运行 Xfce 和 GTK 4 的 GL 窗口。荣耀 Mali-G76 真机上已验证桌面 GL、原生 GLES 和 Android 屏幕像素。两套环境都只开放 GLES，采用 virtio pipe 与 XImage/Present，每帧包含像素读回。[图形研究与真机对照](../todo/Android_gVisor_VK_GL_Research_2026-11-21.md#现代桌面-gl-的接入边界)
 
 | 职责 | 实现 |
 | --- | --- |
@@ -22,6 +22,18 @@ cmake --build mgl/build/guest --target package
 ```
 
 Release 的 gfxstream guest 使用 Bazel `opt`，Rust 使用 Cargo `release`。TGZ 在构建目录的 `dist/` 中，包含 Linux 客户端库、窗口模块、配置模板及许可证。渲染服务由调用方提供。[根 Cargo workspace](../../Cargo.toml)
+
+### Android 宿主渲染库
+
+构建需要项目指定的 NDK、SDK CMake、Bazel 和 Rust `aarch64-linux-android` 目标。在仓库根目录运行以下命令。
+
+```sh
+./gradlew mglAndroidRenderer
+```
+
+输出为 `mgl/build/android-arm64/libgfxstream_backend.so`，供调用方的 Android 渲染服务链接。构建直接读取根配置的 `androidMinSdk`，当前为 26。Linux 客体库使用 glibc，单独打包。Android 端给上游 Bazel NDK 工具链指定同一 API 级别的头文件和链接库，产出 ELF 后按该级别逐个核对动态导入符号及其版本，包含弱符号。[项目配置](../../gradle.properties) · [宿主构建](../../mgl/native/android/renderer.cmake)
+
+gfxstream 有两处调用 C11 的 `aligned_alloc`，Android 系统从 API 28 起才导出它。以 API 26 或 27 为构建下限时，mgl 用 Rust 调用系统已有的 `posix_memalign`，将这个实现私有链接进宿主库，分配的内存仍由系统 `free` 释放。这样可以向不同 Android 版本交付同一个 API 26 产物。gfxstream 客体和宿主都直接从同一份上游源码构建。[Rust 实现](../../mgl/src/bionic26.rs) · [Bionic 接口声明](https://android.googlesource.com/platform/bionic/+/main/libc/include/stdlib.h)
 
 ## 运行一个 GLES-only 的 X11 会话
 
@@ -50,7 +62,12 @@ LD_LIBRARY_PATH="$mgl_lib/mgl" glmark2-es2 --validate -b build:use-vbo=true
 | `dri3`，默认 | 将可共享的 BGRA 缓冲区作为 DMA-BUF 导入 X pixmap，通过 Present 提交。收到 X server 的 IdleNotify 后才复用该缓冲区 | X server 支持 DRI3/Present，原版资源导出返回真正的 DMA-BUF，且渲染器和显示端都支持该格式。任何一项缺失都会报告窗口创建失败 |
 | `ximage`，显式选择 | 等待 gfxstream 的完成 fence，将 RGBA8 资源传回客体，转换为 X visual 的通道顺序并上传到普通 X pixmap，再通过相同的 Present 队列提交 | 适合 Xvfb 和使用普通共享内存的 GLES-only Kumquat 服务。此模式有整帧读回和 X11 上传成本 |
 
-两个模式都按窗口的 ConfigureNotify 处理 resize，以不超过三个缓冲区维持生产者和 X server 的交接。GLES-only Kumquat 实测为 64×64 颜色资源返回类型 `0` 和普通 `memfd:rutabaga_server`，上游接口中 DMA-BUF 的类型值为 `2`。这个 FD 不满足 DRI3 的导入条件。固定版宿主独立导出颜色缓冲的路径依赖 Vulkan backing。[呈现实现](../../mgl/gfxstream/src/present.rs) · [上游颜色资源导出](https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/color_buffer.cpp#L554-L559)
+两个模式都按窗口的 ConfigureNotify 处理 resize，以不超过三个缓冲区维持生产者和 X server 的交接。上游资源句柄类型 `2` 表示 DMA-BUF。固定版 gfxstream 的颜色缓冲导出依赖 Vulkan backing。下表是荣耀 YAL-AL10 上从两个入口取得的实际结果。[呈现实现](../../mgl/gfxstream/src/present.rs) · [上游颜色资源导出](https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/color_buffer.cpp#L554-L559)
+
+| 分配与导出入口 | FD、同步及像素 |
+| --- | --- |
+| Android 普通应用分配 64×64 RGBA8 `AHardwareBuffer` | 导入 EGLImage 并绑定到完整的 framebuffer 后，Mali 绘制并读回了预期的绿色像素。`AHardwareBuffer_sendHandleToUnixSocket` 送出两个 FD。其一为 `/dmabuf`，`DMA_BUF_IOCTL_SYNC` 的 START 和 END 均成功。另一个是 `/dev/ashmem`，START 返回 `ENOTTY`。[Android 硬件缓冲区](https://developer.android.com/ndk/reference/group/a-hardware-buffer) · [内核 DMA-BUF 同步接口](https://docs.kernel.org/driver-api/dma-buf.html) |
+| Linux 客体向 GLES-only Kumquat 导出 64×64 BGRA8 颜色资源，标志为 render target、linear、shared | 导出成功，返回类型 `0` 和 `/memfd:rutabaga_server`。在该进程中 DMA-BUF 同步 START 返回 `EACCES`。这个普通 memfd 不满足 DRI3 的 DMA-BUF 导入条件。测试用的 Xvfb 也缺少 DRI3 扩展，显式选择 `dri3` 时窗口创建按预期失败。 |
 
 ## 功能验收与边界
 
@@ -59,7 +76,7 @@ LD_LIBRARY_PATH="$mgl_lib/mgl" glmark2-es2 --validate -b build:use-vbo=true
 | 环境或程序 | 验收内容 |
 | --- | --- |
 | ARM64 Ubuntu 22.04、Xvfb、Xfce 4.16、Mesa llvmpipe 宿主 | 原版 Kumquat 仅开放 `gfxstream-gles`，普通 X11 客户端使用上面的 pipe 和 `ximage` 配置。GLX、EGL 桌面 Core、EGL 原生 GLES 三个测试各连续运行 12 次，覆盖可见像素、双窗口交替提交、resize、对象销毁、线程退出和重建 |
-| 发行版 glmark2、glmark2-es2 2021.02 | 两个程序的 VBO build 场景均通过原程序图像校验。桌面程序报告 MobileGlues 4.0，GLES 程序报告 gfxstream ES 3.1 |
+| 发行版 glmark2、glmark2-es2 2021.02 | 两个程序的 VBO build 场景均通过原程序图像校验。桌面程序通过 MobileGlues 取得 OpenGL 4.0，GLES 程序报告 gfxstream ES 3.1 |
 | GTK 4.6.9 GLArea | Xfce 中以 `GSK_RENDERER=gl` 运行发行版 GLArea，调整到 560×520 后从 X server 核对了可见图形。独立回归分别传入 3 段顶点源码和 10 段片元源码，覆盖空段、显式长度和以 NUL 结尾的源码，16×16 像素全部符合预期。[MobileGlues 修复](../../mgl/native/patches/mobileglues-shader-source-count.patch) · [着色器回归](../../mgl/tests/shader-segments.c) |
 
 复验时先启动匹配的原版渲染服务。Linux 验证使用 `kumquat_virtio --capset-names=gfxstream-gles --gpu-socket-path=/tmp/kumquat-gpu-0`，宿主选用系统 EGL。保留上文的客体连接参数后执行下列命令。
@@ -68,4 +85,22 @@ LD_LIBRARY_PATH="$mgl_lib/mgl" glmark2-es2 --validate -b build:use-vbo=true
 ctest --test-dir mgl/build/guest --repeat until-fail:12 --output-on-failure
 ```
 
-在提供 DRI3/Present 及可导出 DMA-BUF 的 Linux 显示环境，将同一构建目录配置为 `-DMGL_TEST_PRESENT=dri3` 后重新执行 CTest，即可在当前 `DISPLAY` 上运行相同的像素与生命周期用例。上表的实测覆盖 XImage/Present 功能。物理 GPU 的 DRI3 呈现、Android 屏幕和真机帧时间属于单独的验收范围。
+在提供 DRI3/Present 及可导出 DMA-BUF 的 Linux 显示环境，将同一构建目录配置为 `-DMGL_TEST_PRESENT=dri3` 后重新执行 CTest，即可在当前 `DISPLAY` 上运行相同的像素与生命周期用例。
+
+### Android 版本与真机窗口
+
+| 环境 | 同一份 API 26 宿主库的结果 |
+| --- | --- |
+| Android 8.0 / API 26 官方 ARM64 模拟器 | 系统链接器立即加载渲染库并解析公开入口，对齐内存的分配、释放和错误用例通过，Kumquat 能执行。虚拟 EGL 将上下文绑定到 pbuffer 时返回 `EGL_BAD_MATCH`，服务未进入监听。模拟器的宿主 GPU 和 SwiftShader 两种配置均复现。 |
+| Android 10 / API 29，荣耀 YAL-AL10，Mali-G76，系统 GLES 3.2 | 普通应用成功加载渲染库并启动 GLES 服务。ARM64 Linux 客体通过 GLX、桌面 EGL、原生 GLES、3 段顶点与 10 段片元源码用例，以及发行版 glmark2 和 glmark2-es2 的 VBO 图像校验。桌面 API 报告 OpenGL 4.0（MobileGlues 2.0.0），原生 GLES 报告 3.1，渲染器标出 Mali-G76。 |
+
+真机上用同一 release 探针、同一 320×240 场景和 60 Hz 的同一 SurfaceView 对照。原生组直接用 Android GLES 绘制。客体组在 PRoot 内运行 Linux 客户端和 Xvfb，每帧在 X11 窗口核对序号，再将窗口像素通过本机 TCP 交给探针上传到 SurfaceView。四轮按原生、客体、客体、原生运行，CPU 掩码均为 `0xff`。每轮预热 30 帧、测量 150 帧，末帧由 PixelCopy 独立核对，四轮均为 76,800/76,800 像素匹配。
+
+| 荣耀 YAL-AL10，mgl 客体 `308cc36d`、gfxstream `5c921810`，release | 第一轮 p50 / p95（ms） | 第二轮 p50 / p95（ms） |
+| --- | ---: | ---: |
+| 原生 GLES，两次实际呈现之间的间隔 | 16.66 / 16.67 | 16.66 / 16.67 |
+| Linux GLX 经探针显示，两次实际呈现之间的间隔 | 66.63 / 83.31 | 66.63 / 83.30 |
+| Linux 客户端从更新画面到 `glXSwapBuffers` 返回 | 6.08 / 7.19 | 6.06 / 7.07 |
+| Linux 客户端从更新画面到在 X11 窗口读到本帧序号 | 22.56 / 31.20 | 21.76 / 30.27 |
+
+实际呈现间隔取自 SurfaceFlinger 对应图层，每轮取得 126 个相邻间隔。客体组的上屏时间包含 XImage 读回、探针再次读取 X11 窗口、回环传输和纹理上传。这组结果反映该验证路径的可见成本，使用 DMA-BUF 的 DRI3 路径仍缺真机上屏样本。

@@ -1,10 +1,7 @@
 option(MGL_BUILD_GFXSTREAM_WINDOW "Build the Linux guest encoder libraries and native-window companion" ON)
 if(MGL_BUILD_GFXSTREAM_WINDOW)
     find_program(BAZEL NAMES bazelisk bazel REQUIRED)
-    set(gfx_commit 5c921810f47e4075b282ec505a13ff29f1afedf1)
-    set(gfx "${CMAKE_CURRENT_BINARY_DIR}/gfxstream-${gfx_commit}")
-    mgl_source(gfxstream google/gfxstream ${gfx_commit}
-        c2a0fa7fdbf6647baf1ec5d51f02e21a6e96943e2984ed278bd572ce90560316 "${gfx}")
+    mgl_gfxstream_source(gfx)
     set(gfx_output "${CMAKE_CURRENT_BINARY_DIR}/gfxstream-output")
     file(MAKE_DIRECTORY "${gfx_output}")
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")

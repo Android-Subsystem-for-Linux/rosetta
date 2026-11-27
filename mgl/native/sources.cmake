@@ -1,20 +1,5 @@
-include(FetchContent)
 include(ExternalProject)
-set(MGL_ARCHIVE_DIR "" CACHE PATH "Directory containing the pinned upstream archives")
-
-function(mgl_archive_url result name repo commit)
-    set(url "https://codeload.github.com/${repo}/tar.gz/${commit}")
-    if(MGL_ARCHIVE_DIR)
-        set(url "${MGL_ARCHIVE_DIR}/${name}.tar.gz")
-    endif()
-    set(${result} "${url}" PARENT_SCOPE)
-endfunction()
-
-function(mgl_source name repo commit digest destination)
-    mgl_archive_url(url "${name}" "${repo}" "${commit}")
-    FetchContent_Populate(${name} URL "${url}" URL_HASH SHA256=${digest}
-        SOURCE_DIR "${destination}")
-endfunction()
+include("${CMAKE_CURRENT_LIST_DIR}/archives.cmake")
 
 find_program(MGL_PATCH patch REQUIRED)
 set(mg_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobileglues-shader-source-count.patch")
