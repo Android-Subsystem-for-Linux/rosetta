@@ -50,7 +50,6 @@ fn main() -> io::Result<()> {
         )
         .allowlist_var("X_Error|X_GLX.*|GLXBad.*|Bad(Access|Match|Value|Alloc|Pixmap|Window|Font)")
         .allowlist_function("_XError|xcb_generate_id")
-        .opaque_type("_XDisplay")
         .blocklist_type("xcb_connection_t")
         .raw_line("use x11_dl::xlib_xcb::xcb_connection_t;")
         .layout_tests(false)

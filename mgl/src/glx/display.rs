@@ -8,10 +8,11 @@ use std::{
 use x11_dl::{xlib, xlib_xcb};
 
 #[allow(
+    non_camel_case_types,
     non_upper_case_globals,
     dead_code,
     clippy::upper_case_acronyms,
-    reason = "bindgen preserves the X11 protocol header's BYTE and wire constants"
+    reason = "bindgen preserves Xlib's Display layout and X11 protocol type and constant names"
 )]
 pub(super) mod wire {
     include!(concat!(env!("OUT_DIR"), "/x11_abi.rs"));
@@ -117,16 +118,24 @@ pub(super) fn error(dpy: *mut Display, minor: u32, code: u32, extension: bool, r
         {
             return;
         }
-        (x.api.XLockDisplay)(dpy.cast());
+        let display = dpy.cast::<wire::_XDisplay>();
+        // _XError releases and reacquires the extension's internal Display lock
+        // around the application callback. XLockDisplay manages a separate user lock.
+        let locks = (*display).lock_fns.as_ref();
+        if let Some(fns) = locks {
+            fns.lock_display.expect("Xlib display lock")(display);
+        }
         let mut event: wire::xError = std::mem::zeroed();
         event.type_ = wire::X_Error as _;
         event.errorCode = (code as i32 + if extension { base } else { 0 }) as _;
-        event.sequenceNumber = (x.api.XNextRequest)(dpy.cast()).wrapping_sub(1) as _;
+        event.sequenceNumber = (*display).request as _;
         event.resourceID = resource as _;
         event.majorCode = major as _;
         event.minorCode = minor as _;
-        wire::_XError(dpy.cast(), &mut event);
-        (x.api.XUnlockDisplay)(dpy.cast());
+        wire::_XError(display, &mut event);
+        if let Some(fns) = locks {
+            fns.unlock_display.expect("Xlib display unlock")(display);
+        }
     }
 }
 

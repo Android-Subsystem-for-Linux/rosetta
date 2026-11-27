@@ -4,7 +4,7 @@ mgl 让 Linux X11 程序通过原版 gfxstream 渲染。GLX 和 EGL 桌面 OpenG
 
 | 职责 | 实现 |
 | --- | --- |
-| GLX visual、配置、上下文及 drawable | Rust 将 GLX 操作映射到 MobileGlues 的 EGL 入口。XID 从 Xlib 持有的同一 XCB 连接分配，协议错误由 Xlib 的应用错误处理器接收。[GLX 实现](../../mgl/src/glx.rs) |
+| GLX visual、配置、上下文及 drawable | Rust 将 GLX 操作映射到 MobileGlues 的 EGL 入口。XID 从 Xlib 持有的同一 XCB 连接分配。上报错误时持有 Xlib 的内部显示锁，Xlib 在调用应用错误处理器前释放该锁。启用线程的应用可以在上下文请求被拒后继续协商。[GLX 实现](../../mgl/src/glx.rs) · [Xlib 错误上报](../../mgl/src/glx/display.rs) |
 | EGL 的 X11 平台 | Rust 把 X11 screen 映射到原版 gfxstream 接受的默认 EGL display，把 XID 转成匹配版本的 guest native window。当前线程保留读写 surface 的窗口引用，直到解除绑定或退出。[EGL 平台层](../../mgl/platform/src/display.rs) |
 | 原生窗口、GPU 资源与同步 | Rust 负责分配、缓冲区队列、尺寸变化、fence 与 FD 生命周期。CXX 根据 Rust 声明及固定版本的 C++ 头文件生成调用胶合，直接链接原版 `libOpenglSystemCommon.so`。头文件提供 native window 和 hardware buffer 的两个构造适配。[Rust 资源管理](../../mgl/gfxstream/src/native.rs) · [CXX 接口](../../mgl/gfxstream/src/bridge.rs) · [构造适配](../../mgl/gfxstream/include/window.hpp) |
 | GL 语义与传输 | MobileGlues 以 `97558a69` 为基线，多段源码转译合并后按一个字符串提交给 GLES。gfxstream `5c921810` 负责 GLES 编码、传输和 capset 选择。构建校验源码归档的 SHA-256，直接构建并复制原版 guest 共享库。[前端构建](../../mgl/native/sources.cmake) · [gfxstream 构建](../../mgl/native/gfxstream.cmake) |

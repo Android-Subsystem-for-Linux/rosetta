@@ -19,6 +19,7 @@ static int record_error(Display *display, XErrorEvent *event) {
 }
 
 int main(void) {
+    CHECK(XInitThreads());
     Display *display = XOpenDisplay(NULL);
     CHECK(display);
     int screen = DefaultScreen(display), major, minor;
