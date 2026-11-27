@@ -32,6 +32,8 @@ Linux 上的 `qualityCheck` 还通过 `clippyWinsys` 检查 GLX、EGL 和 gfxstr
 
 GitHub Actions 在主分支推送、拉取请求和手动触发时运行。窗口库检查独占一台 Ubuntu runner，另一台执行其余质量检查、宿主测试、调试 APK 和设备测试 APK 的构建。两个作业都通过才算 CI 通过。
 
+同一拉取请求有新提交时，GitHub 会取消旧检查。主分支已启动的检查会跑完，期间的多次推送只保留最新的一次排队。
+
 ## 规则
 
 - Kotlin 源码与 Gradle Kotlin DSL 的编译警告作为错误；Android API、资源、并发和代码问题必须修复。SDK/依赖升级提示保留为信息级报告，不自动改变目标 SDK 或工具链。
