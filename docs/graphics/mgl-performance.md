@@ -10,7 +10,15 @@
 
 ## 窗口实际呈现
 
-原生组由 Android 探针直接调用系统 EGL/GLES，在 SurfaceView 绘制色块和每帧唯一的序号。Linux 组由 GLX 客户端经 MobileGlues、gfxstream 和 Mali 绘制相同内容。mgl 通过 XImage/Present 将结果交给 Xvfb，探针从 X11 窗口读出完整像素，通过本机 TCP 发送到 Android，上传纹理并画到同一个 SurfaceView。应用级确认使下一帧在上一帧提交到 Android 后才开始。这条临时显示路径含读回和再上传。
+原生组由 Android 探针直接调用系统 EGL/GLES，在 SurfaceView 绘制色块和每帧唯一的序号。Linux 组由 GLX 客户端经 MobileGlues、gfxstream 和 Mali 绘制相同内容。Xvfb 提供可读像素的虚拟 X11 屏幕，测试从窗口系统和 Android 两端分别核对画面。
+
+| Linux 组一次上屏经过的边界 | 像素如何移动 |
+| --- | --- |
+| gfxstream 宿主 → 客体内存 | mgl 请求 `TransferRead`。宿主把整张颜色缓冲读入线性缓冲 `mLinear`，再复制进客体可读的内存段（iovec）。[宿主颜色读回](https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/virtio_gpu_resource.cpp#L751-L767) · [传到 iovec](https://github.com/google/gfxstream/blob/5c921810f47e4075b282ec505a13ff29f1afedf1/host/virtio_gpu_resource.cpp#L549-L587) |
+| mgl → Xvfb | mgl 在 CPU 上把 RGBA 换序为 BGRA，用 X11 `PutImage` 写入 pixmap，由 Present 更新可见窗口。[窗口提交](../../mgl/gfxstream/src/present.rs) |
+| Xvfb → Android 探针 → SurfaceView | 探针先读本帧序号，再用 `XGetImage` 取回整窗，通过手机本机 TCP 发送。Android 收齐字节后拷入上传缓冲，调用 GLES 更新纹理，再画到同一 SurfaceView。应用级确认使下一帧在上一帧提交到 Android 后才开始。 |
+
+本页的 **15 / 30 帧/秒只对应这条 320×240 验证链**。Activity 使用宿主 GPU 桌面资源的产品路径尚无帧率实测。[产品呈现设计](../todo/Android_gVisor_VK_GL_Research_2026-11-21.md#完整桌面的宿主呈现)
 
 每轮预热 30 帧、测量 150 帧。Linux 按逐行、整帧、整帧、逐行交错测量，原生在同一台手机上复测。下表使用 SurfaceFlinger 对应图层每轮保留的 126 个相邻呈现间隔。每轮末帧的 76,800 个像素均通过 PixelCopy 比对。
 

@@ -2,6 +2,8 @@
 
 mgl 让 Linux X11 程序通过原版 gfxstream 渲染。GLX 和 EGL 桌面 OpenGL 程序使用带多段着色器修复的 MobileGlues，原生 EGL/GLES 程序直接使用同一个 X11 平台层和 gfxstream GLES 客户端。ARM64 Linux 上已运行 Xfce 和 GTK 4 的 GL 窗口。荣耀 Mali-G76 真机上已验证桌面 GL、原生 GLES 和 Android 屏幕像素。两套环境都只开放 GLES，采用 virtio pipe 与 XImage/Present，每帧包含像素读回。[图形研究与真机对照](../todo/Android_gVisor_VK_GL_Research_2026-11-21.md#现代桌面-gl-的接入边界)
 
+mgl 当前把**单个窗口**交给 X server。产品设计由容器显示系统在宿主 GPU 上合成**完整桌面**，Android 渲染服务再把整桌面颜色缓冲送到独立 Activity 的 Surface。这样，正常上屏所需的整屏读回和再上传可以各为零。这个输出端仍待接入，当前真机结果覆盖 XImage 路径。[产品呈现设计与发布条件](../todo/Android_gVisor_VK_GL_Research_2026-11-21.md#完整桌面的宿主呈现)
+
 | 职责 | 实现 |
 | --- | --- |
 | GLX visual、配置、上下文及 drawable | Rust 将 GLX 操作映射到 MobileGlues 的 EGL 入口。XID 从 Xlib 持有的同一 XCB 连接分配。上报错误时持有 Xlib 的内部显示锁，Xlib 在调用应用错误处理器前释放该锁。启用线程的应用可以在上下文请求被拒后继续协商。[GLX 实现](../../mgl/src/glx.rs) · [Xlib 错误上报](../../mgl/src/glx/display.rs) |
@@ -60,7 +62,7 @@ LD_LIBRARY_PATH="$mgl_lib/mgl" glmark2-es2 --validate -b build:use-vbo=true
 | `MGL_X11_PRESENT` | 每帧的路径 | 适用条件 |
 | --- | --- | --- |
 | `dri3`，默认 | 将可共享的 BGRA 缓冲区作为 DMA-BUF 导入 X pixmap，通过 Present 提交。收到 X server 的 IdleNotify 后才复用该缓冲区 | X server 支持 DRI3/Present，原版资源导出返回真正的 DMA-BUF，且渲染器和显示端都支持该格式。任何一项缺失都会报告窗口创建失败 |
-| `ximage`，显式选择 | 等待 gfxstream 的完成 fence，将 RGBA8 资源传回客体，转换为 X visual 的通道顺序并上传到普通 X pixmap，再通过相同的 Present 队列提交 | 适合 Xvfb 和使用普通共享内存的 GLES-only Kumquat 服务。此模式有整帧读回和 X11 上传成本 |
+| `ximage`，显式选择 | 等待 gfxstream 的完成同步，按窗口尺寸将 RGBA8 资源传回客体。Rust 重排为 X visual 的 BGRA 字节，用 X11 `PutImage` 写入普通 pixmap，再用 Present 提交 | Xvfb 将 X11 屏幕维护为可读取的内存图像，普通发行版程序可原样打开窗口，测试可独立读取其可见像素。[资源读回](../../mgl/gfxstream/src/native.rs) · [探针的逐段成本](mgl-performance.md#窗口实际呈现) |
 
 两个模式都按窗口的 ConfigureNotify 处理 resize，以不超过三个缓冲区维持生产者和 X server 的交接。EGL 交换时取得新尺寸的后缓冲。如果交回的绘制缓冲仍是旧尺寸，mgl 等待其完成，跳过该帧并通过 X11 请求全窗口 Expose。按事件绘制的工具包此时可在正确尺寸的缓冲上重画整窗。[呈现实现](../../mgl/gfxstream/src/present.rs)
 
@@ -70,6 +72,8 @@ LD_LIBRARY_PATH="$mgl_lib/mgl" glmark2-es2 --validate -b build:use-vbo=true
 | --- | --- |
 | Android 普通应用分配 64×64 RGBA8 `AHardwareBuffer` | 导入 EGLImage 并绑定到完整的 framebuffer 后，Mali 绘制并读回了预期的绿色像素。`AHardwareBuffer_sendHandleToUnixSocket` 送出两个 FD。其一为 `/dmabuf`，`DMA_BUF_IOCTL_SYNC` 的 START 和 END 均成功。另一个是 `/dev/ashmem`，START 返回 `ENOTTY`。[Android 硬件缓冲区](https://developer.android.com/ndk/reference/group/a-hardware-buffer) · [内核 DMA-BUF 同步接口](https://docs.kernel.org/driver-api/dma-buf.html) |
 | Linux 客体向 GLES-only Kumquat 导出 64×64 BGRA8 颜色资源，标志为 render target、linear、shared | 导出成功，返回类型 `0` 和 `/memfd:rutabaga_server`。在该进程中 DMA-BUF 同步 START 返回 `EACCES`。这个普通 memfd 不满足 DRI3 的 DMA-BUF 导入条件。测试用的 Xvfb 也缺少 DRI3 扩展，显式选择 `dri3` 时窗口创建按预期失败。 |
+
+DMA-BUF 导出和 X server 的导入能力决定这里的 DRI3 窗口路径能否使用。产品若由宿主显示端通过资源 ID 直接消费最终桌面缓冲，该缓冲可一直由宿主持有，省去向客体导出显示用 FD 的步骤。[宿主呈现的资源与同步契约](../todo/Android_gVisor_VK_GL_Research_2026-11-21.md#完整桌面的宿主呈现)
 
 ## 功能验收与边界
 
