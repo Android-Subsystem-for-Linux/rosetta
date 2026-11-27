@@ -115,7 +115,7 @@ flowchart TB
 | `libgojni.so`（gomobile） | 保留调试信息 | Go linker `-s -w` |
 | `libshim.so` | Cargo dev profile（`opt-level = 2`） | Cargo release：`lto = true`、`codegen-units = 1`、`strip = "debuginfo"`；保留符号表，UniFFI 运行时要读 |
 
-两种变体都按 arm64、API 26、`rosetta_mobile_assets` 标签和 16 KiB ELF 对齐构建。CMake/Corrosion 按 Android 变体选择 Cargo profile；AGP 的 RelWithDebInfo 名称不影响 Rust 的 release 配置。
+两种变体都按 arm64、API 26、`rosetta_mobile_assets` 标签和 16 KiB ELF 对齐构建。gomobile 以 `-trimpath` 构建，同一源码得到同一个 `libgojni.so`，源码不变时 jniLibs 合并与 APK 打包保持最新。CMake/Corrosion 按 Android 变体选择 Cargo profile；AGP 的 RelWithDebInfo 名称不影响 Rust 的 release 配置。
 
 debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时必须注明 APK 变体和实际 dexopt 状态；当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KiB ELF 对齐不表示支持 16 KiB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
 

@@ -324,6 +324,8 @@ androidComponents {
                     "exclude_graphdriver_overlay2",
                     "exclude_graphdriver_zfs",
                 ).joinToString(","),
+                // gomobile 每次在新的临时目录里构建；去掉路径后同一源码得到同一个库。
+                "-trimpath",
                 "-javapkg", "com.github.rosetta.core.gobind",
                 "-ldflags", linkerFlags,
                 "-o", aarFile.get().asFile,
