@@ -31,12 +31,12 @@ WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创�
 | 接口 | 调用方 | 方法 |
 |---|---|---|
 | `ISupervisor` | App、Provider、测试；创建顶层 Worker | `spawn(WorkerRequest)`、`find(name)`、`listWorkers()`、`stopWorker(id)` |
-| `IWorkerHost` | 每个 Worker 一个，只能管理自己的子进程 | `spawn(WorkerRequest)`、`stop(child)`、`exited(code)`、`openAsset(name)` |
+| `IWorkerHost` | 每个 Worker 一个，只能管理自己的子进程 | `spawn(WorkerRequest)`、`stop(child)`、`exited(code)`、`openAssetFd(name)` |
 | `IWorker` | Supervisor 对每个 Worker | `connect()`、`attachHost(host)`、`children()`、`trim()`、`stop(id)` |
 
 `WorkerRequest` 是角色 Key、角色参数与可选的名字；`spawn` 返回 `SpawnedWorker`，即子进程的 `WorkerRef` 与角色 endpoint，调用方按 Factory 适配为 `ISentry`、`IExecutor` 等专属接口。Supervisor 以 BIND_IMPORTANT 绑定每个 Worker，OOM 优先级随 FGS 传给整棵树；Sentry 另用 executor 的 `WorkerRef` 建立[重要绑定](lifecycle.md#启动)，用于共享页回收前的死亡确认。`find(name)` 返回 `NamedWorker`：记录、出生参数与 endpoint；进程已死时 endpoint 为空，记录里仍有退出码。
 
-`IWorkerHost` 对象本身就是调用者身份：Supervisor 凭它所属的 Worker 确定父进程，不按 PID/UID 区分调用方。`openAsset` 交付 Supervisor 所持 AppFuse 资源 FD 的副本，见[资源](../runtime/assets.md)。`exited` 记录角色报告的退出码，Sentry 在 init 退出时调用它，使 `runsc state` 在 Sentry 进程结束后仍能回答。
+`IWorkerHost` 对象本身就是调用者身份：Supervisor 凭它所属的 Worker 确定父进程，不按 PID/UID 区分调用方。`openAssetFd` 交付 Supervisor 所持资源 FD 的副本：AppFuse 代理，或在 cache 中已 unlink 的副本，见[资源](../runtime/assets.md)。`exited` 记录角色报告的退出码，Sentry 在 init 退出时调用它，使 `runsc state` 在 Sentry 进程结束后仍能回答。
 
 ## 进程树
 

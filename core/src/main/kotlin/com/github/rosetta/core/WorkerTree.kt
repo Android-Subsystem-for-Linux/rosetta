@@ -262,7 +262,7 @@ class WorkerTree(
 
         override fun exited(code: Int) = fromWorker { store.reportExit(owner, code) }
 
-        override fun openAsset(name: String): AssetFileResult =
+        override fun openAssetFd(name: String): AssetFileResult =
             fromWorker { SupervisorAssetFiles.open(context, name) }
     }
 

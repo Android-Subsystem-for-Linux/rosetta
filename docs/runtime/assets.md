@@ -32,9 +32,9 @@ flowchart LR
 | `ReadDir(name)` | 枚举直接子项的名称、模式与长度。`.` 表示整个资源根。 |
 | `Open(name)` | 返回独立读取位置的可读、可 seek 流，由调用方关闭。 |
 | `ReadFile(name)` | 返回调用方拥有的字节副本，适合 XML 和小配置。 |
-| `OpenFD(name)` | 交付可读、可共享映射的文件 FD。逻辑偏移从 0 开始，EOF 等于单个资源长度。调用方接管所有权。 |
+| `OpenFD(name)` | 交付可读、可共享映射的文件 FD；可映射由实现方保证。逻辑偏移从 0 开始，EOF 等于单个资源长度。调用方接管所有权。 |
 
-产品构建用 `rosetta_mobile_assets` 明确选择 APK。Kotlin 入口把同一个宿主适配器作为进程回调和 APK 资源接口交给 Sentry。目录元数据在 Sentry 读取，代理 FD 通过本 Worker 的 `IWorkerHost.openAsset` 向 Supervisor 取得。Supervisor 重启认养后，后续请求使用新交付的 host。Android shell 下的 standalone 驱动只提供进程回调，资源与其他 Linux 测试一样来自同源 embed。普通消费者只依赖 Resources。
+产品构建用 `rosetta_mobile_assets` 明确选择 APK。Kotlin 入口把同一个宿主适配器作为进程回调和 APK 资源接口交给 Sentry。目录元数据在 Sentry 读取，资源 FD 通过本 Worker 的 `IWorkerHost.openAssetFd` 向 Supervisor 取得。Supervisor 重启认养后，后续请求使用新交付的 host。Android shell 下的 standalone 驱动只提供进程回调，资源与其他 Linux 测试一样来自同源 embed。普通消费者只依赖 Resources。
 
 ## FD 的取得与释放
 
@@ -44,36 +44,40 @@ sequenceDiagram
     participant U as Supervisor
     participant K as Android 内核
     participant E as executor
-    S->>U: 首次打开 inode，按相对路径请求代理
+    S->>U: 首次打开 inode，按相对路径请求 FD
     opt Supervisor 首次见到该文件
         U->>K: 用 AssetFileDescriptor 注册只读代理
-        K-->>U: 原始 proxy FD，保存到进程退出
+        K-->>U: 原始 proxy FD
+        U->>K: 以 PROT_READ、MAP_SHARED 映射一页并解除
+        alt 映射成功
+            Note over U: 保留代理 FD 到进程退出
+        else AppFuse 不可用或拒绝映射
+            U->>U: 从 asset 复制到 cache，打开后立即 unlink
+            Note over U: 保留副本 FD，路径不再存在
+        end
     end
     U-->>S: 通过 AIDL 返回 dup，接收端 detachFd
-    alt AppFuse 支持只读共享映射
-        S->>E: 捐出指向同一 AppFuse inode 的 FD
-        E->>K: 映射资源
-        opt 页缓存未命中
-            K->>U: 共享 HandlerThread 执行 onRead
-            U-->>K: 从 APK 对应偏移读取
-        end
-    else 当前 Sentry 确认代理映射不可用
-        S->>S: 关闭收到的副本，按需把文件写入 memfd
-        S->>E: 捐出 memfd
+    S->>E: 捐出同一 inode 的 FD
+    E->>K: 映射资源
+    opt 页缓存未命中且是 AppFuse 代理
+        K->>U: 共享 HandlerThread 执行 onRead
+        U-->>K: 从 APK 对应偏移读取
     end
 ```
 
 | 环境 | 首次打开一个文件时 | 后续读取和映射 |
 |---|---|---|
-| Android 支持 AppFuse 只读共享映射 | Supervisor 按资源路径取得共享 proxy FD，AIDL 向 Sentry 交付副本，Sentry 使用 `detachFd()` 转给 Go | decorfs 内的 inode 复用这个 FD。AppFuse 在缺页或读取需要数据时向共享 HandlerThread 发请求 |
-| Android 的 AppFuse 不可用或系统策略拒绝映射 | 从原 APK assets 按偏移流式写入该文件的匿名 memfd，完成后移交原 FD | 复用该 inode 的 memfd |
-| standalone | 从 embed 文件流式生成同样的 memfd | 复用该 inode 的 memfd |
+| Android，AppFuse 允许只读共享映射 | Supervisor 按资源路径取得共享 proxy FD，并已用一页映射确认可用；AIDL 向 Sentry 交付副本，Sentry 使用 `detachFd()` 转给 Go | decorfs 内的 inode 复用这个 FD。AppFuse 在缺页或读取需要数据时向共享 HandlerThread 发请求 |
+| Android，AppFuse 不可用或拒绝映射 | Supervisor 把该文件从 APK assets 复制到 `<cacheDir>/asset-fd/`，打开后立即 unlink，只交出这个匿名文件的 FD | 复用该 inode 的副本 FD；页缓存由 Linux 按内存压力回收 |
+| standalone | 从 embed 文件流式生成匿名 memfd | 复用该 inode 的 memfd |
+
+判定在 Supervisor 的进程里完成，每个文件一次。它与消费 FD 的 Sentry、executor 同 UID、同 SELinux 域（`:supervisor` 与 `:workerN` 都是普通应用进程），而 mmap 权限只取决于域、文件与挂载，所以这个结果对消费方成立。取得代理失败（`StorageManager` 不可用、桥接拒绝、代理打开失败）与代理不能共享映射这两类失败都走副本；`EACCES`、`EPERM`、`ENODEV`、`EOPNOTSUPP`、`ENOSYS` 之外的错误原样上报。Go 侧不再探测：`OpenFD` 只转发 Supervisor 交付的 FD，没有 APK 后端时生成 memfd；负 errno 作为错误上报，不做第二次尝试。
+
+暂存区只在「打开与 unlink 之间进程被杀」时留下文件，这类副本没有任何 FD 持有。Supervisor 每次启动先删除整个 `<cacheDir>/asset-fd/`，再开始服务资源请求；系统清理 cache 目录也不会影响已 unlink 的 FD。副本与资源等大（当前约 19 MB），只在回退路径上随 Supervisor 存活，AppFuse 可映射时为零。
 
 memfd 的宿主打开模式由 Linux 固定为 `O_RDWR`。decorfs 只发布 guest 的只读文件和读/执行映射，私有可写映射由 gVisor 写时复制。
 
-Sentry 在首次取得真实代理时以 `PROT_READ` 和 `MAP_SHARED` 建立一页映射并解除，按进程记住结果。此操作检查内核和当前应用 SELinux 域的实际权限。系统明确拒绝代理或映射时选择 memfd。资源读取、内存分配和 FD 配额等错误返回调用方。
-
-Supervisor 进程按规范的相对资源路径索引已打开的代理文件。首次创建与发布在同一个 Mutex 下完成，并发请求取得同一个 AppFuse inode。每个成功创建的原始 proxy FD 一直由进程持有，容器关闭和 Service 重建均保留它。每个用过的文件占一个外层 proxy FD 和一个内层 APK FD，页缓存由 Linux 按内存压力回收。
+Supervisor 进程按规范的相对资源路径索引已打开的 FD。首次创建与发布在同一个 Mutex 下完成，并发请求取得同一个 inode。每个成功创建的原始 FD 一直由进程持有，容器关闭和 Service 重建均保留它。每个用过的文件占一个外层 FD 和一个内层 APK FD；回退路径上占副本文件的一个 FD，页缓存同样由 Linux 按内存压力回收。
 
 AIDL 序列化返回值时会关闭发送方提供的 ParcelFileDescriptor。Supervisor 对缓存原件调用 `dup()` 作为返回值，Binder 为接收进程安装引用同一内核文件的 FD。各 Sentry 和 executor 的映射共享同一 inode 的页缓存，guest 的每次 open 独立维护文件偏移。[Android 的返回值所有权契约](https://developer.android.com/reference/android/os/ParcelFileDescriptor#writeToParcel(android.os.Parcel,int))
 
@@ -91,10 +95,10 @@ Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<fil
 
 checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两处路径继续引用同一 inode，已打开资源的数据 FD 从同一构建的 Resources 重新取得。
 
-以下 standalone 用例在 userdebug 设备上检查任意子目录、首次打开时取得 FD、只读属性和映射降级。
+以下 standalone 用例在 userdebug 设备上检查任意子目录、首次打开时取得 FD、只读属性，以及 memfd 的可映射内容与 FD 转发。
 
 ```sh
-./gradlew device --args='go -serial <设备序列号> -root -run Test(ArbitraryResourceDirectory|ResourceFDMappingFallback|RuntimeResourceMounts|RuntimeResourceBind)$'
+./gradlew device --args='go -serial <设备序列号> -root -run Test(ArbitraryResourceDirectory|ResourceFD\w+|RuntimeResourceMounts|RuntimeResourceBind)$'
 ```
 
 APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验证。跨容器共享可通过对照不同 Sentry 与 Supervisor 所持资源 FD 的设备号和 inode 检查。

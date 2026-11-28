@@ -26,7 +26,8 @@ type Resources interface {
 	Open(name string) (io.ReadSeekCloser, error)
 	ReadFile(name string) ([]byte, error)
 	ReadDir(name string) ([]Entry, error)
-	// OpenFD transfers a readable, mmap-capable FD with offset zero and the resource's EOF.
+	// OpenFD transfers a readable, mappable FD with offset zero and the
+	// resource's EOF. The caller owns it.
 	OpenFD(name string) (int, error)
 }
 
@@ -35,16 +36,14 @@ type Resources interface {
 type ResourceManager struct {
 	apk         proxy.AssetFiles
 	executables func() (map[string]bool, error)
-	proxyMu     sync.Mutex
-	proxyMapped bool
-	useMemFD    bool
 }
 
 var _ Resources = (*ResourceManager)(nil)
 
-// New takes the process-local AppFuse opener on mobile. Standalone callers pass nil.
+// New takes the process-local asset opener on mobile; every FD it returns must
+// support read-only shared mappings. Standalone callers pass nil.
 func New(apk proxy.AssetFiles) Resources {
-	m := &ResourceManager{apk: apk, useMemFD: apk == nil}
+	m := &ResourceManager{apk: apk}
 	m.executables = sync.OnceValues(m.readExecutables)
 	return m
 }

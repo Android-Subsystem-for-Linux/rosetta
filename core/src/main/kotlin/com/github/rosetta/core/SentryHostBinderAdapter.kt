@@ -52,8 +52,8 @@ class SentryHostBinderAdapter(
         return directory.build().toByteArray()
     }
 
-    override fun openProxyFD(name: String): Int {
-        val result = host.openAsset(name)
+    override fun openAssetFD(name: String): Int {
+        val result = host.openAssetFd(name)
         return result.file?.use { it.detachFd() } ?: -result.errno
     }
 

@@ -85,8 +85,8 @@ func (h *Host) ContainerExited(code int64) { h.sessionSnapshot().process.Contain
 
 func (h *Host) ReadDir(name string) ([]byte, error) { return h.sessionSnapshot().apk.ReadDir(name) }
 
-func (h *Host) OpenProxyFD(name string) (int32, error) {
-	return h.sessionSnapshot().apk.OpenProxyFD(name)
+func (h *Host) OpenAssetFD(name string) (int32, error) {
+	return h.sessionSnapshot().apk.OpenAssetFD(name)
 }
 
 func (h *Host) sessionSnapshot() hostSession {

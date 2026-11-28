@@ -11,6 +11,6 @@ interface IWorkerHost {
     void stop(in WorkerId child);
     /* 记录这个 Worker 的退出码；命名的顶层 Worker 死亡后保留它，没有记录时为 128 + SIGKILL。 */
     void exited(int code);
-    /* Supervisor 持有的 APK 资源 FD 的副本。 */
-    AssetFileResult openAsset(String name);
+    /* Supervisor 持有的资源 FD 的副本：AppFuse 代理，或 cache 中已 unlink 的副本。 */
+    AssetFileResult openAssetFd(String name);
 }
