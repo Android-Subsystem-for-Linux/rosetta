@@ -48,7 +48,10 @@ jobs:
       - name: 释放构建磁盘空间
         if: runner.environment == 'github-hosted'
         run: |
-          sudo rm -rf -- /usr/share/dotnet /usr/share/swift /usr/local/.ghcup
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/share/swift /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/miniconda \
+            /usr/local/share/powershell /opt/microsoft/powershell
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,10 +83,16 @@ jobs:
           ndk=$(sed -n 's/^ndkVersion=//p' gradle.properties)
           sdk=$(sed -n 's/^androidCompileSdk=//p' gradle.properties)
           cmake=$(sed -n 's/^cmakeVersion=//p' gradle.properties)
+          if [[ "$RUNNER_ENVIRONMENT" == 'github-hosted' ]]; then
+            find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 ! -name "$ndk" -exec rm -rf -- {} +
+            find "$ANDROID_HOME/cmake" -mindepth 1 -maxdepth 1 ! -name "$cmake" -exec rm -rf -- {} +
+            find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 ! -name "android-${sdk}.0" -exec rm -rf -- {} +
+          fi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           # Android 17 的 SDK 包名包含次版本号。
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "ndk;$ndk" "platforms;android-${sdk}.0" "cmake;$cmake"
+          df -h .
       - name: 安装 xta64 构建工具
         run: |
           sudo apt-get -o Acquire::Retries=3 update
@@ -91,11 +100,18 @@ jobs:
           curl --retry 3 -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
           echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" | sha256sum -c -
           sudo tar -C /opt -xf /tmp/zig.tar.xz
+          rm /tmp/zig.tar.xz
           sudo ln -sf /opt/zig-x86_64-linux-0.16.0/zig /usr/local/bin/zig
       - run: rustup show active-toolchain
       - name: 质量门与宿主测试
         # Linux 图形 SDK 和 Android 构建各使用一台 runner 的磁盘。
         run: ./gradlew qualityCheck -x :winsys:clippy --warning-mode fail
+      - name: 为 APK 打包释放已完成的宿主测试产物
+        if: runner.environment == 'github-hosted'
+        run: |
+          du -sh target/debug
+          cargo clean --package shim --profile dev
+          df -h .
       - name: 构建应用与设备测试 APK
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
       - name: 为 Go 缓存归档释放构建空间
