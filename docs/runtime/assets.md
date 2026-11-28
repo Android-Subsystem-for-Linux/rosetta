@@ -77,7 +77,7 @@ sequenceDiagram
 
 memfd 的宿主打开模式由 Linux 固定为 `O_RDWR`。decorfs 只发布 guest 的只读文件和读/执行映射，私有可写映射由 gVisor 写时复制。
 
-Supervisor 进程按规范的相对资源路径索引已打开的 FD。首次创建与发布在同一个 Mutex 下完成，并发请求取得同一个 inode。每个成功创建的原始 FD 一直由进程持有，容器关闭和 Service 重建均保留它。每个用过的文件占一个外层 FD 和一个内层 APK FD；回退路径上占副本文件的一个 FD，页缓存同样由 Linux 按内存压力回收。
+Supervisor 进程按规范的相对资源路径索引已打开的 FD。每个名字只有一个创建者，并发请求等待同一个结果并取得同一个 inode，不同名字的创建互不阻塞；创建失败不缓存，下一次请求重试。每个成功创建的原始 FD 一直由进程持有，容器关闭和 Service 重建均保留它。每个用过的文件占一个外层 FD 和一个内层 APK FD；回退路径上占副本文件的一个 FD，页缓存同样由 Linux 按内存压力回收。
 
 AIDL 序列化返回值时会关闭发送方提供的 ParcelFileDescriptor。Supervisor 对缓存原件调用 `dup()` 作为返回值，Binder 为接收进程安装引用同一内核文件的 FD。各 Sentry 和 executor 的映射共享同一 inode 的页缓存，guest 的每次 open 独立维护文件偏移。[Android 的返回值所有权契约](https://developer.android.com/reference/android/os/ParcelFileDescriptor#writeToParcel(android.os.Parcel,int))
 

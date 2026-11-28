@@ -14,14 +14,20 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 
 /** One FD per canonical asset name, kept for the lifetime of :supervisor. */
-internal class SupervisorAssetFiles(private val context: Context) {
-    private val files = mutableMapOf<String, ParcelFileDescriptor>()
-    private val mutex = Mutex()
-    private var reportedFallback = false
+internal class SupervisorAssetFiles(
+    private val context: Context,
+    private val scope: CoroutineScope,
+) {
+    private val opened = ConcurrentHashMap<String, Deferred<ParcelFileDescriptor>>()
+    private val reportedFallback = AtomicBoolean()
 
     // Only a killed predecessor leaves a copy behind; every live one is unlinked
     // right after its FD is opened.
@@ -38,13 +44,27 @@ internal class SupervisorAssetFiles(private val context: Context) {
             "Invalid resource path: $name"
         }
         return try {
-            val original = mutex.withLock { files.getOrPut(name) { create(name) } }
             // AIDL writes its return PFD with PARCELABLE_WRITE_RETURN_VALUE, closing that object.
-            AssetFileResult(original.dup(), 0)
+            AssetFileResult(share(name).dup(), 0)
         } catch (error: ErrnoException) {
             AssetFileResult(null, error.errno)
         } catch (error: IOException) {
             AssetFileResult(null, (error.cause as? ErrnoException)?.errno ?: OsConstants.EIO)
+        }
+    }
+
+    // One creator per name, on the instance scope so a cancelled caller cannot
+    // abort another request; different names never wait for each other.
+    private suspend fun share(name: String): ParcelFileDescriptor {
+        val file = opened.computeIfAbsent(name) { scope.async { create(name) } }
+        return try {
+            file.await()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // A failed create is not worth caching; the next request retries.
+            opened.remove(name, file)
+            throw error
         }
     }
 
@@ -69,8 +89,7 @@ internal class SupervisorAssetFiles(private val context: Context) {
     private fun fallback(name: String, cause: ErrnoException): ParcelFileDescriptor {
         if (cause.errno !in APPFUSE_UNAVAILABLE) throw cause
         val staged = stage(name)
-        if (!reportedFallback) {
-            reportedFallback = true
+        if (reportedFallback.compareAndSet(false, true)) {
             Log.i(TAG, "AppFuse 不可用或不能共享映射，改用 cache 副本: $name: ${cause.errno}")
         }
         return staged

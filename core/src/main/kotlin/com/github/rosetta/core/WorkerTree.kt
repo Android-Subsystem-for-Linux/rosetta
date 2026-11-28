@@ -51,10 +51,10 @@ class WorkerTree(
 ) : AutoCloseable {
     private val store = database.workerStore(context)
     private val factories = RoleFactoryRegistry.getInstance(context)
-    private val assets = SupervisorAssetFiles(context)
     private val scope = CoroutineScope(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job) + dispatcher,
     )
+    private val assets = SupervisorAssetFiles(context, scope)
     private val mutex = Mutex()
 
     // Workers being stopped on request; their death removes the record instead of leaving one.
