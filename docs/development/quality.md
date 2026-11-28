@@ -34,7 +34,11 @@ GitHub Actions 在主分支推送、拉取请求和手动触发时运行。窗�
 
 同一拉取请求有新提交时，GitHub 会取消旧检查。主分支已启动的检查会跑完，期间的多次推送只保留最新的一次排队。
 
-Go 缓存键包含 core、宿主工具与 Arcane 工作区的依赖校验文件。冷构建在两个 APK 打包完成后释放 Rust、Android 和 Gradle 的中间产物，为 Go 模块及编译缓存的压缩归档留出磁盘空间。
+GitHub 托管 runner 在构建前清理未使用的 .NET、Swift、Haskell、CodeQL、Miniconda 和 PowerShell；Android SDK 的 NDK、CMake 与平台只保留 `gradle.properties` 声明的版本，缺少的版本由 SDK 安装步骤补齐。SDK 命令行工具、构建工具和平台工具保留。
+
+质量检查和宿主测试通过后，用 `cargo clean --package shim --profile dev` 清理根 Cargo 构建目录中已完成的 shim 测试产物，给 APK 原生库合并与复制留出空间。其他 Cargo 包、Go 缓存，以及 Android 原生库的独立 CMake 构建目录和已生成的 JNI 库与绑定保留。
+
+Go 缓存键包含 core、宿主工具与 Arcane 工作区的依赖校验文件。冷构建在两个 APK 打包完成后进一步释放 Rust、Android 和 Gradle 的中间产物，为 Go 模块及编译缓存的压缩归档留出磁盘空间。
 
 ## 例外与覆盖边界
 
