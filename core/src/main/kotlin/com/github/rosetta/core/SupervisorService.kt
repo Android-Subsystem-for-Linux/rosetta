@@ -48,8 +48,6 @@ class SupervisorService : ComponentService() {
         scope.launch {
             var database: SupervisorDatabase? = null
             try {
-                // A killed predecessor can leave asset copies between open and unlink.
-                SupervisorAssetFiles.clearStaging(applicationContext)
                 val opened = SupervisorDatabase.open(applicationContext)
                 database = opened
                 opened.enterDeviceBoot(

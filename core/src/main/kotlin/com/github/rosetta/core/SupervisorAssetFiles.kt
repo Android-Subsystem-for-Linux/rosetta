@@ -17,18 +17,19 @@ import java.io.IOException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Each canonical name keeps one AppFuse inode or staged file for the lifetime of :supervisor. */
-internal object SupervisorAssetFiles {
+/** One FD per canonical asset name, kept for the lifetime of :supervisor. */
+internal class SupervisorAssetFiles(private val context: Context) {
     private val files = mutableMapOf<String, ParcelFileDescriptor>()
     private val mutex = Mutex()
     private var reportedFallback = false
 
-    /** Drops copies a killed :supervisor left between opening and unlinking them. */
-    fun clearStaging(context: Context) {
+    // Only a killed predecessor leaves a copy behind; every live one is unlinked
+    // right after its FD is opened.
+    init {
         File(context.cacheDir, STAGING).deleteRecursively()
     }
 
-    suspend fun open(context: Context, name: String): AssetFileResult {
+    suspend fun open(name: String): AssetFileResult {
         require(
             '\u0000' !in name && name.split('/').all {
                 it.isNotEmpty() && it != "." && it != ".."
@@ -37,7 +38,7 @@ internal object SupervisorAssetFiles {
             "Invalid resource path: $name"
         }
         return try {
-            val original = mutex.withLock { files.getOrPut(name) { create(context, name) } }
+            val original = mutex.withLock { files.getOrPut(name) { create(name) } }
             // AIDL writes its return PFD with PARCELABLE_WRITE_RETURN_VALUE, closing that object.
             AssetFileResult(original.dup(), 0)
         } catch (error: ErrnoException) {
@@ -47,31 +48,27 @@ internal object SupervisorAssetFiles {
         }
     }
 
-    private fun create(context: Context, name: String): ParcelFileDescriptor {
+    private fun create(name: String): ParcelFileDescriptor {
         val proxy = try {
-            openProxy(context, name)
+            openProxy(name)
         } catch (error: ErrnoException) {
-            return fallback(context, name, error)
+            return fallback(name, error)
         }
         return try {
             probeSharedMapping(proxy)
             proxy
         } catch (error: ErrnoException) {
             proxy.close()
-            fallback(context, name, error)
+            fallback(name, error)
         }
     }
 
     // AppFuse can be missing or refuse shared mappings under the current policy.
     // The asset then becomes an ordinary unlinked file under cache, which every
     // worker can map; any other failure stays an error.
-    private fun fallback(
-        context: Context,
-        name: String,
-        cause: ErrnoException,
-    ): ParcelFileDescriptor {
+    private fun fallback(name: String, cause: ErrnoException): ParcelFileDescriptor {
         if (cause.errno !in APPFUSE_UNAVAILABLE) throw cause
-        val staged = stage(context, name)
+        val staged = stage(name)
         if (!reportedFallback) {
             reportedFallback = true
             Log.i(TAG, "AppFuse 不可用或不能共享映射，改用 cache 副本: $name: ${cause.errno}")
@@ -91,7 +88,7 @@ internal object SupervisorAssetFiles {
 
     // A regular file on the data partition is mappable by every worker. The name
     // is unlinked right after the open, so the inode lives on the FD alone.
-    private fun stage(context: Context, name: String): ParcelFileDescriptor {
+    private fun stage(name: String): ParcelFileDescriptor {
         val directory = File(context.cacheDir, STAGING)
         if (!directory.isDirectory && !directory.mkdirs()) {
             throw ErrnoException("mkdirs $directory", OsConstants.EIO)
@@ -110,7 +107,7 @@ internal object SupervisorAssetFiles {
         }
     }
 
-    private fun openProxy(context: Context, name: String): ParcelFileDescriptor {
+    private fun openProxy(name: String): ParcelFileDescriptor {
         val asset = try {
             context.assets.openFd("$ROOT/$name")
         } catch (error: FileNotFoundException) {
@@ -177,17 +174,19 @@ internal object SupervisorAssetFiles {
         }
     }
 
-    private const val TAG = "SupervisorAssetFiles"
-    private const val ROOT = "uncompressed"
-    private const val STAGING = "asset-fd"
+    private companion object {
+        const val TAG = "SupervisorAssetFiles"
+        const val ROOT = "uncompressed"
+        const val STAGING = "asset-fd"
 
-    // These errnos mean AppFuse lacks the permission or capability, not that the
-    // resource is unreadable; anything else stays an error.
-    private val APPFUSE_UNAVAILABLE = setOf(
-        OsConstants.EACCES,
-        OsConstants.EPERM,
-        OsConstants.ENODEV,
-        OsConstants.EOPNOTSUPP,
-        OsConstants.ENOSYS,
-    )
+        // These errnos mean AppFuse lacks the permission or capability, not that
+        // the resource is unreadable; anything else stays an error.
+        val APPFUSE_UNAVAILABLE = setOf(
+            OsConstants.EACCES,
+            OsConstants.EPERM,
+            OsConstants.ENODEV,
+            OsConstants.EOPNOTSUPP,
+            OsConstants.ENOSYS,
+        )
+    }
 }

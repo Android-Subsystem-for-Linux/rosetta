@@ -51,6 +51,7 @@ class WorkerTree(
 ) : AutoCloseable {
     private val store = database.workerStore(context)
     private val factories = RoleFactoryRegistry.getInstance(context)
+    private val assets = SupervisorAssetFiles(context)
     private val scope = CoroutineScope(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job) + dispatcher,
     )
@@ -262,8 +263,7 @@ class WorkerTree(
 
         override fun exited(code: Int) = fromWorker { store.reportExit(owner, code) }
 
-        override fun openAssetFd(name: String): AssetFileResult =
-            fromWorker { SupervisorAssetFiles.open(context, name) }
+        override fun openAssetFd(name: String): AssetFileResult = fromWorker { assets.open(name) }
     }
 
     override fun close() {
