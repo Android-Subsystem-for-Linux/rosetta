@@ -173,7 +173,11 @@ class RunscEdgeProvider : ContentProvider() {
         } catch (error: Exception) {
             RunscEdgeProto.AttachResult.newBuilder().setError(errorText(error)).build()
         }
-        return IOUtils.openReadOnlyProxyFd(application, BytesCallback(result.toByteArray()))
+        return IOUtils.openProxyFd(
+            application,
+            ParcelFileDescriptor.MODE_READ_ONLY,
+            BytesCallback(result.toByteArray()),
+        )
     }
 
     private fun errorText(error: Exception): String {
@@ -252,7 +256,8 @@ class RunscEdgeProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor = throw UnsupportedOperationException("仅支持 attach 引导")
 
-    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持 attach 引导")
+    override fun getType(uri: Uri): String =
+        throw UnsupportedOperationException("仅支持 attach 引导")
 
     override fun insert(uri: Uri, values: ContentValues?): Uri =
         throw UnsupportedOperationException("仅支持 attach 引导")

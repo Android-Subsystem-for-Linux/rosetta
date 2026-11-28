@@ -133,7 +133,11 @@ internal class SupervisorAssetFiles(
             throw ErrnoException("openFd $name", OsConstants.ENOENT, error)
         }
         try {
-            return IOUtils.openReadOnlyProxyFd(context, AssetCallback(asset))
+            return IOUtils.openProxyFd(
+                context,
+                ParcelFileDescriptor.MODE_READ_ONLY,
+                AssetCallback(asset),
+            )
         } catch (error: IOException) {
             asset.close()
             // StorageManager reports an unavailable AppFuse bridge as a plain IOException.

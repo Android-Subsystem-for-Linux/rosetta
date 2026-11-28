@@ -251,11 +251,10 @@ internal class RunscSession(
     }
 
     private suspend fun awaitSocketClose(fd: FileDescriptor) {
-        val queue = IOUtils.workerHandler.looper.queue
         try {
             suspendCancellableCoroutine<Unit> { wait ->
                 // A half-close leaves input readable at EOF. Wait for a hangup or error.
-                queue.addOnFileDescriptorEventListener(
+                IOUtils.addFdEventListener(
                     fd,
                     OnFileDescriptorEventListener.EVENT_ERROR,
                 ) { _, _ ->
@@ -264,7 +263,7 @@ internal class RunscSession(
                 }
             }
         } finally {
-            queue.removeOnFileDescriptorEventListener(fd)
+            IOUtils.removeFdEventListener(fd)
         }
     }
 
