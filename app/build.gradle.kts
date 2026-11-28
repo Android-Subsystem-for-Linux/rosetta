@@ -128,7 +128,13 @@ val buildArcaneBackend = tasks.register<GoExec>("buildArcaneBackend") {
         ),
     )
     val binary = layout.buildDirectory.file("intermediates/arcane/arcane")
-    args("build", "-ldflags", "-w -s", "-trimpath", "-o", binary.get().asFile, "./cmd/main.go")
+    // 与上游发布相同，注入 release 版本号：非 release 版本会改用开发版图标并在界面显示 dev。
+    val version = arcane.file("frontend/package.json").asFile.readText()
+        .let { Regex("\"version\":\\s*\"([^\"]+)\"").find(it)!!.groupValues[1] }
+    val revision = arcaneGit("rev-parse", "HEAD").get()
+    val ldflags = "-w -s -X getarcane.dev/arcane/v3/internal/config.Version=$version " +
+        "-X getarcane.dev/arcane/v3/internal/config.Revision=$revision"
+    args("build", "-ldflags", ldflags, "-trimpath", "-o", binary.get().asFile, "./cmd/main.go")
     outputs.file(binary)
     outputs.upToDateWhen { false }
 }
