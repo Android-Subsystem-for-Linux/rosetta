@@ -256,8 +256,7 @@ class RunscEdgeProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor = throw UnsupportedOperationException("仅支持 attach 引导")
 
-    override fun getType(uri: Uri): String =
-        throw UnsupportedOperationException("仅支持 attach 引导")
+    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持 attach 引导")
 
     override fun insert(uri: Uri, values: ContentValues?): Uri =
         throw UnsupportedOperationException("仅支持 attach 引导")
