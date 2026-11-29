@@ -100,7 +100,11 @@ class ArcaneBootstrap(private val context: Context) {
                 }
             }
         }
-        check(appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+        // While the UI is in front, AMS gives a BIND_IMPORTANT service the client's top-app
+        // scheduling group, and the Supervisor's own BIND_IMPORTANT passes it on to the workers.
+        // In the foreground group the scheduler keeps their bursty threads on the little cores.
+        val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
+        check(appContext.bindService(intent, connection, flags)) {
             "Failed to bind SupervisorService"
         }
         val unbind = { appContext.unbindService(connection) }

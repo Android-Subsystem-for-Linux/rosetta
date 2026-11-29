@@ -49,6 +49,12 @@ WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创�
 | 常驻角色 | Factory 声明 `persistentArguments` 的角色由 Supervisor 保持一个以 RoleKey 命名的顶层实例。意外死亡后从 1 s 起翻倍退避重启，上限 60 s；存活满 60 s 后退避归位。当前只有 `engine` |
 | 组件压力 | 组件用尽时对所有 READY Worker 调用 `IWorker.trim()`，等待组件释放（20 s 内），再重试一次。Role 默认不做事；Sentry 借此退役[空闲 executor](executor-pool.md) |
 
+### 调度组
+
+Android 按进程状态把进程放进调度组（`/proc/<PID>/cpuset` 与 cpu cgroup）。服务进程从 BIND_IMPORTANT 的绑定方继承调度组，没有这个标志时最高只到 `foreground`。Supervisor 以 BIND_IMPORTANT 绑定 Worker，App 也以 BIND_IMPORTANT 绑定 Supervisor：界面在前台时 Supervisor 与全部 Worker 都在 `top-app`，界面退到后台后随前台服务回到 `foreground`。
+
+调度组决定容器线程落在哪类核上。Qualcomm 的 WALT 调度器只对 `top-app` 开启 `cpu.uclamp.colocate`，`foreground` 组里 executor 与 Sentry 这类短时、频繁交接的线程几乎都留在小核。
+
 ## 管理器与事务
 
 ```mermaid

@@ -34,7 +34,7 @@ flowchart TD
 | 文件显示 root 属主，但仍被拒绝 | guest 的 UID 0 不是 Android root。宿主身份、只读挂载和系统策略仍然生效，见[文件权限](../storage/decorfs/ownership.md) |
 | App 的 cache 目录内容消失 | 缓存目录可能被 Android 回收。持久输入放在 `files/` 等调用方管理的目录，并检查 `/data` 空间；不存在适用于所有设备的固定剩余空间阈值 |
 | 终端 ioctl 或窗口控制失败 | 当前保留真实宿主错误，不提供 TTY 降级，见[终端边界](../runtime/kernel-capabilities.md#真实-pty-fd) |
-| App 不在前台时容器明显变慢 | 系统按进程状态把进程放进 cpuset，限制它能用的 CPU。华为 YAL-AL10（Android 10）上 App 不可见时，连同前台服务在内的所有 Rosetta 进程都在 `background` cpuset，只能用 2 个小核；App 在前台时 Worker 进入 `foreground`，可用全部 8 个核。`adb shell cat /proc/<PID>/cpuset` 查看当前分组。性能测量要注明这一点 |
+| App 不在前台时容器明显变慢 | 系统按进程状态把进程放进调度组（cpuset 与 cpu cgroup），见 [Worker 的调度组](../workers/management.md#调度组)。App 界面在前台时整棵 Worker 树在 `top-app`；不在前台时退回 `foreground` 或更低，容器线程多数时间只在小核上运行。华为 YAL-AL10（Android 10）上 App 不可见时所有 Rosetta 进程都在 `background` cpuset，只能用 2 个小核。`adb shell cat /proc/<PID>/cpuset` 查看当前分组。性能测量要注明这一点 |
 | 未支持指令、信号或系统调用差异 | 先核对[当前限制](../architecture/overview.md#已知限制)与 [x64 兼容说明](../x64/box64.md)，不要根据一次失败直接判断是哪一层的问题 |
 
 ## 提交问题时带上什么
