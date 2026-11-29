@@ -18,8 +18,8 @@ const (
 	// MountPath is the read-only resource root of every container. Relative names
 	// under directory keep their path, so assets/mnt/a/b is MountPath/a/b.
 	MountPath = "/mnt/asl"
-	// RuntimeLibraryPath holds the shared AArch64 glibc and its dynamic loader.
-	RuntimeLibraryPath = MountPath + "/runtime/lib"
+	// SysrootLibraryPath holds the shared AArch64 glibc and its dynamic loader.
+	SysrootLibraryPath = MountPath + "/sysroot/lib"
 )
 
 // Entry is immutable metadata for one child of a resource directory.

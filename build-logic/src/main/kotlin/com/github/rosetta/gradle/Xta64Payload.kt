@@ -15,7 +15,7 @@ import org.gradle.process.ExecOperations
 
 /**
  * Builds the xta64 loader with xta64-build and assembles it with the Box64 rc file, the license
- * and a SHA256SUMS manifest. The AArch64 glibc closure it loads comes from :runtime.
+ * and a SHA256SUMS manifest. The AArch64 glibc closure it loads comes from :sysroot.
  */
 abstract class Xta64Payload : DefaultTask() {
     @get:Internal
@@ -55,7 +55,7 @@ abstract class Xta64Payload : DefaultTask() {
                 "--", "loader", payload, "--strip",
             )
         }
-        // 运行库提取归 :runtime，配置与许可证目录因此各自建立。
+        // 运行库提取归 :sysroot，配置与许可证目录因此各自建立。
         box64.get().file("system/box64.box64rc").asFile.copyTo(
             File(payload, "etc/box64rc").apply { parentFile.mkdirs() },
         )

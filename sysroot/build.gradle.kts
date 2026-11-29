@@ -1,7 +1,7 @@
-import com.github.rosetta.gradle.RuntimePayload
+import com.github.rosetta.gradle.SysrootPayload
 
-// 公共 AArch64 运行库：一份 glibc、动态加载器与 libgcc，连同许可证与 SHA256SUMS 组成 payload，
-// 经 runtimePayload 配置交给 :core 的运行资源，guest 中位于 /mnt/asl/runtime/。
+// 公共 AArch64 sysroot：一份 glibc、动态加载器与 libgcc，连同许可证与 SHA256SUMS 组成 payload，
+// 经 sysrootPayload 配置交给 :core 的运行资源，guest 中位于 /mnt/asl/sysroot/。
 plugins {
     base
 }
@@ -48,7 +48,7 @@ val packageMembers = buildMap {
     put("gcc-16-base-16.2.0-3.deb!usr/share/doc/gcc-16-base/copyright", "licenses/libgcc")
 }
 
-val payload = tasks.register<RuntimePayload>("payload") {
+val payload = tasks.register<SysrootPayload>("payload") {
     group = "build"
     description = "Extract the shared AArch64 glibc closure and its licenses."
     packages.from(debianPackages)
@@ -57,7 +57,7 @@ val payload = tasks.register<RuntimePayload>("payload") {
     outputDirectory.set(layout.buildDirectory.dir("payload"))
 }
 
-configurations.consumable("runtimePayload") {
-    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("runtime-payload"))
+configurations.consumable("sysrootPayload") {
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("sysroot-payload"))
     outgoing.artifact(payload.flatMap { it.outputDirectory })
 }

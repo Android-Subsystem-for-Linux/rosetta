@@ -7,7 +7,7 @@ Sentry 在自己的挂载命名空间中，把 APK 的整个 `assets/mnt/` 只�
 ```mermaid
 flowchart LR
     Static["core/src/main/assets/mnt/"] --> Stage["Gradle 汇集资源"]
-    Runtime[":runtime:payload<br/>glibc / 加载器 / libgcc"] --> Stage
+    Sysroot[":sysroot:payload<br/>glibc / 加载器 / libgcc"] --> Stage
     Generated["生成的 xta64/ 与 docker/"] --> Stage
     Stage --> APK["APK assets/mnt/"]
     Stage --> Embed["standalone 的 embed.FS"]
@@ -20,11 +20,11 @@ flowchart LR
 
 ## 打包和枚举
 
-维护的资源放在 `core/src/main/assets/mnt/`。Gradle 将它与各组件发布的载荷合并到 `core/assets/files/`，供 APK 和 Go embed 使用。合并的输入是 `:runtime:payload`（公共 AArch64 glibc、动态加载器、libgcc 与许可证）、`:xta64:payload`（`boot`、Box64 配置与许可证）和 `:core:buildTini`（`docker/docker-init`）。输入路径冲突会使构建失败。最终 APK 针对合并后的 `assets/mnt/` 子树逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
+维护的资源放在 `core/src/main/assets/mnt/`。Gradle 将它与各组件发布的载荷合并到 `core/assets/files/`，供 APK 和 Go embed 使用。合并的输入是 `:sysroot:payload`（公共 AArch64 glibc、动态加载器、libgcc 与许可证）、`:xta64:payload`（`boot`、Box64 配置与许可证）和 `:core:buildTini`（`docker/docker-init`）。输入路径冲突会使构建失败。最终 APK 针对合并后的 `assets/mnt/` 子树逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
 
 逻辑资源名相对于 `mnt/`。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
-目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`。构建将共享资源源树的执行位记录在挂载树外的 `mnt.exec.json` 中。实际目录决定成员关系。`runtime/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
+目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`。构建将共享资源源树的执行位记录在挂载树外的 `mnt.exec.json` 中。实际目录决定成员关系。`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
 
 ## Resources 接口
 
@@ -89,7 +89,7 @@ Supervisor 的资源代理和 RunscEdgeProvider 共用进程唯一的 AppFuse �
 | 访问位置 | 可见内容 |
 |---|---|
 | Sentry 源命名空间的 `<dataDir>/assets/` | 挂载点由 Sentry 在命名空间内创建，宿主没有对应目录；资源字节保存在 APK 中，普通 VFS 目录操作可枚举全部已打包子项，容器装配前即可访问 |
-| 容器的 `/mnt/asl/` | 整个资源根 `<dataDir>/assets/` 的只读挂载，同一文件在两处的设备号和 inode 号相同；`runtime/`、`xta64/`、`docker/` 等相对路径原样保留 |
+| 容器的 `/mnt/asl/` | 整个资源根 `<dataDir>/assets/` 的只读挂载，同一文件在两处的设备号和 inode 号相同；`sysroot/`、`xta64/`、`docker/` 等相对路径原样保留 |
 | 只读 OCI `bind`（源在 `<dataDir>/assets/` 下） | 从源命名空间查找该文件或目录并只读挂入容器（如容器引擎 `--init` 挂入 `/sbin/docker-init`）；未带 `ro` 选项时启动报错 |
 
 Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<filesDir>` 的挂载点都在这个命名空间里创建；后者以宿主数据目录里的 `files/` 为内容来源（`files/` 不存在时 Sentry 先按 `0700` 建立），前者不需要宿主目录。Sentry 在容器根文件系统中准备 `/mnt/asl` 挂载点。OCI 挂载目标与 `/mnt/asl` 相同，或是它的父路径或子路径时，启动会报错；`/mnt/data` 等兄弟路径不受影响。没有可写层的 overlay rootfs 需要预先包含 `/mnt/asl` 目录。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)

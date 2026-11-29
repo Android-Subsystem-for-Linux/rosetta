@@ -41,7 +41,7 @@ func TestRuntimeResourceBind(t *testing.T) {
 		defer source.DecRef(ctx)
 		guest := r.rootMount.Root(ctx)
 		defer guest.DecRef(ctx)
-		for _, name := range []string{"xta64/boot", "runtime/lib/libc.so.6", "docker/docker-init"} {
+		for _, name := range []string{"xta64/boot", "sysroot/lib/libc.so.6", "docker/docker-init"} {
 			src := stat(source, filepath.Join(dataDir, "assets", name))
 			dst := stat(guest, assets.MountPath+"/"+name)
 			if src.DevMajor != dst.DevMajor || src.DevMinor != dst.DevMinor || src.Ino != dst.Ino {
@@ -98,8 +98,8 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				walk(".")
 				for _, name := range []string{
 					xta64.LoaderPath,
-					assets.RuntimeLibraryPath + "/libc.so.6",
-					assets.RuntimeLibraryPath + "/ld-linux-aarch64.so.1",
+					assets.SysrootLibraryPath + "/libc.so.6",
+					assets.SysrootLibraryPath + "/ld-linux-aarch64.so.1",
 					assets.MountPath + "/docker/docker-init",
 				} {
 					target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(name), FollowFinalSymlink: true}
@@ -172,7 +172,7 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		t.Fatalf("unexpected asset architecture: %v", file.Machine)
 	}
 	paths, err := file.DynString(elf.DT_RPATH)
-	if err != nil || len(paths) != 1 || paths[0] != assets.RuntimeLibraryPath {
+	if err != nil || len(paths) != 1 || paths[0] != assets.SysrootLibraryPath {
 		t.Fatalf("native runtime path: %q err=%v", paths, err)
 	}
 	paths, err = file.DynString(elf.DT_RUNPATH)
@@ -184,12 +184,12 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range dependencies {
-		if _, err := assets.New(nil).ReadFile("runtime/lib/" + name); err != nil {
+		if _, err := assets.New(nil).ReadFile("sysroot/lib/" + name); err != nil {
 			t.Fatalf("missing native runtime dependency %q: %v", name, err)
 		}
 	}
 	// glibc 在首次 pthread_exit/取消时才 dlopen,不会出现在 Box64 的 NEEDED 中。
-	if _, err := assets.New(nil).ReadFile("runtime/lib/libgcc_s.so.1"); err != nil {
+	if _, err := assets.New(nil).ReadFile("sysroot/lib/libgcc_s.so.1"); err != nil {
 		t.Fatalf("missing native pthread unwind runtime: %v", err)
 	}
 	var end uint64
@@ -197,7 +197,7 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		switch program.Type {
 		case elf.PT_INTERP:
 			value, err := io.ReadAll(program.Open())
-			if err != nil || strings.TrimRight(string(value), "\x00") != assets.RuntimeLibraryPath+"/ld-linux-aarch64.so.1" {
+			if err != nil || strings.TrimRight(string(value), "\x00") != assets.SysrootLibraryPath+"/ld-linux-aarch64.so.1" {
 				t.Fatalf("interpreter: %q err=%v", value, err)
 			}
 		case elf.PT_LOAD:

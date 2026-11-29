@@ -116,7 +116,7 @@ MobileGL 的 Espryt 和 MGPipe 是另一套实现。它们的计算和 Android �
 
 ```text
 /mnt/asl/                           # APK 的 assets/mnt/
-├── runtime/
+├── sysroot/
 │   ├── lib/                        # 一份 AArch64 glibc、动态加载器及 libgcc_s.so.1
 │   ├── licenses/
 │   └── SHA256SUMS
@@ -139,11 +139,11 @@ MobileGL 的 Espryt 和 MGPipe 是另一套实现。它们的计算和 Android �
     └── licenses/tini
 ```
 
-**构建与装载使用同一套路径。** 公共 AArch64 glibc、动态加载器和 libgcc 及其许可证归独立 `:runtime` 组件，Box64 与 `boot` 仍归 xta64；`:core:stageRuntimeAssets` 把各组件产物汇入 `core/assets/files/mnt/`。Debug、Release APK 和 standalone 的 Go embed 使用同源文件。APK 中这棵树的文件逐个以 ZIP STORED 保存，执行位沿用树外的 `mnt.exec.json`。Android 侧的 Kumquat、renderer 和 Bionic 依赖由 Worker 从宿主原生库装载。[资源汇集][core-build] · [APK 无压缩配置][app-build] · [资源 FD 契约][runtime-assets]
+**构建与装载使用同一套路径。** 公共 AArch64 glibc、动态加载器和 libgcc 及其许可证归独立 `:sysroot` 组件，Box64 与 `boot` 仍归 xta64；`:core:stageRuntimeAssets` 把各组件产物汇入 `core/assets/files/mnt/`。Debug、Release APK 和 standalone 的 Go embed 使用同源文件。APK 中这棵树的文件逐个以 ZIP STORED 保存，执行位沿用树外的 `mnt.exec.json`。Android 侧的 Kumquat、renderer 和 Bionic 依赖由 Worker 从宿主原生库装载。[资源汇集][core-build] · [APK 无压缩配置][app-build] · [资源 FD 契约][runtime-assets]
 
 | 使用者 | guest 中的装载契约 |
 | --- | --- |
-| xta64 | x86_64 的 binfmt 解释器指向 `/mnt/asl/xta64/boot`，`BOX64_RCFILE` 指向 `/mnt/asl/xta64/etc/box64rc`。`boot` 的 ELF `PT_INTERP` 写为 `/mnt/asl/runtime/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 写为 `/mnt/asl/runtime/lib`，使空环境重新 `execve` 时也能装入公共运行库。[binfmt 装配][x64-binfmt] · [ELF 装载路径生成][x64-build-elf] · [链接参数][x64-link] |
+| xta64 | x86_64 的 binfmt 解释器指向 `/mnt/asl/xta64/boot`，`BOX64_RCFILE` 指向 `/mnt/asl/xta64/etc/box64rc`。`boot` 的 ELF `PT_INTERP` 写为 `/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 写为 `/mnt/asl/sysroot/lib`，使空环境重新 `execve` 时也能装入公共运行库。[binfmt 装配][x64-binfmt] · [ELF 装载路径生成][x64-build-elf] · [链接参数][x64-link] |
 | GL / EGL / GLES | 两份 AArch64 guest 客户端向同一个 Android renderer 提交命令。原生 glibc 程序和 xta64 的 x86_64 包装入口共用 `gfxstream/glibc/lib/`。原生 Alpine 程序使用 `gfxstream/musl/lib/`，musl 本体由镜像提供。两个目录都按 SONAME 交付图形入口和编码器，私有依赖以 `DT_RUNPATH=$ORIGIN` 从同目录解析。[xta64 包装库装载][xta64] |
 | Vulkan | 每份客户端的 `share/vulkan/icd.d/` 存放对应 ICD JSON。`VK_DRIVER_FILES` 指向选定清单，清单中的 `library_path` 指向同一变体的驱动，例如 `/mnt/asl/gfxstream/glibc/lib/libvulkan_gfxstream.so`。xta64 的包装入口使用 glibc 目录中的 AArch64 `libvulkan.so.1`。[Vulkan 驱动发现][vk-loader] |
 

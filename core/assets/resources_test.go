@@ -15,12 +15,12 @@ import (
 
 func TestResourceStreamsAndOwnership(t *testing.T) {
 	resources := New(nil)
-	first, err := resources.Open("runtime/SHA256SUMS")
+	first, err := resources.Open("sysroot/SHA256SUMS")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = first.Close() }()
-	second, err := resources.Open("runtime/SHA256SUMS")
+	second, err := resources.Open("sysroot/SHA256SUMS")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestResourceStreamsAndOwnership(t *testing.T) {
 	if n, err := first.Read(nil); n != 0 || err != nil {
 		t.Fatalf("empty read: %d %v", n, err)
 	}
-	all, err := resources.ReadFile("runtime/SHA256SUMS")
+	all, err := resources.ReadFile("sysroot/SHA256SUMS")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestResourceStreamsAndOwnership(t *testing.T) {
 		t.Fatal("Open handles share a read position")
 	}
 	all[0] = 0
-	again, err := resources.ReadFile("runtime/SHA256SUMS")
+	again, err := resources.ReadFile("sysroot/SHA256SUMS")
 	if err != nil || again[0] != original {
 		t.Fatal("ReadFile mutated the stored resource")
 	}
@@ -92,7 +92,7 @@ func TestResourceNamesAndExistingLoader(t *testing.T) {
 func TestComponentManifests(t *testing.T) {
 	resources := New(nil)
 	required := map[string][]string{
-		"runtime": {"lib/libc.so.6", "lib/libgcc_s.so.1", "licenses/libc6", "licenses/libgcc"},
+		"sysroot": {"lib/libc.so.6", "lib/libgcc_s.so.1", "licenses/libc6", "licenses/libgcc"},
 		"xta64":   {"boot", "etc/box64rc", "licenses/box64"},
 	}
 	for component, names := range required {

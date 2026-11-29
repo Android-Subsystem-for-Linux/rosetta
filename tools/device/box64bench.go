@@ -48,7 +48,7 @@ func runBox64BenchBuild(t *tool, arguments []string) error {
 		return err
 	}
 	// ./gradlew :core:stageRuntimeAssets
-	product := filepath.Join(t.root, "core/assets/files/mnt/runtime/lib")
+	product := filepath.Join(t.root, "core/assets/files/mnt/sysroot/lib")
 	for _, name := range box64Libraries {
 		data, err := os.ReadFile(filepath.Join(product, name))
 		if err != nil {

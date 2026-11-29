@@ -58,7 +58,7 @@ git lfs pull
 
 ## 构建脚本的组织
 
-每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:proto`、`:shim`、`:annotations`（`:ksp` 是 core 的代码生成器），`:core` 的运行资源取自 `:runtime` 与 `:xta64` 的 payload。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
+每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:proto`、`:shim`、`:annotations`（`:ksp` 是 core 的代码生成器），`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
 
 同一类构建只有一份实现，放在 included build `build-logic/`；各模块脚本只写声明。
 
@@ -68,14 +68,14 @@ git lfs pull
 | `rosetta.jvm` | 运行在构建里的 Kotlin 库（KSP 处理器与注解），class 文件目标 Java 11 |
 | `rosetta.toolchain` / `Toolchain` | 一次解析 go、cargo、npx、SDK CMake/Ninja 与 NDK，任务执行时才查找；顺序是 `local.properties` 的 `<名字>.bin`、构建 PATH、登录 shell |
 | `GoExec`、`CargoExec`、`PnpmExec`、`CMakeBuild` | 以工具链 PATH 运行 Go、Cargo、固定版本的 pnpm 与 CMake；`GoExec` 支持 `--args` 与 android/arm64 目标 |
-| `GomobileBind`、`GoLint`、`RuntimePayload`、`Xta64Payload`、`RuntimeAssets`、`OciImage`、`GenerateSplashPortraits` 等 | 各自一类产物的打包与检查 |
+| `GomobileBind`、`GoLint`、`SysrootPayload`、`Xta64Payload`、`RuntimeAssets`、`OciImage`、`GenerateSplashPortraits` 等 | 各自一类产物的打包与检查 |
 
 ## 构建链
 
 ```mermaid
 flowchart TB
     Xta64[":xta64:payload<br/>Rust crate + Box64 兼容层"] --> Files[":core:stageRuntimeAssets<br/>core/assets/files"]
-    RuntimePayload[":runtime:payload<br/>AArch64 glibc / 加载器 / libgcc"] --> Files
+    SysrootPayload[":sysroot:payload<br/>AArch64 glibc / 加载器 / libgcc"] --> Files
     Tini["third_party/tini"] --> Files
     Files --> Runtime["AGP 静态 assets"]
     Proto["proto/src/main/proto"] --> Buf["Buf + protoc-gen-go<br/>(tools/protogen)"]
@@ -104,7 +104,7 @@ flowchart TB
 | Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace 包含 `shim`、`shim-abi` 和 shim 的生成工具、`xta64`、`xta64/tools/xta64-build` 和 `winsys` 的三个 crate。`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`。`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | CMake/Corrosion 构建 `libshim.so` 进入 workers。`build.rs` 运行 `shim/tools/hosted-abi`，从 Go systrap 副本的类型信息生成共享布局常量；`check` 运行宿主 `cargo test` |
 | xta64 | `xta64/build.gradle.kts`、`xta64/build.rs`、`xta64/build_script/`、`xta64/cmake/`、`xta64/tools/xta64-build` | `build.rs` 复制只读 Box64 源码、驱动其 CMakeLists 构建 `mainobj`，bindgen 从真实头文件与翻译单元生成 Rust 绑定，cbindgen 生成 Rust 导出签名头并在 Box64 的编译单元里核对；Rust 构建驱动把 Rust 静态库与 `mainobj` 按 Box64 的链接设置链接成 `boot`（Box64 的 C `main` 为进程入口；`xta64_floating_test` 只链接 Rust 转换函数）。`:xta64:payload` 生成 `boot`、Box64 配置与许可证，经 `xta64Payload` 配置交给 `:core:stageRuntimeAssets`，放入 `core/assets/files/mnt/xta64/`，随 APK 发布，binfmt 的 x64 入口指向它 |
-| runtime | `runtime/build.gradle.kts` | `:runtime:payload` 从固定的 Debian arm64 包提取一份 glibc、`ld-linux-aarch64.so.1` 与 `libgcc_s.so.1`，连同许可证与 `SHA256SUMS` 经 `runtimePayload` 配置交给 `:core:stageRuntimeAssets`，放入 `core/assets/files/mnt/runtime/`；xta64 的 `boot` 以它为解释器与 RPATH 目标，Guest 中两个组件共用这一份库 |
+| sysroot | `sysroot/build.gradle.kts` | `:sysroot:payload` 从固定的 Debian arm64 包提取一份 glibc、`ld-linux-aarch64.so.1` 与 `libgcc_s.so.1`，连同许可证与 `SHA256SUMS` 经 `sysrootPayload` 配置交给 `:core:stageRuntimeAssets`，放入 `core/assets/files/mnt/sysroot/`；xta64 的 `boot` 以它为解释器与 RPATH 目标，Guest 中两个组件共用这一份库 |
 | UniFFI | `shim/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc，在宿主上从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
@@ -132,7 +132,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 | `core/api/` | `:core:generateGoProto` | 顶层 proto 的 Go Protobuf/gRPC 绑定 |
 | `core/pkg/sentry/extensions/shim/abi_generated.go` | `:core:generateExecutionConstants` | `/dev/shim` 执行接口的尺寸、偏移与常量，由 `shim/tools/xta64-bindings go` 从契约源生成 |
 | 树外 Sentry 包的 `*_state_autogen.go` | `:core:generateStateify` | checkpoint/restore 的保存代码，由 `tools/stateify` 按 gVisor `go_library` 的分组规则生成；生成器固定在 `tools/stateify/go.mod` 的分支基线 |
-| `core/assets/files/` | `:core:stageRuntimeAssets` | `mnt/runtime/` 的 A64 glibc 运行库（`:runtime:payload`）、`mnt/xta64/` 的 `boot` 与配置（`:xta64:payload`）、`mnt/docker/docker-init`（`:core:buildTini`） |
+| `core/assets/files/` | `:core:stageRuntimeAssets` | `mnt/sysroot/` 的 A64 glibc 运行库（`:sysroot:payload`）、`mnt/xta64/` 的 `boot` 与配置（`:xta64:payload`）、`mnt/docker/docker-init`（`:core:buildTini`） |
 | `app/build/generated/arcaneAssets/` | `:app:buildArcaneImage` | 内置 Arcane `linux/arm64` OCI 镜像 `rosetta/ui` 的镜像包（`ui-image.tar`）与清单（`ui-image.json`），随 APK assets 打包；tag 取 manifest 摘要前 12 位，镜像内容变了 tag 就变，App 启动时发现容器用的不是这个 tag 就导入新镜像、重建容器并删除旧镜像 |
 | Cargo `OUT_DIR` 里的 `hosted_arm64.rs` | `shim/build.rs` | systrap 的 Go ABI 布局常量，由 `shim/tools/hosted-abi` 生成 |
 

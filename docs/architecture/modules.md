@@ -29,8 +29,8 @@ flowchart TB
 | `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、RunscEdgeProvider、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（engine、sentry、executor）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝、[容器引擎](../engine/overview.md)与 Mac 上的 `runsc`、`pier` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |
-| `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，`:xta64` 把加载器、配置与许可证交给 core 的运行资源，公共 glibc 闭包由 `:runtime` 提供，见 [xta64](../x64/xta64.md) |
-| `runtime/` | Gradle 声明 | 公共 AArch64 运行库：一份固定 Debian glibc、动态加载器与 libgcc，连同许可证与摘要交给 core 的运行资源，guest 中位于 `/mnt/asl/runtime/` |
+| `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，`:xta64` 把加载器、配置与许可证交给 core 的运行资源，公共 glibc 闭包由 `:sysroot` 提供，见 [xta64](../x64/xta64.md) |
+| `sysroot/` | Gradle 声明 | 公共 AArch64 运行期 sysroot（只有库，不含头文件）：一份固定 Debian glibc、动态加载器与 libgcc，连同许可证与摘要交给 core 的运行资源，guest 中位于 `/mnt/asl/sysroot/` |
 | `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，见 [Protobuf 生成](../development/protobuf.md) |
 | `winsys/` | Rust + C/C++ | 可选的 Linux 客体窗口库与 Android 宿主渲染库，不在 APK 的依赖链上，见 [winsys](../graphics/winsys.md) |
 | `build-logic/` | Kotlin（Gradle） | 约定插件与任务类型：每类构建（Go、Cargo、CMake、pnpm、资源打包）只有一份实现，见[构建](../development/building.md#构建脚本的组织) |
@@ -44,7 +44,7 @@ flowchart LR
     App[":app"] --> Core[":core"]
     Core --> Proto[":proto"]
     Core --> Shim[":shim"]
-    Core --> Runtime[":runtime payload"]
+    Core --> Sysroot[":sysroot payload"]
     Core --> Xta64[":xta64 payload"]
     Core -.KSP.-> Ksp[":ksp / :annotations"]
     Shim --> Abi["shim/abi<br/>/dev/shim 契约"]

@@ -2,7 +2,7 @@ import com.github.rosetta.gradle.CargoExec
 import com.github.rosetta.gradle.Xta64Payload
 
 // x64 兼容层：Box64 兼容层与 Rust 加载器链接成 guest 内的 `boot`，连同配置与许可证组成 payload，
-// 经 xta64Payload 配置交给 :core 的运行资源。它装载的 AArch64 glibc 闭包由 :runtime 提供。
+// 经 xta64Payload 配置交给 :core 的运行资源。它装载的 AArch64 glibc 闭包由 :sysroot 提供。
 plugins {
     base
 }

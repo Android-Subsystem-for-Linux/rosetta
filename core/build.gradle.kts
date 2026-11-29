@@ -46,10 +46,10 @@ tasks.matching { it.name == "processDebugManifest" || it.name == "processRelease
 tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
     .configureEach { outputs.upToDateWhen { false } }
 
-val runtimePayload = configurations.dependencyScope("runtimePayload")
-val runtimePayloadFiles = configurations.resolvable("runtimePayloadFiles") {
-    extendsFrom(runtimePayload.get())
-    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("runtime-payload"))
+val sysrootPayload = configurations.dependencyScope("sysrootPayload")
+val sysrootPayloadFiles = configurations.resolvable("sysrootPayloadFiles") {
+    extendsFrom(sysrootPayload.get())
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("sysroot-payload"))
 }
 
 val xta64Payload = configurations.dependencyScope("xta64Payload")
@@ -62,7 +62,7 @@ dependencies {
     api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
-    runtimePayload(project(":runtime")) // 公共 AArch64 glibc、动态加载器与 libgcc
+    sysrootPayload(project(":sysroot")) // 公共 AArch64 glibc、动态加载器与 libgcc
     xta64Payload(project(":xta64")) // binfmt 的 x64 入口
 
     // UniFFI uses JNA only when an executor initializes its native binding.
@@ -221,7 +221,7 @@ val dockerInit = tasks.register<Sync>("dockerInit") {
 
 val stageRuntimeAssets = tasks.register<RuntimeAssets>("stageRuntimeAssets") {
     sourceAssets.set(layout.projectDirectory.dir("src/main/assets"))
-    generated.from(runtimePayloadFiles, xta64PayloadFiles, dockerInit)
+    generated.from(sysrootPayloadFiles, xta64PayloadFiles, dockerInit)
     outputDirectory.set(layout.projectDirectory.dir("assets/files"))
 }
 

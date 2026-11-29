@@ -16,11 +16,11 @@ import org.gradle.api.tasks.TaskAction
 import org.tukaani.xz.XZInputStream
 
 /**
- * Extracts the shared AArch64 runtime libraries from their pinned Debian packages into
- * `runtime/lib/` and `runtime/licenses/`, then writes a SHA256SUMS manifest of those files.
- * The payload root starts at `runtime/`, so the resource staging task only adds the APK prefix.
+ * Extracts the shared AArch64 loader and base libraries from their pinned Debian packages into
+ * `sysroot/lib/` and `sysroot/licenses/`, then writes a SHA256SUMS manifest of those files.
+ * The payload root starts at `sysroot/`, so the resource staging task only adds the APK prefix.
  */
-abstract class RuntimePayload : DefaultTask() {
+abstract class SysrootPayload : DefaultTask() {
     @get:InputFiles
     abstract val packages: ConfigurableFileCollection
 
@@ -28,7 +28,7 @@ abstract class RuntimePayload : DefaultTask() {
     @get:Input
     abstract val sha256: MapProperty<String, String>
 
-    /** `<package file>!<path in data.tar>` to the path under runtime/. */
+    /** `<package file>!<path in data.tar>` to the path under sysroot/. */
     @get:Input
     abstract val members: MapProperty<String, String>
 
@@ -37,7 +37,7 @@ abstract class RuntimePayload : DefaultTask() {
 
     @TaskAction
     fun assemble() {
-        val root = File(outputDirectory.get().asFile, "runtime")
+        val root = File(outputDirectory.get().asFile, "sysroot")
         root.deleteRecursively()
         root.mkdirs()
         for (deb in packages.files) extract(deb, root)
