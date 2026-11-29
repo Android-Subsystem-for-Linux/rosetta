@@ -1,6 +1,6 @@
 pluginManagement {
     // 约定插件与任务类型：每类构建（Go、Cargo、CMake、pnpm、资源打包）只有一份实现。
-    includeBuild("build-logic")
+    includeBuild("toolchains")
     repositories {
         google {
             content {

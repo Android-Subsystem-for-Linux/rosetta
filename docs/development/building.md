@@ -60,7 +60,7 @@ git lfs pull
 
 每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:proto`、`:shim`、`:annotations`（`:ksp` 是 core 的代码生成器），`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
 
-同一类构建只有一份实现，放在 included build `build-logic/`；各模块脚本只写声明。
+同一类构建只有一份实现，放在 included build `toolchains/`；各模块脚本只写声明。
 
 | 类型 | 用途 |
 |---|---|
