@@ -11,6 +11,7 @@ package network
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"sync"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
@@ -207,6 +208,33 @@ func (h *Host) deletePair(name string) error {
 	delete(h.pairs, p.peer)
 	h.closePairLocked(p)
 	return nil
+}
+
+// forgetNeighbors drops the link addresses that bridge has resolved for
+// addresses. IPAM gives a released address to the next endpoint, which has
+// another MAC. On Linux, moby updates the neighbour caches with unsolicited
+// ARP and NA when that endpoint comes up, but the netstack does not let an
+// unsolicited advertisement override a cached link address (RFC 4861 7.2.5),
+// and until NUD gives the old one up, about 30 s, connections to the address
+// go to the old MAC.
+func (h *Host) forgetNeighbors(bridge string, addresses ...netip.Addr) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	device, ok := h.bridges[bridge]
+	if !ok {
+		return
+	}
+	for _, address := range addresses {
+		if !address.IsValid() {
+			continue
+		}
+		protocol := ipv4.ProtocolNumber
+		if address.Is6() {
+			protocol = ipv6.ProtocolNumber
+		}
+		// Fails only when nothing was resolved for the address.
+		_ = h.stack.RemoveNeighbor(device.nic, protocol, tcpip.AddrFromSlice(address.AsSlice()))
+	}
 }
 
 // closePairLocked removes the port, which closes its link, and closes the

@@ -156,7 +156,7 @@ engine 向 libnetwork 注册名为 `bridge` 的驱动，缺省 bridge 网络（d
 | 环节 | 做法 |
 |---|---|
 | 网络 | 在 engine 网络里建 bridge 设备，名字取 `com.docker.network.bridge.name`，缺省为 `br-<网络 ID 前 12 位>`；IPAM 给出的网关地址设在 bridge 上，`DefaultGatewayIPv4/IPv6` 辅助地址给出时代替它作为容器的网关。网络配置存在 libnetwork 的 store 里，engine 启动时重建 bridge |
-| endpoint | 一对 `SOCK_DGRAM` socket（两端收发缓冲均设为 4 MiB），每个数据报一个以太网帧，相当于 veth：engine 一端是 bridge 的端口，接收任意目的地址的帧，发送经有界每端口队列（1024 帧）走 Go netpoller 等待可写、接收按批（最多 8 帧）读取，避免突发 TCP 窗口打满默认缓冲时直接丢包；另一端由 osl 经 [加入的网卡](../runtime/kernel-capabilities.md#加入的网卡)交给容器，名字为 `eth<N>`（或 `com.docker.network.container_iface_prefix`），MAC 由 libnetwork 指定或随机生成，MTU 取网络选项，缺省 1500 |
+| endpoint | 一对 `SOCK_DGRAM` socket（两端收发缓冲均设为 4 MiB），每个数据报一个以太网帧，相当于 veth：engine 一端是 bridge 的端口，接收任意目的地址的帧，发送经有界每端口队列（1024 帧）走 Go netpoller 等待可写、接收按批（最多 8 帧）读取，避免突发 TCP 窗口打满默认缓冲时直接丢包；另一端由 osl 经 [加入的网卡](../runtime/kernel-capabilities.md#加入的网卡)交给容器，名字为 `eth<N>`（或 `com.docker.network.container_iface_prefix`），MAC 由 libnetwork 指定或随机生成，MTU 取网络选项，缺省 1500。删除 endpoint 时 bridge 丢弃为它的地址解析过的 MAC：IPAM 把地址交给下一个 endpoint，MAC 随之改变。Linux 上 moby 在新 endpoint 配置地址时发送主动 ARP/NA 更新邻居缓存，gVisor netstack 按 RFC 4861 7.2.5 不让主动通告覆盖已缓存的地址，不丢弃时到这个地址的连接会发往旧 MAC，直到 NUD 判定不可达，约 30 秒 |
 | 网关与路由 | 非 internal 网络把 bridge 地址设为容器的缺省网关；osl 为网关、缺省路由与静态路由选择子网包含下一跳的网卡 |
 | 出网 | engine 网络开启 IPv4 与 IPv6 转发，`enable_ip_masquerade`（缺省开）的网络在离开本 bridge 时 MASQUERADE 成 eth0 的地址 |
 | 隔离 | 非 internal 网络只在本 bridge 与 eth0 之间转发；internal 网络不转发。容器可以访问 engine 在其他 bridge 上的地址，与 Linux 上这些包经 INPUT 链相同 |

@@ -175,6 +175,25 @@ func TestDeletedPairLeavesTheBridge(t *testing.T) {
 	}
 }
 
+func TestReusedAddressReachesTheNewEndpoint(t *testing.T) {
+	h := newHost(t)
+	addBridge(t, h, "br0", "172.20.0.1/16", false)
+	host := &guest{stack: h.stack}
+	old := join(t, h, "br0", "veth-a", "172.20.0.2/16", "172.20.0.1")
+	if !reaches(t, host, old.stack, old.address) {
+		t.Fatal("the host did not reach a container")
+	}
+	h.forgetNeighbors("br0", netip.MustParseAddr("172.20.0.2"))
+	if err := h.deletePair("veth-a"); err != nil {
+		t.Fatal(err)
+	}
+	// join gives the new endpoint another random MAC.
+	reused := join(t, h, "br0", "veth-b", "172.20.0.2/16", "172.20.0.1")
+	if !reaches(t, host, reused.stack, reused.address) {
+		t.Fatal("the host sent to the MAC of the endpoint that had the address before")
+	}
+}
+
 func transferDirectTCP(t *testing.T, h *Host, dst *guest, total int) (time.Duration, uint64) {
 	t.Helper()
 	ln, err := gonet.ListenTCP(dst.stack, tcpip.FullAddress{Addr: dst.address, Port: 9001}, ipv4.ProtocolNumber)

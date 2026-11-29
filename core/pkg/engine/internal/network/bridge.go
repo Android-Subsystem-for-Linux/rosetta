@@ -244,6 +244,7 @@ func (d *driver) DeleteEndpoint(nid, eid string) error {
 		return driverapi.ErrNoEndpoint(eid)
 	}
 	delete(n.endpoints, eid)
+	d.host.forgetNeighbors(n.config.BridgeName, endpoint.ipv4, endpoint.ipv6)
 	return d.host.deletePair(endpoint.host)
 }
 
