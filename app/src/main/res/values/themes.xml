@@ -1,16 +1,22 @@
 <resources>
-    <style name="Theme.Rosetta" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">@color/mascot_primary</item>
-        <item name="colorPrimaryVariant">@color/mascot_primary_variant</item>
-        <item name="colorOnPrimary">@color/white</item>
-        <item name="colorSecondary">@color/mascot_accent</item>
-        <item name="colorSecondaryVariant">@color/mascot_accent</item>
-        <item name="colorOnSecondary">@color/mascot_background_dark</item>
-        <item name="android:windowBackground">@color/mascot_background_light</item>
-        <item name="android:textColorPrimary">@color/mascot_foreground_light</item>
+    <style name="Theme.Rosetta" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/dashboard_primary</item>
+        <item name="android:colorAccent">@color/dashboard_primary</item>
+        <item name="android:windowBackground">@color/dashboard_page</item>
+        <item name="android:textColorPrimary">@color/dashboard_ink</item>
+        <item name="android:textColorSecondary">@color/dashboard_ink_muted</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+    <style name="Widget.Rosetta.LaunchAction" parent="android:Widget.Material.Button.Borderless">
+        <item name="android:minHeight">40dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingHorizontal">18dp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">14sp</item>
     </style>
 
     <style name="Base.Theme.Rosetta.Starting" parent="Theme.SplashScreen">

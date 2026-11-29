@@ -32,7 +32,7 @@ docker --context rosetta run --rm alpine uname -m
 
 ```mermaid
 flowchart LR
-    WebView["Android WebView"] -->|"127.0.0.1:3552"| Arcane["Arcane 管理容器"]
+    WebView["GeckoView"] -->|"127.0.0.1:3552"| Arcane["Arcane 管理容器"]
     Arcane -->|"docker.sock"| Engine["engine Worker · dockerd + containerd"]
     CLI["Mac Docker CLI / Compose"] -->|"pier + adb"| Engine
     Engine -->|"创建容器 task"| Sentry["Sentry · gVisor 用户态内核"]

@@ -1,4 +1,10 @@
 <resources>
-    <color name="launch_step_complete">#8BDCAF</color>
-    <color name="launch_step_check">#173D2B</color>
+    <color name="dashboard_page">#FF241B2B</color>
+    <color name="dashboard_card">#FF2E2336</color>
+    <color name="dashboard_ink">#FFFBECEF</color>
+    <color name="dashboard_ink_muted">#FFD7B6C7</color>
+    <color name="dashboard_primary">#FFFB639B</color>
+    <color name="dashboard_on_primary">#FF241B2B</color>
+    <color name="dashboard_border">#24FAD2E8</color>
+    <color name="skeleton_bar">#17FBECEF</color>
 </resources>

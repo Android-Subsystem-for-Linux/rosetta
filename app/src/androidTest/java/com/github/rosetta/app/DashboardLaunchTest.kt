@@ -1,113 +1,105 @@
 package com.github.rosetta.app
 
-import android.annotation.SuppressLint
+import android.app.UiAutomation
 import android.content.Intent
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
-import android.view.View
-import android.webkit.WebView
-import android.widget.Button
-import android.widget.TextView
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.allViews
-import androidx.core.view.isVisible
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.runner.lifecycle.ActivityLifecycleCallback
-import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
-import androidx.test.runner.lifecycle.Stage
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
-import kotlin.coroutines.resume
+import com.github.rosetta.app.databinding.LaunchCapsuleBinding
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
 import org.junit.Assert.assertNotSame
-import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
 
 class DashboardLaunchTest {
     @Test
-    @SuppressLint("RequiresFeature") // The test checks the feature before installing the script.
-    fun failedFirstDocumentRetriesIntoTheInteractiveDashboard() = runBlocking {
-        assumeTrue(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
+    fun crashedPageRetriesIntoTheInteractiveDashboard() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
-        lateinit var first: WebView
-        val injectFailure = ActivityLifecycleCallback { activity, stage ->
-            if (activity is MainActivity && stage == Stage.CREATED) {
-                first = activity.window.decorView.allViews.filterIsInstance<WebView>().single()
-                WebViewCompat.addDocumentStartJavaScript(
-                    first,
-                    """rosettaBridge.postMessage(JSON.stringify({method:"firstPage",params:{kind:"error",detail:"test-document"}}));""",
-                    setOf(ArcaneBootstrap.ARCANE_ORIGIN),
-                )
-            }
-        }
-        monitor.addLifecycleCallback(injectFailure)
-        val activity = try {
-            val intent = Intent(
-                instrumentation.targetContext,
-                MainActivity::class.java,
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            instrumentation.startActivitySync(intent) as MainActivity
-        } finally {
-            monitor.removeLifecycleCallback(injectFailure)
-        }
+        // A connected UiAutomation enables accessibility, so Gecko exposes the page's nodes.
+        val automation = instrumentation.uiAutomation
+        val intent = Intent(instrumentation.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = instrumentation.startActivitySync(intent) as MainActivity
         try {
-            awaitUi { activity.findViewById<Button>(R.id.launch_retry)?.isShown == true }
+            awaitUi { capsule(activity) == null }
+            val first = withContext(Dispatchers.Main) {
+                session(activity).also { it.loadUri("about:crashcontent") }
+            }
+            awaitUi { capsule(activity)?.capsuleRetry?.isShown == true }
             withContext(Dispatchers.Main) {
-                val details = activity.findViewById<TextView>(R.id.launch_details)
-                check(details.isVisible && details.text.contains("test-document"))
-                activity.findViewById<Button>(R.id.launch_retry).performClick()
+                val failure = checkNotNull(capsule(activity))
+                check(failure.capsuleDetails.text.isNotEmpty())
+                failure.capsuleRetry.performClick()
             }
-            awaitUi { activity.findViewById<View>(R.id.launch_cover) == null }
-            val page = withContext(Dispatchers.Main) {
-                activity.window.decorView.allViews.filterIsInstance<WebView>().single()
+            awaitUi { capsule(activity) == null }
+            withContext(Dispatchers.Main) {
+                assertNotSame(first, session(activity))
+                check(!activity.onBackPressedDispatcher.hasEnabledCallbacks())
             }
-            assertNotSame(first, page)
-            tapFirstLink(page)
+            tap(automation, "rosetta-ui")
+            // The container page is a history entry above the list, so back now stays in the page.
+            awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
         } finally {
             withContext(Dispatchers.Main) { activity.finish() }
         }
     }
 
-    private suspend fun tapFirstLink(page: WebView) {
-        val script = """
-            (() => {
-                if (location.pathname !== '/containers') return null;
-                const a = document.querySelector('main [data-slot="resource-card"] h3 a')
-                    || document.querySelector('[data-testid="rosetta-status-bar"] a');
-                const b = a.getBoundingClientRect();
-                return [a.href, (b.left + b.width / 2) / innerWidth, (b.top + b.height / 2) / innerWidth];
-            })()
-        """.trimIndent()
-        val (url, x, y) = withContext(Dispatchers.Main) {
-            val values = JSONArray(
-                suspendCancellableCoroutine<String> { reply ->
-                    page.evaluateJavascript(script) { reply.resume(it) }
-                },
-            )
-            val origin = IntArray(2)
-            page.getLocationOnScreen(origin)
-            Triple(
-                values.getString(0),
-                origin[0] + (values.getDouble(1) * page.width).toFloat(),
-                origin[1] + (values.getDouble(2) * page.width).toFloat(),
-            )
+    /** The launch screen's status capsule while it is on screen. */
+    private fun capsule(activity: MainActivity): LaunchCapsuleBinding? =
+        activity.window.decorView.allViews.filterIsInstance<DashboardStatusCapsule>()
+            .singleOrNull()?.let(LaunchCapsuleBinding::bind)
+
+    private fun session(activity: MainActivity): GeckoSession = checkNotNull(
+        activity.window.decorView.allViews.filterIsInstance<GeckoView>().single().session,
+    )
+
+    /** Touches the middle of the first page node labelled [label], as a finger would. */
+    private suspend fun tap(automation: UiAutomation, label: String) {
+        val bounds = Rect()
+        withTimeout(60.seconds) {
+            while (true) {
+                val node = automation.rootInActiveWindow?.let { find(it, label) }
+                if (node != null) {
+                    node.getBoundsInScreen(bounds)
+                    break
+                }
+                delay(200)
+            }
         }
         val down = SystemClock.uptimeMillis()
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+            val event = MotionEvent.obtain(
+                down,
+                SystemClock.uptimeMillis(),
+                action,
+                bounds.exactCenterX(),
+                bounds.exactCenterY(),
+                0,
+            )
             event.source = InputDevice.SOURCE_TOUCHSCREEN
             InstrumentationRegistry.getInstrumentation().sendPointerSync(event)
             event.recycle()
         }
-        awaitUi { page.url == url }
+    }
+
+    private fun find(node: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
+        if (node.text?.toString() == label || node.contentDescription?.toString() == label) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { find(it, label) }?.let { return it }
+        }
+        return null
     }
 
     private suspend fun awaitUi(visible: () -> Boolean) = withTimeout(180.seconds) {

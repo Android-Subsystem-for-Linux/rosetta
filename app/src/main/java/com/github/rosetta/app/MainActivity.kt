@@ -1,25 +1,17 @@
 package com.github.rosetta.app
 
-import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
-import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.view.View
 import android.view.accessibility.AccessibilityManager
-import android.webkit.CookieManager
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
@@ -37,27 +29,26 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoWebExecutor
 
-/** Hosts the bundled Arcane web dashboard inside a full-screen edge-to-edge WebView. */
+/** Hosts the bundled Arcane web dashboard inside a full-screen edge-to-edge GeckoView. */
 class MainActivity : ComponentActivity() {
     private lateinit var rootContainer: FrameLayout
+    private lateinit var browser: DashboardBrowser
     private var launchScreen: DashboardLaunchView? = null
-    private var page: ArcanePage? = null
-
     private var session: ArcaneBootstrap.Session? = null
-    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
-    private var lastInsetCssVars: Map<String, String> = emptyMap()
-    private var lastHingeCssVars: Map<String, String> = emptyMap()
-    private var lastPosture: String = "flat"
+    private var bridge: DashboardBridge? = null
+    private var lateFailure: Exception? = null
+    private var canGoBack = false
+    private var insetCss: Map<String, String> = emptyMap()
+    private var hingeCss: Map<String, String> = emptyMap()
+    private var posture = "flat"
     private var systemInsets = Insets.NONE
     private var separatingHinge: Rect? = null
 
-    private val fileChooserLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-        fileChooserCallback?.onReceiveValue(uris)
-        fileChooserCallback = null
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = browser.goBack()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,134 +58,154 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = transparent, navigationBarStyle = transparent)
         updateBars(lightStatus = true, lightNavigation = true)
 
-        rootContainer =
-            FrameLayout(this).apply { setBackgroundResource(R.color.mascot_splash_background) }
-        val opening =
-            DashboardLaunchView(this, pageColor(), {
-                updateBars(true, !isNightMode())
-            }, ::startBootstrap)
-        launchScreen = opening
-        rootContainer.addView(opening)
+        // The runtime starts loading Gecko here, in parallel with the splash and the engine.
+        browser = DashboardBrowser(this, ::onBackStack, ::onPageFailed)
+        browser.view.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        browser.view.isFocusable = false
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundResource(R.color.dashboard_page)
+            addView(browser.view)
+        }
+        val opening = launchScreen(fromSplash = true)
         setContentView(rootContainer)
         splash.setOnExitAnimationListener(opening::takeSystemSplash)
         observeInsets()
         observeFoldableLayout()
-        registerBackNavigation()
+        onBackPressedDispatcher.addCallback(this, back)
         startBootstrap()
     }
 
     override fun onDestroy() {
-        fileChooserCallback?.onReceiveValue(null)
-        fileChooserCallback = null
         session?.close()
         session = null
-        discardPage()
+        browser.close()
         super.onDestroy()
     }
 
-    private fun pageColor() = getColor(
-        if (isNightMode()) R.color.mascot_background_dark else R.color.mascot_background_light,
-    )
-
-    private fun discardPage() {
-        page?.view?.let {
-            rootContainer.removeView(it)
-            it.destroy()
-        }
-        page = null
+    private fun launchScreen(fromSplash: Boolean): DashboardLaunchView {
+        val night = isNightMode()
+        val screen =
+            DashboardLaunchView(this, fromSplash, { updateBars(!night, !night) }, ::startBootstrap)
+        screen.setSafeArea(systemInsets, separatingHinge)
+        rootContainer.addView(screen)
+        launchScreen = screen
+        back.isEnabled = false
+        return screen
     }
 
-    @SuppressLint("SetJavaScriptEnabled") // Arcane's Svelte SPA requires JS on loopback origin.
-    private fun createPage(): ArcanePage {
-        val webView = WebView(this)
-        val document = ArcanePage(webView, ::viewportScript)
-        webView.setBackgroundColor(pageColor())
-        webView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        webView.isFocusable = false
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(webView, true)
-        }
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = false
-            allowContentAccess = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            mediaPlaybackRequiresUserGesture = false
-        }
-        webView.webViewClient = document
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onShowFileChooser(
-                view: WebView,
-                callback: ValueCallback<Array<Uri>>,
-                params: FileChooserParams,
-            ): Boolean {
-                fileChooserCallback?.onReceiveValue(null)
-                fileChooserCallback = callback
-                return try {
-                    fileChooserLauncher.launch(params.createIntent())
-                    true
-                } catch (error: Throwable) {
-                    Log.w(TAG, "Unable to open file chooser", error)
-                    fileChooserCallback = null
-                    false
-                }
-            }
-        }
-        rootContainer.addView(webView, 0)
-        page = document
-        return document
-    }
-
+    /**
+     * Prepares the engine and the Gecko session in parallel, signs in, and opens the containers
+     * page. A failure before sign-in drops the session, so retrying prepares the services again;
+     * a page failure keeps it and only opens a new document.
+     */
     private fun startBootstrap() {
         val opening = checkNotNull(launchScreen)
-        opening.begin(
-            if (session ==
-                null
-            ) {
-                R.string.status_starting_engine
-            } else {
-                R.string.status_opening_page
-            },
-        )
+        lateFailure = null
+        bridge = null
+        val first = if (session == null) {
+            R.string.status_starting_engine
+        } else {
+            R.string.status_opening_page
+        }
+        opening.begin(first)
         lifecycleScope.launch {
             try {
-                val (document, ready) = coroutineScope {
-                    val binding = async(start = CoroutineStart.UNDISPATCHED) {
-                        session ?: ArcaneBootstrap(this@MainActivity).ensureReady { label ->
-                            runOnUiThread { opening.stage(label) }
-                        }.also { session = it }
+                val ready = coroutineScope {
+                    val services = async(start = CoroutineStart.UNDISPATCHED) {
+                        prepareServices(opening, browser.executor)
                     }
-                    createPage() to binding.await()
+                    browser.prepare()
+                    services.await()
                 }
                 opening.stage(R.string.status_opening_page)
-                RosettaWebBridge(lifecycleScope, ready.engine, ready.docker, document::pageReported)
-                    .attach(document.view, ready.origin)
-                val frame = document.open(ready.landingUrl)
-                opening.handOff(document.view, frame, { updateBars(!frame.dark, !frame.dark) }) {
-                    rootContainer.removeView(opening)
-                    launchScreen = null
-                    document.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                    document.view.isFocusableInTouchMode = true
-                    if (frame.containers &&
-                        getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
-                    ) {
-                        document.view.requestFocus()
-                        document.view.evaluateJavascript(FOCUS_TITLE, null)
-                    }
+                val page =
+                    DashboardBridge(
+                        lifecycleScope,
+                        ready,
+                        browser.view,
+                        ::viewportMessage,
+                        ::onPageScheme,
+                    )
+                bridge = page
+                browser.load(ready.landingUrl, page)
+                val frame = page.firstFrame()
+                opening.handOff(frame, { updateBars(!frame.dark, !frame.dark) }) {
+                    handedOver(opening, frame)
                 }
             } catch (error: Exception) {
-                if (error is CancellationException &&
-                    error !is TimeoutCancellationException
-                ) {
+                if (error is CancellationException && error !is TimeoutCancellationException) {
                     throw error
                 }
                 Log.e(TAG, "Dashboard launch failed", error)
-                discardPage()
                 opening.failed(error)
             }
         }
+    }
+
+    private suspend fun prepareServices(
+        opening: DashboardLaunchView,
+        executor: GeckoWebExecutor,
+    ): ArcaneBootstrap.Session {
+        val fresh = session == null
+        val current = session ?: ArcaneBootstrap(this).ensureReady(
+            { label -> runOnUiThread { opening.stage(label) } },
+            { share -> runOnUiThread { opening.progress(share) } },
+        ).also { session = it }
+        if (fresh) opening.stage(R.string.status_signing_in)
+        try {
+            current.signIn(executor)
+        } catch (error: Exception) {
+            session = null
+            current.close()
+            throw error
+        }
+        return current
+    }
+
+    private fun handedOver(opening: DashboardLaunchView, frame: DashboardBridge.Frame) {
+        rootContainer.removeView(opening)
+        launchScreen = null
+        back.isEnabled = canGoBack
+        browser.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        browser.view.isFocusableInTouchMode = true
+        if (frame.containers &&
+            getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
+        ) {
+            browser.view.requestFocus()
+            bridge?.focusTitle()
+        }
+        lateFailure?.let(::showPageFailure)
+    }
+
+    private fun onBackStack(value: Boolean) {
+        canGoBack = value
+        back.isEnabled = value && launchScreen == null
+    }
+
+    /** A page that fails after the hand-off gets the launch screen back, with the error shown. */
+    private fun onPageFailed(error: Exception) {
+        Log.e(TAG, "Dashboard page failed", error)
+        if (bridge?.fail(error) == true) return
+        if (launchScreen != null) {
+            lateFailure = error
+            return
+        }
+        showPageFailure(error)
+    }
+
+    private fun showPageFailure(error: Exception) {
+        lateFailure = null
+        browser.view.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        browser.view.isFocusable = false
+        val screen = launchScreen(fromSplash = false)
+        screen.begin(R.string.status_opening_page)
+        screen.failed(error)
+    }
+
+    private fun onPageScheme(dark: Boolean) {
+        if (launchScreen == null) updateBars(!dark, !dark)
     }
 
     private fun observeInsets() {
@@ -202,16 +213,15 @@ class MainActivity : ComponentActivity() {
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
-            val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            lastInsetCssVars = mapOf(
+            val density = resources.displayMetrics.density
+            insetCss = mapOf(
                 "--rosetta-inset-top" to "${bars.top / density}px",
                 "--rosetta-inset-bottom" to "${bars.bottom / density}px",
                 "--rosetta-inset-left" to "${bars.left / density}px",
                 "--rosetta-inset-right" to "${bars.right / density}px",
             )
             systemInsets = bars
-            launchScreen?.setSafeArea(bars, separatingHinge)
-            page?.updateViewport()
+            viewportChanged()
             insets
         }
     }
@@ -227,60 +237,45 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateFoldableCss(info: WindowLayoutInfo) {
-        val fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
-        val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        if (fold != null && fold.isSeparating) {
+        val fold = info.displayFeatures.filterIsInstance<FoldingFeature>()
+            .firstOrNull { it.isSeparating }
+        val density = resources.displayMetrics.density
+        if (fold != null) {
             val bounds = fold.bounds
-            lastPosture = when (fold.orientation) {
+            posture = when (fold.orientation) {
                 FoldingFeature.Orientation.VERTICAL -> "book"
                 FoldingFeature.Orientation.HORIZONTAL -> "tabletop"
                 else -> "flat"
             }
-            lastHingeCssVars = mapOf(
+            hingeCss = mapOf(
                 "--rosetta-hinge-left" to "${bounds.left / density}px",
                 "--rosetta-hinge-width" to "${bounds.width() / density}px",
                 "--rosetta-hinge-top" to "${bounds.top / density}px",
                 "--rosetta-hinge-height" to "${bounds.height() / density}px",
             )
         } else {
-            lastPosture = "flat"
-            lastHingeCssVars = mapOf(
+            posture = "flat"
+            hingeCss = mapOf(
                 "--rosetta-hinge-left" to "50%",
                 "--rosetta-hinge-width" to "0px",
                 "--rosetta-hinge-top" to "0px",
                 "--rosetta-hinge-height" to "0px",
             )
         }
-        separatingHinge = fold?.takeIf { it.isSeparating }?.bounds
+        separatingHinge = fold?.bounds
+        viewportChanged()
+    }
+
+    private fun viewportChanged() {
         launchScreen?.setSafeArea(systemInsets, separatingHinge)
-        page?.updateViewport()
+        bridge?.post(viewportMessage())
     }
 
-    private fun viewportScript() = buildString {
-        append("const r=document.documentElement;")
-        for ((name, value) in lastInsetCssVars + lastHingeCssVars) {
-            append("r.style.setProperty('$name','$value');")
-        }
-        append("r.setAttribute('data-rosetta-posture','$lastPosture');")
-    }
-
-    private fun registerBackNavigation() {
-        onBackPressedDispatcher.addCallback(
-            this,
-            object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() {
-                    val webView = page?.view
-                    if (launchScreen == null && webView != null && webView.canGoBack()) {
-                        webView.goBack()
-                    } else {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                        isEnabled = true
-                    }
-                }
-            },
-        )
-    }
+    /** Safe-area and hinge CSS variables; Gecko's own env() insets omit the system bars below API 30. */
+    private fun viewportMessage(): JSONObject = JSONObject()
+        .put("type", "viewport")
+        .put("properties", JSONObject(insetCss + hingeCss))
+        .put("posture", posture)
 
     private fun updateBars(lightStatus: Boolean, lightNavigation: Boolean) {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -294,7 +289,5 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val TAG = "MainActivity"
-        const val FOCUS_TITLE =
-            "(()=>{const h=document.querySelector('main h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true});}})()"
     }
 }

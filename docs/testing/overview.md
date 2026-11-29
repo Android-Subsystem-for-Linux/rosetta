@@ -35,7 +35,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 |---|---|
 | 静态检查与宿主测试 | `./gradlew qualityCheck --warning-mode fail`（含 Kotlin 单元测试、shim 的宿主 `cargo test` 与全部 Clippy），见[质量检查](../development/quality.md) |
 | 设备测试入口 | `./gradlew device --args='COMMAND [flags]'`，不带参数时列出全部命令；报告写到 `tests/build/reports/` |
-| Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `./gradlew device --args='instrument -serial <序列号> com.github.rosetta.app.DashboardLaunchTest'`。在第一个网页文档交付启动错误，检查错误直接可见，原位重试后实际触摸新页面的链接并验证导航 |
+| Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `./gradlew device --args='instrument -serial <序列号> com.github.rosetta.app.DashboardLaunchTest'`。交接后让页面打开 `about:crashcontent` 使内容进程退出，检查错误卡与原因直接可见，重试后换成新会话，再经页面的无障碍节点实际触摸 `rosetta-ui` 容器卡片并验证进入了详情页 |
 | Rust 设备测试 | [shim/tools](../../shim/tools/README.md)；xta64 见 [xta64/tools](../../xta64/tools/README.md) |
 | Go 设备测试 | `./gradlew device --args='go -serial <设备> [-run REGEX] [-root]'`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot/decorfs 包里创建宿主特殊节点的测试需要 userdebug 设备与 `-root` |
 | 执行级探针 | DBT 热路径改动必须有能逐条检查翻译结果并实际执行的探针，只看反汇编不够 |

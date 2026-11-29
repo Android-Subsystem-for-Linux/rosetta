@@ -1,0 +1,4 @@
+<resources>
+    <!-- The web UI switches to its desktop shell at 600 CSS px, which is 600dp here. -->
+    <bool name="skeleton_expanded">false</bool>
+</resources>

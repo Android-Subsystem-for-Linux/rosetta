@@ -1,0 +1,250 @@
+package com.github.rosetta.app
+
+import android.graphics.RectF
+import android.util.Log
+import android.view.View
+import androidx.core.net.toUri
+import com.github.rosetta.core.IEngine
+import java.io.IOException
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.json.JSONArray
+import org.json.JSONObject
+import org.mozilla.geckoview.WebExtension
+
+/**
+ * Serves one dashboard session over the bridge extension's native port: the page's
+ * window.rosettaBridge requests go to [IEngine], and the host sends viewport and layout commands.
+ */
+internal class DashboardBridge(
+    private val scope: CoroutineScope,
+    session: ArcaneBootstrap.Session,
+    private val view: View,
+    private val viewport: () -> JSONObject,
+    private val onScheme: (dark: Boolean) -> Unit,
+) : WebExtension.MessageDelegate,
+    WebExtension.PortDelegate {
+    /** The first interactive page, measured in the GeckoView's pixels. */
+    data class Frame(
+        val containers: Boolean,
+        val compact: Boolean,
+        val title: String?,
+        val titleTop: Float?,
+        val nav: RectF?,
+        val navRadius: Float,
+        val dark: Boolean,
+        val reduceMotion: Boolean,
+    )
+
+    private val engine: IEngine = session.engine
+    private val docker = session.docker
+    private val origin = session.origin.toUri()
+    private val json = Json { ignoreUnknownKeys = true }
+    private val frame = CompletableDeferred<Frame>()
+    private var port: WebExtension.Port? = null
+    private var reported: Boolean? = null
+
+    suspend fun firstFrame(): Frame = try {
+        withTimeout(45.seconds) { frame.await() }
+    } finally {
+        frame.cancel()
+    }
+
+    /** Fails the wait for the first frame; false once the page has been handed over. */
+    fun fail(error: Exception): Boolean = frame.completeExceptionally(error)
+
+    fun post(message: JSONObject) {
+        port?.postMessage(message)
+    }
+
+    fun focusTitle() = post(JSONObject().put("type", "focusTitle"))
+
+    override fun onConnect(port: WebExtension.Port) {
+        val sender = port.sender.url.toUri()
+        if (sender.scheme != origin.scheme || sender.host != origin.host ||
+            sender.port != origin.port
+        ) {
+            Log.w(TAG, "Rejected bridge port from ${port.sender.url}")
+            port.disconnect()
+            return
+        }
+        port.setDelegate(this)
+        this.port = port
+        port.postMessage(viewport())
+    }
+
+    override fun onDisconnect(port: WebExtension.Port) {
+        if (this.port === port) this.port = null
+    }
+
+    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+        val content = message as JSONObject
+        when (val type = content.getString("type")) {
+            "page" -> receive(content.getString("data"), port)
+            "frame" -> measured(content)
+            "scheme" -> onScheme(content.getBoolean("dark"))
+            else -> Log.w(TAG, "Unknown bridge message type: $type")
+        }
+    }
+
+    private fun receive(raw: String, port: WebExtension.Port) {
+        val request = try {
+            json.parseToJsonElement(raw).jsonObject
+        } catch (error: SerializationException) {
+            Log.w(TAG, "Malformed bridge request: $raw", error)
+            return
+        } catch (error: IllegalArgumentException) {
+            Log.w(TAG, "Bridge request is not an object: $raw", error)
+            return
+        }
+        val method = (request["method"] as? JsonPrimitive)?.content
+        val params = request["params"] as? JsonObject
+        if (method == "firstPage") {
+            reportFirstPage(params ?: JsonObject(emptyMap()))
+            return
+        }
+        val id = (request["id"] as? JsonPrimitive)?.content
+        if (method == null || id == null) {
+            Log.w(TAG, "Bridge request without method or id: $raw")
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val response = try {
+                buildJsonObject {
+                    put("id", id)
+                    put("ok", true)
+                    put("result", dispatch(method, params))
+                }
+            } catch (error: Exception) {
+                buildJsonObject {
+                    put("id", id)
+                    put("ok", false)
+                    put("error", error.message ?: error.javaClass.simpleName)
+                }
+            }
+            withContext(Dispatchers.Main) {
+                // A reload replaces the port; its replies are dropped with the old document.
+                if (this@DashboardBridge.port === port) {
+                    port.postMessage(
+                        JSONObject().put("type", "reply").put("data", response.toString()),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun reportFirstPage(params: JsonObject) {
+        if (frame.isCompleted) return
+        when (val kind = (params["kind"] as? JsonPrimitive)?.content) {
+            "containers", "prompt" -> {
+                reported = kind == "containers"
+                post(JSONObject().put("type", "measure"))
+            }
+
+            "error" -> fail(
+                IOException(
+                    (params["detail"] as? JsonPrimitive)?.content
+                        ?: "Missing first-page error detail",
+                ),
+            )
+
+            else -> fail(IOException("Unknown first-page kind: $kind"))
+        }
+    }
+
+    private fun measured(content: JSONObject) {
+        val containers = reported ?: return
+        val scale = view.width / content.getDouble("width").toFloat()
+        val title = content.optJSONObject("title")
+        val nav = content.optJSONObject("nav")
+        frame.complete(
+            Frame(
+                containers = containers,
+                compact = content.getString("windowClass") == "compact",
+                title = title?.getString("text"),
+                titleTop = title?.getJSONArray("box")?.getDouble(1)?.toFloat()?.times(scale),
+                nav = nav?.getJSONArray("box")?.let { box(it, scale) },
+                navRadius = (nav?.getDouble("radius")?.toFloat() ?: 0f) * scale,
+                dark = content.getBoolean("dark"),
+                reduceMotion = content.getBoolean("reduceMotion"),
+            ),
+        )
+    }
+
+    private fun box(values: JSONArray, scale: Float) = RectF(
+        values.getDouble(0).toFloat() * scale,
+        values.getDouble(1).toFloat() * scale,
+        values.getDouble(2).toFloat() * scale,
+        values.getDouble(3).toFloat() * scale,
+    )
+
+    private fun dispatch(method: String, params: JsonObject?): JsonElement = when (method) {
+        "getStatus" -> buildStatus()
+
+        "readConfig" -> JsonPrimitive(engine.readConfig())
+
+        "updateConfig" -> {
+            val configJson = params?.get("configJson")?.jsonPrimitive?.content
+                ?: error("Missing configJson")
+            engine.updateConfig(configJson)
+            buildJsonObject { put("ok", true) }
+        }
+
+        "probeRegistry" -> {
+            val target = params?.get("target")?.jsonPrimitive?.content.orEmpty()
+            JsonPrimitive(engine.probeRegistry(target))
+        }
+
+        else -> error("Unknown bridge method: $method")
+    }
+
+    private fun buildStatus(): JsonObject {
+        val socketPath = engine.socketPath()
+        val info = documentOrNull("/info")
+        val version = documentOrNull("/version")
+        return buildJsonObject {
+            put("running", info != null)
+            put("socketPath", socketPath)
+            put("dockerVersion", version?.get("Version")?.jsonPrimitive?.content ?: "")
+            put("apiVersion", version?.get("ApiVersion")?.jsonPrimitive?.content ?: "")
+            put("os", info?.get("OperatingSystem")?.jsonPrimitive?.content ?: "Android")
+            put("arch", info?.get("Architecture")?.jsonPrimitive?.content ?: "aarch64")
+            for (count in COUNTS) {
+                put(
+                    count.replaceFirstChar { it.lowercase() },
+                    info?.get(count)?.jsonPrimitive?.intOrNull ?: 0,
+                )
+            }
+        }
+    }
+
+    /** An unreachable daemon is a status, not an error: the page shows the engine as stopped. */
+    private fun documentOrNull(path: String): JsonObject? = try {
+        docker.get(path).takeIf {
+            it.code == 200
+        }?.let { json.parseToJsonElement(it.body).jsonObject }
+    } catch (error: IOException) {
+        Log.i(TAG, "Docker $path unavailable", error)
+        null
+    }
+
+    private companion object {
+        const val TAG = "DashboardBridge"
+        val COUNTS = listOf("ContainersRunning", "ContainersPaused", "ContainersStopped", "Images")
+    }
+}

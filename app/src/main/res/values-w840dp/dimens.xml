@@ -1,0 +1,4 @@
+<resources>
+    <!-- SIDEBAR_WIDTH (18rem) once the window class is expanded. -->
+    <dimen name="skeleton_sidebar_width">288dp</dimen>
+</resources>

@@ -4,14 +4,14 @@
     <string name="status_starting_engine">Connecting to the local engine</string>
     <string name="status_loading_image">Importing the built-in dashboard</string>
     <string name="status_image_hint">The image stays on this device for future launches.</string>
+    <string name="status_image_progress">%1$s, %2$s</string>
     <string name="status_starting_dashboard">Starting the dashboard</string>
     <string name="status_signing_in">Signing in to the dashboard</string>
     <string name="status_opening_page">Opening the containers page</string>
     <string name="status_startup_failed">Couldn’t open the containers page</string>
     <string name="status_failed_stage">Stopped while preparing this step: %1$s</string>
-    <string name="engine_connected">Engine connected</string>
-    <string name="image_imported">Image imported</string>
-    <string name="dashboard_started">Dashboard started</string>
-    <string name="session_ready">Signed in</string>
     <string name="action_retry">Retry</string>
+    <string name="action_copy_details">Copy details</string>
+    <string name="details_copied">Details copied</string>
+    <string name="download_failed">Couldn’t save %1$s</string>
 </resources>

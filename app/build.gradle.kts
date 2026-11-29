@@ -20,15 +20,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
-        }
-    }
+    buildFeatures { viewBinding = true }
     // 每个 Worker 都是独立的 AMS 进程。dex 以不压缩、页对齐方式打包,ART
     // 直接映射 APK 内的 dex,每次进程出生不再解压数十 MB 的类文件。
     packaging {
@@ -42,14 +34,12 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.webkit)
     implementation(libs.androidx.window)
+    implementation(libs.geckoview)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.material)
-    testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.espresso.core)
+    androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.room.runtime)
     androidTestImplementation(libs.androidx.lifecycle.runtime.ktx)
     androidTestImplementation(variantOf(libs.jna) { artifactType("aar") })

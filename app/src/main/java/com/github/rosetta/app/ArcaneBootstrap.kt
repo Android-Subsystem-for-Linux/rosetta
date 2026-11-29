@@ -7,13 +7,13 @@ import android.content.ServiceConnection
 import android.net.Uri
 import android.os.IBinder
 import android.util.Log
-import android.webkit.CookieManager
 import com.github.rosetta.core.IEngine
 import com.github.rosetta.core.ISupervisor
 import com.github.rosetta.core.SupervisorService
 import java.io.File
-import java.io.FileNotFoundException
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.time.Duration.Companion.milliseconds
@@ -35,17 +35,62 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import org.mozilla.geckoview.GeckoWebExecutor
+import org.mozilla.geckoview.WebRequest
+import org.mozilla.geckoview.WebResponse
 
-/** Boots Supervisor, loads the bundled Arcane OCI image, starts the container, and logs in. */
+/** Boots Supervisor, loads the bundled Arcane OCI image and starts the container. */
 class ArcaneBootstrap(private val context: Context) {
-    data class Session(
-        val origin: String,
-        val landingUrl: String,
+    /** A running Arcane container and the credentials its admin account was created with. */
+    class Session(
         val engine: IEngine,
         val docker: DockerSocketClient,
+        private val secrets: ArcaneCredentials.Secrets,
         private val unbindAction: () -> Unit,
     ) : AutoCloseable {
+        val origin = ARCANE_ORIGIN
+        val landingUrl = "$ARCANE_ORIGIN/containers"
+
+        /**
+         * Signs the browser in. Requests through [executor] read and store cookies in the same
+         * jar as the page, so an existing session is kept and a new one needs no hand-over.
+         */
+        suspend fun signIn(executor: GeckoWebExecutor) = withContext(Dispatchers.IO) {
+            if (fetch(executor, "GET", "/api/auth/me").use { it.ok }) return@withContext
+            if (fetch(executor, "POST", "/api/auth/refresh", "{}").use { it.ok }) return@withContext
+            val payload = buildJsonObject {
+                put("username", secrets.username)
+                put("password", secrets.password)
+            }.toString()
+            fetch(executor, "POST", "/api/auth/login", payload).use {
+                check(it.ok) { "Arcane auto-login failed (${it.status}): ${it.text()}" }
+            }
+        }
+
         override fun close() = unbindAction()
+
+        private class Reply(private val response: WebResponse) : AutoCloseable {
+            val status = response.statusCode
+            val ok = status in 200..299
+
+            fun text() = response.body?.bufferedReader()?.readText().orEmpty()
+
+            override fun close() {
+                response.body?.close()
+            }
+        }
+
+        private fun fetch(
+            executor: GeckoWebExecutor,
+            method: String,
+            path: String,
+            body: String? = null,
+        ): Reply {
+            val request = WebRequest.Builder("$ARCANE_ORIGIN$path").method(method)
+            if (body != null) request.header("Content-Type", "application/json").body(body)
+            val response = executor.fetch(request.build()).poll(REQUEST_TIMEOUT.inWholeMilliseconds)
+            return Reply(checkNotNull(response) { "No response from $method $path" })
+        }
     }
 
     @Serializable
@@ -54,7 +99,12 @@ class ArcaneBootstrap(private val context: Context) {
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun ensureReady(onStatus: (Int) -> Unit): Session {
+    /**
+     * Brings the bundled Arcane container up and waits until it answers. [onStatus] gets each
+     * stage label and [onProgress] the share of the image written while it is imported; both
+     * are called on the IO thread.
+     */
+    suspend fun ensureReady(onStatus: (Int) -> Unit, onProgress: (Float) -> Unit): Session {
         var release: (() -> Unit)? = null
         return try {
             withContext(Dispatchers.IO) {
@@ -67,17 +117,14 @@ class ArcaneBootstrap(private val context: Context) {
                 ensureLoopbackDefaultIp(engine)
 
                 val bundled = readBundledImage()
-                ensureImageLoaded(docker, bundled, onStatus)
+                ensureImageLoaded(docker, bundled, onStatus, onProgress)
                 val secrets = ArcaneCredentials.loadOrCreate(appContext)
                 val projectsDir = ensureProjectsDir()
 
                 onStatus(R.string.status_starting_dashboard)
                 ensureArcaneContainer(docker, bundled.imageRef, socketPath, projectsDir, secrets)
                 awaitArcaneHealth(docker)
-                onStatus(R.string.status_signing_in)
-                ensureAuthenticated(secrets)
-
-                Session(ARCANE_ORIGIN, "$ARCANE_ORIGIN/containers", engine, docker, unbind)
+                Session(engine, docker, secrets, unbind)
             }
         } catch (error: Throwable) {
             release?.invoke()
@@ -159,6 +206,7 @@ class ArcaneBootstrap(private val context: Context) {
         docker: DockerSocketClient,
         bundled: BundledImage,
         onStatus: (Int) -> Unit,
+        onProgress: (Float) -> Unit,
     ) {
         val inspect = docker.get("/images/${Uri.encode(bundled.imageRef)}/json")
         if (inspect.code == 200) return
@@ -167,20 +215,15 @@ class ArcaneBootstrap(private val context: Context) {
         }
 
         onStatus(R.string.status_loading_image)
-        val response = try {
-            appContext.assets.openFd(IMAGE_TAR_ASSET).use { afd ->
-                afd.createInputStream().use { input ->
-                    docker.postStream(
-                        "/images/load?quiet=1",
-                        "application/x-tar",
-                        afd.length,
-                        input,
-                    )
-                }
-            }
-        } catch (_: FileNotFoundException) {
-            appContext.assets.open(IMAGE_TAR_ASSET).use { input ->
-                docker.postStream("/images/load?quiet=1", "application/x-tar", -1L, input)
+        // The build stores the tar uncompressed, so it opens as a file descriptor with a length.
+        val response = appContext.assets.openFd(IMAGE_TAR_ASSET).use { afd ->
+            afd.createInputStream().use { input ->
+                docker.postStream(
+                    "/images/load?quiet=1",
+                    "application/x-tar",
+                    afd.length,
+                    Progress(input, afd.length, onProgress),
+                )
             }
         }
         check(response.code == 200) {
@@ -340,92 +383,23 @@ class ArcaneBootstrap(private val context: Context) {
         }
     }
 
-    private suspend fun ensureAuthenticated(secrets: ArcaneCredentials.Secrets) {
-        val cookies = withContext(Dispatchers.Main) {
-            CookieManager.getInstance().getCookie(ARCANE_ORIGIN).orEmpty()
-        }
-        if (cookies.isNotBlank() && (hasValidSession(cookies) || refreshAndStoreCookies(cookies))) {
-            return
-        }
-        loginAndStoreCookies(secrets)
-    }
+    /** Reports how much of the image tar has been written to dockerd. */
+    private class Progress(
+        input: InputStream,
+        private val length: Long,
+        private val report: (Float) -> Unit,
+    ) : FilterInputStream(input) {
+        private var read = 0L
 
-    private fun hasValidSession(cookieHeader: String): Boolean = runCatching {
-        val conn = URL("$ARCANE_ORIGIN/api/auth/me").openConnection() as HttpURLConnection
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 5_000
-        conn.readTimeout = 5_000
-        conn.setRequestProperty("Cookie", cookieHeader)
-        try {
-            conn.responseCode in 200..299
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrDefault(false)
+        override fun read(): Int = super.read().also { if (it >= 0) advance(1) }
 
-    private suspend fun refreshAndStoreCookies(cookieHeader: String): Boolean {
-        val cookies = runCatching {
-            val conn = URL("$ARCANE_ORIGIN/api/auth/refresh").openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 5_000
-            conn.readTimeout = 5_000
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.setRequestProperty("Cookie", cookieHeader)
-            try {
-                conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode !in 200..299) return@runCatching emptyList()
-                extractSetCookies(conn)
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrDefault(emptyList())
-        if (cookies.isEmpty()) return false
-        storeCookies(cookies)
-        return true
-    }
+        override fun read(b: ByteArray, off: Int, len: Int): Int =
+            super.read(b, off, len).also { if (it > 0) advance(it) }
 
-    private suspend fun loginAndStoreCookies(secrets: ArcaneCredentials.Secrets) {
-        val payload = buildJsonObject {
-            put("username", secrets.username)
-            put("password", secrets.password)
-        }.toString().toByteArray(Charsets.UTF_8)
-
-        val conn = URL("$ARCANE_ORIGIN/api/auth/login").openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 10_000
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json")
-        try {
-            conn.outputStream.use { it.write(payload) }
-            val code = conn.responseCode
-            val body = runCatching {
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                stream?.bufferedReader()?.readText().orEmpty()
-            }.getOrDefault("")
-            check(code in 200..299) { "Arcane auto-login failed ($code): $body" }
-
-            val cookies = extractSetCookies(conn)
-            check(cookies.isNotEmpty()) { "Arcane login returned no Set-Cookie headers" }
-            storeCookies(cookies)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun extractSetCookies(conn: HttpURLConnection): List<String> = conn.headerFields.entries
-        .filter { (key, _) -> key.equals("Set-Cookie", ignoreCase = true) }
-        .flatMap { it.value }
-
-    private suspend fun storeCookies(cookies: List<String>) {
-        withContext(Dispatchers.Main) {
-            val manager = CookieManager.getInstance()
-            manager.setAcceptCookie(true)
-            for (cookie in cookies) {
-                manager.setCookie(ARCANE_ORIGIN, cookie)
-            }
-            manager.flush()
+        private fun advance(count: Int) {
+            val before = read * 100 / length
+            read += count
+            if (read * 100 / length != before) report(read.toFloat() / length)
         }
     }
 
@@ -441,5 +415,6 @@ class ArcaneBootstrap(private val context: Context) {
         private val POLL_INTERVAL = 100.milliseconds
         private val ENGINE_TIMEOUT = 45.seconds
         private val ARCANE_START_TIMEOUT = 120.seconds
+        private val REQUEST_TIMEOUT = 10.seconds
     }
 }
