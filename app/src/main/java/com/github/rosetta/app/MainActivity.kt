@@ -5,7 +5,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -77,12 +76,7 @@ class MainActivity : ComponentActivity() {
         launchScreen = opening
         rootContainer.addView(opening)
         setContentView(rootContainer)
-        // This SystemUI build can fail in onCopied() before it delivers the animated surface.
-        if (Build.FINGERPRINT == SYSTEM_OWNED_SPLASH_BUILD) {
-            splash.setKeepOnScreenCondition { session == null && opening.waitingForPanel }
-        } else {
-            splash.setOnExitAnimationListener(opening::takeSystemSplash)
-        }
+        splash.setOnExitAnimationListener(opening::takeSystemSplash)
         observeInsets()
         observeFoldableLayout()
         registerBackNavigation()
@@ -300,8 +294,6 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val TAG = "MainActivity"
-        const val SYSTEM_OWNED_SPLASH_BUILD =
-            "Redmi/sunstone/sunstone:14/UKQ1.240624.001/OS2.0.6.0.UMQCNXM:user/release-keys"
         const val FOCUS_TITLE =
             "(()=>{const h=document.querySelector('main h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true});}})()"
     }

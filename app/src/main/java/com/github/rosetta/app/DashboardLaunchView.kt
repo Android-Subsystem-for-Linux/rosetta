@@ -65,9 +65,6 @@ internal class DashboardLaunchView(
     private val showPanel = Runnable { displayPanel() }
     private val releaseSplash = Runnable { fadeSystemSplash() }
 
-    val waitingForPanel: Boolean
-        get() = !sheet.isVisible && remaining(PANEL_DELAY) > 0
-
     init {
         isClickable = true
         ViewCompat.setAccessibilityHeading(title, true)
