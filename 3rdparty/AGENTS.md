@@ -1,6 +1,6 @@
 # 子模块与 fork 的约定
 
-本文件约束 `third_party/` 下的子模块，与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。子模块清单、来源、基线与推送方式见[第三方依赖](../docs/development/third-party.md)。
+本文件约束 `3rdparty/` 下的子模块，与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。子模块清单、来源、基线与推送方式见[第三方依赖](../docs/development/third-party.md)。
 
 ## 共同规则
 
