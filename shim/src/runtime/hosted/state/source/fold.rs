@@ -11,6 +11,12 @@ use shim_abi::{EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge}
 use zerocopy::FromBytes;
 
 impl State {
+    /// 只有一条入口指令的 x64 产物才可能折叠。
+    pub(super) fn may_fold(block: &Block) -> bool {
+        matches!(block.instructions(), [instruction]
+            if block.source().isa() == Isa::X64 && instruction.pc == block.entry())
+    }
+
     /// 调用方持 AS 与 Code 锁；不能折叠时原样返回。
     pub(super) fn fold(
         space: &mut AddressSpace,
@@ -20,7 +26,7 @@ impl State {
         let [instruction] = block.instructions() else {
             return Ok(block);
         };
-        if block.source().isa() != Isa::X64 || instruction.pc != block.entry() {
+        if !Self::may_fold(&block) {
             return Ok(block);
         }
         let reads = match instruction.operation {

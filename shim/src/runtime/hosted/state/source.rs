@@ -9,6 +9,17 @@ use crate::{
     source::{Isa, Source},
 };
 
+/// 取得来源前在 Code 锁内记下的编译条件；revision 变化说明其间有失效事件，编译结果作废。
+struct Conditions {
+    /// attach 时的编译条件，决定取码使用的 A64 特性。
+    target: Target,
+    /// 本 ISA 的编译条件。
+    compile: Target,
+    revision: u64,
+    /// 可以查询持久缓存：编译条件是 attach 的那组，入口页也没有被改写过。
+    persistent: bool,
+}
+
 pub(super) enum Entry {
     Code(Arc<Executable>, u64, Arc<JumpTables>),
     Event(Stop),
@@ -35,6 +46,18 @@ impl State {
                 libc::BUS_ADRALN,
                 pc,
             ))));
+        }
+        // 跳转表里的产物就是生成码衔接时会进入的产物：映射编辑与写入在撤下准入后
+        // 才生效，入口权限与来源仍成立。
+        if written.is_none()
+            // SAFETY: run 循环在调用前取得执行许可，直到本次执行结束。
+            && let Some(current) = unsafe { self.admissions.get(isa, pc) }
+        {
+            return Ok(Entry::Code(
+                current,
+                self.window_base,
+                Arc::clone(self.admissions.tables()),
+            ));
         }
         // 映射和产物统一按 AS→Code 取锁。实际入口权限与依赖前部是两件事。
         let space = self.space.lock().expect("hosted address space poisoned");
@@ -67,13 +90,19 @@ impl State {
         if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
             return Ok(Entry::Code(current, base, code.tables()));
         }
-        let (target, revision) = (code.target, code.revision());
+        let compile = code.target_for(isa);
+        let conditions = Conditions {
+            target: code.target,
+            compile,
+            revision: code.revision(),
+            persistent: compile == code.target && !code.rewritten_page(pc),
+        };
         drop(code);
         let source = match self.initial_source(execution, space, pc, isa)? {
             Ok(source) => source,
             Err(stop) => return Ok(Entry::Event(stop)),
         };
-        self.compile_source(source, pc, target, revision, base)
+        self.compile_source(source, pc, conditions, base)
     }
 
     fn initial_source(
@@ -127,12 +156,11 @@ impl State {
         &self,
         source: Source,
         pc: u64,
-        target: Target,
-        revision: u64,
+        conditions: Conditions,
         base: u64,
     ) -> io::Result<Entry> {
         let isa = source.isa();
-        let block = match self.source_block(pc, source, target) {
+        let block = match self.source_block(pc, source, conditions.target) {
             Ok(Some(block)) => block,
             Ok(None) => return Ok(Entry::Retry),
             Err(compile::Error::Decode(DecodeError::Invalid { pc: at, .. })) if at == pc => {
@@ -147,21 +175,40 @@ impl State {
             }
             Err(compile::Error::Read(error)) => return Err(error),
         };
+        // 折叠要在 AS 锁下读取 guest 数据，可能折叠的产物在锁内编译。其余产物只取决于
+        // 来源字节与编译条件，在锁外查持久缓存或编译：持锁编译时，其他线程的入场与
+        // 发布都会排在它后面。
+        let prepared = if Self::may_fold(&block) {
+            Err(block)
+        } else {
+            let persistent = conditions.persistent && block.source().reads().is_empty();
+            Ok(self
+                .translator
+                .translate(block, conditions.compile, persistent)?)
+        };
         let mut space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
-        if code.revision() != revision {
+        if code.revision() != conditions.revision {
             return Ok(Entry::Retry);
         }
         if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
             return Ok(Entry::Code(current, base, code.tables()));
         }
-        let block = Self::fold(&mut space, code.bridge_cache(), block)?;
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(block) => {
+                let block = Self::fold(&mut space, code.bridge_cache(), block)?;
+                let target = code.target_for(isa);
+                let persistent = code.persistent(block.source(), target);
+                self.translator.translate(block, target, persistent)?
+            }
+        };
         if isa.watches_code_writes() {
             // 先去掉写权限再核对字节：其后的写入必然故障，此前的写入由核对发现。
-            for segment in block.source().segments() {
+            for segment in prepared.source().segments() {
                 space.watch_code(segment.start()..segment.end())?;
             }
-            let unchanged = block.source().segments().iter().all(|segment| {
+            let unchanged = prepared.source().segments().iter().all(|segment| {
                 space
                     .read_source_bytes(segment.start(), segment.bytes().len())
                     .is_ok_and(|bytes| *bytes == *segment.bytes())
@@ -170,9 +217,9 @@ impl State {
                 return Ok(Entry::Retry);
             }
         }
-        // permit 已阻止映射编辑；编译不持 AS，Code 发布不再反取 AS。
+        // permit 已阻止映射编辑；发布不持 AS，Code 发布不再反取 AS。
         drop(space);
-        let executable = match code.publish(block) {
+        let executable = match code.publish_prepared(prepared) {
             Err(error) if error.kind() == io::ErrorKind::OutOfMemory && !code.is_empty() => {
                 return Ok(Entry::Full);
             }

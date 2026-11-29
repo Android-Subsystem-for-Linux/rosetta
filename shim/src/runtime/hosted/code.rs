@@ -1,9 +1,9 @@
 mod coherence;
 
 use crate::{
-    backend::Compiler,
+    backend::{Artifact, Compiler},
     frontend::{Block, MAX_SOURCE_BYTES},
-    runtime::{Arena, Cache, Executable, JumpTables, memory::AddressSpace},
+    runtime::{Admissions, Arena, Cache, Executable, JumpTables, memory::AddressSpace},
     source::{Isa, Source},
     target::{Target, X64FastRound},
 };
@@ -41,7 +41,7 @@ pub(super) struct Code {
     /// 常驻取码探针之后的 Arena 位置；整体回收退回到这里。
     reusable: usize,
     tables: Arc<JumpTables>,
-    cache: Cache,
+    translator: Translator,
     revision: u64,
 }
 
@@ -64,7 +64,9 @@ impl Code {
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&fetch);
         let fetch = arena.publish_unlinked(&fetch)?;
-        let cache = Cache::start(target, cache_directory)?;
+        let translator = Translator {
+            cache: Arc::new(Cache::start(target, cache_directory)?),
+        };
         Ok(Self {
             target,
             x64_target: target,
@@ -78,7 +80,7 @@ impl Code {
             admitted: BTreeSet::new(),
             fetch,
             tables,
-            cache,
+            translator,
             revision: 0,
         })
     }
@@ -104,7 +106,7 @@ impl Code {
         unsafe { self.arena.rewind(self.reusable) }
     }
 
-    fn target_for(&self, isa: Isa) -> Target {
+    pub(super) fn target_for(&self, isa: Isa) -> Target {
         match isa {
             Isa::A64 => self.target,
             Isa::X64 => self.x64_target,
@@ -157,6 +159,10 @@ impl Code {
         Arc::clone(&self.tables)
     }
 
+    pub(super) fn admissions(&self) -> Admissions {
+        self.arena.admissions()
+    }
+
     /// 调用方已验证实际 EXEC/Source；目标由 entries 或 retired 持有到 writer
     /// 排空。不可衔接的产物不进跳转表，每次都从 Rust 入场核对。
     pub(super) fn admit_native(&mut self, executable: &Arc<Executable>) -> io::Result<()> {
@@ -176,44 +182,53 @@ impl Code {
         entry != 0 && self.tables.get(executable.isa(), executable.entry()) == entry
     }
 
-    pub(super) fn publish(&mut self, block: Block) -> io::Result<Arc<Executable>> {
-        let source = block.source();
-        let isa = source.isa();
-        if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Hosted source exceeds its compilation span budget",
-            ));
-        }
-        if let Some(code) = self.entries.get(&(block.entry(), isa)) {
-            if code.source_matches(source) && code.deferred() == block.deferred() {
-                return Ok(Arc::clone(code));
+    pub(super) fn translator(&self) -> Translator {
+        self.translator.clone()
+    }
+
+    /// 持久缓存只有 attach 编译条件这一组；非默认 Box64 选项下的 x64 产物、折叠了
+    /// guest 数据的产物与改写过的页上的产物不进缓存。
+    pub(super) fn persistent(&self, source: &Source, target: Target) -> bool {
+        target == self.target && !self.rewritten_source(source) && source.reads().is_empty()
+    }
+
+    /// 同一入口已有的产物：来源相同时复用；来源已变的须先在写许可下撤销。
+    fn published(
+        &self,
+        entry: u64,
+        source: &Source,
+        deferred: &[u64],
+    ) -> io::Result<Option<Arc<Executable>>> {
+        match self.entries.get(&(entry, source.isa())) {
+            None => Ok(None),
+            Some(code) if code.source_matches(source) && code.deferred() == deferred => {
+                Ok(Some(Arc::clone(code)))
             }
-            return Err(io::Error::new(
+            Some(_) => Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "changed source entry must retire under the writer before publication",
-            ));
+            )),
         }
-        let deferred = block.deferred();
-        let target = self.target_for(isa);
-        // 持久缓存只有 attach 编译条件这一组；非默认 Box64 选项下的 x64 产物与折叠了
-        // guest 数据的产物不进缓存。
-        let persistent =
-            target == self.target && !self.rewritten_source(source) && source.reads().is_empty();
-        let (artifact, should_store) = if let Some(artifact) = persistent
-            .then(|| self.cache.candidate(block.entry(), source, deferred))
-            .flatten()
+    }
+
+    pub(super) fn publish_prepared(&mut self, prepared: Prepared) -> io::Result<Arc<Executable>> {
+        let Prepared {
+            artifact,
+            recovery,
+            store,
+        } = prepared;
+        let isa = artifact.source().isa();
+        if let Some(code) =
+            self.published(artifact.entry(), artifact.source(), artifact.deferred())?
         {
-            (artifact, false)
-        } else {
-            let artifact = Compiler::compile_block(block, target).map_err(io::Error::other)?;
-            (artifact, persistent)
-        };
+            return Ok(code);
+        }
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&artifact);
-        let executable = self.arena.publish(&artifact)?;
-        if should_store {
-            self.cache.store(artifact);
+        let executable = self.arena.publish_encoded(&artifact, &recovery)?;
+        // 锁外准备的产物只按入口页判断过改写，来源的其余页在这里核对。
+        if store && !self.rewritten_source(artifact.source()) {
+            self.translator.cache.store(artifact);
         }
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture_published(&executable);
@@ -228,6 +243,12 @@ impl Code {
         Ok(executable)
     }
 
+    /// 入口页是否曾因来源失效撤销过产物；见 `rewritten`。
+    pub(super) fn rewritten_page(&self, pc: u64) -> bool {
+        self.rewritten
+            .contains(&(pc / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE))
+    }
+
     /// 只执行一次的产物：不进目录、不准入跳转表，也不写持久缓存。保留到
     /// 下一次排空，使代码区登记表中的产物始终存活。
     pub(super) fn publish_transient(&mut self, source: Source) -> io::Result<Arc<Executable>> {
@@ -236,6 +257,61 @@ impl Code {
         let executable = self.arena.publish(&artifact)?;
         self.retired.push(Arc::clone(&executable));
         Ok(executable)
+    }
+}
+
+/// 取得产物：持久缓存命中或新编译。结果只取决于 Block 与编译条件，不读 Code 的
+/// 状态，执行线程在 Code 锁外调用；其他线程的入场与发布不必等在编译后面。
+#[derive(Clone)]
+pub(super) struct Translator {
+    cache: Arc<Cache>,
+}
+
+/// 已取得、恢复表已编码、尚未发布的产物。
+pub(super) struct Prepared {
+    artifact: Artifact,
+    recovery: Box<[u8]>,
+    /// 新编译且可写入持久缓存。
+    store: bool,
+}
+
+impl Prepared {
+    pub(super) fn source(&self) -> &Source {
+        self.artifact.source()
+    }
+}
+
+impl Translator {
+    pub(super) fn translate(
+        &self,
+        block: Block,
+        target: Target,
+        persistent: bool,
+    ) -> io::Result<Prepared> {
+        let source = block.source();
+        if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Hosted source exceeds its compilation span budget",
+            ));
+        }
+        let cached = if persistent {
+            self.cache
+                .candidate(block.entry(), source, block.deferred())
+        } else {
+            None
+        };
+        let store = persistent && cached.is_none();
+        let artifact = match cached {
+            Some(artifact) => artifact,
+            None => Compiler::compile_block(block, target).map_err(io::Error::other)?,
+        };
+        let recovery = artifact.encode_recovery().map_err(io::Error::other)?;
+        Ok(Prepared {
+            artifact,
+            recovery,
+            store,
+        })
     }
 }
 

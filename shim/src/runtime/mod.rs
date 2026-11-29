@@ -7,7 +7,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::{source::Isa, target::Target};
-use arena::Mapping;
+use arena::{Admissions, Mapping};
 
 mod arena;
 mod asm;

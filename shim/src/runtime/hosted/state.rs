@@ -4,11 +4,12 @@ mod run;
 mod source;
 mod synchronization;
 
-use super::code::Code;
+use super::code::{Code, Translator};
 use crate::{
     bootstrap::Bootstrap,
     runtime::{
-        RunControl, Wake, files::Table, memory::AddressSpace, queue::Queue, syscall::Message,
+        Admissions, RunControl, Wake, files::Table, memory::AddressSpace, queue::Queue,
+        syscall::Message,
     },
     target::Target,
 };
@@ -25,8 +26,13 @@ pub(super) struct State {
     pub files: Arc<Table>,
     pub control: RunControl,
     pub code: Mutex<Code>,
+    /// 已准入产物的无锁入口：syscall 与故障后的重新入场大多落在这里，不与编译争 Code 锁。
+    admissions: Admissions,
+    translator: Translator,
     writebacks: Mutex<execution::Writebacks>,
     instruction_line: u64,
+    /// guest 窗口的起点；窗口在地址空间存续期间不移动。
+    window_base: u64,
     /// guest 窗口的字节数，入场前写入 Frame，供 gate 限定公开执行状态的访问。
     window_size: u64,
     // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
@@ -42,7 +48,9 @@ impl State {
         target: Target,
         cache_directory: Option<std::path::PathBuf>,
     ) -> io::Result<Self> {
+        let window_base = space.window_base()?;
         let window_size = space.capacity()?;
+        let code = Code::new(target, Code::ARENA_BYTES, cache_directory)?;
         Ok(Self {
             config,
             space: Mutex::new(space),
@@ -50,9 +58,12 @@ impl State {
             queue: OnceLock::new(),
             files,
             control: RunControl::default(),
-            code: Mutex::new(Code::new(target, Code::ARENA_BYTES, cache_directory)?),
+            admissions: code.admissions(),
+            translator: code.translator(),
+            code: Mutex::new(code),
             writebacks: Mutex::default(),
             instruction_line: Self::cache_geometry()?,
+            window_base,
             window_size,
             wakes: Mutex::new(Vec::new()),
         })

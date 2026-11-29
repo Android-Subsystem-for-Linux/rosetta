@@ -258,6 +258,17 @@ impl Arena {
         Ok(())
     }
 
+    pub(super) fn admissions(&self) -> Admissions {
+        let links = self
+            .links
+            .as_ref()
+            .expect("admissions require a linked arena");
+        Admissions {
+            mapping: Arc::clone(&self.mapping),
+            tables: Arc::clone(&links.tables),
+        }
+    }
+
     /// 准入：表项与读取 pc 的全部常数出口槽都写为 entry。调用方持 Code 锁，
     /// entry 的产物由所有者持有到撤销后的静止点。
     pub(super) fn admit(&mut self, isa: Isa, pc: u64, entry: u64) -> io::Result<()> {
@@ -299,16 +310,33 @@ impl Arena {
     /// 发布并登记产物；返回的 Arc 地址就是信号处理找回的产物。常数出口槽填入
     /// 目标当前的入口，此后随准入与撤销更新。
     pub fn publish(&mut self, artifact: &Artifact) -> io::Result<Arc<Executable>> {
-        self.publish_with(artifact, true)
+        let recovery = artifact.encode_recovery().map_err(io::Error::other)?;
+        self.publish_with(artifact, &recovery, true)
+    }
+
+    /// 与 [`Self::publish`] 相同，恢复表已由 [`Artifact::encode_recovery`] 在发布前编码，
+    /// 所有者不必在自己的锁内编码。
+    pub(super) fn publish_encoded(
+        &mut self,
+        artifact: &Artifact,
+        recovery: &[u8],
+    ) -> io::Result<Arc<Executable>> {
+        self.publish_with(artifact, recovery, true)
     }
 
     /// 常数出口槽写为离场桩且不随准入更新，出口总是回 Rust：供不带跳转表执行的
     /// 产物（取码探针），它们执行一条指令后必须停下。
     pub(super) fn publish_unlinked(&mut self, artifact: &Artifact) -> io::Result<Arc<Executable>> {
-        self.publish_with(artifact, false)
+        let recovery = artifact.encode_recovery().map_err(io::Error::other)?;
+        self.publish_with(artifact, &recovery, false)
     }
 
-    fn publish_with(&mut self, artifact: &Artifact, linked: bool) -> io::Result<Arc<Executable>> {
+    fn publish_with(
+        &mut self,
+        artifact: &Artifact,
+        recovery: &[u8],
+        linked: bool,
+    ) -> io::Result<Arc<Executable>> {
         // Executable 的唯一构造口。条件、系统 HWCAP 和发布后的产物均不变，
         // 因而无需在每次 run 或每条 guest 指令里重复校验。
         artifact
@@ -329,6 +357,7 @@ impl Arena {
         let offset = self.used;
         let executable = Arc::new(Executable::new(
             artifact,
+            recovery,
             Arc::clone(&self.mapping),
             offset,
         )?);
@@ -359,6 +388,37 @@ impl Arena {
         // SAFETY: 只有本 Arena 在 &mut 下追加；起点严格递增。
         unsafe { self.mapping.owners.push(offset, Arc::as_ptr(&executable)) };
         Ok(executable)
+    }
+}
+
+/// 跳转表与产物登记表的共享视图：执行线程不取所有者的锁，就能找回生成码
+/// 衔接时会到达的同一个产物。
+pub(super) struct Admissions {
+    mapping: Arc<Mapping>,
+    tables: Arc<JumpTables>,
+}
+
+impl Admissions {
+    pub(super) fn tables(&self) -> &Arc<JumpTables> {
+        &self.tables
+    }
+
+    /// 跳转表中 (isa, pc) 当前准入的产物。
+    ///
+    /// # Safety
+    /// 调用方持执行许可：撤销与回收的产物由所有者保留到写许可排空执行者之后。
+    pub(super) unsafe fn get(&self, isa: Isa, pc: u64) -> Option<Arc<Executable>> {
+        let entry = self.tables.get(isa, pc);
+        if entry == 0 {
+            return None;
+        }
+        // SAFETY: 见函数前提。
+        let (executable, _) = unsafe { self.mapping.owner(entry) }?;
+        // SAFETY: 登记项是所有者持有的 Arc 的 `Arc::as_ptr`，许可期间不会释放。
+        unsafe {
+            Arc::increment_strong_count(executable);
+            Some(Arc::from_raw(executable))
+        }
     }
 }
 

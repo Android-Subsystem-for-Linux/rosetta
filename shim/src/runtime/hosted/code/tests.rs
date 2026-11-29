@@ -7,6 +7,19 @@ use super::*;
 use crate::target::{A64Features, X64AddressWidth};
 use shim_abi::{EXECUTION_ISA_X64, ExecutionConfig};
 
+impl Code {
+    /// 生产路径在锁外准备、锁内发布；测试在同一处按当前编译条件完成两步。
+    fn publish(&mut self, block: Block) -> io::Result<Arc<Executable>> {
+        if let Some(code) = self.published(block.entry(), block.source(), block.deferred())? {
+            return Ok(code);
+        }
+        let target = self.target_for(block.source().isa());
+        let persistent = self.persistent(block.source(), target);
+        let prepared = self.translator.translate(block, target, persistent)?;
+        self.publish_prepared(prepared)
+    }
+}
+
 fn source_thread() -> crate::runtime::ExecutionThread {
     let mut mask = unsafe { std::mem::zeroed() };
     assert_eq!(
@@ -158,12 +171,12 @@ fn persistent_candidates_distinguish_entries_within_the_same_source() {
     let directory = crate::runtime::cache::tests::Directory::new();
     let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
     let first = code.publish(first).unwrap();
-    code.cache.flush();
+    code.translator.cache.flush();
     let second = code.publish(second).unwrap();
     assert_eq!(first.entry(), 0x1000);
     assert_eq!(second.entry(), 0x1010);
-    code.cache.flush();
-    assert_eq!(code.cache.len(), 2);
+    code.translator.cache.flush();
+    assert_eq!(code.translator.cache.len(), 2);
 }
 
 #[test]
@@ -180,13 +193,13 @@ fn rewritten_pages_bypass_the_persistent_cache() {
     let directory = crate::runtime::cache::tests::Directory::new();
     let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
     code.publish(block(1)).unwrap();
-    code.cache.flush();
-    assert_eq!(code.cache.len(), 1);
+    code.translator.cache.flush();
+    assert_eq!(code.translator.cache.len(), 1);
     code.revoke(0x1000, Isa::A64);
     let replacement = code.publish(block(2)).unwrap();
     assert_eq!(replacement.entry(), 0x1000);
-    code.cache.flush();
-    assert_eq!(code.cache.len(), 1);
+    code.translator.cache.flush();
+    assert_eq!(code.translator.cache.len(), 1);
 }
 
 #[test]
@@ -314,15 +327,15 @@ fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_ca
     assert_ne!(code.revision(), revision);
     assert!(code.get(0x1000, Isa::X64).is_none());
     assert!(Arc::ptr_eq(&a64, &code.get(0x1000, Isa::A64).unwrap()));
-    code.cache.flush();
-    let cached = code.cache.len();
+    code.translator.cache.flush();
+    let cached = code.translator.cache.len();
     let recompiled = code.publish(x64()).unwrap();
     let expected = target
         .with_x64_fast_nan(false)
         .with_x64_fast_round(X64FastRound::Precise);
     assert_eq!(recompiled.target(), expected);
-    code.cache.flush();
-    assert_eq!(code.cache.len(), cached);
+    code.translator.cache.flush();
+    assert_eq!(code.translator.cache.len(), cached);
 }
 
 #[test]
@@ -345,7 +358,7 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
         cache.flush();
     }
     let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
-    code.cache.flush();
+    code.translator.cache.flush();
     let published = code
         .publish(Block::linear(source, features).unwrap())
         .unwrap();

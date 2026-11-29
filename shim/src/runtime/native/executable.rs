@@ -17,22 +17,23 @@ use std::{
 static NEXT_EXECUTABLE_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Executable {
+    /// `recovery` 是 [`Artifact::encode_recovery`] 的结果。
     pub(in crate::runtime) fn new(
         artifact: &Artifact,
+        recovery: &[u8],
         mapping: Arc<Mapping>,
         offset: usize,
     ) -> io::Result<Self> {
         let source = artifact.source();
         let segments = source.segments();
         let primary = &segments[0];
-        let recovery = artifact.encode_recovery().map_err(io::Error::other)?;
         let code_len = u32::try_from(artifact.code().len())
             .map_err(|_| io::Error::other("code length overflow"))?;
         let source_len = u32::try_from(primary.bytes().len())
             .map_err(|_| io::Error::other("source length overflow"))?;
         let mut payload = Vec::with_capacity(primary.bytes().len() + recovery.len());
         payload.extend_from_slice(primary.bytes());
-        payload.extend_from_slice(&recovery);
+        payload.extend_from_slice(recovery);
 
         let has_rare = segments.len() > 1
             || !source.reads().is_empty()
