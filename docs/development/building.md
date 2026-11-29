@@ -10,7 +10,7 @@
 |---|---|---|
 | JDK | 启动 `gradlew` 需要 17 及以上 | Gradle daemon 固定用 JDK 25（[gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties)），本机没有时由 Gradle 自动下载；它不等于各模块的 Java 字节码目标 |
 | Git LFS | 当前稳定版 | 拉取启动素材与测试 rootfs 的 BusyBox；构建和测试使用真实文件，不读取 LFS 指针 |
-| Android SDK / NDK | 以 [gradle.properties](../../gradle.properties) 为准 | `androidCompileSdk`、`androidTargetSdk`、`androidMinSdk` 与 `ndkVersion` 是统一来源 |
+| Android SDK / NDK | 以 [gradle.properties](../../gradle.properties) 为准 | `androidCompileSdk`（含 `androidCompileSdkMinor`，GeckoView 要求 37.2）、`androidTargetSdk`、`androidMinSdk` 与 `ndkVersion` 是统一来源 |
 | Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具；可执行文件优先取 `local.properties` 的 `go.bin`，缺失时按构建 PATH、登录 shell 发现 |
 | Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置同样先取 `local.properties` 的 `cargo.bin` |
 | libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |

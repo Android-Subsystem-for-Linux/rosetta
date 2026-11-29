@@ -11,6 +11,7 @@ internal object Conventions {
     fun android(project: Project, android: CommonExtension) {
         val properties = project.providers
         android.compileSdk = properties.gradleProperty("androidCompileSdk").get().toInt()
+        android.compileSdkMinor = properties.gradleProperty("androidCompileSdkMinor").get().toInt()
         android.ndkVersion = properties.gradleProperty("ndkVersion").get()
         android.defaultConfig.minSdk = properties.gradleProperty("androidMinSdk").get().toInt()
         // 产品只交付 arm64。
