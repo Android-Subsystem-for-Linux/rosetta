@@ -28,7 +28,7 @@ flowchart LR
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
 | `hostcompat: add Android/Linux host syscall compatibility` | 新包 `pkg/hostcompat`：statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退；host VFS、向量 I/O、内存屏障与 mmap_min_addr 的树内调用点只替换包前缀 | 例外：宿主兼容放在树内，树外 decorfs 与必要的树内调用点共用，见 [hostcompat](hostcompat.md) |
-| `cpuid: read host auxv and cpuinfo on Android` | Android 上也读取 auxv 与 cpuinfo，guest 才能看到 HWCAP | 上游以 `GOOS != linux` 早退 |
+| `cpuid: read host auxv and cpuinfo on Android` | Android 上也读取 auxv 与 cpuinfo，guest 才能看到 HWCAP；`/proc/self/auxv` 要求进程可转储，见 [Worker 启动](../workers/lifecycle.md#启动) | 上游以 `GOOS != linux` 早退 |
 | `mm: only advertise [vsyscall] in maps and smaps on amd64` | arm64 不输出 `[vsyscall]` | 与 Linux 行为对齐 |
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝；procfs 提供 `/proc/sys/fs/binfmt_misc` 挂载点，并让 VFS 识别它永久为空 | 具体的 binfmt 实现在树外；该目录由 procfs 在树内创建，子用户命名空间挂载 proc 时依赖底层目录的可见性语义 |
 | `tcpip: let stacks opt out of the saved dangling endpoint set` | `stack.Options.ExcludeFromSave`：不随内核保存的栈关闭的 TCP 端点不进入 dangling 集合 | 该集合是 tcpip 包的进程级全局变量，随内核保存，TCP 端点关闭时直接加入；[NAT 网关](../runtime/network.md#资源与生命周期)的栈在树外无法把自己的端点排除出去 |

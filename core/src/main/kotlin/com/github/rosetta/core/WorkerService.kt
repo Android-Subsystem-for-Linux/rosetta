@@ -4,6 +4,8 @@ import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
@@ -37,6 +39,14 @@ open class WorkerService : ComponentService() {
 
     @Volatile
     private var role: Role<*, *>? = null
+
+    override fun onCreate() {
+        // Zygote leaves apps that are neither debuggable nor profileable non-dumpable, and
+        // then /proc/self/auxv is unreadable. Go loaded as a library finds its vDSO and CPU
+        // features only there, and gVisor reads the HWCAP it passes to guests from it.
+        Os.prctl(OsConstants.PR_SET_DUMPABLE, 1, 0, 0, 0)
+        super.onCreate()
+    }
 
     override fun onBind(intent: Intent?): IBinder? {
         val requested = intent?.let {

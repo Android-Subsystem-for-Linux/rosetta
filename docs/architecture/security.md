@@ -22,6 +22,7 @@ flowchart TB
 |---|---|
 | 执行线程 | 安装新增过滤；guest SVC 仍由 DBT 交给 gVisor，guest 的 exec、fork、文件和网络功能不使用执行线程的同名宿主调用 |
 | ART、Binder 与辅助线程 | 不安装新增过滤 |
+| 进程属性 | Worker 进程可转储（[原因](../workers/lifecycle.md#启动)），同 UID 进程读取它的 `/proc/<PID>` 条目或 ptrace 它时只受 SELinux 限制 |
 | 持久缓存 | 以普通应用 UID 读写；源码与编译条件只用于正确性匹配，不是容器之间的安全凭证 |
 | guest 访存 | 不做逐访存指针校验，也不增加代理线程、内核通知或新的 syscall 虚拟化协议 |
 
