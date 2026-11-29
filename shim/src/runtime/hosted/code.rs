@@ -295,6 +295,7 @@ impl Translator {
                 "Hosted source exceeds its compilation span budget",
             ));
         }
+        let persistent = persistent && Cache::holds(block.instructions().len());
         let cached = if persistent {
             self.cache
                 .candidate(block.entry(), source, block.deferred())

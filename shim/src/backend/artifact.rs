@@ -31,6 +31,7 @@ pub struct Artifact {
     pub(super) entry: u64,
     pub(super) deferred: Vec<u64>,
     pub(super) target: Target,
+    #[serde(with = "crate::source::bytes")]
     pub(super) code: Vec<u8>,
     pub(super) points: Vec<StatePoint>,
     pub(super) instruction_count: usize,

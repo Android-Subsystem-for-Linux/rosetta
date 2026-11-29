@@ -47,7 +47,7 @@ impl Budget {
 }
 
 enum Command {
-    Store(u128, Box<Artifact>),
+    Store(Box<Artifact>),
     /// 旧一代的命中复制到当前代，相当于 LRU 的 touch。
     Promote(u128, Vec<u8>),
     #[cfg(test)]
@@ -351,9 +351,6 @@ impl Cache {
             }
         };
         let artifact = Artifact::decode(&payload, self.target).ok()?;
-        if Self::key(artifact.entry(), artifact.source(), artifact.deferred()) != key {
-            return None;
-        }
         if old {
             self.sender.try_send(Command::Promote(key, payload)).ok();
         }
@@ -372,17 +369,20 @@ impl Cache {
         Some(artifact)
     }
 
+    /// 只有不少于 MIN_INSTRUCTIONS 条指令的产物写入缓存，更短的也不必查询。
+    pub(super) fn holds(instruction_count: usize) -> bool {
+        instruction_count >= MIN_INSTRUCTIONS
+    }
+
     pub(super) fn store(&self, artifact: Artifact) {
         if artifact.source().execution_entry().is_some()
-            || artifact.instruction_count() < MIN_INSTRUCTIONS
+            || !Self::holds(artifact.instruction_count())
         {
             return;
         }
+        // 键与编码都在缓存线程计算，发布者通常持着 Code 锁。
         self.sender
-            .try_send(Command::Store(
-                Self::key(artifact.entry(), artifact.source(), artifact.deferred()),
-                Box::new(artifact),
-            ))
+            .try_send(Command::Store(Box::new(artifact)))
             .ok();
     }
 
@@ -405,8 +405,11 @@ impl Cache {
         }
         while let Ok(command) = receiver.recv() {
             let (key, payload) = match command {
-                Command::Store(key, artifact) => match artifact.encode() {
-                    Ok(payload) => (key, payload),
+                Command::Store(artifact) => match artifact.encode() {
+                    Ok(payload) => (
+                        Self::key(artifact.entry(), artifact.source(), artifact.deferred()),
+                        payload,
+                    ),
                     Err(error) => {
                         log::debug!("persistent cache encode skipped: {error}");
                         continue;
