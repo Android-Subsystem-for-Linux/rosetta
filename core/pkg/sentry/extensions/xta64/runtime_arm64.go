@@ -3,11 +3,12 @@
 // Package xta64 defines the guest paths used by the runtime and its binfmt rule.
 package xta64
 
+import "github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+
 const (
 	ResourceDir    = "xta64"
-	BasePath       = "/mnt/xta64"
+	BasePath       = assets.MountPath + "/" + ResourceDir
 	LoaderPath     = BasePath + "/boot"
-	LibrariesPath  = BasePath + "/lib"
+	ConfigPath     = BasePath + "/etc/box64rc"
 	Box64CachePath = "/var/cache/x64loader"
-	LicensesPath   = BasePath + "/licenses"
 )

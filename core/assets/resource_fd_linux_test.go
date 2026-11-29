@@ -17,7 +17,7 @@ import (
 // Standalone builds read embed.FS and must hand out a mappable memfd.
 func TestResourceFDMemfd(t *testing.T) {
 	r := New(nil)
-	for _, name := range []string{"xta64/lib/box64rc", "xta64/licenses/box64"} {
+	for _, name := range []string{"xta64/etc/box64rc", "xta64/licenses/box64"} {
 		want, err := r.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -54,7 +54,7 @@ func (a *scriptedAssets) OpenAssetFD(string) (int32, error) { return a.fd, a.err
 
 func TestResourceFDBackendErrors(t *testing.T) {
 	for _, errno := range []unix.Errno{unix.ENODEV, unix.EACCES} {
-		_, err := New(&scriptedAssets{fd: -int32(errno)}).OpenFD("xta64/lib/box64rc")
+		_, err := New(&scriptedAssets{fd: -int32(errno)}).OpenFD("xta64/etc/box64rc")
 		if !errors.Is(err, errno) {
 			t.Fatalf("errno %d: %v", errno, err)
 		}
@@ -64,7 +64,7 @@ func TestResourceFDBackendErrors(t *testing.T) {
 		}
 	}
 	transport := errors.New("binder died")
-	if _, err := New(&scriptedAssets{fd: -1, err: transport}).OpenFD("xta64/lib/box64rc"); !errors.Is(err, transport) {
+	if _, err := New(&scriptedAssets{fd: -1, err: transport}).OpenFD("xta64/etc/box64rc"); !errors.Is(err, transport) {
 		t.Fatalf("transport error: %v", err)
 	}
 }
@@ -78,7 +78,7 @@ func TestResourceFDPassThrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fd, err := New(&scriptedAssets{fd: int32(opened)}).OpenFD("xta64/lib/box64rc")
+	fd, err := New(&scriptedAssets{fd: int32(opened)}).OpenFD("xta64/etc/box64rc")
 	if err != nil {
 		t.Fatal(err)
 	}

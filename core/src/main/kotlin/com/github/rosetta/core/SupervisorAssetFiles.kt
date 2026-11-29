@@ -199,7 +199,7 @@ internal class SupervisorAssetFiles(
 
     private companion object {
         const val TAG = "SupervisorAssetFiles"
-        const val ROOT = "uncompressed"
+        const val ROOT = "mnt"
         const val STAGING = "asset-fd"
 
         // These errnos mean AppFuse lacks the permission or capability, not that

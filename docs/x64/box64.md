@@ -2,14 +2,14 @@
 
 [文档目录](../README.md) · [xta64 与跨 ISA 调用](xta64.md) · [/dev/shim 执行接口](execution-device.md) · [Box64 官方测试](../testing/x64-validation.md) · [术语表](../guide/glossary.md)
 
-**容器里的 x86_64 ELF 由 `/mnt/xta64/boot` 启动。`boot` 由 Box64 的 `mainobj` 兼容层加本项目的 Rust crate `xta64` 构成，经 [/dev/shim](execution-device.md) 进入 x64：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64，不使用 Box64 的解释器或 dynarec。**
+**容器里的 x86_64 ELF 由 `/mnt/asl/xta64/boot` 启动。`boot` 由 Box64 的 `mainobj` 兼容层加本项目的 Rust crate `xta64` 构成，经 [/dev/shim](execution-device.md) 进入 x64：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64，不使用 Box64 的解释器或 dynarec。**
 
 本专题有三页：本页说明兼容层的构成、资源与失败归属；[xta64](xta64.md) 说明执行循环、跨 ISA 切换与直接调用；[/dev/shim](execution-device.md) 是普通 A64 程序进入 x64 的接口契约。指令翻译见 [x64 前端](../shim/x64/overview.md)。
 
 ```mermaid
 flowchart LR
     X["x86_64 ELF"] --> F["binfmt"]
-    F --> B["/mnt/xta64/boot<br/>decorfs 只读资源挂载"]
+    F --> B["/mnt/asl/xta64/boot<br/>decorfs 只读资源挂载"]
     B --> C["Box64 兼容层<br/>装载 / wrapping / ABI（A64 代码）"]
     B --> X["guest x64 代码"]
     C --> E["shim<br/>A64 与 x64 前端"]
@@ -26,25 +26,30 @@ xta64 的兼容层由 `third_party/box64` 固定到上游正式版 [v0.4.4](http
 ```mermaid
 flowchart TB
     Package["固定版本源码与运行库包"] --> Prepare[":xta64:payload<br/>校验 / 构建 mainobj + 执行入口<br/>适配 ELF 装载元数据"]
-    Prepare --> Assets["core/assets/files/uncompressed/xta64<br/>boot / 运行库 / 配置 / 许可证"]
+    Package --> Runtime[":runtime:payload<br/>glibc / 加载器 / libgcc / 许可证"]
+    Prepare --> Stage[":core:stageRuntimeAssets"]
+    Runtime --> Stage
+    Stage --> Assets["core/assets/files/mnt/xta64<br/>boot / 配置 / 许可证"]
+    Stage --> RunAssets["core/assets/files/mnt/runtime<br/>glibc / 加载器 / libgcc"]
     Assets --> APK["AGP 打包 assets"]
+    RunAssets --> APK
     APK --> API["运行时 APK assets API"]
-    API --> Guest["decorfs 只读资源挂载<br/>/mnt/xta64"]
-    Assets --> Embed["standalone 同源 go:embed"]
+    API --> Guest["decorfs 只读资源挂载<br/>/mnt/asl"]
+    Stage --> Embed["standalone 同源 go:embed"]
 ```
 
 | 项目 | 契约 |
 |---|---|
-| 构建入口 | `:xta64:payload` 随每次 APK 构建运行：按固定 Box64 源码构建 mainobj + 执行入口，从 Gradle 解析的 Debian 包取出 A64 glibc 与 libgcc |
-| 包校验 | Debian 包的版本与 SHA-256 固定在 `xta64/build.gradle.kts`，不符即构建失败；`SHA256SUMS` 列出实际载荷，可对照校验文件内容 |
-| 运行库 | 固定 glibc `2.44-2`、libgcc-s1 `16.2.0-3`，保留 pthread 退出/取消延迟装载的 `libgcc_s.so.1` 与许可证 |
-| 打包与运行 | Debug、Release 共用同一 `core/assets/files` 源目录；运行时通过统一资源目录在 guest 只读挂载，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
+| 构建入口 | `:xta64:payload` 随每次 APK 构建运行：按固定 Box64 源码构建 mainobj + 执行入口，并放入 Box64 配置与许可证；`:runtime:payload` 从 Gradle 解析的 Debian 包取出 A64 glibc、动态加载器与 libgcc |
+| 包校验 | Debian 包的版本与 SHA-256 固定在 `runtime/build.gradle.kts`，不符即构建失败；两份 `SHA256SUMS` 各列出本组件的实际载荷 |
+| 运行库 | 固定 glibc `2.44-2`、libgcc-s1 `16.2.0-3`，保留 pthread 退出/取消延迟装载的 `libgcc_s.so.1` 与许可证；guest 中位于 `/mnt/asl/runtime/lib/`，xta64 不再自带一份 |
+| 打包与运行 | Debug、Release 共用同一 `core/assets/files` 源目录；运行时通过统一资源根在 guest 只读挂载，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
 
-更新资源时同时核对固定源码、构建配置、ELF 装载信息和运行库依赖；Box64 版本以 `third_party/box64` 的子模块提交为准，运行库版本以 `xta64/build.gradle.kts` 的 `runtime` 依赖为准。原版 Box64 对照与 xta64 loader 是不同产物，不能互换。
+更新资源时同时核对固定源码、构建配置、ELF 装载信息和运行库依赖；Box64 版本以 `third_party/box64` 的子模块提交为准，运行库版本以 `runtime/build.gradle.kts` 的 `debian` 依赖为准。原版 Box64 对照与 xta64 loader 是不同产物，不能互换。
 
 ## 装载适配
 
-`boot` 的 interpreter 设为 `/mnt/xta64/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。
+`boot` 的 interpreter 设为 `/mnt/asl/runtime/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；两者只由链接后的 patchelf 写入。构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。
 
 Box64 包装 x64 `execve` 时会直接以空环境重启 A64 `boot`，因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
 

@@ -18,7 +18,7 @@ import org.gradle.api.tasks.TaskAction
 
 /**
  * Stages the runtime assets: the source assets plus the generated payloads under
- * `uncompressed/`, with `uncompressed.exec.json` listing the files that keep the execute bit.
+ * `mnt/`, with `mnt.exec.json` listing the files that keep the execute bit.
  */
 abstract class RuntimeAssets : DefaultTask() {
     @get:Internal
@@ -41,7 +41,7 @@ abstract class RuntimeAssets : DefaultTask() {
     // Gradle's file-content snapshots do not include changes to the execute bit.
     @get:Input
     val executableFiles: List<String>
-        get() = (listOf(sourceAssets.dir("uncompressed").get().asFile) + generated.files)
+        get() = (listOf(sourceAssets.dir("mnt").get().asFile) + generated.files)
             .flatMap { root ->
                 root.walkTopDown().filter { it.isFile && it.canExecute() }
                     .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
@@ -53,11 +53,11 @@ abstract class RuntimeAssets : DefaultTask() {
         fileOperations.sync {
             from(sourceAssets)
             for (dir in generated.files) {
-                from(dir) { into("uncompressed") }
+                from(dir) { into("mnt") }
             }
             into(output)
             duplicatesStrategy = DuplicatesStrategy.FAIL
         }
-        output.resolve("uncompressed.exec.json").writeText(JsonOutput.toJson(executableFiles))
+        output.resolve("mnt.exec.json").writeText(JsonOutput.toJson(executableFiles))
     }
 }

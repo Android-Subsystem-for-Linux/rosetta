@@ -55,7 +55,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC；ART/Go/信号共存；独占语义、W^X、I-cache、自修改代码、迁移、中断与回收；共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径；TTY 保留真实错误 |
 | 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收) |
-| 资源 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/mnt/xta64` 与源子目录共享 inode，资源保持只读。见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
+| 资源 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/mnt/asl` 与源资源根共享 inode，资源保持只读。见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
 

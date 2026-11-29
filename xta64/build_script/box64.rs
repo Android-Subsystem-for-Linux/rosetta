@@ -138,8 +138,7 @@ pub fn write_link_state(out: &Path, prepared: &Prepared) -> Result<()> {
             after.push(option);
         }
     }
-    after.push("-Wl,--disable-new-dtags".into());
-    after.push("-Wl,-rpath,/mnt/xta64/lib".into());
+    // 解释器与 RPATH 只由 xta64-build 链接后的 patchelf 写入，链接期不再重复给出。
     // 每次构建脚本运行各有自己的 OUT_DIR；xta64-build 从 Cargo 的构建消息取得它，
     // 链接时用的设置与静态库因此总是同一次运行的产物。
     let state = out.join(LINK_STATE);

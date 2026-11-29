@@ -105,6 +105,24 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 			t.Fatalf("resource read %q n=%d opens=%d err=%v", data, n, r.opens, err)
 		}
 	}
+	// 新增文件只靠打包就出现在容器的资源根下，不需要为它新增挂载代码；
+	// 容器里的打开复用源命名空间已取得的同一 inode 与 FD。
+	if err := runtime.Stage("resource-probe", bootProbeStdio(t)); err != nil {
+		t.Fatal(err)
+	}
+	guest := runtime.rootMount.Root(ctx)
+	defer guest.DecRef(ctx)
+	file, err := vfsObj.OpenAt(ctx, runtime.SetupCreds,
+		decorFSProbePath(guest, assets.MountPath+"/example/new.dir/empty-extension"), &vfs.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data [3]byte
+	n, err := file.Read(ctx, usermem.BytesIOSequence(data[:]), vfs.ReadOptions{})
+	file.DecRef(ctx)
+	if n != 3 || err != nil || string(data[:]) != "abc" || r.opens != 1 {
+		t.Fatalf("guest resource read %q n=%d opens=%d err=%v", data, n, r.opens, err)
+	}
 }
 
 func TestResourceBindMount(t *testing.T) {

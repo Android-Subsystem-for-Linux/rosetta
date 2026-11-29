@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,10 +41,13 @@ func TestRuntimeResourceBind(t *testing.T) {
 		defer source.DecRef(ctx)
 		guest := r.rootMount.Root(ctx)
 		defer guest.DecRef(ctx)
-		src := stat(source, filepath.Join(dataDir, "assets/xta64/boot"))
-		dst := stat(guest, xta64.LoaderPath)
-		if src.DevMajor != dst.DevMajor || src.DevMinor != dst.DevMinor || src.Ino != dst.Ino {
-			t.Fatalf("source %d:%d/%d, guest %d:%d/%d", src.DevMajor, src.DevMinor, src.Ino, dst.DevMajor, dst.DevMinor, dst.Ino)
+		for _, name := range []string{"xta64/boot", "runtime/lib/libc.so.6", "docker/docker-init"} {
+			src := stat(source, filepath.Join(dataDir, "assets", name))
+			dst := stat(guest, assets.MountPath+"/"+name)
+			if src.DevMajor != dst.DevMajor || src.DevMinor != dst.DevMinor || src.Ino != dst.Ino {
+				t.Fatalf("%s: source %d:%d/%d, guest %d:%d/%d", name,
+					src.DevMajor, src.DevMinor, src.Ino, dst.DevMajor, dst.DevMinor, dst.Ino)
+			}
 		}
 	})
 }
@@ -58,35 +62,46 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				root := runtime.rootMount.Root(ctx)
 				defer root.DecRef(ctx)
 				resources := assets.New(nil)
-				manifest, err := resources.ReadFile("xta64/SHA256SUMS")
-				if err != nil {
-					t.Fatal(err)
-				}
-				names := []string{"SHA256SUMS"}
-				for _, line := range strings.Split(string(manifest), "\n") {
-					if fields := strings.Fields(line); len(fields) == 2 {
-						names = append(names, fields[1])
-					}
-				}
-				for _, name := range names {
-					original, err := resources.ReadFile("xta64/" + name)
+				var walk func(string)
+				walk = func(directory string) {
+					entries, err := resources.ReadDir(directory)
 					if err != nil {
 						t.Fatal(err)
 					}
-					target := &vfs.PathOperation{Root: root, Start: root,
-						Path: fspath.Parse(xta64.BasePath + "/" + name)}
-					file, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
-					if err != nil {
-						t.Fatal(err)
-					}
-					copy := make([]byte, len(original))
-					n, err := file.PRead(ctx, usermem.BytesIOSequence(copy), 0, vfs.ReadOptions{})
-					file.DecRef(ctx)
-					if err != nil || n != int64(len(original)) || !bytes.Equal(copy, original) {
-						t.Fatalf("resource tree differs at %s: n=%d err=%v", name, n, err)
+					for _, entry := range entries {
+						name := path.Join(directory, entry.Name)
+						if entry.Mode.IsDir() {
+							walk(name)
+							continue
+						}
+						original, err := resources.ReadFile(name)
+						if err != nil {
+							t.Fatal(err)
+						}
+						target := &vfs.PathOperation{Root: root, Start: root,
+							Path: fspath.Parse(assets.MountPath + "/" + name)}
+						file, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+						if err != nil {
+							t.Fatalf("resource %s: %v", name, err)
+						}
+						copy := make([]byte, len(original))
+						n, err := file.PRead(ctx, usermem.BytesIOSequence(copy), 0, vfs.ReadOptions{})
+						file.DecRef(ctx)
+						if err != nil || n != int64(len(original)) || !bytes.Equal(copy, original) {
+							t.Fatalf("resource tree differs at %s: n=%d err=%v", name, n, err)
+						}
+						if _, err := os.Stat(hostRoot + assets.MountPath + "/" + name); !os.IsNotExist(err) {
+							t.Fatalf("host resource copy %s: %v", name, err)
+						}
 					}
 				}
-				for _, name := range []string{xta64.LoaderPath, xta64.LibrariesPath + "/libc.so.6", xta64.LibrariesPath + "/ld-linux-aarch64.so.1"} {
+				walk(".")
+				for _, name := range []string{
+					xta64.LoaderPath,
+					assets.RuntimeLibraryPath + "/libc.so.6",
+					assets.RuntimeLibraryPath + "/ld-linux-aarch64.so.1",
+					assets.MountPath + "/docker/docker-init",
+				} {
 					target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(name), FollowFinalSymlink: true}
 					file, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 					if err != nil {
@@ -105,22 +120,11 @@ func TestRuntimeResourceMounts(t *testing.T) {
 					if !errors.Is(err, linuxerr.EROFS) {
 						t.Fatalf("resource write %s: %v", name, err)
 					}
-					if info, err := os.Stat(hostRoot + name); err == nil {
-						if !info.IsDir() {
-							t.Fatalf("host resource copy %s", name)
-						}
-						entries, err := os.ReadDir(hostRoot + name)
-						if err != nil || len(entries) != 0 {
-							t.Fatalf("host resource placeholder %s: entries=%v err=%v", name, entries, err)
-						}
-					} else if !os.IsNotExist(err) {
-						t.Fatal(err)
-					}
 				}
 				if _, err := os.Stat(hostRoot + xta64.Box64CachePath); !os.IsNotExist(err) {
 					t.Fatalf("runtime prepared cache path: %v", err)
 				}
-				err = fs.MkdirAllAt(ctx, xta64.Box64CachePath, root, runtime.SetupCreds,
+				err := fs.MkdirAllAt(ctx, xta64.Box64CachePath, root, runtime.SetupCreds,
 					&vfs.MkdirOptions{Mode: 0o755}, true)
 				if readonly {
 					if !errors.Is(err, linuxerr.EROFS) {
@@ -168,7 +172,7 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		t.Fatalf("unexpected asset architecture: %v", file.Machine)
 	}
 	paths, err := file.DynString(elf.DT_RPATH)
-	if err != nil || len(paths) != 1 || paths[0] != xta64.LibrariesPath {
+	if err != nil || len(paths) != 1 || paths[0] != assets.RuntimeLibraryPath {
 		t.Fatalf("native runtime path: %q err=%v", paths, err)
 	}
 	paths, err = file.DynString(elf.DT_RUNPATH)
@@ -180,12 +184,12 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range dependencies {
-		if _, err := assets.New(nil).ReadFile("xta64/lib/" + name); err != nil {
+		if _, err := assets.New(nil).ReadFile("runtime/lib/" + name); err != nil {
 			t.Fatalf("missing native runtime dependency %q: %v", name, err)
 		}
 	}
 	// glibc 在首次 pthread_exit/取消时才 dlopen,不会出现在 Box64 的 NEEDED 中。
-	if _, err := assets.New(nil).ReadFile("xta64/lib/libgcc_s.so.1"); err != nil {
+	if _, err := assets.New(nil).ReadFile("runtime/lib/libgcc_s.so.1"); err != nil {
 		t.Fatalf("missing native pthread unwind runtime: %v", err)
 	}
 	var end uint64
@@ -193,7 +197,7 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		switch program.Type {
 		case elf.PT_INTERP:
 			value, err := io.ReadAll(program.Open())
-			if err != nil || strings.TrimRight(string(value), "\x00") != xta64.LibrariesPath+"/ld-linux-aarch64.so.1" {
+			if err != nil || strings.TrimRight(string(value), "\x00") != assets.RuntimeLibraryPath+"/ld-linux-aarch64.so.1" {
 				t.Fatalf("interpreter: %q err=%v", value, err)
 			}
 		case elf.PT_LOAD:

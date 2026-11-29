@@ -12,7 +12,15 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
 )
 
-const directory = "uncompressed"
+const (
+	// directory is the APK asset subtree that holds every guest-visible resource.
+	directory = "mnt"
+	// MountPath is the read-only resource root of every container. Relative names
+	// under directory keep their path, so assets/mnt/a/b is MountPath/a/b.
+	MountPath = "/mnt/asl"
+	// RuntimeLibraryPath holds the shared AArch64 glibc and its dynamic loader.
+	RuntimeLibraryPath = MountPath + "/runtime/lib"
+)
 
 // Entry is immutable metadata for one child of a resource directory.
 type Entry struct {

@@ -24,7 +24,7 @@ dependencyResolutionManagement {
             }
         }
         mavenCentral()
-        // xta64 的 arm64 glibc 闭包取自 Debian 快照归档，版本与 SHA-256 固定在 xta64/build.gradle.kts。
+        // 公共 AArch64 glibc 闭包取自 Debian 快照归档，版本与 SHA-256 固定在 runtime/build.gradle.kts。
         ivy("https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/") {
             name = "debianSnapshot"
             patternLayout { artifact("g/[module]/[artifact]_[revision]_arm64.[ext]") }
@@ -41,5 +41,6 @@ include(":proto")
 include(":ksp")
 include(":annotations")
 include(":shim")
+include(":runtime")
 include(":xta64")
 include(":winsys")

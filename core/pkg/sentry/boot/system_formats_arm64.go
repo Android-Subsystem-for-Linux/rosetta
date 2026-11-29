@@ -15,7 +15,7 @@ func installSystemFormats(registry *binfmt.Registry) error {
 		Mask:        []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff},
 		Interpreter: xta64.LoaderPath,
 	}, []string{
-		"BOX64_RCFILE=" + xta64.LibrariesPath + "/box64rc",
+		"BOX64_RCFILE=" + xta64.ConfigPath,
 		"BOX64_DYNACACHE=1",
 		"BOX64_DYNACACHE_FOLDER=" + xta64.Box64CachePath,
 	})

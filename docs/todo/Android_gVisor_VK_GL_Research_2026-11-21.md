@@ -110,12 +110,12 @@ MobileGL 的 Espryt 和 MGPipe 是另一套实现。它们的计算和 Android �
 - **传输成本。** 用只加计数器的独立构建重放相同 60 帧和末尾图像检查。256 绘制场景中，GL4ES 与 MobileGL 单体经同一个 gfxstream 的 `readFully` 分别是 62 和 63 次，非空 `commitBuffer` 却是 **62 和 14,524 次**，`notifyAvailable` 为 **73 和 50,142 次**。单次大上传的 commit 则为 122 和 123 次。频繁绘制放大了提交和通知次数。计数器记录的是用户态函数调用。保留可延迟的状态变更与批量编码，仅在 GL 规定可见性的边界提交或等待。将整个 Espryt 搬到 guest 再接 gfxstream 已有实测代价。[ASG 实现][asg-io]
 - **其他可复用代码。** LTW 的上游目标是 Minecraft 的薄桌面 Core → ES 包装，SimpleFPEWrapper 专做固定管线。可按缺失函数借鉴。Gladio 固定版有跳过 `glFinish` 的选项，同步语义对齐后才可用作性能参照。三者不承担产品传输。物理 GLES 3.2 与此次虚拟 ES 3.1 相差的功能，按 Khronos 接口表贯通 guest encoder、wire、decoder、宿主 dispatch 和 ESSL，再跑 GLES CTS。固定 gfxstream 的版本探测有以 3.1 为上限的路径。改变上报值本身不会增加命令。[LTW][ltw] · [SimpleFPEWrapper][sfpe] · [Gladio 完成调用][gladio-handler] · [gfxstream 版本选择][gfx-version]
 
-## APK 资源统一挂载到 `/mnt/rosetta`
+## APK 资源统一挂载到 `/mnt/asl`
 
-**每个容器只用一个 Rosetta 系统资源挂载点。** APK 的整个 `assets/uncompressed/` 只读挂到 guest 的 `/mnt/rosetta/`。任意文件都保留相对路径，例如 `assets/uncompressed/xta64/boot` 在 guest 中就是 `/mnt/rosetta/xta64/boot`。runsc 与 engine 使用同一布局。
+**每个容器只用一个 Rosetta 系统资源挂载点。** APK 的整个 `assets/mnt/` 只读挂到 guest 的 `/mnt/asl/`。任意文件都保留相对路径，例如 `assets/mnt/xta64/boot` 在 guest 中就是 `/mnt/asl/xta64/boot`。runsc 与 engine 使用同一布局。
 
 ```text
-/mnt/rosetta/                       # APK 的 assets/uncompressed/
+/mnt/asl/                           # APK 的 assets/mnt/
 ├── runtime/
 │   ├── lib/                        # 一份 AArch64 glibc、动态加载器及 libgcc_s.so.1
 │   ├── licenses/
@@ -139,15 +139,15 @@ MobileGL 的 Espryt 和 MGPipe 是另一套实现。它们的计算和 Android �
     └── licenses/tini
 ```
 
-**构建与装载使用同一套路径。** Gradle 将原属 xta64 的 glibc、libgcc 和对应许可证移交给 `runtime/`，由 `:core:stageRuntimeAssets` 把各组件产物汇入 `core/assets/files/uncompressed/`。Debug、Release APK 和 standalone 的 Go embed 使用同源文件。APK 中这棵树的文件逐个以 ZIP STORED 保存，执行位沿用树外的 `uncompressed.exec.json`。Android 侧的 Kumquat、renderer 和 Bionic 依赖由 Worker 从宿主原生库装载。[资源汇集][core-build] · [APK 无压缩配置][app-build] · [资源 FD 契约][runtime-assets]
+**构建与装载使用同一套路径。** 公共 AArch64 glibc、动态加载器和 libgcc 及其许可证归独立 `:runtime` 组件，Box64 与 `boot` 仍归 xta64；`:core:stageRuntimeAssets` 把各组件产物汇入 `core/assets/files/mnt/`。Debug、Release APK 和 standalone 的 Go embed 使用同源文件。APK 中这棵树的文件逐个以 ZIP STORED 保存，执行位沿用树外的 `mnt.exec.json`。Android 侧的 Kumquat、renderer 和 Bionic 依赖由 Worker 从宿主原生库装载。[资源汇集][core-build] · [APK 无压缩配置][app-build] · [资源 FD 契约][runtime-assets]
 
 | 使用者 | guest 中的装载契约 |
 | --- | --- |
-| xta64 | x86_64 的 binfmt 解释器指向 `/mnt/rosetta/xta64/boot`，`BOX64_RCFILE` 指向 `/mnt/rosetta/xta64/etc/box64rc`。`boot` 的 ELF `PT_INTERP` 写为 `/mnt/rosetta/runtime/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 写为 `/mnt/rosetta/runtime/lib`，使空环境重新 `execve` 时也能装入公共运行库。[binfmt 装配][x64-binfmt] · [ELF 装载路径生成][x64-build-elf] · [链接参数][x64-link] |
+| xta64 | x86_64 的 binfmt 解释器指向 `/mnt/asl/xta64/boot`，`BOX64_RCFILE` 指向 `/mnt/asl/xta64/etc/box64rc`。`boot` 的 ELF `PT_INTERP` 写为 `/mnt/asl/runtime/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 写为 `/mnt/asl/runtime/lib`，使空环境重新 `execve` 时也能装入公共运行库。[binfmt 装配][x64-binfmt] · [ELF 装载路径生成][x64-build-elf] · [链接参数][x64-link] |
 | GL / EGL / GLES | 两份 AArch64 guest 客户端向同一个 Android renderer 提交命令。原生 glibc 程序和 xta64 的 x86_64 包装入口共用 `gfxstream/glibc/lib/`。原生 Alpine 程序使用 `gfxstream/musl/lib/`，musl 本体由镜像提供。两个目录都按 SONAME 交付图形入口和编码器，私有依赖以 `DT_RUNPATH=$ORIGIN` 从同目录解析。[xta64 包装库装载][xta64] |
-| Vulkan | 每份客户端的 `share/vulkan/icd.d/` 存放对应 ICD JSON。`VK_DRIVER_FILES` 指向选定清单，清单中的 `library_path` 指向同一变体的驱动，例如 `/mnt/rosetta/gfxstream/glibc/lib/libvulkan_gfxstream.so`。xta64 的包装入口使用 glibc 目录中的 AArch64 `libvulkan.so.1`。[Vulkan 驱动发现][vk-loader] |
+| Vulkan | 每份客户端的 `share/vulkan/icd.d/` 存放对应 ICD JSON。`VK_DRIVER_FILES` 指向选定清单，清单中的 `library_path` 指向同一变体的驱动，例如 `/mnt/asl/gfxstream/glibc/lib/libvulkan_gfxstream.so`。xta64 的包装入口使用 glibc 目录中的 AArch64 `libvulkan.so.1`。[Vulkan 驱动发现][vk-loader] |
 
-**Sentry 直接绑定资源根。** 源命名空间的 `<dataDir>/assets` 已由 decorfs 提供。容器装配时，对 `/mnt/rosetta` 调用一次 `ensureMountTarget`，再以整个 `r.decorfs.ResourcePath()` 为源调用一次只读 `bindResource`。OCI 冲突检查改为保护 `/mnt/rosetta` 及其父、子路径，`/mnt/data` 等兄弟路径可正常挂载。无可写层的 overlay 镜像预置 `/mnt/rosetta`。新增打包文件随资源根自动可见。Docker 启用 `--init` 时仍从同一源文件单独只读绑定到标准入口 `/sbin/docker-init`。图形会话的 socket 单独由 OCI bind 提供。[现行系统挂载入口][system-runtime] · [只读资源绑定][resource-bind] · [docker-init 源路径][docker-init-source]
+**Sentry 直接绑定资源根。** 源命名空间的 `<dataDir>/assets` 已由 decorfs 提供。容器装配时，对 `/mnt/asl` 调用一次 `ensureMountTarget`，再以整个 `r.decorfs.ResourcePath()` 为源调用一次只读 `bindResource`。OCI 冲突检查改为保护 `/mnt/asl` 及其父、子路径，`/mnt/data` 等兄弟路径可正常挂载。无可写层的 overlay 镜像预置 `/mnt/asl`。新增打包文件随资源根自动可见。Docker 启用 `--init` 时仍从同一源文件单独只读绑定到标准入口 `/sbin/docker-init`。图形会话的 socket 单独由 OCI bind 提供。[现行系统挂载入口][system-runtime] · [只读资源绑定][resource-bind] · [docker-init 源路径][docker-init-source]
 
 ## 本工程已经具备的条件
 
@@ -213,7 +213,7 @@ EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe \
 
 Kumquat 是单独构建的 Rust 服务。固定版在项目 Rust 1.100.0 下执行 `cargo check -p kumquat_virtio --target aarch64-linux-android --features gfxstream` 时，Cargo 缺少 Android 平台注入的 `libnativewindow_rs`，`nativewindow::{AhbInfo, HardwareBuffer}` 出现两个 `E0432`。本次 release 图形包已链接并在 Android 上运行 GLES-only 的 Kumquat，该构建遇到 AHB 导出会返回错误。Vulkan 产品构建必须用公开 NDK 实现真实 AHB 分支，核查动态依赖、API 26 符号以及 Worker 内加载。[Rust 引用][ruta-gfx] · [Cargo 清单][ruta-cargo] · [Android 平台依赖][ruta-deps]
 
-guest 应构建 **Linux** Mesa `-Dvulkan-drivers=gfxstream -Dvirtgpu_kumquat=true`，得到 `libvulkan_gfxstream.so` 和生成的 `gfxstream_vk_icd.*.json`。从 `/mnt/rosetta/gfxstream/<libc>/share/vulkan/icd.d/` 选取对应清单，将完整文件路径赋给 `VK_DRIVER_FILES`，并设 `VIRTGPU_KUMQUAT=1`。用发行版 loader 跑 `vulkaninfo --summary` 并记录实际装载库。Mesa 未启用 Kumquat 时会编入 stub。gfxstream 端到端测试则直接打开 `vulkan.ranchu.so` 调用 `vk_icdGetInstanceProcAddr`。首个应用必须走前一种入口。[Mesa ICD 构建][mesa-icd] · [Kumquat 构建选择][mesa-kum-build] · [测试装载方式][gfx-e2e]
+guest 应构建 **Linux** Mesa `-Dvulkan-drivers=gfxstream -Dvirtgpu_kumquat=true`，得到 `libvulkan_gfxstream.so` 和生成的 `gfxstream_vk_icd.*.json`。从 `/mnt/asl/gfxstream/<libc>/share/vulkan/icd.d/` 选取对应清单，将完整文件路径赋给 `VK_DRIVER_FILES`，并设 `VIRTGPU_KUMQUAT=1`。用发行版 loader 跑 `vulkaninfo --summary` 并记录实际装载库。Mesa 未启用 Kumquat 时会编入 stub。gfxstream 端到端测试则直接打开 `vulkan.ranchu.so` 调用 `vk_icdGetInstanceProcAddr`。首个应用必须走前一种入口。[Mesa ICD 构建][mesa-icd] · [Kumquat 构建选择][mesa-kum-build] · [测试装载方式][gfx-e2e]
 
 ### 二、按真实方向验证协议
 
@@ -288,8 +288,8 @@ flowchart LR
 | 工作 | 完成条件 |
 | --- | --- |
 | 客户端与宿主打包 | 固定 gfxstream、AOSP guest 和 Kumquat。桌面 Core GL 路径另固定上游 MobileGlues 及其依赖，保留源码版本、配置、许可证和产物指纹。对照用的 GL4ES 独立记录版本与 MIT 许可证。Gradle 与组件原有构建系统生成 Linux rootfs 库和 Android Worker 库。普通 Worker 探测实际 GLES context ≥ 3.2、驱动和扩展。关闭 Vulkan、ANGLE 与软件渲染后，合格手机仍须通过 GL 测试。[GL4ES 许可证][gl4es-license] · [MobileGlues 许可证][mobileglues-license] |
-| guest 资源根 | 核对最终 APK 的 `assets/uncompressed/` 文件均为 STORED。分别从 runsc 和 engine 启动，在 guest 的 `/proc/self/mountinfo` 中确认 Rosetta 在 `/mnt` 下只有一条系统资源挂载，目标为 `/mnt/rosetta`、标志为只读。按相对路径比对 APK 和 guest 的文件摘要，抽查 glibc、`xta64/boot`、图形驱动与 `docker/docker-init` 在源命名空间及 guest 中的设备号和 inode 相同，写入返回 `EROFS`。standalone 另验同源 embed。[现有资源挂载验收][resource-mount-tests] |
-| 装载路径 | 用 `readelf -lW` 和 `readelf -dW` 核对 `boot` 的解释器与 RPATH，实际运行 x86_64 ELF 并覆盖空环境重新 exec。分别用 glibc 和 Alpine rootfs 启动未修改的 GL 程序，在有硬件 Vulkan 的设备运行 `vulkaninfo`，核对实际装入的产品驱动来自 `/mnt/rosetta/gfxstream/` 下对应的 libc 目录 |
+| guest 资源根 | 核对最终 APK 的 `assets/mnt/` 文件均为 STORED。分别从 runsc 和 engine 启动，在 guest 的 `/proc/self/mountinfo` 中确认 Rosetta 在 `/mnt` 下只有一条系统资源挂载，目标为 `/mnt/asl`、标志为只读。按相对路径比对 APK 和 guest 的文件摘要，抽查 glibc、`xta64/boot`、图形驱动与 `docker/docker-init` 在源命名空间及 guest 中的设备号和 inode 相同，写入返回 `EROFS`。standalone 另验同源 embed。[现有资源挂载验收][resource-mount-tests] |
+| 装载路径 | 用 `readelf -lW` 和 `readelf -dW` 核对 `boot` 的解释器与 RPATH，实际运行 x86_64 ELF 并覆盖空环境重新 exec。分别用 glibc 和 Alpine rootfs 启动未修改的 GL 程序，在有硬件 Vulkan 的设备运行 `vulkaninfo`，核对实际装入的产品驱动来自 `/mnt/asl/gfxstream/` 下对应的 libc 目录 |
 | 桌面会话与 GL 应用 | 固定发行版、合成器、目标应用及版本，分别记录 EGL/GLES、EGL/Core GL 或 GLX 的实际选择。验证窗口、图像、着色器编译、资源共享与同步。对使用的 Core 版本和扩展跑适用的 CTS 与 Piglit，按通过范围公布能力。GLX 客户端还需验证 visual、drawable 和普通窗口交换。[Khronos CTS][cts] · [Mesa Piglit][piglit] |
 | gfxstream GPU 呈现 | 在 Rosetta 容器中运行普通应用，由独立 Activity 的 Surface 显示完整桌面。至少两个窗口交叠、移动、缩放、销毁和重建时，装饰、面板和露出的区域均正确。旋转、前后台切换及 Surface 销毁重建后，帧提交到正确代次。末帧用序号与 PixelCopy 核对可见内容，renderer 退出时阻塞线程能结束 |
 | 上屏的整屏 CPU 往返 | 在同一真机产物上按帧关联窗口资源、合成后的资源 ID、Surface 代次和 fence。跟踪颜色缓冲读回（含 `TransferRead`）、CPU 像素转发和纹理上传，核对稳态帧因上屏触发的**整屏读回 0 次、整屏 CPU 转发 0 字节、整屏再上传 0 次**。观察缓冲只在最后的消费者释放后复用。单列应用主动的 `glReadPixels`、纹理上传及验收末帧 PixelCopy。完整桌面、生命周期和这些计数全部通过后，才标记产品 GPU 呈现已实现 |
@@ -302,7 +302,7 @@ flowchart LR
 [app-build]: ../../app/build.gradle.kts
 [core-build]: ../../core/build.gradle.kts
 [runtime-assets]: ../runtime/assets.md
-[system-runtime]: ../../core/pkg/sentry/boot/system_runtime_arm64.go
+[system-runtime]: ../../core/pkg/sentry/boot/system_runtime.go
 [x64-binfmt]: ../../core/pkg/sentry/boot/system_formats_arm64.go
 [x64-build-elf]: ../../xta64/tools/xta64-build/src/main.rs
 [x64-link]: ../../xta64/build_script/box64.rs

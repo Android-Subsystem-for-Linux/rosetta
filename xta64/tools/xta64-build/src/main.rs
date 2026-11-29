@@ -14,7 +14,7 @@ use std::{
 };
 
 const TARGET: &str = "aarch64-unknown-linux-gnu";
-const LIBRARY_DIR: &str = "/mnt/xta64/lib";
+const LIBRARY_DIR: &str = "/mnt/asl/runtime/lib";
 /// guest 程序非 PIE，与 Box64 的 `--image-base` 链接设置一致。它只能作用于 `--target` 的产物：
 /// 在 aarch64 Linux 宿主上，proc macro 与构建脚本是同一三元组的宿主产物，静态重定位会让它们失效。
 const STATIC_RELOCATION: &str = "-C relocation-model=static";
