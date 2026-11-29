@@ -6,7 +6,7 @@ if(NOT ANDROID OR NOT CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
 endif()
 
 get_filename_component(ROSETTA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
-add_subdirectory("${ROSETTA_ROOT}/third_party/corrosion"
+add_subdirectory("${ROSETTA_ROOT}/3rdparty/corrosion"
                  "${CMAKE_CURRENT_BINARY_DIR}/corrosion")
 
 corrosion_import_crate(

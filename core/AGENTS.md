@@ -1,6 +1,6 @@
 # core 的约定
 
-本文件是 `core/`（Go 与 Kotlin/AIDL）的模块规则，与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [third_party/AGENTS.md](../third_party/AGENTS.md)，执行端见 [shim/AGENTS.md](../shim/AGENTS.md)。
+本文件是 `core/`（Go 与 Kotlin/AIDL）的模块规则，与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [3rdparty/AGENTS.md](../3rdparty/AGENTS.md)，执行端见 [shim/AGENTS.md](../shim/AGENTS.md)。
 
 ## systrap
 

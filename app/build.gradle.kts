@@ -59,7 +59,7 @@ val repository = rootProject.layout.projectDirectory
 
 // 内置的 Arcane 管理界面：Svelte 前端编入 linux/arm64 Go 后端，再打包为单层 OCI 镜像。
 // 构建在副本里进行，pnpm 依赖、前端生成物与 go:embed 读取的 dist 都留在构建目录，子模块只读。
-val arcane = repository.dir("third_party/arcane")
+val arcane = repository.dir("3rdparty/arcane")
 val arcaneTree = layout.buildDirectory.dir("arcane")
 val arcaneBuildOutputs = listOf(
     "**/node_modules/**",

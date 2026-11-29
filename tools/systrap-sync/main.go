@@ -1,6 +1,6 @@
 // Command systrap-sync keeps core/pkg/sentry/platform/systrap, the arm64 copy of
 // upstream systrap that departs from it only at the hosted seams, in step with
-// the same directory of third_party/gvisor, which the patch series never touches.
+// the same directory of 3rdparty/gvisor, which the patch series never touches.
 //
 //	./gradlew systrapSync --args='diff'            print every departure of the copy for review
 //	./gradlew systrapSync --args='merge OLD NEW'   three-way merge upstream OLD→NEW into the copy
@@ -40,7 +40,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	s := syncer{gvisor: filepath.Join(root, "third_party/gvisor"), copy: filepath.Join(root, "core", tree), work: work}
+	s := syncer{gvisor: filepath.Join(root, "3rdparty/gvisor"), copy: filepath.Join(root, "core", tree), work: work}
 	args := os.Args[1:]
 	switch {
 	case len(args) == 1 && args[0] == "diff":

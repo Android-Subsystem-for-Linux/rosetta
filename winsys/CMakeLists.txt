@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(winsys VERSION 0.1.2 LANGUAGES C CXX)
 include(GNUInstallDirs)
-get_filename_component(winsys_third_party "${CMAKE_CURRENT_SOURCE_DIR}/../third_party" ABSOLUTE)
+get_filename_component(winsys_third_party "${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty" ABSOLUTE)
 if(ANDROID)
     include(native/android/renderer.cmake)
     return()

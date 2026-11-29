@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [gVisor 分支](../gvisor/fork.md) · [术语表](../guide/glossary.md)
 
-**`third_party/moby` 是 moby（Docker Engine）的分支，`third_party/buildkit` 是 moby/buildkit 的分支，`third_party/platforms` 是 containerd/platforms 的分支，`third_party/sys` 是 moby/sys 的分支，工作分支都是 `rosetta`。补丁只放 Android 应用做不到的地方：没有 root、不能 chown、不能 mount、不能起 shim 进程。Linux 上的行为保持上游原样。**
+**`3rdparty/moby` 是 moby（Docker Engine）的分支，`3rdparty/buildkit` 是 moby/buildkit 的分支，`3rdparty/platforms` 是 containerd/platforms 的分支，`3rdparty/sys` 是 moby/sys 的分支，工作分支都是 `rosetta`。补丁只放 Android 应用做不到的地方：没有 root、不能 chown、不能 mount、不能起 shim 进程。Linux 上的行为保持上游原样。**
 
 App 进程的 seccomp 过滤器对 mount(2) 与 umount2(2) 直接终止进程，而不是返回错误，所以 Android 上任何代码路径都不能发出这两个系统调用；上游假定它们在无权限时返回 EPERM。
 
@@ -12,11 +12,11 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `third_party/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 6 个提交 |
-| `third_party/buildkit` | `v0.35.0`（`f55949d`），即 moby 的 go.mod 要求的版本 | 2 个提交 |
-| `third_party/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
-| `third_party/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
-| `third_party/arcane` | `v3.1.1`（`eb6438a`），容器管理界面（Svelte 5 前端 + Go 后端） | 2 个提交（前端定制 + 后端品牌与启动加速） |
+| `3rdparty/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 6 个提交 |
+| `3rdparty/buildkit` | `v0.35.0`（`f55949d`），即 moby 的 go.mod 要求的版本 | 2 个提交 |
+| `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
+| `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`core/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
+| `3rdparty/arcane` | `v3.1.1`（`eb6438a`），容器管理界面（Svelte 5 前端 + Go 后端） | 2 个提交（前端定制 + 后端品牌与启动加速） |
 
 ## moby 补丁系列
 
@@ -67,4 +67,4 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 ## 规则
 
-补丁、提交与分支改写的规则见 [third_party/AGENTS.md](../../third_party/AGENTS.md#docker-engine-系列与-arcane)。
+补丁、提交与分支改写的规则见 [3rdparty/AGENTS.md](../../3rdparty/AGENTS.md#docker-engine-系列与-arcane)。

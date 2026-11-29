@@ -21,7 +21,7 @@ flowchart LR
 
 ## 资源与固定版本
 
-xta64 的兼容层由 `third_party/box64` 固定到上游正式版 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4) 的提交 `2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a` 构建，A64 glibc 与 libgcc 使用固定 Debian arm64 包。上游同时提供原版测试件、参考输出与 CTest 声明，用于核对兼容行为。
+xta64 的兼容层由 `3rdparty/box64` 固定到上游正式版 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4) 的提交 `2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a` 构建，A64 glibc 与 libgcc 使用固定 Debian arm64 包。上游同时提供原版测试件、参考输出与 CTest 声明，用于核对兼容行为。
 
 ```mermaid
 flowchart TB
@@ -45,7 +45,7 @@ flowchart TB
 | 运行库 | 固定 glibc `2.44-2`、libgcc-s1 `16.2.0-3`，保留 pthread 退出/取消延迟装载的 `libgcc_s.so.1` 与许可证；guest 中位于 `/mnt/asl/sysroot/lib/`，xta64 不再自带一份 |
 | 打包与运行 | Debug、Release 共用同一 `core/assets/files` 源目录；运行时通过统一资源根在 guest 只读挂载，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
 
-更新资源时同时核对固定源码、构建配置、ELF 装载信息和运行库依赖；Box64 版本以 `third_party/box64` 的子模块提交为准，运行库版本以 `sysroot/build.gradle.kts` 的 `debian` 依赖为准。原版 Box64 对照与 xta64 loader 是不同产物，不能互换。
+更新资源时同时核对固定源码、构建配置、ELF 装载信息和运行库依赖；Box64 版本以 `3rdparty/box64` 的子模块提交为准，运行库版本以 `sysroot/build.gradle.kts` 的 `debian` 依赖为准。原版 Box64 对照与 xta64 loader 是不同产物，不能互换。
 
 ## 装载适配
 
@@ -64,7 +64,7 @@ Box64 包装 x64 `execve` 时会直接以空环境重启 A64 `boot`，因此原�
 | 系统调用、库符号与 ELF 特殊形态 | 以固定兼容层实际支持为准；通过官方测试不代表完整 Linux ABI |
 | 指令与内存语义 | 完整 AVX/AVX2、x86 普通访存顺序等限制见 [x64 前端](../shim/x64/overview.md) |
 
-ABI 是程序与库或内核之间的二进制调用约定，包括参数、寄存器、结构布局和返回值。当前源码可从[系统调用分派](../../third_party/box64/src/emu/x64syscall.c)、[库包装表](../../third_party/box64/src/wrapped/wrappedlibc_private.h)和[信号处理](../../third_party/box64/src/libtools/signals.c)核对。
+ABI 是程序与库或内核之间的二进制调用约定，包括参数、寄存器、结构布局和返回值。当前源码可从[系统调用分派](../../3rdparty/box64/src/emu/x64syscall.c)、[库包装表](../../3rdparty/box64/src/wrapped/wrappedlibc_private.h)和[信号处理](../../3rdparty/box64/src/libtools/signals.c)核对。
 
 ## 失败归属
 

@@ -1,45 +1,45 @@
 # 打过补丁的依赖：组织内 fork 的 rosetta 分支，补丁系列见 docs/development/third-party.md。
-[submodule "third_party/arcane"]
-	path = third_party/arcane
+[submodule "3rdparty/arcane"]
+	path = 3rdparty/arcane
 	url = https://github.com/Android-Subsystem-for-Linux/arcane.git
 	branch = rosetta
-[submodule "third_party/buildkit"]
-	path = third_party/buildkit
+[submodule "3rdparty/buildkit"]
+	path = 3rdparty/buildkit
 	url = https://github.com/Android-Subsystem-for-Linux/buildkit.git
 	branch = rosetta
-[submodule "third_party/gvisor"]
-	path = third_party/gvisor
+[submodule "3rdparty/gvisor"]
+	path = 3rdparty/gvisor
 	url = https://github.com/Android-Subsystem-for-Linux/gvisor.git
 	branch = rosetta
-[submodule "third_party/mobileglues"]
-	path = third_party/mobileglues
+[submodule "3rdparty/mobileglues"]
+	path = 3rdparty/mobileglues
 	url = https://github.com/Android-Subsystem-for-Linux/MobileGlues.git
 	branch = rosetta
-[submodule "third_party/moby"]
-	path = third_party/moby
+[submodule "3rdparty/moby"]
+	path = 3rdparty/moby
 	url = https://github.com/Android-Subsystem-for-Linux/moby.git
 	branch = rosetta
-[submodule "third_party/platforms"]
-	path = third_party/platforms
+[submodule "3rdparty/platforms"]
+	path = 3rdparty/platforms
 	url = https://github.com/Android-Subsystem-for-Linux/platforms.git
 	branch = rosetta
-[submodule "third_party/sys"]
-	path = third_party/sys
+[submodule "3rdparty/sys"]
+	path = 3rdparty/sys
 	url = https://github.com/Android-Subsystem-for-Linux/sys.git
 	branch = rosetta
 # 原版上游，只读。
-[submodule "third_party/box64"]
-	path = third_party/box64
+[submodule "3rdparty/box64"]
+	path = 3rdparty/box64
 	url = https://github.com/ptitSeb/box64.git
-[submodule "third_party/corrosion"]
-	path = third_party/corrosion
+[submodule "3rdparty/corrosion"]
+	path = 3rdparty/corrosion
 	url = https://github.com/corrosion-rs/corrosion.git
-[submodule "third_party/gfxstream"]
-	path = third_party/gfxstream
+[submodule "3rdparty/gfxstream"]
+	path = 3rdparty/gfxstream
 	url = https://github.com/google/gfxstream.git
-[submodule "third_party/tini"]
-	path = third_party/tini
+[submodule "3rdparty/tini"]
+	path = 3rdparty/tini
 	url = https://github.com/krallin/tini.git
-[submodule "third_party/vulkan-headers"]
-	path = third_party/vulkan-headers
+[submodule "3rdparty/vulkan-headers"]
+	path = 3rdparty/vulkan-headers
 	url = https://github.com/KhronosGroup/Vulkan-Headers.git

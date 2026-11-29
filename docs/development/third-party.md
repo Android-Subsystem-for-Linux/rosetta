@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [构建](building.md) · [gVisor 分支](../gvisor/fork.md) · [moby、buildkit、platforms、sys 与 arcane 分支](../engine/fork.md)
 
-**构建用到的第三方源码全部是 `third_party/` 下的 git 子模块，构建期不联网下载源码。打过补丁的依赖使用 `Android-Subsystem-for-Linux` 组织里的 fork，工作分支统一为 `rosetta`；没有补丁的直接引用原版上游。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定，xta64 的 Debian glibc 包在 Gradle 里固定版本与 SHA-256，它们不属于本页。
+**构建用到的第三方源码全部是 `3rdparty/` 下的 git 子模块，构建期不联网下载源码。打过补丁的依赖使用 `Android-Subsystem-for-Linux` 组织里的 fork，工作分支统一为 `rosetta`；没有补丁的直接引用原版上游。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定，xta64 的 Debian glibc 包在 Gradle 里固定版本与 SHA-256，它们不属于本页。
 
 ## 子模块
 
@@ -33,14 +33,14 @@ git submodule update --init --recursive
 
 设备基准的公开语料（coremark、scimark2、7-Zip、SQLite、ntsync 用的 Linux 头文件）不是构建依赖，由 `tools/device` 按 SHA-256 下载到 `tests/build/`。
 
-补丁、提交与分支改写的规则见 [third_party/AGENTS.md](../../third_party/AGENTS.md)。
+补丁、提交与分支改写的规则见 [3rdparty/AGENTS.md](../../3rdparty/AGENTS.md)。
 
 ## fork 的提交与推送
 
 子模块的 `origin` 是 HTTPS 地址，推送走 SSH。主仓推送前子模块提交必须已在 fork 上：
 
 ```sh
-git -C third_party/<名字> push git@github.com:Android-Subsystem-for-Linux/<仓库>.git rosetta
+git -C 3rdparty/<名字> push git@github.com:Android-Subsystem-for-Linux/<仓库>.git rosetta
 git push --recurse-submodules=check origin main
 ```
 

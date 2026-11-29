@@ -81,8 +81,8 @@ fn hosted_abi(root: &Path) -> Vec<u8> {
         core.join("go.mod"),
         core.join("go.sum"),
         core.join("pkg/sentry/platform/systrap"),
-        root.join("../third_party/gvisor/pkg/abi/linux"),
-        root.join("../third_party/gvisor/pkg/hostarch"),
+        root.join("../3rdparty/gvisor/pkg/abi/linux"),
+        root.join("../3rdparty/gvisor/pkg/hostarch"),
     ] {
         println!("cargo:rerun-if-changed={}", input.display());
     }

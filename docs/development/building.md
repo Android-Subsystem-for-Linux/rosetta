@@ -16,7 +16,7 @@
 | libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
 | CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 xta64、docker-init（tini）与 `./gradlew device` 的 PATH，Box64/tini 的 CMakeLists 与上游 CTest 也由它执行 |
 | Zig / patchelf | 构建 xta64 与 docker-init 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序，tini 用 Zig 的 aarch64 musl 工具链静态构建；xta64 链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
-| Node.js / npx | 构建 Arcane 前端时需要 | `:app:buildArcaneImage` 把 `third_party/arcane` 复制到 `app/build/arcane`，在副本里通过 `npx --yes pnpm@12.22.0` 按锁文件安装依赖并构建前端，子模块保持只读；可执行文件先取 `local.properties` 的 `npx.bin`，缺失时按构建 PATH、登录 shell 发现 |
+| Node.js / npx | 构建 Arcane 前端时需要 | `:app:buildArcaneImage` 把 `3rdparty/arcane` 复制到 `app/build/arcane`，在副本里通过 `npx --yes pnpm@12.22.0` 按锁文件安装依赖并构建前端，子模块保持只读；可执行文件先取 `local.properties` 的 `npx.bin`，缺失时按构建 PATH、登录 shell 发现 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane 镜像不依赖宿主 Docker） |
 
 本机工具位置与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径：
@@ -38,7 +38,7 @@ git lfs install
 git lfs pull
 ```
 
-第三方源码全部是 `third_party/` 下的子模块，清单、来源与补丁规则见[第三方依赖](third-party.md)。
+第三方源码全部是 `3rdparty/` 下的子模块，清单、来源与补丁规则见[第三方依赖](third-party.md)。
 
 ## 常用命令
 
@@ -76,7 +76,7 @@ git lfs pull
 flowchart TB
     Xta64[":xta64:payload<br/>Rust crate + Box64 兼容层"] --> Files[":core:stageRuntimeAssets<br/>core/assets/files"]
     SysrootPayload[":sysroot:payload<br/>AArch64 glibc / 加载器 / libgcc"] --> Files
-    Tini["third_party/tini"] --> Files
+    Tini["3rdparty/tini"] --> Files
     Files --> Runtime["AGP 静态 assets"]
     Proto["proto/src/main/proto"] --> Buf["Buf + protoc-gen-go<br/>(tools/protogen)"]
     Buf --> GoApi["core/api"]
@@ -108,7 +108,7 @@ flowchart TB
 | UniFFI | `shim/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc，在宿主上从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
-| assets | `core/assets/files` | 构建生成的运行资源：`xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:buildTini` 经 `core/cmake/docker-init.cmake` 从 `third_party/tini` 静态构建）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
+| assets | `core/assets/files` | 构建生成的运行资源：`xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:buildTini` 经 `core/cmake/docker-init.cmake` 从 `3rdparty/tini` 静态构建）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
 
 ## 发布构建
 

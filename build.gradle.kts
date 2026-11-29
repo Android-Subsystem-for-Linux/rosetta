@@ -22,7 +22,7 @@ dependencies {
 
 val kotlinSources = fileTree(rootDir) {
     include("*.gradle.kts", "**/build.gradle.kts", "**/settings.gradle.kts", "**/src/**/*.kt")
-    exclude("third_party/**", ".*/**", "**/build/**", "**/target/**")
+    exclude("3rdparty/**", ".*/**", "**/build/**", "**/target/**")
 }
 
 tasks.register<JavaExec>("ktlintCheck") {

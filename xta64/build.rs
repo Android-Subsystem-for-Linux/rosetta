@@ -37,7 +37,7 @@ fn main() -> Result<()> {
     }
     println!(
         "cargo:rerun-if-changed={}",
-        repo.join("third_party/box64").display()
+        repo.join("3rdparty/box64").display()
     );
 
     let prepared = box64::prepare(&repo, &out)?;

@@ -1,6 +1,6 @@
 # Box64 分层性能输入
 
-同一份 C 源码构建普通 ARM64/musl 静态 ELF 和 x64/glibc ELF，比较原生 ARM64、同真机原版 Box64、ARM64 容器和 x64 容器四条路径。原版 Box64 对照使用 `box64bench-build` 固定的 Debian 包（0.4.3-3），产品使用 `third_party/box64`（v0.4.4）源码构建的 xta64 loader；两者执行引擎不同。原生对照直接使用产品 assets 里的 glibc/libgcc，由显式 Linux loader 装载。
+同一份 C 源码构建普通 ARM64/musl 静态 ELF 和 x64/glibc ELF，比较原生 ARM64、同真机原版 Box64、ARM64 容器和 x64 容器四条路径。原版 Box64 对照使用 `box64bench-build` 固定的 Debian 包（0.4.3-3），产品使用 `3rdparty/box64`（v0.4.4）源码构建的 xta64 loader；两者执行引擎不同。原生对照直接使用产品 assets 里的 glibc/libgcc，由显式 Linux loader 装载。
 
 报告分三层：①原版Box64相对原生ARM64的成本；②独立syscall stress；③完整程序与启动。各层使用各自的原生基准；独立实验的百分比不相加，不以倍数乘积替代完整程序实测。
 

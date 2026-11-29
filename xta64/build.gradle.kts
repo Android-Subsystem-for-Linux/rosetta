@@ -12,9 +12,9 @@ val repository = rootProject.layout.projectDirectory
 val payload = tasks.register<Xta64Payload>("payload") {
     group = "build"
     description = "Build the xta64 loader and assemble its configuration and license."
-    box64.set(repository.dir("third_party/box64"))
+    box64.set(repository.dir("3rdparty/box64"))
     loaderSources.from(
-        repository.dir("third_party/box64").asFileTree.matching { exclude(".git") },
+        repository.dir("3rdparty/box64").asFileTree.matching { exclude(".git") },
         layout.projectDirectory.asFileTree.matching { exclude("build/**") },
         repository.dir("shim/abi").asFileTree,
         repository.files("Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml"),

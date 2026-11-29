@@ -28,7 +28,7 @@ type box64Run struct {
 	ID     string            `json:"id"`     // container prefix of this run
 	Logs   string            `json:"logs"`   // host report directory
 	Tests  map[string]string `json:"tests"`  // host test program to CTest name
-	Source string            `json:"source"` // third_party/box64
+	Source string            `json:"source"` // 3rdparty/box64
 }
 
 // runBox64 evaluates the original Box64 CTest declarations with CMake and, unless -list is
@@ -39,7 +39,7 @@ func runBox64(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	source := filepath.Join(t.root, "third_party/box64")
+	source := filepath.Join(t.root, "3rdparty/box64")
 	ctest, tests, err := t.box64Manifest(source)
 	if err != nil {
 		return err

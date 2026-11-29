@@ -125,7 +125,7 @@ func runUpstream(t *tool, arguments []string) error {
 		}
 	}
 	var err error
-	if r.upstream, err = loadUpstreamPolicy(filepath.Join(t.root, "third_party/gvisor")); err != nil {
+	if r.upstream, err = loadUpstreamPolicy(filepath.Join(t.root, "3rdparty/gvisor")); err != nil {
 		return err
 	}
 	if err := r.resolvePolicies(*supplemental, *probeTimeout); err != nil {

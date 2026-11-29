@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 取窗口库的源码依赖
-        run: git submodule update --init --recursive --depth 1 third_party/mobileglues third_party/gfxstream third_party/vulkan-headers
+        run: git submodule update --init --recursive --depth 1 3rdparty/mobileglues 3rdparty/gfxstream 3rdparty/vulkan-headers
       # MobileGlues 上游以 NDK r27 构建，即 Clang 与 libc++ 18。
       - name: 安装窗口库开发依赖
         run: |
@@ -58,7 +58,7 @@ jobs:
           submodules: recursive
           lfs: true
       - name: 取 moby 的版本标签与提交历史
-        working-directory: third_party/moby
+        working-directory: 3rdparty/moby
         shell: bash
         run: |
           depth=()
@@ -76,8 +76,8 @@ jobs:
           cache-dependency-path: |
             core/go.sum
             tools/*/go.sum
-            third_party/arcane/go.work.sum
-            third_party/arcane/*/go.sum
+            3rdparty/arcane/go.work.sum
+            3rdparty/arcane/*/go.sum
       - name: 安装 Android SDK 平台、NDK 与 CMake
         run: |
           ndk=$(sed -n 's/^ndkVersion=//p' gradle.properties)

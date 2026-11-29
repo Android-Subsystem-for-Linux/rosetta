@@ -82,7 +82,7 @@ func runUpstreamBuild(t *tool, arguments []string) error {
 	default:
 		return fmt.Errorf("-arch %q is not arm64 or x86_64", *arch)
 	}
-	gvisor := filepath.Join(t.root, "third_party/gvisor")
+	gvisor := filepath.Join(t.root, "3rdparty/gvisor")
 	policy, err := loadUpstreamPolicy(gvisor)
 	if err != nil {
 		return err

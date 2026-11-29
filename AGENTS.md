@@ -9,7 +9,7 @@
 | [core/AGENTS.md](core/AGENTS.md) | systrap 副本、进程与 Worker、资源、文件元数据、内存、Go 与 Kotlin |
 | [shim/AGENTS.md](shim/AGENTS.md) | 执行端 Rust、DBT 持久缓存 |
 | [xta64/AGENTS.md](xta64/AGENTS.md) | x64 兼容层与 Box64 |
-| [third_party/AGENTS.md](third_party/AGENTS.md) | 子模块与 fork：gVisor、Docker Engine 系列、只读上游 |
+| [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 子模块与 fork：gVisor、Docker Engine 系列、只读上游 |
 
 ## 0. 按读者区分
 
@@ -36,7 +36,7 @@
 
 - 构建统一由 Gradle 与各语言自己的构建系统完成：构建系统能做的事不另写 sh/py 脚本，设备测试统一经 `./gradlew device` 运行。
 - 同一类构建只有一份实现：Go、Cargo、CMake、pnpm 的调用与产物打包的任务类型放在 `toolchains/`，模块脚本只写声明。每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖，不读别的组件目录里的文件当作输入。结构见[构建](docs/development/building.md#构建脚本的组织)。
-- 第三方源码依赖一律是 `third_party/` 下的子模块：打过补丁的用组织 fork 的 `rosetta` 分支，其余引用原版上游；构建期不按 URL 下载源码。清单与规则见[第三方依赖](docs/development/third-party.md)。
+- 第三方源码依赖一律是 `3rdparty/` 下的子模块：打过补丁的用组织 fork 的 `rosetta` 分支，其余引用原版上游；构建期不按 URL 下载源码。清单与规则见[第三方依赖](docs/development/third-party.md)。
 - 生成物由构建产生、不随源码提交，写在构建目录。只有 core 的 Go 生成物因 Go 包只能在模块内编译而写在源码旁，并在 `.gitignore` 里逐项列出。构建只读子模块，不在子模块里安装依赖、生成文件或打补丁。
 - 全新 clone 的首次构建与紧接着的第二次构建都必须成功，第二次不重做没有变化的工作，两次之后工作树（含子模块）保持干净。
 
@@ -67,7 +67,7 @@
 - 一个提交一个主题。标题 `范围: 做了什么`；说明写清原因、改动、验证方式与实际修改范围。
 - 只暂存本次要提交的路径，用 `git diff --cached --stat` 核对暂存内容，排除临时文件、日志、缓存与本机路径。
 - 提交前运行 `./gradlew qualityCheck --warning-mode fail`。
-- 子模块（fork）里的提交用英文、遵循上游风格，见 [third_party/AGENTS.md](third_party/AGENTS.md)。
+- 子模块（fork）里的提交用英文、遵循上游风格，见 [3rdparty/AGENTS.md](3rdparty/AGENTS.md)。
 
 ## 3. 代码规则
 
@@ -96,7 +96,7 @@
 
 - `./gradlew qualityCheck --warning-mode fail`：Go 用 golangci-lint，Rust 用 rustfmt/Clippy，Kotlin 用 ktlint/Android Lint。
 - 手写源码与 Gradle Kotlin DSL 的编译警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
-- 生成代码与 `third_party` 不格式化、不手改。
+- 生成代码与 `3rdparty` 不格式化、不手改。
 
 ## 5. 测试与验收
 

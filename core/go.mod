@@ -305,13 +305,13 @@ require (
 )
 
 replace (
-	github.com/containerd/platforms => ../third_party/platforms
-	github.com/moby/buildkit => ../third_party/buildkit
-	github.com/moby/moby/api => ../third_party/moby/api
-	github.com/moby/moby/client => ../third_party/moby/client
-	github.com/moby/moby/v2 => ../third_party/moby
-	github.com/moby/sys/mount => ../third_party/sys/mount
-	gvisor.dev/gvisor => ../third_party/gvisor
+	github.com/containerd/platforms => ../3rdparty/platforms
+	github.com/moby/buildkit => ../3rdparty/buildkit
+	github.com/moby/moby/api => ../3rdparty/moby/api
+	github.com/moby/moby/client => ../3rdparty/moby/client
+	github.com/moby/moby/v2 => ../3rdparty/moby
+	github.com/moby/sys/mount => ../3rdparty/sys/mount
+	gvisor.dev/gvisor => ../3rdparty/gvisor
 )
 
 tool (

@@ -24,7 +24,7 @@ impl Prepared {
 }
 
 pub fn prepare(repo: &Path, out: &Path) -> Result<Prepared> {
-    let box64 = repo.join("third_party/box64");
+    let box64 = repo.join("3rdparty/box64");
     let source = out.join("box64/source");
     let build = out.join("box64/build");
     let stamp_path = out.join("box64/source.stamp");
@@ -52,10 +52,7 @@ pub fn prepare(repo: &Path, out: &Path) -> Result<Prepared> {
 }
 
 pub fn configure(repo: &Path, manifest: &Path, out: &Path, prepared: &Prepared) -> Result<()> {
-    let epoch = git(
-        &repo.join("third_party/box64"),
-        &["log", "-1", "--format=%ct"],
-    )?;
+    let epoch = git(&repo.join("3rdparty/box64"), &["log", "-1", "--format=%ct"])?;
     let mut command = Command::new("cmake");
     command
         .arg("-S")

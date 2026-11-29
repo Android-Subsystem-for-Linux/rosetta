@@ -317,11 +317,11 @@ flowchart LR
 [decor-socket]: ../../core/pkg/sentry/fsimpl/decorfs/vfs_socket.go
 [decor-test]: ../../core/pkg/sentry/boot/decorfs_test.go
 [filesystems]: ../../core/pkg/sentry/boot/filesystems.go
-[socket-sys]: ../../third_party/gvisor/pkg/sentry/syscalls/linux/sys_socket.go
-[host-file]: ../../third_party/gvisor/pkg/sentry/fsimpl/host/host.go
-[host-socket]: ../../third_party/gvisor/pkg/sentry/socket/unix/transport/host.go
-[errno]: ../../third_party/gvisor/pkg/syserr/netstack.go
-[eventfd]: ../../third_party/gvisor/pkg/sentry/fsimpl/eventfd/eventfd.go
+[socket-sys]: ../../3rdparty/gvisor/pkg/sentry/syscalls/linux/sys_socket.go
+[host-file]: ../../3rdparty/gvisor/pkg/sentry/fsimpl/host/host.go
+[host-socket]: ../../3rdparty/gvisor/pkg/sentry/socket/unix/transport/host.go
+[errno]: ../../3rdparty/gvisor/pkg/syserr/netstack.go
+[eventfd]: ../../3rdparty/gvisor/pkg/sentry/fsimpl/eventfd/eventfd.go
 [mapfile]: ../../core/pkg/sentry/platform/systrap/subprocess.go
 [hosted-map]: ../../core/pkg/sentry/platform/systrap/stubhost_arm64.go
 [rootfs]: ../runtime/rootfs.md
@@ -372,7 +372,7 @@ flowchart LR
 [kum-map]: https://android.googlesource.com/platform/external/mesa3d/+/6e4a77089e1db6cb6269ec694de3a1a131f96689/src/gfxstream/guest/platform/kumquat/VirtGpuKumquatBlob.cpp
 [vk-mapper]: https://android.googlesource.com/platform/external/mesa3d/+/6e4a77089e1db6cb6269ec694de3a1a131f96689/src/gfxstream/guest/platform/kumquat/vulkan-mapper/GfxStreamVulkanMapper.cpp
 [ahb]: https://developer.android.com/ndk/reference/group/a-hardware-buffer
-[futex]: ../../third_party/gvisor/pkg/sentry/syscalls/linux/sys_futex.go
+[futex]: ../../3rdparty/gvisor/pkg/sentry/syscalls/linux/sys_futex.go
 [vk-sync]: https://docs.vulkan.org/spec/latest/chapters/synchronization.html
 [mesa-wsi]: https://android.googlesource.com/platform/external/mesa3d/+/6e4a77089e1db6cb6269ec694de3a1a131f96689/src/gfxstream/guest/vulkan/gfxstream_vk_wsi.cpp
 [workers]: ../workers/roles.md
@@ -382,7 +382,7 @@ flowchart LR
 [surface]: https://developer.android.com/reference/android/view/SurfaceHolder.Callback
 [surface-control]: https://developer.android.com/ndk/reference/group/native-activity
 [checkpoint]: ../runtime/checkpoint.md
-[host-save]: ../../third_party/gvisor/pkg/sentry/fsimpl/host/save_restore.go
+[host-save]: ../../3rdparty/gvisor/pkg/sentry/fsimpl/host/save_restore.go
 [perf]: ../development/performance.md
 [validation]: ../development/validation.md
 [cts]: https://github.com/KhronosGroup/VK-GL-CTS

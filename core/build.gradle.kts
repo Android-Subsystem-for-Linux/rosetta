@@ -89,7 +89,7 @@ val repository = rootProject.layout.projectDirectory
 
 /** Runs git in the moby submodule and returns its trimmed output. */
 fun mobyGit(vararg arguments: String): String = providers.exec {
-    commandLine("git", "-C", repository.dir("third_party/moby").asFile.path, *arguments)
+    commandLine("git", "-C", repository.dir("3rdparty/moby").asFile.path, *arguments)
 }.standardOutput.asText.get().trim()
 
 // gomobile/gobind 必须与 core 依赖的 x/mobile 同版本；其余工具在独立的 tools/ 模块中固定版本，
@@ -183,7 +183,7 @@ val generateStateify = tasks.register<GoExec>("generateStateify") {
 }
 
 // docker-init 是 guest 内的静态 aarch64 程序，由只读的 tini 子模块用 Zig 的 musl 工具链构建。
-val tini = repository.dir("third_party/tini")
+val tini = repository.dir("3rdparty/tini")
 val buildTini = tasks.register<CMakeBuild>("buildTini") {
     group = "build"
     description = "Build the static tini binary packaged as docker-init."

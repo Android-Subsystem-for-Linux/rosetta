@@ -38,7 +38,7 @@ func runX64Inputs(t *tool, arguments []string) error {
 		"--manifest-path", "xta64/tools/xta64-build/Cargo.toml", "--", "loader", rootfs)); err != nil {
 		return err
 	}
-	box64 := filepath.Join(t.root, "third_party/box64")
+	box64 := filepath.Join(t.root, "3rdparty/box64")
 	if err := link(filepath.Join(box64, "tests/test01"), filepath.Join(rootfs, "dynamic")); err != nil {
 		return err
 	}
@@ -58,7 +58,7 @@ func runX64Inputs(t *tool, arguments []string) error {
 			program := test.definitions()["TEST_ARGS"]
 			relative, err := filepath.Rel(box64, program)
 			if err != nil || strings.HasPrefix(relative, "..") {
-				return fmt.Errorf("%s: %s is outside third_party/box64", test.Name, program)
+				return fmt.Errorf("%s: %s is outside 3rdparty/box64", test.Name, program)
 			}
 			if err := link(program, filepath.Join(rootfs, "box64", relative)); err != nil {
 				return err
@@ -153,7 +153,7 @@ func runBox64Suite(t *tool, arguments []string) error {
 		return err
 	}
 	defer h.d.close()
-	box64 := filepath.Join(t.root, "third_party/box64")
+	box64 := filepath.Join(t.root, "3rdparty/box64")
 	var results []suiteResult
 	passed := 0
 	for _, test := range tests {

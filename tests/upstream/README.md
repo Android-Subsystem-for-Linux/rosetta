@@ -1,6 +1,6 @@
 # arm64 系统调用基线
 
-使用 gVisor `release-20261109.0`（`a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9`，与 `third_party/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 259 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/testing/upstream-tests.md#超时口径)。执行器直接解析并核对上游目标配置；254 个声明目标按原分片时限验收，其余 5 个 ELF 完整保留为单列补充诊断。相对上一 release 新增 `cgroup2_transfer_test`、`overlay_test`、`proc_keys_test`，没有删除。
+使用 gVisor `release-20261109.0`（`a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9`，与 `3rdparty/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 259 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/testing/upstream-tests.md#超时口径)。执行器直接解析并核对上游目标配置；254 个声明目标按原分片时限验收，其余 5 个 ELF 完整保留为单列补充诊断。相对上一 release 新增 `cgroup2_transfer_test`、`overlay_test`、`proc_keys_test`，没有删除。
 
 这套 baseline 用于 **ARM64 验收**。保留 `-arch x86_64` 主动诊断能力，但 x64 的结果不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/testing/x64-validation.md)。
 

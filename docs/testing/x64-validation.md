@@ -27,7 +27,7 @@ flowchart TB
 | 判定 | BOX64_LOG=0、BOX64_NOBANNER=1、BOX64_DYNACACHE=0；退出码为 0，stdout 按上游规则与参考文件一致；stderr 独立保存 |
 | 执行链 | 同一冻结 APK、runsc、xta64 与输入，经现有 binfmt 和执行端实际执行；运行资源只来自 APK assets API |
 
-`third_party/box64` 是官方仓库的只读子模块，xta64 兼容层与测试集都来自同一提交。测试入口让 CMake 直接求值上游测试声明（包括条件、扩展测试与环境变量），由原版 `runTest.cmake` 执行退出码和逐字节输出判定，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
+`3rdparty/box64` 是官方仓库的只读子模块，xta64 兼容层与测试集都来自同一提交。测试入口让 CMake 直接求值上游测试声明（包括条件、扩展测试与环境变量），由原版 `runTest.cmake` 执行退出码和逐字节输出判定，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
 
 ## 运行
 
@@ -36,7 +36,7 @@ flowchart TB
 入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](overview.md#设备规则)），不修改电源策略。
 
 ```sh
-git submodule update --init third_party/box64
+git submodule update --init 3rdparty/box64
 
 # 只求值并查看完整上游清单，不连接设备
 ./gradlew device --args='box64 -list'

@@ -9,7 +9,7 @@ winsys 当前把**单个窗口**交给 X server。产品设计由容器显示系
 | GLX visual、配置、上下文及 drawable | Rust 将 GLX 操作映射到 MobileGlues 的 EGL 入口。XID 从 Xlib 持有的同一 XCB 连接分配。上报错误时持有 Xlib 的内部显示锁，Xlib 在调用应用错误处理器前释放该锁。启用线程的应用可以在上下文请求被拒后继续协商。[GLX 实现](../../winsys/src/glx.rs) · [Xlib 错误上报](../../winsys/src/glx/display.rs) |
 | EGL 的 X11 平台 | Rust 把 X11 screen 映射到原版 gfxstream 接受的默认 EGL display，把 XID 转成匹配版本的 guest native window。当前线程保留读写 surface 的窗口引用，直到解除绑定或退出。[EGL 平台层](../../winsys/platform/src/display.rs) |
 | 原生窗口、GPU 资源与同步 | Rust 负责分配、缓冲区队列、尺寸变化、fence 与 FD 生命周期。CXX 根据 Rust 声明及固定版本的 C++ 头文件生成调用胶合，直接链接原版 `libOpenglSystemCommon.so`。头文件提供 native window 和 hardware buffer 的两个构造适配。[Rust 资源管理](../../winsys/gfxstream/src/native.rs) · [CXX 接口](../../winsys/gfxstream/src/bridge.rs) · [构造适配](../../winsys/gfxstream/include/window.hpp) |
-| GL 语义与传输 | MobileGlues 来自子模块 `third_party/mobileglues`（组织 fork 的 `rosetta` 分支，上游基线 `97558a69`），多段源码转译合并后按一个字符串提交给 GLES。gfxstream 是原版子模块 `third_party/gfxstream`（`5c921810`），负责 GLES 编码、传输和 capset 选择；构建直接复制它的原版 guest 共享库。Vulkan 头文件取自原版子模块 `third_party/vulkan-headers`（`v1.3.275`）。[前端构建](../../winsys/native/sources.cmake) · [gfxstream 构建](../../winsys/native/gfxstream.cmake) |
+| GL 语义与传输 | MobileGlues 来自子模块 `3rdparty/mobileglues`（组织 fork 的 `rosetta` 分支，上游基线 `97558a69`），多段源码转译合并后按一个字符串提交给 GLES。gfxstream 是原版子模块 `3rdparty/gfxstream`（`5c921810`），负责 GLES 编码、传输和 capset 选择；构建直接复制它的原版 guest 共享库。Vulkan 头文件取自原版子模块 `3rdparty/vulkan-headers`（`v1.3.275`）。[前端构建](../../winsys/native/sources.cmake) · [gfxstream 构建](../../winsys/native/gfxstream.cmake) |
 
 ## 构建与安装
 
