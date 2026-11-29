@@ -2,14 +2,14 @@
 
 [文档目录](../README.md) · [rootfs](rootfs.md) · [映射文件](../ipc/mapping-files.md) · [术语表](../guide/glossary.md)
 
-Sentry 在自己的挂载命名空间中，把 APK 的整个 `assets/mnt/` 只读挂到源命名空间的 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 把整个资源根只读挂到容器的 `/mnt/asl/`：`assets/mnt/<相对路径>` 就是 `/mnt/asl/<相对路径>`，因此新组件的文件只要进入资源树就自动可见，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如容器引擎的 `docker/docker-init`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
+APK 的 `assets/mnt/` 包含执行权限清单 `mainfest.json` 和实际资源目录 `files/`。Sentry 在自己的挂载命名空间中，把整个 `assets/mnt/files/` 只读挂到源命名空间的 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 把整个资源根只读挂到容器的 `/mnt/asl/`：`assets/mnt/files/<相对路径>` 就是 `/mnt/asl/<相对路径>`，因此新组件的文件只要进入资源树就自动可见，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如容器引擎的 `docker/docker-init`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid
 flowchart LR
-    Static["core/src/main/assets/mnt/"] --> Stage["Gradle 汇集资源"]
+    Static["core/src/main/assets/mnt/files/"] --> Stage["Gradle 汇集资源"]
     Sysroot[":sysroot:payload<br/>glibc / 加载器 / libgcc"] --> Stage
     Generated["生成的 xta64/ 与 docker/"] --> Stage
-    Stage --> APK["APK assets/mnt/"]
+    Stage --> APK["APK assets/mnt/files/"]
     Stage --> Embed["standalone 的 embed.FS"]
     APK --> R["Resources"]
     Embed --> R
@@ -20,15 +20,15 @@ flowchart LR
 
 ## 打包和枚举
 
-维护的资源放在 `core/src/main/assets/mnt/`。Gradle 将它与各组件发布的载荷合并到 `core/assets/files/`，供 APK 和 Go embed 使用。合并的输入是 `:sysroot:payload`（公共 AArch64 glibc、动态加载器、libgcc 与许可证）、`:xta64:payload`（`boot`、Box64 配置与许可证）和 `:core:buildTini`（`docker/docker-init`）。输入路径冲突会使构建失败。最终 APK 针对合并后的 `assets/mnt/` 子树逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
+维护的资源放在 `core/src/main/assets/mnt/files/`。Gradle 将它与各组件发布的载荷合并到 `core/assets/files/mnt/files/`，并在 `core/assets/files/mnt/mainfest.json` 生成清单，供 APK 和 Go embed 使用。合并的输入是 `:sysroot:payload`（公共 AArch64 glibc、动态加载器、libgcc 与许可证）、`:xta64:payload`（`boot`、Box64 配置与许可证）和 `:core:buildTini`（`docker/docker-init`）。输入路径冲突会使构建失败。最终 APK 针对合并后的 `assets/mnt/files/` 子树逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
 
-逻辑资源名相对于 `mnt/`。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
+逻辑资源名相对于 `mnt/files/`，目录枚举和文件打开都以它为根；`mnt/mainfest.json` 由资源管理器单独读取，不进入 guest 的资源目录。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
-目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`；`sysroot/lib/` 下的加载器与库按可执行发布。APK assets 与 Go embed 不保留源文件执行位，构建将这些信息记录在挂载树外、与 `mnt/` 同级的 `mnt.exec.mainfest.json` 中。实际目录决定成员关系。`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
+目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`；`sysroot/lib/` 下的加载器与库按可执行发布。APK assets 与 Go embed 不保留源文件执行位，构建将这些信息记录在挂载树外的 `mnt/mainfest.json` 中。实际目录决定成员关系。`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
 
 ### 执行权限清单
 
-`mnt.exec.mainfest.json` 的根对象对应 `mnt/` 的内容，目录节点是对象，文件叶子为 `true`。每个键只表示一级名称。例如：
+`mnt/mainfest.json` 的根对象对应 `mnt/files/` 的内容，目录节点是对象，文件叶子为 `true`。每个键只表示一级名称。例如：
 
 ```json
 {

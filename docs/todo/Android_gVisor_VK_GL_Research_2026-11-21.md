@@ -112,10 +112,10 @@ MobileGL 的 Espryt 和 MGPipe 是另一套实现。它们的计算和 Android �
 
 ## APK 资源统一挂载到 `/mnt/asl`
 
-**每个容器只用一个 Rosetta 系统资源挂载点。** APK 的整个 `assets/mnt/` 只读挂到 guest 的 `/mnt/asl/`。任意文件都保留相对路径，例如 `assets/mnt/xta64/boot` 在 guest 中就是 `/mnt/asl/xta64/boot`。runsc 与 engine 使用同一布局。
+**每个容器只用一个 Rosetta 系统资源挂载点。** APK 的整个 `assets/mnt/files/` 只读挂到 guest 的 `/mnt/asl/`。任意文件都保留相对路径，例如 `assets/mnt/files/xta64/boot` 在 guest 中就是 `/mnt/asl/xta64/boot`。runsc 与 engine 使用同一布局。
 
 ```text
-/mnt/asl/                           # APK 的 assets/mnt/
+/mnt/asl/                           # APK 的 assets/mnt/files/
 ├── sysroot/
 │   ├── lib/                        # 一份 AArch64 glibc、动态加载器及 libgcc_s.so.1
 │   ├── licenses/
@@ -137,7 +137,7 @@ MobileGL 的 Espryt 和 MGPipe 是另一套实现。它们的计算和 Android �
 
 **图形库只按 glibc 交付一套。** rootfs 须自带 glibc，Alpine 等 musl 镜像不在支持范围，`gfxstream/` 下不按 libc 分目录。
 
-**构建与装载使用同一套路径。** 公共 AArch64 glibc、动态加载器和 libgcc 及其许可证归独立 `:sysroot` 组件，Box64 与 `boot` 仍归 xta64；`:core:stageRuntimeAssets` 把各组件产物汇入 `core/assets/files/mnt/`。Debug、Release APK 和 standalone 的 Go embed 使用同源文件。APK 中这棵树的文件逐个以 ZIP STORED 保存，执行位沿用树外的 `mnt.exec.json`。Android 侧的 Kumquat、renderer 和 Bionic 依赖由 Worker 从宿主原生库装载。[资源汇集][core-build] · [APK 无压缩配置][app-build] · [资源 FD 契约][runtime-assets]
+**构建与装载使用同一套路径。** 公共 AArch64 glibc、动态加载器和 libgcc 及其许可证归独立 `:sysroot` 组件，Box64 与 `boot` 仍归 xta64；`:core:stageRuntimeAssets` 把各组件产物汇入 `core/assets/files/mnt/files/`。Debug、Release APK 和 standalone 的 Go embed 使用同源文件。APK 中这棵树的文件逐个以 ZIP STORED 保存，执行位沿用树外的 `mnt/mainfest.json`。Android 侧的 Kumquat、renderer 和 Bionic 依赖由 Worker 从宿主原生库装载。[资源汇集][core-build] · [APK 无压缩配置][app-build] · [资源 FD 契约][runtime-assets]
 
 | 使用者 | guest 中的装载契约 |
 | --- | --- |
@@ -286,7 +286,7 @@ flowchart LR
 | 工作 | 完成条件 |
 | --- | --- |
 | 客户端与宿主打包 | 固定 gfxstream、AOSP guest 和 Kumquat。桌面 Core GL 路径另固定上游 MobileGlues 及其依赖，保留源码版本、配置、许可证和产物指纹。对照用的 GL4ES 独立记录版本与 MIT 许可证。Gradle 与组件原有构建系统生成 Linux rootfs 库和 Android Worker 库。普通 Worker 探测实际 GLES context ≥ 3.2、驱动和扩展。关闭 Vulkan、ANGLE 与软件渲染后，合格手机仍须通过 GL 测试。[GL4ES 许可证][gl4es-license] · [MobileGlues 许可证][mobileglues-license] |
-| guest 资源根 | 核对最终 APK 的 `assets/mnt/` 文件均为 STORED。分别从 runsc 和 engine 启动，在 guest 的 `/proc/self/mountinfo` 中确认 Rosetta 在 `/mnt` 下只有一条系统资源挂载，目标为 `/mnt/asl`、标志为只读。按相对路径比对 APK 和 guest 的文件摘要，抽查 glibc、`xta64/boot`、图形驱动与 `docker/docker-init` 在源命名空间及 guest 中的设备号和 inode 相同，写入返回 `EROFS`。standalone 另验同源 embed。[现有资源挂载验收][resource-mount-tests] |
+| guest 资源根 | 核对最终 APK 的 `assets/mnt/files/` 文件均为 STORED。分别从 runsc 和 engine 启动，在 guest 的 `/proc/self/mountinfo` 中确认 Rosetta 在 `/mnt` 下只有一条系统资源挂载，目标为 `/mnt/asl`、标志为只读。按相对路径比对 APK 和 guest 的文件摘要，抽查 glibc、`xta64/boot`、图形驱动与 `docker/docker-init` 在源命名空间及 guest 中的设备号和 inode 相同，写入返回 `EROFS`。standalone 另验同源 embed。[现有资源挂载验收][resource-mount-tests] |
 | 装载路径 | 用 `readelf -lW` 和 `readelf -dW` 核对 `boot` 的解释器与 RPATH，实际运行 x86_64 ELF 并覆盖空环境重新 exec。用 glibc rootfs 启动未修改的 GL 程序，在有硬件 Vulkan 的设备运行 `vulkaninfo`，核对实际装入的产品驱动来自 `/mnt/asl/gfxstream/lib/` |
 | 桌面会话与 GL 应用 | 固定发行版、合成器、目标应用及版本，分别记录 EGL/GLES、EGL/Core GL 或 GLX 的实际选择。验证窗口、图像、着色器编译、资源共享与同步。对使用的 Core 版本和扩展跑适用的 CTS 与 Piglit，按通过范围公布能力。GLX 客户端还需验证 visual、drawable 和普通窗口交换。[Khronos CTS][cts] · [Mesa Piglit][piglit] |
 | gfxstream GPU 呈现 | 在 Rosetta 容器中运行普通应用，由独立 Activity 的 Surface 显示完整桌面。至少两个窗口交叠、移动、缩放、销毁和重建时，装饰、面板和露出的区域均正确。旋转、前后台切换及 Surface 销毁重建后，帧提交到正确代次。末帧用序号与 PixelCopy 核对可见内容，renderer 退出时阻塞线程能结束 |

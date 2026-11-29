@@ -15,9 +15,9 @@ import (
 
 const (
 	// directory is the APK asset subtree that holds every guest-visible resource.
-	directory = "mnt"
+	directory = "mnt/files"
 	// MountPath is the read-only resource root of every container. Relative names
-	// under directory keep their path, so assets/mnt/a/b is MountPath/a/b.
+	// under directory keep their path, so assets/mnt/files/a/b is MountPath/a/b.
 	MountPath = "/mnt/asl"
 	// SysrootLibraryPath holds the shared AArch64 glibc and its dynamic loader.
 	SysrootLibraryPath = MountPath + "/sysroot/lib"
@@ -60,7 +60,7 @@ func New(apk proxy.AssetFiles) Resources {
 // APK assets and embed.FS both discard Unix execute bits. The build records
 // only those bits, independently of directory enumeration.
 func (m *ResourceManager) readExecutables() (map[string]bool, error) {
-	f, err := m.open(directory + ".exec.mainfest.json")
+	f, err := m.open("mnt/mainfest.json")
 	if err != nil {
 		return nil, err
 	}

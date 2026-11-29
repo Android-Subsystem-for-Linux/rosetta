@@ -17,8 +17,8 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 
 /**
- * Stages the runtime assets: the source assets plus the generated payloads under
- * `mnt/`, with `mnt.exec.mainfest.json` recording execute bits in a directory tree.
+ * Stages source assets and generated payloads, placing guest resources under
+ * `mnt/files/` and their executable directory tree in `mnt/mainfest.json`.
  */
 abstract class RuntimeAssets : DefaultTask() {
     @get:Internal
@@ -41,7 +41,7 @@ abstract class RuntimeAssets : DefaultTask() {
     // Gradle's file-content snapshots do not include changes to the execute bit.
     @get:Input
     val executableFiles: List<String>
-        get() = (listOf(sourceAssets.dir("mnt").get().asFile) + generated.files)
+        get() = (listOf(sourceAssets.dir("mnt/files").get().asFile) + generated.files)
             .flatMap { root ->
                 root.walkTopDown().filter { it.isFile && it.canExecute() }
                     .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
@@ -53,12 +53,14 @@ abstract class RuntimeAssets : DefaultTask() {
         fileOperations.sync {
             from(sourceAssets)
             for (dir in generated.files) {
-                from(dir) { into("mnt") }
+                from(dir) { into("mnt/files") }
             }
             into(output)
             duplicatesStrategy = DuplicatesStrategy.FAIL
         }
-        output.resolve("mnt.exec.mainfest.json").writeText(
+        val manifest = output.resolve("mnt/mainfest.json")
+        manifest.parentFile.mkdirs()
+        manifest.writeText(
             JsonOutput.prettyPrint(JsonOutput.toJson(executableTree(executableFiles))) + "\n",
         )
     }

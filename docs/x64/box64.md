@@ -29,8 +29,8 @@ flowchart TB
     Package --> Sysroot[":sysroot:payload<br/>glibc / 加载器 / libgcc / 许可证"]
     Prepare --> Stage[":core:stageRuntimeAssets"]
     Sysroot --> Stage
-    Stage --> Assets["core/assets/files/mnt/xta64<br/>boot / 配置 / 许可证"]
-    Stage --> RunAssets["core/assets/files/mnt/sysroot<br/>glibc / 加载器 / libgcc"]
+    Stage --> Assets["core/assets/files/mnt/files/xta64<br/>boot / 配置 / 许可证"]
+    Stage --> RunAssets["core/assets/files/mnt/files/sysroot<br/>glibc / 加载器 / libgcc"]
     Assets --> APK["AGP 打包 assets"]
     RunAssets --> APK
     APK --> API["运行时 APK assets API"]
