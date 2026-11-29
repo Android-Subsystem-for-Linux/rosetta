@@ -65,6 +65,7 @@ abstract class RuntimeAssets : DefaultTask() {
 
     private fun executableTree(names: List<String>): Map<String, Any> =
         names.groupBy { it.substringBefore('/') }.toSortedMap().mapValues { (name, entries) ->
-            if (entries.first() == name) true else executableTree(entries.map { it.substringAfter('/') })
+            val children = entries.map { it.substringAfter('/') }
+            if (entries.first() == name) true else executableTree(children)
         }
 }
