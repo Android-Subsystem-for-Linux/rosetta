@@ -41,9 +41,10 @@ func TestRuntimeResourceBind(t *testing.T) {
 		defer source.DecRef(ctx)
 		guest := r.rootMount.Root(ctx)
 		defer guest.DecRef(ctx)
+		// 字面路径就是契约：常量跟着实现一起漂移时，这里必须失败。
 		for _, name := range []string{"xta64/boot", "sysroot/lib/libc.so.6", "docker/docker-init"} {
 			src := stat(source, filepath.Join(dataDir, "assets", name))
-			dst := stat(guest, assets.MountPath+"/"+name)
+			dst := stat(guest, "/mnt/asl/"+name)
 			if src.DevMajor != dst.DevMajor || src.DevMinor != dst.DevMinor || src.Ino != dst.Ino {
 				t.Fatalf("%s: source %d:%d/%d, guest %d:%d/%d", name,
 					src.DevMajor, src.DevMinor, src.Ino, dst.DevMajor, dst.DevMinor, dst.Ino)

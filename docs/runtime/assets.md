@@ -24,7 +24,7 @@ flowchart LR
 
 逻辑资源名相对于 `mnt/`。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
-目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`。构建将共享资源源树的执行位记录在挂载树外的 `mnt.exec.json` 中。实际目录决定成员关系。`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
+目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`；`sysroot/lib/` 下的加载器与库按可执行发布。构建将共享资源源树的执行位记录在挂载树外的 `mnt.exec.json` 中。实际目录决定成员关系。`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
 
 ## Resources 接口
 

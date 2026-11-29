@@ -28,7 +28,7 @@ flowchart TB
     Package["固定版本源码与运行库包"] --> Prepare[":xta64:payload<br/>校验 / 构建 mainobj + 执行入口<br/>适配 ELF 装载元数据"]
     Package --> Sysroot[":sysroot:payload<br/>glibc / 加载器 / libgcc / 许可证"]
     Prepare --> Stage[":core:stageRuntimeAssets"]
-    Runtime --> Stage
+    Sysroot --> Stage
     Stage --> Assets["core/assets/files/mnt/xta64<br/>boot / 配置 / 许可证"]
     Stage --> RunAssets["core/assets/files/mnt/sysroot<br/>glibc / 加载器 / libgcc"]
     Assets --> APK["AGP 打包 assets"]

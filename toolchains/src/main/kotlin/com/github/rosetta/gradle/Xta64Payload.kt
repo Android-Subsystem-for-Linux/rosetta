@@ -1,9 +1,7 @@
 package com.github.rosetta.gradle
 
 import java.io.File
-import java.security.MessageDigest
 import javax.inject.Inject
-import org.gradle.api.DefaultTask
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
@@ -17,7 +15,7 @@ import org.gradle.process.ExecOperations
  * Builds the xta64 loader with xta64-build and assembles it with the Box64 rc file, the license
  * and a SHA256SUMS manifest. The AArch64 glibc closure it loads comes from :sysroot.
  */
-abstract class Xta64Payload : DefaultTask() {
+abstract class Xta64Payload : PayloadTask() {
     @get:Internal
     abstract val toolchain: Property<Toolchain>
 
@@ -62,14 +60,6 @@ abstract class Xta64Payload : DefaultTask() {
         box64.get().file("LICENSE").asFile.copyTo(
             File(payload, "licenses/box64").apply { parentFile.mkdirs() },
         )
-        val manifest = payload.walkTopDown().filter { it.isFile }
-            .map { it.relativeTo(payload).invariantSeparatorsPath }.sorted()
-            .joinToString("") { "${digest(File(payload, it))}  $it\n" }
-        File(payload, "SHA256SUMS").writeText(manifest)
+        writeManifest(payload)
     }
-
-    private fun digest(file: File): String =
-        MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") {
-            "%02x".format(it)
-        }
 }

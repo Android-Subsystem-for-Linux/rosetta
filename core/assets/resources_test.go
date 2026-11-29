@@ -92,8 +92,11 @@ func TestResourceNamesAndExistingLoader(t *testing.T) {
 func TestComponentManifests(t *testing.T) {
 	resources := New(nil)
 	required := map[string][]string{
-		"sysroot": {"lib/libc.so.6", "lib/libgcc_s.so.1", "licenses/libc6", "licenses/libgcc"},
-		"xta64":   {"boot", "etc/box64rc", "licenses/box64"},
+		"sysroot": {
+			"lib/ld-linux-aarch64.so.1", "lib/libc.so.6", "lib/libgcc_s.so.1",
+			"licenses/libc6", "licenses/libgcc",
+		},
+		"xta64": {"boot", "etc/box64rc", "licenses/box64"},
 	}
 	for component, names := range required {
 		raw, err := resources.ReadFile(component + "/SHA256SUMS")
