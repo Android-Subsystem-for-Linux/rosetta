@@ -9,8 +9,8 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.View
-import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
 import android.webkit.WebView
 import android.widget.Button
 import android.widget.FrameLayout
@@ -212,8 +212,14 @@ internal class DashboardLaunchView(
         val center = artBottom / 2f + iconOffsetY
         val limit = if (sheet.isVisible && x == 0) sheet.top - portrait.height / 3f else center
         portrait.translationY = min(center, limit) - height / 2f
-        glint.x = portrait.x + portrait.width * .26f - glint.width / 2f
-        glint.y = portrait.y + portrait.height * .33f - glint.height / 2f
+        placeGlint()
+    }
+
+    /** Pins the glint to the key pupil of the portrait, following its translation and scale. */
+    private fun placeGlint() {
+        val scale = portrait.scaleX
+        glint.x = portrait.x + portrait.width * (.5f + (.26f - .5f) * scale) - glint.width / 2f
+        glint.y = portrait.y + portrait.height * (.5f + (.33f - .5f) * scale) - glint.height / 2f
     }
 
     fun handOff(web: WebView, frame: ArcanePage.Frame, onBars: () -> Unit, done: () -> Unit) {
@@ -235,28 +241,20 @@ internal class DashboardLaunchView(
                 dock >= bars.top && dock < start
         val duration = when {
             frame.reduceMotion -> 80L
-            slide -> 280L
-            else -> 140L
+            slide -> SLIDE_MS
+            else -> FADE_MS
         }
         var switchedBars = false
-        val motion = AccelerateDecelerateInterpolator()
-        reveal = ValueAnimator.ofFloat(0f, duration.toFloat()).apply {
+        val portraitY = portrait.translationY
+        val animator = ValueAnimator.ofFloat(0f, duration.toFloat()).apply {
             this.duration = duration
             interpolator = LinearInterpolator()
             addUpdateListener {
                 val ms = it.animatedValue as Float
-                if (slide) {
-                    val lift = motion.getInterpolation((ms / 190).coerceAtMost(1f))
-                    val edge = start + (dock - start) * lift
-                    web.translationY = edge - dock
-                    sheet.y = edge
-                    cover.clipBounds = Rect(0, 0, width, edge.roundToInt())
-                    portrait.alpha = (1 - ms / 100).coerceAtLeast(0f)
-                    message.alpha = (1 - ms / 30).coerceAtLeast(0f)
-                    sheet.alpha = (1 - (ms - 30) / 95).coerceIn(0f, 1f)
-                    cover.alpha = (1 - (ms - 190) / 90).coerceIn(0f, 1f)
-                } else {
-                    alpha = 1 - it.animatedFraction
+                when {
+                    slide -> dockSheet(web, ms, start, dock.toFloat(), portraitY)
+                    frame.reduceMotion -> alpha = 1 - it.animatedFraction
+                    else -> fadeThrough(web, it.animatedFraction)
                 }
                 if (!switchedBars && (if (slide) cover.alpha else alpha) < .5f) {
                     switchedBars = true
@@ -266,12 +264,69 @@ internal class DashboardLaunchView(
             doOnEnd {
                 reveal = null
                 web.translationY = 0f
+                web.scaleX = 1f
+                web.scaleY = 1f
                 if (!switchedBars) onBars()
                 done()
             }
-            start()
         }
+        reveal = animator
+        // The first frame that composites the page under the launch screen stalls the UI thread
+        // (86 ms on sunstone). Draw the starting pose first and start the clock one frame later,
+        // so the stall does not eat the beginning of the motion.
+        animator.setCurrentFraction(0f)
+        postOnAnimation { postOnAnimation { if (reveal === animator) animator.start() } }
     }
+
+    /**
+     * The panel rises until its title sits on the page h1, carrying the page with it, so the real
+     * list comes up in place of the steps. The portrait glints once, then shrinks with the pink
+     * band and fades as the band closes into the page header.
+     */
+    private fun dockSheet(web: WebView, ms: Float, start: Float, dock: Float, portraitY: Float) {
+        val lift = STANDARD.getInterpolation(phase(ms, 0f, 400f))
+        val edge = start + (dock - start) * lift
+        web.translationY = edge - dock
+        sheet.y = edge
+        cover.clipBounds = Rect(0, 0, width, edge.roundToInt())
+        val r = dp(24) * (1 - lift)
+        paper.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+
+        // Steps leave first, so the cross-fade below only blends the title onto the page h1.
+        val steps = phase(ms, 0f, 80f)
+        message.alpha = 1 - steps
+        message.translationY = -dp(6) * steps
+        sheet.alpha = 1 - phase(ms, 140f, 280f)
+
+        // The portrait shrinks with the pink band above the sheet and settles into the header.
+        val center = portrait.top + portrait.height / 2f + portraitY
+        val header = dock - bars.top
+        val end = (header * .8f / (portrait.height * CHARACTER_SHARE)).coerceIn(.1f, 1f)
+        val scale = 1 - (1 - end) * lift
+        portrait.scaleX = scale
+        portrait.scaleY = scale
+        portrait.translationY = portraitY + ((bars.top + dock) / 2f - center) * lift
+        portrait.alpha = 1 - phase(lift, .55f, .95f)
+        placeGlint()
+        glint.alpha = phase(ms, 0f, 70f) - phase(ms, 70f, 220f)
+        glint.scaleX = (.7f + .5f * phase(ms, 0f, 220f)) * scale
+        glint.scaleY = glint.scaleX
+
+        cover.alpha = 1 - phase(ms, 300f, SLIDE_MS.toFloat())
+    }
+
+    /** Wide layouts, prompts and pages that arrive first fade through: the page settles from 97 %. */
+    private fun fadeThrough(web: WebView, fraction: Float) {
+        val settle = EMPHASIZED_DECELERATE.getInterpolation(fraction)
+        alpha = 1 - phase(fraction, 0f, .7f)
+        portrait.scaleX = 1 + .06f * settle
+        portrait.scaleY = portrait.scaleX
+        web.scaleX = .97f + .03f * settle
+        web.scaleY = web.scaleX
+    }
+
+    private fun phase(value: Float, from: Float, to: Float) =
+        ((value - from) / (to - from)).coerceIn(0f, 1f)
 
     override fun onDetachedFromWindow() {
         cancelTimers()
@@ -298,5 +353,15 @@ internal class DashboardLaunchView(
 
     private companion object {
         const val PANEL_DELAY = 900L
+        const val SLIDE_MS = 420L
+        const val FADE_MS = 260L
+
+        // Portrait circle diameter over the 288dp canvas (190.1dp, see docs/design/splash-screen.md).
+        const val CHARACTER_SHARE = .66f
+
+        // Material 3 easing: standard starts from rest for the docking sheet; emphasized
+        // decelerate settles the small scale of the fade-through.
+        val STANDARD = PathInterpolator(.2f, 0f, 0f, 1f)
+        val EMPHASIZED_DECELERATE = PathInterpolator(.05f, .7f, .1f, 1f)
     }
 }
