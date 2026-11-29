@@ -46,7 +46,11 @@ internal class DashboardBrowser(
     private var session: GeckoSession? = null
     private var bridge: DashboardBridge? = null
     private var state: GeckoSession.SessionState? = null
+    private var stage = Stage.Blank
     private var restorePending = false
+
+    /** [Blank] is the warmed-up session, [Loading] a requested document that has not painted. */
+    private enum class Stage { Blank, Loading, Showing }
 
     init {
         activity.lifecycle.addObserver(this)
@@ -65,11 +69,13 @@ internal class DashboardBrowser(
         state = null
         restorePending = false
         openSession()
+        onBackStack(false)
     }
 
     /**
      * Gives the view a new session. A session that lost its content process is not reopened in
      * place: the view keeps it, so it would never get a surface again and the page never paints.
+     * The back stack is reset by [prepare], not here: a restored page keeps the one it had.
      */
     private fun openSession(): GeckoSession {
         session?.close()
@@ -83,7 +89,7 @@ internal class DashboardBrowser(
         view.setSession(next)
         view.coverUntilFirstPaint(activity.getColor(R.color.dashboard_page))
         session = next
-        onBackStack(false)
+        stage = Stage.Blank
         return next
     }
 
@@ -92,6 +98,7 @@ internal class DashboardBrowser(
             .takeIf { it.isOpen } ?: openSession()
         restorePending = false
         bridge = page
+        stage = Stage.Loading
         current.webExtensionController.setMessageDelegate(checkNotNull(extension), page, NATIVE_APP)
         current.loadUri(url)
     }
@@ -102,10 +109,25 @@ internal class DashboardBrowser(
         activity.lifecycle.removeObserver(this)
         session?.close()
         session = null
+        bridge = null
     }
 
     override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
         if (session === this.session) onBackStack(canGoBack)
+    }
+
+    /**
+     * Gecko serializes the session state lazily, so a page that dies before the next flush has no
+     * state to restore. The page and its routes are the only things that change here, so flush at
+     * each of them.
+     */
+    override fun onLocationChange(
+        session: GeckoSession,
+        url: String?,
+        perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+        hasUserGesture: Boolean,
+    ) {
+        if (session === this.session && stage != Stage.Blank) session.flushSessionState()
     }
 
     override fun onLoadRequest(
@@ -142,44 +164,58 @@ internal class DashboardBrowser(
         session: GeckoSession,
         sessionState: GeckoSession.SessionState,
     ) {
-        state = sessionState
+        // The warmed-up about:blank is not a page to come back to.
+        if (session === this.session && stage != Stage.Blank) state = sessionState
+    }
+
+    override fun onFirstContentfulPaint(session: GeckoSession) {
+        if (session === this.session && stage == Stage.Loading) stage = Stage.Showing
     }
 
     override fun onExternalResponse(session: GeckoSession, response: WebResponse) =
         prompts.save(response)
 
     override fun onCrash(session: GeckoSession) {
-        if (showsPage(session)) onFailed(IOException("The dashboard content process crashed"))
+        if (session === this.session && stage != Stage.Blank) {
+            onFailed(IOException("The dashboard content process crashed"))
+        }
     }
 
     /**
-     * Without a crash reporter Gecko reports every death of the content process as a kill. In the
-     * background it is Android reclaiming memory, and the page comes back where it was when the
-     * activity returns; in front it is a failure, so a page that keeps crashing is not reloaded.
+     * Without a crash reporter Gecko reports every death of the content process as a kill, and
+     * Android reclaiming it in the background is expected. A page the user was looking at is
+     * restored from its last state; one that dies before its first paint is a failure, so a page
+     * that keeps dying is not reloaded in a loop.
      */
     override fun onKill(session: GeckoSession) {
-        if (!showsPage(session)) return
-        if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+        if (session !== this.session || stage == Stage.Blank) return
+        if (stage == Stage.Loading) {
             onFailed(IOException("The dashboard content process exited"))
+            return
+        }
+        if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            // Drop the dead session once Gecko is done dispatching its death.
+            view.post { restore() }
         } else {
             restorePending = true
         }
     }
 
-    /** Before [load] the session holds a warmed-up blank document; [load] replaces it if it died. */
-    private fun showsPage(session: GeckoSession) = session === this.session && bridge != null
-
-    override fun onStart(owner: LifecycleOwner) {
-        if (!restorePending) return
+    private fun restore() {
         restorePending = false
-        val saved = state
-            ?: return onFailed(
-                IOException("The dashboard content process was reclaimed before the page loaded"),
-            )
-        val page = checkNotNull(bridge)
+        // A view torn down after the kill was posted has no page to restore into.
+        val page = bridge ?: return
+        val saved = state ?: return onFailed(
+            IOException("The dashboard content process exited before its page was recorded"),
+        )
         val next = openSession()
         next.webExtensionController.setMessageDelegate(checkNotNull(extension), page, NATIVE_APP)
+        stage = Stage.Loading
         next.restoreState(saved)
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        if (restorePending) restore()
     }
 
     private companion object {

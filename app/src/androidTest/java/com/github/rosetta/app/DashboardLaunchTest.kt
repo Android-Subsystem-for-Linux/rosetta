@@ -1,8 +1,10 @@
 package com.github.rosetta.app
 
+import android.app.Instrumentation
 import android.app.UiAutomation
 import android.content.Intent
 import android.graphics.Rect
+import android.os.Process
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -10,6 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.app.databinding.LaunchCapsuleBinding
+import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -23,18 +26,36 @@ import org.mozilla.geckoview.GeckoView
 
 class DashboardLaunchTest {
     @Test
-    fun crashedPageRetriesIntoTheInteractiveDashboard() = runBlocking {
+    fun killedPageRestoresWhereItWas() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         // A connected UiAutomation enables accessibility, so Gecko exposes the page's nodes.
         val automation = instrumentation.uiAutomation
-        val intent = Intent(instrumentation.targetContext, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val activity = instrumentation.startActivitySync(intent) as MainActivity
+        val activity = start(instrumentation)
         try {
             awaitUi { capsule(activity) == null }
-            val first = withContext(Dispatchers.Main) {
-                session(activity).also { it.loadUri("about:crashcontent") }
-            }
+            val first = withContext(Dispatchers.Main) { session(activity) }
+            killContentProcesses()
+            awaitUi { session(activity) !== first }
+            // The restored page keeps its route, so the container card is still there to tap.
+            tap(automation, "rosetta-ui")
+            awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
+            check(withContext(Dispatchers.Main) { capsule(activity) } == null)
+        } finally {
+            withContext(Dispatchers.Main) { activity.finish() }
+        }
+    }
+
+    @Test
+    fun pageThatDiesWhileRestoringShowsTheErrorCard() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        val activity = start(instrumentation)
+        try {
+            awaitUi { capsule(activity) == null }
+            val first = withContext(Dispatchers.Main) { session(activity) }
+            killContentProcesses()
+            awaitUi { session(activity) !== first }
+            withContext(Dispatchers.Main) { session(activity).loadUri("about:crashcontent") }
             awaitUi { capsule(activity)?.capsuleRetry?.isShown == true }
             withContext(Dispatchers.Main) {
                 val failure = checkNotNull(capsule(activity))
@@ -54,6 +75,12 @@ class DashboardLaunchTest {
         }
     }
 
+    private fun start(instrumentation: Instrumentation): MainActivity =
+        instrumentation.startActivitySync(
+            Intent(instrumentation.targetContext, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+
     /** The launch screen's status capsule while it is on screen. */
     private fun capsule(activity: MainActivity): LaunchCapsuleBinding? =
         activity.window.decorView.allViews.filterIsInstance<DashboardStatusCapsule>()
@@ -62,6 +89,21 @@ class DashboardLaunchTest {
     private fun session(activity: MainActivity): GeckoSession = checkNotNull(
         activity.window.decorView.allViews.filterIsInstance<GeckoView>().single().session,
     )
+
+    /** Kills the Gecko content processes, as the system does when it reclaims them. */
+    private fun killContentProcesses() {
+        val pids = File("/proc").listFiles().orEmpty()
+            .filter { it.name.all(Char::isDigit) }
+            // Gecko names them "<package>:tab<N>" or "<package>:sandboxed_tab_<...>".
+            .filter { pid -> commandLine(pid).contains("tab") }
+            .map { it.name.toInt() }
+        check(pids.isNotEmpty()) { "No Gecko content process to kill" }
+        pids.forEach { Process.killProcess(it) }
+    }
+
+    /** The process entry can disappear between listing it and reading it. */
+    private fun commandLine(pid: File): String =
+        runCatching { File(pid, "cmdline").readText() }.getOrDefault("")
 
     /** Touches the middle of the first page node labelled [label], as a finger would. */
     private suspend fun tap(automation: UiAutomation, label: String) {
