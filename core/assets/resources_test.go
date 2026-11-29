@@ -9,9 +9,84 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"strings"
 	"testing"
 )
+
+func TestExecutableManifestTree(t *testing.T) {
+	manager := &ResourceManager{}
+	for _, test := range []struct {
+		name string
+		json string
+		want map[string]bool
+	}{
+		{
+			name: "directory tree",
+			json: `{"helper":true,"sysroot":{"lib":{"ld-linux-aarch64.so.1":true,"libc.so.6":true}},"xta64":{"boot":true}}`,
+			want: map[string]bool{
+				"helper": true, "sysroot/lib/ld-linux-aarch64.so.1": true,
+				"sysroot/lib/libc.so.6": true, "xta64/boot": true,
+			},
+		},
+		{name: "empty", json: `{}`, want: map[string]bool{}},
+		{name: "array root", json: `["xta64/boot"]`},
+		{name: "null root", json: `null`},
+		{name: "false leaf", json: `{"xta64":{"boot":false}}`},
+		{name: "null leaf", json: `{"xta64":{"boot":null}}`},
+		{name: "array node", json: `{"xta64":["boot"]}`},
+		{name: "empty name", json: `{"":true}`},
+		{name: "current directory", json: `{".":true}`},
+		{name: "parent directory", json: `{"xta64":{"..":true}}`},
+		{name: "path key", json: `{"xta64/boot":true}`},
+		{name: "trailing value", json: `{} {}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := manager.parseExecutables(strings.NewReader(test.json))
+			if test.want == nil {
+				if err == nil {
+					t.Fatalf("accepted invalid execute manifest %s", test.json)
+				}
+				return
+			}
+			if err != nil || !maps.Equal(got, test.want) {
+				t.Fatalf("execute manifest: got %v, want %v, err=%v", got, test.want, err)
+			}
+		})
+	}
+}
+
+func TestResourceExecuteModes(t *testing.T) {
+	resources := New(nil)
+	for _, test := range []struct {
+		directory string
+		name      string
+		mode      fs.FileMode
+	}{
+		{directory: ".", name: "sysroot", mode: fs.ModeDir | 0o555},
+		{directory: "sysroot", name: "SHA256SUMS", mode: 0o444},
+		{directory: "sysroot/lib", name: "libc.so.6", mode: 0o555},
+		{directory: "docker", name: "docker-init", mode: 0o555},
+	} {
+		entries, err := resources.ReadDir(test.directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, entry := range entries {
+			if entry.Name != test.name {
+				continue
+			}
+			found = true
+			if entry.Mode != test.mode {
+				t.Fatalf("%s/%s mode=%#o, want %#o", test.directory, test.name, entry.Mode, test.mode)
+			}
+		}
+		if !found {
+			t.Fatalf("missing resource %s/%s", test.directory, test.name)
+		}
+	}
+}
 
 func TestResourceStreamsAndOwnership(t *testing.T) {
 	resources := New(nil)

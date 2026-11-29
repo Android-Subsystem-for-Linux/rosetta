@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"strings"
 	"sync"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
@@ -59,18 +60,56 @@ func New(apk proxy.AssetFiles) Resources {
 // APK assets and embed.FS both discard Unix execute bits. The build records
 // only those bits, independently of directory enumeration.
 func (m *ResourceManager) readExecutables() (map[string]bool, error) {
-	f, err := m.open(directory + ".exec.json")
+	f, err := m.open(directory + ".exec.mainfest.json")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	var names []string
-	if err := json.NewDecoder(f).Decode(&names); err != nil {
+	names, err := m.parseExecutables(f)
+	if err != nil {
 		return nil, fmt.Errorf("resource execute bits: %w", err)
 	}
-	result := make(map[string]bool, len(names))
-	for _, name := range names {
-		result[name] = true
+	return names, nil
+}
+
+func (*ResourceManager) parseExecutables(reader io.Reader) (map[string]bool, error) {
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(data, &tree); err != nil {
+		return nil, err
+	}
+	if tree == nil {
+		return nil, fmt.Errorf("expected an object, got null")
+	}
+	result := make(map[string]bool)
+	var walk func(string, map[string]any) error
+	walk = func(parent string, entries map[string]any) error {
+		for name, node := range entries {
+			if name == "." || !fs.ValidPath(name) || strings.Contains(name, "/") {
+				return fmt.Errorf("invalid resource name %q in directory %q", name, parent)
+			}
+			relative := path.Join(parent, name)
+			switch child := node.(type) {
+			case map[string]any:
+				if err := walk(relative, child); err != nil {
+					return err
+				}
+			case bool:
+				if !child {
+					return fmt.Errorf("resource %q: expected true, got false", relative)
+				}
+				result[relative] = true
+			default:
+				return fmt.Errorf("resource %q: expected an object or true, got %T", relative, node)
+			}
+		}
+		return nil
+	}
+	if err := walk("", tree); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

@@ -24,7 +24,32 @@ flowchart LR
 
 逻辑资源名相对于 `mnt/`。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
-目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`；`sysroot/lib/` 下的加载器与库按可执行发布。构建将共享资源源树的执行位记录在挂载树外的 `mnt.exec.json` 中。实际目录决定成员关系。`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
+目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`；`sysroot/lib/` 下的加载器与库按可执行发布。APK assets 与 Go embed 不保留源文件执行位，构建将这些信息记录在挂载树外、与 `mnt/` 同级的 `mnt.exec.mainfest.json` 中。实际目录决定成员关系。`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
+
+### 执行权限清单
+
+`mnt.exec.mainfest.json` 的根对象对应 `mnt/` 的内容，目录节点是对象，文件叶子为 `true`。每个键只表示一级名称。例如：
+
+```json
+{
+    "docker": {
+        "docker-init": true
+    },
+    "sysroot": {
+        "lib": {
+            "ld-linux-aarch64.so.1": true,
+            "libc.so.6": true
+        }
+    },
+    "xta64": {
+        "boot": true
+    }
+}
+```
+
+清单只记录具有执行位的文件及其父目录，普通文件和没有可执行后代的目录省略；没有可执行文件时为 `{}`。`true` 为对应文件补上执行位，例如上述 `xta64` → `boot` 对应 `/mnt/asl/xta64/boot`。键必须是单个有效路径段，不能包含 `/`，也不能是空名称、`.` 或 `..`；根节点必须是对象，其他节点只能是对象或 `true`，格式错误直接返回错误。
+
+Gradle 根据源文件的执行权限自动生成清单，每层按名称排序，使用缩进格式并保留末尾换行；只修改执行位也会触发重新生成。ResourceManager 首次读取时将目录树展开为文件相对路径索引并缓存，后续目录枚举查询该索引。
 
 ## Resources 接口
 

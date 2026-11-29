@@ -18,7 +18,7 @@ import org.gradle.api.tasks.TaskAction
 
 /**
  * Stages the runtime assets: the source assets plus the generated payloads under
- * `mnt/`, with `mnt.exec.json` listing the files that keep the execute bit.
+ * `mnt/`, with `mnt.exec.mainfest.json` recording execute bits in a directory tree.
  */
 abstract class RuntimeAssets : DefaultTask() {
     @get:Internal
@@ -58,6 +58,13 @@ abstract class RuntimeAssets : DefaultTask() {
             into(output)
             duplicatesStrategy = DuplicatesStrategy.FAIL
         }
-        output.resolve("mnt.exec.json").writeText(JsonOutput.toJson(executableFiles))
+        output.resolve("mnt.exec.mainfest.json").writeText(
+            JsonOutput.prettyPrint(JsonOutput.toJson(executableTree(executableFiles))) + "\n",
+        )
     }
+
+    private fun executableTree(names: List<String>): Map<String, Any> =
+        names.groupBy { it.substringBefore('/') }.toSortedMap().mapValues { (name, entries) ->
+            if (entries.first() == name) true else executableTree(entries.map { it.substringAfter('/') })
+        }
 }
