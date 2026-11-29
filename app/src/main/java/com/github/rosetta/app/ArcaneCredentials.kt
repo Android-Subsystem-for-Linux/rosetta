@@ -12,7 +12,7 @@ object ArcaneCredentials {
     data class Secrets(val username: String, val password: String, val encryptionKey: String)
 
     private const val FILE_NAME = "arcane-secrets.json"
-    private const val DEFAULT_USERNAME = "arcane"
+    private const val DEFAULT_USERNAME = "rosetta"
     private const val UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"
     private const val LOWER = "abcdefghijkmnopqrstuvwxyz"
     private const val DIGITS = "23456789"

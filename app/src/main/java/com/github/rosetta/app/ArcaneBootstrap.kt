@@ -216,6 +216,7 @@ class ArcaneBootstrap(private val context: Context) {
                 check(removed.code in setOf(200, 204, 404)) {
                     "Failed to remove old Arcane container (${removed.code}): ${removed.body}"
                 }
+                if (currentImage != null) removeReplacedImage(docker, currentImage)
                 needsCreate = true
                 alreadyRunning = false
             }
@@ -236,6 +237,15 @@ class ArcaneBootstrap(private val context: Context) {
             check(started.code in setOf(204, 304)) {
                 "Starting Arcane container failed (${started.code}): ${started.body}"
             }
+        }
+    }
+
+    /** Each APK bundles a differently tagged image; drop the one the old container ran on. */
+    private fun removeReplacedImage(docker: DockerSocketClient, imageRef: String) {
+        val removed = docker.delete("/images/${Uri.encode(imageRef)}")
+        // 404: already gone; 409: still used by a container the user created from it.
+        check(removed.code in setOf(200, 404, 409)) {
+            "Removing replaced image $imageRef failed (${removed.code}): ${removed.body}"
         }
     }
 
@@ -270,7 +280,7 @@ class ArcaneBootstrap(private val context: Context) {
                 "Binds",
                 buildJsonArray {
                     add(JsonPrimitive("$socketPath:/var/run/docker.sock"))
-                    add(JsonPrimitive("arcane-data:/app/data"))
+                    add(JsonPrimitive("rosetta-ui-data:/app/data"))
                     add(JsonPrimitive("$projectsDir:$projectsDir"))
                 },
             )
@@ -419,9 +429,9 @@ class ArcaneBootstrap(private val context: Context) {
         const val ARCANE_PORT = 3552
         const val ARCANE_ORIGIN = "http://127.0.0.1:$ARCANE_PORT"
         private const val ENGINE_ROLE_NAME = "engine"
-        private const val CONTAINER_NAME = "arcane"
-        private const val IMAGE_META_ASSET = "arcane-image.json"
-        private const val IMAGE_TAR_ASSET = "arcane-image.tar"
+        private const val CONTAINER_NAME = "rosetta-ui"
+        private const val IMAGE_META_ASSET = "ui-image.json"
+        private const val IMAGE_TAR_ASSET = "ui-image.tar"
         private const val TAG = "ArcaneBootstrap"
         private const val HEALTH_LIVENESS_INTERVAL = 25
         private val POLL_INTERVAL = 100.milliseconds

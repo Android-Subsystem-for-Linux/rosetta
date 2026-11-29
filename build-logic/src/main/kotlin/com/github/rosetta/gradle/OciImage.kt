@@ -31,7 +31,9 @@ import org.gradle.api.tasks.TaskAction
  * Packages one static linux/arm64 program and the JDK's CA certificates as a single-layer OCI
  * image layout, `<name>-image.tar`, with `<name>-image.json` naming its reference and digest.
  * Tar entries carry mtime 0 and the image records the source commit time, so the same inputs
- * give the same digest.
+ * give the same digest. The tag is the manifest digest prefix: an APK whose image content changed
+ * always carries a reference the device does not have yet, so the App loads it and recreates the
+ * container instead of keeping the old one.
  */
 @CacheableTask
 abstract class OciImage : DefaultTask() {
@@ -45,9 +47,6 @@ abstract class OciImage : DefaultTask() {
     /** Path of the program in the image, such as `app/arcane`. */
     @get:Input
     abstract val programPath: Property<String>
-
-    @get:Input
-    abstract val revision: Property<String>
 
     @get:Input
     abstract val created: Property<String>
@@ -89,7 +88,6 @@ abstract class OciImage : DefaultTask() {
         val diffId = writeLayer(layer)
         val layerSha = sha256(layer)
         val name = imageName.get()
-        val imageRef = "rosetta/$name:${revision.get()}"
 
         val config = configJson(diffId).toByteArray()
         val configSha = sha256(config)
@@ -102,6 +100,7 @@ abstract class OciImage : DefaultTask() {
             ),
         ).toByteArray()
         val manifestSha = sha256(manifest)
+        val imageRef = "rosetta/$name:${manifestSha.take(12)}"
         val index = JsonOutput.toJson(
             mapOf(
                 "schemaVersion" to 2,

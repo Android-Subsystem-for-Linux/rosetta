@@ -142,10 +142,9 @@ val buildArcaneBackend = tasks.register<GoExec>("buildArcaneBackend") {
 val buildArcaneImage = tasks.register<OciImage>("buildArcaneImage") {
     group = "build"
     description = "Package the Arcane backend as the OCI image tar bundled in the APK."
-    imageName.set("arcane")
+    imageName.set("ui")
     program.fileProvider(buildArcaneBackend.map { it.outputs.files.singleFile })
     programPath.set("app/arcane")
-    revision.set(arcaneGit("rev-parse", "--short=12", "HEAD"))
     created.set(arcaneGit("log", "-1", "--format=%cI"))
     directories.putAll(
         mapOf(
@@ -184,8 +183,8 @@ val buildArcaneImage = tasks.register<OciImage>("buildArcaneImage") {
 
 androidComponents.onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(buildArcaneImage, OciImage::outputDirectory)
-    // arcane-image.tar already holds a gzip-compressed OCI layer blob; skip APK re-compression.
-    variant.androidResources.noCompress.add("assets/arcane-image.tar")
+    // ui-image.tar already holds a gzip-compressed OCI layer blob; skip APK re-compression.
+    variant.androidResources.noCompress.add("assets/ui-image.tar")
     variant.androidResources.noCompress.addAll(
         variant.artifacts.get(SingleArtifact.ASSETS).map { merged ->
             val root = merged.asFile
