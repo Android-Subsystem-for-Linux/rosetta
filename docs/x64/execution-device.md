@@ -12,7 +12,7 @@ sequenceDiagram
     P->>D: open + SHIM_PREPARE_EXECUTION(配置)
     D-->>P: 执行映像 FD（一页只读文件）
     P->>D: mmap(PROT_READ | PROT_EXEC)
-    D->>E: 既有 MappingControl.FilesUpdated + mmap，资源种类为执行映像
+    D->>E: 既有 ExecutorControl.FilesUpdated + mmap，资源种类为执行映像
     loop 运行
         P->>E: 调用映像中的 enter(state)
         E->>E: 执行 x64，跨块衔接

@@ -20,6 +20,8 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/logcat"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/proctitle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -109,6 +111,9 @@ func detachStdio(stdio *[3]int) error {
 // (encoded Rootfs) 准备平台与文件源,容器进入 created;真正的内核引导
 // (boot.New/Stage/Start)在 Start 交付 stdio 时发生。
 func Boot(containerID, dataDir, specJSON string, rootfs []byte, process proxy.ProcessHost, apk proxy.AssetFiles) (*Sentry, error) {
+	if err := proctitle.Set("runsc-sandbox"); err != nil {
+		androidLog.Write(logcat.Warn, fmt.Sprintf("the sentry keeps its component name: %v", err))
+	}
 	if containerID == "" || !filepath.IsAbs(dataDir) || specJSON == "" || process == nil {
 		return nil, fmt.Errorf("sentry: 角色参数不完整")
 	}

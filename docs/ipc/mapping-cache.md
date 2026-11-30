@@ -20,7 +20,7 @@ flowchart TB
 
 ## 容量与保留集合如何自适应
 
-初始目标为 64 份闲置引用，真实上限来自 [FdSnapshot](executor-control.md#resourcepressurechanged)。上限计算为 `max(0, 当前闲置数 + FD软上限 − 实际打开FD数 − fd_reserve)`；余量由执行端在通知中声明。快照包含活跃、待退役、ART 等进程内 FD，也包含资源表退役后仍被 Arc 持有的 FD；不能用资源表条目数代替实际占用。采样是余量提示，实际 dup/mmap 仍返回真实宿主错误。
+初始目标为 64 份闲置引用，真实上限来自 [FdSnapshot](executor-control.md#fdsnapshot)。上限计算为 `max(0, 当前闲置数 + FD软上限 − 实际打开FD数 − fd_reserve)`；余量由执行端在通知中声明。快照包含活跃、待退役、ART 等进程内 FD，也包含资源表退役后仍被 Arc 持有的 FD；不能用资源表条目数代替实际占用。采样是余量提示，实际 dup/mmap 仍返回真实宿主错误。
 
 | 状态 | 职责与边界 |
 |---|---|

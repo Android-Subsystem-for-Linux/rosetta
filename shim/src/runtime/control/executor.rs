@@ -3,43 +3,31 @@
 use super::pressure::PressureWake;
 use crate::runtime::{
     files::{Table, Update, UpdateError},
-    hosted::ProcessNameSetter,
+    hosted::title,
 };
 use std::{os::fd::OwnedFd, sync::Arc};
+
+/// Linux `TASK_COMM_LEN` counts the trailing NUL inside its 16 bytes.
+const MAX_COMM_LEN: usize = 15;
 
 pub(super) struct ExecutorControl {
     mappings: Arc<Table>,
     wake: Arc<PressureWake>,
-    process_name: Option<Arc<dyn ProcessNameSetter>>,
 }
 
 impl ExecutorControl {
-    pub(super) fn new(
-        mappings: Arc<Table>,
-        wake: Arc<PressureWake>,
-        process_name: Option<Arc<dyn ProcessNameSetter>>,
-    ) -> Self {
-        Self {
-            mappings,
-            wake,
-            process_name,
-        }
+    pub(super) fn new(mappings: Arc<Table>, wake: Arc<PressureWake>) -> Self {
+        Self { mappings, wake }
     }
 }
 
 #[zbus::interface(name = "com.github.rosetta.ExecutorControl")]
 impl ExecutorControl {
     fn set_process_name(&self, name: Vec<u8>) -> zbus::fdo::Result<()> {
-        if name.len() > 15 || name.contains(&0) {
+        if name.len() > MAX_COMM_LEN || name.contains(&0) {
             return Err(zbus::fdo::Error::InvalidArgs("invalid Linux comm".into()));
         }
-        let setter = self.process_name.as_ref().ok_or_else(|| {
-            zbus::fdo::Error::NotSupported("process title is not provided by this host".into())
-        })?;
-        if !setter.set_process_name(name) {
-            return Err(zbus::fdo::Error::Failed("host process title update failed".into()));
-        }
-        Ok(())
+        title::set(&name).map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
     }
 
     #[allow(clippy::too_many_arguments)] // 既定 D-Bus 方法固定为七个参数。

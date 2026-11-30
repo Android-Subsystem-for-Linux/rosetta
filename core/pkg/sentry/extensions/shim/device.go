@@ -1,7 +1,7 @@
 // Package shim implements /dev/shim, the guest Linux device through which an
 // ordinary A64 program obtains the executor's x64 execution entry. The device
 // only creates an immutable execution image; mapping it delivers the image to
-// the current address space's executor over the existing MappingControl path.
+// the current address space's executor over the existing ExecutorControl path.
 package shim
 
 import (

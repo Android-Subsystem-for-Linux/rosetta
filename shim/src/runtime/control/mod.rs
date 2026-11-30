@@ -4,7 +4,7 @@
 mod executor;
 mod pressure;
 
-use super::{files::Table, hosted::ProcessNameSetter};
+use super::files::Table;
 use pressure::{PressureMonitor, PressureWake};
 use std::{future::Future, io, num::NonZeroUsize, os::fd::OwnedFd, sync::Arc, time::Duration};
 
@@ -31,7 +31,6 @@ impl ControlServer {
         fd: OwnedFd,
         trusted_uid: u32,
         mappings: Arc<Table>,
-        process_name: Option<Arc<dyn ProcessNameSetter>>,
     ) -> io::Result<impl Future<Output = io::Result<Self>>> {
         let credentials = rustix::net::sockopt::socket_peercred(&fd)?;
         if credentials.uid.as_raw() != trusted_uid {
@@ -49,7 +48,7 @@ impl ControlServer {
                 .max_queued(const { NonZeroUsize::new(32).unwrap() })
                 .serve_at(
                     "/com/github/rosetta/Executor",
-                    executor::ExecutorControl::new(mappings, wake, process_name),
+                    executor::ExecutorControl::new(mappings, wake),
                 );
         // 运行在调用方 zruntime::block_on 的线程上：连接、定时器与监测共用这个运行时。
         Ok(async move {

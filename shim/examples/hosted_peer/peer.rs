@@ -48,7 +48,6 @@ pub(super) fn run() -> io::Result<()> {
             .collect(),
         uid,
         None,
-        None,
     ) {
         Ok(executor) => executor,
         Err(error) => {

@@ -18,7 +18,6 @@ impl Executor {
         mut fds: Vec<OwnedFd>,
         trusted_uid: u32,
         cache_directory: Option<std::path::PathBuf>,
-        process_name: Option<Arc<dyn ProcessNameSetter>>,
     ) -> io::Result<Arc<Self>> {
         let mut attached = ATTACHED.lock().expect("hosted attachment poisoned");
         if *attached || fds.len() != 3 {
@@ -111,12 +110,7 @@ impl Executor {
         )?);
         let control = Self::attach_stage(
             "start control transport",
-            ControlServer::start(
-                control_fd,
-                trusted_uid,
-                Arc::clone(&state.files),
-                process_name,
-            ),
+            ControlServer::start(control_fd, trusted_uid, Arc::clone(&state.files)),
         )?;
         let mut executor = Self {
             state,

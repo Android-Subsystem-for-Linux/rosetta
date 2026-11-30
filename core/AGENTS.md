@@ -45,7 +45,7 @@
 
 ## Go
 
-- `core` 负责 Go 与 gVisor 接入。Go mobile 已有的 API 沿用上游；`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用。不自行编写 cgo 封装，不 fork 该库；已授权的 cgo 只有两处：启动时读取并缓存设备 API 级别，以及 Sentry 的 gVisor 日志直接写入 liblog。
+- `core` 负责 Go 与 gVisor 接入。`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用，不 fork 该库。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
 
 ## Kotlin
 

@@ -422,6 +422,8 @@ func (p *Systrap) newHostedSubprocess(disablePatching bool) (result *subprocess,
 	h := &stubSession{owner: p.stubHost, subprocess: s, done: make(chan struct{}),
 		reclaimWake: make(chan struct{}, 1), reclaimDone: make(chan struct{}),
 		desiredName: idleProcessName, nameWake: make(chan struct{}, 1)}
+	// executor 出生即空闲，回收协程要在首个 guest 名称到达前先发布空闲名。
+	h.nameWake <- struct{}{}
 	s.host = h
 	// syscall 消息仍从上游 memoryFile 分配,布局和 futex 序号不变。
 	id, ok := s.sysmsgStackPool.Get()
@@ -512,7 +514,8 @@ func (h *stubSession) reclaimFiles() {
 	defer close(h.reclaimDone)
 	age := time.NewTicker(hostedfiles.ReclaimInterval)
 	defer age.Stop()
-	publishedName := idleProcessName
+	// 空的已发布名让首次唤醒就把期望名推到 executor。
+	publishedName := ""
 	nameKnown := true
 	for {
 		select {
@@ -547,7 +550,6 @@ func (h *stubSession) reclaimFiles() {
 		h.subprocess.syscallThreadMu.Unlock()
 	}
 }
-
 
 func (h *stubSession) wakeReclaim() {
 	if h.attachment.NeedsReclaim() {

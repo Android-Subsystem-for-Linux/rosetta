@@ -225,7 +225,7 @@ pub const EXECUTION_CONFIG: usize = 2048;
 /// Linux `_IOW('S', 0, ExecutionConfig)`；成功时返回一个 O_CLOEXEC 的映像 FD。
 pub const SHIM_PREPARE_EXECUTION: u32 = (1 << 30) | (16 << 16) | (0x53 << 8);
 
-/// 框架内部：Sentry 经 MappingControl.FilesUpdated 交付映像 FD 时的资源种类，guest 不可见。
+/// 框架内部：Sentry 经 ExecutorControl.FilesUpdated 交付映像 FD 时的资源种类，guest 不可见。
 pub const EXECUTION_RESOURCE_IMAGE: u32 = 1;
 
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() == 656);

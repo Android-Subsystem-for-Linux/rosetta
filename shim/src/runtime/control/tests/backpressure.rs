@@ -31,7 +31,6 @@ fn cancellation_interrupts_a_full_socket_with_detached_reply_writers() {
             server.into(),
             rustix::process::getuid().as_raw(),
             Arc::new(Table::default()),
-            None,
         )
         .unwrap()
         .await

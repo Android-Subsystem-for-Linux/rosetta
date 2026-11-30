@@ -66,7 +66,6 @@ impl Fixture {
             descriptors,
             rustix::process::getuid().as_raw(),
             None,
-            None,
         )
         .unwrap();
         // 尚未读取 Ready，已能通过真正的双页协议执行映射命令。

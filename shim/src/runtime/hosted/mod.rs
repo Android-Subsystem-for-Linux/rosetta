@@ -6,6 +6,7 @@ mod layout;
 mod native;
 mod shutdown;
 mod state;
+pub(crate) mod title;
 
 use super::{KillReceiver, Wake};
 use crate::bootstrap::Ready;
@@ -30,12 +31,6 @@ impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self::Runtime(error.to_string())
     }
-}
-
-/// Android workers share a local process title implementation with the fixed roles.
-#[uniffi::export(rust, foreign)]
-pub trait ProcessNameSetter: Send + Sync {
-    fn set_process_name(&self, name: Vec<u8>) -> bool;
 }
 
 #[derive(uniffi::Object)]
@@ -68,14 +63,12 @@ impl Executor {
         fds: Vec<i32>,
         trusted_uid: u32,
         cache_directory: Option<String>,
-        process_name: Option<Arc<dyn ProcessNameSetter>>,
     ) -> Result<Arc<Self>, Error> {
         Self::attach(
             config,
             descriptors::take(fds)?,
             trusted_uid,
             cache_directory.map(Into::into),
-            process_name,
         )
         .map_err(Into::into)
     }

@@ -75,7 +75,6 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     // Keeps dockerd and its containers running while Supervisor restarts.
     override suspend fun bound() {
-        ProcessTitle.set("dockerd".encodeToByteArray())
         selfHold = environment.retainSelf()
     }
 

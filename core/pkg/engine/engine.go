@@ -15,6 +15,7 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/network"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/logcat"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/proctitle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	"github.com/containerd/log"
@@ -133,6 +134,9 @@ var started atomic.Bool
 // platforms that host can run, such as "linux/arm64,linux/amd64". The daemon
 // log goes to logcat under the dockerd tag.
 func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, error) {
+	if err := proctitle.Set("dockerd"); err != nil {
+		log.L.WithError(err).Warn("the engine keeps its component name")
+	}
 	var supported []ocispec.Platform
 	for _, p := range strings.Split(platformList, ",") {
 		platform, err := platforms.Parse(p)

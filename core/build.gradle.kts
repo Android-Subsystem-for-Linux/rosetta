@@ -65,7 +65,7 @@ dependencies {
     sysrootPayload(project(":sysroot")) // 公共 AArch64 glibc、动态加载器与 libgcc
     xta64Payload(project(":xta64")) // binfmt 的 x64 入口
 
-    // JNA is used by UniFFI and by the worker process title implementation.
+    // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
     implementation(libs.grpc.okhttp)
     implementation(libs.androidx.core)

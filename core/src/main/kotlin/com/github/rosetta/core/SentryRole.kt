@@ -98,7 +98,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     @Volatile private var native: NativeSentry? = null
 
     override suspend fun bound() {
-        ProcessTitle.set("runsc-sandbox".encodeToByteArray())
         selfHold = environment.retainSelf()
     }
 

@@ -27,7 +27,7 @@ flowchart LR
 
 ## SetProcessName
 
-Sentry → executor，原生签名 `ay → 空回复`。输入为最多 15 字节的 Linux comm，不含 NUL；允许非 UTF-8。Rust 控制服务通过 UniFFI 外部 trait 调用同进程的 Kotlin ProcessTitle，更新线程组 leader 的 comm 与 argv[0]。不改宿主辅助线程名、FD 表或共享协议。
+Sentry → executor，原生签名 `ay → 空回复`。输入为最多 15 字节的 Linux comm，不含 NUL；允许非 UTF-8。Rust 控制服务直接写本进程线程组 leader 的 comm 与原始 argv 区，不经过 JVM。不改宿主辅助线程名、FD 表或共享协议。
 
 Sentry 仅在 task 创建/恢复、exec 成功、代表进程改名/离开及实际归还 idle 时更新名称。每个地址空间只保留最新待发布名称，原回收协程串行发送；不持 task、池或映射锁等待 RPC。方法错误记日志，不撤销文件控制连接或改变 guest syscall 的结果。原连接死亡仍走既有回收链。名称是异步诊断信息，快速复用时可合并中间变化。
 
