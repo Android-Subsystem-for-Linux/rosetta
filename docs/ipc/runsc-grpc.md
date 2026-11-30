@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [启动与控制接口](runsc-control.md) · [参数、stdio 与取消](runsc-stream.md) · [术语表](../guide/glossary.md)
 
-**runsc 在 Mac 运行。core 的 RunscEdgeProvider 位于 `:supervisor`，经公开 `ISupervisor` 把每个容器创建为以容器 ID 命名的顶层 Sentry Worker，其余命令直接调用它的 `ISentry`；SupervisorService 是唯一 FGS。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
+**runsc 在 Mac 运行。core 的 RoseProvider 位于 `:supervisor`，经公开 `ISupervisor` 把每个容器创建为以容器 ID 命名的顶层 Sentry Worker，其余命令直接调用它的 `ISentry`；SupervisorService 是唯一 FGS。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
 
 ```mermaid
 flowchart LR
@@ -10,7 +10,7 @@ flowchart LR
     CLI -->|"未连接时：am start-foreground-service"| S
     CLI <-->|"gRPC · adb reverse"| P
     subgraph Phone["Android · :supervisor"]
-        P["workers：RunscEdgeProvider<br/>共享绑定 / CLI 会话"] -->|"ISupervisor"| S["workers：SupervisorService<br/>唯一 FGS / Worker 进程树"]
+        P["workers：RoseProvider<br/>共享绑定 / CLI 会话"] -->|"ISupervisor"| S["workers：SupervisorService<br/>唯一 FGS / Worker 进程树"]
     end
     UI["App UI"] -->|"同一公开 AIDL"| S
     S --> W["sentry（容器 ID 命名）/ executor"]
@@ -20,7 +20,7 @@ flowchart LR
 | 层 | 负责什么 |
 |---|---|
 | Mac CLI | 标准命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、本机 stdin/stdout/stderr 和退出码 |
-| RunscEdgeProvider | 先连接 gRPC，再协商启动 FGS 与绑定/重绑；会话通过公开 AIDL 执行 gRPC 命令 |
+| RoseProvider | 先连接 gRPC，再协商启动 FGS 与绑定/重绑；会话通过公开 AIDL 执行 gRPC 命令 |
 | Supervisor 管理层 | Worker 进程树：命名的顶层 Worker、级联停止、死亡记录与退出码；不解释 CLI、port/token、gRPC 消息或容器语义 |
 
 Provider、会话、命令适配和 stdio 都属于 workers 框架，不依赖 App 业务类、资源或示例配置。Provider 和 Supervisor 同进程，但仍只使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 Service、WorkerTree、Room 或 Supervisor 的私有作用域。Provider 不加载 Go/Rust；普通程序走已有 rootfs 与 exec 路径。

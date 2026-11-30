@@ -12,7 +12,7 @@
 
 ## 进程与 Worker
 
-- SupervisorService 是唯一 FGS，位于 `:supervisor`，只管理 Worker 进程树：创建、停止、父进程死亡时级联停止后代、命名顶层 Worker 的死亡记录、组件压力和常驻角色；不认识容器、Docker 或 runsc。RunscEdgeProvider 同处该进程，只通过公开 AIDL 工作，不依赖 Supervisor 内部对象或私有作用域。
+- SupervisorService 是唯一 FGS，位于 `:supervisor`，只管理 Worker 进程树：创建、停止、父进程死亡时级联停止后代、命名顶层 Worker 的死亡记录、组件压力和常驻角色；不认识容器、Docker 或 runsc。RoseProvider 同处该进程，只通过公开 AIDL 工作，不依赖 Supervisor 内部对象或私有作用域。
 - 容器引擎是常驻角色 `engine`，独占一个 Worker 进程，task 的 Sentry 是它的子进程；runsc 的容器是以容器 ID 命名的顶层 Sentry。engine、runsc 接入与 App 直接调用 `ISentry`，Sentry 经自己的 `IWorkerHost` 创建 executor 子进程。
 - content 只触发 gRPC 接入；Provider 与 Mac 经 gRPC 协商 FGS 启动和绑定，由 Mac 执行 `adb shell am start-foreground-service`。Provider 用 Application Context 维护唯一共享绑定，不使用 BIND_AUTO_CREATE，死绑定先解除后重绑。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
 - Supervisor 内部初始化沿用原管理调用的等待，不新增状态 AIDL。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。

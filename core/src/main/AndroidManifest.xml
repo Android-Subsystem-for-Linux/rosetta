@@ -11,8 +11,8 @@
 
     <application>
         <provider
-            android:name=".RunscEdgeProvider"
-            android:authorities="${applicationId}.runsc"
+            android:name=".RoseProvider"
+            android:authorities="${applicationId}.rose"
             android:process=":supervisor"
             android:exported="true"
             android:permission="android.permission.DUMP" />

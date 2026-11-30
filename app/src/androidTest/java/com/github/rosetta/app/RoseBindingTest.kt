@@ -11,7 +11,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.core.ISupervisor
-import com.github.rosetta.core.RunscEdgeProvider
+import com.github.rosetta.core.RoseProvider
 import com.github.rosetta.core.SupervisorService
 import com.github.rosetta.core.parcel.NamedWorker
 import com.github.rosetta.core.parcel.SpawnedWorker
@@ -36,7 +36,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /** Drives the public Provider entry against host gRPC, with deterministic SDK callbacks. */
-class RunscEdgeBindingTest {
+class RoseBindingTest {
     @Test
     fun sharedBindingReconnectionAndRejectedAttempts() = runBlocking(Dispatchers.IO) {
         val arguments = InstrumentationRegistry.getArguments()
@@ -47,18 +47,18 @@ class RunscEdgeBindingTest {
             port != null && prefix != null,
         )
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val authority = "${app.packageName}.runsc"
-        val providers = mutableListOf<RunscEdgeProvider>()
+        val authority = "${app.packageName}.rose"
+        val providers = mutableListOf<RoseProvider>()
         val complete = File(app.cacheDir, "runsc-binding-$prefix.done")
         complete.delete()
-        suspend fun provider(context: BindingContext): RunscEdgeProvider =
+        suspend fun provider(context: BindingContext): RoseProvider =
             withContext(Dispatchers.Main) {
-                RunscEdgeProvider().also {
+                RoseProvider().also {
                     it.attachInfo(context, ProviderInfo())
                     providers += it
                 }
             }
-        fun attach(provider: RunscEdgeProvider, label: String) {
+        fun attach(provider: RoseProvider, label: String) {
             val target = attachUri(authority, requireNotNull(port), "$prefix.$label")
             val reply = readAttachResult(provider.openFile(target, "r"))
             assertTrue("attach rejected: ${reply.error}", reply.hasAccepted())
@@ -105,7 +105,7 @@ class RunscEdgeBindingTest {
         }
     }
 
-    private fun verifyAttachInputs(provider: RunscEdgeProvider, authority: String, port: Int) {
+    private fun verifyAttachInputs(provider: RoseProvider, authority: String, port: Int) {
         fun uri(
             port: String? = null,
             token: String? = null,
@@ -143,9 +143,9 @@ class RunscEdgeBindingTest {
     @Test
     fun hostDownloadRejectsPathsOutsideTheHostTree() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val authority = "${app.packageName}.runsc"
+        val authority = "${app.packageName}.rose"
         val provider = withContext(Dispatchers.Main) {
-            RunscEdgeProvider().also { it.attachInfo(app, ProviderInfo()) }
+            RoseProvider().also { it.attachInfo(app, ProviderInfo()) }
         }
         try {
             for (path in listOf(
@@ -179,9 +179,9 @@ class RunscEdgeBindingTest {
     }
 
     private suspend fun verifySharedBinding(
-        edge: RunscEdgeProvider,
+        edge: RoseProvider,
         shared: BindingContext,
-        attach: (RunscEdgeProvider, String) -> Unit,
+        attach: (RoseProvider, String) -> Unit,
     ) {
         attach(edge, "shared1")
         attach(edge, "shared2")

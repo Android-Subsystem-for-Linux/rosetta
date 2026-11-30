@@ -47,7 +47,7 @@ import kotlinx.coroutines.withContext
  * the host starts the FGS. Both paths hand out pipes, so a compressed asset of the
  * APK and the attach result travel the same way.
  */
-class RunscEdgeProvider : ContentProvider() {
+class RoseProvider : ContentProvider() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
@@ -292,7 +292,7 @@ class RunscEdgeProvider : ContentProvider() {
         private val RETRY_CODES =
             setOf(Status.Code.UNAVAILABLE, Status.Code.ABORTED, Status.Code.DEADLINE_EXCEEDED)
         private val PLATFORM = Regex("[a-z0-9]+-[a-z0-9]+")
-        private const val TAG = "RunscEdgeProvider"
+        private const val TAG = "RoseProvider"
         private const val SHELL_UID = 2000 // Process.SHELL_UID is unavailable on API26.
         private const val ATTACH = "attach"
         private const val HOST = "host"

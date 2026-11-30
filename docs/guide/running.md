@@ -61,7 +61,7 @@ Android 13 及以上在管理界面首次成功打开后介绍通知权限。点
 
 ```sh
 adb -s "$DEVICE_SERIAL" shell -T content read \
-  --uri content://com.github.rosetta.app.runsc/host/darwin-arm64/rose > rose.new
+  --uri content://com.github.rosetta.app.rose/host/darwin-arm64/rose > rose.new
 chmod +x rose.new && ./rose.new runsc --version
 ```
 

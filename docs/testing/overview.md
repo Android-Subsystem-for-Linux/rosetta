@@ -53,7 +53,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 
 可用 `-run` 选取定点用例，例如 `-run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
-宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `RunscEdgeBindingTest` 会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `:core:buildRose` 生成，入口以 `rose --device` 前缀调用 `runsc`。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
+宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `RoseBindingTest` 会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `:core:buildRose` 生成，入口以 `rose --device` 前缀调用 `runsc`。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
 
 `TestAndroidPS` 用普通 shell/fork 产生父子进程，将 `ps` 返回的 PID 与 guest 自报的 `$$`、`$!` 对照，核对表格中的 UID、父 PID、进程组和无 TTY 状态，并验证暂停/恢复时仍可查询以及容器删除后的错误。
 

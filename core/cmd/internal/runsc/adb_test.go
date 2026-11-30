@@ -96,7 +96,7 @@ func TestConnectedBootstrapUsesOneCallAndOwnsOneReverse(t *testing.T) {
 	if strings.Count(calls, "shell -T content read") != 1 || strings.Contains(calls, "shell am") ||
 		!strings.Contains(calls, "-s fixture-device reverse --no-rebind tcp:43210 tcp:43210") ||
 		!strings.Contains(calls, "-s fixture-device reverse --remove tcp:43210") || strings.Contains(calls, "--remove-all") ||
-		!strings.Contains(calls, "--uri 'content://com.github.rosetta.app.runsc/attach/43210/token'") ||
+		!strings.Contains(calls, "--uri 'content://com.github.rosetta.app.rose/attach/43210/token'") ||
 		strings.Contains(calls, "--extra") || strings.Contains(calls, "--arg") {
 		t.Fatalf("unexpected adb ownership: %s", calls)
 	}
@@ -177,7 +177,7 @@ func TestReverseCollisionRetainsOnlyAcquiredMapping(t *testing.T) {
 }
 
 func TestAttachErrorPreservesStackTrace(t *testing.T) {
-	const text = "java.lang.IllegalArgumentException: bad port\n\tat com.github.rosetta.core.RunscEdgeProvider.openFile(RunscEdgeProvider.kt:1)"
+	const text = "java.lang.IllegalArgumentException: bad port\n\tat com.github.rosetta.core.RoseProvider.openFile(RoseProvider.kt:1)"
 	log := fixtureADB(t, attachError(t, text))
 	bridge := adbBridge{Device: adb.Device{Serial: "fixture-device"}, port: 43210}
 	err := bridge.attach(t.Context(), "token")

@@ -87,7 +87,7 @@ func TestAndroidBindingCallbacks(t *testing.T) {
 	var output []byte
 	var instrumentError error
 	go func() {
-		output, instrumentError = exec.CommandContext(ctx, "adb", "-s", serial, "shell", "am", "instrument", "-w", "-e", "class", "com.github.rosetta.app.RunscEdgeBindingTest", "-e", "runsc_port", fmt.Sprint(bridge.port), "-e", "runsc_token", prefix, "com.github.rosetta.app.test/androidx.test.runner.AndroidJUnitRunner").CombinedOutput()
+		output, instrumentError = exec.CommandContext(ctx, "adb", "-s", serial, "shell", "am", "instrument", "-w", "-e", "class", "com.github.rosetta.app.RoseBindingTest", "-e", "runsc_port", fmt.Sprint(bridge.port), "-e", "runsc_token", prefix, "com.github.rosetta.app.test/androidx.test.runner.AndroidJUnitRunner").CombinedOutput()
 		close(completed)
 	}()
 	for _, label := range labels {

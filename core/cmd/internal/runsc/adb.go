@@ -51,7 +51,7 @@ func (a *adbBridge) open(ctx context.Context, hostPort int) error {
 func (a *adbBridge) attach(ctx context.Context, token string) error {
 	uri := url.URL{
 		Scheme: "content",
-		Host:   "com.github.rosetta.app.runsc",
+		Host:   "com.github.rosetta.app.rose",
 		Path:   "/attach/" + strconv.Itoa(a.port) + "/" + token,
 	}
 	call, cancel := context.WithTimeout(ctx, 10*time.Second)
