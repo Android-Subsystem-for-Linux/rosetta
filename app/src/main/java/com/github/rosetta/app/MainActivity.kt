@@ -1,7 +1,7 @@
 package com.github.rosetta.app
 
 import android.Manifest
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -10,6 +10,8 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.ContextThemeWrapper
+import android.view.LayoutInflater
 import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
@@ -18,6 +20,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.core.content.edit
 import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -31,6 +34,7 @@ import androidx.lifecycle.withResumed
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
+import com.github.rosetta.app.databinding.NotificationPermissionDialogBinding
 import com.github.rosetta.core.SupervisorService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -55,7 +59,7 @@ class MainActivity : ComponentActivity() {
     private var posture = "flat"
     private var systemInsets = Insets.NONE
     private var separatingHinge: Rect? = null
-    private var notificationPrompt: AlertDialog? = null
+    private var notificationPrompt: Dialog? = null
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -201,10 +205,10 @@ class MainActivity : ComponentActivity() {
             bridge?.focusTitle()
         }
         val failure = lateFailure
-        if (failure != null) showPageFailure(failure) else offerNotificationPermission()
+        if (failure != null) showPageFailure(failure) else offerNotificationPermission(frame.dark)
     }
 
-    private fun offerNotificationPermission() {
+    private fun offerNotificationPermission(dark: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         lifecycleScope.launch {
             lifecycle.withResumed {
@@ -219,17 +223,33 @@ class MainActivity : ComponentActivity() {
                 preferences.edit {
                     putBoolean(NOTIFICATION_PROMPT_SHOWN, true)
                 }
-                notificationPrompt = AlertDialog.Builder(this@MainActivity)
-                    .setTitle(R.string.notification_permission_title)
-                    .setMessage(R.string.notification_permission_message)
-                    .setPositiveButton(R.string.notification_permission_allow) { _, _ ->
-                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    .setNegativeButton(R.string.notification_permission_skip, null)
-                    .setOnDismissListener { notificationPrompt = null }
-                    .show()
+                showNotificationPermission(dark)
             }
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun showNotificationPermission(dark: Boolean) {
+        val night = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        val configuration = Configuration(resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+        }
+        val context = ContextThemeWrapper(this, R.style.Theme_Rosetta).apply {
+            applyOverrideConfiguration(configuration)
+        }
+        val dialog = Dialog(context, R.style.Theme_Rosetta_NotificationPermissionDialog)
+        val views = NotificationPermissionDialogBinding.inflate(LayoutInflater.from(dialog.context))
+        dialog.setTitle(R.string.notification_permission_title)
+        dialog.setContentView(views.root)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnDismissListener { notificationPrompt = null }
+        views.permissionAllow.setOnClickListener {
+            dialog.dismiss()
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        views.permissionSkip.setOnClickListener { dialog.dismiss() }
+        notificationPrompt = dialog
+        dialog.show()
     }
 
     private fun onBackStack(value: Boolean) {
