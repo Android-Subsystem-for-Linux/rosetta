@@ -1,0 +1,93 @@
+package runsc
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+	"net/url"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	runscpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/cmd/internal/adb"
+	"google.golang.org/protobuf/proto"
+)
+
+// adbBridge owns one device selection and only the reverse mapping it created.
+type adbBridge struct {
+	adb.Device
+	port int
+}
+
+func (a *adbBridge) open(ctx context.Context, hostPort int) error {
+	if err := a.Resolve(ctx); err != nil {
+		return err
+	}
+	port := hostPort
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		_, err = a.Run(ctx, "reverse", "--no-rebind", "tcp:"+strconv.Itoa(port), "tcp:"+strconv.Itoa(hostPort))
+		if err == nil {
+			a.port = port
+			return nil
+		}
+		// Only listener collisions permit choosing another port; offline/permission errors fail.
+		if !strings.Contains(err.Error(), "cannot rebind") && !strings.Contains(err.Error(), "cannot bind listener") {
+			return err
+		}
+		var random [2]byte
+		if _, randomErr := rand.Read(random[:]); randomErr != nil {
+			return randomErr
+		}
+		port = 1024 + int(binary.LittleEndian.Uint16(random[:]))%(65536-1024)
+	}
+	return err
+}
+
+func (a *adbBridge) attach(ctx context.Context, token string) error {
+	uri := url.URL{
+		Scheme: "content",
+		Host:   "com.github.rosetta.app.runsc",
+		Path:   "/attach/" + strconv.Itoa(a.port) + "/" + token,
+	}
+	call, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	arguments := []string{"shell", "-T", "content", "read", "--uri", "'" + uri.String() + "'"}
+	if a.Serial != "" {
+		arguments = append([]string{"-s", a.Serial}, arguments...)
+	}
+	command := exec.CommandContext(call, "adb", arguments...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	runErr := command.Run()
+	diagnostic := strings.TrimSpace(strings.ReplaceAll(stderr.String(), token, "<redacted>"))
+	if stdout.Len() == 0 {
+		return fmt.Errorf("设备接入无回执: %v: %s", runErr, diagnostic)
+	}
+	result := new(runscpb.AttachResult)
+	if err := proto.Unmarshal(stdout.Bytes(), result); err != nil {
+		return fmt.Errorf("设备接入回执无法解析: %w: %x: %s", err, stdout.Bytes(), diagnostic)
+	}
+	switch value := result.Result.(type) {
+	case *runscpb.AttachResult_Accepted:
+		return nil
+	case *runscpb.AttachResult_Error:
+		if value.Error == "" {
+			return fmt.Errorf("设备接入拒绝: 空错误文本")
+		}
+		return fmt.Errorf("设备接入拒绝: %s", value.Error)
+	default:
+		return fmt.Errorf("设备接入回执缺少结果")
+	}
+}
+
+func (a *adbBridge) close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := a.Run(ctx, "reverse", "--remove", "tcp:"+strconv.Itoa(a.port))
+	return err
+}

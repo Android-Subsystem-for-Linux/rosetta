@@ -12,10 +12,11 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.os.ProxyFileDescriptorCallback
 import android.util.Log
 import com.github.rosetta.core.runsc.RunscEdgeProto
 import io.grpc.Status
+import java.io.ByteArrayInputStream
+import java.io.FileNotFoundException
 import java.io.PrintWriter
 import java.io.StringWriter
 import kotlin.time.Duration
@@ -41,7 +42,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Process-owned CLI bootstrap and shared Supervisor binding; the host starts the FGS. */
+/**
+ * Process-owned CLI bootstrap, host tool download and shared Supervisor binding;
+ * the host starts the FGS. Both paths hand out pipes, so a compressed asset of the
+ * APK and the attach result travel the same way.
+ */
 class RunscEdgeProvider : ContentProvider() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
@@ -149,55 +154,65 @@ class RunscEdgeProvider : ContentProvider() {
     private class RetryBinding(message: String) : Exception(message)
 
     // Synchronous Provider boundary; validate Binder identity before entering the process scope.
-    @Suppress("TooGenericExceptionCaught")
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        require(mode == "r") { "仅支持只读接入: $mode" }
+        require(mode == "r") { "仅支持只读读取: $mode" }
+        val caller = Binder.getCallingUid()
+        check(caller == Process.myUid() || caller == SHELL_UID || caller == 0) {
+            "CLI 调用者无权限: $caller"
+        }
+        return when (uri.pathSegments.firstOrNull()) {
+            ATTACH -> attachResult(uri)
+            HOST -> hostBinary(uri)
+            else -> throw FileNotFoundException("未知路径: ${uri.path}")
+        }
+    }
+
+    // A failed attach is part of the protobuf result, never a binary stream error.
+    @Suppress("TooGenericExceptionCaught")
+    private fun attachResult(uri: Uri): ParcelFileDescriptor {
         val result = try {
-            val caller = Binder.getCallingUid()
-            check(caller == Process.myUid() || caller == SHELL_UID || caller == 0) {
-                "CLI 调用者无权限: $caller"
+            val segments = uri.pathSegments
+            require(uri.query == null && uri.fragment == null) { "引导路径不接受参数: $uri" }
+            require(segments.size == 3 && uri.path == "/$ATTACH/${segments[1]}/${segments[2]}") {
+                "非法引导路径: ${uri.path}"
             }
-            require(uri.path == ATTACH_PATH) { "未知引导路径: ${uri.path}" }
-            require(uri.queryParameterNames == setOf(PORT_PARAMETER, TOKEN_PARAMETER)) {
-                "引导参数必须为 $PORT_PARAMETER 和 $TOKEN_PARAMETER: ${uri.queryParameterNames}"
-            }
-            val rawPort = uri.getQueryParameter(PORT_PARAMETER)
-            val port = requireNotNull(rawPort?.toIntOrNull()) { "非法接入端口: $rawPort" }
-            require(port in MIN_PORT..MAX_PORT) { "非法接入端口: $rawPort" }
-            val token = uri.getQueryParameter(TOKEN_PARAMETER)
-            require(!token.isNullOrEmpty()) { "缺少接入令牌" }
-            runBlocking(scope.coroutineContext) { attach(port, token) }
+            val port = requireNotNull(segments[1].toIntOrNull()) { "非法接入端口: ${segments[1]}" }
+            require(port in MIN_PORT..MAX_PORT) { "非法接入端口: ${segments[1]}" }
+            runBlocking(scope.coroutineContext) { attach(port, segments[2]) }
             RunscEdgeProto.AttachResult.newBuilder()
                 .setAccepted(RunscEdgeProto.AttachAccepted.getDefaultInstance())
                 .build()
         } catch (error: Exception) {
             RunscEdgeProto.AttachResult.newBuilder().setError(errorText(error)).build()
         }
-        return IOUtils.openProxyFd(
-            application,
-            ParcelFileDescriptor.MODE_READ_ONLY,
-            BytesCallback(result.toByteArray()),
-        )
+        return IOUtils.openPipe(ByteArrayInputStream(result.toByteArray()))
+    }
+
+    // Host binaries stay compressed in the APK, so they are read as a stream and
+    // written into a fresh pipe: no cache, no shared offset, one open per download.
+    private fun hostBinary(uri: Uri): ParcelFileDescriptor {
+        val segments = uri.pathSegments
+        val platform = requireNotNull(segments.getOrNull(1)) { "非法下载路径: ${uri.path}" }
+        require(
+            PLATFORM.matches(platform) && segments.size == 3 && segments[2] == HOST_BINARY &&
+                uri.path == "/$HOST/$platform/$HOST_BINARY" && uri.query == null &&
+                uri.fragment == null,
+        ) {
+            "非法下载路径: ${uri.path}"
+        }
+        val path = "$HOST/$platform/$HOST_BINARY"
+        val asset = try {
+            application.assets.open(path)
+        } catch (error: FileNotFoundException) {
+            throw FileNotFoundException("APK 缺少 $path: ${error.message}")
+        }
+        return IOUtils.openPipe(asset)
     }
 
     private fun errorText(error: Exception): String {
         val writer = StringWriter()
         PrintWriter(writer).use { error.printStackTrace(it) }
         return writer.toString()
-    }
-
-    private class BytesCallback(private val content: ByteArray) : ProxyFileDescriptorCallback() {
-        override fun onGetSize(): Long = content.size.toLong()
-
-        override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
-            if (offset >= content.size) return 0
-            val start = offset.toInt()
-            val count = minOf(size, content.size - start)
-            System.arraycopy(content, start, data, 0, count)
-            return count
-        }
-
-        override fun onRelease() = Unit
     }
 
     private suspend fun attach(port: Int, token: String) {
@@ -254,33 +269,34 @@ class RunscEdgeProvider : ContentProvider() {
         selection: String?,
         selectionArgs: Array<out String>?,
         sortOrder: String?,
-    ): Cursor = throw UnsupportedOperationException("仅支持 attach 引导")
+    ): Cursor = throw UnsupportedOperationException("仅支持接入回执与宿主下载")
 
-    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持 attach 引导")
+    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持接入回执与宿主下载")
 
     override fun insert(uri: Uri, values: ContentValues?): Uri =
-        throw UnsupportedOperationException("仅支持 attach 引导")
+        throw UnsupportedOperationException("仅支持接入回执与宿主下载")
 
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
-        throw UnsupportedOperationException("仅支持 attach 引导")
+        throw UnsupportedOperationException("仅支持接入回执与宿主下载")
 
     override fun update(
         uri: Uri,
         values: ContentValues?,
         selection: String?,
         selectionArgs: Array<out String>?,
-    ): Int = throw UnsupportedOperationException("仅支持 attach 引导")
+    ): Int = throw UnsupportedOperationException("仅支持接入回执与宿主下载")
 
     companion object {
         private val STARTUP_TIMEOUT = 90.seconds
         private val RETRY_DELAY = 0.25.seconds
         private val RETRY_CODES =
             setOf(Status.Code.UNAVAILABLE, Status.Code.ABORTED, Status.Code.DEADLINE_EXCEEDED)
+        private val PLATFORM = Regex("[a-z0-9]+-[a-z0-9]+")
         private const val TAG = "RunscEdgeProvider"
         private const val SHELL_UID = 2000 // Process.SHELL_UID is unavailable on API26.
-        private const val ATTACH_PATH = "/attach"
-        private const val PORT_PARAMETER = "port"
-        private const val TOKEN_PARAMETER = "token"
+        private const val ATTACH = "attach"
+        private const val HOST = "host"
+        private const val HOST_BINARY = "rose"
         private const val MIN_PORT = 1
         private const val MAX_PORT = 65535
     }

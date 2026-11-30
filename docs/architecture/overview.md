@@ -10,7 +10,7 @@ guest 是容器内运行的 Linux 程序，host 是承载它的 Android 系统�
 
 ```mermaid
 flowchart TB
-    CLI["Mac runsc"] -->|gRPC| Edge["RunscEdgeProvider：CLI 接入"]
+    CLI["rose runsc"] -->|gRPC| Edge["RunscEdgeProvider：CLI 接入"]
     Docker["Mac docker CLI"] -->|"Docker API 隧道"| Eng["engine Worker：dockerd + containerd"]
     UI["App 界面"] --> Sup["Supervisor：Worker 进程树"]
     Edge -->|ISupervisor| Sup

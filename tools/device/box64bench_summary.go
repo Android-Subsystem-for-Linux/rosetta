@@ -51,7 +51,8 @@ func (b *box64Bench) run(apk string) error {
 	if b.nativeOnly {
 		return nil
 	}
-	remaining, err := exec.Command(b.runsc, "--device", b.t.serial, "list").Output()
+	argv := runscArgv(b.cli, b.t.serial, "list")
+	remaining, err := exec.Command(argv[0], argv[1:]...).Output()
 	if err != nil {
 		return fmt.Errorf("runsc list: %w", err)
 	}

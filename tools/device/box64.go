@@ -24,7 +24,7 @@ const (
 type box64Run struct {
 	Serial string            `json:"serial"`
 	Root   string            `json:"root"`   // app-private guest rootfs on the device
-	Runsc  string            `json:"runsc"`  // host CLI
+	CLI    string            `json:"cli"`    // host CLI
 	ID     string            `json:"id"`     // container prefix of this run
 	Logs   string            `json:"logs"`   // host report directory
 	Tests  map[string]string `json:"tests"`  // host test program to CTest name
@@ -146,7 +146,7 @@ func (t *tool) stageBox64(source string, tests []box64Test) (*box64Run, error) {
 	id := fmt.Sprintf("box64-%d", time.Now().Unix())
 	private := "files/" + id
 	state := &box64Run{Serial: t.serial, Root: strings.TrimSpace(home) + "/" + private,
-		Runsc: filepath.Join(t.root, "core/build/bin/runsc"), ID: id, Logs: filepath.Join(t.report, "logs"),
+		CLI: t.cli(), ID: id, Logs: filepath.Join(t.report, "logs"),
 		Tests: map[string]string{}, Source: source}
 	files, err := filepath.Glob(filepath.Join(source, "x64lib/*"))
 	if err != nil {
@@ -276,10 +276,8 @@ func box64Guest(arguments []string) error {
 	}
 	id := state.ID + "-" + strings.ToLower(strings.ReplaceAll(name, "_", "-"))
 	runsc := func(arguments ...string) *exec.Cmd {
-		if state.Serial != "" {
-			arguments = append([]string{"--device", state.Serial}, arguments...)
-		}
-		command := exec.Command(state.Runsc, arguments...)
+		argv := runscArgv(state.CLI, state.Serial, arguments...)
+		command := exec.Command(argv[0], argv[1:]...)
 		command.Env = box64Environment()
 		return command
 	}
@@ -330,10 +328,8 @@ func (t *tool) summarizeBox64(state *box64Run, tests []box64Test, junit string, 
 	for _, c := range suite.Cases {
 		passed[c.Name] = c.Failure == nil && c.Skipped == nil
 	}
-	list := exec.Command(state.Runsc, "list", "--quiet")
-	if state.Serial != "" {
-		list.Args = slices.Insert(list.Args, 1, "--device", state.Serial)
-	}
+	argv := runscArgv(state.CLI, state.Serial, "list", "--quiet")
+	list := exec.Command(argv[0], argv[1:]...)
 	containers, err := list.Output()
 	if err != nil {
 		return fmt.Errorf("runsc list: %w", err)

@@ -63,7 +63,7 @@ type upstreamRun struct {
 	bin      string
 	private  string // app-relative guest rootfs
 	root     string
-	runsc    string
+	cli      string
 	id       string
 	jobs     int
 	filter   string
@@ -113,7 +113,7 @@ func runUpstream(t *tool, arguments []string) error {
 	}
 	r.private = "files/upstream-rootfs-" + r.arch
 	r.root = "/data/user/0/" + appPackage + "/" + r.private
-	r.runsc = filepath.Join(t.root, "core/build/bin/runsc")
+	r.cli = t.cli()
 	r.id = strconv.FormatInt(time.Now().UnixNano(), 10)
 	if r.targets = set.Args(); len(r.targets) == 0 {
 		names, err := filepath.Glob(filepath.Join(r.bin, "*_test"))
@@ -205,13 +205,13 @@ func (r *upstreamRun) run() (int, error) {
 			return 0, err
 		}
 	}
-	var cli []upstreamPlan
+	var remaining []upstreamPlan
 	for _, plan := range plans {
 		if !contains(external, plan.Target) {
-			cli = append(cli, plan)
+			remaining = append(remaining, plan)
 		}
 	}
-	reports = append(reports, r.runTargets(cli)...)
+	reports = append(reports, r.runTargets(remaining)...)
 	if err := r.checkUnchanged(frozen); err != nil {
 		return 0, err
 	}
@@ -336,9 +336,9 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 			return nil, err
 		}
 	}
-	runsc, err := fileDigest(r.runsc)
+	cli, err := fileDigest(r.cli)
 	if err != nil {
-		return nil, fmt.Errorf("runsc: %w; build it with ./gradlew :core:buildRunsc", err)
+		return nil, fmt.Errorf("cli: %w; build it with ./gradlew :core:buildRose", err)
 	}
 	apk, err := r.installed(appPackage)
 	if err != nil {
@@ -361,7 +361,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	}
 	record := map[string]any{"device": r.t.serial, "arch": r.arch, "execution_policy": r.upstream.freeze(),
 		"target_policy": r.policies, "jobs": r.jobs, "gtest_filter": filter, "targets": r.targets, "kind": kind,
-		"apk": apk, "dexopt": dexopt, "runsc": runsc, "elf": elf,
+		"apk": apk, "dexopt": dexopt, "cli": cli, "elf": elf,
 		"rootfs_inputs": inputs, "api": shell("getprop", "ro.build.version.sdk"), "kernel": shell("uname", "-a"),
 		"cpus": cpus, "cpu_online": online, "page_size": 4096, "source": strings.TrimSpace(string(source)),
 		"source_diff": hex.EncodeToString(diffSum[:])}
@@ -461,7 +461,7 @@ func (r *upstreamRun) summarize(frozen map[string]any, reports []targetReport) (
 	}
 	sort.Strings(failed)
 	summary := upstreamSummary{Total: len(reports), Pass: len(reports) - len(failed), Failed: failed,
-		APK: frozen["apk"].(string), Runsc: frozen["runsc"].(string), Targets: reports, Scopes: scopes}
+		APK: frozen["apk"].(string), CLI: frozen["cli"].(string), Targets: reports, Scopes: scopes}
 	if err := writeJSON(filepath.Join(r.t.report, "summary.json"), summary); err != nil {
 		return 0, err
 	}
@@ -474,7 +474,7 @@ type upstreamSummary struct {
 	Pass    int            `json:"pass"`
 	Failed  []string       `json:"failed"`
 	APK     string         `json:"apk"`
-	Runsc   string         `json:"runsc"`
+	CLI     string         `json:"cli"`
 	Targets []targetReport `json:"targets"`
 	Scopes  any            `json:"scopes"`
 }
@@ -490,6 +490,15 @@ func fileDigest(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// validDigest reports whether value is a SHA-256 in the form fileDigest returns.
+func validDigest(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
 }
 
 func readJSON(path string, value any) error {

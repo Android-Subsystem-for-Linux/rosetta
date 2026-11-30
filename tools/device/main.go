@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -144,6 +145,20 @@ func (t *tool) path(name string) string {
 		return name
 	}
 	return filepath.Join(t.root, name)
+}
+
+// cli is the host CLI that every device command runs through.
+func (t *tool) cli() string {
+	name := "rose"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(t.root, "core/build/bin", name)
+}
+
+// runscArgv is the command line that runs one runsc command of a device.
+func runscArgv(cli, serial string, arguments ...string) []string {
+	return append([]string{cli, "--device", serial, "runsc"}, arguments...)
 }
 
 // taskset prefixes a device command with the CPU mask when one is given.

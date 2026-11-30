@@ -43,7 +43,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 | x64 | Box64 官方测试集，见 [Box64 官方测试](x64-validation.md) |
 | 性能 | 分层测量，见[测量方法](performance.md) |
 
-### Mac runsc
+### 宿主 runsc 集成测试
 
 先安装同次构建的 debug APK 与测试 APK，并在 App 数据目录准备包含 `/bin/busybox` 的 ARM64 rootfs。非 root 的 guest 用户也必须能进入根目录和 `/bin`、执行 BusyBox；可使用上游测试准备的 `files/upstream-rootfs-arm64`。以下命令从仓库根目录运行；`DEVICE_SERIAL` 为设备序列号，`ANDROID_ROOTFS` 为该 rootfs 的 Android 绝对路径：
 
@@ -53,7 +53,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 
 可用 `-run` 选取定点用例，例如 `-run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
-宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `RunscEdgeBindingTest` 会因缺少驱动参数而跳过。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
+宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `RunscEdgeBindingTest` 会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `:core:buildRose` 生成，入口以 `rose --device` 前缀调用 `runsc`。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
 
 `TestAndroidPS` 用普通 shell/fork 产生父子进程，将 `ps` 返回的 PID 与 guest 自报的 `$$`、`$!` 对照，核对表格中的 UID、父 PID、进程组和无 TTY 状态，并验证暂停/恢复时仍可查询以及容器删除后的错误。
 

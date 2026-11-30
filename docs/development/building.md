@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [质量检查](quality.md) · [上游测试](../testing/upstream-tests.md) · [术语表](../guide/glossary.md)
 
-先配置工具链和子模块，再用 Gradle 构建 APK。Mac 上的 runsc 是独立的宿主命令行程序；它连接设备，不应交叉编译成 Android 可执行文件。
+先配置工具链和子模块，再用 Gradle 构建 APK。宿主命令行 `rose` 是独立的程序；它连接设备，不应交叉编译成 Android 可执行文件。
 
 ## 环境
 
@@ -50,8 +50,8 @@ git lfs pull
 ./gradlew qualityFormat                      # 自动格式化
 ./gradlew device --args='COMMAND [flags]'    # 设备测试与诊断
 
-# Mac 程序，经 adb 连接指定设备：runsc 与 Docker API 隧道 pier，输出到 core/build/bin/
-./gradlew :core:buildRunsc :core:buildPier
+# 宿主命令行，经 adb 连接指定设备，输出到 core/build/bin/rose
+./gradlew :core:buildRose
 ```
 
 质量检查的范围见[质量检查](quality.md)，设备测试见[测试](../testing/overview.md#测试层次)，安装与设备准备见[运行指南](../guide/running.md#1-构建与安装)。`cmd package compile -m speed -f` 是请求 Android 提前编译应用字节码（dexopt）；实际编译状态受 ROM 与 debuggable 属性影响，测量时应记录状态，不假定每次请求都有同样效果。

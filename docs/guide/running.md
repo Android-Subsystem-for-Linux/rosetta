@@ -30,7 +30,7 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 
 最后一条需要返回 `4096`，当前不支持 16 KiB 页设备。页大小不是 APK 的 ELF 文件对齐要求，两者不要混淆。
 
-`DEVICE_SERIAL` 是本页示例的 shell 变量；每次 runsc 调用都显式传入 `--device`，不需要修改环境变量。设备选择规则见 [CLI 参数](../ipc/runsc-grpc.md#命令与路径)。
+`DEVICE_SERIAL` 是本页示例的 shell 变量；每次 `rose` 调用都显式传入 `--device`，不需要修改环境变量。设备选择规则见 [CLI 参数](../ipc/runsc-grpc.md#命令与路径)。
 
 ## 1. 构建与安装
 
@@ -43,8 +43,8 @@ cd rosetta
 adb -s "$DEVICE_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.rosetta.app
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
-./gradlew :core:buildRunsc :core:buildPier
-runsc=core/build/bin/runsc
+./gradlew :core:buildRose
+rose=core/build/bin/rose
 ```
 
 安装会重启应用并终止现有容器，先确认没有运行中的工作。首次安装后打开 App，使设备满足正常启动前台服务的条件。
@@ -53,7 +53,19 @@ App 的「后台运行」通知说明 Linux 容器与内置管理界面所需的
 
 Android 13 及以上在管理界面首次成功打开后介绍通知权限。点击「开启通知」再显示系统授权框；「暂时不用」或关闭说明后不再主动提示。拒绝通知权限不阻止启动前台服务，之后可从系统的应用通知设置开启。
 
-`runsc` 与 `pier` 是 **Mac 程序**，通过 adb 连接设备，不需要推送到 Android；`pier` 让 Mac 上的 `docker` CLI 使用设备的 Docker Engine，见[容器引擎](../engine/overview.md#docker-api)。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
+`rose` 是 **宿主程序**，通过 adb 连接设备，不需要推送到 Android：`rose runsc` 操作设备上的容器，`rose docker` 让本机的 `docker` CLI 使用设备的 Docker Engine，见[容器引擎](../engine/overview.md#docker-api)。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
+
+### 直接下载宿主 CLI
+
+不构建仓库也能取得与设备上 APK 同版本的 `rose`。APK 的 `assets/host/` 带全部发布平台，平台目录为 `darwin-arm64`、`linux-amd64`、`windows-amd64`：
+
+```sh
+adb -s "$DEVICE_SERIAL" shell -T content read \
+  --uri content://com.github.rosetta.app.runsc/host/darwin-arm64/rose > rose.new
+chmod +x rose.new && ./rose.new runsc --version
+```
+
+`content read` 的退出码不能证明传输完整，非空也不排除中断。先写临时文件，核对长度或 SHA-256 后再替换本机的 `rose`。Windows 保存为 `rose.exe`，用 `cmd.exe /d /c "adb ... > rose.exe"` 重定向：保留 `shell -T`，不把 stderr 合进文件。每个 APK 都带全部平台，与构建机无关；资产的组织方式见[宿主工具资产](../runtime/assets.md#宿主工具资产)。
 
 ## 2. 在设备上准备 rootfs
 
@@ -102,21 +114,21 @@ flowchart LR
 ## 4. 运行与管理
 
 ```sh
-"$runsc" --device "$DEVICE_SERIAL" run --bundle ./bundle demo
+"$rose" --device "$DEVICE_SERIAL" runsc run --bundle ./bundle demo
 ```
 
 命令等待主进程结束，转发输出，并以程序的退出码退出。这个示例结束后容器会自动删除。
 
-若要使用 `exec`、`pause` 等管理命令，先让主进程持续运行。例如把 `process.args` 改为 rootfs 中可用的长任务，再在另一个 Mac 终端设置同样的 `DEVICE_SERIAL` 与 `runsc`：
+若要使用 `exec`、`pause` 等管理命令，先让主进程持续运行。例如把 `process.args` 改为 rootfs 中可用的长任务，再在另一个终端设置同样的 `DEVICE_SERIAL` 与 `rose`：
 
 ```sh
-"$runsc" --device "$DEVICE_SERIAL" list
-"$runsc" --device "$DEVICE_SERIAL" state demo
-"$runsc" --device "$DEVICE_SERIAL" exec demo -- /bin/ls /
-"$runsc" --device "$DEVICE_SERIAL" pause demo
-"$runsc" --device "$DEVICE_SERIAL" resume demo
-"$runsc" --device "$DEVICE_SERIAL" checkpoint --leave-running --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
-"$runsc" --device "$DEVICE_SERIAL" kill demo TERM
+"$rose" --device "$DEVICE_SERIAL" runsc list
+"$rose" --device "$DEVICE_SERIAL" runsc state demo
+"$rose" --device "$DEVICE_SERIAL" runsc exec demo -- /bin/ls /
+"$rose" --device "$DEVICE_SERIAL" runsc pause demo
+"$rose" --device "$DEVICE_SERIAL" runsc resume demo
+"$rose" --device "$DEVICE_SERIAL" runsc checkpoint --leave-running --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
+"$rose" --device "$DEVICE_SERIAL" runsc kill demo TERM
 ```
 
 | 命令 | 作用 |

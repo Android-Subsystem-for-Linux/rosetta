@@ -107,7 +107,7 @@ Supervisor 进程按规范的相对资源路径索引已打开的 FD。每个名
 
 AIDL 序列化返回值时会关闭发送方提供的 ParcelFileDescriptor。Supervisor 对缓存原件调用 `dup()` 作为返回值，Binder 为接收进程安装引用同一内核文件的 FD。各 Sentry 和 executor 的映射共享同一 inode 的页缓存，guest 的每次 open 独立维护文件偏移。[Android 的返回值所有权契约](https://developer.android.com/reference/android/os/ParcelFileDescriptor#writeToParcel(android.os.Parcel,int))
 
-Supervisor 的资源代理和 RunscEdgeProvider 共用进程唯一的 AppFuse 回调 HandlerThread。`onGetSize` 返回 asset 长度，`onRead` 从 APK FD 的 `startOffset + offset` 读取，并以该 asset 的末尾为界。最终释放代理时，`onRelease` 关闭内层描述符。Supervisor 进程退出同时结束这些代理的服务，原容器可能在后续读取或缺页时遇到 I/O 错误。新的 Supervisor 按请求建立新的代理。
+Supervisor 的资源代理使用进程唯一的 AppFuse 回调 HandlerThread。`onGetSize` 返回 asset 长度，`onRead` 从 APK FD 的 `startOffset + offset` 读取，并以该 asset 的末尾为界。最终释放代理时，`onRelease` 关闭内层描述符。Supervisor 进程退出同时结束这些代理的服务，原容器可能在后续读取或缺页时遇到 I/O 错误。新的 Supervisor 按请求建立新的代理。宿主工具下载走另一条路径（见下节），不经过 AppFuse。
 
 ## 运行资源挂载
 
@@ -128,3 +128,20 @@ checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两
 ```
 
 APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验证。跨容器共享可通过对照不同 Sentry 与 Supervisor 所持资源 FD 的设备号和 inode 检查。
+
+## 宿主工具资产
+
+`assets/host/` 是与 `mnt/` 平级的宿主工具树，每个发布平台一个 `rose`：
+
+```text
+assets/host/
+├── darwin-arm64/rose
+├── linux-amd64/rose
+└── windows-amd64/rose
+```
+
+`:core:buildRoseDarwinArm64`、`:core:buildRoseLinuxAmd64`、`:core:buildRoseWindowsAmd64` 交叉编译出这些二进制（`CGO_ENABLED=0`、`-trimpath`、`-ldflags "-s -w"`、`-buildvcs=auto`），`:core:stageHostAssets` 汇集到 `core/build/generated/hostAssets`，经 AGP 的生成 assets 目录进入 APK。每个 APK 都带全部平台，与构建机无关；`rose` 的 Windows 产物在 APK 内也叫 `rose`，下载后另存为 `rose.exe`。
+
+这棵树不进入 `mnt/mainfest.json`、不进入 standalone 的 `go:embed`，也不会出现在 `/mnt/asl/`：`:core:stageRuntimeAssets` 只处理 guest 资源，宿主产物由独立任务生成。宿主二进制保持 ZIP 的默认压缩（Deflate，约为原大小的 59%），代价是 `AssetManager.openFd` 不可用。
+
+`RunscEdgeProvider` 的 `/host/<platform>/rose` 用 `AssetManager.open` 读出流，再写入一个新管道，把读端交给调用方：每次下载独立开流，没有缓存 FD、没有暂存目录，也不需要共享 inode 或 mmap。管道不适合 seek，`content read` 只顺序读到 EOF，因此没有影响；读取端提前关闭时写入端收到 `EPIPE` 并结束。`/attach/<port>/<token>` 的接入回执用同一个管道机制，两条路径都不再使用 ProxyFD。

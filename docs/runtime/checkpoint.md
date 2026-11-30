@@ -24,8 +24,8 @@ flowchart LR
 ## 命令
 
 ```sh
-runsc --device "$DEVICE_SERIAL" checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
-runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo2
+rose --device "$DEVICE_SERIAL" runsc checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
+rose --device "$DEVICE_SERIAL" runsc restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo2
 ```
 
 | 命令与选项 | 行为 |

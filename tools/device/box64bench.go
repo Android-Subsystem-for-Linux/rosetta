@@ -152,7 +152,7 @@ type box64Bench struct {
 	d             *device
 	build         string
 	private, root string
-	runsc         string
+	cli           string
 	cpus          []int
 	passes        int
 	repetitions   int
@@ -206,7 +206,7 @@ func runBox64Bench(t *tool, arguments []string) error {
 		b.sides = append(b.sides, "guest-a64", "guest-x64")
 		b.nice = 1
 	}
-	b.runsc = filepath.Join(t.root, "core/build/bin/runsc")
+	b.cli = t.cli()
 	var err error
 	if b.d, err = t.open(); err != nil {
 		return err
@@ -293,7 +293,7 @@ func (b *box64Bench) prepare() (string, error) {
 		if apk, err = (&upstreamRun{d: b.d}).installed(appPackage); err != nil {
 			return "", err
 		}
-		if identity["runsc"], err = fileDigest(b.runsc); err != nil {
+		if identity["cli"], err = fileDigest(b.cli); err != nil {
 			return "", err
 		}
 	}
@@ -389,7 +389,7 @@ func (b *box64Bench) command(side, mode string, cpu int, directory, id string) (
 		if err := writeJSON(filepath.Join(directory, "config.json"), config); err != nil {
 			return nil, err
 		}
-		return []string{b.runsc, "--device", b.t.serial, "run", "--bundle", directory, id}, nil
+		return runscArgv(b.cli, b.t.serial, "run", "--bundle", directory, id), nil
 	}
 	reference := b.d.path("reference")
 	program := []string{b.d.path("bench-a64")}
@@ -456,7 +456,8 @@ func (b *box64Bench) measure(side, mode string, cpu, repetition int) ([]map[stri
 	if err != nil {
 		if strings.HasPrefix(side, "guest") {
 			for _, operation := range [][]string{{"kill", "--all", id, "9"}, {"delete", id}} {
-				stop := exec.Command(b.runsc, append([]string{"--device", b.t.serial}, operation...)...)
+				argv := runscArgv(b.cli, b.t.serial, operation...)
+				stop := exec.Command(argv[0], argv[1:]...)
 				stop.Stdout, stop.Stderr = stderr, stderr
 				_ = stop.Run()
 			}

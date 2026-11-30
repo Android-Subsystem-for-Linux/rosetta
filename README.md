@@ -12,11 +12,11 @@
 
 ## 在 Mac 上使用 Docker
 
-连接启用了 USB 调试的手机，用 `adb devices` 查看序列号并将它赋给 `ANDROID_SERIAL`。在仓库根目录运行以下命令，让 `pier` 保持前台运行。它通过 adb 将手机的 Docker API 接到名为 `rosetta` 的 Docker context。
+连接启用了 USB 调试的手机，用 `adb devices` 查看序列号并将它赋给 `ANDROID_SERIAL`。在仓库根目录运行以下命令，让 `rose docker` 保持前台运行。它通过 adb 将手机的 Docker API 接到名为 `rosetta` 的 Docker context。
 
 ```sh
-./gradlew :core:buildPier
-core/build/bin/pier --device "$ANDROID_SERIAL"
+./gradlew :core:buildRose
+core/build/bin/rose docker
 ```
 
 另开一个终端。下面两条命令分别列出手机上的容器，并在手机上运行一个用完即删除的 Alpine 容器。
@@ -26,7 +26,7 @@ docker --context rosetta ps
 docker --context rosetta run --rm alpine uname -m
 ```
 
-已有 Compose 文件时，在项目目录运行 `docker --context rosetta compose up -d`。其中 bind mount 的源路径由手机上的引擎解析。如果你需要直接运行自己的 Linux 根文件系统和 OCI bundle，使用仓库随附的 Mac `runsc`。[Docker API 接入](docs/engine/overview.md#docker-api) · [runsc 运行指南](docs/guide/running.md)
+已有 Compose 文件时，在项目目录运行 `docker --context rosetta compose up -d`。其中 bind mount 的源路径由手机上的引擎解析。如果你需要直接运行自己的 Linux 根文件系统和 OCI bundle，使用 `rose runsc`。[Docker API 接入](docs/engine/overview.md#docker-api) · [runsc 运行指南](docs/guide/running.md)
 
 ## 容器如何执行
 
@@ -34,7 +34,7 @@ docker --context rosetta run --rm alpine uname -m
 flowchart LR
     WebView["GeckoView"] -->|"127.0.0.1:3552"| Arcane["Arcane 管理容器"]
     Arcane -->|"docker.sock"| Engine["engine Worker · dockerd + containerd"]
-    CLI["Mac Docker CLI / Compose"] -->|"pier + adb"| Engine
+    CLI["Mac Docker CLI / Compose"] -->|"rose docker + adb"| Engine
     Engine -->|"创建容器 task"| Sentry["Sentry · gVisor 用户态内核"]
     Sentry <-->|"系统调用与执行上下文"| Executor["executor · shim 指令翻译"]
     Sentry --> Files["decorfs · 文件与元数据"]

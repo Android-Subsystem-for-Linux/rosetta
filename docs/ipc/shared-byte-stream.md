@@ -12,7 +12,7 @@ flowchart LR
     C <--> R
     R --> UI["UI"]
     R --> P["Provider"]
-    P -->|"既有 gRPC"| CLI["Mac runsc"]
+    P -->|"既有 gRPC"| CLI["rose runsc"]
 ```
 
 ## 交付与读取

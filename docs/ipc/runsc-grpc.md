@@ -1,4 +1,4 @@
-# Mac runsc 与 Android 接入
+# 宿主 rose runsc 与 Android 接入
 
 [文档目录](../README.md) · [启动与控制接口](runsc-control.md) · [参数、stdio 与取消](runsc-stream.md) · [术语表](../guide/glossary.md)
 
@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    CLI["Mac runsc<br/>命令解析 / bundle / 本机 stdio"] -->|"content read：仅 attach 引导"| P
+    CLI["rose runsc<br/>命令解析 / bundle / 本机 stdio"] -->|"content read：仅 attach 引导"| P
     CLI -->|"未连接时：am start-foreground-service"| S
     CLI <-->|"gRPC · adb reverse"| P
     subgraph Phone["Android · :supervisor"]
@@ -40,27 +40,27 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / port-forward / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。Docker API 由另一个 Mac 程序 `pier` 提供，不经下面的 gRPC 接入，见[容器引擎](../engine/overview.md#docker-api)。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+宿主 CLI 是 `rose`，设备容器运行时是它的二级命令 `runsc`。公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / port-forward / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。Docker API 由 `rose docker` 提供，不经下面的 gRPC 接入，见[容器引擎](../engine/overview.md#docker-api)。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
-参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。`run`、`create` 与 `restore` 新建的容器 ID 与上游相同，只能由字母、数字和 `_+.-` 组成；带 `:` 的 ID 属于[容器引擎](../engine/overview.md)，其他命令可以用它查看引擎的容器。本项目增加 `--device` 选择 Android 设备：
+参数分三层，使用 Go 标准 `flag` 解析：`rose` 自己的全局选项（只有 `--device`）、`runsc` 的全局选项、各子命令的选项。`rose` 解析到第一个非选项参数就停止，把其余 argv 原样交给 `runsc`，因此 guest 程序自己的 `--device` 不受影响。`run`、`create` 与 `restore` 新建的容器 ID 与上游相同，只能由字母、数字和 `_+.-` 组成；带 `:` 的 ID 属于[容器引擎](../engine/overview.md)，其他命令可以用它查看引擎的容器。本项目增加 `--device` 选择 Android 设备：
 
 ```sh
-runsc spec --bundle ./bundle --rootfs /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh
-runsc --device emulator-5554 do --root /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh -c 'echo ok'
-runsc --device emulator-5554 run --bundle ./bundle demo
-runsc --device emulator-5554 create --bundle ./bundle background
-runsc --device emulator-5554 start background
-runsc --device emulator-5554 wait background
-runsc --device emulator-5554 delete background
-runsc --device emulator-5554 exec demo -- /bin/ls -l /
-runsc --device emulator-5554 kill --all demo TERM
-runsc --device emulator-5554 checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
-runsc --device emulator-5554 restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
-runsc --device emulator-5554 usage --full demo
-runsc --device emulator-5554 events --stats demo
-runsc --device emulator-5554 list --format=json
-runsc --device emulator-5554 help platforms
-runsc help run
+rose runsc spec --bundle ./bundle --rootfs /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh
+rose --device emulator-5554 runsc do --root /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh -c 'echo ok'
+rose --device emulator-5554 runsc run --bundle ./bundle demo
+rose --device emulator-5554 runsc create --bundle ./bundle background
+rose --device emulator-5554 runsc start background
+rose --device emulator-5554 runsc wait background
+rose --device emulator-5554 runsc delete background
+rose --device emulator-5554 runsc exec demo -- /bin/ls -l /
+rose --device emulator-5554 runsc kill --all demo TERM
+rose --device emulator-5554 runsc checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
+rose --device emulator-5554 runsc restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
+rose --device emulator-5554 runsc usage --full demo
+rose --device emulator-5554 runsc events --stats demo
+rose --device emulator-5554 runsc list --format=json
+rose --device emulator-5554 runsc help platforms
+rose runsc help run
 ```
 
 | 参数或规则 | 行为 |
@@ -68,10 +68,10 @@ runsc help run
 | `flags` / `--version` | 本机列出支持的全局选项，或报告 runsc 构建版本与 OCI 规范版本。源码工作树有改动时，构建版本带 `-dirty` |
 | `spec --bundle <目录> --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]` | 只在 Mac 的现有 bundle 目录创建 `config.json`，不连接设备、不覆盖已有文件；bundle 默认当前目录，rootfs 必填，cwd 默认 `/`，程序默认 `sh` |
 | `do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数…]` | 用 `spec` 的默认配置前台执行，生成临时容器 ID，沿用 `run` 的 Supervisor 接口和退出后清理。rootfs 只读，`/tmp` 可写 |
-| 全局 `--device <序列号>` | 放在子命令前，只影响这次 CLI 的 adb 连接，不进入 OCI 或 gRPC 业务消息 |
+| `rose --device <序列号>` | 放在二级命令前（`rose --device X runsc …`），只影响这次调用的 adb 连接，不进入 OCI 或 gRPC 业务消息；`rose runsc --device` 是未知选项，会被拒绝 |
 | 设备优先级 | 显式 `--device` 优先于 `ANDROID_SERIAL`；均未指定时由 adb 选择唯一设备，多设备歧义或不可用设备直接报错 |
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
-| 全局 `--network sandbox\|none` | 放在子命令前，把 `dev.gvisor.flag.network` 写入 `run`、`create`、`restore`、`do` 与 `sandboxexec` 提交的 OCI annotations；配置里已有不同取值时报错。未指定时按配置，没有时为 `sandbox`，见[容器网络](../runtime/network.md#网络模式) |
+| `runsc --network sandbox\|none` | 放在 `runsc` 之后、子命令前，把 `dev.gvisor.flag.network` 写入 `run`、`create`、`restore`、`do` 与 `sandboxexec` 提交的 OCI annotations；配置里已有不同取值时报错。未指定时按配置，没有时为 `sandbox`，见[容器网络](../runtime/network.md#网络模式) |
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
 | `sandboxexec --rootfs <Android 目录> --options <Mac 文件> [--cwd <guest 目录>] -- <guest 程序> [参数…]` | 从上游 `SandboxOptions` 启动分离容器，成功后输出一行容器 ID |
 | `create --bundle <目录> <ID>` | 读取同一 bundle 格式，创建容器但不执行 init；成功返回后 Sentry 作为命名的顶层 Worker 由 Supervisor 持有 |
@@ -102,7 +102,7 @@ runsc help run
 | `help syscalls [--format table\|csv\|json] [--os <系统>] [--arch <架构>] [--filename <Mac 文件>] <ID>` | 调用 `ISentry.syscallCompatibility()`，以表格、CSV 或 JSON 显示目标 Sentry 实际使用的 gVisor syscall 表，可按系统和架构筛选 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
 | `statefile [--list \| --get <键>] [--key <密钥>] <Mac 镜像文件>` | 本机读取 checkpoint 镜像头，参见[检查镜像](../runtime/checkpoint.md#检查镜像) |
-| 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |
+| 参数写法 | `rose --device SERIAL` / `rose --device=SERIAL` 等价，Go 风格的 `-device` 也可用；`runsc` 的布尔选项可写 `--all=false` |
 | `exec [--cwd <guest 目录>] [--env <名称=值>]… <ID> [--] <命令>` | 在容器内启动新进程，可覆盖工作目录和环境变量。ID 后的程序参数原样传递，包括程序自己的 `--device`、`--help` 和空参数 |
 | 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 在本机输出用法并退出 0。`help platforms` 与 `help syscalls` 沿用上游拼写查询设备 |
 | 参数错误 | 未知选项、错误位置、缺值或多余参数在本机报错并退出 2；运行或连接错误退出 1，guest 退出码沿原路径返回 |
@@ -148,7 +148,7 @@ Mac 从 `--options` 读取上游 `SandboxOptions`（textproto 或二进制 Proto
 
 ### port-forward
 
-`runsc port-forward <ID> 8080:80` 在 Mac 的 `127.0.0.1:8080` 监听，将每条 TCP 连接转发到该容器初始网络命名空间的 `127.0.0.1:80`。省略本机端口时使用相同的端口号，本机端口为 0 时由系统分配并打印监听地址。`runsc port-forward --stream /tmp/client.sock <ID> 80` 连接 Mac 上已有的 Unix socket，转发单条连接。
+`rose runsc port-forward <ID> 8080:80` 在 Mac 的 `127.0.0.1:8080` 监听，将每条 TCP 连接转发到该容器初始网络命名空间的 `127.0.0.1:80`。省略本机端口时使用相同的端口号，本机端口为 0 时由系统分配并打印监听地址。`rose runsc port-forward --stream /tmp/client.sock <ID> 80` 连接 Mac 上已有的 Unix socket，转发单条连接。
 
 Mac 在启动时固定 adb 设备。每条连接各用一个 gRPC 会话，数据和半关闭按原顺序传递。一端关闭写方向后，对端仍可发送数据。双方完成传输、连接出错或 CLI 结束时释放本次会话，容器 init 退出时关闭监听和活动连接。运行或暂停中的容器均可建立连接，暂停中的 guest 程序在恢复后继续处理数据。
 
@@ -180,7 +180,7 @@ Sentry 进程在报告退出码之前意外死亡时，Supervisor 在它的死�
 
 `metric-metadata` 和 `export-metrics` 查询运行或暂停容器的 Sentry，输出经 [SharedByteStream](shared-byte-stream.md) 返回。导出格式的指标名前缀默认为 `runsc_`，过滤表达式匹配加前缀前的 Prometheus 指标名。`sandbox` 标签是容器 ID，累计计数器从 Sentry 进程启动时开始记账。
 
-`runsc --device SERIAL metric-server` 默认在 Mac 的 `127.0.0.1:8080` 监听；`--listen 127.0.0.1:0` 由系统选端口，实际指标 URL 写到 stdout。服务仅接受回环 IP，在前台运行，退出时结束抓取并关闭监听。每次请求重新枚举容器，并合并同名指标的样本。`?runsc-sandbox-metrics-filter=<正则>` 与单容器导出使用相同的匹配口径。设备查询失败、抓取超时或已有抓取进行时返回 HTTP 503，不返回部分结果。不使用 Linux 状态目录，也不提供上游的宿主指标或 profiling 端点。
+`rose --device SERIAL runsc metric-server` 默认在宿主回环 `127.0.0.1:8080` 监听；`--listen 127.0.0.1:0` 由系统选端口，实际指标 URL 写到 stdout。服务仅接受回环 IP，在前台运行，退出时结束抓取并关闭监听。每次请求重新枚举容器，并合并同名指标的样本。`?runsc-sandbox-metrics-filter=<正则>` 与单容器导出使用相同的匹配口径。设备查询失败、抓取超时或已有抓取进行时返回 HTTP 503，不返回部分结果。不使用 Linux 状态目录，也不提供上游的宿主指标或 profiling 端点。
 
 ### trace
 
@@ -216,7 +216,7 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 | `core` 接入层 | Provider/manifest、会话/命令/stdio 类型；使用 core 现有 grpc-okhttp 依赖 |
 | `core` 管理层 | `ISupervisor` 与 `ISentry`；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
 | `proto` / `core/api` | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio；Provider 引导直接使用 Bundle 键值 |
-| `core/cmd/runsc` | 本机 CLI、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
+| `core/cmd/internal/runsc` | 设备运行时命令、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |
 
-测试入口见 [Mac runsc 测试](../testing/overview.md#mac-runsc)，结果见[验收结果](../results/acceptance.md)。
+测试入口见[宿主 runsc 集成测试](../testing/overview.md#宿主-runsc-集成测试)，结果见[验收结果](../results/acceptance.md)。

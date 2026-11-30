@@ -104,7 +104,7 @@ val rustFormat = tasks.register("rustFormat") {
 tasks.register<GoExec>("device") {
     group = "verification"
     description = "Run a device test: ./gradlew device --args='COMMAND [flags]'."
-    dependsOn(":core:generateGoSources", ":core:buildRunsc")
+    dependsOn(":core:generateGoSources", ":core:buildRose")
     workingDir = file("tools/device")
     args("run", ".")
     doFirst {

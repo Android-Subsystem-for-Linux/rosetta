@@ -20,6 +20,7 @@ import com.github.rosetta.core.parcel.WorkerInfo
 import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.core.runsc.RunscEdgeProto
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
@@ -108,14 +109,14 @@ class RunscEdgeBindingTest {
         fun uri(
             port: String? = null,
             token: String? = null,
-            path: String = "/attach",
+            path: String? = null,
             extra: String? = null,
         ): Uri {
-            val builder = Uri.Builder().scheme("content").authority(authority).path(path)
-            if (port != null) builder.appendQueryParameter("port", port)
-            if (token != null) builder.appendQueryParameter("token", token)
-            if (extra != null) builder.appendQueryParameter("obsolete", extra)
-            return builder.build()
+            val target =
+                path ?: "/attach" + (port?.let { "/$it" } ?: "") + (token?.let { "/$it" } ?: "")
+            return Uri.Builder().scheme("content").authority(authority).path(target)
+                .apply { if (extra != null) appendQueryParameter("obsolete", extra) }
+                .build()
         }
         val invalid = listOf(
             uri(token = "missing-port"),
@@ -123,7 +124,9 @@ class RunscEdgeBindingTest {
             uri(port = "65536", token = "bad-port"),
             uri(port = port.toString(), token = ""),
             uri(port = port.toString(), token = "extra-argument", extra = "obsolete"),
-            uri(port = port.toString(), token = "wrong-path", path = "/attach2"),
+            uri(path = "/attach2/$port/token"),
+            uri(path = "/attach//$port/token"),
+            uri(path = "/attach/$port/token/extra"),
         )
         for (uri in invalid) {
             val reply = readAttachResult(provider.openFile(uri, "r"))
@@ -136,12 +139,38 @@ class RunscEdgeBindingTest {
         }
     }
 
+    // The host tree holds CLI binaries, so nothing outside it may be addressed.
+    @Test
+    fun hostDownloadRejectsPathsOutsideTheHostTree() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val authority = "${app.packageName}.runsc"
+        val provider = withContext(Dispatchers.Main) {
+            RunscEdgeProvider().also { it.attachInfo(app, ProviderInfo()) }
+        }
+        try {
+            for (path in listOf(
+                "/host/../rose",
+                "/host/darwin-arm64",
+                "/host/darwin-arm64/other",
+                "/host/Darwin-arm64/rose",
+                "/host/darwin-arm64/rose/extra",
+            )) {
+                val uri = Uri.Builder().scheme("content").authority(authority).path(path).build()
+                val failure = runCatching { provider.openFile(uri, "r") }.exceptionOrNull()
+                assertTrue(
+                    "$path was accepted: ${failure ?: "no error"}",
+                    failure is IllegalArgumentException || failure is FileNotFoundException,
+                )
+            }
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) { provider.shutdown() }
+        }
+    }
+
     private fun attachUri(authority: String, port: Int, token: String): Uri = Uri.Builder()
         .scheme("content")
         .authority(authority)
-        .path("/attach")
-        .appendQueryParameter("port", port.toString())
-        .appendQueryParameter("token", token)
+        .path("/attach/$port/$token")
         .build()
 
     private fun readAttachResult(descriptor: ParcelFileDescriptor): RunscEdgeProto.AttachResult {

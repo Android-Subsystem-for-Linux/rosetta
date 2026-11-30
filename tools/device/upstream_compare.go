@@ -29,7 +29,7 @@ type frozenRun struct {
 	Device          string                  `json:"device"`
 	Arch            string                  `json:"arch"`
 	TestAPK         string                  `json:"test_apk"`
-	Runsc           string                  `json:"runsc"`
+	CLI             string                  `json:"cli"`
 }
 
 // runUpstreamCompare checks a formal baseline against a reference run and the historical pass
@@ -127,7 +127,7 @@ func (f frozenRun) sameTargetInputs(other frozenRun, target string) bool {
 			return false
 		}
 	}
-	return f.Device == other.Device && f.Arch == other.Arch && f.APK == other.APK && f.Runsc == other.Runsc &&
+	return f.Device == other.Device && f.Arch == other.Arch && f.APK == other.APK && f.CLI == other.CLI && validDigest(f.CLI) &&
 		f.ELF[target] != "" && f.ELF[target] == other.ELF[target] &&
 		f.TargetPolicy[target] == other.TargetPolicy[target] && reflect.DeepEqual(f.RootfsInputs, other.RootfsInputs)
 }
@@ -176,7 +176,9 @@ func (p *upstreamPolicy) verifyRun(directory string, summary upstreamSummary, fr
 		return fmt.Errorf("acceptance requires unfiltered upstream binaries")
 	case len(frozen.Targets) != len(required) || !sameSet(frozen.Targets, required) || len(frozen.ELF) != len(required):
 		return fmt.Errorf("frozen binaries do not match the required target set")
-	case summary.APK != frozen.APK || summary.Runsc != frozen.Runsc:
+	case !validDigest(frozen.CLI):
+		return fmt.Errorf("freeze.json lacks a usable CLI fingerprint")
+	case summary.APK != frozen.APK || summary.CLI != frozen.CLI:
 		return fmt.Errorf("the results belong to another installation than freeze.json")
 	}
 	var names []string

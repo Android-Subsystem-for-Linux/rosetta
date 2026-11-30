@@ -6,11 +6,11 @@
 
 ```mermaid
 sequenceDiagram
-    participant C as Mac runsc · gRPC server
+    participant C as 宿主 rose runsc · gRPC server
     participant P as workers Provider · gRPC client
     participant A as Android AMS
     participant S as SupervisorService
-    C->>P: content read /attach?port&token，正常一次
+    C->>P: content read /attach/<port>/<token>，正常一次
     P-->>C: AttachResult{accepted}，pb 字节流
     P->>C: Attach，metadata 认证
     alt 已持有有效 Supervisor Binder
@@ -41,16 +41,16 @@ sequenceDiagram
 
 ## content 入口
 
-唯一路径为 `/attach`，`mode` 必须为 `r`。端口与令牌走 URI query；`openFile` 用 `StorageManager.openProxyFileDescriptor` 返回只读代理文件描述符，回调由 Supervisor 进程与资源代理共用的 HandlerThread 执行，底层是序列化后的 `AttachResult` 字节数组。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。
+唯一路径为 `/attach/<端口>/<令牌>`，`mode` 必须为 `r`。`openFile` 把序列化后的 `AttachResult` 写进一个新管道，返回读端；CLI 顺序读到 EOF 后反序列化。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。路径必须是规范形式：段数、端口与令牌的顺序，以及 `uri.path` 本身都要与约定一致，因此 `/attach//1/t`、`/attach/1/t/` 这类省略空段的写法会被拒绝；query 与 fragment 一律不接受。
 
 | 方向 | 项目 | 类型 | 含义 |
 |---|---|---|---|
-| URI query | port | 十进制整数，范围 1～65535 | Android 端专用 reverse 端口 |
-| URI query | token | 非空随机认证令牌 | 本次 CLI 的 gRPC 认证令牌 |
+| 路径段 | port | 十进制整数，范围 1～65535 | Android 端专用 reverse 端口 |
+| 路径段 | token | 非空随机认证令牌 | 本次 CLI 的 gRPC 认证令牌 |
 | 回执 oneof | accepted | `AttachAccepted` 空消息 | Provider 已接受本次 gRPC 接入 |
 | 回执 oneof | error | Protobuf string | 完整 Java 异常文本，含消息与堆栈 |
 
-Mac 使用 `adb shell -T content read --uri 'content://com.github.rosetta.app.runsc/attach?port=<端口>&token=<令牌>'`，URI 用单引号包住，避免设备 shell 把 `&` 拆成命令。Provider 校验路径、query 键集合、端口范围和非空令牌；`openFile` 返回以序列化字节数组为后端的只读代理 FD，CLI 读到 EOF 后反序列化。`content` 命令在 Provider 抛异常时仍退出 0，成功与否只看 stdout 是否为一个合法 `AttachResult`：oneof 未设置、空回执或无法解析都不能当成成功；stderr 只作诊断，错误信息不输出令牌。
+Mac 使用 `adb shell -T content read --uri 'content://com.github.rosetta.app.runsc/attach/<端口>/<令牌>'`。Provider 校验调用者 UID、路径规范形式、端口范围和非空令牌；`openFile` 通过管道交付回执，CLI 读到 EOF 后反序列化。`content` 命令在 Provider 抛异常时仍退出 0，成功与否只看 stdout 是否为一个合法 `AttachResult`：oneof 未设置、空回执或无法解析都不能当成成功；stderr 只作诊断，错误信息不输出令牌。
 
 accepted 后由 gRPC 推进全部启动流程，不再轮询 content。非法参数、非法回执和明确拒绝直接失败；不通过忽略错误进入业务阶段。
 

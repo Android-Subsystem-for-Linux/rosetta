@@ -23,12 +23,12 @@ func runRunscTests(t *tool, arguments []string) error {
 		return err
 	}
 	defer log.Close()
-	command := t.command("core", "go", "test", "./cmd/runsc", "-run", *filter, "-count=1", "-timeout=10m", "-v")
+	command := t.command("core", "go", "test", "./cmd/internal/runsc", "-run", *filter, "-count=1", "-timeout=10m", "-v")
 	command.Env = append(os.Environ(),
 		"CGO_ENABLED=0",
-		"RUNSC_ANDROID_DEVICE="+t.serial,
-		"RUNSC_ANDROID_CLI="+filepath.Join(t.root, "core/build/bin/runsc"),
-		"RUNSC_ANDROID_ROOTFS="+*rootfs,
+		"ROSE_ANDROID_DEVICE="+t.serial,
+		"ROSE_ANDROID_CLI="+t.cli(),
+		"ROSE_ANDROID_ROOTFS="+*rootfs,
 	)
 	output := io.MultiWriter(log, os.Stdout)
 	command.Stdout, command.Stderr = output, output

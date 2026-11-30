@@ -172,7 +172,7 @@ func (r *upstreamRun) runCLI(target, label string, arguments []string, deadline 
 	}
 	digest, _ := fileDigest(config)
 	relative, _ := filepath.Rel(r.t.report, config)
-	command := []string{r.runsc, "--device", r.t.serial, "run", "--bundle", bundle, id}
+	command := runscArgv(r.cli, r.t.serial, "run", "--bundle", bundle, id)
 	report := runReport{Label: label, Command: command, ContainerID: id, Config: relative, ConfigSHA256: digest}
 	log := filepath.Join(directory, "output.log")
 	rc, message := r.execute(command, log, filepath.Join(directory, "stderr.log"), deadline)
@@ -183,7 +183,8 @@ func (r *upstreamRun) runCLI(target, label string, arguments []string, deadline 
 			return runReport{}, "", err
 		}
 		for _, operation := range [][]string{{"kill", "--all", id, "9"}, {"delete", id}} {
-			stop := exec.Command(r.runsc, append([]string{"--device", r.t.serial}, operation...)...)
+			argv := runscArgv(r.cli, r.t.serial, operation...)
+			stop := exec.Command(argv[0], argv[1:]...)
 			stop.Stdout, stop.Stderr = cleanup, cleanup
 			if err := stop.Start(); err == nil {
 				waitUntil(stop, time.Now().Add(20*time.Second))

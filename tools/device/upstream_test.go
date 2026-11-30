@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -87,7 +88,7 @@ func TestComparisonProtectsBodiesOfFailedTargets(t *testing.T) {
 
 func TestSingleTargetRunUsesTheSameArtifacts(t *testing.T) {
 	full := frozenRun{
-		Device: "phone", Arch: "arm64", APK: "app", TestAPK: "instrumentation", Runsc: "cli",
+		Device: "phone", Arch: "arm64", APK: "app", TestAPK: "instrumentation", CLI: strings.Repeat("a", 64),
 		ELF:          map[string]string{"ordinary": "one", "fixture": "two"},
 		TargetPolicy: map[string]targetPolicy{"ordinary": {OneSandbox: true}, "fixture": {OneSandbox: false}},
 	}
@@ -99,5 +100,22 @@ func TestSingleTargetRunUsesTheSameArtifacts(t *testing.T) {
 	single.APK = "different"
 	if full.sameTargetInputs(single, "ordinary") {
 		t.Fatal("accepted a single run from another product APK")
+	}
+}
+
+// The runsc-era reports have no cli fingerprint; an empty string used to compare equal.
+func TestReportsWithoutCLIFingerprintAreRejected(t *testing.T) {
+	full := frozenRun{
+		Device: "phone", Arch: "arm64", APK: "app", CLI: strings.Repeat("a", 64),
+		ELF:          map[string]string{"ordinary": "one"},
+		TargetPolicy: map[string]targetPolicy{"ordinary": {OneSandbox: true}},
+	}
+	old := full
+	old.CLI = ""
+	if full.sameTargetInputs(old, "ordinary") {
+		t.Fatal("a report without a cli fingerprint was accepted")
+	}
+	if !full.sameTargetInputs(full, "ordinary") {
+		t.Fatal("identical inputs were rejected")
 	}
 }

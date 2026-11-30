@@ -162,7 +162,7 @@ func (b *a64bench) prepare(apk string, install, staged bool) (map[string]any, er
 		return nil, err
 	}
 	elf, _ := fileDigest(b.elf)
-	runsc, err := fileDigest(filepath.Join(b.t.root, "core/build/bin/runsc"))
+	cli, err := fileDigest(b.t.cli())
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +172,7 @@ func (b *a64bench) prepare(apk string, install, staged bool) (map[string]any, er
 	dump, _ := b.shell("dumpsys", "package", appPackage)
 	return map[string]any{"device": b.t.serial, "model": model, "soc": soc, "sdk": sdk, "apk_sha256": installed,
 		"debuggable": strings.Contains(dump, "DEBUGGABLE"), "rootfs_staged_earlier": staged,
-		"elf_sha256": elf, "runsc_sha256": runsc}, nil
+		"elf_sha256": elf, "cli_sha256": cli}, nil
 }
 
 // guest runs a64bench in a container of the installed APK and returns its standard output.
@@ -187,7 +187,8 @@ func (b *a64bench) guest(argv []string) (string, error) {
 	if err := writeJSON(filepath.Join(bundle, "config.json"), config); err != nil {
 		return "", err
 	}
-	command := exec.Command(filepath.Join(b.t.root, "core/build/bin/runsc"), "--device", b.t.serial, "run", "--bundle", bundle, id)
+	line := runscArgv(b.t.cli(), b.t.serial, "run", "--bundle", bundle, id)
+	command := exec.Command(line[0], line[1:]...)
 	var stderr strings.Builder
 	command.Stderr = &stderr
 	out, err := command.Output()

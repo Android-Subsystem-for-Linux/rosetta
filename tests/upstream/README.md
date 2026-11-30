@@ -26,7 +26,7 @@ adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
 
 `upstream-compare` 先核对两轮的实际分片、截止时间和固定 release 策略，并要求原 ELF 与 rootfs 输入指纹一致，再以 `-reference-run` 指定的上一轮完整结果为参考，逐 target、shard、GTest body 检查零回退。body 通过集合是 `completed-failed`，所以参考目标或 shard 已失败时，其中原先通过的 body 也不能回退；参考中已通过但本轮未计划执行的覆盖同样不通过。另按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)检查目标，并要求至少 229 项通过；不满足时以非零退出。
 
-runsc 是 Mac 本机程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。运行器在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
+`rose runsc` 是宿主程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。运行器在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
 
 设备规则（清数据、安装时机、前台条件）见[测试](../../docs/testing/overview.md#设备规则)。
 
@@ -40,7 +40,7 @@ runsc 是 Mac 本机程序，通过指定 serial 的 adb content/反向 gRPC 隧
 flowchart LR
     Input["原 ELF / libs / aux<br/>App 私有测试 rootfs"] --> Fixture["一次 instrumentation<br/>PTY / UDS / connector / FIFO"]
     Fixture --> Reclaim["回收夹具与容器"]
-    Reclaim --> CLI["Mac runsc / Provider / AIDL<br/>其他目标 Jobs2"]
+    Reclaim --> CLI["rose runsc / Provider / AIDL<br/>其他目标 Jobs2"]
     CLI --> Results["freeze.json / summary.json<br/>逐子项输出与原 OCI 输入"]
 ```
 
@@ -52,7 +52,7 @@ flowchart LR
 
 原 arm64 ELF 明确没有链接测试项时仍运行原入口，以 `empty_compiled_target` 单列原退出结果，不宣称 x86 能力。原程序在最后一个测试 body 主动成功退出的路径以启动记录和原退出码核对；其他子项必须有结束记录，断言失败不能覆盖为成功。stdout/stderr 分开保存。
 
-`freeze.json` 绑定实际安装 APK/测试 APK、runsc、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整目标集与历史 231、240、250 及上一冻结 252 通过集合逐项比较，至少 229 项通过且零回退。
+`freeze.json` 绑定实际安装 APK/测试 APK、`cli`（宿主 CLI 的 SHA-256）、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整目标集与历史 231、240、250 及上一冻结 252 通过集合逐项比较，至少 229 项通过且零回退。
 
 隔离、夹具和验收细节见[测试接入](../../docs/testing/upstream-tests.md)、[内核装配](../../docs/runtime/kernel-capabilities.md)和[统一验收](../../docs/testing/validation.md)。产品使用 [decorfs 只读资源目录](../../docs/runtime/assets.md)，原 Linux 测试件由测试 rootfs 提供。部署卸载重装，不迁移旧 DB。
 

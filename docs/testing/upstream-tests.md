@@ -27,9 +27,9 @@
 
 运行前的发现阶段冻结完整原始 GTest 索引；禁用子项仍占据索引位置，选取上游分片后才排除不执行的 body。每次正式分片从获得执行许可开始计时，并在该预算内重新枚举、核对清单、创建与执行容器、收集输出及回收。隔离目标的同一分片内按原 Go 运行器顺序执行子项；最多两个分片并发，排队不消耗预算。
 
-`freeze.json` 冻结源码指纹和每目标策略，`logs/<target>/plan.json` 冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`upstream-compare` 核对两轮证据、完整原 ELF 清单、安装身份及历史通过集合，要求两轮原 ELF 与 rootfs 输入指纹一致，并通过强制的 `-reference-run` 逐 target、shard、GTest body 检查零回退；body 通过集合为 `completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。
+`freeze.json` 冻结源码指纹、宿主 CLI 指纹（`cli`，SHA-256）和每目标策略，`logs/<target>/plan.json` 冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`upstream-compare` 核对两轮证据、完整原 ELF 清单、安装身份（APK 与 `cli`）及历史通过集合，缺少有效 CLI 指纹的旧格式报告不会被当成同一产物，要求两轮原 ELF 与 rootfs 输入指纹一致，并通过强制的 `-reference-run` 逐 target、shard、GTest body 检查零回退；body 通过集合为 `completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。
 
-设备全量并发时未通过的目标，可以在同一设备、同一安装产物上单跑整个目标。单跑完成原定的全部分片和子项，并在各自原时限内通过，即计入该轮的验收通过集合。将单跑报告存到全量结果的 `single-runs/<目标名>/`。比较器核对目标 ELF、rootfs 输入、参与执行的 APK、runsc 和分片清单，分别输出原始通过数与验收通过数。参考轮也读取它自己的单跑记录。
+设备全量并发时未通过的目标，可以在同一设备、同一安装产物上单跑整个目标。单跑完成原定的全部分片和子项，并在各自原时限内通过，即计入该轮的验收通过集合。将单跑报告存到全量结果的 `single-runs/<目标名>/`。比较器核对目标 ELF、rootfs 输入、参与执行的 APK、`cli` 和分片清单，分别输出原始通过数与验收通过数。参考轮也读取它自己的单跑记录。
 
 它拒绝旧统一 600 秒结果、缺失目标或分片、重置预算或被覆盖的上游配置；运行器不提供覆盖上游时限的参数。历史成绩保留原始计时口径，不能仅改报告字段冒充新验收。
 
@@ -55,7 +55,7 @@ flowchart TB
     Input["固定 release / ELF 指纹<br/>OCI 输入与子项清单"] --> Fixtures["先运行宿主夹具与隔离目标<br/>一次 Android instrumentation"]
     Fixtures --> SDK["真实 App UID / SELinux 域<br/>公开 AIDL；隔离目标每子项新 Kernel"]
     SDK --> Done["全部容器 / FD / helper 回收"]
-    Done --> CLI["其他目标经 Mac runsc / Provider / AIDL<br/>原产品执行链"]
+    Done --> CLI["其他目标经 rose runsc / Provider / AIDL<br/>原产品执行链"]
     CLI --> Report["逐子项日志 / 退出码 / 覆盖集合<br/>目标汇总与同产物 baseline"]
 ```
 

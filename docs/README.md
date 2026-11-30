@@ -41,7 +41,7 @@ flowchart TB
 | 主题 | 文档 |
 |---|---|
 | Worker | [角色与 Factory](workers/roles.md) · [管理与身份](workers/management.md) · [生命周期](workers/lifecycle.md) · [空闲 executor 复用](workers/executor-pool.md) |
-| Mac 命令行 | [接入总览](ipc/runsc-grpc.md) · [启动与重绑](ipc/runsc-control.md) · [参数、stdio 与取消](ipc/runsc-stream.md) |
+| 宿主命令行 `rose` | [接入总览](ipc/runsc-grpc.md) · [启动与重绑](ipc/runsc-control.md) · [参数、stdio 与取消](ipc/runsc-stream.md) |
 | 跨语言与 Binder | [Binder 接口](ipc/binder.md) · [Kotlin ↔ Go](ipc/native-bindings.md) · [Executor 引导](ipc/executor-bootstrap.md) · [共享内存字节流](ipc/shared-byte-stream.md) |
 | Sentry ↔ executor | [执行端信号](ipc/executor-signals.md) · [执行端 D-Bus 控制](ipc/executor-control.md) · [映射 FD 协议](ipc/mapping-files.md) · [闲置 FD 缓存](ipc/mapping-cache.md) |
 
