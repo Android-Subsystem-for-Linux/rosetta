@@ -6,7 +6,7 @@ struct Sentry {
 
 #[zbus::interface(name = "com.github.rosetta.SentryControl")]
 impl Sentry {
-    fn resource_pressure_changed(&self, soft_limit: u32, open_count: u32, reserve: u32) {
+    fn fd_snapshot(&self, soft_limit: u32, open_count: u32, reserve: u32) {
         self.reports
             .lock()
             .unwrap()
@@ -73,7 +73,7 @@ impl Fixture {
                 .call_method(
                     None::<&str>,
                     "/com/github/rosetta/Executor",
-                    Some("com.github.rosetta.MappingControl"),
+                    Some("com.github.rosetta.ExecutorControl"),
                     "FilesUpdated",
                     &body,
                 )

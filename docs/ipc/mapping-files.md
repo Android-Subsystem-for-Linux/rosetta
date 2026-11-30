@@ -58,7 +58,7 @@ executor 固定映射前检查文件的页大小。Linux 的 hugetlbfs inode 块
 
 ## FilesUpdated 参数
 
-Sentry → executor，使用 `/com/github/rosetta/Executor` 的 `com.github.rosetta.MappingControl`。
+Sentry → executor，使用 `/com/github/rosetta/Executor` 的 `com.github.rosetta.ExecutorControl`。
 
 | 输入参数 | 类型 | 含义 |
 |---|---|---|

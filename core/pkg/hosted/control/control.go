@@ -20,7 +20,7 @@ import (
 
 const (
 	objectPath       = dbus.ObjectPath("/com/github/rosetta/Executor")
-	mappingInterface = "com.github.rosetta.MappingControl"
+	executorInterface = "com.github.rosetta.ExecutorControl"
 	callTimeout      = 5 * time.Second
 	sentryPath       = dbus.ObjectPath("/com/github/rosetta/Sentry")
 	sentryInterface  = "com.github.rosetta.SentryControl"
@@ -32,13 +32,13 @@ type Client struct {
 	socket         net.Conn
 	opened         bool
 	closed         bool
-	pressureWake   chan struct{}
-	latestPressure *Pressure
+	snapshotWake   chan struct{}
+	latestSnapshot *Snapshot
 }
 
-// Pressure is the latest received FD snapshot. D-Bus carries its three fields
+// Snapshot is the latest received FD snapshot. D-Bus carries its three fields
 // as native uint32 arguments; it is not a separately encoded message.
-type Pressure struct {
+type Snapshot struct {
 	SoftLimit uint32
 	OpenCount uint32
 	Reserve   uint32
@@ -46,14 +46,14 @@ type Pressure struct {
 
 // The reverse RPC acknowledges only receipt. It must never acquire the
 // mapping mutex, publish FilesUpdated, or wait for the budget to be applied.
-func (c *Client) resourcePressureChanged(softLimit, openCount, reserve uint32) *dbus.Error {
+func (c *Client) fdSnapshot(softLimit, openCount, reserve uint32) *dbus.Error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return dbus.MakeFailedError(dbus.ErrClosed)
 	}
 	if softLimit > 1<<31-1 || openCount > 1<<31-1 || reserve == 0 || reserve > 1<<31-1 {
-		return dbus.MakeFailedError(fmt.Errorf("executor control: invalid resource pressure"))
+		return dbus.MakeFailedError(fmt.Errorf("executor control: invalid FD snapshot"))
 	}
 	// Reply writes also need a fresh deadline after a long idle period. The
 	// connection is duplex; an expired earlier FilesUpdated deadline cannot be
@@ -61,40 +61,40 @@ func (c *Client) resourcePressureChanged(softLimit, openCount, reserve uint32) *
 	if err := c.socket.SetWriteDeadline(time.Now().Add(callTimeout)); err != nil {
 		return dbus.MakeFailedError(err)
 	}
-	c.latestPressure = &Pressure{SoftLimit: softLimit, OpenCount: openCount, Reserve: reserve}
+	c.latestSnapshot = &Snapshot{SoftLimit: softLimit, OpenCount: openCount, Reserve: reserve}
 	select {
-	case c.pressureWake <- struct{}{}:
+	case c.snapshotWake <- struct{}{}:
 	default:
 	}
 	return nil
 }
 
-func (c *Client) PressureChanged() <-chan struct{} {
+func (c *Client) SnapshotChanged() <-chan struct{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.pressureWake
+	return c.snapshotWake
 }
 
-// TakePressure coalesces notifications in a single latest-value mailbox.
+// TakeSnapshot coalesces notifications in a single latest-value mailbox.
 // The returned message is immutable; applying it belongs to the mapping owner.
-func (c *Client) TakePressure() *Pressure {
+func (c *Client) TakeSnapshot() *Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	pressure := c.latestPressure
-	c.latestPressure = nil
-	return pressure
+	snapshot := c.latestSnapshot
+	c.latestSnapshot = nil
+	return snapshot
 }
 
-// WaitInitialPressure receives the executor's initial push; no query RPC is sent.
-func (c *Client) WaitInitialPressure(ctx context.Context) (*Pressure, error) {
+// WaitSnapshot receives the executor's initial push; no query RPC is sent.
+func (c *Client) WaitSnapshot(ctx context.Context) (*Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	for {
-		if pressure := c.TakePressure(); pressure != nil {
-			return pressure, nil
+		if snapshot := c.TakeSnapshot(); snapshot != nil {
+			return snapshot, nil
 		}
 		select {
-		case <-c.PressureChanged():
+		case <-c.SnapshotChanged():
 		case <-c.Done():
 			return nil, dbus.ErrClosed
 		case <-ctx.Done():
@@ -123,12 +123,12 @@ func (c *Client) OpenFD(fd int) error {
 		return fmt.Errorf("executor control: 已打开或关闭")
 	}
 	c.opened, c.socket = true, stream
-	c.pressureWake = make(chan struct{}, 1)
+	c.snapshotWake = make(chan struct{}, 1)
 	c.mu.Unlock()
 	_ = stream.SetDeadline(time.Now().Add(callTimeout))
 	connection, err := dbus.DialUnix(stream.(*net.UnixConn))
 	if err == nil {
-		err = connection.ExportMethodTable(map[string]any{"ResourcePressureChanged": c.resourcePressureChanged}, sentryPath, sentryInterface)
+		err = connection.ExportMethodTable(map[string]any{"FdSnapshot": c.fdSnapshot}, sentryPath, sentryInterface)
 	}
 	if err == nil {
 		err = connection.Auth([]dbus.Auth{dbus.AuthExternal(strconv.Itoa(os.Getuid()))})
@@ -168,7 +168,7 @@ func (c *Client) Close() error {
 	c.closed = true
 	connection, socket := c.connection, c.socket
 	c.connection, c.socket = nil, nil
-	c.latestPressure = nil
+	c.latestSnapshot = nil
 	c.mu.Unlock()
 	if connection != nil {
 		return connection.Close()
@@ -207,7 +207,7 @@ func (c *Client) FilesUpdated(ctx context.Context, update *files.Update) (uint64
 		Type: dbus.TypeMethodCall,
 		Headers: map[dbus.HeaderField]dbus.Variant{
 			dbus.FieldPath:      dbus.MakeVariant(objectPath),
-			dbus.FieldInterface: dbus.MakeVariant(mappingInterface),
+			dbus.FieldInterface: dbus.MakeVariant(executorInterface),
 			dbus.FieldMember:    dbus.MakeVariant("FilesUpdated"),
 			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(body...)),
 		},

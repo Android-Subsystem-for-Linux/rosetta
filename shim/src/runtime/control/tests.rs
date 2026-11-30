@@ -21,7 +21,7 @@ struct Sentry {
 
 #[zbus::interface(name = "com.github.rosetta.SentryControl")]
 impl Sentry {
-    async fn resource_pressure_changed(
+    async fn fd_snapshot(
         &self,
         soft_limit: u32,
         open_count: u32,

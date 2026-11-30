@@ -41,7 +41,7 @@ func (p probe) mappingReply(input io.Writer, output <-chan string, command, expe
 }
 
 func (p probe) mapping(client *control.Client, input io.Writer, output <-chan string, outOfSync bool) error {
-	usage, err := client.WaitInitialPressure(context.Background())
+	usage, err := client.WaitSnapshot(context.Background())
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func (p probe) mapping(client *control.Client, input io.Writer, output <-chan st
 		}
 	}
 	if outOfSync {
-		if _, err := client.WaitInitialPressure(context.Background()); err == nil {
+		if _, err := client.WaitSnapshot(context.Background()); err == nil {
 			return errors.New("closed connection returned pressure")
 		}
 	} else if err := p.pressure(client, input, output, usage); err != nil {
@@ -153,24 +153,24 @@ func (p probe) mapping(client *control.Client, input io.Writer, output <-chan st
 
 // This mutex represents the mapping owner: notification receipt must complete
 // even while it is held and FilesUpdated is performing the opposite RPC.
-func (p probe) pressure(client *control.Client, input io.Writer, output <-chan string, initial *control.Pressure) error {
+func (p probe) pressure(client *control.Client, input io.Writer, output <-chan string, initial *control.Snapshot) error {
 	var mappingMu sync.Mutex
 	mappingMu.Lock()
 	defer mappingMu.Unlock()
 	// The old FilesUpdated transport deadline has expired before the next push.
 	time.Sleep(6 * time.Second)
-	if pressure := client.TakePressure(); pressure != nil {
+	if pressure := client.TakeSnapshot(); pressure != nil {
 		return fmt.Errorf("stable process sent unsolicited periodic pressure: %v", pressure)
 	}
-	wait := func(accept func(*control.Pressure) bool) (*control.Pressure, error) {
+	wait := func(accept func(*control.Snapshot) bool) (*control.Snapshot, error) {
 		timer := time.NewTimer(45 * time.Second)
 		defer timer.Stop()
 		for {
-			if pressure := client.TakePressure(); pressure != nil && accept(pressure) {
+			if pressure := client.TakeSnapshot(); pressure != nil && accept(pressure) {
 				return pressure, nil
 			}
 			select {
-			case <-client.PressureChanged():
+			case <-client.SnapshotChanged():
 			case <-client.Done():
 				return nil, errors.New("pressure connection closed")
 			case <-timer.C:
@@ -182,7 +182,7 @@ func (p probe) pressure(client *control.Client, input io.Writer, output <-chan s
 	if err := p.mappingReply(input, output, "LIMIT 512", "LIMITED"); err != nil {
 		return err
 	}
-	limited, err := wait(func(frame *control.Pressure) bool { return frame.SoftLimit == 512 })
+	limited, err := wait(func(frame *control.Snapshot) bool { return frame.SoftLimit == 512 })
 	if err != nil {
 		return err
 	}
@@ -192,7 +192,7 @@ func (p probe) pressure(client *control.Client, input io.Writer, output <-chan s
 	if err := p.mappingReply(input, output, "FDS 128", "FDS 128"); err != nil {
 		return err
 	}
-	_, err = wait(func(frame *control.Pressure) bool {
+	_, err = wait(func(frame *control.Snapshot) bool {
 		return frame.OpenCount >= limited.OpenCount+128
 	})
 	if err != nil {
@@ -203,7 +203,7 @@ func (p probe) pressure(client *control.Client, input io.Writer, output <-chan s
 	if err := p.mappingReply(input, output, "FILL", "FILLED"); err != nil {
 		return err
 	}
-	full, err := wait(func(frame *control.Pressure) bool { return frame.OpenCount >= frame.SoftLimit })
+	full, err := wait(func(frame *control.Snapshot) bool { return frame.OpenCount >= frame.SoftLimit })
 	if err != nil {
 		return err
 	}
@@ -216,14 +216,14 @@ func (p probe) pressure(client *control.Client, input io.Writer, output <-chan s
 	if err := p.mappingReply(input, output, "LIMIT 0", "LIMITED"); err != nil {
 		return err
 	}
-	if _, err := wait(func(frame *control.Pressure) bool { return frame.SoftLimit == 0 }); err != nil {
+	if _, err := wait(func(frame *control.Snapshot) bool { return frame.SoftLimit == 0 }); err != nil {
 		return err
 	}
 	started = time.Now()
 	if err := p.mappingReply(input, output, "RESTORE", "RESTORED"); err != nil {
 		return err
 	}
-	_, err = wait(func(frame *control.Pressure) bool {
+	_, err = wait(func(frame *control.Snapshot) bool {
 		return frame.SoftLimit == initial.SoftLimit && frame.OpenCount < full.OpenCount
 	})
 	if err != nil {

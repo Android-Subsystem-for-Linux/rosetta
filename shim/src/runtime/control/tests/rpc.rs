@@ -53,7 +53,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
                     .call_method(
                         None::<&str>,
                         "/com/github/rosetta/Executor",
-                        Some("com.github.rosetta.MappingControl"),
+                        Some("com.github.rosetta.ExecutorControl"),
                         "FilesUpdated",
                         &body,
                     )
@@ -83,7 +83,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
                 .call_method(
                     None::<&str>,
                     "/com/github/rosetta/Executor",
-                    Some("com.github.rosetta.MappingControl"),
+                    Some("com.github.rosetta.ExecutorControl"),
                     "FilesUpdated",
                     &bad,
                 )
@@ -105,7 +105,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
                 .call_method(
                     None::<&str>,
                     "/com/github/rosetta/Executor",
-                    Some("com.github.rosetta.MappingControl"),
+                    Some("com.github.rosetta.ExecutorControl"),
                     "FilesUpdated",
                     &retire,
                 )

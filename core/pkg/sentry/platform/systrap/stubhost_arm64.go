@@ -509,7 +509,7 @@ func (h *stubSession) reclaimFiles() {
 			return
 		case <-h.reclaimWake:
 		case <-age.C:
-		case <-h.attachment.PressureChanged():
+		case <-h.attachment.SnapshotChanged():
 		}
 		h.subprocess.syscallThreadMu.Lock()
 		if h.alive() {

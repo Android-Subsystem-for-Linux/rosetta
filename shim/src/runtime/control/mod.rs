@@ -1,7 +1,7 @@
 //! executor 的 P2P 控制服务。连接与监测属于同一次服务任务。
 #![forbid(unsafe_code)]
 
-mod mapping;
+mod executor;
 mod pressure;
 
 use super::files::Table;
@@ -48,7 +48,7 @@ impl ControlServer {
                 .max_queued(const { NonZeroUsize::new(32).unwrap() })
                 .serve_at(
                     "/com/github/rosetta/Executor",
-                    mapping::MappingControl::new(mappings, wake),
+                    executor::ExecutorControl::new(mappings, wake),
                 );
         // 运行在调用方 zruntime::block_on 的线程上：连接、定时器与监测共用这个运行时。
         Ok(async move {

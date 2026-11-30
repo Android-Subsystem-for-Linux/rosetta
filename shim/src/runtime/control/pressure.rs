@@ -87,7 +87,7 @@ impl PressureMonitor {
             None::<&str>,
             "/com/github/rosetta/Sentry",
             Some("com.github.rosetta.SentryControl"),
-            "ResourcePressureChanged",
+            "FdSnapshot",
             &body,
         );
         let reply = runtime

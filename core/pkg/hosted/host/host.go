@@ -214,7 +214,7 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	if err := client.OpenFD(fd); err != nil {
 		return nil, err
 	}
-	usage, err := client.WaitInitialPressure(ctx)
+	usage, err := client.WaitSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -383,10 +383,10 @@ func (a *Attachment) Unmapped(start, length uint64) { a.files.Unmap(start, lengt
 
 func (a *Attachment) NeedsReclaim() bool { return a.files.NeedsReclaim() }
 
-func (a *Attachment) PressureChanged() <-chan struct{} { return a.control.PressureChanged() }
+func (a *Attachment) SnapshotChanged() <-chan struct{} { return a.control.SnapshotChanged() }
 
 func (a *Attachment) ApplyPendingPressure() {
-	if pressure := a.control.TakePressure(); pressure != nil {
+	if pressure := a.control.TakeSnapshot(); pressure != nil {
 		a.files.SetHeadroom(uint64(pressure.SoftLimit), uint64(pressure.OpenCount), uint64(pressure.Reserve))
 	}
 }
