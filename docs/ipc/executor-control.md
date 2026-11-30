@@ -2,11 +2,12 @@
 
 [文档目录](../README.md) · [映射文件参数](mapping-files.md) · [术语表](../guide/glossary.md)
 
-同一条预连接 D-Bus P2P 连接承载双向控制：Sentry 通过 ExecutorControl 的 FilesUpdated 交付映射资源，执行端反向调用 FdSnapshot 通知进程资源压力。中断和强制终止使用[执行端信号 pipe](executor-signals.md)。
+同一条预连接 D-Bus P2P 连接承载双向控制：Sentry 通过 ExecutorControl 的 FilesUpdated 交付映射资源、SetProcessName 更新宿主进程名，执行端反向调用 FdSnapshot 通知进程资源压力。中断和强制终止使用[执行端信号 pipe](executor-signals.md)。
 
 ```mermaid
 flowchart LR
     S["Sentry · Go"] -->|"ExecutorControl.FilesUpdated<br/>导入 / 关联 / 退役"| E["executor · 执行端"]
+    S -->|"ExecutorControl.SetProcessName<br/>进程名"| E
     E -->|"SentryControl.FdSnapshot<br/>初始快照 / 显著压力变化"| S
     S -->|"成功收件回复"| E
     E -->|"确认文件更新序号"| S
@@ -15,6 +16,7 @@ flowchart LR
 | 方向 | 对象路径 | 接口 / 方法 |
 |---|---|---|
 | Sentry → 执行端 | `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl.FilesUpdated` |
+| Sentry → 执行端 | `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl.SetProcessName` |
 | 执行端 → Sentry | `/com/github/rosetta/Sentry` | `com.github.rosetta.SentryControl.FdSnapshot` |
 
 两端复用原 Unix socketpair、EXTERNAL 认证与 UNIX_FD 协商，不依赖总线 daemon。接口生命周期与原控制连接一致，同一 Sentry 内借出/归还不重新 attach。资源压力反馈不会自行删除 Sentry 仍认为存在的 FD 关联。
@@ -22,6 +24,12 @@ flowchart LR
 ## FilesUpdated
 
 原子应用源 FD 关联增删与打开描述导入/退役；参数、顺序与引用回收见[映射文件](mapping-files.md#filesupdated-参数)。
+
+## SetProcessName
+
+Sentry → executor，原生签名 `ay → 空回复`。输入为最多 15 字节的 Linux comm，不含 NUL；允许非 UTF-8。Rust 控制服务通过 UniFFI 外部 trait 调用同进程的 Kotlin ProcessTitle，更新线程组 leader 的 comm 与 argv[0]。不改宿主辅助线程名、FD 表或共享协议。
+
+Sentry 仅在 task 创建/恢复、exec 成功、代表进程改名/离开及实际归还 idle 时更新名称。每个地址空间只保留最新待发布名称，原回收协程串行发送；不持 task、池或映射锁等待 RPC。方法错误记日志，不撤销文件控制连接或改变 guest syscall 的结果。原连接死亡仍走既有回收链。名称是异步诊断信息，快速复用时可合并中间变化。
 
 ## FdSnapshot
 

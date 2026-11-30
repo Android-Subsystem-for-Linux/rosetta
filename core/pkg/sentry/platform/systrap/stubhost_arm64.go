@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -124,6 +125,7 @@ func (h *stubHost) put(s *subprocess) bool {
 	if len(h.pool.available) >= h.idleTarget() {
 		return false
 	}
+	s.host.resetProcessName()
 	s.host.idleAt = time.Now()
 	h.pool.available = append(h.pool.available, s)
 	h.scheduleIdleSweepLocked()
@@ -342,6 +344,13 @@ type stubSession struct {
 	idleAt      time.Time
 	reclaimWake chan struct{}
 	reclaimDone chan struct{}
+
+	// nameMu protects the ordered groups sharing this address space and the
+	// latest diagnostic title. It is never held across a D-Bus call.
+	nameMu      sync.Mutex
+	nameGroups  []processGroupName
+	desiredName string
+	nameWake    chan struct{}
 }
 
 // NewHosted 不预拉进程、不创建 source；地址空间按需创建并在本容器复用。首个真正的地址
@@ -412,7 +421,8 @@ func (p *Systrap) newHostedSubprocess(disablePatching bool) (result *subprocess,
 		}
 	}()
 	h := &stubSession{owner: p.stubHost, subprocess: s, done: make(chan struct{}),
-		reclaimWake: make(chan struct{}, 1), reclaimDone: make(chan struct{})}
+		reclaimWake: make(chan struct{}, 1), reclaimDone: make(chan struct{}),
+		desiredName: idleProcessName, nameWake: make(chan struct{}, 1)}
 	s.host = h
 	// syscall 消息仍从上游 memoryFile 分配,布局和 futex 序号不变。
 	id, ok := s.sysmsgStackPool.Get()
@@ -503,6 +513,7 @@ func (h *stubSession) reclaimFiles() {
 	defer close(h.reclaimDone)
 	age := time.NewTicker(hostedfiles.ReclaimInterval)
 	defer age.Stop()
+	publishedName := idleProcessName
 	for {
 		select {
 		case <-h.done:
@@ -510,6 +521,18 @@ func (h *stubSession) reclaimFiles() {
 		case <-h.reclaimWake:
 		case <-age.C:
 		case <-h.attachment.SnapshotChanged():
+		case <-h.nameWake:
+			h.nameMu.Lock()
+			name := h.desiredName
+			h.nameMu.Unlock()
+			if name != publishedName {
+				if err := h.attachment.SetProcessName(name); err != nil {
+					log.Warningf("executor %s process name %q: %v", h.attachment.ID, name, err)
+				} else {
+					publishedName = name
+				}
+			}
+			continue
 		}
 		h.subprocess.syscallThreadMu.Lock()
 		if h.alive() {
@@ -520,6 +543,102 @@ func (h *stubSession) reclaimFiles() {
 		}
 		h.subprocess.syscallThreadMu.Unlock()
 	}
+}
+
+
+// idleProcessName is the Linux idle-task name without a CPU suffix: an
+// executor is not tied to a CPU.
+const idleProcessName = "swapper"
+
+type processGroupName struct {
+	id   uint64
+	name string
+}
+
+var _ platform.ProcessNameObserver = (*subprocess)(nil)
+
+// RegisterProcessName retains the first group as the address space's
+// representative. CLONE_VM/vfork children do not displace that group.
+func (s *subprocess) RegisterProcessName(groupID uint64, name string) {
+	if s.host != nil {
+		s.host.updateProcessName(groupID, name, false)
+	}
+}
+
+// SetProcessName updates a group leader's comm, not a guest thread name.
+func (s *subprocess) SetProcessName(groupID uint64, name string) {
+	if s.host != nil {
+		s.host.updateProcessName(groupID, name, true)
+	}
+}
+
+// RemoveProcessName is called before the task drops its live MM reference.
+func (s *subprocess) RemoveProcessName(groupID uint64) {
+	h := s.host
+	if h == nil {
+		return
+	}
+	h.nameMu.Lock()
+	defer h.nameMu.Unlock()
+	for i, group := range h.nameGroups {
+		if group.id != groupID {
+			continue
+		}
+		copy(h.nameGroups[i:], h.nameGroups[i+1:])
+		h.nameGroups[len(h.nameGroups)-1] = processGroupName{}
+		h.nameGroups = h.nameGroups[:len(h.nameGroups)-1]
+		if i == 0 && len(h.nameGroups) > 0 {
+			h.setDesiredNameLocked(h.nameGroups[0].name)
+		}
+		return
+	}
+	// With no remaining group, keep the last title until actual idle.
+}
+
+func (h *stubSession) updateProcessName(groupID uint64, name string, replace bool) {
+	if end := strings.IndexByte(name, 0); end >= 0 {
+		name = name[:end]
+	}
+	if len(name) >= linux.TASK_COMM_LEN {
+		name = name[:linux.TASK_COMM_LEN-1]
+	}
+	h.nameMu.Lock()
+	defer h.nameMu.Unlock()
+	for i, group := range h.nameGroups {
+		if group.id != groupID {
+			continue
+		}
+		if replace {
+			h.nameGroups[i].name = name
+			if i == 0 {
+				h.setDesiredNameLocked(name)
+			}
+		}
+		return
+	}
+	h.nameGroups = append(h.nameGroups, processGroupName{id: groupID, name: name})
+	if len(h.nameGroups) == 1 {
+		h.setDesiredNameLocked(name)
+	}
+}
+
+func (h *stubSession) setDesiredNameLocked(name string) {
+	if h.desiredName == name {
+		return
+	}
+	h.desiredName = name
+	select {
+	case h.nameWake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *stubSession) resetProcessName() {
+	h.nameMu.Lock()
+	defer h.nameMu.Unlock()
+	clear(h.nameGroups)
+	h.nameGroups = h.nameGroups[:0]
+	h.setDesiredNameLocked(idleProcessName)
 }
 
 func (h *stubSession) wakeReclaim() {

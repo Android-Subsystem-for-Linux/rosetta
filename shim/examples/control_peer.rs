@@ -64,7 +64,7 @@ fn run() -> std::io::Result<()> {
     let fd = unsafe { OwnedFd::from_raw_fd(3) };
     let table = Arc::new(Table::default());
     zruntime::block_on(async {
-        let server = ControlServer::start(fd, uid, Arc::clone(&table))?.await?;
+        let server = ControlServer::start(fd, uid, Arc::clone(&table), None)?.await?;
         println!("READY");
         io::stdout().flush()?;
         std::thread::Builder::new()

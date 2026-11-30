@@ -84,6 +84,12 @@ SentryRole 可直接使用带 Arguments/WorkerEnvironment 的构造器。其内�
 | executor | nativeThreads | 原 ExecutorBootstrap 与共享/control FD，由父 Sentry 经 `IExecutor.attach` 交付 |
 | 自定义角色（扩展方式） | 由自己的 Arguments 定义 | 专属 AIDL/资源，存储按业务需要 |
 
+## Linux 进程显示名
+
+Worker 首次 `bound()` 时 engine 设置 `dockerd`、sentry 设置上游使用的 `runsc-sandbox`、executor 设置 `swapper`。活动 executor 后续由所属 Sentry 通过 [SetProcessName](../ipc/executor-control.md#setprocessname) 同步 guest 的 leader comm。
+
+ProcessTitle 用 Linux procfs 与 JNA 修改 `/proc/self/task/<pid>/comm` 及原 argv 字节区（由 `/proc/self/stat` 的 arg_start/arg_end 定位），保留非 UTF-8 字节，不请求 root 或新增权限。改名失败记录错误；名称不是进程身份。Manifest 的 workerN、AMS processName、WorkerId、RoleKey、数据库 name、原 Binder 与死亡确认保持不变。认养不重复执行 bound。App 与 Supervisor 的名称不变。
+
 ## 创建与固定身份
 
 ```mermaid

@@ -383,6 +383,10 @@ func (a *Attachment) Unmapped(start, length uint64) { a.files.Unmap(start, lengt
 
 func (a *Attachment) NeedsReclaim() bool { return a.files.NeedsReclaim() }
 
+func (a *Attachment) SetProcessName(name string) error {
+	return a.control.SetProcessName(context.Background(), name)
+}
+
 func (a *Attachment) SnapshotChanged() <-chan struct{} { return a.control.SnapshotChanged() }
 
 func (a *Attachment) ApplyPendingPressure() {

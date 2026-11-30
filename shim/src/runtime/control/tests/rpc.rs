@@ -26,6 +26,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
                 .unwrap();
             let xml: String = reply.body().deserialize().unwrap();
             assert!(xml.contains("FilesUpdated"));
+            assert!(xml.contains("SetProcessName"));
             if let Ok(path) = std::env::var("SHIM_EMIT_DIR") {
                 std::fs::create_dir_all(&path).unwrap();
                 std::fs::write(
@@ -117,6 +118,53 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
                 rustix::io::pread(mapping.file(), &mut bytes, 0).unwrap(),
                 bytes.len()
             );
+            client.clone().close().await.unwrap();
+        };
+        let (result, ()) = futures_lite::future::zip(server.run(), requests).await;
+        result.unwrap();
+    });
+}
+
+#[test]
+fn process_name_is_delivered_as_raw_linux_bytes() {
+    #[derive(Default)]
+    struct Names(Mutex<Vec<Vec<u8>>>);
+
+    impl ProcessNameSetter for Names {
+        fn set_process_name(&self, name: Vec<u8>) -> bool {
+            self.0.lock().unwrap().push(name);
+            true
+        }
+    }
+
+    Pair::run(async {
+        let names = Arc::new(Names::default());
+        let Pair { server, client, .. } =
+            Pair::with_process_name(Reply::Accept, Some(names.clone())).await;
+        let requests = async {
+            let raw_name = vec![b's', b'h', 0xff];
+            client
+                .call_method(
+                    None::<&str>,
+                    "/com/github/rosetta/Executor",
+                    Some("com.github.rosetta.ExecutorControl"),
+                    "SetProcessName",
+                    &(raw_name.clone(),),
+                )
+                .await
+                .unwrap();
+            assert_eq!(*names.0.lock().unwrap(), vec![raw_name]);
+            let rejected = client
+                .call_method(
+                    None::<&str>,
+                    "/com/github/rosetta/Executor",
+                    Some("com.github.rosetta.ExecutorControl"),
+                    "SetProcessName",
+                    &(vec![b'x'; 16],),
+                )
+                .await;
+            assert!(rejected.is_err());
+            assert_eq!(names.0.lock().unwrap().len(), 1);
             client.clone().close().await.unwrap();
         };
         let (result, ()) = futures_lite::future::zip(server.run(), requests).await;

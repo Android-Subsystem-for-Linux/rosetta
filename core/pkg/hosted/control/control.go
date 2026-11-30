@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	objectPath       = dbus.ObjectPath("/com/github/rosetta/Executor")
+	objectPath        = dbus.ObjectPath("/com/github/rosetta/Executor")
 	executorInterface = "com.github.rosetta.ExecutorControl"
-	callTimeout      = 5 * time.Second
-	sentryPath       = dbus.ObjectPath("/com/github/rosetta/Sentry")
-	sentryInterface  = "com.github.rosetta.SentryControl"
+	callTimeout       = 5 * time.Second
+	sentryPath        = dbus.ObjectPath("/com/github/rosetta/Sentry")
+	sentryInterface   = "com.github.rosetta.SentryControl"
 )
 
 type Client struct {
@@ -228,6 +228,37 @@ func (c *Client) FilesUpdated(ctx context.Context, update *files.Update) (uint64
 		return 0, fmt.Errorf("mapping resources: acknowledged %d, expected %d", applied, update.Revision)
 	}
 	return applied, nil
+}
+
+// SetProcessName updates diagnostic host names without changing mapping state.
+// A method error is not a mapping failure and must not revoke the connection.
+func (c *Client) SetProcessName(ctx context.Context, name string) error {
+	c.mu.Lock()
+	connection, socket := c.connection, c.socket
+	c.mu.Unlock()
+	if connection == nil {
+		return dbus.ErrClosed
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := socket.SetWriteDeadline(time.Now().Add(callTimeout)); err != nil {
+		return err
+	}
+	body := []any{[]byte(name)}
+	message := &dbus.Message{
+		Type: dbus.TypeMethodCall,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldPath:      dbus.MakeVariant(objectPath),
+			dbus.FieldInterface: dbus.MakeVariant(executorInterface),
+			dbus.FieldMember:    dbus.MakeVariant("SetProcessName"),
+			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(body...)),
+		},
+		Body: body,
+	}
+	return (<-connection.SendWithContext(ctx, message, nil).Done).Err
 }
 
 func (c *Client) Done() <-chan struct{} {

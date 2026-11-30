@@ -8,6 +8,7 @@ import com.github.rosetta.core.parcel.RoleKey
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.proto.hosted.ExecutorReady
 import com.github.rosetta.shim.Executor
+import com.github.rosetta.shim.ProcessNameSetter
 import com.google.auto.service.AutoService
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -43,6 +44,10 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
     private val closing = AtomicBoolean(false)
     private val ready = CompletableDeferred<Executor>()
 
+    override suspend fun bound() {
+        ProcessTitle.set("swapper".encodeToByteArray())
+    }
+
     override suspend fun close() {
         closing.set(true)
         // WorkerService terminates this fixed-role process immediately after
@@ -76,6 +81,9 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                                 ),
                                 context.applicationInfo.uid.toUInt(),
                                 File(context.codeCacheDir, CODE_CACHE).path,
+                                object : ProcessNameSetter {
+                                    override fun setProcessName(name: ByteArray): Boolean = ProcessTitle.set(name)
+                                },
                             )
                             check(!closing.get()) { "Executor stopped during attach" }
                             ready.complete(native)

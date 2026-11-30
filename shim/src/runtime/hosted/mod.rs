@@ -32,6 +32,12 @@ impl From<io::Error> for Error {
     }
 }
 
+/// Android workers share a local process title implementation with the fixed roles.
+#[uniffi::export(rust, foreign)]
+pub trait ProcessNameSetter: Send + Sync {
+    fn set_process_name(&self, name: Vec<u8>) -> bool;
+}
+
 #[derive(uniffi::Object)]
 pub struct Executor {
     state: Arc<State>,
@@ -62,12 +68,14 @@ impl Executor {
         fds: Vec<i32>,
         trusted_uid: u32,
         cache_directory: Option<String>,
+        process_name: Option<Arc<dyn ProcessNameSetter>>,
     ) -> Result<Arc<Self>, Error> {
         Self::attach(
             config,
             descriptors::take(fds)?,
             trusted_uid,
             cache_directory.map(Into::into),
+            process_name,
         )
         .map_err(Into::into)
     }

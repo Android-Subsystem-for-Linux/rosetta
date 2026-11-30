@@ -48,6 +48,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 协程 / Room | `lifecycleScope` 为根；WorkerManager 共用父 Job；锁内没有 Binder、I/O 或等待 |
 | memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收；创建失败直接报错 |
 | 执行端信号 | API26/API36 的 Binder FD 交接；目标线程自绑定、进程强杀绑定；写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀；见[信号端点契约](../ipc/executor-signals.md) |
+| 进程显示名 | ARM64/x64 的 fork、成功/失败 exec、leader PR_SET_NAME 与 procfs comm 写入；普通线程、vfork/CLONE_VM 不夺取代表名；idle/同 PID 复用、恢复与 Supervisor 认养。真机比较 host comm/cmdline 与原 AMS 组件身份 |
 | executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../workers/executor-pool.md#最终退役) |
 | seccomp | 选定策略安装成功后才发布 TID；复用不叠加；ART/Binder 与辅助线程不安装；实际规则与拒绝行为记录在报告里 |
 | DBT 缓存 | 格式、预算与崩溃处理只由[持久缓存的文件](../shim/cache.md#持久缓存的文件)定义。shim 库测试 `runtime::cache::` 验证跨实例可见、半个索引项截断、两代轮换与上一代命中的前移、坏包按未命中处理、目录不可用与清空后重建、按相对身份重定位。APK 验证跨 executor 和容器复用、`code_cache` 清理后持久包可读。进程退出后只复用已提交的完整包 |

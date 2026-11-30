@@ -154,3 +154,35 @@ func TestStubHostIdleTargetCoversSerialForkExec(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedProcessNameFollowsRepresentativeAndReuse(t *testing.T) {
+	h := &stubSession{desiredName: idleProcessName, nameWake: make(chan struct{}, 1)}
+	s := &subprocess{host: h}
+	s.RegisterProcessName(1, "bash")
+	s.RegisterProcessName(2, "vfork-child")
+	s.SetProcessName(2, "child")
+	if h.desiredName != "bash" {
+		t.Fatalf("shared child displaced parent: %q", h.desiredName)
+	}
+	s.SetProcessName(1, "shell")
+	s.RegisterProcessName(1, "stale")
+	if h.desiredName != "shell" || len(h.nameWake) != 1 {
+		t.Fatalf("rename was lost or not coalesced: %q", h.desiredName)
+	}
+	s.RemoveProcessName(1)
+	if h.desiredName != "child" {
+		t.Fatalf("remaining group did not become representative: %q", h.desiredName)
+	}
+	s.RemoveProcessName(2)
+	if h.desiredName != "child" {
+		t.Fatal("cleaning changed the name before pool return")
+	}
+	h.resetProcessName()
+	if h.desiredName != idleProcessName {
+		t.Fatal("idle name not restored")
+	}
+	s.RegisterProcessName(3, "12345678901234567890")
+	if h.desiredName != "123456789012345" {
+		t.Fatalf("reused executor name = %q", h.desiredName)
+	}
+}

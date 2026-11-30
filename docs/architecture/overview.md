@@ -32,7 +32,7 @@ flowchart TB
 | executor | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；guest 线程在它的原生线程间迁移 |
 | 空闲 stub | 暂时没有 guest 使用者的 executor，按[上游 available 策略](../workers/executor-pool.md)留在所属 sentry 复用 |
 
-所有 Worker 都是普通应用 UID 的 Service 进程，每个进程固定一个角色。新角色实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可接入，见[角色与 Factory](../workers/roles.md)。
+所有 Worker 都是普通应用 UID 的 Service 进程，每个进程固定一个角色。宿主 Linux 显示名分别是 dockerd、runsc-sandbox、guest leader comm 与 swapper；AMS 组件名及 Supervisor 身份仍不变，见[进程显示名](../workers/roles.md#linux-进程显示名)。新角色实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可接入，见[角色与 Factory](../workers/roles.md)。
 
 ## 指令怎样执行
 

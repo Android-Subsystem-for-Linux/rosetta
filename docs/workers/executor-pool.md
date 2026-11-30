@@ -58,6 +58,10 @@ flowchart TB
 
 保留量随本容器实际并发峰值增长：目标是峰值的一半向上取整（下限 1、上限 4；单父进程串行 `fork+exec` 时 `execve` 建新 MM 尚未释放旧 MM，peak 为 3，向上取整保留 2 个空闲实例避免每次退池重建），超出目标的归还在 `put` 时直接退役。池里出现空闲实例后挂 45 s 定时器（只在有空闲实例时存在，不是常驻扫描），到期按实例自身的空闲时长判定：满 45 s 的退役，最热的一个（最近归还的）保留到 90 s；池被清空后峰值归零。任何一次借出都取消定时器。成本是这些空闲进程的内存、线程、FD 与组件占用；组件压力、原进程死亡或容器关闭时仍按原路径回收。重复并发负载可省去再次 AMS/ART 出生与原生引导，原有 unmap/失效、上下文恢复与执行交接仍然发生；持续计算的翻译指令成本不因空闲保留策略下降。验证项见[测试](../testing/overview.md#worker-与空闲-stub)。
 
+## 进程显示名
+
+清理期间保留最后一个 guest 名称；真正被 available 接收时将期望名称设为 `swapper`，再次承载 guest 后发布新名称。被直接退役的实例不需要改名。一次 MM 的各 ThreadGroup 按注册顺序选代表：普通线程名不参与，vfork/CLONE_VM 子进程不抢占仍存活的代表，代表离开后由剩余组接替。Sentry 在本地址空间内更新期望名，沿 [SetProcessName](../ipc/executor-control.md#setprocessname) 异步交付，不增加借出/归还的 Binder 或数据库调用。
+
 ## 最终退役
 
 空闲借出/归还沿上游引用计数和 available 列表；关闭、压力回收或失败时才最终退役。最后一个地址空间/Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-signals.md)的最后写端，内核以 SIGKILL 终止绑定的原进程，同时关闭控制连接取消在途等待。随后 `AddressSpaceProxy.Detach` 复用 Sentry 所持 `ServiceBinding` 等待原 IWorker Binder 死亡；重要绑定与死亡观察保留到这一时刻。已被死亡回调移除的实例仍须核对原 Binder 已死亡。

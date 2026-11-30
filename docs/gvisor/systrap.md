@@ -42,6 +42,10 @@ Go 的 syscall 消息发送与返回值解析只有原版一套实现。hosted �
 
 `dead` 表示这个 subprocess 不能继续执行，不代表所有原生线程已经停止。共享页复用必须经过[最终退役](../workers/executor-pool.md#最终退役)的原 Binder 死亡确认，不用临时 ptrace 关系或控制连接 EOF 代替。
 
+## 进程名称同步
+
+gVisor 的可选 ProcessNameObserver 只发布 task 生命周期和 leader comm 变化。hosted subprocess 在所属 Sentry 内选择代表 ThreadGroup，复用原回收协程通过 [ExecutorControl.SetProcessName](../ipc/executor-control.md#setprocessname) 异步交付给 shim。空闲时采用 swapper。此诊断机制不修改共享现场、Context Switch 或 syscall 热路径。
+
 ## 自适应的 Sentry 轮询时长
 
 上游 Sentry 的快速路径分派器在没有 Context 回交时自旋，连续两次超过固定的 `deepSleepTimeout`（20 µs）就转入 futex 睡眠，之后 stub 回交时要先唤醒 Sentry。自旋占用 CPU，睡眠增加唤醒开销，合适的时长取决于实际负载与调度。
