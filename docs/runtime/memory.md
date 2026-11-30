@@ -21,7 +21,7 @@ flowchart TB
 | sentry 内部 MemoryFile | 普通 memfd | 原本地生命周期 |
 | JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 翻译代码发布与执行引用由原机制管理 |
 | [共享内存字节流](../ipc/shared-byte-stream.md) | Sentry 创建固定大小的 memfd，随流的控制 FD 一次交付 Android 消费方 | 一次输出一个环，结束或取消后随 FD 和映射释放 |
-| DBT 持久缓存 | executor 进程内的 Kotlin Room，所有权见[数据库](../storage/database.md) | 以 BLOB 保存可重用的 Artifact，经本进程 Arena 发布后执行 |
+| DBT 持久缓存 | 普通文件，`code_cache/shim/<group>/` 下按代追加的数据与索引，由 executor 的 Rust 缓存线程读写，见[持久缓存的文件](../shim/cache.md#持久缓存的文件) | 不是 memfd：进程内只留键表，包内容留在页缓存由各 executor 共享；命中后在本进程 Arena 发布再执行 |
 | decorfs/stdio | 真实普通文件/流 FD | 保留真实文件语义，不视为内存降级 |
 
 memfd_create 失败直接返回真实错误，不试探另一种存储；产品不调用 ASharedMemory_create。

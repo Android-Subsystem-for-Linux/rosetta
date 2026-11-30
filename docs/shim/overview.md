@@ -68,7 +68,7 @@ flowchart LR
 | A64 控制流 | 区域、调用区域、跨产物跳转表衔接。跨冷边界的独占进展未解决 |
 | A64 系统指令 | 显式白名单，见[系统指令](codegen.md#系统指令) |
 | x64 前端 | 已支持指令与语义差异见 [x64 前端](x64/overview.md)；完整 AVX/AVX2、全部 Linux 信号与线程语义尚未验收 |
-| 代码缓存 | 进程内 Arena 满额整体回收；SQLite 后台复用兼容产物。普通绝对数据地址的重定位和多块组合缓存未实现，见[取码与缓存](cache.md) |
+| 代码缓存 | 进程内 Arena 满额整体回收；`code_cache/shim` 的持久缓存由缓存线程在后台复用兼容产物。普通绝对数据地址的重定位和多块组合缓存未实现，见[取码与缓存](cache.md) |
 | 线程与进程 | Hosted Create/Start/停止、fork、clone/clone3、pthread、vfork、execve 已有验证；线程迁移、全部 clone 选项、信号/生命周期完整语义与非局部跳转未验收 |
 | 产品 | workers 使用 shim；[验收结果](../results/acceptance.md)与[性能结果](../results/shim.md)分别标注产品 APK 或独立 Hosted 路径 |
 
@@ -82,7 +82,7 @@ flowchart LR
 | `uniffi`、`prost` | 向 Worker 的 Kotlin 导出 Executor 对象；引导与回执消息只来自 `proto/` |
 | `libc`、`rustix`、`ndk`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |
-| `serde`、`postcard`、`xxhash-rust` | Artifact 的序列化、内容校验和缓存身份。持久存储由 executor 的 [Room 数据库](../storage/database.md) 提供 |
+| `serde`、`postcard`、`xxhash-rust` | Artifact 的序列化、内容校验和缓存身份。持久存储是 executor 直接读写的 [`code_cache/shim` 文件](cache.md#持久缓存的文件)，不经过 Kotlin |
 | `foldhash` | 编译期恢复布局去重的散列 |
 
 测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。
