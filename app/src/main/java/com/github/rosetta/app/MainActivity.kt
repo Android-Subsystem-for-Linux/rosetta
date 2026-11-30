@@ -18,6 +18,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.edit
 import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
@@ -215,7 +216,9 @@ class MainActivity : ComponentActivity() {
                 ) {
                     return@withResumed
                 }
-                preferences.edit().putBoolean(NOTIFICATION_PROMPT_SHOWN, true).apply()
+                preferences.edit {
+                    putBoolean(NOTIFICATION_PROMPT_SHOWN, true)
+                }
                 notificationPrompt = AlertDialog.Builder(this@MainActivity)
                     .setTitle(R.string.notification_permission_title)
                     .setMessage(R.string.notification_permission_message)
