@@ -129,7 +129,13 @@ class WorkerTree(
     private suspend fun keep(role: RoleKey, arguments: Parcelable) {
         val delay = mutex.withLock { restarts[role] } ?: Duration.ZERO
         delay(delay)
-        if (closed || store.named(role.value) != null) return
+        if (closed) return
+        val existing = store.named(role.value)
+        if (existing != null) {
+            if (existing.state != ProcessState.DEAD) return
+            // A dead holder keeps the name reserved; releasing it lets the persistent role start.
+            store.retire(existing.id)
+        }
         mutex.withLock { started[role] = TimeSource.Monotonic.markNow() }
         runCatching { spawn(WorkerRequest(role, arguments, role.value), null) }
             .onFailure { error ->
