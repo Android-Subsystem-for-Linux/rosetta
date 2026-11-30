@@ -226,8 +226,15 @@ internal class DashboardBrowser(
 
         private var shared: GeckoRuntime? = null
 
-        /** One runtime per process; only the UI process creates it. */
-        fun runtime(context: Context): GeckoRuntime = shared ?: run {
+        /**
+         * One runtime per process; only the UI process creates it. Gecko reads the night mode and
+         * the Accept-Language list from the system only when it starts, so an activity recreated
+         * for a new configuration hands that configuration to the runtime it outlived.
+         */
+        fun runtime(context: Context): GeckoRuntime = shared?.also {
+            it.configurationChanged(context.resources.configuration)
+            it.settings.locales = null
+        } ?: run {
             val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
             val settings = GeckoRuntimeSettings.Builder()
                 .remoteDebuggingEnabled(debuggable)
