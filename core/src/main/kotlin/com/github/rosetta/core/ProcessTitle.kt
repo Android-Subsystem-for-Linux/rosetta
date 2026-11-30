@@ -34,9 +34,10 @@ internal object ProcessTitle {
         }.onFailure { Log.w(TAG, "Cannot update process comm", it) }.isSuccess
         val argvSet = runCatching {
             val (start, capacity) = argv
+            require(capacity > title.size.toLong()) { "Process title exceeds argv capacity: $capacity" }
             val pointer = Pointer(start)
             pointer.setMemory(0L, capacity, 0.toByte())
-            pointer.write(0L, title, 0, minOf(title.size.toLong(), capacity - 1).toInt())
+            pointer.write(0L, title, 0, title.size)
         }.onFailure { Log.w(TAG, "Cannot update process argv", it) }.isSuccess
         return commSet && argvSet
     }

@@ -111,7 +111,12 @@ impl Executor {
         )?);
         let control = Self::attach_stage(
             "start control transport",
-            ControlServer::start(control_fd, trusted_uid, Arc::clone(&state.files), process_name),
+            ControlServer::start(
+                control_fd,
+                trusted_uid,
+                Arc::clone(&state.files),
+                process_name,
+            ),
         )?;
         let mut executor = Self {
             state,

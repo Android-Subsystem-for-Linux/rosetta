@@ -15,7 +15,7 @@ flowchart LR
 
 ## 为什么需要接缝
 
-上游 systrap 的 stub 是 Sentry 用 ptrace clone 出来的子进程。Android 上 guest 指令只能在 AMS 管理的 Worker 进程里执行，两者有六处结构差异，全部集中在 `stubhost_arm64.go`，上游文件里只留 `if s.host != nil` 分支：
+上游 systrap 的 stub 是 Sentry 用 ptrace clone 出来的子进程。Android 上 guest 指令只能在 AMS 管理的 Worker 进程里执行，两者有六处结构差异，集中在 `stubhost_arm64.go`（进程名同步位于 `stubhost_name_arm64.go`），上游文件里只留 `if s.host != nil` 分支：
 
 | 差异 | 上游 stub | executor Worker |
 |---|---|---|
@@ -66,7 +66,7 @@ gVisor 的可选 ProcessNameObserver 只发布 task 生命周期和 leader comm 
 
 把子模块当前提交的上游 systrap 目录（导入路径改写为副本的模块路径）与副本做 diff。正常情况下只看到：
 
-- `stubhost_arm64.go` 与 `adaptive_spin.go` 整个文件；
+- `stubhost_arm64.go`、`stubhost_name_arm64.go` 与 `adaptive_spin.go` 整个文件；
 - 分派器读取 `spin.timeout()`、`waitOnState` 记录一次等待与唤醒代价、`initSleepTimeouts` 重置估计；
 - 上游文件里的 `s.host != nil` / `t.host != nil` 分支、`trackSharedRegion` 调用与 `hostSignal`，以及 syscall 线程的 hosted 死亡取消等待；
 - 导入行因 gofmt 排序产生的位置移动；

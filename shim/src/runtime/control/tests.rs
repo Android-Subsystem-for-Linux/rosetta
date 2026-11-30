@@ -55,7 +55,10 @@ impl Pair {
         Self::with_process_name(reply, None).await
     }
 
-    async fn with_process_name(reply: Reply, process_name: Option<Arc<dyn ProcessNameSetter>>) -> Self {
+    async fn with_process_name(
+        reply: Reply,
+        process_name: Option<Arc<dyn ProcessNameSetter>>,
+    ) -> Self {
         let (server, client) = UnixStream::pair().unwrap();
         let frames = Arc::new(Mutex::new(Vec::new()));
         let mappings = Arc::new(Table::default());

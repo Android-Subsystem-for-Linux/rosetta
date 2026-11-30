@@ -1,7 +1,10 @@
 //! 执行端控制接口；资源表提交后合并监测事件，进程名更新独立于映射表。
 
 use super::pressure::PressureWake;
-use crate::runtime::{files::{Table, Update, UpdateError}, hosted::ProcessNameSetter};
+use crate::runtime::{
+    files::{Table, Update, UpdateError},
+    hosted::ProcessNameSetter,
+};
 use std::{os::fd::OwnedFd, sync::Arc};
 
 pub(super) struct ExecutorControl {
@@ -16,7 +19,11 @@ impl ExecutorControl {
         wake: Arc<PressureWake>,
         process_name: Option<Arc<dyn ProcessNameSetter>>,
     ) -> Self {
-        Self { mappings, wake, process_name }
+        Self {
+            mappings,
+            wake,
+            process_name,
+        }
     }
 }
 
