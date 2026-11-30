@@ -1,8 +1,13 @@
 package com.github.rosetta.app
 
+import android.Manifest
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -12,6 +17,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
@@ -20,9 +26,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.withResumed
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
+import com.github.rosetta.core.SupervisorService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.TimeoutCancellationException
@@ -46,6 +54,20 @@ class MainActivity : ComponentActivity() {
     private var posture = "flat"
     private var systemInsets = Insets.NONE
     private var separatingHinge: Rect? = null
+    private var notificationPrompt: AlertDialog? = null
+
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                lifecycleScope.launch {
+                    lifecycle.withResumed {
+                        startForegroundService(
+                            Intent(this@MainActivity, SupervisorService::class.java),
+                        )
+                    }
+                }
+            }
+        }
 
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = browser.goBack()
@@ -77,6 +99,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        notificationPrompt?.dismiss()
+        notificationPrompt = null
         session?.close()
         session = null
         browser.close()
@@ -175,7 +199,34 @@ class MainActivity : ComponentActivity() {
             browser.view.requestFocus()
             bridge?.focusTitle()
         }
-        lateFailure?.let(::showPageFailure)
+        val failure = lateFailure
+        if (failure != null) showPageFailure(failure) else offerNotificationPermission()
+    }
+
+    private fun offerNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        lifecycleScope.launch {
+            lifecycle.withResumed {
+                if (launchScreen != null) return@withResumed
+                val preferences = getPreferences(MODE_PRIVATE)
+                val permission = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                if (permission == PackageManager.PERMISSION_GRANTED ||
+                    preferences.getBoolean(NOTIFICATION_PROMPT_SHOWN, false)
+                ) {
+                    return@withResumed
+                }
+                preferences.edit().putBoolean(NOTIFICATION_PROMPT_SHOWN, true).apply()
+                notificationPrompt = AlertDialog.Builder(this@MainActivity)
+                    .setTitle(R.string.notification_permission_title)
+                    .setMessage(R.string.notification_permission_message)
+                    .setPositiveButton(R.string.notification_permission_allow) { _, _ ->
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    .setNegativeButton(R.string.notification_permission_skip, null)
+                    .setOnDismissListener { notificationPrompt = null }
+                    .show()
+            }
+        }
     }
 
     private fun onBackStack(value: Boolean) {
@@ -289,5 +340,6 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val TAG = "MainActivity"
+        const val NOTIFICATION_PROMPT_SHOWN = "notification_prompt_shown"
     }
 }

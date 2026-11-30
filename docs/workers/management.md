@@ -26,6 +26,19 @@ flowchart TB
 
 WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。`:supervisor` 不加载 Go 或执行端。
 
+## 前台服务通知
+
+SupervisorService 发布唯一的运行通知。宿主 App 在该 Service 的 manifest 声明中，用 `android:resource` 显式提供以下 `meta-data`，键统一以 `com.github.rosetta.core.notification.` 开头：
+
+| 后缀 | 资源 |
+|---|---|
+| `channel_name`、`channel_description` | 通知分类名称与说明字符串 |
+| `title`、`text`、`expanded_text` | 标题、摘要和展开说明字符串 |
+| `icon` | 单色通知小图标 drawable |
+| `color` | 图标强调色 color |
+
+资源由服务从合并后的 manifest 读取，CLI 启动和系统重建均使用同一配置。core 不引用 App 类、资源名或容器业务；通知点击通过宿主包的 launcher 入口直接进入 Activity，使用 `NEW_TASK | SINGLE_TOP` 复用现有任务。通知权限获准后，App 复用前台服务启动入口重发同一通知 ID，不重建 Worker 或管理页面。用户侧行为见[运行容器](../guide/running.md#1-构建与安装)。
+
 ## 接口
 
 | 接口 | 调用方 | 方法 |

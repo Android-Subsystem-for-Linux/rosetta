@@ -17,6 +17,29 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Rosetta">
+        <service android:name="com.github.rosetta.core.SupervisorService">
+            <meta-data
+                android:name="com.github.rosetta.core.notification.channel_name"
+                android:resource="@string/notification_channel_name" />
+            <meta-data
+                android:name="com.github.rosetta.core.notification.channel_description"
+                android:resource="@string/notification_channel_description" />
+            <meta-data
+                android:name="com.github.rosetta.core.notification.title"
+                android:resource="@string/notification_title" />
+            <meta-data
+                android:name="com.github.rosetta.core.notification.text"
+                android:resource="@string/notification_text" />
+            <meta-data
+                android:name="com.github.rosetta.core.notification.expanded_text"
+                android:resource="@string/notification_expanded_text" />
+            <meta-data
+                android:name="com.github.rosetta.core.notification.icon"
+                android:resource="@drawable/ic_notification_key" />
+            <meta-data
+                android:name="com.github.rosetta.core.notification.color"
+                android:resource="@color/dashboard_primary" />
+        </service>
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"

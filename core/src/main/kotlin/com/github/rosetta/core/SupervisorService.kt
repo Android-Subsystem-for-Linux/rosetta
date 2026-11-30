@@ -3,7 +3,10 @@ package com.github.rosetta.core
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
@@ -30,6 +33,14 @@ import kotlinx.coroutines.withTimeout
 class SupervisorService : ComponentService() {
     private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
     private val readyGate = CompletableDeferred<Unit>()
+    private val notificationResources by lazy {
+        checkNotNull(
+            packageManager.getServiceInfo(
+                ComponentName(this, SupervisorService::class.java),
+                PackageManager.GET_META_DATA,
+            ).metaData,
+        ) { "Supervisor notification resources are missing from the service manifest" }
+    }
 
     @Volatile
     private var tree: WorkerTree? = null
@@ -82,15 +93,48 @@ class SupervisorService : ComponentService() {
     private fun startFgs() {
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, "rosetta 会话", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(
+                CHANNEL,
+                notificationText("channel_name"),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = notificationText("channel_description")
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+            },
         )
+        val openApp = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }?.let { intent ->
+            PendingIntent.getActivity(
+                this,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
         startForeground(
             ID,
             Notification.Builder(this, CHANNEL)
-                .setContentTitle("rosetta 会话运行中").setContentText("supervisor")
-                .setGroup(GROUP).setSmallIcon(android.R.drawable.stat_notify_more).build(),
+                .setContentTitle(notificationText("title"))
+                .setContentText(notificationText("text"))
+                .setStyle(Notification.BigTextStyle().bigText(notificationText("expanded_text")))
+                .setSmallIcon(notificationResource("icon"))
+                .setColor(getColor(notificationResource("color")))
+                .setContentIntent(openApp)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .build(),
         )
     }
+
+    private fun notificationResource(name: String): Int =
+        notificationResources.getInt("com.github.rosetta.core.notification.$name")
+
+    private fun notificationText(name: String): String = getString(notificationResource(name))
 
     override fun onBind(intent: Intent?): IBinder = rootBinder
 
@@ -148,6 +192,5 @@ class SupervisorService : ComponentService() {
         private const val TAG = "SupervisorService"
         private const val ID = 0x7201
         private const val CHANNEL = "rosetta.session"
-        private const val GROUP = "rosetta.session.group"
     }
 }
