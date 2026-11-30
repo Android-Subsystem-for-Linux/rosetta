@@ -4,15 +4,14 @@ import android.app.Instrumentation
 import android.app.UiAutomation
 import android.content.Intent
 import android.graphics.Rect
-import android.os.Process
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.webkit.WebView
 import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.app.databinding.LaunchCapsuleBinding
-import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -21,21 +20,19 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertNotSame
 import org.junit.Test
-import org.mozilla.geckoview.GeckoSession
-import org.mozilla.geckoview.GeckoView
 
 class DashboardLaunchTest {
     @Test
     fun killedPageRestoresWhereItWas() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        // A connected UiAutomation enables accessibility, so Gecko exposes the page's nodes.
+        // A connected UiAutomation enables accessibility, so WebView exposes the page's nodes.
         val automation = instrumentation.uiAutomation
         val activity = start(instrumentation)
         try {
             awaitUi { capsule(activity) == null }
-            val first = withContext(Dispatchers.Main) { session(activity) }
-            killContentProcesses()
-            awaitUi { session(activity) !== first }
+            val first = withContext(Dispatchers.Main) { page(activity) }
+            killRenderer(first)
+            awaitUi { page(activity).let { it != null && it !== first } }
             // The restored page keeps its route, so the container card is still there to tap.
             tap(automation, "rosetta-ui")
             awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
@@ -52,10 +49,14 @@ class DashboardLaunchTest {
         val activity = start(instrumentation)
         try {
             awaitUi { capsule(activity) == null }
-            val first = withContext(Dispatchers.Main) { session(activity) }
-            killContentProcesses()
-            awaitUi { session(activity) !== first }
-            withContext(Dispatchers.Main) { session(activity).loadUri("about:crashcontent") }
+            val first = withContext(Dispatchers.Main) { page(activity) }
+            killRenderer(first)
+            var restoring: WebView? = null
+            awaitUi {
+                restoring = page(activity)?.takeIf { it !== first }
+                restoring != null
+            }
+            killRenderer(restoring)
             awaitUi { capsule(activity)?.capsuleRetry?.isShown == true }
             withContext(Dispatchers.Main) {
                 val failure = checkNotNull(capsule(activity))
@@ -64,7 +65,7 @@ class DashboardLaunchTest {
             }
             awaitUi { capsule(activity) == null }
             withContext(Dispatchers.Main) {
-                assertNotSame(first, session(activity))
+                assertNotSame(restoring, page(activity))
                 check(!activity.onBackPressedDispatcher.hasEnabledCallbacks())
             }
             tap(automation, "rosetta-ui")
@@ -86,24 +87,16 @@ class DashboardLaunchTest {
         activity.window.decorView.allViews.filterIsInstance<DashboardStatusCapsule>()
             .singleOrNull()?.let(LaunchCapsuleBinding::bind)
 
-    private fun session(activity: MainActivity): GeckoSession = checkNotNull(
-        activity.window.decorView.allViews.filterIsInstance<GeckoView>().single().session,
-    )
+    /** The dashboard's WebView; none between a reclaimed renderer and its restore. */
+    private fun page(activity: MainActivity): WebView? =
+        activity.window.decorView.allViews.filterIsInstance<WebView>().singleOrNull()
 
-    /** Kills the Gecko content processes, as the system does when it reclaims them. */
-    private fun killContentProcesses() {
-        val pids = File("/proc").listFiles().orEmpty()
-            .filter { it.name.all(Char::isDigit) }
-            // Gecko names them "<package>:tab<N>" or "<package>:sandboxed_tab_<...>".
-            .filter { pid -> commandLine(pid).contains("tab") }
-            .map { it.name.toInt() }
-        check(pids.isNotEmpty()) { "No Gecko content process to kill" }
-        pids.forEach { Process.killProcess(it) }
-    }
-
-    /** The process entry can disappear between listing it and reading it. */
-    private fun commandLine(pid: File): String =
-        runCatching { File(pid, "cmdline").readText() }.getOrDefault("")
+    /**
+     * Ends the renderer without a crash, as the system does when it reclaims it. The isolated
+     * renderer runs under another uid, so the test cannot signal it directly.
+     */
+    private suspend fun killRenderer(page: WebView?) =
+        withContext(Dispatchers.Main) { checkNotNull(page).loadUrl("chrome://kill") }
 
     /** Touches the middle of the first page node labelled [label], as a finger would. */
     private suspend fun tap(automation: UiAutomation, label: String) {

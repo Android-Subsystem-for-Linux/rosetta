@@ -5,7 +5,6 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
 import android.util.Log
-import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -29,10 +28,12 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-import org.mozilla.geckoview.GeckoWebExecutor
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
-/** Hosts the bundled Arcane web dashboard inside a full-screen edge-to-edge GeckoView. */
+/** Hosts the bundled Arcane web dashboard inside a full-screen edge-to-edge WebView. */
 class MainActivity : ComponentActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var browser: DashboardBrowser
@@ -58,15 +59,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = transparent, navigationBarStyle = transparent)
         updateBars(lightStatus = true, lightNavigation = true)
 
-        // The runtime starts loading Gecko here, in parallel with the splash and the engine.
-        browser = DashboardBrowser(this, ::onBackStack, ::onPageFailed)
-        browser.view.importantForAccessibility =
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        browser.view.isFocusable = false
-        rootContainer = FrameLayout(this).apply {
-            setBackgroundResource(R.color.dashboard_page)
-            addView(browser.view)
-        }
+        rootContainer = FrameLayout(this).apply { setBackgroundResource(R.color.dashboard_page) }
+        browser = DashboardBrowser(this, rootContainer, ::onBackStack, ::onPageFailed)
         val opening = launchScreen(fromSplash = true)
         setContentView(rootContainer)
         splash.setOnExitAnimationListener(opening::takeSystemSplash)
@@ -95,9 +89,9 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Prepares the engine and the Gecko session in parallel, signs in, and opens the containers
-     * page. A failure before sign-in drops the session, so retrying prepares the services again;
-     * a page failure keeps it and only opens a new document.
+     * Prepares the engine while the WebView is created, signs in, and opens the containers page.
+     * A failure before sign-in drops the session, so retrying prepares the services again; a page
+     * failure keeps it and only opens a new document.
      */
     private fun startBootstrap() {
         val opening = checkNotNull(launchScreen)
@@ -113,7 +107,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val ready = coroutineScope {
                     val services = async(start = CoroutineStart.UNDISPATCHED) {
-                        prepareServices(opening, browser.executor)
+                        prepareServices(opening)
                     }
                     browser.prepare()
                     services.await()
@@ -123,9 +117,9 @@ class MainActivity : ComponentActivity() {
                     DashboardBridge(
                         lifecycleScope,
                         ready,
-                        browser.view,
                         ::viewportMessage,
                         ::onPageScheme,
+                        browser::save,
                     )
                 bridge = page
                 browser.load(ready.landingUrl, page)
@@ -143,10 +137,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun prepareServices(
-        opening: DashboardLaunchView,
-        executor: GeckoWebExecutor,
-    ): ArcaneBootstrap.Session {
+    private suspend fun prepareServices(opening: DashboardLaunchView): ArcaneBootstrap.Session {
         val fresh = session == null
         val current = session ?: ArcaneBootstrap(this).ensureReady(
             { label -> runOnUiThread { opening.stage(label) } },
@@ -154,7 +145,7 @@ class MainActivity : ComponentActivity() {
         ).also { session = it }
         if (fresh) opening.stage(R.string.status_signing_in)
         try {
-            current.signIn(executor)
+            current.signIn()
         } catch (error: Exception) {
             session = null
             current.close()
@@ -167,12 +158,11 @@ class MainActivity : ComponentActivity() {
         rootContainer.removeView(opening)
         launchScreen = null
         back.isEnabled = canGoBack
-        browser.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-        browser.view.isFocusableInTouchMode = true
+        browser.interactive = true
         if (frame.containers &&
             getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
         ) {
-            browser.view.requestFocus()
+            browser.focus()
             bridge?.focusTitle()
         }
         lateFailure?.let(::showPageFailure)
@@ -196,9 +186,7 @@ class MainActivity : ComponentActivity() {
 
     private fun showPageFailure(error: Exception) {
         lateFailure = null
-        browser.view.importantForAccessibility =
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        browser.view.isFocusable = false
+        browser.interactive = false
         val screen = launchScreen(fromSplash = false)
         screen.begin(R.string.status_opening_page)
         screen.failed(error)
@@ -271,11 +259,14 @@ class MainActivity : ComponentActivity() {
         bridge?.post(viewportMessage())
     }
 
-    /** Safe-area and hinge CSS variables; Gecko's own env() insets omit the system bars below API 30. */
-    private fun viewportMessage(): JSONObject = JSONObject()
-        .put("type", "viewport")
-        .put("properties", JSONObject(insetCss + hingeCss))
-        .put("posture", posture)
+    /** The safe-area and hinge CSS variables and the posture the page lays itself out with. */
+    private fun viewportMessage(): JsonObject = buildJsonObject {
+        put("type", "viewport")
+        putJsonObject("properties") {
+            for ((name, value) in insetCss + hingeCss) put(name, value)
+        }
+        put("posture", posture)
+    }
 
     private fun updateBars(lightStatus: Boolean, lightNavigation: Boolean) {
         val controller = WindowCompat.getInsetsController(window, window.decorView)

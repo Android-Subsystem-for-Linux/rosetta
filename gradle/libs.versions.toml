@@ -7,7 +7,7 @@ androidxTestRunner = "1.7.0"
 ksp = "2.3.14"
 activity = "1.13.0"
 lifecycle = "2.11.0"
-geckoview = "161.0.20261118180411"
+webkit = "1.13.0"
 window = "1.4.0"
 kotlinpoet = "2.4.0"
 autoService = "1.1.1"
@@ -38,7 +38,7 @@ androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "j
 androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
 androidx-activity-ktx = { group = "androidx.activity", name = "activity-ktx", version.ref = "activity" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
-geckoview = { group = "org.mozilla.geckoview", name = "geckoview-arm64-v8a", version.ref = "geckoview" }
+androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
 androidx-window = { group = "androidx.window", name = "window", version.ref = "window" }
 ksp-api = { group = "com.google.devtools.ksp", name = "symbol-processing-api", version.ref = "ksp" }
 kotlinpoet-ksp = { group = "com.squareup", name = "kotlinpoet-ksp", version.ref = "kotlinpoet" }
