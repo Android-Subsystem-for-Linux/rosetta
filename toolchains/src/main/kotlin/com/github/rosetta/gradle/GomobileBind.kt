@@ -1,6 +1,7 @@
 package com.github.rosetta.gradle
 
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputFile
@@ -13,6 +14,10 @@ import org.gradle.api.tasks.OutputFile
 abstract class GomobileBind : ToolExec() {
     @get:Internal
     abstract val gomobile: Property<String>
+
+    /** gomobile 的完整命令行，任务执行时才求值，配置期不读取任何子模块。 */
+    @get:Internal
+    abstract val command: ListProperty<String>
 
     @get:OutputFile
     abstract val aarFile: RegularFileProperty
@@ -30,5 +35,6 @@ abstract class GomobileBind : ToolExec() {
         // gomobile 生成 Android 绑定时沿用调用环境的 GOARCH。
         environment("GOARCH", "arm64")
         environment("CGO_ENABLED", "1")
+        args(command.get())
     }
 }

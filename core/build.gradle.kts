@@ -99,6 +99,18 @@ fun mobyGit(vararg arguments: String): String = providers.exec {
     commandLine("git", "-C", repository.dir("3rdparty/moby").asFile.path, *arguments)
 }.standardOutput.asText.get().trim()
 
+/** gomobile 的 `-ldflags`：dockerd 报告的 moby 版本取自子模块，由 bind 任务在执行时读取。 */
+fun mobyLdFlags(release: Boolean): String = buildList {
+    if (release) addAll(listOf("-s", "-w"))
+    add("-extldflags=-Wl,-z,max-page-size=16384")
+    // dockerd reports the moby release it is built from, as upstream sets at build time.
+    val dockerversion = "github.com/moby/moby/v2/dockerversion"
+    val release = mobyGit("describe", "--tags", "--match", "docker-v*", "--abbrev=0")
+    add("-X=$dockerversion.Version=${release.removePrefix("docker-v")}")
+    add("-X=$dockerversion.GitCommit=${mobyGit("rev-parse", "--short=7", "HEAD")}")
+    add("-X=$dockerversion.BuildTime=${mobyGit("log", "-1", "--format=%cI")}")
+}.joinToString(" ")
+
 // gomobile/gobind 必须与 core 依赖的 x/mobile 同版本；其余工具在独立的 tools/ 模块中固定版本，
 // 不进入产品模块的依赖图。go build 自己判断工具是否过期，并复用 Go 构建缓存。
 val goTools = layout.buildDirectory.dir("go-tools")
@@ -290,33 +302,14 @@ androidComponents {
         )
         val name = variant.name
         val cap = name.replaceFirstChar { it.uppercase() }
-        val linkerFlags = buildList {
-            if (variant.buildType == "release") addAll(listOf("-s", "-w"))
-            add("-extldflags=-Wl,-z,max-page-size=16384")
-            // dockerd reports the moby release it is built from, as upstream sets at build time.
-            val dockerversion = "github.com/moby/moby/v2/dockerversion"
-            val release = mobyGit("describe", "--tags", "--match", "docker-v*", "--abbrev=0")
-            add("-X=$dockerversion.Version=${release.removePrefix("docker-v")}")
-            add("-X=$dockerversion.GitCommit=${mobyGit("rev-parse", "--short=7", "HEAD")}")
-            add("-X=$dockerversion.BuildTime=${mobyGit("log", "-1", "--format=%cI")}")
-        }.joinToString(" ")
-        val bind = tasks.register<GomobileBind>("bind${cap}Gomobile") {
-            group = "build"
-            description = "Build the $name Go AAR and Java sources."
-            dependsOn(buildGomobile, generateGoProto, generateExecutionConstants, generateStateify)
-            gomobile.set(buildGomobile.map { goTools.get().file("gomobile").asFile.path })
-            searchDirectories.add(goTools.map { it.asFile.path })
-            aarFile.set(layout.buildDirectory.file("gomobile/$name/core.aar"))
-            sourcesJar.set(layout.buildDirectory.file("gomobile/$name/core-sources.jar"))
-            workingDir(layout.projectDirectory)
-            environment("CGO_LDFLAGS", "-llog -lm -ldl")
-            environment("GOFLAGS", "-buildvcs=false")
-            args(
+        val aar = layout.buildDirectory.file("gomobile/$name/core.aar")
+        val javaSources = layout.buildDirectory.file("gomobile/$name/core-sources.jar")
+        // 命令行留到任务执行时求值：-ldflags 要读 moby 子模块，配置期跑 git 会让所有任务都依赖它。
+        val gomobileCommand = providers.provider {
+            listOf(
                 "bind",
-                "-target", "android/arm64", "-androidapi",
-                providers.gradleProperty(
-                    "androidMinSdk",
-                ).get(),
+                "-target", "android/arm64",
+                "-androidapi", providers.gradleProperty("androidMinSdk").get(),
                 // The excluded graphdrivers mount on the host, which an app cannot do.
                 "-tags",
                 listOf(
@@ -329,10 +322,23 @@ androidComponents {
                 // gomobile 每次在新的临时目录里构建；去掉路径后同一源码得到同一个库。
                 "-trimpath",
                 "-javapkg", "com.github.rosetta.core.gobind",
-                "-ldflags", linkerFlags,
-                "-o", aarFile.get().asFile,
+                "-ldflags", mobyLdFlags(variant.buildType == "release"),
+                "-o", aar.get().asFile.path,
                 "./bind", "./pkg/hosted/proxy", "./pkg/roles/sentry", "./pkg/engine",
             )
+        }
+        val bind = tasks.register<GomobileBind>("bind${cap}Gomobile") {
+            group = "build"
+            description = "Build the $name Go AAR and Java sources."
+            dependsOn(buildGomobile, generateGoProto, generateExecutionConstants, generateStateify)
+            gomobile.set(buildGomobile.map { goTools.get().file("gomobile").asFile.path })
+            searchDirectories.add(goTools.map { it.asFile.path })
+            aarFile.set(aar)
+            sourcesJar.set(javaSources)
+            workingDir(layout.projectDirectory)
+            environment("CGO_LDFLAGS", "-llog -lm -ldl")
+            environment("GOFLAGS", "-buildvcs=false")
+            command.set(gomobileCommand)
         }
         val sources = tasks.register<ExtractJavaSources>("explode${cap}GobindSources") {
             description = "Extract the $name gomobile Java sources."
