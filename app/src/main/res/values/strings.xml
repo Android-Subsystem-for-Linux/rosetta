@@ -17,6 +17,7 @@
     <string name="status_starting_dashboard">Starting the dashboard</string>
     <string name="status_signing_in">Signing in to the dashboard</string>
     <string name="status_opening_page">Opening the containers page</string>
+    <string name="status_restoring_page">Restoring the page</string>
     <string name="status_startup_failed">Couldn’t open the containers page</string>
     <string name="status_failed_stage">Stopped while preparing this step: %1$s</string>
     <string name="action_retry">Retry</string>

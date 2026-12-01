@@ -32,6 +32,8 @@ internal class DashboardBrowser(
     private val activity: ComponentActivity,
     private val onBackStack: (canGoBack: Boolean) -> Unit,
     private val onFailed: (Exception) -> Unit,
+    private val onRestoring: () -> Unit,
+    private val onPainted: () -> Unit,
 ) : GeckoSession.NavigationDelegate,
     GeckoSession.ContentDelegate,
     GeckoSession.ProgressDelegate,
@@ -169,7 +171,17 @@ internal class DashboardBrowser(
     }
 
     override fun onFirstContentfulPaint(session: GeckoSession) {
-        if (session === this.session && stage == Stage.Loading) stage = Stage.Showing
+        if (session !== this.session || stage != Stage.Loading) return
+        stage = Stage.Showing
+        onPainted()
+    }
+
+    /**
+     * A page that is showing paints again into the surface that comes back with the activity.
+     * Gecko keeps its paint status meanwhile, so only the compositor reports the new frame.
+     */
+    override fun onFirstComposite(session: GeckoSession) {
+        if (session === this.session && stage == Stage.Showing) onPainted()
     }
 
     override fun onExternalResponse(session: GeckoSession, response: WebResponse) =
@@ -208,6 +220,7 @@ internal class DashboardBrowser(
         val saved = state ?: return onFailed(
             IOException("The dashboard content process exited before its page was recorded"),
         )
+        onRestoring()
         val next = openSession()
         next.webExtensionController.setMessageDelegate(checkNotNull(extension), page, NATIVE_APP)
         stage = Stage.Loading

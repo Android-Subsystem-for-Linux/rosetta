@@ -39,8 +39,10 @@ internal class DashboardBridge(
     private val onScheme: (dark: Boolean) -> Unit,
 ) : WebExtension.MessageDelegate,
     WebExtension.PortDelegate {
-    /** The first interactive page, measured in the GeckoView's pixels. */
+    /** The first interactive page, in the pixels of a [viewWidth] x [viewHeight] GeckoView. */
     data class Frame(
+        val viewWidth: Int,
+        val viewHeight: Int,
         val containers: Boolean,
         val compact: Boolean,
         val title: String?,
@@ -174,6 +176,8 @@ internal class DashboardBridge(
         val nav = content.optJSONObject("nav")
         frame.complete(
             Frame(
+                viewWidth = view.width,
+                viewHeight = view.height,
                 containers = containers,
                 compact = content.getString("windowClass") == "compact",
                 title = title?.getString("text"),

@@ -18,20 +18,24 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.animation.doOnEnd
+import androidx.core.graphics.Insets
 import androidx.core.view.doOnNextLayout
 import androidx.core.view.isVisible
 import com.github.rosetta.app.databinding.LaunchCapsuleBinding
 import java.text.NumberFormat
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** The launch screen's status: the stage and its progress, then after a failure the cause and retry. */
+/** The launch and restore status: the stage and its progress, then after a failure the cause and retry. */
 internal class DashboardStatusCapsule(context: Context, attrs: AttributeSet?) :
     LinearLayout(context, attrs) {
     private val density = resources.displayMetrics.density
+    private val expanded = resources.getBoolean(R.bool.skeleton_expanded)
     private val shape = GradientDrawable().apply {
         setColor(context.getColor(R.color.dashboard_card))
         setStroke(density.roundToInt(), context.getColor(R.color.dashboard_border))
@@ -73,10 +77,10 @@ internal class DashboardStatusCapsule(context: Context, attrs: AttributeSet?) :
             invalidate()
         }
 
-    var avatarShown: Boolean
-        get() = views.capsuleAvatar.alpha > 0f
+    var avatarAlpha: Float
+        get() = views.capsuleAvatar.alpha
         set(value) {
-            views.capsuleAvatar.alpha = if (value) 1f else 0f
+            views.capsuleAvatar.alpha = value
         }
 
     private var radius = ROW_HEIGHT_DP / 2 * density
@@ -104,6 +108,34 @@ internal class DashboardStatusCapsule(context: Context, attrs: AttributeSet?) :
     }
 
     fun onRetry(action: () -> Unit) = views.capsuleRetry.setOnClickListener { action() }
+
+    /**
+     * Places the capsule in a full-window frame of [width] x [height] px: on the bottom
+     * navigation's place in the compact shell, over the main panel above the engine status bar
+     * in the expanded one.
+     */
+    fun place(width: Int, height: Int, insets: Insets) {
+        val params = layoutParams as FrameLayout.LayoutParams
+        val margin = resources.getDimensionPixelSize(R.dimen.launch_capsule_margin)
+        if (!expanded) {
+            params.width =
+                min(width * .98f, resources.getDimension(R.dimen.launch_capsule_max_width))
+                    .roundToInt()
+            params.leftMargin = (width - params.width) / 2
+            params.bottomMargin = max(margin, insets.bottom)
+            return
+        }
+        val gap = resources.getDimensionPixelSize(R.dimen.skeleton_shell_gap)
+        val left = insets.left + resources.getDimensionPixelSize(R.dimen.skeleton_sidebar_width)
+        val right = width - insets.right - gap
+        params.width = min(
+            resources.getDimensionPixelSize(R.dimen.launch_capsule_panel_width),
+            right - left - margin * 2,
+        )
+        params.leftMargin = (left + right) / 2 - params.width / 2
+        params.bottomMargin = insets.bottom +
+            resources.getDimensionPixelSize(R.dimen.skeleton_status_bar_height) + gap + margin
+    }
 
     /** Center of the avatar in the parent's coordinates, where the gathering portrait lands. */
     fun avatarCenter(): PointF {

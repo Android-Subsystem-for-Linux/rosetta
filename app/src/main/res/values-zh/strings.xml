@@ -17,6 +17,7 @@
     <string name="status_starting_dashboard">正在启动管理界面</string>
     <string name="status_signing_in">正在登录管理界面</string>
     <string name="status_opening_page">正在打开容器页</string>
+    <string name="status_restoring_page">正在恢复页面</string>
     <string name="status_startup_failed">容器页未能打开</string>
     <string name="status_failed_stage">出错的步骤：%1$s</string>
     <string name="action_retry">重试</string>

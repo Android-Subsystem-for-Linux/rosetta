@@ -5,6 +5,7 @@ import android.app.Dialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
@@ -50,6 +51,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var browser: DashboardBrowser
     private var launchScreen: DashboardLaunchView? = null
+    private var restoreScreen: DashboardRestoreView? = null
+    private lateinit var page: DashboardBridge.Frame
+    private var snapshot: Bitmap? = null
     private var session: ArcaneBootstrap.Session? = null
     private var bridge: DashboardBridge? = null
     private var lateFailure: Exception? = null
@@ -86,7 +90,9 @@ class MainActivity : ComponentActivity() {
         updateBars(lightStatus = true, lightNavigation = true)
 
         // The runtime starts loading Gecko here, in parallel with the splash and the engine.
-        browser = DashboardBrowser(this, ::onBackStack, ::onPageFailed)
+        browser = DashboardBrowser(this, ::onBackStack, ::onPageFailed, { cover(null) }) {
+            restoreScreen?.reveal(::uncover)
+        }
         browser.view.importantForAccessibility =
             View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         browser.view.isFocusable = false
@@ -103,6 +109,32 @@ class MainActivity : ComponentActivity() {
         startBootstrap()
     }
 
+    /** Keeps the picture of the page as the app leaves; [onStart] covers the page with it. */
+    override fun onPause() {
+        super.onPause()
+        snapshot = null
+        if (launchScreen != null || restoreScreen != null) return
+        browser.view.capturePixels().accept({ picture ->
+            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) snapshot = picture
+        }, { error -> Log.w(TAG, "Could not capture the page as the app left", error) })
+    }
+
+    /**
+     * The page's surface comes back empty. If Android reclaimed the content process meanwhile, it
+     * stays empty until the page is restored, so the picture covers it until the page paints.
+     */
+    override fun onStart() {
+        super.onStart()
+        val picture = snapshot ?: return
+        snapshot = null
+        cover(picture)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        snapshot = null
+    }
+
     override fun onDestroy() {
         notificationPrompt?.dismiss()
         notificationPrompt = null
@@ -117,10 +149,27 @@ class MainActivity : ComponentActivity() {
         val screen =
             DashboardLaunchView(this, fromSplash, { updateBars(!night, !night) }, ::startBootstrap)
         screen.setSafeArea(systemInsets, separatingHinge)
-        rootContainer.addView(screen)
+        // Right above the page, so the cover of a restore that failed fades out over it.
+        rootContainer.addView(screen, 1)
         launchScreen = screen
-        back.isEnabled = false
+        updateBack()
         return screen
+    }
+
+    /** Covers the handed-over page until it paints again; [picture] is how it looked. */
+    private fun cover(picture: Bitmap?) {
+        if (launchScreen != null || restoreScreen != null) return
+        val screen = DashboardRestoreView(this, picture, page)
+        screen.setSafeArea(systemInsets)
+        rootContainer.addView(screen)
+        restoreScreen = screen
+        updateBack()
+    }
+
+    private fun uncover() {
+        rootContainer.removeView(restoreScreen)
+        restoreScreen = null
+        updateBack()
     }
 
     /**
@@ -195,7 +244,8 @@ class MainActivity : ComponentActivity() {
     private fun handedOver(opening: DashboardLaunchView, frame: DashboardBridge.Frame) {
         rootContainer.removeView(opening)
         launchScreen = null
-        back.isEnabled = canGoBack
+        page = frame
+        updateBack()
         browser.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         browser.view.isFocusableInTouchMode = true
         if (frame.containers &&
@@ -254,7 +304,11 @@ class MainActivity : ComponentActivity() {
 
     private fun onBackStack(value: Boolean) {
         canGoBack = value
-        back.isEnabled = value && launchScreen == null
+        updateBack()
+    }
+
+    private fun updateBack() {
+        back.isEnabled = canGoBack && launchScreen == null && restoreScreen == null
     }
 
     /** A page that fails after the hand-off gets the launch screen back, with the error shown. */
@@ -276,6 +330,7 @@ class MainActivity : ComponentActivity() {
         val screen = launchScreen(fromSplash = false)
         screen.begin(R.string.status_opening_page)
         screen.failed(error)
+        restoreScreen?.dismiss(::uncover)
     }
 
     private fun onPageScheme(dark: Boolean) {
@@ -342,6 +397,7 @@ class MainActivity : ComponentActivity() {
 
     private fun viewportChanged() {
         launchScreen?.setSafeArea(systemInsets, separatingHinge)
+        restoreScreen?.setSafeArea(systemInsets)
         bridge?.post(viewportMessage())
     }
 

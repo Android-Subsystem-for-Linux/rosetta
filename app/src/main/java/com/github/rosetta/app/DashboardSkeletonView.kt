@@ -20,8 +20,6 @@ import android.widget.FrameLayout
 import androidx.core.graphics.Insets
 import androidx.core.view.children
 import com.github.rosetta.app.databinding.LaunchSkeletonBinding
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -33,7 +31,6 @@ internal class DashboardSkeletonView(context: Context, attrs: AttributeSet?) :
     private val views = LaunchSkeletonBinding.inflate(LayoutInflater.from(context), this, true)
     private val content = views.root
     private val heading = views.skeletonTitle
-    private val expanded = resources.getBoolean(R.bool.skeleton_expanded)
     private val bands = mutableListOf<View>().also { collectBands(content, it) }
     private val rise = resources.displayMetrics.density * 4
     private val glow = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP) }
@@ -45,7 +42,6 @@ internal class DashboardSkeletonView(context: Context, attrs: AttributeSet?) :
         addUpdateListener { invalidate() }
     }
     private var shimmering = false
-    private var insets = Insets.NONE
     private var hinge: Rect? = null
 
     init {
@@ -102,7 +98,6 @@ internal class DashboardSkeletonView(context: Context, attrs: AttributeSet?) :
     }
 
     fun setSafeArea(bars: Insets, separatingHinge: Rect?) {
-        insets = bars
         hinge = separatingHinge
         setPadding(bars.left, bars.top, bars.right, bars.bottom)
         invalidate()
@@ -116,38 +111,6 @@ internal class DashboardSkeletonView(context: Context, attrs: AttributeSet?) :
             shimmer.cancel()
         }
         invalidate()
-    }
-
-    /**
-     * Where the status capsule sits in a window of [width] x [height] px: on the bottom
-     * navigation's place in the compact shell, over the main panel above the engine status bar
-     * in the expanded one. Only left, right and bottom are set.
-     */
-    fun capsuleSlot(width: Int, height: Int, out: Rect) {
-        val res = resources
-        if (!expanded) {
-            val w = min(
-                width * .98f,
-                res.getDimension(R.dimen.launch_capsule_max_width),
-            ).roundToInt()
-            val margin =
-                max(res.getDimensionPixelSize(R.dimen.launch_capsule_margin), insets.bottom)
-            out.set((width - w) / 2, 0, (width + w) / 2, height - margin)
-            return
-        }
-        val gap = res.getDimensionPixelSize(R.dimen.skeleton_shell_gap)
-        val left = insets.left + res.getDimensionPixelSize(R.dimen.skeleton_sidebar_width)
-        val right = width - insets.right - gap
-        val bottom =
-            height - insets.bottom - res.getDimensionPixelSize(R.dimen.skeleton_status_bar_height) -
-                gap
-        val margin = res.getDimensionPixelSize(R.dimen.launch_capsule_margin)
-        val w = min(
-            res.getDimensionPixelSize(R.dimen.launch_capsule_panel_width),
-            right - left - margin * 2,
-        )
-        val center = (left + right) / 2
-        out.set(center - w / 2, 0, center + w / 2, bottom - margin)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

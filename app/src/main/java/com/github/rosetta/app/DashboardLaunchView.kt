@@ -39,9 +39,9 @@ internal class DashboardLaunchView(
     private val portrait = views.launchPortrait
     private val glint = views.launchGlint
     private val capsule = views.launchCapsule
-    private val slot = Rect()
     private val started = SystemClock.elapsedRealtime()
     private var stage = R.string.status_starting_engine
+    private var insets = Insets.NONE
     private var hinge: Rect? = null
     private var iconOffsetX = 0f
     private var iconOffsetY = 0f
@@ -63,12 +63,12 @@ internal class DashboardLaunchView(
         if (gathered) {
             cover.isVisible = false
             portrait.isVisible = false
-            capsule.avatarShown = true
+            capsule.avatarAlpha = 1f
             onSurface()
         } else {
             skeleton.revealed = 0f
             capsule.visibility = INVISIBLE
-            capsule.avatarShown = false
+            capsule.avatarAlpha = 0f
         }
     }
 
@@ -225,7 +225,7 @@ internal class DashboardLaunchView(
                 }
                 if (ms >= LAND_MS && portrait.isVisible) {
                     portrait.isVisible = false
-                    capsule.avatarShown = true
+                    capsule.avatarAlpha = 1f
                 }
                 glint.alpha = phase(ms, LAND_MS - 20f, LAND_MS + 40f) -
                     phase(ms, LAND_MS + 40f, GATHER_MS)
@@ -250,7 +250,7 @@ internal class DashboardLaunchView(
         capsule.reveal = 1f
         capsule.contentAlpha = 1f
         capsule.alpha = 1f
-        capsule.avatarShown = true
+        capsule.avatarAlpha = 1f
         onSurface()
         val next = afterGather
         afterGather = null
@@ -267,18 +267,18 @@ internal class DashboardLaunchView(
     }
 
     fun setSafeArea(insets: Insets, separatingHinge: Rect?) {
+        this.insets = insets
         hinge = separatingHinge
         skeleton.setSafeArea(insets, separatingHinge)
         requestLayout()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val height = MeasureSpec.getSize(heightMeasureSpec)
-        skeleton.capsuleSlot(MeasureSpec.getSize(widthMeasureSpec), height, slot)
-        val params = capsule.layoutParams as LayoutParams
-        params.width = slot.width()
-        params.leftMargin = slot.left
-        params.bottomMargin = height - slot.bottom
+        capsule.place(
+            MeasureSpec.getSize(widthMeasureSpec),
+            MeasureSpec.getSize(heightMeasureSpec),
+            insets,
+        )
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
@@ -331,7 +331,7 @@ internal class DashboardLaunchView(
                         skeleton.titleShift = (titleTop - skeleton.titleTop) * settle
                         capsule.morph(nav, frame.navRadius, settle)
                         capsule.contentAlpha = 1 - phase(ms, 0f, 100f)
-                        capsule.avatarShown = ms < 100f
+                        capsule.avatarAlpha = if (ms < 100f) 1f else 0f
                         alpha = 1 - phase(ms, 60f, 260f)
                     }
 
