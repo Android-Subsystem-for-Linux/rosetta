@@ -219,26 +219,7 @@ class RoseProvider : ContentProvider() {
         }
         val authority = "${application.packageName}.rose"
         val text = application.getString(R.string.rose_provider_help, authority)
-        return IOUtils.openProxyFd(
-            application,
-            ParcelFileDescriptor.MODE_READ_ONLY,
-            TextCallback(text.toByteArray()),
-        )
-    }
-
-    // Help text is a fixed byte range, so a proxy FD can answer pread at any offset; the binary
-    // download and the attach receipt cannot, and keep using a pipe.
-    private class TextCallback(private val bytes: ByteArray) : ProxyFileDescriptorCallback() {
-        override fun onGetSize(): Long = bytes.size.toLong()
-
-        override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
-            if (offset >= bytes.size) return 0
-            val count = minOf(size, bytes.size - offset.toInt())
-            System.arraycopy(bytes, offset.toInt(), data, 0, count)
-            return count
-        }
-
-        override fun onRelease() = Unit
+        return IOUtils.openPipe(text.toByteArray().inputStream())
     }
 
     private fun errorText(error: Exception): String {
@@ -303,7 +284,8 @@ class RoseProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
-    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
+    override fun getType(uri: Uri): String =
+        throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
     override fun insert(uri: Uri, values: ContentValues?): Uri =
         throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
