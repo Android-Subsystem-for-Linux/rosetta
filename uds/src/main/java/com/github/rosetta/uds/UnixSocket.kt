@@ -34,7 +34,10 @@ package com.github.rosetta.uds
 import android.net.Credentials
 import android.net.LocalSocket
 import android.system.OsConstants
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
 import java.io.FileDescriptor
 import java.io.IOException
 import java.io.InputStream
@@ -49,7 +52,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.EmptyCoroutineContext
 
 class UnixSocket private constructor() : Socket() {
 
@@ -138,6 +140,7 @@ class UnixSocket private constructor() : Socket() {
 
     override fun connect(endpoint: SocketAddress?) = connect(endpoint, 0)
 
+    @OptIn(DelicateCoroutinesApi::class)
     override fun connect(endpoint: SocketAddress?, timeout: Int) {
         if (endpoint == null) throw IllegalArgumentException("endpoint 为 null")
         if (endpoint !is UnixAddress) {
@@ -153,7 +156,7 @@ class UnixSocket private constructor() : Socket() {
                 // IO 调度器执行阻塞 connect；到期关闭 socket。
                 val failure = AtomicReference<IOException>()
                 val done = CountDownLatch(1)
-                Dispatchers.IO.dispatch(EmptyCoroutineContext) {
+                GlobalScope.launch(Dispatchers.IO) {
                     try {
                         c.connect(endpoint.address)
                     } catch (e: IOException) {
@@ -236,6 +239,7 @@ class UnixSocket private constructor() : Socket() {
         closed.get() -> SocketException("Socket is closed").also { it.initCause(e) }
         soTimeout > 0 && e.message?.contains("Try again") == true ->
             SocketTimeoutException("Read timed out").also { it.initCause(e) }
+
         else -> e
     }
 
@@ -244,6 +248,7 @@ class UnixSocket private constructor() : Socket() {
         outputShutdown -> SocketException("Socket output is shutdown").also { it.initCause(e) }
         soTimeout > 0 && e.message?.contains("Try again") == true ->
             SocketTimeoutException("Write timed out").also { it.initCause(e) }
+
         else -> e
     }
 
