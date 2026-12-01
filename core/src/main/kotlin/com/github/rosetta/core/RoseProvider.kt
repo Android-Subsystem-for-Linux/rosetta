@@ -284,8 +284,7 @@ class RoseProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
-    override fun getType(uri: Uri): String =
-        throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
+    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
     override fun insert(uri: Uri, values: ContentValues?): Uri =
         throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
