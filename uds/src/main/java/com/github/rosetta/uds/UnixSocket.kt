@@ -53,12 +53,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 
-class UnixSocket private constructor() : Socket() {
+class UnixSocket private constructor(
+    /** 工厂指定的固定目标:transport 传入的非 UnixAddress 端点一律改连这里。 */
+    private val target: UnixAddress? = null,
+) : Socket() {
 
     companion object {
 
         @JvmStatic
         fun newInstance(): UnixSocket = UnixSocket()
+
+        /** 供 [UnixSocketFactory]:connect 忽略 transport 给的 InetSocketAddress。 */
+        internal fun forTarget(target: UnixAddress): UnixSocket = UnixSocket(target)
 
         /** 创建并连接(timeout=0 表示无限等待)。 */
         @JvmStatic
@@ -143,9 +149,8 @@ class UnixSocket private constructor() : Socket() {
     @OptIn(DelicateCoroutinesApi::class)
     override fun connect(endpoint: SocketAddress?, timeout: Int) {
         if (endpoint == null) throw IllegalArgumentException("endpoint 为 null")
-        if (endpoint !is UnixAddress) {
-            throw IllegalArgumentException("Unsupported address type: $endpoint")
-        }
+        val address = endpoint as? UnixAddress ?: target
+            ?: throw IllegalArgumentException("Unsupported address type: $endpoint")
         if (timeout < 0) throw IllegalArgumentException("connect timeout 不得为负: $timeout")
         synchronized(this) {
             if (closed.get()) throw SocketException("Socket is closed")
@@ -158,7 +163,7 @@ class UnixSocket private constructor() : Socket() {
                 val done = CountDownLatch(1)
                 GlobalScope.launch(Dispatchers.IO) {
                     try {
-                        c.connect(endpoint.address)
+                        c.connect(address.address)
                     } catch (e: IOException) {
                         failure.set(e)
                     } finally {
@@ -171,9 +176,9 @@ class UnixSocket private constructor() : Socket() {
                 }
                 failure.get()?.let { throw it }
             } else {
-                c.connect(endpoint.address)
+                c.connect(address.address)
             }
-            remote = endpoint
+            remote = address
             connected = true
             bound = true
             applyOptions(c)
