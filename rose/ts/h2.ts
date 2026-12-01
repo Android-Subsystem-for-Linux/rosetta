@@ -28,6 +28,7 @@ export class H2Connection {
   private writeArmed = false;
   private readClosed = false;
   private closed = false;
+  private closeRequested = false;
 
   constructor(
     private readonly fd: number,
@@ -47,33 +48,59 @@ export class H2Connection {
     headers: HeaderList,
     endStream: boolean,
   ): number {
+    if (this.closed) {
+      return -1;
+    }
     const id = h2.submitRequest(this.session, method, path, authority, headers, endStream);
     this.flush();
     return id;
   }
 
   submitResponse(streamId: number, headers: HeaderList, endStream: boolean): void {
+    if (this.closed) {
+      return;
+    }
     h2.submitResponse(this.session, streamId, headers, endStream);
     this.flush();
   }
 
   submitData(streamId: number, data: Uint8Array, endStream: boolean): void {
+    if (this.closed) {
+      return;
+    }
     h2.submitData(this.session, streamId, data, endStream);
     this.flush();
   }
 
   submitTrailers(streamId: number, headers: HeaderList): void {
+    if (this.closed) {
+      return;
+    }
     h2.submitTrailers(this.session, streamId, headers);
     this.flush();
   }
 
   reset(streamId: number, code?: number): void {
+    if (this.closed) {
+      return;
+    }
     h2.rst(this.session, streamId, code);
     this.flush();
   }
 
   wantsWrite(): boolean {
-    return h2.wantsWrite(this.session);
+    return !this.closed && h2.wantsWrite(this.session);
+  }
+
+  /** 流结束后调用：待发帧写完才释放 session，避免 handler 的 finish 写到已关闭连接。 */
+  closeAfterFlush(): void {
+    if (this.closed || this.closeRequested) {
+      return;
+    }
+    this.closeRequested = true;
+    if (this.pending === null && !this.wantsWrite()) {
+      this.close();
+    }
   }
 
   close(): void {
@@ -122,11 +149,8 @@ export class H2Connection {
     }
     this.readClosed = true;
     os.setReadHandler(this.fd, null);
-    // 半关闭后仍要把 nghttp2 待发的帧（GOAWAY、RST）写完，再关连接。
+    // 对端停止写入不等于流结束，handler 可能还要发响应；只把已排队的帧写出去。
     this.flush();
-    if (this.pending === null) {
-      this.close();
-    }
   }
 
   private drainEvents(): void {
@@ -175,7 +199,7 @@ export class H2Connection {
     os.setWriteHandler(this.fd, () => {
       this.disarmWrite();
       this.flush();
-      if (this.pending === null && this.readClosed) {
+      if (this.pending === null && this.closeRequested) {
         this.close();
       }
     });

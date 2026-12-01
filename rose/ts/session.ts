@@ -96,28 +96,34 @@ export class EdgeSession {
   async run(cancel: CancelToken): Promise<number> {
     const port = this.server.start(0);
     try {
-      await this.bridge.open(port);
-      await this.bridge.attach(this.token);
-    } catch (error) {
+      return await this.runSession(cancel, port);
+    } finally {
       this.server.stop();
-      throw error;
+      // 设备可能已经离线，清理失败不能改变命令本身的退出码。
+      try {
+        await this.bridge.close();
+      } catch (error) {
+        errLine("清理 adb reverse 失败: " + messageOf(error));
+      }
     }
+  }
+
+  private async runSession(cancel: CancelToken, port: number): Promise<number> {
+    await this.bridge.open(port);
+    await this.bridge.attach(this.token);
     this.markAccepted();
 
     const deadline = sys.now() * 1000 + kBootstrapDeadlineMs;
     while (!this.committed) {
       if (this.finished) {
-        this.server.stop();
         return this.finishedCode;
       }
       if (cancel.isCanceled) {
         errLine("runsc 回拨未接入: context canceled");
-        this.server.stop();
         return 1;
       }
       if (sys.now() * 1000 >= deadline) {
         errLine("runsc 回拨未接入: context deadline exceeded");
-        this.server.stop();
         return 1;
       }
       if (this.retryPending) {
@@ -131,7 +137,6 @@ export class EdgeSession {
         } catch (error) {
           if (!this.committed) {
             errLine("runsc 重新接入失败: " + messageOf(error));
-            this.server.stop();
             return 1;
           }
         }
@@ -140,9 +145,7 @@ export class EdgeSession {
       await this.waitForCommit(cancel, deadline);
     }
 
-    const code = await this.waitForFinish(cancel);
-    this.server.stop();
-    return code;
+    return this.waitForFinish(cancel);
   }
 
   /** 等 Start 提交、会话终止、被取消或到达截止时间，然后回到外层循环判定。 */

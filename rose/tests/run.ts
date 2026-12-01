@@ -111,6 +111,15 @@ test("proto3 JSON 映射到 TraceSessionConfig", () => {
   equal(point["optionalFields"], ["fd"], "points");
 });
 
+test("FlagSet 收集重复的 --env 且不侵入命令参数", () => {
+  const flags = new FlagSet("runsc exec", "usage");
+  flags.string("cwd", "", "cwd");
+  flags.variadic("env", "env");
+  const pos = flags.parse(["-env", "A=1", "--env=B=2", "--", "id", "sh", "-env", "C=3"]);
+  equal(pos, ["id", "sh", "-env", "C=3"], "命令参数原样保留");
+  equal(flags.getAll("env"), ["A=1", "B=2"], "只收集位置参数之前的 env");
+});
+
 test("protobuf 编解码 Start", () => {
   const bytes = encode("rosetta.runsc.Start", { list_containers: { format: 2 } });
   const round = decode("rosetta.runsc.Start", bytes);

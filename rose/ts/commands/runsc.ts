@@ -515,11 +515,15 @@ function parseExec(args: string[]): Parsed {
     "runsc [全局选项] exec [--cwd <guest 目录>] [--env <名称=值>]... <容器 ID> [--] <命令> [参数...]",
   );
   flags.string("cwd", "", "覆盖 guest 工作目录（绝对路径）");
+  flags.variadic("env", "`名称=值`，可重复");
   const pos = helpAware(flags, () => flags.parse(args));
   if (pos === undefined) {
     return { local: () => {} };
   }
-  const envs = collectEnvs(args);
+  const envs = flags.getAll("env");
+  for (const entry of envs) {
+    validateEnv(entry);
+  }
   if (pos.length === 0 || pos[0] === "") {
     throw new UsageError("runsc exec: 缺容器 ID");
   }
@@ -543,32 +547,6 @@ function parseExec(args: string[]): Parsed {
     overrides["env"] = envs;
   }
   return { start: { exec: { container_id: id, request: { overrides } } } };
-}
-
-// --env 可重复：FlagSet 只保留最后一次，这里按原始 argv 重新收集。
-function collectEnvs(args: readonly string[]): string[] {
-  const envs: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const token = args[i]!;
-    if (token === "--") {
-      break;
-    }
-    if (token === "-env" || token === "--env") {
-      const value = args[i + 1];
-      if (value !== undefined) {
-        validateEnv(value);
-        envs.push(value);
-        i += 1;
-      }
-      continue;
-    }
-    if (token.startsWith("-env=") || token.startsWith("--env=")) {
-      const value = token.slice(token.indexOf("=") + 1);
-      validateEnv(value);
-      envs.push(value);
-    }
-  }
-  return envs;
 }
 
 function validateEnv(entry: string): void {

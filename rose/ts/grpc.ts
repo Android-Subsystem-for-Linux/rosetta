@@ -1,6 +1,6 @@
 import * as os from "os";
 import * as sys from "rose:sys";
-import { concat, utf8 } from "./io";
+import { concat, messageOf, utf8 } from "./io";
 import { decode, encode, type Message } from "./proto";
 import { H2Connection, headerValue, type HeaderList, type H2Event } from "./h2";
 
@@ -168,16 +168,21 @@ export class AttachServerStream {
     if (status.message !== "") {
       trailers.push(["grpc-message", encodeGrpcMessage(status.message)]);
     }
-    if (this.headersSent) {
-      this.conn.submitTrailers(this.streamId, trailers);
-    } else {
-      // 没有任何输出帧：把状态放进 HEADERS 一起结束流。
-      this.conn.submitResponse(
-        this.streamId,
-        [["content-type", "application/grpc"], ...trailers],
-        true,
-      );
+    try {
+      if (this.headersSent) {
+        this.conn.submitTrailers(this.streamId, trailers);
+      } else {
+        // 没有任何输出帧：把状态放进 HEADERS 一起结束流。
+        this.conn.submitResponse(
+          this.streamId,
+          [["content-type", "application/grpc"], ...trailers],
+          true,
+        );
+      }
+    } catch {
+      // 对端已断开时 nghttp2 会拒绝 trailers；会话由连接关闭事件收尾。
     }
+    this.conn.closeAfterFlush();
   }
 
   private ensureHeaders(): void {
@@ -268,7 +273,11 @@ export class GrpcServer {
             }
             stream = new AttachServerStream(conn, event.streamId, event.headers);
             const created = stream;
-            void this.handler(created).then((status) => created.finish(status));
+            void this.handler(created)
+              .then((status) => created.finish(status))
+              .catch((error: unknown) => {
+                created.finish(failed(Code.internal, messageOf(error)));
+              });
             return;
           }
           if (event.type === "settingsAck" || event.type === "goaway") {
@@ -280,6 +289,10 @@ export class GrpcServer {
         },
         () => {
           this.connections.delete(conn);
+          // 连接异常关闭时也要解除 handler 的 recv()，否则会话永远等不到结束。
+          if (stream !== null) {
+            stream.receive({ type: "streamClose", streamId: stream.streamId, code: 0 });
+          }
         },
       );
       this.connections.add(conn);

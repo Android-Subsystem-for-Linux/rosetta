@@ -25,6 +25,18 @@ val isMac = hostOs.contains("mac")
 val isArm = hostArch in setOf("aarch64", "arm64")
 val isWindows = hostOs.contains("windows")
 
+// Windows 上 npm/tsc/protoc 插件是 .cmd 包装脚本、qjsc 是 .exe；Java 的 ProcessBuilder
+// 只按真实文件名启动进程，Unix 上的无扩展名脚本在这里不能复用。
+val npmExe = if (isWindows) "npm.cmd" else "npm"
+val nodeExe = if (isWindows) "node.exe" else "node"
+val tscExe = if (isWindows) "node_modules/.bin/tsc.cmd" else "node_modules/.bin/tsc"
+val tsPluginExe = if (isWindows) {
+    "node_modules/.bin/protoc-gen-ts.cmd"
+} else {
+    "node_modules/.bin/protoc-gen-ts"
+}
+val qjscExe = if (isWindows) "qjsc.exe" else "qjsc"
+
 // vcpkg 宿主 triplet 决定 qjsc 用哪个本地编译器构建；字节码格式与目标库同版本，可跨架构使用。
 val hostTriplet = when {
     isMac && isArm -> "arm64-osx"
@@ -121,7 +133,7 @@ val protocDescriptor = tasks.register<ProtocDescriptor>("protocDescriptor") {
     )
     descriptorGoConst.set("file_sandboxexec_proto_sandbox_options_proto_rawDesc")
     descriptorProtoPath.set("sandboxexec/proto/sandbox_options.proto")
-    tsPlugin.set(layout.projectDirectory.file("node_modules/.bin/protoc-gen-ts"))
+    tsPlugin.set(layout.projectDirectory.file(tsPluginExe))
     tsOut.set(layout.buildDirectory.dir("generated/proto"))
 }
 
@@ -129,7 +141,7 @@ val npmInstall = tasks.register<Exec>("npmInstall") {
     group = "build"
     description = "Install the pinned TypeScript toolchain and runtime dependencies."
     workingDir = layout.projectDirectory.asFile
-    commandLine("npm", "ci", "--no-audit", "--no-fund")
+    commandLine(npmExe, "ci", "--no-audit", "--no-fund")
     inputs.files("package.json", "package-lock.json").withPathSensitivity(PathSensitivity.RELATIVE)
     outputs.dir("node_modules")
 }
@@ -148,7 +160,7 @@ fun registerBundle(taskName: String, name: String, entry: String) = tasks.regist
     workingDir = layout.projectDirectory.asFile
     doFirst {
         commandLine(
-            "node",
+            nodeExe,
             "scripts/build.mjs",
             "--entry",
             entry,
@@ -180,7 +192,7 @@ fun registerBytecode(taskName: String, name: String, bundle: TaskProvider<Exec>)
         group = "build"
         description = "Compile the $name bundle into a QuickJS bytecode C array."
         dependsOn(bundle, installHostTools)
-        val qjsc = layout.buildDirectory.file("host-vcpkg/$hostTriplet/tools/quickjs-ng/qjsc")
+        val qjsc = layout.buildDirectory.file("host-vcpkg/$hostTriplet/tools/quickjs-ng/$qjscExe")
         val input = bundle.map { it.outputs.files.singleFile }
         val output = layout.buildDirectory.file("generated/bytecode/$name.c")
         inputs.file(input).withPathSensitivity(PathSensitivity.NONE)
@@ -288,7 +300,7 @@ val typecheck = tasks.register<Exec>("typecheck") {
     dependsOn(npmInstall, protocDescriptor)
     inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts", "tsconfig.json") })
     workingDir = layout.projectDirectory.asFile
-    commandLine("node_modules/.bin/tsc", "--noEmit")
+    commandLine(tscExe, "--noEmit")
 }
 
 val clangFormatCheck = tasks.register<ClangFormat>("clangFormatCheck") {

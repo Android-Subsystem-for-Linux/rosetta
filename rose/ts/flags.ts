@@ -8,6 +8,8 @@ interface Option {
   isBool: boolean;
   description: string;
   value: boolean | string;
+  variadic: boolean;
+  values: string[];
 }
 
 // 与 Go flag 一致：只在位置参数之前解析选项，遇到 "--" 或第一个位置参数即停止。
@@ -20,15 +22,31 @@ export class FlagSet {
   ) {}
 
   bool(name: string, fallback: boolean, description: string): void {
-    this.options.push({ name, isBool: true, description, value: fallback });
+    this.options.push({ name, isBool: true, description, value: fallback, variadic: false, values: [] });
   }
 
   string(name: string, fallback: string, description: string): void {
-    this.options.push({ name, isBool: false, description, value: fallback });
+    this.options.push({ name, isBool: false, description, value: fallback, variadic: false, values: [] });
   }
 
   int(name: string, fallback: number, description: string): void {
-    this.options.push({ name, isBool: false, description, value: String(fallback) });
+    this.options.push({
+      name, isBool: false, description, value: String(fallback), variadic: false, values: [],
+    });
+  }
+
+  /** 可重复选项：每次出现都记一个值，用法与 Go flag 的 AddFunc 一致。 */
+  variadic(name: string, description: string): void {
+    this.options.push({ name, isBool: false, description, value: "", variadic: true, values: [] });
+  }
+
+  /** 按命令行顺序返回可重复选项的全部取值。 */
+  getAll(name: string): readonly string[] {
+    const option = this.find(name);
+    if (option === undefined || !option.variadic) {
+      throw new Error(`unknown repeated option ${name}`);
+    }
+    return option.values;
   }
 
   /** 解析完成后读取某个选项的最终取值。 */
@@ -105,16 +123,21 @@ export class FlagSet {
         index += 1;
         continue;
       }
+      let value: string;
       if (inlineValue !== undefined) {
-        option.value = inlineValue;
+        value = inlineValue;
         index += 1;
-        continue;
+      } else {
+        if (index + 1 >= args.length) {
+          throw new UsageError(`${this.name}: flag needs an argument: -${name}`);
+        }
+        value = args[index + 1]!;
+        index += 2;
       }
-      if (index + 1 >= args.length) {
-        throw new UsageError(`${this.name}: flag needs an argument: -${name}`);
+      option.value = value;
+      if (option.variadic) {
+        option.values.push(value);
       }
-      option.value = args[index + 1]!;
-      index += 2;
     }
     return positional;
   }
