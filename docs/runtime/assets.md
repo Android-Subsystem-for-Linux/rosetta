@@ -142,9 +142,9 @@ assets/host/
 
 这棵树不进入 `mnt/mainfest.json`、不进入 standalone 的 `go:embed`，也不会出现在 `/mnt/asl/`：`:core:stageRuntimeAssets` 只处理 guest 资源，宿主产物由独立任务生成。宿主二进制保持 ZIP 的默认压缩（Deflate），代价是 `AssetManager.openFd` 不可用。
 
-`RoseProvider` 的 `/host/rose` 用 `AssetManager.open` 读出流，再写入一个新管道，把读端交给调用方：每次下载独立开流，没有缓存 FD、没有暂存目录，也不需要共享 inode 或 mmap。管道不适合 seek，`content read` 只顺序读到 EOF，因此没有影响；读取端提前关闭时写入端收到 `EPIPE` 并结束。`/attach/<port>/<token>` 的接入回执用同一个管道机制，两条路径都不再使用 ProxyFD。
+`RoseProvider` 的 `/host/rose` 用 `AssetManager.open` 读出流，再写入一个新管道，把读端交给调用方：每次下载独立开流，没有缓存 FD、没有暂存目录，也不需要共享 inode 或 mmap。管道不适合 seek，`content read` 只顺序读到 EOF，因此没有影响；读取端提前关闭时写入端收到 `EPIPE` 并结束。`/attach/<port>/<token>` 的接入回执用同一个管道机制。
 
-`/help` 面向直接用 adb 的人：它返回一段固定文本，说明 `/host/rose` 与 `/attach/<port>/<token>` 各自做什么、怎么读取，以及调用者身份限制。文本由 Provider 自己维护，只有 adb 命令与路径名，不重复 `rose` 的命令清单——命令用法以取回后的 `rose --help` 为准。
+`/help` 面向直接用 adb 的人：它返回一段文本，说明 `/host/rose` 与 `/attach/<port>/<token>` 各自做什么、怎么读取，以及调用者身份限制。文本是 `core` 的字符串资源 `rose_provider_help`（默认英文，`values-zh` 中文），随设备语言切换；只写 adb 命令与路径名，不重复 `rose` 的命令清单——命令用法以取回后的 `rose --help` 为准。内容是固定的字节范围，因此这条路径用 `openProxyFileDescriptor` 交付可 seek 的文件，而不是管道：`pread` 在任意偏移都能读到同一份文本，每次打开新建一个回调实例，`onRelease` 之外没有需要回收的资源。
 
 ```sh
 adb shell -T content read --uri content://com.github.rosetta.app.rose/help

@@ -192,7 +192,7 @@ class RoseBindingTest {
             val text = ParcelFileDescriptor.AutoCloseInputStream(descriptor)
                 .use { it.readBytes().decodeToString() }
             assertTrue(text, text.contains("/host/rose"))
-            assertTrue(text, text.contains("/attach/<端口>/<令牌>"))
+            assertTrue(text, text.contains("/attach/"))
             assertTrue(text, text.contains("content://$authority/host/rose"))
             for (path in listOf("/help/extra", "/help/")) {
                 val failure = runCatching { provider.openFile(uri(path), "r") }.exceptionOrNull()

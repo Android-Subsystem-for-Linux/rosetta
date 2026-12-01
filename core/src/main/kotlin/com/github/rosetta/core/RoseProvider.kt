@@ -12,6 +12,7 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.ProxyFileDescriptorCallback
 import android.util.Log
 import com.github.rosetta.core.runsc.RunscEdgeProto
 import io.grpc.Status
@@ -210,32 +211,34 @@ class RoseProvider : ContentProvider() {
     }
 
     // The adb surface is also read by people, not only by rose: `/help` repeats the two paths the
-    // dispatch above accepts, so a shell caller can use them without the binary in hand.
+    // dispatch above accepts, so a shell caller can use them without the binary in hand. Its text
+    // is a string resource, so it follows the device locale like the rest of the app.
     private fun help(uri: Uri): ParcelFileDescriptor {
         require(uri.path == "/$HELP" && uri.query == null && uri.fragment == null) {
             "非法帮助路径: ${uri.path}"
         }
         val authority = "${application.packageName}.rose"
-        val text = """
-            Rose Provider（$authority）提供两条只读路径，mode 必须为 r，
-            调用者限 App 自身、shell（UID 2000）与 root。
+        val text = application.getString(R.string.rose_provider_help, authority)
+        return IOUtils.openProxyFd(
+            application,
+            ParcelFileDescriptor.MODE_READ_ONLY,
+            TextCallback(text.toByteArray()),
+        )
+    }
 
-            /host/rose
-              下载宿主 CLI：单一 Fat APE，x86_64 与 aarch64 通用，macOS、Linux、Windows 都能运行。
-                adb shell -T content read --uri content://$authority/host/rose > rose
-                chmod +x rose
-              content read 的退出码不能证明传输完整：先写临时文件，核对长度或 SHA-256 再替换 rose。
+    // Help text is a fixed byte range, so a proxy FD can answer pread at any offset; the binary
+    // download and the attach receipt cannot, and keep using a pipe.
+    private class TextCallback(private val bytes: ByteArray) : ProxyFileDescriptorCallback() {
+        override fun onGetSize(): Long = bytes.size.toLong()
 
-            /attach/<端口>/<令牌>
-              接入回执，一次一条，由 rose runsc 与 rose docker 内部调用，不需要手工读取。
-                adb shell -T content read --uri content://$authority/attach/<端口>/<令牌>
-              返回序列化的 AttachResult：accepted 表示 Provider 已接受本次 gRPC 接入，随后由 gRPC
-              推进启动；error 是完整 Java 异常文本。回执不含命令结果，也不查询 Supervisor 状态。
+        override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+            if (offset >= bytes.size) return 0
+            val count = minOf(size, bytes.size - offset.toInt())
+            System.arraycopy(bytes, offset.toInt(), data, 0, count)
+            return count
+        }
 
-            /help
-              本文。
-        """.trimIndent() + "\n"
-        return IOUtils.openPipe(ByteArrayInputStream(text.toByteArray()))
+        override fun onRelease() = Unit
     }
 
     private fun errorText(error: Exception): String {
