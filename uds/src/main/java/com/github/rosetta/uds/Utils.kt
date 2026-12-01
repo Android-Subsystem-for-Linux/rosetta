@@ -6,9 +6,7 @@ import android.system.OsConstants
 import java.io.FileDescriptor
 import java.io.IOException
 
-
-internal fun unsupported(): Nothing =
-    throw IOException("AF_UNIX 无 host:port 语义")
+internal fun unsupported(): Nothing = throw IOException("AF_UNIX 无 host:port 语义")
 
 // ── Os 直达工具 ──
 

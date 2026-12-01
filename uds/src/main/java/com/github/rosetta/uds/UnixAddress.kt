@@ -16,9 +16,7 @@ import java.net.SocketAddress
  *  - RESERVED   —— /dev/socket,仅 init 可创建(普通应用只能 connect)
  *  - FILESYSTEM —— 普通文件系统路径(bind 生成 socket 文件,需自行清理)
  */
-class UnixAddress(
-    internal val address: LocalSocketAddress
-) : SocketAddress() {
+class UnixAddress(internal val address: LocalSocketAddress) : SocketAddress() {
 
     init {
         val bytes = address.name.toByteArray(Charsets.UTF_8)
@@ -32,9 +30,8 @@ class UnixAddress(
 
     constructor(
         name: String,
-        namespace: LocalSocketAddress.Namespace = LocalSocketAddress.Namespace.ABSTRACT
+        namespace: LocalSocketAddress.Namespace = LocalSocketAddress.Namespace.ABSTRACT,
     ) : this(LocalSocketAddress(name, namespace))
-
 
     companion object {
         /**
@@ -60,11 +57,19 @@ class UnixAddress(
     }
 
     /** 抽象空间以 "@name" 表示(junixsocket 惯例),其余返回原始 name。 */
-    override fun toString(): String =
-        if (address.namespace == LocalSocketAddress.Namespace.ABSTRACT) "@${address.name}" else address.name
+    override fun toString(): String = if (address.namespace ==
+        LocalSocketAddress.Namespace.ABSTRACT
+    ) {
+        "@${address.name}"
+    } else {
+        address.name
+    }
 
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is UnixAddress && address.name == other.address.name && address.namespace == other.address.namespace)
+    override fun equals(other: Any?): Boolean = this === other ||
+        (
+            other is UnixAddress && address.name == other.address.name &&
+                address.namespace == other.address.namespace
+            )
 
     override fun hashCode(): Int = 31 * address.name.hashCode() + address.namespace.hashCode()
 }

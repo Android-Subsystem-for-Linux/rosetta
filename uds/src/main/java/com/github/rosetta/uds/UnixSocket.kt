@@ -34,10 +34,6 @@ package com.github.rosetta.uds
 import android.net.Credentials
 import android.net.LocalSocket
 import android.system.OsConstants
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.launch
 import java.io.FileDescriptor
 import java.io.IOException
 import java.io.InputStream
@@ -52,6 +48,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
 
 class UnixSocket private constructor() : Socket() {
 
@@ -237,6 +237,7 @@ class UnixSocket private constructor() : Socket() {
      */
     private fun translateRead(e: IOException): IOException = when {
         closed.get() -> SocketException("Socket is closed").also { it.initCause(e) }
+
         soTimeout > 0 && e.message?.contains("Try again") == true ->
             SocketTimeoutException("Read timed out").also { it.initCause(e) }
 
@@ -245,7 +246,9 @@ class UnixSocket private constructor() : Socket() {
 
     private fun translateWrite(e: IOException): IOException = when {
         closed.get() -> SocketException("Socket is closed").also { it.initCause(e) }
+
         outputShutdown -> SocketException("Socket output is shutdown").also { it.initCause(e) }
+
         soTimeout > 0 && e.message?.contains("Try again") == true ->
             SocketTimeoutException("Write timed out").also { it.initCause(e) }
 
@@ -388,8 +391,7 @@ class UnixSocket private constructor() : Socket() {
         conn?.receiveBufferSize = size
     }
 
-    override fun getReceiveBufferSize(): Int =
-        receiveBufferSize ?: conn?.receiveBufferSize ?: 0
+    override fun getReceiveBufferSize(): Int = receiveBufferSize ?: conn?.receiveBufferSize ?: 0
 
     override fun setSendBufferSize(size: Int) {
         if (size <= 0) throw IllegalArgumentException("size 须为正: $size")
@@ -397,8 +399,7 @@ class UnixSocket private constructor() : Socket() {
         conn?.sendBufferSize = size
     }
 
-    override fun getSendBufferSize(): Int =
-        sendBufferSize ?: conn?.sendBufferSize ?: 0
+    override fun getSendBufferSize(): Int = sendBufferSize ?: conn?.sendBufferSize ?: 0
 
     /**
      * SO_LINGER 存储语义(校验 + 暂存 + getSoLinger 回报)。
@@ -452,9 +453,7 @@ class UnixSocket private constructor() : Socket() {
     }
 
     /** 边界:LocalSocketImpl.sendUrgentData 未实现("not impled")。 */
-    override fun sendUrgentData(data: Int) {
-        throw SocketException("AF_UNIX 不支持 urgent data")
-    }
+    override fun sendUrgentData(data: Int): Unit = throw SocketException("AF_UNIX 不支持 urgent data")
 
     /** AF_UNIX 无带外数据:开启即拒绝。 */
     override fun setOOBInline(on: Boolean) {
@@ -513,6 +512,4 @@ class UnixSocket private constructor() : Socket() {
 
     override fun toString(): String =
         "UnixSocket[remote=$remote, local=$localBound, connected=$connected, closed=${closed.get()}]"
-
-
 }

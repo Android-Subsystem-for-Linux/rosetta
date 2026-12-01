@@ -16,10 +16,17 @@ class UnixSocketFactory : SocketFactory() {
     override fun createSocket(): Socket = UnixSocket.newInstance()
 
     override fun createSocket(host: String, port: Int): Socket = unsupported()
-    override fun createSocket(host: String, port: Int, localHost: InetAddress?, localPort: Int): Socket =
-        unsupported()
+    override fun createSocket(
+        host: String,
+        port: Int,
+        localHost: InetAddress?,
+        localPort: Int,
+    ): Socket = unsupported()
     override fun createSocket(host: InetAddress?, port: Int): Socket = unsupported()
-    override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
-        unsupported()
-
+    override fun createSocket(
+        address: InetAddress?,
+        port: Int,
+        localAddress: InetAddress?,
+        localPort: Int,
+    ): Socket = unsupported()
 }

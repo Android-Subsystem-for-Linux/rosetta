@@ -117,7 +117,11 @@ class UnixServerSocket private constructor() : ServerSocket() {
                 val c = try {
                     s.second.accept()
                 } catch (e: IOException) {
-                    if (closed.get()) throw SocketException("Socket is closed").also { it.initCause(e) }
+                    if (closed.get()) {
+                        throw SocketException("Socket is closed").also {
+                            it.initCause(e)
+                        }
+                    }
                     throw e
                 }
                 // 抽象 UDS 名字可被其他应用猜到；只接受本应用 UID。
@@ -131,7 +135,8 @@ class UnixServerSocket private constructor() : ServerSocket() {
                     continue
                 }
                 val accepted = UnixSocket.accepted(
-                    c, local ?: throw SocketException("Socket is not bound")
+                    c,
+                    local ?: throw SocketException("Socket is not bound"),
                 )
                 receiveBufferSize?.let { runCatching { accepted.receiveBufferSize = it } }
                 return accepted
@@ -147,7 +152,9 @@ class UnixServerSocket private constructor() : ServerSocket() {
         val timeout = soTimeout
         val deadline = if (timeout > 0) {
             System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
-        } else 0L
+        } else {
+            0L
+        }
         val pollFd = StructPollfd().apply {
             this.fd = fd
             events = OsConstants.POLLIN.toShort()
@@ -159,7 +166,9 @@ class UnixServerSocket private constructor() : ServerSocket() {
                 val remain = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
                 if (remain <= 0) throw SocketTimeoutException("Accept timed out")
                 remain.coerceIn(1, 100).toInt()
-            } else 100 // close() 跨线程关闭 fd 不保证立即唤醒 poll。
+            } else {
+                100 // close() 跨线程关闭 fd 不保证立即唤醒 poll。
+            }
             val n = try {
                 Os.poll(fds, waitMs)
             } catch (e: ErrnoException) {
@@ -225,7 +234,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
         reuseAddress = on
         pair?.first?.fileDescriptor?.setSockOpt(
             OsConstants.SO_REUSEADDR,
-            if (on) 1 else 0
+            if (on) 1 else 0,
         )
     }
 
@@ -239,7 +248,5 @@ class UnixServerSocket private constructor() : ServerSocket() {
     val fileDescriptor: FileDescriptor?
         get() = pair?.first?.fileDescriptor
 
-    override fun toString(): String =
-        "UnixServerSocket[addr=$local, closed=${closed.get()}]"
-
+    override fun toString(): String = "UnixServerSocket[addr=$local, closed=${closed.get()}]"
 }

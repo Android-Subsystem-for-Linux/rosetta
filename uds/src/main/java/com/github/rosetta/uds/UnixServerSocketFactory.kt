@@ -22,7 +22,6 @@ class UnixServerSocketFactory : ServerSocketFactory() {
     override fun createServerSocket(
         port: Int,
         backlog: Int,
-        ifAddress: InetAddress?
-    ): ServerSocket =
-        unsupported()
+        ifAddress: InetAddress?,
+    ): ServerSocket = unsupported()
 }
