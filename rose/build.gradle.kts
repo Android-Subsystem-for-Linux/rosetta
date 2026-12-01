@@ -1,6 +1,7 @@
 import com.github.rosetta.gradle.ApeLink
 import com.github.rosetta.gradle.CMakeBuild
 import com.github.rosetta.gradle.ClangFormat
+import com.github.rosetta.gradle.GitRevision
 import com.github.rosetta.gradle.PrepareCosmocc
 import com.github.rosetta.gradle.PrepareVcpkg
 import com.github.rosetta.gradle.ProtocDescriptor
@@ -96,18 +97,10 @@ val prepareCosmocc = tasks.register<PrepareCosmocc>("prepareCosmocc") {
     stampFile.set(layout.buildDirectory.file("cosmocc/$cosmoccVersion.stamp"))
 }
 
-val gitRevision = providers.exec {
-    commandLine("git", "-C", repository.asFile.path, "rev-parse", "HEAD")
-    isIgnoreExitValue = true
-}.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }
-
-val gitDirty = providers.exec {
-    commandLine("git", "-C", repository.asFile.path, "status", "--porcelain")
-    isIgnoreExitValue = true
-}.standardOutput.asText.map { it.trim().isNotEmpty() }
-
-val roseRevision = gitRevision.zip(gitDirty) { rev, dirty ->
-    if (rev != "unknown" && dirty) "$rev-dirty" else rev
+val roseRevisionFile = layout.buildDirectory.file("generated/rose-revision.txt")
+val writeRevision = tasks.register<GitRevision>("writeRevision") {
+    gitDirectory.set(repository)
+    revisionFile.set(roseRevisionFile)
 }
 
 val protocDescriptor = tasks.register<ProtocDescriptor>("protocDescriptor") {
@@ -149,13 +142,13 @@ val npmInstall = tasks.register<Exec>("npmInstall") {
 fun registerBundle(taskName: String, name: String, entry: String) = tasks.register<Exec>(taskName) {
     group = "build"
     description = "Bundle $entry into a single ESM file for qjsc."
-    dependsOn(protocDescriptor)
+    dependsOn(protocDescriptor, writeRevision)
     val output = layout.buildDirectory.file("ts/$name.js")
     inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts") })
         .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("scripts/build.mjs").withPathSensitivity(PathSensitivity.NONE)
     inputs.dir(protocDescriptor.flatMap { it.tsOut }).withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.property("revision", roseRevision)
+    inputs.file(roseRevisionFile).withPathSensitivity(PathSensitivity.NONE)
     outputs.file(output)
     workingDir = layout.projectDirectory.asFile
     doFirst {
@@ -166,8 +159,8 @@ fun registerBundle(taskName: String, name: String, entry: String) = tasks.regist
             entry,
             "--out",
             output.get().asFile.absolutePath,
-            "--revision",
-            roseRevision.get(),
+            "--revision-file",
+            roseRevisionFile.get().asFile.absolutePath,
         )
     }
 }
@@ -248,6 +241,10 @@ fun registerArchBuild(taskName: String, arch: String, triplet: String) =
         )
         targets.addAll("rose_bin", "rose_tests")
         inputs.files(
+            // definitions 里只放了字节码文件路径；必须把内容也声明成输入，否则改动 TS
+            // 后 CMake 任务仍是 UP-TO-DATE，链接进 APE 的还是旧字节码。
+            layout.buildDirectory.file("generated/bytecode/main.c"),
+            layout.buildDirectory.file("generated/bytecode/tests.c"),
             roseNativeSources,
             layout.projectDirectory.file("CMakeLists.txt"),
             layout.projectDirectory.file("vcpkg.json"),

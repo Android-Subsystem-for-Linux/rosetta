@@ -1,5 +1,5 @@
 // 把 TypeScript 入口打成单个 ESM 文件，交给 qjsc 编译成字节码。
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { build } from "esbuild";
 
@@ -10,12 +10,13 @@ for (let i = 2; i < process.argv.length; i += 2) {
 
 const entry = args.get("--entry");
 const outfile = args.get("--out");
-const revision = args.get("--revision") ?? "unknown";
-if (!entry || !outfile) {
-  console.error("usage: build.mjs --entry <ts> --out <js> --revision <rev>");
+const revisionFile = args.get("--revision-file");
+if (!entry || !outfile || !revisionFile) {
+  console.error("usage: build.mjs --entry <ts> --out <js> --revision-file <file>");
   process.exit(2);
 }
 
+const revision = (await readFile(revisionFile, "utf8")).trim();
 await mkdir(dirname(resolve(outfile)), { recursive: true });
 await build({
   entryPoints: [entry],
