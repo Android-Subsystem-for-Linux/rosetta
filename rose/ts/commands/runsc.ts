@@ -6,7 +6,7 @@ import { RoseError, UsageError, out, outBytes, outLine, decode } from "../io";
 import { CancelToken, EdgeSession } from "../session";
 import { decode as decodeProto, lookup, type Message } from "../proto";
 import parseDuration from "parse-duration";
-import { fromJson, parseTextProto } from "../prototext";
+import { parseTextProto } from "../prototext";
 import { startMetricServer } from "../metrics";
 import {
   absolutePath,
@@ -888,7 +888,7 @@ function parseTrace(args: string[]): Parsed {
     }
     let session: Message;
     try {
-      session = fromJson(lookup("rosetta.hosted.TraceSessionConfig"), JSON.parse(text));
+      session = lookup("rosetta.hosted.TraceSessionConfig").fromJson(JSON.parse(text)) as unknown as Message;
     } catch (error) {
       throw new UsageError(
         `runsc trace create: 解析 "${configPath}": ${error instanceof Error ? error.message : error}`,

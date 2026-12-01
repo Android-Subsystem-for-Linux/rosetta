@@ -100,7 +100,8 @@ val roseRevision = gitRevision.zip(gitDirty) { rev, dirty ->
 
 val protocDescriptor = tasks.register<ProtocDescriptor>("protocDescriptor") {
     group = "build"
-    description = "Emit the FileDescriptorSet consumed by the TypeScript protobuf layer."
+    description = "Generate TypeScript protobuf classes from proto/src/main/proto."
+    dependsOn(npmInstall)
     protocExecutable.from(protocExe)
     wellKnownProtoJars.from(protoWktJars)
     protoRoot.set(repository.dir("proto/src/main/proto"))
@@ -120,7 +121,8 @@ val protocDescriptor = tasks.register<ProtocDescriptor>("protocDescriptor") {
     )
     descriptorGoConst.set("file_sandboxexec_proto_sandbox_options_proto_rawDesc")
     descriptorProtoPath.set("sandboxexec/proto/sandbox_options.proto")
-    descriptorSet.set(layout.buildDirectory.file("generated/proto/descriptor_set.pb"))
+    tsPlugin.set(layout.projectDirectory.file("node_modules/.bin/protoc-gen-ts"))
+    tsOut.set(layout.buildDirectory.dir("generated/proto"))
 }
 
 val npmInstall = tasks.register<Exec>("npmInstall") {
@@ -135,13 +137,12 @@ val npmInstall = tasks.register<Exec>("npmInstall") {
 fun registerBundle(taskName: String, name: String, entry: String) = tasks.register<Exec>(taskName) {
     group = "build"
     description = "Bundle $entry into a single ESM file for qjsc."
-    dependsOn(npmInstall, protocDescriptor)
+    dependsOn(protocDescriptor)
     val output = layout.buildDirectory.file("ts/$name.js")
     inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts") })
         .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("scripts/build.mjs").withPathSensitivity(PathSensitivity.NONE)
-    inputs.file(protocDescriptor.flatMap { it.descriptorSet })
-        .withPathSensitivity(PathSensitivity.NONE)
+    inputs.dir(protocDescriptor.flatMap { it.tsOut }).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("revision", roseRevision)
     outputs.file(output)
     workingDir = layout.projectDirectory.asFile
@@ -153,8 +154,6 @@ fun registerBundle(taskName: String, name: String, entry: String) = tasks.regist
             entry,
             "--out",
             output.get().asFile.absolutePath,
-            "--descriptor",
-            protocDescriptor.get().descriptorSet.get().asFile.absolutePath,
             "--revision",
             roseRevision.get(),
         )
@@ -286,7 +285,7 @@ val test = tasks.register<Exec>("test") {
 val typecheck = tasks.register<Exec>("typecheck") {
     group = "verification"
     description = "Type-check the TypeScript layer with the pinned compiler."
-    dependsOn(npmInstall)
+    dependsOn(npmInstall, protocDescriptor)
     inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts", "tsconfig.json") })
     workingDir = layout.projectDirectory.asFile
     commandLine("node_modules/.bin/tsc", "--noEmit")

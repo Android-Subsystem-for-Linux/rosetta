@@ -6,12 +6,13 @@
   "description": "rose 宿主 CLI 的 TypeScript 逻辑层；字节码由 qjsc 编译后嵌入 Fat APE",
   "dependencies": {
     "@noble/hashes": "2.4.0",
+    "@protobuf-ts/runtime": "2.11.1",
     "@protobufjs/utf8": "1.1.2",
-    "parse-duration": "2.1.11",
-    "protobufjs": "7.5.4"
+    "parse-duration": "2.1.11"
   },
   "devDependencies": {
     "esbuild": "0.25.10",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "@protobuf-ts/plugin": "2.11.1"
   }
 }

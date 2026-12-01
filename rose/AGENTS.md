@@ -21,8 +21,8 @@
 ## 依赖与协议
 
 - C/C++ 依赖只有 `quickjs-ng`（含 `libc` 特性，提供 `qjs`/`qjsc`/`libqjs`）与 `nghttp2`，经 `rose/vcpkg.json` 由仓库固定的 vcpkg Manifest 集成；不为已有成熟库的能力手写替代实现。
-- 其余通用能力一律用 npm 生态：`protobufjs`（编解码与 proto3 JSON）、`@protobufjs/utf8`、`@noble/hashes`（SHA-256/HMAC）、`parse-duration`。
-- Protobuf schema 单源来自 `proto/src/main/proto`；`:rose:protocDescriptor` 生成 `FileDescriptorSet`（`SandboxOptions` 的描述符从 `3rdparty/gvisor` 的 Go 生成物提取），构建脚本把它转成 JSON 嵌入字节码。仓库不再有 `.pb.cc` 生成物，也不使用 overlay ports。
+- 其余通用能力一律用 npm 生态：`@protobuf-ts/runtime`（`protoc-gen-ts` 生成的静态类，含 proto3 JSON）、`@protobufjs/utf8`、`@noble/hashes`（SHA-256/HMAC）、`parse-duration`。
+- Protobuf schema 单源来自 `proto/src/main/proto`；`:rose:protocDescriptor` 用 `protoc-gen-ts` 生成 TypeScript 消息类（`SandboxOptions` 的描述符从 `3rdparty/gvisor` 的 Go 生成物提取）。仓库不再有 `.pb.cc` 生成物，也不使用 overlay ports。
 - `RunscEdge.Attach` 是 h2c 上的 gRPC 双向流：`native/h2.cpp` 只做 nghttp2 调用，分帧、状态机与重连在 `ts/grpc.ts`、`ts/session.ts`。
 
 ## 质量与测试

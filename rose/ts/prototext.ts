@@ -1,52 +1,12 @@
-import type protobuf from "protobufjs";
+import { ScalarType, type FieldInfo, type MessageType } from "@protobuf-ts/runtime";
 import type { Message } from "./proto";
 
-type Type = protobuf.Type;
-
-// protobufjs 的描述符来自 .proto 原文，字段名保持 snake_case。
-function fieldOf(type: Type, name: string): protobuf.Field | undefined {
-  return (type.fields as Record<string, protobuf.Field>)[name];
-}
-
-function snakeCase(name: string): string {
-  return name.replace(/[A-Z]/g, (ch) => "_" + ch.toLowerCase());
-}
-
-function setField(target: Message, field: protobuf.Field, value: unknown, repeated: boolean): void {
-  if (repeated) {
-    const list = (target[field.name] as unknown[] | undefined) ?? [];
-    list.push(value);
-    target[field.name] = list;
-    return;
-  }
-  target[field.name] = value;
-}
-
-function scalarOf(field: protobuf.Field, raw: string | number | boolean): unknown {
-  if (field.resolvedType instanceof Object && "values" in field.resolvedType) {
-    const enums = (field.resolvedType as protobuf.Enum).values as Record<string, number>;
-    if (typeof raw === "string") {
-      if (enums[raw] === undefined) {
-        throw new Error(`unknown enum value ${raw}`);
-      }
-      return enums[raw];
-    }
-    return raw;
-  }
-  switch (field.type) {
-    case "string":
-      return String(raw);
-    case "bool":
-      return raw === true || raw === "true";
-    case "bytes":
-      return typeof raw === "string" ? new Uint8Array(0) : raw;
-    default:
-      return typeof raw === "number" ? raw : Number(raw);
-  }
+function fieldOf(type: MessageType<object>, name: string): FieldInfo | undefined {
+  return type.fields.find((field) => field.name === name);
 }
 
 /** textproto（protobuf 文本格式）解析：服务于 sandboxexec --options。 */
-export function parseTextProto(type: Type, text: string): Message {
+export function parseTextProto(type: MessageType<object>, text: string): Message {
   const tokens = tokenize(text);
   let index = 0;
 
@@ -63,7 +23,7 @@ export function parseTextProto(type: Type, text: string): Message {
     }
   };
 
-  const parseMessage = (current: Type): Message => {
+  const parseMessage = (current: MessageType<object>): Message => {
     const out: Message = {};
     for (;;) {
       const token = peek();
@@ -73,69 +33,58 @@ export function parseTextProto(type: Type, text: string): Message {
       const name = take();
       const field = fieldOf(current, name);
       if (field === undefined) {
-        throw new Error(`unknown field "${name}" in ${current.name}`);
+        throw new Error(`unknown field "${name}" in ${current.typeName}`);
       }
       if (peek() === ":") {
         take();
       }
-      const nested = field.resolvedType;
-      if (nested instanceof Object && "fields" in nested) {
+      if (field.kind === "message") {
         const open = take();
         if (open !== "{" && open !== "<") {
           throw new Error(`expected message for field "${name}"`);
         }
-        const child = parseMessage(nested as Type);
+        const child = parseMessage(field.T() as MessageType<object>);
         expect(open === "{" ? "}" : ">");
-        setField(out, field, child, field.repeated);
+        push(out, field, child);
         continue;
       }
       const raw = take();
-      let value: string | number | boolean = raw;
-      if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
-        value = unescape(raw.slice(1, -1));
-      }
-      setField(out, field, scalarOf(field, value), field.repeated);
+      const value = raw.startsWith('"') || raw.startsWith("'") ? unescape(raw.slice(1, -1)) : raw;
+      push(out, field, scalarOf(field, value));
     }
   };
 
   return parseMessage(type);
 }
 
-/** proto3 JSON → 消息：trace 会话配置走这条路径。 */
-export function fromJson(type: Type, value: unknown): Message {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${type.name}: expected a JSON object`);
+function push(target: Message, field: FieldInfo, value: unknown): void {
+  if (field.repeat !== 0) {
+    const list = (target[field.localName] as unknown[] | undefined) ?? [];
+    list.push(value);
+    target[field.localName] = list;
+    return;
   }
-  const out: Message = {};
-  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
-    const field = fieldOf(type, key) ?? fieldOf(type, snakeCase(key));
-    if (field === undefined) {
-      throw new Error(`${type.name}: unknown field "${key}"`);
+  target[field.localName] = value;
+}
+
+function scalarOf(field: FieldInfo, raw: string): unknown {
+  const info = field as unknown as { kind: string; T: unknown };
+  const scalar = typeof info.T === "function" ? (info.T as () => unknown)() : info.T;
+  if (info.kind === "enum") {
+    const values = (scalar as { values: { name: string; number: number }[] }).values;
+    const found = values.find((item) => item.name === raw);
+    if (found === undefined) {
+      throw new Error(`unknown enum value ${raw}`);
     }
-    const nested = field.resolvedType;
-    if (nested instanceof Object && "fields" in nested) {
-      if (field.map) {
-        const map = new Map<string, unknown>();
-        for (const [mapKey, mapValue] of Object.entries(raw as Record<string, unknown>)) {
-          map.set(mapKey, fromJson(nested as Type, mapValue));
-        }
-        out[field.name] = map;
-        continue;
-      }
-      if (field.repeated) {
-        out[field.name] = (raw as unknown[]).map((item) => fromJson(nested as Type, item));
-      } else {
-        out[field.name] = fromJson(nested as Type, raw);
-      }
-      continue;
-    }
-    if (field.repeated) {
-      out[field.name] = (raw as unknown[]).map((item) => scalarOf(field, item as string | number));
-      continue;
-    }
-    out[field.name] = scalarOf(field, raw as string | number | boolean);
+    return found.number;
   }
-  return out;
+  if (scalar === ScalarType.STRING) {
+    return raw;
+  }
+  if (scalar === ScalarType.BOOL) {
+    return raw === "true";
+  }
+  return Number(raw);
 }
 
 function unescape(text: string): string {

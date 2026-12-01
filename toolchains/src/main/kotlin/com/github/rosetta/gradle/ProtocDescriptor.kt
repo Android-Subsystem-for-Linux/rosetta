@@ -18,18 +18,18 @@ import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Optional
-import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
 
 /**
- * Emits one `FileDescriptorSet` for every proto the host CLI needs.
+ * Generates the TypeScript message classes the host CLI uses.
  *
- * The C++ generator is gone with the protobuf runtime; what survives is the ability to compile the
- * gVisor `sandbox_options.proto`, whose only source in this repository is the raw descriptor
- * embedded in the generated Go file.
+ * `protoc-gen-ts` produces static types and `MessageType` codecs, so the runtime never parses a
+ * schema. The gVisor `sandbox_options.proto` has no source file in this repository: its descriptor
+ * is extracted from the generated Go file and fed back through `--descriptor_set_in`.
  */
 abstract class ProtocDescriptor : DefaultTask() {
     @get:InputFiles
@@ -60,8 +60,12 @@ abstract class ProtocDescriptor : DefaultTask() {
     @get:Optional
     abstract val descriptorProtoPath: Property<String>
 
-    @get:OutputFile
-    abstract val descriptorSet: RegularFileProperty
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val tsPlugin: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val tsOut: DirectoryProperty
 
     @get:Inject
     abstract val execOperations: ExecOperations
@@ -84,9 +88,9 @@ abstract class ProtocDescriptor : DefaultTask() {
             includeDirs.add(wktDir.absolutePath)
         }
 
-        val output = descriptorSet.get().asFile
-        output.parentFile.mkdirs()
-        val outPath = File(temporaryDir, "descriptor_set.pb")
+        val output = tsOut.get().asFile
+        output.deleteRecursively()
+        output.mkdirs()
         val args = mutableListOf(protoc.absolutePath)
         includeDirs.forEach { args.addAll(listOf("-I", it)) }
 
@@ -99,16 +103,26 @@ abstract class ProtocDescriptor : DefaultTask() {
             args.add("--descriptor_set_in=${gvisorSet.absolutePath}")
             extraInputs.add(descriptorProtoPath.get())
         }
-        args.add("--descriptor_set_out=${outPath.absolutePath}")
-        args.add("--include_imports")
+        args.add("--plugin=protoc-gen-ts=${tsPlugin.get().asFile.absolutePath}")
+        args.add("--ts_out=${output.absolutePath}")
         args.addAll(protoFiles.get().map { File(root, it).absolutePath })
         args.addAll(extraInputs)
 
-        execOperations.exec { commandLine(args) }
-        if (!outPath.isFile || outPath.length() == 0L) {
-            throw GradleException("protoc 没有产出 descriptor set：$outPath")
+        execOperations.exec {
+            // protoc-gen-ts 是 node 脚本，需要 node 在 PATH 上。
+            environment("PATH", System.getenv("PATH"))
+            commandLine(args)
         }
-        outPath.copyTo(output, overwrite = true)
+        // 生成代码不按本仓库的严格空值检查书写，只做产物，不参与类型门禁。
+        output.walkTopDown().filter { it.isFile && it.name.endsWith(".ts") }.forEach { file ->
+            val text = file.readText()
+            if (!text.startsWith("// @ts-nocheck")) {
+                file.writeText("// @ts-nocheck\n$text")
+            }
+        }
+        if (output.listFiles().isNullOrEmpty()) {
+            throw GradleException("protoc 没有产出 TypeScript：$output")
+        }
     }
 
     private fun extractWellKnownProtos(jars: Set<File>, destination: File) {

@@ -1,7 +1,7 @@
 import * as std from "std";
 import { FlagSet, HelpSignal } from "../ts/flags";
 import { decode, encode } from "../ts/proto";
-import { fromJson, parseTextProto } from "../ts/prototext";
+import { parseTextProto } from "../ts/prototext";
 import { parsePrometheusText, mergeFamilies, formatPrometheusText } from "../ts/prometheus";
 import { applyNetworkToBundleJson, buildBaseOciSpec, cleanPosixPath } from "../ts/spec";
 import { lookup } from "../ts/proto";
@@ -94,21 +94,21 @@ test("textproto 解析 SandboxOptions", () => {
     type,
     'env_vars { name: "PATH" value: "/bin" }\nstart_timeout_ms: 0\n',
   );
-  const env = (message["env_vars"] as Record<string, unknown>[])[0]!;
+  const env = (message["envVars"] as Record<string, unknown>[])[0]!;
   equal(env["name"], "PATH", "env name");
   equal(env["value"], "/bin", "env value");
 });
 
 test("proto3 JSON 映射到 TraceSessionConfig", () => {
   const type = lookup("rosetta.hosted.TraceSessionConfig");
-  const message = fromJson(type, {
+  const message = type.fromJson({
     name: "session",
     points: [{ name: "container/start", optionalFields: ["fd"] }],
     sinks: [{ name: "remote", config: { retries: 3, backoff: "1s" } }],
-  });
+  }) as unknown as Record<string, unknown>;
   equal(message["name"], "session", "name");
   const point = (message["points"] as Record<string, unknown>[])[0]!;
-  equal(point["optional_fields"], ["fd"], "points");
+  equal(point["optionalFields"], ["fd"], "points");
 });
 
 test("protobuf 编解码 Start", () => {

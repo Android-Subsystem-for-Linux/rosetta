@@ -74,11 +74,6 @@ declare module "rose:npipe" {
   export function shutdownWrite(id: number): void;
 }
 
-declare module "rose:proto-descriptor" {
-  const descriptor: unknown;
-  export default descriptor;
-}
-
 declare module "std" {
   export interface StdFile {
     puts(text: string): void;
