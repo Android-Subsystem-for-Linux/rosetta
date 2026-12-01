@@ -1,21 +1,19 @@
-// rose:sys —— 宿主进程与 socket 的最小原语。
-//
-// 这里只提供"系统调用形状"的能力：建连、监听、非阻塞读写、文件读写、时钟与随机数。
-// 协议、事件循环、重试策略全部留在 TypeScript，模块不持有业务状态。
+// rose:sys —— quickjs-libc 未覆盖的最小操作系统原语（非阻塞 socket、chmod、随机字节、退出码）。
+// 协议、超时、连接重试与文件高级接口全部留在 TypeScript（ts/node/*）。
 
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
-#include <time.h>
 #include <unistd.h>
 
-#include <cmath>
-#include <cstdlib>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -28,86 +26,80 @@
 namespace {
 
 using rose::RoseBytes;
-using rose::RoseDeclareExport;
-using rose::RoseSetExport;
-using rose::RoseSetFunction;
 using rose::RoseThrowErrno;
 
-int64_t SocketOf(JSContext* ctx, JSValueConst value) {
-  int64_t fd = -1;
-  if (JS_ToInt64(ctx, &fd, value) < 0) {
-    return -1;
-  }
-  return fd;
-}
+std::atomic<int> g_exit_code{0};
 
-// 非阻塞 connect + poll，超时返回 ETIMEDOUT；成功后保持非阻塞以便 read 返回 EAGAIN。
-int ConnectWithTimeout(int fd, const sockaddr* addr, socklen_t len, int timeout_ms) {
+bool SetFdFlags(int fd, bool nonblock) {
+  int cloexec = fcntl(fd, F_GETFD, 0);
+  if (cloexec >= 0) {
+    fcntl(fd, F_SETFD, cloexec | FD_CLOEXEC);
+  }
   int flags = fcntl(fd, F_GETFL, 0);
-  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-    return -1;
+  if (flags < 0) {
+    return false;
   }
-  if (connect(fd, addr, len) == 0) {
-    return 0;
-  }
-  if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
-    return -1;
-  }
-  struct pollfd pfd = {fd, POLLOUT, 0};
-  int ready = 0;
-  do {
-    ready = poll(&pfd, 1, timeout_ms);
-  } while (ready < 0 && errno == EINTR);
-  if (ready == 0) {
-    errno = ETIMEDOUT;
-    return -1;
-  }
-  if (ready < 0) {
-    return -1;
-  }
-  int err = 0;
-  socklen_t err_len = sizeof(err);
-  if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &err_len) < 0) {
-    return -1;
-  }
-  if (err != 0) {
-    errno = err;
-    return -1;
-  }
-  return 0;
+  int next = nonblock ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+  return fcntl(fd, F_SETFL, next) == 0;
 }
 
-JSValue MakeStreamSocket(JSContext* ctx, int fd) {
-  return JS_NewInt32(ctx, fd);
+bool FormatSocketAddress(const sockaddr_storage& addr, std::string* host, int* port) {
+  char buf[INET6_ADDRSTRLEN] = {};
+  if (addr.ss_family == AF_INET) {
+    const auto* v4 = reinterpret_cast<const sockaddr_in*>(&addr);
+    if (inet_ntop(AF_INET, &v4->sin_addr, buf, sizeof(buf)) == nullptr) {
+      return false;
+    }
+    *host = buf;
+    *port = ntohs(v4->sin_port);
+    return true;
+  }
+  if (addr.ss_family == AF_INET6) {
+    const auto* v6 = reinterpret_cast<const sockaddr_in6*>(&addr);
+    if (inet_ntop(AF_INET6, &v6->sin6_addr, buf, sizeof(buf)) == nullptr) {
+      return false;
+    }
+    *host = buf;
+    *port = ntohs(v6->sin6_port);
+    return true;
+  }
+  return false;
 }
 
-// listenTcp(host, port, backlog) -> { fd, port }
+// listenTcp(host, port, backlog) -> { fd, address, port }
 JSValue JsListenTcp(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
   const char* host = argc > 0 && JS_IsString(argv[0]) ? JS_ToCString(ctx, argv[0]) : nullptr;
   int32_t port = 0;
   int32_t backlog = 128;
   if (argc > 1 && JS_ToInt32(ctx, &port, argv[1]) < 0) {
-    if (host != nullptr)
+    if (host != nullptr) {
       JS_FreeCString(ctx, host);
+    }
     return JS_EXCEPTION;
   }
-  if (argc > 2) {
-    JS_ToInt32(ctx, &backlog, argv[2]);
+  if (argc > 2 && !JS_IsUndefined(argv[2]) && JS_ToInt32(ctx, &backlog, argv[2]) < 0) {
+    if (host != nullptr) {
+      JS_FreeCString(ctx, host);
+    }
+    return JS_EXCEPTION;
   }
+
   struct addrinfo hints = {};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_flags = AI_PASSIVE;
   char service[16];
   snprintf(service, sizeof(service), "%d", port);
+
   struct addrinfo* res = nullptr;
   int rc = getaddrinfo(host, service, &hints, &res);
-  if (host != nullptr)
+  if (host != nullptr) {
     JS_FreeCString(ctx, host);
+  }
   if (rc != 0) {
     return JS_ThrowInternalError(ctx, "listenTcp: %s", gai_strerror(rc));
   }
+
   int fd = -1;
   int saved = EADDRNOTAVAIL;
   for (struct addrinfo* it = res; it != nullptr; it = it->ai_next) {
@@ -118,6 +110,9 @@ JSValue JsListenTcp(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     }
     int on = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    if (it->ai_family == AF_INET6) {
+      setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof(on));
+    }
     if (bind(fd, it->ai_addr, it->ai_addrlen) == 0 && listen(fd, backlog) == 0) {
       break;
     }
@@ -129,106 +124,117 @@ JSValue JsListenTcp(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
   if (fd < 0) {
     return RoseThrowErrno(ctx, "listenTcp", saved);
   }
+  if (!SetFdFlags(fd, true)) {
+    saved = errno;
+    close(fd);
+    return RoseThrowErrno(ctx, "listenTcp: fcntl", saved);
+  }
+
   struct sockaddr_storage bound = {};
   socklen_t bound_len = sizeof(bound);
+  std::string bound_host = "127.0.0.1";
   int bound_port = port;
   if (getsockname(fd, reinterpret_cast<struct sockaddr*>(&bound), &bound_len) == 0) {
-    if (bound.ss_family == AF_INET) {
-      bound_port = ntohs(reinterpret_cast<struct sockaddr_in*>(&bound)->sin_port);
-    } else if (bound.ss_family == AF_INET6) {
-      bound_port = ntohs(reinterpret_cast<struct sockaddr_in6*>(&bound)->sin6_port);
-    }
+    FormatSocketAddress(bound, &bound_host, &bound_port);
   }
-  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+
   JSValue out = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, out, "fd", JS_NewInt32(ctx, fd));
+  JS_SetPropertyStr(ctx, out, "address",
+                    JS_NewStringLen(ctx, bound_host.data(), bound_host.size()));
   JS_SetPropertyStr(ctx, out, "port", JS_NewInt32(ctx, bound_port));
   return out;
 }
 
-// listenUnix(path, backlog) -> fd
+// listenUnix(path, backlog) -> fd（清理遗留 socket 文件由 TS 层检查 S_IFSOCK 后完成）
 JSValue JsListenUnix(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
   const char* path = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   if (path == nullptr) {
     return JS_ThrowTypeError(ctx, "listenUnix: path required");
   }
   int32_t backlog = 128;
-  if (argc > 1) {
-    JS_ToInt32(ctx, &backlog, argv[1]);
+  if (argc > 1 && !JS_IsUndefined(argv[1]) && JS_ToInt32(ctx, &backlog, argv[1]) < 0) {
+    JS_FreeCString(ctx, path);
+    return JS_EXCEPTION;
   }
+
   struct sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
   if (strlen(path) >= sizeof(addr.sun_path)) {
     JS_FreeCString(ctx, path);
-    return JS_ThrowRangeError(ctx, "listenUnix: path too long");
+    return RoseThrowErrno(ctx, "listenUnix", ENAMETOOLONG);
   }
   strcpy(addr.sun_path, path);
+  JS_FreeCString(ctx, path);
+
   int fd = socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0) {
-    JS_FreeCString(ctx, path);
     return RoseThrowErrno(ctx, "listenUnix: socket");
   }
-  unlink(path);
   if (bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0 ||
       listen(fd, backlog) != 0) {
     int saved = errno;
     close(fd);
-    JS_FreeCString(ctx, path);
     return RoseThrowErrno(ctx, "listenUnix: bind", saved);
   }
-  JS_FreeCString(ctx, path);
-  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-  return MakeStreamSocket(ctx, fd);
+  if (!SetFdFlags(fd, true)) {
+    int saved = errno;
+    close(fd);
+    return RoseThrowErrno(ctx, "listenUnix: fcntl", saved);
+  }
+  return JS_NewInt32(ctx, fd);
 }
 
-// accept(fd) -> fd | null（null 表示此刻没有待接入连接）
-JSValue JsAccept(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-  int64_t fd = SocketOf(ctx, argv[0]);
-  if (fd < 0) {
+// accept(fd) -> fd | null
+JSValue JsAccept(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  int32_t fd = -1;
+  if (argc < 1 || JS_ToInt32(ctx, &fd, argv[0]) < 0) {
     return JS_EXCEPTION;
   }
   struct sockaddr_storage peer = {};
   socklen_t peer_len = sizeof(peer);
-  int conn = accept(static_cast<int>(fd), reinterpret_cast<struct sockaddr*>(&peer), &peer_len);
+  int conn = accept(fd, reinterpret_cast<struct sockaddr*>(&peer), &peer_len);
   if (conn < 0) {
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
       return JS_NULL;
     }
     return RoseThrowErrno(ctx, "accept");
   }
-  fcntl(conn, F_SETFL, fcntl(conn, F_GETFL, 0) | O_NONBLOCK);
+  if (!SetFdFlags(conn, true)) {
+    int saved = errno;
+    close(conn);
+    return RoseThrowErrno(ctx, "accept: fcntl", saved);
+  }
   int on = 1;
   setsockopt(conn, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
   return JS_NewInt32(ctx, conn);
 }
 
-// connectTcp(host, port, timeoutMs) -> fd
+// connectTcp(host, port) -> { fd, connected }（非阻塞发起，由事件循环等待连接就绪）
 JSValue JsConnectTcp(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
   const char* host = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   int32_t port = 0;
-  int32_t timeout_ms = 5000;
-  if (host == nullptr || JS_ToInt32(ctx, &port, argv[1]) < 0) {
-    if (host != nullptr)
+  if (host == nullptr || argc < 2 || JS_ToInt32(ctx, &port, argv[1]) < 0) {
+    if (host != nullptr) {
       JS_FreeCString(ctx, host);
+    }
     return JS_EXCEPTION;
-  }
-  if (argc > 2) {
-    JS_ToInt32(ctx, &timeout_ms, argv[2]);
   }
   struct addrinfo hints = {};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   char service[16];
   snprintf(service, sizeof(service), "%d", port);
+
   struct addrinfo* res = nullptr;
   int rc = getaddrinfo(host, service, &hints, &res);
   JS_FreeCString(ctx, host);
   if (rc != 0) {
     return JS_ThrowInternalError(ctx, "connectTcp: %s", gai_strerror(rc));
   }
+
   int fd = -1;
+  bool connected = false;
   int saved = ECONNREFUSED;
   for (struct addrinfo* it = res; it != nullptr; it = it->ai_next) {
     fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
@@ -236,7 +242,20 @@ JSValue JsConnectTcp(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
       saved = errno;
       continue;
     }
-    if (ConnectWithTimeout(fd, it->ai_addr, it->ai_addrlen, timeout_ms) == 0) {
+    if (!SetFdFlags(fd, true)) {
+      saved = errno;
+      close(fd);
+      fd = -1;
+      continue;
+    }
+    int on = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+    if (connect(fd, it->ai_addr, it->ai_addrlen) == 0) {
+      connected = true;
+      break;
+    }
+    if (errno == EINPROGRESS || errno == EWOULDBLOCK) {
+      connected = false;
       break;
     }
     saved = errno;
@@ -247,48 +266,72 @@ JSValue JsConnectTcp(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
   if (fd < 0) {
     return RoseThrowErrno(ctx, "connectTcp", saved);
   }
-  int on = 1;
-  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
-  return JS_NewInt32(ctx, fd);
+  JSValue out = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, out, "fd", JS_NewInt32(ctx, fd));
+  JS_SetPropertyStr(ctx, out, "connected", JS_NewBool(ctx, connected));
+  return out;
 }
 
-// connectUnix(path, timeoutMs) -> fd
+// connectUnix(path) -> { fd, connected }（非阻塞发起）
 JSValue JsConnectUnix(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
   const char* path = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   if (path == nullptr) {
     return JS_ThrowTypeError(ctx, "connectUnix: path required");
-  }
-  int32_t timeout_ms = 5000;
-  if (argc > 1) {
-    JS_ToInt32(ctx, &timeout_ms, argv[1]);
   }
   struct sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
   if (strlen(path) >= sizeof(addr.sun_path)) {
     JS_FreeCString(ctx, path);
-    return JS_ThrowRangeError(ctx, "connectUnix: path too long");
+    return RoseThrowErrno(ctx, "connectUnix", ENAMETOOLONG);
   }
   strcpy(addr.sun_path, path);
   JS_FreeCString(ctx, path);
+
   int fd = socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0) {
     return RoseThrowErrno(ctx, "connectUnix: socket");
   }
-  if (ConnectWithTimeout(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr), timeout_ms) !=
-      0) {
+  if (!SetFdFlags(fd, true)) {
+    int saved = errno;
+    close(fd);
+    return RoseThrowErrno(ctx, "connectUnix: fcntl", saved);
+  }
+  bool connected = false;
+  if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0) {
+    connected = true;
+  } else if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
     int saved = errno;
     close(fd);
     return RoseThrowErrno(ctx, "connectUnix", saved);
   }
-  return JS_NewInt32(ctx, fd);
+  JSValue out = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, out, "fd", JS_NewInt32(ctx, fd));
+  JS_SetPropertyStr(ctx, out, "connected", JS_NewBool(ctx, connected));
+  return out;
 }
 
-// read(fd, maxBytes) -> ArrayBuffer（数据）| 空 ArrayBuffer（EOF）| null（EAGAIN）
-JSValue JsRead(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-  int64_t fd = SocketOf(ctx, argv[0]);
-  int32_t cap = 0;
-  if (fd < 0 || JS_ToInt32(ctx, &cap, argv[1]) < 0) {
+// socketError(fd) -> SO_ERROR
+JSValue JsSocketError(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  int32_t fd = -1;
+  if (argc < 1 || JS_ToInt32(ctx, &fd, argv[0]) < 0) {
+    return JS_EXCEPTION;
+  }
+  int err = 0;
+  socklen_t len = sizeof(err);
+  if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) {
+    return RoseThrowErrno(ctx, "socketError");
+  }
+  return JS_NewInt32(ctx, err);
+}
+
+// read(fd, maxBytes) -> Uint8Array（数据）| 空 Uint8Array（EOF）| null（EAGAIN）
+JSValue JsRead(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  int32_t fd = -1;
+  int32_t cap = 65536;
+  if (argc < 1 || JS_ToInt32(ctx, &fd, argv[0]) < 0) {
+    return JS_EXCEPTION;
+  }
+  if (argc > 1 && !JS_IsUndefined(argv[1]) && JS_ToInt32(ctx, &cap, argv[1]) < 0) {
     return JS_EXCEPTION;
   }
   if (cap <= 0) {
@@ -297,7 +340,7 @@ JSValue JsRead(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
   std::vector<uint8_t> buf(static_cast<size_t>(cap));
   ssize_t n = 0;
   do {
-    n = read(static_cast<int>(fd), buf.data(), buf.size());
+    n = read(fd, buf.data(), buf.size());
   } while (n < 0 && errno == EINTR);
   if (n < 0) {
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -305,13 +348,13 @@ JSValue JsRead(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
     }
     return RoseThrowErrno(ctx, "read");
   }
-  return JS_NewArrayBufferCopy(ctx, buf.data(), static_cast<size_t>(n));
+  return JS_NewUint8ArrayCopy(ctx, buf.data(), static_cast<size_t>(n));
 }
 
-// write(fd, bytes) -> 已写字节数；EAGAIN 返回 -1（其余错误抛异常）
-JSValue JsWrite(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-  int64_t fd = SocketOf(ctx, argv[0]);
-  if (fd < 0) {
+// write(fd, bytes) -> 已写字节数；EAGAIN 返回 -1，其余错误抛带 code/errno 的 Error
+JSValue JsWrite(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  int32_t fd = -1;
+  if (argc < 2 || JS_ToInt32(ctx, &fd, argv[0]) < 0) {
     return JS_EXCEPTION;
   }
   const uint8_t* data = nullptr;
@@ -319,9 +362,12 @@ JSValue JsWrite(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
   if (!RoseBytes(ctx, argv[1], &data, &len)) {
     return JS_EXCEPTION;
   }
+  if (len == 0) {
+    return JS_NewInt32(ctx, 0);
+  }
   ssize_t n = 0;
   do {
-    n = write(static_cast<int>(fd), data, len);
+    n = write(fd, data, len);
   } while (n < 0 && errno == EINTR);
   if (n < 0) {
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -332,206 +378,79 @@ JSValue JsWrite(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
   return JS_NewInt32(ctx, static_cast<int32_t>(n));
 }
 
-JSValue JsClose(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-  int64_t fd = SocketOf(ctx, argv[0]);
-  if (fd < 0) {
+JSValue JsShutdownWrite(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  int32_t fd = -1;
+  if (argc < 1 || JS_ToInt32(ctx, &fd, argv[0]) < 0) {
     return JS_EXCEPTION;
   }
-  if (close(static_cast<int>(fd)) != 0 && errno != EBADF) {
-    return RoseThrowErrno(ctx, "close");
-  }
-  return JS_UNDEFINED;
-}
-
-JSValue JsShutdownWrite(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-  int64_t fd = SocketOf(ctx, argv[0]);
-  if (fd < 0) {
-    return JS_EXCEPTION;
-  }
-  if (shutdown(static_cast<int>(fd), SHUT_WR) != 0 && errno != ENOTCONN) {
+  if (shutdown(fd, SHUT_WR) != 0 && errno != ENOTCONN && errno != EBADF) {
     return RoseThrowErrno(ctx, "shutdown");
   }
   return JS_UNDEFINED;
 }
 
-JSValue JsSetNonblock(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-  int64_t fd = SocketOf(ctx, argv[0]);
-  if (fd < 0) {
+JSValue JsShutdownBoth(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  int32_t fd = -1;
+  if (argc < 1 || JS_ToInt32(ctx, &fd, argv[0]) < 0) {
     return JS_EXCEPTION;
   }
-  int flags = fcntl(static_cast<int>(fd), F_GETFL, 0);
-  if (flags < 0 || fcntl(static_cast<int>(fd), F_SETFL, flags | O_NONBLOCK) < 0) {
+  if (shutdown(fd, SHUT_RDWR) != 0 && errno != ENOTCONN && errno != EBADF) {
+    return RoseThrowErrno(ctx, "shutdown");
+  }
+  return JS_UNDEFINED;
+}
+
+JSValue JsSetNonblock(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  int32_t fd = -1;
+  if (argc < 1 || JS_ToInt32(ctx, &fd, argv[0]) < 0) {
+    return JS_EXCEPTION;
+  }
+  bool enabled = argc < 2 || JS_ToBool(ctx, argv[1]) > 0;
+  if (!SetFdFlags(fd, enabled)) {
     return RoseThrowErrno(ctx, "setNonblock");
   }
   return JS_UNDEFINED;
 }
 
-// socketErrno(fd) -> SO_ERROR
-JSValue JsSocketErrno(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-  int64_t fd = SocketOf(ctx, argv[0]);
-  if (fd < 0) {
+JSValue JsChmod(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  const char* path = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
+  int32_t mode = 0;
+  if (path == nullptr || argc < 2 || JS_ToInt32(ctx, &mode, argv[1]) < 0) {
+    if (path != nullptr) {
+      JS_FreeCString(ctx, path);
+    }
     return JS_EXCEPTION;
   }
-  int err = 0;
-  socklen_t len = sizeof(err);
-  if (getsockopt(static_cast<int>(fd), SOL_SOCKET, SO_ERROR, &err, &len) != 0) {
-    return RoseThrowErrno(ctx, "socketErrno");
-  }
-  return JS_NewInt32(ctx, err);
-}
-
-// now() -> 单调时钟秒数（浮点）
-JSValue JsNow(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-  struct timespec ts = {};
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return JS_NewFloat64(ctx, static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) / 1e9);
-}
-
-// randomHex(bytes) -> 小写十六进制
-JSValue JsRandomHex(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  int32_t count = 16;
-  if (argc > 0) {
-    JS_ToInt32(ctx, &count, argv[0]);
-  }
-  if (count <= 0 || count > 256) {
-    return JS_ThrowRangeError(ctx, "randomHex: bytes out of range");
-  }
-  std::vector<uint8_t> raw(static_cast<size_t>(count));
-  if (getentropy(raw.data(), raw.size()) != 0) {
-    return RoseThrowErrno(ctx, "randomHex");
-  }
-  static const char kHex[] = "0123456789abcdef";
-  std::string out;
-  out.reserve(raw.size() * 2);
-  for (uint8_t byte : raw) {
-    out.push_back(kHex[byte >> 4]);
-    out.push_back(kHex[byte & 0x0f]);
-  }
-  return JS_NewStringLen(ctx, out.data(), out.size());
-}
-
-JSValue JsErrnoString(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  int32_t err = 0;
-  if (argc > 0) {
-    JS_ToInt32(ctx, &err, argv[0]);
-  }
-  return JS_NewString(ctx, strerror(err));
-}
-
-JSValue JsUnlink(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  const char* path = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
-  if (path == nullptr) {
-    return JS_ThrowTypeError(ctx, "unlink: path required");
-  }
-  int rc = unlink(path);
-  int saved = errno;
-  JS_FreeCString(ctx, path);
-  if (rc != 0 && saved != ENOENT) {
-    return RoseThrowErrno(ctx, "unlink", saved);
-  }
-  return JS_UNDEFINED;
-}
-
-// readFile(path) -> ArrayBuffer
-JSValue JsReadFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  const char* path = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
-  if (path == nullptr) {
-    return JS_ThrowTypeError(ctx, "readFile: path required");
-  }
-  int fd = open(path, O_RDONLY);
-  if (fd < 0) {
-    int saved = errno;
-    JS_FreeCString(ctx, path);
-    return RoseThrowErrno(ctx, "readFile: open", saved);
-  }
-  std::string data;
-  uint8_t chunk[65536];
-  while (true) {
-    ssize_t n = read(fd, chunk, sizeof(chunk));
-    if (n < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      int saved = errno;
-      close(fd);
-      JS_FreeCString(ctx, path);
-      return RoseThrowErrno(ctx, "readFile: read", saved);
-    }
-    if (n == 0) {
-      break;
-    }
-    data.append(reinterpret_cast<const char*>(chunk), static_cast<size_t>(n));
-  }
-  close(fd);
-  JS_FreeCString(ctx, path);
-  return JS_NewArrayBufferCopy(ctx, reinterpret_cast<const uint8_t*>(data.data()), data.size());
-}
-
-// writeFile(path, bytes, exclusive) -> void
-JSValue JsWriteFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  const char* path = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
-  if (path == nullptr) {
-    return JS_ThrowTypeError(ctx, "writeFile: path required");
-  }
-  const uint8_t* data = nullptr;
-  size_t len = 0;
-  if (argc < 2 || !RoseBytes(ctx, argv[1], &data, &len)) {
-    JS_FreeCString(ctx, path);
-    return JS_EXCEPTION;
-  }
-  bool exclusive = false;
-  if (argc > 2) {
-    exclusive = JS_ToBool(ctx, argv[2]) > 0;
-  }
-  int flags = O_WRONLY | O_CREAT | (exclusive ? O_EXCL : O_TRUNC);
-  int fd = open(path, flags, 0644);
-  if (fd < 0) {
-    int saved = errno;
-    JS_FreeCString(ctx, path);
-    return RoseThrowErrno(ctx, "", saved);
-  }
-  size_t written = 0;
-  while (written < len) {
-    ssize_t n = write(fd, data + written, len - written);
-    if (n < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      int saved = errno;
-      close(fd);
-      JS_FreeCString(ctx, path);
-      return RoseThrowErrno(ctx, "", saved);
-    }
-    written += static_cast<size_t>(n);
-  }
-  close(fd);
-  JS_FreeCString(ctx, path);
-  return JS_UNDEFINED;
-}
-
-// fileSize(path) -> number（不存在返回 -1）
-JSValue JsFileSize(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  const char* path = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
-  if (path == nullptr) {
-    return JS_ThrowTypeError(ctx, "fileSize: path required");
-  }
-  struct stat st = {};
-  int rc = stat(path, &st);
+  int rc = chmod(path, static_cast<mode_t>(mode));
   int saved = errno;
   JS_FreeCString(ctx, path);
   if (rc != 0) {
-    if (saved == ENOENT) {
-      return JS_NewInt64(ctx, -1);
-    }
-    return RoseThrowErrno(ctx, "fileSize", saved);
+    return RoseThrowErrno(ctx, "chmod", saved);
   }
-  return JS_NewInt64(ctx, static_cast<int64_t>(st.st_size));
+  return JS_UNDEFINED;
+}
+
+JSValue JsRandomBytes(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  int32_t count = 16;
+  if (argc > 0 && JS_ToInt32(ctx, &count, argv[0]) < 0) {
+    return JS_EXCEPTION;
+  }
+  if (count < 0 || count > 65536) {
+    return JS_ThrowRangeError(ctx, "randomBytes: count out of range");
+  }
+  std::vector<uint8_t> raw(static_cast<size_t>(count));
+  size_t filled = 0;
+  while (filled < raw.size()) {
+    size_t chunk = raw.size() - filled;
+    if (chunk > 256) {
+      chunk = 256;
+    }
+    if (getentropy(raw.data() + filled, chunk) != 0) {
+      return RoseThrowErrno(ctx, "randomBytes");
+    }
+    filled += chunk;
+  }
+  return JS_NewUint8ArrayCopy(ctx, raw.data(), raw.size());
 }
 
 JSValue JsIsWindows(JSContext* ctx, JSValueConst, int, JSValueConst*) {
@@ -540,6 +459,19 @@ JSValue JsIsWindows(JSContext* ctx, JSValueConst, int, JSValueConst*) {
 #else
   return JS_NewBool(ctx, false);
 #endif
+}
+
+JSValue JsSetExitCode(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  int32_t code = 0;
+  if (argc > 0 && JS_ToInt32(ctx, &code, argv[0]) < 0) {
+    return JS_EXCEPTION;
+  }
+  g_exit_code.store(code, std::memory_order_release);
+  return JS_UNDEFINED;
+}
+
+JSValue JsGetExitCode(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+  return JS_NewInt32(ctx, g_exit_code.load(std::memory_order_acquire));
 }
 
 struct SysExport {
@@ -552,22 +484,19 @@ const SysExport kSysExports[] = {
     {"listenTcp", JsListenTcp, 3},
     {"listenUnix", JsListenUnix, 2},
     {"accept", JsAccept, 1},
-    {"connectTcp", JsConnectTcp, 3},
-    {"connectUnix", JsConnectUnix, 2},
+    {"connectTcp", JsConnectTcp, 2},
+    {"connectUnix", JsConnectUnix, 1},
+    {"socketError", JsSocketError, 1},
     {"read", JsRead, 2},
     {"write", JsWrite, 2},
-    {"close", JsClose, 1},
     {"shutdownWrite", JsShutdownWrite, 1},
-    {"setNonblock", JsSetNonblock, 1},
-    {"socketErrno", JsSocketErrno, 1},
-    {"now", JsNow, 0},
-    {"randomHex", JsRandomHex, 1},
-    {"errnoString", JsErrnoString, 1},
-    {"unlink", JsUnlink, 1},
-    {"readFile", JsReadFile, 1},
-    {"writeFile", JsWriteFile, 3},
-    {"fileSize", JsFileSize, 1},
+    {"shutdownBoth", JsShutdownBoth, 1},
+    {"setNonblock", JsSetNonblock, 2},
+    {"chmod", JsChmod, 2},
+    {"randomBytes", JsRandomBytes, 1},
     {"isWindows", JsIsWindows, 0},
+    {"setExitCode", JsSetExitCode, 1},
+    {"getExitCode", JsGetExitCode, 0},
 };
 
 int SysInit(JSContext* ctx, JSModuleDef* m) {
@@ -578,6 +507,10 @@ int SysInit(JSContext* ctx, JSModuleDef* m) {
 }
 
 }  // namespace
+
+extern "C" int rose_get_exit_code(void) {
+  return g_exit_code.load(std::memory_order_acquire);
+}
 
 extern "C" JSModuleDef* rose_init_sys(JSContext* ctx, const char* module_name) {
   JSModuleDef* m = JS_NewCModule(ctx, module_name, SysInit);

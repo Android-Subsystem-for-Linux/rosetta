@@ -2,12 +2,6 @@
   "name": "rose",
   "version": "0.1.0",
   "dependencies": [
-    {
-      "name": "quickjs-ng",
-      "features": [
-        "libc"
-      ]
-    },
     "nghttp2"
   ]
 }

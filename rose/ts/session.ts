@@ -1,78 +1,61 @@
-import * as os from "os";
-import * as sys from "rose:sys";
+import crypto from "node:crypto";
+import type EventEmitter from "eventemitter3";
+import {
+  DownFrame,
+  Start,
+  SupervisorStartResult,
+} from "../build/generated/proto/rosetta/runsc/runsc";
 import { Device, ReverseBridge, tokenHex } from "./adb";
 import { AttachServerStream, Code, GrpcServer, failed, ok, type Status } from "./grpc";
-import { errLine, messageOf, utf8 } from "./io";
-import type { Message } from "./proto";
+import { errLine, messageOf, utf8Encode } from "./io";
 
-const kBootstrapDeadlineMs = 90000;
-const kRetryDelayMs = 250;
-const kIoBufferBytes = 65536;
+const BOOTSTRAP_DEADLINE_MS = 90_000;
+const RETRY_DELAY_MS = 250;
 
-export class CancelToken {
-  private canceled = false;
-  private readonly callbacks: (() => void)[] = [];
-
-  get isCanceled(): boolean {
-    return this.canceled;
-  }
-
-  cancel(): void {
-    if (this.canceled) {
-      return;
-    }
-    this.canceled = true;
-    for (const callback of this.callbacks.splice(0)) {
-      callback();
-    }
-  }
-
-  onCancel(callback: () => void): () => void {
-    if (this.canceled) {
-      callback();
-      return () => {};
-    }
-    this.callbacks.push(callback);
-    return () => {
-      const index = this.callbacks.indexOf(callback);
-      if (index >= 0) {
-        this.callbacks.splice(index, 1);
-      }
-    };
-  }
+export interface ReadableInput extends EventEmitter {
+  resume(): unknown;
+  pause(): unknown;
 }
 
-function constantTimeEquals(a: string, b: string): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
+export interface EdgeSessionOptions {
+  start: Start;
+  serial: string;
+  /** null 表示无输入（立即发 stdin_eof）；非空时监听 data/end/error 事件泵送 DownFrame.stdin。 */
+  input: ReadableInput | null;
+  writeStdout(data: Uint8Array): void;
+  writeStderr(data: Uint8Array): void;
+  /** stdout 定向到 socket 时在 stdout_eof 执行半关闭；返回 false 或抛错表示失败。 */
+  closeStdout?: () => boolean;
+  /** 仅测试或特殊转发注入自定义 FGS 启动动作。 */
+  startSupervisor?: (signal: AbortSignal) => Promise<void>;
+  /** 仅测试注入固定 token。 */
+  token?: string;
 }
 
-function sleep(ms: number): Promise<void> {
+function constantTimeStringEquals(a: string, b: string): boolean {
+  return crypto.timingSafeEqual(utf8Encode(a), utf8Encode(b));
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) {
+    return Promise.resolve(false);
+  }
   return new Promise((resolve) => {
-    os.setTimeout(() => resolve(), ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
-export interface SessionOptions {
-  /** 已解析好的 rosetta.runsc.Start 消息。 */
-  start: Message;
-  serial: string;
-  stdinFd: number;
-  writeStdout(data: Uint8Array): void;
-  writeStderr(data: Uint8Array): void;
-  /** stdout 定向到文件时用于在 stdout_eof 关闭它；返回 false 表示关闭失败。 */
-  closeStdout?: () => boolean;
-}
-
-/** 一次 Attach 会话：本地 gRPC 服务端 + adb reverse + 设备回连。 */
+/** 一次 RunscEdge.Attach 会话：本地 h2c gRPC 服务端 + adb reverse + 状态机与重连。 */
 export class EdgeSession {
-  private readonly token: string;
+  readonly token: string;
   private readonly bridge: ReverseBridge;
   private readonly server: GrpcServer;
   private accepted = false;
@@ -80,76 +63,128 @@ export class EdgeSession {
   private terminal = false;
   private active = false;
   private retryPending = false;
+  private finished = false;
+  private finishedCode = 1;
 
   private commitWaiter: (() => void) | null = null;
   private finishWaiter: ((code: number) => void) | null = null;
   private acceptedWaiters: (() => void)[] = [];
-  private finishedCode = 1;
-  private finished = false;
 
-  constructor(private readonly options: SessionOptions) {
-    this.token = tokenHex();
+  constructor(private readonly options: EdgeSessionOptions) {
+    this.token = options.token ?? tokenHex();
     this.bridge = new ReverseBridge(new Device(options.serial));
     this.server = new GrpcServer((stream) => this.handleAttach(stream));
   }
 
-  async run(cancel: CancelToken): Promise<number> {
+  get isCommitted(): boolean {
+    return this.committed;
+  }
+
+  get isFinished(): boolean {
+    return this.finished;
+  }
+
+  markAccepted(): void {
+    this.accepted = true;
+    for (const waiter of this.acceptedWaiters.splice(0)) {
+      waiter();
+    }
+    this.commitWaiter?.();
+  }
+
+  /** 启动无 adb 绑定的本地 gRPC 服务端（用于环回单元测试）。 */
+  startServer(port = 0): number {
+    return this.server.start(port);
+  }
+
+  async stopServer(graceful = true): Promise<void> {
+    await this.server.stop(graceful);
+  }
+
+  waitFinished(signal: AbortSignal): Promise<number> {
+    return this.waitForFinish(signal);
+  }
+
+  async run(signal: AbortSignal): Promise<number> {
     const port = this.server.start(0);
+    let graceful = false;
     try {
-      return await this.runSession(cancel, port);
+      const code = await this.runSession(signal, port);
+      graceful = this.finished;
+      return code;
     } finally {
-      this.server.stop();
-      // 设备可能已经离线，清理失败不能改变命令本身的退出码。
+      await this.server.stop(graceful);
       try {
         await this.bridge.close();
       } catch (error) {
-        errLine("清理 adb reverse 失败: " + messageOf(error));
+        errLine("runsc 隧道释放失败: " + messageOf(error));
       }
     }
   }
 
-  private async runSession(cancel: CancelToken, port: number): Promise<number> {
-    await this.bridge.open(port);
-    await this.bridge.attach(this.token);
-    this.markAccepted();
+  private async runSession(signal: AbortSignal, port: number): Promise<number> {
+    const bootstrapTimerController = new AbortController();
+    const bootstrapTimer = setTimeout(() => {
+      bootstrapTimerController.abort(new Error("context deadline exceeded"));
+    }, BOOTSTRAP_DEADLINE_MS);
+    const bootstrapSignal = AbortSignal.any([signal, bootstrapTimerController.signal]);
+    try {
+      try {
+        await this.bridge.open(port, bootstrapSignal);
+      } catch (error) {
+        this.writeStderrLine("runsc adb 接入失败: " + messageOf(error));
+        return 1;
+      }
+      try {
+        await this.bridge.attach(this.token, bootstrapSignal);
+      } catch (error) {
+        this.writeStderrLine("runsc 引导失败: " + messageOf(error));
+        return 1;
+      }
+      this.markAccepted();
 
-    const deadline = sys.now() * 1000 + kBootstrapDeadlineMs;
-    while (!this.committed) {
-      if (this.finished) {
-        return this.finishedCode;
-      }
-      if (cancel.isCanceled) {
-        errLine("runsc 回拨未接入: context canceled");
-        return 1;
-      }
-      if (sys.now() * 1000 >= deadline) {
-        errLine("runsc 回拨未接入: context deadline exceeded");
-        return 1;
-      }
-      if (this.retryPending) {
-        this.retryPending = false;
-        await sleep(kRetryDelayMs);
-        if (this.committed || this.finished) {
+      const deadline = performance.now() + BOOTSTRAP_DEADLINE_MS;
+      while (!this.committed) {
+        if (this.finished) {
+          return this.finishedCode;
+        }
+        if (signal.aborted) {
+          this.writeStderrLine("runsc 回拨未接入: context canceled");
+          return 1;
+        }
+        if (performance.now() >= deadline) {
+          this.writeStderrLine("runsc 回拨未接入: context deadline exceeded");
+          return 1;
+        }
+        if (this.retryPending) {
+          this.retryPending = false;
+          const slept = await sleepAbortable(RETRY_DELAY_MS, bootstrapSignal);
+          if (!slept) {
+            continue;
+          }
+          if (this.committed || this.finished) {
+            continue;
+          }
+          try {
+            await this.bridge.attach(this.token, bootstrapSignal);
+          } catch (error) {
+            if (!this.committed) {
+              this.writeStderrLine("runsc 重新接入失败: " + messageOf(error));
+              return 1;
+            }
+          }
           continue;
         }
-        try {
-          await this.bridge.attach(this.token);
-        } catch (error) {
-          if (!this.committed) {
-            errLine("runsc 重新接入失败: " + messageOf(error));
-            return 1;
-          }
-        }
-        continue;
+        await this.waitForCommit(signal, deadline);
       }
-      await this.waitForCommit(cancel, deadline);
+    } finally {
+      clearTimeout(bootstrapTimer);
     }
 
-    return this.waitForFinish(cancel);
+    return this.waitForFinish(signal);
   }
 
-  /** 等 Start 提交、会话终止、被取消或到达截止时间，然后回到外层循环判定。 */
-  private waitForCommit(cancel: CancelToken, deadline: number): Promise<void> {
+  private waitForCommit(signal: AbortSignal, deadline: number): Promise<void> {
     return new Promise((resolve) => {
       let settled = false;
       const settle = (): void => {
@@ -157,41 +192,43 @@ export class EdgeSession {
           return;
         }
         settled = true;
-        os.clearTimeout(timer);
-        offCancel();
+        clearTimeout(timer);
+        signal.removeEventListener("abort", settle);
         this.commitWaiter = null;
         resolve();
       };
-      const remaining = Math.max(1, Math.floor(deadline - sys.now() * 1000));
-      const timer = os.setTimeout(settle, remaining);
-      const offCancel = cancel.onCancel(settle);
+      const remaining = Math.max(1, Math.floor(deadline - performance.now()));
+      const timer = setTimeout(settle, remaining);
+      signal.addEventListener("abort", settle, { once: true });
       this.commitWaiter = settle;
     });
   }
 
-  private waitForFinish(cancel: CancelToken): Promise<number> {
+  private waitForFinish(signal: AbortSignal): Promise<number> {
     if (this.finished) {
       return Promise.resolve(this.finishedCode);
     }
+    if (signal.aborted) {
+      return Promise.resolve(1);
+    }
     return new Promise((resolve) => {
-      const offCancel = cancel.onCancel(() => {
+      const onAbort = (): void => {
         this.finishWaiter = null;
         resolve(1);
-      });
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
       this.finishWaiter = (code) => {
-        offCancel();
+        signal.removeEventListener("abort", onAbort);
         resolve(code);
       };
     });
   }
 
-  private markAccepted(): void {
-    this.accepted = true;
-    for (const waiter of this.acceptedWaiters.splice(0)) {
-      waiter();
-    }
-    if (this.commitWaiter !== null) {
-      this.commitWaiter();
+  private writeStderrLine(message: string): void {
+    try {
+      this.options.writeStderr(utf8Encode(message + "\n"));
+    } catch {
+      // stderr 已关闭时忽略。
     }
   }
 
@@ -201,16 +238,12 @@ export class EdgeSession {
     }
     this.finished = true;
     this.finishedCode = code;
-    if (this.finishWaiter !== null) {
-      this.finishWaiter(code);
-    }
-    if (this.commitWaiter !== null) {
-      this.commitWaiter();
-    }
+    this.finishWaiter?.(code);
+    this.commitWaiter?.();
   }
 
   private claim(tokens: readonly string[]): Status {
-    if (tokens.length !== 1 || !constantTimeEquals(tokens[0]!, this.token)) {
+    if (tokens.length !== 1 || !constantTimeStringEquals(tokens[0]!, this.token)) {
       return failed(Code.unauthenticated, "runsc 接入令牌校验失败");
     }
     if (this.committed || this.terminal) {
@@ -227,16 +260,14 @@ export class EdgeSession {
     this.active = false;
     const becameTerminal = terminal || this.committed;
     this.terminal = becameTerminal;
+    if (becameTerminal && error !== "") {
+      this.writeStderrLine("runsc 接入流中断: " + error);
+    }
     if (becameTerminal) {
       this.markFinished(code);
     } else {
       this.retryPending = true;
-      if (this.commitWaiter !== null) {
-        this.commitWaiter();
-      }
-    }
-    if (becameTerminal && error !== "") {
-      errLine("runsc 接入流中断: " + error);
+      this.commitWaiter?.();
     }
   }
 
@@ -253,95 +284,119 @@ export class EdgeSession {
     let failing = false;
     let startRejected = false;
     let stdoutClosed = false;
-    let stopStdin = (): void => {};
+    let stopInput = (): void => {};
 
-    const cleanup = (): void => {
-      stopStdin();
+    // 先由调用方发 trailers，再在 microtask 后通知会话结束，确保 trailers 先刷出再停 server。
+    const finishAndRelease = (status: Status): Status => {
+      stopInput();
+      stream.finish(status);
       this.release(code, terminal, releaseError);
+      return status;
     };
 
     for (;;) {
-      const frame = await stream.recv();
+      const { frame, error: recvErr } = await stream.recv();
       if (frame === null) {
-        releaseError = stream.isCanceled ? "context canceled" : "EOF";
-        cleanup();
-        return failed(Code.unavailable, releaseError);
+        releaseError = recvErr || "EOF";
+        return finishAndRelease(failed(Code.unavailable, releaseError));
       }
+      // 只有首次提交 Start 之前的传输层断连才允许替代流重连。
       terminal = true;
-      switch (frame["kind"]) {
-        case "start_supervisor": {
+      switch (frame.kind.oneofKind) {
+        case "startSupervisor": {
           if (started || failing || startRejected) {
             releaseError = "runsc 启动请求阶段非法";
-            cleanup();
-            return failed(Code.invalidArgument, releaseError);
+            return finishAndRelease(failed(Code.invalidArgument, releaseError));
           }
           let success = true;
           let startError = "";
           try {
-            await new Device(this.options.serial).startSupervisor();
+            if (this.options.startSupervisor !== undefined) {
+              await this.options.startSupervisor(stream.signal);
+            } else {
+              // 使用 bridge 已固定好的设备序列号，避免未传 --device 时再次模糊选择设备。
+              await this.bridge.device.startSupervisor(stream.signal);
+            }
           } catch (error) {
             success = false;
             startError = messageOf(error);
             startRejected = true;
           }
           terminal = false;
-          if (!stream.send({ supervisor_start_result: { success, error: startError } })) {
+          const reply = DownFrame.create({
+            kind: {
+              oneofKind: "supervisorStartResult",
+              supervisorStartResult: SupervisorStartResult.create({
+                success,
+                error: startError,
+              }),
+            },
+          });
+          if (!stream.send(reply)) {
             releaseError = "runsc 下发启动结果失败";
-            cleanup();
-            return failed(Code.unavailable, releaseError);
+            return finishAndRelease(failed(Code.unavailable, releaseError));
           }
           break;
         }
 
-        case "supervisor_connected": {
+        case "supervisorConnected": {
           if (started || failing || startRejected) {
             releaseError = "runsc SupervisorConnected 阶段非法";
-            cleanup();
-            return failed(Code.invalidArgument, releaseError);
+            return finishAndRelease(failed(Code.invalidArgument, releaseError));
           }
           const accepted = await this.waitAccepted(stream);
           if (!accepted) {
             terminal = false;
             releaseError = "context canceled";
-            cleanup();
-            return failed(Code.cancelled, releaseError);
+            return finishAndRelease(failed(Code.cancelled, releaseError));
           }
           this.committed = true;
           started = true;
-          if (!stream.send({ start: this.options.start })) {
+          const startFrame = DownFrame.create({
+            kind: { oneofKind: "start", start: this.options.start },
+          });
+          if (!stream.send(startFrame)) {
             releaseError = "runsc 下发启动命令失败";
-            cleanup();
-            return failed(Code.unavailable, releaseError);
+            return finishAndRelease(failed(Code.unavailable, releaseError));
           }
-          if (this.commitWaiter !== null) {
-            this.commitWaiter();
-          }
-          stopStdin = this.startStdin(stream);
+          this.commitWaiter?.();
+          stopInput = this.startInput(stream);
           break;
         }
 
         case "stdout": {
           if (!started || stdoutClosed) {
             releaseError = "runsc stdout 阶段非法";
-            cleanup();
-            return failed(Code.invalidArgument, releaseError);
+            return finishAndRelease(failed(Code.invalidArgument, releaseError));
           }
-          this.options.writeStdout(frame["stdout"] as Uint8Array);
+          try {
+            this.options.writeStdout(frame.kind.stdout);
+          } catch (error) {
+            releaseError = messageOf(error);
+            return finishAndRelease(failed(Code.internal, releaseError));
+          }
           break;
         }
 
-        case "stdout_eof": {
-          if (!started || stdoutClosed || this.options.closeStdout === undefined ||
-              frame["stdout_eof"] !== true) {
+        case "stdoutEof": {
+          if (
+            !started ||
+            stdoutClosed ||
+            this.options.closeStdout === undefined ||
+            frame.kind.stdoutEof !== true
+          ) {
             releaseError = "runsc stdout_eof 阶段非法";
-            cleanup();
-            return failed(Code.invalidArgument, releaseError);
+            return finishAndRelease(failed(Code.invalidArgument, releaseError));
           }
           stdoutClosed = true;
-          if (!this.options.closeStdout()) {
-            releaseError = "runsc 关闭输出失败";
-            cleanup();
-            return failed(Code.internal, releaseError);
+          try {
+            if (!this.options.closeStdout()) {
+              releaseError = "runsc 关闭输出失败";
+              return finishAndRelease(failed(Code.internal, releaseError));
+            }
+          } catch (error) {
+            releaseError = messageOf(error);
+            return finishAndRelease(failed(Code.internal, releaseError));
           }
           break;
         }
@@ -349,43 +404,52 @@ export class EdgeSession {
         case "stderr": {
           if (!started) {
             releaseError = "runsc 启动期间收到 stderr";
-            cleanup();
-            return failed(Code.invalidArgument, releaseError);
+            return finishAndRelease(failed(Code.invalidArgument, releaseError));
           }
-          this.options.writeStderr(frame["stderr"] as Uint8Array);
+          try {
+            this.options.writeStderr(frame.kind.stderr);
+          } catch (error) {
+            releaseError = messageOf(error);
+            return finishAndRelease(failed(Code.internal, releaseError));
+          }
           break;
         }
 
         case "error": {
-          const message = (frame["error"] as Message)["message"];
-          if (typeof message !== "string" || message === "") {
+          const message = frame.kind.error.message;
+          if (message === "") {
             releaseError = "runsc 错误消息为空";
-            cleanup();
-            return failed(Code.invalidArgument, releaseError);
+            return finishAndRelease(failed(Code.invalidArgument, releaseError));
           }
-          this.options.writeStderr(utf8(message + "\n"));
+          try {
+            this.options.writeStderr(utf8Encode(message + "\n"));
+          } catch (error) {
+            releaseError = messageOf(error);
+            return finishAndRelease(failed(Code.internal, releaseError));
+          }
           failing = true;
           break;
         }
 
         case "exit": {
-          const exitCode = Number((frame["exit"] as Message)["code"] ?? 0);
-          if ((!started || failing || (this.options.closeStdout !== undefined && !stdoutClosed)) &&
-              exitCode === 0) {
+          const exitCode = frame.kind.exit.code;
+          if (
+            (!started ||
+              failing ||
+              (this.options.closeStdout !== undefined && !stdoutClosed)) &&
+            exitCode === 0
+          ) {
             releaseError = "runsc 启动失败或错误之后收到成功退出码";
-            cleanup();
-            return failed(Code.invalidArgument, releaseError);
+            return finishAndRelease(failed(Code.invalidArgument, releaseError));
           }
           code = exitCode;
           releaseError = "";
-          cleanup();
-          return ok();
+          return finishAndRelease(ok());
         }
 
         default:
           releaseError = "runsc 收到空的输出消息";
-          cleanup();
-          return failed(Code.invalidArgument, releaseError);
+          return finishAndRelease(failed(Code.invalidArgument, releaseError));
       }
       terminal = failing;
     }
@@ -395,49 +459,83 @@ export class EdgeSession {
     if (this.accepted) {
       return Promise.resolve(true);
     }
+    if (stream.signal.aborted) {
+      return Promise.resolve(false);
+    }
     return new Promise((resolve) => {
-      const done = (): void => resolve(true);
-      this.acceptedWaiters.push(done);
-      stream.onCancel(() => resolve(false));
+      let settled = false;
+      const onAccepted = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        stream.signal.removeEventListener("abort", onAbort);
+        resolve(true);
+      };
+      const onAbort = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        const idx = this.acceptedWaiters.indexOf(onAccepted);
+        if (idx >= 0) {
+          this.acceptedWaiters.splice(idx, 1);
+        }
+        resolve(false);
+      };
+      this.acceptedWaiters.push(onAccepted);
+      stream.signal.addEventListener("abort", onAbort, { once: true });
     });
   }
 
-  /** 把本机 stdin 泵成 DownFrame.stdin；EOF 时发 stdin_eof。 */
-  private startStdin(stream: AttachServerStream): () => void {
-    const fd = this.options.stdinFd;
-    if (fd < 0) {
-      stream.send({ stdin_eof: true });
+  private startInput(stream: AttachServerStream): () => void {
+    const input = this.options.input;
+    if (input === null) {
+      stream.send(DownFrame.create({ kind: { oneofKind: "stdinEof", stdinEof: true } }));
       return () => {};
     }
     let stopped = false;
-    const handler = (): void => {
+
+    const onData = (chunk: Uint8Array): void => {
+      if (stopped || chunk.length === 0) {
+        return;
+      }
+      if (!stream.send(DownFrame.create({ kind: { oneofKind: "stdin", stdin: chunk } }))) {
+        cleanup();
+      }
+    };
+
+    const onEnd = (): void => {
       if (stopped) {
         return;
       }
-      for (;;) {
-        let chunk: ArrayBuffer | null;
-        try {
-          chunk = sys.read(fd, kIoBufferBytes);
-        } catch {
-          chunk = new ArrayBuffer(0);
-        }
-        if (chunk === null) {
-          return;
-        }
-        if (chunk.byteLength === 0) {
-          os.setReadHandler(fd, null);
-          stream.send({ stdin_eof: true });
-          return;
-        }
-        if (!stream.send({ stdin: new Uint8Array(chunk) })) {
-          return;
-        }
+      cleanup();
+      stream.send(DownFrame.create({ kind: { oneofKind: "stdinEof", stdinEof: true } }));
+    };
+
+    const onError = (): void => {
+      if (stopped) {
+        return;
       }
+      cleanup();
+      stream.send(DownFrame.create({ kind: { oneofKind: "stdinEof", stdinEof: true } }));
     };
-    os.setReadHandler(fd, handler);
-    return () => {
+
+    const cleanup = (): void => {
+      if (stopped) {
+        return;
+      }
       stopped = true;
-      os.setReadHandler(fd, null);
+      input.off("data", onData);
+      input.off("end", onEnd);
+      input.off("error", onError);
+      input.pause();
     };
+
+    input.on("data", onData);
+    input.on("end", onEnd);
+    input.on("error", onError);
+    input.resume();
+    return cleanup;
   }
 }

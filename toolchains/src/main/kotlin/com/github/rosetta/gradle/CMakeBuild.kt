@@ -77,10 +77,6 @@ abstract class CMakeBuild : DefaultTask() {
     @get:Input
     abstract val fresh: Property<Boolean>
 
-    /** Extra environment variables passed to CMake configure and build invocations. */
-    @get:Input
-    abstract val environmentVariables: MapProperty<String, String>
-
     @get:Inject
     abstract val execOperations: ExecOperations
 
@@ -97,7 +93,6 @@ abstract class CMakeBuild : DefaultTask() {
         if (fresh.get()) build.deleteRecursively()
 
         val env = LinkedHashMap<String, String>()
-        env.putAll(environmentVariables.get())
 
         cosmoccStamp.orNull?.asFile?.let { stamp ->
             env["COSMOCC_DIR"] = PrepareCosmocc.resolveRootFromStamp(stamp).absolutePath

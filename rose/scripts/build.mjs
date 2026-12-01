@@ -16,6 +16,20 @@ if (!entry || !outfile || !revisionFile) {
   process.exit(2);
 }
 
+const nodeModules = [
+  "process",
+  "fs",
+  "path",
+  "crypto",
+  "child_process",
+  "net",
+  "http",
+  "http2",
+];
+const alias = Object.fromEntries(
+  nodeModules.map((name) => [`node:${name}`, resolve("ts/node", `${name}.ts`)]),
+);
+
 const revision = (await readFile(revisionFile, "utf8")).trim();
 await mkdir(dirname(resolve(outfile)), { recursive: true });
 await build({
@@ -27,6 +41,7 @@ await build({
   mainFields: ["module", "main"],
   target: "es2022",
   logLevel: "warning",
+  alias,
   // QuickJS 内建模块与 rose 原生扩展都在运行时由模块加载器提供。
   external: ["std", "os", "rose:sys", "rose:h2", "rose:npipe"],
   define: { __ROSE_REVISION__: JSON.stringify(revision) },

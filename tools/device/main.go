@@ -152,11 +152,6 @@ func (t *tool) cli() string {
 	return filepath.Join(t.root, "rose/build/bin/rose")
 }
 
-// roseTests is the Fat APE host test runner carrying white-box Android callback/retry tests.
-func (t *tool) roseTests() string {
-	return filepath.Join(t.root, "rose/build/bin/rose-tests")
-}
-
 // apeArgv builds a cross-platform command line for a Fat APE executable without requiring binfmt_misc.
 func apeArgv(binary string, arguments ...string) []string {
 	if runtime.GOOS == "windows" {

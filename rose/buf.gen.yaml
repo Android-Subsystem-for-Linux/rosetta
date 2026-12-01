@@ -1,0 +1,13 @@
+version: v2
+clean: true
+inputs:
+  - directory: ../proto
+  - binary_image: build/tmp/sandbox_options.binpb
+plugins:
+  - local: protoc-gen-ts
+    out: build/generated/proto
+    opt:
+      - ts_nocheck
+      - force_disable_services
+    include_imports: true
+    include_wkt: true

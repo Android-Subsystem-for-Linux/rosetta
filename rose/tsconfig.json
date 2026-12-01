@@ -3,6 +3,17 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "baseUrl": ".",
+    "paths": {
+      "node:process": ["ts/node/process.ts"],
+      "node:fs": ["ts/node/fs.ts"],
+      "node:path": ["ts/node/path.ts"],
+      "node:crypto": ["ts/node/crypto.ts"],
+      "node:child_process": ["ts/node/child_process.ts"],
+      "node:net": ["ts/node/net.ts"],
+      "node:http": ["ts/node/http.ts"],
+      "node:http2": ["ts/node/http2.ts"]
+    },
     "lib": [
       "ES2022"
     ],

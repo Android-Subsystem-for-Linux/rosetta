@@ -1,61 +1,132 @@
 #pragma once
 
-// QuickJS 扩展模块与宿主共享的小工具：模块导出登记、errno 异常、ArrayBuffer 取值。
-// 每个模块只导出 `rose_init_*`，宿主按模块名分派，业务语义不进入这一层。
+// QuickJS 原生绑定共享工具：Node 风格 errno 异常（带 code/errno）、切片安全的字节读取。
+// 原生层只暴露操作系统与 C 库的最小原语，业务与协议语义全部留在 TypeScript。
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "quickjs.h"
 
 namespace rose {
 
-// 在模块定义阶段登记一个导出名；init 回调里再用 RoseSetExport 填值。
-inline void RoseDeclareExport(JSContext* ctx, JSModuleDef* m, const char* name) {
-  JS_AddModuleExport(ctx, m, name);
+// Cosmopolitan 的 errno 常量是运行时解析的符号，使用 if 链而非 switch 以兼容 APE 编译器。
+inline const char* ErrnoCodeName(int err) {
+  if (err == EACCES)
+    return "EACCES";
+  if (err == EADDRINUSE)
+    return "EADDRINUSE";
+  if (err == EADDRNOTAVAIL)
+    return "EADDRNOTAVAIL";
+  if (err == EAGAIN || err == EWOULDBLOCK)
+    return "EAGAIN";
+  if (err == EBADF)
+    return "EBADF";
+  if (err == ECONNABORTED)
+    return "ECONNABORTED";
+  if (err == ECONNREFUSED)
+    return "ECONNREFUSED";
+  if (err == ECONNRESET)
+    return "ECONNRESET";
+  if (err == EEXIST)
+    return "EEXIST";
+  if (err == EINTR)
+    return "EINTR";
+  if (err == EINVAL)
+    return "EINVAL";
+  if (err == EIO)
+    return "EIO";
+  if (err == EISDIR)
+    return "EISDIR";
+  if (err == EMFILE)
+    return "EMFILE";
+  if (err == ENAMETOOLONG)
+    return "ENAMETOOLONG";
+  if (err == ENOENT)
+    return "ENOENT";
+  if (err == ENOMEM)
+    return "ENOMEM";
+  if (err == ENOSPC)
+    return "ENOSPC";
+  if (err == ENOSYS)
+    return "ENOSYS";
+  if (err == ENOTCONN)
+    return "ENOTCONN";
+  if (err == ENOTDIR)
+    return "ENOTDIR";
+  if (err == EPERM)
+    return "EPERM";
+  if (err == EPIPE)
+    return "EPIPE";
+  if (err == ETIMEDOUT)
+    return "ETIMEDOUT";
+  return "ERR_SYSTEM";
 }
 
-inline void RoseSetExport(JSContext* ctx, JSModuleDef* m, const char* name, JSValue value) {
-  JS_SetModuleExport(ctx, m, name, value);
-}
-
-inline void RoseSetFunction(JSContext* ctx, JSModuleDef* m, const char* name, JSCFunction* fn,
-                            int argc) {
-  RoseSetExport(ctx, m, name, JS_NewCFunction(ctx, fn, name, argc));
-}
-
-// 抛出带 errno 文本的 Error，TS 侧只读 message。
-inline JSValue RoseThrowErrno(JSContext* ctx, const char* what, int err) {
-  if (what == nullptr || what[0] == '\0') {
-    return JS_ThrowInternalError(ctx, "%s", strerror(err));
+// 抛出带 code 与 errno 属性的 Error，与 Node.js SystemError 约定一致。
+inline JSValue RoseThrowErrno(JSContext* ctx, const char* syscall, int err) {
+  char message[256];
+  const char* code = ErrnoCodeName(err);
+  if (syscall != nullptr && syscall[0] != '\0') {
+    snprintf(message, sizeof(message), "%s: %s (%s)", syscall, strerror(err), code);
+  } else {
+    snprintf(message, sizeof(message), "%s (%s)", strerror(err), code);
   }
-  char buf[256];
-  snprintf(buf, sizeof(buf), "%s: %s", what, strerror(err));
-  return JS_ThrowInternalError(ctx, "%s", buf);
+  JSValue error = JS_NewError(ctx);
+  if (JS_IsException(error)) {
+    return JS_EXCEPTION;
+  }
+  JS_SetPropertyStr(ctx, error, "message", JS_NewString(ctx, message));
+  JS_SetPropertyStr(ctx, error, "code", JS_NewString(ctx, code));
+  JS_SetPropertyStr(ctx, error, "errno", JS_NewInt32(ctx, err));
+  if (syscall != nullptr && syscall[0] != '\0') {
+    JS_SetPropertyStr(ctx, error, "syscall", JS_NewString(ctx, syscall));
+  }
+  return JS_Throw(ctx, error);
 }
 
-inline JSValue RoseThrowErrno(JSContext* ctx, const char* what) {
-  return RoseThrowErrno(ctx, what, errno);
+inline JSValue RoseThrowErrno(JSContext* ctx, const char* syscall) {
+  return RoseThrowErrno(ctx, syscall, errno);
 }
 
-// 读取 ArrayBuffer / TypedArray 的字节区间；失败时返回 false 并已抛异常。
+// 读取 TypedArray / DataView / ArrayBuffer 的精确字节切片（保留 subarray 的 offset 与 length）。
 inline bool RoseBytes(JSContext* ctx, JSValueConst value, const uint8_t** data, size_t* size) {
   size_t byte_offset = 0;
-  JSValue buffer = JS_GetTypedArrayBuffer(ctx, value, &byte_offset, size, nullptr);
+  size_t byte_length = 0;
+  JSValue buffer = JS_GetTypedArrayBuffer(ctx, value, &byte_offset, &byte_length, nullptr);
   if (!JS_IsException(buffer)) {
-    *data = static_cast<const uint8_t*>(JS_GetArrayBuffer(ctx, size, buffer)) + byte_offset;
+    size_t backing_size = 0;
+    const uint8_t* base =
+        static_cast<const uint8_t*>(JS_GetArrayBuffer(ctx, &backing_size, buffer));
     JS_FreeValue(ctx, buffer);
-    return *data != nullptr;
+    if (base == nullptr) {
+      return false;
+    }
+    if (byte_offset > backing_size || byte_length > backing_size - byte_offset) {
+      JS_ThrowRangeError(ctx, "typed array slice out of bounds");
+      return false;
+    }
+    *data = base + byte_offset;
+    *size = byte_length;
+    return true;
   }
-  JS_FreeValue(ctx, buffer);
-  size_t len = 0;
-  *data = static_cast<const uint8_t*>(JS_GetArrayBuffer(ctx, &len, value));
-  if (*data == nullptr) {
-    JS_ThrowTypeError(ctx, "expected an ArrayBuffer or a typed array");
+  // 清除 JS_GetTypedArrayBuffer 针对非 TypedArray 留下的挂起异常后再尝试 ArrayBuffer。
+  JSValue ignored = JS_GetException(ctx);
+  JS_FreeValue(ctx, ignored);
+
+  size_t backing_size = 0;
+  const uint8_t* base = static_cast<const uint8_t*>(JS_GetArrayBuffer(ctx, &backing_size, value));
+  if (base == nullptr) {
+    JSValue ab_exc = JS_GetException(ctx);
+    JS_FreeValue(ctx, ab_exc);
+    JS_ThrowTypeError(ctx, "expected a TypedArray or ArrayBuffer");
     return false;
   }
-  *size = len;
+  *data = base;
+  *size = backing_size;
   return true;
 }
 
@@ -66,5 +137,6 @@ extern "C" {
 JSModuleDef* rose_init_sys(JSContext* ctx, const char* module_name);
 JSModuleDef* rose_init_h2(JSContext* ctx, const char* module_name);
 JSModuleDef* rose_init_npipe(JSContext* ctx, const char* module_name);
+int rose_get_exit_code(void);
 
 }  // extern "C"

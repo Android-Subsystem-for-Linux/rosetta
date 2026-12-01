@@ -1,28 +1,209 @@
-import * as os from "os";
-import * as std from "std";
-import * as npipe from "rose:npipe";
-import * as sys from "rose:sys";
-import { Device, runProcess } from "../adb";
+import childProcess from "node:child_process";
+import http2, {
+  type HeaderList,
+  type Http2Connection,
+  type Http2Stream,
+} from "node:http2";
+import net, { type Server, type Socket } from "node:net";
+import path from "node:path";
+import process from "node:process";
+import { Device } from "../adb";
 import { FlagSet, HelpSignal } from "../flags";
-import { RoseError, UsageError, decode, out, outLine, trimSpace } from "../io";
-import { H2Connection, headerValue, type H2Event } from "../h2";
-import { currentCancel } from "./runsc";
+import {
+  RoseError,
+  UsageError,
+  concatBytes,
+  errLine,
+  messageOf,
+  out,
+  outLine,
+  trimSpace,
+  utf8Decode,
+} from "../io";
 
 const TUNNEL_REMOTE = "localabstract:com.github.rosetta.app.docker";
-const USAGE =
+const DOCKER_USAGE =
   "rose docker [--socket <本机地址>] [--context <名字>]\n" +
   "在本机地址上提供设备 Docker Engine 的 API，并让同名 docker context 指向它，直到中断。\n" +
   "Unix 上缺省监听 ~/.rosetta/docker.sock，Windows 上缺省监听 \\\\.\\pipe\\rosetta-docker。";
 
-interface LocalListener {
-  accept(): Promise<number | null>;
-  close(): void;
-  endpoint: string;
+export interface OpenConnectResult {
+  stream: Http2Stream;
+  status: number;
 }
 
-export async function runDocker(args: readonly string[]): Promise<number> {
-  const flags = new FlagSet("rose docker", USAGE);
-  flags.string("socket", defaultSocket(), "本机 `地址`：Unix socket 路径或 Windows 命名管道");
+/** 复用单条 h2c 连接多路承载 Docker API 的 CONNECT 流；空闲断线时自动重连一次。 */
+export class H2ConnectPool {
+  private active: Http2Connection | null = null;
+  private connecting: Promise<Http2Connection> | null = null;
+  private closed = false;
+
+  constructor(
+    private readonly host: string,
+    private readonly port: number,
+  ) {}
+
+  async openConnect(authority: string, signal: AbortSignal): Promise<OpenConnectResult> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (this.closed || signal.aborted) {
+        throw new Error("cancelled");
+      }
+      const reused = this.active !== null && !this.active.closed;
+      const conn = await this.acquireConnection(signal);
+
+      try {
+        return await this.openStreamOn(conn, authority, signal);
+      } catch (error) {
+        if (!reused || signal.aborted || this.closed) {
+          throw error;
+        }
+        if (this.active === conn) {
+          this.active = null;
+        }
+        conn.destroy();
+      }
+    }
+    throw new Error("HTTP/2 CONNECT failed");
+  }
+
+  private async acquireConnection(signal: AbortSignal): Promise<Http2Connection> {
+    if (this.active !== null && !this.active.closed) {
+      return this.active;
+    }
+    if (this.connecting === null) {
+      this.connecting = (async () => {
+        const socket = await net.connect({
+          host: this.host,
+          port: this.port,
+          timeout: 5000,
+          signal,
+        });
+        const conn = http2.connect(socket);
+        conn.on("close", () => {
+          if (this.active === conn) {
+            this.active = null;
+          }
+        });
+        conn.on("error", () => {
+          if (this.active === conn) {
+            this.active = null;
+          }
+        });
+        if (this.closed) {
+          conn.destroy();
+          throw new Error("cancelled");
+        }
+        this.active = conn;
+        return conn;
+      })().finally(() => {
+        this.connecting = null;
+      });
+    }
+    return this.connecting;
+  }
+
+  closeAll(): void {
+    this.closed = true;
+    const conn = this.active;
+    this.active = null;
+    conn?.destroy();
+  }
+
+  private openStreamOn(
+    conn: Http2Connection,
+    authority: string,
+    signal: AbortSignal,
+  ): Promise<OpenConnectResult> {
+    // RFC 9113 §8.5：CONNECT 请求只能包含 :method 与 :authority，禁止携带 :scheme 和 :path。
+    const stream = conn.request(
+      [
+        [":method", "CONNECT"],
+        [":authority", authority],
+      ],
+      { endStream: false },
+    );
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = (): void => {
+        stream.off("response", onResponse);
+        stream.off("close", onClose);
+        signal.removeEventListener("abort", onAbort);
+      };
+      const onResponse = (headers: HeaderList): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        const status = Number(http2.headerValue(headers, ":status") ?? "0");
+        resolve({ stream, status });
+      };
+      const onClose = (code: number): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        reject(
+          new Error(
+            code === 0
+              ? "HTTP/2 stream closed before response headers"
+              : `HTTP/2 stream reset with error code ${code}`,
+          ),
+        );
+      };
+      const onAbort = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        stream.close();
+        reject(new Error("cancelled"));
+      };
+      stream.on("response", onResponse);
+      stream.on("close", onClose);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+}
+
+export function defaultDockerSocket(): string {
+  if (process.platform === "win32") {
+    return "\\\\.\\pipe\\rosetta-docker";
+  }
+  const home = process.env["HOME"];
+  if (home === undefined || home === "") {
+    throw new RoseError("rose docker: $HOME is not defined");
+  }
+  return path.join(home, ".rosetta", "docker.sock");
+}
+
+export function listenDockerLocal(address: string): { server: Server; endpoint: string } {
+  if (process.platform === "win32") {
+    if (!address.startsWith("\\\\.\\pipe\\")) {
+      throw new RoseError(
+        `Windows 上 --socket 须为命名管道 \\\\.\\pipe\\<名字>，收到 "${address}"`,
+      );
+    }
+    const server = net.createServer().listen(address);
+    const endpoint = "npipe:///" + address.replace(/\\/g, "/");
+    return { server, endpoint };
+  }
+  const absPath = path.resolve(process.cwd(), address);
+  const server = net.createServer().listen(absPath);
+  return { server, endpoint: `unix://${absPath}` };
+}
+
+export async function runDocker(
+  args: readonly string[],
+  serial: string,
+  signal: AbortSignal,
+): Promise<number> {
+  const defaultSock = defaultDockerSocket();
+  const flags = new FlagSet("rose docker", DOCKER_USAGE);
+  flags.string("socket", defaultSock, "本机 `地址`：Unix socket 路径或 Windows 命名管道");
   flags.string("context", "rosetta", "指向该地址的 docker context `名字`");
   let rest: string[];
   try {
@@ -40,203 +221,219 @@ export async function runDocker(args: readonly string[]): Promise<number> {
   const socketAddress = flags.getString("socket");
   const contextName = flags.getString("context");
 
-  const device = new Device("");
-  await device.resolve();
-  await device.startSupervisor();
-  const forwardPort = await device.forward(TUNNEL_REMOTE);
+  const device = new Device(serial);
+  await device.resolve(signal);
+  await device.startSupervisor(signal);
+  const forwardPort = await device.forward(TUNNEL_REMOTE, signal);
 
-  let listener: LocalListener;
+  let local: { server: Server; endpoint: string };
   try {
-    listener = await listenLocal(socketAddress);
+    local = listenDockerLocal(socketAddress);
   } catch (error) {
-    await device.removeForward(forwardPort);
-    throw error;
+    await safeRemoveForward(device, forwardPort);
+    throw new RoseError(`rose docker: ${messageOf(error)}`);
   }
+
+  const pool = new H2ConnectPool("127.0.0.1", forwardPort);
+  const activeSockets = new Set<Socket>();
+  const activeTasks = new Set<Promise<void>>();
 
   try {
-    await configureContext(contextName, device.serial, listener.endpoint);
+    await configureDockerContext(contextName, device.serial, local.endpoint, signal);
+    outLine(`docker --context ${contextName} ...  或  export DOCKER_HOST=${local.endpoint}`);
+
+    local.server.on("connection", (socket: Socket) => {
+      activeSockets.add(socket);
+      const task = relayDockerSocket(socket, pool, device, signal).finally(() => {
+        activeSockets.delete(socket);
+        activeTasks.delete(task);
+      });
+      activeTasks.add(task);
+    });
+
+    if (!signal.aborted) {
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    }
+    return 0;
+  } finally {
+    local.server.close();
+    for (const sock of [...activeSockets]) {
+      sock.destroy();
+    }
+    pool.closeAll();
+    await Promise.allSettled([...activeTasks]);
+    await safeRemoveForward(device, forwardPort);
+  }
+}
+
+async function relayDockerSocket(
+  localSocket: Socket,
+  pool: H2ConnectPool,
+  device: Device,
+  parentSignal: AbortSignal,
+): Promise<void> {
+  const connAbort = new AbortController();
+  const combined = AbortSignal.any([parentSignal, connAbort.signal]);
+  localSocket.on("close", () => connAbort.abort());
+
+  let opened: OpenConnectResult;
+  try {
+    opened = await pool.openConnect("docker:80", combined);
   } catch (error) {
-    listener.close();
-    await device.removeForward(forwardPort);
-    throw error;
+    localSocket.destroy();
+    if (!parentSignal.aborted) {
+      errLine(`rose docker: ${messageOf(error)}`);
+      // App 重装或停止后设备端无人监听；尝试拉起 Supervisor 供下一次请求恢复。
+      try {
+        await device.startSupervisor(parentSignal);
+      } catch (startErr) {
+        errLine(`rose docker: ${messageOf(startErr)}`);
+      }
+    }
+    return;
   }
 
-  outLine(`docker --context ${contextName} ...  或  export DOCKER_HOST=${listener.endpoint}`);
-
-  const lifetime = currentCancel();
-  const closed = new Promise<void>((resolve) => lifetime.onCancel(resolve));
-  const active = new Set<number>();
-  void (async () => {
-    for (;;) {
-      const fd = await listener.accept();
-      if (fd === null) {
-        return;
-      }
-      active.add(fd);
-      void relay(fd, forwardPort).finally(() => active.delete(fd));
+  const { stream, status } = opened;
+  if (status !== 200) {
+    const body = await readErrorBody(stream, 4096, combined);
+    stream.close();
+    localSocket.destroy();
+    if (!parentSignal.aborted) {
+      errLine(`rose docker: 设备拒绝隧道: ${status}: ${trimSpace(body)}`);
     }
-  })();
-
-  await closed;
-  listener.close();
-  for (const fd of active) {
-    sys.close(fd);
+    return;
   }
-  await device.removeForward(forwardPort);
-  return 0;
-}
 
-/** 把本机一条连接变成到设备的 h2 CONNECT 隧道。 */
-async function relay(connFd: number, port: number): Promise<void> {
-  const fd = sys.connectTcp("127.0.0.1", port, 10000);
-  let streamId = -1;
-  let open = true;
-  const closeAll = (): void => {
-    if (!open) {
-      return;
-    }
-    open = false;
-    os.setReadHandler(connFd, null);
-    sys.close(connFd);
-  };
-
-  const conn = new H2Connection(fd, false, (event: H2Event) => {
-    switch (event.type) {
-      case "headers": {
-        const status = Number(headerValue(event.headers, ":status") ?? "0");
-        if (status !== 200) {
-          closeAll();
-          conn.close();
-        }
-        break;
-      }
-      case "data":
-        if (open) {
-          writeAll(connFd, event.data);
-        }
-        break;
-      case "endStream":
-        if (open) {
-          sys.shutdownWrite(connFd);
-        }
-        break;
-      case "streamClose":
-        closeAll();
-        conn.close();
-        break;
-      default:
-        break;
-    }
-  });
-
-  streamId = conn.submitRequest("CONNECT", "", "docker:80", [], false);
-  os.setReadHandler(connFd, () => {
-    for (;;) {
-      const chunk = sys.read(connFd, 32768);
-      if (chunk === null) {
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (done) {
         return;
       }
-      if (chunk.byteLength === 0) {
-        os.setReadHandler(connFd, null);
-        conn.submitData(streamId, new Uint8Array(0), true);
-        return;
+      done = true;
+      combined.removeEventListener("abort", onAbort);
+      if (!stream.closed) {
+        stream.close();
       }
-      conn.submitData(streamId, new Uint8Array(chunk), false);
-    }
-  });
-}
-
-function defaultSocket(): string {
-  if (sys.isWindows()) {
-    return "\\\\.\\pipe\\rosetta-docker";
-  }
-  const home = std.getenv("HOME") ?? ".";
-  return `${home}/.rosetta/docker.sock`;
-}
-
-async function listenLocal(address: string): Promise<LocalListener> {
-  if (address.startsWith("\\\\.\\pipe\\")) {
-    const listener = npipe.listen(address);
-    const pending: number[] = [];
-    let closed = false;
-    return {
-      endpoint: `npipe:////./pipe/${address.split("\\").pop()}`,
-      accept: () => new Promise((resolve) => {
-        const poll = (): void => {
-          if (closed) {
-            resolve(null);
-            return;
-          }
-          const accepted = npipe.takeAccepted();
-          pending.push(...accepted);
-          if (pending.length > 0) {
-            resolve(pending.shift()!);
-            return;
-          }
-          os.setTimeout(poll, 20);
-        };
-        poll();
-      }),
-      close: () => {
-        closed = true;
-        os.setReadHandler(listener.wakeFd, null);
-      },
+      localSocket.destroy();
+      resolve();
     };
-  }
+    const onAbort = (): void => finish();
+    combined.addEventListener("abort", onAbort, { once: true });
 
-  const fd = sys.listenUnix(address, 64);
-  let closed = false;
-  return {
-    endpoint: `unix://${address}`,
-    accept: () => new Promise((resolve) => {
-      const poll = (): void => {
-        if (closed) {
-          resolve(null);
-          return;
-        }
-        const accepted = sys.accept(fd);
-        if (accepted !== null) {
-          resolve(accepted);
-          return;
-        }
-        os.setTimeout(poll, 20);
-      };
-      poll();
-    }),
-    close: () => {
-      closed = true;
-      sys.close(fd);
-      sys.unlink(address);
-    },
-  };
+    localSocket.on("data", (chunk: Uint8Array) => {
+      if (!stream.closed) {
+        stream.write(chunk);
+      }
+    });
+    localSocket.on("end", () => {
+      if (!stream.closed) {
+        stream.end();
+      }
+    });
+    localSocket.on("error", () => finish());
+    localSocket.on("close", () => finish());
+
+    stream.on("data", (chunk: Uint8Array) => {
+      if (!localSocket.destroyed) {
+        localSocket.write(chunk);
+      }
+    });
+    stream.on("end", () => {
+      if (!localSocket.destroyed) {
+        localSocket.end();
+      }
+    });
+    stream.on("close", () => finish());
+  });
 }
 
-async function configureContext(name: string, serial: string, endpoint: string): Promise<void> {
-  const inspect = await runProcess(["docker", "context", "inspect", name], 10000);
-  const action = inspect.exitCode === 0 && inspect.spawnError === "" ? "update" : "create";
-  const result = await runProcess(
-    ["docker", "context", action, name, "--description", `Rosetta on ${serial}`, "--docker",
-      `host=${endpoint}`],
-    10000,
+function readErrorBody(
+  stream: Http2Stream,
+  limit: number,
+  signal: AbortSignal,
+): Promise<string> {
+  return new Promise((resolve) => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      stream.off("data", onData);
+      stream.off("end", finish);
+      stream.off("close", finish);
+      signal.removeEventListener("abort", finish);
+      resolve(utf8Decode(concatBytes(chunks)));
+    };
+    const onData = (chunk: Uint8Array): void => {
+      const remain = limit - total;
+      if (remain <= 0) {
+        finish();
+        return;
+      }
+      const slice = chunk.length > remain ? chunk.subarray(0, remain) : chunk;
+      chunks.push(slice);
+      total += slice.length;
+      if (total >= limit) {
+        finish();
+      }
+    };
+    stream.on("data", onData);
+    stream.on("end", finish);
+    stream.on("close", finish);
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+async function configureDockerContext(
+  name: string,
+  serial: string,
+  endpoint: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const inspect = await childProcess.execFile("docker", ["context", "inspect", name], {
+    timeout: 10_000,
+    signal,
+    mergeStderr: true,
+  });
+  const action = inspect.spawnError === "" && inspect.exitCode === 0 ? "update" : "create";
+  const result = await childProcess.execFile(
+    "docker",
+    [
+      "context",
+      action,
+      name,
+      "--description",
+      `Rosetta on ${serial}`,
+      "--docker",
+      `host=${endpoint}`,
+    ],
+    { timeout: 10_000, signal, mergeStderr: true },
   );
-  if (result.spawnError !== "" || result.exitCode !== 0) {
-    const reason = result.spawnError !== "" ? result.spawnError : `exit status ${result.exitCode}`;
+  if (result.spawnError !== "" || result.timedOut || result.aborted || result.exitCode !== 0) {
+    const reason =
+      result.spawnError !== ""
+        ? result.spawnError
+        : result.aborted
+          ? "context canceled"
+          : result.timedOut
+            ? "context deadline exceeded"
+            : `exit status ${result.exitCode}`;
     throw new RoseError(
-      `docker context ${action} ${name}: ${reason}: ${trimSpace(decode(result.stdout))}`,
+      `docker context ${action} ${name}: ${reason}: ${trimSpace(utf8Decode(result.stdout))}`,
     );
   }
 }
 
-function writeAll(fd: number, data: Uint8Array): void {
-  let offset = 0;
-  while (offset < data.length) {
-    const n = sys.write(fd, data.subarray(offset));
-    if (n > 0) {
-      offset += n;
-      continue;
-    }
-    os.sleep(1);
+async function safeRemoveForward(device: Device, port: number): Promise<void> {
+  try {
+    await device.removeForward(port);
+  } catch (error) {
+    errLine(`rose docker: ${messageOf(error)}`);
   }
 }
-
-

@@ -11,9 +11,16 @@ endif()
 if(NOT DEFINED ROSE_TEST_BUNDLE_SOURCE OR "${ROSE_TEST_BUNDLE_SOURCE}" STREQUAL "")
     message(FATAL_ERROR "ROSE_TEST_BUNDLE_SOURCE must point to the test bytecode source")
 endif()
+if(NOT DEFINED ROSE_QUICKJS_DIR OR "${ROSE_QUICKJS_DIR}" STREQUAL "")
+    message(FATAL_ERROR "ROSE_QUICKJS_DIR must point to 3rdparty/quickjs-ng")
+endif()
 
 find_package(Threads REQUIRED)
-find_package(qjs CONFIG REQUIRED)
+
+# quickjs-ng 从只读子模块 3rdparty/quickjs-ng 构建，与宿主 qjsc 保持完全同一源码版本。
+set(QJS_BUILD_LIBC ON CACHE BOOL "" FORCE)
+set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory("${ROSE_QUICKJS_DIR}" quickjs-ng EXCLUDE_FROM_ALL)
 
 # vcpkg 的 nghttp2 没有导出 CMake 包，按头文件与库名查找。
 find_path(NGHTTP2_INCLUDE_DIR NAMES nghttp2/nghttp2.h REQUIRED)
@@ -23,8 +30,6 @@ set_target_properties(nghttp2::nghttp2 PROPERTIES
     IMPORTED_LOCATION "${NGHTTP2_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${NGHTTP2_INCLUDE_DIR}"
 )
-
-find_path(QUICKJS_INCLUDE_DIR NAMES quickjs.h REQUIRED)
 
 set(ROSE_NATIVE_SRCS
     native/sys.cpp
@@ -37,7 +42,7 @@ set_source_files_properties(native/npipe_win_nt.c PROPERTIES
     COMPILE_OPTIONS "-std=gnu11;-Wno-pedantic"
 )
 target_include_directories(rose_native PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/native")
-target_include_directories(rose_native SYSTEM PRIVATE "${QUICKJS_INCLUDE_DIR}")
+target_include_directories(rose_native SYSTEM PRIVATE "${ROSE_QUICKJS_DIR}")
 target_compile_options(rose_native PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(rose_native PUBLIC qjs nghttp2::nghttp2 Threads::Threads)
 
@@ -53,14 +58,14 @@ target_compile_options(rose_test_bundle PRIVATE -w)
 # 保留 .elf 后缀且不 strip，apelink 需要读符号再合成 Fat APE。
 add_executable(rose_bin native/main.cpp)
 set_target_properties(rose_bin PROPERTIES OUTPUT_NAME "rose" SUFFIX ".elf")
-target_include_directories(rose_bin SYSTEM PRIVATE "${QUICKJS_INCLUDE_DIR}")
+target_include_directories(rose_bin SYSTEM PRIVATE "${ROSE_QUICKJS_DIR}")
 target_compile_options(rose_bin PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_compile_definitions(rose_bin PRIVATE ROSE_BUNDLE_DATA=rose_bundle ROSE_BUNDLE_SIZE=rose_bundle_size)
 target_link_libraries(rose_bin PRIVATE rose_native $<TARGET_OBJECTS:rose_bundle>)
 
 add_executable(rose_tests native/main.cpp)
 set_target_properties(rose_tests PROPERTIES OUTPUT_NAME "rose_tests" SUFFIX ".elf")
-target_include_directories(rose_tests SYSTEM PRIVATE "${QUICKJS_INCLUDE_DIR}")
+target_include_directories(rose_tests SYSTEM PRIVATE "${ROSE_QUICKJS_DIR}")
 target_compile_options(rose_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_compile_definitions(rose_tests PRIVATE ROSE_BUNDLE_DATA=rose_test_bundle ROSE_BUNDLE_SIZE=rose_test_bundle_size)
 target_link_libraries(rose_tests PRIVATE rose_native $<TARGET_OBJECTS:rose_test_bundle>)

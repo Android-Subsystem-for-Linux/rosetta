@@ -15,10 +15,10 @@
 | Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置同样先取 `local.properties` 的 `cargo.bin` |
 | libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
 | CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 `:rose`、`:xta64`、`docker-init`（tini）、`:winsys` 与 `./gradlew device` 的 PATH |
-| vcpkg / cosmocc | Gradle 固定版本与 SHA-256/SHA-512 自动缓存 | `:prepareVcpkg` 引导共享的 vcpkg 注册表与 `vcpkg-tool`，`:rose:prepareCosmocc` 引导 Cosmopolitan Libc 工具链（构建单一双架构 Fat APE `rose`）；无需手工安装，亦可在 `local.properties` 用 `vcpkg.root`、`cosmocc.dir` 指向本机目录 |
+| vcpkg / cosmocc | Gradle 固定版本与 SHA-256 自动缓存 | `:prepareVcpkg` 缓存 vcpkg 注册表并经官方 `bootstrap-vcpkg` 引导 `vcpkg` 可执行文件，`:rose:prepareCosmocc` 引导 Cosmopolitan Libc 工具链（构建单一双架构 Fat APE `rose`）；无需手工安装，亦可在 `local.properties` 用 `vcpkg.root`、`cosmocc.dir` 指向本机目录 |
 | clang-format | 随已固定 Android NDK 提供 | `:rose:clangFormatCheck` 与 `:rose:clangFormat` 直接调用 NDK 内置 `clang-format`，零额外安装 |
 | Zig / patchelf | 构建 xta64 与 docker-init 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序，tini 用 Zig 的 aarch64 musl 工具链静态构建；xta64 链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
-| Node.js / npx | 构建 Arcane 前端时需要 | `:app:buildArcaneImage` 把 `3rdparty/arcane` 复制到 `app/build/arcane`，在副本里通过 `npx --yes pnpm@12.22.0` 按锁文件安装依赖并构建前端，子模块保持只读；可执行文件先取 `local.properties` 的 `npx.bin`，缺失时按构建 PATH、登录 shell 发现 |
+| Node.js / npx | 构建 Arcane 前端与 `:rose` 时需要 | `:app:buildArcaneImage` 与 `:rose:pnpmInstall` 统一通过 `PnpmExec`（固定 `pnpm@12.22.0`）按锁文件安装依赖，`:rose` 由 `NodeExec` 驱动 `esbuild` 与 `tsc`；可执行文件先取 `local.properties` 的 `npx.bin`/`node.bin`，缺失时按构建 PATH、登录 shell 发现 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane 镜像不依赖宿主 Docker） |
 
 本机工具位置与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径：
@@ -48,7 +48,7 @@ git lfs pull
 ./gradlew :app:assembleDebug                 # 调试 APK
 ./gradlew :app:assembleRelease               # 发布 APK（未签名）
 ./gradlew qualityCheck --warning-mode fail   # 全部格式、静态检查与宿主测试
-./gradlew :rose:check --warning-mode fail    # 只跑 rose 的 clang-format 与宿主 APE GoogleTest
+./gradlew :rose:check --warning-mode fail    # 只跑 rose 的 clang-format、TypeScript 类型检查与宿主 APE 测试
 ./gradlew :shim:check --warning-mode fail    # 只跑 shim 的宿主 cargo test
 ./gradlew qualityFormat                      # 自动格式化（Kotlin/Go/Rust/C++）
 ./gradlew device --args='COMMAND [flags]'    # 设备测试与诊断
@@ -69,9 +69,9 @@ git lfs pull
 |---|---|
 | `rosetta.android.library` / `rosetta.android.application` | SDK 级别、NDK、arm64、Java 17、Lint 口径与 Kotlin 警告即错误 |
 | `rosetta.jvm` | 运行在构建里的 Kotlin 库（KSP 处理器与注解），class 文件目标 Java 11 |
-| `rosetta.toolchain` / `Toolchain` | 一次解析 go、cargo、npx、SDK CMake/Ninja、NDK（含 `clang-format`）与可选 `vcpkg.root`/`cosmocc.dir`；顺序是 `local.properties`、构建 PATH、登录 shell |
-| `GoExec`、`CargoExec`、`PnpmExec`、`CMakeBuild` | 以工具链 PATH 运行 Go、Cargo、固定版本的 pnpm 与 CMake（支持 vcpkg Manifest 与 cosmocc 工具链串联）；`GoExec` 支持 `--args` 与 android/arm64 目标 |
-| `PrepareVcpkg`、`PrepareCosmocc`、`ApeLink`、`ClangFormat`、`ProtocCpp` | 引导固定版 vcpkg 与 cosmocc、融合双架构 Fat APE 并执行 `pecheck`、调用 NDK `clang-format` 与生成 C++ Protobuf |
+| `rosetta.toolchain` / `Toolchain` | 一次解析 go、cargo、node、npx、SDK CMake/Ninja、NDK（含 `clang-format`）与可选 `vcpkg.root`/`cosmocc.dir`；顺序是 `local.properties`、构建 PATH、登录 shell |
+| `GoExec`、`CargoExec`、`PnpmExec`、`NodeExec`、`CMakeBuild` | 以工具链 PATH 运行 Go、Cargo、固定版本的 pnpm、Node 与 CMake（支持 vcpkg Manifest 与 cosmocc 工具链串联）；`GoExec` 支持 `--args` 与 android/arm64 目标 |
+| `PrepareVcpkg`、`PrepareCosmocc`、`ApeLink`、`ClangFormat` | 引导固定版 vcpkg 与 cosmocc、融合双架构 Fat APE 并执行 `pecheck`、调用 NDK `clang-format` |
 | `GomobileBind`、`GoLint`、`SysrootPayload`、`Xta64Payload`、`RuntimeAssets`、`OciImage`、`GenerateSplashPortraits` 等 | 各自一类产物的打包与检查 |
 
 ## 构建链
@@ -86,7 +86,7 @@ flowchart TB
     Buf --> GoApi["core/api"]
     GoApi --> Gomobile["gomobile bind<br/>core/build/gomobile/&lt;variant&gt;"]
     Proto --> JvmProto[":proto<br/>Java / gRPC Kotlin"]
-    Proto --> RoseProto[":rose:protocDescriptor<br/>TypeScript PB 生成"]
+    Proto --> RoseProto[":rose:generateProto<br/>@bufbuild/buf + protoc-gen-ts"]
     RoseProto --> RoseBundle[":rose:bundleMain / bytecodeMain<br/>esbuild + qjsc"]
     RoseBundle --> RoseBuild[":rose:buildX64 / buildArm64<br/>cosmocc + vcpkg"]
     RoseBuild --> RoseApe[":rose:linkApe<br/>Fat APE rose"]
@@ -118,7 +118,7 @@ flowchart TB
 | UniFFI | `shim/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc，在宿主上从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
-| rose | `rose/`、`cmake/vcpkg/` | `:rose:buildX64` 与 `:rose:buildArm64` 使用 `cosmocc` 与 vcpkg triplet（`x64-cosmo` / `arm64-cosmo`）静态构建宿主 CLI 及测试 ELF（TypeScript 逻辑经 `esbuild` 打包、`qjsc` 编译为字节码后嵌入），`:rose:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `rose/build/bin/rose` 并用 `pecheck` 校验，再经 `rosePayload` 交给 `:core:stageHostAssets` 打包为 `assets/host/rose` |
+| rose | `rose/`、`3rdparty/quickjs-ng`、`cmake/vcpkg/` | `:rose:buildHostQjsc` 从 `3rdparty/quickjs-ng` 构建宿主 `qjsc`，TypeScript 逻辑经 `esbuild` 打包并编译为字节码；`:rose:buildX64` 与 `:rose:buildArm64` 使用 `cosmocc`、同源 `quickjs-ng` 与 vcpkg（`nghttp2`）静态构建宿主 CLI 及测试 ELF，`:rose:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `rose/build/bin/rose` 并用 `pecheck` 校验，再经 `rosePayload` 交给 `:core:stageHostAssets` 打包为 `assets/host/rose` |
 | assets | `core/assets/files` | 构建生成的运行资源：`mnt/mainfest.json` 清单与 `mnt/files/` 下的 `xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:buildTini` 经 `core/cmake/docker-init.cmake` 从 `3rdparty/tini` 静态构建）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
 
 ## 发布构建
@@ -145,7 +145,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 | 树外 Sentry 包的 `*_state_autogen.go` | `:core:generateStateify` | checkpoint/restore 的保存代码，由 `tools/stateify` 按 gVisor `go_library` 的分组规则生成；生成器固定在 `tools/stateify/go.mod` 的分支基线 |
 | `core/assets/files/` | `:core:stageRuntimeAssets` | 执行权限清单 `mnt/mainfest.json`、`mnt/files/sysroot/` 的 A64 glibc 运行库（`:sysroot:payload`）、`mnt/files/xta64/` 的 `boot` 与配置（`:xta64:payload`）、`mnt/files/docker/docker-init`（`:core:buildTini`） |
 | `app/build/generated/arcaneAssets/` | `:app:buildArcaneImage` | 内置 Arcane `linux/arm64` OCI 镜像 `rosetta/ui` 的镜像包（`ui-image.tar`）与清单（`ui-image.json`），随 APK assets 打包；tag 取 manifest 摘要前 12 位，镜像内容变了 tag 就变，App 启动时发现容器用的不是这个 tag 就导入新镜像、重建容器并删除旧镜像 |
-| `rose/build/generated/proto/` 与 `rose/build/bin/rose` | `:rose:protocDescriptor` / `:rose:linkApe` | `:rose` 的 TypeScript 消息类生成物与单一跨平台 Fat APE 可执行文件 |
+| `rose/build/generated/proto/` 与 `rose/build/bin/rose` | `:rose:generateProto` / `:rose:linkApe` | `:rose` 的 TypeScript 消息类生成物与单一跨平台 Fat APE 可执行文件 |
 | Cargo `OUT_DIR` 里的 `hosted_arm64.rs` | `shim/build.rs` | systrap 的 Go ABI 布局常量，由 `shim/tools/hosted-abi` 生成 |
 
 `shim/abi/src/lib.rs` 定义 `/dev/shim` 的执行接口。shim、xta64 与绑定生成器通过 Cargo 依赖 `shim-abi`，C 头文件与 Go 常量来自同一契约。systrap 副本里的 `*_state_autogen.go` 与 sighandler 二进制是上游 go 分支的生成文件，随副本提交，不由本仓库重新生成。其余构建输出位于各模块 `build/`、Cargo `target/` 等目录；生成代码不手改。入口见[Protobuf 生成](protobuf.md)与 [shim 工具](../../shim/tools/README.md)。

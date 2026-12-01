@@ -42,18 +42,12 @@ dependencyResolutionManagement {
             metadataSources { artifact() }
             content { includeGroup("cosmopolitan") }
         }
-        // vcpkg 端口注册表归档与预编译宿主二进制，版本与校验和固定在根 build.gradle.kts。
+        // vcpkg 端口注册表归档，commit 与 SHA-256 固定在根 build.gradle.kts；vcpkg-tool 由归档自带的官方 bootstrap 脚本校验安装。
         ivy("https://github.com/microsoft/vcpkg/archive/") {
             name = "vcpkgArchive"
             patternLayout { artifact("[revision].[ext]") }
             metadataSources { artifact() }
             content { includeGroup("vcpkg") }
-        }
-        ivy("https://github.com/microsoft/vcpkg-tool/releases/download/") {
-            name = "vcpkgToolReleases"
-            patternLayout { artifact("[revision]/[artifact]") }
-            metadataSources { artifact() }
-            content { includeGroup("vcpkg-tool") }
         }
     }
 }

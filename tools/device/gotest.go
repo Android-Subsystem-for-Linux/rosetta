@@ -4,17 +4,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
 func runRunscTests(t *tool, arguments []string) error {
-	set := t.flags("-serial SERIAL -rootfs ANDROID_PATH [-run REGEX] [-gtest FILTER]")
+	set := t.flags("-serial SERIAL -rootfs ANDROID_PATH [-run REGEX]")
 	rootfs := set.String("rootfs", "", "existing Android rootfs with /bin/busybox")
 	filter := set.String("run", "^TestAndroid", "go test -run expression for black-box tests in tests/rose")
-	gtestFilter := set.String("gtest", "", "optional GoogleTest --gtest_filter for C++ rose-tests (default: AndroidIntegrationTest.* when -run is default)")
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
@@ -27,63 +24,15 @@ func runRunscTests(t *tool, arguments []string) error {
 	}
 	defer log.Close()
 	output := io.MultiWriter(log, os.Stdout)
-	env := append(os.Environ(),
+	command := t.command("tests/rose", "go", "test", ".", "-run", *filter, "-count=1", "-timeout=10m", "-v")
+	command.Env = append(os.Environ(),
 		"CGO_ENABLED=0",
 		"ROSE_ANDROID_DEVICE="+t.serial,
 		"ROSE_ANDROID_CLI="+t.cli(),
 		"ROSE_ANDROID_ROOTFS="+*rootfs,
 	)
-
-	// Map legacy white-box test names transparently to the C++ rose-tests runner.
-	whiteBox := *gtestFilter
-	runGo := true
-	if whiteBox == "" {
-		re, err := regexp.Compile(*filter)
-		if err != nil {
-			return fmt.Errorf("invalid -run regex %q: %w", *filter, err)
-		}
-		var matched []string
-		for goName, cppName := range map[string]string{
-			"TestAndroidBindingCallbacks": "AndroidIntegrationTest.BindingCallbacks",
-			"TestAndroidStartupRetry":     "AndroidIntegrationTest.StartupRetry",
-			"TestAndroidInvalidBootstrap": "AndroidIntegrationTest.InvalidBootstrap",
-		} {
-			if re.MatchString(goName) {
-				matched = append(matched, cppName)
-			}
-		}
-		if len(matched) > 0 {
-			whiteBox = strings.Join(matched, ":")
-			// Skip Go run only when -run specifically targets white-box tests.
-			if *filter != "^TestAndroid" && !re.MatchString("TestAndroidProvider") &&
-				!re.MatchString("TestAndroidLifecycle") && !re.MatchString("TestAndroidExecDefaults") &&
-				!re.MatchString("TestAndroidMetricServer") && !re.MatchString("TestAndroidPS") &&
-				!re.MatchString("TestAndroidRestore") && !re.MatchString("TestAndroidSandboxExec") &&
-				!re.MatchString("TestAndroidTrace") && !re.MatchString("TestAndroidWait") {
-				runGo = false
-			}
-		}
-	}
-
-	if runGo {
-		command := t.command("tests/rose", "go", "test", ".", "-run", *filter, "-count=1", "-timeout=10m", "-v")
-		command.Env = env
-		command.Stdout, command.Stderr = output, output
-		if err := run(command); err != nil {
-			return err
-		}
-	}
-	if whiteBox != "" {
-		argv := apeArgv(t.roseTests(), "--gtest_filter="+whiteBox)
-		command := exec.Command(argv[0], argv[1:]...)
-		command.Dir = t.root
-		command.Env = env
-		command.Stdout, command.Stderr = output, output
-		if err := run(command); err != nil {
-			return err
-		}
-	}
-	return nil
+	command.Stdout, command.Stderr = output, output
+	return run(command)
 }
 
 // runGoTests cross-compiles every core package with tests and runs the binaries one by one,

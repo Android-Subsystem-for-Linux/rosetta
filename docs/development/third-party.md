@@ -2,18 +2,18 @@
 
 [文档目录](../README.md) · [构建](building.md) · [gVisor 分支](../gvisor/fork.md) · [moby、buildkit、platforms、sys 与 arcane 分支](../engine/fork.md)
 
-**第三方依赖按性质分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、`:sysroot` 的 Debian ARM64 glibc、NDK）由 Gradle 固定版本与 SHA-256/SHA-512 缓存；打过补丁的组织 fork（`rosetta` 分支）以及包管理器未收录的完整上游源码树/构建脚本放在 `3rdparty/` 子模块。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定。
+**第三方依赖按性质分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、`:sysroot` 的 Debian ARM64 glibc、NDK）由 Gradle 固定版本与 SHA-256 缓存；打过补丁的组织 fork（`rosetta` 分支）以及包管理器未收录或滞后的完整上游源码树/构建脚本放在 `3rdparty/` 子模块。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定。
 
 ## vcpkg（未 fork 的 C/C++ 库）
 
-根任务 `:prepareVcpkg` 按固定 commit 与 SHA-256 缓存 vcpkg 注册表归档，并按宿主平台与 SHA-512 缓存单一预编译 `vcpkg-tool`（不依赖本机 Python 或手工安装 vcpkg；可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 Cosmopolitan triplets（`x64-cosmo`、`arm64-cosmo`）与工具链位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
+根任务 `:prepareVcpkg` 按固定 commit（声明于 `gradle/libs.versions.toml`）与 SHA-256 缓存 vcpkg 注册表归档，并调用归档自带的官方 `bootstrap-vcpkg` 脚本按其上游内置的 `vcpkg-tool-metadata.txt` 校验并缓存 `vcpkg` 可执行文件（可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 Cosmopolitan triplets（`x64-cosmo`、`arm64-cosmo`）与工具链位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
 
-rose 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobuf-ts` 的静态消息类处理，`:rose:protocDescriptor` 用 `protoc-gen-ts` 从 `proto/src/main/proto` 生成 TypeScript 代码；`SandboxOptions` 的描述符从 `3rdparty/gvisor` 的 Go 生成物提取，经 `--descriptor_set_in` 送入同一次 protoc 调用。因此仓库没有 overlay ports，也不需要在构建期为 cosmocc 的 `#undef __linux__` 打补丁。
+rose 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobuf-ts` 的静态消息类处理，`rose/scripts/gen-proto.mjs`（任务 `:rose:generateProto`）通过 npm 锁定的 `@bufbuild/buf` 与 `@protobuf-ts/plugin`（`protoc-gen-ts`）从 `proto/` 与 `3rdparty/gvisor` 提取出的 `SandboxOptions` 描述符生成 TypeScript 代码。QuickJS-NG 因 vcpkg 端口滞后在 `0.16.2`（存在多 fd `poll()` 派发缺陷，上游已在 `v0.18.0` 修复），改为只读上游子模块 `3rdparty/quickjs-ng` 同源构建宿主 `qjsc` 与目标 `libqjs.a`。仓库不使用 overlay ports。
 
 | 模块 Manifest | 依赖库 | 用途 |
 |---|---|---|
 | `winsys/vcpkg.json` | `vulkan-headers` | 编译 MobileGlues 所需的 Vulkan 头文件 |
-| `rose/vcpkg.json` | `quickjs-ng[libc]`、`nghttp2` | `:rose` Fat APE 的 QuickJS 运行时与 HTTP/2 绑定；协议、JSON、CLI 解析等由 TypeScript 层的 npm 依赖承担 |
+| `rose/vcpkg.json` | `nghttp2` | `:rose` Fat APE 的 HTTP/2 帧引擎；协议、加密、路径、事件与 CLI 解析由 TypeScript 层的 pnpm 依赖承担 |
 
 ## 子模块
 
@@ -30,6 +30,7 @@ rose 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobuf-ts
 | `corrosion` | corrosion-rs/corrosion | 原版 | `v0.6` | shim 的 CMake ↔ Cargo 集成 | — |
 | `tini` | krallin/tini | 原版 | `v0.19.0` | 静态构建 `docker-init` | — |
 | `gfxstream` | google/gfxstream | 原版 | `5c921810` | winsys 的 GLES 客户端与 Android 渲染库 | — |
+| `quickjs-ng` | quickjs-ng/quickjs | 原版 | `v0.18.0` | `:rose` 的 QuickJS 运行时与宿主 `qjsc` 字节码编译器 | — |
 
 MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 

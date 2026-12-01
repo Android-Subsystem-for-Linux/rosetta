@@ -1,11 +1,15 @@
-import * as os from "os";
-import * as sys from "rose:sys";
-import { concat, messageOf, utf8 } from "./io";
-import { decode, encode, type Message } from "./proto";
-import { H2Connection, headerValue, type HeaderList, type H2Event } from "./h2";
+import http2, {
+  type HeaderList,
+  type Http2Server,
+  type Http2Stream,
+} from "node:http2";
+import { type AddressInfo } from "node:net";
+import { DownFrame, UpFrame } from "../build/generated/proto/rosetta/runsc/runsc";
+import { concatBytes, messageOf, utf8Encode } from "./io";
 
 export const ATTACH_PATH = "/rosetta.runsc.RunscEdge/Attach";
 export const TOKEN_HEADER = "x-rosetta-token";
+const MAX_GRPC_MESSAGE_BYTES = 32 * 1024 * 1024;
 
 /** gRPC 规范状态码，只列出 RunscEdge 用到的取值。 */
 export const Code = {
@@ -36,7 +40,7 @@ export function failed(code: number, message: string): Status {
 // grpc-message 只允许可打印 ASCII，其余按 %XX 转义（gRPC HTTP/2 协议 §6.1）。
 export function encodeGrpcMessage(message: string): string {
   let out = "";
-  for (const byte of utf8(message)) {
+  for (const byte of utf8Encode(message)) {
     if (byte >= 0x20 && byte <= 0x7e && byte !== 0x25) {
       out += String.fromCharCode(byte);
     } else {
@@ -46,7 +50,7 @@ export function encodeGrpcMessage(message: string): string {
   return out;
 }
 
-// 一条消息 = 1 字节压缩标志 + 4 字节大端长度 + 负载。
+// 一条 gRPC 消息 = 1 字节压缩标志 + 4 字节大端长度 + 负载。
 export function frameMessage(payload: Uint8Array): Uint8Array {
   const framed = new Uint8Array(5 + payload.length);
   framed[0] = 0;
@@ -55,134 +59,156 @@ export function frameMessage(payload: Uint8Array): Uint8Array {
   return framed;
 }
 
-/** 增量拆 gRPC 消息；同一连接上多帧可能合并在一次 DATA 里。 */
+/** 增量拆 gRPC 帧；校验非压缩标志和 32 MiB 上限。 */
 export class MessageReader {
-  private buffer: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
+  private buffer: Uint8Array = new Uint8Array(0);
 
   push(chunk: Uint8Array): Uint8Array[] {
-    this.buffer = this.buffer.length === 0 ? chunk : concat([this.buffer, chunk]);
+    if (chunk.length === 0) {
+      return [];
+    }
+    this.buffer = this.buffer.length === 0 ? chunk : concatBytes([this.buffer, chunk]);
     const messages: Uint8Array[] = [];
     while (this.buffer.length >= 5) {
+      const compressed = this.buffer[0]!;
+      if (compressed !== 0) {
+        throw new Error("compressed gRPC frames are not supported");
+      }
       const view = new DataView(this.buffer.buffer, this.buffer.byteOffset, 5);
       const length = view.getUint32(1, false);
+      if (length > MAX_GRPC_MESSAGE_BYTES) {
+        throw new Error(`gRPC message exceeds maximum length (${length})`);
+      }
       if (this.buffer.length < 5 + length) {
         break;
       }
       messages.push(this.buffer.slice(5, 5 + length));
-      this.buffer = this.buffer.slice(5 + length);
+      this.buffer = this.buffer.subarray(5 + length);
     }
     return messages;
   }
+
+  get hasPartialBytes(): boolean {
+    return this.buffer.length > 0;
+  }
 }
 
-/** 服务端一侧的 Attach 流：把 h2 事件变成可以 await 的帧队列。 */
+export interface RecvResult {
+  frame: UpFrame | null;
+  error: string;
+}
+
+/** 服务端一侧的 Attach 双向流：把 Http2Stream 变成可 await 的强类型帧队列。 */
 export class AttachServerStream {
   readonly tokens: string[];
+  readonly signal: AbortSignal;
+  private readonly abortController = new AbortController();
   private readonly reader = new MessageReader();
-  private readonly queue: Message[] = [];
-  private readonly cancelCallbacks: (() => void)[] = [];
+  private readonly queue: UpFrame[] = [];
   private wake: (() => void) | null = null;
   private eof = false;
-  private canceled = false;
+  private recvError = "";
   private headersSent = false;
-  private done = false;
+  private finished = false;
 
   constructor(
-    private readonly conn: H2Connection,
-    readonly streamId: number,
+    private readonly stream: Http2Stream,
     headers: HeaderList,
   ) {
-    const token = headerValue(headers, TOKEN_HEADER);
-    this.tokens = token === undefined ? [] : [token];
+    this.tokens = http2.headerValues(headers, TOKEN_HEADER);
+    this.signal = this.abortController.signal;
+
+    stream.on("data", (chunk: Uint8Array) => {
+      if (this.recvError !== "") {
+        return;
+      }
+      try {
+        for (const payload of this.reader.push(chunk)) {
+          this.queue.push(UpFrame.fromBinary(payload));
+        }
+      } catch (error) {
+        this.recvError = messageOf(error);
+        this.eof = true;
+      }
+      this.signalWaiter();
+    });
+
+    stream.on("end", () => {
+      if (this.reader.hasPartialBytes && this.recvError === "") {
+        this.recvError = "unexpected EOF";
+      }
+      this.eof = true;
+      this.signalWaiter();
+    });
+
+    stream.on("close", (code: number) => {
+      if (code !== 0 && this.recvError === "") {
+        this.recvError = `stream reset: ${code}`;
+      }
+      this.eof = true;
+      this.abortController.abort(new Error(this.recvError || "context canceled"));
+      this.signalWaiter();
+    });
   }
 
   get isCanceled(): boolean {
-    return this.canceled;
+    return this.abortController.signal.aborted;
   }
 
-  onCancel(callback: () => void): void {
-    if (this.canceled) {
-      callback();
-      return;
-    }
-    this.cancelCallbacks.push(callback);
-  }
-
-  receive(event: H2Event): void {
-    switch (event.type) {
-      case "data": {
-        for (const payload of this.reader.push(event.data)) {
-          const frame = decode("rosetta.runsc.UpFrame", payload);
-          this.queue.push(frame);
-          this.signal();
-        }
-        break;
-      }
-      case "endStream":
-        this.eof = true;
-        this.signal();
-        break;
-      case "streamClose":
-        this.canceled = true;
-        this.eof = true;
-        for (const callback of this.cancelCallbacks.splice(0)) {
-          callback();
-        }
-        this.signal();
-        break;
-      default:
-        break;
-    }
-  }
-
-  recv(): Promise<Message | null> {
+  recv(): Promise<RecvResult> {
     if (this.queue.length > 0) {
-      return Promise.resolve(this.queue.shift()!);
+      return Promise.resolve({ frame: this.queue.shift()!, error: "" });
     }
-    if (this.eof || this.canceled) {
-      return Promise.resolve(null);
+    if (this.eof) {
+      const error =
+        this.recvError !== ""
+          ? this.recvError
+          : this.isCanceled
+            ? "context canceled"
+            : "EOF";
+      return Promise.resolve({ frame: null, error });
     }
     return new Promise((resolve) => {
       this.wake = () => {
         this.wake = null;
-        resolve(this.recv());
+        void this.recv().then(resolve);
       };
     });
   }
 
-  send(frame: Message): boolean {
-    if (this.canceled || this.done) {
+  send(frame: DownFrame): boolean {
+    if (this.finished || this.stream.closed) {
       return false;
     }
     this.ensureHeaders();
-    this.conn.submitData(this.streamId, frameMessage(encode("rosetta.runsc.DownFrame", frame)), false);
-    return true;
+    return this.stream.write(frameMessage(DownFrame.toBinary(frame)));
   }
 
   finish(status: Status): void {
-    if (this.done) {
+    if (this.finished) {
       return;
     }
-    this.done = true;
+    this.finished = true;
     const trailers: HeaderList = [["grpc-status", String(status.code)]];
     if (status.message !== "") {
       trailers.push(["grpc-message", encodeGrpcMessage(status.message)]);
     }
     try {
       if (this.headersSent) {
-        this.conn.submitTrailers(this.streamId, trailers);
+        this.stream.sendTrailers(trailers);
       } else {
-        // 没有任何输出帧：把状态放进 HEADERS 一起结束流。
-        this.conn.submitResponse(
-          this.streamId,
-          [["content-type", "application/grpc"], ...trailers],
-          true,
+        this.stream.respond(
+          [
+            [":status", "200"],
+            ["content-type", "application/grpc"],
+            ...trailers,
+          ],
+          { endStream: true },
         );
       }
     } catch {
-      // 对端已断开时 nghttp2 会拒绝 trailers；会话由连接关闭事件收尾。
+      // 对端已提前断开时忽略 trailers 写入异常。
     }
-    this.conn.closeAfterFlush();
   }
 
   private ensureHeaders(): void {
@@ -190,38 +216,60 @@ export class AttachServerStream {
       return;
     }
     this.headersSent = true;
-    this.conn.submitResponse(
-      this.streamId,
+    this.stream.respond(
       [
         [":status", "200"],
         ["content-type", "application/grpc"],
       ],
-      false,
+      { endStream: false },
     );
   }
 
-  private signal(): void {
+  private signalWaiter(): void {
     if (this.wake !== null) {
       this.wake();
     }
   }
 }
 
-type AttachHandler = (stream: AttachServerStream) => Promise<Status>;
+export type AttachHandler = (stream: AttachServerStream) => Promise<Status>;
 
 /** 最小 h2c gRPC 服务端：只服务 RunscEdge/Attach。 */
 export class GrpcServer {
-  private listener = -1;
+  private readonly server: Http2Server;
   private boundPort = 0;
-  private readonly connections = new Set<H2Connection>();
 
-  constructor(private readonly handler: AttachHandler) {}
+  constructor(private readonly handler: AttachHandler) {
+    this.server = http2.createServer((stream, headers) => {
+      const method = http2.headerValue(headers, ":method");
+      const reqPath = http2.headerValue(headers, ":path");
+      if (method !== "POST" || reqPath !== ATTACH_PATH) {
+        stream.respond(
+          [
+            [":status", "200"],
+            ["content-type", "application/grpc"],
+            ["grpc-status", String(Code.unimplemented)],
+            ["grpc-message", encodeGrpcMessage("unknown method")],
+          ],
+          { endStream: true },
+        );
+        return;
+      }
+      const rpcStream = new AttachServerStream(stream, headers);
+      void this.handler(rpcStream)
+        .then((status) => {
+          rpcStream.finish(status);
+        })
+        .catch((error: unknown) => {
+          rpcStream.finish(failed(Code.internal, messageOf(error)));
+        });
+    });
+  }
 
   start(port = 0): number {
-    const result = sys.listenTcp("127.0.0.1", port, 64);
-    this.listener = result.fd;
-    this.boundPort = result.port;
-    os.setReadHandler(this.listener, () => this.accept());
+    this.server.listen({ host: "127.0.0.1", port, backlog: 64 });
+    const addr = this.server.address() as AddressInfo | null;
+    this.boundPort = addr?.port ?? port;
     return this.boundPort;
   }
 
@@ -229,73 +277,7 @@ export class GrpcServer {
     return this.boundPort;
   }
 
-  /** 停止接入新连接；已建立的连接直接关闭，调用方负责先等会话结束。 */
-  stop(): void {
-    if (this.listener >= 0) {
-      os.setReadHandler(this.listener, null);
-      sys.close(this.listener);
-      this.listener = -1;
-    }
-    for (const conn of [...this.connections]) {
-      conn.close();
-    }
-    this.connections.clear();
-  }
-
-  private accept(): void {
-    for (;;) {
-      const fd = sys.accept(this.listener);
-      if (fd === null) {
-        return;
-      }
-      // Attach 每条连接只承载一条流，把流状态放在连接作用域里最直接。
-      let stream: AttachServerStream | null = null;
-      let conn: H2Connection;
-      conn = new H2Connection(
-        fd,
-        true,
-        (event) => {
-          if (event.type === "headers") {
-            const method = headerValue(event.headers, ":method");
-            const path = headerValue(event.headers, ":path");
-            if (method !== "POST" || path !== ATTACH_PATH) {
-              conn.submitResponse(
-                event.streamId,
-                [
-                  [":status", "200"],
-                  ["content-type", "application/grpc"],
-                  ["grpc-status", String(Code.unimplemented)],
-                  ["grpc-message", encodeGrpcMessage("unknown method")],
-                ],
-                true,
-              );
-              return;
-            }
-            stream = new AttachServerStream(conn, event.streamId, event.headers);
-            const created = stream;
-            void this.handler(created)
-              .then((status) => created.finish(status))
-              .catch((error: unknown) => {
-                created.finish(failed(Code.internal, messageOf(error)));
-              });
-            return;
-          }
-          if (event.type === "settingsAck" || event.type === "goaway") {
-            return;
-          }
-          if (stream !== null) {
-            stream.receive(event);
-          }
-        },
-        () => {
-          this.connections.delete(conn);
-          // 连接异常关闭时也要解除 handler 的 recv()，否则会话永远等不到结束。
-          if (stream !== null) {
-            stream.receive({ type: "streamClose", streamId: stream.streamId, code: 0 });
-          }
-        },
-      );
-      this.connections.add(conn);
-    }
+  async stop(graceful = false): Promise<void> {
+    await this.server.close(graceful);
   }
 }

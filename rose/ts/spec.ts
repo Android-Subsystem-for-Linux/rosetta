@@ -1,41 +1,27 @@
-import * as os from "os";
-import * as sys from "rose:sys";
-import { RoseError, decode, utf8 } from "./io";
-import type { Message } from "./proto";
+import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+import {
+  EnvVar_EnvVarPolicy,
+  PortMapping_PortMappingType,
+  SandboxOptions,
+  type NetworkingOptions,
+} from "../build/generated/proto/sandboxexec/proto/sandbox_options";
+import { RoseError, messageOf } from "./io";
+import { parseTextProto } from "./prototext";
 
-export const NETWORK_ANNOTATION = "dev.rosetta.network";
-export const PORTS_ANNOTATION = "dev.rosetta.ports";
+// 与 core/pkg/sentry/gateway/config.go 保持完全一致的 OCI annotation 键名。
+export const NETWORK_ANNOTATION = "dev.gvisor.flag.network";
+export const PORTS_ANNOTATION = "dev.rosetta.network.ports";
 
 export type Json = Record<string, unknown>;
 
-/** 纯路径语义的绝对化与 clean，避免依赖进程当前目录之外的状态。 */
-export function absolutePath(path: string): string {
-  const base = path.startsWith("/") ? path : `${os.getcwd()}/${path}`;
-  return cleanPosixPath(base);
+export function absolutePath(target: string): string {
+  return path.resolve(process.cwd(), target);
 }
 
-export function cleanPosixPath(path: string): string {
-  if (path === "") {
-    return ".";
-  }
-  const rooted = path.startsWith("/");
-  const parts: string[] = [];
-  for (const segment of path.split("/")) {
-    if (segment === "" || segment === ".") {
-      continue;
-    }
-    if (segment === "..") {
-      if (parts.length > 0 && parts[parts.length - 1] !== "..") {
-        parts.pop();
-      } else if (!rooted) {
-        parts.push("..");
-      }
-      continue;
-    }
-    parts.push(segment);
-  }
-  const joined = (rooted ? "/" : "") + parts.join("/");
-  return joined === "" ? "." : joined;
+export function cleanPosixPath(target: string): string {
+  return path.normalize(target);
 }
 
 export function parseNetworkMode(value: string): boolean {
@@ -60,7 +46,7 @@ export function applyNetworkToBundleJson(specJson: string, network: string): str
   try {
     document = JSON.parse(specJson);
   } catch (error) {
-    throw new RoseError(error instanceof Error ? error.message : String(error));
+    throw new RoseError(messageOf(error));
   }
   if (document === null || typeof document !== "object" || Array.isArray(document)) {
     throw new RoseError("config.json is not an object");
@@ -93,7 +79,9 @@ export function mergeNetworkAnnotation(
   }
   const current = annotations[NETWORK_ANNOTATION];
   if (current !== undefined && current !== network) {
-    throw new RoseError(`--network=${network} 与 annotation ${NETWORK_ANNOTATION}=${current} 冲突`);
+    throw new RoseError(
+      `--network=${network} 与 annotation ${NETWORK_ANNOTATION}=${current} 冲突`,
+    );
   }
   return { ...annotations, [NETWORK_ANNOTATION]: network };
 }
@@ -114,60 +102,94 @@ export function buildBaseOciSpec(rootfs: string, cwd: string, args: readonly str
       { destination: "/tmp", type: "tmpfs", source: "tmpfs" },
     ],
     linux: {
-      namespaces: [{ type: "pid" }, { type: "mount" }, { type: "uts" }, { type: "ipc" }, { type: "network" }],
+      namespaces: [
+        { type: "pid" },
+        { type: "mount" },
+        { type: "uts" },
+        { type: "ipc" },
+        { type: "network" },
+      ],
     },
   };
 }
 
 export function readBundleConfig(bundleDir: string): { path: string; text: string } {
-  const path = `${absolutePath(bundleDir)}/config.json`;
-  let bytes: ArrayBuffer;
+  const filePath = path.join(absolutePath(bundleDir), "config.json");
   try {
-    bytes = sys.readFile(path);
-  } catch {
-    throw new RoseError(`读取配置 "${path}": failed to open`);
+    return { path: filePath, text: fs.readFileSync(filePath, "utf8") };
+  } catch (error) {
+    throw new RoseError(`读取配置 "${filePath}": ${messageOf(error)}`);
   }
-  return { path, text: decode(new Uint8Array(bytes)) };
 }
 
 export function writeSpecFile(bundleDir: string, spec: Json): void {
-  const path = `${absolutePath(bundleDir)}/config.json`;
+  const filePath = path.join(absolutePath(bundleDir), "config.json");
   try {
-    sys.writeFile(path, utf8(JSON.stringify(spec, null, 2) + "\n"), true);
+    fs.writeFileSync(filePath, JSON.stringify(spec, null, 2) + "\n", { flag: "wx", mode: 0o644 });
   } catch (error) {
-    throw new RoseError(`创建 "${path}": ${error instanceof Error ? error.message : error}`);
+    throw new RoseError(`runsc spec: 创建 "${filePath}": ${messageOf(error)}`);
   }
 }
 
-/** 把 networking_options 转成 annotations；只支持 sandbox 与端口映射。 */
-export function applyNetworkingOptions(spec: Json, net: Message): void {
-  const allow = asArray(net["domain_allowlist"]);
-  const deny = asArray(net["domain_denylist"]);
-  if (allow.length + deny.length !== 0) {
+/** 从文件解析 SandboxOptions：支持 textproto 与二进制 Protobuf，拒绝未知字段。 */
+export function readSandboxOptionsFile(filePath: string): SandboxOptions {
+  let bytes: Uint8Array;
+  try {
+    bytes = fs.readFileSync(filePath);
+  } catch (error) {
+    throw new RoseError(`runsc sandboxexec: ${messageOf(error)}`);
+  }
+  const text = new TextDecoder().decode(bytes);
+  let textErr: unknown;
+  try {
+    return parseTextProto(SandboxOptions, text);
+  } catch (error) {
+    textErr = error;
+  }
+  try {
+    return SandboxOptions.fromBinary(bytes, { readUnknownField: "throw" });
+  } catch (binErr) {
+    const binMsg = messageOf(binErr);
+    if (binMsg.includes("Unknown field")) {
+      throw new RoseError(`runsc sandboxexec: "${filePath}" 包含未知的 Protobuf 字段`);
+    }
+    throw new RoseError(
+      `runsc sandboxexec: 解析 "${filePath}": textproto: ${messageOf(textErr)}; binary: ${binMsg}`,
+    );
+  }
+}
+
+/** 把 networking_options 转成 annotations；只支持 sandbox/none 与端口映射。 */
+export function applyNetworkingOptions(spec: Json, netOpts: NetworkingOptions): void {
+  if (netOpts.domainAllowlist.length + netOpts.domainDenylist.length !== 0) {
     throw new RoseError("不支持域名规则");
   }
-  const mappings = asArray(net["port_mappings"]);
-  const external = net["enable_external_networking"] === true;
-  if (mappings.length !== 0 && !external) {
+  if (netOpts.portMappings.length !== 0 && !netOpts.enableExternalNetworking) {
     throw new RoseError("端口映射需要 enable_external_networking");
   }
   const annotations = (spec["annotations"] as Record<string, string> | undefined) ?? {};
-  annotations[NETWORK_ANNOTATION] = external ? "sandbox" : "none";
+  annotations[NETWORK_ANNOTATION] = netOpts.enableExternalNetworking ? "sandbox" : "none";
   const ports: string[] = [];
-  for (const item of mappings) {
-    const mapping = item as Message;
-    const hostPort = Number(mapping["host_port"] ?? 0);
-    const sandboxPort = Number(mapping["sandbox_port"] ?? 0);
-    if (hostPort <= 0 || hostPort > 65535 || sandboxPort <= 0 || sandboxPort > 65535) {
-      throw new RoseError(`端口映射 ${hostPort}:${sandboxPort} 超出 1 到 65535`);
+  for (const mapping of netOpts.portMappings) {
+    if (
+      mapping.hostPort === 0 ||
+      mapping.hostPort > 65535 ||
+      mapping.sandboxPort === 0 ||
+      mapping.sandboxPort > 65535
+    ) {
+      throw new RoseError(
+        `端口映射 ${mapping.hostPort}:${mapping.sandboxPort} 超出 1 到 65535`,
+      );
     }
-    const type = Number(mapping["port_mapping_type"] ?? 0);
-    if (type !== 1 && type !== 2) {
-      throw new RoseError(`端口映射类型 ${type} 不支持`);
+    let proto: string;
+    if (mapping.portMappingType === PortMapping_PortMappingType.TCP) {
+      proto = "tcp";
+    } else if (mapping.portMappingType === PortMapping_PortMappingType.UDP) {
+      proto = "udp";
+    } else {
+      throw new RoseError(`端口映射类型 ${mapping.portMappingType} 不支持`);
     }
-    ports.push(
-      `127.0.0.1:${hostPort}:${sandboxPort}/${type === 1 ? "tcp" : "udp"}`,
-    );
+    ports.push(`127.0.0.1:${mapping.hostPort}:${mapping.sandboxPort}/${proto}`);
   }
   if (ports.length > 0) {
     annotations[PORTS_ANNOTATION] = ports.join(",");
@@ -176,79 +198,75 @@ export function applyNetworkingOptions(spec: Json, net: Message): void {
 }
 
 /** 应用 SandboxOptions：环境变量、挂载与网络；不支持的字段直接报错。 */
-export function applySandboxOptions(spec: Json, options: Message): void {
+export function applySandboxOptions(spec: Json, options: SandboxOptions): void {
   if (
-    nonEmpty(options["stdout_file"]) || nonEmpty(options["stderr_file"]) ||
-    options["debug_options"] !== undefined || Number(options["start_timeout_ms"] ?? 0) !== 0
+    options.stdoutFile !== "" ||
+    options.stderrFile !== "" ||
+    options.debugOptions !== undefined ||
+    options.startTimeoutMs !== 0n
   ) {
     throw new RoseError("不支持 stdout_file、stderr_file、debug_options 或 start_timeout_ms");
   }
-  const networking = options["networking_options"];
-  if (networking !== undefined) {
-    applyNetworkingOptions(spec, networking as Message);
+  if (options.networkingOptions !== undefined) {
+    applyNetworkingOptions(spec, options.networkingOptions);
   }
 
   const env = new Map<string, string>();
-  for (const entry of asArray(options["env_vars"])) {
-    const item = entry as Message;
-    const name = String(item["name"] ?? "");
-    if (name === "" || name.includes("=")) {
+  for (const item of options.envVars) {
+    const name = item.name;
+    if (name === "" || name.includes("=") || name.includes("\0")) {
       throw new RoseError(`无效的环境变量名 "${name}"`);
     }
-    if (item["value"] !== undefined) {
-      env.set(name, String(item["value"]));
-      continue;
-    }
-    const policy = Number(item["policy"] ?? 0);
-    if (policy === 1) {
-      const inherited = os.getenv(name);
-      if (inherited !== undefined) {
-        env.set(name, inherited);
-      }
-    } else if (policy === 2) {
-      env.delete(name);
-    } else {
-      throw new RoseError(`环境变量 "${name}" 的策略 ${policy} 不支持`);
+    switch (item.policyOrValue.oneofKind) {
+      case "value":
+        env.set(name, item.policyOrValue.value);
+        break;
+      case "policy":
+        if (item.policyOrValue.policy === EnvVar_EnvVarPolicy.FORWARD) {
+          const inherited = process.env[name];
+          if (inherited !== undefined) {
+            env.set(name, inherited);
+          }
+        } else if (item.policyOrValue.policy === EnvVar_EnvVarPolicy.UNSET) {
+          env.delete(name);
+        } else {
+          throw new RoseError(`环境变量 "${name}" 的策略 ${item.policyOrValue.policy} 不支持`);
+        }
+        break;
+      default:
+        throw new RoseError(`环境变量 "${name}" 缺少值或策略`);
     }
   }
   const sortedEnv = [...env.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   (spec["process"] as Json)["env"] = sortedEnv.map(([key, value]) => `${key}=${value}`);
 
   const mounts = spec["mounts"] as Json[];
-  for (const entry of asArray(options["mounts"])) {
-    const mount = entry as Message;
-    const target = cleanPosixPath(String(mount["target"] ?? ""));
-    if (!target.startsWith("/") || target === "/") {
-      throw new RoseError(`无效的挂载目标 "${mount["target"]}"；根目录用 --rootfs 指定`);
+  for (const mount of options.mounts) {
+    const target = path.normalize(mount.target);
+    if (!path.isAbsolute(target) || target === "/") {
+      throw new RoseError(`无效的挂载目标 "${mount.target}"；根目录用 --rootfs 指定`);
     }
-    const item: Json = { destination: target };
-    const hostMount = mount["host_mount"] as Message | undefined;
-    const tmpfs = mount["sandbox_tmpfs_mount"];
-    if (hostMount !== undefined) {
-      const source = String(hostMount["host_path"] ?? "");
-      if (!source.startsWith("/")) {
-        throw new RoseError(`bind 源 "${source}" 不是 Android 绝对路径`);
+    const entry: Json = { destination: target };
+    switch (mount.mount.oneofKind) {
+      case "hostMount": {
+        const source = mount.mount.hostMount.hostPath;
+        if (!path.isAbsolute(source)) {
+          throw new RoseError(`bind 源 "${source}" 不是 Android 绝对路径`);
+        }
+        entry["type"] = "bind";
+        entry["source"] = source;
+        if (mount.mount.hostMount.options?.passthrough !== true) {
+          entry["options"] = ["ro"];
+        }
+        break;
       }
-      item["type"] = "bind";
-      item["source"] = source;
-      const optionsValue = hostMount["options"] as Message | undefined;
-      if (optionsValue === undefined || optionsValue["passthrough"] !== true) {
-        item["options"] = ["ro"];
-      }
-    } else if (tmpfs !== undefined) {
-      item["type"] = "tmpfs";
-      item["source"] = "tmpfs";
-    } else {
-      throw new RoseError(`挂载 "${target}" 缺少 host_mount 或 sandbox_tmpfs_mount`);
+      case "sandboxTmpfsMount":
+        entry["type"] = "tmpfs";
+        entry["source"] = "tmpfs";
+        break;
+      default:
+        throw new RoseError(`挂载 "${target}" 缺少 host_mount 或 sandbox_tmpfs_mount`);
     }
-    mounts.push(item);
+    mounts.push(entry);
   }
-}
-
-function asArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
-
-function nonEmpty(value: unknown): boolean {
-  return typeof value === "string" && value !== "";
 }

@@ -5,7 +5,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.zip.GZIPInputStream
+import javax.inject.Inject
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -21,10 +23,12 @@ import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
 
 /**
- * Verifies and unpacks the pinned vcpkg registry archive and host `vcpkg-tool` binary into a
- * self-contained VCPKG_ROOT without requiring Python or a manual vcpkg installation.
+ * Verifies and unpacks the pinned vcpkg registry archive, then bootstraps the matching host
+ * `vcpkg` binary via upstream's own `bootstrap-vcpkg` script (whose release tag and SHA-512 are
+ * shipped inside the archive). Caches the bootstrapped binary under `Toolchain.vcpkgDownloads`.
  * When `vcpkg.root` is set in `local.properties`, records that override instead.
  */
 abstract class PrepareVcpkg : DefaultTask() {
@@ -38,18 +42,14 @@ abstract class PrepareVcpkg : DefaultTask() {
     @get:Input
     abstract val registrySha256: Property<String>
 
-    @get:InputFiles
-    @get:PathSensitive(PathSensitivity.NAME_ONLY)
-    abstract val toolBinary: ConfigurableFileCollection
-
-    @get:Input
-    abstract val toolSha512: Property<String>
-
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
 
     @get:OutputFile
     abstract val stampFile: RegularFileProperty
+
+    @get:Inject
+    abstract val execOperations: ExecOperations
 
     init {
         Toolchain.attach(this, toolchain)
@@ -60,26 +60,20 @@ abstract class PrepareVcpkg : DefaultTask() {
         val destination = outputDirectory.get().asFile
         val stamp = stampFile.get().asFile
         stamp.parentFile.mkdirs()
-        val override = toolchain.get().vcpkgRoot
+        val tools = toolchain.get()
+        val override = tools.vcpkgRoot
         if (override != null) {
             destination.deleteRecursively()
             destination.mkdirs()
-            stamp.writeText("root=${override.absolutePath}\nregistry=override\ntool=override\n")
+            stamp.writeText("root=${override.absolutePath}\nregistry=override\n")
             return
         }
 
         val archiveFile = registryArchive.singleFile
-        val actualRegistry = digestOf(archiveFile, "SHA-256")
+        val actualRegistry = sha256Of(archiveFile)
         if (actualRegistry != registrySha256.get()) {
             throw GradleException(
                 "${archiveFile.name} 的 SHA-256 为 $actualRegistry，期望 ${registrySha256.get()}",
-            )
-        }
-        val toolFile = toolBinary.singleFile
-        val actualTool = digestOf(toolFile, "SHA-512")
-        if (actualTool != toolSha512.get()) {
-            throw GradleException(
-                "${toolFile.name} 的 SHA-512 为 $actualTool，期望 ${toolSha512.get()}",
             )
         }
 
@@ -88,21 +82,93 @@ abstract class PrepareVcpkg : DefaultTask() {
         staging.mkdirs()
         try {
             extractStrippedTarGz(archiveFile, staging)
-            val targetName = if (File.separatorChar == '\\') "vcpkg.exe" else "vcpkg"
-            val targetTool = File(staging, targetName)
-            Files.copy(toolFile.toPath(), targetTool.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            targetTool.setExecutable(true, false)
             File(staging, ".vcpkg-root").writeText("")
+            File(staging, "vcpkg.disable-metrics").writeText("")
+            ensureToolBinary(staging, tools)
             makePkgConfigCheckOptional(staging)
             destination.deleteRecursively()
             Files.move(staging.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
         } finally {
             staging.deleteRecursively()
         }
-        stamp.writeText(
-            "root=${destination.absolutePath}\nregistry=$actualRegistry\ntool=$actualTool\n",
+        stamp.writeText("root=${destination.absolutePath}\nregistry=$actualRegistry\n")
+    }
+
+    private fun ensureToolBinary(staging: File, tools: Toolchain) {
+        val isWindows = File.separatorChar == '\\'
+        val targetName = if (isWindows) "vcpkg.exe" else "vcpkg"
+        val targetTool = File(staging, targetName)
+        val tag = readToolReleaseTag(staging)
+        val hostKey = "${osKey()}-${archKey()}"
+        val cachedTool = tools.vcpkgDownloads.resolve("vcpkg-tool/$tag/$hostKey/$targetName")
+        if (cachedTool.isFile && cachedTool.length() > 0L) {
+            Files.copy(
+                cachedTool.toPath(),
+                targetTool.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+            targetTool.setExecutable(true, false)
+            return
+        }
+
+        tools.vcpkgDownloads.mkdirs()
+        execOperations.exec {
+            workingDir = staging
+            environment("VCPKG_DISABLE_METRICS", "1")
+            environment("VCPKG_DOWNLOADS", tools.vcpkgDownloads.absolutePath)
+            if (isWindows) {
+                commandLine("cmd", "/c", "bootstrap-vcpkg.bat", "-disableMetrics")
+            } else {
+                File(staging, "bootstrap-vcpkg.sh").setExecutable(true, false)
+                File(staging, "scripts/bootstrap.sh").setExecutable(true, false)
+                commandLine(
+                    "/bin/sh",
+                    "./bootstrap-vcpkg.sh",
+                    "-disableMetrics",
+                    "-skipDependencyChecks",
+                )
+            }
+        }
+        if (!targetTool.isFile) {
+            throw GradleException("bootstrap-vcpkg 未生成可执行文件：$targetTool")
+        }
+        targetTool.setExecutable(true, false)
+        cachedTool.parentFile.mkdirs()
+        val cacheTemp = File(cachedTool.parentFile, "${cachedTool.name}.tmp")
+        Files.copy(targetTool.toPath(), cacheTemp.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        Files.move(
+            cacheTemp.toPath(),
+            cachedTool.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE,
         )
     }
+
+    private fun readToolReleaseTag(vcpkgRoot: File): String {
+        val metadata = File(vcpkgRoot, "scripts/vcpkg-tool-metadata.txt")
+        if (!metadata.isFile) {
+            throw GradleException("vcpkg 归档缺少 scripts/vcpkg-tool-metadata.txt")
+        }
+        val tag = metadata.readLines()
+            .firstOrNull { it.startsWith("VCPKG_TOOL_RELEASE_TAG=") }
+            ?.removePrefix("VCPKG_TOOL_RELEASE_TAG=")
+            ?.trim()
+        if (tag.isNullOrEmpty()) {
+            throw GradleException("scripts/vcpkg-tool-metadata.txt 缺少 VCPKG_TOOL_RELEASE_TAG")
+        }
+        return tag
+    }
+
+    private fun osKey(): String {
+        val name = System.getProperty("os.name").lowercase(Locale.ROOT)
+        return when {
+            name.contains("mac") -> "macos"
+            name.contains("windows") -> "windows"
+            else -> "linux"
+        }
+    }
+
+    private fun archKey(): String = System.getProperty("os.arch").lowercase(Locale.ROOT)
 
     private fun makePkgConfigCheckOptional(vcpkgRoot: File) {
         val script = File(vcpkgRoot, "scripts/cmake/vcpkg_fixup_pkgconfig.cmake")
@@ -158,8 +224,8 @@ abstract class PrepareVcpkg : DefaultTask() {
         return resolved
     }
 
-    private fun digestOf(file: File, algorithm: String): String {
-        val digest = MessageDigest.getInstance(algorithm)
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(64 * 1024)
         file.inputStream().use { input ->
             while (true) {

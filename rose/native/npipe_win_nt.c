@@ -51,16 +51,19 @@ void rose_nt_close_handle(int64_t handle) {
 
 int64_t rose_nt_create_named_pipe(const uint16_t* name_utf16, int first_instance,
                                   uint32_t buffer_size, uint32_t* out_err) {
-  int64_t advapi = LoadLibraryA("advapi32.dll");
-  if (advapi == 0) {
-    *out_err = GetLastError();
-    return -1;
-  }
-  convert_sddl_fn convert = (convert_sddl_fn)GetProcAddress(
-      advapi, "ConvertStringSecurityDescriptorToSecurityDescriptorW");
+  static convert_sddl_fn convert = NULL;
   if (convert == NULL) {
-    *out_err = GetLastError();
-    return -1;
+    int64_t advapi = LoadLibraryA("advapi32.dll");
+    if (advapi == 0) {
+      *out_err = GetLastError();
+      return -1;
+    }
+    convert = (convert_sddl_fn)GetProcAddress(
+        advapi, "ConvertStringSecurityDescriptorToSecurityDescriptorW");
+    if (convert == NULL) {
+      *out_err = GetLastError();
+      return -1;
+    }
   }
   static const char16_t kSddl[] = u"D:P(A;;GA;;;OW)";
   void* sd = NULL;

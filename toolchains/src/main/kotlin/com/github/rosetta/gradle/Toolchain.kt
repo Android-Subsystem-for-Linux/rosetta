@@ -38,6 +38,7 @@ abstract class Toolchain @Inject constructor(private val execOperations: ExecOpe
 
     val go: String by lazy { resolve("go") }
     val cargo: String by lazy { resolve("cargo") }
+    val node: String by lazy { resolve("node") }
     val npx: String by lazy { resolve("npx") }
 
     /** Like AGP: `sdk.dir` from `local.properties`, then `ANDROID_HOME`. */
@@ -119,9 +120,9 @@ abstract class Toolchain @Inject constructor(private val execOperations: ExecOpe
         "AR_aarch64_linux_android" to ndkBin.resolve("llvm-ar").absolutePath,
     )
 
-    /** The directories of go, cargo, npx (when present) and CMake ahead of the build PATH. */
+    /** The directories of go, cargo, node/npx (when present) and CMake ahead of the build PATH. */
     val searchPath: String by lazy {
-        val tools = listOf(go, cargo) + listOfNotNull(find("npx")) + cmake.path
+        val tools = listOf(go, cargo) + listOfNotNull(find("node"), find("npx")) + cmake.path
         val ambient = parameters.ambientPath.get()
         (tools.map { File(it).parent } + listOf(ambient).filter { it.isNotEmpty() })
             .distinct().joinToString(File.pathSeparator)

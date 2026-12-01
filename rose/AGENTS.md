@@ -10,25 +10,25 @@
 
 ## 运行时结构
 
-- 可执行文件由 `native/main.cpp` 启动：初始化 QuickJS 运行时、注册原生扩展模块、执行内嵌字节码。业务逻辑不写进 C++。
-- TypeScript 在 `ts/`，依赖由 `package.json` 经 `npm ci` 固定；构建期用 `esbuild` 打包成单文件，再由 `qjsc` 编译为 QuickJS 字节码（`rose/build/generated/bytecode/*.c`），与 ELF 一起链接。
-- 原生扩展只提供系统调用形状的能力，均以 `rose:` 前缀暴露给 TS：
-  - `rose:sys`（`native/sys.cpp`）：监听/连接、非阻塞读写、文件、时钟与随机数；
-  - `rose:h2`（`native/h2.cpp`）：nghttp2 的拉取式绑定，帧调度与协议状态机留在 TS；
-  - `rose:npipe`（`native/npipe.cpp` + `npipe_win_nt.c`）：Windows 命名管道，由后台线程适配成 fd 语义。
-- `std` 与 `os` 由 quickjs-libc 提供；模块加载器只接管 `rose:` 前缀，其余交给 `js_module_loader`。
+- 可执行文件由 `native/main.cpp` 启动：忽略 `SIGPIPE`、初始化 QuickJS 运行时与未处理 Promise 拒绝追踪、注册原生扩展模块、执行内嵌字节码并以 `rose_get_exit_code()` 退出。业务逻辑不写进 C++。
+- TypeScript 源码在 `ts/`，依赖由 `package.json` + `pnpm-lock.yaml` 经 `PnpmExec`（固定 `pnpm@12.22.0`）安装；构建期用 `NodeExec` + `esbuild` 打包成单文件，再由从 `3rdparty/quickjs-ng` 同源构建的宿主 `qjsc` 编译为字节码（`rose/build/generated/bytecode/*.c`），与目标 ELF 一起链接。
+- 原生扩展只提供 `quickjs-libc` 缺失的最小 OS / C 库原语，均以 `rose:` 前缀暴露给 `ts/node/*`：
+  - `rose:sys`（`native/sys.cpp`）：非阻塞 TCP/Unix socket 监听与建连、`accept`/`socketError`/`read`/`write`/`shutdown*`、`setNonblock`/`chmod`/`randomBytes`/`isWindows` 与退出码；错误统一抛出带 `.code`（如 `ENOENT`/`EEXIST`/`EPIPE`）、`.errno`、`.syscall` 的 `Error`；
+  - `rose:h2`（`native/h2.cpp`）：nghttp2 的 QuickJS 原生类 `Http2Session`（带 GC finalizer 与幂等 `close()`），负责帧收发、流式 DATA 与 trailers 排队、RFC 9113 §8.1 尾部 `RST_STREAM(NO_ERROR)`；连接调度与协议状态机留在 TS；
+  - `rose:npipe`（`native/npipe.cpp` + `npipe_win_nt.c`）：Windows 命名管道原生类 `NamedPipeServer` / `NamedPipeSocket`（带各自 finalizer 与非阻塞 `wakeFd`），通过后台线程适配到统一异步流语义。
+- `ts/node/` 在 `std`/`os` 与 `rose:*` 之上提供贴近 Node.js 风格的运行时适配层，并在 `tsconfig.json` 与 `scripts/build.mjs` 映射为标准模块名：`node:process`、`node:fs`、`node:path`、`node:crypto`、`node:child_process`、`node:net`、`node:http`、`node:http2`，以及 `ts/node/globals.ts` 补齐的标准全局（`TextEncoder`/`TextDecoder`/`AbortController`/`AbortSignal`/`setTimeout`）。业务代码只面向 `node:*` 与标准全局编程，不直接调用 `rose:*`、`os` 或 `std`。
 
 ## 依赖与协议
 
-- C/C++ 依赖只有 `quickjs-ng`（含 `libc` 特性，提供 `qjs`/`qjsc`/`libqjs`）与 `nghttp2`，经 `rose/vcpkg.json` 由仓库固定的 vcpkg Manifest 集成；不为已有成熟库的能力手写替代实现。
-- 其余通用能力一律用 npm 生态：`@protobuf-ts/runtime`（`protoc-gen-ts` 生成的静态类，含 proto3 JSON）、`@protobufjs/utf8`、`@noble/hashes`（SHA-256/HMAC）、`parse-duration`。
-- Protobuf schema 单源来自 `proto/src/main/proto`；`:rose:protocDescriptor` 用 `protoc-gen-ts` 生成 TypeScript 消息类（`SandboxOptions` 的描述符从 `3rdparty/gvisor` 的 Go 生成物提取）。仓库不再有 `.pb.cc` 生成物，也不使用 overlay ports。
-- `ts/proto.ts` 是生成类与协议代码之间唯一的边界：调用方按 `.proto` 的 snake_case 字段名和 oneof 判别名读写，它按 `MessageType` 逐层转成生成类的 camelCase 字段名与 oneof 组对象；嵌套消息、repeated 与标量字段同样处理。标量字段的 `FieldInfo.T` 是 `ScalarType` 数值，不是函数。
-- `RunscEdge.Attach` 是 h2c 上的 gRPC 双向流：`native/h2.cpp` 只做 nghttp2 调用，分帧、状态机与重连在 `ts/grpc.ts`、`ts/session.ts`。
-- 连接只在流 `finish()` 且待发帧写完（`closeAfterFlush`）或 `GrpcServer.stop()` 时释放；读半关闭不释放 session，否则 handler 的响应会写到已释放的 nghttp2 会话。会话的 `adb reverse` 由 `run()` 的 `finally` 统一清理。
+- C/C++ 依赖：
+  - `quickjs-ng`（含 `libc`）：来自只读上游子模块 `3rdparty/quickjs-ng`（`v0.18.0`），由 CMake 同时构建宿主 `qjsc` 与目标 `libqjs.a`，保证字节码版本完全一致；
+  - `nghttp2`：经 `rose/vcpkg.json` 由仓库统一的 vcpkg Manifest 集成；不为已有成熟库的能力手写替代实现。
+- 其余通用能力优先复用 npm 生态：`@protobuf-ts/runtime`（由 `@bufbuild/buf` + `@protobuf-ts/plugin` 生成的强类型静态类，含 proto3 JSON）、`@protobufjs/utf8`、`@noble/hashes`（SHA-256/HMAC）、`eventemitter3`、`path-browserify`、`parse-duration`。
+- Protobuf schema 单源来自 `proto/`；`rose/scripts/gen-proto.mjs`（Gradle 任务 `:rose:generateProto` / `pnpm run proto`）用 `@bufbuild/buf` + `protoc-gen-ts`（`ts_nocheck,force_disable_services`，配置见 `rose/buf.gen.yaml`）同时从 `../proto` 与 `3rdparty/gvisor` 提取的 `SandboxOptions` 描述符生成 TypeScript 消息类。业务层直接使用强类型生成类（`Start`、`UpFrame`、`DownFrame`、`SandboxOptions` 等），不再维护手工 snake_case 中转层；仓库没有 `.pb.cc` 生成物，也不使用 vcpkg overlay ports。
+- `RunscEdge.Attach` 是 h2c 上的 gRPC 双向流：`native/h2.cpp` 只做 nghttp2 绑定，分帧、鉴权、状态机与重连在 `ts/grpc.ts`、`ts/session.ts`；会话结束先由 `stream.finish(status)` 刷出 trailers 再触发会话释放与服务端优雅关闭。`adb reverse` 与 `adb forward` 均由 `finally` 统一清理。
 
 ## 质量与测试
 
 - 手写 C++20 源码启用 `-Wall -Wextra -Wpedantic -Werror`（`npipe_win_nt.c` 因 Cosmopolitan `libc/nt/*` 使用 `-std=gnu11 -Wno-pedantic`），格式由根目录 `.clang-format` 与 NDK `clang-format` 门禁（`:rose:clangFormatCheck` / `:rose:clangFormat`）。
-- TypeScript 由 `tsc --noEmit`（`strict`）检查；测试入口 `rose/tests/run.ts` 与主程序同一条链路打包为 `rose/build/bin/rose-tests`，由 `:rose:test`（包含在 `qualityCheck`）直接执行。
-- 测试断言可观察行为；涉及设备的路径（Attach、端口转发、Docker 隧道）靠真实设备验证，不在宿主单元测试里模拟。
+- TypeScript 由 `:rose:typecheck`（`tsc --noEmit`，`strict` 模式）检查；宿主测试入口 `rose/tests/run.ts` 与主程序同一条链路打包为 `rose/build/bin/rose-tests`，由 `:rose:test`（包含在 `qualityCheck`）直接执行，覆盖 CLI 解析、OCI/SandboxOptions、statefile、原生字节切片/Socket/子进程、HTTP/2 CONNECT、gRPC EdgeSession 环回、Prometheus 与 MetricServer 环回。
+- 涉及真实 Android 设备的端到端路径（Attach 引导、端口转发、Docker 隧道）由 `tests/rose` 经真机验证。

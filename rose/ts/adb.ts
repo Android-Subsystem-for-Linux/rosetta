@@ -1,151 +1,51 @@
-import * as os from "os";
-import * as sys from "rose:sys";
-import { concat, decode, RoseError, trimSpace, utf8 } from "./io";
-import { decode as decodeProto } from "./proto";
+import childProcess from "node:child_process";
+import crypto from "node:crypto";
+import { AttachResult } from "../build/generated/proto/rosetta/runsc/runsc";
+import { RoseError, messageOf, trimSpace, utf8Decode } from "./io";
 
-const kSupervisorService =
-  "com.github.rosetta.app/com.github.rosetta.core.SupervisorService";
-const kAttachScheme = "content://com.github.rosetta.app.rose/attach";
-
-export interface ExecResult {
-  stdout: Uint8Array;
-  stderr: Uint8Array;
-  exitCode: number;
-  timedOut: boolean;
-  spawnError: string;
-}
-
-function exitCodeOf(status: number): number {
-  if ((status & 0x7f) === 0) {
-    return (status >> 8) & 0xff;
-  }
-  return 128 + (status & 0x7f);
-}
-
-/** 异步执行子进程：stdout/stderr 全收，超时后 SIGKILL。 */
-export function runProcess(argv: string[], timeoutMs: number): Promise<ExecResult> {
-  return new Promise((resolve) => {
-    const stdoutPipe = os.pipe();
-    const stderrPipe = os.pipe();
-    const stdoutRead = stdoutPipe[0]!;
-    const stdoutWrite = stdoutPipe[1]!;
-    const stderrRead = stderrPipe[0]!;
-    const stderrWrite = stderrPipe[1]!;
-    let pid = -1;
-    try {
-      pid = os.exec(argv, {
-        block: false,
-        usePath: true,
-        stdout: stdoutWrite,
-        stderr: stderrWrite,
-      });
-    } catch (error) {
-      sys.close(stdoutRead);
-      sys.close(stdoutWrite);
-      sys.close(stderrRead);
-      sys.close(stderrWrite);
-      resolve({
-        stdout: new Uint8Array(0),
-        stderr: new Uint8Array(0),
-        exitCode: 127,
-        timedOut: false,
-        spawnError: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-    sys.close(stdoutWrite);
-    sys.close(stderrWrite);
-
-    const outChunks: Uint8Array[] = [];
-    const errChunks: Uint8Array[] = [];
-    let openFds = 2;
-    let timedOut = false;
-    let settled = false;
-    const timer = os.setTimeout(() => {
-      timedOut = true;
-      os.kill(pid, 9);
-    }, timeoutMs);
-
-    const finish = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      os.clearTimeout(timer);
-      let status = pid << 8;
-      const waited = os.waitpid(pid, 0);
-      if (waited !== null) {
-        status = waited[1];
-      }
-      resolve({
-        stdout: concat(outChunks),
-        stderr: concat(errChunks),
-        exitCode: exitCodeOf(status),
-        timedOut,
-        spawnError: "",
-      });
-    };
-
-    const pump = (fd: number, sink: Uint8Array[], onEof: () => void): void => {
-      os.setReadHandler(fd, () => {
-        for (;;) {
-          const chunk = sys.read(fd, 65536);
-          if (chunk === null) {
-            return;
-          }
-          if (chunk.byteLength === 0) {
-            os.setReadHandler(fd, null);
-            sys.close(fd);
-            onEof();
-            return;
-          }
-          sink.push(new Uint8Array(chunk));
-        }
-      });
-    };
-
-    const closed = (): void => {
-      openFds -= 1;
-      if (openFds === 0) {
-        finish();
-      }
-    };
-    pump(stdoutRead, outChunks, closed);
-    pump(stderrRead, errChunks, closed);
-  });
-}
-
-export interface DeviceOptions {
-  serial: string;
-}
+const SUPERVISOR_SERVICE = "com.github.rosetta.app/com.github.rosetta.core.SupervisorService";
+const ATTACH_URI_PREFIX = "content://com.github.rosetta.app.rose/attach";
+const ADB_TIMEOUT_MS = 10_000;
+const ADB_CLEANUP_TIMEOUT_MS = 5_000;
 
 export class Device {
   serial: string;
 
-  constructor(serial: string) {
+  constructor(serial = "") {
     this.serial = serial;
   }
 
-  async resolve(): Promise<void> {
-    const result = await this.run(["get-serialno"], 15000);
-    const serial = trimSpace(decode(result));
+  async resolve(signal?: AbortSignal): Promise<void> {
+    const output = await this.run(["get-serialno"], ADB_TIMEOUT_MS, signal);
+    const serial = trimSpace(utf8Decode(output));
     if (serial === "" || serial === "unknown" || serial.includes("\n") || serial.includes("\r")) {
       throw new RoseError(`adb 未选择唯一在线设备: "${serial}"`);
     }
     this.serial = serial;
   }
 
-  async startSupervisor(): Promise<void> {
-    const output = decode(await this.run(["shell", "am", "start-foreground-service", "-n", kSupervisorService], 15000));
+  async startSupervisor(signal?: AbortSignal): Promise<void> {
+    const output = utf8Decode(
+      await this.run(
+        ["shell", "am", "start-foreground-service", "-n", SUPERVISOR_SERVICE],
+        ADB_TIMEOUT_MS,
+        signal,
+      ),
+    );
     const trimmed = trimSpace(output);
-    if (!trimmed.startsWith("Starting service: Intent") || output.includes("Error") ||
-        output.includes("Exception")) {
+    if (
+      !trimmed.startsWith("Starting service: Intent") ||
+      output.includes("Error") ||
+      output.includes("Exception")
+    ) {
       throw new RoseError("supervisor 启动被拒绝: " + trimmed);
     }
   }
 
-  async forward(remote: string, timeoutMs = 15000): Promise<number> {
-    const output = trimSpace(decode(await this.run(["forward", "tcp:0", remote], timeoutMs)));
+  async forward(remote: string, signal?: AbortSignal): Promise<number> {
+    const output = trimSpace(
+      utf8Decode(await this.run(["forward", "tcp:0", remote], ADB_TIMEOUT_MS, signal)),
+    );
     const port = Number(output);
     if (output === "" || !Number.isInteger(port) || port <= 0 || port > 65535) {
       throw new RoseError(`adb forward 没有返回端口: "${output}"`);
@@ -154,58 +54,75 @@ export class Device {
   }
 
   async removeForward(port: number): Promise<void> {
-    await this.run(["forward", "--remove", `tcp:${port}`], 5000);
+    await this.run(["forward", "--remove", `tcp:${port}`], ADB_CLEANUP_TIMEOUT_MS);
   }
 
-  async reverse(devicePort: number, hostPort: number): Promise<void> {
+  async reverse(devicePort: number, hostPort: number, signal?: AbortSignal): Promise<void> {
     await this.run(
       ["reverse", "--no-rebind", `tcp:${devicePort}`, `tcp:${hostPort}`],
-      15000,
+      ADB_TIMEOUT_MS,
+      signal,
     );
   }
 
   async removeReverse(port: number): Promise<void> {
-    await this.run(["reverse", "--remove", `tcp:${port}`], 5000);
+    await this.run(["reverse", "--remove", `tcp:${port}`], ADB_CLEANUP_TIMEOUT_MS);
   }
 
-  private async run(args: string[], timeoutMs: number): Promise<Uint8Array> {
-    const argv = ["adb"];
-    if (this.serial !== "") {
-      argv.push("-s", this.serial);
-    }
-    argv.push(...args);
-    const result = await runProcess(argv, timeoutMs);
-    if (result.spawnError !== "" || result.timedOut || result.exitCode !== 0) {
-      const reason = result.spawnError !== ""
-        ? result.spawnError
-        : result.timedOut
-          ? "context deadline exceeded"
-          : `exit status ${result.exitCode}`;
-      throw new RoseError(`adb [${args.join(" ")}]: ${reason}: ${trimSpace(decode(result.stdout))}`);
+  private async run(
+    args: readonly string[],
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
+    const argv = this.serial !== "" ? ["-s", this.serial, ...args] : [...args];
+    const result = await childProcess.execFile("adb", argv, {
+      timeout: timeoutMs,
+      signal,
+      mergeStderr: true,
+    });
+    if (result.spawnError !== "" || result.aborted || result.timedOut || result.exitCode !== 0) {
+      const reason =
+        result.spawnError !== ""
+          ? result.spawnError
+          : result.aborted
+            ? "context canceled"
+            : result.timedOut
+              ? "context deadline exceeded"
+              : `exit status ${result.exitCode}`;
+      const detail = trimSpace(utf8Decode(result.stdout));
+      throw new RoseError(
+        detail !== ""
+          ? `adb [${argv.join(" ")}]: ${reason}: ${detail}`
+          : `adb [${argv.join(" ")}]: ${reason}`,
+      );
     }
     return result.stdout;
   }
 }
 
-/** adb reverse 隧道：设备回连宿主端口，Attach 令牌由 content provider 同步确认。 */
+/** adb reverse 隧道：设备回连宿主端口，Attach 令牌由 RoseProvider 同步确认。 */
 export class ReverseBridge {
   private devicePort = 0;
 
-  constructor(private readonly device: Device) {}
+  constructor(readonly device: Device) {}
 
-  async open(hostPort: number): Promise<void> {
-    await this.device.resolve();
+  get serial(): string {
+    return this.device.serial;
+  }
+
+  async open(hostPort: number, signal?: AbortSignal): Promise<void> {
+    await this.device.resolve(signal);
     let port = hostPort;
     let lastError = "";
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        await this.device.reverse(port, hostPort);
+        await this.device.reverse(port, hostPort, signal);
         this.devicePort = port;
         return;
       } catch (error) {
-        lastError = error instanceof Error ? error.message : String(error);
+        lastError = messageOf(error);
         if (!lastError.includes("cannot rebind") && !lastError.includes("cannot bind listener")) {
-          throw new RoseError(lastError);
+          throw error instanceof RoseError ? error : new RoseError(lastError);
         }
         port = randomEphemeralPort();
       }
@@ -213,37 +130,47 @@ export class ReverseBridge {
     throw new RoseError(lastError);
   }
 
-  async attach(token: string): Promise<void> {
-    const uri = `${kAttachScheme}/${this.devicePort}/${token}`;
-    const argv = ["adb"];
-    if (this.device.serial !== "") {
-      argv.push("-s", this.device.serial);
+  async attach(token: string, signal?: AbortSignal): Promise<void> {
+    const uri = `${ATTACH_URI_PREFIX}/${this.devicePort}/${token}`;
+    const argv =
+      this.device.serial !== ""
+        ? ["-s", this.device.serial, "shell", "-T", "content", "read", "--uri", `'${uri}'`]
+        : ["shell", "-T", "content", "read", "--uri", `'${uri}'`];
+    const result = await childProcess.execFile("adb", argv, {
+      timeout: ADB_TIMEOUT_MS,
+      signal,
+      mergeStderr: false,
+    });
+    const diagnostic = trimSpace(utf8Decode(result.stderr)).split(token).join("<redacted>");
+    if (result.stdout.length === 0) {
+      const reason =
+        result.spawnError !== ""
+          ? result.spawnError
+          : result.aborted
+            ? "context canceled"
+            : result.timedOut
+              ? "context deadline exceeded"
+              : `exit status ${result.exitCode}`;
+      throw new RoseError(`设备接入无回执: ${reason}: ${diagnostic}`);
     }
-    argv.push("shell", "-T", "content", "read", "--uri", `'${uri}'`);
-    const result = await runProcess(argv, 10000);
-    const diagnostics = trimSpace(decode(result.stderr)).split(token).join("<redacted>");
-    if (result.timedOut) {
-      throw new RoseError("设备接入超时: " + diagnostics);
-    }
-    if (result.stdout.byteLength === 0) {
-      const reason = result.spawnError !== ""
-        ? result.spawnError
-        : `exit status ${result.exitCode}`;
-      throw new RoseError(`设备接入无回执: ${reason}: ${diagnostics}`);
-    }
-    let reply: Record<string, unknown>;
+    let reply: AttachResult;
     try {
-      reply = decodeProto("rosetta.runsc.AttachResult", result.stdout);
-    } catch {
-      throw new RoseError("设备接入回执无法解析: " + diagnostics);
+      reply = AttachResult.fromBinary(result.stdout);
+    } catch (error) {
+      const hex = crypto.bytesToHex(result.stdout);
+      throw new RoseError(`设备接入回执无法解析: ${messageOf(error)}: ${hex}: ${diagnostic}`);
     }
-    if (reply["accepted"] !== undefined) {
-      return;
+    switch (reply.result.oneofKind) {
+      case "accepted":
+        return;
+      case "error":
+        if (reply.result.error === "") {
+          throw new RoseError("设备接入拒绝: 空错误文本");
+        }
+        throw new RoseError("设备接入拒绝: " + reply.result.error);
+      default:
+        throw new RoseError("设备接入回执缺少结果");
     }
-    if (typeof reply["error"] === "string") {
-      throw new RoseError("设备接入拒绝: " + reply["error"]);
-    }
-    throw new RoseError("设备接入回执缺少结果");
   }
 
   async close(): Promise<void> {
@@ -257,12 +184,11 @@ export class ReverseBridge {
 }
 
 export function randomEphemeralPort(): number {
-  const raw = parseInt(sys.randomHex(2), 16) & 0xffff;
-  return 1024 + (raw % (65536 - 1024));
+  const raw = crypto.randomBytes(2);
+  const value = raw[0]! | (raw[1]! << 8);
+  return 1024 + (value % (65536 - 1024));
 }
 
 export function tokenHex(): string {
-  return sys.randomHex(8);
+  return crypto.randomHex(8);
 }
-
-export { utf8 };

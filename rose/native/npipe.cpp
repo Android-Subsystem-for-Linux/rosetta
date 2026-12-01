@@ -1,9 +1,7 @@
-// rose:npipe —— Windows 命名管道监听器，给 JS 事件循环用的 fd 形状适配层。
-//
-// NT 的命名管道没有 poll 语义，只能重叠 I/O + 事件等待。这里用两个后台线程
-// （接受连接、逐连接读取）把结果放进缓冲区，再用一根唤醒管道通知 JS 侧。
-// 写入在调用线程里同步完成，避免第三类线程。
+// rose:npipe —— Windows 命名管道消息模式原语，暴露 NamedPipeServer 与 NamedPipeSocket 类。
+// NT 重叠 I/O 无 POSIX poll 语义：后台线程接收连接与读字节，经非阻塞 wakeFd 唤醒 JS 事件循环。
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -13,7 +11,6 @@
 #include <mutex>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 #include "npipe_win_nt.h"
@@ -25,6 +22,17 @@ using rose::RoseBytes;
 using rose::RoseThrowErrno;
 
 constexpr uint32_t kPipeBufferSize = 65536;
+
+void SetNonblockCloexec(int fd) {
+  int fd_flags = fcntl(fd, F_GETFD, 0);
+  if (fd_flags >= 0) {
+    fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
+  }
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl >= 0) {
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+  }
+}
 
 std::vector<uint16_t> Utf8ToUtf16Z(const std::string& input) {
   std::vector<uint16_t> out;
@@ -64,180 +72,311 @@ std::vector<uint16_t> Utf8ToUtf16Z(const std::string& input) {
   return out;
 }
 
+// 共享唤醒管道：Server 关闭后活动连接仍可能执行 Wake()，用锁保护写端避免写已关闭 fd。
+struct WakePipe {
+  std::mutex mu;
+  int read_fd = -1;
+  int write_fd = -1;
+
+  void Wake() {
+    std::lock_guard<std::mutex> lk(mu);
+    if (write_fd < 0) {
+      return;
+    }
+    uint8_t one = 1;
+    ssize_t ignored = write(write_fd, &one, 1);
+    (void)ignored;
+  }
+
+  void Drain() {
+    std::lock_guard<std::mutex> lk(mu);
+    if (read_fd < 0) {
+      return;
+    }
+    uint8_t buf[64];
+    while (read(read_fd, buf, sizeof(buf)) > 0) {
+    }
+  }
+
+  void Close() {
+    std::lock_guard<std::mutex> lk(mu);
+    if (write_fd >= 0) {
+      close(write_fd);
+      write_fd = -1;
+    }
+    if (read_fd >= 0) {
+      close(read_fd);
+      read_fd = -1;
+    }
+  }
+
+  ~WakePipe() {
+    Close();
+  }
+};
+
 struct PipeConn {
   int64_t handle = -1;
-  std::mutex mu;
+  int64_t cancel_event = 0;
+  std::shared_ptr<WakePipe> wake;
+  std::mutex rx_mu;
+  std::mutex write_mu;
   std::string rx;
   bool eof = false;
   bool closed = false;
   std::thread reader;
-};
 
-struct PipeListener {
-  std::string path;
-  int64_t stop_event = 0;
-  int64_t pending_handle = -1;
-  int wake_write = -1;
-  std::mutex mu;
-  std::deque<int64_t> accepted;
-  bool closed = false;
-  std::thread acceptor;
-};
-
-struct NpipeState {
-  std::mutex mu;
-  std::unordered_map<int64_t, std::unique_ptr<PipeConn>> conns;
-  std::unique_ptr<PipeListener> listener;
-  int64_t next_id = 1;
-};
-
-NpipeState& State() {
-  static NpipeState state;
-  return state;
-}
-
-int64_t CreatePipeInstance(PipeListener* listener, bool first) {
-  auto wide = Utf8ToUtf16Z(listener->path);
-  uint32_t err = 0;
-  return rose_nt_create_named_pipe(wide.data(), first ? 1 : 0, kPipeBufferSize, &err);
-}
-
-void Wake(int fd) {
-  if (fd < 0) {
-    return;
+  void StartReader() {
+    reader = std::thread([this]() { ReadLoop(); });
   }
-  uint8_t one = 1;
-  ssize_t ignored = write(fd, &one, 1);
-  (void)ignored;
-}
 
-// 阻塞读一根命名管道，把数据追加进 rx 并唤醒 JS；EOF 或错误时置位退出。
-void ReadLoop(PipeConn* conn, int wake_write) {
-  std::vector<uint8_t> buf(kPipeBufferSize);
-  int64_t event = rose_nt_create_event_manual();
-  if (event == 0) {
-    return;
-  }
-  std::vector<uint8_t> ov(rose_nt_overlapped_size(), 0);
-  while (true) {
-    {
-      std::lock_guard<std::mutex> lk(conn->mu);
-      if (conn->closed) {
-        break;
-      }
-    }
-    uint32_t got = 0;
-    int pending = 0;
-    int eof = 0;
-    int cancelled = 0;
-    uint32_t err = 0;
-    int ok = rose_nt_read_file_async(conn->handle, buf.data(), kPipeBufferSize, event, ov.data(),
-                                     &got, &pending, &eof, &cancelled, &err);
-    if (ok == 0) {
-      break;
-    }
-    if (pending != 0) {
-      uint32_t transferred = 0;
-      int is_eof = 0;
-      int is_cancelled = 0;
-      uint32_t wait_err = 0;
-      // 传 0 作为取消事件：连接关闭时由 CancelIo 让等待返回。
-      if (rose_nt_wait_overlapped(conn->handle, ov.data(), event, 0, 0, &transferred, &is_eof,
-                                  &is_cancelled, &wait_err) == 0) {
-        break;
-      }
-      got = transferred;
-      eof = is_eof;
-    }
-    if (eof != 0 || got == 0) {
-      break;
-    }
-    {
-      std::lock_guard<std::mutex> lk(conn->mu);
-      conn->rx.append(reinterpret_cast<const char*>(buf.data()), got);
-    }
-    Wake(wake_write);
-  }
-  {
-    std::lock_guard<std::mutex> lk(conn->mu);
-    conn->eof = true;
-  }
-  Wake(wake_write);
-  rose_nt_close_handle(event);
-}
-
-void AcceptLoop(PipeListener* listener) {
-  bool first = true;
-  while (true) {
-    {
-      std::lock_guard<std::mutex> lk(listener->mu);
-      if (listener->closed) {
-        return;
-      }
-    }
-    int64_t handle = listener->pending_handle;
-    listener->pending_handle = -1;
-    if (handle < 0) {
-      handle = CreatePipeInstance(listener, first);
-      first = false;
-      if (handle < 0) {
-        return;
-      }
-    }
+  void ReadLoop() {
+    std::vector<uint8_t> buf(kPipeBufferSize);
     int64_t event = rose_nt_create_event_manual();
     if (event == 0) {
-      rose_nt_close_handle(handle);
+      MarkEof();
       return;
     }
     std::vector<uint8_t> ov(rose_nt_overlapped_size(), 0);
-    uint32_t err = 0;
-    int rc = rose_nt_connect_named_pipe(handle, event, ov.data(), &err);
-    if (rc < 0) {
-      rose_nt_close_handle(event);
-      rose_nt_close_handle(handle);
-      return;
-    }
-    if (rc == 0) {
-      uint32_t transferred = 0;
+    while (true) {
+      {
+        std::lock_guard<std::mutex> lk(rx_mu);
+        if (closed) {
+          break;
+        }
+      }
+      uint32_t got = 0;
+      int pending = 0;
       int is_eof = 0;
-      int is_cancelled = 0;
-      uint32_t wait_err = 0;
-      int ok = rose_nt_wait_overlapped(handle, ov.data(), event, listener->stop_event, 0,
-                                       &transferred, &is_eof, &is_cancelled, &wait_err);
-      rose_nt_close_handle(event);
+      int cancelled = 0;
+      uint32_t err = 0;
+      int ok = rose_nt_read_file_async(handle, buf.data(), kPipeBufferSize, event, ov.data(), &got,
+                                       &pending, &is_eof, &cancelled, &err);
       if (ok == 0) {
+        break;
+      }
+      if (pending != 0) {
+        uint32_t transferred = 0;
+        int wait_eof = 0;
+        int wait_cancelled = 0;
+        uint32_t wait_err = 0;
+        if (rose_nt_wait_overlapped(handle, ov.data(), event, 0, cancel_event, &transferred,
+                                    &wait_eof, &wait_cancelled, &wait_err) == 0) {
+          break;
+        }
+        got = transferred;
+        is_eof = wait_eof;
+      }
+      if (is_eof != 0 || got == 0) {
+        break;
+      }
+      {
+        std::lock_guard<std::mutex> lk(rx_mu);
+        rx.append(reinterpret_cast<const char*>(buf.data()), got);
+      }
+      wake->Wake();
+    }
+    rose_nt_close_handle(event);
+    MarkEof();
+  }
+
+  void MarkEof() {
+    {
+      std::lock_guard<std::mutex> lk(rx_mu);
+      eof = true;
+    }
+    if (wake) {
+      wake->Wake();
+    }
+  }
+
+  void Close() {
+    {
+      std::lock_guard<std::mutex> lk(rx_mu);
+      if (closed) {
+        return;
+      }
+      closed = true;
+      eof = true;
+    }
+    if (cancel_event != 0) {
+      rose_nt_set_event(cancel_event);
+    }
+    if (handle >= 0) {
+      rose_nt_cancel_io(handle, nullptr);
+    }
+    if (reader.joinable()) {
+      reader.join();
+    }
+    std::lock_guard<std::mutex> wlk(write_mu);
+    if (handle >= 0) {
+      rose_nt_disconnect_and_close_pipe(handle);
+      handle = -1;
+    }
+    if (cancel_event != 0) {
+      rose_nt_close_handle(cancel_event);
+      cancel_event = 0;
+    }
+  }
+
+  ~PipeConn() {
+    Close();
+  }
+};
+
+struct PipeServer {
+  std::string path;
+  int64_t stop_event = 0;
+  int64_t pending_handle = -1;
+  std::shared_ptr<WakePipe> wake;
+  std::mutex mu;
+  std::deque<std::unique_ptr<PipeConn>> accepted;
+  bool closed = false;
+  std::thread acceptor;
+
+  int64_t CreateInstance(bool first) {
+    auto wide = Utf8ToUtf16Z(path);
+    uint32_t err = 0;
+    return rose_nt_create_named_pipe(wide.data(), first ? 1 : 0, kPipeBufferSize, &err);
+  }
+
+  void AcceptLoop() {
+    bool first = false;
+    while (true) {
+      {
+        std::lock_guard<std::mutex> lk(mu);
+        if (closed) {
+          return;
+        }
+      }
+      int64_t handle = pending_handle;
+      pending_handle = -1;
+      if (handle < 0) {
+        handle = CreateInstance(first);
+        if (handle < 0) {
+          return;
+        }
+      }
+      int64_t event = rose_nt_create_event_manual();
+      if (event == 0) {
         rose_nt_close_handle(handle);
         return;
       }
-    } else {
-      rose_nt_close_handle(event);
-    }
+      std::vector<uint8_t> ov(rose_nt_overlapped_size(), 0);
+      uint32_t err = 0;
+      int rc = rose_nt_connect_named_pipe(handle, event, ov.data(), &err);
+      if (rc < 0) {
+        rose_nt_close_handle(event);
+        rose_nt_close_handle(handle);
+        return;
+      }
+      if (rc == 0) {
+        uint32_t transferred = 0;
+        int is_eof = 0;
+        int is_cancelled = 0;
+        uint32_t wait_err = 0;
+        int ok = rose_nt_wait_overlapped(handle, ov.data(), event, stop_event, 0, &transferred,
+                                         &is_eof, &is_cancelled, &wait_err);
+        rose_nt_close_handle(event);
+        if (ok == 0) {
+          rose_nt_close_handle(handle);
+          return;
+        }
+      } else {
+        rose_nt_close_handle(event);
+      }
 
-    auto conn = std::make_unique<PipeConn>();
-    conn->handle = handle;
-    int64_t id = 0;
-    {
-      std::lock_guard<std::mutex> lk(State().mu);
-      id = State().next_id++;
-      PipeConn* raw = conn.get();
-      conn->reader = std::thread([raw, wake = listener->wake_write]() { ReadLoop(raw, wake); });
-      State().conns[id] = std::move(conn);
+      auto conn = std::make_unique<PipeConn>();
+      conn->handle = handle;
+      conn->cancel_event = rose_nt_create_event_manual();
+      conn->wake = wake;
+      if (conn->cancel_event == 0) {
+        rose_nt_disconnect_and_close_pipe(handle);
+        conn->handle = -1;
+        continue;
+      }
+      conn->StartReader();
+      {
+        std::lock_guard<std::mutex> lk(mu);
+        if (closed) {
+          conn->Close();
+          return;
+        }
+        accepted.push_back(std::move(conn));
+      }
+      wake->Wake();
+      pending_handle = CreateInstance(false);
     }
-    {
-      std::lock_guard<std::mutex> lk(listener->mu);
-      listener->accepted.push_back(id);
-    }
-    Wake(listener->wake_write);
+  }
 
-    listener->pending_handle = CreatePipeInstance(listener, false);
+  void Close() {
+    {
+      std::lock_guard<std::mutex> lk(mu);
+      if (closed) {
+        return;
+      }
+      closed = true;
+    }
+    if (stop_event != 0) {
+      rose_nt_set_event(stop_event);
+    }
+    if (acceptor.joinable()) {
+      acceptor.join();
+    }
+    if (pending_handle >= 0) {
+      rose_nt_close_handle(pending_handle);
+      pending_handle = -1;
+    }
+    if (stop_event != 0) {
+      rose_nt_close_handle(stop_event);
+      stop_event = 0;
+    }
+    accepted.clear();
+    if (wake) {
+      wake->Close();
+    }
+  }
+
+  ~PipeServer() {
+    Close();
+  }
+};
+
+JSClassID g_server_class_id = 0;
+JSClassID g_socket_class_id = 0;
+
+void ServerFinalizer(JSRuntime*, JSValue val) {
+  auto* srv = static_cast<PipeServer*>(JS_GetOpaque(val, g_server_class_id));
+  if (srv != nullptr) {
+    delete srv;
+    JS_SetOpaque(val, nullptr);
   }
 }
 
-// listen(path) -> { handle, wakeFd }
-JSValue JsListen(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
+void SocketFinalizer(JSRuntime*, JSValue val) {
+  auto* conn = static_cast<PipeConn*>(JS_GetOpaque(val, g_socket_class_id));
+  if (conn != nullptr) {
+    delete conn;
+    JS_SetOpaque(val, nullptr);
+  }
+}
+
+const JSClassDef kServerClassDef = {"NamedPipeServer", ServerFinalizer, nullptr, nullptr, nullptr};
+const JSClassDef kSocketClassDef = {"NamedPipeSocket", SocketFinalizer, nullptr, nullptr, nullptr};
+
+JSValue WrapSocket(JSContext* ctx, std::unique_ptr<PipeConn> conn) {
+  JSValue obj = JS_NewObjectClass(ctx, g_socket_class_id);
+  if (JS_IsException(obj)) {
+    return JS_EXCEPTION;
+  }
+  JS_SetOpaque(obj, conn.release());
+  return obj;
+}
+
+// new NamedPipeServer(path)
+JSValue JsServerCtor(JSContext* ctx, JSValueConst new_target, int argc, JSValueConst* argv) {
   if (argc < 1) {
-    return JS_ThrowTypeError(ctx, "listen: path required");
+    return JS_ThrowTypeError(ctx, "NamedPipeServer: path required");
   }
   const char* path = JS_ToCString(ctx, argv[0]);
   if (path == nullptr) {
@@ -245,107 +384,127 @@ JSValue JsListen(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   }
   if (rose_nt_is_windows() == 0) {
     JS_FreeCString(ctx, path);
-    errno = ENOSYS;
-    return RoseThrowErrno(ctx, "npipe.listen");
+    return RoseThrowErrno(ctx, "NamedPipeServer", ENOSYS);
   }
-  int wake[2] = {-1, -1};
-  if (pipe(wake) != 0) {
+  int fds[2] = {-1, -1};
+  if (pipe(fds) != 0) {
+    int saved = errno;
     JS_FreeCString(ctx, path);
-    return RoseThrowErrno(ctx, "npipe.listen: pipe");
+    return RoseThrowErrno(ctx, "NamedPipeServer: pipe", saved);
   }
-  auto listener = std::make_unique<PipeListener>();
-  listener->path = path;
-  listener->wake_write = wake[1];
+  SetNonblockCloexec(fds[0]);
+  SetNonblockCloexec(fds[1]);
+
+  auto srv = std::make_unique<PipeServer>();
+  srv->path = path;
   JS_FreeCString(ctx, path);
-  listener->stop_event = rose_nt_create_event_manual();
-  if (listener->stop_event == 0) {
-    close(wake[0]);
-    close(wake[1]);
-    return JS_ThrowInternalError(ctx, "npipe.listen: CreateEvent failed");
+  srv->wake = std::make_shared<WakePipe>();
+  srv->wake->read_fd = fds[0];
+  srv->wake->write_fd = fds[1];
+  srv->stop_event = rose_nt_create_event_manual();
+  if (srv->stop_event == 0) {
+    return JS_ThrowInternalError(ctx, "NamedPipeServer: CreateEvent failed");
   }
-  listener->pending_handle = CreatePipeInstance(listener.get(), true);
-  if (listener->pending_handle < 0) {
-    rose_nt_close_handle(listener->stop_event);
-    close(wake[0]);
-    close(wake[1]);
-    return JS_ThrowInternalError(ctx, "npipe.listen: CreateNamedPipe failed");
+  srv->pending_handle = srv->CreateInstance(true);
+  if (srv->pending_handle < 0) {
+    return JS_ThrowInternalError(ctx, "NamedPipeServer: CreateNamedPipe failed");
   }
-  {
-    std::lock_guard<std::mutex> lk(State().mu);
-    State().listener = std::move(listener);
-    State().listener->acceptor = std::thread(AcceptLoop, State().listener.get());
+
+  JSValue proto = JS_GetPropertyStr(ctx, new_target, "prototype");
+  if (JS_IsException(proto)) {
+    return JS_EXCEPTION;
   }
-  JSValue out = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, out, "wakeFd", JS_NewInt32(ctx, wake[0]));
-  return out;
+  JSValue obj = JS_NewObjectProtoClass(ctx, proto, g_server_class_id);
+  JS_FreeValue(ctx, proto);
+  if (JS_IsException(obj)) {
+    return JS_EXCEPTION;
+  }
+  PipeServer* raw = srv.release();
+  raw->acceptor = std::thread([raw]() { raw->AcceptLoop(); });
+  JS_SetOpaque(obj, raw);
+  return obj;
 }
 
-// takeAccepted() -> number[]
-JSValue JsTakeAccepted(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-  std::deque<int64_t> taken;
+JSValue JsServerWakeFd(JSContext* ctx, JSValueConst this_val) {
+  auto* srv = static_cast<PipeServer*>(JS_GetOpaque2(ctx, this_val, g_server_class_id));
+  if (srv == nullptr || !srv->wake) {
+    return JS_NewInt32(ctx, -1);
+  }
+  std::lock_guard<std::mutex> lk(srv->wake->mu);
+  return JS_NewInt32(ctx, srv->wake->read_fd);
+}
+
+JSValue JsServerTakeAccepted(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+  auto* srv = static_cast<PipeServer*>(JS_GetOpaque2(ctx, this_val, g_server_class_id));
+  if (srv == nullptr) {
+    return JS_EXCEPTION;
+  }
+  std::deque<std::unique_ptr<PipeConn>> taken;
   {
-    std::lock_guard<std::mutex> lk(State().mu);
-    if (!State().listener) {
-      return JS_NewArray(ctx);
-    }
-    std::lock_guard<std::mutex> listener_lk(State().listener->mu);
-    taken.swap(State().listener->accepted);
+    std::lock_guard<std::mutex> lk(srv->mu);
+    taken.swap(srv->accepted);
   }
   JSValue array = JS_NewArray(ctx);
-  uint32_t index = 0;
-  for (int64_t id : taken) {
-    JS_SetPropertyUint32(ctx, array, index++, JS_NewInt64(ctx, id));
+  uint32_t idx = 0;
+  while (!taken.empty()) {
+    JSValue sock = WrapSocket(ctx, std::move(taken.front()));
+    taken.pop_front();
+    JS_SetPropertyUint32(ctx, array, idx++, sock);
   }
   return array;
 }
 
-PipeConn* ConnOf(int64_t id) {
-  auto it = State().conns.find(id);
-  return it == State().conns.end() ? nullptr : it->second.get();
+JSValue JsServerDrainWake(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+  auto* srv = static_cast<PipeServer*>(JS_GetOpaque2(ctx, this_val, g_server_class_id));
+  if (srv != nullptr && srv->wake) {
+    srv->wake->Drain();
+  }
+  return JS_UNDEFINED;
 }
 
-// read(id, maxBytes) -> ArrayBuffer | null
-JSValue JsRead(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  int64_t id = 0;
-  int32_t cap = 65536;
-  if (JS_ToInt64(ctx, &id, argv[0]) < 0) {
+JSValue JsServerClose(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+  auto* srv = static_cast<PipeServer*>(JS_GetOpaque2(ctx, this_val, g_server_class_id));
+  if (srv != nullptr) {
+    srv->Close();
+  }
+  return JS_UNDEFINED;
+}
+
+JSValue JsSocketRead(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+  auto* conn = static_cast<PipeConn*>(JS_GetOpaque2(ctx, this_val, g_socket_class_id));
+  if (conn == nullptr) {
     return JS_EXCEPTION;
   }
-  if (argc > 1) {
-    JS_ToInt32(ctx, &cap, argv[1]);
+  int32_t cap = static_cast<int32_t>(kPipeBufferSize);
+  if (argc > 0 && !JS_IsUndefined(argv[0]) && JS_ToInt32(ctx, &cap, argv[0]) < 0) {
+    return JS_EXCEPTION;
   }
-  std::lock_guard<std::mutex> lk(State().mu);
-  PipeConn* conn = ConnOf(id);
-  if (conn == nullptr) {
-    return JS_NULL;
+  if (cap <= 0) {
+    cap = static_cast<int32_t>(kPipeBufferSize);
   }
-  std::lock_guard<std::mutex> conn_lk(conn->mu);
+  std::lock_guard<std::mutex> lk(conn->rx_mu);
   if (conn->rx.empty()) {
-    return JS_NULL;
+    return conn->eof ? JS_NewUint8ArrayCopy(ctx, nullptr, 0) : JS_NULL;
   }
   size_t n = std::min<size_t>(conn->rx.size(), static_cast<size_t>(cap));
-  JSValue out = JS_NewArrayBufferCopy(ctx, reinterpret_cast<const uint8_t*>(conn->rx.data()), n);
+  JSValue out = JS_NewUint8ArrayCopy(ctx, reinterpret_cast<const uint8_t*>(conn->rx.data()), n);
   conn->rx.erase(0, n);
   return out;
 }
 
-// write(id, bytes) -> void（同步写完）
-JSValue JsWrite(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  int64_t id = 0;
-  if (JS_ToInt64(ctx, &id, argv[0]) < 0) {
+JSValue JsSocketWrite(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+  auto* conn = static_cast<PipeConn*>(JS_GetOpaque2(ctx, this_val, g_socket_class_id));
+  if (conn == nullptr || argc < 1) {
     return JS_EXCEPTION;
   }
   const uint8_t* data = nullptr;
   size_t len = 0;
-  if (!RoseBytes(ctx, argv[1], &data, &len)) {
+  if (!RoseBytes(ctx, argv[0], &data, &len)) {
     return JS_EXCEPTION;
   }
-  std::lock_guard<std::mutex> lk(State().mu);
-  PipeConn* conn = ConnOf(id);
-  if (conn == nullptr) {
-    return JS_ThrowInternalError(ctx, "npipe.write: unknown connection");
+  std::lock_guard<std::mutex> lk(conn->write_mu);
+  if (conn->handle < 0) {
+    return RoseThrowErrno(ctx, "npipe.write", EPIPE);
   }
   size_t written = 0;
   std::vector<uint8_t> ov(rose_nt_overlapped_size(), 0);
@@ -369,8 +528,8 @@ JSValue JsWrite(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
       int is_eof = 0;
       int is_cancelled = 0;
       uint32_t wait_err = 0;
-      if (rose_nt_wait_overlapped(conn->handle, ov.data(), event, 0, 0, &transferred, &is_eof,
-                                  &is_cancelled, &wait_err) == 0) {
+      if (rose_nt_wait_overlapped(conn->handle, ov.data(), event, 0, conn->cancel_event,
+                                  &transferred, &is_eof, &is_cancelled, &wait_err) == 0) {
         rose_nt_close_handle(event);
         return JS_ThrowInternalError(ctx, "npipe.write: WriteFile wait failed: %u", wait_err);
       }
@@ -382,65 +541,22 @@ JSValue JsWrite(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   return JS_UNDEFINED;
 }
 
-bool AtEof(int64_t id) {
-  std::lock_guard<std::mutex> lk(State().mu);
-  PipeConn* conn = ConnOf(id);
+JSValue JsSocketEof(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+  auto* conn = static_cast<PipeConn*>(JS_GetOpaque2(ctx, this_val, g_socket_class_id));
   if (conn == nullptr) {
-    return true;
+    return JS_NewBool(ctx, true);
   }
-  std::lock_guard<std::mutex> conn_lk(conn->mu);
-  return conn->eof && conn->rx.empty();
+  std::lock_guard<std::mutex> lk(conn->rx_mu);
+  return JS_NewBool(ctx, conn->eof && conn->rx.empty());
 }
 
-// eof(id) -> bool
-JSValue JsEof(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  int64_t id = 0;
-  if (JS_ToInt64(ctx, &id, argv[0]) < 0) {
-    return JS_EXCEPTION;
-  }
-  return JS_NewBool(ctx, AtEof(id));
-}
-
-// close(id) -> void
-JSValue JsClose(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  int64_t id = 0;
-  if (JS_ToInt64(ctx, &id, argv[0]) < 0) {
-    return JS_EXCEPTION;
-  }
-  std::unique_ptr<PipeConn> conn;
-  {
-    std::lock_guard<std::mutex> lk(State().mu);
-    auto it = State().conns.find(id);
-    if (it == State().conns.end()) {
-      return JS_UNDEFINED;
-    }
-    conn = std::move(it->second);
-    State().conns.erase(it);
-  }
-  {
-    std::lock_guard<std::mutex> lk(conn->mu);
-    conn->closed = true;
-  }
-  rose_nt_cancel_io(conn->handle, nullptr);
-  rose_nt_disconnect_and_close_pipe(conn->handle);
-  if (conn->reader.joinable()) {
-    conn->reader.join();
-  }
-  return JS_UNDEFINED;
-}
-
-// shutdownWrite(id)
-JSValue JsShutdownWrite(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-  (void)argc;
-  int64_t id = 0;
-  if (JS_ToInt64(ctx, &id, argv[0]) < 0) {
-    return JS_EXCEPTION;
-  }
-  std::lock_guard<std::mutex> lk(State().mu);
-  PipeConn* conn = ConnOf(id);
+JSValue JsSocketShutdownWrite(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+  auto* conn = static_cast<PipeConn*>(JS_GetOpaque2(ctx, this_val, g_socket_class_id));
   if (conn == nullptr) {
+    return JS_UNDEFINED;
+  }
+  std::lock_guard<std::mutex> lk(conn->write_mu);
+  if (conn->handle < 0) {
     return JS_UNDEFINED;
   }
   int64_t event = rose_nt_create_event_manual();
@@ -451,39 +567,74 @@ JSValue JsShutdownWrite(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
   uint32_t n = 0;
   int pending = 0;
   uint32_t err = 0;
+  // 消息模式命名管道以 0 字节消息表示写方向半关闭（与 go-winio 协议一致）。
   int ok = rose_nt_write_file_async(conn->handle, "", 0, event, ov.data(), &n, &pending, &err);
   if (ok != 0 && pending != 0) {
     uint32_t transferred = 0;
     int is_eof = 0;
     int is_cancelled = 0;
     uint32_t wait_err = 0;
-    rose_nt_wait_overlapped(conn->handle, ov.data(), event, 0, 0, &transferred, &is_eof,
-                            &is_cancelled, &wait_err);
+    rose_nt_wait_overlapped(conn->handle, ov.data(), event, 0, conn->cancel_event, &transferred,
+                            &is_eof, &is_cancelled, &wait_err);
   }
   rose_nt_close_handle(event);
   return JS_UNDEFINED;
 }
 
-struct NpipeExport {
-  const char* name;
-  JSCFunction* fn;
-  int argc;
+JSValue JsSocketClose(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+  auto* conn = static_cast<PipeConn*>(JS_GetOpaque2(ctx, this_val, g_socket_class_id));
+  if (conn != nullptr) {
+    conn->Close();
+  }
+  return JS_UNDEFINED;
+}
+
+const JSCFunctionListEntry kServerProtoFuncs[] = {
+    JS_CGETSET_DEF("wakeFd", JsServerWakeFd, nullptr),
+    JS_CFUNC_DEF("takeAccepted", 0, JsServerTakeAccepted),
+    JS_CFUNC_DEF("drainWake", 0, JsServerDrainWake),
+    JS_CFUNC_DEF("close", 0, JsServerClose),
 };
 
-const NpipeExport kNpipeExports[] = {
-    {"listen", JsListen, 1},
-    {"takeAccepted", JsTakeAccepted, 0},
-    {"read", JsRead, 2},
-    {"write", JsWrite, 2},
-    {"eof", JsEof, 1},
-    {"close", JsClose, 1},
-    {"shutdownWrite", JsShutdownWrite, 1},
+const JSCFunctionListEntry kSocketProtoFuncs[] = {
+    JS_CFUNC_DEF("read", 1, JsSocketRead),
+    JS_CFUNC_DEF("write", 1, JsSocketWrite),
+    JS_CFUNC_DEF("eof", 0, JsSocketEof),
+    JS_CFUNC_DEF("shutdownWrite", 0, JsSocketShutdownWrite),
+    JS_CFUNC_DEF("close", 0, JsSocketClose),
 };
 
 int NpipeInit(JSContext* ctx, JSModuleDef* m) {
-  for (const auto& entry : kNpipeExports) {
-    JS_SetModuleExport(ctx, m, entry.name, JS_NewCFunction(ctx, entry.fn, entry.name, entry.argc));
+  JSRuntime* rt = JS_GetRuntime(ctx);
+  if (g_server_class_id == 0) {
+    JS_NewClassID(rt, &g_server_class_id);
   }
+  if (!JS_IsRegisteredClass(rt, g_server_class_id)) {
+    JS_NewClass(rt, g_server_class_id, &kServerClassDef);
+  }
+  if (g_socket_class_id == 0) {
+    JS_NewClassID(rt, &g_socket_class_id);
+  }
+  if (!JS_IsRegisteredClass(rt, g_socket_class_id)) {
+    JS_NewClass(rt, g_socket_class_id, &kSocketClassDef);
+  }
+
+  JSValue sock_proto = JS_NewObject(ctx);
+  JS_SetPropertyFunctionList(
+      ctx, sock_proto, kSocketProtoFuncs,
+      static_cast<int>(sizeof(kSocketProtoFuncs) / sizeof(kSocketProtoFuncs[0])));
+  JS_SetClassProto(ctx, g_socket_class_id, sock_proto);
+
+  JSValue srv_proto = JS_NewObject(ctx);
+  JS_SetPropertyFunctionList(
+      ctx, srv_proto, kServerProtoFuncs,
+      static_cast<int>(sizeof(kServerProtoFuncs) / sizeof(kServerProtoFuncs[0])));
+  JS_SetClassProto(ctx, g_server_class_id, srv_proto);
+
+  JSValue srv_ctor =
+      JS_NewCFunction2(ctx, JsServerCtor, "NamedPipeServer", 1, JS_CFUNC_constructor, 0);
+  JS_SetConstructor(ctx, srv_ctor, srv_proto);
+  JS_SetModuleExport(ctx, m, "NamedPipeServer", srv_ctor);
   return 0;
 }
 
@@ -494,8 +645,6 @@ extern "C" JSModuleDef* rose_init_npipe(JSContext* ctx, const char* module_name)
   if (m == nullptr) {
     return nullptr;
   }
-  for (const auto& entry : kNpipeExports) {
-    JS_AddModuleExport(ctx, m, entry.name);
-  }
+  JS_AddModuleExport(ctx, m, "NamedPipeServer");
   return m;
 }

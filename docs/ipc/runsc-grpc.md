@@ -42,7 +42,7 @@ flowchart LR
 
 宿主 CLI 是 `rose`，设备容器运行时是它的二级命令 `runsc`。公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / port-forward / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。Docker API 由 `rose docker` 提供，不经下面的 gRPC 接入，见[容器引擎](../engine/overview.md#docker-api)。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
-参数分三层，经 CLI11 沿用 Go `flag` 兼容的终止与单/双横杠规则解析：`rose` 自己的全局选项（只有 `--device`）、`runsc` 的全局选项、各子命令的选项。`rose` 解析到第一个非选项参数就停止，把其余 argv 原样交给 `runsc`，因此 guest 程序自己的 `--device` 不受影响。`run`、`create` 与 `restore` 新建的容器 ID 与上游相同，只能由字母、数字和 `_+.-` 组成；带 `:` 的 ID 属于[容器引擎](../engine/overview.md)，其他命令可以用它查看引擎的容器。本项目增加 `--device` 选择 Android 设备：
+参数分三层，沿用 Go `flag` 兼容的终止与单/双横杠规则解析：`rose` 自己的全局选项（只有 `--device`）、`runsc` 的全局选项、各子命令的选项。`rose` 解析到第一个非选项参数就停止，把其余 argv 原样交给 `runsc`，因此 guest 程序自己的 `--device` 不受影响。`run`、`create` 与 `restore` 新建的容器 ID 与上游相同，只能由字母、数字和 `_+.-` 组成；带 `:` 的 ID 属于[容器引擎](../engine/overview.md)，其他命令可以用它查看引擎的容器。本项目增加 `--device` 选择 Android 设备：
 
 ```sh
 rose runsc spec --bundle ./bundle --rootfs /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh

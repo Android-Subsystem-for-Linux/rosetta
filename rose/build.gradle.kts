@@ -2,11 +2,9 @@ import com.github.rosetta.gradle.ApeLink
 import com.github.rosetta.gradle.CMakeBuild
 import com.github.rosetta.gradle.ClangFormat
 import com.github.rosetta.gradle.GitRevision
+import com.github.rosetta.gradle.NodeExec
+import com.github.rosetta.gradle.PnpmExec
 import com.github.rosetta.gradle.PrepareCosmocc
-import com.github.rosetta.gradle.PrepareVcpkg
-import com.github.rosetta.gradle.ProtocDescriptor
-import com.github.rosetta.gradle.VcpkgHostTools
-import java.io.File
 import java.util.Locale
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskProvider
@@ -17,43 +15,13 @@ plugins {
 }
 
 val repository = rootProject.layout.projectDirectory
-val cosmoccVersion = "4.0.2"
+val cosmoccVersion = libs.versions.cosmocc.get()
 val cosmoccSha256 = "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44"
+val pnpmPackage = "pnpm@12.22.0"
 
 val hostOs = providers.systemProperty("os.name").get().lowercase(Locale.ROOT)
-val hostArch = providers.systemProperty("os.arch").get().lowercase(Locale.ROOT)
-val isMac = hostOs.contains("mac")
-val isArm = hostArch in setOf("aarch64", "arm64")
 val isWindows = hostOs.contains("windows")
-
-// Windows 上 npm/tsc/protoc 插件是 .cmd 包装脚本、qjsc 是 .exe；Java 的 ProcessBuilder
-// 只按真实文件名启动进程，Unix 上的无扩展名脚本在这里不能复用。
-val npmExe = if (isWindows) "npm.cmd" else "npm"
-val nodeExe = if (isWindows) "node.exe" else "node"
-val tscExe = if (isWindows) "node_modules/.bin/tsc.cmd" else "node_modules/.bin/tsc"
-val tsPluginExe = if (isWindows) {
-    "node_modules/.bin/protoc-gen-ts.cmd"
-} else {
-    "node_modules/.bin/protoc-gen-ts"
-}
 val qjscExe = if (isWindows) "qjsc.exe" else "qjsc"
-
-// vcpkg 宿主 triplet 决定 qjsc 用哪个本地编译器构建；字节码格式与目标库同版本，可跨架构使用。
-val hostTriplet = when {
-    isMac && isArm -> "arm64-osx"
-    isMac -> "x64-osx"
-    isWindows -> "x64-windows"
-    isArm -> "arm64-linux"
-    else -> "x64-linux"
-}
-
-val protocClassifier = when {
-    isMac && isArm -> "osx-aarch_64"
-    isMac -> "osx-x86_64"
-    isWindows -> "windows-x86_64"
-    isArm -> "linux-aarch_64"
-    else -> "linux-x86_64"
-}
 
 val cosmoccDist = configurations.dependencyScope("cosmoccDist")
 val cosmoccArchive = configurations.resolvable("cosmoccArchive") {
@@ -67,25 +35,14 @@ val vcpkgRootStamp = configurations.resolvable("vcpkgRootStamp") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("vcpkg-root"))
 }
 
-val protocDist = configurations.dependencyScope("protocDist")
-val protocExe = configurations.resolvable("protocExe") {
-    extendsFrom(protocDist.get())
-    isTransitive = false
-}
-
-val protoWktDist = configurations.dependencyScope("protoWktDist")
-val protoWktJars = configurations.resolvable("protoWktJars") {
-    extendsFrom(protoWktDist.get())
-    isTransitive = false
-}
-
 dependencies {
-    cosmoccDist("cosmopolitan:cosmocc:$cosmoccVersion@zip")
+    cosmoccDist(libs.cosmocc) {
+        artifact {
+            type = "zip"
+            extension = "zip"
+        }
+    }
     vcpkgRootDep(project(":"))
-    protocDist(
-        "com.google.protobuf:protoc:${libs.versions.protobufJava.get()}:$protocClassifier@exe",
-    )
-    protoWktDist(libs.protobuf.java)
 }
 
 val prepareCosmocc = tasks.register<PrepareCosmocc>("prepareCosmocc") {
@@ -103,95 +60,100 @@ val writeRevision = tasks.register<GitRevision>("writeRevision") {
     revisionFile.set(roseRevisionFile)
 }
 
-val protocDescriptor = tasks.register<ProtocDescriptor>("protocDescriptor") {
+val pnpmInstall = tasks.register<PnpmExec>("pnpmInstall") {
     group = "build"
-    description = "Generate TypeScript protobuf classes from proto/src/main/proto."
-    dependsOn(npmInstall)
-    protocExecutable.from(protocExe)
-    wellKnownProtoJars.from(protoWktJars)
-    protoRoot.set(repository.dir("proto/src/main/proto"))
-    protoFiles.set(
-        listOf(
-            "rosetta/hosted/bindings.proto",
-            "rosetta/hosted/executor.proto",
-            "rosetta/hosted/stream.proto",
-            "rosetta/hosted/trace.proto",
-            "rosetta/runsc/runsc.proto",
-        ),
-    )
-    descriptorGoSource.set(
+    description = "Install the pinned TypeScript toolchain and runtime dependencies."
+    pnpm.set(pnpmPackage)
+    workingDir = layout.projectDirectory.asFile
+    args("install", "--frozen-lockfile")
+    inputs.files("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file("node_modules/.modules.yaml")
+}
+
+val generatedProtoDir = layout.buildDirectory.dir("generated/proto")
+val generateProto = tasks.register<NodeExec>("generateProto") {
+    group = "build"
+    description = "Generate TypeScript protobuf classes with buf and protoc-gen-ts."
+    dependsOn(pnpmInstall)
+    inputs.dir(repository.dir("proto/src/main/proto"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(repository.file("proto/buf.yaml"))
+        .withPathSensitivity(PathSensitivity.NONE)
+    inputs.file(
         repository.file(
             "3rdparty/gvisor/sandboxexec/proto/sandbox_options_go_proto/sandbox_options.pb.go",
         ),
-    )
-    descriptorGoConst.set("file_sandboxexec_proto_sandbox_options_proto_rawDesc")
-    descriptorProtoPath.set("sandboxexec/proto/sandbox_options.proto")
-    tsPlugin.set(layout.projectDirectory.file(tsPluginExe))
-    tsOut.set(layout.buildDirectory.dir("generated/proto"))
-}
-
-val npmInstall = tasks.register<Exec>("npmInstall") {
-    group = "build"
-    description = "Install the pinned TypeScript toolchain and runtime dependencies."
-    workingDir = layout.projectDirectory.asFile
-    commandLine(npmExe, "ci", "--no-audit", "--no-fund")
-    inputs.files("package.json", "package-lock.json").withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.dir("node_modules")
-}
-
-fun registerBundle(taskName: String, name: String, entry: String) = tasks.register<Exec>(taskName) {
-    group = "build"
-    description = "Bundle $entry into a single ESM file for qjsc."
-    dependsOn(protocDescriptor, writeRevision)
-    val output = layout.buildDirectory.file("ts/$name.js")
-    inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts") })
+    ).withPathSensitivity(PathSensitivity.NONE)
+    inputs.files("buf.gen.yaml", "scripts/gen-proto.mjs")
         .withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file("scripts/build.mjs").withPathSensitivity(PathSensitivity.NONE)
-    inputs.dir(protocDescriptor.flatMap { it.tsOut }).withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(roseRevisionFile).withPathSensitivity(PathSensitivity.NONE)
-    outputs.file(output)
+    outputs.dir(generatedProtoDir)
     workingDir = layout.projectDirectory.asFile
-    doFirst {
-        commandLine(
-            nodeExe,
-            "scripts/build.mjs",
-            "--entry",
-            entry,
-            "--out",
-            output.get().asFile.absolutePath,
-            "--revision-file",
-            roseRevisionFile.get().asFile.absolutePath,
-        )
-    }
+    args("scripts/gen-proto.mjs")
 }
+
+fun registerBundle(taskName: String, name: String, entry: String) =
+    tasks.register<NodeExec>(taskName) {
+        group = "build"
+        description = "Bundle $entry into a single ESM file for qjsc."
+        dependsOn(pnpmInstall, generateProto, writeRevision)
+        val output = layout.buildDirectory.file("ts/$name.js")
+        inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts") })
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.file("scripts/build.mjs").withPathSensitivity(PathSensitivity.NONE)
+        inputs.dir(generatedProtoDir).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.file(roseRevisionFile).withPathSensitivity(PathSensitivity.NONE)
+        outputs.file(output)
+        workingDir = layout.projectDirectory.asFile
+        doFirst {
+            setArgs(
+                listOf(
+                    "scripts/build.mjs",
+                    "--entry",
+                    entry,
+                    "--out",
+                    output.get().asFile.absolutePath,
+                    "--revision-file",
+                    roseRevisionFile.get().asFile.absolutePath,
+                ),
+            )
+        }
+    }
 
 val bundleMain = registerBundle("bundleMain", "main", "ts/main.ts")
 val bundleTests = registerBundle("bundleTests", "tests", "tests/run.ts")
 
-val installHostTools = tasks.register<VcpkgHostTools>("installHostTools") {
-    group = "build"
-    description = "Install the host qjsc used to compile TypeScript bundles."
-    vcpkgStamp.from(vcpkgRootStamp)
-    triplet.set(hostTriplet)
-    ports.set(listOf("quickjs-ng"))
-    binaryCache.set(
-        File(System.getProperty("user.home"), ".gradle/caches/rosetta-vcpkg/archives").absolutePath,
-    )
-    installRoot.set(layout.buildDirectory.dir("host-vcpkg"))
+val quickjsDir = repository.dir("3rdparty/quickjs-ng")
+val quickjsSources = fileTree(quickjsDir) {
+    include("CMakeLists.txt", "*.c", "*.h", "gen/*.c")
 }
 
-fun registerBytecode(taskName: String, name: String, bundle: TaskProvider<Exec>) =
+val buildHostQjsc = tasks.register<CMakeBuild>("buildHostQjsc") {
+    group = "build"
+    description = "Build the host qjsc bytecode compiler from 3rdparty/quickjs-ng."
+    sourceDirectory.set(quickjsDir)
+    buildDirectory.set(layout.buildDirectory.dir("cmake/host-quickjs"))
+    definitions.put("CMAKE_BUILD_TYPE", "Release")
+    definitions.put("QJS_BUILD_LIBC", "ON")
+    definitions.put("QJS_ENABLE_INSTALL", "OFF")
+    targets.add("qjsc")
+    inputs.files(quickjsSources).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file(layout.buildDirectory.file("cmake/host-quickjs/$qjscExe"))
+}
+
+fun registerBytecode(taskName: String, name: String, bundle: TaskProvider<NodeExec>) =
     tasks.register<Exec>(taskName) {
         group = "build"
         description = "Compile the $name bundle into a QuickJS bytecode C array."
-        dependsOn(bundle, installHostTools)
-        val qjsc = layout.buildDirectory.file("host-vcpkg/$hostTriplet/tools/quickjs-ng/$qjscExe")
+        dependsOn(bundle, buildHostQjsc)
+        val qjsc = layout.buildDirectory.file("cmake/host-quickjs/$qjscExe")
         val input = bundle.map { it.outputs.files.singleFile }
         val output = layout.buildDirectory.file("generated/bytecode/$name.c")
         inputs.file(input).withPathSensitivity(PathSensitivity.NONE)
         inputs.file(qjsc).withPathSensitivity(PathSensitivity.NONE)
         outputs.file(output)
         doFirst {
+            output.get().asFile.parentFile.mkdirs()
             commandLine(
                 qjsc.get().asFile.absolutePath,
                 "-m",
@@ -231,6 +193,7 @@ fun registerArchBuild(taskName: String, arch: String, triplet: String) =
         vcpkgOverlayTriplets.set(repository.dir("cmake/vcpkg/triplets"))
         cosmoccStamp.set(prepareCosmocc.flatMap { it.stampFile })
         definitions.put("CMAKE_BUILD_TYPE", "MinSizeRel")
+        definitions.put("ROSE_QUICKJS_DIR", quickjsDir.asFile.absolutePath)
         definitions.put(
             "ROSE_BUNDLE_SOURCE",
             compileBytecode.map { it.outputs.files.singleFile.absolutePath },
@@ -246,9 +209,11 @@ fun registerArchBuild(taskName: String, arch: String, triplet: String) =
             layout.buildDirectory.file("generated/bytecode/main.c"),
             layout.buildDirectory.file("generated/bytecode/tests.c"),
             roseNativeSources,
+            quickjsSources,
             layout.projectDirectory.file("CMakeLists.txt"),
             layout.projectDirectory.file("vcpkg.json"),
             repository.dir("cmake/vcpkg/toolchains").asFileTree,
+            repository.dir("cmake/vcpkg/triplets").asFileTree,
         ).withPathSensitivity(PathSensitivity.RELATIVE)
         outputs.files(
             layout.buildDirectory.file("cmake/$arch/rose.elf"),
@@ -291,13 +256,23 @@ val test = tasks.register<Exec>("test") {
     }
 }
 
-val typecheck = tasks.register<Exec>("typecheck") {
+val typecheck = tasks.register<NodeExec>("typecheck") {
     group = "verification"
     description = "Type-check the TypeScript layer with the pinned compiler."
-    dependsOn(npmInstall, protocDescriptor)
+    dependsOn(pnpmInstall, generateProto)
+    val stamp = layout.buildDirectory.file("typecheck.stamp")
     inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts", "tsconfig.json") })
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(generatedProtoDir).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file(stamp)
     workingDir = layout.projectDirectory.asFile
-    commandLine(tscExe, "--noEmit")
+    args("node_modules/typescript/bin/tsc", "--noEmit")
+    doLast {
+        stamp.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("ok\n")
+        }
+    }
 }
 
 val clangFormatCheck = tasks.register<ClangFormat>("clangFormatCheck") {

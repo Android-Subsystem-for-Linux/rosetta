@@ -40,3 +40,6 @@
 [submodule "3rdparty/tini"]
 	path = 3rdparty/tini
 	url = https://github.com/krallin/tini.git
+[submodule "3rdparty/quickjs-ng"]
+	path = 3rdparty/quickjs-ng
+	url = https://github.com/quickjs-ng/quickjs.git
