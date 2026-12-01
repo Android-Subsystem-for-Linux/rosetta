@@ -1,0 +1,245 @@
+/*
+ * UnixServerSocket.kt —— AF_UNIX 监听 socket(对标 java.net.ServerSocket;
+ * 自研 junixsocket 替代,对标 AFUNIXServerSocket)。
+ *
+ * 实现边界(逐条核对过 AOSP 源码,main 与 oreo-mr1 一致):
+ *
+ *  - LocalServerSocket 的 listen backlog 硬编码 50(LISTEN_BACKLOG),
+ *    无公开入口指定。Linux 重复 listen() 以后一次为准 → bind 时再
+ *    Os.listen(fd, backlog) 一次,实现真实 backlog。
+ *  - LocalServerSocket(fd) 不持有 fd(mFdCreatedInternally=false,
+ *    close 无效果);fd 由 LocalSocket.bind 创建并持有 → close 只关
+ *    LocalSocket 即可。又:LocalSocketImpl.getSockAddress() 从未实现
+ *    (返回 null),故本地地址只能在 bind 时自存。
+ *  - Os.accept 不感知 SO_RCVTIMEO:accept 前用 Os.poll(POLLIN)。
+ *    有界轮询还保证跨线程 close 后及时退出。
+ *  - accept 串行化(acceptLock):避免多线程并发 accept 时 poll→accept
+ *    之间的竞态(另一个线程抢走连接后本线程在 accept 上无限阻塞)。
+ *
+ * 注:FILESYSTEM 命名空间的 socket 文件在 close 后【不会】自动删除,
+ * 重新 bind 前需自行 unlink。
+ */
+package com.github.rosetta.uds
+
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import android.os.Process
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import java.io.FileDescriptor
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketAddress
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.nio.channels.ServerSocketChannel
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+class UnixServerSocket private constructor() : ServerSocket() {
+
+    companion object {
+        /** 与 LocalServerSocket 内部 LISTEN_BACKLOG 一致(AOSP 固定值)。 */
+        private const val DEFAULT_BACKLOG = 50
+
+        @JvmStatic
+        fun newInstance(): UnixServerSocket = UnixServerSocket()
+    }
+
+    /** first: bind 出的 fd 持有者;second: 监听者(同 fd,不持有)。 */
+    @Volatile
+    private var pair: Pair<LocalSocket, LocalServerSocket>? = null
+
+    @Volatile
+    private var local: UnixAddress? = null
+
+    @Volatile
+    private var bound = false
+
+    @Volatile
+    private var soTimeout = 0
+
+    @Volatile
+    private var receiveBufferSize: Int? = null
+
+    @Volatile
+    private var reuseAddress = false
+
+    private val closed = AtomicBoolean(false)
+    private val acceptLock = Any()
+
+    override fun bind(endpoint: SocketAddress?) = bind(endpoint, DEFAULT_BACKLOG)
+
+    override fun bind(endpoint: SocketAddress?, backlog: Int) {
+        if (endpoint == null) {
+            throw SocketException("AF_UNIX 无匿名 bind 语义(必须显式命名地址)")
+        }
+        if (endpoint !is UnixAddress) {
+            throw IllegalArgumentException("Unsupported address type: $endpoint")
+        }
+        if (closed.get()) throw SocketException("Socket is closed")
+        if (bound) throw SocketException("Socket is already bound")
+
+        val holder = LocalSocket()
+        try {
+            holder.bind(endpoint.address)
+            val fd = holder.fileDescriptor
+                ?: throw SocketException("bind 后无 fd")
+            // 内部 listen(50);Linux 重复 listen 以后一次为准 → 真实 backlog。
+            val server = LocalServerSocket(fd)
+            val effective = if (backlog <= 0) DEFAULT_BACKLOG else backlog
+            if (effective != DEFAULT_BACKLOG) {
+                fd.listen(effective)
+            }
+            // SO_RCVBUF 设在监听 socket 上,且逐个应用到 accept 产物(见 accept)。
+            receiveBufferSize?.let { holder.receiveBufferSize = it }
+            if (reuseAddress) fd.setSockOpt(OsConstants.SO_REUSEADDR, 1)
+            pair = holder to server
+            local = endpoint
+            bound = true
+        } catch (t: Throwable) {
+            runCatching { holder.close() }
+            throw t
+        }
+    }
+
+    override fun accept(): Socket {
+        val s = pair ?: throw SocketException("Socket is not bound")
+        if (closed.get()) throw SocketException("Socket is closed")
+        synchronized(acceptLock) {
+            val fd = s.first.fileDescriptor ?: throw SocketException("Socket is closed")
+            while (true) {
+                awaitReadable(fd)
+                val c = try {
+                    s.second.accept()
+                } catch (e: IOException) {
+                    if (closed.get()) throw SocketException("Socket is closed").also { it.initCause(e) }
+                    throw e
+                }
+                // 抽象 UDS 名字可被其他应用猜到；只接受本应用 UID。
+                val trusted = try {
+                    c.peerCredentials.uid == Process.myUid()
+                } catch (_: IOException) {
+                    false
+                }
+                if (!trusted) {
+                    runCatching { c.close() }
+                    continue
+                }
+                val accepted = UnixSocket.accepted(
+                    c, local ?: throw SocketException("Socket is not bound")
+                )
+                receiveBufferSize?.let { runCatching { accepted.receiveBufferSize = it } }
+                return accepted
+            }
+        }
+    }
+
+    /**
+     * SO_TIMEOUT = accept 超时:poll(POLLIN, timeout)。
+     * timeout=0 → 无限等待;close → poll 返回 POLLNVAL → SocketException。
+     */
+    private fun awaitReadable(fd: FileDescriptor) {
+        val timeout = soTimeout
+        val deadline = if (timeout > 0) {
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
+        } else 0L
+        val pollFd = StructPollfd().apply {
+            this.fd = fd
+            events = OsConstants.POLLIN.toShort()
+        }
+        val fds = arrayOf(pollFd)
+        while (true) {
+            if (closed.get()) throw SocketException("Socket is closed")
+            val waitMs = if (timeout > 0) {
+                val remain = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+                if (remain <= 0) throw SocketTimeoutException("Accept timed out")
+                remain.coerceIn(1, 100).toInt()
+            } else 100 // close() 跨线程关闭 fd 不保证立即唤醒 poll。
+            val n = try {
+                Os.poll(fds, waitMs)
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EINTR) continue // 信号打断:按剩余期限重试
+                if (closed.get()) {
+                    throw SocketException("Socket is closed").also { it.initCause(e) }
+                }
+                e.rethrowAsIOExceptionCompat()
+            }
+            if (n == 0) {
+                if (timeout > 0 && System.nanoTime() >= deadline) {
+                    throw SocketTimeoutException("Accept timed out")
+                }
+                continue
+            }
+            if (pollFd.revents.toInt() and OsConstants.POLLNVAL != 0) {
+                throw SocketException("Socket is closed")
+            }
+            // POLLIN/POLLERR/其他:交给紧随的 accept 得出真实结果。
+            return
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        // LocalServerSocket(fd) 不持有 fd,关 holder 即关监听 fd;
+        // 阻塞中的 accept 经 POLLNVAL/EBADF 感知。
+        pair?.first?.close()
+        pair = null
+    }
+
+    override fun isClosed(): Boolean = closed.get()
+
+    /** close 后保持 true(java.net.ServerSocket 语义)。 */
+    override fun isBound(): Boolean = bound
+
+    override fun getLocalSocketAddress(): SocketAddress? = local
+
+    // AF_UNIX 无 InetAddress/端口语义。
+    override fun getInetAddress(): InetAddress? = null
+    override fun getLocalPort(): Int = -1
+    override fun getChannel(): ServerSocketChannel? = null
+
+    override fun setSoTimeout(timeout: Int) {
+        if (timeout < 0) throw SocketException("timeout 不得为负: $timeout")
+        soTimeout = timeout
+    }
+
+    override fun getSoTimeout(): Int = soTimeout
+
+    /** 设于监听 socket,并逐个应用到 accept 产物。 */
+    override fun setReceiveBufferSize(size: Int) {
+        if (size <= 0) throw IllegalArgumentException("size 须为正: $size")
+        receiveBufferSize = size
+        pair?.first?.receiveBufferSize = size
+    }
+
+    override fun getReceiveBufferSize(): Int =
+        receiveBufferSize ?: pair?.first?.receiveBufferSize ?: 0
+
+    /** 真实 setsockopt,但 SO_REUSEADDR 对 AF_UNIX 无实际效果(内核忽略)。 */
+    override fun setReuseAddress(on: Boolean) {
+        reuseAddress = on
+        pair?.first?.fileDescriptor?.setSockOpt(
+            OsConstants.SO_REUSEADDR,
+            if (on) 1 else 0
+        )
+    }
+
+    override fun getReuseAddress(): Boolean = reuseAddress
+
+    override fun setPerformancePreferences(connectionTime: Int, latency: Int, bandwidth: Int) {
+        // 无底层对应:按通用 ServerSocket 实现惯例,存储即忽略。
+    }
+
+    /** 监听 fd(未绑定/已关闭为 null)。 */
+    val fileDescriptor: FileDescriptor?
+        get() = pair?.first?.fileDescriptor
+
+    override fun toString(): String =
+        "UnixServerSocket[addr=$local, closed=${closed.get()}]"
+
+}

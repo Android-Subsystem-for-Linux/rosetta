@@ -139,8 +139,8 @@ tasks.register("qualityCheck") {
     group = "verification"
     description = "Check Kotlin/Android, Go and Rust and run host tests; no device tests."
     dependsOn("ktlintCheck", rustLint, ":core:goLint", ":core:goTest", ":shim:cargoTest")
-    dependsOn(":app:lintDebug", ":core:lintDebug", ":proto:lintDebug")
-    dependsOn(":ksp:test", ":core:testDebugUnitTest", "deviceToolTest")
+    dependsOn(":app:lintDebug", ":core:lintDebug", ":proto:lintDebug", ":uds:lintDebug")
+    dependsOn(":ksp:test", ":core:testDebugUnitTest", ":uds:testDebugUnitTest", "deviceToolTest")
 }
 
 tasks.named("check") { dependsOn("qualityCheck") }
