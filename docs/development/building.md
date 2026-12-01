@@ -86,8 +86,9 @@ flowchart TB
     Buf --> GoApi["core/api"]
     GoApi --> Gomobile["gomobile bind<br/>core/build/gomobile/&lt;variant&gt;"]
     Proto --> JvmProto[":proto<br/>Java / gRPC Kotlin"]
-    Proto --> RoseProto[":rose:generateProtos<br/>C++ PB 生成"]
-    RoseProto --> RoseBuild[":rose:buildX64 / buildArm64<br/>cosmocc + vcpkg"]
+    Proto --> RoseProto[":rose:protocDescriptor<br/>TypeScript PB 生成"]
+    RoseProto --> RoseBundle[":rose:bundleMain / bytecodeMain<br/>esbuild + qjsc"]
+    RoseBundle --> RoseBuild[":rose:buildX64 / buildArm64<br/>cosmocc + vcpkg"]
     RoseBuild --> RoseApe[":rose:linkApe<br/>Fat APE rose"]
     RoseApe --> HostAssets[":core:stageHostAssets<br/>assets/host/rose"]
     Proto --> Prost["执行端 build.rs<br/>prost-build"]
@@ -117,7 +118,7 @@ flowchart TB
 | UniFFI | `shim/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc，在宿主上从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
-| rose | `rose/`、`cmake/vcpkg/` | `:rose:buildX64` 与 `:rose:buildArm64` 使用 `cosmocc` 与 vcpkg triplet（`x64-cosmo` / `arm64-cosmo`）静态构建 C++20 宿主 CLI 及测试 ELF，`:rose:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `rose/build/bin/rose` 并用 `pecheck` 校验，再经 `rosePayload` 交给 `:core:stageHostAssets` 打包为 `assets/host/rose` |
+| rose | `rose/`、`cmake/vcpkg/` | `:rose:buildX64` 与 `:rose:buildArm64` 使用 `cosmocc` 与 vcpkg triplet（`x64-cosmo` / `arm64-cosmo`）静态构建宿主 CLI 及测试 ELF（TypeScript 逻辑经 `esbuild` 打包、`qjsc` 编译为字节码后嵌入），`:rose:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `rose/build/bin/rose` 并用 `pecheck` 校验，再经 `rosePayload` 交给 `:core:stageHostAssets` 打包为 `assets/host/rose` |
 | assets | `core/assets/files` | 构建生成的运行资源：`mnt/mainfest.json` 清单与 `mnt/files/` 下的 `xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:buildTini` 经 `core/cmake/docker-init.cmake` 从 `3rdparty/tini` 静态构建）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
 
 ## 发布构建
@@ -144,7 +145,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 | 树外 Sentry 包的 `*_state_autogen.go` | `:core:generateStateify` | checkpoint/restore 的保存代码，由 `tools/stateify` 按 gVisor `go_library` 的分组规则生成；生成器固定在 `tools/stateify/go.mod` 的分支基线 |
 | `core/assets/files/` | `:core:stageRuntimeAssets` | 执行权限清单 `mnt/mainfest.json`、`mnt/files/sysroot/` 的 A64 glibc 运行库（`:sysroot:payload`）、`mnt/files/xta64/` 的 `boot` 与配置（`:xta64:payload`）、`mnt/files/docker/docker-init`（`:core:buildTini`） |
 | `app/build/generated/arcaneAssets/` | `:app:buildArcaneImage` | 内置 Arcane `linux/arm64` OCI 镜像 `rosetta/ui` 的镜像包（`ui-image.tar`）与清单（`ui-image.json`），随 APK assets 打包；tag 取 manifest 摘要前 12 位，镜像内容变了 tag 就变，App 启动时发现容器用的不是这个 tag 就导入新镜像、重建容器并删除旧镜像 |
-| `rose/build/generated/proto/` 与 `rose/build/bin/rose` | `:rose:generateProtos` / `:rose:linkApe` | `:rose` 的 C++ Protobuf 生成代码与单一跨平台 Fat APE 可执行文件 |
+| `rose/build/generated/proto/` 与 `rose/build/bin/rose` | `:rose:protocDescriptor` / `:rose:linkApe` | `:rose` 的 TypeScript 消息类生成物与单一跨平台 Fat APE 可执行文件 |
 | Cargo `OUT_DIR` 里的 `hosted_arm64.rs` | `shim/build.rs` | systrap 的 Go ABI 布局常量，由 `shim/tools/hosted-abi` 生成 |
 
 `shim/abi/src/lib.rs` 定义 `/dev/shim` 的执行接口。shim、xta64 与绑定生成器通过 Cargo 依赖 `shim-abi`，C 头文件与 Go 常量来自同一契约。systrap 副本里的 `*_state_autogen.go` 与 sighandler 二进制是上游 go 分支的生成文件，随副本提交，不由本仓库重新生成。其余构建输出位于各模块 `build/`、Cargo `target/` 等目录；生成代码不手改。入口见[Protobuf 生成](protobuf.md)与 [shim 工具](../../shim/tools/README.md)。

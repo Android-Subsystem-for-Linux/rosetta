@@ -8,12 +8,12 @@
 
 根任务 `:prepareVcpkg` 按固定 commit 与 SHA-256 缓存 vcpkg 注册表归档，并按宿主平台与 SHA-512 缓存单一预编译 `vcpkg-tool`（不依赖本机 Python 或手工安装 vcpkg；可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 Cosmopolitan triplets（`x64-cosmo`、`arm64-cosmo`）与工具链位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
 
-rose 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobufjs` 处理，schema 由 `:rose:protocDescriptor` 从 `proto/src/main/proto` 生成 `FileDescriptorSet`，`SandboxOptions` 的描述符从 `3rdparty/gvisor` 的 Go 生成物提取。因此仓库没有 overlay ports，也不需要在构建期为 cosmocc 的 `#undef __linux__` 打补丁。
+rose 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobuf-ts` 的静态消息类处理，`:rose:protocDescriptor` 用 `protoc-gen-ts` 从 `proto/src/main/proto` 生成 TypeScript 代码；`SandboxOptions` 的描述符从 `3rdparty/gvisor` 的 Go 生成物提取，经 `--descriptor_set_in` 送入同一次 protoc 调用。因此仓库没有 overlay ports，也不需要在构建期为 cosmocc 的 `#undef __linux__` 打补丁。
 
 | 模块 Manifest | 依赖库 | 用途 |
 |---|---|---|
 | `winsys/vcpkg.json` | `vulkan-headers` | 编译 MobileGlues 所需的 Vulkan 头文件 |
-| `rose/vcpkg.json` | `protobuf`、`abseil`、`nghttp2`、`cpp-httplib`、`nlohmann-json`、`mbedtls`、`re2`、`cli11`、`gtest` | `:rose` C++20 Fat APE 的协议、HTTP/2、HTTP/1.1、JSON、HMAC、正则、CLI 与宿主测试 |
+| `rose/vcpkg.json` | `quickjs-ng[libc]`、`nghttp2` | `:rose` Fat APE 的 QuickJS 运行时与 HTTP/2 绑定；协议、JSON、CLI 解析等由 TypeScript 层的 npm 依赖承担 |
 
 ## 子模块
 

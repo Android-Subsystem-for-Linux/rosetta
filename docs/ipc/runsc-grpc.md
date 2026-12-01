@@ -216,7 +216,7 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 | `core` 接入层 | Provider/manifest、会话/命令/stdio 类型；使用 core 现有 grpc-okhttp 依赖 |
 | `core` 管理层 | `ISupervisor` 与 `ISentry`；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
 | `proto` / `core/api` / `rose` 生成代码 | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio；Provider 引导直接使用 Bundle 键值 |
-| `rose/`（顶层 C++20 Fat APE 模块） | 设备运行时命令、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
+| `rose/`（宿主 CLI · QuickJS + TypeScript Fat APE） | 设备运行时命令、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |
 
 测试入口见[宿主 runsc 集成测试](../testing/overview.md#宿主-runsc-集成测试)，结果见[验收结果](../results/acceptance.md)。

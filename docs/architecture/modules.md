@@ -18,8 +18,8 @@ flowchart TB
     JVM --> K
     Proto --> GoPB["core/api · Go PB / gRPC 生成"]
     GoPB --> G
-    Proto --> RosePB["rose · C++ PB 生成"]
-    RosePB --> Rose["rose · C++20 Fat APE<br/>宿主 CLI（runsc / docker）"]
+    Proto --> RosePB["rose · TS PB 生成"]
+    RosePB --> Rose["rose · QuickJS + TS Fat APE<br/>宿主 CLI（runsc / docker）"]
     KSP["annotations / ksp<br/>Service 子类 + 索引 + manifest"] --> K
 ```
 
@@ -30,12 +30,12 @@ flowchart TB
 | `app/` | Kotlin | 应用界面与业务流程：内置 Arcane 容器镜像 `rosetta/ui`（由 `:app:buildArcaneImage` 从 `3rdparty/arcane` 构建）、通过 `ISupervisor`/`IEngine` 与 `docker.sock` 自动拉起名为 `rosetta-ui` 的容器（数据卷 `rosetta-ui-data`），并在全屏 GeckoView 中托管。网页桥是 APK 内置的 Gecko 扩展（`assets/bridge`），它的 content script 只在本机 Arcane 来源的主文档里提供 `window.rosettaBridge`，经原生端口完成[首屏交接](../design/splash-screen.md)、引擎配置与镜像源探测。GeckoRuntime 只在界面进程创建，Supervisor 与 Worker 进程不加载 Gecko；核心框架不感知 Arcane |
 | `uds/` | Kotlin | Android 库：基于 `LocalSocket` 的 AF_UNIX `java.net.Socket`/`ServerSocket` 与对应工厂。`UnixSocketFactory` 把 transport 给的 TCP 地址换成构造时指定的 socket，App 借它让 OkHttp 经 `docker.sock` 调用 Docker Engine API |
 | `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、RoseProvider、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（engine、sentry、executor）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝与[容器引擎](../engine/overview.md) |
-| `rose/` | C++20 | 宿主命令行工具：编译为单一跨平台（x86_64 + aarch64）Fat APE，提供 `rose runsc`（见 [runsc 接入](../ipc/runsc-grpc.md)）与 `rose docker`（见[容器引擎](../engine/overview.md#docker-api)），经 `rosePayload` 打包进 APK `assets/host/rose` |
+| `rose/` | TypeScript + C++20 | 宿主命令行工具：QuickJS-NG 执行 TypeScript 业务逻辑，C++ 只保留运行时、socket 原语与 nghttp2/命名管道绑定；编译为单一跨平台（x86_64 + aarch64）Fat APE，提供 `rose runsc`（见 [runsc 接入](../ipc/runsc-grpc.md)）与 `rose docker`（见[容器引擎](../engine/overview.md#docker-api)），经 `rosePayload` 打包进 APK `assets/host/rose` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |
 | `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，`:xta64` 把加载器、配置与许可证交给 core 的运行资源，公共 glibc 闭包由 `:sysroot` 提供，见 [xta64](../x64/xta64.md) |
 | `sysroot/` | Gradle 声明 | 公共 AArch64 运行期 sysroot（只有库，不含头文件）：一份固定 Debian glibc、动态加载器与 libgcc，连同许可证与摘要交给 core 的运行资源，guest 中位于 `/mnt/asl/sysroot/` |
-| `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，`:rose` 生成 C++ 代码，见 [Protobuf 生成](../development/protobuf.md) |
+| `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，`:rose` 生成 TypeScript 代码，见 [Protobuf 生成](../development/protobuf.md) |
 | `winsys/` | Rust + C/C++ | 可选的 Linux 客体窗口库与 Android 宿主渲染库，不在 APK 的依赖链上，见 [winsys](../graphics/winsys.md) |
 | `toolchains/` | Kotlin（Gradle） | 约定插件与任务类型：每类构建（Go、Cargo、CMake、pnpm、vcpkg、cosmocc/APE、clang-format、资源打包）只有一份实现，见[构建](../development/building.md#构建脚本的组织) |
 | `cmake/vcpkg/` | CMake | 仓库统一的 vcpkg triplets（`x64-cosmo`、`arm64-cosmo`）与工具链，服务未 fork 的 C/C++ 依赖 |
