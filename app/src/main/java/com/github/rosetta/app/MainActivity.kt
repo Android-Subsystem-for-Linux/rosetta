@@ -110,11 +110,32 @@ class MainActivity : ComponentActivity() {
         startBootstrap()
     }
 
-    /** Keeps the picture of the page as the app leaves; [onStart] covers the page with it. */
+    /**
+     * Captures the page as soon as the app loses the top resumed position: with shell transitions
+     * [onPause] and [onStop] arrive milliseconds apart after the transition ends, so a readback
+     * started in [onPause] is aborted when [onStop] destroys the surface and pauses the compositor.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (isTopResumedActivity) snapshot = null else capturePage()
+    }
+
+    /** API 26–28 equivalent of [onTopResumedActivityChanged], covering Android 9 recents gestures. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
+        if (hasFocus) snapshot = null else capturePage()
+    }
+
+    /** Fallback capture for pauses that do not lose top-resumed or window focus first, such as sleep. */
     override fun onPause() {
         super.onPause()
-        snapshot = null
-        if (launchScreen != null || restoreScreen != null) return
+        capturePage()
+    }
+
+    private fun capturePage() {
+        if (snapshot != null || launchScreen != null || restoreScreen != null) return
         snapshot = browser.view.capturePixels()
     }
 
@@ -124,11 +145,11 @@ class MainActivity : ComponentActivity() {
      */
     override fun onStart() {
         super.onStart()
-        val bitmap = snapshot ?: return
-        bitmap.runCatching {
+        val pending = snapshot ?: return
+        snapshot = null
+        pending.runCatching {
             poll(0)
         }.onSuccess {
-            snapshot = null
             cover(it)
         }.onFailure {
             Log.w(TAG, "Could not capture the page as the app left", it)
