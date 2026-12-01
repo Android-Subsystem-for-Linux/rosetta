@@ -40,6 +40,3 @@
 [submodule "3rdparty/tini"]
 	path = 3rdparty/tini
 	url = https://github.com/krallin/tini.git
-[submodule "3rdparty/vulkan-headers"]
-	path = 3rdparty/vulkan-headers
-	url = https://github.com/KhronosGroup/Vulkan-Headers.git

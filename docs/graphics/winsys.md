@@ -9,16 +9,19 @@ winsys 当前把**单个窗口**交给 X server。产品设计由容器显示系
 | GLX visual、配置、上下文及 drawable | Rust 将 GLX 操作映射到 MobileGlues 的 EGL 入口。XID 从 Xlib 持有的同一 XCB 连接分配。上报错误时持有 Xlib 的内部显示锁，Xlib 在调用应用错误处理器前释放该锁。启用线程的应用可以在上下文请求被拒后继续协商。[GLX 实现](../../winsys/src/glx.rs) · [Xlib 错误上报](../../winsys/src/glx/display.rs) |
 | EGL 的 X11 平台 | Rust 把 X11 screen 映射到原版 gfxstream 接受的默认 EGL display，把 XID 转成匹配版本的 guest native window。当前线程保留读写 surface 的窗口引用，直到解除绑定或退出。[EGL 平台层](../../winsys/platform/src/display.rs) |
 | 原生窗口、GPU 资源与同步 | Rust 负责分配、缓冲区队列、尺寸变化、fence 与 FD 生命周期。CXX 根据 Rust 声明及固定版本的 C++ 头文件生成调用胶合，直接链接原版 `libOpenglSystemCommon.so`。头文件提供 native window 和 hardware buffer 的两个构造适配。[Rust 资源管理](../../winsys/gfxstream/src/native.rs) · [CXX 接口](../../winsys/gfxstream/src/bridge.rs) · [构造适配](../../winsys/gfxstream/include/window.hpp) |
-| GL 语义与传输 | MobileGlues 来自子模块 `3rdparty/mobileglues`（组织 fork 的 `rosetta` 分支，上游基线 `97558a69`），多段源码转译合并后按一个字符串提交给 GLES。gfxstream 是原版子模块 `3rdparty/gfxstream`（`5c921810`），负责 GLES 编码、传输和 capset 选择；构建直接复制它的原版 guest 共享库。Vulkan 头文件取自原版子模块 `3rdparty/vulkan-headers`（`v1.3.275`）。[前端构建](../../winsys/native/sources.cmake) · [gfxstream 构建](../../winsys/native/gfxstream.cmake) |
+| GL 语义与传输 | MobileGlues 来自子模块 `3rdparty/mobileglues`（组织 fork 的 `rosetta` 分支，上游基线 `97558a69`），多段源码转译合并后按一个字符串提交给 GLES。gfxstream 是原版子模块 `3rdparty/gfxstream`（`5c921810`），负责 GLES 编码、传输和 capset 选择；构建直接复制它的原版 guest 共享库。Vulkan 头文件由 `winsys/vcpkg.json` 经 vcpkg（`vulkan-headers`）提供。[前端构建](../../winsys/native/sources.cmake) · [gfxstream 构建](../../winsys/native/gfxstream.cmake) |
 
 ## 构建与安装
 
-三个 Rust crate 都属于仓库根 Cargo workspace，共用根目录的 `Cargo.lock` 和构建 profile。C/C++ 源码依赖都是子模块，构建不联网下载源码；`git submodule update --init --recursive` 会一并取得 MobileGlues 自带的 glslang、SPIRV-Cross、xxhash 与 flat_hash_map。gfxstream 子模块直接作为 Bazel 工作区，便捷链接写到构建目录，不改动子模块。winsys 的 CMake 入口单独构建 Linux 客体库、测试程序和分发包。使用 Linux/glibc、仓库固定的 Rust、CMake 3.22.1 或更高版本、Bazel、libclang、X11/XCB 开发头文件，以及 Clang 18 或更新版本配套的 LLD 与 libc++。构建窗口测试还需要发行版的 OpenGL、GLX、EGL、GLES 开发包和 Xvfb/xauth。
+三个 Rust crate 都属于仓库根 Cargo workspace，共用根目录的 `Cargo.lock` 和构建 profile。fork 与完整源码树依赖位于 `3rdparty/` 子模块（`git submodule update --init --recursive` 会一并取得 MobileGlues 自带的 glslang、SPIRV-Cross、xxhash 与 flat_hash_map）；未 fork 的 Vulkan 头文件由 `winsys/vcpkg.json` 经根任务 `./gradlew :prepareVcpkg` 引导的 vcpkg 提供。gfxstream 子模块直接作为 Bazel 工作区，便捷链接写到构建目录，不改动子模块。winsys 的 CMake 入口单独构建 Linux 客体库、测试程序和分发包。使用 Linux/glibc、仓库固定的 Rust、CMake 3.22.1 或更高版本、Bazel、libclang、X11/XCB 开发头文件，以及 Clang 18 或更新版本配套的 LLD 与 libc++。构建窗口测试还需要发行版的 OpenGL、GLX、EGL、GLES 开发包和 Xvfb/xauth。
 
 工具链版本跟随 MobileGlues 上游：它按 C++20 编写，用 NDK r27（Clang 18、libc++ 18、LLD、ThinLTO）构建发布。更旧的工具链与上游的头文件依赖不一致：libc++ 18 的 `<vector>` 经格式化库的实现带入 `<array>`，libc++ 14 不会，`gl/texture.cpp` 因此在 Clang 14 上编译失败。CMake 在配置时拒绝 Clang 18 以下的编译器，并统一给 C++ 加 `-stdlib=libc++`、给链接加 `-fuse-ld=lld`；gfxstream 的窗口模块暴露 libc++ 类型，Rust 侧的 C++ 绑定沿用同一编译器。Ubuntu 24.04 的 `clang`、`lld`、`libc++-dev` 即为 18；Clang 18、19、20 均验证过 MobileGlues 的构建。CI 的窗口库作业固定 Clang 18，Bazel 为 8.4.2。
 
 ```sh
+./gradlew :prepareVcpkg
+vcpkg_root=$(sed -n 's/^root=//p' build/vcpkg/*.stamp)
 cmake -S winsys -B winsys/build/guest -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_TOOLCHAIN_FILE="$vcpkg_root/scripts/buildsystems/vcpkg.cmake" \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build winsys/build/guest --parallel
 cmake --install winsys/build/guest --prefix /opt/winsys

@@ -2,7 +2,16 @@
 
 [文档目录](../README.md) · [构建](building.md) · [gVisor 分支](../gvisor/fork.md) · [moby、buildkit、platforms、sys 与 arcane 分支](../engine/fork.md)
 
-**构建用到的第三方源码全部是 `3rdparty/` 下的 git 子模块，构建期不联网下载源码。打过补丁的依赖使用 `Android-Subsystem-for-Linux` 组织里的 fork，工作分支统一为 `rosetta`；没有补丁的直接引用原版上游。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定，xta64 的 Debian glibc 包在 Gradle 里固定版本与 SHA-256，它们不属于本页。
+**第三方依赖按性质分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、`:sysroot` 的 Debian ARM64 glibc、NDK）由 Gradle 固定版本与 SHA-256/SHA-512 缓存；打过补丁的组织 fork（`rosetta` 分支）以及包管理器未收录的完整上游源码树/构建脚本放在 `3rdparty/` 子模块。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定。
+
+## vcpkg（未 fork 的 C/C++ 库）
+
+根任务 `:prepareVcpkg` 按固定 commit 与 SHA-256 缓存 vcpkg 注册表归档，并按宿主平台与 SHA-512 缓存单一预编译 `vcpkg-tool`（不依赖本机 Python 或手工安装 vcpkg；可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 Cosmopolitan overlay triplets（`x64-cosmo`、`arm64-cosmo`）、工具链与最小 overlay ports 位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
+
+| 模块 Manifest | 依赖库 | 用途 |
+|---|---|---|
+| `winsys/vcpkg.json` | `vulkan-headers` | 编译 MobileGlues 所需的 Vulkan 头文件 |
+| `rose/vcpkg.json` | `protobuf`、`abseil`、`nghttp2`、`cpp-httplib`、`nlohmann-json`、`mbedtls`、`re2`、`cli11`、`gtest` | `:rose` C++20 Fat APE 的协议、HTTP/2、HTTP/1.1、JSON、HMAC、正则、CLI 与宿主测试 |
 
 ## 子模块
 
@@ -19,7 +28,6 @@
 | `corrosion` | corrosion-rs/corrosion | 原版 | `v0.6` | shim 的 CMake ↔ Cargo 集成 | — |
 | `tini` | krallin/tini | 原版 | `v0.19.0` | 静态构建 `docker-init` | — |
 | `gfxstream` | google/gfxstream | 原版 | `5c921810` | winsys 的 GLES 客户端与 Android 渲染库 | — |
-| `vulkan-headers` | KhronosGroup/Vulkan-Headers | 原版 | `v1.3.275` | 编译 MobileGlues | — |
 
 MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 

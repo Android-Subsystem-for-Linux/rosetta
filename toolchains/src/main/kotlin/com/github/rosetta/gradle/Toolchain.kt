@@ -30,6 +30,10 @@ abstract class Toolchain @Inject constructor(private val execOperations: ExecOpe
         val ndkVersion: Property<String>
         val cmakeVersion: Property<String>
         val minSdk: Property<String>
+        val gradleUserHome: Property<String>
+        val vcpkgDownloads: Property<String>
+        val vcpkgBinaryCache: Property<String>
+        val rootDir: Property<String>
     }
 
     val go: String by lazy { resolve("go") }
@@ -62,8 +66,51 @@ abstract class Toolchain @Inject constructor(private val execOperations: ExecOpe
 
     val minSdk: String get() = parameters.minSdk.get()
 
+    val rootDir: File get() = File(parameters.rootDir.get())
+
+    /** Shared vcpkg downloads cache outside any Gradle task output directory. */
+    val vcpkgDownloads: File
+        get() = parameters.vcpkgDownloads.orNull?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: File(parameters.gradleUserHome.get(), "caches/rosetta-vcpkg/downloads")
+
+    /** Shared vcpkg binary cache persisted across clean builds under Gradle user home. */
+    val vcpkgBinaryCache: File
+        get() = parameters.vcpkgBinaryCache.orNull?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: File(parameters.gradleUserHome.get(), "caches/rosetta-vcpkg/archives")
+
     /** The NDK clang for arm64 at the application's minimum API. */
     val androidClang: File get() = ndkBin.resolve("aarch64-linux-android$minSdk-clang")
+
+    /** The pinned clang-format shipped inside the Android NDK LLVM toolchain. */
+    val clangFormat: File by lazy {
+        val name = if (File.separatorChar == '\\') "clang-format.exe" else "clang-format"
+        ndkBin.resolve(name).also {
+            if (!it.canExecute()) throw GradleException("Android NDK 缺少 clang-format：$it")
+        }
+    }
+
+    /** Optional local cosmocc directory override (`cosmocc.dir` in `local.properties`). */
+    val cosmoccDir: File? by lazy {
+        parameters.localProperties.get()["cosmocc.dir"]?.takeIf { it.isNotBlank() }?.let { path ->
+            val directory = File(path)
+            if (!directory.resolve("bin/apelink").canExecute()) {
+                throw GradleException("cosmocc.dir 缺少可执行 bin/apelink：$path")
+            }
+            directory.absoluteFile
+        }
+    }
+
+    /** Optional local vcpkg root override (`vcpkg.root` in `local.properties`). */
+    val vcpkgRoot: File? by lazy {
+        parameters.localProperties.get()["vcpkg.root"]?.takeIf { it.isNotBlank() }?.let { path ->
+            val directory = File(path)
+            val executable = if (File.separatorChar == '\\') "vcpkg.exe" else "vcpkg"
+            if (!directory.resolve(executable).canExecute()) {
+                throw GradleException("vcpkg.root 缺少可执行 $executable：$path")
+            }
+            directory.absoluteFile
+        }
+    }
 
     /** What Cargo and the cc crate need to build for aarch64-linux-android. */
     val androidCargoEnvironment: Map<String, String> get() = mapOf(
@@ -145,6 +192,12 @@ abstract class Toolchain @Inject constructor(private val execOperations: ExecOpe
                 parameters.ndkVersion.set(providers.gradleProperty("ndkVersion"))
                 parameters.cmakeVersion.set(providers.gradleProperty("cmakeVersion"))
                 parameters.minSdk.set(providers.gradleProperty("androidMinSdk"))
+                parameters.gradleUserHome.set(project.gradle.gradleUserHomeDir.absolutePath)
+                parameters.vcpkgDownloads.set(providers.environmentVariable("VCPKG_DOWNLOADS"))
+                parameters.vcpkgBinaryCache.set(
+                    providers.environmentVariable("VCPKG_DEFAULT_BINARY_CACHE"),
+                )
+                parameters.rootDir.set(root.absolutePath)
             }
     }
 }

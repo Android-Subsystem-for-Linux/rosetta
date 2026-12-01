@@ -58,12 +58,19 @@ val xta64PayloadFiles = configurations.resolvable("xta64PayloadFiles") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("xta64-payload"))
 }
 
+val rosePayload = configurations.dependencyScope("rosePayload")
+val rosePayloadFiles = configurations.resolvable("rosePayloadFiles") {
+    extendsFrom(rosePayload.get())
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("rose-payload"))
+}
+
 dependencies {
     api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
     sysrootPayload(project(":sysroot")) // 公共 AArch64 glibc、动态加载器与 libgcc
     xta64Payload(project(":xta64")) // binfmt 的 x64 入口
+    rosePayload(project(":rose")) // 单一双架构 Fat APE 宿主 CLI
 
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
@@ -242,115 +249,28 @@ tasks.register<GoExec>("goFormat") {
     argumentProviders.add { listOf("-w") + goSources.files.map { it.absolutePath }.sorted() }
 }
 
-// The host CLI and its subcommands: rose, runsc and the Docker API forward.
-val hostCommands = listOf("./cmd/rose", "./cmd/internal/...")
-
 val goLint = tasks.register<GoLint>("goLint") {
     group = "verification"
-    description = "Check Go formatting and run golangci-lint for Android arm64 and the Mac."
+    description = "Check Go formatting and run golangci-lint for Android arm64."
     dependsOn(generateGoSources)
     sources.from(goSources)
     golangci.set(buildGolangci.map { goTools.get().file("golangci-lint") })
     config.set(repository.file(".golangci.yml"))
     moduleDirectory.set(layout.projectDirectory)
     searchDirectories.add(goTools.map { it.asFile.path })
-    hostPackages.set(hostCommands)
-}
-
-val goTest = tasks.register<GoExec>("goTest") {
-    group = "verification"
-    description = "Run the host tests of the Mac programs."
-    dependsOn(generateGoProto)
-    workingDir(layout.projectDirectory)
-    environment("CGO_ENABLED", "0")
-    args(listOf("test") + hostCommands)
-}
-
-/** 宿主 CLI 的发布矩阵：任务后缀、assets/host 目录、GOOS 与 GOARCH。 */
-data class RoseTarget(
-    val suffix: String,
-    val platform: String,
-    val goos: String,
-    val goarch: String,
-)
-
-val roseTargets = listOf(
-    RoseTarget("DarwinArm64", "darwin-arm64", "darwin", "arm64"),
-    RoseTarget("LinuxAmd64", "linux-amd64", "linux", "amd64"),
-    RoseTarget("WindowsAmd64", "windows-amd64", "windows", "amd64"),
-)
-
-// 每个 APK 都带全部发布产物，与构建机的操作系统和 CPU 架构无关。
-val roseBuilds = roseTargets.associate { target ->
-    target.platform to tasks.register<GoExec>("buildRose${target.suffix}") {
-        group = "build"
-        description = "Build rose for ${target.platform} into the APK host assets."
-        dependsOn(generateGoProto)
-        val binary = layout.buildDirectory.file("rose/${target.platform}/rose")
-        outputs.file(binary)
-        outputs.upToDateWhen { false }
-        workingDir(layout.projectDirectory)
-        environment("CGO_ENABLED", "0")
-        environment("GOOS", target.goos)
-        environment("GOARCH", target.goarch)
-        args(
-            "build",
-            "-trimpath",
-            "-buildvcs=auto",
-            "-ldflags",
-            "-s -w",
-            "-o",
-            binary.get().asFile,
-            "./cmd/rose",
-        )
-    }
 }
 
 val stageHostAssets = tasks.register<GeneratedDirectory>("stageHostAssets") {
     group = "build"
-    description = "Collect the rose binaries of the release matrix into assets/host."
+    description = "Stage the single Fat APE rose executable into assets/host/rose."
     outputDirectory.set(layout.buildDirectory.dir("generated/hostAssets"))
-    for (target in roseTargets) {
-        from(roseBuilds.getValue(target.platform)) { into("host/${target.platform}") }
+    from(rosePayloadFiles) {
+        into("host")
+        rename { "rose" }
     }
 }
 
-// 开发宿主对应的发布平台；矩阵之外的宿主只让 ./gradlew device 失败，不影响 APK 构建。
-val developmentPlatform = run {
-    val os = System.getProperty("os.name")
-    val arch = System.getProperty("os.arch")
-    val arm = arch == "aarch64" || arch == "arm64"
-    val intel = arch == "amd64" || arch == "x86_64"
-    when {
-        os.startsWith("Mac") && arm -> "darwin-arm64"
-        os.startsWith("Linux") && intel -> "linux-amd64"
-        os.startsWith("Windows") && intel -> "windows-amd64"
-        else -> null
-    }
-}
-
-// 开发用的 rose 就是本平台的发布产物，不另外编译同一程序。
-val buildRose: TaskProvider<out Task> = developmentPlatform?.let { platform ->
-    tasks.register<Sync>("buildRose") {
-        group = "build"
-        description = "Copy the rose of the development host to core/build/bin."
-        dependsOn(roseBuilds.getValue(platform))
-        from(layout.buildDirectory.file("rose/$platform/rose"))
-        into(layout.buildDirectory.dir("bin"))
-        rename { if (platform.startsWith("windows")) "rose.exe" else "rose" }
-    }
-} ?: tasks.register("buildRose") {
-    group = "build"
-    description = "Report that the development host is outside the release matrix."
-    doLast {
-        throw GradleException(
-            "开发宿主 ${System.getProperty("os.name")}/${System.getProperty("os.arch")}" +
-                " 不在发布矩阵内：darwin-arm64、linux-amd64、windows-amd64",
-        )
-    }
-}
-
-tasks.named("check") { dependsOn(goLint, goTest) }
+tasks.named("check") { dependsOn(goLint) }
 // Both APK and Go embed consume the staged tree, including source-set additions.
 android.sourceSets.getByName("main").assets.setSrcDirs(emptyList<File>())
 

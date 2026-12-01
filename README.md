@@ -10,13 +10,13 @@
 2. 打开 Rosetta。App 连接本机引擎，按需从 APK 导入内置的 Arcane 管理界面镜像，启动它并自动登录。已有同版本镜像时直接复用。首页列出的 `arcane` 就是提供当前管理界面的容器。[启动过程](docs/design/splash-screen.md)
 3. 在「镜像」中拉取自己的镜像，在「容器」中创建并打开容器。容器详情提供状态、日志和终端。从菜单可以进入 Compose 项目、数据卷和网络。点引擎状态栏的「Rosetta」可查看本机引擎信息、配置镜像源和诊断连通性。
 
-## 在 Mac 上使用 Docker
+## 在主机上使用 Docker
 
-连接启用了 USB 调试的手机，用 `adb devices` 查看序列号并将它赋给 `ANDROID_SERIAL`。在仓库根目录运行以下命令，让 `rose docker` 保持前台运行。它通过 adb 将手机的 Docker API 接到名为 `rosetta` 的 Docker context。
+连接启用了 USB 调试的手机，用 `adb devices` 查看序列号并将它赋给 `ANDROID_SERIAL`。在仓库根目录运行以下命令，让 `rose docker` 保持前台运行。`rose` 是单一跨平台（macOS / Linux / Windows，x86_64 + aarch64）Fat APE 可执行文件，通过 adb 将手机的 Docker API 接到名为 `rosetta` 的 Docker context。
 
 ```sh
-./gradlew :core:buildRose
-core/build/bin/rose docker
+./gradlew :rose:assemble
+rose/build/bin/rose docker
 ```
 
 另开一个终端。下面两条命令分别列出手机上的容器，并在手机上运行一个用完即删除的 Alpine 容器。

@@ -7,6 +7,7 @@
 | 文件 | 范围 |
 |---|---|
 | [core/AGENTS.md](core/AGENTS.md) | systrap 副本、进程与 Worker、资源、文件元数据、内存、Go 与 Kotlin |
+| [rose/AGENTS.md](rose/AGENTS.md) | 宿主 CLI（C++20 Fat APE）、vcpkg 依赖与宿主测试 |
 | [shim/AGENTS.md](shim/AGENTS.md) | 执行端 Rust、DBT 持久缓存 |
 | [xta64/AGENTS.md](xta64/AGENTS.md) | x64 兼容层与 Box64 |
 | [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 子模块与 fork：gVisor、Docker Engine 系列、只读上游 |
@@ -35,8 +36,8 @@
 ### 构建与依赖
 
 - 构建统一由 Gradle 与各语言自己的构建系统完成：构建系统能做的事不另写 sh/py 脚本，设备测试统一经 `./gradlew device` 运行。
-- 同一类构建只有一份实现：Go、Cargo、CMake、pnpm 的调用与产物打包的任务类型放在 `toolchains/`，模块脚本只写声明。每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖，不读别的组件目录里的文件当作输入。结构见[构建](docs/development/building.md#构建脚本的组织)。
-- 第三方源码依赖一律是 `3rdparty/` 下的子模块：打过补丁的用组织 fork 的 `rosetta` 分支，其余引用原版上游；构建期不按 URL 下载源码。清单与规则见[第三方依赖](docs/development/third-party.md)。
+- 同一类构建只有一份实现：Go、Cargo、CMake、pnpm、vcpkg、cosmocc/APE、clang-format 的调用与产物打包的任务类型放在 `toolchains/`，模块脚本只写声明。每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖，不读别的组件目录里的文件当作输入。结构见[构建](docs/development/building.md#构建脚本的组织)。
+- 第三方依赖分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、Debian glibc、NDK）由 Gradle 固定版本与 SHA-256 缓存；打过补丁的 fork（组织 `rosetta` 分支）以及包管理器未收录的完整上游源码树/构建脚本留在 `3rdparty/` 子模块，构建期不按任意 URL 下载源码。清单与规则见[第三方依赖](docs/development/third-party.md)。
 - 生成物由构建产生、不随源码提交，写在构建目录。只有 core 的 Go 生成物因 Go 包只能在模块内编译而写在源码旁，并在 `.gitignore` 里逐项列出。构建只读子模块，不在子模块里安装依赖、生成文件或打补丁。
 - 全新 clone 的首次构建与紧接着的第二次构建都必须成功，第二次不重做没有变化的工作，两次之后工作树（含子模块）保持干净。
 
@@ -96,7 +97,7 @@
 
 ## 4. 质量
 
-- `./gradlew qualityCheck --warning-mode fail`：Go 用 golangci-lint，Rust 用 rustfmt/Clippy，Kotlin 用 ktlint/Android Lint。
+- `./gradlew qualityCheck --warning-mode fail`：Go 用 golangci-lint，Rust 用 rustfmt/Clippy，Kotlin 用 ktlint/Android Lint，C/C++（`:rose`）用 NDK `clang-format`、`-Werror` 与 GoogleTest。
 - 手写源码与 Gradle Kotlin DSL 的编译警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `3rdparty` 不格式化、不手改。
 

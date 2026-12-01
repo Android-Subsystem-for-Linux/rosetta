@@ -1,5 +1,12 @@
 include(ExternalProject)
 
+find_package(VulkanHeaders CONFIG REQUIRED)
+get_target_property(vulkan_headers_include Vulkan::Headers INTERFACE_INCLUDE_DIRECTORIES)
+set(vulkan_headers_flags "")
+foreach(dir IN LISTS vulkan_headers_include)
+    string(APPEND vulkan_headers_flags " -I${dir}")
+endforeach()
+
 # MobileGlues 的 rosetta 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块。
 set(mobileglues "${winsys_third_party}/mobileglues")
 set(mg "${mobileglues}/MobileGlues-cpp")
@@ -8,10 +15,11 @@ set(mobileglues_so "${winsys_libdir}/libmobileglues.so")
 ExternalProject_Add(mobileglues-build SOURCE_DIR "${mg}" BINARY_DIR "${CMAKE_BINARY_DIR}/mobileglues"
     DOWNLOAD_COMMAND "" UPDATE_COMMAND "" INSTALL_COMMAND "" BUILD_ALWAYS ON
     CMAKE_ARGS "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-        "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS} -I${winsys_third_party}/vulkan-headers/include"
+        "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}${vulkan_headers_flags}"
         "-DCMAKE_EXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
         "-DCMAKE_SHARED_LINKER_FLAGS=${CMAKE_SHARED_LINKER_FLAGS} -Wl,--disable-new-dtags"
         "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}" "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+        "-DVCPKG_MANIFEST_MODE=OFF"
         "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON" "-DCMAKE_INSTALL_RPATH=$ORIGIN/winsys"
         "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${winsys_libdir}"
     BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target mobileglues

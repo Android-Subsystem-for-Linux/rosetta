@@ -35,6 +35,26 @@ dependencyResolutionManagement {
             metadataSources { artifact() }
             content { includeGroup("debian") }
         }
+        // Cosmopolitan 预编译 APE 交叉工具链，版本与 SHA-256 固定在 rose/build.gradle.kts。
+        ivy("https://github.com/jart/cosmopolitan/releases/download/") {
+            name = "cosmopolitanReleases"
+            patternLayout { artifact("[revision]/[artifact]-[revision].[ext]") }
+            metadataSources { artifact() }
+            content { includeGroup("cosmopolitan") }
+        }
+        // vcpkg 端口注册表归档与预编译宿主二进制，版本与校验和固定在根 build.gradle.kts。
+        ivy("https://github.com/microsoft/vcpkg/archive/") {
+            name = "vcpkgArchive"
+            patternLayout { artifact("[revision].[ext]") }
+            metadataSources { artifact() }
+            content { includeGroup("vcpkg") }
+        }
+        ivy("https://github.com/microsoft/vcpkg-tool/releases/download/") {
+            name = "vcpkgToolReleases"
+            patternLayout { artifact("[revision]/[artifact]") }
+            metadataSources { artifact() }
+            content { includeGroup("vcpkg-tool") }
+        }
     }
 }
 
@@ -49,3 +69,4 @@ include(":sysroot")
 include(":xta64")
 include(":winsys")
 include(":uds")
+include(":rose")

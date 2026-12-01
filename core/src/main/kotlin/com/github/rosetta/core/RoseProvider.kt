@@ -188,19 +188,18 @@ class RoseProvider : ContentProvider() {
         return IOUtils.openPipe(ByteArrayInputStream(result.toByteArray()))
     }
 
-    // Host binaries stay compressed in the APK, so they are read as a stream and
+    // The Fat APE host binary stays compressed in the APK, so it is read as a stream and
     // written into a fresh pipe: no cache, no shared offset, one open per download.
     private fun hostBinary(uri: Uri): ParcelFileDescriptor {
         val segments = uri.pathSegments
-        val platform = requireNotNull(segments.getOrNull(1)) { "非法下载路径: ${uri.path}" }
         require(
-            PLATFORM.matches(platform) && segments.size == 3 && segments[2] == HOST_BINARY &&
-                uri.path == "/$HOST/$platform/$HOST_BINARY" && uri.query == null &&
+            segments.size == 2 && segments[1] == HOST_BINARY &&
+                uri.path == "/$HOST/$HOST_BINARY" && uri.query == null &&
                 uri.fragment == null,
         ) {
             "非法下载路径: ${uri.path}"
         }
-        val path = "$HOST/$platform/$HOST_BINARY"
+        val path = "$HOST/$HOST_BINARY"
         val asset = try {
             application.assets.open(path)
         } catch (error: FileNotFoundException) {
@@ -291,7 +290,6 @@ class RoseProvider : ContentProvider() {
         private val RETRY_DELAY = 0.25.seconds
         private val RETRY_CODES =
             setOf(Status.Code.UNAVAILABLE, Status.Code.ABORTED, Status.Code.DEADLINE_EXCEEDED)
-        private val PLATFORM = Regex("[a-z0-9]+-[a-z0-9]+")
         private const val TAG = "RoseProvider"
         private const val SHELL_UID = 2000 // Process.SHELL_UID is unavailable on API26.
         private const val ATTACH = "attach"

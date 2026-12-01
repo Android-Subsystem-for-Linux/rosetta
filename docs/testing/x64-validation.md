@@ -31,7 +31,7 @@ flowchart TB
 
 ## 运行
 
-需要 CMake/CTest 3.22 及以上、adb 与已安装的产品 APK；宿主 CLI `rose` 由入口经 `:core:buildRose` 构建。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
+需要 CMake/CTest 3.22 及以上、adb 与已安装的产品 APK；宿主 CLI `rose` 由入口经 `:rose:assemble` 构建。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
 
 入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](overview.md#设备规则)），不修改电源策略。
 

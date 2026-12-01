@@ -43,8 +43,8 @@ cd rosetta
 adb -s "$DEVICE_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.rosetta.app
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
-./gradlew :core:buildRose
-rose=core/build/bin/rose
+./gradlew :rose:assemble
+rose=rose/build/bin/rose
 ```
 
 安装会重启应用并终止现有容器，先确认没有运行中的工作。首次安装后打开 App，使设备满足正常启动前台服务的条件。
@@ -57,15 +57,15 @@ Android 13 及以上在管理界面首次成功打开后介绍通知权限。点
 
 ### 直接下载宿主 CLI
 
-不构建仓库也能取得与设备上 APK 同版本的 `rose`。APK 的 `assets/host/` 带全部发布平台，平台目录为 `darwin-arm64`、`linux-amd64`、`windows-amd64`：
+不构建仓库也能取得与设备上 APK 同版本的 `rose`。APK 的 `assets/host/rose` 是单一跨平台（macOS / Linux / Windows，x86_64 + aarch64）Fat APE 可执行文件，不再区分系统与架构路径：
 
 ```sh
 adb -s "$DEVICE_SERIAL" shell -T content read \
-  --uri content://com.github.rosetta.app.rose/host/darwin-arm64/rose > rose.new
+  --uri content://com.github.rosetta.app.rose/host/rose > rose.new
 chmod +x rose.new && ./rose.new runsc --version
 ```
 
-`content read` 的退出码不能证明传输完整，非空也不排除中断。先写临时文件，核对长度或 SHA-256 后再替换本机的 `rose`。Windows 保存为 `rose.exe`，用 `cmd.exe /d /c "adb ... > rose.exe"` 重定向：保留 `shell -T`，不把 stderr 合进文件。每个 APK 都带全部平台，与构建机无关；资产的组织方式见[宿主工具资产](../runtime/assets.md#宿主工具资产)。
+`content read` 的退出码不能证明传输完整，非空也不排除中断。先写临时文件，核对长度或 SHA-256 后再替换本机的 `rose`。Windows 保存为 `rose.exe`，用 `cmd.exe /d /c "adb ... > rose.exe"` 重定向：保留 `shell -T`，不把 stderr 合进文件。资产的组织方式见[宿主工具资产](../runtime/assets.md#宿主工具资产)。
 
 ## 2. 在设备上准备 rootfs
 

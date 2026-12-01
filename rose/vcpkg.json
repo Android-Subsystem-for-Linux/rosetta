@@ -1,0 +1,17 @@
+{
+  "name": "rose",
+  "version": "0.1.0",
+  "dependencies": [
+    "protobuf",
+    "nghttp2",
+    {
+      "name": "cpp-httplib",
+      "default-features": false
+    },
+    "nlohmann-json",
+    "mbedtls",
+    "re2",
+    "cli11",
+    "gtest"
+  ]
+}

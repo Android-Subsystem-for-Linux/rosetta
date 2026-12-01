@@ -131,17 +131,15 @@ APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验�
 
 ## 宿主工具资产
 
-`assets/host/` 是与 `mnt/` 平级的宿主工具树，每个发布平台一个 `rose`：
+`assets/host/` 是与 `mnt/` 平级的宿主工具树，只包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件：
 
 ```text
 assets/host/
-├── darwin-arm64/rose
-├── linux-amd64/rose
-└── windows-amd64/rose
+└── rose
 ```
 
-`:core:buildRoseDarwinArm64`、`:core:buildRoseLinuxAmd64`、`:core:buildRoseWindowsAmd64` 交叉编译出这些二进制（`CGO_ENABLED=0`、`-trimpath`、`-ldflags "-s -w"`、`-buildvcs=auto`），`:core:stageHostAssets` 汇集到 `core/build/generated/hostAssets`，经 AGP 的生成 assets 目录进入 APK。每个 APK 都带全部平台，与构建机无关；`rose` 的 Windows 产物在 APK 内也叫 `rose`，下载后另存为 `rose.exe`。
+`:rose:buildX64` 与 `:rose:buildArm64` 经 Cosmopolitan Libc（`cosmocc`）和 vcpkg 静态编译两份架构 ELF，`:rose:linkApe` 使用 `apelink` 融合成单一 Fat APE `rose/build/bin/rose` 并经 `pecheck` 校验，再通过 `rosePayload` 交给 `:core:stageHostAssets`（`core/build/generated/hostAssets/host/rose`）进入 APK。同一份二进制可在 macOS、Linux 与 Windows（x86_64 与 aarch64）运行；Windows 上下载后另存为 `rose.exe`。
 
-这棵树不进入 `mnt/mainfest.json`、不进入 standalone 的 `go:embed`，也不会出现在 `/mnt/asl/`：`:core:stageRuntimeAssets` 只处理 guest 资源，宿主产物由独立任务生成。宿主二进制保持 ZIP 的默认压缩（Deflate，约为原大小的 59%），代价是 `AssetManager.openFd` 不可用。
+这棵树不进入 `mnt/mainfest.json`、不进入 standalone 的 `go:embed`，也不会出现在 `/mnt/asl/`：`:core:stageRuntimeAssets` 只处理 guest 资源，宿主产物由独立任务生成。宿主二进制保持 ZIP 的默认压缩（Deflate），代价是 `AssetManager.openFd` 不可用。
 
-`RoseProvider` 的 `/host/<platform>/rose` 用 `AssetManager.open` 读出流，再写入一个新管道，把读端交给调用方：每次下载独立开流，没有缓存 FD、没有暂存目录，也不需要共享 inode 或 mmap。管道不适合 seek，`content read` 只顺序读到 EOF，因此没有影响；读取端提前关闭时写入端收到 `EPIPE` 并结束。`/attach/<port>/<token>` 的接入回执用同一个管道机制，两条路径都不再使用 ProxyFD。
+`RoseProvider` 的 `/host/rose` 用 `AssetManager.open` 读出流，再写入一个新管道，把读端交给调用方：每次下载独立开流，没有缓存 FD、没有暂存目录，也不需要共享 inode 或 mmap。管道不适合 seek，`content read` 只顺序读到 EOF，因此没有影响；读取端提前关闭时写入端收到 `EPIPE` 并结束。`/attach/<port>/<token>` 的接入回执用同一个管道机制，两条路径都不再使用 ProxyFD。

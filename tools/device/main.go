@@ -34,7 +34,7 @@ var commands = map[string]command{
 	"box64":       {"the official Box64 tests through the installed APK and runsc", runBox64},
 	"box64-suite": {"the official Box64 tests of a manifest through hosted runs", runBox64Suite},
 	"go":          {"core Go package tests on the device", runGoTests},
-	"runsc":       {"Mac runsc integration tests against the installed APK", runRunscTests},
+	"runsc":       {"host rose/runsc integration tests against the installed APK", runRunscTests},
 	"instrument":  {"run a JUnit class or method from the installed Android test APK", runInstrumentation},
 	"probes":      {"build the tests/upstream guest instruction probes; no device", runUpstreamProbes},
 	"upstream":    {"the original gVisor syscall tests through the installed APK and runsc", runUpstream},
@@ -147,18 +147,27 @@ func (t *tool) path(name string) string {
 	return filepath.Join(t.root, name)
 }
 
-// cli is the host CLI that every device command runs through.
+// cli is the single Fat APE host CLI that every device command runs through.
 func (t *tool) cli() string {
-	name := "rose"
+	return filepath.Join(t.root, "rose/build/bin/rose")
+}
+
+// roseTests is the Fat APE host test runner carrying white-box Android callback/retry tests.
+func (t *tool) roseTests() string {
+	return filepath.Join(t.root, "rose/build/bin/rose-tests")
+}
+
+// apeArgv builds a cross-platform command line for a Fat APE executable without requiring binfmt_misc.
+func apeArgv(binary string, arguments ...string) []string {
 	if runtime.GOOS == "windows" {
-		name += ".exe"
+		return append([]string{binary}, arguments...)
 	}
-	return filepath.Join(t.root, "core/build/bin", name)
+	return append([]string{"/bin/sh", binary}, arguments...)
 }
 
 // runscArgv is the command line that runs one runsc command of a device.
 func runscArgv(cli, serial string, arguments ...string) []string {
-	return append([]string{cli, "--device", serial, "runsc"}, arguments...)
+	return apeArgv(cli, append([]string{"--device", serial, "runsc"}, arguments...)...)
 }
 
 // taskset prefixes a device command with the CPU mask when one is given.

@@ -25,7 +25,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 取窗口库的源码依赖
-        run: git submodule update --init --recursive --depth 1 3rdparty/mobileglues 3rdparty/gfxstream 3rdparty/vulkan-headers
+        run: git submodule update --init --recursive --depth 1 3rdparty/mobileglues 3rdparty/gfxstream
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: 准备固定版本的 vcpkg（vulkan-headers）
+        run: ./gradlew :prepareVcpkg --warning-mode fail
       # MobileGlues 上游以 NDK r27 构建，即 Clang 与 libc++ 18。
       - name: 安装窗口库开发依赖
         run: |
@@ -34,7 +40,10 @@ jobs:
             clang-18 lld-18 libclang-18-dev libc++-18-dev libc++abi-18-dev libx11-dev libxcb1-dev x11proto-dev
       - name: 构建 MobileGlues 并检查 GLX、EGL 和 gfxstream 窗口库
         run: |
+          vcpkg_root=$(sed -n 's/^root=//p' build/vcpkg/*.stamp)
           cmake -S winsys -B winsys/build/lint -G Ninja -DBUILD_TESTING=OFF \
+            -DCMAKE_TOOLCHAIN_FILE="$vcpkg_root/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_INSTALL_OPTIONS="--x-buildtrees-root=$PWD/winsys/build/lint/vcpkg-buildtrees;--x-packages-root=$PWD/winsys/build/lint/vcpkg-packages;--no-print-usage" \
             -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
           cmake --build winsys/build/lint --target mobileglues-build winsys-clippy
 
@@ -75,6 +84,7 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: |
             core/go.sum
+            tests/rose/go.sum
             tools/*/go.sum
             3rdparty/arcane/go.work.sum
             3rdparty/arcane/*/go.sum
@@ -118,5 +128,5 @@ jobs:
         if: runner.environment == 'github-hosted' && steps.go.outputs.cache-hit != 'true'
         run: |
           ./gradlew --stop
-          rm -rf -- target shim/.cxx core/build app/build/intermediates app/build/arcane "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
+          rm -rf -- target shim/.cxx core/build rose/build app/build/intermediates app/build/arcane "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
           df -h .

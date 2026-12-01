@@ -2,16 +2,18 @@
 
 [文档目录](../README.md) · [构建](building.md) · [原生边界](../ipc/native-bindings.md) · [术语表](../guide/glossary.md)
 
-Protobuf 用 schema（消息结构定义）约定跨语言数据，gRPC 用这些消息进行远程调用。协议源统一放在顶层 `proto/`；Go、JVM 与 Rust 从同一来源生成。普通方法参数和 JSON 的使用范围见[原生边界](../ipc/native-bindings.md)。
+Protobuf 用 schema（消息结构定义）约定跨语言数据，gRPC 用这些消息进行远程调用。协议源统一放在顶层 `proto/`；Go、JVM、C++（`:rose`）与 Rust 从同一来源生成。普通方法参数和 JSON 的使用范围见[原生边界](../ipc/native-bindings.md)。
 
 ```mermaid
 flowchart TB
     Proto["顶层 proto 模块<br/>src/main/proto/rosetta"] --> Buf["Buf / Go plugins"]
     Buf --> Go["core/api/rosetta<br/>Go PB / gRPC"]
-    Go --> Core["CLI / sentry"]
+    Go --> Core["sentry / engine"]
     Proto --> Gradle[":proto · Android library<br/>Protobuf Gradle plugin / protoc"]
     Gradle --> JVM["proto/build<br/>Java PB / gRPC Java / grpc-kotlin"]
     JVM --> Workers["workers · 角色 / AIDL<br/>RoseProvider 会话"]
+    Proto --> ProtocCpp[":rose:generateProtos<br/>protoc C++ + SandboxOptions 描述符"]
+    ProtocCpp --> Rose["rose · C++20 Fat APE CLI"]
     Proto --> Prost["执行端 build.rs<br/>prost-build / protoc-bin-vendored"]
     Prost --> Rust["Cargo OUT_DIR<br/>ExecutorBootstrap / ExecutorReady"]
     Rust --> Shim["shim"]
@@ -29,9 +31,11 @@ flowchart TB
 
 | schema | 消费端 / 职责 |
 |---|---|
-| runsc/runsc.proto | Go / JVM；RunscEdge 与 CLI 的 gRPC 双向流 |
-| hosted/bindings.proto | Go / JVM；Exec 参数、进程列表、ExecutorUsage、资源目录与容器状态，见 [Kotlin ↔ Go](../ipc/native-bindings.md#批量方法) |
+| runsc/runsc.proto | C++（`:rose`）/ JVM；RunscEdge 与宿主 CLI 的 gRPC 双向流 |
+| hosted/bindings.proto | Go / JVM / C++（`:rose`）；Exec 参数、进程列表、ExecutorUsage、资源目录与容器状态，见 [Kotlin ↔ Go](../ipc/native-bindings.md#批量方法) |
+| hosted/trace.proto | Go / JVM / C++（`:rose`）；gVisor seccheck 事件会话配置 |
 | hosted/executor.proto | Go / JVM / Rust；[引导配置与就绪结果](../ipc/executor-bootstrap.md) |
+| `sandboxexec/proto/sandbox_options.proto`（取自 `3rdparty/gvisor` 只读描述符） | C++（`:rose`）；`rose runsc sandboxexec --options` 的 textproto / 二进制解析 |
 
 Rust 仅生成 executor.proto：执行端的 build.rs 调用 prost-build，以 protoc-bin-vendored 提供当前主机编译器，输出 Cargo OUT_DIR。运行时使用 prost，不将 protoc 或生成工具放进 APK。Rust 纯宿主译码构建不依赖 Android 引导消息。Gradle、CMake、KSP 与产物目录保持现有接入，不额外扫描生成目录或手工登记 IDE 源码。
 

@@ -10,7 +10,6 @@ import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
-import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
@@ -19,7 +18,7 @@ import org.gradle.process.ExecOperations
 
 /**
  * Checks gofmt, then runs golangci-lint for android/arm64 (with and without the mobile assets
- * tag) and for the development host. golangci-lint keeps its own cache, so the task always runs.
+ * tag). golangci-lint keeps its own cache, so the task always runs.
  */
 abstract class GoLint : DefaultTask() {
     @get:Internal
@@ -40,10 +39,6 @@ abstract class GoLint : DefaultTask() {
     /** Directories searched before the toolchain PATH. */
     @get:Internal
     abstract val searchDirectories: ListProperty<String>
-
-    /** Packages of the programs that run on the development host. */
-    @get:Input
-    abstract val hostPackages: ListProperty<String>
 
     @get:Inject
     abstract val execOperations: ExecOperations
@@ -77,7 +72,6 @@ abstract class GoLint : DefaultTask() {
         )
         lint(tools, android, run + "./...")
         lint(tools, android, run + listOf("--build-tags", "rosetta_mobile_assets", "./..."))
-        lint(tools, mapOf("CGO_ENABLED" to "0"), run + hostPackages.get())
     }
 
     private fun lint(tools: Toolchain, target: Map<String, String>, command: List<String>) {

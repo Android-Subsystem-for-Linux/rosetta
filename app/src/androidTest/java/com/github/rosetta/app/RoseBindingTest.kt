@@ -139,7 +139,7 @@ class RoseBindingTest {
         }
     }
 
-    // The host tree holds CLI binaries, so nothing outside it may be addressed.
+    // The host tree holds the single Fat APE CLI binary, so only /host/rose may be addressed.
     @Test
     fun hostDownloadRejectsPathsOutsideTheHostTree() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
@@ -148,12 +148,22 @@ class RoseBindingTest {
             RoseProvider().also { it.attachInfo(app, ProviderInfo()) }
         }
         try {
+            val valid = Uri.Builder().scheme("content").authority(authority).path("/host/rose")
+                .build()
+            val header = ByteArray(6)
+            ParcelFileDescriptor.AutoCloseInputStream(provider.openFile(valid, "r")).use {
+                assertEquals(header.size, it.read(header))
+            }
+            assertEquals("MZqFpD", header.decodeToString())
+
             for (path in listOf(
                 "/host/../rose",
+                "/host/other",
+                "/host/rose/extra",
                 "/host/darwin-arm64",
-                "/host/darwin-arm64/other",
-                "/host/Darwin-arm64/rose",
-                "/host/darwin-arm64/rose/extra",
+                "/host/darwin-arm64/rose",
+                "/host/linux-amd64/rose",
+                "/host/windows-amd64/rose",
             )) {
                 val uri = Uri.Builder().scheme("content").authority(authority).path(path).build()
                 val failure = runCatching { provider.openFile(uri, "r") }.exceptionOrNull()

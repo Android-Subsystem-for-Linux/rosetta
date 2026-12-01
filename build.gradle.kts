@@ -1,5 +1,7 @@
 import com.github.rosetta.gradle.CargoExec
 import com.github.rosetta.gradle.GoExec
+import com.github.rosetta.gradle.PrepareVcpkg
+import java.util.Locale
 
 plugins {
     base
@@ -16,8 +18,67 @@ val ktlint = configurations.create("ktlint") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
     attributes.attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.SHADOWED))
 }
+
+val vcpkgCommit = "ed403b337098c6dab8fbdf4dfdba9ec89612eb27"
+val vcpkgArchiveSha256 = "694134493f6a6776ee1569f84c1d8919c7f2d180a261d9555a0bbb918d0a1457"
+val vcpkgToolRelease = "2026-11-30"
+val hostOs = providers.systemProperty("os.name").get().lowercase(Locale.ROOT)
+val hostArch = providers.systemProperty("os.arch").get().lowercase(Locale.ROOT)
+val (vcpkgToolArtifact, vcpkgToolSha512) = when {
+    hostOs.contains("mac") ->
+        "vcpkg-macos" to
+            "ff607d31c90df66b79bed3c53eeb77caa414a6e3de56b64440dc179c85cdf8ef2811fecb4869165aaf41474b0ff634c1c1dde4e421fa96d2d907939a3ac40228"
+
+    hostOs.contains("linux") && hostArch in setOf("amd64", "x86_64") ->
+        "vcpkg-glibc" to
+            "2f108926a18c0c91950c16a1a1544fa17e712849f49af08fe9b98eb19402b8462cd8d9e4ec8c61cc54365860f6d68bc71493cdfc04229616f04982b3e9b7cd6"
+
+    hostOs.contains("linux") && hostArch in setOf("aarch64", "arm64") ->
+        "vcpkg-glibc-arm64" to
+            "b9c6b6e99a08d52384e2476a6b0cf423448b18af940229ae404c573681f0891b71eeb95e4aa9275e8a8e8b70cf003247424c8f1320ff80dc1fa35aa0cc464a26"
+
+    hostOs.contains("windows") && hostArch in setOf("amd64", "x86_64") ->
+        "vcpkg.exe" to
+            "d67bd2bdc929f9b66a10c8ff0c97b0703d6a10aa221999eadea5ff73e92822877c4643a421183497dcc45d7927327f7d62cbae93194ab32f5705107b04714d4"
+
+    hostOs.contains("windows") && hostArch in setOf("aarch64", "arm64") ->
+        "vcpkg-arm64.exe" to
+            "295cbacb665f1699b1d71dbba7073e46b50ed935b028643327667469bffc5e476e47d291a952948c841a31f045089b89b8cce9f91f77561a7459e31f3445c095"
+
+    else -> throw GradleException("不支持的 vcpkg 宿主平台：$hostOs/$hostArch")
+}
+
+val vcpkgRegistryDist = configurations.dependencyScope("vcpkgRegistryDist")
+val vcpkgRegistryArchive = configurations.resolvable("vcpkgRegistryArchive") {
+    extendsFrom(vcpkgRegistryDist.get())
+    isTransitive = false
+}
+val vcpkgToolDist = configurations.dependencyScope("vcpkgToolDist")
+val vcpkgToolBinary = configurations.resolvable("vcpkgToolBinary") {
+    extendsFrom(vcpkgToolDist.get())
+    isTransitive = false
+}
+
 dependencies {
     ktlint(libs.ktlint.cli) { isTransitive = false }
+    vcpkgRegistryDist("vcpkg:registry:$vcpkgCommit@tar.gz")
+    vcpkgToolDist("vcpkg-tool:$vcpkgToolArtifact:$vcpkgToolRelease@bin")
+}
+
+val prepareVcpkg = tasks.register<PrepareVcpkg>("prepareVcpkg") {
+    group = "build"
+    description = "Verify and unpack the pinned vcpkg registry and host binary."
+    registryArchive.from(vcpkgRegistryArchive)
+    registrySha256.set(vcpkgArchiveSha256)
+    toolBinary.from(vcpkgToolBinary)
+    toolSha512.set(vcpkgToolSha512)
+    outputDirectory.set(layout.buildDirectory.dir("vcpkg/$vcpkgCommit"))
+    stampFile.set(layout.buildDirectory.file("vcpkg/$vcpkgCommit.stamp"))
+}
+
+configurations.consumable("vcpkgRoot") {
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("vcpkg-root"))
+    outgoing.artifact(prepareVcpkg.flatMap { it.stampFile })
 }
 
 val kotlinSources = fileTree(rootDir) {
@@ -104,7 +165,7 @@ val rustFormat = tasks.register("rustFormat") {
 tasks.register<GoExec>("device") {
     group = "verification"
     description = "Run a device test: ./gradlew device --args='COMMAND [flags]'."
-    dependsOn(":core:generateGoSources", ":core:buildRose")
+    dependsOn(":core:generateGoSources", ":rose:assemble", ":rose:linkTestApe")
     workingDir = file("tools/device")
     args("run", ".")
     doFirst {
@@ -122,6 +183,14 @@ tasks.register<GoExec>("deviceToolTest") {
     args("test", "./...")
 }
 
+tasks.register<GoExec>("roseIntegrationTestCompile") {
+    group = "verification"
+    description = "Compile and run host-skippable checks for tests/rose."
+    workingDir = file("tests/rose")
+    environment("CGO_ENABLED", "0")
+    args("test", "-count=1", "./...")
+}
+
 tasks.register<GoExec>("systrapSync") {
     group = "gvisor"
     description = "Audit or merge the systrap copy: --args='diff | merge OLD NEW'."
@@ -131,16 +200,21 @@ tasks.register<GoExec>("systrapSync") {
 
 tasks.register("qualityFormat") {
     group = "formatting"
-    description = "Format handwritten Kotlin, Gradle scripts, Go and Rust sources."
-    dependsOn("ktlintFormat", ":core:goFormat", rustFormat)
+    description = "Format handwritten Kotlin, Gradle scripts, Go, Rust and C/C++ sources."
+    dependsOn("ktlintFormat", ":core:goFormat", rustFormat, ":rose:clangFormat")
 }
 
 tasks.register("qualityCheck") {
     group = "verification"
-    description = "Check Kotlin/Android, Go and Rust and run host tests; no device tests."
-    dependsOn("ktlintCheck", rustLint, ":core:goLint", ":core:goTest", ":shim:cargoTest")
+    description = "Check Kotlin/Android, Go, Rust and C/C++ and run host tests; no device tests."
+    dependsOn("ktlintCheck", rustLint, ":core:goLint", ":rose:check", ":shim:cargoTest")
     dependsOn(":app:lintDebug", ":core:lintDebug", ":proto:lintDebug", ":uds:lintDebug")
-    dependsOn(":ksp:test", ":core:testDebugUnitTest", "deviceToolTest")
+    dependsOn(
+        ":ksp:test",
+        ":core:testDebugUnitTest",
+        "deviceToolTest",
+        "roseIntegrationTestCompile",
+    )
 }
 
 tasks.named("check") { dependsOn("qualityCheck") }
