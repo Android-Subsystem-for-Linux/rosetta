@@ -76,7 +76,7 @@ GeckoView 的 Surface 随窗口进入后台而销毁，回到前台后要等 Gec
 
 | 时机 | 行为 |
 |---|---|
-| 离开前台 | 页面已交接且没有遮罩时，在 API 29+ 失去顶层活动位置（`onTopResumedActivityChanged(false)`）或 API 26–28 失去窗口焦点（`onWindowFocusChanged(false)`）时即用 `GeckoView.capturePixels()` 截取页面，`onPause` 兜底；取消离开或回到前台时丢弃未消费的截图。Shell Transitions 与 Android 9 手势过渡下 `onPause` 与 `onStop` 紧邻到达，等到 `onPause` 才发起异步读回会被 `onStop` 销毁 Surface 并暂停合成器中断 |
+| 离开前台 | 页面已交接且没有遮罩时，在 API 29+ 失去顶层活动位置（`onTopResumedActivityChanged(false)`）或 API 26–28 失去窗口焦点（`onWindowFocusChanged(false)`）时即用 `GeckoView.capturePixels()` 截取页面并在后台线程高斯模糊（API 31+ 用 `HardwareRenderer` + `RenderNode` + `RenderEffect`，API 26–30 用 `RenderScript`），`onPause` 兜底；取消离开或回到前台时丢弃未消费的截图。Shell Transitions 与 Android 9 手势过渡下 `onPause` 与 `onStop` 紧邻到达，等到 `onPause` 才发起异步读回会被 `onStop` 销毁 Surface 并暂停合成器中断 |
 | 回到前台（`onStart`） | 有截图就铺在页面上方。截图尺寸与窗口不符时改用页面底色。遮罩期间触摸不交给页面，返回键不在页面内后退 |
 | 内容进程已被回收 | 新会话恢复页面；没有截图（前台被回收、截图失败）时以页面底色遮罩开始 |
 | 300 ms 内重新绘制 | 遮罩 120 ms 淡出，与系统快照衔接时看不出切换 |

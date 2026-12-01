@@ -254,7 +254,7 @@ internal class RunscSession(
         try {
             suspendCancellableCoroutine<Unit> { wait ->
                 // A half-close leaves input readable at EOF. Wait for a hangup or error.
-                IOUtils.addFdEventListener(
+                IOUtils.queue.addOnFileDescriptorEventListener(
                     fd,
                     OnFileDescriptorEventListener.EVENT_ERROR,
                 ) { _, _ ->
@@ -263,7 +263,7 @@ internal class RunscSession(
                 }
             }
         } finally {
-            IOUtils.removeFdEventListener(fd)
+            IOUtils.queue.removeOnFileDescriptorEventListener(fd)
         }
     }
 

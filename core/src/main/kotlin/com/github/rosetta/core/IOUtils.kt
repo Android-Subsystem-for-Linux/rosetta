@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.ProxyFileDescriptorCallback
@@ -14,7 +13,6 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
-import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
@@ -26,8 +24,8 @@ import kotlinx.coroutines.launch
 @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
 object IOUtils {
     private const val TAG = "IOUtils"
-    private const val PIPE_BUFFER_BYTES = 64 * 1024
-    private val workerHandler by lazy {
+
+    val handler by lazy {
         runCatching {
             Class.forName("android.app.QueuedWork")
                 .getDeclaredMethod("getHandler")
@@ -46,21 +44,11 @@ object IOUtils {
         }.let { Handler(it) }
     }
 
-    fun addFdEventListener(
-        fd: FileDescriptor,
-        events: Int,
-        listener: OnFileDescriptorEventListener,
-    ) {
-        workerHandler.looper.queue.addOnFileDescriptorEventListener(
-            fd,
-            events,
-            listener,
-        )
-    }
+    val looper
+        get() = handler.looper
 
-    fun removeFdEventListener(fd: FileDescriptor) {
-        workerHandler.looper.queue.removeOnFileDescriptorEventListener(fd)
-    }
+    val queue
+        get() = looper.queue
 
     fun openProxyFd(
         context: Context,
@@ -72,7 +60,7 @@ object IOUtils {
         return storage.openProxyFileDescriptor(
             mode,
             callback,
-            workerHandler,
+            handler,
         )
     }
 
@@ -90,7 +78,7 @@ object IOUtils {
         val read = pipe[0]
         val write = pipe[1]
         GlobalScope.launch(Dispatchers.IO) {
-            val buffer = ByteArray(PIPE_BUFFER_BYTES)
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             try {
                 source.use { input ->
                     while (true) {

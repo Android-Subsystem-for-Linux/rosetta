@@ -36,6 +36,7 @@ import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
 import com.github.rosetta.app.databinding.NotificationPermissionDialogBinding
+import com.github.rosetta.core.IOUtils
 import com.github.rosetta.core.SupervisorService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -136,7 +137,11 @@ class MainActivity : ComponentActivity() {
 
     private fun capturePage() {
         if (snapshot != null || launchScreen != null || restoreScreen != null) return
-        snapshot = browser.view.capturePixels()
+        val appContext = applicationContext
+        val radius = SNAPSHOT_BLUR_DP * resources.displayMetrics.density
+        snapshot = browser.view.capturePixels().withHandler(IOUtils.handler).map { picture ->
+            picture?.let { BitmapBlur.blur(appContext, it, radius) }
+        }
     }
 
     /**
@@ -446,5 +451,6 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val TAG = "MainActivity"
         const val NOTIFICATION_PROMPT_SHOWN = "notification_prompt_shown"
+        const val SNAPSHOT_BLUR_DP = 8f
     }
 }
