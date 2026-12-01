@@ -17,7 +17,6 @@ type result struct {
 	Argv         []string      `json:"argv"`
 	GuestExit    *int64        `json:"guest_exit"`
 	Error        string        `json:"error,omitempty"`
-	Capacity     int64         `json:"logical_capacity"`
 	StartMS      float64       `json:"start_ms"`
 	CheckpointMS float64       `json:"checkpoint_ms,omitempty"`
 	WaitMS       float64       `json:"wait_ms"`
@@ -61,7 +60,7 @@ func run(options options) (report result, runErr error) {
 	if err != nil {
 		return report, err
 	}
-	role, err := sentry.Boot("shim-hosted-program", options.dataDir, string(encoded), host, nil)
+	role, err := sentry.Boot("shim-hosted-program", options.dataDir, string(encoded), nil, host, nil)
 	if err != nil {
 		return report, fmt.Errorf("Sentry Boot: %w", err)
 	}
@@ -103,11 +102,6 @@ func run(options options) (report result, runErr error) {
 	role.WaitDone()
 	role.Stop()
 	report.ShutdownMS = float64(time.Since(closing).Nanoseconds()) / 1e6
-	state, err := role.State()
-	if err != nil {
-		return report, err
-	}
-	report.Capacity = state.LogicalCapacity()
 	return report, nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/pprof"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -48,6 +49,17 @@ func main() {
 	flag.BoolVar(&o.leaveRunning, "leave-running", false, "keep the container running after checkpoint")
 	flag.StringVar(&o.restore, "restore", "", "restore the container from this checkpoint directory instead of starting argv")
 	flag.Parse()
+	// sentry.Boot rewrites the OS argv buffer via proctitle.Set; detach parsed flags from it.
+	*output = strings.Clone(*output)
+	*profile = strings.Clone(*profile)
+	for _, field := range []*string{
+		&o.peer, &o.rootfs, &o.dataDir, &o.cwd, &o.stdin, &o.stdout, &o.stderr, &o.logPath, &o.checkpoint, &o.restore,
+	} {
+		*field = strings.Clone(*field)
+	}
+	for i, env := range o.environment {
+		o.environment[i] = strings.Clone(env)
+	}
 	if o.logPath != "" {
 		file, err := os.OpenFile(o.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
@@ -66,7 +78,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: hosted-probe -peer FILE -rootfs DIR -data-dir DIR [options] -- /guest/program [args]")
 		os.Exit(2)
 	}
-	o.argv = flag.Args()
+	o.argv = make([]string, flag.NArg())
+	for i, arg := range flag.Args() {
+		o.argv[i] = strings.Clone(arg)
+	}
 	if *profile != "" {
 		file, err := os.Create(*profile)
 		if err != nil {
