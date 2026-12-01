@@ -24,29 +24,42 @@ val vcpkgArchiveSha256 = "694134493f6a6776ee1569f84c1d8919c7f2d180a261d9555a0bbb
 val vcpkgToolRelease = "2026-11-30"
 val hostOs = providers.systemProperty("os.name").get().lowercase(Locale.ROOT)
 val hostArch = providers.systemProperty("os.arch").get().lowercase(Locale.ROOT)
-val (vcpkgToolArtifact, vcpkgToolSha512) = when {
-    hostOs.contains("mac") ->
-        "vcpkg-macos" to
-            "ff607d31c90df66b79bed3c53eeb77caa414a6e3de56b64440dc179c85cdf8ef2811fecb4869165aaf41474b0ff634c1c1dde4e421fa96d2d907939a3ac40228"
-
-    hostOs.contains("linux") && hostArch in setOf("amd64", "x86_64") ->
-        "vcpkg-glibc" to
-            "2f108926a18c0c91950c16a1a1544fa17e712849f49af08fe9b98eb19402b8462cd8d9e4ec8c61cc54365860f6d68bc71493cdfc04229616f04982b3e9b7cd6"
-
-    hostOs.contains("linux") && hostArch in setOf("aarch64", "arm64") ->
-        "vcpkg-glibc-arm64" to
-            "b9c6b6e99a08d52384e2476a6b0cf423448b18af940229ae404c573681f0891b71eeb95e4aa9275e8a8e8b70cf003247424c8f1320ff80dc1fa35aa0cc464a26"
-
-    hostOs.contains("windows") && hostArch in setOf("amd64", "x86_64") ->
-        "vcpkg.exe" to
-            "d67bd2bdc929f9b66a10c8ff0c97b0703d6a10aa221999eadea5ff73e92822877c4643a421183497dcc45d7927327f7d62cbae93194ab32f5705107b04714d4"
-
-    hostOs.contains("windows") && hostArch in setOf("aarch64", "arm64") ->
-        "vcpkg-arm64.exe" to
-            "295cbacb665f1699b1d71dbba7073e46b50ed935b028643327667469bffc5e476e47d291a952948c841a31f045089b89b8cce9f91f77561a7459e31f3445c095"
-
+val vcpkgToolArtifact = when {
+    hostOs.contains("mac") -> "vcpkg-macos"
+    hostOs.contains("linux") && hostArch in setOf("amd64", "x86_64") -> "vcpkg-glibc"
+    hostOs.contains("linux") && hostArch in setOf("aarch64", "arm64") -> "vcpkg-glibc-arm64"
+    hostOs.contains("windows") && hostArch in setOf("amd64", "x86_64") -> "vcpkg.exe"
+    hostOs.contains("windows") && hostArch in setOf("aarch64", "arm64") -> "vcpkg-arm64.exe"
     else -> throw GradleException("不支持的 vcpkg 宿主平台：$hostOs/$hostArch")
 }
+
+/** 上游 vcpkg-tool 发布资产按平台各自的 SHA-512，资产名取自 [vcpkgToolArtifact]。 */
+val vcpkgToolSha512ByArtifact = mapOf(
+    "vcpkg-macos" to
+        "ff607d31c90df66b79bed3c53eeb77caa414a6e3de56b64440dc179c85cdf8ef2811fecb4869165aaf41474b0ff634c1c1dde4e421fa96d2d907939a3ac40228",
+    "vcpkg-glibc" to
+        "2f108926a18c0c91950c16a61a1544fa17e712849f49af08fe9b98eb19402b8462cd8d9e4ec8c61cc54365860f6d68bc71493cdfc04229616f04982b3e9b7cd6",
+    "vcpkg-glibc-arm64" to
+        "b9c6b6e99a08d52384e2476a6b0cf423448b18af940229ae404c573681f0891b71eeb95e4aa9275e8a8e8b70cf003247424c8f1320ff80dc1fa35aa0cc464a26",
+    "vcpkg.exe" to
+        "d67bd2bdc929f9b66a610c8ff0c97b0703d6a10aa221999eadea5ff73e92822877c4643a421183497dcc45d7927327f7d62cbae93194ab32f5705107b04714d4",
+    "vcpkg-arm64.exe" to
+        "295cbacb665f1699b1d71dbba7073e46b50ed935b028643327667469bffc5e476e47d291a952948c841a31f045089b89b8cce9f91f77561a7459e31f3445c095",
+)
+
+// 校验和是手抄自上游发布页的常量。位数抄错要在配置期就失败，且每个平台都要校验：
+// 只验当前平台的话，在 macOS 上提交的 linux 校验和错误要等 CI 下载比对才暴露。
+fun requireChecksum(name: String, value: String, digits: Int) {
+    require(value.length == digits && value.all { it in '0'..'9' || it in 'a'..'f' }) {
+        "$name 应为 $digits 位小写十六进制，实际 ${value.length} 位：$value"
+    }
+}
+
+vcpkgToolSha512ByArtifact.forEach { (artifact, checksum) ->
+    requireChecksum(artifact, checksum, 128)
+}
+requireChecksum("vcpkg 注册表归档的 SHA-256", vcpkgArchiveSha256, 64)
+val vcpkgToolSha512 = vcpkgToolSha512ByArtifact.getValue(vcpkgToolArtifact)
 
 val vcpkgRegistryDist = configurations.dependencyScope("vcpkgRegistryDist")
 val vcpkgRegistryArchive = configurations.resolvable("vcpkgRegistryArchive") {
