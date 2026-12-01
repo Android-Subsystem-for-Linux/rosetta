@@ -6,7 +6,9 @@
 
 ## vcpkg（未 fork 的 C/C++ 库）
 
-根任务 `:prepareVcpkg` 按固定 commit 与 SHA-256 缓存 vcpkg 注册表归档，并按宿主平台与 SHA-512 缓存单一预编译 `vcpkg-tool`（不依赖本机 Python 或手工安装 vcpkg；可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 Cosmopolitan overlay triplets（`x64-cosmo`、`arm64-cosmo`）、工具链与最小 overlay ports 位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
+根任务 `:prepareVcpkg` 按固定 commit 与 SHA-256 缓存 vcpkg 注册表归档，并按宿主平台与 SHA-512 缓存单一预编译 `vcpkg-tool`（不依赖本机 Python 或手工安装 vcpkg；可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 Cosmopolitan triplets（`x64-cosmo`、`arm64-cosmo`）与工具链位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
+
+rose 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobufjs` 处理，schema 由 `:rose:protocDescriptor` 从 `proto/src/main/proto` 生成 `FileDescriptorSet`，`SandboxOptions` 的描述符从 `3rdparty/gvisor` 的 Go 生成物提取。因此仓库没有 overlay ports，也不需要在构建期为 cosmocc 的 `#undef __linux__` 打补丁。
 
 | 模块 Manifest | 依赖库 | 用途 |
 |---|---|---|

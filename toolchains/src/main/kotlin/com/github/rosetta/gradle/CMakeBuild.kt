@@ -57,11 +57,6 @@ abstract class CMakeBuild : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val vcpkgOverlayTriplets: DirectoryProperty
 
-    @get:InputDirectory
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val vcpkgOverlayPorts: DirectoryProperty
-
     /** Optional `prepareCosmocc` stamp file; exports COSMOCC_DIR and deterministic flags. */
     @get:InputFile
     @get:Optional
@@ -141,9 +136,6 @@ abstract class CMakeBuild : DefaultTask() {
                 }
                 vcpkgOverlayTriplets.orNull?.let {
                     add("-DVCPKG_OVERLAY_TRIPLETS=${it.asFile.absolutePath}")
-                }
-                vcpkgOverlayPorts.orNull?.let {
-                    add("-DVCPKG_OVERLAY_PORTS=${it.asFile.absolutePath}")
                 }
                 val buildtrees = build.resolve("vcpkg-buildtrees").absolutePath
                 val packages = build.resolve("vcpkg-packages").absolutePath

@@ -2,16 +2,12 @@
   "name": "rose",
   "version": "0.1.0",
   "dependencies": [
-    "protobuf",
-    "nghttp2",
     {
-      "name": "cpp-httplib",
-      "default-features": false
+      "name": "quickjs-ng",
+      "features": [
+        "libc"
+      ]
     },
-    "nlohmann-json",
-    "mbedtls",
-    "re2",
-    "cli11",
-    "gtest"
+    "nghttp2"
   ]
 }

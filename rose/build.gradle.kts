@@ -2,8 +2,13 @@ import com.github.rosetta.gradle.ApeLink
 import com.github.rosetta.gradle.CMakeBuild
 import com.github.rosetta.gradle.ClangFormat
 import com.github.rosetta.gradle.PrepareCosmocc
-import com.github.rosetta.gradle.ProtocCpp
+import com.github.rosetta.gradle.PrepareVcpkg
+import com.github.rosetta.gradle.ProtocDescriptor
+import com.github.rosetta.gradle.VcpkgHostTools
+import java.io.File
 import java.util.Locale
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskProvider
 
 plugins {
     base
@@ -16,13 +21,25 @@ val cosmoccSha256 = "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208ace
 
 val hostOs = providers.systemProperty("os.name").get().lowercase(Locale.ROOT)
 val hostArch = providers.systemProperty("os.arch").get().lowercase(Locale.ROOT)
+val isMac = hostOs.contains("mac")
+val isArm = hostArch in setOf("aarch64", "arm64")
+val isWindows = hostOs.contains("windows")
+
+// vcpkg 宿主 triplet 决定 qjsc 用哪个本地编译器构建；字节码格式与目标库同版本，可跨架构使用。
+val hostTriplet = when {
+    isMac && isArm -> "arm64-osx"
+    isMac -> "x64-osx"
+    isWindows -> "x64-windows"
+    isArm -> "arm64-linux"
+    else -> "x64-linux"
+}
+
 val protocClassifier = when {
-    hostOs.contains("mac") && hostArch in setOf("aarch64", "arm64") -> "osx-aarch_64"
-    hostOs.contains("mac") && hostArch in setOf("amd64", "x86_64") -> "osx-x86_64"
-    hostOs.contains("linux") && hostArch in setOf("amd64", "x86_64") -> "linux-x86_64"
-    hostOs.contains("linux") && hostArch in setOf("aarch64", "arm64") -> "linux-aarch_64"
-    hostOs.contains("windows") && hostArch in setOf("amd64", "x86_64") -> "windows-x86_64"
-    else -> throw GradleException("不支持的 protoc 宿主平台：$hostOs/$hostArch")
+    isMac && isArm -> "osx-aarch_64"
+    isMac -> "osx-x86_64"
+    isWindows -> "windows-x86_64"
+    isArm -> "linux-aarch_64"
+    else -> "linux-x86_64"
 }
 
 val cosmoccDist = configurations.dependencyScope("cosmoccDist")
@@ -67,29 +84,6 @@ val prepareCosmocc = tasks.register<PrepareCosmocc>("prepareCosmocc") {
     stampFile.set(layout.buildDirectory.file("cosmocc/$cosmoccVersion.stamp"))
 }
 
-val generateProtos = tasks.register<ProtocCpp>("generateProtos") {
-    group = "build"
-    description = "Generate C++ protobuf sources for rose."
-    protocExecutable.from(protocExe)
-    wellKnownProtoJars.from(protoWktJars)
-    protoRoot.set(repository.dir("proto/src/main/proto"))
-    protoFiles.set(
-        listOf(
-            "rosetta/hosted/bindings.proto",
-            "rosetta/hosted/trace.proto",
-            "rosetta/runsc/runsc.proto",
-        ),
-    )
-    descriptorGoSource.set(
-        repository.file(
-            "3rdparty/gvisor/sandboxexec/proto/sandbox_options_go_proto/sandbox_options.pb.go",
-        ),
-    )
-    descriptorGoConst.set("file_sandboxexec_proto_sandbox_options_proto_rawDesc")
-    descriptorProtoPath.set("sandboxexec/proto/sandbox_options.proto")
-    outputDirectory.set(layout.buildDirectory.dir("generated/proto"))
-}
-
 val gitRevision = providers.exec {
     commandLine("git", "-C", repository.asFile.path, "rev-parse", "HEAD")
     isIgnoreExitValue = true
@@ -104,67 +98,148 @@ val roseRevision = gitRevision.zip(gitDirty) { rev, dirty ->
     if (rev != "unknown" && dirty) "$rev-dirty" else rev
 }
 
-val versionDir = layout.buildDirectory.dir("generated/version")
-val generateVersion = tasks.register("generateVersion") {
+val protocDescriptor = tasks.register<ProtocDescriptor>("protocDescriptor") {
     group = "build"
-    description = "Generate rose_version.h with the repository git revision."
-    inputs.property("revision", roseRevision)
-    val headerFile = versionDir.map { it.file("rose_version.h") }
-    outputs.file(headerFile)
-    doLast {
-        val out = headerFile.get().asFile
-        out.parentFile.mkdirs()
-        val content = """
-            #pragma once
+    description = "Emit the FileDescriptorSet consumed by the TypeScript protobuf layer."
+    protocExecutable.from(protocExe)
+    wellKnownProtoJars.from(protoWktJars)
+    protoRoot.set(repository.dir("proto/src/main/proto"))
+    protoFiles.set(
+        listOf(
+            "rosetta/hosted/bindings.proto",
+            "rosetta/hosted/executor.proto",
+            "rosetta/hosted/stream.proto",
+            "rosetta/hosted/trace.proto",
+            "rosetta/runsc/runsc.proto",
+        ),
+    )
+    descriptorGoSource.set(
+        repository.file(
+            "3rdparty/gvisor/sandboxexec/proto/sandbox_options_go_proto/sandbox_options.pb.go",
+        ),
+    )
+    descriptorGoConst.set("file_sandboxexec_proto_sandbox_options_proto_rawDesc")
+    descriptorProtoPath.set("sandboxexec/proto/sandbox_options.proto")
+    descriptorSet.set(layout.buildDirectory.file("generated/proto/descriptor_set.pb"))
+}
 
-            inline constexpr const char* kRoseGitRevision = "${roseRevision.get()}";
-        """.trimIndent() + "\n"
-        if (!out.isFile || out.readText() != content) {
-            out.writeText(content)
-        }
+val npmInstall = tasks.register<Exec>("npmInstall") {
+    group = "build"
+    description = "Install the pinned TypeScript toolchain and runtime dependencies."
+    workingDir = layout.projectDirectory.asFile
+    commandLine("npm", "ci", "--no-audit", "--no-fund")
+    inputs.files("package.json", "package-lock.json").withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir("node_modules")
+}
+
+fun registerBundle(taskName: String, name: String, entry: String) = tasks.register<Exec>(taskName) {
+    group = "build"
+    description = "Bundle $entry into a single ESM file for qjsc."
+    dependsOn(npmInstall, protocDescriptor)
+    val output = layout.buildDirectory.file("ts/$name.js")
+    inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts") })
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("scripts/build.mjs").withPathSensitivity(PathSensitivity.NONE)
+    inputs.file(protocDescriptor.flatMap { it.descriptorSet })
+        .withPathSensitivity(PathSensitivity.NONE)
+    inputs.property("revision", roseRevision)
+    outputs.file(output)
+    workingDir = layout.projectDirectory.asFile
+    doFirst {
+        commandLine(
+            "node",
+            "scripts/build.mjs",
+            "--entry",
+            entry,
+            "--out",
+            output.get().asFile.absolutePath,
+            "--descriptor",
+            protocDescriptor.get().descriptorSet.get().asFile.absolutePath,
+            "--revision",
+            roseRevision.get(),
+        )
     }
 }
 
-val roseSources = fileTree(layout.projectDirectory) {
-    include(
-        "src/**/*.h",
-        "src/**/*.c",
-        "src/**/*.hpp",
-        "src/**/*.cpp",
-        "tests/**/*.hpp",
-        "tests/**/*.cpp",
+val bundleMain = registerBundle("bundleMain", "main", "ts/main.ts")
+val bundleTests = registerBundle("bundleTests", "tests", "tests/run.ts")
+
+val installHostTools = tasks.register<VcpkgHostTools>("installHostTools") {
+    group = "build"
+    description = "Install the host qjsc used to compile TypeScript bundles."
+    vcpkgStamp.from(vcpkgRootStamp)
+    triplet.set(hostTriplet)
+    ports.set(listOf("quickjs-ng"))
+    binaryCache.set(
+        File(System.getProperty("user.home"), ".gradle/caches/rosetta-vcpkg/archives").absolutePath,
     )
+    installRoot.set(layout.buildDirectory.dir("host-vcpkg"))
+}
+
+fun registerBytecode(taskName: String, name: String, bundle: TaskProvider<Exec>) =
+    tasks.register<Exec>(taskName) {
+        group = "build"
+        description = "Compile the $name bundle into a QuickJS bytecode C array."
+        dependsOn(bundle, installHostTools)
+        val qjsc = layout.buildDirectory.file("host-vcpkg/$hostTriplet/tools/quickjs-ng/qjsc")
+        val input = bundle.map { it.outputs.files.singleFile }
+        val output = layout.buildDirectory.file("generated/bytecode/$name.c")
+        inputs.file(input).withPathSensitivity(PathSensitivity.NONE)
+        inputs.file(qjsc).withPathSensitivity(PathSensitivity.NONE)
+        outputs.file(output)
+        doFirst {
+            commandLine(
+                qjsc.get().asFile.absolutePath,
+                "-m",
+                "-s",
+                "-M",
+                "rose:sys",
+                "-M",
+                "rose:h2",
+                "-M",
+                "rose:npipe",
+                "-N",
+                if (name == "main") "rose_bundle" else "rose_test_bundle",
+                "-o",
+                output.get().asFile.absolutePath,
+                input.get().absolutePath,
+            )
+        }
+    }
+
+val compileBytecode = registerBytecode("bytecodeMain", "main", bundleMain)
+val compileTestBytecode = registerBytecode("bytecodeTests", "tests", bundleTests)
+
+val roseNativeSources = fileTree(layout.projectDirectory) {
+    include("native/**/*.h", "native/**/*.c", "native/**/*.cpp")
 }
 
 fun registerArchBuild(taskName: String, arch: String, triplet: String) =
     tasks.register<CMakeBuild>(taskName) {
         group = "build"
-        description = "Build rose and its host test ELF for $arch using cosmocc + vcpkg."
-        dependsOn(generateProtos, generateVersion)
+        description = "Build the rose APE ELF and its host test runner for $arch."
+        dependsOn(compileBytecode, compileTestBytecode)
         sourceDirectory.set(layout.projectDirectory)
         buildDirectory.set(layout.buildDirectory.dir("cmake/$arch"))
         toolchainFile.set(repository.file("cmake/vcpkg/toolchains/cosmo-$arch.cmake"))
         vcpkgStamp.from(vcpkgRootStamp)
         vcpkgTriplet.set(triplet)
         vcpkgOverlayTriplets.set(repository.dir("cmake/vcpkg/triplets"))
-        vcpkgOverlayPorts.set(repository.dir("cmake/vcpkg/overlay-ports"))
         cosmoccStamp.set(prepareCosmocc.flatMap { it.stampFile })
         definitions.put("CMAKE_BUILD_TYPE", "MinSizeRel")
         definitions.put(
-            "ROSE_GENERATED_PROTO_DIR",
-            generateProtos.flatMap { it.outputDirectory }.map { it.asFile.absolutePath },
+            "ROSE_BUNDLE_SOURCE",
+            compileBytecode.map { it.outputs.files.singleFile.absolutePath },
         )
         definitions.put(
-            "ROSE_GENERATED_VERSION_DIR",
-            versionDir.map { it.asFile.absolutePath },
+            "ROSE_TEST_BUNDLE_SOURCE",
+            compileTestBytecode.map { it.outputs.files.singleFile.absolutePath },
         )
         targets.addAll("rose_bin", "rose_tests")
         inputs.files(
-            roseSources,
+            roseNativeSources,
             layout.projectDirectory.file("CMakeLists.txt"),
             layout.projectDirectory.file("vcpkg.json"),
-            generateProtos.flatMap { it.outputDirectory },
-            generateVersion.map { it.outputs.files },
             repository.dir("cmake/vcpkg/toolchains").asFileTree,
         ).withPathSensitivity(PathSensitivity.RELATIVE)
         outputs.files(
@@ -198,27 +273,29 @@ val linkTestApe = tasks.register<ApeLink>("linkTestApe") {
 
 val test = tasks.register<Exec>("test") {
     group = "verification"
-    description = "Run the rose GoogleTest suite as a Fat APE binary on the host."
-    dependsOn(linkTestApe, linkApe)
+    description = "Run the rose test APE on the host."
+    dependsOn(linkTestApe)
     val runner = linkTestApe.flatMap { it.outputBinary }
-    val roseBinary = linkApe.flatMap { it.outputBinary }
     inputs.file(runner).withPathSensitivity(PathSensitivity.NONE)
-    inputs.file(roseBinary).withPathSensitivity(PathSensitivity.NONE)
     doFirst {
-        environment("ROSE_TEST_BINARY", roseBinary.get().asFile.absolutePath)
         val path = runner.get().asFile.absolutePath
-        if (hostOs.contains("windows")) {
-            commandLine(path)
-        } else {
-            commandLine("/bin/sh", path)
-        }
+        if (isWindows) commandLine(path) else commandLine("/bin/sh", path)
     }
+}
+
+val typecheck = tasks.register<Exec>("typecheck") {
+    group = "verification"
+    description = "Type-check the TypeScript layer with the pinned compiler."
+    dependsOn(npmInstall)
+    inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts", "tsconfig.json") })
+    workingDir = layout.projectDirectory.asFile
+    commandLine("node_modules/.bin/tsc", "--noEmit")
 }
 
 val clangFormatCheck = tasks.register<ClangFormat>("clangFormatCheck") {
     group = "verification"
     description = "Verify C/C++ formatting in rose with the NDK clang-format."
-    sources.from(roseSources)
+    sources.from(roseNativeSources)
     styleFile.set(repository.file(".clang-format"))
     checkOnly.set(true)
 }
@@ -226,7 +303,7 @@ val clangFormatCheck = tasks.register<ClangFormat>("clangFormatCheck") {
 val clangFormat = tasks.register<ClangFormat>("clangFormat") {
     group = "formatting"
     description = "Format C/C++ sources in rose with the NDK clang-format."
-    sources.from(roseSources)
+    sources.from(roseNativeSources)
     styleFile.set(repository.file(".clang-format"))
     checkOnly.set(false)
 }
@@ -237,4 +314,4 @@ configurations.consumable("rosePayload") {
 }
 
 tasks.named("assemble") { dependsOn(linkApe) }
-tasks.named("check") { dependsOn(clangFormatCheck, test) }
+tasks.named("check") { dependsOn(clangFormatCheck, test, typecheck) }
