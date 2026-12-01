@@ -100,7 +100,7 @@ TEST(RootCliTest, RootCommandLinesAndExitCodes) {
       {"help", {"--help"}, 0, "rose [--device <序列号>] <命令> [选项] [参数]", ""},
       {"help_docker", {"--help"}, 0, "docker  把设备的 Docker Engine 转发到本机", ""},
       {"version", {"runsc", "--version"}, 0, "runsc version rosetta ", ""},
-      {"docker_help", {"docker", "--help"}, 0, "", "rose docker"},
+      {"docker_help", {"docker", "--help"}, 0, "rose docker", ""},
       {"docker_device_misplaced",
        {"docker", "--device", "phone"},
        2,

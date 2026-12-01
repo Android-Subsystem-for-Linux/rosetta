@@ -174,7 +174,7 @@ int Run(const std::vector<std::string>& args, const std::string& serial,
   flags.AddString("context", &context_name, "指向该地址的 docker context `名字`");
 
   std::vector<std::string> rest;
-  auto status = flags.Parse(args, kDockerUsage, stderr_stream, &rest, &err);
+  auto status = flags.Parse(args, kDockerUsage, stdout_stream, &rest, &err);
   if (status == cli::ParseStatus::kHelp) {
     return 0;
   }
