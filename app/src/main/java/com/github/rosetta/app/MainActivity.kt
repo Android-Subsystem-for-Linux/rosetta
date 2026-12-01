@@ -207,7 +207,7 @@ class MainActivity : ComponentActivity() {
                     )
                 bridge = page
                 browser.load(ready.landingUrl, page)
-                val frame = page.firstFrame()
+                val frame = page.firstFrame(lifecycle)
                 opening.handOff(frame, { updateBars(!frame.dark, !frame.dark) }) {
                     handedOver(opening, frame)
                 }

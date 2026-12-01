@@ -4,15 +4,18 @@ import android.graphics.RectF
 import android.util.Log
 import android.view.View
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.github.rosetta.core.IEngine
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -61,8 +64,21 @@ internal class DashboardBridge(
     private var port: WebExtension.Port? = null
     private var reported: Boolean? = null
 
-    suspend fun firstFrame(): Frame = try {
-        withTimeout(45.seconds) { frame.await() }
+    /**
+     * Waits for the page's first painted frame. A stopped activity has no surface and Gecko runs
+     * no frame callbacks for it, so only started time counts: each return to the foreground gives
+     * the page the whole [FIRST_FRAME_TIMEOUT] again.
+     */
+    suspend fun firstFrame(lifecycle: Lifecycle): Frame = try {
+        coroutineScope {
+            val deadline = launch {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    delay(FIRST_FRAME_TIMEOUT)
+                    fail(IOException("The dashboard did not paint within $FIRST_FRAME_TIMEOUT"))
+                }
+            }
+            frame.await().also { deadline.cancel() }
+        }
     } finally {
         frame.cancel()
     }
@@ -249,6 +265,7 @@ internal class DashboardBridge(
 
     private companion object {
         const val TAG = "DashboardBridge"
+        val FIRST_FRAME_TIMEOUT = 45.seconds
         val COUNTS = listOf("ContainersRunning", "ContainersPaused", "ContainersStopped", "Images")
     }
 }
