@@ -44,6 +44,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoWebExecutor
 
 /** Hosts the bundled Arcane web dashboard inside a full-screen edge-to-edge GeckoView. */
@@ -53,7 +54,7 @@ class MainActivity : ComponentActivity() {
     private var launchScreen: DashboardLaunchView? = null
     private var restoreScreen: DashboardRestoreView? = null
     private lateinit var page: DashboardBridge.Frame
-    private var snapshot: Bitmap? = null
+    private var snapshot: GeckoResult<Bitmap>? = null
     private var session: ArcaneBootstrap.Session? = null
     private var bridge: DashboardBridge? = null
     private var lateFailure: Exception? = null
@@ -114,9 +115,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         snapshot = null
         if (launchScreen != null || restoreScreen != null) return
-        browser.view.capturePixels().accept({ picture ->
-            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) snapshot = picture
-        }, { error -> Log.w(TAG, "Could not capture the page as the app left", error) })
+        snapshot = browser.view.capturePixels()
     }
 
     /**
@@ -125,9 +124,15 @@ class MainActivity : ComponentActivity() {
      */
     override fun onStart() {
         super.onStart()
-        val picture = snapshot ?: return
-        snapshot = null
-        cover(picture)
+        val bitmap = snapshot ?: return
+        bitmap.runCatching {
+            poll(0)
+        }.onSuccess {
+            snapshot = null
+            cover(it)
+        }.onFailure {
+            Log.w(TAG, "Could not capture the page as the app left", it)
+        }
     }
 
     override fun onResume() {
