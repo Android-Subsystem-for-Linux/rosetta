@@ -118,6 +118,61 @@ test("protobuf 编解码 Start", () => {
   equal((round["list_containers"] as Record<string, unknown>)["format"], 2, "format");
 });
 
+test("protobuf 编解码 DownFrame 标量 oneof", () => {
+  const eof = decode("rosetta.runsc.DownFrame", encode("rosetta.runsc.DownFrame", { stdin_eof: true }));
+  equal(eof["kind"], "stdin_eof", "bool oneof 判别");
+  equal(eof["stdin_eof"], true, "bool oneof 值");
+  const data = decode(
+    "rosetta.runsc.DownFrame",
+    encode("rosetta.runsc.DownFrame", { stdin: new Uint8Array([1, 2, 3]) }),
+  );
+  equal(data["kind"], "stdin", "bytes oneof 判别");
+  equal(Array.from(data["stdin"] as Uint8Array), [1, 2, 3], "bytes oneof 值");
+});
+
+test("protobuf 编解码嵌套消息与嵌套 oneof", () => {
+  const bytes = encode("rosetta.runsc.DownFrame", {
+    start: { run: { container: { container_id: "demo", spec_json: "{}" }, detach: true } },
+  });
+  const round = decode("rosetta.runsc.DownFrame", bytes);
+  equal(round["kind"], "start", "外层 oneof");
+  const start = round["start"] as Record<string, unknown>;
+  equal(start["command"], "run", "内层 oneof");
+  const run = start["run"] as Record<string, unknown>;
+  equal(run["detach"], true, "内层标量");
+  const container = run["container"] as Record<string, unknown>;
+  equal(container["container_id"], "demo", "三层 snake_case");
+  equal(container["spec_json"], "{}", "三层 snake_case 2");
+});
+
+test("protobuf 编解码 UpFrame 帧", () => {
+  const exit = decode("rosetta.runsc.UpFrame", encode("rosetta.runsc.UpFrame", { exit: { code: 7 } }));
+  equal(exit["kind"], "exit", "exit 判别");
+  equal((exit["exit"] as Record<string, unknown>)["code"], 7, "exit code");
+  const eof = decode("rosetta.runsc.UpFrame", encode("rosetta.runsc.UpFrame", { stdout_eof: true }));
+  equal(eof["kind"], "stdout_eof", "stdout_eof 判别");
+  equal(eof["stdout_eof"], true, "stdout_eof 值");
+});
+
+test("protobuf 编解码 repeated 与多词 oneof", () => {
+  const bytes = encode("cloud_gvisor_sandboxexec.SandboxOptions", {
+    stdout_file: "/tmp/out",
+    env_vars: [
+      { name: "PATH", value: "/bin" },
+      { name: "EMPTY", policy: 1 },
+    ],
+  });
+  const round = decode("cloud_gvisor_sandboxexec.SandboxOptions", bytes);
+  equal(round["stdout_file"], "/tmp/out", "普通标量");
+  const vars = round["env_vars"] as Record<string, unknown>[];
+  equal(vars.length, 2, "repeated 长度");
+  equal(vars[0]!["name"], "PATH", "repeated 元素字段");
+  equal(vars[0]!["policy_or_value"], "value", "多词 oneof 判别");
+  equal(vars[0]!["value"], "/bin", "多词 oneof 值");
+  equal(vars[1]!["policy_or_value"], "policy", "枚举 oneof 判别");
+  equal(vars[1]!["policy"], 1, "枚举 oneof 值");
+});
+
 test("prometheus 合并与去重检测", () => {
   const first = parsePrometheusText("# HELP up gauge\n# TYPE up gauge\nup 1\n");
   const second = parsePrometheusText("up{id=\"a\"} 2\n");

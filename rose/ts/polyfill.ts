@@ -1,16 +1,15 @@
 // QuickJS 没有 TextEncoder/TextDecoder，protobuf-ts 运行时编码字符串时需要它们。
-import utf8 from "@protobufjs/utf8";
+import { utf8Decode, utf8Encode } from "./io";
 
 class TextEncoderShim {
   encode(text: string): Uint8Array {
-    const buffer = new Uint8Array(utf8.length(text));
-    return buffer.subarray(0, utf8.write(text, buffer, 0));
+    return utf8Encode(text);
   }
 }
 
 class TextDecoderShim {
   decode(bytes: Uint8Array): string {
-    return utf8.read(bytes, 0, bytes.length);
+    return utf8Decode(bytes);
   }
 }
 
