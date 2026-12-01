@@ -67,6 +67,13 @@ chmod +x rose.new && ./rose.new runsc --version
 
 `content read` 的退出码不能证明传输完整，非空也不排除中断。先写临时文件，核对长度或 SHA-256 后再替换本机的 `rose`。Windows 保存为 `rose.exe`，用 `cmd.exe /d /c "adb ... > rose.exe"` 重定向：保留 `shell -T`，不把 stderr 合进文件。资产的组织方式见[宿主工具资产](../runtime/assets.md#宿主工具资产)。
 
+Provider 的两条路径做什么、怎么读，可以直接问设备上的 APK：
+
+```sh
+adb -s "$DEVICE_SERIAL" shell -T content read \
+  --uri content://com.github.rosetta.app.rose/help
+```
+
 ## 2. 在设备上准备 rootfs
 
 rootfs 是普通目录，不是 APK 运行资源，也不是 OCI 配置。以下示例假定 Mac 上的 `rootfs.tar` 解包后直接得到 `bin/`、`lib/` 等内容，而不是多包一层目录。

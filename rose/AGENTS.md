@@ -6,7 +6,7 @@
 
 - `rose` 是独立于 Android 进程的宿主命令行（`rose runsc` 与 `rose docker`），以 Cosmopolitan Libc（`cosmocc`）编译为单一双架构（`x86_64` + `aarch64`）Fat APE 可执行文件，输出 `rose/build/bin/rose`。
 - 通过 `:rose` 的 `rosePayload` 配置向 `:core:stageHostAssets` 交付单一文件，打包为 APK 的 `assets/host/rose`（Deflate 压缩），不进入 `mnt/mainfest.json`、`go:embed` 或 guest 的 `/mnt/asl/`。
-- `RoseProvider` 只服务 `/host/rose`，不保留旧的按平台分目录下载路径。
+- `RoseProvider` 只服务 `/host/rose`、`/attach/<端口>/<令牌>` 与 `/help`（说明前两条路径的用法），不保留旧的按平台分目录下载路径。
 
 ## 依赖与协议
 

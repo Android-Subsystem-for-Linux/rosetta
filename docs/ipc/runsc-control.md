@@ -41,7 +41,7 @@ sequenceDiagram
 
 ## content 入口
 
-唯一路径为 `/attach/<端口>/<令牌>`，`mode` 必须为 `r`。`openFile` 把序列化后的 `AttachResult` 写进一个新管道，返回读端；CLI 顺序读到 EOF 后反序列化。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。路径必须是规范形式：段数、端口与令牌的顺序，以及 `uri.path` 本身都要与约定一致，因此 `/attach//1/t`、`/attach/1/t/` 这类省略空段的写法会被拒绝；query 与 fragment 一律不接受。
+接入的路径为 `/attach/<端口>/<令牌>`，`mode` 必须为 `r`。`openFile` 把序列化后的 `AttachResult` 写进一个新管道，返回读端；CLI 顺序读到 EOF 后反序列化。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。路径必须是规范形式：段数、端口与令牌的顺序，以及 `uri.path` 本身都要与约定一致，因此 `/attach//1/t`、`/attach/1/t/` 这类省略空段的写法会被拒绝；query 与 fragment 一律不接受。Provider 的全部路径（含 `/host/rose` 与 `/help`）见[宿主工具资产](../runtime/assets.md#宿主工具资产)。
 
 | 方向 | 项目 | 类型 | 含义 |
 |---|---|---|---|

@@ -177,6 +177,32 @@ class RoseBindingTest {
         }
     }
 
+    // `/help` 是给 adb 使用者的说明：两条可读路径与各自的用法都要出现。
+    @Test
+    fun helpDescribesBothReadablePaths() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val authority = "${app.packageName}.rose"
+        val provider = withContext(Dispatchers.Main) {
+            RoseProvider().also { it.attachInfo(app, ProviderInfo()) }
+        }
+        fun uri(path: String): Uri =
+            Uri.Builder().scheme("content").authority(authority).path(path).build()
+        try {
+            val descriptor = provider.openFile(uri("/help"), "r")
+            val text = ParcelFileDescriptor.AutoCloseInputStream(descriptor)
+                .use { it.readBytes().decodeToString() }
+            assertTrue(text, text.contains("/host/rose"))
+            assertTrue(text, text.contains("/attach/<端口>/<令牌>"))
+            assertTrue(text, text.contains("content://$authority/host/rose"))
+            for (path in listOf("/help/extra", "/help/")) {
+                val failure = runCatching { provider.openFile(uri(path), "r") }.exceptionOrNull()
+                assertTrue("$path was accepted", failure is IllegalArgumentException)
+            }
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) { provider.shutdown() }
+        }
+    }
+
     private fun attachUri(authority: String, port: Int, token: String): Uri = Uri.Builder()
         .scheme("content")
         .authority(authority)

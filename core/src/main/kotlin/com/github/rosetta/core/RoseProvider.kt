@@ -163,6 +163,7 @@ class RoseProvider : ContentProvider() {
         return when (uri.pathSegments.firstOrNull()) {
             ATTACH -> attachResult(uri)
             HOST -> hostBinary(uri)
+            HELP -> help(uri)
             else -> throw FileNotFoundException("未知路径: ${uri.path}")
         }
     }
@@ -206,6 +207,35 @@ class RoseProvider : ContentProvider() {
             throw FileNotFoundException("APK 缺少 $path: ${error.message}")
         }
         return IOUtils.openPipe(asset)
+    }
+
+    // The adb surface is also read by people, not only by rose: `/help` repeats the two paths the
+    // dispatch above accepts, so a shell caller can use them without the binary in hand.
+    private fun help(uri: Uri): ParcelFileDescriptor {
+        require(uri.path == "/$HELP" && uri.query == null && uri.fragment == null) {
+            "非法帮助路径: ${uri.path}"
+        }
+        val authority = "${application.packageName}.rose"
+        val text = """
+            Rose Provider（$authority）提供两条只读路径，mode 必须为 r，
+            调用者限 App 自身、shell（UID 2000）与 root。
+
+            /host/rose
+              下载宿主 CLI：单一 Fat APE，x86_64 与 aarch64 通用，macOS、Linux、Windows 都能运行。
+                adb shell -T content read --uri content://$authority/host/rose > rose
+                chmod +x rose
+              content read 的退出码不能证明传输完整：先写临时文件，核对长度或 SHA-256 再替换 rose。
+
+            /attach/<端口>/<令牌>
+              接入回执，一次一条，由 rose runsc 与 rose docker 内部调用，不需要手工读取。
+                adb shell -T content read --uri content://$authority/attach/<端口>/<令牌>
+              返回序列化的 AttachResult：accepted 表示 Provider 已接受本次 gRPC 接入，随后由 gRPC
+              推进启动；error 是完整 Java 异常文本。回执不含命令结果，也不查询 Supervisor 状态。
+
+            /help
+              本文。
+        """.trimIndent() + "\n"
+        return IOUtils.openPipe(ByteArrayInputStream(text.toByteArray()))
     }
 
     private fun errorText(error: Exception): String {
@@ -268,22 +298,22 @@ class RoseProvider : ContentProvider() {
         selection: String?,
         selectionArgs: Array<out String>?,
         sortOrder: String?,
-    ): Cursor = throw UnsupportedOperationException("仅支持接入回执与宿主下载")
+    ): Cursor = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
-    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持接入回执与宿主下载")
+    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
     override fun insert(uri: Uri, values: ContentValues?): Uri =
-        throw UnsupportedOperationException("仅支持接入回执与宿主下载")
+        throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
-        throw UnsupportedOperationException("仅支持接入回执与宿主下载")
+        throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
     override fun update(
         uri: Uri,
         values: ContentValues?,
         selection: String?,
         selectionArgs: Array<out String>?,
-    ): Int = throw UnsupportedOperationException("仅支持接入回执与宿主下载")
+    ): Int = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
     companion object {
         private val STARTUP_TIMEOUT = 90.seconds
@@ -295,6 +325,7 @@ class RoseProvider : ContentProvider() {
         private const val ATTACH = "attach"
         private const val HOST = "host"
         private const val HOST_BINARY = "rose"
+        private const val HELP = "help"
         private const val MIN_PORT = 1
         private const val MAX_PORT = 65535
     }
