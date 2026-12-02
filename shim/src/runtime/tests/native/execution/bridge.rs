@@ -522,7 +522,7 @@ fn nested_callback_parks_and_restores_the_outer_call() {
 }
 
 /// A64 目标在调用中途经 Sentry 往返：Context 只带回 A64 架构现场，外层调用须在
-/// 交出前存入记录，返回点再从记录恢复。
+/// 交出前存入记录，返回点再从记录恢复；x64 已写回的延迟标志不能污染 A64 PSTATE。
 #[test]
 fn outer_call_parked_before_a_sentry_round_trip_returns_from_the_record() {
     let name = format!(
@@ -535,12 +535,26 @@ fn outer_call_parked_before_a_sentry_round_trip_returns_from_the_record() {
     let mut fixture = Fixture::with_capacity(2 * CAPACITY);
     let (entry, caller) = Bridge::prepare(&mut fixture, true, &[Bridge::ADD_X0_X0_X1, SVC, RET]);
     let resume = fixture.publish(Bridge::TARGET + 8, &[RET]);
+    // XOR EAX,EAX；ADD BYTE [RSP-8],1（把前一条延迟记录发布到 Frame.deferred）；INT3。
+    fixture.publish_x64(
+        CALLEE - 7,
+        &[0x31, 0xc0, 0x80, 0x44, 0x24, 0xf8, 0x01, 0xcc],
+    );
+    let mut registers = Bridge::registers();
+    registers.pc = CALLEE - 7;
+    registers.flags = 0x246;
+    Call::write(&fixture, REGISTERS, registers.as_bytes());
     let mut state = caller.clone();
     assert_eq!(
         fixture.execute(&entry, &mut state),
         Stop::Boundary(ExitKind::Syscall)
     );
     assert_eq!(state.isa(), Isa::A64);
+    assert_eq!(state.deferred, [0; 4]);
+    assert_eq!(
+        state.flags & !Frame::NZCV_MASK,
+        caller.flags & !Frame::NZCV_MASK
+    );
     assert_ne!(
         state.execution.state.registers, 0,
         "outer call still in the Frame"
@@ -551,6 +565,10 @@ fn outer_call_parked_before_a_sentry_round_trip_returns_from_the_record() {
     let mut sentry = Bridge::sentry_frame(&state);
     Bridge::execute(&mut fixture, &resume, &mut sentry);
     Bridge::returned(&fixture, &sentry, &caller, 42);
+    assert_eq!(
+        Call::read::<ExecutionRegisters>(&fixture, REGISTERS).flags,
+        0x202
+    );
     drop(fixture);
     Fixture::complete();
 }

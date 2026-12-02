@@ -39,8 +39,14 @@ impl Frame {
         self.flags = (self.flags & !mask) | (value & mask);
     }
 
-    /// tag 为零表示已物化，其余三个字无意义；物化后统一清零。
+    /// x64 延迟标志物化到 RFLAGS；tag 为零表示已物化，物化后统一清零。
+    /// A64 帧的 `flags` 是 PSTATE，没有延迟标志（bridge 直接调用在原生代码内切入 A64 时
+    /// 不清空 `Frame.deferred`，离场后由这里统一丢弃）。
     pub fn materialize_flags(&mut self) -> Result<(), InvalidFlags> {
+        if self.isa() != crate::source::Isa::X64 {
+            self.deferred = [0; 4];
+            return Ok(());
+        }
         let [left, right, result, tag] = self.deferred;
         if tag == 0 {
             self.deferred = [0; 4];
@@ -320,4 +326,20 @@ impl Frame {
 #[error("非法的延迟标志位类型: {tag:#x}")]
 pub struct InvalidFlags {
     tag: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::Isa;
+
+    #[test]
+    fn materialize_flags_discards_stale_deferred_record_on_a64_frame() {
+        let mut frame = Frame::new(Isa::A64);
+        frame.flags = 0x6000_0000;
+        frame.deferred = [0, 0, 0, 5 | (2 << 3)];
+        frame.materialize_flags().unwrap();
+        assert_eq!(frame.flags, 0x6000_0000);
+        assert_eq!(frame.deferred, [0; 4]);
+    }
 }

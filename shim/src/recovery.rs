@@ -208,6 +208,7 @@ impl Layout {
             result.merge_a64_pstate(native.flags, target.a64_pstate_mask());
             // 生成码运行期间硬件 SP 恒为窗口基址加 guest SP。
             result.sp = native.sp.wrapping_sub(saved.window_base);
+            result.deferred = [0; 4];
         }
         let registers = if saved.isa() == Isa::A64 { 31 } else { 16 };
         for index in 0..registers {

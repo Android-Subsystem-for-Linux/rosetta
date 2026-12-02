@@ -168,6 +168,7 @@ impl Frame {
     ))]
     pub(crate) fn begin_context(&mut self) {
         self.isa = Self::isa_index(Isa::A64) as u64;
+        self.deferred = [0; 4];
         self.exit = 0;
         self.exit_code = 0;
         self.ic_count = 0;
