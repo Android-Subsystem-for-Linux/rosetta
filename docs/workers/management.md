@@ -22,7 +22,7 @@ flowchart TB
 | WorkerTree | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Worker 创建绑定到其 ID 的 `IWorkerHost`；子进程随父进程停止；命名顶层 Worker 的死亡记录；常驻角色的启动与退避重启；组件压力 |
 | WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接，报告死亡 |
 | SupervisorDatabase / WorkerStore | 出生记录、父子关系、名字与退出码的原子预留和条件状态更新 |
-| DevToolsProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商与会话，只用公开 `ISupervisor` 与 `ISentry` |
+| DevToolsProvider | `:devtools` 的[CLI 接入组件](../ipc/runsc-grpc.md)，位于 App 主进程；共享绑定、启动协商与会话，只用公开 `ISupervisor` 与 `ISentry` |
 
 WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。`:supervisor` 不加载 Go 或执行端。
 
@@ -97,7 +97,7 @@ flowchart TB
     S --> Manager["WorkerManager 连接任务"]
     Manager --> B["ServiceBinding 子 Job"]
     S --> T["WorkerTree 子 Job<br/>常驻角色的保持任务"]
-    Edge["workers Provider 的进程生命周期 Scope"] --> Connection["公开 AIDL 绑定"]
+    Edge["devtools Provider 的进程生命周期 Scope"] --> Connection["公开 AIDL 绑定"]
     Edge --> Sessions["CLI 会话 → 命令 → stdio 子任务"]
 ```
 
@@ -112,7 +112,7 @@ flowchart TB
 
 WorkerTree、子绑定组与单条 ServiceBinding 需要独立关闭自己的工作，因此持有显式挂到父 Job 的子 Job；不建立游离根。不同 Android 进程通过原 Binder 管理生命周期，各自的协程树不能跨进程共享 Job。
 
-Provider 与 Supervisor 同进程，但职责和作用域独立。Provider 会话、命令和 stdio 属于 workers 接入对象的进程生命周期树，不访问 Supervisor 的内部 Scope；进程死亡时不保证 finally 执行。绑定、取消与资源边界见[CLI 生命周期](../ipc/runsc-stream.md#作用域与-fd-所有权)。
+Provider 在主进程，Supervisor 在 `:supervisor`，两者职责和作用域独立。Provider 会话、命令和 stdio 属于 App 主进程的接入对象生命周期树，不访问 Supervisor 的内部 Scope；任一进程死亡时都不保证 finally 执行。绑定、取消与资源边界见[CLI 生命周期](../ipc/runsc-stream.md#作用域与-fd-所有权)。
 
 ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UNDISPATCHED 进入有界清理段，再用 withContext(NonCancellable + Dispatchers.IO) 执行解绑、关闭和终结。
 

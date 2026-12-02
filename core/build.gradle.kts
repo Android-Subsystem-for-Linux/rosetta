@@ -58,23 +58,15 @@ val xta64PayloadFiles = configurations.resolvable("xta64PayloadFiles") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("xta64-payload"))
 }
 
-val devtoolsPayload = configurations.dependencyScope("devtoolsPayload")
-val devtoolsPayloadFiles = configurations.resolvable("devtoolsPayloadFiles") {
-    extendsFrom(devtoolsPayload.get())
-    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("devtools-payload"))
-}
-
 dependencies {
     api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
     sysrootPayload(project(":sysroot")) // 公共 AArch64 glibc、动态加载器与 libgcc
     xta64Payload(project(":xta64")) // binfmt 的 x64 入口
-    devtoolsPayload(project(":devtools")) // 单一双架构 Fat APE 宿主 CLI
 
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
-    implementation(libs.grpc.okhttp)
     implementation(libs.androidx.core)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.kotlinx.coroutines.core)
@@ -272,16 +264,6 @@ val goLint = tasks.register<GoLint>("goLint") {
     searchDirectories.add(goTools.map { it.asFile.path })
 }
 
-val stageHostAssets = tasks.register<GeneratedDirectory>("stageHostAssets") {
-    group = "build"
-    description = "Stage the single Fat APE devtools executable into assets/host/devtools."
-    outputDirectory.set(layout.buildDirectory.dir("generated/hostAssets"))
-    from(devtoolsPayloadFiles) {
-        into("host")
-        rename { "devtools" }
-    }
-}
-
 tasks.named("check") { dependsOn(goLint) }
 // Both APK and Go embed consume the staged tree, including source-set additions.
 android.sourceSets.getByName("main").assets.setSrcDirs(emptyList<File>())
@@ -291,11 +273,6 @@ androidComponents {
         variant.sources.assets?.addGeneratedSourceDirectory(
             stageRuntimeAssets,
             RuntimeAssets::outputDirectory,
-        )
-        // 宿主产物是独立的资产树：不经过 stageRuntimeAssets，也不进入 mnt/files。
-        variant.sources.assets?.addGeneratedSourceDirectory(
-            stageHostAssets,
-            GeneratedDirectory::outputDirectory,
         )
         variant.sources.manifests.addStaticManifestFile(
             "build/generated/manifest/ksp/AndroidManifest.xml",

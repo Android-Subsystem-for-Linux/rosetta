@@ -1,10 +1,16 @@
-package com.github.rosetta.core
+package com.github.rosetta.devtools
 
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
+import com.github.rosetta.core.IExecSession
+import com.github.rosetta.core.IExecSessionListener
+import com.github.rosetta.core.ISentry
+import com.github.rosetta.core.ISentryListener
+import com.github.rosetta.core.ISupervisor
+import com.github.rosetta.core.SentryRole
 import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.NamedWorker
 import com.github.rosetta.core.parcel.SentryState

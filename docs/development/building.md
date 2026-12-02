@@ -61,7 +61,7 @@ git lfs pull
 
 ## 构建脚本的组织
 
-每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:proto`、`:shim`、`:annotations`（`:ksp` 是 core 的代码生成器），`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主工具取自 `:devtools` 的 `devtoolsPayload`。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
+每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:proto`、`:shim`、`:annotations`（`:ksp` 是 core 的代码生成器），`:app` → `:devtools` → `:core`，`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主 CLI 由 `:devtools` 自己打包为 `assets/host/devtools`。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
 
 同一类构建只有一份实现，放在 included build `toolchains/`；各模块脚本只写声明。
 
@@ -90,7 +90,7 @@ flowchart TB
     DevToolsProto --> DevToolsBundle[":devtools:bundleMain / bytecodeMain<br/>esbuild + qjsc"]
     DevToolsBundle --> DevToolsBuild[":devtools:buildX64 / buildArm64<br/>cosmocc + vcpkg"]
     DevToolsBuild --> DevToolsApe[":devtools:linkApe<br/>Fat APE devtools"]
-    DevToolsApe --> HostAssets[":core:stageHostAssets<br/>assets/host/devtools"]
+    DevToolsApe --> HostAssets[":devtools:stageHostAssets<br/>assets/host/devtools"]
     Proto --> Prost["执行端 build.rs<br/>prost-build"]
     Systrap["systrap / sysmsg 的 ABI 声明"] --> HostedAbi["hosted-abi<br/>Go 类型检查与布局计算"]
     HostedAbi --> Shim
@@ -118,7 +118,7 @@ flowchart TB
 | UniFFI | `shim/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc，在宿主上从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
-| devtools | `devtools/`、`3rdparty/quickjs-ng`、`cmake/vcpkg/` | `:devtools:buildHostQjsc` 从 `3rdparty/quickjs-ng` 构建宿主 `qjsc`，TypeScript 逻辑经 `esbuild` 打包并编译为字节码；`:devtools:buildX64` 与 `:devtools:buildArm64` 使用 `cosmocc`、同源 `quickjs-ng` 与 vcpkg（`nghttp2`）静态构建宿主 CLI 及测试 ELF，`:devtools:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `devtools/build/bin/devtools` 并用 `pecheck` 校验，再经 `devtoolsPayload` 交给 `:core:stageHostAssets` 打包为 `assets/host/devtools` |
+| devtools | `devtools/`、`3rdparty/quickjs-ng`、`cmake/vcpkg/` | `:devtools:buildHostQjsc` 从 `3rdparty/quickjs-ng` 构建宿主 `qjsc`，TypeScript 逻辑经 `esbuild` 打包并编译为字节码；`:devtools:buildX64` 与 `:devtools:buildArm64` 使用 `cosmocc`、同源 `quickjs-ng` 与 vcpkg（`nghttp2`）静态构建宿主 CLI 及测试 ELF，`:devtools:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `devtools/build/bin/devtools` 并用 `pecheck` 校验，再由 `:devtools:stageHostAssets` 打包为 `assets/host/devtools`；同一模块的 Android 库提供 `DevToolsProvider` 与 runsc 会话 |
 | assets | `core/assets/files` | 构建生成的运行资源：`mnt/mainfest.json` 清单与 `mnt/files/` 下的 `xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:buildTini` 经 `core/cmake/docker-init.cmake` 从 `3rdparty/tini` 静态构建）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
 
 ## 发布构建

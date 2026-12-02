@@ -4,9 +4,15 @@
 
 ## 定位与交付
 
-- `devtools` 是独立于 Android 进程的宿主命令行（`devtools runsc` 与 `devtools docker`），以 Cosmopolitan Libc（`cosmocc`）编译为单一双架构（`x86_64` + `aarch64`）Fat APE，输出 `devtools/build/bin/devtools`。
-- 通过 `:devtools` 的 `devtoolsPayload` 配置向 `:core:stageHostAssets` 交付单一文件，打包为 APK 的 `assets/host/devtools`（Deflate 压缩），不进入 `mnt/mainifest.json`、`go:embed` 或 guest 的 `/mnt/asl/`。
-- `DevToolsProvider` 只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
+- `devtools` 是一个 Gradle 项目的两个交付物：宿主命令行（`devtools runsc` 与 `devtools docker`），以 Cosmopolitan Libc（`cosmocc`）编译为单一双架构（`x86_64` + `aarch64`）Fat APE，输出 `devtools/build/bin/devtools`；以及 Android 库 `:devtools`，提供 CLI 接入 Provider 与 runsc 会话。
+- `:devtools:stageHostAssets` 把 Fat APE 打包为 APK 的 `assets/host/devtools`（Deflate 压缩），不进入 `mnt/mainifest.json`、`go:embed` 或 guest 的 `/mnt/asl/`；`:core` 不感知宿主 CLI。
+- `DevToolsProvider`（包 `com.github.rosetta.devtools`）随 App 主进程启动，不随 `:supervisor` 的 FGS 进程；只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
+- 会话、命令适配与 stdio 同在 `:devtools`，只经 core 的公开 AIDL 使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 WorkerTree、Room 或 Supervisor 的私有作用域。
+
+## Android 侧
+
+- `src/main/kotlin/com/github/rosetta/devtools/` 只放 CLI 接入：`DevToolsProvider`（ContentProvider）、`RunscSession`（一条认证 gRPC 流）、`RunscCommand`（把 gRPC 命令映射为公开 AIDL 调用）与 `RunscStdio`（本次命令的管道）。
+- 只依赖 `:core` 的公开 AIDL 与 `:proto` 的生成类型，不引用 App、Go 绑定或 Supervisor 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
 
 ## 运行时结构
 
@@ -30,5 +36,5 @@
 ## 质量与测试
 
 - 手写 C++20 源码启用 `-Wall -Wextra -Wpedantic -Werror`（`npipe_win_nt.c` 因 Cosmopolitan `libc/nt/*` 使用 `-std=gnu11 -Wno-pedantic`），格式由根目录 `.clang-format` 与 NDK `clang-format` 门禁（`:devtools:clangFormatCheck` / `:devtools:clangFormat`）。
-- TypeScript 由 `:devtools:typecheck`（`tsc --noEmit`，`strict` 模式）检查；宿主测试入口 `devtools/tests/run.ts` 与主程序同一条链路打包为 `devtools/build/bin/devtools-tests`，由 `:devtools:test`（包含在 `qualityCheck`）直接执行，覆盖 CLI 解析、OCI/SandboxOptions、statefile、原生字节切片/Socket/子进程、HTTP/2 CONNECT、gRPC EdgeSession 环回、Prometheus 与 MetricServer 环回。
+- TypeScript 由 `:devtools:typecheck`（`tsc --noEmit`，`strict` 模式）检查；宿主测试入口 `devtools/tests/run.ts` 与主程序同一条链路打包为 `devtools/build/bin/devtools-tests`，由 `:devtools:testHost`（包含在 `qualityCheck`）直接执行，覆盖 CLI 解析、OCI/SandboxOptions、statefile、原生字节切片/Socket/子进程、HTTP/2 CONNECT、gRPC EdgeSession 环回、Prometheus 与 MetricServer 环回。
 - 涉及真实 Android 设备的端到端路径（Attach 引导、端口转发、Docker 隧道）由 `tests/devtools` 经真机验证。

@@ -1,4 +1,4 @@
-package com.github.rosetta.core
+package com.github.rosetta.devtools
 
 import android.os.ParcelFileDescriptor
 import java.io.IOException

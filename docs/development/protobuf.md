@@ -11,7 +11,7 @@ flowchart TB
     Go --> Core["sentry / engine"]
     Proto --> Gradle[":proto · Android library<br/>Protobuf Gradle plugin / protoc"]
     Gradle --> JVM["proto/build<br/>Java PB / gRPC Java / grpc-kotlin"]
-    JVM --> Workers["workers · 角色 / AIDL<br/>DevToolsProvider 会话"]
+    JVM --> DevToolsSession["devtools · Provider / runsc 会话"]
     Proto --> ProtocTs[":devtools:generateProto<br/>@bufbuild/buf + protoc-gen-ts<br/>+ SandboxOptions 描述符"]
     ProtocTs --> DevTools["devtools · TypeScript / QuickJS Fat APE CLI"]
     Proto --> Prost["执行端 build.rs<br/>prost-build / protoc-bin-vendored"]

@@ -30,6 +30,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":devtools"))
     implementation(project(":uds"))
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.core.ktx)

@@ -2,15 +2,15 @@
 
 [文档目录](../README.md) · [启动与控制接口](runsc-control.md) · [参数、stdio 与取消](runsc-stream.md) · [术语表](../guide/glossary.md)
 
-**runsc 在 Mac 运行。core 的 DevToolsProvider 位于 `:supervisor`，经公开 `ISupervisor` 把每个容器创建为以容器 ID 命名的顶层 Sentry Worker，其余命令直接调用它的 `ISentry`；SupervisorService 是唯一 FGS。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
+**runsc 在 Mac 运行。`:devtools` 的 DevToolsProvider 位于 App 主进程，经公开 `ISupervisor` 把每个容器创建为以容器 ID 命名的顶层 Sentry Worker，其余命令直接调用它的 `ISentry`；SupervisorService 是唯一 FGS，位于 `:supervisor`。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
 
 ```mermaid
 flowchart LR
     CLI["devtools runsc<br/>命令解析 / bundle / 本机 stdio"] -->|"content read：仅 attach 引导"| P
     CLI -->|"未连接时：am start-foreground-service"| S
     CLI <-->|"gRPC · adb reverse"| P
-    subgraph Phone["Android · :supervisor"]
-        P["workers：DevToolsProvider<br/>共享绑定 / CLI 会话"] -->|"ISupervisor"| S["workers：SupervisorService<br/>唯一 FGS / Worker 进程树"]
+    subgraph Phone["Android"]
+        P["devtools：DevToolsProvider<br/>主进程 / 共享绑定 / CLI 会话"] -->|"ISupervisor"| S["core：SupervisorService<br/>:supervisor / 唯一 FGS / Worker 进程树"]
     end
     UI["App UI"] -->|"同一公开 AIDL"| S
     S --> W["sentry（容器 ID 命名）/ executor"]
@@ -23,7 +23,7 @@ flowchart LR
 | DevToolsProvider | 先连接 gRPC，再协商启动 FGS 与绑定/重绑；会话通过公开 AIDL 执行 gRPC 命令 |
 | Supervisor 管理层 | Worker 进程树：命名的顶层 Worker、级联停止、死亡记录与退出码；不解释 CLI、port/token、gRPC 消息或容器语义 |
 
-Provider、会话、命令适配和 stdio 都属于 workers 框架，不依赖 App 业务类、资源或示例配置。Provider 和 Supervisor 同进程，但仍只使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 Service、WorkerTree、Room 或 Supervisor 的私有作用域。Provider 不加载 Go/Rust；普通程序走已有 rootfs 与 exec 路径。
+Provider、会话、命令适配和 stdio 都属于 `:devtools`，不依赖 App 业务类、资源或示例配置。Provider 在主进程，只使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 Service、WorkerTree、Room 或 Supervisor 的私有作用域。Provider 不加载 Go/Rust；普通程序走已有 rootfs 与 exec 路径。
 
 ## 一次命令
 
@@ -158,7 +158,7 @@ UI 对容器的 `ISentry` 调用 `connect("tcp", "127.0.0.1:<端口>")`，直接
 
 `wait` 复用容器退出通知，不创建或持有目标容器。已退出且管理记录仍存在的容器立即返回已保存的退出码；并发等待者各自获得结果。取消只解除本次订阅，容器继续运行。前台 `run` / `restore` 正常结束会自动删除容器，它们的独立 `wait` 要在记录删除前接入；不存在或已删除的 ID 报错。`wait --pid`、`--rootpid`、`--checkpoint` 等上游选项没有实现，会明确拒绝。
 
-Sentry 进程在报告退出码之前意外死亡时，Supervisor 在它的死亡记录里写入 137，`wait` 返回它。Supervisor 进程死亡会同时中断同进程 Provider 的 gRPC 连接，CLI 报错退出；业务 Start 已发送，不重连重放等待操作。
+Sentry 进程在报告退出码之前意外死亡时，Supervisor 在它的死亡记录里写入 137，`wait` 返回它。Supervisor 进程死亡会让它创建的 Worker 级联终止：前台 `run` 按 Sentry 死亡以 137 结束，`wait`、`state`、`list` 等管理命令因 `ISupervisor` 失效报错退出。Provider 的 gRPC 流本身在主进程，不随 Supervisor 中断；业务 Start 已发送，不重连重放等待操作。
 
 ### ps
 
@@ -213,7 +213,7 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 
 | 模块 | 职责 |
 |---|---|
-| `core` 接入层 | Provider/manifest、会话/命令/stdio 类型；使用 core 现有 grpc-okhttp 依赖 |
+| `:devtools` 接入层 | Provider/manifest、会话/命令/stdio 类型与 grpc-okhttp 依赖；只经公开 AIDL 使用 core |
 | `core` 管理层 | `ISupervisor` 与 `ISentry`；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
 | `proto` / `core/api` / `devtools` 生成代码 | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio；Provider 引导直接使用 Bundle 键值 |
 | `devtools/`（宿主 CLI · QuickJS + TypeScript Fat APE） | 设备运行时命令、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |

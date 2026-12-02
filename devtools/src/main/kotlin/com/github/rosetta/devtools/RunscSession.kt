@@ -1,10 +1,12 @@
-package com.github.rosetta.core
+package com.github.rosetta.devtools
 
 import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import com.github.rosetta.core.IOUtils
+import com.github.rosetta.core.ISupervisor
 import com.github.rosetta.core.parcel.SharedByteStream
 import com.github.rosetta.core.runsc.RunscEdgeGrpcKt
 import com.github.rosetta.core.runsc.RunscEdgeProto
@@ -102,7 +104,7 @@ internal class RunscSession(
                             startReceived.complete(Unit)
                         }
                         monitorTransport(channel)
-                        command = launch {
+                        command = this@coroutineScope.launch {
                             val code = RunscCommand(
                                 supervisor,
                                 this@RunscSession,

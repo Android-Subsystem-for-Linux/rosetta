@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- CLI 只经 shell(UID 2000)与 root 访问,Provider 因此导出并声明 DUMP;
+     它随 App 主进程启动,不随 Supervisor 的 FGS 进程。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <provider
+            android:name=".DevToolsProvider"
+            android:authorities="${applicationId}.devtools"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+
+</manifest>

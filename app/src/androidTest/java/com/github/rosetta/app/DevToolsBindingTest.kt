@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.core.DevToolsProvider
 import com.github.rosetta.core.ISupervisor
 import com.github.rosetta.core.SupervisorService
 import com.github.rosetta.core.parcel.NamedWorker
@@ -19,6 +18,7 @@ import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerInfo
 import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.core.runsc.RunscEdgeProto
+import com.github.rosetta.devtools.DevToolsProvider
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicInteger

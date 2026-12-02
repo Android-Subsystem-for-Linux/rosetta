@@ -1,6 +1,7 @@
 import com.github.rosetta.gradle.ApeLink
 import com.github.rosetta.gradle.CMakeBuild
 import com.github.rosetta.gradle.ClangFormat
+import com.github.rosetta.gradle.GeneratedDirectory
 import com.github.rosetta.gradle.GitRevision
 import com.github.rosetta.gradle.NodeExec
 import com.github.rosetta.gradle.PnpmExec
@@ -10,8 +11,13 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskProvider
 
 plugins {
-    base
+    id("rosetta.android.library")
     id("rosetta.toolchain")
+    alias(libs.plugins.kotlin.serialization)
+}
+
+android {
+    namespace = "com.github.rosetta.devtools"
 }
 
 val repository = rootProject.layout.projectDirectory
@@ -43,6 +49,13 @@ dependencies {
         }
     }
     vcpkgRootDep(project(":"))
+
+    // Android 侧的 CLI 接入：Provider、runsc 会话与命令适配只经 core 的公开 AIDL。
+    implementation(project(":core"))
+    implementation(project(":proto"))
+    implementation(libs.grpc.okhttp)
+    implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.kotlinx.serialization.json)
 }
 
 val prepareCosmocc = tasks.register<PrepareCosmocc>("prepareCosmocc") {
@@ -244,7 +257,7 @@ val linkTestApe = tasks.register<ApeLink>("linkTestApe") {
     outputBinary.set(layout.buildDirectory.file("bin/devtools-tests"))
 }
 
-val test = tasks.register<Exec>("test") {
+val testHost = tasks.register<Exec>("testHost") {
     group = "verification"
     description = "Run the devtools test APE on the host."
     dependsOn(linkTestApe)
@@ -291,10 +304,23 @@ val clangFormat = tasks.register<ClangFormat>("clangFormat") {
     checkOnly.set(false)
 }
 
-configurations.consumable("devtoolsPayload") {
-    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("devtools-payload"))
-    outgoing.artifact(linkApe.flatMap { it.outputBinary })
+// 宿主 CLI 是 devtools 自己的资产：APK 内的 assets/host/devtools 由本模块交付。
+val stageHostAssets = tasks.register<GeneratedDirectory>("stageHostAssets") {
+    group = "build"
+    description = "Stage the Fat APE as the APK asset host/devtools."
+    outputDirectory.set(layout.buildDirectory.dir("generated/hostAssets"))
+    from(linkApe.flatMap { it.outputBinary }) {
+        into("host")
+        rename { "devtools" }
+    }
+}
+
+androidComponents.onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(
+        stageHostAssets,
+        GeneratedDirectory::outputDirectory,
+    )
 }
 
 tasks.named("assemble") { dependsOn(linkApe) }
-tasks.named("check") { dependsOn(clangFormatCheck, test, typecheck) }
+tasks.named("check") { dependsOn(clangFormatCheck, testHost, typecheck) }
