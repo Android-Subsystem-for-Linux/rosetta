@@ -13,7 +13,7 @@ func (s *Sentry) Processes(containerID string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	processes, err := runtime.ProcessesFor(containerID)
+	processes, err := runtime.ProcessesFor(s.runtimeContainerID(runtime, containerID))
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func (s *Sentry) Stats(containerID string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	stats, err := runtime.StatsFor(containerID)
+	stats, err := runtime.StatsFor(s.runtimeContainerID(runtime, containerID))
 	if err != nil {
 		return nil, err
 	}

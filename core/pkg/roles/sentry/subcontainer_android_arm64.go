@@ -52,6 +52,12 @@ func (s *Sentry) CreateSubcontainer(containerID, specJSON string, rootfs []byte,
 	s.subcontainers[containerID] = &subcontainerEntry{spec: spec}
 	s.mu.Unlock()
 
+	if pidTargetID == s.containerID {
+		pidTargetID = runtime.ID
+	}
+	if ipcTargetID == s.containerID {
+		ipcTargetID = runtime.ID
+	}
 	err = runtime.CreateSubcontainer(containerID, &spec, srcs, boot.SubcontainerOptions{
 		SharePID: pidTargetID,
 		ShareIPC: ipcTargetID,

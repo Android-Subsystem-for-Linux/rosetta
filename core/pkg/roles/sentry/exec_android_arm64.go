@@ -32,7 +32,7 @@ func (s *Sentry) Exec(containerID string, encoded []byte, stdinFD, stdoutFD, std
 	if err != nil {
 		return nil, err
 	}
-	handle, err := runtime.ExecStartFor(containerID, process, [3]int{stdio[0], stdio[1], stdio[2]})
+	handle, err := runtime.ExecStartFor(s.runtimeContainerID(runtime, containerID), process, [3]int{stdio[0], stdio[1], stdio[2]})
 	if err != nil {
 		return nil, err
 	}

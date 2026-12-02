@@ -16,7 +16,7 @@ func (s *Sentry) StatPath(containerID, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	stat, err := runtime.StatPathFor(s.done, containerID, path)
+	stat, err := runtime.StatPathFor(s.done, s.runtimeContainerID(runtime, containerID), path)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +34,7 @@ func (s *Sentry) ArchivePath(containerID, path string, outputFD int64) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	res, err := runtime.ArchivePathFor(s.done, containerID, path, out)
+	res, err := runtime.ArchivePathFor(s.done, s.runtimeContainerID(runtime, containerID), path, out)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func (s *Sentry) ExtractToDir(containerID, path string, options []byte, inputFD 
 	}
 	// Ensure non-blocking is cleared so tar reads block normally on the pipe.
 	_ = unix.SetNonblock(int(in.Fd()), false)
-	res, err := runtime.ExtractToDirFor(s.done, containerID, path, &opts, in)
+	res, err := runtime.ExtractToDirFor(s.done, s.runtimeContainerID(runtime, containerID), path, &opts, in)
 	if err != nil {
 		return nil, err
 	}

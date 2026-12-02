@@ -356,6 +356,15 @@ func (s *Sentry) current() (*boot.Runtime, error) {
 	return s.runtime, nil
 }
 
+// runtimeContainerID 把外部传入的根容器 ID（恢复后可与内核内保存的 ID 不同）
+// 映射为 boot.Runtime 的根容器 ID；子容器 ID 原样透传。
+func (s *Sentry) runtimeContainerID(runtime *boot.Runtime, containerID string) string {
+	if containerID == "" || containerID == s.containerID {
+		return runtime.ID
+	}
+	return containerID
+}
+
 func (s *Sentry) Pause() error {
 	runtime, err := s.current()
 	if err != nil {
@@ -389,7 +398,7 @@ func (s *Sentry) Signal(containerID string, signo int64, all bool) error {
 	if err != nil {
 		return err
 	}
-	return runtime.SignalFor(containerID, int32(signo), all)
+	return runtime.SignalFor(s.runtimeContainerID(runtime, containerID), int32(signo), all)
 }
 
 func (s *Sentry) SignalForeground(containerID string, signo int64) error {
@@ -397,7 +406,7 @@ func (s *Sentry) SignalForeground(containerID string, signo int64) error {
 	if err != nil {
 		return err
 	}
-	return runtime.SignalForegroundFor(containerID, int32(signo))
+	return runtime.SignalForegroundFor(s.runtimeContainerID(runtime, containerID), int32(signo))
 }
 
 // StateSnapshot 是一次状态查询的只读结果,不引用可变运行状态。
