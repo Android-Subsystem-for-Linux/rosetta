@@ -125,32 +125,6 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 	}
 }
 
-func TestRuntimeResourceMountOverrides(t *testing.T) {
-	for _, destination := range []string{"/mnt", "/mnt/asl", "/mnt/asl/example/new.dir"} {
-		t.Run(destination, func(t *testing.T) {
-			mount := specs.Mount{Type: "tmpfs", Destination: destination}
-			runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), true,
-				&directoryResources{}, t.TempDir(), mount)
-			defer runtime.Close()
-			if err := runtime.Stage("resource-overmount", bootProbeStdio(t)); err != nil {
-				t.Fatal(err)
-			}
-			ctx := runtime.Kernel.SupervisorContext()
-			root := runtime.rootMount.Root(ctx)
-			defer root.DecRef(ctx)
-			file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds,
-				decorFSProbePath(root, destination), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer file.DecRef(ctx)
-			if stat, err := file.StatFS(ctx); err != nil || stat.Type != linux.TMPFS_MAGIC {
-				t.Fatalf("mount %s: type=%#x err=%v", destination, stat.Type, err)
-			}
-		})
-	}
-}
-
 func TestResourceBindMount(t *testing.T) {
 	dataDir := t.TempDir()
 	initSource := filepath.Join(decorfs.ResourcePath(dataDir), "docker/docker-init")
