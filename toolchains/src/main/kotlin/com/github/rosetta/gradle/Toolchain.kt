@@ -1,6 +1,5 @@
 package com.github.rosetta.gradle
 
-import java.io.ByteArrayOutputStream
 import java.io.File
 import javax.inject.Inject
 import org.gradle.api.GradleException
@@ -9,9 +8,9 @@ import org.gradle.api.Task
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.Provider
+import org.gradle.api.provider.ProviderFactory
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
-import org.gradle.process.ExecOperations
 
 /**
  * The external tools of one build, each resolved lazily on first use.
@@ -22,7 +21,7 @@ import org.gradle.process.ExecOperations
  * 3. Pinned official archive downloaded, SHA-256 verified and cached under
  *    `${GRADLE_USER_HOME}/caches/rosetta-toolchains/`.
  */
-abstract class Toolchain @Inject constructor(private val execOperations: ExecOperations) :
+abstract class Toolchain @Inject constructor(private val providers: ProviderFactory) :
     BuildService<Toolchain.Parameters> {
     interface Parameters : BuildServiceParameters {
         /** The entries of the root `local.properties`. */
@@ -108,17 +107,22 @@ abstract class Toolchain @Inject constructor(private val execOperations: ExecOpe
 
     /** Directory holding Android NDK's bundled `libclang` for `bindgen` (`LIBCLANG_PATH`). */
     val ndkLibClangDir: File by lazy {
-        val (dir, lib) = if (isWindows) {
-            ndkBin to "libclang.dll"
+        val prebuilt = ndkBin.parentFile
+        val candidates = if (isWindows) {
+            listOf(ndkBin)
         } else {
-            val os = System.getProperty("os.name").lowercase()
-            val name = if (os.contains("mac")) "libclang.dylib" else "libclang.so"
-            ndkBin.parentFile.resolve("lib") to name
+            listOf(prebuilt.resolve("lib"), prebuilt.resolve("lib64"))
         }
-        if (!dir.resolve(lib).isFile) {
-            throw GradleException("Android NDK 缺少 $lib：$dir")
+        val os = System.getProperty("os.name").lowercase()
+        val linuxLibClang = Regex("""^libclang(?:-\d[\d.]*)?\.so(?:\.\d[\d.]*)?$""")
+        val matches: (String) -> Boolean = when {
+            isWindows -> { name -> name.equals("libclang.dll", ignoreCase = true) }
+            os.contains("mac") -> { name -> name == "libclang.dylib" }
+            else -> { name -> linuxLibClang.matches(name) }
         }
-        dir
+        candidates.firstOrNull { dir ->
+            dir.listFiles()?.any { it.isFile && matches(it.name) } == true
+        } ?: throw GradleException("Android NDK 缺少 libclang：$prebuilt")
     }
 
     /** Directory holding Android NDK's bundled Python 3.11+ (used by vcpkg-tool-meson on Unix). */
@@ -258,14 +262,11 @@ abstract class Toolchain @Inject constructor(private val execOperations: ExecOpe
     }
 
     private fun captureOutput(command: List<String>): String? {
-        val output = ByteArrayOutputStream()
-        val result = execOperations.exec {
+        val output = providers.exec {
             commandLine(command)
-            standardOutput = output
-            errorOutput = ByteArrayOutputStream()
             isIgnoreExitValue = true
         }
-        return if (result.exitValue == 0) output.toString() else null
+        return if (output.result.get().exitValue == 0) output.standardOutput.asText.get() else null
     }
 
     private fun goVersionSatisfies(versionOutput: String): Boolean {

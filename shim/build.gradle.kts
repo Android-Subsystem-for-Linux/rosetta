@@ -8,14 +8,16 @@ plugins {
 
 // Corrosion 在 CMake 配置时把 rustc 解析成具体工具链并写进缓存，AGP 只在参数变化时重新配置。
 // 由 rust-toolchain.toml 选出的工具链目录作为参数传入，换工具链时 libshim 随之重新配置。
-val rustToolchain = providers.exec {
-    commandLine(
-        File(toolchain.get().cargo).resolveSibling("rustc").absolutePath,
-        "--print",
-        "sysroot",
-    )
-    workingDir(rootDir)
-}.standardOutput.asText.get().trim()
+val rustToolchain = toolchain.flatMap { tools ->
+    providers.exec {
+        commandLine(
+            File(tools.cargo).resolveSibling("rustc").absolutePath,
+            "--print",
+            "sysroot",
+        )
+        workingDir(rootDir)
+    }.standardOutput.asText.map { it.trim() }
+}
 
 android {
     namespace = "com.github.rosetta.shim"
@@ -25,14 +27,6 @@ android {
         externalNativeBuild {
             cmake {
                 targets += "shim_jni"
-                // 工具都以绝对路径传入 CMake，配置结果不依赖 IDE 或 daemon 的 PATH。
-                // build.rs 用 go 从 core 的 systrap 副本生成共享内存布局。
-                arguments +=
-                    listOf(
-                        "-DRust_COMPILER=$rustToolchain/bin/rustc",
-                        "-DRust_CARGO=$rustToolchain/bin/cargo",
-                        "-DGO_EXECUTABLE=${toolchain.get().go}",
-                    )
             }
         }
     }
@@ -51,6 +45,19 @@ android {
 }
 
 androidComponents.onVariants { variant ->
+    // 工具都以绝对路径惰性传入 CMake：配置期不触发外部进程，且不依赖 IDE 或 daemon 的 PATH。
+    // build.rs 用 go 从 core 的 systrap 副本生成共享内存布局。
+    variant.externalNativeBuild?.arguments?.addAll(
+        rustToolchain.map {
+            listOf(
+                "-DRust_COMPILER=$it/bin/rustc",
+                "-DRust_CARGO=$it/bin/cargo",
+            )
+        },
+    )
+    variant.externalNativeBuild?.arguments?.add(
+        toolchain.map { "-DGO_EXECUTABLE=${it.go}" },
+    )
     val name = variant.name.replaceFirstChar { it.uppercaseChar() }
     val nativeType = if (variant.buildType == "release") {
         "RelWithDebInfo"
