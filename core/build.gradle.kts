@@ -1,4 +1,3 @@
-import com.github.rosetta.gradle.CMakeBuild
 import com.github.rosetta.gradle.CargoExec
 import com.github.rosetta.gradle.ExtractJavaSources
 import com.github.rosetta.gradle.GeneratedDirectory
@@ -7,6 +6,7 @@ import com.github.rosetta.gradle.GoLint
 import com.github.rosetta.gradle.GomobileBind
 import com.github.rosetta.gradle.RuntimeAssets
 import com.github.rosetta.gradle.ToolExec
+import com.github.rosetta.gradle.VerifiedBinary
 
 plugins {
     id("rosetta.android.library")
@@ -38,12 +38,24 @@ val xta64PayloadFiles = configurations.resolvable("xta64PayloadFiles") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("xta64-payload"))
 }
 
+val tiniDist = configurations.dependencyScope("tiniDist")
+val tiniBinary = configurations.resolvable("tiniBinary") {
+    extendsFrom(tiniDist.get())
+    isTransitive = false
+}
+
 dependencies {
     api(project(":arch"))
     api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     sysrootPayload(project(":sysroot")) // 公共 AArch64 glibc、动态加载器与 libgcc
     xta64Payload(project(":xta64")) // binfmt 的 x64 入口
+    tiniDist(libs.tini) {
+        artifact {
+            type = "bin"
+            extension = ""
+        }
+    }
 
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
@@ -164,42 +176,15 @@ val generateStateify = tasks.register<GoExec>("generateStateify") {
     args(listOf("run", "-C", repository.dir("tools/stateify").asFile.path, ".") + statefulPackages)
 }
 
-// docker-init 是 guest 内的静态 aarch64 程序，由只读的 tini 子模块用 Zig 的 musl 工具链构建。
-val tini = repository.dir("3rdparty/tini")
-val buildTini = tasks.register<CMakeBuild>("buildTini") {
+// docker-init 是 guest 内的静态 aarch64 程序，取自 krallin/tini 官方 Release 预编译产物。
+val tiniSha256 = "eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9"
+val dockerInit = tasks.register<VerifiedBinary>("dockerInit") {
     group = "build"
-    description = "Build the static tini binary packaged as docker-init."
-    sourceDirectory.set(tini)
-    buildDirectory.set(layout.buildDirectory.dir("tini"))
-    toolchainFile.set(layout.projectDirectory.file("cmake/docker-init.cmake"))
-    zig.set(true)
-    definitions.put("CMAKE_BUILD_TYPE", "Release")
-    // 上游声明 cmake_minimum_required(2.8.0)，弃用提示与本构建无关。
-    configureArguments.addAll("-Wno-dev", "-Wno-deprecated")
-    targets.add("tini-static")
-    // tini 的 CMakeLists 在配置时读取自己的 git 版本，换工具链文件时也必须重新配置。
-    fresh.set(true)
-    inputs.files(tini.asFileTree.matching { exclude(".git") })
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.property(
-        "revision",
-        providers.exec { commandLine("git", "-C", tini.asFile.path, "rev-parse", "HEAD") }
-            .standardOutput.asText.map { it.trim() },
-    )
-    outputs.file(layout.buildDirectory.file("tini/tini-static"))
-}
-val dockerInit = tasks.register<Sync>("dockerInit") {
-    description = "Stage docker-init and its license."
-    from(buildTini) {
-        rename { "docker-init" }
-        filePermissions { unix("rwxr-xr-x") }
-        into("docker")
-    }
-    from(tini.file("LICENSE")) {
-        rename { "tini" }
-        into("docker/licenses")
-    }
-    into(layout.buildDirectory.dir("generated/dockerInitAssets"))
+    description = "Verify and stage the pinned static tini binary as docker-init."
+    binary.from(tiniBinary)
+    sha256.set(tiniSha256)
+    targetPath.set("docker/docker-init")
+    outputDirectory.set(layout.buildDirectory.dir("generated/dockerInitAssets"))
 }
 
 val stageRuntimeAssets = tasks.register<RuntimeAssets>("stageRuntimeAssets") {

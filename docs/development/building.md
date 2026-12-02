@@ -14,10 +14,10 @@
 | Go | [core/go.mod](../../core/go.mod) 固定（≥ `1.27.4`） | 构建自动编译 gomobile 与协议工具；按 `local.properties` 的 `go.bin`、本机 PATH/登录 shell（满足版本要求时）依次发现，缺失或版本不足时由工具链按宿主平台自动下载固定归档并校验 SHA-256 缓存 |
 | Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置先取 `local.properties` 的 `cargo.bin`，缺失时按 PATH/登录 shell 发现 |
 | libclang | 随已固定 Android NDK 提供 | `Toolchain` 自动导出 NDK 内置 `libclang` 为 `LIBCLANG_PATH`（供 `bindgen` 读取 Box64 与 PulseAudio 头文件），零额外安装 |
-| CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 `:audiosys`、`:devtools`、`:xta64`、`docker-init`（tini）、`:winsys` 与 `./gradlew device` 的 PATH |
+| CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 `:audiosys`、`:devtools`、`:xta64`、`:winsys` 与 `./gradlew device` 的 PATH |
 | vcpkg / cosmocc | Gradle 固定版本与 SHA-256 自动缓存 | `:prepareVcpkg` 缓存 vcpkg 注册表并经官方 `bootstrap-vcpkg` 引导 `vcpkg` 可执行文件，`:devtools:prepareCosmocc` 引导 Cosmopolitan Libc 工具链（构建单一双架构 Fat APE `devtools`）；无需手工安装，亦可在 `local.properties` 用 `vcpkg.root`、`cosmocc.dir` 指向本机目录 |
 | clang-format | 随已固定 Android NDK 提供 | `:devtools:clangFormatCheck` 与 `:devtools:clangFormat` 直接调用 NDK 内置 `clang-format`，零额外安装 |
-| Zig | `0.16.0` | Rust 经 Zig 的 clang 驱动链接 guest 程序，tini 用 Zig 的 aarch64 musl 工具链静态构建；`xta64-build` 在链接后就地写入 `PT_INTERP` 与 `DT_RPATH`，不再依赖宿主 `patchelf`。优先使用 `local.properties` 的 `zig.bin` 或本机同版本 `zig`，否则由工具链按宿主平台自动下载并校验 SHA-256 缓存 |
+| Zig | `0.16.0` | Rust 经 Zig 的 clang 驱动链接 guest 程序；`xta64-build` 在链接后就地写入 `PT_INTERP` 与 `DT_RPATH`，不再依赖宿主 `patchelf`。优先使用 `local.properties` 的 `zig.bin` 或本机同版本 `zig`，否则由工具链按宿主平台自动下载并校验 SHA-256 缓存 |
 | Node.js / npx | ≥ 26（自动引导 `26.14.0` LTS） | `:app:buildArcaneImage` 与 `:devtools:pnpmInstall` 统一通过 `PnpmExec`（固定 `pnpm@12.22.0`）按锁文件安装依赖，`:devtools` 由 `NodeExec` 驱动 `esbuild` 与 `tsc`；优先使用 `local.properties` 的 `node.bin`/`npx.bin` 或本机 ≥ 26 的 `node`，否则由工具链按宿主平台自动下载并校验 SHA-256 缓存 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane 镜像不依赖宿主 Docker） |
 
@@ -74,7 +74,7 @@ git lfs pull
 | `rosetta.toolchain` / `Toolchain` / `ToolArchive` | 按需惰性解析 go、cargo、node/npx、zig、SDK CMake/Ninja、NDK（含 `clang-format`、`libclang` 与 Unix `python3`）及可选 `vcpkg.root`/`cosmocc.dir`；`go`、`node`、`zig` 优先本机满足版本要求的可执行文件，否则自动下载官方归档并 SHA-256 校验缓存在 `${GRADLE_USER_HOME}/caches/rosetta-toolchains/` |
 | `GoExec`、`CargoExec`、`PnpmExec`、`NodeExec`、`CMakeBuild` | 以工具链 PATH 与环境变量运行 Go、Cargo、固定版本的 pnpm、Node 与 CMake（支持 vcpkg Manifest、overlay triplets/ports、cosmocc、Zig 与 Corrosion 串联）；`GoExec` 支持 `--args` 与 android/arm64 目标 |
 | `PrepareVcpkg`、`PrepareCosmocc`、`ApeLink`、`ClangFormat` | 引导固定版 vcpkg 与 cosmocc、融合双架构 Fat APE 并执行 `pecheck`、调用 NDK `clang-format` |
-| `GomobileBind`、`GoLint`、`SysrootPayload`、`Xta64Payload`、`RuntimeAssets`、`OciImage`、`GenerateSplashPortraits` 等 | 各自一类产物的打包与检查 |
+| `GomobileBind`、`GoLint`、`SysrootPayload`、`Xta64Payload`、`VerifiedBinary`、`RuntimeAssets`、`OciImage`、`GenerateSplashPortraits` 等 | 各自一类产物的打包与检查 |
 
 ## 构建链
 
@@ -82,7 +82,7 @@ git lfs pull
 flowchart TB
     Xta64[":xta64:payload<br/>Rust crate + Box64 兼容层"] --> Files[":core:stageRuntimeAssets<br/>core/assets/files"]
     SysrootPayload[":sysroot:payload<br/>AArch64 glibc / 加载器 / libgcc"] --> Files
-    Tini["3rdparty/tini"] --> Files
+    Tini[":core:dockerInit<br/>krallin/tini Release (arm64)"] --> Files
     Files --> Runtime["AGP 静态 assets"]
     Proto["proto/src/main/proto"] --> Buf["Buf + protoc-gen-go<br/>(tools/protogen)"]
     Buf --> GoApi["core/api"]
@@ -122,7 +122,7 @@ flowchart TB
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
 | devtools | `devtools/`、`cmake/vcpkg/` | TypeScript 逻辑经 `esbuild` 打包；`:devtools:buildX64` 与 `:devtools:buildArm64` 使用 `cosmocc` 与 vcpkg（`nghttp2` 及 `cmake/vcpkg/ports/quickjs-ng` 同源提供的宿主 `qjsc` 与目标 `libqjs.a`）编译字节码并静态构建宿主 CLI 及测试 ELF，`:devtools:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `devtools/build/bin/devtools` 并用 `pecheck` 校验，再由 `:devtools:stageHostAssets` 打包为 `assets/host/devtools`；同一模块的 Android 库提供 `DevToolsProvider` 与 runsc 会话 |
-| assets | `core/assets/files` | 构建生成的运行资源：`mnt/mainfest.json` 清单与 `mnt/files/` 下的 `xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:buildTini` 经 `core/cmake/docker-init.cmake` 从 `3rdparty/tini` 静态构建）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
+| assets | `core/assets/files` | 构建生成的运行资源：`mnt/mainfest.json` 清单与 `mnt/files/` 下的 `xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:dockerInit` 从固定的 `krallin/tini` GitHub Release 校验 SHA-256 并打包 `tini-static-arm64`，许可证位于 `core/src/main/assets/mnt/files/docker/licenses/tini`）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
 
 ## 发布构建
 
@@ -146,7 +146,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 | `core/api/` | `:core:generateGoProto` | 顶层 proto 的 Go Protobuf/gRPC 绑定 |
 | `core/pkg/sentry/extensions/shim/abi_generated.go` | `:core:generateExecutionConstants` | `/dev/shim` 执行接口的尺寸、偏移与常量，由 `shim/tools/xta64-bindings go` 从契约源生成 |
 | 树外 Sentry 包的 `*_state_autogen.go` | `:core:generateStateify` | checkpoint/restore 的保存代码，由 `tools/stateify` 按 gVisor `go_library` 的分组规则生成；生成器固定在 `tools/stateify/go.mod` 的分支基线 |
-| `core/assets/files/` | `:core:stageRuntimeAssets` | 执行权限清单 `mnt/mainfest.json`、`mnt/files/sysroot/` 的 A64 glibc 运行库（`:sysroot:payload`）、`mnt/files/xta64/` 的 `boot` 与配置（`:xta64:payload`）、`mnt/files/docker/docker-init`（`:core:buildTini`） |
+| `core/assets/files/` | `:core:stageRuntimeAssets` | 执行权限清单 `mnt/mainfest.json`、`mnt/files/sysroot/` 的 A64 glibc 运行库（`:sysroot:payload`）、`mnt/files/xta64/` 的 `boot` 与配置（`:xta64:payload`）、`mnt/files/docker/docker-init`（`:core:dockerInit`） |
 | `app/build/generated/arcaneAssets/` | `:app:buildArcaneImage` | 内置 Arcane `linux/arm64` OCI 镜像 `rosetta/ui` 的镜像包（`ui-image.tar`）与清单（`ui-image.json`），随 APK assets 打包；tag 取 manifest 摘要前 12 位，镜像内容变了 tag 就变，App 启动时发现容器用的不是这个 tag 就导入新镜像、重建容器并删除旧镜像 |
 | `devtools/build/generated/proto/` 与 `devtools/build/bin/devtools` | `:devtools:generateProto` / `:devtools:linkApe` | `:devtools` 的 TypeScript 消息类生成物与单一跨平台 Fat APE 可执行文件 |
 | Cargo `OUT_DIR` 里的 `hosted_arm64.rs` | `shim/build.rs` | systrap 的 Go ABI 布局常量，由 `shim/tools/hosted-abi` 生成 |

@@ -37,6 +37,3 @@
 [submodule "3rdparty/gfxstream"]
 	path = 3rdparty/gfxstream
 	url = https://github.com/google/gfxstream.git
-[submodule "3rdparty/tini"]
-	path = 3rdparty/tini
-	url = https://github.com/krallin/tini.git

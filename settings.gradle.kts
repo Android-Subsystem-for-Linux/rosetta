@@ -49,6 +49,13 @@ dependencyResolutionManagement {
             metadataSources { artifact() }
             content { includeGroup("vcpkg") }
         }
+        // tini 静态 aarch64 二进制，版本与 SHA-256 固定在 core/build.gradle.kts。
+        ivy("https://github.com/krallin/tini/releases/download/") {
+            name = "tiniReleases"
+            patternLayout { artifact("v[revision]/[artifact]") }
+            metadataSources { artifact() }
+            content { includeGroup("tini") }
+        }
     }
 }
 

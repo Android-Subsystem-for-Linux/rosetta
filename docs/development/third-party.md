@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [构建](building.md) · [gVisor 分支](../gvisor/fork.md) · [moby、buildkit、platforms、sys 与 arcane 分支](../engine/fork.md)
 
-**第三方依赖按性质分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、`:sysroot` 的 Debian ARM64 glibc、NDK）由 Gradle 固定版本与 SHA-256 缓存；打过补丁的组织 fork（`rosetta` 分支）以及包管理器未收录或滞后的完整上游源码树/构建脚本放在 `3rdparty/` 子模块。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定。
+**第三方依赖按性质分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、`:sysroot` 的 Debian ARM64 glibc、`:core` 的 `tini` 静态 ARM64 二进制、NDK）由 Gradle 固定版本与 SHA-256 缓存；打过补丁的组织 fork（`rosetta` 分支）以及包管理器未收录或滞后的完整上游源码树/构建脚本放在 `3rdparty/` 子模块。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定。
 
 Android 输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)。Cargo 的 `rev` 固定 Rust 包和 oboe-sys 的提交，oboe-sys 的 gitlink 固定 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)。升级 Oboe 时，从同一 NDK 与新头文件重新生成四种 Android ABI 的绑定，再验证回调并发、格式协商与设备关闭。
 
@@ -46,7 +46,6 @@ devtools 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobu
 | `mobileglues` | MobileGL-Dev/MobileGlues | fork | `97558a69` | winsys 的桌面 GL 前端 | [winsys](../graphics/winsys.md) |
 | `box64` | ptitSeb/box64 | 原版 | `v0.4.4` | xta64 的兼容层源码与原版对照 | — |
 | `corrosion` | corrosion-rs/corrosion | 原版 | `v0.6` | shim 的 CMake ↔ Cargo 集成 | — |
-| `tini` | krallin/tini | 原版 | `v0.19.0` | 静态构建 `docker-init` | — |
 | `gfxstream` | google/gfxstream | 原版 | `5c921810` | winsys 的 GLES 客户端与 Android 渲染库 | — |
 
 MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。

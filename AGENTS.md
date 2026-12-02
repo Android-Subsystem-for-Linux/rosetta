@@ -38,7 +38,7 @@
 
 - 构建统一由 Gradle 与各语言自己的构建系统完成：构建系统能做的事不另写 sh/py 脚本，设备测试统一经 `./gradlew device` 运行。
 - 同一类构建只有一份实现：Go、Cargo、CMake、pnpm、vcpkg、cosmocc/APE、clang-format 的调用与产物打包的任务类型放在 `toolchains/`，模块脚本只写声明。每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖，不读别的组件目录里的文件当作输入。结构见[构建](docs/development/building.md#构建脚本的组织)。
-- 第三方依赖分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、Debian glibc、NDK）由 Gradle 固定版本与 SHA-256 缓存；打过补丁的 fork（组织 `rosetta` 分支）以及包管理器未收录的完整上游源码树/构建脚本留在 `3rdparty/` 子模块，构建期不按任意 URL 下载源码。清单与规则见[第三方依赖](docs/development/third-party.md)。
+- 第三方依赖分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、Debian glibc、`tini`、NDK）由 Gradle 固定版本与 SHA-256 缓存；打过补丁的 fork（组织 `rosetta` 分支）以及包管理器未收录的完整上游源码树/构建脚本留在 `3rdparty/` 子模块，构建期不按任意 URL 下载源码。清单与规则见[第三方依赖](docs/development/third-party.md)。
 - 生成物由构建产生、不随源码提交，写在构建目录。只有 core 的 Go 生成物因 Go 包只能在模块内编译而写在源码旁，并在 `.gitignore` 里逐项列出。构建只读子模块，不在子模块里安装依赖、生成文件或打补丁。
 - 全新 clone 的首次构建与紧接着的第二次构建都必须成功，第二次不重做没有变化的工作，两次之后工作树（含子模块）保持干净。
 
