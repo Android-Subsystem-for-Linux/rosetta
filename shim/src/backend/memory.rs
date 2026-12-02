@@ -33,6 +33,8 @@ struct MemoryOperand {
     advanced: Option<Binding>,
     /// 后索引：访存完成后才把普通 GPR 基址推进 delta。
     advance_after: Option<(u8, i16)>,
+    /// A64 普通非保留非别名 GPR 基址且本次访存使 x16 == B + Xn（新建或复用）。
+    cached_base: Option<u8>,
 }
 
 impl Compiler {
@@ -61,6 +63,7 @@ impl MemoryOperand {
             native_base: false,
             advanced: None,
             advance_after: None,
+            cached_base: None,
         }
     }
 
@@ -272,6 +275,23 @@ impl Compiler {
         Ok(())
     }
 
+    /// 可安全参与 A64 直线段 x16 基址复用的普通非保留非别名 GPR。
+    pub(super) fn ordinary_a64_gpr(&self, register: Register) -> Option<u8> {
+        match register {
+            Register::Gpr(index)
+                if self.isa == crate::source::Isa::A64
+                    && !self.aliases.is_exclusive()
+                    && index < 31
+                    && !Self::reserved(index)
+                    && !self.aliases.occupied(index)
+                    && self.aliased(register).is_none() =>
+            {
+                Some(index)
+            }
+            _ => None,
+        }
+    }
+
     /// 普通寄存器基址的 Rn：A64 的硬件 SP 就是 B + guest SP，直接作基址并由
     /// 硬件完成 SP 对齐检查；其他值装入 x16 作为映射地址。
     fn register_base(
@@ -286,6 +306,27 @@ impl Compiler {
         let hardware = self.memory_base(value, instruction, access)?;
         dynasm!(self.code; .arch aarch64; add x16, x27, X(hardware));
         Ok(16)
+    }
+
+    /// 普通偏移访存的基址：A64 直线段内同基址直接复用 x16，避免重复窗口加法。
+    fn register_base_reusing(
+        &mut self,
+        value: Value,
+        instruction: &Instruction,
+        access: Access,
+    ) -> Result<(u32, Option<u8>), CompileError> {
+        if value == Value::Register(Register::Sp) && self.isa == crate::source::Isa::A64 {
+            return Ok((31, self.a64_reuse_base));
+        }
+        if let Value::Register(register) = value
+            && let Some(base) = self.ordinary_a64_gpr(register)
+        {
+            if self.a64_reuse_base != Some(base) {
+                dynasm!(self.code; .arch aarch64; add x16, x27, X(base));
+            }
+            return Ok((16, Some(base)));
+        }
+        Ok((self.register_base(value, instruction, access)?, None))
     }
 
     /// x64 内存源操作数：以最短的寻址形式把 width 字节零扩展读入 target（不是 guest
@@ -383,11 +424,17 @@ impl Compiler {
                     ..MemoryOperand::direct(0x3820_6800 | (u32::from(index) << 16) | (27 << 5))
                 });
             }
-            let rn = match self.shadow_of(&address) {
-                Some(shadow) => u32::from(shadow),
-                None => self.register_base(address.base, instruction, access)?,
+            let (rn, cached_base) = match self.shadow_of(&address) {
+                Some(shadow) => (u32::from(shadow), None),
+                None if register_form => {
+                    self.register_base_reusing(address.base, instruction, access)?
+                }
+                None => (self.register_base(address.base, instruction, access)?, None),
             };
-            return Ok(MemoryOperand::direct(fields | (rn << 5)));
+            return Ok(MemoryOperand {
+                cached_base,
+                ..MemoryOperand::direct(fields | (rn << 5))
+            });
         }
         if plain
             && address.displacement == 0
@@ -598,8 +645,12 @@ impl Compiler {
             && address.displacement % scale == 0
             && (-64..=63).contains(&(address.displacement / scale))
         {
-            let rn = self.register_base(address.base, instruction, Access::Read)?;
-            return Ok(MemoryOperand::direct(fields(address.displacement, 2, rn)));
+            let (rn, cached_base) =
+                self.register_base_reusing(address.base, instruction, Access::Read)?;
+            return Ok(MemoryOperand {
+                cached_base,
+                ..MemoryOperand::direct(fields(address.displacement, 2, rn))
+            });
         }
         let base = self.memory_base(address.base, instruction, Access::Read)?;
         self.host_address(address, base)?;

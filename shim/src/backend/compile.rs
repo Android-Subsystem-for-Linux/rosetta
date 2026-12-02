@@ -291,6 +291,8 @@ impl Compiler {
             literals: Vec::new(),
             reads: source.reads().clone(),
             shadows,
+            a64_reuse_base: None,
+            a64_mapped_base: None,
         };
         if let Some(native) = &compiler.native {
             compiler.code.dynamic_label(native.entry);
@@ -380,6 +382,7 @@ impl Compiler {
                 continue;
             }
             if instruction.pc != next_pc {
+                self.a64_mapped_base = None;
                 self.fallthrough(next_pc)?;
             }
             // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
@@ -388,6 +391,7 @@ impl Compiler {
                     self.align_loop_head(instruction.pc);
                 }
                 self.code.dynamic_label(label);
+                self.a64_mapped_base = None;
                 self.known_flags = None;
                 self.known_plain_rotate = false;
                 self.known_shift = None;
@@ -403,6 +407,7 @@ impl Compiler {
                     .iter()
                     .all(|next| !self.labels.contains_key(&next.pc))
             {
+                self.a64_mapped_base = None;
                 self.a64_plt_emit(&instructions[position..position + 4], plt)?;
                 skip = 2;
                 next_pc = instructions[position + 2].next_pc();
@@ -442,7 +447,9 @@ impl Compiler {
             if self.isa == Isa::X64 && !self.x64_flags_dead {
                 self.x64_publish_deferred(&instruction.operation);
             }
+            self.a64_reuse_base = self.a64_mapped_base.take();
             self.emit(instruction)?;
+            self.a64_reuse_base = None;
             self.x64_flags_dead = false;
             if self.isa == Isa::X64 {
                 if !Self::x64_keeps_nzcv(&instruction.operation) {

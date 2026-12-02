@@ -216,7 +216,7 @@ impl Compiler {
             Operation::X64Call { target } => self.x64_call(instruction, target)?,
             Operation::X64Return { pop_bytes } => self.x64_return(instruction, pop_bytes)?,
             Operation::Pause => self.code.push_u32(0xd503_203f), // YIELD
-            Operation::Nop => {}
+            Operation::Nop => self.a64_mapped_base = self.a64_reuse_base,
             Operation::A64 {
                 word,
                 registers,

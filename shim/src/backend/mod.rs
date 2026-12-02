@@ -122,6 +122,10 @@ pub struct Compiler {
     /// 来源附带的编译期 guest 数据，见 [`crate::source::Reads`]。
     reads: crate::source::Reads,
     shadows: shadow::Shadows,
+    /// 本条指令进入前 x16 缓存的 A64 映射基址（`x16 == B + Xn`，仅限普通非保留非别名 GPR）。
+    a64_reuse_base: Option<u8>,
+    /// 本条指令结束后仍保留在 x16 的 A64 映射基址，供下一条顺序指令消费。
+    a64_mapped_base: Option<u8>,
 }
 
 impl Compiler {
@@ -233,5 +237,15 @@ impl Compiler {
     fn raw_layout(&mut self, layout: Layout) -> u32 {
         let next = self.layouts.len() as u32;
         *self.layouts.entry(layout).or_insert(next)
+    }
+
+    /// 本条 A64 指令未触碰 x16 时，只要没有改写缓存基址寄存器本身，就沿用 x16 == B + Xn。
+    pub(super) fn preserve_a64_mapped_base(&mut self, written_hardware: Option<u8>) {
+        if self.isa == Isa::A64
+            && let Some(base) = self.a64_reuse_base
+            && written_hardware != Some(base)
+        {
+            self.a64_mapped_base = Some(base);
+        }
     }
 }

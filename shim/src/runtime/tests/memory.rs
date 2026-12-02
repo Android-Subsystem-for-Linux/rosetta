@@ -1,6 +1,7 @@
 //! 整数访存的设备矩阵；源编码、发射码和恢复布局随报告保留。
 
 mod address_recovery;
+mod base_reuse;
 mod families;
 mod faults;
 mod matrix;

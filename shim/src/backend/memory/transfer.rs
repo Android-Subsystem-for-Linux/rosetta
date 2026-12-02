@@ -72,6 +72,21 @@ impl Compiler {
             self.write(destination, target, destination_width)?;
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
+        if ordering == Ordering::Plain
+            && (matches!(destination, Register::Zero)
+                || self.ordinary_a64_gpr(destination).is_some())
+        {
+            let next = if operand.native_base {
+                self.a64_reuse_base
+            } else {
+                operand.cached_base
+            };
+            if let Some(base) = next
+                && destination != Register::Gpr(base)
+            {
+                self.a64_mapped_base = Some(base);
+            }
+        }
         Ok(())
     }
 
@@ -176,6 +191,7 @@ impl Compiler {
             Access::Write(source),
             ordering != Ordering::Release,
         )?;
+        let source_value = source;
         let source = self.read(source, 17)?;
         let layout = self.access_layout(Vec::new(), &operand);
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
@@ -189,7 +205,22 @@ impl Compiler {
         });
         let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
-        self.commit_base(instruction, &operand, &mut bindings)
+        self.commit_base(instruction, &operand, &mut bindings)?;
+        let plain_source = matches!(
+            source_value,
+            Value::Register(Register::Zero) | Value::Immediate(0)
+        ) || matches!(
+            source_value,
+            Value::Register(register) if self.ordinary_a64_gpr(register).is_some()
+        );
+        if ordering == Ordering::Plain && plain_source {
+            self.a64_mapped_base = if operand.native_base {
+                self.a64_reuse_base
+            } else {
+                operand.cached_base
+            };
+        }
+        Ok(())
     }
 
     pub(in crate::backend) fn prefetch(

@@ -179,17 +179,20 @@ impl Compiler {
                     let value = value & width.mask();
                     if let [Some(word), None, ..] = Self::constant_words(index, value) {
                         self.code.push_u32(word);
+                        self.preserve_a64_mapped_base(Some(index));
                         return Ok(());
                     }
                     self.commit_constant(instruction, destination, Location::Constant(value));
                     self.constant(index, value);
                     self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                    self.preserve_a64_mapped_base(Some(index));
                     return Ok(());
                 }
                 Value::GuestPc(value) if width == Width::Double => {
                     self.commit_constant(instruction, destination, Location::GuestPc(value));
                     self.guest_constant(index, value);
                     self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                    self.preserve_a64_mapped_base(Some(index));
                     return Ok(());
                 }
                 _ => {}

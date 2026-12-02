@@ -86,6 +86,14 @@ impl Compiler {
         }
         if mappings.is_empty() {
             self.push_native(patched);
+            if let Some(base) = self.a64_reuse_base
+                && word & 0xffe0_001f != 0xd420_0000
+                && !registers.iter().enumerate().any(|(slot, register)| {
+                    writes & (1 << slot) != 0 && *register == Some(Register::Gpr(base))
+                })
+            {
+                self.a64_mapped_base = Some(base);
+            }
             return Ok(());
         }
         let mut before = Layout::default();

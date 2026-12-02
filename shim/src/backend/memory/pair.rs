@@ -124,6 +124,14 @@ impl Compiler {
             after.retain(|binding| binding.register != Register::Gpr(index));
             self.memory_checkpoint(instruction, &after);
         }
+        if let Some(base) = operand.cached_base
+            && registers.iter().all(|&register| {
+                matches!(register, Register::Zero) || self.ordinary_a64_gpr(register).is_some()
+            })
+            && (!load || !registers.contains(&Register::Gpr(base)))
+        {
+            self.a64_mapped_base = Some(base);
+        }
         Ok(())
     }
 

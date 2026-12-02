@@ -185,6 +185,8 @@ impl Compiler {
         );
         if let Some(destination) = write {
             self.write(destination, 16, width)?;
+        } else if source != 16 {
+            self.preserve_a64_mapped_base((result != 31).then_some(result));
         }
         Ok(true)
     }
@@ -278,6 +280,7 @@ impl Compiler {
         if sp_source && destination == Register::Sp {
             // ADD/SUB SP, SP, #imm keeps its original single instruction.
             self.code.push_u32(operation | (31 << 5) | 31);
+            self.preserve_a64_mapped_base(None);
         } else if sp_source {
             let target = match destination {
                 Register::Gpr(index)
@@ -296,6 +299,9 @@ impl Compiler {
                 self.read(left, target)?;
             }
             self.write(destination, target, Width::Double)?;
+            if target != 16 {
+                self.preserve_a64_mapped_base(Some(target));
+            }
         } else {
             let mut source = self.read(left, 16)?;
             if source == 31 {
