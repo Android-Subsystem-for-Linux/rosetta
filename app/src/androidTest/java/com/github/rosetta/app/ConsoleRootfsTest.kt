@@ -14,8 +14,8 @@ import com.github.rosetta.core.ISentryListener
 import com.github.rosetta.core.ISupervisor
 import com.github.rosetta.core.SentryRole
 import com.github.rosetta.core.SupervisorService
-import com.github.rosetta.core.parcel.WorkerId
-import com.github.rosetta.core.parcel.WorkerRequest
+import com.github.rosetta.spi.parcel.WorkerId
+import com.github.rosetta.spi.parcel.WorkerRequest
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred

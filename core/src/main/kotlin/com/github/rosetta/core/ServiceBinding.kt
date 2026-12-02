@@ -7,7 +7,8 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.RemoteException
-import com.github.rosetta.core.parcel.WorkerId
+import com.github.rosetta.spi.IWorker
+import com.github.rosetta.spi.parcel.WorkerId
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds

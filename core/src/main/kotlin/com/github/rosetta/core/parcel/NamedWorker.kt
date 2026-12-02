@@ -2,6 +2,7 @@ package com.github.rosetta.core.parcel
 
 import android.os.IBinder
 import android.os.Parcelable
+import com.github.rosetta.spi.parcel.WorkerLaunch
 import kotlinx.parcelize.Parcelize
 
 /**

@@ -4,10 +4,13 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import com.github.rosetta.core.parcel.Envelope
-import com.github.rosetta.core.parcel.RoleKey
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.proto.hosted.ExecutorReady
 import com.github.rosetta.shim.Executor
+import com.github.rosetta.spi.Role
+import com.github.rosetta.spi.RoleFactory
+import com.github.rosetta.spi.WorkerEnvironment
+import com.github.rosetta.spi.parcel.RoleKey
 import com.google.auto.service.AutoService
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean

@@ -43,6 +43,14 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 | x64 | Box64 官方测试集，见 [Box64 官方测试](x64-validation.md) |
 | 性能 | 分层测量，见[测量方法](performance.md) |
 
+### Guest 音频播放
+
+使用 Debian glibc 的 arm64 或 x86-64 rootfs，安装 `pactl`、`pacat`、`paplay`、`aplay` 和发行版 ALSA Pulse 插件，并提供 `/tone.wav`。以下用例以 UID 1000 运行，使用明确允许宿主 Unix socket 的测试 OCI 配置，显式传入只读 bind 和 `PULSE_SERVER`，检查 APK 内的模板和实际播放。
+
+```sh
+./gradlew device --args="runsc -serial $DEVICE_SERIAL -rootfs $ANDROID_ROOTFS -run ^TestGuestPulsePlayback$"
+```
+
 ### 宿主 runsc 集成测试
 
 先安装同次构建的 debug APK 与测试 APK，并在 App 数据目录准备包含 `/bin/busybox` 的 ARM64 rootfs。非 root 的 guest 用户也必须能进入根目录和 `/bin`、执行 BusyBox；可使用上游测试准备的 `files/upstream-rootfs-arm64`。以下命令从仓库根目录运行；`DEVICE_SERIAL` 为设备序列号，`ANDROID_ROOTFS` 为该 rootfs 的 Android 绝对路径：

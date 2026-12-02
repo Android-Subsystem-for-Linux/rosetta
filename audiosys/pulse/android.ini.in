@@ -1,0 +1,21 @@
+[binaries]
+c = ['@CMAKE_C_COMPILER@', '--target=@CMAKE_C_COMPILER_TARGET@', '--sysroot=@CMAKE_SYSROOT@']
+cpp = ['@CMAKE_CXX_COMPILER@', '--target=@CMAKE_CXX_COMPILER_TARGET@', '--sysroot=@CMAKE_SYSROOT@']
+ar = '@CMAKE_AR@'
+strip = '@CMAKE_STRIP@'
+pkg-config = '@PKG_CONFIG_EXECUTABLE@'
+
+[properties]
+pkg_config_libdir = '@pulse_deps@/lib/pkgconfig'
+
+[built-in options]
+c_args = ['-I@pulse_deps@/include', '-I@CMAKE_CURRENT_BINARY_DIR@', '-include', '@CMAKE_CURRENT_SOURCE_DIR@/bionic-features.h']
+cpp_args = ['-I@pulse_deps@/include']
+c_link_args = ['-L@pulse_deps@/lib', '@pulse_compat@', '-Wl,--exclude-libs,librosetta_pulse_bionic.a', '-Wl,--undefined-version', '-Wl,-z,max-page-size=16384']
+cpp_link_args = ['-L@pulse_deps@/lib', '-Wl,-z,max-page-size=16384']
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'

@@ -9,7 +9,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.core.parcel.AssetFileResult
+import com.github.rosetta.spi.parcel.AssetFileResult
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream

@@ -18,8 +18,8 @@ import androidx.room.useWriterConnection
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import com.github.rosetta.core.parcel.ProcessState
-import com.github.rosetta.core.parcel.RoleKey
-import com.github.rosetta.core.parcel.WorkerId
+import com.github.rosetta.spi.parcel.RoleKey
+import com.github.rosetta.spi.parcel.WorkerId
 
 @Database(
     entities = [SupervisorDatabase.SupervisorState::class, SupervisorDatabase.WorkerRow::class],

@@ -1,6 +1,9 @@
 package com.github.rosetta.core
 
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
@@ -10,11 +13,15 @@ import android.util.Log
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.annotations.RosettaProcess
-import com.github.rosetta.core.parcel.WorkerConnection
-import com.github.rosetta.core.parcel.WorkerDescription
-import com.github.rosetta.core.parcel.WorkerId
-import com.github.rosetta.core.parcel.WorkerLaunch
-import com.github.rosetta.core.parcel.WorkerRef
+import com.github.rosetta.spi.IWorker
+import com.github.rosetta.spi.IWorkerHost
+import com.github.rosetta.spi.Role
+import com.github.rosetta.spi.WorkerEnvironment
+import com.github.rosetta.spi.parcel.WorkerConnection
+import com.github.rosetta.spi.parcel.WorkerDescription
+import com.github.rosetta.spi.parcel.WorkerId
+import com.github.rosetta.spi.parcel.WorkerLaunch
+import com.github.rosetta.spi.parcel.WorkerRef
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
@@ -71,7 +78,7 @@ open class WorkerService : ComponentService() {
                 requested,
                 scope,
                 ::terminate,
-                this@WorkerService.javaClass,
+                { retainSelf(requested) },
             )
             val selected = factory.instantiate(requested.arguments, environment)
             role = selected
@@ -79,6 +86,27 @@ open class WorkerService : ComponentService() {
             selected.bound()
             selected
         }
+    }
+
+    private fun retainSelf(requested: WorkerLaunch): AutoCloseable {
+        val connection = object : ServiceConnection, AutoCloseable {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                // This binding keeps AMS importance; business calls use the role's endpoint.
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                // A terminating process has no local endpoint to recover.
+            }
+
+            override fun close() {
+                unbindService(this)
+            }
+        }
+        val intent = Intent(this, javaClass).putExtra(WorkerManager.EXTRA_LAUNCH, requested)
+        check(bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+            "Worker self-binding rejected"
+        }
+        return connection
     }
 
     private val management = object : IWorker.Stub() {

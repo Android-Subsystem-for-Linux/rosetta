@@ -1,0 +1,21 @@
+[package]
+name = "rosetta-audio"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "rosetta_audio"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+pulse-server = ["dep:bindgen", "dep:libc", "dep:uniffi"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+oboe = { git = "https://github.com/Android-Subsystem-for-Linux/oboe-rs", rev = "ed99e973736d48b93d0565cb6baa35ebd71d0c3c", default-features = false }
+libc = { version = "0.2", optional = true }
+uniffi = { version = "=0.32.2", default-features = false, optional = true }
+
+[build-dependencies]
+bindgen = { version = "0.73", optional = true }

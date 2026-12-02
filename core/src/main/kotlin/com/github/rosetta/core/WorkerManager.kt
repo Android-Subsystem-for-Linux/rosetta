@@ -5,10 +5,12 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.Process
 import com.github.rosetta.core.parcel.ProcessState
-import com.github.rosetta.core.parcel.WorkerConnection
-import com.github.rosetta.core.parcel.WorkerId
-import com.github.rosetta.core.parcel.WorkerLaunch
-import com.github.rosetta.core.parcel.WorkerRef
+import com.github.rosetta.spi.IWorker
+import com.github.rosetta.spi.Role
+import com.github.rosetta.spi.parcel.WorkerConnection
+import com.github.rosetta.spi.parcel.WorkerId
+import com.github.rosetta.spi.parcel.WorkerLaunch
+import com.github.rosetta.spi.parcel.WorkerRef
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart

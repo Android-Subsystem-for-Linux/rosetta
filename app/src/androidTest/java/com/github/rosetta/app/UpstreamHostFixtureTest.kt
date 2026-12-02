@@ -11,9 +11,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.core.ISentry
 import com.github.rosetta.core.SentryRole
 import com.github.rosetta.core.parcel.Envelope
-import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
+import com.github.rosetta.spi.parcel.WorkerRequest
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer

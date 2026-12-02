@@ -73,7 +73,7 @@ tasks.register<JavaExec>("ktlintFormat") {
     doFirst { args(listOf("--format") + kotlinSources.files.sorted().map { it.absolutePath }) }
 }
 
-// 根 workspace 的格式与工具 crate；shim、xta64、winsys 的 Clippy 归各自项目。
+// 根 workspace 的格式与工具 crate；audiosys、shim、xta64、winsys 的 Clippy 归各自项目。
 val a64bench = "tests/bench/a64bench/Cargo.toml"
 val clippy = listOf("--locked", "--all-targets", "--", "-D", "warnings")
 fun cargo(name: String, description: String, vararg arguments: String) =
@@ -98,6 +98,7 @@ val rustChecks = listOf(
         "clippyTools",
         "Clippy for the workspace tools.",
         "clippy", "--workspace",
+        "--exclude", "rosetta-audio", "--exclude", "rosetta-pulse-bionic",
         "--exclude", "shim", "--exclude", "xta64",
         "--exclude", "winsys", "--exclude", "winsys-platform", "--exclude", "winsys-window",
         *clippy.toTypedArray(),
@@ -117,7 +118,7 @@ val rustLint = tasks.register("rustLint") {
     group = "verification"
     description =
         "Check Rust formatting and Clippy diagnostics for every target the product builds."
-    dependsOn(rustChecks, ":shim:clippy", ":xta64:clippy", ":winsys:clippy")
+    dependsOn(rustChecks, ":audiosys:clippy", ":shim:clippy", ":xta64:clippy", ":winsys:clippy")
 }
 
 val rustFormats = listOf(
@@ -180,7 +181,9 @@ tasks.register("qualityCheck") {
     dependsOn("ktlintCheck", rustLint, ":core:goLint", ":devtools:check", ":shim:cargoTest")
     dependsOn(
         ":app:lintDebug",
+        ":audiosys:lintDebug",
         ":core:lintDebug",
+        ":spi:lintDebug",
         ":proto:lintDebug",
         ":uds:lintDebug",
         ":devtools:lintDebug",

@@ -117,6 +117,8 @@ abstract class Toolchain @Inject constructor(private val execOperations: ExecOpe
     val androidCargoEnvironment: Map<String, String> get() = mapOf(
         "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" to androidClang.absolutePath,
         "CC_aarch64_linux_android" to androidClang.absolutePath,
+        "CXX_aarch64_linux_android" to
+            ndkBin.resolve("aarch64-linux-android$minSdk-clang++").absolutePath,
         "AR_aarch64_linux_android" to ndkBin.resolve("llvm-ar").absolutePath,
     )
 

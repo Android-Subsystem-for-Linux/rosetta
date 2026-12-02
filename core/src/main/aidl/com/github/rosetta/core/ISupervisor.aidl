@@ -1,9 +1,9 @@
 package com.github.rosetta.core;
 import com.github.rosetta.core.parcel.NamedWorker;
-import com.github.rosetta.core.parcel.SpawnedWorker;
-import com.github.rosetta.core.parcel.WorkerId;
+import com.github.rosetta.spi.parcel.SpawnedWorker;
+import com.github.rosetta.spi.parcel.WorkerId;
 import com.github.rosetta.core.parcel.WorkerInfo;
-import com.github.rosetta.core.parcel.WorkerRequest;
+import com.github.rosetta.spi.parcel.WorkerRequest;
 /* Supervisor 只管理 Worker 进程树：创建、查询与停止顶层 Worker。子 Worker 由父进程经
  * IWorkerHost 创建，父进程死亡或停止时一并停止。 */
 interface ISupervisor {

@@ -1,7 +1,8 @@
 package com.github.rosetta.core
 
 import android.content.Context
-import com.github.rosetta.core.parcel.RoleKey
+import com.github.rosetta.spi.RoleFactory
+import com.github.rosetta.spi.parcel.RoleKey
 
 class RoleFactoryRegistry private constructor(context: Context) {
     private val factories: Map<RoleKey, RoleFactory<*, *>> = buildMap {

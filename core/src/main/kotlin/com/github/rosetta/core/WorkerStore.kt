@@ -2,9 +2,9 @@ package com.github.rosetta.core
 
 import com.github.rosetta.core.SupervisorDatabase.WorkerRow
 import com.github.rosetta.core.parcel.ProcessState
-import com.github.rosetta.core.parcel.WorkerDescription
-import com.github.rosetta.core.parcel.WorkerId
-import com.github.rosetta.core.parcel.WorkerLaunch
+import com.github.rosetta.spi.parcel.WorkerDescription
+import com.github.rosetta.spi.parcel.WorkerId
+import com.github.rosetta.spi.parcel.WorkerLaunch
 
 class WorkerStore internal constructor(
     private val database: SupervisorDatabase,

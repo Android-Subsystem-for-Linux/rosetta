@@ -2,8 +2,8 @@ package com.github.rosetta.core
 
 import android.content.Context
 import android.content.Intent
-import com.github.rosetta.core.parcel.WorkerId
-import com.github.rosetta.core.parcel.WorkerRef
+import com.github.rosetta.spi.parcel.WorkerId
+import com.github.rosetta.spi.parcel.WorkerRef
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob

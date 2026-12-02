@@ -17,9 +17,9 @@ import com.github.rosetta.core.RoleFactoryRegistry
 import com.github.rosetta.core.SentryChildBindings
 import com.github.rosetta.core.SupervisorDatabase
 import com.github.rosetta.core.WorkerManager
-import com.github.rosetta.core.parcel.WorkerId
-import com.github.rosetta.core.parcel.WorkerLaunch
 import com.github.rosetta.proto.hosted.ExecutorReady
+import com.github.rosetta.spi.parcel.WorkerId
+import com.github.rosetta.spi.parcel.WorkerLaunch
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean

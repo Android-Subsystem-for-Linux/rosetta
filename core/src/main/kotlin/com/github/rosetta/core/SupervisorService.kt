@@ -14,10 +14,10 @@ import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.core.parcel.NamedWorker
-import com.github.rosetta.core.parcel.SpawnedWorker
-import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerInfo
-import com.github.rosetta.core.parcel.WorkerRequest
+import com.github.rosetta.spi.parcel.SpawnedWorker
+import com.github.rosetta.spi.parcel.WorkerId
+import com.github.rosetta.spi.parcel.WorkerRequest
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope

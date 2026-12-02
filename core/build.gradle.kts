@@ -30,7 +30,6 @@ android {
 
     defaultConfig {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        consumerProguardFiles("consumer-rules.pro")
     }
     buildFeatures { aidl = true }
 }
@@ -59,6 +58,7 @@ val xta64PayloadFiles = configurations.resolvable("xta64PayloadFiles") {
 }
 
 dependencies {
+    api(project(":spi"))
     api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)

@@ -54,7 +54,9 @@ dependencyResolutionManagement {
 
 rootProject.name = "rosetta"
 include(":app")
+include(":audiosys")
 include(":core")
+include(":spi")
 include(":proto")
 include(":ksp")
 include(":annotations")

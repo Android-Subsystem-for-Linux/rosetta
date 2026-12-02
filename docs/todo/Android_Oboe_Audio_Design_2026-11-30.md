@@ -1,6 +1,10 @@
 # Rosetta Linux Guest 音频系统方案（Review）
 
-状态：待 Review、尚未实施。本文仅记录设计与验收条件，不代表功能已实现。基线：Rosetta 58b35da9a90ed983999078e0e543cbabbd5c8b56；gVisor fork 6855ee5952f1098ec452462c327e41205307cd41。2026-11-30。
+本文保留 2026-11-30 的历史方案与验收目标。现行接入见 [audiosys](../../audiosys/) 和 [guest 客户端及显式挂载](../runtime/assets.md#guest-音频客户端配置)。App 装配可选 AAR，Sentry 只通过通用扩展接口管理其寿命。每个 Sentry 的服务和 Android 音频焦点由 audiosys 自持，调用方提供 OCI bind 和客户端环境。Supervisor 的前台服务类型维持原版 `specialUse`，容器沿用原有 checkpoint/restore 行为。x86-64 验证使用 Debian glibc。下文描述的每容器 Core、音频专用的内核接线、Supervisor 焦点协调和 checkpoint 限制均是旧方案的设计记录。
+
+宿主固定上游 PulseAudio v17.0，Bionic 兼容实现归 audiosys。组织维护的 [oboe-rs](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta) 随 Cargo.lock 锁定，内置 Google Oboe 1.11.2。
+
+原设计基线为 Rosetta 58b35da9a90ed983999078e0e543cbabbd5c8b56 和 gVisor fork 6855ee5952f1098ec452462c327e41205307cd41。
 
 ## 1. 结论与边界
 

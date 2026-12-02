@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "audiosys",
+    "audiosys/pulse",
     "shim",
     "shim/abi",
     "shim/tools/uniffi-bindgen",
@@ -22,6 +24,10 @@ debug = 0
 strip = "debuginfo"
 lto = true
 codegen-units = 1
+
+# 宿主 build.rs 不会进入 APK，strip 只作用于目标产物。
+[profile.release.build-override]
+strip = "none"
 
 # xta64 是 guest 内的独立进程：panic 必须终止，不能把 unwinding 穿过 Box64 的 C 帧；
 # 同时保留行号供设备诊断。

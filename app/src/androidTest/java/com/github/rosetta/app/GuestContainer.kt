@@ -3,8 +3,8 @@ package com.github.rosetta.app
 import com.github.rosetta.core.ISentry
 import com.github.rosetta.core.ISupervisor
 import com.github.rosetta.core.SentryRole
-import com.github.rosetta.core.parcel.WorkerId
-import com.github.rosetta.core.parcel.WorkerRequest
+import com.github.rosetta.spi.parcel.WorkerId
+import com.github.rosetta.spi.parcel.WorkerRequest
 
 /** A container through the public AIDL, as runsc creates one: a named top-level Sentry. */
 internal class GuestContainer private constructor(

@@ -129,6 +129,23 @@ checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两
 
 APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验证。跨容器共享可通过对照不同 Sentry 与 Supervisor 所持资源 FD 的设备号和 inode 检查。
 
+## Guest 音频客户端配置
+
+App 选择 `:audiosys` 后，模块 AAR 的 `assets/mnt/files/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
+
+每个 Sentry 实例拥有一个 PulseAudio 服务。宿主端点是 `<filesDir>/audio/<key>/native`，其中 `key` 是根容器 ID 的 UTF-8 字节经 SHA-256 后所得小写十六进制的前 24 位。Android 装配方可使用 `AudioExtension.socketDirectory(context, sentryId)` 获得目录。
+
+对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/run/rosetta/audio`，并为需要播放的进程提供 `PULSE_SERVER=unix:/run/rosetta/audio/native`。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。只有显式挂到同一端点的子容器才共享该 PulseAudio 服务。
+
+`audiosys` 在 Sentry 进程内按播放需求向 Android 申请焦点。系统决定每个 Sentry 能否播放。前台服务、容器暂停和 checkpoint 均沿用宿主既有行为。可在 guest 执行 `pactl info` 查看实际连接。
+
+| Guest 应用 | 配置方法 | 播放验证 |
+|---|---|---|
+| ALSA | 安装发行版的 PulseAudio PCM/CTL 插件（Debian/Ubuntu 为 `libasound2-plugins`）。要让默认设备走 PulseAudio，在 `~/.asoundrc` 中单独加入一行 `</mnt/asl/audio/alsa/pulse.conf>`。插件按 libpulse 的规则读取 `PULSE_SERVER`。 | `PULSE_SERVER=unix:/run/rosetta/audio/native aplay -D default example.wav` |
+| 原生 PipeWire | 安装并运行 Guest PipeWire、会话管理器及 `libpipewire-module-pulse-tunnel`。在 `${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire.conf.d/` 创建指向 `/mnt/asl/audio/pipewire/pulse-tunnel.conf` 的符号链接 `90-rosetta-audio.conf`，然后重启 Guest PipeWire。 | `pw-play --target rosetta_output example.wav` |
+
+直接使用 libpulse 的应用只需可连接的服务器地址。ALSA 配置作用于 `default`，显式打开 `hw:` 的应用仍会查找内核声卡。PipeWire 配置把播放节点连接到该容器的 Unix socket，向 PulseAudio 请求 30 ms 延迟。[ALSA 插件配置](https://wiki.freedesktop.org/Software/PulseAudio/Documentation/User/PerfectSetup/) · [PipeWire Pulse Tunnel](https://pipewire.pages.freedesktop.org/pipewire/page_module_pulse_tunnel.html)
+
 ## 宿主工具资产
 
 `assets/host/` 是与 `mnt/` 平级的宿主工具树，只包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件：

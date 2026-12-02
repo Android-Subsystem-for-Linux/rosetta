@@ -15,14 +15,14 @@ import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.core.parcel.NamedWorker
 import com.github.rosetta.core.parcel.SentryState
 import com.github.rosetta.core.parcel.SharedByteStream
-import com.github.rosetta.core.parcel.WorkerId
 import com.github.rosetta.core.parcel.WorkerInfo
-import com.github.rosetta.core.parcel.WorkerRequest
 import com.github.rosetta.core.runsc.RunscEdgeProto
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.Features
 import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.proto.hosted.SyscallCompatibility
+import com.github.rosetta.spi.parcel.WorkerId
+import com.github.rosetta.spi.parcel.WorkerRequest
 import com.google.protobuf.ByteString
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException

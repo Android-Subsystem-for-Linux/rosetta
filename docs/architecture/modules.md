@@ -8,12 +8,15 @@
 flowchart TB
     App["app · UI / 业务调用方"] --> Core
     App --> DevTools
+    App -.可选.-> Audio["audiosys · Android 库 + Rust/PA<br/>SentryExtension / 音频焦点 / Oboe"]
     DevTools["devtools · Android 库 + 宿主 CLI<br/>DevToolsProvider / runsc 会话 / QuickJS + TS Fat APE"] --> Core
     subgraph Core["core · Android 库"]
         K["Kotlin/AIDL<br/>Supervisor / WorkerService<br/>Role 的实现"]
         G["Go<br/>gVisor / sentry / decorfs / engine"]
         K -->|"gomobile · 唯一 libgojni.so"| G
     end
+    K --> Spi["spi · Android 库<br/>Role / RoleFactory / SentryExtension / Worker AIDL"]
+    Audio --> Spi
     K --> Shim["shim · Rust<br/>executor 执行端"]
     Shim --- X["xta64 · Rust + Box64<br/>x64 兼容层"]
     Proto["proto · 单源 schema"] --> JVM[":proto · JVM PB / gRPC 生成"]
@@ -30,8 +33,10 @@ flowchart TB
 | 目录 | 语言 | 职责 |
 |---|---|---|
 | `app/` | Kotlin | 应用界面与业务流程：内置 Arcane 容器镜像 `rosetta/ui`（由 `:app:buildArcaneImage` 从 `3rdparty/arcane` 构建）、通过 `ISupervisor`/`IEngine` 与 `docker.sock` 自动拉起名为 `rosetta-ui` 的容器（数据卷 `rosetta-ui-data`），并在全屏 GeckoView 中托管。网页桥是 APK 内置的 Gecko 扩展（`assets/bridge`），它的 content script 只在本机 Arcane 来源的主文档里提供 `window.rosettaBridge`，经原生端口完成[首屏交接](../design/splash-screen.md)、引擎配置与镜像源探测。GeckoRuntime 只在界面进程创建，Supervisor 与 Worker 进程不加载 Gecko；核心框架不感知 Arcane |
+| `spi/` | Kotlin/AIDL | 纯 SPI 契约模块（`com.github.rosetta.spi`）：只定义 `Role`、`RoleFactory`、`WorkerEnvironment`、`SentryExtension` 与跨进程 Worker 管理 AIDL/Parcel 契约；让外挂扩展模块（如 `audiosys`）只依赖 `:spi`、不依赖 `:core` |
+| `audiosys/` | Rust + Kotlin | 可选的宿主音频扩展模块（`com.github.rosetta.audiosys`）：只依赖 `:spi`，通过 `SentryExtension` SPI 随 Sentry 启停；内嵌上游 PulseAudio v17.0 与 `oboe-rs`/Oboe 输出，自持 Android 音频焦点与 socket 端点租约，并将 ALSA/PipeWire 配置模板打包进 `assets/mnt/files/audio/` |
 | `uds/` | Kotlin | Android 库：基于 `LocalSocket` 的 AF_UNIX `java.net.Socket`/`ServerSocket` 与对应工厂。`UnixSocketFactory` 把 transport 给的 TCP 地址换成构造时指定的 socket，App 借它让 OkHttp 经 `docker.sock` 调用 Docker Engine API |
-| `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包。Kotlin 侧是 Supervisor、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（engine、sentry、executor）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝与[容器引擎](../engine/overview.md) |
+| `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包（依赖 `:spi`）。Kotlin 侧是 Supervisor、WorkerService 进程层、`supervisor.db`，以及经 AutoService 注册的 Role（engine、sentry、executor）；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝与[容器引擎](../engine/overview.md) |
 | `devtools/` | TypeScript + C++20 + Kotlin | Android 库与宿主命令行工具：`DevToolsProvider`（App 主进程）与 runsc 会话实现 CLI 接入；QuickJS-NG 执行 TypeScript 业务逻辑，C++ 只保留运行时、socket 原语与 nghttp2/命名管道绑定；编译为单一跨平台（x86_64 + aarch64）Fat APE，提供 `devtools runsc`（见 [runsc 接入](../ipc/runsc-grpc.md)）与 `devtools docker`（见[容器引擎](../engine/overview.md#docker-api)），并由 `:devtools:stageHostAssets` 打包进 APK `assets/host/devtools` |
 | `annotations/`、`ksp/` | Kotlin | 生成 Worker Service 子类、进程名、组件索引和 manifest 条目 |
 | `shim/` | Rust | executor 内的执行端，见 [shim 概览](../shim/overview.md) |
@@ -40,7 +45,7 @@ flowchart TB
 | `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，`:devtools` 生成 TypeScript 代码，见 [Protobuf 生成](../development/protobuf.md) |
 | `winsys/` | Rust + C/C++ | 可选的 Linux 客体窗口库与 Android 宿主渲染库，不在 APK 的依赖链上，见 [winsys](../graphics/winsys.md) |
 | `toolchains/` | Kotlin（Gradle） | 约定插件与任务类型：每类构建（Go、Cargo、CMake、pnpm、vcpkg、cosmocc/APE、clang-format、资源打包）只有一份实现，见[构建](../development/building.md#构建脚本的组织) |
-| `cmake/vcpkg/` | CMake | 仓库统一的 vcpkg triplets（`x64-cosmo`、`arm64-cosmo`）与工具链，服务未 fork 的 C/C++ 依赖 |
+| `cmake/vcpkg/` | CMake | 仓库统一的 vcpkg triplets（`x64-cosmo`、`arm64-cosmo`、`arm64-android-api26`）与工具链，服务未 fork 的 C/C++ 依赖 |
 | `3rdparty/` | — | 打过补丁的 fork 与非库源码树子模块，见[第三方依赖](../development/third-party.md) |
 | `tools/`、`tests/` | Go、C、汇编 | 开发与设备测试工具（`./gradlew device` 的实现、生成器、lint 版本固定）和测试输入，不进入产品 |
 
@@ -50,6 +55,9 @@ flowchart TB
 flowchart LR
     App[":app"] --> Core[":core"]
     App --> Uds[":uds"]
+    App -.可选.-> Audio[":audiosys"]
+    Audio --> Spi[":spi"]
+    Core --> Spi
     Core --> Proto[":proto"]
     Core --> Shim[":shim"]
     Core --> Sysroot[":sysroot payload"]
@@ -59,7 +67,7 @@ flowchart LR
     Shim --> Abi["shim/abi<br/>/dev/shim 契约"]
     Xta64 --> Abi
     Winsys[":winsys（可选）"]
-    Core & Shim & Xta64 & Winsys --> Third["3rdparty 子模块"]
+    Core & Audio & Shim & Xta64 & Winsys --> Third["3rdparty 子模块"]
 ```
 
 一个进程只能有一个 Go 运行时，所有导出的 Go 包在 core 里一次绑定成 `libgojni.so` 与 `com.github.rosetta.core.gobind` 下的 Java 类。不为每个角色新建模块；原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
@@ -68,8 +76,9 @@ flowchart LR
 
 | 层 | 内容 |
 |---|---|
-| 共同进程层 | WorkerService、WorkerManager、WorkerId、WorkerLaunch、WorkerConnection、WorkerRef、WorkerInfo |
-| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责），实现类标注 AutoService，由 ServiceLoader 发现；常驻角色由 Factory 声明 |
+| SPI 契约层（`:spi`） | `Role`、`RoleFactory`、`WorkerEnvironment`、`SentryExtension`、`IWorker`、`IWorkerHost` 与对应 Parcel 契约 |
+| 共同进程层（`:core`） | WorkerService、WorkerManager、RoleFactoryRegistry、ApkServiceLoader、WorkerInfo |
+| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责，标注 AutoService）、`SentryExtension`（随 Sentry 启停的进程内扩展），均由 `ApkServiceLoader` 发现 |
 | 角色 | EngineRole、SentryRole、ExecutorRole；Factory、Arguments 与 Binder 放在同名类内 |
 | 记录层 | Supervisor 的 WorkerStore/WorkerDao 保存公共出生快照与 Worker 父子关系；框架不强制 Role 依赖 SupervisorDatabase |
 

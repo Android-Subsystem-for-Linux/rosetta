@@ -1,0 +1,32 @@
+Rosetta Android audio
+
+Rosetta audio code is distributed under the GNU General Public License v3.
+The corresponding source and build files are in the audiosys module of
+https://github.com/Android-Subsystem-for-Linux/rosetta
+
+oboe-rs and oboe-sys by K. <kayo@illumium.org> and contributors use the
+Apache License 2.0. The Rosetta fork updates Oboe, generates matching
+Android bindings and changes ownership of callback state.
+https://github.com/Android-Subsystem-for-Linux/oboe-rs
+
+Google Oboe is copyright The Android Open Source Project and its contributors.
+See Oboe-AUTHORS.txt and Apache-2.0.txt.
+https://github.com/google/oboe
+
+PulseAudio upstream license information, the LGPL and the WebKit filter
+notice are distributed here. PulseAudio-G711.txt contains the Sun notice.
+https://www.freedesktop.org/wiki/Software/PulseAudio/
+
+The accompanying gettext-libintl, libiconv, libltdl, libsndfile and speexdsp
+copyright files come from the vcpkg packages linked into the native audio
+libraries. libsndfile also contains components from Apple (ALAC, Apache-2.0),
+Jutta Degener and Carsten Bormann (GSM 06.10), and Sun Microsystems (G.72x).
+See the corresponding libsndfile notices and Apache-2.0.txt.
+
+NDK-LLVM-runtime.txt contains the common LLVM license and the component
+notices for compiler-rt, libc++ and libc++abi from Android NDK r30's
+NOTICE.toolchain. Rust-runtime.txt lists the Rust libraries linked by the
+audio module and the Bionic backtrace and dynamic loading support, with
+their author attributions and applicable MIT, ISC and 0BSD terms.
+The repository pins exact versions in Cargo.lock, the PulseAudio submodule,
+the vcpkg manifest and the NDK version setting.

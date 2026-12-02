@@ -1,5 +1,6 @@
 package com.github.rosetta.core
 
+import android.content.Context
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
@@ -10,10 +11,8 @@ import com.github.rosetta.core.gobind.sentry.ExitListener
 import com.github.rosetta.core.gobind.sentry.Sentry_ as NativeSentry
 import com.github.rosetta.core.gobind.sentry.StreamDescriptors
 import com.github.rosetta.core.parcel.Envelope
-import com.github.rosetta.core.parcel.RoleKey
 import com.github.rosetta.core.parcel.SentryState
 import com.github.rosetta.core.parcel.SharedByteStream
-import com.github.rosetta.core.parcel.WorkerRef
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ContainerStatus
 import com.github.rosetta.proto.hosted.CpuFeatures
@@ -32,6 +31,13 @@ import com.github.rosetta.proto.hosted.Route
 import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.proto.hosted.TraceCreateRequest
 import com.github.rosetta.proto.hosted.TraceSessionList
+import com.github.rosetta.spi.IWorkerHost
+import com.github.rosetta.spi.Role
+import com.github.rosetta.spi.RoleFactory
+import com.github.rosetta.spi.SentryExtension
+import com.github.rosetta.spi.WorkerEnvironment
+import com.github.rosetta.spi.parcel.RoleKey
+import com.github.rosetta.spi.parcel.WorkerRef
 import com.google.auto.service.AutoService
 import go.Seq
 import java.util.Base64
@@ -98,7 +104,13 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     @Volatile private var native: NativeSentry? = null
 
     override suspend fun bound() {
-        selfHold = environment.retainSelf()
+        val hold = environment.retainSelf()
+        try {
+            val extensions = openExtensions(applicationContext, arguments.containerId)
+            selfHold = AutoCloseable { hold.use { extensions.close() } }
+        } catch (error: Throwable) {
+            hold.use { throw error }
+        }
     }
 
     override suspend fun close() {
@@ -479,7 +491,29 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
     }
 
-    private companion object {
-        const val TAG = "RosettaSentry"
+    companion object {
+        private const val TAG = "RosettaSentry"
+
+        internal fun openExtensions(
+            context: Context,
+            sentryId: String,
+            providers: List<SentryExtension> = ApkServiceLoader.load(
+                context,
+                SentryExtension::class.java,
+            ),
+        ): AutoCloseable {
+            var close = AutoCloseable {}
+            try {
+                for (provider in providers) {
+                    val earlier = close
+                    val current = provider.open(context, sentryId)
+                    // Nested use closes in reverse order and retains failures from earlier handles.
+                    close = AutoCloseable { earlier.use { current.close() } }
+                }
+            } catch (failure: Throwable) {
+                close.use { throw failure }
+            }
+            return close
+        }
     }
 }

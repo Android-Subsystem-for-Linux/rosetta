@@ -2,6 +2,8 @@ package com.github.rosetta.core.parcel
 
 import android.os.Parcelable
 import android.system.OsConstants
+import com.github.rosetta.spi.parcel.RoleKey
+import com.github.rosetta.spi.parcel.WorkerId
 import kotlinx.parcelize.Parcelize
 
 @Parcelize
