@@ -135,7 +135,7 @@ val rustFormat = tasks.register("rustFormat") {
 tasks.register<GoExec>("device") {
     group = "verification"
     description = "Run a device test: ./gradlew device --args='COMMAND [flags]'."
-    dependsOn(":core:generateGoSources", ":rose:assemble")
+    dependsOn(":core:generateGoSources", ":devtools:assemble")
     workingDir = file("tools/device")
     args("run", ".")
     doFirst {
@@ -153,10 +153,10 @@ tasks.register<GoExec>("deviceToolTest") {
     args("test", "./...")
 }
 
-tasks.register<GoExec>("roseIntegrationTestCompile") {
+tasks.register<GoExec>("devtoolsIntegrationTestCompile") {
     group = "verification"
-    description = "Compile and run host-skippable checks for tests/rose."
-    workingDir = file("tests/rose")
+    description = "Compile and run host-skippable checks for tests/devtools."
+    workingDir = file("tests/devtools")
     environment("CGO_ENABLED", "0")
     args("test", "-count=1", "./...")
 }
@@ -171,19 +171,19 @@ tasks.register<GoExec>("systrapSync") {
 tasks.register("qualityFormat") {
     group = "formatting"
     description = "Format handwritten Kotlin, Gradle scripts, Go, Rust and C/C++ sources."
-    dependsOn("ktlintFormat", ":core:goFormat", rustFormat, ":rose:clangFormat")
+    dependsOn("ktlintFormat", ":core:goFormat", rustFormat, ":devtools:clangFormat")
 }
 
 tasks.register("qualityCheck") {
     group = "verification"
     description = "Check Kotlin/Android, Go, Rust and C/C++ and run host tests; no device tests."
-    dependsOn("ktlintCheck", rustLint, ":core:goLint", ":rose:check", ":shim:cargoTest")
+    dependsOn("ktlintCheck", rustLint, ":core:goLint", ":devtools:check", ":shim:cargoTest")
     dependsOn(":app:lintDebug", ":core:lintDebug", ":proto:lintDebug", ":uds:lintDebug")
     dependsOn(
         ":ksp:test",
         ":core:testDebugUnitTest",
         "deviceToolTest",
-        "roseIntegrationTestCompile",
+        "devtoolsIntegrationTestCompile",
     )
 }
 

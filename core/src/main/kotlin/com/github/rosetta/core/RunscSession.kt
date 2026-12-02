@@ -50,7 +50,7 @@ import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
 internal class RunscSession(
-    private val provider: RoseProvider,
+    private val provider: DevToolsProvider,
     private val port: Int,
     private val token: String,
 ) {

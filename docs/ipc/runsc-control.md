@@ -6,7 +6,7 @@
 
 ```mermaid
 sequenceDiagram
-    participant C as 宿主 rose runsc · gRPC server
+    participant C as 宿主 devtools runsc · gRPC server
     participant P as workers Provider · gRPC client
     participant A as Android AMS
     participant S as SupervisorService
@@ -32,8 +32,8 @@ sequenceDiagram
 
 | 项目 | 契约 |
 |---|---|
-| Provider | core 的 RoseProvider，位于 `:supervisor`；会话、命令适配和 stdio 同在 core |
-| authority | `${applicationId}.rose`；既定 CLI 使用 `com.github.rosetta.app.rose` |
+| Provider | core 的 DevToolsProvider，位于 `:supervisor`；会话、命令适配和 stdio 同在 core |
+| authority | `${applicationId}.devtools`；既定 CLI 使用 `com.github.rosetta.app.devtools` |
 | FGS | SupervisorService 是唯一 FGS；Provider 通过 gRPC 请求 Mac 执行既定 shell am 命令 |
 | 绑定 | Application Context、flags=0；整个 Provider 共用一条逻辑绑定，不使用 BIND_AUTO_CREATE |
 | 初始化等待 | ISupervisor 等现有方法内部等待 readyGate；SupervisorConnected 只确认 Binder 连接 |
@@ -41,7 +41,7 @@ sequenceDiagram
 
 ## content 入口
 
-接入的路径为 `/attach/<端口>/<令牌>`，`mode` 必须为 `r`。`openFile` 把序列化后的 `AttachResult` 写进一个新管道，返回读端；CLI 顺序读到 EOF 后反序列化。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。路径必须是规范形式：段数、端口与令牌的顺序，以及 `uri.path` 本身都要与约定一致，因此 `/attach//1/t`、`/attach/1/t/` 这类省略空段的写法会被拒绝；query 与 fragment 一律不接受。Provider 的全部路径（含 `/host/rose` 与 `/help`）见[宿主工具资产](../runtime/assets.md#宿主工具资产)。
+接入的路径为 `/attach/<端口>/<令牌>`，`mode` 必须为 `r`。`openFile` 把序列化后的 `AttachResult` 写进一个新管道，返回读端；CLI 顺序读到 EOF 后反序列化。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。路径必须是规范形式：段数、端口与令牌的顺序，以及 `uri.path` 本身都要与约定一致，因此 `/attach//1/t`、`/attach/1/t/` 这类省略空段的写法会被拒绝；query 与 fragment 一律不接受。Provider 的全部路径（含 `/host/devtools` 与 `/help`）见[宿主工具资产](../runtime/assets.md#宿主工具资产)。
 
 | 方向 | 项目 | 类型 | 含义 |
 |---|---|---|---|
@@ -50,7 +50,7 @@ sequenceDiagram
 | 回执 oneof | accepted | `AttachAccepted` 空消息 | Provider 已接受本次 gRPC 接入 |
 | 回执 oneof | error | Protobuf string | 完整 Java 异常文本，含消息与堆栈 |
 
-Mac 使用 `adb shell -T content read --uri 'content://com.github.rosetta.app.rose/attach/<端口>/<令牌>'`。Provider 校验调用者 UID、路径规范形式、端口范围和非空令牌；`openFile` 通过管道交付回执，CLI 读到 EOF 后反序列化。`content` 命令在 Provider 抛异常时仍退出 0，成功与否只看 stdout 是否为一个合法 `AttachResult`：oneof 未设置、空回执或无法解析都不能当成成功；stderr 只作诊断，错误信息不输出令牌。
+Mac 使用 `adb shell -T content read --uri 'content://com.github.rosetta.app.devtools/attach/<端口>/<令牌>'`。Provider 校验调用者 UID、路径规范形式、端口范围和非空令牌；`openFile` 通过管道交付回执，CLI 读到 EOF 后反序列化。`content` 命令在 Provider 抛异常时仍退出 0，成功与否只看 stdout 是否为一个合法 `AttachResult`：oneof 未设置、空回执或无法解析都不能当成成功；stderr 只作诊断，错误信息不输出令牌。
 
 accepted 后由 gRPC 推进全部启动流程，不再轮询 content。非法参数、非法回执和明确拒绝直接失败；不通过忽略错误进入业务阶段。
 

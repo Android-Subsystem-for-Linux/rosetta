@@ -7,7 +7,7 @@
 | 文件 | 范围 |
 |---|---|
 | [core/AGENTS.md](core/AGENTS.md) | systrap 副本、进程与 Worker、资源、文件元数据、内存、Go 与 Kotlin |
-| [rose/AGENTS.md](rose/AGENTS.md) | 宿主 CLI（C++20 Fat APE）、vcpkg 依赖与宿主测试 |
+| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主 CLI（C++20 Fat APE）、vcpkg 依赖与宿主测试 |
 | [shim/AGENTS.md](shim/AGENTS.md) | 执行端 Rust、DBT 持久缓存 |
 | [xta64/AGENTS.md](xta64/AGENTS.md) | x64 兼容层与 Box64 |
 | [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 子模块与 fork：gVisor、Docker Engine 系列、只读上游 |
@@ -97,7 +97,7 @@
 
 ## 4. 质量
 
-- `./gradlew qualityCheck --warning-mode fail`：Go 用 golangci-lint，Rust 用 rustfmt/Clippy，Kotlin 用 ktlint/Android Lint，C/C++（`:rose`）用 NDK `clang-format`、`-Werror` 与 GoogleTest。
+- `./gradlew qualityCheck --warning-mode fail`：Go 用 golangci-lint，Rust 用 rustfmt/Clippy，Kotlin 用 ktlint/Android Lint，C/C++（`:devtools`）用 NDK `clang-format`、`-Werror` 与 GoogleTest。
 - 手写源码与 Gradle Kotlin DSL 的编译警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `3rdparty` 不格式化、不手改。
 

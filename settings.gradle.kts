@@ -35,7 +35,7 @@ dependencyResolutionManagement {
             metadataSources { artifact() }
             content { includeGroup("debian") }
         }
-        // Cosmopolitan 预编译 APE 交叉工具链，版本与 SHA-256 固定在 rose/build.gradle.kts。
+        // Cosmopolitan 预编译 APE 交叉工具链，版本与 SHA-256 固定在 devtools/build.gradle.kts。
         ivy("https://github.com/jart/cosmopolitan/releases/download/") {
             name = "cosmopolitanReleases"
             patternLayout { artifact("[revision]/[artifact]-[revision].[ext]") }
@@ -63,4 +63,4 @@ include(":sysroot")
 include(":xta64")
 include(":winsys")
 include(":uds")
-include(":rose")
+include(":devtools")

@@ -25,4 +25,4 @@ target/
 /core/pkg/sentry/fsimpl/decorfs/*_state_autogen.go
 
 # TypeScript 依赖由 pnpm 安装，不入库。
-rose/node_modules/
+devtools/node_modules/

@@ -26,7 +26,7 @@ adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
 
 `upstream-compare` 先核对两轮的实际分片、截止时间和固定 release 策略，并要求原 ELF 与 rootfs 输入指纹一致，再以 `-reference-run` 指定的上一轮完整结果为参考，逐 target、shard、GTest body 检查零回退。body 通过集合是 `completed-failed`，所以参考目标或 shard 已失败时，其中原先通过的 body 也不能回退；参考中已通过但本轮未计划执行的覆盖同样不通过。另按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)检查目标，并要求至少 229 项通过；不满足时以非零退出。
 
-`rose runsc` 是宿主程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。运行器在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
+`devtools runsc` 是宿主程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。运行器在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
 
 设备规则（清数据、安装时机、前台条件）见[测试](../../docs/testing/overview.md#设备规则)。
 
@@ -40,7 +40,7 @@ adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
 flowchart LR
     Input["原 ELF / libs / aux<br/>App 私有测试 rootfs"] --> Fixture["一次 instrumentation<br/>PTY / UDS / connector / FIFO"]
     Fixture --> Reclaim["回收夹具与容器"]
-    Reclaim --> CLI["rose runsc / Provider / AIDL<br/>其他目标 Jobs2"]
+    Reclaim --> CLI["devtools runsc / Provider / AIDL<br/>其他目标 Jobs2"]
     CLI --> Results["freeze.json / summary.json<br/>逐子项输出与原 OCI 输入"]
 ```
 

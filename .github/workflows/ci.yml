@@ -84,7 +84,7 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: |
             core/go.sum
-            tests/rose/go.sum
+            tests/devtools/go.sum
             tools/*/go.sum
             3rdparty/arcane/go.work.sum
             3rdparty/arcane/*/go.sum
@@ -128,5 +128,5 @@ jobs:
         if: runner.environment == 'github-hosted' && steps.go.outputs.cache-hit != 'true'
         run: |
           ./gradlew --stop
-          rm -rf -- target shim/.cxx core/build rose/build app/build/intermediates app/build/arcane "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
+          rm -rf -- target shim/.cxx core/build devtools/build app/build/intermediates app/build/arcane "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
           df -h .

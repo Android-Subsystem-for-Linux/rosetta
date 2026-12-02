@@ -15,15 +15,15 @@ flowchart LR
 
 | 语言 | 框架与覆盖 |
 |---|---|
-| Go | golangci-lint：govet、staticcheck、ineffassign、unused、errcheck，覆盖 Android/arm64 的 core 全部包。`tools/device` 的宿主测试（`deviceToolTest`）覆盖 baseline 的判定与比较规则；`roseIntegrationTestCompile` 检查 `tests/rose` 集成测试编译 |
+| Go | golangci-lint：govet、staticcheck、ineffassign、unused、errcheck，覆盖 Android/arm64 的 core 全部包。`tools/device` 的宿主测试（`deviceToolTest`）覆盖 baseline 的判定与比较规则；`devtoolsIntegrationTestCompile` 检查 `tests/devtools` 集成测试编译 |
 | Rust | 固定工具链的 rustfmt、Clippy，警告作为错误；根 workspace 覆盖 shim、xta64 与生成工具，另有 Android/arm64 执行端与探针、arm64 宿主工具、arm64 musl 客体基准 |
 | Kotlin | ktlint、Android Lint；覆盖手写 Kotlin、Gradle Kotlin DSL（含 `toolchains/`）与测试 |
-| C/C++ 与 TypeScript（`:rose`） | Android NDK 自带的 `clang-format`（`.clang-format`）、`cosmocc` 的 `-Wall -Wextra -Wpedantic -Werror`、`tsc --noEmit`（`:rose:typecheck`，strict 模式），以及 `:rose:test`（双架构 Fat APE 宿主测试套件） |
+| C/C++ 与 TypeScript（`:devtools`） | Android NDK 自带的 `clang-format`（`.clang-format`）、`cosmocc` 的 `-Wall -Wextra -Wpedantic -Werror`、`tsc --noEmit`（`:devtools:typecheck`，strict 模式），以及 `:devtools:test`（双架构 Fat APE 宿主测试套件） |
 
 ```sh
 ./gradlew qualityFormat                      # 自动格式化
 ./gradlew qualityCheck --warning-mode fail   # 完整质量门
-./gradlew :rose:check --warning-mode fail    # 只跑 rose 的格式检查、类型检查与宿主 APE 测试（已含在 qualityCheck 中）
+./gradlew :devtools:check --warning-mode fail    # 只跑 devtools 的格式检查、类型检查与宿主 APE 测试（已含在 qualityCheck 中）
 ./gradlew :shim:check --warning-mode fail    # 只跑 shim 的宿主 cargo test（已含在 qualityCheck 中）
 ./gradlew check                              # 常规入口，执行同一质量门
 ```
@@ -40,7 +40,7 @@ GitHub 托管 runner 在构建前清理未使用的 .NET、Swift、Haskell、Cod
 
 质量检查和宿主测试通过后，用 `cargo clean --package shim --profile dev` 清理根 Cargo 构建目录中已完成的 shim 测试产物，给 APK 原生库合并与复制留出空间。其他 Cargo 包、Go 缓存，以及 Android 原生库的独立 CMake 构建目录和已生成的 JNI 库与绑定保留。
 
-Go 缓存键包含 core、`tests/rose`、宿主工具与 Arcane 工作区的依赖校验文件。冷构建在两个 APK 打包完成后进一步释放 Rust、rose、Android 和 Gradle 的中间产物，为 Go 模块及编译缓存的压缩归档留出磁盘空间。
+Go 缓存键包含 core、`tests/devtools`、宿主工具与 Arcane 工作区的依赖校验文件。冷构建在两个 APK 打包完成后进一步释放 Rust、devtools、Android 和 Gradle 的中间产物，为 Go 模块及编译缓存的压缩归档留出磁盘空间。
 
 ## 例外与覆盖边界
 

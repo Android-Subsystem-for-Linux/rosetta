@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [构建](building.md) · [原生边界](../ipc/native-bindings.md) · [术语表](../guide/glossary.md)
 
-Protobuf 用 schema（消息结构定义）约定跨语言数据，gRPC 用这些消息进行远程调用。协议源统一放在顶层 `proto/`；Go、JVM、TypeScript（`:rose`）与 Rust 从同一来源生成。普通方法参数和 JSON 的使用范围见[原生边界](../ipc/native-bindings.md)。
+Protobuf 用 schema（消息结构定义）约定跨语言数据，gRPC 用这些消息进行远程调用。协议源统一放在顶层 `proto/`；Go、JVM、TypeScript（`:devtools`）与 Rust 从同一来源生成。普通方法参数和 JSON 的使用范围见[原生边界](../ipc/native-bindings.md)。
 
 ```mermaid
 flowchart TB
@@ -11,9 +11,9 @@ flowchart TB
     Go --> Core["sentry / engine"]
     Proto --> Gradle[":proto · Android library<br/>Protobuf Gradle plugin / protoc"]
     Gradle --> JVM["proto/build<br/>Java PB / gRPC Java / grpc-kotlin"]
-    JVM --> Workers["workers · 角色 / AIDL<br/>RoseProvider 会话"]
-    Proto --> ProtocTs[":rose:generateProto<br/>@bufbuild/buf + protoc-gen-ts<br/>+ SandboxOptions 描述符"]
-    ProtocTs --> Rose["rose · TypeScript / QuickJS Fat APE CLI"]
+    JVM --> Workers["workers · 角色 / AIDL<br/>DevToolsProvider 会话"]
+    Proto --> ProtocTs[":devtools:generateProto<br/>@bufbuild/buf + protoc-gen-ts<br/>+ SandboxOptions 描述符"]
+    ProtocTs --> DevTools["devtools · TypeScript / QuickJS Fat APE CLI"]
     Proto --> Prost["执行端 build.rs<br/>prost-build / protoc-bin-vendored"]
     Prost --> Rust["Cargo OUT_DIR<br/>ExecutorBootstrap / ExecutorReady"]
     Rust --> Shim["shim"]
@@ -21,7 +21,7 @@ flowchart TB
 
 `:proto` 是普通 Android library 模块，只承载生成协议与运行依赖；compileSdk/minSdk 沿用 gradle.properties。
 
-`:rose` 的 TypeScript 消息类完全由 JS/Node 生态生成：`rose/package.json` 固定 `@bufbuild/buf` 与 `@protobuf-ts/plugin`，`rose/scripts/gen-proto.mjs` 从 `3rdparty/gvisor` 的 Go 生成物提取 `SandboxOptions` 原始描述符写入 `build/tmp/sandbox_options.binpb`，再按 `rose/buf.gen.yaml` 一次调用 `buf generate` 经 `protoc-gen-ts`（`ts_nocheck,force_disable_services`）输出到 `rose/build/generated/proto`，随 TypeScript 一起打包为字节码嵌入 Fat APE；生成物只作产物、不参与类型门禁，可直接运行 `pnpm run proto` 或由 `:rose:generateProto` 触发。schema 使用默认 src/main/proto，产物使用默认 proto/build；Protobuf 插件负责标准生成源码与任务接入，不手工注册 IDE 目录。Buf 的输入根同为 src/main/proto，构建副本不在输入范围内。Go 输出到 core/api，由 `:core:generateGoProto` 生成，不随源码提交；直接用 `go build` 前先运行一次 `:core:generateGoSources`，见[生成物](building.md#生成物)。生成代码不手改。
+`:devtools` 的 TypeScript 消息类完全由 JS/Node 生态生成：`devtools/package.json` 固定 `@bufbuild/buf` 与 `@protobuf-ts/plugin`，`devtools/scripts/gen-proto.mjs` 从 `3rdparty/gvisor` 的 Go 生成物提取 `SandboxOptions` 原始描述符写入 `build/tmp/sandbox_options.binpb`，再按 `devtools/buf.gen.yaml` 一次调用 `buf generate` 经 `protoc-gen-ts`（`ts_nocheck,force_disable_services`）输出到 `devtools/build/generated/proto`，随 TypeScript 一起打包为字节码嵌入 Fat APE；生成物只作产物、不参与类型门禁，可直接运行 `pnpm run proto` 或由 `:devtools:generateProto` 触发。schema 使用默认 src/main/proto，产物使用默认 proto/build；Protobuf 插件负责标准生成源码与任务接入，不手工注册 IDE 目录。Buf 的输入根同为 src/main/proto，构建副本不在输入范围内。Go 输出到 core/api，由 `:core:generateGoProto` 生成，不随源码提交；直接用 `go build` 前先运行一次 `:core:generateGoSources`，见[生成物](building.md#生成物)。生成代码不手改。
 
 `:core` 通过普通 Gradle 任务构建锁定的 Go 工具、执行 Buf，再按变体调用上游 gomobile；工具二进制位于 core/build/go-tools，产物位于 core/build/gomobile/<variant>，均由 clean 清理。Go 缓存、GOPATH 和临时目录继承调用环境及 Go 默认配置。Java、JNI 和 consumer ProGuard 从生产任务的 Provider 获取输入，Java/JNI 使用 AGP 公开生成源码 API 接入。发布参数见[发布构建](building.md#发布构建)。
 
@@ -33,11 +33,11 @@ flowchart TB
 
 | schema | 消费端 / 职责 |
 |---|---|
-| runsc/runsc.proto | TypeScript（`:rose`）/ JVM；RunscEdge 与宿主 CLI 的 gRPC 双向流 |
-| hosted/bindings.proto | Go / JVM / TypeScript（`:rose`）；Exec 参数、进程列表、ExecutorUsage、资源目录与容器状态，见 [Kotlin ↔ Go](../ipc/native-bindings.md#批量方法) |
-| hosted/trace.proto | Go / JVM / TypeScript（`:rose`）；gVisor seccheck 事件会话配置 |
+| runsc/runsc.proto | TypeScript（`:devtools`）/ JVM；RunscEdge 与宿主 CLI 的 gRPC 双向流 |
+| hosted/bindings.proto | Go / JVM / TypeScript（`:devtools`）；Exec 参数、进程列表、ExecutorUsage、资源目录与容器状态，见 [Kotlin ↔ Go](../ipc/native-bindings.md#批量方法) |
+| hosted/trace.proto | Go / JVM / TypeScript（`:devtools`）；gVisor seccheck 事件会话配置 |
 | hosted/executor.proto | Go / JVM / Rust；[引导配置与就绪结果](../ipc/executor-bootstrap.md) |
-| `sandboxexec/proto/sandbox_options.proto`（取自 `3rdparty/gvisor` 只读描述符） | TypeScript（`:rose`）；`rose runsc sandboxexec --options` 的 textproto / 二进制解析 |
+| `sandboxexec/proto/sandbox_options.proto`（取自 `3rdparty/gvisor` 只读描述符） | TypeScript（`:devtools`）；`devtools runsc sandboxexec --options` 的 textproto / 二进制解析 |
 
 Rust 仅生成 executor.proto：执行端的 build.rs 调用 prost-build，以 protoc-bin-vendored 提供当前主机编译器，输出 Cargo OUT_DIR。运行时使用 prost，不将 protoc 或生成工具放进 APK。Rust 纯宿主译码构建不依赖 Android 引导消息。Gradle、CMake、KSP 与产物目录保持现有接入，不额外扫描生成目录或手工登记 IDE 源码。
 

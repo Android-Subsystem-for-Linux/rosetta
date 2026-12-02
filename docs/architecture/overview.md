@@ -10,7 +10,7 @@ guest 是容器内运行的 Linux 程序，host 是承载它的 Android 系统�
 
 ```mermaid
 flowchart TB
-    CLI["rose runsc"] -->|gRPC| Edge["RoseProvider：CLI 接入"]
+    CLI["devtools runsc"] -->|gRPC| Edge["DevToolsProvider：CLI 接入"]
     Docker["Mac docker CLI"] -->|"Docker API 隧道"| Eng["engine Worker：dockerd + containerd"]
     UI["App 界面"] --> Sup["Supervisor：Worker 进程树"]
     Edge -->|ISupervisor| Sup
@@ -26,7 +26,7 @@ flowchart TB
 | 角色 | 职责 |
 |---|---|
 | Supervisor | Worker 进程树：创建、停止、父进程死亡时级联回收、组件压力与常驻角色；唯一的 FGS，不认识容器 |
-| RoseProvider | workers 框架的 CLI 接入组件，位于 `:supervisor` 进程；把 runsc 容器创建为以容器 ID 命名的顶层 Sentry，没有独立 FGS |
+| DevToolsProvider | workers 框架的 CLI 接入组件，位于 `:supervisor` 进程；把 runsc 容器创建为以容器 ID 命名的顶层 Sentry，没有独立 FGS |
 | engine | 常驻角色，运行 dockerd 与内嵌的 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../engine/overview.md) |
 | sentry | 一个容器的 gVisor Kernel；同一进程运行 decorfs 原生 VFS，executor 是它的子进程 |
 | executor | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；guest 线程在它的原生线程间迁移 |

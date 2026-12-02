@@ -135,17 +135,17 @@ APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验�
 
 ```text
 assets/host/
-└── rose
+└── devtools
 ```
 
-`:rose:buildX64` 与 `:rose:buildArm64` 经 Cosmopolitan Libc（`cosmocc`）和 vcpkg 静态编译两份架构 ELF，`:rose:linkApe` 使用 `apelink` 融合成单一 Fat APE `rose/build/bin/rose` 并经 `pecheck` 校验，再通过 `rosePayload` 交给 `:core:stageHostAssets`（`core/build/generated/hostAssets/host/rose`）进入 APK。同一份二进制可在 macOS、Linux 与 Windows（x86_64 与 aarch64）运行；Windows 上下载后另存为 `rose.exe`。
+`:devtools:buildX64` 与 `:devtools:buildArm64` 经 Cosmopolitan Libc（`cosmocc`）和 vcpkg 静态编译两份架构 ELF，`:devtools:linkApe` 使用 `apelink` 融合成单一 Fat APE `devtools/build/bin/devtools` 并经 `pecheck` 校验，再通过 `devtoolsPayload` 交给 `:core:stageHostAssets`（`core/build/generated/hostAssets/host/devtools`）进入 APK。同一份二进制可在 macOS、Linux 与 Windows（x86_64 与 aarch64）运行；Windows 上下载后另存为 `devtools.exe`。
 
 这棵树不进入 `mnt/mainfest.json`、不进入 standalone 的 `go:embed`，也不会出现在 `/mnt/asl/`：`:core:stageRuntimeAssets` 只处理 guest 资源，宿主产物由独立任务生成。宿主二进制保持 ZIP 的默认压缩（Deflate），代价是 `AssetManager.openFd` 不可用。
 
-`RoseProvider` 的 `/host/rose` 用 `AssetManager.open` 读出流，再写入一个新管道，把读端交给调用方：每次下载独立开流，没有缓存 FD、没有暂存目录，也不需要共享 inode 或 mmap。管道不适合 seek，`content read` 只顺序读到 EOF，因此没有影响；读取端提前关闭时写入端收到 `EPIPE` 并结束。`/attach/<port>/<token>` 的接入回执用同一个管道机制。
+`DevToolsProvider` 的 `/host/devtools` 用 `AssetManager.open` 读出流，再写入一个新管道，把读端交给调用方：每次下载独立开流，没有缓存 FD、没有暂存目录，也不需要共享 inode 或 mmap。管道不适合 seek，`content read` 只顺序读到 EOF，因此没有影响；读取端提前关闭时写入端收到 `EPIPE` 并结束。`/attach/<port>/<token>` 的接入回执用同一个管道机制。
 
-`/help` 面向直接用 adb 的人：它返回一段文本，说明 `/host/rose` 与 `/attach/<port>/<token>` 各自做什么、怎么读取，以及调用者身份限制。文本是 `core` 的字符串资源 `rose_provider_help`（默认英文，`values-zh` 中文），随设备语言切换；只写 adb 命令与路径名，不重复 `rose` 的命令清单——命令用法以取回后的 `rose --help` 为准。
+`/help` 面向直接用 adb 的人：它返回一段文本，说明 `/host/devtools` 与 `/attach/<port>/<token>` 各自做什么、怎么读取，以及调用者身份限制。文本是 `core` 的字符串资源 `devtools_provider_help`（默认英文，`values-zh` 中文），随设备语言切换；只写 adb 命令与路径名，不重复 `devtools` 的命令清单——命令用法以取回后的 `devtools --help` 为准。
 
 ```sh
-adb shell -T content read --uri content://com.github.rosetta.app.rose/help
+adb shell -T content read --uri content://com.github.rosetta.app.devtools/help
 ```

@@ -58,10 +58,10 @@ val xta64PayloadFiles = configurations.resolvable("xta64PayloadFiles") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("xta64-payload"))
 }
 
-val rosePayload = configurations.dependencyScope("rosePayload")
-val rosePayloadFiles = configurations.resolvable("rosePayloadFiles") {
-    extendsFrom(rosePayload.get())
-    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("rose-payload"))
+val devtoolsPayload = configurations.dependencyScope("devtoolsPayload")
+val devtoolsPayloadFiles = configurations.resolvable("devtoolsPayloadFiles") {
+    extendsFrom(devtoolsPayload.get())
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("devtools-payload"))
 }
 
 dependencies {
@@ -70,7 +70,7 @@ dependencies {
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
     sysrootPayload(project(":sysroot")) // 公共 AArch64 glibc、动态加载器与 libgcc
     xta64Payload(project(":xta64")) // binfmt 的 x64 入口
-    rosePayload(project(":rose")) // 单一双架构 Fat APE 宿主 CLI
+    devtoolsPayload(project(":devtools")) // 单一双架构 Fat APE 宿主 CLI
 
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
@@ -274,11 +274,11 @@ val goLint = tasks.register<GoLint>("goLint") {
 
 val stageHostAssets = tasks.register<GeneratedDirectory>("stageHostAssets") {
     group = "build"
-    description = "Stage the single Fat APE rose executable into assets/host/rose."
+    description = "Stage the single Fat APE devtools executable into assets/host/devtools."
     outputDirectory.set(layout.buildDirectory.dir("generated/hostAssets"))
-    from(rosePayloadFiles) {
+    from(devtoolsPayloadFiles) {
         into("host")
-        rename { "rose" }
+        rename { "devtools" }
     }
 }
 

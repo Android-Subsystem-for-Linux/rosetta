@@ -11,7 +11,7 @@ import (
 func runRunscTests(t *tool, arguments []string) error {
 	set := t.flags("-serial SERIAL -rootfs ANDROID_PATH [-run REGEX]")
 	rootfs := set.String("rootfs", "", "existing Android rootfs with /bin/busybox")
-	filter := set.String("run", "^TestAndroid", "go test -run expression for black-box tests in tests/rose")
+	filter := set.String("run", "^TestAndroid", "go test -run expression for black-box tests in tests/devtools")
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
@@ -24,12 +24,12 @@ func runRunscTests(t *tool, arguments []string) error {
 	}
 	defer log.Close()
 	output := io.MultiWriter(log, os.Stdout)
-	command := t.command("tests/rose", "go", "test", ".", "-run", *filter, "-count=1", "-timeout=10m", "-v")
+	command := t.command("tests/devtools", "go", "test", ".", "-run", *filter, "-count=1", "-timeout=10m", "-v")
 	command.Env = append(os.Environ(),
 		"CGO_ENABLED=0",
-		"ROSE_ANDROID_DEVICE="+t.serial,
-		"ROSE_ANDROID_CLI="+t.cli(),
-		"ROSE_ANDROID_ROOTFS="+*rootfs,
+		"DEVTOOLS_ANDROID_DEVICE="+t.serial,
+		"DEVTOOLS_ANDROID_CLI="+t.cli(),
+		"DEVTOOLS_ANDROID_ROOTFS="+*rootfs,
 	)
 	command.Stdout, command.Stderr = output, output
 	return run(command)

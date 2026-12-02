@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [质量检查](quality.md) · [上游测试](../testing/upstream-tests.md) · [术语表](../guide/glossary.md)
 
-先配置工具链和子模块，再用 Gradle 构建 APK。宿主命令行 `rose` 是独立的程序；它连接设备，不应交叉编译成 Android 可执行文件。
+先配置工具链和子模块，再用 Gradle 构建 APK。宿主命令行 `devtools` 是独立的程序；它连接设备，不应交叉编译成 Android 可执行文件。
 
 ## 环境
 
@@ -14,11 +14,11 @@
 | Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具；可执行文件优先取 `local.properties` 的 `go.bin`，缺失时按构建 PATH、登录 shell 发现 |
 | Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置同样先取 `local.properties` 的 `cargo.bin` |
 | libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
-| CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 `:rose`、`:xta64`、`docker-init`（tini）、`:winsys` 与 `./gradlew device` 的 PATH |
-| vcpkg / cosmocc | Gradle 固定版本与 SHA-256 自动缓存 | `:prepareVcpkg` 缓存 vcpkg 注册表并经官方 `bootstrap-vcpkg` 引导 `vcpkg` 可执行文件，`:rose:prepareCosmocc` 引导 Cosmopolitan Libc 工具链（构建单一双架构 Fat APE `rose`）；无需手工安装，亦可在 `local.properties` 用 `vcpkg.root`、`cosmocc.dir` 指向本机目录 |
-| clang-format | 随已固定 Android NDK 提供 | `:rose:clangFormatCheck` 与 `:rose:clangFormat` 直接调用 NDK 内置 `clang-format`，零额外安装 |
+| CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 `:devtools`、`:xta64`、`docker-init`（tini）、`:winsys` 与 `./gradlew device` 的 PATH |
+| vcpkg / cosmocc | Gradle 固定版本与 SHA-256 自动缓存 | `:prepareVcpkg` 缓存 vcpkg 注册表并经官方 `bootstrap-vcpkg` 引导 `vcpkg` 可执行文件，`:devtools:prepareCosmocc` 引导 Cosmopolitan Libc 工具链（构建单一双架构 Fat APE `devtools`）；无需手工安装，亦可在 `local.properties` 用 `vcpkg.root`、`cosmocc.dir` 指向本机目录 |
+| clang-format | 随已固定 Android NDK 提供 | `:devtools:clangFormatCheck` 与 `:devtools:clangFormat` 直接调用 NDK 内置 `clang-format`，零额外安装 |
 | Zig / patchelf | 构建 xta64 与 docker-init 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序，tini 用 Zig 的 aarch64 musl 工具链静态构建；xta64 链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
-| Node.js / npx | 构建 Arcane 前端与 `:rose` 时需要 | `:app:buildArcaneImage` 与 `:rose:pnpmInstall` 统一通过 `PnpmExec`（固定 `pnpm@12.22.0`）按锁文件安装依赖，`:rose` 由 `NodeExec` 驱动 `esbuild` 与 `tsc`；可执行文件先取 `local.properties` 的 `npx.bin`/`node.bin`，缺失时按构建 PATH、登录 shell 发现 |
+| Node.js / npx | 构建 Arcane 前端与 `:devtools` 时需要 | `:app:buildArcaneImage` 与 `:devtools:pnpmInstall` 统一通过 `PnpmExec`（固定 `pnpm@12.22.0`）按锁文件安装依赖，`:devtools` 由 `NodeExec` 驱动 `esbuild` 与 `tsc`；可执行文件先取 `local.properties` 的 `npx.bin`/`node.bin`，缺失时按构建 PATH、登录 shell 发现 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane 镜像不依赖宿主 Docker） |
 
 本机工具位置与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径：
@@ -48,20 +48,20 @@ git lfs pull
 ./gradlew :app:assembleDebug                 # 调试 APK
 ./gradlew :app:assembleRelease               # 发布 APK（未签名）
 ./gradlew qualityCheck --warning-mode fail   # 全部格式、静态检查与宿主测试
-./gradlew :rose:check --warning-mode fail    # 只跑 rose 的 clang-format、TypeScript 类型检查与宿主 APE 测试
+./gradlew :devtools:check --warning-mode fail    # 只跑 devtools 的 clang-format、TypeScript 类型检查与宿主 APE 测试
 ./gradlew :shim:check --warning-mode fail    # 只跑 shim 的宿主 cargo test
 ./gradlew qualityFormat                      # 自动格式化（Kotlin/Go/Rust/C++）
 ./gradlew device --args='COMMAND [flags]'    # 设备测试与诊断
 
-# 宿主命令行（单一跨平台 x86_64 + aarch64 Fat APE），输出到 rose/build/bin/rose
-./gradlew :rose:assemble
+# 宿主命令行（单一跨平台 x86_64 + aarch64 Fat APE），输出到 devtools/build/bin/devtools
+./gradlew :devtools:assemble
 ```
 
 质量检查的范围见[质量检查](quality.md)，设备测试见[测试](../testing/overview.md#测试层次)，安装与设备准备见[运行指南](../guide/running.md#1-构建与安装)。`cmd package compile -m speed -f` 是请求 Android 提前编译应用字节码（dexopt）；实际编译状态受 ROM 与 debuggable 属性影响，测量时应记录状态，不假定每次请求都有同样效果。
 
 ## 构建脚本的组织
 
-每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:proto`、`:shim`、`:annotations`（`:ksp` 是 core 的代码生成器），`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主工具取自 `:rose` 的 `rosePayload`。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
+每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:proto`、`:shim`、`:annotations`（`:ksp` 是 core 的代码生成器），`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主工具取自 `:devtools` 的 `devtoolsPayload`。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
 
 同一类构建只有一份实现，放在 included build `toolchains/`；各模块脚本只写声明。
 
@@ -86,11 +86,11 @@ flowchart TB
     Buf --> GoApi["core/api"]
     GoApi --> Gomobile["gomobile bind<br/>core/build/gomobile/&lt;variant&gt;"]
     Proto --> JvmProto[":proto<br/>Java / gRPC Kotlin"]
-    Proto --> RoseProto[":rose:generateProto<br/>@bufbuild/buf + protoc-gen-ts"]
-    RoseProto --> RoseBundle[":rose:bundleMain / bytecodeMain<br/>esbuild + qjsc"]
-    RoseBundle --> RoseBuild[":rose:buildX64 / buildArm64<br/>cosmocc + vcpkg"]
-    RoseBuild --> RoseApe[":rose:linkApe<br/>Fat APE rose"]
-    RoseApe --> HostAssets[":core:stageHostAssets<br/>assets/host/rose"]
+    Proto --> DevToolsProto[":devtools:generateProto<br/>@bufbuild/buf + protoc-gen-ts"]
+    DevToolsProto --> DevToolsBundle[":devtools:bundleMain / bytecodeMain<br/>esbuild + qjsc"]
+    DevToolsBundle --> DevToolsBuild[":devtools:buildX64 / buildArm64<br/>cosmocc + vcpkg"]
+    DevToolsBuild --> DevToolsApe[":devtools:linkApe<br/>Fat APE devtools"]
+    DevToolsApe --> HostAssets[":core:stageHostAssets<br/>assets/host/devtools"]
     Proto --> Prost["执行端 build.rs<br/>prost-build"]
     Systrap["systrap / sysmsg 的 ABI 声明"] --> HostedAbi["hosted-abi<br/>Go 类型检查与布局计算"]
     HostedAbi --> Shim
@@ -118,7 +118,7 @@ flowchart TB
 | UniFFI | `shim/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc，在宿主上从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
-| rose | `rose/`、`3rdparty/quickjs-ng`、`cmake/vcpkg/` | `:rose:buildHostQjsc` 从 `3rdparty/quickjs-ng` 构建宿主 `qjsc`，TypeScript 逻辑经 `esbuild` 打包并编译为字节码；`:rose:buildX64` 与 `:rose:buildArm64` 使用 `cosmocc`、同源 `quickjs-ng` 与 vcpkg（`nghttp2`）静态构建宿主 CLI 及测试 ELF，`:rose:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `rose/build/bin/rose` 并用 `pecheck` 校验，再经 `rosePayload` 交给 `:core:stageHostAssets` 打包为 `assets/host/rose` |
+| devtools | `devtools/`、`3rdparty/quickjs-ng`、`cmake/vcpkg/` | `:devtools:buildHostQjsc` 从 `3rdparty/quickjs-ng` 构建宿主 `qjsc`，TypeScript 逻辑经 `esbuild` 打包并编译为字节码；`:devtools:buildX64` 与 `:devtools:buildArm64` 使用 `cosmocc`、同源 `quickjs-ng` 与 vcpkg（`nghttp2`）静态构建宿主 CLI 及测试 ELF，`:devtools:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `devtools/build/bin/devtools` 并用 `pecheck` 校验，再经 `devtoolsPayload` 交给 `:core:stageHostAssets` 打包为 `assets/host/devtools` |
 | assets | `core/assets/files` | 构建生成的运行资源：`mnt/mainfest.json` 清单与 `mnt/files/` 下的 `xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:buildTini` 经 `core/cmake/docker-init.cmake` 从 `3rdparty/tini` 静态构建）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
 
 ## 发布构建
@@ -145,7 +145,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 | 树外 Sentry 包的 `*_state_autogen.go` | `:core:generateStateify` | checkpoint/restore 的保存代码，由 `tools/stateify` 按 gVisor `go_library` 的分组规则生成；生成器固定在 `tools/stateify/go.mod` 的分支基线 |
 | `core/assets/files/` | `:core:stageRuntimeAssets` | 执行权限清单 `mnt/mainfest.json`、`mnt/files/sysroot/` 的 A64 glibc 运行库（`:sysroot:payload`）、`mnt/files/xta64/` 的 `boot` 与配置（`:xta64:payload`）、`mnt/files/docker/docker-init`（`:core:buildTini`） |
 | `app/build/generated/arcaneAssets/` | `:app:buildArcaneImage` | 内置 Arcane `linux/arm64` OCI 镜像 `rosetta/ui` 的镜像包（`ui-image.tar`）与清单（`ui-image.json`），随 APK assets 打包；tag 取 manifest 摘要前 12 位，镜像内容变了 tag 就变，App 启动时发现容器用的不是这个 tag 就导入新镜像、重建容器并删除旧镜像 |
-| `rose/build/generated/proto/` 与 `rose/build/bin/rose` | `:rose:generateProto` / `:rose:linkApe` | `:rose` 的 TypeScript 消息类生成物与单一跨平台 Fat APE 可执行文件 |
+| `devtools/build/generated/proto/` 与 `devtools/build/bin/devtools` | `:devtools:generateProto` / `:devtools:linkApe` | `:devtools` 的 TypeScript 消息类生成物与单一跨平台 Fat APE 可执行文件 |
 | Cargo `OUT_DIR` 里的 `hosted_arm64.rs` | `shim/build.rs` | systrap 的 Go ABI 布局常量，由 `shim/tools/hosted-abi` 生成 |
 
 `shim/abi/src/lib.rs` 定义 `/dev/shim` 的执行接口。shim、xta64 与绑定生成器通过 Cargo 依赖 `shim-abi`，C 头文件与 Go 常量来自同一契约。systrap 副本里的 `*_state_autogen.go` 与 sighandler 二进制是上游 go 分支的生成文件，随副本提交，不由本仓库重新生成。其余构建输出位于各模块 `build/`、Cargo `target/` 等目录；生成代码不手改。入口见[Protobuf 生成](protobuf.md)与 [shim 工具](../../shim/tools/README.md)。

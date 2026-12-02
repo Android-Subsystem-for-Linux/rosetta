@@ -34,7 +34,7 @@ var commands = map[string]command{
 	"box64":       {"the official Box64 tests through the installed APK and runsc", runBox64},
 	"box64-suite": {"the official Box64 tests of a manifest through hosted runs", runBox64Suite},
 	"go":          {"core Go package tests on the device", runGoTests},
-	"runsc":       {"host rose/runsc integration tests against the installed APK", runRunscTests},
+	"runsc":       {"host devtools/runsc integration tests against the installed APK", runRunscTests},
 	"instrument":  {"run a JUnit class or method from the installed Android test APK", runInstrumentation},
 	"probes":      {"build the tests/upstream guest instruction probes; no device", runUpstreamProbes},
 	"upstream":    {"the original gVisor syscall tests through the installed APK and runsc", runUpstream},
@@ -149,7 +149,7 @@ func (t *tool) path(name string) string {
 
 // cli is the single Fat APE host CLI that every device command runs through.
 func (t *tool) cli() string {
-	return filepath.Join(t.root, "rose/build/bin/rose")
+	return filepath.Join(t.root, "devtools/build/bin/devtools")
 }
 
 // apeArgv builds a cross-platform command line for a Fat APE executable without requiring binfmt_misc.

@@ -8,7 +8,7 @@ FGS 是 Android 前台服务，Room 管理本地 SQLite，AIDL 定义 Binder 接
 
 ```mermaid
 flowchart TB
-    Entry["App / RoseProvider / 测试"] -->|"ISupervisor"| Service["SupervisorService<br/>同步入口 / 就绪门"]
+    Entry["App / DevToolsProvider / 测试"] -->|"ISupervisor"| Service["SupervisorService<br/>同步入口 / 就绪门"]
     Service --> Tree["WorkerTree<br/>父子关系 / 级联 / 命名 / 常驻角色"]
     Tree --> WM["WorkerManager<br/>出生 / 绑定 / 认养 / 死亡"]
     WM --> DB[("Room / supervisor.db")]
@@ -22,7 +22,7 @@ flowchart TB
 | WorkerTree | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Worker 创建绑定到其 ID 的 `IWorkerHost`；子进程随父进程停止；命名顶层 Worker 的死亡记录；常驻角色的启动与退避重启；组件压力 |
 | WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接，报告死亡 |
 | SupervisorDatabase / WorkerStore | 出生记录、父子关系、名字与退出码的原子预留和条件状态更新 |
-| RoseProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商与会话，只用公开 `ISupervisor` 与 `ISentry` |
+| DevToolsProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商与会话，只用公开 `ISupervisor` 与 `ISentry` |
 
 WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。`:supervisor` 不加载 Go 或执行端。
 

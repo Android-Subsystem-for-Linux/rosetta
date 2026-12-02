@@ -1,0 +1,7 @@
+{
+  "name": "devtools",
+  "version": "0.1.0",
+  "dependencies": [
+    "nghttp2"
+  ]
+}

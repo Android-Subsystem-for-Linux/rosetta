@@ -8,12 +8,12 @@
 
 根任务 `:prepareVcpkg` 按固定 commit（声明于 `gradle/libs.versions.toml`）与 SHA-256 缓存 vcpkg 注册表归档，并调用归档自带的官方 `bootstrap-vcpkg` 脚本按其上游内置的 `vcpkg-tool-metadata.txt` 校验并缓存 `vcpkg` 可执行文件（可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 Cosmopolitan triplets（`x64-cosmo`、`arm64-cosmo`）与工具链位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
 
-rose 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobuf-ts` 的静态消息类处理，`rose/scripts/gen-proto.mjs`（任务 `:rose:generateProto`）通过 npm 锁定的 `@bufbuild/buf` 与 `@protobuf-ts/plugin`（`protoc-gen-ts`）从 `proto/` 与 `3rdparty/gvisor` 提取出的 `SandboxOptions` 描述符生成 TypeScript 代码。QuickJS-NG 因 vcpkg 端口滞后在 `0.16.2`（存在多 fd `poll()` 派发缺陷，上游已在 `v0.18.0` 修复），改为只读上游子模块 `3rdparty/quickjs-ng` 同源构建宿主 `qjsc` 与目标 `libqjs.a`。仓库不使用 overlay ports。
+devtools 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobuf-ts` 的静态消息类处理，`devtools/scripts/gen-proto.mjs`（任务 `:devtools:generateProto`）通过 npm 锁定的 `@bufbuild/buf` 与 `@protobuf-ts/plugin`（`protoc-gen-ts`）从 `proto/` 与 `3rdparty/gvisor` 提取出的 `SandboxOptions` 描述符生成 TypeScript 代码。QuickJS-NG 因 vcpkg 端口滞后在 `0.16.2`（存在多 fd `poll()` 派发缺陷，上游已在 `v0.18.0` 修复），改为只读上游子模块 `3rdparty/quickjs-ng` 同源构建宿主 `qjsc` 与目标 `libqjs.a`。仓库不使用 overlay ports。
 
 | 模块 Manifest | 依赖库 | 用途 |
 |---|---|---|
 | `winsys/vcpkg.json` | `vulkan-headers` | 编译 MobileGlues 所需的 Vulkan 头文件 |
-| `rose/vcpkg.json` | `nghttp2` | `:rose` Fat APE 的 HTTP/2 帧引擎；协议、加密、路径、事件与 CLI 解析由 TypeScript 层的 pnpm 依赖承担 |
+| `devtools/vcpkg.json` | `nghttp2` | `:devtools` Fat APE 的 HTTP/2 帧引擎；协议、加密、路径、事件与 CLI 解析由 TypeScript 层的 pnpm 依赖承担 |
 
 ## 子模块
 
@@ -30,7 +30,7 @@ rose 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobuf-ts
 | `corrosion` | corrosion-rs/corrosion | 原版 | `v0.6` | shim 的 CMake ↔ Cargo 集成 | — |
 | `tini` | krallin/tini | 原版 | `v0.19.0` | 静态构建 `docker-init` | — |
 | `gfxstream` | google/gfxstream | 原版 | `5c921810` | winsys 的 GLES 客户端与 Android 渲染库 | — |
-| `quickjs-ng` | quickjs-ng/quickjs | 原版 | `v0.18.0` | `:rose` 的 QuickJS 运行时与宿主 `qjsc` 字节码编译器 | — |
+| `quickjs-ng` | quickjs-ng/quickjs | 原版 | `v0.18.0` | `:devtools` 的 QuickJS 运行时与宿主 `qjsc` 字节码编译器 | — |
 
 MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 

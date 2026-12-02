@@ -11,8 +11,8 @@
 
     <application>
         <provider
-            android:name=".RoseProvider"
-            android:authorities="${applicationId}.rose"
+            android:name=".DevToolsProvider"
+            android:authorities="${applicationId}.devtools"
             android:process=":supervisor"
             android:exported="true"
             android:permission="android.permission.DUMP" />

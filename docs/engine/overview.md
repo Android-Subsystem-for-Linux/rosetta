@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    Mac["Mac docker CLI"] -->|"本机 socket/管道 · docker context rosetta"| Fwd["rose docker"]
+    Mac["Mac docker CLI"] -->|"本机 socket/管道 · docker context rosetta"| Fwd["devtools docker"]
     Fwd -->|"HTTP/2 CONNECT · adb forward"| T
     subgraph EngP["engine Worker 进程"]
         subgraph Go["engine（Go，在 libgojni.so 里）"]
@@ -61,19 +61,19 @@ Mac 经 API 隧道访问它。adb forward 不传递 TCP 半关闭：Mac 一端�
 
 | 一端 | 做法 |
 |---|---|
-| 宿主：`rose docker` | 启动 SupervisorService，`adb forward tcp:0 localabstract:<包名>.docker`，在本机端点上监听（macOS/Linux 为 Unix socket，缺省 `~/.rosetta/docker.sock`；Windows 为命名管道，缺省 `\\.\pipe\rosetta-docker`），并创建或更新指向它的 docker context（缺省 `rosetta`）。所有连接共用一条经 forward 的 HTTP/2 连接，每条一个 CONNECT 流。docker CLI 关闭写方向时结束请求方向；隧道建立失败时再次请求启动 SupervisorService，App 重装或被停止后下一条命令即可恢复；中断时移除自己建立的 forward |
+| 宿主：`devtools docker` | 启动 SupervisorService，`adb forward tcp:0 localabstract:<包名>.docker`，在本机端点上监听（macOS/Linux 为 Unix socket，缺省 `~/.rosetta/docker.sock`；Windows 为命名管道，缺省 `\\.\pipe\rosetta-docker`），并创建或更新指向它的 docker context（缺省 `rosetta`）。所有连接共用一条经 forward 的 HTTP/2 连接，每条一个 CONNECT 流。docker CLI 关闭写方向时结束请求方向；隧道建立失败时再次请求启动 SupervisorService，App 重装或被停止后下一条命令即可恢复；中断时移除自己建立的 forward |
 | 设备：`core/pkg/engine/tunnel.go` | 在抽象 socket `@<包名>.docker` 上只接受 HTTP/2；所有 App 共用抽象命名空间，按 SO_PEERCRED 只接受 App UID、root 与 shell UID（adbd）。每个 CONNECT 流连接 `docker.sock`：请求方向结束时关闭到 dockerd 的写方向，dockerd 关闭连接时结束响应 |
 
 Windows 的命名管道用消息模式：通过 Cosmopolitan NT 接口在运行期创建 `PIPE_TYPE_MESSAGE` 命名管道，以零长度消息表达写方向结束，docker CLI 每次 attach 的半关闭才能穿过隧道。管道 ACL（`D:P(A;;GA;;;OW)`）限定为创建它的用户，因为这个端点提供完整 Docker API；`--socket` 改成其他 `\\.\pipe\<名字>` 时同样按此设置。
 
 ```sh
-./gradlew :rose:assemble
-rose/build/bin/rose --device "$ANDROID_SERIAL" docker &   # --socket、--context 可改缺省值
+./gradlew :devtools:assemble
+devtools/build/bin/devtools --device "$ANDROID_SERIAL" docker &   # --socket、--context 可改缺省值
 docker --context rosetta run --rm alpine echo hi
 docker context use rosetta             # 或者设为当前 context
 ```
 
-`rose docker` 只做 API 隧道，镜像、容器、compose 都用原版 `docker` CLI 操作。
+`devtools docker` 只做 API 隧道，镜像、容器、compose 都用原版 `docker` CLI 操作。
 
 ## containerd 插件
 

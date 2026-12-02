@@ -55,7 +55,7 @@ flowchart TB
     Input["固定 release / ELF 指纹<br/>OCI 输入与子项清单"] --> Fixtures["先运行宿主夹具与隔离目标<br/>一次 Android instrumentation"]
     Fixtures --> SDK["真实 App UID / SELinux 域<br/>公开 AIDL；隔离目标每子项新 Kernel"]
     SDK --> Done["全部容器 / FD / helper 回收"]
-    Done --> CLI["其他目标经 rose runsc / Provider / AIDL<br/>原产品执行链"]
+    Done --> CLI["其他目标经 devtools runsc / Provider / AIDL<br/>原产品执行链"]
     CLI --> Report["逐子项日志 / 退出码 / 覆盖集合<br/>目标汇总与同产物 baseline"]
 ```
 
