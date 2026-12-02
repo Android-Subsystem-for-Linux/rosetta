@@ -59,6 +59,7 @@ class WorkerTree(
 
     // Workers being stopped on request; their death removes the record instead of leaving one.
     private val reaping = mutableSetOf<WorkerId>()
+    private val keeping = mutableSetOf<RoleKey>()
     private val restarts = mutableMapOf<RoleKey, Duration>()
     private val started = mutableMapOf<RoleKey, TimeSource.Monotonic.ValueTimeMark>()
 
@@ -127,23 +128,34 @@ class WorkerTree(
     }
 
     private suspend fun keep(role: RoleKey, arguments: Parcelable) {
-        val delay = mutex.withLock { restarts[role] } ?: Duration.ZERO
-        delay(delay)
-        if (closed) return
-        val existing = store.named(role.value)
-        if (existing != null) {
-            if (existing.state != ProcessState.DEAD) return
-            // A dead holder keeps the name reserved; releasing it lets the persistent role start.
-            store.retire(existing.id)
-        }
-        mutex.withLock { started[role] = TimeSource.Monotonic.markNow() }
-        runCatching { spawn(WorkerRequest(role, arguments, role.value), null) }
-            .onFailure { error ->
-                currentCoroutineContext().ensureActive()
-                Log.e(TAG, "Persistent role ${role.value} failed to start", error)
-                restarted(role)
+        val delay = mutex.withLock {
+            if (!keeping.add(role)) return
+            restarts[role]
+        } ?: Duration.ZERO
+        var retry = false
+        try {
+            delay(delay)
+            if (closed) return
+            val existing = store.named(role.value)
+            if (existing != null) {
+                if (existing.state != ProcessState.DEAD) return
+                // A dead holder keeps the name reserved; releasing it lets the persistent role start.
+                store.retire(existing.id)
+            }
+            mutex.withLock { started[role] = TimeSource.Monotonic.markNow() }
+            runCatching { spawn(WorkerRequest(role, arguments, role.value), null) }
+                .onFailure { error ->
+                    currentCoroutineContext().ensureActive()
+                    Log.e(TAG, "Persistent role ${role.value} failed to start", error)
+                    restarted(role)
+                    retry = true
+                }
+        } finally {
+            mutex.withLock { keeping.remove(role) }
+            if (retry && !closed) {
                 scope.launch { keep(role, arguments) }
             }
+        }
     }
 
     /** Doubles the restart delay of a role that died soon after starting. */
