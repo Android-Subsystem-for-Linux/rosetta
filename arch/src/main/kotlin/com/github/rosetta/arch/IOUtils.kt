@@ -1,12 +1,8 @@
 package com.github.rosetta.arch
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.AssetManager
-import android.os.Handler
-import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
-import android.os.Process
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
 import android.system.ErrnoException
@@ -21,34 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 
-@SuppressLint("PrivateApi", "DiscouragedPrivateApi")
 object IOUtils {
     private const val TAG = "IOUtils"
-
-    val handler by lazy {
-        runCatching {
-            Class.forName("android.app.QueuedWork")
-                .getDeclaredMethod("getHandler")
-                .apply {
-                    isAccessible = true
-                }
-                .invoke(null)
-                .let { it as Handler }
-                .looper
-        }.getOrElse {
-            Log.w(TAG, it)
-            HandlerThread(
-                "queued-work-looper",
-                Process.THREAD_PRIORITY_FOREGROUND,
-            ).apply { start() }.looper
-        }.let { Handler(it) }
-    }
-
-    val looper
-        get() = handler.looper
-
-    val queue
-        get() = looper.queue
 
     fun openProxyFd(
         context: Context,
@@ -60,7 +30,7 @@ object IOUtils {
         return storage.openProxyFileDescriptor(
             mode,
             callback,
-            handler,
+            QueuedWork.handler,
         )
     }
 

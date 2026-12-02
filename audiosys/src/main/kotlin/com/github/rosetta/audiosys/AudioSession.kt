@@ -4,7 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.util.Log
-import com.github.rosetta.arch.IOUtils
+import com.github.rosetta.arch.QueuedWork
 import java.io.File
 import java.lang.ref.WeakReference
 
@@ -20,7 +20,7 @@ internal class AudioSession private constructor(private val manager: AudioManage
             val activity = object : PlaybackActivity {
                 override fun onActivity(active: Boolean) {
                     owner.get()?.let { session ->
-                        IOUtils.handler.post { session.demand(active) }
+                        QueuedWork.handler.post { session.demand(active) }
                     }
                 }
             }
@@ -51,7 +51,7 @@ internal class AudioSession private constructor(private val manager: AudioManage
                 .setAcceptsDelayedFocusGain(true)
                 .setOnAudioFocusChangeListener(
                     { change -> focusChanged(next, change) },
-                    IOUtils.handler,
+                    QueuedWork.handler,
                 )
                 .build()
             request = next

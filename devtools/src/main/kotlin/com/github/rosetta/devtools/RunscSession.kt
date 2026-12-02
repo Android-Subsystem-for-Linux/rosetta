@@ -5,8 +5,8 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.arch.IOUtils
 import com.github.rosetta.arch.ISupervisor
+import com.github.rosetta.arch.QueuedWork
 import com.github.rosetta.core.parcel.SharedByteStream
 import com.github.rosetta.core.runsc.RunscEdgeGrpcKt
 import com.github.rosetta.core.runsc.RunscEdgeProto
@@ -256,7 +256,7 @@ internal class RunscSession(
         try {
             suspendCancellableCoroutine<Unit> { wait ->
                 // A half-close leaves input readable at EOF. Wait for a hangup or error.
-                IOUtils.queue.addOnFileDescriptorEventListener(
+                QueuedWork.queue.addOnFileDescriptorEventListener(
                     fd,
                     OnFileDescriptorEventListener.EVENT_ERROR,
                 ) { _, _ ->
@@ -265,7 +265,7 @@ internal class RunscSession(
                 }
             }
         } finally {
-            IOUtils.queue.removeOnFileDescriptorEventListener(fd)
+            QueuedWork.queue.removeOnFileDescriptorEventListener(fd)
         }
     }
 
