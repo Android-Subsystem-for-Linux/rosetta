@@ -3,6 +3,7 @@ package com.github.rosetta.app
 import android.Manifest
 import android.app.Dialog
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -38,11 +39,15 @@ import androidx.window.layout.WindowLayoutInfo
 import com.github.rosetta.app.databinding.NotificationPermissionDialogBinding
 import com.github.rosetta.arch.QueuedWork
 import com.github.rosetta.arch.SupervisorService
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
@@ -65,6 +70,8 @@ class MainActivity : ComponentActivity() {
     private var posture = "flat"
     private var systemInsets = Insets.NONE
     private var separatingHinge: Rect? = null
+    private var pageDark = false
+    private var notificationOffer: Job? = null
     private var notificationPrompt: Dialog? = null
 
     private val notificationPermission =
@@ -167,6 +174,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        notificationOffer?.cancel()
+        notificationOffer = null
         notificationPrompt?.dismiss()
         notificationPrompt = null
         session?.close()
@@ -190,6 +199,8 @@ class MainActivity : ComponentActivity() {
     /** Covers the handed-over page until it paints again; [picture] is how it looked. */
     private fun cover(picture: Bitmap?) {
         if (launchScreen != null || restoreScreen != null) return
+        notificationOffer?.cancel()
+        notificationOffer = null
         val screen = DashboardRestoreView(this, picture, page)
         screen.setSafeArea(systemInsets)
         rootContainer.addView(screen)
@@ -201,6 +212,7 @@ class MainActivity : ComponentActivity() {
         rootContainer.removeView(restoreScreen)
         restoreScreen = null
         updateBack()
+        offerNotificationPermission()
     }
 
     /**
@@ -276,6 +288,7 @@ class MainActivity : ComponentActivity() {
         rootContainer.removeView(opening)
         launchScreen = null
         page = frame
+        pageDark = frame.dark
         updateBack()
         browser.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         browser.view.isFocusableInTouchMode = true
@@ -286,28 +299,38 @@ class MainActivity : ComponentActivity() {
             bridge?.focusTitle()
         }
         val failure = lateFailure
-        if (failure != null) showPageFailure(failure) else offerNotificationPermission(frame.dark)
+        if (failure != null) showPageFailure(failure) else offerNotificationPermission()
     }
 
-    private fun offerNotificationPermission(dark: Boolean) {
+    private fun offerNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        lifecycleScope.launch {
-            lifecycle.withResumed {
-                if (launchScreen != null) return@withResumed
-                val preferences = getPreferences(MODE_PRIVATE)
-                val permission = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                if (permission == PackageManager.PERMISSION_GRANTED ||
-                    preferences.getBoolean(NOTIFICATION_PROMPT_SHOWN, false)
-                ) {
-                    return@withResumed
+        if (notificationPrompt != null || launchScreen != null || restoreScreen != null) return
+        val preferences = getPreferences(MODE_PRIVATE)
+        if (!shouldOfferNotificationPermission(preferences)) return
+        notificationOffer?.cancel()
+        notificationOffer = lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(NOTIFICATION_PROMPT_DELAY)
+                if (launchScreen != null || restoreScreen != null || notificationPrompt != null) {
+                    return@repeatOnLifecycle
                 }
-                preferences.edit {
-                    putBoolean(NOTIFICATION_PROMPT_SHOWN, true)
+                if (shouldOfferNotificationPermission(preferences)) {
+                    preferences.edit {
+                        putBoolean(NOTIFICATION_PROMPT_SHOWN, true)
+                    }
+                    showNotificationPermission(pageDark)
                 }
-                showNotificationPermission(dark)
+                notificationOffer = null
+                this@launch.cancel()
             }
         }
     }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun shouldOfferNotificationPermission(preferences: SharedPreferences): Boolean =
+        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED &&
+            !preferences.getBoolean(NOTIFICATION_PROMPT_SHOWN, false)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun showNotificationPermission(dark: Boolean) {
@@ -355,6 +378,8 @@ class MainActivity : ComponentActivity() {
 
     private fun showPageFailure(error: Exception) {
         lateFailure = null
+        notificationOffer?.cancel()
+        notificationOffer = null
         browser.view.importantForAccessibility =
             View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         browser.view.isFocusable = false
@@ -365,6 +390,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun onPageScheme(dark: Boolean) {
+        pageDark = dark
         if (launchScreen == null) updateBars(!dark, !dark)
     }
 
@@ -452,5 +478,6 @@ class MainActivity : ComponentActivity() {
         const val TAG = "MainActivity"
         const val NOTIFICATION_PROMPT_SHOWN = "notification_prompt_shown"
         const val SNAPSHOT_BLUR_DP = 8f
+        val NOTIFICATION_PROMPT_DELAY = 3.seconds
     }
 }

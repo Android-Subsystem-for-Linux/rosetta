@@ -51,7 +51,7 @@ devtools=devtools/build/bin/devtools
 
 App 的「后台运行」通知说明 Linux 容器与内置管理界面所需的运行支持。点击通知返回已有管理页面；界面已销毁时重新打开。通知默认静音、不振动、不显示桌面角标，展开可查看用途说明。后台服务存在不代表某个容器已经启动成功。
 
-Android 13 及以上在管理界面首次成功打开后介绍通知权限。点击「开启通知」再显示系统授权框；「暂时不用」或关闭说明后不再主动提示。拒绝通知权限不阻止启动前台服务，之后可从系统的应用通知设置开启。
+Android 13 及以上在管理界面首次打开并在前台稳定停留 3 秒后介绍通知权限。点击「开启通知」再显示系统授权框；「暂时不用」或关闭说明后不再主动提示。拒绝通知权限不阻止启动前台服务，之后可从系统的应用通知设置开启。
 
 `devtools` 是 **宿主程序**，通过 adb 连接设备，不需要推送到 Android：`devtools runsc` 操作设备上的容器，`devtools docker` 让本机的 `docker` CLI 使用设备的 Docker Engine，见[容器引擎](../engine/overview.md#docker-api)。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
 
