@@ -6,15 +6,15 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.arch.RoleFactory
+import com.github.rosetta.arch.RoleFactoryRegistry
+import com.github.rosetta.arch.SupervisorDatabase
+import com.github.rosetta.arch.WorkerManager
+import com.github.rosetta.arch.parcel.ProcessState
+import com.github.rosetta.arch.parcel.RoleKey
+import com.github.rosetta.arch.parcel.WorkerId
+import com.github.rosetta.arch.parcel.WorkerLaunch
 import com.github.rosetta.core.ExecutorRole
-import com.github.rosetta.core.RoleFactoryRegistry
-import com.github.rosetta.core.SupervisorDatabase
-import com.github.rosetta.core.WorkerManager
-import com.github.rosetta.core.parcel.ProcessState
-import com.github.rosetta.spi.RoleFactory
-import com.github.rosetta.spi.parcel.RoleKey
-import com.github.rosetta.spi.parcel.WorkerId
-import com.github.rosetta.spi.parcel.WorkerLaunch
 import java.io.File
 import java.util.ServiceLoader
 import java.util.UUID
@@ -25,7 +25,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -40,10 +39,10 @@ class RoleFactoryTest {
             RoleFactory::class.java.classLoader,
         ).toList()
         assertEquals(
-            setOf(RoleKey("sentry"), RoleKey("executor")),
+            setOf(RoleKey("engine"), RoleKey("sentry"), RoleKey("executor")),
             factories.map { it.key }.toSet(),
         )
-        assertEquals(2, factories.size)
+        assertEquals(3, factories.size)
         assertTrue(factories.all { it.javaClass.enclosingClass != null })
         assertEquals(
             factories.associate { it.key to it.javaClass },
@@ -154,7 +153,8 @@ class RoleFactoryTest {
                 retired.await()
                 manager.awaitDeath(launch.id)
             }
-            assertNull(store.get(launch.id))
+            // WorkerManager records the death; retiring the record is WorkerTree's decision.
+            assertEquals(ProcessState.DEAD, store.get(launch.id)?.state)
         } finally {
             manager.close()
             database.close()

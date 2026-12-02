@@ -5,8 +5,8 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.core.IOUtils
-import com.github.rosetta.core.ISupervisor
+import com.github.rosetta.arch.IOUtils
+import com.github.rosetta.arch.ISupervisor
 import com.github.rosetta.core.parcel.SharedByteStream
 import com.github.rosetta.core.runsc.RunscEdgeGrpcKt
 import com.github.rosetta.core.runsc.RunscEdgeProto

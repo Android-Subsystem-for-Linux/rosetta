@@ -1,0 +1,7 @@
+<resources>
+    <string name="notification_channel_name">后台运行</string>
+    <string name="notification_channel_description">显示 Rosetta 的后台运行状态，并提供返回应用的入口。</string>
+    <string name="notification_title">后台运行已开启</string>
+    <string name="notification_text">支持 Linux 容器与管理界面运行</string>
+    <string name="notification_expanded_text">支持 Linux 容器与管理界面运行。切换到其他应用后，已启动的容器也可继续运行。\n\n点按通知返回 Rosetta，查看和管理容器。</string>
+</resources>

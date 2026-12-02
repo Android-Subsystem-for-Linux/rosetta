@@ -22,7 +22,7 @@ val vcpkgRootStamp = configurations.resolvable("vcpkgRootStamp") {
 }
 
 dependencies {
-    implementation(project(":spi"))
+    implementation(project(":arch"))
     implementation(libs.androidx.annotation)
     implementation(variantOf(libs.jna) { artifactType("aar") })
     compileOnly(libs.auto.service.annotations)

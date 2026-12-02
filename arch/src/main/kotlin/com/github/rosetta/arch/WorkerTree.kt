@@ -1,0 +1,289 @@
+package com.github.rosetta.arch
+
+import android.content.Context
+import android.os.Binder
+import android.os.Parcelable
+import android.os.Process
+import android.util.Log
+import com.github.rosetta.arch.parcel.AssetFileResult
+import com.github.rosetta.arch.parcel.NamedWorker
+import com.github.rosetta.arch.parcel.ProcessState
+import com.github.rosetta.arch.parcel.RoleKey
+import com.github.rosetta.arch.parcel.SpawnedWorker
+import com.github.rosetta.arch.parcel.WorkerId
+import com.github.rosetta.arch.parcel.WorkerInfo
+import com.github.rosetta.arch.parcel.WorkerLaunch
+import com.github.rosetta.arch.parcel.WorkerRef
+import com.github.rosetta.arch.parcel.WorkerRequest
+import java.util.UUID
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+
+/**
+ * The Worker process tree. Supervisor creates, adopts, and stops Workers without knowing any
+ * role: a Worker's children stop with it, a named top-level Worker that dies stays as a DEAD
+ * record until it is stopped, and the persistent roles are kept running.
+ */
+class WorkerTree(
+    private val context: Context,
+    private val workers: WorkerManager,
+    private val database: SupervisorDatabase,
+    parentScope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : AutoCloseable {
+    private val store = database.workerStore(context)
+    private val factories = RoleFactoryRegistry.getInstance(context)
+    private val scope = CoroutineScope(
+        parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job) + dispatcher,
+    )
+    private val assets = SupervisorAssetFiles(context, scope)
+    private val mutex = Mutex()
+
+    // Workers being stopped on request; their death removes the record instead of leaving one.
+    private val reaping = mutableSetOf<WorkerId>()
+    private val restarts = mutableMapOf<RoleKey, Duration>()
+    private val started = mutableMapOf<RoleKey, TimeSource.Monotonic.ValueTimeMark>()
+
+    @Volatile private var closed = false
+
+    init {
+        workers.onDeath = ::died
+    }
+
+    /** Reconnects the Workers that survived a Supervisor restart and stops the others. */
+    suspend fun recover() {
+        val claimed = mutableSetOf<WorkerId>()
+        for (record in store.all().filter { it.parent == null }) {
+            when (record.state) {
+                ProcessState.READY -> runCatching { adopt(record.launch, null, claimed) }
+                    .onFailure { error ->
+                        currentCoroutineContext().ensureActive()
+                        Log.w(TAG, "Worker adoption failed: ${record.id.value}", error)
+                    }
+
+                ProcessState.DEAD -> if (record.name != null) claimed += record.id
+
+                ProcessState.STARTING, ProcessState.STOPPING -> {}
+            }
+        }
+        for (record in store.all()) {
+            if (record.id !in claimed && store.get(record.id) != null) {
+                if (record.state != ProcessState.DEAD) mutex.withLock { reaping += record.id }
+                workers.retireOrphan(record)
+            }
+        }
+    }
+
+    private suspend fun adopt(
+        launch: WorkerLaunch,
+        expected: WorkerRef?,
+        claimed: MutableSet<WorkerId>,
+    ) {
+        workers.connect(launch, true, expected)
+        workers.callWorker(launch.id) { it.attachHost(Host(launch.id)) }
+        workers.ready(launch.id)
+        claimed += launch.id
+        val children = workers.callWorker(launch.id) { it.children() }
+        // A child that died, for example while Supervisor was gone, is retired as an orphan
+        // without failing its parent.
+        for (child in children) {
+            runCatching {
+                val record = checkNotNull(store.get(child.id)) { "Unknown child" }
+                check(record.parent == launch.id && record.state == ProcessState.READY) {
+                    "Child record is ${record.state} under ${record.parent?.value}"
+                }
+                adopt(child.launch, child, claimed)
+            }.onFailure { error ->
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Child adoption failed: ${child.id.value}", error)
+            }
+        }
+    }
+
+    /** Starts the persistent roles that recovery did not adopt. */
+    fun startPersistent() {
+        for (key in factories.keys()) {
+            val arguments = factories.get(key).persistentArguments ?: continue
+            scope.launch { keep(key, arguments) }
+        }
+    }
+
+    private suspend fun keep(role: RoleKey, arguments: Parcelable) {
+        val delay = mutex.withLock { restarts[role] } ?: Duration.ZERO
+        delay(delay)
+        if (closed) return
+        val existing = store.named(role.value)
+        if (existing != null) {
+            if (existing.state != ProcessState.DEAD) return
+            // A dead holder keeps the name reserved; releasing it lets the persistent role start.
+            store.retire(existing.id)
+        }
+        mutex.withLock { started[role] = TimeSource.Monotonic.markNow() }
+        runCatching { spawn(WorkerRequest(role, arguments, role.value), null) }
+            .onFailure { error ->
+                currentCoroutineContext().ensureActive()
+                Log.e(TAG, "Persistent role ${role.value} failed to start", error)
+                restarted(role)
+                scope.launch { keep(role, arguments) }
+            }
+    }
+
+    /** Doubles the restart delay of a role that died soon after starting. */
+    private suspend fun restarted(role: RoleKey) = mutex.withLock {
+        val lived = started[role]?.elapsedNow() ?: Duration.ZERO
+        val previous = restarts[role] ?: Duration.ZERO
+        restarts[role] = if (lived >= STABLE) {
+            FIRST_RESTART
+        } else {
+            (previous * 2).coerceIn(FIRST_RESTART, LAST_RESTART)
+        }
+    }
+
+    suspend fun spawn(request: WorkerRequest, parent: WorkerId?): SpawnedWorker {
+        factories.get(request.role)
+        require(parent == null || request.name == null) { "Only top-level Workers have names" }
+        val launch = WorkerLaunch(
+            WorkerId(UUID.randomUUID().toString()),
+            request.role,
+            request.arguments,
+        )
+        reserveWithPressure { workers.reserve(launch, parent, request.name) }
+        var spawned: SpawnedWorker? = null
+        try {
+            val connection = workers.connect(launch)
+            workers.callWorker(launch.id) { it.attachHost(Host(launch.id)) }
+            workers.ready(launch.id)
+            spawned = SpawnedWorker(workers.reference(launch.id), connection.roleEndpoint)
+            return spawned
+        } finally {
+            if (spawned == null) withContext(NonCancellable) { runCatching { stop(launch.id) } }
+        }
+    }
+
+    suspend fun find(name: String): NamedWorker? {
+        val record = store.named(name) ?: return null
+        return NamedWorker(info(record), record.launch, workers.roleEndpoint(record.id))
+    }
+
+    suspend fun list(): List<WorkerInfo> = store.all().map(::info)
+
+    private fun info(record: WorkerStore.Record) = WorkerInfo(
+        record.id,
+        record.launch.role,
+        record.name,
+        record.parent,
+        record.component,
+        record.state,
+        record.pid,
+        record.uid,
+        record.exitCode,
+    )
+
+    /** Stops a Worker and its descendants and waits for their deaths; a DEAD record goes too. */
+    suspend fun stop(id: WorkerId) {
+        val record = store.get(id) ?: return
+        val alive = record.state != ProcessState.DEAD
+        if (alive) mutex.withLock { reaping += id }
+        // A dead Worker's children go too, in case its death is still being handled.
+        for (child in store.children(id)) stop(child.id)
+        if (alive) {
+            workers.stop(id)
+            workers.awaitDeath(id)
+        } else {
+            store.retire(id)
+        }
+    }
+
+    private suspend fun died(id: WorkerId) {
+        val record = store.get(id) ?: return
+        for (child in store.children(id)) stop(child.id)
+        val requested = mutex.withLock { reaping.remove(id) }
+        val persistent = record.parent == null &&
+            factories.get(record.launch.role).persistentArguments != null
+        if (!requested && record.parent == null && record.name != null && !persistent) {
+            store.killed(id, WorkerInfo.KILLED_EXIT_CODE)
+            return
+        }
+        store.retire(id)
+        if (persistent && !requested && !closed) {
+            Log.w(TAG, "Persistent role ${record.launch.role.value} died; restarting")
+            restarted(record.launch.role)
+            val arguments = requireNotNull(factories.get(record.launch.role).persistentArguments)
+            scope.launch { keep(record.launch.role, arguments) }
+        }
+    }
+
+    private suspend fun reserveWithPressure(action: suspend () -> Unit) {
+        try {
+            action()
+            return
+        } catch (_: WorkerStore.ComponentsExhausted) {}
+        for (record in store.all()) {
+            if (record.state == ProcessState.READY) {
+                runCatching { workers.callWorker(record.id) { it.trim() } }
+            }
+        }
+        withTimeout(COMPONENT_RELEASE_TIMEOUT) {
+            while (store.all().count { it.component != null } >= WorkerServiceGroup.Count) {
+                delay(COMPONENT_RELEASE_POLL)
+            }
+        }
+        action()
+    }
+
+    /** One per Worker; holding it is what lets that Worker manage its own children. */
+    inner class Host(private val owner: WorkerId) : IWorkerHost.Stub() {
+        private fun <Result> fromWorker(action: suspend () -> Result): Result {
+            check(Binder.getCallingUid() == Process.myUid())
+            return runBlocking(scope.coroutineContext) { action() }
+        }
+
+        override fun spawn(request: WorkerRequest): SpawnedWorker =
+            fromWorker { this@WorkerTree.spawn(request, owner) }
+
+        override fun stop(child: WorkerId): Unit = fromWorker {
+            val record = store.get(child) ?: return@fromWorker
+            check(record.parent == owner) {
+                "Worker ${child.value} is not a child of ${owner.value}"
+            }
+            this@WorkerTree.stop(child)
+        }
+
+        override fun exited(code: Int) = fromWorker { store.reportExit(owner, code) }
+
+        override fun openAssetFd(name: String): AssetFileResult = fromWorker { assets.open(name) }
+    }
+
+    override fun close() {
+        closed = true
+        scope.cancel()
+        database.close()
+    }
+
+    private companion object {
+        const val TAG = "WorkerTree"
+        val COMPONENT_RELEASE_TIMEOUT = 20.seconds
+        val COMPONENT_RELEASE_POLL = 20.milliseconds
+        val FIRST_RESTART = 1.seconds
+        val LAST_RESTART = 60.seconds
+        val STABLE = 60.seconds
+    }
+}

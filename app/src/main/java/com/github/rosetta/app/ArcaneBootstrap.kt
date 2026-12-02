@@ -7,9 +7,9 @@ import android.content.ServiceConnection
 import android.net.Uri
 import android.os.IBinder
 import android.util.Log
+import com.github.rosetta.arch.ISupervisor
+import com.github.rosetta.arch.SupervisorService
 import com.github.rosetta.core.IEngine
-import com.github.rosetta.core.ISupervisor
-import com.github.rosetta.core.SupervisorService
 import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException

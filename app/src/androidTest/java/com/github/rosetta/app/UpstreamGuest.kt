@@ -6,9 +6,9 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import com.github.rosetta.arch.ISupervisor
+import com.github.rosetta.arch.SupervisorService
 import com.github.rosetta.core.ISentryListener
-import com.github.rosetta.core.ISupervisor
-import com.github.rosetta.core.SupervisorService
 import java.io.File
 import java.io.IOException
 import java.nio.Buffer

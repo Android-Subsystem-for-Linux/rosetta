@@ -10,16 +10,17 @@ import android.os.IBinder
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.core.ComponentService
+import com.github.rosetta.arch.ComponentService
+import com.github.rosetta.arch.RoleFactoryRegistry
+import com.github.rosetta.arch.SupervisorDatabase
+import com.github.rosetta.arch.WorkerManager
+import com.github.rosetta.arch.parcel.ProcessState
+import com.github.rosetta.arch.parcel.WorkerId
+import com.github.rosetta.arch.parcel.WorkerLaunch
 import com.github.rosetta.core.ExecutorBinding
 import com.github.rosetta.core.ExecutorRole
-import com.github.rosetta.core.RoleFactoryRegistry
 import com.github.rosetta.core.SentryChildBindings
-import com.github.rosetta.core.SupervisorDatabase
-import com.github.rosetta.core.WorkerManager
 import com.github.rosetta.proto.hosted.ExecutorReady
-import com.github.rosetta.spi.parcel.WorkerId
-import com.github.rosetta.spi.parcel.WorkerLaunch
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -41,7 +42,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -204,7 +204,8 @@ class ComponentServiceTest {
                 manager.awaitDeath(launch.id)
                 assertFalse(original.isBinderAlive)
                 assertFalse("Unbound a live Worker during stop", context.unboundWhileAlive.get())
-                assertNull(store.get(launch.id))
+                // WorkerManager records the death; retiring the record is WorkerTree's decision.
+                assertEquals(ProcessState.DEAD, store.get(launch.id)?.state)
                 assertNoReplacement(context, component, connected.description.pid)
                 active = null
             }

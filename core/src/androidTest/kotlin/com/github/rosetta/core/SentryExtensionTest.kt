@@ -1,7 +1,7 @@
 package com.github.rosetta.core
 
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.spi.SentryExtension
+import com.github.rosetta.arch.SentryExtension
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test

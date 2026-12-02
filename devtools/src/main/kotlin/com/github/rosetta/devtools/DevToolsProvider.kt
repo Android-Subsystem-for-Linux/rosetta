@@ -14,9 +14,9 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.ProxyFileDescriptorCallback
 import android.util.Log
-import com.github.rosetta.core.IOUtils
-import com.github.rosetta.core.ISupervisor
-import com.github.rosetta.core.SupervisorService
+import com.github.rosetta.arch.IOUtils
+import com.github.rosetta.arch.ISupervisor
+import com.github.rosetta.arch.SupervisorService
 import com.github.rosetta.core.runsc.RunscEdgeProto
 import io.grpc.Status
 import java.io.ByteArrayInputStream

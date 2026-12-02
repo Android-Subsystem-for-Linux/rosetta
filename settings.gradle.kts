@@ -56,7 +56,7 @@ rootProject.name = "rosetta"
 include(":app")
 include(":audiosys")
 include(":core")
-include(":spi")
+include(":arch")
 include(":proto")
 include(":ksp")
 include(":annotations")

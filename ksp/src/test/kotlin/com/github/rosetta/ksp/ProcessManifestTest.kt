@@ -13,7 +13,7 @@ import kotlin.test.assertNull
 class ProcessManifestTest {
     @Test
     fun workerComponentsShareOneOrdinaryProcessPool() {
-        val group = ProcessGroup("com.github.rosetta.core", "WorkerServiceGroup", 512, "worker")
+        val group = ProcessGroup("com.github.rosetta.arch", "WorkerServiceGroup", 512, "worker")
         val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
         val document = factory.newDocumentBuilder().parse(
             ByteArrayInputStream(processManifest(listOf(group)).toByteArray()),

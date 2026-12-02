@@ -44,8 +44,6 @@ dependencies {
     implementation(libs.okhttp)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.androidx.room.runtime)
-    androidTestImplementation(libs.androidx.lifecycle.runtime.ktx)
     androidTestImplementation(variantOf(libs.jna) { artifactType("aar") })
 }
 

@@ -7,12 +7,12 @@
 - `devtools` 是一个 Gradle 项目的两个交付物：宿主命令行（`devtools runsc` 与 `devtools docker`），以 Cosmopolitan Libc（`cosmocc`）编译为单一双架构（`x86_64` + `aarch64`）Fat APE，输出 `devtools/build/bin/devtools`；以及 Android 库 `:devtools`，提供 CLI 接入 Provider 与 runsc 会话。
 - `:devtools:stageHostAssets` 把 Fat APE 打包为 APK 的 `assets/host/devtools`（Deflate 压缩），不进入 `mnt/mainifest.json`、`go:embed` 或 guest 的 `/mnt/asl/`；`:core` 不感知宿主 CLI。
 - `DevToolsProvider`（包 `com.github.rosetta.devtools`）随 App 主进程启动，不随 `:supervisor` 的 FGS 进程；只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
-- 会话、命令适配与 stdio 同在 `:devtools`，只经 core 的公开 AIDL 使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 WorkerTree、Room 或 Supervisor 的私有作用域。
+- 会话、命令适配与 stdio 同在 `:devtools`，只经 `:arch` 与 `:core` 的公开 AIDL 使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 WorkerTree、Room 或 Supervisor 的私有作用域。
 
 ## Android 侧
 
 - `src/main/kotlin/com/github/rosetta/devtools/` 只放 CLI 接入：`DevToolsProvider`（ContentProvider）、`RunscSession`（一条认证 gRPC 流）、`RunscCommand`（把 gRPC 命令映射为公开 AIDL 调用）与 `RunscStdio`（本次命令的管道）。
-- 只依赖 `:core` 的公开 AIDL 与 `:proto` 的生成类型，不引用 App、Go 绑定或 Supervisor 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
+- 只依赖 `:arch` 与 `:core` 的公开 AIDL 与 `:proto` 的生成类型，不引用 App、Go 绑定或 Supervisor 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
 
 ## 运行时结构
 

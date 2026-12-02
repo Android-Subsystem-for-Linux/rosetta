@@ -9,13 +9,13 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.arch.ISupervisor
+import com.github.rosetta.arch.SupervisorService
+import com.github.rosetta.arch.parcel.WorkerId
+import com.github.rosetta.arch.parcel.WorkerRequest
 import com.github.rosetta.core.ISentry
 import com.github.rosetta.core.ISentryListener
-import com.github.rosetta.core.ISupervisor
 import com.github.rosetta.core.SentryRole
-import com.github.rosetta.core.SupervisorService
-import com.github.rosetta.spi.parcel.WorkerId
-import com.github.rosetta.spi.parcel.WorkerRequest
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred

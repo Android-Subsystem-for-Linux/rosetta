@@ -3,7 +3,7 @@ package com.github.rosetta.audiosys
 import android.content.Context
 import android.media.AudioManager
 import android.util.Log
-import com.github.rosetta.spi.SentryExtension
+import com.github.rosetta.arch.SentryExtension
 import com.google.auto.service.AutoService
 import java.io.File
 import java.security.MessageDigest

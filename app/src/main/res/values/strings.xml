@@ -1,10 +1,5 @@
 <resources>
     <string name="app_name">Rosetta</string>
-    <string name="notification_channel_name">Background operation</string>
-    <string name="notification_channel_description">Shows Rosetta’s background status and provides a shortcut back to the app.</string>
-    <string name="notification_title">Background operation enabled</string>
-    <string name="notification_text">Supports Linux containers and the dashboard</string>
-    <string name="notification_expanded_text">Supports Linux containers and the dashboard. Started containers can keep running while you use other apps.\n\nTap to return to Rosetta and manage your containers.</string>
     <string name="notification_permission_title">Enable running-status notifications</string>
     <string name="notification_permission_message">Rosetta supports the dashboard and Linux containers in the background. Enable notifications to see its background status and quickly return to the app.</string>
     <string name="notification_permission_allow">Enable notifications</string>

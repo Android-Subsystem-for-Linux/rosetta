@@ -183,7 +183,7 @@ tasks.register("qualityCheck") {
         ":app:lintDebug",
         ":audiosys:lintDebug",
         ":core:lintDebug",
-        ":spi:lintDebug",
+        ":arch:lintDebug",
         ":proto:lintDebug",
         ":uds:lintDebug",
         ":devtools:lintDebug",

@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { AttachResult } from "../build/generated/proto/rosetta/runsc/runsc";
 import { DevToolsError, messageOf, trimSpace, utf8Decode } from "./io";
 
-const SUPERVISOR_SERVICE = "com.github.rosetta.app/com.github.rosetta.core.SupervisorService";
+const SUPERVISOR_SERVICE = "com.github.rosetta.app/com.github.rosetta.arch.SupervisorService";
 const ATTACH_URI_PREFIX = "content://com.github.rosetta.app.devtools/attach";
 const ADB_TIMEOUT_MS = 10_000;
 const ADB_CLEANUP_TIMEOUT_MS = 5_000;

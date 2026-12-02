@@ -3,16 +3,14 @@ package com.github.rosetta.audiosys
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
+import com.github.rosetta.arch.IOUtils
 import java.io.File
 import java.lang.ref.WeakReference
 
 internal class AudioSession private constructor(private val manager: AudioManager) :
     AutoCloseable {
     private val state = Any()
-    private val main = Handler(Looper.getMainLooper())
     private var server: AudioServer? = null
     private var request: AudioFocusRequest? = null
 
@@ -22,7 +20,7 @@ internal class AudioSession private constructor(private val manager: AudioManage
             val activity = object : PlaybackActivity {
                 override fun onActivity(active: Boolean) {
                     owner.get()?.let { session ->
-                        session.main.post { session.demand(active) }
+                        IOUtils.handler.post { session.demand(active) }
                     }
                 }
             }
@@ -51,7 +49,10 @@ internal class AudioSession private constructor(private val manager: AudioManage
                         .build(),
                 )
                 .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener({ change -> focusChanged(next, change) }, main)
+                .setOnAudioFocusChangeListener(
+                    { change -> focusChanged(next, change) },
+                    IOUtils.handler,
+                )
                 .build()
             request = next
             when (manager.requestAudioFocus(next)) {

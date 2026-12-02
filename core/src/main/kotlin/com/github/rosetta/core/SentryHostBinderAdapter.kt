@@ -7,14 +7,14 @@ package com.github.rosetta.core
 import android.content.res.AssetManager
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.github.rosetta.arch.IWorkerHost
+import com.github.rosetta.arch.parcel.RoleKey
+import com.github.rosetta.arch.parcel.WorkerRequest
 import com.github.rosetta.core.gobind.proxy.AddressSpaceProxy
 import com.github.rosetta.core.gobind.proxy.SentryHostProxy
 import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.proto.hosted.AssetDirectory
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
-import com.github.rosetta.spi.IWorkerHost
-import com.github.rosetta.spi.parcel.RoleKey
-import com.github.rosetta.spi.parcel.WorkerRequest
 import java.io.FileNotFoundException
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope

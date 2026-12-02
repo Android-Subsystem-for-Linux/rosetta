@@ -36,8 +36,8 @@ import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
 import com.github.rosetta.app.databinding.NotificationPermissionDialogBinding
-import com.github.rosetta.core.IOUtils
-import com.github.rosetta.core.SupervisorService
+import com.github.rosetta.arch.IOUtils
+import com.github.rosetta.arch.SupervisorService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.TimeoutCancellationException

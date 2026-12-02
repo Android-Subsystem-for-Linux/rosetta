@@ -61,7 +61,7 @@ git lfs pull
 
 ## 构建脚本的组织
 
-每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:proto`、`:shim`、`:annotations`（`:ksp` 是 core 的代码生成器），`:app` → `:devtools` → `:core`，`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主 CLI 由 `:devtools` 自己打包为 `assets/host/devtools`。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
+每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:arch`、`:proto`、`:shim`（`:annotations` 与 `:ksp` 服务 `:arch`），`:app` → `:audiosys` → `:arch`，`:app` → `:devtools` → `:core`，`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主 CLI 由 `:devtools` 自己打包为 `assets/host/devtools`。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
 
 同一类构建只有一份实现，放在 included build `toolchains/`；各模块脚本只写声明。
 

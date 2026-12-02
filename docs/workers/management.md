@@ -28,16 +28,16 @@ WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创�
 
 ## 前台服务通知
 
-SupervisorService 发布唯一的运行通知。宿主 App 在该 Service 的 manifest 声明中，用 `android:resource` 显式提供以下 `meta-data`，键统一以 `com.github.rosetta.core.notification.` 开头：
+SupervisorService 发布唯一的运行通知，其渠道名称、文案、单色小图标与强调色资源直接随 `:arch` 模块提供（`arch/src/main/res/`，App 可按需经资源合并覆写），`app/src/main/AndroidManifest.xml` 不再声明 `SupervisorService` 或 `meta-data`：
 
-| 后缀 | 资源 |
+| 资源 | 用途 |
 |---|---|
-| `channel_name`、`channel_description` | 通知分类名称与说明字符串 |
-| `title`、`text`、`expanded_text` | 标题、摘要和展开说明字符串 |
-| `icon` | 单色通知小图标 drawable |
-| `color` | 图标强调色 color |
+| `notification_channel_name`、`notification_channel_description` | 通知分类名称与说明字符串 |
+| `notification_title`、`notification_text`、`notification_expanded_text` | 标题、摘要和展开说明字符串 |
+| `ic_notification_key` | 单色通知小图标 drawable |
+| `notification_color` | 图标强调色 color |
 
-资源由服务从合并后的 manifest 读取，CLI 启动和系统重建均使用同一配置。core 不引用 App 类、资源名或容器业务；通知点击通过宿主包的 launcher 入口直接进入 Activity，使用 `NEW_TASK | SINGLE_TOP` 复用现有任务。通知权限获准后，App 复用前台服务启动入口重发同一通知 ID，不重建 Worker 或管理页面。用户侧行为见[运行容器](../guide/running.md#1-构建与安装)。
+CLI 启动和系统重建均使用同一资源配置；通知点击通过宿主包的 launcher 入口直接进入 Activity，使用 `NEW_TASK | SINGLE_TOP` 复用现有任务。通知权限获准后，App 复用前台服务启动入口重发同一通知 ID，不重建 Worker 或管理页面。用户侧行为见[运行容器](../guide/running.md#1-构建与安装)。
 
 ## 接口
 

@@ -17,14 +17,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.parcelize")
 }
 
-ksp {
-    arg(
-        "manifest.out",
-        layout.buildDirectory.file("generated/manifest/ksp/AndroidManifest.xml")
-            .get().asFile.absolutePath,
-    )
-}
-
 android {
     namespace = "com.github.rosetta.core"
 
@@ -33,17 +25,6 @@ android {
     }
     buildFeatures { aidl = true }
 }
-
-/* AGP 合并 KSP 生成的 Service 条目。 */
-tasks.matching { it.name == "processDebugManifest" || it.name == "processReleaseManifest" }
-    .configureEach {
-        dependsOn(if (name.contains("Debug")) "kspDebugKotlin" else "kspReleaseKotlin")
-    }
-
-/* KSP 增量状态在构建失败后可能丢失输出目录仍自认最新——本处理器输出
- * 便宜(单文件+512 子类),一律强制重跑,杜绝陈旧状态。 */
-tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
-    .configureEach { outputs.upToDateWhen { false } }
 
 val sysrootPayload = configurations.dependencyScope("sysrootPayload")
 val sysrootPayloadFiles = configurations.resolvable("sysrootPayloadFiles") {
@@ -58,25 +39,15 @@ val xta64PayloadFiles = configurations.resolvable("xta64PayloadFiles") {
 }
 
 dependencies {
-    api(project(":spi"))
+    api(project(":arch"))
     api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
-    implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
     sysrootPayload(project(":sysroot")) // 公共 AArch64 glibc、动态加载器与 libgcc
     xta64Payload(project(":xta64")) // binfmt 的 x64 入口
 
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
-    implementation(libs.androidx.core)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.kotlinx.coroutines.core)
-    implementation(libs.kotlinx.serialization.json)
-    implementation(libs.androidx.room.runtime)
-    implementation(libs.androidx.sqlite.framework)
-    ksp(libs.androidx.room.compiler)
     compileOnly(libs.auto.service.annotations)
-
-    ksp(project(":ksp")) // 处理器(子类 + manifest 生成)
     ksp(libs.auto.service.ksp)
 
     testImplementation(libs.junit)
@@ -273,9 +244,6 @@ androidComponents {
         variant.sources.assets?.addGeneratedSourceDirectory(
             stageRuntimeAssets,
             RuntimeAssets::outputDirectory,
-        )
-        variant.sources.manifests.addStaticManifestFile(
-            "build/generated/manifest/ksp/AndroidManifest.xml",
         )
         val name = variant.name
         val cap = name.replaceFirstChar { it.uppercase() }

@@ -1,0 +1,202 @@
+package com.github.rosetta.arch
+
+import android.app.ActivityManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
+import android.os.RemoteException
+import com.github.rosetta.arch.parcel.WorkerId
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+/** Mechanical AMS connection; the birth ID guards stop requests, with no role/owner/DAO routing. */
+class ServiceBinding(
+    private val context: Context,
+    private val intent: Intent,
+    private val flags: Int,
+    private val expectedId: WorkerId,
+    private val onDeath: suspend () -> Unit,
+    parentScope: CoroutineScope,
+) : AutoCloseable {
+    private val scope =
+        CoroutineScope(
+            parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
+        )
+    private val connected = CompletableDeferred<IWorker>()
+    private val departed = CompletableDeferred<Unit>()
+    private val stopRequested = AtomicBoolean(false)
+    private val deathReported = AtomicBoolean(false)
+    private val released = AtomicBoolean(false)
+
+    private val registered = AtomicBoolean(false)
+
+    @Volatile var endpoint: IWorker? = null
+        private set
+
+    private val deathRecipient = IBinder.DeathRecipient { finish() }
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            val remote = IWorker.Stub.asInterface(binder)
+            if (deathReported.get() || released.get()) {
+                if (stopRequested.get()) runCatching { remote.stop(expectedId) }
+                unbind()
+                return
+            }
+            endpoint = remote
+            try {
+                binder.linkToDeath(deathRecipient, 0)
+            } catch (_: RemoteException) {
+                finish()
+            }
+            connected.complete(remote)
+            if (stopRequested.get()) stop()
+        }
+        override fun onServiceDisconnected(name: ComponentName) {
+            if (endpoint?.asBinder()?.isBinderAlive != true) finish()
+        }
+        override fun onBindingDied(name: ComponentName) {
+            connected.completeExceptionally(IllegalStateException("AMS binding died"))
+            if (endpoint?.asBinder()?.isBinderAlive != true) finish()
+        }
+        override fun onNullBinding(name: ComponentName) {
+            connected.completeExceptionally(IllegalStateException("Service returned null Binder"))
+            stopRequested.set(true)
+            unbind()
+            // No published endpoint; retain the reservation unless absence is established.
+            context.stopService(intent)
+        }
+    }
+
+    suspend fun connect(): IWorker {
+        var established = false
+        try {
+            if (flags and Context.BIND_AUTO_CREATE == 0 && originalServiceAbsent()) {
+                finish()
+                error("Original AMS Service is no longer running")
+            }
+            registered.set(context.bindService(intent, connection, flags))
+            if (!registered.get()) {
+                runCatching { context.unbindService(connection) }
+                finish()
+                error("AMS rejected binding")
+            }
+            if (released.get()) unbind()
+            return awaitConnected().also { established = true }
+        } finally {
+            if (!established) stop()
+        }
+    }
+
+    private fun originalServiceAbsent(): Boolean {
+        val component = intent.component ?: return false
+        val activityManager = context.getSystemService(ActivityManager::class.java) ?: return false
+
+        // Since API26 this public API reports only the caller's own Services.
+        @Suppress("DEPRECATION")
+        val services = activityManager.getRunningServices(Int.MAX_VALUE) ?: return false
+        if (services.any { it.service == component }) return false
+
+        @Suppress("DEPRECATION") // The flags object overload starts at API33.
+        val processName = context.packageManager.getServiceInfo(component, 0).processName
+        val processes = activityManager.runningAppProcesses ?: return false
+        return processes.none {
+            it.uid == context.applicationInfo.uid && it.processName == processName
+        }
+    }
+
+    suspend fun awaitConnected(): IWorker = withTimeout(CONNECT_TIMEOUT) {
+        connected.await()
+    }.also {
+        check(!stopRequested.get() && !released.get() && it.asBinder().isBinderAlive) {
+            "Service stopped during connection"
+        }
+    }
+
+    /** Observe without recreation first; retain an existing Service after birth validation. */
+    fun retain() {
+        if (flags and Context.BIND_AUTO_CREATE != 0) return
+        check(!released.get() && !stopRequested.get())
+        check(context.bindService(intent, connection, flags or Context.BIND_AUTO_CREATE)) {
+            "AMS rejected the validated Service retention"
+        }
+    }
+
+    suspend fun <R> call(timeout: Duration = CALL_TIMEOUT, action: () -> R): R {
+        val job = scope.async { action() }
+        try {
+            return withTimeout(timeout) { job.await() }
+        } catch (error: CancellationException) {
+            job.cancel()
+            stop()
+            throw error
+        }
+    }
+
+    fun stop() {
+        stopRequested.set(true)
+        val target = endpoint ?: return // Late delivery completes the same stop path.
+        // IWorker.stop is oneway; teardown must still send it after the owner Job is cancelled.
+        // Retain importance while the remote cleans up; finish() unbinds on Binder death.
+        runCatching { target.stop(expectedId) }
+        if (!target.asBinder().isBinderAlive) finish()
+    }
+
+    suspend fun awaitDeath(timeout: Duration = DEATH_TIMEOUT) {
+        withTimeout(timeout) { departed.await() }
+    }
+
+    private fun finish() {
+        if (endpoint?.asBinder()?.isBinderAlive == true ||
+            !deathReported.compareAndSet(false, true)
+        ) {
+            return
+        }
+        unbind()
+        // Retirement may query this connection while releasing dependent bindings.
+        // Publish its failure before invoking the callback to avoid a dependency cycle.
+        connected.completeExceptionally(IllegalStateException("Service died"))
+        scope.launch {
+            try {
+                onDeath()
+            } finally {
+                departed.complete(Unit)
+                close()
+            }
+        }
+    }
+
+    private fun unbind() {
+        if (registered.compareAndSet(true, false)) {
+            runCatching { context.unbindService(connection) }
+        }
+    }
+
+    // Release this holder; stop() is the separate request to terminate the Service.
+    override fun close() {
+        if (!released.compareAndSet(false, true)) return
+        unbind()
+        endpoint?.asBinder()?.let { binder ->
+            runCatching { binder.unlinkToDeath(deathRecipient, 0) }
+        }
+        connected.completeExceptionally(IllegalStateException("Binding released"))
+        scope.cancel()
+    }
+    private companion object {
+        val CONNECT_TIMEOUT = 15.seconds
+        val CALL_TIMEOUT = 30.seconds
+        val DEATH_TIMEOUT = 20.seconds
+    }
+}

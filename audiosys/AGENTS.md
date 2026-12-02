@@ -1,6 +1,6 @@
 # audiosys 模块约定
 
-本模块只依赖 `:spi`（实现 `com.github.rosetta.spi.SentryExtension`），不依赖 `:core`。App 选择是否引入 `:audiosys`；移除后 `:core` 与 Supervisor 保持原行为。
+本模块只依赖 `:arch`（实现 `com.github.rosetta.arch.SentryExtension`），不依赖 `:core`。App 选择是否引入 `:audiosys`；移除后 `:core` 与 Supervisor 保持原行为。
 
 `src/main/assets/mnt/files/audio/` 存放 guest 客户端的文本配置；App 依赖本模块时，AGP 将其合并进 APK 的资源树。路径映射见 [运行资源](../docs/runtime/assets.md)。
 
