@@ -23,7 +23,7 @@ import com.github.rosetta.arch.parcel.WorkerId
 
 @Database(
     entities = [SupervisorDatabase.SupervisorState::class, SupervisorDatabase.WorkerRow::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 @TypeConverters(SupervisorDatabase.Values::class)
@@ -35,13 +35,17 @@ abstract class SupervisorDatabase : RoomDatabase() {
     )
 
     /**
-     * One Worker birth. parent is the Worker that created it; name is unique among top-level
+     * One Worker birth. parent is the Worker that created it; name is globally unique across all
      * Workers. A named top-level Worker whose process died stays DEAD with exit_code until it is
-     * stopped, like a process that its parent has not reaped.
+     * stopped, like a process that its parent has not reaped; a named child Worker retires on death.
      */
     @Entity(
         tableName = "workers",
-        indices = [Index(value = ["component"], unique = true), Index("parent"), Index("name")],
+        indices = [
+            Index(value = ["component"], unique = true),
+            Index("parent"),
+            Index(value = ["name"], unique = true),
+        ],
     )
     data class WorkerRow(
         @PrimaryKey @ColumnInfo(name = "worker_id") val id: WorkerId,
@@ -82,7 +86,7 @@ abstract class SupervisorDatabase : RoomDatabase() {
         @Query("SELECT * FROM workers WHERE parent=:parent ORDER BY rowid")
         suspend fun children(parent: WorkerId): List<WorkerRow>
 
-        @Query("SELECT * FROM workers WHERE parent IS NULL AND name=:name")
+        @Query("SELECT * FROM workers WHERE name=:name")
         suspend fun named(name: String): WorkerRow?
 
         @Insert suspend fun insert(row: WorkerRow)

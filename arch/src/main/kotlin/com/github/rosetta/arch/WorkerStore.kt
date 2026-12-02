@@ -30,7 +30,7 @@ class WorkerStore internal constructor(
 
     private val dao = database.workers()
 
-    /** A child needs a live parent; a top-level name must be free, including dead holders. */
+    /** A child needs a live parent; any Worker name must be globally free, including dead holders. */
     suspend fun reserve(
         launch: WorkerLaunch,
         components: List<String>,
@@ -45,7 +45,8 @@ class WorkerStore internal constructor(
                     owner != null && owner.state != ProcessState.STOPPING &&
                         owner.state != ProcessState.DEAD,
                 ) { "Parent Worker ${parent.value} is gone" }
-            } else if (name != null && dao.named(name) != null) {
+            }
+            if (name != null && dao.named(name) != null) {
                 throw NameTaken(name)
             }
             val occupied = dao.all().mapNotNull { it.component }.toSet()

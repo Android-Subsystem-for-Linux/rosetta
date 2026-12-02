@@ -95,7 +95,7 @@ internal class AudioSession private constructor(
             else -> {
                 request = null
                 focusMode.value = FocusMode.SUSPEND
-                Log.w(AudioExtension.TAG, "Android denied audio focus")
+                Log.w(AudioRole.TAG, "Android denied audio focus")
             }
         }
     }

@@ -14,6 +14,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.arch.ISupervisor
 import com.github.rosetta.arch.SupervisorDatabase
 import com.github.rosetta.arch.SupervisorService
+import com.github.rosetta.arch.WorkerStore
 import com.github.rosetta.arch.parcel.ProcessState
 import com.github.rosetta.arch.parcel.RoleKey
 import com.github.rosetta.arch.parcel.WorkerDescription
@@ -58,10 +59,25 @@ class ProcessDatabaseTest {
             var store = database.workerStore(context)
             val components = listOf("worker0", "worker1", "worker2")
             store.reserve(births[0], components, null, "test")
-            store.reserve(births[1], components, owner, null)
+            store.reserve(births[1], components, owner, "child-test")
             assertEquals(births, store.all().map { it.launch })
             assertJsonEncoding(database, births)
             assertEquals(2, store.all().size)
+            assertEquals(executor, store.named("child-test")?.id)
+            assertTrue(
+                runCatching {
+                    store.reserve(
+                        WorkerLaunch(
+                            WorkerId(UUID.randomUUID().toString()),
+                            RoleKey("executor"),
+                            ExecutorRole.Arguments(2),
+                        ),
+                        components,
+                        owner,
+                        "child-test",
+                    )
+                }.exceptionOrNull() is WorkerStore.NameTaken,
+            )
 
             val description = WorkerDescription(births[1], "birth", 1234, 10000)
             store.describe(description)
@@ -222,7 +238,12 @@ class ProcessDatabaseTest {
     private fun assertOnlyContainerWorkers(supervisor: ISupervisor) {
         val workers = supervisor.listWorkers()
         assertTrue(workers.isNotEmpty())
-        val roles = setOf(RoleKey("sentry"), RoleKey("executor"), RoleKey("engine"))
+        val roles = setOf(
+            RoleKey("sentry"),
+            RoleKey("executor"),
+            RoleKey("engine"),
+            RoleKey("audio"),
+        )
         assertTrue(workers.all { it.role in roles })
     }
 

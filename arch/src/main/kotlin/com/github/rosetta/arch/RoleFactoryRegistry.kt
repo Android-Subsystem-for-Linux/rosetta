@@ -14,6 +14,8 @@ class RoleFactoryRegistry private constructor(context: Context) {
     private val byType: Map<Class<*>, RoleFactory<*, *>> =
         factories.values.associateBy { it.javaClass }
 
+    fun find(key: RoleKey): RoleFactory<*, *>? = factories[key]
+
     fun get(key: RoleKey): RoleFactory<*, *> =
         requireNotNull(factories[key]) { "Unknown role: ${key.value}" }
 

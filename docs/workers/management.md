@@ -106,7 +106,6 @@ flowchart TB
 ```mermaid
 flowchart TB
     W["WorkerService.lifecycleScope"] --> R["Role 任务"]
-    W --> Ext["各 Extension 子 Job<br/>Worker 托管、逆序关闭"]
     W --> Children["子绑定组 Job"]
     Children --> Bindings["ServiceBinding 子 Job"]
 ```

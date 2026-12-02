@@ -1,8 +1,6 @@
 package devtools
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path"
@@ -41,8 +39,7 @@ echo playback-drained`
 	id := cmd.Args[len(cmd.Args)-1]
 	f.cleanupContainer(t, id)
 	dataDir := strings.TrimSpace(f.adb(t, "shell", "run-as", "com.github.rosetta.app", "pwd"))
-	digest := sha256.Sum256([]byte(id))
-	socketDir := path.Join(dataDir, "files", "audio", hex.EncodeToString(digest[:12]))
+	socketDir := path.Join(dataDir, "files", "audio", "pulse")
 
 	name := filepath.Join(cmd.Args[len(cmd.Args)-2], "config.json")
 	data, err := os.ReadFile(name)

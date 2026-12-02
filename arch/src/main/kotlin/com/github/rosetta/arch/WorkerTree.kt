@@ -159,7 +159,6 @@ class WorkerTree(
 
     suspend fun spawn(request: WorkerRequest, parent: WorkerId?): SpawnedWorker {
         factories.get(request.role)
-        require(parent == null || request.name == null) { "Only top-level Workers have names" }
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             request.role,

@@ -5,8 +5,6 @@ import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import android.os.Process
 import android.util.Log
-import com.github.rosetta.arch.ExtensionKey
-import com.github.rosetta.arch.ExtensionRequest
 import com.github.rosetta.arch.IWorkerHost
 import com.github.rosetta.arch.Role
 import com.github.rosetta.arch.RoleFactory
@@ -104,10 +102,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     @Volatile private var native: NativeSentry? = null
 
     override val retainSelf: Boolean = true
-
-    override fun extensions(): List<ExtensionRequest> = listOf(
-        ExtensionRequest(AUDIO_EXTENSION, arguments.containerId, optional = true),
-    )
 
     override suspend fun close() {
         closing.set(true)
@@ -482,6 +476,5 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     companion object {
         private const val TAG = "RosettaSentry"
-        private val AUDIO_EXTENSION = ExtensionKey("audio")
     }
 }

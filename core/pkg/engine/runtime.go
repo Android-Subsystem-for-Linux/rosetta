@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +31,7 @@ import (
 // publishes the task events that a shim would.
 type taskRuntime struct {
 	host      Host
+	dataDir   string
 	publisher events.Publisher
 
 	mu sync.Mutex
@@ -35,8 +39,8 @@ type taskRuntime struct {
 	tasks map[string]*task
 }
 
-func registerTaskRuntime(host Host, supported []ocispec.Platform) *taskRuntime {
-	rt := &taskRuntime{host: host, tasks: make(map[string]*task)}
+func registerTaskRuntime(host Host, dataDir string, supported []ocispec.Platform) *taskRuntime {
+	rt := &taskRuntime{host: host, dataDir: dataDir, tasks: make(map[string]*task)}
 	registry.Register(&plugin.Registration{
 		Type:     plugins.RuntimePluginV2,
 		ID:       "task",
@@ -69,7 +73,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if err != nil {
 		return nil, err
 	}
-	spec, shared, err := sentrySpec(opts.Spec.GetValue())
+	spec, shared, err := sentrySpec(opts.Spec.GetValue(), rt.dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
@@ -138,6 +142,9 @@ const (
 	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
 	// package builds without importing linux-only boot code.
 	multiContainerAnnotation = "dev.rosetta.sandbox.multi-container"
+	audioAnnotation          = "dev.rosetta.audio"
+	guestAudioPulseMount     = "/mnt/asl/audio/pulse"
+	guestPulseServerEnv      = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
@@ -147,8 +154,10 @@ const (
 //     multi-container PID namespace isolation so later containers can join;
 //   - host-uds=open: bind mounts may carry host Unix sockets, such as the
 //     Docker API socket of a management UI, which a runc container connects
-//     to. Sockets that the container binds stay inside its Sentry.
-func sentrySpec(raw []byte) (*specs.Spec, sharedNamespaces, error) {
+//     to. Sockets that the container binds stay inside its Sentry;
+//   - dev.rosetta.audio=true: bind-mounts the global AudioRole socket directory
+//     and sets PULSE_SERVER when not explicitly overridden.
+func sentrySpec(raw []byte, dataDir string) (*specs.Spec, sharedNamespaces, error) {
 	var spec specs.Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return nil, sharedNamespaces{}, fmt.Errorf("decoding the OCI spec: %w", err)
@@ -171,7 +180,67 @@ func sentrySpec(raw []byte) (*specs.Spec, sharedNamespaces, error) {
 	if _, ok := spec.Annotations[hostUDSAnnotation]; !ok {
 		spec.Annotations[hostUDSAnnotation] = "open"
 	}
+	if err := configureAudio(&spec, dataDir); err != nil {
+		return nil, sharedNamespaces{}, err
+	}
 	return &spec, shared, nil
+}
+
+func configureAudio(spec *specs.Spec, dataDir string) error {
+	value, ok := spec.Annotations[audioAnnotation]
+	if !ok || value == "false" {
+		return nil
+	}
+	if value != "true" {
+		return fmt.Errorf("invalid %s annotation %q", audioAnnotation, value)
+	}
+	if dataDir == "" {
+		return fmt.Errorf("%s requested without host data directory", audioAnnotation)
+	}
+	// Create the permanent audio socket directory before AudioRole finishes
+	// starting so concurrent persistent-role startup never races bind mount.
+	audioDir := filepath.Join(dataDir, "files", "audio")
+	if err := os.MkdirAll(audioDir, 0o700); err != nil {
+		return fmt.Errorf("creating audio parent directory %s: %w", audioDir, err)
+	}
+	pulseDir := filepath.Join(audioDir, "pulse")
+	if err := os.MkdirAll(pulseDir, 0o755); err != nil {
+		return fmt.Errorf("creating audio socket directory %s: %w", pulseDir, err)
+	}
+	if err := os.Chmod(pulseDir, 0o755); err != nil {
+		return fmt.Errorf("setting permissions on %s: %w", pulseDir, err)
+	}
+	if !hasMountDestination(spec.Mounts, guestAudioPulseMount) {
+		spec.Mounts = append(spec.Mounts, specs.Mount{
+			Destination: guestAudioPulseMount,
+			Type:        "bind",
+			Source:      pulseDir,
+			Options:     []string{"bind", "ro"},
+		})
+	}
+	if spec.Process != nil && !hasEnvKey(spec.Process.Env, "PULSE_SERVER") {
+		spec.Process.Env = append(spec.Process.Env, guestPulseServerEnv)
+	}
+	return nil
+}
+
+func hasMountDestination(mounts []specs.Mount, destination string) bool {
+	for _, mount := range mounts {
+		if filepath.Clean(mount.Destination) == destination {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEnvKey(env []string, key string) bool {
+	prefix := key + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveSandboxLocked validates namespace joins under Rosetta's single-netns

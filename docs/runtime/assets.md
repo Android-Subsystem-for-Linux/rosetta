@@ -133,11 +133,11 @@ APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验�
 
 App 选择 `:audiosys` 后，模块 AAR 的 `assets/mnt/files/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`，并以 `pulse/README.txt` 在 APK 中保留 `pulse/` 目录，供 socket 目录挂载。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
 
-每个 Sentry 实例拥有一个 PulseAudio 服务（由 `SentryRole` 以 `optional = true` 选用 `ExtensionKey("audio")` 扩展，`WorkerService` 托管其生命周期）。宿主端点是 `<filesDir>/audio/<key>/native`，其中 `key` 是根容器 ID 的 UTF-8 字节经 SHA-256 后所得小写十六进制的前 24 位。Android 装配方可使用 `AudioExtension.socketDirectory(context, id)` 获得目录。
+全局只运行一个常驻 PulseAudio 服务进程（由 `:audiosys` 通过 `@AutoService(RoleFactory::class)` 注册常驻顶层角色 `AudioRole`，Supervisor 在启动时拉起并保持存活）。宿主端点固定为 `<filesDir>/audio/pulse/native`（目录本身永久保留以维持既有容器 `decorfs` 挂载的同一 inode，重启只重建 `native` socket）。Android 装配方可使用 `AudioRole.socketDirectory(context)` 获得目录。
 
-对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/mnt/asl/audio/pulse`，并为需要播放的进程提供 `PULSE_SERVER=unix:/mnt/asl/audio/pulse/native`。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。只有显式挂到同一端点的子容器才共享该 PulseAudio 服务。
+对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/mnt/asl/audio/pulse`，并为需要播放的进程提供 `PULSE_SERVER=unix:/mnt/asl/audio/pulse/native`（经 Docker Engine 启动时，声明标签/注解 `dev.rosetta.audio=true` 即可由引擎自动挂载并注入环境变量）。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。多个挂载同一端点的容器由单一 PulseAudio 原生混音。
 
-`audiosys` 在 Sentry 进程内按播放需求向 Android 申请焦点：Rust 侧经 UniFFI 挂起方法 `AudioServer.nextActivity()` 通知播放需求变化，Kotlin 侧 `AudioSession` 在 `QueuedWork`（共享串行 HandlerThread）上串行维护焦点状态与 `AudioManager` 回调，在 `Dispatchers.IO` 上完成 native 启停与焦点同步，全部操作不占用主线程。系统决定每个 Sentry 能否播放。前台服务、容器暂停和 checkpoint 均沿用宿主既有行为。可在 guest 执行 `pactl info` 查看实际连接。
+`AudioRole` 在独立 Worker 进程内按全局播放需求向 Android 申请唯一一份音频焦点：Rust 侧经 UniFFI 挂起方法 `AudioServer.nextActivity()` 通知播放需求变化，Kotlin 侧 `AudioSession` 在 `QueuedWork`（共享串行 HandlerThread）上串行维护焦点状态与 `AudioManager` 回调，在 `Dispatchers.IO` 上完成 native 启停与焦点同步，全部操作不占用主线程；Sentry 进程不加载 `librosetta_audio.so`。前台服务、容器暂停和 checkpoint 均沿用宿主既有行为。可在 guest 执行 `pactl info` 查看实际连接。
 
 | Guest 应用 | 配置方法 | 播放验证 |
 |---|---|---|

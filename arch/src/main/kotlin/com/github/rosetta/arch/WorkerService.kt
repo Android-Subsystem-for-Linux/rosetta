@@ -44,9 +44,6 @@ open class WorkerService : ComponentService() {
     private var role: Role<*, *>? = null
 
     @Volatile
-    private var extensions: WorkerExtensions? = null
-
-    @Volatile
     private var selfHold: AutoCloseable? = null
 
     override fun onCreate() {
@@ -88,12 +85,6 @@ open class WorkerService : ComponentService() {
                 selfHold = retainSelf(requested)
             }
             selected.bound()
-            extensions = WorkerExtensions.open(
-                this@WorkerService,
-                requested,
-                scope,
-                selected.extensions(),
-            )
             check(!ending.get()) { "Worker is stopping" }
             selected
         }
@@ -170,13 +161,8 @@ open class WorkerService : ComponentService() {
                     try {
                         role?.close()
                     } finally {
-                        try {
-                            extensions?.close()
-                        } finally {
-                            extensions = null
-                            selfHold?.close()
-                            selfHold = null
-                        }
+                        selfHold?.close()
+                        selfHold = null
                     }
                 }
             }.onFailure { error -> Log.e(TAG, "Role shutdown failed", error) }

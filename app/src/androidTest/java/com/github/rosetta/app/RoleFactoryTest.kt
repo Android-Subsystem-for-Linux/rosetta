@@ -6,9 +6,6 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.arch.ExtensionFactory
-import com.github.rosetta.arch.ExtensionFactoryRegistry
-import com.github.rosetta.arch.ExtensionKey
 import com.github.rosetta.arch.RoleFactory
 import com.github.rosetta.arch.RoleFactoryRegistry
 import com.github.rosetta.arch.SupervisorDatabase
@@ -42,25 +39,14 @@ class RoleFactoryTest {
             RoleFactory::class.java.classLoader,
         ).toList()
         assertEquals(
-            setOf(RoleKey("engine"), RoleKey("sentry"), RoleKey("executor")),
+            setOf(RoleKey("engine"), RoleKey("sentry"), RoleKey("executor"), RoleKey("audio")),
             factories.map { it.key }.toSet(),
         )
-        assertEquals(3, factories.size)
+        assertEquals(4, factories.size)
         assertTrue(factories.all { it.javaClass.enclosingClass != null })
         assertEquals(
             factories.associate { it.key to it.javaClass },
             registry.keys().associateWith { registry.get(it).javaClass },
-        )
-        val extensions = ExtensionFactoryRegistry.getInstance(app)
-        val extensionFactories = ServiceLoader.load(
-            ExtensionFactory::class.java,
-            ExtensionFactory::class.java.classLoader,
-        ).toList()
-        assertEquals(setOf(ExtensionKey("audio")), extensionFactories.map { it.key }.toSet())
-        assertTrue(extensionFactories.all { it.javaClass.enclosingClass != null })
-        assertEquals(
-            extensionFactories.associate { it.key to it.javaClass },
-            extensions.keys().associateWith { extensions.get(it).javaClass },
         )
         val after = File("/proc/self/maps").readText()
         for (name in listOf("libgojni.so", "libshim.so", "librosetta_audio.so")) {

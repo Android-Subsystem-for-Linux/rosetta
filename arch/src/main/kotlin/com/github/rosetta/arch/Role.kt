@@ -22,9 +22,6 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 
     abstract val endpoint: Endpoint
 
-    /** Extensions this Role chooses to run inside its Worker process. */
-    open fun extensions(): List<ExtensionRequest> = emptyList()
-
     open suspend fun bound() {}
 
     /** Supervisor's object for this Worker, delivered after creation and after each restart. */

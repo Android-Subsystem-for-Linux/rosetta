@@ -38,7 +38,7 @@ Worker 的启动记录与它的父进程、名字在同一短事务中提交。�
 |---|---|
 | WorkerId、role_key | 标识实例及角色；角色名来自 Factory 注册，不使用中央角色枚举 |
 | arguments_json | Factory 提供 KSerializer，用 kotlinx.serialization 保存不可变启动参数；Sentry 的参数含 OCI 原文与 runsc 的 bundle 路径，供 [state 快照](../ipc/runsc-grpc.md#state) 使用 |
-| parent、name | 创建者的 WorkerId，顶层为空；顶层 Worker 的唯一名字，见[进程树](../workers/management.md#进程树) |
+| parent、name | 创建者的 WorkerId，顶层为空；全表唯一的 Worker 名字（支持顶层与子 Worker），见[进程树](../workers/management.md#进程树) |
 | component | 所有角色共用唯一约束；原实例死亡后才释放槽位 |
 | state、instance_token、pid/uid | 保存生命周期状态与诊断身份，不能代替原 Binder 的死亡确认 |
 | exit_code | Worker 经 `IWorkerHost.exited` 报告的退出码；命名顶层 Worker 死亡后与 DEAD 记录一起保留 |

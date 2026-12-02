@@ -219,7 +219,7 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		"--init-path", filepath.Join(decorfs.ResourcePath(dataDir), "docker/docker-init"),
 	})
 
-	runtime := registerTaskRuntime(host, supported)
+	runtime := registerTaskRuntime(host, dataDir, supported)
 	net, err := network.New(containerNetworks{host: host, runtime: runtime})
 	if err != nil {
 		_ = tunnel.close()

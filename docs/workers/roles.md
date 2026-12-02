@@ -11,6 +11,7 @@ flowchart TB
     S["SentryRole.Factory"] --> A["@AutoService(RoleFactory::class)"]
     E["ExecutorRole.Factory"] --> A
     En["EngineRole.Factory"] --> A
+    Au["AudioRole.Factory (可选)"] --> A
     A --> Gen["AutoService / KSP"]
     Gen --> SPI["META-INF/services/<RoleFactory全名>"]
     SPI --> Loader["ApkServiceLoader"]
@@ -26,12 +27,10 @@ Factory 的泛型参数保持类型安全；SPI 注解的类字面量本身会�
 | 类型 | 职责 |
 |---|---|
 | RoleFactory<Arguments, Endpoint> | 声明 RoleKey、参数类型及 KSerializer，创建 Role，将业务 Binder 适配为专属 AIDL；常驻角色另外声明 `persistentArguments` |
-| Role<Arguments, Endpoint> | 一个 Worker 的真实运行角色；持有参数/Context/作用域，提供 endpoint、挂起生命周期，并通过 `extensions()` 自主选择要启用的扩展 |
-| RoleFactoryRegistry | 从 APK 发现 Factory，用接口的 ClassLoader 加载，建立按 RoleKey 和 Factory 类型查询的只读 map |
-| ExtensionFactory<Arguments> / Extension<Arguments> | Worker 进程内的扩展层，通过 `@AutoService(ExtensionFactory::class)` 注册、由 `ExtensionFactoryRegistry` 发现；每个激活扩展持挂在 Worker 下的独立子作用域，由 `WorkerService` 按序打开并在 `Role.close` 后逆序关闭 |
-| ExtensionRequest / ExtensionEnvironment | Role 选用扩展的声明（`ExtensionKey`、参数与 `optional` 标记）及 Worker 交付给扩展的运行环境 |
+| Role<Arguments, Endpoint> | 一个 Worker 的真实运行角色；持有参数/Context/作用域，提供 endpoint 与挂起生命周期 |
+| RoleFactoryRegistry | 从 APK 发现 Factory，用接口的 ClassLoader 加载，建立按 RoleKey（`get`/`find`）和 Factory 类型查询的只读 map |
 | WorkerEnvironment | 当前 Worker 的 Context、固定出生信息、父协程作用域、自终止动作 |
-| WorkerService / WorkerManager | 公共出生、绑定、认养与回收，按 Factory 创建一个固定 Role 并统一托管其选用的扩展与自身保活 |
+| WorkerService / WorkerManager | 公共出生、绑定、认养与回收，按 Factory 创建一个固定 Role 并托管自身保活 |
 
 接口：
 
@@ -58,36 +57,17 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 
     abstract val endpoint: Endpoint
     open val retainSelf: Boolean get() = false
-    open fun extensions(): List<ExtensionRequest> = emptyList()
     open suspend fun bound() {}
     open suspend fun attachHost(host: IWorkerHost) {}
     open suspend fun children(): List<WorkerRef> = emptyList()
     open suspend fun trim() {}
     abstract suspend fun close()
 }
-
-interface ExtensionFactory<Arguments : Any> {
-    val key: ExtensionKey
-    val argumentsType: Class<Arguments>
-    fun create(
-        arguments: Arguments,
-        environment: ExtensionEnvironment,
-    ): Extension<Arguments>
-}
-
-abstract class Extension<Arguments : Any>(
-    protected val arguments: Arguments,
-    protected val environment: ExtensionEnvironment,
-) {
-    open suspend fun bound() {}
-    abstract suspend fun close()
-}
 ```
 
 | 方法 | 调用时机 | 默认 |
 |---|---|---|
-| `retainSelf` | 创建后、`bound` 之前由 `WorkerService` 持有自身保活，直到 `Role` 与扩展全部关闭 | `false` |
-| `extensions` | `Role.bound` 之后由 `WorkerService` 解析并按序打开所选扩展；`optional = true` 在 APK 未打包该扩展时跳过 | 空列表 |
+| `retainSelf` | 创建后、`bound` 之前由 `WorkerService` 持有自身保活，直到 `Role` 关闭 | `false` |
 | `attachHost` | 创建后、READY 之前；Supervisor 重启认养时再次调用，交付新的 host | 不保存 |
 | `children` | Supervisor 认养时列出本 Worker 绑定的子进程 | 无子进程 |
 | `trim` | Worker 组件用尽时；释放可以重建的子进程 | 不做事 |
@@ -103,6 +83,7 @@ SentryRole 可直接使用带 Arguments/WorkerEnvironment 的构造器。其内�
 | 角色 | 出生参数 | 资源引导 |
 |---|---|---|
 | engine | 无（常驻） | 首次 `attachHost` 时启动 dockerd 与 containerd |
+| audio（可选） | 无（常驻） | `bound` 时在独立进程启动全局 PulseAudio 与 Oboe 输出 |
 | sentry | containerId、specJson、rootfs，runsc 容器另有 bundlePath | `ISentry.initialize` 启动 Go Kernel；文件系统由 Context 提供目录给 decorfs |
 | executor | nativeThreads | 原 ExecutorBootstrap 与共享/control FD，由父 Sentry 经 `IExecutor.attach` 交付 |
 | 自定义角色（扩展方式） | 由自己的 Arguments 定义 | 专属 AIDL/资源，存储按业务需要 |
@@ -171,6 +152,6 @@ flowchart TB
 
 ## 构建边界
 
-`@AutoService` 由 KSP 处理器（auto-service-ksp）生成标准 META-INF/services 元数据，不手写第二份 SPI 文件；它与 Room、普通 Service 组件生成同在 KSP 上，各自独立。release 只为 `RoleFactory` 与 `ExtensionFactory` 的提供者及其无参构造器保留混淆规则；普通 Role 与 Extension 由各自的 Factory 直接构造，不需要 keep 规则。
+`@AutoService` 由 KSP 处理器（auto-service-ksp）生成标准 META-INF/services 元数据，不手写第二份 SPI 文件；它与 Room、普通 Service 组件生成同在 KSP 上，各自独立。release 只为 `RoleFactory` 的提供者及其无参构造器保留混淆规则；普通 Role 由各自的 Factory 直接构造，不需要 keep 规则。
 
 通用 `ApkServiceLoader` 接收 Context、服务类型和可选的 ClassLoader，返回服务实例。服务由应用 ClassLoader 加载且只有一个 APK 时，优先用 `AssetManager.openNonAsset(String)` 流式读取 APK 根目录的 SPI 配置，压缩条目由 AssetManager 解压。系统限制该接口、读取或解析失败时，使用同一 ClassLoader 交给系统 `ServiceLoader`。带 split 的安装或其他 ClassLoader 也走系统 `ServiceLoader`，以枚举完整的配置。快路径先解析全部构造器，再创建服务实例。角色注册表在进程内发布只读 map。验收项见[测试](../testing/overview.md#worker-与空闲-stub)。

@@ -1,1 +1,1 @@
-Mount the Sentry's PulseAudio socket directory here.
+Mount the host PulseAudio socket directory here.
