@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/context"
@@ -141,7 +142,7 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		return fmt.Errorf("boot: 准备挂载点 %q: %w", mount.Destination, err)
 	}
 	if mount.Type == "bind" && source == nil {
-		return r.bindResource(mns, path.Clean(mount.Source), mount.Destination, false)
+		return r.bindResource(mns, path.Clean(mount.Source), mount.Destination)
 	}
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
@@ -193,14 +194,14 @@ func (r *Runtime) isResourceSource(source string) bool {
 	return clean == root || strings.HasPrefix(clean, root+"/")
 }
 
-func (r *Runtime) bindResource(namespace *vfs.MountNamespace, sourcePath, destination string, requireDir bool) error {
+func (r *Runtime) bindResource(namespace *vfs.MountNamespace, sourcePath, destination string) error {
 	ctx := r.Kernel.SupervisorContext()
 	fs := r.Kernel.VFS()
 	sourceRoot := r.decorfs.SourceRoot(ctx)
 	defer sourceRoot.DecRef(ctx)
 	source, err := fs.GetDentryAt(ctx, r.SetupCreds, &vfs.PathOperation{
 		Root: sourceRoot, Start: sourceRoot, Path: fspath.Parse(sourcePath),
-	}, &vfs.GetDentryOptions{CheckSearchable: requireDir})
+	}, &vfs.GetDentryOptions{})
 	if err != nil {
 		return fmt.Errorf("boot: 查找运行资源 %q: %w", sourcePath, err)
 	}
@@ -311,6 +312,17 @@ func (r *Runtime) mountRootFor(
 			return nil, err
 		}
 	}
+	// Mount the default resource tree first so OCI mounts can overlay it.
+	if err := r.mountOne(ctx, mns, specs.Mount{
+		Type:        "bind",
+		Source:      r.decorfs.ResourcePath(),
+		Destination: assets.MountPath,
+		Options:     []string{"bind", "ro"},
+	}, nil); err != nil {
+		mns.DecRef(ctx)
+		closePreparedMounts(sources)
+		return nil, fmt.Errorf("boot: runtime resources: %w", err)
+	}
 	for _, mount := range spec.Mounts {
 		var source *decorfs.PreparedMount
 		if mount.Type == "bind" {
@@ -328,11 +340,6 @@ func (r *Runtime) mountRootFor(
 			closePreparedMounts(sources)
 			return nil, mountErr
 		}
-	}
-	if err := r.installSystemRuntimeFor(mns, spec); err != nil {
-		mns.DecRef(ctx)
-		closePreparedMounts(sources)
-		return nil, fmt.Errorf("boot: runtime resources: %w", err)
 	}
 	// As in runsc, a missing working directory is created, before the root
 	// becomes read-only.

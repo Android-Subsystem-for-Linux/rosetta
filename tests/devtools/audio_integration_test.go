@@ -18,8 +18,8 @@ import (
 func TestGuestPulsePlayback(t *testing.T) {
 	f := newAndroidFixture(t)
 	const script = `set -eu
-test "$PULSE_SERVER" = unix:/run/rosetta/audio/native
-test -S /run/rosetta/audio/native
+test "$PULSE_SERVER" = unix:/mnt/asl/audio/pulse/native
+test -S /mnt/asl/audio/pulse/native
 test -r /mnt/asl/audio/alsa/pulse.conf
 test -r /mnt/asl/audio/pipewire/pulse-tunnel.conf
 pactl info
@@ -35,7 +35,7 @@ echo playback-drained`
 			"HOME=/tmp",
 			"LC_ALL=C",
 			"PATH=/usr/bin:/bin",
-			"PULSE_SERVER=unix:/run/rosetta/audio/native",
+			"PULSE_SERVER=unix:/mnt/asl/audio/pulse/native",
 		},
 	})
 	id := cmd.Args[len(cmd.Args)-1]
@@ -55,7 +55,7 @@ echo playback-drained`
 	}
 	spec.Annotations["dev.gvisor.flag.host-uds"] = "open"
 	spec.Mounts = append(spec.Mounts, specs.Mount{
-		Destination: "/run/rosetta/audio",
+		Destination: "/mnt/asl/audio/pulse",
 		Type:        "bind",
 		Source:      socketDir,
 		Options:     []string{"bind", "ro"},

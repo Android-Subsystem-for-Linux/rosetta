@@ -117,7 +117,7 @@ Supervisor 的资源代理使用进程唯一的 AppFuse 回调 HandlerThread。`
 | 容器的 `/mnt/asl/` | 整个资源根 `<dataDir>/assets/` 的只读挂载，同一文件在两处的设备号和 inode 号相同；`sysroot/`、`xta64/`、`docker/` 等相对路径原样保留 |
 | 只读 OCI `bind`（源在 `<dataDir>/assets/` 下） | 从源命名空间查找该文件或目录并只读挂入容器（如容器引擎 `--init` 挂入 `/sbin/docker-init`）；未带 `ro` 选项时启动报错 |
 
-Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<filesDir>` 的挂载点都在这个命名空间里创建；后者以宿主数据目录里的 `files/` 为内容来源（`files/` 不存在时 Sentry 先按 `0700` 建立），前者不需要宿主目录。Sentry 在容器根文件系统中准备 `/mnt/asl` 挂载点。OCI 挂载目标与 `/mnt/asl` 相同，或是它的父路径或子路径时，启动会报错；`/mnt/data` 等兄弟路径不受影响。没有可写层的 overlay rootfs 需要预先包含 `/mnt/asl` 目录。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
+Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<filesDir>` 的挂载点都在这个命名空间里创建；后者以宿主数据目录里的 `files/` 为内容来源（`files/` 不存在时 Sentry 先按 `0700` 建立），前者不需要宿主目录。Sentry 在容器根文件系统中准备 `/mnt/asl` 挂载点。资源根的默认 bind 在 OCI 挂载之前完成，OCI 挂载按原顺序生效；同名或父路径挂载可以覆盖资源根，子路径挂载可以覆盖其中的文件或目录。只读资源树中的子挂载目标须已存在。覆盖后被遮住的运行库或加载器不再可见。没有可写层的 overlay rootfs 需要预先包含 `/mnt/asl` 目录。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
 
 checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两处路径继续引用同一 inode，已打开资源的数据 FD 从同一构建的 Resources 重新取得。
 
@@ -131,17 +131,17 @@ APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验�
 
 ## Guest 音频客户端配置
 
-App 选择 `:audiosys` 后，模块 AAR 的 `assets/mnt/files/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
+App 选择 `:audiosys` 后，模块 AAR 的 `assets/mnt/files/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`，并以 `pulse/README.txt` 在 APK 中保留 `pulse/` 目录，供 socket 目录挂载。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
 
 每个 Sentry 实例拥有一个 PulseAudio 服务。宿主端点是 `<filesDir>/audio/<key>/native`，其中 `key` 是根容器 ID 的 UTF-8 字节经 SHA-256 后所得小写十六进制的前 24 位。Android 装配方可使用 `AudioExtension.socketDirectory(context, sentryId)` 获得目录。
 
-对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/run/rosetta/audio`，并为需要播放的进程提供 `PULSE_SERVER=unix:/run/rosetta/audio/native`。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。只有显式挂到同一端点的子容器才共享该 PulseAudio 服务。
+对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/mnt/asl/audio/pulse`，并为需要播放的进程提供 `PULSE_SERVER=unix:/mnt/asl/audio/pulse/native`。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。只有显式挂到同一端点的子容器才共享该 PulseAudio 服务。
 
 `audiosys` 在 Sentry 进程内按播放需求向 Android 申请焦点。系统决定每个 Sentry 能否播放。前台服务、容器暂停和 checkpoint 均沿用宿主既有行为。可在 guest 执行 `pactl info` 查看实际连接。
 
 | Guest 应用 | 配置方法 | 播放验证 |
 |---|---|---|
-| ALSA | 安装发行版的 PulseAudio PCM/CTL 插件（Debian/Ubuntu 为 `libasound2-plugins`）。要让默认设备走 PulseAudio，在 `~/.asoundrc` 中单独加入一行 `</mnt/asl/audio/alsa/pulse.conf>`。插件按 libpulse 的规则读取 `PULSE_SERVER`。 | `PULSE_SERVER=unix:/run/rosetta/audio/native aplay -D default example.wav` |
+| ALSA | 安装发行版的 PulseAudio PCM/CTL 插件（Debian/Ubuntu 为 `libasound2-plugins`）。要让默认设备走 PulseAudio，在 `~/.asoundrc` 中单独加入一行 `</mnt/asl/audio/alsa/pulse.conf>`。插件按 libpulse 的规则读取 `PULSE_SERVER`。 | `PULSE_SERVER=unix:/mnt/asl/audio/pulse/native aplay -D default example.wav` |
 | 原生 PipeWire | 安装并运行 Guest PipeWire、会话管理器及 `libpipewire-module-pulse-tunnel`。在 `${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire.conf.d/` 创建指向 `/mnt/asl/audio/pipewire/pulse-tunnel.conf` 的符号链接 `90-rosetta-audio.conf`，然后重启 Guest PipeWire。 | `pw-play --target rosetta_output example.wav` |
 
 直接使用 libpulse 的应用只需可连接的服务器地址。ALSA 配置作用于 `default`，显式打开 `hw:` 的应用仍会查找内核声卡。PipeWire 配置把播放节点连接到该容器的 Unix socket，向 PulseAudio 请求 30 ms 延迟。[ALSA 插件配置](https://wiki.freedesktop.org/Software/PulseAudio/Documentation/User/PerfectSetup/) · [PipeWire Pulse Tunnel](https://pipewire.pages.freedesktop.org/pipewire/page_module_pulse_tunnel.html)
