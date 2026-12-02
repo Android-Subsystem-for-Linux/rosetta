@@ -200,15 +200,14 @@ internal class DashboardLaunchView(
         val baseX = portrait.left + portrait.width / 2f
         val baseY = portrait.top + portrait.height / 2f
         val start = PointF(baseX + portrait.translationX, baseY + portrait.translationY)
-        val end = capsule.avatarCenter()
         val scale = capsule.avatarSize / portrait.width.toFloat()
-        placeGlint(end)
         var surfaced = false
         gathering = ValueAnimator.ofFloat(0f, GATHER_MS).apply {
             duration = GATHER_MS.toLong()
             interpolator = LinearInterpolator()
             addUpdateListener {
                 val ms = it.animatedValue as Float
+                val end = capsule.avatarCenter()
                 cover.alpha = 1 - STANDARD.getInterpolation(phase(ms, 0f, 320f))
                 skeleton.revealed = ms
                 // A quadratic arc with its control point below the start: it falls, then slides.
@@ -227,6 +226,7 @@ internal class DashboardLaunchView(
                     portrait.isVisible = false
                     capsule.avatarAlpha = 1f
                 }
+                placeGlint(end)
                 glint.alpha = phase(ms, LAND_MS - 20f, LAND_MS + 40f) -
                     phase(ms, LAND_MS + 40f, GATHER_MS)
                 // The capsule's circle appears under the portrait as it comes in to land.
