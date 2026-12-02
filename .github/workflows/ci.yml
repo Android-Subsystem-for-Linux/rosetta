@@ -74,6 +74,14 @@ jobs:
           if [[ $(git rev-parse --is-shallow-repository) == true ]]; then depth=(--unshallow); fi
           git fetch "${depth[@]}" --no-tags origin "$(git rev-parse HEAD)" 'refs/tags/docker-v*:refs/tags/docker-v*'
           git describe --tags --match 'docker-v*' --abbrev=0
+      - name: 取 pulseaudio 的版本标签与提交历史
+        working-directory: 3rdparty/pulseaudio
+        shell: bash
+        run: |
+          depth=()
+          if [[ $(git rev-parse --is-shallow-repository) == true ]]; then depth=(--unshallow); fi
+          git fetch "${depth[@]}" --no-tags origin "$(git rev-parse HEAD)" 'refs/tags/v*:refs/tags/v*'
+          git describe --tags --match 'v[0-9]*' --abbrev=0
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
