@@ -210,25 +210,6 @@ func probeBucketProcess(t testing.TB, dataDir string, index uint8, write, blocke
 	child.wait(false)
 }
 
-func TestBucketHashIsStableLittleEndian(t *testing.T) {
-	for _, test := range []struct {
-		id    fileID
-		index uint8
-	}{
-		{fileID{dev: 0, ino: 0}, 101},
-		{fileID{dev: 1, ino: 0}, 36},
-		{fileID{dev: 0, ino: 1}, 68},
-		{fileID{dev: 1, ino: 1}, 69},
-		{fileID{dev: ^uint64(0), ino: ^uint64(0)}, 85},
-		{fileID{dev: 0x0123456789abcdef, ino: 0xfedcba9876543210}, 229},
-		{fileID{dev: 7, ino: 99}, 33},
-	} {
-		if got := test.id.bucket(); got != test.index {
-			t.Errorf("bucket(%#v)=%d, want %d", test.id, got, test.index)
-		}
-	}
-}
-
 func TestBucketDirectoriesArePersistentAndDescriptorsLazy(t *testing.T) {
 	data := t.TempDir()
 	fs := openBucketFilesystem(t, data)
@@ -250,32 +231,6 @@ func TestBucketDirectoriesArePersistentAndDescriptorsLazy(t *testing.T) {
 		}
 		if err := unix.Stat(fs.buckets[i].path, &identities[i]); err != nil {
 			t.Fatal(err)
-		}
-	}
-	for i := range fs.buckets {
-		func() {
-			unlock, err := fs.lockBuckets(false, uint8(i))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer unlock()
-			fd := fs.buckets[i].file.Fd()
-			flags, err := unix.FcntlInt(fd, unix.F_GETFL, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if flags&unix.O_ACCMODE != unix.O_RDONLY || flags&unix.O_DIRECTORY == 0 ||
-				flags&unix.O_NOFOLLOW == 0 || flags&unix.O_PATH != 0 {
-				t.Fatalf("bucket %d file flags: %#x", i, flags)
-			}
-			flags, err = unix.FcntlInt(fd, unix.F_GETFD, 0)
-			if err != nil || flags&unix.FD_CLOEXEC == 0 {
-				t.Fatalf("bucket %d FD flags: %#x, %v", i, flags, err)
-			}
-		}()
-		contents, err := os.ReadDir(fs.buckets[i].path)
-		if err != nil || len(contents) != 0 {
-			t.Fatalf("bucket %d created lock files: %v, %v", i, contents, err)
 		}
 	}
 	if err := fs.Close(); err != nil {

@@ -55,15 +55,9 @@ impl Guard {
                         0,
                     )
                 };
-                match result {
-                    Ok(()) => {}
-                    Err(crate::runtime::memory::FixedError::BeforeUpdate(error)) => {
-                        panic!("EOF mapping: {error}")
-                    }
-                    Err(crate::runtime::memory::FixedError::NativeUpdate(error)) => {
-                        eprintln!("EOF mapping lost ownership at {offset:#x}: {error}");
-                        std::process::abort();
-                    }
+                if let Err(error) = result {
+                    eprintln!("EOF mapping lost ownership at {offset:#x}: {error}");
+                    std::process::abort();
                 }
                 Self::EndOfFile { offset, page, file }
             }

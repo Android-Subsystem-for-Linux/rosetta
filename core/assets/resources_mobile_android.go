@@ -3,10 +3,8 @@
 package assets
 
 import (
-	"errors"
 	"io"
 	"io/fs"
-	"os"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"golang.org/x/mobile/asset"
@@ -33,14 +31,6 @@ func (m *ResourceManager) readDir(name string) ([]Entry, error) {
 	return entries, nil
 }
 
-func (*ResourceManager) open(name string) (io.ReadSeekCloser, error) {
-	file, err := asset.Open(name)
-	if err != nil {
-		var pathError *os.PathError
-		if errors.As(err, &pathError) && pathError.Op == "open" && pathError.Err.Error() == "bad asset" {
-			err = fs.ErrNotExist
-		}
-		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
-	}
-	return file, nil
+func (*ResourceManager) open(name string) (io.ReadCloser, error) {
+	return asset.Open(name)
 }

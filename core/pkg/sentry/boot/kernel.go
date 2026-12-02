@@ -343,9 +343,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err := decorfsType.MountResources(k, rootCreds); err != nil {
 		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", decorfsType.ResourcePath(), err)
 	}
-	if err := installSystemFormats(formats); err != nil {
-		return nil, fmt.Errorf("boot: 系统二进制格式: %w", err)
-	}
+	installSystemFormats(formats)
 	if hasCgroupMount(spec) {
 		if err := r.initCgroups(spec); err != nil {
 			return nil, err

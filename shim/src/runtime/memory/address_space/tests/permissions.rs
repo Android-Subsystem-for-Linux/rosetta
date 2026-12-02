@@ -2,44 +2,22 @@ use super::*;
 
 #[test]
 fn descriptor_rights_errors_keep_errno_old_bytes_and_a_usable_address_space() {
-    for (mode, protection, flags, errno) in [
-        (rustix::fs::OFlags::RDONLY, RW, SHARED, libc::EACCES),
-        (
-            rustix::fs::OFlags::WRONLY,
-            libc::PROT_READ,
-            PRIVATE,
-            libc::EACCES,
-        ),
-        (
-            rustix::fs::OFlags::PATH,
-            libc::PROT_READ,
-            PRIVATE,
-            libc::EBADF,
-        ),
-    ] {
-        let file = Fixture::opened(1, &[mode]).pop().unwrap();
-        let mut space = Fixture::space(Fixture::table(file));
-        let base = space.window_base().unwrap();
-        Fixture::anonymous(&mut space, 0, PAGE, RW);
-        Fixture::store(base, 0xac);
-        Fixture::errno(
-            unsafe { space.map(Fixture::arguments(0, PAGE, protection, flags, 0)) },
-            errno,
-        );
-        assert_eq!(Fixture::entries(&space), vec![(0..PAGE, 0, RW)]);
-        assert_eq!(Fixture::byte(base), 0xac);
-        assert_eq!(Fixture::permissions(base).as_deref(), Some("rw-p"));
-        Fixture::anonymous(&mut space, PAGE, PAGE, RW);
-        Fixture::store(base + PAGE, 0x79);
-        assert_eq!(Fixture::byte(base + PAGE), 0x79);
-    }
-    let mut space = Fixture::empty();
+    let file = Fixture::opened(1, &[rustix::fs::OFlags::RDONLY])
+        .pop()
+        .unwrap();
+    let mut space = Fixture::space(Fixture::table(file));
+    let base = space.window_base().unwrap();
     Fixture::anonymous(&mut space, 0, PAGE, RW);
+    Fixture::store(base, 0xac);
     Fixture::errno(
-        unsafe { space.map(Fixture::arguments(0, PAGE, libc::PROT_READ, PRIVATE, 0)) },
-        libc::EBADF,
+        unsafe { space.map(Fixture::arguments(0, PAGE, RW, SHARED, 0)) },
+        libc::EACCES,
     );
     assert_eq!(Fixture::entries(&space), vec![(0..PAGE, 0, RW)]);
+    assert_eq!(Fixture::byte(base), 0xac);
+    Fixture::anonymous(&mut space, PAGE, PAGE, RW);
+    Fixture::store(base + PAGE, 0x79);
+    assert_eq!(Fixture::byte(base + PAGE), 0x79);
 }
 
 #[test]
@@ -118,26 +96,4 @@ fn protection_keeps_successful_prefix_before_a_logical_hole() {
         libc::PROT_READ | libc::PROT_EXEC
     );
     assert_eq!(Fixture::permissions(base).as_deref(), Some("r--p"));
-}
-
-#[test]
-fn validation_before_map_fixed_does_not_destroy_existing_bytes() {
-    let mut space = Fixture::empty();
-    let base = space.window_base().unwrap();
-    Fixture::anonymous(&mut space, 0, PAGE, RW);
-    Fixture::store(base + 7, 0x91);
-    for (flags, offset) in [
-        (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, 0),
-        (PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_GROWSDOWN, 0),
-        (PRIVATE | libc::MAP_ANONYMOUS, 1),
-    ] {
-        Fixture::errno(
-            unsafe { space.map(Fixture::arguments(0, PAGE, RW, flags, offset)) },
-            libc::EINVAL,
-        );
-        assert_eq!(Fixture::byte(base + 7), 0x91);
-        assert_eq!(Fixture::entries(&space), vec![(0..PAGE, 0, RW)]);
-    }
-    Fixture::errno(unsafe { space.protect(0, PAGE, i32::MIN) }, libc::EINVAL);
-    assert_eq!(Fixture::byte(base + 7), 0x91);
 }

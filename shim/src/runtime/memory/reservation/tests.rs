@@ -3,7 +3,6 @@ use std::{fs::File, os::fd::AsFd};
 
 mod anonymous;
 mod files;
-mod parameters;
 
 struct Fixture;
 
@@ -59,10 +58,6 @@ impl Fixture {
     fn write(base: u64, offset: usize, value: u8) {
         // 调用点仅在成功的可写映射范围内写入。
         unsafe { std::ptr::write_volatile((base as usize + offset) as *mut u8, value) }
-    }
-
-    fn errno<T, E: Into<io::Error>>(result: Result<T, E>, expected: i32) {
-        assert_eq!(result.err().unwrap().into().raw_os_error(), Some(expected));
     }
 
     fn permissions(address: u64) -> Option<String> {

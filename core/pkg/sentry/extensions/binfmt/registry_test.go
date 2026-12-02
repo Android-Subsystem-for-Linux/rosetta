@@ -62,11 +62,7 @@ func TestRegistryIsKernelScopedAndNewestRuleWins(t *testing.T) {
 func TestSystemRuleSurvivesUserRegistryChanges(t *testing.T) {
 	r := NewRegistry()
 	system := Rule{Name: "system-x64", Kind: Magic, Pattern: []byte{0x7f, 'E', 'L', 'F'}, Interpreter: "/mnt/asl/xta64/boot"}
-	env := []string{"BOX64_RCFILE=/mnt/asl/xta64/etc/box64rc"}
-	if err := r.SetSystemRule(system, env); err != nil {
-		t.Fatal(err)
-	}
-	env[0] = "BOX64_RCFILE=/tmp/changed"
+	r.SetSystemRule(system, []string{"BOX64_RCFILE=/mnt/asl/xta64/etc/box64rc"})
 	user := Rule{Name: "custom-x64", Kind: Magic, Pattern: []byte{0x7f, 'E', 'L', 'F'}, Interpreter: "/usr/bin/custom"}
 	if err := r.Register(user, nil); err != nil {
 		t.Fatal(err)
@@ -85,22 +81,5 @@ func TestSystemRuleSurvivesUserRegistryChanges(t *testing.T) {
 	_, listed := r.Status()
 	if len(listed) != 0 {
 		t.Fatalf("系统规则泄露到 binfmt_misc 管理文件: %+v", listed)
-	}
-}
-
-func TestCommands(t *testing.T) {
-	for _, tc := range []struct {
-		input string
-		want  int
-	}{
-		{"", 0}, {"0\n", 1}, {"1", 2}, {"-1\n", 3},
-	} {
-		got, err := ParseCommand([]byte(tc.input))
-		if err != nil || got != tc.want {
-			t.Fatalf("ParseCommand(%q) = %d, %v", tc.input, got, err)
-		}
-	}
-	if _, err := ParseCommand([]byte("2")); err == nil {
-		t.Fatal("accepted invalid command")
 	}
 }

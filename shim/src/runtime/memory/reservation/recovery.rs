@@ -9,9 +9,9 @@ impl Reservation {
     /// 此方法不会解除此前 unsafe 固定映射失败的调用方义务。调用方仍须
     /// 用 ManuallyDrop 等方式阻止对所有权不明区间的析构，且仅在完整受损
     /// 范围重新取得、其余范围所有权也有依据时，才能重新允许总区间 Drop。
-    /// 参数错误与原生错误原样返回；不覆盖现有映射，也不以 MAP_FIXED 降级。
+    /// 原生错误原样返回；不覆盖现有映射，也不以 MAP_FIXED 降级。
     pub fn reacquire(&mut self, offset: usize, length: usize) -> io::Result<()> {
-        let address = self.address(offset, length)?;
+        let address = self.address(offset);
         let result = unsafe {
             libc::mmap(
                 address,

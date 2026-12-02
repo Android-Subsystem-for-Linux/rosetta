@@ -7,9 +7,6 @@ impl AddressSpace {
     /// 来源文件仍须由既定 Sentry 契约保证不截短。重复固定合法页是幂等的。
     pub(in crate::runtime) fn pin_protocol(&mut self, pages: &[Range<u64>]) -> io::Result<()> {
         self.live()?;
-        if pages.is_empty() {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
         for page in pages {
             let length = page
                 .end
@@ -30,7 +27,7 @@ impl AddressSpace {
         }
         let ledger = self.ledger.as_mut().expect("live ledger");
         for page in pages {
-            // 上面已验证非空/整页范围；编辑仅分裂和保留已有偏移，没有
+            // 上面已验证整页范围；编辑仅分裂和保留已有偏移，没有
             // 后续原生失败或新的映射来源，不能在半固定状态上返回错误。
             ledger
                 .pin_protocol(page.clone())

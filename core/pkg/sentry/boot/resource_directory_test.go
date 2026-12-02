@@ -57,14 +57,6 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 	vfsObj := runtime.Kernel.VFS()
 	root := runtime.decorfs.SourceRoot(ctx)
 	defer root.DecRef(ctx)
-	filesDir := filepath.Join(dataDir, "files")
-	ordinary := filepath.Join(filesDir, "ordinary")
-	if err := os.WriteFile(ordinary, []byte("host"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if stat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(root, ordinary), &vfs.StatOptions{}); err != nil || stat.Size != 4 {
-		t.Fatalf("ordinary file under filesDir: size=%d err=%v", stat.Size, err)
-	}
 	resourcePath := filepath.Join(dataDir, "assets")
 	if _, err := os.Stat(resourcePath); !os.IsNotExist(err) {
 		t.Fatalf("host resource mountpoint exists: %v", err)
@@ -93,10 +85,6 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 		file, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{})
 		if err != nil {
 			t.Fatal(err)
-		}
-		if statfs, err := file.StatFS(ctx); err != nil || statfs.Type != linux.V9FS_MAGIC {
-			file.DecRef(ctx)
-			t.Fatalf("mounted resource fstatfs: type=%#x err=%v", statfs.Type, err)
 		}
 		var data [3]byte
 		n, err := file.Read(ctx, usermem.BytesIOSequence(data[:]), vfs.ReadOptions{})

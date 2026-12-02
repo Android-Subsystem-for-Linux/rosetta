@@ -9,28 +9,15 @@ pub(super) struct Stack {
 
 impl Stack {
     pub fn install() -> io::Result<Self> {
-        let invalid = || io::Error::from_raw_os_error(libc::EOVERFLOW);
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if page < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let page = usize::try_from(page)
-            .ok()
-            .filter(|page| *page != 0)
-            .ok_or_else(|| io::Error::other("invalid signal stack page size"))?;
+        // SAFETY: sysconf and getauxval have no memory-safety preconditions.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
         // 较老内核不提供这个 auxv，使用该平台 UAPI 的静态最小值。
         // 为两份内核帧及 handler 工作区留空间，按需提交，热路径不查询。
         let minimum =
             (unsafe { libc::getauxval(libc::AT_MINSIGSTKSZ) } as usize).max(libc::MINSIGSTKSZ);
-        let size = minimum
-            .checked_mul(2)
-            .and_then(|size| size.checked_add(64 * 1024))
-            .ok_or_else(invalid)?
+        let size = (minimum * 2 + 64 * 1024)
             .max(128 * 1024)
-            .checked_add(page - 1)
-            .ok_or_else(invalid)?
-            / page
-            * page;
+            .next_multiple_of(page);
         let mut memory = Reservation::new(size)?;
         memory.protect(0, size, libc::PROT_READ | libc::PROT_WRITE)?;
         let stack = libc::stack_t {

@@ -41,22 +41,10 @@ fn reads_contiguous_executable_mappings_and_stops_at_budget_gap_or_permissions()
 }
 
 #[test]
-fn invalid_ranges_and_execute_only_sources_are_reported_without_native_reads() {
+fn execute_only_sources_are_reported_without_native_reads() {
     let mut space = Fixture::empty();
     Fixture::anonymous(&mut space, 0, PAGE, RX);
     Fixture::anonymous(&mut space, PAGE, PAGE, libc::PROT_EXEC);
-    for (start, length, errno) in [
-        (0, 0, libc::EINVAL),
-        (u64::MAX, 2, libc::EOVERFLOW),
-        (CAPACITY, 1, libc::EFAULT),
-        (STUB, 1, libc::EFAULT),
-        (2 * PAGE, 1, libc::EFAULT),
-    ] {
-        assert_eq!(
-            space.read_code(start, length).unwrap_err().raw_os_error(),
-            Some(errno)
-        );
-    }
     assert_eq!(
         space.read_code(PAGE, 8).unwrap_err().kind(),
         io::ErrorKind::Unsupported

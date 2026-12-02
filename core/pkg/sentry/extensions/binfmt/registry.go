@@ -100,27 +100,10 @@ func (r *Registry) Register(rule Rule, fixedFile *vfs.FileDescription) error {
 
 // SetSystemRule 安装独立于 binfmt_misc 用户管理状态的后备规则。
 // 用户规则仍先匹配；系统规则既不会出现在管理文件系统中，也不会被 Clear 删除。
-func (r *Registry) SetSystemRule(rule Rule, envAdd []string) error {
-	if !validRule(rule, nil) {
-		return linuxerr.EINVAL
-	}
-	for _, variable := range envAdd {
-		separator := strings.IndexByte(variable, '=')
-		if separator <= 0 || strings.IndexByte(variable, 0) >= 0 {
-			return linuxerr.EINVAL
-		}
-	}
+func (r *Registry) SetSystemRule(rule Rule, envAdd []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, current := range r.system {
-		if current.rule.Name == rule.Name {
-			return linuxerr.EEXIST
-		}
-	}
-	r.system = append(r.system, &entry{
-		rule: cloneRule(rule), enabled: true, envAdd: append([]string(nil), envAdd...),
-	})
-	return nil
+	r.system = append(r.system, &entry{rule: rule, enabled: true, envAdd: envAdd})
 }
 
 func (r *Registry) SetEnabled(enabled bool) {

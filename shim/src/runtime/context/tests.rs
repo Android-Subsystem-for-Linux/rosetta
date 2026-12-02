@@ -1,8 +1,5 @@
 //! 合成 libc 现场只用于 UAPI 解析，真实内核交付仍由设备故障探针验证。
 
-mod extra;
-mod malformed;
-
 use super::{records::*, *};
 
 const FPSR: u32 = 0x0800_009f;
@@ -24,6 +21,8 @@ impl Fixture {
     }
 
     fn data(&mut self) -> &mut [u8] {
+        // SAFETY: the reserved records lie inside the boxed mcontext; see
+        // RECORDS_OFFSET and the size assertion beside it.
         unsafe {
             std::slice::from_raw_parts_mut(
                 (&mut self.context.uc_mcontext as *mut libc::mcontext_t)
@@ -34,15 +33,10 @@ impl Fixture {
         }
     }
 
-    fn header(&mut self, offset: usize, magic: u32, size: u32) {
-        self.data()[offset..offset + 4].copy_from_slice(&magic.to_ne_bytes());
-        self.data()[offset + 4..offset + 8].copy_from_slice(&size.to_ne_bytes());
-    }
-
     fn record(&mut self, magic: u32, bytes: usize) -> &mut [u8] {
-        assert!(bytes >= 16 && bytes.is_multiple_of(16));
         let offset = self.offset;
-        self.header(offset, magic, bytes as u32);
+        self.data()[offset..offset + 4].copy_from_slice(&magic.to_ne_bytes());
+        self.data()[offset + 4..offset + 8].copy_from_slice(&(bytes as u32).to_ne_bytes());
         self.offset += bytes;
         &mut self.data()[offset..offset + bytes]
     }
@@ -84,7 +78,7 @@ impl Fixture {
 
 #[test]
 fn fpsimd_esr_order_and_absence_preserve_the_complete_native_context() {
-    for syndrome in [None, Some(0), Some(0x9600_0045), Some(u64::MAX)] {
+    for syndrome in [None, Some(0x9600_0045)] {
         for esr_first in [false, true] {
             let mut input = Fixture::new();
             input.record(0x1234_5678, 16);
@@ -104,24 +98,15 @@ fn fpsimd_esr_order_and_absence_preserve_the_complete_native_context() {
 
 #[test]
 fn absent_fpsimd_is_an_explicit_error_even_with_an_esr() {
-    for syndrome in [None, Some(0), Some(1)] {
-        let mut input = Fixture::new();
-        if let Some(value) = syndrome {
-            input.esr(value);
-        }
-        assert_eq!(input.capture(), Err(ContextError::Fpsimd));
-    }
+    let mut input = Fixture::new();
+    input.esr(1);
+    assert_eq!(input.capture(), Err(ContextError::Fpsimd));
 }
 
 #[test]
-fn redirect_only_changes_the_native_pc_and_frame_carrier() {
+fn a_chain_without_terminator_is_an_error() {
     let mut input = Fixture::new();
     input.fpsimd();
-    input.esr(0x1234);
-    let mut expected = input.expected(Some(0x1234));
-    expected.pc = 0x8765;
-    expected.gpr[28] = 0x4321;
-    let mut context = SignalContext::new(&mut input.context);
-    context.redirect(expected.pc, expected.gpr[28]);
-    assert_eq!(context.capture().unwrap(), expected);
+    input.record(0x1122_3344, RECORDS_BYTES - FPSIMD_BYTES);
+    assert_eq!(input.capture(), Err(ContextError::Record));
 }

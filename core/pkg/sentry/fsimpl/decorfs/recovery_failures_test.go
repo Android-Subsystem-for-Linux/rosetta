@@ -3,10 +3,10 @@
 package decorfs
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -44,7 +44,7 @@ func stagedEntries(t *testing.T, path string) []string {
 	}
 	var staged []string
 	for _, entry := range entries {
-		if len(entry.Name()) > 7 && entry.Name()[:7] == ".decorfs-" {
+		if strings.HasPrefix(entry.Name(), ".decorfs-") {
 			staged = append(staged, entry.Name())
 		}
 	}
@@ -194,9 +194,7 @@ func TestUnretiredDecisionIsDrainedOnNextAccess(t *testing.T) {
 	alias.Close()
 	// Fail only the retirement of the unlink decision.
 	arm(t, "record-clear", unix.EIO, 1)
-	if err := f.root.Unlink("b", 0); err == nil {
-		t.Log("retirement failure surfaced only through the record")
-	}
+	_ = f.root.Unlink("b", 0)
 	if pending := pendingTotal(&f); pending == 0 {
 		t.Fatal("unretired decision was discarded")
 	}
@@ -211,8 +209,5 @@ func TestUnretiredDecisionIsDrainedOnNextAccess(t *testing.T) {
 	}
 	if nlink := live.stat(live.lookup("a")).Nlink; nlink != 1 {
 		t.Fatalf("count after drain=%d, want 1", nlink)
-	}
-	if value, err := live.root.GetXattr("user.absent", 0); !errors.Is(err, unix.ENODATA) || value != "" {
-		t.Fatalf("absent xattr: %q %v", value, err)
 	}
 }

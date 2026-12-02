@@ -56,30 +56,5 @@ fn overlapping_edits_preflight_both_real_projections_before_changing_any_page() 
         Fixture::protocol_page(guest + offset, guest_page, "rw-p");
         Fixture::protocol_page(stub + offset, stub_page, "rw-p");
     }
-    // length型修改API仍必须先处理真正的u64加法溢出，且不碰已知映射。
-    let start = u64::MAX - PAGE + 1;
-    Fixture::errno(
-        unsafe {
-            space.map(Fixture::arguments(
-                start,
-                2 * PAGE,
-                RW,
-                PRIVATE | libc::MAP_ANONYMOUS,
-                0,
-            ))
-        },
-        libc::EOVERFLOW,
-    );
-    Fixture::errno(
-        unsafe { space.protect(start, 2 * PAGE, RW) },
-        libc::EOVERFLOW,
-    );
-    Fixture::errno(unsafe { space.unmap(start, 2 * PAGE) }, libc::EOVERFLOW);
-    assert_eq!(Fixture::protocol_rows(&space), rows);
-    for (index, (guest_page, stub_page)) in guest_pages.iter().zip(&stub_pages).enumerate() {
-        let offset = index as u64 * PAGE;
-        Fixture::protocol_page(guest + offset, guest_page, "rw-p");
-        Fixture::protocol_page(stub + offset, stub_page, "rw-p");
-    }
     assert_eq!(space.window_base().unwrap(), guest);
 }

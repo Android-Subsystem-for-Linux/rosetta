@@ -5,12 +5,22 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd},
 };
 
-mod error;
 mod recovery;
-pub use error::FixedError;
+
+/// 固定映射失败所处的阶段；错误码本身不能证明映射仍归调用方所有。
+#[derive(Debug, thiserror::Error)]
+pub enum FixedError {
+    /// 原生 MAP_FIXED 尚未调用；原映射不变。
+    #[error("fixed mapping rejected before update: {0}")]
+    BeforeUpdate(#[source] io::Error),
+    /// 原生 MAP_FIXED 已调用并失败；旧映射或地址所有权可能已经丢失。
+    #[error("native fixed mapping update failed: {0}")]
+    NativeUpdate(#[source] io::Error),
+}
 
 /// 由调用方明确指定容量的宿主地址区间，两端各保留一个真实宿主页的保护带。
 /// 不产生 Rust 内存引用；访问其中的字节仍由原生执行者承担同步及有效性责任。
+/// 所有偏移与长度由调用方保证为预留内的整页区间。
 pub struct Reservation {
     mapping: *mut libc::c_void,
     capacity: usize,
@@ -23,22 +33,14 @@ unsafe impl Send for Reservation {}
 unsafe impl Sync for Reservation {}
 
 impl Reservation {
+    /// `capacity` 是宿主页的整数倍。
     pub fn new(capacity: usize) -> io::Result<Self> {
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if page_size < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let page_size = usize::try_from(page_size)
-            .ok()
-            .filter(|size| *size != 0)
-            .ok_or_else(|| io::Error::other("invalid host page size"))?;
-        if capacity == 0 || !capacity.is_multiple_of(page_size) {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
+        // SAFETY: sysconf has no memory-safety preconditions.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
         let total = capacity
-            .checked_add(page_size)
-            .and_then(|size| size.checked_add(page_size))
+            .checked_add(2 * page_size)
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+        // SAFETY: a fresh PROT_NONE anonymous mapping aliases no existing memory.
         let mapping = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -72,31 +74,19 @@ impl Reservation {
         self.page_size
     }
 
-    fn address(&self, offset: usize, length: usize) -> io::Result<*mut libc::c_void> {
-        if length == 0
-            || !offset.is_multiple_of(self.page_size)
-            || !length.is_multiple_of(self.page_size)
-        {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
-        let end = offset
-            .checked_add(length)
-            .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-        if end > self.capacity {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
-        Ok((self.base() as usize + offset) as *mut libc::c_void)
+    fn address(&self, offset: usize) -> *mut libc::c_void {
+        (self.base() as usize + offset) as *mut libc::c_void
     }
 
     /// 按原生参数替换预留内部的整页范围；文件描述符只借用到 mmap 返回。
-    /// 拒绝 NOREPLACE、自动增长及显式大页，避免越出所有权范围。非匿名文件
-    /// hugetlbfs 的 inode 块大小等于该挂载的大页大小，内核可能按它扩大映射长度。
-    /// 原生失败原样返回，不承诺失败原子性、回滚或旧映射仍可访问。
+    /// 非匿名文件映射先在调用 MAP_FIXED 前拒绝 hugetlbfs：其 inode 块大小
+    /// 等于该挂载的大页大小，内核可能按它扩大映射长度，越过保护带。
+    /// 不承诺原生失败的原子性、回滚或旧映射仍可访问。
     ///
     /// # Safety
     /// 调用方负责与执行者及内存读者同步，不能使仍存活的 Rust 引用或协议
-    /// 视图失效。MAP_FIXED 失败可能已解除旧映射，使其他宿主分配者占用
-    /// 空洞；返回后不能无条件重试或 Drop。
+    /// 视图失效。`flags` 含 MAP_FIXED。MAP_FIXED 失败可能已解除旧映射，
+    /// 使其他宿主分配者占用空洞；返回后不能无条件重试或 Drop。
     /// 若无法在排他的地址空间操作环境中证明并恢复完整所有权，调用方必须
     /// 放弃本对象（例如 mem::forget）且不再使用其地址，或直接结束原生进程。
     /// BeforeUpdate 表示尚未调用 MAP_FIXED；NativeUpdate 表示已调用并失败，
@@ -110,45 +100,32 @@ impl Reservation {
         file: Option<BorrowedFd<'_>>,
         file_offset: u64,
     ) -> Result<(), FixedError> {
-        let address = self
-            .address(offset, length)
-            .map_err(FixedError::BeforeUpdate)?;
-        if flags & libc::MAP_FIXED == 0
-            || flags & linux_raw_sys::general::MAP_FIXED_NOREPLACE as i32 != 0
-            || flags & libc::MAP_GROWSDOWN != 0
-            || flags & libc::MAP_HUGETLB != 0
-            || !file_offset.is_multiple_of(self.page_size as u64)
-        {
-            return Err(FixedError::BeforeUpdate(io::Error::from_raw_os_error(
-                libc::EINVAL,
-            )));
-        }
-        let native_offset = libc::off_t::try_from(file_offset)
-            .map_err(|_| FixedError::BeforeUpdate(io::Error::from_raw_os_error(libc::EOVERFLOW)))?;
+        let before_update = |error: io::Error| FixedError::BeforeUpdate(error);
         if flags & libc::MAP_ANONYMOUS == 0
             && let Some(file) = file
             // hugetlbfs sets s_blocksize_bits to huge_page_shift. Ordinary
             // page-sized files, including AppFuse, need no filesystem stat.
             && rustix::fs::fstat(file)
-                .map_err(|error| FixedError::BeforeUpdate(error.into()))?
-                .st_blksize as u64 > self.page_size as u64
+                .map_err(|error| before_update(error.into()))?
+                .st_blksize as u64
+                > self.page_size as u64
             && rustix::fs::fstatfs(file)
-                .map_err(|error| FixedError::BeforeUpdate(error.into()))?
+                .map_err(|error| before_update(error.into()))?
                 .f_type as u64
                 == u64::from(linux_raw_sys::general::HUGETLBFS_MAGIC)
         {
-            return Err(FixedError::BeforeUpdate(io::Error::from_raw_os_error(
-                libc::EINVAL,
-            )));
+            return Err(before_update(io::Error::from_raw_os_error(libc::EINVAL)));
         }
+        // SAFETY: the caller keeps the range inside this reservation and
+        // synchronizes every reader of the replaced pages.
         let result = unsafe {
             libc::mmap(
-                address,
+                self.address(offset),
                 length,
                 protection,
                 flags,
                 file.map_or(-1, |file| file.as_raw_fd()),
-                native_offset,
+                file_offset as libc::off_t,
             )
         };
         if result == libc::MAP_FAILED {
@@ -159,8 +136,16 @@ impl Reservation {
 
     /// 原生 mprotect；失败可能只完成部分范围，不承诺回滚。
     pub fn protect(&mut self, offset: usize, length: usize, protection: i32) -> io::Result<()> {
-        let address = self.address(offset, length)?;
-        if unsafe { libc::mprotect(address, length, protection) } != 0 {
+        // 安全函数不能改动预留以外的页。
+        if offset
+            .checked_add(length)
+            .is_none_or(|end| end > self.capacity)
+        {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        // SAFETY: the range lies inside this reservation and changing its
+        // protection creates no Rust reference.
+        if unsafe { libc::mprotect(self.address(offset), length, protection) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -186,7 +171,7 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        // total 在构造时已检查溢出；保护带和中间的全部子映射一起释放。
+        // 保护带和中间的全部子映射一起释放。
         unsafe {
             libc::munmap(self.mapping, self.capacity + self.page_size * 2);
         }

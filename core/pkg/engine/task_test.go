@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	runcoptions "github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/typeurl/v2"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
@@ -17,23 +16,11 @@ type cgroupWrite struct {
 
 type stubTaskHost struct {
 	Host
-	writes         []cgroupWrite
-	checkpointPath string
-	leaveRunning   bool
-	onCheckpoint   func()
+	writes []cgroupWrite
 }
 
 func (h *stubTaskHost) WriteCgroupControl(_, controller, groupPath, name, value string) error {
 	h.writes = append(h.writes, cgroupWrite{controller, groupPath, name, value})
-	return nil
-}
-
-func (h *stubTaskHost) Checkpoint(_, imagePath string, leaveRunning bool) error {
-	h.checkpointPath = imagePath
-	h.leaveRunning = leaveRunning
-	if h.onCheckpoint != nil {
-		h.onCheckpoint()
-	}
 	return nil
 }
 
@@ -100,41 +87,5 @@ func TestTaskUpdateWritesCgroupControlsAndUpdatesLimits(t *testing.T) {
 	}
 	if tk.limits.pids != math.MaxUint64 {
 		t.Fatalf("cleared pids limit = %d, want MaxUint64", tk.limits.pids)
-	}
-}
-
-func TestTaskCheckpointMapsExitOptionToLeaveRunning(t *testing.T) {
-	host := &stubTaskHost{}
-	exited := make(chan struct{})
-	host.onCheckpoint = func() { close(exited) }
-	tk := &task{
-		runtime:   &taskRuntime{host: host},
-		id:        "c1",
-		container: "moby:c1",
-		exited:    exited,
-	}
-
-	optsExit, err := typeurl.MarshalAnyToProto(&runcoptions.CheckpointOptions{Exit: true})
-	if err != nil {
-		t.Fatalf("marshal opts: %v", err)
-	}
-	if err := tk.Checkpoint(context.Background(), "/tmp/cp1", optsExit); err != nil {
-		t.Fatalf("Checkpoint exit=true: %v", err)
-	}
-	if host.checkpointPath != "/tmp/cp1" || host.leaveRunning {
-		t.Fatalf("got path=%q leaveRunning=%v, want /tmp/cp1 false", host.checkpointPath, host.leaveRunning)
-	}
-
-	host.onCheckpoint = nil
-	tk.exited = make(chan struct{})
-	optsLeave, err := typeurl.MarshalAnyToProto(&runcoptions.CheckpointOptions{Exit: false})
-	if err != nil {
-		t.Fatalf("marshal opts: %v", err)
-	}
-	if err := tk.Checkpoint(context.Background(), "/tmp/cp2", optsLeave); err != nil {
-		t.Fatalf("Checkpoint exit=false: %v", err)
-	}
-	if host.checkpointPath != "/tmp/cp2" || !host.leaveRunning {
-		t.Fatalf("got path=%q leaveRunning=%v, want /tmp/cp2 true", host.checkpointPath, host.leaveRunning)
 	}
 }

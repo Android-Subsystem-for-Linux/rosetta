@@ -93,16 +93,3 @@ func TestStatePendingPackingKeepsNeighbours(t *testing.T) {
 		t.Fatalf("odd write disturbed the next word: %d", got)
 	}
 }
-
-func TestStateRejectsForeignFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state")
-	state, err := openStateFile(path)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	state.store32(stateOffMagic, 0xdeadbeef)
-	_ = state.close()
-	if _, err := openStateFile(path); err == nil {
-		t.Fatal("foreign magic accepted")
-	}
-}

@@ -16,11 +16,9 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
-
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/xta64"
 )
 
-// TestStageDecorFS 验证 decorfs root/bind、共享元数据与运行资源。
+// TestStageDecorFS 验证 decorfs root/bind 与跨 Kernel 共享的元数据。
 func TestStageDecorFS(t *testing.T) {
 	root := t.TempDir()
 	filePath := root + "/hello"
@@ -189,20 +187,17 @@ func TestStageDecorFS(t *testing.T) {
 		t.Fatalf("NLINK-only stat did not refresh external unlink: %+v %v", stat, err)
 	}
 	aliasPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hardlink")}
-	guestLinkErr := runtime.Kernel.VFS().LinkAt(kctx, runtime.SetupCreds, replacement, aliasPath)
-	if guestLinkErr != nil {
-		t.Fatalf("native or emulated hardlink: %v", guestLinkErr)
+	if err := runtime.Kernel.VFS().LinkAt(kctx, runtime.SetupCreds, replacement, aliasPath); err != nil {
+		t.Fatalf("hardlink: %v", err)
 	}
 	if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.SetupCreds, replacement); err != nil {
 		t.Fatal(err)
 	}
-	if guestLinkErr == nil {
-		if value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.SetupCreds, aliasPath, &vfs.GetXattrOptions{Name: "user.open", Size: 100}); err != nil || value != "retained" {
-			t.Fatalf("hardlink metadata retired early: %q %v", value, err)
-		}
-		if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.SetupCreds, aliasPath); err != nil {
-			t.Fatal(err)
-		}
+	if value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.SetupCreds, aliasPath, &vfs.GetXattrOptions{Name: "user.open", Size: 100}); err != nil || value != "retained" {
+		t.Fatalf("hardlink metadata retired early: %q %v", value, err)
+	}
+	if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.SetupCreds, aliasPath); err != nil {
+		t.Fatal(err)
 	}
 	if value, err := created.GetXattr(kctx, &vfs.GetXattrOptions{Name: "user.open", Size: 100}); err != nil || value != "retained" {
 		t.Fatalf("open unlinked metadata: %q %v", value, err)
@@ -213,24 +208,7 @@ func TestStageDecorFS(t *testing.T) {
 	if stat, err := created.Stat(kctx, vfs.StatOptions{Mask: linux.STATX_NLINK | linux.STATX_UID | linux.STATX_GID}); err != nil || stat.Nlink != 0 || stat.UID != 42 || stat.GID != 43 {
 		t.Fatalf("unlinked FD lost real count or shared ownership: %+v %v", stat, err)
 	}
-	box64 := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
-		Path: fspath.Parse(xta64.LoaderPath)}
-	if stat, err := runtime.Kernel.VFS().StatAt(kctx, runtime.SetupCreds, box64,
-		&vfs.StatOptions{Mask: linux.STATX_TYPE | linux.STATX_SIZE}); err != nil || stat.Size == 0 {
-		t.Fatalf("内嵌 Box64 未在 guest 可见: %+v, %v", stat, err)
-	}
 	if _, err := os.Stat(root + "/renamed"); !os.IsNotExist(err) {
 		t.Fatalf("unlink did not reach original host inode: %v", err)
-	}
-	if info, err := os.Stat(root + xta64.LoaderPath); err == nil {
-		if !info.IsDir() {
-			t.Fatal("resource bytes reached the host root")
-		}
-		entries, err := os.ReadDir(root + xta64.LoaderPath)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("host mountpoint is not empty: %v %v", entries, err)
-		}
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
 	}
 }

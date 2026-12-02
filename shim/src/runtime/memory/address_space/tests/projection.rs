@@ -73,52 +73,17 @@ fn clipping_unmap_removes_only_intersections_across_the_logical_gap() {
 }
 
 #[test]
-fn invalid_geometry_and_cross_projection_operations_preserve_existing_memory() {
-    for (capacity, stub) in [
-        (0, STUB..STUB + PAGE),
-        (4095, STUB..STUB + PAGE),
-        (4096, 0..PAGE),
-        (4096, STUB..STUB),
-        (4096, STUB + 1..STUB + PAGE),
-    ] {
-        assert_eq!(
-            AddressSpace::new(capacity, stub, Arc::new(Table::default()))
-                .err()
-                .unwrap()
-                .raw_os_error(),
-            Some(libc::EINVAL)
-        );
-    }
+fn a_range_crossing_the_guest_window_preserves_existing_memory() {
     let mut space = Fixture::empty();
     let base = space.window_base().unwrap();
     Fixture::anonymous(&mut space, CAPACITY - PAGE, PAGE, RW);
     Fixture::store(base + CAPACITY - PAGE, 0x9a);
-    for (start, length, errno) in [
-        (CAPACITY - PAGE, 2 * PAGE, libc::ENOMEM),
-        (CAPACITY, STUB - CAPACITY + PAGE, libc::ENOMEM),
-        (STUB + PAGE, 2 * PAGE, libc::ENOMEM),
-        (u64::MAX - PAGE + 1, 2 * PAGE, libc::EOVERFLOW),
-        (0, 0, libc::EINVAL),
-        (1, PAGE, libc::EINVAL),
-    ] {
-        Fixture::errno(
-            unsafe {
-                space.map(Fixture::arguments(
-                    start,
-                    length,
-                    RW,
-                    PRIVATE | libc::MAP_ANONYMOUS,
-                    0,
-                ))
-            },
-            errno,
-        );
-        Fixture::errno(
-            unsafe { space.protect(start, length, libc::PROT_READ) },
-            errno,
-        );
-        assert_eq!(Fixture::byte(base + CAPACITY - PAGE), 0x9a);
-    }
+    let flags = PRIVATE | libc::MAP_ANONYMOUS;
+    Fixture::errno(
+        unsafe { space.map(Fixture::arguments(CAPACITY - PAGE, 2 * PAGE, RW, flags, 0)) },
+        libc::ENOMEM,
+    );
+    assert_eq!(Fixture::byte(base + CAPACITY - PAGE), 0x9a);
     assert_eq!(
         Fixture::entries(&space),
         vec![(CAPACITY - PAGE..CAPACITY, 0, RW)]

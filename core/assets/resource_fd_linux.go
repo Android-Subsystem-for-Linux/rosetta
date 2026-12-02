@@ -9,9 +9,6 @@ import (
 )
 
 func (m *ResourceManager) OpenFD(name string) (int, error) {
-	if !fs.ValidPath(name) || name == "." {
-		return -1, &fs.PathError{Op: "openfd", Path: name, Err: fs.ErrInvalid}
-	}
 	raw, err := m.openFD(name)
 	if err != nil {
 		return -1, &fs.PathError{Op: "openfd", Path: name, Err: err}

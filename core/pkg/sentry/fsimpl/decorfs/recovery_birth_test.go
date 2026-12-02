@@ -55,7 +55,7 @@ func TestBirthRecoveryAtEveryPublicationBoundary(t *testing.T) {
 func TestConversionRecoveryAndRepeatedRecovery(t *testing.T) {
 	for _, point := range []string{"prepared", "body-moved", "source-alias-created", "target-alias-created"} {
 		for _, again := range []string{"", "recovering", "recovered"} {
-			if point != "prepared" && again != "" && again == "recovered" {
+			if point != "prepared" && again == "recovered" {
 				continue
 			}
 			t.Run(point+"/"+again, func(t *testing.T) {

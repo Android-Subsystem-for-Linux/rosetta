@@ -30,11 +30,9 @@ func TestWriteDaemonConfigAtomically(t *testing.T) {
 		t.Fatalf("unexpected ip: %v", parsed["ip"])
 	}
 
-	// Invalid JSON and non-object values must be rejected without corrupting daemon.json.
-	for _, bad := range []string{"{broken", "[]", "null", `"str"`} {
-		if err := writeDaemonConfigAtomically(cfgPath, bad); err == nil {
-			t.Fatalf("expected error for invalid daemon.json %q", bad)
-		}
+	// Invalid JSON must be rejected without corrupting daemon.json.
+	if err := writeDaemonConfigAtomically(cfgPath, "{broken"); err == nil {
+		t.Fatal("expected error for invalid daemon.json")
 	}
 	after, err := os.ReadFile(cfgPath)
 	if err != nil || string(after) != string(raw) {

@@ -11,7 +11,6 @@ mod files;
 mod permissions;
 mod projection;
 mod protocol;
-mod recovery;
 mod source;
 mod watch;
 

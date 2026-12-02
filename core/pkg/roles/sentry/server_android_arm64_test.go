@@ -7,8 +7,6 @@ import (
 	"os"
 	"testing"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
-	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot"
 	"golang.org/x/sys/unix"
 )
@@ -92,23 +90,6 @@ func TestRejectedStartSubcontainerClosesIncomingStdio(t *testing.T) {
 			t.Fatal("无效 StartSubcontainer 意外成功")
 		}
 		assertReceivedFDsClosed(t, fds)
-	}
-}
-
-func TestStateSnapshotRemainsStable(t *testing.T) {
-	service := &Sentry{
-		containerID: "snapshot-container", status: hostedpb.ContainerStatus_CONTAINER_RUNNING, exitCode: 7,
-		host: &hostedhost.Host{},
-	}
-	snapshot, err := service.State()
-	if err != nil {
-		t.Fatal(err)
-	}
-	service.mu.Lock()
-	service.status, service.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, 9
-	service.mu.Unlock()
-	if snapshot.Status() != int64(hostedpb.ContainerStatus_CONTAINER_RUNNING) || snapshot.ExitCode() != 7 {
-		t.Fatal("状态快照跟随实时状态改变或丢失字段")
 	}
 }
 

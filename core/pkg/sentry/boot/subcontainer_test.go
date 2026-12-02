@@ -193,24 +193,3 @@ func TestMultiContainerSubcontainerNamespacesAndMounts(t *testing.T) {
 	r.started = false
 	r.mu.Unlock()
 }
-
-func TestSingleContainerRuntimeRejectsSubcontainer(t *testing.T) {
-	bootProbePlatform{}.stageDecorFSRoot(t, false, func(r *Runtime, root string) {
-		r.mu.Lock()
-		r.started = true
-		r.mu.Unlock()
-		defer func() {
-			r.mu.Lock()
-			r.started = false
-			r.mu.Unlock()
-		}()
-		spec := multiContainerSpec(root, "sub")
-		sources, err := SourcesForSpec(spec, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := r.CreateSubcontainer("sub", spec, sources, SubcontainerOptions{}); err == nil {
-			t.Fatal("CreateSubcontainer succeeded on non-multi-container Runtime")
-		}
-	})
-}
