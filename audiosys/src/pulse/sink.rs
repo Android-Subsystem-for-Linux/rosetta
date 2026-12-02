@@ -1,6 +1,7 @@
 use super::ffi::*;
 use crate::{
-    FocusMode, PlaybackActivity,
+    FocusMode,
+    activity::ActivitySignal,
     output::{MAX_TAIL, Playback},
 };
 use std::{
@@ -34,7 +35,7 @@ struct SinkIo {
     latency: AtomicU64,
     drain_on_shutdown: AtomicBool,
     focus: Cell<FocusMode>,
-    activity: Arc<dyn PlaybackActivity>,
+    activity: Arc<ActivitySignal>,
 }
 
 impl Sink {
@@ -42,7 +43,7 @@ impl Sink {
     /// The caller owns the Core's mainloop lock and the Core outlives the sink.
     pub(super) unsafe fn new(
         core: *mut pa_core,
-        activity: Arc<dyn PlaybackActivity>,
+        activity: Arc<ActivitySignal>,
     ) -> Result<Self, i32> {
         // SAFETY: the queue is allocated at its final address before its events capture it.
         unsafe {
@@ -235,8 +236,9 @@ impl SinkIo {
         }
         drop(playback);
         if demand {
-            io.activity.on_activity(false);
+            io.activity.set(false);
         }
+        io.activity.close();
         if let Err(error) = result {
             let _ = writeln!(std::io::stderr().lock(), "rosetta audio output: {error}");
             io.latency.store(0, Ordering::Relaxed);
@@ -283,7 +285,7 @@ impl SinkIo {
             let needed = active || (!paused && interval.is_some());
             if *demand != needed {
                 *demand = needed;
-                self.activity.on_activity(needed);
+                self.activity.set(needed);
             }
             self.latency
                 .store(playback.latency_micros(), Ordering::Relaxed);

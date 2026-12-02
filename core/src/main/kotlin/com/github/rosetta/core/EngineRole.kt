@@ -62,7 +62,9 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
     private val containers = ContainerHost()
     private val daemonReady = CompletableDeferred<Daemon>()
     private var daemon: Daemon? = null
-    private var selfHold: AutoCloseable? = null
+
+    // Keeps dockerd and its containers running while Supervisor restarts.
+    override val retainSelf: Boolean = true
 
     override val endpoint: IEngine = object : IEngine.Stub() {
         override fun socketPath(): String = fromBinder { daemonReady.await().socketPath() }
@@ -76,11 +78,6 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun probeRegistry(target: String): String = fromBinder {
             daemonReady.await().probeRegistry(target)
         }
-    }
-
-    // Keeps dockerd and its containers running while Supervisor restarts.
-    override suspend fun bound() {
-        selfHold = environment.retainSelf()
     }
 
     override suspend fun attachHost(host: IWorkerHost) {
@@ -108,12 +105,7 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     override suspend fun close() {
         daemonReady.cancel()
-        try {
-            daemon?.stop()
-        } finally {
-            selfHold?.close()
-            selfHold = null
-        }
+        daemon?.stop()
     }
 
     /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */

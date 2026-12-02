@@ -18,6 +18,7 @@ android {
     namespace = "com.github.rosetta.arch"
 
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
     }
     buildFeatures { aidl = true }
@@ -52,4 +53,7 @@ dependencies {
     implementation(libs.androidx.sqlite.framework)
     ksp(libs.androidx.room.compiler)
     ksp(project(":ksp")) // 处理器(子类 + manifest 生成)
+
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

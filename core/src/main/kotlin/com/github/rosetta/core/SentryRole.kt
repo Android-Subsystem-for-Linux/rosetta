@@ -1,17 +1,16 @@
 package com.github.rosetta.core
 
-import android.content.Context
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import android.os.Process
 import android.util.Log
-import com.github.rosetta.arch.ApkServiceLoader
+import com.github.rosetta.arch.ExtensionKey
+import com.github.rosetta.arch.ExtensionRequest
 import com.github.rosetta.arch.IWorkerHost
 import com.github.rosetta.arch.Role
 import com.github.rosetta.arch.RoleFactory
 import com.github.rosetta.arch.RoleFactoryRegistry
-import com.github.rosetta.arch.SentryExtension
 import com.github.rosetta.arch.WorkerEnvironment
 import com.github.rosetta.arch.parcel.RoleKey
 import com.github.rosetta.arch.parcel.WorkerRef
@@ -99,35 +98,23 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         ).get(ExecutorRole.Factory::class.java).key
     private val listeners = mutableListOf<ISentryListener>()
     private var exited: Int? = null
-    private var selfHold: AutoCloseable? = null
 
     @Volatile private var host: IWorkerHost? = null
 
     @Volatile private var native: NativeSentry? = null
 
-    override suspend fun bound() {
-        val hold = environment.retainSelf()
-        try {
-            val extensions = openExtensions(applicationContext, arguments.containerId)
-            selfHold = AutoCloseable { hold.use { extensions.close() } }
-        } catch (error: Throwable) {
-            hold.use { throw error }
-        }
-    }
+    override val retainSelf: Boolean = true
+
+    override fun extensions(): List<ExtensionRequest> = listOf(
+        ExtensionRequest(AUDIO_EXTENSION, arguments.containerId, optional = true),
+    )
 
     override suspend fun close() {
         closing.set(true)
-        try {
-            if (initialized.get()) {
-                runCatching { ready.await() }.getOrNull()?.stop()
-            }
-            children.close()
-        } finally {
-            // With no other client, releasing the hold lets AMS destroy the Service and cancel
-            // the executor death waits that the kernel's shutdown still needs.
-            selfHold?.close()
-            selfHold = null
+        if (initialized.get()) {
+            runCatching { ready.await() }.getOrNull()?.stop()
         }
+        children.close()
     }
 
     override suspend fun attachHost(host: IWorkerHost) {
@@ -495,27 +482,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     companion object {
         private const val TAG = "RosettaSentry"
-
-        internal fun openExtensions(
-            context: Context,
-            sentryId: String,
-            providers: List<SentryExtension> = ApkServiceLoader.load(
-                context,
-                SentryExtension::class.java,
-            ),
-        ): AutoCloseable {
-            var close = AutoCloseable {}
-            try {
-                for (provider in providers) {
-                    val earlier = close
-                    val current = provider.open(context, sentryId)
-                    // Nested use closes in reverse order and retains failures from earlier handles.
-                    close = AutoCloseable { earlier.use { current.close() } }
-                }
-            } catch (failure: Throwable) {
-                close.use { throw failure }
-            }
-            return close
-        }
+        private val AUDIO_EXTENSION = ExtensionKey("audio")
     }
 }

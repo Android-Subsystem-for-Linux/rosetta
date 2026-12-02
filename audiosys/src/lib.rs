@@ -1,6 +1,8 @@
 #![cfg(target_os = "android")]
 
 #[cfg(feature = "pulse-server")]
+mod activity;
+#[cfg(feature = "pulse-server")]
 mod endpoint;
 mod output;
 #[cfg(feature = "pulse-server")]
@@ -11,11 +13,11 @@ mod ring;
 uniffi::setup_scaffolding!();
 
 #[cfg(feature = "pulse-server")]
-pub use api::{AudioError, AudioServer, FocusMode, PlaybackActivity};
+pub use api::{AudioError, AudioServer, FocusMode};
 
 #[cfg(feature = "pulse-server")]
 mod api {
-    use crate::{endpoint::Endpoint, pulse::Server};
+    use crate::{activity::ActivitySignal, endpoint::Endpoint, pulse::Server};
     use std::{ffi::CString, fmt, io, sync::Arc};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -23,11 +25,6 @@ mod api {
         Suspend,
         Duck,
         Play,
-    }
-
-    #[uniffi::export(callback_interface)]
-    pub trait PlaybackActivity: Send + Sync {
-        fn on_activity(&self, active: bool);
     }
 
     #[derive(Debug, uniffi::Error)]
@@ -50,27 +47,28 @@ mod api {
     pub struct AudioServer {
         // Drop the listener and join its callbacks before releasing the directory inode.
         server: Box<Server>,
+        activity: Arc<ActivitySignal>,
         _endpoint: Endpoint,
     }
 
     // SAFETY: Server::set_focus serializes against the PA mainloop with pa_threaded_mainloop_lock,
-    // and UniFFI drops AudioServer only after all method calls have returned.
+    // ActivitySignal synchronizes via Mutex, and UniFFI drops AudioServer only after all method
+    // calls (including active RustFutures) have completed or been freed.
     unsafe impl Send for AudioServer {}
-    // SAFETY: Every &self operation on Server synchronizes via pa_threaded_mainloop_lock.
+    // SAFETY: Every &self operation on Server synchronizes via pa_threaded_mainloop_lock and
+    // ActivitySignal synchronizes via Mutex.
     unsafe impl Sync for AudioServer {}
 
     #[uniffi::export]
     impl AudioServer {
         #[uniffi::constructor]
-        pub fn new(
-            path: String,
-            activity: Box<dyn PlaybackActivity>,
-        ) -> Result<Arc<Self>, AudioError> {
+        pub fn new(path: String) -> Result<Arc<Self>, AudioError> {
             let path = CString::new(path)
                 .map_err(|error| AudioError::Os(format!("invalid audio socket path: {error}")))?;
             let endpoint = Endpoint::reserve(&path)
                 .map_err(|error| AudioError::Os(format!("{}: {error}", path.to_string_lossy())))?;
-            let server = Server::start(&path, Arc::from(activity)).map_err(|errno| {
+            let activity = Arc::new(ActivitySignal::new());
+            let server = Server::start(&path, Arc::clone(&activity)).map_err(|errno| {
                 AudioError::Os(format!(
                     "{}: {} (errno {errno})",
                     path.to_string_lossy(),
@@ -79,8 +77,15 @@ mod api {
             })?;
             Ok(Arc::new(Self {
                 server,
+                activity,
                 _endpoint: endpoint,
             }))
+        }
+
+        /// Suspends until playback demand changes from the last observed state, returning `None`
+        /// once the server shuts down.
+        pub async fn next_activity(&self) -> Option<bool> {
+            self.activity.next().await
         }
 
         pub fn set_focus(&self, mode: FocusMode) {

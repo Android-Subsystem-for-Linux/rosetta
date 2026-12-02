@@ -1,6 +1,9 @@
 package com.github.rosetta.arch
 
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
@@ -40,6 +43,12 @@ open class WorkerService : ComponentService() {
     @Volatile
     private var role: Role<*, *>? = null
 
+    @Volatile
+    private var extensions: WorkerExtensions? = null
+
+    @Volatile
+    private var selfHold: AutoCloseable? = null
+
     override fun onCreate() {
         // Zygote leaves apps that are neither debuggable nor profileable non-dumpable, and
         // then /proc/self/auxv is unreadable. Go loaded as a library finds its vDSO and CPU
@@ -71,14 +80,44 @@ open class WorkerService : ComponentService() {
                 requested,
                 scope,
                 ::terminate,
-                this@WorkerService.javaClass,
             )
             val selected = factory.instantiate(requested.arguments, environment)
             role = selected
             check(!ending.get()) { "Worker is stopping" }
+            if (selected.retainSelf) {
+                selfHold = retainSelf(requested)
+            }
             selected.bound()
+            extensions = WorkerExtensions.open(
+                this@WorkerService,
+                requested,
+                scope,
+                selected.extensions(),
+            )
+            check(!ending.get()) { "Worker is stopping" }
             selected
         }
+    }
+
+    private fun retainSelf(requested: WorkerLaunch): AutoCloseable {
+        val connection = object : ServiceConnection, AutoCloseable {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                // This binding keeps AMS importance; business calls use the role's endpoint.
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                // A terminating process has no local endpoint to recover.
+            }
+
+            override fun close() {
+                unbindService(this)
+            }
+        }
+        val intent = Intent(this, javaClass).putExtra(WorkerManager.EXTRA_LAUNCH, requested)
+        check(bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+            "Worker self-binding rejected"
+        }
+        return connection
     }
 
     private val management = object : IWorker.Stub() {
@@ -128,7 +167,17 @@ open class WorkerService : ComponentService() {
             runCatching {
                 withTimeout(SHUTDOWN_TIMEOUT) {
                     if (::roleResult.isInitialized) roleResult.cancelAndJoin()
-                    role?.close()
+                    try {
+                        role?.close()
+                    } finally {
+                        try {
+                            extensions?.close()
+                        } finally {
+                            extensions = null
+                            selfHold?.close()
+                            selfHold = null
+                        }
+                    }
                 }
             }.onFailure { error -> Log.e(TAG, "Role shutdown failed", error) }
         } finally {

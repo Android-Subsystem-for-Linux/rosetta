@@ -1,7 +1,7 @@
 mod limits;
 mod sink;
 
-use crate::{FocusMode, PlaybackActivity};
+use crate::{FocusMode, activity::ActivitySignal};
 use ffi::*;
 use sink::Sink;
 use std::{
@@ -51,10 +51,7 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub(crate) fn start(
-        path: &CStr,
-        activity: Arc<dyn PlaybackActivity>,
-    ) -> Result<Box<Self>, i32> {
+    pub(crate) fn start(path: &CStr, activity: Arc<ActivitySignal>) -> Result<Box<Self>, i32> {
         // SAFETY: Setup is exclusive until the mainloop starts. The boxed Server stays
         // at the same address while its listener points into protocol. Drop also unwinds
         // partially constructed instances in reverse dependency order.

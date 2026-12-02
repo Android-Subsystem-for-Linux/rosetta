@@ -26,7 +26,7 @@ flowchart TB
 - WorkerService 在 `onCreate` 中、角色加载 Go 之前用 `PR_SET_DUMPABLE` 把进程设为可转储。zygote 把既不 debuggable 也不 profileable 的 App 进程设为不可转储，`/proc/self/auxv` 随之无法打开；以库方式加载的 Go 运行时只能从这里取得 vDSO 与 CPU 特性，gVisor 也从这里读取交给 guest 的 HWCAP。读不到时 guest 的 AT_HWCAP 为 0，`/proc/cpuinfo` 没有特性：glibc、V8 等用 LDXR/STXR 循环代替 LSE 原子指令，这些[独占区域](../shim/codegen.md#独占访问)不进跳转表，每次进出都回 Rust，加密与校验也不用 AES、CRC 指令。可转储是 profileable App 的进程状态，安全影响见[安全模型](../architecture/security.md)。
 - 新建使用 [BIND_AUTO_CREATE](https://developer.android.com/reference/android/content/Context#BIND_AUTO_CREATE) 与 BIND_IMPORTANT；Sentry 对 executor 的保活连接同样使用 BIND_IMPORTANT，建立后必须匹配同一 IWorker/角色 Binder。
 - 连接建立后 Supervisor 调用 `IWorker.attachHost`，交付绑定到该 Worker 的 `IWorkerHost`，然后才把记录提交为 READY 并把 endpoint 交给调用方。角色的首次业务初始化（`ISentry.initialize`、engine 启动 dockerd）在拿到 host 之后进行。
-- engine 与 Sentry 在 `bound` 时调用 `retainSelf`，它返回同时实现 ServiceConnection 与 AutoCloseable 的绑定对象；角色 close 完成后才关闭它，否则没有其他客户端时 AMS 会在关停途中销毁 Service。协程与 Service 销毁顺序见[协程树](management.md#service-的协程树)。
+- engine 与 Sentry 在 Role 上声明 `retainSelf = true`，由 `WorkerService` 在 `bound` 前建立自身保活绑定；关停时依次关闭 `Role` 与全部 `Extension`，最后才释放自身保活，否则没有其他客户端时 AMS 会在关停途中销毁 Service。协程与 Service 销毁顺序见[协程树](management.md#service-的协程树)。
 
 ## 认养存活实例
 

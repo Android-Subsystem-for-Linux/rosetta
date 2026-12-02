@@ -8,14 +8,14 @@
 flowchart TB
     App["app · UI / 业务调用方"] --> Core
     App --> DevTools
-    App -.可选.-> Audio["audiosys · Android 库 + Rust/PA<br/>SentryExtension / 音频焦点 / Oboe"]
+    App -.可选.-> Audio["audiosys · Android 库 + Rust/PA<br/>ExtensionFactory(audio) / 协程音频焦点 / Oboe"]
     DevTools["devtools · Android 库 + 宿主 CLI<br/>DevToolsProvider / runsc 会话 / QuickJS + TS Fat APE"] --> Core
     subgraph Core["core · Android 库"]
         K["Kotlin/AIDL<br/>EngineRole / SentryRole / ExecutorRole"]
         G["Go<br/>gVisor / sentry / decorfs / engine"]
         K -->|"gomobile · 唯一 libgojni.so"| G
     end
-    K --> Arch["arch · Android 库<br/>Supervisor / WorkerService / WorkerManager<br/>Role / SentryExtension / Worker AIDL"]
+    K --> Arch["arch · Android 库<br/>Supervisor / WorkerService / WorkerManager<br/>Role / Extension / QueuedWork / Worker AIDL"]
     Audio --> Arch
     K --> Shim["shim · Rust<br/>executor 执行端"]
     Shim --- X["xta64 · Rust + Box64<br/>x64 兼容层"]
@@ -33,8 +33,8 @@ flowchart TB
 | 目录 | 语言 | 职责 |
 |---|---|---|
 | `app/` | Kotlin | 应用界面与业务流程：内置 Arcane 容器镜像 `rosetta/ui`（由 `:app:buildArcaneImage` 从 `3rdparty/arcane` 构建）、通过 `ISupervisor`/`IEngine` 与 `docker.sock` 自动拉起名为 `rosetta-ui` 的容器（数据卷 `rosetta-ui-data`），并在全屏 GeckoView 中托管。网页桥是 APK 内置的 Gecko 扩展（`assets/bridge`），它的 content script 只在本机 Arcane 来源的主文档里提供 `window.rosettaBridge`，经原生端口完成[首屏交接](../design/splash-screen.md)、引擎配置与镜像源探测。GeckoRuntime 只在界面进程创建，Supervisor 与 Worker 进程不加载 Gecko；核心框架不感知 Arcane |
-| `arch/` | Kotlin/AIDL | 通用进程架构层（`com.github.rosetta.arch`）：承载 `SupervisorService`、`WorkerService`（经 KSP 生成 512 组件池）、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`ComponentService`、`ServiceBinding`，以及 `Role`、`RoleFactory`、`WorkerEnvironment`、`SentryExtension`、`ISupervisor`/`IWorker`/`IWorkerHost` 与对应 Parcel 契约；让外挂扩展模块（如 `audiosys`）只依赖 `:arch`、不依赖 `:core` |
-| `audiosys/` | Rust + Kotlin | 可选的宿主音频扩展模块（`com.github.rosetta.audiosys`）：只依赖 `:arch`，通过 `SentryExtension` SPI 随 Sentry 启停；内嵌上游 PulseAudio v17.0 与 `oboe-rs`/Oboe 输出，自持 Android 音频焦点与 socket 端点租约，并将 ALSA/PipeWire 配置模板打包进 `assets/mnt/files/audio/` |
+| `arch/` | Kotlin/AIDL | 通用进程架构层（`com.github.rosetta.arch`）：承载 `SupervisorService`、`WorkerService`（经 KSP 生成 512 组件池）、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`、`ExtensionFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`，以及 `Role`/`RoleFactory`/`WorkerEnvironment`、`Extension`/`ExtensionFactory`/`ExtensionEnvironment`/`ExtensionRequest`、`ISupervisor`/`IWorker`/`IWorkerHost` 与对应 Parcel 契约；形成 Worker → Role → Extension 三层结构，让外挂扩展模块（如 `audiosys`）只依赖 `:arch`、不依赖 `:core` |
+| `audiosys/` | Rust + Kotlin | 可选的宿主音频扩展模块（`com.github.rosetta.audiosys`）：只依赖 `:arch`，通过 `ExtensionFactory` SPI 注册 `audio` 扩展并由选用的 Role（如 `SentryRole`）随 Worker 启停；内嵌上游 PulseAudio v17.0 与 `oboe-rs`/Oboe 输出，经 UniFFI 挂起接口与协程在 `QueuedWork`/`Dispatchers.IO` 维护 Android 音频焦点与 socket 端点租约，并将 ALSA/PipeWire 配置模板打包进 `assets/mnt/files/audio/` |
 | `uds/` | Kotlin | Android 库：基于 `LocalSocket` 的 AF_UNIX `java.net.Socket`/`ServerSocket` 与对应工厂。`UnixSocketFactory` 把 transport 给的 TCP 地址换成构造时指定的 socket，App 借它让 OkHttp 经 `docker.sock` 调用 Docker Engine API |
 | `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包（依赖 `:arch`）。Kotlin 侧只保留经 AutoService 注册的 Role 实现（`EngineRole`、`SentryRole`、`ExecutorRole`）及其辅助类与专属 AIDL/Parcel；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝与[容器引擎](../engine/overview.md) |
 | `devtools/` | TypeScript + C++20 + Kotlin | Android 库与宿主命令行工具：`DevToolsProvider`（App 主进程）与 runsc 会话实现 CLI 接入；QuickJS-NG 执行 TypeScript 业务逻辑，C++ 只保留运行时、socket 原语与 nghttp2/命名管道绑定；编译为单一跨平台（x86_64 + aarch64）Fat APE，提供 `devtools runsc`（见 [runsc 接入](../ipc/runsc-grpc.md)）与 `devtools docker`（见[容器引擎](../engine/overview.md#docker-api)），并由 `:devtools:stageHostAssets` 打包进 APK `assets/host/devtools` |
@@ -76,8 +76,8 @@ flowchart LR
 
 | 层 | 内容 |
 |---|---|
-| 架构层（`:arch`） | `SupervisorService`、`WorkerService`、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`ComponentService`、`ServiceBinding`，以及 `Role`、`RoleFactory`、`WorkerEnvironment`、`SentryExtension`、`ISupervisor`/`IWorker`/`IWorkerHost` 与对应 Parcel 契约 |
-| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责，标注 AutoService）、`SentryExtension`（随 Sentry 启停的进程内扩展），均由 `ApkServiceLoader` 发现 |
+| 架构层（`:arch`） | `SupervisorService`、`WorkerService`、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`、`ExtensionFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`，以及 `Role`/`RoleFactory`/`WorkerEnvironment`、`Extension`/`ExtensionFactory`/`ExtensionEnvironment`/`ExtensionRequest`、`ISupervisor`/`IWorker`/`IWorkerHost` 与对应 Parcel 契约 |
+| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责）、`Extension`/`ExtensionFactory`（由 Worker 托管、Role 按 `ExtensionRequest` 自主选用的进程内扩展），均标注 `@AutoService` 并由 `ApkServiceLoader` 发现 |
 | 角色层（`:core`） | `EngineRole`、`SentryRole`、`ExecutorRole` 及对应辅助类与专属 AIDL/Parcel；Factory、Arguments 与 Binder 放在同名类内 |
 | 记录层（`:arch`） | Supervisor 的 `WorkerStore`/`WorkerDao` 保存公共出生快照与 Worker 父子关系；框架不强制 Role 依赖 `SupervisorDatabase` |
 

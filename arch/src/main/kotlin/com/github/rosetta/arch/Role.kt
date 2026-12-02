@@ -17,7 +17,14 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
     protected val applicationContext: Context get() = context.applicationContext
     protected val scope: CoroutineScope get() = environment.scope
 
+    /** Whether the Worker retains its own Service binding so it can outlive a Supervisor restart. */
+    open val retainSelf: Boolean get() = false
+
     abstract val endpoint: Endpoint
+
+    /** Extensions this Role chooses to run inside its Worker process. */
+    open fun extensions(): List<ExtensionRequest> = emptyList()
+
     open suspend fun bound() {}
 
     /** Supervisor's object for this Worker, delivered after creation and after each restart. */

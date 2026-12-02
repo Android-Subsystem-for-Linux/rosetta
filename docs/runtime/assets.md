@@ -20,7 +20,7 @@ flowchart LR
 
 ## 打包和枚举
 
-维护的资源放在 `core/src/main/assets/mnt/files/`。Gradle 将它与各组件发布的载荷合并到 `core/assets/files/mnt/files/`，并在 `core/assets/files/mnt/mainfest.json` 生成清单，供 APK 和 Go embed 使用。合并的输入是 `:sysroot:payload`（公共 AArch64 glibc、动态加载器、libgcc 与许可证）、`:xta64:payload`（`boot`、Box64 配置与许可证）和 `:core:buildTini`（`docker/docker-init`）。输入路径冲突会使构建失败。最终 APK 针对合并后的 `assets/mnt/files/` 子树逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
+维护的资源放在 `core/src/main/assets/mnt/files/`。Gradle 将它与各组件发布的载荷合并到 `core/assets/files/mnt/files/`，并在 `core/assets/files/mnt/mainfest.json` 生成清单，供 APK 和 Go embed 使用。合并的输入是 `:sysroot:payload`（公共 AArch64 glibc、动态加载器、libgcc 与许可证）、`:xta64:payload`（`boot`、Box64 配置与许可证）和 `:core:dockerInit`（`docker/docker-init`）。输入路径冲突会使构建失败。最终 APK 针对合并后的 `assets/mnt/files/` 子树逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
 
 逻辑资源名相对于 `mnt/files/`，目录枚举和文件打开都以它为根；`mnt/mainfest.json` 由资源管理器单独读取，不进入 guest 的资源目录。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
@@ -133,11 +133,11 @@ APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验�
 
 App 选择 `:audiosys` 后，模块 AAR 的 `assets/mnt/files/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`，并以 `pulse/README.txt` 在 APK 中保留 `pulse/` 目录，供 socket 目录挂载。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
 
-每个 Sentry 实例拥有一个 PulseAudio 服务。宿主端点是 `<filesDir>/audio/<key>/native`，其中 `key` 是根容器 ID 的 UTF-8 字节经 SHA-256 后所得小写十六进制的前 24 位。Android 装配方可使用 `AudioExtension.socketDirectory(context, sentryId)` 获得目录。
+每个 Sentry 实例拥有一个 PulseAudio 服务（由 `SentryRole` 以 `optional = true` 选用 `ExtensionKey("audio")` 扩展，`WorkerService` 托管其生命周期）。宿主端点是 `<filesDir>/audio/<key>/native`，其中 `key` 是根容器 ID 的 UTF-8 字节经 SHA-256 后所得小写十六进制的前 24 位。Android 装配方可使用 `AudioExtension.socketDirectory(context, id)` 获得目录。
 
 对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/mnt/asl/audio/pulse`，并为需要播放的进程提供 `PULSE_SERVER=unix:/mnt/asl/audio/pulse/native`。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。只有显式挂到同一端点的子容器才共享该 PulseAudio 服务。
 
-`audiosys` 在 Sentry 进程内按播放需求向 Android 申请焦点。系统决定每个 Sentry 能否播放。前台服务、容器暂停和 checkpoint 均沿用宿主既有行为。可在 guest 执行 `pactl info` 查看实际连接。
+`audiosys` 在 Sentry 进程内按播放需求向 Android 申请焦点：Rust 侧经 UniFFI 挂起方法 `AudioServer.nextActivity()` 通知播放需求变化，Kotlin 侧 `AudioSession` 在 `QueuedWork`（共享串行 HandlerThread）上串行维护焦点状态与 `AudioManager` 回调，在 `Dispatchers.IO` 上完成 native 启停与焦点同步，全部操作不占用主线程。系统决定每个 Sentry 能否播放。前台服务、容器暂停和 checkpoint 均沿用宿主既有行为。可在 guest 执行 `pactl info` 查看实际连接。
 
 | Guest 应用 | 配置方法 | 播放验证 |
 |---|---|---|
