@@ -26,8 +26,15 @@ abstract class GoExec : ToolExec() {
         commandArguments.convention("")
     }
 
+    override fun toolDirectories(toolchain: Toolchain): List<String> =
+        listOf(File(toolchain.go).parent)
+
     override fun prepare(toolchain: Toolchain) {
-        executable = File(toolchain.go).resolveSibling(program.get()).path
+        val raw = program.get()
+        val name = if (File.separatorChar == '\\' && !raw.endsWith(".exe")) "$raw.exe" else raw
+        executable = File(toolchain.go).resolveSibling(name).path
+        // Let the resolved Go binary discover its own GOROOT instead of inheriting a host one.
+        environment.remove("GOROOT")
         if (android.get()) {
             environment(
                 mapOf(

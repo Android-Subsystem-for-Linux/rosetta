@@ -4,6 +4,8 @@
 //! - 被 rustc 当作目标链接器调用（`XTA64_LINK_DRIVER`）：转交 Zig 的 clang 驱动，
 //!   过滤它不接受的参数，并在链接后写入 guest 的动态链接器与 RPATH。
 
+mod elf;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -67,6 +69,7 @@ fn build_loader(output: &Path, strip: bool) -> Result<()> {
         shlex::split(lines.next().context("链接设置缺少后置参数")?).context("拆分后置参数")?;
     fs::create_dir_all(output).with_context(|| format!("创建 {}", output.display()))?;
     let loader = output.join("boot");
+    let library = env::var("XTA64_LIBRARY_DIR").unwrap_or_else(|_| LIBRARY_DIR.to_owned());
     let zig = env::var_os("XTA64_ZIG").unwrap_or_else(|| "zig".into());
     let status = Command::new(zig)
         .args(["cc", "-target", &glibc])
@@ -75,6 +78,8 @@ fn build_loader(output: &Path, strip: bool) -> Result<()> {
         .arg(archive)
         .arg("-Wl,--no-whole-archive")
         .arg(&rustlib)
+        .arg("-Wl,-u,xta64_interp_slot")
+        .arg(format!("-Wl,-rpath,{library}"))
         .arg("-lgcc_s")
         .args(&after)
         // lld 的 --strip-all 只去掉 .symtab 与调试信息，Box64 解析 wrapped 符号用的 .dynsym 保留。
@@ -84,7 +89,8 @@ fn build_loader(output: &Path, strip: bool) -> Result<()> {
         .status()
         .context("运行 zig cc；构建 xta64 需要 Zig")?;
     ensure!(status.success(), "zig cc 链接 loader 失败: {status}");
-    patch_interpreter(&loader)
+    let interpreter = format!("{library}/ld-linux-aarch64.so.1");
+    elf::patch_interpreter_and_rpath(&loader, &interpreter)
 }
 
 /// Builds the loader's Rust static library and returns it with the OUT_DIR of the build script
@@ -179,25 +185,6 @@ fn build_test(bin: &str, output: &Path) -> Result<()> {
     Ok(())
 }
 
-fn patch_interpreter(loader: &Path) -> Result<()> {
-    let library = env::var("XTA64_LIBRARY_DIR").unwrap_or_else(|_| LIBRARY_DIR.to_owned());
-    let interpreter = format!("{library}/ld-linux-aarch64.so.1");
-    let patchelf = env::var_os("XTA64_PATCHELF").unwrap_or_else(|| "patchelf".into());
-    let status = Command::new(patchelf)
-        .args([
-            "--set-interpreter",
-            &interpreter,
-            "--force-rpath",
-            "--set-rpath",
-            &library,
-        ])
-        .arg(loader)
-        .status()
-        .context("运行 patchelf；构建 xta64 需要 patchelf")?;
-    ensure!(status.success(), "patchelf 失败: {status}");
-    Ok(())
-}
-
 fn link() -> Result<()> {
     let arguments: Vec<String> = env::args().skip(1).collect();
     let mut filtered = Vec::with_capacity(arguments.len());
@@ -234,12 +221,12 @@ fn glibc_target(root: &Path) -> Result<String> {
         fs::read_to_string(&toolchain).with_context(|| format!("读取 {}", toolchain.display()))?;
     let line = text
         .lines()
-        .find(|line| line.contains("zig cc -target "))
-        .context("工具链文件缺少 zig cc -target")?;
+        .find(|line| line.contains(" cc -target "))
+        .context("工具链文件缺少 cc -target")?;
     let target = line
-        .split("zig cc -target ")
+        .split(" cc -target ")
         .nth(1)
-        .context("工具链文件缺少 zig cc -target")?
+        .context("工具链文件缺少 cc -target")?
         .split(|c: char| c == ')' || c.is_whitespace())
         .next()
         .context("工具链文件缺少目标三元组")?;

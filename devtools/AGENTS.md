@@ -17,7 +17,7 @@
 ## 运行时结构
 
 - 可执行文件由 `native/main.cpp` 启动：忽略 `SIGPIPE`、初始化 QuickJS 运行时与未处理 Promise 拒绝追踪、注册原生扩展模块、执行内嵌字节码并以 `devtools_get_exit_code()` 退出。业务逻辑不写进 C++。
-- TypeScript 源码在 `ts/`，依赖由 `package.json` + `pnpm-lock.yaml` 经 `PnpmExec`（固定 `pnpm@12.22.0`）安装；构建期用 `NodeExec` + `esbuild` 打包成单文件，再由从 `3rdparty/quickjs-ng` 同源构建的宿主 `qjsc` 编译为字节码（`devtools/build/generated/bytecode/*.c`），与目标 ELF 一起链接。
+- TypeScript 源码在 `ts/`，依赖由 `package.json` + `pnpm-lock.yaml` 经 `PnpmExec`（固定 `pnpm@12.22.0`）安装；构建期用 `NodeExec` + `esbuild` 打包成单文件，再在 CMake 阶段由同源 vcpkg 宿主 `qjsc` 编译为字节码，与目标 ELF 一起链接。
 - 原生扩展只提供 `quickjs-libc` 缺失的最小 OS / C 库原语，均以 `devtools:` 前缀暴露给 `ts/node/*`：
   - `devtools:sys`（`native/sys.cpp`）：非阻塞 TCP/Unix socket 监听与建连、`accept`/`socketError`/`read`/`write`/`shutdown*`、`setNonblock`/`chmod`/`randomBytes`/`isWindows` 与退出码；错误统一抛出带 `.code`（如 `ENOENT`/`EEXIST`/`EPIPE`）、`.errno`、`.syscall` 的 `Error`；
   - `devtools:h2`（`native/h2.cpp`）：nghttp2 的 QuickJS 原生类 `Http2Session`（带 GC finalizer 与幂等 `close()`），负责帧收发、流式 DATA 与 trailers 排队、RFC 9113 §8.1 尾部 `RST_STREAM(NO_ERROR)`；连接调度与协议状态机留在 TS；
@@ -27,10 +27,10 @@
 ## 依赖与协议
 
 - C/C++ 依赖：
-  - `quickjs-ng`（含 `libc`）：来自只读上游子模块 `3rdparty/quickjs-ng`（`v0.18.0`），由 CMake 同时构建宿主 `qjsc` 与目标 `libqjs.a`，保证字节码版本完全一致；
+  - `quickjs-ng`（含 `libc`）：经 `cmake/vcpkg/ports/quickjs-ng/` overlay port（`v0.18.0`）与 `devtools/vcpkg.json` 集成，vcpkg 同源提供宿主 `qjsc` 工具与目标 `libqjs.a`（并命中二进制缓存），保证字节码版本完全一致；
   - `nghttp2`：经 `devtools/vcpkg.json` 由仓库统一的 vcpkg Manifest 集成；不为已有成熟库的能力手写替代实现。
 - 其余通用能力优先复用 npm 生态：`@protobuf-ts/runtime`（由 `@bufbuild/buf` + `@protobuf-ts/plugin` 生成的强类型静态类，含 proto3 JSON）、`@protobufjs/utf8`、`@noble/hashes`（SHA-256/HMAC）、`eventemitter3`、`path-browserify`、`parse-duration`。
-- Protobuf schema 单源来自 `proto/`；`devtools/scripts/gen-proto.mjs`（Gradle 任务 `:devtools:generateProto` / `pnpm run proto`）用 `@bufbuild/buf` + `protoc-gen-ts`（`ts_nocheck,force_disable_services`，配置见 `devtools/buf.gen.yaml`）同时从 `../proto` 与 `3rdparty/gvisor` 提取的 `SandboxOptions` 描述符生成 TypeScript 消息类。业务层直接使用强类型生成类（`Start`、`UpFrame`、`DownFrame`、`SandboxOptions` 等），不再维护手工 snake_case 中转层；仓库没有 `.pb.cc` 生成物，也不使用 vcpkg overlay ports。
+- Protobuf schema 单源来自 `proto/`；`devtools/scripts/gen-proto.mjs`（Gradle 任务 `:devtools:generateProto` / `pnpm run proto`）用 `@bufbuild/buf` + `protoc-gen-ts`（`ts_nocheck,force_disable_services`，配置见 `devtools/buf.gen.yaml`）同时从 `../proto` 与 `3rdparty/gvisor` 提取的 `SandboxOptions` 描述符生成 TypeScript 消息类。业务层直接使用强类型生成类（`Start`、`UpFrame`、`DownFrame`、`SandboxOptions` 等），不再维护手工 snake_case 中转层；仓库没有 `.pb.cc` 生成物。
 - `RunscEdge.Attach` 是 h2c 上的 gRPC 双向流：`native/h2.cpp` 只做 nghttp2 绑定，分帧、鉴权、状态机与重连在 `ts/grpc.ts`、`ts/session.ts`；会话结束先由 `stream.finish(status)` 刷出 trailers 再触发会话释放与服务端优雅关闭。`adb reverse` 与 `adb forward` 均由 `finally` 统一清理。
 
 ## 质量与测试

@@ -8,7 +8,6 @@ import com.github.rosetta.gradle.PnpmExec
 import com.github.rosetta.gradle.PrepareCosmocc
 import java.util.Locale
 import org.gradle.api.tasks.PathSensitivity
-import org.gradle.api.tasks.TaskProvider
 
 plugins {
     id("rosetta.android.library")
@@ -27,7 +26,6 @@ val pnpmPackage = "pnpm@12.22.0"
 
 val hostOs = providers.systemProperty("os.name").get().lowercase(Locale.ROOT)
 val isWindows = hostOs.contains("windows")
-val qjscExe = if (isWindows) "qjsc.exe" else "qjsc"
 
 val cosmoccDist = configurations.dependencyScope("cosmoccDist")
 val cosmoccArchive = configurations.resolvable("cosmoccArchive") {
@@ -136,59 +134,6 @@ fun registerBundle(taskName: String, name: String, entry: String) =
 val bundleMain = registerBundle("bundleMain", "main", "ts/main.ts")
 val bundleTests = registerBundle("bundleTests", "tests", "tests/run.ts")
 
-val quickjsDir = repository.dir("3rdparty/quickjs-ng")
-val quickjsSources = fileTree(quickjsDir) {
-    include("CMakeLists.txt", "*.c", "*.h", "gen/*.c")
-}
-
-val buildHostQjsc = tasks.register<CMakeBuild>("buildHostQjsc") {
-    group = "build"
-    description = "Build the host qjsc bytecode compiler from 3rdparty/quickjs-ng."
-    sourceDirectory.set(quickjsDir)
-    buildDirectory.set(layout.buildDirectory.dir("cmake/host-quickjs"))
-    definitions.put("CMAKE_BUILD_TYPE", "Release")
-    definitions.put("QJS_BUILD_LIBC", "ON")
-    definitions.put("QJS_ENABLE_INSTALL", "OFF")
-    targets.add("qjsc")
-    inputs.files(quickjsSources).withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.file(layout.buildDirectory.file("cmake/host-quickjs/$qjscExe"))
-}
-
-fun registerBytecode(taskName: String, name: String, bundle: TaskProvider<NodeExec>) =
-    tasks.register<Exec>(taskName) {
-        group = "build"
-        description = "Compile the $name bundle into a QuickJS bytecode C array."
-        dependsOn(bundle, buildHostQjsc)
-        val qjsc = layout.buildDirectory.file("cmake/host-quickjs/$qjscExe")
-        val input = bundle.map { it.outputs.files.singleFile }
-        val output = layout.buildDirectory.file("generated/bytecode/$name.c")
-        inputs.file(input).withPathSensitivity(PathSensitivity.NONE)
-        inputs.file(qjsc).withPathSensitivity(PathSensitivity.NONE)
-        outputs.file(output)
-        doFirst {
-            output.get().asFile.parentFile.mkdirs()
-            commandLine(
-                qjsc.get().asFile.absolutePath,
-                "-m",
-                "-s",
-                "-M",
-                "devtools:sys",
-                "-M",
-                "devtools:h2",
-                "-M",
-                "devtools:npipe",
-                "-N",
-                if (name == "main") "devtools_bundle" else "devtools_test_bundle",
-                "-o",
-                output.get().asFile.absolutePath,
-                input.get().absolutePath,
-            )
-        }
-    }
-
-val compileBytecode = registerBytecode("bytecodeMain", "main", bundleMain)
-val compileTestBytecode = registerBytecode("bytecodeTests", "tests", bundleTests)
-
 val devtoolsNativeSources = fileTree(layout.projectDirectory) {
     include("native/**/*.h", "native/**/*.c", "native/**/*.cpp")
 }
@@ -197,32 +142,31 @@ fun registerArchBuild(taskName: String, arch: String, triplet: String) =
     tasks.register<CMakeBuild>(taskName) {
         group = "build"
         description = "Build the devtools APE ELF and its host test runner for $arch."
-        dependsOn(compileBytecode, compileTestBytecode)
+        dependsOn(bundleMain, bundleTests)
         sourceDirectory.set(layout.projectDirectory)
         buildDirectory.set(layout.buildDirectory.dir("cmake/$arch"))
         toolchainFile.set(repository.file("cmake/vcpkg/toolchains/cosmo-$arch.cmake"))
         vcpkgStamp.from(vcpkgRootStamp)
         vcpkgTriplet.set(triplet)
         vcpkgOverlayTriplets.set(repository.dir("cmake/vcpkg/triplets"))
+        vcpkgOverlayPorts.set(repository.dir("cmake/vcpkg/ports"))
         cosmoccStamp.set(prepareCosmocc.flatMap { it.stampFile })
         definitions.put("CMAKE_BUILD_TYPE", "MinSizeRel")
-        definitions.put("DEVTOOLS_QUICKJS_DIR", quickjsDir.asFile.absolutePath)
         definitions.put(
-            "DEVTOOLS_BUNDLE_SOURCE",
-            compileBytecode.map { it.outputs.files.singleFile.absolutePath },
+            "DEVTOOLS_BUNDLE_JS",
+            bundleMain.map { it.outputs.files.singleFile.absolutePath },
         )
         definitions.put(
-            "DEVTOOLS_TEST_BUNDLE_SOURCE",
-            compileTestBytecode.map { it.outputs.files.singleFile.absolutePath },
+            "DEVTOOLS_TEST_BUNDLE_JS",
+            bundleTests.map { it.outputs.files.singleFile.absolutePath },
         )
         targets.addAll("devtools_bin", "devtools_tests")
         inputs.files(
-            // definitions 里只放了字节码文件路径；必须把内容也声明成输入，否则改动 TS
+            // definitions 里只放了 JS bundle 路径；必须把内容也声明成输入，否则改动 TS
             // 后 CMake 任务仍是 UP-TO-DATE，链接进 APE 的还是旧字节码。
-            layout.buildDirectory.file("generated/bytecode/main.c"),
-            layout.buildDirectory.file("generated/bytecode/tests.c"),
+            layout.buildDirectory.file("ts/main.js"),
+            layout.buildDirectory.file("ts/tests.js"),
             devtoolsNativeSources,
-            quickjsSources,
             layout.projectDirectory.file("CMakeLists.txt"),
             layout.projectDirectory.file("vcpkg.json"),
             repository.dir("cmake/vcpkg/toolchains").asFileTree,

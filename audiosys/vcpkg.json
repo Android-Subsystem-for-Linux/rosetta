@@ -2,12 +2,10 @@
   "name": "rosetta-audio",
   "version": "0.1.0",
   "dependencies": [
-    "gettext-libintl",
-    "libltdl",
     {
       "name": "libsndfile",
       "default-features": false
     },
-    "speexdsp"
+    "pulseaudio"
   ]
 }

@@ -45,7 +45,7 @@ flowchart TB
 | `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，`:devtools` 生成 TypeScript 代码，见 [Protobuf 生成](../development/protobuf.md) |
 | `winsys/` | Rust + C/C++ | 可选的 Linux 客体窗口库与 Android 宿主渲染库，不在 APK 的依赖链上，见 [winsys](../graphics/winsys.md) |
 | `toolchains/` | Kotlin（Gradle） | 约定插件与任务类型：每类构建（Go、Cargo、CMake、pnpm、vcpkg、cosmocc/APE、clang-format、资源打包）只有一份实现，见[构建](../development/building.md#构建脚本的组织) |
-| `cmake/vcpkg/` | CMake | 仓库统一的 vcpkg triplets（`x64-cosmo`、`arm64-cosmo`、`arm64-android-api26`）与工具链，服务未 fork 的 C/C++ 依赖 |
+| `cmake/vcpkg/` | CMake | 仓库统一的 vcpkg triplets（`x64-cosmo`、`arm64-cosmo`、`arm64-android-api26`）、工具链与 overlay ports（`pulseaudio`、`quickjs-ng`），服务未 fork 的 C/C++ 依赖 |
 | `3rdparty/` | — | 打过补丁的 fork 与非库源码树子模块，见[第三方依赖](../development/third-party.md) |
 | `tools/`、`tests/` | Go、C、汇编 | 开发与设备测试工具（`./gradlew device` 的实现、生成器、lint 版本固定）和测试输入，不进入产品 |
 

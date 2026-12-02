@@ -135,7 +135,7 @@ pub fn write_link_state(out: &Path, prepared: &Prepared) -> Result<()> {
             after.push(option);
         }
     }
-    // 解释器与 RPATH 只由 xta64-build 链接后的 patchelf 写入，链接期不再重复给出。
+    // 解释器槽位与 RPATH 由 xta64-build 在链接与 ELF 修补阶段统一写入，构建脚本不再重复给出。
     // 每次构建脚本运行各有自己的 OUT_DIR；xta64-build 从 Cargo 的构建消息取得它，
     // 链接时用的设置与静态库因此总是同一次运行的产物。
     let state = out.join(LINK_STATE);
@@ -166,10 +166,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         let destination = to.join(&name);
         let file_type = entry.file_type()?;
         if file_type.is_symlink() {
-            let target = fs::read_link(&path)?;
-            let _ = fs::remove_file(&destination);
-            std::os::unix::fs::symlink(&target, &destination)
-                .with_context(|| format!("复制符号链接 {}", path.display()))?;
+            copy_symlink(&path, &destination)?;
         } else if file_type.is_dir() {
             copy_tree(&path, &destination)?;
         } else if file_type.is_file() {
@@ -177,6 +174,34 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
             fs::set_permissions(&destination, fs::metadata(&path)?.permissions())?;
         } else {
             bail!("Box64 源码中出现非普通文件: {}", path.display());
+        }
+    }
+    Ok(())
+}
+
+fn copy_symlink(source: &Path, destination: &Path) -> Result<()> {
+    let target = fs::read_link(source)?;
+    let _ = fs::remove_file(destination);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, destination)
+            .with_context(|| format!("复制符号链接 {}", source.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let resolved = if target.is_absolute() {
+            target
+        } else {
+            source
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(target)
+        };
+        if resolved.is_dir() {
+            copy_tree(&resolved, destination)?;
+        } else {
+            fs::copy(&resolved, destination)
+                .with_context(|| format!("复制符号链接目标 {}", source.display()))?;
         }
     }
     Ok(())

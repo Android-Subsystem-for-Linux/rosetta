@@ -1,14 +1,13 @@
 package com.github.rosetta.gradle
 
-import java.io.File
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.Internal
 
 /**
- * Runs an external tool with the toolchain's PATH. Subclasses pick the executable and its
- * environment from the toolchain when the task runs, so configuring a build resolves no tool.
+ * Runs an external tool with a toolchain-managed PATH. Subclasses pick the executable, tool
+ * directories and environment when the task runs, so configuring a build resolves no tool.
  */
 abstract class ToolExec : Exec() {
     @get:Internal
@@ -22,15 +21,17 @@ abstract class ToolExec : Exec() {
         Toolchain.attach(this, toolchain)
     }
 
+    protected open fun toolDirectories(toolchain: Toolchain): List<String> = emptyList()
+
     protected open fun prepare(toolchain: Toolchain) {}
 
     override fun exec() {
         val tools = toolchain.get()
+        prepare(tools)
         environment(
             "PATH",
-            (searchDirectories.get() + tools.searchPath).joinToString(File.pathSeparator),
+            tools.pathWith(searchDirectories.get() + toolDirectories(tools)),
         )
-        prepare(tools)
         super.exec()
     }
 }

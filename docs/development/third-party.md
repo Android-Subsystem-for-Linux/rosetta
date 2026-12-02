@@ -8,34 +8,35 @@ Android 输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-
 
 ## Android 音频发布材料
 
-宿主 APK 在 `assets/licenses/audio/` 提供音频实现的授权文本、作者声明和 fork 修改说明。对应版本由 Cargo 锁、PulseAudio 子模块、vcpkg 基线和 NDK 版本固定。
+宿主 APK 在 `assets/licenses/audio/` 提供音频实现的授权文本、作者声明和 fork 修改说明。对应版本由 Cargo 锁、PulseAudio overlay port、vcpkg 基线和 NDK 版本固定。
 
 | 链接组件 | 宿主授权文件的来源 |
 |---|---|
 | oboe、oboe-sys、Google Oboe | Apache-2.0 正文（Oboe 的 `LICENSE`）、原作者署名以及组织 fork 的修改说明。[Oboe 许可证](https://github.com/google/oboe/blob/1.11.2/LICENSE) |
-| PulseAudio 17.0 | 上游 `LICENSE`、`LGPL`、`src/pulsecore/filter/LICENSE.WEBKIT` 及 `src/pulsecore/g711.c` 开头的 Sun 声明。当前宿主构建使用 simple 数据库、Speex 重采样器。[上游许可说明](https://github.com/pulseaudio/pulseaudio/blob/v17.0/LICENSE) |
-| libltdl、gettext-libintl、libiconv、libsndfile、speexdsp | vcpkg 安装目录中各包的 `share/<包名>/copyright`。libsndfile 的实际链接还包含 Apple ALAC、GSM 06.10 和 Sun G.72x，分别收集其源码的 `src/ALAC/LICENSE`、`src/GSM610/COPYRIGHT` 和 `src/G72x/g72x.c` 开头的声明。[libsndfile 源码说明](https://github.com/libsndfile/libsndfile/blob/1.2.2/README) |
-| 静态 C++ 运行时、Rust 运行时依赖 | NDK `NOTICE.toolchain` 中 libc++、libc++abi 等实际链接运行时的声明；`Rust-runtime.txt` 按 Cargo 的 Android 目标依赖记录 `uniffi`（MPL-2.0）与 `num-traits`、`libc`、`bytes`、`once_cell`、`anyhow`、`libloading`、`backtrace` 及其 DWARF、对象文件和解压依赖的署名与许可正文。[LLVM 许可证](https://llvm.org/LICENSE.txt) |
+| PulseAudio 17.0 | 上游 `LICENSE`、`LGPL`、`src/pulsecore/filter/LICENSE.WEBKIT` 及 `src/pulsecore/g711.c` 开头的 Sun 声明。由 `cmake/vcpkg/ports/pulseaudio/` 经 vcpkg 下载固定 `v17.0` 归档构建，使用 simple 数据库、Speex 重采样器，禁用 NLS 与动态模块装载，内置纯 C Bionic API 26–32 兼容层。[上游许可说明](https://github.com/pulseaudio/pulseaudio/blob/v17.0/LICENSE) |
+| libsndfile、speexdsp | vcpkg 安装目录中各包的 `share/<包名>/copyright`。libsndfile 的实际链接还包含 Apple ALAC、GSM 06.10 和 Sun G.72x，分别收集其源码的 `src/ALAC/LICENSE`、`src/GSM610/COPYRIGHT` 和 `src/G72x/g72x.c` 开头的声明。[libsndfile 源码说明](https://github.com/libsndfile/libsndfile/blob/1.2.2/README) |
+| 静态 C++ 运行时、Rust 运行时依赖 | NDK `NOTICE.toolchain` 中 libc++、libc++abi 等实际链接运行时的声明；`Rust-runtime.txt` 按 Cargo 的 Android 目标依赖记录 `uniffi`（MPL-2.0）与 `num-traits`、`libc`、`bytes`、`once_cell`、`anyhow`、`static_assertions` 的署名与许可正文。[LLVM 许可证](https://llvm.org/LICENSE.txt) |
 
-分发 GPL/LGPL 组件时，同时提供与该 APK 对应的源码、固定依赖、补丁及构建材料，使接收方可以重建并重新链接静态 LGPL 依赖。Guest 配置模板使用发行版提供的标准客户端与插件，客户端二进制及其许可随 Guest 镜像分发。[LGPL 2.1 正文](../../3rdparty/pulseaudio/LGPL)
+分发 GPL/LGPL 组件时，同时提供与该 APK 对应的源码、固定依赖、补丁及构建材料，使接收方可以重建并重新链接静态 LGPL 依赖。Guest 配置模板使用发行版提供的标准客户端与插件，客户端二进制及其许可随 Guest 镜像分发。[LGPL 2.1 正文](https://github.com/pulseaudio/pulseaudio/blob/v17.0/LGPL)
 
 ## vcpkg（未 fork 的 C/C++ 库）
 
-根任务 `:prepareVcpkg` 按固定 commit（声明于 `gradle/libs.versions.toml`）与 SHA-256 缓存 vcpkg 注册表归档，并调用归档自带的官方 `bootstrap-vcpkg` 脚本按其上游内置的 `vcpkg-tool-metadata.txt` 校验并缓存 `vcpkg` 可执行文件（可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 triplets（`x64-cosmo`、`arm64-cosmo`、`arm64-android-api26`）与工具链位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
+根任务 `:prepareVcpkg` 按固定 commit（声明于 `gradle/libs.versions.toml`）与 SHA-256 缓存 vcpkg 注册表归档，并调用归档自带的官方 `bootstrap-vcpkg` 脚本按其上游内置的 `vcpkg-tool-metadata.txt` 校验并缓存 `vcpkg` 可执行文件（可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 triplets（`x64-cosmo`、`arm64-cosmo`、`arm64-android-api26`）、工具链与 overlay ports（`cmake/vcpkg/ports/pulseaudio`、`cmake/vcpkg/ports/quickjs-ng`）位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
 
-devtools 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobuf-ts` 的静态消息类处理，`devtools/scripts/gen-proto.mjs`（任务 `:devtools:generateProto`）通过 npm 锁定的 `@bufbuild/buf` 与 `@protobuf-ts/plugin`（`protoc-gen-ts`）从 `proto/` 与 `3rdparty/gvisor` 提取出的 `SandboxOptions` 描述符生成 TypeScript 代码。QuickJS-NG 因 vcpkg 端口滞后在 `0.16.2`（存在多 fd `poll()` 派发缺陷，上游已在 `v0.18.0` 修复），改为只读上游子模块 `3rdparty/quickjs-ng` 同源构建宿主 `qjsc` 与目标 `libqjs.a`。仓库不使用 overlay ports。
+`audiosys` 通过 `cmake/vcpkg/ports/pulseaudio/` overlay port 构建嵌入式 PulseAudio 17.0 服务端核心与 Native Protocol 库：上游 vcpkg 端口仅构建桌面客户端并排除 Android，本仓库的 overlay port 在固定 `v17.0` 归档上禁用 NLS（移除 `gettext-libintl`/`libiconv`）和动态模块加载（移除 `libltdl` 与全部 GNU Autotools 宿主依赖）、嵌入 Bionic API 26–32 兼容层、通过 vcpkg 自带的 `vcpkg-tool-meson` 与宿主 `pkgconf` 端口构建并自动命中二进制缓存。
+
+devtools 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobuf-ts` 的静态消息类处理，`devtools/scripts/gen-proto.mjs`（任务 `:devtools:generateProto`）通过 npm 锁定的 `@bufbuild/buf` 与 `@protobuf-ts/plugin`（`protoc-gen-ts`）从 `proto/` 与 `3rdparty/gvisor` 提取出的 `SandboxOptions` 描述符生成 TypeScript 代码。QuickJS-NG 因上游 vcpkg 端口滞后在 `0.16.2`（存在多 fd `poll()` 派发缺陷，上游已在 `v0.18.0` 修复），通过 `cmake/vcpkg/ports/quickjs-ng/` overlay port 升级至固定 `v0.18.0`，由 vcpkg 同源提供宿主 `qjsc` 与目标 `libqjs.a` 并命中二进制缓存。
 
 | 模块 Manifest | 依赖库 | 用途 |
 |---|---|---|
-| `audiosys/vcpkg.json` | `gettext-libintl`、`libltdl`、`libsndfile`、`speexdsp` | arm64 API 26 宿主 PulseAudio 的本地化、模块加载支持、采样文件解析和重采样。依赖静态链接到宿主库 |
+| `audiosys/vcpkg.json` | `pulseaudio`（overlay port）、`libsndfile`（关闭默认编解码特性）、`speexdsp` | arm64 API 26 宿主嵌入式 PulseAudio 核心与 Native Protocol，以及采样文件解析与重采样；`libsndfile`/`speexdsp` 静态链接进宿主音频库 |
 | `winsys/vcpkg.json` | `vulkan-headers` | 编译 MobileGlues 所需的 Vulkan 头文件 |
-| `devtools/vcpkg.json` | `nghttp2` | `:devtools` Fat APE 的 HTTP/2 帧引擎；协议、加密、路径、事件与 CLI 解析由 TypeScript 层的 pnpm 依赖承担 |
+| `devtools/vcpkg.json` | `nghttp2`、`quickjs-ng`（overlay port `v0.18.0`，含 `libc` 与宿主 `qjsc`） | `:devtools` Fat APE 的 HTTP/2 帧引擎与 QuickJS 运行时/字节码编译器；协议、加密、路径、事件与 CLI 解析由 TypeScript 层的 pnpm 依赖承担 |
 
 ## 子模块
 
 | 子模块 | 上游 | 来源 | 基线 | 用途 | 补丁 |
 |---|---|---|---|---|---|
-| `pulseaudio` | pulseaudio/pulseaudio | 原版 | `v17.0` | 宿主嵌入式 PulseAudio Core 和 Native Protocol。vcpkg 的 PulseAudio 端口只构建客户端并排除 Android，audiosys 使用上游 Meson 构建服务端库 | `audiosys/pulse/` 通过 NDK 头生成动态绑定，按系统版本复用 Bionic。API 26–32 使用 `backtrace` 和 `libc::dladdr` 提供符号化回溯。C 入口声明由 cbindgen 生成 |
 | `gvisor` | gvisor/gvisor | fork | `go` 分支上 `release-20261109.0` 的合并点 | Sentry 用户态内核 | [gVisor 分支](../gvisor/fork.md#补丁系列) |
 | `moby` | moby/moby | fork | `docker-v29.10.0` | 进程内 dockerd 与 containerd | [moby 补丁](../engine/fork.md#moby-补丁系列) |
 | `buildkit` | moby/buildkit | fork | `v0.35.0` | `docker build` | [buildkit 补丁](../engine/fork.md#buildkit-补丁系列) |
@@ -47,7 +48,6 @@ devtools 不使用 protobuf C++ 运行时：协议在 TypeScript 侧由 `protobu
 | `corrosion` | corrosion-rs/corrosion | 原版 | `v0.6` | shim 的 CMake ↔ Cargo 集成 | — |
 | `tini` | krallin/tini | 原版 | `v0.19.0` | 静态构建 `docker-init` | — |
 | `gfxstream` | google/gfxstream | 原版 | `5c921810` | winsys 的 GLES 客户端与 Android 渲染库 | — |
-| `quickjs-ng` | quickjs-ng/quickjs | 原版 | `v0.18.0` | `:devtools` 的 QuickJS 运行时与宿主 `qjsc` 字节码编译器 | — |
 
 MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 

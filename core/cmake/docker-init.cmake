@@ -4,6 +4,7 @@
 # -Bsymbolic-functions 与 --no-export-dynamic，链接规则改用静态 RELRO + strip。
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
-set(CMAKE_C_COMPILER zig cc -target aarch64-linux-musl)
+find_program(ZIG_EXECUTABLE NAMES zig REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+set(CMAKE_C_COMPILER "${ZIG_EXECUTABLE}" cc -target aarch64-linux-musl)
 set(CMAKE_C_FLAGS_INIT "-include libgen.h -Wno-strict-prototypes")
 set(CMAKE_C_LINK_EXECUTABLE "<CMAKE_C_COMPILER> <FLAGS> -static -s -Wl,-z,relro <OBJECTS> -o <TARGET> <LINK_LIBRARIES>")

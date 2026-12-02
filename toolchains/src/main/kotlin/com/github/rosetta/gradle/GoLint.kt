@@ -51,7 +51,8 @@ abstract class GoLint : DefaultTask() {
     @TaskAction
     fun lint() {
         val tools = toolchain.get()
-        val gofmt = File(tools.go).resolveSibling("gofmt").absolutePath
+        val gofmtName = if (File.separatorChar == '\\') "gofmt.exe" else "gofmt"
+        val gofmt = File(tools.go).resolveSibling(gofmtName).absolutePath
         val unformatted = ByteArrayOutputStream()
         execOperations.exec {
             commandLine(listOf(gofmt, "-l") + sources.files.map { it.absolutePath }.sorted())
@@ -77,10 +78,8 @@ abstract class GoLint : DefaultTask() {
     private fun lint(tools: Toolchain, target: Map<String, String>, command: List<String>) {
         execOperations.exec {
             workingDir(moduleDirectory)
-            environment(
-                "PATH",
-                (searchDirectories.get() + tools.searchPath).joinToString(File.pathSeparator),
-            )
+            environment.remove("GOROOT")
+            environment("PATH", tools.pathWith(searchDirectories.get() + File(tools.go).parent))
             environment("GOFLAGS", "-buildvcs=false")
             environment(target)
             commandLine(command)

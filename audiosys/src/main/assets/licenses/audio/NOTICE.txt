@@ -17,16 +17,15 @@ PulseAudio upstream license information, the LGPL and the WebKit filter
 notice are distributed here. PulseAudio-G711.txt contains the Sun notice.
 https://www.freedesktop.org/wiki/Software/PulseAudio/
 
-The accompanying gettext-libintl, libiconv, libltdl, libsndfile and speexdsp
-copyright files come from the vcpkg packages linked into the native audio
-libraries. libsndfile also contains components from Apple (ALAC, Apache-2.0),
-Jutta Degener and Carsten Bormann (GSM 06.10), and Sun Microsystems (G.72x).
-See the corresponding libsndfile notices and Apache-2.0.txt.
+The accompanying libsndfile and speexdsp copyright files come from the vcpkg
+packages linked into the native audio libraries. libsndfile also contains
+components from Apple (ALAC, Apache-2.0), Jutta Degener and Carsten Bormann
+(GSM 06.10), and Sun Microsystems (G.72x). See the corresponding libsndfile
+notices and Apache-2.0.txt.
 
 NDK-LLVM-runtime.txt contains the common LLVM license and the component
 notices for compiler-rt, libc++ and libc++abi from Android NDK r30's
 NOTICE.toolchain. Rust-runtime.txt lists the Rust libraries linked by the
-audio module and the Bionic backtrace and dynamic loading support, with
-their author attributions and applicable MIT, ISC and 0BSD terms.
-The repository pins exact versions in Cargo.lock, the PulseAudio submodule,
-the vcpkg manifest and the NDK version setting.
+audio module, with their author attributions and applicable MIT and MPL-2.0
+terms. The repository pins exact versions in Cargo.lock, the PulseAudio
+overlay port, the vcpkg manifest and the NDK version setting.

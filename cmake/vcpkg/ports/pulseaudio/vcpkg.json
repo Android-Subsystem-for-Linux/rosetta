@@ -1,0 +1,23 @@
+{
+  "name": "pulseaudio",
+  "version": "17.0",
+  "description": "PulseAudio embedded server core and native protocol libraries for Android.",
+  "homepage": "https://www.freedesktop.org/wiki/Software/PulseAudio/",
+  "license": "LGPL-2.1-or-later",
+  "supports": "android",
+  "dependencies": [
+    {
+      "name": "libsndfile",
+      "default-features": false
+    },
+    "speexdsp",
+    {
+      "name": "pkgconf",
+      "host": true
+    },
+    {
+      "name": "vcpkg-tool-meson",
+      "host": true
+    }
+  ]
+}

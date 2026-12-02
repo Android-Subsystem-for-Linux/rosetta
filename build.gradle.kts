@@ -98,7 +98,7 @@ val rustChecks = listOf(
         "clippyTools",
         "Clippy for the workspace tools.",
         "clippy", "--workspace",
-        "--exclude", "rosetta-audio", "--exclude", "rosetta-pulse-bionic",
+        "--exclude", "rosetta-audio",
         "--exclude", "shim", "--exclude", "xta64",
         "--exclude", "winsys", "--exclude", "winsys-platform", "--exclude", "winsys-window",
         *clippy.toTypedArray(),
@@ -141,8 +141,15 @@ tasks.register<GoExec>("device") {
     args("run", ".")
     doFirst {
         val tools = toolchain.get()
+        searchDirectories.addAll(
+            File(tools.cargo).parent,
+            File(tools.zig).parent,
+            tools.cmake.parent,
+        )
         environment(tools.androidCargoEnvironment)
         environment("ANDROID_NDK_BIN", tools.ndkBin.absolutePath)
+        environment("LIBCLANG_PATH", tools.ndkLibClangDir.absolutePath)
+        environment("XTA64_ZIG", tools.zig)
         environment("GO", tools.go)
     }
 }

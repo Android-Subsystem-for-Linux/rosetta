@@ -23,9 +23,8 @@ type command struct {
 }
 
 var commands = map[string]command{
-	"audio-oboe":   {"the Android Oboe output tests", audioTests("rosetta-audio")},
-	"audio-bionic": {"the Android Bionic PulseAudio runtime tests", audioTests("rosetta-pulse-bionic")},
-	"shim":         {"shim library tests on the device", runShim},
+	"audio-oboe": {"the Android Oboe output tests", audioTests("rosetta-audio")},
+	"shim":       {"shim library tests on the device", runShim},
 	"hosted":       {"an ordinary rootfs program through Go Sentry and the shim executor", runHosted},
 	"queue":        {"the Go context queue against the Rust queue peer", runQueue},
 	"syscall":      {"the Go syscall thread against the Rust syscall peer", runSyscall},

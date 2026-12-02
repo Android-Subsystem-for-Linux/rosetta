@@ -39,27 +39,26 @@ val buildAudio = tasks.register<CMakeBuild>("buildAudio") {
     sourceDirectory.set(layout.projectDirectory)
     buildDirectory.set(nativeDir)
     android.set(true)
+    rust.set(true)
     vcpkgStamp.from(vcpkgRootStamp)
     vcpkgTriplet.set(triplet)
     vcpkgOverlayTriplets.set(repository.dir("cmake/vcpkg/triplets"))
+    vcpkgOverlayPorts.set(repository.dir("cmake/vcpkg/ports"))
     definitions.put("CMAKE_BUILD_TYPE", "Release")
     definitions.put("PULSE_ANDROID_API", providers.gradleProperty("androidMinSdk"))
     targets.add("audio_jni")
     inputs.files("Cargo.toml", "build.rs", "CMakeLists.txt", "uniffi.toml", "vcpkg.json")
-    inputs.files(fileTree("src") { include("**/*.rs") })
-    inputs.dir("pulse")
+    inputs.files(fileTree("src") { include("**/*.rs", "**/*.h") })
     inputs.files(repository.file("Cargo.toml"), repository.file("Cargo.lock"))
     inputs.files(repository.file("rust-toolchain.toml"), repository.file(".cargo/config.toml"))
-    for (dependency in listOf("pulseaudio", "corrosion")) {
-        inputs.files(repository.dir("3rdparty/$dependency").asFileTree.matching { exclude(".git") })
-            .withPathSensitivity(PathSensitivity.RELATIVE)
-    }
+    inputs.files(repository.dir("3rdparty/corrosion").asFileTree.matching { exclude(".git") })
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("ndkVersion", providers.gradleProperty("ndkVersion"))
     inputs.property("minSdk", providers.gradleProperty("androidMinSdk"))
     inputs.property("cmakeVersion", providers.gradleProperty("cmakeVersion"))
     outputs.dir(nativeDir.map { it.dir("jni") })
     outputs.dir(nativeDir.map { it.dir("uniffi") })
-    outputs.file(nativeDir.map { it.file("pulse/meson/config.h") })
+    outputs.file(nativeDir.map { it.file("vcpkg_installed/$triplet/include/pulseaudio/config.h") })
 }
 
 androidComponents.onVariants { variant ->
@@ -85,14 +84,21 @@ androidComponents.onVariants { variant ->
         dependsOn(buildAudio)
         into("licenses/audio") {
             from(repository.file("LICENSE")) { rename { "Rosetta-GPL-3.0.txt" } }
-            val pulse = repository.dir("3rdparty/pulseaudio")
-            from(pulse.file("LICENSE")) { rename { "PulseAudio-LICENSE.txt" } }
-            from(pulse.file("LGPL")) { rename { "PulseAudio-LGPL.txt" } }
-            from(pulse.file("src/pulsecore/filter/LICENSE.WEBKIT")) {
-                rename { "PulseAudio-WebKit.txt" }
+            val pulseNotices = listOf(
+                "PulseAudio-LICENSE.txt",
+                "PulseAudio-LGPL.txt",
+                "PulseAudio-WebKit.txt",
+            )
+            for (file in pulseNotices) {
+                val notice = nativeDir.map {
+                    it.file("vcpkg_installed/$triplet/share/pulseaudio/$file")
+                }
+                val prop = "pulse_${file.replace('-', '_').replace('.', '_')}"
+                inputs.file(notice).withPropertyName(prop)
+                from(notice)
             }
         }
-        for (port in listOf("gettext-libintl", "libiconv", "libltdl", "libsndfile", "speexdsp")) {
+        for (port in listOf("libsndfile", "speexdsp")) {
             val notice = nativeDir.map {
                 it.file("vcpkg_installed/$triplet/share/$port/copyright")
             }
@@ -116,15 +122,13 @@ val clippy = tasks.register<CargoExec>("clippy") {
     android.set(true)
     args(
         "clippy", "--locked", "--target", "aarch64-linux-android",
-        "--package", "rosetta-audio", "--package", "rosetta-pulse-bionic",
+        "--package", "rosetta-audio",
         "--features", "pulse-server", "--all-targets",
         "--", "-D", "warnings",
     )
     doFirst {
         val build = nativeDir.get().asFile
-        environment("PULSE_SOURCE", repository.dir("3rdparty/pulseaudio").asFile)
-        environment("PULSE_BUILD", build.resolve("pulse/meson"))
-        environment("PULSE_DEPENDENCIES", build.resolve("vcpkg_installed/$triplet"))
+        environment("PULSE_INSTALLED", build.resolve("vcpkg_installed/$triplet"))
         environment("PULSE_NDK_TOOLCHAIN", toolchain.get().ndkBin.parentFile)
         environment("PULSE_ANDROID_API", providers.gradleProperty("androidMinSdk").get())
     }

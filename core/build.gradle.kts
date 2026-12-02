@@ -172,6 +172,7 @@ val buildTini = tasks.register<CMakeBuild>("buildTini") {
     sourceDirectory.set(tini)
     buildDirectory.set(layout.buildDirectory.dir("tini"))
     toolchainFile.set(layout.projectDirectory.file("cmake/docker-init.cmake"))
+    zig.set(true)
     definitions.put("CMAKE_BUILD_TYPE", "Release")
     // 上游声明 cmake_minimum_required(2.8.0)，弃用提示与本构建无关。
     configureArguments.addAll("-Wno-dev", "-Wno-deprecated")

@@ -1,5 +1,5 @@
 // QuickJS-NG 内建模块、devtools 原生扩展与 Web/Node 全局类型声明。
-// 所有原生签名与 native/*.cpp 及 quickjs-ng 0.16.2 的真实返回值严格对应。
+// 所有原生签名与 native/*.cpp 及 quickjs-ng 0.18.0 的真实返回值严格对应。
 
 declare module "devtools:sys" {
   export interface ListenTcpResult {

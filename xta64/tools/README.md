@@ -2,7 +2,7 @@
 
 设计见 [xta64 与跨 ISA 调用](../../docs/x64/xta64.md)。xta64 是顶层 Rust crate，与 shim 同属根 Cargo workspace；Box64 兼容层由 Box64 自己的 CMakeLists 构建，Rust 构建驱动 [xta64-build](xta64-build) 负责复制只读源码、生成绑定和最终链接。设备命令统一经 `./gradlew device --args=...` 运行，通用参数与规则见 [shim/tools](../../shim/tools/README.md)；设备规则（串行、不在容器或 baseline 运行时实验）见[测试](../../docs/testing/overview.md)。
 
-产品构建里由 `:xta64:payload` 构建 `boot`，`:sysroot:payload` 提供公共 AArch64 glibc 闭包，`:core:stageRuntimeAssets` 把两者分别放到 `core/assets/files/mnt/xta64/` 与 `core/assets/files/mnt/sysroot/`，`qualityCheck` 的 `:xta64:clippy` 检查同一 crate。需要 CMake/Ninja、Zig（CI 固定 0.16.0）、patchelf 与 libclang（bindgen）。`boot` 由 Rust 静态库（`loader` feature）与 Box64 的 `mainobj` 按 Box64 CMakeLists 导出的链接设置经 Zig 的 clang 驱动链接；Box64 的 C `main` 保持为进程入口，链接后写入 guest 动态链接器与 RPATH。`xta64_floating_test` 是普通 Rust bin，只链接转换函数并使用普通 A64 Linux 解释器。
+产品构建里由 `:xta64:payload` 构建 `boot`，`:sysroot:payload` 提供公共 AArch64 glibc 闭包，`:core:stageRuntimeAssets` 把两者分别放到 `core/assets/files/mnt/xta64/` 与 `core/assets/files/mnt/sysroot/`，`qualityCheck` 的 `:xta64:clippy` 检查同一 crate。所需 CMake/Ninja、libclang（随 NDK 提供）与 Zig 0.16.0（优先本机，否则由工具链自动缓存）均由 Gradle 提供，不再依赖宿主 `patchelf`。`boot` 由 Rust 静态库（`loader` feature）与 Box64 的 `mainobj` 按 Box64 CMakeLists 导出的链接设置经 Zig 的 clang 驱动链接；Box64 的 C `main` 保持为进程入口，链接后由 `xta64-build` 就地写入 guest 动态链接器与 `DT_RPATH`。`xta64_floating_test` 是普通 Rust bin，只链接转换函数并使用普通 A64 Linux 解释器。
 
 | 命令 | 内容 |
 |---|---|

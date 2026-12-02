@@ -1,5 +1,6 @@
 package com.github.rosetta.gradle
 
+import java.io.File
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
@@ -29,8 +30,12 @@ abstract class GomobileBind : ToolExec() {
         outputs.upToDateWhen { false }
     }
 
+    override fun toolDirectories(toolchain: Toolchain): List<String> =
+        listOf(File(toolchain.go).parent)
+
     override fun prepare(toolchain: Toolchain) {
         executable = gomobile.get()
+        environment.remove("GOROOT")
         environment("ANDROID_NDK_HOME", toolchain.ndk.absolutePath)
         // gomobile 生成 Android 绑定时沿用调用环境的 GOARCH。
         environment("GOARCH", "arm64")

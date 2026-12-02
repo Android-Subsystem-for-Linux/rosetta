@@ -74,14 +74,6 @@ jobs:
           if [[ $(git rev-parse --is-shallow-repository) == true ]]; then depth=(--unshallow); fi
           git fetch "${depth[@]}" --no-tags origin "$(git rev-parse HEAD)" 'refs/tags/docker-v*:refs/tags/docker-v*'
           git describe --tags --match 'docker-v*' --abbrev=0
-      - name: 取 pulseaudio 的版本标签与提交历史
-        working-directory: 3rdparty/pulseaudio
-        shell: bash
-        run: |
-          depth=()
-          if [[ $(git rev-parse --is-shallow-repository) == true ]]; then depth=(--unshallow); fi
-          git fetch "${depth[@]}" --no-tags origin "$(git rev-parse HEAD)" 'refs/tags/v*:refs/tags/v*'
-          git describe --tags --match 'v[0-9]*' --abbrev=0
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -111,15 +103,6 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "ndk;$ndk" "platforms;android-${sdk}.0" "cmake;$cmake"
           df -h .
-      - name: 安装 xta64 与音频构建工具
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libclang-dev patchelf meson pkg-config autoconf autoconf-archive automake libtool libltdl-dev
-          curl --retry 3 -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
-          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" | sha256sum -c -
-          sudo tar -C /opt -xf /tmp/zig.tar.xz
-          rm /tmp/zig.tar.xz
-          sudo ln -sf /opt/zig-x86_64-linux-0.16.0/zig /usr/local/bin/zig
       - run: rustup show active-toolchain
       - name: 质量门与宿主测试
         # Linux 图形 SDK 和 Android 构建各使用一台 runner 的磁盘。

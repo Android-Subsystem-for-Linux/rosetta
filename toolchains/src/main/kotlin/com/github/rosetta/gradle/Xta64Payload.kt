@@ -44,8 +44,18 @@ abstract class Xta64Payload : PayloadTask() {
         val root = outputDirectory.get().asFile
         root.deleteRecursively()
         val payload = File(root, "xta64")
+        val path = tools.pathWith(
+            buildList {
+                add(File(tools.cargo).parent)
+                add(File(tools.zig).parent)
+                add(tools.cmake.parent)
+                tools.ndkPythonBin?.let { add(it.absolutePath) }
+            },
+        )
         execOperations.exec {
-            environment("PATH", tools.searchPath)
+            environment("PATH", path)
+            environment("XTA64_ZIG", tools.zig)
+            environment("LIBCLANG_PATH", tools.ndkLibClangDir.absolutePath)
             commandLine(
                 tools.cargo, "run", "--quiet", "--locked",
                 "--manifest-path",

@@ -49,7 +49,7 @@ flowchart TB
 
 ## 装载适配
 
-`boot` 的 interpreter 设为 `/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；两者只由链接后的 patchelf 写入。构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。
+`boot` 的 interpreter 设为 `/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；两者由 `xta64-build` 在链接后就地写入只读槽位与 `PT_DYNAMIC`，不依赖宿主 `patchelf` 也不改变 `PT_LOAD` 段布局。构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。
 
 Box64 包装 x64 `execve` 时会直接以空环境重启 A64 `boot`，因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
 

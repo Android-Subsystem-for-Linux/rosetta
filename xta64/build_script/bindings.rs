@@ -4,7 +4,7 @@
 use crate::box64::Prepared;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    fs,
+    env, fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -66,7 +66,7 @@ pub fn rust_bindings(out: &Path, prepared: &Prepared) -> Result<()> {
     let commands = compile_commands(prepared.compile_commands())?;
     let api = find(&commands, "/src/main.c")?;
     let target = compile_target(api)?;
-    let includes = zig_include_paths(&target)?;
+    let includes = zig_include_paths(out, &target)?;
     let mut api_builder = builder(&includes, api)?;
     api_builder = api_builder
         .header_contents(
@@ -282,9 +282,13 @@ fn glibc_minor(target: &str) -> Option<&str> {
     split_glibc(target).map(|(_, minor)| minor)
 }
 
-fn zig_include_paths(target: &str) -> Result<Vec<String>> {
-    let output = Command::new("zig")
-        .args(["cc", "-target", target, "-E", "-v", "-x", "c", "/dev/null"])
+fn zig_include_paths(out: &Path, target: &str) -> Result<Vec<String>> {
+    let empty = out.join("zig_probe_empty.c");
+    fs::write(&empty, "").with_context(|| format!("写入 {}", empty.display()))?;
+    let zig = env::var_os("XTA64_ZIG").unwrap_or_else(|| "zig".into());
+    let output = Command::new(zig)
+        .args(["cc", "-target", target, "-E", "-v", "-x", "c"])
+        .arg(&empty)
         .output()
         .context("运行 zig cc；构建 xta64 需要 Zig")?;
     ensure!(
@@ -305,7 +309,7 @@ fn zig_include_paths(target: &str) -> Result<Vec<String>> {
         }
         if inside {
             let path = line.trim();
-            if path.starts_with('/') {
+            if Path::new(path).is_absolute() {
                 paths.push(path.to_owned());
             }
         }

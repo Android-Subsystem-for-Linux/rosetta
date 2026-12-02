@@ -11,21 +11,23 @@
 | JDK | 启动 `gradlew` 需要 17 及以上 | Gradle daemon 固定用 JDK 25（[gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties)），本机没有时由 Gradle 自动下载；它不等于各模块的 Java 字节码目标 |
 | Git LFS | 当前稳定版 | 拉取启动素材与测试 rootfs 的 BusyBox；构建和测试使用真实文件，不读取 LFS 指针 |
 | Android SDK / NDK | 以 [gradle.properties](../../gradle.properties) 为准 | `androidCompileSdk`（含 `androidCompileSdkMinor`，GeckoView 要求 37.2）、`androidTargetSdk`、`androidMinSdk` 与 `ndkVersion` 是统一来源 |
-| Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具；可执行文件优先取 `local.properties` 的 `go.bin`，缺失时按构建 PATH、登录 shell 发现 |
-| Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置同样先取 `local.properties` 的 `cargo.bin` |
-| libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
-| CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 `:devtools`、`:xta64`、`docker-init`（tini）、`:winsys` 与 `./gradlew device` 的 PATH |
+| Go | [core/go.mod](../../core/go.mod) 固定（≥ `1.27.4`） | 构建自动编译 gomobile 与协议工具；按 `local.properties` 的 `go.bin`、本机 PATH/登录 shell（满足版本要求时）依次发现，缺失或版本不足时由工具链按宿主平台自动下载固定归档并校验 SHA-256 缓存 |
+| Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置先取 `local.properties` 的 `cargo.bin`，缺失时按 PATH/登录 shell 发现 |
+| libclang | 随已固定 Android NDK 提供 | `Toolchain` 自动导出 NDK 内置 `libclang` 为 `LIBCLANG_PATH`（供 `bindgen` 读取 Box64 与 PulseAudio 头文件），零额外安装 |
+| CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 `:audiosys`、`:devtools`、`:xta64`、`docker-init`（tini）、`:winsys` 与 `./gradlew device` 的 PATH |
 | vcpkg / cosmocc | Gradle 固定版本与 SHA-256 自动缓存 | `:prepareVcpkg` 缓存 vcpkg 注册表并经官方 `bootstrap-vcpkg` 引导 `vcpkg` 可执行文件，`:devtools:prepareCosmocc` 引导 Cosmopolitan Libc 工具链（构建单一双架构 Fat APE `devtools`）；无需手工安装，亦可在 `local.properties` 用 `vcpkg.root`、`cosmocc.dir` 指向本机目录 |
 | clang-format | 随已固定 Android NDK 提供 | `:devtools:clangFormatCheck` 与 `:devtools:clangFormat` 直接调用 NDK 内置 `clang-format`，零额外安装 |
-| Zig / patchelf | 构建 xta64 与 docker-init 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序，tini 用 Zig 的 aarch64 musl 工具链静态构建；xta64 链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
-| Node.js / npx | 构建 Arcane 前端与 `:devtools` 时需要 | `:app:buildArcaneImage` 与 `:devtools:pnpmInstall` 统一通过 `PnpmExec`（固定 `pnpm@12.22.0`）按锁文件安装依赖，`:devtools` 由 `NodeExec` 驱动 `esbuild` 与 `tsc`；可执行文件先取 `local.properties` 的 `npx.bin`/`node.bin`，缺失时按构建 PATH、登录 shell 发现 |
+| Zig | `0.16.0` | Rust 经 Zig 的 clang 驱动链接 guest 程序，tini 用 Zig 的 aarch64 musl 工具链静态构建；`xta64-build` 在链接后就地写入 `PT_INTERP` 与 `DT_RPATH`，不再依赖宿主 `patchelf`。优先使用 `local.properties` 的 `zig.bin` 或本机同版本 `zig`，否则由工具链按宿主平台自动下载并校验 SHA-256 缓存 |
+| Node.js / npx | ≥ 26（自动引导 `26.14.0` LTS） | `:app:buildArcaneImage` 与 `:devtools:pnpmInstall` 统一通过 `PnpmExec`（固定 `pnpm@12.22.0`）按锁文件安装依赖，`:devtools` 由 `NodeExec` 驱动 `esbuild` 与 `tsc`；优先使用 `local.properties` 的 `node.bin`/`npx.bin` 或本机 ≥ 26 的 `node`，否则由工具链按宿主平台自动下载并校验 SHA-256 缓存 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane 镜像不依赖宿主 Docker） |
 
-本机工具位置与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径：
+本机工具位置覆盖可与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径（`go`、`node`、`zig` 缺失或版本不满足时会自动下载缓存，无需手工填写）：
 
 ```properties
 go.bin=/opt/homebrew/bin/go
 cargo.bin=/Users/<user>/.cargo/bin/cargo
+zig.bin=/opt/homebrew/bin/zig
+node.bin=/opt/homebrew/bin/node
 ```
 
 缺省时构建按 PATH、登录 shell 依次自动发现。从 Finder 启动的 IDE 与它拉起的 daemon 继承 launchd 的最小 PATH，看不到 Homebrew 与 rustup 的目录，这时声明是唯一可靠来源。
@@ -69,8 +71,8 @@ git lfs pull
 |---|---|
 | `rosetta.android.library` / `rosetta.android.application` | SDK 级别、NDK、arm64、Java 17、Lint 口径与 Kotlin 警告即错误 |
 | `rosetta.jvm` | 运行在构建里的 Kotlin 库（KSP 处理器与注解），class 文件目标 Java 11 |
-| `rosetta.toolchain` / `Toolchain` | 一次解析 go、cargo、node、npx、SDK CMake/Ninja、NDK（含 `clang-format`）与可选 `vcpkg.root`/`cosmocc.dir`；顺序是 `local.properties`、构建 PATH、登录 shell |
-| `GoExec`、`CargoExec`、`PnpmExec`、`NodeExec`、`CMakeBuild` | 以工具链 PATH 运行 Go、Cargo、固定版本的 pnpm、Node 与 CMake（支持 vcpkg Manifest 与 cosmocc 工具链串联）；`GoExec` 支持 `--args` 与 android/arm64 目标 |
+| `rosetta.toolchain` / `Toolchain` / `ToolArchive` | 按需惰性解析 go、cargo、node/npx、zig、SDK CMake/Ninja、NDK（含 `clang-format`、`libclang` 与 Unix `python3`）及可选 `vcpkg.root`/`cosmocc.dir`；`go`、`node`、`zig` 优先本机满足版本要求的可执行文件，否则自动下载官方归档并 SHA-256 校验缓存在 `${GRADLE_USER_HOME}/caches/rosetta-toolchains/` |
+| `GoExec`、`CargoExec`、`PnpmExec`、`NodeExec`、`CMakeBuild` | 以工具链 PATH 与环境变量运行 Go、Cargo、固定版本的 pnpm、Node 与 CMake（支持 vcpkg Manifest、overlay triplets/ports、cosmocc、Zig 与 Corrosion 串联）；`GoExec` 支持 `--args` 与 android/arm64 目标 |
 | `PrepareVcpkg`、`PrepareCosmocc`、`ApeLink`、`ClangFormat` | 引导固定版 vcpkg 与 cosmocc、融合双架构 Fat APE 并执行 `pecheck`、调用 NDK `clang-format` |
 | `GomobileBind`、`GoLint`、`SysrootPayload`、`Xta64Payload`、`RuntimeAssets`、`OciImage`、`GenerateSplashPortraits` 等 | 各自一类产物的打包与检查 |
 
@@ -87,8 +89,8 @@ flowchart TB
     GoApi --> Gomobile["gomobile bind<br/>core/build/gomobile/&lt;variant&gt;"]
     Proto --> JvmProto[":proto<br/>Java / gRPC Kotlin"]
     Proto --> DevToolsProto[":devtools:generateProto<br/>@bufbuild/buf + protoc-gen-ts"]
-    DevToolsProto --> DevToolsBundle[":devtools:bundleMain / bytecodeMain<br/>esbuild + qjsc"]
-    DevToolsBundle --> DevToolsBuild[":devtools:buildX64 / buildArm64<br/>cosmocc + vcpkg"]
+    DevToolsProto --> DevToolsBundle[":devtools:bundleMain<br/>esbuild"]
+    DevToolsBundle --> DevToolsBuild[":devtools:buildX64 / buildArm64<br/>cosmocc + vcpkg (quickjs-ng / nghttp2)"]
     DevToolsBuild --> DevToolsApe[":devtools:linkApe<br/>Fat APE devtools"]
     DevToolsApe --> HostAssets[":devtools:stageHostAssets<br/>assets/host/devtools"]
     Proto --> Prost["执行端 build.rs<br/>prost-build"]
@@ -111,15 +113,15 @@ flowchart TB
 |---|---|---|
 | Go 工具 | `tools/protogen`、`tools/golangci` | 独立 Go 模块固定 buf、protoc 插件与 golangci-lint 版本，不污染 `core/go.mod`；编译到 `core/build/go-tools` |
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 一个进程只能有一个 Go 运行时，所有导出的 Go 包一次绑定成 `libgojni.so`；每个变体生成一份 AAR 与源码 Jar；Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
-| Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace 包含 `audiosys`、`audiosys/pulse`、`shim`、`shim-abi` 和 shim 的生成工具、`xta64`、`xta64/tools/xta64-build` 和 `winsys` 的三个 crate。`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`。`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
-| audiosys | `audiosys/src/main/assets/mnt/files/audio/`、`audiosys/build.gradle.kts`、`audiosys/CMakeLists.txt` | App 依赖可选的 audiosys AAR，AGP 合并客户端配置到 APK，通过已有挂载提供给 guest 的 `/mnt/asl/audio/`。`:audiosys:buildAudio` 通过 vcpkg、Meson、NDK 和 Corrosion 构建 arm64 release 宿主库。APK 将 Rust、PulseAudio 与协议库一起交付到 `lib/arm64-v8a/`。构建主机需安装 Meson、pkg-config、GNU Autoconf、Automake 和 GNU Libtool。 |
+| Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace 包含 `audiosys`、`shim`、`shim-abi` 和 shim 的生成工具、`xta64`、`xta64/tools/xta64-build` 和 `winsys` 的三个 crate。`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`。`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
+| audiosys | `audiosys/src/main/assets/mnt/files/audio/`、`audiosys/build.gradle.kts`、`audiosys/CMakeLists.txt`、`cmake/vcpkg/ports/pulseaudio/` | App 依赖可选的 audiosys AAR，AGP 合并客户端配置到 APK，通过已有挂载提供给 guest 的 `/mnt/asl/audio/`。`:audiosys:buildAudio` 通过 vcpkg（自定义 `pulseaudio` overlay port，自动使用 `vcpkg-tool-meson`、宿主 `pkgconf` 与纯 CMake 的 `libsndfile`/`speexdsp`，Unix 复用 NDK 内置 Python 3.11）、NDK 和 Corrosion 构建 arm64 release 宿主库并命中 vcpkg 二进制缓存，APK 将 Rust、PulseAudio 与协议库一起交付到 `lib/arm64-v8a/`，构建主机无需安装 Meson、pkg-config、GNU Autotools、m4 或 patchelf。 |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | CMake/Corrosion 构建 `libshim.so` 进入 workers。`build.rs` 运行 `shim/tools/hosted-abi`，从 Go systrap 副本的类型信息生成共享布局常量；`check` 运行宿主 `cargo test` |
 | xta64 | `xta64/build.gradle.kts`、`xta64/build.rs`、`xta64/build_script/`、`xta64/cmake/`、`xta64/tools/xta64-build` | `build.rs` 复制只读 Box64 源码、驱动其 CMakeLists 构建 `mainobj`，bindgen 从真实头文件与翻译单元生成 Rust 绑定，cbindgen 生成 Rust 导出签名头并在 Box64 的编译单元里核对；Rust 构建驱动把 Rust 静态库与 `mainobj` 按 Box64 的链接设置链接成 `boot`（Box64 的 C `main` 为进程入口；`xta64_floating_test` 只链接 Rust 转换函数）。`:xta64:payload` 生成 `boot`、Box64 配置与许可证，经 `xta64Payload` 配置交给 `:core:stageRuntimeAssets`，放入 `core/assets/files/mnt/files/xta64/`，随 APK 发布，binfmt 的 x64 入口指向它 |
 | sysroot | `sysroot/build.gradle.kts` | `:sysroot:payload` 从固定的 Debian arm64 包提取一份 glibc、`ld-linux-aarch64.so.1` 与 `libgcc_s.so.1`，连同许可证与 `SHA256SUMS` 经 `sysrootPayload` 配置交给 `:core:stageRuntimeAssets`，放入 `core/assets/files/mnt/files/sysroot/`；xta64 的 `boot` 以它为解释器与 RPATH 目标，Guest 中两个组件共用这一份库 |
 | UniFFI | `shim/CMakeLists.txt`、`audiosys/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc 和工作区 `uniffi-bindgen-local`，在宿主上分别从 `libshim.so` 与 `librosetta_audio.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
-| devtools | `devtools/`、`3rdparty/quickjs-ng`、`cmake/vcpkg/` | `:devtools:buildHostQjsc` 从 `3rdparty/quickjs-ng` 构建宿主 `qjsc`，TypeScript 逻辑经 `esbuild` 打包并编译为字节码；`:devtools:buildX64` 与 `:devtools:buildArm64` 使用 `cosmocc`、同源 `quickjs-ng` 与 vcpkg（`nghttp2`）静态构建宿主 CLI 及测试 ELF，`:devtools:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `devtools/build/bin/devtools` 并用 `pecheck` 校验，再由 `:devtools:stageHostAssets` 打包为 `assets/host/devtools`；同一模块的 Android 库提供 `DevToolsProvider` 与 runsc 会话 |
+| devtools | `devtools/`、`cmake/vcpkg/` | TypeScript 逻辑经 `esbuild` 打包；`:devtools:buildX64` 与 `:devtools:buildArm64` 使用 `cosmocc` 与 vcpkg（`nghttp2` 及 `cmake/vcpkg/ports/quickjs-ng` 同源提供的宿主 `qjsc` 与目标 `libqjs.a`）编译字节码并静态构建宿主 CLI 及测试 ELF，`:devtools:linkApe` 经 `apelink` 融合为单一双架构 Fat APE `devtools/build/bin/devtools` 并用 `pecheck` 校验，再由 `:devtools:stageHostAssets` 打包为 `assets/host/devtools`；同一模块的 Android 库提供 `DevToolsProvider` 与 runsc 会话 |
 | assets | `core/assets/files` | 构建生成的运行资源：`mnt/mainfest.json` 清单与 `mnt/files/` 下的 `xta64/`（见 [Box64](../x64/box64.md#资源与固定版本)）与 `docker/docker-init`（`:core:buildTini` 经 `core/cmake/docker-init.cmake` 从 `3rdparty/tini` 静态构建）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
 
 ## 发布构建

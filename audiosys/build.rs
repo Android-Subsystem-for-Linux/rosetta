@@ -20,13 +20,13 @@ fn pulse() -> io::Result<()> {
             .map(PathBuf::from)
             .ok_or_else(|| io::Error::other(format!("missing {key} from the Android CMake build")))
     };
-    let source = path("PULSE_SOURCE")?.join("src");
-    let build = path("PULSE_BUILD")?;
+    let installed = path("PULSE_INSTALLED")?;
     let ndk = path("PULSE_NDK_TOOLCHAIN")?;
-    let deps = path("PULSE_DEPENDENCIES")?;
     let android_api = env::var("PULSE_ANDROID_API").map_err(io::Error::other)?;
+    let include = installed.join("include");
+    let internal = include.join("pulseaudio");
     let mut builder = bindgen::Builder::default()
-        .header("pulse/bindings.h")
+        .header("src/pulse/bindings.h")
         .clang_arg(format!("--target=aarch64-linux-android{android_api}"))
         .clang_arg(format!("--sysroot={}", ndk.join("sysroot").display()))
         .clang_args(["-DHAVE_CONFIG_H", "-D_GNU_SOURCE"])
@@ -36,19 +36,17 @@ fn pulse() -> io::Result<()> {
         .generate_comments(false)
         .layout_tests(false)
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
-    for dir in [&build, &build.join("src"), &source, &deps.join("include")] {
+    for dir in [&internal, &include] {
         builder = builder.clang_arg(format!("-I{}", dir.display()));
     }
     builder
         .generate()
         .map_err(io::Error::other)?
         .write_to_file(path("OUT_DIR")?.join("pulse.rs"))?;
-    for dir in ["src", "src/pulse", "src/pulsecore"] {
-        println!(
-            "cargo::rustc-link-search=native={}",
-            build.join(dir).display()
-        );
-    }
+    println!(
+        "cargo::rustc-link-search=native={}",
+        installed.join("lib").display()
+    );
     for lib in [
         "protocol-native",
         "pulsecore-17.0",
@@ -58,11 +56,9 @@ fn pulse() -> io::Result<()> {
         println!("cargo::rustc-link-lib=dylib={lib}");
     }
     for key in [
-        "PULSE_SOURCE",
-        "PULSE_BUILD",
+        "PULSE_INSTALLED",
         "PULSE_NDK_TOOLCHAIN",
         "PULSE_ANDROID_API",
-        "PULSE_DEPENDENCIES",
     ] {
         println!("cargo::rerun-if-env-changed={key}");
     }

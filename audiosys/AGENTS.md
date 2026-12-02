@@ -6,4 +6,4 @@
 
 Android 输出使用 Cargo.lock 固定的 oboe-rs 和随 oboe-sys 构建的 Oboe。实时回调只访问预分配的 PCM 和原子状态。设备操作及 PulseAudio 控制由回调之外的所有者负责。
 
-`:audiosys:buildAudio` 构建 arm64/API 26 的宿主 release 库。使用 `./gradlew device --args='audio-oboe -serial <序列号>'` 检查 Oboe 输出，使用 `./gradlew device --args='audio-bionic -serial <序列号>'` 检查 Bionic 运行时适配。
+`:audiosys:buildAudio` 通过 `cmake/vcpkg/ports/pulseaudio` overlay port 与 Corrosion 构建 arm64/API 26 的宿主 release 库（Bionic API 26–32 兼容层位于该 overlay port 内）。使用 `./gradlew device --args='audio-oboe -serial <序列号>'` 检查 Oboe 输出。
