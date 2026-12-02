@@ -106,7 +106,7 @@ jobs:
       - name: 安装 xta64 与音频构建工具
         run: |
           sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libclang-dev patchelf meson pkg-config autoconf automake libtool
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libclang-dev patchelf meson pkg-config autoconf autoconf-archive automake libtool
           curl --retry 3 -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
           echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" | sha256sum -c -
           sudo tar -C /opt -xf /tmp/zig.tar.xz
