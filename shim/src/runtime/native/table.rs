@@ -25,7 +25,7 @@ static IDS: AtomicU64 = AtomicU64::new(0);
 struct JumpTable {
     isa: Isa,
     root: Region,
-    /// 叶的所有权；地址经根槽发布给生成码，表存活期间不释放。
+    /// 叶的所有权；地址经根槽发布给生成码，直到全部执行者排空后的整窗释放。
     leaves: Mutex<Vec<Region>>,
 }
 
@@ -178,7 +178,8 @@ impl JumpTables {
         if root == 0 || pc >> JumpLayout::GUEST_BITS != 0 {
             return 0;
         }
-        // SAFETY: 根有 2^ROOT_BITS 项；非零根槽只指向该表持有、与表同寿的叶。
+        // SAFETY: 根有 2^ROOT_BITS 项；非零根槽只指向该表持有的叶，叶仅在全部
+        // 执行者排空后的 reset 中先清根槽再释放。
         unsafe {
             let leaf = (*(root as *const AtomicU64).add(JumpLayout::root_index(pc)))
                 .load(Ordering::Acquire);
@@ -190,7 +191,7 @@ impl JumpTables {
         }
     }
 
-    /// 调用方已排空全部执行者。
+    /// 调用方已排空全部执行者。保留叶映射供同一地址空间继续使用。
     pub(in crate::runtime) fn clear(&self) -> io::Result<()> {
         for table in &self.tables {
             for leaf in table
@@ -203,6 +204,34 @@ impl JumpTables {
             }
         }
         LookupCache::clear(self.id)
+    }
+
+    /// 地址空间整窗释放（调用方已排空全部执行者）：先清查找缓存，再按表确认根槽
+    /// 归零后释放全部叶映射；根映射基址与 id 保持不变，跳过对即将解除映射的叶做
+    /// 重复 MADV_DONTNEED。
+    pub(in crate::runtime) fn reset(&self) -> io::Result<()> {
+        LookupCache::clear(self.id)?;
+        for table in &self.tables {
+            let mut leaves = table.leaves.lock().expect("jump table leaves poisoned");
+            if leaves.is_empty() {
+                continue;
+            }
+            table.root.clear()?;
+            leaves.clear();
+            leaves.shrink_to_fit();
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) fn leaf_ranges(&self, isa: Isa) -> Vec<(u64, u64)> {
+        self.table(isa)
+            .leaves
+            .lock()
+            .expect("jump table leaves poisoned")
+            .iter()
+            .map(|leaf| (leaf.base(), leaf.base() + (leaf.entries * 8) as u64))
+            .collect()
     }
 }
 
@@ -226,7 +255,7 @@ impl JumpTable {
         if leaf == 0 {
             return None;
         }
-        // SAFETY: 非零根槽只指向 leaves 持有的叶，叶与表同寿。
+        // SAFETY: 非零根槽只指向 leaves 持有的叶，叶仅在全部执行者排空后释放。
         Some(unsafe { &*(leaf as *const AtomicU64).add(JumpLayout::leaf_index(self.isa, pc)) })
     }
 

@@ -17,15 +17,13 @@ impl State {
         thread: &mut Thread<'_>,
         execution: &mut ExecutionThread,
     ) -> io::Result<()> {
-        // 上一次交给 Sentry 的 syscall 可能经 Sentry 自己的映射写入 guest 缓冲。
-        let mut sentry_wrote = false;
         let mut collect_epoch = 0u64;
         while let Some(context) = thread.wait(&self.control)? {
             if self.control.take_collect(&mut collect_epoch) {
                 execution.clear_recovery_cache();
                 crate::runtime::purge_thread_heap();
             }
-            if std::mem::take(&mut sentry_wrote) {
+            if self.take_sentry_write(context.id()) {
                 self.sentry_writes()?;
             }
             let Some(mut context) = self.resume_writeback(context)? else {
@@ -47,13 +45,13 @@ impl State {
                     written = None;
                 }
                 let stop = match entry {
-                    Ok(entry @ (Entry::Retry | Entry::Full)) => {
+                    Ok(entry @ (Entry::Retry | Entry::Full(_))) => {
                         match context.poll_interrupt(execution, &self.control)? {
                             Some(stop) => stop,
                             None => {
                                 drop(permit);
-                                if let Entry::Full = entry {
-                                    self.flush_code()?;
+                                if let Entry::Full(epoch) = entry {
+                                    self.flush_code(epoch)?;
                                 }
                                 continue;
                             }
@@ -119,7 +117,9 @@ impl State {
                         }
                     }
                     Stop::Boundary(ExitKind::Syscall) => {
-                        sentry_wrote = Self::writes_user_buffers(context.frame().gpr[8]);
+                        if Self::writes_user_buffers(context.frame().gpr[8]) {
+                            self.mark_sentry_write(context.id());
+                        }
                         self.execution_park(context.frame_mut())?;
                         context.complete(stop)?;
                         break;

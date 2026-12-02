@@ -119,3 +119,173 @@ fn full_guest_unmap_flushes_code_and_allows_reusing_the_executor() {
     fixture.finish(Some(tid));
     Fixture::complete();
 }
+
+struct FoldedGuest {
+    backing: OwnedFd,
+}
+
+impl FoldedGuest {
+    const IMAGE: u64 = 0x10000;
+    const CALLER: u64 = 0x11000;
+    const K: u64 = 0x12000;
+    const F1: u64 = 0x13000;
+    const F2: u64 = 0x14000;
+    const STATE: u64 = 0x15000;
+    /// 距 K 36 KiB，超过 MAX_SOURCE_BYTES，只能靠读取页核对失效。
+    const SLOT: u64 = 0x1b000;
+    const VIEW: u64 = Self::STATE + 0x500;
+
+    fn map(fixture: &Fixture) -> Self {
+        use shim_abi::{
+            EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, EXECUTION_RESOURCE_IMAGE,
+            ExecutionConfig, ExecutionFloatingPoint, ExecutionSegments, ExecutionStateView,
+        };
+        use zerocopy::IntoBytes;
+
+        let image =
+            rustix::fs::memfd_create(c"shim-test-exec", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+        rustix::fs::ftruncate(&image, EXECUTION_IMAGE_SIZE as u64).unwrap();
+        let config = ExecutionConfig {
+            isa: EXECUTION_ISA_X64,
+            nan_mode: 1,
+            round_mode: 1,
+            bridge_cache: 0,
+        };
+        rustix::io::pwrite(&image, config.as_bytes(), EXECUTION_CONFIG as u64).unwrap();
+
+        let backing =
+            rustix::fs::memfd_create(c"shim-test-x64", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+        rustix::fs::ftruncate(&backing, 6 * PAGE).unwrap();
+        // CALLER: bl IMAGE; mov x8, #SYS_read; svc #0
+        let caller_words = [
+            0x97ff_fc00u32,
+            0xd280_0008 | ((libc::SYS_read as u32) << 5),
+            0xd400_0001,
+        ];
+        let caller_bytes: Vec<u8> = caller_words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        rustix::io::pwrite(&backing, &caller_bytes, 0).unwrap();
+        // K: jmp [rip + (SLOT - (K + 6))]
+        let disp = (Self::SLOT - (Self::K + 6)) as u32;
+        let mut jmp = [0xff, 0x25, 0, 0, 0, 0];
+        jmp[2..6].copy_from_slice(&disp.to_le_bytes());
+        rustix::io::pwrite(&backing, &jmp, PAGE).unwrap();
+        rustix::io::pwrite(&backing, &[0xb8, 11, 0, 0, 0, 0x0f, 0x05], 2 * PAGE).unwrap();
+        rustix::io::pwrite(&backing, &[0xb8, 22, 0, 0, 0, 0x0f, 0x05], 3 * PAGE).unwrap();
+        let view = ExecutionStateView {
+            registers: Self::STATE,
+            segments: Self::STATE + 0x300,
+            floating_point: Self::STATE + 0x400,
+        };
+        rustix::io::pwrite(
+            &backing,
+            ExecutionSegments::default().as_bytes(),
+            4 * PAGE + 0x300,
+        )
+        .unwrap();
+        rustix::io::pwrite(
+            &backing,
+            ExecutionFloatingPoint::default().as_bytes(),
+            4 * PAGE + 0x400,
+        )
+        .unwrap();
+        rustix::io::pwrite(&backing, view.as_bytes(), 4 * PAGE + 0x500).unwrap();
+        rustix::io::pwrite(&backing, &Self::F1.to_le_bytes(), 5 * PAGE).unwrap();
+
+        let backing_dup = rustix::io::fcntl_dupfd_cloexec(&backing, 0).unwrap();
+        fixture.import_files(
+            1,
+            2,
+            vec![
+                (3, 12, EXECUTION_RESOURCE_IMAGE, image),
+                (4, 13, 0, backing_dup),
+            ],
+        );
+        fixture.map(Self::IMAGE, PAGE, RX, 12, 0, false);
+        fixture.map(Self::CALLER, PAGE, RX, 13, 0, false);
+        fixture.map(Self::K, PAGE, RX, 13, PAGE, false);
+        fixture.map(Self::F1, PAGE, RX, 13, 2 * PAGE, false);
+        fixture.map(Self::F2, PAGE, RX, 13, 3 * PAGE, false);
+        fixture.map(Self::STATE, PAGE, RW, 13, 4 * PAGE, false);
+        fixture.map(Self::SLOT, PAGE, RW, 13, 5 * PAGE, false);
+        Self { backing }
+    }
+
+    fn set_rip(&self, rip: u64) {
+        use zerocopy::IntoBytes;
+        let regs = shim_abi::ExecutionRegisters {
+            pc: rip,
+            ..shim_abi::ExecutionRegisters::default()
+        };
+        rustix::io::pwrite(&self.backing, regs.as_bytes(), 4 * PAGE).unwrap();
+    }
+
+    fn read_rax(&self) -> u64 {
+        use zerocopy::FromBytes;
+        let mut bytes = [0u8; size_of::<shim_abi::ExecutionRegisters>()];
+        assert_eq!(
+            rustix::io::pread(&self.backing, &mut bytes, 4 * PAGE).unwrap(),
+            bytes.len()
+        );
+        shim_abi::ExecutionRegisters::read_from_bytes(&bytes)
+            .unwrap()
+            .gpr[0]
+    }
+
+    fn write_slot(&self, target: u64) {
+        rustix::io::pwrite(&self.backing, &target.to_le_bytes(), 5 * PAGE).unwrap();
+    }
+}
+
+#[test]
+fn sentry_write_invalidation_waits_for_the_issuing_context_across_interleaved_contexts() {
+    let name = format!(
+        "{}::sentry_write_invalidation_waits_for_the_issuing_context_across_interleaved_contexts",
+        module_path!().split_once("::hosted::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    const CID_A: u32 = CID;
+    const CID_B: u32 = CID + 1;
+
+    let mut fixture = Fixture::new(CAPACITY);
+    let guest = FoldedGuest::map(&fixture);
+    let tid = fixture.start();
+
+    // 1. CID_A 预热 K（折叠 SLOT=F1），以 SYS_read 交回 Sentry；此时 Sentry 尚未写入 SLOT。
+    guest.set_rip(FoldedGuest::K);
+    let mut frame_a = Fixture::frame(FoldedGuest::CALLER);
+    frame_a.gpr[0] = FoldedGuest::VIEW;
+    fixture.enqueue_cid(CID_A, &frame_a, false);
+    assert_eq!(
+        fixture.completed_cid(CID_A, Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
+    assert_eq!(guest.read_rax(), 11);
+
+    // 2. 同一执行线程先运行 CID_B（以 SYS_getpid 交回）：不得提前消耗 CID_A 的代写核对。
+    let frame_b = Fixture::frame(FIRST);
+    fixture.enqueue_cid(CID_B, &frame_b, false);
+    assert_eq!(
+        fixture.completed_cid(CID_B, Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
+
+    // 3. Sentry 完成 CID_A 的 read，经自己的映射把 SLOT 改写为 F2，再恢复 CID_A。
+    guest.write_slot(FoldedGuest::F2);
+    guest.set_rip(FoldedGuest::K);
+    fixture.enqueue_cid(CID_A, &frame_a, false);
+    assert_eq!(
+        fixture.completed_cid(CID_A, Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
+    assert_eq!(guest.read_rax(), 22);
+
+    fixture.executor.close().unwrap();
+    fixture.stopped_counts();
+    fixture.finish(Some(tid));
+    Fixture::complete();
+}

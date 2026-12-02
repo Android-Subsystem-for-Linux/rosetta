@@ -20,22 +20,30 @@ impl Fixture {
     }
 
     pub fn tc_word(&self, offset: usize) -> &AtomicU32 {
+        self.tc_word_cid(CID, offset)
+    }
+
+    pub fn tc_word_cid(&self, cid: u32, offset: usize) -> &AtomicU32 {
         self.memory.word(
             CTX_FILE
-                + u64::from(CID) * SYSMSG__ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as u64
+                + u64::from(cid) * SYSMSG__ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as u64
                 + offset as u64,
         )
     }
 
     pub fn enqueue(&self, frame: &Frame, interrupted: bool) {
-        self.write_frame(frame);
-        self.tc_word(THREAD_CONTEXT_THREAD_ID_OFFSET)
+        self.enqueue_cid(CID, frame, interrupted);
+    }
+
+    pub fn enqueue_cid(&self, cid: u32, frame: &Frame, interrupted: bool) {
+        self.write_frame_cid(cid, frame);
+        self.tc_word_cid(cid, THREAD_CONTEXT_THREAD_ID_OFFSET)
             .store(SYSTRAP_INVALID_THREAD_ID, Ordering::Relaxed);
-        self.tc_word(THREAD_CONTEXT_INTERRUPT_OFFSET)
+        self.tc_word_cid(cid, THREAD_CONTEXT_INTERRUPT_OFFSET)
             .store(u32::from(interrupted), Ordering::Relaxed);
-        self.tc_word(THREAD_CONTEXT_SENTRY_FAST_PATH_OFFSET)
+        self.tc_word_cid(cid, THREAD_CONTEXT_SENTRY_FAST_PATH_OFFSET)
             .store(0, Ordering::Relaxed);
-        self.tc_word(THREAD_CONTEXT_STATE_OFFSET)
+        self.tc_word_cid(cid, THREAD_CONTEXT_STATE_OFFSET)
             .store(SYSMSG__CONTEXT_STATE_NONE, Ordering::Release);
         self.memory
             .word(Q_FILE + CONTEXT_QUEUE_NUM_ACTIVE_CONTEXTS_OFFSET as u64)
@@ -52,7 +60,7 @@ impl Fixture {
                         * CONTEXT_QUEUE_RINGBUFFER_ELEMENT_SIZE as u64,
             )
             .store(
-                (u64::from(index) << SYSTRAP_CONTEXT_QUEUE_INDEX_SHIFT) | u64::from(CID),
+                (u64::from(index) << SYSTRAP_CONTEXT_QUEUE_INDEX_SHIFT) | u64::from(cid),
                 Ordering::SeqCst,
             );
         let wake = self
@@ -65,7 +73,11 @@ impl Fixture {
     }
 
     pub fn completed(&self, timeout: Duration) -> u32 {
-        let state = self.tc_word(THREAD_CONTEXT_STATE_OFFSET);
+        self.completed_cid(CID, timeout)
+    }
+
+    pub fn completed_cid(&self, cid: u32, timeout: Duration) -> u32 {
+        let state = self.tc_word_cid(cid, THREAD_CONTEXT_STATE_OFFSET);
         let deadline = Instant::now() + timeout;
         while state.load(Ordering::Acquire) == SYSMSG__CONTEXT_STATE_NONE {
             let remaining = deadline.saturating_duration_since(Instant::now());

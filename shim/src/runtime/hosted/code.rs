@@ -43,6 +43,8 @@ pub(super) struct Code {
     tables: Arc<JumpTables>,
     translator: Translator,
     revision: u64,
+    /// 代码区成功整体回收的代际，仅在 Code 锁内读写，用于合并同代满额请求。
+    arena_epoch: u64,
 }
 
 impl Code {
@@ -82,7 +84,12 @@ impl Code {
             tables,
             translator,
             revision: 0,
+            arena_epoch: 0,
         })
+    }
+
+    pub(super) fn arena_epoch(&self) -> u64 {
+        self.arena_epoch
     }
 
     /// 当前是否只剩常驻探针；此时发布仍失败说明单个产物超出整个代码区。
@@ -103,7 +110,34 @@ impl Code {
         self.readers.clear();
         self.admitted.clear();
         // 跳转表随之清空；新代码覆盖旧地址，每个执行线程重新入场时先执行 ISB。
-        unsafe { self.arena.rewind(self.reusable) }
+        unsafe { self.arena.rewind(self.reusable) }?;
+        self.arena_epoch += 1;
+        Ok(())
+    }
+
+    /// 地址空间整窗释放（executor 归还复用）：清掉改写页历史并释放全部跳转表叶。
+    /// Arena 非空时同步回收代码区并推进代际；Arena 已空时仍清理残留叶与改写页历史。
+    /// 返回是否实际回收了非空 Arena。
+    ///
+    /// # Safety
+    /// 调用方持 RunControl 写许可，已排空所有执行者；`entries` 之外没有
+    /// 会被执行的 Executable 句柄。
+    pub(super) unsafe fn release_address_space(&mut self) -> io::Result<bool> {
+        let flushed = if !self.is_empty() {
+            self.entries.clear();
+            self.retired.clear();
+            self.retired.shrink_to_fit();
+            self.readers.clear();
+            self.admitted.clear();
+            unsafe { self.arena.rewind_releasing_leaves(self.reusable) }?;
+            self.arena_epoch += 1;
+            true
+        } else {
+            self.tables.reset()?;
+            false
+        };
+        self.rewritten.clear();
+        Ok(flushed)
     }
 
     pub(super) fn target_for(&self, isa: Isa) -> Target {

@@ -15,8 +15,13 @@ use crate::{
 };
 use std::{
     io,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak, atomic::AtomicU64},
 };
+
+const SENTRY_WRITE_WORDS: usize =
+    crate::runtime::abi::SYSTRAP_MAX_CONTEXT_QUEUE_ENTRIES as usize / 64;
+const _: () =
+    assert!((crate::runtime::abi::SYSTRAP_MAX_CONTEXT_QUEUE_ENTRIES as usize).is_multiple_of(64));
 
 pub(super) struct State {
     pub config: Bootstrap,
@@ -30,6 +35,9 @@ pub(super) struct State {
     admissions: Admissions,
     translator: Translator,
     writebacks: Mutex<execution::Writebacks>,
+    /// 按 Context ID 登记尚未完成回交核对的 Sentry 代写 syscall，避免同线程先跑
+    /// 另一个 Context 或原 Context 迁移到其他执行线程时提前/漏做监视页核对。
+    sentry_writes: [AtomicU64; SENTRY_WRITE_WORDS],
     instruction_line: u64,
     /// guest 窗口的起点；窗口在地址空间存续期间不移动。
     window_base: u64,
@@ -62,6 +70,7 @@ impl State {
             translator: code.translator(),
             code: Mutex::new(code),
             writebacks: Mutex::default(),
+            sentry_writes: [const { AtomicU64::new(0) }; SENTRY_WRITE_WORDS],
             instruction_line: Self::cache_geometry()?,
             window_base,
             window_size,

@@ -11,10 +11,24 @@ impl RunControl {
     /// 先发布 PAUSE，再通知实际执行线程退场，最后等待它们归还许可。
     /// notify 只负责通知，不在其中申请执行许可或嵌套映射编辑。
     pub fn suspend(&self, notify: impl FnOnce() -> io::Result<()>) -> io::Result<Suspension<'_>> {
+        self.suspend_if(|| true, notify)
+            .map(|pause| pause.expect("unconditional suspend always pauses"))
+    }
+
+    /// 取得 edit 锁后先核对条件；返回 false 时直接释放 edit，不发布 PAUSE、
+    /// 不通知、不等待执行许可。
+    pub fn suspend_if(
+        &self,
+        should_suspend: impl FnOnce() -> bool,
+        notify: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Option<Suspension<'_>>> {
         let edit = self
             .edit
             .lock()
             .map_err(|_| io::Error::other("mapping edit lock is poisoned"))?;
+        if !should_suspend() {
+            return Ok(None);
+        }
         self.command.fetch_or(PAUSE, Ordering::Release);
         let result = (|| {
             notify()?;
@@ -23,10 +37,10 @@ impl RunControl {
                 .map_err(|_| io::Error::other("execution permit lock is poisoned"))
         })();
         match result {
-            Ok(execution) => Ok(Suspension {
+            Ok(execution) => Ok(Some(Suspension {
                 control: self,
                 guards: Some((execution, edit)),
-            }),
+            })),
             Err(error) => {
                 if let Err(resume) = self.clear_pause() {
                     log::error!("failed to resume after pause error {error}: {resume}");

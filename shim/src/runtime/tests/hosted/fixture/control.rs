@@ -58,14 +58,31 @@ impl Fixture {
 
     pub(super) fn import_file(&self) {
         let copy = rustix::io::fcntl_dupfd_cloexec(&self.extra.fd, 0).unwrap();
+        self.import_files(0, 1, vec![(2, 11, 0, copy)]);
+    }
+
+    pub fn import_files(
+        &self,
+        base_revision: u64,
+        revision: u64,
+        entries: Vec<(u64, u64, u32, OwnedFd)>,
+    ) {
+        let mut descriptors = Vec::with_capacity(entries.len());
+        let mut upsert = Vec::with_capacity(entries.len());
+        let mut files = Vec::with_capacity(entries.len());
+        for (index, (descriptor_id, file_id, flags, fd)) in entries.into_iter().enumerate() {
+            descriptors.push((descriptor_id, index as u32, flags));
+            upsert.push((file_id, descriptor_id));
+            files.push(zbus::OwnedFd::from(fd));
+        }
         let body = (
-            0u64,
-            1u64,
-            vec![(2u64, 0u32, 0u32)],
-            vec![(11u64, 2u64)],
+            base_revision,
+            revision,
+            descriptors,
+            upsert,
             Vec::<u64>::new(),
             Vec::<u64>::new(),
-            vec![zbus::OwnedFd::from(copy)],
+            files,
         );
         Self::within("Hosted FilesUpdated", async {
             let reply = self
@@ -79,7 +96,7 @@ impl Fixture {
                 )
                 .await
                 .unwrap();
-            assert_eq!(reply.body().deserialize::<u64>().unwrap(), 1);
+            assert_eq!(reply.body().deserialize::<u64>().unwrap(), revision);
         });
     }
 }

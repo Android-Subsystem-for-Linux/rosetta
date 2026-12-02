@@ -274,7 +274,9 @@ fn a_full_arena_is_flushed_back_to_the_resident_fetch_probe() {
     };
     assert_eq!(full.kind(), std::io::ErrorKind::OutOfMemory);
     assert!(published > 0 && !code.is_empty());
+    let full_epoch = code.arena_epoch();
     unsafe { code.flush() }.unwrap();
+    assert_eq!(code.arena_epoch(), full_epoch + 1);
     assert!(code.is_empty());
     assert!(code.get(0x1000, Isa::A64).is_none());
     assert!(
@@ -284,6 +286,81 @@ fn a_full_arena_is_flushed_back_to_the_resident_fetch_probe() {
     let source = Source::new(Isa::A64, 0x1000, 0xd503_201fu32.to_le_bytes().as_slice()).unwrap();
     code.publish(Block::linear(source, features).unwrap())
         .unwrap();
+}
+
+#[test]
+fn concurrent_same_epoch_full_flushes_coalesce_and_preserve_new_code() {
+    let _execution = source_thread();
+    let features = A64Features::new(false, false);
+    let control = Arc::new(crate::runtime::RunControl::default());
+    let code = Arc::new(std::sync::Mutex::new(
+        Code::new(Target::new(features, features).unwrap(), 4096, None).unwrap(),
+    ));
+    let full_epoch = {
+        let mut guard = code.lock().unwrap();
+        let mut index = 0u64;
+        loop {
+            let source = Source::new(
+                Isa::A64,
+                0x1000 + index * 4,
+                0xd503_201fu32.to_le_bytes().as_slice(),
+            )
+            .unwrap();
+            match guard.publish(Block::linear(source, features).unwrap()) {
+                Ok(_) => index += 1,
+                Err(error) => {
+                    assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+                    break guard.arena_epoch();
+                }
+            }
+        }
+    };
+    let flushes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let first_published = Arc::new(std::sync::Barrier::new(2));
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let mut handles = Vec::new();
+    for worker in 0..2 {
+        let control = Arc::clone(&control);
+        let code = Arc::clone(&code);
+        let flushes = Arc::clone(&flushes);
+        let first_published = Arc::clone(&first_published);
+        let start = Arc::clone(&start);
+        handles.push(std::thread::spawn(move || {
+            start.wait();
+            if worker == 1 {
+                first_published.wait();
+            }
+            if let Some(pause) = control
+                .suspend_if(
+                    || code.lock().unwrap().arena_epoch() == full_epoch,
+                    || Ok(()),
+                )
+                .unwrap()
+            {
+                let mut guard = code.lock().unwrap();
+                unsafe { guard.flush() }.unwrap();
+                flushes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                drop(guard);
+                pause.resume().unwrap();
+                let source =
+                    Source::new(Isa::A64, 0x2000, 0xd503_201fu32.to_le_bytes().as_slice()).unwrap();
+                code.lock()
+                    .unwrap()
+                    .publish(Block::linear(source, features).unwrap())
+                    .unwrap();
+            }
+            if worker == 0 {
+                first_published.wait();
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert_eq!(flushes.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let guard = code.lock().unwrap();
+    assert_eq!(guard.arena_epoch(), full_epoch + 1);
+    assert!(guard.get(0x2000, Isa::A64).is_some());
 }
 
 #[test]
@@ -363,4 +440,93 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
         .publish(Block::linear(source, features).unwrap())
         .unwrap();
     assert_eq!(published.code_bytes(), expected);
+}
+
+#[test]
+fn address_space_release_drops_jump_table_leaves_and_rewritten_history() {
+    let _execution = source_thread();
+    let features = A64Features::new(false, false);
+    let target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+    let directory = crate::runtime::cache::tests::Directory::new();
+    let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
+    let a64_block = |pc: u64, immediate: u32| {
+        let mut words = vec![0x9100_0000 | (immediate << 10); 8];
+        words.push(0xd65f_03c0);
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        Block::linear(Source::new(Isa::A64, pc, bytes).unwrap(), features).unwrap()
+    };
+    let x64_block = |pc: u64| {
+        Block::linear(
+            Source::new(
+                Isa::X64,
+                pc,
+                [0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xc3].as_slice(),
+            )
+            .unwrap(),
+            features,
+        )
+        .unwrap()
+    };
+    let pcs = [0x10_1000u64, 0x50_1000u64];
+    for pc in pcs {
+        let a64 = code.publish(a64_block(pc, 1)).unwrap();
+        code.admit_native(&a64).unwrap();
+        let x64 = code.publish(x64_block(pc)).unwrap();
+        code.admit_native(&x64).unwrap();
+    }
+    code.translator.cache.flush();
+    let initial_cached = code.translator.cache.len();
+    code.revoke(pcs[0], Isa::A64);
+    assert!(code.rewritten_page(pcs[0]));
+    let tables = code.tables();
+    let a64_leaves = tables.leaf_ranges(Isa::A64);
+    let x64_leaves = tables.leaf_ranges(Isa::X64);
+    assert_eq!(a64_leaves.len(), 2);
+    assert_eq!(x64_leaves.len(), 2);
+
+    // 普通代码区回收保留同一地址空间的叶与改写页历史。
+    unsafe { code.flush() }.unwrap();
+    assert_eq!(tables.leaf_ranges(Isa::A64), a64_leaves);
+    assert_eq!(tables.leaf_ranges(Isa::X64), x64_leaves);
+    assert!(code.rewritten_page(pcs[0]));
+
+    // Arena 已空时整窗释放仍须清掉残留叶映射与改写页历史。
+    assert!(code.is_empty());
+    assert!(!unsafe { code.release_address_space() }.unwrap());
+    assert!(tables.leaf_ranges(Isa::A64).is_empty());
+    assert!(tables.leaf_ranges(Isa::X64).is_empty());
+    assert!(!code.rewritten_page(pcs[0]));
+    for pc in pcs {
+        assert_eq!(tables.get(Isa::A64, pc), 0);
+        assert_eq!(tables.get(Isa::X64, pc), 0);
+    }
+
+    // 同址新代码重新具备持久缓存资格，并可重新建立叶、在非空整窗释放时一并解除映射。
+    let fresh = code.publish(a64_block(pcs[0], 2)).unwrap();
+    code.admit_native(&fresh).unwrap();
+    let fresh_x64 = code.publish(x64_block(pcs[1])).unwrap();
+    code.admit_native(&fresh_x64).unwrap();
+    code.translator.cache.flush();
+    assert_eq!(code.translator.cache.len(), initial_cached + 1);
+    let active_leaves: Vec<(u64, u64)> = tables
+        .leaf_ranges(Isa::A64)
+        .into_iter()
+        .chain(tables.leaf_ranges(Isa::X64))
+        .collect();
+    assert_eq!(active_leaves.len(), 2);
+    let epoch = code.arena_epoch();
+    assert!(unsafe { code.release_address_space() }.unwrap());
+    assert_eq!(code.arena_epoch(), epoch + 1);
+    assert!(tables.leaf_ranges(Isa::A64).is_empty());
+    assert!(tables.leaf_ranges(Isa::X64).is_empty());
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    for (start, end) in active_leaves {
+        let prefix = format!("{start:x}-{end:x} ");
+        assert!(
+            !maps.lines().any(|line| line.starts_with(&prefix)),
+            "released leaf mapping still present in /proc/self/maps: {prefix}"
+        );
+    }
 }

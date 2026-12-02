@@ -4,8 +4,21 @@ use crate::runtime::Fault;
 impl State {
     /// 代码区满额：暂停并排空所有执行线程后整体回收，再恢复执行。与 QEMU
     /// tb_flush 相同，这是唯一需要全进程暂停的回收；撤销单个产物不暂停。
-    pub(super) fn flush_code(&self) -> io::Result<()> {
-        let pause = self.control.suspend(|| self.notify())?;
+    /// 同代并发满额请求在取得 edit 锁后合并，不重复暂停或清掉新一轮已发布的产物。
+    pub(super) fn flush_code(&self, expected_epoch: u64) -> io::Result<()> {
+        let Some(pause) = self.control.suspend_if(
+            || {
+                self.code
+                    .lock()
+                    .expect("hosted code poisoned")
+                    .arena_epoch()
+                    == expected_epoch
+            },
+            || self.notify(),
+        )?
+        else {
+            return Ok(());
+        };
         let mut space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
         // 写许可已排空所有执行者；它们的 Executable 句柄随许可一同释放。
@@ -69,6 +82,30 @@ impl State {
                 | libc::SYS_recvmmsg
                 | libc::SYS_process_vm_readv
         )
+    }
+
+    /// 在把可能经 Sentry 写入 guest 缓冲的 syscall 交回 Sentry 前按 CID 登记。
+    pub(super) fn mark_sentry_write(&self, cid: u32) {
+        let index = (cid as usize) >> 6;
+        let mask = 1u64 << (cid & 63);
+        self.sentry_writes[index].fetch_or(mask, std::sync::atomic::Ordering::Release);
+    }
+
+    /// 认领回来的 Context 曾发出过代写 syscall 时取出并清除该位；未置位只做一次读。
+    pub(super) fn take_sentry_write(&self, cid: u32) -> bool {
+        let index = (cid as usize) >> 6;
+        let mask = 1u64 << (cid & 63);
+        let word = &self.sentry_writes[index];
+        if word.load(std::sync::atomic::Ordering::Relaxed) & mask == 0 {
+            return false;
+        }
+        word.fetch_and(!mask, std::sync::atomic::Ordering::AcqRel) & mask != 0
+    }
+
+    pub(super) fn clear_sentry_writes(&self) {
+        for word in &self.sentry_writes {
+            word.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Sentry 可能写过监视页：撤下来源在这些页上的产物的准入，下次入场按实际字节

@@ -24,8 +24,8 @@ pub(super) enum Entry {
     Code(Arc<Executable>, u64, Arc<JumpTables>),
     Event(Stop),
     Retry,
-    /// 代码区满额：在写许可下整体回收后重试。
-    Full,
+    /// 代码区满额：携带发现满额时的回收代际，在写许可下合并同代回收后重试。
+    Full(u64),
 }
 
 impl State {
@@ -84,7 +84,7 @@ impl State {
         {
             return Ok(match step {
                 Some(executable) => Entry::Code(executable, base, code.tables()),
-                None => Entry::Full,
+                None => Entry::Full(code.arena_epoch()),
             });
         }
         if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
@@ -221,7 +221,7 @@ impl State {
         drop(space);
         let executable = match code.publish_prepared(prepared) {
             Err(error) if error.kind() == io::ErrorKind::OutOfMemory && !code.is_empty() => {
-                return Ok(Entry::Full);
+                return Ok(Entry::Full(code.arena_epoch()));
             }
             result => result?,
         };

@@ -120,13 +120,9 @@ impl State {
     ) -> io::Result<bool> {
         if full_guest_unmap {
             let mut code = self.code.lock().expect("hosted code poisoned");
-            let flushed = if !code.is_empty() {
-                // SAFETY: 写许可已排空全部执行者，且整段 guest 映射已移除。
-                unsafe { code.flush() }?;
-                true
-            } else {
-                false
-            };
+            // SAFETY: 写许可已排空全部执行者，且整段 guest 映射已移除。
+            let flushed = unsafe { code.release_address_space() }?;
+            self.clear_sentry_writes();
             space.unwatch_all()?;
             return Ok(flushed);
         }
