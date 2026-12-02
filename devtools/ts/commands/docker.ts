@@ -274,6 +274,8 @@ async function relayDockerSocket(
   device: Device,
   parentSignal: AbortSignal,
 ): Promise<void> {
+  // CONNECT 握手完成前暂停读取，避免客户端立即写入的请求在注册 data 监听前被丢弃。
+  localSocket.pause();
   const connAbort = new AbortController();
   const combined = AbortSignal.any([parentSignal, connAbort.signal]);
   localSocket.on("close", () => connAbort.abort());
@@ -335,6 +337,7 @@ async function relayDockerSocket(
     });
     localSocket.on("error", () => finish());
     localSocket.on("close", () => finish());
+    localSocket.resume();
 
     stream.on("data", (chunk: Uint8Array) => {
       if (!localSocket.destroyed) {
