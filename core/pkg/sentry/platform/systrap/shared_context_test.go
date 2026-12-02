@@ -197,6 +197,58 @@ func TestReleaseDeadSubprocessDecRefs(t *testing.T) {
 	}
 }
 
+func TestFastPathDispatcherHandsOffToRemainingWaiter(t *testing.T) {
+	initSleepTimeouts()
+	prev := fastpath.sentryFastPathEnabled.Swap(true)
+	t.Cleanup(func() {
+		fastpath.sentryFastPathEnabled.Store(prev)
+	})
+
+	newContext := func(id uint32, state sysmsg.ContextState) *sharedContext {
+		shared := &sysmsg.ThreadContext{}
+		shared.Init(id)
+		atomic.StoreUint64(&shared.AckedTime, 1)
+		sc := &sharedContext{
+			contextID:      id,
+			shared:         shared,
+			startWaitingTS: cputicks(),
+		}
+		sc.sync.Init()
+		sc.setState(state)
+		return sc
+	}
+
+	var q fastPathDispatcher
+	first := newContext(1, sysmsg.ContextStateSyscall)
+	second := newContext(2, sysmsg.ContextStateNone)
+
+	q.mu.Lock()
+	q.entrants.PushBack(first)
+	q.entrants.PushBack(second)
+	q.nr = 2
+	q.mu.Unlock()
+
+	q.loop(first)
+	if got := first.sync.WaitAndAckAll(); got != sharedContextReady {
+		t.Fatalf("first events = %v, want %v", got, sharedContextReady)
+	}
+	if got := second.sync.WaitAndAckAll(); got != sharedContextDispatch {
+		t.Fatalf("second events = %v, want %v", got, sharedContextDispatch)
+	}
+	if q.nr != 1 {
+		t.Fatalf("dispatcher nr after handoff = %d, want 1", q.nr)
+	}
+
+	second.setState(sysmsg.ContextStateSyscall)
+	q.loop(second)
+	if got := second.sync.WaitAndAckAll(); got != sharedContextReady {
+		t.Fatalf("second ready events = %v, want %v", got, sharedContextReady)
+	}
+	if q.nr != 0 {
+		t.Fatalf("dispatcher nr after drain = %d, want 0", q.nr)
+	}
+}
+
 func TestStuckSubprocessHelper(t *testing.T) {
 	if os.Getenv("GVISOR_STUCK_SUBPROCESS_HELPER") == "" {
 		return

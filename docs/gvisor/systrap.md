@@ -67,7 +67,7 @@ gVisor 的可选 ProcessNameObserver 只发布 task 生命周期和 leader comm 
 把子模块当前提交的上游 systrap 目录（导入路径改写为副本的模块路径）与副本做 diff。正常情况下只看到：
 
 - `stubhost_arm64.go`、`stubhost_name_arm64.go` 与 `adaptive_spin.go` 整个文件；
-- 分派器读取 `spin.timeout()`、`waitOnState` 记录一次等待与唤醒代价、`initSleepTimeouts` 重置估计；
+- 分派器读取 `spin.timeout()` 并在目标 Context 已就绪时直接进入下一轮交接、跳过末尾 `yield()`；`waitOnState` 记录一次等待与唤醒代价；`initSleepTimeouts` 重置估计；
 - 上游文件里的 `s.host != nil` / `t.host != nil` 分支、`trackSharedRegion` 调用与 `hostSignal`，以及 syscall 线程的 hosted 死亡取消等待；
 - 导入行因 gofmt 排序产生的位置移动；
 - `stubfilter_precompiled.go`：go 分支只按 amd64 生成预编译过滤器（字节码检查 `AUDIT_ARCH_X86_64`），副本改为首次使用时用同一 `stubfilter` 程序在 arm64 上预编译一次；

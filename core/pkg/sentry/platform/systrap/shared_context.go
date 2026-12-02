@@ -481,6 +481,10 @@ func (q *fastPathDispatcher) loop(target *sharedContext) {
 			ctx.sync.Receiver().Notify(event)
 		}
 
+		if done {
+			continue
+		}
+
 		if processed != 0 {
 			startedSpinning = now
 			firstTimeout = false
