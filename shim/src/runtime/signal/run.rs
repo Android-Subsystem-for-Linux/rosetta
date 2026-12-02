@@ -29,7 +29,7 @@ impl Registration {
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error));
         }
-        self.prepare_atomic_process()?;
+        self.ensure_atomic_wake()?;
         frame.lookup = match tables {
             Some(tables) => self.lookup.bases(tables.id())?,
             None => super::super::native::LookupCache::empty(),

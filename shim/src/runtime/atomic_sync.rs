@@ -11,7 +11,6 @@ static WRITER: AtomicU32 = AtomicU32::new(0);
 static READERS: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
 static ALLOCATED: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
 static HIGH_WATER: AtomicU32 = AtomicU32::new(0);
-static PROCESS: AtomicU32 = AtomicU32::new(0);
 static WAKES: [AtomicI32; SLOT_COUNT] = [const { AtomicI32::new(-1) }; SLOT_COUNT];
 const ACTIVE: u32 = 1;
 const NOTIFYING: u32 = 2;
@@ -36,31 +35,6 @@ impl AtomicSlot {
             }
         }
         Err(io::Error::other("native execution reader slots exhausted"))
-    }
-
-    pub(in crate::runtime) fn reset_after_fork(&self) -> bool {
-        let process = std::process::id();
-        let previous = PROCESS.load(Ordering::Acquire);
-        if previous == process {
-            return false;
-        }
-        PROCESS.store(process, Ordering::Release);
-        if previous == 0 {
-            return false;
-        }
-        WRITER.store(0, Ordering::Release);
-        for reader in &READERS {
-            reader.store(0, Ordering::Relaxed);
-        }
-        for allocated in &ALLOCATED {
-            allocated.store(0, Ordering::Relaxed);
-        }
-        ALLOCATED[self.index].store(1, Ordering::Release);
-        HIGH_WATER.store(self.index as u32 + 1, Ordering::Release);
-        for wake in &WAKES {
-            wake.store(-1, Ordering::Relaxed);
-        }
-        true
     }
 
     pub(in crate::runtime) fn set_wake(&mut self, wake: Wake) {

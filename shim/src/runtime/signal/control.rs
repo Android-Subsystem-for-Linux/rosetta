@@ -104,18 +104,15 @@ impl Registration {
         Ok(())
     }
 
-    pub(super) fn prepare_atomic_process(&mut self) -> io::Result<()> {
-        let forked = self.atomic.reset_after_fork();
+    pub(super) fn ensure_atomic_wake(&mut self) -> io::Result<()> {
         let slot = self.slot();
-        // SAFETY: 公共控制源只在本线程的屏蔽区间发布，此处没有并发写入者。
+        if slot.has_atomic_receiver() {
+            return Ok(());
+        }
+        // SAFETY: 控制源只由本线程在屏蔽区间发布，此处没有并发写入者。
         let bound = unsafe { (&*slot.receiver.get()).is_some() || (&*slot.local.get()).is_some() };
-        if bound && (forked || !slot.has_atomic_receiver()) {
+        if bound {
             let _mask = mask::Mask::block()?;
-            // SAFETY: 托管信号已屏蔽；fork继承的OFD仍归父线程，必须创建新接收端，
-            // 不能通过修改继承OFD的owner重定向父进程通知。
-            unsafe {
-                *slot.atomic_receiver.get() = None;
-            }
             self.install_atomic_wake()?;
         }
         Ok(())
