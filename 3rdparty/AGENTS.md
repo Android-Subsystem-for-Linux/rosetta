@@ -4,7 +4,7 @@
 
 ## 共同规则
 
-- 未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg Manifest 集成，不再新增 `3rdparty/` 子模块；`3rdparty/` 仅保留打过补丁的组织 fork（工作分支统一为 `rosetta`）以及包管理器未收录的原版上游源码树/构建脚本（保持只读）。
+- 未经过 fork 的 C/C++ 库优先经 `MODULE.bazel` 的固定版本 `http_archive` 与 `bazel/overlays/` 构建定义集成，不再新增 `3rdparty/` 子模块；`3rdparty/` 仅保留打过补丁的组织 fork（工作分支统一为 `rosetta`）以及需要完整源码树的上游项目（保持只读，构建期绝不写入）。
 - 补丁先确认无法在树外实现：能由调用方注册插件、传配置或实现接口解决的，不改树内代码。补丁保持最小，按主题分别提交。
 - 子模块里的提交用英文、遵循上游风格；不在补丁里顺带格式化或重构上游代码。撤销或收窄已有补丁时重做该主题的提交，不追加反向补丁；不自动推送改写后的历史。
 - 改写已发布的 `rosetta` 分支（rebase 到新基线）前，把旧分支头推成 `archive/*` tag，主仓历史引用的提交因此仍可取得。主仓的子模块指针与依赖它的改动（go.mod、生成器版本、测试件版本）放在同一个提交里。
@@ -14,7 +14,7 @@
 - 以 gVisor `go` 分支上最新 release 的合并点为基，在子模块的 `rosetta` 分支上维护补丁。能在树外实现的（binfmt、xattr/元数据等）放在树外。
 - 宿主兼容包 `pkg/hostcompat` 是例外：放在树内，调用点只替换包前缀。
 - 上游 Gofer/LISAFS 包保持上游原样，不作为产品文件路径或 decorfs 回退；decorfs 在树外直接实现 VFS。
-- systrap 平台不在分支里修改，它的副本在主仓 core，规则见 [core/AGENTS.md](../core/AGENTS.md#systrap)。
+- systrap 平台不在分支里修改，它的副本在主仓 `runtime/sentry/`，规则见 [android/core/AGENTS.md](../android/core/AGENTS.md#systrap)。
 - 升级流程见 [docs/gvisor/fork.md](../docs/gvisor/fork.md)。
 
 ## Docker Engine 系列与 Arcane

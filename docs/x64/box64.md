@@ -25,31 +25,30 @@ xta64 的兼容层由 `3rdparty/box64` 固定到上游正式版 [v0.4.4](https:/
 
 ```mermaid
 flowchart TB
-    Package["固定版本源码与运行库包"] --> Prepare[":xta64:payload<br/>校验 / 构建 mainobj + 执行入口<br/>适配 ELF 装载元数据"]
-    Package --> Sysroot[":sysroot:payload<br/>glibc / 加载器 / libgcc / 许可证"]
-    Prepare --> Stage[":core:stageRuntimeAssets"]
+    Package["固定版本源码与运行库包"] --> Prepare["//guest/xta64:payload<br/>Bazel 编译 Box64 + Rust 入口<br/>xta64-elf-patch 适配 ELF 元数据"]
+    Package --> Sysroot["@guest_sysroot<br/>glibc / 加载器 / libgcc / 许可证"]
+    Prepare --> Stage["//bazel/bundle:android"]
     Sysroot --> Stage
-    Stage --> Assets["core/assets/files/mnt/files/xta64<br/>boot / 配置 / 许可证"]
-    Stage --> RunAssets["core/assets/files/mnt/files/sysroot<br/>glibc / 加载器 / libgcc"]
-    Assets --> APK["AGP 打包 assets"]
-    RunAssets --> APK
-    APK --> API["运行时 APK assets API"]
+    Stage --> Assets["APK assets/mnt/xta64<br/>boot / 配置 / 许可证"]
+    Stage --> RunAssets["APK assets/mnt/sysroot<br/>glibc / 加载器 / libgcc"]
+    Assets --> API["运行时 APK assets API"]
+    RunAssets --> API
     API --> Guest["decorfs 只读资源挂载<br/>/mnt/asl"]
     Stage --> Embed["standalone 同源 go:embed"]
 ```
 
 | 项目 | 契约 |
 |---|---|
-| 构建入口 | `:xta64:payload` 随每次 APK 构建运行：按固定 Box64 源码构建 mainobj + 执行入口，并放入 Box64 配置与许可证；`:sysroot:payload` 从 Gradle 解析的 Debian 包取出 A64 glibc、动态加载器与 libgcc |
-| 包校验 | Debian 包的版本与 SHA-256 固定在 `sysroot/build.gradle.kts`，不符即构建失败；两份 `SHA256SUMS` 各列出本组件的实际载荷 |
+| 构建入口 | `//guest/xta64:payload` 随每次 APK 构建经 `//bazel/bundle:android` 交付：Bazel 直接编译只读 `3rdparty/box64` 与 Rust 入口，并打包 Box64 配置与许可证；`@guest_sysroot` 从 `MODULE.bazel` 固定的 Debian ARM64 包提取 A64 glibc、动态加载器与 libgcc |
+| 包校验 | Debian 包的版本与 SHA-256 固定在 `MODULE.bazel`，不符即构建失败；两份 `SHA256SUMS` 各列出本组件的实际载荷 |
 | 运行库 | 固定 glibc `2.44-2`、libgcc-s1 `16.2.0-3`，保留 pthread 退出/取消延迟装载的 `libgcc_s.so.1` 与许可证；guest 中位于 `/mnt/asl/sysroot/lib/`，xta64 不再自带一份 |
-| 打包与运行 | Debug、Release 共用同一 `core/assets/files` 源目录；运行时通过统一资源根在 guest 只读挂载，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
+| 打包与运行 | Debug、Release 共用同一拍平后的 `assets/mnt/` 布局（按文件头魔数自动判定 `+x`）；运行时通过统一资源根在 guest 只读挂载，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
 
-更新资源时同时核对固定源码、构建配置、ELF 装载信息和运行库依赖；Box64 版本以 `3rdparty/box64` 的子模块提交为准，运行库版本以 `sysroot/build.gradle.kts` 的 `debian` 依赖为准。原版 Box64 对照与 xta64 loader 是不同产物，不能互换。
+更新资源时同时核对固定源码、构建配置、ELF 装载信息和运行库依赖；Box64 版本以 `3rdparty/box64` 的子模块提交为准，运行库版本以 `MODULE.bazel` 的 Debian 包声明为准。原版 Box64 对照与 xta64 loader 是不同产物，不能互换。
 
 ## 装载适配
 
-`boot` 的 interpreter 设为 `/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；两者由 `xta64-build` 在链接后就地写入只读槽位与 `PT_DYNAMIC`，不依赖宿主 `patchelf` 也不改变 `PT_LOAD` 段布局。构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。
+`boot` 的 interpreter 设为 `/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；两者由 `//tools/xta64-elf-patch` 在链接后就地写入只读槽位与 `PT_DYNAMIC` 并硬断言零 `libc++.so.1` 依赖，不依赖宿主 `patchelf` 也不改变 `PT_LOAD` 段布局。构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。
 
 Box64 包装 x64 `execve` 时会直接以空环境重启 A64 `boot`，因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
 

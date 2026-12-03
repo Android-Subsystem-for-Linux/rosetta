@@ -202,7 +202,7 @@ func (c *cpubench) prepare(driver string) error {
 	identity["benchmarks"] = benchmarks
 	var inputs any
 	if err := readJSON(filepath.Join(c.build, "identity.json"), &inputs); err != nil {
-		return fmt.Errorf("%w; run ./gradlew device --args='cpubench-build'", err)
+		return fmt.Errorf("%w; run bazel run //tools/device -- cpubench-build", err)
 	}
 	identity["inputs"] = inputs
 	head, _ := exec.Command("git", "-C", c.t.root, "rev-parse", "HEAD").Output()

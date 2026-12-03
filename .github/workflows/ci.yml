@@ -1,5 +1,5 @@
-# 宿主上能完成的检查：格式与静态检查、宿主单元测试、APK 构建。设备测试与上游 baseline
-# 需要 arm64 Android 设备，不在这里运行。
+# 宿主上能完成的检查：Bazel 全部宿主测试与静态门禁、Android 质量门、Debug 与测试 APK 构建及产物审计。
+# 设备测试与上游 baseline 需要 arm64 Android 设备，不在这里运行。
 name: CI
 
 on:
@@ -17,11 +17,9 @@ concurrency:
 
 jobs:
   quality:
-    name: 质量门与 APK 构建
+    name: 双核质量门与 APK 构建
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
-      CARGO_INCREMENTAL: "0"
     steps:
       - name: 释放构建磁盘空间
         if: runner.environment == 'github-hosted'
@@ -47,21 +45,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        id: go
-        with:
-          go-version-file: core/go.mod
-          cache-dependency-path: |
-            core/go.sum
-            tests/devtools/go.sum
-            tools/*/go.sum
-            3rdparty/arcane/go.work.sum
-            3rdparty/arcane/*/go.sum
       - name: 安装 Android SDK 平台、NDK 与 CMake
         run: |
-          ndk=$(sed -n 's/^ndkVersion=//p' gradle.properties)
-          sdk=$(sed -n 's/^androidCompileSdk=//p' gradle.properties)
-          cmake=$(sed -n 's/^cmakeVersion=//p' gradle.properties)
+          ndk=$(sed -n 's/^ndkVersion=//p' android/gradle.properties)
+          sdk=$(sed -n 's/^androidCompileSdk=//p' android/gradle.properties)
+          cmake=$(sed -n 's/^cmakeVersion=//p' android/gradle.properties)
           if [[ "$RUNNER_ENVIRONMENT" == 'github-hosted' ]]; then
             find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 ! -name "$ndk" -exec rm -rf -- {} +
             find "$ANDROID_HOME/cmake" -mindepth 1 -maxdepth 1 ! -name "$cmake" -exec rm -rf -- {} +
@@ -71,34 +59,111 @@ jobs:
           # Android 17 的 SDK 包名包含次版本号。
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "ndk;$ndk" "platforms;android-${sdk}.0" "cmake;$cmake"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
           df -h .
-      - run: rustup show active-toolchain
-      - name: 质量门与宿主测试
-        run: ./gradlew qualityCheck --warning-mode fail
-      - name: 为 APK 打包释放已完成的宿主测试产物
-        if: runner.environment == 'github-hosted'
+      - name: 缓存 Bazel 仓库与磁盘缓存
+        id: bazel-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cache/bazel-repo
+            ~/.cache/bazel-disk
+          key: bazel-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock', 'android/gradle.properties') }}
+          restore-keys: |
+            bazel-${{ runner.os }}-
+      - name: 配置 Bazel 缓存与工具链版本
+        env:
+          BAZEL_REMOTE_CACHE: ${{ vars.BAZEL_REMOTE_CACHE }}
         run: |
-          du -sh target/debug
-          cargo clean --package shim --profile dev
-          df -h .
-      - name: 构建应用与设备测试 APK
-        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
-      - name: 校验 APK 已内置完整客体图形库
+          mkdir -p "$HOME/.cache/bazel-repo" "$HOME/.cache/bazel-disk"
+          {
+            echo "common --repository_cache=$HOME/.cache/bazel-repo"
+            echo "common --disk_cache=$HOME/.cache/bazel-disk"
+            echo "common --experimental_disk_cache_gc_max_size=4G"
+            if [[ -n "${BAZEL_REMOTE_CACHE:-}" ]]; then
+              echo "common --remote_cache=${BAZEL_REMOTE_CACHE}"
+              if [[ "${GITHUB_REF}" == "refs/heads/main" && "${GITHUB_EVENT_NAME}" == "push" ]]; then
+                echo "common --remote_upload_local_results=true"
+              else
+                echo "common --remote_upload_local_results=false"
+              fi
+            fi
+          } > .bazelrc.user
+          bazel --version
+      - name: Bazel 宿主测试与静态门禁
+        run: bazel test //...
+      - name: Android 质量门与 APK 构建
+        run: android/gradlew -p android qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
+      - name: 校验 APK 关键原生库 16KB 对齐与拍平资产树
         run: |
-          apk=app/build/outputs/apk/debug/app-debug.apk
-          for rel in \
-            assets/mnt/manifests/graphics.json \
-            assets/mnt/files/graphics/lib/libwlroots-rosetta.so \
-            assets/mnt/files/graphics/lib/libmobileglues.so \
-            assets/mnt/files/graphics/lib/libc++.so.1 \
-            assets/mnt/files/graphics/lib/winsys/libwinsys-platform.so \
-            assets/mnt/files/graphics/lib/winsys/libwinsys-window.so \
-            assets/mnt/files/graphics/lib/winsys/libEGL_emulation.so; do
-            unzip -l "$apk" | grep -Fq " $rel" || { echo "Missing $rel in $apk"; exit 1; }
-          done
-      - name: 为 Go 缓存归档释放构建空间
-        if: runner.environment == 'github-hosted' && steps.go.outputs.cache-hit != 'true'
+          python3 - <<'PY'
+          import struct, sys, zipfile
+
+          apk = "android/app/build/outputs/apk/debug/app-debug.apk"
+          required_sos = [
+              "lib/arm64-v8a/libgfxstream_backend.so",
+              "lib/arm64-v8a/libgojni.so",
+              "lib/arm64-v8a/libprotocol-native.so",
+              "lib/arm64-v8a/libpulse.so",
+              "lib/arm64-v8a/libpulsecommon-17.0.so",
+              "lib/arm64-v8a/libpulsecore-17.0.so",
+              "lib/arm64-v8a/librosetta_audio.so",
+              "lib/arm64-v8a/librosetta_display.so",
+              "lib/arm64-v8a/libshim.so",
+          ]
+          required_assets = [
+              "assets/mnt/audio/alsa/pulse.conf",
+              "assets/mnt/display/sock/README.txt",
+              "assets/mnt/docker/docker-init",
+              "assets/mnt/graphics/lib/libwlroots-rosetta.so",
+              "assets/mnt/graphics/lib/libmobileglues.so",
+              "assets/mnt/graphics/lib/libc++.so.1",
+              "assets/mnt/graphics/lib/winsys/libwinsys-platform.so",
+              "assets/mnt/graphics/lib/winsys/libwinsys-window.so",
+              "assets/mnt/graphics/lib/winsys/libEGL_emulation.so",
+              "assets/mnt/sysroot/lib/ld-linux-aarch64.so.1",
+              "assets/mnt/xta64/boot",
+              "assets/ui-image.json",
+              "assets/ui-image.tar",
+              "assets/host/devtools",
+          ]
+          forbidden_prefixes = (
+              "assets/mnt/files/",
+              "assets/mnt/mainfest.json",
+              "assets/mnt/manifests/",
+          )
+
+          with zipfile.ZipFile(apk) as zf:
+              names = set(zf.namelist())
+              for rel in required_sos + required_assets:
+                  if rel not in names:
+                      sys.exit(f"Missing {rel} in {apk}")
+              for name in names:
+                  if name.startswith(forbidden_prefixes):
+                      sys.exit(f"Unexpected legacy asset path in {apk}: {name}")
+              for so in required_sos:
+                  data = zf.read(so)
+                  if data[:4] != b"\x7fELF" or data[4] != 2:
+                      sys.exit(f"Not an ELF64 binary: {so}")
+                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                  e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+                  loads = 0
+                  for i in range(e_phnum):
+                      p_type, _, _, _, _, _, _, p_align = struct.unpack_from(
+                          "<IIQQQQQQ", data, e_phoff + i * e_phentsize
+                      )
+                      if p_type == 1:  # PT_LOAD
+                          loads += 1
+                          if p_align < 0x4000:
+                              sys.exit(f"{so}: PT_LOAD align 0x{p_align:x} < 0x4000")
+                  if loads == 0:
+                      sys.exit(f"{so}: no PT_LOAD segments")
+          print(f"Verified {len(required_sos)} 16KB-aligned native libraries and {len(required_assets)} assets in {apk}.")
+          PY
+      - name: 为缓存归档释放构建空间
+        if: runner.environment == 'github-hosted' && steps.bazel-cache.outputs.cache-hit != 'true'
         run: |
-          ./gradlew --stop
-          rm -rf -- target shim/.cxx core/build devtools/build winsys/build app/build/intermediates app/build/arcane "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
+          android/gradlew -p android --stop
+          bazel shutdown
+          rm -rf -- android/app/build/intermediates "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
           df -h .

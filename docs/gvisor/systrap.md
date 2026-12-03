@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [gVisor 分支](fork.md) · [Hosted 执行](../shim/hosted.md) · [术语表](../guide/glossary.md)
 
-**Sentry 使用的 systrap 平台是 `core/pkg/sentry/platform/systrap` 下的一份 arm64 副本，不直接引用子模块里的包。保留副本是为了在 hosted 接缝上定制，其余部分逐字跟随上游：消息、寄存器布局、context queue、futex 序号、调度与快速路径控制器都是上游代码。**
+**Sentry 使用的 systrap 平台是 `runtime/sentry/pkg/sentry/platform/systrap` 下的一份 arm64 副本，不直接引用子模块里的包。保留副本是为了在 hosted 接缝上定制，其余部分逐字跟随上游：消息、寄存器布局、context queue、futex 序号、调度与快速路径控制器都是上游代码。**
 
 systrap 用共享内存交接 guest 现场，Android 进程模型的差异由外围适配补齐。
 
@@ -61,7 +61,7 @@ gVisor 的可选 ProcessNameObserver 只发布 task 生命周期和 leader comm 
 ## 审计
 
 ```sh
-./gradlew systrapSync --args='diff'
+bazel run //tools/systrap-sync -- diff
 ```
 
 把子模块当前提交的上游 systrap 目录（导入路径改写为副本的模块路径）与副本做 diff。正常情况下只看到：
@@ -78,7 +78,7 @@ gVisor 的可选 ProcessNameObserver 只发布 task 生命周期和 leader comm 
 ## 升级
 
 ```sh
-./gradlew systrapSync --args='merge <旧合并点> <新合并点>'
+bazel run //tools/systrap-sync -- merge <旧合并点> <新合并点>
 ```
 
 逐文件把上游 OLD→NEW 的变化三方合并进副本：副本未改动的文件直接取上游新版本；两侧都改动的文本文件经 `git merge-file` 合并，冲突以标记形式留在文件里并以非零退出码报告；两侧都改动的二进制文件、上游新增或删除的文件单独列出，由人工处理。完整流程见 [gVisor 分支](fork.md#升级到新的-release)。

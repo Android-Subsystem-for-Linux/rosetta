@@ -276,7 +276,7 @@ func (b *box64Bench) prepare() (string, error) {
 			err = json.Unmarshal(data, &value)
 		}
 		if err != nil {
-			return "", fmt.Errorf("%s: %w; run ./gradlew device --args='box64bench-build ...'", path, err)
+			return "", fmt.Errorf("%s: %w; run bazel run //tools/device -- box64bench-build ...", path, err)
 		}
 		identity[key] = value
 	}

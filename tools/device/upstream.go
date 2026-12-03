@@ -118,7 +118,7 @@ func runUpstream(t *tool, arguments []string) error {
 	if r.targets = set.Args(); len(r.targets) == 0 {
 		names, err := filepath.Glob(filepath.Join(r.bin, "*_test"))
 		if err != nil || len(names) == 0 {
-			return fmt.Errorf("no test binaries in %s; build them with ./gradlew device --args='upstream-build'", r.bin)
+			return fmt.Errorf("no test binaries in %s; build them with bazel run //tools/device -- upstream-build", r.bin)
 		}
 		for _, name := range names {
 			r.targets = append(r.targets, filepath.Base(name))
@@ -338,7 +338,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	}
 	cli, err := fileDigest(r.cli)
 	if err != nil {
-		return nil, fmt.Errorf("cli: %w; build it with ./gradlew :devtools:assemble", err)
+		return nil, fmt.Errorf("cli: %w; build it with bazel build //host/devtools:devtools", err)
 	}
 	apk, err := r.installed(appPackage)
 	if err != nil {

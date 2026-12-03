@@ -2,15 +2,16 @@
 
 [文档目录](../README.md) · [rootfs](rootfs.md) · [映射文件](../ipc/mapping-files.md) · [术语表](../guide/glossary.md)
 
-APK 的 `assets/mnt/` 包含执行权限清单 `mainfest.json` 和实际资源目录 `files/`。Sentry 在自己的挂载命名空间中，把整个 `assets/mnt/files/` 只读挂到源命名空间的 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 把整个资源根只读挂到容器的 `/mnt/asl/`：`assets/mnt/files/<相对路径>` 就是 `/mnt/asl/<相对路径>`，因此新组件的文件只要进入资源树就自动可见，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如容器引擎的 `docker/docker-init`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
+APK 的 `assets/mnt/` 直接存放拍平后的客体运行资源子树（`audio/`、`display/`、`docker/`、`graphics/`、`sysroot/`、`xta64/`），不再维护静态执行权限清单。Sentry 在自己的挂载命名空间中，把整个 `assets/mnt/` 只读挂到源命名空间的 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 把整个资源根只读挂到容器的 `/mnt/asl/`：`assets/mnt/<相对路径>` 就是 `/mnt/asl/<相对路径>`，因此新组件的文件只要进入资源树就自动可见，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如容器引擎的 `docker/docker-init`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid
 flowchart LR
-    Static["core/src/main/assets/mnt/files/"] --> Stage["Gradle 汇集资源"]
-    Sysroot[":sysroot:payload<br/>glibc / 加载器 / libgcc"] --> Stage
-    Generated["生成的 xta64/ 与 docker/"] --> Stage
-    Stage --> APK["APK assets/mnt/files/"]
-    Stage --> Embed["standalone 的 embed.FS"]
+    Sysroot["Debian ARM64 sysroot<br/>glibc / 加载器 / libgcc"] --> Bundle["Bazel //bazel/bundle:android"]
+    Xta64["guest/xta64 + @tini<br/>xta64/ 与 docker/"] --> Bundle
+    Graphics["guest/graphics<br/>display/ 与 graphics/"] --> Bundle
+    Audio["runtime/audio<br/>audio/"] --> Bundle
+    Bundle --> APK["APK assets/mnt/"]
+    Bundle --> Embed["standalone 的 embed.FS"]
     APK --> R["Resources"]
     Embed --> R
     R --> D["Sentry 的 decorfs 挂载<br/>&lt;dataDir&gt;/assets"]
@@ -18,38 +19,29 @@ flowchart LR
     D -->|"只读 OCI bind（如 docker/docker-init）"| B["容器目标路径"]
 ```
 
-## 打包和枚举
+## 打包、枚举与执行权限判定
 
-维护的资源放在 `core/src/main/assets/mnt/files/`。Gradle 将它与各组件发布的载荷合并到 `core/assets/files/mnt/files/`，并在 `core/assets/files/mnt/mainfest.json` 生成清单，供 APK 和 Go embed 使用。合并的输入是 `:sysroot:payload`（公共 AArch64 glibc、动态加载器、libgcc 与许可证）、`:xta64:payload`（`boot`、Box64 配置与许可证）和 `:core:dockerInit`（`docker/docker-init`）。输入路径冲突会使构建失败。可选显示模块 `:displaysys` 另将 Wayland 桌面会话脚本（`graphics/bin/rosetta-desktop-session`）、默认 `labwc` 配置（`graphics/share/labwc/`）以及由 `:winsys:guestGraphics` 自动交叉编译并校核出的 Linux ARM64 guest 图形载荷（`graphics/lib/` 下的 `libwlroots-rosetta.so`、`libmobileglues.so`、`libc++.so.1`、gfxstream 客体库与无符号链接的 ELF 转发库、`graphics/share/winsys/`）合并到 `assets/mnt/files/graphics/`，并生成对应的 `assets/mnt/manifests/graphics.json`。最终 APK 针对 `assets/mnt/` 子树（含 `files/` 与 `manifests/`）逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
+全部客体载荷统一由 Bazel 打包并汇入 `//bazel/bundle:android`（供 APK 与 standalone `go:embed` 共用同一来源）：
 
-逻辑资源名相对于 `mnt/files/`，目录枚举和文件打开都以它为根；`mnt/mainfest.json` 由资源管理器单独读取，不进入 guest 的资源目录。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
+- `sysroot/`：公共 AArch64 glibc、动态加载器 `ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
+- `xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
+- `docker/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `docker-init` 与许可证；
+- `graphics/` 与 `display/`（随 `:displaysys` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libwlroots-rosetta.so`、`libmobileglues.so`、`libc++.so.1`、gfxstream 客体库、无符号链接 ELF 转发库、`rosetta-desktop-session`、`labwc` 配置及 `display/sock/README.txt` 挂载点占位）；
+- `audio/`（随 `:audiosys` 引入）：`runtime/audio/assets/mnt/audio/` 下的 ALSA/PipeWire 配置模板与 `pulse/README.txt` 挂载点占位。
 
-目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`；`sysroot/lib/` 下的加载器与库按可执行发布。APK assets 与 Go embed 不保留源文件执行位，构建将这些信息记录在挂载树外的 `mnt/mainfest.json` 中。实际目录决定成员关系。`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
+最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`docker-init` 和全部嵌套文件。
 
-### 执行权限清单
+逻辑资源名直接相对于 `mnt/`，目录枚举和文件打开都以它为根。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
-`mnt/mainfest.json` 的根对象对应 `mnt/files/` 的内容，目录节点是对象，文件叶子为 `true`。每个键只表示一级名称。例如：
+APK assets 与 Go `embed.FS` 均不保留源文件 POSIX 权限位。`ResourceManager` 在枚举或打开文件时按文件头前 4 字节魔数自动确定模式，不再维护或合并 JSON 权限清单：
 
-```json
-{
-    "docker": {
-        "docker-init": true
-    },
-    "sysroot": {
-        "lib": {
-            "ld-linux-aarch64.so.1": true,
-            "libc.so.6": true
-        }
-    },
-    "xta64": {
-        "boot": true
-    }
-}
-```
+| 节点类型 | 判定规则 | 模式 |
+|---|---|---|
+| 目录 | 目录项 | `0555` |
+| 可执行或共享库文件 | 文件头前 4 字节为 `\x7fELF` 或前 2 字节为 `#!`（shebang 脚本） | `0555` |
+| 其他普通文件 | 其余配置、文本、许可证与摘要文件 | `0444` |
 
-清单只记录具有执行位的文件及其父目录，普通文件和没有可执行后代的目录省略；没有可执行文件时为 `{}`。`true` 为对应文件补上执行位，例如上述 `xta64` → `boot` 对应 `/mnt/asl/xta64/boot`。键必须是单个有效路径段，不能包含 `/`，也不能是空名称、`.` 或 `..`；根节点必须是对象，其他节点只能是对象或 `true`，格式错误直接返回错误。
-
-Gradle 根据源文件的执行权限自动生成清单，每层按名称排序，使用缩进格式并保留末尾换行；只修改执行位也会触发重新生成。可选模块若自带需执行位的文件，可在各自的 `assets/mnt/manifests/<模块>.json` 中提供同结构清单；ResourceManager 首次读取时合并 `mnt/mainfest.json` 与 `mnt/manifests/*.json`，将目录树展开为文件相对路径索引并缓存，后续目录枚举查询该索引。
+`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
 
 ## Resources 接口
 
@@ -99,7 +91,7 @@ sequenceDiagram
 
 判定在 Supervisor 的进程里完成，每个文件一次。它与消费 FD 的 Sentry、executor 同 UID、同 SELinux 域（`:supervisor` 与 `:workerN` 都是普通应用进程），而 mmap 权限只取决于域、文件与挂载，所以这个结果对消费方成立。取得代理失败（`StorageManager` 不可用、桥接拒绝、代理打开失败）与代理不能共享映射这两类失败都走副本；`EACCES`、`EPERM`、`ENODEV`、`EOPNOTSUPP`、`ENOSYS` 之外的错误原样上报。Go 侧不再探测：`OpenFD` 只转发 Supervisor 交付的 FD，没有 APK 后端时生成 memfd；负 errno 作为错误上报，不做第二次尝试。
 
-暂存区只在「打开与 unlink 之间进程被杀」时留下文件，这类副本没有任何 FD 持有。Supervisor 每次启动先删除整个 `<cacheDir>/asset-fd/`，再开始服务资源请求；系统清理 cache 目录也不会影响已 unlink 的 FD。副本与资源等大（当前约 19 MB），只在回退路径上随 Supervisor 存活，AppFuse 可映射时为零。
+暂存区只在「打开与 unlink 之间进程被杀」时留下文件，这类副本没有任何 FD 持有。Supervisor 每次启动先删除整个 `<cacheDir>/asset-fd/`，再开始服务资源请求；系统清理 cache 目录也不会影响已 unlink 的 FD。副本与资源等大，只在回退路径上随 Supervisor 存活，AppFuse 可映射时为零。
 
 memfd 的宿主打开模式由 Linux 固定为 `O_RDWR`。decorfs 只发布 guest 的只读文件和读/执行映射，私有可写映射由 gVisor 写时复制。
 
@@ -114,7 +106,7 @@ Supervisor 的资源代理使用进程唯一的 AppFuse 回调 HandlerThread。`
 | 访问位置 | 可见内容 |
 |---|---|
 | Sentry 源命名空间的 `<dataDir>/assets/` | 挂载点由 Sentry 在命名空间内创建，宿主没有对应目录；资源字节保存在 APK 中，普通 VFS 目录操作可枚举全部已打包子项，容器装配前即可访问 |
-| 容器的 `/mnt/asl/` | 整个资源根 `<dataDir>/assets/` 的只读挂载，同一文件在两处的设备号和 inode 号相同；`sysroot/`、`xta64/`、`docker/` 等相对路径原样保留 |
+| 容器的 `/mnt/asl/` | 整个资源根 `<dataDir>/assets/` 的只读挂载，同一文件在两处的设备号和 inode 号相同；`sysroot/`、`xta64/`、`docker/`、`audio/`、`display/`、`graphics/` 等相对路径原样保留 |
 | 只读 OCI `bind`（源在 `<dataDir>/assets/` 下） | 从源命名空间查找该文件或目录并只读挂入容器（如容器引擎 `--init` 挂入 `/sbin/docker-init`）；未带 `ro` 选项时启动报错 |
 
 Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<filesDir>` 的挂载点都在这个命名空间里创建；后者以宿主数据目录里的 `files/` 为内容来源（`files/` 不存在时 Sentry 先按 `0700` 建立），前者不需要宿主目录。Sentry 在容器根文件系统中准备 `/mnt/asl` 挂载点。资源根的默认 bind 在 OCI 挂载之前完成，OCI 挂载按原顺序生效；同名或父路径挂载可以覆盖资源根，子路径挂载可以覆盖其中的文件或目录。只读资源树中的子挂载目标须已存在。覆盖后被遮住的运行库或加载器不再可见。没有可写层的 overlay rootfs 需要预先包含 `/mnt/asl` 目录。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
@@ -124,14 +116,14 @@ checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两
 以下 standalone 用例在 userdebug 设备上检查任意子目录、首次打开时取得 FD、整根只读挂载、docker-init 的只读绑定，以及 loader 的解释器与运行库闭包。
 
 ```sh
-./gradlew device --args='go -serial <设备序列号> -root -run Test(ArbitraryResourceDirectory|ResourceFD\w+|RuntimeResource\w+|ResourceBindMount|Box64InterpreterAndLoadSegments)$'
+bazel run //tools/device -- go -serial <设备序列号> -root -run 'Test(ArbitraryResourceDirectory|ResourceFD\w+|RuntimeResource\w+|ResourceBindMount|Box64InterpreterAndLoadSegments)$'
 ```
 
 APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验证。跨容器共享可通过对照不同 Sentry 与 Supervisor 所持资源 FD 的设备号和 inode 检查。
 
 ## Guest 音频客户端配置
 
-App 选择 `:audiosys` 后，模块 AAR 的 `assets/mnt/files/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`，并以 `pulse/README.txt` 在 APK 中保留 `pulse/` 目录，供 socket 目录挂载。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
+App 选择 `:audiosys` 后，Bazel 打包的 `assets/mnt/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`，并以 `pulse/README.txt` 在 APK 中保留 `pulse/` 目录，供 socket 目录挂载。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
 
 全局只运行一个常驻 PulseAudio 服务进程（由 `:audiosys` 通过 `@AutoService(RoleFactory::class)` 注册常驻顶层角色 `AudioRole`，Supervisor 在启动时拉起并保持存活）。宿主端点固定为 `<filesDir>/audio/pulse/native`（目录本身永久保留以维持既有容器 `decorfs` 挂载的同一 inode，重启只重建 `native` socket）。Android 装配方可使用 `AudioRole.socketDirectory(context)` 获得目录。
 
@@ -148,7 +140,7 @@ App 选择 `:audiosys` 后，模块 AAR 的 `assets/mnt/files/audio/` 随 APK �
 
 ## Guest 显示接入
 
-App 选择 `:displaysys` 后，模块 AAR 的 `assets/mnt/files/display/sock/README.txt` 保留 `/mnt/asl/display/sock/` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
+App 选择 `:displaysys` 后，Bazel 打包的 `assets/mnt/display/sock/README.txt` 保留 `/mnt/asl/display/sock/` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
 
 - 引擎按 `SHA-256(containerId)` 前 24 位十六进制在宿主创建 `<filesDir>/display/<hash24>`（确保 `sun_path` 远小于 108 字节）并只读 bind 到 `/mnt/asl/display/sock`，在未显式覆盖时注入 `ROSETTA_DISPLAY_SOCK_DIR=/mnt/asl/display/sock`、`VIRTGPU_KUMQUAT=1` 与 `GFXSTREAM_TRANSPORT=virtio-gpu-pipe`。
 - `SentryRole` 在启动容器内核前通过 `RoleFactoryRegistry.find(RoleKey("display"))` 派生名为 `display:<containerId>` 的独立子 Worker（`DisplayRole`），由 `SentryChildBindings` 持有重要绑定并在容器退出时一并回收；`DisplayRole` 在挂载目录内暴露 `gpu`（Kumquat）、`control`（Protobuf + `memfd` `SCM_RIGHTS`）与 `input`（`input_event` `SOCK_SEQPACKET`）三个 Unix socket。
@@ -162,9 +154,9 @@ assets/host/
 └── devtools
 ```
 
-`:devtools:buildX64` 与 `:devtools:buildArm64` 经 Cosmopolitan Libc（`cosmocc`）和 vcpkg 静态编译两份架构 ELF，`:devtools:linkApe` 使用 `apelink` 融合成单一 Fat APE `devtools/build/bin/devtools` 并经 `pecheck` 校验，再由 `:devtools:stageHostAssets`（`devtools/build/generated/hostAssets/host/devtools`）打进 APK。同一份二进制可在 macOS、Linux 与 Windows（x86_64 与 aarch64）运行；Windows 上下载后另存为 `devtools.exe`。
+`//host/devtools:devtools` 经 Cosmopolitan Libc（`cosmocc`）、`@quickjs_ng` 与 `@nghttp2` 静态编译两份架构 ELF，通过 `apelink` 融合为单一 Fat APE 并经 `pecheck` 校验，再由 `//bazel/bundle:android` 交给 `android/devtools` 打进 APK 的 `assets/host/devtools`。同一份二进制可在 macOS、Linux 与 Windows（x86_64 与 aarch64）运行；Windows 上下载后另存为 `devtools.exe`。
 
-这棵树不进入 `mnt/mainfest.json`、不进入 standalone 的 `go:embed`，也不会出现在 `/mnt/asl/`：`:core:stageRuntimeAssets` 只处理 guest 资源，宿主产物由 `:devtools` 的独立任务生成。宿主二进制保持 ZIP 的默认压缩（Deflate），代价是 `AssetManager.openFd` 不可用。
+这棵树不进入 `assets/mnt/`、不进入 standalone 的 `go:embed`，也不会出现在 `/mnt/asl/`。宿主二进制保持 ZIP 的默认压缩（Deflate），代价是 `AssetManager.openFd` 不可用。
 
 `DevToolsProvider` 的 `/host/devtools` 用 `AssetManager.open` 读出流，再写入一个新管道，把读端交给调用方：每次下载独立开流，没有缓存 FD、没有暂存目录，也不需要共享 inode 或 mmap。管道不适合 seek，`content read` 只顺序读到 EOF，因此没有影响；读取端提前关闭时写入端收到 `EPIPE` 并结束。`/attach/<port>/<token>` 的接入回执用同一个管道机制。
 

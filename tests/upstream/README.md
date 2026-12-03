@@ -1,21 +1,21 @@
 # arm64 系统调用基线
 
-使用 gVisor `release-20261109.0`（`a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9`，与 `3rdparty/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 259 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/testing/upstream-tests.md#超时口径)。执行器直接解析并核对上游目标配置；254 个声明目标按原分片时限验收，其余 5 个 ELF 完整保留为单列补充诊断。相对上一 release 新增 `cgroup2_transfer_test`、`overlay_test`、`proc_keys_test`，没有删除。
+使用 gVisor `release-20261109.0`（`a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9`，与 `3rdparty/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 259 个目标。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/testing/upstream-tests.md#超时口径)。执行器直接解析并核对上游目标配置；254 个声明目标按原分片时限验收，其余 5 个 ELF 完整保留为单列补充诊断。相对上一 release 新增 `cgroup2_transfer_test`、`overlay_test`、`proc_keys_test`，没有删除。
 
 这套 baseline 用于 **ARM64 验收**。保留 `-arch x86_64` 主动诊断能力，但 x64 的结果不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/testing/x64-validation.md)。
 
 ```sh
-./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+android/gradlew -p android :app:assembleDebug :app:assembleDebugAndroidTest
 adb -s <设备> uninstall com.github.rosetta.app.test
 adb -s <设备> uninstall com.github.rosetta.app
-adb -s <设备> install app/build/outputs/apk/debug/app-debug.apk
-adb -s <设备> install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s <设备> install android/app/build/outputs/apk/debug/app-debug.apk
+adb -s <设备> install android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
-./gradlew device --args='upstream-build'
-./gradlew device --args='upstream -serial <设备> -supplemental-timeout 900'
+bazel run //tools/device -- upstream-build
+bazel run //tools/device -- upstream -serial <设备> -supplemental-timeout 900
 # 需要复验时，单独运行一个完整目标并把原始结果放入本轮目录
-./gradlew device --args='upstream -serial <设备> -report <本轮>/single-runs/sigstop_test sigstop_test'
-./gradlew device --args='upstream-compare -reference-run <参考轮>/summary.json <本轮>/summary.json'
+bazel run //tools/device -- upstream -serial <设备> -report <本轮>/single-runs/sigstop_test sigstop_test
+bazel run //tools/device -- upstream-compare -reference-run <参考轮>/summary.json <本轮>/summary.json
 ```
 
 `upstream-build` 在 Linux 容器（Docker，arm64）里用固定 release 指定的 Bazel 构建测试件，并用 Bazel 自己对同一组规则的求值逐项核对解析出的执行策略；产物在 `tests/build/upstream/<架构>/`，已有测试件时无需重跑。宿主上的 Docker 须能挂载仓库所在目录（colima 需 `--mount`）。
@@ -59,8 +59,8 @@ flowchart LR
 独占指令、x18、向量访存、字面量和缓存维护的独立探针保留原入口，以 `-probe` 运行；它们不是 GTest，也不计入 baseline 成绩。上游模式没有枚举失败后的通过兜底。
 
 ```sh
-./gradlew device --args='probes'
-./gradlew device --args='upstream -serial <设备> -probe -bin tests/build/probes/arm64/bin exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test'
+bazel run //tools/device -- probes
+bazel run //tools/device -- upstream -serial <设备> -probe -bin tests/build/probes/arm64/bin exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test
 ```
 
 隔离目标通过测试APK的公开AIDL执行器运行，每子项独立Kernel；两个执行入口共用由上游解析的分片清单与独立时限。普通目标继续走Mac CLI。CLI 超时先 SIGTERM 有界收尾，再必要时强杀，结果仍记超时。详见[隔离目标的执行](../../docs/testing/upstream-tests.md#隔离目标的执行)。

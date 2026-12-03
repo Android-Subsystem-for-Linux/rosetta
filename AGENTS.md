@@ -6,12 +6,12 @@
 
 | 文件 | 范围 |
 |---|---|
-| [audiosys/AGENTS.md](audiosys/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置 |
-| [core/AGENTS.md](core/AGENTS.md) | systrap 副本、进程与 Worker、资源、文件元数据、内存、Go 与 Kotlin |
-| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主 CLI（C++20 Fat APE）、Android 侧 CLI 接入（DevToolsProvider）、vcpkg 依赖与宿主测试 |
-| [displaysys/AGENTS.md](displaysys/AGENTS.md) | 宿主显示服务（Kumquat、控制面 memfd、AChoreographer VSYNC、输入与 DisplayRole） |
-| [shim/AGENTS.md](shim/AGENTS.md) | 执行端 Rust、DBT 持久缓存 |
-| [xta64/AGENTS.md](xta64/AGENTS.md) | x64 兼容层与 Box64 |
+| [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置（`runtime/audio/`、`android/audiosys/`） |
+| [android/core/AGENTS.md](android/core/AGENTS.md) | systrap 副本、进程与 Worker、资源、文件元数据、内存、Go（`runtime/sentry/`）与 Kotlin（`android/core/`） |
+| [android/devtools/AGENTS.md](android/devtools/AGENTS.md) | 宿主 CLI（`host/devtools/`，C++20 + QuickJS-NG Fat APE）、Android 侧 CLI 接入（`android/devtools/`）与宿主测试 |
+| [android/displaysys/AGENTS.md](android/displaysys/AGENTS.md) | 宿主显示服务（`runtime/display/`、`android/displaysys/`）与客体图形栈（`guest/graphics/`） |
+| [runtime/shim/AGENTS.md](runtime/shim/AGENTS.md) | 执行端 Rust（`runtime/shim/`）、DBT 持久缓存 |
+| [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |
 | [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 子模块与 fork：gVisor、Docker Engine 系列、只读上游 |
 
 ## 0. 按读者区分
@@ -33,14 +33,14 @@
 - 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言共享的契约只定义一处：Protobuf schema 只在 `proto/`；`/dev/shim` 执行接口只在 `shim/abi/src/lib.rs`；`filesystem/` 的存储布局只归 Go 的 decorfs；`supervisor.db` 由 Room 定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim。
+- 跨语言共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`；`/dev/shim` 执行接口只在 `contracts/shim-abi/src/lib.rs`；`filesystem/` 的存储布局只归 Go 的 decorfs（`runtime/sentry/`）；`supervisor.db` 由 Room（`android/arch/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/shim/`）。
 
 ### 构建与依赖
 
-- 构建统一由 Gradle 与各语言自己的构建系统完成：构建系统能做的事不另写 sh/py 脚本，设备测试统一经 `./gradlew device` 运行。
-- 同一类构建只有一份实现：Go、Cargo、CMake、pnpm、vcpkg、cosmocc/APE、clang-format 的调用与产物打包的任务类型放在 `toolchains/`，模块脚本只写声明。每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖，不读别的组件目录里的文件当作输入。结构见[构建](docs/development/building.md#构建脚本的组织)。
-- 第三方依赖分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、Debian glibc、`tini`、NDK）由 Gradle 固定版本与 SHA-256 缓存；打过补丁的 fork（组织 `rosetta` 分支）以及包管理器未收录的完整上游源码树/构建脚本留在 `3rdparty/` 子模块，构建期不按任意 URL 下载源码。清单与规则见[第三方依赖](docs/development/third-party.md)。
-- 生成物由构建产生、不随源码提交，写在构建目录。只有 core 的 Go 生成物因 Go 包只能在模块内编译而写在源码旁，并在 `.gitignore` 里逐项列出。构建只读子模块，不在子模块里安装依赖、生成文件或打补丁。
+- 采用 **Bazel + Gradle 双核构建**：仓库根的 Bazel（Bzlmod，`MODULE.bazel`）统一构建全部跨平台原生与客体产物（Go、Rust、C/C++、TypeScript/QuickJS-NG Fat APE、Arcane OCI 镜像、guest 图形栈/xta64/sysroot、宿主测试与设备测试驱动），并聚合成单一交付物 `//bazel/bundle:android`；`android/` 下的薄 Gradle 壳（`android/gradlew -p android` + `android/build-logic/`）只负责 AGP、Kotlin/KSP、Room、Android Lint、ktlint 与 APK 打包，并通过 `io.github.pplr.bazel-cache` 复用 Bazel 的 HTTP(S) 远程缓存。构建系统能做的事不另写 sh/py 脚本，设备测试统一经 `bazel run //tools/device -- ...` 运行。
+- **外部依赖单一来源铁律**：同一类工具链或第三方原生库在整个依赖图中只允许一份来源，禁止出现重复的 LLVM/Clang、Python、CMake、Ninja、Make、Vulkan-Headers、esbuild、bindgen、protoc（含 `protoc-bin-vendored`）、Meson 或 pkgconf，由 `//bazel/lint:no_duplicate_deps` 强制门禁。
+- 第三方依赖分三层管理：未经过 fork 的 C/C++ 库经 `MODULE.bazel` 固定版本与 SHA-256 的 `http_archive` 搭配 `bazel/overlays/` 构建定义直接由 Bazel 编译（不使用 vcpkg 或 Corrosion）；预编译工具链与客体运行库（如 `cosmocc`、Debian sysroot、`tini`、NDK/SDK）由 Bzlmod 扩展与 `android/gradle.properties` 固定版本；打过补丁的 fork（组织 `rosetta` 分支）以及需要完整源码树的上游项目留在 `3rdparty/` 子模块，构建期绝不按任意 URL 下载或修改子模块。清单与规则见[构建](docs/development/building.md)与[第三方依赖](docs/development/third-party.md)。
+- 生成物全部写在 Bazel 输出树或 `android/*/build/`，不随源码提交、不在源码目录落盘（含全部 Go/Rust/TS/Kotlin 生成物）。构建只读子模块，不在子模块里安装依赖、生成文件或打补丁；`MODULE.bazel.lock` 禁止含本机绝对路径（如 `/Users/`）。
 - 全新 clone 的首次构建与紧接着的第二次构建都必须成功，第二次不重做没有变化的工作，两次之后工作树（含子模块）保持干净。
 
 ### 仓库卫生
@@ -71,7 +71,7 @@
 - 所有模型参与完成的提交，必须在提交说明末尾追加 `Co-Authored-By: <实际模型名称> <署名邮箱>`。名称使用当前会话明确提供的模型名及已知版本，不以工具名或系列名替代已知的具体型号，不猜测未知型号或版本。
 - 署名邮箱沿用所用工具或模型提供方的既有约定（OpenAI/Codex 使用 `codex@openai.com`）。同一提交由多个模型实际贡献时分别署名，并保留已有贡献者署名。
 - 只暂存本次要提交的路径，用 `git diff --cached --stat` 核对暂存内容，排除临时文件、日志、缓存与本机路径。
-- 提交前运行 `./gradlew qualityCheck --warning-mode fail`。
+- 提交前运行双质量门：`bazel test //...` 与 `android/gradlew -p android qualityCheck --warning-mode fail`。
 - 子模块（fork）里的提交用英文、遵循上游风格，见 [3rdparty/AGENTS.md](3rdparty/AGENTS.md)。
 
 ## 3. 代码规则
@@ -80,7 +80,7 @@
 
 - 只服务单个类的实现逻辑放在该类内部，不单拆文件，不写非工具性质的顶层函数。
 - 生产代码和测试代码都控制单文件体量，不把不同职责或不断增加的指令族堆在一个文件中。文件开始膨胀时先按真实职责拆分，再继续加功能；保留清楚的入口和单一状态所有权，不用无职责包装类、转发层或重复状态换取表面行数下降。大型类型可以把关联实现按职责组织为模块，不因此另造一套对象或管理链。
-- Kotlin：每个 `.kt` 文件只有一个同名顶层类型；compileSdk 为 37.2、targetSdk 为 37，minSdk 26，都在 `gradle.properties` 集中声明，由 toolchains 的约定插件读取。
+- Kotlin：每个 `.kt` 文件只有一个同名顶层类型；compileSdk 为 37.2、targetSdk 为 37，minSdk 26，都在 `android/gradle.properties` 集中声明，由 `android/build-logic/` 的约定插件与 `bazel/toolchains/ndk/` 共同读取。
 
 ### 日常维护
 
@@ -94,12 +94,13 @@
 - 新增依赖必须与当次实现直接相关；已明确的 x64 依赖按交接清单保留，不为减少依赖清单而删除。无消费者的字段、空模块和整模块 `dead_code` allow 不提交。能力清单用于核对完整性与交接，不是添加无用途占位的理由。
 - 测试断言可观察行为与独立预期，不断言写死的说明文字，也不复制被测实现。按魔法编号分支的期望模型改为有名字的用例结构；修改行为时同步修正矛盾的旧断言。
 - 子进程重入、超时等待、默认 Target、机器码字提取等测试脚手架集中复用；测试路径用 `module_path!()` 等派生，不复制硬编码字符串。每个 `#[ignore]` 必须注明能运行它的命令，工具索引提供入口。
-- NDK/SDK 定位由 Gradle 提供，构建产物解析、adb 推送与取回只在 `tools/device` 实现一份。设备序列号和 CPU 掩码显式传入；工具不得用文本替换修改源码后执行。
+- NDK/SDK 定位由 `android/gradle.properties` 与 `@rosetta_ndk_tools` 统一提供，构建产物解析、adb 推送与取回只在 `tools/device` 实现一份。设备序列号和 CPU 掩码显式传入；工具不得用文本替换修改源码后执行。
 - `#[expect]`、`@Suppress`、`//nolint` 必须写具体原因；同一原因重复三次以上时，提升到适当的模块级声明一次，不在每个位置复制。
 
 ## 4. 质量
 
-- `./gradlew qualityCheck --warning-mode fail`：Go 用 golangci-lint，Rust 用 rustfmt/Clippy，Kotlin 用 ktlint/Android Lint，C/C++（`:devtools`）用 NDK `clang-format`、`-Werror` 与 GoogleTest。
+- `bazel test //...`：Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings` 与宿主单测）、C/C++ 与 TypeScript（`host/devtools` 的 NDK `clang-format`、`-Werror`、`tsc` 与 Fat APE 宿主测试）、全部 Android 原生库 16 KB 页对齐与 API 26 符号审计、外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）。统一代码格式化入口为 `bazel run //bazel/lint:format`。
+- `android/gradlew -p android qualityCheck --warning-mode fail`：Kotlin 与 Gradle Kotlin DSL 零警告编译、ktlint、Android Lint 与 JVM 单元测试。
 - 手写源码与 Gradle Kotlin DSL 的编译警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `3rdparty` 不格式化、不手改。
 
@@ -141,7 +142,7 @@
 |---|---|
 | 目前不能证明延迟来自锁竞争，也没有深挖调度的影响。 | 延迟主要来自锁竞争：去掉这把锁后 p50 从 40 µs 降到 12 µs；同核对照只差 1 µs，调度影响可以忽略。 |
 | 我现在为这个改动补充回归测试，覆盖全部参数组合。 | （只改了一个默认值，不加测试；现有测试和 qualityCheck 通过。） |
-| 本次只在模拟器验证，不能认为真机同样通过。 | 模拟器 34/34 通过。真机还没跑，命令是 `./gradlew device --args='box64-suite …'`。 |
+| 本次只在模拟器验证，不能认为真机同样通过。 | 模拟器 34/34 通过。真机还没跑，命令是 `bazel run //tools/device -- box64 -serial …`。 |
 
 ### 代码：用最少的机制解决问题
 
@@ -164,7 +165,7 @@
 ### 范围与完成
 
 - 把用户要的事做完再汇报，不交骨架或半成品等人审。任务必需的连带修改（调用方、文档、构建）属于本次范围，直接做；与任务无关的问题在汇报里用一句话提出，不擅自展开。
-- 完成的标准：要求的行为可用，`./gradlew qualityCheck --warning-mode fail` 通过，相关文档已更新。达到后就停，不追加没被要求的重构、测试或审查。
+- 完成的标准：要求的行为可用，`bazel test //...` 与 `android/gradlew -p android qualityCheck --warning-mode fail` 通过，相关文档已更新。达到后就停，不追加没被要求的重构、测试或审查。
 - 运行构建和测试、修复本次改动引起的失败、重跑受影响的测试，都不需要事先请示。
 - 未经要求不推送。
 

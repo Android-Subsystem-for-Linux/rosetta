@@ -31,7 +31,7 @@ flowchart TB
 
 ## 运行
 
-需要 CMake/CTest 3.22 及以上、adb 与已安装的产品 APK；宿主 CLI `devtools` 由入口经 `:devtools:assemble` 构建。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
+需要 CMake/CTest 3.22 及以上（由 `@rosetta_ndk_tools` 提供）、adb 与已安装的产品 APK；宿主 CLI `devtools` 由入口经 `//host/devtools:devtools` 构建。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
 
 入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](overview.md#设备规则)），不修改电源策略。
 
@@ -39,10 +39,10 @@ flowchart TB
 git submodule update --init 3rdparty/box64
 
 # 只求值并查看完整上游清单，不连接设备
-./gradlew device --args='box64 -list'
+bazel run //tools/device -- box64 -list
 
 # 每项独立容器，顺序执行完整 34 项；不安装 APK
-./gradlew device --args='box64 -serial <设备序列号>'
+bazel run //tools/device -- box64 -serial <设备序列号>
 ```
 
 结果目录默认是 `tests/build/reports/box64-<时间>`，也可用 `-report <新目录>` 指定。`manifest.json` 保存 CTest 原命令和环境变量，`logs/<测试名>/` 保存实际 OCI 配置，`junit.xml` 保存 CTest 的原始 stdout/stderr 与判定，`summary.json` 汇总每项结果：只有 CTest 通过且 `runsc list --quiet` 不再返回对应容器 ID 的项才计为通过。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。

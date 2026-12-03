@@ -16,8 +16,8 @@ flowchart LR
 ```
 
 1. 先读[总体架构](../architecture/overview.md)与相关专题，确认改动不越过既定边界（gVisor 最小修改、systrap 协议不变、进程模型由 Android 管理）。
-2. 涉及架构、协议、构建链或依赖结构的改动，先写清方案：改哪些模块和文件、为什么必须改、影响与最小做法，取得维护者同意后再实施。未经过 fork 的 C/C++ 库优先经[第三方依赖](third-party.md#vcpkg未-fork-的-cc-库)的 vcpkg Manifest 集成；需要打补丁或包管理器未收录的源码树按[第三方依赖](third-party.md)挂子模块，需要补丁时先在组织下 fork。
+2. 涉及架构、协议、构建链或依赖结构的改动，先写清方案：改哪些模块和文件、为什么必须改、影响与最小做法，取得维护者同意后再实施。未经过 fork 的 C/C++ 库优先经[第三方依赖](third-party.md)的 `MODULE.bazel` 固定归档与 `bazel/overlays/` 集成；需要打补丁或完整源码树的上游项目挂 `3rdparty/` 子模块，需要补丁时先在组织下 fork。
 3. 实现过程中用编译、单元测试和定点设备测试验证（[测试](../testing/overview.md)）；完整 baseline 在一组改动全部完成后统一运行。
-4. 提交前运行 `./gradlew qualityCheck --warning-mode fail`，按 [AGENTS.md](../../AGENTS.md#2-提交) 的提交规则核对暂存内容。
+4. 提交前运行 `bazel test //...` 与 `android/gradlew -p android qualityCheck --warning-mode fail`，按 [AGENTS.md](../../AGENTS.md#2-提交) 的提交规则核对暂存内容。
 
 提交的代码以 [GPL-3.0](../../LICENSE) 发布。从 gVisor 等上游复制的文件保留原版权头；不引入与 GPL-3.0 不兼容的依赖（例如仅 GPL-2.0 的代码）。版本之间不做数据迁移，升级时卸载重装、从空数据开始。

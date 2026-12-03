@@ -1,14 +1,14 @@
 # shim 的约定
 
-本文件是执行端 `shim/` 的模块规则，与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。x64 兼容层与 Box64 的规则见 [xta64/AGENTS.md](../xta64/AGENTS.md)，与 Sentry 的 systrap 接缝见 [core/AGENTS.md](../core/AGENTS.md#systrap)。
+本文件是执行端 `runtime/shim/` 的模块规则，与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。x64 兼容层与 Box64 的规则见 [guest/xta64/AGENTS.md](../../guest/xta64/AGENTS.md)，与 Sentry 的 systrap 接缝见 [android/core/AGENTS.md](../../android/core/AGENTS.md#systrap)。
 
-产品执行端是 `shim`；x64 兼容层是顶层 Rust crate `xta64`，与 `shim` 平级并同属仓库根的 Cargo workspace。旧执行端 a64shim 只在 git 历史中保留作参照。
+产品执行端是 `runtime/shim`；x64 兼容层是 `guest/xta64`，与 `runtime/shim` 及 `contracts/shim-abi` 同属仓库根的 Cargo workspace（并统一由 Bazel `rules_rust` 构建）。旧执行端 a64shim 只在 git 历史中保留作参照。
 
 ## 设计
 
 - 用 Rust 独立实现 A64/x64 译码后的分析、转换、发射、状态恢复与运行时机制，生成满足虚拟 TPIDR、地址窗口和 syscall 虚拟化契约的最终 A64 指令。Box64、QEMU、Frida、DynamoRIO 与 git 历史中的旧 a64shim 只提供研究和工程参照。
 - 每项设计说明职责、生命周期、正确性及性能依据，并对照成熟 DBT 与旧遗产的实际机制、生成代码和完整运行成本。
-- 新实现与实验放在 `shim/`、`xta64/` 或独立验证目录；不恢复旧 a64shim 的模块、接入代码或架构候选。
+- 新实现与实验放在 `runtime/shim/`、`guest/xta64/` 或独立验证目录；不恢复旧 a64shim 的模块、接入代码或架构候选。
 - 优先构建和验证 arm64。shim 的 x64 前端直接译码 x86_64 并生成 A64，不依赖 Box64 的 dynarec；原版 Box64 只作功能与性能对照，不能冒充 shim 的 x64 能力。
 - DBT 不做逐访存安全检查（对标 Box64）；窗口保护带只用于把 guest 越界访存报告为 SIGSEGV。
 - 保留仅限同 PID 的 `process_vm_readv` 源码读取故障回退。

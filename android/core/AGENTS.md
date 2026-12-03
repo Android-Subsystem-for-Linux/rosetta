@@ -1,10 +1,10 @@
 # core 的约定
 
-本文件是 `core/`（Go 与 Kotlin/AIDL）的模块规则，与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [3rdparty/AGENTS.md](../3rdparty/AGENTS.md)，执行端见 [shim/AGENTS.md](../shim/AGENTS.md)。
+本文件是 `runtime/sentry/`（Go）与 `android/core/`（Kotlin/AIDL）的模块规则，与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [3rdparty/AGENTS.md](../../3rdparty/AGENTS.md)，执行端见 [runtime/shim/AGENTS.md](../../runtime/shim/AGENTS.md)。
 
 ## systrap
 
-- `core/pkg/sentry/platform/systrap` 是有意保留的上游副本，只在 hosted 接缝上定制，其余部分贴近上游。轮询与休眠时长允许偏离上游，但必须按运行时测量自适应，不写死新的固定值。用 `./gradlew systrapSync --args='diff'` 审计偏离，用 `merge OLD NEW` 同步上游。
+- `runtime/sentry/pkg/sentry/platform/systrap` 是有意保留的上游副本，只在 hosted 接缝上定制，其余部分贴近上游。轮询与休眠时长允许偏离上游，但必须按运行时测量自适应，不写死新的固定值。用 `bazel run //tools/systrap-sync -- diff` 审计偏离，用 `bazel run //tools/systrap-sync -- merge OLD NEW` 同步上游。
 - 消息、寄存器布局、Context、队列、futex 与映射顺序保持上游，不自建替代协议。与原生 stub 的映射 FD 差异用 D-Bus（ExecutorControl）补齐；中断与强制终止使用线程创建/引导时交付、由 executor 自行绑定线程/进程身份的信号 pipe。
 - 执行端在 AMS 创建的 executor 进程里复刻上游 stub 的执行环境，让 Sentry 尽量运行原版代码；bug 优先隔离在执行端。
 - DBT 的代码缓存一致性由执行端承担，不添加内核通知、systrap 写入协调或替代协议。
@@ -26,8 +26,8 @@
 
 ## 资源
 
-- assets 资源统一由 `core/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
-- Go mobile 产品只经 APK assets API 读取运行时载荷（含 xta64），禁止解包整棵资源树、禁止把副本目录当作资源来源。可挂载资源来自未压缩的 APK 子树，decorfs 按目录只读挂载。Supervisor 按规范路径持有成功打开的 FD 直到进程退出，并通过 AIDL 向 Sentry 交付副本：AppFuse 可用且允许只读共享映射时保留代理 FD，否则把该文件复制到 cache 后立即 unlink，只交出这个匿名文件的 FD。映射能力在 Supervisor 判定，Go 侧不探测；必要的宿主挂载点与文件操作不受此限。
+- assets 资源统一由 `runtime/sentry/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
+- Go mobile 产品只经 APK assets API 读取拍平的运行时载荷（`assets/mnt/<module>/...`，含 `xta64`），禁止解包整棵资源树、禁止把副本目录当作资源来源。可挂载资源来自未压缩的 APK 子树，decorfs 按目录只读挂载，并按文件头 4 字节魔数（`\x7fELF` 或 `#!` 为 `0555`，其余为 `0444`）确定执行权限，不再维护静态权限清单。Supervisor 按规范路径持有成功打开的 FD 直到进程退出，并通过 AIDL 向 Sentry 交付副本：AppFuse 可用且允许只读共享映射时保留代理 FD，否则把该文件复制到 cache 后立即 unlink，只交出这个匿名文件的 FD。映射能力在 Supervisor 判定，Go 侧不探测；必要的宿主挂载点与文件操作不受此限。
 - 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源，挂载的普通文件按需生成 memfd；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
 - systrap 生成的执行代码保留上游形态，不纳入 Resources 改造。资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
@@ -45,7 +45,7 @@
 
 ## Go
 
-- `core` 负责 Go 与 gVisor 接入。`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用，不 fork 该库。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
+- `runtime/sentry`（Go 模块）与 `android/core`（合并了 `:shim` 的 Android 壳）共同构成核心执行层；原生库（`libgojni.so`、`libshim.so`）、Java/Kotlin 绑定与拍平资产均由 Bazel 经 `//bazel/bundle:android` 交付。`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用，不 fork 该库。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
 
 ## Kotlin
 
