@@ -1,8 +1,9 @@
 use crate::{
     native,
-    present::{Display, Slot},
+    wayland::{Display, Slot},
 };
-use std::error::Error;
+use std::{error::Error, ffi::c_void};
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(crate) struct Window {
@@ -14,15 +15,10 @@ pub(crate) struct Window {
 }
 
 impl Window {
-    pub fn new(display: &str, xid: u32) -> Result<Self> {
-        let copy = match std::env::var("WINSYS_X11_PRESENT").as_deref() {
-            Ok("dri3") | Err(std::env::VarError::NotPresent) => false,
-            Ok("ximage") => true,
-            val => return Err(format!("invalid WINSYS_X11_PRESENT {val:?}").into()),
-        };
-        let display = Display::open(display, xid, copy)?;
+    pub fn new(wl_display: *mut c_void, wl_egl_window: *mut c_void) -> Result<Self> {
+        let display = Display::open(wl_display, wl_egl_window)?;
         let (w, h) = display.size();
-        let mut native = native::Window::new(w, h, copy)?;
+        let mut native = native::Window::new(w, h)?;
         let mut first = display.slot(native.allocate((w, h))?)?;
         native.queue(&mut first.buffer);
         Ok(Self {
@@ -37,6 +33,7 @@ impl Window {
     pub fn handle(&mut self) -> usize {
         self.native.handle()
     }
+
     pub fn interval(&mut self, value: i32) {
         self.display.interval(value);
     }
@@ -71,5 +68,13 @@ impl Window {
         let fence = self.native.take(&mut submitted.buffer)?;
         self.current = next;
         self.display.submit(submitted, fence)
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        for slot in &self.slots {
+            let _ = self.display.release(slot);
+        }
     }
 }

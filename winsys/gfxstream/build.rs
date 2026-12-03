@@ -55,7 +55,7 @@ fn main() -> io::Result<()> {
         .header("include/window.hpp")
         .clang_args(["-xc++", "-std=c++17", "-stdlib=libc++", "-DANDROID"])
         .clang_args(includes.iter().map(|d| format!("-I{}", d.display())))
-        .allowlist_type("VirtGpuCapset|VirtGpuExternalHandle")
+        .allowlist_type("VirtGpuCapset")
         .newtype_enum("VirtGpuCapset")
         .allowlist_var("PIPE_TEXTURE_2D|VIRGL_BIND_(RENDER_TARGET|LINEAR|SHARED)|WINSYS_.*")
         .layout_tests(false)
@@ -72,7 +72,7 @@ fn main() -> io::Result<()> {
         .compile("winsys-gfxstream-cxx");
     println!("cargo:rustc-link-search=native={}", libdir.display());
     println!("cargo:rustc-link-lib=dylib=OpenglSystemCommon");
-    println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN");
+    println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/..");
     println!("cargo:rustc-cdylib-link-arg=-Wl,-z,defs");
     println!("cargo:rerun-if-changed=include/window.hpp");
     println!("cargo:rerun-if-changed=src/bridge.rs");

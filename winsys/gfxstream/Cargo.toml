@@ -4,15 +4,14 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-description = "X11 presentation of native Linux gfxstream windows"
+description = "Zero-copy Wayland presentation of native Linux gfxstream windows"
 
 [lib]
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cxx = "=1.0.205"
-libc = "0.2"
-x11rb = { version = "0.13.2", features = ["dri3", "present"] }
+libloading = "0.8"
 
 [build-dependencies]
 bindgen = "0.73"

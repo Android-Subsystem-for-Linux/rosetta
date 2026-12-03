@@ -18,7 +18,8 @@ fn main() -> io::Result<()> {
         Fallbacks::None,
         [
             "EGL_EXT_platform_base",
-            "EGL_KHR_platform_x11",
+            "EGL_EXT_platform_wayland",
+            "EGL_KHR_platform_wayland",
             "EGL_KHR_swap_buffers_with_damage",
             "EGL_EXT_swap_buffers_with_damage",
             "EGL_KHR_fence_sync",

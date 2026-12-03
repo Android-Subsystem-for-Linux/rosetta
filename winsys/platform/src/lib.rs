@@ -1,4 +1,4 @@
-//! Private EGL platform loaded underneath MobileGlues in the Linux guest.
+//! Private Wayland EGL platform loaded underneath MobileGlues in the Linux guest.
 #![cfg(target_os = "linux")]
 mod backend;
 mod display;
@@ -20,8 +20,8 @@ mod egl {
     type khronos_ssize_t = isize;
     type EGLint = i32;
     type EGLNativeDisplayType = *mut c_void;
-    type EGLNativeWindowType = libc::c_ulong;
-    type EGLNativePixmapType = libc::c_ulong;
+    type EGLNativeWindowType = *mut c_void;
+    type EGLNativePixmapType = *mut c_void;
     type NativeWindowType = EGLNativeWindowType;
     type NativePixmapType = EGLNativePixmapType;
     type NativeDisplayType = EGLNativeDisplayType;

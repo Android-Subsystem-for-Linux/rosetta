@@ -6,18 +6,14 @@ use crate::{
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    ffi::{CStr, c_void},
+    ffi::c_void,
     ptr,
     sync::{Arc, LazyLock, Mutex},
 };
-use x11_dl::xlib;
-use x11rb::{connection::Connection, protocol::xproto};
 
 pub struct Display {
     pub raw: usize,
-    pub name: Option<String>,
-    pub rgb: u32,
-    pub rgba: u32,
+    pub wl_display: usize,
 }
 
 struct Entry {
@@ -29,7 +25,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Registry {
-    by_native: HashMap<(usize, Option<String>, i32), usize>,
+    by_native: HashMap<usize, usize>,
     by_handle: HashMap<usize, Entry>,
     windows: HashMap<usize, Arc<Mutex<Window>>>,
 }
@@ -87,6 +83,7 @@ pub fn get(handle: EGLDisplay) -> Option<Arc<Display>> {
         .get(&(handle as usize))
         .map(|e| Arc::clone(&e.display))
 }
+
 pub fn raw(handle: EGLDisplay) -> EGLDisplay {
     get(handle).map_or(handle, |d| d.raw as _)
 }
@@ -143,8 +140,6 @@ impl Binding {
         reg.target(d, ctx, &[draw, read])
             .inspect_err(|&e| backend::error(e))
             .ok()?;
-        // Pin before eglMakeCurrent. A concurrent destroy can retire the public
-        // name while EGL retains the newly current native window on this thread.
         let retained = |s: EGLSurface| {
             reg.windows.get(&(s as usize)).cloned().or_else(|| {
                 current(|old| {
@@ -171,7 +166,7 @@ impl Binding {
     }
 }
 
-pub fn acquire(native: *mut c_void, screen: Option<i32>) -> Result<EGLDisplay, u32> {
+pub fn acquire(wl_display: *mut c_void) -> Result<EGLDisplay, u32> {
     let raw_get = backend::get()
         .and_then(|b| b.f.GetDisplay)
         .ok_or(e::NOT_INITIALIZED)?;
@@ -180,67 +175,17 @@ pub fn acquire(native: *mut c_void, screen: Option<i32>) -> Result<EGLDisplay, u
     if raw.is_null() {
         return Err(e::BAD_DISPLAY);
     }
-    let (name, requested) = if native.is_null() {
-        (std::env::var("DISPLAY").ok(), screen)
-    } else {
-        let x = xlib::Xlib::open().map_err(|_| e::BAD_DISPLAY)?;
-        // SAFETY: for EGL's declared X11 platform native is an open Xlib Display.
-        unsafe {
-            (
-                Some(
-                    CStr::from_ptr((x.XDisplayString)(native.cast()))
-                        .to_str()
-                        .map_err(|_| e::BAD_DISPLAY)?
-                        .to_owned(),
-                ),
-                Some(screen.unwrap_or_else(|| (x.XDefaultScreen)(native.cast()))),
-            )
-        }
-    };
-    let key = (native as usize, name.clone(), requested.unwrap_or(-1));
+    let key = wl_display as usize;
     let mut reg = REG.lock().unwrap();
     if let Some(&h) = reg.by_native.get(&key) {
         return Ok(h as _);
     }
-    let (rgb, rgba, number) = if let Some(name) = &name {
-        let (c, default) = x11rb::connect(Some(name)).map_err(|_| e::BAD_DISPLAY)?;
-        let number = requested.map_or(default, |n| n as usize);
-        let s = c.setup().roots.get(number).ok_or(e::BAD_ATTRIBUTE)?;
-        let visual = |depth| {
-            s.allowed_depths
-                .iter()
-                .filter(|d| d.depth == depth)
-                .flat_map(|d| &d.visuals)
-                .filter(|v| {
-                    v.class == xproto::VisualClass::TRUE_COLOR
-                        && (v.red_mask, v.green_mask, v.blue_mask) == (0xff0000, 0xff00, 0xff)
-                })
-                .min_by_key(|v| v.visual_id != s.root_visual)
-                .map_or(0, |v| v.visual_id)
-        };
-        (visual(24), visual(32), number as i32)
-    } else {
-        if screen.is_some() {
-            return Err(e::BAD_ATTRIBUTE);
-        }
-        (0, 0, -1)
-    };
-    let canonical = (native as usize, name.clone(), number);
-    if let Some(&h) = reg.by_native.get(&canonical) {
-        reg.by_native.insert(key, h);
-        return Ok(h as _);
-    }
     let d = Arc::new(Display {
         raw: raw as _,
-        name,
-        rgb,
-        rgba,
+        wl_display: key,
     });
     let handle = Arc::as_ptr(&d) as usize;
-    if key != canonical {
-        reg.by_native.insert(key, handle);
-    }
-    reg.by_native.insert(canonical, handle);
+    reg.by_native.insert(key, handle);
     reg.by_handle.insert(
         handle,
         Entry {
@@ -293,8 +238,7 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
         .by_handle
         .values()
         .any(|other| other.initialized && other.display.raw == native as usize);
-    // SAFETY: each handle is registered at successful creation on this display. EGL
-    // retains current objects until unbind. Other logical displays keep their resources.
+    // SAFETY: each handle is registered at successful creation on this display.
     let ok = unsafe {
         if shared {
             for &s in &surfaces {
@@ -325,6 +269,7 @@ pub fn context(d: EGLDisplay, ctx: EGLContext, add: bool) {
         }
     }
 }
+
 pub fn surface(d: EGLDisplay, s: EGLSurface, window: Option<Window>) {
     if s.is_null() {
         return;
@@ -337,6 +282,7 @@ pub fn surface(d: EGLDisplay, s: EGLSurface, window: Option<Window>) {
         reg.windows.insert(s as _, Arc::new(Mutex::new(w)));
     }
 }
+
 pub fn remove(d: EGLDisplay, s: EGLSurface) {
     let mut reg = REG.lock().unwrap();
     if let Some(entry) = reg.by_handle.get_mut(&(d as usize)) {
@@ -344,6 +290,7 @@ pub fn remove(d: EGLDisplay, s: EGLSurface) {
     }
     reg.windows.remove(&(s as usize));
 }
+
 pub fn window(s: EGLSurface) -> Option<Arc<Mutex<Window>>> {
     REG.lock().unwrap().windows.get(&(s as usize)).cloned()
 }

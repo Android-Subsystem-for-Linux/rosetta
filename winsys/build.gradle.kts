@@ -1,7 +1,7 @@
 import com.github.rosetta.gradle.CMakeBuild
 import com.github.rosetta.gradle.CargoExec
 
-// Linux 客体的窗口库由 winsys 自己的 CMake 入口构建（需要 Bazel、Clang/libc++ 与 X11 头文件），
+// Linux 客体的窗口库由 winsys 自己的 CMake 入口构建（需要 Bazel 与 Clang/libc++），
 // 这里只提供 Android 宿主渲染库与 Clippy 两个入口。
 plugins {
     base

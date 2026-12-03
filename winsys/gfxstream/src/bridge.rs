@@ -9,15 +9,10 @@ pub(crate) mod sys {
     include!(concat!(env!("OUT_DIR"), "/formats.rs"));
 }
 
-// SAFETY: bindgen reads both definitions from the same headers included by CXX.
+// SAFETY: bindgen reads the enum definition from the same headers included by CXX.
 // Its C++ translation unit verifies the size, alignment and trivial ABI.
 unsafe impl cxx::ExternType for sys::VirtGpuCapset {
     type Id = cxx::type_id!("VirtGpuCapset");
-    type Kind = cxx::kind::Trivial;
-}
-// SAFETY: the handle contains only the upstream integer OS descriptor and handle type.
-unsafe impl cxx::ExternType for sys::VirtGpuExternalHandle {
-    type Id = cxx::type_id!("VirtGpuExternalHandle");
     type Kind = cxx::kind::Trivial;
 }
 
@@ -30,10 +25,8 @@ pub(crate) mod ffi {
     unsafe extern "C++" {
         include!("window.hpp");
         type VirtGpuCapset = super::sys::VirtGpuCapset;
-        type VirtGpuExternalHandle = super::sys::VirtGpuExternalHandle;
         type VirtGpuDevice;
         type VirtGpuResource;
-        type VirtGpuResourceMapping;
         #[namespace = "gfxstream"]
         type EmulatedANativeWindow;
         #[namespace = "gfxstream"]
@@ -55,14 +48,8 @@ pub(crate) mod ffi {
             bind: u32,
         ) -> SharedPtr<VirtGpuResource>;
         fn wait(self: Pin<&mut VirtGpuResource>) -> i32;
-        #[cxx_name = "exportBlob"]
-        fn export(self: Pin<&mut VirtGpuResource>, handle: &mut VirtGpuExternalHandle) -> i32;
-        #[cxx_name = "createMapping"]
-        fn map(self: Pin<&mut VirtGpuResource>) -> SharedPtr<VirtGpuResourceMapping>;
-        #[cxx_name = "transferFromHost"]
-        fn transfer(self: Pin<&mut VirtGpuResource>, x: u32, y: u32, w: u32, h: u32) -> i32;
-        #[cxx_name = "asRawPtr"]
-        fn data(self: Pin<&mut VirtGpuResourceMapping>) -> *mut u8;
+        #[cxx_name = "getResourceHandle"]
+        fn resource_handle(self: &VirtGpuResource) -> u32;
 
         #[namespace = "winsys"]
         fn new_window(width: u32, height: u32, format: u32) -> *mut EmulatedANativeWindow;

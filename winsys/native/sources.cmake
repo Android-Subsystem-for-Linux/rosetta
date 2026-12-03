@@ -20,17 +20,17 @@ ExternalProject_Add(mobileglues-build SOURCE_DIR "${mg}" BINARY_DIR "${CMAKE_BIN
         "-DCMAKE_SHARED_LINKER_FLAGS=${CMAKE_SHARED_LINKER_FLAGS} -Wl,--disable-new-dtags"
         "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}" "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
         "-DVCPKG_MANIFEST_MODE=OFF"
-        "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON" "-DCMAKE_INSTALL_RPATH=$ORIGIN/winsys"
+        "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON" "-DCMAKE_INSTALL_RPATH=$ORIGIN:$ORIGIN/winsys"
         "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${winsys_libdir}"
     BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target mobileglues
     BUILD_BYPRODUCTS "${mobileglues_so}")
 install(FILES "${mobileglues_so}" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 foreach(component IN ITEMS mobileglues glslang SPIRV-Cross xxhash flat-hash-map)
-    if(component STREQUAL mobileglues)
+    if(component STREQUAL "mobileglues")
         set(license "${mobileglues}/LICENSE")
-    elseif(component STREQUAL glslang)
+    elseif(component STREQUAL "glslang")
         set(license "${mg}/3rdparty/glslang/LICENSE.txt")
-    elseif(component STREQUAL flat-hash-map)
+    elseif(component STREQUAL "flat-hash-map")
         set(license "${mg}/include/ska/LICENSE")
     else()
         set(license "${mg}/3rdparty/${component}/LICENSE")

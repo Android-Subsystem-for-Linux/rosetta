@@ -7,19 +7,14 @@ fn attribute(d: &Display, c: EGLConfig, key: u32) -> Option<i32> {
     // SAFETY: c is a config of d; EGL validates it and writes one integer.
     (unsafe { f(d.raw as _, c, key as _, &mut out) } != e::FALSE).then_some(out)
 }
-fn visual(d: &Display, c: EGLConfig) -> u32 {
-    if ![e::RED_SIZE, e::GREEN_SIZE, e::BLUE_SIZE]
+
+fn supports_wayland_window(d: &Display, c: EGLConfig) -> bool {
+    [e::RED_SIZE, e::GREEN_SIZE, e::BLUE_SIZE]
         .iter()
         .all(|&key| attribute(d, c, key) == Some(8))
-    {
-        return 0;
-    }
-    match attribute(d, c, e::ALPHA_SIZE) {
-        Some(8) if d.rgba != 0 => d.rgba,
-        Some(0 | 8) => d.rgb,
-        _ => 0,
-    }
+        && matches!(attribute(d, c, e::ALPHA_SIZE), Some(0 | 8))
 }
+
 pub unsafe fn GetConfigAttrib(d: EGLDisplay, c: EGLConfig, k: i32, out: *mut i32) -> EGLBoolean {
     let r = call!(
         GetConfigAttrib,
@@ -35,10 +30,11 @@ pub unsafe fn GetConfigAttrib(d: EGLDisplay, c: EGLConfig, k: i32, out: *mut i32
         // SAFETY: the driver successfully wrote this EGLint above.
         unsafe {
             match k as u32 {
-                e::NATIVE_VISUAL_ID => *out = visual(&d, c) as _,
+                e::NATIVE_VISUAL_ID => *out = 0,
+                e::MIN_SWAP_INTERVAL => *out = 0,
                 e::SURFACE_TYPE => {
                     *out &= !(e::PIXMAP_BIT as i32);
-                    if visual(&d, c) == 0 {
+                    if !supports_wayland_window(&d, c) {
                         *out &= !(e::WINDOW_BIT as i32);
                     }
                 }
@@ -48,6 +44,7 @@ pub unsafe fn GetConfigAttrib(d: EGLDisplay, c: EGLConfig, k: i32, out: *mut i32
     }
     r
 }
+
 pub unsafe fn ChooseConfig(
     d: EGLDisplay,
     a: *const i32,
@@ -61,7 +58,6 @@ pub unsafe fn ChooseConfig(
     let raw = target!(d, ptr::null(), &[], e::FALSE);
     let mut attrs = Vec::new();
     let mut surface = e::WINDOW_BIT as i32;
-    let mut native_visual = 0;
     let mut at = a;
     // SAFETY: eglChooseConfig takes pairs terminated by EGL_NONE.
     unsafe {
@@ -69,7 +65,6 @@ pub unsafe fn ChooseConfig(
             let (k, v) = (*at, *at.add(1));
             at = at.add(2);
             if k == e::NATIVE_VISUAL_ID as i32 {
-                native_visual = v;
                 continue;
             }
             if k == e::SURFACE_TYPE as i32 {
@@ -112,11 +107,9 @@ pub unsafe fn ChooseConfig(
     }
     configs.truncate(n as usize);
     configs.retain(|&c| {
-        let v = visual(&display, c);
-        (surface == e::DONT_CARE
-            || surface & e::PIXMAP_BIT as i32 == 0
-                && (surface & e::WINDOW_BIT as i32 == 0 || v != 0))
-            && (native_visual == 0 || native_visual == e::DONT_CARE || native_visual == v as i32)
+        surface == e::DONT_CARE
+            || (surface & e::PIXMAP_BIT as i32 == 0
+                && (surface & e::WINDOW_BIT as i32 == 0 || supports_wayland_window(&display, c)))
     });
     // SAFETY: EGL guarantees room for capacity entries when configs is non-null.
     unsafe {

@@ -1,10 +1,10 @@
-//! X11 presentation and ownership of Linux gfxstream native windows.
+//! Zero-copy Wayland presentation and ownership of Linux gfxstream native windows.
 #![cfg(target_os = "linux")]
 #[path = "../api.rs"]
 mod api;
 mod bridge;
 mod native;
-mod present;
+mod wayland;
 mod window;
 
 use api::{OpenWindow, Swap, WindowApi};
@@ -12,10 +12,8 @@ use std::{ffi::c_void, ptr};
 use window::Window;
 
 impl Window {
-    unsafe extern "C" fn open(name: *const u8, len: usize, xid: u32) -> OpenWindow {
-        // SAFETY: the platform passes a borrowed Rust str for the duration of this call.
-        let name = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(name, len)) };
-        match Window::new(name, xid) {
+    unsafe extern "C" fn open(wl_display: *mut c_void, wl_egl_window: *mut c_void) -> OpenWindow {
+        match Window::new(wl_display, wl_egl_window) {
             Ok(mut win) => {
                 let native = win.handle();
                 OpenWindow {
@@ -24,7 +22,7 @@ impl Window {
                 }
             }
             Err(e) => {
-                eprintln!("winsys: X11 window {xid:#x}: {e}");
+                eprintln!("winsys: Wayland window {wl_egl_window:p}: {e}");
                 OpenWindow {
                     state: ptr::null_mut(),
                     native: 0,

@@ -4,45 +4,33 @@ use crate::window::Window;
 pub unsafe fn CreateWindowSurface(
     d: EGLDisplay,
     c: EGLConfig,
-    id: EGLNativeWindowType,
+    win: EGLNativeWindowType,
     a: *const i32,
 ) -> EGLSurface {
     let Some(logical) = display::get(d) else {
-        return call!(CreateWindowSurface, ptr::null(), d, c, id, a);
+        return call!(CreateWindowSurface, ptr::null(), d, c, win, a);
     };
     let raw = target!(d, ptr::null(), &[], ptr::null());
-    let Some(name) = &logical.name else {
+    if logical.wl_display == 0 || win.is_null() {
         backend::error(e::BAD_NATIVE_WINDOW);
         return ptr::null();
-    };
-    let Ok(xid) = id.try_into() else {
-        backend::error(e::BAD_NATIVE_WINDOW);
-        return ptr::null();
-    };
-    let (mut min, mut max) = (0, 0);
+    }
+    let mut max = 1;
     if call!(
         GetConfigAttrib,
         ptr::null(),
         raw,
         c,
-        e::MIN_SWAP_INTERVAL as _,
-        &mut min
+        e::MAX_SWAP_INTERVAL as _,
+        &mut max
     ) == e::FALSE
-        || call!(
-            GetConfigAttrib,
-            ptr::null(),
-            raw,
-            c,
-            e::MAX_SWAP_INTERVAL as _,
-            &mut max
-        ) == e::FALSE
     {
         return ptr::null();
     }
-    let window = match Window::new(name, xid, min..=max) {
+    let window = match Window::new(logical.wl_display as *mut c_void, win, 0..=max.max(1)) {
         Ok(w) => w,
         Err(err) => {
-            eprintln!("winsys: X11 window {xid:#x}: {err}");
+            eprintln!("winsys: Wayland window {win:p}: {err}");
             backend::error(e::BAD_NATIVE_WINDOW);
             return ptr::null();
         }
@@ -58,21 +46,22 @@ pub unsafe fn CreateWindowSurface(
     display::surface(d, surface, Some(window));
     surface
 }
+
 pub unsafe fn CreatePlatformWindowSurface(
     d: EGLDisplay,
     c: EGLConfig,
-    id: *mut c_void,
+    win: *mut c_void,
     mut a: *const EGLAttrib,
 ) -> EGLSurface {
     if display::get(d).is_none() {
-        return call!(CreatePlatformWindowSurface, ptr::null(), d, c, id, a);
+        return call!(CreatePlatformWindowSurface, ptr::null(), d, c, win, a);
     }
-    if id.is_null() {
+    if win.is_null() {
         backend::error(e::BAD_NATIVE_WINDOW);
         return ptr::null();
     }
     let mut attrs = Vec::new();
-    // SAFETY: on EGL's X11 platform native_window points to an Xlib Window; attributes are terminated pairs.
+    // SAFETY: EGL_KHR_platform_wayland passes struct wl_egl_window* directly and EGL_NONE-terminated pairs.
     unsafe {
         while !a.is_null() && *a != e::NONE as isize {
             for v in [*a, *a.add(1)] {
@@ -85,25 +74,27 @@ pub unsafe fn CreatePlatformWindowSurface(
             a = a.add(2);
         }
         attrs.push(e::NONE as _);
-        CreateWindowSurface(d, c, *id.cast::<EGLNativeWindowType>(), attrs.as_ptr())
+        CreateWindowSurface(d, c, win, attrs.as_ptr())
     }
 }
+
 pub unsafe fn CreatePlatformWindowSurfaceEXT(
     d: EGLDisplay,
     c: EGLConfig,
-    id: *mut c_void,
+    win: *mut c_void,
     a: *const i32,
 ) -> EGLSurface {
     if display::get(d).is_none() {
-        return call!(CreatePlatformWindowSurfaceEXT, ptr::null(), d, c, id, a);
+        return call!(CreatePlatformWindowSurfaceEXT, ptr::null(), d, c, win, a);
     }
-    if id.is_null() {
+    if win.is_null() {
         backend::error(e::BAD_NATIVE_WINDOW);
         return ptr::null();
     }
-    // SAFETY: the EXT X11 platform takes the address of the native XID and EGLint attributes.
-    unsafe { CreateWindowSurface(d, c, *id.cast::<EGLNativeWindowType>(), a) }
+    // SAFETY: EGL_EXT_platform_wayland passes struct wl_egl_window* directly and EGLint attributes.
+    unsafe { CreateWindowSurface(d, c, win, a) }
 }
+
 macro_rules! pixmap {
     ($name:ident,$id:ty,$attr:ty) => {
         pub unsafe fn $name(d: EGLDisplay, c: EGLConfig, p: $id, a: *const $attr) -> EGLSurface {
@@ -118,6 +109,7 @@ macro_rules! pixmap {
 pixmap!(CreatePixmapSurface, EGLNativePixmapType, i32);
 pixmap!(CreatePlatformPixmapSurface, *mut c_void, EGLAttrib);
 pixmap!(CreatePlatformPixmapSurfaceEXT, *mut c_void, i32);
+
 pub unsafe fn CreatePbufferSurface(d: EGLDisplay, c: EGLConfig, a: *const i32) -> EGLSurface {
     let s = call!(
         CreatePbufferSurface,
@@ -129,6 +121,7 @@ pub unsafe fn CreatePbufferSurface(d: EGLDisplay, c: EGLConfig, a: *const i32) -
     display::surface(d, s, None);
     s
 }
+
 pub unsafe fn CreatePbufferFromClientBuffer(
     d: EGLDisplay,
     t: EGLenum,
@@ -148,6 +141,7 @@ pub unsafe fn CreatePbufferFromClientBuffer(
     display::surface(d, s, None);
     s
 }
+
 pub unsafe fn DestroySurface(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
     let r = call!(
         DestroySurface,
@@ -185,6 +179,7 @@ pub unsafe fn SwapBuffers(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
         e::FALSE
     }
 }
+
 macro_rules! damage {
     ($name:ident) => {
         pub unsafe fn $name(d: EGLDisplay, s: EGLSurface, r: *mut i32, n: i32) -> EGLBoolean {
@@ -202,6 +197,7 @@ macro_rules! damage {
 }
 damage!(SwapBuffersWithDamageEXT);
 damage!(SwapBuffersWithDamageKHR);
+
 pub unsafe fn SwapInterval(d: EGLDisplay, n: i32) -> EGLBoolean {
     let raw = target!(d, ptr::null(), &[], e::FALSE);
     if display::get(d).is_some() {

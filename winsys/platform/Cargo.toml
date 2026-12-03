@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-description = "X11 EGL platform for the gfxstream Linux guest"
+description = "Wayland EGL platform for the gfxstream Linux guest"
 
 [lib]
 crate-type = ["cdylib"]
@@ -12,8 +12,6 @@ crate-type = ["cdylib"]
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 libloading = "0.8"
-x11-dl = "2.21"
-x11rb = "0.13.2"
 
 [build-dependencies]
 gl_generator = { version = "=0.14.0", features = ["unstable_generator_utils"] }

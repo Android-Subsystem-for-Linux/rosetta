@@ -45,15 +45,15 @@ unsafe impl Send for Window {}
 
 impl Window {
     pub fn new(
-        name: &str,
-        xid: u32,
+        wl_display: *mut c_void,
+        wl_egl_window: *mut c_void,
         interval_bounds: std::ops::RangeInclusive<i32>,
     ) -> Result<Self, String> {
         let api = Provider::get()?;
-        // SAFETY: the provider borrows the display name and returns one owned window on success.
-        let window = unsafe { (api.create)(name.as_ptr(), name.len(), xid) };
-        let state =
-            NonNull::new(window.state).ok_or_else(|| format!("could not open XID {xid:#x}"))?;
+        // SAFETY: the provider borrows wl_display/wl_egl_window and returns one owned window.
+        let window = unsafe { (api.create)(wl_display, wl_egl_window) };
+        let state = NonNull::new(window.state)
+            .ok_or_else(|| format!("could not open Wayland window {wl_egl_window:p}"))?;
         let mut result = Self {
             api,
             state,
@@ -63,9 +63,11 @@ impl Window {
         result.interval(1);
         Ok(result)
     }
+
     pub fn handle(&self) -> usize {
         self.native
     }
+
     pub fn interval(&mut self, n: i32) {
         // SAFETY: the owner serializes updates to this live window.
         unsafe {
@@ -75,6 +77,7 @@ impl Window {
             )
         }
     }
+
     pub unsafe fn swap(&mut self, d: *const c_void, s: *const c_void, f: Swap) -> bool {
         // SAFETY: the caller retains the EGL display, surface, and matching backend swap function.
         unsafe { (self.api.swap)(self.state.as_ptr(), d, s, f) }

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="rosetta_gfxstream_unstable_v1">
+  <copyright>
+    Copyright (C) 2026 Rosetta Contributors
+    SPDX-License-Identifier: GPL-3.0-only
+  </copyright>
+
+  <interface name="zwp_rosetta_gfxstream_v1" version="1">
+    <description summary="zero-copy gfxstream ColorBuffer presentation for Wayland">
+      Allows Wayland EGL clients to wrap a host gfxstream ColorBuffer
+      handle into a standard wl_buffer without CPU pixel readback or copy.
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="create_buffer">
+      <arg name="id" type="new_id" interface="wl_buffer"/>
+      <arg name="color_buffer_id" type="uint"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="format" type="uint" summary="DRM fourcc format code"/>
+    </request>
+
+    <request name="set_acquire_fence">
+      <description summary="attach a host completion eventfd to the next commit of buffer"/>
+      <arg name="buffer" type="object" interface="wl_buffer"/>
+      <arg name="fence" type="fd"/>
+    </request>
+  </interface>
+</protocol>

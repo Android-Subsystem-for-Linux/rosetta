@@ -37,8 +37,8 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            clang-18 lld-18 libclang-18-dev libc++-18-dev libc++abi-18-dev libx11-dev libxcb1-dev x11proto-dev
-      - name: 构建 MobileGlues 并检查 GLX、EGL 和 gfxstream 窗口库
+            clang-18 lld-18 libclang-18-dev libc++-18-dev libc++abi-18-dev
+      - name: 构建 MobileGlues 并检查 Wayland EGL 和 gfxstream 窗口库
         run: |
           vcpkg_root=$(sed -n 's/^root=//p' build/vcpkg/*.stamp)
           cmake -S winsys -B winsys/build/lint -G Ninja -DBUILD_TESTING=OFF \

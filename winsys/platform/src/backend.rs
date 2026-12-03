@@ -10,7 +10,7 @@ use std::{
 
 pub struct Backend {
     pub f: egl::Functions,
-    pub native_x11: bool,
+    pub native_wayland: bool,
     _library: Library,
     gles: Library,
 }
@@ -81,10 +81,12 @@ impl Backend {
     }
 
     fn open() -> Result<Self, String> {
-        let lib = Self::provider("backend-egl.so")?;
+        let lib =
+            Self::provider("backend-egl.so").or_else(|_| Self::provider("libEGL_emulation.so"))?;
         // The guest EGL initializer opens the GLES client itself. Bind that client's own
         // gl* calls before initialization can load it into the outer ELF symbol scope.
-        let gles = Self::provider("libGLESv3_CM.so")?;
+        let gles = Self::provider("libGLESv3_CM.so")
+            .or_else(|_| Self::provider("libGLESv2_emulation.so"))?;
         // SAFETY: this is the named EGL function in the retained provider.
         let resolve = unsafe {
             lib.get::<unsafe extern "system" fn(*const i8) -> *mut c_void>(b"eglGetProcAddress\0")
@@ -105,18 +107,18 @@ impl Backend {
         // SAFETY: EGL_EXT_client_extensions defines a query with EGL_NO_DISPLAY.
         let ext = unsafe { query(std::ptr::null(), egl::EXTENSIONS as _) };
         // SAFETY: a non-null EGL string remains valid during this query.
-        let native_x11 = !ext.is_null()
+        let native_wayland = !ext.is_null()
             && unsafe { CStr::from_ptr(ext) }
                 .to_bytes()
                 .split(|b| *b == b' ')
-                .any(|e| matches!(e, b"EGL_KHR_platform_x11" | b"EGL_EXT_platform_x11"));
+                .any(|e| matches!(e, b"EGL_KHR_platform_wayland" | b"EGL_EXT_platform_wayland"));
         if let Some(get_error) = f.GetError {
             // SAFETY: consume the error from the optional client-extension query on EGL 1.4.
             unsafe { get_error() };
         }
         Ok(Self {
             f,
-            native_x11,
+            native_wayland,
             _library: lib,
             gles,
         })

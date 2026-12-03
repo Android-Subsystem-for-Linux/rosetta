@@ -6,46 +6,26 @@ use std::{
     ptr::{self, NonNull},
 };
 
-struct Format {
-    ahb: u32,
-    drm: u32,
-    virgl: u32,
-}
-
 pub(super) struct Window {
     device: UniquePtr<ffi::VirtGpuDevice>,
     native: NonNull<ffi::EmulatedANativeWindow>,
-    format: Format,
 }
 
 impl Window {
-    pub fn new(width: u16, height: u16, rgba: bool) -> Result<Self, String> {
+    pub fn new(width: u16, height: u16) -> Result<Self, String> {
         let device = ffi::create_device(sys::VirtGpuCapset::kCapsetNone, -1);
         if device.is_null() {
             return Err("gfxstream could not open the virtio GPU device".into());
         }
         // SAFETY: the upstream platform factory returns a newly allocated device to its caller.
         let device = unsafe { UniquePtr::from_raw(device) };
-        let format = if rgba {
-            Format {
-                ahb: sys::WINSYS_AHB_RGBA,
-                drm: sys::WINSYS_DRM_RGBA,
-                virgl: sys::WINSYS_VIRGL_RGBA,
-            }
-        } else {
-            Format {
-                ahb: sys::WINSYS_AHB_BGRA,
-                drm: sys::WINSYS_DRM_BGRA,
-                virgl: sys::WINSYS_VIRGL_BGRA,
-            }
-        };
-        let native = NonNull::new(ffi::new_window(width.into(), height.into(), format.ahb))
-            .ok_or("could not allocate a gfxstream native window")?;
-        Ok(Self {
-            device,
-            native,
-            format,
-        })
+        let native = NonNull::new(ffi::new_window(
+            width.into(),
+            height.into(),
+            sys::WINSYS_AHB_RGBA,
+        ))
+        .ok_or("could not allocate a gfxstream native window")?;
+        Ok(Self { device, native })
     }
 
     fn native(&mut self) -> Pin<&mut ffi::EmulatedANativeWindow> {
@@ -70,7 +50,7 @@ impl Window {
             h,
             stride,
             bytes,
-            self.format.virgl,
+            sys::WINSYS_VIRGL_RGBA,
             sys::PIPE_TEXTURE_2D,
             flags,
         );
@@ -82,14 +62,11 @@ impl Window {
         if result != 0 {
             return Err(format!("waiting for color buffer {w}x{h} failed: {result}"));
         }
-        let native = ffi::new_buffer(w, h, self.format.drm, resource.clone());
+        let native = ffi::new_buffer(w, h, sys::WINSYS_DRM_RGBA, resource.clone());
         Ok(Buffer {
             resource,
             native,
-            mapping: SharedPtr::null(),
-            width: w,
-            height: h,
-            bytes: bytes as usize,
+            drm_format: sys::WINSYS_DRM_RGBA,
         })
     }
 
@@ -125,57 +102,15 @@ impl Drop for Window {
 pub(super) struct Buffer {
     resource: SharedPtr<ffi::VirtGpuResource>,
     native: UniquePtr<ffi::EmulatedAHardwareBuffer>,
-    mapping: SharedPtr<ffi::VirtGpuResourceMapping>,
-    width: u32,
-    height: u32,
-    bytes: usize,
+    drm_format: u32,
 }
 
 impl Buffer {
-    pub fn dmabuf(&mut self) -> Result<OwnedFd, String> {
-        let mut handle = sys::VirtGpuExternalHandle {
-            osHandle: -1,
-            type_: 0,
-        };
-        // SAFETY: export is serialized by the window; the other shared owner is the EGL buffer.
-        let result = unsafe { self.resource.pin_mut_unchecked() }.export(&mut handle);
-        if result != 0 || handle.osHandle < 0 {
-            return Err(format!("gfxstream DMA-BUF export failed: {result}"));
-        }
-        // SAFETY: a successful Linux export transfers one descriptor, including unsupported handle types.
-        let fd = unsafe { OwnedFd::from_raw_fd(handle.osHandle as i32) };
-        if handle.type_ != sys::VirtGpuHandleType_kMemHandleDmabuf {
-            return Err(format!(
-                "X11 DRI3 needs a DMA-BUF, gfxstream exported handle type {:#x}",
-                handle.type_
-            ));
-        }
-        Ok(fd)
+    pub fn color_buffer_id(&self) -> u32 {
+        self.resource.resource_handle()
     }
 
-    pub fn pixels(&mut self) -> Result<&[u8], String> {
-        // SAFETY: the window serializes access and has already waited for the submitting GPU fence.
-        let mut resource = unsafe { self.resource.pin_mut_unchecked() };
-        if self.mapping.is_null() {
-            self.mapping = resource.as_mut().map();
-        }
-        if self.mapping.is_null() {
-            return Err("gfxstream could not map the XImage resource".into());
-        }
-        let result = resource.as_mut().transfer(0, 0, self.width, self.height);
-        if result != 0 {
-            return Err(format!("gfxstream transfer from host failed: {result}"));
-        }
-        let result = resource.wait();
-        if result != 0 {
-            return Err(format!("waiting for the XImage transfer failed: {result}"));
-        }
-        // SAFETY: this buffer retains the mapped allocation. Its pixels are readable after the transfer.
-        let data = unsafe { self.mapping.pin_mut_unchecked() }.data();
-        if data.is_null() {
-            return Err("gfxstream returned a null color mapping".into());
-        }
-        // SAFETY: the resource and mapping were created for width * height * 4 bytes.
-        Ok(unsafe { std::slice::from_raw_parts(data, self.bytes) })
+    pub fn drm_format(&self) -> u32 {
+        self.drm_format
     }
 }

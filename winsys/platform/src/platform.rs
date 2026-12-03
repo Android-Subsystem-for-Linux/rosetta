@@ -29,64 +29,56 @@ pub use surfaces::*;
 mod config;
 pub use config::*;
 
-fn native_x11() -> bool {
-    backend::get().is_some_and(|b| b.native_x11)
+fn native_wayland() -> bool {
+    backend::get().is_some_and(|b| b.native_wayland)
 }
 
 pub unsafe fn GetDisplay(id: EGLNativeDisplayType) -> EGLDisplay {
-    if native_x11() {
+    if native_wayland() {
         return call!(GetDisplay, ptr::null(), id);
     }
-    display::acquire(id, None).unwrap_or_else(|error| {
+    display::acquire(id).unwrap_or_else(|error| {
         backend::error(error);
         ptr::null()
     })
 }
+
 unsafe fn platform_display<T: Copy + TryInto<i32>>(
     platform: EGLenum,
     id: *mut c_void,
-    mut attrs: *const T,
+    attrs: *const T,
 ) -> EGLDisplay {
-    if platform != e::PLATFORM_X11_KHR {
+    if platform != e::PLATFORM_WAYLAND_KHR {
         backend::error(e::BAD_PARAMETER);
         return ptr::null();
     }
-    let mut screen = None;
-    // SAFETY: the X11 platform attribute list contains integer pairs terminated by EGL_NONE.
-    unsafe {
-        while !attrs.is_null() {
-            let key = (*attrs).try_into().ok();
-            if key == Some(e::NONE as i32) {
-                break;
-            }
-            let val = (*attrs.add(1)).try_into().ok();
-            if key != Some(e::PLATFORM_X11_SCREEN_KHR as i32) || val.is_none_or(|n| n < 0) {
-                backend::error(e::BAD_ATTRIBUTE);
-                return ptr::null();
-            }
-            screen = val;
-            attrs = attrs.add(2);
-        }
+    // SAFETY: Wayland platform defines no attributes other than a terminating EGL_NONE.
+    if !attrs.is_null() && unsafe { (*attrs).try_into().ok() } != Some(e::NONE as i32) {
+        backend::error(e::BAD_ATTRIBUTE);
+        return ptr::null();
     }
-    display::acquire(id, screen).unwrap_or_else(|error| {
+    display::acquire(id).unwrap_or_else(|error| {
         backend::error(error);
         ptr::null()
     })
 }
+
 pub unsafe fn GetPlatformDisplay(p: EGLenum, id: *mut c_void, a: *const EGLAttrib) -> EGLDisplay {
-    if native_x11() {
+    if native_wayland() {
         return call!(GetPlatformDisplay, ptr::null(), p, id, a);
     }
     // SAFETY: EGL 1.5 supplies an EGLAttrib list.
     unsafe { platform_display(p, id, a) }
 }
+
 pub unsafe fn GetPlatformDisplayEXT(p: EGLenum, id: *mut c_void, a: *const EGLint) -> EGLDisplay {
-    if native_x11() {
+    if native_wayland() {
         return call!(GetPlatformDisplayEXT, ptr::null(), p, id, a);
     }
     // SAFETY: EXT_platform_base supplies an EGLint list.
     unsafe { platform_display(p, id, a) }
 }
+
 pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionPointerType {
     if p.is_null() {
         return ptr::null_mut();
@@ -95,7 +87,7 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
     let name = unsafe { CStr::from_ptr(p) };
     if name.to_bytes().starts_with(b"egl") {
         let found = e::exported(name.to_bytes());
-        if !found.is_null() || !native_x11() {
+        if !found.is_null() || !native_wayland() {
             return found.cast();
         }
     }
@@ -108,14 +100,16 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
     }
     native
 }
+
 pub unsafe fn GetError() -> EGLint {
     let ours = backend::take_error();
     let raw = call!(GetError, e::NOT_INITIALIZED as i32);
     if ours != e::SUCCESS as i32 { ours } else { raw }
 }
+
 pub unsafe fn QueryString(d: EGLDisplay, k: EGLint) -> *const c_char {
-    if !native_x11() && d.is_null() && k == e::EXTENSIONS as i32 {
-        return c"EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_x11 EGL_KHR_platform_x11".as_ptr();
+    if !native_wayland() && d.is_null() && k == e::EXTENSIONS as i32 {
+        return c"EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_wayland EGL_KHR_platform_wayland".as_ptr();
     }
     call!(
         QueryString,
@@ -124,9 +118,11 @@ pub unsafe fn QueryString(d: EGLDisplay, k: EGLint) -> *const c_char {
         k
     )
 }
+
 pub unsafe fn Initialize(d: EGLDisplay, major: *mut i32, minor: *mut i32) -> EGLBoolean {
     display::initialize(d, major, minor)
 }
+
 pub unsafe fn Terminate(d: EGLDisplay) -> EGLBoolean {
     display::terminate(d)
 }
@@ -148,6 +144,7 @@ pub unsafe fn CreateContext(
     display::context(d, ctx, true);
     ctx
 }
+
 pub unsafe fn DestroyContext(d: EGLDisplay, c: EGLContext) -> EGLBoolean {
     let r = call!(DestroyContext, e::FALSE, target!(d, c, &[], e::FALSE), c);
     if r != e::FALSE {
@@ -155,6 +152,7 @@ pub unsafe fn DestroyContext(d: EGLDisplay, c: EGLContext) -> EGLBoolean {
     }
     r
 }
+
 pub unsafe fn MakeCurrent(
     d: EGLDisplay,
     draw: EGLSurface,
@@ -170,6 +168,7 @@ pub unsafe fn MakeCurrent(
     }
     r
 }
+
 pub unsafe fn GetCurrentDisplay() -> EGLDisplay {
     let current = display::current(|c| c.display);
     if current != 0 {
@@ -177,6 +176,7 @@ pub unsafe fn GetCurrentDisplay() -> EGLDisplay {
     }
     call!(GetCurrentDisplay, ptr::null())
 }
+
 pub unsafe fn ReleaseThread() -> EGLBoolean {
     let r = call!(ReleaseThread, e::FALSE);
     if r != e::FALSE {
