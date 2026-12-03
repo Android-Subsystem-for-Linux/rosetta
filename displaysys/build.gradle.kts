@@ -41,6 +41,7 @@ dependencies {
     ksp(libs.auto.service.ksp)
     winsysRendererDep(project(":winsys"))
     winsysGuestDep(project(":winsys"))
+    testImplementation(libs.junit)
     androidTestImplementation(project(":proto"))
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
