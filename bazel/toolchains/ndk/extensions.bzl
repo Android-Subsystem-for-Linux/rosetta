@@ -133,9 +133,13 @@ def _ndk_tools_repo_impl(rctx):
             d = prebuilt.get_child(subdir)
             if not d.exists:
                 continue
+            exact = d.get_child("libclang.so")
+            if exact.exists:
+                libclang_rel = "prebuilt/{}/libclang.so".format(subdir)
+                break
             for entry in d.readdir():
                 n = entry.basename
-                if n.startswith("libclang") and ".so" in n and not n.startswith("libclang-cpp"):
+                if n.startswith("libclang.so."):
                     libclang_rel = "prebuilt/{}/{}".format(subdir, n)
                     break
             if libclang_rel:

@@ -476,7 +476,7 @@
     },
     "//bazel/toolchains/cosmocc:extensions.bzl%cosmocc": {
       "general": {
-        "bzlTransitiveDigest": "o9onGuiJGv0AMrMH88EuKcbf9gSmKEBlHsF1G2Nr03M=",
+        "bzlTransitiveDigest": "CR9G8MO8RAPhv1dWLNMDU/2F1NG83jvUqCUh4xLi9g4=",
         "usagesDigest": "6irLU/1YJGzSOu3dZhQtxcTI73/baF2/m3Ud6sDci6I=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},

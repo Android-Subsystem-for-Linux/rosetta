@@ -4,33 +4,42 @@ def _wrapper_script(target_rel, use_sh_for_ape = False):
     if use_sh_for_ape:
         return """#!/bin/sh
 set -eu
-DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+WRAP_DIR=$(dirname -- "$0")
+DIR=$(dirname -- "$WRAP_DIR")
 exec /bin/sh "$DIR/{target}" "$@"
 """.format(target = target_rel)
     return """#!/bin/sh
 set -eu
-DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+WRAP_DIR=$(dirname -- "$0")
+DIR=$(dirname -- "$WRAP_DIR")
+ABS_DIR=$(CDPATH= cd -P -- "$DIR" && pwd)
 # Ensure cosmocc resolves its sibling binaries regardless of Bazel sandbox PATH.
-export PATH="$DIR/bin:/usr/bin:/bin"
+export PATH="$ABS_DIR/bin:/usr/bin:/bin"
 exec "$DIR/{target}" "$@"
 """.format(target = target_rel)
 
 def _cc_wrapper_script(arch, is_cxx):
     # cosmocc automatically produces an APE if output lacks `.elf` or `.o`; Bazel rules pass
     # `-o <path>` directly, so devtools targets use `.elf` suffix while intermediate `.o` files work as-is.
+    # Keep DIR relative to execroot so cosmocross passes relative `-isystem` paths (avoids
+    # `/proc/self/cwd/...` absolute-path inclusion failures under Linux processwrapper-sandbox).
     # For the primary `gcc` tool_path, dispatch `.c`/`.s`/`.S` compile actions to cosmo-cc and
     # C++ compile or executable link actions to cosmo-c++ so C compiles cleanly and C++ links libcxx.
     if is_cxx:
         return """#!/bin/sh
 set -eu
-DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-export PATH="$DIR/bin:/usr/bin:/bin"
-exec "$DIR/bin/{arch}-unknown-cosmo-c++" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc "$@"
+WRAP_DIR=$(dirname -- "$0")
+DIR=$(dirname -- "$WRAP_DIR")
+ABS_DIR=$(CDPATH= cd -P -- "$DIR" && pwd)
+export PATH="$ABS_DIR/bin:/usr/bin:/bin"
+exec "$DIR/bin/{arch}-unknown-cosmo-c++" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc -ffile-prefix-map="$ABS_DIR"=/cosmocc -fdebug-prefix-map="$ABS_DIR"=/cosmocc "$@"
 """.format(arch = arch)
     return """#!/bin/sh
 set -eu
-DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-export PATH="$DIR/bin:/usr/bin:/bin"
+WRAP_DIR=$(dirname -- "$0")
+DIR=$(dirname -- "$WRAP_DIR")
+ABS_DIR=$(CDPATH= cd -P -- "$DIR" && pwd)
+export PATH="$ABS_DIR/bin:/usr/bin:/bin"
 TOOL="bin/{arch}-unknown-cosmo-c++"
 is_compile=0
 has_c_src=0
@@ -60,7 +69,7 @@ done
 if [ "$is_compile" = "1" ] && [ "$has_c_src" = "1" ] && [ "$has_cxx_src" = "0" ]; then
   TOOL="bin/{arch}-unknown-cosmo-cc"
 fi
-"$DIR/$TOOL" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc "$@"
+"$DIR/$TOOL" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc -ffile-prefix-map="$ABS_DIR"=/cosmocc -fdebug-prefix-map="$ABS_DIR"=/cosmocc "$@"
 if [ "$is_compile" = "0" ] && [ -n "$param_out" ] && [ -f "$param_out" ]; then
   /bin/sh "$DIR/bin/fixupobj" "$param_out"
 fi
