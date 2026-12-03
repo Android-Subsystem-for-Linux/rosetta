@@ -6,7 +6,11 @@ import android.view.View
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.github.rosetta.arch.ISupervisor
 import com.github.rosetta.core.IEngine
+import com.github.rosetta.displaysys.DisplayRole
+import com.github.rosetta.displaysys.DisplayState
+import com.github.rosetta.displaysys.IDisplay
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -19,8 +23,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -40,6 +47,12 @@ internal class DashboardBridge(
     private val view: View,
     private val viewport: () -> JSONObject,
     private val onScheme: (dark: Boolean) -> Unit,
+    private val onOpenDisplay: (
+        containerId: String,
+        containerName: String,
+        dark: Boolean,
+        oled: Boolean,
+    ) -> Unit,
 ) : WebExtension.MessageDelegate,
     WebExtension.PortDelegate {
     /** The first interactive page, in the pixels of a [viewWidth] x [viewHeight] GeckoView. */
@@ -56,6 +69,7 @@ internal class DashboardBridge(
         val reduceMotion: Boolean,
     )
 
+    private val supervisor: ISupervisor = session.supervisor
     private val engine: IEngine = session.engine
     private val docker = session.docker
     private val origin = session.origin.toUri()
@@ -213,7 +227,7 @@ internal class DashboardBridge(
         values.getDouble(3).toFloat() * scale,
     )
 
-    private fun dispatch(method: String, params: JsonObject?): JsonElement = when (method) {
+    private suspend fun dispatch(method: String, params: JsonObject?): JsonElement = when (method) {
         "getStatus" -> buildStatus()
 
         "readConfig" -> JsonPrimitive(engine.readConfig())
@@ -230,8 +244,67 @@ internal class DashboardBridge(
             JsonPrimitive(engine.probeRegistry(target))
         }
 
+        "openDisplay" -> {
+            val containerId = params?.get("containerId")?.jsonPrimitive?.content
+                ?: error("Missing containerId")
+            val containerName = params["containerName"]?.jsonPrimitive?.content
+                ?: containerId.take(12)
+            val dark = params["dark"]?.jsonPrimitive?.booleanOrNull ?: true
+            val oled = params["oled"]?.jsonPrimitive?.booleanOrNull ?: false
+            withContext(Dispatchers.Main) {
+                onOpenDisplay(containerId, containerName, dark, oled)
+            }
+            buildJsonObject { put("ok", true) }
+        }
+
+        "getDisplayState" -> {
+            val containerId = params?.get("containerId")?.jsonPrimitive?.content
+                ?: error("Missing containerId")
+            queryDisplayState(containerId) ?: JsonNull
+        }
+
+        "listDisplays" -> listDisplayStates()
+
         else -> error("Unknown bridge method: $method")
     }
+
+    private fun queryDisplayState(containerId: String): JsonObject? {
+        for (name in listOf("display:moby:$containerId", "display:$containerId")) {
+            val endpoint = runCatching { supervisor.find(name)?.endpoint }.getOrNull() ?: continue
+            val state = runCatching { IDisplay.Stub.asInterface(endpoint).state() }.getOrNull()
+                ?: continue
+            return displayStateJson(containerId, state)
+        }
+        return null
+    }
+
+    private fun listDisplayStates(): JsonElement = buildJsonArray {
+        val workers = runCatching { supervisor.listWorkers() }.getOrDefault(emptyList())
+        for (info in workers) {
+            if (info.role != DisplayRole.KEY) continue
+            val name = info.name ?: continue
+            val endpoint = runCatching { supervisor.find(name)?.endpoint }.getOrNull() ?: continue
+            val state = runCatching { IDisplay.Stub.asInterface(endpoint).state() }.getOrNull()
+                ?: continue
+            val containerId = name.removePrefix("display:moby:").removePrefix("display:")
+            add(displayStateJson(containerId, state))
+        }
+    }
+
+    private fun displayStateJson(containerId: String, state: DisplayState): JsonObject =
+        buildJsonObject {
+            put("containerId", containerId)
+            put("connected", state.connected)
+            put("surfaceAttached", state.surfaceAttached)
+            put("width", state.width)
+            put("height", state.height)
+            put("refreshMhz", state.refreshMhz)
+            put("gpuVendor", state.gpuVendor)
+            put("gpuRenderer", state.gpuRenderer)
+            put("gpuVersion", state.gpuVersion)
+            put("pointerLocked", state.pointerLocked)
+            put("imeActive", state.imeActive)
+        }
 
     private fun buildStatus(): JsonObject {
         val socketPath = engine.socketPath()

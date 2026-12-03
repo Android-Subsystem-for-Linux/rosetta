@@ -43,6 +43,7 @@ import org.mozilla.geckoview.WebResponse
 class ArcaneBootstrap(private val context: Context) {
     /** A running Arcane container and the credentials its admin account was created with. */
     class Session(
+        val supervisor: ISupervisor,
         val engine: IEngine,
         val docker: DockerSocketClient,
         private val secrets: ArcaneCredentials.Secrets,
@@ -124,7 +125,7 @@ class ArcaneBootstrap(private val context: Context) {
                 onStatus(R.string.status_starting_dashboard)
                 ensureArcaneContainer(docker, bundled.imageRef, socketPath, projectsDir, secrets)
                 awaitArcaneHealth(docker)
-                Session(engine, docker, secrets, unbind)
+                Session(supervisor, engine, docker, secrets, unbind)
             }
         } catch (error: Throwable) {
             release?.invoke()

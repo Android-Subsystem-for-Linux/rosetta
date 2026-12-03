@@ -19,4 +19,23 @@
     <string name="action_copy_details">复制详情</string>
     <string name="details_copied">已复制详情</string>
     <string name="download_failed">未能保存 %1$s</string>
+    <string name="display_connecting">正在连接 Wayland 桌面…</string>
+    <string name="display_unavailable">显示会话不可用</string>
+    <string name="display_mode_touch">直触</string>
+    <string name="display_mode_pad">触控板</string>
+    <string name="display_keys">键盘</string>
+    <string name="display_settings">设置</string>
+    <string name="display_close">关闭</string>
+    <string name="display_scale_label">缩放</string>
+    <string name="display_sensitivity_label">灵敏度</string>
+    <string name="display_orientation_label">方向</string>
+    <string name="display_orient_auto">自动</string>
+    <string name="display_orient_land">横屏</string>
+    <string name="display_orient_port">竖屏</string>
+    <string name="display_shortcuts_label">组合键</string>
+    <string name="display_hud_default">Readback: 0 · 2D Shm · GPU</string>
+    <string name="display_hud_format">Readback: 0 · 2D Shm · %1$s</string>
+    <string name="display_hud_locked_format">Readback: 0 · 2D Shm · %1$s · 已锁定</string>
+    <string name="display_status_res">%1$dp · %2$dHz</string>
+    <string name="display_status_hz">%1$dHz</string>
 </resources>

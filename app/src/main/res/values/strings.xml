@@ -19,4 +19,23 @@
     <string name="action_copy_details">Copy details</string>
     <string name="details_copied">Details copied</string>
     <string name="download_failed">Couldn’t save %1$s</string>
+    <string name="display_connecting">Connecting to Wayland display…</string>
+    <string name="display_unavailable">Display session unavailable</string>
+    <string name="display_mode_touch">Touch</string>
+    <string name="display_mode_pad">Pad</string>
+    <string name="display_keys">Keys</string>
+    <string name="display_settings">Options</string>
+    <string name="display_close">Close</string>
+    <string name="display_scale_label">Scale</string>
+    <string name="display_sensitivity_label">Pad Speed</string>
+    <string name="display_orientation_label">Screen</string>
+    <string name="display_orient_auto">Auto</string>
+    <string name="display_orient_land">Land</string>
+    <string name="display_orient_port">Port</string>
+    <string name="display_shortcuts_label">Shortcuts</string>
+    <string name="display_hud_default">Readback: 0 · 2D Shm · GPU</string>
+    <string name="display_hud_format">Readback: 0 · 2D Shm · %1$s</string>
+    <string name="display_hud_locked_format">Readback: 0 · 2D Shm · %1$s · Locked</string>
+    <string name="display_status_res">%1$dp · %2$dHz</string>
+    <string name="display_status_hz">%1$dHz</string>
 </resources>

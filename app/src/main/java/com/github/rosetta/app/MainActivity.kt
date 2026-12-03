@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
     private var systemInsets = Insets.NONE
     private var separatingHinge: Rect? = null
     private var pageDark = false
+    private var suppressRestoreCapture = false
     private var notificationOffer: Job? = null
     private var notificationPrompt: Dialog? = null
 
@@ -143,7 +144,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun capturePage() {
-        if (snapshot != null || launchScreen != null || restoreScreen != null) return
+        if (suppressRestoreCapture || snapshot != null || launchScreen != null ||
+            restoreScreen != null
+        ) {
+            return
+        }
         val appContext = applicationContext
         val radius = SNAPSHOT_BLUR_DP * resources.displayMetrics.density
         snapshot = browser.view.capturePixels().withHandler(QueuedWork.handler).map { picture ->
@@ -170,6 +175,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        suppressRestoreCapture = false
         snapshot = null
     }
 
@@ -247,6 +253,7 @@ class MainActivity : ComponentActivity() {
                         browser.view,
                         ::viewportMessage,
                         ::onPageScheme,
+                        ::openDisplay,
                     )
                 bridge = page
                 browser.load(ready.landingUrl, page)
@@ -392,6 +399,17 @@ class MainActivity : ComponentActivity() {
     private fun onPageScheme(dark: Boolean) {
         pageDark = dark
         if (launchScreen == null) updateBars(!dark, !dark)
+    }
+
+    private fun openDisplay(
+        containerId: String,
+        containerName: String,
+        dark: Boolean,
+        oled: Boolean,
+    ) {
+        suppressRestoreCapture = true
+        snapshot = null
+        startActivity(DisplayActivity.createIntent(this, containerId, containerName, dark, oled))
     }
 
     private fun observeInsets() {

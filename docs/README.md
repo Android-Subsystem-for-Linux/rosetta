@@ -69,7 +69,7 @@ flowchart TB
 | 主题 | 文档 |
 |---|---|
 | App | [启动页与素材](design/splash-screen.md) |
-| Linux 窗口 | [winsys 的 X11、GLX 与 EGL 接入](graphics/winsys.md) |
+| Linux 窗口与桌面 | [纯 Wayland 图形与桌面接入](graphics/winsys.md) |
 
 ## 开发
 

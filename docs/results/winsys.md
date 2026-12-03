@@ -1,4 +1,22 @@
-# winsys 在 Mali-G76 真机上的性能
+# winsys 与纯 Wayland 图形真机性能
+
+## 纯 Wayland 零拷贝桌面路径（Adreno 619）
+
+在真机 22101317C（Qualcomm Adreno 619，Android 14，debug APK，多核运行完整 Ubuntu 24.04 ARM64 `labwc` + `waybar` + `swaybg` + `mako` 桌面容器）上，通过未分叉 `gfxstream` Kumquat + `zwp_rosetta_gfxstream_v1` 零拷贝提交，`1280×720` 窗口化 `glmark2` 无节流（`--swap-mode=immediate`，无 Android SurfaceFlinger 上屏等待）实测 **318～372 FPS（2.69～3.15 ms/帧）**，相对同容器软件 `llvmpipe`（1 FPS / 3592 ms/帧）提升超 350 倍；`labwc` 合成器自身不加载客体 GLES。
+
+| 设备、源码、产物 | 方法 |
+| --- | --- |
+| 22101317C（`sunstone`），Android 14，Qualcomm Adreno 619，系统 GLES 3.2。`app-debug.apk`（debuggable，含 `displaysys` 与 Linux ARM64 客体图形包），`gfxstream` `5c921810` 原版只读，`MobileGlues` `97558a69` | ARM64 多核容器（`dev.rosetta.display=true`、`dev.rosetta.audio=true`），未修改 Ubuntu 24.04 `labwc 0.7.1` + `swaybg` + `waybar` + `mako` + `foot` + `thunar` 运行中执行 1280×720 窗口化 `glmark2-es2-wayland` 与 `glmark2-wayland`（`--visual-config=id=2 --swap-mode=immediate`，每场景 2.0 s）。下表前段为无附加 `SurfaceView` 的纯 GPU 提交与零拷贝路径绝对成本；附加 `DisplayActivity` 实机上屏（`1080×2400 @ 120 Hz` `SurfaceView` + `AChoreographer` VSYNC + 宿主 `CompositorGl` 同时合成 `swaybg`、`waybar`、`foot` 与 `640×480` 窗口化 `glmark2-wayland` `jellyfish` 15 s）实测 **217 FPS / 4.617 ms/帧**（3D/2D 像素完整上屏、零整屏读回、关闭重开 `DisplayActivity` 无死锁且 `wl-copy` 实时回写 Android 系统剪贴板）。 |
+
+| 1280×720 窗口化场景 | `glmark2-es2-wayland` FPS / 帧时 | `glmark2-wayland`（MobileGlues GL 4.0）FPS / 帧时 |
+| --- | ---: | ---: |
+| `build` | 318 FPS / 3.153 ms | 359 FPS / 2.791 ms |
+| `texture` | 357 FPS / 2.804 ms | 348 FPS / 2.878 ms |
+| `shading`（Phong） | 353 FPS / 2.836 ms | 350 FPS / 2.863 ms |
+| `bump` | 372 FPS / 2.692 ms | 366 FPS / 2.740 ms |
+| 综合得分 | **349** | **354** |
+
+## 历史基线：早期 X11/GLX XImage 路径（Mali-G76，已移除）
 
 同一部荣耀 YAL-AL10 上，320×240 窗口的实际呈现间隔中位数为 Android 原生 **16.66 ms**、Linux GLX 经 XImage 和整帧转发 **33.32 ms**。同一 Linux 帧按行转发时为 **66.63 ms**。按中位间隔折算，三种路径约为 60、30、15 帧/秒。独立的离屏测试中，桌面 Core GL 的三项纯绘制耗时为原生的 **1.75～2.03 倍**，每批上传 4 MiB 纹理并绘制为 **9.90 倍**。[窗口实现与支持条件](../graphics/winsys.md)
 
@@ -18,7 +36,7 @@
 | winsys → Xvfb | winsys 在 CPU 上把 RGBA 换序为 BGRA，用 X11 `PutImage` 写入 pixmap，由 Present 更新可见窗口。[窗口提交](../../winsys/gfxstream/src/present.rs) |
 | Xvfb → Android 探针 → SurfaceView | 探针先读本帧序号，再用 `XGetImage` 取回整窗，通过手机本机 TCP 发送。Android 收齐字节后拷入上传缓冲，调用 GLES 更新纹理，再画到同一 SurfaceView。应用级确认使下一帧在上一帧提交到 Android 后才开始。 |
 
-本页的 **15 / 30 帧/秒只对应这条 320×240 验证链**。Activity 使用宿主 GPU 桌面资源的产品路径尚无帧率实测。[产品呈现设计](../todo/Android_gVisor_VK_GL_Research_2026-11-21.md#完整桌面的宿主呈现)
+本页下表的 **15 / 30 帧/秒只对应早期 320×240 Xvfb 验证链**；现行纯 Wayland 零拷贝 `DisplayActivity` 路径的实测见文首表格。[winsys 现行实现](../graphics/winsys.md)
 
 每轮预热 30 帧、测量 150 帧。Linux 按逐行、整帧、整帧、逐行交错测量，原生在同一台手机上复测。下表使用 SurfaceFlinger 对应图层每轮保留的 126 个相邻呈现间隔。每轮末帧的 76,800 个像素均通过 PixelCopy 比对。
 
