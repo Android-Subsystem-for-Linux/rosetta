@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.Insets
 import com.github.rosetta.displaysys.LinuxInputCodec
 
 /**
@@ -132,21 +133,34 @@ internal object DisplayShortcutsSheet {
         "F9" to 67, "F10" to 68, "F11" to 87, "F12" to 88,
     )
 
+    private val TAB_LABELS = listOf(
+        R.string.display_shortcuts_tab_combos,
+        R.string.display_shortcuts_tab_nav,
+        R.string.display_shortcuts_tab_fn,
+    )
+
+    private val MODIFIER_KEYS = listOf(
+        "Ctrl" to LinuxInputCodec.KEY_LEFTCTRL,
+        "Alt" to LinuxInputCodec.KEY_LEFTALT,
+        "Shift" to LinuxInputCodec.KEY_LEFTSHIFT,
+        "Win" to LinuxInputCodec.KEY_LEFTMETA,
+    )
+
     @Composable
     fun Content(
         state: DisplayUiState,
+        safeInsets: Insets,
         actions: DisplayUiState.Actions,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
-        val safe = state.effectiveSafeInsets
         var selectedTab by remember { mutableIntStateOf(0) }
 
-        val padStart = with(density) { safe.left.toDp() } + 12.dp
-        val padEnd = with(density) { safe.right.toDp() } + 12.dp
-        val padTop = with(density) { safe.top.toDp() } + 12.dp
-        val padBottom = with(density) { safe.bottom.toDp() } + 14.dp
+        val padStart = with(density) { safeInsets.left.toDp() } + 12.dp
+        val padEnd = with(density) { safeInsets.right.toDp() } + 12.dp
+        val padTop = with(density) { safeInsets.top.toDp() } + 12.dp
+        val padBottom = with(density) { safeInsets.bottom.toDp() } + 14.dp
 
         Box(
             modifier = modifier
@@ -228,11 +242,6 @@ internal object DisplayShortcutsSheet {
     @Composable
     private fun TabBar(selected: Int, onSelect: (Int) -> Unit) {
         val tokens = RosettaTheme.tokens
-        val labels = listOf(
-            R.string.display_shortcuts_tab_combos,
-            R.string.display_shortcuts_tab_nav,
-            R.string.display_shortcuts_tab_fn,
-        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -240,7 +249,7 @@ internal object DisplayShortcutsSheet {
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            labels.forEachIndexed { idx, res ->
+            TAB_LABELS.forEachIndexed { idx, res ->
                 val active = idx == selected
                 Box(
                     modifier = Modifier
@@ -312,18 +321,12 @@ internal object DisplayShortcutsSheet {
 
     @Composable
     private fun NavPad(stickyModifiers: Set<Int>, actions: DisplayUiState.Actions) {
-        val mods = listOf(
-            "Ctrl" to LinuxInputCodec.KEY_LEFTCTRL,
-            "Alt" to LinuxInputCodec.KEY_LEFTALT,
-            "Shift" to LinuxInputCodec.KEY_LEFTSHIFT,
-            "Win" to LinuxInputCodec.KEY_LEFTMETA,
-        )
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                for ((label, code) in mods) {
+                for ((label, code) in MODIFIER_KEYS) {
                     PadKey(
                         label = label,
                         active = code in stickyModifiers,

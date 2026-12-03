@@ -22,21 +22,26 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
 import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -58,9 +63,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.GeckoWebExecutor
 
-/** Hosts the bundled Arcane web dashboard inside a full-screen edge-to-edge GeckoView. */
+/** Hosts the bundled Arcane web dashboard inside a full-screen Compose-embedded GeckoView. */
 class MainActivity : ComponentActivity() {
     private lateinit var browser: DashboardBrowser
     private var launchScreen by mutableStateOf<DashboardLaunchScreen?>(null)
@@ -109,14 +115,10 @@ class MainActivity : ComponentActivity() {
         browser = DashboardBrowser(this, ::onBackStack, ::onPageFailed, { cover(null) }) {
             restoreScreen?.reveal(::uncover)
         }
-        browser.view.importantForAccessibility =
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        browser.view.isFocusable = false
 
         val opening = openLaunchScreen(fromSplash = true)
         setContent { MainContent() }
         splash.setOnExitAnimationListener(opening::takeSystemSplash)
-        observeInsets()
         observeFoldableLayout()
         onBackPressedDispatcher.addCallback(this, back)
         startBootstrap()
@@ -181,6 +183,8 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun MainContent() {
+        SystemInsetsObserver()
+        val pageInteractive = launchScreen == null && restoreScreen == null
         RosettaTheme {
             Box(
                 modifier = Modifier
@@ -189,7 +193,27 @@ class MainActivity : ComponentActivity() {
                     .semantics { testTagsAsResourceId = true },
             ) {
                 AndroidView(
-                    factory = { browser.view },
+                    factory = { context ->
+                        GeckoView(context).also { view ->
+                            view.importantForAccessibility =
+                                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                            view.isFocusable = false
+                            browser.attachView(view)
+                        }
+                    },
+                    update = { view ->
+                        view.importantForAccessibility = if (pageInteractive) {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                        } else {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        }
+                        if (pageInteractive) {
+                            view.isFocusableInTouchMode = true
+                        } else {
+                            view.isFocusable = false
+                        }
+                    },
+                    onRelease = { view -> browser.detachView(view) },
                     modifier = Modifier.fillMaxSize(),
                 )
                 // Launch screen sits below restore screen so a failed restore fades out over it.
@@ -210,6 +234,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun SystemInsetsObserver() {
+        val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
+        val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        val left = bars.getLeft(density, layoutDirection)
+        val top = bars.getTop(density)
+        val right = bars.getRight(density, layoutDirection)
+        val bottom = bars.getBottom(density)
+        LaunchedEffect(left, top, right, bottom) {
+            updateSystemInsets(Insets.of(left, top, right, bottom))
+        }
+    }
+
+    private fun updateSystemInsets(bars: Insets) {
+        val density = resources.displayMetrics.density
+        insetCss = mapOf(
+            "--rosetta-inset-top" to "${bars.top / density}px",
+            "--rosetta-inset-bottom" to "${bars.bottom / density}px",
+            "--rosetta-inset-left" to "${bars.left / density}px",
+            "--rosetta-inset-right" to "${bars.right / density}px",
+        )
+        systemInsets = bars
+        viewportChanged()
+    }
+
     private fun capturePage() {
         if (suppressRestoreCapture || snapshot != null || launchScreen != null ||
             restoreScreen != null
@@ -218,7 +268,7 @@ class MainActivity : ComponentActivity() {
         }
         val appContext = applicationContext
         val radius = SNAPSHOT_BLUR_DP * resources.displayMetrics.density
-        snapshot = browser.view.capturePixels().withHandler(QueuedWork.handler).map { picture ->
+        snapshot = browser.capturePixels()?.withHandler(QueuedWork.handler)?.map { picture ->
             picture?.let { BitmapBlur.blur(appContext, it, radius) }
         }
     }
@@ -227,10 +277,11 @@ class MainActivity : ComponentActivity() {
         launchScreen?.dispose()
         val night = isNightMode()
         val screen = DashboardLaunchScreen(
-            this,
-            fromSplash,
-            { updateBars(!night, !night) },
-            ::startBootstrap,
+            context = this,
+            scope = lifecycleScope,
+            fromSplash = fromSplash,
+            onSurface = { updateBars(!night, !night) },
+            onRetry = ::startBootstrap,
         )
         screen.setSafeArea(systemInsets, separatingHinge)
         launchScreen = screen
@@ -243,7 +294,7 @@ class MainActivity : ComponentActivity() {
         if (launchScreen != null || restoreScreen != null) return
         notificationOffer?.cancel()
         notificationOffer = null
-        val screen = DashboardRestoreScreen(this, picture, page)
+        val screen = DashboardRestoreScreen(this, lifecycleScope, picture, page)
         screen.setSafeArea(systemInsets)
         restoreScreen = screen
         updateBack()
@@ -283,12 +334,12 @@ class MainActivity : ComponentActivity() {
                 opening.stage(R.string.status_opening_page)
                 val page =
                     DashboardBridge(
-                        lifecycleScope,
-                        ready,
-                        browser.view,
-                        ::viewportMessage,
-                        ::onPageScheme,
-                        ::openDisplay,
+                        scope = lifecycleScope,
+                        session = ready,
+                        viewportSize = browser::viewportSize,
+                        viewport = ::viewportMessage,
+                        onScheme = ::onPageScheme,
+                        onOpenDisplay = ::openDisplay,
                     )
                 bridge = page
                 browser.load(ready.landingUrl, page)
@@ -334,12 +385,10 @@ class MainActivity : ComponentActivity() {
         page = frame
         pageDark = frame.dark
         updateBack()
-        browser.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-        browser.view.isFocusableInTouchMode = true
         if (frame.containers &&
             getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
         ) {
-            browser.view.requestFocus()
+            browser.focusForAccessibility()
             bridge?.focusTitle()
         }
         val failure = lateFailure
@@ -400,9 +449,6 @@ class MainActivity : ComponentActivity() {
         lateFailure = null
         notificationOffer?.cancel()
         notificationOffer = null
-        browser.view.importantForAccessibility =
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        browser.view.isFocusable = false
         val screen = openLaunchScreen(fromSplash = false)
         screen.begin(R.string.status_opening_page)
         screen.failed(error)
@@ -423,25 +469,6 @@ class MainActivity : ComponentActivity() {
         suppressRestoreCapture = true
         snapshot = null
         startActivity(DisplayActivity.createIntent(this, containerId, containerName, dark, oled))
-    }
-
-    private fun observeInsets() {
-        val content = findViewById<View>(android.R.id.content)
-        ViewCompat.setOnApplyWindowInsetsListener(content) { _, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
-            )
-            val density = resources.displayMetrics.density
-            insetCss = mapOf(
-                "--rosetta-inset-top" to "${bars.top / density}px",
-                "--rosetta-inset-bottom" to "${bars.bottom / density}px",
-                "--rosetta-inset-left" to "${bars.left / density}px",
-                "--rosetta-inset-right" to "${bars.right / density}px",
-            )
-            systemInsets = bars
-            viewportChanged()
-            insets
-        }
     }
 
     private fun observeFoldableLayout() {

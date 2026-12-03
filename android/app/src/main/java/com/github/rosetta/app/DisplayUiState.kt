@@ -1,7 +1,7 @@
 package com.github.rosetta.app
 
 import androidx.compose.runtime.Immutable
-import androidx.core.graphics.Insets
+import androidx.compose.runtime.Stable
 import com.github.rosetta.displaysys.DisplayInputBridge
 import com.github.rosetta.displaysys.DisplayState
 
@@ -26,15 +26,12 @@ internal data class DisplayUiState(
     val orbYFraction: Float = 0.38f,
     val mousePodXFraction: Float = 0.05f,
     val mousePodYFraction: Float = 0.85f,
-    val zoom: Float = 1.0f,
     val dragLocked: Boolean = false,
     val keyboardOpen: Boolean = false,
-    val stickyModifiers: Set<Int> = emptySet(),
-    val cutoutInsets: Insets = Insets.NONE,
-    val imeBottomPx: Int = 0,
     val imeVisible: Boolean = false,
+    val pointerLocked: Boolean = false,
+    val stickyModifiers: Set<Int> = emptySet(),
     val toast: ToastMessage? = null,
-    val touchVisual: TouchVisualEvent? = null,
 ) {
     enum class ActivePanel { NONE, HUB, SHORTCUTS, SETTINGS }
 
@@ -49,11 +46,13 @@ internal data class DisplayUiState(
         val y: Float,
     )
 
+    @Stable
     interface Actions {
         fun onOpenPanel(panel: ActivePanel)
         fun onSelectTouchMode(mode: DisplayInputBridge.TouchMode)
         fun onToggleKeyboard()
         fun onHideKeyboard()
+        fun onImeVisibilityChanged(visible: Boolean)
         fun onToggleVirtualMouse()
         fun onSetVirtualMouse(enabled: Boolean)
         fun onCycleOrientation()
@@ -84,12 +83,4 @@ internal data class DisplayUiState(
         get() = !unavailable &&
             displayState.connected &&
             (displayState.surfaceAttached || hasAttachedOnce)
-
-    val effectiveSafeInsets: Insets
-        get() = Insets.of(
-            cutoutInsets.left,
-            cutoutInsets.top,
-            cutoutInsets.right,
-            maxOf(cutoutInsets.bottom, imeBottomPx),
-        )
 }

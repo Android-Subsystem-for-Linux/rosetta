@@ -30,6 +30,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.Insets
 import com.github.rosetta.displaysys.DisplayInputBridge
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -58,20 +60,30 @@ internal object DisplaySettingsSheet {
     private val SegTrackShape = RoundedCornerShape(14.dp)
     private val SegPillShape = RoundedCornerShape(10.dp)
     private val KeyBadgeShape = RoundedCornerShape(8.dp)
+    private val GESTURE_ITEMS = listOf(
+        R.string.display_gesture_move_k to R.string.display_gesture_move_v,
+        R.string.display_gesture_left_k to R.string.display_gesture_left_v,
+        R.string.display_gesture_right_k to R.string.display_gesture_right_v,
+        R.string.display_gesture_drag_k to R.string.display_gesture_drag_v,
+        R.string.display_gesture_scroll_k to R.string.display_gesture_scroll_v,
+        R.string.display_gesture_zoom_k to R.string.display_gesture_zoom_v,
+        R.string.display_gesture_ime_k to R.string.display_gesture_ime_v,
+    )
 
     @Composable
     fun Content(
         state: DisplayUiState,
+        zoomState: FloatState,
+        safeInsets: Insets,
         actions: DisplayUiState.Actions,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
-        val safe = state.effectiveSafeInsets
-        val padStart = with(density) { safe.left.toDp() } + 10.dp
-        val padEnd = with(density) { safe.right.toDp() } + 10.dp
-        val padTop = with(density) { safe.top.toDp() } + 12.dp
-        val padBottom = with(density) { safe.bottom.toDp() } + 12.dp
+        val padStart = with(density) { safeInsets.left.toDp() } + 10.dp
+        val padEnd = with(density) { safeInsets.right.toDp() } + 10.dp
+        val padTop = with(density) { safeInsets.top.toDp() } + 12.dp
+        val padBottom = with(density) { safeInsets.bottom.toDp() } + 12.dp
 
         BoxWithConstraints(
             modifier = modifier
@@ -111,7 +123,7 @@ internal object DisplaySettingsSheet {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    DisplaySection(state, actions)
+                    DisplaySection(state, zoomState, actions)
                     InputSection(state, actions)
                     GesturesSection()
                     SessionSection(state)
@@ -160,8 +172,13 @@ internal object DisplaySettingsSheet {
     }
 
     @Composable
-    private fun DisplaySection(state: DisplayUiState, actions: DisplayUiState.Actions) {
+    private fun DisplaySection(
+        state: DisplayUiState,
+        zoomState: FloatState,
+        actions: DisplayUiState.Actions,
+    ) {
         val tokens = RosettaTheme.tokens
+        val zoom = zoomState.floatValue
         val scalePresets = listOf(
             DisplayPreferences.SCALE_AUTO to stringResource(R.string.display_scale_auto),
             1.0f to "1.0×",
@@ -212,13 +229,13 @@ internal object DisplaySettingsSheet {
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = String.format(Locale.US, "%.2f×", state.zoom),
+                    text = String.format(Locale.US, "%.2f×", zoom),
                     color = tokens.primary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (state.zoom > 1.02f) {
+                if (zoom > 1.02f) {
                     Spacer(Modifier.width(8.dp))
                     ChoicePill(
                         label = stringResource(R.string.display_reset_zoom),
@@ -228,7 +245,7 @@ internal object DisplaySettingsSheet {
                 }
             }
             ValueSlider(
-                value = state.zoom.coerceIn(1.0f, 4.0f),
+                value = zoom.coerceIn(1.0f, 4.0f),
                 valueRange = 1.0f..4.0f,
                 onValueChange = actions::onSetZoom,
             )
@@ -328,18 +345,9 @@ internal object DisplaySettingsSheet {
     @Composable
     private fun GesturesSection() {
         val tokens = RosettaTheme.tokens
-        val items = listOf(
-            R.string.display_gesture_move_k to R.string.display_gesture_move_v,
-            R.string.display_gesture_left_k to R.string.display_gesture_left_v,
-            R.string.display_gesture_right_k to R.string.display_gesture_right_v,
-            R.string.display_gesture_drag_k to R.string.display_gesture_drag_v,
-            R.string.display_gesture_scroll_k to R.string.display_gesture_scroll_v,
-            R.string.display_gesture_zoom_k to R.string.display_gesture_zoom_v,
-            R.string.display_gesture_ime_k to R.string.display_gesture_ime_v,
-        )
         SectionCard(title = stringResource(R.string.display_section_gestures)) {
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                for ((gestureRes, descRes) in items) {
+                for ((gestureRes, descRes) in GESTURE_ITEMS) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,

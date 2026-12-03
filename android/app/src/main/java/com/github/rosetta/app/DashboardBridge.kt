@@ -2,7 +2,7 @@ package com.github.rosetta.app
 
 import android.graphics.RectF
 import android.util.Log
-import android.view.View
+import androidx.compose.ui.unit.IntSize
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -44,7 +44,7 @@ import org.mozilla.geckoview.WebExtension
 internal class DashboardBridge(
     private val scope: CoroutineScope,
     session: ArcaneBootstrap.Session,
-    private val view: View,
+    private val viewportSize: () -> IntSize,
     private val viewport: () -> JSONObject,
     private val onScheme: (dark: Boolean) -> Unit,
     private val onOpenDisplay: (
@@ -201,13 +201,14 @@ internal class DashboardBridge(
 
     private fun measured(content: JSONObject) {
         val containers = reported ?: return
-        val scale = view.width / content.getDouble("width").toFloat()
+        val size = viewportSize()
+        val scale = size.width / content.getDouble("width").toFloat()
         val title = content.optJSONObject("title")
         val nav = content.optJSONObject("nav")
         frame.complete(
             Frame(
-                viewWidth = view.width,
-                viewHeight = view.height,
+                viewWidth = size.width,
+                viewHeight = size.height,
                 containers = containers,
                 compact = content.getString("windowClass") == "compact",
                 title = title?.getString("text"),

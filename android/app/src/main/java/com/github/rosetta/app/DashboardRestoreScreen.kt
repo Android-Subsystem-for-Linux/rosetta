@@ -4,10 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
-import android.os.Handler
-import android.os.Looper
-import android.view.animation.LinearInterpolator
-import android.view.animation.PathInterpolator
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,15 +14,20 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
-import androidx.core.animation.doOnEnd
 import androidx.core.graphics.Insets
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Covers the page while it comes back from the background. The picture taken when the app left
@@ -35,10 +37,10 @@ import androidx.core.graphics.Insets
  */
 internal class DashboardRestoreScreen(
     context: Context,
+    private val scope: CoroutineScope,
     private val picture: Bitmap?,
     private val page: DashboardBridge.Frame,
 ) {
-    private val handler = Handler(Looper.getMainLooper())
     private val imageBitmap = picture?.asImageBitmap()
     private val capsuleState = DashboardStatusCapsule.State(
         statusLabel = context.getString(R.string.status_restoring_page),
@@ -60,15 +62,17 @@ internal class DashboardRestoreScreen(
     private var morphProgress by mutableFloatStateOf(0f)
 
     private var enterPendingLayout = false
-    private var entering: ValueAnimator? = null
+    private var statusDelayJob: Job? = null
+    private var enterJob: Job? = null
     private var afterEnter: (() -> Unit)? = null
-    private var leaving: ValueAnimator? = null
+    private var leaveJob: Job? = null
     private var disposed = false
 
-    private val showStatus = Runnable { enter() }
-
     init {
-        handler.postDelayed(showStatus, STATUS_DELAY)
+        statusDelayJob = scope.launch(AndroidUiDispatcher.Main) {
+            delay(STATUS_DELAY)
+            enter()
+        }
     }
 
     fun setSafeArea(bars: Insets) {
@@ -77,9 +81,9 @@ internal class DashboardRestoreScreen(
 
     /** The page painted: the capsule settles back onto the navigation and the cover fades. */
     fun reveal(done: () -> Unit) {
-        handler.removeCallbacks(showStatus)
-        if (leaving != null || disposed) return
-        if (entering != null) {
+        statusDelayJob?.cancel()
+        if (leaveJob != null || disposed) return
+        if (enterJob != null) {
             afterEnter = { reveal(done) }
             return
         }
@@ -98,7 +102,7 @@ internal class DashboardRestoreScreen(
             if (nav == null) {
                 rootAlpha = 1f - ms / duration
             } else {
-                morphProgress = STANDARD.getInterpolation(phase(ms, 0f, 120f))
+                morphProgress = STANDARD.transform(phase(ms, 0f, 120f))
                 capsuleContentAlpha = 1f - phase(ms, 0f, 100f)
                 capsuleAvatarAlpha = capsuleContentAlpha
                 rootAlpha = 1f - phase(ms, 60f, 260f)
@@ -108,21 +112,20 @@ internal class DashboardRestoreScreen(
 
     /** Fades out over the failure screen that takes its place. */
     fun dismiss(done: () -> Unit) {
-        handler.removeCallbacks(showStatus)
+        statusDelayJob?.cancel()
         afterEnter = null
-        if (leaving != null || disposed) return
+        if (leaveJob != null || disposed) return
         leave(FADE_MS, done) { ms -> rootAlpha = 1f - ms / FADE_MS }
     }
 
     fun dispose() {
         disposed = true
-        handler.removeCallbacks(showStatus)
-        for (animator in listOf(entering, leaving)) {
-            animator?.removeAllListeners()
-            animator?.cancel()
-        }
-        entering = null
-        leaving = null
+        statusDelayJob?.cancel()
+        enterJob?.cancel()
+        leaveJob?.cancel()
+        statusDelayJob = null
+        enterJob = null
+        leaveJob = null
     }
 
     @Composable
@@ -167,6 +170,7 @@ internal class DashboardRestoreScreen(
                 windowHeightPx = rootHeight,
                 insets = insets,
                 visible = capsuleVisible,
+                animateText = false,
                 capsuleAlpha = { capsuleAlpha },
                 reveal = { capsuleReveal },
                 contentAlpha = { capsuleContentAlpha },
@@ -197,13 +201,10 @@ internal class DashboardRestoreScreen(
         }
         val nav = navigation()?.takeIf { !page.reduceMotion }
         morphTarget = nav
-        entering = ValueAnimator.ofFloat(0f, ENTER_MS).apply {
-            duration = ENTER_MS.toLong()
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                val ms = it.animatedValue as Float
+        enterJob = scope.launch(AndroidUiDispatcher.Main) {
+            animateDuration(ENTER_MS.toLong()) { ms ->
                 scrim = SCRIM * phase(ms, 0f, 200f)
-                val settle = STANDARD.getInterpolation(phase(ms, 0f, ENTER_MS))
+                val settle = STANDARD.transform(phase(ms, 0f, ENTER_MS))
                 if (nav != null) {
                     capsuleAlpha = phase(ms, 0f, 80f)
                     morphProgress = 1f - settle
@@ -214,24 +215,37 @@ internal class DashboardRestoreScreen(
                 capsuleContentAlpha = phase(ms, 120f, ENTER_MS)
                 capsuleAvatarAlpha = capsuleContentAlpha
             }
-            doOnEnd {
-                entering = null
-                val next = afterEnter
-                afterEnter = null
-                next?.invoke()
-            }
-            start()
+            enterJob = null
+            val next = afterEnter
+            afterEnter = null
+            next?.invoke()
         }
     }
 
     private fun leave(duration: Long, done: () -> Unit, update: (ms: Float) -> Unit) {
         if (!ValueAnimator.areAnimatorsEnabled()) return done()
-        leaving = ValueAnimator.ofFloat(0f, duration.toFloat()).apply {
-            this.duration = duration
-            interpolator = LinearInterpolator()
-            addUpdateListener { update(it.animatedValue as Float) }
-            doOnEnd { done() }
-            start()
+        leaveJob = scope.launch(AndroidUiDispatcher.Main) {
+            animateDuration(duration, update)
+            leaveJob = null
+            done()
+        }
+    }
+
+    private suspend fun animateDuration(durationMs: Long, onFrame: (ms: Float) -> Unit) {
+        if (durationMs <= 0L) {
+            onFrame(0f)
+            return
+        }
+        var startNanos = Long.MIN_VALUE
+        val target = durationMs.toFloat()
+        while (true) {
+            val elapsedMs = withFrameNanos { frameNanos ->
+                if (startNanos == Long.MIN_VALUE) startNanos = frameNanos
+                (frameNanos - startNanos) / 1_000_000f
+            }
+            val clamped = elapsedMs.coerceAtMost(target)
+            onFrame(clamped)
+            if (clamped >= target) break
         }
     }
 
@@ -245,6 +259,6 @@ internal class DashboardRestoreScreen(
         const val FADE_MS = 260L
         const val PICTURE_FADE_MS = 120L
         const val SCRIM = 0.12f
-        val STANDARD = PathInterpolator(0.2f, 0f, 0f, 1f)
+        val STANDARD = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     }
 }

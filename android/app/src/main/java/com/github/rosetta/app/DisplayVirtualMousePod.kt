@@ -92,12 +92,9 @@ internal object DisplayVirtualMousePod {
         val storedX = (minX + (maxX - minX) * xFraction.coerceIn(0f, 1f)).coerceIn(minX, maxX)
         val storedY = (minY + (maxY - minY) * yFraction.coerceIn(0f, 1f)).coerceIn(minY, maxY)
 
-        var dragging by remember { mutableStateOf(false) }
-        var dragX by remember { mutableFloatStateOf(storedX) }
-        var dragY by remember { mutableFloatStateOf(storedY) }
-
-        val curX = if (dragging) dragX else storedX
-        val curY = if (dragging) dragY else storedY
+        val draggingState = remember { mutableStateOf(false) }
+        val dragXState = remember { mutableFloatStateOf(storedX) }
+        val dragYState = remember { mutableFloatStateOf(storedY) }
 
         val latestMinX by rememberUpdatedState(minX)
         val latestMaxX by rememberUpdatedState(maxX)
@@ -111,7 +108,11 @@ internal object DisplayVirtualMousePod {
 
         Row(
             modifier = modifier
-                .offset { IntOffset(curX.roundToInt(), curY.roundToInt()) }
+                .offset {
+                    val x = if (draggingState.value) dragXState.floatValue else latestStoredX
+                    val y = if (draggingState.value) dragYState.floatValue else latestStoredY
+                    IntOffset(x.roundToInt(), y.roundToInt())
+                }
                 .onSizeChanged {
                     podW = it.width
                     podH = it.height
@@ -137,11 +138,11 @@ internal object DisplayVirtualMousePod {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             down.consume()
-                            dragging = true
+                            draggingState.value = true
                             var px = latestStoredX
                             var py = latestStoredY
-                            dragX = px
-                            dragY = py
+                            dragXState.floatValue = px
+                            dragYState.floatValue = py
                             while (true) {
                                 val ev = awaitPointerEvent()
                                 val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
@@ -153,10 +154,10 @@ internal object DisplayVirtualMousePod {
                                 ch.consume()
                                 px = (px + d.x).coerceIn(latestMinX, latestMaxX)
                                 py = (py + d.y).coerceIn(latestMinY, latestMaxY)
-                                dragX = px
-                                dragY = py
+                                dragXState.floatValue = px
+                                dragYState.floatValue = py
                             }
-                            dragging = false
+                            draggingState.value = false
                             val spanX = (latestMaxX - latestMinX).coerceAtLeast(1f)
                             val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
                             latestOnPosChanged(

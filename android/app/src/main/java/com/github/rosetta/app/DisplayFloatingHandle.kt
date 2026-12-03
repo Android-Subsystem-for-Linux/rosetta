@@ -100,29 +100,25 @@ internal object DisplayFloatingHandle {
 
         val targetX = if (dragging) dragX else dockedX
         val targetY = if (dragging) dragY else dockedY
-        val animX by animateFloatAsState(
+        val animXState = animateFloatAsState(
             targetValue = targetX,
             animationSpec = if (dragging) {
-                tween(
-                    0,
-                )
+                tween(0)
             } else {
                 spring(dampingRatio = 0.82f, stiffness = 480f)
             },
             label = "handle_x",
         )
-        val animY by animateFloatAsState(
+        val animYState = animateFloatAsState(
             targetValue = targetY,
             animationSpec = if (dragging) {
-                tween(
-                    0,
-                )
+                tween(0)
             } else {
                 spring(dampingRatio = 0.85f, stiffness = 500f)
             },
             label = "handle_y",
         )
-        val peekShift by animateFloatAsState(
+        val peekShiftState = animateFloatAsState(
             targetValue = if (idle && edgePeekEnabled && !dragging) {
                 val edgeShift = sizePx * PEEK_HIDE_RATIO + edgeMarginPx
                 if (dockedRight) edgeShift else -edgeShift
@@ -132,7 +128,7 @@ internal object DisplayFloatingHandle {
             animationSpec = tween(durationMillis = 280),
             label = "handle_peek",
         )
-        val alphaAnim by animateFloatAsState(
+        val alphaAnimState = animateFloatAsState(
             targetValue = if (idle && edgePeekEnabled && !dragging) IDLE_ALPHA else 1f,
             animationSpec = tween(durationMillis = 260),
             label = "handle_alpha",
@@ -152,11 +148,16 @@ internal object DisplayFloatingHandle {
 
         Box(
             modifier = modifier
-                .offset { IntOffset((animX + peekShift).roundToInt(), animY.roundToInt()) }
+                .offset {
+                    IntOffset(
+                        (animXState.value + peekShiftState.value).roundToInt(),
+                        animYState.value.roundToInt(),
+                    )
+                }
                 .size(HANDLE_SIZE)
                 .systemGestureExclusion()
                 .graphicsLayer {
-                    alpha = alphaAnim
+                    alpha = alphaAnimState.value
                     shadowElevation = if (idle) 3.dp.toPx() else 8.dp.toPx()
                     shape = CircleShape
                     clip = false

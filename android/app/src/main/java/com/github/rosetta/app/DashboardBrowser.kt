@@ -4,15 +4,21 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
 import android.util.Log
+import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.unit.IntSize
 import androidx.core.net.toUri
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.BasicSelectionActionDelegate
@@ -27,7 +33,10 @@ import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 
-/** Hosts the dashboard in GeckoView: the bridge extension and one session per opened document. */
+/**
+ * Hosts the dashboard in a Compose-embedded GeckoView: the bridge extension and one session per
+ * opened document.
+ */
 internal class DashboardBrowser(
     private val activity: ComponentActivity,
     private val onBackStack: (canGoBack: Boolean) -> Unit,
@@ -38,12 +47,12 @@ internal class DashboardBrowser(
     GeckoSession.ContentDelegate,
     GeckoSession.ProgressDelegate,
     DefaultLifecycleObserver {
-    val view = GeckoView(activity)
     private val runtime = runtime(activity.applicationContext)
     val executor = GeckoWebExecutor(runtime)
     val prompts = DashboardPrompts(activity)
     private val selection = BasicSelectionActionDelegate(activity)
     private val origin = ArcaneBootstrap.ARCANE_ORIGIN.toUri()
+    private var attachedView: GeckoView? = null
     private var extension: WebExtension? = null
     private var session: GeckoSession? = null
     private var bridge: DashboardBridge? = null
@@ -56,6 +65,34 @@ internal class DashboardBrowser(
 
     init {
         activity.lifecycle.addObserver(this)
+    }
+
+    /** Binds the [GeckoView] instantiated by Compose's `AndroidView` to the active session. */
+    fun attachView(view: GeckoView) {
+        attachedView = view
+        val current = session ?: return
+        if (view.session !== current) {
+            view.setSession(current)
+            view.coverUntilFirstPaint(activity.getColor(R.color.dashboard_page))
+        }
+    }
+
+    /** Releases the [GeckoView] when the `AndroidView` leaves composition. */
+    fun detachView(view: GeckoView) {
+        if (attachedView !== view) return
+        view.releaseSession()
+        attachedView = null
+    }
+
+    fun viewportSize(): IntSize = attachedView?.let { IntSize(it.width, it.height) } ?: IntSize.Zero
+
+    fun capturePixels(): GeckoResult<Bitmap>? = attachedView?.capturePixels()
+
+    fun focusForAccessibility() {
+        val view = attachedView ?: return
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        view.isFocusableInTouchMode = true
+        view.requestFocus()
     }
 
     /** Installs the bridge extension and opens a fresh session; the page loads with [load]. */
@@ -88,8 +125,10 @@ internal class DashboardBrowser(
         next.promptDelegate = prompts
         next.selectionActionDelegate = selection
         next.open(runtime)
-        view.setSession(next)
-        view.coverUntilFirstPaint(activity.getColor(R.color.dashboard_page))
+        attachedView?.let { view ->
+            view.setSession(next)
+            view.coverUntilFirstPaint(activity.getColor(R.color.dashboard_page))
+        }
         session = next
         stage = Stage.Blank
         return next
@@ -109,6 +148,8 @@ internal class DashboardBrowser(
 
     fun close() {
         activity.lifecycle.removeObserver(this)
+        attachedView?.releaseSession()
+        attachedView = null
         session?.close()
         session = null
         bridge = null
@@ -207,7 +248,12 @@ internal class DashboardBrowser(
         }
         if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             // Drop the dead session once Gecko is done dispatching its death.
-            view.post { restore() }
+            val view = attachedView
+            if (view != null) {
+                view.post { restore() }
+            } else {
+                activity.lifecycleScope.launch(Dispatchers.Main) { restore() }
+            }
         } else {
             restorePending = true
         }

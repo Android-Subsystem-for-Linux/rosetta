@@ -22,7 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.Insets
 import com.github.rosetta.displaysys.DisplayInputBridge
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -58,21 +61,80 @@ internal object DisplayGestureFeedbackLayer {
 
     @Composable
     fun Content(
-        state: DisplayUiState,
+        activePanel: DisplayUiState.ActivePanel,
+        dragLocked: Boolean,
+        toast: DisplayUiState.ToastMessage?,
+        cutoutInsets: Insets,
+        safeInsets: Insets,
+        zoomState: FloatState,
+        touchVisualState: State<DisplayUiState.TouchVisualEvent?>,
         onResetZoom: () -> Unit,
         onReleaseDragLock: () -> Unit,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
+        val topPad = with(density) { cutoutInsets.top.toDp() } + 10.dp
+        val endPad = with(density) { cutoutInsets.right.toDp() } + 12.dp
+        val bottomPad = with(density) { safeInsets.bottom.toDp() } + 24.dp
+
+        var lastToastText by remember { mutableStateOf("") }
+        if (toast != null) {
+            lastToastText = toast.text
+        }
+
+        Box(modifier = modifier.fillMaxSize()) {
+            TouchRippleCanvas(touchVisualState)
+
+            if (activePanel == DisplayUiState.ActivePanel.NONE) {
+                MicroHud(
+                    dragLocked = dragLocked,
+                    zoomState = zoomState,
+                    onResetZoom = onResetZoom,
+                    onReleaseDragLock = onReleaseDragLock,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topPad, start = 12.dp, end = endPad),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = toast != null,
+                enter = fadeIn(tween(140)),
+                exit = fadeOut(tween(220)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomPad, start = 20.dp, end = 20.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(tokens.card, PillShape)
+                        .border(1.dp, tokens.borderStrong, PillShape)
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = toast?.text ?: lastToastText,
+                        color = tokens.ink,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun TouchRippleCanvas(touchVisualState: State<DisplayUiState.TouchVisualEvent?>) {
+        val tokens = RosettaTheme.tokens
         val chargeProgress = remember { Animatable(0f) }
         var chargePos by remember { mutableStateOf<Offset?>(null) }
         val rippleProgress = remember { Animatable(1f) }
         var ripplePos by remember { mutableStateOf<Offset?>(null) }
         var rippleRightClick by remember { mutableStateOf(false) }
 
-        LaunchedEffect(state.touchVisual?.id) {
-            val ev = state.touchVisual ?: return@LaunchedEffect
+        val event = touchVisualState.value
+        LaunchedEffect(event?.id) {
+            val ev = event ?: return@LaunchedEffect
             when (ev.kind) {
                 DisplayInputBridge.TouchVisual.LONG_PRESS_START -> {
                     chargePos = Offset(ev.x, ev.y)
@@ -114,146 +176,116 @@ internal object DisplayGestureFeedbackLayer {
             }
         }
 
-        val topPad = with(density) { state.cutoutInsets.top.toDp() } + 10.dp
-        val endPad = with(density) { state.cutoutInsets.right.toDp() } + 12.dp
-        val bottomPad = with(density) { state.effectiveSafeInsets.bottom.toDp() } + 24.dp
-
-        var lastToastText by remember { mutableStateOf("") }
-        if (state.toast != null) {
-            lastToastText = state.toast.text
-        }
-
-        Box(modifier = modifier.fillMaxSize()) {
-            // Pure non-interactive Canvas for fingertip ripples & long-press right-click ring.
-            Canvas(Modifier.fillMaxSize()) {
-                val cPos = chargePos
-                val cProg = chargeProgress.value
-                if (cPos != null && cProg > 0.01f) {
-                    val radius = 26.dp.toPx()
-                    val stroke = 3.dp.toPx()
-                    drawCircle(
-                        color = tokens.ink.copy(alpha = 0.22f),
-                        radius = radius,
-                        center = cPos,
-                        style = Stroke(width = stroke),
-                    )
-                    drawArc(
-                        color = tokens.primary,
-                        startAngle = -90f,
-                        sweepAngle = 360f * cProg,
-                        useCenter = false,
-                        topLeft = Offset(cPos.x - radius, cPos.y - radius),
-                        size = Size(radius * 2f, radius * 2f),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round),
-                    )
-                }
-
-                val rPos = ripplePos
-                val rProg = rippleProgress.value
-                if (rPos != null && rProg < 1f) {
-                    val fade = (1f - rProg).coerceIn(0f, 1f)
-                    val baseR = (if (rippleRightClick) 14.dp else 8.dp).toPx()
-                    val expandR = (if (rippleRightClick) 26.dp else 18.dp).toPx()
-                    val color = if (rippleRightClick) tokens.primary else tokens.ink
-                    drawCircle(
-                        color = color.copy(alpha = fade * if (rippleRightClick) 0.85f else 0.45f),
-                        radius = baseR + expandR * rProg,
-                        center = rPos,
-                        style = Stroke(width = (if (rippleRightClick) 2.5.dp else 1.8.dp).toPx()),
-                    )
-                    if (rippleRightClick) {
-                        drawCircle(
-                            color = tokens.primary.copy(alpha = fade * 0.22f),
-                            radius = (baseR + expandR * rProg) * 0.65f,
-                            center = rPos,
-                        )
-                    }
-                }
+        Canvas(Modifier.fillMaxSize()) {
+            val cPos = chargePos
+            val cProg = chargeProgress.value
+            if (cPos != null && cProg > 0.01f) {
+                val radius = 26.dp.toPx()
+                val stroke = 3.dp.toPx()
+                drawCircle(
+                    color = tokens.ink.copy(alpha = 0.22f),
+                    radius = radius,
+                    center = cPos,
+                    style = Stroke(width = stroke),
+                )
+                drawArc(
+                    color = tokens.primary,
+                    startAngle = -90f,
+                    sweepAngle = 360f * cProg,
+                    useCenter = false,
+                    topLeft = Offset(cPos.x - radius, cPos.y - radius),
+                    size = Size(radius * 2f, radius * 2f),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
             }
 
-            // Compact top micro-HUD: Drag Lock banner + Zoom reset pill (only when active).
-            val showMicroHud = state.activePanel == DisplayUiState.ActivePanel.NONE
-            if (showMicroHud && (state.dragLocked || state.zoom > 1.02f)) {
+            val rPos = ripplePos
+            val rProg = rippleProgress.value
+            if (rPos != null && rProg < 1f) {
+                val fade = (1f - rProg).coerceIn(0f, 1f)
+                val baseR = (if (rippleRightClick) 14.dp else 8.dp).toPx()
+                val expandR = (if (rippleRightClick) 26.dp else 18.dp).toPx()
+                val color = if (rippleRightClick) tokens.primary else tokens.ink
+                drawCircle(
+                    color = color.copy(alpha = fade * if (rippleRightClick) 0.85f else 0.45f),
+                    radius = baseR + expandR * rProg,
+                    center = rPos,
+                    style = Stroke(width = (if (rippleRightClick) 2.5.dp else 1.8.dp).toPx()),
+                )
+                if (rippleRightClick) {
+                    drawCircle(
+                        color = tokens.primary.copy(alpha = fade * 0.22f),
+                        radius = (baseR + expandR * rProg) * 0.65f,
+                        center = rPos,
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun MicroHud(
+        dragLocked: Boolean,
+        zoomState: FloatState,
+        onResetZoom: () -> Unit,
+        onReleaseDragLock: () -> Unit,
+        modifier: Modifier = Modifier,
+    ) {
+        val tokens = RosettaTheme.tokens
+        val zoom = zoomState.floatValue
+        if (!dragLocked && zoom <= 1.02f) return
+        Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (dragLocked) {
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = topPad, start = 12.dp, end = endPad),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .clip(PillShape)
+                        .background(tokens.primary)
+                        .clickable(onClick = onReleaseDragLock)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (state.dragLocked) {
-                        Row(
-                            modifier = Modifier
-                                .clip(PillShape)
-                                .background(tokens.primary)
-                                .clickable(onClick = onReleaseDragLock)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = DisplayIcons.DragLock,
-                                contentDescription = null,
-                                tint = tokens.onPrimary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.display_drag_lock_banner),
-                                color = tokens.onPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                    if (state.zoom > 1.02f) {
-                        val pct = String.format(Locale.US, "%.1f×", state.zoom)
-                        Row(
-                            modifier = Modifier
-                                .clip(PillShape)
-                                .background(tokens.card)
-                                .border(1.dp, tokens.borderStrong, PillShape)
-                                .clickable(onClick = onResetZoom)
-                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = DisplayIcons.ZoomReset,
-                                contentDescription = null,
-                                tint = tokens.primary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = stringResource(R.string.display_zoom_badge, pct),
-                                color = tokens.ink,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = DisplayIcons.DragLock,
+                        contentDescription = null,
+                        tint = tokens.onPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.display_drag_lock_banner),
+                        color = tokens.onPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
-
-            // Transient toast pill (mode switches, clipboard pasted, press-back-again exit).
-            AnimatedVisibility(
-                visible = state.toast != null,
-                enter = fadeIn(tween(140)),
-                exit = fadeOut(tween(220)),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = bottomPad, start = 20.dp, end = 20.dp),
-            ) {
-                Box(
+            if (zoom > 1.02f) {
+                val pct = String.format(Locale.US, "%.1f×", zoom)
+                Row(
                     modifier = Modifier
-                        .background(tokens.card, PillShape)
+                        .clip(PillShape)
+                        .background(tokens.card)
                         .border(1.dp, tokens.borderStrong, PillShape)
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                        .clickable(onClick = onResetZoom)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Icon(
+                        imageVector = DisplayIcons.ZoomReset,
+                        contentDescription = null,
+                        tint = tokens.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
                     Text(
-                        text = state.toast?.text ?: lastToastText,
+                        text = stringResource(R.string.display_zoom_badge, pct),
                         color = tokens.ink,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }

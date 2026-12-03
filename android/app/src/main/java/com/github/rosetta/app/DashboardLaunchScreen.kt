@@ -1,18 +1,13 @@
 package com.github.rosetta.app
 
-import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
-import android.view.View
-import android.view.animation.LinearInterpolator
-import android.view.animation.PathInterpolator
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -24,6 +19,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -32,15 +28,19 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
-import androidx.core.animation.doOnEnd
 import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreenViewProvider
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Covers the dashboard from the system splash until its first page can take over. The portrait
@@ -49,11 +49,11 @@ import kotlin.math.roundToInt
  */
 internal class DashboardLaunchScreen(
     private val context: Context,
+    private val scope: CoroutineScope,
     fromSplash: Boolean,
     private val onSurface: () -> Unit,
     private val onRetry: () -> Unit,
 ) {
-    private val handler = Handler(Looper.getMainLooper())
     private val density = context.resources.displayMetrics.density
     private val skeletonTitle = context.getString(R.string.containers)
     private val started = SystemClock.elapsedRealtime()
@@ -88,11 +88,13 @@ internal class DashboardLaunchScreen(
     private var portraitTy by mutableFloatStateOf(0f)
     private var portraitScale by mutableFloatStateOf(1f)
 
+    private var glintMounted by mutableStateOf(false)
     private var glintAlpha by mutableFloatStateOf(0f)
     private var glintX by mutableFloatStateOf(0f)
     private var glintY by mutableFloatStateOf(0f)
 
     private var capsuleVisible by mutableStateOf(!fromSplash)
+    private var capsuleAnimateText by mutableStateOf(!fromSplash)
     private var capsuleAlpha by mutableFloatStateOf(if (fromSplash) 0f else 1f)
     private var capsuleReveal by mutableFloatStateOf(1f)
     private var capsuleContentAlpha by mutableFloatStateOf(1f)
@@ -104,19 +106,18 @@ internal class DashboardLaunchScreen(
     private var iconOffsetX = 0f
     private var iconOffsetY = 0f
     private var splash: SplashScreenViewProvider? = null
-    private var splashExit: ValueAnimator? = null
+    private var splashReleaseJob: Job? = null
+    private var splashExitJob: Job? = null
+    private var gatherDelayJob: Job? = null
+    private var gatherJob: Job? = null
+    private var dimJob: Job? = null
+    private var revealJob: Job? = null
     private var gathered = !fromSplash
     private var gatherDue = false
     private var gatherPendingLayout = false
-    private var gathering: ValueAnimator? = null
     private var afterGather: (() -> Unit)? = null
-    private var dimming: ValueAnimator? = null
-    private var reveal: ValueAnimator? = null
     private var failedShown = false
     private var disposed = false
-
-    private val gatherWhenDue = Runnable { gather() }
-    private val releaseSplash = Runnable { fadeSystemSplash() }
 
     init {
         if (gathered) {
@@ -141,9 +142,12 @@ internal class DashboardLaunchScreen(
         if (gathered) {
             shimmering = true
         } else {
-            val due = started + GATHER_DELAY - SystemClock.elapsedRealtime()
-            handler.removeCallbacks(gatherWhenDue)
-            handler.postDelayed(gatherWhenDue, max(0L, due))
+            val due = max(0L, started + GATHER_DELAY - SystemClock.elapsedRealtime())
+            gatherDelayJob?.cancel()
+            gatherDelayJob = scope.launch(AndroidUiDispatcher.Main) {
+                if (due > 0L) delay(due)
+                gather()
+            }
         }
     }
 
@@ -163,7 +167,7 @@ internal class DashboardLaunchScreen(
     }
 
     fun failed(error: Throwable) {
-        handler.removeCallbacks(gatherWhenDue)
+        gatherDelayJob?.cancel()
         failedShown = true
         whenGathered {
             shimmering = false
@@ -193,7 +197,7 @@ internal class DashboardLaunchScreen(
     }
 
     fun takeSystemSplash(provider: SplashScreenViewProvider) {
-        if (disposed || gathered || reveal != null) {
+        if (disposed || gathered || revealJob != null) {
             provider.remove()
             return
         }
@@ -202,11 +206,15 @@ internal class DashboardLaunchScreen(
         portraitAlpha = 0f
         provider.view.setBackgroundColor(Color.TRANSPARENT)
         val end = provider.iconAnimationStartMillis + provider.iconAnimationDurationMillis
-        val delay = (end - System.currentTimeMillis()).coerceAtLeast(0L)
-        if (failedShown || delay == 0L || !ValueAnimator.areAnimatorsEnabled()) {
+        val waitMs = (end - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (failedShown || waitMs == 0L || !ValueAnimator.areAnimatorsEnabled()) {
             fadeSystemSplash()
         } else {
-            handler.postDelayed(releaseSplash, delay)
+            splashReleaseJob?.cancel()
+            splashReleaseJob = scope.launch(AndroidUiDispatcher.Main) {
+                delay(waitMs)
+                fadeSystemSplash()
+            }
         }
     }
 
@@ -216,8 +224,8 @@ internal class DashboardLaunchScreen(
      * as the cover fades. Other layouts, prompts and pages ready before the gather fade through.
      */
     fun handOff(frame: DashboardBridge.Frame, onBars: () -> Unit, done: () -> Unit) {
-        handler.removeCallbacks(gatherWhenDue)
-        if (gathering != null) {
+        gatherDelayJob?.cancel()
+        if (gatherJob != null) {
             afterGather = { handOff(frame, onBars, done) }
             return
         }
@@ -243,15 +251,13 @@ internal class DashboardLaunchScreen(
             morphTargetRadius = frame.navRadius
         }
         var switchedBars = false
-        reveal?.cancel()
-        reveal = ValueAnimator.ofFloat(0f, duration.toFloat()).apply {
-            this.duration = duration
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                val ms = it.animatedValue as Float
+        revealJob?.cancel()
+        revealJob = scope.launch(AndroidUiDispatcher.Main) {
+            animateDuration(duration) { ms ->
+                val fraction = if (duration > 0L) (ms / duration).coerceIn(0f, 1f) else 1f
                 when {
                     docked -> {
-                        val settle = STANDARD.getInterpolation(phase(ms, 0f, 120f))
+                        val settle = STANDARD.transform(phase(ms, 0f, 120f))
                         titleShiftPx = (titleTop - skeletonTitleTop) * settle
                         morphProgress = settle
                         capsuleContentAlpha = 1f - phase(ms, 0f, 100f)
@@ -259,12 +265,12 @@ internal class DashboardLaunchScreen(
                         rootAlpha = 1f - phase(ms, 60f, 260f)
                     }
 
-                    frame.reduceMotion -> rootAlpha = 1f - it.animatedFraction
+                    frame.reduceMotion -> rootAlpha = 1f - fraction
 
                     else -> {
-                        rootAlpha = 1f - phase(it.animatedFraction, 0f, 0.7f)
+                        rootAlpha = 1f - phase(fraction, 0f, 0.7f)
                         if (!gathered) {
-                            val settle = EMPHASIZED_DECELERATE.getInterpolation(it.animatedFraction)
+                            val settle = EMPHASIZED_DECELERATE.transform(fraction)
                             portraitScale = 1f + 0.06f * settle
                         }
                     }
@@ -274,27 +280,26 @@ internal class DashboardLaunchScreen(
                     onBars()
                 }
             }
-            doOnEnd {
-                reveal = null
-                if (!switchedBars) onBars()
-                done()
-            }
-            start()
+            revealJob = null
+            if (!switchedBars) onBars()
+            done()
         }
     }
 
     fun dispose() {
         disposed = true
-        handler.removeCallbacks(gatherWhenDue)
-        handler.removeCallbacks(releaseSplash)
-        for (animator in listOf(gathering, reveal, dimming, splashExit)) {
-            animator?.removeAllListeners()
-            animator?.cancel()
-        }
-        gathering = null
-        reveal = null
-        dimming = null
-        splashExit = null
+        gatherDelayJob?.cancel()
+        splashReleaseJob?.cancel()
+        splashExitJob?.cancel()
+        gatherJob?.cancel()
+        dimJob?.cancel()
+        revealJob?.cancel()
+        gatherDelayJob = null
+        splashReleaseJob = null
+        splashExitJob = null
+        gatherJob = null
+        dimJob = null
+        revealJob = null
         splash?.remove()
         splash = null
     }
@@ -332,6 +337,7 @@ internal class DashboardLaunchScreen(
                 },
         ) {
             DashboardSkeleton.Content(
+                windowWidthPx = rootWidth,
                 insets = insets,
                 hinge = hinge,
                 shimmering = shimmering,
@@ -356,6 +362,7 @@ internal class DashboardLaunchScreen(
                 windowHeightPx = rootHeight,
                 insets = insets,
                 visible = capsuleVisible,
+                animateText = capsuleAnimateText,
                 capsuleAlpha = { capsuleAlpha },
                 reveal = { capsuleReveal },
                 contentAlpha = { capsuleContentAlpha },
@@ -388,7 +395,7 @@ internal class DashboardLaunchScreen(
                 )
             }
 
-            if (glintAlpha > 0f) {
+            if (glintMounted) {
                 Image(
                     painter = painterResource(R.drawable.launch_glint),
                     contentDescription = null,
@@ -440,43 +447,47 @@ internal class DashboardLaunchScreen(
     }
 
     private fun dim(target: Float) {
-        dimming?.cancel()
+        dimJob?.cancel()
         if (rootWidth == 0 || !ValueAnimator.areAnimatorsEnabled()) {
             skeletonDim = target
             return
         }
-        dimming = ValueAnimator.ofFloat(skeletonDim, target).apply {
-            duration = 200L
-            addUpdateListener { skeletonDim = it.animatedValue as Float }
-            start()
+        val from = skeletonDim
+        dimJob = scope.launch(AndroidUiDispatcher.Main) {
+            animateDuration(200L) { ms ->
+                val t = (ms / 200f).coerceIn(0f, 1f)
+                skeletonDim = from + (target - from) * t
+            }
+            dimJob = null
         }
     }
 
     private fun whenGathered(action: () -> Unit) {
-        if (gathered && gathering == null) return action()
+        if (gathered && gatherJob == null) return action()
         afterGather = action
         gather()
     }
 
     /** Cross-fades the system icon to the same still portrait, then removes the system layer. */
     private fun fadeSystemSplash() {
-        handler.removeCallbacks(releaseSplash)
+        splashReleaseJob?.cancel()
+        splashReleaseJob = null
         val provider = splash ?: return
-        if (splashExit != null) return
+        if (splashExitJob != null) return
         val icon = provider.iconView
         val released = {
             provider.remove()
             splash = null
-            splashExit = null
+            splashExitJob = null
             if (gatherDue) gather()
         }
         portraitAlpha = 1f
         if (icon.width == 0 || !ValueAnimator.areAnimatorsEnabled()) return released()
-        splashExit = ObjectAnimator.ofFloat(icon, View.ALPHA, 1f, 0f).apply {
-            duration = 100L
-            interpolator = LinearInterpolator()
-            doOnEnd { released() }
-            start()
+        splashExitJob = scope.launch(AndroidUiDispatcher.Main) {
+            animateDuration(100L) { ms ->
+                icon.alpha = (1f - ms / 100f).coerceIn(0f, 1f)
+            }
+            released()
         }
     }
 
@@ -494,7 +505,7 @@ internal class DashboardLaunchScreen(
      * the skeleton rows rise. A system icon still on screen is released first; it cannot move.
      */
     private fun gather() {
-        handler.removeCallbacks(gatherWhenDue)
+        gatherDelayJob?.cancel()
         if (gathered || disposed) return
         if (splash != null) {
             gatherDue = true
@@ -512,6 +523,8 @@ internal class DashboardLaunchScreen(
         capsuleReveal = 0f
         capsuleContentAlpha = 0f
         capsuleAlpha = 0f
+        glintAlpha = 0f
+        glintMounted = true
 
         val baseX = rootWidth / 2f
         val baseY = rootHeight / 2f
@@ -521,15 +534,12 @@ internal class DashboardLaunchScreen(
         val scale = avatarSizePx / portraitPx
         var surfaced = false
 
-        gathering = ValueAnimator.ofFloat(0f, GATHER_MS).apply {
-            duration = GATHER_MS.toLong()
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                val ms = it.animatedValue as Float
+        gatherJob = scope.launch(AndroidUiDispatcher.Main) {
+            animateDuration(GATHER_MS.toLong()) { ms ->
                 val end = expectedAvatarCenter()
-                coverAlpha = 1f - STANDARD.getInterpolation(phase(ms, 0f, 320f))
+                coverAlpha = 1f - STANDARD.transform(phase(ms, 0f, 320f))
                 skeletonRevealedMs = ms
-                val t = STANDARD.getInterpolation(phase(ms, 0f, LAND_MS))
+                val t = STANDARD.transform(phase(ms, 0f, LAND_MS))
                 val x = (1f - t * t) * start.x + t * t * end.x
                 val y = (1f - t) * (1f - t) * start.y + (1f - (1f - t) * (1f - t)) * end.y
                 portraitTx = x - baseX
@@ -550,30 +560,47 @@ internal class DashboardLaunchScreen(
                         phase(ms, LAND_MS + 40f, GATHER_MS)
                     ).coerceAtLeast(0f)
                 capsuleAlpha = phase(ms, 200f, LAND_MS)
-                capsuleReveal = STANDARD.getInterpolation(phase(ms, 240f, GATHER_MS))
+                capsuleReveal = STANDARD.transform(phase(ms, 240f, GATHER_MS))
                 capsuleContentAlpha = phase(ms, LAND_MS, GATHER_MS)
             }
-            doOnEnd {
-                gathering = null
-                finishGather()
-            }
-            start()
+            gatherJob = null
+            finishGather()
         }
     }
 
     private fun finishGather() {
         coverVisible = false
         portraitVisible = false
+        glintMounted = false
         glintAlpha = 0f
         skeletonRevealedMs = Float.POSITIVE_INFINITY
         capsuleReveal = 1f
         capsuleContentAlpha = 1f
         capsuleAlpha = 1f
         capsuleAvatarAlpha = 1f
+        capsuleAnimateText = true
         onSurface()
         val next = afterGather
         afterGather = null
         if (next != null) next() else shimmering = true
+    }
+
+    private suspend fun animateDuration(durationMs: Long, onFrame: (ms: Float) -> Unit) {
+        if (durationMs <= 0L) {
+            onFrame(0f)
+            return
+        }
+        var startNanos = Long.MIN_VALUE
+        val target = durationMs.toFloat()
+        while (true) {
+            val elapsedMs = withFrameNanos { frameNanos ->
+                if (startNanos == Long.MIN_VALUE) startNanos = frameNanos
+                (frameNanos - startNanos) / 1_000_000f
+            }
+            val clamped = elapsedMs.coerceAtMost(target)
+            onFrame(clamped)
+            if (clamped >= target) break
+        }
     }
 
     private fun phase(value: Float, from: Float, to: Float): Float =
@@ -589,7 +616,7 @@ internal class DashboardLaunchScreen(
         const val DOCK_MS = 320L
         const val FADE_MS = 260L
         const val FAILED_DIM = 0.4f
-        val STANDARD = PathInterpolator(0.2f, 0f, 0f, 1f)
-        val EMPHASIZED_DECELERATE = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
+        val STANDARD = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+        val EMPHASIZED_DECELERATE = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
     }
 }

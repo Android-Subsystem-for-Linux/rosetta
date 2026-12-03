@@ -7,8 +7,7 @@ import android.graphics.RectF
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -27,13 +26,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -41,23 +41,25 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State as ComposeState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -74,13 +76,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import java.text.NumberFormat
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -95,6 +96,9 @@ internal object DashboardStatusCapsule {
     private const val AVATAR_SIZE_DP = 54f
     private const val TEXT_FADE_MS = 60
     private const val RESIZE_MS = 240
+    private const val HINT_IN_DELAY_MS = 60
+    private const val HINT_IN_MS = 180
+    private const val HINT_OUT_MS = 96
     private const val SWEEP_MS = 1_400
     private val StandardEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     private val AccelerateDecelerate = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
@@ -113,6 +117,7 @@ internal object DashboardStatusCapsule {
         val failure: Failure? = null,
     )
 
+    @Immutable
     data class Placement(val leftPx: Int, val bottomMarginPx: Int, val widthPx: Int)
 
     fun computePlacement(windowWidthPx: Int, density: Float, insets: Insets): Placement {
@@ -143,6 +148,7 @@ internal object DashboardStatusCapsule {
         windowHeightPx: Int,
         insets: Insets,
         visible: Boolean,
+        animateText: Boolean,
         capsuleAlpha: () -> Float,
         reveal: () -> Float,
         contentAlpha: () -> Float,
@@ -155,22 +161,19 @@ internal object DashboardStatusCapsule {
         modifier: Modifier = Modifier,
     ) {
         if (!visible || windowWidthPx <= 0 || windowHeightPx <= 0) return
-        val context = LocalContext.current
         val density = LocalDensity.current
         val tokens = RosettaTheme.tokens
         val placement = computePlacement(windowWidthPx, density.density, insets)
-        var measuredHeightPx by remember {
-            mutableIntStateOf(with(density) { ROW_HEIGHT_DP.dp.roundToPx() })
-        }
         val rowHeightPx = with(density) { ROW_HEIGHT_DP.dp.toPx() }
         val baseRadiusPx = rowHeightPx / 2f
+        val baseShape = remember(baseRadiusPx) { RoundedCornerShape(baseRadiusPx) }
         val strokePx = density.density.coerceAtLeast(1f)
         val animatorsOn = ValueAnimator.areAnimatorsEnabled()
 
         val runSweep = state.busy && state.fraction == null && animatorsOn
-        val sweepPhase = if (runSweep) {
+        val sweepState: ComposeState<Float>? = if (runSweep) {
             val transition = rememberInfiniteTransition(label = "capsule_sweep")
-            val phase by transition.animateFloat(
+            transition.animateFloat(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
@@ -179,330 +182,451 @@ internal object DashboardStatusCapsule {
                 ),
                 label = "sweep_progress",
             )
-            phase
         } else {
-            0f
+            null
         }
 
-        val mp = if (morphTarget != null) morphProgress().coerceIn(0f, 1f) else 0f
-        val naturalLeft = placement.leftPx.toFloat()
-        val naturalBottom = (windowHeightPx - placement.bottomMarginPx).toFloat()
-        val naturalTop = naturalBottom - measuredHeightPx
-        val naturalRight = naturalLeft + placement.widthPx
-
-        val currentLeft: Int
-        val currentTop: Int
-        val currentWidthPx: Int
-        val forcedHeightPx: Int?
-        val currentRadiusPx: Float
-        if (morphTarget != null && mp > 0f) {
-            currentLeft = lerp(naturalLeft, morphTarget.left, mp).roundToInt()
-            currentTop = lerp(naturalTop, morphTarget.top, mp).roundToInt()
-            val right = lerp(naturalRight, morphTarget.right, mp).roundToInt()
-            val bottom = lerp(naturalBottom, morphTarget.bottom, mp).roundToInt()
-            currentWidthPx = (right - currentLeft).coerceAtLeast(1)
-            forcedHeightPx = (bottom - currentTop).coerceAtLeast(1)
-            currentRadiusPx = lerp(baseRadiusPx, morphTargetRadiusPx, mp)
-        } else {
-            currentLeft = placement.leftPx
-            currentTop = naturalTop.roundToInt()
-            currentWidthPx = placement.widthPx
-            forcedHeightPx = null
-            currentRadiusPx = baseRadiusPx
+        val wantFailure = state.failure != null
+        val wantHint = state.hint != null && !wantFailure
+        var renderedHint by remember { mutableStateOf(state.hint.takeIf { !wantFailure }) }
+        var renderedFailure by remember { mutableStateOf(state.failure) }
+        var measuredHintH by remember { mutableIntStateOf(0) }
+        var measuredFailureH by remember { mutableIntStateOf(0) }
+        if (wantFailure && renderedFailure != state.failure) {
+            renderedFailure = state.failure
+            renderedHint = null
+            measuredHintH = 0
+        } else if (wantHint && renderedHint != state.hint) {
+            renderedHint = state.hint
         }
 
-        val widthDp = with(density) { currentWidthPx.toDp() }
-        val sizeModifier = if (forcedHeightPx != null) {
-            Modifier.size(widthDp, with(density) { forcedHeightPx.toDp() })
-        } else {
-            Modifier
-                .width(widthDp)
-                .then(
-                    if (animatorsOn) {
-                        Modifier.animateContentSize(
-                            animationSpec = tween(
-                                durationMillis = RESIZE_MS,
-                                easing = StandardEasing,
-                            ),
-                        )
-                    } else {
-                        Modifier
-                    },
+        val pendingMeasure =
+            (wantFailure && measuredFailureH == 0) || (wantHint && measuredHintH == 0)
+        val targetHeightPx = when {
+            wantFailure && measuredFailureH > 0 -> rowHeightPx + measuredFailureH
+            wantHint && measuredHintH > 0 -> rowHeightPx + measuredHintH
+            else -> rowHeightPx
+        }
+        val animatedHeight = remember { Animatable(rowHeightPx) }
+        var heightInitialized by remember { mutableStateOf(false) }
+        val hintAlpha = remember { Animatable(if (wantHint) 1f else 0f) }
+
+        LaunchedEffect(wantHint, animatorsOn) {
+            if (!animatorsOn) {
+                hintAlpha.snapTo(if (wantHint) 1f else 0f)
+            } else if (wantHint) {
+                hintAlpha.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = HINT_IN_MS,
+                        delayMillis = HINT_IN_DELAY_MS,
+                        easing = StandardEasing,
+                    ),
                 )
+            } else {
+                hintAlpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = HINT_OUT_MS),
+                )
+            }
         }
 
-        val revealVal = reveal().coerceIn(0f, 1f)
-        val capsuleShape = remember(rowHeightPx, revealVal, currentRadiusPx) {
-            RevealPillShape(rowHeightPx, revealVal, currentRadiusPx)
+        LaunchedEffect(targetHeightPx, pendingMeasure, wantHint, wantFailure, animatorsOn) {
+            if (pendingMeasure) return@LaunchedEffect
+            if (!heightInitialized || !animatorsOn) {
+                animatedHeight.snapTo(targetHeightPx)
+                heightInitialized = true
+            } else if (abs(animatedHeight.value - targetHeightPx) >= 0.5f) {
+                animatedHeight.animateTo(
+                    targetValue = targetHeightPx,
+                    animationSpec = tween(durationMillis = RESIZE_MS, easing = StandardEasing),
+                )
+            }
+            if (!wantHint) {
+                renderedHint = null
+                measuredHintH = 0
+            }
+            if (!wantFailure) {
+                renderedFailure = null
+                measuredFailureH = 0
+            }
         }
 
+        val naturalWidthDp = with(density) { placement.widthPx.toDp() }
+
+        Layout(
+            content = {
+                Box(
+                    modifier = Modifier
+                        .semantics { testTag = TAG_CAPSULE }
+                        .graphicsLayer {
+                            val r = resolvedCornerRadius(
+                                height = size.height,
+                                baseRadiusPx = baseRadiusPx,
+                                morphTarget = morphTarget,
+                                morphTargetRadiusPx = morphTargetRadiusPx,
+                                morphProgress = morphProgress(),
+                            )
+                            alpha = capsuleAlpha()
+                            shadowElevation = 6.dp.toPx()
+                            shape = if (abs(r - baseRadiusPx) < 0.01f) {
+                                baseShape
+                            } else {
+                                RoundedCornerShape(r)
+                            }
+                            clip = true
+                        }
+                        .background(tokens.card)
+                        .drawBehind {
+                            val r = resolvedCornerRadius(
+                                height = size.height,
+                                baseRadiusPx = baseRadiusPx,
+                                morphTarget = morphTarget,
+                                morphTargetRadiusPx = morphTargetRadiusPx,
+                                morphProgress = morphProgress(),
+                            )
+                            val half = strokePx / 2f
+                            drawRoundRect(
+                                color = tokens.border,
+                                topLeft = Offset(half, half),
+                                size = Size(
+                                    (size.width - strokePx).coerceAtLeast(0f),
+                                    (size.height - strokePx).coerceAtLeast(0f),
+                                ),
+                                cornerRadius = CornerRadius(r, r),
+                                style = Stroke(width = strokePx),
+                            )
+                        },
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                            .width(naturalWidthDp),
+                    ) {
+                        CapsuleTopRow(
+                            state = state,
+                            animateText = animateText && animatorsOn,
+                            contentAlpha = contentAlpha,
+                            avatarAlpha = avatarAlpha,
+                            onAvatarLayout = onAvatarLayout,
+                        )
+                        val hintText = renderedHint
+                        if (hintText != null) {
+                            CapsuleHint(
+                                text = hintText,
+                                contentAlpha = contentAlpha,
+                                hintAlpha = { hintAlpha.value },
+                                onHeightMeasured = { measuredHintH = it },
+                            )
+                        }
+                        val failure = renderedFailure
+                        if (failure != null) {
+                            CapsuleFailureBody(
+                                statusLabel = state.statusLabel,
+                                failure = failure,
+                                contentAlpha = contentAlpha,
+                                onRetry = onRetry,
+                                onHeightMeasured = { measuredFailureH = it },
+                            )
+                        }
+                    }
+                    if (state.busy) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .height(2.5.dp)
+                                .graphicsLayer {}
+                                .drawBehind {
+                                    val pColor = tokens.primary.copy(
+                                        alpha = contentAlpha().coerceIn(0f, 1f),
+                                    )
+                                    val share = state.fraction
+                                    if (share != null) {
+                                        drawRect(
+                                            color = pColor,
+                                            topLeft = Offset.Zero,
+                                            size = Size(
+                                                size.width * share.coerceIn(0f, 1f),
+                                                size.height,
+                                            ),
+                                        )
+                                    } else if (sweepState != null) {
+                                        val seg = size.width * 0.32f
+                                        val x = -seg + (size.width + seg) * sweepState.value
+                                        drawRect(
+                                            color = pColor,
+                                            topLeft = Offset(x, 0f),
+                                            size = Size(seg, size.height),
+                                        )
+                                    }
+                                },
+                        )
+                    }
+                }
+            },
+            modifier = modifier.fillMaxSize(),
+        ) { measurables, constraints ->
+            val baseH = animatedHeight.value.coerceAtLeast(rowHeightPx)
+            val r = reveal().coerceIn(0f, 1f)
+            val mp = if (morphTarget != null) morphProgress().coerceIn(0f, 1f) else 0f
+
+            val natLeft = placement.leftPx.toFloat()
+            val natBottom = (windowHeightPx - placement.bottomMarginPx).toFloat()
+            val natTop = natBottom - baseH
+            val natRight = natLeft + placement.widthPx
+
+            val targetLeft: Int
+            val targetTop: Int
+            val boxW: Int
+            val boxH: Int
+            if (morphTarget != null && mp > 0f) {
+                targetLeft = lerp(natLeft, morphTarget.left, mp).roundToInt()
+                targetTop = lerp(natTop, morphTarget.top, mp).roundToInt()
+                val right = lerp(natRight, morphTarget.right, mp).roundToInt()
+                val bottom = lerp(natBottom, morphTarget.bottom, mp).roundToInt()
+                boxW = (right - targetLeft).coerceAtLeast(1)
+                boxH = (bottom - targetTop).coerceAtLeast(1)
+            } else {
+                val shownW = rowHeightPx + (placement.widthPx - rowHeightPx) * r
+                val shownH = rowHeightPx + (baseH - rowHeightPx) * r
+                boxW = shownW.roundToInt().coerceAtLeast(1)
+                boxH = shownH.roundToInt().coerceAtLeast(1)
+                targetLeft = placement.leftPx
+                targetTop = (natBottom - shownH).roundToInt()
+            }
+            val placeable = measurables.single().measure(Constraints.fixed(boxW, boxH))
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                placeable.place(targetLeft, targetTop)
+            }
+        }
+    }
+
+    @Composable
+    private fun CapsuleTopRow(
+        state: State,
+        animateText: Boolean,
+        contentAlpha: () -> Float,
+        avatarAlpha: () -> Float,
+        onAvatarLayout: (center: Offset, sizePx: Int) -> Unit,
+    ) {
+        val tokens = RosettaTheme.tokens
         val percentFormat = remember { NumberFormat.getPercentInstance() }
         val percentText = state.fraction?.let { percentFormat.format(it) }
         val announcedTenth = state.fraction?.let { (it * 10f).toInt() }
-        val statusAnnouncement = if (announcedTenth != null && percentText != null) {
-            stringResource(R.string.status_image_progress, state.statusLabel, percentText)
+        val statusAnnouncement = if (announcedTenth != null) {
+            val spokenPercent = remember(announcedTenth) {
+                percentFormat.format(announcedTenth / 10.0)
+            }
+            stringResource(R.string.status_image_progress, state.statusLabel, spokenPercent)
         } else {
             state.statusLabel
         }
 
-        Column(
-            modifier = modifier
-                .offset { IntOffset(currentLeft, currentTop) }
-                .then(sizeModifier)
-                .onSizeChanged { if (forcedHeightPx == null) measuredHeightPx = it.height }
-                .semantics { testTag = TAG_CAPSULE }
-                .graphicsLayer {
-                    alpha = capsuleAlpha()
-                    shadowElevation = 6.dp.toPx()
-                    shape = capsuleShape
-                    clip = true
-                }
-                .background(tokens.card)
-                .drawWithContent {
-                    drawContent()
-                    if (state.busy) {
-                        val lineH = 2.5.dp.toPx()
-                        val pColor = tokens.primary.copy(alpha = contentAlpha().coerceIn(0f, 1f))
-                        val share = state.fraction
-                        if (share != null) {
-                            drawRect(
-                                color = pColor,
-                                topLeft = Offset(0f, size.height - lineH),
-                                size = Size(size.width * share.coerceIn(0f, 1f), lineH),
-                            )
-                        } else if (runSweep) {
-                            val seg = size.width * 0.32f
-                            val x = -seg + (size.width + seg) * sweepPhase
-                            drawRect(
-                                color = pColor,
-                                topLeft = Offset(x, size.height - lineH),
-                                size = Size(seg, lineH),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(ROW_HEIGHT_DP.dp)
+                .padding(end = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.mascot_splash_still),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .padding(start = 1.dp)
+                    .size(AVATAR_SIZE_DP.dp)
+                    .onGloballyPositioned { coords ->
+                        val pos = coords.positionInRoot()
+                        val sz = coords.size
+                        if (sz.width > 0 && sz.height > 0) {
+                            onAvatarLayout(
+                                Offset(pos.x + sz.width / 2f, pos.y + sz.height / 2f),
+                                sz.width,
                             )
                         }
                     }
-                    val shownW = rowHeightPx + (size.width - rowHeightPx) * revealVal
-                    val shownH = rowHeightPx + (size.height - rowHeightPx) * revealVal
-                    val r = min(currentRadiusPx, shownH / 2f)
-                    val half = strokePx / 2f
-                    drawRoundRect(
-                        color = tokens.border,
-                        topLeft = Offset(half, half),
-                        size = Size(
-                            (shownW - strokePx).coerceAtLeast(0f),
-                            (shownH - strokePx).coerceAtLeast(0f),
-                        ),
-                        cornerRadius = CornerRadius(r, r),
-                        style = Stroke(width = strokePx),
-                    )
-                },
-        ) {
-            Row(
+                    .graphicsLayer { alpha = avatarAlpha() },
+            )
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(ROW_HEIGHT_DP.dp)
-                    .padding(end = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .weight(1f)
+                    .padding(start = 4.dp)
+                    .graphicsLayer { alpha = contentAlpha() }
+                    .semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = statusAnnouncement
+                    },
             ) {
-                Image(
-                    painter = painterResource(R.drawable.mascot_splash_still),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
+                AnimatedContent(
+                    targetState = state.statusLabel,
+                    transitionSpec = {
+                        val fadeMs = if (animateText) TEXT_FADE_MS else 0
+                        fadeIn(tween(fadeMs)) togetherWith fadeOut(tween(fadeMs))
+                    },
+                    label = "capsule_status",
+                ) { label ->
+                    Text(
+                        text = label,
+                        color = tokens.ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (percentText != null) {
+                Text(
+                    text = percentText,
+                    color = tokens.inkMuted,
+                    style = TextStyle(
+                        fontSize = 14.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
                     modifier = Modifier
-                        .padding(start = 1.dp)
-                        .size(AVATAR_SIZE_DP.dp)
-                        .onGloballyPositioned { coords ->
-                            val pos = coords.positionInRoot()
-                            val sz = coords.size
-                            if (sz.width > 0 && sz.height > 0) {
-                                onAvatarLayout(
-                                    Offset(pos.x + sz.width / 2f, pos.y + sz.height / 2f),
-                                    sz.width,
-                                )
-                            }
-                        }
-                        .graphicsLayer { alpha = avatarAlpha() },
+                        .padding(start = 8.dp)
+                        .graphicsLayer { alpha = contentAlpha() },
                 )
+            }
+        }
+    }
+
+    @Composable
+    private fun CapsuleHint(
+        text: String,
+        contentAlpha: () -> Float,
+        hintAlpha: () -> Float,
+        onHeightMeasured: (Int) -> Unit,
+    ) {
+        val tokens = RosettaTheme.tokens
+        Text(
+            text = text,
+            color = tokens.inkMuted,
+            fontSize = 13.sp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    val overlap = 8.dp.roundToPx()
+                    val placeable = measurable.measure(constraints)
+                    val height = (placeable.height - overlap).coerceAtLeast(0)
+                    layout(placeable.width, height) {
+                        placeable.placeRelative(0, -overlap)
+                    }
+                }
+                .onSizeChanged { onHeightMeasured(it.height) }
+                .padding(start = 59.dp, end = 18.dp, bottom = 14.dp)
+                .graphicsLayer { alpha = contentAlpha() * hintAlpha() },
+        )
+    }
+
+    @Composable
+    private fun CapsuleFailureBody(
+        statusLabel: String,
+        failure: Failure,
+        contentAlpha: () -> Float,
+        onRetry: () -> Unit,
+        onHeightMeasured: (Int) -> Unit,
+    ) {
+        val context = LocalContext.current
+        val tokens = RosettaTheme.tokens
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { onHeightMeasured(it.height) }
+                .padding(start = 18.dp, end = 18.dp, bottom = 16.dp)
+                .graphicsLayer { alpha = contentAlpha() },
+        ) {
+            Text(
+                text = failure.stageText,
+                color = tokens.ink,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            SelectionContainer {
+                Text(
+                    text = failure.detail,
+                    color = tokens.ink,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 152.dp)
+                        .background(tokens.page, DetailsShape)
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp)
+                        .semantics { testTag = TAG_FAILURE_DETAILS },
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 4.dp)
-                        .graphicsLayer { alpha = contentAlpha() }
-                        .semantics {
-                            liveRegion = LiveRegionMode.Polite
-                            contentDescription = statusAnnouncement
-                        },
-                ) {
-                    if (animatorsOn && contentAlpha() >= 1f) {
-                        AnimatedContent(
-                            targetState = state.statusLabel,
-                            transitionSpec = {
-                                fadeIn(tween(TEXT_FADE_MS)) togetherWith
-                                    fadeOut(tween(TEXT_FADE_MS))
-                            },
-                            label = "capsule_status",
-                        ) { label ->
-                            Text(
-                                text = label,
-                                color = tokens.ink,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        .defaultMinSize(minHeight = 40.dp)
+                        .clip(ActionShape)
+                        .clickable {
+                            val full = "${failure.stageText}\n${failure.detail}"
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText(statusLabel, full))
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                Toast.makeText(
+                                    context,
+                                    R.string.details_copied,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                         }
-                    } else {
-                        Text(
-                            text = state.statusLabel,
-                            color = tokens.ink,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (percentText != null) {
-                    Text(
-                        text = percentText,
-                        color = tokens.inkMuted,
-                        style = TextStyle(
-                            fontSize = 14.sp,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        modifier = Modifier
-                            .padding(start = 8.dp)
-                            .graphicsLayer { alpha = contentAlpha() },
-                    )
-                }
-            }
-
-            AnimatedVisibility(
-                visible = state.hint != null && state.failure == null,
-                enter = fadeIn(tween(if (animatorsOn) 180 else 0)),
-                exit = fadeOut(tween(if (animatorsOn) 96 else 0)),
-            ) {
-                Text(
-                    text = state.hint.orEmpty(),
-                    color = tokens.inkMuted,
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .offset(y = (-8).dp)
-                        .padding(start = 59.dp, end = 18.dp, bottom = 14.dp)
-                        .graphicsLayer { alpha = contentAlpha() },
-                )
-            }
-
-            val failure = state.failure
-            if (failure != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp, bottom = 16.dp)
-                        .graphicsLayer { alpha = contentAlpha() },
+                        .padding(horizontal = 18.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = failure.stageText,
-                        color = tokens.ink,
+                        text = stringResource(R.string.action_copy_details),
+                        color = tokens.primary,
                         fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
                     )
-                    Spacer(Modifier.height(10.dp))
-                    SelectionContainer {
-                        Text(
-                            text = failure.detail,
-                            color = tokens.ink,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 152.dp)
-                                .background(tokens.page, DetailsShape)
-                                .verticalScroll(rememberScrollState())
-                                .padding(12.dp)
-                                .semantics { testTag = TAG_FAILURE_DETAILS },
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 40.dp)
-                                .clip(ActionShape)
-                                .clickable {
-                                    val full = "${failure.stageText}\n${failure.detail}"
-                                    context.getSystemService(ClipboardManager::class.java)
-                                        .setPrimaryClip(
-                                            ClipData.newPlainText(state.statusLabel, full),
-                                        )
-                                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                                        Toast.makeText(
-                                            context,
-                                            R.string.details_copied,
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                }
-                                .padding(horizontal = 18.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.action_copy_details),
-                                color = tokens.primary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 40.dp)
-                                .clip(ActionShape)
-                                .background(tokens.primary)
-                                .clickable(onClick = onRetry)
-                                .padding(horizontal = 18.dp)
-                                .semantics { testTag = TAG_RETRY_BUTTON },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.action_retry),
-                                color = tokens.onPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .clip(ActionShape)
+                        .background(tokens.primary)
+                        .clickable(onClick = onRetry)
+                        .padding(horizontal = 18.dp)
+                        .semantics { testTag = TAG_RETRY_BUTTON },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_retry),
+                        color = tokens.onPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             }
         }
     }
 
-    private class RevealPillShape(
-        private val rowHeightPx: Float,
-        private val reveal: Float,
-        private val radiusPx: Float,
-    ) : Shape {
-        override fun createOutline(
-            size: Size,
-            layoutDirection: LayoutDirection,
-            density: Density,
-        ): Outline {
-            val shownW = rowHeightPx + (size.width - rowHeightPx) * reveal
-            val shownH = rowHeightPx + (size.height - rowHeightPx) * reveal
-            val r = min(radiusPx, shownH / 2f)
-            return Outline.Rounded(
-                RoundRect(
-                    left = 0f,
-                    top = 0f,
-                    right = shownW.coerceAtLeast(0f),
-                    bottom = shownH.coerceAtLeast(0f),
-                    cornerRadius = CornerRadius(r, r),
-                ),
-            )
+    private fun resolvedCornerRadius(
+        height: Float,
+        baseRadiusPx: Float,
+        morphTarget: RectF?,
+        morphTargetRadiusPx: Float,
+        morphProgress: Float,
+    ): Float {
+        val mp = if (morphTarget != null) morphProgress.coerceIn(0f, 1f) else 0f
+        val raw = if (morphTarget != null && mp > 0f) {
+            lerp(baseRadiusPx, morphTargetRadiusPx, mp)
+        } else {
+            baseRadiusPx
         }
+        return min(raw, height / 2f)
     }
 
     private fun lerp(from: Float, to: Float, t: Float): Float = from + (to - from) * t

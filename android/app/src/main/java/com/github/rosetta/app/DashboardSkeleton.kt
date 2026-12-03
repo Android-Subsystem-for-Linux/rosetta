@@ -1,8 +1,11 @@
 package com.github.rosetta.app
 
 import android.animation.ValueAnimator
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Rect
-import android.view.animation.DecelerateInterpolator
+import android.graphics.Shader
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -11,9 +14,11 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -26,22 +31,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.PlatformTextStyle
@@ -52,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
+import kotlin.math.pow
 
 /**
  * The containers page before it exists, laid out like the web UI's compact or expanded shell so
@@ -60,15 +66,54 @@ import androidx.core.graphics.Insets
 internal object DashboardSkeleton {
     private const val BAND_DELAY = 24f
     private const val BAND_RISE = 200f
+    private const val RISE_EXPONENT = 3.2f
     private const val SHIMMER_MS = 1_600
-    private val RISE = DecelerateInterpolator(1.6f)
+    private const val SHIMMER_ANGLE_DEG = 20f
+    private val CardCornerRadius = 24.dp
+    private val PanelCornerRadius = 16.dp
     private val PillShape = RoundedCornerShape(999.dp)
     private val TileShape = RoundedCornerShape(5.dp)
-    private val CardShape = RoundedCornerShape(24.dp)
-    private val PanelShape = RoundedCornerShape(16.dp)
+    private val CardShape = RoundedCornerShape(CardCornerRadius)
+    private val PanelShape = RoundedCornerShape(PanelCornerRadius)
+
+    private class OffsetHolder(var x: Float = 0f, var y: Float = 0f)
+
+    private class ShimmerPainter(val rootWidthPx: Float, inkArgb: Int) {
+        private val bandWidthPx = (rootWidthPx * 0.6f).coerceAtLeast(1f)
+        private val shader = LinearGradient(
+            0f,
+            0f,
+            bandWidthPx,
+            0f,
+            intArrayOf(0, inkArgb, 0),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        private val matrix = Matrix()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.shader = this@ShimmerPainter.shader
+        }
+
+        fun drawRoundRect(
+            canvas: android.graphics.Canvas,
+            phase: Float,
+            offsetX: Float,
+            offsetY: Float,
+            width: Float,
+            height: Float,
+            radiusPx: Float,
+        ) {
+            val tx = -bandWidthPx + (rootWidthPx + bandWidthPx * 2f) * phase
+            matrix.setRotate(SHIMMER_ANGLE_DEG)
+            matrix.postTranslate(tx - offsetX, -offsetY)
+            shader.setLocalMatrix(matrix)
+            canvas.drawRoundRect(0f, 0f, width, height, radiusPx, radiusPx, paint)
+        }
+    }
 
     @Composable
     fun Content(
+        windowWidthPx: Int,
         insets: Insets,
         hinge: Rect?,
         shimmering: Boolean,
@@ -80,10 +125,16 @@ internal object DashboardSkeleton {
     ) {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
+        val fallbackWidthPx = LocalWindowInfo.current.containerSize.width
+        val effectiveWidthPx = if (windowWidthPx > 0) windowWidthPx else fallbackWidthPx
+        val widthDp = effectiveWidthPx / density.density.coerceAtLeast(1f)
+        val expanded = widthDp >= 600f
+        val wideSidebar = widthDp >= 840f
+
         val runShimmer = shimmering && ValueAnimator.areAnimatorsEnabled()
-        val shimmerProgress = if (runShimmer) {
+        val shimmerPhase: State<Float>? = if (runShimmer) {
             val transition = rememberInfiniteTransition(label = "skeleton_shimmer")
-            val progress by transition.animateFloat(
+            transition.animateFloat(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
@@ -92,9 +143,12 @@ internal object DashboardSkeleton {
                 ),
                 label = "shimmer_phase",
             )
-            progress
         } else {
-            0f
+            null
+        }
+        val shimmerInkArgb = tokens.skeletonBar.toArgb()
+        val shimmerPainter = remember(effectiveWidthPx, shimmerInkArgb) {
+            ShimmerPainter(effectiveWidthPx.toFloat(), shimmerInkArgb)
         }
 
         val padLeft = with(density) { insets.left.toDp() }
@@ -102,45 +156,15 @@ internal object DashboardSkeleton {
         val padRight = with(density) { insets.right.toDp() }
         val padBottom = with(density) { insets.bottom.toDp() }
 
-        BoxWithConstraints(
+        Box(
             modifier = modifier
                 .fillMaxSize()
                 .background(tokens.page)
-                .clearAndSetSemantics {}
+                .clearAndSetSemantics {},
+        ) {
+            val contentModifier = Modifier
+                .fillMaxSize()
                 .drawWithContent {
-                    val drawBody: () -> Unit = {
-                        drawContent()
-                        if (runShimmer && size.width > 0f && size.height > 0f) {
-                            val band = size.width * 0.6f
-                            val tx = -band + (size.width + band * 2f) * shimmerProgress
-                            val ink = tokens.skeletonBar.copy(
-                                alpha = (tokens.skeletonBar.alpha * dim()).coerceIn(0f, 1f),
-                            )
-                            val brush = Brush.linearGradient(
-                                colorStops = arrayOf(
-                                    0f to Color.Transparent,
-                                    0.5f to ink,
-                                    1f to Color.Transparent,
-                                ),
-                                start = Offset(0f, 0f),
-                                end = Offset(band, 0f),
-                            )
-                            withTransform({
-                                translate(left = tx, top = 0f)
-                                rotate(degrees = 20f, pivot = Offset.Zero)
-                            }) {
-                                drawRect(
-                                    brush = brush,
-                                    topLeft = Offset(-size.height, -size.width),
-                                    size = size.copy(
-                                        width = size.width + size.height * 2f,
-                                        height = size.height + size.width * 2f,
-                                    ),
-                                    blendMode = BlendMode.SrcAtop,
-                                )
-                            }
-                        }
-                    }
                     if (hinge != null) {
                         clipRect(
                             left = hinge.left.toFloat(),
@@ -148,24 +172,12 @@ internal object DashboardSkeleton {
                             right = hinge.right.toFloat(),
                             bottom = hinge.bottom.toFloat(),
                             clipOp = ClipOp.Difference,
-                        ) { drawBody() }
+                        ) { this@drawWithContent.drawContent() }
                     } else {
-                        drawBody()
-                    }
-                },
-        ) {
-            val expanded = maxWidth >= 600.dp
-            val wideSidebar = maxWidth >= 840.dp
-            val contentModifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = dim()
-                    compositingStrategy = if (runShimmer) {
-                        CompositingStrategy.Offscreen
-                    } else {
-                        CompositingStrategy.Auto
+                        drawContent()
                     }
                 }
+                .graphicsLayer { alpha = dim() }
                 .padding(start = padLeft, top = padTop, end = padRight, bottom = padBottom)
 
             if (expanded) {
@@ -174,6 +186,8 @@ internal object DashboardSkeleton {
                     revealedMs = revealedMs,
                     titleShiftPx = titleShiftPx,
                     onTitleTopChanged = onTitleTopChanged,
+                    shimmerPainter = shimmerPainter,
+                    shimmerPhase = shimmerPhase,
                     modifier = contentModifier,
                 )
             } else {
@@ -181,6 +195,8 @@ internal object DashboardSkeleton {
                     revealedMs = revealedMs,
                     titleShiftPx = titleShiftPx,
                     onTitleTopChanged = onTitleTopChanged,
+                    shimmerPainter = shimmerPainter,
+                    shimmerPhase = shimmerPhase,
                     modifier = contentModifier,
                 )
             }
@@ -192,94 +208,35 @@ internal object DashboardSkeleton {
         revealedMs: () -> Float,
         titleShiftPx: () -> Float,
         onTitleTopChanged: (Float) -> Unit,
+        shimmerPainter: ShimmerPainter,
+        shimmerPhase: State<Float>?,
         modifier: Modifier = Modifier,
     ) {
         Column(
             modifier = modifier.padding(start = 12.dp, top = 44.dp, end = 12.dp),
         ) {
-            // Title with "Create container" and the overflow button.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bandReveal(0, revealedMs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SkeletonTitle(
-                    sizeDp = 24.dp,
-                    heightDp = 32.dp,
-                    titleShiftPx = titleShiftPx,
-                    onTitleTopChanged = onTitleTopChanged,
-                    modifier = Modifier.weight(1f),
-                )
-                PillBar(Modifier.size(150.dp, 33.dp))
-                Spacer(Modifier.width(8.dp))
-                PillBar(Modifier.size(33.dp, 33.dp))
-            }
-
-            // Subtitle.
-            PillBar(
-                Modifier
-                    .padding(top = 8.dp)
-                    .size(200.dp, 12.dp)
-                    .bandReveal(1, revealedMs),
-            )
-
-            // Total, running and stopped counts.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 9.dp)
-                    .height(14.dp)
-                    .bandReveal(2, revealedMs),
-            ) {
-                Spacer(Modifier.width(3.dp))
-                PillBar(Modifier.width(55.dp).fillMaxHeight())
-                Spacer(Modifier.width(20.dp))
-                PillBar(Modifier.width(73.dp).fillMaxHeight())
-                Spacer(Modifier.width(20.dp))
-                PillBar(Modifier.width(74.dp).fillMaxHeight())
-            }
-
-            // Search + filter, sort and view buttons.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 29.dp)
-                    .height(33.dp)
-                    .bandReveal(3, revealedMs),
-            ) {
-                PillBar(Modifier.weight(1f).fillMaxHeight())
-                Spacer(Modifier.width(8.dp))
-                PillBar(Modifier.width(33.dp).fillMaxHeight())
-                Spacer(Modifier.width(8.dp))
-                PillBar(Modifier.width(89.dp).fillMaxHeight())
-                Spacer(Modifier.width(8.dp))
-                PillBar(Modifier.width(75.dp).fillMaxHeight())
-            }
-
-            // Page range.
-            PillBar(
-                Modifier
-                    .align(Alignment.End)
-                    .padding(top = 10.dp, end = 3.dp)
-                    .size(41.dp, 10.dp)
-                    .bandReveal(4, revealedMs),
-            )
+            CompactHeaderBands(revealedMs, titleShiftPx, onTitleTopChanged)
 
             CompactContainerCard(
-                Modifier
+                shimmerPainter = shimmerPainter,
+                shimmerPhase = shimmerPhase,
+                modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 7.dp, top = 27.dp, end = 7.dp)
                     .bandReveal(5, revealedMs),
             )
             CompactContainerCard(
-                Modifier
+                shimmerPainter = shimmerPainter,
+                shimmerPhase = shimmerPhase,
+                modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 7.dp, top = 12.dp, end = 7.dp)
                     .bandReveal(6, revealedMs),
             )
             CompactContainerCard(
-                Modifier
+                shimmerPainter = shimmerPainter,
+                shimmerPhase = shimmerPhase,
+                modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 7.dp, top = 12.dp, end = 7.dp)
                     .bandReveal(7, revealedMs),
@@ -288,13 +245,100 @@ internal object DashboardSkeleton {
     }
 
     @Composable
-    private fun CompactContainerCard(modifier: Modifier = Modifier) {
+    private fun CompactHeaderBands(
+        revealedMs: () -> Float,
+        titleShiftPx: () -> Float,
+        onTitleTopChanged: (Float) -> Unit,
+    ) {
+        // Title with "Create container" and the overflow button.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .bandReveal(0, revealedMs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SkeletonTitle(
+                sizeDp = 24.dp,
+                heightDp = 32.dp,
+                titleShiftPx = titleShiftPx,
+                onTitleTopChanged = onTitleTopChanged,
+                modifier = Modifier.weight(1f),
+            )
+            PillBar(Modifier.size(150.dp, 33.dp))
+            Spacer(Modifier.width(8.dp))
+            PillBar(Modifier.size(33.dp, 33.dp))
+        }
+
+        // Subtitle.
+        PillBar(
+            Modifier
+                .padding(top = 8.dp)
+                .size(200.dp, 12.dp)
+                .bandReveal(1, revealedMs),
+        )
+
+        // Total, running and stopped counts.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 9.dp)
+                .height(14.dp)
+                .bandReveal(2, revealedMs),
+        ) {
+            Spacer(Modifier.width(3.dp))
+            PillBar(Modifier.width(55.dp).fillMaxHeight())
+            Spacer(Modifier.width(20.dp))
+            PillBar(Modifier.width(73.dp).fillMaxHeight())
+            Spacer(Modifier.width(20.dp))
+            PillBar(Modifier.width(74.dp).fillMaxHeight())
+        }
+
+        // Search + filter, sort and view buttons.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 29.dp)
+                .height(33.dp)
+                .bandReveal(3, revealedMs),
+        ) {
+            PillBar(Modifier.weight(1f).fillMaxHeight())
+            Spacer(Modifier.width(8.dp))
+            PillBar(Modifier.width(33.dp).fillMaxHeight())
+            Spacer(Modifier.width(8.dp))
+            PillBar(Modifier.width(89.dp).fillMaxHeight())
+            Spacer(Modifier.width(8.dp))
+            PillBar(Modifier.width(75.dp).fillMaxHeight())
+        }
+
+        // Page range.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            PillBar(
+                Modifier
+                    .padding(top = 10.dp, end = 3.dp)
+                    .size(41.dp, 10.dp)
+                    .bandReveal(4, revealedMs),
+            )
+        }
+    }
+
+    @Composable
+    private fun CompactContainerCard(
+        shimmerPainter: ShimmerPainter,
+        shimmerPhase: State<Float>?,
+        modifier: Modifier = Modifier,
+    ) {
         val tokens = RosettaTheme.tokens
-        Column(
-            modifier = modifier
-                .background(tokens.card, CardShape)
-                .border(1.dp, tokens.border, CardShape)
-                .padding(start = 13.dp, top = 8.dp, end = 13.dp, bottom = 13.dp),
+        ShimmerSurface(
+            shape = CardShape,
+            cornerRadius = CardCornerRadius,
+            shimmerPainter = shimmerPainter,
+            shimmerPhase = shimmerPhase,
+            contentPadding = PaddingValues(start = 13.dp, top = 8.dp, end = 13.dp, bottom = 13.dp),
+            fillContentHeight = false,
+            modifier = modifier,
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().height(30.dp),
@@ -347,9 +391,10 @@ internal object DashboardSkeleton {
         revealedMs: () -> Float,
         titleShiftPx: () -> Float,
         onTitleTopChanged: (Float) -> Unit,
+        shimmerPainter: ShimmerPainter,
+        shimmerPhase: State<Float>?,
         modifier: Modifier = Modifier,
     ) {
-        val tokens = RosettaTheme.tokens
         val sidebarWidth = if (wideSidebar) 288.dp else 64.dp
         Box(modifier = modifier) {
             Row(
@@ -357,113 +402,22 @@ internal object DashboardSkeleton {
                     .fillMaxSize()
                     .padding(bottom = 32.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .width(sidebarWidth)
-                        .fillMaxHeight()
-                        .padding(start = 16.dp, top = 20.dp, end = 16.dp)
-                        .bandReveal(0, revealedMs),
-                ) {
-                    TileBox(Modifier.size(32.dp))
-                    repeat(6) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp)
-                                .height(40.dp)
-                                .padding(start = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TileBox(Modifier.size(20.dp))
-                            if (wideSidebar) {
-                                Spacer(Modifier.width(14.dp))
-                                PillBar(Modifier.size(120.dp, 12.dp))
-                            }
-                        }
-                    }
-                }
-
-                Column(
+                ExpandedSidebar(
+                    sidebarWidth = sidebarWidth,
+                    wideSidebar = wideSidebar,
+                    revealedMs = revealedMs,
+                )
+                ExpandedMainPanel(
+                    revealedMs = revealedMs,
+                    titleShiftPx = titleShiftPx,
+                    onTitleTopChanged = onTitleTopChanged,
+                    shimmerPainter = shimmerPainter,
+                    shimmerPhase = shimmerPhase,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .padding(top = 8.dp, bottom = 8.dp, end = 8.dp)
-                        .background(tokens.card, PanelShape)
-                        .border(1.dp, tokens.border, PanelShape)
-                        .padding(20.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().bandReveal(1, revealedMs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SkeletonTitle(
-                            sizeDp = 30.dp,
-                            heightDp = 36.dp,
-                            titleShiftPx = titleShiftPx,
-                            onTitleTopChanged = onTitleTopChanged,
-                            modifier = Modifier.weight(1f),
-                        )
-                        PillBar(Modifier.size(150.dp, 36.dp))
-                        Spacer(Modifier.width(8.dp))
-                        PillBar(Modifier.size(36.dp))
-                    }
-                    PillBar(
-                        Modifier
-                            .padding(top = 8.dp)
-                            .size(200.dp, 12.dp)
-                            .bandReveal(2, revealedMs),
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 14.dp)
-                            .height(14.dp)
-                            .bandReveal(3, revealedMs),
-                    ) {
-                        PillBar(Modifier.width(55.dp).fillMaxHeight())
-                        Spacer(Modifier.width(24.dp))
-                        PillBar(Modifier.width(73.dp).fillMaxHeight())
-                        Spacer(Modifier.width(24.dp))
-                        PillBar(Modifier.width(74.dp).fillMaxHeight())
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 28.dp)
-                            .height(36.dp)
-                            .bandReveal(4, revealedMs),
-                    ) {
-                        PillBar(Modifier.width(240.dp).fillMaxHeight())
-                        Spacer(Modifier.weight(1f))
-                        PillBar(Modifier.width(96.dp).fillMaxHeight())
-                        Spacer(Modifier.width(8.dp))
-                        PillBar(Modifier.width(96.dp).fillMaxHeight())
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 20.dp)
-                            .height(1.dp)
-                            .background(tokens.border),
-                    )
-                    repeat(8) { index ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(56.dp)
-                                .bandReveal(5 + index, revealedMs),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TileBox(Modifier.size(16.dp))
-                            Spacer(Modifier.width(16.dp))
-                            PillBar(Modifier.weight(3f).height(12.dp))
-                            Spacer(Modifier.width(48.dp))
-                            PillBar(Modifier.weight(2f).height(12.dp))
-                            Spacer(Modifier.weight(2f))
-                            PillBar(Modifier.size(88.dp, 24.dp))
-                        }
-                    }
-                }
+                        .padding(top = 8.dp, bottom = 8.dp, end = 8.dp),
+                )
             }
 
             // Engine status bar.
@@ -481,6 +435,189 @@ internal object DashboardSkeleton {
                 PillBar(Modifier.size(64.dp, 12.dp))
                 Spacer(Modifier.width(16.dp))
                 PillBar(Modifier.size(120.dp, 12.dp))
+            }
+        }
+    }
+
+    @Composable
+    private fun ExpandedSidebar(sidebarWidth: Dp, wideSidebar: Boolean, revealedMs: () -> Float) {
+        Column(
+            modifier = Modifier
+                .width(sidebarWidth)
+                .fillMaxHeight()
+                .padding(start = 16.dp, top = 20.dp, end = 16.dp)
+                .bandReveal(0, revealedMs),
+        ) {
+            TileBox(Modifier.size(32.dp))
+            repeat(6) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .height(40.dp)
+                        .padding(start = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TileBox(Modifier.size(20.dp))
+                    if (wideSidebar) {
+                        Spacer(Modifier.width(14.dp))
+                        PillBar(Modifier.size(120.dp, 12.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ExpandedMainPanel(
+        revealedMs: () -> Float,
+        titleShiftPx: () -> Float,
+        onTitleTopChanged: (Float) -> Unit,
+        shimmerPainter: ShimmerPainter,
+        shimmerPhase: State<Float>?,
+        modifier: Modifier = Modifier,
+    ) {
+        val tokens = RosettaTheme.tokens
+        ShimmerSurface(
+            shape = PanelShape,
+            cornerRadius = PanelCornerRadius,
+            shimmerPainter = shimmerPainter,
+            shimmerPhase = shimmerPhase,
+            contentPadding = PaddingValues(20.dp),
+            fillContentHeight = true,
+            modifier = modifier,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().bandReveal(1, revealedMs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SkeletonTitle(
+                    sizeDp = 30.dp,
+                    heightDp = 36.dp,
+                    titleShiftPx = titleShiftPx,
+                    onTitleTopChanged = onTitleTopChanged,
+                    modifier = Modifier.weight(1f),
+                )
+                PillBar(Modifier.size(150.dp, 36.dp))
+                Spacer(Modifier.width(8.dp))
+                PillBar(Modifier.size(36.dp))
+            }
+            PillBar(
+                Modifier
+                    .padding(top = 8.dp)
+                    .size(200.dp, 12.dp)
+                    .bandReveal(2, revealedMs),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp)
+                    .height(14.dp)
+                    .bandReveal(3, revealedMs),
+            ) {
+                PillBar(Modifier.width(55.dp).fillMaxHeight())
+                Spacer(Modifier.width(24.dp))
+                PillBar(Modifier.width(73.dp).fillMaxHeight())
+                Spacer(Modifier.width(24.dp))
+                PillBar(Modifier.width(74.dp).fillMaxHeight())
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 28.dp)
+                    .height(36.dp)
+                    .bandReveal(4, revealedMs),
+            ) {
+                PillBar(Modifier.width(240.dp).fillMaxHeight())
+                Spacer(Modifier.weight(1f))
+                PillBar(Modifier.width(96.dp).fillMaxHeight())
+                Spacer(Modifier.width(8.dp))
+                PillBar(Modifier.width(96.dp).fillMaxHeight())
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 20.dp)
+                    .height(1.dp)
+                    .background(tokens.border),
+            )
+            repeat(8) { index ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .bandReveal(5 + index, revealedMs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TileBox(Modifier.size(16.dp))
+                    Spacer(Modifier.width(16.dp))
+                    PillBar(Modifier.weight(3f).height(12.dp))
+                    Spacer(Modifier.width(48.dp))
+                    PillBar(Modifier.weight(2f).height(12.dp))
+                    Spacer(Modifier.weight(2f))
+                    PillBar(Modifier.size(88.dp, 24.dp))
+                }
+            }
+        }
+    }
+
+    /**
+     * Card/panel container isolating the diagonal shimmer wave in its own lightweight RenderNode
+     * drawn via a single rounded-rect shader call (no `clipRRect` stencil pass, no offscreen FBO,
+     * and zero re-recording of static placeholder bars).
+     */
+    @Composable
+    private fun ShimmerSurface(
+        shape: RoundedCornerShape,
+        cornerRadius: Dp,
+        shimmerPainter: ShimmerPainter,
+        shimmerPhase: State<Float>?,
+        contentPadding: PaddingValues,
+        fillContentHeight: Boolean,
+        modifier: Modifier = Modifier,
+        content: @Composable ColumnScope.() -> Unit,
+    ) {
+        val tokens = RosettaTheme.tokens
+        val offset = remember { OffsetHolder() }
+        Box(
+            modifier = modifier
+                .onGloballyPositioned { coords ->
+                    val pos = coords.positionInRoot()
+                    offset.x = pos.x
+                    offset.y = pos.y
+                }
+                .background(tokens.card, shape)
+                .border(1.dp, tokens.border, shape),
+        ) {
+            val columnModifier = if (fillContentHeight) {
+                Modifier.fillMaxSize().padding(contentPadding)
+            } else {
+                Modifier.padding(contentPadding)
+            }
+            Column(modifier = columnModifier, content = content)
+            if (shimmerPhase != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer {}
+                        .drawBehind {
+                            if (size.width > 0f && size.height > 0f) {
+                                val phase = shimmerPhase.value
+                                val radiusPx = cornerRadius.toPx()
+                                drawIntoCanvas { canvas ->
+                                    shimmerPainter.drawRoundRect(
+                                        canvas = canvas.nativeCanvas,
+                                        phase = phase,
+                                        offsetX = offset.x,
+                                        offsetY = offset.y,
+                                        width = size.width,
+                                        height = size.height,
+                                        radiusPx = radiusPx,
+                                    )
+                                }
+                            }
+                        },
+                )
             }
         }
     }
@@ -533,7 +670,8 @@ internal object DashboardSkeleton {
         val shown = if (ms.isInfinite()) {
             1f
         } else {
-            RISE.getInterpolation(((ms - index * BAND_DELAY) / BAND_RISE).coerceIn(0f, 1f))
+            val t = ((ms - index * BAND_DELAY) / BAND_RISE).coerceIn(0f, 1f)
+            1f - (1f - t).pow(RISE_EXPONENT)
         }
         alpha = shown
         translationY = (1f - shown) * 4.dp.toPx()

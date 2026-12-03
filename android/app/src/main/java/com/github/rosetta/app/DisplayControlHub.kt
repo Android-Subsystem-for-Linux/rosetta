@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.Insets
 import com.github.rosetta.displaysys.DisplayInputBridge
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -53,20 +55,38 @@ internal object DisplayControlHub {
     private val SegmentPillShape = RoundedCornerShape(12.dp)
     private val TileShape = RoundedCornerShape(16.dp)
     private val ExitShape = RoundedCornerShape(999.dp)
+    private val MODES = listOf(
+        Triple(
+            DisplayInputBridge.TouchMode.TOUCHPAD,
+            DisplayIcons.Trackpad,
+            R.string.display_mode_pad,
+        ),
+        Triple(
+            DisplayInputBridge.TouchMode.TOUCH_POINTER,
+            DisplayIcons.TouchPointer,
+            R.string.display_mode_pointer,
+        ),
+        Triple(
+            DisplayInputBridge.TouchMode.MULTITOUCH,
+            DisplayIcons.Multitouch,
+            R.string.display_mode_multitouch,
+        ),
+    )
 
     @Composable
     fun Content(
         state: DisplayUiState,
+        zoomState: FloatState,
+        safeInsets: Insets,
         actions: DisplayUiState.Actions,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
-        val safe = state.effectiveSafeInsets
-        val padStart = with(density) { safe.left.toDp() } + 12.dp
-        val padEnd = with(density) { safe.right.toDp() } + 12.dp
-        val padTop = with(density) { safe.top.toDp() } + 12.dp
-        val padBottom = with(density) { safe.bottom.toDp() } + 14.dp
+        val padStart = with(density) { safeInsets.left.toDp() } + 12.dp
+        val padEnd = with(density) { safeInsets.right.toDp() } + 12.dp
+        val padTop = with(density) { safeInsets.top.toDp() } + 12.dp
+        val padBottom = with(density) { safeInsets.bottom.toDp() } + 14.dp
 
         Box(
             modifier = modifier
@@ -99,7 +119,7 @@ internal object DisplayControlHub {
                 Spacer(Modifier.height(14.dp))
                 ModeSwitcher(state.touchMode, actions::onSelectTouchMode)
                 Spacer(Modifier.height(14.dp))
-                ActionGrid(state, actions)
+                ActionGrid(state, zoomState, actions)
             }
         }
     }
@@ -182,23 +202,6 @@ internal object DisplayControlHub {
     ) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
-        val modes = listOf(
-            Triple(
-                DisplayInputBridge.TouchMode.TOUCHPAD,
-                DisplayIcons.Trackpad,
-                R.string.display_mode_pad,
-            ),
-            Triple(
-                DisplayInputBridge.TouchMode.TOUCH_POINTER,
-                DisplayIcons.TouchPointer,
-                R.string.display_mode_pointer,
-            ),
-            Triple(
-                DisplayInputBridge.TouchMode.MULTITOUCH,
-                DisplayIcons.Multitouch,
-                R.string.display_mode_multitouch,
-            ),
-        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -206,7 +209,7 @@ internal object DisplayControlHub {
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            for ((mode, icon, labelRes) in modes) {
+            for ((mode, icon, labelRes) in MODES) {
                 val active = mode == current
                 Row(
                     modifier = Modifier
@@ -242,7 +245,11 @@ internal object DisplayControlHub {
     }
 
     @Composable
-    private fun ActionGrid(state: DisplayUiState, actions: DisplayUiState.Actions) {
+    private fun ActionGrid(
+        state: DisplayUiState,
+        zoomState: FloatState,
+        actions: DisplayUiState.Actions,
+    ) {
         val orientLabel = when (state.orientation) {
             DisplayPreferences.OrientationMode.AUTO -> stringResource(R.string.display_orient_auto)
 
@@ -252,7 +259,7 @@ internal object DisplayControlHub {
             DisplayPreferences.OrientationMode.PORTRAIT ->
                 stringResource(R.string.display_orient_port)
         }
-        val zoomed = state.zoom > 1.02f
+        val zoomed = zoomState.floatValue > 1.02f
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
