@@ -9,6 +9,19 @@ if(@winsys_android_api@ LESS 28)
     list(APPEND flags "--linkopt=-Wl,-u,aligned_alloc" "--linkopt=${runtime}"
         "--linkopt=-Wl,--exclude-libs,libwinsys_bionic26.a")
 endif()
+
+file(SHA256 "@bridge_archive@" bridge_digest)
+set(bridge_runtime "@CMAKE_CURRENT_BINARY_DIR@/link-inputs/${bridge_digest}/libwinsys_android_bridge.a")
+configure_file("@bridge_archive@" "${bridge_runtime}" COPYONLY)
+list(APPEND flags
+    "--linkopt=-Wl,--wrap=createSubWindow"
+    "--linkopt=-Wl,--wrap=destroySubWindow"
+    "--linkopt=-Wl,--wrap=moveSubWindow"
+    "--linkopt=-Wl,--wrap=_ZN9gfxstream4host2gl23shouldEnableCoreProfileEv"
+    "--linkopt=-Wl,--whole-archive"
+    "--linkopt=${bridge_runtime}"
+    "--linkopt=-Wl,--no-whole-archive")
+
 execute_process(COMMAND "@CMAKE_COMMAND@" -E env "ANDROID_NDK_HOME=@ANDROID_NDK@" "@BAZEL@" build
     ${flags} //host:gfxstream_backend WORKING_DIRECTORY "@gfx@" COMMAND_ERROR_IS_FATAL ANY)
 
@@ -44,4 +57,35 @@ foreach(line IN LISTS lines)
 endforeach()
 list(LENGTH lines count)
 message(STATUS "Verified ${count} dynamic imports against Android API @winsys_android_api@")
+
+execute_process(COMMAND "@ndk_bin@/llvm-nm" -D --defined-only --format=posix "${elf}"
+    OUTPUT_VARIABLE defined_syms COMMAND_ERROR_IS_FATAL ANY)
+foreach(required_sym IN ITEMS
+    __wrap_createSubWindow
+    __wrap_destroySubWindow
+    __wrap_moveSubWindow
+    __wrap__ZN9gfxstream4host2gl23shouldEnableCoreProfileEv
+    rosetta_gfxstream_attach_window
+    rosetta_gfxstream_detach_window
+    rosetta_gfxstream_is_format_supported
+    rosetta_gfxstream_create_2d_buffer
+    rosetta_gfxstream_update_2d_buffer
+    rosetta_gfxstream_destroy_2d_buffer
+    rosetta_gfxstream_present_scene
+    rosetta_gfxstream_get_device_info)
+    if(NOT defined_syms MATCHES "(^|\n)${required_sym}[ \t]")
+        message(FATAL_ERROR "libgfxstream_backend.so missing required bridge export: ${required_sym}")
+    endif()
+endforeach()
+
 configure_file("${elf}" "@renderer@" COPYONLY)
+file(MAKE_DIRECTORY "@renderer_out@/lib" "@renderer_out@/include" "@renderer_out@/share/licenses/gfxstream")
+configure_file("${elf}" "@renderer_out@/lib/libgfxstream_backend.so" COPYONLY)
+file(CHMOD "@renderer@" "@renderer_out@/lib/libgfxstream_backend.so"
+    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+configure_file("@bridge_header@" "@renderer_out@/include/android_window_bridge.h" COPYONLY)
+configure_file("@gfx@/host/include/gfxstream/virtio-gpu-gfxstream-renderer.h"
+    "@renderer_out@/include/virtio-gpu-gfxstream-renderer.h" COPYONLY)
+configure_file("@gfx@/host/include/gfxstream/virtio-gpu-gfxstream-renderer-unstable.h"
+    "@renderer_out@/include/virtio-gpu-gfxstream-renderer-unstable.h" COPYONLY)
+configure_file("@gfx@/LICENSE" "@renderer_out@/share/licenses/gfxstream/LICENSE" COPYONLY)

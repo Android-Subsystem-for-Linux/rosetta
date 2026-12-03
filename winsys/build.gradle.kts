@@ -2,11 +2,12 @@ import com.github.rosetta.gradle.CMakeBuild
 import com.github.rosetta.gradle.CargoExec
 
 // Linux 客体的窗口库由 winsys 自己的 CMake 入口构建（需要 Bazel 与 Clang/libc++），
-// 这里只提供 Android 宿主渲染库与 Clippy 两个入口。
+// 这里提供 Android 宿主渲染库（含树外 Android 窗口与合成桥接）与 Clippy 入口。
 plugins {
     base
 }
 
+val repository = rootProject.layout.projectDirectory
 val vcpkgRootDep = configurations.dependencyScope("vcpkgRootDep")
 val vcpkgRootStamp = configurations.resolvable("vcpkgRootStamp") {
     extendsFrom(vcpkgRootDep.get())
@@ -16,13 +17,43 @@ dependencies {
     vcpkgRootDep(project(":"))
 }
 
-tasks.register<CMakeBuild>("androidRenderer") {
+val androidRendererDir = layout.buildDirectory.dir("android-arm64")
+val androidRenderer = tasks.register<CMakeBuild>("androidRenderer") {
     group = "build"
-    description = "Build the optional Android gfxstream host for winsys."
+    description = "Build the Android gfxstream host renderer with the out-of-tree window bridge."
     sourceDirectory.set(layout.projectDirectory)
-    buildDirectory.set(layout.buildDirectory.dir("android-arm64"))
+    buildDirectory.set(androidRendererDir)
     android.set(true)
     definitions.put("CMAKE_BUILD_TYPE", "Release")
+    inputs.files(
+        "CMakeLists.txt",
+        "Cargo.toml",
+        "src/lib.rs",
+        "src/bionic26.rs",
+        "native/android/renderer.cmake",
+        "native/android/link.cmake.in",
+        "native/android/ndk-module.in",
+        "native/android/android_window_bridge.h",
+        "native/android/android_window_bridge.cpp",
+        repository.file("Cargo.toml"),
+        repository.file("Cargo.lock"),
+        repository.file("rust-toolchain.toml"),
+    )
+    inputs.files(
+        repository.dir("3rdparty/gfxstream").asFileTree.matching { exclude(".git", "bazel-*") },
+    ).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("ndkVersion", providers.gradleProperty("ndkVersion"))
+    inputs.property("minSdk", providers.gradleProperty("androidMinSdk"))
+    inputs.property("cmakeVersion", providers.gradleProperty("cmakeVersion"))
+    outputs.dir(androidRendererDir.map { it.dir("out") })
+    outputs.file(androidRendererDir.map { it.file("libgfxstream_backend.so") })
+}
+
+configurations.consumable("androidRendererOutput") {
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("winsys-android-renderer"))
+    outgoing.artifact(androidRendererDir.map { it.dir("out") }) {
+        builtBy(androidRenderer)
+    }
 }
 
 // 窗口 crate 的构建脚本只在 Linux 目标上读取 gfxstream SDK；其他宿主按普通 crate 检查。

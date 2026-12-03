@@ -31,4 +31,8 @@ cmake --build winsys/build/guest --target package
 ./gradlew :winsys:androidRenderer
 ```
 
-输出为 `winsys/build/android-arm64/libgfxstream_backend.so`，供 Android 宿主显示服务链接。构建读取 `gradle.properties` 的 `androidMinSdk`（26），经 `winsys/src/bionic26.rs` 私有链接 API 26 的 `aligned_alloc` 适配并逐符号核对全部动态导入。[项目配置](../../gradle.properties) · [宿主构建](../../winsys/native/android/renderer.cmake)
+输出为 `winsys/build/android-arm64/out/`（通过 Gradle 配置 `androidRendererOutput` / `Usage("winsys-android-renderer")` 向 `:displaysys` 导出 `libgfxstream_backend.so`、`android_window_bridge.h`、`virtio-gpu-gfxstream-renderer*.h` 与许可证），同时保留 `winsys/build/android-arm64/libgfxstream_backend.so`。构建读取 `gradle.properties` 的 `androidMinSdk`（26），保持 `3rdparty/gfxstream` 完全只读：
+
+- 经 `winsys/src/bionic26.rs` 私有链接 API 26 的 `aligned_alloc` 适配；
+- 经树外 [android_window_bridge.cpp](../../winsys/native/android/android_window_bridge.cpp) 与链接参数 `-Wl,--wrap=createSubWindow` / `destroySubWindow` / `moveSubWindow` 注入真正的 `ANativeWindow` 生命周期实现，并导出 `rosetta_gfxstream_*` C ABI（窗口附着/无死锁解绑、2D ColorBuffer 管理与 `CompositorGl` / 直出合成呈现）；
+- 链接后逐符号核对全部动态导入均存在于 NDK API 26 stub，并核对全部桥接导出符号。[项目配置](../../gradle.properties) · [宿主构建](../../winsys/native/android/renderer.cmake)

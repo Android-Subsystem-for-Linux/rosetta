@@ -11,6 +11,23 @@ endif()
 set(gfx "${winsys_third_party}/gfxstream")
 find_program(BAZEL NAMES bazelisk bazel REQUIRED)
 
+# Out-of-tree Android window and composition bridge linked into unmodified gfxstream_backend.
+add_library(winsys_android_bridge STATIC
+    "${CMAKE_CURRENT_LIST_DIR}/android_window_bridge.cpp")
+target_include_directories(winsys_android_bridge PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}"
+    "${gfx}/host/common/include"
+    "${gfx}/third_party/drm/include")
+set_target_properties(winsys_android_bridge PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bridge")
+target_compile_options(winsys_android_bridge PRIVATE -Wall -Wextra -Werror)
+set(bridge_archive "${CMAKE_CURRENT_BINARY_DIR}/bridge/libwinsys_android_bridge.a")
+
 # The upstream MODULE uses the NDK rule's default API. Generate its official
 # SDK repository with the Android toolchain's actual minSdk, including its link stubs.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${gfx}/MODULE.bazel")
@@ -53,11 +70,13 @@ endif()
 
 get_filename_component(ndk_bin "${CMAKE_AR}" DIRECTORY)
 set(renderer "${CMAKE_CURRENT_BINARY_DIR}/libgfxstream_backend.so")
+set(renderer_out "${CMAKE_CURRENT_BINARY_DIR}/out")
+set(bridge_header "${CMAKE_CURRENT_LIST_DIR}/android_window_bridge.h")
 configure_file("${CMAKE_CURRENT_LIST_DIR}/link.cmake.in" "${CMAKE_CURRENT_BINARY_DIR}/link-renderer.cmake" @ONLY)
 # gfxstream 源码在子模块里，每次构建都交给 Bazel 自己的增量判断。
 add_custom_target(winsys-android-renderer ALL
     COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_BINARY_DIR}/link-renderer.cmake"
-    DEPENDS ${archive}
-    BYPRODUCTS "${renderer}"
+    DEPENDS winsys_android_bridge ${archive}
+    BYPRODUCTS "${renderer}" "${renderer_out}/lib/libgfxstream_backend.so"
     WORKING_DIRECTORY "${gfx}" VERBATIM)
 install(FILES "${renderer}" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
