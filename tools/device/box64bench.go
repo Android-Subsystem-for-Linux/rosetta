@@ -26,12 +26,11 @@ const (
 var box64Libraries = []string{"ld-linux-aarch64.so.1", "libc.so.6", "libm.so.6", "libdl.so.2",
 	"libpthread.so.0", "libresolv.so.2", "librt.so.1", "libgcc_s.so.1"}
 
-// runBox64BenchBuild builds the shared C benchmark for A64 (static musl) and x64 (glibc) and
-// prepares the native Box64 control from the Debian package.
+// runBox64BenchBuild builds the shared C benchmark for A64 (static musl) and x64 (glibc) via
+// Bazel (NDK LLVM + Debian sysroots) and prepares the native Box64 control from the Debian package.
 func runBox64BenchBuild(t *tool, arguments []string) error {
 	set := flag.NewFlagSet(t.name, flag.ExitOnError)
 	deb := set.String("box64-deb", "", "path of "+box64Deb+" (required)")
-	zig := set.String("zig", "zig", "Zig compiler")
 	if err := set.Parse(arguments); err != nil {
 		return err
 	}
@@ -47,8 +46,11 @@ func runBox64BenchBuild(t *tool, arguments []string) error {
 	if err := extractBox64(t.path(*deb), reference); err != nil {
 		return err
 	}
-	// ./gradlew :core:stageRuntimeAssets
-	product := filepath.Join(t.root, "core/assets/files/mnt/files/sysroot/lib")
+	libcPath, err := resolveRunfile(rlocGuestLibc)
+	if err != nil {
+		return err
+	}
+	product := filepath.Dir(libcPath)
 	for _, name := range box64Libraries {
 		data, err := os.ReadFile(filepath.Join(product, name))
 		if err != nil {
@@ -59,7 +61,7 @@ func runBox64BenchBuild(t *tool, arguments []string) error {
 		}
 	}
 	files := map[string]string{}
-	err := filepath.WalkDir(reference, func(path string, entry os.DirEntry, err error) error {
+	err = filepath.WalkDir(reference, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || !entry.Type().IsRegular() || entry.Name() == "identity.json" {
 			return err
 		}
@@ -75,34 +77,27 @@ func runBox64BenchBuild(t *tool, arguments []string) error {
 		return err
 	}
 	binaries := map[string]string{}
-	for _, target := range []struct{ name, triple string }{{"a64", "aarch64-linux-musl"}, {"x64", "x86_64-linux-gnu"}} {
-		output := filepath.Join(build, "bin", "bench-"+target.name)
-		arguments := append([]string{"cc", "-target", target.triple}, strings.Fields(benchFlags)...)
-		arguments = append(arguments, "-Wall", "-Wextra", "-Werror",
-			filepath.Join(t.root, "tests/bench/box64bench/bench.c"), "-o", output)
-		if target.name == "a64" {
-			arguments = append(arguments, "-static")
-		}
-		if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+	for name, target := range map[string]string{
+		"bench-a64": "//tests/bench/box64bench:bench_a64",
+		"bench-x64": "//tests/bench/box64bench:bench_x64",
+	} {
+		built, err := t.bazelBuildSingle("", target)
+		if err != nil {
 			return err
 		}
-		compile := exec.Command(*zig, arguments...)
-		compile.Env = append(os.Environ(), "ZIG_GLOBAL_CACHE_DIR="+filepath.Join(t.root, "tests/build/zig-cache"))
-		compile.Stderr = os.Stderr
-		if err := run(compile); err != nil {
+		output := filepath.Join(build, "bin", name)
+		if err := copyFile(built, output, 0o755); err != nil {
 			return err
 		}
-		if binaries["bench-"+target.name], err = fileDigest(output); err != nil {
+		if binaries[name], err = fileDigest(output); err != nil {
 			return err
 		}
 	}
-	version, err := exec.Command(*zig, "version").Output()
-	if err != nil {
-		return err
-	}
+	clang, _ := resolveRunfile(rlocNDKClang)
+	version, _ := exec.Command(clang, "--version").Output()
 	return writeJSON(filepath.Join(build, "bin", "build.json"), map[string]any{
-		"compiler": "zig " + strings.TrimSpace(string(version)),
-		"flags":    benchFlags + "; ARM64 static musl, x64 glibc", "binaries": binaries})
+		"compiler": strings.TrimSpace(strings.Split(string(version), "\n")[0]),
+		"flags":    "-O3 -ffp-contract=off; ARM64 static musl, x64 glibc (NDK LLVM)", "binaries": binaries})
 }
 
 // extractBox64 copies box64 and its rc file out of the package's data archive.

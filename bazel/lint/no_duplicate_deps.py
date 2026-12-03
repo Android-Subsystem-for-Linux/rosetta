@@ -14,6 +14,8 @@ BANNED_MODULES = (
     "aspect_rules_esbuild",
     "aspect_rules_ts",
     "rules_oci",
+    "meson",
+    "pkgconf",
 )
 
 BANNED_MODULE_SNIPPETS = (

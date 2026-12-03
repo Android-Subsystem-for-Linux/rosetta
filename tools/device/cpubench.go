@@ -26,35 +26,60 @@ var cpubenchSources = []struct{ name, url, sha256 string }{
 		"bcb4a3123b60db648e748837f5c46092e23a3b35d970f7da5e62c42809f18185"},
 }
 
-// Both ISAs link the oldest glibc symbol versions, so the native control and shim A64 load the
-// same Debian glibc.
 var (
-	cpubenchTargets  = map[string]string{"aarch64": "aarch64-linux-gnu.2.17", "x86_64": "x86_64-linux-gnu.2.17"}
+	cpubenchTargets  = map[string]string{"aarch64": "aarch64-unknown-linux-gnu", "x86_64": "x86_64-unknown-linux-gnu"}
 	cpubenchPrograms = []string{"coremark", "scimark2", "7zz", "speedtest1"}
 )
 
-const cpubenchFlags = "-mcpu=baseline -O2"
+const cpubenchFlags = "-O2"
 
 type cpubenchBuild struct {
-	t                         *tool
-	zig, build, sources, logs string
-	commands                  map[string][]string
+	t                    *tool
+	clang, clangxx       string
+	arm64Sysroot         string
+	x64Sysroot           string
+	build, sources, logs string
+	commands             map[string][]string
 }
 
-// runCPUBenchBuild fetches the pinned sources and builds the four programs for both ISAs,
-// plus one guest rootfs per ISA.
+// runCPUBenchBuild fetches the pinned sources and builds the four programs for both ISAs
+// using NDK LLVM + Debian sysroots, plus one guest rootfs per ISA.
 func runCPUBenchBuild(t *tool, arguments []string) error {
 	set := flag.NewFlagSet(t.name, flag.ExitOnError)
-	zig := set.String("zig", "zig", "Zig compiler")
 	if err := set.Parse(arguments); err != nil {
 		return err
 	}
+	clang, err := resolveRunfile(rlocNDKClang)
+	if err != nil {
+		return err
+	}
+	clangxx, err := resolveRunfile(rlocNDKClangXX)
+	if err != nil {
+		return err
+	}
+	arm64Marker, err := resolveRunfile(rlocArm64Sysroot)
+	if err != nil {
+		return err
+	}
+	x64Marker, err := resolveRunfile(rlocX64Sysroot)
+	if err != nil {
+		return err
+	}
 	build := filepath.Join(t.root, "tests/build/cpubench")
-	c := &cpubenchBuild{t: t, zig: *zig, build: build, sources: filepath.Join(build, "src"),
-		logs: filepath.Join(build, "logs"), commands: map[string][]string{}}
+	c := &cpubenchBuild{
+		t:            t,
+		clang:        clang,
+		clangxx:      clangxx,
+		arm64Sysroot: filepath.Dir(arm64Marker),
+		x64Sysroot:   filepath.Dir(x64Marker),
+		build:        build,
+		sources:      filepath.Join(build, "src"),
+		logs:         filepath.Join(build, "logs"),
+		commands:     map[string][]string{},
+	}
 	reference := filepath.Join(t.root, "tests/build/box64bench/native-reference")
 	if _, err := os.Stat(filepath.Join(reference, "identity.json")); err != nil {
-		return fmt.Errorf("missing %s; run ./gradlew device --args='box64bench-build ...' first", reference)
+		return fmt.Errorf("missing %s; run `bazel run //tools/device -- box64bench-build ...` first", reference)
 	}
 	if err := c.fetch(); err != nil {
 		return err
@@ -81,6 +106,54 @@ func runCPUBenchBuild(t *tool, arguments []string) error {
 		return err
 	}
 	return c.identity(reference)
+}
+
+func (c *cpubenchBuild) compilerArgs(isa string, cxx bool) []string {
+	bin := c.clang
+	if cxx {
+		bin = c.clangxx
+	}
+	if isa == "aarch64" {
+		s := c.arm64Sysroot
+		args := []string{
+			bin,
+			"--target=" + cpubenchTargets[isa],
+			"--sysroot=" + s,
+			"-fuse-ld=lld",
+			"-rtlib=libgcc",
+			"-isystem", filepath.Join(s, "usr/include/aarch64-linux-gnu"),
+			"-isystem", filepath.Join(s, "usr/include"),
+			"-B" + filepath.Join(s, "usr/lib/aarch64-linux-gnu"),
+			"-B" + filepath.Join(s, "usr/lib/gcc/aarch64-linux-gnu/13"),
+			"-L" + filepath.Join(s, "usr/lib/aarch64-linux-gnu"),
+			"-L" + filepath.Join(s, "usr/lib/gcc/aarch64-linux-gnu/13"),
+		}
+		if cxx {
+			args = append(args,
+				"-nostdinc++",
+				"-isystem", filepath.Join(s, "usr/lib/llvm-18/include/c++/v1"),
+				"-L"+filepath.Join(s, "usr/lib/llvm-18/lib"),
+				"-Wl,-rpath-link,"+filepath.Join(s, "usr/lib/llvm-18/lib"),
+			)
+		}
+		return append(args, "-O2")
+	}
+	s := c.x64Sysroot
+	return []string{
+		bin,
+		"--target=" + cpubenchTargets[isa],
+		"--sysroot=" + s,
+		"-fuse-ld=lld",
+		"-rtlib=libgcc",
+		"-march=x86-64",
+		"-isystem", filepath.Join(s, "usr/include/x86_64-linux-gnu"),
+		"-isystem", filepath.Join(s, "usr/include"),
+		"-B" + filepath.Join(s, "usr/lib/x86_64-linux-gnu"),
+		"-B" + filepath.Join(s, "usr/lib/gcc/x86_64-linux-gnu/16"),
+		"-L" + filepath.Join(s, "usr/lib/x86_64-linux-gnu"),
+		"-L" + filepath.Join(s, "usr/lib/gcc/x86_64-linux-gnu/16"),
+		"-O2",
+	}
 }
 
 func (c *cpubenchBuild) fetch() error {
@@ -149,7 +222,6 @@ func (c *cpubenchBuild) run(label, directory string, argv ...string) error {
 	defer log.Close()
 	command := exec.Command(argv[0], argv[1:]...)
 	command.Dir, command.Stdout, command.Stderr = directory, log, log
-	command.Env = append(os.Environ(), "ZIG_GLOBAL_CACHE_DIR="+filepath.Join(c.t.root, "tests/build/zig-cache"))
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("%s: %w; see %s", label, err, log.Name())
 	}
@@ -157,8 +229,7 @@ func (c *cpubenchBuild) run(label, directory string, argv ...string) error {
 }
 
 func (c *cpubenchBuild) compile(isa string) error {
-	// Clipped, so that every append below copies instead of sharing the spare capacity.
-	cc := slices.Clip(append([]string{c.zig, "cc", "-target", cpubenchTargets[isa]}, strings.Fields(cpubenchFlags)...))
+	cc := slices.Clip(c.compilerArgs(isa, false))
 	output := func(program string) string { return filepath.Join(c.build, "bin", program+"-"+isa) }
 	glob := func(directory, pattern string) []string {
 		matches, _ := filepath.Glob(filepath.Join(directory, pattern))
@@ -184,14 +255,12 @@ func (c *cpubenchBuild) compile(isa string) error {
 		"-DSQLITE_OMIT_LOAD_EXTENSION", "-I.", "speedtest1.c", "sqlite3.c", "-lm", "-o", output("speedtest1"))...); err != nil {
 		return err
 	}
-	// 7-Zip's -Werror warning set targets GCC; Clang's extra warnings do not change the code.
 	objects := filepath.Join(c.build, "objects", "7zip-"+isa)
-	prefix := func(tool string) string {
-		return strings.Join([]string{c.zig, tool, "-target", cpubenchTargets[isa], "-mcpu=baseline"}, " ")
-	}
+	ccStr := strings.Join(c.compilerArgs(isa, false), " ")
+	cxxStr := strings.Join(c.compilerArgs(isa, true), " ")
 	if err := c.run("7zz-"+isa, filepath.Join(c.sources, "7zip/CPP/7zip/Bundles/Alone2"), "make",
 		fmt.Sprintf("-j%d", runtime.NumCPU()), "-f", "../../cmpl_gcc.mak", "O="+objects, "CFLAGS_WARN_WALL=",
-		"CFLAGS_WARN=", "CC="+prefix("cc"), "CXX="+prefix("c++")); err != nil {
+		"CFLAGS_WARN=", "CC="+ccStr, "CXX="+cxxStr); err != nil {
 		return err
 	}
 	data, err := os.ReadFile(filepath.Join(objects, "7zz"))
@@ -230,7 +299,7 @@ func (c *cpubenchBuild) identity(reference string) error {
 	for _, source := range cpubenchSources {
 		sources[source.name] = map[string]string{"url": source.url, "sha256": source.sha256}
 	}
-	version, err := exec.Command(c.zig, "version").Output()
+	version, err := exec.Command(c.clang, "--version").Output()
 	if err != nil {
 		return err
 	}
@@ -248,7 +317,7 @@ func (c *cpubenchBuild) identity(reference string) error {
 	if err := readJSON(filepath.Join(reference, "identity.json"), &native); err != nil {
 		return err
 	}
-	identity := map[string]any{"sources": sources, "zig": strings.TrimSpace(string(version)),
+	identity := map[string]any{"sources": sources, "compiler": strings.TrimSpace(strings.Split(string(version), "\n")[0]),
 		"targets": cpubenchTargets, "commands": c.commands, "binaries": binaries, "native_reference": native}
 	fmt.Println(filepath.Join(c.build, "identity.json"))
 	return writeJSON(filepath.Join(c.build, "identity.json"), identity)

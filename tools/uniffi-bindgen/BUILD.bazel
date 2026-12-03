@@ -1,8 +1,13 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
 
 rust_binary(
     name = "uniffi-bindgen-local",
@@ -13,4 +18,9 @@ rust_binary(
         "@crates//:camino",
         "@crates//:uniffi_bindgen",
     ],
+)
+
+rust_clippy_test(
+    name = "clippy_test",
+    targets = [":uniffi-bindgen-local"],
 )

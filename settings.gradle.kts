@@ -2,7 +2,7 @@ import io.github.pplr.bazelcache.BazelRemoteBuildCache
 import java.io.File
 
 pluginManagement {
-    // 约定插件与任务类型：每类构建（Go、Cargo、CMake、pnpm、资源打包）只有一份实现。
+    // 约定插件与 Bazel 产物桥接任务。
     includeBuild("toolchains")
     repositories {
         google {
@@ -131,13 +131,6 @@ dependencyResolutionManagement {
         maven("https://maven.mozilla.org/maven2/") {
             name = "mozilla"
             content { includeGroup("org.mozilla.geckoview") }
-        }
-        // vcpkg 端口注册表归档，commit 与 SHA-256 固定在根 build.gradle.kts；vcpkg-tool 由归档自带的官方 bootstrap 脚本校验安装。
-        ivy("https://github.com/microsoft/vcpkg/archive/") {
-            name = "vcpkgArchive"
-            patternLayout { artifact("[revision].[ext]") }
-            metadataSources { artifact() }
-            content { includeGroup("vcpkg") }
         }
     }
 }

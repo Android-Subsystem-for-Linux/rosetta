@@ -76,26 +76,21 @@ func runA64Dispatch(t *tool, arguments []string) error {
 }
 
 func (x *a64dispatch) build() error {
-	clang := filepath.Join(os.Getenv("ANDROID_NDK_BIN"), "aarch64-linux-android26-clang")
-	source := filepath.Join(x.t.root, "tests/bench/a64dispatch")
-	elfs := map[string]string{}
-	for name, files := range map[string][]string{"lookup": {"lookup.c", "lookup.S"}, "returns": {"returns.c", "returns.S"}, "space": {"space.c"}} {
-		output := filepath.Join(x.t.report, name)
-		arguments := []string{"-O3", "-g0", "-Wall", "-Wextra", "-Werror", "-fPIE", "-pie"}
-		for _, file := range files {
-			arguments = append(arguments, filepath.Join(source, file))
-		}
-		compile := exec.Command(clang, append(arguments, "-o", output)...)
-		compile.Stderr = os.Stderr
-		if err := run(compile); err != nil {
-			return err
-		}
-		if err := x.d.push(output, name); err != nil {
-			return err
-		}
-		elfs[name], _ = fileDigest(output)
+	bins, err := x.t.bazelBuild("", "//tests/bench/a64dispatch:all_bins")
+	if err != nil {
+		return err
 	}
+	elfs := map[string]string{}
+	for _, bin := range bins {
+		name := filepath.Base(bin)
+		if err := x.d.push(bin, name); err != nil {
+			return err
+		}
+		elfs[name], _ = fileDigest(bin)
+	}
+	clang, _ := resolveRunfile(rlocNDKClang)
 	version, _ := exec.Command(clang, "--version").Output()
+	source := filepath.Join(x.t.root, "tests/bench/a64dispatch")
 	sources := map[string]string{}
 	entries, _ := os.ReadDir(source)
 	for _, entry := range entries {
@@ -110,7 +105,7 @@ func (x *a64dispatch) build() error {
 	return writeJSON(filepath.Join(x.t.report, "identity.json"), map[string]any{
 		"device": x.t.serial, "model": shell("getprop", "ro.product.model"),
 		"sdk": shell("getprop", "ro.build.version.sdk"), "page_bytes": shell("getconf", "PAGESIZE"),
-		"build": "standalone NDK clang -O3 -g0; no APK", "compiler": string(version), "ELFs": elfs,
+		"build": "standalone NDK clang -O3 -g0 via Bazel; no APK", "compiler": string(version), "ELFs": elfs,
 		"arguments": map[string]any{"cpu": x.cpu, "small_cpu": x.smallCPU, "iterations": x.iterations, "full": x.full},
 		"sources":   sources})
 }

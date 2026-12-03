@@ -6,6 +6,11 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(["Cargo.toml"])
 
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
 cc_library(
     name = "exports_map_linkopts",
     additional_linker_inputs = ["exports.map"],

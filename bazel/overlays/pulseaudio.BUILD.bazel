@@ -1,0 +1,556 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
+load("@rosetta//bazel/rules:bundle_tree.bzl", "bundle_tree")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "LICENSE",
+    "LGPL",
+    "src/pulsecore/filter/LICENSE.WEBKIT",
+])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+_PA_COPTS = [
+    "-std=gnu11",
+    "-O2",
+    "-DHAVE_CONFIG_H",
+    "-D_GNU_SOURCE",
+    "-include",
+    "android-bionic-compat.h",
+    "-w",
+]
+
+_PA_COMMON_LINKOPTS = [
+    "-Wl,-z,nodelete",
+    "-Wl,--undefined-version",
+    "-Wl,-z,max-page-size=16384",
+]
+
+# Fixed Android ARM64 API 26 configuration (zero Meson/pkgconf, zero ephemeral paths).
+genrule(
+    name = "config_h",
+    outs = ["config.h"],
+    cmd = """cat > $@ <<'EOF'
+#pragma once
+
+#define DESKTOPFILEDIR "/usr/share/applications"
+#define DISABLE_LIBTOOL_PRELOAD 1
+#define DISABLE_ORC 1
+#define ENABLE_LEGACY_DATABASE_ENTRY_FORMAT 1
+#define GETGROUPS_T gid_t
+#define GETTEXT_PACKAGE "pulseaudio"
+#define HAVE_ACCEPT4 1
+#define HAVE_ARPA_INET_H 1
+#define HAVE_ATOMIC_BUILTINS 1
+#define HAVE_ATOMIC_BUILTINS_MEMORY_MODEL 1
+#define HAVE_AVAHI 0
+#define HAVE_BYTESWAP_H 1
+#define HAVE_CLOCK_GETTIME 1
+#define HAVE_COREAUDIO 0
+#define HAVE_CTIME_R 1
+#define HAVE_DECL_ENVIRON 1
+#define HAVE_DLADDR 1
+#define HAVE_DLFCN_H 1
+#define HAVE_EXECINFO_H 1
+#define HAVE_FAST_64BIT_OPERATIONS 1
+#define HAVE_FCHMOD 1
+#define HAVE_FCHOWN 1
+#define HAVE_FORK 1
+#define HAVE_FSTAT 1
+#define HAVE_GETADDRINFO 1
+#define HAVE_GETGRGID_R 1
+#define HAVE_GETGRNAM_R 1
+#define HAVE_GETPWNAM_R 1
+#define HAVE_GETPWUID_R 1
+#define HAVE_GETTIMEOFDAY 1
+#define HAVE_GETUID 1
+#define HAVE_GRP_H 1
+#define HAVE_GSETTINGS 0
+#define HAVE_HAL_COMPAT 1
+#define HAVE_IPV6 1
+#define HAVE_LANGINFO_H 1
+#define HAVE_LINUX_SOCKIOS_H 1
+#define HAVE_LOCALE_H 1
+#define HAVE_LRINTF 1
+#define HAVE_LSTAT 1
+#define HAVE_MEMFD 1
+#define HAVE_MKFIFO 1
+#define HAVE_MLOCK 1
+#define HAVE_NANOSLEEP 1
+#define HAVE_NETDB_H 1
+#define HAVE_NETINET_IN_H 1
+#define HAVE_NETINET_IN_SYSTM_H 1
+#define HAVE_NETINET_IP_H 1
+#define HAVE_NETINET_TCP_H 1
+#define HAVE_OPEN64 1
+#define HAVE_PIPE 1
+#define HAVE_PIPE2 1
+#define HAVE_POLL_H 1
+#define HAVE_POSIX_FADVISE 1
+#define HAVE_POSIX_MADVISE 1
+#define HAVE_POSIX_MEMALIGN 1
+#define HAVE_PPOLL 1
+#define HAVE_PTHREAD 1
+#define HAVE_PTHREAD_GETNAME_NP 1
+#define HAVE_PTHREAD_PRIO_INHERIT 1
+#define HAVE_PTHREAD_SETNAME_NP 1
+#define HAVE_PWD_H 1
+#define HAVE_READLINK 1
+#define HAVE_REGEX_H 1
+#define HAVE_SCHED_H 1
+#define HAVE_SETEGID 1
+#define HAVE_SETEUID 1
+#define HAVE_SETPGID 1
+#define HAVE_SETREGID 1
+#define HAVE_SETRESGID 1
+#define HAVE_SETRESUID 1
+#define HAVE_SETREUID 1
+#define HAVE_SETSID 1
+#define HAVE_SIGACTION 1
+#define HAVE_SIGXCPU 1
+#define HAVE_SPEEX 1
+#define HAVE_STDINT_H 1
+#define HAVE_STD_BOOL 1
+#define HAVE_STRERROR_R 1
+#define HAVE_STRTOD_L 1
+#define HAVE_STRTOF 1
+#define HAVE_SYMLINK 1
+#define HAVE_SYSCONF 1
+#define HAVE_SYSLOG_H 1
+#define HAVE_SYS_CAPABILITY_H 1
+#define HAVE_SYS_EVENTFD_H 1
+#define HAVE_SYS_IOCTL_H 1
+#define HAVE_SYS_MMAN_H 1
+#define HAVE_SYS_PRCTL_H 1
+#define HAVE_SYS_RESOURCE_H 1
+#define HAVE_SYS_SELECT_H 1
+#define HAVE_SYS_SOCKET_H 1
+#define HAVE_SYS_SYSCALL_H 1
+#define HAVE_SYS_UIO_H 1
+#define HAVE_SYS_UN_H 1
+#define HAVE_SYS_WAIT_H 1
+#define HAVE_UNAME 1
+#define HAVE_WAVEOUT 0
+#define HAVE_XLOCALE_H 1
+#define MESON_BUILD 1
+#define OS_IS_FREEBSD 0
+#define PACKAGE "pulseaudio"
+#define PACKAGE_NAME "pulseaudio"
+#define PACKAGE_VERSION "17.0"
+#define PA_ACCESS_GROUP "pulse-access"
+#define PA_ALSA_DATA_DIR "/usr/share/pulseaudio/alsa-mixer"
+#define PA_API_VERSION 12
+#define PA_BINARY "/usr/bin/pulseaudio"
+#define PA_BUILDDIR "/usr/src/pulseaudio/build"
+#define PA_CFLAGS "Bazel"
+#define PA_DEFAULT_CONFIG_DIR "/usr/etc/pulse"
+#define PA_DEFAULT_CONFIG_DIR_UNQUOTED /usr/etc/pulse
+#define PA_DLSEARCHPATH "/usr/lib/pulseaudio/modules"
+#define PA_INCDIR /usr/include
+#define PA_LIBDIR /usr/lib
+#define PA_MACHINE_ID "/usr/etc/machine-id"
+#define PA_MACHINE_ID_FALLBACK "/usr/var/lib/dbus/machine-id"
+#define PA_MAJOR 17
+#define PA_MINOR 0
+#define PA_PROTOCOL_VERSION 35
+#define PA_SOEXT ".so"
+#define PA_SRCDIR "/usr/src/pulseaudio/src"
+#define PA_SYSTEM_CONFIG_PATH "/usr/var/lib/pulse"
+#define PA_SYSTEM_GROUP "pulse"
+#define PA_SYSTEM_RUNTIME_PATH "/usr/var/run/pulse"
+#define PA_SYSTEM_STATE_PATH "/usr/var/lib/pulse"
+#define PA_SYSTEM_USER "pulse"
+#define PULSE_LOCALEDIR "/usr/share/locale"
+#define USE_SMOOTHER_2 1
+#define top_srcdir /usr/src/pulseaudio
+EOF""",
+)
+
+genrule(
+    name = "version_h",
+    srcs = ["src/pulse/version.h.in"],
+    outs = ["src/pulse/version.h"],
+    cmd = "sed " +
+          "-e 's/@PACKAGE_VERSION@/17.0/g' " +
+          "-e 's/@PA_API_VERSION@/12/g' " +
+          "-e 's/@PA_PROTOCOL_VERSION@/35/g' " +
+          "-e 's/@PA_MAJOR@/17/g' " +
+          "-e 's/@PA_MINOR@/0/g' " +
+          "$(location src/pulse/version.h.in) > $@",
+)
+
+_PULSE_PUBLIC_HEADERS = [
+    "src/pulse/cdecl.h",
+    "src/pulse/channelmap.h",
+    "src/pulse/context.h",
+    "src/pulse/def.h",
+    "src/pulse/direction.h",
+    "src/pulse/error.h",
+    "src/pulse/ext-device-manager.h",
+    "src/pulse/ext-device-restore.h",
+    "src/pulse/ext-stream-restore.h",
+    "src/pulse/format.h",
+    "src/pulse/gccmacro.h",
+    "src/pulse/introspect.h",
+    "src/pulse/mainloop-api.h",
+    "src/pulse/mainloop-signal.h",
+    "src/pulse/mainloop.h",
+    "src/pulse/operation.h",
+    "src/pulse/proplist.h",
+    "src/pulse/pulseaudio.h",
+    "src/pulse/rtclock.h",
+    "src/pulse/sample.h",
+    "src/pulse/scache.h",
+    "src/pulse/simple.h",
+    "src/pulse/stream.h",
+    "src/pulse/subscribe.h",
+    "src/pulse/thread-mainloop.h",
+    "src/pulse/timeval.h",
+    "src/pulse/utf8.h",
+    "src/pulse/util.h",
+    "src/pulse/volume.h",
+    "src/pulse/xmalloc.h",
+]
+
+_PULSECORE_HEADERS = glob(["src/pulsecore/**/*.h"])
+
+cc_library(
+    name = "pulseaudio_headers",
+    hdrs = [
+        ":config_h",
+        ":version_h",
+        "src/pulse/client-conf.h",
+        "src/pulse/fork-detect.h",
+        "src/pulse/internal.h",
+    ] + _PULSE_PUBLIC_HEADERS + _PULSECORE_HEADERS,
+    includes = [
+        ".",
+        "src",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = ["@rosetta//runtime/audio/pulseaudio:compat_headers"],
+)
+
+# ---------------------------------------------------------------------------
+# 1. libpulsecommon-17.0.so
+# ---------------------------------------------------------------------------
+cc_library(
+    name = "pulsecommon_objs",
+    srcs = [
+        "src/pulse/channelmap.c",
+        "src/pulse/client-conf.c",
+        "src/pulse/error.c",
+        "src/pulse/fork-detect.c",
+        "src/pulse/format.c",
+        "src/pulse/mainloop-api.c",
+        "src/pulse/proplist.c",
+        "src/pulse/rtclock.c",
+        "src/pulse/sample.c",
+        "src/pulse/timeval.c",
+        "src/pulse/utf8.c",
+        "src/pulse/util.c",
+        "src/pulse/volume.c",
+        "src/pulse/xmalloc.c",
+        "src/pulsecore/arpa-inet.c",
+        "src/pulsecore/aupdate.c",
+        "src/pulsecore/authkey.c",
+        "src/pulsecore/bitset.c",
+        "src/pulsecore/conf-parser.c",
+        "src/pulsecore/core-error.c",
+        "src/pulsecore/core-format.c",
+        "src/pulsecore/core-rtclock.c",
+        "src/pulsecore/core-util.c",
+        "src/pulsecore/dynarray.c",
+        "src/pulsecore/fdsem.c",
+        "src/pulsecore/flist.c",
+        "src/pulsecore/g711.c",
+        "src/pulsecore/hashmap.c",
+        "src/pulsecore/i18n.c",
+        "src/pulsecore/idxset.c",
+        "src/pulsecore/iochannel.c",
+        "src/pulsecore/ioline.c",
+        "src/pulsecore/ipacl.c",
+        "src/pulsecore/json.c",
+        "src/pulsecore/lock-autospawn.c",
+        "src/pulsecore/log.c",
+        "src/pulsecore/mcalign.c",
+        "src/pulsecore/memblock.c",
+        "src/pulsecore/memblockq.c",
+        "src/pulsecore/memchunk.c",
+        "src/pulsecore/memtrap.c",
+        "src/pulsecore/mutex-posix.c",
+        "src/pulsecore/native-common.c",
+        "src/pulsecore/once.c",
+        "src/pulsecore/packet.c",
+        "src/pulsecore/parseaddr.c",
+        "src/pulsecore/pdispatch.c",
+        "src/pulsecore/pid.c",
+        "src/pulsecore/pipe.c",
+        "src/pulsecore/poll-posix.c",
+        "src/pulsecore/proplist-util.c",
+        "src/pulsecore/pstream-util.c",
+        "src/pulsecore/pstream.c",
+        "src/pulsecore/queue.c",
+        "src/pulsecore/random.c",
+        "src/pulsecore/ratelimit.c",
+        "src/pulsecore/sample-util.c",
+        "src/pulsecore/semaphore-posix.c",
+        "src/pulsecore/shm.c",
+        "src/pulsecore/sndfile-util.c",
+        "src/pulsecore/socket-client.c",
+        "src/pulsecore/socket-util.c",
+        "src/pulsecore/srbchannel.c",
+        "src/pulsecore/strbuf.c",
+        "src/pulsecore/strlist.c",
+        "src/pulsecore/tagstruct.c",
+        "src/pulsecore/thread-posix.c",
+        "src/pulsecore/time-smoother.c",
+        "src/pulsecore/time-smoother_2.c",
+        "src/pulsecore/tokenizer.c",
+        "src/pulsecore/usergroup.c",
+        "@rosetta//runtime/audio/pulseaudio:android-bionic-compat.c",
+    ],
+    copts = _PA_COPTS,
+    target_compatible_with = _ANDROID_ARM64,
+    alwayslink = True,
+    deps = [
+        ":pulseaudio_headers",
+        "@libsndfile//:sndfile",
+    ],
+)
+
+cc_binary(
+    name = "libpulsecommon-17.0.so",
+    linkopts = _PA_COMMON_LINKOPTS + [
+        "-Wl,-soname,libpulsecommon-17.0.so",
+        "-lm",
+        "-ldl",
+    ],
+    linkshared = True,
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":pulsecommon_objs",
+        "@libsndfile//:sndfile",
+    ],
+)
+
+cc_import(
+    name = "pulsecommon_lib",
+    shared_library = ":libpulsecommon-17.0.so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+# ---------------------------------------------------------------------------
+# 2. libpulse.so
+# ---------------------------------------------------------------------------
+cc_library(
+    name = "pulse_objs",
+    srcs = [
+        "src/pulse/channelmap.c",
+        "src/pulse/context.c",
+        "src/pulse/direction.c",
+        "src/pulse/error.c",
+        "src/pulse/ext-device-manager.c",
+        "src/pulse/ext-device-restore.c",
+        "src/pulse/ext-stream-restore.c",
+        "src/pulse/format.c",
+        "src/pulse/introspect.c",
+        "src/pulse/mainloop-api.c",
+        "src/pulse/mainloop-signal.c",
+        "src/pulse/mainloop.c",
+        "src/pulse/operation.c",
+        "src/pulse/proplist.c",
+        "src/pulse/rtclock.c",
+        "src/pulse/sample.c",
+        "src/pulse/scache.c",
+        "src/pulse/stream.c",
+        "src/pulse/subscribe.c",
+        "src/pulse/thread-mainloop.c",
+        "src/pulse/timeval.c",
+        "src/pulse/utf8.c",
+        "src/pulse/util.c",
+        "src/pulse/volume.c",
+        "src/pulse/xmalloc.c",
+    ],
+    copts = _PA_COPTS,
+    target_compatible_with = _ANDROID_ARM64,
+    alwayslink = True,
+    deps = [":pulseaudio_headers"],
+)
+
+cc_binary(
+    name = "libpulse.so",
+    additional_linker_inputs = ["src/pulse/map-file"],
+    linkopts = _PA_COMMON_LINKOPTS + [
+        "-Wl,-soname,libpulse.so",
+        "-Wl,-version-script=$(location src/pulse/map-file)",
+        "-lm",
+        "-ldl",
+    ],
+    linkshared = True,
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":pulse_objs",
+        ":pulsecommon_lib",
+    ],
+)
+
+cc_import(
+    name = "pulse_lib",
+    shared_library = ":libpulse.so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+# ---------------------------------------------------------------------------
+# 3. libpulsecore-17.0.so
+# ---------------------------------------------------------------------------
+cc_library(
+    name = "pulsecore_objs",
+    srcs = [
+        "src/pulsecore/asyncmsgq.c",
+        "src/pulsecore/asyncq.c",
+        "src/pulsecore/auth-cookie.c",
+        "src/pulsecore/card.c",
+        "src/pulsecore/cli-command.c",
+        "src/pulsecore/cli-text.c",
+        "src/pulsecore/client.c",
+        "src/pulsecore/core-scache.c",
+        "src/pulsecore/core-subscribe.c",
+        "src/pulsecore/core.c",
+        "src/pulsecore/cpu-arm.c",
+        "src/pulsecore/cpu-orc.c",
+        "src/pulsecore/cpu-x86.c",
+        "src/pulsecore/cpu.c",
+        "src/pulsecore/database-simple.c",
+        "src/pulsecore/database.c",
+        "src/pulsecore/device-port.c",
+        "src/pulsecore/ffmpeg/resample2.c",
+        "src/pulsecore/filter/biquad.c",
+        "src/pulsecore/filter/crossover.c",
+        "src/pulsecore/filter/lfe-filter.c",
+        "src/pulsecore/hook-list.c",
+        "src/pulsecore/ltdl-helper.c",
+        "src/pulsecore/message-handler.c",
+        "src/pulsecore/mix.c",
+        "src/pulsecore/modargs.c",
+        "src/pulsecore/modinfo.c",
+        "src/pulsecore/module.c",
+        "src/pulsecore/msgobject.c",
+        "src/pulsecore/namereg.c",
+        "src/pulsecore/object.c",
+        "src/pulsecore/play-memblockq.c",
+        "src/pulsecore/play-memchunk.c",
+        "src/pulsecore/remap.c",
+        "src/pulsecore/resampler.c",
+        "src/pulsecore/resampler/ffmpeg.c",
+        "src/pulsecore/resampler/peaks.c",
+        "src/pulsecore/resampler/speex.c",
+        "src/pulsecore/resampler/trivial.c",
+        "src/pulsecore/rtpoll.c",
+        "src/pulsecore/sconv-s16be.c",
+        "src/pulsecore/sconv-s16le.c",
+        "src/pulsecore/sconv.c",
+        "src/pulsecore/shared.c",
+        "src/pulsecore/sink-input.c",
+        "src/pulsecore/sink.c",
+        "src/pulsecore/sioman.c",
+        "src/pulsecore/socket-server.c",
+        "src/pulsecore/sound-file-stream.c",
+        "src/pulsecore/sound-file.c",
+        "src/pulsecore/source-output.c",
+        "src/pulsecore/source.c",
+        "src/pulsecore/start-child.c",
+        "src/pulsecore/stream-util.c",
+        "src/pulsecore/svolume_arm.c",
+        "src/pulsecore/svolume_c.c",
+        "src/pulsecore/svolume_mmx.c",
+        "src/pulsecore/svolume_sse.c",
+        "src/pulsecore/thread-mq.c",
+    ],
+    copts = _PA_COPTS + [
+        "-D__INCLUDED_FROM_PULSE_AUDIO",
+        "-DHAVE_SIMPLEDB",
+    ],
+    textual_hdrs = ["src/pulsecore/sconv-s16le.c"],
+    target_compatible_with = _ANDROID_ARM64,
+    alwayslink = True,
+    deps = [
+        ":pulseaudio_headers",
+        "@libsndfile//:sndfile",
+        "@speexdsp//:speexdsp",
+    ],
+)
+
+cc_binary(
+    name = "libpulsecore-17.0.so",
+    linkopts = _PA_COMMON_LINKOPTS + [
+        "-Wl,-soname,libpulsecore-17.0.so",
+        "-lm",
+    ],
+    linkshared = True,
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":pulsecommon_lib",
+        ":pulsecore_objs",
+        "@libsndfile//:sndfile",
+        "@speexdsp//:speexdsp",
+    ],
+)
+
+cc_import(
+    name = "pulsecore_lib",
+    shared_library = ":libpulsecore-17.0.so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+# ---------------------------------------------------------------------------
+# 4. libprotocol-native.so
+# ---------------------------------------------------------------------------
+cc_library(
+    name = "protocol_native_objs",
+    srcs = ["src/pulsecore/protocol-native.c"],
+    copts = _PA_COPTS + [
+        "-D__INCLUDED_FROM_PULSE_AUDIO",
+        "-DHAVE_SIMPLEDB",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+    alwayslink = True,
+    deps = [":pulseaudio_headers"],
+)
+
+cc_binary(
+    name = "libprotocol-native.so",
+    linkopts = _PA_COMMON_LINKOPTS + [
+        "-Wl,-soname,libprotocol-native.so",
+    ],
+    linkshared = True,
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":protocol_native_objs",
+        ":pulse_lib",
+        ":pulsecommon_lib",
+        ":pulsecore_lib",
+    ],
+)
+
+# ---------------------------------------------------------------------------
+# 5. Unified header tree staged for Rust bindgen
+# ---------------------------------------------------------------------------
+bundle_tree(
+    name = "bindgen_include",
+    files = {
+        hdr: hdr.removeprefix("src/")
+        for hdr in _PULSE_PUBLIC_HEADERS
+    } | {
+        hdr: "pulseaudio/" + hdr.removeprefix("src/")
+        for hdr in _PULSECORE_HEADERS
+    } | {
+        ":config_h": "pulseaudio/config.h",
+        ":version_h": "pulse/version.h",
+        "@rosetta//runtime/audio/pulseaudio:ltdl.h": "pulseaudio/ltdl.h",
+    },
+)

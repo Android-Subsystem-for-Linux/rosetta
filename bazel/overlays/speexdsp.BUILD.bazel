@@ -1,0 +1,88 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "COPYING",
+])
+
+genrule(
+    name = "speexdsp_config_types_h",
+    outs = ["include/speex/speexdsp_config_types.h"],
+    cmd = """cat > $@ <<'EOF'
+#ifndef __SPEEX_TYPES_H__
+#define __SPEEX_TYPES_H__
+
+#include <stdint.h>
+
+typedef int16_t spx_int16_t;
+typedef uint16_t spx_uint16_t;
+typedef int32_t spx_int32_t;
+typedef uint32_t spx_uint32_t;
+
+#endif
+EOF""",
+)
+
+cc_library(
+    name = "speexdsp",
+    srcs = [
+        "libspeexdsp/arch.h",
+        "libspeexdsp/bfin.h",
+        "libspeexdsp/buffer.c",
+        "libspeexdsp/fftwrap.c",
+        "libspeexdsp/fftwrap.h",
+        "libspeexdsp/filterbank.c",
+        "libspeexdsp/filterbank.h",
+        "libspeexdsp/fixed_arm4.h",
+        "libspeexdsp/fixed_arm5e.h",
+        "libspeexdsp/fixed_bfin.h",
+        "libspeexdsp/fixed_debug.h",
+        "libspeexdsp/fixed_generic.h",
+        "libspeexdsp/jitter.c",
+        "libspeexdsp/math_approx.h",
+        "libspeexdsp/mdf.c",
+        "libspeexdsp/misc_bfin.h",
+        "libspeexdsp/os_support.h",
+        "libspeexdsp/preprocess.c",
+        "libspeexdsp/pseudofloat.h",
+        "libspeexdsp/resample.c",
+        "libspeexdsp/resample_neon.h",
+        "libspeexdsp/resample_sse.h",
+        "libspeexdsp/scal.c",
+        "libspeexdsp/smallft.c",
+        "libspeexdsp/smallft.h",
+        "libspeexdsp/vorbis_psy.h",
+    ],
+    hdrs = [
+        ":speexdsp_config_types_h",
+        "include/speex/speex_buffer.h",
+        "include/speex/speex_echo.h",
+        "include/speex/speex_jitter.h",
+        "include/speex/speex_preprocess.h",
+        "include/speex/speex_resampler.h",
+        "include/speex/speexdsp_types.h",
+    ],
+    copts = [
+        "-O2",
+        "-fvisibility=hidden",
+        "-w",
+    ],
+    includes = [
+        "include",
+        "include/speex",
+    ],
+    linkopts = ["-lm"],
+    local_defines = [
+        "FLOATING_POINT",
+        "USE_SMALLFT",
+        "USE_NEON",
+        "VAR_ARRAYS",
+        "HAVE_STDINT_H=1",
+        "EXPORT=",
+    ],
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+)

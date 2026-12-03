@@ -1,8 +1,13 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
 
 rust_binary(
     name = "xta64-elf-patch",
@@ -16,4 +21,12 @@ rust_binary(
 rust_test(
     name = "xta64_elf_patch_test",
     crate = ":xta64-elf-patch",
+)
+
+rust_clippy_test(
+    name = "clippy_test",
+    targets = [
+        ":xta64-elf-patch",
+        ":xta64_elf_patch_test",
+    ],
 )

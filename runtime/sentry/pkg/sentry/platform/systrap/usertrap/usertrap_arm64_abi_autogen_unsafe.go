@@ -11,6 +11,4 @@
 
 package usertrap
 
-import (
-)
-
+import ()

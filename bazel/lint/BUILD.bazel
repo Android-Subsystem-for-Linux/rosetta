@@ -1,6 +1,9 @@
 load("@rules_python//python:defs.bzl", "py_test")
+load(":format.bzl", "workspace_formatter")
 
 package(default_visibility = ["//visibility:public"])
+
+exports_files(["format.py"])
 
 py_test(
     name = "no_duplicate_deps",
@@ -20,4 +23,45 @@ py_test(
         "//host/devtools:package.json",
         "//host/devtools:pnpm-lock.yaml",
     ],
+)
+
+_RUST_2024_TARGETS = [
+    "//contracts/shim-abi:rust_srcs",
+    "//guest/graphics/platform:rust_srcs",
+    "//guest/graphics/window:rust_srcs",
+    "//guest/graphics/wlroots:rust_srcs",
+    "//guest/xta64:rust_srcs",
+    "//runtime/audio:rust_srcs",
+    "//runtime/display:rust_srcs",
+    "//runtime/shim:rust_srcs",
+    "//tools/uniffi-bindgen:rust_srcs",
+    "//tools/xta64-bindings:rust_srcs",
+    "//tools/xta64-elf-patch:rust_srcs",
+]
+
+py_test(
+    name = "rustfmt_test",
+    size = "small",
+    srcs = ["format.py"],
+    args = [
+        "--check-rustfmt",
+        "--rustfmt",
+        "$(location @rules_rust//tools/upstream_wrapper:rustfmt)",
+        "--edition-2024",
+    ] + [
+        "$(locations %s)" % t
+        for t in _RUST_2024_TARGETS
+    ] + [
+        "--edition-2021",
+        "$(locations //tests/bench/a64bench:rust_srcs)",
+    ],
+    data = _RUST_2024_TARGETS + [
+        "//tests/bench/a64bench:rust_srcs",
+        "@rules_rust//tools/upstream_wrapper:rustfmt",
+    ],
+    main = "format.py",
+)
+
+workspace_formatter(
+    name = "format",
 )

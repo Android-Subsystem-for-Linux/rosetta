@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -10,6 +10,11 @@ exports_files([
 filegroup(
     name = "sources",
     srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
 )
 
 rust_library(
@@ -25,4 +30,12 @@ rust_library(
 rust_test(
     name = "shim_abi_test",
     crate = ":shim_abi",
+)
+
+rust_clippy_test(
+    name = "shim_abi_clippy_test",
+    targets = [
+        ":shim_abi",
+        ":shim_abi_test",
+    ],
 )

@@ -5,11 +5,14 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Properties
 import javax.inject.Inject
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
+import org.gradle.api.Project
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.Internal
@@ -26,10 +29,19 @@ import org.gradle.process.ExecOperations
 abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOperations) :
     DefaultTask() {
     @get:Internal
-    abstract val toolchain: Property<Toolchain>
+    abstract val bazelLock: Property<BazelBuildLock>
 
     @get:Internal
-    abstract val bazelLock: Property<BazelBuildLock>
+    abstract val localProperties: MapProperty<String, String>
+
+    @get:Internal
+    abstract val ambientPath: Property<String>
+
+    @get:Internal
+    abstract val androidHome: Property<String>
+
+    @get:Input
+    abstract val ndkVersion: Property<String>
 
     @get:Input
     abstract val workspacePath: Property<String>
@@ -55,8 +67,13 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
 
     @TaskAction
     fun sync() {
-        val tools = toolchain.get()
-        val bazel = tools.bazel
+        val bazel = resolveBazel()
+        val sdk = resolveSdk()
+        val ndk = sdk.resolve("ndk/${ndkVersion.get()}")
+        if (!ndk.isDirectory) {
+            throw GradleException("Missing Android NDK ${ndkVersion.get()}: $ndk")
+        }
+
         val workspace = File(workspacePath.get())
         val targetList = targets.get()
         if (targetList.isEmpty()) {
@@ -68,9 +85,10 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
         buildArgs.addAll(targetList)
 
         val env = buildMap {
-            put("ANDROID_HOME", tools.sdk.absolutePath)
-            put("ANDROID_NDK_HOME", tools.ndk.absolutePath)
-            put("PATH", tools.pathWith())
+            put("ANDROID_HOME", sdk.absolutePath)
+            put("ANDROID_NDK_HOME", ndk.absolutePath)
+            val path = ambientPath.get()
+            if (path.isNotEmpty()) put("PATH", path)
         }
 
         execOps.exec {
@@ -131,6 +149,59 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
         }
     }
 
+    private fun resolveSdk(): File {
+        val raw = localProperties.get()["sdk.dir"]?.takeIf { it.isNotBlank() }
+            ?: androidHome.orNull?.takeIf { it.isNotBlank() }
+            ?: throw GradleException(
+                "Android SDK not found: set sdk.dir in local.properties or ANDROID_HOME",
+            )
+        return File(raw)
+    }
+
+    private fun resolveBazel(): String {
+        val declared = localProperties.get()["bazel.bin"]?.takeIf { it.isNotBlank() }
+        if (declared != null) {
+            val file = File(declared)
+            if (!file.canExecute()) {
+                throw GradleException("bazel.bin is not executable: $declared")
+            }
+            return file.absolutePath
+        }
+        val isWindows = File.separatorChar == '\\'
+        val candidates = if (isWindows) {
+            listOf("bazelisk.exe", "bazel.exe", "bazelisk.cmd", "bazel.cmd")
+        } else {
+            listOf("bazelisk", "bazel")
+        }
+        for (dir in ambientPath.get().split(File.pathSeparator)) {
+            if (dir.isEmpty()) continue
+            for (name in candidates) {
+                val bin = File(dir, name)
+                if (bin.canExecute()) return bin.absolutePath
+            }
+        }
+        if (!isWindows) {
+            val shell = listOf("/bin/zsh", "/bin/sh").firstOrNull { File(it).canExecute() }
+            if (shell != null) {
+                val out = ByteArrayOutputStream()
+                val res = execOps.exec {
+                    commandLine(shell, "-lc", "command -v bazelisk || command -v bazel")
+                    isIgnoreExitValue = true
+                    standardOutput = out
+                }
+                if (res.exitValue == 0) {
+                    val found = out.toString(Charsets.UTF_8).lineSequence()
+                        .map { it.trim() }
+                        .lastOrNull { it.startsWith("/") && File(it).canExecute() }
+                    if (found != null) return found
+                }
+            }
+        }
+        throw GradleException(
+            "Unable to locate bazelisk or bazel on PATH (or set bazel.bin in local.properties)",
+        )
+    }
+
     private fun copyIfChanged(src: File, dest: File) {
         dest.parentFile.mkdirs()
         if (dest.isFile && dest.length() == src.length() && sha256(dest) == sha256(src)) {
@@ -166,5 +237,32 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        /** Wires Bazel lock, SDK/NDK discovery, and `local.properties` from [project]. */
+        fun configure(task: BazelBundleTask, project: Project, workspaceDir: File) {
+            val props = Properties()
+            listOf(workspaceDir, project.rootDir)
+                .distinct()
+                .map { it.resolve("local.properties") }
+                .filter { it.isFile }
+                .forEach { file -> file.reader().use { props.load(it) } }
+
+            val providers = project.providers
+            val lock = BazelBuildLock.register(project)
+            task.bazelLock.set(lock)
+            task.usesService(lock)
+            task.workspacePath.set(workspaceDir.absolutePath)
+            task.localProperties.set(
+                props.stringPropertyNames().associateWith(props::getProperty),
+            )
+            task.ambientPath.set(providers.environmentVariable("PATH").orElse(""))
+            task.androidHome.set(
+                providers.environmentVariable("ANDROID_HOME")
+                    .orElse(providers.environmentVariable("ANDROID_SDK_ROOT")),
+            )
+            task.ndkVersion.set(providers.gradleProperty("ndkVersion"))
+        }
     }
 }

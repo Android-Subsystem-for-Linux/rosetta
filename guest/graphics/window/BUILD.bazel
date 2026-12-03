@@ -9,6 +9,11 @@ exports_files([
     "api.rs",
 ])
 
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
 cc_import(
     name = "opengl_system_common_import",
     shared_library = "@gfxstream//guest/OpenglSystemCommon:gfxstream_guest_openglsystemcommon_shared",

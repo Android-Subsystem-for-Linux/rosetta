@@ -15,7 +15,7 @@ func runQueue(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	return t.interop("queue_peer", "shim/tools/queue-tests", "zz_shim_queue_probe_",
+	return t.interop("//runtime/shim:queue_peer", "//tests/shim-device/queue-tests:queue_probe",
 		[]string{fmt.Sprintf("-rounds=%d", *rounds), "-reuse=" + *reuse, "-event=" + *event}, true)
 }
 
@@ -24,24 +24,19 @@ func runSyscall(t *tool, arguments []string) error {
 	if err := t.parse(t.flags(""), arguments); err != nil {
 		return err
 	}
-	return t.interop("syscall_peer", "shim/tools/syscall-tests", "zz_shim_probe_", nil, false)
+	return t.interop("//runtime/shim:syscall_peer", "//tests/shim-device/syscall-tests:syscall_probe", nil, false)
 }
 
-// interop builds a driver from cmd/main.go plus its systrap overlay and runs it against peer.
-func (t *tool) interop(peerName, directory, prefix string, flags []string, emission bool) error {
-	peer, err := t.example(peerName)
+// interop builds a Bazel peer and driver target and runs them together on the device.
+func (t *tool) interop(peerTarget, driverTarget string, flags []string, emission bool) error {
+	peer, err := t.bazelBuildSingle("android_release", peerTarget)
 	if err != nil {
 		return err
 	}
-	overlay, err := t.probeOverlay(filepath.Join(directory, "overlay"), prefix)
+	driver, err := t.bazelBuildSingle("android_release", driverTarget)
 	if err != nil {
 		return err
 	}
-	driver := filepath.Join(t.report, "probe")
-	if err := t.goBuild(driver, true, overlay, filepath.Join(t.root, directory, "cmd/main.go")); err != nil {
-		return err
-	}
-	defer os.Remove(driver)
 	return t.runPeer(peer, driver, flags, emission)
 }
 
@@ -50,16 +45,7 @@ func runControl(t *tool, arguments []string) error {
 	if err := t.parse(t.flags(""), arguments); err != nil {
 		return err
 	}
-	peer, err := t.example("control_peer")
-	if err != nil {
-		return err
-	}
-	driver := filepath.Join(t.report, "probe")
-	if err := t.goBuild(driver, false, nil, "./cmd/control-probe"); err != nil {
-		return err
-	}
-	defer os.Remove(driver)
-	return t.runPeer(peer, driver, nil, false)
+	return t.interop("//runtime/shim:control_peer", "//runtime/sentry/cmd/control-probe:control-probe", nil, false)
 }
 
 func (t *tool) runPeer(peer, driver string, flags []string, emission bool) error {
@@ -102,19 +88,12 @@ func runExecution(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	build := filepath.Join(t.report, "guest")
-	header := filepath.Join(build, "include/shim_execution.h")
-	if err := run(t.command("", "cargo", "run", "--quiet", "--locked",
-		"--manifest-path", "tools/xta64-bindings/Cargo.toml", "--", "header", header)); err != nil {
+	probe, err := t.bazelBuildSingle("", "//runtime/shim:execution_probe")
+	if err != nil {
 		return err
 	}
-	rootfs := filepath.Join(build, "rootfs")
-	if err := os.MkdirAll(rootfs, 0o755); err != nil {
-		return err
-	}
-	if err := run(t.command("", "zig", "cc", "-target", "aarch64-linux-musl", "-static", "-O2",
-		"-Wall", "-Wextra", "-Werror", "-I", filepath.Dir(header),
-		"shim/tests/guest/execution_device.c", "-o", filepath.Join(rootfs, "probe"))); err != nil {
+	rootfs := filepath.Join(t.report, "guest/rootfs")
+	if err := copyFile(probe, filepath.Join(rootfs, "probe"), 0o755); err != nil {
 		return err
 	}
 	return t.hostedOnce(rootfs, "/probe")
@@ -125,14 +104,21 @@ func runFloating(t *tool, arguments []string) error {
 	if err := t.parse(t.flags(""), arguments); err != nil {
 		return err
 	}
-	rootfs := filepath.Join(t.report, "rootfs")
-	if err := run(t.command("", "cargo", "run", "--quiet", "--locked",
-		"--manifest-path", "xta64/tools/xta64-build/Cargo.toml", "--", "floating-test", rootfs)); err != nil {
+	binary, err := t.bazelBuildSingle("", "//guest/xta64:xta64_floating_test")
+	if err != nil {
 		return err
 	}
-	libraries := filepath.Join(t.root, "core/assets/files/mnt/files/sysroot/lib")
+	libcPath, err := resolveRunfile(rlocGuestLibc)
+	if err != nil {
+		return err
+	}
+	libraries := filepath.Dir(libcPath)
+	rootfs := filepath.Join(t.report, "rootfs")
+	if err := copyFile(binary, filepath.Join(rootfs, "xta64_floating_test"), 0o755); err != nil {
+		return err
+	}
 	for _, name := range []string{"ld-linux-aarch64.so.1", "libc.so.6"} {
-		if err := link(filepath.Join(libraries, name), filepath.Join(rootfs, "lib", name)); err != nil {
+		if err := copyFile(filepath.Join(libraries, name), filepath.Join(rootfs, "lib", name), 0o755); err != nil {
 			return err
 		}
 	}

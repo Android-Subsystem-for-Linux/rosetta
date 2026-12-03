@@ -5,7 +5,6 @@ exports_files([
     "MODULE.bazel.lock",
     "Cargo.toml",
     "Cargo.lock",
-    "audiosys/Cargo.toml",
     "LICENSE",
     ".clang-format",
     ".golangci.yml",

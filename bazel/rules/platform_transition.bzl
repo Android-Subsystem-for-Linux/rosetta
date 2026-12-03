@@ -1,12 +1,19 @@
 """Generic single-platform transition rule for cross-compiled targets."""
 
 def _platform_transition_impl(settings, attr):
-    return {"//command_line_option:platforms": str(attr.platform)}
+    mode = attr.compilation_mode if attr.compilation_mode else settings["//command_line_option:compilation_mode"]
+    return {
+        "//command_line_option:platforms": str(attr.platform),
+        "//command_line_option:compilation_mode": mode,
+    }
 
 _platform_transition = transition(
     implementation = _platform_transition_impl,
-    inputs = [],
-    outputs = ["//command_line_option:platforms"],
+    inputs = ["//command_line_option:compilation_mode"],
+    outputs = [
+        "//command_line_option:platforms",
+        "//command_line_option:compilation_mode",
+    ],
 )
 
 def _platform_binary_impl(ctx):
@@ -35,6 +42,7 @@ platform_binary = rule(
             cfg = _platform_transition,
         ),
         "platform": attr.label(mandatory = True),
+        "compilation_mode": attr.string(default = ""),
         "out": attr.string(default = ""),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",

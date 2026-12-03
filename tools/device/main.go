@@ -1,7 +1,6 @@
-// Command device builds device test inputs and runs them on an Android device over adb.
+// Command device builds device test inputs via Bazel and runs them on an Android device over adb.
 //
-// It is started by `./gradlew device --args='COMMAND [flags]'`, which supplies the NDK
-// toolchain through the environment and generates the Go sources core compiles against.
+// It is started by `bazel run //tools/device -- COMMAND [flags]`.
 // Nothing is installed: every command works in a temporary /data/local/tmp directory that
 // is removed afterwards, and reports go to tests/build/reports/.
 package main
@@ -23,22 +22,22 @@ type command struct {
 }
 
 var commands = map[string]command{
-	"audio-oboe": {"the Android Oboe output tests", audioTests("rosetta-audio")},
-	"shim":       {"shim library tests on the device", runShim},
-	"hosted":       {"an ordinary rootfs program through Go Sentry and the shim executor", runHosted},
-	"queue":        {"the Go context queue against the Rust queue peer", runQueue},
-	"syscall":      {"the Go syscall thread against the Rust syscall peer", runSyscall},
-	"control":      {"the Go control client against the Rust control peer", runControl},
-	"execution":    {"the /dev/shim execution entry through a static A64 guest", runExecution},
-	"floating":     {"the xta64 x87/MMX conversion probe", runFloating},
-	"x64-inputs":   {"build the xta64 loader and raw x64 guest programs into a rootfs", runX64Inputs},
-	"box64":        {"the official Box64 tests through the installed APK and runsc", runBox64},
-	"box64-suite":  {"the official Box64 tests of a manifest through hosted runs", runBox64Suite},
-	"go":           {"core Go package tests on the device", runGoTests},
-	"runsc":        {"host devtools/runsc integration tests against the installed APK", runRunscTests},
-	"instrument":   {"run a JUnit class or method from the installed Android test APK", runInstrumentation},
-	"probes":       {"build the tests/upstream guest instruction probes; no device", runUpstreamProbes},
-	"upstream":     {"the original gVisor syscall tests through the installed APK and runsc", runUpstream},
+	"audio-oboe":  {"the Android Oboe output tests", audioTests("rosetta-audio")},
+	"shim":        {"shim library tests on the device", runShim},
+	"hosted":      {"an ordinary rootfs program through Go Sentry and the shim executor", runHosted},
+	"queue":       {"the Go context queue against the Rust queue peer", runQueue},
+	"syscall":     {"the Go syscall thread against the Rust syscall peer", runSyscall},
+	"control":     {"the Go control client against the Rust control peer", runControl},
+	"execution":   {"the /dev/shim execution entry through a static A64 guest", runExecution},
+	"floating":    {"the xta64 x87/MMX conversion probe", runFloating},
+	"x64-inputs":  {"build the xta64 loader and raw x64 guest programs into a rootfs", runX64Inputs},
+	"box64":       {"the official Box64 tests through the installed APK and runsc", runBox64},
+	"box64-suite": {"the official Box64 tests of a manifest through hosted runs", runBox64Suite},
+	"go":          {"core Go package tests on the device", runGoTests},
+	"runsc":       {"host devtools/runsc integration tests against the installed APK", runRunscTests},
+	"instrument":  {"run a JUnit class or method from the installed Android test APK", runInstrumentation},
+	"probes":      {"build the tests/upstream guest instruction probes; no device", runUpstreamProbes},
+	"upstream":    {"the original gVisor syscall tests through the installed APK and runsc", runUpstream},
 	"upstream-build": {"build the original gVisor syscall tests in a Linux container; no device",
 		runUpstreamBuild},
 	"upstream-compare": {"check a baseline against a reference run and the historical pass sets; no device",
@@ -68,16 +67,18 @@ func main() {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		fmt.Fprintln(os.Stderr, "usage: ./gradlew device --args='COMMAND [flags]'")
+		fmt.Fprintln(os.Stderr, "usage: bazel run //tools/device -- COMMAND [flags]")
 		for _, name := range names {
 			fmt.Fprintf(os.Stderr, "  %-17s %s\n", name, commands[name].usage)
 		}
 		os.Exit(2)
 	}
-	// The working directory is this module, two levels below the repository root.
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		fail(err)
+	root := os.Getenv("BUILD_WORKSPACE_DIRECTORY")
+	if root == "" {
+		var err error
+		if root, err = filepath.Abs("../.."); err != nil {
+			fail(err)
+		}
 	}
 	t := &tool{root: root, name: os.Args[1]}
 	if err := commands[os.Args[1]].run(t, os.Args[2:]); err != nil {
@@ -150,9 +151,8 @@ func (t *tool) path(name string) string {
 
 // cli is the single Fat APE host CLI that every device command runs through.
 func (t *tool) cli() string {
-	synced := filepath.Join(t.root, "build/native-bundle/debug/devtools/assets/host/devtools")
-	if _, err := os.Stat(synced); err == nil {
-		return synced
+	if p, err := resolveRunfile(rlocDevtools); err == nil {
+		return p
 	}
 	return filepath.Join(t.root, "bazel-bin/host/devtools/devtools")
 }

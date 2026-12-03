@@ -1,0 +1,82 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "device_lib",
+    srcs = [
+        "a64bench.go",
+        "a64dispatch.go",
+        "adb.go",
+        "audio.go",
+        "box64.go",
+        "box64bench.go",
+        "box64bench_summary.go",
+        "build.go",
+        "cpubench.go",
+        "cpubench_run.go",
+        "gotest.go",
+        "hosted.go",
+        "instrument.go",
+        "interop.go",
+        "main.go",
+        "ntsync.go",
+        "probes.go",
+        "shim.go",
+        "upstream.go",
+        "upstream_build.go",
+        "upstream_compare.go",
+        "upstream_fixtures.go",
+        "upstream_policy.go",
+        "upstream_rootfs.go",
+        "upstream_shard.go",
+        "xta64.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/device",
+    deps = [
+        "@io_bazel_rules_go//go/runfiles",
+        "@net_starlark_go//starlark",
+        "@net_starlark_go//syntax",
+    ],
+)
+
+go_binary(
+    name = "device",
+    data = [
+        "//host/devtools:devtools",
+        "@guest_busybox//:busybox-aarch64",
+        "@guest_glibc_sysroot//:files",
+        "@guest_glibc_sysroot//:lib/libc.so.6",
+        "@rosetta_ndk_tools//:all_llvm_files",
+        "@rosetta_ndk_tools//:clang",
+        "@rosetta_ndk_tools//:clangxx",
+        "@rosetta_ndk_tools//:llvm_objcopy",
+        "@rosetta_ndk_tools//:llvm_objdump",
+        "@rosetta_ndk_tools//:sdk_cmake",
+        "@rosetta_ndk_tools//:sdk_ctest",
+        "@winsys_guest_sysroot//:sysroot",
+        "@winsys_guest_sysroot//:sysroot_marker",
+        "@x86_64_guest_sysroot//:sysroot",
+        "@x86_64_guest_sysroot//:sysroot_marker",
+    ],
+    embed = [":device_lib"],
+    x_defs = {
+        "main.rlocDevtools": "$(rlocationpath //host/devtools:devtools)",
+        "main.rlocBusybox": "$(rlocationpath @guest_busybox//:busybox-aarch64)",
+        "main.rlocGuestLibc": "$(rlocationpath @guest_glibc_sysroot//:lib/libc.so.6)",
+        "main.rlocLLVMObjcopy": "$(rlocationpath @rosetta_ndk_tools//:llvm_objcopy)",
+        "main.rlocLLVMObjdump": "$(rlocationpath @rosetta_ndk_tools//:llvm_objdump)",
+        "main.rlocSDKCMake": "$(rlocationpath @rosetta_ndk_tools//:sdk_cmake)",
+        "main.rlocSDKCTest": "$(rlocationpath @rosetta_ndk_tools//:sdk_ctest)",
+        "main.rlocNDKClang": "$(rlocationpath @rosetta_ndk_tools//:clang)",
+        "main.rlocNDKClangXX": "$(rlocationpath @rosetta_ndk_tools//:clangxx)",
+        "main.rlocArm64Sysroot": "$(rlocationpath @winsys_guest_sysroot//:sysroot_marker)",
+        "main.rlocX64Sysroot": "$(rlocationpath @x86_64_guest_sysroot//:sysroot_marker)",
+    },
+)
+
+go_test(
+    name = "device_test",
+    srcs = ["upstream_test.go"],
+    embed = [":device_lib"],
+)

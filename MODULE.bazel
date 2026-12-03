@@ -29,8 +29,6 @@ bazel_dep(name = "rules_nodejs", version = "6.7.7")
 bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 
 bazel_dep(name = "rules_buf", version = "0.6.1")
-bazel_dep(name = "meson", version = "1.12.1")
-bazel_dep(name = "pkgconf", version = "3.0.11")
 
 # BCR C/C++ libraries replacing vcpkg (vulkan_headers reuses 3rdparty/gfxstream)
 bazel_dep(name = "nghttp2", version = "1.71.0")
@@ -55,6 +53,30 @@ http_archive(
     sha256 = "28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd",
     strip_prefix = "quickjs-0.18.0",
     urls = ["https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz"],
+)
+
+http_archive(
+    name = "libsndfile",
+    build_file = "//bazel/overlays:libsndfile.BUILD.bazel",
+    sha256 = "ffe12ef8add3eaca876f04087734e6e8e029350082f3251f565fa9da55b52121",
+    strip_prefix = "libsndfile-1.2.2",
+    urls = ["https://github.com/libsndfile/libsndfile/archive/refs/tags/1.2.2.tar.gz"],
+)
+
+http_archive(
+    name = "speexdsp",
+    build_file = "//bazel/overlays:speexdsp.BUILD.bazel",
+    sha256 = "8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d",
+    strip_prefix = "speexdsp-1.2.1",
+    urls = ["https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz"],
+)
+
+http_archive(
+    name = "pulseaudio",
+    build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
+    sha256 = "ed36c8a0cdff7b57382a258d3e1a916f42500fbafd64dd3c2e258ed8f017ee90",
+    strip_prefix = "pulseaudio-17.0",
+    urls = ["https://github.com/pulseaudio/pulseaudio/archive/refs/tags/v17.0.tar.gz"],
 )
 
 http_file(
@@ -293,6 +315,16 @@ go_deps.module(
     sum = "h1:rgSNvqscFZ1JgV/4wH5GOsZFSFkR2Eua9As3KIr2LlM=",
     version = "v1.6.2",
 )
+go_deps.module(
+    path = "github.com/prometheus/common",
+    sum = "h1:NGIOmVi8jrgiiPQgXxD6rP0FfxFsuZxnMQkel0qBy/g=",
+    version = "v0.73.0",
+)
+go_deps.module(
+    path = "go.starlark.net",
+    sum = "h1:wmJ4xTYwnBup3nwA+3OtmpaCwd90YXVyyCHZQoiD0+0=",
+    version = "v0.0.0-20261021141710-4f4267fb140d",
+)
 go_deps.module_override(
     path = "golang.org/x/mobile",
     patch_cmds = [
@@ -323,10 +355,12 @@ use_repo(
     "com_github_opencontainers_go_digest",
     "com_github_opencontainers_image_spec",
     "com_github_opencontainers_runtime_spec",
+    "com_github_prometheus_common",
     "com_github_sirupsen_logrus",
     "com_github_tonistiigi_dchapes_mode",
     "com_github_tonistiigi_fsutil",
     "dev_gvisor_gvisor",
+    "net_starlark_go",
     "org_golang_google_grpc",
     "org_golang_google_grpc_cmd_protoc_gen_go_grpc",
     "org_golang_google_protobuf",
@@ -378,12 +412,12 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     manifests = [
         "//:Cargo.toml",
-        "//:audiosys/Cargo.toml",
         "//contracts/shim-abi:Cargo.toml",
         "//guest/graphics/platform:Cargo.toml",
         "//guest/graphics/window:Cargo.toml",
         "//guest/graphics/wlroots:Cargo.toml",
         "//guest/xta64:Cargo.toml",
+        "//runtime/audio:Cargo.toml",
         "//runtime/display:Cargo.toml",
         "//runtime/shim:Cargo.toml",
         "//tools/uniffi-bindgen:Cargo.toml",
@@ -401,6 +435,22 @@ crate.from_cargo(
     ],
 )
 use_repo(crate, "crates")
+
+# Isolated crate universe for the standalone a64bench Linux ARM64 musl guest benchmark.
+a64bench_crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
+a64bench_crate.render_config(
+    generate_target_compatible_with = False,
+)
+a64bench_crate.from_cargo(
+    name = "a64bench_crates",
+    cargo_config = "//bazel/toolchains/rust:cargo_config.toml",
+    cargo_lockfile = "//tests/bench/a64bench:Cargo.lock",
+    manifests = ["//tests/bench/a64bench:Cargo.toml"],
+    supported_platform_triples = [
+        "aarch64-unknown-linux-musl",
+    ],
+)
+use_repo(a64bench_crate, "a64bench_crates")
 
 # ---------------------------------------------------------------------------
 # 5. Single Node.js 26.14.0 hermetic toolchain (shared by devtools & arcane)

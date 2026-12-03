@@ -1,4 +1,0 @@
-# cc 在 Corrosion 传入的普通 NDK clang 上只加 --target=aarch64-linux-android，NDK r30 的
-# 头文件拒绝不带 API 级别的三元组；后出现的 --target 生效，API 级别与 minSdk 一致。
-[env]
-CFLAGS_aarch64_linux_android = "--target=aarch64-linux-android26"

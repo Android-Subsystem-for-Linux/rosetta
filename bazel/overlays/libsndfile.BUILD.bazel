@@ -1,0 +1,249 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "COPYING",
+    "include/sndfile.h",
+    "include/sndfile.hh",
+])
+
+# Fixed Android ARM64 API 26 configuration (zero external Xiph/MPEG/SQLite deps).
+genrule(
+    name = "config_h",
+    outs = ["src/config.h"],
+    cmd = """cat > $@ <<'EOF'
+#define COMPILER_IS_GCC 1
+#define CPU_CLIPS_NEGATIVE 0
+#define CPU_CLIPS_POSITIVE 0
+#define CPU_IS_BIG_ENDIAN 0
+#define CPU_IS_LITTLE_ENDIAN 1
+#define ENABLE_EXPERIMENTAL_CODE 0
+#define HAVE_ALSA_ASOUNDLIB_H 0
+#define HAVE_BYTESWAP_H 1
+#define HAVE_CALLOC 1
+#define HAVE_CEIL 1
+#define HAVE_DECL_S_IRGRP 1
+#define HAVE_DLFCN_H 1
+#define HAVE_ENDIAN_H 1
+#define HAVE_EXTERNAL_XIPH_LIBS 0
+#define HAVE_MPEG 0
+#define HAVE_FLOOR 1
+#define HAVE_FMOD 1
+#define HAVE_FREE 1
+#define HAVE_FSTAT 1
+#define HAVE_FSTAT64 1
+#define HAVE_FSYNC 1
+#define HAVE_FTRUNCATE 1
+#define HAVE_GETPAGESIZE 1
+#define HAVE_GETTIMEOFDAY 1
+#define HAVE_GMTIME 1
+#define HAVE_GMTIME_R 1
+#define HAVE_INTTYPES_H 1
+#define HAVE_LIBM 1
+#define HAVE_LOCALE_H 1
+#define HAVE_LOCALTIME 1
+#define HAVE_LOCALTIME_R 1
+#define HAVE_LRINT 1
+#define HAVE_LRINTF 1
+#define HAVE_LROUND 1
+#define HAVE_LSEEK 1
+#define HAVE_LSEEK64 1
+#define HAVE_MALLOC 1
+#define HAVE_MEMORY_H 1
+#define HAVE_MMAP 1
+#define HAVE_OPEN 1
+#define HAVE_PIPE 1
+#define HAVE_READ 1
+#define HAVE_REALLOC 1
+#define HAVE_SETLOCALE 1
+#define HAVE_SNDIO_H 0
+#define HAVE_SNPRINTF 1
+#define HAVE_SQLITE3 0
+#define HAVE_SSIZE_T 1
+#define HAVE_STDINT_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRINGS_H 1
+#define HAVE_STRING_H 1
+#define HAVE_SYS_STAT_H 1
+#define HAVE_SYS_TIME_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_SYS_WAIT_H 1
+#define HAVE_UNISTD_H 1
+#define HAVE_IMMINTRIN_H 0
+#define HAVE_STDBOOL_H 1
+#define HAVE_VSNPRINTF 1
+#define HAVE_WAITPID 1
+#define HAVE_WRITE 1
+#define OSX_DARWIN_VERSION 0
+#define OS_IS_OPENBSD 0
+#define OS_IS_WIN32 0
+#define PACKAGE "libsndfile"
+#define PACKAGE_BUGREPORT "sndfile@mega-nerd.com"
+#define PACKAGE_NAME "libsndfile"
+#define PACKAGE_STRING "libsndfile 1.2.2"
+#define PACKAGE_TARNAME "libsndfile"
+#define PACKAGE_URL "https://libsndfile.github.io/libsndfile/"
+#define PACKAGE_VERSION "1.2.2"
+#define SIZEOF_DOUBLE 8
+#define SIZEOF_FLOAT 4
+#define SIZEOF_INT 4
+#define SIZEOF_INT64_T 8
+#define SIZEOF_LOFF_T 8
+#define SIZEOF_LONG 8
+#define SIZEOF_LONG_LONG 8
+#define SIZEOF_OFF64_T 8
+#define SIZEOF_OFF_T 8
+#define SIZEOF_SHORT 2
+#define SIZEOF_SIZE_T 8
+#define SIZEOF_SSIZE_T 8
+#define SIZEOF_VOIDP 8
+#define SIZEOF_WCHAR_T 4
+#define USE_WINDOWS_API 0
+#define VERSION "1.2.2"
+#define WIN32_TARGET_DLL 0
+#define WORDS_BIGENDIAN 0
+EOF""",
+)
+
+cc_library(
+    name = "sndfile",
+    srcs = [
+        ":config_h",
+        "src/ALAC/ALACAudioTypes.h",
+        "src/ALAC/ALACBitUtilities.c",
+        "src/ALAC/ALACBitUtilities.h",
+        "src/ALAC/EndianPortable.h",
+        "src/ALAC/ag_dec.c",
+        "src/ALAC/ag_enc.c",
+        "src/ALAC/aglib.h",
+        "src/ALAC/alac_codec.h",
+        "src/ALAC/alac_decoder.c",
+        "src/ALAC/alac_decoder.h",
+        "src/ALAC/alac_encoder.c",
+        "src/ALAC/dp_dec.c",
+        "src/ALAC/dp_enc.c",
+        "src/ALAC/dplib.h",
+        "src/ALAC/matrix_dec.c",
+        "src/ALAC/matrix_enc.c",
+        "src/ALAC/matrixlib.h",
+        "src/ALAC/shift.h",
+        "src/G72x/g721.c",
+        "src/G72x/g723_16.c",
+        "src/G72x/g723_24.c",
+        "src/G72x/g723_40.c",
+        "src/G72x/g72x.c",
+        "src/G72x/g72x.h",
+        "src/G72x/g72x_priv.h",
+        "src/GSM610/add.c",
+        "src/GSM610/code.c",
+        "src/GSM610/config.h",
+        "src/GSM610/decode.c",
+        "src/GSM610/gsm.h",
+        "src/GSM610/gsm610_priv.h",
+        "src/GSM610/gsm_create.c",
+        "src/GSM610/gsm_decode.c",
+        "src/GSM610/gsm_destroy.c",
+        "src/GSM610/gsm_encode.c",
+        "src/GSM610/gsm_option.c",
+        "src/GSM610/long_term.c",
+        "src/GSM610/lpc.c",
+        "src/GSM610/preprocess.c",
+        "src/GSM610/rpe.c",
+        "src/GSM610/short_term.c",
+        "src/GSM610/table.c",
+        "src/aiff.c",
+        "src/alac.c",
+        "src/alaw.c",
+        "src/au.c",
+        "src/audio_detect.c",
+        "src/avr.c",
+        "src/broadcast.c",
+        "src/caf.c",
+        "src/cart.c",
+        "src/chanmap.c",
+        "src/chanmap.h",
+        "src/chunk.c",
+        "src/command.c",
+        "src/common.c",
+        "src/common.h",
+        "src/dither.c",
+        "src/double64.c",
+        "src/dwd.c",
+        "src/dwvw.c",
+        "src/file_io.c",
+        "src/flac.c",
+        "src/float32.c",
+        "src/g72x.c",
+        "src/gsm610.c",
+        "src/htk.c",
+        "src/id3.c",
+        "src/id3.h",
+        "src/ima_adpcm.c",
+        "src/ima_oki_adpcm.c",
+        "src/ima_oki_adpcm.h",
+        "src/interleave.c",
+        "src/ircam.c",
+        "src/macos.c",
+        "src/mat4.c",
+        "src/mat5.c",
+        "src/mpc2k.c",
+        "src/mpeg.c",
+        "src/mpeg.h",
+        "src/mpeg_decode.c",
+        "src/mpeg_l3_encode.c",
+        "src/ms_adpcm.c",
+        "src/nist.c",
+        "src/nms_adpcm.c",
+        "src/ogg.c",
+        "src/ogg.h",
+        "src/ogg_opus.c",
+        "src/ogg_pcm.c",
+        "src/ogg_speex.c",
+        "src/ogg_vcomment.c",
+        "src/ogg_vcomment.h",
+        "src/ogg_vorbis.c",
+        "src/paf.c",
+        "src/pcm.c",
+        "src/pvf.c",
+        "src/raw.c",
+        "src/rf64.c",
+        "src/rx2.c",
+        "src/sd2.c",
+        "src/sds.c",
+        "src/sf_unistd.h",
+        "src/sfconfig.h",
+        "src/sfendian.h",
+        "src/sndfile.c",
+        "src/strings.c",
+        "src/svx.c",
+        "src/txw.c",
+        "src/ulaw.c",
+        "src/voc.c",
+        "src/vox_adpcm.c",
+        "src/w64.c",
+        "src/wav.c",
+        "src/wavlike.c",
+        "src/wavlike.h",
+        "src/wve.c",
+        "src/xi.c",
+    ],
+    hdrs = [
+        "include/sndfile.h",
+        "include/sndfile.hh",
+    ],
+    copts = [
+        "-std=gnu99",
+        "-O2",
+        "-w",
+    ],
+    includes = [
+        "include",
+        "src",
+    ],
+    linkopts = ["-lm"],
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+)

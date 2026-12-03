@@ -1,0 +1,42 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "Cargo.lock",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+rust_binary(
+    name = "a64bench_raw",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "a64bench",
+    edition = "2021",
+    rustc_flags = ["-Copt-level=3"],
+    tags = ["manual"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:musl",
+    ],
+    deps = ["@a64bench_crates//:libc"],
+)
+
+platform_binary(
+    name = "a64bench",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:linux_arm64_musl",
+    src = ":a64bench_raw",
+)
+
+rust_clippy_test(
+    name = "a64bench_clippy_test",
+    platform = "//bazel/platforms:linux_arm64_musl",
+    targets = [":a64bench_raw"],
+)

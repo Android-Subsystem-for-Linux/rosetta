@@ -31,12 +31,12 @@ func runShim(t *tool, arguments []string) error {
 	}
 	tests := t.path(*binary)
 	if *binary == "" {
-		build := []string{"test", "--manifest-path", "shim/Cargo.toml", "--lib", "--no-run"}
+		cfg := "android_debug"
 		if *release {
-			build = append(build, "--release")
+			cfg = "android_release"
 		}
 		var err error
-		if tests, err = t.cargoArtifact(build...); err != nil {
+		if tests, err = t.bazelBuildSingle(cfg, "//runtime/shim:shim_unit_test"); err != nil {
 			return err
 		}
 	}
@@ -128,9 +128,13 @@ type row struct {
 // inspectEmission requires LLVM to decode every emitted word and finds no raw SVC, which
 // the runtime must never execute on behalf of the guest.
 func inspectEmission(dir string) (*inspection, error) {
-	llvm := os.Getenv("ANDROID_NDK_BIN")
-	if llvm == "" {
-		return nil, fmt.Errorf("ANDROID_NDK_BIN is not set; run through ./gradlew device")
+	objcopy, err := resolveRunfile(rlocLLVMObjcopy)
+	if err != nil {
+		return nil, err
+	}
+	objdumpBin, err := resolveRunfile(rlocLLVMObjdump)
+	if err != nil {
+		return nil, err
 	}
 	paths, err := filepath.Glob(filepath.Join(dir, "*.code"))
 	if err != nil {
@@ -160,12 +164,12 @@ func inspectEmission(dir string) (*inspection, error) {
 			}
 		}
 		object := strings.TrimSuffix(path, ".code") + ".object"
-		if err := run(exec.Command(filepath.Join(llvm, "llvm-objcopy"), "--input-target=binary",
+		if err := run(exec.Command(objcopy, "--input-target=binary",
 			"--output-target=elf64-littleaarch64", path, object)); err != nil {
 			return nil, err
 		}
 		// Constant exit slots hold zero literals; decode them word by word as well.
-		objdump := exec.Command(filepath.Join(llvm, "llvm-objdump"), "--disassemble-all",
+		objdump := exec.Command(objdumpBin, "--disassemble-all",
 			"--disassemble-zeroes", "--section=.data", "--triple=aarch64", object)
 		var stderr bytes.Buffer
 		objdump.Stderr = &stderr

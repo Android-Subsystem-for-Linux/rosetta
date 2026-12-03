@@ -64,7 +64,11 @@ func runBox64(t *tool, arguments []string) error {
 		return err
 	}
 	junit := filepath.Join(t.report, "junit.xml")
-	suite := exec.Command("ctest", "--test-dir", ctest, "--output-on-failure", "--output-junit", junit, "-j", "1")
+	ctestBin, err := resolveRunfile(rlocSDKCTest)
+	if err != nil {
+		return err
+	}
+	suite := exec.Command(ctestBin, "--test-dir", ctest, "--output-on-failure", "--output-junit", junit, "-j", "1")
 	suite.Env = append(box64Environment(), box64State+"="+statePath)
 	suite.Stdout, suite.Stderr = os.Stdout, os.Stderr
 	ctestErr := suite.Run()
@@ -103,12 +107,20 @@ include(%q)
 	if err := os.Symlink(self, filepath.Join(ctest, "box64")); err != nil {
 		return "", nil, err
 	}
-	configure := exec.Command("cmake", "-S", harness, "-B", ctest)
+	cmakeBin, err := resolveRunfile(rlocSDKCMake)
+	if err != nil {
+		return "", nil, err
+	}
+	ctestBin, err := resolveRunfile(rlocSDKCTest)
+	if err != nil {
+		return "", nil, err
+	}
+	configure := exec.Command(cmakeBin, "-S", harness, "-B", ctest)
 	configure.Env, configure.Stderr = box64Environment(), os.Stderr
 	if out, err := configure.Output(); err != nil {
 		return "", nil, fmt.Errorf("cmake: %w\n%s", err, out)
 	}
-	show := exec.Command("ctest", "--test-dir", ctest, "--show-only=json-v1")
+	show := exec.Command(ctestBin, "--test-dir", ctest, "--show-only=json-v1")
 	show.Env, show.Stderr = box64Environment(), os.Stderr
 	manifest, err := show.Output()
 	if err != nil {

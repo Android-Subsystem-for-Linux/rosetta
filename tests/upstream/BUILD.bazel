@@ -1,0 +1,48 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# Libc-free AArch64 guest instruction probes run by `tools/device` in probe mode.
+_UPSTREAM_PROBES = [
+    "exclusive_linear",
+    "exclusive_branch",
+    "x18_guest",
+    "x18_memory_guest",
+    "ld2_post_guest",
+    "cache_maintenance_guest",
+    "literal_guest",
+    "jit_coherence_guest",
+]
+
+[
+    (
+        cc_binary(
+            name = name + "_raw",
+            srcs = [name + ".S"],
+            linkopts = [
+                "-nostdlib",
+                "-static",
+                "-Wl,-e,_start",
+                "-Wl,--no-dynamic-linker",
+            ],
+            tags = ["manual"],
+            target_compatible_with = [
+                "@platforms//os:android",
+                "@platforms//cpu:aarch64",
+            ],
+        ),
+        platform_binary(
+            name = name + "_test",
+            out = name + "_test",
+            platform = "//bazel/platforms:android_arm64_api26",
+            src = ":" + name + "_raw",
+        ),
+    )
+    for name in _UPSTREAM_PROBES
+]
+
+filegroup(
+    name = "probes",
+    srcs = [":" + name + "_test" for name in _UPSTREAM_PROBES],
+)

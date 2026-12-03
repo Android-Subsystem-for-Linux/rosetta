@@ -93,25 +93,9 @@ func runA64Bench(t *tool, arguments []string) error {
 	return os.WriteFile(filepath.Join(t.report, "comparison.txt"), []byte(comparison+"\n"), 0o644)
 }
 
-// buildELF builds the musl static benchmark; rust-lld links it, since the macOS cc cannot.
+// buildELF builds the static Linux ARM64 musl a64bench binary via Bazel.
 func (b *a64bench) buildELF() (string, error) {
-	sysroot, err := exec.Command("rustc", "--print", "sysroot").Output()
-	if err != nil {
-		return "", fmt.Errorf("rustc --print sysroot: %w", err)
-	}
-	host, err := exec.Command("rustc", "--print", "host-tuple").Output()
-	if err != nil {
-		return "", fmt.Errorf("rustc --print host-tuple: %w", err)
-	}
-	linker := filepath.Join(strings.TrimSpace(string(sysroot)), "lib/rustlib", strings.TrimSpace(string(host)), "bin/rust-lld")
-	manifest := filepath.Join(b.t.root, "tests/bench/a64bench/Cargo.toml")
-	build := exec.Command("cargo", "build", "--locked", "--release", "--target", "aarch64-unknown-linux-musl", "--manifest-path", manifest)
-	build.Env = append(os.Environ(), "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="+linker)
-	build.Stdout, build.Stderr = os.Stderr, os.Stderr
-	if err := run(build); err != nil {
-		return "", err
-	}
-	return filepath.Join(b.t.root, "tests/bench/a64bench/target/aarch64-unknown-linux-musl/release/a64bench"), nil
+	return b.t.bazelBuildSingle("", "//tests/bench/a64bench:a64bench")
 }
 
 func (b *a64bench) shell(argv ...string) (string, error) {

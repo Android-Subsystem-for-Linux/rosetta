@@ -1,6 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_static_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library")
 load("//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
 load(":rules.bzl", "xta64_payload", "xta64_simple_wrappers")
 
@@ -12,6 +12,11 @@ exports_files([
     "pack_payload.py",
     "src/execution.rs",
 ])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
 
 _BOX64_COPTS = [
     "-std=gnu11",
@@ -218,4 +223,37 @@ xta64_payload(
     boot = ":boot",
     box64rc = "@box64_src//:system/box64.box64rc",
     license = "@box64_src//:LICENSE",
+)
+
+# Standalone x87/MMX conversion probe run in a hosted guest rootfs (`bazel run //tools/device -- floating`).
+rust_library(
+    name = "xta64_lib",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["loader"],
+    crate_name = "xta64",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":xta64_build_script",
+        "//contracts/shim-abi:shim_abi",
+        "@crates//:libc",
+    ],
+)
+
+rust_binary(
+    name = "xta64_floating_test_raw",
+    srcs = ["tests/device/floating_test.rs"],
+    crate_name = "xta64_floating_test",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":xta64_lib",
+        "//contracts/shim-abi:shim_abi",
+    ],
+)
+
+linux_guest_opt_artifact(
+    name = "xta64_floating_test",
+    out = "xta64_floating_test",
+    src = ":xta64_floating_test_raw",
 )

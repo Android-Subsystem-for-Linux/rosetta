@@ -31,9 +31,6 @@
 [submodule "3rdparty/box64"]
 	path = 3rdparty/box64
 	url = https://github.com/ptitSeb/box64.git
-[submodule "3rdparty/corrosion"]
-	path = 3rdparty/corrosion
-	url = https://github.com/corrosion-rs/corrosion.git
 [submodule "3rdparty/gfxstream"]
 	path = 3rdparty/gfxstream
 	url = https://github.com/google/gfxstream.git

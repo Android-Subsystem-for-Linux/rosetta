@@ -1,0 +1,26 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_test(
+    name = "devtools_integration_test",
+    srcs = [
+        "audio_integration_test.go",
+        "exec_integration_test.go",
+        "integration_test.go",
+        "lifecycle_integration_test.go",
+        "metric_server_integration_test.go",
+        "ps_integration_test.go",
+        "restore_integration_test.go",
+        "sandboxexec_integration_test.go",
+        "trace_integration_test.go",
+        "wait_integration_test.go",
+    ],
+    deps = [
+        "@com_github_opencontainers_runtime_spec//specs-go",
+        "@com_github_prometheus_common//expfmt",
+        "@com_github_prometheus_common//model",
+        "@dev_gvisor_gvisor//pkg/sentry/seccheck/points/points_go_proto",
+        "@org_golang_google_protobuf//proto",
+    ],
+)

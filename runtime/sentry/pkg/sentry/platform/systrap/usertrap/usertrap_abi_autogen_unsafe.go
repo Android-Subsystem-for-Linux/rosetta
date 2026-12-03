@@ -2,6 +2,4 @@
 
 package usertrap
 
-import (
-)
-
+import ()

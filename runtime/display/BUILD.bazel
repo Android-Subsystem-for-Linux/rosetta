@@ -1,6 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:transitions.bzl", "android_gfxstream_so")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
@@ -11,6 +11,11 @@ exports_files([
     "Cargo.toml",
     "uniffi.toml",
 ])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
 
 _ANDROID_ARM64 = [
     "@platforms//os:android",
@@ -191,4 +196,18 @@ rust_library(
 rust_test(
     name = "host_test",
     crate = ":rosetta_display_host",
+)
+
+rust_clippy_test(
+    name = "display_clippy_host_test",
+    targets = [
+        ":rosetta_display_host",
+        ":host_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "display_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api26",
+    targets = [":rosetta_display"],
 )

@@ -1,9 +1,9 @@
-// Command systrap-sync keeps core/pkg/sentry/platform/systrap, the arm64 copy of
+// Command systrap-sync keeps runtime/sentry/pkg/sentry/platform/systrap, the arm64 copy of
 // upstream systrap that departs from it only at the hosted seams, in step with
 // the same directory of 3rdparty/gvisor, which the patch series never touches.
 //
-//	./gradlew systrapSync --args='diff'            print every departure of the copy for review
-//	./gradlew systrapSync --args='merge OLD NEW'   three-way merge upstream OLD→NEW into the copy
+//	bazel run //tools/systrap-sync -- diff            print every departure of the copy for review
+//	bazel run //tools/systrap-sync -- merge OLD NEW   three-way merge upstream OLD→NEW into the copy
 //
 // Upstream imports are rewritten to the copy's module path before comparing; the
 // copy keeps them in gofmt order, so a few import lines show up as moved. amd64
@@ -31,16 +31,18 @@ const (
 )
 
 func main() {
-	// The working directory is this module, two levels below the repository root.
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		fail(err)
+	root := os.Getenv("BUILD_WORKSPACE_DIRECTORY")
+	if root == "" {
+		var err error
+		if root, err = filepath.Abs("../.."); err != nil {
+			fail(err)
+		}
 	}
 	work, err := os.MkdirTemp("", "systrap-sync-")
 	if err != nil {
 		fail(err)
 	}
-	s := syncer{gvisor: filepath.Join(root, "3rdparty/gvisor"), copy: filepath.Join(root, "core", tree), work: work}
+	s := syncer{gvisor: filepath.Join(root, "3rdparty/gvisor"), copy: filepath.Join(root, "runtime/sentry", tree), work: work}
 	args := os.Args[1:]
 	switch {
 	case len(args) == 1 && args[0] == "diff":
@@ -48,7 +50,7 @@ func main() {
 	case len(args) == 3 && args[0] == "merge":
 		err = s.merge(args[1], args[2])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: ./gradlew systrapSync --args='diff | merge OLD NEW'")
+		fmt.Fprintln(os.Stderr, "usage: bazel run //tools/systrap-sync -- diff | merge OLD NEW")
 		err = exitCode(2)
 	}
 	os.RemoveAll(work)
@@ -136,7 +138,7 @@ func (s syncer) diff() error {
 	}
 	// git prints absolute paths without the leading slash.
 	copyPath := strings.TrimPrefix(s.copy, "/") + "/"
-	_, err = os.Stdout.Write(bytes.ReplaceAll(out, []byte(copyPath), []byte("core/"+tree+"/")))
+	_, err = os.Stdout.Write(bytes.ReplaceAll(out, []byte(copyPath), []byte("runtime/sentry/"+tree+"/")))
 	return err
 }
 

@@ -104,9 +104,9 @@ func runUpstreamBuild(t *tool, arguments []string) error {
 	if err != nil {
 		return err
 	}
-	proxy, err := exec.Command("go", "env", "GOPROXY").Output()
-	if err != nil {
-		return err
+	proxy := os.Getenv("GOPROXY")
+	if proxy == "" {
+		proxy = "https://proxy.golang.org,direct"
 	}
 	if err := upstreamImage("linux/arm64", "rosetta-upstream-baseline:arm64", t.root); err != nil {
 		return err
@@ -115,7 +115,7 @@ func runUpstreamBuild(t *tool, arguments []string) error {
 		"-v", archive+":/source.tar:ro", "-v", bazel+":/usr/local/bin/bazel:ro",
 		"-v", cache+":/cache", "-v", out+":/out",
 		"-e", "TEST_TRIPLET="+triplet, "-e", "TEST_BAZEL_CONFIG="+config,
-		"-e", "TEST_GOPROXY="+strings.TrimSpace(string(proxy)), "-e", "LANG=C.UTF-8", "-e", "LC_ALL=C.UTF-8",
+		"-e", "TEST_GOPROXY="+strings.TrimSpace(proxy), "-e", "LANG=C.UTF-8", "-e", "LC_ALL=C.UTF-8",
 		"rosetta-upstream-baseline:arm64", "bash", "-euo", "pipefail", "-c", upstreamBuildScript)
 	build.Stderr = os.Stderr
 	if err := run(build); err != nil {

@@ -26,24 +26,24 @@ extern "C" {
 #define ROSETTA_LAYER_FLAG_DIRECT_SCANOUT (1u << 0)
 
 typedef struct RosettaComposeLayer {
-    uint32_t cb_handle;
-    uint32_t compose_mode;
-    int32_t dst_left;
-    int32_t dst_top;
-    int32_t dst_right;
-    int32_t dst_bottom;
-    float src_left;
-    float src_top;
-    float src_right;
-    float src_bottom;
-    int32_t blend_mode;
-    float alpha;
-    uint8_t color_r;
-    uint8_t color_g;
-    uint8_t color_b;
-    uint8_t color_a;
-    uint32_t transform;
-    uint32_t flags;
+  uint32_t cb_handle;
+  uint32_t compose_mode;
+  int32_t dst_left;
+  int32_t dst_top;
+  int32_t dst_right;
+  int32_t dst_bottom;
+  float src_left;
+  float src_top;
+  float src_right;
+  float src_bottom;
+  int32_t blend_mode;
+  float alpha;
+  uint8_t color_r;
+  uint8_t color_g;
+  uint8_t color_b;
+  uint8_t color_a;
+  uint32_t transform;
+  uint32_t flags;
 } RosettaComposeLayer;
 
 /* Attaches or resizes the Android ANativeWindow used by gfxstream FrameBuffer. */
@@ -58,13 +58,13 @@ int32_t rosetta_gfxstream_detach_window(void);
 /* Returns 1 if the host gfxstream GL/VK backend supports the given DRM fourcc, 0 otherwise. */
 int32_t rosetta_gfxstream_is_format_supported(uint32_t drm_fourcc);
 
-/* Allocates a host ColorBuffer for 2D shm upload or offscreen composition target. Returns 0 on error. */
+/* Allocates a host ColorBuffer for 2D shm upload or offscreen composition target. Returns 0 on
+ * error. */
 uint32_t rosetta_gfxstream_create_2d_buffer(int32_t width, int32_t height, uint32_t drm_fourcc);
 
 /* Uploads a dirty pixel rectangle (packed rows, top-left origin) into a host ColorBuffer. */
 int32_t rosetta_gfxstream_update_2d_buffer(uint32_t cb_handle, int32_t x, int32_t y, int32_t width,
-                                           int32_t height, uint32_t drm_fourcc,
-                                           const void* pixels);
+                                           int32_t height, uint32_t drm_fourcc, const void* pixels);
 
 /* Releases a host ColorBuffer created by rosetta_gfxstream_create_2d_buffer. */
 void rosetta_gfxstream_destroy_2d_buffer(uint32_t cb_handle);

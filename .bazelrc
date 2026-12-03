@@ -1,12 +1,15 @@
 # Global Bzlmod & cross-compilation defaults
 common --enable_bzlmod
 common --noenable_workspace
+common --enable_platform_specific_config
 common --experimental_isolated_extension_usages
 common --features=external_include_paths
 common --noexperimental_link_static_libraries_once
 common --incompatible_enable_cc_toolchain_resolution
 common --@protobuf//bazel/toolchains:prefer_prebuilt_protoc
 build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
+build:macos --macos_minimum_os=11.0
+build:macos --host_macos_minimum_os=11.0
 
 # Stable workspace metadata for moby/arcane; volatile devtools revision requires --stamp.
 build --workspace_status_command=bazel/status/workspace_status.sh

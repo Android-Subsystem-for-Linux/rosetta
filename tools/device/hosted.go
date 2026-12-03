@@ -76,24 +76,18 @@ func runHosted(t *tool, arguments []string) error {
 
 // prepareHosted builds the peer and driver and unpacks rootfs on the device.
 func (t *tool) prepareHosted(rootfs, remote string, emission bool) (*hosted, error) {
-	var features []string
+	peerTarget := "//runtime/shim:hosted_peer"
 	if emission {
-		features = append(features, "emission")
+		peerTarget = "//runtime/shim:hosted_peer_emission"
 	}
-	peer, err := t.example("hosted_peer", features...)
+	peer, err := t.bazelBuildSingle("android_release", peerTarget)
 	if err != nil {
 		return nil, err
 	}
-	sources, err := filepath.Glob(filepath.Join(t.root, "shim/tools/hosted-tests/cmd/*.go"))
+	driver, err := t.bazelBuildSingle("android_release", "//tests/shim-device/hosted-tests:hosted_probe")
 	if err != nil {
 		return nil, err
 	}
-	driver := filepath.Join(t.report, "hosted-probe")
-	// The driver uses the standalone go:embed resources, so it is built without the assets tag.
-	if err := t.goBuild(driver, false, nil, sources...); err != nil {
-		return nil, err
-	}
-	defer os.Remove(driver)
 	if err := t.recordDigests(peer, driver); err != nil {
 		return nil, err
 	}

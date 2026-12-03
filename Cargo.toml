@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "audiosys",
+    "runtime/audio",
     "runtime/display",
     "runtime/shim",
     "contracts/shim-abi",

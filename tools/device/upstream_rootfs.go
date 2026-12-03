@@ -135,9 +135,9 @@ func (r *upstreamRun) archiveRootfs(a *rootfsArchive) error {
 			return err
 		}
 	}
-	busybox := filepath.Join(r.t.root, "build/native-bundle/debug/app-androidTest/assets/rootfs/busybox-aarch64")
-	if _, err := os.Stat(busybox); err != nil {
-		busybox = filepath.Join(r.t.root, "bazel-bin/bazel/bundle/android_test/app-androidTest/assets/rootfs/busybox-aarch64")
+	busybox, err := resolveRunfile(rlocBusybox)
+	if err != nil {
+		return err
 	}
 	// execveat(AT_SYMLINK_NOFOLLOW) tests need /bin/echo to be a regular file.
 	for _, name := range []string{"bin/busybox", "bin/echo"} {

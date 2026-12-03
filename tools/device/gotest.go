@@ -24,20 +24,22 @@ func runRunscTests(t *tool, arguments []string) error {
 	}
 	defer log.Close()
 	output := io.MultiWriter(log, os.Stdout)
-	command := t.command("tests/devtools", "go", "test", ".", "-run", *filter, "-count=1", "-timeout=10m", "-v")
-	command.Env = append(os.Environ(),
-		"CGO_ENABLED=0",
-		"DEVTOOLS_ANDROID_DEVICE="+t.serial,
-		"DEVTOOLS_ANDROID_CLI="+t.cli(),
-		"DEVTOOLS_ANDROID_ROOTFS="+*rootfs,
+	command := t.command("", bazelBin(),
+		"test", "//tests/devtools:devtools_integration_test",
+		"--test_filter="+*filter,
+		"--test_output=streamed",
+		"--nocache_test_results",
+		"--test_timeout=600",
+		"--test_env=DEVTOOLS_ANDROID_DEVICE="+t.serial,
+		"--test_env=DEVTOOLS_ANDROID_CLI="+t.cli(),
+		"--test_env=DEVTOOLS_ANDROID_ROOTFS="+*rootfs,
 	)
 	command.Stdout, command.Stderr = output, output
 	return run(command)
 }
 
-// runGoTests cross-compiles every core package with tests and runs the binaries one by one,
-// since most packages depend on linux/android gVisor code. Only the go:embed resource backend
-// runs here: the assets API backend needs the APK's JVM and is verified through the APK.
+// runGoTests cross-compiles every runtime/sentry go_test target via Bazel and runs the
+// Android ARM64 binaries one by one on the device.
 func runGoTests(t *tool, arguments []string) error {
 	set := t.flags("[-run REGEX] [-root]")
 	filter := set.String("run", "", "go test -run expression")
@@ -45,13 +47,17 @@ func runGoTests(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	list, err := t.goAndroid("list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}", "./...")
+	query := t.command("", bazelBin(), "query", "kind(go_test, //runtime/sentry/...)")
+	out, err := query.Output()
 	if err != nil {
-		return err
+		return fmt.Errorf("bazel query runtime/sentry go_test targets: %w", err)
 	}
-	out, err := list.Output()
-	if err != nil {
-		return fmt.Errorf("go list: %w", err)
+	targets := strings.Fields(string(out))
+	if len(targets) == 0 {
+		return fmt.Errorf("no go_test targets found under //runtime/sentry/...")
+	}
+	if _, err := t.bazelBuild("android_debug", targets...); err != nil {
+		return err
 	}
 	d, err := t.open()
 	if err != nil {
@@ -59,30 +65,22 @@ func runGoTests(t *tool, arguments []string) error {
 	}
 	defer d.close()
 	failed := 0
-	for _, pkg := range strings.Fields(string(out)) {
-		name := strings.ReplaceAll(strings.TrimPrefix(pkg, "github.com/Android-Subsystem-for-Linux/rosetta/core/"), "/", "_") + ".test"
-		binary := filepath.Join(t.report, name)
-		build, err := t.goAndroid("test", "-c", "-o", binary, pkg)
+	for _, target := range targets {
+		binary, err := t.bazelBuildSingle("android_debug", target)
 		if err != nil {
-			return err
-		}
-		if err := run(build); err != nil {
-			fmt.Printf("BUILD FAIL %s: %v\n", pkg, err)
+			fmt.Printf("BUILD FAIL %s: %v\n", target, err)
 			failed++
 			continue
 		}
-		if _, err := os.Stat(binary); err != nil {
-			continue // no tests for the target platform
-		}
+		name := strings.NewReplacer("//runtime/sentry/", "", "/", "_", ":", "_").Replace(target) + ".test"
 		code, err := t.runGoTest(d, binary, name, *filter, *root)
-		os.Remove(binary)
 		if err != nil {
 			return err
 		}
 		if code == 0 {
-			fmt.Printf("ok   %s\n", pkg)
+			fmt.Printf("ok   %s\n", target)
 		} else {
-			fmt.Printf("FAIL %s (exit %d); see %s.log\n", pkg, code, name)
+			fmt.Printf("FAIL %s (exit %d); see %s.log\n", target, code, name)
 			failed++
 		}
 	}

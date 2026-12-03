@@ -10,16 +10,6 @@ import (
 	"time"
 )
 
-// guestPrograms are the raw x64 start-up checks assembled from xta64/tests/guest.
-var guestPrograms = map[string]string{
-	"guest":       "write_exit.s",
-	"bss":         "bss_exit.s",
-	"brk":         "brk_exit.s",
-	"clone-stack": "clone_stack.s",
-	"signal-ymm":  "signal_ymm.s",
-	"smc":         "smc.s",
-}
-
 // runX64Inputs assembles a rootfs with the xta64 loader at /boot, Box64's dynamic test01
 // at /dynamic and the raw guest programs; with -manifest it adds the official Box64 tests.
 // The A64 glibc closure comes from the runtime mount at /mnt/asl as in the product.
@@ -34,18 +24,23 @@ func runX64Inputs(t *tool, arguments []string) error {
 	if err := os.RemoveAll(rootfs); err != nil {
 		return err
 	}
-	if err := run(t.command("", "cargo", "run", "--quiet", "--locked",
-		"--manifest-path", "xta64/tools/xta64-build/Cargo.toml", "--", "loader", rootfs)); err != nil {
+	bootElf, err := t.bazelBuildSingle("", "//guest/xta64:boot")
+	if err != nil {
+		return err
+	}
+	if err := copyFile(bootElf, filepath.Join(rootfs, "boot"), 0o755); err != nil {
 		return err
 	}
 	box64 := filepath.Join(t.root, "3rdparty/box64")
 	if err := link(filepath.Join(box64, "tests/test01"), filepath.Join(rootfs, "dynamic")); err != nil {
 		return err
 	}
-	for name, source := range guestPrograms {
-		if err := run(t.command("", "zig", "cc", "-target", "x86_64-linux-musl", "-static", "-nostdlib",
-			"-no-pie", "-Wl,-e,_start", "-Wl,--build-id=none",
-			filepath.Join("xta64/tests/guest", source), "-o", filepath.Join(rootfs, name))); err != nil {
+	probes, err := t.bazelBuild("", "//guest/xta64/tests/guest:all_probes")
+	if err != nil {
+		return err
+	}
+	for _, probe := range probes {
+		if err := copyFile(probe, filepath.Join(rootfs, filepath.Base(probe)), 0o755); err != nil {
 			return err
 		}
 	}

@@ -18,7 +18,7 @@ func audioTests(pkg string) func(*tool, []string) error {
 		tests := t.path(*binary)
 		if *binary == "" {
 			var err error
-			tests, err = t.cargoArtifact("test", "-p", pkg, "--release", "--lib", "--no-run")
+			tests, err = t.bazelBuildSingle("android_release", "//runtime/audio:audio_oboe_device_test")
 			if err != nil {
 				return err
 			}

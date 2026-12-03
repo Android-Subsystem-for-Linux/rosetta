@@ -1,0 +1,48 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# Raw x86_64 start-up guest probes assembled with NDK LLVM (zero Zig).
+_GUEST_PROBES = {
+    "guest": "write_exit.s",
+    "bss": "bss_exit.s",
+    "brk": "brk_exit.s",
+    "clone-stack": "clone_stack.s",
+    "signal-ymm": "signal_ymm.s",
+    "smc": "smc.s",
+}
+
+[
+    (
+        cc_binary(
+            name = name + "_raw",
+            srcs = [src],
+            linkopts = [
+                "-static",
+                "-nostdlib",
+                "-no-pie",
+                "-Wl,-e,_start",
+                "-Wl,--build-id=none",
+            ],
+            tags = ["manual"],
+            target_compatible_with = [
+                "@platforms//os:linux",
+                "@platforms//cpu:x86_64",
+                "//bazel/platforms:gnu",
+            ],
+        ),
+        platform_binary(
+            name = name,
+            out = name,
+            platform = "//bazel/platforms:x86_64_linux_gnu",
+            src = ":" + name + "_raw",
+        ),
+    )
+    for name, src in _GUEST_PROBES.items()
+]
+
+filegroup(
+    name = "all_probes",
+    srcs = [":" + name for name in _GUEST_PROBES.keys()],
+)
