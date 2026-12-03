@@ -63,7 +63,7 @@ git lfs pull
 
 ## 构建脚本的组织
 
-每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:arch`、`:proto`、`:shim`（`:annotations` 与 `:ksp` 服务 `:arch`），`:app` → `:audiosys` → `:arch`，`:app` → `:devtools` → `:core`，`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主 CLI 由 `:devtools` 自己打包为 `assets/host/devtools`。`:winsys` 是可选的窗口库，不在 APK 的依赖链上。
+每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:arch`、`:proto`、`:shim`（`:annotations` 与 `:ksp` 服务 `:arch`），`:app` → `:audiosys` → `:arch`，`:app` → `:displaysys` → `:arch`、`:proto`（以及可选的 `:winsys` 客体图形包），`:app` → `:devtools` → `:core`，`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主 CLI 由 `:devtools` 自己打包为 `assets/host/devtools`。`:winsys` 负责 Android 宿主 `libgfxstream_backend` 与 Linux ARM64 客体图形包（`winsys-guest-bundle`）。
 
 同一类构建只有一份实现，放在 included build `toolchains/`；各模块脚本只写声明。
 
@@ -74,7 +74,7 @@ git lfs pull
 | `rosetta.toolchain` / `Toolchain` / `ToolArchive` | 按需惰性解析 go、cargo、node/npx、zig、SDK CMake/Ninja、NDK（含 `clang-format`、`libclang` 与 Unix `python3`）及可选 `vcpkg.root`/`cosmocc.dir`；`go`、`node`、`zig` 优先本机满足版本要求的可执行文件，否则自动下载官方归档并 SHA-256 校验缓存在 `${GRADLE_USER_HOME}/caches/rosetta-toolchains/` |
 | `GoExec`、`CargoExec`、`PnpmExec`、`NodeExec`、`CMakeBuild` | 以工具链 PATH 与环境变量运行 Go、Cargo、固定版本的 pnpm、Node 与 CMake（支持 vcpkg Manifest、overlay triplets/ports、cosmocc、Zig 与 Corrosion 串联）；`GoExec` 支持 `--args` 与 android/arm64 目标 |
 | `PrepareVcpkg`、`PrepareCosmocc`、`ApeLink`、`ClangFormat` | 引导固定版 vcpkg 与 cosmocc、融合双架构 Fat APE 并执行 `pecheck`、调用 NDK `clang-format` |
-| `GomobileBind`、`GoLint`、`SysrootPayload`、`Xta64Payload`、`VerifiedBinary`、`RuntimeAssets`、`OciImage`、`GenerateSplashPortraits` 等 | 各自一类产物的打包与检查 |
+| `GomobileBind`、`GoLint`、`SysrootPayload`、`Xta64Payload`、`VerifiedBinary`、`RuntimeAssets`、`ModuleRuntimeAssets`、`OciImage`、`GenerateSplashPortraits` 等 | 各自一类产物的打包与检查 |
 
 ## 构建链
 
@@ -115,6 +115,7 @@ flowchart TB
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 一个进程只能有一个 Go 运行时，所有导出的 Go 包一次绑定成 `libgojni.so`；每个变体生成一份 AAR 与源码 Jar；Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
 | Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace 包含 `audiosys`、`shim`、`shim-abi` 和 shim 的生成工具、`xta64`、`xta64/tools/xta64-build` 和 `winsys` 的三个 crate。`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`。`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
 | audiosys | `audiosys/src/main/assets/mnt/files/audio/`、`audiosys/build.gradle.kts`、`audiosys/CMakeLists.txt`、`cmake/vcpkg/ports/pulseaudio/` | App 依赖可选的 audiosys AAR，AGP 合并客户端配置到 APK，通过已有挂载提供给 guest 的 `/mnt/asl/audio/`。`:audiosys:buildAudio` 通过 vcpkg（自定义 `pulseaudio` overlay port，自动使用 `vcpkg-tool-meson`、宿主 `pkgconf` 与纯 CMake 的 `libsndfile`/`speexdsp`，Unix 复用 NDK 内置 Python 3.11）、NDK 和 Corrosion 构建 arm64 release 宿主库并命中 vcpkg 二进制缓存，APK 将 Rust、PulseAudio 与协议库一起交付到 `lib/arm64-v8a/`，构建主机无需安装 Meson、pkg-config、GNU Autotools、m4 或 patchelf。 |
+| displaysys | `displaysys/src/main/assets/mnt/files/graphics/`、`displaysys/build.gradle.kts`、`displaysys/CMakeLists.txt`、`winsys/native/bundle.cmake` | 宿主侧通过 NDK + Corrosion 编译 `librosetta_display.so`（含 `magma-gpu` Kumquat、控制面 memfd 合成池与 `AChoreographer` VSYNC）并静态链接未分叉 `3rdparty/gfxstream` 与树外 `android_window_bridge.cpp`。客体侧由 `ModuleRuntimeAssets` 汇集会话脚本、默认 `labwc` 配置及 Linux ARM64 `winsys-guest-bundle`（含 `libwlroots-rosetta.so`、`libmobileglues.so`、gfxstream 客体库及无符号链接的 ELF 转发库）到 `assets/mnt/files/graphics/` 并生成 `assets/mnt/manifests/graphics.json`，在容器内自动挂载至 `/mnt/asl/graphics/`。 |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | CMake/Corrosion 构建 `libshim.so` 进入 workers。`build.rs` 运行 `shim/tools/hosted-abi`，从 Go systrap 副本的类型信息生成共享布局常量；`check` 运行宿主 `cargo test` |
 | xta64 | `xta64/build.gradle.kts`、`xta64/build.rs`、`xta64/build_script/`、`xta64/cmake/`、`xta64/tools/xta64-build` | `build.rs` 复制只读 Box64 源码、驱动其 CMakeLists 构建 `mainobj`，bindgen 从真实头文件与翻译单元生成 Rust 绑定，cbindgen 生成 Rust 导出签名头并在 Box64 的编译单元里核对；Rust 构建驱动把 Rust 静态库与 `mainobj` 按 Box64 的链接设置链接成 `boot`（Box64 的 C `main` 为进程入口；`xta64_floating_test` 只链接 Rust 转换函数）。`:xta64:payload` 生成 `boot`、Box64 配置与许可证，经 `xta64Payload` 配置交给 `:core:stageRuntimeAssets`，放入 `core/assets/files/mnt/files/xta64/`，随 APK 发布，binfmt 的 x64 入口指向它 |
 | sysroot | `sysroot/build.gradle.kts` | `:sysroot:payload` 从固定的 Debian arm64 包提取一份 glibc、`ld-linux-aarch64.so.1` 与 `libgcc_s.so.1`，连同许可证与 `SHA256SUMS` 经 `sysrootPayload` 配置交给 `:core:stageRuntimeAssets`，放入 `core/assets/files/mnt/files/sysroot/`；xta64 的 `boot` 以它为解释器与 RPATH 目标，Guest 中两个组件共用这一份库 |

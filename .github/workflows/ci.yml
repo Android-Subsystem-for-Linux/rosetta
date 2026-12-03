@@ -37,15 +37,21 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            clang-18 lld-18 libclang-18-dev libc++-18-dev libc++abi-18-dev
-      - name: 构建 MobileGlues 并检查 Wayland EGL 和 gfxstream 窗口库
+            clang-18 lld-18 libclang-18-dev libc++-18-dev libc++abi-18-dev \
+            libwlroots-dev libprotobuf-c-dev protobuf-c-compiler \
+            wayland-protocols libwayland-bin pkg-config labwc
+      - name: 构建 MobileGlues 并检查 Wayland EGL、gfxstream 窗口库与 wlroots-rosetta
         run: |
           vcpkg_root=$(sed -n 's/^root=//p' build/vcpkg/*.stamp)
           cmake -S winsys -B winsys/build/lint -G Ninja -DBUILD_TESTING=OFF \
             -DCMAKE_TOOLCHAIN_FILE="$vcpkg_root/scripts/buildsystems/vcpkg.cmake" \
             -DVCPKG_INSTALL_OPTIONS="--x-buildtrees-root=$PWD/winsys/build/lint/vcpkg-buildtrees;--x-packages-root=$PWD/winsys/build/lint/vcpkg-packages;--no-print-usage" \
             -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
-          cmake --build winsys/build/lint --target mobileglues-build winsys-clippy
+          cmake --build winsys/build/lint --target mobileglues-build winsys-clippy wlroots-rosetta
+          cmake -S winsys/wlroots-rosetta -B winsys/build/wlr-test -G Ninja \
+            -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=clang-18
+          cmake --build winsys/build/wlr-test
+          ctest --test-dir winsys/build/wlr-test --output-on-failure
 
   quality:
     name: 质量门与 APK 构建

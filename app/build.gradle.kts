@@ -181,7 +181,7 @@ androidComponents.onVariants { variant ->
     variant.androidResources.noCompress.addAll(
         variant.artifacts.get(SingleArtifact.ASSETS).map { merged ->
             val root = merged.asFile
-            root.resolve("mnt/files").walkTopDown().filter { it.isFile }
+            root.resolve("mnt").walkTopDown().filter { it.isFile }
                 .map { "assets/" + it.relativeTo(root).invariantSeparatorsPath }.sorted().toList()
         },
     )

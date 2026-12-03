@@ -3,9 +3,11 @@ package assets
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
+	"strings"
 	"sync"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
@@ -56,28 +58,50 @@ func New(apk proxy.AssetFiles) Resources {
 // APK assets and embed.FS both discard Unix execute bits. The build records
 // only those bits, independently of directory enumeration.
 func (m *ResourceManager) readExecutables() (map[string]bool, error) {
-	f, err := m.open("mnt/mainfest.json")
-	if err != nil {
+	result := make(map[string]bool)
+	if err := m.mergeExecutableManifest("mnt/mainfest.json", result); err != nil {
 		return nil, err
+	}
+	extras, err := m.readDir("mnt/manifests")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return result, nil
+		}
+		return nil, err
+	}
+	for _, entry := range extras {
+		if entry.Mode.IsDir() || !strings.HasSuffix(entry.Name, ".json") {
+			continue
+		}
+		if err := m.mergeExecutableManifest(path.Join("mnt/manifests", entry.Name), result); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func (m *ResourceManager) mergeExecutableManifest(name string, result map[string]bool) error {
+	f, err := m.open(name)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = f.Close() }()
 	var tree map[string]any
 	if err := json.NewDecoder(f).Decode(&tree); err != nil {
-		return nil, fmt.Errorf("resource execute bits: %w", err)
+		return fmt.Errorf("resource execute bits (%s): %w", name, err)
 	}
-	result := make(map[string]bool)
 	var walk func(string, map[string]any)
 	walk = func(parent string, entries map[string]any) {
-		for name, node := range entries {
+		for entryName, node := range entries {
 			if child, ok := node.(map[string]any); ok {
-				walk(path.Join(parent, name), child)
+				walk(path.Join(parent, entryName), child)
 			} else {
-				result[path.Join(parent, name)] = true
+				result[path.Join(parent, entryName)] = true
 			}
 		}
 	}
 	walk("", tree)
-	return result, nil
+	return nil
 }
 
 func (m *ResourceManager) ReadDir(name string) ([]Entry, error) {

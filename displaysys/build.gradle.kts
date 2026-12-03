@@ -1,6 +1,7 @@
 import com.github.rosetta.gradle.CMakeBuild
 import com.github.rosetta.gradle.CargoExec
 import com.github.rosetta.gradle.GeneratedDirectory
+import com.github.rosetta.gradle.ModuleRuntimeAssets
 
 plugins {
     id("rosetta.android.library")
@@ -26,6 +27,12 @@ val winsysRendererOut = configurations.resolvable("winsysRendererOut") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("winsys-android-renderer"))
 }
 
+val winsysGuestDep = configurations.dependencyScope("winsysGuestDep")
+val winsysGuestOut = configurations.resolvable("winsysGuestOut") {
+    extendsFrom(winsysGuestDep.get())
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("winsys-guest-graphics"))
+}
+
 dependencies {
     implementation(project(":arch"))
     implementation(libs.androidx.annotation)
@@ -33,6 +40,7 @@ dependencies {
     compileOnly(libs.auto.service.annotations)
     ksp(libs.auto.service.ksp)
     winsysRendererDep(project(":winsys"))
+    winsysGuestDep(project(":winsys"))
     androidTestImplementation(project(":proto"))
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
@@ -75,8 +83,28 @@ val buildDisplay = tasks.register<CMakeBuild>("buildDisplay") {
     outputs.dir(nativeDir.map { it.dir("uniffi") })
 }
 
+// Stage guest graphics assets and their execute-bit manifest via ModuleRuntimeAssets.
+android.sourceSets.getByName("main").assets.setSrcDirs(emptyList<File>())
+
+val stageDisplayAssets = tasks.register<ModuleRuntimeAssets>("stageDisplayAssets") {
+    group = "build"
+    description = "Stage guest display/graphics assets and generate mnt/manifests/graphics.json."
+    sourceAssets.set(layout.projectDirectory.dir("src/main/assets"))
+    val candidate = winsysGuestOut.flatMap { config ->
+        config.elements.map { elements -> elements.single().asFile }
+    }
+    bundleDirectory.fileProvider(candidate.map { dir -> dir.takeIf { it.isDirectory } })
+    bundleSubdir.set("graphics")
+    manifestName.set("graphics")
+    outputDirectory.set(layout.buildDirectory.dir("generated/displayRuntimeAssets"))
+}
+
 androidComponents.onVariants { variant ->
     val name = variant.name.replaceFirstChar { it.uppercaseChar() }
+    variant.sources.assets?.addGeneratedSourceDirectory(
+        stageDisplayAssets,
+        ModuleRuntimeAssets::outputDirectory,
+    )
     val native = tasks.register<GeneratedDirectory>("stage${name}Display") {
         dependsOn(buildDisplay)
         from(nativeDir.map { it.dir("jni") })

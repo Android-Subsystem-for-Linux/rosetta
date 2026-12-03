@@ -20,7 +20,7 @@ flowchart LR
 
 ## 打包和枚举
 
-维护的资源放在 `core/src/main/assets/mnt/files/`。Gradle 将它与各组件发布的载荷合并到 `core/assets/files/mnt/files/`，并在 `core/assets/files/mnt/mainfest.json` 生成清单，供 APK 和 Go embed 使用。合并的输入是 `:sysroot:payload`（公共 AArch64 glibc、动态加载器、libgcc 与许可证）、`:xta64:payload`（`boot`、Box64 配置与许可证）和 `:core:dockerInit`（`docker/docker-init`）。输入路径冲突会使构建失败。最终 APK 针对合并后的 `assets/mnt/files/` 子树逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
+维护的资源放在 `core/src/main/assets/mnt/files/`。Gradle 将它与各组件发布的载荷合并到 `core/assets/files/mnt/files/`，并在 `core/assets/files/mnt/mainfest.json` 生成清单，供 APK 和 Go embed 使用。合并的输入是 `:sysroot:payload`（公共 AArch64 glibc、动态加载器、libgcc 与许可证）、`:xta64:payload`（`boot`、Box64 配置与许可证）和 `:core:dockerInit`（`docker/docker-init`）。输入路径冲突会使构建失败。可选显示模块 `:displaysys` 另将 Wayland 桌面会话脚本（`graphics/bin/rosetta-desktop-session`）、默认 `labwc` 配置（`graphics/share/labwc/`）以及在 Linux ARM64 构建出的 guest 图形载荷（`graphics/lib/` 下的 `libwlroots-rosetta.so`、`libmobileglues.so`、gfxstream 客体库与无符号链接的 ELF 转发库、`graphics/share/winsys/`）合并到 `assets/mnt/files/graphics/`，并生成对应的 `assets/mnt/manifests/graphics.json`。最终 APK 针对 `assets/mnt/` 子树（含 `files/` 与 `manifests/`）逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
 
 逻辑资源名相对于 `mnt/files/`，目录枚举和文件打开都以它为根；`mnt/mainfest.json` 由资源管理器单独读取，不进入 guest 的资源目录。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
@@ -49,7 +49,7 @@ flowchart LR
 
 清单只记录具有执行位的文件及其父目录，普通文件和没有可执行后代的目录省略；没有可执行文件时为 `{}`。`true` 为对应文件补上执行位，例如上述 `xta64` → `boot` 对应 `/mnt/asl/xta64/boot`。键必须是单个有效路径段，不能包含 `/`，也不能是空名称、`.` 或 `..`；根节点必须是对象，其他节点只能是对象或 `true`，格式错误直接返回错误。
 
-Gradle 根据源文件的执行权限自动生成清单，每层按名称排序，使用缩进格式并保留末尾换行；只修改执行位也会触发重新生成。ResourceManager 首次读取时将目录树展开为文件相对路径索引并缓存，后续目录枚举查询该索引。
+Gradle 根据源文件的执行权限自动生成清单，每层按名称排序，使用缩进格式并保留末尾换行；只修改执行位也会触发重新生成。可选模块若自带需执行位的文件，可在各自的 `assets/mnt/manifests/<模块>.json` 中提供同结构清单；ResourceManager 首次读取时合并 `mnt/mainfest.json` 与 `mnt/manifests/*.json`，将目录树展开为文件相对路径索引并缓存，后续目录枚举查询该索引。
 
 ## Resources 接口
 

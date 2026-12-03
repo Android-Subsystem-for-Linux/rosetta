@@ -56,6 +56,15 @@ configurations.consumable("androidRendererOutput") {
     }
 }
 
+val guestGraphicsDir = providers.gradleProperty("rosetta.guestGraphicsDir")
+    .map { layout.projectDirectory.dir(it) }
+    .orElse(layout.buildDirectory.dir("guest-arm64/bundle"))
+
+configurations.consumable("guestGraphicsOutput") {
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("winsys-guest-graphics"))
+    outgoing.artifact(guestGraphicsDir)
+}
+
 // 窗口 crate 的构建脚本只在 Linux 目标上读取 gfxstream SDK；其他宿主按普通 crate 检查。
 val clippy = if (providers.systemProperty("os.name").get() == "Linux") {
     tasks.register<CMakeBuild>("clippy") {

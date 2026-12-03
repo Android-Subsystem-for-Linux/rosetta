@@ -1,0 +1,130 @@
+cmake_minimum_required(VERSION 3.22.1)
+
+set(SRC_DIR "@CMAKE_CURRENT_SOURCE_DIR@")
+set(BIN_DIR "@CMAKE_BINARY_DIR@")
+set(THIRD_PARTY "@winsys_third_party@")
+set(C_COMPILER "@CMAKE_C_COMPILER@")
+set(CXX_COMPILER "@CMAKE_CXX_COMPILER@")
+set(BUNDLE_DIR "@winsys_bundle_dir@")
+
+find_program(STRIP_BIN NAMES llvm-strip-18 llvm-strip strip REQUIRED)
+find_program(PATCHELF_BIN NAMES patchelf REQUIRED)
+
+file(REMOVE_RECURSE "${BUNDLE_DIR}")
+file(MAKE_DIRECTORY "${BUNDLE_DIR}/lib/winsys" "${BUNDLE_DIR}/share/winsys" "${BUNDLE_DIR}/licenses")
+
+function(copy_and_strip src dst rpath)
+    if(NOT EXISTS "${src}")
+        message(FATAL_ERROR "Missing guest graphics binary: ${src}")
+    endif()
+    file(COPY_FILE "${src}" "${dst}")
+    file(CHMOD "${dst}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+    execute_process(COMMAND "${STRIP_BIN}" --strip-unneeded "${dst}" COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT rpath STREQUAL "")
+        execute_process(COMMAND "${PATCHELF_BIN}" --force-rpath --set-rpath "${rpath}" "${dst}" COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+endfunction()
+
+function(make_alias_dso dst target_dir target_lib rpath soname)
+    execute_process(
+        COMMAND "${C_COMPILER}" -shared -nostdlib -fuse-ld=lld
+            "-Wl,--no-as-needed" "-Wl,--disable-new-dtags"
+            "-Wl,-rpath,${rpath}" "-Wl,-soname,${soname}"
+            "-L${target_dir}" "-l:${target_lib}"
+            -o "${dst}"
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    execute_process(COMMAND "${STRIP_BIN}" --strip-unneeded "${dst}" COMMAND_ERROR_IS_FATAL ANY)
+    file(CHMOD "${dst}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+endfunction()
+
+function(find_cxx_runtime soname out_var)
+    execute_process(
+        COMMAND "${CXX_COMPILER}" -stdlib=libc++ "-print-file-name=${soname}"
+        OUTPUT_VARIABLE found
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    if(NOT EXISTS "${found}")
+        foreach(candidate IN ITEMS
+            "/usr/lib/llvm-18/lib/${soname}.0"
+            "/usr/lib/llvm-18/lib/${soname}"
+            "/usr/lib/aarch64-linux-gnu/${soname}")
+            if(EXISTS "${candidate}")
+                set(found "${candidate}")
+                break()
+            endif()
+        endforeach()
+    endif()
+    if(NOT EXISTS "${found}")
+        message(FATAL_ERROR "Could not locate C++ runtime library ${soname}")
+    endif()
+    file(REAL_PATH "${found}" resolved)
+    set(${out_var} "${resolved}" PARENT_SCOPE)
+endfunction()
+
+# Core guest libraries (1 file per real library, zero symlinks for APK STORED assets).
+# MobileGlues places $ORIGIN/winsys ahead of $ORIGIN in DT_RPATH so its own dlopen("libEGL.so")
+# resolves to our private Wayland EGL platform rather than the application-facing libEGL.
+copy_and_strip("${BIN_DIR}/lib/libmobileglues.so" "${BUNDLE_DIR}/lib/libmobileglues.so" "\$ORIGIN/winsys:\$ORIGIN")
+if(EXISTS "${BIN_DIR}/wlroots-rosetta/libwlroots-rosetta.so")
+    copy_and_strip("${BIN_DIR}/wlroots-rosetta/libwlroots-rosetta.so" "${BUNDLE_DIR}/lib/libwlroots-rosetta.so" "")
+endif()
+
+foreach(rt IN ITEMS libc++.so.1 libc++abi.so.1 libunwind.so.1)
+    find_cxx_runtime("${rt}" rt_path)
+    copy_and_strip("${rt_path}" "${BUNDLE_DIR}/lib/${rt}" "\$ORIGIN")
+endforeach()
+
+foreach(priv IN ITEMS
+    libwinsys-platform.so
+    libwinsys-window.so
+    libEGL_emulation.so
+    libGLESv2_emulation.so
+    libGLESv1_CM_emulation.so
+    libGLESv1_enc.so
+    libGLESv2_enc.so
+    libOpenglCodecCommon.so
+    libOpenglSystemCommon.so)
+    if(EXISTS "${BIN_DIR}/lib/winsys/${priv}")
+        copy_and_strip("${BIN_DIR}/lib/winsys/${priv}" "${BUNDLE_DIR}/lib/winsys/${priv}" "\$ORIGIN:\$ORIGIN/..")
+    endif()
+endforeach()
+
+# Tiny (~2 KB) ELF forwarding DSOs replace Unix symlinks so APK assets stay zero-duplication.
+foreach(alias IN ITEMS libGL.so libGL.so.1 libOpenGL.so libOpenGL.so.0 libEGL.so.1)
+    make_alias_dso("${BUNDLE_DIR}/lib/${alias}" "${BUNDLE_DIR}/lib" "libmobileglues.so" "\$ORIGIN/winsys:\$ORIGIN" "${alias}")
+endforeach()
+# Linker script for unversioned libEGL.so: linkers resolve -lEGL to libEGL.so.1, while dlopen("libEGL.so")
+# rejects the non-ELF script so applications fall through to libEGL.so.1 rather than /usr/lib/.../libEGL.so.
+file(WRITE "${BUNDLE_DIR}/lib/libEGL.so" "INPUT ( libEGL.so.1 )\n")
+foreach(alias IN ITEMS libGLESv2.so libGLESv2.so.2)
+    make_alias_dso("${BUNDLE_DIR}/lib/${alias}" "${BUNDLE_DIR}/lib/winsys" "libGLESv2_emulation.so" "\$ORIGIN/winsys" "${alias}")
+endforeach()
+
+foreach(alias IN ITEMS libEGL.so libEGL.so.1 libEGL.so.19)
+    make_alias_dso("${BUNDLE_DIR}/lib/winsys/${alias}" "${BUNDLE_DIR}/lib/winsys" "libwinsys-platform.so" "\$ORIGIN" "${alias}")
+endforeach()
+foreach(alias IN ITEMS libGLESv3_CM.so libGLESv3_CM.so.19)
+    make_alias_dso("${BUNDLE_DIR}/lib/winsys/${alias}" "${BUNDLE_DIR}/lib/winsys" "libGLESv2_emulation.so" "\$ORIGIN" "${alias}")
+endforeach()
+
+file(COPY_FILE "${SRC_DIR}/config.json" "${BUNDLE_DIR}/share/winsys/config.json")
+file(COPY_FILE "${SRC_DIR}/protocol/rosetta-gfxstream-unstable-v1.xml" "${BUNDLE_DIR}/share/winsys/rosetta-gfxstream-unstable-v1.xml")
+
+file(COPY_FILE "${SRC_DIR}/../LICENSE" "${BUNDLE_DIR}/licenses/Rosetta-GPL-3.0.txt")
+file(COPY_FILE "${THIRD_PARTY}/gfxstream/LICENSE" "${BUNDLE_DIR}/licenses/gfxstream-LICENSE.txt")
+file(COPY_FILE "${THIRD_PARTY}/mobileglues/LICENSE" "${BUNDLE_DIR}/licenses/mobileglues-LICENSE.txt")
+file(COPY_FILE "${THIRD_PARTY}/mobileglues/MobileGlues-cpp/3rdparty/glslang/LICENSE.txt" "${BUNDLE_DIR}/licenses/glslang-LICENSE.txt")
+file(COPY_FILE "${THIRD_PARTY}/mobileglues/MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE" "${BUNDLE_DIR}/licenses/SPIRV-Cross-LICENSE.txt")
+file(COPY_FILE "${THIRD_PARTY}/mobileglues/MobileGlues-cpp/3rdparty/xxhash/LICENSE" "${BUNDLE_DIR}/licenses/xxhash-LICENSE.txt")
+file(COPY_FILE "${THIRD_PARTY}/mobileglues/MobileGlues-cpp/include/ska/LICENSE" "${BUNDLE_DIR}/licenses/flat-hash-map-LICENSE.txt")
+
+file(GLOB_RECURSE all_files RELATIVE "${BUNDLE_DIR}" "${BUNDLE_DIR}/*")
+list(SORT all_files)
+set(sums "")
+foreach(rel IN LISTS all_files)
+    file(SHA256 "${BUNDLE_DIR}/${rel}" digest)
+    string(APPEND sums "${digest}  ${rel}\n")
+endforeach()
+file(WRITE "${BUNDLE_DIR}/SHA256SUMS" "${sums}")
