@@ -1,175 +1,102 @@
 package com.github.rosetta.app
 
 import android.annotation.SuppressLint
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
-import android.os.RemoteException
 import android.os.SystemClock
-import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
-import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.WindowManager
-import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.SupervisorService
 import com.github.rosetta.displaysys.DisplayClipboardSync
 import com.github.rosetta.displaysys.DisplayImeView
 import com.github.rosetta.displaysys.DisplayInputBridge
 import com.github.rosetta.displaysys.DisplayState
-import com.github.rosetta.displaysys.IDisplay
-import com.github.rosetta.displaysys.IDisplayListener
 import com.github.rosetta.displaysys.LinuxInputCodec
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
-import kotlin.time.Duration.Companion.milliseconds
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
- * Full-screen hardware Wayland display surface for a single Rosetta container.
- * Uses [Context.BIND_IMPORTANT] to keep the container and its `DisplayRole` in Android's top-app
- * scheduling group and detaches the `ANativeWindow` synchronously before `surfaceDestroyed` returns.
+ * Full-screen hardware Wayland display surface with a mobile remote-desktop Compose overlay.
+ * Delegates `SupervisorService` binding and `IDisplay` surface generation management to
+ * [DisplaySessionClient] and renders its UI tree through [DisplayScreen].
  */
 class DisplayActivity : ComponentActivity() {
-    private lateinit var containerId: String
     private lateinit var prefs: DisplayPreferences
     private lateinit var surfaceView: SurfaceView
     private lateinit var imeView: DisplayImeView
-    private lateinit var controls: DisplayOverlayControls
     private lateinit var inputBridge: DisplayInputBridge
     private lateinit var clipboardSync: DisplayClipboardSync
+    private lateinit var sessionClient: DisplaySessionClient
+
+    private var uiState by mutableStateOf(DisplayUiState())
+    private var darkTheme = true
+    private var oledTheme = false
+    private var resolvedScale = 2.0f
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingLongPress: Runnable? = null
-
-    private var supervisor: ISupervisor? = null
-    private var supervisorBound = false
-    private var connectJob: Job? = null
-
-    @Volatile
-    private var displayEndpoint: IDisplay? = null
+    private var toastJob: Job? = null
+    private var lastImeVisible = false
+    private var lastBackPressMs = 0L
 
     @Volatile
     private var guestImeActive = false
 
-    private var activeGeneration = -1L
-    private var lastSurface: Surface? = null
-    private var lastSurfaceW = 0
-    private var lastSurfaceH = 0
-    private var resolvedScale = 2.0f
-
-    private val supervisorConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            supervisor = ISupervisor.Stub.asInterface(service)
-            startDisplayDiscovery()
-        }
-
-        override fun onServiceDisconnected(name: ComponentName) {
-            supervisor = null
-            detachDisplayEndpoint()
-        }
-    }
-
-    private val displayListener = object : IDisplayListener.Stub() {
-        override fun onStateChanged(state: DisplayState) {
-            guestImeActive = state.imeActive
-            runOnUiThread { controls.updateState(state) }
-        }
-
-        override fun onClipboardChanged(mimeType: String, data: ByteArray) {
-            runOnUiThread { clipboardSync.onGuestClipboardChanged(mimeType, data) }
-        }
-
-        override fun onPointerLockChanged(locked: Boolean) {
-            runOnUiThread {
-                if (locked) {
-                    surfaceView.requestFocus()
-                    surfaceView.requestPointerCapture()
-                } else {
-                    surfaceView.releasePointerCapture()
-                }
-            }
-        }
-
-        override fun onImeStateChanged(
-            active: Boolean,
-            cursorX: Int,
-            cursorY: Int,
-            cursorWidth: Int,
-            cursorHeight: Int,
-        ) {
-            guestImeActive = active
-        }
-    }
-
     private val surfaceCallback = object : SurfaceHolder.Callback {
-        override fun surfaceCreated(holder: SurfaceHolder) {
-            lastSurface = holder.surface
-        }
+        override fun surfaceCreated(holder: SurfaceHolder) =
+            sessionClient.onSurfaceCreated(holder.surface)
 
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-            val sizeChanged = width != lastSurfaceW || height != lastSurfaceH
-            lastSurface = holder.surface
-            lastSurfaceW = width
-            lastSurfaceH = height
             inputBridge.viewWidth = width.coerceAtLeast(1)
             inputBridge.viewHeight = height.coerceAtLeast(1)
             inputBridge.density = resources.displayMetrics.density
-            if (sizeChanged) {
+            if (sessionClient.onSurfaceChanged(holder.surface, width, height)) {
                 inputBridge.resetViewport()
-                controls.updateZoom(1.0f)
+                uiState = uiState.copy(zoom = 1.0f)
             }
-            attachCurrentSurface()
         }
 
-        override fun surfaceDestroyed(holder: SurfaceHolder) {
-            val gen = activeGeneration
-            activeGeneration = -1L
-            lastSurface = null
-            if (gen >= 0L) {
-                try {
-                    displayEndpoint?.detachSurface(gen)
-                } catch (error: RemoteException) {
-                    Log.w(TAG, "detachSurface failed on surfaceDestroyed", error)
-                }
-            }
-        }
+        override fun surfaceDestroyed(holder: SurfaceHolder) = sessionClient.onSurfaceDestroyed()
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        containerId = intent.getStringExtra(EXTRA_CONTAINER_ID).orEmpty()
+        val containerId = intent.getStringExtra(EXTRA_CONTAINER_ID).orEmpty()
         if (containerId.isBlank()) {
             finish()
             return
         }
-        val dark = intent.getBooleanExtra(EXTRA_DARK, true)
-        val oled = intent.getBooleanExtra(EXTRA_OLED, false)
+        val containerName = intent.getStringExtra(EXTRA_CONTAINER_NAME)
+            .orEmpty()
+            .ifBlank { containerId.take(12) }
+        darkTheme = intent.getBooleanExtra(EXTRA_DARK, true)
+        oledTheme = intent.getBooleanExtra(EXTRA_OLED, false)
         prefs = DisplayPreferences(this)
         resolvedScale = prefs.resolvedScale(resources.displayMetrics.density)
         applyOrientation(prefs.orientation)
@@ -179,8 +106,15 @@ class DisplayActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         configureImmersiveBars()
 
+        sessionClient = DisplaySessionClient(
+            context = this,
+            scope = lifecycleScope,
+            containerId = containerId,
+            refreshMhzProvider = ::displayRefreshMhz,
+            callbacks = createSessionCallbacks(),
+        )
         inputBridge = DisplayInputBridge(
-            emit = { payload -> sendDisplay { it.sendInputEvents(payload) } },
+            emit = { payload -> sessionClient.send { it.sendInputEvents(payload) } },
             callbacks = createInputCallbacks(),
         ).apply {
             density = resources.displayMetrics.density
@@ -189,73 +123,54 @@ class DisplayActivity : ComponentActivity() {
             naturalScroll = prefs.naturalScroll
         }
         clipboardSync = DisplayClipboardSync(this) { mime, bytes ->
-            sendDisplay { it.setClipboard(mime, bytes) }
+            sessionClient.send { it.setClipboard(mime, bytes) }
         }
+        uiState = DisplayUiState(
+            containerName = containerName,
+            touchMode = prefs.touchMode,
+            scaleChoice = prefs.scaleChoice,
+            resolvedScale = resolvedScale,
+            sensitivity = prefs.sensitivity,
+            naturalScroll = prefs.naturalScroll,
+            showVirtualMouse = prefs.showVirtualMouse,
+            autoShowKeyboard = prefs.autoShowKeyboard,
+            edgePeekHandle = prefs.edgePeekHandle,
+            orientation = prefs.orientation,
+            orbOnRight = prefs.orbOnRight,
+            orbYFraction = prefs.orbYFraction,
+            mousePodXFraction = prefs.mousePodXFraction,
+            mousePodYFraction = prefs.mousePodYFraction,
+        )
 
-        controls = DisplayOverlayControls(this, dark, oled, createOverlayCallbacks())
-        controls.applyInitialPreferences(prefs, resolvedScale)
         surfaceView = buildSurfaceView()
         imeView = DisplayImeView(this).apply { sink = createImeSink() }
-        setContentView(buildRootLayout())
 
+        val actions = createActions()
+        setContent {
+            DisplayScreen.Content(
+                dark = darkTheme,
+                oled = oledTheme,
+                surfaceView = surfaceView,
+                imeView = imeView,
+                state = uiState,
+                actions = actions,
+            )
+        }
+        observeInsets()
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() {
-                    if (!controls.collapseOverlayIfOpen()) {
-                        finish()
-                    }
-                }
+                override fun handleOnBackPressed() = handleBackNavigation()
             },
         )
-        bindSupervisor()
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun buildSurfaceView(): SurfaceView = SurfaceView(this).apply {
-        isFocusable = true
-        isFocusableInTouchMode = true
-        holder.addCallback(surfaceCallback)
-        setOnTouchListener { _, event -> inputBridge.onTouchEvent(event) }
-        setOnGenericMotionListener { _, event -> inputBridge.onGenericMotionEvent(event) }
-        setOnCapturedPointerListener { _, event -> inputBridge.onCapturedPointerEvent(event) }
-    }
-
-    private fun buildRootLayout(): FrameLayout = FrameLayout(this).apply {
-        clipChildren = false
-        clipToPadding = false
-        setBackgroundColor(controls.canvasColor)
-        addView(imeView, FrameLayout.LayoutParams(1, 1))
-        addView(
-            surfaceView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        addView(
-            controls.root,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-            controls.updateInsets(cutout, ime.bottom, imeVisible)
-            insets
-        }
+        sessionClient.start(resolvedScale)
     }
 
     override fun onResume() {
         super.onResume()
         configureImmersiveBars()
         clipboardSync.start()
-        if (lastSurface != null && displayEndpoint != null && activeGeneration < 0L) {
-            attachCurrentSurface()
-        }
+        sessionClient.reattachIfNeeded()
     }
 
     override fun onPause() {
@@ -290,102 +205,70 @@ class DisplayActivity : ComponentActivity() {
         ) {
             return super.dispatchKeyEvent(event)
         }
-        if (inputBridge.onKeyEvent(event)) {
-            controls.refreshStickyModifiers(inputBridge::isStickyModifierActive)
-            return true
-        }
+        if (inputBridge.onKeyEvent(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
     override fun onDestroy() {
         cancelLongPressTimer()
-        connectJob?.cancel()
-        connectJob = null
-        detachDisplayEndpoint()
-        if (supervisorBound) {
-            supervisorBound = false
-            runCatching { unbindService(supervisorConnection) }
-        }
+        toastJob?.cancel()
+        toastJob = null
+        sessionClient.close()
         super.onDestroy()
     }
 
-    private fun bindSupervisor() {
-        val intent = Intent(this, SupervisorService::class.java)
-        val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
-        supervisorBound = bindService(intent, supervisorConnection, flags)
-        if (!supervisorBound) {
-            controls.setConnecting(true, getString(R.string.display_unavailable))
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildSurfaceView(): SurfaceView = SurfaceView(this).apply {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        holder.addCallback(surfaceCallback)
+        setOnTouchListener { _, event -> inputBridge.onTouchEvent(event) }
+        setOnGenericMotionListener { _, event -> inputBridge.onGenericMotionEvent(event) }
+        setOnCapturedPointerListener { _, event -> inputBridge.onCapturedPointerEvent(event) }
+    }
+
+    private fun observeInsets() {
+        val content = findViewById<View>(android.R.id.content)
+        ViewCompat.setOnApplyWindowInsetsListener(content) { _, insets ->
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            val nextKeyboard = when {
+                lastImeVisible && !imeVisible && uiState.keyboardOpen -> false
+                imeVisible && !uiState.keyboardOpen -> true
+                else -> uiState.keyboardOpen
+            }
+            lastImeVisible = imeVisible
+            uiState = uiState.copy(
+                cutoutInsets = cutout,
+                imeBottomPx = ime.bottom.coerceAtLeast(0),
+                imeVisible = imeVisible,
+                keyboardOpen = nextKeyboard,
+            )
+            insets
         }
     }
 
-    private fun startDisplayDiscovery() {
-        connectJob?.cancel()
-        connectJob = lifecycleScope.launch {
-            val found = withContext(Dispatchers.IO) { findDisplayWithRetry() }
-            if (found == null) {
-                controls.setConnecting(true, getString(R.string.display_unavailable))
-                return@launch
-            }
-            displayEndpoint = found
-            try {
-                found.registerListener(displayListener)
-                val initial = found.state()
-                controls.updateState(initial)
-                if (lastSurface != null && lastSurfaceW > 0 && lastSurfaceH > 0) {
-                    attachCurrentSurface()
-                }
-            } catch (error: RemoteException) {
-                Log.w(TAG, "Display endpoint disconnected during attach", error)
-                controls.setConnecting(true, getString(R.string.display_unavailable))
-            }
+    private fun handleBackNavigation() {
+        if (uiState.activePanel != DisplayUiState.ActivePanel.NONE) {
+            uiState = uiState.copy(activePanel = DisplayUiState.ActivePanel.NONE)
+            return
         }
-    }
-
-    private suspend fun findDisplayWithRetry(): IDisplay? {
-        val sup = supervisor ?: return null
-        val candidates = listOf("display:moby:$containerId", "display:$containerId")
-        repeat(DISCOVERY_ATTEMPTS) {
-            for (name in candidates) {
-                val worker = runCatching { sup.find(name) }.getOrNull()
-                if (worker?.endpoint != null) {
-                    return IDisplay.Stub.asInterface(worker.endpoint)
-                }
-            }
-            delay(DISCOVERY_POLL)
+        if (uiState.keyboardOpen || uiState.imeVisible) {
+            setKeyboardOpen(false)
+            return
         }
-        return null
-    }
-
-    private fun detachDisplayEndpoint() {
-        val current = displayEndpoint
-        displayEndpoint = null
-        if (current != null) {
-            runCatching { current.unregisterListener(displayListener) }
-            val gen = activeGeneration
-            activeGeneration = -1L
-            if (gen >= 0L) {
-                runCatching { current.detachSurface(gen) }
-            }
+        if (!uiState.isConnectedAndReady) {
+            finish()
+            return
         }
-    }
-
-    private fun attachCurrentSurface() {
-        val surface = lastSurface ?: return
-        val endpoint = displayEndpoint ?: return
-        val width = lastSurfaceW
-        val height = lastSurfaceH
-        if (!surface.isValid || width <= 0 || height <= 0) return
-        val gen = surfaceGeneration.incrementAndGet()
-        activeGeneration = gen
-        val refreshMhz = displayRefreshMhz()
-        val scale = resolvedScale
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                endpoint.attachSurface(surface, width, height, refreshMhz, scale, gen)
-            } catch (error: RemoteException) {
-                Log.w(TAG, "attachSurface failed", error)
-            }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackPressMs <= BACK_EXIT_WINDOW_MS) {
+            finish()
+            return
         }
+        lastBackPressMs = now
+        showToast(getString(R.string.display_back_exit_hint))
     }
 
     private fun displayRefreshMhz(): Int {
@@ -417,28 +300,89 @@ class DisplayActivity : ComponentActivity() {
         }
     }
 
+    private fun hasHardwareKeyboard(): Boolean =
+        resources.configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
+            resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+
+    private fun showToast(text: String) {
+        val id = toastSeq.incrementAndGet()
+        uiState = uiState.copy(toast = DisplayUiState.ToastMessage(id, text))
+        toastJob?.cancel()
+        toastJob = lifecycleScope.launch {
+            delay(TOAST_DURATION_MS)
+            if (uiState.toast?.id == id) uiState = uiState.copy(toast = null)
+        }
+    }
+
+    private fun setKeyboardOpen(open: Boolean) {
+        uiState = uiState.copy(keyboardOpen = open)
+        if (open) imeView.showSoftKeyboard() else imeView.hideSoftKeyboard()
+    }
+
     private fun cancelLongPressTimer() {
         pendingLongPress?.let { mainHandler.removeCallbacks(it) }
         pendingLongPress = null
     }
 
-    private inline fun sendDisplay(block: (IDisplay) -> Unit) {
-        val endpoint = displayEndpoint ?: return
-        try {
-            block(endpoint)
-        } catch (_: RemoteException) {
+    private fun sendCombo(vararg evdevCodes: Int) {
+        val batch = LinuxInputCodec.Batch(evdevCodes.size * 2 + 2)
+        for (code in evdevCodes) batch.add(LinuxInputCodec.EV_KEY, code, 1).syn()
+        for (code in evdevCodes.reversed()) batch.add(LinuxInputCodec.EV_KEY, code, 0).syn()
+        sessionClient.send { it.sendInputEvents(batch.toByteArray()) }
+    }
+
+    private fun createSessionCallbacks() = object : DisplaySessionClient.Callbacks {
+        override fun onStateChanged(state: DisplayState) {
+            guestImeActive = state.imeActive
+            runOnUiThread {
+                uiState = uiState.copy(
+                    displayState = state,
+                    hasAttachedOnce = uiState.hasAttachedOnce ||
+                        (state.connected && state.surfaceAttached),
+                )
+            }
+        }
+
+        override fun onUnavailable(unavailable: Boolean) {
+            runOnUiThread { uiState = uiState.copy(unavailable = unavailable) }
+        }
+
+        override fun onClipboardChanged(mimeType: String, data: ByteArray) {
+            runOnUiThread { clipboardSync.onGuestClipboardChanged(mimeType, data) }
+        }
+
+        override fun onPointerLockChanged(locked: Boolean) {
+            runOnUiThread {
+                if (locked) {
+                    surfaceView.requestFocus()
+                    surfaceView.requestPointerCapture()
+                } else {
+                    surfaceView.releasePointerCapture()
+                }
+            }
+        }
+
+        override fun onImeStateChanged(active: Boolean) {
+            val becameActive = active && !guestImeActive
+            guestImeActive = active
+            if (!becameActive) return
+            runOnUiThread {
+                if (prefs.autoShowKeyboard && !hasHardwareKeyboard() && !uiState.keyboardOpen) {
+                    setKeyboardOpen(true)
+                }
+            }
         }
     }
 
     private fun createInputCallbacks() = object : DisplayInputBridge.Callbacks {
         override fun onViewportChanged(zoom: Float, panX: Float, panY: Float) {
-            sendDisplay { it.setViewport(zoom, panX, panY) }
-            controls.updateZoom(zoom)
+            sessionClient.send { it.setViewport(zoom, panX, panY) }
+            uiState = uiState.copy(zoom = zoom)
         }
 
         override fun onThreeFingerTap() {
             surfaceView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            controls.toggleKeyboardFromGesture()
+            setKeyboardOpen(!uiState.keyboardOpen)
         }
 
         override fun onGestureFeedback(feedback: DisplayInputBridge.GestureFeedback) {
@@ -452,7 +396,18 @@ class DisplayActivity : ComponentActivity() {
             surfaceView.performHapticFeedback(constant)
         }
 
-        override fun onDragLockChanged(locked: Boolean) = controls.updateDragLock(locked)
+        override fun onTouchVisual(kind: DisplayInputBridge.TouchVisual, x: Float, y: Float) {
+            val id = visualSeq.incrementAndGet()
+            uiState = uiState.copy(touchVisual = DisplayUiState.TouchVisualEvent(id, kind, x, y))
+        }
+
+        override fun onDragLockChanged(locked: Boolean) {
+            uiState = uiState.copy(dragLocked = locked)
+        }
+
+        override fun onStickyModifiersChanged(active: Set<Int>) {
+            uiState = uiState.copy(stickyModifiers = active)
+        }
 
         override fun onScheduleLongPress(delayMs: Long, action: () -> Unit) {
             cancelLongPressTimer()
@@ -469,6 +424,7 @@ class DisplayActivity : ComponentActivity() {
 
     private fun createImeSink() = object : DisplayImeView.Sink {
         override val isGuestImeActive: Boolean get() = guestImeActive
+        override val hasStickyModifiers: Boolean get() = inputBridge.hasStickyModifiers
 
         override fun sendImeCommit(
             preeditText: String,
@@ -476,7 +432,7 @@ class DisplayActivity : ComponentActivity() {
             clearPreedit: Boolean,
             deleteBefore: Int,
             deleteAfter: Int,
-        ) = sendDisplay {
+        ) = sessionClient.send {
             it.sendImeCommit(preeditText, commitText, clearPreedit, deleteBefore, deleteAfter)
         }
 
@@ -484,109 +440,131 @@ class DisplayActivity : ComponentActivity() {
         override fun sendKeyEvent(event: KeyEvent): Boolean = inputBridge.onKeyEvent(event)
     }
 
-    private fun createOverlayCallbacks() = object : DisplayOverlayControls.Callbacks {
-        override fun onCycleTouchMode(): DisplayInputBridge.TouchMode {
-            val next = when (inputBridge.touchMode) {
-                DisplayInputBridge.TouchMode.TOUCHPAD ->
-                    DisplayInputBridge.TouchMode.TOUCH_POINTER
-
-                DisplayInputBridge.TouchMode.TOUCH_POINTER ->
-                    DisplayInputBridge.TouchMode.MULTITOUCH
-
-                DisplayInputBridge.TouchMode.MULTITOUCH ->
-                    DisplayInputBridge.TouchMode.TOUCHPAD
-            }
-            onTouchModeSelected(next)
-            return next
+    private fun createActions() = object : DisplayUiState.Actions {
+        override fun onOpenPanel(panel: DisplayUiState.ActivePanel) {
+            uiState = uiState.copy(activePanel = panel)
         }
 
-        override fun onTouchModeSelected(mode: DisplayInputBridge.TouchMode) {
+        override fun onSelectTouchMode(mode: DisplayInputBridge.TouchMode) {
+            if (uiState.touchMode == mode) return
             inputBridge.touchMode = mode
             prefs.touchMode = mode
-            controls.syncPreferences(prefs, resolvedScale)
+            uiState = uiState.copy(touchMode = mode)
+            val (nameRes, descRes) = when (mode) {
+                DisplayInputBridge.TouchMode.TOUCHPAD ->
+                    R.string.display_mode_pad to R.string.display_mode_pad_desc
+
+                DisplayInputBridge.TouchMode.TOUCH_POINTER ->
+                    R.string.display_mode_pointer to R.string.display_mode_pointer_desc
+
+                DisplayInputBridge.TouchMode.MULTITOUCH ->
+                    R.string.display_mode_multitouch to R.string.display_mode_multitouch_desc
+            }
+            showToast(
+                getString(R.string.display_mode_switched, getString(nameRes), getString(descRes)),
+            )
         }
 
-        override fun onToggleMouseButtons(): Boolean {
-            val shown = !prefs.showMouseButtons
-            prefs.showMouseButtons = shown
-            controls.syncPreferences(prefs, resolvedScale)
-            return shown
+        override fun onToggleKeyboard() = setKeyboardOpen(!uiState.keyboardOpen)
+        override fun onHideKeyboard() = setKeyboardOpen(false)
+        override fun onToggleVirtualMouse() = onSetVirtualMouse(!uiState.showVirtualMouse)
+        override fun onSetVirtualMouse(enabled: Boolean) {
+            prefs.showVirtualMouse = enabled
+            uiState = uiState.copy(showVirtualMouse = enabled)
+        }
+
+        override fun onCycleOrientation() = onSelectOrientation(uiState.orientation.next())
+        override fun onSelectOrientation(mode: DisplayPreferences.OrientationMode) {
+            prefs.orientation = mode
+            uiState = uiState.copy(orientation = mode)
+            applyOrientation(mode)
+        }
+
+        override fun onToggleQuickZoom() = if (uiState.zoom >
+            1.02f
+        ) {
+            inputBridge.resetViewport()
+        } else {
+            inputBridge.setViewportZoom(QUICK_ZOOM_LEVEL)
+        }
+
+        override fun onSetZoom(zoom: Float) = inputBridge.setViewportZoom(zoom)
+        override fun onResetZoom() = inputBridge.resetViewport()
+        override fun onToggleDragLock() {
+            inputBridge.toggleDragLock()
+        }
+        override fun onReleaseDragLock() = inputBridge.setDragLock(false)
+        override fun onPasteClipboard() {
+            clipboardSync.pushAndroidClipboardToGuest()
+            sendCombo(LinuxInputCodec.KEY_LEFTCTRL, KEY_V)
+            showToast(getString(R.string.display_clipboard_pasted))
+        }
+
+        override fun onSelectScale(scaleChoice: Float) {
+            prefs.scaleChoice = scaleChoice
+            resolvedScale = prefs.resolvedScale(resources.displayMetrics.density)
+            uiState = uiState.copy(scaleChoice = scaleChoice, resolvedScale = resolvedScale)
+            sessionClient.updateScale(resolvedScale)
+        }
+
+        override fun onSetSensitivity(sensitivity: Float) {
+            prefs.sensitivity = sensitivity
+            inputBridge.touchpadSensitivity = sensitivity
+            uiState = uiState.copy(sensitivity = sensitivity)
+        }
+
+        override fun onSetNaturalScroll(enabled: Boolean) {
+            prefs.naturalScroll = enabled
+            inputBridge.naturalScroll = enabled
+            uiState = uiState.copy(naturalScroll = enabled)
+        }
+
+        override fun onSetAutoShowKeyboard(enabled: Boolean) {
+            prefs.autoShowKeyboard = enabled
+            uiState = uiState.copy(autoShowKeyboard = enabled)
+        }
+
+        override fun onSetEdgePeekHandle(enabled: Boolean) {
+            prefs.edgePeekHandle = enabled
+            uiState = uiState.copy(edgePeekHandle = enabled)
         }
 
         override fun onMouseButton(evdevButton: Int, pressed: Boolean) =
             inputBridge.setVirtualMouseButton(evdevButton, pressed)
 
-        override fun onToggleDragLock(): Boolean = inputBridge.toggleDragLock()
-
-        override fun onToggleKeyboard(show: Boolean) {
-            if (show) imeView.showSoftKeyboard() else imeView.hideSoftKeyboard()
-        }
-
-        override fun onScaleSelected(scaleChoice: Float) {
-            prefs.scaleChoice = scaleChoice
-            resolvedScale = prefs.resolvedScale(resources.displayMetrics.density)
-            controls.syncPreferences(prefs, resolvedScale)
-            try {
-                displayEndpoint?.updateScale(resolvedScale)
-            } catch (error: RemoteException) {
-                Log.w(TAG, "updateScale failed", error)
-            }
-        }
-
-        override fun onSensitivitySelected(sensitivity: Float) {
-            prefs.sensitivity = sensitivity
-            inputBridge.touchpadSensitivity = sensitivity
-            controls.syncPreferences(prefs, resolvedScale)
-        }
-
-        override fun onToggleNaturalScroll(): Boolean {
-            val next = !prefs.naturalScroll
-            prefs.naturalScroll = next
-            inputBridge.naturalScroll = next
-            controls.syncPreferences(prefs, resolvedScale)
-            return next
-        }
-
-        override fun onOrientationSelected(mode: DisplayPreferences.OrientationMode) {
-            prefs.orientation = mode
-            controls.syncPreferences(prefs, resolvedScale)
-            applyOrientation(mode)
-        }
-
-        override fun onResetZoom() {
-            inputBridge.resetViewport()
-            controls.syncPreferences(prefs, resolvedScale)
-        }
-
+        override fun onVirtualScroll(deltaVHiRes: Int) = inputBridge.sendScroll(deltaVHiRes)
         override fun onSendKeyTap(evdevCode: Int) = inputBridge.sendKeyTap(evdevCode)
-
-        override fun onToggleStickyModifier(evdevCode: Int): Boolean =
+        override fun onToggleStickyModifier(evdevCode: Int) {
             inputBridge.toggleStickyModifier(evdevCode)
-
-        override fun onSendCombo(vararg evdevCodes: Int) {
-            val batch = LinuxInputCodec.Batch(evdevCodes.size * 2 + 2)
-            for (code in evdevCodes) batch.add(LinuxInputCodec.EV_KEY, code, 1).syn()
-            for (code in evdevCodes.reversed()) batch.add(LinuxInputCodec.EV_KEY, code, 0).syn()
-            sendDisplay { it.sendInputEvents(batch.toByteArray()) }
         }
-
+        override fun onSendCombo(vararg evdevCodes: Int) = sendCombo(*evdevCodes)
         override fun onOrbPositionChanged(onRight: Boolean, yFraction: Float) {
             prefs.orbOnRight = onRight
             prefs.orbYFraction = yFraction
+            uiState = uiState.copy(orbOnRight = onRight, orbYFraction = yFraction)
         }
 
-        override fun onClose() = finish()
+        override fun onMousePodPositionChanged(xFraction: Float, yFraction: Float) {
+            prefs.mousePodXFraction = xFraction
+            prefs.mousePodYFraction = yFraction
+            uiState = uiState.copy(mousePodXFraction = xFraction, mousePodYFraction = yFraction)
+        }
+
+        override fun onRetryConnect() = sessionClient.retry()
+        override fun onExit() = finish()
     }
 
     companion object {
-        private const val TAG = "DisplayActivity"
         private const val EXTRA_CONTAINER_ID = "container_id"
         private const val EXTRA_CONTAINER_NAME = "container_name"
         private const val EXTRA_DARK = "dark"
         private const val EXTRA_OLED = "oled"
-        private const val DISCOVERY_ATTEMPTS = 40
-        private val DISCOVERY_POLL = 100.milliseconds
-        private val surfaceGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos())
+        private const val KEY_V = 47
+        private const val QUICK_ZOOM_LEVEL = 1.75f
+        private const val BACK_EXIT_WINDOW_MS = 2_000L
+        private const val TOAST_DURATION_MS = 1_800L
+        private val toastSeq = AtomicLong(0L)
+        private val visualSeq = AtomicLong(0L)
 
         fun createIntent(
             context: Context,

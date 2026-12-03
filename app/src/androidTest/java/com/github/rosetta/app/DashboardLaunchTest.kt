@@ -11,7 +11,6 @@ import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.app.databinding.LaunchCapsuleBinding
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
@@ -32,14 +31,14 @@ class DashboardLaunchTest {
         val automation = instrumentation.uiAutomation
         val activity = start(instrumentation)
         try {
-            awaitUi { capsule(activity) == null }
+            awaitUi { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
             val first = withContext(Dispatchers.Main) { session(activity) }
             killContentProcesses()
             awaitUi { session(activity) !== first }
             // The restored page keeps its route, so the container card is still there to tap.
             tap(automation, "rosetta-ui")
             awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
-            check(withContext(Dispatchers.Main) { capsule(activity) } == null)
+            check(findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null)
         } finally {
             withContext(Dispatchers.Main) { activity.finish() }
         }
@@ -51,18 +50,21 @@ class DashboardLaunchTest {
         val automation = instrumentation.uiAutomation
         val activity = start(instrumentation)
         try {
-            awaitUi { capsule(activity) == null }
+            awaitUi { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
             val first = withContext(Dispatchers.Main) { session(activity) }
             killContentProcesses()
             awaitUi { session(activity) !== first }
             withContext(Dispatchers.Main) { session(activity).loadUri("about:crashcontent") }
-            awaitUi { capsule(activity)?.capsuleRetry?.isShown == true }
-            withContext(Dispatchers.Main) {
-                val failure = checkNotNull(capsule(activity))
-                check(failure.capsuleDetails.text.isNotEmpty())
-                failure.capsuleRetry.performClick()
-            }
-            awaitUi { capsule(activity) == null }
+            awaitUi { findByTag(automation, DashboardStatusCapsule.TAG_RETRY_BUTTON) != null }
+            val details = checkNotNull(
+                findByTag(automation, DashboardStatusCapsule.TAG_FAILURE_DETAILS),
+            )
+            check(!details.text.isNullOrEmpty())
+            val retry = checkNotNull(
+                findByTag(automation, DashboardStatusCapsule.TAG_RETRY_BUTTON),
+            )
+            check(retry.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            awaitUi { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
             withContext(Dispatchers.Main) {
                 assertNotSame(first, session(activity))
                 check(!activity.onBackPressedDispatcher.hasEnabledCallbacks())
@@ -80,11 +82,6 @@ class DashboardLaunchTest {
             Intent(instrumentation.targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as MainActivity
-
-    /** The launch screen's status capsule while it is on screen. */
-    private fun capsule(activity: MainActivity): LaunchCapsuleBinding? =
-        activity.window.decorView.allViews.filterIsInstance<DashboardStatusCapsule>()
-            .singleOrNull()?.let(LaunchCapsuleBinding::bind)
 
     private fun session(activity: MainActivity): GeckoSession = checkNotNull(
         activity.window.decorView.allViews.filterIsInstance<GeckoView>().single().session,
@@ -132,6 +129,17 @@ class DashboardLaunchTest {
             InstrumentationRegistry.getInstrumentation().sendPointerSync(event)
             event.recycle()
         }
+    }
+
+    private fun findByTag(automation: UiAutomation, tag: String): AccessibilityNodeInfo? =
+        automation.rootInActiveWindow?.let { searchByTag(it, tag) }
+
+    private fun searchByTag(node: AccessibilityNodeInfo, tag: String): AccessibilityNodeInfo? {
+        if (node.viewIdResourceName == tag) return node
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { searchByTag(it, tag) }?.let { return it }
+        }
+        return null
     }
 
     private fun find(node: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {

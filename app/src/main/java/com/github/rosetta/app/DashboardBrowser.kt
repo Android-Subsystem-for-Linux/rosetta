@@ -41,7 +41,7 @@ internal class DashboardBrowser(
     val view = GeckoView(activity)
     private val runtime = runtime(activity.applicationContext)
     val executor = GeckoWebExecutor(runtime)
-    private val prompts = DashboardPrompts(activity)
+    val prompts = DashboardPrompts(activity)
     private val selection = BasicSelectionActionDelegate(activity)
     private val origin = ArcaneBootstrap.ARCANE_ORIGIN.toUri()
     private var extension: WebExtension? = null

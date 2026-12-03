@@ -10,25 +10,6 @@
         <item name="android:windowLightStatusBar">true</item>
     </style>
 
-    <style name="Theme.Rosetta.NotificationPermissionDialog" parent="Theme.Rosetta">
-        <item name="android:windowIsFloating">true</item>
-        <item name="android:windowBackground">@drawable/notification_dialog_background</item>
-        <item name="android:windowMinWidthMajor">0dp</item>
-        <item name="android:windowMinWidthMinor">0dp</item>
-        <item name="android:backgroundDimEnabled">true</item>
-        <item name="android:backgroundDimAmount">0.5</item>
-        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
-    </style>
-
-    <style name="Widget.Rosetta.LaunchAction" parent="android:Widget.Material.Button.Borderless">
-        <item name="android:minHeight">40dp</item>
-        <item name="android:minWidth">0dp</item>
-        <item name="android:paddingHorizontal">18dp</item>
-        <item name="android:fontFamily">sans-serif-medium</item>
-        <item name="android:textAllCaps">false</item>
-        <item name="android:textSize">14sp</item>
-    </style>
-
     <style name="Base.Theme.Rosetta.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/mascot_splash_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/mascot_splash</item>

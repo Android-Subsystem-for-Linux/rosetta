@@ -1,392 +1,579 @@
 package com.github.rosetta.app
 
-import android.content.Context
-import android.graphics.Typeface
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.View
-import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import androidx.core.graphics.Insets
-import androidx.core.view.isVisible
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.github.rosetta.displaysys.DisplayInputBridge
-import com.github.rosetta.displaysys.LinuxInputCodec
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Responsive, scrollable bottom settings sheet for [DisplayActivity].
- * Fits cleanly in both narrow portrait and short landscape viewports without clipping.
+ * Responsive Material 3 settings sheet for [DisplayActivity]:
+ * grouped cards with DPI scale, orientation, zoom & sensitivity sliders, switches,
+ * structured gesture reference, and live Wayland/GPU diagnostics.
  */
-internal class DisplaySettingsSheet(
-    private val context: Context,
-    private val palette: DisplayPalette,
-    private val callbacks: Callbacks,
-) {
-    interface Callbacks {
-        fun onScaleSelected(scaleChoice: Float)
-        fun onTouchModeSelected(mode: DisplayInputBridge.TouchMode)
-        fun onToggleMouseButtons(): Boolean
-        fun onSensitivitySelected(sensitivity: Float)
-        fun onToggleNaturalScroll(): Boolean
-        fun onOrientationSelected(mode: DisplayPreferences.OrientationMode)
-        fun onResetZoom()
-        fun onSendCombo(vararg evdevCodes: Int)
-        fun onDismiss()
+internal object DisplaySettingsSheet {
+    private val SheetShape = RoundedCornerShape(24.dp)
+    private val GroupShape = RoundedCornerShape(16.dp)
+    private val ChipShape = RoundedCornerShape(999.dp)
+    private val SegTrackShape = RoundedCornerShape(14.dp)
+    private val SegPillShape = RoundedCornerShape(10.dp)
+    private val KeyBadgeShape = RoundedCornerShape(8.dp)
+
+    @Composable
+    fun Content(
+        state: DisplayUiState,
+        actions: DisplayUiState.Actions,
+        modifier: Modifier = Modifier,
+    ) {
+        val tokens = RosettaTheme.tokens
+        val density = LocalDensity.current
+        val safe = state.effectiveSafeInsets
+        val padStart = with(density) { safe.left.toDp() } + 10.dp
+        val padEnd = with(density) { safe.right.toDp() } + 10.dp
+        val padTop = with(density) { safe.top.toDp() } + 12.dp
+        val padBottom = with(density) { safe.bottom.toDp() } + 12.dp
+
+        BoxWithConstraints(
+            modifier = modifier
+                .fillMaxSize()
+                .background(tokens.scrim)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                )
+                .padding(start = padStart, top = padTop, end = padEnd, bottom = padBottom),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            val maxCardHeight = (maxHeight * 0.84f).coerceAtLeast(240.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .heightIn(max = maxCardHeight)
+                    .background(tokens.card, SheetShape)
+                    .border(1.dp, tokens.borderStrong, SheetShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                SheetHeader(
+                    state = state,
+                    onDone = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                )
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    DisplaySection(state, actions)
+                    InputSection(state, actions)
+                    GesturesSection()
+                    SessionSection(state)
+                    Spacer(Modifier.height(2.dp))
+                }
+            }
+        }
     }
 
-    private val density = context.resources.displayMetrics.density
-
-    val root: FrameLayout
-    private val card: LinearLayout
-    private val scrollView: ScrollView
-    private val statusLabel: TextView
-    private val hudLabel: TextView
-    private val resetZoomButton: TextView
-    private val mouseButtonsChip: TextView
-    private val naturalScrollChip: TextView
-
-    private val scaleButtons = mutableMapOf<Float, TextView>()
-    private val modeButtons = mutableMapOf<DisplayInputBridge.TouchMode, TextView>()
-    private val sensitivityButtons = mutableMapOf<Float, TextView>()
-    private val orientationButtons = mutableMapOf<DisplayPreferences.OrientationMode, TextView>()
-    private var maxScrollHeightPx = Int.MAX_VALUE
-
-    var isOpen: Boolean
-        get() = root.isVisible
-        set(value) {
-            root.isVisible = value
-        }
-
-    init {
-        statusLabel = TextView(context).apply {
-            setTextColor(palette.muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            typeface = Typeface.MONOSPACE
-        }
-        hudLabel = TextView(context).apply {
-            setTextColor(palette.muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            text = context.getString(R.string.display_hud_default)
-        }
-        resetZoomButton = buildChip(context.getString(R.string.display_reset_zoom)) {
-            callbacks.onResetZoom()
-        }.apply { isVisible = false }
-        mouseButtonsChip = buildChip(context.getString(R.string.display_mouse_buttons_toggle)) {
-            val shown = callbacks.onToggleMouseButtons()
-            palette.styleChip(mouseButtonsChip, density, active = shown)
-        }
-        naturalScrollChip = buildChip(context.getString(R.string.display_natural_scroll)) {
-            val natural = callbacks.onToggleNaturalScroll()
-            palette.styleChip(naturalScrollChip, density, active = natural)
-        }
-
-        val body = buildSheetBody()
-        scrollView = object : ScrollView(context) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val capped = if (maxScrollHeightPx < Int.MAX_VALUE) {
-                    MeasureSpec.makeMeasureSpec(maxScrollHeightPx, MeasureSpec.AT_MOST)
-                } else {
-                    heightMeasureSpec
-                }
-                super.onMeasure(widthMeasureSpec, capped)
+    @Composable
+    private fun SheetHeader(state: DisplayUiState, onDone: () -> Unit) {
+        val tokens = RosettaTheme.tokens
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.display_sheet_title),
+                    color = tokens.ink,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = logicalStatusText(state),
+                    color = tokens.inkMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                )
             }
-        }.apply {
-            isVerticalScrollBarEnabled = false
-            addView(body)
+            Box(
+                modifier = Modifier
+                    .clip(ChipShape)
+                    .background(tokens.primary)
+                    .clickable(onClick = onDone)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.display_done),
+                    color = tokens.onPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
-        card = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            background = palette.pillDrawable(density, palette.cardBg, palette.border, 20f)
-            elevation = 12f * density
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            isClickable = true
-            addView(buildHeader())
-            addView(
-                scrollView,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(8) },
+    }
+
+    @Composable
+    private fun DisplaySection(state: DisplayUiState, actions: DisplayUiState.Actions) {
+        val tokens = RosettaTheme.tokens
+        val scalePresets = listOf(
+            DisplayPreferences.SCALE_AUTO to stringResource(R.string.display_scale_auto),
+            1.0f to "1.0×",
+            1.5f to "1.5×",
+            2.0f to "2.0×",
+            2.5f to "2.5×",
+            3.0f to "3.0×",
+        )
+        SectionCard(title = stringResource(R.string.display_section_display)) {
+            FieldLabel(stringResource(R.string.display_scale_label))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for ((value, label) in scalePresets) {
+                    ChoicePill(
+                        label = label,
+                        selected = state.scaleChoice == value,
+                        onClick = { actions.onSelectScale(value) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            FieldLabel(stringResource(R.string.display_orientation_label))
+            SegmentedChoiceRow(
+                options = listOf(
+                    DisplayPreferences.OrientationMode.AUTO to
+                        stringResource(R.string.display_orient_auto),
+                    DisplayPreferences.OrientationMode.LANDSCAPE to
+                        stringResource(R.string.display_orient_land),
+                    DisplayPreferences.OrientationMode.PORTRAIT to
+                        stringResource(R.string.display_orient_port),
+                ),
+                selected = state.orientation,
+                onSelect = actions::onSelectOrientation,
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FieldLabel(
+                    text = stringResource(R.string.display_zoom_label),
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = String.format(Locale.US, "%.2f×", state.zoom),
+                    color = tokens.primary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (state.zoom > 1.02f) {
+                    Spacer(Modifier.width(8.dp))
+                    ChoicePill(
+                        label = stringResource(R.string.display_reset_zoom),
+                        selected = true,
+                        onClick = actions::onResetZoom,
+                    )
+                }
+            }
+            ValueSlider(
+                value = state.zoom.coerceIn(1.0f, 4.0f),
+                valueRange = 1.0f..4.0f,
+                onValueChange = actions::onSetZoom,
             )
         }
+    }
 
-        root = FrameLayout(context).apply {
-            setBackgroundColor(palette.scrim)
-            elevation = 16f * density
-            isClickable = true
-            isVisible = false
-            setOnClickListener { callbacks.onDismiss() }
-            addView(
-                card,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+    @Composable
+    private fun InputSection(state: DisplayUiState, actions: DisplayUiState.Actions) {
+        val tokens = RosettaTheme.tokens
+        val modeDesc = when (state.touchMode) {
+            DisplayInputBridge.TouchMode.TOUCHPAD -> stringResource(R.string.display_mode_pad_desc)
+
+            DisplayInputBridge.TouchMode.TOUCH_POINTER ->
+                stringResource(R.string.display_mode_pointer_desc)
+
+            DisplayInputBridge.TouchMode.MULTITOUCH ->
+                stringResource(R.string.display_mode_multitouch_desc)
+        }
+        SectionCard(title = stringResource(R.string.display_section_input)) {
+            FieldLabel(stringResource(R.string.display_input_label))
+            SegmentedChoiceRow(
+                options = listOf(
+                    DisplayInputBridge.TouchMode.TOUCHPAD to
+                        stringResource(R.string.display_mode_pad),
+                    DisplayInputBridge.TouchMode.TOUCH_POINTER to
+                        stringResource(R.string.display_mode_pointer),
+                    DisplayInputBridge.TouchMode.MULTITOUCH to
+                        stringResource(R.string.display_mode_multitouch),
+                ),
+                selected = state.touchMode,
+                onSelect = actions::onSelectTouchMode,
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = modeDesc,
+                color = tokens.inkMuted,
+                fontSize = 11.5.sp,
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FieldLabel(
+                    text = stringResource(R.string.display_sensitivity_label),
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = String.format(Locale.US, "%.1f×", state.sensitivity),
+                    color = tokens.primary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            ValueSlider(
+                value = state.sensitivity,
+                valueRange = DisplayPreferences.MIN_SENSITIVITY..DisplayPreferences.MAX_SENSITIVITY,
+                onValueChange = { raw ->
+                    val snapped = (raw * 10f).roundToInt() / 10f
+                    actions.onSetSensitivity(snapped)
+                },
+            )
+
+            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            SwitchRow(
+                title = stringResource(R.string.display_natural_scroll),
+                subtitle = stringResource(R.string.display_natural_scroll_desc),
+                checked = state.naturalScroll,
+                onCheckedChange = actions::onSetNaturalScroll,
+            )
+            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            SwitchRow(
+                title = stringResource(R.string.display_virtual_mouse_setting),
+                subtitle = stringResource(R.string.display_virtual_mouse_desc),
+                checked = state.showVirtualMouse,
+                onCheckedChange = actions::onSetVirtualMouse,
+            )
+            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            SwitchRow(
+                title = stringResource(R.string.display_auto_keyboard),
+                subtitle = stringResource(R.string.display_auto_keyboard_desc),
+                checked = state.autoShowKeyboard,
+                onCheckedChange = actions::onSetAutoShowKeyboard,
+            )
+            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            SwitchRow(
+                title = stringResource(R.string.display_edge_peek),
+                subtitle = stringResource(R.string.display_edge_peek_desc),
+                checked = state.edgePeekHandle,
+                onCheckedChange = actions::onSetEdgePeekHandle,
+            )
+        }
+    }
+
+    @Composable
+    private fun GesturesSection() {
+        val tokens = RosettaTheme.tokens
+        val items = listOf(
+            R.string.display_gesture_move_k to R.string.display_gesture_move_v,
+            R.string.display_gesture_left_k to R.string.display_gesture_left_v,
+            R.string.display_gesture_right_k to R.string.display_gesture_right_v,
+            R.string.display_gesture_drag_k to R.string.display_gesture_drag_v,
+            R.string.display_gesture_scroll_k to R.string.display_gesture_scroll_v,
+            R.string.display_gesture_zoom_k to R.string.display_gesture_zoom_v,
+            R.string.display_gesture_ime_k to R.string.display_gesture_ime_v,
+        )
+        SectionCard(title = stringResource(R.string.display_section_gestures)) {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                for ((gestureRes, descRes) in items) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .background(tokens.card, KeyBadgeShape)
+                                .border(1.dp, tokens.border, KeyBadgeShape)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = stringResource(gestureRes),
+                                color = tokens.ink,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(descRes),
+                            color = tokens.inkMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SessionSection(state: DisplayUiState) {
+        val tokens = RosettaTheme.tokens
+        val ds = state.displayState
+        val renderer = ds.gpuRenderer.ifBlank { "GPU" }
+        val hudText = if (ds.pointerLocked) {
+            stringResource(R.string.display_hud_locked_format, renderer)
+        } else {
+            stringResource(R.string.display_hud_format, renderer)
+        }
+        SectionCard(title = stringResource(R.string.display_section_session)) {
+            if (state.containerName.isNotBlank()) {
+                Text(
+                    text = state.containerName,
+                    color = tokens.ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(3.dp))
+            }
+            Text(
+                text = hudText,
+                color = tokens.inkMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+            )
+        }
+    }
+
+    @Composable
+    private fun SectionCard(title: String, content: @Composable () -> Unit) {
+        val tokens = RosettaTheme.tokens
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(tokens.surfaceSubtle, GroupShape)
+                .border(1.dp, tokens.border, GroupShape)
+                .padding(12.dp),
+        ) {
+            Text(
+                text = title,
+                color = tokens.primary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            content()
+        }
+    }
+
+    @Composable
+    private fun FieldLabel(text: String, modifier: Modifier = Modifier) {
+        Text(
+            text = text,
+            color = RosettaTheme.tokens.ink,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = modifier.padding(bottom = 6.dp),
+        )
+    }
+
+    @Composable
+    private fun ChoicePill(label: String, selected: Boolean, onClick: () -> Unit) {
+        val tokens = RosettaTheme.tokens
+        Box(
+            modifier = Modifier
+                .clip(ChipShape)
+                .background(if (selected) tokens.primary else tokens.card)
+                .border(1.dp, if (selected) tokens.primary else tokens.border, ChipShape)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+        ) {
+            Text(
+                text = label,
+                color = if (selected) tokens.onPrimary else tokens.ink,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+
+    @Composable
+    private fun <T> SegmentedChoiceRow(
+        options: List<Pair<T, String>>,
+        selected: T,
+        onSelect: (T) -> Unit,
+    ) {
+        val tokens = RosettaTheme.tokens
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(tokens.card, SegTrackShape)
+                .border(1.dp, tokens.border, SegTrackShape)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            for ((value, label) in options) {
+                val active = value == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(SegPillShape)
+                        .background(if (active) tokens.primary else tokens.card)
+                        .clickable { onSelect(value) }
+                        .padding(vertical = 7.dp, horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) tokens.onPrimary else tokens.ink,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun ValueSlider(
+        value: Float,
+        valueRange: ClosedFloatingPointRange<Float>,
+        onValueChange: (Float) -> Unit,
+    ) {
+        val tokens = RosettaTheme.tokens
+        val sliderState = remember(valueRange) {
+            SliderState(value = value.coerceIn(valueRange), trackRange = valueRange)
+        }
+        LaunchedEffect(value) {
+            if (!sliderState.isDragging && sliderState.value != value) {
+                sliderState.value = value.coerceIn(valueRange)
+            }
+        }
+        Slider(
+            state = sliderState,
+            onValueChange = { next ->
+                sliderState.value = next
+                onValueChange(next)
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = tokens.primary,
+                activeTrackColor = tokens.primary,
+                inactiveTrackColor = tokens.borderStrong,
+            ),
+        )
+    }
+
+    @Composable
+    private fun SwitchRow(
+        title: String,
+        subtitle: String,
+        checked: Boolean,
+        onCheckedChange: (Boolean) -> Unit,
+    ) {
+        val tokens = RosettaTheme.tokens
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onCheckedChange(!checked) }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = tokens.ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = subtitle,
+                    color = tokens.inkMuted,
+                    fontSize = 11.5.sp,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = tokens.onPrimary,
+                    checkedTrackColor = tokens.primary,
+                    uncheckedThumbColor = tokens.inkMuted,
+                    uncheckedTrackColor = tokens.card,
+                    uncheckedBorderColor = tokens.borderStrong,
                 ),
             )
         }
     }
 
-    fun updateLayoutBounds(parentW: Int, parentH: Int, insets: Insets) {
-        if (parentW <= 0 || parentH <= 0) return
-        val horizMargin = dp(10)
-        val availW = (parentW - insets.left - insets.right - horizMargin * 2).coerceAtLeast(dp(240))
-        val cardW = availW.coerceAtMost(dp(460))
-        val lp = card.layoutParams as FrameLayout.LayoutParams
-        lp.width = cardW
-        lp.leftMargin = insets.left + horizMargin
-        lp.rightMargin = insets.right + horizMargin
-        lp.bottomMargin = insets.bottom + dp(10)
-        card.layoutParams = lp
-
-        maxScrollHeightPx = ((parentH - insets.top - insets.bottom) * 0.62f)
-            .roundToInt()
-            .coerceAtLeast(dp(160))
-        scrollView.requestLayout()
-    }
-
-    fun syncState(
-        scaleChoice: Float,
-        touchMode: DisplayInputBridge.TouchMode,
-        sensitivity: Float,
-        naturalScroll: Boolean,
-        showMouseButtons: Boolean,
-        orientation: DisplayPreferences.OrientationMode,
-        zoom: Float,
-    ) {
-        scaleButtons.forEach { (k, v) -> palette.styleChip(v, density, active = k == scaleChoice) }
-        modeButtons.forEach { (k, v) -> palette.styleChip(v, density, active = k == touchMode) }
-        sensitivityButtons.forEach { (k, v) ->
-            palette.styleChip(
-                v,
-                density,
-                active =
-                    k == sensitivity,
-            )
+    @Composable
+    private fun logicalStatusText(state: DisplayUiState): String {
+        val ds = state.displayState
+        val hz = if (ds.refreshMhz > 0) ds.refreshMhz / 1000 else 60
+        val logicalW = (ds.width / state.resolvedScale.coerceAtLeast(1f)).roundToInt()
+        val logicalH = (ds.height / state.resolvedScale.coerceAtLeast(1f)).roundToInt()
+        return if (logicalW > 0 && logicalH > 0) {
+            val scaleStr = String.format(Locale.US, "%.1f×", state.resolvedScale)
+            stringResource(R.string.display_status_logical, logicalW, logicalH, scaleStr, hz)
+        } else {
+            stringResource(R.string.display_status_hz, hz)
         }
-        orientationButtons.forEach { (k, v) ->
-            palette.styleChip(
-                v,
-                density,
-                active =
-                    k == orientation,
-            )
-        }
-        palette.styleChip(mouseButtonsChip, density, active = showMouseButtons)
-        palette.styleChip(naturalScrollChip, density, active = naturalScroll)
-        resetZoomButton.isVisible = zoom > 1.02f
-    }
-
-    fun updateStatus(statusText: String, hudText: String) {
-        statusLabel.text = statusText
-        hudLabel.text = hudText
-    }
-
-    private fun buildHeader(): LinearLayout {
-        val titleCol = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(
-                TextView(context).apply {
-                    setText(R.string.display_sheet_title)
-                    setTextColor(palette.ink)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                    typeface = Typeface.DEFAULT_BOLD
-                },
-            )
-            addView(statusLabel)
-        }
-        val doneBtn = buildChip(context.getString(R.string.display_done)) {
-            callbacks.onDismiss()
-        }.also { palette.styleChip(it, density, active = true) }
-
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(
-                titleCol,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-            )
-            addView(doneBtn)
-        }
-    }
-
-    private fun buildSheetBody(): LinearLayout {
-        val col = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        col.addView(
-            buildSection(R.string.display_scale_label) { row ->
-                val presets = listOf(
-                    DisplayPreferences.SCALE_AUTO to context.getString(R.string.display_scale_auto),
-                    1.0f to "1.0x",
-                    1.5f to "1.5x",
-                    2.0f to "2.0x",
-                    2.5f to "2.5x",
-                    3.0f to "3.0x",
-                )
-                for ((value, label) in presets) {
-                    val btn = buildChip(label) {
-                        scaleButtons.forEach { (k, v) -> palette.styleChip(v, density, k == value) }
-                        callbacks.onScaleSelected(value)
-                    }
-                    scaleButtons[value] = btn
-                    row.addView(btn)
-                    row.addView(spacer(6))
-                }
-                row.addView(resetZoomButton)
-            },
-        )
-        col.addView(
-            buildSection(R.string.display_input_label) { row ->
-                val modes = listOf(
-                    DisplayInputBridge.TouchMode.TOUCHPAD to R.string.display_mode_pad,
-                    DisplayInputBridge.TouchMode.TOUCH_POINTER to R.string.display_mode_pointer,
-                    DisplayInputBridge.TouchMode.MULTITOUCH to R.string.display_mode_multitouch,
-                )
-                for ((mode, resId) in modes) {
-                    val btn = buildChip(context.getString(resId)) {
-                        modeButtons.forEach { (k, v) -> palette.styleChip(v, density, k == mode) }
-                        callbacks.onTouchModeSelected(mode)
-                    }
-                    modeButtons[mode] = btn
-                    row.addView(btn)
-                    row.addView(spacer(6))
-                }
-                row.addView(mouseButtonsChip)
-            },
-        )
-        col.addView(
-            buildSection(R.string.display_sensitivity_label) { row ->
-                val speeds = listOf(
-                    0.7f to R.string.display_speed_slow,
-                    1.0f to R.string.display_speed_medium,
-                    1.4f to R.string.display_speed_fast,
-                    2.0f to R.string.display_speed_ultra,
-                )
-                for ((value, resId) in speeds) {
-                    val btn = buildChip(context.getString(resId)) {
-                        sensitivityButtons.forEach { (k, v) ->
-                            palette.styleChip(v, density, k == value)
-                        }
-                        callbacks.onSensitivitySelected(value)
-                    }
-                    sensitivityButtons[value] = btn
-                    row.addView(btn)
-                    row.addView(spacer(6))
-                }
-                row.addView(naturalScrollChip)
-            },
-        )
-        col.addView(
-            buildSection(R.string.display_orientation_label) { row ->
-                val modes = listOf(
-                    DisplayPreferences.OrientationMode.AUTO to R.string.display_orient_auto,
-                    DisplayPreferences.OrientationMode.LANDSCAPE to R.string.display_orient_land,
-                    DisplayPreferences.OrientationMode.PORTRAIT to R.string.display_orient_port,
-                )
-                for ((mode, resId) in modes) {
-                    val btn = buildChip(context.getString(resId)) {
-                        orientationButtons.forEach { (k, v) ->
-                            palette.styleChip(v, density, k == mode)
-                        }
-                        callbacks.onOrientationSelected(mode)
-                    }
-                    orientationButtons[mode] = btn
-                    row.addView(btn)
-                    row.addView(spacer(6))
-                }
-            },
-        )
-        col.addView(
-            buildSection(R.string.display_shortcuts_label) { row ->
-                addShortcut(
-                    row,
-                    context.getString(R.string.display_shortcut_terminal),
-                    LinuxInputCodec.KEY_LEFTMETA,
-                    LinuxInputCodec.KEY_ENTER,
-                )
-                addShortcut(
-                    row,
-                    context.getString(R.string.display_shortcut_launcher),
-                    LinuxInputCodec.KEY_LEFTMETA,
-                    LinuxInputCodec.KEY_SPACE,
-                )
-                addShortcut(row, "Alt+Tab", LinuxInputCodec.KEY_LEFTALT, LinuxInputCodec.KEY_TAB)
-                addShortcut(row, "Alt+F4", LinuxInputCodec.KEY_LEFTALT, KEY_F4)
-            },
-        )
-        col.addView(
-            TextView(context).apply {
-                setText(R.string.display_gestures_guide)
-                setTextColor(palette.muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                setLineSpacing(dp(2).toFloat(), 1.0f)
-                setPadding(0, dp(10), 0, dp(4))
-            },
-        )
-        col.addView(
-            hudLabel,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(4) },
-        )
-        return col
-    }
-
-    private fun addShortcut(row: LinearLayout, label: String, vararg codes: Int) {
-        row.addView(
-            buildChip(label) {
-                callbacks.onSendCombo(*codes)
-                callbacks.onDismiss()
-            },
-        )
-        row.addView(spacer(6))
-    }
-
-    private fun buildSection(titleRes: Int, populate: (LinearLayout) -> Unit): LinearLayout {
-        val label = TextView(context).apply {
-            setText(titleRes)
-            setTextColor(palette.muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(8), 0, dp(5))
-        }
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        populate(row)
-        val scroller = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(row)
-        }
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(label)
-            addView(scroller)
-        }
-    }
-
-    private fun buildChip(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
-        text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        typeface = Typeface.DEFAULT_BOLD
-        setPadding(dp(12), dp(7), dp(12), dp(7))
-        palette.styleChip(this, density, active = false)
-        setOnClickListener { onClick() }
-    }
-
-    private fun spacer(widthDp: Int): View = View(context).apply {
-        layoutParams = LinearLayout.LayoutParams(dp(widthDp), 1)
-    }
-
-    private fun dp(value: Int): Int = (value * density).roundToInt()
-
-    private companion object {
-        const val KEY_F4 = 62
     }
 }

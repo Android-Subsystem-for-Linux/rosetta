@@ -1,5 +1,0 @@
-<resources>
-    <style name="Skeleton.Line.SidebarLabel">
-        <item name="android:visibility">visible</item>
-    </style>
-</resources>

@@ -6,6 +6,7 @@ import com.github.rosetta.gradle.PnpmExec
 
 plugins {
     id("rosetta.android.application")
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
 
@@ -20,7 +21,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    buildFeatures { viewBinding = true }
+    buildFeatures { compose = true }
     // 每个 Worker 都是独立的 AMS 进程。dex 以不压缩、页对齐方式打包,ART
     // 直接映射 APK 内的 dex,每次进程出生不再解压数十 MB 的类文件。
     packaging {
@@ -34,7 +35,12 @@ dependencies {
     implementation(project(":displaysys"))
     implementation(project(":devtools"))
     implementation(project(":uds"))
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.activity.ktx)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)

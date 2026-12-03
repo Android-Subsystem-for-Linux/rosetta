@@ -1,15 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Page tokens of the bundled web UI (frontend/src/routes/layout.css in 3rdparty/arcane). -->
+    <!-- Page tokens shared with the system window theme and GeckoView first-paint cover. -->
     <color name="dashboard_page">#FFFBECEF</color>
-    <color name="dashboard_card">#FFFFF8FA</color>
     <color name="dashboard_ink">#FF61354E</color>
     <color name="dashboard_ink_muted">#FF723B5C</color>
     <color name="dashboard_primary">#FFC2185B</color>
-    <color name="dashboard_on_primary">#FFFFFFFF</color>
-    <color name="dashboard_border">#FFECC5D4</color>
-    <!-- Skeleton placeholders: dashboard_ink at 7 % (9 % at night). -->
-    <color name="skeleton_bar">#1261354E</color>
     <color name="mascot_splash_background">#FAD2E8</color>
     <color name="mascot_splash_navigation_bar">#241B2B</color>
 </resources>

@@ -1,0 +1,245 @@
+package com.github.rosetta.app
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
+import android.os.RemoteException
+import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
+import com.github.rosetta.arch.ISupervisor
+import com.github.rosetta.arch.SupervisorService
+import com.github.rosetta.displaysys.DisplayState
+import com.github.rosetta.displaysys.IDisplay
+import com.github.rosetta.displaysys.IDisplayListener
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Manages the [SupervisorService] binding, `display:<containerId>` endpoint discovery,
+ * generation-guarded surface attach/detach, and [IDisplay] IPC dispatch for [DisplayActivity].
+ */
+internal class DisplaySessionClient(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val containerId: String,
+    private val refreshMhzProvider: () -> Int,
+    private val callbacks: Callbacks,
+) {
+    interface Callbacks {
+        fun onStateChanged(state: DisplayState)
+        fun onUnavailable(unavailable: Boolean)
+        fun onClipboardChanged(mimeType: String, data: ByteArray)
+        fun onPointerLockChanged(locked: Boolean)
+        fun onImeStateChanged(active: Boolean)
+    }
+
+    private var supervisor: ISupervisor? = null
+    private var supervisorBound = false
+    private var connectJob: Job? = null
+
+    @Volatile
+    private var endpoint: IDisplay? = null
+
+    private var activeGeneration = -1L
+    private var lastSurface: Surface? = null
+    private var lastWidth = 0
+    private var lastHeight = 0
+    private var currentScale = 2.0f
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, service: IBinder) {
+            supervisor = ISupervisor.Stub.asInterface(service)
+            discover()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            supervisor = null
+            detachEndpoint()
+        }
+    }
+
+    private val listener = object : IDisplayListener.Stub() {
+        override fun onStateChanged(state: DisplayState) = callbacks.onStateChanged(state)
+
+        override fun onClipboardChanged(mimeType: String, data: ByteArray) =
+            callbacks.onClipboardChanged(mimeType, data)
+
+        override fun onPointerLockChanged(locked: Boolean) = callbacks.onPointerLockChanged(locked)
+
+        override fun onImeStateChanged(
+            active: Boolean,
+            cursorX: Int,
+            cursorY: Int,
+            cursorWidth: Int,
+            cursorHeight: Int,
+        ) = callbacks.onImeStateChanged(active)
+    }
+
+    fun start(initialScale: Float) {
+        currentScale = initialScale
+        bindSupervisor()
+    }
+
+    fun retry() {
+        if (supervisor == null) {
+            bindSupervisor()
+        } else {
+            discover()
+        }
+    }
+
+    fun onSurfaceCreated(surface: Surface) {
+        lastSurface = surface
+    }
+
+    fun onSurfaceChanged(surface: Surface, width: Int, height: Int): Boolean {
+        val sizeChanged = width != lastWidth || height != lastHeight
+        lastSurface = surface
+        lastWidth = width
+        lastHeight = height
+        attachCurrentSurface()
+        return sizeChanged
+    }
+
+    fun onSurfaceDestroyed() {
+        val gen = activeGeneration
+        activeGeneration = -1L
+        lastSurface = null
+        if (gen >= 0L) {
+            try {
+                endpoint?.detachSurface(gen)
+            } catch (error: RemoteException) {
+                Log.w(TAG, "detachSurface failed on surfaceDestroyed", error)
+            }
+        }
+    }
+
+    fun reattachIfNeeded() {
+        if (lastSurface != null && endpoint != null && activeGeneration < 0L) {
+            attachCurrentSurface()
+        }
+    }
+
+    fun updateScale(scale: Float) {
+        currentScale = scale
+        try {
+            endpoint?.updateScale(scale)
+        } catch (error: RemoteException) {
+            Log.w(TAG, "updateScale failed", error)
+        }
+    }
+
+    inline fun send(block: (IDisplay) -> Unit) {
+        val target = endpoint ?: return
+        try {
+            block(target)
+        } catch (_: RemoteException) {
+        }
+    }
+
+    fun close() {
+        connectJob?.cancel()
+        connectJob = null
+        detachEndpoint()
+        if (supervisorBound) {
+            supervisorBound = false
+            runCatching { context.unbindService(connection) }
+        }
+    }
+
+    private fun bindSupervisor() {
+        val intent = Intent(context, SupervisorService::class.java)
+        val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
+        supervisorBound = context.bindService(intent, connection, flags)
+        if (!supervisorBound) {
+            callbacks.onUnavailable(true)
+        }
+    }
+
+    private fun discover() {
+        connectJob?.cancel()
+        callbacks.onUnavailable(false)
+        connectJob = scope.launch {
+            val found = withContext(Dispatchers.IO) { findDisplayWithRetry() }
+            if (found == null) {
+                callbacks.onUnavailable(true)
+                return@launch
+            }
+            endpoint = found
+            try {
+                found.registerListener(listener)
+                callbacks.onStateChanged(found.state())
+                callbacks.onUnavailable(false)
+                if (lastSurface != null && lastWidth > 0 && lastHeight > 0) {
+                    attachCurrentSurface()
+                }
+            } catch (error: RemoteException) {
+                Log.w(TAG, "Display endpoint disconnected during attach", error)
+                callbacks.onUnavailable(true)
+            }
+        }
+    }
+
+    private suspend fun findDisplayWithRetry(): IDisplay? {
+        val sup = supervisor ?: return null
+        val candidates = listOf("display:moby:$containerId", "display:$containerId")
+        repeat(DISCOVERY_ATTEMPTS) {
+            for (name in candidates) {
+                val worker = runCatching { sup.find(name) }.getOrNull()
+                if (worker?.endpoint != null) {
+                    return IDisplay.Stub.asInterface(worker.endpoint)
+                }
+            }
+            delay(DISCOVERY_POLL)
+        }
+        return null
+    }
+
+    private fun detachEndpoint() {
+        val current = endpoint
+        endpoint = null
+        if (current != null) {
+            runCatching { current.unregisterListener(listener) }
+            val gen = activeGeneration
+            activeGeneration = -1L
+            if (gen >= 0L) {
+                runCatching { current.detachSurface(gen) }
+            }
+        }
+    }
+
+    private fun attachCurrentSurface() {
+        val surface = lastSurface ?: return
+        val target = endpoint ?: return
+        val width = lastWidth
+        val height = lastHeight
+        if (!surface.isValid || width <= 0 || height <= 0) return
+        val gen = surfaceGeneration.incrementAndGet()
+        activeGeneration = gen
+        val refreshMhz = refreshMhzProvider()
+        val scale = currentScale
+        scope.launch(Dispatchers.IO) {
+            try {
+                target.attachSurface(surface, width, height, refreshMhz, scale, gen)
+            } catch (error: RemoteException) {
+                Log.w(TAG, "attachSurface failed", error)
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "DisplaySessionClient"
+        const val DISCOVERY_ATTEMPTS = 40
+        val DISCOVERY_POLL = 100.milliseconds
+        val surfaceGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos())
+    }
+}

@@ -1,7 +1,6 @@
 package com.github.rosetta.app
 
 import android.Manifest
-import android.app.Dialog
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -12,17 +11,26 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
-import android.view.ContextThemeWrapper
-import android.view.LayoutInflater
 import android.view.View
 import android.view.accessibility.AccessibilityManager
-import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
 import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -36,7 +44,6 @@ import androidx.lifecycle.withResumed
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
-import com.github.rosetta.app.databinding.NotificationPermissionDialogBinding
 import com.github.rosetta.arch.QueuedWork
 import com.github.rosetta.arch.SupervisorService
 import kotlin.time.Duration.Companion.seconds
@@ -55,10 +62,11 @@ import org.mozilla.geckoview.GeckoWebExecutor
 
 /** Hosts the bundled Arcane web dashboard inside a full-screen edge-to-edge GeckoView. */
 class MainActivity : ComponentActivity() {
-    private lateinit var rootContainer: FrameLayout
     private lateinit var browser: DashboardBrowser
-    private var launchScreen: DashboardLaunchView? = null
-    private var restoreScreen: DashboardRestoreView? = null
+    private var launchScreen by mutableStateOf<DashboardLaunchScreen?>(null)
+    private var restoreScreen by mutableStateOf<DashboardRestoreScreen?>(null)
+    private var showNotificationDialog by mutableStateOf(false)
+    private var pageDark by mutableStateOf(false)
     private lateinit var page: DashboardBridge.Frame
     private var snapshot: GeckoResult<Bitmap>? = null
     private var session: ArcaneBootstrap.Session? = null
@@ -70,10 +78,8 @@ class MainActivity : ComponentActivity() {
     private var posture = "flat"
     private var systemInsets = Insets.NONE
     private var separatingHinge: Rect? = null
-    private var pageDark = false
     private var suppressRestoreCapture = false
     private var notificationOffer: Job? = null
-    private var notificationPrompt: Dialog? = null
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -106,12 +112,9 @@ class MainActivity : ComponentActivity() {
         browser.view.importantForAccessibility =
             View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         browser.view.isFocusable = false
-        rootContainer = FrameLayout(this).apply {
-            setBackgroundResource(R.color.dashboard_page)
-            addView(browser.view)
-        }
-        val opening = launchScreen(fromSplash = true)
-        setContentView(rootContainer)
+
+        val opening = openLaunchScreen(fromSplash = true)
+        setContent { MainContent() }
         splash.setOnExitAnimationListener(opening::takeSystemSplash)
         observeInsets()
         observeFoldableLayout()
@@ -143,23 +146,6 @@ class MainActivity : ComponentActivity() {
         capturePage()
     }
 
-    private fun capturePage() {
-        if (suppressRestoreCapture || snapshot != null || launchScreen != null ||
-            restoreScreen != null
-        ) {
-            return
-        }
-        val appContext = applicationContext
-        val radius = SNAPSHOT_BLUR_DP * resources.displayMetrics.density
-        snapshot = browser.view.capturePixels().withHandler(QueuedWork.handler).map { picture ->
-            picture?.let { BitmapBlur.blur(appContext, it, radius) }
-        }
-    }
-
-    /**
-     * The page's surface comes back empty. If Android reclaimed the content process meanwhile, it
-     * stays empty until the page is restored, so the picture covers it until the page paints.
-     */
     override fun onStart() {
         super.onStart()
         val pending = snapshot ?: return
@@ -182,21 +168,71 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         notificationOffer?.cancel()
         notificationOffer = null
-        notificationPrompt?.dismiss()
-        notificationPrompt = null
+        showNotificationDialog = false
+        launchScreen?.dispose()
+        launchScreen = null
+        restoreScreen?.dispose()
+        restoreScreen = null
         session?.close()
         session = null
         browser.close()
         super.onDestroy()
     }
 
-    private fun launchScreen(fromSplash: Boolean): DashboardLaunchView {
+    @Composable
+    private fun MainContent() {
+        RosettaTheme {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(RosettaTheme.tokens.page)
+                    .semantics { testTagsAsResourceId = true },
+            ) {
+                AndroidView(
+                    factory = { browser.view },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                // Launch screen sits below restore screen so a failed restore fades out over it.
+                launchScreen?.Content()
+                restoreScreen?.Content()
+            }
+        }
+        browser.prompts.Content(dark = pageDark)
+        if (showNotificationDialog && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            DashboardNotificationDialog.Content(
+                dark = pageDark,
+                onAllow = {
+                    showNotificationDialog = false
+                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                },
+                onSkip = { showNotificationDialog = false },
+            )
+        }
+    }
+
+    private fun capturePage() {
+        if (suppressRestoreCapture || snapshot != null || launchScreen != null ||
+            restoreScreen != null
+        ) {
+            return
+        }
+        val appContext = applicationContext
+        val radius = SNAPSHOT_BLUR_DP * resources.displayMetrics.density
+        snapshot = browser.view.capturePixels().withHandler(QueuedWork.handler).map { picture ->
+            picture?.let { BitmapBlur.blur(appContext, it, radius) }
+        }
+    }
+
+    private fun openLaunchScreen(fromSplash: Boolean): DashboardLaunchScreen {
+        launchScreen?.dispose()
         val night = isNightMode()
-        val screen =
-            DashboardLaunchView(this, fromSplash, { updateBars(!night, !night) }, ::startBootstrap)
+        val screen = DashboardLaunchScreen(
+            this,
+            fromSplash,
+            { updateBars(!night, !night) },
+            ::startBootstrap,
+        )
         screen.setSafeArea(systemInsets, separatingHinge)
-        // Right above the page, so the cover of a restore that failed fades out over it.
-        rootContainer.addView(screen, 1)
         launchScreen = screen
         updateBack()
         return screen
@@ -207,15 +243,14 @@ class MainActivity : ComponentActivity() {
         if (launchScreen != null || restoreScreen != null) return
         notificationOffer?.cancel()
         notificationOffer = null
-        val screen = DashboardRestoreView(this, picture, page)
+        val screen = DashboardRestoreScreen(this, picture, page)
         screen.setSafeArea(systemInsets)
-        rootContainer.addView(screen)
         restoreScreen = screen
         updateBack()
     }
 
     private fun uncover() {
-        rootContainer.removeView(restoreScreen)
+        restoreScreen?.dispose()
         restoreScreen = null
         updateBack()
         offerNotificationPermission()
@@ -272,7 +307,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun prepareServices(
-        opening: DashboardLaunchView,
+        opening: DashboardLaunchScreen,
         executor: GeckoWebExecutor,
     ): ArcaneBootstrap.Session {
         val fresh = session == null
@@ -291,9 +326,11 @@ class MainActivity : ComponentActivity() {
         return current
     }
 
-    private fun handedOver(opening: DashboardLaunchView, frame: DashboardBridge.Frame) {
-        rootContainer.removeView(opening)
-        launchScreen = null
+    private fun handedOver(opening: DashboardLaunchScreen, frame: DashboardBridge.Frame) {
+        if (launchScreen === opening) {
+            opening.dispose()
+            launchScreen = null
+        }
         page = frame
         pageDark = frame.dark
         updateBack()
@@ -311,21 +348,21 @@ class MainActivity : ComponentActivity() {
 
     private fun offerNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (notificationPrompt != null || launchScreen != null || restoreScreen != null) return
+        if (showNotificationDialog || launchScreen != null || restoreScreen != null) return
         val preferences = getPreferences(MODE_PRIVATE)
         if (!shouldOfferNotificationPermission(preferences)) return
         notificationOffer?.cancel()
         notificationOffer = lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 delay(NOTIFICATION_PROMPT_DELAY)
-                if (launchScreen != null || restoreScreen != null || notificationPrompt != null) {
+                if (launchScreen != null || restoreScreen != null || showNotificationDialog) {
                     return@repeatOnLifecycle
                 }
                 if (shouldOfferNotificationPermission(preferences)) {
                     preferences.edit {
                         putBoolean(NOTIFICATION_PROMPT_SHOWN, true)
                     }
-                    showNotificationPermission(pageDark)
+                    showNotificationDialog = true
                 }
                 notificationOffer = null
                 this@launch.cancel()
@@ -338,30 +375,6 @@ class MainActivity : ComponentActivity() {
         checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED &&
             !preferences.getBoolean(NOTIFICATION_PROMPT_SHOWN, false)
-
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun showNotificationPermission(dark: Boolean) {
-        val night = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
-        val configuration = Configuration(resources.configuration).apply {
-            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
-        }
-        val context = ContextThemeWrapper(this, R.style.Theme_Rosetta).apply {
-            applyOverrideConfiguration(configuration)
-        }
-        val dialog = Dialog(context, R.style.Theme_Rosetta_NotificationPermissionDialog)
-        val views = NotificationPermissionDialogBinding.inflate(LayoutInflater.from(dialog.context))
-        dialog.setTitle(R.string.notification_permission_title)
-        dialog.setContentView(views.root)
-        dialog.setCanceledOnTouchOutside(true)
-        dialog.setOnDismissListener { notificationPrompt = null }
-        views.permissionAllow.setOnClickListener {
-            dialog.dismiss()
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        views.permissionSkip.setOnClickListener { dialog.dismiss() }
-        notificationPrompt = dialog
-        dialog.show()
-    }
 
     private fun onBackStack(value: Boolean) {
         canGoBack = value
@@ -390,7 +403,7 @@ class MainActivity : ComponentActivity() {
         browser.view.importantForAccessibility =
             View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         browser.view.isFocusable = false
-        val screen = launchScreen(fromSplash = false)
+        val screen = openLaunchScreen(fromSplash = false)
         screen.begin(R.string.status_opening_page)
         screen.failed(error)
         restoreScreen?.dismiss(::uncover)
@@ -413,7 +426,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun observeInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
+        val content = findViewById<View>(android.R.id.content)
+        ViewCompat.setOnApplyWindowInsetsListener(content) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
