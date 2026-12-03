@@ -91,9 +91,9 @@ def _resolve_sdk_cmake_bin(rctx, sdk_dir, ndk_dir, cmake_version):
 
 def _ndk_tools_repo_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
-    gradle_props_txt = _read_optional_file(rctx, ws_root, ["android/gradle.properties", "gradle.properties"])
+    gradle_props_txt = _read_optional_file(rctx, ws_root, ["android/gradle.properties"])
     if not gradle_props_txt:
-        fail("Unable to find android/gradle.properties or gradle.properties")
+        fail("Unable to find android/gradle.properties")
     props = _parse_properties(gradle_props_txt)
     ndk_version = props.get("ndkVersion")
     cmake_version = props.get("cmakeVersion")

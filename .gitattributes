@@ -4,4 +4,4 @@
 # 设计素材(角色设定图、头像、肖像与启动页静帧)
 /docs/design/*.png filter=lfs diff=lfs merge=lfs -text
 # 角色启动页的动画底图
-/app/src/main/res/drawable-v31/mascot_splash_vector.xml filter=lfs diff=lfs merge=lfs -text
+/android/app/src/main/res/drawable-v31/mascot_splash_vector.xml filter=lfs diff=lfs merge=lfs -text

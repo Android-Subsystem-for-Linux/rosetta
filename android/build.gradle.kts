@@ -29,7 +29,7 @@ fun registerNativeBundle(
 ) = tasks.register<BazelBundleTask>(taskName) {
     group = "build"
     description = "Sync the Bazel $variant native bundle into Gradle."
-    BazelBundleTask.configure(this, project, rootDir)
+    BazelBundleTask.configure(this, project, rootDir.parentFile)
     bazelConfig.set(config)
     targets.addAll(*bundleTargets)
     outputDirectory.set(layout.buildDirectory.dir("native-bundle/$variant"))
@@ -60,9 +60,10 @@ configurations.consumable("bazelNativeBundleRelease") {
     outgoing.artifact(syncNativeBundleRelease.flatMap { it.outputDirectory })
 }
 
+val editorConfig = rootDir.parentFile.resolve(".editorconfig")
 val kotlinSources = fileTree(rootDir) {
     include("*.gradle.kts", "**/build.gradle.kts", "**/settings.gradle.kts", "**/src/**/*.kt")
-    exclude("3rdparty/**", ".*/**", "bazel-*/**", "**/build/**", "**/target/**")
+    exclude(".*/**", "**/build/**")
 }
 
 tasks.register<JavaExec>("ktlintCheck") {
@@ -70,8 +71,13 @@ tasks.register<JavaExec>("ktlintCheck") {
     description = "Lint handwritten Kotlin and Gradle scripts."
     classpath = ktlint
     mainClass.set("com.pinterest.ktlint.Main")
-    inputs.files(providers.provider { kotlinSources.files }, file(".editorconfig"))
-    doFirst { args(kotlinSources.files.sorted().map { it.absolutePath }) }
+    inputs.files(providers.provider { kotlinSources.files }, editorConfig)
+    doFirst {
+        args(
+            listOf("--editorconfig=${editorConfig.absolutePath}") +
+                kotlinSources.files.sorted().map { it.absolutePath },
+        )
+    }
 }
 
 tasks.register<JavaExec>("ktlintFormat") {
@@ -79,7 +85,12 @@ tasks.register<JavaExec>("ktlintFormat") {
     description = "Format handwritten Kotlin and Gradle scripts."
     classpath = ktlint
     mainClass.set("com.pinterest.ktlint.Main")
-    doFirst { args(listOf("--format") + kotlinSources.files.sorted().map { it.absolutePath }) }
+    doFirst {
+        args(
+            listOf("--editorconfig=${editorConfig.absolutePath}", "--format") +
+                kotlinSources.files.sorted().map { it.absolutePath },
+        )
+    }
 }
 
 tasks.register("qualityFormat") {

@@ -66,7 +66,7 @@ dependencies {
     androidTestImplementation(variantOf(libs.jna) { artifactType("aar") })
 }
 
-val repository = rootProject.layout.projectDirectory
+val repository = rootProject.layout.projectDirectory.dir("..")
 
 androidComponents.onVariants { variant ->
     val name = variant.name.replaceFirstChar { it.uppercaseChar() }

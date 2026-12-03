@@ -14,4 +14,4 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "toolchains"
+rootProject.name = "build-logic"

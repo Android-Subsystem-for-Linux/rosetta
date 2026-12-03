@@ -4,6 +4,8 @@
 *.iml
 local.properties
 .tools/
+.buildcache/
+.bazelrc.user
 
 # 构建输出：Gradle、Kotlin daemon、AGP 原生构建、Cargo、Bazel
 .gradle/
@@ -13,9 +15,5 @@ build/
 target/
 /bazel-*
 
-# winsys 的 X11 测试在 crate 目录运行，崩溃时留下 core 转储。
-/winsys/core
-/winsys/core.[0-9]*
-
 # TypeScript 依赖由 pnpm 安装，不入库。
-devtools/node_modules/
+host/devtools/node_modules/

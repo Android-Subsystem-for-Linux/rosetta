@@ -3,7 +3,7 @@ import java.io.File
 
 pluginManagement {
     // 约定插件与 Bazel 产物桥接任务。
-    includeBuild("toolchains")
+    includeBuild("build-logic")
     repositories {
         google {
             content {
@@ -77,7 +77,7 @@ fun parseStrictBoolean(name: String, raw: String): Boolean = when (raw.trim().lo
 
 val bazelRcCache = parseBazelRcCache(
     File(System.getProperty("user.home"), ".bazelrc"),
-    settingsDir.resolve(".bazelrc.user"),
+    settingsDir.parentFile.resolve(".bazelrc.user"),
 )
 val explicitRemoteCache = providers.gradleProperty("bazel.remoteCache").orNull?.trim()
     ?.ifEmpty { null }
