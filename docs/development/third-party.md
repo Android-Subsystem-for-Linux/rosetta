@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [构建](building.md) · [gVisor 分支](../gvisor/fork.md) · [moby、buildkit、platforms、sys 与 arcane 分支](../engine/fork.md)
 
-**第三方依赖按性质分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `cosmocc`、`:sysroot` 的 Debian ARM64 glibc、`:core` 的 `tini` 静态 ARM64 二进制、NDK）由 Gradle 固定版本与 SHA-256 缓存；打过补丁的组织 fork（`rosetta` 分支）以及包管理器未收录或滞后的完整上游源码树/构建脚本放在 `3rdparty/` 子模块。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定。
+**第三方依赖按性质分三层管理：未经过 fork 的 C/C++ 库优先经仓库统一的 vcpkg（Manifest 模式 + 固定 `builtin-baseline` + Gradle 自包含引导）集成；预编译二进制工具链与客体运行库包（如 `bazel`、`zig`、`cosmocc`、`:sysroot` 的 Debian ARM64 glibc、`:winsys` 的 Debian ARM64 sysroot 与 `libc++1-18` 运行库、`:core` 的 `tini` 静态 ARM64 二进制、NDK）由 Gradle 固定版本与 SHA-256 缓存；打过补丁的组织 fork（`rosetta` 分支）以及包管理器未收录或滞后的完整上游源码树/构建脚本放在 `3rdparty/` 子模块。** Maven、Go、Cargo、pnpm 与 Bazel 模块由各自的锁文件固定。
 
 Android 输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)。Cargo 的 `rev` 固定 Rust 包和 oboe-sys 的提交，oboe-sys 的 gitlink 固定 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)。升级 Oboe 时，从同一 NDK 与新头文件重新生成四种 Android ABI 的绑定，再验证回调并发、格式协商与设备关闭。
 
@@ -21,7 +21,7 @@ Android 输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-
 
 ## vcpkg（未 fork 的 C/C++ 库）
 
-根任务 `:prepareVcpkg` 按固定 commit（声明于 `gradle/libs.versions.toml`）与 SHA-256 缓存 vcpkg 注册表归档，并调用归档自带的官方 `bootstrap-vcpkg` 脚本按其上游内置的 `vcpkg-tool-metadata.txt` 校验并缓存 `vcpkg` 可执行文件（可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 triplets（`x64-cosmo`、`arm64-cosmo`、`arm64-android-api26`）、工具链与 overlay ports（`cmake/vcpkg/ports/pulseaudio`、`cmake/vcpkg/ports/quickjs-ng`）位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
+根任务 `:prepareVcpkg` 按固定 commit（声明于 `gradle/libs.versions.toml`）与 SHA-256 缓存 vcpkg 注册表归档，并调用归档自带的官方 `bootstrap-vcpkg` 脚本按其上游内置的 `vcpkg-tool-metadata.txt` 校验并缓存 `vcpkg` 可执行文件（可通过 `local.properties` 的 `vcpkg.root` 覆盖）。共享的 triplets（`x64-cosmo`、`arm64-cosmo`、`arm64-android-api26`、`arm64-linux-gnu`）、工具链与 overlay ports（`cmake/vcpkg/ports/pulseaudio`、`cmake/vcpkg/ports/quickjs-ng`）位于 `cmake/vcpkg/`，二进制缓存位于 `${GRADLE_USER_HOME}/caches/rosetta-vcpkg/archives`。
 
 `audiosys` 通过 `cmake/vcpkg/ports/pulseaudio/` overlay port 构建嵌入式 PulseAudio 17.0 服务端核心与 Native Protocol 库：上游 vcpkg 端口仅构建桌面客户端并排除 Android，本仓库的 overlay port 在固定 `v17.0` 归档上禁用 NLS（移除 `gettext-libintl`/`libiconv`）和动态模块加载（移除 `libltdl` 与全部 GNU Autotools 宿主依赖）、嵌入 Bionic API 26–32 兼容层、通过 vcpkg 自带的 `vcpkg-tool-meson` 与宿主 `pkgconf` 端口构建并自动命中二进制缓存。
 

@@ -90,11 +90,15 @@ android.sourceSets.getByName("main").assets.setSrcDirs(emptyList<File>())
 val stageDisplayAssets = tasks.register<ModuleRuntimeAssets>("stageDisplayAssets") {
     group = "build"
     description = "Stage guest display/graphics assets and generate mnt/manifests/graphics.json."
+    dependsOn(winsysGuestOut)
     sourceAssets.set(layout.projectDirectory.dir("src/main/assets"))
-    val candidate = winsysGuestOut.flatMap { config ->
-        config.elements.map { elements -> elements.single().asFile }
-    }
-    bundleDirectory.fileProvider(candidate.map { dir -> dir.takeIf { it.isDirectory } })
+    bundleDirectory.set(
+        layout.dir(
+            winsysGuestOut.flatMap { config ->
+                config.elements.map { elements -> elements.single().asFile }
+            },
+        ),
+    )
     bundleSubdir.set("graphics")
     manifestName.set("graphics")
     outputDirectory.set(layout.buildDirectory.dir("generated/displayRuntimeAssets"))

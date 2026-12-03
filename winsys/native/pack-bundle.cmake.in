@@ -4,30 +4,29 @@ set(SRC_DIR "@CMAKE_CURRENT_SOURCE_DIR@")
 set(BIN_DIR "@CMAKE_BINARY_DIR@")
 set(THIRD_PARTY "@winsys_third_party@")
 set(C_COMPILER "@CMAKE_C_COMPILER@")
-set(CXX_COMPILER "@CMAKE_CXX_COMPILER@")
+set(LLD_BIN "@WINSYS_LLD_BIN@")
+set(STRIP_BIN "@WINSYS_STRIP_BIN@")
+set(READELF_BIN "@WINSYS_READELF_BIN@")
+set(NM_BIN "@WINSYS_NM_BIN@")
+set(GUEST_SYSROOT "@WINSYS_GUEST_SYSROOT@")
 set(BUNDLE_DIR "@winsys_bundle_dir@")
-
-find_program(STRIP_BIN NAMES llvm-strip-18 llvm-strip strip REQUIRED)
-find_program(PATCHELF_BIN NAMES patchelf REQUIRED)
 
 file(REMOVE_RECURSE "${BUNDLE_DIR}")
 file(MAKE_DIRECTORY "${BUNDLE_DIR}/lib/winsys" "${BUNDLE_DIR}/share/winsys" "${BUNDLE_DIR}/licenses")
 
-function(copy_and_strip src dst rpath)
+function(copy_and_strip src dst)
     if(NOT EXISTS "${src}")
         message(FATAL_ERROR "Missing guest graphics binary: ${src}")
     endif()
     file(COPY_FILE "${src}" "${dst}")
     file(CHMOD "${dst}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
     execute_process(COMMAND "${STRIP_BIN}" --strip-unneeded "${dst}" COMMAND_ERROR_IS_FATAL ANY)
-    if(NOT rpath STREQUAL "")
-        execute_process(COMMAND "${PATCHELF_BIN}" --force-rpath --set-rpath "${rpath}" "${dst}" COMMAND_ERROR_IS_FATAL ANY)
-    endif()
 endfunction()
 
 function(make_alias_dso dst target_dir target_lib rpath soname)
     execute_process(
-        COMMAND "${C_COMPILER}" -shared -nostdlib -fuse-ld=lld
+        COMMAND "${C_COMPILER}" --target=aarch64-unknown-linux-gnu "--sysroot=${GUEST_SYSROOT}"
+            -shared -nostdlib -fuse-ld=lld "--ld-path=${LLD_BIN}"
             "-Wl,--no-as-needed" "-Wl,--disable-new-dtags"
             "-Wl,-rpath,${rpath}" "-Wl,-soname,${soname}"
             "-L${target_dir}" "-l:${target_lib}"
@@ -38,45 +37,54 @@ function(make_alias_dso dst target_dir target_lib rpath soname)
     file(CHMOD "${dst}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endfunction()
 
-function(find_cxx_runtime soname out_var)
+function(verify_elf_common elf_path expected_rpath)
     execute_process(
-        COMMAND "${CXX_COMPILER}" -stdlib=libc++ "-print-file-name=${soname}"
-        OUTPUT_VARIABLE found
-        OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND "${READELF_BIN}" -h "${elf_path}"
+        OUTPUT_VARIABLE hdr
         COMMAND_ERROR_IS_FATAL ANY
     )
-    if(NOT EXISTS "${found}")
-        foreach(candidate IN ITEMS
-            "/usr/lib/llvm-18/lib/${soname}.0"
-            "/usr/lib/llvm-18/lib/${soname}"
-            "/usr/lib/aarch64-linux-gnu/${soname}")
-            if(EXISTS "${candidate}")
-                set(found "${candidate}")
-                break()
-            endif()
-        endforeach()
+    if(NOT hdr MATCHES "ELF64" OR NOT hdr MATCHES "AArch64")
+        message(FATAL_ERROR "${elf_path} is not an AArch64 ELF64 binary")
     endif()
-    if(NOT EXISTS "${found}")
-        message(FATAL_ERROR "Could not locate C++ runtime library ${soname}")
+
+    execute_process(
+        COMMAND "${READELF_BIN}" -d "${elf_path}"
+        OUTPUT_VARIABLE dyn
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    if(dyn MATCHES "\\(RUNPATH\\)")
+        message(FATAL_ERROR "${elf_path} unexpectedly uses DT_RUNPATH instead of DT_RPATH:\n${dyn}")
     endif()
-    file(REAL_PATH "${found}" resolved)
-    set(${out_var} "${resolved}" PARENT_SCOPE)
+    if(NOT expected_rpath STREQUAL "")
+        if(NOT dyn MATCHES "\\(RPATH\\)[^\n]*\\[${expected_rpath}\\]")
+            message(FATAL_ERROR "${elf_path} missing expected DT_RPATH matching [${expected_rpath}]:\n${dyn}")
+        endif()
+    endif()
+
+    execute_process(
+        COMMAND "${READELF_BIN}" --version-info "${elf_path}"
+        OUTPUT_VARIABLE ver
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    string(REGEX MATCHALL "GLIBC_2\\.([0-9]+)" glibc_tags "${ver}")
+    foreach(tag IN LISTS glibc_tags)
+        string(REGEX REPLACE "^GLIBC_2\\.([0-9]+)$" "\\1" minor "${tag}")
+        if(minor GREATER 38)
+            message(FATAL_ERROR "${elf_path} requires unsupported glibc symbol version ${tag} (> GLIBC_2.38)")
+        endif()
+    endforeach()
 endfunction()
 
 # Core guest libraries (1 file per real library, zero symlinks for APK STORED assets).
-# MobileGlues places $ORIGIN/winsys ahead of $ORIGIN in DT_RPATH so its own dlopen("libEGL.so")
-# resolves to our private Wayland EGL platform rather than the application-facing libEGL.
-copy_and_strip("${BIN_DIR}/lib/libmobileglues.so" "${BUNDLE_DIR}/lib/libmobileglues.so" "\$ORIGIN/winsys:\$ORIGIN")
-if(EXISTS "${BIN_DIR}/wlroots-rosetta/libwlroots-rosetta.so")
-    copy_and_strip("${BIN_DIR}/wlroots-rosetta/libwlroots-rosetta.so" "${BUNDLE_DIR}/lib/libwlroots-rosetta.so" "")
-endif()
+copy_and_strip("${BIN_DIR}/lib/libmobileglues.so" "${BUNDLE_DIR}/lib/libmobileglues.so")
+copy_and_strip("${BIN_DIR}/lib/libwlroots-rosetta.so" "${BUNDLE_DIR}/lib/libwlroots-rosetta.so")
 
 foreach(rt IN ITEMS libc++.so.1 libc++abi.so.1 libunwind.so.1)
-    find_cxx_runtime("${rt}" rt_path)
-    copy_and_strip("${rt_path}" "${BUNDLE_DIR}/lib/${rt}" "\$ORIGIN")
+    set(rt_path "${GUEST_SYSROOT}/usr/lib/llvm-18/lib/${rt}.0")
+    copy_and_strip("${rt_path}" "${BUNDLE_DIR}/lib/${rt}")
 endforeach()
 
-foreach(priv IN ITEMS
+set(private_libs
     libwinsys-platform.so
     libwinsys-window.so
     libEGL_emulation.so
@@ -85,10 +93,10 @@ foreach(priv IN ITEMS
     libGLESv1_enc.so
     libGLESv2_enc.so
     libOpenglCodecCommon.so
-    libOpenglSystemCommon.so)
-    if(EXISTS "${BIN_DIR}/lib/winsys/${priv}")
-        copy_and_strip("${BIN_DIR}/lib/winsys/${priv}" "${BUNDLE_DIR}/lib/winsys/${priv}" "\$ORIGIN:\$ORIGIN/..")
-    endif()
+    libOpenglSystemCommon.so
+)
+foreach(priv IN LISTS private_libs)
+    copy_and_strip("${BIN_DIR}/lib/winsys/${priv}" "${BUNDLE_DIR}/lib/winsys/${priv}")
 endforeach()
 
 # Tiny (~2 KB) ELF forwarding DSOs replace Unix symlinks so APK assets stay zero-duplication.
@@ -109,6 +117,58 @@ foreach(alias IN ITEMS libGLESv3_CM.so libGLESv3_CM.so.19)
     make_alias_dso("${BUNDLE_DIR}/lib/winsys/${alias}" "${BUNDLE_DIR}/lib/winsys" "libGLESv2_emulation.so" "\$ORIGIN" "${alias}")
 endforeach()
 
+# Verify ELF architecture, DT_RPATH (no DT_RUNPATH), glibc ceiling, and wlroots-rosetta exports.
+verify_elf_common("${BUNDLE_DIR}/lib/libmobileglues.so" "\\$ORIGIN/winsys:\\$ORIGIN")
+verify_elf_common("${BUNDLE_DIR}/lib/libwlroots-rosetta.so" "")
+foreach(rt IN ITEMS libc++.so.1 libc++abi.so.1 libunwind.so.1)
+    verify_elf_common("${BUNDLE_DIR}/lib/${rt}" "")
+endforeach()
+foreach(priv IN LISTS private_libs)
+    verify_elf_common("${BUNDLE_DIR}/lib/winsys/${priv}" ".*\\$ORIGIN:\\$ORIGIN/\\.\\..*")
+endforeach()
+foreach(alias IN ITEMS libGL.so libGL.so.1 libOpenGL.so libOpenGL.so.0 libEGL.so.1)
+    verify_elf_common("${BUNDLE_DIR}/lib/${alias}" "\\$ORIGIN/winsys:\\$ORIGIN")
+endforeach()
+foreach(alias IN ITEMS libGLESv2.so libGLESv2.so.2)
+    verify_elf_common("${BUNDLE_DIR}/lib/${alias}" "\\$ORIGIN/winsys")
+endforeach()
+foreach(alias IN ITEMS libEGL.so libEGL.so.1 libEGL.so.19 libGLESv3_CM.so libGLESv3_CM.so.19)
+    verify_elf_common("${BUNDLE_DIR}/lib/winsys/${alias}" "\\$ORIGIN")
+endforeach()
+
+execute_process(
+    COMMAND "${READELF_BIN}" -d "${BUNDLE_DIR}/lib/libwlroots-rosetta.so"
+    OUTPUT_VARIABLE wlr_dyn
+    COMMAND_ERROR_IS_FATAL ANY
+)
+foreach(forbidden IN ITEMS libEGL libGLESv2 libprotobuf-c "libc\\+\\+")
+    if(wlr_dyn MATCHES "\\(NEEDED\\)[^\n]*${forbidden}")
+        message(FATAL_ERROR "libwlroots-rosetta.so must not depend on ${forbidden}:\n${wlr_dyn}")
+    endif()
+endforeach()
+
+execute_process(
+    COMMAND "${NM_BIN}" --defined-only --dynamic --format=just-symbols "${BUNDLE_DIR}/lib/libwlroots-rosetta.so"
+    OUTPUT_VARIABLE wlr_syms_raw
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY
+)
+string(REPLACE "\n" ";" wlr_syms "${wlr_syms_raw}")
+list(SORT wlr_syms)
+set(expected_wlr_syms
+    wlr_allocator_autocreate
+    wlr_backend_autocreate
+    wlr_pointer_constraint_v1_send_activated
+    wlr_pointer_constraint_v1_send_deactivated
+    wlr_renderer_autocreate
+    wlr_renderer_init_wl_display
+    wlr_seat_create
+)
+if(NOT wlr_syms STREQUAL expected_wlr_syms)
+    message(FATAL_ERROR
+        "libwlroots-rosetta.so exported symbols mismatch.\nExpected: ${expected_wlr_syms}\nActual:   ${wlr_syms}")
+endif()
+
 file(COPY_FILE "${SRC_DIR}/config.json" "${BUNDLE_DIR}/share/winsys/config.json")
 file(COPY_FILE "${SRC_DIR}/protocol/rosetta-gfxstream-unstable-v1.xml" "${BUNDLE_DIR}/share/winsys/rosetta-gfxstream-unstable-v1.xml")
 
@@ -119,6 +179,7 @@ file(COPY_FILE "${THIRD_PARTY}/mobileglues/MobileGlues-cpp/3rdparty/glslang/LICE
 file(COPY_FILE "${THIRD_PARTY}/mobileglues/MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE" "${BUNDLE_DIR}/licenses/SPIRV-Cross-LICENSE.txt")
 file(COPY_FILE "${THIRD_PARTY}/mobileglues/MobileGlues-cpp/3rdparty/xxhash/LICENSE" "${BUNDLE_DIR}/licenses/xxhash-LICENSE.txt")
 file(COPY_FILE "${THIRD_PARTY}/mobileglues/MobileGlues-cpp/include/ska/LICENSE" "${BUNDLE_DIR}/licenses/flat-hash-map-LICENSE.txt")
+file(COPY_FILE "${GUEST_SYSROOT}/usr/share/doc/libc++1-18/copyright" "${BUNDLE_DIR}/licenses/llvm-libcxx-LICENSE.txt")
 
 file(GLOB_RECURSE all_files RELATIVE "${BUNDLE_DIR}" "${BUNDLE_DIR}/*")
 list(SORT all_files)

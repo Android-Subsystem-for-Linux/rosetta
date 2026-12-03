@@ -1,0 +1,32 @@
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_SYSROOT "@WINSYS_GUEST_SYSROOT@")
+
+set(CMAKE_C_COMPILER "@WINSYS_LLVM_BIN@/clang")
+set(CMAKE_CXX_COMPILER "@WINSYS_LLVM_BIN@/clang++")
+set(CMAKE_AR "@WINSYS_LLVM_BIN@/llvm-ar")
+set(CMAKE_RANLIB "@WINSYS_LLVM_BIN@/llvm-ranlib")
+set(CMAKE_NM "@WINSYS_LLVM_BIN@/llvm-nm")
+set(CMAKE_STRIP "@WINSYS_LLVM_BIN@/llvm-strip")
+set(CMAKE_OBJCOPY "@WINSYS_LLVM_BIN@/llvm-objcopy")
+set(CMAKE_OBJDUMP "@WINSYS_LLVM_BIN@/llvm-objdump")
+set(CMAKE_LINKER "@WINSYS_LLVM_BIN@/ld.lld")
+
+set(CMAKE_C_COMPILER_TARGET aarch64-unknown-linux-gnu)
+set(CMAKE_CXX_COMPILER_TARGET aarch64-unknown-linux-gnu)
+set(CMAKE_ASM_COMPILER_TARGET aarch64-unknown-linux-gnu)
+
+set(_winsys_cxx_flags "-nostdinc++ -isystem \"@WINSYS_GUEST_SYSROOT@/usr/lib/llvm-18/include/c++/v1\"")
+set(_winsys_link_flags "-fuse-ld=lld --ld-path=\"@WINSYS_LLVM_BIN@/ld.lld\" -L\"@WINSYS_GUEST_SYSROOT@/usr/lib/llvm-18/lib\" -Wl,-rpath-link,\"@WINSYS_GUEST_SYSROOT@/usr/lib/llvm-18/lib\" -Wl,-rpath-link,\"@WINSYS_GUEST_SYSROOT@/usr/lib/aarch64-linux-gnu\"")
+
+set(CMAKE_CXX_FLAGS_INIT "${_winsys_cxx_flags}")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "${_winsys_link_flags}")
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "${_winsys_link_flags}")
+set(CMAKE_MODULE_LINKER_FLAGS_INIT "${_winsys_link_flags}")
+set(CMAKE_CXX_STANDARD_LIBRARIES "-nostdlib++ -lc++ -lc++abi -lunwind" CACHE STRING "" FORCE)
+
+set(CMAKE_FIND_ROOT_PATH "@WINSYS_GUEST_SYSROOT@")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)

@@ -4,6 +4,7 @@ import groovy.json.JsonOutput
 import java.io.File
 import javax.inject.Inject
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.file.FileSystemOperations
@@ -13,15 +14,14 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
-import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 
 /**
- * Stages an optional module's guest resources under `mnt/files/` together with an optional
- * prebuilt payload directory, and writes its execute-bit manifest under `mnt/manifests/<name>.json`.
+ * Stages a module's guest resources under `mnt/files/` together with a required built payload
+ * directory, and writes its execute-bit manifest under `mnt/manifests/<name>.json`.
  */
 abstract class ModuleRuntimeAssets : DefaultTask() {
     @get:Internal
@@ -31,7 +31,6 @@ abstract class ModuleRuntimeAssets : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     val sourceFiles: FileTree get() = sourceAssets.asFileTree
 
-    @get:Optional
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val bundleDirectory: DirectoryProperty
@@ -55,25 +54,19 @@ abstract class ModuleRuntimeAssets : DefaultTask() {
     val executableFiles: List<String>
         get() {
             val fromSource = collectExecutables(sourceAssets.dir("mnt/files").get().asFile, "")
-            val bundle = bundleDirectory.orNull?.asFile
-            val fromBundle = if (bundle != null && bundle.isDirectory) {
-                collectExecutables(bundle, bundleSubdir.get().trim('/'))
-            } else {
-                emptyList()
-            }
+            val bundle = requireBundleDirectory()
+            val fromBundle = collectExecutables(bundle, bundleSubdir.get().trim('/'))
             return (fromSource + fromBundle).distinct().sorted()
         }
 
     @TaskAction
     fun stage() {
         val output = outputDirectory.get().asFile
-        val bundle = bundleDirectory.orNull?.asFile
+        val bundle = requireBundleDirectory()
         val subdir = bundleSubdir.get().trim('/')
         fileOperations.sync {
             from(sourceAssets)
-            if (bundle != null && bundle.isDirectory) {
-                from(bundle) { into("mnt/files/$subdir") }
-            }
+            from(bundle) { into("mnt/files/$subdir") }
             into(output)
             duplicatesStrategy = DuplicatesStrategy.FAIL
         }
@@ -82,6 +75,17 @@ abstract class ModuleRuntimeAssets : DefaultTask() {
         manifest.writeText(
             JsonOutput.prettyPrint(JsonOutput.toJson(executableTree(executableFiles))) + "\n",
         )
+    }
+
+    private fun requireBundleDirectory(): File {
+        val bundle = bundleDirectory.get().asFile
+        val hasFiles = bundle.isDirectory && bundle.walkTopDown().any { it.isFile }
+        if (!hasFiles) {
+            throw GradleException(
+                "Missing or empty runtime asset bundle for ${manifestName.get()}: ${bundle.path}",
+            )
+        }
+        return bundle
     }
 
     private fun collectExecutables(root: File, prefix: String): List<String> {

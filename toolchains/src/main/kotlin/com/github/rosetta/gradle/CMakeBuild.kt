@@ -53,6 +53,10 @@ abstract class CMakeBuild : DefaultTask() {
     @get:Input
     abstract val rust: Property<Boolean>
 
+    /** Adds the toolchain's pinned Bazel binary to PATH and passes `-DBAZEL=...`. */
+    @get:Input
+    abstract val bazel: Property<Boolean>
+
     /** Optional `prepareVcpkg` stamp file; enables vcpkg manifest mode when non-empty. */
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.NONE)
@@ -100,6 +104,7 @@ abstract class CMakeBuild : DefaultTask() {
         android.convention(false)
         zig.convention(false)
         rust.convention(false)
+        bazel.convention(false)
         fresh.convention(false)
     }
 
@@ -117,6 +122,10 @@ abstract class CMakeBuild : DefaultTask() {
             extraDirs += File(tools.cargo).parent
             env["LIBCLANG_PATH"] = tools.ndkLibClangDir.absolutePath
         }
+        val bazelBinary = if (bazel.get()) File(tools.bazel) else null
+        if (bazelBinary != null) {
+            extraDirs += bazelBinary.parent
+        }
 
         cosmoccStamp.orNull?.asFile?.let { stamp ->
             env["COSMOCC_DIR"] = PrepareCosmocc.resolveRootFromStamp(stamp).absolutePath
@@ -130,7 +139,7 @@ abstract class CMakeBuild : DefaultTask() {
             // Python 3.11+ ahead of PATH so vcpkg-tool-meson needs no host Python install.
             tools.ndkPythonBin?.let { extraDirs.add(0, it.absolutePath) }
         }
-        val configure = buildConfigureArgs(tools, build, vcpkgRoot, env)
+        val configure = buildConfigureArgs(tools, build, vcpkgRoot, bazelBinary, env)
         val path = tools.pathWith(extraDirs)
         cmake(tools, path, env, configure)
         cmake(
@@ -145,11 +154,15 @@ abstract class CMakeBuild : DefaultTask() {
         tools: Toolchain,
         build: File,
         vcpkgRoot: File?,
+        bazelBinary: File?,
         env: MutableMap<String, String>,
     ): List<String> = buildList {
         val ndkToolchain = tools.ndk.resolve("build/cmake/android.toolchain.cmake")
         addAll(listOf("-S", sourceDirectory.get().asFile.path, "-B", build.path, "-G", "Ninja"))
         add("-DCMAKE_MAKE_PROGRAM=${tools.ninja}")
+        if (bazelBinary != null && !definitions.get().containsKey("BAZEL")) {
+            add("-DBAZEL=${bazelBinary.absolutePath}")
+        }
 
         if (vcpkgRoot != null) {
             tools.vcpkgDownloads.mkdirs()
@@ -171,7 +184,9 @@ abstract class CMakeBuild : DefaultTask() {
             } else {
                 vcpkgTriplet.orNull?.let { add("-DVCPKG_TARGET_TRIPLET=$it") }
                 toolchainFile.orNull?.let {
-                    add("-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=${it.asFile.absolutePath}")
+                    val path = it.asFile.absolutePath
+                    env["ROSETTA_VCPKG_CHAINLOAD_TOOLCHAIN"] = path
+                    add("-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$path")
                 }
             }
             vcpkgOverlayTriplets.orNull?.let {

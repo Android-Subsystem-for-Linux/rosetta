@@ -35,6 +35,14 @@ dependencyResolutionManagement {
             metadataSources { artifact() }
             content { includeGroup("debian") }
         }
+        // winsys 客体 ARM64 交叉编译 sysroot 与官方预编译 libc++ 18 运行库（glibc 2.37、wlroots 0.17.1 ABI），
+        // 版本与 SHA-256 固定在 winsys/build.gradle.kts。
+        ivy("https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/") {
+            name = "debianWinsysSnapshot"
+            patternLayout { artifact("[classifier]/[module]/[artifact]_[revision]_arm64.[ext]") }
+            metadataSources { artifact() }
+            content { includeGroup("debian-winsys") }
+        }
         // Cosmopolitan 预编译 APE 交叉工具链，版本与 SHA-256 固定在 devtools/build.gradle.kts。
         ivy("https://github.com/jart/cosmopolitan/releases/download/") {
             name = "cosmopolitanReleases"

@@ -13,21 +13,23 @@
 | Android SDK / NDK | 以 [gradle.properties](../../gradle.properties) 为准 | `androidCompileSdk`（含 `androidCompileSdkMinor`，GeckoView 要求 37.2）、`androidTargetSdk`、`androidMinSdk` 与 `ndkVersion` 是统一来源 |
 | Go | [core/go.mod](../../core/go.mod) 固定（≥ `1.27.4`） | 构建自动编译 gomobile 与协议工具；按 `local.properties` 的 `go.bin`、本机 PATH/登录 shell（满足版本要求时）依次发现，缺失或版本不足时由工具链按宿主平台自动下载固定归档并校验 SHA-256 缓存 |
 | Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置先取 `local.properties` 的 `cargo.bin`，缺失时按 PATH/登录 shell 发现 |
-| libclang | 随已固定 Android NDK 提供 | `Toolchain` 自动导出 NDK 内置 `libclang` 为 `LIBCLANG_PATH`（供 `bindgen` 读取 Box64 与 PulseAudio 头文件），零额外安装 |
+| libclang | 随已固定 Android NDK 提供 | `Toolchain` 自动导出 NDK 内置 `libclang` 为 `LIBCLANG_PATH`（供 `bindgen` 读取 Box64、PulseAudio、`winsys-window` 与 `wlroots-rosetta` 头文件），零额外安装 |
 | CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 `:audiosys`、`:devtools`、`:xta64`、`:winsys` 与 `./gradlew device` 的 PATH |
+| Bazel | `8.4.2` | `:winsys` 用它构建 `3rdparty/gfxstream` 宿主/客体库并通过 `toolchains_llvm` 对接 NDK 内置 LLVM 交叉工具链；优先使用 `local.properties` 的 `bazel.bin` 或本机 `8.4.2`，否则自动下载官方二进制并校验 SHA-256 缓存 |
 | vcpkg / cosmocc | Gradle 固定版本与 SHA-256 自动缓存 | `:prepareVcpkg` 缓存 vcpkg 注册表并经官方 `bootstrap-vcpkg` 引导 `vcpkg` 可执行文件，`:devtools:prepareCosmocc` 引导 Cosmopolitan Libc 工具链（构建单一双架构 Fat APE `devtools`）；无需手工安装，亦可在 `local.properties` 用 `vcpkg.root`、`cosmocc.dir` 指向本机目录 |
 | clang-format | 随已固定 Android NDK 提供 | `:devtools:clangFormatCheck` 与 `:devtools:clangFormat` 直接调用 NDK 内置 `clang-format`，零额外安装 |
 | Zig | `0.16.0` | Rust 经 Zig 的 clang 驱动链接 guest 程序；`xta64-build` 在链接后就地写入 `PT_INTERP` 与 `DT_RPATH`，不再依赖宿主 `patchelf`。优先使用 `local.properties` 的 `zig.bin` 或本机同版本 `zig`，否则由工具链按宿主平台自动下载并校验 SHA-256 缓存 |
 | Node.js / npx | ≥ 26（自动引导 `26.14.0` LTS） | `:app:buildArcaneImage` 与 `:devtools:pnpmInstall` 统一通过 `PnpmExec`（固定 `pnpm@12.22.0`）按锁文件安装依赖，`:devtools` 由 `NodeExec` 驱动 `esbuild` 与 `tsc`；优先使用 `local.properties` 的 `node.bin`/`npx.bin` 或本机 ≥ 26 的 `node`，否则由工具链按宿主平台自动下载并校验 SHA-256 缓存 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane 镜像不依赖宿主 Docker） |
 
-本机工具位置覆盖可与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径（`go`、`node`、`zig` 缺失或版本不满足时会自动下载缓存，无需手工填写）：
+本机工具位置覆盖可与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径（`go`、`node`、`zig`、`bazel` 缺失或版本不满足时会自动下载缓存，无需手工填写）：
 
 ```properties
 go.bin=/opt/homebrew/bin/go
 cargo.bin=/Users/<user>/.cargo/bin/cargo
 zig.bin=/opt/homebrew/bin/zig
 node.bin=/opt/homebrew/bin/node
+bazel.bin=/opt/homebrew/bin/bazel
 ```
 
 缺省时构建按 PATH、登录 shell 依次自动发现。从 Finder 启动的 IDE 与它拉起的 daemon 继承 launchd 的最小 PATH，看不到 Homebrew 与 rustup 的目录，这时声明是唯一可靠来源。
@@ -63,7 +65,7 @@ git lfs pull
 
 ## 构建脚本的组织
 
-每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:arch`、`:proto`、`:shim`（`:annotations` 与 `:ksp` 服务 `:arch`），`:app` → `:audiosys` → `:arch`，`:app` → `:displaysys` → `:arch`、`:proto`（以及可选的 `:winsys` 客体图形包），`:app` → `:devtools` → `:core`，`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主 CLI 由 `:devtools` 自己打包为 `assets/host/devtools`。`:winsys` 负责 Android 宿主 `libgfxstream_backend` 与 Linux ARM64 客体图形包（`winsys-guest-bundle`）。
+每个组件是一个 Gradle 项目，跨项目只经声明的产物依赖：`:app` → `:core` → `:arch`、`:proto`、`:shim`（`:annotations` 与 `:ksp` 服务 `:arch`），`:app` → `:audiosys` → `:arch`，`:app` → `:displaysys` → `:arch`、`:proto` 与 `:winsys`（Android 宿主渲染库及 Linux ARM64 客体图形包），`:app` → `:devtools` → `:core`，`:core` 的运行资源取自 `:sysroot` 与 `:xta64` 的 payload，宿主 CLI 由 `:devtools` 自己打包为 `assets/host/devtools`。`:winsys` 负责 Android 宿主 `libgfxstream_backend` 与跨平台自动交叉编译的 Linux ARM64 客体图形包（`winsys-guest-bundle`）。
 
 同一类构建只有一份实现，放在 included build `toolchains/`；各模块脚本只写声明。
 
@@ -71,9 +73,9 @@ git lfs pull
 |---|---|
 | `rosetta.android.library` / `rosetta.android.application` | SDK 级别、NDK、arm64、Java 17、Lint 口径与 Kotlin 警告即错误 |
 | `rosetta.jvm` | 运行在构建里的 Kotlin 库（KSP 处理器与注解），class 文件目标 Java 11 |
-| `rosetta.toolchain` / `Toolchain` / `ToolArchive` | 按需惰性解析 go、cargo、node/npx、zig、SDK CMake/Ninja、NDK（含 `clang-format`、`libclang` 与 Unix `python3`）及可选 `vcpkg.root`/`cosmocc.dir`；`go`、`node`、`zig` 优先本机满足版本要求的可执行文件，否则自动下载官方归档并 SHA-256 校验缓存在 `${GRADLE_USER_HOME}/caches/rosetta-toolchains/` |
-| `GoExec`、`CargoExec`、`PnpmExec`、`NodeExec`、`CMakeBuild` | 以工具链 PATH 与环境变量运行 Go、Cargo、固定版本的 pnpm、Node 与 CMake（支持 vcpkg Manifest、overlay triplets/ports、cosmocc、Zig 与 Corrosion 串联）；`GoExec` 支持 `--args` 与 android/arm64 目标 |
-| `PrepareVcpkg`、`PrepareCosmocc`、`ApeLink`、`ClangFormat` | 引导固定版 vcpkg 与 cosmocc、融合双架构 Fat APE 并执行 `pecheck`、调用 NDK `clang-format` |
+| `rosetta.toolchain` / `Toolchain` / `ToolArchive` | 按需惰性解析 go、cargo、node/npx、zig、bazel、SDK CMake/Ninja、NDK（含 `clang-format`、`libclang` 与 Unix `python3`）及可选 `vcpkg.root`/`cosmocc.dir`；`go`、`node`、`zig`、`bazel` 优先本机满足版本要求的可执行文件，否则自动下载官方归档/二进制并 SHA-256 校验缓存在 `${GRADLE_USER_HOME}/caches/rosetta-toolchains/` |
+| `GoExec`、`CargoExec`、`PnpmExec`、`NodeExec`、`CMakeBuild`、`CMakeScript` | 以工具链 PATH 与环境变量运行 Go、Cargo、固定版本的 pnpm、Node、CMake 构建与独立 CMake 脚本（支持 Bazel、vcpkg Manifest、overlay triplets/ports、cosmocc、Zig 与 Corrosion 串联）；`GoExec` 支持 `--args` 与 android/arm64 目标 |
+| `PrepareVcpkg`、`PrepareCosmocc`、`DebianSysroot`、`ApeLink`、`ClangFormat` | 引导固定版 vcpkg 与 cosmocc、纯 JVM 校验解包固定 Debian ARM64 `.deb` sysroot、融合双架构 Fat APE 并执行 `pecheck`、调用 NDK `clang-format` |
 | `GomobileBind`、`GoLint`、`SysrootPayload`、`Xta64Payload`、`VerifiedBinary`、`RuntimeAssets`、`ModuleRuntimeAssets`、`OciImage`、`GenerateSplashPortraits` 等 | 各自一类产物的打包与检查 |
 
 ## 构建链
@@ -113,9 +115,9 @@ flowchart TB
 |---|---|---|
 | Go 工具 | `tools/protogen`、`tools/golangci` | 独立 Go 模块固定 buf、protoc 插件与 golangci-lint 版本，不污染 `core/go.mod`；编译到 `core/build/go-tools` |
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 一个进程只能有一个 Go 运行时，所有导出的 Go 包一次绑定成 `libgojni.so`；每个变体生成一份 AAR 与源码 Jar；Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
-| Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace 包含 `audiosys`、`shim`、`shim-abi` 和 shim 的生成工具、`xta64`、`xta64/tools/xta64-build` 和 `winsys` 的三个 crate。`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`。`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
+| Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace 包含 `audiosys`、`displaysys`、`shim`、`shim-abi` 和 shim 的生成工具、`xta64`、`xta64/tools/xta64-build` 和 `winsys` 的四个 crate（`winsys`、`winsys-platform`、`winsys-window`、`wlroots-rosetta`）。`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`。`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
 | audiosys | `audiosys/src/main/assets/mnt/files/audio/`、`audiosys/build.gradle.kts`、`audiosys/CMakeLists.txt`、`cmake/vcpkg/ports/pulseaudio/` | App 依赖可选的 audiosys AAR，AGP 合并客户端配置到 APK，通过已有挂载提供给 guest 的 `/mnt/asl/audio/`。`:audiosys:buildAudio` 通过 vcpkg（自定义 `pulseaudio` overlay port，自动使用 `vcpkg-tool-meson`、宿主 `pkgconf` 与纯 CMake 的 `libsndfile`/`speexdsp`，Unix 复用 NDK 内置 Python 3.11）、NDK 和 Corrosion 构建 arm64 release 宿主库并命中 vcpkg 二进制缓存，APK 将 Rust、PulseAudio 与协议库一起交付到 `lib/arm64-v8a/`，构建主机无需安装 Meson、pkg-config、GNU Autotools、m4 或 patchelf。 |
-| displaysys | `displaysys/src/main/assets/mnt/files/graphics/`、`displaysys/build.gradle.kts`、`displaysys/CMakeLists.txt`、`winsys/native/bundle.cmake` | 宿主侧通过 NDK + Corrosion 编译 `librosetta_display.so`（含 `magma-gpu` Kumquat、控制面 memfd 合成池与 `AChoreographer` VSYNC）并静态链接未分叉 `3rdparty/gfxstream` 与树外 `android_window_bridge.cpp`。客体侧由 `ModuleRuntimeAssets` 汇集会话脚本、默认 `labwc` 配置及 Linux ARM64 `winsys-guest-bundle`（含 `libwlroots-rosetta.so`、`libmobileglues.so`、gfxstream 客体库及无符号链接的 ELF 转发库）到 `assets/mnt/files/graphics/` 并生成 `assets/mnt/manifests/graphics.json`，在容器内自动挂载至 `/mnt/asl/graphics/`。 |
+| displaysys | `displaysys/src/main/assets/mnt/files/graphics/`、`displaysys/build.gradle.kts`、`displaysys/CMakeLists.txt`、`winsys/native/guest/`、`winsys/native/bundle.cmake` | 宿主侧通过 NDK + Corrosion 编译 `librosetta_display.so`（含 `magma-gpu` Kumquat、控制面 memfd 合成池与 `AChoreographer` VSYNC）并静态链接未分叉 `3rdparty/gfxstream` 与树外 `android_window_bridge.cpp`。客体侧由 `:winsys:guestSysroot`（Debian ARM64 sysroot 与 `libc++ 18` 运行库）与 `:winsys:prepareGuestToolchain`（直接复用 NDK 内置 Clang/LLD/LLVM 工具，零额外下载）在 macOS/Linux 宿主上自动交叉编译并经 `llvm-readelf`/`llvm-nm` 校验 `winsys-guest-bundle`（含 Rust 版 `libwlroots-rosetta.so`、`libmobileglues.so`、gfxstream 客体库、`libc++.so.1` 及无符号链接 ELF 转发库）；`:displaysys:stageDisplayAssets` 强制依赖 `:winsys:guestGraphics`，经 `ModuleRuntimeAssets` 打包至 `assets/mnt/files/graphics/` 并生成 `assets/mnt/manifests/graphics.json`，在容器内自动挂载至 `/mnt/asl/graphics/`。 |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | CMake/Corrosion 构建 `libshim.so` 进入 workers。`build.rs` 运行 `shim/tools/hosted-abi`，从 Go systrap 副本的类型信息生成共享布局常量；`check` 运行宿主 `cargo test` |
 | xta64 | `xta64/build.gradle.kts`、`xta64/build.rs`、`xta64/build_script/`、`xta64/cmake/`、`xta64/tools/xta64-build` | `build.rs` 复制只读 Box64 源码、驱动其 CMakeLists 构建 `mainobj`，bindgen 从真实头文件与翻译单元生成 Rust 绑定，cbindgen 生成 Rust 导出签名头并在 Box64 的编译单元里核对；Rust 构建驱动把 Rust 静态库与 `mainobj` 按 Box64 的链接设置链接成 `boot`（Box64 的 C `main` 为进程入口；`xta64_floating_test` 只链接 Rust 转换函数）。`:xta64:payload` 生成 `boot`、Box64 配置与许可证，经 `xta64Payload` 配置交给 `:core:stageRuntimeAssets`，放入 `core/assets/files/mnt/files/xta64/`，随 APK 发布，binfmt 的 x64 入口指向它 |
 | sysroot | `sysroot/build.gradle.kts` | `:sysroot:payload` 从固定的 Debian arm64 包提取一份 glibc、`ld-linux-aarch64.so.1` 与 `libgcc_s.so.1`，连同许可证与 `SHA256SUMS` 经 `sysrootPayload` 配置交给 `:core:stageRuntimeAssets`，放入 `core/assets/files/mnt/files/sysroot/`；xta64 的 `boot` 以它为解释器与 RPATH 目标，Guest 中两个组件共用这一份库 |

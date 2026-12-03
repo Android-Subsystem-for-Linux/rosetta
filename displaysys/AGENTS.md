@@ -1,6 +1,6 @@
 # displaysys 模块约定
 
-本模块只依赖 `:arch`（以 `@AutoService(RoleFactory::class)` 注册命名子角色 `RoleKey("display")` 对应的 `DisplayRole`，参数为 `StringArgument`）与 `:winsys` 的声明产物 `androidRendererOutput`，不依赖 `:core` 或 `:app`。移除 `:displaysys` 后，未开启 `dev.rosetta.display=true` 的容器与 Supervisor 保持原行为。
+本模块只依赖 `:arch`（以 `@AutoService(RoleFactory::class)` 注册命名子角色 `RoleKey("display")` 对应的 `DisplayRole`，参数为 `StringArgument`）与 `:winsys` 的声明产物 `androidRendererOutput`、`guestGraphicsOutput`（强制依赖，客体图形包缺失或为空时阻断构建），不依赖 `:core` 或 `:app`。移除 `:displaysys` 后，未开启 `dev.rosetta.display=true` 的容器与 Supervisor 保持原行为。
 
 每个开启显示的容器由其 `SentryRole` 派生一个按 `display:<containerId>` 命名的独立 `DisplayRole` Worker 进程（`retainSelf = true`，随 `SentryRole.children()` 参与 Supervisor 重启领养与容器退出回收）。进程内运行：
 

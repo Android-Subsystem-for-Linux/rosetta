@@ -16,43 +16,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  winsys:
-    name: Linux 窗口库 Clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      USE_BAZEL_VERSION: 8.4.2
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: 取窗口库的源码依赖
-        run: git submodule update --init --recursive --depth 1 3rdparty/mobileglues 3rdparty/gfxstream
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-      - name: 准备固定版本的 vcpkg（vulkan-headers）
-        run: ./gradlew :prepareVcpkg --warning-mode fail
-      # MobileGlues 上游以 NDK r27 构建，即 Clang 与 libc++ 18。
-      - name: 安装窗口库开发依赖
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            clang-18 lld-18 libclang-18-dev libc++-18-dev libc++abi-18-dev \
-            libwlroots-dev libprotobuf-c-dev protobuf-c-compiler \
-            wayland-protocols libwayland-bin pkg-config labwc
-      - name: 构建 MobileGlues 并检查 Wayland EGL、gfxstream 窗口库与 wlroots-rosetta
-        run: |
-          vcpkg_root=$(sed -n 's/^root=//p' build/vcpkg/*.stamp)
-          cmake -S winsys -B winsys/build/lint -G Ninja -DBUILD_TESTING=OFF \
-            -DCMAKE_TOOLCHAIN_FILE="$vcpkg_root/scripts/buildsystems/vcpkg.cmake" \
-            -DVCPKG_INSTALL_OPTIONS="--x-buildtrees-root=$PWD/winsys/build/lint/vcpkg-buildtrees;--x-packages-root=$PWD/winsys/build/lint/vcpkg-packages;--no-print-usage" \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
-          cmake --build winsys/build/lint --target mobileglues-build winsys-clippy wlroots-rosetta
-          cmake -S winsys/wlroots-rosetta -B winsys/build/wlr-test -G Ninja \
-            -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=clang-18
-          cmake --build winsys/build/wlr-test
-          ctest --test-dir winsys/build/wlr-test --output-on-failure
-
   quality:
     name: 质量门与 APK 构建
     runs-on: ubuntu-24.04
@@ -111,8 +74,7 @@ jobs:
           df -h .
       - run: rustup show active-toolchain
       - name: 质量门与宿主测试
-        # Linux 图形 SDK 和 Android 构建各使用一台 runner 的磁盘。
-        run: ./gradlew qualityCheck -x :winsys:clippy --warning-mode fail
+        run: ./gradlew qualityCheck --warning-mode fail
       - name: 为 APK 打包释放已完成的宿主测试产物
         if: runner.environment == 'github-hosted'
         run: |
@@ -121,9 +83,22 @@ jobs:
           df -h .
       - name: 构建应用与设备测试 APK
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
+      - name: 校验 APK 已内置完整客体图形库
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          for rel in \
+            assets/mnt/manifests/graphics.json \
+            assets/mnt/files/graphics/lib/libwlroots-rosetta.so \
+            assets/mnt/files/graphics/lib/libmobileglues.so \
+            assets/mnt/files/graphics/lib/libc++.so.1 \
+            assets/mnt/files/graphics/lib/winsys/libwinsys-platform.so \
+            assets/mnt/files/graphics/lib/winsys/libwinsys-window.so \
+            assets/mnt/files/graphics/lib/winsys/libEGL_emulation.so; do
+            unzip -l "$apk" | grep -Fq " $rel" || { echo "Missing $rel in $apk"; exit 1; }
+          done
       - name: 为 Go 缓存归档释放构建空间
         if: runner.environment == 'github-hosted' && steps.go.outputs.cache-hit != 'true'
         run: |
           ./gradlew --stop
-          rm -rf -- target shim/.cxx core/build devtools/build app/build/intermediates app/build/arcane "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
+          rm -rf -- target shim/.cxx core/build devtools/build winsys/build app/build/intermediates app/build/arcane "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
           df -h .

@@ -139,6 +139,9 @@ fn main() -> io::Result<()> {
         f,
         "pub fn exported(n: &[u8])->*mut std::ffi::c_void {{ match n {{ {names} _=>std::ptr::null_mut() }} }}"
     )?;
+    println!("cargo:rustc-cdylib-link-arg=-Wl,--disable-new-dtags");
+    println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/..");
+    println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libwinsys-platform.so");
     println!("cargo:rerun-if-changed=../gfxstream/api.rs");
     println!("cargo:rerun-if-changed=build.rs");
     Ok(())

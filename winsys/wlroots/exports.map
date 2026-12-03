@@ -1,0 +1,12 @@
+{
+  global:
+    wlr_backend_autocreate;
+    wlr_renderer_autocreate;
+    wlr_allocator_autocreate;
+    wlr_renderer_init_wl_display;
+    wlr_seat_create;
+    wlr_pointer_constraint_v1_send_activated;
+    wlr_pointer_constraint_v1_send_deactivated;
+  local:
+    *;
+};

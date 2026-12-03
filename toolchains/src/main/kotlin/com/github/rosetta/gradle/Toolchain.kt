@@ -15,7 +15,7 @@ import org.gradle.api.services.BuildServiceParameters
 /**
  * The external tools of one build, each resolved lazily on first use.
  *
- * Resolution order for self-contained tools (`go`, `node`/`npx`, `zig`):
+ * Resolution order for self-contained tools (`go`, `node`/`npx`, `zig`, `bazel`):
  * 1. Explicit override in `local.properties` (`<name>.bin`, next to `sdk.dir`).
  * 2. Local binary found in the build PATH or a login shell when its version meets the requirement.
  * 3. Pinned official archive downloaded, SHA-256 verified and cached under
@@ -76,6 +76,18 @@ abstract class Toolchain @Inject constructor(private val providers: ProviderFact
             versionArgs = listOf("version"),
             satisfies = { it.trim() == ToolArchive.ZIG_VERSION },
             spec = ToolArchive::zig,
+        )
+    }
+
+    val bazel: String by lazy {
+        resolveManaged(
+            name = "bazel",
+            versionArgs = listOf("--version"),
+            satisfies = {
+                Regex("""\bbazel\s+${Regex.escape(ToolArchive.BAZEL_VERSION)}\b""")
+                    .containsMatchIn(it)
+            },
+            spec = ToolArchive::bazel,
         )
     }
 

@@ -9,6 +9,7 @@ members = [
     "winsys",
     "winsys/gfxstream",
     "winsys/platform",
+    "winsys/wlroots",
     "xta64",
     "xta64/tools/xta64-build",
 ]

@@ -30,6 +30,7 @@ internal object ToolArchive {
     const val NODE_VERSION = "26.14.0"
     const val NODE_MIN_MAJOR = 26
     const val GO_VERSION = "1.27.4"
+    const val BAZEL_VERSION = "8.4.2"
 
     data class Host(val os: String, val arch: String) {
         val isWindows: Boolean get() = os == "windows"
@@ -41,6 +42,7 @@ internal object ToolArchive {
         val url: String,
         val sha256: String,
         val executable: String,
+        val rawBinary: Boolean = false,
     )
 
     fun currentHost(): Host {
@@ -124,6 +126,30 @@ internal object ToolArchive {
         )
     }
 
+    fun bazel(host: Host = currentHost()): Spec {
+        val (platform, ext) = when (host) {
+            Host("macos", "aarch64") -> "darwin-arm64" to ""
+            Host("macos", "x86_64") -> "darwin-x86_64" to ""
+            Host("linux", "x86_64") -> "linux-x86_64" to ""
+            Host("linux", "aarch64") -> "linux-arm64" to ""
+            Host("windows", "x86_64") -> "windows-x86_64" to ".exe"
+            Host("windows", "aarch64") -> "windows-arm64" to ".exe"
+            else -> throw GradleException("缺少 Bazel $BAZEL_VERSION 平台映射：$host")
+        }
+        val sha = BAZEL_ARTIFACTS[platform]
+            ?: throw GradleException("缺少 Bazel $BAZEL_VERSION 校验值：$platform")
+        val exe = if (host.isWindows) "bazel.exe" else "bazel"
+        return Spec(
+            name = "bazel",
+            version = BAZEL_VERSION,
+            url = "https://github.com/bazelbuild/bazel/releases/download/" +
+                "$BAZEL_VERSION/bazel-$BAZEL_VERSION-$platform$ext",
+            sha256 = sha,
+            executable = exe,
+            rawBinary = true,
+        )
+    }
+
     /** Ensures [spec] is unpacked under [cacheRoot] and returns the absolute executable path. */
     fun provision(cacheRoot: File, spec: Spec): File {
         cacheRoot.mkdirs()
@@ -147,10 +173,17 @@ internal object ToolArchive {
                 staging.deleteRecursively()
                 staging.mkdirs()
                 try {
-                    extractStripped(archive, staging)
+                    if (spec.rawBinary) {
+                        val staged = staging.resolve(spec.executable)
+                        staged.parentFile.mkdirs()
+                        moveReplacing(archive.toPath(), staged.toPath())
+                        staged.setExecutable(true, false)
+                    } else {
+                        extractStripped(archive, staging)
+                        archive.delete()
+                    }
                     targetDir.deleteRecursively()
                     moveReplacing(staging.toPath(), targetDir.toPath())
-                    archive.delete()
                 } finally {
                     staging.deleteRecursively()
                 }
@@ -371,5 +404,14 @@ internal object ToolArchive {
         "windows-arm64" to (
             "zip" to "9e7a72565792b8ab370b37ac9ac109799237abacb39ff2f541c438b963c0cc64"
             ),
+    )
+
+    private val BAZEL_ARTIFACTS = mapOf(
+        "darwin-arm64" to "45e9388abf21d1107e146ea366ad080eb93cb6a5f3a4a3b048f78de0bc3faffa",
+        "darwin-x86_64" to "ce73346274c379f77880db8bd8b9c8569885fe56f19386173760949da9078df0",
+        "linux-x86_64" to "4dc8e99dfa802e252dac176d08201fd15c542ae78c448c8a89974b6f387c282c",
+        "linux-arm64" to "58e6042fc54f3bf5704452b579f575ae935817d4b842a76123f05fae6b1f9a83",
+        "windows-x86_64" to "17d2a181c8d9054495095456ba53e8dc36b9e35daa30b462d22bb959475fd9cc",
+        "windows-arm64" to "2b33daaf3eafea82d1497a9188224054783e06dd71e91c5ad8d4d1e0d73de0ed",
     )
 }
