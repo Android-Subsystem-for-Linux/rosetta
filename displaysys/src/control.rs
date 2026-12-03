@@ -162,6 +162,19 @@ impl ControlServer {
 
     pub fn update_configure(&self, cfg: DisplayConfig) {
         *self.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+        self.send_configure(cfg);
+    }
+
+    pub fn update_scale(&self, scale: f32) {
+        let cfg = {
+            let mut guard = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            guard.scale = scale;
+            *guard
+        };
+        self.send_configure(cfg);
+    }
+
+    fn send_configure(&self, cfg: DisplayConfig) {
         self.sender.send_message(&pb::HostMessage {
             payload: Some(pb::host_message::Payload::Configure(pb::DisplayConfigure {
                 width: cfg.width,
@@ -294,6 +307,7 @@ fn server_loop(listener: OwnedFd, ctx: ServerContext, label: &str) {
             match conn.try_clone() {
                 Ok(tx_clone) => {
                     info!("control compositor connected on {label}");
+                    ctx.presenter.clear_cached_scene();
                     shm.clear();
                     ctx.sender.set_client(Some(tx_clone));
                     active_rx = Some(conn);
@@ -319,6 +333,7 @@ fn server_loop(listener: OwnedFd, ctx: ServerContext, label: &str) {
                 info!("control compositor disconnected from {label}");
                 active_rx = None;
                 ctx.sender.set_client(None);
+                ctx.presenter.clear_cached_scene();
                 shm.clear();
                 ctx.events.on_connected(false);
             }
@@ -358,7 +373,11 @@ fn handle_packet(bytes: &[u8], ctx: &ServerContext, shm: &mut ShmPool) {
                 );
             }
         }
-        Some(pb::guest_message::Payload::ShmDestroy(req)) => shm.destroy(req.buffer_id),
+        Some(pb::guest_message::Payload::ShmDestroy(req)) => {
+            if let Some(cb_handle) = shm.destroy(req.buffer_id) {
+                ctx.presenter.invalidate_cb(cb_handle);
+            }
+        }
         Some(pb::guest_message::Payload::Present(scene)) => handle_present(scene, ctx),
         Some(pb::guest_message::Payload::ClipboardSet(clip)) => {
             ctx.events.on_clipboard(clip.mime_type, clip.data);

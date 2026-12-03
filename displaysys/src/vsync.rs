@@ -10,8 +10,11 @@ use std::thread::{self, JoinHandle};
 
 use log::{error, warn};
 
-use crate::bridge::{self, RosettaComposeLayer};
+use crate::bridge::{
+    self, ROSETTA_COMPOSE_DEVICE, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer,
+};
 use crate::proto::DRM_FORMAT_ABGR8888;
+use crate::viewport::{DisplayViewport, LayerGeometry, transform_layer};
 
 pub struct PendingScene {
     pub frame_seq: u64,
@@ -27,6 +30,9 @@ struct SurfaceState {
     target_cb: u32,
     target_w: i32,
     target_h: i32,
+    viewport: DisplayViewport,
+    last_scene: Option<Vec<RosettaComposeLayer>>,
+    zoomed_scratch: Vec<RosettaComposeLayer>,
 }
 
 // SAFETY: `ANativeWindow*` is a thread-safe reference-counted NDK handle serialized under `Mutex`.
@@ -35,6 +41,7 @@ unsafe impl Send for SurfaceState {}
 struct SharedState {
     surface: Mutex<SurfaceState>,
     pending: Mutex<Option<PendingScene>>,
+    viewport_dirty: AtomicBool,
     choreographer_scheduled: AtomicBool,
     stop: AtomicBool,
     on_frame_done: FrameDoneFn,
@@ -61,8 +68,12 @@ impl VsyncPresenter {
                 target_cb: 0,
                 target_w: 0,
                 target_h: 0,
+                viewport: DisplayViewport::default(),
+                last_scene: None,
+                zoomed_scratch: Vec::new(),
             }),
             pending: Mutex::new(None),
+            viewport_dirty: AtomicBool::new(false),
             choreographer_scheduled: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             on_frame_done,
@@ -116,6 +127,10 @@ impl VsyncPresenter {
             // SAFETY: gfxstream already detached `prev` during setupSubWindow(deleteExisting=true).
             unsafe { ndk_sys::ANativeWindow_release(prev.as_ptr().cast()) };
         }
+        if guard.width != width || guard.height != height {
+            guard.viewport = DisplayViewport::default();
+            guard.last_scene = None;
+        }
         guard.width = width;
         guard.height = height;
         Ok(())
@@ -128,6 +143,8 @@ impl VsyncPresenter {
             .surface
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        guard.last_scene = None;
+        self.shared.viewport_dirty.store(false, Ordering::Release);
         if let Some(prev) = guard.window.take() {
             if let Err(err) = bridge::detach_window() {
                 warn!("detach_window bridge error: {err}");
@@ -145,6 +162,50 @@ impl VsyncPresenter {
         {
             (self.shared.on_frame_done)(pending.frame_seq, monotonic_time_ns());
         }
+    }
+
+    pub fn set_viewport(&self, zoom: f32, pan_x: f32, pan_y: f32) {
+        let next = DisplayViewport::clamped(zoom, pan_x, pan_y);
+        let should_repaint = {
+            let mut guard = self
+                .shared
+                .surface
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.viewport == next {
+                return;
+            }
+            guard.viewport = next;
+            guard.window.is_some() && guard.last_scene.is_some()
+        };
+        if should_repaint {
+            self.shared.viewport_dirty.store(true, Ordering::Release);
+            // SAFETY: `self.looper.0` is an acquired ALooper kept alive until `stop()` joins the thread.
+            unsafe { ndk_sys::ALooper_wake(self.looper.0.as_ptr()) };
+        }
+    }
+
+    pub fn invalidate_cb(&self, cb_handle: u32) {
+        let mut guard = self
+            .shared
+            .surface
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard
+            .last_scene
+            .as_ref()
+            .is_some_and(|layers| layers.iter().any(|l| l.cb_handle == cb_handle))
+        {
+            guard.last_scene = None;
+        }
+    }
+
+    pub fn clear_cached_scene(&self) {
+        self.shared
+            .surface
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_scene = None;
     }
 
     pub fn is_attached(&self) -> bool {
@@ -233,12 +294,13 @@ fn vsync_thread_main(shared: Arc<SharedState>, ready: mpsc::SyncSender<Result<Lo
 
     let raw_shared = Arc::as_ptr(&shared) as *mut c_void;
     while !shared.stop.load(Ordering::Acquire) {
-        let has_pending = shared
+        let has_work = shared
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .is_some();
-        if has_pending && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
+            .is_some()
+            || shared.viewport_dirty.load(Ordering::Acquire);
+        if has_work && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
             // SAFETY: `choreographer` belongs to this thread's ALooper and `shared` lives
             // until after this thread exits and is joined in `VsyncPresenter::stop`.
             unsafe {
@@ -278,40 +340,94 @@ unsafe extern "C" fn choreographer_frame_callback(
         return;
     }
 
-    let Some(scene) = shared
+    let pending_scene = shared
         .pending
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
-    else {
-        return;
-    };
-
-    {
-        let mut surface = shared.surface.lock().unwrap_or_else(|e| e.into_inner());
-        if surface.window.is_some() && surface.width > 0 && surface.height > 0 {
-            let needs_target = scene.layers.len() != 1
-                || (scene.layers[0].flags & crate::bridge::ROSETTA_LAYER_FLAG_DIRECT_SCANOUT) == 0;
-            if needs_target {
-                ensure_target_cb(&mut surface);
-            }
-            if let Err(err) = bridge::present_scene(
-                surface.target_cb,
-                &scene.layers,
-                surface.width,
-                surface.height,
-            ) {
-                error!("present_scene(seq={}) failed: {err}", scene.frame_seq);
-            }
+        .take();
+    if let Some(scene) = pending_scene {
+        shared.viewport_dirty.store(false, Ordering::Release);
+        {
+            let mut surface = shared.surface.lock().unwrap_or_else(|e| e.into_inner());
+            present_with_viewport(&mut surface, &scene.layers, scene.frame_seq);
+            surface.last_scene = Some(scene.layers);
         }
+        let ts = if frame_time_nanos > 0 {
+            frame_time_nanos as u64
+        } else {
+            monotonic_time_ns()
+        };
+        (shared.on_frame_done)(scene.frame_seq, ts);
+        return;
     }
 
-    let ts = if frame_time_nanos > 0 {
-        frame_time_nanos as u64
-    } else {
-        monotonic_time_ns()
-    };
-    (shared.on_frame_done)(scene.frame_seq, ts);
+    if shared.viewport_dirty.swap(false, Ordering::AcqRel) {
+        let mut surface = shared.surface.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(layers) = surface.last_scene.take() {
+            present_with_viewport(&mut surface, &layers, 0);
+            surface.last_scene = Some(layers);
+        }
+    }
+}
+
+fn present_with_viewport(surface: &mut SurfaceState, layers: &[RosettaComposeLayer], seq: u64) {
+    if surface.window.is_none() || surface.width <= 0 || surface.height <= 0 {
+        return;
+    }
+    let viewport = surface.viewport;
+    if !viewport.is_zoomed() {
+        let needs_target =
+            layers.len() != 1 || (layers[0].flags & ROSETTA_LAYER_FLAG_DIRECT_SCANOUT) == 0;
+        if needs_target {
+            ensure_target_cb(surface);
+        }
+        if let Err(err) =
+            bridge::present_scene(surface.target_cb, layers, surface.width, surface.height)
+        {
+            error!("present_scene(seq={seq}) failed: {err}");
+        }
+        return;
+    }
+
+    ensure_target_cb(surface);
+    surface.zoomed_scratch.clear();
+    for layer in layers {
+        let geom = LayerGeometry {
+            dst_left: layer.dst_left,
+            dst_top: layer.dst_top,
+            dst_right: layer.dst_right,
+            dst_bottom: layer.dst_bottom,
+            src_left: layer.src_left,
+            src_top: layer.src_top,
+            src_right: layer.src_right,
+            src_bottom: layer.src_bottom,
+            is_textured: layer.compose_mode == ROSETTA_COMPOSE_DEVICE,
+        };
+        if let Some(mapped) = transform_layer(geom, surface.width, surface.height, viewport) {
+            let mut next = *layer;
+            next.dst_left = mapped.dst_left;
+            next.dst_top = mapped.dst_top;
+            next.dst_right = mapped.dst_right;
+            next.dst_bottom = mapped.dst_bottom;
+            next.src_left = mapped.src_left;
+            next.src_top = mapped.src_top;
+            next.src_right = mapped.src_right;
+            next.src_bottom = mapped.src_bottom;
+            next.flags &= !ROSETTA_LAYER_FLAG_DIRECT_SCANOUT;
+            surface.zoomed_scratch.push(next);
+        }
+    }
+    if let Err(err) = bridge::present_scene(
+        surface.target_cb,
+        &surface.zoomed_scratch,
+        surface.width,
+        surface.height,
+    ) {
+        error!(
+            "present_scene(seq={seq}, zoom={}) failed: {err}",
+            viewport.zoom
+        );
+    }
 }
 
 fn ensure_target_cb(surface: &mut SurfaceState) {

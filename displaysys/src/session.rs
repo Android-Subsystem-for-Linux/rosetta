@@ -192,6 +192,22 @@ impl NativeDisplaySession {
         Ok(())
     }
 
+    pub fn update_scale(&self, scale: f32) {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(running) = guard.as_ref() {
+            running
+                .control
+                .update_scale(if scale > 0.0 { scale } else { 1.0 });
+        }
+    }
+
+    pub fn set_viewport(&self, zoom: f32, pan_x: f32, pan_y: f32) {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(running) = guard.as_ref() {
+            running.presenter.set_viewport(zoom, pan_x, pan_y);
+        }
+    }
+
     /// Synchronously detaches the active `ANativeWindow` before `surfaceDestroyed` returns.
     pub fn detach_window(&self) {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());

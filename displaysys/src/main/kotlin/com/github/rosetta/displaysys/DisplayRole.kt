@@ -110,6 +110,14 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             }
         }
 
+        override fun updateScale(scale: Float) {
+            nativeSession?.updateScale(scale)
+        }
+
+        override fun setViewport(zoom: Float, panX: Float, panY: Float) {
+            nativeSession?.setViewport(zoom, panX, panY)
+        }
+
         override fun sendInputEvents(events: ByteArray) {
             nativeSession?.sendInputEvents(events)
         }

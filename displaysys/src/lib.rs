@@ -2,6 +2,7 @@
 //! shared memfd 2D upload pool, AChoreographer VSYNC presenter, and input forwarder.
 
 pub mod proto;
+pub mod viewport;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 mod bridge;

@@ -5,8 +5,8 @@
     <gap>0</gap>
   </core>
   <theme>
-    <cornerRadius>8</cornerRadius>
-    <font name="sans" size="10" />
+    <cornerRadius>10</cornerRadius>
+    <font name="sans" size="11" />
   </theme>
   <placement>
     <policy>automatic</policy>
@@ -14,6 +14,9 @@
   <keyboard>
     <default />
     <keybind key="W-Return">
+      <action name="Execute" command="foot" />
+    </keybind>
+    <keybind key="C-A-t">
       <action name="Execute" command="foot" />
     </keybind>
     <keybind key="W-space">

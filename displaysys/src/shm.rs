@@ -71,8 +71,8 @@ impl ShmPool {
         self.buffers.clear();
     }
 
-    pub fn destroy(&mut self, buffer_id: u32) {
-        self.buffers.remove(&buffer_id);
+    pub fn destroy(&mut self, buffer_id: u32) -> Option<u32> {
+        self.buffers.remove(&buffer_id).map(|b| b.cb_handle)
     }
 
     pub fn create(

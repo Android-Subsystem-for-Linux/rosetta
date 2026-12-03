@@ -1,7 +1,7 @@
 {
   "layer": "top",
   "position": "bottom",
-  "height": 34,
+  "height": 38,
   "spacing": 6,
   "modules-left": ["custom/launcher", "wlr/taskbar"],
   "modules-center": ["clock"],
@@ -12,8 +12,8 @@
     "tooltip": false
   },
   "wlr/taskbar": {
-    "format": "{icon} {title:.20}",
-    "icon-size": 16,
+    "format": "{icon} {title:.18}",
+    "icon-size": 18,
     "on-click": "activate",
     "on-click-middle": "close"
   },

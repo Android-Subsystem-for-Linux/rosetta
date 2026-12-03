@@ -1,8 +1,8 @@
 # Rosetta solid dark theme for labwc (zero blur, aligned with DisplayActivity palette)
-border.width: 1
-padding.width: 8
-padding.height: 5
-window.titlebar.height: 28
+border.width: 2
+padding.width: 10
+padding.height: 6
+window.titlebar.height: 32
 
 window.active.title.bg.color: #2E2336
 window.active.label.text.color: #FBECEF
