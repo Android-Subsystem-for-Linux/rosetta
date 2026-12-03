@@ -742,6 +742,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "magma-gpu"
+version = "0.1.85"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c19b363d05adbb8ca246d50b7d8dcac70003f7f429b52beebe7ce0d51cb39fd7"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "log",
+ "remain",
+ "rustix",
+ "thiserror",
+ "zerocopy",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1113,12 +1128,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "remain"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b297d1baead74bf76361e49ed016060bd829633361b68500d2e7ea3e66ab6a4"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "rosetta-audio"
 version = "0.1.0"
 dependencies = [
  "bindgen",
  "libc",
  "oboe",
+ "uniffi",
+]
+
+[[package]]
+name = "rosetta-display"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "libc",
+ "log",
+ "magma-gpu",
+ "ndk-sys",
+ "prost",
+ "prost-build",
+ "protoc-bin-vendored",
+ "rustix",
+ "thiserror",
  "uniffi",
 ]
 
@@ -1752,7 +1795,6 @@ dependencies = [
  "bindgen",
  "cxx",
  "cxx-build",
- "libc",
  "libloading",
 ]
 

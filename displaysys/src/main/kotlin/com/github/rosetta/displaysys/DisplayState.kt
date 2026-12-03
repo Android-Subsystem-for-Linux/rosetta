@@ -1,0 +1,18 @@
+package com.github.rosetta.displaysys
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+data class DisplayState(
+    val connected: Boolean = false,
+    val surfaceAttached: Boolean = false,
+    val width: Int = 0,
+    val height: Int = 0,
+    val refreshMhz: Int = 60_000,
+    val gpuVendor: String = "",
+    val gpuRenderer: String = "",
+    val gpuVersion: String = "",
+    val pointerLocked: Boolean = false,
+    val imeActive: Boolean = false,
+) : Parcelable

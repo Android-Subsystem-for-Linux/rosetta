@@ -28,7 +28,7 @@ func TestSentrySpecNamespacesAndAnnotations(t *testing.T) {
 	spec, shared, err := sentrySpec(marshalSpec(t,
 		specs.LinuxNamespace{Type: specs.NetworkNamespace},
 		specs.LinuxNamespace{Type: specs.PIDNamespace},
-	), "")
+	), "", "moby:bridge")
 	if err != nil {
 		t.Fatalf("standalone bridge spec: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestSentrySpecNamespacesAndAnnotations(t *testing.T) {
 	}
 
 	// Host-network container uses sandbox gateway and enables multi-container mode.
-	hostSpec, shared, err := sentrySpec(marshalSpec(t, specs.LinuxNamespace{Type: specs.PIDNamespace}), "")
+	hostSpec, shared, err := sentrySpec(marshalSpec(t, specs.LinuxNamespace{Type: specs.PIDNamespace}), "", "moby:host")
 	if err != nil {
 		t.Fatalf("host network spec: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestSentrySpecNamespacesAndAnnotations(t *testing.T) {
 		specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"},
 		specs.LinuxNamespace{Type: specs.PIDNamespace, Path: "/proc/4242/ns/pid"},
 		specs.LinuxNamespace{Type: specs.IPCNamespace, Path: "/proc/4242/ns/ipc"},
-	), "")
+	), "", "moby:joined")
 	if err != nil {
 		t.Fatalf("joined spec: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestSentrySpecNamespacesAndAnnotations(t *testing.T) {
 		{Type: specs.NetworkNamespace, Path: "/proc/0/ns/net"},
 		{Type: specs.UTSNamespace, Path: "/proc/4242/ns/uts"},
 	} {
-		if _, _, err := sentrySpec(marshalSpec(t, bad), ""); !errors.Is(err, errdefs.ErrNotImplemented) {
+		if _, _, err := sentrySpec(marshalSpec(t, bad), "", "moby:bad"); !errors.Is(err, errdefs.ErrNotImplemented) {
 			t.Fatalf("bad namespace %+v: err = %v, want ErrNotImplemented", bad, err)
 		}
 	}
@@ -92,7 +92,7 @@ func TestSentrySpecAudioAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, _, err := sentrySpec(raw, dataDir)
+	spec, _, err := sentrySpec(raw, dataDir, "moby:audio")
 	if err != nil {
 		t.Fatalf("audio enabled spec: %v", err)
 	}
@@ -110,8 +110,58 @@ func TestSentrySpecAudioAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := sentrySpec(badRaw, dataDir); err == nil {
+	if _, _, err := sentrySpec(badRaw, dataDir, "moby:audio-bad"); err == nil {
 		t.Fatalf("expected error for invalid %s annotation", audioAnnotation)
+	}
+}
+
+func TestSentrySpecDisplayAnnotation(t *testing.T) {
+	dataDir := t.TempDir()
+	container := "moby:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	raw, err := json.Marshal(specs.Spec{
+		Version:     "1.0.2",
+		Annotations: map[string]string{displayAnnotation: "true"},
+		Process:     &specs.Process{Env: []string{"PATH=/usr/bin"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, _, err := sentrySpec(raw, dataDir, container)
+	if err != nil {
+		t.Fatalf("display enabled spec: %v", err)
+	}
+	if !hasMountDestination(spec.Mounts, guestDisplaySockMount) {
+		t.Fatalf("expected %s mount in %+v", guestDisplaySockMount, spec.Mounts)
+	}
+	for _, key := range []string{"ROSETTA_DISPLAY_SOCK_DIR", "VIRTGPU_KUMQUAT", "GFXSTREAM_TRANSPORT"} {
+		if !hasEnvKey(spec.Process.Env, key) {
+			t.Fatalf("expected %s in %v", key, spec.Process.Env)
+		}
+	}
+
+	// Subcontainers sharing a sandbox network cannot enable an independent display.
+	subRaw, err := json.Marshal(specs.Spec{
+		Version:     "1.0.2",
+		Annotations: map[string]string{displayAnnotation: "true"},
+		Linux:       &specs.Linux{Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sentrySpec(subRaw, dataDir, "moby:sub"); !errors.Is(err, errdefs.ErrNotImplemented) {
+		t.Fatalf("subcontainer display err = %v, want ErrNotImplemented", err)
+	}
+
+	// Unknown display values are rejected.
+	badRaw, err := json.Marshal(specs.Spec{
+		Version:     "1.0.2",
+		Annotations: map[string]string{displayAnnotation: "1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sentrySpec(badRaw, dataDir, "moby:bad"); err == nil {
+		t.Fatalf("expected error for invalid %s annotation", displayAnnotation)
 	}
 }
 

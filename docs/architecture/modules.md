@@ -9,6 +9,7 @@ flowchart TB
     App["app · UI / 业务调用方"] --> Core
     App --> DevTools
     App -.可选.-> Audio["audiosys · Android 库 + Rust/PA<br/>常驻 AudioRole / 协程音频焦点 / Oboe"]
+    App -.可选.-> Display["displaysys · Android 库 + Rust/gfxstream<br/>按容器 DisplayRole / Kumquat / VSYNC"]
     DevTools["devtools · Android 库 + 宿主 CLI<br/>DevToolsProvider / runsc 会话 / QuickJS + TS Fat APE"] --> Core
     subgraph Core["core · Android 库"]
         K["Kotlin/AIDL<br/>EngineRole / SentryRole / ExecutorRole"]
@@ -17,6 +18,8 @@ flowchart TB
     end
     K --> Arch["arch · Android 库<br/>Supervisor / WorkerService / WorkerManager<br/>Role / QueuedWork / Worker AIDL"]
     Audio --> Arch
+    Display --> Arch
+    Display --> Winsys["winsys · Android 宿主渲染库<br/>libgfxstream_backend.so + 窗口桥"]
     K --> Shim["shim · Rust<br/>executor 执行端"]
     Shim --- X["xta64 · Rust + Box64<br/>x64 兼容层"]
     Proto["proto · 单源 schema"] --> JVM[":proto · JVM PB / gRPC 生成"]
@@ -35,6 +38,7 @@ flowchart TB
 | `app/` | Kotlin | 应用界面与业务流程：内置 Arcane 容器镜像 `rosetta/ui`（由 `:app:buildArcaneImage` 从 `3rdparty/arcane` 构建）、通过 `ISupervisor`/`IEngine` 与 `docker.sock` 自动拉起名为 `rosetta-ui` 的容器（数据卷 `rosetta-ui-data`），并在全屏 GeckoView 中托管。网页桥是 APK 内置的 Gecko 扩展（`assets/bridge`），它的 content script 只在本机 Arcane 来源的主文档里提供 `window.rosettaBridge`，经原生端口完成[首屏交接](../design/splash-screen.md)、引擎配置与镜像源探测。GeckoRuntime 只在界面进程创建，Supervisor 与 Worker 进程不加载 Gecko；核心框架不感知 Arcane |
 | `arch/` | Kotlin/AIDL | 通用进程架构层（`com.github.rosetta.arch`）：承载 `SupervisorService`、`WorkerService`（经 KSP 生成 512 组件池）、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`，以及 `Role`/`RoleFactory`/`WorkerEnvironment`、`ISupervisor`/`IWorker`/`IWorkerHost` 与对应 Parcel 契约；形成 Worker → Role 两层结构，让外挂可选角色模块（如 `audiosys`）只依赖 `:arch`、不依赖 `:core` |
 | `audiosys/` | Rust + Kotlin | 可选的宿主全局音频角色模块（`com.github.rosetta.audiosys`）：只依赖 `:arch`，通过 `RoleFactory` SPI 注册常驻顶层 `AudioRole`（`RoleKey("audio")`），在独立进程中托管全局唯一 PulseAudio v17.0 与 `oboe-rs`/Oboe 输出，经 UniFFI 挂起接口与协程在 `QueuedWork`/`Dispatchers.IO` 维护单一 Android 音频焦点与固定端点 `<filesDir>/audio/pulse/native`，并将 ALSA/PipeWire 配置模板打包进 `assets/mnt/files/audio/` |
+| `displaysys/` | Rust + Kotlin | 可选的宿主显示角色模块（`com.github.rosetta.displaysys`）：只依赖 `:arch` 与 `:winsys` 的 `androidRendererOutput` 产物，通过 `RoleFactory` SPI 注册命名子角色 `DisplayRole`（`RoleKey("display")`，参数 `StringArgument`）。每个开启 `dev.rosetta.display=true` 的容器由其 `SentryRole` 派生名为 `display:<containerId>` 的独立进程，运行硬件 GLES ≥ 3.2 探测、嵌入式 Kumquat GPU 服务、宿主 `memfd` 2D 池、`AChoreographer` VSYNC 合成呈现与非阻塞 `input_event` 转发 |
 | `uds/` | Kotlin | Android 库：基于 `LocalSocket` 的 AF_UNIX `java.net.Socket`/`ServerSocket` 与对应工厂。`UnixSocketFactory` 把 transport 给的 TCP 地址换成构造时指定的 socket，App 借它让 OkHttp 经 `docker.sock` 调用 Docker Engine API |
 | `core/` | Go + Kotlin/AIDL | 一个 Android 库，Kotlin 全部在 `com.github.rosetta.core` 包（依赖 `:arch`）。Kotlin 侧只保留经 AutoService 注册的 Role 实现（`EngineRole`、`SentryRole`、`ExecutorRole`）及其辅助类与专属 AIDL/Parcel；Go 侧是 gVisor 接入、decorfs、Resources、hosted 接缝与[容器引擎](../engine/overview.md) |
 | `devtools/` | TypeScript + C++20 + Kotlin | Android 库与宿主命令行工具：`DevToolsProvider`（App 主进程）与 runsc 会话实现 CLI 接入；QuickJS-NG 执行 TypeScript 业务逻辑，C++ 只保留运行时、socket 原语与 nghttp2/命名管道绑定；编译为单一跨平台（x86_64 + aarch64）Fat APE，提供 `devtools runsc`（见 [runsc 接入](../ipc/runsc-grpc.md)）与 `devtools docker`（见[容器引擎](../engine/overview.md#docker-api)），并由 `:devtools:stageHostAssets` 打包进 APK `assets/host/devtools` |
@@ -43,7 +47,7 @@ flowchart TB
 | `xta64/` | Rust + Box64 C | x64 兼容层，与 shim 同属根 Cargo workspace；Box64 源码仍由 Box64 的 CMakeLists 构建，`:xta64` 把加载器、配置与许可证交给 core 的运行资源，公共 glibc 闭包由 `:sysroot` 提供，见 [xta64](../x64/xta64.md) |
 | `sysroot/` | Gradle 声明 | 公共 AArch64 运行期 sysroot（只有库，不含头文件）：一份固定 Debian glibc、动态加载器与 libgcc，连同许可证与摘要交给 core 的运行资源，guest 中位于 `/mnt/asl/sysroot/` |
 | `proto/` | Protobuf | 唯一 schema；`:proto` 生成 JVM 代码，`core/api` 生成 Go 代码，`:devtools` 生成 TypeScript 代码，见 [Protobuf 生成](../development/protobuf.md) |
-| `winsys/` | Rust + C/C++ | 可选的 Linux 客体窗口库与 Android 宿主渲染库，不在 APK 的依赖链上，见 [winsys](../graphics/winsys.md) |
+| `winsys/` | Rust + C/C++ | Linux 纯 Wayland 客体窗口库与 Android 宿主渲染库（含树外 Android 窗口与合成桥接，经 Gradle `androidRendererOutput` 向 `:displaysys` 导出），见 [winsys](../graphics/winsys.md) |
 | `toolchains/` | Kotlin（Gradle） | 约定插件与任务类型：每类构建（Go、Cargo、CMake、pnpm、vcpkg、cosmocc/APE、clang-format、资源打包）只有一份实现，见[构建](../development/building.md#构建脚本的组织) |
 | `cmake/vcpkg/` | CMake | 仓库统一的 vcpkg triplets（`x64-cosmo`、`arm64-cosmo`、`arm64-android-api26`）、工具链与 overlay ports（`pulseaudio`、`quickjs-ng`），服务未 fork 的 C/C++ 依赖 |
 | `3rdparty/` | — | 打过补丁的 fork 与非库源码树子模块，见[第三方依赖](../development/third-party.md) |
@@ -56,7 +60,10 @@ flowchart LR
     App[":app"] --> Core[":core"]
     App --> Uds[":uds"]
     App -.可选.-> Audio[":audiosys"]
+    App -.可选.-> Display[":displaysys"]
     Audio --> Arch[":arch"]
+    Display --> Arch
+    Display --> Winsys[":winsys"]
     Core --> Arch
     Core --> Proto[":proto"]
     Core --> Shim[":shim"]
@@ -66,8 +73,7 @@ flowchart LR
     Arch -.KSP.-> Ksp[":ksp / :annotations"]
     Shim --> Abi["shim/abi<br/>/dev/shim 契约"]
     Xta64 --> Abi
-    Winsys[":winsys（可选）"]
-    Core & Audio & Shim & Xta64 & Winsys --> Third["3rdparty 子模块"]
+    Core & Audio & Display & Shim & Xta64 & Winsys --> Third["3rdparty 子模块"]
 ```
 
 一个进程只能有一个 Go 运行时，所有导出的 Go 包在 core 里一次绑定成 `libgojni.so` 与 `com.github.rosetta.core.gobind` 下的 Java 类。不为每个角色新建模块；原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。

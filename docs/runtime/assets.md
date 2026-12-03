@@ -146,6 +146,13 @@ App 选择 `:audiosys` 后，模块 AAR 的 `assets/mnt/files/audio/` 随 APK �
 
 直接使用 libpulse 的应用只需可连接的服务器地址。ALSA 配置作用于 `default`，显式打开 `hw:` 的应用仍会查找内核声卡。PipeWire 配置把播放节点连接到该容器的 Unix socket，向 PulseAudio 请求 30 ms 延迟。[ALSA 插件配置](https://wiki.freedesktop.org/Software/PulseAudio/Documentation/User/PerfectSetup/) · [PipeWire Pulse Tunnel](https://pipewire.pages.freedesktop.org/pipewire/page_module_pulse_tunnel.html)
 
+## Guest 显示接入
+
+App 选择 `:displaysys` 后，模块 AAR 的 `assets/mnt/files/display/sock/README.txt` 保留 `/mnt/asl/display/sock/` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
+
+- 引擎按 `SHA-256(containerId)` 前 24 位十六进制在宿主创建 `<filesDir>/display/<hash24>`（确保 `sun_path` 远小于 108 字节）并只读 bind 到 `/mnt/asl/display/sock`，在未显式覆盖时注入 `ROSETTA_DISPLAY_SOCK_DIR=/mnt/asl/display/sock`、`VIRTGPU_KUMQUAT=1` 与 `GFXSTREAM_TRANSPORT=virtio-gpu-pipe`。
+- `SentryRole` 在启动容器内核前通过 `RoleFactoryRegistry.find(RoleKey("display"))` 派生名为 `display:<containerId>` 的独立子 Worker（`DisplayRole`），由 `SentryChildBindings` 持有重要绑定并在容器退出时一并回收；`DisplayRole` 在挂载目录内暴露 `gpu`（Kumquat）、`control`（Protobuf + `memfd` `SCM_RIGHTS`）与 `input`（`input_event` `SOCK_SEQPACKET`）三个 Unix socket。
+
 ## 宿主工具资产
 
 `assets/host/` 是与 `mnt/` 平级的宿主工具树，只包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件：

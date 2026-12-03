@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -73,7 +75,8 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if err != nil {
 		return nil, err
 	}
-	spec, shared, err := sentrySpec(opts.Spec.GetValue(), rt.dataDir)
+	container := containerID(namespace, taskID)
+	spec, shared, err := sentrySpec(opts.Spec.GetValue(), rt.dataDir, container)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
@@ -93,7 +96,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		runtime:          rt,
 		namespace:        namespace,
 		id:               taskID,
-		container:        containerID(namespace, taskID),
+		container:        container,
 		io:               opts.IO,
 		checkpoint:       opts.Checkpoint,
 		removeCheckpoint: opts.Checkpoint != "" && !opts.RestoreFromPath,
@@ -141,10 +144,15 @@ const (
 	hostUDSAnnotation = "dev.gvisor.flag.host-uds"
 	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
 	// package builds without importing linux-only boot code.
-	multiContainerAnnotation = "dev.rosetta.sandbox.multi-container"
-	audioAnnotation          = "dev.rosetta.audio"
-	guestAudioPulseMount     = "/mnt/asl/audio/pulse"
-	guestPulseServerEnv      = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
+	multiContainerAnnotation   = "dev.rosetta.sandbox.multi-container"
+	audioAnnotation            = "dev.rosetta.audio"
+	guestAudioPulseMount       = "/mnt/asl/audio/pulse"
+	guestPulseServerEnv        = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
+	displayAnnotation          = "dev.rosetta.display"
+	guestDisplaySockMount      = "/mnt/asl/display/sock"
+	guestDisplaySockDirEnv     = "ROSETTA_DISPLAY_SOCK_DIR=/mnt/asl/display/sock"
+	guestVirtgpuKumquatEnv     = "VIRTGPU_KUMQUAT=1"
+	guestGfxstreamTransportEnv = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
@@ -156,8 +164,10 @@ const (
 //     Docker API socket of a management UI, which a runc container connects
 //     to. Sockets that the container binds stay inside its Sentry;
 //   - dev.rosetta.audio=true: bind-mounts the global AudioRole socket directory
-//     and sets PULSE_SERVER when not explicitly overridden.
-func sentrySpec(raw []byte, dataDir string) (*specs.Spec, sharedNamespaces, error) {
+//     and sets PULSE_SERVER when not explicitly overridden;
+//   - dev.rosetta.display=true: bind-mounts the per-container DisplayRole socket
+//     directory and injects default display/Kumquat environment variables.
+func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNamespaces, error) {
 	var spec specs.Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return nil, sharedNamespaces{}, fmt.Errorf("decoding the OCI spec: %w", err)
@@ -181,6 +191,9 @@ func sentrySpec(raw []byte, dataDir string) (*specs.Spec, sharedNamespaces, erro
 		spec.Annotations[hostUDSAnnotation] = "open"
 	}
 	if err := configureAudio(&spec, dataDir); err != nil {
+		return nil, sharedNamespaces{}, err
+	}
+	if err := configureDisplay(&spec, dataDir, container, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	return &spec, shared, nil
@@ -220,6 +233,61 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 	}
 	if spec.Process != nil && !hasEnvKey(spec.Process.Env, "PULSE_SERVER") {
 		spec.Process.Env = append(spec.Process.Env, guestPulseServerEnv)
+	}
+	return nil
+}
+
+// displaySocketDir derives the deterministic short host directory matching
+// displaysys.DisplaySockets.socketDirectory so `<dir>/{gpu,control,input}`
+// always stays below Linux's 108-byte sockaddr_un.sun_path limit.
+func displaySocketDir(dataDir, container string) string {
+	sum := sha256.Sum256([]byte(container))
+	return filepath.Join(dataDir, "files", "display", hex.EncodeToString(sum[:12]))
+}
+
+func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
+	value, ok := spec.Annotations[displayAnnotation]
+	if !ok || value == "false" {
+		return nil
+	}
+	if value != "true" {
+		return fmt.Errorf("invalid %s annotation %q", displayAnnotation, value)
+	}
+	if isSubcontainer {
+		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", displayAnnotation, errdefs.ErrNotImplemented)
+	}
+	if dataDir == "" || container == "" {
+		return fmt.Errorf("%s requested without host data directory or container ID", displayAnnotation)
+	}
+	parentDir := filepath.Join(dataDir, "files", "display")
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		return fmt.Errorf("creating display parent directory %s: %w", parentDir, err)
+	}
+	sockDir := displaySocketDir(dataDir, container)
+	if err := os.MkdirAll(sockDir, 0o755); err != nil {
+		return fmt.Errorf("creating display socket directory %s: %w", sockDir, err)
+	}
+	if err := os.Chmod(sockDir, 0o755); err != nil {
+		return fmt.Errorf("setting permissions on %s: %w", sockDir, err)
+	}
+	if !hasMountDestination(spec.Mounts, guestDisplaySockMount) {
+		spec.Mounts = append(spec.Mounts, specs.Mount{
+			Destination: guestDisplaySockMount,
+			Type:        "bind",
+			Source:      sockDir,
+			Options:     []string{"bind", "ro"},
+		})
+	}
+	if spec.Process != nil {
+		for _, pair := range [][2]string{
+			{"ROSETTA_DISPLAY_SOCK_DIR", guestDisplaySockDirEnv},
+			{"VIRTGPU_KUMQUAT", guestVirtgpuKumquatEnv},
+			{"GFXSTREAM_TRANSPORT", guestGfxstreamTransportEnv},
+		} {
+			if !hasEnvKey(spec.Process.Env, pair[0]) {
+				spec.Process.Env = append(spec.Process.Env, pair[1])
+			}
+		}
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "audiosys",
+    "displaysys",
     "shim",
     "shim/abi",
     "shim/tools/uniffi-bindgen",

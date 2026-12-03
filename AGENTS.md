@@ -9,6 +9,7 @@
 | [audiosys/AGENTS.md](audiosys/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置 |
 | [core/AGENTS.md](core/AGENTS.md) | systrap 副本、进程与 Worker、资源、文件元数据、内存、Go 与 Kotlin |
 | [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主 CLI（C++20 Fat APE）、Android 侧 CLI 接入（DevToolsProvider）、vcpkg 依赖与宿主测试 |
+| [displaysys/AGENTS.md](displaysys/AGENTS.md) | 宿主显示服务（Kumquat、控制面 memfd、AChoreographer VSYNC、输入与 DisplayRole） |
 | [shim/AGENTS.md](shim/AGENTS.md) | 执行端 Rust、DBT 持久缓存 |
 | [xta64/AGENTS.md](xta64/AGENTS.md) | x64 兼容层与 Box64 |
 | [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 子模块与 fork：gVisor、Docker Engine 系列、只读上游 |

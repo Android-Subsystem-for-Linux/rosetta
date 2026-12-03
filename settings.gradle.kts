@@ -62,6 +62,7 @@ dependencyResolutionManagement {
 rootProject.name = "rosetta"
 include(":app")
 include(":audiosys")
+include(":displaysys")
 include(":core")
 include(":arch")
 include(":proto")

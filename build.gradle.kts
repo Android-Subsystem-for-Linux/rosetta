@@ -99,6 +99,7 @@ val rustChecks = listOf(
         "Clippy for the workspace tools.",
         "clippy", "--workspace",
         "--exclude", "rosetta-audio",
+        "--exclude", "rosetta-display",
         "--exclude", "shim", "--exclude", "xta64",
         "--exclude", "winsys", "--exclude", "winsys-platform", "--exclude", "winsys-window",
         *clippy.toTypedArray(),
@@ -118,7 +119,15 @@ val rustLint = tasks.register("rustLint") {
     group = "verification"
     description =
         "Check Rust formatting and Clippy diagnostics for every target the product builds."
-    dependsOn(rustChecks, ":audiosys:clippy", ":shim:clippy", ":xta64:clippy", ":winsys:clippy")
+    dependsOn(
+        rustChecks,
+        ":audiosys:clippy",
+        ":displaysys:clippy",
+        ":displaysys:hostTest",
+        ":shim:clippy",
+        ":xta64:clippy",
+        ":winsys:clippy",
+    )
 }
 
 val rustFormats = listOf(
@@ -189,6 +198,7 @@ tasks.register("qualityCheck") {
     dependsOn(
         ":app:lintDebug",
         ":audiosys:lintDebug",
+        ":displaysys:lintDebug",
         ":core:lintDebug",
         ":arch:lintDebug",
         ":proto:lintDebug",

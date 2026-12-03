@@ -12,6 +12,7 @@ flowchart TB
     E["ExecutorRole.Factory"] --> A
     En["EngineRole.Factory"] --> A
     Au["AudioRole.Factory (可选)"] --> A
+    Dp["DisplayRole.Factory (可选)"] --> A
     A --> Gen["AutoService / KSP"]
     Gen --> SPI["META-INF/services/<RoleFactory全名>"]
     SPI --> Loader["ApkServiceLoader"]

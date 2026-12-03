@@ -11,7 +11,10 @@ import com.github.rosetta.arch.RoleFactory
 import com.github.rosetta.arch.RoleFactoryRegistry
 import com.github.rosetta.arch.WorkerEnvironment
 import com.github.rosetta.arch.parcel.RoleKey
+import com.github.rosetta.arch.parcel.StringArgument
+import com.github.rosetta.arch.parcel.WorkerId
 import com.github.rosetta.arch.parcel.WorkerRef
+import com.github.rosetta.arch.parcel.WorkerRequest
 import com.github.rosetta.core.gobind.bind.Bind
 import com.github.rosetta.core.gobind.sentry.ExitListener
 import com.github.rosetta.core.gobind.sentry.Sentry_ as NativeSentry
@@ -43,6 +46,7 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -50,6 +54,7 @@ import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import org.json.JSONObject
 
 class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     Role<SentryRole.Arguments, ISentry>(arguments, environment) {
@@ -117,11 +122,15 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     }
 
     override suspend fun children(): List<WorkerRef> {
-        val runtime = native ?: return emptyList()
-        val retiring = ExecutorUsageSnapshot.parseFrom(runtime.executorUsage()).executorsList
-            .filter { it.phase == ExecutorPhase.RETIRING }
-            .map { it.workerId }
-            .toSet()
+        val runtime = native
+        val retiring = if (runtime != null) {
+            ExecutorUsageSnapshot.parseFrom(runtime.executorUsage()).executorsList
+                .filter { it.phase == ExecutorPhase.RETIRING }
+                .map { it.workerId }
+                .toSet()
+        } else {
+            emptySet()
+        }
         return children.adoptable(retiring)
     }
 
@@ -196,9 +205,26 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun initialize(): SentryState = fromBinder {
             check(initialized.compareAndSet(false, true)) { "Sentry already initialized" }
             var created: NativeSentry? = null
+            var displayWorkerId: WorkerId? = null
+            val supervisor = checkNotNull(host) { "Sentry has no Supervisor host" }
             runCatching {
                 check(!closing.get()) { "Sentry is stopping" }
-                val supervisor = checkNotNull(host) { "Sentry has no Supervisor host" }
+                if (hasDisplayEnabled(arguments.specJson)) {
+                    val displayFactory = checkNotNull(
+                        RoleFactoryRegistry.getInstance(applicationContext).find(DISPLAY_ROLE),
+                    ) { "Display role unavailable for dev.rosetta.display=true" }
+                    val spawned = supervisor.spawn(
+                        WorkerRequest(
+                            displayFactory.key,
+                            StringArgument(arguments.containerId),
+                            name = "display:${arguments.containerId}",
+                        ),
+                    )
+                    displayWorkerId = spawned.id
+                    runBlocking(scope.coroutineContext) {
+                        children.retainAuxiliary(spawned.worker)
+                    }
+                }
                 Seq.setContext(applicationContext)
                 val runtime = Bind.sentryBoot(
                     arguments.containerId,
@@ -219,6 +245,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             }.onFailure { error ->
                 ready.completeExceptionally(error)
                 runCatching { created?.stop() }
+                displayWorkerId?.let { id -> runCatching { supervisor.stop(id) } }
             }.getOrThrow()
         }
 
@@ -243,6 +270,9 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             pidTargetId: String,
             ipcTargetId: String,
         ) = fromBinder {
+            require(!hasDisplayEnabled(specJson)) {
+                "Subcontainers cannot enable $DISPLAY_ANNOTATION"
+            }
             requireNative().createSubcontainer(
                 containerId,
                 specJson,
@@ -476,5 +506,12 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     companion object {
         private const val TAG = "RosettaSentry"
+        private const val DISPLAY_ANNOTATION = "dev.rosetta.display"
+        private val DISPLAY_ROLE = RoleKey("display")
+
+        private fun hasDisplayEnabled(specJson: String): Boolean {
+            val annotations = JSONObject(specJson).optJSONObject("annotations") ?: return false
+            return annotations.optString(DISPLAY_ANNOTATION) == "true"
+        }
     }
 }

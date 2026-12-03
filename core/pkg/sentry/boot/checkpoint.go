@@ -77,6 +77,9 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	if len(r.subs) > 0 {
 		return fmt.Errorf("boot: 存在子容器，不支持 checkpoint")
 	}
+	if r.Spec != nil && r.Spec.Annotations["dev.rosetta.display"] == "true" {
+		return fmt.Errorf("boot: 开启显示的容器不支持 checkpoint")
+	}
 	mounts, err := mountFingerprint(r.Spec, r.sources)
 	if err != nil {
 		return err

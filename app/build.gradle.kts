@@ -31,6 +31,7 @@ android {
 dependencies {
     implementation(project(":core"))
     implementation(project(":audiosys"))
+    implementation(project(":displaysys"))
     implementation(project(":devtools"))
     implementation(project(":uds"))
     implementation(libs.androidx.activity.ktx)
