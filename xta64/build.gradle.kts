@@ -16,7 +16,7 @@ val payload = tasks.register<Xta64Payload>("payload") {
     loaderSources.from(
         repository.dir("3rdparty/box64").asFileTree.matching { exclude(".git") },
         layout.projectDirectory.asFileTree.matching { exclude("build/**") },
-        repository.dir("shim/abi").asFileTree,
+        repository.dir("contracts/shim-abi").asFileTree,
         repository.files("Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml"),
     )
     workspace.set(repository)

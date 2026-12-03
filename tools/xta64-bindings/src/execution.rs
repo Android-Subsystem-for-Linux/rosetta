@@ -7,12 +7,13 @@ use std::{
 };
 
 pub(super) fn header(output: &Path) -> Result<()> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../abi/src/lib.rs");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/shim-abi/src/lib.rs");
     let config = cbindgen::Config {
         language: cbindgen::Language::C,
         include_guard: Some("SHIM_EXECUTION_H".into()),
         autogen_warning: Some(
-            "/* 由 shim/tools/xta64-bindings 从 shim/abi/src/lib.rs 生成，不要手改。 */".into(),
+            "/* 由 tools/xta64-bindings 从 contracts/shim-abi/src/lib.rs 生成，不要手改。 */"
+                .into(),
         ),
         no_includes: true,
         sys_includes: vec!["stdint.h".into(), "stddef.h".into()],

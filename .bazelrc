@@ -1,0 +1,40 @@
+# Global Bzlmod & cross-compilation defaults
+common --enable_bzlmod
+common --noenable_workspace
+common --features=external_include_paths
+common --noexperimental_link_static_libraries_once
+common --incompatible_enable_cc_toolchain_resolution
+common --@protobuf//bazel/toolchains:prefer_prebuilt_protoc
+
+# Stable workspace metadata for moby/arcane; volatile devtools revision requires --stamp.
+build --workspace_status_command=bazel/status/workspace_status.sh
+
+# Android ARM64 API 26 host builds
+build:android_base --platforms=//bazel/platforms:android_arm64_api26
+build:android_base --copt=-D__ANDROID_API__=26
+
+build:android_debug --config=android_base
+build:android_debug --compilation_mode=fastbuild
+build:android_debug --@rules_rust//rust/settings:extra_rustc_flags=-Copt-level=2
+
+build:android_release --config=android_base
+build:android_release --compilation_mode=opt
+build:android_release --stamp
+
+# Linux ARM64 guest graphics / glibc builds
+build:linux_arm64_guest --platforms=//bazel/platforms:linux_arm64_guest
+build:linux_arm64_guest --compilation_mode=opt
+
+# Linux ARM64 static musl builds (tini, a64bench, guest tests)
+build:linux_arm64_musl --platforms=//bazel/platforms:linux_arm64_musl
+build:linux_arm64_musl --compilation_mode=opt
+
+# Cosmopolitan Fat APE builds
+build:cosmo_x64 --platforms=//bazel/platforms:cosmo_x64
+build:cosmo_x64 --compilation_mode=opt
+
+build:cosmo_arm64 --platforms=//bazel/platforms:cosmo_arm64
+build:cosmo_arm64 --compilation_mode=opt
+
+# Optional developer-local overrides (disk cache, remote cache, etc.)
+try-import %workspace%/.bazelrc.user

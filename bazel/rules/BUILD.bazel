@@ -1,0 +1,6 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "stage_bundle.py",
+    "unpack_deb.py",
+])

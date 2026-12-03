@@ -28,7 +28,7 @@ include(native/gfxstream.cmake)
 include(native/bundle.cmake)
 install(FILES config.json DESTINATION "${CMAKE_INSTALL_DATADIR}/winsys")
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/winsys")
-install(FILES protocol/rosetta-gfxstream-unstable-v1.xml DESTINATION "${CMAKE_INSTALL_DATADIR}/winsys")
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../contracts/wayland/rosetta-gfxstream-unstable-v1.xml" DESTINATION "${CMAKE_INSTALL_DATADIR}/winsys")
 
 set(WINSYS_GFXSTREAM_EGL libEGL_emulation.so CACHE STRING "EGL backend path relative to the private library directory, or absolute")
 set(WINSYS_GFXSTREAM_GLES libGLESv2_emulation.so CACHE STRING "GLES backend path relative to the private library directory, or absolute")

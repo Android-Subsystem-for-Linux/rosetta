@@ -1,0 +1,105 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_python//python:py_test.bzl", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load(":transition.bzl", "platform_target")
+
+package(default_visibility = ["//visibility:public"])
+
+py_test(
+    name = "smoke_py",
+    srcs = ["smoke.py"],
+    main = "smoke.py",
+)
+
+cc_binary(
+    name = "smoke_c",
+    srcs = ["smoke.c"],
+)
+
+cc_binary(
+    name = "smoke_c.elf",
+    srcs = ["smoke.c"],
+)
+
+cc_binary(
+    name = "smoke_cc",
+    srcs = ["smoke.cc"],
+)
+
+rust_binary(
+    name = "smoke_rs",
+    srcs = ["smoke.rs"],
+    edition = "2024",
+)
+
+go_binary(
+    name = "smoke_go",
+    srcs = ["smoke.go"],
+)
+
+platform_target(
+    name = "android_c",
+    actual = ":smoke_c",
+    platform = "//bazel/platforms:android_arm64_api26",
+)
+
+platform_target(
+    name = "android_cc",
+    actual = ":smoke_cc",
+    platform = "//bazel/platforms:android_arm64_api26",
+)
+
+platform_target(
+    name = "android_rs",
+    actual = ":smoke_rs",
+    platform = "//bazel/platforms:android_arm64_api26",
+)
+
+platform_target(
+    name = "android_go",
+    actual = ":smoke_go",
+    platform = "//bazel/platforms:android_arm64_api26",
+)
+
+platform_target(
+    name = "guest_gnu_c",
+    actual = ":smoke_c",
+    platform = "//bazel/platforms:linux_arm64_guest",
+)
+
+platform_target(
+    name = "guest_gnu_rs",
+    actual = ":smoke_rs",
+    platform = "//bazel/platforms:linux_arm64_guest",
+)
+
+platform_target(
+    name = "guest_musl_c",
+    actual = ":smoke_c",
+    platform = "//bazel/platforms:linux_arm64_musl",
+)
+
+platform_target(
+    name = "guest_musl_rs",
+    actual = ":smoke_rs",
+    platform = "//bazel/platforms:linux_arm64_musl",
+)
+
+platform_target(
+    name = "x86_64_gnu_c",
+    actual = ":smoke_c",
+    platform = "//bazel/platforms:x86_64_linux_gnu",
+)
+
+platform_target(
+    name = "cosmo_x64_c",
+    actual = ":smoke_c.elf",
+    platform = "//bazel/platforms:cosmo_x64",
+)
+
+platform_target(
+    name = "cosmo_arm64_c",
+    actual = ":smoke_c.elf",
+    platform = "//bazel/platforms:cosmo_arm64",
+)

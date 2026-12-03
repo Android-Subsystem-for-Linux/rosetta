@@ -1,0 +1,11 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "MODULE.bazel",
+    "MODULE.bazel.lock",
+    "Cargo.toml",
+    "Cargo.lock",
+    "LICENSE",
+    ".clang-format",
+    ".golangci.yml",
+])

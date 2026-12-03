@@ -1,6 +1,9 @@
+import com.github.rosetta.gradle.BazelBuildLock
+import com.github.rosetta.gradle.BazelBundleTask
 import com.github.rosetta.gradle.CargoExec
 import com.github.rosetta.gradle.GoExec
 import com.github.rosetta.gradle.PrepareVcpkg
+import com.github.rosetta.gradle.Toolchain
 
 plugins {
     base
@@ -52,9 +55,26 @@ configurations.consumable("vcpkgRoot") {
     outgoing.artifact(prepareVcpkg.flatMap { it.stampFile })
 }
 
+val syncAndroidTestBundle = tasks.register<BazelBundleTask>("syncAndroidTestBundle") {
+    group = "build"
+    description = "Sync the Bazel android_test bundle (pinned busybox-aarch64) into Gradle."
+    Toolchain.attach(this, toolchain)
+    val lock = BazelBuildLock.register(project)
+    bazelLock.set(lock)
+    usesService(lock)
+    workspacePath.set(rootDir.absolutePath)
+    targets.add("//bazel/bundle:android_test")
+    outputDirectory.set(layout.buildDirectory.dir("native-bundle/android-test"))
+}
+
+configurations.consumable("bazelAndroidTestBundle") {
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-android-test-bundle"))
+    outgoing.artifact(syncAndroidTestBundle.flatMap { it.outputDirectory })
+}
+
 val kotlinSources = fileTree(rootDir) {
     include("*.gradle.kts", "**/build.gradle.kts", "**/settings.gradle.kts", "**/src/**/*.kt")
-    exclude("3rdparty/**", ".*/**", "**/build/**", "**/target/**")
+    exclude("3rdparty/**", ".*/**", "bazel-*/**", "**/build/**", "**/target/**")
 }
 
 tasks.register<JavaExec>("ktlintCheck") {
@@ -147,7 +167,7 @@ val rustFormat = tasks.register("rustFormat") {
 tasks.register<GoExec>("device") {
     group = "verification"
     description = "Run a device test: ./gradlew device --args='COMMAND [flags]'."
-    dependsOn(":core:generateGoSources", ":devtools:assemble")
+    dependsOn(":core:generateGoSources", ":devtools:assemble", syncAndroidTestBundle)
     workingDir = file("tools/device")
     args("run", ".")
     doFirst {

@@ -5,12 +5,13 @@
 local.properties
 .tools/
 
-# 构建输出：Gradle、Kotlin daemon、AGP 原生构建、Cargo
+# 构建输出：Gradle、Kotlin daemon、AGP 原生构建、Cargo、Bazel
 .gradle/
 .kotlin/
 .cxx/
 build/
 target/
+/bazel-*
 
 # winsys 的 X11 测试在 crate 目录运行，崩溃时留下 core 转储。
 /winsys/core

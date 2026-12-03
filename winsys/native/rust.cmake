@@ -40,6 +40,6 @@ add_custom_command(OUTPUT "${wlroots_so}"
         --locked --release --target "${WINSYS_RUST_TARGET}"
     COMMAND "${CMAKE_COMMAND}" -E copy "${cargo_dir}/${WINSYS_RUST_TARGET}/release/libwlroots_rosetta.so" "${wlroots_so}"
     DEPENDS ${wlroots_sources} wlroots/Cargo.toml wlroots/build.rs wlroots/wrapper.h wlroots/exports.map
-        ../proto/src/main/proto/rosetta/display/display.proto ../Cargo.toml ../Cargo.lock VERBATIM)
+        ../contracts/proto/rosetta/display/display.proto ../Cargo.toml ../Cargo.lock VERBATIM)
 add_custom_target(wlroots-rosetta ALL DEPENDS "${wlroots_so}")
 install(FILES "${wlroots_so}" DESTINATION "${CMAKE_INSTALL_LIBDIR}")

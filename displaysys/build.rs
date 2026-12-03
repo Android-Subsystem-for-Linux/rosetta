@@ -2,7 +2,7 @@ use std::{env, path::PathBuf};
 
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"));
-    let schemas = root.join("../proto/src/main/proto");
+    let schemas = root.join("../contracts/proto");
     let display_proto = schemas.join("rosetta/display/display.proto");
     println!("cargo:rerun-if-changed={}", display_proto.display());
     prost_build::Config::new()

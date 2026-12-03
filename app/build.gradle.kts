@@ -1,5 +1,6 @@
 import com.android.build.api.artifact.SingleArtifact
 import com.github.rosetta.gradle.GenerateSplashPortraits
+import com.github.rosetta.gradle.GeneratedDirectory
 import com.github.rosetta.gradle.GoExec
 import com.github.rosetta.gradle.OciImage
 import com.github.rosetta.gradle.PnpmExec
@@ -29,7 +30,14 @@ android {
     }
 }
 
+val bazelAndroidTestDep = configurations.dependencyScope("bazelAndroidTestDep")
+val bazelAndroidTestBundle = configurations.resolvable("bazelAndroidTestBundle") {
+    extendsFrom(bazelAndroidTestDep.get())
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-android-test-bundle"))
+}
+
 dependencies {
+    bazelAndroidTestDep(project(":"))
     implementation(project(":core"))
     implementation(project(":audiosys"))
     implementation(project(":displaysys"))
@@ -201,4 +209,20 @@ androidComponents.onVariants { variant ->
         generate,
         GenerateSplashPortraits::resourceDirectory,
     )
+    variant.androidTest?.let { androidTest ->
+        val stageTestAssets = tasks.register<GeneratedDirectory>("stage${name}AndroidTestAssets") {
+            description = "Stage Bazel android_test assets (busybox-aarch64) for ${variant.name}."
+            from(
+                bazelAndroidTestBundle.flatMap { config ->
+                    config.elements.map { elements ->
+                        elements.single().asFile.resolve("app-androidTest/assets")
+                    }
+                },
+            )
+        }
+        androidTest.sources.assets?.addGeneratedSourceDirectory(
+            stageTestAssets,
+            GeneratedDirectory::outputDirectory,
+        )
+    }
 }

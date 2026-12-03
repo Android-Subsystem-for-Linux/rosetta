@@ -72,7 +72,7 @@ val buildDisplay = tasks.register<CMakeBuild>("buildDisplay") {
         "uniffi.toml",
     )
     inputs.files(fileTree("src") { include("**/*.rs") })
-    inputs.files(repository.file("proto/src/main/proto/rosetta/display/display.proto"))
+    inputs.files(repository.file("contracts/proto/rosetta/display/display.proto"))
     inputs.files(repository.file("Cargo.toml"), repository.file("Cargo.lock"))
     inputs.files(repository.file("rust-toolchain.toml"), repository.file(".cargo/config.toml"))
     inputs.files(repository.dir("3rdparty/corrosion").asFileTree.matching { exclude(".git") })

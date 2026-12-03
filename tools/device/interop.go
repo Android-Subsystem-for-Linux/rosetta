@@ -105,7 +105,7 @@ func runExecution(t *tool, arguments []string) error {
 	build := filepath.Join(t.report, "guest")
 	header := filepath.Join(build, "include/shim_execution.h")
 	if err := run(t.command("", "cargo", "run", "--quiet", "--locked",
-		"--manifest-path", "shim/tools/xta64-bindings/Cargo.toml", "--", "header", header)); err != nil {
+		"--manifest-path", "tools/xta64-bindings/Cargo.toml", "--", "header", header)); err != nil {
 		return err
 	}
 	rootfs := filepath.Join(build, "rootfs")

@@ -29,7 +29,7 @@ add_custom_target(shim_jni
   COMMAND "${CMAKE_COMMAND}" -E env
           "CARGO_BUILD_RUSTC=$<TARGET_FILE:Rust::Rustc>"
           "$<TARGET_FILE:Rust::Cargo>" run --quiet --locked
-          --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/uniffi-bindgen/Cargo.toml" --
+          --manifest-path "${ROSETTA_ROOT}/tools/uniffi-bindgen/Cargo.toml" --
           "$<TARGET_FILE:shim-shared>"
           "${CMAKE_CURRENT_SOURCE_DIR}/uniffi.toml"
           "${SHIM_UNIFFI_DIR}"

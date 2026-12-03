@@ -122,7 +122,7 @@ val generateGoProto = tasks.register<ToolExec>("generateGoProto") {
     group = "build"
     description = "Generate the Go protobuf and gRPC sources under core/api."
     dependsOn(buildProtoTools)
-    inputs.dir(repository.dir("proto/src/main/proto"))
+    inputs.dir(repository.dir("contracts/proto"))
     inputs.file("buf.gen.yaml")
     outputs.dir("api")
     workingDir(layout.projectDirectory)
@@ -134,17 +134,17 @@ val generateGoProto = tasks.register<ToolExec>("generateGoProto") {
 
 val generateExecutionConstants = tasks.register<CargoExec>("generateExecutionConstants") {
     group = "build"
-    description = "Generate the /dev/shim Go constants from shim/abi/src/lib.rs."
+    description = "Generate the /dev/shim Go constants from contracts/shim-abi/src/lib.rs."
     val output = file("pkg/sentry/extensions/shim/abi_generated.go")
-    inputs.file(repository.file("shim/abi/src/lib.rs"))
-    inputs.dir(repository.dir("shim/tools/xta64-bindings/src"))
+    inputs.file(repository.file("contracts/shim-abi/src/lib.rs"))
+    inputs.dir(repository.dir("tools/xta64-bindings/src"))
     outputs.file(output)
     args(
         "run",
         "--quiet",
         "--locked",
         "--manifest-path",
-        repository.file("shim/tools/xta64-bindings/Cargo.toml").asFile,
+        repository.file("tools/xta64-bindings/Cargo.toml").asFile,
         "--",
         "go",
         output,

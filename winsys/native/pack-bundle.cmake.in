@@ -170,7 +170,7 @@ if(NOT wlr_syms STREQUAL expected_wlr_syms)
 endif()
 
 file(COPY_FILE "${SRC_DIR}/config.json" "${BUNDLE_DIR}/share/winsys/config.json")
-file(COPY_FILE "${SRC_DIR}/protocol/rosetta-gfxstream-unstable-v1.xml" "${BUNDLE_DIR}/share/winsys/rosetta-gfxstream-unstable-v1.xml")
+file(COPY_FILE "${SRC_DIR}/../contracts/wayland/rosetta-gfxstream-unstable-v1.xml" "${BUNDLE_DIR}/share/winsys/rosetta-gfxstream-unstable-v1.xml")
 
 file(COPY_FILE "${SRC_DIR}/../LICENSE" "${BUNDLE_DIR}/licenses/Rosetta-GPL-3.0.txt")
 file(COPY_FILE "${THIRD_PARTY}/gfxstream/LICENSE" "${BUNDLE_DIR}/licenses/gfxstream-LICENSE.txt")

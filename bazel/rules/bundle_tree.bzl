@@ -1,0 +1,55 @@
+"""Rule that assembles mapped files and directories into one Bazel TreeArtifact."""
+
+def _bundle_tree_impl(ctx):
+    out_dir = ctx.actions.declare_directory(ctx.label.name)
+    spec_file = ctx.actions.declare_file(ctx.label.name + ".bundle_spec.json")
+
+    inputs = []
+    file_entries = []
+    for target, dest_rel in ctx.attr.files.items():
+        files = target.files.to_list()
+        if len(files) != 1:
+            fail("bundle_tree.files entry {} must produce exactly 1 file, got {}".format(target.label, len(files)))
+        f = files[0]
+        inputs.append(f)
+        file_entries.append([f.path, dest_rel])
+
+    tree_entries = []
+    for target, dest_prefix in ctx.attr.trees.items():
+        for f in target.files.to_list():
+            inputs.append(f)
+            tree_entries.append([f.path, dest_prefix])
+
+    ctx.actions.write(
+        output = spec_file,
+        content = json.encode({
+            "files": file_entries,
+            "trees": tree_entries,
+        }),
+    )
+
+    py_toolchain = ctx.toolchains["@rules_python//python:toolchain_type"]
+    py_exe = py_toolchain.py3_runtime.interpreter_path
+
+    ctx.actions.run(
+        executable = py_exe,
+        arguments = [ctx.file._script.path, spec_file.path, out_dir.path],
+        inputs = depset(direct = inputs + [spec_file, ctx.file._script]),
+        outputs = [out_dir],
+        mnemonic = "BundleTree",
+        progress_message = "Staging Bazel bundle %s" % ctx.label,
+    )
+    return [DefaultInfo(files = depset([out_dir]))]
+
+bundle_tree = rule(
+    implementation = _bundle_tree_impl,
+    attrs = {
+        "files": attr.label_keyed_string_dict(allow_files = True),
+        "trees": attr.label_keyed_string_dict(allow_files = True),
+        "_script": attr.label(
+            default = Label("//bazel/rules:stage_bundle.py"),
+            allow_single_file = True,
+        ),
+    },
+    toolchains = ["@rules_python//python:toolchain_type"],
+)

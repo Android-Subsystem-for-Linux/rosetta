@@ -1,3 +1,6 @@
+import org.gradle.api.file.SourceDirectorySet
+import org.gradle.api.plugins.ExtensionAware
+
 plugins {
     id("rosetta.android.library")
     alias(libs.plugins.protobuf)
@@ -5,6 +8,11 @@ plugins {
 
 android {
     namespace = "com.github.rosetta.proto"
+    sourceSets.named("main") {
+        (this as ExtensionAware).extensions.configure<SourceDirectorySet>("proto") {
+            srcDir("../contracts/proto")
+        }
+    }
 }
 
 protobuf {

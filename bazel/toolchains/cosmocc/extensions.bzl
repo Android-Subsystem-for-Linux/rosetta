@@ -1,0 +1,143 @@
+"""Bzlmod extension to provision pinned Cosmopolitan Libc (cosmocc) C/C++ toolchains."""
+
+def _wrapper_script(target_rel, use_sh_for_ape = False):
+    if use_sh_for_ape:
+        return """#!/bin/sh
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec /bin/sh "$DIR/{target}" "$@"
+""".format(target = target_rel)
+    return """#!/bin/sh
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# Ensure cosmocc resolves its sibling binaries regardless of Bazel sandbox PATH.
+export PATH="$DIR/bin:/usr/bin:/bin"
+exec "$DIR/{target}" "$@"
+""".format(target = target_rel)
+
+def _cc_wrapper_script(arch, is_cxx):
+    # cosmocc automatically produces an APE if output lacks `.elf` or `.o`; Bazel rules pass
+    # `-o <path>` directly, so devtools targets use `.elf` suffix while intermediate `.o` files work as-is.
+    tool = "bin/{}-unknown-cosmo-c++".format(arch) if is_cxx else "bin/{}-unknown-cosmo-cc".format(arch)
+    return """#!/bin/sh
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export PATH="$DIR/bin:/usr/bin:/bin"
+exec "$DIR/{tool}" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc "$@"
+""".format(tool = tool)
+
+def _cosmocc_repo_impl(rctx):
+    rctx.download_and_extract(
+        url = rctx.attr.url,
+        sha256 = rctx.attr.sha256,
+    )
+
+    for arch in ("x86_64", "aarch64"):
+        rctx.file("wrappers/{}-cc".format(arch), _cc_wrapper_script(arch, False), executable = True)
+        rctx.file("wrappers/{}-c++".format(arch), _cc_wrapper_script(arch, True), executable = True)
+        # Underlying binutils tools in cosmocc are APE binaries; invoke via /bin/sh on POSIX hosts.
+        rctx.file("wrappers/{}-ld".format(arch), _wrapper_script("bin/{}-linux-cosmo-ld".format(arch), True), executable = True)
+        rctx.file("wrappers/{}-ar".format(arch), _wrapper_script("bin/{}-linux-cosmo-ar".format(arch), True), executable = True)
+        rctx.file("wrappers/{}-ranlib".format(arch), _wrapper_script("bin/{}-linux-cosmo-ranlib".format(arch), True), executable = True)
+        rctx.file("wrappers/{}-nm".format(arch), _wrapper_script("bin/{}-linux-cosmo-nm".format(arch), True), executable = True)
+        rctx.file("wrappers/{}-objcopy".format(arch), _wrapper_script("bin/{}-linux-cosmo-objcopy".format(arch), True), executable = True)
+        rctx.file("wrappers/{}-objdump".format(arch), _wrapper_script("bin/{}-linux-cosmo-objdump".format(arch), True), executable = True)
+        rctx.file("wrappers/{}-strip".format(arch), _wrapper_script("bin/{}-linux-cosmo-strip".format(arch), True), executable = True)
+
+    rctx.file(
+        "BUILD.bazel",
+        content = """load("@rules_cc//cc:defs.bzl", "cc_toolchain")
+load("{config_label}", "cosmocc_toolchain_config")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "bin/apelink",
+    "bin/pecheck",
+    "bin/ape-x86_64.elf",
+    "bin/ape-aarch64.elf",
+    "bin/ape-m1.c",
+])
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"], exclude = ["BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"]),
+)
+
+filegroup(
+    name = "empty",
+    srcs = [],
+)
+
+[
+    (
+        cosmocc_toolchain_config(
+            name = "cosmocc_" + arch + "_config",
+            arch = arch,
+            repo_abs_path = "{repo_abs}",
+        ),
+        cc_toolchain(
+            name = "cc_toolchain_" + arch,
+            all_files = ":all_files",
+            ar_files = ":all_files",
+            as_files = ":all_files",
+            compiler_files = ":all_files",
+            dwp_files = ":empty",
+            linker_files = ":all_files",
+            objcopy_files = ":all_files",
+            strip_files = ":all_files",
+            toolchain_config = ":cosmocc_" + arch + "_config",
+            toolchain_identifier = "cosmocc-" + arch,
+        ),
+        toolchain(
+            name = "toolchain_" + arch,
+            target_compatible_with = [
+                "@platforms//os:linux",
+                "@platforms//cpu:" + arch,
+                "{cosmo_constraint}",
+            ],
+            toolchain = ":cc_toolchain_" + arch,
+            toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+        ),
+    )
+    for arch in ("x86_64", "aarch64")
+]
+""".format(
+            config_label = str(rctx.attr._config_bzl),
+            cosmo_constraint = str(rctx.attr._cosmo_constraint),
+            repo_abs = str(rctx.path(".")),
+        ),
+        executable = False,
+    )
+
+_cosmocc_repo = repository_rule(
+    implementation = _cosmocc_repo_impl,
+    attrs = {
+        "url": attr.string(mandatory = True),
+        "sha256": attr.string(mandatory = True),
+        "_config_bzl": attr.label(default = Label("//bazel/toolchains/cosmocc:cc_toolchain_config.bzl")),
+        "_cosmo_constraint": attr.label(default = Label("//bazel/platforms:cosmo")),
+    },
+)
+
+def _cosmocc_ext_impl(mctx):
+    for mod in mctx.modules:
+        if not mod.is_root:
+            continue
+        for tag in mod.tags.toolchain:
+            _cosmocc_repo(
+                name = tag.name,
+                url = tag.url,
+                sha256 = tag.sha256,
+            )
+
+cosmocc = module_extension(
+    implementation = _cosmocc_ext_impl,
+    tag_classes = {
+        "toolchain": tag_class(attrs = {
+            "name": attr.string(default = "cosmocc"),
+            "url": attr.string(mandatory = True),
+            "sha256": attr.string(mandatory = True),
+        }),
+    },
+)

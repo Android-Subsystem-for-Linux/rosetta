@@ -2,7 +2,7 @@ use std::{env, io, path::PathBuf};
 
 fn main() -> io::Result<()> {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let proto_root = manifest.join("../../proto/src/main/proto");
+    let proto_root = manifest.join("../../contracts/proto");
     let display_proto = proto_root.join("rosetta/display/display.proto");
     println!("cargo:rerun-if-changed={}", display_proto.display());
     println!("cargo:rerun-if-changed=wrapper.h");

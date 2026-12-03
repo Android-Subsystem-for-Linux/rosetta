@@ -12,4 +12,4 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 cbindgen = { version = "=0.29.4", default-features = false }
-shim-abi = { path = "../../abi" }
+shim-abi = { path = "../../contracts/shim-abi" }

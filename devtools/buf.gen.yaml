@@ -1,7 +1,7 @@
 version: v2
 clean: true
 inputs:
-  - directory: ../proto
+  - directory: ../contracts/proto
   - binary_image: build/tmp/sandbox_options.binpb
 plugins:
   - local: protoc-gen-ts

@@ -87,9 +87,9 @@ val generateProto = tasks.register<NodeExec>("generateProto") {
     group = "build"
     description = "Generate TypeScript protobuf classes with buf and protoc-gen-ts."
     dependsOn(pnpmInstall)
-    inputs.dir(repository.dir("proto/src/main/proto"))
+    inputs.dir(repository.dir("contracts/proto"))
         .withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(repository.file("proto/buf.yaml"))
+    inputs.file(repository.file("contracts/proto/buf.yaml"))
         .withPathSensitivity(PathSensitivity.NONE)
     inputs.file(
         repository.file(

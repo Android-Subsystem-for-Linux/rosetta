@@ -4,7 +4,8 @@ use std::{env, fs, path::Path, path::PathBuf};
 
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"));
-    let schemas = root.join("../proto/src/main/proto");
+    let workspace = root.parent().expect("workspace root");
+    let schemas = workspace.join("contracts/proto");
     let executor = schemas.join("rosetta/hosted/executor.proto");
     println!("cargo:rerun-if-changed={}", executor.display());
     let protocol = fs::read(&executor).expect("executor protocol source");
@@ -18,11 +19,11 @@ fn main() {
     // 测试不决定机器码或执行 ABI，不能因测试拆分使真实编译产物失效。
     let mut paths = vec![
         root.join("Cargo.toml"),
-        root.join("../Cargo.lock"),
-        root.join("abi/Cargo.toml"),
+        workspace.join("Cargo.lock"),
+        workspace.join("contracts/shim-abi/Cargo.toml"),
         root.join("build.rs"),
     ];
-    collect_sources(&root.join("abi/src"), &mut paths);
+    collect_sources(&workspace.join("contracts/shim-abi/src"), &mut paths);
     collect_sources(&root.join("src"), &mut paths);
     paths.sort();
     let mut compiler = xxhash_rust::xxh3::Xxh3::new();
@@ -32,7 +33,9 @@ fn main() {
     hash_field(&mut compiler, &hosted_abi);
     for path in paths {
         println!("cargo:rerun-if-changed={}", path.display());
-        let relative = path.strip_prefix(&root).expect("source within crate");
+        let relative = path
+            .strip_prefix(workspace)
+            .expect("source within workspace");
         hash_field(&mut compiler, relative.as_os_str().as_encoded_bytes());
         hash_field(&mut compiler, &fs::read(path).expect("compiler source"));
     }

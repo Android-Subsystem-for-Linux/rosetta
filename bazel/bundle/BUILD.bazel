@@ -1,0 +1,11 @@
+load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
+
+package(default_visibility = ["//visibility:public"])
+
+# Android instrumentation test bundle (busybox-aarch64 moved out of Git LFS).
+bundle_tree(
+    name = "android_test",
+    files = {
+        "@guest_busybox//:busybox-aarch64": "app-androidTest/assets/rootfs/busybox-aarch64",
+    },
+)

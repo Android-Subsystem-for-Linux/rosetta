@@ -1,0 +1,86 @@
+package(default_visibility = ["//visibility:public"])
+
+constraint_setting(
+    name = "libc",
+    default_constraint_value = ":gnu",
+)
+
+constraint_value(
+    name = "bionic",
+    constraint_setting = ":libc",
+)
+
+constraint_value(
+    name = "gnu",
+    constraint_setting = ":libc",
+)
+
+constraint_value(
+    name = "musl",
+    constraint_setting = ":libc",
+)
+
+constraint_value(
+    name = "cosmo",
+    constraint_setting = ":libc",
+)
+
+# Android ARM64 API 26 宿主目标平台
+platform(
+    name = "android_arm64_api26",
+    constraint_values = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+        ":bionic",
+    ],
+)
+
+# Linux ARM64 客体图形与通用 glibc 交叉编译平台（Guest LLVM + Debian ARM64 sysroot）
+platform(
+    name = "linux_arm64_guest",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        ":gnu",
+    ],
+)
+
+# Linux ARM64 静态 musl 平台（tini、a64bench、静态客体测试，LLVM + Debian musl-dev sysroot）
+platform(
+    name = "linux_arm64_musl",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        ":musl",
+    ],
+)
+
+# Linux x86_64 glibc 平台（cpubench/box64bench/jitbench 与 xta64 裸机汇编测试，LLVM + Debian amd64 sysroot）
+platform(
+    name = "x86_64_linux_gnu",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        ":gnu",
+    ],
+)
+
+# Cosmopolitan Fat APE x86_64 平台（保留 os:linux 以兼容 BCR nghttp2 等 select）
+platform(
+    name = "cosmo_x64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        ":cosmo",
+    ],
+)
+
+# Cosmopolitan Fat APE aarch64 平台
+platform(
+    name = "cosmo_arm64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        ":cosmo",
+    ],
+)
