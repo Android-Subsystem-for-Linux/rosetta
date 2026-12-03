@@ -16,6 +16,7 @@ import android.view.inputmethod.InputMethodManager
 class DisplayImeView(context: Context) : View(context) {
     interface Sink {
         val isGuestImeActive: Boolean
+        val hasStickyModifiers: Boolean get() = false
         fun sendImeCommit(
             preeditText: String,
             commitText: String,
@@ -92,7 +93,10 @@ class DisplayImeView(context: Context) : View(context) {
                 }
                 return true
             }
-            if (s.isGuestImeActive || committed.any { it.code > 0x7f }) {
+            val asciiOnly = committed.all { it.code <= 0x7f }
+            if (s.hasStickyModifiers && asciiOnly) {
+                s.sendAsciiFallback(committed)
+            } else if (s.isGuestImeActive || !asciiOnly) {
                 s.sendImeCommit(
                     preeditText = "",
                     commitText = committed,

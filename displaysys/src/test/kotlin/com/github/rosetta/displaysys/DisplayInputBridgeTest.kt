@@ -233,4 +233,69 @@ class DisplayInputBridgeTest {
         h.frame(MotionEvent.ACTION_UP, 190L, 200f to 500f)
         assertEquals(1, h.threeFingerCount)
     }
+
+    @Test
+    fun sendScrollAndSetViewportZoomAndStickyAsciiRelease() {
+        val stickyHistory = mutableListOf<Set<Int>>()
+        val emitted = mutableListOf<DecodedEvent>()
+        var lastZoom = 1.0f
+        var lastPanX = 0.0f
+        var lastPanY = 0.0f
+        val bridge = DisplayInputBridge(
+            emit = { raw ->
+                val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                while (buf.remaining() >= LinuxInputCodec.EVENT_SIZE_BYTES) {
+                    buf.long
+                    buf.long
+                    val type = buf.short.toInt() and 0xffff
+                    val code = buf.short.toInt() and 0xffff
+                    val value = buf.int
+                    if (type != LinuxInputCodec.EV_SYN) emitted += DecodedEvent(type, code, value)
+                }
+            },
+            callbacks = object : DisplayInputBridge.Callbacks {
+                override fun onViewportChanged(zoom: Float, panX: Float, panY: Float) {
+                    lastZoom = zoom
+                    lastPanX = panX
+                    lastPanY = panY
+                }
+
+                override fun onStickyModifiersChanged(active: Set<Int>) {
+                    stickyHistory += active
+                }
+            },
+            clockMs = { 2_000L },
+        )
+
+        bridge.sendScroll(deltaVHiRes = -120)
+        assertEquals(
+            listOf(DecodedEvent(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_WHEEL_HI_RES, -120)),
+            emitted,
+        )
+
+        emitted.clear()
+        assertTrue(bridge.toggleStickyModifier(LinuxInputCodec.KEY_LEFTCTRL))
+        assertTrue(bridge.hasStickyModifiers)
+        bridge.sendAsciiText("c")
+        assertFalse(bridge.hasStickyModifiers)
+        assertEquals(listOf(setOf(LinuxInputCodec.KEY_LEFTCTRL), emptySet()), stickyHistory)
+        assertEquals(
+            listOf(
+                DecodedEvent(LinuxInputCodec.EV_KEY, LinuxInputCodec.KEY_LEFTCTRL, 1),
+                DecodedEvent(LinuxInputCodec.EV_KEY, 46, 1),
+                DecodedEvent(LinuxInputCodec.EV_KEY, 46, 0),
+                DecodedEvent(LinuxInputCodec.EV_KEY, LinuxInputCodec.KEY_LEFTCTRL, 0),
+            ),
+            emitted,
+        )
+
+        bridge.setViewportZoom(2.0f)
+        assertEquals(2.0f, lastZoom, 1e-4f)
+        assertEquals(0.25f, lastPanX, 1e-4f)
+        assertEquals(0.25f, lastPanY, 1e-4f)
+        bridge.setViewportZoom(1.0f)
+        assertEquals(1.0f, lastZoom, 1e-4f)
+        assertEquals(0.0f, lastPanX, 1e-4f)
+        assertEquals(0.0f, lastPanY, 1e-4f)
+    }
 }

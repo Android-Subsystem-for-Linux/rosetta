@@ -49,6 +49,7 @@ internal class DisplayPointerGestureRecognizer(
         private set
 
     private var phase = Phase.IDLE
+    private var longPressScheduled = false
     private var gestureLeftDown = false
     private var downTime = 0L
     private var startX = 0f
@@ -93,7 +94,7 @@ internal class DisplayPointerGestureRecognizer(
             MotionEvent.ACTION_UP -> handlePrimaryUp(mode, points[0], ts, batch)
 
             MotionEvent.ACTION_CANCEL -> {
-                callbacks.onCancelLongPress()
+                cancelLongPress()
                 releaseGestureLeftIfHeld(batch, ts)
                 resetState()
             }
@@ -108,8 +109,19 @@ internal class DisplayPointerGestureRecognizer(
         updateViewport(1.0f, 0.0f, 0.0f)
     }
 
+    fun setViewportZoom(zoom: Float) {
+        val target = zoom.coerceIn(1.0f, MAX_VIEWPORT_ZOOM)
+        if (target <= ZOOM_ACTIVE_EPS) {
+            updateViewport(1.0f, 0.0f, 0.0f)
+            return
+        }
+        val centerX = viewportPanX + 0.5f / viewportZoom
+        val centerY = viewportPanY + 0.5f / viewportZoom
+        updateViewport(target, centerX - 0.5f / target, centerY - 0.5f / target)
+    }
+
     fun releaseActive(batch: LinuxInputCodec.Batch, ts: Long) {
-        callbacks.onCancelLongPress()
+        cancelLongPress()
         releaseGestureLeftIfHeld(batch, ts)
         resetState()
     }
@@ -130,7 +142,7 @@ internal class DisplayPointerGestureRecognizer(
         ts: Long,
         batch: LinuxInputCodec.Batch,
     ) {
-        callbacks.onCancelLongPress()
+        cancelLongPress()
         downTime = ts
         startX = p.x
         startY = p.y
@@ -156,7 +168,14 @@ internal class DisplayPointerGestureRecognizer(
         val targetX = p.x
         val targetY = p.y
         if (!virtualDragLocked) {
+            longPressScheduled = true
+            callbacks.onTouchVisual(
+                DisplayInputBridge.TouchVisual.LONG_PRESS_START,
+                targetX,
+                targetY,
+            )
             callbacks.onScheduleLongPress(LONG_PRESS_MS) {
+                longPressScheduled = false
                 if (phase == Phase.ONE_PENDING) {
                     fireLongPressRightClick(mode, targetX, targetY)
                 }
@@ -173,6 +192,7 @@ internal class DisplayPointerGestureRecognizer(
         }
         emitClick(batch, LinuxInputCodec.BTN_RIGHT, ts)
         sendBatch(batch)
+        callbacks.onTouchVisual(DisplayInputBridge.TouchVisual.RIGHT_CLICK, x, y)
         callbacks.onGestureFeedback(DisplayInputBridge.GestureFeedback.RIGHT_CLICK)
     }
 
@@ -181,7 +201,7 @@ internal class DisplayPointerGestureRecognizer(
         ts: Long,
         batch: LinuxInputCodec.Batch,
     ) {
-        callbacks.onCancelLongPress()
+        cancelLongPress()
         if (phase == Phase.ONE_DOUBLE_DRAG || phase == Phase.LONG_PRESSED) return
         if (points.size >= 3) {
             if (phase == Phase.ONE_PENDING || phase == Phase.TWO_PENDING) {
@@ -244,7 +264,7 @@ internal class DisplayPointerGestureRecognizer(
         batch: LinuxInputCodec.Batch,
     ) {
         if (hypot(p.x - startX, p.y - startY) <= TAP_SLOP_DP * pxPerDp()) return
-        callbacks.onCancelLongPress()
+        cancelLongPress()
         phase = Phase.ONE_MOVING
         lastX = p.x
         lastY = p.y
@@ -397,7 +417,7 @@ internal class DisplayPointerGestureRecognizer(
         ts: Long,
         batch: LinuxInputCodec.Batch,
     ) {
-        callbacks.onCancelLongPress()
+        cancelLongPress()
         when (phase) {
             Phase.ONE_PENDING -> {
                 if ((ts - downTime) <= TAP_TIMEOUT_MS && !virtualDragLocked) {
@@ -405,6 +425,7 @@ internal class DisplayPointerGestureRecognizer(
                         emitAbsoluteMove(batch, p.x, p.y, ts)
                     }
                     emitClick(batch, LinuxInputCodec.BTN_LEFT, ts)
+                    callbacks.onTouchVisual(DisplayInputBridge.TouchVisual.TAP, p.x, p.y)
                     lastLeftTapTime = ts
                     lastLeftTapX = p.x
                     lastLeftTapY = p.y
@@ -424,6 +445,11 @@ internal class DisplayPointerGestureRecognizer(
                         emitAbsoluteMove(batch, twoStartCx, twoStartCy, ts)
                     }
                     emitClick(batch, LinuxInputCodec.BTN_RIGHT, ts)
+                    callbacks.onTouchVisual(
+                        DisplayInputBridge.TouchVisual.RIGHT_CLICK,
+                        twoStartCx,
+                        twoStartCy,
+                    )
                     callbacks.onGestureFeedback(DisplayInputBridge.GestureFeedback.RIGHT_CLICK)
                 }
             }
@@ -475,6 +501,18 @@ internal class DisplayPointerGestureRecognizer(
         if (gestureLeftDown) {
             gestureLeftDown = false
             batch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_LEFT, 0, ts).syn(ts)
+        }
+    }
+
+    private fun cancelLongPress() {
+        callbacks.onCancelLongPress()
+        if (longPressScheduled) {
+            longPressScheduled = false
+            callbacks.onTouchVisual(
+                DisplayInputBridge.TouchVisual.LONG_PRESS_CANCEL,
+                startX,
+                startY,
+            )
         }
     }
 

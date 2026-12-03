@@ -19,11 +19,15 @@ class DisplayInputBridge(
 
     enum class GestureFeedback { RIGHT_CLICK, DRAG_LOCK_ON, DRAG_LOCK_OFF }
 
+    enum class TouchVisual { TAP, RIGHT_CLICK, LONG_PRESS_START, LONG_PRESS_CANCEL }
+
     interface Callbacks {
         fun onViewportChanged(zoom: Float, panX: Float, panY: Float) {}
         fun onThreeFingerTap() {}
         fun onGestureFeedback(feedback: GestureFeedback) {}
+        fun onTouchVisual(kind: TouchVisual, x: Float, y: Float) {}
         fun onDragLockChanged(locked: Boolean) {}
+        fun onStickyModifiersChanged(active: Set<Int>) {}
         fun onScheduleLongPress(delayMs: Long, action: () -> Unit) {}
         fun onCancelLongPress() {}
     }
@@ -77,6 +81,9 @@ class DisplayInputBridge(
     val viewportPanX: Float get() = pointerGestures.viewportPanX
     val viewportPanY: Float get() = pointerGestures.viewportPanY
     val isDragLocked: Boolean get() = pointerGestures.virtualDragLocked
+    val hasStickyModifiers: Boolean get() = stickyModifiers.isNotEmpty()
+
+    fun activeStickyModifiers(): Set<Int> = stickyModifiers.toSet()
 
     fun onTouchEvent(event: MotionEvent): Boolean {
         if (isPointerSource(event)) {
@@ -113,6 +120,22 @@ class DisplayInputBridge(
         handleMouseEvent(event, captured = true)
 
     fun resetViewport() = pointerGestures.resetViewport()
+
+    fun setViewportZoom(zoom: Float) = pointerGestures.setViewportZoom(zoom)
+
+    fun sendScroll(deltaVHiRes: Int, deltaHHiRes: Int = 0) {
+        if (deltaVHiRes == 0 && deltaHHiRes == 0) return
+        val ts = clockMs()
+        val batch = LinuxInputCodec.Batch(4)
+        if (deltaVHiRes != 0) {
+            batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_WHEEL_HI_RES, deltaVHiRes, ts)
+        }
+        if (deltaHHiRes != 0) {
+            batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_HWHEEL_HI_RES, deltaHHiRes, ts)
+        }
+        batch.syn(ts)
+        send(batch)
+    }
 
     fun setVirtualMouseButton(evdevButton: Int, pressed: Boolean) {
         val ts = clockMs()
@@ -204,6 +227,7 @@ class DisplayInputBridge(
             true
         }
         send(batch)
+        callbacks.onStickyModifiersChanged(stickyModifiers.toSet())
         return active
     }
 
@@ -211,16 +235,20 @@ class DisplayInputBridge(
 
     fun sendAsciiText(text: CharSequence) {
         val ts = clockMs()
-        val batch = LinuxInputCodec.Batch(text.length * 4)
+        val batch = LinuxInputCodec.Batch(text.length * 4 + stickyModifiers.size + 2)
         for (ch in text) {
             val (code, shift) = LinuxInputCodec.asciiToEvdev(ch) ?: continue
-            if (shift) {
+            val needShift = shift && LinuxInputCodec.KEY_LEFTSHIFT !in stickyModifiers
+            if (needShift) {
                 batch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.KEY_LEFTSHIFT, 1, ts).syn(ts)
             }
             batch.add(LinuxInputCodec.EV_KEY, code, 1, ts).syn(ts)
             batch.add(LinuxInputCodec.EV_KEY, code, 0, ts).syn(ts)
-            if (shift) {
+            if (needShift) {
                 batch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.KEY_LEFTSHIFT, 0, ts).syn(ts)
+            }
+            if (stickyModifiers.isNotEmpty()) {
+                releaseStickyModifiers(batch, ts)
             }
         }
         send(batch)
@@ -231,7 +259,9 @@ class DisplayInputBridge(
         val batch = LinuxInputCodec.Batch(16)
         for (code in pressedKeys) batch.add(LinuxInputCodec.EV_KEY, code, 0, ts)
         pressedKeys.clear()
+        val hadSticky = stickyModifiers.isNotEmpty()
         stickyModifiers.clear()
+        if (hadSticky) callbacks.onStickyModifiersChanged(emptySet())
         if (lastMouseButtons != 0) {
             emitButtonDelta(batch, lastMouseButtons, 0, ts)
             lastMouseButtons = 0
@@ -425,6 +455,7 @@ class DisplayInputBridge(
         }
         stickyModifiers.clear()
         batch.syn(ts)
+        callbacks.onStickyModifiersChanged(emptySet())
     }
 
     private fun appendCancelTouches(batch: LinuxInputCodec.Batch, ts: Long) {
