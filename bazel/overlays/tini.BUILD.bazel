@@ -1,0 +1,38 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "tini_config_h",
+    outs = ["tiniConfig.h"],
+    cmd = """cat > $@ <<'EOF'
+#define TINI_VERSION "0.19.0"
+#define TINI_GIT     ""
+EOF""",
+)
+
+cc_binary(
+    name = "tini",
+    srcs = [
+        "src/tini.c",
+        "src/tiniLicense.h",
+        ":tini_config_h",
+    ],
+    copts = [
+        "-std=gnu99",
+        "-O2",
+        "-D_FORTIFY_SOURCE=2",
+        "-include",
+        "libgen.h",
+        "-Wno-strict-prototypes",
+        "-fstack-protector",
+        "--param=ssp-buffer-size=4",
+    ],
+    includes = ["."],
+    linkopts = [
+        "-Wl,-Bsymbolic-functions",
+        "-Wl,-z,relro",
+        "-Wl,-s",
+        "-Wl,--no-export-dynamic",
+    ],
+)

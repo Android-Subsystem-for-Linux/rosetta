@@ -1,3 +1,8 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["workspace_status.sh"])
+
+config_setting(
+    name = "stamped",
+    values = {"stamp": "true"},
+)

@@ -1,6 +1,15 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "ape.bzl",
+    "bundle_tree.bzl",
+    "deb_sysroot.bzl",
+    "extract_gvisor_descriptor.py",
+    "link_ape.py",
+    "oci_image.bzl",
+    "oci_image.py",
+    "platform_transition.bzl",
     "stage_bundle.py",
+    "submodules.bzl",
     "unpack_deb.py",
 ])

@@ -11,7 +11,6 @@ build --workspace_status_command=bazel/status/workspace_status.sh
 
 # Android ARM64 API 26 host builds
 build:android_base --platforms=//bazel/platforms:android_arm64_api26
-build:android_base --copt=-D__ANDROID_API__=26
 
 build:android_debug --config=android_base
 build:android_debug --compilation_mode=fastbuild

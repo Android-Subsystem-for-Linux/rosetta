@@ -1,0 +1,21 @@
+load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["licenses/tini"])
+
+platform_binary(
+    name = "docker-init",
+    out = "docker-init",
+    platform = "//bazel/platforms:linux_arm64_musl",
+    src = "@tini//:tini",
+)
+
+bundle_tree(
+    name = "payload",
+    files = {
+        ":docker-init": "docker-init",
+        ":licenses/tini": "licenses/tini",
+    },
+)

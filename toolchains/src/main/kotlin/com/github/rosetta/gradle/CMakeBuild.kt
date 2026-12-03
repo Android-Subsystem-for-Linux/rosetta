@@ -76,12 +76,6 @@ abstract class CMakeBuild : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val vcpkgOverlayPorts: DirectoryProperty
 
-    /** Optional `prepareCosmocc` stamp file; exports COSMOCC_DIR and deterministic flags. */
-    @get:InputFile
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val cosmoccStamp: RegularFileProperty
-
     @get:Input
     abstract val definitions: MapProperty<String, String>
 
@@ -125,12 +119,6 @@ abstract class CMakeBuild : DefaultTask() {
         val bazelBinary = if (bazel.get()) File(tools.bazel) else null
         if (bazelBinary != null) {
             extraDirs += bazelBinary.parent
-        }
-
-        cosmoccStamp.orNull?.asFile?.let { stamp ->
-            env["COSMOCC_DIR"] = PrepareCosmocc.resolveRootFromStamp(stamp).absolutePath
-            env["ROSETTA_REPO_ROOT"] = tools.rootDir.absolutePath
-            env.putIfAbsent("SOURCE_DATE_EPOCH", "0")
         }
 
         val vcpkgRoot = vcpkgStamp.files.singleOrNull()?.let(PrepareVcpkg::resolveRootFromStamp)

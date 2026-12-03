@@ -42,6 +42,7 @@ abstract class RuntimeAssets : DefaultTask() {
     @get:Input
     val executableFiles: List<String>
         get() = (listOf(sourceAssets.dir("mnt/files").get().asFile) + generated.files)
+            .filter { it.exists() }
             .flatMap { root ->
                 root.walkTopDown().filter { it.isFile && it.canExecute() }
                     .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
@@ -50,8 +51,9 @@ abstract class RuntimeAssets : DefaultTask() {
     @TaskAction
     fun stage() {
         val output = outputDirectory.get().asFile
+        val src = sourceAssets.get().asFile
         fileOperations.sync {
-            from(sourceAssets)
+            if (src.exists()) from(src)
             for (dir in generated.files) {
                 from(dir) { into("mnt/files") }
             }

@@ -13,6 +13,7 @@ BANNED_MODULES = (
     "vulkan_headers",
     "aspect_rules_esbuild",
     "aspect_rules_ts",
+    "rules_oci",
 )
 
 BANNED_MODULE_SNIPPETS = (
@@ -36,8 +37,7 @@ def main():
     if len(sys.argv) > 2:
         lock_path = pathlib.Path(sys.argv[2])
         if lock_path.is_file():
-            lock_text = lock_path.read_text(encoding="utf-8")
-            lock_data = json.loads(lock_text)
+            lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
             registry_urls = list(lock_data.get("registryFileHashes", {}).keys())
             ext_keys = list(lock_data.get("moduleExtensions", {}).keys())
             for mod in BANNED_MODULES:
@@ -48,6 +48,16 @@ def main():
                 has_ext = any(key.startswith(f"@@{mod}+//") or key.startswith(f"@{mod}//") for key in ext_keys)
                 if has_source or has_ext:
                     errors.append(f"MODULE.bazel.lock materializes banned duplicate module: {mod}")
+
+    if len(sys.argv) > 3:
+        pkg_json = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
+        if '"@bufbuild/buf"' in pkg_json:
+            errors.append("host/devtools/package.json must not declare @bufbuild/buf (use rules_buf instead)")
+
+    if len(sys.argv) > 4:
+        pnpm_lock = pathlib.Path(sys.argv[4]).read_text(encoding="utf-8")
+        if "@bufbuild/buf@" in pnpm_lock:
+            errors.append("host/devtools/pnpm-lock.yaml must not contain @bufbuild/buf")
 
     if errors:
         for err in errors:

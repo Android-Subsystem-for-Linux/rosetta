@@ -1,0 +1,10 @@
+load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
+
+package(default_visibility = ["//visibility:public"])
+
+bundle_tree(
+    name = "payload",
+    trees = {
+        "@guest_glibc_sysroot//:files": "",
+    },
+)

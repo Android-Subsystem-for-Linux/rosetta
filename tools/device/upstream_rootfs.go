@@ -135,7 +135,7 @@ func (r *upstreamRun) archiveRootfs(a *rootfsArchive) error {
 			return err
 		}
 	}
-	busybox := filepath.Join(r.t.root, "build/native-bundle/android-test/app-androidTest/assets/rootfs/busybox-aarch64")
+	busybox := filepath.Join(r.t.root, "build/native-bundle/debug/app-androidTest/assets/rootfs/busybox-aarch64")
 	if _, err := os.Stat(busybox); err != nil {
 		busybox = filepath.Join(r.t.root, "bazel-bin/bazel/bundle/android_test/app-androidTest/assets/rootfs/busybox-aarch64")
 	}

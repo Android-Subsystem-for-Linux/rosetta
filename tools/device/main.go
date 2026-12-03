@@ -150,7 +150,11 @@ func (t *tool) path(name string) string {
 
 // cli is the single Fat APE host CLI that every device command runs through.
 func (t *tool) cli() string {
-	return filepath.Join(t.root, "devtools/build/bin/devtools")
+	synced := filepath.Join(t.root, "build/native-bundle/debug/devtools/assets/host/devtools")
+	if _, err := os.Stat(synced); err == nil {
+		return synced
+	}
+	return filepath.Join(t.root, "bazel-bin/host/devtools/devtools")
 }
 
 // apeArgv builds a cross-platform command line for a Fat APE executable without requiring binfmt_misc.

@@ -32,8 +32,6 @@ protobufPlugin = "0.10.1"
 commonsCompress = "1.28.0"
 xz = "1.12"
 vcpkg = "ed403b337098c6dab8fbdf4dfdba9ec89612eb27"
-cosmocc = "4.0.2"
-tini = "0.19.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "core" }
@@ -76,8 +74,6 @@ kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-p
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 vcpkg-registry = { group = "vcpkg", name = "registry", version.ref = "vcpkg" }
-cosmocc = { group = "cosmopolitan", name = "cosmocc", version.ref = "cosmocc" }
-tini = { group = "tini", name = "tini-static-arm64", version.ref = "tini" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

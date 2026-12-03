@@ -134,16 +134,24 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
     private fun copyIfChanged(src: File, dest: File) {
         dest.parentFile.mkdirs()
         if (dest.isFile && dest.length() == src.length() && sha256(dest) == sha256(src)) {
+            if (!dest.canWrite()) {
+                dest.setWritable(true, false)
+            }
             if (src.canExecute() != dest.canExecute()) {
                 dest.setExecutable(src.canExecute(), false)
             }
             return
+        }
+        if (dest.exists() && !dest.canWrite()) {
+            dest.setWritable(true, false)
         }
         Files.copy(
             src.toPath(),
             dest.toPath(),
             StandardCopyOption.REPLACE_EXISTING,
         )
+        // Bazel outputs are 0555/0444; Gradle Sync/Copy downstream tasks require writable inputs.
+        dest.setWritable(true, false)
         dest.setExecutable(src.canExecute(), false)
     }
 

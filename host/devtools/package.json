@@ -1,0 +1,25 @@
+{
+  "name": "devtools-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "devtools 宿主 CLI 的 TypeScript 逻辑层；字节码由 qjsc 编译后嵌入 Fat APE",
+  "scripts": {
+    "proto": "node scripts/gen-proto.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@protobuf-ts/runtime": "2.11.1",
+    "@protobufjs/utf8": "1.1.2",
+    "eventemitter3": "5.0.1",
+    "parse-duration": "2.1.11",
+    "path-browserify": "1.0.1"
+  },
+  "devDependencies": {
+    "@protobuf-ts/plugin": "2.11.1",
+    "@types/path-browserify": "1.0.3",
+    "esbuild": "0.25.10",
+    "typescript": "5.9.3"
+  }
+}

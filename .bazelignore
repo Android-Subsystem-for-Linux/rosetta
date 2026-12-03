@@ -1,4 +1,6 @@
 android
+3rdparty
+host/devtools/node_modules
 tests/build
 target
 .gradle

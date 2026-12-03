@@ -2,6 +2,20 @@ load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
 
 package(default_visibility = ["//visibility:public"])
 
+# Android application/library native bundle delivered to Gradle in a single Bazel invocation.
+bundle_tree(
+    name = "android",
+    files = {
+        "//guest/arcane:ui_image_json": "app/assets/ui-image.json",
+        "//guest/arcane:ui_image_tar": "app/assets/ui-image.tar",
+        "//host/devtools:devtools": "devtools/assets/host/devtools",
+    },
+    trees = {
+        "//guest/init:payload": "core/payloads/docker",
+        "//guest/sysroot:payload": "core/payloads/sysroot",
+    },
+)
+
 # Android instrumentation test bundle (busybox-aarch64 moved out of Git LFS).
 bundle_tree(
     name = "android_test",

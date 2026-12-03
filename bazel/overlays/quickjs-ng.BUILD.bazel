@@ -1,0 +1,68 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+_QJS_COPTS = select({
+    "@platforms//os:windows": [],
+    "//conditions:default": [
+        "-funsigned-char",
+        "-w",
+    ],
+})
+
+_QJS_DEFINES = [
+    "QUICKJS_NG_BUILD",
+    "QJS_BUILD_LIBC",
+    "_GNU_SOURCE",
+] + select({
+    "@platforms//os:windows": [
+        "WIN32_LEAN_AND_MEAN",
+        "_WIN32_WINNT=0x0601",
+    ],
+    "//conditions:default": [],
+})
+
+_QJS_LINKOPTS = select({
+    "@rosetta//bazel/platforms:cosmo": [],
+    "@platforms//os:windows": [],
+    "@platforms//os:macos": ["-lm"],
+    "//conditions:default": [
+        "-lm",
+        "-lpthread",
+        "-ldl",
+    ],
+})
+
+cc_library(
+    name = "qjs",
+    srcs = [
+        "dtoa.c",
+        "libregexp.c",
+        "libunicode.c",
+        "quickjs-libc.c",
+        "quickjs.c",
+    ] + glob(
+        ["*.h"],
+        exclude = [
+            "quickjs.h",
+            "quickjs-libc.h",
+        ],
+    ),
+    hdrs = [
+        "quickjs-libc.h",
+        "quickjs.h",
+    ],
+    copts = _QJS_COPTS,
+    includes = ["."],
+    linkopts = _QJS_LINKOPTS,
+    local_defines = _QJS_DEFINES,
+)
+
+cc_binary(
+    name = "qjsc",
+    srcs = ["qjsc.c"],
+    copts = _QJS_COPTS,
+    linkopts = _QJS_LINKOPTS,
+    local_defines = _QJS_DEFINES,
+    deps = [":qjs"],
+)

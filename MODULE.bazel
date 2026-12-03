@@ -28,13 +28,41 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "rules_nodejs", version = "6.7.7")
 bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 
-bazel_dep(name = "rules_oci", version = "2.3.5")
 bazel_dep(name = "rules_buf", version = "0.6.1")
 bazel_dep(name = "meson", version = "1.12.1")
 bazel_dep(name = "pkgconf", version = "3.0.11")
 
 # BCR C/C++ libraries replacing vcpkg (vulkan_headers reuses 3rdparty/gfxstream)
 bazel_dep(name = "nghttp2", version = "1.71.0")
+
+# ---------------------------------------------------------------------------
+# 0. Pinned third-party source archives & CA certificates (replacing vcpkg/prebuilts)
+# ---------------------------------------------------------------------------
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_archive(
+    name = "tini",
+    build_file = "//bazel/overlays:tini.BUILD.bazel",
+    sha256 = "0fd35a7030052acd9f58948d1d900fe1e432ee37103c5561554408bdac6bbf0d",
+    strip_prefix = "tini-0.19.0",
+    urls = ["https://github.com/krallin/tini/archive/refs/tags/v0.19.0.tar.gz"],
+)
+
+http_archive(
+    name = "quickjs_ng",
+    build_file = "//bazel/overlays:quickjs-ng.BUILD.bazel",
+    sha256 = "28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd",
+    strip_prefix = "quickjs-0.18.0",
+    urls = ["https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz"],
+)
+
+http_file(
+    name = "mozilla_cacerts",
+    downloaded_file_path = "ca-certificates.crt",
+    sha256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
+    urls = ["https://curl.se/ca/cacert-2026-12-03.pem"],
+)
 
 # ---------------------------------------------------------------------------
 # 1. Pinned Debian sysroots & runtime payloads (zero Zig, busybox out of Git LFS)
@@ -261,3 +289,26 @@ node.toolchain(
 )
 use_repo(node, "nodejs_toolchains")
 register_toolchains("@nodejs_toolchains//:all")
+
+# ---------------------------------------------------------------------------
+# 6. Buf (single instance), devtools npm packages, and read-only submodule repos
+# ---------------------------------------------------------------------------
+buf = use_extension("@rules_buf//buf:extensions.bzl", "buf")
+use_repo(buf, "rules_buf_toolchains")
+
+npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
+npm.npm_translate_lock(
+    name = "devtools_npm",
+    pnpm_lock = "//host/devtools:pnpm-lock.yaml",
+    verify_node_modules_ignored = "//:.bazelignore",
+)
+use_repo(npm, "devtools_npm")
+
+submodules = use_extension("//bazel/rules:submodules.bzl", "submodules")
+use_repo(
+    submodules,
+    "arcane_go_modcache",
+    "arcane_pnpm_store",
+    "arcane_src",
+    "gvisor_sandbox_options",
+)

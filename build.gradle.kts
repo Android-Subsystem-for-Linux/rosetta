@@ -55,21 +55,47 @@ configurations.consumable("vcpkgRoot") {
     outgoing.artifact(prepareVcpkg.flatMap { it.stampFile })
 }
 
-val syncAndroidTestBundle = tasks.register<BazelBundleTask>("syncAndroidTestBundle") {
+fun registerNativeBundle(
+    taskName: String,
+    variant: String,
+    config: String,
+    vararg bundleTargets: String,
+) = tasks.register<BazelBundleTask>(taskName) {
     group = "build"
-    description = "Sync the Bazel android_test bundle (pinned busybox-aarch64) into Gradle."
+    description = "Sync the Bazel $variant native bundle into Gradle."
     Toolchain.attach(this, toolchain)
     val lock = BazelBuildLock.register(project)
     bazelLock.set(lock)
     usesService(lock)
     workspacePath.set(rootDir.absolutePath)
-    targets.add("//bazel/bundle:android_test")
-    outputDirectory.set(layout.buildDirectory.dir("native-bundle/android-test"))
+    bazelConfig.set(config)
+    targets.addAll(*bundleTargets)
+    outputDirectory.set(layout.buildDirectory.dir("native-bundle/$variant"))
 }
 
-configurations.consumable("bazelAndroidTestBundle") {
-    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-android-test-bundle"))
-    outgoing.artifact(syncAndroidTestBundle.flatMap { it.outputDirectory })
+val syncNativeBundleDebug = registerNativeBundle(
+    "syncNativeBundleDebug",
+    "debug",
+    "android_debug",
+    "//bazel/bundle:android",
+    "//bazel/bundle:android_test",
+)
+
+val syncNativeBundleRelease = registerNativeBundle(
+    "syncNativeBundleRelease",
+    "release",
+    "android_release",
+    "//bazel/bundle:android",
+)
+
+configurations.consumable("bazelNativeBundleDebug") {
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-native-bundle-debug"))
+    outgoing.artifact(syncNativeBundleDebug.flatMap { it.outputDirectory })
+}
+
+configurations.consumable("bazelNativeBundleRelease") {
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-native-bundle-release"))
+    outgoing.artifact(syncNativeBundleRelease.flatMap { it.outputDirectory })
 }
 
 val kotlinSources = fileTree(rootDir) {
@@ -167,7 +193,7 @@ val rustFormat = tasks.register("rustFormat") {
 tasks.register<GoExec>("device") {
     group = "verification"
     description = "Run a device test: ./gradlew device --args='COMMAND [flags]'."
-    dependsOn(":core:generateGoSources", ":devtools:assemble", syncAndroidTestBundle)
+    dependsOn(":core:generateGoSources", syncNativeBundleDebug)
     workingDir = file("tools/device")
     args("run", ".")
     doFirst {
@@ -209,8 +235,8 @@ tasks.register<GoExec>("systrapSync") {
 
 tasks.register("qualityFormat") {
     group = "formatting"
-    description = "Format handwritten Kotlin, Gradle scripts, Go, Rust and C/C++ sources."
-    dependsOn("ktlintFormat", ":core:goFormat", rustFormat, ":devtools:clangFormat")
+    description = "Format handwritten Kotlin, Gradle scripts, Go and Rust sources."
+    dependsOn("ktlintFormat", ":core:goFormat", rustFormat)
 }
 
 tasks.register("qualityCheck") {

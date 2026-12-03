@@ -1,17 +1,7 @@
-import com.github.rosetta.gradle.ApeLink
-import com.github.rosetta.gradle.CMakeBuild
-import com.github.rosetta.gradle.ClangFormat
 import com.github.rosetta.gradle.GeneratedDirectory
-import com.github.rosetta.gradle.GitRevision
-import com.github.rosetta.gradle.NodeExec
-import com.github.rosetta.gradle.PnpmExec
-import com.github.rosetta.gradle.PrepareCosmocc
-import java.util.Locale
-import org.gradle.api.tasks.PathSensitivity
 
 plugins {
     id("rosetta.android.library")
-    id("rosetta.toolchain")
     alias(libs.plugins.kotlin.serialization)
 }
 
@@ -19,34 +9,21 @@ android {
     namespace = "com.github.rosetta.devtools"
 }
 
-val repository = rootProject.layout.projectDirectory
-val cosmoccVersion = libs.versions.cosmocc.get()
-val cosmoccSha256 = "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44"
-val pnpmPackage = "pnpm@12.22.0"
-
-val hostOs = providers.systemProperty("os.name").get().lowercase(Locale.ROOT)
-val isWindows = hostOs.contains("windows")
-
-val cosmoccDist = configurations.dependencyScope("cosmoccDist")
-val cosmoccArchive = configurations.resolvable("cosmoccArchive") {
-    extendsFrom(cosmoccDist.get())
-    isTransitive = false
+val bazelNativeBundleDebugDep = configurations.dependencyScope("bazelNativeBundleDebugDep")
+val bazelNativeBundleDebug = configurations.resolvable("bazelNativeBundleDebug") {
+    extendsFrom(bazelNativeBundleDebugDep.get())
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-native-bundle-debug"))
 }
 
-val vcpkgRootDep = configurations.dependencyScope("vcpkgRootDep")
-val vcpkgRootStamp = configurations.resolvable("vcpkgRootStamp") {
-    extendsFrom(vcpkgRootDep.get())
-    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("vcpkg-root"))
+val bazelNativeBundleReleaseDep = configurations.dependencyScope("bazelNativeBundleReleaseDep")
+val bazelNativeBundleRelease = configurations.resolvable("bazelNativeBundleRelease") {
+    extendsFrom(bazelNativeBundleReleaseDep.get())
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-native-bundle-release"))
 }
 
 dependencies {
-    cosmoccDist(libs.cosmocc) {
-        artifact {
-            type = "zip"
-            extension = "zip"
-        }
-    }
-    vcpkgRootDep(project(":"))
+    bazelNativeBundleDebugDep(project(":"))
+    bazelNativeBundleReleaseDep(project(":"))
 
     // Android 侧的 CLI 接入：Provider、runsc 会话与命令适配只经 core 的公开 AIDL。
     implementation(project(":core"))
@@ -56,215 +33,27 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 }
 
-val prepareCosmocc = tasks.register<PrepareCosmocc>("prepareCosmocc") {
-    group = "build"
-    description = "Verify and unpack the pinned cosmocc APE toolchain."
-    archive.from(cosmoccArchive)
-    sha256.set(cosmoccSha256)
-    outputDirectory.set(layout.buildDirectory.dir("cosmocc/$cosmoccVersion"))
-    stampFile.set(layout.buildDirectory.file("cosmocc/$cosmoccVersion.stamp"))
-}
-
-val devtoolsRevisionFile = layout.buildDirectory.file("generated/devtools-revision.txt")
-val writeRevision = tasks.register<GitRevision>("writeRevision") {
-    gitDirectory.set(repository)
-    revisionFile.set(devtoolsRevisionFile)
-}
-
-val pnpmInstall = tasks.register<PnpmExec>("pnpmInstall") {
-    group = "build"
-    description = "Install the pinned TypeScript toolchain and runtime dependencies."
-    pnpm.set(pnpmPackage)
-    workingDir = layout.projectDirectory.asFile
-    args("install", "--frozen-lockfile")
-    inputs.files("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml")
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.file("node_modules/.modules.yaml")
-}
-
-val generatedProtoDir = layout.buildDirectory.dir("generated/proto")
-val generateProto = tasks.register<NodeExec>("generateProto") {
-    group = "build"
-    description = "Generate TypeScript protobuf classes with buf and protoc-gen-ts."
-    dependsOn(pnpmInstall)
-    inputs.dir(repository.dir("contracts/proto"))
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(repository.file("contracts/proto/buf.yaml"))
-        .withPathSensitivity(PathSensitivity.NONE)
-    inputs.file(
-        repository.file(
-            "3rdparty/gvisor/sandboxexec/proto/sandbox_options_go_proto/sandbox_options.pb.go",
-        ),
-    ).withPathSensitivity(PathSensitivity.NONE)
-    inputs.files("buf.gen.yaml", "scripts/gen-proto.mjs")
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.dir(generatedProtoDir)
-    workingDir = layout.projectDirectory.asFile
-    args("scripts/gen-proto.mjs")
-}
-
-fun registerBundle(taskName: String, name: String, entry: String) =
-    tasks.register<NodeExec>(taskName) {
-        group = "build"
-        description = "Bundle $entry into a single ESM file for qjsc."
-        dependsOn(pnpmInstall, generateProto, writeRevision)
-        val output = layout.buildDirectory.file("ts/$name.js")
-        inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts") })
-            .withPathSensitivity(PathSensitivity.RELATIVE)
-        inputs.file("scripts/build.mjs").withPathSensitivity(PathSensitivity.NONE)
-        inputs.dir(generatedProtoDir).withPathSensitivity(PathSensitivity.RELATIVE)
-        inputs.file(devtoolsRevisionFile).withPathSensitivity(PathSensitivity.NONE)
-        outputs.file(output)
-        workingDir = layout.projectDirectory.asFile
-        doFirst {
-            setArgs(
-                listOf(
-                    "scripts/build.mjs",
-                    "--entry",
-                    entry,
-                    "--out",
-                    output.get().asFile.absolutePath,
-                    "--revision-file",
-                    devtoolsRevisionFile.get().asFile.absolutePath,
-                ),
-            )
-        }
-    }
-
-val bundleMain = registerBundle("bundleMain", "main", "ts/main.ts")
-val bundleTests = registerBundle("bundleTests", "tests", "tests/run.ts")
-
-val devtoolsNativeSources = fileTree(layout.projectDirectory) {
-    include("native/**/*.h", "native/**/*.c", "native/**/*.cpp")
-}
-
-fun registerArchBuild(taskName: String, arch: String, triplet: String) =
-    tasks.register<CMakeBuild>(taskName) {
-        group = "build"
-        description = "Build the devtools APE ELF and its host test runner for $arch."
-        dependsOn(bundleMain, bundleTests)
-        sourceDirectory.set(layout.projectDirectory)
-        buildDirectory.set(layout.buildDirectory.dir("cmake/$arch"))
-        toolchainFile.set(repository.file("cmake/vcpkg/toolchains/cosmo-$arch.cmake"))
-        vcpkgStamp.from(vcpkgRootStamp)
-        vcpkgTriplet.set(triplet)
-        vcpkgOverlayTriplets.set(repository.dir("cmake/vcpkg/triplets"))
-        vcpkgOverlayPorts.set(repository.dir("cmake/vcpkg/ports"))
-        cosmoccStamp.set(prepareCosmocc.flatMap { it.stampFile })
-        definitions.put("CMAKE_BUILD_TYPE", "MinSizeRel")
-        definitions.put(
-            "DEVTOOLS_BUNDLE_JS",
-            bundleMain.map { it.outputs.files.singleFile.absolutePath },
-        )
-        definitions.put(
-            "DEVTOOLS_TEST_BUNDLE_JS",
-            bundleTests.map { it.outputs.files.singleFile.absolutePath },
-        )
-        targets.addAll("devtools_bin", "devtools_tests")
-        inputs.files(
-            // definitions 里只放了 JS bundle 路径；必须把内容也声明成输入，否则改动 TS
-            // 后 CMake 任务仍是 UP-TO-DATE，链接进 APE 的还是旧字节码。
-            layout.buildDirectory.file("ts/main.js"),
-            layout.buildDirectory.file("ts/tests.js"),
-            devtoolsNativeSources,
-            layout.projectDirectory.file("CMakeLists.txt"),
-            layout.projectDirectory.file("vcpkg.json"),
-            repository.dir("cmake/vcpkg/toolchains").asFileTree,
-            repository.dir("cmake/vcpkg/triplets").asFileTree,
-        ).withPathSensitivity(PathSensitivity.RELATIVE)
-        outputs.files(
-            layout.buildDirectory.file("cmake/$arch/devtools.elf"),
-            layout.buildDirectory.file("cmake/$arch/devtools_tests.elf"),
-        )
-    }
-
-val buildX64 = registerArchBuild("buildX64", "x86_64", "x64-cosmo")
-val buildArm64 = registerArchBuild("buildArm64", "aarch64", "arm64-cosmo")
-
-val linkApe = tasks.register<ApeLink>("linkApe") {
-    group = "build"
-    description = "Fuse x86_64 and aarch64 ELFs into the single Fat APE devtools executable."
-    dependsOn(buildX64, buildArm64)
-    cosmoccStamp.set(prepareCosmocc.flatMap { it.stampFile })
-    x64Binary.set(layout.buildDirectory.file("cmake/x86_64/devtools.elf"))
-    arm64Binary.set(layout.buildDirectory.file("cmake/aarch64/devtools.elf"))
-    outputBinary.set(layout.buildDirectory.file("bin/devtools"))
-}
-
-val linkTestApe = tasks.register<ApeLink>("linkTestApe") {
-    group = "verification"
-    description = "Fuse x86_64 and aarch64 test ELFs into the Fat APE host test runner."
-    dependsOn(buildX64, buildArm64)
-    cosmoccStamp.set(prepareCosmocc.flatMap { it.stampFile })
-    x64Binary.set(layout.buildDirectory.file("cmake/x86_64/devtools_tests.elf"))
-    arm64Binary.set(layout.buildDirectory.file("cmake/aarch64/devtools_tests.elf"))
-    outputBinary.set(layout.buildDirectory.file("bin/devtools-tests"))
-}
-
-val testHost = tasks.register<Exec>("testHost") {
-    group = "verification"
-    description = "Run the devtools test APE on the host."
-    dependsOn(linkTestApe)
-    val runner = linkTestApe.flatMap { it.outputBinary }
-    inputs.file(runner).withPathSensitivity(PathSensitivity.NONE)
-    doFirst {
-        val path = runner.get().asFile.absolutePath
-        if (isWindows) commandLine(path) else commandLine("/bin/sh", path)
-    }
-}
-
-val typecheck = tasks.register<NodeExec>("typecheck") {
-    group = "verification"
-    description = "Type-check the TypeScript layer with the pinned compiler."
-    dependsOn(pnpmInstall, generateProto)
-    val stamp = layout.buildDirectory.file("typecheck.stamp")
-    inputs.files(fileTree(".") { include("ts/**/*.ts", "tests/**/*.ts", "tsconfig.json") })
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir(generatedProtoDir).withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.file(stamp)
-    workingDir = layout.projectDirectory.asFile
-    args("node_modules/typescript/bin/tsc", "--noEmit")
-    doLast {
-        stamp.get().asFile.apply {
-            parentFile.mkdirs()
-            writeText("ok\n")
-        }
-    }
-}
-
-val clangFormatCheck = tasks.register<ClangFormat>("clangFormatCheck") {
-    group = "verification"
-    description = "Verify C/C++ formatting in devtools with the NDK clang-format."
-    sources.from(devtoolsNativeSources)
-    styleFile.set(repository.file(".clang-format"))
-    checkOnly.set(true)
-}
-
-val clangFormat = tasks.register<ClangFormat>("clangFormat") {
-    group = "formatting"
-    description = "Format C/C++ sources in devtools with the NDK clang-format."
-    sources.from(devtoolsNativeSources)
-    styleFile.set(repository.file(".clang-format"))
-    checkOnly.set(false)
-}
-
-// 宿主 CLI 是 devtools 自己的资产：APK 内的 assets/host/devtools 由本模块交付。
-val stageHostAssets = tasks.register<GeneratedDirectory>("stageHostAssets") {
-    group = "build"
-    description = "Stage the Fat APE as the APK asset host/devtools."
-    outputDirectory.set(layout.buildDirectory.dir("generated/hostAssets"))
-    from(linkApe.flatMap { it.outputBinary }) {
-        into("host")
-        rename { "devtools" }
-    }
-}
-
+// 宿主 CLI Fat APE 由根 Bazel（//host/devtools:devtools）构建，经双核交接面按变体同步为 APK 资产。
 androidComponents.onVariants { variant ->
+    val cap = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val bundle = if (variant.buildType == "release") {
+        bazelNativeBundleRelease
+    } else {
+        bazelNativeBundleDebug
+    }
+    val stageHostAssets = tasks.register<GeneratedDirectory>("stage${cap}HostAssets") {
+        group = "build"
+        description = "Stage the ${variant.name} Bazel Fat APE as APK asset host/devtools."
+        from(
+            bundle.flatMap { config ->
+                config.elements.map { elements ->
+                    elements.single().asFile.resolve("devtools/assets")
+                }
+            },
+        )
+    }
     variant.sources.assets?.addGeneratedSourceDirectory(
         stageHostAssets,
         GeneratedDirectory::outputDirectory,
     )
 }
-
-tasks.named("assemble") { dependsOn(linkApe) }
-tasks.named("check") { dependsOn(clangFormatCheck, testHost, typecheck) }

@@ -1,5 +1,17 @@
 """Rule that assembles mapped files and directories into one Bazel TreeArtifact."""
 
+def _rel_in_package(f):
+    path = f.short_path
+    if path.startswith("../"):
+        # External repo short_path is "../<repo_name>/<rel>"
+        rest = path[3:]
+        slash = rest.find("/")
+        path = rest[slash + 1:] if slash >= 0 else rest
+    pkg = f.owner.package
+    if pkg and path.startswith(pkg + "/"):
+        path = path[len(pkg) + 1:]
+    return path
+
 def _bundle_tree_impl(ctx):
     out_dir = ctx.actions.declare_directory(ctx.label.name)
     spec_file = ctx.actions.declare_file(ctx.label.name + ".bundle_spec.json")
@@ -18,7 +30,12 @@ def _bundle_tree_impl(ctx):
     for target, dest_prefix in ctx.attr.trees.items():
         for f in target.files.to_list():
             inputs.append(f)
-            tree_entries.append([f.path, dest_prefix])
+            if f.is_directory:
+                tree_entries.append([f.path, dest_prefix])
+            else:
+                rel = _rel_in_package(f)
+                dest = (dest_prefix.rstrip("/") + "/" + rel) if dest_prefix else rel
+                file_entries.append([f.path, dest])
 
     ctx.actions.write(
         output = spec_file,

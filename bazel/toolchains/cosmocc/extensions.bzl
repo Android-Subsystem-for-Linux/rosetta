@@ -18,13 +18,53 @@ exec "$DIR/{target}" "$@"
 def _cc_wrapper_script(arch, is_cxx):
     # cosmocc automatically produces an APE if output lacks `.elf` or `.o`; Bazel rules pass
     # `-o <path>` directly, so devtools targets use `.elf` suffix while intermediate `.o` files work as-is.
-    tool = "bin/{}-unknown-cosmo-c++".format(arch) if is_cxx else "bin/{}-unknown-cosmo-cc".format(arch)
+    # For the primary `gcc` tool_path, dispatch `.c`/`.s`/`.S` compile actions to cosmo-cc and
+    # C++ compile or executable link actions to cosmo-c++ so C compiles cleanly and C++ links libcxx.
+    if is_cxx:
+        return """#!/bin/sh
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export PATH="$DIR/bin:/usr/bin:/bin"
+exec "$DIR/bin/{arch}-unknown-cosmo-c++" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc "$@"
+""".format(arch = arch)
     return """#!/bin/sh
 set -eu
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 export PATH="$DIR/bin:/usr/bin:/bin"
-exec "$DIR/{tool}" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc "$@"
-""".format(tool = tool)
+TOOL="bin/{arch}-unknown-cosmo-c++"
+is_compile=0
+has_c_src=0
+has_cxx_src=0
+param_out=""
+for arg in "$@"; do
+  case "$arg" in
+    -c|-S|-E) is_compile=1 ;;
+    *.c|*.s|*.S) has_c_src=1 ;;
+    *.cc|*.cpp|*.cxx|*.C) has_cxx_src=1 ;;
+    @*)
+      pfile=${{arg#@}}
+      if [ -f "$pfile" ]; then
+        next_o=0
+        while IFS= read -r line || [ -n "$line" ]; do
+          if [ "$next_o" = "1" ]; then
+            param_out="$line"
+            next_o=0
+          elif [ "$line" = "-o" ]; then
+            next_o=1
+          fi
+        done < "$pfile"
+      fi
+      ;;
+  esac
+done
+if [ "$is_compile" = "1" ] && [ "$has_c_src" = "1" ] && [ "$has_cxx_src" = "0" ]; then
+  TOOL="bin/{arch}-unknown-cosmo-cc"
+fi
+"$DIR/$TOOL" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc "$@"
+if [ "$is_compile" = "0" ] && [ -n "$param_out" ] && [ -f "$param_out" ]; then
+  /bin/sh "$DIR/bin/fixupobj" "$param_out"
+fi
+""".format(arch = arch)
 
 def _cosmocc_repo_impl(rctx):
     rctx.download_and_extract(

@@ -1,16 +1,21 @@
-load("@rules_python//python:py_test.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_test")
 
 package(default_visibility = ["//visibility:public"])
 
 py_test(
     name = "no_duplicate_deps",
+    size = "small",
     srcs = ["no_duplicate_deps.py"],
     args = [
-        "$(rootpath //:MODULE.bazel)",
-        "$(rootpath //:MODULE.bazel.lock)",
+        "$(location //:MODULE.bazel)",
+        "$(location //:MODULE.bazel.lock)",
+        "$(location //host/devtools:package.json)",
+        "$(location //host/devtools:pnpm-lock.yaml)",
     ],
     data = [
         "//:MODULE.bazel",
         "//:MODULE.bazel.lock",
+        "//host/devtools:package.json",
+        "//host/devtools:pnpm-lock.yaml",
     ],
 )

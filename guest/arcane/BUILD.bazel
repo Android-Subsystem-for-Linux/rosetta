@@ -1,0 +1,74 @@
+load("//bazel/rules:oci_image.bzl", "oci_image")
+load(":rules.bzl", "arcane_backend", "arcane_frontend")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "build_backend.py",
+    "build_frontend.py",
+])
+
+arcane_frontend(
+    name = "frontend_dist",
+    pnpm = "@arcane_pnpm_store//:pnpm",
+    srcs = ["@arcane_src//:frontend_srcs"],
+    store_tar = "@arcane_pnpm_store//:store.tar",
+)
+
+arcane_backend(
+    name = "arcane_bin",
+    frontend_dist = ":frontend_dist",
+    frontend_pkg_json = "@arcane_src//:frontend/package.json",
+    modcache_tar = "@arcane_go_modcache//:gomodcache.tar",
+    out = "arcane",
+    srcs = ["@arcane_src//:backend_srcs"],
+)
+
+oci_image(
+    name = "ui_image",
+    ca_certs = "@mozilla_cacerts//file",
+    created_status_key = "STABLE_ARCANE_CREATED",
+    directories = {
+        "app/": "0755",
+        "app/data/": "0755",
+        "builds/": "0755",
+        "etc/": "0755",
+        "etc/ssl/": "0755",
+        "etc/ssl/certs/": "0755",
+        "tmp/": "01777",
+        "var/": "0755",
+        "var/run/": "0755",
+    },
+    environment = [
+        "PATH=/app:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+        "ARCANE_PORT=3552",
+        "ARCANE_ENVIRONMENT=production",
+        "ARCANE_IN_CONTAINER=true",
+    ],
+    exposed_ports = ["3552/tcp"],
+    files = {
+        "etc/group": "root:x:0:\narcane:x:2000:\n",
+        "etc/nsswitch.conf": "hosts: files dns\n",
+        "etc/passwd": "root:x:0:0:root:/root:/sbin/nologin\narcane:x:2000:2000:arcane:/app:/sbin/nologin\n",
+    },
+    image_name = "ui",
+    json_out = "ui-image.json",
+    program = ":arcane_bin",
+    program_path = "app/arcane",
+    tar_out = "ui-image.tar",
+    volumes = ["/app/data"],
+    working_directory = "/app",
+)
+
+filegroup(
+    name = "ui_image_tar",
+    srcs = [":ui_image"],
+    output_group = "tar",
+)
+
+filegroup(
+    name = "ui_image_json",
+    srcs = [":ui_image"],
+    output_group = "json",
+)

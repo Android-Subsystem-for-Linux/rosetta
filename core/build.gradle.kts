@@ -6,7 +6,6 @@ import com.github.rosetta.gradle.GoLint
 import com.github.rosetta.gradle.GomobileBind
 import com.github.rosetta.gradle.RuntimeAssets
 import com.github.rosetta.gradle.ToolExec
-import com.github.rosetta.gradle.VerifiedBinary
 
 plugins {
     id("rosetta.android.library")
@@ -26,10 +25,10 @@ android {
     buildFeatures { aidl = true }
 }
 
-val sysrootPayload = configurations.dependencyScope("sysrootPayload")
-val sysrootPayloadFiles = configurations.resolvable("sysrootPayloadFiles") {
-    extendsFrom(sysrootPayload.get())
-    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("sysroot-payload"))
+val bazelNativeBundleDep = configurations.dependencyScope("bazelNativeBundleDep")
+val bazelNativeBundle = configurations.resolvable("bazelNativeBundle") {
+    extendsFrom(bazelNativeBundleDep.get())
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-native-bundle-debug"))
 }
 
 val xta64Payload = configurations.dependencyScope("xta64Payload")
@@ -38,24 +37,12 @@ val xta64PayloadFiles = configurations.resolvable("xta64PayloadFiles") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("xta64-payload"))
 }
 
-val tiniDist = configurations.dependencyScope("tiniDist")
-val tiniBinary = configurations.resolvable("tiniBinary") {
-    extendsFrom(tiniDist.get())
-    isTransitive = false
-}
-
 dependencies {
     api(project(":arch"))
     api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
-    sysrootPayload(project(":sysroot")) // 公共 AArch64 glibc、动态加载器与 libgcc
+    bazelNativeBundleDep(project(":")) // Bazel 交付的 sysroot 与 docker-init payload
     xta64Payload(project(":xta64")) // binfmt 的 x64 入口
-    tiniDist(libs.tini) {
-        artifact {
-            type = "bin"
-            extension = ""
-        }
-    }
 
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
@@ -176,20 +163,16 @@ val generateStateify = tasks.register<GoExec>("generateStateify") {
     args(listOf("run", "-C", repository.dir("tools/stateify").asFile.path, ".") + statefulPackages)
 }
 
-// docker-init 是 guest 内的静态 aarch64 程序，取自 krallin/tini 官方 Release 预编译产物。
-val tiniSha256 = "eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9"
-val dockerInit = tasks.register<VerifiedBinary>("dockerInit") {
-    group = "build"
-    description = "Verify and stage the pinned static tini binary as docker-init."
-    binary.from(tiniBinary)
-    sha256.set(tiniSha256)
-    targetPath.set("docker/docker-init")
-    outputDirectory.set(layout.buildDirectory.dir("generated/dockerInitAssets"))
-}
-
 val stageRuntimeAssets = tasks.register<RuntimeAssets>("stageRuntimeAssets") {
     sourceAssets.set(layout.projectDirectory.dir("src/main/assets"))
-    generated.from(sysrootPayloadFiles, xta64PayloadFiles, dockerInit)
+    generated.from(
+        bazelNativeBundle.flatMap { config ->
+            config.elements.map { elements ->
+                elements.single().asFile.resolve("core/payloads")
+            }
+        },
+        xta64PayloadFiles,
+    )
     outputDirectory.set(layout.projectDirectory.dir("assets/files"))
 }
 
