@@ -6,7 +6,6 @@ exports_files([
     "Cargo.toml",
     "Cargo.lock",
     "audiosys/Cargo.toml",
-    "shim/Cargo.toml",
     "LICENSE",
     ".clang-format",
     ".golangci.yml",

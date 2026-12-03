@@ -1,4 +1,16 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_reset_target")
+
 package(default_visibility = ["//visibility:public"])
+
+go_reset_target(
+    name = "protoc_gen_go_tool",
+    dep = "@org_golang_google_protobuf//cmd/protoc-gen-go",
+)
+
+go_reset_target(
+    name = "protoc_gen_go_grpc_tool",
+    dep = "@org_golang_google_grpc_cmd_protoc_gen_go_grpc//:protoc-gen-go-grpc",
+)
 
 config_setting(
     name = "is_opt",
@@ -18,10 +30,16 @@ exports_files([
     "elf_audit.bzl",
     "elf_audit.py",
     "extract_gvisor_descriptor.py",
+    "go_proto.bzl",
+    "go_stateify.bzl",
+    "gobind.bzl",
+    "golangci.bzl",
+    "hosted_abi.bzl",
     "link_ape.py",
     "oci_image.bzl",
     "oci_image.py",
     "platform_transition.bzl",
+    "run_buf_go.py",
     "stage_bundle.py",
     "submodules.bzl",
     "transitions.bzl",

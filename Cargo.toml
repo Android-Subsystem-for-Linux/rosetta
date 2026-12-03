@@ -2,7 +2,7 @@
 members = [
     "audiosys",
     "runtime/display",
-    "shim",
+    "runtime/shim",
     "contracts/shim-abi",
     "tools/uniffi-bindgen",
     "tools/xta64-bindings",

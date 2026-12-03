@@ -17,13 +17,5 @@ target/
 /winsys/core
 /winsys/core.[0-9]*
 
-# core 的 Go 包只能从模块目录内编译，下列生成物由 :core:generateGoSources 写在源码旁。
-/core/api/
-/core/assets/files/
-/core/pkg/sentry/extensions/shim/abi_generated.go
-/core/pkg/sentry/boot/*_state_autogen.go
-/core/pkg/sentry/extensions/*/*_state_autogen.go
-/core/pkg/sentry/fsimpl/decorfs/*_state_autogen.go
-
 # TypeScript 依赖由 pnpm 安装，不入库。
 devtools/node_modules/

@@ -267,6 +267,91 @@ go_sdk.download(
 )
 use_repo(go_sdk, "go_sdk")
 
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(go_mod = "//runtime/sentry:go.mod")
+go_deps.gazelle_default_attributes(
+    directives = [
+        "gazelle:proto disable_global",
+    ],
+)
+go_deps.gazelle_override(
+    directives = [
+        "gazelle:proto disable_global",
+        "gazelle:exclude vendor",
+    ],
+    path = "github.com/moby/moby/v2",
+)
+go_deps.gazelle_override(
+    directives = [
+        "gazelle:proto disable_global",
+        "gazelle:exclude vendor",
+    ],
+    path = "github.com/moby/buildkit",
+)
+go_deps.module(
+    path = "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
+    sum = "h1:rgSNvqscFZ1JgV/4wH5GOsZFSFkR2Eua9As3KIr2LlM=",
+    version = "v1.6.2",
+)
+go_deps.module_override(
+    path = "golang.org/x/mobile",
+    patch_cmds = [
+        "printf '\\nexports_files([\"seq.go.support\"])\\n' >> bind/BUILD.bazel",
+        "printf '\\nexports_files([\"Seq.java\", \"seq_android.c.support\", \"seq_android.go.support\", \"seq_android.h\"])\\n' >> bind/java/BUILD.bazel",
+    ],
+)
+use_repo(
+    go_deps,
+    "com_github_containerd_cgroups_v3",
+    "com_github_containerd_containerd_api",
+    "com_github_containerd_containerd_v2",
+    "com_github_containerd_continuity",
+    "com_github_containerd_errdefs",
+    "com_github_containerd_log",
+    "com_github_containerd_platforms",
+    "com_github_containerd_plugin",
+    "com_github_containerd_typeurl_v2",
+    "com_github_godbus_dbus_v5",
+    "com_github_google_btree",
+    "com_github_hashicorp_golang_lru_v2",
+    "com_github_moby_buildkit",
+    "com_github_moby_go_archive",
+    "com_github_moby_moby_api",
+    "com_github_moby_moby_v2",
+    "com_github_moby_patternmatcher",
+    "com_github_moby_sys_user",
+    "com_github_opencontainers_go_digest",
+    "com_github_opencontainers_image_spec",
+    "com_github_opencontainers_runtime_spec",
+    "com_github_sirupsen_logrus",
+    "com_github_tonistiigi_dchapes_mode",
+    "com_github_tonistiigi_fsutil",
+    "dev_gvisor_gvisor",
+    "org_golang_google_grpc",
+    "org_golang_google_grpc_cmd_protoc_gen_go_grpc",
+    "org_golang_google_protobuf",
+    "org_golang_x_mobile",
+    "org_golang_x_net",
+    "org_golang_x_sys",
+)
+
+# Isolated Go dependency domain for upstream gVisor's go_stateify tool
+# (avoids colliding with core's local 3rdparty/gvisor go-branch fork).
+stateify_go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps", isolate = True)
+stateify_go_deps.from_file(go_mod = "//tools/stateify:go.mod")
+stateify_go_deps.gazelle_override(
+    build_file_generation = "clean",
+    path = "gvisor.dev/gvisor",
+)
+use_repo(
+    stateify_go_deps,
+    stateify_gvisor = "dev_gvisor_gvisor",
+    stateify_x_tools = "org_golang_x_tools",
+)
+
+golangci = use_extension("//bazel/toolchains/golangci:extensions.bzl", "golangci")
+use_repo(golangci, "golangci_lint")
+
 # ---------------------------------------------------------------------------
 # 4. Rust 1.100.0 hermetic toolchain (Host + Android arm64 + Linux arm64 gnu/musl)
 #    and Cargo workspace crate universe (`@crates`)
@@ -294,13 +379,13 @@ crate.from_cargo(
     manifests = [
         "//:Cargo.toml",
         "//:audiosys/Cargo.toml",
-        "//:shim/Cargo.toml",
         "//contracts/shim-abi:Cargo.toml",
         "//guest/graphics/platform:Cargo.toml",
         "//guest/graphics/window:Cargo.toml",
         "//guest/graphics/wlroots:Cargo.toml",
         "//guest/xta64:Cargo.toml",
         "//runtime/display:Cargo.toml",
+        "//runtime/shim:Cargo.toml",
         "//tools/uniffi-bindgen:Cargo.toml",
         "//tools/xta64-bindings:Cargo.toml",
         "//tools/xta64-elf-patch:Cargo.toml",

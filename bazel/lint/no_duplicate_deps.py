@@ -59,6 +59,11 @@ def main():
         if "@bufbuild/buf@" in pnpm_lock:
             errors.append("host/devtools/pnpm-lock.yaml must not contain @bufbuild/buf")
 
+    if len(sys.argv) > 5:
+        cargo_lock = pathlib.Path(sys.argv[5]).read_text(encoding="utf-8")
+        if 'name = "protoc-bin-vendored"' in cargo_lock:
+            errors.append("Cargo.lock must not contain protoc-bin-vendored (use @protobuf//:protoc instead)")
+
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)

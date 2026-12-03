@@ -1,0 +1,63 @@
+# gazelle:ignore
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//bazel/rules:go_proto.bzl", "go_buf_proto_gen")
+
+package(default_visibility = ["//visibility:public"])
+
+go_buf_proto_gen(
+    name = "generated_protos",
+    buf_yaml = "//contracts/proto:buf.yaml",
+    outs = [
+        "rosetta/display/display.pb.go",
+        "rosetta/hosted/bindings.pb.go",
+        "rosetta/hosted/executor.pb.go",
+        "rosetta/hosted/stream.pb.go",
+        "rosetta/hosted/trace.pb.go",
+        "rosetta/runsc/runsc.pb.go",
+        "rosetta/runsc/runsc_grpc.pb.go",
+    ],
+    protos = ["//contracts/proto:all_protos"],
+)
+
+go_library(
+    name = "display",
+    srcs = ["rosetta/display/display.pb.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/display",
+    deps = [
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//runtime/protoimpl",
+    ],
+)
+
+go_library(
+    name = "hosted",
+    srcs = [
+        "rosetta/hosted/bindings.pb.go",
+        "rosetta/hosted/executor.pb.go",
+        "rosetta/hosted/stream.pb.go",
+        "rosetta/hosted/trace.pb.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted",
+    deps = [
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//runtime/protoimpl",
+    ],
+)
+
+go_library(
+    name = "runsc",
+    srcs = [
+        "rosetta/runsc/runsc.pb.go",
+        "rosetta/runsc/runsc_grpc.pb.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc",
+    deps = [
+        ":hosted",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//runtime/protoimpl",
+        "@org_golang_google_protobuf//types/known/emptypb",
+    ],
+)

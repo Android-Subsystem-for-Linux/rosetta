@@ -1,0 +1,155 @@
+load("@gazelle//:def.bzl", "gazelle")
+load("@io_bazel_rules_go//go:def.bzl", "go_binary")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:gobind.bzl", "gobind_generate")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# gazelle:prefix github.com/Android-Subsystem-for-Linux/rosetta/core
+# gazelle:build_file_name BUILD.bazel
+# gazelle:proto disable_global
+# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/display //runtime/sentry/api:display
+# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted //runtime/sentry/api:hosted
+# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc //runtime/sentry/api:runsc
+
+exports_files([
+    "go.mod",
+    "go.sum",
+])
+
+gazelle(name = "gazelle")
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+# The excluded graphdrivers mount on the host, which an Android app cannot do.
+_LIBGOJNI_TAGS = [
+    "rosetta_mobile_assets",
+    "exclude_graphdriver_btrfs",
+    "exclude_graphdriver_fuseoverlayfs",
+    "exclude_graphdriver_overlay2",
+    "exclude_graphdriver_zfs",
+]
+
+gobind_generate(
+    name = "gobind",
+    gotags = _LIBGOJNI_TAGS,
+    java_pkg = "com.github.rosetta.core.gobind",
+    package_names = [
+        "bind",
+        "proxy",
+        "sentry",
+        "engine",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        "//runtime/sentry/bind",
+        "//runtime/sentry/pkg/engine",
+        "//runtime/sentry/pkg/hosted/proxy",
+        "//runtime/sentry/pkg/roles/sentry",
+    ],
+)
+
+filegroup(
+    name = "gobind_java",
+    srcs = [":gobind"],
+    output_group = "java",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+filegroup(
+    name = "gobind_proguard",
+    srcs = [":gobind"],
+    output_group = "proguard",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+go_binary(
+    name = "libgojni_raw",
+    srcs = [":gobind"],
+    cgo = True,
+    clinkopts = [
+        "-llog",
+        "-lm",
+        "-ldl",
+    ],
+    copts = [
+        "-D__GOBIND_ANDROID__",
+    ],
+    gc_linkopts = select({
+        "//bazel/rules:is_opt": [
+            "-s",
+            "-w",
+        ],
+        "//conditions:default": [],
+    }),
+    gotags = _LIBGOJNI_TAGS,
+    linkmode = "c-shared",
+    out = "libgojni.so",
+    target_compatible_with = _ANDROID_ARM64,
+    x_defs = {
+        "github.com/moby/moby/v2/dockerversion.Version": "{STABLE_MOBY_VERSION}",
+        "github.com/moby/moby/v2/dockerversion.GitCommit": "{STABLE_MOBY_COMMIT}",
+        "github.com/moby/moby/v2/dockerversion.BuildTime": "{STABLE_MOBY_BUILD_TIME}",
+    },
+    deps = [
+        "//runtime/sentry/bind",
+        "//runtime/sentry/pkg/engine",
+        "//runtime/sentry/pkg/hosted/proxy",
+        "//runtime/sentry/pkg/roles/sentry",
+        "@org_golang_x_mobile//bind/java",
+        "@org_golang_x_mobile//bind/seq",
+    ],
+)
+
+android_elf_audit(
+    name = "libgojni_so",
+    api_level = 26,
+    elf = ":libgojni_raw",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+_LINT_TARGETS = [
+    "//runtime/sentry/assets",
+    "//runtime/sentry/bind",
+    "//runtime/sentry/cmd/control-probe:control-probe_lib",
+    "//runtime/sentry/pkg/engine",
+    "//runtime/sentry/pkg/engine/internal/layer",
+    "//runtime/sentry/pkg/engine/internal/network",
+    "//runtime/sentry/pkg/hosted/bytestream",
+    "//runtime/sentry/pkg/hosted/control",
+    "//runtime/sentry/pkg/hosted/files",
+    "//runtime/sentry/pkg/hosted/host",
+    "//runtime/sentry/pkg/hosted/proxy",
+    "//runtime/sentry/pkg/logcat",
+    "//runtime/sentry/pkg/proctitle",
+    "//runtime/sentry/pkg/roles/sentry",
+    "//runtime/sentry/pkg/sentry/boot",
+    "//runtime/sentry/pkg/sentry/extensions/binfmt",
+    "//runtime/sentry/pkg/sentry/extensions/ntsync",
+    "//runtime/sentry/pkg/sentry/extensions/shim",
+    "//runtime/sentry/pkg/sentry/extensions/xta64",
+    "//runtime/sentry/pkg/sentry/fsimpl/decorfs",
+    "//runtime/sentry/pkg/sentry/gateway",
+    "//runtime/sentry/pkg/sentry/platform/systrap",
+    "//runtime/sentry/pkg/sentry/platform/systrap/stubfilter",
+    "//runtime/sentry/pkg/sentry/platform/systrap/sysmsg",
+    "//runtime/sentry/pkg/sentry/platform/systrap/testutil",
+    "//runtime/sentry/pkg/sentry/platform/systrap/usertrap",
+]
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = _LINT_TARGETS,
+)
+
+golangci_lint_test(
+    name = "golangci_lint_mobile_test",
+    config = "//:.golangci.yml",
+    gotags = ["rosetta_mobile_assets"],
+    targets = _LINT_TARGETS,
+)

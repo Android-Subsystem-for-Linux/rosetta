@@ -1,18 +1,10 @@
-import com.github.rosetta.gradle.CargoExec
-import com.github.rosetta.gradle.ExtractJavaSources
 import com.github.rosetta.gradle.GeneratedDirectory
-import com.github.rosetta.gradle.GoExec
-import com.github.rosetta.gradle.GoLint
-import com.github.rosetta.gradle.GomobileBind
-import com.github.rosetta.gradle.RuntimeAssets
-import com.github.rosetta.gradle.ToolExec
 
 plugins {
     id("rosetta.android.library")
-    id("rosetta.toolchain")
     alias(libs.plugins.ksp)
     alias(libs.plugins.kotlin.serialization)
-    /* AGP 内置 Kotlin 已在 classpath,parcelize 插件按裸 id 应用(不带版本)。 */
+    /* AGP 内置 Kotlin 已在 classpath，parcelize 插件按裸 id 应用（不带版本）。 */
     id("org.jetbrains.kotlin.plugin.parcelize")
 }
 
@@ -20,23 +12,33 @@ android {
     namespace = "com.github.rosetta.core"
 
     defaultConfig {
+        consumerProguardFiles("consumer-rules.pro")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { aidl = true }
 }
 
-val bazelNativeBundleDep = configurations.dependencyScope("bazelNativeBundleDep")
-val bazelNativeBundle = configurations.resolvable("bazelNativeBundle") {
-    extendsFrom(bazelNativeBundleDep.get())
+val bazelNativeBundleDebugDep = configurations.dependencyScope("bazelNativeBundleDebugDep")
+val bazelNativeBundleDebug = configurations.resolvable("bazelNativeBundleDebug") {
+    extendsFrom(bazelNativeBundleDebugDep.get())
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-native-bundle-debug"))
 }
 
+val bazelNativeBundleReleaseDep = configurations.dependencyScope("bazelNativeBundleReleaseDep")
+val bazelNativeBundleRelease = configurations.resolvable("bazelNativeBundleRelease") {
+    extendsFrom(bazelNativeBundleReleaseDep.get())
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-native-bundle-release"))
+}
+
 dependencies {
+    bazelNativeBundleDebugDep(project(":"))
+    bazelNativeBundleReleaseDep(project(":"))
+
     api(project(":arch"))
     api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
-    implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
-    bazelNativeBundleDep(project(":")) // Bazel 交付的 sysroot、docker-init 与 xta64 payload
 
+    implementation(libs.androidx.annotation)
+    implementation(libs.kotlinx.coroutines.core)
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
     compileOnly(libs.auto.service.annotations)
@@ -47,235 +49,95 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
 }
 
-val repository = rootProject.layout.projectDirectory
-
-/** Runs git in the moby submodule and returns its trimmed output. */
-fun mobyGit(vararg arguments: String): String = providers.exec {
-    commandLine("git", "-C", repository.dir("3rdparty/moby").asFile.path, *arguments)
-}.standardOutput.asText.get().trim()
-
-/** gomobile 的 `-ldflags`：dockerd 报告的 moby 版本取自子模块，由 bind 任务在执行时读取。 */
-fun mobyLdFlags(release: Boolean): String = buildList {
-    if (release) addAll(listOf("-s", "-w"))
-    add("-extldflags=-Wl,-z,max-page-size=16384")
-    // dockerd reports the moby release it is built from, as upstream sets at build time.
-    val dockerversion = "github.com/moby/moby/v2/dockerversion"
-    val release = mobyGit("describe", "--tags", "--match", "docker-v*", "--abbrev=0")
-    add("-X=$dockerversion.Version=${release.removePrefix("docker-v")}")
-    add("-X=$dockerversion.GitCommit=${mobyGit("rev-parse", "--short=7", "HEAD")}")
-    add("-X=$dockerversion.BuildTime=${mobyGit("log", "-1", "--format=%cI")}")
-}.joinToString(" ")
-
-// gomobile/gobind 必须与 core 依赖的 x/mobile 同版本；其余工具在独立的 tools/ 模块中固定版本，
-// 不进入产品模块的依赖图。go build 自己判断工具是否过期，并复用 Go 构建缓存。
-val goTools = layout.buildDirectory.dir("go-tools")
-fun goTool(name: String, module: Directory, vararg packages: String) =
-    tasks.register<GoExec>(name) {
-        group = "build"
-        description = "Build the pinned ${packages.joinToString { it.substringAfterLast('/') }}."
-        workingDir(module)
-        environment("GOFLAGS", "-buildvcs=false")
-        args(listOf("build", "-o", goTools.get().asFile.path + File.separator) + packages)
-        outputs.files(packages.map { goTools.get().file(it.substringAfterLast('/')) })
-        outputs.upToDateWhen { false }
+// libgojni.so、libshim.so、gobind Java 桩、shim UniFFI Kotlin 绑定、consumer ProGuard 规则
+// 与客体核心资产（mnt/{sysroot,docker,xta64}）均由根 Bazel（//bazel/bundle:android）交付。
+androidComponents.onVariants { variant ->
+    val cap = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val bundle = if (variant.buildType == "release") {
+        bazelNativeBundleRelease
+    } else {
+        bazelNativeBundleDebug
     }
-val buildGomobile = goTool(
-    "buildGomobile",
-    layout.projectDirectory,
-    "golang.org/x/mobile/cmd/gomobile",
-    "golang.org/x/mobile/cmd/gobind",
-)
-val buildProtoTools = goTool(
-    "buildProtoTools",
-    repository.dir("tools/protogen"),
-    "github.com/bufbuild/buf/cmd/buf",
-    "google.golang.org/protobuf/cmd/protoc-gen-go",
-    "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
-)
-val buildGolangci = goTool(
-    "buildGolangci",
-    repository.dir("tools/golangci"),
-    "github.com/golangci/golangci-lint/v2/cmd/golangci-lint",
-)
 
-val generateGoProto = tasks.register<ToolExec>("generateGoProto") {
-    group = "build"
-    description = "Generate the Go protobuf and gRPC sources under core/api."
-    dependsOn(buildProtoTools)
-    inputs.dir(repository.dir("contracts/proto"))
-    inputs.file("buf.gen.yaml")
-    outputs.dir("api")
-    workingDir(layout.projectDirectory)
-    // buf 从 PATH 找 protoc-gen-go 与 protoc-gen-go-grpc。
-    searchDirectories.add(goTools.map { it.asFile.path })
-    executable(goTools.get().file("buf").asFile)
-    args("generate", "--template", "buf.gen.yaml")
-}
-
-val generateExecutionConstants = tasks.register<CargoExec>("generateExecutionConstants") {
-    group = "build"
-    description = "Generate the /dev/shim Go constants from contracts/shim-abi/src/lib.rs."
-    val output = file("pkg/sentry/extensions/shim/abi_generated.go")
-    inputs.file(repository.file("contracts/shim-abi/src/lib.rs"))
-    inputs.dir(repository.dir("tools/xta64-bindings/src"))
-    outputs.file(output)
-    args(
-        "run",
-        "--quiet",
-        "--locked",
-        "--manifest-path",
-        repository.file("tools/xta64-bindings/Cargo.toml").asFile,
-        "--",
-        "go",
-        output,
-    )
-}
-
-// checkpoint/restore 可达的树外 Sentry 包；systrap 副本沿用上游 go 分支的生成文件。
-val statefulPackages = listOf(
-    "core/pkg/sentry/boot",
-    "core/pkg/sentry/extensions/binfmt",
-    "core/pkg/sentry/extensions/ntsync",
-    "core/pkg/sentry/extensions/shim",
-    "core/pkg/sentry/fsimpl/decorfs",
-)
-val generateStateify = tasks.register<GoExec>("generateStateify") {
-    group = "build"
-    description = "Generate save/restore code for the out-of-tree Sentry packages."
-    mustRunAfter(generateGoProto, generateExecutionConstants)
-    for (path in statefulPackages) {
-        inputs.files(
-            repository.dir(path).asFileTree.matching {
-                include("*.go")
-                exclude("*_autogen*.go", "*_generated.go")
+    val jni = tasks.register<GeneratedDirectory>("stage${cap}CoreJni") {
+        group = "build"
+        description = "Stage ${variant.name} core/shim JNI libraries from Bazel."
+        from(
+            bundle.flatMap { config ->
+                config.elements.map { elements ->
+                    elements.single().asFile.resolve("core/jniLibs")
+                }
             },
         )
-        outputs.files(repository.dir(path).asFileTree.matching { include("*_state_autogen.go") })
     }
-    inputs.files(repository.dir("tools/stateify").asFileTree)
-    args(listOf("run", "-C", repository.dir("tools/stateify").asFile.path, ".") + statefulPackages)
-}
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(
+        jni,
+        GeneratedDirectory::outputDirectory,
+    )
 
-val stageRuntimeAssets = tasks.register<RuntimeAssets>("stageRuntimeAssets") {
-    sourceAssets.set(layout.projectDirectory.dir("src/main/assets"))
-    generated.from(
-        bazelNativeBundle.flatMap { config ->
-            config.elements.map { elements ->
-                elements.single().asFile.resolve("core/payloads")
-            }
+    val gobindJava = tasks.register<GeneratedDirectory>("stage${cap}GobindJava") {
+        group = "build"
+        description = "Stage ${variant.name} gobind Java sources from Bazel."
+        from(
+            bundle.flatMap { config ->
+                config.elements.map { elements ->
+                    elements.single().asFile.resolve("core/java")
+                }
+            },
+        )
+    }
+    variant.sources.java?.addGeneratedSourceDirectory(
+        gobindJava,
+        GeneratedDirectory::outputDirectory,
+    )
+
+    val shimKotlin = tasks.register<GeneratedDirectory>("stage${cap}ShimKotlin") {
+        group = "build"
+        description = "Stage ${variant.name} shim UniFFI Kotlin bindings from Bazel."
+        from(
+            bundle.flatMap { config ->
+                config.elements.map { elements ->
+                    elements.single().asFile.resolve("core/kotlin")
+                }
+            },
+        )
+    }
+    variant.sources.kotlin?.addGeneratedSourceDirectory(
+        shimKotlin,
+        GeneratedDirectory::outputDirectory,
+    )
+
+    val assets = tasks.register<GeneratedDirectory>("stage${cap}CoreAssets") {
+        group = "build"
+        description = "Stage ${variant.name} core guest assets from Bazel."
+        from(
+            bundle.flatMap { config ->
+                config.elements.map { elements ->
+                    elements.single().asFile.resolve("core/assets")
+                }
+            },
+        )
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(
+        assets,
+        GeneratedDirectory::outputDirectory,
+    )
+
+    val proguard = tasks.register<Copy>("stage${cap}GobindProguard") {
+        group = "build"
+        description = "Stage ${variant.name} gobind consumer ProGuard rules from Bazel."
+        from(
+            bundle.flatMap { config ->
+                config.elements.map { elements ->
+                    elements.single().asFile.resolve("core/proguard/gobind-consumer.pro")
+                }
+            },
+        )
+        into(layout.buildDirectory.dir("gobind/${variant.name}/rules"))
+    }
+    variant.consumerProguardFiles.add(
+        proguard.map {
+            layout.buildDirectory.file("gobind/${variant.name}/rules/gobind-consumer.pro").get()
         },
     )
-    outputDirectory.set(layout.projectDirectory.dir("assets/files"))
-}
-
-val generateGoSources = tasks.register("generateGoSources") {
-    group = "build"
-    description = "Generate every Go source and embedded resource that core compiles against."
-    dependsOn(generateGoProto, generateExecutionConstants, generateStateify, stageRuntimeAssets)
-}
-
-val goSources = fileTree(layout.projectDirectory) {
-    include("**/*.go")
-    exclude("build/**", "api/**", "**/*_autogen*.go", "**/*_generated.go")
-}
-tasks.register<GoExec>("goFormat") {
-    group = "formatting"
-    description = "Format handwritten Go sources."
-    program.set("gofmt")
-    argumentProviders.add { listOf("-w") + goSources.files.map { it.absolutePath }.sorted() }
-}
-
-val goLint = tasks.register<GoLint>("goLint") {
-    group = "verification"
-    description = "Check Go formatting and run golangci-lint for Android arm64."
-    dependsOn(generateGoSources)
-    sources.from(goSources)
-    golangci.set(buildGolangci.map { goTools.get().file("golangci-lint") })
-    config.set(repository.file(".golangci.yml"))
-    moduleDirectory.set(layout.projectDirectory)
-    searchDirectories.add(goTools.map { it.asFile.path })
-}
-
-tasks.named("check") { dependsOn(goLint) }
-// Both APK and Go embed consume the staged tree, including source-set additions.
-android.sourceSets.getByName("main").assets.setSrcDirs(emptyList<File>())
-
-androidComponents {
-    onVariants { variant ->
-        variant.sources.assets?.addGeneratedSourceDirectory(
-            stageRuntimeAssets,
-            RuntimeAssets::outputDirectory,
-        )
-        val name = variant.name
-        val cap = name.replaceFirstChar { it.uppercase() }
-        val aar = layout.buildDirectory.file("gomobile/$name/core.aar")
-        val javaSources = layout.buildDirectory.file("gomobile/$name/core-sources.jar")
-        // 命令行留到任务执行时求值：-ldflags 要读 moby 子模块，配置期跑 git 会让所有任务都依赖它。
-        val gomobileCommand = providers.provider {
-            listOf(
-                "bind",
-                "-target", "android/arm64",
-                "-androidapi", providers.gradleProperty("androidMinSdk").get(),
-                // The excluded graphdrivers mount on the host, which an app cannot do.
-                "-tags",
-                listOf(
-                    "rosetta_mobile_assets",
-                    "exclude_graphdriver_btrfs",
-                    "exclude_graphdriver_fuseoverlayfs",
-                    "exclude_graphdriver_overlay2",
-                    "exclude_graphdriver_zfs",
-                ).joinToString(","),
-                // gomobile 每次在新的临时目录里构建；去掉路径后同一源码得到同一个库。
-                "-trimpath",
-                "-javapkg", "com.github.rosetta.core.gobind",
-                "-ldflags", mobyLdFlags(variant.buildType == "release"),
-                "-o", aar.get().asFile.path,
-                "./bind", "./pkg/hosted/proxy", "./pkg/roles/sentry", "./pkg/engine",
-            )
-        }
-        val bind = tasks.register<GomobileBind>("bind${cap}Gomobile") {
-            group = "build"
-            description = "Build the $name Go AAR and Java sources."
-            dependsOn(buildGomobile, generateGoProto, generateExecutionConstants, generateStateify)
-            gomobile.set(buildGomobile.map { goTools.get().file("gomobile").asFile.path })
-            searchDirectories.add(goTools.map { it.asFile.path })
-            aarFile.set(aar)
-            sourcesJar.set(javaSources)
-            workingDir(layout.projectDirectory)
-            environment("CGO_LDFLAGS", "-llog -lm -ldl")
-            environment("GOFLAGS", "-buildvcs=false")
-            command.set(gomobileCommand)
-        }
-        val sources = tasks.register<ExtractJavaSources>("explode${cap}GobindSources") {
-            description = "Extract the $name gomobile Java sources."
-            sourcesJar.set(bind.flatMap { it.sourcesJar })
-            outputDirectory.set(layout.buildDirectory.dir("gobind/$name/src"))
-        }
-        variant.sources.java?.addGeneratedSourceDirectory(
-            sources,
-            ExtractJavaSources::outputDirectory,
-        )
-
-        val native = tasks.register<GeneratedDirectory>("extract${cap}GobindJni") {
-            description = "Extract the $name gomobile JNI libraries."
-            from(bind.flatMap { it.aarFile }.map { zipTree(it) }) {
-                include("jni/**")
-                eachFile { path = path.removePrefix("jni/") }
-            }
-        }
-        variant.sources.jniLibs?.addGeneratedSourceDirectory(
-            native,
-            GeneratedDirectory::outputDirectory,
-        )
-        val rules = tasks.register<Copy>("extract${cap}GobindRules") {
-            description = "Extract the $name gomobile consumer ProGuard rules."
-            from(bind.flatMap { it.aarFile }.map { zipTree(it) }) {
-                include("proguard.txt")
-            }
-            into(layout.buildDirectory.dir("gobind/$name/rules"))
-        }
-        variant.consumerProguardFiles.add(
-            rules.map { layout.buildDirectory.file("gobind/$name/rules/proguard.txt").get() },
-        )
-    }
 }

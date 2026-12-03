@@ -1,0 +1,38 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "sysmsg",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    srcs = [
+        "sighandler_arm64.go",
+        "sysmsg.go",
+        "sysmsg_4k.go",
+        "sysmsg_arm64.go",
+        "sysmsg_arm64_state_autogen.go",
+        "sysmsg_unsafe.go",
+        "sysmsg_unsafe_state_autogen.go",
+    ],
+    embedsrcs = select({
+        "@io_bazel_rules_go//go/platform:arm64": [
+            "sighandler.built-in.arm64.bin",
+        ],
+        "//conditions:default": [],
+    }),
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/sysmsg",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/hostsyscall",
+        "@dev_gvisor_gvisor//pkg/sentry/platform",
+        "@org_golang_x_sys//unix",
+    ] + select({
+        "@io_bazel_rules_go//go/platform:arm64": [
+            "@dev_gvisor_gvisor//pkg/cpuid",
+        ],
+        "//conditions:default": [],
+    }),
+)

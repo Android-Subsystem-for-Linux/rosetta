@@ -11,8 +11,10 @@ py_test(
         "$(location //:MODULE.bazel.lock)",
         "$(location //host/devtools:package.json)",
         "$(location //host/devtools:pnpm-lock.yaml)",
+        "$(location //:Cargo.lock)",
     ],
     data = [
+        "//:Cargo.lock",
         "//:MODULE.bazel",
         "//:MODULE.bazel.lock",
         "//host/devtools:package.json",

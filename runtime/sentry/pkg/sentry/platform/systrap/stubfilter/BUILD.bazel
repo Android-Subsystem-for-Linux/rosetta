@@ -1,0 +1,23 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "stubfilter",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    srcs = [
+        "stubfilter.go",
+        "stubfilter_arm64.go",
+        "stubfilter_arm64_state_autogen.go",
+        "stubfilter_state_autogen.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/stubfilter",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/seccomp",
+        "@dev_gvisor_gvisor//pkg/seccomp/precompiledseccomp",
+        "@org_golang_x_sys//unix",
+    ],
+)

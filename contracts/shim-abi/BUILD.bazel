@@ -7,6 +7,11 @@ exports_files([
     "src/lib.rs",
 ])
 
+filegroup(
+    name = "sources",
+    srcs = glob(["src/**/*.rs"]),
+)
+
 rust_library(
     name = "shim_abi",
     srcs = glob(["src/**/*.rs"]),

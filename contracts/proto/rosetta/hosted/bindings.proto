@@ -12,6 +12,7 @@ message AssetDirectory {
     string name = 1;
     bool directory = 2;
     int64 size = 3;
+    bool executable = 4;
   }
   repeated Entry entries = 1;
 }

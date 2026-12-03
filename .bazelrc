@@ -6,6 +6,7 @@ common --features=external_include_paths
 common --noexperimental_link_static_libraries_once
 common --incompatible_enable_cc_toolchain_resolution
 common --@protobuf//bazel/toolchains:prefer_prebuilt_protoc
+build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
 
 # Stable workspace metadata for moby/arcane; volatile devtools revision requires --stamp.
 build --workspace_status_command=bazel/status/workspace_status.sh

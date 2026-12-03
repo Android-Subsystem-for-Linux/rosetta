@@ -1,79 +1,43 @@
-// Command stateify generates gVisor save/restore code for out-of-tree Sentry packages.
+// Command stateify generates gVisor save/restore code for out-of-tree Sentry
+// packages inside Bazel without invoking `go list`, `go tool`, or `go env`.
 //
-// The go branch of gVisor ships pre-generated *_state_autogen.go files without
-// the generator. This module pins tools/go_stateify to the fork's base release
-// and reproduces the grouping of gVisor's go_library rule: source files are
-// split by the same special suffixes, and every group that declares
-// "+stateify savable" types gets one <pkg><suffix>_state_autogen.go.
+// Usage:
 //
-// Package directories are relative to the repository root:
-//
-//	go run -C tools/stateify . core/pkg/sentry/boot ...
+//	stateify -stateify PATH -fullpkg PKG -output OUT -- SRC.go...
 package main
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
+	"go/ast"
+	"go/build"
+	"go/format"
+	"go/parser"
+	"go/printer"
+	"go/token"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
-
-	"golang.org/x/tools/imports"
 )
 
-const (
-	annotation   = "+stateify savable"
-	statePackage = "gvisor.dev/gvisor/pkg/state"
-)
-
-// Suffixes from tools/bazeldefs/tags.bzl at the fork's base release.
-var suffixes = explode(explode(
-	[]string{"_386", "_aarch64", "_amd64", "_arm", "_arm64", "_arm64_4k", "_arm64_64k", "_mips",
-		"_mips64", "_mips64le", "_mipsle", "_ppc64", "_ppc64le", "_riscv64", "_s390x",
-		"_sparc64", "_x86", "_32bit", "_64bit"},
-	[]string{"_linux", "_nonlinux"}),
-	[]string{"_impl", "_race", "_norace", "_unsafe", "_opts", "_testonly", "_custom"})
-
-func explode(tags, suffixes []string) []string {
-	result := append(append([]string{}, tags...), suffixes...)
-	for _, t := range tags {
-		for _, s := range suffixes {
-			result = append(result, t+s, s+t)
-		}
-	}
-	return result
-}
-
-// suffixOf follows calculate_sets in tools/defs.bzl: the last matching suffix wins.
-func suffixOf(name string) string {
-	target := ""
-	for _, suffix := range suffixes {
-		if strings.HasSuffix(name, suffix+".go") {
-			target = suffix
-		}
-	}
-	return target
-}
+const statePackage = "gvisor.dev/gvisor/pkg/state"
 
 func main() {
-	if len(os.Args) < 2 {
-		fail(fmt.Errorf("usage: stateify PACKAGE_DIR..."))
+	stateifyBin := flag.String("stateify", "", "path to go_stateify binary")
+	fullPkg := flag.String("fullpkg", "", "full Go package path for type registration")
+	outputPath := flag.String("output", "", "output *_state_autogen.go file path")
+	flag.Parse()
+
+	if *stateifyBin == "" || *fullPkg == "" || *outputPath == "" || flag.NArg() == 0 {
+		fail(fmt.Errorf("usage: stateify -stateify BIN -fullpkg PKG -output OUT -- SRC.go..."))
 	}
-	stateify, err := toolBinary("go_stateify")
-	if err != nil {
+	if err := generate(*stateifyBin, *fullPkg, *outputPath, flag.Args()); err != nil {
 		fail(err)
-	}
-	// The working directory is this module, two levels below the repository root.
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		fail(err)
-	}
-	for _, relative := range os.Args[1:] {
-		if err := generate(stateify, root, relative); err != nil {
-			fail(fmt.Errorf("%s: %w", relative, err))
-		}
 	}
 }
 
@@ -82,101 +46,153 @@ func fail(err error) {
 	os.Exit(1)
 }
 
-// toolBinary builds a tool pinned by this module; go_stateify must run in the
-// package directory, which `go tool` from this module would not allow.
-func toolBinary(name string) (string, error) {
-	out, err := run(exec.Command("go", "tool", "-n", name))
-	return strings.TrimSpace(string(out)), err
-}
+func generate(stateifyBin, fullPkg, outputPath string, inputs []string) error {
+	absBin, err := filepath.Abs(stateifyBin)
+	if err != nil {
+		return err
+	}
+	tmpDir, err := os.MkdirTemp("", "rosetta-stateify-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-func run(command *exec.Cmd) ([]byte, error) {
+	// Match the product target constraints (android/arm64, cgo enabled) so files
+	// such as *_other.go do not poison the ANDed build constraint header.
+	ctx := build.Default
+	ctx.GOOS = "android"
+	ctx.GOARCH = "arm64"
+	ctx.CgoEnabled = true
+	ctx.UseAllFiles = false
+
+	var matched []string
+	for _, src := range inputs {
+		base := filepath.Base(src)
+		if !strings.HasSuffix(base, ".go") || strings.HasSuffix(base, "_test.go") || strings.Contains(base, "_autogen") {
+			continue
+		}
+		ok, err := ctx.MatchFile(filepath.Dir(src), base)
+		if err != nil {
+			return fmt.Errorf("match %s: %w", src, err)
+		}
+		if !ok {
+			continue
+		}
+		absSrc, err := filepath.Abs(src)
+		if err != nil {
+			return err
+		}
+		if err := os.Symlink(absSrc, filepath.Join(tmpDir, base)); err != nil {
+			return err
+		}
+		matched = append(matched, base)
+	}
+	sort.Strings(matched)
+	if len(matched) == 0 {
+		return fmt.Errorf("no matching Go sources for %s", fullPkg)
+	}
+
+	tmpOut := filepath.Join(tmpDir, filepath.Base(outputPath))
+	args := []string{
+		"-fullpkg=" + fullPkg,
+		"-statepkg=" + statePackage,
+		"-output=" + tmpOut,
+		"--",
+	}
+	args = append(args, matched...)
+	cmd := exec.Command(absBin, args...)
+	cmd.Dir = tmpDir
 	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	out, err := command.Output()
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w\n%s", strings.Join(command.Args, " "), err, stderr.Bytes())
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("go_stateify %s: %w\n%s", fullPkg, err, stderr.Bytes())
 	}
-	return out, nil
-}
 
-func generate(stateify, root, relative string) error {
-	dir := filepath.Join(root, relative)
-	groups, err := groups(dir)
+	raw, err := os.ReadFile(tmpOut)
 	if err != nil {
 		return err
 	}
-	stale, err := filepath.Glob(filepath.Join(dir, "*_state_autogen.go"))
+	formatted, err := pruneAndFormatImports(outputPath, raw)
 	if err != nil {
+		return fmt.Errorf("format %s: %w", fullPkg, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
 		return err
 	}
-	for _, path := range stale {
-		if err := os.Remove(path); err != nil {
-			return err
-		}
-	}
-	for _, suffix := range sortedKeys(groups) {
-		output := filepath.Join(dir, filepath.Base(dir)+suffix+"_state_autogen.go")
-		command := exec.Command(stateify, "-fullpkg="+filepath.ToSlash(relative), "-statepkg="+statePackage, "-output="+output, "--")
-		command.Args = append(command.Args, groups[suffix]...)
-		command.Dir = dir
-		if _, err := run(command); err != nil {
-			return err
-		}
-		source, err := os.ReadFile(output)
-		if err != nil {
-			return err
-		}
-		formatted, err := imports.Process(output, source, nil)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(output, formatted, 0o644); err != nil {
-			return err
-		}
-	}
-	return nil
+	return os.WriteFile(outputPath, formatted, 0o644)
 }
 
-// groups splits the product sources by suffix and keeps groups with savable types.
-// go_stateify ANDs the build constraints of all inputs; files such as *_other.go
-// carry a constraint without a suffix, so inputs are limited to the product target.
-func groups(dir string) (map[string][]string, error) {
-	command := exec.Command("go", "list", "-e", "-f", `{{join .GoFiles "\n"}}{{"\n"}}{{join .CgoFiles "\n"}}`, ".")
-	command.Dir = dir
-	command.Env = append(os.Environ(), "GOOS=android", "GOARCH=arm64", "CGO_ENABLED=1", "GOFLAGS=")
-	out, err := run(command)
+// pruneAndFormatImports removes unused imports emitted by go_stateify and
+// ensures "context" is imported if referenced, without invoking external `go`.
+func pruneAndFormatImports(filename string, src []byte) ([]byte, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
-	result := map[string][]string{}
-	savable := map[string]bool{}
-	names := strings.Fields(string(out))
-	sort.Strings(names)
-	for _, name := range names {
-		if strings.Contains(name, "_autogen") {
+
+	used := map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if id, ok := sel.X.(*ast.Ident); ok {
+			used[id.Name] = true
+		}
+		return true
+	})
+
+	hasContext := false
+	var keptDecls []ast.Decl
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.IMPORT {
+			keptDecls = append(keptDecls, decl)
 			continue
 		}
-		source, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return nil, err
+		var keptSpecs []ast.Spec
+		for _, spec := range gd.Specs {
+			imp := spec.(*ast.ImportSpec)
+			impPath, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return nil, err
+			}
+			local := path.Base(impPath)
+			if imp.Name != nil {
+				local = imp.Name.Name
+			}
+			if local == "_" || local == "." || used[local] {
+				if local == "context" {
+					hasContext = true
+				}
+				keptSpecs = append(keptSpecs, imp)
+			}
 		}
-		suffix := suffixOf(name)
-		result[suffix] = append(result[suffix], name)
-		savable[suffix] = savable[suffix] || bytes.Contains(source, []byte(annotation))
-	}
-	for suffix := range result {
-		if !savable[suffix] {
-			delete(result, suffix)
+		if len(keptSpecs) > 0 {
+			gd.Specs = keptSpecs
+			keptDecls = append(keptDecls, gd)
 		}
 	}
-	return result, nil
-}
+	if used["context"] && !hasContext {
+		ctxSpec := &ast.ImportSpec{Path: &ast.BasicLit{Kind: token.STRING, Value: `"context"`}}
+		inserted := false
+		for _, decl := range keptDecls {
+			if gd, ok := decl.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
+				gd.Specs = append([]ast.Spec{ctxSpec}, gd.Specs...)
+				inserted = true
+				break
+			}
+		}
+		if !inserted {
+			keptDecls = append([]ast.Decl{&ast.GenDecl{Tok: token.IMPORT, Specs: []ast.Spec{ctxSpec}}}, keptDecls...)
+		}
+	}
+	file.Decls = keptDecls
 
-func sortedKeys(groups map[string][]string) []string {
-	keys := make([]string, 0, len(groups))
-	for key := range groups {
-		keys = append(keys, key)
+	var buf bytes.Buffer
+	if err := printer.Fprint(&buf, fset, file); err != nil {
+		return nil, err
 	}
-	sort.Strings(keys)
-	return keys
+	return format.Source(buf.Bytes())
 }

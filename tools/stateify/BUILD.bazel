@@ -1,0 +1,23 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_reset_target")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "go.mod",
+    "go.sum",
+])
+
+go_binary(
+    name = "stateify",
+    srcs = ["main.go"],
+)
+
+go_reset_target(
+    name = "stateify_tool",
+    dep = ":stateify",
+)
+
+go_reset_target(
+    name = "go_stateify_tool",
+    dep = "@stateify_gvisor//tools/go_stateify",
+)

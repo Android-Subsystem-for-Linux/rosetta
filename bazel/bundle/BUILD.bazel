@@ -12,6 +12,9 @@ bundle_tree(
         "//host/devtools:devtools": "devtools/assets/host/devtools",
         "//runtime/display:libgfxstream_backend_so": "displaysys/jniLibs/arm64-v8a/libgfxstream_backend.so",
         "//runtime/display:rosetta_display_so": "displaysys/jniLibs/arm64-v8a/librosetta_display.so",
+        "//runtime/sentry:gobind_proguard": "core/proguard/gobind-consumer.pro",
+        "//runtime/sentry:libgojni_so": "core/jniLibs/arm64-v8a/libgojni.so",
+        "//runtime/shim:libshim_so": "core/jniLibs/arm64-v8a/libshim.so",
         "@gfxstream//:LICENSE": "displaysys/assets/licenses/display/gfxstream-LICENSE.txt",
     },
     target_compatible_with = [
@@ -20,10 +23,10 @@ bundle_tree(
     ],
     trees = {
         "//guest/graphics:assets_tree": "displaysys/assets",
-        "//guest/init:payload": "core/payloads/docker",
-        "//guest/sysroot:payload": "core/payloads/sysroot",
-        "//guest/xta64:payload": "core/payloads/xta64",
         "//runtime/display:uniffi_kotlin": "displaysys/kotlin",
+        "//runtime/sentry:gobind_java": "core/java",
+        "//runtime/sentry/assets:mnt": "core/assets/mnt",
+        "//runtime/shim:uniffi_kotlin": "core/kotlin",
     },
 )
 

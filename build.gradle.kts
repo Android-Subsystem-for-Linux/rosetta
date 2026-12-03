@@ -170,7 +170,6 @@ val rustLint = tasks.register("rustLint") {
     dependsOn(
         rustChecks,
         ":audiosys:clippy",
-        ":shim:clippy",
     )
 }
 
@@ -189,7 +188,7 @@ val rustFormat = tasks.register("rustFormat") {
 tasks.register<GoExec>("device") {
     group = "verification"
     description = "Run a device test: ./gradlew device --args='COMMAND [flags]'."
-    dependsOn(":core:generateGoSources", syncNativeBundleDebug)
+    dependsOn(syncNativeBundleDebug)
     workingDir = file("tools/device")
     args("run", ".")
     doFirst {
@@ -231,14 +230,14 @@ tasks.register<GoExec>("systrapSync") {
 
 tasks.register("qualityFormat") {
     group = "formatting"
-    description = "Format handwritten Kotlin, Gradle scripts, Go and Rust sources."
-    dependsOn("ktlintFormat", ":core:goFormat", rustFormat)
+    description = "Format handwritten Kotlin, Gradle scripts and Rust sources."
+    dependsOn("ktlintFormat", rustFormat)
 }
 
 tasks.register("qualityCheck") {
     group = "verification"
-    description = "Check Kotlin/Android, Go, Rust and C/C++ and run host tests; no device tests."
-    dependsOn("ktlintCheck", rustLint, ":core:goLint", ":devtools:check", ":shim:cargoTest")
+    description = "Check Kotlin/Android, Rust and C/C++ and run host tests; no device tests."
+    dependsOn("ktlintCheck", rustLint, ":devtools:check")
     dependsOn(
         ":app:lintDebug",
         ":audiosys:lintDebug",

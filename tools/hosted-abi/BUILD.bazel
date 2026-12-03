@@ -1,0 +1,13 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_reset_target")
+
+package(default_visibility = ["//visibility:public"])
+
+go_binary(
+    name = "hosted-abi",
+    srcs = ["main.go"],
+)
+
+go_reset_target(
+    name = "hosted_abi_tool",
+    dep = ":hosted-abi",
+)

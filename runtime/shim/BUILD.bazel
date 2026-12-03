@@ -1,0 +1,182 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:hosted_abi.bzl", "hosted_abi_rs")
+load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "uniffi.toml",
+])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+_SHIM_SRCS = glob(["src/**/*.rs"])
+
+_SHIM_ASM = glob(["src/**/*.S"])
+
+_SHIM_FINGERPRINT_SRCS = glob(
+    [
+        "src/**/*.rs",
+        "src/**/*.S",
+    ],
+    exclude = [
+        "src/**/tests/**",
+        "src/**/tests.rs",
+    ],
+)
+
+hosted_abi_rs(
+    name = "hosted_arm64_rs",
+    out = "hosted_arm64.rs",
+    sysmsg = "//runtime/sentry/pkg/sentry/platform/systrap/sysmsg",
+    systrap = "//runtime/sentry/pkg/sentry/platform/systrap",
+)
+
+cargo_build_script(
+    name = "shim_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "HOSTED_ABI_RS": "$(execpath :hosted_arm64_rs)",
+        "PROTOC": "$(execpath @protobuf//:protoc)",
+        "ROSETTA_EXECUTOR_PROTO": "$(execpath //contracts/proto:rosetta/hosted/executor.proto)",
+        "ROSETTA_PROTO_ROOT": "contracts/proto",
+        "ROSETTA_WORKSPACE_ROOT": ".",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "Cargo.toml",
+        "build.rs",
+        ":hosted_arm64_rs",
+        "//:Cargo.lock",
+        "//contracts/proto:rosetta/hosted/executor.proto",
+        "//contracts/shim-abi:Cargo.toml",
+        "//contracts/shim-abi:sources",
+    ] + _SHIM_FINGERPRINT_SRCS,
+    edition = "2024",
+    rundir = ".",
+    tools = [
+        "@protobuf//:protoc",
+    ],
+    deps = [
+        "@crates//:prost-build",
+        "@crates//:xxhash-rust",
+    ],
+)
+
+_COMMON_DEPS = [
+    ":shim_build_script",
+    "//contracts/shim-abi:shim_abi",
+    "@crates//:dynasmrt",
+    "@crates//:foldhash",
+    "@crates//:mimalloc",
+    "@crates//:postcard",
+    "@crates//:prost",
+    "@crates//:serde",
+    "@crates//:thiserror",
+    "@crates//:uniffi",
+    "@crates//:xxhash-rust",
+    "@crates//:yaxpeax-arch",
+    "@crates//:yaxpeax-arm",
+    "@crates//:yaxpeax-x86",
+    "@crates//:zerocopy",
+]
+
+_AARCH64_LINUX_ANDROID_DEPS = [
+    "@crates//:futures-lite",
+    "@crates//:libc",
+    "@crates//:linux-raw-sys",
+    "@crates//:log",
+    "@crates//:rustix",
+    "@crates//:zbus",
+    "@crates//:zruntime",
+]
+
+_ANDROID_ONLY_DEPS = [
+    "@crates//:android_logger",
+    "@crates//:ndk-sys",
+]
+
+_PLATFORM_DEPS = select({
+    "@platforms//os:android": _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
+    "//conditions:default": [],
+})
+
+_PROC_MACRO_DEPS = [
+    "@crates//:dynasm",
+]
+
+rust_shared_library(
+    name = "shim_so_raw",
+    srcs = _SHIM_SRCS,
+    compile_data = ["Cargo.toml"] + _SHIM_ASM,
+    crate_name = "shim",
+    edition = "2024",
+    proc_macro_deps = _PROC_MACRO_DEPS,
+    target_compatible_with = _ANDROID_ARM64,
+    deps = _COMMON_DEPS + _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
+)
+
+android_elf_audit(
+    name = "libshim_so",
+    api_level = 26,
+    elf = ":shim_so_raw",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+uniffi_kotlin_bindings(
+    name = "uniffi_kotlin",
+    config = ":uniffi.toml",
+    library = ":libshim_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+rust_library(
+    name = "shim",
+    srcs = _SHIM_SRCS,
+    compile_data = ["Cargo.toml"] + _SHIM_ASM,
+    crate_name = "shim",
+    edition = "2024",
+    proc_macro_deps = _PROC_MACRO_DEPS,
+    deps = _COMMON_DEPS + _PLATFORM_DEPS,
+)
+
+rust_test(
+    name = "shim_unit_test",
+    crate = ":shim",
+)
+
+rust_clippy_test(
+    name = "shim_clippy_host_test",
+    targets = [
+        ":shim",
+        ":shim_unit_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "shim_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api26",
+    targets = [":shim_so_raw"],
+)
+
+_INTEGRATION_TEST_SUPPORT = glob(["tests/*/**/*.rs"])
+
+[
+    rust_test(
+        name = "test_" + src.removeprefix("tests/").removesuffix(".rs"),
+        srcs = [src] + _INTEGRATION_TEST_SUPPORT,
+        crate_root = src,
+        edition = "2024",
+        deps = [
+            ":shim",
+            "//contracts/shim-abi:shim_abi",
+        ],
+    )
+    for src in glob(["tests/*.rs"])
+]

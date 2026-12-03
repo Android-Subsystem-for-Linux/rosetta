@@ -1,0 +1,74 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sentry",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    srcs = [
+        "archive_android_arm64.go",
+        "capabilities_android_arm64.go",
+        "connect_android_arm64.go",
+        "exec_android_arm64.go",
+        "log_android_arm64.go",
+        "metrics_android_arm64.go",
+        "network_android_arm64.go",
+        "output_android_arm64.go",
+        "server_android_arm64.go",
+        "stats_android_arm64.go",
+        "subcontainer_android_arm64.go",
+        "trace_android_arm64.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/roles/sentry",
+    visibility = ["//visibility:public"],
+    deps = select({
+        "@io_bazel_rules_go//go/platform:android_arm64": [
+            "//runtime/sentry/api:hosted",
+            "//runtime/sentry/assets",
+            "//runtime/sentry/pkg/hosted/bytestream",
+            "//runtime/sentry/pkg/hosted/host",
+            "//runtime/sentry/pkg/hosted/proxy",
+            "//runtime/sentry/pkg/logcat",
+            "//runtime/sentry/pkg/proctitle",
+            "//runtime/sentry/pkg/sentry/boot",
+            "//runtime/sentry/pkg/sentry/platform/systrap",
+            "@com_github_opencontainers_runtime_spec//specs-go",
+            "@dev_gvisor_gvisor//pkg/abi",
+            "@dev_gvisor_gvisor//pkg/cpuid",
+            "@dev_gvisor_gvisor//pkg/fd",
+            "@dev_gvisor_gvisor//pkg/log",
+            "@dev_gvisor_gvisor//pkg/metric",
+            "@dev_gvisor_gvisor//pkg/prometheus",
+            "@dev_gvisor_gvisor//pkg/sentry/arch",
+            "@dev_gvisor_gvisor//pkg/sentry/kernel",
+            "@dev_gvisor_gvisor//pkg/sentry/pgalloc",
+            "@dev_gvisor_gvisor//pkg/sentry/platform",
+            "@dev_gvisor_gvisor//pkg/sentry/seccheck",
+            "@dev_gvisor_gvisor//pkg/sentry/seccheck/sinks/null",
+            "@dev_gvisor_gvisor//pkg/sentry/seccheck/sinks/remote",
+            "@dev_gvisor_gvisor//runsc/specutils",
+            "@org_golang_google_protobuf//encoding/prototext",
+            "@org_golang_google_protobuf//proto",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "sentry_test",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    srcs = ["server_android_arm64_test.go"],
+    embed = [":sentry"],
+    deps = select({
+        "@io_bazel_rules_go//go/platform:android_arm64": [
+            "//runtime/sentry/pkg/sentry/boot",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)

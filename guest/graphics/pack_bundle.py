@@ -1,12 +1,11 @@
 """Stages the guest graphics runtime bundle, generates 12 forwarding DSOs, runs ELF audits,
-writes SHA256SUMS, merges static display/graphics assets, and emits mnt/manifests/graphics.json."""
+writes SHA256SUMS, and merges static display/graphics assets under mnt/."""
 
 import hashlib
 import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 
@@ -93,28 +92,6 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def is_executable_resource(full_path, rel_path):
-    mode = os.stat(full_path).st_mode
-    if bool(mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)):
-        return True
-    return ".so" in rel_path and (rel_path.startswith("lib/") or "/lib/" in rel_path)
-
-
-def executable_tree(names):
-    grouped = {}
-    for entry in sorted(set(names)):
-        head, sep, tail = entry.partition("/")
-        grouped.setdefault(head, []).append((sep, tail))
-    tree = {}
-    for head in sorted(grouped):
-        items = grouped[head]
-        if items[0][0] == "":
-            tree[head] = True
-        else:
-            tree[head] = executable_tree([tail for _, tail in items])
-    return tree
-
-
 def main():
     spec_path, out_dir = sys.argv[1:3]
     with open(spec_path, "r", encoding="utf-8") as f:
@@ -129,7 +106,7 @@ def main():
 
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
-    bundle_dir = os.path.join(out_dir, "mnt", "files", "graphics")
+    bundle_dir = os.path.join(out_dir, "mnt", "graphics")
     lib_dir = os.path.join(bundle_dir, "lib")
     winsys_dir = os.path.join(lib_dir, "winsys")
     share_dir = os.path.join(bundle_dir, "share", "winsys")
@@ -235,22 +212,6 @@ def main():
             raise RuntimeError(f"duplicate asset path when merging static assets: {rel}")
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(src, dst)
-
-    # 6. Emit mnt/manifests/graphics.json matching ModuleRuntimeAssets.kt
-    mnt_files_root = os.path.join(out_dir, "mnt", "files")
-    exec_files = []
-    for root, _, files in os.walk(mnt_files_root):
-        for fname in files:
-            full = os.path.join(root, fname)
-            rel = os.path.relpath(full, mnt_files_root).replace(os.sep, "/")
-            if is_executable_resource(full, rel):
-                exec_files.append(rel)
-
-    manifest_path = os.path.join(out_dir, "mnt", "manifests", "graphics.json")
-    os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(executable_tree(exec_files), f, indent=4, sort_keys=True)
-        f.write("\n")
 
 
 if __name__ == "__main__":

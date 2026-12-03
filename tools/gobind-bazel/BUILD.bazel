@@ -1,0 +1,16 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_reset_target")
+
+package(default_visibility = ["//visibility:public"])
+
+go_binary(
+    name = "gobind-bazel",
+    srcs = ["main.go"],
+    deps = [
+        "@org_golang_x_mobile//bind",
+    ],
+)
+
+go_reset_target(
+    name = "gobind_tool",
+    dep = ":gobind-bazel",
+)
