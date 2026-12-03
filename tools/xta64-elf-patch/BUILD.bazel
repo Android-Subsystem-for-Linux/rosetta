@@ -1,0 +1,19 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+rust_binary(
+    name = "xta64-elf-patch",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    deps = [
+        "@crates//:anyhow",
+    ],
+)
+
+rust_test(
+    name = "xta64_elf_patch_test",
+    crate = ":xta64-elf-patch",
+)

@@ -1,7 +1,0 @@
-{
-  "name": "winsys",
-  "version": "0.1.2",
-  "dependencies": [
-    "vulkan-headers"
-  ]
-}

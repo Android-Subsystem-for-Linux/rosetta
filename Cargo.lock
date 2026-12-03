@@ -1159,7 +1159,6 @@ dependencies = [
  "ndk-sys",
  "prost",
  "prost-build",
- "protoc-bin-vendored",
  "rustix",
  "thiserror",
  "uniffi",
@@ -1773,13 +1772,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "winsys"
-version = "0.1.2"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "winsys-platform"
 version = "0.1.0"
 dependencies = [
@@ -1806,7 +1798,6 @@ dependencies = [
  "libc",
  "prost",
  "prost-build",
- "protoc-bin-vendored",
 ]
 
 [[package]]
@@ -1830,11 +1821,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bindgen",
- "cbindgen",
  "libc",
- "serde_json",
  "shim-abi",
- "shlex",
 ]
 
 [[package]]
@@ -1847,12 +1835,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "xta64-build"
-version = "0.1.0"
+name = "xta64-elf-patch"
+version = "0.0.0"
 dependencies = [
  "anyhow",
- "serde_json",
- "shlex",
 ]
 
 [[package]]

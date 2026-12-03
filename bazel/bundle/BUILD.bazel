@@ -6,13 +6,24 @@ package(default_visibility = ["//visibility:public"])
 bundle_tree(
     name = "android",
     files = {
+        "//:LICENSE": "displaysys/assets/licenses/display/Rosetta-GPL-3.0.txt",
         "//guest/arcane:ui_image_json": "app/assets/ui-image.json",
         "//guest/arcane:ui_image_tar": "app/assets/ui-image.tar",
         "//host/devtools:devtools": "devtools/assets/host/devtools",
+        "//runtime/display:libgfxstream_backend_so": "displaysys/jniLibs/arm64-v8a/libgfxstream_backend.so",
+        "//runtime/display:rosetta_display_so": "displaysys/jniLibs/arm64-v8a/librosetta_display.so",
+        "@gfxstream//:LICENSE": "displaysys/assets/licenses/display/gfxstream-LICENSE.txt",
     },
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     trees = {
+        "//guest/graphics:assets_tree": "displaysys/assets",
         "//guest/init:payload": "core/payloads/docker",
         "//guest/sysroot:payload": "core/payloads/sysroot",
+        "//guest/xta64:payload": "core/payloads/xta64",
+        "//runtime/display:uniffi_kotlin": "displaysys/kotlin",
     },
 )
 

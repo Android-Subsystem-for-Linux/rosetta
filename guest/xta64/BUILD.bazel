@@ -1,0 +1,221 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_static_library")
+load("//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
+load(":rules.bzl", "xta64_payload", "xta64_simple_wrappers")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "gen_simple_wrappers.py",
+    "pack_payload.py",
+    "src/execution.rs",
+])
+
+_BOX64_COPTS = [
+    "-std=gnu11",
+    "-funwind-tables",
+    "-fvisibility=hidden",
+    "-fno-pie",
+    "-Wno-date-time",
+    "-DNOGIT",
+    "-DCONFIG_64BIT",
+]
+
+# Step 1: Generate xta64_ffi.h and xta64_abi_check.c from src/exports.rs via cbindgen
+genrule(
+    name = "xta64_ffi_gen",
+    srcs = [
+        "src/exports.rs",
+        "interop/signals.h",
+    ],
+    outs = [
+        "xta64_ffi.h",
+        "xta64_abi_check.c",
+    ],
+    cmd = "$(execpath //tools/xta64-bindings:xta64-bindings) ffi " +
+          "$(execpath src/exports.rs) " +
+          "guest/xta64/interop/signals.h " +
+          "$(RULEDIR)",
+    tools = ["//tools/xta64-bindings:xta64-bindings"],
+)
+
+# Step 3a: Box64 translation units compiled with Rosetta interop -include headers
+cc_library(
+    name = "box64_signals",
+    srcs = ["@box64_src//:src/libtools/signals.c"],
+    textual_hdrs = ["interop/signals.h"],
+    copts = _BOX64_COPTS + [
+        "-include",
+        "guest/xta64/interop/signals.h",
+    ],
+    features = ["-external_include_paths"],
+    tags = ["manual"],
+    alwayslink = True,
+    deps = ["@box64_src//:box64_headers"],
+)
+
+cc_library(
+    name = "box64_bridge",
+    srcs = ["@box64_src//:src/tools/bridge.c"],
+    textual_hdrs = ["interop/bridge.h"],
+    copts = _BOX64_COPTS + [
+        "-include",
+        "guest/xta64/interop/bridge.h",
+    ],
+    features = ["-external_include_paths"],
+    tags = ["manual"],
+    alwayslink = True,
+    deps = ["@box64_src//:box64_headers"],
+)
+
+cc_library(
+    name = "box64_sysinfo",
+    srcs = ["@box64_src//:src/os/sysinfo.c"],
+    textual_hdrs = ["interop/sysinfo.h"],
+    copts = _BOX64_COPTS + [
+        "-include",
+        "guest/xta64/interop/sysinfo.h",
+    ],
+    features = ["-external_include_paths"],
+    tags = ["manual"],
+    alwayslink = True,
+    deps = ["@box64_src//:box64_headers"],
+)
+
+cc_library(
+    name = "xta64_abi_check",
+    srcs = ["xta64_abi_check.c"],
+    hdrs = [
+        "interop/signals.h",
+        "xta64_ffi.h",
+    ],
+    copts = _BOX64_COPTS,
+    features = ["-external_include_paths"],
+    tags = ["manual"],
+    alwayslink = True,
+    deps = ["@box64_src//:box64_headers"],
+)
+
+# Step 3b: Extract simple_wrappers.rs by preprocessing Box64 wrapper.c with -DARM64
+xta64_simple_wrappers(
+    name = "simple_wrappers",
+    box64_gen_headers = ["@box64_src//:box64_gen_headers"],
+    box64_gen_marker = "@box64_src//:box64_gen_marker",
+    box64_headers = ["@box64_src//:box64_bindgen_srcs"],
+    box64_src_marker = "@box64_src//:CMakeLists.txt",
+    wrapper_c = "@box64_src//:box64_wrapper_c",
+)
+
+# Step 4: Bindgen + Rust static library (loader feature, panic=abort, static relocation)
+cargo_build_script(
+    name = "xta64_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "BOX64_GEN_MARKER": "$(execpath @box64_src//:box64_gen_marker)",
+        "BOX64_SRC_MARKER": "$(execpath @box64_src//:CMakeLists.txt)",
+        "CLANG_PATH": "$(execpath @rosetta_ndk_tools//:clang)",
+        "LIBCLANG_PATH": "$(execpath @rosetta_ndk_tools//:libclang_files)",
+        "XTA64_SIMPLE_WRAPPERS_RS": "$(execpath :simple_wrappers)",
+        "XTA64_SYSROOT_MARKER": "$(execpath @winsys_guest_sysroot//:sysroot_marker)",
+    },
+    crate_features = ["loader"],
+    crate_name = "build_script_build",
+    data = [
+        ":simple_wrappers",
+        "interop/bridge.h",
+        "interop/signals.h",
+        "@box64_src//:CMakeLists.txt",
+        "@box64_src//:box64_bindgen_srcs",
+        "@box64_src//:box64_gen_headers",
+        "@box64_src//:box64_gen_marker",
+        "@rosetta_ndk_tools//:clang",
+        "@rosetta_ndk_tools//:libclang_files",
+        "@rosetta_ndk_tools//:libclang_runtime_files",
+        "@winsys_guest_sysroot//:sysroot",
+        "@winsys_guest_sysroot//:sysroot_marker",
+    ],
+    edition = "2024",
+    rundir = ".",
+    tags = ["manual"],
+    deps = [
+        "@crates//:anyhow",
+        "@crates//:bindgen",
+    ],
+)
+
+rust_static_library(
+    name = "xta64_rust",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["loader"],
+    crate_name = "xta64",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":xta64_build_script",
+        "//contracts/shim-abi:shim_abi",
+        "@crates//:libc",
+    ],
+)
+
+# Step 5: Link Box64 mainobj + xta64_rust into non-PIE loader, then patch PT_INTERP & DT_RPATH
+cc_binary(
+    name = "boot_raw",
+    linkopts = [
+        "-no-pie",
+        "-Wl,--export-dynamic",
+        "-rdynamic",
+        "-Wl,--image-base=0x34800000",
+        "-Wl,--disable-new-dtags",
+        "-Wl,-rpath,/mnt/asl/sysroot/lib",
+        "-Wl,--no-as-needed",
+        "-lc",
+        "-lm",
+        "-ldl",
+        "-lrt",
+        "-lpthread",
+        "-lresolv",
+        "-lutil",
+        "-Wl,--as-needed",
+        "-lgcc_s",
+        "-Wl,-u,xta64_interp_slot",
+        "-Wl,--strip-all",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":box64_bridge",
+        ":box64_signals",
+        ":box64_sysinfo",
+        ":xta64_abi_check",
+        ":xta64_rust",
+        "@box64_src//:box64_mainobj_core",
+    ],
+)
+
+linux_guest_opt_artifact(
+    name = "boot_built",
+    extra_rustc_flags = [
+        "-Cpanic=abort",
+        "-Crelocation-model=static",
+    ],
+    out = "boot_unpatched",
+    src = ":boot_raw",
+)
+
+genrule(
+    name = "boot",
+    srcs = [":boot_built"],
+    outs = ["boot_elf"],
+    cmd = "$(execpath //tools/xta64-elf-patch:xta64-elf-patch) " +
+          "$(execpath :boot_built) $@ /mnt/asl/sysroot/lib/ld-linux-aarch64.so.1",
+    executable = True,
+    tools = ["//tools/xta64-elf-patch:xta64-elf-patch"],
+)
+
+xta64_payload(
+    name = "payload",
+    boot = ":boot",
+    box64rc = "@box64_src//:system/box64.box64rc",
+    license = "@box64_src//:LICENSE",
+)

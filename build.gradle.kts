@@ -148,7 +148,7 @@ val rustChecks = listOf(
         "--exclude", "rosetta-audio",
         "--exclude", "rosetta-display",
         "--exclude", "shim", "--exclude", "xta64",
-        "--exclude", "winsys", "--exclude", "winsys-platform",
+        "--exclude", "winsys-platform",
         "--exclude", "winsys-window", "--exclude", "wlroots-rosetta",
         *clippy.toTypedArray(),
     ),
@@ -170,11 +170,7 @@ val rustLint = tasks.register("rustLint") {
     dependsOn(
         rustChecks,
         ":audiosys:clippy",
-        ":displaysys:clippy",
-        ":displaysys:hostTest",
         ":shim:clippy",
-        ":xta64:clippy",
-        ":winsys:clippy",
     )
 }
 

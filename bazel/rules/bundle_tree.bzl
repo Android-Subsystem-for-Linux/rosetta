@@ -17,6 +17,7 @@ def _bundle_tree_impl(ctx):
     spec_file = ctx.actions.declare_file(ctx.label.name + ".bundle_spec.json")
 
     inputs = []
+    validations = []
     file_entries = []
     for target, dest_rel in ctx.attr.files.items():
         files = target.files.to_list()
@@ -25,9 +26,13 @@ def _bundle_tree_impl(ctx):
         f = files[0]
         inputs.append(f)
         file_entries.append([f.path, dest_rel])
+        if OutputGroupInfo in target and hasattr(target[OutputGroupInfo], "_validation"):
+            validations.append(target[OutputGroupInfo]._validation)
 
     tree_entries = []
     for target, dest_prefix in ctx.attr.trees.items():
+        if OutputGroupInfo in target and hasattr(target[OutputGroupInfo], "_validation"):
+            validations.append(target[OutputGroupInfo]._validation)
         for f in target.files.to_list():
             inputs.append(f)
             if f.is_directory:
@@ -56,7 +61,10 @@ def _bundle_tree_impl(ctx):
         mnemonic = "BundleTree",
         progress_message = "Staging Bazel bundle %s" % ctx.label,
     )
-    return [DefaultInfo(files = depset([out_dir]))]
+    providers = [DefaultInfo(files = depset([out_dir]))]
+    if validations:
+        providers.append(OutputGroupInfo(_validation = depset(transitive = validations)))
+    return providers
 
 bundle_tree = rule(
     implementation = _bundle_tree_impl,

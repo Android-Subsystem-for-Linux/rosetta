@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 mod execution;
 use std::{env, path::Path};
 
-const USAGE: &str = "usage: xta64-bindings header OUTPUT.h | go OUTPUT.go";
+const USAGE: &str = "usage: xta64-bindings header OUTPUT.h [SRC.rs] | go OUTPUT.go | ffi EXPORTS.rs SIGNALS.h OUT_DIR";
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -18,8 +18,14 @@ fn main() -> Result<()> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["header", output] => execution::header(Path::new(output)),
+        ["header", output] => execution::header(Path::new(output), None),
+        ["header", output, src] => execution::header(Path::new(output), Some(Path::new(src))),
         ["go", output] => execution::go(Path::new(output)),
+        ["ffi", exports, interop_signals, out_dir] => execution::xta64_ffi(
+            Path::new(exports),
+            Path::new(interop_signals),
+            Path::new(out_dir),
+        ),
         _ => bail!(USAGE),
     }
 }

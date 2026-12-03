@@ -198,19 +198,22 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
     else:
         fail("unsupported NDK LLVM toolchain mode: " + mode)
 
-    compile_flag_sets = [
-        flag_set(
-            actions = ALL_COMPILE_ACTIONS,
-            flag_groups = [flag_group(flags = compile_flags)],
-        ),
-    ]
+    compile_flag_sets = []
     if cxx_flags:
+        # C++ standard library headers must precede C sysroot headers so libc++ wrappers
+        # (<stdint.h>, <math.h>, etc.) intercept before glibc headers.
         compile_flag_sets.append(
             flag_set(
                 actions = ALL_CPP_COMPILE_ACTIONS,
                 flag_groups = [flag_group(flags = cxx_flags)],
             ),
         )
+    compile_flag_sets.append(
+        flag_set(
+            actions = ALL_COMPILE_ACTIONS,
+            flag_groups = [flag_group(flags = compile_flags)],
+        ),
+    )
 
     features = [
         feature(

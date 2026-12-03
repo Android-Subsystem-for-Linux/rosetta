@@ -1,6 +1,17 @@
 //! 本仓 uniffi Kotlin 绑定的生成入口：`uniffi-bindgen-local <library> <config> <out_dir>`。
 use camino::Utf8PathBuf;
-use uniffi_bindgen::bindings::{GenerateOptions, TargetLanguage, generate};
+use uniffi_bindgen::{
+    BindgenPaths, BindgenPathsLayer,
+    bindings::{GenerateOptions, TargetLanguage, generate_with_bindgen_paths},
+};
+
+struct SingleConfigLayer(Utf8PathBuf);
+
+impl BindgenPathsLayer for SingleConfigLayer {
+    fn get_config_path(&self, _crate_name: &str) -> Option<Utf8PathBuf> {
+        Some(self.0.clone())
+    }
+}
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
@@ -10,13 +21,18 @@ fn main() -> anyhow::Result<()> {
     if args.next().is_some() {
         anyhow::bail!("参数过多：uniffi-bindgen-local <library> <config> <out_dir>");
     }
-    generate(GenerateOptions {
-        languages: vec![TargetLanguage::Kotlin],
-        source,
-        out_dir,
-        config_override: Some(config),
-        format: false,
-        crate_filter: None,
-        metadata_no_deps: true,
-    })
+    let mut paths = BindgenPaths::default();
+    paths.add_layer(SingleConfigLayer(config));
+    generate_with_bindgen_paths(
+        GenerateOptions {
+            languages: vec![TargetLanguage::Kotlin],
+            source,
+            out_dir,
+            config_override: None,
+            format: false,
+            crate_filter: None,
+            metadata_no_deps: true,
+        },
+        paths,
+    )
 }

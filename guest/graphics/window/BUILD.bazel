@@ -1,0 +1,65 @@
+load("@rules_cc//cc:defs.bzl", "cc_import")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_shared_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "api.rs",
+])
+
+cc_import(
+    name = "opengl_system_common_import",
+    shared_library = "@gfxstream//guest/OpenglSystemCommon:gfxstream_guest_openglsystemcommon_shared",
+    tags = ["manual"],
+)
+
+cargo_build_script(
+    name = "build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath @rosetta_ndk_tools//:clang)",
+        "LIBCLANG_PATH": "$(execpath @rosetta_ndk_tools//:libclang_files)",
+        "WINSYS_GFXSTREAM_MARKER": "$(execpath @gfxstream//:LICENSE)",
+        "WINSYS_MESA_MARKER": "$(execpath @mesa//:meson.build)",
+        "WINSYS_SYSROOT_MARKER": "$(execpath @winsys_guest_sysroot//:sysroot_marker)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "include/window.hpp",
+        "src/bridge.rs",
+        "@gfxstream//:LICENSE",
+        "@gfxstream//third_party/android:all_hdrs",
+        "@gfxstream//third_party/opengl:all_hdrs",
+        "@mesa//:meson.build",
+        "@mesa//:winsys_window_hdrs",
+        "@rosetta_ndk_tools//:clang",
+        "@rosetta_ndk_tools//:libclang_files",
+        "@rosetta_ndk_tools//:libclang_runtime_files",
+        "@winsys_guest_sysroot//:sysroot",
+        "@winsys_guest_sysroot//:sysroot_marker",
+    ],
+    edition = "2024",
+    rundir = ".",
+    tags = ["manual"],
+    deps = [
+        "@crates//:bindgen",
+        "@crates//:cxx-build",
+    ],
+)
+
+rust_shared_library(
+    name = "winsys-window",
+    srcs = glob(["src/**/*.rs"]) + ["api.rs"],
+    crate_name = "winsys_window",
+    edition = "2024",
+    link_deps = [":opengl_system_common_import"],
+    rustc_flags = ["-Crelocation-model=pic"],
+    tags = ["manual"],
+    deps = [
+        ":build_script",
+        "@crates//:cxx",
+        "@crates//:libloading",
+    ],
+)

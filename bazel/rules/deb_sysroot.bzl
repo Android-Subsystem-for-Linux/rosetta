@@ -35,6 +35,8 @@ def _deb_repo_impl(rctx):
 
     rctx.delete("_debs")
     rctx.delete("_unpack_spec.json")
+    if rctx.attr.mode == "sysroot":
+        rctx.file("sysroot/.rosetta_sysroot", "rosetta-sysroot\n", executable = False)
     rctx.file("BUILD.bazel", rctx.attr.build_file_content, executable = False)
 
 _deb_repo = repository_rule(
@@ -55,6 +57,13 @@ _deb_repo = repository_rule(
 
 _SYSROOT_BUILD = """package(default_visibility = ["//visibility:public"])
 
+exports_files(["sysroot/.rosetta_sysroot"])
+
+filegroup(
+    name = "sysroot_marker",
+    srcs = ["sysroot/.rosetta_sysroot"],
+)
+
 filegroup(
     name = "sysroot",
     srcs = glob(["sysroot/**"], allow_empty = False),
@@ -66,6 +75,13 @@ filegroup(
         "sysroot/usr/lib/llvm-18/lib/libc++.so.1.0",
         "sysroot/usr/lib/llvm-18/lib/libc++abi.so.1.0",
         "sysroot/usr/lib/llvm-18/lib/libunwind.so.1.0",
+    ], allow_empty = True),
+)
+
+filegroup(
+    name = "cxx_license",
+    srcs = glob([
+        "sysroot/usr/share/doc/libc++1-18/copyright",
     ], allow_empty = True),
 )
 

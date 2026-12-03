@@ -1,0 +1,39 @@
+[package]
+name = "rosetta-display"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "rosetta_display"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["android-display"]
+android-display = [
+    "dep:android_logger",
+    "dep:libc",
+    "dep:log",
+    "dep:magma-gpu",
+    "dep:ndk-sys",
+    "dep:rustix",
+    "dep:thiserror",
+    "dep:uniffi",
+]
+
+[dependencies]
+prost = "=0.14.6"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", default-features = false, optional = true }
+libc = { version = "0.2", optional = true }
+log = { version = "0.4", optional = true }
+magma-gpu = { version = "=0.1.85", optional = true }
+ndk-sys = { version = "0.6", optional = true }
+rustix = { version = "1", features = ["event", "fs", "mm", "net"], optional = true }
+thiserror = { version = "2", optional = true }
+uniffi = { version = "=0.32.2", default-features = false, optional = true }
+
+[build-dependencies]
+prost-build = "=0.14.6"

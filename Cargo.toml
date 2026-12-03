@@ -1,17 +1,16 @@
 [workspace]
 members = [
     "audiosys",
-    "displaysys",
+    "runtime/display",
     "shim",
     "contracts/shim-abi",
     "tools/uniffi-bindgen",
     "tools/xta64-bindings",
-    "winsys",
-    "winsys/gfxstream",
-    "winsys/platform",
-    "winsys/wlroots",
-    "xta64",
-    "xta64/tools/xta64-build",
+    "tools/xta64-elf-patch",
+    "guest/graphics/platform",
+    "guest/graphics/window",
+    "guest/graphics/wlroots",
+    "guest/xta64",
 ]
 # a64bench 是独立的 arm64 客体基准，保留自己的锁与 profile。
 exclude = ["tests/bench/a64bench"]

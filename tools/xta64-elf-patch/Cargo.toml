@@ -1,0 +1,13 @@
+[package]
+name = "xta64-elf-patch"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "xta64-elf-patch"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"

@@ -31,18 +31,11 @@ val bazelNativeBundle = configurations.resolvable("bazelNativeBundle") {
     attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("bazel-native-bundle-debug"))
 }
 
-val xta64Payload = configurations.dependencyScope("xta64Payload")
-val xta64PayloadFiles = configurations.resolvable("xta64PayloadFiles") {
-    extendsFrom(xta64Payload.get())
-    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named("xta64-payload"))
-}
-
 dependencies {
     api(project(":arch"))
     api(project(":proto")) // AIDL exposes generated types as Envelope arguments.
     implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
-    bazelNativeBundleDep(project(":")) // Bazel 交付的 sysroot 与 docker-init payload
-    xta64Payload(project(":xta64")) // binfmt 的 x64 入口
+    bazelNativeBundleDep(project(":")) // Bazel 交付的 sysroot、docker-init 与 xta64 payload
 
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
@@ -171,7 +164,6 @@ val stageRuntimeAssets = tasks.register<RuntimeAssets>("stageRuntimeAssets") {
                 elements.single().asFile.resolve("core/payloads")
             }
         },
-        xta64PayloadFiles,
     )
     outputDirectory.set(layout.projectDirectory.dir("assets/files"))
 }

@@ -6,8 +6,10 @@ use std::{
     path::Path,
 };
 
-pub(super) fn header(output: &Path) -> Result<()> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/shim-abi/src/lib.rs");
+pub(super) fn header(output: &Path, src: Option<&Path>) -> Result<()> {
+    let default_src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/shim-abi/src/lib.rs");
+    let source = src.unwrap_or(&default_src);
     let config = cbindgen::Config {
         language: cbindgen::Language::C,
         include_guard: Some("SHIM_EXECUTION_H".into()),
@@ -47,7 +49,7 @@ pub(super) fn header(output: &Path) -> Result<()> {
     };
     let bindings = cbindgen::Builder::new()
         .with_config(config)
-        .with_src(&source)
+        .with_src(source)
         .generate()
         .with_context(|| format!("cbindgen {}", source.display()))?;
     if let Some(parent) = output.parent() {
@@ -91,7 +93,8 @@ pub(super) fn go(output: &Path) -> Result<()> {
         text.push_str(&format!("\t{name} = {value}\n"));
     }
     text.push_str(")\n");
-    let mut gofmt = std::process::Command::new("gofmt")
+    let gofmt_bin = std::env::var_os("GOFMT").unwrap_or_else(|| "gofmt".into());
+    let mut gofmt = std::process::Command::new(&gofmt_bin)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -102,5 +105,63 @@ pub(super) fn go(output: &Path) -> Result<()> {
     )?;
     let formatted = gofmt.wait_with_output()?;
     ensure!(formatted.status.success(), "format generated Go binding");
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::write(output, formatted.stdout).with_context(|| format!("write {}", output.display()))
+}
+
+pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Path) -> Result<()> {
+    let config = cbindgen::Config {
+        language: cbindgen::Language::C,
+        include_guard: Some("XTA64_FFI_H".into()),
+        autogen_warning: Some(
+            "/* 由 xta64 的 cbindgen 从 src/exports.rs 生成，不要手改。 */".into(),
+        ),
+        sys_includes: vec!["stdint.h".into()],
+        export: cbindgen::ExportConfig {
+            include: ["Run", "FreeBridge", "running32bits"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    fs::create_dir_all(out_dir)?;
+    cbindgen::Builder::new()
+        .with_config(config)
+        .with_src(exports_rs)
+        .generate()
+        .with_context(|| format!("cbindgen {}", exports_rs.display()))?
+        .write_to_file(out_dir.join("xta64_ffi.h"));
+
+    let check = "/* 由 xta64 的构建生成：Rust 导出给 Box64 的 C 签名必须与 Box64 的声明一致。 */\n\
+         #include <stdint.h>\n\
+         #include \"XTA64_INTEROP_HEADER\"\n\
+         #include \"box64cpu.h\"\n\
+         #include \"bridge.h\"\n\
+         #include \"xta64_ffi.h\"\n\n\
+         static int (*const xta64_run_signature)(x64emu_t*, int) = Run;\n\
+         static void (*const xta64_free_bridge_signature)(bridge_t**) = FreeBridge;\n\
+         static int* const xta64_running32bits_signature = &running32bits;\n\
+         static void (*const xta64_box64_signal_signature)(int32_t, siginfo_t*, void*) =\n\
+             my_box64signalhandler;\n\
+         static void (*const xta64_x64_signal_signature)(int32_t, siginfo_t*, void*) =\n\
+             my_sigactionhandler;\n\n\
+         void xta64_abi_check(void)\n\
+         {\n\
+             (void)xta64_run_signature;\n\
+             (void)xta64_free_bridge_signature;\n\
+             (void)xta64_running32bits_signature;\n\
+             (void)xta64_box64_signal_signature;\n\
+             (void)xta64_x64_signal_signature;\n\
+         }\n";
+    let signals_header = interop_signals
+        .to_str()
+        .context("interop signals header path must be valid UTF-8")?;
+    fs::write(
+        out_dir.join("xta64_abi_check.c"),
+        check.replace("XTA64_INTEROP_HEADER", signals_header),
+    )?;
+    Ok(())
 }

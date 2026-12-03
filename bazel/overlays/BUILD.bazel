@@ -1,6 +1,12 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "box64.BUILD.bazel",
+    "box64_codegen.bzl",
+    "box64_codegen.py",
+    "gfxstream.MODULE.bazel",
+    "khronos_api.patch",
+    "mobileglues.BUILD.bazel",
     "quickjs-ng.BUILD.bazel",
     "tini.BUILD.bazel",
 ])

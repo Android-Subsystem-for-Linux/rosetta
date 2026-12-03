@@ -1,0 +1,109 @@
+load("//bazel/rules:transitions.bzl", "linux_guest_cxx_so", "linux_guest_opt_artifact")
+load(":rules.bzl", "graphics_assets_bundle")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "config.json",
+    "pack_bundle.py",
+])
+
+# 1. Native Bazel MobileGlues (zero CMake)
+linux_guest_opt_artifact(
+    name = "mobileglues_so",
+    out = "libmobileglues.so",
+    src = "@mobileglues_src//:libmobileglues.so",
+)
+
+# 2. 7 upstream gfxstream Linux ARM64 guest shared libraries
+linux_guest_cxx_so(
+    name = "egl_emulation_so",
+    out = "libEGL_emulation.so",
+    src = "@gfxstream//guest/egl:gfxstream_guest_egl",
+)
+
+linux_guest_cxx_so(
+    name = "glesv1_cm_emulation_so",
+    out = "libGLESv1_CM_emulation.so",
+    src = "@gfxstream//guest/GLESv1:gfxstream_guest_glesv1",
+)
+
+linux_guest_cxx_so(
+    name = "glesv2_emulation_so",
+    out = "libGLESv2_emulation.so",
+    src = "@gfxstream//guest/GLESv2:gfxstream_guest_glesv2",
+)
+
+linux_guest_cxx_so(
+    name = "glesv1_enc_so",
+    out = "libGLESv1_enc.so",
+    src = "@gfxstream//guest/GLESv1_enc:gfxstream_guest_glesv1encoder_shared",
+)
+
+linux_guest_cxx_so(
+    name = "glesv2_enc_so",
+    out = "libGLESv2_enc.so",
+    src = "@gfxstream//guest/GLESv2_enc:gfxstream_guest_glesv2encoder_shared",
+)
+
+linux_guest_cxx_so(
+    name = "opengl_codec_common_so",
+    out = "libOpenglCodecCommon.so",
+    src = "@gfxstream//guest/OpenglCodecCommon:gfxstream_guest_openglcodeccommon_shared",
+)
+
+linux_guest_cxx_so(
+    name = "opengl_system_common_so",
+    out = "libOpenglSystemCommon.so",
+    src = "@gfxstream//guest/OpenglSystemCommon:gfxstream_guest_openglsystemcommon_shared",
+)
+
+# 3. 3 Linux ARM64 guest Rust cdylibs
+linux_guest_opt_artifact(
+    name = "winsys_platform_so",
+    out = "libwinsys-platform.so",
+    src = "//guest/graphics/platform:winsys-platform",
+)
+
+linux_guest_cxx_so(
+    name = "winsys_window_so",
+    out = "libwinsys-window.so",
+    src = "//guest/graphics/window:winsys-window",
+)
+
+linux_guest_opt_artifact(
+    name = "wlroots_rosetta_so",
+    out = "libwlroots-rosetta.so",
+    src = "//guest/graphics/wlroots:wlroots-rosetta",
+)
+
+# 4. Complete displaysys Android assets tree (mnt/files/{display,graphics} + mnt/manifests/graphics.json)
+graphics_assets_bundle(
+    name = "assets_tree",
+    config_json = ":config.json",
+    licenses = {
+        "//:LICENSE": "Rosetta-GPL-3.0.txt",
+        "@gfxstream//:LICENSE": "gfxstream-LICENSE.txt",
+        "@mobileglues_src//:LICENSE": "mobileglues-LICENSE.txt",
+        "@mobileglues_src//:MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE": "SPIRV-Cross-LICENSE.txt",
+        "@mobileglues_src//:MobileGlues-cpp/3rdparty/glslang/LICENSE.txt": "glslang-LICENSE.txt",
+        "@mobileglues_src//:MobileGlues-cpp/3rdparty/xxhash/LICENSE": "xxhash-LICENSE.txt",
+        "@mobileglues_src//:MobileGlues-cpp/include/ska/LICENSE": "flat-hash-map-LICENSE.txt",
+        "@winsys_guest_sysroot//:cxx_license": "llvm-libcxx-LICENSE.txt",
+    },
+    mobileglues = ":mobileglues_so",
+    private_libs = {
+        ":egl_emulation_so": "libEGL_emulation.so",
+        ":glesv1_cm_emulation_so": "libGLESv1_CM_emulation.so",
+        ":glesv1_enc_so": "libGLESv1_enc.so",
+        ":glesv2_emulation_so": "libGLESv2_emulation.so",
+        ":glesv2_enc_so": "libGLESv2_enc.so",
+        ":opengl_codec_common_so": "libOpenglCodecCommon.so",
+        ":opengl_system_common_so": "libOpenglSystemCommon.so",
+        ":winsys_platform_so": "libwinsys-platform.so",
+        ":winsys_window_so": "libwinsys-window.so",
+    },
+    static_assets = glob(["assets/mnt/**"]),
+    wayland_xml = "//contracts/wayland:rosetta-gfxstream-unstable-v1.xml",
+    wlroots_rosetta = ":wlroots_rosetta_so",
+)

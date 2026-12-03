@@ -1,6 +1,7 @@
 # Global Bzlmod & cross-compilation defaults
 common --enable_bzlmod
 common --noenable_workspace
+common --experimental_isolated_extension_usages
 common --features=external_include_paths
 common --noexperimental_link_static_libraries_once
 common --incompatible_enable_cc_toolchain_resolution

@@ -1,9 +1,22 @@
 package(default_visibility = ["//visibility:public"])
 
+config_setting(
+    name = "is_opt",
+    values = {"compilation_mode": "opt"},
+)
+
+config_setting(
+    name = "is_linux_opt",
+    constraint_values = ["@platforms//os:linux"],
+    values = {"compilation_mode": "opt"},
+)
+
 exports_files([
     "ape.bzl",
     "bundle_tree.bzl",
     "deb_sysroot.bzl",
+    "elf_audit.bzl",
+    "elf_audit.py",
     "extract_gvisor_descriptor.py",
     "link_ape.py",
     "oci_image.bzl",
@@ -11,5 +24,7 @@ exports_files([
     "platform_transition.bzl",
     "stage_bundle.py",
     "submodules.bzl",
+    "transitions.bzl",
+    "uniffi.bzl",
     "unpack_deb.py",
 ])

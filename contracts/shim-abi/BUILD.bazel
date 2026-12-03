@@ -1,6 +1,23 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "Cargo.toml",
     "src/lib.rs",
 ])
+
+rust_library(
+    name = "shim_abi",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "shim_abi",
+    edition = "2024",
+    deps = [
+        "@crates//:zerocopy",
+    ],
+)
+
+rust_test(
+    name = "shim_abi_test",
+    crate = ":shim_abi",
+)

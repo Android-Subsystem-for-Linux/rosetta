@@ -318,11 +318,205 @@ _arcane_go_modcache_repo = repository_rule(
     },
 )
 
+def _rewrite_gfxstream_build(rctx, src_path, dst_rel, extra_replaces = (), append_text = ""):
+    rctx.watch(src_path)
+    content = rctx.read(src_path).replace("@//", "@gfxstream//")
+    for old, new in extra_replaces:
+        content = content.replace(old, new)
+    if append_text:
+        content = content + "\n" + append_text
+    rctx.file(dst_rel, content, executable = False)
+
+def _gfxstream_impl(rctx):
+    ws_root = rctx.path(rctx.attr._root_marker).dirname
+    gfx = ws_root.get_child("3rdparty/gfxstream")
+
+    skip_top = {
+        ".git": True,
+        ".bazelrc": True,
+        "BUILD.bazel": True,
+        "MODULE.bazel": True,
+        "REPO.bazel": True,
+        "third_party": True,
+    }
+    for entry in gfx.readdir():
+        if entry.basename in skip_top:
+            continue
+        rctx.symlink(entry, entry.basename)
+
+    tp_src = gfx.get_child("third_party")
+    rewrite_subpkgs = {
+        "android": {
+            "BUILD.bazel": (),
+        },
+        "opengl": {
+            "BUILD.bazel": (
+                (
+                    '"@deqp//:__subpackages__",',
+                    "",
+                ),
+            ),
+        },
+        "mesa": {
+            "BUILD.mesa.bazel": (
+                (
+                    '"@rutabaga//:__subpackages__",',
+                    "",
+                ),
+                (
+                    '"@gfxstream//:gfxstream",',
+                    '"//visibility:public",',
+                ),
+                (
+                    '"python3 $(execpath :',
+                    '"$(execpath :',
+                ),
+                (
+                    "CEREAL_VARIANT=guest python3 $(execpath :",
+                    "CEREAL_VARIANT=guest $(execpath :",
+                ),
+                (
+                    "@glslang//:glslangValidator",
+                    "@mobileglues_src//:glslangValidator",
+                ),
+            ),
+            "BUILD.drm.bazel": (
+                (
+                    '"python3 $(location :',
+                    '"$(location :',
+                ),
+            ),
+        },
+        "mako": {"BUILD.mako.bazel": ()},
+        "markupsafe": {"BUILD.markupsafe.bazel": ()},
+        "pyyaml": {"BUILD.pyyaml.bazel": ()},
+        "zlib": {"BUILD.bazel": ()},
+    }
+    for entry in tp_src.readdir():
+        name = entry.basename
+        if name not in rewrite_subpkgs:
+            rctx.symlink(entry, "third_party/" + name)
+            continue
+        sub_rewrites = rewrite_subpkgs[name]
+        for sub_entry in entry.readdir():
+            sub_name = sub_entry.basename
+            dst_rel = "third_party/{}/{}".format(name, sub_name)
+            if sub_name in sub_rewrites:
+                append_text = ""
+                if name in ("android", "opengl") and sub_name == "BUILD.bazel":
+                    append_text = """
+filegroup(
+    name = "all_hdrs",
+    srcs = glob(["include/**"]),
+    visibility = ["//visibility:public"],
+)
+"""
+                elif name == "mesa" and sub_name == "BUILD.mesa.bazel":
+                    append_text = """
+exports_files(["meson.build"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "winsys_window_hdrs",
+    srcs = glob([
+        "include/**",
+        "src/**/*.h",
+        "src/**/*.hpp",
+    ]),
+    visibility = ["//visibility:public"],
+)
+"""
+                _rewrite_gfxstream_build(
+                    rctx,
+                    sub_entry,
+                    dst_rel,
+                    extra_replaces = sub_rewrites[sub_name],
+                    append_text = append_text,
+                )
+            else:
+                rctx.symlink(sub_entry, dst_rel)
+
+    rctx.file(
+        "BUILD.bazel",
+        """load("@rules_license//rules:license.bzl", "license")
+
+package_group(
+    name = "gfxstream",
+    packages = ["public"],
+)
+
+package(
+    default_applicable_licenses = [":gfxstream_license"],
+    default_visibility = ["//visibility:public"],
+)
+
+exports_files(["LICENSE"])
+
+license(
+    name = "gfxstream_license",
+    package_name = "gfxstream",
+    copyright_notice = "Copyright 2024 - The Android Open Source Project",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+        "@rules_license//licenses/spdx:BSD-3-Clause",
+        "@rules_license//licenses/spdx:ISC",
+        "@rules_license//licenses/spdx:MIT",
+    ],
+    license_text = "LICENSE",
+    package_url = "https://android.googlesource.com/platform/hardware/google/gfxstream/",
+    visibility = ["//visibility:public"],
+)
+
+licenses(["notice"])
+""",
+        executable = False,
+    )
+
+_gfxstream_repo = repository_rule(
+    implementation = _gfxstream_impl,
+    attrs = {
+        "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+    },
+)
+
+def _mobileglues_impl(rctx):
+    ws_root = rctx.path(rctx.attr._root_marker).dirname
+    mg = ws_root.get_child("3rdparty/mobileglues")
+    rctx.symlink(mg.get_child("LICENSE"), "LICENSE")
+    rctx.symlink(mg.get_child("MobileGlues-cpp"), "MobileGlues-cpp")
+    rctx.symlink(rctx.path(rctx.attr._build_file), "BUILD.bazel")
+
+_mobileglues_repo = repository_rule(
+    implementation = _mobileglues_impl,
+    attrs = {
+        "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+        "_build_file": attr.label(default = Label("//bazel/overlays:mobileglues.BUILD.bazel")),
+    },
+)
+
+def _box64_impl(rctx):
+    ws_root = rctx.path(rctx.attr._root_marker).dirname
+    box64 = ws_root.get_child("3rdparty/box64")
+    for entry in ("LICENSE", "CMakeLists.txt", "rebuild_wrappers.py", "src", "system", "tools"):
+        rctx.symlink(box64.get_child(entry), entry)
+    rctx.symlink(rctx.path(rctx.attr._build_file), "BUILD.bazel")
+
+_box64_repo = repository_rule(
+    implementation = _box64_impl,
+    attrs = {
+        "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+        "_build_file": attr.label(default = Label("//bazel/overlays:box64.BUILD.bazel")),
+    },
+)
+
 def _submodules_ext_impl(mctx):
     _gvisor_sandbox_options_repo(name = "gvisor_sandbox_options")
     _arcane_src_repo(name = "arcane_src")
     _arcane_pnpm_store_repo(name = "arcane_pnpm_store")
     _arcane_go_modcache_repo(name = "arcane_go_modcache")
+    _gfxstream_repo(name = "gfxstream")
+    _mobileglues_repo(name = "mobileglues_src")
+    _box64_repo(name = "box64_src")
+    return mctx.extension_metadata(reproducible = True)
 
 submodules = module_extension(
     implementation = _submodules_ext_impl,

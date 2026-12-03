@@ -1,5 +1,0 @@
-module(name = "winsys_ndk")
-@ndk_dependency@
-ndk = use_extension("@rules_android_ndk//:extension.bzl", "android_ndk_repository_extension")
-ndk.configure(api_level = @winsys_android_api@, path = "@ANDROID_NDK@")
-use_repo(ndk, "androidndk")

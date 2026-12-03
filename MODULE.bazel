@@ -269,8 +269,53 @@ use_repo(go_sdk, "go_sdk")
 
 # ---------------------------------------------------------------------------
 # 4. Rust 1.100.0 hermetic toolchain (Host + Android arm64 + Linux arm64 gnu/musl)
+#    and Cargo workspace crate universe (`@crates`)
 # ---------------------------------------------------------------------------
 include("//bazel/toolchains/rust:rust.MODULE.bazel")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.annotation(
+    build_script_data_glob = [
+        "api/**",
+        "api_webgl/**",
+    ],
+    compile_data_glob = [
+        "api/**",
+        "api_webgl/**",
+    ],
+    crate = "khronos_api",
+    patch_args = ["-p1"],
+    patches = ["//bazel/overlays:khronos_api.patch"],
+)
+crate.from_cargo(
+    name = "crates",
+    cargo_config = "//bazel/toolchains/rust:cargo_config.toml",
+    cargo_lockfile = "//:Cargo.lock",
+    manifests = [
+        "//:Cargo.toml",
+        "//:audiosys/Cargo.toml",
+        "//:shim/Cargo.toml",
+        "//contracts/shim-abi:Cargo.toml",
+        "//guest/graphics/platform:Cargo.toml",
+        "//guest/graphics/window:Cargo.toml",
+        "//guest/graphics/wlroots:Cargo.toml",
+        "//guest/xta64:Cargo.toml",
+        "//runtime/display:Cargo.toml",
+        "//tools/uniffi-bindgen:Cargo.toml",
+        "//tools/xta64-bindings:Cargo.toml",
+        "//tools/xta64-elf-patch:Cargo.toml",
+    ],
+    supported_platform_triples = [
+        "aarch64-apple-darwin",
+        "aarch64-linux-android",
+        "aarch64-pc-windows-msvc",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "crates")
 
 # ---------------------------------------------------------------------------
 # 5. Single Node.js 26.14.0 hermetic toolchain (shared by devtools & arcane)
@@ -310,5 +355,10 @@ use_repo(
     "arcane_go_modcache",
     "arcane_pnpm_store",
     "arcane_src",
+    "box64_src",
+    "gfxstream",
     "gvisor_sandbox_options",
+    "mobileglues_src",
 )
+
+include("//bazel/overlays:gfxstream.MODULE.bazel")
