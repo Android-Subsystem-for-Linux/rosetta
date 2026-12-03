@@ -9,10 +9,13 @@ import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -53,11 +56,15 @@ import kotlinx.coroutines.withContext
  */
 class DisplayActivity : ComponentActivity() {
     private lateinit var containerId: String
+    private lateinit var prefs: DisplayPreferences
     private lateinit var surfaceView: SurfaceView
     private lateinit var imeView: DisplayImeView
     private lateinit var controls: DisplayOverlayControls
     private lateinit var inputBridge: DisplayInputBridge
     private lateinit var clipboardSync: DisplayClipboardSync
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingLongPress: Runnable? = null
 
     private var supervisor: ISupervisor? = null
     private var supervisorBound = false
@@ -73,7 +80,7 @@ class DisplayActivity : ComponentActivity() {
     private var lastSurface: Surface? = null
     private var lastSurfaceW = 0
     private var lastSurfaceH = 0
-    private var configuredScale = 1.0f
+    private var resolvedScale = 2.0f
 
     private val supervisorConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
@@ -125,11 +132,17 @@ class DisplayActivity : ComponentActivity() {
         }
 
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            val sizeChanged = width != lastSurfaceW || height != lastSurfaceH
             lastSurface = holder.surface
             lastSurfaceW = width
             lastSurfaceH = height
             inputBridge.viewWidth = width.coerceAtLeast(1)
             inputBridge.viewHeight = height.coerceAtLeast(1)
+            inputBridge.density = resources.displayMetrics.density
+            if (sizeChanged) {
+                inputBridge.resetViewport()
+                controls.updateZoom(1.0f)
+            }
             attachCurrentSurface()
         }
 
@@ -157,26 +170,30 @@ class DisplayActivity : ComponentActivity() {
         }
         val dark = intent.getBooleanExtra(EXTRA_DARK, true)
         val oled = intent.getBooleanExtra(EXTRA_OLED, false)
+        prefs = DisplayPreferences(this)
+        resolvedScale = prefs.resolvedScale(resources.displayMetrics.density)
+        applyOrientation(prefs.orientation)
 
         val barStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         configureImmersiveBars()
 
-        inputBridge = DisplayInputBridge { payload ->
-            try {
-                displayEndpoint?.sendInputEvents(payload)
-            } catch (_: RemoteException) {
-            }
+        inputBridge = DisplayInputBridge(
+            emit = { payload -> sendDisplay { it.sendInputEvents(payload) } },
+            callbacks = createInputCallbacks(),
+        ).apply {
+            density = resources.displayMetrics.density
+            touchMode = prefs.touchMode
+            touchpadSensitivity = prefs.sensitivity
+            naturalScroll = prefs.naturalScroll
         }
         clipboardSync = DisplayClipboardSync(this) { mime, bytes ->
-            try {
-                displayEndpoint?.setClipboard(mime, bytes)
-            } catch (_: RemoteException) {
-            }
+            sendDisplay { it.setClipboard(mime, bytes) }
         }
 
         controls = DisplayOverlayControls(this, dark, oled, createOverlayCallbacks())
+        controls.applyInitialPreferences(prefs, resolvedScale)
         surfaceView = buildSurfaceView()
         imeView = DisplayImeView(this).apply { sink = createImeSink() }
         setContentView(buildRootLayout())
@@ -205,6 +222,8 @@ class DisplayActivity : ComponentActivity() {
     }
 
     private fun buildRootLayout(): FrameLayout = FrameLayout(this).apply {
+        clipChildren = false
+        clipToPadding = false
         setBackgroundColor(controls.canvasColor)
         addView(imeView, FrameLayout.LayoutParams(1, 1))
         addView(
@@ -222,10 +241,10 @@ class DisplayActivity : ComponentActivity() {
             ),
         )
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-            val safe = insets.getInsets(
-                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime(),
-            )
-            controls.setSafeInsets(safe)
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            controls.updateInsets(cutout, ime.bottom, imeVisible)
             insets
         }
     }
@@ -240,6 +259,7 @@ class DisplayActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        cancelLongPressTimer()
         clipboardSync.stop()
         inputBridge.releaseAll()
         surfaceView.releasePointerCapture()
@@ -251,6 +271,7 @@ class DisplayActivity : ComponentActivity() {
         if (hasFocus) {
             configureImmersiveBars()
         } else {
+            cancelLongPressTimer()
             inputBridge.releaseAll()
         }
     }
@@ -277,6 +298,7 @@ class DisplayActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelLongPressTimer()
         connectJob?.cancel()
         connectJob = null
         detachDisplayEndpoint()
@@ -356,7 +378,7 @@ class DisplayActivity : ComponentActivity() {
         val gen = surfaceGeneration.incrementAndGet()
         activeGeneration = gen
         val refreshMhz = displayRefreshMhz()
-        val scale = configuredScale
+        val scale = resolvedScale
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 endpoint.attachSurface(surface, width, height, refreshMhz, scale, gen)
@@ -383,6 +405,68 @@ class DisplayActivity : ComponentActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
+    private fun applyOrientation(mode: DisplayPreferences.OrientationMode) {
+        requestedOrientation = when (mode) {
+            DisplayPreferences.OrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+            DisplayPreferences.OrientationMode.LANDSCAPE ->
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+
+            DisplayPreferences.OrientationMode.PORTRAIT ->
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
+    }
+
+    private fun cancelLongPressTimer() {
+        pendingLongPress?.let { mainHandler.removeCallbacks(it) }
+        pendingLongPress = null
+    }
+
+    private inline fun sendDisplay(block: (IDisplay) -> Unit) {
+        val endpoint = displayEndpoint ?: return
+        try {
+            block(endpoint)
+        } catch (_: RemoteException) {
+        }
+    }
+
+    private fun createInputCallbacks() = object : DisplayInputBridge.Callbacks {
+        override fun onViewportChanged(zoom: Float, panX: Float, panY: Float) {
+            sendDisplay { it.setViewport(zoom, panX, panY) }
+            controls.updateZoom(zoom)
+        }
+
+        override fun onThreeFingerTap() {
+            surfaceView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            controls.toggleKeyboardFromGesture()
+        }
+
+        override fun onGestureFeedback(feedback: DisplayInputBridge.GestureFeedback) {
+            val constant = when (feedback) {
+                DisplayInputBridge.GestureFeedback.RIGHT_CLICK -> HapticFeedbackConstants.LONG_PRESS
+
+                DisplayInputBridge.GestureFeedback.DRAG_LOCK_ON,
+                DisplayInputBridge.GestureFeedback.DRAG_LOCK_OFF,
+                -> HapticFeedbackConstants.VIRTUAL_KEY
+            }
+            surfaceView.performHapticFeedback(constant)
+        }
+
+        override fun onDragLockChanged(locked: Boolean) = controls.updateDragLock(locked)
+
+        override fun onScheduleLongPress(delayMs: Long, action: () -> Unit) {
+            cancelLongPressTimer()
+            val runnable = Runnable {
+                pendingLongPress = null
+                action()
+            }
+            pendingLongPress = runnable
+            mainHandler.postDelayed(runnable, delayMs)
+        }
+
+        override fun onCancelLongPress() = cancelLongPressTimer()
+    }
+
     private fun createImeSink() = object : DisplayImeView.Sink {
         override val isGuestImeActive: Boolean get() = guestImeActive
 
@@ -392,59 +476,86 @@ class DisplayActivity : ComponentActivity() {
             clearPreedit: Boolean,
             deleteBefore: Int,
             deleteAfter: Int,
-        ) {
-            try {
-                displayEndpoint?.sendImeCommit(
-                    preeditText,
-                    commitText,
-                    clearPreedit,
-                    deleteBefore,
-                    deleteAfter,
-                )
-            } catch (_: RemoteException) {
-            }
+        ) = sendDisplay {
+            it.sendImeCommit(preeditText, commitText, clearPreedit, deleteBefore, deleteAfter)
         }
 
         override fun sendAsciiFallback(text: CharSequence) = inputBridge.sendAsciiText(text)
-
         override fun sendKeyEvent(event: KeyEvent): Boolean = inputBridge.onKeyEvent(event)
     }
 
     private fun createOverlayCallbacks() = object : DisplayOverlayControls.Callbacks {
-        override fun onToggleTouchMode(): DisplayInputBridge.TouchMode {
-            val next = if (inputBridge.touchMode == DisplayInputBridge.TouchMode.DIRECT) {
-                DisplayInputBridge.TouchMode.TOUCHPAD
-            } else {
-                DisplayInputBridge.TouchMode.DIRECT
+        override fun onCycleTouchMode(): DisplayInputBridge.TouchMode {
+            val next = when (inputBridge.touchMode) {
+                DisplayInputBridge.TouchMode.TOUCHPAD ->
+                    DisplayInputBridge.TouchMode.TOUCH_POINTER
+
+                DisplayInputBridge.TouchMode.TOUCH_POINTER ->
+                    DisplayInputBridge.TouchMode.MULTITOUCH
+
+                DisplayInputBridge.TouchMode.MULTITOUCH ->
+                    DisplayInputBridge.TouchMode.TOUCHPAD
             }
-            inputBridge.touchMode = next
+            onTouchModeSelected(next)
             return next
         }
+
+        override fun onTouchModeSelected(mode: DisplayInputBridge.TouchMode) {
+            inputBridge.touchMode = mode
+            prefs.touchMode = mode
+            controls.syncPreferences(prefs, resolvedScale)
+        }
+
+        override fun onToggleMouseButtons(): Boolean {
+            val shown = !prefs.showMouseButtons
+            prefs.showMouseButtons = shown
+            controls.syncPreferences(prefs, resolvedScale)
+            return shown
+        }
+
+        override fun onMouseButton(evdevButton: Int, pressed: Boolean) =
+            inputBridge.setVirtualMouseButton(evdevButton, pressed)
+
+        override fun onToggleDragLock(): Boolean = inputBridge.toggleDragLock()
 
         override fun onToggleKeyboard(show: Boolean) {
             if (show) imeView.showSoftKeyboard() else imeView.hideSoftKeyboard()
         }
 
-        override fun onScaleSelected(scale: Float) {
-            configuredScale = scale
-            attachCurrentSurface()
+        override fun onScaleSelected(scaleChoice: Float) {
+            prefs.scaleChoice = scaleChoice
+            resolvedScale = prefs.resolvedScale(resources.displayMetrics.density)
+            controls.syncPreferences(prefs, resolvedScale)
+            try {
+                displayEndpoint?.updateScale(resolvedScale)
+            } catch (error: RemoteException) {
+                Log.w(TAG, "updateScale failed", error)
+            }
         }
 
         override fun onSensitivitySelected(sensitivity: Float) {
+            prefs.sensitivity = sensitivity
             inputBridge.touchpadSensitivity = sensitivity
+            controls.syncPreferences(prefs, resolvedScale)
         }
 
-        override fun onOrientationSelected(mode: DisplayOverlayControls.OrientationMode) {
-            requestedOrientation = when (mode) {
-                DisplayOverlayControls.OrientationMode.AUTO ->
-                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        override fun onToggleNaturalScroll(): Boolean {
+            val next = !prefs.naturalScroll
+            prefs.naturalScroll = next
+            inputBridge.naturalScroll = next
+            controls.syncPreferences(prefs, resolvedScale)
+            return next
+        }
 
-                DisplayOverlayControls.OrientationMode.LANDSCAPE ->
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        override fun onOrientationSelected(mode: DisplayPreferences.OrientationMode) {
+            prefs.orientation = mode
+            controls.syncPreferences(prefs, resolvedScale)
+            applyOrientation(mode)
+        }
 
-                DisplayOverlayControls.OrientationMode.PORTRAIT ->
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            }
+        override fun onResetZoom() {
+            inputBridge.resetViewport()
+            controls.syncPreferences(prefs, resolvedScale)
         }
 
         override fun onSendKeyTap(evdevCode: Int) = inputBridge.sendKeyTap(evdevCode)
@@ -456,10 +567,12 @@ class DisplayActivity : ComponentActivity() {
             val batch = LinuxInputCodec.Batch(evdevCodes.size * 2 + 2)
             for (code in evdevCodes) batch.add(LinuxInputCodec.EV_KEY, code, 1).syn()
             for (code in evdevCodes.reversed()) batch.add(LinuxInputCodec.EV_KEY, code, 0).syn()
-            try {
-                displayEndpoint?.sendInputEvents(batch.toByteArray())
-            } catch (_: RemoteException) {
-            }
+            sendDisplay { it.sendInputEvents(batch.toByteArray()) }
+        }
+
+        override fun onOrbPositionChanged(onRight: Boolean, yFraction: Float) {
+            prefs.orbOnRight = onRight
+            prefs.orbYFraction = yFraction
         }
 
         override fun onClose() = finish()

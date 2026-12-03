@@ -2,11 +2,10 @@ package com.github.rosetta.app
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -18,12 +17,13 @@ import androidx.core.view.isVisible
 import com.github.rosetta.displaysys.DisplayInputBridge
 import com.github.rosetta.displaysys.DisplayState
 import com.github.rosetta.displaysys.LinuxInputCodec
-import kotlin.math.abs
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Solid, zero-blur floating controls for [DisplayActivity]: draggable top-center capsule,
- * expandable action bar, settings card, extra-keys bar, and connecting backdrop.
+ * Solid, zero-blur mobile remote-desktop overlay for [DisplayActivity]:
+ * 2D edge-snapping floating orb, scroll-safe top action dock, zoom reset badge,
+ * optional thumb mouse buttons, IME-synced extra keys bar, and scrollable settings sheet.
  */
 internal class DisplayOverlayControls(
     private val context: Context,
@@ -32,58 +32,56 @@ internal class DisplayOverlayControls(
     private val callbacks: Callbacks,
 ) {
     interface Callbacks {
-        fun onToggleTouchMode(): DisplayInputBridge.TouchMode
+        fun onCycleTouchMode(): DisplayInputBridge.TouchMode
+        fun onTouchModeSelected(mode: DisplayInputBridge.TouchMode)
+        fun onToggleMouseButtons(): Boolean
+        fun onMouseButton(evdevButton: Int, pressed: Boolean)
+        fun onToggleDragLock(): Boolean
         fun onToggleKeyboard(show: Boolean)
-        fun onScaleSelected(scale: Float)
+        fun onScaleSelected(scaleChoice: Float)
         fun onSensitivitySelected(sensitivity: Float)
-        fun onOrientationSelected(mode: OrientationMode)
+        fun onToggleNaturalScroll(): Boolean
+        fun onOrientationSelected(mode: DisplayPreferences.OrientationMode)
+        fun onResetZoom()
         fun onSendKeyTap(evdevCode: Int)
         fun onToggleStickyModifier(evdevCode: Int): Boolean
         fun onSendCombo(vararg evdevCodes: Int)
+        fun onOrbPositionChanged(onRight: Boolean, yFraction: Float)
         fun onClose()
     }
 
-    enum class OrientationMode { AUTO, LANDSCAPE, PORTRAIT }
-
-    private data class Palette(
-        val canvasBackdrop: Int,
-        val connectingBg: Int,
-        val cardBg: Int,
-        val chipBg: Int,
-        val border: Int,
-        val ink: Int,
-        val muted: Int,
-        val primary: Int,
-        val onPrimary: Int,
-    )
-
     private val density = context.resources.displayMetrics.density
-    private val palette = buildPalette(dark, oled)
+    private val palette = DisplayPalette.forTheme(dark, oled)
 
-    val root: FrameLayout = FrameLayout(context)
+    val root: FrameLayout = FrameLayout(context).apply {
+        clipChildren = false
+        clipToPadding = false
+    }
     val canvasColor: Int get() = palette.canvasBackdrop
 
     private val connectingBackdrop: FrameLayout
     private val connectingText: TextView
-    private val topHost: LinearLayout
-    private val collapsedHandle: LinearLayout
-    private val expandedBar: LinearLayout
-    private val statusChip: TextView
-    private val touchButton: TextView
+    private val floatingOrb: DisplayFloatingOrb
+    private val zoomResetBadge: TextView
+    private val expandedDockWrap: FrameLayout
+    private val modeButton: TextView
+    private val mouseDockButton: TextView
     private val keyboardButton: TextView
     private val settingsButton: TextView
-    private val settingsCard: LinearLayout
-    private val hudLabel: TextView
-    private val extraKeysScroll: HorizontalScrollView
-    private val stickyButtons = mutableMapOf<Int, TextView>()
-    private val scaleButtons = mutableMapOf<Float, TextView>()
-    private val sensitivityButtons = mutableMapOf<Float, TextView>()
-    private val orientationButtons = mutableMapOf<OrientationMode, TextView>()
+    private val mouseButtonsDock: LinearLayout
+    private val dragLockButton: TextView
+    private val extraKeysBar: DisplayExtraKeysBar
+    private val settingsSheet: DisplaySettingsSheet
 
     private var expanded = false
-    private var settingsOpen = false
     private var keyboardOpen = false
-    private var dragOffsetX = 0f
+    private var mouseButtonsEnabled = false
+    private var lastImeVisible = false
+    private var cutoutInsets = Insets.NONE
+    private var imeBottomPx = 0
+    private var currentZoom = 1.0f
+    private var currentScale = 2.0f
+    private var lastState = DisplayState()
 
     init {
         connectingText = buildConnectingText()
@@ -106,43 +104,24 @@ internal class DisplayOverlayControls(
             ),
         )
 
-        topHost = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        collapsedHandle = buildCollapsedHandle()
-        statusChip = buildStatusChip()
-        touchButton = buildActionButton(context.getString(R.string.display_mode_touch)) {
-            updateTouchModeButton(callbacks.onToggleTouchMode())
-        }
-        keyboardButton = buildActionButton(context.getString(R.string.display_keys)) {
-            setKeyboardVisible(!keyboardOpen)
-            callbacks.onToggleKeyboard(keyboardOpen)
-        }
-        settingsButton = buildActionButton(context.getString(R.string.display_settings)) {
-            settingsOpen = !settingsOpen
-            settingsCard.isVisible = settingsOpen
-            styleChip(settingsButton, active = settingsOpen)
-        }
-        expandedBar = buildExpandedBar()
-        hudLabel = TextView(context).apply {
-            setTextColor(palette.muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            text = context.getString(R.string.display_hud_default)
-        }
-        settingsCard = buildSettingsCard().apply { isVisible = false }
-
-        topHost.addView(collapsedHandle)
-        topHost.addView(expandedBar)
-        topHost.addView(
-            settingsCard,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) },
+        floatingOrb = DisplayFloatingOrb(
+            context = context,
+            palette = palette,
+            onTap = { expandDock() },
+            onPositionSettled = callbacks::onOrbPositionChanged,
         )
         root.addView(
-            topHost,
+            floatingOrb,
+            FrameLayout.LayoutParams(
+                floatingOrb.sizePx,
+                floatingOrb.sizePx,
+                Gravity.TOP or Gravity.START,
+            ),
+        )
+
+        zoomResetBadge = buildZoomResetBadge()
+        root.addView(
+            zoomResetBadge,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -150,9 +129,52 @@ internal class DisplayOverlayControls(
             ),
         )
 
-        extraKeysScroll = buildExtraKeysBar().apply { isVisible = false }
+        modeButton = buildChip(context.getString(R.string.display_mode_pad)) {
+            updateTouchMode(callbacks.onCycleTouchMode())
+        }
+        mouseDockButton = buildChip(context.getString(R.string.display_mouse_dock_short)) {
+            setMouseButtonsVisible(callbacks.onToggleMouseButtons())
+        }
+        keyboardButton = buildChip(context.getString(R.string.display_keys)) {
+            val next = !keyboardOpen
+            setKeyboardVisible(next)
+            callbacks.onToggleKeyboard(next)
+        }
+        settingsButton = buildChip(context.getString(R.string.display_settings)) {
+            openSettings()
+        }
+        expandedDockWrap = buildExpandedDock()
         root.addView(
-            extraKeysScroll,
+            expandedDockWrap,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            ),
+        )
+
+        dragLockButton = buildChip(context.getString(R.string.display_mouse_drag)) {
+            updateDragLock(callbacks.onToggleDragLock())
+        }
+        mouseButtonsDock = buildMouseButtonsDock()
+        root.addView(
+            mouseButtonsDock,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.START,
+            ),
+        )
+
+        extraKeysBar = DisplayExtraKeysBar(
+            context = context,
+            palette = palette,
+            onSendKeyTap = callbacks::onSendKeyTap,
+            onToggleStickyModifier = callbacks::onToggleStickyModifier,
+            onSendCombo = { codes -> callbacks.onSendCombo(*codes) },
+        )
+        root.addView(
+            extraKeysBar.view,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -160,54 +182,69 @@ internal class DisplayOverlayControls(
             ),
         )
 
-        updateScaleHighlight(1.0f)
-        updateSensitivityHighlight(1.4f)
-        updateOrientationHighlight(OrientationMode.AUTO)
-        updateTouchModeButton(DisplayInputBridge.TouchMode.DIRECT)
-        installHandleDragAndTap()
-    }
-
-    private fun buildConnectingText(): TextView = TextView(context).apply {
-        setText(R.string.display_connecting)
-        setTextColor(palette.ink)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        typeface = Typeface.DEFAULT_BOLD
-        gravity = Gravity.CENTER
-    }
-
-    private fun buildExpandedBar(): LinearLayout {
-        val closeButton = buildActionButton(context.getString(R.string.display_close)) {
-            callbacks.onClose()
-        }
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = solidPill(palette.cardBg, palette.border, 999f)
-            elevation = 6f * density
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            isVisible = false
-            addView(statusChip)
-            addView(spacer(6))
-            addView(touchButton)
-            addView(spacer(4))
-            addView(keyboardButton)
-            addView(spacer(4))
-            addView(settingsButton)
-            addView(spacer(4))
-            addView(closeButton)
-        }
-    }
-
-    fun setSafeInsets(insets: Insets) {
-        val lp = topHost.layoutParams as FrameLayout.LayoutParams
-        lp.topMargin = insets.top + dp(8)
-        topHost.layoutParams = lp
-        extraKeysScroll.setPadding(
-            insets.left + dp(8),
-            dp(6),
-            insets.right + dp(8),
-            insets.bottom + dp(6),
+        settingsSheet = DisplaySettingsSheet(
+            context = context,
+            palette = palette,
+            callbacks = createSheetCallbacks(),
         )
+        root.addView(
+            settingsSheet.root,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        root.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if ((r - l) != (oldR - oldL) || (b - t) != (oldB - oldT)) {
+                relayoutAllChildren()
+            }
+        }
+    }
+
+    fun applyInitialPreferences(prefs: DisplayPreferences, resolvedScale: Float) {
+        currentScale = resolvedScale
+        floatingOrb.configurePosition(prefs.orbOnRight, prefs.orbYFraction)
+        updateTouchMode(prefs.touchMode)
+        setMouseButtonsVisible(prefs.showMouseButtons)
+        settingsSheet.syncState(
+            scaleChoice = prefs.scaleChoice,
+            touchMode = prefs.touchMode,
+            sensitivity = prefs.sensitivity,
+            naturalScroll = prefs.naturalScroll,
+            showMouseButtons = prefs.showMouseButtons,
+            orientation = prefs.orientation,
+            zoom = currentZoom,
+        )
+        refreshStatusLabels()
+    }
+
+    fun syncPreferences(prefs: DisplayPreferences, resolvedScale: Float) {
+        currentScale = resolvedScale
+        updateTouchMode(prefs.touchMode)
+        setMouseButtonsVisible(prefs.showMouseButtons)
+        settingsSheet.syncState(
+            scaleChoice = prefs.scaleChoice,
+            touchMode = prefs.touchMode,
+            sensitivity = prefs.sensitivity,
+            naturalScroll = prefs.naturalScroll,
+            showMouseButtons = prefs.showMouseButtons,
+            orientation = prefs.orientation,
+            zoom = currentZoom,
+        )
+        refreshStatusLabels()
+    }
+
+    fun updateInsets(cutout: Insets, imeBottom: Int, imeVisible: Boolean) {
+        cutoutInsets = cutout
+        imeBottomPx = imeBottom.coerceAtLeast(0)
+        if (lastImeVisible && !imeVisible && keyboardOpen) {
+            setKeyboardVisible(false)
+        } else if (imeVisible && !keyboardOpen) {
+            setKeyboardVisible(true)
+        }
+        lastImeVisible = imeVisible
+        relayoutAllChildren()
     }
 
     fun setConnecting(connecting: Boolean, detail: String? = null) {
@@ -218,18 +255,8 @@ internal class DisplayOverlayControls(
     }
 
     fun updateState(state: DisplayState) {
-        val hz = if (state.refreshMhz > 0) (state.refreshMhz / 1000) else 60
-        statusChip.text = if (state.height > 0) {
-            context.getString(R.string.display_status_res, state.height, hz)
-        } else {
-            context.getString(R.string.display_status_hz, hz)
-        }
-        val renderer = state.gpuRenderer.ifBlank { "GPU" }
-        hudLabel.text = if (state.pointerLocked) {
-            context.getString(R.string.display_hud_locked_format, renderer)
-        } else {
-            context.getString(R.string.display_hud_format, renderer)
-        }
+        lastState = state
+        refreshStatusLabels()
         if (state.connected && state.surfaceAttached) {
             connectingBackdrop.isVisible = false
         } else if (!state.connected) {
@@ -238,328 +265,338 @@ internal class DisplayOverlayControls(
         }
     }
 
+    fun updateZoom(zoom: Float) {
+        currentZoom = zoom
+        val zoomed = zoom > 1.02f
+        zoomResetBadge.isVisible = zoomed && !expanded && !settingsSheet.isOpen
+        if (zoomed) {
+            val pct = String.format(Locale.US, "%.1f×", zoom)
+            zoomResetBadge.text = context.getString(R.string.display_zoom_badge, pct)
+        }
+        relayoutTopItems()
+    }
+
+    fun updateDragLock(locked: Boolean) {
+        palette.styleChip(dragLockButton, density, active = locked)
+    }
+
     fun setKeyboardVisible(visible: Boolean) {
         keyboardOpen = visible
-        extraKeysScroll.isVisible = visible
-        styleChip(keyboardButton, active = visible)
+        extraKeysBar.isVisible = visible
+        palette.styleChip(keyboardButton, density, active = visible)
+        relayoutBottomItems()
     }
 
-    fun refreshStickyModifiers(isActive: (Int) -> Boolean) {
-        for ((code, view) in stickyButtons) {
-            styleChip(view, active = isActive(code))
-        }
+    fun toggleKeyboardFromGesture() {
+        val next = !keyboardOpen
+        setKeyboardVisible(next)
+        callbacks.onToggleKeyboard(next)
     }
+
+    fun refreshStickyModifiers(isActive: (Int) -> Boolean) =
+        extraKeysBar.refreshStickyModifiers(isActive)
 
     fun collapseOverlayIfOpen(): Boolean {
-        if (!expanded && !settingsOpen) return false
-        expanded = false
-        settingsOpen = false
-        expandedBar.isVisible = false
-        settingsCard.isVisible = false
-        collapsedHandle.isVisible = true
-        styleChip(settingsButton, active = false)
-        return true
+        if (settingsSheet.isOpen) {
+            settingsSheet.isOpen = false
+            palette.styleChip(settingsButton, density, active = false)
+            updateZoom(currentZoom)
+            return true
+        }
+        if (expanded) {
+            collapseDock()
+            return true
+        }
+        return false
     }
 
-    private fun buildCollapsedHandle(): LinearLayout {
-        val pill = LinearLayout(context).apply {
+    private fun expandDock() {
+        expanded = true
+        floatingOrb.isVisible = false
+        expandedDockWrap.isVisible = true
+        zoomResetBadge.isVisible = false
+        relayoutTopItems()
+    }
+
+    private fun collapseDock() {
+        expanded = false
+        settingsSheet.isOpen = false
+        expandedDockWrap.isVisible = false
+        palette.styleChip(settingsButton, density, active = false)
+        floatingOrb.isVisible = true
+        floatingOrb.wakeUp()
+        updateZoom(currentZoom)
+    }
+
+    private fun openSettings() {
+        settingsSheet.isOpen = true
+        palette.styleChip(settingsButton, density, active = true)
+        zoomResetBadge.isVisible = false
+        settingsSheet.updateLayoutBounds(root.width, root.height, effectiveSafeInsets())
+    }
+
+    private fun updateTouchMode(mode: DisplayInputBridge.TouchMode) {
+        val textRes = when (mode) {
+            DisplayInputBridge.TouchMode.TOUCHPAD -> R.string.display_mode_pad
+            DisplayInputBridge.TouchMode.TOUCH_POINTER -> R.string.display_mode_pointer
+            DisplayInputBridge.TouchMode.MULTITOUCH -> R.string.display_mode_multitouch
+        }
+        modeButton.setText(textRes)
+        palette.styleChip(
+            modeButton,
+            density,
+            active =
+                mode == DisplayInputBridge.TouchMode.TOUCHPAD,
+        )
+    }
+
+    private fun setMouseButtonsVisible(visible: Boolean) {
+        mouseButtonsEnabled = visible
+        palette.styleChip(mouseDockButton, density, active = visible)
+        relayoutBottomItems()
+    }
+
+    private fun refreshStatusLabels() {
+        val hz = if (lastState.refreshMhz > 0) (lastState.refreshMhz / 1000) else 60
+        val logicalW = (lastState.width / currentScale.coerceAtLeast(1f)).roundToInt()
+        val logicalH = (lastState.height / currentScale.coerceAtLeast(1f)).roundToInt()
+        val statusText = if (logicalW > 0 && logicalH > 0) {
+            val scaleStr = String.format(Locale.US, "%.1fx", currentScale)
+            context.getString(R.string.display_status_logical, logicalW, logicalH, scaleStr, hz)
+        } else {
+            context.getString(R.string.display_status_hz, hz)
+        }
+        val renderer = lastState.gpuRenderer.ifBlank { "GPU" }
+        val hudText = if (lastState.pointerLocked) {
+            context.getString(R.string.display_hud_locked_format, renderer)
+        } else {
+            context.getString(R.string.display_hud_format, renderer)
+        }
+        settingsSheet.updateStatus(statusText, hudText)
+    }
+
+    private fun effectiveSafeInsets(): Insets = Insets.of(
+        cutoutInsets.left,
+        cutoutInsets.top,
+        cutoutInsets.right,
+        maxOf(cutoutInsets.bottom, imeBottomPx),
+    )
+
+    private fun relayoutAllChildren() {
+        val w = root.width
+        val h = root.height
+        if (w <= 0 || h <= 0) return
+        floatingOrb.updateBounds(w, h, effectiveSafeInsets())
+        relayoutTopItems()
+        relayoutBottomItems()
+        settingsSheet.updateLayoutBounds(w, h, effectiveSafeInsets())
+    }
+
+    private fun relayoutTopItems() {
+        val topMargin = cutoutInsets.top + dp(8)
+        val badgeLp = zoomResetBadge.layoutParams as FrameLayout.LayoutParams
+        if (badgeLp.topMargin != topMargin) {
+            badgeLp.topMargin = topMargin
+            zoomResetBadge.layoutParams = badgeLp
+        }
+
+        val dockLp = expandedDockWrap.layoutParams as FrameLayout.LayoutParams
+        val horizPad = dp(8)
+        val leftMargin = cutoutInsets.left + horizPad
+        val rightMargin = cutoutInsets.right + horizPad
+        if (dockLp.topMargin != topMargin ||
+            dockLp.leftMargin != leftMargin ||
+            dockLp.rightMargin != rightMargin
+        ) {
+            dockLp.topMargin = topMargin
+            dockLp.leftMargin = leftMargin
+            dockLp.rightMargin = rightMargin
+            expandedDockWrap.layoutParams = dockLp
+        }
+    }
+
+    private fun relayoutBottomItems() {
+        extraKeysBar.view.setPadding(
+            cutoutInsets.left + dp(8),
+            dp(6),
+            cutoutInsets.right + dp(8),
+            dp(6),
+        )
+        val extraLp = extraKeysBar.view.layoutParams as FrameLayout.LayoutParams
+        val extraBottom = if (imeBottomPx > 0) imeBottomPx else cutoutInsets.bottom
+        if (extraLp.bottomMargin != extraBottom) {
+            extraLp.bottomMargin = extraBottom
+            extraKeysBar.view.layoutParams = extraLp
+        }
+
+        val imeActive = keyboardOpen || imeBottomPx > 0
+        mouseButtonsDock.isVisible = mouseButtonsEnabled && !imeActive
+        val mouseLp = mouseButtonsDock.layoutParams as FrameLayout.LayoutParams
+        val mouseBottom = cutoutInsets.bottom + dp(48)
+        val mouseLeft = cutoutInsets.left + dp(12)
+        if (mouseLp.bottomMargin != mouseBottom || mouseLp.leftMargin != mouseLeft) {
+            mouseLp.bottomMargin = mouseBottom
+            mouseLp.leftMargin = mouseLeft
+            mouseButtonsDock.layoutParams = mouseLp
+        }
+    }
+
+    private fun buildConnectingText(): TextView = TextView(context).apply {
+        setText(R.string.display_connecting)
+        setTextColor(palette.ink)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+    }
+
+    private fun buildZoomResetBadge(): TextView = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        elevation = 8f * density
+        palette.styleChip(this, density, active = true)
+        isVisible = false
+        setOnClickListener { callbacks.onResetZoom() }
+    }
+
+    private fun buildExpandedDock(): FrameLayout {
+        val collapseBtn = buildChip(context.getString(R.string.display_collapse)) {
+            collapseDock()
+        }
+        val closeBtn = buildChip(context.getString(R.string.display_close)) {
+            callbacks.onClose()
+        }.also { palette.styleDangerChip(it, density) }
+
+        val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = solidPill(palette.cardBg, palette.border, 999f)
-            elevation = 6f * density
-            minimumWidth = dp(64)
-            minimumHeight = dp(28)
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+            gravity = Gravity.CENTER_VERTICAL
+            addView(modeButton)
+            addView(spacer(5))
+            addView(mouseDockButton)
+            addView(spacer(5))
+            addView(keyboardButton)
+            addView(spacer(5))
+            addView(settingsButton)
+            addView(spacer(5))
+            addView(collapseBtn)
+            addView(spacer(5))
+            addView(closeBtn)
         }
-        val grabber = View(context).apply {
-            background = GradientDrawable().apply {
-                setColor(palette.primary)
-                cornerRadius = dp(2).toFloat()
-            }
+        val scroller = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
         }
-        pill.addView(grabber, LinearLayout.LayoutParams(dp(28), dp(4)))
-        return pill
+        return FrameLayout(context).apply {
+            background = palette.pillDrawable(density, palette.cardBg, palette.border, 999f)
+            elevation = 8f * density
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            isVisible = false
+            addView(scroller)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun installHandleDragAndTap() {
-        var downRawX = 0f
-        var startOffset = 0f
-        var dragging = false
-        collapsedHandle.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downRawX = event.rawX
-                    startOffset = dragOffsetX
-                    dragging = false
-                    true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downRawX
-                    if (abs(dx) > dp(6)) dragging = true
-                    if (dragging) {
-                        val maxShift = ((root.width - topHost.width).coerceAtLeast(0) / 2f)
-                        dragOffsetX = (startOffset + dx).coerceIn(-maxShift, maxShift)
-                        topHost.translationX = dragOffsetX
-                    }
-                    true
-                }
-
-                MotionEvent.ACTION_UP -> {
-                    if (!dragging) {
-                        expanded = true
-                        collapsedHandle.isVisible = false
-                        expandedBar.isVisible = true
-                        topHost.translationX = 0f
-                        dragOffsetX = 0f
-                    }
-                    true
-                }
-
-                else -> false
-            }
+    private fun buildMouseButtonsDock(): LinearLayout {
+        val leftBtn = buildHoldMouseButton(
+            context.getString(R.string.display_mouse_left),
+            LinuxInputCodec.BTN_LEFT,
+        )
+        val rightBtn = buildHoldMouseButton(
+            context.getString(R.string.display_mouse_right),
+            LinuxInputCodec.BTN_RIGHT,
+        )
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = palette.pillDrawable(density, palette.cardBg, palette.border, 999f)
+            elevation = 8f * density
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            isVisible = false
+            addView(leftBtn)
+            addView(spacer(6))
+            addView(dragLockButton)
+            addView(spacer(6))
+            addView(rightBtn)
         }
-        statusChip.setOnClickListener { collapseOverlayIfOpen() }
     }
 
-    private fun buildStatusChip(): TextView = TextView(context).apply {
-        setTextColor(palette.muted)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        typeface = Typeface.MONOSPACE
-        setPadding(dp(8), dp(5), dp(8), dp(5))
-        text = context.getString(R.string.display_status_hz, 60)
-    }
-
-    private fun buildActionButton(label: String, onClick: () -> Unit): TextView =
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildHoldMouseButton(label: String, evdevButton: Int): TextView =
         TextView(context).apply {
             text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            styleChip(this, active = false)
-            setOnClickListener { onClick() }
-        }
-
-    private fun buildSettingsCard(): LinearLayout {
-        val card = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            background = solidPill(palette.cardBg, palette.border, 16f)
-            elevation = 8f * density
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        card.addView(
-            buildOptionRow(context.getString(R.string.display_scale_label)) { row ->
-                for (scale in listOf(1.0f, 1.5f, 2.0f)) {
-                    val btn = buildActionButton("${scale}x") {
-                        updateScaleHighlight(scale)
-                        callbacks.onScaleSelected(scale)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            palette.styleChip(this, density, active = false)
+            setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        palette.styleChip(this, density, active = true)
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        callbacks.onMouseButton(evdevButton, true)
+                        true
                     }
-                    scaleButtons[scale] = btn
-                    row.addView(btn)
-                    row.addView(spacer(4))
-                }
-            },
-        )
-        card.addView(
-            buildOptionRow(context.getString(R.string.display_sensitivity_label)) { row ->
-                for (sens in listOf(1.0f, 1.4f, 2.0f)) {
-                    val btn = buildActionButton("${sens}x") {
-                        updateSensitivityHighlight(sens)
-                        callbacks.onSensitivitySelected(sens)
-                    }
-                    sensitivityButtons[sens] = btn
-                    row.addView(btn)
-                    row.addView(spacer(4))
-                }
-            },
-        )
-        card.addView(
-            buildOptionRow(context.getString(R.string.display_orientation_label)) { row ->
-                val labels = listOf(
-                    OrientationMode.AUTO to R.string.display_orient_auto,
-                    OrientationMode.LANDSCAPE to R.string.display_orient_land,
-                    OrientationMode.PORTRAIT to R.string.display_orient_port,
-                )
-                for ((mode, resId) in labels) {
-                    val btn = buildActionButton(context.getString(resId)) {
-                        updateOrientationHighlight(mode)
-                        callbacks.onOrientationSelected(mode)
-                    }
-                    orientationButtons[mode] = btn
-                    row.addView(btn)
-                    row.addView(spacer(4))
-                }
-            },
-        )
-        card.addView(
-            buildOptionRow(context.getString(R.string.display_shortcuts_label)) { row ->
-                row.addView(
-                    buildActionButton("Alt+Tab") {
-                        callbacks.onSendCombo(LinuxInputCodec.KEY_LEFTALT, LinuxInputCodec.KEY_TAB)
-                    },
-                )
-                row.addView(spacer(4))
-                row.addView(
-                    buildActionButton("Alt+F4") {
-                        callbacks.onSendCombo(LinuxInputCodec.KEY_LEFTALT, 62)
-                    },
-                )
-                row.addView(spacer(4))
-                row.addView(
-                    buildActionButton("Super+Space") {
-                        callbacks.onSendCombo(
-                            LinuxInputCodec.KEY_LEFTMETA,
-                            LinuxInputCodec.KEY_SPACE,
-                        )
-                    },
-                )
-            },
-        )
-        card.addView(
-            hudLabel,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) },
-        )
-        return card
-    }
 
-    private fun buildOptionRow(title: String, populate: (LinearLayout) -> Unit): LinearLayout {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        val label = TextView(context).apply {
-            text = title
-            setTextColor(palette.ink)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            minWidth = dp(76)
-        }
-        row.addView(label)
-        populate(row)
-        return row
-    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        palette.styleChip(this, density, active = false)
+                        callbacks.onMouseButton(evdevButton, false)
+                        true
+                    }
 
-    private fun buildExtraKeysBar(): HorizontalScrollView {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val keys = listOf(
-            Triple("Esc", LinuxInputCodec.KEY_ESC, false),
-            Triple("Tab", LinuxInputCodec.KEY_TAB, false),
-            Triple("Ctrl", LinuxInputCodec.KEY_LEFTCTRL, true),
-            Triple("Alt", LinuxInputCodec.KEY_LEFTALT, true),
-            Triple("Super", LinuxInputCodec.KEY_LEFTMETA, true),
-            Triple("←", LinuxInputCodec.KEY_LEFT, false),
-            Triple("↑", LinuxInputCodec.KEY_UP, false),
-            Triple("↓", LinuxInputCodec.KEY_DOWN, false),
-            Triple("→", LinuxInputCodec.KEY_RIGHT, false),
-            Triple("Home", LinuxInputCodec.KEY_HOME, false),
-            Triple("End", LinuxInputCodec.KEY_END, false),
-            Triple("PgUp", LinuxInputCodec.KEY_PAGEUP, false),
-            Triple("PgDn", LinuxInputCodec.KEY_PAGEDOWN, false),
-        )
-        for ((label, code, sticky) in keys) {
-            val btn = buildActionButton(label) {
-                if (sticky) {
-                    val active = callbacks.onToggleStickyModifier(code)
-                    stickyButtons[code]?.let { styleChip(it, active) }
-                } else {
-                    callbacks.onSendKeyTap(code)
-                    stickyButtons.values.forEach { styleChip(it, active = false) }
+                    else -> true
                 }
             }
-            if (sticky) stickyButtons[code] = btn
-            row.addView(btn)
-            row.addView(spacer(6))
         }
-        return HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            setBackgroundColor(palette.cardBg)
-            elevation = 8f * density
-            addView(row)
+
+    private fun createSheetCallbacks() = object : DisplaySettingsSheet.Callbacks {
+        override fun onScaleSelected(scaleChoice: Float) = callbacks.onScaleSelected(scaleChoice)
+
+        override fun onTouchModeSelected(mode: DisplayInputBridge.TouchMode) {
+            updateTouchMode(mode)
+            callbacks.onTouchModeSelected(mode)
+        }
+
+        override fun onToggleMouseButtons(): Boolean {
+            val shown = callbacks.onToggleMouseButtons()
+            setMouseButtonsVisible(shown)
+            return shown
+        }
+
+        override fun onSensitivitySelected(sensitivity: Float) =
+            callbacks.onSensitivitySelected(sensitivity)
+
+        override fun onToggleNaturalScroll(): Boolean = callbacks.onToggleNaturalScroll()
+
+        override fun onOrientationSelected(mode: DisplayPreferences.OrientationMode) =
+            callbacks.onOrientationSelected(mode)
+
+        override fun onResetZoom() {
+            callbacks.onResetZoom()
+            settingsSheet.isOpen = false
+            palette.styleChip(settingsButton, density, active = false)
+        }
+
+        override fun onSendCombo(vararg evdevCodes: Int) = callbacks.onSendCombo(*evdevCodes)
+
+        override fun onDismiss() {
+            settingsSheet.isOpen = false
+            palette.styleChip(settingsButton, density, active = false)
+            updateZoom(currentZoom)
         }
     }
 
-    private fun updateTouchModeButton(mode: DisplayInputBridge.TouchMode) {
-        val pad = mode == DisplayInputBridge.TouchMode.TOUCHPAD
-        touchButton.setText(if (pad) R.string.display_mode_pad else R.string.display_mode_touch)
-        styleChip(touchButton, active = pad)
+    private fun buildChip(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+        text = label
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(11), dp(7), dp(11), dp(7))
+        palette.styleChip(this, density, active = false)
+        setOnClickListener { onClick() }
     }
-
-    private fun updateScaleHighlight(selected: Float) {
-        scaleButtons.forEach { (k, v) -> styleChip(v, active = k == selected) }
-    }
-
-    private fun updateSensitivityHighlight(selected: Float) {
-        sensitivityButtons.forEach { (k, v) -> styleChip(v, active = k == selected) }
-    }
-
-    private fun updateOrientationHighlight(selected: OrientationMode) {
-        orientationButtons.forEach { (k, v) -> styleChip(v, active = k == selected) }
-    }
-
-    private fun styleChip(view: TextView, active: Boolean) {
-        view.setTextColor(if (active) palette.onPrimary else palette.ink)
-        view.background = solidPill(
-            fill = if (active) palette.primary else palette.chipBg,
-            stroke = if (active) palette.primary else palette.border,
-            radiusDp = 999f,
-        )
-    }
-
-    private fun solidPill(fill: Int, stroke: Int, radiusDp: Float): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(fill)
-            setStroke(density.roundToInt().coerceAtLeast(1), stroke)
-            cornerRadius = radiusDp * density
-        }
 
     private fun spacer(widthDp: Int): View = View(context).apply {
         layoutParams = LinearLayout.LayoutParams(dp(widthDp), 1)
     }
 
     private fun dp(value: Int): Int = (value * density).roundToInt()
-
-    private fun buildPalette(dark: Boolean, oled: Boolean): Palette = when {
-        oled -> Palette(
-            canvasBackdrop = Color.BLACK,
-            connectingBg = Color.BLACK,
-            cardBg = 0xFF121212.toInt(),
-            chipBg = 0xFF1F1F1F.toInt(),
-            border = 0x24FAD2E8,
-            ink = 0xFFFBECEF.toInt(),
-            muted = 0xFFD7B6C7.toInt(),
-            primary = 0xFFFB639B.toInt(),
-            onPrimary = Color.BLACK,
-        )
-
-        dark -> Palette(
-            canvasBackdrop = 0xFF140F19.toInt(),
-            connectingBg = 0xFF241B2B.toInt(),
-            cardBg = 0xFF2E2336.toInt(),
-            chipBg = 0xFF3A2D44.toInt(),
-            border = 0x24FAD2E8,
-            ink = 0xFFFBECEF.toInt(),
-            muted = 0xFFD7B6C7.toInt(),
-            primary = 0xFFFB639B.toInt(),
-            onPrimary = 0xFF241B2B.toInt(),
-        )
-
-        else -> Palette(
-            canvasBackdrop = 0xFF18121E.toInt(),
-            connectingBg = 0xFFFBECEF.toInt(),
-            cardBg = 0xFFFFF8FA.toInt(),
-            chipBg = 0xFFF7E4EC.toInt(),
-            border = 0xFFECC5D4.toInt(),
-            ink = 0xFF61354E.toInt(),
-            muted = 0xFF723B5C.toInt(),
-            primary = 0xFFC2185B.toInt(),
-            onPrimary = Color.WHITE,
-        )
-    }
 }
