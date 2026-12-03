@@ -24,37 +24,38 @@ def _parse_properties(content):
         props[key] = val
     return props
 
-def _read_optional_file(mctx, rel_paths):
+def _read_optional_file(rctx, ws_root, rel_paths):
     for rel in rel_paths:
-        p = mctx.path(Label("//:MODULE.bazel")).dirname.get_child(rel)
+        p = ws_root.get_child(rel)
+        rctx.watch(p)
         if p.exists:
-            return mctx.read(p)
+            return rctx.read(p)
     return None
 
-def _resolve_sdk_dir(mctx):
-    env_sdk = mctx.os.environ.get("ANDROID_HOME", "").strip() or mctx.os.environ.get("ANDROID_SDK_ROOT", "").strip()
+def _resolve_sdk_dir(rctx, ws_root):
+    env_sdk = rctx.os.environ.get("ANDROID_HOME", "").strip() or rctx.os.environ.get("ANDROID_SDK_ROOT", "").strip()
     if env_sdk:
-        p = mctx.path(env_sdk)
+        p = rctx.path(env_sdk)
         if p.exists:
             return str(p)
 
-    local_props_txt = _read_optional_file(mctx, ["local.properties", "android/local.properties"])
+    local_props_txt = _read_optional_file(rctx, ws_root, ["local.properties", "android/local.properties"])
     if local_props_txt:
         sdk_dir = _parse_properties(local_props_txt).get("sdk.dir", "").strip()
         if sdk_dir:
-            p = mctx.path(sdk_dir)
+            p = rctx.path(sdk_dir)
             if p.exists:
                 return str(p)
     return ""
 
-def _resolve_ndk_dir(mctx, sdk_dir, ndk_version):
-    env_ndk = mctx.os.environ.get("ANDROID_NDK_HOME", "").strip()
+def _resolve_ndk_dir(rctx, sdk_dir, ndk_version):
+    env_ndk = rctx.os.environ.get("ANDROID_NDK_HOME", "").strip()
     if env_ndk:
-        p = mctx.path(env_ndk)
+        p = rctx.path(env_ndk)
         if p.exists:
             sp = p.get_child("source.properties")
             if sp.exists:
-                props = _parse_properties(mctx.read(sp))
+                props = _parse_properties(rctx.read(sp))
                 rev = props.get("Pkg.Revision", "")
                 if not rev or rev == ndk_version:
                     return str(p)
@@ -62,7 +63,7 @@ def _resolve_ndk_dir(mctx, sdk_dir, ndk_version):
                 return str(p)
 
     if sdk_dir:
-        cand = mctx.path(sdk_dir).get_child("ndk").get_child(ndk_version)
+        cand = rctx.path(sdk_dir).get_child("ndk").get_child(ndk_version)
         if cand.exists:
             return str(cand)
 
@@ -71,12 +72,12 @@ def _resolve_ndk_dir(mctx, sdk_dir, ndk_version):
             .format(ver = ndk_version),
     )
 
-def _resolve_sdk_cmake_bin(mctx, sdk_dir, ndk_dir, cmake_version):
+def _resolve_sdk_cmake_bin(rctx, sdk_dir, ndk_dir, cmake_version):
     candidates = []
     if sdk_dir:
-        candidates.append(mctx.path(sdk_dir).get_child("cmake").get_child(cmake_version).get_child("bin"))
+        candidates.append(rctx.path(sdk_dir).get_child("cmake").get_child(cmake_version).get_child("bin"))
     # Fallback: infer SDK root from <sdk>/ndk/<version>
-    inferred_sdk = mctx.path(ndk_dir).dirname.dirname
+    inferred_sdk = rctx.path(ndk_dir).dirname.dirname
     candidates.append(inferred_sdk.get_child("cmake").get_child(cmake_version).get_child("bin"))
 
     for cand in candidates:
@@ -89,7 +90,20 @@ def _resolve_sdk_cmake_bin(mctx, sdk_dir, ndk_dir, cmake_version):
     )
 
 def _ndk_tools_repo_impl(rctx):
-    ndk_root = rctx.path(rctx.attr.ndk_path)
+    ws_root = rctx.path(rctx.attr._root_marker).dirname
+    gradle_props_txt = _read_optional_file(rctx, ws_root, ["android/gradle.properties", "gradle.properties"])
+    if not gradle_props_txt:
+        fail("Unable to find android/gradle.properties or gradle.properties")
+    props = _parse_properties(gradle_props_txt)
+    ndk_version = props.get("ndkVersion")
+    cmake_version = props.get("cmakeVersion")
+    if not ndk_version:
+        fail("ndkVersion missing from gradle.properties")
+    if not cmake_version:
+        fail("cmakeVersion missing from gradle.properties")
+
+    sdk_dir = _resolve_sdk_dir(rctx, ws_root)
+    ndk_root = rctx.path(_resolve_ndk_dir(rctx, sdk_dir, ndk_version))
     prebuilt_parent = ndk_root.get_child("toolchains/llvm/prebuilt")
     prebuilt = None
     for e in prebuilt_parent.readdir():
@@ -99,7 +113,7 @@ def _ndk_tools_repo_impl(rctx):
     if not prebuilt:
         fail("Android NDK missing toolchains/llvm/prebuilt directory under {}".format(ndk_root))
 
-    sdk_cmake_bin = rctx.path(rctx.attr.sdk_cmake_bin)
+    sdk_cmake_bin = rctx.path(_resolve_sdk_cmake_bin(rctx, sdk_dir, str(ndk_root), cmake_version))
 
     rctx.symlink(prebuilt, "prebuilt")
     rctx.symlink(ndk_root, "ndk")
@@ -397,8 +411,7 @@ toolchain(
 _ndk_tools_repo = repository_rule(
     implementation = _ndk_tools_repo_impl,
     attrs = {
-        "ndk_path": attr.string(mandatory = True),
-        "sdk_cmake_bin": attr.string(mandatory = True),
+        "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
         "_config_bzl": attr.label(default = Label("//bazel/toolchains/ndk:ndk_llvm_cc_toolchain_config.bzl")),
         "_winsys_sysroot": attr.label(default = Label("@winsys_guest_sysroot//:sysroot")),
         "_musl_sysroot": attr.label(default = Label("@musl_arm64_sysroot//:sysroot")),
@@ -407,36 +420,18 @@ _ndk_tools_repo = repository_rule(
         "_gnu_constraint": attr.label(default = Label("//bazel/platforms:gnu")),
         "_musl_constraint": attr.label(default = Label("//bazel/platforms:musl")),
     },
-    local = True,
-)
-
-def _rosetta_ndk_impl(mctx):
-    gradle_props_txt = _read_optional_file(mctx, ["gradle.properties", "android/gradle.properties"])
-    if not gradle_props_txt:
-        fail("Unable to find gradle.properties or android/gradle.properties")
-    props = _parse_properties(gradle_props_txt)
-    ndk_version = props.get("ndkVersion")
-    cmake_version = props.get("cmakeVersion")
-    if not ndk_version:
-        fail("ndkVersion missing from gradle.properties")
-    if not cmake_version:
-        fail("cmakeVersion missing from gradle.properties")
-
-    sdk_dir = _resolve_sdk_dir(mctx)
-    ndk_path = _resolve_ndk_dir(mctx, sdk_dir, ndk_version)
-    sdk_cmake_bin = _resolve_sdk_cmake_bin(mctx, sdk_dir, ndk_path, cmake_version)
-
-    _ndk_tools_repo(
-        name = "rosetta_ndk_tools",
-        ndk_path = ndk_path,
-        sdk_cmake_bin = sdk_cmake_bin,
-    )
-
-rosetta_ndk = module_extension(
-    implementation = _rosetta_ndk_impl,
     environ = [
         "ANDROID_NDK_HOME",
         "ANDROID_HOME",
         "ANDROID_SDK_ROOT",
     ],
+    local = True,
+)
+
+def _rosetta_ndk_impl(mctx):
+    _ndk_tools_repo(name = "rosetta_ndk_tools")
+    return mctx.extension_metadata(reproducible = True)
+
+rosetta_ndk = module_extension(
+    implementation = _rosetta_ndk_impl,
 )

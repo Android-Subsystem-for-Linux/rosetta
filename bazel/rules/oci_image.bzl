@@ -12,9 +12,7 @@ def _oci_image_impl(ctx):
         output = spec_file,
         content = json.encode({
             "image_name": ctx.attr.image_name,
-            "program": ctx.file.program.path,
             "program_path": ctx.attr.program_path,
-            "ca_certs": ctx.file.ca_certs.path,
             "created_status_key": ctx.attr.created_status_key,
             "directories": directories,
             "files": files,
@@ -26,15 +24,18 @@ def _oci_image_impl(ctx):
     )
 
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    args = ctx.actions.args()
+    args.add(ctx.file._script)
+    args.add(spec_file)
+    args.add(ctx.file.program)
+    args.add(ctx.file.ca_certs)
+    args.add(ctx.info_file)
+    args.add(out_tar)
+    args.add(out_json)
+
     ctx.actions.run(
         executable = py_exe,
-        arguments = [
-            ctx.file._script.path,
-            spec_file.path,
-            ctx.info_file.path,
-            out_tar.path,
-            out_json.path,
-        ],
+        arguments = [args],
         inputs = depset(direct = [
             ctx.file._script,
             spec_file,

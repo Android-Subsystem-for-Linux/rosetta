@@ -19,16 +19,17 @@ def _arcane_frontend_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     node_info = ctx.toolchains["@rules_nodejs//nodejs:toolchain_type"].nodeinfo
 
+    args = ctx.actions.args()
+    args.add(ctx.file._script)
+    args.add(ctx.file.pnpm)
+    args.add(node_info.target_tool_path)
+    args.add(ctx.file.store_tar)
+    args.add(manifest)
+    args.add_all([out_dir], expand_directories = False)
+
     ctx.actions.run(
         executable = py_exe,
-        arguments = [
-            ctx.file._script.path,
-            ctx.file.pnpm.path,
-            node_info.target_tool_path,
-            ctx.file.store_tar.path,
-            manifest.path,
-            out_dir.path,
-        ],
+        arguments = [args],
         inputs = depset(
             direct = srcs + [ctx.file._script, ctx.file.pnpm, ctx.file.store_tar, manifest] + list(node_info.tool_files),
         ),
@@ -67,18 +68,19 @@ def _arcane_backend_impl(ctx):
     go_tc = ctx.toolchains["@io_bazel_rules_go//go:toolchain"]
     go_sdk = go_tc.sdk
 
+    args = ctx.actions.args()
+    args.add(ctx.file._script)
+    args.add(go_sdk.go)
+    args.add(ctx.file.modcache_tar)
+    args.add(manifest)
+    args.add_all([ctx.file.frontend_dist], expand_directories = False)
+    args.add(ctx.file.frontend_pkg_json)
+    args.add(ctx.info_file)
+    args.add(out_bin)
+
     ctx.actions.run(
         executable = py_exe,
-        arguments = [
-            ctx.file._script.path,
-            go_sdk.go.path,
-            ctx.file.modcache_tar.path,
-            manifest.path,
-            ctx.file.frontend_dist.path,
-            ctx.file.frontend_pkg_json.path,
-            ctx.info_file.path,
-            out_bin.path,
-        ],
+        arguments = [args],
         inputs = depset(
             direct = srcs + [
                 ctx.file._script,
@@ -120,4 +122,43 @@ arcane_backend = rule(
         "@rules_python//python:toolchain_type",
         "@io_bazel_rules_go//go:toolchain",
     ],
+)
+
+def _arcane_transition_impl(settings, attr):
+    return {
+        "//command_line_option:platforms": "//bazel/platforms:linux_arm64_musl",
+        "//command_line_option:compilation_mode": "opt",
+        "//command_line_option:stamp": False,
+        "@rules_rust//rust/settings:extra_rustc_flags": [],
+    }
+
+_arcane_transition = transition(
+    implementation = _arcane_transition_impl,
+    inputs = [],
+    outputs = [
+        "//command_line_option:platforms",
+        "//command_line_option:compilation_mode",
+        "//command_line_option:stamp",
+        "@rules_rust//rust/settings:extra_rustc_flags",
+    ],
+)
+
+def _arcane_image_impl(ctx):
+    target = ctx.attr.src[0]
+    return [
+        target[DefaultInfo],
+        target[OutputGroupInfo],
+    ]
+
+arcane_image = rule(
+    implementation = _arcane_image_impl,
+    attrs = {
+        "src": attr.label(
+            mandatory = True,
+            cfg = _arcane_transition,
+        ),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+    },
 )

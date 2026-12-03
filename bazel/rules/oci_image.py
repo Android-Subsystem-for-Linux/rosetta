@@ -89,7 +89,7 @@ def descriptor(media_suffix, digest_hex, size):
 
 
 def main():
-    spec_path, status_path, out_tar, out_json = sys.argv[1:5]
+    spec_path, program_src, ca_certs_src, status_path, out_tar, out_json = sys.argv[1:7]
     with open(spec_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
 
@@ -103,10 +103,10 @@ def main():
             with tarfile.open(fileobj=hashing, mode="w|", format=tarfile.PAX_FORMAT) as tf:
                 for dir_name, mode in spec["directories"]:
                     add_dir(tf, dir_name, mode)
-                add_file(tf, spec["program_path"], spec["program"], 0o755)
+                add_file(tf, spec["program_path"], program_src, 0o755)
                 for path, text in spec["files"]:
                     add_bytes(tf, path, text.encode("utf-8"), 0o644)
-                add_file(tf, "etc/ssl/certs/ca-certificates.crt", spec["ca_certs"], 0o644)
+                add_file(tf, "etc/ssl/certs/ca-certificates.crt", ca_certs_src, 0o644)
             diff_id = hashing.hasher.hexdigest()
 
     layer_sha = sha256_file(layer_path)

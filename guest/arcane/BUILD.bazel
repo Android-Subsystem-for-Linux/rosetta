@@ -1,5 +1,5 @@
 load("//bazel/rules:oci_image.bzl", "oci_image")
-load(":rules.bzl", "arcane_backend", "arcane_frontend")
+load(":rules.bzl", "arcane_backend", "arcane_frontend", "arcane_image")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -13,6 +13,7 @@ arcane_frontend(
     pnpm = "@arcane_pnpm_store//:pnpm",
     srcs = ["@arcane_src//:frontend_srcs"],
     store_tar = "@arcane_pnpm_store//:store.tar",
+    tags = ["manual"],
 )
 
 arcane_backend(
@@ -22,10 +23,11 @@ arcane_backend(
     modcache_tar = "@arcane_go_modcache//:gomodcache.tar",
     out = "arcane",
     srcs = ["@arcane_src//:backend_srcs"],
+    tags = ["manual"],
 )
 
 oci_image(
-    name = "ui_image",
+    name = "ui_image_raw",
     ca_certs = "@mozilla_cacerts//file",
     created_status_key = "STABLE_ARCANE_CREATED",
     directories = {
@@ -56,9 +58,16 @@ oci_image(
     json_out = "ui-image.json",
     program = ":arcane_bin",
     program_path = "app/arcane",
+    tags = ["manual"],
     tar_out = "ui-image.tar",
     volumes = ["/app/data"],
     working_directory = "/app",
+)
+
+# Canonical single-configuration Arcane image shared across default, android_debug, and android_release builds.
+arcane_image(
+    name = "ui_image",
+    src = ":ui_image_raw",
 )
 
 filegroup(
