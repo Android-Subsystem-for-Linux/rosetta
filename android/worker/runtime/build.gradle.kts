@@ -1,3 +1,5 @@
+import com.google.devtools.ksp.gradle.KspAATask
+
 plugins {
     id("build.android.library")
     id("build.hilt")
@@ -6,10 +8,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.parcelize")
 }
 
-val generatedManifest = layout.buildDirectory.file("generated/manifest/ksp/AndroidManifest.xml")
-
-ksp {
-    arg("manifest.out", generatedManifest.get().asFile.absolutePath)
+/** Passes `manifest.out` as a relocatable `@OutputFile` so checkout paths stay out of cache keys. */
+class ManifestOutArgProvider(
+    @get:OutputFile
+    val manifestOut: Provider<RegularFile>,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> =
+        listOf("manifest.out=${manifestOut.get().asFile.absolutePath}")
 }
 
 android {
@@ -22,22 +27,21 @@ android {
     buildFeatures { aidl = true }
 }
 
-/* AGP 合并 KSP 生成的 Service 条目。 */
-tasks.matching { it.name == "processDebugManifest" || it.name == "processReleaseManifest" }
-    .configureEach {
-        dependsOn(if (name.contains("Debug")) "kspDebugKotlin" else "kspReleaseKotlin")
-    }
-
-tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
-    .configureEach {
-        outputs.file(generatedManifest)
-    }
-
+/* AGP 按变体合并 KSP 生成的 Service 条目，避免多个 KSP 任务共用同一输出文件或泄露绝对路径。 */
 androidComponents {
     onVariants { variant ->
-        variant.sources.manifests.addStaticManifestFile(
-            "build/generated/manifest/ksp/AndroidManifest.xml",
-        )
+        val cap = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val manifestRelPath = "generated/manifest/ksp/${variant.name}/AndroidManifest.xml"
+        val manifestFile = layout.buildDirectory.file(manifestRelPath)
+        variant.sources.manifests.addStaticManifestFile("build/$manifestRelPath")
+        tasks.matching { it.name == "process${cap}Manifest" }.configureEach {
+            dependsOn("ksp${cap}Kotlin")
+        }
+        tasks.withType(KspAATask::class.java)
+            .matching { it.name == "ksp${cap}Kotlin" }
+            .configureEach {
+                commandLineArgumentProviders.add(ManifestOutArgProvider(manifestFile))
+            }
     }
 }
 
