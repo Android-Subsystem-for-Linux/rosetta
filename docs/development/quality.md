@@ -39,12 +39,12 @@ bazel test //bazel/lint/...                  # rustfmt 与依赖单一来源门�
 
 ## CI 流程
 
-GitHub Actions（`.github/workflows/ci.yml`）在主分支推送、拉取请求和手动触发时运行 `quality` 作业：
+GitHub Actions（`.github/workflows/ci.yml`）在主分支推送、拉取请求和手动触发时并行运行 `bazel-host-tests` 与 `android-apk` 两个作业：
 
-1. 释放 GitHub 托管 runner 磁盘空间，安装 `android/gradle.properties` 声明版本的 Android SDK Platform、NDK 与 CMake，拉取 `3rdparty/moby` 版本标签；
-2. 恢复 Bazel 仓库缓存与磁盘缓存（并支持通过仓库变量 `BAZEL_REMOTE_CACHE` 与 Gradle `io.github.pplr.bazel-cache` 共享 HTTP(S) 远程缓存）；
-3. 依次运行 `bazel test //...` 与 `android/gradlew -p android qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail`；
-4. 直接解包校验 `android/app/build/outputs/apk/debug/app-debug.apk`：断言全部 9 个项目原生 `.so` 存在且所有 `PT_LOAD` 段满足 16 KB 对齐，断言拍平后的 `assets/mnt/{audio,display,docker,graphics,sysroot,xta64}/`、`assets/ui-image.{json,tar}` 与 `assets/host/devtools` 齐全，且不存在任何旧式 `assets/mnt/files/`、`assets/mnt/mainfest.json` 或 `assets/mnt/manifests/` 路径。
+1. 释放 GitHub 托管 runner 磁盘空间，按 `android/gradle.properties` 声明版本安装所需的 Android NDK、CMake 与 SDK Platform，拉取 `3rdparty/moby` 版本标签；
+2. 恢复 Bazel 仓库缓存（并支持通过仓库变量 `BAZEL_REMOTE_CACHE` 与 Gradle `io.github.pplr.bazel-cache` 共享 HTTP(S) 远程缓存）；
+3. `bazel-host-tests` 运行 `bazel test --build_tests_only --test_output=errors //...`，覆盖全部跨语言格式、静态分析与宿主测试；
+4. `android-apk` 运行 `android/gradlew -p android qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail`，随后直接解包校验 `android/app/build/outputs/apk/debug/app-debug.apk`：断言全部 9 个项目原生 `.so` 存在且所有 `PT_LOAD` 段满足 16 KB 对齐，断言拍平后的 `assets/mnt/{audio,display,docker,graphics,sysroot,xta64}/`、`assets/ui-image.{json,tar}` 与 `assets/host/devtools` 齐全，且不存在任何旧式 `assets/mnt/files/`、`assets/mnt/mainfest.json` 或 `assets/mnt/manifests/` 路径。
 
 同一拉取请求有新提交时，GitHub 会取消旧检查；主分支已启动的检查会跑完，期间多次推送只保留最新一次排队。
 
