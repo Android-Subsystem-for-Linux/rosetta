@@ -155,6 +155,8 @@ rust_library(
 
 rust_test(
     name = "shim_unit_test",
+    # runtime/tests.rs 以 #[path] 复用集成测试的寄存器占用表。
+    compile_data = ["tests/support/registers.rs"],
     crate = ":shim",
 )
 
