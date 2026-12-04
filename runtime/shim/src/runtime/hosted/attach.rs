@@ -53,10 +53,6 @@ impl Executor {
                 Arc::new(fds.pop().expect("memory FD")),
             ),
         )?);
-        let memory = Self::attach_stage(
-            "resolve memory descriptor",
-            files.get(config.memory_file_id as u64),
-        )?;
         let mut space = Self::attach_stage(
             "reserve guest and stub address spaces",
             AddressSpace::new(
@@ -65,36 +61,20 @@ impl Executor {
                 Arc::clone(&files),
             ),
         )?;
-        for (page, protection) in [
-            (0, libc::PROT_READ),
-            (1, libc::PROT_READ | libc::PROT_WRITE),
-        ] {
-            Self::attach_stage(
-                &format!(
-                    "map syscall page {page} at {:#x}",
-                    config.syscall_stub_address + page * AddressSpace::PAGE_SIZE
-                ),
-                unsafe {
-                    space.map([
-                        config.syscall_stub_address + page * AddressSpace::PAGE_SIZE,
-                        AddressSpace::PAGE_SIZE,
-                        protection as u64,
-                        (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
-                        config.memory_file_id as u64,
-                        config.syscall_file_offset + page * AddressSpace::PAGE_SIZE,
-                    ])
-                }
-                .map_err(io::Error::other),
-            )?;
-        }
-        let message = Self::attach_stage("bind syscall message pages", unsafe {
-            syscall::Message::new(
-                &mut space,
-                config.syscall_stub_address,
-                &memory,
-                config.syscall_file_offset,
-            )
-        })?;
+        let message = Self::attach_stage(
+            &format!(
+                "map syscall message pages at {:#x}",
+                config.syscall_stub_address
+            ),
+            unsafe {
+                syscall::Message::new(
+                    &mut space,
+                    config.syscall_stub_address,
+                    config.memory_file_id as u64,
+                    config.syscall_file_offset,
+                )
+            },
+        )?;
         let target = Target::new(
             Arena::host_features(),
             A64Features::new(

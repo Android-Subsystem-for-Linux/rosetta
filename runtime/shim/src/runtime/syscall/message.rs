@@ -1,11 +1,14 @@
 use super::{abi::*, *};
-use crate::runtime::{files::FileResource, memory::AddressSpace};
+use crate::runtime::memory::AddressSpace;
 use std::{mem, sync::atomic::AtomicU64};
 
 const PAGE: u64 = SYSTRAP_SYSCALL_STUB_MESSAGE_OFFSET as u64;
 
+// 两页都按页对齐映射，字段对齐只取决于页内偏移。
 const _: () = {
     assert!(PAGE == 4096);
+    assert!(SYSCALL_SENTRY_MESSAGE_STATE_OFFSET.is_multiple_of(SYSCALL_SENTRY_MESSAGE_STATE_ALIGN));
+    assert!(SYSCALL_STUB_MESSAGE_RET_OFFSET.is_multiple_of(SYSCALL_STUB_MESSAGE_RET_ALIGN));
     assert!(SYSCALL_SENTRY_MESSAGE_SIZE <= PAGE as usize);
     assert!(SYSCALL_STUB_MESSAGE_SIZE <= PAGE as usize);
     assert!(SYSCALL_SENTRY_MESSAGE_STATE_SIZE == mem::size_of::<AtomicU32>());
@@ -19,58 +22,51 @@ const _: () = {
 };
 
 impl Message {
-    /// 核对真实映射、来源、完整页覆盖和 ABI 尺寸。初始 state 必须为 0。
-    /// 成功后两页固定至 AS 退役；不延长 AS 或来源文件的生命期。
+    /// 把资源表中 `file` 自 `offset` 起的两页以 R 与 RW 共享映射到 `address`，
+    /// 并固定到地址空间退役。初始 state 必须为 0。
     ///
     /// # Safety
-    /// 调用方必须保证直到本对象及其使用者全部销毁，这两页不被重映射、
-    /// 改权限或解除映射，来源文件不缩短。Sentry 是 state/sysno/args 的唯一
-    /// 写者，串行请求；一个服务线程是 ret 的唯一写者。不保留 payload 引用。
+    /// 本对象及其使用者先于 `space` 销毁，来源文件不缩短。Sentry 是
+    /// state/sysno/args 的唯一写者，串行请求；一个服务线程是 ret 的唯一写者。
+    /// 不保留 payload 引用。
     pub unsafe fn new(
         space: &mut AddressSpace,
         address: u64,
-        file: &FileResource,
+        file: u64,
         offset: u64,
     ) -> io::Result<Self> {
         let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
-        offset.checked_add(2 * PAGE).ok_or_else(invalid)?;
-        if !address.is_multiple_of(PAGE) || !offset.is_multiple_of(PAGE) {
-            return Err(invalid());
-        }
-        let request = crate::runtime::shared::mapping(
-            space,
-            address..address.checked_add(PAGE).ok_or_else(invalid)?,
-            file,
-            Some(offset),
-            libc::PROT_READ,
-        )?;
         let reply_address = address.checked_add(PAGE).ok_or_else(invalid)?;
-        let reply = crate::runtime::shared::mapping(
-            space,
-            reply_address..address.checked_add(2 * PAGE).ok_or_else(invalid)?,
-            file,
-            Some(offset + PAGE),
-            libc::PROT_READ | libc::PROT_WRITE,
-        )?;
-        if !(request.as_ptr().addr() + SYSCALL_SENTRY_MESSAGE_STATE_OFFSET)
-            .is_multiple_of(SYSCALL_SENTRY_MESSAGE_STATE_ALIGN)
-            || !(reply.as_ptr().addr() + SYSCALL_STUB_MESSAGE_RET_OFFSET)
-                .is_multiple_of(SYSCALL_STUB_MESSAGE_RET_ALIGN)
-        {
-            return Err(invalid());
-        }
+        let end = reply_address.checked_add(PAGE).ok_or_else(invalid)?;
+        let reply_offset = offset.checked_add(PAGE).ok_or_else(invalid)?;
+        let mut page = |start: u64, protection: i32, offset: u64| {
+            // SAFETY: 映射先于任何执行和视图使用这两页；失败时调用方放弃整个地址空间。
+            unsafe {
+                space.map([
+                    start,
+                    PAGE,
+                    protection as u64,
+                    (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
+                    file,
+                    offset,
+                ])
+            }
+            .map_err(io::Error::other)?;
+            NonNull::new(space.host_address(start, PAGE)? as *mut u8).ok_or_else(invalid)
+        };
         let view = Self {
-            request,
-            reply,
+            request: page(address, libc::PROT_READ, offset)?,
+            reply: page(
+                reply_address,
+                libc::PROT_READ | libc::PROT_WRITE,
+                reply_offset,
+            )?,
             delivered: AtomicU32::new(0),
         };
         if view.state().load(Ordering::Acquire) != 0 {
             return Err(invalid());
         }
-        space.pin_protocol(&[
-            address..reply_address,
-            reply_address..address.checked_add(2 * PAGE).ok_or_else(invalid)?,
-        ])?;
+        space.pin_protocol(&[address..reply_address, reply_address..end])?;
         Ok(view)
     }
 

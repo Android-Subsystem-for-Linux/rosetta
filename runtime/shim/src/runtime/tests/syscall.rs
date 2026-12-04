@@ -4,8 +4,8 @@ mod fixture;
 mod handshake;
 mod lifecycle;
 mod peer;
+mod pins;
 mod protection;
-mod validation;
 
 use crate::runtime::{RunControl, abi};
 use fixture::Fixture;

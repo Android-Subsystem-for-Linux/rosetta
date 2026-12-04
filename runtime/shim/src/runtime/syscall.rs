@@ -9,7 +9,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-/// 借用唯一地址空间的真实共享页，不另建映射或拥有区域。
+/// 唯一地址空间中固定的两页共享页，映射归地址空间所有。
 /// 请求页是 R，回复页是 RW；成员不含第二份共享 payload。
 pub struct Message {
     request: NonNull<u8>,
@@ -18,7 +18,7 @@ pub struct Message {
     delivered: AtomicU32,
 }
 
-// 创建者保证共享页直到服务和所有关闭调用结束仍映射且权限不变。
+// 两页固定到地址空间退役，创建者保证本对象先于地址空间销毁。
 // 唯一服务线程读 payload/写 ret；关闭者只读 state 和本地 delivered。
 unsafe impl Send for Message {}
 unsafe impl Sync for Message {}

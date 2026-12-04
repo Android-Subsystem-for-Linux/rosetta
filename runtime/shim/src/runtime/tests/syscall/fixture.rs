@@ -1,9 +1,5 @@
 use super::*;
-use crate::runtime::{
-    files::{FileResource, Table},
-    memory::AddressSpace,
-    syscall::Message,
-};
+use crate::runtime::{files::Table, memory::AddressSpace, syscall::Message};
 use std::{
     process::{Command, Stdio},
     sync::Arc,
@@ -12,7 +8,6 @@ use std::{
 
 pub(super) struct Fixture {
     pub space: AddressSpace,
-    pub resource: Arc<FileResource>,
     pub peer: Peer,
 }
 
@@ -22,40 +17,28 @@ impl Fixture {
             .unwrap();
         rustix::fs::ftruncate(&file, 4 * PAGE).unwrap();
         let table = Arc::new(Table::seeded(10, 1, Arc::new(file)).unwrap());
-        let resource = table.get(10).unwrap();
         let mut space =
             AddressSpace::new(16 * PAGE as usize, STUB..STUB + 4 * PAGE, table).unwrap();
-        // 一份 AddressSpace 同时持有 Sentry 的 RW 低位别名和服务的 R/RW
-        // 高位投影，不另造 Region owner，也不把 stub 标签加到 guest base。
-        for (address, length, protection, offset) in [
-            (0, 2 * PAGE, libc::PROT_READ | libc::PROT_WRITE, 0),
-            (STUB, PAGE, libc::PROT_READ, 0),
-            (STUB + PAGE, PAGE, libc::PROT_READ | libc::PROT_WRITE, PAGE),
-        ] {
-            unsafe {
-                space.map([
-                    address,
-                    length,
-                    protection as u64,
-                    (libc::MAP_SHARED | libc::MAP_FIXED) as u64,
-                    10,
-                    offset,
-                ])
-            }
-            .unwrap();
+        // 同一 AddressSpace 里的 RW 低位别名扮演 Sentry；服务的 R/RW 高位投影由 Message 建立。
+        unsafe {
+            space.map([
+                0,
+                2 * PAGE,
+                (libc::PROT_READ | libc::PROT_WRITE) as u64,
+                (libc::MAP_SHARED | libc::MAP_FIXED) as u64,
+                10,
+                0,
+            ])
         }
+        .unwrap();
         let peer = Peer::at(space.host_address(0, 2 * PAGE).unwrap());
         peer.result().store(SENTINEL, Ordering::Relaxed);
-        Self {
-            space,
-            resource,
-            peer,
-        }
+        Self { space, peer }
     }
 
     pub fn message(&mut self) -> io::Result<Message> {
         // 每个成功构造的 view 都先于 self.space 释放；测试中不改协议页。
-        unsafe { Message::new(&mut self.space, STUB, &self.resource, 0) }
+        unsafe { Message::new(&mut self.space, STUB, 10, 0) }
     }
 
     pub fn map(&mut self, address: u64, protection: i32, flags: i32, offset: u64) {
@@ -70,10 +53,6 @@ impl Fixture {
             ])
         }
         .unwrap();
-    }
-
-    pub fn invalid(result: io::Result<Message>) {
-        assert_eq!(result.err().unwrap().raw_os_error(), Some(libc::EINVAL));
     }
 
     pub fn child(name: &str) -> bool {
