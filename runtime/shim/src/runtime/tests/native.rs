@@ -1,6 +1,5 @@
 //! 一次原生入场跨真实源码产物；跳转表只借用由夹具强持有的目标。
 mod calls;
-mod child;
 mod control;
 mod execution;
 mod fixture;

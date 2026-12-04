@@ -7,7 +7,4 @@ mod oneshot;
 use crate::runtime::ExecutionThread;
 use child_process::Child;
 use fixture::{Action, Fixture};
-use std::{
-    io, thread,
-    time::{Duration, Instant},
-};
+use std::{io, thread};

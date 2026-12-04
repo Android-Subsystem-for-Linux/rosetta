@@ -161,6 +161,56 @@ fn child_test(module: &str, name: &str) -> std::process::Command {
     command
 }
 
+/// 在独立进程里只运行 `test`（相对 crate 根的测试路径），超时则杀掉并报告完整输出。
+/// 当前进程就是那次运行时返回 false；子测试以 [`isolated_complete`] 结束。
+pub(in crate::runtime) fn isolated(test: &str) -> bool {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    const MARKER: &str = "SHIM_ISOLATED_TEST";
+    if std::env::var(MARKER).as_deref() == Ok(test) {
+        return false;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--test-threads=1", "--nocapture"])
+        .env(MARKER, test)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "{test} deadline: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(73),
+        "{test} {:?}: {} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    true
+}
+
+/// 子测试的成功出口；非零码排除 `--exact` 拼错、零项测试退出 0 的伪通过。
+pub(in crate::runtime) fn isolated_complete() -> ! {
+    // SAFETY: 调用方已 join 自己的线程并回收子进程，直接退出不丢失需要的析构。
+    unsafe { libc::_exit(73) }
+}
+
 pub(in crate::runtime) unsafe fn run(
     code: &Executable,
     state: &mut Frame,

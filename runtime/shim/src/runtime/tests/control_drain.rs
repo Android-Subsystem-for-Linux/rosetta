@@ -9,6 +9,4 @@ use fixture::{Blocked, Fixture};
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    thread,
-    time::{Duration, Instant},
 };

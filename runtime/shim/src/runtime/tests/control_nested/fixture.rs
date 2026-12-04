@@ -1,4 +1,3 @@
-mod child;
 mod mask;
 
 use super::*;
@@ -18,6 +17,14 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    pub fn child(name: &str) -> bool {
+        crate::runtime::tests::isolated(&format!("runtime::tests::control_nested::{name}"))
+    }
+
+    pub fn complete() -> ! {
+        crate::runtime::tests::isolated_complete()
+    }
+
     pub fn new() -> Self {
         let previous_mask = Self::birth_mask();
         let mut fds = [-1; 2];

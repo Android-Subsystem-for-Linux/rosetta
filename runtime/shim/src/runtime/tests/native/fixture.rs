@@ -14,6 +14,15 @@ impl Fixture {
     /// [`Self::switch_loop`] 末尾 BRK 的地址。
     pub const SWITCH_STOP: u64 = CALLER + 16;
 
+    /// 原生链接错误可能形成真实循环，独立子进程保留有界失败与完整输出。
+    pub fn child(name: &str) -> bool {
+        crate::runtime::tests::isolated(&format!("runtime::tests::native::{name}"))
+    }
+
+    pub fn complete() -> ! {
+        crate::runtime::tests::isolated_complete()
+    }
+
     pub fn new() -> Self {
         Self::with_capacity(CAPACITY)
     }

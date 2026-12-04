@@ -1,5 +1,3 @@
-mod child;
-
 use super::*;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
@@ -39,6 +37,14 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    pub fn child(name: &str) -> bool {
+        crate::runtime::tests::isolated(&format!("runtime::tests::control_signals::{name}"))
+    }
+
+    pub fn complete() -> ! {
+        crate::runtime::tests::isolated_complete()
+    }
+
     pub fn new(handler: usize, flags: i32) -> Self {
         let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
         assert_eq!(

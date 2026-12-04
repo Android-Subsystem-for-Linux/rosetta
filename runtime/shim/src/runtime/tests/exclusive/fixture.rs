@@ -7,6 +7,15 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    /// 真实重试循环不能取得进展时，以子进程失败报告而不挂住整套设备验证。
+    pub fn child(name: &str) -> bool {
+        crate::runtime::tests::isolated(&format!("runtime::tests::exclusive::{name}"))
+    }
+
+    pub fn complete() -> ! {
+        crate::runtime::tests::isolated_complete()
+    }
+
     pub fn new() -> Self {
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
         let mut guest = Reservation::new(page).unwrap();

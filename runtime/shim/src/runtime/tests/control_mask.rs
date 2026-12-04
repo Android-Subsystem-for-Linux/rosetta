@@ -1,10 +1,6 @@
 //! 冷 bind 的真实 pthread mask 契约；没有合成信号风暴或 Runtime 测试 hook。
 use super::*;
-use std::{
-    os::fd::{FromRawFd, OwnedFd},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+use std::os::fd::{FromRawFd, OwnedFd};
 
 mod fixture;
 mod snapshot;

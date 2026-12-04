@@ -1,5 +1,3 @@
-mod child;
-
 use super::*;
 
 pub(super) struct Fixture {
@@ -13,6 +11,14 @@ struct Foreign {
 }
 
 impl Fixture {
+    pub fn child(name: &str) -> bool {
+        crate::runtime::tests::isolated(&format!("runtime::tests::signal_stack::{name}"))
+    }
+
+    pub fn complete() -> ! {
+        crate::runtime::tests::isolated_complete()
+    }
+
     pub fn new() -> Self {
         Self {
             original: Snapshot::query(),

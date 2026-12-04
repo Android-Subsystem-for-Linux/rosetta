@@ -7,10 +7,7 @@ use super::{ExecutionThread, ExitKind, Isa, Stop, executable, frame};
 use fixture::Fixture;
 use probe::Probe;
 use sender::Sender;
-use std::{
-    io, thread,
-    time::{Duration, Instant},
-};
+use std::{io, thread, time::Duration};
 
 #[test]
 fn nested_notice_drained_inside_the_old_handler_still_interrupts_guest_reentry() {

@@ -1,4 +1,3 @@
-mod child;
 mod descriptors;
 mod signals;
 
@@ -11,6 +10,14 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    pub fn child(name: &str) -> bool {
+        crate::runtime::tests::isolated(&format!("runtime::tests::local_wake::{name}"))
+    }
+
+    pub fn complete() -> ! {
+        crate::runtime::tests::isolated_complete()
+    }
+
     pub fn pipe() -> (OwnedFd, OwnedFd) {
         let mut descriptors = [-1; 2];
         assert_eq!(

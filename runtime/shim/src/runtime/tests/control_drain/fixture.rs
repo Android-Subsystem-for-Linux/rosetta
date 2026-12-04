@@ -1,10 +1,16 @@
-mod child;
-
 use super::*;
 
 pub(super) struct Fixture;
 
 impl Fixture {
+    pub fn child(name: &str) -> bool {
+        crate::runtime::tests::isolated(&format!("runtime::tests::control_drain::{name}"))
+    }
+
+    pub fn complete() -> ! {
+        crate::runtime::tests::isolated_complete()
+    }
+
     pub fn pipe(packet: bool) -> (OwnedFd, OwnedFd, usize) {
         let mut descriptors = [-1; 2];
         let flags = libc::O_CLOEXEC | libc::O_NONBLOCK | if packet { libc::O_DIRECT } else { 0 };

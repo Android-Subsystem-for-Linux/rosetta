@@ -11,9 +11,4 @@ use crate::{
 };
 use fixture::Fixture;
 use kernel::Snapshot;
-use std::{
-    io,
-    sync::Arc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{io, sync::Arc, thread, time::Duration};

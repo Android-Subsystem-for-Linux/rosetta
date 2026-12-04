@@ -6,9 +6,4 @@ mod lifecycle;
 use crate::runtime::filter as execution_filter;
 use calls::Call;
 use fixture::Fixture;
-use std::{
-    io,
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{io, sync::mpsc, thread, time::Duration};

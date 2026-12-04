@@ -1,10 +1,6 @@
 use super::*;
 use crate::runtime::{files::Table, memory::AddressSpace, syscall::Message};
-use std::{
-    process::{Command, Stdio},
-    sync::Arc,
-    time::Instant,
-};
+use std::sync::Arc;
 
 pub(super) struct Fixture {
     pub space: AddressSpace,
@@ -56,48 +52,10 @@ impl Fixture {
     }
 
     pub fn child(name: &str) -> bool {
-        let marker = "SHIM_SYSCALL_CHILD";
-        if std::env::var(marker).as_deref() == Ok(name) {
-            return false;
-        }
-        let test = format!("runtime::tests::syscall::{name}");
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &test, "--test-threads=1", "--nocapture"])
-            .env(marker, name)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                child.kill().unwrap();
-                let output = child.wait_with_output().unwrap();
-                panic!(
-                    "syscall child deadline: {} {}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(73),
-            "{:?}: {} {}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        true
+        crate::runtime::tests::isolated(&format!("runtime::tests::syscall::{name}"))
     }
 
     pub fn complete() -> ! {
-        // 自定义非零码排除 --exact 拼错而运行零测试的伪通过。
-        unsafe { libc::_exit(73) }
+        crate::runtime::tests::isolated_complete()
     }
 }

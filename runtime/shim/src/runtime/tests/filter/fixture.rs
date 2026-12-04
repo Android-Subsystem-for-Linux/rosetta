@@ -1,5 +1,3 @@
-mod child;
-
 use super::*;
 use std::{
     io::Read,
@@ -14,6 +12,15 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    pub fn child(name: &str) -> bool {
+        crate::runtime::tests::isolated(&format!("runtime::tests::filter::{name}"))
+    }
+
+    /// 只能在全部线程 join、跨 PID 对端 waitpid 回收之后调用。
+    pub fn complete() -> ! {
+        crate::runtime::tests::isolated_complete()
+    }
+
     pub fn new() -> Self {
         let (control, peer) = UnixStream::pair().unwrap();
         let parent_pid = unsafe { libc::getpid() };

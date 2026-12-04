@@ -1,8 +1,5 @@
 use super::*;
-use std::{
-    process::{Command, Stdio},
-    sync::Mutex,
-};
+use std::sync::Mutex;
 
 pub(super) struct Fixture {
     pub space: Mutex<AddressSpace>,
@@ -119,48 +116,10 @@ impl Fixture {
     }
 
     pub fn child(name: &str) -> bool {
-        let marker = "SHIM_QUEUE_CHILD";
-        if std::env::var(marker).as_deref() == Ok(name) {
-            return false;
-        }
-        let test = format!("runtime::tests::queue::{name}");
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &test, "--test-threads=1", "--nocapture"])
-            .env(marker, name)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                child.kill().unwrap();
-                let output = child.wait_with_output().unwrap();
-                panic!(
-                    "queue child deadline: {} {}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(73),
-            "{:?}: {} {}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        true
+        crate::runtime::tests::isolated(&format!("runtime::tests::queue::{name}"))
     }
 
     pub fn complete() -> ! {
-        // 排除 --exact 名称错误、运行零项测试时退出 0 的伪通过。
-        unsafe { libc::_exit(73) }
+        crate::runtime::tests::isolated_complete()
     }
 }

@@ -1,5 +1,4 @@
 //! 独占 monitor 与寄存器驻留的设备验证；native asm 独立于 Compiler。
-mod child;
 mod failure;
 mod fixture;
 mod native;

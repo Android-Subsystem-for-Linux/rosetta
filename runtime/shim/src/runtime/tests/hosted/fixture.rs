@@ -21,6 +21,14 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    pub fn child(name: &str) -> bool {
+        crate::runtime::tests::isolated(&format!("runtime::tests::hosted::{name}"))
+    }
+
+    pub fn complete() -> ! {
+        crate::runtime::tests::isolated_complete()
+    }
+
     pub fn new(minimum: u64) -> Self {
         let memory = Memory::new(c"shim-hosted-memory", CODE_FILE + PAGE);
         let extra = Memory::new(c"shim-hosted-code", 4 * PAGE);
