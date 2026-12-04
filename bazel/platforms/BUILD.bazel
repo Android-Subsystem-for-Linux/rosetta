@@ -2,7 +2,12 @@ package(default_visibility = ["//visibility:public"])
 
 constraint_setting(
     name = "libc",
-    default_constraint_value = ":gnu",
+    default_constraint_value = ":host",
+)
+
+constraint_value(
+    name = "host",
+    constraint_setting = ":libc",
 )
 
 constraint_value(
