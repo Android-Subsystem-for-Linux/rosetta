@@ -53,16 +53,18 @@ jobs:
         run: |
           ndk=$(sed -n 's/^ndkVersion=//p' android/gradle.properties)
           sdk=$(sed -n 's/^androidCompileSdk=//p' android/gradle.properties)
+          sdk_minor=$(sed -n 's/^androidCompileSdkMinor=//p' android/gradle.properties)
+          platform="android-${sdk}.${sdk_minor:-0}"
           cmake=$(sed -n 's/^cmakeVersion=//p' android/gradle.properties)
           if [[ "$RUNNER_ENVIRONMENT" == 'github-hosted' ]]; then
             find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 ! -name "$ndk" -exec rm -rf -- {} +
             find "$ANDROID_HOME/cmake" -mindepth 1 -maxdepth 1 ! -name "$cmake" -exec rm -rf -- {} +
-            find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 ! -name "android-${sdk}.0" -exec rm -rf -- {} +
+            find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 ! -name "$platform" -exec rm -rf -- {} +
           fi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           # Android 17 的 SDK 包名包含次版本号。
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;$ndk" "platforms;android-${sdk}.0" "cmake;$cmake"
+            "ndk;$ndk" "platforms;$platform" "cmake;$cmake"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
           df -h .
       - name: 缓存 Bazel 仓库缓存
