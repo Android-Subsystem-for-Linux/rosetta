@@ -1,15 +1,29 @@
 """Rule that builds a C/C++ target for both Cosmopolitan x86_64 and aarch64 and fuses a Fat APE."""
 
 def _ape_split_transition_impl(settings, attr):
+    # Preserve --stamp so release builds embed DEVTOOLS_REVISION; normalize mode and Rust flags
+    # so parent android_debug / host builds share the exact same Fat APE cache entry.
     return {
-        "x64": {"//command_line_option:platforms": "//bazel/platforms:cosmo_x64"},
-        "arm64": {"//command_line_option:platforms": "//bazel/platforms:cosmo_arm64"},
+        "x64": {
+            "//command_line_option:platforms": "//bazel/platforms:cosmo_x64",
+            "//command_line_option:compilation_mode": "opt",
+            "@rules_rust//rust/settings:extra_rustc_flags": [],
+        },
+        "arm64": {
+            "//command_line_option:platforms": "//bazel/platforms:cosmo_arm64",
+            "//command_line_option:compilation_mode": "opt",
+            "@rules_rust//rust/settings:extra_rustc_flags": [],
+        },
     }
 
 _ape_split_transition = transition(
     implementation = _ape_split_transition_impl,
     inputs = [],
-    outputs = ["//command_line_option:platforms"],
+    outputs = [
+        "//command_line_option:platforms",
+        "//command_line_option:compilation_mode",
+        "@rules_rust//rust/settings:extra_rustc_flags",
+    ],
 )
 
 def _ape_fat_binary_impl(ctx):

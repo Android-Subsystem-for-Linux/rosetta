@@ -4,6 +4,8 @@ def _android_gfxstream_transition_impl(settings, attr):
     return {
         "//command_line_option:platforms": "//bazel/platforms:android_arm64_api26",
         "//command_line_option:compilation_mode": "opt",
+        "//command_line_option:stamp": False,
+        "@rules_rust//rust/settings:extra_rustc_flags": [],
         "//command_line_option:per_file_copt": [
             "(heap_memory|vk_common_operations)\\.cpp$@-D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__",
         ],
@@ -15,6 +17,8 @@ _android_gfxstream_transition = transition(
     outputs = [
         "//command_line_option:platforms",
         "//command_line_option:compilation_mode",
+        "//command_line_option:stamp",
+        "@rules_rust//rust/settings:extra_rustc_flags",
         "//command_line_option:per_file_copt",
     ],
 )
@@ -23,6 +27,8 @@ def _linux_guest_cxx_transition_impl(settings, attr):
     return {
         "//command_line_option:platforms": "//bazel/platforms:linux_arm64_guest",
         "//command_line_option:compilation_mode": "opt",
+        "//command_line_option:stamp": False,
+        "@rules_rust//rust/settings:extra_rustc_flags": [],
         "//command_line_option:linkopt": [
             "-lc++",
             "-lc++abi",
@@ -39,6 +45,8 @@ _linux_guest_cxx_transition = transition(
     outputs = [
         "//command_line_option:platforms",
         "//command_line_option:compilation_mode",
+        "//command_line_option:stamp",
+        "@rules_rust//rust/settings:extra_rustc_flags",
         "//command_line_option:linkopt",
     ],
 )
@@ -47,6 +55,7 @@ def _linux_guest_opt_transition_impl(settings, attr):
     return {
         "//command_line_option:platforms": "//bazel/platforms:linux_arm64_guest",
         "//command_line_option:compilation_mode": "opt",
+        "//command_line_option:stamp": False,
         "@rules_rust//rust/settings:extra_rustc_flags": list(attr.extra_rustc_flags),
     }
 
@@ -56,6 +65,7 @@ _linux_guest_opt_transition = transition(
     outputs = [
         "//command_line_option:platforms",
         "//command_line_option:compilation_mode",
+        "//command_line_option:stamp",
         "@rules_rust//rust/settings:extra_rustc_flags",
     ],
 )

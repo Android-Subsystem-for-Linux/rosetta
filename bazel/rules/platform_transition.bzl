@@ -5,6 +5,8 @@ def _platform_transition_impl(settings, attr):
     return {
         "//command_line_option:platforms": str(attr.platform),
         "//command_line_option:compilation_mode": mode,
+        "//command_line_option:stamp": False,
+        "@rules_rust//rust/settings:extra_rustc_flags": [],
     }
 
 _platform_transition = transition(
@@ -13,6 +15,8 @@ _platform_transition = transition(
     outputs = [
         "//command_line_option:platforms",
         "//command_line_option:compilation_mode",
+        "//command_line_option:stamp",
+        "@rules_rust//rust/settings:extra_rustc_flags",
     ],
 )
 
