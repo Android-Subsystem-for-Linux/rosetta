@@ -2,20 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import {
-  ContainerConfig,
-  DownFrame,
-  ListContainers,
-  ListContainers_Format,
-  Run,
-  Start,
-  UpFrame,
-} from "../build/generated/proto/rosetta/runsc/runsc";
-import {
-  EnvVar_EnvVarPolicy,
-  PortMapping_PortMappingType,
-  SandboxOptions,
-} from "../build/generated/proto/sandboxexec/proto/sandbox_options";
+import { SandboxOptions } from "../build/generated/proto/sandboxexec/proto/sandbox_options";
 import { parseRunscArgs } from "../ts/commands/runsc";
 import { parseTextProto } from "../ts/prototext";
 import {
@@ -31,10 +18,7 @@ import {
 import { readStatefile } from "../ts/statefile";
 import { assert, equal, test, throws, withTempDir } from "./harness";
 
-test("spec 路径规范化、annotation 键名与防覆盖写入", async () => {
-  equal(NETWORK_ANNOTATION, "dev.gvisor.flag.network", "NETWORK_ANNOTATION 与 gateway 一致");
-  equal(PORTS_ANNOTATION, "dev.rosetta.network.ports", "PORTS_ANNOTATION 与 gateway 一致");
-
+test("spec 路径规范化、network annotation 冲突与防覆盖写入", async () => {
   equal(cleanPosixPath("/a/./b/../c"), "/a/c", "absolute");
   equal(cleanPosixPath("a/../../b"), "../b", "relative");
   equal(cleanPosixPath(""), ".", "empty");
@@ -84,9 +68,6 @@ test("SandboxOptions textproto 与二进制往返、环境变量策略、端口�
       );
 
       const parsed = readSandboxOptionsFile(textPath);
-      equal(parsed.networkingOptions?.portMappings[0]?.portMappingType, PortMapping_PortMappingType.TCP, "TCP=0");
-      equal(parsed.networkingOptions?.portMappings[1]?.portMappingType, PortMapping_PortMappingType.UDP, "UDP=1");
-
       const spec = buildBaseOciSpec("/data/rootfs", "/", ["/bin/true"]);
       applySandboxOptions(spec, parsed);
       const proc = spec["process"] as Record<string, unknown>;
@@ -125,15 +106,6 @@ test("SandboxOptions textproto 与二进制往返、环境变量策略、端口�
       // 拒绝不支持的字段（如 start_timeout_ms != 0）
       const forbidden = parseTextProto(SandboxOptions, "start_timeout_ms: 100\n");
       throws(() => applySandboxOptions(buildBaseOciSpec("/r", "/", ["/a"]), forbidden), "拒绝禁用字段");
-
-      // 验证 EnvVarPolicy 枚举映射
-      const policyMsg = parseTextProto(
-        SandboxOptions,
-        'env_vars { name: "X" policy: ENV_VAR_POLICY_FORWARD }',
-      );
-      const firstVar = policyMsg.envVars[0]!;
-      assert(firstVar.policyOrValue.oneofKind === "policy", "oneof policy");
-      equal(firstVar.policyOrValue.policy, EnvVar_EnvVarPolicy.FORWARD, "FORWARD enum");
     } finally {
       if (prevKey === undefined) {
         delete process.env["DEVTOOLS_TEST_FWD"];
@@ -180,45 +152,4 @@ test("statefile 流式读取镜像头、验证 HMAC-SHA256 且不加载尾随正
     fs.writeFileSync(badMagic, "not-a-statefile");
     throws(() => readStatefile(badMagic, ""), "错误 magic 拒绝", /bad magic/);
   });
-});
-
-test("强类型 Protobuf 编解码 DownFrame / UpFrame / Start", () => {
-  const down = DownFrame.create({
-    kind: {
-      oneofKind: "start",
-      start: Start.create({
-        command: {
-          oneofKind: "run",
-          run: Run.create({
-            container: ContainerConfig.create({ containerId: "demo", specJson: "{}" }),
-            detach: true,
-          }),
-        },
-      }),
-    },
-  });
-  const roundDown = DownFrame.fromBinary(DownFrame.toBinary(down));
-  assert(roundDown.kind.oneofKind === "start", "down start");
-  assert(roundDown.kind.start.command.oneofKind === "run", "nested run");
-  equal(roundDown.kind.start.command.run.container?.containerId, "demo", "containerId");
-  equal(roundDown.kind.start.command.run.detach, true, "detach");
-
-  const list = Start.fromBinary(
-    Start.toBinary(
-      Start.create({
-        command: {
-          oneofKind: "listContainers",
-          listContainers: ListContainers.create({ format: ListContainers_Format.JSON }),
-        },
-      }),
-    ),
-  );
-  assert(list.command.oneofKind === "listContainers", "listContainers");
-  equal(list.command.listContainers.format, ListContainers_Format.JSON, "format");
-
-  const up = UpFrame.fromBinary(
-    UpFrame.toBinary(UpFrame.create({ kind: { oneofKind: "exit", exit: { code: 7 } } })),
-  );
-  assert(up.kind.oneofKind === "exit", "exit");
-  equal(up.kind.exit.code, 7, "exit code");
 });

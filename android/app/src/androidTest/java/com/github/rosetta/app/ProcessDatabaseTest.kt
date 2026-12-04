@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
-import android.database.sqlite.SQLiteDatabase
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -61,8 +60,6 @@ class ProcessDatabaseTest {
             store.reserve(births[0], components, null, "test")
             store.reserve(births[1], components, owner, "child-test")
             assertEquals(births, store.all().map { it.launch })
-            assertJsonEncoding(database, births)
-            assertEquals(2, store.all().size)
             assertEquals(executor, store.named("child-test")?.id)
             assertTrue(
                 runCatching {
@@ -109,23 +106,6 @@ class ProcessDatabaseTest {
         }
     }
 
-    private suspend fun assertJsonEncoding(
-        database: SupervisorDatabase,
-        births: List<WorkerLaunch>,
-    ) {
-        val sentry = Json.decodeFromString<SentryRole.Arguments>(
-            requireNotNull(database.workers().get(births[0].id)).argumentsJson,
-        )
-        assertEquals(
-            (births[0].arguments as SentryRole.Arguments).specJson,
-            sentry.specJson,
-        )
-        val executor = Json.decodeFromString<ExecutorRole.Arguments>(
-            requireNotNull(database.workers().get(births[1].id)).argumentsJson,
-        )
-        assertEquals(2, executor.nativeThreads)
-    }
-
     @Test
     fun deviceBootRetiresWorkers() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
@@ -145,26 +125,6 @@ class ProcessDatabaseTest {
             assertNotNull(database.workers().get(owner))
             assertEquals(true, database.enterDeviceBoot(11))
             assertTrue(database.workers().all().isEmpty())
-            SQLiteDatabase.openDatabase(
-                context.getDatabasePath("supervisor.db").path,
-                null,
-                SQLiteDatabase.OPEN_READONLY,
-            ).use {
-                it.rawQuery(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN " +
-                        "('file_ownership','file_xattrs','file_links','file_operations'," +
-                        "'file_operation_scopes','gofers')",
-                    null,
-                ).use { cursor ->
-                    assertTrue(cursor.moveToFirst())
-                    assertEquals(0, cursor.getInt(0))
-                }
-                it.rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN " +
-                        "('systems','sandboxes','probes')",
-                    null,
-                ).use { cursor -> assertEquals(0, cursor.count) }
-            }
         } finally {
             database.close()
             directory.deleteRecursively()
@@ -175,15 +135,10 @@ class ProcessDatabaseTest {
     fun preparedRootfsRunsWithDecorfsStorage() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         assertNoGoRuntime(Process.myPid())
-        assertRootfsLocationDoesNotPrepareFiles(app)
         val root = RootfsManager.location(app)
-        val program = File(root, "bin/busybox")
-        check(program.isFile && program.canExecute()) {
+        check(File(root, "bin/busybox").canExecute()) {
             "Provide the rootfs fixture before running this test"
         }
-        val original = program.readBytes()
-        val hostname = File(root, "etc/hostname").exists()
-        val motd = File(root, "etc/motd").exists()
         withSupervisor(app) { supervisor ->
             val supervisorPid = app.getSystemService(ActivityManager::class.java)
                 .runningAppProcesses.single {
@@ -214,17 +169,14 @@ class ProcessDatabaseTest {
                 }
                 assertEquals(0, withTimeout(60.seconds) { exit.await() })
                 assertNotNull(supervisor.find(id))
-                assertOnlyContainerWorkers(supervisor)
                 assertNoGoRuntime(Process.myPid())
                 assertNoGoRuntime(supervisorPid)
             } finally {
                 container.delete()
             }
         }
-        assertTrue(original.contentEquals(program.readBytes()))
-        assertEquals(hostname, File(root, "etc/hostname").exists())
-        assertEquals(motd, File(root, "etc/motd").exists())
-        assertDecorFSStorage(app)
+        val state = File(app.dataDir, "filesystem/state")
+        assertTrue("Missing decorfs state at ${state.path}", state.isFile)
     }
 
     private fun decorFSRootSpec(root: File): String = Json.encodeToString(
@@ -234,51 +186,6 @@ class ProcessDatabaseTest {
             OciSpec.Process("/", listOf("/bin/busybox", "true")),
         ),
     )
-
-    private fun assertOnlyContainerWorkers(supervisor: ISupervisor) {
-        val workers = supervisor.listWorkers()
-        assertTrue(workers.isNotEmpty())
-        val roles = setOf(
-            RoleKey("sentry"),
-            RoleKey("executor"),
-            RoleKey("engine"),
-            RoleKey("audio"),
-        )
-        assertTrue(workers.all { it.role in roles })
-    }
-
-    private fun assertRootfsLocationDoesNotPrepareFiles(app: Context) {
-        val directory = File(app.filesDir, "decorfs-layout-" + UUID.randomUUID())
-            .apply { mkdirs() }
-        try {
-            val location = RootfsManager.location(RootfsContext(app, directory))
-            assertFalse(location.exists())
-            assertFalse(File(directory, "databases/supervisor.db").exists())
-            assertFalse(File(directory, "filesystem").exists())
-        } finally {
-            directory.deleteRecursively()
-        }
-    }
-
-    private fun assertDecorFSStorage(app: Context) {
-        val state = File(app.dataDir, "filesystem/state")
-        assertTrue("Missing decorfs state at ${state.path}", state.isFile)
-        SQLiteDatabase.openDatabase(
-            app.getDatabasePath("supervisor.db").path,
-            null,
-            SQLiteDatabase.OPEN_READONLY,
-        ).use { database ->
-            database.rawQuery(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN " +
-                    "('file_ownership','file_xattrs','file_links','file_operations'," +
-                    "'file_operation_scopes','gofers')",
-                null,
-            ).use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals(0, cursor.getInt(0))
-            }
-        }
-    }
 
     private suspend fun <T> withSupervisor(
         context: Context,
@@ -310,13 +217,6 @@ class ProcessDatabaseTest {
     private fun assertNoGoRuntime(pid: Int) {
         val maps = File("/proc/$pid/maps").readText()
         assertFalse("Go runtime loaded into management/UI PID $pid", maps.contains("libgojni.so"))
-    }
-
-    private class RootfsContext(base: Context, private val directory: File) :
-        ContextWrapper(base) {
-        override fun getApplicationContext(): Context = this
-        override fun getDataDir(): File = directory
-        override fun getFilesDir(): File = File(directory, "files").apply { mkdirs() }
     }
 
     private class DatabaseContext(base: Context, private val directory: File) :

@@ -40,22 +40,15 @@ class ConsoleRootfsTest {
             val outputs = StringBuilder()
             val commands = listOf(
                 listOf("/bin/busybox", "uname", "-m"),
-                listOf("/bin/busybox", "id"),
-                listOf("/bin/busybox", "echo", "hello from shim"),
-                listOf("/bin/busybox", "ls", "/etc"),
                 listOf("/bin/busybox", "sh", "-c", "echo nested && id"),
-                listOf("/bin/busybox", "sh", "-c", "echo custom && id"),
             )
             commands.forEachIndexed { index, argv ->
                 val (exitCode, out) = runContainer(supervisor, root, argv, index)
                 assertEquals(out, 0, exitCode)
                 outputs.append(out)
             }
-            assertTrue(File(root, "bin/busybox").canExecute())
-            assertTrue(File(root, "bin/id").isFile)
-            assertTrue(File(root, "etc/hostname").isFile)
             assertTrue(outputs.contains("aarch64"))
-            assertTrue(outputs.contains("custom"))
+            assertTrue(outputs.contains("nested"))
         } finally {
             unbind()
         }

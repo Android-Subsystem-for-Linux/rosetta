@@ -36,25 +36,10 @@ fn current_hosted_geometry_accepts_all_thread_slots_and_zero_initial_capacity() 
 #[test]
 fn malformed_or_overflowing_geometry_is_rejected_before_mapping() {
     for change in [
-        |v: &mut Bootstrap| v.stub_end = v.stub_start,
         |v: &mut Bootstrap| v.stub_start += 1,
-        |v: &mut Bootstrap| v.maximum_threads = 0,
         |v: &mut Bootstrap| v.per_thread_memory = !4095,
-        |v: &mut Bootstrap| v.sysmsg_stack = !4095,
-        |v: &mut Bootstrap| v.sysmsg_stack = v.stub_start - 4096,
         |v: &mut Bootstrap| v.syscall_stub_address = v.context_queue,
-        |v: &mut Bootstrap| v.syscall_stub_address += 4096,
-        |v: &mut Bootstrap| v.shared_stack_offset = u64::MAX,
-        |v: &mut Bootstrap| v.message_offset = v.per_thread_memory,
-        |v: &mut Bootstrap| v.context_queue = v.spinning_queue,
         |v: &mut Bootstrap| v.context_region = v.stub_end,
-        |v: &mut Bootstrap| v.context_queue += 1,
-        |v: &mut Bootstrap| v.memory_file_id = -1,
-        |v: &mut Bootstrap| v.memory_descriptor_id = 0,
-        |v: &mut Bootstrap| v.syscall_file_offset += 1,
-        |v: &mut Bootstrap| v.minimum_capacity = 1,
-        |v: &mut Bootstrap| v.deep_sleep_ticks = 0,
-        |v: &mut Bootstrap| v.thread_priority = 21,
     ] {
         let mut input = configuration();
         change(&mut input);

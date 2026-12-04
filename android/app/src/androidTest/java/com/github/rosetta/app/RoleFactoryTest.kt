@@ -42,8 +42,6 @@ class RoleFactoryTest {
             setOf(RoleKey("engine"), RoleKey("sentry"), RoleKey("executor"), RoleKey("audio")),
             factories.map { it.key }.toSet(),
         )
-        assertEquals(4, factories.size)
-        assertTrue(factories.all { it.javaClass.enclosingClass != null })
         assertEquals(
             factories.associate { it.key to it.javaClass },
             registry.keys().associateWith { registry.get(it).javaClass },

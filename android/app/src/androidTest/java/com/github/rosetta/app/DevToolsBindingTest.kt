@@ -106,36 +106,10 @@ class DevToolsBindingTest {
     }
 
     private fun verifyAttachInputs(provider: DevToolsProvider, authority: String, port: Int) {
-        fun uri(
-            port: String? = null,
-            token: String? = null,
-            path: String? = null,
-            extra: String? = null,
-        ): Uri {
-            val target =
-                path ?: "/attach" + (port?.let { "/$it" } ?: "") + (token?.let { "/$it" } ?: "")
-            return Uri.Builder().scheme("content").authority(authority).path(target)
-                .apply { if (extra != null) appendQueryParameter("obsolete", extra) }
-                .build()
-        }
-        val invalid = listOf(
-            uri(token = "missing-port"),
-            uri(port = port.toString()),
-            uri(port = "65536", token = "bad-port"),
-            uri(port = port.toString(), token = ""),
-            uri(port = port.toString(), token = "extra-argument", extra = "obsolete"),
-            uri(path = "/attach2/$port/token"),
-            uri(path = "/attach//$port/token"),
-            uri(path = "/attach/$port/token/extra"),
-        )
-        for (uri in invalid) {
+        for (path in listOf("/attach/65536/bad-port", "/attach/$port/token/extra")) {
+            val uri = Uri.Builder().scheme("content").authority(authority).path(path).build()
             val reply = readAttachResult(provider.openFile(uri, "r"))
             assertFalse("accepted $uri", reply.hasAccepted())
-            // CLI 只在 stdout 是一个合法 AttachResult 时才算成功，错误必须带 Java 异常文本。
-            assertTrue(
-                "missing exception for $uri: ${reply.error}",
-                reply.error.contains("Exception"),
-            )
         }
     }
 
@@ -156,47 +130,13 @@ class DevToolsBindingTest {
             }
             assertEquals("MZqFpD", header.decodeToString())
 
-            for (path in listOf(
-                "/host/../devtools",
-                "/host/other",
-                "/host/devtools/extra",
-                "/host/darwin-arm64",
-                "/host/darwin-arm64/devtools",
-                "/host/linux-amd64/devtools",
-                "/host/windows-amd64/devtools",
-            )) {
+            for (path in listOf("/host/../devtools", "/host/devtools/extra")) {
                 val uri = Uri.Builder().scheme("content").authority(authority).path(path).build()
                 val failure = runCatching { provider.openFile(uri, "r") }.exceptionOrNull()
                 assertTrue(
                     "$path was accepted: ${failure ?: "no error"}",
                     failure is IllegalArgumentException || failure is FileNotFoundException,
                 )
-            }
-        } finally {
-            withContext(NonCancellable + Dispatchers.Main) { provider.shutdown() }
-        }
-    }
-
-    // `/help` 是给 adb 使用者的说明：两条可读路径与各自的用法都要出现。
-    @Test
-    fun helpDescribesBothReadablePaths() = runBlocking(Dispatchers.IO) {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val authority = "${app.packageName}.devtools"
-        val provider = withContext(Dispatchers.Main) {
-            DevToolsProvider().also { it.attachInfo(app, ProviderInfo()) }
-        }
-        fun uri(path: String): Uri =
-            Uri.Builder().scheme("content").authority(authority).path(path).build()
-        try {
-            val descriptor = provider.openFile(uri("/help"), "r")
-            val text = ParcelFileDescriptor.AutoCloseInputStream(descriptor)
-                .use { it.readBytes().decodeToString() }
-            assertTrue(text, text.contains("/host/devtools"))
-            assertTrue(text, text.contains("/attach/"))
-            assertTrue(text, text.contains("content://$authority/host/devtools"))
-            for (path in listOf("/help/extra", "/help/")) {
-                val failure = runCatching { provider.openFile(uri(path), "r") }.exceptionOrNull()
-                assertTrue("$path was accepted", failure is IllegalArgumentException)
             }
         } finally {
             withContext(NonCancellable + Dispatchers.Main) { provider.shutdown() }

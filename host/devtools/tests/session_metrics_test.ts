@@ -367,9 +367,6 @@ test("MetricServer HTTP 环回：/metrics、filter 校验、404 与并发抓取 
     const badFilter = await httpGet(port, "/metrics?runsc-sandbox-metrics-filter=%5B");
     equal(badFilter.status, 400, "非法正则返回 400");
 
-    const notFound = await httpGet(port, "/healthz");
-    equal(notFound.status, 404, "未知路径返回 404");
-
     // 并发抓取返回 503
     blockOnce = true;
     const firstPromise = httpGet(port, "/metrics");

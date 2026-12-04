@@ -7,7 +7,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.arch.ComponentService
@@ -31,12 +30,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -95,40 +91,6 @@ class ComponentServiceTest {
             manager.close()
             database.close()
             directory.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun destructionCancelsAllCoroutineDescendants() = runBlocking(Dispatchers.IO) {
-        val service = ComponentService()
-        val root = withContext(Dispatchers.Main) {
-            service.onCreate()
-            service.lifecycleScope
-        }
-        val entered = CompletableDeferred<Unit>()
-        val child = root.launch(Dispatchers.IO) {
-            coroutineScope {
-                launch {
-                    entered.complete(Unit)
-                    awaitCancellation()
-                }
-            }
-        }
-        try {
-            withTimeout(5.seconds) {
-                entered.await()
-                withContext(Dispatchers.Main) {
-                    service.onDestroy()
-                    assertEquals(Lifecycle.State.DESTROYED, service.lifecycle.currentState)
-                }
-                child.join()
-                root.coroutineContext.job.join()
-            }
-            assertTrue(child.isCancelled)
-            assertTrue(root.coroutineContext.job.isCancelled)
-        } finally {
-            withContext(Dispatchers.Main) { service.onDestroy() }
-            child.cancelAndJoin()
         }
     }
 

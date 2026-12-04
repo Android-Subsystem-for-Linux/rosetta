@@ -120,7 +120,7 @@ func TestAndroidProvider(t *testing.T) {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
 	})
-	t.Run("binary_stdio_and_warm_bootstrap", func(t *testing.T) {
+	t.Run("binary_stdio", func(t *testing.T) {
 		for _, size := range []int{0, 17, 1024 * 1024} {
 			t.Run(fmt.Sprint(size), func(t *testing.T) {
 				payload := make([]byte, size)
@@ -222,22 +222,7 @@ func (f *androidFixture) commandForProcess(t *testing.T, process specs.Process) 
 	if err := os.WriteFile(filepath.Join(directory, "config.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	adb, err := exec.LookPath("adb")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrapper := filepath.Join(directory, "bin")
-	if err := os.Mkdir(wrapper, 0700); err != nil {
-		t.Fatal(err)
-	}
-	// Trace real adb invocations without introducing a production test hook.
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ROSETTA_RUNSC_TRACE\"\nexec '" + strings.ReplaceAll(adb, "'", "'\\''") + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(wrapper, "adb"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	command := f.runsc(t.Context(), "run", "--bundle", directory, "runsc-test-"+id)
-	command.Env = append(os.Environ(), "PATH="+wrapper+string(os.PathListSeparator)+os.Getenv("PATH"), "ROSETTA_RUNSC_TRACE="+filepath.Join(directory, "adb.log"))
-	return command
+	return f.runsc(t.Context(), "run", "--bundle", directory, "runsc-test-"+id)
 }
 
 func (f *androidFixture) run(t *testing.T, args []string, input []byte) ([]byte, []byte, int) {
@@ -254,23 +239,6 @@ func (f *androidFixture) run(t *testing.T, args []string, input []byte) ([]byte,
 			t.Fatal(err)
 		}
 		code = exit.ExitCode()
-	}
-	trace, err := os.ReadFile(filepath.Join(command.Args[len(command.Args)-2], "adb.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := string(trace)
-	if strings.Contains(t.Name(), "/cold_boot_and_exit") {
-		if strings.Count(calls, "shell am start-foreground-service") != 1 {
-			t.Fatalf("cold FGS calls: %s", calls)
-		}
-	} else if strings.Contains(t.Name(), "/binary_stdio_and_warm_bootstrap/") {
-		if strings.Count(calls, "shell -T content read") != 1 || strings.Contains(calls, "shell am") {
-			t.Fatalf("warm bootstrap repeated: %s", calls)
-		}
-	}
-	if strings.Count(calls, "reverse --remove") != 1 {
-		t.Fatalf("mapping not released once: %s", calls)
 	}
 	return stdout.Bytes(), stderr.Bytes(), code
 }

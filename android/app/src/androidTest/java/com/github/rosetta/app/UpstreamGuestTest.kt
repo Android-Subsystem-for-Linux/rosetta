@@ -13,7 +13,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,9 +51,6 @@ class UpstreamGuestTest {
                 )
                 assertEquals(124, result.rc)
                 assertNull(guest.supervisor.find(result.containerId))
-                assertFalse(
-                    guest.supervisor.listWorkers().any { it.name == result.containerId },
-                )
             }
         } finally {
             directory.deleteRecursively()

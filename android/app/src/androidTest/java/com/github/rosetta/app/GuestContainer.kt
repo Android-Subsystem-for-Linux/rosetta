@@ -30,13 +30,6 @@ internal class GuestContainer private constructor(
             }
         }
 
-        /** The live container named id, or null. */
-        fun find(supervisor: ISupervisor, id: String): GuestContainer? {
-            val named = supervisor.find(id) ?: return null
-            val endpoint = named.endpoint ?: return null
-            return GuestContainer(supervisor, id, named.info.id, ISentry.Stub.asInterface(endpoint))
-        }
-
         /** The names of the runsc-style containers, live or dead. */
         fun names(supervisor: ISupervisor): List<String> = supervisor.listWorkers()
             .filter { it.role == SentryRole.Factory().key && it.parent == null }

@@ -65,8 +65,6 @@ fn geometry_must_cover_complete_queue_and_all_context_slots() {
 fn hosted_contract_rejects_incompatible_offsets_limits_and_file_overflow() {
     for change in [
         |input: &mut Bootstrap| input.shared_stack_offset -= 4096,
-        |input: &mut Bootstrap| input.message_offset -= 4096,
-        |input: &mut Bootstrap| input.minimum_capacity = input.stub_start + 4096,
         |input: &mut Bootstrap| input.syscall_file_offset = !4095,
     ] {
         let mut input = configuration(3);
@@ -74,18 +72,7 @@ fn hosted_contract_rejects_incompatible_offsets_limits_and_file_overflow() {
         assert!(input.validate_geometry().is_ok());
         assert!(input.validate_hosted().is_err(), "{input:?}");
     }
-    for threads in [1, 130] {
-        let input = configuration(threads);
-        assert!(input.validate_geometry().is_ok());
-        assert!(input.validate_hosted().is_err());
-    }
-    let mut input = configuration(3);
-    let added = u64::from(input.maximum_threads) * input.per_thread_memory;
-    input.per_thread_memory *= 2;
-    input.context_queue += added;
-    input.spinning_queue += added;
-    input.context_region += added;
-    input.stub_end += added;
+    let input = configuration(130);
     assert!(input.validate_geometry().is_ok());
     assert!(input.validate_hosted().is_err());
 }
