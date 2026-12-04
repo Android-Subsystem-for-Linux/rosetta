@@ -1,31 +1,13 @@
 """Bzlmod extension mounting read-only 3rdparty submodules and arcane offline dependency caches."""
 
-_PNPM_12_22_0 = {
-    "darwin-arm64": (
-        "https://registry.npmjs.org/@pnpm/exe.darwin-arm64/-/exe.darwin-arm64-12.22.0.tgz",
-        "sha512-CU0m1tFFVW2QD2PDVTsdejYGoPzhMq04l/MnwhpCuM2iBXkMXqV52kH24U5A2SYULV4Y/TTYsKL5InKZblVNvw==",
-    ),
-    "darwin-x64": (
-        "https://registry.npmjs.org/@pnpm/exe.darwin-x64/-/exe.darwin-x64-12.22.0.tgz",
-        "sha512-XjVoliuAZjcyQJVymR+n3xmkw3SBME3Sg7wjKBTNbOaTGe3RLIkXt8D9YXOoSnET8gyhQrY8fwThFT+Ki6IVNw==",
-    ),
-    "linux-arm64": (
-        "https://registry.npmjs.org/@pnpm/exe.linux-arm64/-/exe.linux-arm64-12.22.0.tgz",
-        "sha512-1MZ3GfFCFckquAJP6WZ985Lrd5MP5YNA7vPZH79W+1QVzwl55fVMdsAOczdGnFeU4jqMwERnk129/1g9zYxhDw==",
-    ),
-    "linux-x64": (
-        "https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.22.0.tgz",
-        "sha512-iBAZAYCYoow6g0aObKmprKkIBGO72mK4KFfqIrY7jIdHRkAbN67tcN0zgaPE39UAEdMcrkLhLwEml+VMxf8h8Q==",
-    ),
-    "win32-arm64": (
-        "https://registry.npmjs.org/@pnpm/exe.win32-arm64/-/exe.win32-arm64-12.22.0.tgz",
-        "sha512-eMJWsyECSWxhGDQwPokhES8dJX0dsu7E0tUfhxAaUnFxX7oBKKNS7kBY9yY75sNq4CmMNLjhOtBwrVjd3bQ1Hg==",
-    ),
-    "win32-x64": (
-        "https://registry.npmjs.org/@pnpm/exe.win32-x64/-/exe.win32-x64-12.22.0.tgz",
-        "sha512-d0D0GIiDkdiUiENlz3sMOR3arSsApaXtBZl2+rDwbwtQJ5IIBopf4KVTSZDPr09yl2NUVglCS5roveGKpYCWOg==",
-    ),
-}
+_PNPM_PLATFORMS = (
+    "darwin-arm64",
+    "darwin-x64",
+    "linux-arm64",
+    "linux-x64",
+    "win32-arm64",
+    "win32-x64",
+)
 
 def _host_pnpm_key(rctx):
     os_name = rctx.os.name.lower()
@@ -165,7 +147,9 @@ def _arcane_pnpm_store_impl(rctx):
         fail("python3 is required to pack arcane offline pnpm store")
 
     key = _host_pnpm_key(rctx)
-    url, integrity = _PNPM_12_22_0[key]
+    version = rctx.attr.pnpm_version
+    url = "https://registry.npmjs.org/@pnpm/exe.{p}/-/exe.{p}-{v}.tgz".format(p = key, v = version)
+    integrity = rctx.attr.pnpm_integrities[key]
     rctx.download_and_extract(
         url = url,
         integrity = integrity,
@@ -235,6 +219,8 @@ alias(
 _arcane_pnpm_store_repo = repository_rule(
     implementation = _arcane_pnpm_store_impl,
     attrs = {
+        "pnpm_version": attr.string(mandatory = True),
+        "pnpm_integrities": attr.string_dict(mandatory = True),
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
     },
 )
@@ -270,7 +256,8 @@ def _arcane_go_modcache_impl(rctx):
     rctx.file("_gocache/.keep", "", executable = False)
 
     host_proxy = rctx.os.environ.get("GOPROXY", "")
-    goproxy = (host_proxy + ",https://proxy.golang.org,direct") if host_proxy else "https://proxy.golang.org,direct"
+    # Use '|' so transient mirror errors (EOF/5xx/timeout) fall back to proxy.golang.org.
+    goproxy = (host_proxy + "|https://proxy.golang.org,direct") if host_proxy else "https://proxy.golang.org,direct"
     go_env = {
         "GOROOT": str(go_root),
         "GOPATH": str(gopath_dir),
@@ -508,15 +495,49 @@ _box64_repo = repository_rule(
     },
 )
 
+def _read_arcane_pnpm_version(mctx):
+    ws_root = mctx.path(Label("//:MODULE.bazel")).dirname
+    pkg_json = json.decode(mctx.read(ws_root.get_child("3rdparty/arcane/package.json")))
+    pm = pkg_json.get("packageManager", "")
+    if not pm.startswith("pnpm@"):
+        fail("3rdparty/arcane/package.json must declare packageManager 'pnpm@<version>', got: " + pm)
+    return pm[len("pnpm@"):].split("+")[0]
+
+def _fetch_pnpm_integrities(mctx, version):
+    integrities = {}
+    for platform in _PNPM_PLATFORMS:
+        url = "https://registry.npmjs.org/@pnpm/exe.{p}/{v}".format(p = platform, v = version)
+        out = "_pnpm_exe_{p}.json".format(p = platform)
+        mctx.download(url = url, output = out)
+        meta = json.decode(mctx.read(out))
+        integrity = meta.get("dist", {}).get("integrity")
+        if not integrity:
+            fail("Missing dist.integrity in " + url)
+        integrities[platform] = integrity
+    return integrities
+
 def _submodules_ext_impl(mctx):
+    pnpm_version = _read_arcane_pnpm_version(mctx)
+    fact_key = "pnpm:" + pnpm_version
+    pnpm_integrities = mctx.facts.get(fact_key)
+    if not pnpm_integrities:
+        pnpm_integrities = _fetch_pnpm_integrities(mctx, pnpm_version)
+
     _gvisor_sandbox_options_repo(name = "gvisor_sandbox_options")
     _arcane_src_repo(name = "arcane_src")
-    _arcane_pnpm_store_repo(name = "arcane_pnpm_store")
+    _arcane_pnpm_store_repo(
+        name = "arcane_pnpm_store",
+        pnpm_version = pnpm_version,
+        pnpm_integrities = pnpm_integrities,
+    )
     _arcane_go_modcache_repo(name = "arcane_go_modcache")
     _gfxstream_repo(name = "gfxstream")
     _mobileglues_repo(name = "mobileglues_src")
     _box64_repo(name = "box64_src")
-    return mctx.extension_metadata(reproducible = True)
+    return mctx.extension_metadata(
+        reproducible = True,
+        facts = {fact_key: pnpm_integrities},
+    )
 
 submodules = module_extension(
     implementation = _submodules_ext_impl,

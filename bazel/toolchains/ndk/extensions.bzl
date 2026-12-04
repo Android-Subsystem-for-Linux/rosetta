@@ -103,17 +103,17 @@ def _ndk_tools_repo_impl(rctx):
         fail("cmakeVersion missing from gradle.properties")
 
     sdk_dir = _resolve_sdk_dir(rctx, ws_root)
-    ndk_root = rctx.path(_resolve_ndk_dir(rctx, sdk_dir, ndk_version))
+    ndk_root = rctx.path(_resolve_ndk_dir(rctx, sdk_dir, ndk_version)).realpath
     prebuilt_parent = ndk_root.get_child("toolchains/llvm/prebuilt")
     prebuilt = None
     for e in prebuilt_parent.readdir():
         if e.is_dir:
-            prebuilt = e
+            prebuilt = e.realpath
             break
     if not prebuilt:
         fail("Android NDK missing toolchains/llvm/prebuilt directory under {}".format(ndk_root))
 
-    sdk_cmake_bin = rctx.path(_resolve_sdk_cmake_bin(rctx, sdk_dir, str(ndk_root), cmake_version))
+    sdk_cmake_bin = rctx.path(_resolve_sdk_cmake_bin(rctx, sdk_dir, str(ndk_root), cmake_version)).realpath
 
     rctx.symlink(prebuilt, "prebuilt")
     rctx.symlink(ndk_root, "ndk")

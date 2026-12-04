@@ -7,7 +7,7 @@ Serves all Android and Linux cross-compilation targets with zero standalone LLVM
 - `x86_64_linux_gnu`    (x86_64-unknown-linux-gnu + Debian glibc 2.44)
 """
 
-load("@bazel_tools//tools/build_defs/cc:action_names.bzl", "ACTION_NAMES")
+load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load(
     "@rules_cc//cc:cc_toolchain_config_lib.bzl",
     "feature",
@@ -15,6 +15,8 @@ load(
     "flag_set",
     "tool_path",
 )
+load("@rules_cc//cc:defs.bzl", "CcToolchainConfigInfo")
+load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 
 ALL_C_COMPILE_ACTIONS = [
     ACTION_NAMES.c_compile,

@@ -49,6 +49,7 @@ exports_files([
     "oci_image.py",
     "platform_transition.bzl",
     "protoc.bzl",
+    "remote_deps.bzl",
     "run_buf_go.py",
     "stage_bundle.py",
     "submodules.bzl",

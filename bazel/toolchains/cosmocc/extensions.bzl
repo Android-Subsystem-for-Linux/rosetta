@@ -170,23 +170,32 @@ _cosmocc_repo = repository_rule(
 )
 
 def _cosmocc_ext_impl(mctx):
+    facts = {}
     for mod in mctx.modules:
         if not mod.is_root:
             continue
         for tag in mod.tags.toolchain:
+            url = "https://github.com/jart/cosmopolitan/releases/download/{v}/cosmocc-{v}.zip".format(
+                v = tag.version,
+            )
+            sha256 = mctx.facts.get(url)
+            if not sha256:
+                res = mctx.download(url = url, output = "_cosmocc_{}.zip".format(tag.version))
+                sha256 = res.sha256
+            facts[url] = sha256
             _cosmocc_repo(
                 name = tag.name,
-                url = tag.url,
-                sha256 = tag.sha256,
+                url = url,
+                sha256 = sha256,
             )
+    return mctx.extension_metadata(reproducible = True, facts = facts)
 
 cosmocc = module_extension(
     implementation = _cosmocc_ext_impl,
     tag_classes = {
         "toolchain": tag_class(attrs = {
             "name": attr.string(default = "cosmocc"),
-            "url": attr.string(mandatory = True),
-            "sha256": attr.string(mandatory = True),
+            "version": attr.string(mandatory = True),
         }),
     },
 )

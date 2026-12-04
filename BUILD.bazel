@@ -5,6 +5,7 @@ exports_files([
     "MODULE.bazel.lock",
     "Cargo.toml",
     "Cargo.lock",
+    "go.work",
     "LICENSE",
     ".clang-format",
     ".golangci.yml",

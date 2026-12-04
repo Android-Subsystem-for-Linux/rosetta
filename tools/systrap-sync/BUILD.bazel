@@ -2,6 +2,8 @@ load("@io_bazel_rules_go//go:def.bzl", "go_binary")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["go.mod"])
+
 go_binary(
     name = "systrap-sync",
     srcs = ["main.go"],

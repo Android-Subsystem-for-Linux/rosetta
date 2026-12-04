@@ -1,6 +1,6 @@
 """Bazel cc_toolchain_config for Cosmopolitan Libc (cosmocc) x86_64 and aarch64."""
 
-load("@bazel_tools//tools/build_defs/cc:action_names.bzl", "ACTION_NAMES")
+load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load(
     "@rules_cc//cc:cc_toolchain_config_lib.bzl",
     "env_entry",
@@ -10,6 +10,8 @@ load(
     "flag_set",
     "tool_path",
 )
+load("@rules_cc//cc:defs.bzl", "CcToolchainConfigInfo")
+load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 
 ALL_COMPILE_ACTIONS = [
     ACTION_NAMES.c_compile,

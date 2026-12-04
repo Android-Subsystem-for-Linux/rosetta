@@ -110,16 +110,27 @@ def _members_build(exports):
     ])
     return "\n".join(lines)
 
+def _resolve_deb_sha256s(mctx, facts, urls, counter):
+    sha256s = {}
+    for name, url in urls.items():
+        digest = facts.get(url) or mctx.facts.get(url)
+        if not digest:
+            counter[0] += 1
+            res = mctx.download(url = url, output = "_deb_probe_{}.deb".format(counter[0]))
+            digest = res.sha256
+        facts[url] = digest
+        sha256s[name] = digest
+    return sha256s
+
 def _deb_sysroot_ext_impl(mctx):
+    facts = {}
+    counter = [0]
     for mod in mctx.modules:
         if not mod.is_root:
             continue
         for tag in mod.tags.sysroot:
-            urls = {}
-            sha256s = {}
-            for name, url in tag.urls.items():
-                urls[name] = url
-                sha256s[name] = tag.sha256s[name]
+            urls = dict(tag.urls)
+            sha256s = _resolve_deb_sha256s(mctx, facts, urls, counter)
             _deb_repo(
                 name = tag.name,
                 mode = "sysroot",
@@ -130,20 +141,23 @@ def _deb_sysroot_ext_impl(mctx):
                 build_file_content = _SYSROOT_BUILD,
             )
         for tag in mod.tags.members:
+            urls = dict(tag.urls)
+            sha256s = _resolve_deb_sha256s(mctx, facts, urls, counter)
             exports = list(tag.members.values())
             if tag.write_sha256sums:
                 exports.append("SHA256SUMS")
             _deb_repo(
                 name = tag.name,
                 mode = "members",
-                urls = tag.urls,
-                sha256s = tag.sha256s,
+                urls = urls,
+                sha256s = sha256s,
                 members = tag.members,
                 out_subdir = ".",
                 executable_prefixes = tag.executable_prefixes,
                 write_sha256sums = tag.write_sha256sums,
                 build_file_content = _members_build(exports),
             )
+    return mctx.extension_metadata(reproducible = True, facts = facts)
 
 deb_sysroot = module_extension(
     implementation = _deb_sysroot_ext_impl,
@@ -151,13 +165,11 @@ deb_sysroot = module_extension(
         "sysroot": tag_class(attrs = {
             "name": attr.string(mandatory = True),
             "urls": attr.string_dict(mandatory = True),
-            "sha256s": attr.string_dict(mandatory = True),
             "extra_symlinks": attr.string_dict(),
         }),
         "members": tag_class(attrs = {
             "name": attr.string(mandatory = True),
             "urls": attr.string_dict(mandatory = True),
-            "sha256s": attr.string_dict(mandatory = True),
             "members": attr.string_dict(mandatory = True),
             "executable_prefixes": attr.string_list(),
             "write_sha256sums": attr.bool(default = False),

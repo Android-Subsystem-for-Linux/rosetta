@@ -4,11 +4,11 @@
 
 **本仓库执行外部依赖单一来源铁律：同一类底层工具链或第三方原生库在整个依赖图中只允许存在一份来源，由 `//bazel/lint:no_duplicate_deps` 强制门禁。** 第三方依赖按性质分三层管理：
 
-1. **未经过 fork 的 C/C++ 库**：在根 `MODULE.bazel` 中以固定版本和 SHA-256 的 `http_archive` 拉取官方发布归档，并通过 `bazel/overlays/` 中的 Bazel 构建定义直接编译（不再使用 vcpkg、Corrosion、Meson 或 pkgconf）。
-2. **预编译工具链与客体运行库**：由 Bzlmod 扩展与 `android/gradle.properties` 固定版本与校验和（包括 Go、Rust、Node.js/pnpm、Cosmocc、Buf/protoc、Debian ARM64 sysroot、`tini` 与 Android SDK/NDK/CMake）；LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3.11 统一复用已安装的单一 Android NDK。
+1. **未经过 fork 的 C/C++ 库**：在根 `MODULE.bazel` 中以固定版本的官方发布归档声明（校验和由 Bazel 9 Bzlmod `facts` 自动锁定在 `MODULE.bazel.lock`，不手抄 SHA-256），并通过 `bazel/overlays/` 中的 Bazel 构建定义直接编译（不再使用 vcpkg、Corrosion、Meson 或 pkgconf）。
+2. **预编译工具链与客体运行库**：由 Bzlmod 扩展与 `android/gradle.properties` 固定版本（Go、Rust、Node.js/pnpm、golangci-lint、Cosmocc、Buf/protoc、Debian ARM64/x86_64 sysroot、`tini` 与 Android SDK/NDK/CMake），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`；LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3.11 统一复用已安装的单一 Android NDK。
 3. **组织 fork 与完整只读上游源码树**：留在 `3rdparty/` 子模块中，构建期只读、绝不向子模块写入任何文件。
 
-Maven（`android/gradle/libs.versions.toml`）、Go（`runtime/sentry/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock` 与 `tests/bench/a64bench/Cargo.lock`）、pnpm（`host/devtools/pnpm-lock.yaml`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
+Maven（`android/gradle/libs.versions.toml`）、Go（`go.work`、`runtime/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock` 与 `tests/bench/a64bench/Cargo.lock`）、pnpm（`host/devtools/pnpm-lock.yaml`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
 
 ## 单一来源禁令
 

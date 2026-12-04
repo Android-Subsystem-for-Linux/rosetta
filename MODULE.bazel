@@ -4,10 +4,12 @@ module(
 )
 
 # ---------------------------------------------------------------------------
-# Core Bazel & language rules (BCR, compatible with Bazel 8.4.2)
+# Core Bazel & language rules (BCR, Bazel 9.3.3)
 # Strict single-source policy:
 # - Zero standalone LLVM/Python/CMake/Ninja/Make/Vulkan-Headers/esbuild/bindgen
 #   downloads when already provided by Android NDK/SDK, submodules, or Cargo/npm.
+# - All remote archive/toolchain checksums are resolved via Bazel 9 module facts
+#   and persisted automatically in MODULE.bazel.lock (no hand-copied sha256s).
 # ---------------------------------------------------------------------------
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
@@ -34,56 +36,60 @@ bazel_dep(name = "rules_buf", version = "0.6.1")
 bazel_dep(name = "nghttp2", version = "1.71.0")
 
 # ---------------------------------------------------------------------------
-# 0. Pinned third-party source archives & CA certificates (replacing vcpkg/prebuilts)
+# 0. Version-pinned third-party source archives & CA certificates (checksums locked in MODULE.bazel.lock)
 # ---------------------------------------------------------------------------
-http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_deps")
 
-http_archive(
+remote_deps.archive(
     name = "tini",
     build_file = "//bazel/overlays:tini.BUILD.bazel",
-    sha256 = "0fd35a7030052acd9f58948d1d900fe1e432ee37103c5561554408bdac6bbf0d",
     strip_prefix = "tini-0.19.0",
-    urls = ["https://github.com/krallin/tini/archive/refs/tags/v0.19.0.tar.gz"],
+    url = "https://github.com/krallin/tini/archive/refs/tags/v0.19.0.tar.gz",
 )
 
-http_archive(
+remote_deps.archive(
     name = "quickjs_ng",
     build_file = "//bazel/overlays:quickjs-ng.BUILD.bazel",
-    sha256 = "28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd",
     strip_prefix = "quickjs-0.18.0",
-    urls = ["https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz"],
+    url = "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz",
 )
 
-http_archive(
+remote_deps.archive(
     name = "libsndfile",
     build_file = "//bazel/overlays:libsndfile.BUILD.bazel",
-    sha256 = "ffe12ef8add3eaca876f04087734e6e8e029350082f3251f565fa9da55b52121",
     strip_prefix = "libsndfile-1.2.2",
-    urls = ["https://github.com/libsndfile/libsndfile/archive/refs/tags/1.2.2.tar.gz"],
+    url = "https://github.com/libsndfile/libsndfile/archive/refs/tags/1.2.2.tar.gz",
 )
 
-http_archive(
+remote_deps.archive(
     name = "speexdsp",
     build_file = "//bazel/overlays:speexdsp.BUILD.bazel",
-    sha256 = "8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d",
     strip_prefix = "speexdsp-1.2.1",
-    urls = ["https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz"],
+    url = "https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz",
 )
 
-http_archive(
+remote_deps.archive(
     name = "pulseaudio",
     build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
-    sha256 = "ed36c8a0cdff7b57382a258d3e1a916f42500fbafd64dd3c2e258ed8f017ee90",
     strip_prefix = "pulseaudio-17.0",
-    urls = ["https://github.com/pulseaudio/pulseaudio/archive/refs/tags/v17.0.tar.gz"],
+    url = "https://github.com/pulseaudio/pulseaudio/archive/refs/tags/v17.0.tar.gz",
 )
 
-http_file(
+remote_deps.file(
     name = "mozilla_cacerts",
     downloaded_file_path = "ca-certificates.crt",
-    sha256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
-    urls = ["https://curl.se/ca/cacert-2026-12-03.pem"],
+    sha256_url = "https://curl.se/ca/cacert-2026-12-03.pem.sha256",
+    url = "https://curl.se/ca/cacert-2026-12-03.pem",
+)
+
+use_repo(
+    remote_deps,
+    "libsndfile",
+    "mozilla_cacerts",
+    "pulseaudio",
+    "quickjs_ng",
+    "speexdsp",
+    "tini",
 )
 
 # ---------------------------------------------------------------------------
@@ -114,11 +120,6 @@ deb_sysroot.members(
         "libgcc-s1-16.2.0-3.deb!usr/lib/aarch64-linux-gnu/libgcc_s.so.1": "lib/libgcc_s.so.1",
         "gcc-16-base-16.2.0-3.deb!usr/share/doc/gcc-16-base/copyright": "licenses/libgcc",
     },
-    sha256s = {
-        "libc6-2.44-2.deb": "e00a9157ce5b3dce34f1b907d013245b55849c3d0918db7ec6002d4f06fb4bba",
-        "libgcc-s1-16.2.0-3.deb": "0b64848c56954c919709a045dc77972d5787922e3585795bfe2fcb1009647bad",
-        "gcc-16-base-16.2.0-3.deb": "c9c21cce3ac88d1e8bcf1b990c9589cb6ed7cf4cfb84d6eb7efd35a79896251a",
-    },
     urls = {
         "libc6-2.44-2.deb": _DEBIAN_2026 + "/g/glibc/libc6_2.44-2_arm64.deb",
         "libgcc-s1-16.2.0-3.deb": _DEBIAN_2026 + "/g/gcc-16/libgcc-s1_16.2.0-3_arm64.deb",
@@ -135,9 +136,6 @@ deb_sysroot.members(
         "busybox-static-1.37.0-6+b9.deb!usr/bin/busybox": "busybox-aarch64",
         "busybox-static-1.37.0-6+b9.deb!usr/share/doc/busybox-static/copyright": "licenses/busybox",
     },
-    sha256s = {
-        "busybox-static-1.37.0-6+b9.deb": "c833be48abfa16bc19c4966ec93e289ff1ce5d2f1476cad3a57bd105378cd15c",
-    },
     urls = {
         "busybox-static-1.37.0-6+b9.deb": _DEBIAN_2026 + "/b/busybox/busybox-static_1.37.0-6%2Bb9_arm64.deb",
     },
@@ -146,29 +144,6 @@ deb_sysroot.members(
 # Linux ARM64 glibc 2.37 + libc++ 18 + wlroots 0.17.1 cross-compilation sysroot
 deb_sysroot.sysroot(
     name = "winsys_guest_sysroot",
-    sha256s = {
-        "libc6-2.37-17.deb": "ca638fc30b790f17f6ee7c4930021f599305884f245c534d9a7832caebf66d67",
-        "libc6-dev-2.37-17.deb": "baaae94474b4ff381be6d9d64d54d9bd1dae99d8f1b352149bb2d6d108fa747d",
-        "linux-libc-dev-6.1.82-1.deb": "ad584fd057d7da140279a564dfed29733f54204c91d00cc9876fe556e2a89591",
-        "libgcc-s1-14-20240330-1.deb": "369cc26aba4485be7e0b0e20a1484a4ecb88a29b3c22e2940afb4b74efd465be",
-        "libgcc-13-dev-13.2.0-23.deb": "38b59f3210f287489aaafc951a7a35e00c193b91514aa94d2b26cc12f7cd8cab",
-        "libc++1-18-18.1.3-1.deb": "970cbe031bc5f1312247069da0f2fbecb67873219100cc8e95e5eba100be0a1b",
-        "libc++-18-dev-18.1.3-1.deb": "1992c3b99dfbaeca909cc4e7ea998241d4950742f5ebb5738474053859441bbf",
-        "libc++abi1-18-18.1.3-1.deb": "8498b93087f4fff45b67cbe38b402311777dde62ff719368ada80c50f306c0a6",
-        "libc++abi-18-dev-18.1.3-1.deb": "96882818431a0f2187c3c9b1012deda3e6d922820d6e262f1d07f8bd91ce021b",
-        "libunwind-18-18.1.3-1.deb": "b0e34271cf3503af66038aaa735b541b99c82490c7605dbcde7ca0a73a0aa5f3",
-        "libunwind-18-dev-18.1.3-1.deb": "d7c347fc5a6e3bcb8cb66763307bbd877e06b6790aea2a8673fd679c2197e1de",
-        "libwlroots-dev-0.17.1-2.1.deb": "f4fed52b620d7b9dc666a0bfc1995b80405cc42821ac15b17e25ae7779f2bf9b",
-        "libwlroots12t64-0.17.1-2.1.deb": "a7882b6e2f2ea85cc7f37592f0b03d7dac693e7c970708b018c08ba1c270652b",
-        "libwayland-dev-1.22.0-2.1+b1.deb": "be91333410d2c8cb6418a58c845cdaf3c68ad1827cfbb8f62bfdeee259c7a643",
-        "libwayland-server0-1.22.0-2.1+b1.deb": "742a799dd60f94764ed7c283122bb8d59949fb12ed385d695dd6eb8348a6417b",
-        "libpixman-1-dev-0.42.2-1+b1.deb": "aea7508d4cb9292137ceeeaae8b789fdc6b60e0eae2ad292a1830374bc09d6d7",
-        "libpixman-1-0-0.42.2-1+b1.deb": "478e58054a0102906a6dab3d54728b2d7c59237b46cb9d9d45ab4db5cdd95ae7",
-        "libxkbcommon-dev-1.6.0-1.deb": "e235c2937d75f4623bbdfabb4ab7b82c879afab9846f95b374ab9d56b37e464b",
-        "libxkbcommon0-1.6.0-1.deb": "c6b781c32216295b062951110cb8dc2d456ecea44d6c8b4dfc9380b67be33b40",
-        "libdrm-dev-2.4.120-2.deb": "ed0af848cb587e5a97959c7cbcb27ec4faf543521ae88312a3ec33c009283f67",
-        "libdrm2-2.4.120-2.deb": "27abc465e1469b9c8e70bc6a8f02969027ef54dc020aa9d7d238c1346e32bb86",
-    },
     urls = {
         "libc6-2.37-17.deb": _DEBIAN_2024 + "/g/glibc/libc6_2.37-17_arm64.deb",
         "libc6-dev-2.37-17.deb": _DEBIAN_2024 + "/g/glibc/libc6-dev_2.37-17_arm64.deb",
@@ -200,12 +175,6 @@ deb_sysroot.sysroot(
     extra_symlinks = {
         "usr/include/aarch64-linux-musl/asm": "../aarch64-linux-gnu/asm",
     },
-    sha256s = {
-        "musl-1.2.6-1-arm64.deb": "979b5000df1c8e35a6048eaedbadf1e57b7eb231b9ed395690ec46e19283e1eb",
-        "musl-dev-1.2.6-1-arm64.deb": "899296d0ec8fe7ce838ab3d56f63734fee79d9c86e134cb730400d33387f4437",
-        "linux-libc-dev-6.1.82-1.deb": "ad584fd057d7da140279a564dfed29733f54204c91d00cc9876fe556e2a89591",
-        "libgcc-13-dev-13.2.0-23.deb": "38b59f3210f287489aaafc951a7a35e00c193b91514aa94d2b26cc12f7cd8cab",
-    },
     urls = {
         "musl-1.2.6-1-arm64.deb": _DEBIAN_2026 + "/m/musl/musl_1.2.6-1_arm64.deb",
         "musl-dev-1.2.6-1-arm64.deb": _DEBIAN_2026 + "/m/musl/musl-dev_1.2.6-1_arm64.deb",
@@ -217,13 +186,6 @@ deb_sysroot.sysroot(
 # Linux x86_64 glibc 2.44 sysroot (upgraded x64 benchmarks & guest tests; replaces Zig)
 deb_sysroot.sysroot(
     name = "x86_64_guest_sysroot",
-    sha256s = {
-        "libc6-2.44-2-amd64.deb": "dbffc3f1e1343923bf14baa1c8434811644f3b676d2ccf7a97dfa5a04c2a2ec7",
-        "libc6-dev-2.44-2-amd64.deb": "efbd32d960483a6ec17bc7636b0d2fff056de49dc1d89288c8efce976c2bed0a",
-        "libgcc-s1-16.2.0-3-amd64.deb": "e716dc8baad27e884c45ff83a76955047a7a9e33a80e94f9459ee996ebb800b0",
-        "libgcc-16-dev-16.2.0-3-amd64.deb": "5c35cbcc5730401d8d427bec286b0515ae5aba496587cfd87e4bd7199c3e9062",
-        "linux-libc-dev-6.1.82-1-amd64.deb": "6be13dc363fc1d574304eb90af55700782df27b579623371b2c5b0f78bd9440c",
-    },
     urls = {
         "libc6-2.44-2-amd64.deb": _DEBIAN_2026 + "/g/glibc/libc6_2.44-2_amd64.deb",
         "libc6-dev-2.44-2-amd64.deb": _DEBIAN_2026 + "/g/glibc/libc6-dev_2.44-2_amd64.deb",
@@ -262,8 +224,7 @@ register_toolchains(
 cosmocc = use_extension("//bazel/toolchains/cosmocc:extensions.bzl", "cosmocc")
 cosmocc.toolchain(
     name = "cosmocc",
-    sha256 = "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44",
-    url = "https://github.com/jart/cosmopolitan/releases/download/4.0.2/cosmocc-4.0.2.zip",
+    version = "4.0.2",
 )
 use_repo(cosmocc, "cosmocc")
 register_toolchains(
@@ -272,25 +233,17 @@ register_toolchains(
 )
 
 # ---------------------------------------------------------------------------
-# 3. Go 1.27.4 hermetic SDK (pinned 6-platform SHA-256)
+# 3. Go 1.27.4 hermetic SDK (digests locked automatically in MODULE.bazel.lock)
 # ---------------------------------------------------------------------------
 go_sdk = use_extension("@io_bazel_rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.download(
     name = "go_sdk",
-    sdks = {
-        "darwin_arm64": ("go1.27.4.darwin-arm64.tar.gz", "91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4"),
-        "darwin_amd64": ("go1.27.4.darwin-amd64.tar.gz", "2b799377704ef12db39bd254995d5c348c9cc8d86562ca817724390e56c38f43"),
-        "linux_amd64": ("go1.27.4.linux-amd64.tar.gz", "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"),
-        "linux_arm64": ("go1.27.4.linux-arm64.tar.gz", "3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92"),
-        "windows_amd64": ("go1.27.4.windows-amd64.zip", "178ab98950ac69ab25069307dc6ade79f3816e414cce95b4da166a115cde1e7e"),
-        "windows_arm64": ("go1.27.4.windows-arm64.zip", "9e7a72565792b8ab370b37ac9ac109799237abacb39ff2f541c438b963c0cc64"),
-    },
     version = "1.27.4",
 )
 use_repo(go_sdk, "go_sdk")
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
-go_deps.from_file(go_mod = "//runtime/sentry:go.mod")
+go_deps.from_file(go_work = "//:go.work")
 go_deps.gazelle_default_attributes(
     directives = [
         "gazelle:proto disable_global",
@@ -309,21 +262,6 @@ go_deps.gazelle_override(
         "gazelle:exclude vendor",
     ],
     path = "github.com/moby/buildkit",
-)
-go_deps.module(
-    path = "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
-    sum = "h1:rgSNvqscFZ1JgV/4wH5GOsZFSFkR2Eua9As3KIr2LlM=",
-    version = "v1.6.2",
-)
-go_deps.module(
-    path = "github.com/prometheus/common",
-    sum = "h1:NGIOmVi8jrgiiPQgXxD6rP0FfxFsuZxnMQkel0qBy/g=",
-    version = "v0.73.0",
-)
-go_deps.module(
-    path = "go.starlark.net",
-    sum = "h1:wmJ4xTYwnBup3nwA+3OtmpaCwd90YXVyyCHZQoiD0+0=",
-    version = "v0.0.0-20261021141710-4f4267fb140d",
 )
 go_deps.module_override(
     path = "golang.org/x/mobile",
@@ -384,6 +322,7 @@ use_repo(
 )
 
 golangci = use_extension("//bazel/toolchains/golangci:extensions.bzl", "golangci")
+golangci.toolchain(version = "2.15.0")
 use_repo(golangci, "golangci_lint")
 
 # ---------------------------------------------------------------------------
@@ -453,18 +392,10 @@ a64bench_crate.from_cargo(
 use_repo(a64bench_crate, "a64bench_crates")
 
 # ---------------------------------------------------------------------------
-# 5. Single Node.js 26.14.0 hermetic toolchain (shared by devtools & arcane)
+# 5. Single Node.js 26.14.0 hermetic toolchain (digests locked in MODULE.bazel.lock)
 # ---------------------------------------------------------------------------
 node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
 node.toolchain(
-    node_repositories = {
-        "26.14.0-darwin_arm64": ("node-v26.14.0-darwin-arm64.tar.xz", "node-v26.14.0-darwin-arm64", "57b68150e469154b550b3c7cc37311c53daeeb8517641d601e40c53e4c8ce26a"),
-        "26.14.0-darwin_amd64": ("node-v26.14.0-darwin-x64.tar.xz", "node-v26.14.0-darwin-x64", "01aaf60d9c3b1c31f455775aa9d5412505b1de6298e50ce1d5d9adb3f2076b1a"),
-        "26.14.0-linux_amd64": ("node-v26.14.0-linux-x64.tar.xz", "node-v26.14.0-linux-x64", "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1"),
-        "26.14.0-linux_arm64": ("node-v26.14.0-linux-arm64.tar.xz", "node-v26.14.0-linux-arm64", "99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b"),
-        "26.14.0-windows_amd64": ("node-v26.14.0-win-x64.zip", "node-v26.14.0-win-x64", "3a86e25cddbf8d669289f1130c59ba6b0d4a0f4726a5a1d85f26ea50806920c"),
-        "26.14.0-windows_arm64": ("node-v26.14.0-win-arm64.zip", "node-v26.14.0-win-arm64", "0ac064b041fe012ca8f95ee97f021f1d9538bb01b891d069a26a1874d1a17c20"),
-    },
     node_version = "26.14.0",
 )
 use_repo(node, "nodejs_toolchains")
