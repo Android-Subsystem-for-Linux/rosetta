@@ -20,7 +20,7 @@ enum BlendMode {
   BLEND_MODE_PREMULTIPLIED = 2;
 }
 
-// Envelope sent from guest compositor (wlroots-rosetta) to host DisplayRole
+// Envelope sent from guest compositor (wlroots-asl) to host DisplayRole
 // over the control SEQPACKET Unix domain socket.
 message GuestMessage {
   oneof payload {

@@ -103,14 +103,14 @@ impl Sink {
             };
             pa_channel_map_init_stereo(&raw mut (*core).default_channel_map);
             pa_sink_new_data_init(data);
-            (*data).driver = c"rosetta-oboe".as_ptr();
-            pa_sink_new_data_set_name(data, c"android_output".as_ptr());
+            (*data).driver = c"asl-oboe".as_ptr();
+            pa_sink_new_data_set_name(data, c"asl_output".as_ptr());
             pa_sink_new_data_set_sample_spec(data, &raw const (*core).default_sample_spec);
             pa_sink_new_data_set_channel_map(data, &raw const (*core).default_channel_map);
             pa_proplist_sets(
                 (*data).proplist,
                 c"device.description".as_ptr(),
-                c"Android audio output".as_ptr(),
+                c"ASL Audio".as_ptr(),
             );
             let sink = pa_sink_new(
                 core,

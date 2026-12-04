@@ -70,7 +70,7 @@ echo playback-drained`
 		t.Fatal(err)
 	}
 	output, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "Default Sink: android_output") ||
+	if err != nil || !strings.Contains(string(output), "Default Sink: asl_output") ||
 		!strings.Contains(string(output), "playback-drained") {
 		t.Fatalf("guest PulseAudio playback: %v\n%s", err, output)
 	}

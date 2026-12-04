@@ -2,7 +2,7 @@
 
 ## 纯 Wayland 零拷贝桌面路径（Adreno 619）
 
-在真机 22101317C（Qualcomm Adreno 619，Android 14，debug APK，多核运行完整 Ubuntu 24.04 ARM64 `labwc` + `waybar` + `swaybg` + `mako` 桌面容器）上，通过未分叉 `gfxstream` Kumquat + `zwp_rosetta_gfxstream_v1` 零拷贝提交，`1280×720` 窗口化 `glmark2` 无节流（`--swap-mode=immediate`，无 Android SurfaceFlinger 上屏等待）实测 **318～372 FPS（2.69～3.15 ms/帧）**，相对同容器软件 `llvmpipe`（1 FPS / 3592 ms/帧）提升超 350 倍；`labwc` 合成器自身不加载客体 GLES。
+在真机 22101317C（Qualcomm Adreno 619，Android 14，debug APK，多核运行完整 Ubuntu 24.04 ARM64 `labwc` + `waybar` + `swaybg` + `mako` 桌面容器）上，通过未分叉 `gfxstream` Kumquat + `zwp_asl_gfxstream_v1` 零拷贝提交，`1280×720` 窗口化 `glmark2` 无节流（`--swap-mode=immediate`，无 Android SurfaceFlinger 上屏等待）实测 **318～372 FPS（2.69～3.15 ms/帧）**，相对同容器软件 `llvmpipe`（1 FPS / 3592 ms/帧）提升超 350 倍；`labwc` 合成器自身不加载客体 GLES。
 
 | 设备、源码、产物 | 方法 |
 | --- | --- |

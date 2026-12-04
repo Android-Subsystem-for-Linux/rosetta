@@ -58,6 +58,7 @@
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
 - 审查与验收核对模块边界、标准路径和设计意图；性能收益与测试通过不豁免 App 耦合或专用捷径。
+- **客体与宿主命名边界**：`asl`（Android Subsystem for Linux）与 `rosetta` 一体两面。凡 guest 内可见的全部表面——包括挂载路径（`/mnt/asl/`）、客体脚本/二进制与共享库名（`asl-desktop-session`、`libwlroots-asl.so`）、注入给客体的环境变量与后端名（`ASL_DISPLAY_SOCK_DIR`、`ASL_GRAPHICS_LIB`、`WLR_BACKENDS=asl`、`WLR_RENDERER=asl`）、Wayland 协议/输出/输入设备名（`zwp_asl_gfxstream_v1`、`ASL-1`、`asl-*`）、PulseAudio/PipeWire 节点与驱动名（`asl_output`、`asl-oboe`、`ASL Audio`）、客体临时目录、配置文件、客体侧许可证文件名与客体 stderr 日志前缀——统一只使用 `asl` / `ASL`，禁止出现 `rosetta`；面向 App 用户、宿主机 CLI（`docker --context rosetta`）、宿主机/Docker 标签与 OCI 注解（`dev.rosetta.*`）以及宿主模块与原生库统一使用 `Rosetta` / `rosetta`，不向 App 用户暴露 `asl`。见[总体架构](docs/architecture/overview.md#设计原则)。
 
 ### 安全与性能
 

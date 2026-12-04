@@ -22,18 +22,18 @@ pub(crate) struct SyncStatic<T>(pub(crate) T);
 // SAFETY: wrapped values are immutable static vtables with `'static` C string pointers.
 unsafe impl<T> Sync for SyncStatic<T> {}
 
-pub(crate) const ROSETTA_PROTOCOL_VERSION: u32 = 1;
-pub(crate) const ROSETTA_MAX_COMPOSE_LAYERS: usize = 256;
-pub(crate) const ROSETTA_DEFAULT_SOCK_DIR: &str = "/mnt/asl/display/sock";
+pub(crate) const ASL_PROTOCOL_VERSION: u32 = 1;
+pub(crate) const ASL_MAX_COMPOSE_LAYERS: usize = 256;
+pub(crate) const ASL_DEFAULT_SOCK_DIR: &str = "/mnt/asl/display/sock";
 
-pub(crate) const ROSETTA_TRANSFORM_NONE: u32 = 0;
-pub(crate) const ROSETTA_TRANSFORM_FLIP_H: u32 = 1;
-pub(crate) const ROSETTA_TRANSFORM_FLIP_V: u32 = 2;
-pub(crate) const ROSETTA_TRANSFORM_ROT_180: u32 = 3;
-pub(crate) const ROSETTA_TRANSFORM_ROT_90: u32 = 4;
-pub(crate) const ROSETTA_TRANSFORM_FLIP_H_ROT_90: u32 = 5;
-pub(crate) const ROSETTA_TRANSFORM_FLIP_V_ROT_90: u32 = 6;
-pub(crate) const ROSETTA_TRANSFORM_ROT_270: u32 = 7;
+pub(crate) const ASL_TRANSFORM_NONE: u32 = 0;
+pub(crate) const ASL_TRANSFORM_FLIP_H: u32 = 1;
+pub(crate) const ASL_TRANSFORM_FLIP_V: u32 = 2;
+pub(crate) const ASL_TRANSFORM_ROT_180: u32 = 3;
+pub(crate) const ASL_TRANSFORM_ROT_90: u32 = 4;
+pub(crate) const ASL_TRANSFORM_FLIP_H_ROT_90: u32 = 5;
+pub(crate) const ASL_TRANSFORM_FLIP_V_ROT_90: u32 = 6;
+pub(crate) const ASL_TRANSFORM_ROT_270: u32 = 7;
 
 pub(crate) const fn drm_fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
     (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
@@ -86,8 +86,8 @@ pub(crate) fn fbox_empty(b: &wlr_fbox) -> bool {
 }
 
 pub(crate) fn sock_dir() -> String {
-    std::env::var("ROSETTA_DISPLAY_SOCK_DIR")
+    std::env::var("ASL_DISPLAY_SOCK_DIR")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| ROSETTA_DEFAULT_SOCK_DIR.to_owned())
+        .unwrap_or_else(|| ASL_DEFAULT_SOCK_DIR.to_owned())
 }

@@ -150,7 +150,7 @@ const (
 	guestPulseServerEnv        = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
 	displayAnnotation          = "dev.rosetta.display"
 	guestDisplaySockMount      = "/mnt/asl/display/sock"
-	guestDisplaySockDirEnv     = "ROSETTA_DISPLAY_SOCK_DIR=/mnt/asl/display/sock"
+	guestDisplaySockDirEnv     = "ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock"
 	guestVirtgpuKumquatEnv     = "VIRTGPU_KUMQUAT=1"
 	guestGfxstreamTransportEnv = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
 )
@@ -280,7 +280,7 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	}
 	if spec.Process != nil {
 		for _, pair := range [][2]string{
-			{"ROSETTA_DISPLAY_SOCK_DIR", guestDisplaySockDirEnv},
+			{"ASL_DISPLAY_SOCK_DIR", guestDisplaySockDirEnv},
 			{"VIRTGPU_KUMQUAT", guestVirtgpuKumquatEnv},
 			{"GFXSTREAM_TRANSPORT", guestGfxstreamTransportEnv},
 		} {

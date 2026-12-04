@@ -72,9 +72,9 @@ linux_guest_cxx_so(
 )
 
 linux_guest_opt_artifact(
-    name = "wlroots_rosetta_so",
-    out = "libwlroots-rosetta.so",
-    src = "//guest/graphics/wlroots:wlroots-rosetta",
+    name = "wlroots_asl_so",
+    out = "libwlroots-asl.so",
+    src = "//guest/graphics/wlroots:wlroots-asl",
 )
 
 # 4. Complete displaysys Android assets tree (mnt/{display,graphics})
@@ -82,7 +82,7 @@ graphics_assets_bundle(
     name = "assets_tree",
     config_json = ":config.json",
     licenses = {
-        "//:LICENSE": "Rosetta-GPL-3.0.txt",
+        "//:LICENSE": "ASL-GPL-3.0.txt",
         "@gfxstream//:LICENSE": "gfxstream-LICENSE.txt",
         "@mobileglues_src//:LICENSE": "mobileglues-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE": "SPIRV-Cross-LICENSE.txt",
@@ -104,6 +104,6 @@ graphics_assets_bundle(
         ":winsys_window_so": "libwinsys-window.so",
     },
     static_assets = glob(["assets/mnt/**"]),
-    wayland_xml = "//contracts/wayland:rosetta-gfxstream-unstable-v1.xml",
-    wlroots_rosetta = ":wlroots_rosetta_so",
+    wayland_xml = "//contracts/wayland:asl-gfxstream-unstable-v1.xml",
+    wlroots_asl = ":wlroots_asl_so",
 )

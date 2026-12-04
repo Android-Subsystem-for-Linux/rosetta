@@ -3,11 +3,11 @@
 
 use crate::{
     allocator::swapchain_buffer_from_wlr,
-    control::{HostInfo, RosettaControl, blend_mode, compose_mode},
+    control::{AslControl, HostInfo, blend_mode, compose_mode},
     gfxstream_proto::{buffer_from_wlr, wait_buffer_fence},
     proto::{BlendMode, ComposeLayer, ComposeMode},
     sys::{
-        ROSETTA_TRANSFORM_NONE, WLR_OUTPUT_PRESENT_HW_CLOCK, WLR_OUTPUT_PRESENT_HW_COMPLETION,
+        ASL_TRANSFORM_NONE, WLR_OUTPUT_PRESENT_HW_CLOCK, WLR_OUTPUT_PRESENT_HW_COMPLETION,
         WLR_OUTPUT_PRESENT_VSYNC, WLR_OUTPUT_PRESENT_ZERO_COPY,
         WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED, WLR_OUTPUT_STATE_BUFFER,
         WLR_OUTPUT_STATE_GAMMA_LUT, WLR_SWAPCHAIN_CAP, container_of, wl_display,
@@ -27,12 +27,12 @@ use std::{
     mem, ptr,
 };
 
-const ROSETTA_HEADLESS_FRAME_MS: c_int = 250;
+const ASL_HEADLESS_FRAME_MS: c_int = 250;
 
 #[repr(C)]
-pub(crate) struct RosettaOutput {
+pub(crate) struct AslOutput {
     wlr_output: wlr_output,
-    ctrl: *mut RosettaControl,
+    ctrl: *mut AslControl,
     event_loop: *mut wl_event_loop,
     headless_timer: *mut wl_event_source,
     commit_listener: wl_listener,
@@ -46,30 +46,30 @@ pub(crate) struct RosettaOutput {
     displayed_bufs: Vec<*mut wlr_buffer>,
 }
 
-static ROSETTA_OUTPUT_IMPL: wlr_output_impl = wlr_output_impl {
+static ASL_OUTPUT_IMPL: wlr_output_impl = wlr_output_impl {
     set_cursor: None,
     move_cursor: None,
-    destroy: Some(rosetta_output_impl_destroy),
-    test: Some(rosetta_output_test),
-    commit: Some(rosetta_output_commit),
+    destroy: Some(asl_output_impl_destroy),
+    test: Some(asl_output_test),
+    commit: Some(asl_output_commit),
     get_gamma_size: None,
     get_cursor_formats: None,
     get_cursor_size: None,
     get_primary_formats: None,
 };
 
-/// Creates the `ROSETTA-1` virtual output initialized from `HostHello`.
+/// Creates the `ASL-1` virtual output initialized from `HostHello`.
 ///
 /// # Safety
 /// `backend`, `display`, and `ctrl` must remain valid for the lifetime of the output.
 pub(crate) unsafe fn create_output(
     backend: *mut wlr_backend,
     display: *mut wl_display,
-    ctrl: *mut RosettaControl,
+    ctrl: *mut AslControl,
     info: &HostInfo,
-) -> *mut RosettaOutput {
+) -> *mut AslOutput {
     // SAFETY: wlroots structs are initialized immediately via `wlr_output_init`.
-    let out = Box::new(RosettaOutput {
+    let out = Box::new(AslOutput {
         wlr_output: unsafe { mem::zeroed() },
         ctrl,
         event_loop: unsafe { wl_display_get_event_loop(display) },
@@ -86,7 +86,7 @@ pub(crate) unsafe fn create_output(
     });
     let raw = Box::into_raw(out);
 
-    // SAFETY: `raw` is heap-pinned and owned by wlroots (`rosetta_output_impl_destroy` frees it).
+    // SAFETY: `raw` is heap-pinned and owned by wlroots (`asl_output_impl_destroy` frees it).
     unsafe {
         let mut state: wlr_output_state = mem::zeroed();
         wlr_output_state_init(&raw mut state);
@@ -104,7 +104,7 @@ pub(crate) unsafe fn create_output(
         wlr_output_init(
             &raw mut (*raw).wlr_output,
             backend,
-            &raw const ROSETTA_OUTPUT_IMPL,
+            &raw const ASL_OUTPUT_IMPL,
             display,
             &raw const state,
         );
@@ -120,13 +120,10 @@ pub(crate) unsafe fn create_output(
         );
         (*raw).wlr_output.current_mode = &raw mut (*raw).initial_mode;
 
-        wlr_output_set_name(&raw mut (*raw).wlr_output, c"ROSETTA-1".as_ptr());
-        wlr_output_set_description(
-            &raw mut (*raw).wlr_output,
-            c"Rosetta Android Display".as_ptr(),
-        );
-        (*raw).wlr_output.make = libc::strdup(c"Rosetta".as_ptr());
-        (*raw).wlr_output.model = libc::strdup(c"Android Display".as_ptr());
+        wlr_output_set_name(&raw mut (*raw).wlr_output, c"ASL-1".as_ptr());
+        wlr_output_set_description(&raw mut (*raw).wlr_output, c"ASL Virtual Display".as_ptr());
+        (*raw).wlr_output.make = libc::strdup(c"ASL".as_ptr());
+        (*raw).wlr_output.model = libc::strdup(c"Virtual Display".as_ptr());
 
         (*raw).commit_listener.notify = Some(handle_output_commit_reset_age);
         wl_signal_add(
@@ -139,13 +136,13 @@ pub(crate) unsafe fn create_output(
     }
 }
 
-/// Destroys a `RosettaOutput` via `wlr_output_destroy`.
+/// Destroys an `AslOutput` via `wlr_output_destroy`.
 ///
 /// # Safety
-/// `output` must be null or a live `RosettaOutput` created by `create_output`.
-pub(crate) unsafe fn destroy_output(output: *mut RosettaOutput) {
+/// `output` must be null or a live `AslOutput` created by `create_output`.
+pub(crate) unsafe fn destroy_output(output: *mut AslOutput) {
     if !output.is_null() {
-        // SAFETY: triggers `rosetta_output_impl_destroy` which frees `output`.
+        // SAFETY: triggers `asl_output_impl_destroy` which frees `output`.
         unsafe {
             wlr_output_destroy(&raw mut (*output).wlr_output);
         }
@@ -155,8 +152,8 @@ pub(crate) unsafe fn destroy_output(output: *mut RosettaOutput) {
 /// Returns the embedded `wlr_output` pointer.
 ///
 /// # Safety
-/// `output` must be a valid `RosettaOutput` pointer.
-pub(crate) unsafe fn output_wlr(output: *mut RosettaOutput) -> *mut wlr_output {
+/// `output` must be a valid `AslOutput` pointer.
+pub(crate) unsafe fn output_wlr(output: *mut AslOutput) -> *mut wlr_output {
     // SAFETY: caller guarantees `output` is valid.
     unsafe { &raw mut (*output).wlr_output }
 }
@@ -165,9 +162,9 @@ pub(crate) fn on_frame_done(data: *mut c_void, frame_seq: u64, vsync_time_ns: u6
     if data.is_null() {
         return;
     }
-    // SAFETY: `data` is the `RosettaOutput` pointer registered in `RosettaBackend`.
+    // SAFETY: `data` is the `AslOutput` pointer registered in `AslBackend`.
     unsafe {
-        let out = &mut *data.cast::<RosettaOutput>();
+        let out = &mut *data.cast::<AslOutput>();
         release_frame_buffers(&mut out.displayed_bufs);
         if out.in_flight && frame_seq >= out.inflight_seq {
             out.displayed_bufs = mem::take(&mut out.inflight_bufs);
@@ -212,9 +209,9 @@ pub(crate) fn on_configure(
     if data.is_null() || width == 0 || height == 0 {
         return;
     }
-    // SAFETY: `data` is the `RosettaOutput` pointer registered in `RosettaBackend`.
+    // SAFETY: `data` is the `AslOutput` pointer registered in `AslBackend`.
     unsafe {
-        let out = &mut *data.cast::<RosettaOutput>();
+        let out = &mut *data.cast::<AslOutput>();
         let mut state: wlr_output_state = mem::zeroed();
         wlr_output_state_init(&raw mut state);
         wlr_output_state_set_custom_mode(
@@ -239,9 +236,9 @@ pub(crate) fn on_visibility(data: *mut c_void, visible: bool) {
     if data.is_null() {
         return;
     }
-    // SAFETY: `data` is the `RosettaOutput` pointer registered in `RosettaBackend`.
+    // SAFETY: `data` is the `AslOutput` pointer registered in `AslBackend`.
     unsafe {
-        let out = &mut *data.cast::<RosettaOutput>();
+        let out = &mut *data.cast::<AslOutput>();
         let became_visible = visible && !out.visible;
         out.visible = visible;
         if visible {
@@ -274,8 +271,8 @@ unsafe fn wait_buffers_fences(bufs: &[*mut wlr_buffer]) {
     }
 }
 
-unsafe fn commit_scene_buffer(out: &mut RosettaOutput, buffer: *mut wlr_buffer) -> bool {
-    // SAFETY: `buffer` is a valid `wlr_buffer` checked by `rosetta_output_test`.
+unsafe fn commit_scene_buffer(out: &mut AslOutput, buffer: *mut wlr_buffer) -> bool {
+    // SAFETY: `buffer` is a valid `wlr_buffer` checked by `asl_output_test`.
     unsafe {
         let mut next_bufs: Vec<*mut wlr_buffer> = Vec::new();
         let direct_layer;
@@ -306,7 +303,7 @@ unsafe fn commit_scene_buffer(out: &mut RosettaOutput, buffer: *mut wlr_buffer) 
                 blend_mode: blend_mode(BlendMode::None),
                 alpha: 1.0,
                 color_rgba: 0,
-                transform: ROSETTA_TRANSFORM_NONE,
+                transform: ASL_TRANSFORM_NONE,
                 direct_scanout: true,
             }];
             layers = &direct_layer;
@@ -330,7 +327,7 @@ unsafe fn commit_scene_buffer(out: &mut RosettaOutput, buffer: *mut wlr_buffer) 
                 flags: 0,
             };
             wlr_output_send_present(&raw mut out.wlr_output, &raw mut present);
-            wl_event_source_timer_update(out.headless_timer, ROSETTA_HEADLESS_FRAME_MS);
+            wl_event_source_timer_update(out.headless_timer, ASL_HEADLESS_FRAME_MS);
             return true;
         }
 
@@ -351,9 +348,9 @@ unsafe fn commit_scene_buffer(out: &mut RosettaOutput, buffer: *mut wlr_buffer) 
 }
 
 unsafe extern "C" fn handle_headless_timer(data: *mut c_void) -> c_int {
-    // SAFETY: `data` is the pinned `RosettaOutput` registered with `headless_timer`.
+    // SAFETY: `data` is the pinned `AslOutput` registered with `headless_timer`.
     unsafe {
-        let out = &mut *data.cast::<RosettaOutput>();
+        let out = &mut *data.cast::<AslOutput>();
         if !out.visible && out.wlr_output.enabled {
             wlr_output_send_frame(&raw mut out.wlr_output);
         }
@@ -365,9 +362,9 @@ unsafe extern "C" fn handle_output_commit_reset_age(
     listener: *mut wl_listener,
     _data: *mut c_void,
 ) {
-    // SAFETY: `listener` is `commit_listener` inside a live `RosettaOutput`.
+    // SAFETY: `listener` is `commit_listener` inside a live `AslOutput`.
     unsafe {
-        let out = &mut *container_of!(listener, RosettaOutput, commit_listener);
+        let out = &mut *container_of!(listener, AslOutput, commit_listener);
         let sc = out.wlr_output.swapchain;
         if sc.is_null() {
             return;
@@ -380,7 +377,7 @@ unsafe extern "C" fn handle_output_commit_reset_age(
     }
 }
 
-unsafe extern "C" fn rosetta_output_test(
+unsafe extern "C" fn asl_output_test(
     wlr_output: *mut wlr_output,
     state: *const wlr_output_state,
 ) -> bool {
@@ -408,14 +405,14 @@ unsafe extern "C" fn rosetta_output_test(
     }
 }
 
-unsafe extern "C" fn rosetta_output_commit(
+unsafe extern "C" fn asl_output_commit(
     wlr_output: *mut wlr_output,
     state: *const wlr_output_state,
 ) -> bool {
-    // SAFETY: `wlr_output` is embedded inside a live `RosettaOutput`.
+    // SAFETY: `wlr_output` is embedded inside a live `AslOutput`.
     unsafe {
-        let out = &mut *container_of!(wlr_output, RosettaOutput, wlr_output);
-        if !rosetta_output_test(wlr_output, state) {
+        let out = &mut *container_of!(wlr_output, AslOutput, wlr_output);
+        if !asl_output_test(wlr_output, state) {
             return false;
         }
         let st = &*state;
@@ -426,10 +423,10 @@ unsafe extern "C" fn rosetta_output_commit(
     }
 }
 
-unsafe extern "C" fn rosetta_output_impl_destroy(wlr_output: *mut wlr_output) {
-    // SAFETY: `wlr_output` is embedded in a `Box<RosettaOutput>`.
+unsafe extern "C" fn asl_output_impl_destroy(wlr_output: *mut wlr_output) {
+    // SAFETY: `wlr_output` is embedded in a `Box<AslOutput>`.
     unsafe {
-        let raw = container_of!(wlr_output, RosettaOutput, wlr_output);
+        let raw = container_of!(wlr_output, AslOutput, wlr_output);
         let mut out = Box::from_raw(raw);
         wl_list_remove(&raw mut out.commit_listener.link);
         if !out.headless_timer.is_null() {

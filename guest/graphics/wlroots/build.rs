@@ -57,7 +57,7 @@ fn main() -> io::Result<()> {
     let multiarch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("aarch64") => "aarch64-linux-gnu",
         Ok("x86_64") => "x86_64-linux-gnu",
-        other => panic!("unsupported wlroots-rosetta target arch: {other:?}"),
+        other => panic!("unsupported wlroots-asl target arch: {other:?}"),
     };
 
     let usr_include = sysroot.join("usr/include");
@@ -96,7 +96,7 @@ fn main() -> io::Result<()> {
     println!("cargo:rustc-link-lib=dylib=pixman-1");
     println!("cargo:rustc-link-lib=dylib=xkbcommon");
     println!("cargo:rustc-cdylib-link-arg=-Wl,--allow-shlib-undefined");
-    println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libwlroots-rosetta.so");
+    println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libwlroots-asl.so");
     if env::var_os("WINSYS_EXPORTS_MAP_IN_LINKOPTS").is_none() {
         println!(
             "cargo:rustc-cdylib-link-arg=-Wl,--version-script={}",

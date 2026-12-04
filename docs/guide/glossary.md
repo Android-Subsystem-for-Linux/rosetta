@@ -16,6 +16,7 @@ flowchart LR
 
 | 术语 | 含义 | 继续阅读 |
 |---|---|---|
+| Rosetta / ASL | 同一系统的宿主与客体两面：面向 App 用户、宿主机 CLI 与 Docker/OCI 宿主页签称 Rosetta；guest 容器内所有可见路径、环境变量、协议与设备名只呈现缩写 `asl`（Android Subsystem for Linux） | [设计原则](../architecture/overview.md#设计原则) |
 | guest / host | guest 是容器里的 Linux 程序及其视图；host 是实际承载它的 Android 系统 | [运行](running.md) |
 | rootfs | 程序看到的根目录内容，例如 `/bin`、`lib`、`etc`；实际输入是设备上的目录 | [rootfs](../runtime/rootfs.md) |
 | OCI bundle | 启动配置目录，核心文件是 `config.json`，描述命令、根目录和挂载 | [配置示例](running.md#3-写-oci-bundle) |

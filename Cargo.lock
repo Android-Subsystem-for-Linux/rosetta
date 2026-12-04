@@ -1726,7 +1726,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "wlroots-rosetta"
+name = "wlroots-asl"
 version = "0.1.0"
 dependencies = [
  "bindgen",

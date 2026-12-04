@@ -2,27 +2,27 @@
 set -eu
 
 GRAPHICS_ROOT="/mnt/asl/graphics"
-export ROSETTA_DISPLAY_SOCK_DIR="${ROSETTA_DISPLAY_SOCK_DIR:-/mnt/asl/display/sock}"
+export ASL_DISPLAY_SOCK_DIR="${ASL_DISPLAY_SOCK_DIR:-/mnt/asl/display/sock}"
 
-if [ ! -S "${ROSETTA_DISPLAY_SOCK_DIR}/control" ]; then
-    echo "rosetta-desktop-session: missing display control socket at ${ROSETTA_DISPLAY_SOCK_DIR}/control" >&2
+if [ ! -S "${ASL_DISPLAY_SOCK_DIR}/control" ]; then
+    echo "asl-desktop-session: missing display control socket at ${ASL_DISPLAY_SOCK_DIR}/control" >&2
     exit 1
 fi
-if [ ! -S "${ROSETTA_DISPLAY_SOCK_DIR}/gpu" ]; then
-    echo "rosetta-desktop-session: missing Kumquat GPU socket at ${ROSETTA_DISPLAY_SOCK_DIR}/gpu" >&2
+if [ ! -S "${ASL_DISPLAY_SOCK_DIR}/gpu" ]; then
+    echo "asl-desktop-session: missing Kumquat GPU socket at ${ASL_DISPLAY_SOCK_DIR}/gpu" >&2
     exit 1
 fi
 
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-    export XDG_RUNTIME_DIR="/tmp/rosetta-runtime-$(id -u)"
+    export XDG_RUNTIME_DIR="/tmp/asl-runtime-$(id -u)"
 fi
 mkdir -p "${XDG_RUNTIME_DIR}"
 chmod 700 "${XDG_RUNTIME_DIR}"
 
-ln -sfn "${ROSETTA_DISPLAY_SOCK_DIR}/gpu" /tmp/kumquat-gpu-0
+ln -sfn "${ASL_DISPLAY_SOCK_DIR}/gpu" /tmp/kumquat-gpu-0
 
 if [ -z "${MG_DIR_PATH:-}" ]; then
-    export MG_DIR_PATH="${XDG_RUNTIME_DIR}/rosetta-mg"
+    export MG_DIR_PATH="${XDG_RUNTIME_DIR}/asl-mg"
 fi
 mkdir -p "${MG_DIR_PATH}"
 if [ ! -f "${MG_DIR_PATH}/config.json" ] && [ -f "${GRAPHICS_ROOT}/share/winsys/config.json" ]; then
@@ -32,9 +32,9 @@ fi
 export VIRTGPU_KUMQUAT=1
 export GFXSTREAM_TRANSPORT="${GFXSTREAM_TRANSPORT:-virtio-gpu-pipe}"
 export GFXSTREAM_TESTDATA_PATH="${GRAPHICS_ROOT}/lib/winsys"
-export ROSETTA_GRAPHICS_LIB="${GRAPHICS_ROOT}/lib"
-export WLR_BACKENDS=rosetta
-export WLR_RENDERER=rosetta
+export ASL_GRAPHICS_LIB="${GRAPHICS_ROOT}/lib"
+export WLR_BACKENDS=asl
+export WLR_RENDERER=asl
 export LANG="${LANG:-C.UTF-8}"
 export XDG_SESSION_TYPE=wayland
 export XDG_CONFIG_DIRS="${GRAPHICS_ROOT}/share/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
@@ -50,7 +50,7 @@ fi
 
 LABWC_BIN="$(command -v labwc || true)"
 if [ -z "${LABWC_BIN}" ]; then
-    echo "rosetta-desktop-session: labwc not found in PATH" >&2
+    echo "asl-desktop-session: labwc not found in PATH" >&2
     exit 127
 fi
 
@@ -66,9 +66,9 @@ if [ "${has_config_flag}" -eq 0 ] && [ ! -f "${XDG_CONFIG_HOME:-${HOME}/.config}
     CONFIG_ARG="${GRAPHICS_ROOT}/share/labwc"
 fi
 
-PRELOAD_LIB="${GRAPHICS_ROOT}/lib/libwlroots-rosetta.so"
+PRELOAD_LIB="${GRAPHICS_ROOT}/lib/libwlroots-asl.so"
 if [ ! -f "${PRELOAD_LIB}" ]; then
-    echo "rosetta-desktop-session: missing ${PRELOAD_LIB}" >&2
+    echo "asl-desktop-session: missing ${PRELOAD_LIB}" >&2
     exit 1
 fi
 

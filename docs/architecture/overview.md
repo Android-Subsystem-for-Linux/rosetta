@@ -81,6 +81,7 @@ Protobuf schema 只在顶层 `proto/` 定义一次，Go、JVM、Rust 都从它�
 | 边界 | 当前做法 |
 |---|---|
 | App 与框架 | App 提供界面、程序和配置；core/shim 提供通用运行机制，见[模块职责](modules.md) |
+| 命名边界 | `asl`（guest 侧）与 `Rosetta`（宿主/App 侧）一体两面：guest 内可见的全部路径、环境变量、共享库、Wayland/音频协议与设备名、配置及日志前缀统一只用 `asl` / `ASL`，不得出现 `rosetta`；App 界面、宿主机 CLI 与 Docker/OCI 宿主页签（`dev.rosetta.*`）统一面向用户使用 `Rosetta`，不向 App 用户暴露 `asl` |
 | Android 与进程 | Android 管理所有 Worker Service；Supervisor 负责创建、绑定与回收 |
 | gVisor 与执行端 | 保留上游 systrap 共享协议，Android 进程模型的差异放在 hosted 接入与 executor，见 [systrap 副本](../gvisor/systrap.md) |
 | 文件与资源 | rootfs 由调用方提供；运行时资源由统一 Resources 抽象读取，见 [rootfs](../runtime/rootfs.md) 与[运行资源](../runtime/assets.md) |

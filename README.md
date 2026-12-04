@@ -7,7 +7,7 @@
 ## 在手机上开始
 
 1. 准备一台 **arm64、Android 8.0 或以上、系统页大小为 4 KiB** 的设备。在 Mac 或 Linux 上按构建指南准备 Android SDK/NDK、Bazel 与子模块，运行 `android/gradlew -p android :app:assembleDebug`，通过 adb 安装 `android/app/build/outputs/apk/debug/app-debug.apk`。[构建环境](docs/development/building.md) · [检查设备与安装](docs/guide/running.md#需要什么)
-2. 打开 Rosetta。App 连接本机引擎，按需从 APK 导入内置的 Arcane 管理界面镜像，启动它并自动登录。已有同版本镜像时直接复用。首页列出的 `arcane` 就是提供当前管理界面的容器。[启动过程](docs/design/splash-screen.md)
+2. 打开 Rosetta。App 连接本机引擎，按需从 APK 导入内置的 Arcane 管理界面镜像，启动它并自动登录。已有同版本镜像时直接复用。首页列出的 `rosetta-ui` 就是提供当前管理界面的容器。[启动过程](docs/design/splash-screen.md)
 3. 在「镜像」中拉取自己的镜像，在「容器」中创建并打开容器。容器详情提供状态、日志和终端。从菜单可以进入 Compose 项目、数据卷和网络。点引擎状态栏的「Rosetta」可查看本机引擎信息、配置镜像源和诊断连通性。
 
 ## 在主机上使用 Docker

@@ -37,7 +37,7 @@ def _graphics_assets_bundle_impl(ctx):
             "nm": ctx.file._nm.path,
             "sysroot_dir": ctx.file._sysroot_marker.dirname,
             "mobileglues": ctx.file.mobileglues.path,
-            "wlroots_rosetta": ctx.file.wlroots_rosetta.path,
+            "wlroots_asl": ctx.file.wlroots_asl.path,
             "private_libs": private_map,
             "config_json": ctx.file.config_json.path,
             "wayland_xml": ctx.file.wayland_xml.path,
@@ -61,7 +61,7 @@ def _graphics_assets_bundle_impl(ctx):
         ctx.file._nm,
         ctx.file._sysroot_marker,
         ctx.file.mobileglues,
-        ctx.file.wlroots_rosetta,
+        ctx.file.wlroots_asl,
         ctx.file.config_json,
         ctx.file.wayland_xml,
     ] + ctx.files._all_llvm + ctx.files._sysroot + ctx.files.static_assets
@@ -84,7 +84,7 @@ graphics_assets_bundle = rule(
     implementation = _graphics_assets_bundle_impl,
     attrs = {
         "mobileglues": attr.label(mandatory = True, allow_single_file = True),
-        "wlroots_rosetta": attr.label(mandatory = True, allow_single_file = True),
+        "wlroots_asl": attr.label(mandatory = True, allow_single_file = True),
         "private_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "config_json": attr.label(mandatory = True, allow_single_file = True),
         "wayland_xml": attr.label(mandatory = True, allow_single_file = True),

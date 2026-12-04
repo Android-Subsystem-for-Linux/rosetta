@@ -133,7 +133,7 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if !hasMountDestination(spec.Mounts, guestDisplaySockMount) {
 		t.Fatalf("expected %s mount in %+v", guestDisplaySockMount, spec.Mounts)
 	}
-	for _, key := range []string{"ROSETTA_DISPLAY_SOCK_DIR", "VIRTGPU_KUMQUAT", "GFXSTREAM_TRANSPORT"} {
+	for _, key := range []string{"ASL_DISPLAY_SOCK_DIR", "VIRTGPU_KUMQUAT", "GFXSTREAM_TRANSPORT"} {
 		if !hasEnvKey(spec.Process.Env, key) {
 			t.Fatalf("expected %s in %v", key, spec.Process.Env)
 		}

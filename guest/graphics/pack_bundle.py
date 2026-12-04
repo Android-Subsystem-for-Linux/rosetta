@@ -116,7 +116,7 @@ def main():
 
     # 1. Core guest libraries
     copy_and_strip(strip_bin, spec["mobileglues"], os.path.join(lib_dir, "libmobileglues.so"))
-    copy_and_strip(strip_bin, spec["wlroots_rosetta"], os.path.join(lib_dir, "libwlroots-rosetta.so"))
+    copy_and_strip(strip_bin, spec["wlroots_asl"], os.path.join(lib_dir, "libwlroots-asl.so"))
 
     cxx_rts = ["libc++.so.1", "libc++abi.so.1", "libunwind.so.1"]
     for rt in cxx_rts:
@@ -160,7 +160,7 @@ def main():
 
     # 3. Complete ELF audits
     verify_elf_common(readelf_bin, os.path.join(lib_dir, "libmobileglues.so"), r"\$ORIGIN/winsys:\$ORIGIN")
-    verify_elf_common(readelf_bin, os.path.join(lib_dir, "libwlroots-rosetta.so"), "")
+    verify_elf_common(readelf_bin, os.path.join(lib_dir, "libwlroots-asl.so"), "")
     for rt in cxx_rts:
         verify_elf_common(readelf_bin, os.path.join(lib_dir, rt), "")
     for name in sorted(private_libs):
@@ -172,11 +172,11 @@ def main():
     for alias in winsys_egl_aliases + winsys_gles3_aliases:
         verify_elf_common(readelf_bin, os.path.join(winsys_dir, alias), r"\$ORIGIN")
 
-    wlr_so = os.path.join(lib_dir, "libwlroots-rosetta.so")
+    wlr_so = os.path.join(lib_dir, "libwlroots-asl.so")
     wlr_dyn = run([readelf_bin, "-d", wlr_so])
     for forbidden in ("libEGL", "libGLESv2", "libprotobuf-c", r"libc\+\+"):
         if re.search(rf"\(NEEDED\)[^\n]*{forbidden}", wlr_dyn):
-            raise RuntimeError(f"libwlroots-rosetta.so must not depend on {forbidden}:\n{wlr_dyn}")
+            raise RuntimeError(f"libwlroots-asl.so must not depend on {forbidden}:\n{wlr_dyn}")
 
     wlr_syms = sorted(
         line.strip()
@@ -185,12 +185,12 @@ def main():
     )
     if wlr_syms != EXPECTED_WLR_SYMS:
         raise RuntimeError(
-            f"libwlroots-rosetta.so exported symbols mismatch.\nExpected: {EXPECTED_WLR_SYMS}\nActual:   {wlr_syms}"
+            f"libwlroots-asl.so exported symbols mismatch.\nExpected: {EXPECTED_WLR_SYMS}\nActual:   {wlr_syms}"
         )
 
     # 4. Config, Wayland XML, licenses, and SHA256SUMS over the generated graphics bundle
     shutil.copyfile(spec["config_json"], os.path.join(share_dir, "config.json"))
-    shutil.copyfile(spec["wayland_xml"], os.path.join(share_dir, "rosetta-gfxstream-unstable-v1.xml"))
+    shutil.copyfile(spec["wayland_xml"], os.path.join(share_dir, "asl-gfxstream-unstable-v1.xml"))
     for dst_name, src_path in sorted(spec["licenses"].items()):
         shutil.copyfile(src_path, os.path.join(licenses_dir, dst_name))
 

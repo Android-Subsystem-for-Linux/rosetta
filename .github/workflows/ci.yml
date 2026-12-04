@@ -201,7 +201,7 @@ jobs:
               "assets/mnt/audio/alsa/pulse.conf",
               "assets/mnt/display/sock/README.txt",
               "assets/mnt/docker/docker-init",
-              "assets/mnt/graphics/lib/libwlroots-rosetta.so",
+              "assets/mnt/graphics/lib/libwlroots-asl.so",
               "assets/mnt/graphics/lib/libmobileglues.so",
               "assets/mnt/graphics/lib/libc++.so.1",
               "assets/mnt/graphics/lib/winsys/libwinsys-platform.so",

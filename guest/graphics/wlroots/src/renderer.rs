@@ -1,16 +1,16 @@
 //! `wlr_renderer` and `wlr_texture` uploading 2D `wl_shm` dirty rects into shared `memfd`s and
-//! passing 3D `zwp_rosetta_gfxstream_v1` buffers through zero-copy.
+//! passing 3D `zwp_asl_gfxstream_v1` buffers through zero-copy.
 
 use crate::{
     allocator::swapchain_buffer_from_wlr,
-    control::{RosettaControl, close_if_valid},
-    gfxstream_proto::{RosettaGfxstreamBuffer, buffer_from_wlr},
+    control::{AslControl, close_if_valid},
+    gfxstream_proto::{AslGfxstreamBuffer, buffer_from_wlr},
     render_pass::begin_render_pass,
     sys::{
-        DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888,
-        DRM_MOD_INVALID, DRM_MOD_LINEAR, ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90,
-        ROSETTA_TRANSFORM_FLIP_V, ROSETTA_TRANSFORM_FLIP_V_ROT_90, ROSETTA_TRANSFORM_NONE,
-        ROSETTA_TRANSFORM_ROT_90, ROSETTA_TRANSFORM_ROT_180, ROSETTA_TRANSFORM_ROT_270,
+        ASL_TRANSFORM_FLIP_H, ASL_TRANSFORM_FLIP_H_ROT_90, ASL_TRANSFORM_FLIP_V,
+        ASL_TRANSFORM_FLIP_V_ROT_90, ASL_TRANSFORM_NONE, ASL_TRANSFORM_ROT_90,
+        ASL_TRANSFORM_ROT_180, ASL_TRANSFORM_ROT_270, DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888,
+        DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, DRM_MOD_INVALID, DRM_MOD_LINEAR,
         WL_OUTPUT_TRANSFORM_90, WL_OUTPUT_TRANSFORM_180, WL_OUTPUT_TRANSFORM_270,
         WL_OUTPUT_TRANSFORM_FLIPPED, WL_OUTPUT_TRANSFORM_FLIPPED_90,
         WL_OUTPUT_TRANSFORM_FLIPPED_180, WL_OUTPUT_TRANSFORM_FLIPPED_270,
@@ -44,7 +44,7 @@ pub(crate) struct TextureInfo {
     pub(crate) cb_handle: u32,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) gfx_buf: *mut RosettaGfxstreamBuffer,
+    pub(crate) gfx_buf: *mut AslGfxstreamBuffer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,18 +54,18 @@ enum TextureKind {
 }
 
 #[repr(C)]
-struct RosettaRenderer {
+struct AslRenderer {
     base: wlr_renderer,
-    ctrl: *mut RosettaControl,
+    ctrl: *mut AslControl,
     render_formats: wlr_drm_format_set,
     next_shm_id: u32,
     bgra_supported: bool,
 }
 
 #[repr(C)]
-struct RosettaTexture {
+struct AslTexture {
     base: wlr_texture,
-    renderer: *mut RosettaRenderer,
+    renderer: *mut AslRenderer,
     kind: TextureKind,
     cb_handle: u32,
     drm_format: u32,
@@ -74,11 +74,11 @@ struct RosettaTexture {
     mapped: *mut u8,
     mapped_size: usize,
     stride: u32,
-    gfx_buf: *mut RosettaGfxstreamBuffer,
+    gfx_buf: *mut AslGfxstreamBuffer,
     gfx_destroy: wl_listener,
 }
 
-static ROSETTA_RENDERER_IMPL: wlr_renderer_impl = wlr_renderer_impl {
+static ASL_RENDERER_IMPL: wlr_renderer_impl = wlr_renderer_impl {
     bind_buffer: None,
     begin: None,
     end: None,
@@ -86,48 +86,48 @@ static ROSETTA_RENDERER_IMPL: wlr_renderer_impl = wlr_renderer_impl {
     scissor: None,
     render_subtexture_with_matrix: None,
     render_quad_with_matrix: None,
-    get_shm_texture_formats: Some(rosetta_get_shm_texture_formats),
+    get_shm_texture_formats: Some(asl_get_shm_texture_formats),
     get_dmabuf_texture_formats: None,
-    get_render_formats: Some(rosetta_get_render_formats),
+    get_render_formats: Some(asl_get_render_formats),
     preferred_read_format: None,
     read_pixels: None,
-    destroy: Some(rosetta_renderer_destroy),
+    destroy: Some(asl_renderer_destroy),
     get_drm_fd: None,
-    get_render_buffer_caps: Some(rosetta_get_render_buffer_caps),
-    texture_from_buffer: Some(rosetta_texture_from_buffer),
-    begin_buffer_pass: Some(rosetta_begin_buffer_pass),
+    get_render_buffer_caps: Some(asl_get_render_buffer_caps),
+    texture_from_buffer: Some(asl_texture_from_buffer),
+    begin_buffer_pass: Some(asl_begin_buffer_pass),
     render_timer_create: None,
 };
 
-static ROSETTA_TEXTURE_IMPL: wlr_texture_impl = wlr_texture_impl {
-    update_from_buffer: Some(rosetta_texture_update_from_buffer),
-    destroy: Some(rosetta_texture_destroy),
+static ASL_TEXTURE_IMPL: wlr_texture_impl = wlr_texture_impl {
+    update_from_buffer: Some(asl_texture_update_from_buffer),
+    destroy: Some(asl_texture_destroy),
 };
 
 pub(crate) fn wl_transform_to_hwc(transform: wl_output_transform) -> u32 {
     match transform {
-        WL_OUTPUT_TRANSFORM_NORMAL => ROSETTA_TRANSFORM_NONE,
-        WL_OUTPUT_TRANSFORM_90 => ROSETTA_TRANSFORM_ROT_270,
-        WL_OUTPUT_TRANSFORM_180 => ROSETTA_TRANSFORM_ROT_180,
-        WL_OUTPUT_TRANSFORM_270 => ROSETTA_TRANSFORM_ROT_90,
-        WL_OUTPUT_TRANSFORM_FLIPPED => ROSETTA_TRANSFORM_FLIP_H,
-        WL_OUTPUT_TRANSFORM_FLIPPED_90 => ROSETTA_TRANSFORM_FLIP_V_ROT_90,
-        WL_OUTPUT_TRANSFORM_FLIPPED_180 => ROSETTA_TRANSFORM_FLIP_V,
-        WL_OUTPUT_TRANSFORM_FLIPPED_270 => ROSETTA_TRANSFORM_FLIP_H_ROT_90,
-        _ => ROSETTA_TRANSFORM_NONE,
+        WL_OUTPUT_TRANSFORM_NORMAL => ASL_TRANSFORM_NONE,
+        WL_OUTPUT_TRANSFORM_90 => ASL_TRANSFORM_ROT_270,
+        WL_OUTPUT_TRANSFORM_180 => ASL_TRANSFORM_ROT_180,
+        WL_OUTPUT_TRANSFORM_270 => ASL_TRANSFORM_ROT_90,
+        WL_OUTPUT_TRANSFORM_FLIPPED => ASL_TRANSFORM_FLIP_H,
+        WL_OUTPUT_TRANSFORM_FLIPPED_90 => ASL_TRANSFORM_FLIP_V_ROT_90,
+        WL_OUTPUT_TRANSFORM_FLIPPED_180 => ASL_TRANSFORM_FLIP_V,
+        WL_OUTPUT_TRANSFORM_FLIPPED_270 => ASL_TRANSFORM_FLIP_H_ROT_90,
+        _ => ASL_TRANSFORM_NONE,
     }
 }
 
-/// Creates a `RosettaRenderer` bound to `ctrl`.
+/// Creates an `AslRenderer` bound to `ctrl`.
 ///
 /// # Safety
 /// `ctrl` must remain valid for the lifetime of the renderer.
 pub(crate) unsafe fn create_renderer(
-    ctrl: *mut RosettaControl,
+    ctrl: *mut AslControl,
     bgra_supported: bool,
 ) -> *mut wlr_renderer {
     // SAFETY: zero-initialized wlroots structs are populated by `wlr_renderer_init`.
-    let r = Box::new(RosettaRenderer {
+    let r = Box::new(AslRenderer {
         base: unsafe { mem::zeroed() },
         ctrl,
         render_formats: unsafe { mem::zeroed() },
@@ -135,9 +135,9 @@ pub(crate) unsafe fn create_renderer(
         bgra_supported,
     });
     let raw = Box::into_raw(r);
-    // SAFETY: `raw` stays pinned until `rosetta_renderer_destroy` frees it.
+    // SAFETY: `raw` stays pinned until `asl_renderer_destroy` frees it.
     unsafe {
-        wlr_renderer_init(&raw mut (*raw).base, &raw const ROSETTA_RENDERER_IMPL);
+        wlr_renderer_init(&raw mut (*raw).base, &raw const ASL_RENDERER_IMPL);
         let formats = &raw mut (*raw).render_formats;
         wlr_drm_format_set_add(formats, DRM_FORMAT_ARGB8888, DRM_MOD_INVALID);
         wlr_drm_format_set_add(formats, DRM_FORMAT_ARGB8888, DRM_MOD_LINEAR);
@@ -151,12 +151,12 @@ pub(crate) unsafe fn create_renderer(
 ///
 /// # Safety
 /// `renderer` must be null or a valid `wlr_renderer`.
-pub(crate) unsafe fn is_rosetta_renderer(renderer: *mut wlr_renderer) -> bool {
+pub(crate) unsafe fn is_asl_renderer(renderer: *mut wlr_renderer) -> bool {
     // SAFETY: caller guarantees `renderer` is null or valid.
-    !renderer.is_null() && unsafe { (*renderer).impl_ == &raw const ROSETTA_RENDERER_IMPL }
+    !renderer.is_null() && unsafe { (*renderer).impl_ == &raw const ASL_RENDERER_IMPL }
 }
 
-/// Extracts metadata from a `RosettaTexture`.
+/// Extracts metadata from an `AslTexture`.
 ///
 /// # Safety
 /// `texture` must be null or a valid `wlr_texture`.
@@ -164,12 +164,12 @@ pub(crate) unsafe fn inspect_texture(texture: *mut wlr_texture) -> Option<Textur
     if texture.is_null() {
         return None;
     }
-    // SAFETY: checking `impl_` verifies `texture` embeds a `RosettaTexture`.
+    // SAFETY: checking `impl_` verifies `texture` embeds an `AslTexture`.
     unsafe {
-        if (*texture).impl_ != &raw const ROSETTA_TEXTURE_IMPL {
+        if (*texture).impl_ != &raw const ASL_TEXTURE_IMPL {
             return None;
         }
-        let tex = container_of!(texture, RosettaTexture, base);
+        let tex = container_of!(texture, AslTexture, base);
         Some(TextureInfo {
             cb_handle: (*tex).cb_handle,
             width: (*tex).base.width,
@@ -184,7 +184,7 @@ pub(crate) unsafe fn inspect_texture(texture: *mut wlr_texture) -> Option<Textur
 }
 
 unsafe fn copy_and_upload_shm_rect(
-    tex: &mut RosettaTexture,
+    tex: &mut AslTexture,
     src: *const u8,
     src_stride: usize,
     mut x: i32,
@@ -234,14 +234,14 @@ unsafe fn copy_and_upload_shm_rect(
     }
 }
 
-unsafe extern "C" fn rosetta_texture_update_from_buffer(
+unsafe extern "C" fn asl_texture_update_from_buffer(
     wlr_tex: *mut wlr_texture,
     buffer: *mut wlr_buffer,
     damage: *const pixman_region32_t,
 ) -> bool {
-    // SAFETY: `wlr_tex` belongs to a live `RosettaTexture` and `buffer` is valid for this call.
+    // SAFETY: `wlr_tex` belongs to a live `AslTexture` and `buffer` is valid for this call.
     unsafe {
-        let tex = &mut *container_of!(wlr_tex, RosettaTexture, base);
+        let tex = &mut *container_of!(wlr_tex, AslTexture, base);
         if tex.kind != TextureKind::Shm {
             return false;
         }
@@ -308,10 +308,10 @@ unsafe extern "C" fn rosetta_texture_update_from_buffer(
     }
 }
 
-unsafe extern "C" fn rosetta_texture_destroy(wlr_tex: *mut wlr_texture) {
-    // SAFETY: `wlr_tex` is embedded in a `Box<RosettaTexture>`.
+unsafe extern "C" fn asl_texture_destroy(wlr_tex: *mut wlr_texture) {
+    // SAFETY: `wlr_tex` is embedded in a `Box<AslTexture>`.
     unsafe {
-        let raw = container_of!(wlr_tex, RosettaTexture, base);
+        let raw = container_of!(wlr_tex, AslTexture, base);
         let mut tex = Box::from_raw(raw);
         match tex.kind {
             TextureKind::Shm => {
@@ -334,21 +334,21 @@ unsafe extern "C" fn rosetta_texture_destroy(wlr_tex: *mut wlr_texture) {
 }
 
 unsafe extern "C" fn handle_gfx_buf_destroy(listener: *mut wl_listener, _data: *mut c_void) {
-    // SAFETY: `listener` is the `gfx_destroy` field of a live `RosettaTexture`.
+    // SAFETY: `listener` is the `gfx_destroy` field of a live `AslTexture`.
     unsafe {
-        let tex = container_of!(listener, RosettaTexture, gfx_destroy);
+        let tex = container_of!(listener, AslTexture, gfx_destroy);
         wl_list_remove(&raw mut (*tex).gfx_destroy.link);
         (*tex).gfx_buf = ptr::null_mut();
     }
 }
 
 unsafe fn create_gfxstream_texture(
-    r: *mut RosettaRenderer,
-    gfx: *mut RosettaGfxstreamBuffer,
+    r: *mut AslRenderer,
+    gfx: *mut AslGfxstreamBuffer,
 ) -> *mut wlr_texture {
     // SAFETY: `r` and `gfx` are valid pointers; `tex` is heap-pinned for wlroots.
     unsafe {
-        let tex = Box::new(RosettaTexture {
+        let tex = Box::new(AslTexture {
             base: mem::zeroed(),
             renderer: r,
             kind: TextureKind::Gfxstream,
@@ -366,7 +366,7 @@ unsafe fn create_gfxstream_texture(
         wlr_texture_init(
             &raw mut (*raw).base,
             &raw mut (*r).base,
-            &raw const ROSETTA_TEXTURE_IMPL,
+            &raw const ASL_TEXTURE_IMPL,
             (*gfx).base.width as u32,
             (*gfx).base.height as u32,
         );
@@ -379,7 +379,7 @@ unsafe fn create_gfxstream_texture(
     }
 }
 
-unsafe fn create_shm_texture(r: *mut RosettaRenderer, buffer: *mut wlr_buffer) -> *mut wlr_texture {
+unsafe fn create_shm_texture(r: *mut AslRenderer, buffer: *mut wlr_buffer) -> *mut wlr_texture {
     // SAFETY: `r` and `buffer` are valid pointers provided by wlroots.
     unsafe {
         let mut data: *mut c_void = ptr::null_mut();
@@ -432,7 +432,7 @@ unsafe fn create_shm_texture(r: *mut RosettaRenderer, buffer: *mut wlr_buffer) -
             return ptr::null_mut();
         }
 
-        let tex = Box::new(RosettaTexture {
+        let tex = Box::new(AslTexture {
             base: mem::zeroed(),
             renderer: r,
             kind: TextureKind::Shm,
@@ -450,7 +450,7 @@ unsafe fn create_shm_texture(r: *mut RosettaRenderer, buffer: *mut wlr_buffer) -
         wlr_texture_init(
             &raw mut (*raw).base,
             &raw mut (*r).base,
-            &raw const ROSETTA_TEXTURE_IMPL,
+            &raw const ASL_TEXTURE_IMPL,
             width,
             height,
         );
@@ -473,13 +473,13 @@ unsafe fn create_shm_texture(r: *mut RosettaRenderer, buffer: *mut wlr_buffer) -
     }
 }
 
-unsafe extern "C" fn rosetta_texture_from_buffer(
+unsafe extern "C" fn asl_texture_from_buffer(
     wlr_r: *mut wlr_renderer,
     buffer: *mut wlr_buffer,
 ) -> *mut wlr_texture {
-    // SAFETY: `wlr_r` is embedded in `RosettaRenderer` and `buffer` is valid for this call.
+    // SAFETY: `wlr_r` is embedded in `AslRenderer` and `buffer` is valid for this call.
     unsafe {
-        let r = container_of!(wlr_r, RosettaRenderer, base);
+        let r = container_of!(wlr_r, AslRenderer, base);
         let gfx = buffer_from_wlr(buffer);
         if !gfx.is_null() {
             create_gfxstream_texture(r, gfx)
@@ -489,7 +489,7 @@ unsafe extern "C" fn rosetta_texture_from_buffer(
     }
 }
 
-unsafe extern "C" fn rosetta_begin_buffer_pass(
+unsafe extern "C" fn asl_begin_buffer_pass(
     _wlr_r: *mut wlr_renderer,
     buffer: *mut wlr_buffer,
     _options: *const wlr_buffer_pass_options,
@@ -498,7 +498,7 @@ unsafe extern "C" fn rosetta_begin_buffer_pass(
     unsafe { begin_render_pass(swapchain_buffer_from_wlr(buffer)) }
 }
 
-unsafe extern "C" fn rosetta_get_shm_texture_formats(
+unsafe extern "C" fn asl_get_shm_texture_formats(
     _wlr_r: *mut wlr_renderer,
     len: *mut usize,
 ) -> *const u32 {
@@ -509,24 +509,22 @@ unsafe extern "C" fn rosetta_get_shm_texture_formats(
     SHM_FORMATS.as_ptr()
 }
 
-unsafe extern "C" fn rosetta_get_render_formats(
-    wlr_r: *mut wlr_renderer,
-) -> *const wlr_drm_format_set {
-    // SAFETY: `wlr_r` is embedded in a live `RosettaRenderer`.
+unsafe extern "C" fn asl_get_render_formats(wlr_r: *mut wlr_renderer) -> *const wlr_drm_format_set {
+    // SAFETY: `wlr_r` is embedded in a live `AslRenderer`.
     unsafe {
-        let r = container_of!(wlr_r, RosettaRenderer, base);
+        let r = container_of!(wlr_r, AslRenderer, base);
         &raw const (*r).render_formats
     }
 }
 
-unsafe extern "C" fn rosetta_get_render_buffer_caps(_wlr_r: *mut wlr_renderer) -> u32 {
+unsafe extern "C" fn asl_get_render_buffer_caps(_wlr_r: *mut wlr_renderer) -> u32 {
     WLR_BUFFER_CAP_DATA_PTR
 }
 
-unsafe extern "C" fn rosetta_renderer_destroy(wlr_r: *mut wlr_renderer) {
-    // SAFETY: `wlr_r` is embedded in a `Box<RosettaRenderer>`.
+unsafe extern "C" fn asl_renderer_destroy(wlr_r: *mut wlr_renderer) {
+    // SAFETY: `wlr_r` is embedded in a `Box<AslRenderer>`.
     unsafe {
-        let raw = container_of!(wlr_r, RosettaRenderer, base);
+        let raw = container_of!(wlr_r, AslRenderer, base);
         wlr_drm_format_set_finish(&raw mut (*raw).render_formats);
         drop(Box::from_raw(raw));
     }

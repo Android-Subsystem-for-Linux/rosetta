@@ -1,4 +1,4 @@
-//! Wayland zero-copy presentation via `zwp_rosetta_gfxstream_v1`.
+//! Wayland zero-copy presentation via `zwp_asl_gfxstream_v1`.
 use super::native::Buffer;
 use libloading::Library;
 use std::{
@@ -67,9 +67,9 @@ struct WaylandClient {
     wl_registry_interface: *const WlInterface,
     wl_buffer_interface: *const WlInterface,
     wl_callback_interface: *const WlInterface,
-    rosetta_interface: Box<WlInterface>,
-    _rosetta_methods: Box<[WlMessage; 3]>,
-    _rosetta_types: Box<[*const WlInterface; 7]>,
+    asl_interface: Box<WlInterface>,
+    _asl_methods: Box<[WlMessage; 3]>,
+    _asl_types: Box<[*const WlInterface; 7]>,
     display_create_queue: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     event_queue_destroy: unsafe extern "C" fn(*mut c_void),
     display_roundtrip_queue: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
@@ -163,8 +163,8 @@ impl WaylandClient {
                 types: fence_types,
             },
         ]);
-        let rosetta_interface = Box::new(WlInterface {
-            name: c"zwp_rosetta_gfxstream_v1".as_ptr(),
+        let asl_interface = Box::new(WlInterface {
+            name: c"zwp_asl_gfxstream_v1".as_ptr(),
             version: 1,
             method_count: 3,
             methods: methods.as_ptr(),
@@ -176,9 +176,9 @@ impl WaylandClient {
             wl_registry_interface,
             wl_buffer_interface,
             wl_callback_interface,
-            rosetta_interface,
-            _rosetta_methods: methods,
-            _rosetta_types: types,
+            asl_interface,
+            _asl_methods: methods,
+            _asl_types: types,
             display_create_queue: sym!(b"wl_display_create_queue\0", _),
             event_queue_destroy: sym!(b"wl_event_queue_destroy\0", _),
             display_roundtrip_queue: sym!(b"wl_display_roundtrip_queue\0", _),
@@ -218,7 +218,7 @@ unsafe extern "C" fn registry_global(
     }
     // SAFETY: Wayland passes a valid NUL-terminated global interface name and our RegistryBind.
     let iface = unsafe { CStr::from_ptr(interface) };
-    if iface != c"zwp_rosetta_gfxstream_v1" {
+    if iface != c"zwp_asl_gfxstream_v1" {
         return;
     }
     // SAFETY: data points to RegistryBind live on the stack for the duration of roundtrip_queue.
@@ -239,7 +239,7 @@ unsafe extern "C" fn registry_global(
             registry,
             0,
             args.as_mut_ptr(),
-            &*state.client.rosetta_interface,
+            &*state.client.asl_interface,
             bind_version,
         )
     };
@@ -392,7 +392,7 @@ impl Display {
         };
         self.gfxstream = bind.gfxstream;
         if roundtrip < 0 || self.gfxstream.is_null() {
-            return Err("Wayland compositor does not advertise zwp_rosetta_gfxstream_v1".into());
+            return Err("Wayland compositor does not advertise zwp_asl_gfxstream_v1".into());
         }
         Ok(())
     }
@@ -424,7 +424,7 @@ impl Display {
                 u: buffer.drm_format(),
             },
         ];
-        // SAFETY: zwp_rosetta_gfxstream_v1::create_buffer is opcode 1 ("nuiiu").
+        // SAFETY: zwp_asl_gfxstream_v1::create_buffer is opcode 1 ("nuiiu").
         let wl_buffer = unsafe {
             (self.client.proxy_marshal_array_constructor_versioned)(
                 self.gfxstream,
@@ -435,7 +435,7 @@ impl Display {
             )
         };
         if wl_buffer.is_null() {
-            return Err("zwp_rosetta_gfxstream_v1::create_buffer failed".into());
+            return Err("zwp_asl_gfxstream_v1::create_buffer failed".into());
         }
         // SAFETY: wl_buffer inherits our private queue; busy stays pinned in Slot until destroy.
         unsafe {
@@ -496,7 +496,7 @@ impl Display {
                     h: fence.as_raw_fd(),
                 },
             ];
-            // SAFETY: zwp_rosetta_gfxstream_v1::set_acquire_fence is opcode 2 ("oh");
+            // SAFETY: zwp_asl_gfxstream_v1::set_acquire_fence is opcode 2 ("oh");
             // libwayland dups the FD before returning so OwnedFd drops cleanly afterward.
             unsafe {
                 (self.client.proxy_marshal_array)(self.gfxstream, 2, args.as_mut_ptr());

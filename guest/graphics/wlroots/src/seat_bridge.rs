@@ -2,7 +2,7 @@
 //! `zwp_text_input_v3` IME composition/commit, and pointer-lock notifications.
 
 use crate::{
-    control::{RosettaControl, close_if_valid},
+    control::{AslControl, close_if_valid},
     proto::ImeCommit,
     sys::{
         WL_EVENT_ERROR, WL_EVENT_HANGUP, WL_EVENT_READABLE, container_of, wl_array_add, wl_display,
@@ -27,13 +27,13 @@ use std::{
 const MAX_CLIPBOARD_BYTES: usize = 128 * 1024;
 
 #[repr(C)]
-struct RosettaDataSource {
+struct AslDataSource {
     base: wlr_data_source,
     bytes: Vec<u8>,
 }
 
 struct ClipboardReader {
-    bridge: *mut RosettaSeatBridge,
+    bridge: *mut AslSeatBridge,
     fd: RawFd,
     source: *mut wl_event_source,
     mime_type: String,
@@ -42,7 +42,7 @@ struct ClipboardReader {
 
 #[repr(C)]
 struct TrackedTextInput {
-    bridge: *mut RosettaSeatBridge,
+    bridge: *mut AslSeatBridge,
     ti: *mut wlr_text_input_v3,
     link: wl_list,
     enable: wl_listener,
@@ -52,11 +52,11 @@ struct TrackedTextInput {
 }
 
 #[repr(C)]
-struct RosettaSeatBridge {
+struct AslSeatBridge {
     display: *mut wl_display,
     event_loop: *mut wl_event_loop,
     seat: *mut wlr_seat,
-    ctrl: *mut RosettaControl,
+    ctrl: *mut AslControl,
     ti_mgr: *mut wlr_text_input_manager_v3,
     text_inputs: wl_list,
     ti_new: wl_listener,
@@ -69,7 +69,7 @@ struct RosettaSeatBridge {
 
 // Wayland compositors run single-threaded on the `wl_event_loop` thread; `g_bridge` mirrors the
 // process-global seat bridge attached via `wlr_seat_create` interposition.
-static mut G_BRIDGE: RosettaSeatBridge = RosettaSeatBridge {
+static mut G_BRIDGE: AslSeatBridge = AslSeatBridge {
     display: ptr::null_mut(),
     event_loop: ptr::null_mut(),
     seat: ptr::null_mut(),
@@ -111,20 +111,20 @@ static mut G_BRIDGE: RosettaSeatBridge = RosettaSeatBridge {
     ime_active_sent: false,
 };
 
-static ROSETTA_DATA_SOURCE_IMPL: wlr_data_source_impl = wlr_data_source_impl {
+static ASL_DATA_SOURCE_IMPL: wlr_data_source_impl = wlr_data_source_impl {
     accept: None,
-    send: Some(rosetta_source_send),
+    send: Some(asl_source_send),
     dnd_drop: None,
     dnd_finish: None,
     dnd_action: None,
-    destroy: Some(rosetta_source_destroy),
+    destroy: Some(asl_source_destroy),
 };
 
 /// Updates the control channel pointer used by the seat bridge.
 ///
 /// # Safety
 /// Must be called on the compositor's main Wayland thread.
-pub(crate) unsafe fn set_control(ctrl: *mut RosettaControl) {
+pub(crate) unsafe fn set_control(ctrl: *mut AslControl) {
     // SAFETY: single-threaded Wayland event loop access to `G_BRIDGE`.
     unsafe {
         let b = &raw mut G_BRIDGE;
@@ -183,18 +183,18 @@ pub(crate) fn on_clipboard(_data: *mut c_void, mime_type: &str, bytes: &[u8]) {
     if mime_type.is_empty() || bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_BYTES {
         return;
     }
-    // SAFETY: invoked on the Wayland event loop thread via `RosettaControl`.
+    // SAFETY: invoked on the Wayland event loop thread via `AslControl`.
     unsafe {
         let b = &raw mut G_BRIDGE;
         if (*b).seat.is_null() || (*b).display.is_null() {
             return;
         }
-        let src = Box::new(RosettaDataSource {
+        let src = Box::new(AslDataSource {
             base: mem::zeroed(),
             bytes: bytes.to_vec(),
         });
         let raw = Box::into_raw(src);
-        wlr_data_source_init(&raw mut (*raw).base, &raw const ROSETTA_DATA_SOURCE_IMPL);
+        wlr_data_source_init(&raw mut (*raw).base, &raw const ASL_DATA_SOURCE_IMPL);
         add_mime_type(&raw mut (*raw).base, mime_type);
         if mime_type.starts_with("text/plain") {
             if mime_type != "text/plain;charset=utf-8" {
@@ -211,7 +211,7 @@ pub(crate) fn on_clipboard(_data: *mut c_void, mime_type: &str, bytes: &[u8]) {
 }
 
 pub(crate) fn on_ime_commit(_data: *mut c_void, commit: &ImeCommit) {
-    // SAFETY: invoked on the Wayland event loop thread via `RosettaControl`.
+    // SAFETY: invoked on the Wayland event loop thread via `AslControl`.
     unsafe {
         let ti = find_active_text_input(&raw mut G_BRIDGE);
         if ti.is_null() {
@@ -269,7 +269,7 @@ unsafe fn add_mime_type(source: *mut wlr_data_source, mime: &str) {
     }
 }
 
-unsafe fn cancel_clipboard_reader(b: *mut RosettaSeatBridge) {
+unsafe fn cancel_clipboard_reader(b: *mut AslSeatBridge) {
     // SAFETY: `b` owns `reader` exclusively.
     unsafe {
         let raw = (*b).reader;
@@ -311,7 +311,7 @@ unsafe fn pick_text_mime(source: *mut wlr_data_source) -> Option<String> {
     }
 }
 
-unsafe fn find_active_text_input(b: *mut RosettaSeatBridge) -> *mut wlr_text_input_v3 {
+unsafe fn find_active_text_input(b: *mut AslSeatBridge) -> *mut wlr_text_input_v3 {
     // SAFETY: walking the intrusive `wl_list` of live `TrackedTextInput` nodes.
     unsafe {
         if (*b).seat.is_null() {
@@ -332,7 +332,7 @@ unsafe fn find_active_text_input(b: *mut RosettaSeatBridge) -> *mut wlr_text_inp
     }
 }
 
-unsafe fn publish_ime_state(b: *mut RosettaSeatBridge) {
+unsafe fn publish_ime_state(b: *mut AslSeatBridge) {
     // SAFETY: `b` is valid on the Wayland event loop thread.
     unsafe {
         if (*b).ctrl.is_null() {
@@ -350,14 +350,14 @@ unsafe fn publish_ime_state(b: *mut RosettaSeatBridge) {
     }
 }
 
-unsafe extern "C" fn rosetta_source_send(
+unsafe extern "C" fn asl_source_send(
     wlr_source: *mut wlr_data_source,
     _mime_type: *const c_char,
     fd: i32,
 ) {
-    // SAFETY: `wlr_source` is embedded inside a live `RosettaDataSource`.
+    // SAFETY: `wlr_source` is embedded inside a live `AslDataSource`.
     unsafe {
-        let src = &*container_of!(wlr_source, RosettaDataSource, base);
+        let src = &*container_of!(wlr_source, AslDataSource, base);
         let mut off = 0usize;
         while off < src.bytes.len() {
             let n = libc::write(fd, src.bytes[off..].as_ptr().cast(), src.bytes.len() - off);
@@ -373,10 +373,10 @@ unsafe extern "C" fn rosetta_source_send(
     }
 }
 
-unsafe extern "C" fn rosetta_source_destroy(wlr_source: *mut wlr_data_source) {
-    // SAFETY: `wlr_source` is embedded inside a `Box<RosettaDataSource>`.
+unsafe extern "C" fn asl_source_destroy(wlr_source: *mut wlr_data_source) {
+    // SAFETY: `wlr_source` is embedded inside a `Box<AslDataSource>`.
     unsafe {
-        let raw = container_of!(wlr_source, RosettaDataSource, base);
+        let raw = container_of!(wlr_source, AslDataSource, base);
         drop(Box::from_raw(raw));
     }
 }
@@ -422,12 +422,12 @@ unsafe extern "C" fn on_clipboard_pipe_readable(fd: c_int, mask: u32, data: *mut
 unsafe extern "C" fn handle_set_selection(listener: *mut wl_listener, _data: *mut c_void) {
     // SAFETY: `listener` is `set_selection` inside `G_BRIDGE`.
     unsafe {
-        let b = container_of!(listener, RosettaSeatBridge, set_selection);
+        let b = container_of!(listener, AslSeatBridge, set_selection);
         if (*b).seat.is_null() || (*b).ctrl.is_null() {
             return;
         }
         let src = (*(*b).seat).selection_source;
-        if src.is_null() || (*src).impl_ == &raw const ROSETTA_DATA_SOURCE_IMPL {
+        if src.is_null() || (*src).impl_ == &raw const ASL_DATA_SOURCE_IMPL {
             return;
         }
         let Some(mime) = pick_text_mime(src) else {
@@ -516,7 +516,7 @@ unsafe extern "C" fn handle_ti_destroy(listener: *mut wl_listener, _data: *mut c
 unsafe extern "C" fn handle_new_text_input(listener: *mut wl_listener, data: *mut c_void) {
     // SAFETY: `listener` is `ti_new` inside `G_BRIDGE` and `data` is `*mut wlr_text_input_v3`.
     unsafe {
-        let b = container_of!(listener, RosettaSeatBridge, ti_new);
+        let b = container_of!(listener, AslSeatBridge, ti_new);
         let ti = data.cast::<wlr_text_input_v3>();
         let item = Box::new(TrackedTextInput {
             bridge: b,
@@ -554,7 +554,7 @@ unsafe extern "C" fn handle_new_text_input(listener: *mut wl_listener, data: *mu
 unsafe extern "C" fn handle_kbd_focus_change(listener: *mut wl_listener, data: *mut c_void) {
     // SAFETY: `listener` is `kbd_focus` inside `G_BRIDGE` and `data` is the focus-change event.
     unsafe {
-        let b = container_of!(listener, RosettaSeatBridge, kbd_focus);
+        let b = container_of!(listener, AslSeatBridge, kbd_focus);
         let ev = &*data.cast::<wlr_seat_keyboard_focus_change_event>();
         let new_client = if ev.new_surface.is_null() {
             ptr::null_mut()
@@ -584,7 +584,7 @@ unsafe extern "C" fn handle_kbd_focus_change(listener: *mut wl_listener, data: *
 unsafe extern "C" fn handle_seat_destroy(listener: *mut wl_listener, _data: *mut c_void) {
     // SAFETY: `listener` is `seat_destroy` inside `G_BRIDGE`.
     unsafe {
-        let b = container_of!(listener, RosettaSeatBridge, seat_destroy);
+        let b = container_of!(listener, AslSeatBridge, seat_destroy);
         cancel_clipboard_reader(b);
         wl_list_remove(&raw mut (*b).seat_destroy.link);
         wl_list_remove(&raw mut (*b).set_selection.link);

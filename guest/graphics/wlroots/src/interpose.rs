@@ -3,9 +3,9 @@
 
 use crate::{
     allocator::create_allocator,
-    backend::{backend_bgra_supported, backend_control, create_backend, is_rosetta_backend},
+    backend::{backend_bgra_supported, backend_control, create_backend, is_asl_backend},
     gfxstream_proto::global_create,
-    renderer::{create_renderer, is_rosetta_renderer},
+    renderer::{create_renderer, is_asl_renderer},
     seat_bridge,
     sys::{
         wl_display, wlr_allocator, wlr_backend, wlr_backend_destroy, wlr_backend_is_multi,
@@ -23,14 +23,14 @@ pub struct WlrPointerConstraintV1 {
     _private: [u8; 0],
 }
 
-fn env_selects_rosetta(var_name: &str) -> bool {
-    std::env::var(var_name).is_ok_and(|val| val.contains("rosetta"))
+fn env_selects_asl(var_name: &str) -> bool {
+    std::env::var(var_name).is_ok_and(|val| val.split(',').any(|tok| tok.trim() == "asl"))
 }
 
 pub(crate) fn filter_ld_preload(preload: &str) -> Option<String> {
     let kept: Vec<&str> = preload
         .split([':', ' '])
-        .filter(|tok| !tok.is_empty() && !tok.contains("libwlroots-rosetta.so"))
+        .filter(|tok| !tok.is_empty() && !tok.contains("libwlroots-asl.so"))
         .collect();
     if kept.is_empty() {
         None
@@ -43,7 +43,7 @@ fn strip_self_from_ld_preload() {
     let Ok(preload) = std::env::var("LD_PRELOAD") else {
         return;
     };
-    if !preload.contains("libwlroots-rosetta.so") {
+    if !preload.contains("libwlroots-asl.so") {
         return;
     }
     match filter_ld_preload(&preload) {
@@ -53,7 +53,7 @@ fn strip_self_from_ld_preload() {
 }
 
 fn expose_graphics_lib_path() {
-    let Ok(dir) = std::env::var("ROSETTA_GRAPHICS_LIB") else {
+    let Ok(dir) = std::env::var("ASL_GRAPHICS_LIB") else {
         return;
     };
     if dir.is_empty() {
@@ -67,7 +67,7 @@ fn expose_graphics_lib_path() {
         }
         _ => set_env("LD_LIBRARY_PATH", &dir),
     }
-    unset_env("ROSETTA_GRAPHICS_LIB");
+    unset_env("ASL_GRAPHICS_LIB");
 }
 
 fn set_env(key: &str, value: &str) {
@@ -93,32 +93,28 @@ unsafe fn dlsym_next(symbol: &CStr) -> *mut c_void {
     unsafe { libc::dlsym(libc::RTLD_NEXT, symbol.as_ptr()) }
 }
 
-unsafe extern "C" fn find_rosetta_subbackend(sub: *mut wlr_backend, data: *mut c_void) {
+unsafe extern "C" fn find_asl_subbackend(sub: *mut wlr_backend, data: *mut c_void) {
     // SAFETY: `data` points to a `*mut wlr_backend` slot on the caller's stack.
     unsafe {
         let out = data.cast::<*mut wlr_backend>();
-        if (*out).is_null() && is_rosetta_backend(sub) {
+        if (*out).is_null() && is_asl_backend(sub) {
             *out = sub;
         }
     }
 }
 
-unsafe fn unwrap_rosetta_backend(backend: *mut wlr_backend) -> *mut wlr_backend {
+unsafe fn unwrap_asl_backend(backend: *mut wlr_backend) -> *mut wlr_backend {
     if backend.is_null() {
         return ptr::null_mut();
     }
     // SAFETY: `backend` is a valid `wlr_backend` pointer.
     unsafe {
-        if is_rosetta_backend(backend) {
+        if is_asl_backend(backend) {
             return backend;
         }
         if wlr_backend_is_multi(backend) {
             let mut found: *mut wlr_backend = ptr::null_mut();
-            wlr_multi_for_each_backend(
-                backend,
-                Some(find_rosetta_subbackend),
-                (&raw mut found).cast(),
-            );
+            wlr_multi_for_each_backend(backend, Some(find_asl_subbackend), (&raw mut found).cast());
             return found;
         }
         ptr::null_mut()
@@ -132,7 +128,7 @@ pub unsafe extern "C" fn wlr_backend_autocreate(
     display: *mut wl_display,
     session_ptr: *mut *mut wlr_session,
 ) -> *mut wlr_backend {
-    if env_selects_rosetta("WLR_BACKENDS") {
+    if env_selects_asl("WLR_BACKENDS") {
         strip_self_from_ld_preload();
         expose_graphics_lib_path();
         if !session_ptr.is_null() {
@@ -141,19 +137,19 @@ pub unsafe extern "C" fn wlr_backend_autocreate(
                 *session_ptr = ptr::null_mut();
             }
         }
-        // SAFETY: `display` is valid; multi-backend takes ownership of `rosetta`.
+        // SAFETY: `display` is valid; multi-backend takes ownership of `asl`.
         unsafe {
             let multi = wlr_multi_backend_create(display);
             if multi.is_null() {
                 return ptr::null_mut();
             }
-            let rosetta = create_backend(display);
-            if rosetta.is_null() {
+            let asl = create_backend(display);
+            if asl.is_null() {
                 wlr_backend_destroy(multi);
                 return ptr::null_mut();
             }
-            if !wlr_multi_backend_add(multi, rosetta) {
-                wlr_backend_destroy(rosetta);
+            if !wlr_multi_backend_add(multi, asl) {
+                wlr_backend_destroy(asl);
                 wlr_backend_destroy(multi);
                 return ptr::null_mut();
             }
@@ -178,9 +174,9 @@ pub unsafe extern "C" fn wlr_backend_autocreate(
 pub unsafe extern "C" fn wlr_renderer_autocreate(backend: *mut wlr_backend) -> *mut wlr_renderer {
     // SAFETY: `backend` is a valid `wlr_backend` pointer from wlroots.
     unsafe {
-        let rosetta = unwrap_rosetta_backend(backend);
-        if !rosetta.is_null() {
-            return create_renderer(backend_control(rosetta), backend_bgra_supported(rosetta));
+        let asl = unwrap_asl_backend(backend);
+        if !asl.is_null() {
+            return create_renderer(backend_control(asl), backend_bgra_supported(asl));
         }
         let sym = dlsym_next(c"wlr_renderer_autocreate");
         if sym.is_null() {
@@ -200,7 +196,7 @@ pub unsafe extern "C" fn wlr_allocator_autocreate(
 ) -> *mut wlr_allocator {
     // SAFETY: `backend` and `renderer` are valid pointers from wlroots.
     unsafe {
-        if !unwrap_rosetta_backend(backend).is_null() || is_rosetta_renderer(renderer) {
+        if !unwrap_asl_backend(backend).is_null() || is_asl_renderer(renderer) {
             return create_allocator();
         }
         let sym = dlsym_next(c"wlr_allocator_autocreate");
@@ -222,13 +218,13 @@ pub unsafe extern "C" fn wlr_renderer_init_wl_display(
 ) -> bool {
     // SAFETY: `renderer` and `wl_display` are valid pointers from wlroots.
     unsafe {
-        if is_rosetta_renderer(renderer) {
+        if is_asl_renderer(renderer) {
             if wlr_shm_create_with_renderer(wl_display, 1, renderer).is_null() {
-                eprintln!("wlroots-rosetta: wlr_shm_create_with_renderer failed");
+                eprintln!("wlroots-asl: wlr_shm_create_with_renderer failed");
                 return false;
             }
             if !global_create(wl_display) {
-                eprintln!("wlroots-rosetta: rosetta_gfxstream_global_create failed");
+                eprintln!("wlroots-asl: asl_gfxstream_global_create failed");
                 return false;
             }
             return true;
@@ -250,7 +246,7 @@ pub unsafe extern "C" fn wlr_seat_create(
     display: *mut wl_display,
     name: *const c_char,
 ) -> *mut wlr_seat {
-    // SAFETY: forwarding to `libwlroots` then attaching seat bridge when Rosetta is active.
+    // SAFETY: forwarding to `libwlroots` then attaching seat bridge when ASL is active.
     unsafe {
         let sym = dlsym_next(c"wlr_seat_create");
         if sym.is_null() {
@@ -259,7 +255,7 @@ pub unsafe extern "C" fn wlr_seat_create(
         let next: unsafe extern "C" fn(*mut wl_display, *const c_char) -> *mut wlr_seat =
             mem::transmute(sym);
         let seat = next(display, name);
-        if !seat.is_null() && env_selects_rosetta("WLR_BACKENDS") {
+        if !seat.is_null() && env_selects_asl("WLR_BACKENDS") {
             seat_bridge::attach_seat(display, seat);
         }
         seat
@@ -272,14 +268,14 @@ pub unsafe extern "C" fn wlr_seat_create(
 pub unsafe extern "C" fn wlr_pointer_constraint_v1_send_activated(
     constraint: *mut WlrPointerConstraintV1,
 ) {
-    // SAFETY: forwarding to `libwlroots` and notifying Android `DisplayRole`.
+    // SAFETY: forwarding to `libwlroots` and notifying host display server.
     unsafe {
         let sym = dlsym_next(c"wlr_pointer_constraint_v1_send_activated");
         if !sym.is_null() {
             let next: unsafe extern "C" fn(*mut WlrPointerConstraintV1) = mem::transmute(sym);
             next(constraint);
         }
-        if env_selects_rosetta("WLR_BACKENDS") {
+        if env_selects_asl("WLR_BACKENDS") {
             seat_bridge::on_pointer_lock(true);
         }
     }
@@ -291,14 +287,14 @@ pub unsafe extern "C" fn wlr_pointer_constraint_v1_send_activated(
 pub unsafe extern "C" fn wlr_pointer_constraint_v1_send_deactivated(
     constraint: *mut WlrPointerConstraintV1,
 ) {
-    // SAFETY: forwarding to `libwlroots` and notifying Android `DisplayRole`.
+    // SAFETY: forwarding to `libwlroots` and notifying host display server.
     unsafe {
         let sym = dlsym_next(c"wlr_pointer_constraint_v1_send_deactivated");
         if !sym.is_null() {
             let next: unsafe extern "C" fn(*mut WlrPointerConstraintV1) = mem::transmute(sym);
             next(constraint);
         }
-        if env_selects_rosetta("WLR_BACKENDS") {
+        if env_selects_asl("WLR_BACKENDS") {
             seat_bridge::on_pointer_lock(false);
         }
     }
@@ -309,13 +305,13 @@ mod tests {
     use super::filter_ld_preload;
 
     #[test]
-    fn strips_only_wlroots_rosetta_from_ld_preload() {
+    fn strips_only_wlroots_asl_from_ld_preload() {
         assert_eq!(
-            filter_ld_preload("/mnt/asl/graphics/lib/libwlroots-rosetta.so"),
+            filter_ld_preload("/mnt/asl/graphics/lib/libwlroots-asl.so"),
             None
         );
         assert_eq!(
-            filter_ld_preload("/a.so:/mnt/asl/graphics/lib/libwlroots-rosetta.so:/b.so"),
+            filter_ld_preload("/a.so:/mnt/asl/graphics/lib/libwlroots-asl.so:/b.so"),
             Some("/a.so:/b.so".to_owned())
         );
     }

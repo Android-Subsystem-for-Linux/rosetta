@@ -1,4 +1,4 @@
-//! Server implementation of the `zwp_rosetta_gfxstream_v1` zero-copy Wayland buffer protocol.
+//! Server implementation of the `zwp_asl_gfxstream_v1` zero-copy Wayland buffer protocol.
 
 use crate::{
     control::close_if_valid,
@@ -25,7 +25,7 @@ use std::{
 };
 
 #[repr(C)]
-pub(crate) struct RosettaGfxstreamBuffer {
+pub(crate) struct AslGfxstreamBuffer {
     pub(crate) base: wlr_buffer,
     resource: *mut wl_resource,
     release: wl_listener,
@@ -40,7 +40,7 @@ struct WlBufferImpl {
 }
 
 #[repr(C)]
-struct ZwpRosettaGfxstreamImpl {
+struct ZwpAslGfxstreamImpl {
     destroy: Option<unsafe extern "C" fn(*mut wl_client, *mut wl_resource)>,
     create_buffer:
         Option<unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, u32, i32, i32, u32)>,
@@ -98,7 +98,7 @@ fn protocol_interface() -> &'static wl_interface {
             },
         ]);
         let interface = Box::new(wl_interface {
-            name: c"zwp_rosetta_gfxstream_v1".as_ptr(),
+            name: c"zwp_asl_gfxstream_v1".as_ptr(),
             version: 1,
             method_count: 3,
             methods: methods.as_ptr(),
@@ -128,22 +128,22 @@ static WL_BUFFER_IMPL: WlBufferImpl = WlBufferImpl {
 
 static GFXSTREAM_RESOURCE_IFACE: SyncStatic<wlr_buffer_resource_interface> =
     SyncStatic(wlr_buffer_resource_interface {
-        name: c"rosetta_gfxstream_buffer".as_ptr(),
+        name: c"asl_gfxstream_buffer".as_ptr(),
         is_instance: Some(gfxstream_resource_is_instance),
         from_resource: Some(gfxstream_resource_from_resource),
     });
 
-static GFXSTREAM_PROTO_IMPL: ZwpRosettaGfxstreamImpl = ZwpRosettaGfxstreamImpl {
+static GFXSTREAM_PROTO_IMPL: ZwpAslGfxstreamImpl = ZwpAslGfxstreamImpl {
     destroy: Some(handle_proto_destroy),
     create_buffer: Some(handle_proto_create_buffer),
     set_acquire_fence: Some(handle_proto_set_acquire_fence),
 };
 
-/// Returns the underlying `RosettaGfxstreamBuffer` if `buffer` was created by this protocol.
+/// Returns the underlying `AslGfxstreamBuffer` if `buffer` was created by this protocol.
 ///
 /// # Safety
 /// `buffer` must be null or a valid `wlr_buffer` pointer.
-pub(crate) unsafe fn buffer_from_wlr(buffer: *mut wlr_buffer) -> *mut RosettaGfxstreamBuffer {
+pub(crate) unsafe fn buffer_from_wlr(buffer: *mut wlr_buffer) -> *mut AslGfxstreamBuffer {
     if buffer.is_null() {
         return ptr::null_mut();
     }
@@ -152,12 +152,12 @@ pub(crate) unsafe fn buffer_from_wlr(buffer: *mut wlr_buffer) -> *mut RosettaGfx
         if (*buffer).impl_ != &raw const GFXSTREAM_BUFFER_IMPL {
             return ptr::null_mut();
         }
-        container_of!(buffer, RosettaGfxstreamBuffer, base)
+        container_of!(buffer, AslGfxstreamBuffer, base)
     }
 }
 
 /// Waits up to 100 ms for the optional eventfd acquire fence attached to `buf`, then closes it.
-pub(crate) fn wait_buffer_fence(buf: &mut RosettaGfxstreamBuffer) {
+pub(crate) fn wait_buffer_fence(buf: &mut AslGfxstreamBuffer) {
     let fd = buf.acquire_fence_fd;
     if fd < 0 {
         return;
@@ -184,7 +184,7 @@ pub(crate) fn wait_buffer_fence(buf: &mut RosettaGfxstreamBuffer) {
     close_if_valid(fd);
 }
 
-/// Publishes the `zwp_rosetta_gfxstream_v1` global on `display`.
+/// Publishes the `zwp_asl_gfxstream_v1` global on `display`.
 ///
 /// # Safety
 /// `display` must be a valid `wl_display`.
@@ -226,9 +226,9 @@ pub(crate) unsafe fn global_create(display: *mut wl_display) -> bool {
 }
 
 unsafe extern "C" fn gfxstream_buffer_destroy(wlr_buf: *mut wlr_buffer) {
-    // SAFETY: `wlr_buf` is embedded inside a `Box<RosettaGfxstreamBuffer>`.
+    // SAFETY: `wlr_buf` is embedded inside a `Box<AslGfxstreamBuffer>`.
     unsafe {
-        let raw = container_of!(wlr_buf, RosettaGfxstreamBuffer, base);
+        let raw = container_of!(wlr_buf, AslGfxstreamBuffer, base);
         wl_list_remove(&raw mut (*raw).release.link);
         close_if_valid((*raw).acquire_fence_fd);
         (*raw).acquire_fence_fd = -1;
@@ -237,9 +237,9 @@ unsafe extern "C" fn gfxstream_buffer_destroy(wlr_buf: *mut wlr_buffer) {
 }
 
 unsafe extern "C" fn handle_buffer_release(listener: *mut wl_listener, _data: *mut c_void) {
-    // SAFETY: `listener` is the `release` field of a live `RosettaGfxstreamBuffer`.
+    // SAFETY: `listener` is the `release` field of a live `AslGfxstreamBuffer`.
     unsafe {
-        let buf = container_of!(listener, RosettaGfxstreamBuffer, release);
+        let buf = container_of!(listener, AslGfxstreamBuffer, release);
         if !(*buf).resource.is_null() {
             wl_buffer_send_release((*buf).resource);
         }
@@ -254,9 +254,9 @@ unsafe extern "C" fn wl_buffer_handle_destroy(_client: *mut wl_client, resource:
 }
 
 unsafe extern "C" fn wl_buffer_handle_resource_destroy(resource: *mut wl_resource) {
-    // SAFETY: `resource` holds our `RosettaGfxstreamBuffer` user data pointer.
+    // SAFETY: `resource` holds our `AslGfxstreamBuffer` user data pointer.
     unsafe {
-        let buf = wl_resource_get_user_data(resource).cast::<RosettaGfxstreamBuffer>();
+        let buf = wl_resource_get_user_data(resource).cast::<AslGfxstreamBuffer>();
         if buf.is_null() {
             return;
         }
@@ -281,7 +281,7 @@ unsafe extern "C" fn gfxstream_resource_from_resource(
 ) -> *mut wlr_buffer {
     // SAFETY: caller verified `is_instance` before calling `from_resource`.
     unsafe {
-        let buf = wl_resource_get_user_data(resource).cast::<RosettaGfxstreamBuffer>();
+        let buf = wl_resource_get_user_data(resource).cast::<AslGfxstreamBuffer>();
         if buf.is_null() {
             ptr::null_mut()
         } else {
@@ -322,7 +322,7 @@ unsafe extern "C" fn handle_proto_create_buffer(
     }
 
     // SAFETY: zero-initialized `wlr_buffer` and `wl_listener` are initialized immediately below.
-    let buf = Box::new(RosettaGfxstreamBuffer {
+    let buf = Box::new(AslGfxstreamBuffer {
         base: unsafe { mem::zeroed() },
         resource: ptr::null_mut(),
         release: unsafe { mem::zeroed() },
@@ -374,14 +374,13 @@ unsafe extern "C" fn handle_proto_set_acquire_fence(
             wl_resource_post_error(
                 resource,
                 WL_DISPLAY_ERROR_INVALID_OBJECT,
-                c"buffer is not a zwp_rosetta_gfxstream_v1 buffer".as_ptr(),
+                c"buffer is not a zwp_asl_gfxstream_v1 buffer".as_ptr(),
             );
         }
         return;
     }
-    // SAFETY: `buffer_resource` is guaranteed to hold a `RosettaGfxstreamBuffer` user data pointer.
-    let buf =
-        unsafe { wl_resource_get_user_data(buffer_resource).cast::<RosettaGfxstreamBuffer>() };
+    // SAFETY: `buffer_resource` is guaranteed to hold an `AslGfxstreamBuffer` user data pointer.
+    let buf = unsafe { wl_resource_get_user_data(buffer_resource).cast::<AslGfxstreamBuffer>() };
     if buf.is_null() {
         close_if_valid(fence_fd);
         return;

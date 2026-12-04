@@ -2,12 +2,12 @@
 //! composition.
 
 use crate::{
-    allocator::RosettaSwapchainBuffer,
+    allocator::AslSwapchainBuffer,
     control::{blend_mode, compose_mode},
     proto::{BlendMode, ComposeLayer, ComposeMode},
     renderer::{TextureInfo, inspect_texture, wl_transform_to_hwc},
     sys::{
-        ROSETTA_MAX_COMPOSE_LAYERS, ROSETTA_TRANSFORM_NONE, WLR_RENDER_BLEND_MODE_NONE, box_empty,
+        ASL_MAX_COMPOSE_LAYERS, ASL_TRANSFORM_NONE, WLR_RENDER_BLEND_MODE_NONE, box_empty,
         container_of, fbox_empty, pixman_region32_rectangles, wl_output_transform, wlr_box,
         wlr_box_intersection, wlr_buffer, wlr_buffer_lock, wlr_fbox, wlr_render_pass,
         wlr_render_pass_impl, wlr_render_pass_init, wlr_render_rect_options,
@@ -19,16 +19,16 @@ use crate::{
 use std::{ffi::c_int, mem, ptr};
 
 #[repr(C)]
-struct RosettaRenderPass {
+struct AslRenderPass {
     base: wlr_render_pass,
-    target: *mut RosettaSwapchainBuffer,
+    target: *mut AslSwapchainBuffer,
     layers: Vec<ComposeLayer>,
     retained: Vec<*mut wlr_buffer>,
 }
 
-impl RosettaRenderPass {
+impl AslRenderPass {
     fn push_layer(&mut self, layer: ComposeLayer) {
-        if self.layers.len() < ROSETTA_MAX_COMPOSE_LAYERS {
+        if self.layers.len() < ASL_MAX_COMPOSE_LAYERS {
             self.layers.push(layer);
         }
     }
@@ -37,38 +37,36 @@ impl RosettaRenderPass {
         if self.retained.contains(&buf) {
             return;
         }
-        // SAFETY: `buf` is a valid `wlr_buffer`; balanced by `unlock` in `RosettaSwapchainBuffer`.
+        // SAFETY: `buf` is a valid `wlr_buffer`; balanced by `unlock` in `AslSwapchainBuffer`.
         self.retained.push(unsafe { wlr_buffer_lock(buf) });
     }
 }
 
-static ROSETTA_PASS_IMPL: wlr_render_pass_impl = wlr_render_pass_impl {
-    submit: Some(rosetta_pass_submit),
-    add_texture: Some(rosetta_pass_add_texture),
-    add_rect: Some(rosetta_pass_add_rect),
+static ASL_PASS_IMPL: wlr_render_pass_impl = wlr_render_pass_impl {
+    submit: Some(asl_pass_submit),
+    add_texture: Some(asl_pass_add_texture),
+    add_rect: Some(asl_pass_add_rect),
 };
 
 /// Begins recording a render pass targeting `target`.
 ///
 /// # Safety
-/// `target` must be null or a valid `RosettaSwapchainBuffer` outliving the pass.
-pub(crate) unsafe fn begin_render_pass(
-    target: *mut RosettaSwapchainBuffer,
-) -> *mut wlr_render_pass {
+/// `target` must be null or a valid `AslSwapchainBuffer` outliving the pass.
+pub(crate) unsafe fn begin_render_pass(target: *mut AslSwapchainBuffer) -> *mut wlr_render_pass {
     if target.is_null() {
         return ptr::null_mut();
     }
     // SAFETY: zeroed `wlr_render_pass` is initialized immediately by `wlr_render_pass_init`.
-    let pass = Box::new(RosettaRenderPass {
+    let pass = Box::new(AslRenderPass {
         base: unsafe { mem::zeroed() },
         target,
         layers: Vec::with_capacity(16),
         retained: Vec::with_capacity(8),
     });
     let raw = Box::into_raw(pass);
-    // SAFETY: `raw` remains pinned until `rosetta_pass_submit` consumes it.
+    // SAFETY: `raw` remains pinned until `asl_pass_submit` consumes it.
     unsafe {
-        wlr_render_pass_init(&raw mut (*raw).base, &raw const ROSETTA_PASS_IMPL);
+        wlr_render_pass_init(&raw mut (*raw).base, &raw const ASL_PASS_IMPL);
         &raw mut (*raw).base
     }
 }
@@ -83,7 +81,7 @@ fn float_to_u8(v: f32) -> u8 {
     }
 }
 
-fn add_rect_box(pass: &mut RosettaRenderPass, b: &wlr_box, rgba: u32, blend: BlendMode) {
+fn add_rect_box(pass: &mut AslRenderPass, b: &wlr_box, rgba: u32, blend: BlendMode) {
     if box_empty(b) {
         return;
     }
@@ -101,7 +99,7 @@ fn add_rect_box(pass: &mut RosettaRenderPass, b: &wlr_box, rgba: u32, blend: Ble
         blend_mode: blend_mode(blend),
         alpha: 1.0,
         color_rgba: rgba,
-        transform: ROSETTA_TRANSFORM_NONE,
+        transform: ASL_TRANSFORM_NONE,
         direct_scanout: false,
     });
 }
@@ -111,7 +109,7 @@ fn add_rect_box(pass: &mut RosettaRenderPass, b: &wlr_box, rgba: u32, blend: Ble
     reason = "computes clipped UV crop directly from source/destination boxes"
 )]
 fn emit_clipped_texture_layer(
-    pass: &mut RosettaRenderPass,
+    pass: &mut AslRenderPass,
     tex: &TextureInfo,
     src_box: &wlr_fbox,
     dst_box: &wlr_box,
@@ -154,13 +152,13 @@ fn emit_clipped_texture_layer(
     });
 }
 
-unsafe extern "C" fn rosetta_pass_add_rect(
+unsafe extern "C" fn asl_pass_add_rect(
     wlr_pass: *mut wlr_render_pass,
     options: *const wlr_render_rect_options,
 ) {
     // SAFETY: `wlr_pass` and `options` are valid wlroots pointers for this call.
     unsafe {
-        let pass = &mut *container_of!(wlr_pass, RosettaRenderPass, base);
+        let pass = &mut *container_of!(wlr_pass, AslRenderPass, base);
         let opts = &*options;
         let mut rect: wlr_box = mem::zeroed();
         wlr_render_rect_options_get_box(options, &raw const (*pass.target).base, &raw mut rect);
@@ -201,13 +199,13 @@ unsafe extern "C" fn rosetta_pass_add_rect(
     }
 }
 
-unsafe extern "C" fn rosetta_pass_add_texture(
+unsafe extern "C" fn asl_pass_add_texture(
     wlr_pass: *mut wlr_render_pass,
     options: *const wlr_render_texture_options,
 ) {
     // SAFETY: `wlr_pass` and `options` are valid wlroots pointers for this call.
     unsafe {
-        let pass = &mut *container_of!(wlr_pass, RosettaRenderPass, base);
+        let pass = &mut *container_of!(wlr_pass, AslRenderPass, base);
         let opts = &*options;
         let Some(tex) = inspect_texture(opts.texture) else {
             return;
@@ -276,10 +274,10 @@ unsafe extern "C" fn rosetta_pass_add_texture(
     }
 }
 
-unsafe extern "C" fn rosetta_pass_submit(wlr_pass: *mut wlr_render_pass) -> bool {
+unsafe extern "C" fn asl_pass_submit(wlr_pass: *mut wlr_render_pass) -> bool {
     // SAFETY: `wlr_pass` is consumed on submit; transfer layers and retained buffers to `target`.
     unsafe {
-        let pass = Box::from_raw(container_of!(wlr_pass, RosettaRenderPass, base));
+        let pass = Box::from_raw(container_of!(wlr_pass, AslRenderPass, base));
         let target = &mut *pass.target;
         target.clear();
         target.layers = pass.layers;

@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<protocol name="rosetta_gfxstream_unstable_v1">
+<protocol name="asl_gfxstream_unstable_v1">
   <copyright>
-    Copyright (C) 2026 Rosetta Contributors
+    Copyright (C) 2026 ASL Contributors
     SPDX-License-Identifier: GPL-3.0-only
   </copyright>
 
-  <interface name="zwp_rosetta_gfxstream_v1" version="1">
+  <interface name="zwp_asl_gfxstream_v1" version="1">
     <description summary="zero-copy gfxstream ColorBuffer presentation for Wayland">
       Allows Wayland EGL clients to wrap a host gfxstream ColorBuffer
       handle into a standard wl_buffer without CPU pixel readback or copy.

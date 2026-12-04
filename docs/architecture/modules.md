@@ -56,7 +56,7 @@ flowchart TB
 | `runtime/shim/` | Rust | executor 内的 DBT 执行端（A64/x64 翻译、持久缓存、UniFFI 接口），产出 `libshim.so`，见 [shim 概览](../shim/overview.md) |
 | `runtime/audio/` | Rust + C | 宿主嵌入式 PulseAudio 17.0（`libpulse`、`libpulsecommon-17.0`、`libpulsecore-17.0`、`libprotocol-native`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `librosetta_audio.so` |
 | `runtime/display/` | Rust + C++ | 宿主 Kumquat GPU 服务、控制面 `memfd`、`AChoreographer` VSYNC 与 16 KB 对齐的 `libgfxstream_backend.so` / `librosetta_display.so` |
-| `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体纯 Wayland 图形栈（`libwlroots-rosetta.so`、`libmobileglues.so`、gfxstream 客体库、`libc++.so.1`、转发库与 `labwc` 配置），见 [winsys](../graphics/winsys.md) |
+| `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体纯 Wayland 图形栈（`libwlroots-asl.so`、`libmobileglues.so`、gfxstream 客体库、`libc++.so.1`、转发库与 `labwc` 配置），见 [winsys](../graphics/winsys.md) |
 | `guest/xta64/` | Rust + Box64 C | x64 兼容层，Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑并经 `//tools/xta64-elf-patch` 产出 `boot`，见 [xta64](../x64/xta64.md) |
 | `guest/arcane/` | Go + Node | 静态构建内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`） |
 | `host/devtools/` | TypeScript + C++20 | 跨平台双架构（`x86_64` + `aarch64`）Fat APE 宿主命令行（QuickJS-NG + nghttp2），提供 `devtools runsc` 与 `devtools docker` |

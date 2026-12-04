@@ -26,7 +26,7 @@ flowchart LR
 - `sysroot/`：公共 AArch64 glibc、动态加载器 `ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
 - `xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
 - `docker/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `docker-init` 与许可证；
-- `graphics/` 与 `display/`（随 `:displaysys` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libwlroots-rosetta.so`、`libmobileglues.so`、`libc++.so.1`、gfxstream 客体库、无符号链接 ELF 转发库、`rosetta-desktop-session`、`labwc` 配置及 `display/sock/README.txt` 挂载点占位）；
+- `graphics/` 与 `display/`（随 `:displaysys` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libwlroots-asl.so`、`libmobileglues.so`、`libc++.so.1`、gfxstream 客体库、无符号链接 ELF 转发库、`asl-desktop-session`、`labwc` 配置及 `display/sock/README.txt` 挂载点占位）；
 - `audio/`（随 `:audiosys` 引入）：`runtime/audio/assets/mnt/audio/` 下的 ALSA/PipeWire 配置模板与 `pulse/README.txt` 挂载点占位。
 
 最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`docker-init` 和全部嵌套文件。
@@ -134,7 +134,7 @@ App 选择 `:audiosys` 后，Bazel 打包的 `assets/mnt/audio/` 随 APK 合并�
 | Guest 应用 | 配置方法 | 播放验证 |
 |---|---|---|
 | ALSA | 安装发行版的 PulseAudio PCM/CTL 插件（Debian/Ubuntu 为 `libasound2-plugins`）。要让默认设备走 PulseAudio，在 `~/.asoundrc` 中单独加入一行 `</mnt/asl/audio/alsa/pulse.conf>`。插件按 libpulse 的规则读取 `PULSE_SERVER`。 | `PULSE_SERVER=unix:/mnt/asl/audio/pulse/native aplay -D default example.wav` |
-| 原生 PipeWire | 安装并运行 Guest PipeWire、会话管理器及 `libpipewire-module-pulse-tunnel`。在 `${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire.conf.d/` 创建指向 `/mnt/asl/audio/pipewire/pulse-tunnel.conf` 的符号链接 `90-rosetta-audio.conf`，然后重启 Guest PipeWire。 | `pw-play --target rosetta_output example.wav` |
+| 原生 PipeWire | 安装并运行 Guest PipeWire、会话管理器及 `libpipewire-module-pulse-tunnel`。在 `${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire.conf.d/` 创建指向 `/mnt/asl/audio/pipewire/pulse-tunnel.conf` 的符号链接 `90-asl-audio.conf`，然后重启 Guest PipeWire。 | `pw-play --target asl_output example.wav` |
 
 直接使用 libpulse 的应用只需可连接的服务器地址。ALSA 配置作用于 `default`，显式打开 `hw:` 的应用仍会查找内核声卡。PipeWire 配置把播放节点连接到该容器的 Unix socket，向 PulseAudio 请求 30 ms 延迟。[ALSA 插件配置](https://wiki.freedesktop.org/Software/PulseAudio/Documentation/User/PerfectSetup/) · [PipeWire Pulse Tunnel](https://pipewire.pages.freedesktop.org/pipewire/page_module_pulse_tunnel.html)
 
@@ -142,7 +142,7 @@ App 选择 `:audiosys` 后，Bazel 打包的 `assets/mnt/audio/` 随 APK 合并�
 
 App 选择 `:displaysys` 后，Bazel 打包的 `assets/mnt/display/sock/README.txt` 保留 `/mnt/asl/display/sock/` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
 
-- 引擎按 `SHA-256(containerId)` 前 24 位十六进制在宿主创建 `<filesDir>/display/<hash24>`（确保 `sun_path` 远小于 108 字节）并只读 bind 到 `/mnt/asl/display/sock`，在未显式覆盖时注入 `ROSETTA_DISPLAY_SOCK_DIR=/mnt/asl/display/sock`、`VIRTGPU_KUMQUAT=1` 与 `GFXSTREAM_TRANSPORT=virtio-gpu-pipe`。
+- 引擎按 `SHA-256(containerId)` 前 24 位十六进制在宿主创建 `<filesDir>/display/<hash24>`（确保 `sun_path` 远小于 108 字节）并只读 bind 到 `/mnt/asl/display/sock`，在未显式覆盖时注入 `ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock`、`VIRTGPU_KUMQUAT=1` 与 `GFXSTREAM_TRANSPORT=virtio-gpu-pipe`。
 - `SentryRole` 在启动容器内核前通过 `RoleFactoryRegistry.find(RoleKey("display"))` 派生名为 `display:<containerId>` 的独立子 Worker（`DisplayRole`），由 `SentryChildBindings` 持有重要绑定并在容器退出时一并回收；`DisplayRole` 在挂载目录内暴露 `gpu`（Kumquat）、`control`（Protobuf + `memfd` `SCM_RIGHTS`）与 `input`（`input_event` `SOCK_SEQPACKET`）三个 Unix socket。
 
 ## 宿主工具资产

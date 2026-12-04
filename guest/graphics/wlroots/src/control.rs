@@ -7,7 +7,7 @@ use crate::{
         ShmBufferUpdate, guest_message, host_message,
     },
     sys::{
-        ROSETTA_MAX_COMPOSE_LAYERS, ROSETTA_PROTOCOL_VERSION, WL_EVENT_ERROR, WL_EVENT_HANGUP,
+        ASL_MAX_COMPOSE_LAYERS, ASL_PROTOCOL_VERSION, WL_EVENT_ERROR, WL_EVENT_HANGUP,
         WL_EVENT_READABLE, sock_dir, wl_event_loop, wl_event_loop_add_fd, wl_event_loop_add_idle,
         wl_event_source, wl_event_source_remove,
     },
@@ -50,7 +50,7 @@ pub(crate) struct ShmCreated {
     pub(crate) size: u64,
 }
 
-pub(crate) struct RosettaControl {
+pub(crate) struct AslControl {
     fd: RawFd,
     event_loop: *mut wl_event_loop,
     fd_source: *mut wl_event_source,
@@ -62,7 +62,7 @@ pub(crate) struct RosettaControl {
     deferred: VecDeque<HostMessage>,
 }
 
-impl RosettaControl {
+impl AslControl {
     /// Connects to `<sock_dir>/control`, completes `ClientHello`/`HostHello`, and registers the
     /// fd on `event_loop`.
     ///
@@ -86,7 +86,7 @@ impl RosettaControl {
 
         let hello = GuestMessage {
             payload: Some(guest_message::Payload::Hello(ClientHello {
-                protocol_version: ROSETTA_PROTOCOL_VERSION,
+                protocol_version: ASL_PROTOCOL_VERSION,
             })),
         };
         if !ctrl.send_guest_message(&hello) {
@@ -149,7 +149,7 @@ impl RosettaControl {
         if ptr.is_null() {
             return;
         }
-        // SAFETY: caller transfers sole ownership of the boxed `RosettaControl`.
+        // SAFETY: caller transfers sole ownership of the boxed `AslControl`.
         let ctrl = unsafe { Box::from_raw(ptr) };
         drop(ctrl);
     }
@@ -237,7 +237,7 @@ impl RosettaControl {
     }
 
     pub(crate) fn present_scene(&mut self, frame_seq: u64, layers: &[ComposeLayer]) -> bool {
-        let count = layers.len().min(ROSETTA_MAX_COMPOSE_LAYERS);
+        let count = layers.len().min(ASL_MAX_COMPOSE_LAYERS);
         let req = GuestMessage {
             payload: Some(guest_message::Payload::Present(PresentScene {
                 frame_seq,
@@ -313,7 +313,7 @@ impl RosettaControl {
                 if err.raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
-                eprintln!("wlroots-rosetta: control send failed: {err}");
+                eprintln!("wlroots-asl: control send failed: {err}");
                 return false;
             }
             return n as usize == self.tx_buf.len();
@@ -431,7 +431,7 @@ impl RosettaControl {
 
     fn queue_deferred(&mut self, msg: HostMessage) {
         if self.deferred.len() >= MAX_DEFERRED_HOST_MSGS {
-            eprintln!("wlroots-rosetta: deferred control queue full, dropping event");
+            eprintln!("wlroots-asl: deferred control queue full, dropping event");
             return;
         }
         self.deferred.push_back(msg);
@@ -449,7 +449,7 @@ impl RosettaControl {
     }
 }
 
-impl Drop for RosettaControl {
+impl Drop for AslControl {
     fn drop(&mut self) {
         if !self.deferred_idle.is_null() {
             // SAFETY: `deferred_idle` is an active idle source owned by this instance.
@@ -468,8 +468,8 @@ impl Drop for RosettaControl {
 }
 
 unsafe extern "C" fn flush_deferred_idle(data: *mut c_void) {
-    // SAFETY: `data` is the pinned `RosettaControl` pointer registered in `schedule_deferred_flush`.
-    let ctrl = unsafe { &mut *data.cast::<RosettaControl>() };
+    // SAFETY: `data` is the pinned `AslControl` pointer registered in `schedule_deferred_flush`.
+    let ctrl = unsafe { &mut *data.cast::<AslControl>() };
     ctrl.deferred_idle = ptr::null_mut();
     let batch: Vec<_> = ctrl.deferred.drain(..).collect();
     for msg in &batch {
@@ -478,10 +478,10 @@ unsafe extern "C" fn flush_deferred_idle(data: *mut c_void) {
 }
 
 unsafe extern "C" fn on_control_readable(_fd: c_int, mask: u32, data: *mut c_void) -> c_int {
-    // SAFETY: `data` is the pinned `RosettaControl` pointer registered in `connect`.
-    let ctrl = unsafe { &mut *data.cast::<RosettaControl>() };
+    // SAFETY: `data` is the pinned `AslControl` pointer registered in `connect`.
+    let ctrl = unsafe { &mut *data.cast::<AslControl>() };
     if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) != 0 {
-        eprintln!("wlroots-rosetta: host control socket closed");
+        eprintln!("wlroots-asl: host control socket closed");
         if !ctrl.fd_source.is_null() {
             // SAFETY: removing our own event source on hangup/error.
             unsafe {
@@ -507,7 +507,7 @@ fn connect_seqpacket(path: &str) -> Option<RawFd> {
     addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
     let bytes = path.as_bytes();
     if bytes.is_empty() || bytes.len() >= addr.sun_path.len() {
-        eprintln!("wlroots-rosetta: control socket path too long: {path}");
+        eprintln!("wlroots-asl: control socket path too long: {path}");
         return None;
     }
     // SAFETY: copying `bytes` into zeroed `sun_path` with NUL terminator preserved.
@@ -534,7 +534,7 @@ fn connect_seqpacket(path: &str) -> Option<RawFd> {
     };
     if rc < 0 {
         let err = std::io::Error::last_os_error();
-        eprintln!("wlroots-rosetta: connect({path}) failed: {err}");
+        eprintln!("wlroots-asl: connect({path}) failed: {err}");
         close_if_valid(fd);
         return None;
     }

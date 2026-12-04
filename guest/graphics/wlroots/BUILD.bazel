@@ -54,9 +54,9 @@ cargo_build_script(
 )
 
 rust_shared_library(
-    name = "wlroots-rosetta",
+    name = "wlroots-asl",
     srcs = glob(["src/**/*.rs"]),
-    crate_name = "wlroots_rosetta",
+    crate_name = "wlroots_asl",
     edition = "2024",
     link_deps = [":exports_map_linkopts"],
     rustc_flags = ["-Crelocation-model=pic"],

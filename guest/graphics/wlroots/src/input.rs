@@ -60,7 +60,7 @@ impl Default for TouchSlot {
     }
 }
 
-pub(crate) struct RosettaInput {
+pub(crate) struct AslInput {
     fd: RawFd,
     backend: *mut wlr_backend,
     fd_source: *mut wl_event_source,
@@ -76,30 +76,30 @@ pub(crate) struct RosettaInput {
     slots: [TouchSlot; MAX_TOUCH_SLOTS],
 }
 
-static ROSETTA_POINTER_IMPL: SyncStatic<wlr_pointer_impl> = SyncStatic(wlr_pointer_impl {
-    name: c"rosetta-pointer".as_ptr(),
+static ASL_POINTER_IMPL: SyncStatic<wlr_pointer_impl> = SyncStatic(wlr_pointer_impl {
+    name: c"asl-pointer".as_ptr(),
 });
 
-static ROSETTA_KEYBOARD_IMPL: SyncStatic<wlr_keyboard_impl> = SyncStatic(wlr_keyboard_impl {
-    name: c"rosetta-keyboard".as_ptr(),
+static ASL_KEYBOARD_IMPL: SyncStatic<wlr_keyboard_impl> = SyncStatic(wlr_keyboard_impl {
+    name: c"asl-keyboard".as_ptr(),
     led_update: None,
 });
 
-static ROSETTA_TOUCH_IMPL: SyncStatic<wlr_touch_impl> = SyncStatic(wlr_touch_impl {
-    name: c"rosetta-touch".as_ptr(),
+static ASL_TOUCH_IMPL: SyncStatic<wlr_touch_impl> = SyncStatic(wlr_touch_impl {
+    name: c"asl-touch".as_ptr(),
 });
 
 /// Creates virtual pointer/keyboard/touch devices and connects `<sock_dir>/input`.
 ///
 /// # Safety
-/// `event_loop` and `backend` must outlive the returned `RosettaInput`.
+/// `event_loop` and `backend` must outlive the returned `AslInput`.
 pub(crate) unsafe fn create_input(
     event_loop: *mut wl_event_loop,
     backend: *mut wlr_backend,
-) -> *mut RosettaInput {
+) -> *mut AslInput {
     let fd = connect_input_socket();
     // SAFETY: wlroots input structs are initialized immediately below.
-    let input = Box::new(RosettaInput {
+    let input = Box::new(AslInput {
         fd,
         backend,
         fd_source: ptr::null_mut(),
@@ -120,18 +120,18 @@ pub(crate) unsafe fn create_input(
     unsafe {
         wlr_pointer_init(
             &raw mut (*raw).pointer,
-            &raw const ROSETTA_POINTER_IMPL.0,
-            c"rosetta-pointer".as_ptr(),
+            &raw const ASL_POINTER_IMPL.0,
+            c"asl-pointer".as_ptr(),
         );
         wlr_keyboard_init(
             &raw mut (*raw).keyboard,
-            &raw const ROSETTA_KEYBOARD_IMPL.0,
-            c"rosetta-keyboard".as_ptr(),
+            &raw const ASL_KEYBOARD_IMPL.0,
+            c"asl-keyboard".as_ptr(),
         );
         wlr_touch_init(
             &raw mut (*raw).touch,
-            &raw const ROSETTA_TOUCH_IMPL.0,
-            c"rosetta-touch".as_ptr(),
+            &raw const ASL_TOUCH_IMPL.0,
+            c"asl-touch".as_ptr(),
         );
 
         let xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -161,8 +161,8 @@ pub(crate) unsafe fn create_input(
 /// Announces pointer, keyboard, and touch devices on the backend's `new_input` signal.
 ///
 /// # Safety
-/// `input` must be null or a valid `RosettaInput`.
-pub(crate) unsafe fn emit_input_devices(input: *mut RosettaInput) {
+/// `input` must be null or a valid `AslInput`.
+pub(crate) unsafe fn emit_input_devices(input: *mut AslInput) {
     if input.is_null() {
         return;
     }
@@ -176,11 +176,11 @@ pub(crate) unsafe fn emit_input_devices(input: *mut RosettaInput) {
     }
 }
 
-/// Destroys a `RosettaInput` allocated by `create_input`.
+/// Destroys an `AslInput` allocated by `create_input`.
 ///
 /// # Safety
 /// `input` must be null or a valid pointer returned by `create_input`.
-pub(crate) unsafe fn destroy_input(input: *mut RosettaInput) {
+pub(crate) unsafe fn destroy_input(input: *mut AslInput) {
     if input.is_null() {
         return;
     }
@@ -213,7 +213,7 @@ fn event_time_msec(ev: &input_event) -> u32 {
     ((ts.tv_sec as u64).wrapping_mul(1000) + (ts.tv_nsec as u64) / 1_000_000) as u32
 }
 
-unsafe fn handle_key_event(inp: &mut RosettaInput, ev: &input_event, time_msec: u32) {
+unsafe fn handle_key_event(inp: &mut AslInput, ev: &input_event, time_msec: u32) {
     let code = u32::from(ev.code);
     // SAFETY: `inp.pointer` and `inp.keyboard` are initialized wlroots devices.
     unsafe {
@@ -246,7 +246,7 @@ unsafe fn handle_key_event(inp: &mut RosettaInput, ev: &input_event, time_msec: 
     }
 }
 
-unsafe fn handle_rel_event(inp: &mut RosettaInput, ev: &input_event, time_msec: u32) {
+unsafe fn handle_rel_event(inp: &mut AslInput, ev: &input_event, time_msec: u32) {
     let code = u32::from(ev.code);
     // SAFETY: `inp.pointer` is an initialized wlroots pointer device.
     unsafe {
@@ -308,7 +308,7 @@ unsafe fn handle_rel_event(inp: &mut RosettaInput, ev: &input_event, time_msec: 
     }
 }
 
-fn handle_abs_event(inp: &mut RosettaInput, ev: &input_event) {
+fn handle_abs_event(inp: &mut AslInput, ev: &input_event) {
     match u32::from(ev.code) {
         ABS_X => {
             inp.abs_x = f64::from(ev.value) / ABS_MAX_VALUE;
@@ -357,7 +357,7 @@ fn handle_abs_event(inp: &mut RosettaInput, ev: &input_event) {
     }
 }
 
-unsafe fn flush_syn_report(inp: &mut RosettaInput, time_msec: u32) {
+unsafe fn flush_syn_report(inp: &mut AslInput, time_msec: u32) {
     // SAFETY: `inp.pointer` and `inp.touch` are initialized wlroots devices.
     unsafe {
         if inp.abs_x_seen || inp.abs_y_seen {
@@ -437,9 +437,9 @@ unsafe fn flush_syn_report(inp: &mut RosettaInput, time_msec: u32) {
 }
 
 unsafe extern "C" fn on_input_readable(_fd: c_int, mask: u32, data: *mut c_void) -> c_int {
-    // SAFETY: `data` is the pinned `RosettaInput` registered with `wl_event_loop_add_fd`.
+    // SAFETY: `data` is the pinned `AslInput` registered with `wl_event_loop_add_fd`.
     unsafe {
-        let inp = &mut *data.cast::<RosettaInput>();
+        let inp = &mut *data.cast::<AslInput>();
         if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) != 0 {
             if !inp.fd_source.is_null() {
                 wl_event_source_remove(inp.fd_source);
