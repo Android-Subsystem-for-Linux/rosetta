@@ -129,7 +129,7 @@ def main():
             "diff_ids": [f"sha256:{diff_id}"],
         },
         "history": [
-            {"created": created, "created_by": "Rosetta Bazel oci_image"},
+            {"created": created, "created_by": "bazel oci_image"},
         ],
     }
     config_bytes = json.dumps(config_obj, separators=(",", ":")).encode("utf-8")
@@ -143,7 +143,7 @@ def main():
     }
     manifest_bytes = json.dumps(manifest_obj, separators=(",", ":")).encode("utf-8")
     manifest_sha = sha256_bytes(manifest_bytes)
-    image_ref = f"rosetta/{image_name}:{manifest_sha[:12]}"
+    image_ref = f"{image_name}:{manifest_sha[:12]}"
 
     manifest_desc = descriptor("manifest.v1+json", manifest_sha, len(manifest_bytes))
     manifest_desc["platform"] = {"architecture": "arm64", "os": "linux"}

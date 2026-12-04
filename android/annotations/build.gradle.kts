@@ -1,3 +1,3 @@
 plugins {
-    id("rosetta.jvm")
+    id("build.jvm")
 }

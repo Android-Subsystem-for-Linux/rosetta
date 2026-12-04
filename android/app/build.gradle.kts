@@ -1,10 +1,10 @@
+import buildlogic.GenerateSplashPortraits
+import buildlogic.GeneratedDirectory
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.variant.HostTestBuilder
-import com.github.rosetta.gradle.GenerateSplashPortraits
-import com.github.rosetta.gradle.GeneratedDirectory
 
 plugins {
-    id("rosetta.android.application")
+    id("build.android.application")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }

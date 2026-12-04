@@ -1,4 +1,4 @@
-package com.github.rosetta.gradle
+package buildlogic
 
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage

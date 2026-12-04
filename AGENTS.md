@@ -59,6 +59,7 @@
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
 - 审查与验收核对模块边界、标准路径和设计意图；性能收益与测试通过不豁免 App 耦合或专用捷径。
 - **客体与宿主命名边界**：`asl`（Android Subsystem for Linux）与 `rosetta` 一体两面。凡 guest 内可见的全部表面——包括挂载路径（`/mnt/asl/`）、客体脚本/二进制与共享库名（`asl-desktop-session`、`libwlroots-asl.so`）、注入给客体的环境变量与后端名（`ASL_DISPLAY_SOCK_DIR`、`ASL_GRAPHICS_LIB`、`WLR_BACKENDS=asl`、`WLR_RENDERER=asl`）、Wayland 协议/输出/输入设备名（`zwp_asl_gfxstream_v1`、`ASL-1`、`asl-*`）、PulseAudio/PipeWire 节点与驱动名（`asl_output`、`asl-oboe`、`ASL Audio`）、客体临时目录、配置文件、客体侧许可证文件名与客体 stderr 日志前缀——统一只使用 `asl` / `ASL`，禁止出现 `rosetta`；面向 App 用户、宿主机 CLI（`docker --context rosetta`）、宿主机/Docker 标签与 OCI 注解（`dev.rosetta.*`）以及宿主模块与原生库统一使用 `Rosetta` / `rosetta`，不向 App 用户暴露 `asl`。见[总体架构](docs/architecture/overview.md#设计原则)。
+- **构建基础设施通用命名**：构建系统与工具脚本是服务于项目的通用基础设施——包括 `bazel/` 下的平台、工具链、Bzlmod 扩展与仓库名、Starlark 规则及辅助脚本、`android/build-logic/` 的 Gradle 约定插件与包名、CI 工作流配置、构建期环境变量与临时目录前缀——统一按职责采用项目无关的通用命名（如 `@ndk_tools`、`build.android.library`、`build.bazel.toolchain`、`buildlogic`、`GOLANGCI_DRIVER_*`），不得在通用构建脚本与规则中硬编码 `rosetta` 或 `asl`。项目与产物的专有名称（如根 `MODULE.bazel` 模块名、Android `namespace`/`applicationId`、最终产出的 `.so`/资产/OCI 镜像名或业务 Go build tag）由具体业务目标作为显式参数传入。
 
 ### 安全与性能
 
@@ -95,7 +96,7 @@
 - 新增依赖必须与当次实现直接相关；已明确的 x64 依赖按交接清单保留，不为减少依赖清单而删除。无消费者的字段、空模块和整模块 `dead_code` allow 不提交。能力清单用于核对完整性与交接，不是添加无用途占位的理由。
 - 测试断言可观察行为与独立预期，不断言写死的说明文字，也不复制被测实现。按魔法编号分支的期望模型改为有名字的用例结构；修改行为时同步修正矛盾的旧断言。
 - 子进程重入、超时等待、默认 Target、机器码字提取等测试脚手架集中复用；测试路径用 `module_path!()` 等派生，不复制硬编码字符串。每个 `#[ignore]` 必须注明能运行它的命令，工具索引提供入口。
-- NDK/SDK 定位由 `android/gradle.properties` 与 `@rosetta_ndk_tools` 统一提供，构建产物解析、adb 推送与取回只在 `tools/device` 实现一份。设备序列号和 CPU 掩码显式传入；工具不得用文本替换修改源码后执行。
+- NDK/SDK 定位由 `android/gradle.properties` 与 `@ndk_tools` 统一提供，构建产物解析、adb 推送与取回只在 `tools/device` 实现一份。设备序列号和 CPU 掩码显式传入；工具不得用文本替换修改源码后执行。
 - `#[expect]`、`@Suppress`、`//nolint` 必须写具体原因；同一原因重复三次以上时，提升到适当的模块级声明一次，不在每个位置复制。
 
 ## 4. 质量

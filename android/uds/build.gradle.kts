@@ -1,5 +1,5 @@
 plugins {
-    id("rosetta.android.library")
+    id("build.android.library")
 }
 
 android {

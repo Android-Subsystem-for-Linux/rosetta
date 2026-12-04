@@ -1,4 +1,4 @@
-package com.github.rosetta.gradle
+package buildlogic
 
 import java.io.File
 import java.nio.file.Files
@@ -84,7 +84,7 @@ abstract class PrepareBazelExecutable : TransformAction<PrepareBazelExecutable.P
     }
 
     companion object {
-        internal const val EXECUTABLE_ARTIFACT_TYPE = "rosetta-bazel-executable"
+        internal const val EXECUTABLE_ARTIFACT_TYPE = "bazel-executable"
 
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
 

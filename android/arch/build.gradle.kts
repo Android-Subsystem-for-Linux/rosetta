@@ -1,5 +1,5 @@
 plugins {
-    id("rosetta.android.library")
+    id("build.android.library")
     alias(libs.plugins.ksp)
     alias(libs.plugins.kotlin.serialization)
     /* AGP 内置 Kotlin 已在 classpath,parcelize 插件按裸 id 应用(不带版本)。 */

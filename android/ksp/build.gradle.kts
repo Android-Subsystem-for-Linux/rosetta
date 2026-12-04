@@ -1,5 +1,5 @@
 plugins {
-    id("rosetta.jvm")
+    id("build.jvm")
     alias(libs.plugins.ksp) // @AutoService 注册生成(禁手写 services 文件)
 }
 

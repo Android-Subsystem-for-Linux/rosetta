@@ -1,9 +1,9 @@
-import com.github.rosetta.gradle.BazelBundleTask
+import buildlogic.BazelBundleTask
 
 plugins {
     base
-    id("rosetta.bazel.toolchain")
-    id("rosetta.android.library") apply false
+    id("build.bazel.toolchain")
+    id("build.android.library") apply false
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.jetbrains.kotlin.jvm) apply false

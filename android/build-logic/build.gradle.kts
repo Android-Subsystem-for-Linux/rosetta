@@ -15,20 +15,20 @@ dependencies {
 gradlePlugin {
     plugins {
         register("androidLibrary") {
-            id = "rosetta.android.library"
-            implementationClass = "com.github.rosetta.gradle.AndroidLibraryPlugin"
+            id = "build.android.library"
+            implementationClass = "buildlogic.AndroidLibraryPlugin"
         }
         register("androidApplication") {
-            id = "rosetta.android.application"
-            implementationClass = "com.github.rosetta.gradle.AndroidApplicationPlugin"
+            id = "build.android.application"
+            implementationClass = "buildlogic.AndroidApplicationPlugin"
         }
         register("jvm") {
-            id = "rosetta.jvm"
-            implementationClass = "com.github.rosetta.gradle.JvmPlugin"
+            id = "build.jvm"
+            implementationClass = "buildlogic.JvmPlugin"
         }
         register("bazelToolchain") {
-            id = "rosetta.bazel.toolchain"
-            implementationClass = "com.github.rosetta.gradle.BazelToolchainPlugin"
+            id = "build.bazel.toolchain"
+            implementationClass = "buildlogic.BazelToolchainPlugin"
         }
     }
 }

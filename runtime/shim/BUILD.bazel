@@ -40,6 +40,7 @@ _SHIM_FINGERPRINT_SRCS = glob(
 
 hosted_abi_rs(
     name = "hosted_arm64_rs",
+    gotags = ["rosetta_mobile_assets"],
     out = "hosted_arm64.rs",
     sysmsg = "//runtime/sentry/pkg/sentry/platform/systrap/sysmsg",
     systrap = "//runtime/sentry/pkg/sentry/platform/systrap",

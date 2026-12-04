@@ -51,7 +51,7 @@ func generate(stateifyBin, fullPkg, outputPath string, inputs []string) error {
 	if err != nil {
 		return err
 	}
-	tmpDir, err := os.MkdirTemp("", "rosetta-stateify-*")
+	tmpDir, err := os.MkdirTemp("", "stateify-*")
 	if err != nil {
 		return err
 	}

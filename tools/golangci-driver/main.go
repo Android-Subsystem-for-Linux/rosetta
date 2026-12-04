@@ -68,9 +68,9 @@ func main() {
 	}
 
 	// Otherwise invoked by golangci-lint / go/packages as GOPACKAGESDRIVER.
-	mPath := os.Getenv("ROSETTA_GOLANGCI_MANIFEST")
+	mPath := os.Getenv("GOLANGCI_DRIVER_MANIFEST")
 	if mPath == "" {
-		fmt.Fprintln(os.Stderr, "golangci-driver: ROSETTA_GOLANGCI_MANIFEST not set")
+		fmt.Fprintln(os.Stderr, "golangci-driver: GOLANGCI_DRIVER_MANIFEST not set")
 		os.Exit(1)
 	}
 	if err := serveDriver(mPath); err != nil {
@@ -134,7 +134,7 @@ func runLint(manifestPath string) error {
 	if err != nil {
 		return err
 	}
-	tmpDir, err := os.MkdirTemp("", "rosetta-golangci-*")
+	tmpDir, err := os.MkdirTemp("", "golangci-driver-*")
 	if err != nil {
 		return err
 	}
@@ -169,9 +169,9 @@ func runLint(manifestPath string) error {
 		"GOARCH=" + m.Goarch,
 		"CGO_ENABLED=1",
 		"GOPACKAGESDRIVER=" + selfExe,
-		"ROSETTA_GOLANGCI_MANIFEST=" + absManifest,
-		"ROSETTA_RUNFILES_ROOT=" + root,
-		"ROSETTA_CGO_REWRITE_DIR=" + filepath.Join(tmpDir, "cgo-rewrite"),
+		"GOLANGCI_DRIVER_MANIFEST=" + absManifest,
+		"GOLANGCI_DRIVER_RUNFILES_ROOT=" + root,
+		"GOLANGCI_DRIVER_CGO_REWRITE_DIR=" + filepath.Join(tmpDir, "cgo-rewrite"),
 	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("golangci-lint failed: %w", err)
@@ -183,7 +183,7 @@ func serveDriver(manifestPath string) error {
 	// Drain stdin (DriverRequest JSON).
 	_, _ = io.ReadAll(os.Stdin)
 
-	root := os.Getenv("ROSETTA_RUNFILES_ROOT")
+	root := os.Getenv("GOLANGCI_DRIVER_RUNFILES_ROOT")
 	if root == "" {
 		var err error
 		root, err = runfilesRoot()
@@ -305,7 +305,7 @@ func serveDriver(manifestPath string) error {
 		}
 		pkg.GoFiles = matchedGo
 
-		rewriteDir := os.Getenv("ROSETTA_CGO_REWRITE_DIR")
+		rewriteDir := os.Getenv("GOLANGCI_DRIVER_CGO_REWRITE_DIR")
 		var matchedCompiled []string
 		for idx, f := range pkg.CompiledGoFiles {
 			if strings.Contains(f, ".cgo/") {

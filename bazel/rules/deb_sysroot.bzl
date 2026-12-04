@@ -36,7 +36,7 @@ def _deb_repo_impl(rctx):
     rctx.delete("_debs")
     rctx.delete("_unpack_spec.json")
     if rctx.attr.mode == "sysroot":
-        rctx.file("sysroot/.rosetta_sysroot", "rosetta-sysroot\n", executable = False)
+        rctx.file("sysroot/.deb_sysroot", "deb-sysroot\n", executable = False)
     rctx.file("BUILD.bazel", rctx.attr.build_file_content, executable = False)
 
 _deb_repo = repository_rule(
@@ -57,11 +57,11 @@ _deb_repo = repository_rule(
 
 _SYSROOT_BUILD = """package(default_visibility = ["//visibility:public"])
 
-exports_files(["sysroot/.rosetta_sysroot"])
+exports_files(["sysroot/.deb_sysroot"])
 
 filegroup(
     name = "sysroot_marker",
-    srcs = ["sysroot/.rosetta_sysroot"],
+    srcs = ["sysroot/.deb_sysroot"],
 )
 
 filegroup(

@@ -2,7 +2,7 @@ import org.gradle.api.file.SourceDirectorySet
 import org.gradle.api.plugins.ExtensionAware
 
 plugins {
-    id("rosetta.android.library")
+    id("build.android.library")
     alias(libs.plugins.protobuf)
 }
 

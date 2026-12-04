@@ -1,4 +1,4 @@
-"""Single-source Android NDK + SDK Bzlmod extension (`@rosetta_ndk_tools`).
+"""Single-source Android NDK + SDK Bzlmod extension (`@ndk_tools`).
 
 Resolves exact-version Android NDK (`ndkVersion`) and SDK CMake (`cmakeVersion`) pinned in
 `gradle.properties` from `ANDROID_NDK_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, or
@@ -632,10 +632,10 @@ _ndk_tools_repo = repository_rule(
     local = True,
 )
 
-def _rosetta_ndk_impl(mctx):
-    _ndk_tools_repo(name = "rosetta_ndk_tools")
+def _ndk_tools_impl(mctx):
+    _ndk_tools_repo(name = "ndk_tools")
     return mctx.extension_metadata(reproducible = True)
 
-rosetta_ndk = module_extension(
-    implementation = _rosetta_ndk_impl,
+ndk_tools = module_extension(
+    implementation = _ndk_tools_impl,
 )

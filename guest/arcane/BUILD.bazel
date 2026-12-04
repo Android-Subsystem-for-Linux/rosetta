@@ -54,7 +54,7 @@ oci_image(
         "etc/nsswitch.conf": "hosts: files dns\n",
         "etc/passwd": "root:x:0:0:root:/root:/sbin/nologin\narcane:x:2000:2000:arcane:/app:/sbin/nologin\n",
     },
-    image_name = "ui",
+    image_name = "rosetta/ui",
     json_out = "ui-image.json",
     program = ":arcane_bin",
     program_path = "app/arcane",

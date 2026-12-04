@@ -45,7 +45,7 @@ flowchart TB
 | `android/proto` | Protobuf / Kotlin | 生成 JVM/gRPC Kotlin 绑定（schema 指向 `contracts/proto/`） |
 | `android/uds` | Kotlin | 基于 `LocalSocket` 的 AF_UNIX `Socket`/`ServerSocket` 与工厂，供 App 让 OkHttp 经 `docker.sock` 访问 Docker Engine API |
 | `android/annotations`、`android/ksp` | Kotlin | 生成 512 个 Worker Service 子类、进程名、零反射索引与 manifest 条目 |
-| `android/build-logic` | Kotlin（Gradle） | 极薄的 Gradle 约定插件（`rosetta.android.*`、`rosetta.jvm`）、`BazelBundleTask` 桥接与启动页位图生成 |
+| `android/build-logic` | Kotlin（Gradle） | 极薄的 Gradle 约定插件（`build.android.*`、`build.jvm`、`build.bazel.toolchain`）、`BazelBundleTask` 桥接与启动页位图生成 |
 
 ### 原生、客体与工具工作区（Bazel）
 

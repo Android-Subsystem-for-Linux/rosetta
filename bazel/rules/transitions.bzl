@@ -1,4 +1,4 @@
-"""Reusable Starlark platform & flag transitions for Rosetta cross-compilation targets."""
+"""Reusable Starlark platform & flag transitions for cross-compilation targets."""
 
 def _android_gfxstream_transition_impl(settings, attr):
     return {

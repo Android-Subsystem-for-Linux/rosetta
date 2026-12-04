@@ -1,7 +1,7 @@
-import com.github.rosetta.gradle.GeneratedDirectory
+import buildlogic.GeneratedDirectory
 
 plugins {
-    id("rosetta.android.library")
+    id("build.android.library")
     alias(libs.plugins.kotlin.serialization)
 }
 

@@ -1,6 +1,6 @@
 # External dependencies required by @gfxstream guest libraries (Mesa guest platform,
 # libdrm, Mako/MarkupSafe/PyYAML, and Mesa's isolated magma-gpu Rust crates).
-# Reuses @zlib, @protobuf, @rules_rust, @rules_python, and @rosetta_ndk_tools from root.
+# Reuses @zlib, @protobuf, @rules_rust, @rules_python, and @ndk_tools from root.
 
 _git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 

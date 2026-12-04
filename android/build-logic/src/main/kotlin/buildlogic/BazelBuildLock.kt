@@ -1,4 +1,4 @@
-package com.github.rosetta.gradle
+package buildlogic
 
 import org.gradle.api.Project
 import org.gradle.api.provider.Provider
@@ -13,7 +13,7 @@ abstract class BazelBuildLock : BuildService<BuildServiceParameters.None> {
     companion object {
         fun register(project: Project): Provider<BazelBuildLock> =
             project.gradle.sharedServices.registerIfAbsent(
-                "rosettaBazelBuildLock",
+                "bazelBuildLock",
                 BazelBuildLock::class.java,
             ) {
                 maxParallelUsages.set(1)

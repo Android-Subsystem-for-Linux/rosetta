@@ -64,11 +64,11 @@ workspace_formatter = rule(
             cfg = "exec",
         ),
         "_clang_format": attr.label(
-            default = Label("@rosetta_ndk_tools//:clang_format"),
+            default = Label("@ndk_tools//:clang_format"),
             allow_single_file = True,
         ),
         "_llvm_runtime_libs": attr.label(
-            default = Label("@rosetta_ndk_tools//:llvm_runtime_libs"),
+            default = Label("@ndk_tools//:llvm_runtime_libs"),
         ),
     },
     executable = True,

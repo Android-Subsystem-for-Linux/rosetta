@@ -8,7 +8,7 @@ def _android_arm64_go_transition_impl(settings, attr):
         "//command_line_option:compilation_mode": "fastbuild",
         "//command_line_option:stamp": False,
         "@rules_rust//rust/settings:extra_rustc_flags": [],
-        "@io_bazel_rules_go//go/config:tags": ["rosetta_mobile_assets"],
+        "@io_bazel_rules_go//go/config:tags": list(attr.gotags),
     }
 
 _android_arm64_go_transition = transition(
@@ -72,6 +72,7 @@ hosted_abi_rs = go_rule(
         "systrap": attr.label(mandatory = True, providers = [GoArchive]),
         "sysmsg": attr.label(mandatory = True, providers = [GoArchive]),
         "out": attr.string(default = "hosted_arm64.rs"),
+        "gotags": attr.string_list(default = []),
         "_go_context_data": attr.label(
             default = Label("@io_bazel_rules_go//:go_context_data"),
         ),

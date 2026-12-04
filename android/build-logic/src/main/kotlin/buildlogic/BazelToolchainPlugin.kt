@@ -1,4 +1,4 @@
-package com.github.rosetta.gradle
+package buildlogic
 
 import java.io.File
 import java.util.Properties

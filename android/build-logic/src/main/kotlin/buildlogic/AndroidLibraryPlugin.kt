@@ -1,4 +1,4 @@
-package com.github.rosetta.gradle
+package buildlogic
 
 import com.android.build.api.dsl.LibraryExtension
 import org.gradle.api.Plugin

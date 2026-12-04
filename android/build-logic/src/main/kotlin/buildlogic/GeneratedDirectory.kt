@@ -1,4 +1,4 @@
-package com.github.rosetta.gradle
+package buildlogic
 
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.OutputDirectory

@@ -209,19 +209,19 @@ use_repo(
 #    + SDK ninja/cmake/ctest; zero standalone LLVM/Python/CMake download)
 #    + Cosmocc (Fat APE). Host C/C++ uses Bazel's built-in rules_cc detection.
 # ---------------------------------------------------------------------------
-rosetta_ndk = use_extension("//bazel/toolchains/ndk:extensions.bzl", "rosetta_ndk")
-use_repo(rosetta_ndk, "rosetta_ndk_tools")
+ndk_tools = use_extension("//bazel/toolchains/ndk:extensions.bzl", "ndk_tools")
+use_repo(ndk_tools, "ndk_tools")
 register_toolchains(
     "//bazel/toolchains/rbe:toolchain_cc_linux_x86_64",
     "//bazel/toolchains/rbe:toolchain_python",
     "//bazel/toolchains/rbe:toolchain_python_builtin",
-    "@rosetta_ndk_tools//:toolchain_android_arm64_api26",
-    "@rosetta_ndk_tools//:toolchain_linux_arm64_guest",
-    "@rosetta_ndk_tools//:toolchain_linux_arm64_musl",
-    "@rosetta_ndk_tools//:toolchain_x86_64_linux_gnu",
-    "@rosetta_ndk_tools//:toolchain_python",
-    "@rosetta_ndk_tools//:toolchain_python_builtin",
-    "@rosetta_ndk_tools//:toolchain_python_exec_tools",
+    "@ndk_tools//:toolchain_android_arm64_api26",
+    "@ndk_tools//:toolchain_linux_arm64_guest",
+    "@ndk_tools//:toolchain_linux_arm64_musl",
+    "@ndk_tools//:toolchain_x86_64_linux_gnu",
+    "@ndk_tools//:toolchain_python",
+    "@ndk_tools//:toolchain_python_builtin",
+    "@ndk_tools//:toolchain_python_exec_tools",
 )
 
 cosmocc = use_extension("//bazel/toolchains/cosmocc:extensions.bzl", "cosmocc")
