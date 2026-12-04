@@ -125,7 +125,7 @@ cargo_build_script(
     name = "rosetta_display_build_script",
     srcs = ["build.rs"],
     build_script_env = {
-        "PROTOC": "$(execpath @protobuf//:protoc)",
+        "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ROSETTA_PROTO_ROOT": "contracts/proto",
         "ROSETTA_DISPLAY_PROTO": "$(execpath //contracts/proto:rosetta/display/display.proto)",
     },
@@ -137,7 +137,7 @@ cargo_build_script(
     edition = "2024",
     rundir = ".",
     tools = [
-        "@protobuf//:protoc",
+        "//bazel/rules:protoc",
     ],
     deps = [
         "@crates//:prost-build",

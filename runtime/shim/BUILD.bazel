@@ -50,7 +50,7 @@ cargo_build_script(
     srcs = ["build.rs"],
     build_script_env = {
         "HOSTED_ABI_RS": "$(execpath :hosted_arm64_rs)",
-        "PROTOC": "$(execpath @protobuf//:protoc)",
+        "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ROSETTA_EXECUTOR_PROTO": "$(execpath //contracts/proto:rosetta/hosted/executor.proto)",
         "ROSETTA_PROTO_ROOT": "contracts/proto",
         "ROSETTA_WORKSPACE_ROOT": ".",
@@ -68,7 +68,7 @@ cargo_build_script(
     edition = "2024",
     rundir = ".",
     tools = [
-        "@protobuf//:protoc",
+        "//bazel/rules:protoc",
     ],
     deps = [
         "@crates//:prost-build",

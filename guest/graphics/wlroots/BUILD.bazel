@@ -24,7 +24,7 @@ cargo_build_script(
     build_script_env = {
         "CLANG_PATH": "$(execpath @rosetta_ndk_tools//:clang)",
         "LIBCLANG_PATH": "$(execpath @rosetta_ndk_tools//:libclang_files)",
-        "PROTOC": "$(execpath @protobuf//:protoc)",
+        "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ROSETTA_DISPLAY_PROTO": "$(execpath //contracts/proto:rosetta/display/display.proto)",
         "ROSETTA_PROTO_ROOT": "contracts/proto",
         "WINSYS_EXPORTS_MAP_IN_LINKOPTS": "1",
@@ -45,7 +45,7 @@ cargo_build_script(
     rundir = ".",
     tags = ["manual"],
     tools = [
-        "@protobuf//:protoc",
+        "//bazel/rules:protoc",
     ],
     deps = [
         "@crates//:bindgen",

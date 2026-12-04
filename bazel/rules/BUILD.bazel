@@ -1,6 +1,11 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_reset_target")
+load(":protoc.bzl", "resolved_protoc")
 
 package(default_visibility = ["//visibility:public"])
+
+resolved_protoc(
+    name = "protoc",
+)
 
 go_reset_target(
     name = "protoc_gen_go_tool",
@@ -43,6 +48,7 @@ exports_files([
     "oci_image.bzl",
     "oci_image.py",
     "platform_transition.bzl",
+    "protoc.bzl",
     "run_buf_go.py",
     "stage_bundle.py",
     "submodules.bzl",
