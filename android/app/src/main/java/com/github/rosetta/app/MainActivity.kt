@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
     private var notificationOffer: Job? = null
     private var lastLightStatus: Boolean? = null
     private var lastLightNavigation: Boolean? = null
+    private var reportedFullyDrawn = false
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -122,6 +123,7 @@ class MainActivity : ComponentActivity() {
             updateBars(!pageDark, !pageDark)
             cover(null)
             splash.setOnExitAnimationListener { it.remove() }
+            markFullyDrawn()
         } else {
             val opening = openLaunchScreen(fromSplash = true)
             splash.setOnExitAnimationListener(opening::takeSystemSplash)
@@ -378,6 +380,7 @@ class MainActivity : ComponentActivity() {
         page = frame
         pageDark = frame.dark
         host.markHandedOver(frame)
+        markFullyDrawn()
         updateBack()
         if (frame.containers &&
             getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
@@ -516,6 +519,12 @@ class MainActivity : ComponentActivity() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = lightStatus
         controller.isAppearanceLightNavigationBars = lightNavigation
+    }
+
+    private fun markFullyDrawn() {
+        if (reportedFullyDrawn) return
+        reportedFullyDrawn = true
+        reportFullyDrawn()
     }
 
     private fun isNightMode(): Boolean =

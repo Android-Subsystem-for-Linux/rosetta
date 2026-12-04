@@ -6,6 +6,7 @@ import com.android.build.api.variant.HostTestBuilder
 plugins {
     id("build.android.application")
     id("build.hilt")
+    alias(libs.plugins.androidx.baselineprofile)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
@@ -62,7 +63,9 @@ dependencies {
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.window)
+    baselineProfile(project(":baselineprofile"))
     implementation(libs.geckoview)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
@@ -70,6 +73,17 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(variantOf(libs.jna) { artifactType("aar") })
+}
+
+baselineProfile {
+    automaticGenerationDuringBuild = false
+    dexLayoutOptimization = true
+    mergeIntoMain = true
+    // Compose AARs already ship their own official baseline-prof.txt (auto-merged by AGP);
+    // excluding them keeps checked-in profiles lean and prevents startup DEX overflow.
+    filter {
+        exclude("androidx.compose.**")
+    }
 }
 
 val repository = rootProject.layout.projectDirectory.dir("..")
@@ -86,10 +100,10 @@ androidComponents.beforeVariants { variantBuilder ->
 
 androidComponents.onVariants { variant ->
     val name = variant.name.replaceFirstChar { it.uppercaseChar() }
-    val bundle = if (variant.buildType == "release") {
-        bazelNativeBundleRelease
-    } else {
+    val bundle = if (variant.buildType == "debug") {
         bazelNativeBundleDebug
+    } else {
+        bazelNativeBundleRelease
     }
     val stageArcaneAssets = tasks.register<GeneratedDirectory>("stage${name}ArcaneAssets") {
         description = "Stage the ${variant.name} Bazel Arcane OCI image assets."

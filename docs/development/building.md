@@ -94,6 +94,10 @@ android/gradlew -p android qualityCheck --warning-mode fail
 android/gradlew -p android :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
 android/gradlew -p android :app:assembleRelease --warning-mode fail
 
+# 在已连接的 arm64 真机上重新生成 Baseline / Startup Profile 并运行冷启动基准
+ANDROID_SERIAL=<序列号> android/gradlew -p android :app:generateBaselineProfile --warning-mode fail
+ANDROID_SERIAL=<序列号> android/gradlew -p android :baselineprofile:connectedBenchmarkReleaseAndroidTest --warning-mode fail
+
 # 统一自动格式化（Go / Rust / C++ 与 Kotlin）
 bazel run //bazel/lint:format
 android/gradlew -p android ktlintFormat
@@ -154,7 +158,7 @@ flowchart TB
 
 ### `android/` 薄 Gradle 壳
 
-`android/` 是独立的 Android/JVM Gradle 工作区，包含 14 个模块（`:app`、`:worker:{annotations,ksp,runtime}`、`:startup:{annotations,core,hilt,ksp}`、`:sys:{core,audio,display}`、`:devtools`、`:proto`、`:uds`）与极薄的 `android/build-logic/`：
+`android/` 是独立的 Android/JVM Gradle 工作区，包含 15 个模块（`:app`、`:baselineprofile`、`:worker:{annotations,ksp,runtime}`、`:startup:{annotations,core,hilt,ksp}`、`:sys:{core,audio,display}`、`:devtools`、`:proto`、`:uds`）与极薄的 `android/build-logic/`：
 
 | 插件 / 任务 | 用途 |
 |---|---|

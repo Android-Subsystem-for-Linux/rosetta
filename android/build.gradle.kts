@@ -7,6 +7,8 @@ plugins {
     id("build.hilt") apply false
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.android.test) apply false
+    alias(libs.plugins.androidx.baselineprofile) apply false
     alias(libs.plugins.hilt) apply false
     alias(libs.plugins.jetbrains.kotlin.jvm) apply false
     alias(libs.plugins.kotlin.compose) apply false
@@ -120,6 +122,7 @@ tasks.register("qualityCheck") {
     )
     dependsOn(
         gradle.includedBuild("build-logic").task(":remote-cache:test"),
+        ":baselineprofile:compileNonMinifiedReleaseKotlin",
         ":worker:ksp:test",
         ":startup:core:testDebugUnitTest",
         ":startup:ksp:test",

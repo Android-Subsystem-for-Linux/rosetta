@@ -51,6 +51,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "rosetta"
 include(":app")
+include(":baselineprofile")
 include(":worker:annotations")
 include(":worker:ksp")
 include(":worker:runtime")
