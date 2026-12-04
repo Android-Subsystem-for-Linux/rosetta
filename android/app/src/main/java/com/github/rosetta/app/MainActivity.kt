@@ -86,6 +86,8 @@ class MainActivity : ComponentActivity() {
     private var separatingHinge: Rect? = null
     private var suppressRestoreCapture = false
     private var notificationOffer: Job? = null
+    private var lastLightStatus: Boolean? = null
+    private var lastLightNavigation: Boolean? = null
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -524,6 +526,9 @@ class MainActivity : ComponentActivity() {
         .put("posture", posture)
 
     private fun updateBars(lightStatus: Boolean, lightNavigation: Boolean) {
+        if (lastLightStatus == lightStatus && lastLightNavigation == lightNavigation) return
+        lastLightStatus = lightStatus
+        lastLightNavigation = lightNavigation
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = lightStatus
         controller.isAppearanceLightNavigationBars = lightNavigation

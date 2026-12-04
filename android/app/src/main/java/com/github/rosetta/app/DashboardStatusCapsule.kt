@@ -7,6 +7,8 @@ import android.graphics.RectF
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
@@ -54,7 +56,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -77,6 +82,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
@@ -141,6 +148,44 @@ internal object DashboardStatusCapsule {
         return Placement(leftPx, bottomPx, widthPx)
     }
 
+    private data class RevealShape(val width: Float, val height: Float, val radius: Float) :
+        Shape {
+        override fun createOutline(
+            size: Size,
+            layoutDirection: LayoutDirection,
+            density: Density,
+        ): Outline = Outline.Rounded(
+            RoundRect(
+                left = 0f,
+                top = 0f,
+                right = width.coerceAtLeast(1f),
+                bottom = height.coerceAtLeast(1f),
+                cornerRadius = CornerRadius(radius, radius),
+            ),
+        )
+    }
+
+    private fun resolveRevealBounds(
+        size: Size,
+        rowHeightPx: Float,
+        baseRadiusPx: Float,
+        reveal: Float,
+        morphTarget: RectF?,
+        morphTargetRadiusPx: Float,
+        morphProgress: Float,
+    ): RevealShape {
+        val mp = if (morphTarget != null) morphProgress.coerceIn(0f, 1f) else 0f
+        val rev = if (morphTarget != null && mp > 0f) 1f else reveal.coerceIn(0f, 1f)
+        val shownW = if (rev >= 1f) size.width else rowHeightPx + (size.width - rowHeightPx) * rev
+        val shownH = if (rev >= 1f) size.height else rowHeightPx + (size.height - rowHeightPx) * rev
+        val rawCorner = if (morphTarget != null && mp > 0f) {
+            lerp(baseRadiusPx, morphTargetRadiusPx, mp)
+        } else {
+            baseRadiusPx
+        }
+        return RevealShape(shownW, shownH, min(rawCorner, shownH / 2f))
+    }
+
     @Composable
     fun Content(
         state: State,
@@ -148,7 +193,7 @@ internal object DashboardStatusCapsule {
         windowHeightPx: Int,
         insets: Insets,
         visible: Boolean,
-        animateText: Boolean,
+        ready: Boolean,
         capsuleAlpha: () -> Float,
         reveal: () -> Float,
         contentAlpha: () -> Float,
@@ -169,8 +214,9 @@ internal object DashboardStatusCapsule {
         val baseShape = remember(baseRadiusPx) { RoundedCornerShape(baseRadiusPx) }
         val strokePx = density.density.coerceAtLeast(1f)
         val animatorsOn = ValueAnimator.areAnimatorsEnabled()
+        val canAnimate = ready && animatorsOn
 
-        val runSweep = state.busy && state.fraction == null && animatorsOn
+        val runSweep = ready && state.busy && state.fraction == null && animatorsOn
         val sweepState: ComposeState<Float>? = if (runSweep) {
             val transition = rememberInfiniteTransition(label = "capsule_sweep")
             transition.animateFloat(
@@ -211,8 +257,8 @@ internal object DashboardStatusCapsule {
         var heightInitialized by remember { mutableStateOf(false) }
         val hintAlpha = remember { Animatable(if (wantHint) 1f else 0f) }
 
-        LaunchedEffect(wantHint, animatorsOn) {
-            if (!animatorsOn) {
+        LaunchedEffect(wantHint, canAnimate) {
+            if (!canAnimate) {
                 hintAlpha.snapTo(if (wantHint) 1f else 0f)
             } else if (wantHint) {
                 hintAlpha.animateTo(
@@ -231,9 +277,9 @@ internal object DashboardStatusCapsule {
             }
         }
 
-        LaunchedEffect(targetHeightPx, pendingMeasure, wantHint, wantFailure, animatorsOn) {
+        LaunchedEffect(targetHeightPx, pendingMeasure, wantHint, wantFailure, canAnimate) {
             if (pendingMeasure) return@LaunchedEffect
-            if (!heightInitialized || !animatorsOn) {
+            if (!heightInitialized || !canAnimate) {
                 animatedHeight.snapTo(targetHeightPx)
                 heightInitialized = true
             } else if (abs(animatedHeight.value - targetHeightPx) >= 0.5f) {
@@ -260,27 +306,35 @@ internal object DashboardStatusCapsule {
                     modifier = Modifier
                         .semantics { testTag = TAG_CAPSULE }
                         .graphicsLayer {
-                            val r = resolvedCornerRadius(
-                                height = size.height,
+                            val a = capsuleAlpha()
+                            val bounds = resolveRevealBounds(
+                                size = size,
+                                rowHeightPx = rowHeightPx,
                                 baseRadiusPx = baseRadiusPx,
+                                reveal = reveal(),
                                 morphTarget = morphTarget,
                                 morphTargetRadiusPx = morphTargetRadiusPx,
                                 morphProgress = morphProgress(),
                             )
-                            alpha = capsuleAlpha()
-                            shadowElevation = 6.dp.toPx()
-                            shape = if (abs(r - baseRadiusPx) < 0.01f) {
+                            alpha = a
+                            shadowElevation = if (a > 0f) 6.dp.toPx() else 0f
+                            shape = if (abs(bounds.width - size.width) < 0.01f &&
+                                abs(bounds.height - size.height) < 0.01f &&
+                                abs(bounds.radius - baseRadiusPx) < 0.01f
+                            ) {
                                 baseShape
                             } else {
-                                RoundedCornerShape(r)
+                                bounds
                             }
                             clip = true
                         }
                         .background(tokens.card)
                         .drawBehind {
-                            val r = resolvedCornerRadius(
-                                height = size.height,
+                            val bounds = resolveRevealBounds(
+                                size = size,
+                                rowHeightPx = rowHeightPx,
                                 baseRadiusPx = baseRadiusPx,
+                                reveal = reveal(),
                                 morphTarget = morphTarget,
                                 morphTargetRadiusPx = morphTargetRadiusPx,
                                 morphProgress = morphProgress(),
@@ -290,10 +344,10 @@ internal object DashboardStatusCapsule {
                                 color = tokens.border,
                                 topLeft = Offset(half, half),
                                 size = Size(
-                                    (size.width - strokePx).coerceAtLeast(0f),
-                                    (size.height - strokePx).coerceAtLeast(0f),
+                                    (bounds.width - strokePx).coerceAtLeast(0f),
+                                    (bounds.height - strokePx).coerceAtLeast(0f),
                                 ),
-                                cornerRadius = CornerRadius(r, r),
+                                cornerRadius = CornerRadius(bounds.radius, bounds.radius),
                                 style = Stroke(width = strokePx),
                             )
                         },
@@ -305,7 +359,8 @@ internal object DashboardStatusCapsule {
                     ) {
                         CapsuleTopRow(
                             state = state,
-                            animateText = animateText && animatorsOn,
+                            animateText = canAnimate,
+                            liveAnnouncement = ready,
                             contentAlpha = contentAlpha,
                             avatarAlpha = avatarAlpha,
                             onAvatarLayout = onAvatarLayout,
@@ -368,7 +423,6 @@ internal object DashboardStatusCapsule {
             modifier = modifier.fillMaxSize(),
         ) { measurables, constraints ->
             val baseH = animatedHeight.value.coerceAtLeast(rowHeightPx)
-            val r = reveal().coerceIn(0f, 1f)
             val mp = if (morphTarget != null) morphProgress().coerceIn(0f, 1f) else 0f
 
             val natLeft = placement.leftPx.toFloat()
@@ -388,12 +442,10 @@ internal object DashboardStatusCapsule {
                 boxW = (right - targetLeft).coerceAtLeast(1)
                 boxH = (bottom - targetTop).coerceAtLeast(1)
             } else {
-                val shownW = rowHeightPx + (placement.widthPx - rowHeightPx) * r
-                val shownH = rowHeightPx + (baseH - rowHeightPx) * r
-                boxW = shownW.roundToInt().coerceAtLeast(1)
-                boxH = shownH.roundToInt().coerceAtLeast(1)
+                boxW = placement.widthPx.coerceAtLeast(1)
+                boxH = baseH.roundToInt().coerceAtLeast(1)
                 targetLeft = placement.leftPx
-                targetTop = (natBottom - shownH).roundToInt()
+                targetTop = natTop.roundToInt()
             }
             val placeable = measurables.single().measure(Constraints.fixed(boxW, boxH))
             layout(constraints.maxWidth, constraints.maxHeight) {
@@ -406,6 +458,7 @@ internal object DashboardStatusCapsule {
     private fun CapsuleTopRow(
         state: State,
         animateText: Boolean,
+        liveAnnouncement: Boolean,
         contentAlpha: () -> Float,
         avatarAlpha: () -> Float,
         onAvatarLayout: (center: Offset, sizePx: Int) -> Unit,
@@ -455,15 +508,21 @@ internal object DashboardStatusCapsule {
                     .padding(start = 4.dp)
                     .graphicsLayer { alpha = contentAlpha() }
                     .semantics {
-                        liveRegion = LiveRegionMode.Polite
-                        contentDescription = statusAnnouncement
+                        if (liveAnnouncement) {
+                            liveRegion = LiveRegionMode.Polite
+                            contentDescription = statusAnnouncement
+                        }
                     },
             ) {
                 AnimatedContent(
                     targetState = state.statusLabel,
                     transitionSpec = {
-                        val fadeMs = if (animateText) TEXT_FADE_MS else 0
-                        fadeIn(tween(fadeMs)) togetherWith fadeOut(tween(fadeMs))
+                        if (animateText) {
+                            fadeIn(tween(TEXT_FADE_MS, delayMillis = TEXT_FADE_MS)) togetherWith
+                                fadeOut(tween(TEXT_FADE_MS))
+                        } else {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        }
                     },
                     label = "capsule_status",
                 ) { label ->
@@ -611,22 +670,6 @@ internal object DashboardStatusCapsule {
                 }
             }
         }
-    }
-
-    private fun resolvedCornerRadius(
-        height: Float,
-        baseRadiusPx: Float,
-        morphTarget: RectF?,
-        morphTargetRadiusPx: Float,
-        morphProgress: Float,
-    ): Float {
-        val mp = if (morphTarget != null) morphProgress.coerceIn(0f, 1f) else 0f
-        val raw = if (morphTarget != null && mp > 0f) {
-            lerp(baseRadiusPx, morphTargetRadiusPx, mp)
-        } else {
-            baseRadiusPx
-        }
-        return min(raw, height / 2f)
     }
 
     private fun lerp(from: Float, to: Float, t: Float): Float = from + (to - from) * t

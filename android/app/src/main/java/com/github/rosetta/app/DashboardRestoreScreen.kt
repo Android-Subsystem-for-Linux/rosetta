@@ -170,7 +170,7 @@ internal class DashboardRestoreScreen(
                 windowHeightPx = rootHeight,
                 insets = insets,
                 visible = capsuleVisible,
-                animateText = false,
+                ready = true,
                 capsuleAlpha = { capsuleAlpha },
                 reveal = { capsuleReveal },
                 contentAlpha = { capsuleContentAlpha },
@@ -194,13 +194,24 @@ internal class DashboardRestoreScreen(
             enterPendingLayout = true
             return
         }
-        capsuleVisible = true
         if (!ValueAnimator.areAnimatorsEnabled()) {
             scrim = SCRIM
+            capsuleVisible = true
             return
         }
         val nav = navigation()?.takeIf { !page.reduceMotion }
         morphTarget = nav
+        capsuleAlpha = 0f
+        capsuleContentAlpha = 0f
+        capsuleAvatarAlpha = 0f
+        if (nav != null) {
+            morphProgress = 1f
+            capsuleReveal = 1f
+        } else {
+            morphProgress = 0f
+            capsuleReveal = if (page.reduceMotion) 1f else 0f
+        }
+        capsuleVisible = true
         enterJob = scope.launch(AndroidUiDispatcher.Main) {
             animateDuration(ENTER_MS.toLong()) { ms ->
                 scrim = SCRIM * phase(ms, 0f, 200f)
@@ -236,12 +247,17 @@ internal class DashboardRestoreScreen(
             onFrame(0f)
             return
         }
-        var startNanos = Long.MIN_VALUE
         val target = durationMs.toFloat()
+        onFrame(0f)
+        var startNanos = Long.MIN_VALUE
         while (true) {
             val elapsedMs = withFrameNanos { frameNanos ->
-                if (startNanos == Long.MIN_VALUE) startNanos = frameNanos
-                (frameNanos - startNanos) / 1_000_000f
+                if (startNanos == Long.MIN_VALUE) {
+                    startNanos = frameNanos
+                    0f
+                } else {
+                    (frameNanos - startNanos) / 1_000_000f
+                }
             }
             val clamped = elapsedMs.coerceAtMost(target)
             onFrame(clamped)

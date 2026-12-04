@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
-import android.os.SystemClock
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,8 +35,8 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreenViewProvider
-import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -56,7 +56,7 @@ internal class DashboardLaunchScreen(
 ) {
     private val density = context.resources.displayMetrics.density
     private val skeletonTitle = context.getString(R.string.containers)
-    private val started = SystemClock.elapsedRealtime()
+    private val firstFrame = CompletableDeferred<Unit>()
 
     private var stageRes = R.string.status_starting_engine
     private var rootWindowX = 0f
@@ -88,16 +88,17 @@ internal class DashboardLaunchScreen(
     private var portraitTy by mutableFloatStateOf(0f)
     private var portraitScale by mutableFloatStateOf(1f)
 
-    private var glintMounted by mutableStateOf(false)
+    // Mounted alongside the splash cover so gather() animates pure layer properties with zero
+    // cold composition or vector-decode stall on frame 0.
+    private var glintVisible by mutableStateOf(fromSplash)
     private var glintAlpha by mutableFloatStateOf(0f)
     private var glintX by mutableFloatStateOf(0f)
     private var glintY by mutableFloatStateOf(0f)
 
-    private var capsuleVisible by mutableStateOf(!fromSplash)
-    private var capsuleAnimateText by mutableStateOf(!fromSplash)
+    private var capsuleReady by mutableStateOf(!fromSplash)
     private var capsuleAlpha by mutableFloatStateOf(if (fromSplash) 0f else 1f)
-    private var capsuleReveal by mutableFloatStateOf(1f)
-    private var capsuleContentAlpha by mutableFloatStateOf(1f)
+    private var capsuleReveal by mutableFloatStateOf(if (fromSplash) 0f else 1f)
+    private var capsuleContentAlpha by mutableFloatStateOf(if (fromSplash) 0f else 1f)
     private var capsuleAvatarAlpha by mutableFloatStateOf(if (fromSplash) 0f else 1f)
     private var morphTarget by mutableStateOf<RectF?>(null)
     private var morphTargetRadius by mutableFloatStateOf(0f)
@@ -142,10 +143,12 @@ internal class DashboardLaunchScreen(
         if (gathered) {
             shimmering = true
         } else {
-            val due = max(0L, started + GATHER_DELAY - SystemClock.elapsedRealtime())
             gatherDelayJob?.cancel()
             gatherDelayJob = scope.launch(AndroidUiDispatcher.Main) {
-                if (due > 0L) delay(due)
+                // Count the hold after the first composed frame is attached so cold startup
+                // work cannot expire the delay before takeSystemSplash() arrives.
+                firstFrame.await()
+                delay(GATHER_DELAY)
                 gather()
             }
         }
@@ -306,6 +309,10 @@ internal class DashboardLaunchScreen(
 
     @Composable
     fun Content(modifier: Modifier = Modifier) {
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            firstFrame.complete(Unit)
+        }
         val tokens = RosettaTheme.tokens
         Box(
             modifier = modifier
@@ -361,8 +368,8 @@ internal class DashboardLaunchScreen(
                 windowWidthPx = rootWidth,
                 windowHeightPx = rootHeight,
                 insets = insets,
-                visible = capsuleVisible,
-                animateText = capsuleAnimateText,
+                visible = true,
+                ready = capsuleReady,
                 capsuleAlpha = { capsuleAlpha },
                 reveal = { capsuleReveal },
                 contentAlpha = { capsuleContentAlpha },
@@ -395,7 +402,7 @@ internal class DashboardLaunchScreen(
                 )
             }
 
-            if (glintMounted) {
+            if (glintVisible) {
                 Image(
                     painter = painterResource(R.drawable.launch_glint),
                     contentDescription = null,
@@ -505,7 +512,9 @@ internal class DashboardLaunchScreen(
      * the skeleton rows rise. A system icon still on screen is released first; it cannot move.
      */
     private fun gather() {
-        gatherDelayJob?.cancel()
+        val pendingDelay = gatherDelayJob
+        gatherDelayJob = null
+        pendingDelay?.cancel()
         if (gathered || disposed) return
         if (splash != null) {
             gatherDue = true
@@ -518,13 +527,11 @@ internal class DashboardLaunchScreen(
         }
         gathered = true
         gatherDue = false
-        capsuleVisible = true
         if (!ValueAnimator.areAnimatorsEnabled()) return finishGather()
         capsuleReveal = 0f
         capsuleContentAlpha = 0f
         capsuleAlpha = 0f
         glintAlpha = 0f
-        glintMounted = true
 
         val baseX = rootWidth / 2f
         val baseY = rootHeight / 2f
@@ -533,6 +540,7 @@ internal class DashboardLaunchScreen(
         val glintPx = GLINT_DP * density
         val scale = avatarSizePx / portraitPx
         var surfaced = false
+        var landed = false
 
         gatherJob = scope.launch(AndroidUiDispatcher.Main) {
             animateDuration(GATHER_MS.toLong()) { ms ->
@@ -549,8 +557,9 @@ internal class DashboardLaunchScreen(
                     surfaced = true
                     onSurface()
                 }
-                if (ms >= LAND_MS && portraitVisible) {
-                    portraitVisible = false
+                if (!landed && ms >= LAND_MS) {
+                    landed = true
+                    portraitAlpha = 0f
                     capsuleAvatarAlpha = 1f
                 }
                 glintX = end.x + avatarSizePx * (0.26f - 0.5f) - glintPx / 2f
@@ -571,14 +580,14 @@ internal class DashboardLaunchScreen(
     private fun finishGather() {
         coverVisible = false
         portraitVisible = false
-        glintMounted = false
+        glintVisible = false
         glintAlpha = 0f
         skeletonRevealedMs = Float.POSITIVE_INFINITY
         capsuleReveal = 1f
         capsuleContentAlpha = 1f
         capsuleAlpha = 1f
         capsuleAvatarAlpha = 1f
-        capsuleAnimateText = true
+        capsuleReady = true
         onSurface()
         val next = afterGather
         afterGather = null
@@ -590,12 +599,17 @@ internal class DashboardLaunchScreen(
             onFrame(0f)
             return
         }
-        var startNanos = Long.MIN_VALUE
         val target = durationMs.toFloat()
+        onFrame(0f)
+        var startNanos = Long.MIN_VALUE
         while (true) {
             val elapsedMs = withFrameNanos { frameNanos ->
-                if (startNanos == Long.MIN_VALUE) startNanos = frameNanos
-                (frameNanos - startNanos) / 1_000_000f
+                if (startNanos == Long.MIN_VALUE) {
+                    startNanos = frameNanos
+                    0f
+                } else {
+                    (frameNanos - startNanos) / 1_000_000f
+                }
             }
             val clamped = elapsedMs.coerceAtMost(target)
             onFrame(clamped)
