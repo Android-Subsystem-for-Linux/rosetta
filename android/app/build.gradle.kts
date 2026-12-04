@@ -1,4 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
+import com.android.build.api.variant.HostTestBuilder
 import com.github.rosetta.gradle.GenerateSplashPortraits
 import com.github.rosetta.gradle.GeneratedDirectory
 
@@ -67,6 +68,16 @@ dependencies {
 }
 
 val repository = rootProject.layout.projectDirectory.dir("..")
+
+// AGP 9.5+ registers Compose Preview runfiles tasks for every variant when compose = true;
+// Android Studio Sync realizes all tasks and fails unless unit tests and Android resources are
+// enabled on every variant (including release).
+androidComponents.beforeVariants { variantBuilder ->
+    variantBuilder.hostTests[HostTestBuilder.UNIT_TEST_TYPE]?.apply {
+        enable = true
+        includeAndroidResources = true
+    }
+}
 
 androidComponents.onVariants { variant ->
     val name = variant.name.replaceFirstChar { it.uppercaseChar() }

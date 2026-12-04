@@ -132,6 +132,20 @@ dependencyResolutionManagement {
             name = "mozilla"
             content { includeGroup("org.mozilla.geckoview") }
         }
+        exclusiveContent {
+            forRepository {
+                ivy("https://github.com/bazelbuild/bazel/releases/download") {
+                    name = "bazelReleases"
+                    patternLayout {
+                        artifact("[revision]/[artifact]-[revision]-[classifier](.[ext])")
+                    }
+                    metadataSources { artifact() }
+                }
+            }
+            filter {
+                includeModule("com.github.bazelbuild", "bazel")
+            }
+        }
     }
 }
 

@@ -26,5 +26,9 @@ gradlePlugin {
             id = "rosetta.jvm"
             implementationClass = "com.github.rosetta.gradle.JvmPlugin"
         }
+        register("bazelToolchain") {
+            id = "rosetta.bazel.toolchain"
+            implementationClass = "com.github.rosetta.gradle.BazelToolchainPlugin"
+        }
     }
 }

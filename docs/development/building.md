@@ -8,20 +8,21 @@
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`8.4.2`） | 仓库根统一构建引擎；由 Bzlmod 自动拉取并固定 Go、Rust、Node.js、pnpm、Cosmocc、Buf/protoc 等全部宿主与交叉工具链，零手工安装 |
+| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.3.3`） | 仓库根统一构建引擎；由 Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go、Rust、Node.js、pnpm、Cosmocc、Buf/protoc 等全部宿主与交叉工具链。通过 Android Studio / Gradle 构建时，本机没有合适版本会经 Gradle Ivy 仓库按 `.bazelversion` 自动从官方 GitHub Releases 下载并校验 `.sha256` |
 | JDK | 启动 `gradlew` 需要 17 及以上 | Gradle daemon 固定用 JDK 25（[gradle-daemon-jvm.properties](../../android/gradle/gradle-daemon-jvm.properties)），本机没有时由 Gradle 自动下载 |
 | Android SDK / NDK / CMake | 以 [android/gradle.properties](../../android/gradle.properties) 为准 | `androidCompileSdk`（含 `androidCompileSdkMinor`，GeckoView 要求 37.2）、`androidTargetSdk`、`androidMinSdk`、`ndkVersion` 与 `cmakeVersion` 的唯一声明点；Bazel 通过 `@rosetta_ndk_tools` 直接读取同一文件并复用 NDK 内置 LLVM/Clang/LLD、`libclang`、`clang-format`、Python 3.11 与 SDK CMake/Ninja |
 | Git LFS | 当前稳定版 | 拉取启动素材与测试 rootfs 的 BusyBox；构建和测试使用真实文件，不读取 LFS 指针 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane OCI 镜像完全由 Bazel 静态完成，不依赖宿主 Docker） |
 
-可选的本机路径覆盖可写在仓库根或 `android/` 的 `local.properties`（已被忽略），值必须是绝对路径：
+可选的本机覆盖可写在仓库根或 `android/` 的 `local.properties`（已被忽略），或通过 `-P` 属性与环境变量覆盖（优先级：`-P` > 环境变量 > `android/local.properties` > 根 `local.properties`）：
 
 ```properties
 sdk.dir=/Users/<user>/Library/Android/sdk
 bazel.bin=/opt/homebrew/bin/bazel
+bazel.toolchain.mode=auto
 ```
 
-缺省时，Bazel 与 Gradle 按 `ANDROID_NDK_HOME`、`ANDROID_HOME`、`local.properties` 与登录 shell PATH 自动定位。从 Finder 启动的 IDE 继承 launchd 最小 PATH，在 `android/local.properties` 显式声明 `sdk.dir` 与 `bazel.bin` 最可靠。
+缺省时（`bazel.toolchain.mode=auto`），`rosetta.bazel.toolchain` 跨平台按 `PATH`、常见安装目录（Homebrew、WinGet、Scoop、Chocolatey、`~/.local/bin` 等）与 Unix 登录 shell 查找 `bazelisk` 或与 `.bazelversion` 版本一致的 `bazel`；若本机没有合适版本，则通过 `android/settings.gradle.kts` 固定指向官方源（`https://github.com/bazelbuild/bazel/releases/download`）的 `bazelReleases` Ivy 仓库按需下载发行版与 `.sha256`、校验后落盘到 Gradle 本地缓存，并在调用 Bazel 时将 NDK 内置的 `python3` 注入 `PATH`。`bazel.toolchain.mode` 支持 `auto`（默认）、`local`（仅用本机，缺失报错）与 `download`（忽略本机，强制使用 Gradle 托管版本）。直接从终端运行 `bazel test //...` 时仍需本机 `PATH` 中可用的 `bazelisk` / `bazel`。
 
 ### 共享 Bazel 远程缓存（Gradle `bazel-cache`）
 
@@ -120,12 +121,13 @@ flowchart TB
 
 ### `android/` 薄 Gradle 壳
 
-`android/` 是独立的 Android/JVM Gradle 工作区，包含 10 个模块（`:app`、`:arch`、`:annotations`、`:audiosys`、`:core`、`:devtools`、`:displaysys`、`:ksp`、`:proto`、`:uds`；原 `:shim` 已并入 `:core`）与极薄的 `android/build-logic/`（8 个 Kotlin 文件）：
+`android/` 是独立的 Android/JVM Gradle 工作区，包含 10 个模块（`:app`、`:arch`、`:annotations`、`:audiosys`、`:core`、`:devtools`、`:displaysys`、`:ksp`、`:proto`、`:uds`；原 `:shim` 已并入 `:core`）与极薄的 `android/build-logic/`：
 
 | 插件 / 任务 | 用途 |
 |---|---|
 | `rosetta.android.library` / `rosetta.android.application` | 统一声明 SDK 级别、NDK、arm64、Java 17、Android Lint 警告即错误与 Kotlin 严格编译 |
 | `rosetta.jvm` | 构建期 Kotlin 库（`:annotations`、`:ksp`），class 目标 Java 11 |
+| `rosetta.bazel.toolchain` | 跨平台发现合适版本的 `bazelisk` / `bazel`，缺失时通过 `bazelReleases` Ivy 仓库按 `.bazelversion` 惰性下载并校验 `.sha256` |
 | `BazelBundleTask` / `BazelBuildLock` | 按变体以进程锁串行调用 `bazel build --config=android_{debug,release} //bazel/bundle:android` 并将产物映射给各 Android 壳模块消费（源码未变时 0 action） |
 | `GenerateSplashPortraits` | 从 `docs/design/mascot-splash-still.png` 派生启动页位图资源 |
 

@@ -4,21 +4,25 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import java.util.Properties
 import javax.inject.Inject
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.Project
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.kotlin.dsl.getByType
 import org.gradle.process.ExecOperations
 
 /**
@@ -30,6 +34,13 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
     DefaultTask() {
     @get:Internal
     abstract val bazelLock: Property<BazelBuildLock>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val bazelExecutable: RegularFileProperty
+
+    @get:Internal
+    abstract val bazelSource: Property<String>
 
     @get:Internal
     abstract val localProperties: MapProperty<String, String>
@@ -67,9 +78,17 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
 
     @TaskAction
     fun sync() {
-        val bazel = resolveBazel()
+        val bazelFile = bazelExecutable.get().asFile
+        if (!bazelFile.isFile || !bazelFile.canExecute()) {
+            throw GradleException(
+                "Resolved Bazel binary is not executable: ${bazelFile.absolutePath}",
+            )
+        }
+        val bazel = bazelFile.absolutePath
+        logger.lifecycle("Using Bazel {} [{}]", bazel, bazelSource.get())
+
         val sdk = resolveSdk()
-        val ndk = sdk.resolve("ndk/${ndkVersion.get()}")
+        val ndk = sdk.resolve("ndk/${ndkVersion.get()}").canonicalFile
         if (!ndk.isDirectory) {
             throw GradleException("Missing Android NDK ${ndkVersion.get()}: $ndk")
         }
@@ -87,7 +106,7 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
         val env = buildMap {
             put("ANDROID_HOME", sdk.absolutePath)
             put("ANDROID_NDK_HOME", ndk.absolutePath)
-            val path = ambientPath.get()
+            val path = buildBazelPath(ndk)
             if (path.isNotEmpty()) put("PATH", path)
         }
 
@@ -155,56 +174,48 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
             ?: throw GradleException(
                 "Android SDK not found: set sdk.dir in local.properties or ANDROID_HOME",
             )
-        return File(raw)
+        return File(raw).canonicalFile
     }
 
-    private fun resolveBazel(): String {
-        val declared = localProperties.get()["bazel.bin"]?.takeIf { it.isNotBlank() }
-        if (declared != null) {
-            val file = File(declared)
-            if (!file.canExecute()) {
-                throw GradleException("bazel.bin is not executable: $declared")
-            }
-            return file.absolutePath
-        }
+    private fun buildBazelPath(ndk: File): String {
         val isWindows = File.separatorChar == '\\'
-        val candidates = if (isWindows) {
-            listOf("bazelisk.exe", "bazel.exe", "bazelisk.cmd", "bazel.cmd")
-        } else {
-            listOf("bazelisk", "bazel")
-        }
-        for (dir in ambientPath.get().split(File.pathSeparator)) {
-            if (dir.isEmpty()) continue
-            for (name in candidates) {
-                val bin = File(dir, name)
-                if (bin.canExecute()) return bin.absolutePath
+        val entries = mutableListOf<String>()
+        // Expose NDK's bundled Python 3 to repository rules (deb_sysroot / submodules) so GUI IDE
+        // builds do not depend on a system-installed python3.
+        val prebuiltDir = ndk.resolve("toolchains/llvm/prebuilt")
+            .listFiles()
+            ?.firstOrNull { it.isDirectory }
+        if (prebuiltDir != null) {
+            val pythonDir = if (isWindows) {
+                prebuiltDir.resolve("python3")
+            } else {
+                prebuiltDir.resolve("python3/bin")
+            }
+            if (pythonDir.isDirectory) {
+                entries.add(pythonDir.absolutePath)
             }
         }
-        if (!isWindows) {
-            val shell = listOf("/bin/zsh", "/bin/sh").firstOrNull { File(it).canExecute() }
-            if (shell != null) {
-                val out = ByteArrayOutputStream()
-                val res = execOps.exec {
-                    commandLine(shell, "-lc", "command -v bazelisk || command -v bazel")
-                    isIgnoreExitValue = true
-                    standardOutput = out
-                }
-                if (res.exitValue == 0) {
-                    val found = out.toString(Charsets.UTF_8).lineSequence()
-                        .map { it.trim() }
-                        .lastOrNull { it.startsWith("/") && File(it).canExecute() }
-                    if (found != null) return found
-                }
-            }
-        }
-        throw GradleException(
-            "Unable to locate bazelisk or bazel on PATH (or set bazel.bin in local.properties)",
+        entries.addAll(
+            ambientPath.get()
+                .split(File.pathSeparator)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() },
         )
+        if (!isWindows) {
+            listOf("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin")
+                .filter { File(it).isDirectory }
+                .forEach(entries::add)
+        }
+        return entries.distinct().joinToString(File.pathSeparator)
     }
 
     private fun copyIfChanged(src: File, dest: File) {
         dest.parentFile.mkdirs()
-        if (dest.isFile && dest.length() == src.length() && sha256(dest) == sha256(src)) {
+        if (
+            dest.isFile &&
+            dest.length() == src.length() &&
+            PrepareBazelExecutable.sha256(dest) == PrepareBazelExecutable.sha256(src)
+        ) {
             if (!dest.canWrite()) {
                 dest.setWritable(true, false)
             }
@@ -226,33 +237,23 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
         dest.setExecutable(src.canExecute(), false)
     }
 
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(64 * 1024)
-        file.inputStream().use { input ->
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-
     companion object {
-        /** Wires Bazel lock, SDK/NDK discovery, and `local.properties` from [project]. */
+        /** Wires Bazel toolchain, build lock, SDK/NDK discovery, and `local.properties`. */
         fun configure(task: BazelBundleTask, project: Project, workspaceDir: File) {
             val props = Properties()
             listOf(workspaceDir, project.rootDir)
                 .distinct()
                 .map { it.resolve("local.properties") }
                 .filter { it.isFile }
-                .forEach { file -> file.reader().use { props.load(it) } }
+                .forEach { file -> file.reader(Charsets.UTF_8).use { props.load(it) } }
 
+            val toolchain = project.extensions.getByType<BazelToolchainExtension>()
             val providers = project.providers
             val lock = BazelBuildLock.register(project)
             task.bazelLock.set(lock)
             task.usesService(lock)
+            task.bazelExecutable.set(toolchain.executable)
+            task.bazelSource.set(toolchain.source)
             task.workspacePath.set(workspaceDir.absolutePath)
             task.localProperties.set(
                 props.stringPropertyNames().associateWith(props::getProperty),
