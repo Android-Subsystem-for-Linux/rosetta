@@ -25,13 +25,18 @@ impl Executor {
         }
         let config = Bootstrap::decode(config.as_slice())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        Self::attach_stage("validate hosted bootstrap", config.validate_hosted())?;
+        Self::attach_stage(
+            "validate hosted bootstrap",
+            config
+                .validate()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error)),
+        )?;
         let capacity = if config.minimum_capacity == 0 {
             DEFAULT_CAPACITY
         } else {
             config.minimum_capacity
         };
-        if capacity > config.stub_start || capacity > MAXIMUM_CAPACITY {
+        if capacity > Bootstrap::STUB_START || capacity > MAXIMUM_CAPACITY {
             return Err(io::Error::from_raw_os_error(libc::ENOMEM));
         }
         let capacity =
@@ -55,21 +60,15 @@ impl Executor {
         )?);
         let mut space = Self::attach_stage(
             "reserve guest and stub address spaces",
-            AddressSpace::new(
-                capacity,
-                config.stub_start..config.stub_end,
-                Arc::clone(&files),
-            ),
+            AddressSpace::new(capacity, config.stub_range(), Arc::clone(&files)),
         )?;
+        let syscall_stub_address = config.syscall_stub_address();
         let message = Self::attach_stage(
-            &format!(
-                "map syscall message pages at {:#x}",
-                config.syscall_stub_address
-            ),
+            &format!("map syscall message pages at {syscall_stub_address:#x}"),
             unsafe {
                 syscall::Message::new(
                     &mut space,
-                    config.syscall_stub_address,
+                    syscall_stub_address,
                     config.memory_file_id as u64,
                     config.syscall_file_offset,
                 )

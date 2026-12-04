@@ -1,48 +1,56 @@
 use super::*;
 
-fn configuration() -> Bootstrap {
-    let start = 1u64 << 47;
+fn configuration(threads: u32) -> Bootstrap {
     Bootstrap {
-        stub_start: start,
-        stub_end: start + 0x102_a000,
-        sysmsg_stack: start + 0x8000,
-        maximum_threads: 3,
-        per_thread_memory: 0x8000,
-        shared_stack_offset: 0x4000,
-        message_offset: 0x3000,
-        context_queue: start + 0x20000,
-        spinning_queue: start + 0x29000,
-        context_region: start + 0x2a000,
-        syscall_stub_address: start + 0x18000,
         syscall_file_offset: 0x2000,
+        syscall_sysmsg_id: 0,
         memory_file_id: 3,
         memory_descriptor_id: 1,
         deep_sleep_ticks: 1,
+        maximum_threads: threads,
         ..Bootstrap::default()
     }
 }
 
 #[test]
-fn current_hosted_geometry_accepts_all_thread_slots_and_zero_initial_capacity() {
-    let mut input = configuration();
-    for id in 0..input.maximum_threads {
-        input.syscall_stub_address = input.sysmsg_stack + u64::from(id) * input.per_thread_memory;
-        assert_eq!(input.validate_geometry(), Ok(()));
-    }
-    input.minimum_capacity = 1 << 40;
-    assert_eq!(input.validate_geometry(), Ok(()));
+fn derived_layout_and_thread_messages_skip_the_reserved_syscall_slot() {
+    let mut input = configuration(129);
+    input.syscall_sysmsg_id = 1;
+    input.validate().unwrap();
+    assert_eq!(
+        input.syscall_stub_address(),
+        SYSTRAP_HOSTED_SYSMSG_STACK + PER_THREAD_MEMORY
+    );
+    assert_eq!(
+        input.message_address(0).unwrap(),
+        SYSTRAP_HOSTED_SYSMSG_STACK + MESSAGE_OFFSET_IN_SLOT
+    );
+    assert!(input.message_address(1).is_err());
+    assert_eq!(
+        input.message_address(128).unwrap(),
+        input.context_queue() - PER_THREAD_MEMORY + MESSAGE_OFFSET_IN_SLOT
+    );
+    assert!(input.message_address(129).is_err());
+    assert!(input.context_queue() < input.context_region());
+    assert!(input.context_region() < input.stub_range().end);
 }
 
 #[test]
-fn malformed_or_overflowing_geometry_is_rejected_before_mapping() {
+fn invalid_runtime_bootstrap_parameters_are_rejected() {
     for change in [
-        |v: &mut Bootstrap| v.stub_start += 1,
-        |v: &mut Bootstrap| v.per_thread_memory = !4095,
-        |v: &mut Bootstrap| v.syscall_stub_address = v.context_queue,
-        |v: &mut Bootstrap| v.context_region = v.stub_end,
+        |v: &mut Bootstrap| v.maximum_threads = 1,
+        |v: &mut Bootstrap| v.maximum_threads = 130,
+        |v: &mut Bootstrap| v.syscall_sysmsg_id = v.maximum_threads,
+        |v: &mut Bootstrap| v.syscall_file_offset = !4095,
+        |v: &mut Bootstrap| v.syscall_file_offset = 1,
+        |v: &mut Bootstrap| v.minimum_capacity = Bootstrap::STUB_START + PAGE,
+        |v: &mut Bootstrap| v.memory_file_id = -1,
+        |v: &mut Bootstrap| v.memory_descriptor_id = 0,
+        |v: &mut Bootstrap| v.deep_sleep_ticks = 0,
+        |v: &mut Bootstrap| v.thread_priority = 21,
     ] {
-        let mut input = configuration();
+        let mut input = configuration(3);
         change(&mut input);
-        assert!(input.validate_geometry().is_err(), "{input:?}");
+        assert!(input.validate().is_err(), "{input:?}");
     }
 }

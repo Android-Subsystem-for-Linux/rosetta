@@ -32,7 +32,7 @@ use std::{
 };
 
 const PAGE: u64 = SYSTRAP_SYSCALL_STUB_MESSAGE_OFFSET as u64;
-const STUB: u64 = 1 << 47;
+const STUB: u64 = Bootstrap::STUB_START;
 const RW: i32 = libc::PROT_READ | libc::PROT_WRITE;
 const RX: i32 = libc::PROT_READ | libc::PROT_EXEC;
 const Q_BYTES: u64 = (CONTEXT_QUEUE_SIZE as u64).div_ceil(PAGE) * PAGE;

@@ -8,7 +8,11 @@ impl Executor {
     pub(super) fn create(&self, id: u32, interrupt: OwnedFd) -> io::Result<i32> {
         // 冷生命周期操作串行；不持句柄表或 AS 锁等待出生回执。
         let _serial = self.close_serial.lock().expect("hosted lifecycle poisoned");
-        let message_address = self.state.config.message_address(id)?;
+        let message_address = self
+            .state
+            .config
+            .message_address(id)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         if self.state.control.is_stopping() {
             return Err(io::Error::from_raw_os_error(libc::ECANCELED));
         }
@@ -166,8 +170,8 @@ impl State {
             let queue = unsafe {
                 queue::Queue::new(
                     &mut space,
-                    self.config.context_queue,
-                    self.config.context_region,
+                    self.config.context_queue(),
+                    self.config.context_region(),
                     &memory,
                     self.config.deep_sleep_ticks,
                 )

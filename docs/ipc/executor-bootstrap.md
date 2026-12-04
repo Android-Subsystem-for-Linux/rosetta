@@ -19,21 +19,18 @@ flowchart TB
 
 ## 消息与接口
 
-唯一源为 `proto/src/main/proto/rosetta/hosted/executor.proto`，package 为 `rosetta.hosted`。`ExecutorBootstrap` 描述上游 stub 布局，不包含 Android 组件、槽位或执行端选定的实际基址。
+唯一源为 `contracts/proto/rosetta/hosted/executor.proto`，package 为 `rosetta.hosted`。`ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端选定的实际基址；静态 stub 逻辑布局与上游 systrap 常量由 `tools/hosted-abi` 在编译期从 Go 源码直接生成给 Rust。
 
 | ExecutorBootstrap 字段 | Protobuf 类型 | 含义 |
 |---|---|---|
 | minimum_capacity | uint64 | 已承诺的最小 guest 窗口容量 |
-| stub_start / stub_end | uint64 | stub 逻辑地址范围 |
-| context_queue / context_region / spinning_queue | uint64 | 原 systrap 共享区地址 |
-| sysmsg_stack / per_thread_memory | uint64 | 线程栈起点与每线程跨度 |
-| shared_stack_offset / message_offset | uint64 | 原线程共享栈与消息的文件偏移 |
-| syscall_file_offset / syscall_stub_address | uint64 | 原 syscall 共享页的文件偏移与逻辑地址 |
+| syscall_file_offset | uint64 | 原 syscall 共享页的文件偏移 |
+| syscall_sysmsg_id | uint32 | 分配给 syscall 线程的 sysmsg 槽号（与 `createThread`/`startThread` 同域） |
 | memory_file_id | int32 | Sentry 的引导 MemoryFile FD 数字，作为源关联键 |
 | memory_descriptor_id | uint64 | 本次引导资源编号 |
 | deep_sleep_ticks | uint64 | 原 systrap 深睡阈值 |
 | maximum_threads | uint32 | 原生线程总数，包含 syscall 线程 |
-| hwcap1 / hwcap2 | uint64 | 既有宿主指令能力位 |
+| hwcap1 | uint64 | 既有宿主指令能力位 |
 | thread_priority | int32 | 原生执行线程的宿主 nice：沿用上游 systrap 初始化线程 nice+1 的规则，执行端在线程出生时设置；guest 的 nice 由虚拟内核维护 |
 
 | ExecutorReady 字段 | Protobuf 类型 | 含义 |
@@ -62,11 +59,12 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 
 | 文件 | 职责 |
 |---|---|
-| `proto/src/main/proto/rosetta/hosted/executor.proto` | 唯一 schema；Go 生成物在 `core/api/rosetta/hosted`，JVM 由 `:proto` 生成，Rust 由执行端的 `build.rs` 经 prost-build 生成到 Cargo OUT_DIR |
-| `core/pkg/sentry/platform/systrap/stubhost_arm64.go` | 构造 `ExecutorBootstrap` |
-| `core/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付，解析 `ExecutorReady` 并核对容量 |
-| `core/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt` | 只包装或转交原 PB 对象；容量承诺在 Sentry 的 Go 侧完成 |
-| `shim/src/bootstrap.rs` | 布局校验；UniFFI 边界编解码，内部使用生成类型 |
+| `contracts/proto/rosetta/hosted/executor.proto` | 唯一 schema；Go 由 `//runtime/sentry/api:hosted` 在 Bazel 输出树生成，JVM 由 `android/proto` 生成，Rust 由 `runtime/shim/build.rs` 经 `prost-build` 生成到 `OUT_DIR` |
+| `runtime/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go` | 定义 hosted stub 静态布局常量并构造 `ExecutorBootstrap` |
+| `tools/hosted-abi/main.go` | 在编译期从 Go 源码向 Rust 导出上游 systrap 与 hosted stub 布局常量 |
+| `runtime/sentry/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付，解析 `ExecutorReady` 并核对容量 |
+| `android/core/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt` | 只包装或转交原 PB 对象；容量承诺在 Sentry 的 Go 侧完成 |
+| `runtime/shim/src/bootstrap.rs` | 编译期核对 Go ABI 布局、校验运行时引导参数并派生各协议区地址；UniFFI 边界编解码 |
 
 ## 同类结构的取舍
 

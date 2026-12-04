@@ -28,15 +28,7 @@ mod shared;
 mod signal;
 pub mod syscall;
 
-// 只读生成的共享布局含尚未接入的 sysmsg/queue 常量，不手写第二份字段。
-#[allow(dead_code)]
-pub(crate) mod abi {
-    include!(concat!(env!("OUT_DIR"), "/hosted_arm64.rs"));
-
-    /// systrap 的 syscallThreadMessageSize：Sentry 与 stub 消息各占一页。上游为运行时
-    /// 页大小改成了变量，生成器无法导出，这里按同一定义派生。
-    pub const SYSTRAP_SYSCALL_THREAD_MESSAGE_SIZE: i64 = 2 * SYSTRAP_SYSCALL_STUB_MESSAGE_OFFSET;
-}
+pub(crate) use crate::abi;
 pub use arena::Arena;
 pub(super) use cache::Cache;
 pub use execution::{ExecutionThread, Stop};

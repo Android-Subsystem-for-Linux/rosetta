@@ -141,7 +141,11 @@ impl Fixture {
         }
         assert_eq!(
             self.memory
-                .word(STACK_FILE + self.config.message_offset + MSG_STATE_OFFSET as u64)
+                .word(
+                    STACK_FILE
+                        + SYSMSG__MSG_OFFSET_FROM_SHARED_STACK as u64
+                        + MSG_STATE_OFFSET as u64,
+                )
                 .load(Ordering::Acquire),
             SYSMSG__THREAD_STATE_ASLEEP
         );

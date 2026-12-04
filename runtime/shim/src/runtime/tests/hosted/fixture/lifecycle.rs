@@ -3,10 +3,11 @@ use std::path::Path;
 
 impl Fixture {
     pub fn start(&mut self) -> i32 {
-        let slot = self.config.sysmsg_stack + self.config.per_thread_memory * u64::from(TID);
-        let shared = slot + self.config.shared_stack_offset;
-        let logical = shared + self.config.message_offset;
-        let offset = STACK_FILE + self.config.message_offset;
+        let slot =
+            SYSTRAP_HOSTED_SYSMSG_STACK + SYSMSG__PER_THREAD_MEM_SIZE as u64 * u64::from(TID);
+        let shared = slot + SYSMSG__PER_THREAD_SHARED_STACK_OFFSET as u64;
+        let logical = self.config.message_address(TID).unwrap();
+        let offset = STACK_FILE + SYSMSG__MSG_OFFSET_FROM_SHARED_STACK as u64;
         self.memory.fill(offset, MSG_SIZE, 0xcc);
         let (reader, writer) = Memory::pipe();
         let tid = self

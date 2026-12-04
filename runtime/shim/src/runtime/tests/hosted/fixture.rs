@@ -36,30 +36,19 @@ impl Fixture {
         extra.words(0, &[0x9100_2401, 0xd53b_d042, 0xd400_0001]); // add x1,x0,#9; mrs x2,tpidr_el0; svc
         extra.words(PAGE, &[0xf900_0001, 0x1400_0000]); // str x1,[x0]; b .
         extra.words(3 * PAGE, &[0x9100_2c63, 0xd400_0001]); // add x3,x3,#11; svc
-        let per_thread = SYSMSG__PER_THREAD_MEM_SIZE as u64;
-        let stack = STUB + per_thread;
-        let queue = stack + 2 * per_thread;
-        let spinning = queue + Q_BYTES;
-        let contexts = spinning + SYSMSG__SPINNING_QUEUE_MEM_SIZE as u64;
         let config = Bootstrap {
             minimum_capacity: minimum,
-            stub_start: STUB,
-            stub_end: contexts + CTX_BYTES,
-            context_queue: queue,
-            context_region: contexts,
-            spinning_queue: spinning,
-            sysmsg_stack: stack,
-            per_thread_memory: per_thread,
-            shared_stack_offset: SYSMSG__PER_THREAD_SHARED_STACK_OFFSET as u64,
-            message_offset: SYSMSG__MSG_OFFSET_FROM_SHARED_STACK as u64,
             syscall_file_offset: 0,
-            syscall_stub_address: stack,
+            syscall_sysmsg_id: 0,
             memory_file_id: 3,
             memory_descriptor_id: 1,
             deep_sleep_ticks: 100_000,
             maximum_threads: 2,
             ..Bootstrap::default()
         };
+        let queue = config.context_queue();
+        let spinning = queue + Q_BYTES;
+        let contexts = config.context_region();
         let (server, client) = UnixStream::pair().unwrap();
         let (kill, writer) = Memory::pipe();
         let descriptors = vec![

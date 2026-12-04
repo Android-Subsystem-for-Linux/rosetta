@@ -382,18 +382,28 @@ func NewHosted(opts platform.Options, host *hostedhost.Host, nativeThreads int, 
 		memoryFile: memory, stubHost: stub}, nil
 }
 
+// Hosted 私有协议区的逻辑标签，不在 sentry 或执行端原地 mmap；
+// 由 tools/hosted-abi 在编译期导出给 Rust，两边共享同一份布局定义。
+const (
+	hostedStubStart             uint64 = 1 << 47
+	hostedSysmsgStack           uint64 = hostedStubStart + sysmsg.PerThreadMemSize
+	hostedContextQueueRegionLen uint64 = (uint64(unsafe.Sizeof(contextQueue{})) + hostarch.PageMask) &^ hostarch.PageMask
+	hostedContextRegionOffset   uint64 = hostedContextQueueRegionLen + sysmsg.SpinningQueueMemSize
+	hostedContextRegionLen      uint64 = uint64(sysmsg.AllocatedSizeofThreadContextStruct) * (maxGuestContexts + 1)
+	hostedStubEndOffset         uint64 = hostedContextRegionOffset + hostedContextRegionLen
+)
+
 func initHostedLayout() {
-	// 这是私有协议区的逻辑标签,不在 sentry 或执行端原地 mmap。
-	// 执行端使用独立私有投影,guest 逻辑窗口与它互不重叠。
-	stubStart = 1 << 47
+	// 执行端使用独立私有投影，guest 逻辑窗口与它互不重叠。
+	stubStart = uintptr(hostedStubStart)
 	stubSysmsgStart = stubStart
-	stubSysmsgStack = stubStart + sysmsg.PerThreadMemSize
+	stubSysmsgStack = uintptr(hostedSysmsgStack)
 	stubContextQueueRegion = stubSysmsgStack + sysmsg.PerThreadMemSize*uintptr(maxChildThreads)
-	stubContextQueueRegionLen, _ = hostarch.PageRoundUp(unsafe.Sizeof(contextQueue{}))
+	stubContextQueueRegionLen = uintptr(hostedContextQueueRegionLen)
 	stubSpinningThreadQueueAddr = stubContextQueueRegion + stubContextQueueRegionLen
-	stubContextRegion = stubSpinningThreadQueueAddr + sysmsg.SpinningQueueMemSize
-	stubContextRegionLen = sysmsg.AllocatedSizeofThreadContextStruct * (maxGuestContexts + 1)
-	stubEnd = stubContextRegion + stubContextRegionLen
+	stubContextRegion = stubContextQueueRegion + uintptr(hostedContextRegionOffset)
+	stubContextRegionLen = uintptr(hostedContextRegionLen)
+	stubEnd = stubContextQueueRegion + uintptr(hostedStubEndOffset)
 }
 
 func (p *Systrap) newHostedSubprocess(disablePatching bool) (result *subprocess, resultErr error) {
@@ -445,13 +455,14 @@ func (p *Systrap) newHostedSubprocess(disablePatching bool) (result *subprocess,
 	t.initRequestReplyAddresses(sentry)
 	features := cpuid.HostFeatureSet()
 	config := &hostedpb.ExecutorBootstrap{
-		MinimumCapacity: p.stubHost.capacity(), StubStart: uint64(stubStart), StubEnd: uint64(stubEnd),
-		ContextQueue: uint64(stubContextQueueRegion), ContextRegion: uint64(stubContextRegion), SpinningQueue: uint64(stubSpinningThreadQueueAddr),
-		SysmsgStack: uint64(stubSysmsgStack), PerThreadMemory: sysmsg.PerThreadMemSize, SharedStackOffset: sysmsg.PerThreadSharedStackOffset,
-		MessageOffset: sysmsg.MsgOffsetFromSharedStack, SyscallFileOffset: fr.Start, SyscallStubAddress: uint64(t.stubAddr),
-		MemoryFileId: int32(s.memoryFile.FD()), DeepSleepTicks: uint64(deepSleepTimeout), MaximumThreads: uint32(maxChildThreads),
-		Hwcap1: uint64(features.AllowedHWCap1()), Hwcap2: uint64(features.AllowedHWCap2()),
-		ThreadPriority: int32(sysmsgThreadPriority),
+		MinimumCapacity:   p.stubHost.capacity(),
+		SyscallFileOffset: fr.Start,
+		SyscallSysmsgId:   uint32(id),
+		MemoryFileId:      int32(s.memoryFile.FD()),
+		DeepSleepTicks:    uint64(deepSleepTimeout),
+		MaximumThreads:    uint32(maxChildThreads),
+		Hwcap1:            uint64(features.AllowedHWCap1()),
+		ThreadPriority:    int32(sysmsgThreadPriority),
 	}
 	attachment, err := p.stubHost.host.Attach(context.Background(), config, s.memoryFile)
 	if err != nil {

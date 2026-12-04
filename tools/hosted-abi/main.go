@@ -42,7 +42,8 @@ var specs = []packageSpec{
 		importPath: systrap,
 		types:      []string{"contextQueue", "queuedContext", "syscallSentryMessage", "syscallStubMessage"},
 		constants: []string{
-			"contextQueueIndexShift", "invalidContextID", "invalidThreadID",
+			"contextQueueIndexShift", "hostedContextRegionOffset", "hostedStubEndOffset",
+			"hostedStubStart", "hostedSysmsgStack", "invalidContextID", "invalidThreadID",
 			"maxContextQueueEntries", "maxGuestContexts", "syscallStubMessageOffset",
 		},
 	},
