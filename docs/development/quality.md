@@ -18,7 +18,7 @@ flowchart LR
 | `bazel test //...` — Rust | `//bazel/lint:rustfmt_test`、全量 Clippy（`-Dwarnings`）与宿主 `rust_test`，覆盖 `contracts/shim-abi`、`runtime/shim`（含 69 项集成测试）、`runtime/audio`、`runtime/display`、`guest/xta64`、`guest/graphics`（`winsys`、`winsys-platform`、`winsys-window`、`wlroots-asl`）、`tools/xta64-*` 与 `tests/bench/a64bench` |
 | `bazel test //...` — C/C++ 与 TypeScript | `host/devtools` 的 NDK `clang-format`（`.clang-format`）、Cosmocc `-Wall -Wextra -Wpedantic -Werror`、`tsc --noEmit`（strict 模式）与 Fat APE 宿主测试套件 |
 | `bazel test //...` — 二进制与依赖审计 | 全部 9 个 Android 宿主 `.so` 的 16 KB 页对齐（`PT_LOAD` `p_align >= 0x4000`）与 Android API 26 动态符号审计（`elf_audit_test`），`xta64` `boot` 零 `libc++.so.1` 断言，以及 `//bazel/lint:no_duplicate_deps` 外部依赖单一来源检查 |
-| `android/gradlew -p android qualityCheck --warning-mode fail` | 手写 Kotlin 与 Gradle Kotlin DSL（含 `android/build-logic/`）的零警告编译、ktlint、Android Lint 与 JVM 单元测试（含 `:ksp`、`:displaysys`） |
+| `android/gradlew -p android qualityCheck --warning-mode fail` | 手写 Kotlin 与 Gradle Kotlin DSL（含 `android/build-logic/`）的零警告编译、ktlint、Android Lint 与 JVM 单元测试（含 `:startup:core`、`:startup:ksp`、`:worker:ksp`、`:sys:display`） |
 
 ```sh
 # 自动格式化

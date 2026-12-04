@@ -6,10 +6,10 @@
 
 | 文件 | 范围 |
 |---|---|
-| [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置（`runtime/audio/`、`android/audiosys/`） |
-| [android/core/AGENTS.md](android/core/AGENTS.md) | systrap 副本、进程与 Worker、资源、文件元数据、内存、Go（`runtime/sentry/`）与 Kotlin（`android/core/`） |
-| [android/devtools/AGENTS.md](android/devtools/AGENTS.md) | 宿主 CLI（`host/devtools/`，C++20 + QuickJS-NG Fat APE）、Android 侧 CLI 接入（`android/devtools/`）与宿主测试 |
-| [android/displaysys/AGENTS.md](android/displaysys/AGENTS.md) | 宿主显示服务（`runtime/display/`、`android/displaysys/`）与客体图形栈（`guest/graphics/`） |
+| [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置（`runtime/audio/`、`android/sys/audio/`） |
+| [android/sys/core/AGENTS.md](android/sys/core/AGENTS.md) | systrap 副本、进程与 Worker（`android/worker/`）、资源、文件元数据、内存、Go（`runtime/sentry/`）与 Kotlin（`android/sys/core/`） |
+| [android/devtools/AGENTS.md](android/devtools/AGENTS.md) | 宿主 CLI（`host/devtools/`，C++20 + QuickJS-NG Fat APE）、Android 侧 CLI 接入（`android/devtools/`，独立 `:devtools` 进程）与宿主测试 |
+| [android/sys/display/AGENTS.md](android/sys/display/AGENTS.md) | 宿主显示服务（`runtime/display/`、`android/sys/display/`）与客体图形栈（`guest/graphics/`） |
 | [runtime/shim/AGENTS.md](runtime/shim/AGENTS.md) | 执行端 Rust（`runtime/shim/`）、DBT 持久缓存 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |
 | [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 子模块与 fork：gVisor、Docker Engine 系列、只读上游 |
@@ -33,7 +33,7 @@
 - 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`；`/dev/shim` 执行接口只在 `contracts/shim-abi/src/lib.rs`；`filesystem/` 的存储布局只归 Go 的 decorfs（`runtime/sentry/`）；`supervisor.db` 由 Room（`android/arch/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/shim/`）。
+- 跨语言共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`；`/dev/shim` 执行接口只在 `contracts/shim-abi/src/lib.rs`；`filesystem/` 的存储布局只归 Go 的 decorfs（`runtime/sentry/`）；`supervisor.db` 由 Room（`android/worker/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/shim/`）。
 
 ### 构建与依赖
 

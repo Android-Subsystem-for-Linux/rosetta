@@ -11,7 +11,7 @@ flowchart TB
     Go --> Core["runtime/sentry（sentry / engine）"]
     Proto --> Gradle["android/proto（Android library）<br/>Protobuf Gradle plugin / protoc"]
     Gradle --> JVM["android/proto/build<br/>Java PB / gRPC Java / grpc-kotlin"]
-    JVM --> AndroidConsumers["android/core · android/devtools · android/displaysys"]
+    JVM --> AndroidConsumers["android/sys/core · android/devtools · android/sys/display"]
     Proto --> BazelTs["Bazel · //bazel/toolchains/buf + protoc-gen-ts<br/>+ SandboxOptions 描述符"]
     BazelTs --> DevTools["host/devtools · TypeScript / QuickJS Fat APE"]
     Proto --> Prost["Bazel · prost-build（使用唯一预编译 protoc）"]

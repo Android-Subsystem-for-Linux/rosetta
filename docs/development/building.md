@@ -132,10 +132,11 @@ flowchart TB
         Sentry & Shim & Audio & Display & Xta64 & Arcane & DevTools --> Bundle["//bazel/bundle:android"]
     end
     subgraph Gradle["android/ 薄 Gradle 壳（android/build-logic/）"]
-        Bundle -->|"BazelBundleTask"| AndroidMods[":core :audiosys :displaysys :devtools :app"]
+        Bundle -->|"BazelBundleTask"| AndroidMods[":sys:core :sys:audio :sys:display :devtools :app"]
         Proto --> JvmProto[":proto（Java / gRPC Kotlin）"]
-        Ksp[":annotations / :ksp<br/>512 个 Worker Service"] --> Arch[":arch"]
-        Arch & JvmProto & AndroidMods --> Apk["app-debug.apk / app-release.apk"]
+        Ksp[":worker:{annotations,ksp}<br/>512 个 Worker Service"] --> Worker[":worker:runtime"]
+        Startup[":startup:{annotations,core,hilt,ksp}<br/>并发启动 DAG + Hilt 绑定"] --> Worker
+        Worker & Startup & JvmProto & AndroidMods --> Apk["app-debug.apk / app-release.apk"]
     end
 ```
 
@@ -153,12 +154,13 @@ flowchart TB
 
 ### `android/` 薄 Gradle 壳
 
-`android/` 是独立的 Android/JVM Gradle 工作区，包含 10 个模块（`:app`、`:arch`、`:annotations`、`:audiosys`、`:core`、`:devtools`、`:displaysys`、`:ksp`、`:proto`、`:uds`；原 `:shim` 已并入 `:core`）与极薄的 `android/build-logic/`：
+`android/` 是独立的 Android/JVM Gradle 工作区，包含 14 个模块（`:app`、`:worker:{annotations,ksp,runtime}`、`:startup:{annotations,core,hilt,ksp}`、`:sys:{core,audio,display}`、`:devtools`、`:proto`、`:uds`）与极薄的 `android/build-logic/`：
 
 | 插件 / 任务 | 用途 |
 |---|---|
 | `build.android.library` / `build.android.application` | 统一声明 SDK 级别、NDK、arm64、Java 17、Android Lint 警告即错误与 Kotlin 严格编译 |
-| `build.jvm` | 构建期 Kotlin 库（`:annotations`、`:ksp`），class 目标 Java 11 |
+| `build.hilt` | 统一接入 Hilt 2.61、KSP 编译器与 `kotlin-metadata-jvm` |
+| `build.jvm` | 构建期 Kotlin 库（`:worker:{annotations,ksp}`、`:startup:{annotations,ksp}`），class 目标 Java 17 |
 | `build.bazel.toolchain` | 跨平台发现合适版本的 `bazelisk` / `bazel`，缺失时通过 `bazelReleases` Ivy 仓库按 `.bazelversion` 惰性下载并校验 `.sha256` |
 | `build.remote.cache` | Settings 级进程内远端构建缓存插件，按 `.bazelrc` / `~/.bazelrc` / `.bazelrc.user` 配置直连 BuildBuddy gRPC（REAPI v2）与 Bazel HTTP(S) 远端缓存 |
 | `BazelBundleTask` / `BazelBuildLock` | 按变体以进程锁串行调用 `bazel build --remote_download_toplevel --config=android_{debug,release} //bazel/bundle:android` 并将产物映射给各 Android 壳模块消费（源码未变时 0 action） |

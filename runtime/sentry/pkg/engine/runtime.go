@@ -238,7 +238,7 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 }
 
 // displaySocketDir derives the deterministic short host directory matching
-// displaysys.DisplaySockets.socketDirectory so `<dir>/{gpu,control,input}`
+// sys.display.DisplaySockets.socketDirectory so `<dir>/{gpu,control,input}`
 // always stays below Linux's 108-byte sockaddr_un.sun_path limit.
 func displaySocketDir(dataDir, container string) string {
 	sum := sha256.Sum256([]byte(container))

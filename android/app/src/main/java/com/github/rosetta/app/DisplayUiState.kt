@@ -2,8 +2,8 @@ package com.github.rosetta.app
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
-import com.github.rosetta.displaysys.DisplayInputBridge
-import com.github.rosetta.displaysys.DisplayState
+import com.github.rosetta.sys.display.DisplayInputBridge
+import com.github.rosetta.sys.display.DisplayState
 
 /** Unidirectional UI state and action contract for [DisplayActivity]'s Compose remote overlay. */
 @Immutable

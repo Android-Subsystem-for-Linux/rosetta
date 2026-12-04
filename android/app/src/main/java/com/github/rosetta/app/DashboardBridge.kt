@@ -6,11 +6,11 @@ import androidx.compose.ui.unit.IntSize
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.core.IEngine
-import com.github.rosetta.displaysys.DisplayRole
-import com.github.rosetta.displaysys.DisplayState
-import com.github.rosetta.displaysys.IDisplay
+import com.github.rosetta.sys.core.IEngine
+import com.github.rosetta.sys.display.DisplayRole
+import com.github.rosetta.sys.display.DisplayState
+import com.github.rosetta.sys.display.IDisplay
+import com.github.rosetta.worker.ISupervisor
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -41,7 +41,7 @@ import org.mozilla.geckoview.WebExtension
  * Serves one dashboard session over the bridge extension's native port: the page's
  * window.rosettaBridge requests go to [IEngine], and the host sends viewport and layout commands.
  */
-internal class DashboardBridge(
+class DashboardBridge(
     private val scope: CoroutineScope,
     session: ArcaneBootstrap.Session,
     private val viewportSize: () -> IntSize,
@@ -73,28 +73,37 @@ internal class DashboardBridge(
     private val engine: IEngine = session.engine
     private val docker = session.docker
     private val origin = session.origin.toUri()
-    private val json = Json { ignoreUnknownKeys = true }
     private val frame = CompletableDeferred<Frame>()
     private var port: WebExtension.Port? = null
     private var reported: Boolean? = null
+    private var measurePending = false
 
     /**
      * Waits for the page's first painted frame. A stopped activity has no surface and Gecko runs
      * no frame callbacks for it, so only started time counts: each return to the foreground gives
-     * the page the whole [FIRST_FRAME_TIMEOUT] again.
+     * the page the whole [FIRST_FRAME_TIMEOUT] again. Cancelling a caller does not cancel the
+     * shared [frame], so a recreated activity can keep waiting on the same load.
      */
-    suspend fun firstFrame(lifecycle: Lifecycle): Frame = try {
-        coroutineScope {
-            val deadline = launch {
-                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    delay(FIRST_FRAME_TIMEOUT)
-                    fail(IOException("The dashboard did not paint within $FIRST_FRAME_TIMEOUT"))
-                }
+    suspend fun firstFrame(lifecycle: Lifecycle): Frame = coroutineScope {
+        val deadline = launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                delay(FIRST_FRAME_TIMEOUT)
+                fail(IOException("The dashboard did not paint within $FIRST_FRAME_TIMEOUT"))
             }
-            frame.await().also { deadline.cancel() }
         }
-    } finally {
-        frame.cancel()
+        try {
+            frame.await()
+        } finally {
+            deadline.cancel()
+        }
+    }
+
+    /** Retries the first-frame measurement once a [GeckoView] has been laid out with a size. */
+    fun onViewportReady() {
+        if (measurePending && !frame.isCompleted && viewportSize().width > 0 && port != null) {
+            measurePending = false
+            post(JSONObject().put("type", "measure"))
+        }
     }
 
     /** Fails the wait for the first frame; false once the page has been handed over. */
@@ -118,6 +127,7 @@ internal class DashboardBridge(
         port.setDelegate(this)
         this.port = port
         port.postMessage(viewport())
+        onViewportReady()
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
@@ -136,7 +146,7 @@ internal class DashboardBridge(
 
     private fun receive(raw: String, port: WebExtension.Port) {
         val request = try {
-            json.parseToJsonElement(raw).jsonObject
+            JSON.parseToJsonElement(raw).jsonObject
         } catch (error: SerializationException) {
             Log.w(TAG, "Malformed bridge request: $raw", error)
             return
@@ -185,7 +195,12 @@ internal class DashboardBridge(
         when (val kind = (params["kind"] as? JsonPrimitive)?.content) {
             "containers", "prompt" -> {
                 reported = kind == "containers"
-                post(JSONObject().put("type", "measure"))
+                if (viewportSize().width > 0 && port != null) {
+                    measurePending = false
+                    post(JSONObject().put("type", "measure"))
+                } else {
+                    measurePending = true
+                }
             }
 
             "error" -> fail(
@@ -202,23 +217,27 @@ internal class DashboardBridge(
     private fun measured(content: JSONObject) {
         val containers = reported ?: return
         val size = viewportSize()
-        val scale = size.width / content.getDouble("width").toFloat()
+        val cssWidth = content.getDouble("width").toFloat()
+        if (size.width <= 0 || cssWidth <= 0f) {
+            measurePending = true
+            return
+        }
+        val scale = size.width / cssWidth
         val title = content.optJSONObject("title")
         val nav = content.optJSONObject("nav")
-        frame.complete(
-            Frame(
-                viewWidth = size.width,
-                viewHeight = size.height,
-                containers = containers,
-                compact = content.getString("windowClass") == "compact",
-                title = title?.getString("text"),
-                titleTop = title?.getJSONArray("box")?.getDouble(1)?.toFloat()?.times(scale),
-                nav = nav?.getJSONArray("box")?.let { box(it, scale) },
-                navRadius = (nav?.getDouble("radius")?.toFloat() ?: 0f) * scale,
-                dark = content.getBoolean("dark"),
-                reduceMotion = content.getBoolean("reduceMotion"),
-            ),
+        val measured = Frame(
+            viewWidth = size.width,
+            viewHeight = size.height,
+            containers = containers,
+            compact = content.getString("windowClass") == "compact",
+            title = title?.getString("text"),
+            titleTop = title?.getJSONArray("box")?.getDouble(1)?.toFloat()?.times(scale),
+            nav = nav?.getJSONArray("box")?.let { box(it, scale) },
+            navRadius = (nav?.getDouble("radius")?.toFloat() ?: 0f) * scale,
+            dark = content.getBoolean("dark"),
+            reduceMotion = content.getBoolean("reduceMotion"),
         )
+        frame.complete(measured)
     }
 
     private fun box(values: JSONArray, scale: Float) = RectF(
@@ -331,7 +350,7 @@ internal class DashboardBridge(
     private fun documentOrNull(path: String): JsonObject? = try {
         docker.get(path).takeIf {
             it.code == 200
-        }?.let { json.parseToJsonElement(it.body).jsonObject }
+        }?.let { JSON.parseToJsonElement(it.body).jsonObject }
     } catch (error: IOException) {
         Log.i(TAG, "Docker $path unavailable", error)
         null
@@ -339,6 +358,7 @@ internal class DashboardBridge(
 
     private companion object {
         const val TAG = "DashboardBridge"
+        val JSON = Json { ignoreUnknownKeys = true }
         val FIRST_FRAME_TIMEOUT = 45.seconds
         val COUNTS = listOf("ContainersRunning", "ContainersPaused", "ContainersStopped", "Images")
     }

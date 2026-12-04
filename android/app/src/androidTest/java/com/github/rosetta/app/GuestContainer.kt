@@ -1,10 +1,10 @@
 package com.github.rosetta.app
 
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.parcel.WorkerId
-import com.github.rosetta.arch.parcel.WorkerRequest
-import com.github.rosetta.core.ISentry
-import com.github.rosetta.core.SentryRole
+import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.SentryRole
+import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.parcel.WorkerId
+import com.github.rosetta.worker.parcel.WorkerRequest
 
 /** A container through the public AIDL, as runsc creates one: a named top-level Sentry. */
 internal class GuestContainer private constructor(
@@ -26,7 +26,7 @@ internal class GuestContainer private constructor(
                 initialized = true
                 return GuestContainer(supervisor, id, spawned.id, sentry)
             } finally {
-                if (!initialized) runCatching { supervisor.stopWorker(spawned.id) }
+                if (!initialized) runCatching { supervisor.stopWorker(spawned.id) }.onFailure {}
             }
         }
 

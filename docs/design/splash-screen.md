@@ -2,16 +2,16 @@
 
 [文档目录](../README.md) · [构建](../development/building.md) · [安装](../guide/running.md#1-构建与安装)
 
-打开 App 时，Android 显示角色图案，MainActivity 同时准备本机 Arcane 服务和 GeckoView。准备超过 900 ms，角色收进底部的状态胶囊，下面露出容器页的骨架。容器页挂载首批列表或空状态、绑定交互后通知 Android，启动界面在原位淡出，把画面、触控和焦点交给真实页面。之后从后台返回时，离开时的页面截图接续系统快照，页面重新绘制后淡出，见[从后台返回](#从后台返回)。
+打开 App 时，Android 显示角色图案，`RosettaApplication` 通过内部并发启动框架 `StartupEngine` 在主界面进程按编译期声明的 `DashboardStartupTasks` DAG 并行预热本机 Arcane 服务、`GeckoRuntime`、内置网页桥扩展与预开会话；`MainActivity` 仅通过 Compose `AndroidView` 轻量创建并附着 `GeckoView`。准备超过 900 ms，角色收进底部的状态胶囊，下面露出容器页的骨架。容器页挂载首批列表或空状态、绑定交互后通知 Android，启动界面在原位淡出，把画面、触控和焦点交给真实页面。进程存活期间 `MainActivity` 销毁重建或退出重进时直接复用已有会话与服务连接，附着新 `GeckoView` 并等首次合成后揭开恢复遮罩；从后台返回同样由恢复遮罩接续系统快照，见[从后台返回](#从后台返回)。
 
 ## 启动契约
 
 ```mermaid
 flowchart TD
-    A["启动 MainActivity"] --> B["系统角色动画 → 同位静帧 → 收进状态胶囊、骨架升起"]
-    A --> C["连接引擎 → 按需导入镜像 → 启动管理界面 → 登录"]
-    A --> W["GeckoRuntime 预热内容进程 → 安装网页桥扩展 → 打开会话"]
-    C --> D["打开 /containers"]
+    A["RosettaApplication（StartupEngine 按进程路由）"] --> B["MainActivity：系统角色动画 → 同位静帧 → 收进状态胶囊、骨架升起"]
+    A --> C["IO 并行根节点：bundled_image / arcane_credentials / projects_dir / supervisor_engine → loopback_default_ip + arcane_container → arcane_sign_in"]
+    A --> W["Main 根节点：gecko_runtime（禁 Fission 与独立扩展进程）→ 并行 bridge_extension + dashboard_browser"]
+    C --> D["dashboard_load：打开 /containers（复用已预热内容进程）"]
     W --> C
     W --> D
     D --> E["Svelte 挂载当前环境的列表或空状态"]
@@ -20,7 +20,7 @@ flowchart TD
     B --> G
 ```
 
-登录在引擎就绪之后进行，经 `GeckoWebExecutor` 请求 Arcane 的认证接口：这些请求与页面共用同一个 Cookie 库，已有的会话直接沿用，新签发的 Cookie 无需转交。网页桥、Cookie 与页面托管的结构见[模块](../architecture/modules.md)。
+登录在引擎就绪之后进行，经 `GeckoWebExecutor` 请求 Arcane 的认证接口：这些请求与页面共用同一个 Cookie 库，已有的会话直接沿用，新签发的 Cookie 无需转交。`StartupEngine` 按 `@Trigger(processes = ...)` 精确隔离各进程：仅主界面进程执行 `DashboardStartupTasks`，`:supervisor` 进程只执行 `SupervisorStartupTasks`（并行打开 `supervisor.db` 与清理资产暂存目录），`:devtools`、`:worker*`、Gecko 子进程与测试进程不会拉起 GeckoView 或 Arcane。网页桥、Cookie 与页面托管的结构见[模块](../architecture/modules.md)。
 
 依赖版本以 [版本目录](../../gradle/libs.versions.toml) 的 `coreSplashscreen` 为准。启动主题只设在 `MainActivity`，Application 与 Worker、Supervisor 继续使用原主题，运行框架不依赖启动图案。
 

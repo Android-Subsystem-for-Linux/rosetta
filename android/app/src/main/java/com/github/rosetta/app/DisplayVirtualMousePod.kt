@@ -47,7 +47,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
-import com.github.rosetta.displaysys.LinuxInputCodec
+import com.github.rosetta.sys.display.LinuxInputCodec
 import kotlin.math.roundToInt
 
 /**

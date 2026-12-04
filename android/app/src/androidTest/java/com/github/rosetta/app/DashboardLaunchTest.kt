@@ -4,6 +4,7 @@ import android.app.Instrumentation
 import android.app.UiAutomation
 import android.content.Intent
 import android.graphics.Rect
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.view.InputDevice
@@ -31,7 +32,7 @@ class DashboardLaunchTest {
         val automation = instrumentation.uiAutomation
         val activity = start(instrumentation)
         try {
-            awaitUi { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
+            awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
             val first = withContext(Dispatchers.Main) { session(activity) }
             killContentProcesses()
             awaitUi { session(activity) !== first }
@@ -50,12 +51,14 @@ class DashboardLaunchTest {
         val automation = instrumentation.uiAutomation
         val activity = start(instrumentation)
         try {
-            awaitUi { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
+            awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
             val first = withContext(Dispatchers.Main) { session(activity) }
             killContentProcesses()
             awaitUi { session(activity) !== first }
             withContext(Dispatchers.Main) { session(activity).loadUri("about:crashcontent") }
-            awaitUi { findByTag(automation, DashboardStatusCapsule.TAG_RETRY_BUTTON) != null }
+            awaitAccessibility {
+                findByTag(automation, DashboardStatusCapsule.TAG_RETRY_BUTTON) != null
+            }
             val details = checkNotNull(
                 findByTag(automation, DashboardStatusCapsule.TAG_FAILURE_DETAILS),
             )
@@ -64,7 +67,7 @@ class DashboardLaunchTest {
                 findByTag(automation, DashboardStatusCapsule.TAG_RETRY_BUTTON),
             )
             check(retry.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            awaitUi { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
+            awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
             withContext(Dispatchers.Main) {
                 assertNotSame(first, session(activity))
                 check(!activity.onBackPressedDispatcher.hasEnabledCallbacks())
@@ -131,8 +134,18 @@ class DashboardLaunchTest {
         }
     }
 
-    private fun findByTag(automation: UiAutomation, tag: String): AccessibilityNodeInfo? =
-        automation.rootInActiveWindow?.let { searchByTag(it, tag) }
+    /**
+     * Queries the live Compose accessibility tree off the main thread. Android's in-process
+     * `AccessibilityCache` can retain removed Compose virtual nodes across polling ticks, so flush
+     * it on API 34+ and verify any match via [AccessibilityNodeInfo.refresh] on older releases.
+     */
+    private fun findByTag(automation: UiAutomation, tag: String): AccessibilityNodeInfo? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            automation.clearCache()
+        }
+        return automation.rootInActiveWindow?.let { searchByTag(it, tag) }
+            ?.takeIf { it.refresh() }
+    }
 
     private fun searchByTag(node: AccessibilityNodeInfo, tag: String): AccessibilityNodeInfo? {
         if (node.viewIdResourceName == tag) return node
@@ -150,6 +163,10 @@ class DashboardLaunchTest {
             node.getChild(i)?.let { find(it, label) }?.let { return it }
         }
         return null
+    }
+
+    private suspend fun awaitAccessibility(condition: () -> Boolean) = withTimeout(180.seconds) {
+        while (!condition()) delay(50)
     }
 
     private suspend fun awaitUi(visible: () -> Boolean) = withTimeout(180.seconds) {

@@ -26,8 +26,8 @@ flowchart LR
 - `sysroot/`：公共 AArch64 glibc、动态加载器 `ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
 - `xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
 - `docker/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `docker-init` 与许可证；
-- `graphics/` 与 `display/`（随 `:displaysys` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libwlroots-asl.so`、`libmobileglues.so`、`libc++.so.1`、gfxstream 客体库、无符号链接 ELF 转发库、`asl-desktop-session`、`labwc` 配置及 `display/sock/README.txt` 挂载点占位）；
-- `audio/`（随 `:audiosys` 引入）：`runtime/audio/assets/mnt/audio/` 下的 ALSA/PipeWire 配置模板与 `pulse/README.txt` 挂载点占位。
+- `graphics/` 与 `display/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libwlroots-asl.so`、`libmobileglues.so`、`libc++.so.1`、gfxstream 客体库、无符号链接 ELF 转发库、`asl-desktop-session`、`labwc` 配置及 `display/sock/README.txt` 挂载点占位）；
+- `audio/`（随 `:sys:audio` 引入）：`runtime/audio/assets/mnt/audio/` 下的 ALSA/PipeWire 配置模板与 `pulse/README.txt` 挂载点占位。
 
 最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`docker-init` 和全部嵌套文件。
 
@@ -123,9 +123,9 @@ APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验�
 
 ## Guest 音频客户端配置
 
-App 选择 `:audiosys` 后，Bazel 打包的 `assets/mnt/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`，并以 `pulse/README.txt` 在 APK 中保留 `pulse/` 目录，供 socket 目录挂载。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
+App 选择 `:sys:audio` 后，Bazel 打包的 `assets/mnt/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`，并以 `pulse/README.txt` 在 APK 中保留 `pulse/` 目录，供 socket 目录挂载。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
 
-全局只运行一个常驻 PulseAudio 服务进程（由 `:audiosys` 通过 `@AutoService(RoleFactory::class)` 注册常驻顶层角色 `AudioRole`，Supervisor 在启动时拉起并保持存活）。宿主端点固定为 `<filesDir>/audio/pulse/native`（目录本身永久保留以维持既有容器 `decorfs` 挂载的同一 inode，重启只重建 `native` socket）。Android 装配方可使用 `AudioRole.socketDirectory(context)` 获得目录。
+全局只运行一个常驻 PulseAudio 服务进程（由 `:sys:audio` 通过 `@AutoService(RoleFactory::class)` 注册常驻顶层角色 `AudioRole`，Supervisor 在启动时拉起并保持存活）。宿主端点固定为 `<filesDir>/audio/pulse/native`（目录本身永久保留以维持既有容器 `decorfs` 挂载的同一 inode，重启只重建 `native` socket）。Android 装配方可使用 `AudioRole.socketDirectory(context)` 获得目录。
 
 对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/mnt/asl/audio/pulse`，并为需要播放的进程提供 `PULSE_SERVER=unix:/mnt/asl/audio/pulse/native`（经 Docker Engine 启动时，声明标签/注解 `dev.rosetta.audio=true` 即可由引擎自动挂载并注入环境变量）。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。多个挂载同一端点的容器由单一 PulseAudio 原生混音。
 
@@ -140,7 +140,7 @@ App 选择 `:audiosys` 后，Bazel 打包的 `assets/mnt/audio/` 随 APK 合并�
 
 ## Guest 显示接入
 
-App 选择 `:displaysys` 后，Bazel 打包的 `assets/mnt/display/sock/README.txt` 保留 `/mnt/asl/display/sock/` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
+App 选择 `:sys:display` 后，Bazel 打包的 `assets/mnt/display/sock/README.txt` 保留 `/mnt/asl/display/sock/` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
 
 - 引擎按 `SHA-256(containerId)` 前 24 位十六进制在宿主创建 `<filesDir>/display/<hash24>`（确保 `sun_path` 远小于 108 字节）并只读 bind 到 `/mnt/asl/display/sock`，在未显式覆盖时注入 `ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock`、`VIRTGPU_KUMQUAT=1` 与 `GFXSTREAM_TRANSPORT=virtio-gpu-pipe`。
 - `SentryRole` 在启动容器内核前通过 `RoleFactoryRegistry.find(RoleKey("display"))` 派生名为 `display:<containerId>` 的独立子 Worker（`DisplayRole`），由 `SentryChildBindings` 持有重要绑定并在容器退出时一并回收；`DisplayRole` 在挂载目录内暴露 `gpu`（Kumquat）、`control`（Protobuf + `memfd` `SCM_RIGHTS`）与 `input`（`input_event` `SOCK_SEQPACKET`）三个 Unix socket。

@@ -2,7 +2,7 @@ Rosetta Android audio
 
 Rosetta audio code is distributed under the GNU General Public License v3.
 The corresponding source and build files are in runtime/audio and
-android/audiosys of https://github.com/Android-Subsystem-for-Linux/rosetta
+android/sys/audio of https://github.com/Android-Subsystem-for-Linux/rosetta
 
 oboe-rs and oboe-sys by K. <kayo@illumium.org> and contributors use the
 Apache License 2.0. The Rosetta fork updates Oboe, generates matching

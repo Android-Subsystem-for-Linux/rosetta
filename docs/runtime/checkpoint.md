@@ -95,4 +95,4 @@ runsc statefile --get rosetta.logical-capacity ./checkpoint.img
 | `tools/stateify` | 把 gVisor 的 `go_stateify` 固定到分支基线，为树外包生成 `*_state_autogen.go` |
 | workers | `ISentry` 的 `checkpoint`、`restore`，容器从 created 经 restore 进入 running |
 
-保存代码不随源码提交，由 `:core:generateStateify` 在每次构建时按当前源码生成，新增或修改 `+stateify savable` 类型不需要手动步骤。新的树外包须加入 `core/build.gradle.kts` 的 `statefulPackages`。
+保存代码不随源码提交，由 Bazel（`//tools/stateify`）在每次构建时按当前源码生成，新增或修改 `+stateify savable` 类型不需要手动步骤。

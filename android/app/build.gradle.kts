@@ -5,6 +5,7 @@ import com.android.build.api.variant.HostTestBuilder
 
 plugins {
     id("build.android.application")
+    id("build.hilt")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
@@ -43,11 +44,14 @@ val bazelNativeBundleRelease = configurations.resolvable("bazelNativeBundleRelea
 dependencies {
     bazelNativeBundleDebugDep(project(":"))
     bazelNativeBundleReleaseDep(project(":"))
-    implementation(project(":core"))
-    implementation(project(":audiosys"))
-    implementation(project(":displaysys"))
+    implementation(project(":worker:runtime"))
+    implementation(project(":startup:hilt"))
+    implementation(project(":sys:core"))
+    implementation(project(":sys:audio"))
+    implementation(project(":sys:display"))
     implementation(project(":devtools"))
     implementation(project(":uds"))
+    ksp(project(":startup:ksp"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.activity.ktx)
@@ -56,6 +60,7 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.window)
     implementation(libs.geckoview)

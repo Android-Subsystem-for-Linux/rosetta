@@ -30,8 +30,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.github.rosetta.app.DisplayImeInput.bind
-import com.github.rosetta.displaysys.DisplayInputBridge
-import com.github.rosetta.displaysys.DisplayInputConnection
+import com.github.rosetta.sys.display.DisplayInputBridge
+import com.github.rosetta.sys.display.DisplayInputConnection
 
 /**
  * Root Compose tree for [DisplayActivity], embedding [SurfaceView] via [AndroidView] and layering

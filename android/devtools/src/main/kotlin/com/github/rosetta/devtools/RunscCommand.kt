@@ -5,24 +5,21 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.parcel.NamedWorker
-import com.github.rosetta.arch.parcel.WorkerId
-import com.github.rosetta.arch.parcel.WorkerInfo
-import com.github.rosetta.arch.parcel.WorkerRequest
-import com.github.rosetta.core.IExecSession
-import com.github.rosetta.core.IExecSessionListener
-import com.github.rosetta.core.ISentry
-import com.github.rosetta.core.ISentryListener
-import com.github.rosetta.core.SentryRole
-import com.github.rosetta.core.parcel.Envelope
-import com.github.rosetta.core.parcel.SentryState
-import com.github.rosetta.core.parcel.SharedByteStream
 import com.github.rosetta.core.runsc.RunscEdgeProto
-import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.Features
-import com.github.rosetta.proto.hosted.ProcessInfo
-import com.github.rosetta.proto.hosted.SyscallCompatibility
+import com.github.rosetta.sys.core.IExecSession
+import com.github.rosetta.sys.core.IExecSessionListener
+import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.sys.core.SentryRole
+import com.github.rosetta.sys.core.parcel.Envelope
+import com.github.rosetta.sys.core.parcel.SentryState
+import com.github.rosetta.sys.core.parcel.SharedByteStream
+import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.parcel.NamedWorker
+import com.github.rosetta.worker.parcel.WorkerId
+import com.github.rosetta.worker.parcel.WorkerInfo
+import com.github.rosetta.worker.parcel.WorkerRequest
 import com.google.protobuf.ByteString
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -34,21 +31,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 
 /** Adapts the single gRPC command contract to the same public AIDL used by the UI. */
 internal class RunscCommand(
     private val supervisor: ISupervisor,
     private val session: RunscSession,
 ) {
+
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
     @Suppress("TooGenericExceptionCaught")
     suspend fun execute(start: RunscEdgeProto.Start): Int = try {
@@ -156,7 +149,8 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.MEMORY_USAGE -> memoryUsage(start.memoryUsage)
 
-            RunscEdgeProto.Start.CommandCase.FEATURES -> features()
+            RunscEdgeProto.Start.CommandCase.FEATURES ->
+                stdout("${RunscFormatter.featuresJson(FEATURES)}\n")
 
             RunscEdgeProto.Start.CommandCase.CPU_FEATURES -> cpuFeatures(start.cpuFeatures)
 
@@ -232,7 +226,7 @@ internal class RunscCommand(
         override fun close() {
             sentry.asBinder().unlinkToDeath(death, 0)
             // The run owner may already have deleted the container after exit.
-            runCatching { sentry.removeListener(listener) }
+            runCatching { sentry.removeListener(listener) }.onFailure {}
         }
     }
 
@@ -250,7 +244,7 @@ internal class RunscCommand(
             initialized = true
             return Created(spawned.id, sentry)
         } finally {
-            if (!initialized) runCatching { supervisor.stopWorker(spawned.id) }
+            if (!initialized) runCatching { supervisor.stopWorker(spawned.id) }.onFailure {}
         }
     }
 
@@ -268,7 +262,7 @@ internal class RunscCommand(
         } finally {
             if (!started) {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { supervisor.stopWorker(created.worker) }
+                    runCatching { supervisor.stopWorker(created.worker) }.onFailure {}
                 }
             }
         }
@@ -278,7 +272,7 @@ internal class RunscCommand(
         val processes = container(request.containerId)
             .processes(request.containerId).payload.processesList
         val text = when (request.format) {
-            RunscEdgeProto.Ps.Format.TABLE -> processTable(processes)
+            RunscEdgeProto.Ps.Format.TABLE -> RunscFormatter.processTable(processes)
             RunscEdgeProto.Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
             else -> error("runsc ps: 不支持的格式 ${request.formatValue}")
         }
@@ -294,9 +288,8 @@ internal class RunscCommand(
                 "${it.id} ${it.state} ${it.exitCode}"
             } + "\n"
 
-            RunscEdgeProto.ListContainers.Format.JSON -> {
+            RunscEdgeProto.ListContainers.Format.JSON ->
                 Json.encodeToString(containers.map(Summary::json)) + "\n"
-            }
 
             RunscEdgeProto.ListContainers.Format.IDS ->
                 containers.joinToString("") { "${it.id}\n" }
@@ -359,30 +352,7 @@ internal class RunscCommand(
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
         val usage = container(request.containerId).memoryUsage(request.full).payload
-        val json = buildJsonObject {
-            put("Unknown", usage.unknown)
-            put("System", usage.system)
-            put("Anonymous", usage.anonymous)
-            put("PageCache", usage.pageCache)
-            put("Mapped", usage.mapped)
-            put("Tmpfs", usage.tmpfs)
-            put("Ramdiskfs", usage.ramdiskfs)
-            put("Total", usage.total)
-        }
-        stdout("$json\n")
-    }
-
-    private suspend fun features() {
-        val features = FEATURES
-        val json = buildJsonObject {
-            put("ociVersionMin", features.ociVersionMin)
-            put("ociVersionMax", features.ociVersionMax)
-            put("mountOptions", JsonArray(features.mountOptionsList.map(::JsonPrimitive)))
-            putJsonObject("linux") {
-                put("namespaces", JsonArray(features.linuxNamespacesList.map(::JsonPrimitive)))
-            }
-        }
-        stdout("$json\n")
+        stdout("${RunscFormatter.memoryUsageJson(usage)}\n")
     }
 
     private suspend fun cpuFeatures(request: RunscEdgeProto.CpuFeaturesRequest) {
@@ -401,68 +371,17 @@ internal class RunscCommand(
         val table = container(request.containerId)
             .syscallCompatibility(request.os, request.arch).payload
         val text = when (request.format) {
-            RunscEdgeProto.SyscallsRequest.Format.TABLE -> {
-                val rows = buildList {
-                    add(listOf("NUM", "NAME", "SUPPORT", "NOTE"))
-                    for (entry in table.entriesList) {
-                        add(listOf(entry.number.toString(), entry.name, entry.support, entry.note))
-                        entry.urlsList.forEach { add(listOf("", "", "", "See: $it")) }
-                    }
-                }
-                "${table.os}/${table.arch}:\n\n${formatTable(rows)}"
-            }
+            RunscEdgeProto.SyscallsRequest.Format.TABLE -> RunscFormatter.syscallTable(table)
 
-            RunscEdgeProto.SyscallsRequest.Format.CSV -> syscallCsv(table)
+            RunscEdgeProto.SyscallsRequest.Format.CSV -> RunscFormatter.syscallCsv(table)
 
-            RunscEdgeProto.SyscallsRequest.Format.JSON -> syscallJson(table).toString()
+            RunscEdgeProto.SyscallsRequest.Format.JSON -> RunscFormatter.syscallJson(
+                table,
+            ).toString()
 
             else -> error("runsc help syscalls: 不支持的格式 ${request.formatValue}")
         }
         stdout("$text\n")
-    }
-
-    private fun syscallCsv(table: SyscallCompatibility): String {
-        val rows = buildList {
-            add(listOf("OS", "Arch", "Num", "Name", "Support", "Note"))
-            for (entry in table.entriesList) {
-                val note = buildString {
-                    append(entry.note)
-                    entry.urlsList.forEach { append("\nSee: $it") }
-                }
-                add(
-                    listOf(
-                        table.os,
-                        table.arch,
-                        entry.number.toString(),
-                        entry.name,
-                        entry.support,
-                        note,
-                    ),
-                )
-            }
-        }
-        return rows.joinToString("\n") { row ->
-            row.joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" }
-        }
-    }
-
-    private fun syscallJson(table: SyscallCompatibility) = buildJsonObject {
-        putJsonObject(table.os) {
-            putJsonObject(table.arch) {
-                putJsonObject("syscalls") {
-                    for (entry in table.entriesList) {
-                        putJsonObject(entry.number.toString()) {
-                            put("name", entry.name)
-                            put("support", entry.support)
-                            if (entry.note.isNotEmpty()) put("note", entry.note)
-                            if (entry.urlsCount > 0) {
-                                put("urls", JsonArray(entry.urlsList.map(::JsonPrimitive)))
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private suspend fun events(request: RunscEdgeProto.Events): Int {
@@ -470,61 +389,13 @@ internal class RunscCommand(
         session.stopInput()
         val target = container(request.containerId)
         while (true) {
-            val sample = statsJson(
+            val sample = RunscFormatter.statsJson(
                 request.containerId,
                 target.stats(request.containerId).payload,
             )
             stdout("$sample\n")
             if (request.stats) return 0
             delay(request.intervalSeconds.seconds)
-        }
-    }
-
-    private fun statsJson(id: String, stats: ContainerStats) = buildJsonObject {
-        put("type", "stats")
-        put("id", id)
-        putJsonObject("data") {
-            putJsonObject("cpu") {
-                putJsonObject("usage") { put("total", stats.cpuUsageNanos) }
-            }
-            putJsonObject("memory") {
-                putJsonObject("usage") { put("usage", stats.memoryUsageBytes) }
-            }
-            putJsonObject("pids") { put("current", stats.pidsCurrent) }
-            putJsonArray("network_interfaces") {
-                for (nic in stats.networkInterfacesList) {
-                    addJsonObject {
-                        put("Name", nic.name)
-                        put("RxBytes", nic.rxBytes)
-                        put("RxPackets", nic.rxPackets)
-                        put("TxBytes", nic.txBytes)
-                        put("TxPackets", nic.txPackets)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun processTable(processes: List<ProcessInfo>): String {
-        val rows =
-            listOf(listOf("UID", "PID", "PPID", "PGID", "C", "TTY", "STIME", "TIME", "CMD")) +
-                processes.map {
-                    listOf(
-                        it.uid.toUInt().toString(), it.pid.toString(), it.ppid.toString(),
-                        it.pgid.toString(), it.c.toString(), it.tty, it.stime, it.time, it.cmd,
-                    )
-                }
-        return formatTable(rows)
-    }
-
-    private fun formatTable(rows: List<List<String>>): String {
-        val widths = rows.first().indices.map { column ->
-            maxOf(TABLE_COLUMN_WIDTH, rows.maxOf { it[column].length } + TABLE_COLUMN_PADDING)
-        }
-        return rows.joinToString("\n") { row ->
-            row.mapIndexed { column, cell ->
-                if (column == row.lastIndex) cell else cell.padEnd(widths[column])
-            }.joinToString("")
         }
     }
 
@@ -585,7 +456,7 @@ internal class RunscCommand(
         if (request.stacks) session.relayOutput(target.dumpStacks())
         if (request.ps) {
             val list = target.processes(request.containerId).payload.processesList
-            stdout(processTable(list) + "\n")
+            stdout(RunscFormatter.processTable(list) + "\n")
         }
         return 0
     }
@@ -627,7 +498,7 @@ internal class RunscCommand(
             withContext(NonCancellable + Dispatchers.IO) {
                 stdio.finish()
                 watch?.close()
-                runCatching { created?.let { supervisor.stopWorker(it.worker) } }
+                runCatching { created?.let { supervisor.stopWorker(it.worker) } }.onFailure {}
             }
         }
     }
@@ -651,7 +522,7 @@ internal class RunscCommand(
             exit.await().also { completed = true }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
-                if (!completed) runCatching { running?.signal(OsConstants.SIGKILL) }
+                if (!completed) runCatching { running?.signal(OsConstants.SIGKILL) }.onFailure {}
                 stdio.finish()
             }
         }
@@ -663,24 +534,22 @@ internal class RunscCommand(
     @Serializable
     private data class ContainerSummary(val id: String, val status: String, val exitCode: Int)
 
-    companion object {
-        private const val TAG = "RunscCommand"
-        private const val TABLE_COLUMN_WIDTH = 10
-        private const val TABLE_COLUMN_PADDING = 3
+    private companion object {
+        const val TAG = "RunscCommand"
+        val SENTRY = SentryRole.Factory().key
 
         /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */
-        private val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)
+        val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)
 
-        private val SENTRY = SentryRole.Factory().key
-        private val PLATFORMS = listOf("systrap")
-        private val FEATURES: Features = Features.newBuilder()
+        val PLATFORMS = listOf("systrap")
+        val FEATURES: Features = Features.newBuilder()
             .setOciVersionMin("1.0.0")
             .setOciVersionMax("1.0.2")
             .addAllMountOptions(listOf("ro", "rw"))
             .addAllLinuxNamespaces(listOf("ipc", "mount", "network", "pid", "uts"))
             .build()
 
-        private fun statusName(state: Int): String = when (state) {
+        fun statusName(state: Int): String = when (state) {
             SentryState.STATE_CREATING -> "creating"
             SentryState.STATE_CREATED -> "created"
             SentryState.STATE_RUNNING -> "running"

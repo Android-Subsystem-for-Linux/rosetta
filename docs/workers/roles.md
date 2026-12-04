@@ -29,8 +29,8 @@ Factory 的泛型参数保持类型安全；SPI 注解的类字面量本身会�
 |---|---|
 | RoleFactory<Arguments, Endpoint> | 声明 RoleKey、参数类型及 KSerializer，创建 Role，将业务 Binder 适配为专属 AIDL；常驻角色另外声明 `persistentArguments` |
 | Role<Arguments, Endpoint> | 一个 Worker 的真实运行角色；持有参数/Context/作用域，提供 endpoint 与挂起生命周期 |
-| RoleFactoryRegistry | 从 APK 发现 Factory，用接口的 ClassLoader 加载，建立按 RoleKey（`get`/`find`）和 Factory 类型查询的只读 map |
-| WorkerEnvironment | 当前 Worker 的 Context、固定出生信息、父协程作用域、自终止动作 |
+| RoleFactoryRegistry | 由 Hilt `WorkerModule` 以 `@Singleton` 注入：通过 `ApkServiceLoader` 从 APK 发现 Factory，建立按 RoleKey（`get`/`find`）和 Factory 类型查询的只读 map |
+| WorkerEnvironment | 当前 Worker 的 Context、固定出生信息、父协程作用域、`RoleFactoryRegistry`、自终止动作 |
 | WorkerService / WorkerManager | 公共出生、绑定、认养与回收，按 Factory 创建一个固定 Role 并托管自身保活 |
 
 接口：

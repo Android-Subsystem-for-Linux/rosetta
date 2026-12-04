@@ -7,25 +7,26 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.arch.SupervisorDatabase
-import com.github.rosetta.arch.WorkerManager
-import com.github.rosetta.arch.WorkerServiceGroup
-import com.github.rosetta.arch.WorkerTree
-import com.github.rosetta.arch.parcel.RoleKey
-import com.github.rosetta.arch.parcel.WorkerId
-import com.github.rosetta.arch.parcel.WorkerInfo
-import com.github.rosetta.arch.parcel.WorkerLaunch
-import com.github.rosetta.arch.parcel.WorkerRequest
-import com.github.rosetta.core.ExecutorRole
-import com.github.rosetta.core.IExecSession
-import com.github.rosetta.core.IExecSessionListener
-import com.github.rosetta.core.ISentry
-import com.github.rosetta.core.SentryRole
-import com.github.rosetta.core.parcel.Envelope
-import com.github.rosetta.core.parcel.SentryState
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
+import com.github.rosetta.sys.core.ExecutorRole
+import com.github.rosetta.sys.core.IExecSession
+import com.github.rosetta.sys.core.IExecSessionListener
+import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.SentryRole
+import com.github.rosetta.sys.core.parcel.Envelope
+import com.github.rosetta.sys.core.parcel.SentryState
+import com.github.rosetta.worker.RoleFactoryRegistry
+import com.github.rosetta.worker.SupervisorDatabase
+import com.github.rosetta.worker.WorkerManager
+import com.github.rosetta.worker.WorkerServiceGroup
+import com.github.rosetta.worker.WorkerTree
+import com.github.rosetta.worker.parcel.RoleKey
+import com.github.rosetta.worker.parcel.WorkerId
+import com.github.rosetta.worker.parcel.WorkerInfo
+import com.github.rosetta.worker.parcel.WorkerLaunch
+import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
@@ -74,7 +75,7 @@ class ExecutorPressureTest {
             fixture.delete(container)
             assertTrue(original.values.none { it.isBinderAlive })
         } finally {
-            sessions.forEach { runCatching { it.second.close() } }
+            sessions.forEach { runCatching { it.second.close() }.onFailure {} }
             fixture.close()
         }
     }
@@ -169,7 +170,7 @@ class ExecutorPressureTest {
                 fixture.executors(first, ExecutorPhase.ACTIVE).map { it.id },
             )
         } finally {
-            sessions.forEach { runCatching { it.second.close() } }
+            sessions.forEach { runCatching { it.second.close() }.onFailure {} }
             fixture.close()
         }
     }
@@ -259,11 +260,12 @@ class ExecutorPressureTest {
         private val directory = File(app.cacheDir, "executor-pressure-" + UUID.randomUUID()).apply {
             mkdirs()
         }
+        private val roles = RoleFactoryRegistry.discover(app)
         private val context = DatabaseContext(app, directory)
         val database = SupervisorDatabase.open(context)
-        private val store = database.workerStore(context)
-        private val workers = WorkerManager(context, store, scope)
-        val tree = WorkerTree(context, workers, database, scope)
+        private val store = database.workerStore(roles)
+        private val workers = WorkerManager(context, store, scope, roles)
+        val tree = WorkerTree(context, workers, database, scope, roles)
         private val containers = mutableListOf<Container>()
 
         /** A test container: a named top-level Sentry of this fixture's tree. */
@@ -395,7 +397,7 @@ class ExecutorPressureTest {
                 }
                 return session to pipe[1]
             } catch (failure: Exception) {
-                pipe.forEach { runCatching { it.close() } }
+                pipe.forEach { runCatching { it.close() }.onFailure {} }
                 throw failure
             }
         }

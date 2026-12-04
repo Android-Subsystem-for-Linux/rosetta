@@ -8,12 +8,12 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.arch.parcel.WorkerRequest
-import com.github.rosetta.core.ISentry
-import com.github.rosetta.core.SentryRole
-import com.github.rosetta.core.parcel.Envelope
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
+import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.SentryRole
+import com.github.rosetta.sys.core.parcel.Envelope
+import com.github.rosetta.worker.parcel.WorkerRequest
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -217,8 +217,8 @@ class UpstreamHostFixtureTest {
                 // close alone does not wake another thread's blocking socket I/O.
                 when (resource) {
                     is LocalSocket -> {
-                        runCatching { resource.shutdownInput() }
-                        runCatching { resource.shutdownOutput() }
+                        runCatching { resource.shutdownInput() }.onFailure {}
+                        runCatching { resource.shutdownOutput() }.onFailure {}
                     }
                 }
             }
@@ -257,7 +257,7 @@ class UpstreamHostFixtureTest {
                             Closeable {
                                 runCatching {
                                     Os.shutdown(server.fileDescriptor, OsConstants.SHUT_RDWR)
-                                }
+                                }.onFailure {}
                                 server.close()
                             },
                         )

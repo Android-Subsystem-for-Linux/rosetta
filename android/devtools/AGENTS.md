@@ -5,14 +5,14 @@
 ## 定位与交付
 
 - 宿主命令行（`devtools runsc` 与 `devtools docker`）位于 `host/devtools/`，由 Bazel（`//host/devtools:devtools`）以 Cosmopolitan Libc（`cosmocc`）编译为单一双架构（`x86_64` + `aarch64`）Fat APE；Android 库 `:devtools`（`android/devtools/`）提供 CLI 接入 Provider 与 runsc 会话，并通过 `//bazel/bundle:android` 将 Fat APE 打包为 APK 的 `assets/host/devtools`（Deflate 压缩）。
-- `assets/host/devtools` 不进入 `assets/mnt/`、`go:embed` 或 guest 的 `/mnt/asl/`；`:core` 不感知宿主 CLI。
-- `DevToolsProvider`（包 `com.github.rosetta.devtools`）随 App 主进程启动，不随 `:supervisor` 的 FGS 进程；只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
-- 会话、命令适配与 stdio 同在 `android/devtools/`，只经 `:arch` 与 `:core` 的公开 AIDL 使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 WorkerTree、Room 或 Supervisor 的私有作用域。
+- `assets/host/devtools` 不进入 `assets/mnt/`、`go:embed` 或 guest 的 `/mnt/asl/`；`:sys:core` 不感知宿主 CLI。
+- `DevToolsProvider`（包 `com.github.rosetta.devtools`）独立运行在 `:devtools` 进程（`android:process=":devtools"`），既不触发 App 主进程（Gecko/Arcane 预热），也不随 `:supervisor` 的 FGS 进程；只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
+- 会话、命令适配与 stdio 同在 `android/devtools/`，只经 `:worker:runtime` 与 `:sys:core` 的公开 AIDL 使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 WorkerTree、Room 或 Supervisor 的私有作用域。
 
 ## Android 侧
 
-- `android/devtools/src/main/kotlin/com/github/rosetta/devtools/` 只放 CLI 接入：`DevToolsProvider`（ContentProvider）、`RunscSession`（一条认证 gRPC 流）、`RunscCommand`（把 gRPC 命令映射为公开 AIDL 调用）与 `RunscStdio`（本次命令的管道）。
-- 只依赖 `:arch` 与 `:core` 的公开 AIDL 与 `:proto` 的生成类型，不引用 App、Go 绑定或 Supervisor 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
+- `android/devtools/src/main/kotlin/com/github/rosetta/devtools/` 只放 CLI 接入：`DevToolsProvider`（独立 `:devtools` 进程 ContentProvider，不依赖 Hilt）、`SupervisorConnector`（共享 Supervisor 绑定）、`RunscSession`（一条认证 gRPC 流）、`RunscCommand`（把 gRPC 命令映射为公开 AIDL 调用）、`RunscFormatter` 与 `RunscStdio`（本次命令的管道）。
+- 只依赖 `:worker:runtime` 与 `:sys:core` 的公开 AIDL 与 `:proto` 的生成类型，不引用 App、Go 绑定或 Supervisor 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
 
 ## 运行时结构
 

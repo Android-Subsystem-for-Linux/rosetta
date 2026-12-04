@@ -1,13 +1,34 @@
 package com.github.rosetta.app
 
-import android.content.Context
-import androidx.core.content.edit
-import com.github.rosetta.displaysys.DisplayInputBridge
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.github.rosetta.app.di.ProcessScope
+import com.github.rosetta.sys.display.DisplayInputBridge
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
- * Persists user display & remote-control preferences and computes phone-friendly HiDPI defaults.
+ * Persists user display & remote-control preferences in Jetpack DataStore and computes
+ * phone-friendly HiDPI defaults.
  */
-internal class DisplayPreferences(context: Context) {
+@Singleton
+class DisplayPreferences @Inject constructor(
+    private val dataStore: DataStore<Preferences>,
+    @ProcessScope private val processScope: CoroutineScope,
+) {
+    @Volatile
+    var current: Snapshot? = null
+        private set
     enum class OrientationMode {
         AUTO,
         LANDSCAPE,
@@ -21,14 +42,65 @@ internal class DisplayPreferences(context: Context) {
         }
     }
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    data class Snapshot(
+        val scaleChoice: Float = SCALE_AUTO,
+        val touchMode: DisplayInputBridge.TouchMode = DisplayInputBridge.TouchMode.TOUCHPAD,
+        val sensitivity: Float = 1.0f,
+        val naturalScroll: Boolean = true,
+        val showVirtualMouse: Boolean = false,
+        val autoShowKeyboard: Boolean = false,
+        val edgePeekHandle: Boolean = true,
+        val orientation: OrientationMode = OrientationMode.AUTO,
+        val orbOnRight: Boolean = true,
+        val orbYFraction: Float = DEFAULT_ORB_Y,
+        val mousePodXFraction: Float = DEFAULT_MOUSE_POD_X,
+        val mousePodYFraction: Float = DEFAULT_MOUSE_POD_Y,
+    ) {
+        fun resolvedScale(density: Float): Float =
+            if (scaleChoice > 0f) scaleChoice else autoScaleForDensity(density)
+    }
 
-    var scaleChoice: Float
-        get() = prefs.getFloat(KEY_SCALE, SCALE_AUTO)
-        set(value) = prefs.edit { putFloat(KEY_SCALE, value) }
+    suspend fun load(): Snapshot = dataStore.data.map(::toSnapshot).first().also { current = it }
 
-    var touchMode: DisplayInputBridge.TouchMode
-        get() = when (prefs.getString(KEY_TOUCH_MODE, null)) {
+    fun setScaleChoice(value: Float) = update { it[KEY_SCALE] = value }
+
+    fun setTouchMode(value: DisplayInputBridge.TouchMode) = update {
+        it[KEY_TOUCH_MODE] = value.name
+    }
+
+    fun setSensitivity(value: Float) = update {
+        it[KEY_SENSITIVITY] = value.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
+    }
+
+    fun setNaturalScroll(value: Boolean) = update { it[KEY_NATURAL_SCROLL] = value }
+
+    fun setShowVirtualMouse(value: Boolean) = update { it[KEY_VIRTUAL_MOUSE] = value }
+
+    fun setAutoShowKeyboard(value: Boolean) = update { it[KEY_AUTO_KEYBOARD] = value }
+
+    fun setEdgePeekHandle(value: Boolean) = update { it[KEY_EDGE_PEEK] = value }
+
+    fun setOrientation(value: OrientationMode) = update { it[KEY_ORIENTATION] = value.name }
+
+    fun setOrbPosition(onRight: Boolean, yFraction: Float) = update {
+        it[KEY_ORB_RIGHT] = onRight
+        it[KEY_ORB_Y] = yFraction.coerceIn(0f, 1f)
+    }
+
+    fun setMousePodPosition(xFraction: Float, yFraction: Float) = update {
+        it[KEY_MOUSE_POD_X] = xFraction.coerceIn(0f, 1f)
+        it[KEY_MOUSE_POD_Y] = yFraction.coerceIn(0f, 1f)
+    }
+
+    private fun update(block: (MutablePreferences) -> Unit) {
+        processScope.launch(Dispatchers.IO) {
+            current = toSnapshot(dataStore.edit(block))
+        }
+    }
+
+    private fun toSnapshot(prefs: Preferences): Snapshot = Snapshot(
+        scaleChoice = prefs[KEY_SCALE] ?: SCALE_AUTO,
+        touchMode = when (prefs[KEY_TOUCH_MODE]) {
             DisplayInputBridge.TouchMode.TOUCH_POINTER.name ->
                 DisplayInputBridge.TouchMode.TOUCH_POINTER
 
@@ -36,78 +108,40 @@ internal class DisplayPreferences(context: Context) {
                 DisplayInputBridge.TouchMode.MULTITOUCH
 
             else -> DisplayInputBridge.TouchMode.TOUCHPAD
-        }
-        set(value) = prefs.edit { putString(KEY_TOUCH_MODE, value.name) }
-
-    var sensitivity: Float
-        get() = prefs.getFloat(KEY_SENSITIVITY, 1.0f).coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
-        set(value) = prefs.edit {
-            putFloat(KEY_SENSITIVITY, value.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY))
-        }
-
-    var naturalScroll: Boolean
-        get() = prefs.getBoolean(KEY_NATURAL_SCROLL, true)
-        set(value) = prefs.edit { putBoolean(KEY_NATURAL_SCROLL, value) }
-
-    var showVirtualMouse: Boolean
-        get() = prefs.getBoolean(KEY_VIRTUAL_MOUSE, false)
-        set(value) = prefs.edit { putBoolean(KEY_VIRTUAL_MOUSE, value) }
-
-    var autoShowKeyboard: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_KEYBOARD, false)
-        set(value) = prefs.edit { putBoolean(KEY_AUTO_KEYBOARD, value) }
-
-    var edgePeekHandle: Boolean
-        get() = prefs.getBoolean(KEY_EDGE_PEEK, true)
-        set(value) = prefs.edit { putBoolean(KEY_EDGE_PEEK, value) }
-
-    var orientation: OrientationMode
-        get() = when (prefs.getString(KEY_ORIENTATION, null)) {
+        },
+        sensitivity = (prefs[KEY_SENSITIVITY] ?: 1.0f).coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY),
+        naturalScroll = prefs[KEY_NATURAL_SCROLL] ?: true,
+        showVirtualMouse = prefs[KEY_VIRTUAL_MOUSE] ?: false,
+        autoShowKeyboard = prefs[KEY_AUTO_KEYBOARD] ?: false,
+        edgePeekHandle = prefs[KEY_EDGE_PEEK] ?: true,
+        orientation = when (prefs[KEY_ORIENTATION]) {
             OrientationMode.LANDSCAPE.name -> OrientationMode.LANDSCAPE
             OrientationMode.PORTRAIT.name -> OrientationMode.PORTRAIT
             else -> OrientationMode.AUTO
-        }
-        set(value) = prefs.edit { putString(KEY_ORIENTATION, value.name) }
-
-    var orbOnRight: Boolean
-        get() = prefs.getBoolean(KEY_ORB_RIGHT, true)
-        set(value) = prefs.edit { putBoolean(KEY_ORB_RIGHT, value) }
-
-    var orbYFraction: Float
-        get() = prefs.getFloat(KEY_ORB_Y, DEFAULT_ORB_Y).coerceIn(0f, 1f)
-        set(value) = prefs.edit { putFloat(KEY_ORB_Y, value.coerceIn(0f, 1f)) }
-
-    var mousePodXFraction: Float
-        get() = prefs.getFloat(KEY_MOUSE_POD_X, DEFAULT_MOUSE_POD_X).coerceIn(0f, 1f)
-        set(value) = prefs.edit { putFloat(KEY_MOUSE_POD_X, value.coerceIn(0f, 1f)) }
-
-    var mousePodYFraction: Float
-        get() = prefs.getFloat(KEY_MOUSE_POD_Y, DEFAULT_MOUSE_POD_Y).coerceIn(0f, 1f)
-        set(value) = prefs.edit { putFloat(KEY_MOUSE_POD_Y, value.coerceIn(0f, 1f)) }
-
-    fun resolvedScale(density: Float): Float {
-        val chosen = scaleChoice
-        return if (chosen > 0f) chosen else autoScaleForDensity(density)
-    }
+        },
+        orbOnRight = prefs[KEY_ORB_RIGHT] ?: true,
+        orbYFraction = (prefs[KEY_ORB_Y] ?: DEFAULT_ORB_Y).coerceIn(0f, 1f),
+        mousePodXFraction = (prefs[KEY_MOUSE_POD_X] ?: DEFAULT_MOUSE_POD_X).coerceIn(0f, 1f),
+        mousePodYFraction = (prefs[KEY_MOUSE_POD_Y] ?: DEFAULT_MOUSE_POD_Y).coerceIn(0f, 1f),
+    )
 
     companion object {
         const val SCALE_AUTO = 0f
         const val MIN_SENSITIVITY = 0.5f
         const val MAX_SENSITIVITY = 2.5f
 
-        private const val PREFS_NAME = "rosetta_display_prefs"
-        private const val KEY_SCALE = "scale_choice"
-        private const val KEY_TOUCH_MODE = "touch_mode"
-        private const val KEY_SENSITIVITY = "sensitivity"
-        private const val KEY_NATURAL_SCROLL = "natural_scroll"
-        private const val KEY_VIRTUAL_MOUSE = "show_virtual_mouse"
-        private const val KEY_AUTO_KEYBOARD = "auto_show_keyboard"
-        private const val KEY_EDGE_PEEK = "edge_peek_handle"
-        private const val KEY_ORIENTATION = "orientation"
-        private const val KEY_ORB_RIGHT = "orb_on_right"
-        private const val KEY_ORB_Y = "orb_y_fraction"
-        private const val KEY_MOUSE_POD_X = "mouse_pod_x_fraction"
-        private const val KEY_MOUSE_POD_Y = "mouse_pod_y_fraction"
+        private val KEY_SCALE = floatPreferencesKey("display_scale_choice")
+        private val KEY_TOUCH_MODE = stringPreferencesKey("display_touch_mode")
+        private val KEY_SENSITIVITY = floatPreferencesKey("display_sensitivity")
+        private val KEY_NATURAL_SCROLL = booleanPreferencesKey("display_natural_scroll")
+        private val KEY_VIRTUAL_MOUSE = booleanPreferencesKey("display_show_virtual_mouse")
+        private val KEY_AUTO_KEYBOARD = booleanPreferencesKey("display_auto_show_keyboard")
+        private val KEY_EDGE_PEEK = booleanPreferencesKey("display_edge_peek_handle")
+        private val KEY_ORIENTATION = stringPreferencesKey("display_orientation")
+        private val KEY_ORB_RIGHT = booleanPreferencesKey("display_orb_on_right")
+        private val KEY_ORB_Y = floatPreferencesKey("display_orb_y_fraction")
+        private val KEY_MOUSE_POD_X = floatPreferencesKey("display_mouse_pod_x_fraction")
+        private val KEY_MOUSE_POD_Y = floatPreferencesKey("display_mouse_pod_y_fraction")
         private const val DEFAULT_ORB_Y = 0.38f
         private const val DEFAULT_MOUSE_POD_X = 0.05f
         private const val DEFAULT_MOUSE_POD_Y = 0.85f

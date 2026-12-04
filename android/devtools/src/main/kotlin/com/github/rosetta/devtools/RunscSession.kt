@@ -5,11 +5,11 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.QueuedWork
-import com.github.rosetta.core.parcel.SharedByteStream
 import com.github.rosetta.core.runsc.RunscEdgeGrpcKt
 import com.github.rosetta.core.runsc.RunscEdgeProto
+import com.github.rosetta.sys.core.parcel.SharedByteStream
+import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.QueuedWork
 import com.google.protobuf.ByteString
 import io.grpc.CallOptions
 import io.grpc.Channel as GrpcChannel
@@ -52,7 +52,7 @@ import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
 internal class RunscSession(
-    private val provider: DevToolsProvider,
+    private val connector: SupervisorConnector,
     private val port: Int,
     private val token: String,
 ) {
@@ -105,10 +105,8 @@ internal class RunscSession(
                         }
                         monitorTransport(channel)
                         command = this@coroutineScope.launch {
-                            val code = RunscCommand(
-                                supervisor,
-                                this@RunscSession,
-                            ).execute(frame.start)
+                            val code = RunscCommand(supervisor, this@RunscSession)
+                                .execute(frame.start)
                             finish(code)
                         }
                     }
@@ -133,7 +131,7 @@ internal class RunscSession(
     private suspend fun connect(timeout: Duration) {
         try {
             withTimeout(timeout) {
-                val supervisor = provider.connectSupervisor { requestSupervisorStart() }
+                val supervisor = connector.connect { requestSupervisorStart() }
                 endpoint.complete(supervisor)
                 output.send(
                     RunscEdgeProto.UpFrame.newBuilder()
@@ -198,7 +196,7 @@ internal class RunscSession(
         output.close()
     }
 
-    fun register(value: RunscStdio) {
+    internal fun register(value: RunscStdio) {
         stdio = value
         if (closed.get()) value.close()
     }

@@ -41,7 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
-import com.github.rosetta.displaysys.DisplayInputBridge
+import com.github.rosetta.sys.display.DisplayInputBridge
 import java.util.Locale
 import kotlin.math.roundToInt
 

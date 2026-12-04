@@ -26,5 +26,9 @@ gradlePlugin {
             id = "build.jvm"
             implementationClass = "buildlogic.conventions.JvmPlugin"
         }
+        register("hilt") {
+            id = "build.hilt"
+            implementationClass = "buildlogic.conventions.HiltPlugin"
+        }
     }
 }

@@ -10,18 +10,19 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.SupervisorDatabase
-import com.github.rosetta.arch.SupervisorService
-import com.github.rosetta.arch.WorkerStore
-import com.github.rosetta.arch.parcel.ProcessState
-import com.github.rosetta.arch.parcel.RoleKey
-import com.github.rosetta.arch.parcel.WorkerDescription
-import com.github.rosetta.arch.parcel.WorkerId
-import com.github.rosetta.arch.parcel.WorkerLaunch
-import com.github.rosetta.core.ExecutorRole
-import com.github.rosetta.core.ISentryListener
-import com.github.rosetta.core.SentryRole
+import com.github.rosetta.sys.core.ExecutorRole
+import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.sys.core.SentryRole
+import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.RoleFactoryRegistry
+import com.github.rosetta.worker.SupervisorDatabase
+import com.github.rosetta.worker.SupervisorService
+import com.github.rosetta.worker.WorkerStore
+import com.github.rosetta.worker.parcel.ProcessState
+import com.github.rosetta.worker.parcel.RoleKey
+import com.github.rosetta.worker.parcel.WorkerDescription
+import com.github.rosetta.worker.parcel.WorkerId
+import com.github.rosetta.worker.parcel.WorkerLaunch
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
@@ -42,6 +43,7 @@ class ProcessDatabaseTest {
     fun birthSnapshotsAndUnifiedComponentOwnershipSurviveReopen() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "worker-db-" + UUID.randomUUID()).apply { mkdirs() }
+        val roles = RoleFactoryRegistry.discover(app)
         val context = DatabaseContext(app, directory)
         var database = SupervisorDatabase.open(context)
         val owner = WorkerId(UUID.randomUUID().toString())
@@ -55,7 +57,7 @@ class ProcessDatabaseTest {
             WorkerLaunch(executor, RoleKey("executor"), ExecutorRole.Arguments(2)),
         )
         try {
-            var store = database.workerStore(context)
+            var store = database.workerStore(roles)
             val components = listOf("worker0", "worker1", "worker2")
             store.reserve(births[0], components, null, "test")
             store.reserve(births[1], components, owner, "child-test")
@@ -82,7 +84,7 @@ class ProcessDatabaseTest {
             store.ready(executor, executorComponent)
             database.close()
             database = SupervisorDatabase.open(context)
-            store = database.workerStore(context)
+            store = database.workerStore(roles)
             assertEquals(births, store.all().map { it.launch })
             assertEquals(ProcessState.READY, store.get(executor)?.state)
             assertEquals("birth", store.get(executor)?.instanceToken)
@@ -110,12 +112,13 @@ class ProcessDatabaseTest {
     fun deviceBootRetiresWorkers() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "worker-boot-" + UUID.randomUUID()).apply { mkdirs() }
+        val roles = RoleFactoryRegistry.discover(app)
         val context = DatabaseContext(app, directory)
         val database = SupervisorDatabase.open(context)
         val owner = WorkerId(UUID.randomUUID().toString())
         try {
             assertEquals(false, database.enterDeviceBoot(10))
-            database.workerStore(context).reserve(
+            database.workerStore(roles).reserve(
                 WorkerLaunch(owner, RoleKey("sentry"), SentryRole.Arguments("test", "{}")),
                 listOf("worker0"),
                 null,

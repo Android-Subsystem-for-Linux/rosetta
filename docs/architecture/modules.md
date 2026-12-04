@@ -6,28 +6,30 @@
 
 ```mermaid
 flowchart TB
-    App["android/app · UI / 业务调用方"] --> Core
-    App --> DevTools["android/devtools · Provider / runsc 会话"]
-    App -.可选.-> Audio["android/audiosys + runtime/audio<br/>常驻 AudioRole / PulseAudio 17.0 / Oboe"]
-    App -.可选.-> Display["android/displaysys + runtime/display + guest/graphics<br/>按容器 DisplayRole / 16KB gfxstream / Kumquat / VSYNC"]
+    App["android/app · UI / 业务调用方（@HiltAndroidApp / DataStore）"] --> Core
+    App --> DevTools["android/devtools · 独立 :devtools 进程 / runsc 会话"]
+    App --> Startup["android/startup · 并发启动 DAG 框架<br/>annotations / core / hilt / ksp"]
+    App -.可选.-> Audio["android/sys/audio + runtime/audio<br/>常驻 AudioRole / PulseAudio 17.0 / Oboe"]
+    App -.可选.-> Display["android/sys/display + runtime/display + guest/graphics<br/>按容器 DisplayRole / 16KB gfxstream / Kumquat / VSYNC"]
     DevTools --> Core
-    subgraph Core["android/core + runtime/sentry + runtime/shim"]
+    subgraph Core["android/sys/core + runtime/sentry + runtime/shim"]
         K["Kotlin/AIDL<br/>EngineRole / SentryRole / ExecutorRole"]
         G["runtime/sentry（Go）<br/>gVisor / sentry / decorfs / engine · libgojni.so"]
         S["runtime/shim（Rust）<br/>executor DBT · libshim.so"]
         K -->|"gobind-bazel"| G
         K -->|"UniFFI"| S
     end
-    K --> Arch["android/arch · 通用进程架构层<br/>Supervisor / WorkerService / Role / QueuedWork"]
-    Audio --> Arch
-    Display --> Arch
+    K --> Worker["android/worker/runtime · 通用多进程 Worker 框架<br/>Supervisor / WorkerService / Role / Hilt DI + SPI"]
+    Audio --> Worker
+    Display --> Worker
+    Worker --> Startup
     S --- X["guest/xta64（Rust + Box64）<br/>x64 兼容层"]
     Proto["contracts/proto"] --> JVM["android/proto · JVM PB / gRPC"]
     JVM --> K
     Proto --> GoPB["Go PB / gRPC（输出树）"]
     GoPB --> G
     Proto --> HostCLI["host/devtools · QuickJS + TS Fat APE"]
-    KSP["android/annotations + android/ksp<br/>512 个 Service + 索引 + manifest"] --> Arch
+    KSP["android/worker/{annotations,ksp}<br/>512 个 Service + 索引 + manifest"] --> Worker
 ```
 
 ## 仓库目录与顶层模块
@@ -36,16 +38,16 @@ flowchart TB
 
 | 模块 | 语言 | 职责 |
 |---|---|---|
-| `android/app` | Kotlin（Compose） | 应用界面与业务流程：全部原生 UI 基于 Jetpack Compose 与 `RosettaTheme`（含 `MainActivity` 启动骨架/状态胶囊/后台恢复遮罩/原生弹窗与 `DisplayActivity` 移动端远控界面）；通过 `//bazel/bundle:android` 消费 `guest/arcane` 构建的 `ui-image.{tar,json}`，经 `ISupervisor`/`IEngine` 与 `docker.sock` 自动拉起 `rosetta-ui` 容器并在全屏 GeckoView 中托管。GeckoRuntime 只在界面进程创建，Supervisor 与 Worker 进程不加载 Gecko；核心框架不感知 Arcane |
-| `android/arch` | Kotlin/AIDL | 通用进程架构层（`com.github.rosetta.arch`）：承载 `SupervisorService`、`WorkerService`（经 KSP 生成 512 组件池）、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`，以及 `Role`/`RoleFactory`/`WorkerEnvironment`、`ISupervisor`/`IWorker`/`IWorkerHost` 与对应 Parcel 契约 |
-| `android/core` | Kotlin/AIDL | 核心角色库（`com.github.rosetta.core`，合并原 `:shim`）：保留经 AutoService 注册的 `EngineRole`、`SentryRole`、`ExecutorRole` 及其辅助类与专属 AIDL/Parcel，并从 `//bazel/bundle:android` 消费 `libgojni.so`、`libshim.so`、gobind/UniFFI 绑定及拍平的 `assets/mnt/{sysroot,docker,xta64}` |
-| `android/audiosys` | Kotlin | 可选的宿主全局音频角色模块（`com.github.rosetta.audiosys`）：只依赖 `:arch`，注册常驻顶层 `AudioRole`（`RoleKey("audio")`），从 `//bazel/bundle:android` 消费 `runtime/audio` 的 5 个 16 KB 对齐原生库、UniFFI 绑定、`assets/mnt/audio/` 与 `assets/licenses/audio/` |
-| `android/displaysys` | Kotlin | 可选的宿主显示角色模块（`com.github.rosetta.displaysys`）：只依赖 `:arch`，注册命名子角色 `DisplayRole`（`RoleKey("display")`），从 `//bazel/bundle:android` 消费 `runtime/display` 与 `guest/graphics` 的 16 KB 对齐宿主渲染库、UniFFI 绑定与 `assets/mnt/{display,graphics}/` |
-| `android/devtools` | Kotlin | Android 侧 CLI 接入库：`DevToolsProvider`（随 App 主进程启动）、`RunscSession`、`RunscCommand` 与 `RunscStdio`，并将 `//host/devtools:devtools` Fat APE 打包为 APK 的 `assets/host/devtools` |
+| `android/app` | Kotlin（Compose / Hilt） | 应用界面与业务流程：`@HiltAndroidApp` 入口与 `@AndroidEntryPoint` 界面（`MainActivity`、`DisplayActivity`），全部原生 UI 基于 Jetpack Compose 与 `RosettaTheme`，持久化设置统一经 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）；通过 `//bazel/bundle:android` 消费 `guest/arcane` 构建的 `ui-image.{tar,json}`，经 `DashboardStartupTasks` 声明式编译期 DAG 在主界面进程启动期并行预热 `GeckoRuntime` / `WebExtension` / `DashboardBrowser` 与 `ISupervisor` / `IEngine` / `rosetta-ui` 容器并附着到 Compose `AndroidView(GeckoView)`；核心框架不感知 Arcane |
+| `android/startup/{annotations,core,hilt,ksp}` | Kotlin | 内部并发启动 DAG 框架（`com.github.rosetta.startup`）：提供 `@Task`/`@Trigger` 注解、单飞缓存与反死锁并发引擎 `StartupEngine`（支持 `invalidate()` 传递失效与关键路径诊断）、Hilt `@Singleton` 多重绑定集成以及 KSP 编译期 Hilt Module 生成，按进程精确路由（主进程与 `:supervisor` 各自触发，`:devtools`/`:worker*`/Gecko 子进程零启动任务） |
+| `android/worker/{annotations,ksp,runtime}` | Kotlin/AIDL | 内部通用多进程 Worker 框架（`com.github.rosetta.worker`）：`:worker:annotations` + `:worker:ksp` 生成 512 个 Worker Service 子类、零反射索引与 manifest；`:worker:runtime` 承载 `SupervisorService`（`@AndroidEntryPoint` + `:supervisor` 启动任务）、`WorkerService`（经 `WorkerEntryPoint` 接入 Hilt）、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`（Hilt `@Singleton` 注入，底层保留 `@AutoService` + `ApkServiceLoader` SPI 发现）、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`，以及 `Role`/`RoleFactory`/`WorkerEnvironment`、`ISupervisor`/`IWorker`/`IWorkerHost` 与对应 Parcel 契约 |
+| `android/sys/core` | Kotlin/AIDL | 核心角色库（`com.github.rosetta.sys.core`，合并原 `:shim`）：保留经 AutoService 注册的 `EngineRole`、`SentryRole`、`ExecutorRole` 及其辅助类与专属 AIDL/Parcel，并从 `//bazel/bundle:android` 消费 `libgojni.so`、`libshim.so`、gobind/UniFFI 绑定及拍平的 `assets/mnt/{sysroot,docker,xta64}` |
+| `android/sys/audio` | Kotlin | 可选的宿主全局音频角色模块（`com.github.rosetta.sys.audio`）：只依赖 `:worker:runtime`，注册常驻顶层 `AudioRole`（`RoleKey("audio")`），从 `//bazel/bundle:android` 消费 `runtime/audio` 的 5 个 16 KB 对齐原生库、UniFFI 绑定、`assets/mnt/audio/` 与 `assets/licenses/audio/` |
+| `android/sys/display` | Kotlin | 可选的宿主显示角色模块（`com.github.rosetta.sys.display`）：只依赖 `:worker:runtime`，注册命名子角色 `DisplayRole`（`RoleKey("display")`），从 `//bazel/bundle:android` 消费 `runtime/display` 与 `guest/graphics` 的 16 KB 对齐宿主渲染库、UniFFI 绑定与 `assets/mnt/{display,graphics}/` |
+| `android/devtools` | Kotlin | Android 侧 CLI 接入库：`DevToolsProvider` 独立运行在 `:devtools` 进程（零 Hilt 耦合），经 `SupervisorConnector`、`RunscSession`、`RunscCommand`、`RunscFormatter`、`RunscStdio` 访问公开 AIDL，并将 `//host/devtools:devtools` Fat APE 打包为 APK 的 `assets/host/devtools` |
 | `android/proto` | Protobuf / Kotlin | 生成 JVM/gRPC Kotlin 绑定（schema 指向 `contracts/proto/`） |
 | `android/uds` | Kotlin | 基于 `LocalSocket` 的 AF_UNIX `Socket`/`ServerSocket` 与工厂，供 App 让 OkHttp 经 `docker.sock` 访问 Docker Engine API |
-| `android/annotations`、`android/ksp` | Kotlin | 生成 512 个 Worker Service 子类、进程名、零反射索引与 manifest 条目 |
-| `android/build-logic` | Kotlin（Gradle） | 极薄的 Gradle 约定插件（`build.android.*`、`build.jvm`、`build.bazel.toolchain`）、`BazelBundleTask` 桥接与启动页位图生成 |
+| `android/build-logic` | Kotlin（Gradle） | 极薄的 Gradle 约定插件（`build.android.*`、`build.hilt`、`build.jvm`、`build.bazel.toolchain`）、`BazelBundleTask` 桥接与启动页位图生成 |
 
 ### 原生、客体与工具工作区（Bazel）
 
@@ -64,16 +66,16 @@ flowchart TB
 | `tools/`、`tests/` | Go、Rust、C、汇编 | 设备测试总控（`//tools/device`）、systrap 同步（`//tools/systrap-sync`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）与基准/集成测试，不进入产品 |
 | `3rdparty/` | — | 9 个只读子模块（组织 fork 与原版上游源码树），见[第三方依赖](../development/third-party.md) |
 
-一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/sentry` 里一次绑定成 `libgojni.so` 与 `com.github.rosetta.core.gobind` 下的 Java 类。不为每个角色新建模块；原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
+一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/sentry` 里一次绑定成 `libgojni.so` 与 `com.github.rosetta.sys.core.gobind` 下的 Java 类。不为每个角色新建模块；原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
 
 ## Kotlin 的分层
 
 | 层 | 内容 |
 |---|---|
-| 架构层（`:arch`） | `SupervisorService`、`WorkerService`、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`，以及 `Role`/`RoleFactory`/`WorkerEnvironment`、`ISupervisor`/`IWorker`/`IWorkerHost` 与对应 Parcel 契约 |
-| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责，支持常驻顶层与具名子 Worker），标注 `@AutoService` 并由 `ApkServiceLoader` 发现 |
-| 角色层（`:core`） | `EngineRole`、`SentryRole`、`ExecutorRole` 及对应辅助类与专属 AIDL/Parcel；Factory、Arguments 与 Binder 放在同名类内 |
-| 记录层（`:arch`） | Supervisor 的 `WorkerStore`/`WorkerDao` 保存公共出生快照与 Worker 父子关系；框架不强制 Role 依赖 `SupervisorDatabase` |
+| 通用框架层（`:worker:*`、`:startup:*`） | `:worker:runtime` 承载 `SupervisorService`、`WorkerService`、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding` 及 DI 绑定；`:startup:*` 承载声明式并发启动 DAG 引擎与 KSP Hilt 生成器 |
+| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责，支持常驻顶层与具名子 Worker），标注 `@AutoService` 并由 `ApkServiceLoader` 发现、经 Hilt 注入为 `@Singleton RoleFactoryRegistry` |
+| 子系统角色层（`:sys:{core,audio,display}`） | `EngineRole`、`SentryRole`、`ExecutorRole`、`AudioRole`、`DisplayRole` 及对应辅助类与专属 AIDL/Parcel；Factory、Arguments 与 Binder 放在同名类内 |
+| 记录层（`:worker:runtime`） | Supervisor 的 `WorkerStore`/`WorkerDao` 保存公共出生快照与 Worker 父子关系；框架不强制 Role 依赖 `SupervisorDatabase` |
 
 角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色与 Factory](../workers/roles.md)与 [Worker 进程树](../workers/management.md#进程树)。
 

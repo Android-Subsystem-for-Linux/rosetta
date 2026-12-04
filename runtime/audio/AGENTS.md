@@ -1,12 +1,12 @@
-# audiosys 模块约定
+# sys/audio 模块约定
 
-本文件覆盖 `runtime/audio/`（Rust 音频服务、嵌入式 PulseAudio 17.0 / libsndfile 1.2.2 / speexdsp 1.2.1 Bazel 原生构建、Oboe 输出与 guest 配置）与 `android/audiosys/`（Android 侧 `AudioRole` 与焦点状态机），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。
+本文件覆盖 `runtime/audio/`（Rust 音频服务、嵌入式 PulseAudio 17.0 / libsndfile 1.2.2 / speexdsp 1.2.1 Bazel 原生构建、Oboe 输出与 guest 配置）与 `android/sys/audio/`（Android 侧 `AudioRole` 与焦点状态机），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。
 
-`android/audiosys` 只依赖 `:arch`（以 `@AutoService(RoleFactory::class)` 注册常驻顶层角色 `RoleKey("audio")` 对应的 `AudioRole`），并通过 `//bazel/bundle:android` 消费 Bazel 产出的原生库、UniFFI Kotlin 绑定、拍平的 `assets/mnt/audio/` 与 `assets/licenses/audio/`，不依赖 `:core`。App 选择是否引入 `:audiosys`；移除后 `:core` 与 Supervisor 保持原行为。
+`android/sys/audio`（包 `com.github.rosetta.sys.audio`）只依赖 `:worker:runtime`（以 `@AutoService(RoleFactory::class)` 注册常驻顶层角色 `RoleKey("audio")` 对应的 `AudioRole`），并通过 `//bazel/bundle:android` 消费 Bazel 产出的原生库、UniFFI Kotlin 绑定、拍平的 `assets/mnt/audio/` 与 `assets/licenses/audio/`，不依赖 `:sys:core`。App 选择是否引入 `:sys:audio`；移除后 `:sys:core` 与 Supervisor 保持原行为。
 
 `AudioRole` 在独立常驻 Worker 进程中运行唯一全局 `pa_core` 与 Oboe 输出流，固定监听 `<filesDir>/audio/pulse/native`（目录本身永久保留以维持既有容器 `decorfs` 挂载的同 inode，仅重建 `native` socket），并设 `retainSelf = true` 跨越 Supervisor 重启；多容器同时播放由 PulseAudio 原生混音，全局只持有一份 Android 音频焦点。
 
-`AudioSession` 挂在 `AudioRole` 的子协程作用域上，所有操作运行在主线程之外：阻塞的 native 启停与 `setFocus` 在 `Dispatchers.IO` 执行，播放需求经 UniFFI 导出的可挂起 `AudioServer.nextActivity()` 驱动，焦点状态机与 `AudioManager` 回调串行运行在 `com.github.rosetta.arch.QueuedWork` 的 `dispatcher`/`handler` 上。
+`AudioSession` 挂在 `AudioRole` 的子协程作用域上，所有操作运行在主线程之外：阻塞的 native 启停与 `setFocus` 在 `Dispatchers.IO` 执行，播放需求经 UniFFI 导出的可挂起 `AudioServer.nextActivity()` 驱动，焦点状态机与 `AudioManager` 回调串行运行在全局 `com.github.rosetta.worker.QueuedWork` 的 `dispatcher`/`handler` 上。
 
 `runtime/audio/assets/mnt/audio/` 存放 guest 客户端的文本配置，由 `//bazel/bundle:android` 打包进 APK 的 `assets/mnt/audio/`。路径映射见 [运行资源](../../docs/runtime/assets.md)。
 

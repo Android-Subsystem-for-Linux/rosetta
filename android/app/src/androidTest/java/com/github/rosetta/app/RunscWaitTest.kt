@@ -2,9 +2,9 @@ package com.github.rosetta.app
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.core.ISentryListener
-import com.github.rosetta.core.parcel.SentryState
+import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.sys.core.parcel.SentryState
+import com.github.rosetta.worker.ISupervisor
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds

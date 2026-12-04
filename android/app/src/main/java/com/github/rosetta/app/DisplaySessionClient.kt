@@ -9,11 +9,11 @@ import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.SupervisorService
-import com.github.rosetta.displaysys.DisplayState
-import com.github.rosetta.displaysys.IDisplay
-import com.github.rosetta.displaysys.IDisplayListener
+import com.github.rosetta.sys.display.DisplayState
+import com.github.rosetta.sys.display.IDisplay
+import com.github.rosetta.sys.display.IDisplayListener
+import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.SupervisorService
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
@@ -152,7 +152,7 @@ internal class DisplaySessionClient(
         detachEndpoint()
         if (supervisorBound) {
             supervisorBound = false
-            runCatching { context.unbindService(connection) }
+            runCatching { context.unbindService(connection) }.onFailure {}
         }
     }
 
@@ -208,11 +208,11 @@ internal class DisplaySessionClient(
         val current = endpoint
         endpoint = null
         if (current != null) {
-            runCatching { current.unregisterListener(listener) }
+            runCatching { current.unregisterListener(listener) }.onFailure {}
             val gen = activeGeneration
             activeGeneration = -1L
             if (gen >= 0L) {
-                runCatching { current.detachSurface(gen) }
+                runCatching { current.detachSurface(gen) }.onFailure {}
             }
         }
     }

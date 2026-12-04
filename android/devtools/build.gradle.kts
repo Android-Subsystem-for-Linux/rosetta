@@ -25,8 +25,8 @@ dependencies {
     bazelNativeBundleDebugDep(project(":"))
     bazelNativeBundleReleaseDep(project(":"))
 
-    // Android 侧的 CLI 接入：Provider、runsc 会话与命令适配只经 core 的公开 AIDL。
-    implementation(project(":core"))
+    // Android 侧的 CLI 接入：Provider、runsc 会话与命令适配只经 :sys:core 的公开 AIDL。
+    implementation(project(":sys:core"))
     implementation(project(":proto"))
     implementation(libs.grpc.okhttp)
     implementation(libs.kotlinx.coroutines.core)

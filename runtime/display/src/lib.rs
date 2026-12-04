@@ -43,22 +43,3 @@ pub(crate) fn init_android_logger() {
         );
     });
 }
-
-/// Converts an Android `android.view.Surface` JNI object into an owned `ANativeWindow*`.
-///
-/// # Safety
-/// Invoked strictly by the Android JVM with valid `JNIEnv*` and `Surface` jobject references.
-#[cfg(all(target_os = "android", feature = "android-display"))]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_com_github_rosetta_displaysys_NativeDisplaySurface_nativeFromSurface(
-    env: *mut libc::c_void,
-    _class: *mut libc::c_void,
-    surface: *mut libc::c_void,
-) -> i64 {
-    if env.is_null() || surface.is_null() {
-        return 0;
-    }
-    // SAFETY: `env` and `surface` are valid JNI handles passed by the JVM for this call.
-    let window = unsafe { ndk_sys::ANativeWindow_fromSurface(env.cast(), surface.cast()) };
-    window as usize as i64
-}

@@ -77,7 +77,7 @@ linux_guest_opt_artifact(
     src = "//guest/graphics/wlroots:wlroots-asl",
 )
 
-# 4. Complete displaysys Android assets tree (mnt/{display,graphics})
+# 4. Complete sys/display Android assets tree (mnt/{display,graphics})
 graphics_assets_bundle(
     name = "assets_tree",
     config_json = ":config.json",

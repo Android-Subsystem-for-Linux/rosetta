@@ -161,7 +161,7 @@ impl NativeDisplaySession {
         self.gpu_info.clone()
     }
 
-    /// Attaches an owned `ANativeWindow*` handle produced by `NativeDisplaySurface.fromSurface`.
+    /// Attaches an owned `ANativeWindow*` handle produced by `ANativeWindow_fromSurface`.
     pub fn attach_window(
         &self,
         native_window: u64,

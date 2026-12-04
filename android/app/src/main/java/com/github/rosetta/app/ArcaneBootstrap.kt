@@ -6,16 +6,18 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.net.Uri
 import android.os.IBinder
-import android.util.Log
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.SupervisorService
-import com.github.rosetta.core.IEngine
+import com.github.rosetta.sys.core.IEngine
+import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.SupervisorService
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import javax.inject.Inject
+import javax.inject.Singleton
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -25,7 +27,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -39,18 +40,44 @@ import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.WebRequest
 import org.mozilla.geckoview.WebResponse
 
-/** Boots Supervisor, loads the bundled Arcane OCI image and starts the container. */
-class ArcaneBootstrap(private val context: Context) {
-    /** A running Arcane container and the credentials its admin account was created with. */
-    class Session(
+/** Boots Supervisor, loads the bundled Arcane OCI image, and starts the container. */
+@Singleton
+class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) {
+    @Serializable
+    data class BundledImage(val imageRef: String, val digest: String)
+
+    data class LaunchConfig(
+        val bundled: BundledImage,
+        val secrets: ArcaneCredentials.Secrets,
+        val projectsDir: String,
+    )
+
+    /** Live Binder connection to `:supervisor` and the persistent Docker engine worker. */
+    class EngineConnection(
         val supervisor: ISupervisor,
         val engine: IEngine,
+        val socketPath: String,
         val docker: DockerSocketClient,
-        private val secrets: ArcaneCredentials.Secrets,
         private val unbindAction: () -> Unit,
     ) : AutoCloseable {
+        fun isAlive(): Boolean =
+            supervisor.asBinder().isBinderAlive && engine.asBinder().isBinderAlive
+
+        override fun close() = unbindAction()
+    }
+
+    /** A running Arcane container and the credentials its admin account was created with. */
+    class Session(
+        val connection: EngineConnection,
+        private val secrets: ArcaneCredentials.Secrets,
+    ) : AutoCloseable {
+        val supervisor: ISupervisor get() = connection.supervisor
+        val engine: IEngine get() = connection.engine
+        val docker: DockerSocketClient get() = connection.docker
         val origin = ARCANE_ORIGIN
         val landingUrl = "$ARCANE_ORIGIN/containers"
+
+        fun isAlive(): Boolean = connection.isAlive()
 
         /**
          * Signs the browser in. Requests through [executor] read and store cookies in the same
@@ -68,7 +95,7 @@ class ArcaneBootstrap(private val context: Context) {
             }
         }
 
-        override fun close() = unbindAction()
+        override fun close() = connection.close()
 
         private class Reply(private val response: WebResponse) : AutoCloseable {
             val status = response.statusCode
@@ -94,43 +121,78 @@ class ArcaneBootstrap(private val context: Context) {
         }
     }
 
-    @Serializable
-    private data class BundledImage(val imageRef: String, val digest: String)
-
     private val appContext = context.applicationContext
-    private val json = Json { ignoreUnknownKeys = true }
 
-    /**
-     * Brings the bundled Arcane container up and waits until it answers. [onStatus] gets each
-     * stage label and [onProgress] the share of the image written while it is imported; both
-     * are called on the IO thread.
-     */
-    suspend fun ensureReady(onStatus: (Int) -> Unit, onProgress: (Float) -> Unit): Session {
-        var release: (() -> Unit)? = null
+    fun loadLaunchConfig(): LaunchConfig = LaunchConfig(
+        bundled = readBundledImage(),
+        secrets = ArcaneCredentials.loadOrCreate(appContext),
+        projectsDir = ensureProjectsDir(),
+    )
+
+    private fun readBundledImage(): BundledImage =
+        appContext.assets.open(IMAGE_META_ASSET).bufferedReader().use { reader ->
+            JSON.decodeFromString<BundledImage>(reader.readText())
+        }
+
+    private fun ensureProjectsDir(): String {
+        val dir = File(appContext.filesDir, "projects")
+        check(dir.isDirectory || dir.mkdirs()) { "Cannot create projects dir ${dir.path}" }
+        return dir.canonicalPath
+    }
+
+    suspend fun connectEngine(): EngineConnection {
+        val (supervisor, unbind) = bindSupervisor()
         return try {
-            withContext(Dispatchers.IO) {
-                val (supervisor, unbind) = bindSupervisor()
-                release = unbind
-                val engine = awaitEngine(supervisor)
-                val socketPath = engine.socketPath()
-                val docker = DockerSocketClient(socketPath)
-                awaitDockerPing(docker)
-                ensureLoopbackDefaultIp(engine)
-
-                val bundled = readBundledImage()
-                ensureImageLoaded(docker, bundled, onStatus, onProgress)
-                val secrets = ArcaneCredentials.loadOrCreate(appContext)
-                val projectsDir = ensureProjectsDir()
-
-                onStatus(R.string.status_starting_dashboard)
-                ensureArcaneContainer(docker, bundled.imageRef, socketPath, projectsDir, secrets)
-                awaitArcaneHealth(docker)
-                Session(supervisor, engine, docker, secrets, unbind)
-            }
+            val engine = awaitEngine(supervisor)
+            val socketPath = engine.socketPath()
+            EngineConnection(
+                supervisor = supervisor,
+                engine = engine,
+                socketPath = socketPath,
+                docker = DockerSocketClient(socketPath),
+                unbindAction = unbind,
+            )
         } catch (error: Throwable) {
-            release?.invoke()
+            unbind()
             throw error
         }
+    }
+
+    fun ensureLoopbackDefaultIp(engine: IEngine) {
+        val raw = engine.readConfig().trim()
+        val parsed = JSON.parseToJsonElement(raw.ifEmpty { "{}" }).jsonObject
+        if (parsed.containsKey("ip")) return
+        val updated = buildJsonObject {
+            for ((k, v) in parsed) put(k, v)
+            put("ip", JsonPrimitive("127.0.0.1"))
+        }
+        engine.updateConfig(updated.toString())
+    }
+
+    suspend fun ensureContainerReady(
+        connection: EngineConnection,
+        config: LaunchConfig,
+        onStatus: (Int) -> Unit,
+        onProgress: (Float) -> Unit,
+    ): Session {
+        val existing = awaitContainerInspect(connection.docker)
+        check(existing.code == 200 || existing.code == 404) {
+            "Inspecting Arcane container failed (${existing.code}): ${existing.body}"
+        }
+        if (!containerMatchesImage(existing, config.bundled.imageRef)) {
+            ensureImageLoaded(connection.docker, config.bundled, onStatus, onProgress)
+        }
+        onStatus(R.string.status_starting_dashboard)
+        ensureArcaneContainer(
+            connection.docker,
+            existing,
+            config.bundled.imageRef,
+            connection.socketPath,
+            config.projectsDir,
+            config.secrets,
+        )
+        awaitArcaneHealth(connection.docker)
+        return Session(connection, config.secrets)
     }
 
     private suspend fun bindSupervisor(): Pair<ISupervisor, () -> Unit> {
@@ -155,7 +217,10 @@ class ArcaneBootstrap(private val context: Context) {
         check(appContext.bindService(intent, connection, flags)) {
             "Failed to bind SupervisorService"
         }
-        val unbind = { appContext.unbindService(connection) }
+        val unbind = {
+            runCatching { appContext.unbindService(connection) }.onFailure {}
+            Unit
+        }
         return try {
             withTimeout(ENGINE_TIMEOUT) { ready.await() } to unbind
         } catch (error: Throwable) {
@@ -175,33 +240,36 @@ class ArcaneBootstrap(private val context: Context) {
             error("Engine did not become ready")
         }
 
-    private suspend fun awaitDockerPing(docker: DockerSocketClient) = withTimeout(ENGINE_TIMEOUT) {
+    /**
+     * Waits until dockerd answers on its Unix socket by inspecting the dashboard container
+     * directly, avoiding separate `/_ping` and `/images/.../json` round-trips when the container
+     * already exists on the bundled image.
+     */
+    private suspend fun awaitContainerInspect(
+        docker: DockerSocketClient,
+    ): DockerSocketClient.Response = withTimeout(ENGINE_TIMEOUT) {
         while (true) {
-            val ok = runCatching { docker.get("/_ping").code == 200 }.getOrDefault(false)
-            if (ok) return@withTimeout
+            val response = try {
+                docker.get("/containers/$CONTAINER_NAME/json")
+            } catch (_: IOException) {
+                null
+            }
+            if (response != null) return@withTimeout response
             delay(POLL_INTERVAL)
         }
+        @Suppress("UNREACHABLE_CODE")
+        error("Docker engine did not become ready")
     }
 
-    private fun ensureLoopbackDefaultIp(engine: IEngine) {
-        runCatching {
-            val raw = engine.readConfig().trim()
-            val parsed = json.parseToJsonElement(raw.ifEmpty { "{}" }).jsonObject
-            if (parsed.containsKey("ip")) return
-            val updated = buildJsonObject {
-                for ((k, v) in parsed) put(k, v)
-                put("ip", JsonPrimitive("127.0.0.1"))
-            }
-            engine.updateConfig(updated.toString())
-        }.onFailure { error ->
-            Log.w(TAG, "Unable to set default daemon ip=127.0.0.1", error)
-        }
+    private fun containerMatchesImage(
+        existing: DockerSocketClient.Response,
+        imageRef: String,
+    ): Boolean {
+        if (existing.code != 200) return false
+        val inspected = JSON.parseToJsonElement(existing.body).jsonObject
+        val currentImage = inspected["Config"]?.jsonObject?.get("Image")?.jsonPrimitive?.content
+        return currentImage == imageRef
     }
-
-    private fun readBundledImage(): BundledImage =
-        appContext.assets.open(IMAGE_META_ASSET).bufferedReader().use { reader ->
-            json.decodeFromString<BundledImage>(reader.readText())
-        }
 
     private fun ensureImageLoaded(
         docker: DockerSocketClient,
@@ -235,30 +303,25 @@ class ArcaneBootstrap(private val context: Context) {
         }
     }
 
-    private fun ensureProjectsDir(): String {
-        val dir = File(appContext.filesDir, "projects")
-        check(dir.isDirectory || dir.mkdirs()) { "Cannot create projects dir ${dir.path}" }
-        return dir.canonicalPath
-    }
-
     private fun ensureArcaneContainer(
         docker: DockerSocketClient,
+        existing: DockerSocketClient.Response,
         imageRef: String,
         socketPath: String,
         projectsDir: String,
         secrets: ArcaneCredentials.Secrets,
     ) {
-        val existing = docker.get("/containers/$CONTAINER_NAME/json")
         var needsCreate = existing.code == 404
         var alreadyRunning = false
         if (existing.code == 200) {
-            val inspected = json.parseToJsonElement(existing.body).jsonObject
+            val inspected = JSON.parseToJsonElement(existing.body).jsonObject
             val currentImage = inspected["Config"]?.jsonObject?.get("Image")?.jsonPrimitive?.content
             alreadyRunning = inspected["State"]?.jsonObject?.get("Running")
                 ?.jsonPrimitive?.booleanOrNull == true
             if (currentImage != imageRef) {
                 if (alreadyRunning) {
                     runCatching { docker.postJson("/containers/$CONTAINER_NAME/stop?t=5") }
+                        .onFailure {}
                 }
                 val removed = docker.delete("/containers/$CONTAINER_NAME?force=true")
                 check(removed.code in setOf(200, 204, 404)) {
@@ -268,8 +331,6 @@ class ArcaneBootstrap(private val context: Context) {
                 needsCreate = true
                 alreadyRunning = false
             }
-        } else if (existing.code != 404) {
-            error("Inspecting Arcane container failed (${existing.code}): ${existing.body}")
         }
 
         if (needsCreate) {
@@ -373,7 +434,7 @@ class ArcaneBootstrap(private val context: Context) {
     private fun checkContainerStillRunning(docker: DockerSocketClient) {
         val resp = docker.get("/containers/$CONTAINER_NAME/json")
         if (resp.code != 200) return
-        val state = json.parseToJsonElement(resp.body).jsonObject["State"]?.jsonObject ?: return
+        val state = JSON.parseToJsonElement(resp.body).jsonObject["State"]?.jsonObject ?: return
         val status = state["Status"]?.jsonPrimitive?.content ?: return
         if (status == "exited" || status == "dead") {
             val exitCode = state["ExitCode"]?.jsonPrimitive?.content ?: "?"
@@ -407,13 +468,14 @@ class ArcaneBootstrap(private val context: Context) {
     companion object {
         const val ARCANE_PORT = 3552
         const val ARCANE_ORIGIN = "http://127.0.0.1:$ARCANE_PORT"
+
+        private val JSON = Json { ignoreUnknownKeys = true }
         private const val ENGINE_ROLE_NAME = "engine"
         private const val CONTAINER_NAME = "rosetta-ui"
         private const val IMAGE_META_ASSET = "ui-image.json"
         private const val IMAGE_TAR_ASSET = "ui-image.tar"
-        private const val TAG = "ArcaneBootstrap"
-        private const val HEALTH_LIVENESS_INTERVAL = 25
-        private val POLL_INTERVAL = 100.milliseconds
+        private const val HEALTH_LIVENESS_INTERVAL = 100
+        private val POLL_INTERVAL = 25.milliseconds
         private val ENGINE_TIMEOUT = 45.seconds
         private val ARCANE_START_TIMEOUT = 120.seconds
         private val REQUEST_TIMEOUT = 10.seconds

@@ -41,7 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
-import com.github.rosetta.displaysys.LinuxInputCodec
+import com.github.rosetta.sys.display.LinuxInputCodec
 
 /**
  * Standalone PC shortcut & navigation pad usable without popping up the Android soft keyboard:

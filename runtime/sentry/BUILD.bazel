@@ -37,7 +37,7 @@ _LIBGOJNI_TAGS = [
 gobind_generate(
     name = "gobind",
     gotags = _LIBGOJNI_TAGS,
-    java_pkg = "com.github.rosetta.core.gobind",
+    java_pkg = "com.github.rosetta.sys.core.gobind",
     package_names = [
         "bind",
         "proxy",

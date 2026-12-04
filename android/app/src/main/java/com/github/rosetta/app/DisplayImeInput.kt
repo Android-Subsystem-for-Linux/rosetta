@@ -5,7 +5,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.PlatformTextInputModifierNode
 import androidx.compose.ui.platform.establishTextInputSession
-import com.github.rosetta.displaysys.DisplayInputConnection
+import com.github.rosetta.sys.display.DisplayInputConnection
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 

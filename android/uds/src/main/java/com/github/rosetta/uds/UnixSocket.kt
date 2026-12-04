@@ -171,7 +171,7 @@ class UnixSocket private constructor(
                     }
                 }
                 if (!done.await(timeout.toLong(), TimeUnit.MILLISECONDS)) {
-                    runCatching { c.close() }
+                    runCatching { c.close() }.onFailure {}
                     throw SocketTimeoutException("Connect timed out after ${timeout}ms")
                 }
                 failure.get()?.let { throw it }
@@ -509,8 +509,8 @@ class UnixSocket private constructor(
         if (connected) {
             // 直接关闭底层半通道；公开 shutdown 方法在 closed=true
             // 后会拒绝执行，不能用于这里的收口。
-            runCatching { c.shutdownInput() }
-            runCatching { c.shutdownOutput() }
+            runCatching { c.shutdownInput() }.onFailure {}
+            runCatching { c.shutdownOutput() }.onFailure {}
         }
         c.close()
     }

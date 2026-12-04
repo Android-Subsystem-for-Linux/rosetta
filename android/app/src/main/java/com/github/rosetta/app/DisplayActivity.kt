@@ -27,12 +27,14 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import com.github.rosetta.displaysys.DisplayClipboardSync
-import com.github.rosetta.displaysys.DisplayInputBridge
-import com.github.rosetta.displaysys.DisplayInputConnection
-import com.github.rosetta.displaysys.DisplayState
-import com.github.rosetta.displaysys.LinuxInputCodec
+import com.github.rosetta.sys.display.DisplayClipboardSync
+import com.github.rosetta.sys.display.DisplayInputBridge
+import com.github.rosetta.sys.display.DisplayInputConnection
+import com.github.rosetta.sys.display.DisplayState
+import com.github.rosetta.sys.display.LinuxInputCodec
+import dagger.hilt.android.AndroidEntryPoint
 import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -44,8 +46,10 @@ import kotlinx.coroutines.launch
  * [DisplaySessionClient] and renders its entire view tree (including `SurfaceView` via
  * `AndroidView` and Compose IME input) through [DisplayScreen].
  */
+@AndroidEntryPoint
 class DisplayActivity : ComponentActivity() {
-    private lateinit var prefs: DisplayPreferences
+    @Inject lateinit var prefs: DisplayPreferences
+
     private lateinit var inputBridge: DisplayInputBridge
     private lateinit var clipboardSync: DisplayClipboardSync
     private lateinit var sessionClient: DisplaySessionClient
@@ -95,9 +99,10 @@ class DisplayActivity : ComponentActivity() {
             .ifBlank { containerId.take(12) }
         darkTheme = intent.getBooleanExtra(EXTRA_DARK, true)
         oledTheme = intent.getBooleanExtra(EXTRA_OLED, false)
-        prefs = DisplayPreferences(this)
-        resolvedScale = prefs.resolvedScale(resources.displayMetrics.density)
-        applyOrientation(prefs.orientation)
+        val cached = prefs.current
+        val initial = cached ?: DisplayPreferences.Snapshot()
+        resolvedScale = initial.resolvedScale(resources.displayMetrics.density)
+        if (cached != null) applyOrientation(initial.orientation)
 
         val barStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
@@ -116,28 +121,28 @@ class DisplayActivity : ComponentActivity() {
             callbacks = createInputCallbacks(),
         ).apply {
             density = resources.displayMetrics.density
-            touchMode = prefs.touchMode
-            touchpadSensitivity = prefs.sensitivity
-            naturalScroll = prefs.naturalScroll
+            touchMode = initial.touchMode
+            touchpadSensitivity = initial.sensitivity
+            naturalScroll = initial.naturalScroll
         }
         clipboardSync = DisplayClipboardSync(this) { mime, bytes ->
             sessionClient.send { it.setClipboard(mime, bytes) }
         }
         uiState = DisplayUiState(
             containerName = containerName,
-            touchMode = prefs.touchMode,
-            scaleChoice = prefs.scaleChoice,
+            touchMode = initial.touchMode,
+            scaleChoice = initial.scaleChoice,
             resolvedScale = resolvedScale,
-            sensitivity = prefs.sensitivity,
-            naturalScroll = prefs.naturalScroll,
-            showVirtualMouse = prefs.showVirtualMouse,
-            autoShowKeyboard = prefs.autoShowKeyboard,
-            edgePeekHandle = prefs.edgePeekHandle,
-            orientation = prefs.orientation,
-            orbOnRight = prefs.orbOnRight,
-            orbYFraction = prefs.orbYFraction,
-            mousePodXFraction = prefs.mousePodXFraction,
-            mousePodYFraction = prefs.mousePodYFraction,
+            sensitivity = initial.sensitivity,
+            naturalScroll = initial.naturalScroll,
+            showVirtualMouse = initial.showVirtualMouse,
+            autoShowKeyboard = initial.autoShowKeyboard,
+            edgePeekHandle = initial.edgePeekHandle,
+            orientation = initial.orientation,
+            orbOnRight = initial.orbOnRight,
+            orbYFraction = initial.orbYFraction,
+            mousePodXFraction = initial.mousePodXFraction,
+            mousePodYFraction = initial.mousePodYFraction,
         )
 
         val imeSink = createImeSink()
@@ -162,7 +167,34 @@ class DisplayActivity : ComponentActivity() {
                 override fun handleOnBackPressed() = handleBackNavigation()
             },
         )
-        sessionClient.start(resolvedScale)
+        if (cached != null) {
+            sessionClient.start(resolvedScale)
+        } else {
+            lifecycleScope.launch {
+                val loaded = prefs.load()
+                resolvedScale = loaded.resolvedScale(resources.displayMetrics.density)
+                applyOrientation(loaded.orientation)
+                inputBridge.touchMode = loaded.touchMode
+                inputBridge.touchpadSensitivity = loaded.sensitivity
+                inputBridge.naturalScroll = loaded.naturalScroll
+                uiState = uiState.copy(
+                    touchMode = loaded.touchMode,
+                    scaleChoice = loaded.scaleChoice,
+                    resolvedScale = resolvedScale,
+                    sensitivity = loaded.sensitivity,
+                    naturalScroll = loaded.naturalScroll,
+                    showVirtualMouse = loaded.showVirtualMouse,
+                    autoShowKeyboard = loaded.autoShowKeyboard,
+                    edgePeekHandle = loaded.edgePeekHandle,
+                    orientation = loaded.orientation,
+                    orbOnRight = loaded.orbOnRight,
+                    orbYFraction = loaded.orbYFraction,
+                    mousePodXFraction = loaded.mousePodXFraction,
+                    mousePodYFraction = loaded.mousePodYFraction,
+                )
+                sessionClient.start(resolvedScale)
+            }
+        }
     }
 
     override fun onResume() {
@@ -324,7 +356,7 @@ class DisplayActivity : ComponentActivity() {
             guestImeActive = active
             if (!becameActive) return
             runOnUiThread {
-                if (prefs.autoShowKeyboard && !hasHardwareKeyboard() && !uiState.keyboardOpen) {
+                if (uiState.autoShowKeyboard && !hasHardwareKeyboard() && !uiState.keyboardOpen) {
                     uiState = uiState.copy(keyboardOpen = true)
                 }
             }
@@ -404,7 +436,7 @@ class DisplayActivity : ComponentActivity() {
         override fun onSelectTouchMode(mode: DisplayInputBridge.TouchMode) {
             if (uiState.touchMode == mode) return
             inputBridge.touchMode = mode
-            prefs.touchMode = mode
+            prefs.setTouchMode(mode)
             uiState = uiState.copy(touchMode = mode)
             val (nameRes, descRes) = when (mode) {
                 DisplayInputBridge.TouchMode.TOUCHPAD ->
@@ -443,13 +475,13 @@ class DisplayActivity : ComponentActivity() {
 
         override fun onToggleVirtualMouse() = onSetVirtualMouse(!uiState.showVirtualMouse)
         override fun onSetVirtualMouse(enabled: Boolean) {
-            prefs.showVirtualMouse = enabled
+            prefs.setShowVirtualMouse(enabled)
             uiState = uiState.copy(showVirtualMouse = enabled)
         }
 
         override fun onCycleOrientation() = onSelectOrientation(uiState.orientation.next())
         override fun onSelectOrientation(mode: DisplayPreferences.OrientationMode) {
-            prefs.orientation = mode
+            prefs.setOrientation(mode)
             uiState = uiState.copy(orientation = mode)
             applyOrientation(mode)
         }
@@ -473,31 +505,35 @@ class DisplayActivity : ComponentActivity() {
         }
 
         override fun onSelectScale(scaleChoice: Float) {
-            prefs.scaleChoice = scaleChoice
-            resolvedScale = prefs.resolvedScale(resources.displayMetrics.density)
+            prefs.setScaleChoice(scaleChoice)
+            resolvedScale = if (scaleChoice > 0f) {
+                scaleChoice
+            } else {
+                DisplayPreferences.autoScaleForDensity(resources.displayMetrics.density)
+            }
             uiState = uiState.copy(scaleChoice = scaleChoice, resolvedScale = resolvedScale)
             sessionClient.updateScale(resolvedScale)
         }
 
         override fun onSetSensitivity(sensitivity: Float) {
-            prefs.sensitivity = sensitivity
+            prefs.setSensitivity(sensitivity)
             inputBridge.touchpadSensitivity = sensitivity
             uiState = uiState.copy(sensitivity = sensitivity)
         }
 
         override fun onSetNaturalScroll(enabled: Boolean) {
-            prefs.naturalScroll = enabled
+            prefs.setNaturalScroll(enabled)
             inputBridge.naturalScroll = enabled
             uiState = uiState.copy(naturalScroll = enabled)
         }
 
         override fun onSetAutoShowKeyboard(enabled: Boolean) {
-            prefs.autoShowKeyboard = enabled
+            prefs.setAutoShowKeyboard(enabled)
             uiState = uiState.copy(autoShowKeyboard = enabled)
         }
 
         override fun onSetEdgePeekHandle(enabled: Boolean) {
-            prefs.edgePeekHandle = enabled
+            prefs.setEdgePeekHandle(enabled)
             uiState = uiState.copy(edgePeekHandle = enabled)
         }
 
@@ -511,14 +547,12 @@ class DisplayActivity : ComponentActivity() {
         }
         override fun onSendCombo(vararg evdevCodes: Int) = sendCombo(*evdevCodes)
         override fun onOrbPositionChanged(onRight: Boolean, yFraction: Float) {
-            prefs.orbOnRight = onRight
-            prefs.orbYFraction = yFraction
+            prefs.setOrbPosition(onRight, yFraction)
             uiState = uiState.copy(orbOnRight = onRight, orbYFraction = yFraction)
         }
 
         override fun onMousePodPositionChanged(xFraction: Float, yFraction: Float) {
-            prefs.mousePodXFraction = xFraction
-            prefs.mousePodYFraction = yFraction
+            prefs.setMousePodPosition(xFraction, yFraction)
             uiState = uiState.copy(mousePodXFraction = xFraction, mousePodYFraction = yFraction)
         }
 

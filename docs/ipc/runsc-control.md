@@ -32,7 +32,7 @@ sequenceDiagram
 
 | 项目 | 契约 |
 |---|---|
-| Provider | `:devtools` 的 DevToolsProvider，位于 App 主进程；会话、命令适配和 stdio 同在 `:devtools` |
+| Provider | `:devtools` 的 DevToolsProvider，独立运行在 `:devtools` 进程；`SupervisorConnector`、会话、命令适配和 stdio 同在 `:devtools` |
 | authority | `${applicationId}.devtools`；既定 CLI 使用 `com.github.rosetta.app.devtools` |
 | FGS | SupervisorService 是唯一 FGS；Provider 通过 gRPC 请求 Mac 执行既定 shell am 命令 |
 | 绑定 | Application Context、flags=0；整个 Provider 共用一条逻辑绑定，不使用 BIND_AUTO_CREATE |
@@ -94,5 +94,5 @@ Mac 只有在 content 接受接入、gRPC 认证通过并收到 SupervisorConnec
 - 多个 CLI 共用唯一 Supervisor 绑定和等待结果；一方取消不解除其他会话仍在使用的绑定。启动请求可幂等重复，Mac 不将旧的启动成功当成服务永久存活的凭证；不引入启动主节点、租约或持久账本。
 - 解绑、重绑和回调交接在主线程串行完成；等待使用协程，不持 Mutex 等待 RPC、I/O 或回调。旧 ServiceConnection 的迟到回调不能接管新绑定。
 - 绑定、权限、组件与启动拒绝通过既有 EdgeError 及非零 Exit 返回；未知消息、错误阶段的消息或提前 EOF 都不能当作成功。
-- Provider 在主进程，Supervisor 在 `:supervisor`；主进程死亡会终止当前流，Supervisor 进程死亡则让它持有的 AIDL 绑定失效，会话按命令各自的 Binder 错误结束。未尝试发送业务 Start 时，Mac 可在原期限内重新触发 Provider；已提交业务时立即失败，不自动续跑旧命令。
+- Provider 在独立 `:devtools` 进程，Supervisor 在 `:supervisor`；`:devtools` 进程死亡会终止当前流，Supervisor 进程死亡则让它持有的 AIDL 绑定失效，会话按命令各自的 Binder 错误结束。未尝试发送业务 Start 时，Mac 可在原期限内重新触发 Provider；已提交业务时立即失败，不自动续跑旧命令。
 - 每次 CLI 只建立自己的 reverse；冲突只在业务提交前处理。结束只移除自己创建的映射，不使用 remove-all，不重启 ADB server。ADB 不可用时明确失败，不伪装完成。

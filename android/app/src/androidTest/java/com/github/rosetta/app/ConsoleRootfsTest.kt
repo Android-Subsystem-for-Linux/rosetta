@@ -9,13 +9,13 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.SupervisorService
-import com.github.rosetta.arch.parcel.WorkerId
-import com.github.rosetta.arch.parcel.WorkerRequest
-import com.github.rosetta.core.ISentry
-import com.github.rosetta.core.ISentryListener
-import com.github.rosetta.core.SentryRole
+import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.sys.core.SentryRole
+import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.SupervisorService
+import com.github.rosetta.worker.parcel.WorkerId
+import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -67,7 +67,9 @@ class ConsoleRootfsTest {
         }
         assertTrue(app.bindService(intent, connection, Context.BIND_AUTO_CREATE))
         val supervisor = withTimeout(30.seconds) { ready.await() }
-        return supervisor to { runCatching { app.unbindService(connection) } }
+        return supervisor to {
+            runCatching { app.unbindService(connection) }.onFailure {}
+        }
     }
 
     private suspend fun runContainer(
@@ -133,9 +135,9 @@ class ConsoleRootfsTest {
             }
             stdout
         } finally {
-            runCatching { outPipe[1].close() }
-            runCatching { errPipe[1].close() }
-            runCatching { worker?.let(supervisor::stopWorker) }
+            runCatching { outPipe[1].close() }.onFailure {}
+            runCatching { errPipe[1].close() }.onFailure {}
+            runCatching { worker?.let(supervisor::stopWorker) }.onFailure {}
         }
     }
 }

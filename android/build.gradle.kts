@@ -4,8 +4,10 @@ plugins {
     base
     id("build.bazel.toolchain")
     id("build.android.library") apply false
+    id("build.hilt") apply false
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.hilt) apply false
     alias(libs.plugins.jetbrains.kotlin.jvm) apply false
     alias(libs.plugins.kotlin.compose) apply false
     alias(libs.plugins.kotlin.serialization) apply false
@@ -106,19 +108,23 @@ tasks.register("qualityCheck") {
     dependsOn("ktlintCheck", ":devtools:check")
     dependsOn(
         ":app:lintDebug",
-        ":audiosys:lintDebug",
-        ":displaysys:lintDebug",
-        ":core:lintDebug",
-        ":arch:lintDebug",
+        ":worker:runtime:lintDebug",
+        ":startup:core:lintDebug",
+        ":startup:hilt:lintDebug",
+        ":sys:audio:lintDebug",
+        ":sys:display:lintDebug",
+        ":sys:core:lintDebug",
         ":proto:lintDebug",
         ":uds:lintDebug",
         ":devtools:lintDebug",
     )
     dependsOn(
         gradle.includedBuild("build-logic").task(":remote-cache:test"),
-        ":ksp:test",
-        ":core:testDebugUnitTest",
-        ":displaysys:testDebugUnitTest",
+        ":worker:ksp:test",
+        ":startup:core:testDebugUnitTest",
+        ":startup:ksp:test",
+        ":sys:core:testDebugUnitTest",
+        ":sys:display:testDebugUnitTest",
     )
 }
 

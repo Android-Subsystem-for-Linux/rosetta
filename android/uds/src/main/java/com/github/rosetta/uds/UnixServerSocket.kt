@@ -102,7 +102,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
             local = endpoint
             bound = true
         } catch (t: Throwable) {
-            runCatching { holder.close() }
+            runCatching { holder.close() }.onFailure {}
             throw t
         }
     }
@@ -131,14 +131,16 @@ class UnixServerSocket private constructor() : ServerSocket() {
                     false
                 }
                 if (!trusted) {
-                    runCatching { c.close() }
+                    runCatching { c.close() }.onFailure {}
                     continue
                 }
                 val accepted = UnixSocket.accepted(
                     c,
                     local ?: throw SocketException("Socket is not bound"),
                 )
-                receiveBufferSize?.let { runCatching { accepted.receiveBufferSize = it } }
+                receiveBufferSize?.let {
+                    runCatching { accepted.receiveBufferSize = it }.onFailure {}
+                }
                 return accepted
             }
         }

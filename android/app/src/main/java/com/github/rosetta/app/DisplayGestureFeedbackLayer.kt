@@ -42,7 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
-import com.github.rosetta.displaysys.DisplayInputBridge
+import com.github.rosetta.sys.display.DisplayInputBridge
 import java.util.Locale
 import kotlinx.coroutines.delay
 

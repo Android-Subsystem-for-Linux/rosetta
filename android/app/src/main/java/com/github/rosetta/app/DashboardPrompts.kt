@@ -66,8 +66,7 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
 import org.mozilla.geckoview.WebResponse
 
 /** Native pickers for the page: file inputs, Compose selects & date pickers, and save-as downloads. */
-internal class DashboardPrompts(private val activity: ComponentActivity) :
-    GeckoSession.PromptDelegate {
+class DashboardPrompts(private val activity: ComponentActivity) : GeckoSession.PromptDelegate {
     private sealed interface ActivePrompt {
         val prompt: BasePrompt
         val result: GeckoResult<PromptResponse>

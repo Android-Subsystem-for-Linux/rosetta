@@ -6,9 +6,9 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.SupervisorService
-import com.github.rosetta.core.ISentryListener
+import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.SupervisorService
 import java.io.File
 import java.io.IOException
 import java.nio.Buffer
@@ -244,7 +244,9 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
 
         override fun close() {
             closing.set(true)
-            pipes.toList().flatMap { it.toList() }.forEach { runCatching { it.close() } }
+            pipes.toList().flatMap { it.toList() }.forEach {
+                runCatching { it.close() }.onFailure {}
+            }
             readers.forEach { it.cancel() }
             failure.cancel()
         }

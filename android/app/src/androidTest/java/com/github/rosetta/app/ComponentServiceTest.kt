@@ -9,17 +9,17 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.arch.ComponentService
-import com.github.rosetta.arch.RoleFactoryRegistry
-import com.github.rosetta.arch.SupervisorDatabase
-import com.github.rosetta.arch.WorkerManager
-import com.github.rosetta.arch.parcel.ProcessState
-import com.github.rosetta.arch.parcel.WorkerId
-import com.github.rosetta.arch.parcel.WorkerLaunch
-import com.github.rosetta.core.ExecutorBinding
-import com.github.rosetta.core.ExecutorRole
-import com.github.rosetta.core.SentryChildBindings
 import com.github.rosetta.proto.hosted.ExecutorReady
+import com.github.rosetta.sys.core.ExecutorBinding
+import com.github.rosetta.sys.core.ExecutorRole
+import com.github.rosetta.sys.core.SentryChildBindings
+import com.github.rosetta.worker.ComponentService
+import com.github.rosetta.worker.RoleFactoryRegistry
+import com.github.rosetta.worker.SupervisorDatabase
+import com.github.rosetta.worker.WorkerManager
+import com.github.rosetta.worker.parcel.ProcessState
+import com.github.rosetta.worker.parcel.WorkerId
+import com.github.rosetta.worker.parcel.WorkerLaunch
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,11 +46,12 @@ class ComponentServiceTest {
     fun executorDeathWaitKeepsItsOriginalImportantBinding() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "executor-death-" + UUID.randomUUID()).apply { mkdirs() }
+        val roles = RoleFactoryRegistry.discover(app)
         val context = RecordingBindingContext(app, directory)
         val database = SupervisorDatabase.open(context)
-        val manager = WorkerManager(context, database.workerStore(context), this)
+        val manager = WorkerManager(context, database.workerStore(roles), this, roles)
         val children = SentryChildBindings(context, this)
-        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
+        val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
@@ -105,8 +106,9 @@ class ComponentServiceTest {
             service.onCreate()
             CoroutineScope(service.lifecycleScope.coroutineContext + Dispatchers.IO)
         }
-        val manager = WorkerManager(context, database.workerStore(context), root)
-        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
+        val roles = RoleFactoryRegistry.discover(app)
+        val manager = WorkerManager(context, database.workerStore(roles), root, roles)
+        val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
@@ -140,11 +142,12 @@ class ComponentServiceTest {
     fun stopRetainsImportantBindingUntilOriginalBinderDies() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "worker-stop-" + UUID.randomUUID()).apply { mkdirs() }
+        val roles = RoleFactoryRegistry.discover(app)
         val context = RecordingBindingContext(app, directory)
         val database = SupervisorDatabase.open(context)
-        val store = database.workerStore(context)
-        val manager = WorkerManager(context, store, this)
-        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
+        val store = database.workerStore(roles)
+        val manager = WorkerManager(context, store, this, roles)
+        val factory = roles.get(ExecutorRole.Factory::class.java)
         val births = mutableSetOf<String>()
         val components = mutableSetOf<String>()
         var active: WorkerId? = null
@@ -177,7 +180,7 @@ class ComponentServiceTest {
                 runCatching {
                     manager.stop(id)
                     manager.awaitDeath(id)
-                }
+                }.onFailure {}
             }
             manager.close()
             database.close()

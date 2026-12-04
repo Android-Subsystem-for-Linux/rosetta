@@ -39,7 +39,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
                 currentCoroutineContext().ensureActive()
                 if (!inputClosing.get()) throw error
             } finally {
-                runCatching { ends.input.close() }
+                runCatching { ends.input.close() }.onFailure {}
             }
         }
         outputPumps = ends.outputs.mapIndexed { index, pipe ->
@@ -50,7 +50,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
                     currentCoroutineContext().ensureActive()
                     if (!closing.get()) throw error
                 } finally {
-                    runCatching { pipe.close() }
+                    runCatching { pipe.close() }.onFailure {}
                 }
             }
         }
@@ -65,14 +65,14 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
     fun closeInput() {
         inputClosing.set(true)
         inputPump?.cancel()
-        runCatching { ends.input.close() }
+        runCatching { ends.input.close() }.onFailure {}
     }
 
     fun close() {
         closing.set(true)
         closeInput()
         closeDescriptors()
-        ends.outputs.forEach { runCatching { it.close() } }
+        ends.outputs.forEach { runCatching { it.close() }.onFailure {} }
         outputPumps.forEach { it.cancel() }
     }
 
@@ -87,7 +87,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
             } ?: false
             if (!drained) {
                 closing.set(true)
-                runCatching { ends.outputs[index].close() }
+                runCatching { ends.outputs[index].close() }.onFailure {}
                 pump.cancelAndJoin()
             }
         }
@@ -95,7 +95,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
     }
 
     private fun closeDescriptors() {
-        ends.descriptors.forEach { runCatching { it?.close() } }
+        ends.descriptors.forEach { runCatching { it?.close() }.onFailure {} }
     }
 
     private fun createEnds(): Ends {
@@ -110,7 +110,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
                 listOf(stdout[0], stderr[0]).map { ParcelFileDescriptor.AutoCloseInputStream(it) },
             )
         } catch (error: IOException) {
-            pipes.forEach { runCatching { it.close() } }
+            pipes.forEach { runCatching { it.close() }.onFailure {} }
             throw error
         }
     }

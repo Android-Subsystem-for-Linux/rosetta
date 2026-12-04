@@ -1,23 +1,16 @@
 package com.github.rosetta.devtools
 
-import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
-import android.content.ServiceConnection
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
-import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.os.ProxyFileDescriptorCallback
 import android.util.Log
-import com.github.rosetta.arch.IOUtils
-import com.github.rosetta.arch.ISupervisor
-import com.github.rosetta.arch.SupervisorService
 import com.github.rosetta.core.runsc.RunscEdgeProto
+import com.github.rosetta.worker.IOUtils
 import io.grpc.Status
 import java.io.ByteArrayInputStream
 import java.io.FileNotFoundException
@@ -27,7 +20,6 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -47,115 +39,22 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Process-owned CLI bootstrap, host tool download and shared Supervisor binding;
- * the host starts the FGS. Both paths hand out pipes, so a compressed asset of the
- * APK and the attach result travel the same way.
+ * Isolated `:devtools` process entry for CLI bootstrap, host binary download, and shared Supervisor
+ * binding; the host starts the FGS. All read paths hand out pipes so compressed APK assets and
+ * attach results travel the same way.
  */
 class DevToolsProvider : ContentProvider() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
     private lateinit var application: Context
-
-    // Accessed only on Main, including all ServiceConnection callbacks.
-    private var binding: Binding? = null
+    private lateinit var connector: SupervisorConnector
 
     override fun onCreate(): Boolean {
         application = requireNotNull(context).applicationContext
+        connector = SupervisorConnector(application, scope)
         return true
     }
-
-    internal suspend fun connectSupervisor(requestStart: suspend () -> Unit): ISupervisor {
-        while (true) {
-            val current = withContext(Dispatchers.Main.immediate) {
-                binding ?: Binding().also {
-                    binding = it
-                    it.open()
-                }
-            }
-            val (endpoint, waiting) = withContext(Dispatchers.Main.immediate) {
-                current.failure?.let { if (it !is RetryBinding) throw it }
-                current.endpoint() to current.connected
-            }
-            if (endpoint != null) return endpoint
-            requestStart()
-            try {
-                val connected = waiting.await()
-                val valid = withContext(Dispatchers.Main.immediate) {
-                    current.failure?.let { throw it }
-                    binding === current && current.endpoint() === connected
-                }
-                if (valid) return connected
-            } catch (_: RetryBinding) {
-                // A false/dead binding is no longer registered. Retry within the session deadline.
-                delay(RETRY_DELAY)
-            }
-        }
-    }
-
-    private inner class Binding : ServiceConnection {
-        var connected = CompletableDeferred<ISupervisor>(scope.coroutineContext.job)
-            private set
-        private var value: ISupervisor? = null
-        private var registered = false
-        var failure: Exception? = null
-            private set
-
-        fun open() {
-            registered = true
-            try {
-                if (!application.bindService(
-                        Intent(application, SupervisorService::class.java),
-                        this,
-                        0,
-                    )
-                ) {
-                    close(RetryBinding("Supervisor 绑定请求被拒绝"))
-                }
-            } catch (error: SecurityException) {
-                close(error)
-            }
-        }
-
-        fun endpoint(): ISupervisor? = value?.takeIf { it.asBinder().isBinderAlive }
-
-        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            if (binding !== this) return
-            value = ISupervisor.Stub.asInterface(binder)
-            connected.complete(requireNotNull(value))
-        }
-
-        override fun onServiceDisconnected(name: ComponentName) {
-            if (binding !== this) return
-            value = null
-            if (connected.isCompleted) connected = CompletableDeferred(scope.coroutineContext.job)
-        }
-
-        override fun onBindingDied(name: ComponentName) {
-            if (binding === this) close(RetryBinding("Supervisor 绑定已失效"))
-        }
-
-        override fun onNullBinding(name: ComponentName) {
-            if (binding === this) close(IllegalStateException("Supervisor 未提供管理接口"))
-        }
-
-        fun close(error: Exception) {
-            failure = error
-            value = null
-            connected.completeExceptionally(error)
-            if (binding === this) binding = null
-            if (registered) {
-                registered = false
-                try {
-                    application.unbindService(this)
-                } catch (_: IllegalArgumentException) {
-                    // A rejected SDK bind may already have removed its registration.
-                }
-            }
-        }
-    }
-
-    private class RetryBinding(message: String) : Exception(message)
 
     // Synchronous Provider boundary; validate Binder identity before entering the process scope.
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
@@ -213,9 +112,9 @@ class DevToolsProvider : ContentProvider() {
         return IOUtils.openPipe(asset)
     }
 
-    // The adb surface is also read by people, not only by devtools: `/help` repeats the two paths the
-    // dispatch above accepts, so a shell caller can use them without the binary in hand. Its text
-    // is a string resource, so it follows the device locale like the rest of the app.
+    // The adb surface is also read by people, not only by devtools: `/help` repeats the two paths
+    // the dispatch above accepts, so a shell caller can use them without the binary in hand. Its
+    // text is a string resource, so it follows the device locale like the rest of the app.
     private fun help(uri: Uri): ParcelFileDescriptor {
         require(uri.path == "/$HELP" && uri.query == null && uri.fragment == null) {
             "非法帮助路径: ${uri.path}"
@@ -250,7 +149,7 @@ class DevToolsProvider : ContentProvider() {
             while (true) {
                 val remaining = STARTUP_TIMEOUT - started.elapsedNow()
                 if (remaining <= Duration.ZERO) return
-                val session = RunscSession(this, port, token)
+                val session = RunscSession(connector, port, token)
                 try {
                     session.run(remaining)
                     return
@@ -273,9 +172,7 @@ class DevToolsProvider : ContentProvider() {
 
     override fun shutdown() {
         scope.cancel("Provider 已关闭")
-        runBlocking(Dispatchers.Main.immediate) {
-            binding?.close(CancellationException("Provider 已关闭"))
-        }
+        if (::connector.isInitialized) connector.close()
         super.shutdown()
     }
 

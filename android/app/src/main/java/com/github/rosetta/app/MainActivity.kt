@@ -2,7 +2,6 @@ package com.github.rosetta.app
 
 import android.Manifest
 import android.content.Intent
-import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -38,7 +37,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.edit
 import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
@@ -49,39 +47,41 @@ import androidx.lifecycle.withResumed
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
-import com.github.rosetta.arch.QueuedWork
-import com.github.rosetta.arch.SupervisorService
+import com.github.rosetta.worker.QueuedWork
+import com.github.rosetta.worker.SupervisorService
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.json.JSONObject
+import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoView
-import org.mozilla.geckoview.GeckoWebExecutor
 
 /** Hosts the bundled Arcane web dashboard inside a full-screen Compose-embedded GeckoView. */
+@AndroidEntryPoint
 class MainActivity : ComponentActivity() {
-    private lateinit var browser: DashboardBrowser
+    @Inject lateinit var host: DashboardHost
+
+    @Inject lateinit var appPreferences: AppPreferences
+
+    @Inject lateinit var launchState: DashboardLaunchState
+
+    private val prompts = DashboardPrompts(this)
+    private val selection = BasicSelectionActionDelegate(this)
+
     private var launchScreen by mutableStateOf<DashboardLaunchScreen?>(null)
     private var restoreScreen by mutableStateOf<DashboardRestoreScreen?>(null)
     private var showNotificationDialog by mutableStateOf(false)
     private var pageDark by mutableStateOf(false)
     private lateinit var page: DashboardBridge.Frame
     private var snapshot: GeckoResult<Bitmap>? = null
-    private var session: ArcaneBootstrap.Session? = null
-    private var bridge: DashboardBridge? = null
     private var lateFailure: Exception? = null
     private var canGoBack = false
-    private var insetCss: Map<String, String> = emptyMap()
-    private var hingeCss: Map<String, String> = emptyMap()
-    private var posture = "flat"
     private var systemInsets = Insets.NONE
     private var separatingHinge: Rect? = null
     private var suppressRestoreCapture = false
@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
         }
 
     private val back = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() = browser.goBack()
+        override fun handleOnBackPressed() = host.goBack()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -113,17 +113,42 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = transparent, navigationBarStyle = transparent)
         updateBars(lightStatus = true, lightNavigation = true)
 
-        // The runtime starts loading Gecko here, in parallel with the splash and the engine.
-        browser = DashboardBrowser(this, ::onBackStack, ::onPageFailed, { cover(null) }) {
-            restoreScreen?.reveal(::uncover)
+        val alreadyReady = host.isReady
+        if (alreadyReady) {
+            val livePage = checkNotNull(host.page)
+            page = livePage
+            pageDark = host.pageDark
+            canGoBack = host.canGoBack
+            updateBars(!pageDark, !pageDark)
+            cover(null)
+            splash.setOnExitAnimationListener { it.remove() }
+        } else {
+            val opening = openLaunchScreen(fromSplash = true)
+            splash.setOnExitAnimationListener(opening::takeSystemSplash)
         }
 
-        val opening = openLaunchScreen(fromSplash = true)
+        host.attachUi(
+            DashboardHost.UiHost(
+                activity = this,
+                prompts = prompts,
+                selection = selection,
+                onBackStack = ::onBackStack,
+                onPageFailed = ::onPageFailed,
+                onRestoring = { cover(null) },
+                onPainted = { restoreScreen?.reveal(::uncover) },
+                onScheme = ::onPageScheme,
+                onOpenDisplay = ::openDisplay,
+            ),
+        )
+
         setContent { MainContent() }
-        splash.setOnExitAnimationListener(opening::takeSystemSplash)
+        observeLaunchState()
         observeFoldableLayout()
         onBackPressedDispatcher.addCallback(this, back)
-        startBootstrap()
+        updateBack()
+        if (!alreadyReady) {
+            startBootstrap(retry = false)
+        }
     }
 
     /**
@@ -177,9 +202,7 @@ class MainActivity : ComponentActivity() {
         launchScreen = null
         restoreScreen?.dispose()
         restoreScreen = null
-        session?.close()
-        session = null
-        browser.close()
+        host.detachUi(this)
         super.onDestroy()
     }
 
@@ -200,7 +223,7 @@ class MainActivity : ComponentActivity() {
                             view.importantForAccessibility =
                                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                             view.isFocusable = false
-                            browser.attachView(view)
+                            host.attachView(view)
                         }
                     },
                     update = { view ->
@@ -215,7 +238,7 @@ class MainActivity : ComponentActivity() {
                             view.isFocusable = false
                         }
                     },
-                    onRelease = { view -> browser.detachView(view) },
+                    onRelease = { view -> host.detachView(view) },
                     modifier = Modifier.fillMaxSize(),
                 )
                 // Launch screen sits below restore screen so a failed restore fades out over it.
@@ -223,7 +246,7 @@ class MainActivity : ComponentActivity() {
                 restoreScreen?.Content()
             }
         }
-        browser.prompts.Content(dark = pageDark)
+        prompts.Content(dark = pageDark)
         if (showNotificationDialog && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             DashboardNotificationDialog.Content(
                 dark = pageDark,
@@ -250,16 +273,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun observeLaunchState() {
+        lifecycleScope.launch {
+            launchState.stageLabel.collect { label -> launchScreen?.stage(label) }
+        }
+        lifecycleScope.launch {
+            launchState.importProgress.collect { share ->
+                if (share != null) launchScreen?.progress(share)
+            }
+        }
+    }
+
     private fun updateSystemInsets(bars: Insets) {
         val density = resources.displayMetrics.density
-        insetCss = mapOf(
+        val insetCss = mapOf(
             "--rosetta-inset-top" to "${bars.top / density}px",
             "--rosetta-inset-bottom" to "${bars.bottom / density}px",
             "--rosetta-inset-left" to "${bars.left / density}px",
             "--rosetta-inset-right" to "${bars.right / density}px",
         )
         systemInsets = bars
-        viewportChanged()
+        launchScreen?.setSafeArea(systemInsets, separatingHinge)
+        restoreScreen?.setSafeArea(systemInsets)
+        host.updateViewport(insets = insetCss)
     }
 
     private fun capturePage() {
@@ -268,10 +304,9 @@ class MainActivity : ComponentActivity() {
         ) {
             return
         }
-        val appContext = applicationContext
         val radius = SNAPSHOT_BLUR_DP * resources.displayMetrics.density
-        snapshot = browser.capturePixels()?.withHandler(QueuedWork.handler)?.map { picture ->
-            picture?.let { BitmapBlur.blur(appContext, it, radius) }
+        snapshot = host.capturePixels()?.withHandler(QueuedWork.handler)?.map { picture ->
+            picture?.let { BitmapBlur.blur(this, it, radius) }
         }
     }
 
@@ -283,7 +318,7 @@ class MainActivity : ComponentActivity() {
             scope = lifecycleScope,
             fromSplash = fromSplash,
             onSurface = { updateBars(!night, !night) },
-            onRetry = ::startBootstrap,
+            onRetry = { startBootstrap(retry = true) },
         )
         screen.setSafeArea(systemInsets, separatingHinge)
         launchScreen = screen
@@ -310,42 +345,18 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Prepares the engine and the Gecko session in parallel, signs in, and opens the containers
-     * page. A failure before sign-in drops the session, so retrying prepares the services again;
-     * a page failure keeps it and only opens a new document.
+     * Joins the process-scoped dashboard bootstrap (or retries after a failure) and hands the
+     * screen over once the first page paints.
      */
-    private fun startBootstrap() {
+    private fun startBootstrap(retry: Boolean) {
         val opening = checkNotNull(launchScreen)
         lateFailure = null
-        bridge = null
-        val first = if (session == null) {
-            R.string.status_starting_engine
-        } else {
-            R.string.status_opening_page
-        }
-        opening.begin(first)
+        if (retry) host.retry()
+        opening.begin(launchState.stageLabel.value)
+        launchState.importProgress.value?.let(opening::progress)
         lifecycleScope.launch {
             try {
-                val ready = coroutineScope {
-                    val services = async(start = CoroutineStart.UNDISPATCHED) {
-                        prepareServices(opening, browser.executor)
-                    }
-                    browser.prepare()
-                    services.await()
-                }
-                opening.stage(R.string.status_opening_page)
-                val page =
-                    DashboardBridge(
-                        scope = lifecycleScope,
-                        session = ready,
-                        viewportSize = browser::viewportSize,
-                        viewport = ::viewportMessage,
-                        onScheme = ::onPageScheme,
-                        onOpenDisplay = ::openDisplay,
-                    )
-                bridge = page
-                browser.load(ready.landingUrl, page)
-                val frame = page.firstFrame(lifecycle)
+                val frame = host.awaitFirstFrame(lifecycle)
                 opening.handOff(frame, { updateBars(!frame.dark, !frame.dark) }) {
                     handedOver(opening, frame)
                 }
@@ -359,26 +370,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun prepareServices(
-        opening: DashboardLaunchScreen,
-        executor: GeckoWebExecutor,
-    ): ArcaneBootstrap.Session {
-        val fresh = session == null
-        val current = session ?: ArcaneBootstrap(this).ensureReady(
-            { label -> runOnUiThread { opening.stage(label) } },
-            { share -> runOnUiThread { opening.progress(share) } },
-        ).also { session = it }
-        if (fresh) opening.stage(R.string.status_signing_in)
-        try {
-            current.signIn(executor)
-        } catch (error: Exception) {
-            session = null
-            current.close()
-            throw error
-        }
-        return current
-    }
-
     private fun handedOver(opening: DashboardLaunchScreen, frame: DashboardBridge.Frame) {
         if (launchScreen === opening) {
             opening.dispose()
@@ -386,12 +377,13 @@ class MainActivity : ComponentActivity() {
         }
         page = frame
         pageDark = frame.dark
+        host.markHandedOver(frame)
         updateBack()
         if (frame.containers &&
             getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
         ) {
-            browser.focusForAccessibility()
-            bridge?.focusTitle()
+            host.focusForAccessibility()
+            host.focusTitle()
         }
         val failure = lateFailure
         if (failure != null) showPageFailure(failure) else offerNotificationPermission()
@@ -400,19 +392,27 @@ class MainActivity : ComponentActivity() {
     private fun offerNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (showNotificationDialog || launchScreen != null || restoreScreen != null) return
-        val preferences = getPreferences(MODE_PRIVATE)
-        if (!shouldOfferNotificationPermission(preferences)) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         notificationOffer?.cancel()
         notificationOffer = lifecycleScope.launch {
+            if (appPreferences.isNotificationPromptShown()) {
+                notificationOffer = null
+                return@launch
+            }
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 delay(NOTIFICATION_PROMPT_DELAY)
                 if (launchScreen != null || restoreScreen != null || showNotificationDialog) {
                     return@repeatOnLifecycle
                 }
-                if (shouldOfferNotificationPermission(preferences)) {
-                    preferences.edit {
-                        putBoolean(NOTIFICATION_PROMPT_SHOWN, true)
-                    }
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED &&
+                    !appPreferences.isNotificationPromptShown()
+                ) {
+                    appPreferences.markNotificationPromptShown()
                     showNotificationDialog = true
                 }
                 notificationOffer = null
@@ -420,12 +420,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun shouldOfferNotificationPermission(preferences: SharedPreferences): Boolean =
-        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED &&
-            !preferences.getBoolean(NOTIFICATION_PROMPT_SHOWN, false)
 
     private fun onBackStack(value: Boolean) {
         canGoBack = value
@@ -438,8 +432,6 @@ class MainActivity : ComponentActivity() {
 
     /** A page that fails after the hand-off gets the launch screen back, with the error shown. */
     private fun onPageFailed(error: Exception) {
-        Log.e(TAG, "Dashboard page failed", error)
-        if (bridge?.fail(error) == true) return
         if (launchScreen != null) {
             lateFailure = error
             return
@@ -487,6 +479,8 @@ class MainActivity : ComponentActivity() {
         val fold = info.displayFeatures.filterIsInstance<FoldingFeature>()
             .firstOrNull { it.isSeparating }
         val density = resources.displayMetrics.density
+        val posture: String
+        val hingeCss: Map<String, String>
         if (fold != null) {
             val bounds = fold.bounds
             posture = when (fold.orientation) {
@@ -510,20 +504,10 @@ class MainActivity : ComponentActivity() {
             )
         }
         separatingHinge = fold?.bounds
-        viewportChanged()
-    }
-
-    private fun viewportChanged() {
         launchScreen?.setSafeArea(systemInsets, separatingHinge)
         restoreScreen?.setSafeArea(systemInsets)
-        bridge?.post(viewportMessage())
+        host.updateViewport(hinge = hingeCss, posture = posture)
     }
-
-    /** Safe-area and hinge CSS variables; Gecko's own env() insets omit the system bars below API 30. */
-    private fun viewportMessage(): JSONObject = JSONObject()
-        .put("type", "viewport")
-        .put("properties", JSONObject(insetCss + hingeCss))
-        .put("posture", posture)
 
     private fun updateBars(lightStatus: Boolean, lightNavigation: Boolean) {
         if (lastLightStatus == lightStatus && lastLightNavigation == lightNavigation) return
@@ -540,7 +524,6 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val TAG = "MainActivity"
-        const val NOTIFICATION_PROMPT_SHOWN = "notification_prompt_shown"
         const val SNAPSHOT_BLUR_DP = 8f
         val NOTIFICATION_PROMPT_DELAY = 3.seconds
     }

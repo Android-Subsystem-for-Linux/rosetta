@@ -6,15 +6,15 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.arch.RoleFactory
-import com.github.rosetta.arch.RoleFactoryRegistry
-import com.github.rosetta.arch.SupervisorDatabase
-import com.github.rosetta.arch.WorkerManager
-import com.github.rosetta.arch.parcel.ProcessState
-import com.github.rosetta.arch.parcel.RoleKey
-import com.github.rosetta.arch.parcel.WorkerId
-import com.github.rosetta.arch.parcel.WorkerLaunch
-import com.github.rosetta.core.ExecutorRole
+import com.github.rosetta.sys.core.ExecutorRole
+import com.github.rosetta.worker.RoleFactory
+import com.github.rosetta.worker.RoleFactoryRegistry
+import com.github.rosetta.worker.SupervisorDatabase
+import com.github.rosetta.worker.WorkerManager
+import com.github.rosetta.worker.parcel.ProcessState
+import com.github.rosetta.worker.parcel.RoleKey
+import com.github.rosetta.worker.parcel.WorkerId
+import com.github.rosetta.worker.parcel.WorkerLaunch
 import java.io.File
 import java.util.ServiceLoader
 import java.util.UUID
@@ -33,13 +33,19 @@ class RoleFactoryTest {
     fun generatedNestedFactoriesAreDiscoveredWithoutNativeLoading() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val before = File("/proc/self/maps").readText()
-        val registry = RoleFactoryRegistry.getInstance(app)
+        val registry = RoleFactoryRegistry.discover(app)
         val factories = ServiceLoader.load(
             RoleFactory::class.java,
             RoleFactory::class.java.classLoader,
         ).toList()
         assertEquals(
-            setOf(RoleKey("engine"), RoleKey("sentry"), RoleKey("executor"), RoleKey("audio")),
+            setOf(
+                RoleKey("engine"),
+                RoleKey("sentry"),
+                RoleKey("executor"),
+                RoleKey("audio"),
+                RoleKey("display"),
+            ),
             factories.map { it.key }.toSet(),
         )
         assertEquals(
@@ -47,7 +53,12 @@ class RoleFactoryTest {
             registry.keys().associateWith { registry.get(it).javaClass },
         )
         val after = File("/proc/self/maps").readText()
-        for (name in listOf("libgojni.so", "libshim.so", "librosetta_audio.so")) {
+        for (name in listOf(
+            "libgojni.so",
+            "libshim.so",
+            "librosetta_audio.so",
+            "librosetta_display.so",
+        )) {
             assertEquals(before.contains(name), after.contains(name))
         }
     }
@@ -57,10 +68,11 @@ class RoleFactoryTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "generic-role-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory)
+        val roles = RoleFactoryRegistry.discover(app)
         val database = SupervisorDatabase.open(context)
-        val store = database.workerStore(context)
-        val manager = WorkerManager(context, store, this)
-        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
+        val store = database.workerStore(roles)
+        val manager = WorkerManager(context, store, this, roles)
+        val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
@@ -92,11 +104,12 @@ class RoleFactoryTest {
     fun anotherManagerAdoptsTheOriginalWorkerAndBinder() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "adopt-role-" + UUID.randomUUID()).apply { mkdirs() }
+        val roles = RoleFactoryRegistry.discover(app)
         val database = SupervisorDatabase.open(DatabaseContext(app, directory))
-        val store = database.workerStore(app)
-        val original = WorkerManager(app, store, this)
-        val replacement = WorkerManager(app, store, this)
-        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
+        val store = database.workerStore(roles)
+        val original = WorkerManager(app, store, this, roles)
+        val replacement = WorkerManager(app, store, this, roles)
+        val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
@@ -130,10 +143,11 @@ class RoleFactoryTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "lost-role-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory, loseBinding = true)
+        val roles = RoleFactoryRegistry.discover(app)
         val database = SupervisorDatabase.open(context)
-        val store = database.workerStore(context)
-        val manager = WorkerManager(context, store, this)
-        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
+        val store = database.workerStore(roles)
+        val manager = WorkerManager(context, store, this, roles)
+        val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
