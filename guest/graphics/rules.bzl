@@ -2,6 +2,7 @@
 
 def _graphics_assets_bundle_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
     out_dir = ctx.actions.declare_directory(ctx.label.name)
     spec_file = ctx.actions.declare_file(ctx.label.name + ".spec.json")
 
@@ -30,11 +31,11 @@ def _graphics_assets_bundle_impl(ctx):
     ctx.actions.write(
         output = spec_file,
         content = json.encode({
-            "clang": ctx.file._clang.path,
-            "lld": ctx.file._lld.path,
-            "strip": ctx.file._strip.path,
-            "readelf": ctx.file._readelf.path,
-            "nm": ctx.file._nm.path,
+            "clang": ndk.clang.path,
+            "lld": ndk.lld.path,
+            "strip": ndk.llvm_strip.path,
+            "readelf": ndk.llvm_readelf.path,
+            "nm": ndk.llvm_nm.path,
             "sysroot_dir": ctx.file._sysroot_marker.dirname,
             "mobileglues": ctx.file.mobileglues.path,
             "wlroots_asl": ctx.file.wlroots_asl.path,
@@ -54,17 +55,17 @@ def _graphics_assets_bundle_impl(ctx):
     inputs = [
         ctx.file._packer,
         spec_file,
-        ctx.file._clang,
-        ctx.file._lld,
-        ctx.file._strip,
-        ctx.file._readelf,
-        ctx.file._nm,
+        ndk.clang,
+        ndk.lld,
+        ndk.llvm_strip,
+        ndk.llvm_readelf,
+        ndk.llvm_nm,
         ctx.file._sysroot_marker,
         ctx.file.mobileglues,
         ctx.file.wlroots_asl,
         ctx.file.config_json,
         ctx.file.wayland_xml,
-    ] + ctx.files._all_llvm + ctx.files._sysroot + ctx.files.static_assets
+    ] + ctx.files._sysroot + ctx.files.static_assets
     for t in ctx.attr.private_libs:
         inputs.extend(t.files.to_list())
     for t in ctx.attr.licenses:
@@ -73,7 +74,7 @@ def _graphics_assets_bundle_impl(ctx):
     ctx.actions.run(
         executable = py_exe,
         arguments = [args],
-        inputs = depset(direct = inputs),
+        inputs = depset(direct = inputs, transitive = [ndk.llvm_tool_files]),
         outputs = [out_dir],
         mnemonic = "PackGraphicsAssets",
         progress_message = "Packing and auditing guest graphics runtime assets",
@@ -91,14 +92,11 @@ graphics_assets_bundle = rule(
         "licenses": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "static_assets": attr.label_list(mandatory = True, allow_files = True),
         "_packer": attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
-        "_clang": attr.label(default = Label("@ndk_tools//:clang"), allow_single_file = True),
-        "_lld": attr.label(default = Label("@ndk_tools//:lld"), allow_single_file = True),
-        "_strip": attr.label(default = Label("@ndk_tools//:llvm_strip"), allow_single_file = True),
-        "_readelf": attr.label(default = Label("@ndk_tools//:llvm_readelf"), allow_single_file = True),
-        "_nm": attr.label(default = Label("@ndk_tools//:llvm_nm"), allow_single_file = True),
-        "_all_llvm": attr.label(default = Label("@ndk_tools//:all_llvm_files")),
         "_sysroot": attr.label(default = Label("@winsys_guest_sysroot//:sysroot")),
         "_sysroot_marker": attr.label(default = Label("@winsys_guest_sysroot//:sysroot_marker"), allow_single_file = True),
     },
-    toolchains = ["@rules_python//python:toolchain_type"],
+    toolchains = [
+        "@rules_python//python:toolchain_type",
+        "//bazel/toolchains/ndk:tools_toolchain_type",
+    ],
 )

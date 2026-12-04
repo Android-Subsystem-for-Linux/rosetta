@@ -64,13 +64,14 @@ devtools_revision = rule(
 def _devtools_ts_proto_impl(ctx):
     out_dir = ctx.actions.declare_directory(ctx.attr.out_dir)
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    buf_bin = ctx.toolchains["//bazel/toolchains/buf:toolchain_type"].binary
     proto_dir = ctx.file.buf_yaml.dirname
 
     ctx.actions.run(
         executable = py_exe,
         arguments = [
             ctx.file._script.path,
-            ctx.file.buf.path,
+            buf_bin.path,
             ctx.executable.plugin_tool.path,
             proto_dir,
             ctx.file.binpb.path,
@@ -83,11 +84,11 @@ def _devtools_ts_proto_impl(ctx):
                 ctx.file.binpb,
             ],
         ),
-        tools = [ctx.attr.plugin_tool[DefaultInfo].files_to_run, ctx.file.buf],
+        tools = [ctx.attr.plugin_tool[DefaultInfo].files_to_run, buf_bin],
         env = {"BAZEL_BINDIR": ctx.bin_dir.path},
         outputs = [out_dir],
         mnemonic = "BufGenTs",
-        progress_message = "Generating devtools TypeScript protos via rules_buf",
+        progress_message = "Generating devtools TypeScript protos via buf",
     )
     return [DefaultInfo(files = depset([out_dir]))]
 
@@ -97,11 +98,6 @@ devtools_ts_proto = rule(
         "protos": attr.label_list(mandatory = True, allow_files = True),
         "buf_yaml": attr.label(mandatory = True, allow_single_file = True),
         "binpb": attr.label(mandatory = True, allow_single_file = True),
-        "buf": attr.label(
-            default = Label("@rules_buf_toolchains//:buf"),
-            allow_single_file = True,
-            cfg = "exec",
-        ),
         "plugin_tool": attr.label(
             mandatory = True,
             executable = True,
@@ -113,10 +109,30 @@ devtools_ts_proto = rule(
             allow_single_file = True,
         ),
     },
-    toolchains = ["@rules_python//python:toolchain_type"],
+    toolchains = [
+        "@rules_python//python:toolchain_type",
+        "//bazel/toolchains/buf:toolchain_type",
+    ],
+)
+
+def _to_host_platform_impl(settings, _attr):
+    # JS bundles are target-architecture-independent; build them under host_platform so
+    # esbuild resolves its native binary for the machine running Node, while preserving
+    # --stamp and sharing one bundle across cosmo_x64 and cosmo_arm64.
+    return {
+        "//command_line_option:platforms": [settings["//command_line_option:host_platform"]],
+    }
+
+_to_host_platform = transition(
+    implementation = _to_host_platform_impl,
+    inputs = ["//command_line_option:host_platform"],
+    outputs = ["//command_line_option:platforms"],
 )
 
 def _qjsc_bytecode_impl(ctx):
+    if len(ctx.files.src) != 1:
+        fail("qjsc_bytecode src must produce exactly 1 JS bundle file")
+    src = ctx.files.src[0]
     out = ctx.actions.declare_file(ctx.attr.out)
     args = ctx.actions.args()
     args.add("-m")
@@ -125,11 +141,11 @@ def _qjsc_bytecode_impl(ctx):
         args.add("-M", mod)
     args.add("-N", ctx.attr.cname)
     args.add("-o", out)
-    args.add(ctx.file.src)
+    args.add(src)
     ctx.actions.run(
         executable = ctx.executable._qjsc,
         arguments = [args],
-        inputs = [ctx.file.src],
+        inputs = [src],
         outputs = [out],
         mnemonic = "QjscBytecode",
         progress_message = "Compiling QuickJS bytecode %s" % ctx.label,
@@ -139,7 +155,11 @@ def _qjsc_bytecode_impl(ctx):
 qjsc_bytecode = rule(
     implementation = _qjsc_bytecode_impl,
     attrs = {
-        "src": attr.label(mandatory = True, allow_single_file = True),
+        "src": attr.label(
+            mandatory = True,
+            allow_single_file = True,
+            cfg = _to_host_platform,
+        ),
         "out": attr.string(mandatory = True),
         "cname": attr.string(mandatory = True),
         "modules": attr.string_list(default = ["devtools:sys", "devtools:h2", "devtools:npipe"]),
@@ -147,6 +167,9 @@ qjsc_bytecode = rule(
             default = Label("@quickjs_ng//:qjsc"),
             executable = True,
             cfg = "exec",
+        ),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
     },
 )

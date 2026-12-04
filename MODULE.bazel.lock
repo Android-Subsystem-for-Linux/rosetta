@@ -170,8 +170,6 @@
     "https://bcr.bazel.build/modules/rules_apple/4.1.0/MODULE.bazel": "76e10fd4a48038d3fc7c5dc6e63b7063bbf5304a2e3bd42edda6ec660eebea68",
     "https://bcr.bazel.build/modules/rules_apple/4.1.0/source.json": "8ee81e1708756f81b343a5eb2b2f0b953f1d25c4ab3d4a68dc02754872e80715",
     "https://bcr.bazel.build/modules/rules_buf/0.1.1/MODULE.bazel": "6189aec18a4f7caff599ad41b851ab7645d4f1e114aa6431acf9b0666eb92162",
-    "https://bcr.bazel.build/modules/rules_buf/0.6.1/MODULE.bazel": "2b9c201def38504d6a964b40d8e85ee09dc79d1885c96901072117a50329ce13",
-    "https://bcr.bazel.build/modules/rules_buf/0.6.1/source.json": "1c6ed36071c3ce4e55748c230b045ee95c3751183bc6ad6010f315663f4251aa",
     "https://bcr.bazel.build/modules/rules_cc/0.0.1/MODULE.bazel": "cb2aa0747f84c6c3a78dad4e2049c154f08ab9d166b1273835a8174940365647",
     "https://bcr.bazel.build/modules/rules_cc/0.0.10/MODULE.bazel": "ec1705118f7eaedd6e118508d3d26deba2a4e76476ada7e0e3965211be012002",
     "https://bcr.bazel.build/modules/rules_cc/0.0.13/MODULE.bazel": "0e8529ed7b323dad0775ff924d2ae5af7640b23553dfcd4d34344c7e7a867191",
@@ -332,24 +330,6 @@
               "strip_prefix": "pybind11-2.13.6",
               "url": "https://github.com/pybind/pybind11/archive/refs/tags/v2.13.6.tar.gz",
               "integrity": "sha256-4Iy4f0dz2pf6e18DXeh2OrxlbYfVdz5i9toFh9Hw7CA="
-            }
-          }
-        }
-      }
-    },
-    "@@rules_buf+//buf:extensions.bzl%buf": {
-      "general": {
-        "bzlTransitiveDigest": "2Cwu7VgPp/JS1kp4Eu7098r9Z7kNW4ph1PVVTBSTylk=",
-        "usagesDigest": "sZmDJM590nZWpvcPZg6tJF4576MotkL9z34uI6xNdvw=",
-        "recordedInputs": [
-          "REPO_MAPPING:rules_buf+,bazel_tools bazel_tools"
-        ],
-        "generatedRepoSpecs": {
-          "rules_buf_toolchains": {
-            "repoRuleId": "@@rules_buf+//buf/internal:toolchain.bzl%buf_download_releases",
-            "attributes": {
-              "version": "v1.75.0",
-              "sha256": "b05b543026f48418579c3e37b9c4f9b776b895085e453775ded018a06e631823"
             }
           }
         }
@@ -3550,6 +3530,16 @@
         "win32-x64": "sha512-d0D0GIiDkdiUiENlz3sMOR3arSsApaXtBZl2+rDwbwtQJ5IIBopf4KVTSZDPr09yl2NUVglCS5roveGKpYCWOg=="
       }
     },
+    "//bazel/toolchains/buf:extensions.bzl%buf": {
+      "1.75.0": {
+        "darwin_arm64": "f71b009ebd8530b12fd85b060c6c245e15d6e5110ccc8da48d8b6fa71e59330b",
+        "darwin_x86_64": "ff6d0979143c661d59178a032c57be883b2ac03dc9bf7d00ffca222b0354bd46",
+        "linux_aarch64": "00eb190aa82df17f393e05b04889cc60a0b13b3259d336e21a87d5f23ab4fd26",
+        "linux_x86_64": "fad1e38d6909bbb583a4da81d8c02a01046e2cd663bde7e337dd24277393764b",
+        "windows_arm64": "57fdfac407c0538707a7d8f7ddc13fcd8770e3c58dcffe7d55e7d8f1804cca61",
+        "windows_x86_64": "de35b288e7962ac72aefee5048aff80551a4f0e6ac865a21f838693461ac8b8d"
+      }
+    },
     "//bazel/toolchains/cosmocc:extensions.bzl%cosmocc": {
       "https://github.com/jart/cosmopolitan/releases/download/4.0.2/cosmocc-4.0.2.zip": "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44"
     },
@@ -3561,6 +3551,12 @@
         "linux_arm64": "b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998",
         "windows_amd64": "cd7ea6063c95de245e17e5246e42bdc14bb221792c429dbd239ab3a6ade6ca6a",
         "windows_arm64": "4fb8988abf186158e30af1b8a0fb3671cf2cb02bc91d7e6ce6996f4c1e922e9a"
+      }
+    },
+    "//bazel/toolchains/ndk:extensions.bzl%ndk_tools": {
+      "30.0.16248370": {
+        "sha1": "5107f898313790e449e87eee2183d9a20602dee9",
+        "url": "https://dl.google.com/android/repository/android-ndk-r30-linux.zip"
       }
     },
     "@@rules_go+//go:extensions.bzl%go_sdk": {

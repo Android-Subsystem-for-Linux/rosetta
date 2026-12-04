@@ -4,6 +4,7 @@ def _android_elf_audit_impl(ctx):
     stamp = ctx.actions.declare_file(ctx.label.name + ".ok")
     spec = ctx.actions.declare_file(ctx.label.name + ".spec.json")
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
 
     ctx.actions.write(
         output = spec,
@@ -11,7 +12,7 @@ def _android_elf_audit_impl(ctx):
             "mode": "android_api",
             "api_level": ctx.attr.api_level,
             "elf": ctx.file.elf.path,
-            "stubs_dir": ctx.file._stubs_marker.dirname,
+            "stubs_dir": ndk.android_api26_libc_stub.dirname,
             "extra_providers": {
                 f.basename: f.path
                 for f in ctx.files.extra_providers
@@ -23,8 +24,8 @@ def _android_elf_audit_impl(ctx):
 
     args = ctx.actions.args()
     args.add(ctx.file._script)
-    args.add(ctx.file._readelf)
-    args.add(ctx.file._nm)
+    args.add(ndk.llvm_readelf)
+    args.add(ndk.llvm_nm)
     args.add(spec)
     args.add(stamp)
 
@@ -34,12 +35,16 @@ def _android_elf_audit_impl(ctx):
         inputs = depset(
             direct = [
                 ctx.file._script,
-                ctx.file._readelf,
-                ctx.file._nm,
-                ctx.file._stubs_marker,
+                ndk.llvm_readelf,
+                ndk.llvm_nm,
+                ndk.android_api26_libc_stub,
                 ctx.file.elf,
                 spec,
-            ] + ctx.files.extra_providers + ctx.files._stubs + ctx.files._llvm_runtime_libs,
+            ] + ctx.files.extra_providers,
+            transitive = [
+                ndk.android_api26_stubs,
+                ndk.llvm_runtime_libs,
+            ],
         ),
         outputs = [stamp],
         mnemonic = "ElfAudit",
@@ -59,11 +64,9 @@ android_elf_audit = rule(
         "required_exports": attr.string_list(),
         "allow_weak_undefined": attr.bool(default = True),
         "_script": attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
-        "_readelf": attr.label(default = Label("@ndk_tools//:llvm_readelf"), allow_single_file = True),
-        "_nm": attr.label(default = Label("@ndk_tools//:llvm_nm"), allow_single_file = True),
-        "_llvm_runtime_libs": attr.label(default = Label("@ndk_tools//:llvm_runtime_libs")),
-        "_stubs": attr.label(default = Label("@ndk_tools//:android_api26_stubs")),
-        "_stubs_marker": attr.label(default = Label("@ndk_tools//:android_api26_libc_stub"), allow_single_file = True),
     },
-    toolchains = ["@rules_python//python:toolchain_type"],
+    toolchains = [
+        "@rules_python//python:toolchain_type",
+        "//bazel/toolchains/ndk:tools_toolchain_type",
+    ],
 )

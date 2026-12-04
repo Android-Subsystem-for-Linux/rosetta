@@ -1,14 +1,10 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
+load(":rules.bzl", "shim_abi_go")
 
-genrule(
+shim_abi_go(
     name = "abi_generated",
-    outs = ["abi_generated.go"],
-    cmd = "GOFMT=$(execpath @go_sdk//:bin/gofmt) $(execpath //tools/xta64-bindings) go $@",
-    tools = [
-        "//tools/xta64-bindings",
-        "@go_sdk//:bin/gofmt",
-    ],
+    out = "abi_generated.go",
 )
 
 _SHIM_SRCS = [

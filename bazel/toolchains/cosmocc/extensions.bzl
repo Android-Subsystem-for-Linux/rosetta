@@ -21,8 +21,9 @@ exec "$DIR/{target}" "$@"
 def _cc_wrapper_script(arch, is_cxx):
     # cosmocc automatically produces an APE if output lacks `.elf` or `.o`; Bazel rules pass
     # `-o <path>` directly, so devtools targets use `.elf` suffix while intermediate `.o` files work as-is.
-    # Keep DIR relative to execroot so cosmocross passes relative `-isystem` paths (avoids
-    # `/proc/self/cwd/...` absolute-path inclusion failures under Linux processwrapper-sandbox).
+    # Normalize absolute `$ABS_DIR/` paths emitted by cosmocc's internal `-isystem` back to relative
+    # `$DIR/` in `.d` depfiles so Bazel header inclusion validation succeeds identically on local
+    # sandboxes and remote RBE containers (e.g. `/buildbuddy-execroot/...`).
     # For the primary `gcc` tool_path, dispatch `.c`/`.s`/`.S` compile actions to cosmo-cc and
     # C++ compile or executable link actions to cosmo-c++ so C compiles cleanly and C++ links libcxx.
     if is_cxx:
@@ -31,35 +32,70 @@ set -eu
 WRAP_DIR=$(dirname -- "$0")
 DIR=$(dirname -- "$WRAP_DIR")
 ABS_DIR=$(CDPATH= cd -P -- "$DIR" && pwd)
+LOGICAL_PWD=$(pwd -L)
+PHYSICAL_PWD=$(pwd -P)
 export PATH="$ABS_DIR/bin:/usr/bin:/bin"
-exec "$DIR/bin/{arch}-unknown-cosmo-c++" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc -ffile-prefix-map="$ABS_DIR"=/cosmocc -fdebug-prefix-map="$ABS_DIR"=/cosmocc "$@"
+depfile=""
+next_mf=0
+for arg in "$@"; do
+  if [ "$next_mf" = "1" ]; then
+    depfile="$arg"
+    next_mf=0
+  else
+    case "$arg" in
+      -MF) next_mf=1 ;;
+      -MF*) depfile=${{arg#-MF}} ;;
+    esac
+  fi
+done
+"$DIR/bin/{arch}-unknown-cosmo-c++" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc -ffile-prefix-map="$ABS_DIR"=/cosmocc -fdebug-prefix-map="$ABS_DIR"=/cosmocc "$@"
+if [ -n "$depfile" ] && [ -f "$depfile" ]; then
+  sed -e "s|$ABS_DIR/|$DIR/|g" -e "s|$LOGICAL_PWD/||g" -e "s|$PHYSICAL_PWD/||g" "$depfile" > "$depfile.tmp" && mv "$depfile.tmp" "$depfile"
+fi
 """.format(arch = arch)
     return """#!/bin/sh
 set -eu
 WRAP_DIR=$(dirname -- "$0")
 DIR=$(dirname -- "$WRAP_DIR")
 ABS_DIR=$(CDPATH= cd -P -- "$DIR" && pwd)
+LOGICAL_PWD=$(pwd -L)
+PHYSICAL_PWD=$(pwd -P)
 export PATH="$ABS_DIR/bin:/usr/bin:/bin"
 TOOL="bin/{arch}-unknown-cosmo-c++"
 is_compile=0
 has_c_src=0
 has_cxx_src=0
 param_out=""
+depfile=""
+next_mf=0
 for arg in "$@"; do
+  if [ "$next_mf" = "1" ]; then
+    depfile="$arg"
+    next_mf=0
+    continue
+  fi
   case "$arg" in
     -c|-S|-E) is_compile=1 ;;
     *.c|*.s|*.S) has_c_src=1 ;;
     *.cc|*.cpp|*.cxx|*.C) has_cxx_src=1 ;;
+    -MF) next_mf=1 ;;
+    -MF*) depfile=${{arg#-MF}} ;;
     @*)
       pfile=${{arg#@}}
       if [ -f "$pfile" ]; then
         next_o=0
+        pnext_mf=0
         while IFS= read -r line || [ -n "$line" ]; do
           if [ "$next_o" = "1" ]; then
             param_out="$line"
             next_o=0
+          elif [ "$pnext_mf" = "1" ]; then
+            depfile="$line"
+            pnext_mf=0
           elif [ "$line" = "-o" ]; then
             next_o=1
+          elif [ "$line" = "-MF" ]; then
+            pnext_mf=1
           fi
         done < "$pfile"
       fi
@@ -70,6 +106,9 @@ if [ "$is_compile" = "1" ] && [ "$has_c_src" = "1" ] && [ "$has_cxx_src" = "0" ]
   TOOL="bin/{arch}-unknown-cosmo-cc"
 fi
 "$DIR/$TOOL" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc -ffile-prefix-map="$ABS_DIR"=/cosmocc -fdebug-prefix-map="$ABS_DIR"=/cosmocc "$@"
+if [ -n "$depfile" ] && [ -f "$depfile" ]; then
+  sed -e "s|$ABS_DIR/|$DIR/|g" -e "s|$LOGICAL_PWD/||g" -e "s|$PHYSICAL_PWD/||g" "$depfile" > "$depfile.tmp" && mv "$depfile.tmp" "$depfile"
+fi
 if [ "$is_compile" = "0" ] && [ -n "$param_out" ] && [ -f "$param_out" ]; then
   /bin/sh "$DIR/bin/fixupobj" "$param_out"
 fi

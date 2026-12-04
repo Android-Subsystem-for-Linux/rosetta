@@ -122,16 +122,45 @@ _arcane_src_repo = repository_rule(
 )
 
 def _pack_tar(rctx, python, src_dir, out_tar, exclude_dirs = ()):
-    script = """import os, sys, tarfile
+    # Deterministic PAX archive (sorted relative paths, zeroed uid/gid/mtime/owner, normalized modes)
+    # so macOS, Windows, Linux, and CI produce identical digests and share RBE cache globally.
+    script = """import os, stat, sys, tarfile
 src_dir, out_tar = sys.argv[1], sys.argv[2]
 excludes = set(sys.argv[3:])
-def _filter(ti):
-    parts = set(ti.name.replace('\\\\', '/').split('/'))
-    if parts & excludes:
-        return None
-    return ti
-with tarfile.open(out_tar, "w") as tf:
-    tf.add(src_dir, arcname=".", filter=_filter)
+entries = []
+for root, dirs, files in os.walk(src_dir):
+    dirs[:] = sorted(d for d in dirs if d not in excludes)
+    rel_root = os.path.relpath(root, src_dir).replace(os.sep, "/")
+    if rel_root != ".":
+        entries.append((rel_root, root, True))
+    for name in sorted(files):
+        full = os.path.join(root, name)
+        rel = name if rel_root == "." else rel_root + "/" + name
+        entries.append((rel, full, False))
+with tarfile.open(out_tar, "w", format=tarfile.PAX_FORMAT) as tf:
+    for rel, full, is_dir in entries:
+        st = os.lstat(full)
+        ti = tarfile.TarInfo(name=rel)
+        ti.mtime = 0
+        ti.uid = 0
+        ti.gid = 0
+        ti.uname = ""
+        ti.gname = ""
+        if stat.S_ISLNK(st.st_mode):
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = os.readlink(full)
+            ti.mode = 0o777
+            tf.addfile(ti)
+        elif is_dir:
+            ti.type = tarfile.DIRTYPE
+            ti.mode = 0o755
+            tf.addfile(ti)
+        else:
+            ti.type = tarfile.REGTYPE
+            ti.size = st.st_size
+            ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
+            with open(full, "rb") as f:
+                tf.addfile(ti, f)
 """
     res = rctx.execute([python, "-c", script, str(src_dir), str(out_tar)] + list(exclude_dirs))
     if res.return_code != 0:
@@ -167,7 +196,19 @@ def _arcane_pnpm_store_impl(rctx):
     for rel in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "frontend/package.json"):
         src = arcane.get_child(rel)
         rctx.watch(src)
-        rctx.file("_work/" + rel, rctx.read(src), executable = False)
+        content = rctx.read(src)
+        if rel == "pnpm-workspace.yaml":
+            extra = ["", "ignoreScripts: true"]
+            if rctx.attr.target_os:
+                extra.extend([
+                    "supportedArchitectures:",
+                    "  os: [{}]".format(rctx.attr.target_os),
+                    "  cpu: [{}]".format(rctx.attr.target_cpu),
+                ])
+                if rctx.attr.target_libc:
+                    extra.append("  libc: [{}]".format(rctx.attr.target_libc))
+            content = content + "\n".join(extra) + "\n"
+        rctx.file("_work/" + rel, content, executable = False)
 
     store_dir = rctx.path("_store")
     home_dir = rctx.path("_home")
@@ -201,7 +242,9 @@ def _arcane_pnpm_store_impl(rctx):
 
     rctx.file(
         "BUILD.bazel",
-        """package(default_visibility = ["//visibility:public"])
+        """load("{toolchain_bzl}", "binary_toolchain")
+
+package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "bin/pnpm{exe}",
@@ -212,7 +255,15 @@ alias(
     name = "pnpm",
     actual = "bin/pnpm{exe}",
 )
-""".format(exe = exe),
+
+binary_toolchain(
+    name = "store_toolchain",
+    binary = "store.tar",
+)
+""".format(
+            toolchain_bzl = str(rctx.attr._toolchain_bzl),
+            exe = exe,
+        ),
         executable = False,
     )
 
@@ -221,7 +272,51 @@ _arcane_pnpm_store_repo = repository_rule(
     attrs = {
         "pnpm_version": attr.string(mandatory = True),
         "pnpm_integrities": attr.string_dict(mandatory = True),
+        "target_os": attr.string(default = ""),
+        "target_cpu": attr.string(default = ""),
+        "target_libc": attr.string(default = ""),
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+        "_toolchain_bzl": attr.label(default = Label("//bazel/rules:binary_toolchain.bzl")),
+    },
+)
+
+def _pnpm_bin_impl(rctx):
+    platform = rctx.attr.platform
+    exe = ".exe" if platform.startswith("win32-") else ""
+    url = "https://registry.npmjs.org/@pnpm/exe.{p}/-/exe.{p}-{v}.tgz".format(
+        p = platform,
+        v = rctx.attr.version,
+    )
+    rctx.download_and_extract(
+        url = url,
+        integrity = rctx.attr.integrity,
+    )
+    rctx.file(
+        "BUILD.bazel",
+        content = """load("{toolchain_bzl}", "binary_toolchain")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["package/pnpm{exe}"])
+
+binary_toolchain(
+    name = "toolchain_impl",
+    binary = "package/pnpm{exe}",
+)
+""".format(
+            toolchain_bzl = str(rctx.attr._toolchain_bzl),
+            exe = exe,
+        ),
+        executable = False,
+    )
+
+_pnpm_bin_repo = repository_rule(
+    implementation = _pnpm_bin_impl,
+    attrs = {
+        "platform": attr.string(mandatory = True),
+        "version": attr.string(mandatory = True),
+        "integrity": attr.string(mandatory = True),
+        "_toolchain_bzl": attr.label(default = Label("//bazel/rules:binary_toolchain.bzl")),
     },
 )
 
@@ -530,6 +625,21 @@ def _submodules_ext_impl(mctx):
         pnpm_version = pnpm_version,
         pnpm_integrities = pnpm_integrities,
     )
+    _arcane_pnpm_store_repo(
+        name = "arcane_pnpm_store_linux_x64",
+        pnpm_version = pnpm_version,
+        pnpm_integrities = pnpm_integrities,
+        target_cpu = "x64",
+        target_libc = "glibc",
+        target_os = "linux",
+    )
+    for platform in _PNPM_PLATFORMS:
+        _pnpm_bin_repo(
+            name = "pnpm_" + platform.replace("-", "_"),
+            platform = platform,
+            version = pnpm_version,
+            integrity = pnpm_integrities[platform],
+        )
     _arcane_go_modcache_repo(name = "arcane_go_modcache")
     _gfxstream_repo(name = "gfxstream")
     _mobileglues_repo(name = "mobileglues_src")

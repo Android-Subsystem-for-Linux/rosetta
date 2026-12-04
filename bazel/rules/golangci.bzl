@@ -64,14 +64,20 @@ def _golangci_lint_test_impl(ctx):
     # Also map the go_sdk root directory so any stdlib file under external/<sdk>/src resolves cleanly.
     path_map[go.sdk.root_file.dirname] = go.sdk.root_file.short_path.rsplit("/", 1)[0]
 
+    golangci_bin = ctx.toolchains[Label("//bazel/toolchains/golangci:toolchain_type")].binary
+    gofmt_files = [f for f in go.sdk.tools.to_list() if f.basename in ("gofmt", "gofmt.exe")]
+    if not gofmt_files:
+        fail("Go SDK tools missing gofmt binary")
+    gofmt_bin = gofmt_files[0]
+
     format_files = depset(direct = auto_format_srcs + ctx.files.format_srcs).to_list()
     manifest_file = ctx.actions.declare_file(ctx.label.name + ".manifest.json")
     ctx.actions.write(
         output = manifest_file,
         content = json.encode({
-            "golangci_bin": ctx.file._golangci.short_path,
-            "gofmt_bin": ctx.file._gofmt.short_path,
-            "go_bin_dir": ctx.file._gofmt.short_path.rsplit("/", 1)[0],
+            "golangci_bin": golangci_bin.short_path,
+            "gofmt_bin": gofmt_bin.short_path,
+            "go_bin_dir": go.sdk.go.short_path.rsplit("/", 1)[0],
             "config_path": ctx.file.config.short_path,
             "goos": "android",
             "goarch": "arm64",
@@ -101,12 +107,12 @@ exec "{driver}" -run-manifest "{manifest}"
         direct = [
             manifest_file,
             ctx.file.config,
-            ctx.file._golangci,
-            ctx.file._gofmt,
+            golangci_bin,
+            gofmt_bin,
             go.sdk.go,
             stdlib_json,
         ] + format_files,
-        transitive = pkg_jsons + compiled_go_files + export_files + stdlib_cache_dirs + [go.sdk.srcs],
+        transitive = pkg_jsons + compiled_go_files + export_files + stdlib_cache_dirs + [go.sdk.srcs, go.sdk.tools],
     )
     runfiles = ctx.runfiles(transitive_files = runfiles_files).merge(
         ctx.attr._driver[DefaultInfo].default_runfiles,
@@ -136,18 +142,9 @@ golangci_lint_test = go_rule(
             executable = True,
             cfg = "exec",
         ),
-        "_golangci": attr.label(
-            default = Label("@golangci_lint//:golangci-lint"),
-            allow_single_file = True,
-            cfg = "exec",
-        ),
-        "_gofmt": attr.label(
-            default = Label("@go_sdk//:bin/gofmt"),
-            allow_single_file = True,
-            cfg = "exec",
-        ),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
     },
+    toolchains = [Label("//bazel/toolchains/golangci:toolchain_type")],
 )

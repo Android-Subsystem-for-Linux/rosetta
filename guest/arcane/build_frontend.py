@@ -8,14 +8,6 @@ import tarfile
 import tempfile
 
 
-def copy_repo_files(src_root, dst_root, rel_paths):
-    for rel in rel_paths:
-        src = os.path.join(src_root, rel)
-        dst = os.path.join(dst_root, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(src, dst)
-
-
 def main():
     pnpm_bin, node_bin, store_tar, manifest_file, out_dir = sys.argv[1:6]
     pnpm_abs = os.path.abspath(pnpm_bin)

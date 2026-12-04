@@ -16,7 +16,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `3rdparty/buildkit` | `v0.35.0`（`f55949d`），即 moby 的 go.mod 要求的版本 | 2 个提交 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`runtime/sentry/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
-| `3rdparty/arcane` | `v3.1.1`（`eb6438a`），容器管理界面（Svelte 5 前端 + Go 后端） | 2 个提交（前端定制 + 后端品牌与启动加速） |
+| `3rdparty/arcane` | `v3.1.1`（`eb6438a`），容器管理界面（Svelte 5 前端 + Go 后端） | 5 个提交（前端定制与离线依赖 + 后端品牌与启动加速） |
 
 ## moby 补丁系列
 
@@ -57,6 +57,8 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `frontend: customize the web UI for Rosetta` | 界面品牌改为 Rosetta（Agent、Mobile、CLI 等真正属于 Arcane 的产品名保留）；吉祥物主题、移动端响应式布局与嵌入式设置页；宽屏底部是引擎状态栏，手机上状态栏区域只铺不透明底色，引擎状态放进底部菜单顶端的卡片，菜单按分区排成四列图标网格，主题与语言放在菜单底部；导航去掉远程环境入口，手机端不显示退出登录；容器列表、登录提示或首屏错误在挂载后通过本机网页桥报告一次；只保留 en、zh-CN、zh-TW 三种语言，补译上游 Crowdin 留下的约 300 条英文（集中在设置与系统页）并改正 agent、volume 等机翻术语；侧边栏与底部菜单不显示版本号；Rosetta 设置页的镜像源、非安全仓库和绑定地址作为一份 daemon.json 统一保存，保存与重置按钮和其他设置页一致（宽屏在页头，手机为浮动按钮），表单与已加载配置不同时才可用；毛玻璃默认关闭，底部菜单不叠加全屏模糊遮罩，导航进度条与提示框都在状态栏下方，进度条只动画 transform 与 opacity | 这是 App 专用的单机界面：登录由 App 自动完成，网页里退出后无法再登录；界面里能看到的版本号只会是内置 Arcane 的版本，用户会误读成 Rosetta 的版本；Android 在网页可操作、首帧可绘制时执行[启动转场](../design/splash-screen.md)，转场把标题对齐到页面 h1，所以手机端页面顶部留白不变；23 种语言全部内联进每个消息函数，容器页首屏 JS 由 2.36 MB 降到 1.78 MB；全屏 backdrop blur 让手机上的合成卡顿 |
 | `frontend: hand top-of-list drags to the drawer without pan-down` | 底部菜单的列表滚到顶时，向下拖动由非 passive 的 touchmove 取消默认动作，指针事件留给抽屉；去掉按滚动位置切换 `touch-pan-down`/`touch-pan-y` 的写法 | App 改用 GeckoView 托管界面，Gecko 不实现 `touch-action` 的 pan-up/pan-down（[MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/touch-action)），声明失效后抽屉又会被越界滚动抢走；取消 touchmove 在 Gecko 与 Chromium 上都阻止滚动接管 |
 | `backend: brand as Rosetta, clear stale actor leases, and start faster` | Rosetta 图标与默认管理员显示名；启动前在确认 loopback UDP 端口未占用后清理本地 SQLite 中同地址的过期 Francis 宿主租约；HTTP 监听提前到调度器初始化之前；卷清理异步化、工作流根扫描合并为单次、跳过未变化或禁用任务的 actor 激活、只读 SQLite 连接去掉写 PRAGMA、存在本地用户时跳过无用的 Argon2id 占位哈希 | 进程被系统强杀（如 MIUI SwipeUpClean）后旧租约最长阻塞 150 秒；并发与串行启动开销使冷启动耗时过长 |
+| `frontend: add local-only Rosetta Wayland display and audio controls` | 仅限本地环境的 Wayland 显示与音频控制项 | 允许在 App 内直接切换客体显示与音频设置 |
+| `frontend: bundle inlang plugins via pnpm for offline builds` | 将 `@inlang/plugin-message-format` 与 `@inlang/plugin-m-function-matcher` 纳入 `frontend/package.json` + `pnpm-lock.yaml`，`project.inlang/settings.json` 改指 `./node_modules/@inlang/...` | 上游 `settings.json` 在构建期实时从 jsDelivr 拉取插件，在断网沙箱与 RBE（`dockerNetwork: off`）下无法构建 |
 
 ## 升级
 

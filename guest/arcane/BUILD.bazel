@@ -8,11 +8,30 @@ exports_files([
     "build_frontend.py",
 ])
 
+toolchain_type(name = "pnpm_store_toolchain_type")
+
+# Linux x86_64 store (shared by both Linux x86_64 local and BuildBuddy RBE; lazy on macOS/Windows).
+toolchain(
+    name = "toolchain_pnpm_store_linux_x64",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    toolchain = "@arcane_pnpm_store_linux_x64//:store_toolchain",
+    toolchain_type = ":pnpm_store_toolchain_type",
+)
+
+# Host-local fallback store for macOS, Windows, and Linux arm64 local builds.
+toolchain(
+    name = "toolchain_pnpm_store_local",
+    exec_compatible_with = ["//bazel/platforms:local"],
+    toolchain = "@arcane_pnpm_store//:store_toolchain",
+    toolchain_type = ":pnpm_store_toolchain_type",
+)
+
 arcane_frontend(
     name = "frontend_dist",
-    pnpm = "@arcane_pnpm_store//:pnpm",
     srcs = ["@arcane_src//:frontend_srcs"],
-    store_tar = "@arcane_pnpm_store//:store.tar",
     tags = ["manual"],
 )
 

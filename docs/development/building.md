@@ -39,23 +39,36 @@ common --remote_cache=http://127.0.0.1:9090
 common --remote_upload_local_results=true
 ```
 
-### BuildBuddy 远端缓存与 RBE
+### BuildBuddy RBE 远端执行
 
-[.bazelrc](../../.bazelrc) 提供两组按需启用的 BuildBuddy 配置；本地默认构建（含 Android Studio 一键编译）使用 `//bazel/platforms:local` 约束，不经由 RBE，无需配置任何密钥：
+[.bazelrc](../../.bazelrc) 仅保留**本地构建（默认）**与 **BuildBuddy RBE（`--config=rbe`）** 两种模式：
 
-| 配置 | 用途 | 说明 |
+| 模式 | 触发方式 | 说明 |
 |---|---|---|
-| `--config=buildbuddy` | 远端缓存 + BES 网页面板 | 跨平台可用（macOS / Linux / Windows），本地执行动作并启用压缩远端缓存与 `https://app.buildbuddy.io/invocation/` 链接 |
-| `--config=rbe` | BuildBuddy 远端执行（Ubuntu 24.04 x86_64） | 继承 `--config=buildbuddy`，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64` 与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链在 `gcr.io/flame-public/rbe-ubuntu24-04:latest` 中以 `--jobs=80` 远端执行（Linux x86_64 宿主与 CI 可直接复用瘦身后的 NDK 交叉工具链） |
+| 本地构建（默认） | 无需任何配置 | 克隆仓库即可开箱运行 `bazel test //...` 与 Android Studio 一键编译，使用 `//bazel/platforms:local` 约束与本机 SDK/NDK，**不下载**任何 Linux RBE 工具链或远端镜像 |
+| BuildBuddy RBE | `--config=rbe`（或写入 `.bazelrc.user`） | 跨平台支持 **macOS / Linux / Windows** 任意宿主，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64` 与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链在 `gcr.io/flame-public/rbe-ubuntu24-04:latest` 中以 `--jobs=80` 远端执行，同时开启压缩远端缓存与 BES 面板（`https://app.buildbuddy.io/invocation/`）；非 Linux x86_64 宿主会自动惰性拉取瘦身后的 `@ndk_tools_linux_x86_64` 与跨平台工具链（`buf`、`golangci-lint`、`pnpm` 及 `@arcane_pnpm_store_linux_x64`），不同宿主 OS 与 CI 共享同一份远端缓存 |
 
-- **在 GitHub Actions 启用 RBE**：在仓库 **Settings → Secrets and variables → Actions** 中添加名为 `BUILDBUDDY_API_KEY` 的 Repository secret；详见[质量检查 — CI 流程](quality.md#ci-流程)。
-- **在本地按需启用 BuildBuddy 远端缓存 / BES**：在被忽略的 `.bazelrc.user` 中写入：
+本机 BuildBuddy 凭证统一配置在仓库根的 `.bazelrc.user`（已在 [.gitignore](../../.gitignore) 中忽略，不会随 Git 提交），一套配置同时覆盖终端 `bazel` 与 Android Studio / Gradle 一键编译：
+
+- **按需开启**（默认本地构建，仅显式传 `--config=rbe` 时启用 RBE）：
 
 ```text
-build --config=buildbuddy
-build --remote_header=x-buildbuddy-api-key=<你的 API Key>
-build --bes_header=x-buildbuddy-api-key=<你的 API Key>
+build:rbe --remote_header=x-buildbuddy-api-key=<你的 API Key>
+build:rbe --bes_header=x-buildbuddy-api-key=<你的 API Key>
 ```
+
+- **全局默认开启**（终端 `bazel` 与 Android Studio 一键编译都默认走 RBE）：
+
+```text
+build --config=rbe
+build --remote_download_minimal
+build:rbe --remote_header=x-buildbuddy-api-key=<你的 API Key>
+build:rbe --bes_header=x-buildbuddy-api-key=<你的 API Key>
+```
+
+> `BazelBundleTask` 调用 Bazel 时会在命令行显式追加 `--remote_download_toplevel`，因此即使 `.bazelrc.user` 设置了 `--remote_download_minimal`，Android Studio / Gradle 一键编译仍会把顶层 `//bazel/bundle:android` 产物落盘并同步进 APK。
+
+- **GitHub Actions CI**：在仓库 **Settings → Secrets and variables → Actions** 中配置 `BUILDBUDDY_API_KEY` Secret 后，CI 会动态生成 `chmod 600` 的临时 `.bazelrc.user` 启用 RBE；外部 fork PR 或未配置密钥时自动回退为本地执行，详见[质量检查 — CI 流程](quality.md#ci-流程)。
 
 获取源码时带上子模块：
 
@@ -146,7 +159,7 @@ flowchart TB
 | `build.android.library` / `build.android.application` | 统一声明 SDK 级别、NDK、arm64、Java 17、Android Lint 警告即错误与 Kotlin 严格编译 |
 | `build.jvm` | 构建期 Kotlin 库（`:annotations`、`:ksp`），class 目标 Java 11 |
 | `build.bazel.toolchain` | 跨平台发现合适版本的 `bazelisk` / `bazel`，缺失时通过 `bazelReleases` Ivy 仓库按 `.bazelversion` 惰性下载并校验 `.sha256` |
-| `BazelBundleTask` / `BazelBuildLock` | 按变体以进程锁串行调用 `bazel build --config=android_{debug,release} //bazel/bundle:android` 并将产物映射给各 Android 壳模块消费（源码未变时 0 action） |
+| `BazelBundleTask` / `BazelBuildLock` | 按变体以进程锁串行调用 `bazel build --remote_download_toplevel --config=android_{debug,release} //bazel/bundle:android` 并将产物映射给各 Android 壳模块消费（源码未变时 0 action） |
 | `GenerateSplashPortraits` | 从 `docs/design/mascot-splash-still.png` 派生启动页位图资源 |
 
 ## 发布构建与 16 KB 对齐

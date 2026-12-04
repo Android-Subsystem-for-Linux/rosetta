@@ -18,12 +18,14 @@ def _arcane_frontend_impl(ctx):
 
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     node_info = ctx.toolchains["@rules_nodejs//nodejs:toolchain_type"].nodeinfo
+    pnpm_bin = ctx.toolchains["//bazel/toolchains/pnpm:toolchain_type"].binary
+    store_tar = ctx.toolchains["//guest/arcane:pnpm_store_toolchain_type"].binary
 
     args = ctx.actions.args()
     args.add(ctx.file._script)
-    args.add(ctx.file.pnpm)
+    args.add(pnpm_bin)
     args.add(node_info.target_tool_path)
-    args.add(ctx.file.store_tar)
+    args.add(store_tar)
     args.add(manifest)
     args.add_all([out_dir], expand_directories = False)
 
@@ -31,7 +33,7 @@ def _arcane_frontend_impl(ctx):
         executable = py_exe,
         arguments = [args],
         inputs = depset(
-            direct = srcs + [ctx.file._script, ctx.file.pnpm, ctx.file.store_tar, manifest] + list(node_info.tool_files),
+            direct = srcs + [ctx.file._script, pnpm_bin, store_tar, manifest] + list(node_info.tool_files),
         ),
         outputs = [out_dir],
         mnemonic = "ArcaneFrontend",
@@ -43,8 +45,6 @@ arcane_frontend = rule(
     implementation = _arcane_frontend_impl,
     attrs = {
         "srcs": attr.label_list(mandatory = True, allow_files = True),
-        "pnpm": attr.label(mandatory = True, allow_single_file = True),
-        "store_tar": attr.label(mandatory = True, allow_single_file = True),
         "_script": attr.label(
             default = Label("//guest/arcane:build_frontend.py"),
             allow_single_file = True,
@@ -53,6 +53,8 @@ arcane_frontend = rule(
     toolchains = [
         "@rules_python//python:toolchain_type",
         "@rules_nodejs//nodejs:toolchain_type",
+        "//bazel/toolchains/pnpm:toolchain_type",
+        "//guest/arcane:pnpm_store_toolchain_type",
     ],
 )
 

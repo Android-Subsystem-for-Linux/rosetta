@@ -271,12 +271,12 @@ sh_test(
     size = "small",
     srcs = ["scripts/check_clang_format.sh"],
     args = [
-        "$(rootpath @ndk_tools//:clang_format)",
+        "$(rootpath //bazel/toolchains/ndk:clang_format)",
         "$(rootpath //:.clang-format)",
     ] + ["$(rootpath :" + s + ")" for s in _NATIVE_FORMAT_SRCS],
     data = [
         "//:.clang-format",
-        "@ndk_tools//:clang_format",
-        "@ndk_tools//:llvm_runtime_libs",
+        "//bazel/toolchains/ndk:clang_format",
+        "//bazel/toolchains/ndk:llvm_runtime_libs",
     ] + _NATIVE_FORMAT_SRCS,
 )

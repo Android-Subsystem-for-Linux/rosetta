@@ -2,10 +2,11 @@
 
 def _xta64_simple_wrappers_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
     out = ctx.actions.declare_file(ctx.label.name + ".rs")
     args = ctx.actions.args()
     args.add(ctx.file._script)
-    args.add(ctx.file._clang)
+    args.add(ndk.clang)
     args.add(ctx.file._sysroot_marker)
     args.add(ctx.file.box64_src_marker)
     args.add(ctx.file.box64_gen_marker)
@@ -18,12 +19,13 @@ def _xta64_simple_wrappers_impl(ctx):
         inputs = depset(
             direct = [
                 ctx.file._script,
-                ctx.file._clang,
+                ndk.clang,
                 ctx.file._sysroot_marker,
                 ctx.file.box64_src_marker,
                 ctx.file.box64_gen_marker,
                 ctx.file.wrapper_c,
-            ] + ctx.files._all_llvm + ctx.files._sysroot + ctx.files.box64_headers + ctx.files.box64_gen_headers,
+            ] + ctx.files._sysroot + ctx.files.box64_headers + ctx.files.box64_gen_headers,
+            transitive = [ndk.llvm_tool_files],
         ),
         outputs = [out],
         mnemonic = "Xta64SimpleWrappers",
@@ -40,12 +42,13 @@ xta64_simple_wrappers = rule(
         "box64_headers": attr.label_list(mandatory = True, allow_files = True),
         "box64_gen_headers": attr.label_list(mandatory = True, allow_files = True),
         "_script": attr.label(default = Label("//guest/xta64:gen_simple_wrappers.py"), allow_single_file = True),
-        "_clang": attr.label(default = Label("@ndk_tools//:clang"), allow_single_file = True),
-        "_all_llvm": attr.label(default = Label("@ndk_tools//:all_llvm_files")),
         "_sysroot": attr.label(default = Label("@winsys_guest_sysroot//:sysroot")),
         "_sysroot_marker": attr.label(default = Label("@winsys_guest_sysroot//:sysroot_marker"), allow_single_file = True),
     },
-    toolchains = ["@rules_python//python:toolchain_type"],
+    toolchains = [
+        "@rules_python//python:toolchain_type",
+        "//bazel/toolchains/ndk:tools_toolchain_type",
+    ],
 )
 
 def _xta64_payload_impl(ctx):

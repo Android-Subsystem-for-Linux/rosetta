@@ -54,7 +54,7 @@ def main():
     if len(sys.argv) > 3:
         pkg_json = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
         if '"@bufbuild/buf"' in pkg_json:
-            errors.append("host/devtools/package.json must not declare @bufbuild/buf (use rules_buf instead)")
+            errors.append("host/devtools/package.json must not declare @bufbuild/buf (use //bazel/toolchains/buf instead)")
 
     if len(sys.argv) > 4:
         pnpm_lock = pathlib.Path(sys.argv[4]).read_text(encoding="utf-8")

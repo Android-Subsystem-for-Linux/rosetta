@@ -1,4 +1,4 @@
-"""Bzlmod extension provisioning the golangci-lint host binary by version via official checksums."""
+"""Bzlmod extension provisioning pinned golangci-lint binaries lazily per execution platform."""
 
 _PLATFORM_SPECS = {
     "darwin_arm64": ("darwin-arm64", "tar.gz", "golangci-lint"),
@@ -9,26 +9,8 @@ _PLATFORM_SPECS = {
     "windows_arm64": ("windows-arm64", "zip", "golangci-lint.exe"),
 }
 
-def _host_key(rctx):
-    os_name = rctx.os.name.lower()
-    arch = rctx.os.arch.lower()
-    if "mac" in os_name or "darwin" in os_name:
-        os_key = "darwin"
-    elif "win" in os_name:
-        os_key = "windows"
-    else:
-        os_key = "linux"
-    if arch in ("aarch64", "arm64"):
-        arch_key = "arm64"
-    elif arch in ("amd64", "x86_64"):
-        arch_key = "amd64"
-    else:
-        fail("Unsupported host architecture for golangci-lint: {}".format(arch))
-    return "{}_{}".format(os_key, arch_key)
-
 def _golangci_repo_impl(rctx):
-    key = _host_key(rctx)
-    slug, ext, bin_name = _PLATFORM_SPECS[key]
+    slug, ext, bin_name = _PLATFORM_SPECS[rctx.attr.platform]
     version = rctx.attr.version
     strip_prefix = "golangci-lint-{v}-{slug}".format(v = version, slug = slug)
     archive = "{prefix}.{ext}".format(prefix = strip_prefix, ext = ext)
@@ -38,29 +20,35 @@ def _golangci_repo_impl(rctx):
     )
     rctx.download_and_extract(
         url = url,
-        sha256 = rctx.attr.sha256s[key],
+        sha256 = rctx.attr.sha256,
         stripPrefix = strip_prefix,
     )
-    alias_block = "" if bin_name == "golangci-lint" else """
-alias(
-    name = "golangci-lint",
-    actual = "{bin}",
-)
-""".format(bin = bin_name)
     rctx.file(
         "BUILD.bazel",
-        content = """package(default_visibility = ["//visibility:public"])
+        content = """load("{toolchain_bzl}", "binary_toolchain")
+
+package(default_visibility = ["//visibility:public"])
 
 exports_files(["{bin}"])
-{alias_block}""".format(bin = bin_name, alias_block = alias_block),
+
+binary_toolchain(
+    name = "toolchain_impl",
+    binary = "{bin}",
+)
+""".format(
+            toolchain_bzl = str(rctx.attr._toolchain_bzl),
+            bin = bin_name,
+        ),
         executable = False,
     )
 
 _golangci_repo = repository_rule(
     implementation = _golangci_repo_impl,
     attrs = {
+        "platform": attr.string(mandatory = True),
         "version": attr.string(mandatory = True),
-        "sha256s": attr.string_dict(mandatory = True),
+        "sha256": attr.string(mandatory = True),
+        "_toolchain_bzl": attr.label(default = Label("//bazel/rules:binary_toolchain.bzl")),
     },
 )
 
@@ -101,11 +89,13 @@ def _golangci_ext_impl(mctx):
     if not sha256s:
         sha256s = _fetch_checksums(mctx, version)
 
-    _golangci_repo(
-        name = "golangci_lint",
-        version = version,
-        sha256s = sha256s,
-    )
+    for key in _PLATFORM_SPECS:
+        _golangci_repo(
+            name = "golangci_lint_" + key,
+            platform = key,
+            version = version,
+            sha256 = sha256s[key],
+        )
     return mctx.extension_metadata(
         reproducible = True,
         facts = {version: sha256s},

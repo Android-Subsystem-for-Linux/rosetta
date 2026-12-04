@@ -99,7 +99,9 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
             throw GradleException("BazelBundleTask requires at least one Bazel target")
         }
 
-        val buildArgs = mutableListOf(bazel, "build")
+        // Materialize top-level bundle outputs locally even if .bazelrc.user enables
+        // --remote_download_minimal for RBE builds/tests.
+        val buildArgs = mutableListOf(bazel, "build", "--remote_download_toplevel")
         bazelConfig.orNull?.takeIf { it.isNotBlank() }?.let { buildArgs.add("--config=$it") }
         buildArgs.addAll(targetList)
 

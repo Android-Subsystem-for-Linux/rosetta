@@ -30,7 +30,7 @@
   - `@quickjs_ng`（含 `libc`，构建定义见 `bazel/overlays/quickjs-ng.BUILD.bazel`）：同源提供宿主 `qjsc` 与目标 `libqjs.a`，保证字节码版本完全一致；
   - `@nghttp2`：不为已有成熟库的能力手写替代实现。
 - 其余通用能力优先复用 npm 生态：`@protobuf-ts/runtime`、`@protobufjs/utf8`、`@noble/hashes`（SHA-256/HMAC）、`eventemitter3`、`path-browserify`、`parse-duration`。
-- Protobuf schema 单源来自 `contracts/proto/`；Bazel 在输出树中用 `@rules_buf_toolchains//:buf` + `protoc-gen-ts`（配置见 `host/devtools/buf.gen.yaml`）同时从 `contracts/proto/` 与 `3rdparty/gvisor` 的 `SandboxOptions` 生成 TypeScript 消息类。业务层直接使用强类型生成类，不落盘源码树，仓库没有 `.pb.cc` 生成物。
+- Protobuf schema 单源来自 `contracts/proto/`；Bazel 在输出树中用 `//bazel/toolchains/buf` + `protoc-gen-ts`（配置见 `host/devtools/buf.gen.yaml`）同时从 `contracts/proto/` 与 `3rdparty/gvisor` 的 `SandboxOptions` 生成 TypeScript 消息类。业务层直接使用强类型生成类，不落盘源码树，仓库没有 `.pb.cc` 生成物。
 - `RunscEdge.Attach` 是 h2c 上的 gRPC 双向流：`native/h2.cpp` 只做 nghttp2 绑定，分帧、鉴权、状态机与重连在 `ts/grpc.ts`、`ts/session.ts`；会话结束先由 `stream.finish(status)` 刷出 trailers 再触发会话释放与服务端优雅关闭。`adb reverse` 与 `adb forward` 均由 `finally` 统一清理。
 
 ## 质量与测试
