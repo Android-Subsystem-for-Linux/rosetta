@@ -5,7 +5,6 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.core.runsc.RunscEdgeProto
 import com.github.rosetta.proto.hosted.Features
 import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.IExecSessionListener

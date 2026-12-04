@@ -6,7 +6,7 @@
 
 | 设备、源码、产物 | 方法 |
 | --- | --- |
-| 22101317C（`sunstone`），Android 14，Qualcomm Adreno 619，系统 GLES 3.2。`app-debug.apk`（debuggable，含 `displaysys` 与 Linux ARM64 客体图形包），`gfxstream` `5c921810` 原版只读，`MobileGlues` `97558a69` | ARM64 多核容器（`dev.rosetta.display=true`、`dev.rosetta.audio=true`），未修改 Ubuntu 24.04 `labwc 0.7.1` + `swaybg` + `waybar` + `mako` + `foot` + `thunar` 运行中执行 1280×720 窗口化 `glmark2-es2-wayland` 与 `glmark2-wayland`（`--visual-config=id=2 --swap-mode=immediate`，每场景 2.0 s）。下表前段为无附加 `SurfaceView` 的纯 GPU 提交与零拷贝路径绝对成本；附加 `DisplayActivity` 实机上屏（`1080×2400 @ 120 Hz` `SurfaceView` + `AChoreographer` VSYNC + 宿主 `CompositorGl` 同时合成 `swaybg`、`waybar`、`foot` 与 `640×480` 窗口化 `glmark2-wayland` `jellyfish` 15 s）实测 **217 FPS / 4.617 ms/帧**（3D/2D 像素完整上屏、零整屏读回、关闭重开 `DisplayActivity` 无死锁且 `wl-copy` 实时回写 Android 系统剪贴板）。 |
+| 22101317C（`sunstone`），Android 14，Qualcomm Adreno 619，系统 GLES 3.2。`app-debug.apk`（debuggable，含 `:sys:display` 与 Linux ARM64 客体图形包），`gfxstream` `5c921810` 原版只读，`MobileGlues` `97558a69` | ARM64 多核容器（`dev.rosetta.display=true`、`dev.rosetta.audio=true`），未修改 Ubuntu 24.04 `labwc 0.7.1` + `swaybg` + `waybar` + `mako` + `foot` + `thunar` 运行中执行 1280×720 窗口化 `glmark2-es2-wayland` 与 `glmark2-wayland`（`--visual-config=id=2 --swap-mode=immediate`，每场景 2.0 s）。下表前段为无附加 `SurfaceView` 的纯 GPU 提交与零拷贝路径绝对成本；附加 `DisplayActivity` 实机上屏（`1080×2400 @ 120 Hz` `SurfaceView` + `AChoreographer` VSYNC + 宿主 `CompositorGl` 同时合成 `swaybg`、`waybar`、`foot` 与 `640×480` 窗口化 `glmark2-wayland` `jellyfish` 15 s）实测 **217 FPS / 4.617 ms/帧**（3D/2D 像素完整上屏、零整屏读回、关闭重开 `DisplayActivity` 无死锁且 `wl-copy` 实时回写 Android 系统剪贴板）。 |
 
 | 1280×720 窗口化场景 | `glmark2-es2-wayland` FPS / 帧时 | `glmark2-wayland`（MobileGlues GL 4.0）FPS / 帧时 |
 | --- | ---: | ---: |

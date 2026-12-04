@@ -5,8 +5,8 @@ import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.proto.hosted.ExecutorReady
-import com.github.rosetta.shim.Executor
 import com.github.rosetta.sys.core.parcel.Envelope
+import com.github.rosetta.sys.core.shim.Executor
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment

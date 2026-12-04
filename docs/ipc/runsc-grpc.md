@@ -215,7 +215,7 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 |---|---|
 | `:devtools` 接入层 | Provider/manifest（`:devtools` 进程）、`SupervisorConnector`、会话/命令/stdio 类型与 grpc-okhttp 依赖；只经公开 AIDL 使用 `:worker:runtime` 与 `:sys:core` |
 | `:worker:runtime` / `:sys:core` 管理层 | `ISupervisor` 与 `ISentry`；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
-| `proto` / `core/api` / `devtools` 生成代码 | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio；Provider 引导直接使用 Bundle 键值 |
+| `proto` / `devtools` 生成代码 | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio（Java 包 `com.github.rosetta.devtools`）；Provider 引导直接使用 Bundle 键值 |
 | `devtools/`（宿主 CLI · QuickJS + TypeScript Fat APE） | 设备运行时命令、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |
 

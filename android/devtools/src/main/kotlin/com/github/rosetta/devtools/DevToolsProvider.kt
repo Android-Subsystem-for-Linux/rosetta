@@ -9,7 +9,6 @@ import android.os.Binder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
-import com.github.rosetta.core.runsc.RunscEdgeProto
 import com.github.rosetta.worker.IOUtils
 import io.grpc.Status
 import java.io.ByteArrayInputStream
