@@ -1,24 +1,59 @@
 """Bzlmod extension to fetch SHA-256 verified Debian `.deb` sysroots and runtime payloads."""
 
+_DATA_TAR_FORMATS = (
+    ("data.tar.xz", "xz"),
+    ("data.tar.zst", "zst"),
+    ("data.tar.gz", "gz"),
+    ("data.tar.bz2", "bz2"),
+    ("data.tar", ""),
+)
+
+def _extract_deb_data_tar(rctx, filename, url, sha256):
+    # Unpack `.deb` (`ar`) and decompress `data.tar.*` via Bazel's built-in JVM extractors so
+    # repository fetching never depends on host `ar`/`xz` or Python's optional `_lzma` extension.
+    ar_dir = "_debs/" + filename
+    rctx.download_and_extract(
+        url = url,
+        sha256 = sha256,
+        output = ar_dir,
+        type = "deb",
+    )
+    ar_root = rctx.path(ar_dir)
+    for member_name, comp_type in _DATA_TAR_FORMATS:
+        payload = ar_root.get_child(member_name)
+        if not payload.exists:
+            continue
+        if not comp_type:
+            return str(payload)
+        tar_dir = "_tars/" + filename
+        rctx.extract(
+            archive = payload,
+            output = tar_dir,
+            type = comp_type,
+        )
+        entries = rctx.path(tar_dir).readdir()
+        if len(entries) != 1:
+            fail("{}: expected single decompressed tar in {}, got {}".format(filename, tar_dir, entries))
+        return str(entries[0])
+    fail("{}: missing supported data.tar* payload in .deb archive".format(filename))
+
 def _deb_repo_impl(rctx):
     python = rctx.which("python3") or rctx.which("python")
     if not python:
         fail("python3 is required to extract pinned Debian .deb archives")
 
-    deb_paths = {}
+    deb_tars = {}
     for filename, url in rctx.attr.urls.items():
-        sha256 = rctx.attr.sha256s[filename]
-        dl_path = "_debs/" + filename
-        rctx.download(
-            url = url,
-            output = dl_path,
-            sha256 = sha256,
+        deb_tars[filename] = _extract_deb_data_tar(
+            rctx,
+            filename,
+            url,
+            rctx.attr.sha256s[filename],
         )
-        deb_paths[filename] = str(rctx.path(dl_path))
 
     spec = {
         "mode": rctx.attr.mode,
-        "debs": deb_paths,
+        "tars": deb_tars,
         "out_dir": str(rctx.path(rctx.attr.out_subdir)),
         "members": dict(rctx.attr.members),
         "executable_prefixes": list(rctx.attr.executable_prefixes),
@@ -34,6 +69,7 @@ def _deb_repo_impl(rctx):
         fail("deb_sysroot unpack failed for @{}:\n{}\n{}".format(rctx.name, res.stdout, res.stderr))
 
     rctx.delete("_debs")
+    rctx.delete("_tars")
     rctx.delete("_unpack_spec.json")
     if rctx.attr.mode == "sysroot":
         rctx.file("sysroot/.deb_sysroot", "deb-sysroot\n", executable = False)

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Extracts Debian `.deb` packages without requiring host `dpkg-deb` or `ar`.
+"""Stages uncompressed Debian `data.tar` payloads into Bazel external repositories.
+
+`.deb` (`ar`) extraction and `.xz`/`.zst`/`.gz`/`.bz2` decompression happen natively in
+`deb_sysroot.bzl` via Bazel's built-in extractors, so this script only reads plain tar streams
+and does not require optional Python compression extensions such as `_lzma`.
 
 Supports two modes:
 - `sysroot`: builds a usrmerged cross-compilation sysroot with relative symlinks.
@@ -7,38 +11,10 @@ Supports two modes:
 """
 
 import hashlib
-import io
 import json
 import os
-import stat
 import sys
 import tarfile
-
-
-def read_deb_data_tar(deb_path):
-    """Yields (member_name, raw_bytes) for the data.tar* entry inside an ar `.deb` archive."""
-    with open(deb_path, "rb") as f:
-        magic = f.read(8)
-        if magic != b"!<arch>\n":
-            raise RuntimeError(f"{deb_path}: invalid ar archive magic {magic!r}")
-        while True:
-            header = f.read(60)
-            if not header:
-                break
-            if len(header) < 60:
-                raise RuntimeError(f"{deb_path}: truncated ar header")
-            name = header[:16].decode("ascii").strip().rstrip("/")
-            size = int(header[48:58].decode("ascii").strip())
-            if name in ("data.tar.xz", "data.tar.gz", "data.tar"):
-                data = f.read(size)
-                return name, data
-            f.seek(size + (size & 1), os.SEEK_CUR)
-    raise RuntimeError(f"{deb_path}: missing supported data.tar payload")
-
-
-def open_tar(name, data):
-    mode = "r:xz" if name.endswith(".xz") else ("r:gz" if name.endswith(".gz") else "r:")
-    return tarfile.open(fileobj=io.BytesIO(data), mode=mode)
 
 
 def normalize_usrmerge(raw):
@@ -71,7 +47,7 @@ def resolve_within(root, rel, pkg):
     return resolved
 
 
-def extract_sysroot(debs, out_dir, extra_symlinks=None):
+def extract_sysroot(tars, out_dir, extra_symlinks=None):
     root = os.path.realpath(out_dir)
     for d in ("usr/lib", "usr/lib64", "usr/include", "usr/bin", "usr/sbin"):
         os.makedirs(os.path.join(root, d), exist_ok=True)
@@ -81,9 +57,8 @@ def extract_sysroot(debs, out_dir, extra_symlinks=None):
             os.unlink(link_path)
         os.symlink(f"usr/{top}", link_path)
 
-    for deb_name, deb_path in sorted(debs.items()):
-        tar_name, raw = read_deb_data_tar(deb_path)
-        with open_tar(tar_name, raw) as tf:
+    for deb_name, tar_path in sorted(tars.items()):
+        with tarfile.open(tar_path, "r:") as tf:
             for member in tf.getmembers():
                 rel = normalize_usrmerge(member.name)
                 if not rel or not should_extract_sysroot(rel):
@@ -129,17 +104,16 @@ def extract_sysroot(debs, out_dir, extra_symlinks=None):
         os.symlink(target_rel, link_path)
 
 
-def extract_members(debs, members_map, out_dir, executable_prefixes, write_sha256sums):
+def extract_members(tars, members_map, out_dir, executable_prefixes, write_sha256sums):
     root = os.path.realpath(out_dir)
     os.makedirs(root, exist_ok=True)
     written = []
-    for deb_name, deb_path in sorted(debs.items()):
+    for deb_name, tar_path in sorted(tars.items()):
         prefix = deb_name + "!"
         wanted = {k[len(prefix):]: v for k, v in members_map.items() if k.startswith(prefix)}
         if not wanted:
             continue
-        tar_name, raw = read_deb_data_tar(deb_path)
-        with open_tar(tar_name, raw) as tf:
+        with tarfile.open(tar_path, "r:") as tf:
             for member in tf.getmembers():
                 norm = member.name.lstrip("./")
                 dest_rel = wanted.pop(norm, None)
@@ -174,10 +148,10 @@ def main():
         spec = json.load(f)
     mode = spec["mode"]
     if mode == "sysroot":
-        extract_sysroot(spec["debs"], spec["out_dir"], spec.get("extra_symlinks"))
+        extract_sysroot(spec["tars"], spec["out_dir"], spec.get("extra_symlinks"))
     elif mode == "members":
         extract_members(
-            spec["debs"],
+            spec["tars"],
             spec["members"],
             spec["out_dir"],
             spec.get("executable_prefixes", []),
