@@ -40,5 +40,20 @@ build:cosmo_x64 --compilation_mode=opt
 build:cosmo_arm64 --platforms=//bazel/platforms:cosmo_arm64
 build:cosmo_arm64 --compilation_mode=opt
 
+# BuildBuddy 远端缓存与 BES UI（跨平台可用，显式传 --config=buildbuddy 时生效）
+build:buildbuddy --bes_results_url=https://app.buildbuddy.io/invocation/
+build:buildbuddy --bes_backend=grpcs://remote.buildbuddy.io
+build:buildbuddy --remote_cache=grpcs://remote.buildbuddy.io
+build:buildbuddy --remote_cache_compression
+build:buildbuddy --remote_timeout=3600
+
+# BuildBuddy RBE（Ubuntu 24.04 x86_64 远端执行，CI 在配置 BUILDBUDDY_API_KEY 后启用）
+build:rbe --config=buildbuddy
+build:rbe --remote_executor=grpcs://remote.buildbuddy.io
+build:rbe --jobs=80
+build:rbe --host_platform=//bazel/platforms:rbe_linux_x86_64
+build:rbe --extra_execution_platforms=//bazel/platforms:rbe_linux_x86_64
+build:rbe --platforms=//bazel/platforms:rbe_linux_x86_64
+
 # Optional developer-local overrides (disk cache, remote cache, etc.)
 try-import %workspace%/.bazelrc.user

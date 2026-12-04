@@ -1,0 +1,89 @@
+load("@rules_cc//cc:defs.bzl", "cc_toolchain")
+load("@rules_python//python:py_runtime.bzl", "py_runtime")
+load("@rules_python//python:py_runtime_pair.bzl", "py_runtime_pair")
+load(":gcc_cc_toolchain_config.bzl", "rbe_gcc_cc_toolchain_config")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "empty",
+    srcs = [],
+)
+
+# Python 3.12 runtime inside gcr.io/flame-public/rbe-ubuntu24-04:latest
+py_runtime(
+    name = "rbe_py3_runtime",
+    implementation_name = "cpython",
+    interpreter_path = "/usr/bin/python3",
+    interpreter_version_info = {
+        "major": "3",
+        "minor": "12",
+        "micro": "3",
+    },
+    pyc_tag = "cpython-312",
+    python_version = "PY3",
+)
+
+py_runtime_pair(
+    name = "rbe_python_runtimes",
+    py2_runtime = None,
+    py3_runtime = ":rbe_py3_runtime",
+)
+
+toolchain(
+    name = "toolchain_python",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "//bazel/platforms:rbe",
+    ],
+    toolchain = ":rbe_python_runtimes",
+    toolchain_type = "@rules_python//python:toolchain_type",
+)
+
+toolchain(
+    name = "toolchain_python_builtin",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "//bazel/platforms:rbe",
+    ],
+    toolchain = ":rbe_python_runtimes",
+    toolchain_type = "@bazel_tools//tools/python:toolchain_type",
+)
+
+# GCC 13 host/exec C/C++ toolchain inside gcr.io/flame-public/rbe-ubuntu24-04:latest
+rbe_gcc_cc_toolchain_config(
+    name = "rbe_linux_x86_64_gcc_config",
+)
+
+cc_toolchain(
+    name = "cc_toolchain_linux_x86_64",
+    all_files = ":empty",
+    ar_files = ":empty",
+    as_files = ":empty",
+    compiler_files = ":empty",
+    dwp_files = ":empty",
+    linker_files = ":empty",
+    objcopy_files = ":empty",
+    strip_files = ":empty",
+    supports_param_files = True,
+    toolchain_config = ":rbe_linux_x86_64_gcc_config",
+    toolchain_identifier = "rbe-ubuntu24-04-gcc13",
+)
+
+toolchain(
+    name = "toolchain_cc_linux_x86_64",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "//bazel/platforms:rbe",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "//bazel/platforms:host",
+    ],
+    toolchain = ":cc_toolchain_linux_x86_64",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+)

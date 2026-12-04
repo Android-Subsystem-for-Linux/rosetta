@@ -46,7 +46,7 @@ exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
             ctx.file._script,
             ctx.file._clang_format,
             go_sdk.go,
-        ] + go_sdk.tools.to_list(),
+        ] + go_sdk.tools.to_list() + ctx.files._llvm_runtime_libs,
     ).merge(ctx.attr._rustfmt[DefaultInfo].default_runfiles)
 
     return [DefaultInfo(
@@ -66,6 +66,9 @@ workspace_formatter = rule(
         "_clang_format": attr.label(
             default = Label("@rosetta_ndk_tools//:clang_format"),
             allow_single_file = True,
+        ),
+        "_llvm_runtime_libs": attr.label(
+            default = Label("@rosetta_ndk_tools//:llvm_runtime_libs"),
         ),
     },
     executable = True,

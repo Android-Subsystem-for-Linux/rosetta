@@ -123,6 +123,15 @@ def _ndk_tools_repo_impl(rctx):
     exe = ".exe" if is_windows else ""
     is_mac = rctx.os.name.startswith("mac")
 
+    if is_windows:
+        host_exec_compat = '["@platforms//os:windows"]'
+    elif is_mac:
+        host_exec_compat = '["@platforms//os:macos"]'
+    else:
+        arch_lower = rctx.os.arch.lower()
+        cpu_constraint = "@platforms//cpu:aarch64" if arch_lower in ("aarch64", "arm64") else "@platforms//cpu:x86_64"
+        host_exec_compat = '["@platforms//os:linux", "{}"]'.format(cpu_constraint)
+
     libclang_rel = None
     if is_windows:
         libclang_rel = "prebuilt/bin/libclang.dll"
@@ -172,6 +181,158 @@ load("{config_bzl}", "ndk_llvm_cc_toolchain_config")
 
 package(default_visibility = ["//visibility:public"])
 
+_LLVM_RUNTIME_LIB_EXCLUDES = [
+    "prebuilt/lib/clang/**",
+    "prebuilt/lib/libear/**",
+    "prebuilt/lib/libscanbuild/**",
+    "prebuilt/lib/python3/**",
+    "prebuilt/lib/python3.*/**",
+    "prebuilt/lib/liblldb*",
+    "prebuilt/lib/libclang*",
+    "prebuilt/lib/libClangd*",
+    "prebuilt/lib/libpython*",
+    "prebuilt/lib/LLVMPolly*",
+    "prebuilt/lib/libsimpleperf*",
+    "prebuilt/lib64/clang/**",
+    "prebuilt/lib64/libear/**",
+    "prebuilt/lib64/libscanbuild/**",
+    "prebuilt/lib64/python3/**",
+    "prebuilt/lib64/python3.*/**",
+    "prebuilt/lib64/liblldb*",
+    "prebuilt/lib64/libclang*",
+    "prebuilt/lib64/libClangd*",
+    "prebuilt/lib64/libpython*",
+    "prebuilt/lib64/LLVMPolly*",
+    "prebuilt/lib64/libsimpleperf*",
+]
+
+_UNUSED_SYSROOT_EXCLUDES = [
+    "prebuilt/sysroot/usr/lib/arm-linux-androideabi/**",
+    "prebuilt/sysroot/usr/lib/i686-linux-android/**",
+    "prebuilt/sysroot/usr/lib/x86_64-linux-android/**",
+    "prebuilt/sysroot/usr/lib/riscv64-linux-android/**",
+] + [
+    "prebuilt/sysroot/usr/lib/aarch64-linux-android/" + str(api) + "/**"
+    for api in range(21, 40)
+    if api != 26
+]
+
+_UNUSED_LLVM_TOOL_EXCLUDES = [
+    "prebuilt/python3/**",
+    "prebuilt/sysroot/**",
+    "prebuilt/bin/clang-check*",
+    "prebuilt/bin/clang-tidy*",
+    "prebuilt/bin/clangd*",
+    "prebuilt/bin/clang-scan-deps*",
+    "prebuilt/bin/clang-cl*",
+    "prebuilt/bin/git-clang-format*",
+    "prebuilt/bin/llvm-bolt*",
+    "prebuilt/bin/perf2bolt*",
+    "prebuilt/bin/merge-fdata*",
+    "prebuilt/bin/dsymutil*",
+    "prebuilt/bin/llvm-dwp*",
+    "prebuilt/bin/llvm-dwarfdump*",
+    "prebuilt/bin/llvm-cfi-verify*",
+    "prebuilt/bin/sancov*",
+    "prebuilt/bin/sanstats*",
+    "prebuilt/bin/llvm-ml*",
+    "prebuilt/bin/llvm-lipo*",
+    "prebuilt/bin/llvm-profdata*",
+    "prebuilt/bin/llvm-cov*",
+    "prebuilt/bin/llvm-cxxfilt*",
+    "prebuilt/bin/llvm-dis*",
+    "prebuilt/bin/llvm-as*",
+    "prebuilt/bin/llvm-ifs*",
+    "prebuilt/bin/llvm-link*",
+    "prebuilt/bin/llvm-mca*",
+    "prebuilt/bin/llvm-modextract*",
+    "prebuilt/bin/llvm-rc*",
+    "prebuilt/bin/llvm-lib*",
+    "prebuilt/bin/llvm-dlltool*",
+    "prebuilt/bin/llvm-size*",
+    "prebuilt/bin/llvm-strings*",
+    "prebuilt/bin/llvm-symbolizer*",
+    "prebuilt/bin/llvm-windres*",
+    "prebuilt/bin/llvm-addr2line*",
+    "prebuilt/bin/llvm-config*",
+    "prebuilt/bin/lldb*",
+    "prebuilt/bin/wasm-ld*",
+    "prebuilt/bin/ld64.lld*",
+    "prebuilt/bin/lld-link*",
+    "prebuilt/bin/yasm*",
+    "prebuilt/bin/scan-build*",
+    "prebuilt/bin/scan-view*",
+    "prebuilt/bin/*-linux-android*-clang*",
+    "prebuilt/bin/*-linux-androideabi*-clang*",
+    "prebuilt/lib/libear/**",
+    "prebuilt/lib/libscanbuild/**",
+    "prebuilt/lib/python3/**",
+    "prebuilt/lib/python3.*/**",
+    "prebuilt/lib/liblldb*",
+    "prebuilt/lib/libclang*",
+    "prebuilt/lib/libClangd*",
+    "prebuilt/lib/libpython*",
+    "prebuilt/lib/LLVMPolly*",
+    "prebuilt/lib/libsimpleperf*",
+    "prebuilt/lib64/libear/**",
+    "prebuilt/lib64/libscanbuild/**",
+    "prebuilt/lib64/python3/**",
+    "prebuilt/lib64/python3.*/**",
+    "prebuilt/lib64/liblldb*",
+    "prebuilt/lib64/libclang*",
+    "prebuilt/lib64/libClangd*",
+    "prebuilt/lib64/libpython*",
+    "prebuilt/lib64/LLVMPolly*",
+    "prebuilt/lib64/libsimpleperf*",
+    "prebuilt/lib/clang/*/lib/linux/arm/**",
+    "prebuilt/lib/clang/*/lib/linux/i386/**",
+    "prebuilt/lib/clang/*/lib/linux/riscv64/**",
+    "prebuilt/lib/clang/*/lib/linux/*-arm-*",
+    "prebuilt/lib/clang/*/lib/linux/*-i686-*",
+    "prebuilt/lib/clang/*/lib/linux/*-riscv64-*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.asan*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.tsan*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.hwasan*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.lsan*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.ubsan*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.fuzzer*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.profile*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.xray*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.orc*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.scudo*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.cfi*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.stats*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.safestack*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.dd*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.memprof*",
+    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.ctx_profile*",
+    "prebuilt/lib/clang/*/lib/linux/**/lldb-server*",
+    "prebuilt/lib/clang/*/lib/linux/**/libFuzzer*",
+    "prebuilt/lib/clang/*/lib/linux/**/libomp*",
+    "prebuilt/lib64/clang/*/lib/linux/arm/**",
+    "prebuilt/lib64/clang/*/lib/linux/i386/**",
+    "prebuilt/lib64/clang/*/lib/linux/riscv64/**",
+    "prebuilt/lib64/clang/*/lib/linux/*-arm-*",
+    "prebuilt/lib64/clang/*/lib/linux/*-i686-*",
+    "prebuilt/lib64/clang/*/lib/linux/*-riscv64-*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.asan*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.tsan*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.hwasan*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.lsan*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.ubsan*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.fuzzer*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.profile*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.xray*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.orc*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.scudo*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.cfi*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.stats*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.safestack*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.dd*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.memprof*",
+    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.ctx_profile*",
+]
+
 # NDK LLVM tools & libclang
 filegroup(name = "clang", srcs = ["prebuilt/bin/clang{exe}"])
 filegroup(name = "clangxx", srcs = ["prebuilt/bin/clang++{exe}"])
@@ -184,12 +345,39 @@ filegroup(name = "llvm_strip", srcs = ["prebuilt/bin/llvm-strip{exe}"])
 filegroup(name = "clang_format", srcs = ["prebuilt/bin/clang-format{exe}"])
 filegroup(name = "lld", srcs = ["prebuilt/bin/ld.lld{exe}"])
 filegroup(name = "libclang_files", srcs = ["{libclang_rel}"])
-filegroup(name = "libclang_runtime_files", srcs = glob(["prebuilt/lib/**"], allow_empty = True) + glob(["prebuilt/lib64/**"], allow_empty = True))
+filegroup(
+    name = "llvm_runtime_libs",
+    srcs = glob(
+        ["prebuilt/lib/**", "prebuilt/lib64/**"],
+        exclude = _LLVM_RUNTIME_LIB_EXCLUDES,
+        allow_empty = True,
+    ),
+)
+filegroup(
+    name = "libclang_runtime_files",
+    srcs = [
+        ":libclang_files",
+        ":llvm_runtime_libs",
+    ] + glob(
+        ["prebuilt/lib/clang/*/include/**", "prebuilt/lib64/clang/*/include/**"],
+        allow_empty = True,
+    ),
+)
 filegroup(name = "android_api26_stubs", srcs = glob(["prebuilt/sysroot/usr/lib/aarch64-linux-android/26/*.so"]))
 filegroup(name = "android_api26_libc_stub", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/26/libc.so"])
 filegroup(name = "python3", srcs = ["{py_rel}"])
-filegroup(name = "all_llvm_files", srcs = glob(["prebuilt/**"], exclude = ["prebuilt/python3/**"]))
-filegroup(name = "sysroot_files", srcs = glob(["prebuilt/sysroot/**"]))
+filegroup(
+    name = "llvm_tool_files",
+    srcs = glob(["prebuilt/**"], exclude = _UNUSED_LLVM_TOOL_EXCLUDES),
+)
+filegroup(
+    name = "sysroot_files",
+    srcs = glob(["prebuilt/sysroot/**"], exclude = _UNUSED_SYSROOT_EXCLUDES),
+)
+filegroup(
+    name = "all_llvm_files",
+    srcs = [":llvm_tool_files", ":sysroot_files"],
+)
 filegroup(name = "empty", srcs = [])
 
 # Android SDK CMake / CTest / Ninja (single source shared by Meson builds & tools/device box64)
@@ -229,12 +417,14 @@ py_exec_tools_toolchain(
 
 toolchain(
     name = "toolchain_python",
+    exec_compatible_with = ["{local_constraint}"],
     toolchain = ":ndk_python_runtimes",
     toolchain_type = "@rules_python//python:toolchain_type",
 )
 
 toolchain(
     name = "toolchain_python_builtin",
+    exec_compatible_with = ["{local_constraint}"],
     toolchain = ":ndk_python_runtimes",
     toolchain_type = "@bazel_tools//tools/python:toolchain_type",
 )
@@ -269,6 +459,7 @@ cc_toolchain(
 
 toolchain(
     name = "toolchain_android_arm64_api26",
+    exec_compatible_with = {host_exec_compat},
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
@@ -281,7 +472,7 @@ toolchain(
 # 2. Linux ARM64 Guest glibc 2.37 + libc++ 18 headers (no implicit -lc++)
 filegroup(
     name = "linux_arm64_guest_files",
-    srcs = [":all_llvm_files", "{winsys_sysroot}"],
+    srcs = [":llvm_tool_files", "{winsys_sysroot}"],
 )
 
 ndk_llvm_cc_toolchain_config(
@@ -308,6 +499,7 @@ cc_toolchain(
 
 toolchain(
     name = "toolchain_linux_arm64_guest",
+    exec_compatible_with = {host_exec_compat},
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -320,7 +512,7 @@ toolchain(
 # 3. Linux ARM64 static musl (replaces Zig)
 filegroup(
     name = "linux_arm64_musl_files",
-    srcs = [":all_llvm_files", "{musl_sysroot}"],
+    srcs = [":llvm_tool_files", "{musl_sysroot}"],
 )
 
 ndk_llvm_cc_toolchain_config(
@@ -347,6 +539,7 @@ cc_toolchain(
 
 toolchain(
     name = "toolchain_linux_arm64_musl",
+    exec_compatible_with = {host_exec_compat},
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -359,7 +552,7 @@ toolchain(
 # 4. Linux x86_64 glibc 2.44 (upgraded x64 benchmarks & tests; replaces Zig)
 filegroup(
     name = "x86_64_linux_gnu_files",
-    srcs = [":all_llvm_files", "{x86_64_sysroot}"],
+    srcs = [":llvm_tool_files", "{x86_64_sysroot}"],
 )
 
 ndk_llvm_cc_toolchain_config(
@@ -386,6 +579,7 @@ cc_toolchain(
 
 toolchain(
     name = "toolchain_x86_64_linux_gnu",
+    exec_compatible_with = {host_exec_compat},
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
@@ -403,6 +597,7 @@ toolchain(
             py_minor = py_minor,
             py_micro = py_micro,
             is_windows_bzl = "True" if is_windows else "False",
+            host_exec_compat = host_exec_compat,
             prebuilt_abs = str(prebuilt).replace("\\", "/"),
             config_bzl = str(rctx.attr._config_bzl),
             winsys_sysroot = str(rctx.attr._winsys_sysroot),
@@ -411,6 +606,7 @@ toolchain(
             bionic_constraint = str(rctx.attr._bionic_constraint),
             gnu_constraint = str(rctx.attr._gnu_constraint),
             musl_constraint = str(rctx.attr._musl_constraint),
+            local_constraint = str(rctx.attr._local_constraint),
         ),
         executable = False,
     )
@@ -426,6 +622,7 @@ _ndk_tools_repo = repository_rule(
         "_bionic_constraint": attr.label(default = Label("//bazel/platforms:bionic")),
         "_gnu_constraint": attr.label(default = Label("//bazel/platforms:gnu")),
         "_musl_constraint": attr.label(default = Label("//bazel/platforms:musl")),
+        "_local_constraint": attr.label(default = Label("//bazel/platforms:local")),
     },
     environ = [
         "ANDROID_NDK_HOME",

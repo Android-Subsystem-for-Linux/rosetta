@@ -39,6 +39,24 @@ common --remote_cache=http://127.0.0.1:9090
 common --remote_upload_local_results=true
 ```
 
+### BuildBuddy 远端缓存与 RBE
+
+[.bazelrc](../../.bazelrc) 提供两组按需启用的 BuildBuddy 配置；本地默认构建（含 Android Studio 一键编译）使用 `//bazel/platforms:local` 约束，不经由 RBE，无需配置任何密钥：
+
+| 配置 | 用途 | 说明 |
+|---|---|---|
+| `--config=buildbuddy` | 远端缓存 + BES 网页面板 | 跨平台可用（macOS / Linux / Windows），本地执行动作并启用压缩远端缓存与 `https://app.buildbuddy.io/invocation/` 链接 |
+| `--config=rbe` | BuildBuddy 远端执行（Ubuntu 24.04 x86_64） | 继承 `--config=buildbuddy`，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64` 与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链在 `gcr.io/flame-public/rbe-ubuntu24-04:latest` 中以 `--jobs=80` 远端执行（Linux x86_64 宿主与 CI 可直接复用瘦身后的 NDK 交叉工具链） |
+
+- **在 GitHub Actions 启用 RBE**：在仓库 **Settings → Secrets and variables → Actions** 中添加名为 `BUILDBUDDY_API_KEY` 的 Repository secret；详见[质量检查 — CI 流程](quality.md#ci-流程)。
+- **在本地按需启用 BuildBuddy 远端缓存 / BES**：在被忽略的 `.bazelrc.user` 中写入：
+
+```text
+build --config=buildbuddy
+build --remote_header=x-buildbuddy-api-key=<你的 API Key>
+build --bes_header=x-buildbuddy-api-key=<你的 API Key>
+```
+
 获取源码时带上子模块：
 
 ```sh

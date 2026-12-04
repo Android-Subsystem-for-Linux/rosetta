@@ -212,6 +212,9 @@ use_repo(
 rosetta_ndk = use_extension("//bazel/toolchains/ndk:extensions.bzl", "rosetta_ndk")
 use_repo(rosetta_ndk, "rosetta_ndk_tools")
 register_toolchains(
+    "//bazel/toolchains/rbe:toolchain_cc_linux_x86_64",
+    "//bazel/toolchains/rbe:toolchain_python",
+    "//bazel/toolchains/rbe:toolchain_python_builtin",
     "@rosetta_ndk_tools//:toolchain_android_arm64_api26",
     "@rosetta_ndk_tools//:toolchain_linux_arm64_guest",
     "@rosetta_ndk_tools//:toolchain_linux_arm64_musl",

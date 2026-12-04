@@ -277,5 +277,6 @@ sh_test(
     data = [
         "//:.clang-format",
         "@rosetta_ndk_tools//:clang_format",
+        "@rosetta_ndk_tools//:llvm_runtime_libs",
     ] + _NATIVE_FORMAT_SRCS,
 )

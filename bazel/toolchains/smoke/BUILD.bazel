@@ -9,6 +9,10 @@ package(default_visibility = ["//visibility:public"])
 py_test(
     name = "smoke_py",
     srcs = ["smoke.py"],
+    env = select({
+        "//bazel/platforms:is_rbe": {"EXPECTED_PYTHON_ENV": "rbe"},
+        "//conditions:default": {"EXPECTED_PYTHON_ENV": "ndk"},
+    }),
     main = "smoke.py",
 )
 

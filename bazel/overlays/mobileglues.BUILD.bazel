@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -25,34 +26,42 @@ _MACOS_MIN_FLAGS = select({
     "//conditions:default": [],
 })
 
+py_binary(
+    name = "glslang_build_info_tool",
+    srcs = ["MobileGlues-cpp/3rdparty/glslang/build_info.py"],
+    main = "MobileGlues-cpp/3rdparty/glslang/build_info.py",
+)
+
 genrule(
     name = "glslang_build_info_h",
     srcs = [
         "MobileGlues-cpp/3rdparty/glslang/CHANGES.md",
         "MobileGlues-cpp/3rdparty/glslang/build_info.h.tmpl",
-        "MobileGlues-cpp/3rdparty/glslang/build_info.py",
     ],
     outs = ["MobileGlues-cpp/3rdparty/glslang/generated/include/glslang/build_info.h"],
-    cmd = "$(execpath @rosetta_ndk_tools//:python3) " +
-          "$(execpath MobileGlues-cpp/3rdparty/glslang/build_info.py) " +
+    cmd = "$(execpath :glslang_build_info_tool) " +
           "$$(dirname $(execpath MobileGlues-cpp/3rdparty/glslang/CHANGES.md)) " +
           "-i $(execpath MobileGlues-cpp/3rdparty/glslang/build_info.h.tmpl) " +
           "-o $@",
-    tools = ["@rosetta_ndk_tools//:python3"],
+    tools = [":glslang_build_info_tool"],
+)
+
+py_binary(
+    name = "glslang_gen_extension_headers_tool",
+    srcs = ["MobileGlues-cpp/3rdparty/glslang/gen_extension_headers.py"],
+    main = "MobileGlues-cpp/3rdparty/glslang/gen_extension_headers.py",
 )
 
 genrule(
     name = "glslang_intrinsic_header_h",
     srcs = [
-        "MobileGlues-cpp/3rdparty/glslang/gen_extension_headers.py",
         "MobileGlues-cpp/3rdparty/glslang/glslang/ExtensionHeaders/GL_EXT_shader_realtime_clock.glsl",
     ],
     outs = ["MobileGlues-cpp/3rdparty/glslang/generated/include/glslang/glsl_intrinsic_header.h"],
-    cmd = "$(execpath @rosetta_ndk_tools//:python3) " +
-          "$(execpath MobileGlues-cpp/3rdparty/glslang/gen_extension_headers.py) " +
+    cmd = "$(execpath :glslang_gen_extension_headers_tool) " +
           "-i $$(dirname $(execpath MobileGlues-cpp/3rdparty/glslang/glslang/ExtensionHeaders/GL_EXT_shader_realtime_clock.glsl)) " +
           "-o $@",
-    tools = ["@rosetta_ndk_tools//:python3"],
+    tools = [":glslang_gen_extension_headers_tool"],
 )
 
 cc_library(
