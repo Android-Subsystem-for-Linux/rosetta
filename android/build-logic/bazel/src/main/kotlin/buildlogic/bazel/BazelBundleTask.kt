@@ -2,6 +2,7 @@ package buildlogic.bazel
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Properties
@@ -11,6 +12,7 @@ import org.gradle.api.GradleException
 import org.gradle.api.Project
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.logging.Logger
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
@@ -101,7 +103,13 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
 
         // Materialize top-level bundle outputs locally even if .bazelrc.user enables
         // --remote_download_minimal for RBE builds/tests.
-        val buildArgs = mutableListOf(bazel, "build", "--remote_download_toplevel")
+        val buildArgs = mutableListOf(
+            bazel,
+            "build",
+            "--curses=no",
+            "--color=no",
+            "--remote_download_toplevel",
+        )
         bazelConfig.orNull?.takeIf { it.isNotBlank() }?.let { buildArgs.add("--config=$it") }
         buildArgs.addAll(targetList)
 
@@ -112,22 +120,44 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
             if (path.isNotEmpty()) put("PATH", path)
         }
 
-        execOps.exec {
-            workingDir = workspace
-            commandLine(buildArgs)
-            environment(env)
+        // Bazel writes all INFO/progress lines to stderr; route normal output to Gradle lifecycle
+        // so Android Studio only highlights actual ERROR/FATAL lines in red.
+        BazelLogStream(logger).use { logStream ->
+            execOps.exec {
+                workingDir = workspace
+                commandLine(buildArgs)
+                environment(env)
+                standardOutput = logStream
+                errorOutput = logStream
+            }
         }
 
         val cqueryOut = ByteArrayOutputStream()
-        val cqueryArgs = mutableListOf(bazel, "cquery", "--output=files")
+        val cqueryErr = ByteArrayOutputStream()
+        val cqueryArgs = mutableListOf(
+            bazel,
+            "cquery",
+            "--curses=no",
+            "--color=no",
+            "--output=files",
+        )
         bazelConfig.orNull?.takeIf { it.isNotBlank() }?.let { cqueryArgs.add("--config=$it") }
         cqueryArgs.add(targetList.joinToString(" + "))
 
-        execOps.exec {
+        val cqueryResult = execOps.exec {
             workingDir = workspace
             commandLine(cqueryArgs)
             environment(env)
             standardOutput = cqueryOut
+            errorOutput = cqueryErr
+            isIgnoreExitValue = true
+        }
+        if (cqueryResult.exitValue != 0) {
+            val stderrText = cqueryErr.toString(Charsets.UTF_8).trim()
+            if (stderrText.isNotEmpty()) logger.error(stderrText)
+            throw GradleException(
+                "Bazel cquery failed with exit code ${cqueryResult.exitValue}",
+            )
         }
 
         val outRoot = outputDirectory.get().asFile
@@ -237,6 +267,56 @@ abstract class BazelBundleTask @Inject constructor(private val execOps: ExecOper
         // Bazel outputs are 0555/0444; Gradle Sync/Copy downstream tasks require writable inputs.
         dest.setWritable(true, false)
         dest.setExecutable(src.canExecute(), false)
+    }
+
+    private class BazelLogStream(private val logger: Logger) : OutputStream() {
+        private val lineBuf = ByteArrayOutputStream()
+
+        @Synchronized
+        override fun write(b: Int) {
+            if (b == '\n'.code || b == '\r'.code) {
+                emitLine()
+            } else {
+                lineBuf.write(b)
+            }
+        }
+
+        @Synchronized
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            var start = off
+            val end = off + len
+            for (i in off until end) {
+                val ch = b[i].toInt()
+                if (ch == '\n'.code || ch == '\r'.code) {
+                    if (i > start) lineBuf.write(b, start, i - start)
+                    emitLine()
+                    start = i + 1
+                }
+            }
+            if (end > start) {
+                lineBuf.write(b, start, end - start)
+            }
+        }
+
+        @Synchronized
+        override fun close() {
+            emitLine()
+        }
+
+        private fun emitLine() {
+            if (lineBuf.size() == 0) return
+            val line = lineBuf.toString(Charsets.UTF_8)
+            lineBuf.reset()
+            when {
+                line.startsWith("ERROR:") ||
+                    line.startsWith("FATAL:") ||
+                    line.startsWith("FAILED:") -> logger.error(line)
+
+                line.startsWith("WARNING:") -> logger.warn(line)
+
+                else -> logger.lifecycle(line)
+            }
+        }
     }
 
     companion object {
