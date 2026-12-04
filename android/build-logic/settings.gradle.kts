@@ -15,3 +15,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "build-logic"
+include(":conventions")
+include(":bazel")
+include(":remote-cache")

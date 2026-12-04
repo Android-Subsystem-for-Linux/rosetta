@@ -1,4 +1,4 @@
-package buildlogic
+package buildlogic.bazel
 
 import java.io.File
 import java.nio.file.Files

@@ -1,5 +1,5 @@
-import buildlogic.GenerateSplashPortraits
-import buildlogic.GeneratedDirectory
+import buildlogic.conventions.GenerateSplashPortraits
+import buildlogic.conventions.GeneratedDirectory
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.variant.HostTestBuilder
 

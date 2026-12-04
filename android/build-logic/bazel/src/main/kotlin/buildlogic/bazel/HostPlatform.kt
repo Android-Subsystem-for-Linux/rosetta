@@ -1,4 +1,4 @@
-package buildlogic
+package buildlogic.bazel
 
 import org.gradle.api.GradleException
 

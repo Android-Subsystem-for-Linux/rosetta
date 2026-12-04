@@ -1,4 +1,4 @@
-import buildlogic.BazelBundleTask
+import buildlogic.bazel.BazelBundleTask
 
 plugins {
     base
@@ -115,6 +115,7 @@ tasks.register("qualityCheck") {
         ":devtools:lintDebug",
     )
     dependsOn(
+        gradle.includedBuild("build-logic").task(":remote-cache:test"),
         ":ksp:test",
         ":core:testDebugUnitTest",
         ":displaysys:testDebugUnitTest",

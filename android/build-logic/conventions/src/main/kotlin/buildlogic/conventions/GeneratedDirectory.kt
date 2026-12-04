@@ -1,4 +1,4 @@
-package buildlogic
+package buildlogic.conventions
 
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.OutputDirectory

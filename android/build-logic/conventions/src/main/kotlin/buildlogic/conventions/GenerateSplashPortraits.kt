@@ -1,4 +1,4 @@
-package buildlogic
+package buildlogic.conventions
 
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage

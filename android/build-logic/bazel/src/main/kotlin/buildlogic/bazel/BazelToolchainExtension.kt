@@ -1,4 +1,4 @@
-package buildlogic
+package buildlogic.bazel
 
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property

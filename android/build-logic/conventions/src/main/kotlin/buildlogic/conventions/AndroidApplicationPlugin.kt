@@ -1,4 +1,4 @@
-package buildlogic
+package buildlogic.conventions
 
 import com.android.build.api.dsl.ApplicationExtension
 import org.gradle.api.Plugin

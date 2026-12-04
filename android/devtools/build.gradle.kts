@@ -1,4 +1,4 @@
-import buildlogic.GeneratedDirectory
+import buildlogic.conventions.GeneratedDirectory
 
 plugins {
     id("build.android.library")

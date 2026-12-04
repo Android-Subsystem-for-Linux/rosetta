@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [质量检查](quality.md) · [第三方依赖](third-party.md) · [上游测试](../testing/upstream-tests.md) · [术语表](../guide/glossary.md)
 
-**本仓库采用 Bazel + Gradle 双核构建：仓库根的 Bazel（Bzlmod）构建全部跨平台原生与客体产物，聚合成单一交付物 `//bazel/bundle:android`；`android/` 下的薄 Gradle 壳消费该交付物完成 AGP、Kotlin/KSP、Room 与 APK 打包，并通过 `io.github.pplr.bazel-cache` 复用 Bazel 的 HTTP(S) 远程缓存。** 宿主命令行 `devtools` 由 Bazel 独立构建为跨平台 Fat APE，连接设备使用，不交叉编译为 Android 可执行文件。
+**本仓库采用 Bazel + Gradle 双核构建：仓库根的 Bazel（Bzlmod）构建全部跨平台原生与客体产物，聚合成单一交付物 `//bazel/bundle:android`；`android/` 下的薄 Gradle 壳消费该交付物完成 AGP、Kotlin/KSP、Room 与 APK 打包，并通过 `android/build-logic/` 内置的 `build.remote.cache` Settings 插件直连 BuildBuddy gRPC（REAPI v2）与 Bazel HTTP(S) 远程缓存。** 宿主命令行 `devtools` 由 Bazel 独立构建为跨平台 Fat APE，连接设备使用，不交叉编译为 Android 可执行文件。
 
 ## 环境
 
@@ -24,15 +24,16 @@ bazel.toolchain.mode=auto
 
 缺省时（`bazel.toolchain.mode=auto`），`build.bazel.toolchain` 跨平台按 `PATH`、常见安装目录（Homebrew、WinGet、Scoop、Chocolatey、`~/.local/bin` 等）与 Unix 登录 shell 查找 `bazelisk` 或与 `.bazelversion` 版本一致的 `bazel`；若本机没有合适版本，则通过 `android/settings.gradle.kts` 固定指向官方源（`https://github.com/bazelbuild/bazel/releases/download`）的 `bazelReleases` Ivy 仓库按需下载发行版与 `.sha256`、校验后落盘到 Gradle 本地缓存，并在调用 Bazel 时将 NDK 内置的 `python3` 注入 `PATH`。`bazel.toolchain.mode` 支持 `auto`（默认）、`local`（仅用本机，缺失报错）与 `download`（忽略本机，强制使用 Gradle 托管版本）。直接从终端运行 `bazel test //...` 时仍需本机 `PATH` 中可用的 `bazelisk` / `bazel`。
 
-### 共享 Bazel 远程缓存（Gradle `bazel-cache`）
+### 共享 Bazel 远程缓存（内置 `build.remote.cache`）
 
-`android/settings.gradle.kts` 集成了 `io.github.pplr.bazel-cache` 插件，让 Gradle 直接复用 Bazel 的 HTTP(S) 远程缓存：
+`android/settings.gradle.kts` 应用了 `android/build-logic/` 内置的进程内 Settings 插件 `build.remote.cache`，让 Gradle 直接与 Bazel 共用同一套远端缓存（同时支持 `grpcs://`/`grpc://` REAPI v2 直连 BuildBuddy 与 `https://`/`http://` 对接自建 `bazel-remote`）：
 
-1. 优先读取 `-Pbazel.remoteCache=<url>` 或环境变量 `BAZEL_REMOTE_CACHE`；
-2. 未显式指定时自动解析 `~/.bazelrc` 与仓库根 `.bazelrc.user` 中的 `common`/`build --remote_cache`（仅 HTTP/HTTPS）与 `--remote_upload_local_results`；
-3. 推送开关可通过 `-Pbazel.remoteCache.push=true|false` 或环境变量 `BAZEL_REMOTE_CACHE_PUSH` 显式覆盖。
+1. 优先读取 `-Pbazel.remoteCache=<url>` 或环境变量 `BAZEL_REMOTE_CACHE`（实例名可选 `-Pbazel.remoteCache.instanceName` / `BAZEL_REMOTE_INSTANCE_NAME`）；
+2. 未显式指定时按 `.bazelrc` → `~/.bazelrc` → 仓库根 `.bazelrc.user` 的顺序解析并展开 `build --config=<name>`（例如在 `.bazelrc.user` 启用 `build --config=rbe` 时，会自动激活 `grpcs://remote.buildbuddy.io` 与 `--remote_header` 鉴权头）；
+3. 推送开关可通过 `-Pbazel.remoteCache.push=true|false` 或环境变量 `BAZEL_REMOTE_CACHE_PUSH` 显式覆盖，否则遵循 `.bazelrc*` 中的 `--remote_upload_local_results`（默认 `true`）；
+4. 鉴权头（如 `x-buildbuddy-api-key`）仅在构建运行期由 `BuildCacheServiceFactory` 即时读取，不写入 Gradle Configuration Cache；未配置远端缓存时零网络请求，远端故障自动降级不阻断构建。
 
-本地开发者可在被忽略的 `.bazelrc.user` 中一次性配置：
+本地开发者若使用自建 HTTP 缓存，可在被忽略的 `.bazelrc.user` 中一次性配置：
 
 ```text
 common --remote_cache=http://127.0.0.1:9090
@@ -159,6 +160,7 @@ flowchart TB
 | `build.android.library` / `build.android.application` | 统一声明 SDK 级别、NDK、arm64、Java 17、Android Lint 警告即错误与 Kotlin 严格编译 |
 | `build.jvm` | 构建期 Kotlin 库（`:annotations`、`:ksp`），class 目标 Java 11 |
 | `build.bazel.toolchain` | 跨平台发现合适版本的 `bazelisk` / `bazel`，缺失时通过 `bazelReleases` Ivy 仓库按 `.bazelversion` 惰性下载并校验 `.sha256` |
+| `build.remote.cache` | Settings 级进程内远端构建缓存插件，按 `.bazelrc` / `~/.bazelrc` / `.bazelrc.user` 配置直连 BuildBuddy gRPC（REAPI v2）与 Bazel HTTP(S) 远端缓存 |
 | `BazelBundleTask` / `BazelBuildLock` | 按变体以进程锁串行调用 `bazel build --remote_download_toplevel --config=android_{debug,release} //bazel/bundle:android` 并将产物映射给各 Android 壳模块消费（源码未变时 0 action） |
 | `GenerateSplashPortraits` | 从 `docs/design/mascot-splash-still.png` 派生启动页位图资源 |
 

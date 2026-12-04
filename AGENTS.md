@@ -37,7 +37,7 @@
 
 ### 构建与依赖
 
-- 采用 **Bazel + Gradle 双核构建**：仓库根的 Bazel（Bzlmod，`MODULE.bazel`）统一构建全部跨平台原生与客体产物（Go、Rust、C/C++、TypeScript/QuickJS-NG Fat APE、Arcane OCI 镜像、guest 图形栈/xta64/sysroot、宿主测试与设备测试驱动），并聚合成单一交付物 `//bazel/bundle:android`；`android/` 下的薄 Gradle 壳（`android/gradlew -p android` + `android/build-logic/`）只负责 AGP、Kotlin/KSP、Room、Android Lint、ktlint 与 APK 打包，并通过 `io.github.pplr.bazel-cache` 复用 Bazel 的 HTTP(S) 远程缓存。构建系统能做的事不另写 sh/py 脚本，设备测试统一经 `bazel run //tools/device -- ...` 运行。
+- 采用 **Bazel + Gradle 双核构建**：仓库根的 Bazel（Bzlmod，`MODULE.bazel`）统一构建全部跨平台原生与客体产物（Go、Rust、C/C++、TypeScript/QuickJS-NG Fat APE、Arcane OCI 镜像、guest 图形栈/xta64/sysroot、宿主测试与设备测试驱动），并聚合成单一交付物 `//bazel/bundle:android`；`android/` 下的薄 Gradle 壳（`android/gradlew -p android` + `android/build-logic/`）只负责 AGP、Kotlin/KSP、Room、Android Lint、ktlint 与 APK 打包，并通过内置的 `build.remote.cache` Settings 插件直接复用 BuildBuddy gRPC（REAPI v2）与 Bazel HTTP(S) 远程缓存。构建系统能做的事不另写 sh/py 脚本，设备测试统一经 `bazel run //tools/device -- ...` 运行。
 - **外部依赖单一来源铁律**：同一类工具链或第三方原生库在整个依赖图中只允许一份来源，禁止出现重复的 LLVM/Clang、Python、CMake、Ninja、Make、Vulkan-Headers、esbuild、bindgen、protoc（含 `protoc-bin-vendored`）、Meson 或 pkgconf，由 `//bazel/lint:no_duplicate_deps` 强制门禁。
 - 第三方依赖分三层管理：未经过 fork 的 C/C++ 库经 `MODULE.bazel` 固定版本与 SHA-256 的 `http_archive` 搭配 `bazel/overlays/` 构建定义直接由 Bazel 编译（不使用 vcpkg 或 Corrosion）；预编译工具链与客体运行库（如 `cosmocc`、Debian sysroot、`tini`、NDK/SDK）由 Bzlmod 扩展与 `android/gradle.properties` 固定版本；打过补丁的 fork（组织 `rosetta` 分支）以及需要完整源码树的上游项目留在 `3rdparty/` 子模块，构建期绝不按任意 URL 下载或修改子模块。清单与规则见[构建](docs/development/building.md)与[第三方依赖](docs/development/third-party.md)。
 - 生成物全部写在 Bazel 输出树或 `android/*/build/`，不随源码提交、不在源码目录落盘（含全部 Go/Rust/TS/Kotlin 生成物）。构建只读子模块，不在子模块里安装依赖、生成文件或打补丁；`MODULE.bazel.lock` 禁止含本机绝对路径（如 `/Users/`）。

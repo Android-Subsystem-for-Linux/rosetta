@@ -16,19 +16,15 @@ gradlePlugin {
     plugins {
         register("androidLibrary") {
             id = "build.android.library"
-            implementationClass = "buildlogic.AndroidLibraryPlugin"
+            implementationClass = "buildlogic.conventions.AndroidLibraryPlugin"
         }
         register("androidApplication") {
             id = "build.android.application"
-            implementationClass = "buildlogic.AndroidApplicationPlugin"
+            implementationClass = "buildlogic.conventions.AndroidApplicationPlugin"
         }
         register("jvm") {
             id = "build.jvm"
-            implementationClass = "buildlogic.JvmPlugin"
-        }
-        register("bazelToolchain") {
-            id = "build.bazel.toolchain"
-            implementationClass = "buildlogic.BazelToolchainPlugin"
+            implementationClass = "buildlogic.conventions.JvmPlugin"
         }
     }
 }
