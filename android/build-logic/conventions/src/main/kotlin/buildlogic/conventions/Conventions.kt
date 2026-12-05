@@ -16,6 +16,9 @@ internal object Conventions {
         android.defaultConfig.minSdk = properties.gradleProperty("androidMinSdk").get().toInt()
         // 产品只交付 arm64。
         android.defaultConfig.ndk.abiFilters += "arm64-v8a"
+        // 允许 APK 打包 assets/mnt/** 下的隐身目录元数据文件 `.metadata`（AGP 默认 `.*` 会静默跳过点文件）。
+        android.androidResources.ignoreAssetsPattern =
+            "!.svn:!.git:!.ds_store:!*.scc:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"
         android.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
         android.compileOptions.targetCompatibility = JavaVersion.VERSION_17
         // 警告即错误；依赖与 SDK 的升级提示只作信息，不检查 ChromeOS 的 ABI 支持。

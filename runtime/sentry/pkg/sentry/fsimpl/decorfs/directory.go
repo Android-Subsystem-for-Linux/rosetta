@@ -74,6 +74,9 @@ type createSyntheticOpts struct {
 
 	// pipe should be nil if the file being created is not a pipe.
 	pipe *pipe.VFSPipe
+
+	// symlinkTarget is the target path for a synthetic read-only symlink.
+	symlinkTarget string
 }
 
 // newSyntheticDentry creates a synthetic file with the given name.
@@ -102,6 +105,10 @@ func (fs *filesystem) newSyntheticDentry(opts *createSyntheticOpts) *dentry {
 		// Nothing else needs to be done.
 	case linux.S_IFREG:
 		child.inode.nlink.Store(1)
+	case linux.S_IFLNK:
+		child.inode.nlink.Store(1)
+		child.inode.symlinkTarget = opts.symlinkTarget
+		child.inode.size.Store(uint64(len(opts.symlinkTarget)))
 	case linux.S_IFSOCK:
 		child.inode.endpoint = opts.endpoint
 	case linux.S_IFIFO:

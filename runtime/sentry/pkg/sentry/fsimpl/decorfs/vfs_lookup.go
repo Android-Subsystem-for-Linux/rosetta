@@ -133,7 +133,7 @@ func (fs *filesystem) stepLocked(ctx context.Context, rp resolvingPath, d *dentr
 		return nil, false, err
 	}
 	if child.inode.isSymlink() && mayFollowSymlinks && rp.ShouldFollowSymlink() {
-		target, err := child.inode.host.file.Readlink()
+		target, err := child.inode.readlink()
 		if err != nil {
 			return nil, false, err
 		}

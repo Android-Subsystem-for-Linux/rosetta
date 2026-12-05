@@ -37,6 +37,10 @@ func (r *directoryResources) ReadDir(name string) ([]assets.Entry, error) {
 	}
 }
 
+func (r *directoryResources) ReadFile(string) ([]byte, error) {
+	return nil, fs.ErrNotExist
+}
+
 func (r *directoryResources) OpenFD(name string) (int, error) {
 	if name != "example/new.dir/empty-extension" {
 		return -1, fs.ErrNotExist
@@ -169,4 +173,215 @@ func TestResourceBindMount(t *testing.T) {
 	if err := runtime.Stage("rw-resource-bind", bootProbeStdio(t)); err == nil {
 		t.Fatal("writable resource bind succeeded")
 	}
+}
+
+type mapResources struct {
+	dirs  map[string][]assets.Entry
+	files map[string][]byte
+	root  string
+}
+
+func (r *mapResources) ReadDir(name string) ([]assets.Entry, error) {
+	entries, ok := r.dirs[name]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return entries, nil
+}
+
+func (r *mapResources) ReadFile(name string) ([]byte, error) {
+	data, ok := r.files[name]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return append([]byte(nil), data...), nil
+}
+
+func (r *mapResources) OpenFD(name string) (int, error) {
+	data, ok := r.files[name]
+	if !ok {
+		return -1, fs.ErrNotExist
+	}
+	dst := filepath.Join(r.root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return -1, err
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		return -1, err
+	}
+	return unix.Open(dst, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+}
+
+func TestResourceMetadataAndSymlinks(t *testing.T) {
+	metaJSON := []byte(`{"executables":["tool"],"symlinks":{"tool-alias":"tool","nested":"../lib/real.so"}}`)
+	r := &mapResources{
+		root: t.TempDir(),
+		dirs: map[string][]assets.Entry{
+			".": {
+				{Name: "bin", Mode: fs.ModeDir | 0o555},
+				{Name: "lib", Mode: fs.ModeDir | 0o555},
+			},
+			"bin": {
+				{Name: ".metadata", Mode: 0o444, Size: int64(len(metaJSON))},
+				{Name: "tool", Mode: 0o444, Size: 6},
+				{Name: "plain", Mode: 0o444, Size: 4},
+			},
+			"lib": {
+				{Name: "real.so", Mode: 0o444, Size: 8},
+			},
+		},
+		files: map[string][]byte{
+			"bin/.metadata": metaJSON,
+			// Non-ELF payload proves execute bit comes solely from .metadata.
+			"bin/tool": []byte("script"),
+			// ELF header unlisted in .metadata must stay 0444.
+			"bin/plain":   []byte("\x7fELF"),
+			"lib/real.so": []byte("so-bytes"),
+		},
+	}
+	dataDir := t.TempDir()
+	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, r, dataDir)
+	defer runtime.Close()
+	if err := runtime.Stage("metadata-probe", bootProbeStdio(t)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := runtime.Kernel.SupervisorContext()
+	vfsObj := runtime.Kernel.VFS()
+	guest := runtime.rootMount.Root(ctx)
+	defer guest.DecRef(ctx)
+
+	// .metadata must be completely invisible to stat, open, readlink, and readdir.
+	metaPath := decorFSProbePath(guest, assets.MountPath+"/bin/.metadata")
+	if _, err := vfsObj.StatAt(ctx, runtime.SetupCreds, metaPath, &vfs.StatOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
+		t.Fatalf("stat .metadata err=%v, want ENOENT", err)
+	}
+	if _, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, metaPath, &vfs.OpenOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
+		t.Fatalf("open .metadata err=%v, want ENOENT", err)
+	}
+	if _, err := vfsObj.ReadlinkAt(ctx, runtime.SetupCreds, metaPath); !linuxerr.Equals(linuxerr.ENOENT, err) {
+		t.Fatalf("readlink .metadata err=%v, want ENOENT", err)
+	}
+
+	dir, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, assets.MountPath+"/bin"), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirents := make(map[string]uint8)
+	err = dir.IterDirents(ctx, vfs.IterDirentsCallbackFunc(func(entry vfs.Dirent) error {
+		dirents[entry.Name] = entry.Type
+		return nil
+	}))
+	dir.DecRef(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := dirents[".metadata"]; leaked {
+		t.Fatalf(".metadata appeared in readdir: %v", dirents)
+	}
+	for name, wantType := range map[string]uint8{
+		"tool":       linux.DT_REG,
+		"plain":      linux.DT_REG,
+		"tool-alias": linux.DT_LNK,
+		"nested":     linux.DT_LNK,
+	} {
+		if got := dirents[name]; got != wantType {
+			t.Fatalf("dirent %q type=%d, want %d", name, got, wantType)
+		}
+	}
+
+	toolStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, assets.MountPath+"/bin/tool"), &vfs.StatOptions{})
+	if err != nil || toolStat.Mode != linux.ModeRegular|0o555 {
+		t.Fatalf("tool stat mode=%#o err=%v, want regular 0555", toolStat.Mode, err)
+	}
+	plainStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, assets.MountPath+"/bin/plain"), &vfs.StatOptions{})
+	if err != nil || plainStat.Mode != linux.ModeRegular|0o444 {
+		t.Fatalf("plain stat mode=%#o err=%v, want regular 0444", plainStat.Mode, err)
+	}
+
+	aliasNoFollow := decorFSProbePath(guest, assets.MountPath+"/bin/tool-alias")
+	aliasStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, aliasNoFollow, &vfs.StatOptions{})
+	if err != nil || aliasStat.Mode != linux.ModeSymlink|0o777 || aliasStat.Size != uint64(len("tool")) {
+		t.Fatalf("lstat tool-alias mode=%#o size=%d err=%v", aliasStat.Mode, aliasStat.Size, err)
+	}
+	target, err := vfsObj.ReadlinkAt(ctx, runtime.SetupCreds, aliasNoFollow)
+	if err != nil || target != "tool" {
+		t.Fatalf("readlink tool-alias=%q err=%v", target, err)
+	}
+
+	aliasFollow := decorFSProbePath(guest, assets.MountPath+"/bin/tool-alias")
+	aliasFollow.FollowFinalSymlink = true
+	f, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, aliasFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var toolBuf [6]byte
+	n, err := f.Read(ctx, usermem.BytesIOSequence(toolBuf[:]), vfs.ReadOptions{})
+	f.DecRef(ctx)
+	if err != nil || n != 6 || string(toolBuf[:]) != "script" {
+		t.Fatalf("read via symlink=%q n=%d err=%v", toolBuf, n, err)
+	}
+
+	nestedFollow := decorFSProbePath(guest, assets.MountPath+"/bin/nested")
+	nestedFollow.FollowFinalSymlink = true
+	f, err = vfsObj.OpenAt(ctx, runtime.SetupCreds, nestedFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var libBuf [8]byte
+	n, err = f.Read(ctx, usermem.BytesIOSequence(libBuf[:]), vfs.ReadOptions{})
+	f.DecRef(ctx)
+	if err != nil || n != 8 || string(libBuf[:]) != "so-bytes" {
+		t.Fatalf("read via relative symlink=%q n=%d err=%v", libBuf, n, err)
+	}
+	if _, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, aliasFollow, &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
+		t.Fatalf("writable open via symlink err=%v, want EROFS", err)
+	}
+}
+
+func TestResourceMetadataValidationErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		meta string
+	}{
+		{name: "unknown-field", meta: `{"unknown":true}`},
+		{name: "missing-exec", meta: `{"executables":["ghost"]}`},
+		{name: "symlink-collision", meta: `{"symlinks":{"real":"other"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &mapResources{
+				root: t.TempDir(),
+				dirs: map[string][]assets.Entry{
+					".": {
+						{Name: ".metadata", Mode: 0o444, Size: int64(len(tc.meta))},
+						{Name: "real", Mode: 0o444, Size: 1},
+					},
+				},
+				files: map[string][]byte{
+					".metadata": []byte(tc.meta),
+					"real":      []byte("x"),
+				},
+			}
+			_, err := newDecorFSBootError(t, r)
+			if err == nil {
+				t.Fatalf("expected mount error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func newDecorFSBootError(t *testing.T, r assets.Resources) (*Runtime, error) {
+	t.Helper()
+	spec := &specs.Spec{
+		Version: "1.0.2",
+		Process: &specs.Process{
+			User: specs.User{UID: 0, GID: 0},
+			Cwd:  "/", Args: []string{"/hello"},
+		},
+		Root: &specs.Root{Path: t.TempDir()},
+	}
+	sources, err := SourcesForSpec(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(bootProbePlatform{}, spec, 1, nil, r, t.TempDir(), sources)
 }

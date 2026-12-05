@@ -25,12 +25,18 @@ func (m *ResourceManager) readDir(name string) ([]Entry, error) {
 		mode := fs.FileMode(0o444)
 		if child.Directory {
 			mode = fs.ModeDir | 0o555
-		} else if child.Executable {
-			mode = 0o555
 		}
 		entries = append(entries, Entry{Name: child.Name, Size: child.Size, Mode: mode})
 	}
 	return entries, nil
+}
+
+func (m *ResourceManager) readFile(name string) ([]byte, error) {
+	data, err := m.apk.ReadFile(name)
+	if err != nil {
+		return nil, &fs.PathError{Op: "readfile", Path: name, Err: err}
+	}
+	return data, nil
 }
 
 func (*ResourceManager) open(string) (io.ReadCloser, error) {

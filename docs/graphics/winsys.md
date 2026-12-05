@@ -39,7 +39,7 @@ bazel build --config=linux_arm64_guest //guest/graphics:bundle   # 交叉编译�
 bazel test //guest/graphics/... //runtime/display/...            # Clippy、16KB 对齐与 API 26 符号审计
 ```
 
-Bazel 从固定 Debian `20240415T000000Z` 快照与 SHA-256 校验解包 ARM64 `glibc 2.37`、`libc++ 18` 运行库与 `wlroots 0.17.1` 头文件/桩库，并直接复用已固定 Android NDK 内置的 Clang/LLD/LLVM 工具链（`@ndk_tools`）统一编译 `3rdparty/gfxstream`、MobileGlues、Rust crate 与 2 KB 转发 DSO；链接阶段直接写入 `DT_RPATH`（禁用 `DT_RUNPATH`），打包后强制校核 AArch64 ELF64、无 `DT_RUNPATH`、GLIBC 版本上限（≤ `2.38`）及 `libwlroots-asl.so` 仅导出 7 个 `wlr_*` 符号且不依赖 `libEGL`/`libGLESv2`/`libc++`/`libprotobuf-c`。客体图形包随 `//bazel/bundle:android` 拍平写入 APK 的 `assets/mnt/graphics/` 与 `assets/mnt/display/`，任何 APK 构建都会自动携带完整客体图形包。
+Bazel 从固定 Debian `20240415T000000Z` 快照与 SHA-256 校验解包 ARM64 `glibc 2.37`、`libc++ 18` 运行库与 `wlroots 0.17.1` 头文件/桩库，并直接复用已固定 Android NDK 内置的 Clang/LLD/LLVM 工具链（`@ndk_tools`）统一编译 `3rdparty/gfxstream`、MobileGlues 与 Rust crate；SONAME 别名（`libEGL.so*`、`libGL.so*`、`libGLESv2.so*`、`libOpenGL.so*`、`libGLESv3_CM.so`）不再生成空壳 ELF 转发库，而是由目录隐藏 `.metadata` 经 `decorfs` 物化为真实符号链接；链接阶段直接写入 `DT_RPATH`（禁用 `DT_RUNPATH`），打包后强制校核 AArch64 ELF64、无 `DT_RUNPATH`、GLIBC 版本上限（≤ `2.38`）及 `libwlroots-asl.so` 仅导出 7 个 `wlr_*` 符号且不依赖 `libEGL`/`libGLESv2`/`libc++`/`libprotobuf-c`。客体图形包随 `//bazel/bundle:android` 拍平写入 APK 的 `assets/mnt/graphics/` 与 `assets/mnt/display/`，任何 APK 构建都会自动携带完整客体图形包。
 
 ### Android 宿主渲染库
 

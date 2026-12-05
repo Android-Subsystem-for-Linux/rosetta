@@ -1,6 +1,7 @@
 """Packs guest/xta64 payload (boot, etc/box64rc, licenses/box64, SHA256SUMS)."""
 
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -45,6 +46,12 @@ def main():
     with open(os.path.join(out_dir, "SHA256SUMS"), "w", encoding="utf-8") as f:
         for rel, full in entries:
             f.write(f"{sha256_file(full)}  {rel}\n")
+
+    meta_path = os.path.join(out_dir, ".metadata")
+    with open(meta_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"executables": ["boot"]}, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.chmod(meta_path, 0o644)
 
 
 if __name__ == "__main__":

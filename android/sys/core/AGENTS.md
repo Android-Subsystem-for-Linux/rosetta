@@ -27,7 +27,7 @@
 ## 资源
 
 - assets 资源统一由 `runtime/sentry/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
-- Go mobile 产品只经 APK assets API 读取拍平的运行时载荷（`assets/mnt/<module>/...`，含 `xta64`），禁止解包整棵资源树、禁止把副本目录当作资源来源。可挂载资源来自未压缩的 APK 子树，decorfs 按目录只读挂载，并按文件头 4 字节魔数（`\x7fELF` 或 `#!` 为 `0555`，其余为 `0444`）确定执行权限，不再维护静态权限清单。Supervisor 按规范路径持有成功打开的 FD 直到进程退出，并通过 AIDL 向 Sentry 交付副本：AppFuse 可用且允许只读共享映射时保留代理 FD，否则把该文件复制到 cache 后立即 unlink，只交出这个匿名文件的 FD。映射能力在 Supervisor 判定，Go 侧不探测；必要的宿主挂载点与文件操作不受此限。
+- Go mobile 产品只经 APK assets API 读取拍平的运行时载荷（`assets/mnt/<module>/...`，含 `xta64`），禁止解包整棵资源树、禁止把副本目录当作资源来源。可挂载资源来自未压缩的 APK 子树，decorfs 按目录只读挂载，并消费各目录内对外完全隐身的 `.metadata`（声明 `executables` 与 `symlinks`，前者赋予 `0555`、后者物化为 `S_IFLNK | 0777` 符号链接，其余普通文件一律 `0444`，不再做文件头魔数嗅探）。`.metadata` 经进程内 `ReadFile` 读取，不走 AppFuse；普通可映射文件由 Supervisor 按规范路径持有成功打开的 FD 直到进程退出，并通过 AIDL 向 Sentry 交付副本：AppFuse 可用且允许只读共享映射时保留代理 FD，否则把该文件复制到 cache 后立即 unlink，只交出这个匿名文件的 FD。映射能力在 Supervisor 判定，Go 侧不探测；必要的宿主挂载点与文件操作不受此限。
 - 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源，挂载的普通文件按需生成 memfd；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
 - systrap 生成的执行代码保留上游形态，不纳入 Resources 改造。资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。

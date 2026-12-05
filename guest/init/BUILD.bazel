@@ -14,6 +14,7 @@ platform_binary(
 
 bundle_tree(
     name = "payload",
+    executables = ["docker-init"],
     files = {
         ":docker-init": "docker-init",
         ":licenses/tini": "licenses/tini",

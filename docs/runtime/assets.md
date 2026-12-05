@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [rootfs](rootfs.md) · [映射文件](../ipc/mapping-files.md) · [术语表](../guide/glossary.md)
 
-APK 的 `assets/mnt/` 直接存放拍平后的客体运行资源子树（`audio/`、`display/`、`docker/`、`graphics/`、`sysroot/`、`xta64/`），不再维护静态执行权限清单。Sentry 在自己的挂载命名空间中，把整个 `assets/mnt/` 只读挂到源命名空间的 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 把整个资源根只读挂到容器的 `/mnt/asl/`：`assets/mnt/<相对路径>` 就是 `/mnt/asl/<相对路径>`，因此新组件的文件只要进入资源树就自动可见，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如容器引擎的 `docker/docker-init`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
+APK 的 `assets/mnt/` 直接存放拍平后的客体运行资源子树（`audio/`、`display/`、`docker/`、`graphics/`、`sysroot/`、`xta64/`），并在需要声明可执行位或符号链接的目录下附带隐藏的 `.metadata` 文件（类似 macOS `.DS_Store`，只由 `decorfs` 内部消费，对外完全隐身）。Sentry 在自己的挂载命名空间中，把整个 `assets/mnt/` 只读挂到源命名空间的 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 把整个资源根只读挂到容器的 `/mnt/asl/`：`assets/mnt/<相对路径>` 就是 `/mnt/asl/<相对路径>`，因此新组件的文件只要进入资源树就自动可见，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如容器引擎的 `docker/docker-init`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid
 flowchart LR
@@ -26,30 +26,35 @@ flowchart LR
 - `sysroot/`：公共 AArch64 glibc、动态加载器 `ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
 - `xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
 - `docker/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `docker-init` 与许可证；
-- `graphics/` 与 `display/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libwlroots-asl.so`、`libmobileglues.so`、`libc++.so.1`、gfxstream 客体库、无符号链接 ELF 转发库、`asl-desktop-session`、`labwc` 配置及 `display/sock/README.txt` 挂载点占位）；
+- `graphics/` 与 `display/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libwlroots-asl.so`、`libmobileglues.so`、`libc++.so.1`、gfxstream 客体库、目录 `.metadata` 声明的真实 SONAME 符号链接、`asl-desktop-session`、`labwc` 配置及 `display/sock/README.txt` 挂载点占位）；
 - `audio/`（随 `:sys:audio` 引入）：`runtime/audio/assets/mnt/audio/` 下的 ALSA/PipeWire 配置模板与 `pulse/README.txt` 挂载点占位。
 
-最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`docker-init` 和全部嵌套文件。
+最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`docker-init`、`.metadata` 和全部嵌套文件。AGP 的 `androidResources.ignoreAssetsPattern` 显式移除了默认的 `.*` 忽略规则，确保 `.metadata` 正常打包进 APK。
 
-逻辑资源名直接相对于 `mnt/`，目录枚举和文件打开都以它为根。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
+逻辑资源名直接相对于 `mnt/`，目录枚举和文件打开都以它为根。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`，`.metadata` 经进程内 `AssetManager.open` 读取（不走 Supervisor AppFuse 代理）。standalone 使用 `embed.FS`（`//go:embed all:mnt`）。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
-APK assets 与 Go `embed.FS` 均不保留源文件 POSIX 权限位。`ResourceManager` 在枚举或打开文件时按文件头前 4 字节魔数自动确定模式，不再维护或合并 JSON 权限清单：
+APK assets 与 Go `embed.FS` 均不保留源文件 POSIX 权限位，也不原生支持符号链接。每个需要声明可执行文件或虚拟符号链接的目录在构建期自动生成 `.metadata`（UTF-8 JSON，支持 `executables` 数组与 `symlinks` 映射），由 `decorfs` 在装载只读资源树时读取并消费：
+
+- `.metadata` 对 `decorfs` 外部完全隐身：不创建 VFS 目录项，`readdir`/`stat`/`lstat`/`open`/`readlink` 均不可见（返回 `ENOENT`）；
+- 未出现在 `executables` 中的普通文件一律为 `0444`，不再通过读取文件头魔数猜测可执行权限；出现在 `executables` 中的普通文件为 `0555`；目录为 `0555`；
+- `symlinks` 中的每一项直接创建为真实的 `S_IFLNK | 0777`（`DT_LNK`）虚拟符号链接，支持 `readlink` 与相对路径解析；
+- 若 `.metadata` 包含未知字段、不存在的 `executables`、非法名字/空目标或与同名目录项冲突，挂载直接失败。
 
 | 节点类型 | 判定规则 | 模式 |
 |---|---|---|
 | 目录 | 目录项 | `0555` |
-| 可执行或共享库文件 | 文件头前 4 字节为 `\x7fELF` 或前 2 字节为 `#!`（shebang 脚本） | `0555` |
-| 其他普通文件 | 其余配置、文本、许可证与摘要文件 | `0444` |
+| 可执行或共享库文件 | 所在目录 `.metadata` 的 `executables` 显式列出 | `0555` |
+| 符号链接 | 所在目录 `.metadata` 的 `symlinks` 显式声明 | `0777`（`S_IFLNK`） |
+| 其他普通文件 | 未列入 `executables` 的普通文件 | `0444` |
 
-`sysroot/SHA256SUMS` 与 `xta64/SHA256SUMS` 各覆盖本组件的文件，是可读取的校验文件。
+`sysroot/SHA256SUMS`、`xta64/SHA256SUMS` 与 `graphics/SHA256SUMS` 各覆盖本组件对 guest 可见的文件（不含隐藏 `.metadata`），是可读取的校验文件。
 
 ## Resources 接口
 
 | 操作 | 契约 |
 |---|---|
-| `ReadDir(name)` | 枚举直接子项的名称、模式与长度。`.` 表示整个资源根。 |
-| `Open(name)` | 返回独立读取位置的可读、可 seek 流，由调用方关闭。 |
-| `ReadFile(name)` | 返回调用方拥有的字节副本，适合 XML 和小配置。 |
+| `ReadDir(name)` | 枚举直接子项的名称、原始模式与长度。`.` 表示整个资源根。 |
+| `ReadFile(name)` | 进程内返回小资源字节副本（如目录 `.metadata`），不分配可映射 FD 或 AppFuse 代理。 |
 | `OpenFD(name)` | 交付可读、可共享映射的文件 FD；可映射由实现方保证。逻辑偏移从 0 开始，EOF 等于单个资源长度。调用方接管所有权。 |
 
 产品构建用 `rosetta_mobile_assets` 明确选择 APK。Kotlin 入口把同一个宿主适配器作为进程回调和 APK 资源接口交给 Sentry。目录元数据在 Sentry 读取，资源 FD 通过本 Worker 的 `IWorkerHost.openAssetFd` 向 Supervisor 取得。Supervisor 重启认养后，后续请求使用新交付的 host。Android shell 下的 standalone 驱动只提供进程回调，资源与其他 Linux 测试一样来自同源 embed。普通消费者只依赖 Resources。

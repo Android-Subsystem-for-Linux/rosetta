@@ -3,12 +3,18 @@
 package decorfs
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
+	"slices"
+	"strings"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
@@ -19,6 +25,15 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
+
+const resourceMetadataName = ".metadata"
+
+// resourceDirMetadata is the per-directory hidden metadata consumed solely by
+// decorfs when populating a read-only resource tree.
+type resourceDirMetadata struct {
+	Executables []string          `json:"executables"`
+	Symlinks    map[string]string `json:"symlinks"`
+}
 
 // MountResources creates the files mount source and the two mountpoints in the
 // source namespace, then mounts the host files directory and the APK tree at
@@ -100,18 +115,109 @@ func (fs *filesystem) newResourceRoot() (*dentry, error) {
 	return root, nil
 }
 
-// This tree is private until GetFilesystem returns. Size and mode are metadata;
-// the first guest open acquires the inode's shared FD.
+func validateResourceMetadataName(dir, name string) error {
+	if name == "" || name == "." || name == ".." || name == resourceMetadataName ||
+		strings.ContainsAny(name, "/\x00") {
+		return fmt.Errorf("decorfs: invalid %s entry name %q in %q", resourceMetadataName, name, dir)
+	}
+	return nil
+}
+
+func loadResourceDirMetadata(resources assets.Resources, dir string) (resourceDirMetadata, error) {
+	metaPath := path.Join(dir, resourceMetadataName)
+	data, err := resources.ReadFile(metaPath)
+	if err != nil {
+		return resourceDirMetadata{}, fmt.Errorf("decorfs: read %q: %w", metaPath, err)
+	}
+	var meta resourceDirMetadata
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&meta); err != nil {
+		return resourceDirMetadata{}, fmt.Errorf("decorfs: decode %q: %w", metaPath, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return resourceDirMetadata{}, fmt.Errorf("decorfs: trailing data in %q", metaPath)
+	}
+	return meta, nil
+}
+
+func resolveResourceMetadata(
+	resources assets.Resources,
+	dir string,
+	entries []assets.Entry,
+) (map[string]struct{}, map[string]string, error) {
+	hasMetadata := false
+	regulars := make(map[string]struct{}, len(entries))
+	allNames := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry.Name == resourceMetadataName {
+			if entry.Mode.IsDir() {
+				return nil, nil, fmt.Errorf("decorfs: %q in %q must be a regular file", resourceMetadataName, dir)
+			}
+			hasMetadata = true
+			continue
+		}
+		allNames[entry.Name] = struct{}{}
+		if !entry.Mode.IsDir() {
+			regulars[entry.Name] = struct{}{}
+		}
+	}
+	if !hasMetadata {
+		return nil, nil, nil
+	}
+	meta, err := loadResourceDirMetadata(resources, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	execSet := make(map[string]struct{}, len(meta.Executables))
+	for _, name := range meta.Executables {
+		if err := validateResourceMetadataName(dir, name); err != nil {
+			return nil, nil, err
+		}
+		if _, dup := execSet[name]; dup {
+			return nil, nil, fmt.Errorf("decorfs: duplicate executable %q in %q/%s", name, dir, resourceMetadataName)
+		}
+		if _, ok := regulars[name]; !ok {
+			return nil, nil, fmt.Errorf("decorfs: executable %q is not a regular file in %q", name, dir)
+		}
+		execSet[name] = struct{}{}
+	}
+	for name, target := range meta.Symlinks {
+		if err := validateResourceMetadataName(dir, name); err != nil {
+			return nil, nil, err
+		}
+		if target == "" || strings.ContainsRune(target, '\x00') {
+			return nil, nil, fmt.Errorf("decorfs: invalid symlink target %q for %q in %q", target, name, dir)
+		}
+		if _, exists := allNames[name]; exists {
+			return nil, nil, fmt.Errorf("decorfs: symlink %q collides with existing entry in %q", name, dir)
+		}
+	}
+	return execSet, meta.Symlinks, nil
+}
+
+// This tree is private until GetFilesystem returns. Size, permissions, and
+// symlinks are materialized here; the first guest open acquires a file's FD.
 func (fs *filesystem) populateResources(parent *dentry, dir string) error {
 	resources := fs.vfsfs.FilesystemType().(*FilesystemType).resources
 	entries, err := resources.ReadDir(dir)
 	if err != nil {
 		return err
 	}
+	execSet, symlinks, err := resolveResourceMetadata(resources, dir, entries)
+	if err != nil {
+		return err
+	}
 	for _, entry := range entries {
-		mode := linux.FileMode(entry.Mode.Perm()) | linux.ModeRegular
+		if entry.Name == resourceMetadataName {
+			continue
+		}
+		mode := linux.FileMode(linux.ModeRegular | 0o444)
 		if entry.Mode.IsDir() {
-			mode = linux.FileMode(entry.Mode.Perm()) | linux.ModeDirectory
+			mode = linux.ModeDirectory | 0o555
+		} else if _, ok := execSet[entry.Name]; ok {
+			mode = linux.ModeRegular | 0o555
 		}
 		child := fs.newSyntheticDentry(&createSyntheticOpts{mode: mode})
 		parent.cacheNewChildLocked(child, entry.Name)
@@ -125,6 +231,21 @@ func (fs *filesystem) populateResources(parent *dentry, dir string) error {
 		} else {
 			child.inode.resource = name
 			child.inode.size.Store(uint64(entry.Size))
+		}
+	}
+	if len(symlinks) > 0 {
+		names := make([]string, 0, len(symlinks))
+		for name := range symlinks {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			child := fs.newSyntheticDentry(&createSyntheticOpts{
+				mode:          linux.ModeSymlink | 0o777,
+				symlinkTarget: symlinks[name],
+			})
+			parent.cacheNewChildLocked(child, name)
+			parent.syntheticChildren++
 		}
 	}
 	return nil

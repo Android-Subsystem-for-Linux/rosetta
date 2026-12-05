@@ -4,10 +4,8 @@
  * executor 的故障交给地址空间的原生死亡哨兵。 */
 package com.github.rosetta.sys.core
 
-import android.content.res.AssetFileDescriptor
 import android.content.res.AssetManager
 import android.os.ParcelFileDescriptor
-import android.system.Os
 import android.util.Log
 import com.github.rosetta.proto.hosted.AssetDirectory
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
@@ -46,7 +44,6 @@ class SentryHostBinderAdapter(
             try {
                 assets.openFd(path).use { fd ->
                     entry.size = fd.length
-                    if (hasExecutableMagic(fd)) entry.executable = true
                 }
             } catch (error: FileNotFoundException) {
                 // A directory has no asset FD. A compressed or missing file must report its error.
@@ -57,6 +54,8 @@ class SentryHostBinderAdapter(
         }
         return directory.build().toByteArray()
     }
+
+    override fun readFile(name: String): ByteArray = assets.open(name).use { it.readBytes() }
 
     override fun openAssetFD(name: String): Int {
         val result = host.openAssetFd(name)
@@ -97,35 +96,6 @@ class SentryHostBinderAdapter(
 
     private companion object {
         const val TAG = "SentryHostBinderAdapter"
-
-        fun hasExecutableMagic(fd: AssetFileDescriptor): Boolean {
-            val count = minOf(4L, fd.length).toInt()
-            if (count < 2) return false
-            val header = ByteArray(count)
-            var done = 0
-            while (done < count) {
-                val n = Os.pread(
-                    fd.fileDescriptor,
-                    header,
-                    done,
-                    count - done,
-                    fd.startOffset + done,
-                )
-                if (n <= 0) break
-                done += n
-            }
-            return (
-                done >= 4 &&
-                    header[0] == 0x7f.toByte() &&
-                    header[1] == 'E'.code.toByte() &&
-                    header[2] == 'L'.code.toByte() &&
-                    header[3] == 'F'.code.toByte()
-                ) || (
-                done >= 2 &&
-                    header[0] == '#'.code.toByte() &&
-                    header[1] == '!'.code.toByte()
-                )
-        }
     }
 
     override fun containerExited(code: Long) = onExit(code.toInt())

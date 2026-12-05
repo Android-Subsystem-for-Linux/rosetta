@@ -1,5 +1,6 @@
-"""Stages the guest graphics runtime bundle, generates 12 forwarding DSOs, runs ELF audits,
-writes SHA256SUMS, and merges static display/graphics assets under mnt/."""
+"""Stages the guest graphics runtime bundle, writes per-directory hidden `.metadata`
+for decorfs execute bits and symlinks, runs ELF audits, writes SHA256SUMS, and merges
+static display/graphics assets under mnt/."""
 
 import hashlib
 import json
@@ -33,29 +34,6 @@ def copy_and_strip(strip_bin, src, dst):
     shutil.copyfile(src, dst)
     os.chmod(dst, 0o755)
     run([strip_bin, "--strip-unneeded", dst])
-
-
-def make_alias_dso(clang_bin, lld_bin, strip_bin, sysroot, dst, target_dir, target_lib, rpath, soname):
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    run([
-        clang_bin,
-        "--target=aarch64-unknown-linux-gnu",
-        f"--sysroot={sysroot}",
-        "-shared",
-        "-nostdlib",
-        "-fuse-ld=lld",
-        f"--ld-path={lld_bin}",
-        "-Wl,--no-as-needed",
-        "-Wl,--disable-new-dtags",
-        f"-Wl,-rpath,{rpath}",
-        f"-Wl,-soname,{soname}",
-        f"-L{target_dir}",
-        f"-l:{target_lib}",
-        "-o",
-        dst,
-    ])
-    run([strip_bin, "--strip-unneeded", dst])
-    os.chmod(dst, 0o755)
 
 
 def verify_elf_common(readelf_bin, elf_path, expected_rpath_pattern):
@@ -92,13 +70,26 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def write_metadata(dir_path, executables=None, symlinks=None):
+    payload = {}
+    if executables:
+        payload["executables"] = sorted(executables)
+    if symlinks:
+        payload["symlinks"] = dict(sorted(symlinks.items()))
+    if not payload:
+        return
+    meta_path = os.path.join(dir_path, ".metadata")
+    with open(meta_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(payload, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.chmod(meta_path, 0o644)
+
+
 def main():
     spec_path, out_dir = sys.argv[1:3]
     with open(spec_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
 
-    clang_bin = spec["clang"]
-    lld_bin = spec["lld"]
     strip_bin = spec["strip"]
     readelf_bin = spec["readelf"]
     nm_bin = spec["nm"]
@@ -127,50 +118,13 @@ def main():
     for name, src in sorted(private_libs.items()):
         copy_and_strip(strip_bin, src, os.path.join(winsys_dir, name))
 
-    # 2. 12 tiny forwarding DSOs + unversioned libEGL.so linker script
-    mg_aliases = ["libGL.so", "libGL.so.1", "libOpenGL.so", "libOpenGL.so.0", "libEGL.so.1"]
-    for alias in mg_aliases:
-        make_alias_dso(
-            clang_bin, lld_bin, strip_bin, sysroot,
-            os.path.join(lib_dir, alias), lib_dir, "libmobileglues.so", "$ORIGIN/winsys:$ORIGIN", alias,
-        )
-    with open(os.path.join(lib_dir, "libEGL.so"), "w", encoding="utf-8") as f:
-        f.write("INPUT ( libEGL.so.1 )\n")
-
-    gles2_aliases = ["libGLESv2.so", "libGLESv2.so.2"]
-    for alias in gles2_aliases:
-        make_alias_dso(
-            clang_bin, lld_bin, strip_bin, sysroot,
-            os.path.join(lib_dir, alias), winsys_dir, "libGLESv2_emulation.so", "$ORIGIN/winsys", alias,
-        )
-
-    winsys_egl_aliases = ["libEGL.so", "libEGL.so.1", "libEGL.so.19"]
-    for alias in winsys_egl_aliases:
-        make_alias_dso(
-            clang_bin, lld_bin, strip_bin, sysroot,
-            os.path.join(winsys_dir, alias), winsys_dir, "libwinsys-platform.so", "$ORIGIN", alias,
-        )
-
-    winsys_gles3_aliases = ["libGLESv3_CM.so", "libGLESv3_CM.so.19"]
-    for alias in winsys_gles3_aliases:
-        make_alias_dso(
-            clang_bin, lld_bin, strip_bin, sysroot,
-            os.path.join(winsys_dir, alias), winsys_dir, "libGLESv2_emulation.so", "$ORIGIN", alias,
-        )
-
-    # 3. Complete ELF audits
+    # 2. Complete ELF audits
     verify_elf_common(readelf_bin, os.path.join(lib_dir, "libmobileglues.so"), r"\$ORIGIN/winsys:\$ORIGIN")
     verify_elf_common(readelf_bin, os.path.join(lib_dir, "libwlroots-asl.so"), "")
     for rt in cxx_rts:
         verify_elf_common(readelf_bin, os.path.join(lib_dir, rt), "")
     for name in sorted(private_libs):
         verify_elf_common(readelf_bin, os.path.join(winsys_dir, name), r".*\$ORIGIN:\$ORIGIN/\.\..*")
-    for alias in mg_aliases:
-        verify_elf_common(readelf_bin, os.path.join(lib_dir, alias), r"\$ORIGIN/winsys:\$ORIGIN")
-    for alias in gles2_aliases:
-        verify_elf_common(readelf_bin, os.path.join(lib_dir, alias), r"\$ORIGIN/winsys")
-    for alias in winsys_egl_aliases + winsys_gles3_aliases:
-        verify_elf_common(readelf_bin, os.path.join(winsys_dir, alias), r"\$ORIGIN")
 
     wlr_so = os.path.join(lib_dir, "libwlroots-asl.so")
     wlr_dyn = run([readelf_bin, "-d", wlr_so])
@@ -188,7 +142,7 @@ def main():
             f"libwlroots-asl.so exported symbols mismatch.\nExpected: {EXPECTED_WLR_SYMS}\nActual:   {wlr_syms}"
         )
 
-    # 4. Config, Wayland XML, licenses, and SHA256SUMS over the generated graphics bundle
+    # 3. Config, Wayland XML, licenses, and SHA256SUMS over guest-visible graphics files
     shutil.copyfile(spec["config_json"], os.path.join(share_dir, "config.json"))
     shutil.copyfile(spec["wayland_xml"], os.path.join(share_dir, "asl-gfxstream-unstable-v1.xml"))
     for dst_name, src_path in sorted(spec["licenses"].items()):
@@ -197,6 +151,8 @@ def main():
     bundle_rel_files = []
     for root, _, files in os.walk(bundle_dir):
         for fname in files:
+            if fname == ".metadata":
+                continue
             full = os.path.join(root, fname)
             rel = os.path.relpath(full, bundle_dir).replace(os.sep, "/")
             bundle_rel_files.append((rel, full))
@@ -205,13 +161,47 @@ def main():
         for rel, full in bundle_rel_files:
             f.write(f"{sha256_file(full)}  {rel}\n")
 
-    # 5. Merge static display/graphics assets (preserving execute bits)
+    # 4. Merge static display/graphics assets
     for rel, src in sorted(spec["static_assets"].items()):
         dst = os.path.join(out_dir, rel)
         if os.path.exists(dst):
             raise RuntimeError(f"duplicate asset path when merging static assets: {rel}")
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(src, dst)
+        shutil.copyfile(src, dst)
+
+    # 5. Hidden decorfs `.metadata` files (explicit execute bits + real symlinks; excluded from SHA256SUMS)
+    write_metadata(
+        lib_dir,
+        executables=["libmobileglues.so", "libwlroots-asl.so"] + cxx_rts,
+        symlinks={
+            "libEGL.so": "libmobileglues.so",
+            "libEGL.so.1": "libmobileglues.so",
+            "libGL.so": "libmobileglues.so",
+            "libGL.so.1": "libmobileglues.so",
+            "libGLESv2.so": "winsys/libGLESv2_emulation.so",
+            "libGLESv2.so.2": "winsys/libGLESv2_emulation.so",
+            "libOpenGL.so": "libmobileglues.so",
+            "libOpenGL.so.0": "libmobileglues.so",
+        },
+    )
+    write_metadata(
+        winsys_dir,
+        executables=list(private_libs.keys()),
+        symlinks={
+            "libEGL.so": "libwinsys-platform.so",
+            "libEGL.so.1": "libwinsys-platform.so",
+            "libEGL.so.19": "libwinsys-platform.so",
+            "libGLESv3_CM.so": "libGLESv2_emulation.so",
+        },
+    )
+    write_metadata(
+        os.path.join(bundle_dir, "bin"),
+        executables=["asl-desktop-session"],
+    )
+    write_metadata(
+        os.path.join(bundle_dir, "share", "labwc"),
+        executables=["autostart"],
+    )
 
 
 if __name__ == "__main__":

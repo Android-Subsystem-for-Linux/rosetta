@@ -411,5 +411,5 @@ func (fs *filesystem) ReadlinkAt(ctx context.Context, rp *vfs.ResolvingPath) (st
 	if !d.inode.isSymlink() {
 		return "", linuxerr.EINVAL
 	}
-	return d.inode.host.file.Readlink()
+	return d.inode.readlink()
 }

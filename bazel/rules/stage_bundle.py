@@ -3,12 +3,65 @@
 import json
 import os
 import shutil
+import stat
 import sys
 
 
 def copy_file(src, dst):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copy2(src, dst)
+
+
+def write_declared_metadata(root, executables, executable_prefixes, symlinks):
+    dir_execs = {}
+    dir_links = {}
+
+    for rel in executables:
+        norm = rel.strip("/")
+        full = os.path.join(root, norm)
+        if not os.path.isfile(full):
+            raise RuntimeError(f"declared executable does not exist: {rel}")
+        dir_rel = os.path.dirname(norm)
+        dir_execs.setdefault(dir_rel, set()).add(os.path.basename(norm))
+
+    if executable_prefixes:
+        for dirpath, _, filenames in os.walk(root):
+            for name in sorted(filenames):
+                if name == ".metadata":
+                    continue
+                full = os.path.join(dirpath, name)
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                if any(rel.startswith(prefix) for prefix in executable_prefixes):
+                    dir_rel = os.path.dirname(rel)
+                    dir_execs.setdefault(dir_rel, set()).add(name)
+
+    for rel, target in symlinks.items():
+        norm = rel.strip("/")
+        dir_rel = os.path.dirname(norm)
+        dir_links.setdefault(dir_rel, {})[os.path.basename(norm)] = target
+
+    for dir_rel in sorted(set(dir_execs) | set(dir_links)):
+        dirpath = os.path.join(root, dir_rel) if dir_rel else root
+        os.makedirs(dirpath, exist_ok=True)
+        meta_path = os.path.join(dirpath, ".metadata")
+        existing = {}
+        if os.path.isfile(meta_path):
+            with open(meta_path, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+        merged_execs = sorted(set(existing.get("executables", [])) | dir_execs.get(dir_rel, set()))
+        merged_links = dict(existing.get("symlinks", {}))
+        merged_links.update(dir_links.get(dir_rel, {}))
+        payload = {}
+        if merged_execs:
+            payload["executables"] = merged_execs
+        if merged_links:
+            payload["symlinks"] = dict(sorted(merged_links.items()))
+        if not payload:
+            continue
+        with open(meta_path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(payload, f, indent=2, sort_keys=True)
+            f.write("\n")
+        os.chmod(meta_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
 
 
 def main():
@@ -32,6 +85,12 @@ def main():
                     copy_file(full, os.path.join(base, rel))
         else:
             copy_file(src_root, os.path.join(base, os.path.basename(src_root)))
+
+    executables = spec.get("executables", [])
+    executable_prefixes = spec.get("executable_prefixes", [])
+    symlinks = spec.get("symlinks", {})
+    if executables or executable_prefixes or symlinks:
+        write_declared_metadata(out_dir, executables, executable_prefixes, symlinks)
 
 
 if __name__ == "__main__":

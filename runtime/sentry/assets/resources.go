@@ -28,6 +28,9 @@ type Entry struct {
 // Resources names immutable files with the same relative path on every backend.
 type Resources interface {
 	ReadDir(name string) ([]Entry, error)
+	// ReadFile returns the bytes of a small resource (such as per-directory
+	// .metadata) without allocating a mappable FD.
+	ReadFile(name string) ([]byte, error)
 	// OpenFD transfers a readable, mappable FD with offset zero and the
 	// resource's EOF. The caller owns it.
 	OpenFD(name string) (int, error)
@@ -49,4 +52,8 @@ func New(apk proxy.AssetFiles) Resources {
 
 func (m *ResourceManager) ReadDir(name string) ([]Entry, error) {
 	return m.readDir(path.Join(directory, name))
+}
+
+func (m *ResourceManager) ReadFile(name string) ([]byte, error) {
+	return m.readFile(path.Join(directory, name))
 }

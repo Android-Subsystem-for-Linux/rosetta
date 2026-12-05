@@ -47,6 +47,9 @@ def _bundle_tree_impl(ctx):
         content = json.encode({
             "files": file_entries,
             "trees": tree_entries,
+            "executables": list(ctx.attr.executables),
+            "executable_prefixes": list(ctx.attr.executable_prefixes),
+            "symlinks": dict(ctx.attr.symlinks),
         }),
     )
 
@@ -71,6 +74,9 @@ bundle_tree = rule(
     attrs = {
         "files": attr.label_keyed_string_dict(allow_files = True),
         "trees": attr.label_keyed_string_dict(allow_files = True),
+        "executables": attr.string_list(),
+        "executable_prefixes": attr.string_list(),
+        "symlinks": attr.string_dict(),
         "_script": attr.label(
             default = Label("//bazel/rules:stage_bundle.py"),
             allow_single_file = True,

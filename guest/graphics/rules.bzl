@@ -31,8 +31,6 @@ def _graphics_assets_bundle_impl(ctx):
     ctx.actions.write(
         output = spec_file,
         content = json.encode({
-            "clang": ndk.clang.path,
-            "lld": ndk.lld.path,
             "strip": ndk.llvm_strip.path,
             "readelf": ndk.llvm_readelf.path,
             "nm": ndk.llvm_nm.path,
@@ -55,8 +53,6 @@ def _graphics_assets_bundle_impl(ctx):
     inputs = [
         ctx.file._packer,
         spec_file,
-        ndk.clang,
-        ndk.lld,
         ndk.llvm_strip,
         ndk.llvm_readelf,
         ndk.llvm_nm,

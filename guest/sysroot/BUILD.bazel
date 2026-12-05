@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 bundle_tree(
     name = "payload",
+    executable_prefixes = ["lib/"],
     trees = {
         "@guest_glibc_sysroot//:files": "",
     },
