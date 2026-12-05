@@ -1,7 +1,7 @@
 use crate::bridge::{ffi, sys};
 use cxx::{SharedPtr, UniquePtr};
 use std::{
-    os::fd::{FromRawFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd},
     pin::Pin,
     ptr::{self, NonNull},
 };
@@ -62,10 +62,20 @@ impl Window {
         if result != 0 {
             return Err(format!("waiting for color buffer {w}x{h} failed: {result}"));
         }
+        // SAFETY: resource still has a single owner before new_buffer clones it.
+        let raw_fd = ffi::export_dmabuf(unsafe { resource.pin_mut_unchecked() });
+        if raw_fd < 0 {
+            return Err(format!(
+                "exporting PRIME dma-buf for color buffer {w}x{h} failed"
+            ));
+        }
+        // SAFETY: export_dmabuf returns a newly created PRIME dma-buf FD owned by the caller.
+        let dmabuf_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
         let native = ffi::new_buffer(w, h, sys::ASL_DRM_RGBA, resource.clone());
         Ok(Buffer {
-            resource,
+            _resource: resource,
             native,
+            dmabuf_fd,
             drm_format: sys::ASL_DRM_RGBA,
         })
     }
@@ -100,14 +110,15 @@ impl Drop for Window {
 }
 
 pub(super) struct Buffer {
-    resource: SharedPtr<ffi::VirtGpuResource>,
+    _resource: SharedPtr<ffi::VirtGpuResource>,
     native: UniquePtr<ffi::EmulatedAHardwareBuffer>,
+    dmabuf_fd: OwnedFd,
     drm_format: u32,
 }
 
 impl Buffer {
-    pub fn color_buffer_id(&self) -> u32 {
-        self.resource.resource_handle()
+    pub fn dmabuf_fd(&self) -> BorrowedFd<'_> {
+        self.dmabuf_fd.as_fd()
     }
 
     pub fn drm_format(&self) -> u32 {

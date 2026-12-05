@@ -4,13 +4,13 @@
 use crate::{
     allocator::create_allocator,
     backend::{backend_bgra_supported, backend_control, create_backend, is_asl_backend},
-    gfxstream_proto::global_create,
     renderer::{create_renderer, is_asl_renderer},
     seat_bridge,
     sys::{
         wl_display, wlr_allocator, wlr_backend, wlr_backend_destroy, wlr_backend_is_multi,
-        wlr_multi_backend_add, wlr_multi_backend_create, wlr_multi_for_each_backend, wlr_renderer,
-        wlr_seat, wlr_session, wlr_shm_create_with_renderer,
+        wlr_linux_dmabuf_v1_create_with_renderer, wlr_multi_backend_add, wlr_multi_backend_create,
+        wlr_multi_for_each_backend, wlr_renderer, wlr_seat, wlr_session,
+        wlr_shm_create_with_renderer,
     },
 };
 use std::{
@@ -223,8 +223,8 @@ pub unsafe extern "C" fn wlr_renderer_init_wl_display(
                 eprintln!("wlroots-asl: wlr_shm_create_with_renderer failed");
                 return false;
             }
-            if !global_create(wl_display) {
-                eprintln!("wlroots-asl: asl_gfxstream_global_create failed");
+            if wlr_linux_dmabuf_v1_create_with_renderer(wl_display, 4, renderer).is_null() {
+                eprintln!("wlroots-asl: wlr_linux_dmabuf_v1_create_with_renderer failed");
                 return false;
             }
             return true;

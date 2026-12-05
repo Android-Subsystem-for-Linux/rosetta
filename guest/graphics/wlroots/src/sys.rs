@@ -66,17 +66,6 @@ pub(crate) unsafe fn wl_signal_add(signal: *mut wl_signal, listener: *mut wl_lis
     }
 }
 
-/// Equivalent to `static inline wl_buffer_send_release` in `wayland-server-protocol.h`.
-///
-/// # Safety
-/// `resource` must be a live `wl_buffer` resource.
-pub(crate) unsafe fn wl_buffer_send_release(resource: *mut wl_resource) {
-    // SAFETY: opcode 0 is `wl_buffer.release` with no arguments.
-    unsafe {
-        wl_resource_post_event(resource, WL_BUFFER_RELEASE);
-    }
-}
-
 pub(crate) fn box_empty(b: &wlr_box) -> bool {
     b.width <= 0 || b.height <= 0
 }

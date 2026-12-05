@@ -97,6 +97,5 @@ graphics_assets_bundle(
         ":opengl_system_common_so": "libOpenglSystemCommon.so",
     },
     static_assets = glob(["assets/mnt/**"]),
-    wayland_xml = "//contracts/wayland:asl-gfxstream-unstable-v1.xml",
     wlroots_asl = ":wlroots_asl_so",
 )

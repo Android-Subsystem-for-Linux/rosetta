@@ -20,6 +20,14 @@ inline std::unique_ptr<gfxstream::EmulatedAHardwareBuffer> new_buffer(
     return std::make_unique<gfxstream::EmulatedAHardwareBuffer>(width, height, format, std::move(resource));
 }
 
+inline int export_dmabuf(VirtGpuResource& resource) {
+    struct VirtGpuExternalHandle handle = {};
+    if (resource.exportBlob(handle) != 0) {
+        return -1;
+    }
+    return static_cast<int>(handle.osHandle);
+}
+
 }
 
 constexpr uint32_t ASL_AHB_RGBA = gfxstream::GFXSTREAM_AHB_FORMAT_R8G8B8A8_UNORM;

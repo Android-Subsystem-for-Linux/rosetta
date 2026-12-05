@@ -39,7 +39,6 @@ def _graphics_assets_bundle_impl(ctx):
             "wlroots_asl": ctx.file.wlroots_asl.path,
             "private_libs": private_map,
             "config_json": ctx.file.config_json.path,
-            "wayland_xml": ctx.file.wayland_xml.path,
             "licenses": license_map,
             "static_assets": static_map,
         }),
@@ -60,7 +59,6 @@ def _graphics_assets_bundle_impl(ctx):
         ctx.file.mobileglues,
         ctx.file.wlroots_asl,
         ctx.file.config_json,
-        ctx.file.wayland_xml,
     ] + ctx.files._sysroot + ctx.files.static_assets
     for t in ctx.attr.private_libs:
         inputs.extend(t.files.to_list())
@@ -84,7 +82,6 @@ graphics_assets_bundle = rule(
         "wlroots_asl": attr.label(mandatory = True, allow_single_file = True),
         "private_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "config_json": attr.label(mandatory = True, allow_single_file = True),
-        "wayland_xml": attr.label(mandatory = True, allow_single_file = True),
         "licenses": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "static_assets": attr.label_list(mandatory = True, allow_files = True),
         "_packer": attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),

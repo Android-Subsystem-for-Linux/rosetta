@@ -13,7 +13,7 @@ mod backend;
 #[cfg(target_os = "linux")]
 mod control;
 #[cfg(target_os = "linux")]
-mod gfxstream_proto;
+mod drm_import;
 #[cfg(target_os = "linux")]
 mod input;
 #[cfg(target_os = "linux")]

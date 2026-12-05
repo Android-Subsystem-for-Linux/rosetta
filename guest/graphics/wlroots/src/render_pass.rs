@@ -222,8 +222,8 @@ unsafe extern "C" fn asl_pass_add_texture(
             return;
         }
 
-        if !tex.gfx_buf.is_null() {
-            pass.retain_buffer(&raw mut (*tex.gfx_buf).base);
+        if !tex.dmabuf_buf.is_null() {
+            pass.retain_buffer(tex.dmabuf_buf);
         }
 
         let alpha = wlr_render_texture_options_get_alpha(options);

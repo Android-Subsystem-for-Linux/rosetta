@@ -6,6 +6,7 @@ mod display;
 mod native;
 mod platform;
 mod wayland;
+mod wayland_client;
 mod window;
 
 #[allow(

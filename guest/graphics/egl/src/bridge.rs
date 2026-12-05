@@ -48,9 +48,9 @@ pub(crate) mod ffi {
             bind: u32,
         ) -> SharedPtr<VirtGpuResource>;
         fn wait(self: Pin<&mut VirtGpuResource>) -> i32;
-        #[cxx_name = "getResourceHandle"]
-        fn resource_handle(self: &VirtGpuResource) -> u32;
 
+        #[namespace = "asl"]
+        fn export_dmabuf(resource: Pin<&mut VirtGpuResource>) -> i32;
         #[namespace = "asl"]
         fn new_window(width: u32, height: u32, format: u32) -> *mut EmulatedANativeWindow;
         #[namespace = "asl"]

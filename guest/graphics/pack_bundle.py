@@ -142,9 +142,8 @@ def main():
             f"libwlroots-asl.so exported symbols mismatch.\nExpected: {EXPECTED_WLR_SYMS}\nActual:   {wlr_syms}"
         )
 
-    # 3. Config, Wayland XML, licenses, and SHA256SUMS over guest-visible graphics files
+    # 3. Config, licenses, and SHA256SUMS over guest-visible graphics files
     shutil.copyfile(spec["config_json"], os.path.join(share_dir, "config.json"))
-    shutil.copyfile(spec["wayland_xml"], os.path.join(share_dir, "asl-gfxstream-unstable-v1.xml"))
     for dst_name, src_path in sorted(spec["licenses"].items()):
         shutil.copyfile(src_path, os.path.join(licenses_dir, dst_name))
 

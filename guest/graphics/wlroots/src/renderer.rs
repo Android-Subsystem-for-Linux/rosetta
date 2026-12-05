@@ -1,10 +1,10 @@
 //! `wlr_renderer` and `wlr_texture` uploading 2D `wl_shm` dirty rects into shared `memfd`s and
-//! passing 3D `zwp_asl_gfxstream_v1` buffers through zero-copy.
+//! importing 3D `zwp_linux_dmabuf_v1` PRIME buffers zero-copy via `/dev/dri/renderD128`.
 
 use crate::{
     allocator::swapchain_buffer_from_wlr,
     control::{AslControl, close_if_valid},
-    gfxstream_proto::{AslGfxstreamBuffer, buffer_from_wlr},
+    drm_import::{import_dmabuf_cb_handle, open_render_node},
     render_pass::begin_render_pass,
     sys::{
         ASL_TRANSFORM_FLIP_H, ASL_TRANSFORM_FLIP_H_ROT_90, ASL_TRANSFORM_FLIP_V,
@@ -17,10 +17,10 @@ use crate::{
         WL_OUTPUT_TRANSFORM_NORMAL, WLR_BUFFER_CAP_DATA_PTR, WLR_BUFFER_DATA_PTR_ACCESS_READ,
         container_of, pixman_region32_extents, pixman_region32_rectangles, pixman_region32_t,
         wl_list_remove, wl_listener, wl_output_transform, wl_signal_add, wlr_buffer,
-        wlr_buffer_begin_data_ptr_access, wlr_buffer_end_data_ptr_access, wlr_buffer_pass_options,
-        wlr_drm_format_set, wlr_drm_format_set_add, wlr_drm_format_set_finish, wlr_render_pass,
-        wlr_renderer, wlr_renderer_impl, wlr_renderer_init, wlr_texture, wlr_texture_destroy,
-        wlr_texture_impl, wlr_texture_init,
+        wlr_buffer_begin_data_ptr_access, wlr_buffer_end_data_ptr_access, wlr_buffer_get_dmabuf,
+        wlr_buffer_pass_options, wlr_dmabuf_attributes, wlr_drm_format_set, wlr_drm_format_set_add,
+        wlr_drm_format_set_finish, wlr_render_pass, wlr_renderer, wlr_renderer_impl,
+        wlr_renderer_init, wlr_texture, wlr_texture_destroy, wlr_texture_impl, wlr_texture_init,
     },
 };
 use std::{
@@ -44,20 +44,22 @@ pub(crate) struct TextureInfo {
     pub(crate) cb_handle: u32,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) gfx_buf: *mut AslGfxstreamBuffer,
+    pub(crate) dmabuf_buf: *mut wlr_buffer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TextureKind {
     Shm,
-    Gfxstream,
+    Dmabuf,
 }
 
 #[repr(C)]
 struct AslRenderer {
     base: wlr_renderer,
     ctrl: *mut AslControl,
+    drm_fd: RawFd,
     render_formats: wlr_drm_format_set,
+    dmabuf_formats: wlr_drm_format_set,
     next_shm_id: u32,
     bgra_supported: bool,
 }
@@ -74,8 +76,8 @@ struct AslTexture {
     mapped: *mut u8,
     mapped_size: usize,
     stride: u32,
-    gfx_buf: *mut AslGfxstreamBuffer,
-    gfx_destroy: wl_listener,
+    dmabuf_buf: *mut wlr_buffer,
+    dmabuf_destroy: wl_listener,
 }
 
 static ASL_RENDERER_IMPL: wlr_renderer_impl = wlr_renderer_impl {
@@ -87,12 +89,12 @@ static ASL_RENDERER_IMPL: wlr_renderer_impl = wlr_renderer_impl {
     render_subtexture_with_matrix: None,
     render_quad_with_matrix: None,
     get_shm_texture_formats: Some(asl_get_shm_texture_formats),
-    get_dmabuf_texture_formats: None,
+    get_dmabuf_texture_formats: Some(asl_get_dmabuf_texture_formats),
     get_render_formats: Some(asl_get_render_formats),
     preferred_read_format: None,
     read_pixels: None,
     destroy: Some(asl_renderer_destroy),
-    get_drm_fd: None,
+    get_drm_fd: Some(asl_get_drm_fd),
     get_render_buffer_caps: Some(asl_get_render_buffer_caps),
     texture_from_buffer: Some(asl_texture_from_buffer),
     begin_buffer_pass: Some(asl_begin_buffer_pass),
@@ -130,7 +132,9 @@ pub(crate) unsafe fn create_renderer(
     let r = Box::new(AslRenderer {
         base: unsafe { mem::zeroed() },
         ctrl,
+        drm_fd: open_render_node(),
         render_formats: unsafe { mem::zeroed() },
+        dmabuf_formats: unsafe { mem::zeroed() },
         next_shm_id: 0,
         bgra_supported,
     });
@@ -143,6 +147,11 @@ pub(crate) unsafe fn create_renderer(
         wlr_drm_format_set_add(formats, DRM_FORMAT_ARGB8888, DRM_MOD_LINEAR);
         wlr_drm_format_set_add(formats, DRM_FORMAT_XRGB8888, DRM_MOD_INVALID);
         wlr_drm_format_set_add(formats, DRM_FORMAT_XRGB8888, DRM_MOD_LINEAR);
+        let dmabuf_formats = &raw mut (*raw).dmabuf_formats;
+        for fmt in SHM_FORMATS {
+            wlr_drm_format_set_add(dmabuf_formats, fmt, DRM_MOD_LINEAR);
+            wlr_drm_format_set_add(dmabuf_formats, fmt, DRM_MOD_INVALID);
+        }
         &raw mut (*raw).base
     }
 }
@@ -174,8 +183,8 @@ pub(crate) unsafe fn inspect_texture(texture: *mut wlr_texture) -> Option<Textur
             cb_handle: (*tex).cb_handle,
             width: (*tex).base.width,
             height: (*tex).base.height,
-            gfx_buf: if (*tex).kind == TextureKind::Gfxstream {
-                (*tex).gfx_buf
+            dmabuf_buf: if (*tex).kind == TextureKind::Dmabuf {
+                (*tex).dmabuf_buf
             } else {
                 ptr::null_mut()
             },
@@ -323,57 +332,68 @@ unsafe extern "C" fn asl_texture_destroy(wlr_tex: *mut wlr_texture) {
                     (*(*tex.renderer).ctrl).shm_destroy(tex.shm_id);
                 }
             }
-            TextureKind::Gfxstream => {
-                if !tex.gfx_buf.is_null() {
-                    wl_list_remove(&raw mut tex.gfx_destroy.link);
-                    tex.gfx_buf = ptr::null_mut();
+            TextureKind::Dmabuf => {
+                if !tex.dmabuf_buf.is_null() {
+                    wl_list_remove(&raw mut tex.dmabuf_destroy.link);
+                    tex.dmabuf_buf = ptr::null_mut();
                 }
             }
         }
     }
 }
 
-unsafe extern "C" fn handle_gfx_buf_destroy(listener: *mut wl_listener, _data: *mut c_void) {
-    // SAFETY: `listener` is the `gfx_destroy` field of a live `AslTexture`.
+unsafe extern "C" fn handle_dmabuf_buf_destroy(listener: *mut wl_listener, _data: *mut c_void) {
+    // SAFETY: `listener` is the `dmabuf_destroy` field of a live `AslTexture`.
     unsafe {
-        let tex = container_of!(listener, AslTexture, gfx_destroy);
-        wl_list_remove(&raw mut (*tex).gfx_destroy.link);
-        (*tex).gfx_buf = ptr::null_mut();
+        let tex = container_of!(listener, AslTexture, dmabuf_destroy);
+        wl_list_remove(&raw mut (*tex).dmabuf_destroy.link);
+        (*tex).dmabuf_buf = ptr::null_mut();
     }
 }
 
-unsafe fn create_gfxstream_texture(
+unsafe fn create_dmabuf_texture(
     r: *mut AslRenderer,
-    gfx: *mut AslGfxstreamBuffer,
+    buffer: *mut wlr_buffer,
+    attribs: &wlr_dmabuf_attributes,
 ) -> *mut wlr_texture {
-    // SAFETY: `r` and `gfx` are valid pointers; `tex` is heap-pinned for wlroots.
+    if attribs.n_planes < 1
+        || attribs.width <= 0
+        || attribs.height <= 0
+        || (attribs.modifier != DRM_MOD_LINEAR && attribs.modifier != DRM_MOD_INVALID)
+    {
+        return ptr::null_mut();
+    }
+    // SAFETY: `r` and `buffer` are valid pointers; `tex` is heap-pinned for wlroots.
     unsafe {
+        let Some(cb_handle) = import_dmabuf_cb_handle((*r).drm_fd, attribs.fd[0]) else {
+            return ptr::null_mut();
+        };
         let tex = Box::new(AslTexture {
             base: mem::zeroed(),
             renderer: r,
-            kind: TextureKind::Gfxstream,
-            cb_handle: (*gfx).cb_handle,
-            drm_format: (*gfx).drm_format,
+            kind: TextureKind::Dmabuf,
+            cb_handle,
+            drm_format: attribs.format,
             shm_id: 0,
             memfd: -1,
             mapped: ptr::null_mut(),
             mapped_size: 0,
             stride: 0,
-            gfx_buf: gfx,
-            gfx_destroy: mem::zeroed(),
+            dmabuf_buf: buffer,
+            dmabuf_destroy: mem::zeroed(),
         });
         let raw = Box::into_raw(tex);
         wlr_texture_init(
             &raw mut (*raw).base,
             &raw mut (*r).base,
             &raw const ASL_TEXTURE_IMPL,
-            (*gfx).base.width as u32,
-            (*gfx).base.height as u32,
+            attribs.width as u32,
+            attribs.height as u32,
         );
-        (*raw).gfx_destroy.notify = Some(handle_gfx_buf_destroy);
+        (*raw).dmabuf_destroy.notify = Some(handle_dmabuf_buf_destroy);
         wl_signal_add(
-            &raw mut (*gfx).base.events.destroy,
-            &raw mut (*raw).gfx_destroy,
+            &raw mut (*buffer).events.destroy,
+            &raw mut (*raw).dmabuf_destroy,
         );
         &raw mut (*raw).base
     }
@@ -443,8 +463,8 @@ unsafe fn create_shm_texture(r: *mut AslRenderer, buffer: *mut wlr_buffer) -> *m
             mapped: mapped.cast::<u8>(),
             mapped_size: created.size as usize,
             stride: dst_stride,
-            gfx_buf: ptr::null_mut(),
-            gfx_destroy: mem::zeroed(),
+            dmabuf_buf: ptr::null_mut(),
+            dmabuf_destroy: mem::zeroed(),
         });
         let raw = Box::into_raw(tex);
         wlr_texture_init(
@@ -480,9 +500,9 @@ unsafe extern "C" fn asl_texture_from_buffer(
     // SAFETY: `wlr_r` is embedded in `AslRenderer` and `buffer` is valid for this call.
     unsafe {
         let r = container_of!(wlr_r, AslRenderer, base);
-        let gfx = buffer_from_wlr(buffer);
-        if !gfx.is_null() {
-            create_gfxstream_texture(r, gfx)
+        let mut attribs: wlr_dmabuf_attributes = mem::zeroed();
+        if wlr_buffer_get_dmabuf(buffer, &raw mut attribs) {
+            create_dmabuf_texture(r, buffer, &attribs)
         } else {
             create_shm_texture(r, buffer)
         }
@@ -509,6 +529,24 @@ unsafe extern "C" fn asl_get_shm_texture_formats(
     SHM_FORMATS.as_ptr()
 }
 
+unsafe extern "C" fn asl_get_dmabuf_texture_formats(
+    wlr_r: *mut wlr_renderer,
+) -> *const wlr_drm_format_set {
+    // SAFETY: `wlr_r` is embedded in a live `AslRenderer`.
+    unsafe {
+        let r = container_of!(wlr_r, AslRenderer, base);
+        &raw const (*r).dmabuf_formats
+    }
+}
+
+unsafe extern "C" fn asl_get_drm_fd(wlr_r: *mut wlr_renderer) -> c_int {
+    // SAFETY: `wlr_r` is embedded in a live `AslRenderer`.
+    unsafe {
+        let r = container_of!(wlr_r, AslRenderer, base);
+        (*r).drm_fd
+    }
+}
+
 unsafe extern "C" fn asl_get_render_formats(wlr_r: *mut wlr_renderer) -> *const wlr_drm_format_set {
     // SAFETY: `wlr_r` is embedded in a live `AslRenderer`.
     unsafe {
@@ -525,6 +563,8 @@ unsafe extern "C" fn asl_renderer_destroy(wlr_r: *mut wlr_renderer) {
     // SAFETY: `wlr_r` is embedded in a `Box<AslRenderer>`.
     unsafe {
         let raw = container_of!(wlr_r, AslRenderer, base);
+        close_if_valid((*raw).drm_fd);
+        wlr_drm_format_set_finish(&raw mut (*raw).dmabuf_formats);
         wlr_drm_format_set_finish(&raw mut (*raw).render_formats);
         drop(Box::from_raw(raw));
     }

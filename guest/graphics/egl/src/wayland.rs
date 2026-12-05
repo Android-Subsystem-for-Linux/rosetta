@@ -1,209 +1,30 @@
-//! Wayland zero-copy presentation via `zwp_asl_gfxstream_v1`.
-use super::native::Buffer;
-use libloading::Library;
+//! Wayland zero-copy presentation via standard `zwp_linux_dmabuf_v1` and
+//! `DMA_BUF_IOCTL_IMPORT_SYNC_FILE`.
+use super::{
+    native::Buffer,
+    wayland_client::{
+        DMA_BUF_IOCTL_IMPORT_SYNC_FILE, DMA_BUF_SYNC_WRITE, DmaBufImportSyncFile, Listener,
+        WL_EGL_WINDOW_VERSION, WaylandClient, WlArgument, WlEglWindow,
+    },
+};
 use std::{
     error::Error,
-    ffi::{CStr, c_char, c_int, c_void},
+    ffi::{CStr, c_char, c_void},
+    io,
     os::fd::{AsRawFd, OwnedFd},
     ptr,
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicBool, AtomicPtr, Ordering},
     },
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const WL_EGL_WINDOW_VERSION: isize = 3;
-
-/// Frozen Wayland `wayland-egl-backend.h` ABI (`WL_EGL_WINDOW_VERSION == 3`).
-#[repr(C)]
-struct WlEglWindow {
-    version: isize,
-    width: c_int,
-    height: c_int,
-    dx: c_int,
-    dy: c_int,
-    attached_width: c_int,
-    attached_height: c_int,
-    driver_private: *mut c_void,
-    resize_callback: Option<unsafe extern "C" fn(*mut WlEglWindow, *mut c_void)>,
-    destroy_window_callback: Option<unsafe extern "C" fn(*mut c_void)>,
-    surface: *mut c_void,
-}
-
-#[repr(C)]
-struct WlMessage {
-    name: *const c_char,
-    signature: *const c_char,
-    types: *const *const WlInterface,
-}
-
-#[repr(C)]
-struct WlInterface {
-    name: *const c_char,
-    version: c_int,
-    method_count: c_int,
-    methods: *const WlMessage,
-    event_count: c_int,
-    events: *const WlMessage,
-}
-
-// SAFETY: WlInterface describes immutable protocol metadata initialized once at startup.
-unsafe impl Sync for WlInterface {}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-union WlArgument {
-    i: i32,
-    u: u32,
-    s: *const c_char,
-    o: *mut c_void,
-    h: i32,
-}
-
-struct WaylandClient {
-    _lib: Library,
-    wl_registry_interface: *const WlInterface,
-    wl_buffer_interface: *const WlInterface,
-    wl_callback_interface: *const WlInterface,
-    asl_interface: Box<WlInterface>,
-    _asl_methods: Box<[WlMessage; 3]>,
-    _asl_types: Box<[*const WlInterface; 7]>,
-    display_create_queue: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
-    event_queue_destroy: unsafe extern "C" fn(*mut c_void),
-    display_roundtrip_queue: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
-    display_dispatch_queue_pending: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
-    display_dispatch_queue: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
-    display_flush: unsafe extern "C" fn(*mut c_void) -> c_int,
-    proxy_create_wrapper: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
-    proxy_wrapper_destroy: unsafe extern "C" fn(*mut c_void),
-    proxy_set_queue: unsafe extern "C" fn(*mut c_void, *mut c_void),
-    proxy_destroy: unsafe extern "C" fn(*mut c_void),
-    proxy_get_version: unsafe extern "C" fn(*mut c_void) -> u32,
-    proxy_add_listener:
-        unsafe extern "C" fn(*mut c_void, *const *const c_void, *mut c_void) -> c_int,
-    proxy_marshal_array: unsafe extern "C" fn(*mut c_void, u32, *mut WlArgument),
-    proxy_marshal_array_constructor_versioned: unsafe extern "C" fn(
-        *mut c_void,
-        u32,
-        *mut WlArgument,
-        *const WlInterface,
-        u32,
-    ) -> *mut c_void,
-}
-
-// SAFETY: WaylandClient holds immutable function pointers and static protocol descriptors
-// backed by the retained libwayland-client.so.0 DSO.
-unsafe impl Send for WaylandClient {}
-// SAFETY: all fields are immutable after initialization in OnceLock.
-unsafe impl Sync for WaylandClient {}
-
-impl WaylandClient {
-    fn get() -> Result<&'static Self> {
-        static CLIENT: OnceLock<std::result::Result<WaylandClient, String>> = OnceLock::new();
-        CLIENT
-            .get_or_init(Self::load)
-            .as_ref()
-            .map_err(|err| err.clone().into())
-    }
-
-    fn load() -> std::result::Result<Self, String> {
-        // SAFETY: libwayland-client.so.0 is already loaded by any Wayland application.
-        let lib = unsafe { Library::new("libwayland-client.so.0") }
-            .map_err(|e| format!("libwayland-client.so.0: {e}"))?;
-        macro_rules! sym {
-            ($name:literal, $ty:ty) => {{
-                // SAFETY: symbol names and signatures match the frozen libwayland-client C ABI.
-                unsafe { *lib.get::<$ty>($name).map_err(|e| e.to_string())? }
-            }};
-        }
-        macro_rules! iface {
-            ($name:literal) => {{
-                // SAFETY: exported wl_interface globals live for the lifetime of libwayland-client.
-                unsafe {
-                    lib.get::<*const WlInterface>($name)
-                        .map_err(|e| e.to_string())?
-                        .into_raw()
-                        .as_raw_ptr() as *const WlInterface
-                }
-            }};
-        }
-        let wl_registry_interface = iface!(b"wl_registry_interface\0");
-        let wl_buffer_interface = iface!(b"wl_buffer_interface\0");
-        let wl_callback_interface = iface!(b"wl_callback_interface\0");
-
-        let types = Box::new([
-            // create_buffer("nuiiu"): 5 arguments
-            wl_buffer_interface,
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            // set_acquire_fence("oh"): 2 arguments
-            wl_buffer_interface,
-            ptr::null(),
-        ]);
-        // SAFETY: index 5 points to the 2-element slice for set_acquire_fence inside types[0..7].
-        let fence_types = unsafe { types.as_ptr().add(5) };
-        let methods = Box::new([
-            WlMessage {
-                name: c"destroy".as_ptr(),
-                signature: c"".as_ptr(),
-                types: ptr::null(),
-            },
-            WlMessage {
-                name: c"create_buffer".as_ptr(),
-                signature: c"nuiiu".as_ptr(),
-                types: types.as_ptr(),
-            },
-            WlMessage {
-                name: c"set_acquire_fence".as_ptr(),
-                signature: c"oh".as_ptr(),
-                types: fence_types,
-            },
-        ]);
-        let asl_interface = Box::new(WlInterface {
-            name: c"zwp_asl_gfxstream_v1".as_ptr(),
-            version: 1,
-            method_count: 3,
-            methods: methods.as_ptr(),
-            event_count: 0,
-            events: ptr::null(),
-        });
-
-        Ok(Self {
-            wl_registry_interface,
-            wl_buffer_interface,
-            wl_callback_interface,
-            asl_interface,
-            _asl_methods: methods,
-            _asl_types: types,
-            display_create_queue: sym!(b"wl_display_create_queue\0", _),
-            event_queue_destroy: sym!(b"wl_event_queue_destroy\0", _),
-            display_roundtrip_queue: sym!(b"wl_display_roundtrip_queue\0", _),
-            display_dispatch_queue_pending: sym!(b"wl_display_dispatch_queue_pending\0", _),
-            display_dispatch_queue: sym!(b"wl_display_dispatch_queue\0", _),
-            display_flush: sym!(b"wl_display_flush\0", _),
-            proxy_create_wrapper: sym!(b"wl_proxy_create_wrapper\0", _),
-            proxy_wrapper_destroy: sym!(b"wl_proxy_wrapper_destroy\0", _),
-            proxy_set_queue: sym!(b"wl_proxy_set_queue\0", _),
-            proxy_destroy: sym!(b"wl_proxy_destroy\0", _),
-            proxy_get_version: sym!(b"wl_proxy_get_version\0", _),
-            proxy_add_listener: sym!(b"wl_proxy_add_listener\0", _),
-            proxy_marshal_array: sym!(b"wl_proxy_marshal_array\0", _),
-            proxy_marshal_array_constructor_versioned: sym!(
-                b"wl_proxy_marshal_array_constructor_versioned\0",
-                _
-            ),
-            _lib: lib,
-        })
-    }
-}
-
 struct RegistryBind {
     client: &'static WaylandClient,
-    gfxstream: *mut c_void,
+    dmabuf: *mut c_void,
+    dmabuf_version: u32,
 }
 
 unsafe extern "C" fn registry_global(
@@ -218,15 +39,15 @@ unsafe extern "C" fn registry_global(
     }
     // SAFETY: Wayland passes a valid NUL-terminated global interface name and our RegistryBind.
     let iface = unsafe { CStr::from_ptr(interface) };
-    if iface != c"zwp_asl_gfxstream_v1" {
+    if iface != c"zwp_linux_dmabuf_v1" || version < 2 {
         return;
     }
     // SAFETY: data points to RegistryBind live on the stack for the duration of roundtrip_queue.
     let state = unsafe { &mut *data.cast::<RegistryBind>() };
-    if !state.gfxstream.is_null() {
+    if !state.dmabuf.is_null() {
         return;
     }
-    let bind_version = version.min(1);
+    let bind_version = version.min(4);
     let mut args = [
         WlArgument { u: name },
         WlArgument { s: interface },
@@ -234,15 +55,16 @@ unsafe extern "C" fn registry_global(
         WlArgument { o: ptr::null_mut() },
     ];
     // SAFETY: wl_registry::bind is opcode 0 with signature "usun".
-    state.gfxstream = unsafe {
+    state.dmabuf = unsafe {
         (state.client.proxy_marshal_array_constructor_versioned)(
             registry,
             0,
             args.as_mut_ptr(),
-            &*state.client.asl_interface,
+            &*state.client.dmabuf_interface,
             bind_version,
         )
     };
+    state.dmabuf_version = bind_version;
 }
 
 unsafe extern "C" fn registry_global_remove(
@@ -251,12 +73,6 @@ unsafe extern "C" fn registry_global_remove(
     _name: u32,
 ) {
 }
-
-#[repr(transparent)]
-struct Listener<const N: usize>([*const c_void; N]);
-
-// SAFETY: Listener tables contain only immutable function pointers to `extern "C"` callbacks.
-unsafe impl<const N: usize> Sync for Listener<N> {}
 
 static REGISTRY_LISTENER: Listener<2> = Listener([
     registry_global as *const c_void,
@@ -309,7 +125,8 @@ pub(super) struct Display {
     surface_wrapper: *mut c_void,
     surface_version: u32,
     registry: *mut c_void,
-    gfxstream: *mut c_void,
+    dmabuf: *mut c_void,
+    dmabuf_version: u32,
     egl_window: *mut WlEglWindow,
     interval: i32,
     frame_cb: Arc<AtomicPtr<c_void>>,
@@ -343,7 +160,8 @@ impl Display {
             surface_wrapper: ptr::null_mut(),
             surface_version: 0,
             registry: ptr::null_mut(),
-            gfxstream: ptr::null_mut(),
+            dmabuf: ptr::null_mut(),
+            dmabuf_version: 0,
             egl_window,
             interval: 1,
             frame_cb: Arc::new(AtomicPtr::new(ptr::null_mut())),
@@ -379,7 +197,8 @@ impl Display {
         }
         let mut bind = RegistryBind {
             client: self.client,
-            gfxstream: ptr::null_mut(),
+            dmabuf: ptr::null_mut(),
+            dmabuf_version: 0,
         };
         // SAFETY: registry belongs to our private queue; roundtrip_queue runs synchronously.
         let roundtrip = unsafe {
@@ -390,9 +209,10 @@ impl Display {
             );
             (self.client.display_roundtrip_queue)(self.wl_display, self.queue)
         };
-        self.gfxstream = bind.gfxstream;
-        if roundtrip < 0 || self.gfxstream.is_null() {
-            return Err("Wayland compositor does not advertise zwp_asl_gfxstream_v1".into());
+        self.dmabuf = bind.dmabuf;
+        self.dmabuf_version = bind.dmabuf_version;
+        if roundtrip < 0 || self.dmabuf.is_null() {
+            return Err("Wayland compositor does not advertise zwp_linux_dmabuf_v1 (>= v2)".into());
         }
         Ok(())
     }
@@ -408,12 +228,36 @@ impl Display {
 
     pub fn slot(&self, buffer: Buffer) -> Result<Slot> {
         let size = self.size();
+        let stride = u32::from(size.0) * 4;
         let busy = Arc::new(AtomicBool::new(false));
-        let mut args = [
-            WlArgument { o: ptr::null_mut() },
+
+        let mut create_params_args = [WlArgument { o: ptr::null_mut() }];
+        // SAFETY: zwp_linux_dmabuf_v1::create_params is opcode 1 ("n").
+        let params = unsafe {
+            (self.client.proxy_marshal_array_constructor_versioned)(
+                self.dmabuf,
+                1,
+                create_params_args.as_mut_ptr(),
+                &*self.client.params_interface,
+                self.dmabuf_version,
+            )
+        };
+        if params.is_null() {
+            return Err("zwp_linux_dmabuf_v1::create_params failed".into());
+        }
+
+        let mut add_args = [
             WlArgument {
-                u: buffer.color_buffer_id(),
+                h: buffer.dmabuf_fd().as_raw_fd(),
             },
+            WlArgument { u: 0 }, // plane_idx
+            WlArgument { u: 0 }, // offset
+            WlArgument { u: stride },
+            WlArgument { u: 0 }, // DRM_FORMAT_MOD_LINEAR hi
+            WlArgument { u: 0 }, // DRM_FORMAT_MOD_LINEAR lo
+        ];
+        let mut immed_args = [
+            WlArgument { o: ptr::null_mut() },
             WlArgument {
                 i: i32::from(size.0),
             },
@@ -423,19 +267,25 @@ impl Display {
             WlArgument {
                 u: buffer.drm_format(),
             },
+            WlArgument { u: 0 }, // flags
         ];
-        // SAFETY: zwp_asl_gfxstream_v1::create_buffer is opcode 1 ("nuiiu").
+        // SAFETY: zwp_linux_buffer_params_v1::add (opcode 1, "huuuuu") dups the FD before returning;
+        // create_immed (opcode 3, "2niiuu") creates wl_buffer immediately; destroy (opcode 0) frees params.
         let wl_buffer = unsafe {
-            (self.client.proxy_marshal_array_constructor_versioned)(
-                self.gfxstream,
-                1,
-                args.as_mut_ptr(),
+            (self.client.proxy_marshal_array)(params, 1, add_args.as_mut_ptr());
+            let wl_buffer = (self.client.proxy_marshal_array_constructor_versioned)(
+                params,
+                3,
+                immed_args.as_mut_ptr(),
                 self.client.wl_buffer_interface,
                 1,
-            )
+            );
+            (self.client.proxy_marshal_array)(params, 0, ptr::null_mut());
+            (self.client.proxy_destroy)(params);
+            wl_buffer
         };
         if wl_buffer.is_null() {
-            return Err("zwp_asl_gfxstream_v1::create_buffer failed".into());
+            return Err("zwp_linux_buffer_params_v1::create_immed failed".into());
         }
         // SAFETY: wl_buffer inherits our private queue; busy stays pinned in Slot until destroy.
         unsafe {
@@ -490,16 +340,25 @@ impl Display {
 
     pub fn submit(&mut self, slot: &mut Slot, fence: Option<OwnedFd>) -> Result<()> {
         if let Some(fence) = fence {
-            let mut args = [
-                WlArgument { o: slot.wl_buffer },
-                WlArgument {
-                    h: fence.as_raw_fd(),
-                },
-            ];
-            // SAFETY: zwp_asl_gfxstream_v1::set_acquire_fence is opcode 2 ("oh");
-            // libwayland dups the FD before returning so OwnedFd drops cleanly afterward.
-            unsafe {
-                (self.client.proxy_marshal_array)(self.gfxstream, 2, args.as_mut_ptr());
+            let mut import = DmaBufImportSyncFile {
+                flags: DMA_BUF_SYNC_WRITE,
+                fd: fence.as_raw_fd(),
+            };
+            // SAFETY: slot.buffer.dmabuf_fd() is a live PRIME dma-buf FD and import matches Linux's
+            // dma_buf_import_sync_file ABI for DMA_BUF_IOCTL_IMPORT_SYNC_FILE.
+            let ret = unsafe {
+                libc::ioctl(
+                    slot.buffer.dmabuf_fd().as_raw_fd(),
+                    DMA_BUF_IOCTL_IMPORT_SYNC_FILE as _,
+                    &raw mut import,
+                )
+            };
+            if ret < 0 {
+                return Err(format!(
+                    "DMA_BUF_IOCTL_IMPORT_SYNC_FILE failed: {}",
+                    io::Error::last_os_error()
+                )
+                .into());
             }
         }
         // SAFETY: wl_egl_window stays valid for the lifetime of the EGLWindowSurface.
@@ -608,9 +467,9 @@ impl Drop for Display {
             if !cb.is_null() {
                 (self.client.proxy_destroy)(cb);
             }
-            if !self.gfxstream.is_null() {
-                (self.client.proxy_marshal_array)(self.gfxstream, 0, ptr::null_mut());
-                (self.client.proxy_destroy)(self.gfxstream);
+            if !self.dmabuf.is_null() {
+                (self.client.proxy_marshal_array)(self.dmabuf, 0, ptr::null_mut());
+                (self.client.proxy_destroy)(self.dmabuf);
             }
             if !self.registry.is_null() {
                 (self.client.proxy_destroy)(self.registry);

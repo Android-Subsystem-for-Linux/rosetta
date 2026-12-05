@@ -3,28 +3,30 @@
 
 use crate::{
     allocator::swapchain_buffer_from_wlr,
-    control::{AslControl, HostInfo, blend_mode, compose_mode},
-    gfxstream_proto::{buffer_from_wlr, wait_buffer_fence},
+    control::{AslControl, HostInfo, blend_mode, close_if_valid, compose_mode},
+    drm_import::{import_dmabuf_cb_handle, open_render_node, wait_dmabuf_fence},
     proto::{BlendMode, ComposeLayer, ComposeMode},
     sys::{
-        ASL_TRANSFORM_NONE, WLR_OUTPUT_PRESENT_HW_CLOCK, WLR_OUTPUT_PRESENT_HW_COMPLETION,
-        WLR_OUTPUT_PRESENT_VSYNC, WLR_OUTPUT_PRESENT_ZERO_COPY,
+        ASL_TRANSFORM_NONE, DRM_MOD_INVALID, DRM_MOD_LINEAR, WLR_OUTPUT_PRESENT_HW_CLOCK,
+        WLR_OUTPUT_PRESENT_HW_COMPLETION, WLR_OUTPUT_PRESENT_VSYNC, WLR_OUTPUT_PRESENT_ZERO_COPY,
         WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED, WLR_OUTPUT_STATE_BUFFER,
         WLR_OUTPUT_STATE_GAMMA_LUT, WLR_SWAPCHAIN_CAP, container_of, wl_display,
         wl_display_get_event_loop, wl_event_loop, wl_event_loop_add_timer, wl_event_source,
         wl_event_source_remove, wl_event_source_timer_update, wl_list_insert, wl_list_remove,
-        wl_listener, wl_signal_add, wlr_backend, wlr_buffer, wlr_buffer_lock, wlr_buffer_unlock,
-        wlr_output, wlr_output_destroy, wlr_output_event_present, wlr_output_impl, wlr_output_init,
-        wlr_output_mode, wlr_output_send_frame, wlr_output_send_present,
-        wlr_output_send_request_state, wlr_output_set_description, wlr_output_set_name,
-        wlr_output_state, wlr_output_state_finish, wlr_output_state_init,
-        wlr_output_state_set_custom_mode, wlr_output_state_set_enabled, wlr_output_state_set_scale,
-        wlr_output_update_needs_frame,
+        wl_listener, wl_signal_add, wlr_backend, wlr_buffer, wlr_buffer_get_dmabuf,
+        wlr_buffer_lock, wlr_buffer_unlock, wlr_dmabuf_attributes, wlr_output, wlr_output_destroy,
+        wlr_output_event_present, wlr_output_impl, wlr_output_init, wlr_output_mode,
+        wlr_output_send_frame, wlr_output_send_present, wlr_output_send_request_state,
+        wlr_output_set_description, wlr_output_set_name, wlr_output_state, wlr_output_state_finish,
+        wlr_output_state_init, wlr_output_state_set_custom_mode, wlr_output_state_set_enabled,
+        wlr_output_state_set_scale, wlr_output_update_needs_frame,
     },
 };
 use std::{
     ffi::{c_int, c_uint, c_void},
-    mem, ptr,
+    mem,
+    os::fd::RawFd,
+    ptr,
 };
 
 const ASL_HEADLESS_FRAME_MS: c_int = 250;
@@ -33,6 +35,7 @@ const ASL_HEADLESS_FRAME_MS: c_int = 250;
 pub(crate) struct AslOutput {
     wlr_output: wlr_output,
     ctrl: *mut AslControl,
+    drm_fd: RawFd,
     event_loop: *mut wl_event_loop,
     headless_timer: *mut wl_event_source,
     commit_listener: wl_listener,
@@ -72,6 +75,7 @@ pub(crate) unsafe fn create_output(
     let out = Box::new(AslOutput {
         wlr_output: unsafe { mem::zeroed() },
         ctrl,
+        drm_fd: open_render_node(),
         event_loop: unsafe { wl_display_get_event_loop(display) },
         headless_timer: ptr::null_mut(),
         commit_listener: unsafe { mem::zeroed() },
@@ -263,10 +267,11 @@ unsafe fn release_frame_buffers(bufs: &mut Vec<*mut wlr_buffer>) {
 unsafe fn wait_buffers_fences(bufs: &[*mut wlr_buffer]) {
     for &buf in bufs {
         // SAFETY: `buf` is a locked `wlr_buffer` owned by the current frame.
-        let gfx = unsafe { buffer_from_wlr(buf) };
-        if !gfx.is_null() {
-            // SAFETY: `gfx` is valid and exclusively accessed on the Wayland loop thread.
-            wait_buffer_fence(unsafe { &mut *gfx });
+        unsafe {
+            let mut attribs: wlr_dmabuf_attributes = mem::zeroed();
+            if wlr_buffer_get_dmabuf(buf, &raw mut attribs) && attribs.n_planes >= 1 {
+                wait_dmabuf_fence(attribs.fd[0]);
+            }
         }
     }
 }
@@ -284,13 +289,15 @@ unsafe fn commit_scene_buffer(out: &mut AslOutput, buffer: *mut wlr_buffer) -> b
             layers = &sc.layers;
             next_bufs = mem::take(&mut sc.retained);
         } else {
-            let gfx = buffer_from_wlr(buffer);
-            if gfx.is_null() {
+            let mut attribs: wlr_dmabuf_attributes = mem::zeroed();
+            if !wlr_buffer_get_dmabuf(buffer, &raw mut attribs) || attribs.n_planes < 1 {
                 return false;
             }
-            let gfx_ref = &mut *gfx;
+            let Some(cb_handle) = import_dmabuf_cb_handle(out.drm_fd, attribs.fd[0]) else {
+                return false;
+            };
             direct_layer = [ComposeLayer {
-                cb_handle: gfx_ref.cb_handle,
+                cb_handle,
                 compose_mode: compose_mode(ComposeMode::Device),
                 dst_left: 0,
                 dst_top: 0,
@@ -298,8 +305,8 @@ unsafe fn commit_scene_buffer(out: &mut AslOutput, buffer: *mut wlr_buffer) -> b
                 dst_bottom: out.wlr_output.height,
                 src_left: 0.0,
                 src_top: 0.0,
-                src_right: gfx_ref.base.width as f32,
-                src_bottom: gfx_ref.base.height as f32,
+                src_right: (*buffer).width as f32,
+                src_bottom: (*buffer).height as f32,
                 blend_mode: blend_mode(BlendMode::None),
                 alpha: 1.0,
                 color_rgba: 0,
@@ -307,7 +314,7 @@ unsafe fn commit_scene_buffer(out: &mut AslOutput, buffer: *mut wlr_buffer) -> b
                 direct_scanout: true,
             }];
             layers = &direct_layer;
-            next_bufs.push(wlr_buffer_lock(&raw mut gfx_ref.base));
+            next_bufs.push(wlr_buffer_lock(buffer));
         }
 
         wait_buffers_fences(&next_bufs);
@@ -392,10 +399,13 @@ unsafe extern "C" fn asl_output_test(
             if !swapchain_buffer_from_wlr(st.buffer).is_null() {
                 return true;
             }
-            let gfx = buffer_from_wlr(st.buffer);
-            if !gfx.is_null()
-                && (*gfx).base.width == (*wlr_output).width
-                && (*gfx).base.height == (*wlr_output).height
+            let mut attribs: wlr_dmabuf_attributes = mem::zeroed();
+            if wlr_buffer_get_dmabuf(st.buffer, &raw mut attribs)
+                && attribs.n_planes >= 1
+                && attribs.fd[0] >= 0
+                && (attribs.modifier == DRM_MOD_LINEAR || attribs.modifier == DRM_MOD_INVALID)
+                && (*st.buffer).width == (*wlr_output).width
+                && (*st.buffer).height == (*wlr_output).height
             {
                 return true;
             }
@@ -434,5 +444,6 @@ unsafe extern "C" fn asl_output_impl_destroy(wlr_output: *mut wlr_output) {
         }
         release_frame_buffers(&mut out.inflight_bufs);
         release_frame_buffers(&mut out.displayed_bufs);
+        close_if_valid(out.drm_fd);
     }
 }
