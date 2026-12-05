@@ -113,11 +113,13 @@ fn init_kumquat(
     socket_path: &PathBuf,
     shutdown_event: Event,
 ) -> Result<(KumquatRunner, GpuDeviceInfo), String> {
-    // Select the hardware EGL/GLES driver inside unmodified libgfxstream_backend.so
-    // (upstream defaults to SwiftShader when ANDROID_EMU_RENDERER is unset).
+    // Select the hardware EGL/GLES driver inside libgfxstream_backend.so (upstream defaults
+    // to SwiftShader when ANDROID_EMU_RENDERER is unset) and disable desktop GL Core Profile
+    // via upstream's ANDROID_EGL_ON_EGL switch so native Android GLES drivers use ESSL shaders.
     // SAFETY: Called during single-threaded Kumquat initialization before gfxstream spawns threads.
     unsafe {
         std::env::set_var("ANDROID_EMU_RENDERER", "host");
+        std::env::set_var("ANDROID_EGL_ON_EGL", "1");
     }
 
     let _ = std::fs::remove_file(socket_path);

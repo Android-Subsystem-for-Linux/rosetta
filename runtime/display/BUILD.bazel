@@ -66,10 +66,6 @@ cc_binary(
     linkopts = [
         "-Wl,-soname,libgfxstream_backend.so",
         "-Wl,-z,max-page-size=16384",
-        "-Wl,--wrap=createSubWindow",
-        "-Wl,--wrap=destroySubWindow",
-        "-Wl,--wrap=moveSubWindow",
-        "-Wl,--wrap=_ZN9gfxstream4host2gl23shouldEnableCoreProfileEv",
         "-Wl,-u,aligned_alloc",
         "-Wl,-u,initLibrary",
         "-Wl,-u,stream_renderer_init",
@@ -96,10 +92,6 @@ android_elf_audit(
     api_level = 26,
     elf = ":libgfxstream_backend_built",
     required_exports = [
-        "__wrap_createSubWindow",
-        "__wrap_destroySubWindow",
-        "__wrap_moveSubWindow",
-        "__wrap__ZN9gfxstream4host2gl23shouldEnableCoreProfileEv",
         "rosetta_gfxstream_attach_window",
         "rosetta_gfxstream_detach_window",
         "rosetta_gfxstream_is_format_supported",

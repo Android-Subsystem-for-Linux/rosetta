@@ -419,12 +419,29 @@ def _gfxstream_impl(rctx):
         "BUILD.bazel": True,
         "MODULE.bazel": True,
         "REPO.bazel": True,
+        "host": True,
         "third_party": True,
     }
     for entry in gfx.readdir():
         if entry.basename in skip_top:
             continue
         rctx.symlink(entry, entry.basename)
+
+    # Materialize only the two host/native_window files patched for Android so the
+    # read-only 3rdparty/gfxstream submodule stays untouched when rctx.patch runs.
+    host_src = gfx.get_child("host")
+    for entry in host_src.readdir():
+        if entry.basename != "native_window":
+            rctx.symlink(entry, "host/" + entry.basename)
+            continue
+        for sub_entry in entry.readdir():
+            dst_rel = "host/native_window/" + sub_entry.basename
+            if sub_entry.basename in ("BUILD.bazel", "native_sub_window_android.cpp"):
+                rctx.watch(sub_entry)
+                rctx.file(dst_rel, rctx.read(sub_entry), executable = False)
+            else:
+                rctx.symlink(sub_entry, dst_rel)
+    rctx.patch(rctx.attr._android_native_window_patch, strip = 1)
 
     tp_src = gfx.get_child("third_party")
     rewrite_subpkgs = {
@@ -557,6 +574,9 @@ _gfxstream_repo = repository_rule(
     implementation = _gfxstream_impl,
     attrs = {
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+        "_android_native_window_patch": attr.label(
+            default = Label("//bazel/overlays:gfxstream_android_native_window.patch"),
+        ),
     },
 )
 

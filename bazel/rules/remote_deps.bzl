@@ -40,6 +40,8 @@ def _remote_deps_impl(mctx):
             http_archive(
                 name = tag.name,
                 build_file = tag.build_file,
+                patch_args = ["-p{}".format(tag.patch_strip)] if tag.patches else [],
+                patches = tag.patches,
                 sha256 = sha256,
                 strip_prefix = tag.strip_prefix,
                 urls = [tag.url],
@@ -65,6 +67,8 @@ remote_deps = module_extension(
             "sha256_url": attr.string(default = ""),
             "strip_prefix": attr.string(default = ""),
             "build_file": attr.label(),
+            "patches": attr.label_list(default = []),
+            "patch_strip": attr.int(default = 1),
         }),
         "file": tag_class(attrs = {
             "name": attr.string(mandatory = True),

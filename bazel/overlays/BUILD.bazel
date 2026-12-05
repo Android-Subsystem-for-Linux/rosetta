@@ -5,8 +5,12 @@ exports_files([
     "box64_codegen.bzl",
     "box64_codegen.py",
     "gfxstream.MODULE.bazel",
+    "gfxstream_android_native_window.patch",
     "khronos_api.patch",
+    "libsndfile.BUILD.bazel",
     "mobileglues.BUILD.bazel",
+    "pulseaudio.BUILD.bazel",
     "quickjs-ng.BUILD.bazel",
+    "speexdsp.BUILD.bazel",
     "tini.BUILD.bazel",
 ])

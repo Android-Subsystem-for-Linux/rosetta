@@ -1,6 +1,5 @@
 #include "android_window_bridge.h"
 
-#include <android/hardware_buffer.h>
 #include <android/native_window.h>
 
 #include <cstddef>
@@ -104,66 +103,6 @@ bool canDirectScanout(const RosettaComposeLayer& layer, int32_t fb_width, int32_
 #define ROSETTA_EXPORT __attribute__((visibility("default")))
 
 extern "C" {
-
-typedef void (*SubWindowRepaintCallback)(void*);
-
-/*
- * Upstream Bazel selects native_sub_window_stub.cpp on @platforms//os:android.
- * Wrapping these three symbols at link time injects the real Android ANativeWindow
- * implementation into libgfxstream_backend.so while keeping 3rdparty/gfxstream read-only.
- */
-ROSETTA_EXPORT void* __wrap_createSubWindow(ANativeWindow* p_window, int /*x*/, int /*y*/,
-                                            int width, int height, float dpr,
-                                            SubWindowRepaintCallback /*repaint_callback*/,
-                                            void* /*repaint_callback_param*/, int hideWindow) {
-  if (!p_window || hideWindow) {
-    return nullptr;
-  }
-  const int32_t buf_w = static_cast<int32_t>(width * dpr);
-  const int32_t buf_h = static_cast<int32_t>(height * dpr);
-  if (buf_w <= 0 || buf_h <= 0) {
-    return nullptr;
-  }
-  ANativeWindow_acquire(p_window);
-  if (ANativeWindow_setBuffersGeometry(p_window, buf_w, buf_h,
-                                       AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) != 0) {
-    ANativeWindow_release(p_window);
-    return nullptr;
-  }
-  return p_window;
-}
-
-ROSETTA_EXPORT void __wrap_destroySubWindow(void* win) {
-  if (win) {
-    ANativeWindow_release(static_cast<ANativeWindow*>(win));
-  }
-}
-
-ROSETTA_EXPORT int __wrap_moveSubWindow(ANativeWindow* /*p_parent_window*/, void* p_sub_window,
-                                        int /*x*/, int /*y*/, int width, int height, float dpr) {
-  if (!p_sub_window) {
-    return 0;
-  }
-  const int32_t buf_w = static_cast<int32_t>(width * dpr);
-  const int32_t buf_h = static_cast<int32_t>(height * dpr);
-  if (buf_w <= 0 || buf_h <= 0) {
-    return 0;
-  }
-  return ANativeWindow_setBuffersGeometry(static_cast<ANativeWindow*>(p_sub_window), buf_w, buf_h,
-                                          AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) == 0
-             ? 1
-             : 0;
-}
-
-/*
- * Upstream shouldEnableCoreProfile() returns true for SELECTED_RENDERER_HOST with GLES 3+
- * without checking isGles2Gles(). On Android native GLES drivers that sets m_coreProfile=true
- * and compiles "#version 330 core" in GLEScontext::setupImageBlitState(), failing with
- * Invalid #version and breaking 3D fast-blit ColorBuffer presentation.
- */
-ROSETTA_EXPORT bool __wrap__ZN9gfxstream4host2gl23shouldEnableCoreProfileEv(void) {
-  return false;
-}
 
 ROSETTA_EXPORT int32_t rosetta_gfxstream_attach_window(void* native_window, int32_t width,
                                                        int32_t height) {

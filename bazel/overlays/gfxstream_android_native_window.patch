@@ -1,0 +1,97 @@
+diff --git a/host/native_window/BUILD.bazel b/host/native_window/BUILD.bazel
+--- a/host/native_window/BUILD.bazel
++++ b/host/native_window/BUILD.bazel
+@@ -42,6 +42,9 @@
+         "@platforms//os:windows": [
+             "native_sub_window_win32.cpp",
+         ],
++        "@platforms//os:android": [
++            "native_sub_window_android.cpp",
++        ],
+         "@platforms//os:linux": [
+             "native_sub_window_x11.cpp",
+         ],
+@@ -60,6 +63,9 @@
+         "@platforms//os:macos": [
+             ":gfxstream_host_native_window-darwin",
+         ],
++        "@platforms//os:linux": [
++            "//third_party/xcb",
++        ],
+         "//conditions:default": [],
+     }) + [
+         "//common/base:gfxstream_common_base",
+@@ -69,6 +75,5 @@
+         "//third_party/opengl:gfxstream_egl_headers",
+         "//third_party/opengl:gfxstream_gles2_headers",
+         "//third_party/opengl:gfxstream_gles3_headers",
+-        "//third_party/xcb",
+     ],
+ )
+diff --git a/host/native_window/native_sub_window_android.cpp b/host/native_window/native_sub_window_android.cpp
+--- a/host/native_window/native_sub_window_android.cpp
++++ b/host/native_window/native_sub_window_android.cpp
+@@ -13,27 +13,53 @@
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  */
++#include <android/hardware_buffer.h>
+ #include <android/native_window.h>
+ #include <stdio.h>
+ 
+ #include "gfxstream/host/native_sub_window.h"
+ 
+-EGLNativeWindowType createSubWindow(FBNativeWindowType p_window, int x, int y, int width,
++EGLNativeWindowType createSubWindow(FBNativeWindowType p_window, int /*x*/, int /*y*/, int width,
+                                     int height, float dpr,
+-                                    SubWindowRepaintCallback repaint_callback,
+-                                    void* repaint_callback_param, int hideWindow) {
++                                    SubWindowRepaintCallback /*repaint_callback*/,
++                                    void* /*repaint_callback_param*/, int hideWindow) {
++    if (!p_window || hideWindow) {
++        return nullptr;
++    }
++    const int32_t buf_w = static_cast<int32_t>(width * dpr);
++    const int32_t buf_h = static_cast<int32_t>(height * dpr);
++    if (buf_w <= 0 || buf_h <= 0) {
++        return nullptr;
++    }
+     ANativeWindow_acquire(p_window);
+-    ANativeWindow_setBuffersGeometry(p_window, width, height,
+-                                     AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM);
++    if (ANativeWindow_setBuffersGeometry(p_window, buf_w, buf_h,
++                                         AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) != 0) {
++        ANativeWindow_release(p_window);
++        return nullptr;
++    }
+     return p_window;
+ }
+ 
+-void destroySubWindow(EGLNativeWindowType win) { ANativeWindow_release(win); }
++void destroySubWindow(EGLNativeWindowType win) {
++    if (win) {
++        ANativeWindow_release(win);
++    }
++}
+ 
+-int moveSubWindow(FBNativeWindowType p_parent_window, EGLNativeWindowType p_sub_window, int x,
+-                  int y, int width, int height, float dpr) {
+-    // moving windows not supported in Android; we can't create an actual sub window
+-    return true;
++int moveSubWindow(FBNativeWindowType /*p_parent_window*/, EGLNativeWindowType p_sub_window,
++                  int /*x*/, int /*y*/, int width, int height, float dpr) {
++    if (!p_sub_window) {
++        return 0;
++    }
++    const int32_t buf_w = static_cast<int32_t>(width * dpr);
++    const int32_t buf_h = static_cast<int32_t>(height * dpr);
++    if (buf_w <= 0 || buf_h <= 0) {
++        return 0;
++    }
++    return ANativeWindow_setBuffersGeometry(p_sub_window, buf_w, buf_h,
++                                            AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) == 0
++               ? 1
++               : 0;
+ }
+ 
+ void* getNativeDisplay() {

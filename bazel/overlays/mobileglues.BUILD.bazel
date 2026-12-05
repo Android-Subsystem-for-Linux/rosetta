@@ -222,6 +222,7 @@ cc_library(
         "MobileGlues-cpp/gl/gl_stub.cpp",
         "MobileGlues-cpp/gl/glsl/cache.cpp",
         "MobileGlues-cpp/gl/glsl/glsl_for_es.cpp",
+        "MobileGlues-cpp/gl/glsl/uniform_defaults.cpp",
         "MobileGlues-cpp/gl/log.cpp",
         "MobileGlues-cpp/gl/mg.cpp",
         "MobileGlues-cpp/gl/multidraw.cpp",
