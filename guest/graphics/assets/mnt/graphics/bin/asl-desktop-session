@@ -8,8 +8,8 @@ if [ ! -S "${ASL_DISPLAY_SOCK_DIR}/control" ]; then
     echo "asl-desktop-session: missing display control socket at ${ASL_DISPLAY_SOCK_DIR}/control" >&2
     exit 1
 fi
-if [ ! -S "${ASL_DISPLAY_SOCK_DIR}/gpu" ]; then
-    echo "asl-desktop-session: missing Kumquat GPU socket at ${ASL_DISPLAY_SOCK_DIR}/gpu" >&2
+if [ ! -c /dev/dri/renderD128 ]; then
+    echo "asl-desktop-session: missing virtual DRM render node at /dev/dri/renderD128" >&2
     exit 1
 fi
 
@@ -19,8 +19,6 @@ fi
 mkdir -p "${XDG_RUNTIME_DIR}"
 chmod 700 "${XDG_RUNTIME_DIR}"
 
-ln -sfn "${ASL_DISPLAY_SOCK_DIR}/gpu" /tmp/kumquat-gpu-0
-
 if [ -z "${MG_DIR_PATH:-}" ]; then
     export MG_DIR_PATH="${XDG_RUNTIME_DIR}/asl-mg"
 fi
@@ -29,7 +27,6 @@ if [ ! -f "${MG_DIR_PATH}/config.json" ] && [ -f "${GRAPHICS_ROOT}/share/winsys/
     cp "${GRAPHICS_ROOT}/share/winsys/config.json" "${MG_DIR_PATH}/config.json"
 fi
 
-export VIRTGPU_KUMQUAT=1
 export GFXSTREAM_TRANSPORT="${GFXSTREAM_TRANSPORT:-virtio-gpu-pipe}"
 export GFXSTREAM_TESTDATA_PATH="${GRAPHICS_ROOT}/lib/winsys"
 export ASL_GRAPHICS_LIB="${GRAPHICS_ROOT}/lib"

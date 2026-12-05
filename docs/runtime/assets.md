@@ -147,7 +147,7 @@ App 选择 `:sys:audio` 后，Bazel 打包的 `assets/mnt/audio/` 随 APK 合并
 
 App 选择 `:sys:display` 后，Bazel 打包的 `assets/mnt/display/sock/README.txt` 保留 `/mnt/asl/display/sock/` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
 
-- 引擎按 `SHA-256(containerId)` 前 24 位十六进制在宿主创建 `<filesDir>/display/<hash24>`（确保 `sun_path` 远小于 108 字节）并只读 bind 到 `/mnt/asl/display/sock`，在未显式覆盖时注入 `ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock`、`VIRTGPU_KUMQUAT=1` 与 `GFXSTREAM_TRANSPORT=virtio-gpu-pipe`。
+- 引擎按 `SHA-256(containerId)` 前 24 位十六进制在宿主创建 `<filesDir>/display/<hash24>`（确保 `sun_path` 远小于 108 字节）并只读 bind 到 `/mnt/asl/display/sock`，写入 `dev.rosetta.virtgpu.socket=<sockDir>/gpu` 注解启用 Sentry 虚拟 DRM 渲染节点 `/dev/dri/renderD128`（字符设备 `226:128` 与只读 `/sys/dev/char/226:128` 拓扑），在未显式覆盖时注入 `ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock` 与 `GFXSTREAM_TRANSPORT=virtio-gpu-pipe`。
 - `SentryRole` 在启动容器内核前通过 `RoleFactoryRegistry.find(RoleKey("display"))` 派生名为 `display:<containerId>` 的独立子 Worker（`DisplayRole`），由 `SentryChildBindings` 持有重要绑定并在容器退出时一并回收；`DisplayRole` 在挂载目录内暴露 `gpu`（Kumquat）、`control`（Protobuf + `memfd` `SCM_RIGHTS`）与 `input`（`input_event` `SOCK_SEQPACKET`）三个 Unix socket。
 
 ## 宿主工具资产

@@ -27,6 +27,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 )
 
 // containerMountContext scopes namespace-sensitive mounts (/proc, /dev/mqueue)
@@ -183,6 +184,11 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		if _, err := r.Kernel.VFS().MountAt(ctx, r.SetupCreds, "", binfmtTarget, binfmt.Name,
 			&vfs.MountOptions{}); err != nil {
 			return fmt.Errorf("boot: 挂载 binfmt_misc: %w", err)
+		}
+	}
+	if mount.Type == "sysfs" && r.virtgpuEnabled {
+		if err := virtgpu.MountSysfs(ctx, r.Kernel.VFS(), r.SetupCreds, root); err != nil {
+			return fmt.Errorf("boot: 挂载 virtgpu sysfs: %w", err)
 		}
 	}
 	return nil

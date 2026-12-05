@@ -149,9 +149,9 @@ const (
 	guestAudioPulseMount       = "/mnt/asl/audio/pulse"
 	guestPulseServerEnv        = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
 	displayAnnotation          = "dev.rosetta.display"
+	virtgpuSocketAnnotation    = "dev.rosetta.virtgpu.socket"
 	guestDisplaySockMount      = "/mnt/asl/display/sock"
 	guestDisplaySockDirEnv     = "ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock"
-	guestVirtgpuKumquatEnv     = "VIRTGPU_KUMQUAT=1"
 	guestGfxstreamTransportEnv = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
 )
 
@@ -166,7 +166,8 @@ const (
 //   - dev.rosetta.audio=true: bind-mounts the global AudioRole socket directory
 //     and sets PULSE_SERVER when not explicitly overridden;
 //   - dev.rosetta.display=true: bind-mounts the per-container DisplayRole socket
-//     directory and injects default display/Kumquat environment variables.
+//     directory, configures Sentry's virtual /dev/dri/renderD128 Kumquat bridge,
+//     and injects default display environment variables.
 func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNamespaces, error) {
 	var spec specs.Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
@@ -270,6 +271,9 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	if err := os.Chmod(sockDir, 0o755); err != nil {
 		return fmt.Errorf("setting permissions on %s: %w", sockDir, err)
 	}
+	if _, ok := spec.Annotations[virtgpuSocketAnnotation]; !ok {
+		spec.Annotations[virtgpuSocketAnnotation] = filepath.Join(sockDir, "gpu")
+	}
 	if !hasMountDestination(spec.Mounts, guestDisplaySockMount) {
 		spec.Mounts = append(spec.Mounts, specs.Mount{
 			Destination: guestDisplaySockMount,
@@ -281,7 +285,6 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	if spec.Process != nil {
 		for _, pair := range [][2]string{
 			{"ASL_DISPLAY_SOCK_DIR", guestDisplaySockDirEnv},
-			{"VIRTGPU_KUMQUAT", guestVirtgpuKumquatEnv},
 			{"GFXSTREAM_TRANSPORT", guestGfxstreamTransportEnv},
 		} {
 			if !hasEnvKey(spec.Process.Env, pair[0]) {

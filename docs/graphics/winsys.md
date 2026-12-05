@@ -25,7 +25,7 @@ CMD ["/mnt/asl/graphics/bin/asl-desktop-session"]
 
 使用 `--label dev.rosetta.display=true --label dev.rosetta.audio=true` 启动容器后，`/mnt/asl/graphics/bin/asl-desktop-session` 会自动：
 
-1. 将 `/tmp/kumquat-gpu-0` 软链指向 `/mnt/asl/display/sock/gpu`，并在 `$XDG_RUNTIME_DIR/asl-mg` 准备可写 MobileGlues 配置；
+1. 确认 Sentry 虚拟 DRM 渲染节点 `/dev/dri/renderD128` 与 `/mnt/asl/display/sock/control` 就绪，并在 `$XDG_RUNTIME_DIR/asl-mg` 准备可写 MobileGlues 配置（原版 gfxstream `DrmVirtGpuDevice` 直接经标准 `drmGetDevices2` 打开 `/dev/dri/renderD128`，由 Sentry 树外 `virtgpu` 桥接至宿主 Kumquat）；
 2. 仅以 `ASL_GRAPHICS_LIB`、`XCURSOR_SIZE=32`、`LANG=C.UTF-8`、`XDG_CONFIG_DIRS=/mnt/asl/graphics/share/xdg:...` 与 `LD_PRELOAD=/mnt/asl/graphics/lib/libwlroots-asl.so` 在 `dbus-run-session` 内启动未修改的 `labwc`（使用 `/mnt/asl/graphics/share/labwc/` 的 ASL 实色暗主题与底部 `waybar` 配置，并为 `foot` / `fuzzel` 提供手机可读字号与配套主题，用户主目录存在自定义配置时自动优先）；
 3. `wlr_backend_autocreate` 随即剥离自身的 `LD_PRELOAD` 并向子进程注入 `LD_LIBRARY_PATH=/mnt/asl/graphics/lib`，保证 `labwc` 本身零客体 GLES / 零 Kumquat 开销，而其拉起的全部桌面与 3D 应用自动走硬件加速。
 

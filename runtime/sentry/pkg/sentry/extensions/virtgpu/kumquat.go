@@ -1,0 +1,304 @@
+//go:build linux || android
+
+package virtgpu
+
+import (
+	"fmt"
+
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+)
+
+// kumquatConn is a serialized host AF_UNIX SOCK_SEQPACKET client speaking the
+// magma-gpu Kumquat wire protocol to DisplayRole's host GPU server.
+type kumquatConn struct {
+	fd         int
+	capsetMask uint64
+	capsets    map[uint32][]byte
+}
+
+func dialKumquat(socketPath string) (*kumquatConn, error) {
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Connect(fd, &unix.SockaddrUnix{Name: socketPath}); err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	c := &kumquatConn{
+		fd:      fd,
+		capsets: make(map[uint32][]byte),
+	}
+	if err := c.queryCapsets(); err != nil {
+		_ = c.close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *kumquatConn) close() error {
+	if c.fd < 0 {
+		return nil
+	}
+	fd := c.fd
+	c.fd = -1
+	return unix.Close(fd)
+}
+
+func (c *kumquatConn) send(payload []byte, fds ...int) error {
+	var oob []byte
+	if len(fds) > 0 {
+		oob = unix.UnixRights(fds...)
+	}
+	for {
+		err := unix.Sendmsg(c.fd, payload, oob, nil, 0)
+		if err == unix.EINTR {
+			continue
+		}
+		return err
+	}
+}
+
+func (c *kumquatConn) recv() ([]byte, []int, error) {
+	buf := make([]byte, kumquatMaxCommandSize)
+	oob := make([]byte, unix.CmsgSpace(4*4))
+	for {
+		n, oobn, _, _, err := unix.Recvmsg(c.fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if n == 0 {
+			return nil, nil, linuxerr.EPIPE
+		}
+		var fds []int
+		if oobn > 0 {
+			cmsgs, err := unix.ParseSocketControlMessage(oob[:oobn])
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, cm := range cmsgs {
+				rfds, err := unix.ParseUnixRights(&cm)
+				if err != nil {
+					closeFDs(fds)
+					return nil, nil, err
+				}
+				fds = append(fds, rfds...)
+			}
+		}
+		return buf[:n], fds, nil
+	}
+}
+
+func closeFDs(fds []int) {
+	for _, fd := range fds {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+	}
+}
+
+func (c *kumquatConn) queryCapsets() error {
+	var req [8]byte
+	put32(req[:], 0, kumquatCmdGetNumCapsets)
+	if err := c.send(req[:]); err != nil {
+		return err
+	}
+	resp, fds, err := c.recv()
+	closeFDs(fds)
+	if err != nil {
+		return err
+	}
+	if len(resp) < 8 || u32At(resp, 0) != kumquatRespNumCapsets {
+		return fmt.Errorf("virtgpu: unexpected num_capsets response (len=%d)", len(resp))
+	}
+	num := u32At(resp, 4)
+	for i := range num {
+		put32(req[:], 0, kumquatCmdGetCapsetInfo)
+		put32(req[:], 4, i)
+		if err := c.send(req[:]); err != nil {
+			return err
+		}
+		info, fds, err := c.recv()
+		closeFDs(fds)
+		if err != nil {
+			return err
+		}
+		if len(info) < 24 || u32At(info, 0) != kumquatRespCapsetInfo {
+			return fmt.Errorf("virtgpu: unexpected capset_info response (len=%d)", len(info))
+		}
+		capID := u32At(info, 8)
+		capVer := u32At(info, 12)
+
+		var getReq [16]byte
+		put32(getReq[:], 0, kumquatCmdGetCapset)
+		put32(getReq[:], 8, capID)
+		put32(getReq[:], 12, capVer)
+		if err := c.send(getReq[:]); err != nil {
+			return err
+		}
+		capResp, fds, err := c.recv()
+		closeFDs(fds)
+		if err != nil {
+			return err
+		}
+		if len(capResp) < 8 || u32At(capResp, 0) != kumquatRespCapset {
+			return fmt.Errorf("virtgpu: unexpected capset response (len=%d)", len(capResp))
+		}
+		capLen := int(u32At(capResp, 4))
+		if len(capResp) < 8+capLen {
+			return fmt.Errorf("virtgpu: truncated capset payload (%d < %d)", len(capResp)-8, capLen)
+		}
+		data := make([]byte, capLen)
+		copy(data, capResp[8:8+capLen])
+		if capID < 64 {
+			c.capsetMask |= 1 << capID
+		}
+		c.capsets[capID] = data
+	}
+	return nil
+}
+
+func (c *kumquatConn) ctxCreate(capsetID uint32, debugName string) (uint32, error) {
+	var req [80]byte
+	put32(req[:], 0, kumquatCmdCtxCreate)
+	n := copy(req[16:80], debugName)
+	put32(req[:], 8, uint32(n))
+	put32(req[:], 12, capsetID)
+	if err := c.send(req[:]); err != nil {
+		return 0, err
+	}
+	resp, fds, err := c.recv()
+	closeFDs(fds)
+	if err != nil {
+		return 0, err
+	}
+	if len(resp) < 8 || u32At(resp, 0) != kumquatRespContextCreate {
+		return 0, linuxerr.EIO
+	}
+	return u32At(resp, 4), nil
+}
+
+func (c *kumquatConn) ctxDestroy(ctxID uint32) error {
+	var req [8]byte
+	put32(req[:], 0, kumquatCmdCtxDestroy)
+	put32(req[:], 4, ctxID)
+	return c.send(req[:])
+}
+
+func (c *kumquatConn) ctxAttachResource(ctxID, resID uint32) error {
+	var req [16]byte
+	put32(req[:], 0, kumquatCmdCtxAttachRes)
+	put32(req[:], 8, ctxID)
+	put32(req[:], 12, resID)
+	return c.send(req[:])
+}
+
+func (c *kumquatConn) ctxDetachResource(ctxID, resID uint32) error {
+	var req [16]byte
+	put32(req[:], 0, kumquatCmdCtxDetachRes)
+	put32(req[:], 8, ctxID)
+	put32(req[:], 12, resID)
+	return c.send(req[:])
+}
+
+type resourceCreate3DArgs struct {
+	target, format, bind uint32
+	width, height, depth uint32
+	arraySize, lastLevel uint32
+	nrSamples, flags     uint32
+	size, stride, ctxID  uint32
+}
+
+func (c *kumquatConn) resourceCreate3D(args resourceCreate3DArgs) (resID uint32, memfd int, err error) {
+	var req [60]byte
+	put32(req[:], 0, kumquatCmdResourceCreate3D)
+	put32(req[:], 8, args.target)
+	put32(req[:], 12, args.format)
+	put32(req[:], 16, args.bind)
+	put32(req[:], 20, args.width)
+	put32(req[:], 24, args.height)
+	put32(req[:], 28, args.depth)
+	put32(req[:], 32, args.arraySize)
+	put32(req[:], 36, args.lastLevel)
+	put32(req[:], 40, args.nrSamples)
+	put32(req[:], 44, args.flags)
+	put32(req[:], 48, args.size)
+	put32(req[:], 52, args.stride)
+	put32(req[:], 56, args.ctxID)
+	if err := c.send(req[:]); err != nil {
+		return 0, -1, err
+	}
+	resp, fds, err := c.recv()
+	if err != nil {
+		closeFDs(fds)
+		return 0, -1, err
+	}
+	if len(resp) < 52 || u32At(resp, 0) != kumquatRespResourceCreate || len(fds) < 1 {
+		closeFDs(fds)
+		return 0, -1, linuxerr.EIO
+	}
+	closeFDs(fds[1:])
+	return u32At(resp, 8), fds[0], nil
+}
+
+type transfer3DArgs struct {
+	x, y, z, w, h, d uint32
+	offset           uint64
+	level            uint32
+	stride           uint32
+	layerStride      uint32
+	ctxID            uint32
+	resID            uint32
+}
+
+func (c *kumquatConn) transfer3D(cmdType uint32, args transfer3DArgs, eventFD int) error {
+	var req [64]byte
+	put32(req[:], 0, cmdType)
+	put32(req[:], 8, args.x)
+	put32(req[:], 12, args.y)
+	put32(req[:], 16, args.z)
+	put32(req[:], 20, args.w)
+	put32(req[:], 24, args.h)
+	put32(req[:], 28, args.d)
+	put64(req[:], 32, args.offset)
+	put32(req[:], 40, args.level)
+	put32(req[:], 44, args.stride)
+	put32(req[:], 48, args.layerStride)
+	put32(req[:], 52, args.ctxID)
+	put32(req[:], 56, args.resID)
+	return c.send(req[:], eventFD)
+}
+
+func (c *kumquatConn) submit3D(ctxID uint32, ringIdx uint8, hostFlags uint32, cmd []byte) (fenceFD int, err error) {
+	if 32+len(cmd) > kumquatMaxCommandSize {
+		return -1, linuxerr.EMSGSIZE
+	}
+	buf := make([]byte, 32+len(cmd))
+	put32(buf, 0, kumquatCmdSubmit3D)
+	put32(buf, 8, ctxID)
+	put32(buf, 16, uint32(len(cmd)))
+	put32(buf, 24, hostFlags)
+	buf[28] = ringIdx
+	copy(buf[32:], cmd)
+	if err := c.send(buf); err != nil {
+		return -1, err
+	}
+	if hostFlags&kumquatFlagFence == 0 {
+		return -1, nil
+	}
+	resp, fds, err := c.recv()
+	if err != nil {
+		closeFDs(fds)
+		return -1, err
+	}
+	if len(resp) < 24 || u32At(resp, 0) != kumquatRespCmdSubmit3D || len(fds) < 1 {
+		closeFDs(fds)
+		return -1, linuxerr.EIO
+	}
+	closeFDs(fds[1:])
+	return fds[0], nil
+}

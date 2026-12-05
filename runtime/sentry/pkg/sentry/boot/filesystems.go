@@ -11,6 +11,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/ntsync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/shim"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -38,7 +39,7 @@ import (
 	"gvisor.dev/gvisor/pkg/usermem"
 )
 
-func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType *decorfs.FilesystemType) (*binfmt.Registry, error) {
+func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType *decorfs.FilesystemType, virtgpuSocket string) (*binfmt.Registry, error) {
 	vfsObj := k.VFS()
 	userMount := &vfs.RegisterFilesystemTypeOptions{AllowUserMount: true, AllowUserList: true}
 	vfsObj.MustRegisterFilesystemType(cgroupfs.Name, &cgroupfs.FilesystemType{}, userMount)
@@ -70,6 +71,11 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 	}
 	if err := (shim.Device{}).Register(vfsObj); err != nil {
 		return nil, fmt.Errorf("boot: 注册执行设备: %w", err)
+	}
+	if virtgpuSocket != "" {
+		if err := virtgpu.NewDevice(virtgpuSocket).Register(vfsObj); err != nil {
+			return nil, fmt.Errorf("boot: 注册虚拟 DRM 渲染节点: %w", err)
+		}
 	}
 	formats, err := binfmt.Install(k, vfsObj, owner)
 	if err != nil {

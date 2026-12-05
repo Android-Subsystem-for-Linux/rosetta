@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
@@ -133,10 +134,16 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if !hasMountDestination(spec.Mounts, guestDisplaySockMount) {
 		t.Fatalf("expected %s mount in %+v", guestDisplaySockMount, spec.Mounts)
 	}
-	for _, key := range []string{"ASL_DISPLAY_SOCK_DIR", "VIRTGPU_KUMQUAT", "GFXSTREAM_TRANSPORT"} {
+	if got := spec.Annotations[virtgpuSocketAnnotation]; !strings.HasSuffix(got, "/gpu") {
+		t.Fatalf("%s = %q, want .../gpu", virtgpuSocketAnnotation, got)
+	}
+	for _, key := range []string{"ASL_DISPLAY_SOCK_DIR", "GFXSTREAM_TRANSPORT"} {
 		if !hasEnvKey(spec.Process.Env, key) {
 			t.Fatalf("expected %s in %v", key, spec.Process.Env)
 		}
+	}
+	if hasEnvKey(spec.Process.Env, "VIRTGPU_KUMQUAT") {
+		t.Fatalf("unexpected VIRTGPU_KUMQUAT in %v", spec.Process.Env)
 	}
 
 	// Subcontainers sharing a sandbox network cannot enable an independent display.

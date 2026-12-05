@@ -98,6 +98,7 @@ type Runtime struct {
 	TaskCreds      *auth.Credentials
 	UserNS         *auth.UserNamespace
 	multiContainer bool
+	virtgpuEnabled bool
 	closed         atomic.Bool
 	closeMu        sync.Mutex
 	mu             sync.Mutex
@@ -180,6 +181,7 @@ type kernelOptions struct {
 	allowPacketWrite bool
 	allowSUID        bool
 	multiContainer   bool
+	virtgpuSocket    string
 	network          networkConfig
 }
 
@@ -223,6 +225,9 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 		if opts.multiContainer, err = strconv.ParseBool(raw); err != nil {
 			return opts, fmt.Errorf("boot: %s annotation: %w", MultiContainerAnnotation, err)
 		}
+	}
+	if raw, ok := spec.Annotations["dev.rosetta.virtgpu.socket"]; ok {
+		opts.virtgpuSocket = raw
 	}
 	return opts, nil
 }
@@ -309,7 +314,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 decorfs: %w", err)
 	}
-	formats, err := registerFilesystems(k, taskCreds, decorfsType)
+	formats, err := registerFilesystems(k, taskCreds, decorfsType, opts.virtgpuSocket)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
@@ -330,7 +335,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	ipcNS.IncRef()
 	r = &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, multiContainer: opts.multiContainer,
+		UserNS: userNS, multiContainer: opts.multiContainer, virtgpuEnabled: opts.virtgpuSocket != "",
 		pidNS: pidNS, utsNS: utsNS, ipcNS: ipcNS,
 		decorfs: decorfsType, sources: sources, gateway: opts.network.gateway,
 	}

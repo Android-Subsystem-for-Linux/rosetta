@@ -18,7 +18,7 @@ flowchart LR
 |---|---|
 | 上游 release | `release-20261109.0`（master `a0e6be6f`） |
 | go 分支合并点 | `c36d70fce` |
-| 补丁系列 | 12 个提交，见下表 |
+| 补丁系列 | 11 个提交，见下表 |
 | 上游测试件 | 与基线同一 release，见[上游测试接入](../testing/upstream-tests.md) |
 
 ## 补丁系列
@@ -38,7 +38,6 @@ flowchart LR
 | `kernel: expose optional address space process naming notifications` | 可选的 ProcessNameObserver 在 task 创建/恢复、成功 exec、leader 改名和组退出时发布地址空间的 ThreadGroup 名称 | task image、leader 与 MM 的生命周期在树内；树外只实现名称选择与宿主交付，不在每次 Context Switch 读取名称 |
 | `kernel: avoid additional task-set locking on thread lifecycle paths` | 将恢复时的名称登记放在 Kernel.Start，在原有 exec promotion 和最后一个线程退出的临界区交付通知 | 普通线程创建和退出不增加 TaskSet 锁 |
 | `kernel: keep the representative group across execve` | execve 期间保持地址空间代表进程组稳定 | 进程组切换在树内完成 |
-| `unix: forward host-backed eventfd rights over HostSender.Send` | `control.RightsFiles.HostFDs()` 仅导出实现 `HostFD() (int, error)` 的 `eventfd`（其余描述符一律返回 `EINVAL`），`HostSender.Send` 与 `fdWriteVec` 将其拼入宿主 `SCM_RIGHTS` 控制消息；`unix.Socket.SendMsg` 仅在成功发送字节（`n > 0`）后清空 `w.Control.Rights`，避免 `EAGAIN` 重试丢失 fd | 客体通过外部宿主 UDS（如 Kumquat GPU 通道）提交 fence `eventfd` 时，上游 `HostSender.Send` 无条件返回 `ErrInvalidEndpointState`，发送路径在树内 |
 
 `pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除，也不作为产品回退。上游 Gofer/LISAFS 的消息、布局、编解码与协商保持原样，产品不经过该通道。
 
