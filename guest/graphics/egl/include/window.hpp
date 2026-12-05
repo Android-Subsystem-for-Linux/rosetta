@@ -5,7 +5,7 @@
 #include <memory>
 #include <utility>
 
-namespace winsys {
+namespace asl {
 using ClientBuffer = void;
 
 // CXX binds methods and smart pointers. These factories construct the two
@@ -22,9 +22,9 @@ inline std::unique_ptr<gfxstream::EmulatedAHardwareBuffer> new_buffer(
 
 }
 
-constexpr uint32_t WINSYS_AHB_RGBA = gfxstream::GFXSTREAM_AHB_FORMAT_R8G8B8A8_UNORM;
-constexpr uint32_t WINSYS_AHB_BGRA = gfxstream::GFXSTREAM_AHB_FORMAT_B8G8R8A8_UNORM;
-constexpr uint32_t WINSYS_DRM_RGBA = DRM_FORMAT_ABGR8888;
-constexpr uint32_t WINSYS_DRM_BGRA = DRM_FORMAT_ARGB8888;
-constexpr uint32_t WINSYS_VIRGL_RGBA = VIRGL_FORMAT_R8G8B8A8_UNORM;
-constexpr uint32_t WINSYS_VIRGL_BGRA = VIRGL_FORMAT_B8G8R8A8_UNORM;
+constexpr uint32_t ASL_AHB_RGBA = gfxstream::GFXSTREAM_AHB_FORMAT_R8G8B8A8_UNORM;
+constexpr uint32_t ASL_AHB_BGRA = gfxstream::GFXSTREAM_AHB_FORMAT_B8G8R8A8_UNORM;
+constexpr uint32_t ASL_DRM_RGBA = DRM_FORMAT_ABGR8888;
+constexpr uint32_t ASL_DRM_BGRA = DRM_FORMAT_ARGB8888;
+constexpr uint32_t ASL_VIRGL_RGBA = VIRGL_FORMAT_R8G8B8A8_UNORM;
+constexpr uint32_t ASL_VIRGL_BGRA = VIRGL_FORMAT_B8G8R8A8_UNORM;

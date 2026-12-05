@@ -27,8 +27,7 @@ py_test(
 
 _RUST_2024_TARGETS = [
     "//contracts/shim-abi:rust_srcs",
-    "//guest/graphics/platform:rust_srcs",
-    "//guest/graphics/window:rust_srcs",
+    "//guest/graphics/egl:rust_srcs",
     "//guest/graphics/wlroots:rust_srcs",
     "//guest/xta64:rust_srcs",
     "//runtime/audio:rust_srcs",

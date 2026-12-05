@@ -31,7 +31,7 @@ pub(crate) mod ffi {
         type EmulatedANativeWindow;
         #[namespace = "gfxstream"]
         type EmulatedAHardwareBuffer;
-        #[namespace = "winsys"]
+        #[namespace = "asl"]
         type ClientBuffer;
 
         #[cxx_name = "createPlatformVirtGpuDevice"]
@@ -51,9 +51,9 @@ pub(crate) mod ffi {
         #[cxx_name = "getResourceHandle"]
         fn resource_handle(self: &VirtGpuResource) -> u32;
 
-        #[namespace = "winsys"]
+        #[namespace = "asl"]
         fn new_window(width: u32, height: u32, format: u32) -> *mut EmulatedANativeWindow;
-        #[namespace = "winsys"]
+        #[namespace = "asl"]
         fn new_buffer(
             width: u32,
             height: u32,

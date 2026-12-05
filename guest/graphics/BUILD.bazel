@@ -58,17 +58,11 @@ linux_guest_cxx_so(
     src = "@gfxstream//guest/OpenglSystemCommon:gfxstream_guest_openglsystemcommon_shared",
 )
 
-# 3. 3 Linux ARM64 guest Rust cdylibs
-linux_guest_opt_artifact(
-    name = "winsys_platform_so",
-    out = "libwinsys-platform.so",
-    src = "//guest/graphics/platform:winsys-platform",
-)
-
+# 3. Linux ARM64 guest Rust cdylibs
 linux_guest_cxx_so(
-    name = "winsys_window_so",
-    out = "libwinsys-window.so",
-    src = "//guest/graphics/window:winsys-window",
+    name = "asl_egl_so",
+    out = "libasl-egl.so",
+    src = "//guest/graphics/egl:asl-egl",
 )
 
 linux_guest_opt_artifact(
@@ -93,6 +87,7 @@ graphics_assets_bundle(
     },
     mobileglues = ":mobileglues_so",
     private_libs = {
+        ":asl_egl_so": "libasl-egl.so",
         ":egl_emulation_so": "libEGL_emulation.so",
         ":glesv1_cm_emulation_so": "libGLESv1_CM_emulation.so",
         ":glesv1_enc_so": "libGLESv1_enc.so",
@@ -100,8 +95,6 @@ graphics_assets_bundle(
         ":glesv2_enc_so": "libGLESv2_enc.so",
         ":opengl_codec_common_so": "libOpenglCodecCommon.so",
         ":opengl_system_common_so": "libOpenglSystemCommon.so",
-        ":winsys_platform_so": "libwinsys-platform.so",
-        ":winsys_window_so": "libwinsys-window.so",
     },
     static_assets = glob(["assets/mnt/**"]),
     wayland_xml = "//contracts/wayland:asl-gfxstream-unstable-v1.xml",

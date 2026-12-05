@@ -27,10 +27,10 @@ pub unsafe fn CreateWindowSurface(
     {
         return ptr::null();
     }
-    let window = match Window::new(logical.wl_display as *mut c_void, win, 0..=max.max(1)) {
+    let mut window = match Window::new(logical.wl_display as *mut c_void, win, 0..=max.max(1)) {
         Ok(w) => w,
         Err(err) => {
-            eprintln!("winsys: Wayland window {win:p}: {err}");
+            eprintln!("asl-egl: Wayland window {win:p}: {err}");
             backend::error(e::BAD_NATIVE_WINDOW);
             return ptr::null();
         }
@@ -172,11 +172,17 @@ pub unsafe fn SwapBuffers(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
         return e::FALSE;
     };
     // SAFETY: the locked window retains its native buffers through the swap on this display.
-    if unsafe { window.lock().unwrap().swap(raw, s, f) } {
-        e::TRUE
-    } else {
-        backend::error(e::BAD_SURFACE);
-        e::FALSE
+    match window
+        .lock()
+        .unwrap()
+        .swap(|| unsafe { f(raw, s) } != e::FALSE)
+    {
+        Ok(()) => e::TRUE,
+        Err(err) => {
+            eprintln!("asl-egl: presenting EGL surface {s:p}: {err}");
+            backend::error(e::BAD_SURFACE);
+            e::FALSE
+        }
     }
 }
 

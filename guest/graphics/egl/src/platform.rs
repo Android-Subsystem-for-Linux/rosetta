@@ -29,14 +29,7 @@ pub use surfaces::*;
 mod config;
 pub use config::*;
 
-fn native_wayland() -> bool {
-    backend::get().is_some_and(|b| b.native_wayland)
-}
-
 pub unsafe fn GetDisplay(id: EGLNativeDisplayType) -> EGLDisplay {
-    if native_wayland() {
-        return call!(GetDisplay, ptr::null(), id);
-    }
     display::acquire(id).unwrap_or_else(|error| {
         backend::error(error);
         ptr::null()
@@ -64,17 +57,11 @@ unsafe fn platform_display<T: Copy + TryInto<i32>>(
 }
 
 pub unsafe fn GetPlatformDisplay(p: EGLenum, id: *mut c_void, a: *const EGLAttrib) -> EGLDisplay {
-    if native_wayland() {
-        return call!(GetPlatformDisplay, ptr::null(), p, id, a);
-    }
     // SAFETY: EGL 1.5 supplies an EGLAttrib list.
     unsafe { platform_display(p, id, a) }
 }
 
 pub unsafe fn GetPlatformDisplayEXT(p: EGLenum, id: *mut c_void, a: *const EGLint) -> EGLDisplay {
-    if native_wayland() {
-        return call!(GetPlatformDisplayEXT, ptr::null(), p, id, a);
-    }
     // SAFETY: EXT_platform_base supplies an EGLint list.
     unsafe { platform_display(p, id, a) }
 }
@@ -86,10 +73,7 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
     // SAFETY: EGL takes a NUL-terminated command name.
     let name = unsafe { CStr::from_ptr(p) };
     if name.to_bytes().starts_with(b"egl") {
-        let found = e::exported(name.to_bytes());
-        if !found.is_null() || !native_wayland() {
-            return found.cast();
-        }
+        return e::exported(name.to_bytes()).cast();
     }
     let native = call!(GetProcAddress, ptr::null_mut(), p);
     if native.is_null() && name.to_bytes().starts_with(b"gl") {
@@ -108,7 +92,7 @@ pub unsafe fn GetError() -> EGLint {
 }
 
 pub unsafe fn QueryString(d: EGLDisplay, k: EGLint) -> *const c_char {
-    if !native_wayland() && d.is_null() && k == e::EXTENSIONS as i32 {
+    if d.is_null() && k == e::EXTENSIONS as i32 {
         return c"EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_wayland EGL_KHR_platform_wayland".as_ptr();
     }
     call!(

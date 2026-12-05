@@ -2,7 +2,7 @@ use crate::{
     native,
     wayland::{Display, Slot},
 };
-use std::{error::Error, ffi::c_void};
+use std::{error::Error, ffi::c_void, ops::RangeInclusive};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -12,22 +12,33 @@ pub(crate) struct Window {
     native: native::Window,
     current: usize,
     failed: bool,
+    interval_bounds: RangeInclusive<i32>,
 }
 
+// SAFETY: all stateful operations run under the owning EGL surface's mutex.
+unsafe impl Send for Window {}
+
 impl Window {
-    pub fn new(wl_display: *mut c_void, wl_egl_window: *mut c_void) -> Result<Self> {
+    pub fn new(
+        wl_display: *mut c_void,
+        wl_egl_window: *mut c_void,
+        interval_bounds: RangeInclusive<i32>,
+    ) -> Result<Self> {
         let display = Display::open(wl_display, wl_egl_window)?;
         let (w, h) = display.size();
         let mut native = native::Window::new(w, h)?;
         let mut first = display.slot(native.allocate((w, h))?)?;
         native.queue(&mut first.buffer);
-        Ok(Self {
+        let mut window = Self {
             display,
             slots: vec![first],
             native,
             current: 0,
             failed: false,
-        })
+            interval_bounds,
+        };
+        window.interval(1);
+        Ok(window)
     }
 
     pub fn handle(&mut self) -> usize {
@@ -35,7 +46,8 @@ impl Window {
     }
 
     pub fn interval(&mut self, value: i32) {
-        self.display.interval(value);
+        self.display
+            .interval(value.clamp(*self.interval_bounds.start(), *self.interval_bounds.end()));
     }
 
     pub fn swap(&mut self, backend_swap: impl FnOnce() -> bool) -> Result<()> {

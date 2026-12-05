@@ -368,8 +368,7 @@ crate.from_cargo(
     manifests = [
         "//:Cargo.toml",
         "//contracts/shim-abi:Cargo.toml",
-        "//guest/graphics/platform:Cargo.toml",
-        "//guest/graphics/window:Cargo.toml",
+        "//guest/graphics/egl:Cargo.toml",
         "//guest/graphics/wlroots:Cargo.toml",
         "//guest/xta64:Cargo.toml",
         "//runtime/audio:Cargo.toml",

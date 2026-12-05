@@ -22,7 +22,7 @@ impl Window {
         let native = NonNull::new(ffi::new_window(
             width.into(),
             height.into(),
-            sys::WINSYS_AHB_RGBA,
+            sys::ASL_AHB_RGBA,
         ))
         .ok_or("could not allocate a gfxstream native window")?;
         Ok(Self { device, native })
@@ -50,7 +50,7 @@ impl Window {
             h,
             stride,
             bytes,
-            sys::WINSYS_VIRGL_RGBA,
+            sys::ASL_VIRGL_RGBA,
             sys::PIPE_TEXTURE_2D,
             flags,
         );
@@ -62,11 +62,11 @@ impl Window {
         if result != 0 {
             return Err(format!("waiting for color buffer {w}x{h} failed: {result}"));
         }
-        let native = ffi::new_buffer(w, h, sys::WINSYS_DRM_RGBA, resource.clone());
+        let native = ffi::new_buffer(w, h, sys::ASL_DRM_RGBA, resource.clone());
         Ok(Buffer {
             resource,
             native,
-            drm_format: sys::WINSYS_DRM_RGBA,
+            drm_format: sys::ASL_DRM_RGBA,
         })
     }
 

@@ -1,8 +1,11 @@
-//! Private Wayland EGL platform loaded underneath MobileGlues in the Linux guest.
+//! Wayland EGL platform and zero-copy gfxstream window presentation for the Linux guest.
 #![cfg(target_os = "linux")]
 mod backend;
+mod bridge;
 mod display;
+mod native;
 mod platform;
+mod wayland;
 mod window;
 
 #[allow(
@@ -25,5 +28,5 @@ mod egl {
     type NativeWindowType = EGLNativeWindowType;
     type NativePixmapType = EGLNativePixmapType;
     type NativeDisplayType = EGLNativeDisplayType;
-    include!(concat!(env!("OUT_DIR"), "/platform.rs"));
+    include!(concat!(env!("OUT_DIR"), "/egl_dispatch.rs"));
 }

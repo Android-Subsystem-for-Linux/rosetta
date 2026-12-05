@@ -4,10 +4,7 @@ load("@rules_rust//rust:defs.bzl", "rust_shared_library")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files([
-    "Cargo.toml",
-    "api.rs",
-])
+exports_files(["Cargo.toml"])
 
 filegroup(
     name = "rust_srcs",
@@ -26,9 +23,9 @@ cargo_build_script(
     build_script_env = {
         "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
-        "WINSYS_GFXSTREAM_MARKER": "$(execpath @gfxstream//:LICENSE)",
-        "WINSYS_MESA_MARKER": "$(execpath @mesa//:meson.build)",
-        "WINSYS_SYSROOT_MARKER": "$(execpath @winsys_guest_sysroot//:sysroot_marker)",
+        "ASL_GFXSTREAM_MARKER": "$(execpath @gfxstream//:LICENSE)",
+        "ASL_MESA_MARKER": "$(execpath @mesa//:meson.build)",
+        "ASL_SYSROOT_MARKER": "$(execpath @winsys_guest_sysroot//:sysroot_marker)",
     },
     crate_name = "build_script_build",
     data = [
@@ -51,13 +48,14 @@ cargo_build_script(
     deps = [
         "@crates//:bindgen",
         "@crates//:cxx-build",
+        "@crates//:gl_generator",
     ],
 )
 
 rust_shared_library(
-    name = "winsys-window",
-    srcs = glob(["src/**/*.rs"]) + ["api.rs"],
-    crate_name = "winsys_window",
+    name = "asl-egl",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_egl",
     edition = "2024",
     link_deps = [":opengl_system_common_import"],
     rustc_flags = ["-Crelocation-model=pic"],
@@ -65,6 +63,7 @@ rust_shared_library(
     deps = [
         ":build_script",
         "@crates//:cxx",
+        "@crates//:libc",
         "@crates//:libloading",
     ],
 )

@@ -1,18 +1,20 @@
 [package]
-name = "winsys-window"
+name = "asl-egl"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-description = "Zero-copy Wayland presentation of native Linux gfxstream windows"
+description = "Wayland EGL platform and zero-copy gfxstream window presentation for the Linux guest"
 
 [lib]
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cxx = "=1.0.205"
+libc = "0.2"
 libloading = "0.8"
 
 [build-dependencies]
 bindgen = "0.73"
 cxx-build = "=1.0.205"
+gl_generator = { version = "=0.14.0", features = ["unstable_generator_utils"] }

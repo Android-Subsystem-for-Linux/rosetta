@@ -188,9 +188,9 @@ def main():
         winsys_dir,
         executables=list(private_libs.keys()),
         symlinks={
-            "libEGL.so": "libwinsys-platform.so",
-            "libEGL.so.1": "libwinsys-platform.so",
-            "libEGL.so.19": "libwinsys-platform.so",
+            "libEGL.so": "libasl-egl.so",
+            "libEGL.so.1": "libasl-egl.so",
+            "libEGL.so.19": "libasl-egl.so",
             "libGLESv3_CM.so": "libGLESv2_emulation.so",
         },
     )
