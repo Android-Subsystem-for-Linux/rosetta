@@ -10,16 +10,16 @@ use crate::{
         ASL_TRANSFORM_NONE, DRM_MOD_INVALID, DRM_MOD_LINEAR, WLR_OUTPUT_PRESENT_HW_CLOCK,
         WLR_OUTPUT_PRESENT_HW_COMPLETION, WLR_OUTPUT_PRESENT_VSYNC, WLR_OUTPUT_PRESENT_ZERO_COPY,
         WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED, WLR_OUTPUT_STATE_BUFFER,
-        WLR_OUTPUT_STATE_GAMMA_LUT, WLR_SWAPCHAIN_CAP, container_of, wl_display,
-        wl_display_get_event_loop, wl_event_loop, wl_event_loop_add_timer, wl_event_source,
-        wl_event_source_remove, wl_event_source_timer_update, wl_list_insert, wl_list_remove,
-        wl_listener, wl_signal_add, wlr_backend, wlr_buffer, wlr_buffer_get_dmabuf,
-        wlr_buffer_lock, wlr_buffer_unlock, wlr_dmabuf_attributes, wlr_output, wlr_output_destroy,
-        wlr_output_event_present, wlr_output_impl, wlr_output_init, wlr_output_mode,
-        wlr_output_send_frame, wlr_output_send_present, wlr_output_send_request_state,
-        wlr_output_set_description, wlr_output_set_name, wlr_output_state, wlr_output_state_finish,
-        wlr_output_state_init, wlr_output_state_set_custom_mode, wlr_output_state_set_enabled,
-        wlr_output_state_set_scale, wlr_output_update_needs_frame,
+        WLR_OUTPUT_STATE_GAMMA_LUT, container_of, wl_display, wl_display_get_event_loop,
+        wl_event_loop, wl_event_loop_add_timer, wl_event_source, wl_event_source_remove,
+        wl_event_source_timer_update, wl_list_insert, wl_list_remove, wl_listener, wl_signal_add,
+        wlr_backend, wlr_buffer, wlr_buffer_get_dmabuf, wlr_buffer_lock, wlr_buffer_unlock,
+        wlr_dmabuf_attributes, wlr_output, wlr_output_destroy, wlr_output_event_present,
+        wlr_output_impl, wlr_output_init, wlr_output_mode, wlr_output_send_frame,
+        wlr_output_send_present, wlr_output_send_request_state, wlr_output_set_description,
+        wlr_output_set_name, wlr_output_state, wlr_output_state_finish, wlr_output_state_init,
+        wlr_output_state_set_custom_mode, wlr_output_state_set_enabled, wlr_output_state_set_scale,
+        wlr_output_update_needs_frame, wlr_swapchain_destroy,
     },
 };
 use std::{
@@ -57,7 +57,7 @@ static ASL_OUTPUT_IMPL: wlr_output_impl = wlr_output_impl {
     commit: Some(asl_output_commit),
     get_gamma_size: None,
     get_cursor_formats: None,
-    get_cursor_size: None,
+    get_cursor_sizes: None,
     get_primary_formats: None,
 };
 
@@ -109,7 +109,7 @@ pub(crate) unsafe fn create_output(
             &raw mut (*raw).wlr_output,
             backend,
             &raw const ASL_OUTPUT_IMPL,
-            display,
+            (*raw).event_loop,
             &raw const state,
         );
         wlr_output_state_finish(&raw mut state);
@@ -187,7 +187,7 @@ pub(crate) fn on_frame_done(data: *mut c_void, frame_seq: u64, vsync_time_ns: u6
                 output: ptr::null_mut(),
                 commit_seq: out.inflight_commit_seq,
                 presented: true,
-                when: &raw const when as *mut _,
+                when,
                 seq: frame_seq as c_uint,
                 refresh: refresh_ns,
                 flags: WLR_OUTPUT_PRESENT_VSYNC
@@ -328,7 +328,7 @@ unsafe fn commit_scene_buffer(out: &mut AslOutput, buffer: *mut wlr_buffer) -> b
                 output: ptr::null_mut(),
                 commit_seq: out.wlr_output.commit_seq.wrapping_add(1),
                 presented: false,
-                when: ptr::null_mut(),
+                when: mem::zeroed(),
                 seq: 0,
                 refresh: 0,
                 flags: 0,
@@ -377,10 +377,11 @@ unsafe extern "C" fn handle_output_commit_reset_age(
             return;
         }
         // Host CompositorGl re-composes the full frame into its target ColorBuffer on every
-        // PresentScene; zeroing swapchain ages ensures wlr_scene emits the full layer stack.
-        for i in 0..WLR_SWAPCHAIN_CAP as usize {
-            (*sc).slots[i].age = 0;
-        }
+        // PresentScene; dropping the swapchain marks the in-flight buffer dropped so it is
+        // evicted from wlr_damage_ring on unlock, causing wlr_scene to emit the full layer stack
+        // on the next frame without scheduling extra redraws.
+        wlr_swapchain_destroy(sc);
+        out.wlr_output.swapchain = ptr::null_mut();
     }
 }
 

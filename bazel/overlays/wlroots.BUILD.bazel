@@ -1,0 +1,373 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["LICENSE"])
+
+genrule(
+    name = "wlr_config_h",
+    outs = ["include/wlr/config.h"],
+    cmd = """cat > $@ <<'EOF'
+#ifndef WLR_CONFIG_H
+#define WLR_CONFIG_H
+
+#define WLR_HAS_DRM_BACKEND 0
+#define WLR_HAS_LIBINPUT_BACKEND 0
+#define WLR_HAS_X11_BACKEND 0
+#define WLR_HAS_GLES2_RENDERER 0
+#define WLR_HAS_VULKAN_RENDERER 0
+#define WLR_HAS_GBM_ALLOCATOR 0
+#define WLR_HAS_UDMABUF_ALLOCATOR 0
+#define WLR_HAS_XWAYLAND 0
+#define WLR_HAS_SESSION 0
+#define WLR_HAS_COLOR_MANAGEMENT 0
+
+#endif
+EOF
+""",
+)
+
+genrule(
+    name = "wlr_version_h",
+    outs = ["include/wlr/version.h"],
+    cmd = """cat > $@ <<'EOF'
+#ifndef WLR_VERSION_H
+#define WLR_VERSION_H
+
+#define WLR_VERSION_STR "0.19.3"
+#define WLR_VERSION_MAJOR 0
+#define WLR_VERSION_MINOR 19
+#define WLR_VERSION_MICRO 3
+#define WLR_VERSION_NUM ((WLR_VERSION_MAJOR << 16) | (WLR_VERSION_MINOR << 8) | WLR_VERSION_MICRO)
+
+#endif
+EOF
+""",
+)
+
+genrule(
+    name = "internal_config_h",
+    outs = ["config.h"],
+    cmd = """cat > $@ <<'EOF'
+#ifndef WLR_INTERNAL_CONFIG_H
+#define WLR_INTERNAL_CONFIG_H
+
+#define HAVE_EVENTFD 1
+#define HAVE_XCB_ERRORS 0
+#define HAVE_EGL 0
+#define HAVE_LIBLIFTOFF 0
+#define ICONDIR "/usr/share/icons"
+
+#endif
+EOF
+""",
+)
+
+_PROTOCOLS = {
+    "linux-dmabuf-v1": "@wayland_protocols//:stable/linux-dmabuf/linux-dmabuf-v1.xml",
+    "presentation-time": "@wayland_protocols//:stable/presentation-time/presentation-time.xml",
+    "tablet-v2": "@wayland_protocols//:stable/tablet/tablet-v2.xml",
+    "viewporter": "@wayland_protocols//:stable/viewporter/viewporter.xml",
+    "xdg-shell": "@wayland_protocols//:stable/xdg-shell/xdg-shell.xml",
+    "alpha-modifier-v1": "@wayland_protocols//:staging/alpha-modifier/alpha-modifier-v1.xml",
+    "color-management-v1": "@wayland_protocols//:staging/color-management/color-management-v1.xml",
+    "content-type-v1": "@wayland_protocols//:staging/content-type/content-type-v1.xml",
+    "cursor-shape-v1": "@wayland_protocols//:staging/cursor-shape/cursor-shape-v1.xml",
+    "drm-lease-v1": "@wayland_protocols//:staging/drm-lease/drm-lease-v1.xml",
+    "ext-foreign-toplevel-list-v1": "@wayland_protocols//:staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml",
+    "ext-idle-notify-v1": "@wayland_protocols//:staging/ext-idle-notify/ext-idle-notify-v1.xml",
+    "ext-image-capture-source-v1": "@wayland_protocols//:staging/ext-image-capture-source/ext-image-capture-source-v1.xml",
+    "ext-image-copy-capture-v1": "@wayland_protocols//:staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml",
+    "ext-session-lock-v1": "@wayland_protocols//:staging/ext-session-lock/ext-session-lock-v1.xml",
+    "ext-data-control-v1": "@wayland_protocols//:staging/ext-data-control/ext-data-control-v1.xml",
+    "ext-transient-seat-v1": "@wayland_protocols//:staging/ext-transient-seat/ext-transient-seat-v1.xml",
+    "fractional-scale-v1": "@wayland_protocols//:staging/fractional-scale/fractional-scale-v1.xml",
+    "linux-drm-syncobj-v1": "@wayland_protocols//:staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml",
+    "security-context-v1": "@wayland_protocols//:staging/security-context/security-context-v1.xml",
+    "single-pixel-buffer-v1": "@wayland_protocols//:staging/single-pixel-buffer/single-pixel-buffer-v1.xml",
+    "xdg-activation-v1": "@wayland_protocols//:staging/xdg-activation/xdg-activation-v1.xml",
+    "xdg-dialog-v1": "@wayland_protocols//:staging/xdg-dialog/xdg-dialog-v1.xml",
+    "xdg-system-bell-v1": "@wayland_protocols//:staging/xdg-system-bell/xdg-system-bell-v1.xml",
+    "xdg-toplevel-icon-v1": "@wayland_protocols//:staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml",
+    "xwayland-shell-v1": "@wayland_protocols//:staging/xwayland-shell/xwayland-shell-v1.xml",
+    "tearing-control-v1": "@wayland_protocols//:staging/tearing-control/tearing-control-v1.xml",
+    "idle-inhibit-unstable-v1": "@wayland_protocols//:unstable/idle-inhibit/idle-inhibit-unstable-v1.xml",
+    "keyboard-shortcuts-inhibit-unstable-v1": "@wayland_protocols//:unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml",
+    "pointer-constraints-unstable-v1": "@wayland_protocols//:unstable/pointer-constraints/pointer-constraints-unstable-v1.xml",
+    "pointer-gestures-unstable-v1": "@wayland_protocols//:unstable/pointer-gestures/pointer-gestures-unstable-v1.xml",
+    "primary-selection-unstable-v1": "@wayland_protocols//:unstable/primary-selection/primary-selection-unstable-v1.xml",
+    "relative-pointer-unstable-v1": "@wayland_protocols//:unstable/relative-pointer/relative-pointer-unstable-v1.xml",
+    "text-input-unstable-v3": "@wayland_protocols//:unstable/text-input/text-input-unstable-v3.xml",
+    "xdg-decoration-unstable-v1": "@wayland_protocols//:unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
+    "xdg-foreign-unstable-v1": "@wayland_protocols//:unstable/xdg-foreign/xdg-foreign-unstable-v1.xml",
+    "xdg-foreign-unstable-v2": "@wayland_protocols//:unstable/xdg-foreign/xdg-foreign-unstable-v2.xml",
+    "xdg-output-unstable-v1": "@wayland_protocols//:unstable/xdg-output/xdg-output-unstable-v1.xml",
+    "drm": "protocol/drm.xml",
+    "input-method-unstable-v2": "protocol/input-method-unstable-v2.xml",
+    "server-decoration": "protocol/server-decoration.xml",
+    "virtual-keyboard-unstable-v1": "protocol/virtual-keyboard-unstable-v1.xml",
+    "wlr-data-control-unstable-v1": "protocol/wlr-data-control-unstable-v1.xml",
+    "wlr-export-dmabuf-unstable-v1": "protocol/wlr-export-dmabuf-unstable-v1.xml",
+    "wlr-foreign-toplevel-management-unstable-v1": "protocol/wlr-foreign-toplevel-management-unstable-v1.xml",
+    "wlr-gamma-control-unstable-v1": "protocol/wlr-gamma-control-unstable-v1.xml",
+    "wlr-layer-shell-unstable-v1": "protocol/wlr-layer-shell-unstable-v1.xml",
+    "wlr-output-management-unstable-v1": "protocol/wlr-output-management-unstable-v1.xml",
+    "wlr-output-power-management-unstable-v1": "protocol/wlr-output-power-management-unstable-v1.xml",
+    "wlr-screencopy-unstable-v1": "protocol/wlr-screencopy-unstable-v1.xml",
+    "wlr-virtual-pointer-unstable-v1": "protocol/wlr-virtual-pointer-unstable-v1.xml",
+}
+
+_CLIENT_PROTOCOLS = [
+    "drm",
+    "linux-dmabuf-v1",
+    "linux-drm-syncobj-v1",
+    "pointer-gestures-unstable-v1",
+    "presentation-time",
+    "relative-pointer-unstable-v1",
+    "tablet-v2",
+    "viewporter",
+    "xdg-activation-v1",
+    "xdg-decoration-unstable-v1",
+    "xdg-shell",
+]
+
+_PROTO_SRCS = []
+
+_PROTO_HDRS = []
+
+[
+    (
+        genrule(
+            name = "proto_" + name.replace("-", "_") + "_c",
+            srcs = [xml],
+            outs = [name + "-protocol.c"],
+            cmd = "$(execpath @wayland//:wayland-scanner) private-code $< $@",
+            tools = ["@wayland//:wayland-scanner"],
+        ),
+        genrule(
+            name = "proto_" + name.replace("-", "_") + "_h",
+            srcs = [xml],
+            outs = [name + "-protocol.h"],
+            cmd = "$(execpath @wayland//:wayland-scanner) server-header $< $@",
+            tools = ["@wayland//:wayland-scanner"],
+        ),
+        _PROTO_SRCS.append(":proto_" + name.replace("-", "_") + "_c"),
+        _PROTO_HDRS.append(":proto_" + name.replace("-", "_") + "_h"),
+    )
+    for name, xml in _PROTOCOLS.items()
+]
+
+[
+    (
+        genrule(
+            name = "proto_" + name.replace("-", "_") + "_client_h",
+            srcs = [_PROTOCOLS[name]],
+            outs = [name + "-client-protocol.h"],
+            cmd = "$(execpath @wayland//:wayland-scanner) client-header $< $@",
+            tools = ["@wayland//:wayland-scanner"],
+        ),
+        _PROTO_HDRS.append(":proto_" + name.replace("-", "_") + "_client_h"),
+    )
+    for name in _CLIENT_PROTOCOLS
+]
+
+_WLR_SRCS = [
+    "backend/backend.c",
+    "backend/headless/backend.c",
+    "backend/headless/output.c",
+    "backend/multi/backend.c",
+    "backend/wayland/backend.c",
+    "backend/wayland/output.c",
+    "backend/wayland/pointer.c",
+    "backend/wayland/seat.c",
+    "backend/wayland/tablet_v2.c",
+    "render/allocator/allocator.c",
+    "render/allocator/drm_dumb.c",
+    "render/allocator/shm.c",
+    "render/color.c",
+    "render/color_fallback.c",
+    "render/dmabuf.c",
+    "render/dmabuf_linux.c",
+    "render/drm_format_set.c",
+    "render/drm_syncobj.c",
+    "render/pass.c",
+    "render/pixel_format.c",
+    "render/pixman/pass.c",
+    "render/pixman/pixel_format.c",
+    "render/pixman/renderer.c",
+    "render/swapchain.c",
+    "render/wlr_renderer.c",
+    "render/wlr_texture.c",
+    "types/buffer/buffer.c",
+    "types/buffer/client.c",
+    "types/buffer/dmabuf.c",
+    "types/buffer/readonly_data.c",
+    "types/buffer/resource.c",
+    "types/data_device/wlr_data_device.c",
+    "types/data_device/wlr_data_offer.c",
+    "types/data_device/wlr_data_source.c",
+    "types/data_device/wlr_drag.c",
+    "types/ext_image_capture_source_v1/base.c",
+    "types/ext_image_capture_source_v1/output.c",
+    "types/output/cursor.c",
+    "types/output/output.c",
+    "types/output/render.c",
+    "types/output/state.c",
+    "types/output/swapchain.c",
+    "types/scene/drag_icon.c",
+    "types/scene/layer_shell_v1.c",
+    "types/scene/output_layout.c",
+    "types/scene/subsurface_tree.c",
+    "types/scene/surface.c",
+    "types/scene/wlr_scene.c",
+    "types/scene/xdg_shell.c",
+    "types/seat/wlr_seat.c",
+    "types/seat/wlr_seat_keyboard.c",
+    "types/seat/wlr_seat_pointer.c",
+    "types/seat/wlr_seat_touch.c",
+    "types/tablet_v2/wlr_tablet_v2.c",
+    "types/tablet_v2/wlr_tablet_v2_pad.c",
+    "types/tablet_v2/wlr_tablet_v2_tablet.c",
+    "types/tablet_v2/wlr_tablet_v2_tool.c",
+    "types/wlr_alpha_modifier_v1.c",
+    "types/wlr_color_management_v1.c",
+    "types/wlr_compositor.c",
+    "types/wlr_content_type_v1.c",
+    "types/wlr_cursor.c",
+    "types/wlr_cursor_shape_v1.c",
+    "types/wlr_damage_ring.c",
+    "types/wlr_data_control_v1.c",
+    "types/wlr_drm.c",
+    "types/wlr_export_dmabuf_v1.c",
+    "types/wlr_ext_data_control_v1.c",
+    "types/wlr_ext_foreign_toplevel_list_v1.c",
+    "types/wlr_ext_image_copy_capture_v1.c",
+    "types/wlr_foreign_toplevel_management_v1.c",
+    "types/wlr_fractional_scale_v1.c",
+    "types/wlr_gamma_control_v1.c",
+    "types/wlr_idle_inhibit_v1.c",
+    "types/wlr_idle_notify_v1.c",
+    "types/wlr_input_device.c",
+    "types/wlr_input_method_v2.c",
+    "types/wlr_keyboard.c",
+    "types/wlr_keyboard_group.c",
+    "types/wlr_keyboard_shortcuts_inhibit_v1.c",
+    "types/wlr_layer_shell_v1.c",
+    "types/wlr_linux_dmabuf_v1.c",
+    "types/wlr_linux_drm_syncobj_v1.c",
+    "types/wlr_output_layer.c",
+    "types/wlr_output_layout.c",
+    "types/wlr_output_management_v1.c",
+    "types/wlr_output_power_management_v1.c",
+    "types/wlr_output_swapchain_manager.c",
+    "types/wlr_pointer.c",
+    "types/wlr_pointer_constraints_v1.c",
+    "types/wlr_pointer_gestures_v1.c",
+    "types/wlr_presentation_time.c",
+    "types/wlr_primary_selection.c",
+    "types/wlr_primary_selection_v1.c",
+    "types/wlr_region.c",
+    "types/wlr_relative_pointer_v1.c",
+    "types/wlr_screencopy_v1.c",
+    "types/wlr_security_context_v1.c",
+    "types/wlr_server_decoration.c",
+    "types/wlr_session_lock_v1.c",
+    "types/wlr_shm.c",
+    "types/wlr_single_pixel_buffer_v1.c",
+    "types/wlr_subcompositor.c",
+    "types/wlr_switch.c",
+    "types/wlr_tablet_pad.c",
+    "types/wlr_tablet_tool.c",
+    "types/wlr_tearing_control_v1.c",
+    "types/wlr_text_input_v3.c",
+    "types/wlr_touch.c",
+    "types/wlr_transient_seat_v1.c",
+    "types/wlr_viewporter.c",
+    "types/wlr_virtual_keyboard_v1.c",
+    "types/wlr_virtual_pointer_v1.c",
+    "types/wlr_xcursor_manager.c",
+    "types/wlr_xdg_activation_v1.c",
+    "types/wlr_xdg_decoration_v1.c",
+    "types/wlr_xdg_dialog_v1.c",
+    "types/wlr_xdg_foreign_registry.c",
+    "types/wlr_xdg_foreign_v1.c",
+    "types/wlr_xdg_foreign_v2.c",
+    "types/wlr_xdg_output_v1.c",
+    "types/wlr_xdg_system_bell_v1.c",
+    "types/wlr_xdg_toplevel_icon_v1.c",
+    "types/xdg_shell/wlr_xdg_popup.c",
+    "types/xdg_shell/wlr_xdg_positioner.c",
+    "types/xdg_shell/wlr_xdg_shell.c",
+    "types/xdg_shell/wlr_xdg_surface.c",
+    "types/xdg_shell/wlr_xdg_toplevel.c",
+    "util/addon.c",
+    "util/array.c",
+    "util/box.c",
+    "util/env.c",
+    "util/global.c",
+    "util/log.c",
+    "util/matrix.c",
+    "util/rect_union.c",
+    "util/region.c",
+    "util/set.c",
+    "util/shm.c",
+    "util/time.c",
+    "util/token.c",
+    "util/transform.c",
+    "util/utf8.c",
+    "xcursor/wlr_xcursor.c",
+    "xcursor/xcursor.c",
+]
+
+_PUBLIC_HDRS = glob(
+    ["include/wlr/**/*.h"],
+    exclude = [
+        "include/wlr/backend/drm.h",
+        "include/wlr/backend/libinput.h",
+        "include/wlr/backend/session.h",
+        "include/wlr/backend/x11.h",
+        "include/wlr/render/egl.h",
+        "include/wlr/render/gles2.h",
+        "include/wlr/render/vulkan.h",
+        "include/wlr/types/wlr_drm_lease_v1.h",
+        "include/wlr/xwayland.h",
+    ],
+) + [
+    ":wlr_config_h",
+    ":wlr_version_h",
+]
+
+_INTERNAL_HDRS = glob(["include/**/*.h"]) + [":internal_config_h"]
+
+cc_library(
+    name = "wlroots",
+    srcs = _WLR_SRCS + _PROTO_SRCS + _PROTO_HDRS + _INTERNAL_HDRS,
+    hdrs = _PUBLIC_HDRS,
+    copts = [
+        "-std=gnu11",
+        "-D_POSIX_C_SOURCE=200809L",
+        "-DWLR_USE_UNSTABLE",
+        "-DWLR_PRIVATE=",
+        "-DWLR_LITTLE_ENDIAN=1",
+        "-DWLR_BIG_ENDIAN=0",
+        "-w",
+    ],
+    defines = ["WLR_USE_UNSTABLE"],
+    includes = ["include"],
+    linkopts = [
+        "-lm",
+        "-lrt",
+    ],
+    deps = [
+        "@compositor_sysroot//:pixman",
+        "@compositor_sysroot//:xkbcommon",
+        "@libdrm//:libdrm",
+        "@wayland//:wayland_client",
+        "@wayland//:wayland_server",
+    ],
+)
+
+filegroup(
+    name = "headers",
+    srcs = _PUBLIC_HDRS,
+)

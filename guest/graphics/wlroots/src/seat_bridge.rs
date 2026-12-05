@@ -11,7 +11,7 @@ use crate::{
         wl_list_remove, wl_listener, wl_resource_get_client, wl_signal_add, wlr_data_source,
         wlr_data_source_impl, wlr_data_source_init, wlr_data_source_send, wlr_seat,
         wlr_seat_keyboard_focus_change_event, wlr_seat_set_selection, wlr_text_input_manager_v3,
-        wlr_text_input_manager_v3_create, wlr_text_input_v3, wlr_text_input_v3_send_commit_string,
+        wlr_text_input_v3, wlr_text_input_v3_send_commit_string,
         wlr_text_input_v3_send_delete_surrounding_text, wlr_text_input_v3_send_done,
         wlr_text_input_v3_send_enter, wlr_text_input_v3_send_leave,
         wlr_text_input_v3_send_preedit_string,
@@ -136,11 +136,16 @@ pub(crate) unsafe fn set_control(ctrl: *mut AslControl) {
     }
 }
 
-/// Attaches clipboard and `zwp_text_input_v3` listeners to `seat`.
+/// Attaches clipboard and `zwp_text_input_v3` listeners to `seat` using the compositor's shared
+/// `wlr_text_input_manager_v3` global.
 ///
 /// # Safety
-/// `display` and `seat` must be valid pointers on the compositor's main Wayland thread.
-pub(crate) unsafe fn attach_seat(display: *mut wl_display, seat: *mut wlr_seat) {
+/// `display`, `seat`, and `ti_mgr` must be valid pointers on the compositor's main Wayland thread.
+pub(crate) unsafe fn attach_seat(
+    display: *mut wl_display,
+    seat: *mut wlr_seat,
+    ti_mgr: *mut wlr_text_input_manager_v3,
+) {
     if display.is_null() || seat.is_null() {
         return;
     }
@@ -168,7 +173,7 @@ pub(crate) unsafe fn attach_seat(display: *mut wl_display, seat: *mut wlr_seat) 
             &raw mut (*b).kbd_focus,
         );
 
-        (*b).ti_mgr = wlr_text_input_manager_v3_create(display);
+        (*b).ti_mgr = ti_mgr;
         if !(*b).ti_mgr.is_null() {
             (*b).ti_new.notify = Some(handle_new_text_input);
             wl_signal_add(

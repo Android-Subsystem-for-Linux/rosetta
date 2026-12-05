@@ -1,3 +1,4 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//bazel/rules:transitions.bzl", "linux_guest_cxx_so", "linux_guest_opt_artifact")
 load(":rules.bzl", "graphics_assets_bundle")
 
@@ -58,32 +59,55 @@ linux_guest_cxx_so(
     src = "@gfxstream//guest/OpenglSystemCommon:gfxstream_guest_openglsystemcommon_shared",
 )
 
-# 3. Linux ARM64 guest Rust cdylibs
+# 3. Linux ARM64 guest EGL winsys proxy (`libasl-egl.so`)
 linux_guest_cxx_so(
     name = "asl_egl_so",
     out = "libasl-egl.so",
     src = "//guest/graphics/egl:asl-egl",
 )
 
-linux_guest_opt_artifact(
-    name = "wlroots_asl_so",
-    out = "libwlroots-asl.so",
-    src = "//guest/graphics/wlroots:wlroots-asl",
+# 4. Self-contained Wayland compositor (`labwc 0.9.8` + `wlroots 0.19.3` + static ASL backend)
+cc_binary(
+    name = "asl_compositor_bin",
+    linkopts = [
+        "-Wl,--dynamic-linker=/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1",
+        "-Wl,--disable-new-dtags",
+        "-Wl,-rpath,$ORIGIN/../lib/compositor:/mnt/asl/sysroot/lib",
+        "-Wl,--as-needed",
+    ],
+    tags = ["manual"],
+    deps = [
+        "//guest/graphics/wlroots:asl-compositor-backend",
+        "@labwc//:labwc_lib",
+    ],
 )
 
-# 4. Complete sys/display Android assets tree (mnt/{display,graphics})
+linux_guest_opt_artifact(
+    name = "asl_compositor",
+    out = "asl-compositor",
+    src = ":asl_compositor_bin",
+)
+
+# 5. Complete sys/display Android assets tree (mnt/{display,graphics})
 graphics_assets_bundle(
     name = "assets_tree",
+    asl_compositor = ":asl_compositor",
     config_json = ":config.json",
     licenses = {
         "//:LICENSE": "ASL-GPL-3.0.txt",
+        "@expat//:COPYING": "expat-LICENSE.txt",
         "@gfxstream//:LICENSE": "gfxstream-LICENSE.txt",
+        "@labwc//:LICENSE": "labwc-LICENSE.txt",
+        "@libxml2//:Copyright": "libxml2-LICENSE.txt",
         "@mobileglues_src//:LICENSE": "mobileglues-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE": "SPIRV-Cross-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/3rdparty/glslang/LICENSE.txt": "glslang-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/3rdparty/xxhash/LICENSE": "xxhash-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/include/ska/LICENSE": "flat-hash-map-LICENSE.txt",
+        "@wayland//:COPYING": "wayland-LICENSE.txt",
+        "@wayland_protocols//:COPYING": "wayland-protocols-LICENSE.txt",
         "@winsys_guest_sysroot//:cxx_license": "llvm-libcxx-LICENSE.txt",
+        "@wlroots//:LICENSE": "wlroots-LICENSE.txt",
     },
     mobileglues = ":mobileglues_so",
     private_libs = {
@@ -97,5 +121,4 @@ graphics_assets_bundle(
         ":opengl_system_common_so": "libOpenglSystemCommon.so",
     },
     static_assets = glob(["assets/mnt/**"]),
-    wlroots_asl = ":wlroots_asl_so",
 )

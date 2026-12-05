@@ -144,15 +144,17 @@ const (
 	hostUDSAnnotation = "dev.gvisor.flag.host-uds"
 	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
 	// package builds without importing linux-only boot code.
-	multiContainerAnnotation   = "dev.rosetta.sandbox.multi-container"
-	audioAnnotation            = "dev.rosetta.audio"
-	guestAudioPulseMount       = "/mnt/asl/audio/pulse"
-	guestPulseServerEnv        = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
-	displayAnnotation          = "dev.rosetta.display"
-	virtgpuSocketAnnotation    = "dev.rosetta.virtgpu.socket"
-	guestDisplaySockMount      = "/mnt/asl/display/sock"
-	guestDisplaySockDirEnv     = "ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock"
-	guestGfxstreamTransportEnv = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
+	multiContainerAnnotation    = "dev.rosetta.sandbox.multi-container"
+	audioAnnotation             = "dev.rosetta.audio"
+	guestAudioPulseMount        = "/mnt/asl/audio/pulse"
+	guestPulseServerEnv         = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
+	displayAnnotation           = "dev.rosetta.display"
+	virtgpuSocketAnnotation     = "dev.rosetta.virtgpu.socket"
+	guestDisplaySockMount       = "/mnt/asl/display/sock"
+	guestDisplaySockDirEnv      = "ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock"
+	guestGfxstreamTransportEnv  = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
+	guestGfxstreamTestdataEnv   = "GFXSTREAM_TESTDATA_PATH=/mnt/asl/graphics/lib/winsys"
+	guestGraphicsLibraryPathEnv = "LD_LIBRARY_PATH=/mnt/asl/graphics/lib"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
@@ -286,6 +288,8 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 		for _, pair := range [][2]string{
 			{"ASL_DISPLAY_SOCK_DIR", guestDisplaySockDirEnv},
 			{"GFXSTREAM_TRANSPORT", guestGfxstreamTransportEnv},
+			{"GFXSTREAM_TESTDATA_PATH", guestGfxstreamTestdataEnv},
+			{"LD_LIBRARY_PATH", guestGraphicsLibraryPathEnv},
 		} {
 			if !hasEnvKey(spec.Process.Env, pair[0]) {
 				spec.Process.Env = append(spec.Process.Env, pair[1])

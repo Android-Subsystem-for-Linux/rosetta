@@ -137,7 +137,7 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if got := spec.Annotations[virtgpuSocketAnnotation]; !strings.HasSuffix(got, "/gpu") {
 		t.Fatalf("%s = %q, want .../gpu", virtgpuSocketAnnotation, got)
 	}
-	for _, key := range []string{"ASL_DISPLAY_SOCK_DIR", "GFXSTREAM_TRANSPORT"} {
+	for _, key := range []string{"ASL_DISPLAY_SOCK_DIR", "GFXSTREAM_TRANSPORT", "GFXSTREAM_TESTDATA_PATH", "LD_LIBRARY_PATH"} {
 		if !hasEnvKey(spec.Process.Env, key) {
 			t.Fatalf("expected %s in %v", key, spec.Process.Env)
 		}

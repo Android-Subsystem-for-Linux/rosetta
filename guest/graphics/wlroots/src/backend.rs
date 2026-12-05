@@ -34,7 +34,8 @@ static ASL_BACKEND_IMPL: wlr_backend_impl = wlr_backend_impl {
     start: Some(asl_backend_start),
     destroy: Some(asl_backend_destroy),
     get_drm_fd: None,
-    get_buffer_caps: Some(asl_backend_get_buffer_caps),
+    test: None,
+    commit: None,
 };
 
 /// Creates the `AslBackend` and connects it to the host display server.
@@ -61,6 +62,7 @@ pub(crate) unsafe fn create_backend(display: *mut wl_display) -> *mut wlr_backen
         });
         let raw = Box::into_raw(backend);
         wlr_backend_init(&raw mut (*raw).base, &raw const ASL_BACKEND_IMPL);
+        (*raw).base.buffer_caps = WLR_BUFFER_CAP_DATA_PTR;
 
         let output = create_output(&raw mut (*raw).base, display, ctrl, &info);
         if output.is_null() {
@@ -144,10 +146,6 @@ unsafe extern "C" fn asl_backend_destroy(wlr_backend: *mut wlr_backend) {
         destroy_output(b.output);
         AslControl::destroy(b.ctrl);
     }
-}
-
-unsafe extern "C" fn asl_backend_get_buffer_caps(_wlr_backend: *mut wlr_backend) -> u32 {
-    WLR_BUFFER_CAP_DATA_PTR
 }
 
 unsafe extern "C" fn handle_display_destroy(listener: *mut wl_listener, _data: *mut c_void) {

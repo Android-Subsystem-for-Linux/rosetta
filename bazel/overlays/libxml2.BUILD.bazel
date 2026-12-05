@@ -1,0 +1,120 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Copyright"])
+
+genrule(
+    name = "config_h",
+    outs = ["config.h"],
+    cmd = """cat > $@ <<'EOF'
+#ifndef LIBXML2_CONFIG_H
+#define LIBXML2_CONFIG_H 1
+
+#define ATTRIBUTE_DESTRUCTOR __attribute__((destructor))
+#define HAVE_ATTRIBUTE_DESTRUCTOR 1
+#define HAVE_FCNTL_H 1
+#define HAVE_GETENTROPY 1
+#define HAVE_GETTIMEOFDAY 1
+#define HAVE_MMAP 1
+#define HAVE_MUNMAP 1
+#define HAVE_POLL_H 1
+#define HAVE_PTHREAD_H 1
+#define HAVE_STAT 1
+#define HAVE_STDINT_H 1
+#define HAVE_SYS_MMAN_H 1
+#define HAVE_SYS_RANDOM_H 1
+#define HAVE_SYS_SELECT_H 1
+#define HAVE_SYS_STAT_H 1
+#define HAVE_SYS_TIME_H 1
+#define HAVE_UNISTD_H 1
+#define VERSION "2.13.8"
+#define XML_THREAD_LOCAL _Thread_local
+
+#endif
+EOF
+""",
+)
+
+genrule(
+    name = "xmlversion_h",
+    srcs = ["include/libxml/xmlversion.h.in"],
+    outs = ["include/libxml/xmlversion.h"],
+    cmd = """sed \
+        -e 's/@VERSION@/2.13.8/g' \
+        -e 's/@LIBXML_VERSION_NUMBER@/21308/g' \
+        -e 's/@LIBXML_VERSION_EXTRA@//g' \
+        -e 's/@MODULE_EXTENSION@/.so/g' \
+        -e 's/@WITH_THREADS@/1/g' \
+        -e 's/@WITH_THREAD_ALLOC@/0/g' \
+        -e 's/@WITH_TREE@/1/g' \
+        -e 's/@WITH_OUTPUT@/0/g' \
+        -e 's/@WITH_PUSH@/1/g' \
+        -e 's/@WITH_READER@/0/g' \
+        -e 's/@WITH_PATTERN@/0/g' \
+        -e 's/@WITH_WRITER@/0/g' \
+        -e 's/@WITH_SAX1@/0/g' \
+        -e 's/@WITH_FTP@/0/g' \
+        -e 's/@WITH_HTTP@/0/g' \
+        -e 's/@WITH_VALID@/1/g' \
+        -e 's/@WITH_HTML@/0/g' \
+        -e 's/@WITH_LEGACY@/0/g' \
+        -e 's/@WITH_C14N@/0/g' \
+        -e 's/@WITH_CATALOG@/0/g' \
+        -e 's/@WITH_XPATH@/0/g' \
+        -e 's/@WITH_XPTR@/0/g' \
+        -e 's/@WITH_XPTR_LOCS@/0/g' \
+        -e 's/@WITH_XINCLUDE@/0/g' \
+        -e 's/@WITH_ICONV@/0/g' \
+        -e 's/@WITH_ICU@/0/g' \
+        -e 's/@WITH_ISO8859X@/1/g' \
+        -e 's/@WITH_DEBUG@/0/g' \
+        -e 's/@WITH_REGEXPS@/0/g' \
+        -e 's/@WITH_SCHEMAS@/0/g' \
+        -e 's/@WITH_SCHEMATRON@/0/g' \
+        -e 's/@WITH_MODULES@/0/g' \
+        -e 's/@WITH_ZLIB@/0/g' \
+        -e 's/@WITH_LZMA@/0/g' \
+        $< > $@
+""",
+)
+
+cc_library(
+    name = "libxml2",
+    srcs = [
+        "SAX2.c",
+        "buf.c",
+        "chvalid.c",
+        "config.h",
+        "dict.c",
+        "encoding.c",
+        "entities.c",
+        "error.c",
+        "globals.c",
+        "hash.c",
+        "libxml.h",
+        "list.c",
+        "parser.c",
+        "parserInternals.c",
+        "threads.c",
+        "timsort.h",
+        "tree.c",
+        "uri.c",
+        "valid.c",
+        "xmlIO.c",
+        "xmlmemory.c",
+        "xmlstring.c",
+    ] + glob(["include/private/*.h"]),
+    hdrs = glob(
+        ["include/libxml/*.h"],
+        exclude = ["include/libxml/xmlversion.h"],
+    ) + [":xmlversion_h"],
+    copts = [
+        "-DHAVE_CONFIG_H",
+        "-DSYSCONFDIR=\\\"/etc\\\"",
+        "-D_GNU_SOURCE",
+        "-w",
+    ],
+    includes = ["include"],
+    linkopts = ["-lpthread"],
+)

@@ -1,4 +1,4 @@
-//! Raw bindings to Debian/Ubuntu `wlroots 0.17.1`, `wayland-server`, `pixman`, `xkbcommon`,
+//! Raw bindings to `wlroots 0.19.3`, `wayland-server 1.26.0`, `pixman`, `xkbcommon`,
 //! and Linux input codes, plus minimal inline helpers mirroring the C macros.
 
 #[allow(
@@ -7,7 +7,7 @@
     non_snake_case,
     non_upper_case_globals,
     clippy::all,
-    reason = "bindgen output preserves the exact C ABI of wlroots 0.17.1 and wayland-server"
+    reason = "bindgen output preserves the exact C ABI of wlroots 0.19.3 and wayland-server"
 )]
 pub(crate) mod raw {
     include!(concat!(env!("OUT_DIR"), "/wlr_bindings.rs"));

@@ -6,7 +6,7 @@ _git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "
 
 _git_repository(
     name = "libdrm",
-    build_file = "@gfxstream//third_party/mesa:BUILD.drm.bazel",
+    build_file = "//bazel/overlays:libdrm.BUILD.bazel",
     commit = "f241f822cebbd681e46201b16685a827eb024736",
     remote = "https://android.googlesource.com/platform/external/libdrm.git",
 )

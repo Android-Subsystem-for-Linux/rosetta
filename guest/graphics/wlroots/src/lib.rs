@@ -1,5 +1,4 @@
-//! Zero-guest-GLES wlroots 0.17 `LD_PRELOAD` backend bridging unmodified `labwc` to Android
-//! `DisplayRole`.
+//! Zero-guest-GLES wlroots 0.19 static backend bridging `labwc` to Android `DisplayRole`.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub(crate) mod proto {
@@ -15,9 +14,9 @@ mod control;
 #[cfg(target_os = "linux")]
 mod drm_import;
 #[cfg(target_os = "linux")]
-mod input;
+mod entry;
 #[cfg(target_os = "linux")]
-mod interpose;
+mod input;
 #[cfg(target_os = "linux")]
 mod output;
 #[cfg(target_os = "linux")]

@@ -1,5 +1,5 @@
 //! Control-plane SEQPACKET Unix socket server between Android DisplayRole and
-//! the guest compositor (wlroots-asl). Dispatches 2D shm pool operations,
+//! the guest compositor (asl-compositor). Dispatches 2D shm pool operations,
 //! scene presentation, and clipboard/pointer-lock/IME signaling.
 
 use std::io::IoSlice;

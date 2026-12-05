@@ -4,8 +4,8 @@ use crate::{
     proto::ComposeLayer,
     sys::{
         WLR_BUFFER_CAP_DATA_PTR, container_of, wlr_allocator, wlr_allocator_init,
-        wlr_allocator_interface, wlr_buffer, wlr_buffer_impl, wlr_buffer_init, wlr_buffer_unlock,
-        wlr_drm_format,
+        wlr_allocator_interface, wlr_buffer, wlr_buffer_finish, wlr_buffer_impl, wlr_buffer_init,
+        wlr_buffer_unlock, wlr_drm_format,
     },
 };
 use std::{
@@ -89,6 +89,7 @@ unsafe extern "C" fn swapchain_buffer_destroy(wlr_buf: *mut wlr_buffer) {
     unsafe {
         let raw = container_of!(wlr_buf, AslSwapchainBuffer, base);
         let mut buf = Box::from_raw(raw);
+        wlr_buffer_finish(&raw mut buf.base);
         buf.clear();
     }
 }

@@ -73,7 +73,10 @@ def _deb_repo_impl(rctx):
     rctx.delete("_unpack_spec.json")
     if rctx.attr.mode == "sysroot":
         rctx.file("sysroot/.deb_sysroot", "deb-sysroot\n", executable = False)
-    rctx.file("BUILD.bazel", rctx.attr.build_file_content, executable = False)
+    if rctx.attr.build_file:
+        rctx.file("BUILD.bazel", rctx.read(rctx.attr.build_file), executable = False)
+    else:
+        rctx.file("BUILD.bazel", rctx.attr.build_file_content, executable = False)
 
 _deb_repo = repository_rule(
     implementation = _deb_repo_impl,
@@ -86,7 +89,8 @@ _deb_repo = repository_rule(
         "executable_prefixes": attr.string_list(),
         "write_sha256sums": attr.bool(default = False),
         "extra_symlinks": attr.string_dict(),
-        "build_file_content": attr.string(mandatory = True),
+        "build_file": attr.label(),
+        "build_file_content": attr.string(default = ""),
         "_unpack_script": attr.label(default = Label("//bazel/rules:unpack_deb.py")),
     },
 )
@@ -174,7 +178,8 @@ def _deb_sysroot_ext_impl(mctx):
                 sha256s = sha256s,
                 out_subdir = "sysroot",
                 extra_symlinks = tag.extra_symlinks,
-                build_file_content = _SYSROOT_BUILD,
+                build_file = tag.build_file,
+                build_file_content = "" if tag.build_file else _SYSROOT_BUILD,
             )
         for tag in mod.tags.members:
             urls = dict(tag.urls)
@@ -202,6 +207,7 @@ deb_sysroot = module_extension(
             "name": attr.string(mandatory = True),
             "urls": attr.string_dict(mandatory = True),
             "extra_symlinks": attr.string_dict(),
+            "build_file": attr.label(),
         }),
         "members": tag_class(attrs = {
             "name": attr.string(mandatory = True),

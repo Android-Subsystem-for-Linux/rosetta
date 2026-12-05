@@ -1,6 +1,5 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_shared_library")
+load("@rules_rust//rust:defs.bzl", "rust_static_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -11,35 +10,41 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
-cc_library(
-    name = "exports_map_linkopts",
-    additional_linker_inputs = ["exports.map"],
-    linkopts = ["-Wl,--version-script=$(location exports.map)"],
-    tags = ["manual"],
-)
-
 cargo_build_script(
     name = "build_script",
     srcs = ["build.rs"],
     build_script_env = {
         "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "COMPOSITOR_SYSROOT_MARKER": "$(execpath @compositor_sysroot//:sysroot_marker)",
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "LIBDRM_FOURCC_HEADER": "$(execpath @libdrm//:include/drm/drm_fourcc.h)",
         "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ROSETTA_DISPLAY_PROTO": "$(execpath //contracts/proto:rosetta/display/display.proto)",
         "ROSETTA_PROTO_ROOT": "contracts/proto",
-        "WINSYS_EXPORTS_MAP_IN_LINKOPTS": "1",
+        "WAYLAND_GEN_HEADER": "$(execpath @wayland//:wayland_version_h)",
+        "WAYLAND_SRC_HEADER": "$(execpath @wayland//:src/wayland-server.h)",
         "WINSYS_SYSROOT_MARKER": "$(execpath @winsys_guest_sysroot//:sysroot_marker)",
+        "WLR_GEN_HEADER": "$(execpath @wlroots//:wlr_config_h)",
+        "WLR_SRC_HEADER": "$(execpath @wlroots//:include/wlr/backend.h)",
     },
     crate_name = "build_script_build",
     data = [
-        "exports.map",
         "wrapper.h",
-        "//contracts/proto:rosetta/display/display.proto",
         "//bazel/toolchains/ndk:clang",
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//contracts/proto:rosetta/display/display.proto",
+        "@compositor_sysroot//:sysroot",
+        "@compositor_sysroot//:sysroot_marker",
+        "@libdrm//:include/drm/drm_fourcc.h",
+        "@wayland//:headers",
+        "@wayland//:src/wayland-server.h",
+        "@wayland//:wayland_version_h",
         "@winsys_guest_sysroot//:sysroot",
         "@winsys_guest_sysroot//:sysroot_marker",
+        "@wlroots//:headers",
+        "@wlroots//:include/wlr/backend.h",
+        "@wlroots//:wlr_config_h",
     ],
     edition = "2024",
     rundir = ".",
@@ -53,12 +58,11 @@ cargo_build_script(
     ],
 )
 
-rust_shared_library(
-    name = "wlroots-asl",
+rust_static_library(
+    name = "asl-compositor-backend",
     srcs = glob(["src/**/*.rs"]),
-    crate_name = "wlroots_asl",
+    crate_name = "asl_compositor_backend",
     edition = "2024",
-    link_deps = [":exports_map_linkopts"],
     rustc_flags = ["-Crelocation-model=pic"],
     tags = ["manual"],
     deps = [

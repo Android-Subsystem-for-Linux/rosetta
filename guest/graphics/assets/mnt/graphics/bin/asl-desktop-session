@@ -29,9 +29,6 @@ fi
 
 export GFXSTREAM_TRANSPORT="${GFXSTREAM_TRANSPORT:-virtio-gpu-pipe}"
 export GFXSTREAM_TESTDATA_PATH="${GRAPHICS_ROOT}/lib/winsys"
-export ASL_GRAPHICS_LIB="${GRAPHICS_ROOT}/lib"
-export WLR_BACKENDS=asl
-export WLR_RENDERER=asl
 export LANG="${LANG:-C.UTF-8}"
 export XDG_SESSION_TYPE=wayland
 export XDG_CONFIG_DIRS="${GRAPHICS_ROOT}/share/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
@@ -45,9 +42,9 @@ if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/audio/pulse/native ]; then
     export PULSE_SERVER="unix:/mnt/asl/audio/pulse/native"
 fi
 
-LABWC_BIN="$(command -v labwc || true)"
-if [ -z "${LABWC_BIN}" ]; then
-    echo "asl-desktop-session: labwc not found in PATH" >&2
+COMPOSITOR_BIN="${GRAPHICS_ROOT}/bin/asl-compositor"
+if [ ! -x "${COMPOSITOR_BIN}" ]; then
+    echo "asl-desktop-session: missing ${COMPOSITOR_BIN}" >&2
     exit 127
 fi
 
@@ -63,26 +60,16 @@ if [ "${has_config_flag}" -eq 0 ] && [ ! -f "${XDG_CONFIG_HOME:-${HOME}/.config}
     CONFIG_ARG="${GRAPHICS_ROOT}/share/labwc"
 fi
 
-PRELOAD_LIB="${GRAPHICS_ROOT}/lib/libwlroots-asl.so"
-if [ ! -f "${PRELOAD_LIB}" ]; then
-    echo "asl-desktop-session: missing ${PRELOAD_LIB}" >&2
-    exit 1
-fi
-
-run_labwc() {
-    if [ -n "${CONFIG_ARG}" ]; then
-        LD_PRELOAD="${PRELOAD_LIB}${LD_PRELOAD:+:${LD_PRELOAD}}" exec "${LABWC_BIN}" -C "${CONFIG_ARG}" "$@"
-    else
-        LD_PRELOAD="${PRELOAD_LIB}${LD_PRELOAD:+:${LD_PRELOAD}}" exec "${LABWC_BIN}" "$@"
-    fi
-}
-
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
     if [ -n "${CONFIG_ARG}" ]; then
-        exec dbus-run-session -- env "LD_PRELOAD=${PRELOAD_LIB}${LD_PRELOAD:+:${LD_PRELOAD}}" "${LABWC_BIN}" -C "${CONFIG_ARG}" "$@"
+        exec dbus-run-session -- "${COMPOSITOR_BIN}" -C "${CONFIG_ARG}" "$@"
     else
-        exec dbus-run-session -- env "LD_PRELOAD=${PRELOAD_LIB}${LD_PRELOAD:+:${LD_PRELOAD}}" "${LABWC_BIN}" "$@"
+        exec dbus-run-session -- "${COMPOSITOR_BIN}" "$@"
     fi
 fi
 
-run_labwc "$@"
+if [ -n "${CONFIG_ARG}" ]; then
+    exec "${COMPOSITOR_BIN}" -C "${CONFIG_ARG}" "$@"
+else
+    exec "${COMPOSITOR_BIN}" "$@"
+fi

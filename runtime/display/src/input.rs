@@ -1,5 +1,5 @@
 //! Non-blocking SEQPACKET Unix socket server delivering Linux `struct input_event`
-//! batches from Android DisplayActivity to the guest compositor (wlroots-asl).
+//! batches from Android DisplayActivity to the guest compositor (asl-compositor).
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};

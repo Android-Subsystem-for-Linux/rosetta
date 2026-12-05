@@ -1,0 +1,387 @@
+diff --git a/labwc-0.9.8-patched/include/compositor_backend.h b/include/compositor_backend.h
+new file mode 100644
+index 0000000..ce718a9
+--- /dev/null
++++ b/include/compositor_backend.h
+@@ -0,0 +1,20 @@
++#ifndef LABWC_COMPOSITOR_BACKEND_H
++#define LABWC_COMPOSITOR_BACKEND_H
++
++#include <stdbool.h>
++#include <wayland-server-core.h>
++
++struct wlr_allocator;
++struct wlr_backend;
++struct wlr_renderer;
++struct wlr_seat;
++struct wlr_text_input_manager_v3;
++
++struct wlr_backend *compositor_backend_create(struct wl_display *display);
++struct wlr_renderer *compositor_renderer_create(struct wlr_backend *backend);
++struct wlr_allocator *compositor_allocator_create(void);
++void compositor_seat_attach(struct wl_display *display, struct wlr_seat *seat,
++	struct wlr_text_input_manager_v3 *text_input_manager);
++void compositor_pointer_lock_changed(bool locked);
++
++#endif
+diff --git a/src/config/session.c b/src/config/session.c
+index 515b680..504050e 100644
+--- a/src/config/session.c
++++ b/src/config/session.c
+@@ -8,7 +8,10 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
++#include <wlr/config.h>
++#if WLR_HAS_DRM_BACKEND
+ #include <wlr/backend/drm.h>
++#endif
+ #include <wlr/backend/multi.h>
+ #include <wlr/util/log.h>
+ #include "common/buf.h"
+@@ -179,9 +182,14 @@ env_dir_cleanup:
+ static void
+ backend_check_drm(struct wlr_backend *backend, void *is_drm)
+ {
++#if WLR_HAS_DRM_BACKEND
+ 	if (wlr_backend_is_drm(backend)) {
+ 		*(bool *)is_drm = true;
+ 	}
++#else
++	(void)backend;
++	(void)is_drm;
++#endif
+ }
+ 
+ static bool
+diff --git a/src/input/cursor.c b/src/input/cursor.c
+index 9867956..0404292 100644
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -3,7 +3,11 @@
+ #include "input/cursor.h"
+ #include <assert.h>
+ #include <time.h>
++#include <wlr/config.h>
++#if WLR_HAS_LIBINPUT_BACKEND
+ #include <wlr/backend/libinput.h>
++#endif
++#include "compositor_backend.h"
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_cursor_shape_v1.h>
+ #include <wlr/types/wlr_data_device.h>
+@@ -819,6 +823,7 @@ constrain_cursor(struct server *server, struct wlr_pointer_constraint_v1
+ 
+ 		wlr_pointer_constraint_v1_send_deactivated(
+ 			seat->current_constraint);
++		compositor_pointer_lock_changed(false);
+ 	}
+ 
+ 	seat->current_constraint = constraint;
+@@ -829,6 +834,7 @@ constrain_cursor(struct server *server, struct wlr_pointer_constraint_v1
+ 	}
+ 
+ 	wlr_pointer_constraint_v1_send_activated(constraint);
++	compositor_pointer_lock_changed(true);
+ 	seat->constraint_commit.notify = handle_constraint_commit;
+ 	wl_signal_add(&constraint->surface->events.commit,
+ 		&seat->constraint_commit);
+@@ -900,6 +906,7 @@ preprocess_cursor_motion(struct seat *seat, struct wlr_pointer *pointer,
+ 
+ static double get_natural_scroll_factor(struct wlr_input_device *wlr_input_device)
+ {
++#if WLR_HAS_LIBINPUT_BACKEND
+ 	if (wlr_input_device_is_libinput(wlr_input_device)) {
+ 		struct libinput_device *libinput_device =
+ 			wlr_libinput_get_device_handle(wlr_input_device);
+@@ -907,6 +914,9 @@ static double get_natural_scroll_factor(struct wlr_input_device *wlr_input_devic
+ 			return -1.0;
+ 		}
+ 	}
++#else
++	(void)wlr_input_device;
++#endif
+ 
+ 	return 1.0;
+ }
+diff --git a/src/input/ime.c b/src/input/ime.c
+index 92d88ff..2e3062f 100644
+--- a/src/input/ime.c
++++ b/src/input/ime.c
+@@ -150,6 +150,9 @@ update_active_text_input(struct input_method_relay *relay)
+ static void
+ update_text_inputs_focused_surface(struct input_method_relay *relay)
+ {
++	if (!relay->input_method) {
++		return;
++	}
+ 	struct text_input *text_input;
+ 	wl_list_for_each(text_input, &relay->text_inputs, link) {
+ 		struct wlr_text_input_v3 *input = text_input->input;
+diff --git a/src/input/keyboard.c b/src/input/keyboard.c
+index 0171dcd..29bffe2 100644
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -3,7 +3,10 @@
+ #include "input/keyboard.h"
+ #include <assert.h>
+ #include <stdlib.h>
++#include <wlr/config.h>
++#if WLR_HAS_SESSION
+ #include <wlr/backend/session.h>
++#endif
+ #include <wlr/interfaces/wlr_keyboard.h>
+ #include <wlr/types/wlr_keyboard_group.h>
+ #include <wlr/types/wlr_seat.h>
+@@ -54,7 +57,12 @@ keyboard_reset_current_keybind(void)
+ static void
+ change_vt(struct server *server, unsigned int vt)
+ {
++#if WLR_HAS_SESSION
+ 	wlr_session_change_vt(server->session, vt);
++#else
++	(void)server;
++	(void)vt;
++#endif
+ }
+ 
+ uint32_t
+diff --git a/src/input/tablet-pad.c b/src/input/tablet-pad.c
+index 230b6e6..9938d5a 100644
+--- a/src/input/tablet-pad.c
++++ b/src/input/tablet-pad.c
+@@ -1,7 +1,10 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "input/tablet-pad.h"
+ #include <stdlib.h>
++#include <wlr/config.h>
++#if WLR_HAS_LIBINPUT_BACKEND
+ #include <wlr/backend/libinput.h>
++#endif
+ #include <wlr/types/wlr_compositor.h>
+ #include <wlr/types/wlr_tablet_pad.h>
+ #include <wlr/types/wlr_tablet_v2.h>
+@@ -23,6 +26,7 @@ tablet_pad_attach_tablet(struct seat *seat)
+ 		pad->tablet = NULL;
+ 	}
+ 
++#if WLR_HAS_LIBINPUT_BACKEND
+ 	/* loop over all tablets and all pads and link by device group */
+ 	struct drawing_tablet *tablet;
+ 	wl_list_for_each(tablet, &seat->tablets, link) {
+@@ -56,6 +60,7 @@ tablet_pad_attach_tablet(struct seat *seat)
+ 			}
+ 		}
+ 	}
++#endif
+ }
+ 
+ static void
+diff --git a/src/output.c b/src/output.c
+index 2e78cca..06448ee 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -10,10 +10,13 @@
+ #include "output.h"
+ #include <assert.h>
+ #include <strings.h>
++#include <wlr/config.h>
++#if WLR_HAS_DRM_BACKEND
+ #include <wlr/backend/drm.h>
++#include <wlr/types/wlr_drm_lease_v1.h>
++#endif
+ #include <wlr/backend/wayland.h>
+ #include <wlr/types/wlr_cursor.h>
+-#include <wlr/types/wlr_drm_lease_v1.h>
+ #include <wlr/types/wlr_gamma_control_v1.h>
+ #include <wlr/types/wlr_output.h>
+ #include <wlr/types/wlr_output_management_v1.h>
+@@ -124,9 +127,11 @@ handle_output_frame(struct wl_listener *listener, void *data)
+ 	/*
+ 	 * skip painting the session when it exists but is not active.
+ 	 */
++#if WLR_HAS_SESSION
+ 	if (output->server->session && !output->server->session->active) {
+ 		return;
+ 	}
++#endif
+ 
+ 	if (output->gamma_lut_changed) {
+ 		/*
+@@ -488,7 +493,7 @@ handle_new_output(struct wl_listener *listener, void *data)
+ 	 *
+ 	 * TODO: remove once labwc starts tracking 0.20.x and the fix has been merged.
+ 	 */
+-#if LAB_WLR_VERSION_AT_LEAST(0, 19, 1)
++#if WLR_HAS_DRM_BACKEND && LAB_WLR_VERSION_AT_LEAST(0, 19, 1)
+ 	if (server->drm_lease_manager && wlr_output_is_drm(wlr_output)) {
+ 		wlr_drm_lease_v1_manager_offer_output(
+ 			server->drm_lease_manager, wlr_output);
+@@ -574,9 +579,13 @@ handle_new_output(struct wl_listener *listener, void *data)
+ 	 * it would result in no outputs being enabled at all. This check
+ 	 * might need tweaking if wlroots adds other output backends.
+ 	 */
++#if WLR_HAS_DRM_BACKEND
+ 	if (rc.auto_enable_outputs || !wlr_output_is_drm(wlr_output)) {
+ 		configure_new_output(server, output);
+ 	}
++#else
++	configure_new_output(server, output);
++#endif
+ 
+ 	do_output_layout_change(server);
+ }
+diff --git a/src/seat.c b/src/seat.c
+index 8aa395c..2bfb899 100644
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -2,7 +2,10 @@
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <strings.h>
++#include <wlr/config.h>
++#if WLR_HAS_LIBINPUT_BACKEND
+ #include <wlr/backend/libinput.h>
++#endif
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_input_device.h>
+ #include <wlr/types/wlr_keyboard.h>
+@@ -59,6 +62,7 @@ device_type_from_wlr_device(struct wlr_input_device *wlr_input_device)
+ 		break;
+ 	}
+ 
++#if WLR_HAS_LIBINPUT_BACKEND
+ 	if (wlr_input_device->type == WLR_INPUT_DEVICE_POINTER &&
+ 			wlr_input_device_is_libinput(wlr_input_device)) {
+ 		struct libinput_device *libinput_device =
+@@ -68,6 +72,7 @@ device_type_from_wlr_device(struct wlr_input_device *wlr_input_device)
+ 			return LAB_LIBINPUT_DEVICE_TOUCHPAD;
+ 		}
+ 	}
++#endif
+ 
+ 	return LAB_LIBINPUT_DEVICE_NON_TOUCH;
+ }
+@@ -130,6 +135,10 @@ configure_libinput(struct wlr_input_device *wlr_input_device)
+ 	struct input *input = wlr_input_device->data;
+ 	assert(input);  /* Check the caller remembered to set this! */
+ 
++#if !WLR_HAS_LIBINPUT_BACKEND
++	input->scroll_factor = 1.0;
++	return;
++#else
+ 	/* Set scroll factor to 1.0 for Wayland/X11 backends or virtual pointers */
+ 	if (!wlr_input_device_is_libinput(wlr_input_device)) {
+ 		input->scroll_factor = 1.0;
+@@ -347,6 +356,7 @@ configure_libinput(struct wlr_input_device *wlr_input_device)
+ 
+ 	wlr_log(WLR_INFO, "scroll factor configured (%g)", dc->scroll_factor);
+ 	input->scroll_factor = dc->scroll_factor;
++#endif
+ }
+ 
+ static struct wlr_output *
+diff --git a/src/server.c b/src/server.c
+index b8abc63..33a5dc1 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -11,7 +11,11 @@
+ #include <wlr/types/wlr_data_control_v1.h>
+ #include <wlr/types/wlr_data_device.h>
+ #include <wlr/types/wlr_drm.h>
++#include <wlr/config.h>
++#if WLR_HAS_DRM_BACKEND
+ #include <wlr/types/wlr_drm_lease_v1.h>
++#endif
++#include "compositor_backend.h"
+ #include <wlr/types/wlr_export_dmabuf_v1.h>
+ #include <wlr/types/wlr_ext_data_control_v1.h>
+ #include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
+@@ -193,6 +197,7 @@ handle_sigchld(int signal, void *data)
+ 	return 0;
+ }
+ 
++#if WLR_HAS_DRM_BACKEND
+ static void
+ handle_drm_lease_request(struct wl_listener *listener, void *data)
+ {
+@@ -204,6 +209,7 @@ handle_drm_lease_request(struct wl_listener *listener, void *data)
+ 		return;
+ 	}
+ }
++#endif
+ 
+ static bool
+ protocol_is_privileged(const struct wl_interface *iface)
+@@ -384,14 +390,13 @@ handle_renderer_lost(struct wl_listener *listener, void *data)
+ 
+ 	wlr_log(WLR_INFO, "Re-creating renderer after GPU reset");
+ 
+-	struct wlr_renderer *renderer = wlr_renderer_autocreate(server->backend);
++	struct wlr_renderer *renderer = compositor_renderer_create(server->backend);
+ 	if (!renderer) {
+ 		wlr_log(WLR_ERROR, "Unable to create renderer");
+ 		return;
+ 	}
+ 
+-	struct wlr_allocator *allocator =
+-		wlr_allocator_autocreate(server->backend, renderer);
++	struct wlr_allocator *allocator = compositor_allocator_create();
+ 	if (!allocator) {
+ 		wlr_log(WLR_ERROR, "Unable to create allocator");
+ 		wlr_renderer_destroy(renderer);
+@@ -463,8 +468,8 @@ server_init(struct server *server)
+ 	 * backend based on the current environment, such as opening an x11
+ 	 * window if an x11 server is running.
+ 	 */
+-	server->backend = wlr_backend_autocreate(
+-		server->wl_event_loop, &server->session);
++	server->session = NULL;
++	server->backend = compositor_backend_create(server->wl_display);
+ 	if (!server->backend) {
+ 		wlr_log(WLR_ERROR, "unable to create backend");
+ 		fprintf(stderr, helpful_seat_error_message);
+@@ -503,7 +508,7 @@ server_init(struct server *server)
+ 	 * The renderer is responsible for defining the various pixel formats it
+ 	 * supports for shared memory, this configures that for clients.
+ 	 */
+-	server->renderer = wlr_renderer_autocreate(server->backend);
++	server->renderer = compositor_renderer_create(server->backend);
+ 	if (!server->renderer) {
+ 		wlr_log(WLR_ERROR, "unable to create renderer");
+ 		exit(EXIT_FAILURE);
+@@ -542,8 +547,7 @@ server_init(struct server *server)
+ 	 * the renderer and the backend. It handles the buffer creation,
+ 	 * allowing wlroots to render onto the screen
+ 	 */
+-	server->allocator = wlr_allocator_autocreate(
+-		server->backend, server->renderer);
++	server->allocator = compositor_allocator_create();
+ 	if (!server->allocator) {
+ 		wlr_log(WLR_ERROR, "unable to create allocator");
+ 		exit(EXIT_FAILURE);
+@@ -639,6 +643,8 @@ server_init(struct server *server)
+ 	server->text_input_manager = wlr_text_input_manager_v3_create(
+ 		server->wl_display);
+ 	seat_init(server);
++	compositor_seat_attach(server->wl_display, server->seat.seat,
++		server->text_input_manager);
+ 	xdg_shell_init(server);
+ 	kde_server_decoration_init(server);
+ 	xdg_server_decoration_init(server);
+@@ -690,6 +696,7 @@ server_init(struct server *server)
+ 
+ 	session_lock_init(server);
+ 
++#if WLR_HAS_DRM_BACKEND
+ 	server->drm_lease_manager = wlr_drm_lease_v1_manager_create(
+ 		server->wl_display, server->backend);
+ 	if (server->drm_lease_manager) {
+@@ -700,6 +707,7 @@ server_init(struct server *server)
+ 		wlr_log(WLR_DEBUG, "Failed to create wlr_drm_lease_device_v1");
+ 		wlr_log(WLR_INFO, "VR will not be available");
+ 	}
++#endif
+ 
+ 	server->output_power_manager_v1 =
+ 		wlr_output_power_manager_v1_create(server->wl_display);

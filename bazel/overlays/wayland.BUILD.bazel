@@ -1,0 +1,233 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_python//python:defs.bzl", "py_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "COPYING",
+    "protocol/wayland.xml",
+])
+
+genrule(
+    name = "config_h",
+    outs = ["config.h"],
+    cmd = """cat > $@ <<'EOF'
+#ifndef WAYLAND_CONFIG_H
+#define WAYLAND_CONFIG_H 1
+
+#define PACKAGE "wayland"
+#define PACKAGE_VERSION "1.26.0"
+#define HAVE_STRNDUP 1
+#define HAVE_BROKEN_MSG_CMSG_CLOEXEC 0
+#define HAVE_XUCRED_CR_PID 0
+
+#ifdef __linux__
+#define HAVE_ACCEPT4 1
+#define HAVE_GETTID 1
+#define HAVE_MEMFD_CREATE 1
+#define HAVE_MKOSTEMP 1
+#define HAVE_MREMAP 1
+#define HAVE_POSIX_FALLOCATE 1
+#define HAVE_PRCTL 1
+#define HAVE_SYS_PRCTL_H 1
+#endif
+
+#endif
+EOF
+""",
+)
+
+genrule(
+    name = "wayland_version_h",
+    srcs = ["src/wayland-version.h.in"],
+    outs = ["src/wayland-version.h"],
+    cmd = """sed \
+        -e 's/@WAYLAND_VERSION@/1.26.0/g' \
+        -e 's/@WAYLAND_VERSION_MAJOR@/1/g' \
+        -e 's/@WAYLAND_VERSION_MINOR@/26/g' \
+        -e 's/@WAYLAND_VERSION_MICRO@/0/g' \
+        $< > $@
+""",
+)
+
+py_binary(
+    name = "embed_py",
+    srcs = ["src/embed.py"],
+    main = "src/embed.py",
+)
+
+genrule(
+    name = "wayland_dtd_h",
+    srcs = ["protocol/wayland.dtd"],
+    outs = ["src/wayland.dtd.h"],
+    cmd = "$(execpath :embed_py) $< wayland_dtd > $@",
+    tools = [":embed_py"],
+)
+
+cc_binary(
+    name = "wayland-scanner",
+    srcs = [
+        "config.h",
+        "src/scanner.c",
+        "src/wayland-private.h",
+        "src/wayland-util.c",
+        "src/wayland-util.h",
+        ":wayland_dtd_h",
+        ":wayland_version_h",
+    ],
+    copts = [
+        "-std=c99",
+        "-D_POSIX_C_SOURCE=200809L",
+        "-include",
+        "config.h",
+        "-w",
+    ],
+    includes = ["src"],
+    deps = ["@expat//:expat"],
+)
+
+genrule(
+    name = "wayland_server_protocol_h",
+    srcs = ["protocol/wayland.xml"],
+    outs = ["src/wayland-server-protocol.h"],
+    cmd = "$(execpath :wayland-scanner) -s server-header $< $@",
+    tools = [":wayland-scanner"],
+)
+
+genrule(
+    name = "wayland_server_protocol_core_h",
+    srcs = ["protocol/wayland.xml"],
+    outs = ["src/wayland-server-protocol-core.h"],
+    cmd = "$(execpath :wayland-scanner) -s server-header -c $< $@",
+    tools = [":wayland-scanner"],
+)
+
+genrule(
+    name = "wayland_client_protocol_h",
+    srcs = ["protocol/wayland.xml"],
+    outs = ["src/wayland-client-protocol.h"],
+    cmd = "$(execpath :wayland-scanner) -s client-header $< $@",
+    tools = [":wayland-scanner"],
+)
+
+genrule(
+    name = "wayland_client_protocol_core_h",
+    srcs = ["protocol/wayland.xml"],
+    outs = ["src/wayland-client-protocol-core.h"],
+    cmd = "$(execpath :wayland-scanner) -s client-header -c $< $@",
+    tools = [":wayland-scanner"],
+)
+
+genrule(
+    name = "wayland_protocol_c",
+    srcs = ["protocol/wayland.xml"],
+    outs = ["src/wayland-protocol.c"],
+    cmd = "$(execpath :wayland-scanner) -s public-code $< $@",
+    tools = [":wayland-scanner"],
+)
+
+_WAYLAND_COPTS = [
+    "-std=c99",
+    "-D_POSIX_C_SOURCE=200809L",
+    "-D_GNU_SOURCE",
+    "-fvisibility=hidden",
+    "-w",
+]
+
+cc_library(
+    name = "wayland_common",
+    srcs = [
+        "config.h",
+        "src/connection.c",
+        "src/wayland-os.c",
+        "src/wayland-os.h",
+        "src/wayland-private.h",
+        "src/wayland-util.c",
+        ":wayland_protocol_c",
+    ],
+    hdrs = [
+        "src/wayland-util.h",
+        ":wayland_version_h",
+    ],
+    copts = _WAYLAND_COPTS,
+    includes = ["src"],
+    deps = ["@compositor_sysroot//:libffi"],
+)
+
+cc_library(
+    name = "wayland_server",
+    srcs = [
+        "config.h",
+        "src/event-loop.c",
+        "src/timespec-util.h",
+        "src/wayland-os.h",
+        "src/wayland-private.h",
+        "src/wayland-server-private.h",
+        "src/wayland-server.c",
+        "src/wayland-shm.c",
+    ],
+    hdrs = [
+        "src/wayland-server-core.h",
+        "src/wayland-server.h",
+        "src/wayland-util.h",
+        ":wayland_server_protocol_core_h",
+        ":wayland_server_protocol_h",
+        ":wayland_version_h",
+    ],
+    copts = _WAYLAND_COPTS,
+    includes = ["src"],
+    linkopts = [
+        "-lm",
+        "-lpthread",
+        "-lrt",
+    ],
+    deps = [
+        ":wayland_common",
+        "@compositor_sysroot//:libffi",
+    ],
+)
+
+cc_library(
+    name = "wayland_client",
+    srcs = [
+        "config.h",
+        "src/timespec-util.h",
+        "src/wayland-client.c",
+        "src/wayland-os.h",
+        "src/wayland-private.h",
+    ],
+    hdrs = [
+        "src/wayland-client-core.h",
+        "src/wayland-client.h",
+        "src/wayland-util.h",
+        ":wayland_client_protocol_core_h",
+        ":wayland_client_protocol_h",
+        ":wayland_version_h",
+    ],
+    copts = _WAYLAND_COPTS,
+    includes = ["src"],
+    linkopts = [
+        "-lm",
+        "-lpthread",
+    ],
+    deps = [
+        ":wayland_common",
+        "@compositor_sysroot//:libffi",
+    ],
+)
+
+filegroup(
+    name = "headers",
+    srcs = [
+        "src/wayland-client-core.h",
+        "src/wayland-client.h",
+        "src/wayland-server-core.h",
+        "src/wayland-server.h",
+        "src/wayland-util.h",
+        ":wayland_client_protocol_core_h",
+        ":wayland_client_protocol_h",
+        ":wayland_server_protocol_core_h",
+        ":wayland_server_protocol_h",
+        ":wayland_version_h",
+    ],
+)

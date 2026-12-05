@@ -8,6 +8,19 @@ fn resolve_path(p: PathBuf) -> PathBuf {
     }
 }
 
+fn env_parent(var: &str, levels: usize) -> PathBuf {
+    println!("cargo:rerun-if-env-changed={var}");
+    let raw = env::var_os(var).unwrap_or_else(|| panic!("{var} must be set"));
+    let mut path = resolve_path(PathBuf::from(raw));
+    for _ in 0..levels {
+        path = path
+            .parent()
+            .unwrap_or_else(|| panic!("{var} lacks {levels} parent levels"))
+            .to_path_buf();
+    }
+    path
+}
+
 fn main() -> io::Result<()> {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let proto_root = resolve_path(
@@ -25,13 +38,7 @@ fn main() -> io::Result<()> {
         "cargo:rerun-if-changed={}",
         manifest.join("wrapper.h").display()
     );
-    println!(
-        "cargo:rerun-if-changed={}",
-        manifest.join("exports.map").display()
-    );
     println!("cargo:rerun-if-env-changed=PROTOC");
-    println!("cargo:rerun-if-env-changed=WINSYS_GUEST_SYSROOT");
-    println!("cargo:rerun-if-env-changed=WINSYS_SYSROOT_MARKER");
 
     let mut cfg = prost_build::Config::new();
     if let Some(protoc) = env::var_os("PROTOC") {
@@ -43,33 +50,38 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    let sysroot = if let Some(dir) = env::var_os("WINSYS_GUEST_SYSROOT") {
-        PathBuf::from(dir)
-    } else if let Some(marker) = env::var_os("WINSYS_SYSROOT_MARKER") {
-        PathBuf::from(marker)
-            .parent()
-            .expect("sysroot marker parent")
-            .to_path_buf()
-    } else {
-        panic!("WINSYS_GUEST_SYSROOT or WINSYS_SYSROOT_MARKER must be set");
-    };
+    let sysroot = env_parent("WINSYS_SYSROOT_MARKER", 1);
+    let comp_sysroot = env_parent("COMPOSITOR_SYSROOT_MARKER", 1);
+    let wlr_src_inc = env_parent("WLR_SRC_HEADER", 2);
+    let wlr_gen_inc = env_parent("WLR_GEN_HEADER", 2);
+    let wl_src_inc = env_parent("WAYLAND_SRC_HEADER", 1);
+    let wl_gen_inc = env_parent("WAYLAND_GEN_HEADER", 1);
+    let drm_inc = env_parent("LIBDRM_FOURCC_HEADER", 1);
+
     let target = env::var("TARGET").expect("TARGET");
     let multiarch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("aarch64") => "aarch64-linux-gnu",
         Ok("x86_64") => "x86_64-linux-gnu",
-        other => panic!("unsupported wlroots-asl target arch: {other:?}"),
+        other => panic!("unsupported asl-compositor-backend target arch: {other:?}"),
     };
 
     let usr_include = sysroot.join("usr/include");
+    let comp_include = comp_sysroot.join("usr/include");
     let clang_args = [
         format!("--target={target}"),
         format!("--sysroot={}", sysroot.display()),
         "-DWLR_USE_UNSTABLE".to_owned(),
+        "-DWLR_PRIVATE=".to_owned(),
         "-D_GNU_SOURCE".to_owned(),
+        format!("-I{}", wlr_gen_inc.display()),
+        format!("-I{}", wlr_src_inc.display()),
+        format!("-I{}", wl_gen_inc.display()),
+        format!("-I{}", wl_src_inc.display()),
+        format!("-I{}", drm_inc.display()),
+        format!("-I{}", comp_include.join("pixman-1").display()),
+        format!("-I{}", comp_include.display()),
         format!("-isystem{}", usr_include.join(multiarch).display()),
         format!("-isystem{}", usr_include.display()),
-        format!("-I{}", usr_include.join("pixman-1").display()),
-        format!("-I{}", usr_include.join("libdrm").display()),
     ];
 
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
@@ -89,19 +101,5 @@ fn main() -> io::Result<()> {
         .map_err(io::Error::other)?
         .write_to_file(out.join("wlr_bindings.rs"))?;
 
-    let lib_dir = sysroot.join("usr/lib").join(multiarch);
-    println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    println!("cargo:rustc-link-lib=dylib=wlroots");
-    println!("cargo:rustc-link-lib=dylib=wayland-server");
-    println!("cargo:rustc-link-lib=dylib=pixman-1");
-    println!("cargo:rustc-link-lib=dylib=xkbcommon");
-    println!("cargo:rustc-cdylib-link-arg=-Wl,--allow-shlib-undefined");
-    println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libwlroots-asl.so");
-    if env::var_os("WINSYS_EXPORTS_MAP_IN_LINKOPTS").is_none() {
-        println!(
-            "cargo:rustc-cdylib-link-arg=-Wl,--version-script={}",
-            manifest.join("exports.map").display()
-        );
-    }
     Ok(())
 }

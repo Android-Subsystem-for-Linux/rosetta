@@ -8,9 +8,10 @@ use crate::{
         BTN_LEFT, BTN_TASK, EV_ABS, EV_KEY, EV_REL, EV_SYN, REL_HWHEEL, REL_HWHEEL_HI_RES,
         REL_WHEEL, REL_WHEEL_HI_RES, REL_X, REL_Y, SYN_REPORT, SyncStatic, WL_EVENT_ERROR,
         WL_EVENT_HANGUP, WL_EVENT_READABLE, WL_KEYBOARD_KEY_STATE_PRESSED,
-        WL_KEYBOARD_KEY_STATE_RELEASED, WLR_AXIS_ORIENTATION_HORIZONTAL,
-        WLR_AXIS_ORIENTATION_VERTICAL, WLR_AXIS_SOURCE_WHEEL, WLR_BUTTON_PRESSED,
-        WLR_BUTTON_RELEASED, WLR_POINTER_AXIS_DISCRETE_STEP, XKB_CONTEXT_NO_FLAGS,
+        WL_KEYBOARD_KEY_STATE_RELEASED, WL_POINTER_AXIS_HORIZONTAL_SCROLL,
+        WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL, WL_POINTER_AXIS_SOURCE_WHEEL,
+        WL_POINTER_AXIS_VERTICAL_SCROLL, WL_POINTER_BUTTON_STATE_PRESSED,
+        WL_POINTER_BUTTON_STATE_RELEASED, WLR_POINTER_AXIS_DISCRETE_STEP, XKB_CONTEXT_NO_FLAGS,
         XKB_KEYMAP_COMPILE_NO_FLAGS, input_event, sock_dir, wl_event_loop, wl_event_loop_add_fd,
         wl_event_source, wl_event_source_remove, wl_signal_emit_mutable, wlr_backend, wlr_keyboard,
         wlr_keyboard_finish, wlr_keyboard_impl, wlr_keyboard_init, wlr_keyboard_key_event,
@@ -223,9 +224,9 @@ unsafe fn handle_key_event(inp: &mut AslInput, ev: &input_event, time_msec: u32)
                 time_msec,
                 button: code,
                 state: if ev.value != 0 {
-                    WLR_BUTTON_PRESSED
+                    WL_POINTER_BUTTON_STATE_PRESSED
                 } else {
-                    WLR_BUTTON_RELEASED
+                    WL_POINTER_BUTTON_STATE_RELEASED
                 },
             };
             wl_signal_emit_mutable(&raw mut inp.pointer.events.button, (&raw mut btn).cast());
@@ -293,12 +294,13 @@ unsafe fn handle_rel_event(inp: &mut AslInput, ev: &input_event, time_msec: u32)
             let mut axis = wlr_pointer_axis_event {
                 pointer: &raw mut inp.pointer,
                 time_msec,
-                source: WLR_AXIS_SOURCE_WHEEL,
+                source: WL_POINTER_AXIS_SOURCE_WHEEL,
                 orientation: if horiz {
-                    WLR_AXIS_ORIENTATION_HORIZONTAL
+                    WL_POINTER_AXIS_HORIZONTAL_SCROLL
                 } else {
-                    WLR_AXIS_ORIENTATION_VERTICAL
+                    WL_POINTER_AXIS_VERTICAL_SCROLL
                 },
+                relative_direction: WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL,
                 delta: (f64::from(discrete) / f64::from(step)) * 15.0,
                 delta_discrete: discrete,
             };
