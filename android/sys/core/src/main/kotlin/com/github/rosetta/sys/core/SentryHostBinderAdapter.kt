@@ -55,8 +55,6 @@ class SentryHostBinderAdapter(
         return directory.build().toByteArray()
     }
 
-    override fun readFile(name: String): ByteArray = assets.open(name).use { it.readBytes() }
-
     override fun openAssetFD(name: String): Int {
         val result = host.openAssetFd(name)
         return result.file?.use { it.detachFd() } ?: -result.errno

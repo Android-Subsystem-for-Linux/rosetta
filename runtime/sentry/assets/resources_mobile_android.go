@@ -3,11 +3,11 @@
 package assets
 
 import (
-	"errors"
 	"io"
 	"io/fs"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"golang.org/x/mobile/asset"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -31,14 +31,6 @@ func (m *ResourceManager) readDir(name string) ([]Entry, error) {
 	return entries, nil
 }
 
-func (m *ResourceManager) readFile(name string) ([]byte, error) {
-	data, err := m.apk.ReadFile(name)
-	if err != nil {
-		return nil, &fs.PathError{Op: "readfile", Path: name, Err: err}
-	}
-	return data, nil
-}
-
-func (*ResourceManager) open(string) (io.ReadCloser, error) {
-	return nil, errors.New("embedded resources are disabled in rosetta_mobile_assets builds")
+func (*ResourceManager) open(name string) (io.ReadCloser, error) {
+	return asset.Open(name)
 }

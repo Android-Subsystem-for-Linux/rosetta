@@ -2,6 +2,7 @@
 package assets
 
 import (
+	"io"
 	"io/fs"
 	"path"
 
@@ -55,5 +56,10 @@ func (m *ResourceManager) ReadDir(name string) ([]Entry, error) {
 }
 
 func (m *ResourceManager) ReadFile(name string) ([]byte, error) {
-	return m.readFile(path.Join(directory, name))
+	f, err := m.open(path.Join(directory, name))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(f)
 }

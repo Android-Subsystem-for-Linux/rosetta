@@ -31,7 +31,7 @@ flowchart LR
 
 最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`docker-init`、`.metadata` 和全部嵌套文件。AGP 的 `androidResources.ignoreAssetsPattern` 显式移除了默认的 `.*` 忽略规则，确保 `.metadata` 正常打包进 APK。
 
-逻辑资源名直接相对于 `mnt/`，目录枚举和文件打开都以它为根。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`，`.metadata` 经进程内 `AssetManager.open` 读取（不走 Supervisor AppFuse 代理）。standalone 使用 `embed.FS`（`//go:embed all:mnt`）。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
+逻辑资源名直接相对于 `mnt/`，目录枚举和文件打开都以它为根。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`，`.metadata` 由 Go 侧直接通过 `golang.org/x/mobile/asset.Open`（NDK `AAssetManager_open`）读取（无需额外 Kotlin 桥接，也不走 Supervisor AppFuse 代理）。standalone 使用 `embed.FS`（`//go:embed all:mnt`）。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
 APK assets 与 Go `embed.FS` 均不保留源文件 POSIX 权限位，也不原生支持符号链接。每个需要声明可执行文件或虚拟符号链接的目录在构建期自动生成 `.metadata`（UTF-8 JSON，支持 `executables` 数组与 `symlinks` 映射），由 `decorfs` 在装载只读资源树时读取并消费：
 

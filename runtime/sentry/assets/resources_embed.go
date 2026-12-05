@@ -31,10 +31,6 @@ func (m *ResourceManager) readDir(name string) ([]Entry, error) {
 	return entries, nil
 }
 
-func (*ResourceManager) readFile(name string) ([]byte, error) {
-	return packagedResources.ReadFile(name)
-}
-
 func (*ResourceManager) open(name string) (io.ReadCloser, error) {
 	return packagedResources.Open(name)
 }

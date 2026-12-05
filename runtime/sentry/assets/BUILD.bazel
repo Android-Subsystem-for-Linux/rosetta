@@ -40,6 +40,7 @@ go_library(
         ":mobile_assets": [
             "//runtime/sentry/api:hosted",
             "@org_golang_google_protobuf//proto",
+            "@org_golang_x_mobile//asset",
         ],
         "//conditions:default": [],
     }) + select({
