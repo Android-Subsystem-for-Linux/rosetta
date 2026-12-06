@@ -14,7 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 /**
  * Multi-process Application root. Dispatches process-filtered startup DAGs via [StartupEngine]:
  * the main UI process prewarms GeckoView + Arcane, `:supervisor` pre-opens Room DB + cleans asset
- * staging, while `:devtools`, `:worker*`, and Gecko child processes execute zero startup tasks.
+ * staging, while `:worker*` and Gecko child processes execute zero startup tasks.
  */
 @HiltAndroidApp
 class RosettaApplication : Application() {

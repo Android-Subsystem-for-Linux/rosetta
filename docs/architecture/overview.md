@@ -26,7 +26,7 @@ flowchart TB
 | 角色 | 职责 |
 |---|---|
 | Supervisor | Worker 进程树：创建、停止、父进程死亡时级联回收、组件压力与常驻角色；唯一的 FGS，不认识容器 |
-| DevToolsProvider | `:devtools` 的 CLI 接入组件，独立运行在 `:devtools` 进程；经公开 AIDL 把 runsc 容器创建为以容器 ID 命名的顶层 Sentry，没有独立 FGS，也不触发主进程预热 |
+| DevToolsProvider | `:devtools` 的 CLI 接入组件，运行在 `:supervisor` 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结；代码上仍仅经公开 AIDL 把 runsc 容器创建为以容器 ID 命名的顶层 Sentry，不触发主进程预热 |
 | engine | 常驻角色，运行 dockerd 与内嵌的 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../engine/overview.md) |
 | sentry | 一个容器的 gVisor Kernel；同一进程运行 decorfs 原生 VFS，executor 是它的子进程 |
 | executor | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；guest 线程在它的原生线程间迁移 |

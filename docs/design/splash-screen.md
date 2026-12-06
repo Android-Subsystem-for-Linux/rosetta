@@ -20,7 +20,7 @@ flowchart TD
     B --> G
 ```
 
-登录在引擎就绪之后进行，经 `GeckoWebExecutor` 请求 Arcane 的认证接口：这些请求与页面共用同一个 Cookie 库，已有的会话直接沿用，新签发的 Cookie 无需转交。`StartupEngine` 按 `@Trigger(processes = ...)` 精确隔离各进程：仅主界面进程执行 `DashboardStartupTasks`，`:supervisor` 进程只执行 `SupervisorStartupTasks`（并行打开 `supervisor.db` 与清理资产暂存目录），`:devtools`、`:worker*`、Gecko 子进程与测试进程不会拉起 GeckoView 或 Arcane。首屏交接完成时 `MainActivity` 调用 `reportFullyDrawn()` 向系统与 Macrobenchmark 报告 TTFD；`:app` 显式接入 `androidx.profileinstaller`（1.4.1，修复多进程 Profile 采集/安装）并随 release APK 打包由 `:baselineprofile` 采集的 Baseline Profile 与 Startup Profile（覆盖主进程、`:supervisor`、Worker 及 Gecko 子进程启动热点）。网页桥、Cookie 与页面托管的结构见[模块](../architecture/modules.md)。
+登录在引擎就绪之后进行，经 `GeckoWebExecutor` 请求 Arcane 的认证接口：这些请求与页面共用同一个 Cookie 库，已有的会话直接沿用，新签发的 Cookie 无需转交。`StartupEngine` 按 `@Trigger(processes = ...)` 精确隔离各进程：仅主界面进程执行 `DashboardStartupTasks`，`:supervisor` 进程只执行 `SupervisorStartupTasks`（并行打开 `supervisor.db` 与清理资产暂存目录），`:worker*`、Gecko 子进程与测试进程不会拉起 GeckoView 或 Arcane。首屏交接完成时 `MainActivity` 调用 `reportFullyDrawn()` 向系统与 Macrobenchmark 报告 TTFD；`:app` 显式接入 `androidx.profileinstaller`（1.4.1，修复多进程 Profile 采集/安装）并随 release APK 打包由 `:baselineprofile` 采集的 Baseline Profile 与 Startup Profile（覆盖主进程、`:supervisor`、Worker 及 Gecko 子进程启动热点）。网页桥、Cookie 与页面托管的结构见[模块](../architecture/modules.md)。
 
 依赖版本以 [版本目录](../../gradle/libs.versions.toml) 的 `coreSplashscreen` 为准。启动主题只设在 `MainActivity`，Application 与 Worker、Supervisor 继续使用原主题，运行框架不依赖启动图案。
 

@@ -17,7 +17,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
-/** Shared, self-healing binding from `:devtools` to `:supervisor`'s [ISupervisor] interface. */
+/** Shared, self-healing binding from [DevToolsProvider] to [SupervisorService]'s [ISupervisor]. */
 internal class SupervisorConnector(
     private val context: Context,
     private val scope: CoroutineScope,

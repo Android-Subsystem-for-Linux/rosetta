@@ -38,8 +38,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Isolated `:devtools` process entry for CLI bootstrap, host binary download, and shared Supervisor
- * binding; the host starts the FGS. All read paths hand out pipes so compressed APK assets and
+ * CLI bootstrap, host binary download, and shared Supervisor binding entry in `:supervisor` (so
+ * active CLI sessions share the sole FGS lifetime and avoid Cached App Freezer); code remains
+ * strictly decoupled over public AIDL. All read paths hand out pipes so compressed APK assets and
  * attach results travel the same way.
  */
 class DevToolsProvider : ContentProvider() {

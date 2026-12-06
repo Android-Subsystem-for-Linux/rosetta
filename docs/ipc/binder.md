@@ -9,7 +9,7 @@
 ```mermaid
 flowchart TB
     UI["App / 测试"] --> Sup["ISupervisor"]
-    CLI["devtools runsc · gRPC server"] <-->|"adb reverse / Attach"| Bridge["devtools DevToolsProvider<br/>:devtools 进程"]
+    CLI["devtools runsc · gRPC server"] <-->|"adb reverse / Attach"| Bridge["devtools DevToolsProvider<br/>:supervisor 进程"]
     Bridge --> Sup
     Sup --> Tree["WorkerTree"]
     Tree --> W["IWorker<br/>连接 / attachHost / children / trim / 自终止"]
