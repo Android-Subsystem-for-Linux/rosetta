@@ -31,10 +31,22 @@ toolchain(
     toolchain_type = "@rules_android//toolchains/android_sdk:toolchain_type",
 )
 
+_ANDROID_FAIL = "@rules_android//tools/android:fail"
+
 android_toolchain(
     name = "rbe_android_toolchain_impl",
     aapt2 = "@android_sdk_linux_x86_64//:aapt2",
     adb = "@android_sdk_linux_x86_64//:platform-tools/adb",
+    android_archive_jar_optimization_inputs_validator = _ANDROID_FAIL,
+    android_archive_packages_validator = _ANDROID_FAIL,
+    apk_to_bundle_tool = _ANDROID_FAIL,
+    centralize_r_class_tool = _ANDROID_FAIL,
+    desugar_globals_jar = _ANDROID_FAIL,
+    merge_baseline_profiles_tool = _ANDROID_FAIL,
+    object_method_rewriter = _ANDROID_FAIL,
+    profgen = _ANDROID_FAIL,
+    proto_map_generator = _ANDROID_FAIL,
+    translation_merger = _ANDROID_FAIL,
 )
 
 toolchain(
@@ -48,6 +60,16 @@ android_toolchain(
     name = "local_android_toolchain_impl",
     aapt2 = "@android_sdk_tools//:aapt2",
     adb = "@android_sdk_tools//:platform-tools/adb",
+    android_archive_jar_optimization_inputs_validator = _ANDROID_FAIL,
+    android_archive_packages_validator = _ANDROID_FAIL,
+    apk_to_bundle_tool = _ANDROID_FAIL,
+    centralize_r_class_tool = _ANDROID_FAIL,
+    desugar_globals_jar = _ANDROID_FAIL,
+    merge_baseline_profiles_tool = _ANDROID_FAIL,
+    object_method_rewriter = _ANDROID_FAIL,
+    profgen = _ANDROID_FAIL,
+    proto_map_generator = _ANDROID_FAIL,
+    translation_merger = _ANDROID_FAIL,
 )
 
 toolchain(

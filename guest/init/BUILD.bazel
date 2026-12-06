@@ -1,15 +1,12 @@
 load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
-load("//bazel/rules:platform_transition.bzl", "platform_binary")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["licenses/tini"])
 
-platform_binary(
+alias(
     name = "tini",
-    out = "tini",
-    platform = "//bazel/platforms:linux_arm64_musl",
-    src = "@tini//:tini",
+    actual = "@tini//file",
 )
 
 bundle_tree(

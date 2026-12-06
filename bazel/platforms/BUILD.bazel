@@ -62,7 +62,7 @@ platform(
     exec_properties = {
         "Arch": "amd64",
         "OSFamily": "Linux",
-        "container-image": "docker://gcr.io/flame-public/rbe-ubuntu24-04:latest",
+        "container-image": "docker://gcr.io/flame-public/rbe-ubuntu24-04@sha256:be9853fc45092d2cf2bda3abed30d22182881659a50bf35c7125161d7cfc8a75",
         "dockerNetwork": "off",
     },
 )
@@ -87,7 +87,7 @@ platform(
     ],
 )
 
-# Linux ARM64 静态 musl 平台（tini、a64bench、静态客体测试，LLVM + Debian musl-dev sysroot）
+# Linux ARM64 静态 musl 平台（a64bench、静态客体测试，LLVM + Debian musl-dev sysroot）
 platform(
     name = "linux_arm64_musl",
     constraint_values = [

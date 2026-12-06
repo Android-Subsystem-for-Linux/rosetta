@@ -18,6 +18,12 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_python", version = "1.9.3")
 bazel_dep(name = "rules_license", version = "1.0.0")
 bazel_dep(name = "protobuf", version = "33.4")
+single_version_override(
+    module_name = "protobuf",
+    patch_strip = 1,
+    patches = ["//bazel/patches:protobuf_prebuilt_cc_toolchain.patch"],
+    version = "33.4",
+)
 bazel_dep(name = "zlib", version = "1.3.2.bcr.3")
 bazel_dep(name = "googletest", version = "1.17.0.bcr.2", repo_name = "com_google_googletest")
 
@@ -31,6 +37,12 @@ bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 
 bazel_dep(name = "rules_java", version = "9.9.0")
 bazel_dep(name = "rules_android", version = "0.8.2")
+single_version_override(
+    module_name = "rules_android",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_android_bootclasspath.patch"],
+    version = "0.8.2",
+)
 bazel_dep(name = "rules_kotlin", version = "2.4.21")
 single_version_override(
     module_name = "rules_kotlin",
@@ -54,11 +66,12 @@ bazel_dep(name = "nghttp2", version = "1.71.0")
 # ---------------------------------------------------------------------------
 remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_deps")
 
-remote_deps.archive(
+remote_deps.file(
     name = "tini",
-    build_file = "//bazel/overlays:tini.BUILD.bazel",
-    strip_prefix = "tini-0.19.0",
-    url = "https://github.com/krallin/tini/archive/refs/tags/v0.19.0.tar.gz",
+    downloaded_file_path = "tini",
+    executable = True,
+    sha256_url = "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-arm64.sha256sum",
+    url = "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-arm64",
 )
 
 remote_deps.archive(
@@ -253,7 +266,7 @@ deb_sysroot.sysroot(
     },
 )
 
-# Linux ARM64 static musl sysroot (tini, a64bench, static guest tests; replaces Zig)
+# Linux ARM64 static musl sysroot (a64bench, static guest tests; replaces Zig)
 deb_sysroot.sysroot(
     name = "musl_arm64_sysroot",
     extra_symlinks = {
@@ -296,6 +309,7 @@ use_repo(
 ndk_tools = use_extension("//bazel/toolchains/ndk:extensions.bzl", "ndk_tools")
 use_repo(ndk_tools, "ndk_tools", "ndk_tools_linux_x86_64")
 register_toolchains(
+    "//bazel/toolchains:toolchain_python_exec_tools",
     "//bazel/toolchains/rbe:toolchain_cc_linux_x86_64",
     "//bazel/toolchains/rbe:toolchain_python",
     "//bazel/toolchains/rbe:toolchain_python_builtin",
@@ -304,14 +318,13 @@ register_toolchains(
     "//bazel/toolchains/ndk:toolchain_rbe_linux_arm64_guest",
     "//bazel/toolchains/ndk:toolchain_rbe_linux_arm64_musl",
     "//bazel/toolchains/ndk:toolchain_rbe_x86_64_linux_gnu",
-    "@ndk_tools//:toolchain_ndk_tools",
-    "@ndk_tools//:toolchain_android_arm64_api26",
-    "@ndk_tools//:toolchain_linux_arm64_guest",
-    "@ndk_tools//:toolchain_linux_arm64_musl",
-    "@ndk_tools//:toolchain_x86_64_linux_gnu",
-    "@ndk_tools//:toolchain_python",
-    "@ndk_tools//:toolchain_python_builtin",
-    "@ndk_tools//:toolchain_python_exec_tools",
+    "//bazel/toolchains/ndk:toolchain_local_ndk_tools",
+    "//bazel/toolchains/ndk:toolchain_local_android_arm64_api26",
+    "//bazel/toolchains/ndk:toolchain_local_linux_arm64_guest",
+    "//bazel/toolchains/ndk:toolchain_local_linux_arm64_musl",
+    "//bazel/toolchains/ndk:toolchain_local_x86_64_linux_gnu",
+    "//bazel/toolchains/ndk:toolchain_local_python",
+    "//bazel/toolchains/ndk:toolchain_local_python_builtin",
 )
 
 cosmocc = use_extension("//bazel/toolchains/cosmocc:extensions.bzl", "cosmocc")

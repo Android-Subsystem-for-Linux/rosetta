@@ -16,10 +16,11 @@ go_stateify(
 
 go_library(
     name = "binfmt",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     srcs = _BINFMT_SRCS + [
         ":binfmt_state_autogen",  # keep
     ],
@@ -42,10 +43,11 @@ go_library(
 
 go_test(
     name = "binfmt_test",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     srcs = ["registry_test.go"],
     embed = [":binfmt"],
 )

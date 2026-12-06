@@ -1,4 +1,4 @@
-"""Contract-enforcing APK packer, hermetic debug keystore, and APK audit test rules."""
+"""Contract-enforcing APK/AAB packers and audit test rules."""
 
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
@@ -12,48 +12,6 @@ ApkPackInfo = provider(
         "stored_asset_dir_specs": "List of (apk_prefix, File) pairs for stored_asset_dirs.",
         "has_baseline_profile": "Bool indicating whether baseline_profile was provided.",
     },
-)
-
-def _debug_keystore_impl(ctx):
-    java_runtime = ctx.toolchains["@bazel_tools//tools/jdk:runtime_toolchain_type"].java_runtime
-    out_ks = ctx.actions.declare_file(ctx.attr.name + ".p12")
-    keytool = java_runtime.java_executable_exec_path.rsplit("/", 1)[0] + "/keytool"
-    if java_runtime.java_executable_exec_path.endswith(".exe"):
-        keytool += ".exe"
-
-    ctx.actions.run(
-        mnemonic = "DebugKeystore",
-        progress_message = "Generating hermetic debug signing keystore",
-        executable = keytool,
-        arguments = [
-            "-genkeypair",
-            "-keystore",
-            out_ks.path,
-            "-storetype",
-            "PKCS12",
-            "-storepass",
-            "android",
-            "-alias",
-            "androiddebugkey",
-            "-keypass",
-            "android",
-            "-keyalg",
-            "RSA",
-            "-keysize",
-            "2048",
-            "-validity",
-            "10000",
-            "-dname",
-            "CN=Android Debug,O=Android,C=US",
-        ],
-        inputs = java_runtime.files,
-        outputs = [out_ks],
-    )
-    return [DefaultInfo(files = depset([out_ks]))]
-
-debug_keystore = rule(
-    implementation = _debug_keystore_impl,
-    toolchains = ["@bazel_tools//tools/jdk:runtime_toolchain_type"],
 )
 
 def _collect_runtime_jars(deps):
@@ -156,9 +114,8 @@ pack_apk = rule(
         "native_libs": attr.label_keyed_string_dict(allow_files = True),
         "baseline_profile": attr.label(allow_single_file = [".txt"]),
         "keystore": attr.label(
-            default = Label("//bazel/rules:default_debug_keystore"),
+            default = Label("@rules_android//tools/android:debug_keystore"),
             allow_single_file = True,
-            cfg = "exec",
         ),
         "min_sdk": attr.int(default = ANDROID_MIN_SDK),
         "_allowlist_function_transition": attr.label(
@@ -282,9 +239,8 @@ pack_aab = rule(
     attrs = {
         "apk": attr.label(allow_single_file = [".apk"], mandatory = True),
         "keystore": attr.label(
-            default = Label("//bazel/rules:default_debug_keystore"),
+            default = Label("@rules_android//tools/android:debug_keystore"),
             allow_single_file = True,
-            cfg = "exec",
         ),
         "min_sdk": attr.int(default = ANDROID_MIN_SDK),
         "_aab_packer": attr.label(

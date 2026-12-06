@@ -1,12 +1,7 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_reset_target")
-load(":apk_pack.bzl", "debug_keystore")
 load(":protoc.bzl", "resolved_protoc")
 
 package(default_visibility = ["//visibility:public"])
-
-debug_keystore(
-    name = "default_debug_keystore",
-)
 
 resolved_protoc(
     name = "protoc",

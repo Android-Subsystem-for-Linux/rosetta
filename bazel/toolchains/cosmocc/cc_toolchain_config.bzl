@@ -126,13 +126,6 @@ def _cosmocc_toolchain_config_impl(ctx):
         repo_root + "/libexec/gcc",
         "/cosmocc",
     ]
-    if ctx.attr.repo_abs_path:
-        abs_root = ctx.attr.repo_abs_path
-        builtin_dirs.extend([
-            abs_root + "/include",
-            abs_root + "/lib/gcc",
-            abs_root + "/libexec/gcc",
-        ])
     return cc_common.create_cc_toolchain_config_info(
         ctx = ctx,
         features = features,
@@ -152,7 +145,6 @@ cosmocc_toolchain_config = rule(
     implementation = _cosmocc_toolchain_config_impl,
     attrs = {
         "arch": attr.string(mandatory = True, values = ["x86_64", "aarch64"]),
-        "repo_abs_path": attr.string(default = ""),
     },
     provides = [CcToolchainConfigInfo],
 )

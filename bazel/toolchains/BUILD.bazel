@@ -1,9 +1,26 @@
+load("@rules_python//python:py_exec_tools_toolchain.bzl", "py_exec_tools_toolchain")
+
 package(default_visibility = ["//visibility:public"])
+
+# Execution-environment-agnostic Python exec tools (kept outside local @ndk_tools so --config=rbe
+# never evaluates host NDK/SDK repositories).
+py_exec_tools_toolchain(
+    name = "python_exec_tools_impl",
+    precompiler = "@rules_python//tools/precompiler:precompiler",
+)
+
+toolchain(
+    name = "toolchain_python_exec_tools",
+    toolchain = ":python_exec_tools_impl",
+    toolchain_type = "@rules_python//python:exec_tools_toolchain_type",
+)
 
 filegroup(
     name = "smoke_all",
     testonly = True,
     srcs = [
+        "//bazel/toolchains/ndk:clang_format",
+        "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/smoke:android_c",
         "//bazel/toolchains/smoke:android_cc",
         "//bazel/toolchains/smoke:android_go",
@@ -23,13 +40,15 @@ filegroup(
         "@guest_busybox//:busybox-aarch64",
         "@guest_glibc_sysroot//:files",
         "@musl_arm64_sysroot//:sysroot",
-        "@ndk_tools//:clang_format",
-        "@ndk_tools//:libclang_files",
-        "@ndk_tools//:python3",
-        "@ndk_tools//:sdk_cmake",
-        "@ndk_tools//:sdk_ctest",
-        "@ndk_tools//:sdk_ninja",
         "@winsys_guest_sysroot//:cxx_runtime_libs",
         "@x86_64_guest_sysroot//:sysroot",
-    ],
+    ] + select({
+        "//bazel/platforms:is_rbe": [],
+        "//conditions:default": [
+            "@ndk_tools//:python3",
+            "@ndk_tools//:sdk_cmake",
+            "@ndk_tools//:sdk_ctest",
+            "@ndk_tools//:sdk_ninja",
+        ],
+    }),
 )

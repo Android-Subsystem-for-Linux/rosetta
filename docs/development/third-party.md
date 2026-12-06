@@ -31,7 +31,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@wayland` | `1.24.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
 | `@wayland_protocols` | `1.45` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
 | `@mesa` | `6e4a7708` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 固定；搭配 `bazel/overlays/mesa_guest_vulkan.patch` 与 `bazel/overlays/mesa_linux_vulkan.BUILD.frag` 交叉编译 Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`） |
-| `@tini` | 见 `MODULE.bazel` | `krallin/tini` 官方静态 ARM64 发布二进制，经 SHA-256 校验打包为 `assets/mnt/init/tini`（仅在 Sentry 源命名空间消费，不暴露进 `/mnt/asl/`） |
+| `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），打包为 `assets/mnt/init/tini`（仅在 Sentry 源命名空间消费，不暴露进 `/mnt/asl/`） |
 
 Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)。`Cargo.lock` 固定 Rust 包和 `oboe-sys` 的提交，`oboe-sys` 的 gitlink 固定 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。
 

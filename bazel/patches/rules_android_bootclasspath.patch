@@ -1,0 +1,24 @@
+diff -ruN a/tools/jdk/BUILD b/tools/jdk/BUILD
+--- a/tools/jdk/BUILD
++++ b/tools/jdk/BUILD
+@@ -71,13 +71,19 @@
+     ],
+ )
+ 
++label_flag(
++    name = "core_for_system_modules_jar",
++    build_setting_default = "@androidsdk//:core-for-system-modules-jar",
++    visibility = ["//visibility:public"],
++)
++
+ android_system(
+     name = "bootclasspath_android_only",
+     bootclasspath = [
+         "//tools/android:android_jar",
+         "//tools/android:desugar_java8_extra_bootclasspath",
+     ],
+     core_jars = [
+-        "@androidsdk//:core-for-system-modules-jar",
++        ":core_for_system_modules_jar",
+     ],
+ )

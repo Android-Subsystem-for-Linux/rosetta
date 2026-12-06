@@ -18,7 +18,6 @@ exports_files([
     "quickjs-ng.BUILD.bazel",
     "quickjs_ng_poll_eintr.patch",
     "speexdsp.BUILD.bazel",
-    "tini.BUILD.bazel",
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",
 ])

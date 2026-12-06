@@ -327,8 +327,7 @@ object ApkPackerMain {
     }
 
     private fun signApk(alignedApk: Path, cfg: CliConfig) {
-        val ks = KeyStore.getInstance(KeyStore.getDefaultType())
-        Files.newInputStream(cfg.keystore).use { ks.load(it, cfg.storePass.toCharArray()) }
+        val ks = KeyStore.getInstance(cfg.keystore.toFile(), cfg.storePass.toCharArray())
         val privKey = ks.getKey(cfg.keyAlias, cfg.keyPass.toCharArray()) as PrivateKey
         val certs = ks.getCertificateChain(cfg.keyAlias).map { it as X509Certificate }
 

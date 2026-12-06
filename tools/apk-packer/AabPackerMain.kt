@@ -293,8 +293,7 @@ object AabPackerMain {
 
     private fun signAab(unsignedAab: Path, cfg: CliConfig) {
         val keystorePath = requireNotNull(cfg.keystore)
-        val ks = KeyStore.getInstance(KeyStore.getDefaultType())
-        Files.newInputStream(keystorePath).use { ks.load(it, cfg.storePass.toCharArray()) }
+        val ks = KeyStore.getInstance(keystorePath.toFile(), cfg.storePass.toCharArray())
         val privKey = ks.getKey(cfg.keyAlias, cfg.keyPass.toCharArray()) as PrivateKey
         val certs = ks.getCertificateChain(cfg.keyAlias).map { it as X509Certificate }
 

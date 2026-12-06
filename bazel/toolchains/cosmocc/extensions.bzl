@@ -162,7 +162,6 @@ filegroup(
         cosmocc_toolchain_config(
             name = "cosmocc_" + arch + "_config",
             arch = arch,
-            repo_abs_path = "{repo_abs}",
         ),
         cc_toolchain(
             name = "cc_toolchain_" + arch,
@@ -193,7 +192,6 @@ filegroup(
 """.format(
             config_label = str(rctx.attr._config_bzl),
             cosmo_constraint = str(rctx.attr._cosmo_constraint),
-            repo_abs = str(rctx.path(".")),
         ),
         executable = False,
     )

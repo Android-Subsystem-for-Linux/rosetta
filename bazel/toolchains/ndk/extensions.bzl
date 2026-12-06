@@ -518,15 +518,6 @@ def _ndk_tools_repo_impl(rctx):
     is_mac = rctx.os.name.startswith("mac")
 
     if is_windows:
-        host_os_compat = '"@platforms//os:windows"'
-    elif is_mac:
-        host_os_compat = '"@platforms//os:macos"'
-    else:
-        arch_lower = rctx.os.arch.lower()
-        cpu_constraint = "@platforms//cpu:aarch64" if arch_lower in ("aarch64", "arm64") else "@platforms//cpu:x86_64"
-        host_os_compat = '"@platforms//os:linux", "{}"'.format(cpu_constraint)
-
-    if is_windows:
         libclang_rel = "prebuilt/bin/libclang.dll"
     elif is_mac:
         libclang_rel = "prebuilt/lib/libclang.dylib"
@@ -559,8 +550,7 @@ def _ndk_tools_repo_impl(rctx):
         x86_64_sysroot = str(rctx.attr._x86_64_sysroot),
     )
 
-    local_extra = """load("@rules_python//python:py_exec_tools_toolchain.bzl", "py_exec_tools_toolchain")
-load("@rules_python//python:py_runtime.bzl", "py_runtime")
+    local_extra = """load("@rules_python//python:py_runtime.bzl", "py_runtime")
 load("@rules_python//python:py_runtime_pair.bzl", "py_runtime_pair")
 
 filegroup(name = "python3", srcs = ["{py_rel}"])
@@ -586,86 +576,6 @@ py_runtime_pair(
     py2_runtime = None,
     py3_runtime = ":ndk_py3_runtime",
 )
-
-py_exec_tools_toolchain(
-    name = "ndk_py_exec_tools_impl",
-    precompiler = "@rules_python//tools/precompiler:precompiler",
-)
-
-toolchain(
-    name = "toolchain_python",
-    exec_compatible_with = ["{local_constraint}"],
-    toolchain = ":ndk_python_runtimes",
-    toolchain_type = "@rules_python//python:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_python_builtin",
-    exec_compatible_with = ["{local_constraint}"],
-    toolchain = ":ndk_python_runtimes",
-    toolchain_type = "@bazel_tools//tools/python:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_python_exec_tools",
-    toolchain = ":ndk_py_exec_tools_impl",
-    toolchain_type = "@rules_python//python:exec_tools_toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_ndk_tools",
-    exec_compatible_with = [{host_os_compat}, "{local_constraint}"],
-    toolchain = ":ndk_tools_info",
-    toolchain_type = "{tools_toolchain_type}",
-)
-
-toolchain(
-    name = "toolchain_android_arm64_api26",
-    exec_compatible_with = [{host_os_compat}, "{local_constraint}"],
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-        "{bionic_constraint}",
-    ],
-    toolchain = ":cc_toolchain_android_arm64_api26",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_linux_arm64_guest",
-    exec_compatible_with = [{host_os_compat}, "{local_constraint}"],
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-        "{gnu_constraint}",
-    ],
-    toolchain = ":cc_toolchain_linux_arm64_guest",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_linux_arm64_musl",
-    exec_compatible_with = [{host_os_compat}, "{local_constraint}"],
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-        "{musl_constraint}",
-    ],
-    toolchain = ":cc_toolchain_linux_arm64_musl",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_x86_64_linux_gnu",
-    exec_compatible_with = [{host_os_compat}, "{local_constraint}"],
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:x86_64",
-        "{gnu_constraint}",
-    ],
-    toolchain = ":cc_toolchain_x86_64_linux_gnu",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
 """.format(
         exe = exe,
         py_rel = py_rel,
@@ -673,12 +583,6 @@ toolchain(
         py_major = py_major,
         py_minor = py_minor,
         py_micro = py_micro,
-        host_os_compat = host_os_compat,
-        local_constraint = str(rctx.attr._local_constraint),
-        tools_toolchain_type = str(rctx.attr._tools_toolchain_type),
-        bionic_constraint = str(rctx.attr._bionic_constraint),
-        gnu_constraint = str(rctx.attr._gnu_constraint),
-        musl_constraint = str(rctx.attr._musl_constraint),
     )
 
     # Place load() statements at top of BUILD.bazel (Starlark requires loads first).
@@ -771,14 +675,7 @@ _COMMON_ATTRS = {
 
 _ndk_tools_repo = repository_rule(
     implementation = _ndk_tools_repo_impl,
-    attrs = dict(
-        _COMMON_ATTRS,
-        _bionic_constraint = attr.label(default = Label("//bazel/platforms:bionic")),
-        _gnu_constraint = attr.label(default = Label("//bazel/platforms:gnu")),
-        _musl_constraint = attr.label(default = Label("//bazel/platforms:musl")),
-        _local_constraint = attr.label(default = Label("//bazel/platforms:local")),
-        _tools_toolchain_type = attr.label(default = Label("//bazel/toolchains/ndk:tools_toolchain_type")),
-    ),
+    attrs = _COMMON_ATTRS,
     environ = [
         "ANDROID_NDK_HOME",
         "ANDROID_HOME",

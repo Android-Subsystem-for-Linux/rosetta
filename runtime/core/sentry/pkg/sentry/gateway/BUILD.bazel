@@ -64,10 +64,11 @@ go_library(
 
 go_test(
     name = "gateway_test",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     srcs = [
         "config_test.go",
         "gateway_test.go",

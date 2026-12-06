@@ -12,7 +12,7 @@ flowchart LR
 
 | 门禁 | 覆盖范围 |
 |---|---|
-| Go | `golangci-lint`（`govet`、`staticcheck`、`ineffassign`、`unused`、`errcheck`）覆盖 `runtime/core/sentry` 全部包，以及 `tools/device`、`tools/gobind-bazel`、`tools/hosted-abi`、`tools/systrap-sync`、`tests/devtools` 的编译与宿主单元测试 |
+| Go | `golangci-lint`（`govet`、`staticcheck`、`ineffassign`、`unused`、`errcheck`）覆盖 `runtime/core/sentry` 全部包；宿主单元测试覆盖 `tools/device`、`tools/gobind-bazel`、`tools/hosted-abi`、`tools/systrap-sync`、`tests/devtools` 以及 Linux 兼容的 `runtime/core/sentry` 包（`hosted/{files,control,bytestream}`、`sentry/gateway`、`sentry/extensions/{binfmt,ntsync}`、`engine/internal/layer`；`decorfs` 在非 root Linux 宿主运行） |
 | Rust | `//bazel/lint:rustfmt_test`、全量 Clippy（`-Dwarnings`）与宿主 `rust_test`，覆盖 `contracts/shim-abi`、`runtime/core/shim`、`runtime/audio/native`、`runtime/display/native`、`guest/xta64`、`guest/graphics`（`egl`、`gbm`、`gles`）、`tools/xta64-*` 与 `tests/bench/a64bench` |
 | C/C++ 与 TypeScript | `devtools/cli` 的 NDK `clang-format`（`.clang-format`）、Cosmocc `-Wall -Wextra -Wpedantic -Werror`、`tsc --noEmit`（strict 模式）与 Fat APE 宿主测试套件 |
 | Kotlin 与 Android | 全仓手写 Kotlin 零警告编译（`-Werror`）、KSP2/Hilt/Room 编译期检查、ktlint（`ktlint_test`）、Android Lint 警告即错误（`android_lint_test`）与全部 JVM 单元测试（`framework/startup/*`、`framework/worker/*`、`runtime/display/android`） |
@@ -39,9 +39,9 @@ bazel test //bazel/lint/...                    # rustfmt 与依赖单一来源�
 
 GitHub Actions（`.github/workflows/ci.yml`）在主分支推送、拉取请求和手动触发时运行统一作业 `bazel-ci`：
 
-1. 释放 GitHub 托管 runner 磁盘空间，按 `bazel/toolchains/android_versions.bzl` 声明版本安装所需的 Android NDK、CMake、SDK Platform 与 Build-Tools，拉取 `3rdparty/moby` 版本标签；
-2. 恢复 Bazel 仓库缓存并生成临时 `.bazelrc.user`：若仓库配置了 `secrets.BUILDBUDDY_API_KEY`，自动启用 BuildBuddy RBE（`--config=rbe` 与 `--remote_download_minimal`，附带 CI 元数据与 BES 链接；仅 `main` 推送允许 `--remote_upload_local_results=true`）；外部 fork PR 或未配置密钥时自动回退到 GitHub runner 本地执行（并保留通过仓库变量 `BAZEL_REMOTE_CACHE` 共享远程缓存的能力）；
-3. 运行 `bazel test --build_tests_only --test_output=errors //...`（含全部跨语言格式、静态分析、宿主单测、Android Lint `-Werror`、ktlint 以及 `//app:rosetta_debug_audit_test` / `//app:rosetta_release_audit_test` 完整 APK 审计）与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk`。
+1. 释放 GitHub 托管 runner 磁盘空间并拉取 `3rdparty/moby` 版本标签；检测是否配置了 `secrets.BUILDBUDDY_API_KEY`；
+2. 恢复 Bazel 仓库缓存并生成临时 `.bazelrc.user`：配置了密钥时启用 BuildBuddy RBE（`--config=rbe` 与 `--remote_download_minimal`，附带 CI 元数据与 BES 链接；仅 `main` 推送允许 `--remote_upload_local_results=true`），**直接跳过** runner 本地 `sdkmanager` 安装；外部 fork PR 或未配置密钥时安装 `bazel/toolchains/android_versions.bzl` 声明的 Android SDK/NDK/CMake 并回退到 GitHub runner 本地执行（保留通过仓库变量 `BAZEL_REMOTE_CACHE` 共享远程缓存的能力）；
+3. 运行 `bazel test --build_tests_only --test_output=errors //...`（含全部跨语言格式、静态分析、宿主单测、Android Lint `-Werror`、ktlint 以及 `//app:rosetta_debug_audit_test` / `//app:rosetta_release_audit_test` 完整 APK 审计）与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_debug_aab //app:rosetta_release_aab //app:rosetta_android_test //app/benchmark:benchmark_apk`。
 
 同一拉取请求有新提交时，GitHub 会取消旧检查；主分支已启动的检查会跑完，期间多次推送只保留最新一次排队。
 

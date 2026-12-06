@@ -9,6 +9,7 @@ common --java_runtime_version=remotejdk_21
 common --tool_java_language_version=17
 common --tool_java_runtime_version=remotejdk_21
 build --@rules_android//flags:merge_android_manifest_permissions=true
+build --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_tools//:core-for-system-modules-jar
 build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
 # Use rules_cc's Unix clang detection on macOS instead of apple_support's LaunchServices xcode-locator.
 build:macos --repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1
@@ -34,7 +35,7 @@ build:android_release --stamp
 build:linux_arm64_guest --platforms=//bazel/platforms:linux_arm64_guest
 build:linux_arm64_guest --compilation_mode=opt
 
-# Linux ARM64 static musl builds (tini, a64bench, guest tests)
+# Linux ARM64 static musl builds (a64bench, guest tests)
 build:linux_arm64_musl --platforms=//bazel/platforms:linux_arm64_musl
 build:linux_arm64_musl --compilation_mode=opt
 
@@ -54,15 +55,26 @@ build:rbe --remote_cache_compression
 build:rbe --remote_timeout=3600
 build:rbe --remote_executor=grpcs://remote.buildbuddy.io
 build:rbe --jobs=80
+build:rbe --experimental_platform_in_output_dir
 build:rbe --host_platform=//bazel/platforms:rbe_linux_x86_64
 build:rbe --extra_execution_platforms=//bazel/platforms:rbe_linux_x86_64
 build:rbe --platforms=//bazel/platforms:rbe_linux_x86_64
+build:rbe --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_linux_x86_64//:core-for-system-modules-jar
 
-# Force local host execution (useful for `bazel run` tools when .bazelrc.user enables --config=rbe).
+# Cross-build host-runnable tools (`//tools/device`, `//devtools/cli:devtools`, `//tools/systrap-sync`)
+# on RBE and download top-level outputs so `bazel run --config=rbe_run ...` avoids local recompilation.
+build:rbe_run --config=rbe
+build:rbe_run --platforms=@platforms//host
+build:rbe_run --remote_download_toplevel
+
+# Force local host execution (useful for local-only tools like `//bazel/lint:format` or offline builds).
 build:local --remote_executor=
+build:local --remote_cache=
+build:local --bes_backend=
 build:local --host_platform=@platforms//host
 build:local --extra_execution_platforms=@platforms//host
 build:local --platforms=@platforms//host
+build:local --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_tools//:core-for-system-modules-jar
 
 # Optional developer-local overrides (disk cache, remote cache, etc.)
 try-import %workspace%/.bazelrc.user

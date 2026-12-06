@@ -1,6 +1,8 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "protobuf_prebuilt_cc_toolchain.patch",
+    "rules_android_bootclasspath.patch",
     "rules_jvm_external_android.patch",
     "rules_kotlin_2_5.patch",
 ])

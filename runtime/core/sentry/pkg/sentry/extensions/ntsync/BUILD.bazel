@@ -18,10 +18,11 @@ go_stateify(
 
 go_library(
     name = "ntsync",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     srcs = _NTSYNC_SRCS + [
         ":ntsync_state_autogen",  # keep
     ],
@@ -44,10 +45,11 @@ go_library(
 
 go_test(
     name = "ntsync_test",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     srcs = ["ntsync_test.go"],
     embed = [":ntsync"],
     deps = [

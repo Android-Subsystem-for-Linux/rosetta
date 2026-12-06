@@ -16,13 +16,14 @@
 
 ### BuildBuddy RBE 远端执行
 
-[.bazelrc](../../.bazelrc) 提供**本地构建（默认）**、**BuildBuddy RBE（`--config=rbe`）** 与 **强制本地运行（`--config=local`）** 三种模式：
+[.bazelrc](../../.bazelrc) 提供**本地构建（默认）**、**BuildBuddy RBE（`--config=rbe`）**、**RBE 远程编译本地运行（`--config=rbe_run`）** 与 **强制本地运行（`--config=local`）** 四种模式：
 
 | 模式 | 触发方式 | 说明 |
 |---|---|---|
 | 本地构建（默认） | 无需任何配置 | 克隆仓库即可开箱运行 `bazel test //...` 与 `bazel build //app:rosetta_debug`，使用 `//bazel/platforms:local` 约束与本机 SDK/NDK，**不下载**任何 Linux RBE 工具链或远端镜像 |
-| BuildBuddy RBE | `--config=rbe`（或写入 `.bazelrc.user`） | 跨平台支持 **macOS / Linux / Windows** 任意宿主，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64` 与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链在 `gcr.io/flame-public/rbe-ubuntu24-04:latest` 中以 `--jobs=80` 远端执行（含 Go/Rust/C++/TS/Kotlin/KSP2/Hilt/Android Lint/D8/R8/APK 打包），同时开启压缩远端缓存与 BES 面板；非 Linux x86_64 宿主会自动惰性拉取瘦身后的 `@ndk_tools_linux_x86_64`、`@android_sdk_linux_x86_64` 与跨平台工具链，不同宿主 OS 与 CI 共享同一份远端缓存 |
-| 本地执行覆盖 | `--config=local` | 当 `.bazelrc.user` 全局开启 `--config=rbe` 时，用于 `bazel run` 本地交互命令（`//tools/ide-sync`、`//tools/device`、`//devtools/cli:devtools`、`//bazel/lint:format`） |
+| BuildBuddy RBE | `--config=rbe`（或写入 `.bazelrc.user`） | 跨平台支持 **macOS / Linux / Windows** 任意宿主，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64`（固定 `gcr.io/flame-public/rbe-ubuntu24-04@sha256:...` 镜像摘要）与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链以 `--jobs=80` 远端执行（含 Go/Rust/C++/TS/Kotlin/KSP2/Hilt/Android Lint/D8/R8/APK 与 AAB 打包），同时开启 `--experimental_platform_in_output_dir`、压缩远端缓存与 BES 面板；**无需本机安装 Android SDK/NDK**（`@ndk_tools` 与 `@android_sdk_tools` 完全惰性，RBE 仅拉取瘦身后的 `@ndk_tools_linux_x86_64` 与 `@android_sdk_linux_x86_64`），不同宿主 OS 与 CI 共享同一份远端缓存 |
+| RBE 编译 + 本地运行 | `--config=rbe_run` | 在 RBE 远端交叉编译当前宿主可运行工具（`//tools/device`、`//devtools/cli:devtools`、`//tools/systrap-sync`）并仅下载顶层产物到本机执行，避免开启 RBE 时为 `bazel run` 回退本地重编译 |
+| 本地执行覆盖 | `--config=local` | 关闭远端执行、远端缓存与 BES 上报，当 `.bazelrc.user` 全局开启 `--config=rbe` 时用于仅限本机执行的命令（`//bazel/lint:format`、`//tools/ide-sync`）或离线构建 |
 
 本机 BuildBuddy 凭证统一配置在仓库根的 `.bazelrc.user`（已在 [.gitignore](../../.gitignore) 中忽略，不会随 Git 提交）：
 
@@ -73,11 +74,11 @@ bazel run --config=local //tools/device -- baseline-profile -serial <序列号>
 # 统一自动格式化（Go / Rust / C++ / Kotlin）
 bazel run --config=local //bazel/lint:format
 
-# 宿主命令行（单一跨平台 x86_64 + aarch64 Fat APE）
-bazel run --config=local //devtools/cli:devtools -- docker
+# 宿主命令行（单一跨平台 x86_64 + aarch64 Fat APE；开启 RBE 时推荐 --config=rbe_run 避免本地重编译）
+bazel run --config=rbe_run //devtools/cli:devtools -- docker
 bazel build //devtools/cli:devtools
 
-# 设备测试、上游 baseline 与 Box64 验收
+# 设备测试、上游 baseline 与 Box64 验收（本地可用 --config=local，开启 RBE 时可用 --config=rbe_run 远端编译）
 bazel run --config=local //tools/device -- upstream -serial <序列号>
 bazel run --config=local //tools/device -- box64 -serial <序列号>
 bazel run --config=local //tools/device -- --help
