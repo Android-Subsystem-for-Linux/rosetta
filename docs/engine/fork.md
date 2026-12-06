@@ -12,7 +12,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 
 | 子模块 | 上游基线 | 补丁 |
 |---|---|---|
-| `3rdparty/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 6 个提交 |
+| `3rdparty/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 7 个提交 |
 | `3rdparty/buildkit` | `v0.35.0`（`f55949d`），即 moby 的 go.mod 要求的版本 | 2 个提交 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`runtime/sentry/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
@@ -30,6 +30,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `daemon: access merged container filesystems through embedder on android` | `daemon/snapshotter.SetContainerFS` 注册宿主侧合并文件系统接口；Android 上 `withUser`/`execUser`、`containerExport`、`ImageService.Changes`、`checkVolumeDestination`/`populateVolume` 与 `archive_android.go`（`docker cp`）经该接口访问容器的叠加层与卷挂载，绕开宿主 `mount(2)` 与 `unshare(CLONE_NEWNS)` | App 不能在宿主挂载 overlayfs 或 `SwitchRoot`；只看可写层时镜像层里的 `/etc/passwd`、`/etc/group`、卷初始文件与未修改文件都不可见 |
 | `libnetwork: run container networks through the embedder on android` | 只内建 host 与 null 驱动，`libnetwork.SetDrivers` 注册调用方驱动，overlay 驱动不编译；`osl.Namespace` 通过 `osl.SetNetwork` 接入 Sentry netstack（移入网卡、命名、路由、接口计数与 `127.0.0.11:53` 内嵌 DNS 转发/拨号）；`resolvconf.SetPath` 指定 dockerd 的 resolv.conf；跳过 DOCKER-USER 链并报告 IPv4 转发开启；`nlwrap_linux.go` 加上 `!android`，`nlwrap_android.go` 直接返回 `syscall.EACCES` 不触碰 netlink socket | App 没有 netlink、iptables 与网络命名空间，SELinux 允许 `socket(AF_NETLINK)` 但拒绝 `bind(2)`，上游 `vishvananda/netlink` 失败路径遗留武装好的 `*os.File` GC finalizer 会在 FD 复用后误关 `history_c8d.db`；容器网络栈由 Sentry netstack 提供，见[容器网络](overview.md#容器网络) |
 | `daemon: report container processes, stats, and cgroup capabilities on android` | `ContainerTop` 不执行宿主 `ps`，按运行时在 task 进程列表 info 里提供的 `ps -ef` 各列输出；系统 CPU 时间取开机时钟乘在线 CPU 数，读 `/proc/meminfo` 条件加入 Android；`pkg/sysinfo` 的 Linux 实现加上 `!android`（共享 cpuset 解析），`sysinfo_android.go` 直接报告运行时提供的 cgroup 能力与网络转发 | 容器进程在运行时的内核里、宿主 `ps` 看不到；App 读不到 `/proc/stat` 与宿主 cgroup 层次，容器 cgroup 由 Sentry 内的 gVisor `cgroupfs` 提供 |
+| `daemon: allow android embedders to forward container labels to OCI annotations` | 在 `daemon/oci_linux.go` 用 `withAnnotations(c)` 替换直接的 `coci.WithAnnotations`；Android 版提供通用钩子 `daemon.SetAnnotationLabelFilter(func(key string) bool)`，由调用方在树外选择需转发到 OCI spec annotations 的容器标签（显式 `HostConfig.Annotations` 优先），非 Android 保持上游行为不变 | Docker 容器创建 API 与管理界面暴露 `Config.Labels` 而非 `HostConfig.Annotations`；由调用方注册过滤规则避免在 moby 树内硬编码产品标签前缀 |
 
 ## buildkit 补丁系列
 
@@ -57,7 +58,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `frontend: customize the web UI for Rosetta` | 界面品牌改为 Rosetta（Agent、Mobile、CLI 等真正属于 Arcane 的产品名保留）；吉祥物主题、移动端响应式布局与嵌入式设置页；宽屏底部是引擎状态栏，手机上状态栏区域只铺不透明底色，引擎状态放进底部菜单顶端的卡片，菜单按分区排成四列图标网格，主题与语言放在菜单底部；导航去掉远程环境入口，手机端不显示退出登录；容器列表、登录提示或首屏错误在挂载后通过本机网页桥报告一次；只保留 en、zh-CN、zh-TW 三种语言，补译上游 Crowdin 留下的约 300 条英文（集中在设置与系统页）并改正 agent、volume 等机翻术语；侧边栏与底部菜单不显示版本号；Rosetta 设置页的镜像源、非安全仓库和绑定地址作为一份 daemon.json 统一保存，保存与重置按钮和其他设置页一致（宽屏在页头，手机为浮动按钮），表单与已加载配置不同时才可用；毛玻璃默认关闭，底部菜单不叠加全屏模糊遮罩，导航进度条与提示框都在状态栏下方，进度条只动画 transform 与 opacity | 这是 App 专用的单机界面：登录由 App 自动完成，网页里退出后无法再登录；界面里能看到的版本号只会是内置 Arcane 的版本，用户会误读成 Rosetta 的版本；Android 在网页可操作、首帧可绘制时执行[启动转场](../design/splash-screen.md)，转场把标题对齐到页面 h1，所以手机端页面顶部留白不变；23 种语言全部内联进每个消息函数，容器页首屏 JS 由 2.36 MB 降到 1.78 MB；全屏 backdrop blur 让手机上的合成卡顿 |
 | `frontend: hand top-of-list drags to the drawer without pan-down` | 底部菜单的列表滚到顶时，向下拖动由非 passive 的 touchmove 取消默认动作，指针事件留给抽屉；去掉按滚动位置切换 `touch-pan-down`/`touch-pan-y` 的写法 | App 改用 GeckoView 托管界面，Gecko 不实现 `touch-action` 的 pan-up/pan-down（[MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/touch-action)），声明失效后抽屉又会被越界滚动抢走；取消 touchmove 在 Gecko 与 Chromium 上都阻止滚动接管 |
 | `backend: brand as Rosetta, clear stale actor leases, and start faster` | Rosetta 图标与默认管理员显示名；启动前在确认 loopback UDP 端口未占用后清理本地 SQLite 中同地址的过期 Francis 宿主租约；HTTP 监听提前到调度器初始化之前；卷清理异步化、工作流根扫描合并为单次、跳过未变化或禁用任务的 actor 激活、只读 SQLite 连接去掉写 PRAGMA、存在本地用户时跳过无用的 Argon2id 占位哈希 | 进程被系统强杀（如 MIUI SwipeUpClean）后旧租约最长阻塞 150 秒；并发与串行启动开销使冷启动耗时过长 |
-| `frontend: add local-only Rosetta Wayland display and audio controls` | 仅限本地环境的 Wayland 显示与音频控制项 | 允许在 App 内直接切换客体显示与音频设置 |
+| `frontend: add local-only Rosetta Wayland display and audio controls` | 仅限本地环境的 Wayland 显示与音频标签开关、容器列表快捷入口及详情页实时状态卡片（显示就绪状态与活跃窗口数） | 允许在 App 内直接切换客体显示与音频设置并观察 Wayland 窗口状态 |
 | `frontend: bundle inlang plugins via pnpm for offline builds` | 将 `@inlang/plugin-message-format` 与 `@inlang/plugin-m-function-matcher` 纳入 `frontend/package.json` + `pnpm-lock.yaml`，`project.inlang/settings.json` 改指 `./node_modules/@inlang/...` | 上游 `settings.json` 在构建期实时从 jsDelivr 拉取插件，在断网沙箱与 RBE（`dockerNetwork: off`）下无法构建 |
 
 ## 升级

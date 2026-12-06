@@ -8,7 +8,8 @@ members = [
     "tools/xta64-bindings",
     "tools/xta64-elf-patch",
     "guest/graphics/egl",
-    "guest/graphics/wlroots",
+    "guest/graphics/gbm",
+    "guest/graphics/gles",
     "guest/xta64",
 ]
 # a64bench 是独立的 arm64 客体基准，保留自己的锁与 profile。

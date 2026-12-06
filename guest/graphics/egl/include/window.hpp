@@ -28,11 +28,20 @@ inline int export_dmabuf(VirtGpuResource& resource) {
     return static_cast<int>(handle.osHandle);
 }
 
+inline std::shared_ptr<VirtGpuResource> import_dmabuf(VirtGpuDevice& device, int fd) {
+    struct VirtGpuExternalHandle handle = {};
+    handle.osHandle = fd;
+    handle.type = kMemHandleDmabuf;
+    return device.importBlob(handle);
+}
+
 }
 
 constexpr uint32_t ASL_AHB_RGBA = gfxstream::GFXSTREAM_AHB_FORMAT_R8G8B8A8_UNORM;
 constexpr uint32_t ASL_AHB_BGRA = gfxstream::GFXSTREAM_AHB_FORMAT_B8G8R8A8_UNORM;
 constexpr uint32_t ASL_DRM_RGBA = DRM_FORMAT_ABGR8888;
 constexpr uint32_t ASL_DRM_BGRA = DRM_FORMAT_ARGB8888;
+constexpr uint32_t ASL_DRM_XRGB = DRM_FORMAT_XRGB8888;
+constexpr uint32_t ASL_DRM_XBGR = DRM_FORMAT_XBGR8888;
 constexpr uint32_t ASL_VIRGL_RGBA = VIRGL_FORMAT_R8G8B8A8_UNORM;
 constexpr uint32_t ASL_VIRGL_BGRA = VIRGL_FORMAT_B8G8R8A8_UNORM;

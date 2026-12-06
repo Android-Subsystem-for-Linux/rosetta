@@ -327,13 +327,17 @@ class DisplayActivity : ComponentActivity() {
     }
 
     private fun createSessionCallbacks() = object : DisplaySessionClient.Callbacks {
+        override fun onEndpointConnected() {
+            runOnUiThread { clipboardSync.pushAndroidClipboardToGuest(force = true) }
+        }
+
         override fun onStateChanged(state: DisplayState) {
-            guestImeActive = state.imeActive
             runOnUiThread {
+                if (!state.ready) guestImeActive = false
                 uiState = uiState.copy(
                     displayState = state,
                     hasAttachedOnce = uiState.hasAttachedOnce ||
-                        (state.connected && state.surfaceAttached),
+                        (state.ready && state.surfaceAttached),
                     pointerLocked = state.pointerLocked,
                 )
             }
@@ -352,11 +356,14 @@ class DisplayActivity : ComponentActivity() {
         }
 
         override fun onImeStateChanged(active: Boolean) {
-            val becameActive = active && !guestImeActive
-            guestImeActive = active
-            if (!becameActive) return
             runOnUiThread {
-                if (uiState.autoShowKeyboard && !hasHardwareKeyboard() && !uiState.keyboardOpen) {
+                val becameActive = active && !guestImeActive
+                guestImeActive = active
+                if (becameActive &&
+                    uiState.autoShowKeyboard &&
+                    !hasHardwareKeyboard() &&
+                    !uiState.keyboardOpen
+                ) {
                     uiState = uiState.copy(keyboardOpen = true)
                 }
             }

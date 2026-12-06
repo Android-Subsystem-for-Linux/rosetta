@@ -39,7 +39,6 @@ dependencies {
     compileOnly(libs.auto.service.annotations)
     ksp(libs.auto.service.ksp)
     testImplementation(libs.junit)
-    androidTestImplementation(project(":proto"))
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
 }

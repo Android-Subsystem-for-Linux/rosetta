@@ -55,6 +55,12 @@ impl DisplayViewport {
     }
 }
 
+use crate::bridge::{
+    ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90, ROSETTA_TRANSFORM_FLIP_V,
+    ROSETTA_TRANSFORM_FLIP_V_ROT_90, ROSETTA_TRANSFORM_ROT_90, ROSETTA_TRANSFORM_ROT_180,
+    ROSETTA_TRANSFORM_ROT_270,
+};
+
 /// Geometry of a single composition layer in framebuffer pixel coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayerGeometry {
@@ -66,6 +72,7 @@ pub struct LayerGeometry {
     pub src_top: f32,
     pub src_right: f32,
     pub src_bottom: f32,
+    pub transform: u32,
     pub is_textured: bool,
 }
 
@@ -114,13 +121,14 @@ pub fn transform_layer(
         let u1 = (ix1 - dl) / dw;
         let v0 = (iy0 - dt) / dh;
         let v1 = (iy1 - dt) / dh;
+        let (su0, su1, sv0, sv1) = map_dest_uv_to_source(layer.transform, u0, u1, v0, v1);
         let sw = layer.src_right - layer.src_left;
         let sh = layer.src_bottom - layer.src_top;
         (
-            layer.src_left + u0 * sw,
-            layer.src_top + v0 * sh,
-            layer.src_left + u1 * sw,
-            layer.src_top + v1 * sh,
+            layer.src_left + su0 * sw,
+            layer.src_top + sv0 * sh,
+            layer.src_left + su1 * sw,
+            layer.src_top + sv1 * sh,
         )
     } else {
         (
@@ -153,8 +161,28 @@ pub fn transform_layer(
         src_top,
         src_right,
         src_bottom,
+        transform: layer.transform,
         is_textured: layer.is_textured,
     })
+}
+
+fn map_dest_uv_to_source(
+    transform: u32,
+    u0: f32,
+    u1: f32,
+    v0: f32,
+    v1: f32,
+) -> (f32, f32, f32, f32) {
+    match transform {
+        ROSETTA_TRANSFORM_FLIP_H => (1.0 - u1, 1.0 - u0, v0, v1),
+        ROSETTA_TRANSFORM_FLIP_V => (u0, u1, 1.0 - v1, 1.0 - v0),
+        ROSETTA_TRANSFORM_ROT_180 => (1.0 - u1, 1.0 - u0, 1.0 - v1, 1.0 - v0),
+        ROSETTA_TRANSFORM_ROT_90 => (v0, v1, 1.0 - u1, 1.0 - u0),
+        ROSETTA_TRANSFORM_FLIP_H_ROT_90 => (1.0 - v1, 1.0 - v0, 1.0 - u1, 1.0 - u0),
+        ROSETTA_TRANSFORM_FLIP_V_ROT_90 => (v0, v1, u0, u1),
+        ROSETTA_TRANSFORM_ROT_270 => (1.0 - v1, 1.0 - v0, u0, u1),
+        _ => (u0, u1, v0, v1),
+    }
 }
 
 #[cfg(test)]
@@ -189,6 +217,7 @@ mod tests {
             src_top: 0.0,
             src_right: 1000.0,
             src_bottom: 2000.0,
+            transform: 0,
             is_textured: true,
         };
         let vp = DisplayViewport::clamped(2.0, 0.25, 0.25);
@@ -215,6 +244,7 @@ mod tests {
             src_top: 0.0,
             src_right: 200.0,
             src_bottom: 200.0,
+            transform: 0,
             is_textured: true,
         };
         assert!(transform_layer(offscreen, 1000, 1000, vp).is_none());
@@ -228,6 +258,7 @@ mod tests {
             src_top: 0.0,
             src_right: 300.0,
             src_bottom: 500.0,
+            transform: 0,
             is_textured: true,
         };
         let right_tile = LayerGeometry {
@@ -239,6 +270,7 @@ mod tests {
             src_top: 0.0,
             src_right: 300.0,
             src_bottom: 500.0,
+            transform: 0,
             is_textured: true,
         };
         let l = transform_layer(left_tile, 1000, 1000, vp).expect("left");

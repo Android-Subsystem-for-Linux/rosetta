@@ -1,6 +1,7 @@
-//! Safe wrappers around the out-of-tree Android window & composition C ABI
-//! linked into libgfxstream_backend.so (winsys/native/android/android_window_bridge.h).
+//! Safe wrappers and shared data types around the Android window & composition C ABI
+//! linked into `libgfxstream_backend.so` (`bridge/android_window_bridge.h`).
 
+#[cfg(all(target_os = "android", feature = "android-display"))]
 use std::ffi::{CStr, c_char, c_void};
 
 pub const ROSETTA_COMPOSE_DEVICE: u32 = 2;
@@ -9,10 +10,19 @@ pub const ROSETTA_COMPOSE_SOLID_COLOR: u32 = 3;
 pub const ROSETTA_BLEND_NONE: i32 = 1;
 pub const ROSETTA_BLEND_PREMULTIPLIED: i32 = 2;
 
+pub const ROSETTA_TRANSFORM_NONE: u32 = 0;
+pub const ROSETTA_TRANSFORM_FLIP_H: u32 = 1;
+pub const ROSETTA_TRANSFORM_FLIP_V: u32 = 2;
+pub const ROSETTA_TRANSFORM_ROT_180: u32 = 3;
+pub const ROSETTA_TRANSFORM_ROT_90: u32 = 4;
+pub const ROSETTA_TRANSFORM_FLIP_H_ROT_90: u32 = 5;
+pub const ROSETTA_TRANSFORM_FLIP_V_ROT_90: u32 = 6;
+pub const ROSETTA_TRANSFORM_ROT_270: u32 = 7;
+
 pub const ROSETTA_LAYER_FLAG_DIRECT_SCANOUT: u32 = 1 << 0;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RosettaComposeLayer {
     pub cb_handle: u32,
     pub compose_mode: u32,
@@ -41,9 +51,38 @@ pub struct GpuDeviceInfo {
     pub version: String,
 }
 
+/// Async presentation outcome returned by `VsyncPresenter` (or a host test backend) to `WaylandServer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameResult {
+    Presented { seq: u64, vsync_time_ns: u64 },
+    Discarded { seq: u64 },
+}
+
+/// Host graphics backend abstraction consumed by `WaylandServer`.
+/// Implemented by `libgfxstream_backend.so` + `VsyncPresenter` on Android and by a mock in host tests.
+pub trait DisplayBackend: Send + Sync + 'static {
+    fn create_2d_buffer(&self, width: i32, height: i32, drm_fourcc: u32) -> Option<u32>;
+    #[allow(clippy::too_many_arguments)]
+    fn update_2d_buffer(
+        &self,
+        cb_handle: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        drm_fourcc: u32,
+        pixels: &[u8],
+    ) -> Result<(), String>;
+    fn open_color_buffer(&self, cb_handle: u32) -> bool;
+    fn close_color_buffer(&self, cb_handle: u32);
+    fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>);
+}
+
+#[cfg(all(target_os = "android", feature = "android-display"))]
 unsafe extern "C" {
     fn rosetta_gfxstream_attach_window(native_window: *mut c_void, width: i32, height: i32) -> i32;
     fn rosetta_gfxstream_detach_window() -> i32;
+    fn rosetta_gfxstream_open_color_buffer(cb_handle: u32) -> i32;
     fn rosetta_gfxstream_create_2d_buffer(width: i32, height: i32, drm_fourcc: u32) -> u32;
     fn rosetta_gfxstream_update_2d_buffer(
         cb_handle: u32,
@@ -74,6 +113,7 @@ unsafe extern "C" {
 /// # Safety
 /// `native_window` must be a valid non-null `ANativeWindow*` whose reference count stays > 0
 /// across the call.
+#[cfg(all(target_os = "android", feature = "android-display"))]
 pub unsafe fn attach_window(
     native_window: *mut c_void,
     width: i32,
@@ -90,6 +130,7 @@ pub unsafe fn attach_window(
     }
 }
 
+#[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn detach_window() -> Result<(), String> {
     // SAFETY: `rosetta_gfxstream_detach_window` takes no pointers and synchronizes with FrameBuffer.
     let rc = unsafe { rosetta_gfxstream_detach_window() };
@@ -100,12 +141,20 @@ pub fn detach_window() -> Result<(), String> {
     }
 }
 
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub fn open_color_buffer(cb_handle: u32) -> bool {
+    // SAFETY: Pure value parameter forwarded to FrameBuffer::openColorBuffer.
+    unsafe { rosetta_gfxstream_open_color_buffer(cb_handle) == 0 }
+}
+
+#[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn create_2d_buffer(width: i32, height: i32, drm_fourcc: u32) -> Option<u32> {
     // SAFETY: Pure value parameters forwarded to FrameBuffer::createColorBuffer.
     let handle = unsafe { rosetta_gfxstream_create_2d_buffer(width, height, drm_fourcc) };
     if handle == 0 { None } else { Some(handle) }
 }
 
+#[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn update_2d_buffer(
     cb_handle: u32,
     x: i32,
@@ -146,11 +195,13 @@ pub fn update_2d_buffer(
     }
 }
 
+#[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn destroy_2d_buffer(cb_handle: u32) {
     // SAFETY: Safe for any valid handle (0 is ignored in C++).
     unsafe { rosetta_gfxstream_destroy_2d_buffer(cb_handle) };
 }
 
+#[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn present_scene(
     target_cb: u32,
     layers: &[RosettaComposeLayer],
@@ -176,6 +227,7 @@ pub fn present_scene(
     }
 }
 
+#[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn device_info() -> Option<GpuDeviceInfo> {
     let mut vendor: *const c_char = std::ptr::null();
     let mut renderer: *const c_char = std::ptr::null();

@@ -3,26 +3,22 @@ package com.github.rosetta.sys.display
 import android.graphics.SurfaceTexture
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.ParcelFileDescriptor
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.proto.display.BlendMode
-import com.github.rosetta.proto.display.ClientHello
-import com.github.rosetta.proto.display.ComposeLayer
-import com.github.rosetta.proto.display.ComposeMode
-import com.github.rosetta.proto.display.GuestMessage
-import com.github.rosetta.proto.display.HostMessage
-import com.github.rosetta.proto.display.PresentScene
-import com.github.rosetta.proto.display.ShmBufferCreate
-import com.github.rosetta.proto.display.ShmBufferDestroy
-import com.github.rosetta.proto.display.ShmBufferUpdate
+import java.io.DataInputStream
 import java.io.File
-import java.io.FileOutputStream
+import java.io.FileDescriptor
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,15 +26,23 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class DisplayHostSmokeTest {
     @Test
-    fun hardwareAttachDetachMemfdAndVsyncPresentRoundtrip() {
+    fun hardwareAttachDetachWaylandShmAndResumeRedrawRoundtrip() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val sockDir = File(context.cacheDir, "display-smoke-${System.nanoTime()}").apply {
-            mkdirs()
-        }
-        val connectedLatch = CountDownLatch(1)
+        val sockDir = File(context.cacheDir, "d-smoke-${System.nanoTime()}").apply { mkdirs() }
+        val readyLatch = CountDownLatch(1)
+        val mappedLatch = CountDownLatch(1)
+        val unmappedLatch = CountDownLatch(1)
+        val activeWindows = AtomicInteger(0)
+
         val callbacks = object : DisplayCallbacks {
-            override fun onConnected(connected: Boolean) {
-                if (connected) connectedLatch.countDown()
+            override fun onReady(ready: Boolean) {
+                if (ready) readyLatch.countDown()
+            }
+
+            override fun onActiveWindows(count: Int) {
+                activeWindows.set(count)
+                if (count > 0) mappedLatch.countDown()
+                if (count == 0 && mappedLatch.count == 0L) unmappedLatch.countDown()
             }
 
             override fun onClipboard(mimeType: String, data: ByteArray) = Unit
@@ -57,6 +61,7 @@ class DisplayHostSmokeTest {
         val session = NativeDisplaySession.open(sockDir.absolutePath, callbacks)
         val texture = SurfaceTexture(0)
         try {
+            assertTrue("WaylandServer onReady", readyLatch.await(5, TimeUnit.SECONDS))
             val gpu = session.gpuInfo()
             assertTrue("expected hardware GPU renderer, got '$gpu'", gpu.renderer.isNotEmpty())
             assertFalse(
@@ -79,135 +84,29 @@ class DisplayHostSmokeTest {
                 session.detachWindow()
             }
 
-            // Keep an attached Surface for control-plane + memfd + CompositorGl + VSYNC FrameDone.
+            // Attach a live Surface for Wayland wl_shm + xdg_toplevel + VSYNC presentation.
             texture.setDefaultBufferSize(640, 480)
-            val activeSurface = Surface(texture)
-            try {
-                val nativeWin = DisplayRole.nativeWindowFromSurface(activeSurface)
-                session.attachWindow(nativeWin, 640, 480, 60_000, 1.0f)
-            } finally {
-                activeSurface.release()
-            }
+            attachNewSurface(session, texture, 640, 480)
 
-            LocalSocket(LocalSocket.SOCKET_SEQPACKET).use { client ->
+            val waylandSock = File(File(sockDir, "s"), "wayland-0")
+            assertTrue("wayland-0 socket exists", waylandSock.exists())
+
+            LocalSocket(LocalSocket.SOCKET_STREAM).use { client ->
                 client.connect(
                     LocalSocketAddress(
-                        File(sockDir, "control").absolutePath,
+                        waylandSock.absolutePath,
                         LocalSocketAddress.Namespace.FILESYSTEM,
                     ),
                 )
                 client.soTimeout = 5_000
-                assertTrue("control onConnected", connectedLatch.await(5, TimeUnit.SECONDS))
-
-                // 1. Handshake
-                sendGuest(
-                    client,
-                    GuestMessage.newBuilder()
-                        .setHello(ClientHello.newBuilder().setProtocolVersion(1))
-                        .build(),
-                )
-                val helloMsg = recvHost(client)
-                assertEquals(HostMessage.PayloadCase.HELLO, helloMsg.payloadCase)
-                assertEquals(640, helloMsg.hello.width)
-                assertEquals(480, helloMsg.hello.height)
-
-                val visMsg = recvHost(client)
-                assertEquals(HostMessage.PayloadCase.VISIBILITY, visMsg.payloadCase)
-                assertTrue(visMsg.visibility.visible)
-
-                // 2. Host-allocated shared memfd 2D buffer (ARGB8888, 64x64)
-                val fourccArgb8888 =
-                    'A'.code or ('R'.code shl 8) or ('2'.code shl 16) or ('4'.code shl 24)
-                sendGuest(
-                    client,
-                    GuestMessage.newBuilder()
-                        .setShmCreate(
-                            ShmBufferCreate.newBuilder()
-                                .setBufferId(1)
-                                .setWidth(64)
-                                .setHeight(64)
-                                .setDrmFourcc(fourccArgb8888)
-                                .setStride(64 * 4)
-                                .setSize((64 * 64 * 4).toLong()),
-                        )
-                        .build(),
-                )
-                val createdMsg = recvHost(client)
-                assertEquals(HostMessage.PayloadCase.SHM_CREATED, createdMsg.payloadCase)
-                assertTrue(createdMsg.shmCreated.ok)
-                val cbHandle = createdMsg.shmCreated.cbHandle
-                assertTrue("valid ColorBuffer handle", cbHandle > 0)
-
-                val fds = client.ancillaryFileDescriptors
-                assertNotNull("expected SCM_RIGHTS memfd", fds)
-                assertEquals(1, fds!!.size)
-                FileOutputStream(fds[0]).use { out ->
-                    out.write(ByteArray(64 * 64 * 4) { 0x7f.toByte() })
-                }
-
-                // 3. Upload dirty rect and present 2-layer scene (solid background + 2D layer)
-                sendGuest(
-                    client,
-                    GuestMessage.newBuilder()
-                        .setShmUpdate(
-                            ShmBufferUpdate.newBuilder()
-                                .setBufferId(1)
-                                .setX(0)
-                                .setY(0)
-                                .setWidth(64)
-                                .setHeight(64)
-                                .setOffset(0)
-                                .setStride(64 * 4)
-                                .setDrmFourcc(fourccArgb8888),
-                        )
-                        .build(),
-                )
-                sendGuest(
-                    client,
-                    GuestMessage.newBuilder()
-                        .setPresent(
-                            PresentScene.newBuilder()
-                                .setFrameSeq(101)
-                                .addLayers(
-                                    ComposeLayer.newBuilder()
-                                        .setComposeMode(ComposeMode.COMPOSE_MODE_SOLID_COLOR)
-                                        .setDstRight(640)
-                                        .setDstBottom(480)
-                                        .setSrcRight(1.0f)
-                                        .setSrcBottom(1.0f)
-                                        .setBlendMode(BlendMode.BLEND_MODE_NONE)
-                                        .setAlpha(1.0f)
-                                        .setColorRgba(0x18181BFF),
-                                )
-                                .addLayers(
-                                    ComposeLayer.newBuilder()
-                                        .setCbHandle(cbHandle)
-                                        .setComposeMode(ComposeMode.COMPOSE_MODE_DEVICE)
-                                        .setDstLeft(32)
-                                        .setDstTop(32)
-                                        .setDstRight(96)
-                                        .setDstBottom(96)
-                                        .setSrcRight(64.0f)
-                                        .setSrcBottom(64.0f)
-                                        .setBlendMode(BlendMode.BLEND_MODE_PREMULTIPLIED)
-                                        .setAlpha(1.0f),
-                                ),
-                        )
-                        .build(),
-                )
-                val doneMsg = recvHost(client)
-                assertEquals(HostMessage.PayloadCase.FRAME_DONE, doneMsg.payloadCase)
-                assertEquals(101L, doneMsg.frameDone.frameSeq)
-                assertTrue("vsync timestamp > 0", doneMsg.frameDone.vsyncTimeNs > 0L)
-
-                // 4. Clean buffer destruction
-                sendGuest(
-                    client,
-                    GuestMessage.newBuilder()
-                        .setShmDestroy(ShmBufferDestroy.newBuilder().setBufferId(1))
-                        .build(),
-                )
+                runWaylandShmSmoke(client, sockDir, session, texture, mappedLatch)
             }
+
+            assertTrue(
+                "activeWindows drops to 0 after client disconnect",
+                unmappedLatch.await(5, TimeUnit.SECONDS),
+            )
+            assertEquals(0, activeWindows.get())
         } finally {
             session.detachWindow()
             session.shutdown()
@@ -217,15 +116,193 @@ class DisplayHostSmokeTest {
         }
     }
 
-    private fun sendGuest(socket: LocalSocket, msg: GuestMessage) {
-        val bytes = msg.toByteArray()
-        socket.outputStream.write(bytes)
+    private fun attachNewSurface(
+        session: NativeDisplaySession,
+        texture: SurfaceTexture,
+        width: Int,
+        height: Int,
+    ) {
+        val surface = Surface(texture)
+        try {
+            val nativeWin = DisplayRole.nativeWindowFromSurface(surface)
+            session.attachWindow(nativeWin, width, height, 60_000, 1.0f)
+        } finally {
+            surface.release()
+        }
     }
 
-    private fun recvHost(socket: LocalSocket): HostMessage {
-        val buf = ByteArray(64 * 1024)
-        val n = socket.inputStream.read(buf)
-        assertTrue("expected host packet, got $n", n > 0)
-        return HostMessage.parseFrom(buf.copyOf(n))
+    private fun runWaylandShmSmoke(
+        client: LocalSocket,
+        workDir: File,
+        session: NativeDisplaySession,
+        texture: SurfaceTexture,
+        mappedLatch: CountDownLatch,
+    ) {
+        val input = DataInputStream(client.inputStream)
+        val globals = mutableMapOf<String, Pair<Int, Int>>()
+
+        // 1. wl_display(1).get_registry(id=2) + wl_display(1).sync(cb=3)
+        sendMsg(client, objId = 1, opcode = 1, intArrayOf(2))
+        sendMsg(client, objId = 1, opcode = 0, intArrayOf(3))
+        drainUntilCallbackDone(input, callbackId = 3) { objId, opcode, payload ->
+            if (objId == 2 && opcode == 0) {
+                val name = payload.int
+                val iface = readWlString(payload)
+                val version = payload.int
+                globals[iface] = name to version
+            }
+        }
+
+        val compGlobal = requireNotNull(globals["wl_compositor"]) { "missing wl_compositor" }
+        val shmGlobal = requireNotNull(globals["wl_shm"]) { "missing wl_shm" }
+        val wmGlobal = requireNotNull(globals["xdg_wm_base"]) { "missing xdg_wm_base" }
+        assertTrue("expected wl_output global", globals.containsKey("wl_output"))
+
+        // 2. Bind wl_compositor(4), wl_shm(5), xdg_wm_base(6)
+        sendBind(client, 2, compGlobal.first, "wl_compositor", 4, 4)
+        sendBind(client, 2, shmGlobal.first, "wl_shm", 1, 5)
+        sendBind(client, 2, wmGlobal.first, "xdg_wm_base", 1, 6)
+
+        // 3. Create wl_surface(7) -> xdg_surface(8) -> xdg_toplevel(9) + initial empty commit
+        sendMsg(client, objId = 4, opcode = 0, intArrayOf(7))
+        sendMsg(client, objId = 6, opcode = 2, intArrayOf(8, 7))
+        sendMsg(client, objId = 8, opcode = 1, intArrayOf(9))
+        sendMsg(client, objId = 7, opcode = 6, intArrayOf())
+        sendMsg(client, objId = 1, opcode = 0, intArrayOf(10))
+
+        var configureSerial = -1
+        drainUntilCallbackDone(input, callbackId = 10) { objId, opcode, payload ->
+            if (objId == 8 && opcode == 0) {
+                configureSerial = payload.int
+            }
+        }
+        assertTrue("received xdg_surface.configure", configureSerial >= 0)
+        // xdg_surface(8).ack_configure(serial)
+        sendMsg(client, objId = 8, opcode = 4, intArrayOf(configureSerial))
+
+        // 4. Create 64x64 XRGB8888 wl_shm_pool(11) + wl_buffer(12) + attach/damage/frame/commit
+        val width = 64
+        val height = 64
+        val stride = width * 4
+        val poolSize = stride * height
+        val shmFile = File(workDir, "shm-smoke.bin")
+        RandomAccessFile(shmFile, "rw").use { raf ->
+            raf.write(ByteArray(poolSize) { 0x60.toByte() })
+        }
+        val pfd = ParcelFileDescriptor.open(shmFile, ParcelFileDescriptor.MODE_READ_WRITE)
+        try {
+            sendMsgWithFd(
+                client,
+                objId = 5,
+                opcode = 0,
+                args = intArrayOf(11, poolSize),
+                fd = pfd.fileDescriptor,
+            )
+        } finally {
+            pfd.close()
+        }
+        // wl_shm_pool(11).create_buffer(id=12, off=0, w=64, h=64, stride=256, fmt=XRGB8888(1))
+        sendMsg(client, objId = 11, opcode = 0, intArrayOf(12, 0, width, height, stride, 1))
+        // wl_surface(7).attach(12, 0, 0) + damage_buffer(0, 0, 64, 64) + frame(13) + commit
+        sendMsg(client, objId = 7, opcode = 1, intArrayOf(12, 0, 0))
+        sendMsg(client, objId = 7, opcode = 9, intArrayOf(0, 0, width, height))
+        sendMsg(client, objId = 7, opcode = 3, intArrayOf(13))
+        sendMsg(client, objId = 7, opcode = 6, intArrayOf())
+
+        var bufferReleased = false
+        drainUntilCallbackDone(input, callbackId = 13) { objId, opcode, _ ->
+            if (objId == 12 && opcode == 0) {
+                bufferReleased = true
+            }
+        }
+        assertTrue("2D wl_shm wl_buffer.release received", bufferReleased)
+        assertTrue("activeWindows incremented to 1", mappedLatch.await(5, TimeUnit.SECONDS))
+
+        // 5. Simulate background detach -> resume re-attach and verify frame callback still completes
+        session.detachWindow()
+        attachNewSurface(session, texture, 640, 480)
+        sendMsg(client, objId = 7, opcode = 3, intArrayOf(14))
+        sendMsg(client, objId = 7, opcode = 6, intArrayOf())
+        drainUntilCallbackDone(input, callbackId = 14) { _, _, _ -> }
+    }
+
+    private fun sendBind(
+        socket: LocalSocket,
+        registryId: Int,
+        name: Int,
+        iface: String,
+        ver: Int,
+        newId: Int,
+    ) {
+        val strBytes = iface.toByteArray(StandardCharsets.UTF_8)
+        val lenWithNul = strBytes.size + 1
+        val padded = (lenWithNul + 3) and 3.inv()
+        val msgSize = 8 + 4 + 4 + padded + 4 + 4
+        val buf = ByteBuffer.allocate(msgSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(registryId)
+        buf.putInt((msgSize shl 16) or 0)
+        buf.putInt(name)
+        buf.putInt(lenWithNul)
+        buf.put(strBytes)
+        buf.put(0)
+        repeat(padded - lenWithNul) { buf.put(0) }
+        buf.putInt(ver)
+        buf.putInt(newId)
+        socket.outputStream.write(buf.array())
+    }
+
+    private fun sendMsg(socket: LocalSocket, objId: Int, opcode: Int, args: IntArray) {
+        val msgSize = 8 + args.size * 4
+        val buf = ByteBuffer.allocate(msgSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(objId)
+        buf.putInt((msgSize shl 16) or (opcode and 0xffff))
+        for (a in args) buf.putInt(a)
+        socket.outputStream.write(buf.array())
+    }
+
+    private fun sendMsgWithFd(
+        socket: LocalSocket,
+        objId: Int,
+        opcode: Int,
+        args: IntArray,
+        fd: FileDescriptor,
+    ) {
+        socket.setFileDescriptorsForSend(arrayOf(fd))
+        sendMsg(socket, objId, opcode, args)
+        socket.setFileDescriptorsForSend(null)
+    }
+
+    private fun drainUntilCallbackDone(
+        input: DataInputStream,
+        callbackId: Int,
+        onEvent: (objId: Int, opcode: Int, payload: ByteBuffer) -> Unit,
+    ) {
+        val header = ByteArray(8)
+        while (true) {
+            input.readFully(header)
+            val hdr = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val objId = hdr.int
+            val sizeAndOp = hdr.int
+            val opcode = sizeAndOp and 0xffff
+            val size = sizeAndOp ushr 16
+            val payloadBytes = ByteArray((size - 8).coerceAtLeast(0))
+            if (payloadBytes.isNotEmpty()) {
+                input.readFully(payloadBytes)
+            }
+            val payload = ByteBuffer.wrap(payloadBytes).order(ByteOrder.LITTLE_ENDIAN)
+            if (objId == callbackId && opcode == 0) {
+                return
+            }
+            onEvent(objId, opcode, payload)
+        }
+    }
+
+    private fun readWlString(buf: ByteBuffer): String {
+        val len = buf.int
+        val padded = (len + 3) and 3.inv()
+        val bytes = ByteArray(padded)
+        buf.get(bytes)
+        val textLen = (len - 1).coerceAtLeast(0)
+        return String(bytes, 0, textLen, StandardCharsets.UTF_8)
     }
 }

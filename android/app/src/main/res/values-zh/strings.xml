@@ -19,7 +19,8 @@
     <string name="action_copy_details">复制详情</string>
     <string name="details_copied">已复制详情</string>
     <string name="download_failed">未能保存 %1$s</string>
-    <string name="display_connecting">正在连接 Wayland 桌面…</string>
+    <string name="display_connecting">正在连接 Wayland 显示…</string>
+    <string name="display_idle_hint">Wayland 显示已就绪，请在容器内启动 Wayland 应用或桌面。</string>
     <string name="display_unavailable">显示会话不可用</string>
     <string name="display_back">返回</string>
     <string name="display_controls_cd">显示控制悬浮球</string>
@@ -62,8 +63,6 @@
     <string name="display_shortcut_close_tab">关标签</string>
     <string name="display_shortcut_switch_win">切窗口</string>
     <string name="display_shortcut_close_win">关窗口</string>
-    <string name="display_shortcut_terminal">终端</string>
-    <string name="display_shortcut_launcher">启动器</string>
     <string name="display_shortcut_overview">Super</string>
     <string name="display_sheet_title">显示与操控</string>
     <string name="display_section_display">画面与显示</string>

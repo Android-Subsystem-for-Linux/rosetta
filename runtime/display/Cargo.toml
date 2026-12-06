@@ -13,27 +13,31 @@ crate-type = ["cdylib", "rlib"]
 default = ["android-display"]
 android-display = [
     "dep:android_logger",
-    "dep:libc",
-    "dep:log",
     "dep:magma-gpu",
     "dep:ndk-sys",
-    "dep:rustix",
-    "dep:thiserror",
     "dep:uniffi",
 ]
 
 [dependencies]
-prost = "=0.14.6"
+log = "0.4"
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+calloop = { version = "0.14", default-features = false }
+kbvm = "0.2"
+libc = "0.2"
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "time"] }
+wayland-protocols = { version = "0.32", features = ["server", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
+wayland-server = "0.31"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false, optional = true }
-libc = { version = "0.2", optional = true }
-log = { version = "0.4", optional = true }
 magma-gpu = { version = "=0.1.85", optional = true }
 ndk-sys = { version = "0.6", optional = true }
-rustix = { version = "1", features = ["event", "fs", "mm", "net"], optional = true }
-thiserror = { version = "2", optional = true }
 uniffi = { version = "=0.32.2", default-features = false, optional = true }
 
-[build-dependencies]
-prost-build = "=0.14.6"
+[target.'cfg(unix)'.dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "server", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client", "server"] }

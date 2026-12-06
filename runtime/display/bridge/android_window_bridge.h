@@ -55,8 +55,8 @@ int32_t rosetta_gfxstream_attach_window(void* native_window, int32_t width, int3
  */
 int32_t rosetta_gfxstream_detach_window(void);
 
-/* Returns 1 if the host gfxstream GL/VK backend supports the given DRM fourcc, 0 otherwise. */
-int32_t rosetta_gfxstream_is_format_supported(uint32_t drm_fourcc);
+/* Increments gfxstream's reference count on an existing ColorBuffer handle. Returns 0 on success. */
+int32_t rosetta_gfxstream_open_color_buffer(uint32_t cb_handle);
 
 /* Allocates a host ColorBuffer for 2D shm upload or offscreen composition target. Returns 0 on
  * error. */

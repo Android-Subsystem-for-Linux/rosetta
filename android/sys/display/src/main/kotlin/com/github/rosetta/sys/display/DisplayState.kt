@@ -5,7 +5,8 @@ import kotlinx.parcelize.Parcelize
 
 @Parcelize
 data class DisplayState(
-    val connected: Boolean = false,
+    val ready: Boolean = false,
+    val activeWindows: Int = 0,
     val surfaceAttached: Boolean = false,
     val width: Int = 0,
     val height: Int = 0,

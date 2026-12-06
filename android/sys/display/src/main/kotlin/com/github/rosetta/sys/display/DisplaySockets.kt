@@ -6,8 +6,8 @@ import java.security.MessageDigest
 
 /**
  * Deterministic short host socket directory for a container's display session.
- * Matches `core/pkg/engine/runtime.go`: `<filesDir>/display/<sha256(containerId)[0..24]>`
- * so `<dir>/{gpu,control,input}` always stays well below Linux's 108-byte `sun_path` limit.
+ * Matches `runtime/sentry/pkg/engine/runtime.go`: `<filesDir>/d/<sha256(containerId)[0..16]>`
+ * so `<dir>/gpu` and `<dir>/s/wayland-0` stay well below Linux's 108-byte `sun_path` limit.
  */
 object DisplaySockets {
     @JvmStatic
@@ -16,14 +16,14 @@ object DisplaySockets {
         val digest = MessageDigest.getInstance(
             "SHA-256",
         ).digest(containerId.toByteArray(Charsets.UTF_8))
-        val shortHash = buildString(24) {
-            for (i in 0 until 12) {
+        val shortHash = buildString(16) {
+            for (i in 0 until 8) {
                 val value = digest[i].toInt() and 0xff
                 append(HEX[value ushr 4])
                 append(HEX[value and 0x0f])
             }
         }
-        return File(context.filesDir, "display/$shortHash")
+        return File(context.filesDir, "d/$shortHash")
     }
 
     @JvmStatic

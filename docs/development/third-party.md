@@ -27,12 +27,6 @@ Maven（`android/gradle/libs.versions.toml`）、Go（`go.work`、`runtime/sentr
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（静态链接进宿主音频库） |
 | `@quickjs_ng` | `v0.18.0` | `host/devtools` 的 QuickJS-NG 运行时；同源编译宿主 `qjsc` 字节码编译器与目标 `libqjs.a`，保证字节码版本一致 |
 | `@nghttp2` | 见 `MODULE.bazel` | `host/devtools` 的 HTTP/2 帧引擎（`devtools:h2`） |
-| `@expat` | `2.7.1` | 宿主 `wayland-scanner` 的 XML 解析库（无外置依赖） |
-| `@libxml2` | `2.13.8` | 合成器 `labwc` 配置解析（纯 Bazel 静态编译，禁用 ICU/LZMA/HTTP/FTP） |
-| `@wayland` | `1.26.0` | 同源编译宿主 `wayland-scanner` 工具与客体静态 `libwayland-server` / `libwayland-client` |
-| `@wayland_protocols` | `1.50` | 标准 Wayland 协议 XML 定义（供 `wlroots` 与 `labwc` 代码生成） |
-| `@wlroots` | `0.19.3` | 合成器基础库（纯 Bazel 静态编译，禁用 DRM/KMS、libinput、libseat、X11、XWayland、Vulkan/GLES 渲染器，复用仓库唯一 `@libdrm`） |
-| `@labwc` | `0.9.8` | 自交付 Wayland 合成器 `/mnt/asl/graphics/bin/asl-compositor`（仓外补丁 `bazel/overlays/labwc_compositor_backend.patch`，静态链接 Rust `asl-compositor-backend`） |
 | `@tini` | 见 `MODULE.bazel` | `krallin/tini` 官方静态 ARM64 发布二进制，经 SHA-256 校验打包为 `assets/mnt/docker/docker-init` |
 
 Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)。`Cargo.lock` 固定 Rust 包和 `oboe-sys` 的提交，`oboe-sys` 的 gitlink 固定 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。

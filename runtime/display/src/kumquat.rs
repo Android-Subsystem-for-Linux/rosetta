@@ -13,6 +13,7 @@ use magma_gpu::util::{
 };
 
 use crate::bridge::{self, GpuDeviceInfo};
+use crate::gpu_registry::GpuRegistry;
 use crate::kumquat_client::ClientConnection;
 use crate::stream_renderer::{GfxstreamRenderer, StreamFence};
 
@@ -33,6 +34,7 @@ struct FenceTable {
 
 pub(crate) struct GpuState {
     pub(crate) renderer: GfxstreamRenderer,
+    pub(crate) registry: Arc<GpuRegistry>,
     fences: Arc<FenceTable>,
     next_id: u32,
     pub(crate) resources: BTreeMap<u32, TrackedResource>,
@@ -46,7 +48,7 @@ pub struct KumquatServer {
 }
 
 impl KumquatServer {
-    pub fn start(socket_path: PathBuf) -> Result<Self, String> {
+    pub fn start(socket_path: PathBuf, registry: Arc<GpuRegistry>) -> Result<Self, String> {
         let shutdown_event =
             Event::new().map_err(|e| format!("create kumquat shutdown eventfd: {e}"))?;
         let loop_shutdown = shutdown_event
@@ -58,15 +60,17 @@ impl KumquatServer {
 
         let thread = thread::Builder::new()
             .name("rosetta-kumquat".into())
-            .spawn(move || match init_kumquat(&thread_path, loop_shutdown) {
-                Ok((mut runner, info)) => {
-                    let _ = ready_tx.send(Ok(info));
-                    runner.serve();
-                }
-                Err(err) => {
-                    let _ = ready_tx.send(Err(err));
-                }
-            })
+            .spawn(
+                move || match init_kumquat(&thread_path, loop_shutdown, registry) {
+                    Ok((mut runner, info)) => {
+                        let _ = ready_tx.send(Ok(info));
+                        runner.serve();
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                    }
+                },
+            )
             .map_err(|e| format!("spawn kumquat thread: {e}"))?;
 
         let gpu_info = ready_rx
@@ -112,6 +116,7 @@ struct KumquatRunner {
 fn init_kumquat(
     socket_path: &PathBuf,
     shutdown_event: Event,
+    registry: Arc<GpuRegistry>,
 ) -> Result<(KumquatRunner, GpuDeviceInfo), String> {
     // Select the hardware EGL/GLES driver inside libgfxstream_backend.so (upstream defaults
     // to SwiftShader when ANDROID_EMU_RENDERER is unset) and disable desktop GL Core Profile
@@ -123,7 +128,7 @@ fn init_kumquat(
     }
 
     let _ = std::fs::remove_file(socket_path);
-    let gpu = GpuState::new()?;
+    let gpu = GpuState::new(registry)?;
     let info = bridge::device_info().unwrap_or(GpuDeviceInfo {
         vendor: String::new(),
         renderer: String::new(),
@@ -255,7 +260,7 @@ fn drop_fence_cookie(ptr: *mut c_void) {
 }
 
 impl GpuState {
-    fn new() -> Result<Self, String> {
+    fn new(registry: Arc<GpuRegistry>) -> Result<Self, String> {
         let fences = Arc::new(FenceTable {
             pending: Mutex::new(BTreeMap::new()),
         });
@@ -263,6 +268,7 @@ impl GpuState {
         let renderer = GfxstreamRenderer::init(cookie, on_gfxstream_fence, drop_fence_cookie)?;
         Ok(Self {
             renderer,
+            registry,
             fences,
             next_id: KUMQUAT_ID_BASE,
             resources: BTreeMap::new(),
@@ -286,6 +292,14 @@ impl GpuState {
             .insert(fence_id, signaler);
     }
 
+    pub(crate) fn remove_pending_fence(&self, fence_id: u64) {
+        self.fences
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&fence_id);
+    }
+
     pub(crate) fn detach_and_maybe_unref(
         &mut self,
         ctx_id: u32,
@@ -297,6 +311,7 @@ impl GpuState {
         };
         res.attached_contexts.remove(&ctx_id);
         if res.attached_contexts.is_empty() {
+            self.registry.remove_handle(resource_id);
             self.renderer.detach_backing(resource_id);
             self.renderer.unref_resource(resource_id);
         } else {
@@ -305,7 +320,7 @@ impl GpuState {
         Ok(())
     }
 
-    fn cleanup_contexts(&mut self, contexts: &BTreeSet<u32>) {
+    pub(crate) fn cleanup_contexts(&mut self, contexts: &BTreeSet<u32>) {
         for &ctx_id in contexts {
             let attached_ids: Vec<u32> = self
                 .resources

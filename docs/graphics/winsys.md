@@ -1,53 +1,66 @@
 # winsys 的 Linux 纯 Wayland 窗口接入
 
-winsys 让 Linux Wayland 程序通过原版只读 `3rdparty/gfxstream` 渲染。桌面 OpenGL（EGL Core GL）使用带多段着色器修复的 `3rdparty/mobileglues`（`rosetta` 分支），原生 EGL/GLES 程序直接使用同一个 Wayland EGL 平台层与 gfxstream GLES 客户端。历史 X11/GLX、DRI3 与 XImage 读回路径已全部移除，产品统一走纯 Wayland 零拷贝路径；硬件 Vulkan 尚未接入，现行仅开放硬件 GLES 与桌面 OpenGL。
+**宿主 `DisplayRole` 在 Android 进程内直接提供标准 Wayland Server（`/mnt/asl/display/sock/wayland-0`）与 API 26–37 单一硬件合成管线；客体仅交付标准 `libEGL`/`libGLESv2`/`libgbm`/`libGL` 图形运行库，不再打包自交付合成器或私有控制协议。** 容器开启 `dev.rosetta.display=true` 后，单一 Wayland 2D/3D 应用、容器内直接安装的未修改第三方 Wayland 合成器/桌面（如 `labwc`、`weston`、`sway`、`kwin_wayland`、`mutter`）以及标准 `Xwayland` 均可通过标准 Wayland 与 DMA-BUF 路径开箱运行。硬件 Vulkan 尚未接入，现行开放硬件 GLES 与桌面 OpenGL（MobileGlues）。
+
+```mermaid
+flowchart LR
+    subgraph Guest["Linux ARM64 容器"]
+        App["单 Wayland 应用 / 第三方桌面（labwc 等）/ Xwayland"]
+        EGL["libasl-egl.so + libasl-gbm.so<br/>libasl-gles.so + libmobileglues.so"]
+        GfxG["只读 gfxstream 客体库"]
+        App --> EGL --> GfxG
+    end
+    subgraph Sentry["gVisor Sentry（runtime/sentry）"]
+        VirtGPU["/dev/dri/renderD128<br/>virtgpu GEM / sync_file"]
+        SCM["decorfs SCMSender<br/>dmabuf / sync_file / tmpfs memfd / pipe"]
+        GfxG --> VirtGPU
+        App -->|"AF_UNIX / SCM_RIGHTS"| SCM
+    end
+    subgraph Host["Android DisplayRole（runtime/display）"]
+        WL["纯 Rust 标准 Wayland Server<br/>wayland-0 · calloop 异步 fence"]
+        KQ["KumquatServer<br/>(st_dev, st_ino) → cb_handle"]
+        Comp["VsyncPresenter（API 26 AChoreographer）<br/>CompositorGl 单 Pass / 全屏直出 post()"]
+        VirtGPU --> KQ
+        SCM --> WL
+        WL --> KQ
+        WL --> Comp
+    end
+    Comp --> Surface["ANativeWindow / DisplayActivity"]
+```
+
+## 架构分层与职责
 
 | 职责 | 实现 |
 | --- | --- |
-| Wayland EGL 平台与零拷贝呈现 | 单一 Rust 库 `guest/graphics/egl`（`libasl-egl.so`）实现 `EGL_KHR_platform_wayland` / `EGL_EXT_platform_wayland`，将 `wl_display` 映射到原版 gfxstream 的 `libEGL_emulation.so` / `libGLESv2_emulation.so`，同时直接管理 `wl_egl_window`（`WL_EGL_WINDOW_VERSION == 3`）、`VirtioGpuResource` 分配、最多三槽位轮转与尺寸变化，经标准 `zwp_linux_dmabuf_v1`（`create_params` / `add` / `create_immed`）导出 PRIME dma-buf 并经 `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` 挂接渲染 fence，动态加载应用的 `libwayland-client.so.0` 并建立独立 `wl_event_queue`，零整屏读回、零 CPU 像素拷贝。[EGL 平台层](../../guest/graphics/egl/src/display.rs) · [平台路由](../../guest/graphics/egl/src/platform.rs) · [Rust 资源管理](../../guest/graphics/egl/src/native.rs) · [Wayland 零拷贝呈现](../../guest/graphics/egl/src/wayland.rs) · [CXX 接口](../../guest/graphics/egl/src/bridge.rs) · [构造适配](../../guest/graphics/egl/include/window.hpp) |
-| GL 语义与传输 | MobileGlues 来自子模块 `3rdparty/mobileglues`（组织 fork 的 `rosetta` 分支，上游基线 `e341beb8` / `2.0.1`），多段源码转译合并后按一个字符串提交给 GLES。`3rdparty/gfxstream` 保持原版只读（`ea1439df`），负责 GLES 编码、传输与 capset 选择。Vulkan 头文件复用 `@gfxstream//third_party/vulkan:gfxstream_vulkan_headers`。[客体图形构建](../../guest/graphics/BUILD.bazel) |
-| 零客体 GLES 自交付合成器 | `guest/graphics/wlroots/`（Rust `staticlib` `asl-compositor-backend`）经 `bindgen` 直接对接纯 Bazel 编译的 `wlroots 0.19.3` 与 `wayland 1.26.0`，经 `prost-build` + 唯一预编译 `protoc` 生成 Protobuf 编解码，静态链接进仓外微补丁后的 `labwc 0.9.8`（禁用 XWayland、libsfdo、librsvg、DRM/KMS、libinput、libseat 与 Vulkan 渲染器，无 `LD_PRELOAD`、无 `dlsym(RTLD_NEXT)`，无客体 GLES 依赖），产出独立可执行文件 `/mnt/asl/graphics/bin/asl-compositor`（`PT_INTERP=/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1`、`DT_RPATH=$ORIGIN/../lib/compositor:/mnt/asl/sysroot/lib`，运行时依赖闭包自含于 `/mnt/asl/graphics/lib/compositor/`），可在 Ubuntu、Debian、Arch、Fedora、Alpine musl 等任意 ARM64 镜像直接启动，无需容器预装 `labwc`。2D `wl_shm` 表面经宿主共享 `memfd` 仅上传脏矩形，3D 表面经标准 `wlr_linux_dmabuf_v1` 接收客户端 PRIME dma-buf，通过 `/dev/dri/renderD128`（`PRIME_FD_TO_HANDLE` + `VIRTGPU_RESOURCE_INFO` + `GEM_CLOSE`）解析 `cb_handle` 并在 `poll(POLLIN)` 等待客户端写 fence 后通过 Protobuf `PresentScene` 交宿主 `DisplayRole` 单 Pass 硬件合成；并在 `wlr_seat` 内直接桥接双向 `wl_data_device` 剪贴板、原生 `zwp_text_input_v3` 中/英/Emoji 输入法与指针锁定状态。 |
-| 宿主显示与输入服务 | `:sys:display` 在独立 Worker（`display:<containerId>`）内运行原版 `magma-gpu` Kumquat 服务、控制面 `memfd` 合成池、`AChoreographer` VSYNC 与非阻塞 `input_event` 通道，并支持无闪切动态 `updateScale`、宿主 GPU 1.0×–4.0× 视口放大平移（`DisplayViewport` 裁剪投影与静态帧 VSYNC 重绘），以及 `LinuxInputCodec`、`DisplayInputBridge`（默认远控级触控板模式：dp 归一化防抖、亚像素累加、速度加速度曲线、单指轻点左键、长按/双指轻点右键、双击按住拖拽、双指滚动与捏合放大/平移、三指轻点开关软键盘、单手视口缩放、高分辨率虚拟滚轮、拖拽锁与触控可视化事件；另提供触屏直点与 10 点原生多点模式、实体鼠标悬停与 `requestPointerCapture` 相对锁定、实体键盘优先直传 `scanCode`、粘滞修饰键与软键盘 ASCII 组合键自动释放及失焦全释放）、`DisplayInputConnection` 与 `DisplayClipboardSync`。`ShmPool` 将 BGRA 2D 表面统一转为核心 GLES3 `RGBA8`（并为 `XRGB`/`XBGR` 填充不透明 Alpha），规避上游 `EmulationGl::isFormatSupported` 对 `B8G8R8A8_UNORM` 盲目返回 `true` 导致 `glTexImage2D(..., GL_BGRA8_EXT)` 在 Android GLES 3.2 失败的问题。容器声明 `dev.rosetta.display=true` 标签后自动挂载 `/mnt/asl/display/sock/{gpu,control,input}` 与 `/mnt/asl/graphics/`。 |
-| 原生显示页与 Arcane 入口 | `android/app` 基于 Jetpack Compose 与共用 [RosettaTheme](../../android/app/src/main/java/com/github/rosetta/app/RosettaTheme.kt) 提供全屏实色零模糊的 [DisplayActivity](../../android/app/src/main/java/com/github/rosetta/app/DisplayActivity.kt) 与移动端远控操作体系（[DisplayScreen](../../android/app/src/main/java/com/github/rosetta/app/DisplayScreen.kt) 通过 `AndroidView` 直接创建并托管 `SurfaceView`，通过 [DisplayImeInput](../../android/app/src/main/java/com/github/rosetta/app/DisplayImeInput.kt) 基于 `PlatformTextInputModifierNode` 托管 `DisplayInputConnection`，无自定义原生 `View`）：[DisplayFloatingHandle](../../android/app/src/main/java/com/github/rosetta/app/DisplayFloatingHandle.kt)（2D 边缘磁吸与闲置自动贴边半隐藏悬浮球）、[DisplayControlHub](../../android/app/src/main/java/com/github/rosetta/app/DisplayControlHub.kt)（拇指可达底置远控中心：实时状态栏、三段操控模式切换与 4×2 图标快捷宫格）、[DisplayVirtualMousePod](../../android/app/src/main/java/com/github/rosetta/app/DisplayVirtualMousePod.kt)（可自由拖动的悬浮左/中/右键、拖拽锁与单指垂直滚轮滑条）、[DisplayExtraKeysBar](../../android/app/src/main/java/com/github/rosetta/app/DisplayExtraKeysBar.kt)（紧贴软键盘且支持展开 Fn/组合键行的扩展键栏）、[DisplayShortcutsSheet](../../android/app/src/main/java/com/github/rosetta/app/DisplayShortcutsSheet.kt)（无需弹起输入法的独立 PC 组合键/十字方向键/F1–F12 面板）、[DisplaySettingsSheet](../../android/app/src/main/java/com/github/rosetta/app/DisplaySettingsSheet.kt)（分组式 DPI/方向/缩放/灵敏度滑块/开关与手势速查）、[DisplayGestureFeedbackLayer](../../android/app/src/main/java/com/github/rosetta/app/DisplayGestureFeedbackLayer.kt)（长按右键蓄力环、点击波纹、拖拽锁定与缩放微指示条）及 [DisplayPreferences](../../android/app/src/main/java/com/github/rosetta/app/DisplayPreferences.kt) 持久化。通过 [DisplaySessionClient](../../android/app/src/main/java/com/github/rosetta/app/DisplaySessionClient.kt) 使用 `Context.BIND_IMPORTANT` 保大核调度、跨实例单调 `surfaceGeneration` 同步附着/解绑，配合完整 `configChanges` 防外设插拔重建 `SurfaceView`、二次返回防误触退出与 `MainActivity.suppressRestoreCapture` 消除返回 Arcane 闪烁；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示创建/编辑页 Display/Audio 标签开关、容器列表快捷入口及详情页实时状态卡片，经 `DashboardBridge`（`openDisplay` / `getDisplayState` / `listDisplays`）直连 `DisplayRole`。 |
+| 宿主标准 Wayland Server 与硬件合成 | `runtime/display/`（纯 Rust `wayland-server` + `wayland-protocols*` + `calloop` + `kbvm`，无宿主 C `libwayland`）在按容器派生的 `DisplayRole` Worker（`display:<containerId>`）内直接监听 `<filesDir>/d/<hex16>/s/wayland-0` 并运行原版 `magma-gpu` Kumquat 服务（`<filesDir>/d/<hex16>/gpu`）。实现 `wl_compositor`（v6）、`wl_subcompositor`、`wl_shm`（`ShmPool` 脏矩形 BGRA→RGBA8 上传）、`wl_output`（`ASL-1`）、`wp_viewporter`、`wp_fractional_scale_v1`、`wp_presentation`、`zwp_linux_dmabuf_v1`（v4，按宿主 `memfd` `(st_dev, st_ino)` O(1) 反查 `cb_handle`）、`zwp_linux_explicit_synchronization_v1`、`xdg_wm_base`（最大化/浮动/弹窗栈）、`zwlr_layer_shell_v1`、`zxdg_decoration_manager_v1`、`wl_seat`（指针/键盘 XKB `F_SEAL_FUTURE_WRITE` `memfd`/10 点触控）、`zwp_relative_pointer_v1`、`zwp_pointer_constraints_v1`、`zwp_text_input_manager_v3` 与 `wl_data_device_manager`/`zwlr_data_control_manager_v1` 双向剪贴板。3D 帧在 `calloop` 事件循环内异步等待写 fence 就绪后再提交给 API 26 `ALooper` + `AChoreographer` `VsyncPresenter`，全屏不透明单层自动直出 `fb->post()`，多层与视口缩放走 `CompositorGl` 单 Pass 合成。 |
+| 跨边界 `SCM_RIGHTS` 与 `virtgpu` | `runtime/sentry/pkg/sentry/fsimpl/decorfs/scm_sender.go` 通过 `3rdparty/gvisor` 通用 `transport.HostRightsExporter` / `RightsPreparer` 钩子导出四类客体 FD：`virtgpu` `dmabufFD`（底层宿主 `gemBacking` `memfd` + 关联的 `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` 写 `hostFence`）、`syncFileFD`（底层宿主 `eventfd`/`sync_file`）、`tmpfs` 常规文件/客体 `memfd`（经 `tmpfs.PrepareHostMemFD` 惰性提升为宿主 `memfd`，`wl_shm` 零 UDS 拷贝直读）以及客体虚拟 pipe（通过有界后台桥接为真实宿主 pipe 供剪贴板使用）。`runtime/sentry/pkg/sentry/extensions/virtgpu/` 为无显式 `CONTEXT_INIT` 的 `PRIME_FD_TO_HANDLE` / `RESOURCE_CREATE` 调用方惰性创建唯一隐式 Kumquat 上下文并按 `handleEntry.refCount` 管理句柄生命周期，使嵌套合成器跨进程导入与释放客户端 DMA-BUF 零泄漏。 |
+| 客体 `libglvnd` 风格 EGL / GBM / GLES / GL 栈 | 客体图形包 `/mnt/asl/graphics/lib/` 通过隐藏 `.metadata` 物化标准 SONAME 符号链接：`libEGL.so{,.1}` → `winsys/libasl-egl.so`、`libGLESv2.so{,.2}` → `winsys/libasl-gles.so`、`libGLESv1_CM.so{,.1}` → `winsys/libGLESv1_CM_emulation.so`、`libgbm.so{,.1}` → `winsys/libasl-gbm.so`、`libGL.so{,.1}` 与 `libOpenGL.so{,.0}` → `libmobileglues.so`。`libasl-egl.so`（`guest/graphics/egl`）完整实现 `EGL_KHR/EXT_platform_wayland`、`EGL_EXT_platform_device`、`EGL_MESA_platform_gbm`、`EGL_MESA_platform_surfaceless`、`EGL_EXT_device_*`、`EGL_EXT_image_dma_buf_import{,_modifiers}`（经 `EmulatedAHardwareBuffer` 导入第三方客户端 DMA-BUF 供嵌套合成器纹理采样，无修改只读 `3rdparty/gfxstream`），并按 `eglBindAPI` 将桌面 `EGL_OPENGL_API` 上下文按需路由到 `libmobileglues.so` 导出的 `mg_egl_dispatch()`（`-DMG_NO_PUBLIC_EGL` 隐藏公开 `egl*` 符号杜绝符号冲突与递归）。`libasl-gbm.so`（`guest/graphics/gbm`）提供基于 `/dev/dri/renderD128` virtio-gpu ioctl 的标准 GBM ABI；`libasl-gles.so`（`guest/graphics/gles`）包装 `libGLESv2_emulation.so`，配合 `libasl-egl.so` 的 GLES 2.0 → 3.0+ 上下文提升声明 `GL_EXT_unpack_subimage`，使 `wlroots`/`weston`/`Xwayland` 直接启用硬件 GLES2 渲染；`3rdparty/mobileglues` 同步补齐 `RTLD_LOCAL` `glXGetProcAddress`、`glActiveTextureARB` 与无 GLX 查询入口以兼容 `libepoxy` 和 `Xwayland` glamor。 |
+| Android 侧输入与原生显示页 | `:sys:display` 提供 `DisplayRole`、`DisplayInputBridge`（触控板/直触/10 点多点/实体键鼠/`requestPointerCapture` 相对锁定）、`DisplayInputConnection`（中/英/Emoji 预编辑与提交）与 `DisplayClipboardSync`，通过 UniFFI 直接喂给宿主 `wl_seat` / `zwp_text_input_v3` / `wl_data_device`。`android/app` 提供 Jetpack Compose 全屏实色 [DisplayActivity](../../android/app/src/main/java/com/github/rosetta/app/DisplayActivity.kt) 与远控套件（悬浮球、底置远控中心、虚拟鼠标垫、扩展键栏、快捷组合键面板、设置页、手势反馈与 `DisplayViewport` 1.0×–4.0× 宿主 GPU 缩放平移）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示 Display/Audio 开关、列表入口与详情页实时状态卡片（就绪状态与活跃窗口数）。 |
 
-## 原生 Wayland 桌面会话（跨发行版 ARM64 容器）
+## 容器接入与三种运行形态
 
-任何 ARM64 Linux 容器镜像（Ubuntu、Debian、Fedora、Arch、Alpine musl 等）均可直接启动原生 Wayland 桌面，无需在容器内安装 `labwc` 或在框架内硬编码镜像清单：
+容器声明 `--label dev.rosetta.display=true`（可同时配 `--label dev.rosetta.audio=true`）启动后，引擎自动：
 
-```dockerfile
-FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    dbus-x11 waybar swaybg fuzzel foot thunar mako-notifier \
-    adwaita-icon-theme librsvg2-common fonts-noto-cjk fonts-noto-color-emoji \
-    libasound2-plugins pulseaudio-utils glmark2-wayland glmark2-es2-wayland wl-clipboard
-CMD ["/mnt/asl/graphics/bin/asl-desktop-session"]
-```
+- 在宿主创建 `<filesDir>/d/<hex16>`（`gpu` 供 Sentry `virtgpu` 连接，`s/` 只读 bind 至 `/mnt/asl/display/sock` 并由 `DisplayRole` 暴露 `wayland-0`）；
+- 在 `/mnt/asl/display/runtime` 挂载容器用户可写的 `tmpfs`（`mode=0700`）；
+- 为初始进程与 `docker exec` 自动注入默认环境变量（显式覆盖优先）：`WAYLAND_DISPLAY=/mnt/asl/display/sock/wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/display/runtime`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/graphics/lib/winsys`、`MG_DIR_PATH=/mnt/asl/graphics/share/winsys` 及 `LD_LIBRARY_PATH` 追加 `/mnt/asl/graphics/lib`；
+- 启用虚拟 DRM 渲染节点 `/dev/dri/renderD128`（字符设备 `226:128` 与只读 `/sys/dev/char/226:128` 拓扑）。
 
-使用 `--label dev.rosetta.display=true --label dev.rosetta.audio=true` 启动容器后，`/mnt/asl/graphics/bin/asl-desktop-session` 会自动：
+客体无需任何特殊补丁或手动环境变量，直接支持三种形态：
 
-1. 确认 Sentry 虚拟 DRM 渲染节点 `/dev/dri/renderD128` 与 `/mnt/asl/display/sock/control` 就绪，并在 `$XDG_RUNTIME_DIR/asl-mg` 准备可写 MobileGlues 配置（原版 gfxstream `DrmVirtGpuDevice` 直接经标准 `drmGetDevices2` 打开 `/dev/dri/renderD128`，由 Sentry 树外 `virtgpu` 桥接至宿主 Kumquat）；
-2. 以 `XCURSOR_SIZE=32`、`LANG=C.UTF-8`、`XDG_CONFIG_DIRS=/mnt/asl/graphics/share/xdg:...` 在 `dbus-run-session`（若存在）内直接启动自交付合成器 `/mnt/asl/graphics/bin/asl-compositor`（默认加载 `/mnt/asl/graphics/share/labwc/` 的 ASL 实色暗主题与底部 `waybar` 配置，并为 `foot` / `fuzzel` 提供手机可读字号与配套主题，用户主目录存在自定义配置时自动优先）；
-3. `asl-compositor` 自身通过 `PT_INTERP` 与 `DT_RPATH` 独立运行且零客体 GLES / 零 Kumquat 依赖，同时为桌面及 `dev.rosetta.display=true` 容器子进程暴露 `LD_LIBRARY_PATH=/mnt/asl/graphics/lib` 与 `GFXSTREAM_TESTDATA_PATH=/mnt/asl/graphics/lib/winsys`（私有的 `libc++.so.1` 等运行库隔离在 `lib/winsys/` 内），使桌面与 `docker exec` 独立拉起的 3D 应用均可开箱走硬件加速。
+1. **单 Wayland 2D/3D 应用直连**：直接执行 `foot`、`glmark2-es2-wayland`、`glmark2-wayland` 等程序（或用 `/mnt/asl/graphics/bin/asl-desktop-session <cmd>` 自动设置 `GDK_BACKEND`/`QT_QPA_PLATFORM`/`SDL_VIDEODRIVER` 与 `dbus-run-session`）；
+2. **容器内未修改第三方 Wayland 合成器/桌面**：通过发行版包管理器安装 `labwc`、`weston`、`sway`、`kwin_wayland` 或 `mutter`，以其原生 Wayland 嵌套后端直连宿主 `wayland-0`（例如 `WLR_BACKENDS=wayland WLR_RENDERER=gles2 WLR_WL_OUTPUTS=1 labwc`），内部可正常启动 `swaybg`、`waybar`、窗口化 2D 应用及窗口化 3D GLES/桌面 GL 应用；
+3. **标准 `Xwayland`**：直接启动 `Xwayland`（默认 glamor 硬件加速或 `-shm`）或在 `labwc` 等桌面中启用内置 rootless `Xwayland`，运行传统 X11 应用。
 
-## 构建与安装
+## 构建与校验
 
-全部客体图形组件（`guest/graphics/{egl,wlroots}`、`@wayland`、`@wlroots`、`@labwc`、`@libxml2`、`@expat`）与宿主显示服务（`runtime/display`）均由仓库根 Bazel（`MODULE.bazel`）统一交叉编译，宿主无需手工安装 Clang、patchelf、`protobuf-c`、`wayland-scanner`、Meson 或 Docker：
+全部客体图形组件（`guest/graphics/{egl,gbm,gles}`、`3rdparty/gfxstream` 7 个客体库、`3rdparty/mobileglues`）与宿主显示服务（`runtime/display`）由仓库根 Bazel（`MODULE.bazel`）统一交叉编译，无宿主 C `libwayland`、`wlroots`、`labwc`、`libxml2`、`expat` 或 `display.proto` 依赖：
 
 ```sh
-bazel build //guest/graphics:assets_tree                         # 交叉编译并校验 Linux ARM64 客体图形包与 asl-compositor
-bazel test //guest/graphics/... //runtime/display/...            # Clippy、16KB 对齐与 API 26 符号审计
-```
-
-Bazel 使用固定的 Debian ARM64 sysroot（`@winsys_guest_sysroot` 仅含 `glibc 2.37` + `libc++ 18`；`@compositor_sysroot` 提供 `cairo`/`pango`/`glib`/`pixman 0.46.4`/`xkbcommon` 等纯 C 运行库）与固定 Android NDK 工具链（`@ndk_tools`），原生编译 `3rdparty/gfxstream`、MobileGlues、`@wayland 1.26.0`（同源编宿主 `wayland-scanner` 与目标静态库）、`@wlroots 0.19.3`、`@labwc 0.9.8`、`@libxml2 2.13.8`（禁用 ICU）与 Rust crate；SONAME 别名（`libEGL.so*`、`libGL.so*`、`libGLESv2.so*`、`libOpenGL.so*`、`libGLESv3_CM.so`）由目录隐藏 `.metadata` 经 `decorfs` 物化为真实符号链接；打包脚本 `guest/graphics/pack_bundle.py` 自动对 `asl-compositor` 执行递归 `DT_NEEDED` 闭包采集并强制校核 AArch64 ELF64、`PT_INTERP=/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1`、`DT_RPATH`（禁用 `DT_RUNPATH`）、GLIBC 版本上限（≤ `2.38`）以及 `asl-compositor` 不依赖 `libEGL`/`libGLESv2`/`libGL`/`libc++`/`libprotobuf-c`/`libwlroots`/`libwayland-*`/`libinput`/`libudev`/`libicu`/`libxml2`。客体图形包随 `//bazel/bundle:android` 拍平写入 APK 的 `assets/mnt/graphics/` 与 `assets/mnt/display/`，任何 APK 构建都会自动携带完整客体图形包。
-
-### Android 宿主渲染库
-
-```sh
+bazel build //guest/graphics:assets_tree                                                   # 交叉编译并校验 Linux ARM64 客体图形包
 bazel build --config=android_debug //runtime/display:libgfxstream_backend.so //runtime/display:librosetta_display.so
+bazel test //guest/graphics/... //runtime/display/...                                      # 宿主单测、Clippy、16KB 对齐与 API 26 符号审计
 ```
 
-宿主构建通过 `//bazel/platforms:android_arm64_api26` 面向 API 26 编译，保持 `3rdparty/gfxstream` 完全只读：
-
-- 链接时传入 `-Wl,-z,max-page-size=16384`，确保 `libgfxstream_backend.so` 与 `librosetta_display.so` 全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）；
-- 经 Bazel 仓外补丁 [gfxstream_android_native_window.patch](../../bazel/overlays/gfxstream_android_native_window.patch) 在只读拷贝后的外部仓库中为 `@platforms//os:android` 启用并补齐 `host/native_window/native_sub_window_android.cpp`（零 `-Wl,--wrap` 符号劫持）；宿主启动时通过上游原生环境变量 `ANDROID_EGL_ON_EGL=1` 关闭 `shouldEnableCoreProfile()`（使 `GLEScontext::setupImageBlitState()` 编译 `#version 300 es` 而非桌面 `#version 330 core`，保证 3D fast-blit 正常输出像素）；树外 [android_window_bridge.cpp](../../runtime/display/bridge/android_window_bridge.cpp) 仅导出 `rosetta_gfxstream_*` C ABI（窗口附着/无死锁解绑、2D ColorBuffer 管理与 `CompositorGl` / 直出合成呈现）；
-- `bazel test //runtime/display/...` 对 `libgfxstream_backend.so` 与 `librosetta_display.so` 逐符号核对全部动态导入均落在 NDK API 26 stub 或声明库范围内，并核对 16 KB `PT_LOAD` 对齐。[项目配置](../../android/gradle.properties) · [宿主构建](../../runtime/display/BUILD.bazel)
+- **客体包校核（`guest/graphics/pack_bundle.py`）**：使用固定 Debian ARM64 sysroot（`@winsys_guest_sysroot` 含 `glibc 2.37` + `libc++ 18`，私有 `libc++.so.1`/`libc++abi.so.1`/`libunwind.so.1` 隔离在 `lib/winsys/`）与 NDK 工具链编译；强制校核 AArch64 ELF64、GLIBC 符号上限（≤ `2.38`）、`DT_RPATH`（禁用 `DT_RUNPATH`，`winsys/` 库统一设为 `$ORIGIN:$ORIGIN/winsys:$ORIGIN/..` 以兼容经 `lib/` 符号链接加载时的 glibc `$ORIGIN` 展开）以及符号隔离断言（`libmobileglues.so` 零 `egl*` 符号且导出 `mg_egl_dispatch`/`glActiveTextureARB`；`libasl-egl.so` 零 `gl*` 符号且导出 `eglCreateImageKHR`/`eglQueryDmaBufFormatsEXT`/`eglQueryDevicesEXT`；`libasl-gbm.so` 导出 `gbm_*`；`libasl-gles.so` 导出 `glGetString`/`glGetStringi`/`glEGLImageTarget*`）。
+- **宿主渲染库（`runtime/display`）**：面向 `//bazel/platforms:android_arm64_api26` 编译并保持 `3rdparty/gfxstream` 只读；经仓外补丁 [gfxstream_android_native_window.patch](../../bazel/overlays/gfxstream_android_native_window.patch) 启用 Android 原生窗口后端，启动时设置 `ANDROID_EGL_ON_EGL=1` 使 `GLEScontext::setupImageBlitState()` 编译 `#version 300 es`，树外 [android_window_bridge.cpp](../../runtime/display/bridge/android_window_bridge.cpp) 导出 `rosetta_gfxstream_*` C ABI。`elf_audit_test` 强制校验全部 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）与 API 26 动态符号表。[项目配置](../../android/gradle.properties) · [宿主构建](../../runtime/display/BUILD.bazel)

@@ -1,0 +1,384 @@
+//! Central `CompositorState` uniting all Wayland protocol modules, scene submission,
+//! async `FrameResult` handling, and refcount-safe `ColorBuffer` deferred closing.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
+
+use calloop::LoopHandle;
+use wayland_protocols::ext::data_control::v1::server::ext_data_control_manager_v1::ExtDataControlManagerV1;
+use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
+use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
+use wayland_protocols::wp::linux_explicit_synchronization::zv1::server::zwp_linux_explicit_synchronization_v1::ZwpLinuxExplicitSynchronizationV1;
+use wayland_protocols::wp::pointer_constraints::zv1::server::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1;
+use wayland_protocols::wp::presentation_time::server::wp_presentation::WpPresentation;
+use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
+use wayland_protocols::wp::relative_pointer::zv1::server::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
+use wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
+use wayland_protocols::wp::viewporter::server::wp_viewporter::WpViewporter;
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
+use wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
+use wayland_protocols::xdg::xdg_output::zv1::server::zxdg_output_manager_v1::ZxdgOutputManagerV1;
+use wayland_protocols_wlr::data_control::v1::server::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1;
+use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_shell_v1::ZwlrLayerShellV1;
+use wayland_server::backend::ClientId;
+use wayland_server::protocol::{
+    wl_callback::WlCallback, wl_compositor::WlCompositor,
+    wl_data_device_manager::WlDataDeviceManager, wl_output::WlOutput, wl_seat::WlSeat,
+    wl_shm::WlShm, wl_subcompositor::WlSubcompositor,
+};
+use wayland_server::{DisplayHandle, Resource};
+
+use crate::bridge::{DisplayBackend, FrameResult};
+use crate::gpu_registry::GpuRegistry;
+
+use super::WaylandEvents;
+use super::buffer::BufferStore;
+use super::clipboard::ClipboardState;
+use super::ime::ImeState;
+use super::output::{DisplayConfig, OutputState};
+use super::scene;
+use super::seat::SeatState;
+use super::shell::{self, ShellState};
+use super::surface::{
+    FractionalScaleId, PendingRelease, RegionData, RegionId, SubsurfaceId, SubsurfaceState,
+    SurfaceId, SurfaceState, SyncSurfaceId, ViewportId, cleanup_surface,
+};
+
+struct InFlightFrame {
+    seq: u64,
+    referenced_cbs: HashSet<u32>,
+    releases_on_present: Vec<PendingRelease>,
+    frame_callbacks: Vec<WlCallback>,
+    presentation_feedbacks: Vec<WpPresentationFeedback>,
+}
+
+pub struct CompositorState {
+    pub dh: DisplayHandle,
+    pub loop_handle: LoopHandle<'static, CompositorState>,
+    pub backend: Arc<dyn DisplayBackend>,
+    pub gpu_registry: Arc<GpuRegistry>,
+    pub events: Arc<dyn WaylandEvents>,
+    pub output: OutputState,
+    pub buffers: BufferStore,
+    pub surfaces: HashMap<SurfaceId, SurfaceState>,
+    pub regions: HashMap<RegionId, RegionData>,
+    pub subsurfaces: HashMap<SubsurfaceId, SubsurfaceState>,
+    pub viewports: HashMap<ViewportId, SurfaceId>,
+    pub fractional_scales: HashMap<FractionalScaleId, SurfaceId>,
+    pub sync_surfaces: HashMap<SyncSurfaceId, SurfaceId>,
+    pub shell: ShellState,
+    pub seat: SeatState,
+    pub ime: ImeState,
+    pub clipboard: ClipboardState,
+    pub default_cursor_cb: Option<u32>,
+    pub pending_frame_callbacks: Vec<WlCallback>,
+    pub pending_presentation_feedbacks: Vec<WpPresentationFeedback>,
+    pub pending_frame_releases: Vec<PendingRelease>,
+    in_flight: Vec<InFlightFrame>,
+    displayed_cbs: HashSet<u32>,
+    deferred_close_cbs: Vec<u32>,
+    scene_dirty: bool,
+    visible: bool,
+    start_instant: Instant,
+    next_id: u64,
+    next_serial: u32,
+    next_frame_seq: u64,
+}
+
+impl CompositorState {
+    pub fn new(
+        dh: DisplayHandle,
+        loop_handle: LoopHandle<'static, CompositorState>,
+        backend: Arc<dyn DisplayBackend>,
+        gpu_registry: Arc<GpuRegistry>,
+        events: Arc<dyn WaylandEvents>,
+        initial_config: DisplayConfig,
+    ) -> Result<Self, String> {
+        let seat = SeatState::new()?;
+        let state = Self {
+            dh,
+            loop_handle,
+            backend,
+            gpu_registry,
+            events,
+            output: OutputState::new(initial_config),
+            buffers: BufferStore::default(),
+            surfaces: HashMap::new(),
+            regions: HashMap::new(),
+            subsurfaces: HashMap::new(),
+            viewports: HashMap::new(),
+            fractional_scales: HashMap::new(),
+            sync_surfaces: HashMap::new(),
+            shell: ShellState::default(),
+            seat,
+            ime: ImeState::default(),
+            clipboard: ClipboardState::default(),
+            default_cursor_cb: None,
+            pending_frame_callbacks: Vec::new(),
+            pending_presentation_feedbacks: Vec::new(),
+            pending_frame_releases: Vec::new(),
+            in_flight: Vec::new(),
+            displayed_cbs: HashSet::new(),
+            deferred_close_cbs: Vec::new(),
+            scene_dirty: false,
+            visible: false,
+            start_instant: Instant::now(),
+            next_id: 1,
+            next_serial: 1,
+            next_frame_seq: 1,
+        };
+        state.register_globals();
+        Ok(state)
+    }
+
+    fn register_globals(&self) {
+        let dh = &self.dh;
+        dh.create_global::<Self, WlCompositor, _>(6, ());
+        dh.create_global::<Self, WlSubcompositor, _>(1, ());
+        dh.create_global::<Self, WlShm, _>(1, ());
+        dh.create_global::<Self, WlOutput, _>(4, ());
+        dh.create_global::<Self, ZxdgOutputManagerV1, _>(3, ());
+        dh.create_global::<Self, WpViewporter, _>(1, ());
+        dh.create_global::<Self, WpFractionalScaleManagerV1, _>(1, ());
+        dh.create_global::<Self, WpPresentation, _>(1, ());
+        dh.create_global::<Self, WpSinglePixelBufferManagerV1, _>(1, ());
+        dh.create_global::<Self, ZwpLinuxDmabufV1, _>(4, ());
+        dh.create_global::<Self, ZwpLinuxExplicitSynchronizationV1, _>(2, ());
+        dh.create_global::<Self, XdgWmBase, _>(6, ());
+        dh.create_global::<Self, ZwlrLayerShellV1, _>(4, ());
+        dh.create_global::<Self, ZxdgDecorationManagerV1, _>(1, ());
+        dh.create_global::<Self, WlSeat, _>(9, ());
+        dh.create_global::<Self, WpCursorShapeManagerV1, _>(1, ());
+        dh.create_global::<Self, ZwpRelativePointerManagerV1, _>(1, ());
+        dh.create_global::<Self, ZwpPointerConstraintsV1, _>(1, ());
+        dh.create_global::<Self, ZwpTextInputManagerV3, _>(1, ());
+        dh.create_global::<Self, WlDataDeviceManager, _>(3, ());
+        dh.create_global::<Self, ZwlrDataControlManagerV1, _>(2, ());
+        dh.create_global::<Self, ExtDataControlManagerV1, _>(1, ());
+    }
+
+    pub fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn next_serial(&mut self) -> u32 {
+        let s = self.next_serial;
+        self.next_serial = self.next_serial.wrapping_add(1).max(1);
+        s
+    }
+
+    pub fn mark_scene_dirty(&mut self) {
+        self.scene_dirty = true;
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+        if visible {
+            self.scene_dirty = true;
+            self.maybe_submit_scene();
+        } else {
+            // Detached ANativeWindow no longer scans out `displayed_cbs`: drop those pins and
+            // release any superseded 3D buffers not still referenced by an in-flight presentation.
+            self.displayed_cbs.clear();
+            let pending = std::mem::take(&mut self.pending_frame_releases);
+            for rel in pending {
+                self.release_or_defer_3d_buffer(rel);
+            }
+            self.drain_deferred_close_cbs();
+        }
+    }
+
+    pub fn release_or_defer_3d_buffer(&mut self, release: PendingRelease) {
+        let busy_on_display = release.cb_handle != 0
+            && (self.displayed_cbs.contains(&release.cb_handle)
+                || self
+                    .in_flight
+                    .iter()
+                    .any(|f| f.referenced_cbs.contains(&release.cb_handle)));
+        if busy_on_display {
+            self.pending_frame_releases.push(release);
+        } else {
+            release.send();
+        }
+    }
+
+    pub fn update_configure(&mut self, cfg: DisplayConfig) {
+        let next = cfg.sanitized();
+        if self.output.config == next {
+            return;
+        }
+        self.output.broadcast_config(next);
+        let frac = next.fractional_scale_120();
+        let int_scale = next.integer_scale();
+        for surf in self.surfaces.values() {
+            if surf.resource.is_alive() && surf.resource.version() >= 6 {
+                surf.resource.preferred_buffer_scale(int_scale);
+            }
+            if let Some(fs) = &surf.fractional_scale
+                && fs.is_alive()
+            {
+                fs.preferred_scale(frac);
+            }
+        }
+        shell::reconfigure_all_surfaces(self);
+        self.scene_dirty = true;
+        self.maybe_submit_scene();
+    }
+
+    pub fn update_scale(&mut self, scale: f32) {
+        let mut cfg = self.output.config;
+        cfg.scale = scale;
+        self.update_configure(cfg);
+    }
+
+    pub fn maybe_submit_scene(&mut self) {
+        if !self.scene_dirty || !self.visible || self.in_flight.len() >= 2 {
+            return;
+        }
+        self.scene_dirty = false;
+        let built = scene::build_scene(self);
+        let seq = self.next_frame_seq;
+        self.next_frame_seq += 1;
+
+        let frame = InFlightFrame {
+            seq,
+            referenced_cbs: built.referenced_cbs,
+            releases_on_present: std::mem::take(&mut self.pending_frame_releases),
+            frame_callbacks: std::mem::take(&mut self.pending_frame_callbacks),
+            presentation_feedbacks: std::mem::take(&mut self.pending_presentation_feedbacks),
+        };
+        self.in_flight.push(frame);
+        self.backend.submit_scene(seq, built.layers);
+    }
+
+    pub fn handle_frame_result(&mut self, result: FrameResult) {
+        let seq = match result {
+            FrameResult::Presented { seq, .. } | FrameResult::Discarded { seq } => seq,
+        };
+        let Some(pos) = self.in_flight.iter().position(|f| f.seq == seq) else {
+            return;
+        };
+        let frame = self.in_flight.remove(pos);
+
+        for rel in frame.releases_on_present {
+            rel.send();
+        }
+
+        match result {
+            FrameResult::Presented { vsync_time_ns, .. } => {
+                self.displayed_cbs = frame.referenced_cbs;
+                let ms = self.start_instant.elapsed().as_millis() as u32;
+                for cb in frame.frame_callbacks {
+                    if cb.is_alive() {
+                        cb.done(ms);
+                    }
+                }
+                self.output.send_presentation_presented(
+                    frame.presentation_feedbacks,
+                    vsync_time_ns,
+                    seq,
+                );
+            }
+            FrameResult::Discarded { .. } => {
+                OutputState::send_presentation_discarded(frame.presentation_feedbacks);
+                // Re-queue frame callbacks so clients resume once a frame actually presents.
+                if !frame.frame_callbacks.is_empty() {
+                    let mut combined = frame.frame_callbacks;
+                    combined.append(&mut self.pending_frame_callbacks);
+                    self.pending_frame_callbacks = combined;
+                }
+            }
+        }
+
+        self.drain_deferred_close_cbs();
+        if self.scene_dirty {
+            self.maybe_submit_scene();
+        }
+    }
+
+    pub fn defer_close_cb(&mut self, cb_handle: u32) {
+        if cb_handle != 0 {
+            self.deferred_close_cbs.push(cb_handle);
+            self.drain_deferred_close_cbs();
+        }
+    }
+
+    fn drain_deferred_close_cbs(&mut self) {
+        if self.deferred_close_cbs.is_empty() {
+            return;
+        }
+        let mut keep = Vec::new();
+        let pending = std::mem::take(&mut self.deferred_close_cbs);
+        for cb in pending {
+            if self.is_cb_still_referenced(cb) {
+                keep.push(cb);
+            } else {
+                self.backend.close_color_buffer(cb);
+            }
+        }
+        self.deferred_close_cbs = keep;
+    }
+
+    fn is_cb_still_referenced(&self, cb: u32) -> bool {
+        if self.displayed_cbs.contains(&cb) || self.default_cursor_cb == Some(cb) {
+            return true;
+        }
+        if self
+            .in_flight
+            .iter()
+            .any(|f| f.referenced_cbs.contains(&cb))
+        {
+            return true;
+        }
+        if self.buffers.has_buffer_referencing_cb(cb) {
+            return true;
+        }
+        self.surfaces
+            .values()
+            .any(|s| s.current.cb_2d.is_some_and(|c| c.cb_handle == cb))
+    }
+
+    pub fn handle_client_disconnected(&mut self, client_id: ClientId) {
+        let sids: Vec<SurfaceId> = self
+            .surfaces
+            .values()
+            .filter(|s| s.client_id == client_id)
+            .map(|s| s.id)
+            .collect();
+        for sid in sids {
+            cleanup_surface(self, sid);
+        }
+        self.output.cleanup_client(&client_id);
+        super::seat::cleanup_client(self, &client_id);
+        super::ime::cleanup_client(self, &client_id);
+        super::clipboard::cleanup_client(self, &client_id);
+        shell::notify_active_windows(self);
+        self.drain_deferred_close_cbs();
+        self.mark_scene_dirty();
+    }
+
+    pub fn shutdown_cleanup(&mut self) {
+        self.displayed_cbs.clear();
+        self.in_flight.clear();
+        if let Some(cb) = self.default_cursor_cb.take() {
+            self.backend.close_color_buffer(cb);
+        }
+        let sids: Vec<SurfaceId> = self.surfaces.keys().copied().collect();
+        for sid in sids {
+            cleanup_surface(self, sid);
+        }
+        for (_, buf) in self.buffers.buffers.drain() {
+            if let super::buffer::BufferKind::Dmabuf { cb_handle, .. } = buf.kind {
+                self.deferred_close_cbs.push(cb_handle);
+            }
+        }
+        for cb in self.deferred_close_cbs.drain(..) {
+            self.backend.close_color_buffer(cb);
+        }
+    }
+}

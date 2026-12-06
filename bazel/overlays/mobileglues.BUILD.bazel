@@ -252,6 +252,8 @@ cc_library(
         "-ffunction-sections",
         "-fdata-sections",
         "-D_THREAD_SAFE",
+        "-DMG_NO_PUBLIC_EGL",
+        "-DEGLAPI=",
     ] + _OPT_LTO_COPTS,
     includes = [
         "MobileGlues-cpp/include",

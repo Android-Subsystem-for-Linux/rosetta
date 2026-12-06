@@ -22,7 +22,6 @@ bazel_dep(name = "zlib", version = "1.3.2.bcr.3")
 bazel_dep(name = "googletest", version = "1.17.0.bcr.2", repo_name = "com_google_googletest")
 
 bazel_dep(name = "rules_rust", version = "0.75.0")
-bazel_dep(name = "rules_rust_prost", version = "0.75.0")
 
 bazel_dep(name = "rules_go", version = "0.65.0", repo_name = "io_bazel_rules_go")
 bazel_dep(name = "gazelle", version = "0.54.0")
@@ -73,49 +72,6 @@ remote_deps.archive(
     url = "https://github.com/pulseaudio/pulseaudio/archive/refs/tags/v17.0.tar.gz",
 )
 
-remote_deps.archive(
-    name = "expat",
-    build_file = "//bazel/overlays:expat.BUILD.bazel",
-    strip_prefix = "expat-2.7.1",
-    url = "https://github.com/libexpat/libexpat/releases/download/R_2_7_1/expat-2.7.1.tar.gz",
-)
-
-remote_deps.archive(
-    name = "libxml2",
-    build_file = "//bazel/overlays:libxml2.BUILD.bazel",
-    strip_prefix = "libxml2-2.13.8",
-    url = "https://github.com/GNOME/libxml2/archive/refs/tags/v2.13.8.tar.gz",
-)
-
-remote_deps.archive(
-    name = "wayland",
-    build_file = "//bazel/overlays:wayland.BUILD.bazel",
-    strip_prefix = "wayland-1.26.0",
-    url = "https://gitlab.freedesktop.org/wayland/wayland/-/archive/1.26.0/wayland-1.26.0.tar.gz",
-)
-
-remote_deps.archive(
-    name = "wayland_protocols",
-    build_file = "//bazel/overlays:wayland-protocols.BUILD.bazel",
-    strip_prefix = "wayland-protocols-1.50",
-    url = "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/archive/1.50/wayland-protocols-1.50.tar.gz",
-)
-
-remote_deps.archive(
-    name = "wlroots",
-    build_file = "//bazel/overlays:wlroots.BUILD.bazel",
-    strip_prefix = "wlroots-0.19.3",
-    url = "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.19.3/wlroots-0.19.3.tar.gz",
-)
-
-remote_deps.archive(
-    name = "labwc",
-    build_file = "//bazel/overlays:labwc.BUILD.bazel",
-    patches = ["//bazel/overlays:labwc_compositor_backend.patch"],
-    strip_prefix = "labwc-0.9.8",
-    url = "https://github.com/labwc/labwc/archive/refs/tags/0.9.8.tar.gz",
-)
-
 remote_deps.file(
     name = "mozilla_cacerts",
     downloaded_file_path = "ca-certificates.crt",
@@ -125,18 +81,12 @@ remote_deps.file(
 
 use_repo(
     remote_deps,
-    "expat",
-    "labwc",
     "libsndfile",
-    "libxml2",
     "mozilla_cacerts",
     "pulseaudio",
     "quickjs_ng",
     "speexdsp",
     "tini",
-    "wayland",
-    "wayland_protocols",
-    "wlroots",
 )
 
 # ---------------------------------------------------------------------------
@@ -206,63 +156,6 @@ deb_sysroot.sysroot(
     },
 )
 
-# Pinned Debian ARM64 C runtime/dev sysroot for self-contained Wayland compositor
-# (matches glibc 2.37 ABI of winsys_guest_sysroot; excludes libxml2/ICU/libinput.so).
-deb_sysroot.sysroot(
-    name = "compositor_sysroot",
-    build_file = "//bazel/overlays:compositor-sysroot.BUILD.bazel",
-    urls = {
-        "libblkid1-2.40-5.deb": _DEBIAN_2024 + "/u/util-linux/libblkid1_2.40-5_arm64.deb",
-        "libbrotli1-1.1.0-2+b3.deb": _DEBIAN_2024 + "/b/brotli/libbrotli1_1.1.0-2%2Bb3_arm64.deb",
-        "libbsd0-0.12.2-1.deb": _DEBIAN_2024 + "/libb/libbsd/libbsd0_0.12.2-1_arm64.deb",
-        "libbz2-1.0-1.0.8-5.1.deb": _DEBIAN_2024 + "/b/bzip2/libbz2-1.0_1.0.8-5.1_arm64.deb",
-        "libcairo2-1.18.0-3.deb": _DEBIAN_2024 + "/c/cairo/libcairo2_1.18.0-3_arm64.deb",
-        "libcairo2-dev-1.18.0-3.deb": _DEBIAN_2024 + "/c/cairo/libcairo2-dev_1.18.0-3_arm64.deb",
-        "libdatrie1-0.2.13-3.deb": _DEBIAN_2024 + "/libd/libdatrie/libdatrie1_0.2.13-3_arm64.deb",
-        "libexpat1-2.6.2-1.deb": _DEBIAN_2024 + "/e/expat/libexpat1_2.6.2-1_arm64.deb",
-        "libffi-dev-3.4.6-1.deb": _DEBIAN_2024 + "/libf/libffi/libffi-dev_3.4.6-1_arm64.deb",
-        "libffi8-3.4.6-1.deb": _DEBIAN_2024 + "/libf/libffi/libffi8_3.4.6-1_arm64.deb",
-        "libfontconfig-dev-2.15.0-1.1.deb": _DEBIAN_2024 + "/f/fontconfig/libfontconfig-dev_2.15.0-1.1_arm64.deb",
-        "libfontconfig1-2.15.0-1.1.deb": _DEBIAN_2024 + "/f/fontconfig/libfontconfig1_2.15.0-1.1_arm64.deb",
-        "libfreetype-dev-2.13.2+dfsg-1+b3.deb": _DEBIAN_2024 + "/f/freetype/libfreetype-dev_2.13.2%2Bdfsg-1%2Bb3_arm64.deb",
-        "libfreetype6-2.13.2+dfsg-1+b3.deb": _DEBIAN_2024 + "/f/freetype/libfreetype6_2.13.2%2Bdfsg-1%2Bb3_arm64.deb",
-        "libfribidi-dev-1.0.13-3+b1.deb": _DEBIAN_2024 + "/f/fribidi/libfribidi-dev_1.0.13-3%2Bb1_arm64.deb",
-        "libfribidi0-1.0.13-3+b1.deb": _DEBIAN_2024 + "/f/fribidi/libfribidi0_1.0.13-3%2Bb1_arm64.deb",
-        "libglib2.0-0t64-2.78.4-6.deb": _DEBIAN_2024 + "/g/glib2.0/libglib2.0-0t64_2.78.4-6_arm64.deb",
-        "libglib2.0-dev-2.78.4-6.deb": _DEBIAN_2024 + "/g/glib2.0/libglib2.0-dev_2.78.4-6_arm64.deb",
-        "libgraphite2-3-1.3.14-2.deb": _DEBIAN_2024 + "/g/graphite2/libgraphite2-3_1.3.14-2_arm64.deb",
-        "libharfbuzz-dev-8.3.0-2+b1.deb": _DEBIAN_2024 + "/h/harfbuzz/libharfbuzz-dev_8.3.0-2%2Bb1_arm64.deb",
-        "libharfbuzz0b-8.3.0-2+b1.deb": _DEBIAN_2024 + "/h/harfbuzz/libharfbuzz0b_8.3.0-2%2Bb1_arm64.deb",
-        "libinput-dev-1.25.0-1+b1.deb": _DEBIAN_2024 + "/libi/libinput/libinput-dev_1.25.0-1%2Bb1_arm64.deb",
-        "libmd0-1.1.0-2.deb": _DEBIAN_2024 + "/libm/libmd/libmd0_1.1.0-2_arm64.deb",
-        "libmount1-2.40-5.deb": _DEBIAN_2024 + "/u/util-linux/libmount1_2.40-5_arm64.deb",
-        "libpango-1.0-0-1.52.1+ds-1.deb": _DEBIAN_2024 + "/p/pango1.0/libpango-1.0-0_1.52.1%2Bds-1_arm64.deb",
-        "libpango1.0-dev-1.52.1+ds-1.deb": _DEBIAN_2024 + "/p/pango1.0/libpango1.0-dev_1.52.1%2Bds-1_arm64.deb",
-        "libpangocairo-1.0-0-1.52.1+ds-1.deb": _DEBIAN_2024 + "/p/pango1.0/libpangocairo-1.0-0_1.52.1%2Bds-1_arm64.deb",
-        "libpangoft2-1.0-0-1.52.1+ds-1.deb": _DEBIAN_2024 + "/p/pango1.0/libpangoft2-1.0-0_1.52.1%2Bds-1_arm64.deb",
-        "libpcre2-8-0-10.42-4+b1.deb": _DEBIAN_2024 + "/p/pcre2/libpcre2-8-0_10.42-4%2Bb1_arm64.deb",
-        "libpixman-1-0-0.46.4-1+b2.deb": _DEBIAN_2026 + "/p/pixman/libpixman-1-0_0.46.4-1%2Bb2_arm64.deb",
-        "libpixman-1-dev-0.46.4-1+b2.deb": _DEBIAN_2026 + "/p/pixman/libpixman-1-dev_0.46.4-1%2Bb2_arm64.deb",
-        "libpng-dev-1.6.43-5.deb": _DEBIAN_2024 + "/libp/libpng1.6/libpng-dev_1.6.43-5_arm64.deb",
-        "libpng16-16t64-1.6.43-5.deb": _DEBIAN_2024 + "/libp/libpng1.6/libpng16-16t64_1.6.43-5_arm64.deb",
-        "libselinux1-3.5-2+b2.deb": _DEBIAN_2024 + "/libs/libselinux/libselinux1_3.5-2%2Bb2_arm64.deb",
-        "libthai0-0.1.29-2.deb": _DEBIAN_2024 + "/libt/libthai/libthai0_0.1.29-2_arm64.deb",
-        "libudev-dev-255.4-1+b1.deb": _DEBIAN_2024 + "/s/systemd/libudev-dev_255.4-1%2Bb1_arm64.deb",
-        "libx11-6-1.8.7-1.deb": _DEBIAN_2024 + "/libx/libx11/libx11-6_1.8.7-1_arm64.deb",
-        "libxau6-1.0.9-1.deb": _DEBIAN_2024 + "/libx/libxau/libxau6_1.0.9-1_arm64.deb",
-        "libxcb-render0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-render0_1.15-1_arm64.deb",
-        "libxcb-shm0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-shm0_1.15-1_arm64.deb",
-        "libxcb1-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb1_1.15-1_arm64.deb",
-        "libxdmcp6-1.1.2-3.deb": _DEBIAN_2024 + "/libx/libxdmcp/libxdmcp6_1.1.2-3_arm64.deb",
-        "libxext6-1.3.4-1+b1.deb": _DEBIAN_2024 + "/libx/libxext/libxext6_1.3.4-1%2Bb1_arm64.deb",
-        "libxkbcommon-dev-1.6.0-1.deb": _DEBIAN_2024 + "/libx/libxkbcommon/libxkbcommon-dev_1.6.0-1_arm64.deb",
-        "libxkbcommon0-1.6.0-1.deb": _DEBIAN_2024 + "/libx/libxkbcommon/libxkbcommon0_1.6.0-1_arm64.deb",
-        "libxrender1-0.9.10-1.1.deb": _DEBIAN_2024 + "/libx/libxrender/libxrender1_0.9.10-1.1_arm64.deb",
-        "zlib1g-1.3.dfsg-3.1.deb": _DEBIAN_2024 + "/z/zlib/zlib1g_1.3.dfsg-3.1_arm64.deb",
-        "zlib1g-dev-1.3.dfsg-3.1.deb": _DEBIAN_2024 + "/z/zlib/zlib1g-dev_1.3.dfsg-3.1_arm64.deb",
-    },
-)
-
 # Linux ARM64 static musl sysroot (tini, a64bench, static guest tests; replaces Zig)
 deb_sysroot.sysroot(
     name = "musl_arm64_sysroot",
@@ -291,7 +184,6 @@ deb_sysroot.sysroot(
 
 use_repo(
     deb_sysroot,
-    "compositor_sysroot",
     "guest_busybox",
     "guest_glibc_sysroot",
     "musl_arm64_sysroot",
@@ -458,6 +350,22 @@ crate.annotation(
     patch_args = ["-p1"],
     patches = ["//bazel/overlays:khronos_api.patch"],
 )
+crate.annotation(
+    compile_data_glob = ["wayland.xml"],
+    crate = "wayland-server",
+)
+crate.annotation(
+    compile_data_glob = ["wayland.xml"],
+    crate = "wayland-client",
+)
+crate.annotation(
+    compile_data_glob = ["protocols/**/*.xml"],
+    crate = "wayland-protocols",
+)
+crate.annotation(
+    compile_data_glob = ["wlr-protocols/**/*.xml"],
+    crate = "wayland-protocols-wlr",
+)
 crate.from_cargo(
     name = "crates",
     cargo_config = "//bazel/toolchains/rust:cargo_config.toml",
@@ -466,7 +374,8 @@ crate.from_cargo(
         "//:Cargo.toml",
         "//contracts/shim-abi:Cargo.toml",
         "//guest/graphics/egl:Cargo.toml",
-        "//guest/graphics/wlroots:Cargo.toml",
+        "//guest/graphics/gbm:Cargo.toml",
+        "//guest/graphics/gles:Cargo.toml",
         "//guest/xta64:Cargo.toml",
         "//runtime/audio:Cargo.toml",
         "//runtime/display:Cargo.toml",

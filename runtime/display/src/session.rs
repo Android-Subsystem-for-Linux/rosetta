@@ -1,5 +1,5 @@
-//! UniFFI-exported DisplaySession orchestrating hardware probe, Kumquat GPU server,
-//! control SEQPACKET server, AChoreographer VSYNC presenter, and input forwarder.
+//! UniFFI-exported `NativeDisplaySession` orchestrating hardware EGL probe, Kumquat GPU
+//! server, shared `GpuRegistry`, pure-Rust `WaylandServer`, and `AChoreographer` VSYNC presenter.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex};
 
 use log::info;
 
-use crate::control::{ControlEvents, ControlSender, ControlServer, DisplayConfig};
-use crate::input::InputServer;
+use crate::bridge::{self, DisplayBackend, RosettaComposeLayer};
+use crate::gpu_registry::GpuRegistry;
 use crate::kumquat::KumquatServer;
 use crate::probe;
-use crate::proto::pb;
-use crate::vsync::VsyncPresenter;
+use crate::vsync::{PendingScene, VsyncPresenter};
+use crate::wayland::{DisplayConfig, WaylandEvents, WaylandServer};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum DisplayError {
@@ -37,7 +37,8 @@ pub struct NativeGpuInfo {
 
 #[uniffi::export(callback_interface)]
 pub trait DisplayCallbacks: Send + Sync {
-    fn on_connected(&self, connected: bool);
+    fn on_ready(&self, ready: bool);
+    fn on_active_windows(&self, count: i32);
     fn on_clipboard(&self, mime_type: String, data: Vec<u8>);
     fn on_pointer_lock(&self, locked: bool);
     fn on_ime_state(&self, active: bool, cursor_x: i32, cursor_y: i32, width: i32, height: i32);
@@ -45,9 +46,13 @@ pub trait DisplayCallbacks: Send + Sync {
 
 struct CallbackAdapter(Box<dyn DisplayCallbacks>);
 
-impl ControlEvents for CallbackAdapter {
-    fn on_connected(&self, connected: bool) {
-        self.0.on_connected(connected);
+impl WaylandEvents for CallbackAdapter {
+    fn on_ready(&self, ready: bool) {
+        self.0.on_ready(ready);
+    }
+
+    fn on_active_windows(&self, count: i32) {
+        self.0.on_active_windows(count);
     }
 
     fn on_clipboard(&self, mime_type: String, data: Vec<u8>) {
@@ -63,10 +68,47 @@ impl ControlEvents for CallbackAdapter {
     }
 }
 
-struct RunningSession {
+struct AndroidDisplayBackend {
     presenter: Arc<VsyncPresenter>,
-    control: ControlServer,
-    input: InputServer,
+}
+
+impl DisplayBackend for AndroidDisplayBackend {
+    fn create_2d_buffer(&self, width: i32, height: i32, drm_fourcc: u32) -> Option<u32> {
+        bridge::create_2d_buffer(width, height, drm_fourcc)
+    }
+
+    fn update_2d_buffer(
+        &self,
+        cb_handle: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        drm_fourcc: u32,
+        pixels: &[u8],
+    ) -> Result<(), String> {
+        bridge::update_2d_buffer(cb_handle, x, y, width, height, drm_fourcc, pixels)
+    }
+
+    fn open_color_buffer(&self, cb_handle: u32) -> bool {
+        bridge::open_color_buffer(cb_handle)
+    }
+
+    fn close_color_buffer(&self, cb_handle: u32) {
+        bridge::destroy_2d_buffer(cb_handle);
+    }
+
+    fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>) {
+        self.presenter.submit_scene(PendingScene {
+            frame_seq: seq,
+            layers,
+        });
+    }
+}
+
+struct RunningSession {
+    wayland: WaylandServer,
+    presenter: Arc<VsyncPresenter>,
     kumquat: KumquatServer,
 }
 
@@ -96,7 +138,9 @@ impl NativeDisplaySession {
             DisplayError::msg(format!("create display socket dir {socket_dir}: {e}"))
         })?;
 
-        let kumquat = KumquatServer::start(dir.join("gpu")).map_err(DisplayError::msg)?;
+        let gpu_registry = Arc::new(GpuRegistry::new());
+        let kumquat = KumquatServer::start(dir.join("gpu"), Arc::clone(&gpu_registry))
+            .map_err(DisplayError::msg)?;
         let gpu_info = kumquat.gpu_info().clone();
         let resolved_info = NativeGpuInfo {
             vendor: if gpu_info.vendor.is_empty() {
@@ -116,42 +160,35 @@ impl NativeDisplaySession {
             },
         };
 
-        let sender = Arc::new(ControlSender::new());
-        let frame_sender = Arc::clone(&sender);
+        let (wl_senders, wl_receivers) = WaylandServer::prepare_channels();
         let presenter = Arc::new(
-            VsyncPresenter::start(Arc::new(move |frame_seq, vsync_time_ns| {
-                frame_sender.send_message(&pb::HostMessage {
-                    payload: Some(pb::host_message::Payload::FrameDone(pb::FrameDone {
-                        frame_seq,
-                        vsync_time_ns,
-                    })),
-                });
-            }))
+            VsyncPresenter::start(
+                wl_senders.frame_result_sender(),
+                wl_senders.redraw_notifier(),
+            )
             .map_err(DisplayError::msg)?,
         );
 
-        let events: Arc<dyn ControlEvents> = Arc::new(CallbackAdapter(callbacks));
-        let control = ControlServer::start(
-            dir.join("control"),
-            sender,
-            Arc::clone(&presenter),
-            crate::bridge::GpuDeviceInfo {
-                vendor: resolved_info.vendor.clone(),
-                renderer: resolved_info.renderer.clone(),
-                version: resolved_info.version.clone(),
-            },
+        let backend: Arc<dyn DisplayBackend> = Arc::new(AndroidDisplayBackend {
+            presenter: Arc::clone(&presenter),
+        });
+        let events: Arc<dyn WaylandEvents> = Arc::new(CallbackAdapter(callbacks));
+        let wayland = WaylandServer::start_with_channels(
+            dir.join("s").join("wayland-0"),
+            backend,
+            gpu_registry,
             events,
+            DisplayConfig::default(),
+            wl_senders,
+            wl_receivers,
         )
         .map_err(DisplayError::msg)?;
-
-        let input = InputServer::start(dir.join("input")).map_err(DisplayError::msg)?;
 
         Ok(Arc::new(Self {
             gpu_info: resolved_info,
             inner: Mutex::new(Some(RunningSession {
+                wayland,
                 presenter,
-                control,
-                input,
                 kumquat,
             })),
         }))
@@ -182,13 +219,13 @@ impl NativeDisplaySession {
         // SAFETY: `native_window` is an owned ANativeWindow* from JNI `ANativeWindow_fromSurface`.
         unsafe { running.presenter.attach_window(win_ptr, width, height) }
             .map_err(DisplayError::msg)?;
-        running.control.update_configure(DisplayConfig {
+        running.wayland.update_configure(DisplayConfig {
             width: width.max(1) as u32,
             height: height.max(1) as u32,
             refresh_mhz: refresh_mhz.max(1_000) as u32,
             scale: if scale > 0.0 { scale } else { 1.0 },
         });
-        running.control.send_visibility(true);
+        running.wayland.set_visibility(true);
         Ok(())
     }
 
@@ -196,7 +233,7 @@ impl NativeDisplaySession {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(running) = guard.as_ref() {
             running
-                .control
+                .wayland
                 .update_scale(if scale > 0.0 { scale } else { 1.0 });
         }
     }
@@ -214,21 +251,21 @@ impl NativeDisplaySession {
         let Some(running) = guard.as_ref() else {
             return;
         };
-        running.control.send_visibility(false);
+        running.wayland.set_visibility(false);
         running.presenter.detach_window();
     }
 
     pub fn send_input_events(&self, events: Vec<u8>) {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(running) = guard.as_ref() {
-            running.input.send_events(&events);
+            running.wayland.send_input_events(events);
         }
     }
 
     pub fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(running) = guard.as_ref() {
-            running.control.send_clipboard(mime_type, data);
+            running.wayland.set_clipboard(mime_type, data);
         }
     }
 
@@ -242,7 +279,7 @@ impl NativeDisplaySession {
     ) {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(running) = guard.as_ref() {
-            running.control.send_ime_commit(
+            running.wayland.send_ime_commit(
                 preedit_text,
                 commit_text,
                 clear_preedit,
@@ -253,16 +290,23 @@ impl NativeDisplaySession {
     }
 
     pub fn shutdown(&self) {
-        let Some(mut running) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        let Some(running) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return;
         };
-        running.input.stop();
-        running.control.stop();
-        if let Some(presenter) = Arc::get_mut(&mut running.presenter) {
-            presenter.stop();
+        let RunningSession {
+            mut wayland,
+            mut presenter,
+            mut kumquat,
+        } = running;
+        // Strict teardown order: stop & drop WaylandServer first so its `Arc<VsyncPresenter>`
+        // reference is released, allowing `Arc::get_mut` to join `rosetta-vsync` cleanly.
+        wayland.stop();
+        drop(wayland);
+        if let Some(p) = Arc::get_mut(&mut presenter) {
+            p.stop();
         } else {
-            running.presenter.detach_window();
+            presenter.detach_window();
         }
-        running.kumquat.stop();
+        kumquat.stop();
     }
 }

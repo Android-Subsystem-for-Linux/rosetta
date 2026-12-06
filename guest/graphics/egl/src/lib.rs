@@ -2,6 +2,7 @@
 #![cfg(target_os = "linux")]
 mod backend;
 mod bridge;
+mod desktop_gl;
 mod display;
 mod native;
 mod platform;

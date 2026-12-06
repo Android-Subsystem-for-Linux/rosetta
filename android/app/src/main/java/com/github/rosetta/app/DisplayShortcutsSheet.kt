@@ -111,16 +111,6 @@ internal object DisplayShortcutsSheet {
             intArrayOf(LinuxInputCodec.KEY_LEFTALT, KEY_F4),
         ),
         ComboSpec(
-            R.string.display_shortcut_terminal,
-            "Super+↵",
-            intArrayOf(LinuxInputCodec.KEY_LEFTMETA, LinuxInputCodec.KEY_ENTER),
-        ),
-        ComboSpec(
-            R.string.display_shortcut_launcher,
-            "Super+␣",
-            intArrayOf(LinuxInputCodec.KEY_LEFTMETA, LinuxInputCodec.KEY_SPACE),
-        ),
-        ComboSpec(
             R.string.display_shortcut_overview,
             "Super",
             intArrayOf(LinuxInputCodec.KEY_LEFTMETA),

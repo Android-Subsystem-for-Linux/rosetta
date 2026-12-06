@@ -34,12 +34,27 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
             "EGL_EXT_platform_base",
             "EGL_EXT_platform_wayland",
             "EGL_KHR_platform_wayland",
+            "EGL_EXT_platform_device",
+            "EGL_MESA_platform_gbm",
+            "EGL_KHR_platform_gbm",
+            "EGL_MESA_platform_surfaceless",
+            "EGL_EXT_device_base",
+            "EGL_EXT_device_query",
+            "EGL_EXT_device_enumeration",
+            "EGL_EXT_device_drm",
+            "EGL_EXT_device_drm_render_node",
+            "EGL_EXT_image_dma_buf_import",
+            "EGL_EXT_image_dma_buf_import_modifiers",
             "EGL_KHR_swap_buffers_with_damage",
             "EGL_EXT_swap_buffers_with_damage",
             "EGL_KHR_fence_sync",
             "EGL_KHR_wait_sync",
+            "EGL_KHR_image",
             "EGL_KHR_image_base",
+            "EGL_KHR_surfaceless_context",
+            "EGL_KHR_no_config_context",
             "EGL_ANDROID_native_fence_sync",
+            "EGL_ANDROID_image_native_buffer",
             "EGL_KHR_create_context",
         ],
     );
@@ -77,6 +92,9 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
                 | "Terminate"
                 | "GetConfigAttrib"
                 | "ChooseConfig"
+                | "BindAPI"
+                | "QueryAPI"
+                | "QueryContext"
                 | "CreateWindowSurface"
                 | "CreatePlatformWindowSurface"
                 | "CreatePlatformWindowSurfaceEXT"
@@ -95,6 +113,16 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
                 | "DestroyContext"
                 | "CreatePbufferSurface"
                 | "CreatePbufferFromClientBuffer"
+                | "CreateImage"
+                | "CreateImageKHR"
+                | "DestroyImage"
+                | "DestroyImageKHR"
+                | "QueryDmaBufFormatsEXT"
+                | "QueryDmaBufModifiersEXT"
+                | "QueryDevicesEXT"
+                | "QueryDeviceStringEXT"
+                | "QueryDeviceAttribEXT"
+                | "QueryDisplayAttribEXT"
         );
         writeln!(
             f,
@@ -238,7 +266,7 @@ fn main() -> io::Result<()> {
     generate_cxx_bridge(&out)?;
 
     println!("cargo:rustc-cdylib-link-arg=-Wl,--disable-new-dtags");
-    println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/..");
+    println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/winsys:$ORIGIN/..");
     println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libasl-egl.so");
     println!("cargo:rustc-cdylib-link-arg=-Wl,-z,defs");
     println!("cargo:rerun-if-changed=build.rs");

@@ -22,6 +22,18 @@ _ANDROID_ARM64 = [
     "@platforms//cpu:aarch64",
 ]
 
+_WAYLAND_DEPS = [
+    "@crates//:calloop",
+    "@crates//:kbvm",
+    "@crates//:libc",
+    "@crates//:log",
+    "@crates//:rustix",
+    "@crates//:thiserror",
+    "@crates//:wayland-protocols",
+    "@crates//:wayland-protocols-wlr",
+    "@crates//:wayland-server",
+]
+
 # ---------------------------------------------------------------------------
 # 1. Host libgfxstream_backend.so (Android ARM64 API 26, 16 KB page-aligned)
 # ---------------------------------------------------------------------------
@@ -94,7 +106,7 @@ android_elf_audit(
     required_exports = [
         "rosetta_gfxstream_attach_window",
         "rosetta_gfxstream_detach_window",
-        "rosetta_gfxstream_is_format_supported",
+        "rosetta_gfxstream_open_color_buffer",
         "rosetta_gfxstream_create_2d_buffer",
         "rosetta_gfxstream_update_2d_buffer",
         "rosetta_gfxstream_destroy_2d_buffer",
@@ -116,45 +128,28 @@ cc_import(
 cargo_build_script(
     name = "rosetta_display_build_script",
     srcs = ["build.rs"],
-    build_script_env = {
-        "PROTOC": "$(execpath //bazel/rules:protoc)",
-        "ROSETTA_PROTO_ROOT": "contracts/proto",
-        "ROSETTA_DISPLAY_PROTO": "$(execpath //contracts/proto:rosetta/display/display.proto)",
-    },
     crate_features = ["android-display"],
     crate_name = "build_script_build",
-    data = [
-        "//contracts/proto:rosetta/display/display.proto",
-    ],
     edition = "2024",
-    rundir = ".",
-    tools = [
-        "//bazel/rules:protoc",
-    ],
-    deps = [
-        "@crates//:prost-build",
-    ],
 )
 
 rust_shared_library(
     name = "rosetta_display",
     srcs = glob(["src/**/*.rs"]),
-    compile_data = ["Cargo.toml"],
+    compile_data = [
+        "Cargo.toml",
+        "src/wayland/keymap_us.xkb",
+    ],
     crate_features = ["android-display"],
     crate_name = "rosetta_display",
     edition = "2024",
     link_deps = [":gfxstream_backend_import"],
     target_compatible_with = _ANDROID_ARM64,
-    deps = [
+    deps = _WAYLAND_DEPS + [
         ":rosetta_display_build_script",
         "@crates//:android_logger",
-        "@crates//:libc",
-        "@crates//:log",
         "@crates//:magma-gpu",
         "@crates//:ndk-sys",
-        "@crates//:prost",
-        "@crates//:rustix",
-        "@crates//:thiserror",
         "@crates//:uniffi",
     ],
 )
@@ -177,17 +172,18 @@ uniffi_kotlin_bindings(
 rust_library(
     name = "rosetta_display_host",
     srcs = glob(["src/**/*.rs"]),
+    compile_data = ["src/wayland/keymap_us.xkb"],
     crate_name = "rosetta_display",
     edition = "2024",
-    deps = [
-        ":rosetta_display_build_script",
-        "@crates//:prost",
-    ],
+    deps = _WAYLAND_DEPS,
 )
 
 rust_test(
     name = "host_test",
     crate = ":rosetta_display_host",
+    deps = [
+        "@crates//:wayland-client",
+    ],
 )
 
 rust_clippy_test(

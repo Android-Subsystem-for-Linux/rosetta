@@ -41,14 +41,14 @@ class DisplayClipboardSync(
         cb.removePrimaryClipChangedListener(primaryClipListener)
     }
 
-    fun pushAndroidClipboardToGuest() {
+    fun pushAndroidClipboardToGuest(force: Boolean = false) {
         val cb = manager ?: return
         val clip = cb.primaryClip ?: return
         if (clip.itemCount <= 0) return
         val text = clip.getItemAt(0).coerceToText(context)?.toString() ?: return
         if (text.isEmpty()) return
         synchronized(lock) {
-            if (text == lastSyncedText) return
+            if (!force && text == lastSyncedText) return
             lastSyncedText = text
         }
         val bytes = text.toByteArray(StandardCharsets.UTF_8)

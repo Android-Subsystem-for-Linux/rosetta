@@ -314,7 +314,8 @@ class DashboardBridge(
     private fun displayStateJson(containerId: String, state: DisplayState): JsonObject =
         buildJsonObject {
             put("containerId", containerId)
-            put("connected", state.connected)
+            put("ready", state.ready)
+            put("activeWindows", state.activeWindows)
             put("surfaceAttached", state.surfaceAttached)
             put("width", state.width)
             put("height", state.height)

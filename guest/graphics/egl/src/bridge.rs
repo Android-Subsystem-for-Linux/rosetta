@@ -52,6 +52,8 @@ pub(crate) mod ffi {
         #[namespace = "asl"]
         fn export_dmabuf(resource: Pin<&mut VirtGpuResource>) -> i32;
         #[namespace = "asl"]
+        fn import_dmabuf(device: Pin<&mut VirtGpuDevice>, fd: i32) -> SharedPtr<VirtGpuResource>;
+        #[namespace = "asl"]
         fn new_window(width: u32, height: u32, format: u32) -> *mut EmulatedANativeWindow;
         #[namespace = "asl"]
         fn new_buffer(

@@ -1,4 +1,2 @@
-This directory holds the container's display host Unix sockets served by the host display server:
-- gpu: Kumquat virtio-gpu / gfxstream host socket
-- control: Display control-plane SEQPACKET Protobuf + shared memfd socket
-- input: Non-blocking Linux input_event SEQPACKET socket
+This read-only directory exposes the host Wayland display socket:
+- wayland-0: Standard Wayland AF_UNIX SOCK_STREAM socket served by the host DisplayRole

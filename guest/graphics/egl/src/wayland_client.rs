@@ -1,5 +1,5 @@
 //! Dynamic `libwayland-client.so.0` loader and frozen wire protocol descriptors for
-//! `zwp_linux_dmabuf_v1` / `zwp_linux_buffer_params_v1`.
+//! `zwp_linux_dmabuf_v1` and `zwp_linux_explicit_synchronization_v1`.
 use libloading::Library;
 use std::{
     error::Error,
@@ -78,12 +78,18 @@ pub(super) struct WaylandClient {
     pub wl_callback_interface: *const WlInterface,
     pub dmabuf_interface: Box<WlInterface>,
     pub params_interface: Box<WlInterface>,
+    pub explicit_sync_interface: Box<WlInterface>,
+    pub surface_sync_interface: Box<WlInterface>,
     _dmabuf_methods: Box<[WlMessage; 2]>,
     _dmabuf_events: Box<[WlMessage; 2]>,
     _dmabuf_types: Box<[*const WlInterface; 4]>,
     _params_methods: Box<[WlMessage; 4]>,
     _params_events: Box<[WlMessage; 2]>,
     _params_types: Box<[*const WlInterface; 12]>,
+    _explicit_sync_methods: Box<[WlMessage; 2]>,
+    _explicit_sync_types: Box<[*const WlInterface; 2]>,
+    _surface_sync_methods: Box<[WlMessage; 3]>,
+    _surface_sync_types: Box<[*const WlInterface; 1]>,
     pub display_create_queue: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub event_queue_destroy: unsafe extern "C" fn(*mut c_void),
     pub display_roundtrip_queue: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
@@ -144,6 +150,7 @@ impl WaylandClient {
             }};
         }
         let wl_registry_interface = iface!(b"wl_registry_interface\0");
+        let wl_surface_interface = iface!(b"wl_surface_interface\0");
         let wl_buffer_interface = iface!(b"wl_buffer_interface\0");
         let wl_callback_interface = iface!(b"wl_callback_interface\0");
 
@@ -241,11 +248,63 @@ impl WaylandClient {
         ]);
         let dmabuf_interface = Box::new(WlInterface {
             name: c"zwp_linux_dmabuf_v1".as_ptr(),
-            version: 4,
+            version: 3,
             method_count: 2,
             methods: dmabuf_methods.as_ptr(),
             event_count: 2,
             events: dmabuf_events.as_ptr(),
+        });
+
+        let surface_sync_types = Box::new([ptr::null()]);
+        let surface_sync_methods = Box::new([
+            WlMessage {
+                name: c"destroy".as_ptr(),
+                signature: c"".as_ptr(),
+                types: ptr::null(),
+            },
+            WlMessage {
+                name: c"set_acquire_fence".as_ptr(),
+                signature: c"h".as_ptr(),
+                types: surface_sync_types.as_ptr(),
+            },
+            WlMessage {
+                name: c"get_release".as_ptr(),
+                signature: c"n".as_ptr(),
+                types: surface_sync_types.as_ptr(),
+            },
+        ]);
+        let surface_sync_interface = Box::new(WlInterface {
+            name: c"zwp_linux_surface_synchronization_v1".as_ptr(),
+            version: 2,
+            method_count: 3,
+            methods: surface_sync_methods.as_ptr(),
+            event_count: 0,
+            events: ptr::null(),
+        });
+
+        let explicit_sync_types = Box::new([
+            &*surface_sync_interface as *const WlInterface,
+            wl_surface_interface,
+        ]);
+        let explicit_sync_methods = Box::new([
+            WlMessage {
+                name: c"destroy".as_ptr(),
+                signature: c"".as_ptr(),
+                types: ptr::null(),
+            },
+            WlMessage {
+                name: c"get_synchronization".as_ptr(),
+                signature: c"no".as_ptr(),
+                types: explicit_sync_types.as_ptr(),
+            },
+        ]);
+        let explicit_sync_interface = Box::new(WlInterface {
+            name: c"zwp_linux_explicit_synchronization_v1".as_ptr(),
+            version: 2,
+            method_count: 2,
+            methods: explicit_sync_methods.as_ptr(),
+            event_count: 0,
+            events: ptr::null(),
         });
 
         Ok(Self {
@@ -254,12 +313,18 @@ impl WaylandClient {
             wl_callback_interface,
             dmabuf_interface,
             params_interface,
+            explicit_sync_interface,
+            surface_sync_interface,
             _dmabuf_methods: dmabuf_methods,
             _dmabuf_events: dmabuf_events,
             _dmabuf_types: dmabuf_types,
             _params_methods: params_methods,
             _params_events: params_events,
             _params_types: params_types,
+            _explicit_sync_methods: explicit_sync_methods,
+            _explicit_sync_types: explicit_sync_types,
+            _surface_sync_methods: surface_sync_methods,
+            _surface_sync_types: surface_sync_types,
             display_create_queue: sym!(b"wl_display_create_queue\0", _),
             event_queue_destroy: sym!(b"wl_event_queue_destroy\0", _),
             display_roundtrip_queue: sym!(b"wl_display_roundtrip_queue\0", _),

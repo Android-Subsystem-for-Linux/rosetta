@@ -15,7 +15,27 @@ fn supports_wayland_window(d: &Display, c: EGLConfig) -> bool {
         && matches!(attribute(d, c, e::ALPHA_SIZE), Some(0 | 8))
 }
 
+fn requests_desktop_gl(mut a: *const i32) -> bool {
+    // SAFETY: `a` is null or an EGL_NONE-terminated attribute list.
+    unsafe {
+        while !a.is_null() && *a != e::NONE as i32 {
+            let (k, v) = (*a as u32, *a.add(1) as u32);
+            a = a.add(2);
+            if (k == e::RENDERABLE_TYPE || k == e::CONFORMANT) && (v & e::OPENGL_BIT) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub unsafe fn GetConfigAttrib(d: EGLDisplay, c: EGLConfig, k: i32, out: *mut i32) -> EGLBoolean {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: MobileGlues forwards to us with `IN_MG` and ORs `EGL_OPENGL_BIT` if needed.
+            unsafe { (mg.get_config_attrib)(d, c, k, out) }
+        });
+    }
     let r = call!(
         GetConfigAttrib,
         e::FALSE,
@@ -52,6 +72,17 @@ pub unsafe fn ChooseConfig(
     capacity: i32,
     count: *mut i32,
 ) -> EGLBoolean {
+    let mg = if requests_desktop_gl(a) {
+        desktop_gl::ensure()
+    } else {
+        desktop_gl::active()
+    };
+    if let Some(mg) = mg {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: MobileGlues rewrites `EGL_OPENGL_BIT` and re-enters with `IN_MG`.
+            unsafe { (mg.choose_config)(d, a, out, capacity, count) }
+        });
+    }
     let Some(display) = display::get(d) else {
         return call!(ChooseConfig, e::FALSE, d, a, out, capacity, count);
     };

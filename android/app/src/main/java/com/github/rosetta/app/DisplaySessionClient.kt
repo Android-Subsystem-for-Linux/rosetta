@@ -35,6 +35,7 @@ internal class DisplaySessionClient(
     private val callbacks: Callbacks,
 ) {
     interface Callbacks {
+        fun onEndpointConnected()
         fun onStateChanged(state: DisplayState)
         fun onUnavailable(unavailable: Boolean)
         fun onClipboardChanged(mimeType: String, data: ByteArray)
@@ -178,6 +179,7 @@ internal class DisplaySessionClient(
             try {
                 found.registerListener(listener)
                 callbacks.onStateChanged(found.state())
+                callbacks.onEndpointConnected()
                 callbacks.onUnavailable(false)
                 if (lastSurface != null && lastWidth > 0 && lastHeight > 0) {
                     attachCurrentSurface()

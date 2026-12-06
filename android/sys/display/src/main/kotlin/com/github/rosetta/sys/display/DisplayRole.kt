@@ -22,8 +22,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * Per-container host display worker running hardware EGL/GLES probing, embedded Kumquat GPU
- * hosting, shared-memfd 2D uploads, AChoreographer VSYNC presentation, and Linux input injection
- * inside an isolated Worker process.
+ * hosting, native pure-Rust Wayland server (`<dir>/s/wayland-0`), and AChoreographer VSYNC
+ * presentation inside an isolated Worker process.
  */
 class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     Role<StringArgument, IDisplay>(arguments, environment) {
@@ -165,14 +165,19 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             val opened = NativeDisplaySession.open(
                 socketDir.absolutePath,
                 object : DisplayCallbacks {
-                    override fun onConnected(connected: Boolean) {
+                    override fun onReady(ready: Boolean) {
                         updateState {
                             copy(
-                                connected = connected,
-                                pointerLocked = if (connected) pointerLocked else false,
-                                imeActive = if (connected) imeActive else false,
+                                ready = ready,
+                                activeWindows = if (ready) activeWindows else 0,
+                                pointerLocked = if (ready) pointerLocked else false,
+                                imeActive = if (ready) imeActive else false,
                             )
                         }
+                    }
+
+                    override fun onActiveWindows(count: Int) {
+                        updateState { copy(activeWindows = count.coerceAtLeast(0)) }
                     }
 
                     override fun onClipboard(mimeType: String, data: ByteArray) {

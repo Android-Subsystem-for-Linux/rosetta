@@ -26,7 +26,7 @@ flowchart LR
 - `sysroot/`：公共 AArch64 glibc、动态加载器 `ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
 - `xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
 - `docker/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `docker-init` 与许可证；
-- `graphics/` 与 `display/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（自交付合成器 `bin/asl-compositor` 及 `lib/compositor/` 运行库闭包、`libmobileglues.so`、`lib/winsys/` 中的 `libasl-egl.so`/gfxstream 客体库/`libc++.so.1`、目录 `.metadata` 声明的真实 SONAME 符号链接、`asl-desktop-session`、`labwc` 配置及 `display/sock/README.txt` 挂载点占位）；
+- `graphics/` 与 `display/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libmobileglues.so`、`lib/winsys/` 中的 `libasl-egl.so`/`libasl-gbm.so`/`libasl-gles.so`/7 个 gfxstream 客体库/`libc++.so.1`、目录 `.metadata` 声明的标准 SONAME 符号链接、`bin/asl-desktop-session` 启动脚本、配置文件、许可证以及 `display/{sock,runtime}/README.txt` 挂载点占位）；
 - `audio/`（随 `:sys:audio` 引入）：`runtime/audio/assets/mnt/audio/` 下的 ALSA/PipeWire 配置模板与 `pulse/README.txt` 挂载点占位。
 
 最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`docker-init`、`.metadata` 和全部嵌套文件。AGP 的 `androidResources.ignoreAssetsPattern` 显式移除了默认的 `.*` 忽略规则，确保 `.metadata` 正常打包进 APK。
@@ -145,10 +145,10 @@ App 选择 `:sys:audio` 后，Bazel 打包的 `assets/mnt/audio/` 随 APK 合并
 
 ## Guest 显示接入
 
-App 选择 `:sys:display` 后，Bazel 打包的 `assets/mnt/display/sock/README.txt` 保留 `/mnt/asl/display/sock/` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
+App 选择 `:sys:display` 后，Bazel 打包的 `assets/mnt/display/{sock,runtime}/README.txt` 保留 `/mnt/asl/display/{sock,runtime}` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
 
-- 引擎按 `SHA-256(containerId)` 前 24 位十六进制在宿主创建 `<filesDir>/display/<hash24>`（确保 `sun_path` 远小于 108 字节）并只读 bind 到 `/mnt/asl/display/sock`，写入 `dev.rosetta.virtgpu.socket=<sockDir>/gpu` 注解启用 Sentry 虚拟 DRM 渲染节点 `/dev/dri/renderD128`（字符设备 `226:128` 与只读 `/sys/dev/char/226:128` 拓扑），在未显式覆盖时注入 `ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/graphics/lib/winsys` 与 `LD_LIBRARY_PATH=/mnt/asl/graphics/lib`。
-- `SentryRole` 在启动容器内核前通过 `RoleFactoryRegistry.find(RoleKey("display"))` 派生名为 `display:<containerId>` 的独立子 Worker（`DisplayRole`），由 `SentryChildBindings` 持有重要绑定并在容器退出时一并回收；`DisplayRole` 在挂载目录内暴露 `gpu`（Kumquat）、`control`（Protobuf + `memfd` `SCM_RIGHTS`）与 `input`（`input_event` `SOCK_SEQPACKET`）三个 Unix socket。
+- 引擎按 `SHA-256(containerId)` 前 16 位十六进制在宿主创建 `<filesDir>/d/<hex16>`（确保 `<dir>/s/wayland-0` 与 `<dir>/gpu` 远小于 Linux 108 字节 `sun_path` 上限），将 `<dir>/s/` 只读 bind 到 `/mnt/asl/display/sock`，在 `/mnt/asl/display/runtime` 挂载容器用户可写 `tmpfs`（`mode=0700`），写入 `dev.rosetta.virtgpu.socket=<dir>/gpu` 注解启用 Sentry 虚拟 DRM 渲染节点 `/dev/dri/renderD128`（字符设备 `226:128` 与只读 `/sys/dev/char/226:128` 拓扑），并为初始进程及 `docker exec` 在未显式覆盖时注入 `WAYLAND_DISPLAY=/mnt/asl/display/sock/wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/display/runtime`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/graphics/lib/winsys`、`MG_DIR_PATH=/mnt/asl/graphics/share/winsys` 与 `LD_LIBRARY_PATH` 追加 `/mnt/asl/graphics/lib`。容器删除时由引擎移除 `<dir>`。
+- `SentryRole` 在启动容器内核前通过 `RoleFactoryRegistry.find(RoleKey("display"))` 派生名为 `display:<containerId>` 的独立子 Worker（`DisplayRole`），由 `SentryChildBindings` 持有重要绑定并在容器退出时一并回收；`DisplayRole` 在 `<dir>/gpu` 暴露 Kumquat GPU 服务，并在 `<dir>/s/wayland-0` 直接暴露标准 Wayland Server。
 
 ## 宿主工具资产
 

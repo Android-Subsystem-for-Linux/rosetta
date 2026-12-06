@@ -81,6 +81,6 @@ internal data class DisplayUiState(
 
     val isConnectedAndReady: Boolean
         get() = !unavailable &&
-            displayState.connected &&
+            displayState.ready &&
             (displayState.surfaceAttached || hasAttachedOnce)
 }

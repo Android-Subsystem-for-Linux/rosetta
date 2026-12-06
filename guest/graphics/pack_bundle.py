@@ -1,9 +1,8 @@
-"""Stages the guest graphics runtime bundle and self-contained asl-compositor, writes
-per-directory hidden `.metadata` for decorfs execute bits and symlinks, runs ELF audits
-including full transitive DT_NEEDED closure verification, writes SHA256SUMS, and merges
+"""Stages the guest graphics runtime bundle (`libasl-egl.so`, gfxstream guest libs,
+`libmobileglues.so`, runtime config & licenses), writes per-directory hidden `.metadata`
+for decorfs execute bits and symlinks, runs ELF audits, writes SHA256SUMS, and merges
 static display/graphics assets under mnt/."""
 
-from collections import deque
 import hashlib
 import json
 import os
@@ -11,37 +10,6 @@ import re
 import shutil
 import subprocess
 import sys
-
-
-EXPECTED_INTERP = "/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1"
-
-# Exact shared libraries provided by `/mnt/asl/sysroot/lib/` (`@guest_glibc_sysroot`).
-SYSROOT_BASE_LIBS = frozenset({
-    "ld-linux-aarch64.so.1",
-    "libc.so.6",
-    "libdl.so.2",
-    "libgcc_s.so.1",
-    "libm.so.6",
-    "libmvec.so.1",
-    "libpthread.so.0",
-    "libresolv.so.2",
-    "librt.so.1",
-    "libutil.so.1",
-})
-
-FORBIDDEN_COMPOSITOR_NEEDED = (
-    "libEGL",
-    "libGLESv2",
-    "libGL.so",
-    "libprotobuf-c",
-    r"libc\+\+",
-    "libwlroots",
-    "libwayland-",
-    "libinput",
-    "libudev",
-    "libicu",
-    "libxml2",
-)
 
 
 def run(cmd):
@@ -56,11 +24,6 @@ def copy_and_strip(strip_bin, src, dst):
     shutil.copyfile(src, dst)
     os.chmod(dst, 0o755)
     run([strip_bin, "--strip-unneeded", dst])
-
-
-def read_dt_needed(readelf_bin, elf_path):
-    dyn = run([readelf_bin, "-d", elf_path])
-    return re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dyn)
 
 
 def verify_elf_common(readelf_bin, elf_path, expected_rpath_pattern):
@@ -87,59 +50,46 @@ def verify_elf_common(readelf_bin, elf_path, expected_rpath_pattern):
     return dyn
 
 
-def verify_interp(readelf_bin, elf_path, expected_interp):
-    phdrs = run([readelf_bin, "-l", elf_path])
-    match = re.search(r"Requesting program interpreter:\s+([^\]]+)\]", phdrs)
-    if not match or match.group(1).strip() != expected_interp:
-        raise RuntimeError(
-            f"{elf_path} PT_INTERP mismatch (expected {expected_interp}):\n{phdrs}"
-        )
-
-
-def stage_compositor_closure(strip_bin, readelf_bin, compositor_bin, comp_sysroot, comp_lib_dir):
-    """Copies and audits the exact transitive DT_NEEDED runtime closure for asl-compositor."""
-    lib_search_dir = os.path.join(comp_sysroot, "usr", "lib", "aarch64-linux-gnu")
-    visited = set()
-    staged = []
-    queue = deque(read_dt_needed(readelf_bin, compositor_bin))
-
-    while queue:
-        soname = queue.popleft()
-        if soname in visited or soname in SYSROOT_BASE_LIBS:
+def exported_symbols(readelf_bin, elf_path):
+    out = run([readelf_bin, "--dyn-syms", "-W", elf_path])
+    syms = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 8:
             continue
-        visited.add(soname)
-
-        candidate = os.path.join(lib_search_dir, soname)
-        if not os.path.exists(candidate):
-            raise RuntimeError(
-                f"asl-compositor transitive DT_NEEDED {soname} not found in {lib_search_dir}"
-            )
-        real_src = os.path.realpath(candidate)
-        dst = os.path.join(comp_lib_dir, soname)
-        copy_and_strip(strip_bin, real_src, dst)
-        verify_elf_common(readelf_bin, dst, "")
-        staged.append(soname)
-        for dep in read_dt_needed(readelf_bin, dst):
-            if dep not in visited and dep not in SYSROOT_BASE_LIBS:
-                queue.append(dep)
-
-    staged.sort()
-    return staged
+        bind, vis, ndx, name = parts[4], parts[5], parts[6], parts[7]
+        if ndx != "UND" and bind in ("GLOBAL", "WEAK") and vis == "DEFAULT":
+            syms.add(name.split("@")[0])
+    return syms
 
 
-def write_compositor_licenses(comp_sysroot, dst_path):
-    doc_dir = os.path.join(comp_sysroot, "usr", "share", "doc")
-    parts = []
-    if os.path.isdir(doc_dir):
-        for pkg in sorted(os.listdir(doc_dir)):
-            if pkg.endswith("-dev"):
-                continue
-            cpath = os.path.join(doc_dir, pkg, "copyright")
-            if os.path.isfile(cpath):
-                with open(cpath, "r", encoding="utf-8", errors="replace") as f:
-                    parts.append(f"===== {pkg} =====\n{f.read().strip()}\n")
-    with open(dst_path, "w", encoding="utf-8", newline="\n") as out:
-        out.write("\n".join(parts))
+def verify_symbol_isolation(readelf_bin, lib_dir, winsys_dir):
+    mg_syms = exported_symbols(readelf_bin, os.path.join(lib_dir, "libmobileglues.so"))
+    leaked_egl = sorted(s for s in mg_syms if s.startswith("egl"))
+    if leaked_egl:
+        raise RuntimeError(f"libmobileglues.so must not export public EGL symbols: {leaked_egl[:10]}")
+    if "mg_egl_dispatch" not in mg_syms:
+        raise RuntimeError("libmobileglues.so missing required mg_egl_dispatch symbol")
+    if "glActiveTextureARB" not in mg_syms:
+        raise RuntimeError("libmobileglues.so missing required glActiveTextureARB symbol")
+
+    egl_syms = exported_symbols(readelf_bin, os.path.join(winsys_dir, "libasl-egl.so"))
+    leaked_gl = sorted(s for s in egl_syms if s.startswith("gl"))
+    if leaked_gl:
+        raise RuntimeError(f"libasl-egl.so must not export public GL symbols: {leaked_gl[:10]}")
+    for req in ("eglCreateImageKHR", "eglQueryDmaBufFormatsEXT", "eglQueryDevicesEXT"):
+        if req not in egl_syms:
+            raise RuntimeError(f"libasl-egl.so missing required symbol {req}")
+
+    gbm_syms = exported_symbols(readelf_bin, os.path.join(winsys_dir, "libasl-gbm.so"))
+    for req in ("gbm_create_device", "gbm_bo_create_with_modifiers", "gbm_bo_get_fd"):
+        if req not in gbm_syms:
+            raise RuntimeError(f"libasl-gbm.so missing required symbol {req}")
+
+    gles_syms = exported_symbols(readelf_bin, os.path.join(winsys_dir, "libasl-gles.so"))
+    for req in ("glGetString", "glGetStringi", "glEGLImageTargetTexture2DOES", "glEGLImageTargetRenderbufferStorageOES"):
+        if req not in gles_syms:
+            raise RuntimeError(f"libasl-gles.so missing required symbol {req}")
 
 
 def sha256_file(path):
@@ -176,7 +126,6 @@ def main():
     strip_bin = spec["strip"]
     readelf_bin = spec["readelf"]
     sysroot = spec["sysroot_dir"]
-    comp_sysroot = spec["compositor_sysroot_dir"]
 
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
@@ -184,10 +133,9 @@ def main():
     bin_dir = os.path.join(bundle_dir, "bin")
     lib_dir = os.path.join(bundle_dir, "lib")
     winsys_dir = os.path.join(lib_dir, "winsys")
-    comp_lib_dir = os.path.join(lib_dir, "compositor")
     share_dir = os.path.join(bundle_dir, "share", "winsys")
     licenses_dir = os.path.join(bundle_dir, "licenses")
-    for d in (bin_dir, lib_dir, winsys_dir, comp_lib_dir, share_dir, licenses_dir):
+    for d in (bin_dir, lib_dir, winsys_dir, share_dir, licenses_dir):
         os.makedirs(d, exist_ok=True)
 
     # 1. Core guest GL/EGL libraries (private C++ runtime isolated inside lib/winsys/)
@@ -202,38 +150,18 @@ def main():
     for name, src in sorted(private_libs.items()):
         copy_and_strip(strip_bin, src, os.path.join(winsys_dir, name))
 
-    # 2. Self-contained Wayland compositor and exact transitive runtime `.so` closure
-    compositor_dst = os.path.join(bin_dir, "asl-compositor")
-    copy_and_strip(strip_bin, spec["asl_compositor"], compositor_dst)
-    comp_dyn = verify_elf_common(
-        readelf_bin,
-        compositor_dst,
-        r"\$ORIGIN/\.\./lib/compositor:/mnt/asl/sysroot/lib",
-    )
-    verify_interp(readelf_bin, compositor_dst, EXPECTED_INTERP)
-    for forbidden in FORBIDDEN_COMPOSITOR_NEEDED:
-        if re.search(rf"\(NEEDED\)[^\n]*{forbidden}", comp_dyn):
-            raise RuntimeError(
-                f"asl-compositor must not depend on {forbidden}:\n{comp_dyn}"
-            )
-    staged_comp_libs = stage_compositor_closure(
-        strip_bin, readelf_bin, compositor_dst, comp_sysroot, comp_lib_dir
-    )
-
-    # 3. Complete ELF audits for GL/EGL libraries
+    # 2. Complete ELF audits for GL/EGL libraries
     verify_elf_common(readelf_bin, os.path.join(lib_dir, "libmobileglues.so"), r"\$ORIGIN/winsys:\$ORIGIN")
     for rt in cxx_rts:
         verify_elf_common(readelf_bin, os.path.join(winsys_dir, rt), "")
     for name in sorted(private_libs):
-        verify_elf_common(readelf_bin, os.path.join(winsys_dir, name), r".*\$ORIGIN:\$ORIGIN/\.\..*")
+        verify_elf_common(readelf_bin, os.path.join(winsys_dir, name), r".*\$ORIGIN:\$ORIGIN/winsys:\$ORIGIN/\.\..*")
+    verify_symbol_isolation(readelf_bin, lib_dir, winsys_dir)
 
-    # 4. Config, licenses, and SHA256SUMS over guest-visible graphics files
+    # 3. Config, licenses, and SHA256SUMS over guest-visible graphics files
     shutil.copyfile(spec["config_json"], os.path.join(share_dir, "config.json"))
     for dst_name, src_path in sorted(spec["licenses"].items()):
         shutil.copyfile(src_path, os.path.join(licenses_dir, dst_name))
-    write_compositor_licenses(
-        comp_sysroot, os.path.join(licenses_dir, "compositor-runtime-COPYRIGHT.txt")
-    )
 
     bundle_rel_files = []
     for root, _, files in os.walk(bundle_dir):
@@ -248,7 +176,7 @@ def main():
         for rel, full in bundle_rel_files:
             f.write(f"{sha256_file(full)}  {rel}\n")
 
-    # 5. Merge static display/graphics assets
+    # 4. Merge static display/graphics assets
     for rel, src in sorted(spec["static_assets"].items()):
         dst = os.path.join(out_dir, rel)
         if os.path.exists(dst):
@@ -256,19 +184,23 @@ def main():
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copyfile(src, dst)
 
-    # 6. Hidden decorfs `.metadata` files (explicit execute bits + real symlinks; excluded from SHA256SUMS)
+    # 5. Hidden decorfs `.metadata` files (explicit execute bits + real symlinks; excluded from SHA256SUMS)
     write_metadata(
         lib_dir,
         executables=["libmobileglues.so"],
         symlinks={
-            "libEGL.so": "libmobileglues.so",
-            "libEGL.so.1": "libmobileglues.so",
+            "libEGL.so": "winsys/libasl-egl.so",
+            "libEGL.so.1": "winsys/libasl-egl.so",
             "libGL.so": "libmobileglues.so",
             "libGL.so.1": "libmobileglues.so",
-            "libGLESv2.so": "winsys/libGLESv2_emulation.so",
-            "libGLESv2.so.2": "winsys/libGLESv2_emulation.so",
+            "libGLESv1_CM.so": "winsys/libGLESv1_CM_emulation.so",
+            "libGLESv1_CM.so.1": "winsys/libGLESv1_CM_emulation.so",
+            "libGLESv2.so": "winsys/libasl-gles.so",
+            "libGLESv2.so.2": "winsys/libasl-gles.so",
             "libOpenGL.so": "libmobileglues.so",
             "libOpenGL.so.0": "libmobileglues.so",
+            "libgbm.so": "winsys/libasl-gbm.so",
+            "libgbm.so.1": "winsys/libasl-gbm.so",
         },
     )
     write_metadata(
@@ -282,16 +214,8 @@ def main():
         },
     )
     write_metadata(
-        comp_lib_dir,
-        executables=staged_comp_libs,
-    )
-    write_metadata(
         bin_dir,
-        executables=["asl-compositor", "asl-desktop-session"],
-    )
-    write_metadata(
-        os.path.join(bundle_dir, "share", "labwc"),
-        executables=["autostart"],
+        executables=["asl-desktop-session"],
     )
 
 

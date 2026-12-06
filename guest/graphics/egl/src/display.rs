@@ -1,8 +1,10 @@
 use crate::{
     backend,
+    bridge::ffi,
     egl::{self as e, types::*},
     window::Window,
 };
+use cxx::{SharedPtr, UniquePtr};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -10,6 +12,36 @@ use std::{
     ptr,
     sync::{Arc, LazyLock, Mutex},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Platform {
+    Default,
+    Wayland,
+    Device,
+    Gbm,
+    Surfaceless,
+}
+
+pub struct ImportedImage {
+    _resource: SharedPtr<ffi::VirtGpuResource>,
+    _native: UniquePtr<ffi::EmulatedAHardwareBuffer>,
+}
+
+// SAFETY: `ImportedImage` ownership stays inside `REG`'s mutex and is only dropped on image
+// destruction or display termination.
+unsafe impl Send for ImportedImage {}
+
+impl ImportedImage {
+    pub fn new(
+        resource: SharedPtr<ffi::VirtGpuResource>,
+        native: UniquePtr<ffi::EmulatedAHardwareBuffer>,
+    ) -> Self {
+        Self {
+            _resource: resource,
+            _native: native,
+        }
+    }
+}
 
 pub struct Display {
     pub raw: usize,
@@ -20,12 +52,13 @@ struct Entry {
     display: Arc<Display>,
     contexts: HashSet<usize>,
     surfaces: HashSet<usize>,
+    images: HashMap<usize, ImportedImage>,
     initialized: bool,
 }
 
 #[derive(Default)]
 struct Registry {
-    by_native: HashMap<usize, usize>,
+    by_native: HashMap<(Platform, usize), usize>,
     by_handle: HashMap<usize, Entry>,
     windows: HashMap<usize, Arc<Mutex<Window>>>,
 }
@@ -166,7 +199,7 @@ impl Binding {
     }
 }
 
-pub fn acquire(wl_display: *mut c_void) -> Result<EGLDisplay, u32> {
+pub fn acquire(platform: Platform, native_id: *mut c_void) -> Result<EGLDisplay, u32> {
     let raw_get = backend::get()
         .and_then(|b| b.f.GetDisplay)
         .ok_or(e::NOT_INITIALIZED)?;
@@ -175,14 +208,19 @@ pub fn acquire(wl_display: *mut c_void) -> Result<EGLDisplay, u32> {
     if raw.is_null() {
         return Err(e::BAD_DISPLAY);
     }
-    let key = wl_display as usize;
+    let id_key = native_id as usize;
+    let key = (platform, id_key);
+    let wl_display = match platform {
+        Platform::Default | Platform::Wayland => id_key,
+        Platform::Device | Platform::Gbm | Platform::Surfaceless => 0,
+    };
     let mut reg = REG.lock().unwrap();
     if let Some(&h) = reg.by_native.get(&key) {
         return Ok(h as _);
     }
     let d = Arc::new(Display {
         raw: raw as _,
-        wl_display: key,
+        wl_display,
     });
     let handle = Arc::as_ptr(&d) as usize;
     reg.by_native.insert(key, handle);
@@ -193,6 +231,7 @@ pub fn acquire(wl_display: *mut c_void) -> Result<EGLDisplay, u32> {
             initialized: false,
             contexts: HashSet::new(),
             surfaces: HashSet::new(),
+            images: HashMap::new(),
         },
     );
     Ok(handle as _)
@@ -233,6 +272,7 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
     let native = d.display.raw as EGLDisplay;
     let contexts = std::mem::take(&mut d.contexts);
     let surfaces = std::mem::take(&mut d.surfaces);
+    let images = std::mem::take(&mut d.images);
     d.initialized = false;
     let shared = r
         .by_handle
@@ -241,6 +281,11 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
     // SAFETY: each handle is registered at successful creation on this display.
     let ok = unsafe {
         if shared {
+            for &img in images.keys() {
+                if let Some(destroy_img) = b.f.DestroyImageKHR {
+                    destroy_img(native, img as _);
+                }
+            }
             for &s in &surfaces {
                 b.f.DestroySurface.unwrap()(native, s as _);
             }
@@ -252,10 +297,27 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
             term(native)
         }
     };
+    drop(images);
     for s in surfaces {
         r.windows.remove(&s);
     }
     ok
+}
+
+pub fn insert_image(d: EGLDisplay, img: EGLImageKHR, owned: ImportedImage) {
+    if !img.is_null()
+        && let Some(entry) = REG.lock().unwrap().by_handle.get_mut(&(d as usize))
+    {
+        entry.images.insert(img as usize, owned);
+    }
+}
+
+pub fn remove_image(d: EGLDisplay, img: EGLImageKHR) {
+    if !img.is_null()
+        && let Some(entry) = REG.lock().unwrap().by_handle.get_mut(&(d as usize))
+    {
+        entry.images.remove(&(img as usize));
+    }
 }
 
 pub fn context(d: EGLDisplay, ctx: EGLContext, add: bool) {

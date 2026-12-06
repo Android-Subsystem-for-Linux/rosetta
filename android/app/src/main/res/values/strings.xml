@@ -19,7 +19,8 @@
     <string name="action_copy_details">Copy details</string>
     <string name="details_copied">Details copied</string>
     <string name="download_failed">Couldn’t save %1$s</string>
-    <string name="display_connecting">Connecting to Wayland desktop…</string>
+    <string name="display_connecting">Connecting to Wayland display…</string>
+    <string name="display_idle_hint">Wayland display ready. Launch any Wayland app or desktop inside the container.</string>
     <string name="display_unavailable">Display session unavailable</string>
     <string name="display_back">Back</string>
     <string name="display_controls_cd">Display controls</string>
@@ -62,8 +63,6 @@
     <string name="display_shortcut_close_tab">Close Tab</string>
     <string name="display_shortcut_switch_win">Switch Win</string>
     <string name="display_shortcut_close_win">Close Win</string>
-    <string name="display_shortcut_terminal">Terminal</string>
-    <string name="display_shortcut_launcher">Launcher</string>
     <string name="display_shortcut_overview">Super</string>
     <string name="display_sheet_title">Display &amp; Controls</string>
     <string name="display_section_display">Display</string>

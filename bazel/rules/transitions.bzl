@@ -35,7 +35,7 @@ def _linux_guest_cxx_transition_impl(settings, attr):
             "-lunwind",
             "-lm",
             "-Wl,--disable-new-dtags",
-            "-Wl,-rpath,$ORIGIN:$ORIGIN/..",
+            "-Wl,-rpath,$ORIGIN:$ORIGIN/winsys:$ORIGIN/..",
         ],
     }
 

@@ -4,7 +4,7 @@
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 
 use crate::bridge::GpuDeviceInfo;
-use crate::proto::{is_software_renderer, parse_gles_version};
+use crate::pixel::{is_software_renderer, parse_gles_version};
 
 type EglDisplay = *mut c_void;
 type EglConfig = *mut c_void;

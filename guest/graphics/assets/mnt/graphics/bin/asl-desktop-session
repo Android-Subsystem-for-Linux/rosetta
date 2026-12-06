@@ -1,11 +1,14 @@
 #!/bin/sh
 set -eu
 
-GRAPHICS_ROOT="/mnt/asl/graphics"
-export ASL_DISPLAY_SOCK_DIR="${ASL_DISPLAY_SOCK_DIR:-/mnt/asl/display/sock}"
+WAYLAND_SOCK="${WAYLAND_DISPLAY:-/mnt/asl/display/sock/wayland-0}"
+case "${WAYLAND_SOCK}" in
+    /*) ;;
+    *) WAYLAND_SOCK="${XDG_RUNTIME_DIR:-/mnt/asl/display/runtime}/${WAYLAND_SOCK}" ;;
+esac
 
-if [ ! -S "${ASL_DISPLAY_SOCK_DIR}/control" ]; then
-    echo "asl-desktop-session: missing display control socket at ${ASL_DISPLAY_SOCK_DIR}/control" >&2
+if [ ! -S "${WAYLAND_SOCK}" ]; then
+    echo "asl-desktop-session: missing Wayland display socket at ${WAYLAND_SOCK}" >&2
     exit 1
 fi
 if [ ! -c /dev/dri/renderD128 ]; then
@@ -13,26 +16,10 @@ if [ ! -c /dev/dri/renderD128 ]; then
     exit 1
 fi
 
-if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-    export XDG_RUNTIME_DIR="/tmp/asl-runtime-$(id -u)"
-fi
-mkdir -p "${XDG_RUNTIME_DIR}"
-chmod 700 "${XDG_RUNTIME_DIR}"
-
-if [ -z "${MG_DIR_PATH:-}" ]; then
-    export MG_DIR_PATH="${XDG_RUNTIME_DIR}/asl-mg"
-fi
-mkdir -p "${MG_DIR_PATH}"
-if [ ! -f "${MG_DIR_PATH}/config.json" ] && [ -f "${GRAPHICS_ROOT}/share/winsys/config.json" ]; then
-    cp "${GRAPHICS_ROOT}/share/winsys/config.json" "${MG_DIR_PATH}/config.json"
-fi
-
-export GFXSTREAM_TRANSPORT="${GFXSTREAM_TRANSPORT:-virtio-gpu-pipe}"
-export GFXSTREAM_TESTDATA_PATH="${GRAPHICS_ROOT}/lib/winsys"
-export LANG="${LANG:-C.UTF-8}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-/mnt/asl/display/sock/wayland-0}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/mnt/asl/display/runtime}"
 export XDG_SESSION_TYPE=wayland
-export XDG_CONFIG_DIRS="${GRAPHICS_ROOT}/share/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
-export XCURSOR_SIZE="${XCURSOR_SIZE:-32}"
+export LANG="${LANG:-C.UTF-8}"
 export GDK_BACKEND=wayland
 export QT_QPA_PLATFORM=wayland
 export SDL_VIDEODRIVER=wayland
@@ -42,34 +29,13 @@ if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/audio/pulse/native ]; then
     export PULSE_SERVER="unix:/mnt/asl/audio/pulse/native"
 fi
 
-COMPOSITOR_BIN="${GRAPHICS_ROOT}/bin/asl-compositor"
-if [ ! -x "${COMPOSITOR_BIN}" ]; then
-    echo "asl-desktop-session: missing ${COMPOSITOR_BIN}" >&2
-    exit 127
-fi
-
-CONFIG_ARG=""
-has_config_flag=0
-for arg in "$@"; do
-    if [ "${arg}" = "-C" ] || [ "${arg}" = "--config-dir" ]; then
-        has_config_flag=1
-        break
-    fi
-done
-if [ "${has_config_flag}" -eq 0 ] && [ ! -f "${XDG_CONFIG_HOME:-${HOME}/.config}/labwc/rc.xml" ]; then
-    CONFIG_ARG="${GRAPHICS_ROOT}/share/labwc"
+if [ "$#" -eq 0 ]; then
+    echo "usage: asl-desktop-session <command> [args...]" >&2
+    exit 2
 fi
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    if [ -n "${CONFIG_ARG}" ]; then
-        exec dbus-run-session -- "${COMPOSITOR_BIN}" -C "${CONFIG_ARG}" "$@"
-    else
-        exec dbus-run-session -- "${COMPOSITOR_BIN}" "$@"
-    fi
+    exec dbus-run-session -- "$@"
 fi
 
-if [ -n "${CONFIG_ARG}" ]; then
-    exec "${COMPOSITOR_BIN}" -C "${CONFIG_ARG}" "$@"
-else
-    exec "${COMPOSITOR_BIN}" "$@"
-fi
+exec "$@"

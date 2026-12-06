@@ -8,7 +8,7 @@
 |---|---|
 | [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置（`runtime/audio/`、`android/sys/audio/`） |
 | [android/sys/core/AGENTS.md](android/sys/core/AGENTS.md) | systrap 副本、进程与 Worker（`android/worker/`）、资源、文件元数据、内存、Go（`runtime/sentry/`）与 Kotlin（`android/sys/core/`） |
-| [android/devtools/AGENTS.md](android/devtools/AGENTS.md) | 宿主 CLI（`host/devtools/`，C++20 + QuickJS-NG Fat APE）、Android 侧 CLI 接入（`android/devtools/`，独立 `:devtools` 进程）与宿主测试 |
+| [android/devtools/AGENTS.md](android/devtools/AGENTS.md) | 宿主 CLI（`host/devtools/`，C++20 + QuickJS-NG Fat APE）、Android 侧 CLI 接入（`android/devtools/`，`:supervisor` 进程）与宿主测试 |
 | [android/sys/display/AGENTS.md](android/sys/display/AGENTS.md) | 宿主显示服务（`runtime/display/`、`android/sys/display/`）与客体图形栈（`guest/graphics/`） |
 | [runtime/shim/AGENTS.md](runtime/shim/AGENTS.md) | 执行端 Rust（`runtime/shim/`）、DBT 持久缓存 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |
@@ -58,7 +58,7 @@
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
 - 审查与验收核对模块边界、标准路径和设计意图；性能收益与测试通过不豁免 App 耦合或专用捷径。
-- **客体与宿主命名边界**：`asl`（Android Subsystem for Linux）与 `rosetta` 一体两面。凡 guest 内可见的全部表面——包括挂载路径（`/mnt/asl/`）、客体脚本/二进制与共享库名（`asl-desktop-session`、`asl-compositor`、`libasl-egl.so`）、注入给客体的环境变量（`ASL_DISPLAY_SOCK_DIR`）、Wayland 输出/输入设备名（`ASL-1`、`asl-*`）、PulseAudio/PipeWire 节点与驱动名（`asl_output`、`asl-oboe`、`ASL Audio`）、客体临时目录、配置文件、客体侧许可证文件名与客体 stderr 日志前缀——统一只使用 `asl` / `ASL`，禁止出现 `rosetta`；面向 App 用户、宿主机 CLI（`docker --context rosetta`）、宿主机/Docker 标签与 OCI 注解（`dev.rosetta.*`）以及宿主模块与原生库统一使用 `Rosetta` / `rosetta`，不向 App 用户暴露 `asl`。见[总体架构](docs/architecture/overview.md#设计原则)。
+- **客体与宿主命名边界**：`asl`（Android Subsystem for Linux）与 `rosetta` 一体两面。凡 guest 内可见的全部表面——包括挂载路径（`/mnt/asl/`）、客体脚本/二进制与共享库名（`asl-desktop-session`、`libasl-egl.so`、`libasl-gbm.so`、`libasl-gles.so`）、Wayland 输出/输入设备名（`ASL-1`、`asl-*`）、PulseAudio/PipeWire 节点与驱动名（`asl_output`、`asl-oboe`、`ASL Audio`）、客体临时目录、配置文件、客体侧许可证文件名与客体 stderr 日志前缀——统一只使用 `asl` / `ASL`，禁止出现 `rosetta`；面向 App 用户、宿主机 CLI（`docker --context rosetta`）、宿主机/Docker 标签与 OCI 注解（`dev.rosetta.*`）以及宿主模块与原生库统一使用 `Rosetta` / `rosetta`，不向 App 用户暴露 `asl`。见[总体架构](docs/architecture/overview.md#设计原则)。
 - **构建基础设施通用命名**：构建系统与工具脚本是服务于项目的通用基础设施——包括 `bazel/` 下的平台、工具链、Bzlmod 扩展与仓库名、Starlark 规则及辅助脚本、`android/build-logic/` 的 Gradle 约定插件与包名、CI 工作流配置、构建期环境变量与临时目录前缀——统一按职责采用项目无关的通用命名（如 `@ndk_tools`、`build.android.library`、`build.bazel.toolchain`、`buildlogic`、`GOLANGCI_DRIVER_*`），不得在通用构建脚本与规则中硬编码 `rosetta` 或 `asl`。项目与产物的专有名称（如根 `MODULE.bazel` 模块名、Android `namespace`/`applicationId`、最终产出的 `.so`/资产/OCI 镜像名或业务 Go build tag）由具体业务目标作为显式参数传入。
 
 ### 安全与性能

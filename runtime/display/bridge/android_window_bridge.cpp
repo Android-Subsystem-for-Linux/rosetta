@@ -20,7 +20,6 @@ class FrameBuffer {
   static FrameBuffer* getFB();
   bool setupSubWindow(ANativeWindow* p_window, int wx, int wy, int ww, int wh, int fbw, int fbh,
                       float dpr, float zRot, bool deleteExisting, bool hideWindow);
-  bool isFormatSupported(GfxstreamFormat format);
   uint32_t createColorBuffer(int p_width, int p_height, GfxstreamFormat format);
   int openColorBuffer(uint32_t p_colorbuffer);
   bool updateColorBuffer(uint32_t p_colorbuffer, int x, int y, int width, int height,
@@ -132,16 +131,15 @@ ROSETTA_EXPORT int32_t rosetta_gfxstream_detach_window(void) {
   return 0;
 }
 
-ROSETTA_EXPORT int32_t rosetta_gfxstream_is_format_supported(uint32_t drm_fourcc) {
+ROSETTA_EXPORT int32_t rosetta_gfxstream_open_color_buffer(uint32_t cb_handle) {
+  if (cb_handle == 0) {
+    return -1;
+  }
   FrameBuffer* fb = FrameBuffer::getFB();
   if (!fb) {
-    return 0;
+    return -1;
   }
-  auto fmt = GetGfxstreamFormatFromDrmFormat(drm_fourcc);
-  if (!fmt.has_value()) {
-    return 0;
-  }
-  return fb->isFormatSupported(*fmt) ? 1 : 0;
+  return fb->openColorBuffer(cb_handle) == 0 ? 0 : -1;
 }
 
 ROSETTA_EXPORT uint32_t rosetta_gfxstream_create_2d_buffer(int32_t width, int32_t height,

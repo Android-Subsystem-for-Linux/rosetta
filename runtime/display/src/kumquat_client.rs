@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::c_void;
+use std::os::fd::AsFd;
 
 use magma_gpu::protocols::ipc::KumquatStream;
 use magma_gpu::protocols::kumquat_gpu_protocol::*;
@@ -138,7 +139,7 @@ impl ClientConnection {
 
     fn handle_ctx_destroy(&mut self, gpu: &mut GpuState, ctx_id: u32) {
         self.contexts.remove(&ctx_id);
-        gpu.renderer.destroy_context(ctx_id);
+        gpu.cleanup_contexts(&BTreeSet::from([ctx_id]));
     }
 
     fn handle_ctx_attach(&mut self, gpu: &mut GpuState, ctx_id: u32, resource_id: u32) {
@@ -185,6 +186,7 @@ impl ClientConnection {
         gpu.renderer
             .attach_backing(resource_id, raw.ptr as *mut c_void, size)?;
         gpu.renderer.ctx_attach_resource(cmd.ctx_id, resource_id);
+        gpu.registry.register_fd(descriptor.as_fd(), resource_id)?;
         gpu.resources.insert(
             resource_id,
             TrackedResource {
@@ -236,7 +238,10 @@ impl ClientConnection {
                 .try_clone()
                 .map_err(|e| format!("Event::try_clone: {e}"))?;
             gpu.insert_pending_fence(fence_id, signaler);
-            gpu.renderer.create_fence(&fence)?;
+            if let Err(err) = gpu.renderer.create_fence(&fence) {
+                gpu.remove_pending_fence(fence_id);
+                return Err(err);
+            }
             waiter.into()
         } else {
             gpu.renderer.create_fence(&fence)?;

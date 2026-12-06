@@ -156,6 +156,12 @@ pub unsafe fn DestroySurface(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
 }
 
 pub unsafe fn SwapBuffers(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: MobileGlues runs optional FSR1/resolution hooks and re-enters with `IN_MG`.
+            unsafe { (mg.swap_buffers)(d, s) }
+        });
+    }
     let raw = target!(d, ptr::null(), &[s], e::FALSE);
     let Some(window) = display::window(s).or_else(|| {
         display::current(|c| {
@@ -187,8 +193,14 @@ pub unsafe fn SwapBuffers(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
 }
 
 macro_rules! damage {
-    ($name:ident) => {
+    ($name:ident, $mg_field:ident) => {
         pub unsafe fn $name(d: EGLDisplay, s: EGLSurface, r: *mut i32, n: i32) -> EGLBoolean {
+            if let Some(mg) = desktop_gl::active() {
+                return desktop_gl::enter(mg, |mg| {
+                    // SAFETY: MobileGlues handles damage swap hooks and re-enters with `IN_MG`.
+                    unsafe { (mg.$mg_field)(d, s, r, n) }
+                });
+            }
             if display::get(d).is_none() {
                 return call!($name, e::FALSE, d, s, r, n);
             }
@@ -201,8 +213,8 @@ macro_rules! damage {
         }
     };
 }
-damage!(SwapBuffersWithDamageEXT);
-damage!(SwapBuffersWithDamageKHR);
+damage!(SwapBuffersWithDamageEXT, swap_buffers_with_damage_ext);
+damage!(SwapBuffersWithDamageKHR, swap_buffers_with_damage_khr);
 
 pub unsafe fn SwapInterval(d: EGLDisplay, n: i32) -> EGLBoolean {
     let raw = target!(d, ptr::null(), &[], e::FALSE);

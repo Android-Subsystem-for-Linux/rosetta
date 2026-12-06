@@ -1,15 +1,14 @@
 //! Android host display service library: hardware EGL probe, embedded Kumquat GPU server,
-//! shared memfd 2D upload pool, AChoreographer VSYNC presenter, and input forwarder.
+//! pure-Rust Wayland server (`wayland-server` + `calloop` + `kbvm`), and `AChoreographer` VSYNC presenter.
 
-pub mod proto;
+pub mod bridge;
+#[cfg(unix)]
+pub mod gpu_registry;
+pub mod pixel;
 pub mod viewport;
+#[cfg(unix)]
+pub mod wayland;
 
-#[cfg(all(target_os = "android", feature = "android-display"))]
-mod bridge;
-#[cfg(all(target_os = "android", feature = "android-display"))]
-mod control;
-#[cfg(all(target_os = "android", feature = "android-display"))]
-mod input;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 mod kumquat;
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -18,8 +17,6 @@ mod kumquat_client;
 mod probe;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 mod session;
-#[cfg(all(target_os = "android", feature = "android-display"))]
-mod shm;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 mod stream_renderer;
 #[cfg(all(target_os = "android", feature = "android-display"))]

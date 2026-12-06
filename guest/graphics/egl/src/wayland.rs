@@ -1,5 +1,5 @@
 //! Wayland zero-copy presentation via standard `zwp_linux_dmabuf_v1` and
-//! `DMA_BUF_IOCTL_IMPORT_SYNC_FILE`.
+//! `zwp_linux_explicit_synchronization_v1` (with `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` fallback).
 use super::{
     native::Buffer,
     wayland_client::{
@@ -25,6 +25,8 @@ struct RegistryBind {
     client: &'static WaylandClient,
     dmabuf: *mut c_void,
     dmabuf_version: u32,
+    explicit_sync: *mut c_void,
+    explicit_sync_version: u32,
 }
 
 unsafe extern "C" fn registry_global(
@@ -39,32 +41,50 @@ unsafe extern "C" fn registry_global(
     }
     // SAFETY: Wayland passes a valid NUL-terminated global interface name and our RegistryBind.
     let iface = unsafe { CStr::from_ptr(interface) };
-    if iface != c"zwp_linux_dmabuf_v1" || version < 2 {
-        return;
-    }
     // SAFETY: data points to RegistryBind live on the stack for the duration of roundtrip_queue.
     let state = unsafe { &mut *data.cast::<RegistryBind>() };
-    if !state.dmabuf.is_null() {
-        return;
+    if iface == c"zwp_linux_dmabuf_v1" && version >= 2 && state.dmabuf.is_null() {
+        let bind_version = version.min(3);
+        let mut args = [
+            WlArgument { u: name },
+            WlArgument { s: interface },
+            WlArgument { u: bind_version },
+            WlArgument { o: ptr::null_mut() },
+        ];
+        // SAFETY: wl_registry::bind is opcode 0 with signature "usun".
+        state.dmabuf = unsafe {
+            (state.client.proxy_marshal_array_constructor_versioned)(
+                registry,
+                0,
+                args.as_mut_ptr(),
+                &*state.client.dmabuf_interface,
+                bind_version,
+            )
+        };
+        state.dmabuf_version = bind_version;
+    } else if iface == c"zwp_linux_explicit_synchronization_v1"
+        && version >= 1
+        && state.explicit_sync.is_null()
+    {
+        let bind_version = version.min(2);
+        let mut args = [
+            WlArgument { u: name },
+            WlArgument { s: interface },
+            WlArgument { u: bind_version },
+            WlArgument { o: ptr::null_mut() },
+        ];
+        // SAFETY: wl_registry::bind is opcode 0 with signature "usun".
+        state.explicit_sync = unsafe {
+            (state.client.proxy_marshal_array_constructor_versioned)(
+                registry,
+                0,
+                args.as_mut_ptr(),
+                &*state.client.explicit_sync_interface,
+                bind_version,
+            )
+        };
+        state.explicit_sync_version = bind_version;
     }
-    let bind_version = version.min(4);
-    let mut args = [
-        WlArgument { u: name },
-        WlArgument { s: interface },
-        WlArgument { u: bind_version },
-        WlArgument { o: ptr::null_mut() },
-    ];
-    // SAFETY: wl_registry::bind is opcode 0 with signature "usun".
-    state.dmabuf = unsafe {
-        (state.client.proxy_marshal_array_constructor_versioned)(
-            registry,
-            0,
-            args.as_mut_ptr(),
-            &*state.client.dmabuf_interface,
-            bind_version,
-        )
-    };
-    state.dmabuf_version = bind_version;
 }
 
 unsafe extern "C" fn registry_global_remove(
@@ -127,6 +147,8 @@ pub(super) struct Display {
     registry: *mut c_void,
     dmabuf: *mut c_void,
     dmabuf_version: u32,
+    explicit_sync: *mut c_void,
+    surface_sync: *mut c_void,
     egl_window: *mut WlEglWindow,
     interval: i32,
     frame_cb: Arc<AtomicPtr<c_void>>,
@@ -162,6 +184,8 @@ impl Display {
             registry: ptr::null_mut(),
             dmabuf: ptr::null_mut(),
             dmabuf_version: 0,
+            explicit_sync: ptr::null_mut(),
+            surface_sync: ptr::null_mut(),
             egl_window,
             interval: 1,
             frame_cb: Arc::new(AtomicPtr::new(ptr::null_mut())),
@@ -199,6 +223,8 @@ impl Display {
             client: self.client,
             dmabuf: ptr::null_mut(),
             dmabuf_version: 0,
+            explicit_sync: ptr::null_mut(),
+            explicit_sync_version: 0,
         };
         // SAFETY: registry belongs to our private queue; roundtrip_queue runs synchronously.
         let roundtrip = unsafe {
@@ -211,8 +237,27 @@ impl Display {
         };
         self.dmabuf = bind.dmabuf;
         self.dmabuf_version = bind.dmabuf_version;
+        self.explicit_sync = bind.explicit_sync;
         if roundtrip < 0 || self.dmabuf.is_null() {
             return Err("Wayland compositor does not advertise zwp_linux_dmabuf_v1 (>= v2)".into());
+        }
+        if !self.explicit_sync.is_null() {
+            let mut args = [
+                WlArgument { o: ptr::null_mut() },
+                WlArgument {
+                    o: self.surface_wrapper,
+                },
+            ];
+            // SAFETY: zwp_linux_explicit_synchronization_v1::get_synchronization is opcode 1 ("no").
+            self.surface_sync = unsafe {
+                (self.client.proxy_marshal_array_constructor_versioned)(
+                    self.explicit_sync,
+                    1,
+                    args.as_mut_ptr(),
+                    &*self.client.surface_sync_interface,
+                    bind.explicit_sync_version,
+                )
+            };
         }
         Ok(())
     }
@@ -339,28 +384,6 @@ impl Display {
     }
 
     pub fn submit(&mut self, slot: &mut Slot, fence: Option<OwnedFd>) -> Result<()> {
-        if let Some(fence) = fence {
-            let mut import = DmaBufImportSyncFile {
-                flags: DMA_BUF_SYNC_WRITE,
-                fd: fence.as_raw_fd(),
-            };
-            // SAFETY: slot.buffer.dmabuf_fd() is a live PRIME dma-buf FD and import matches Linux's
-            // dma_buf_import_sync_file ABI for DMA_BUF_IOCTL_IMPORT_SYNC_FILE.
-            let ret = unsafe {
-                libc::ioctl(
-                    slot.buffer.dmabuf_fd().as_raw_fd(),
-                    DMA_BUF_IOCTL_IMPORT_SYNC_FILE as _,
-                    &raw mut import,
-                )
-            };
-            if ret < 0 {
-                return Err(format!(
-                    "DMA_BUF_IOCTL_IMPORT_SYNC_FILE failed: {}",
-                    io::Error::last_os_error()
-                )
-                .into());
-            }
-        }
         // SAFETY: wl_egl_window stays valid for the lifetime of the EGLWindowSurface.
         let (dx, dy) = unsafe {
             let dx = (*self.egl_window).dx;
@@ -379,6 +402,39 @@ impl Display {
         // SAFETY: wl_surface::attach is opcode 1 ("oii").
         unsafe {
             (self.client.proxy_marshal_array)(self.surface_wrapper, 1, attach_args.as_mut_ptr());
+        }
+        if let Some(fence) = fence {
+            if !self.surface_sync.is_null() {
+                let mut sync_args = [WlArgument {
+                    h: fence.as_raw_fd(),
+                }];
+                // SAFETY: zwp_linux_surface_synchronization_v1::set_acquire_fence is opcode 1 ("h");
+                // libwayland-client duplicates the fd before returning.
+                unsafe {
+                    (self.client.proxy_marshal_array)(self.surface_sync, 1, sync_args.as_mut_ptr());
+                }
+            } else {
+                let mut import = DmaBufImportSyncFile {
+                    flags: DMA_BUF_SYNC_WRITE,
+                    fd: fence.as_raw_fd(),
+                };
+                // SAFETY: slot.buffer.dmabuf_fd() is a live PRIME dma-buf FD and import matches Linux's
+                // dma_buf_import_sync_file ABI for DMA_BUF_IOCTL_IMPORT_SYNC_FILE.
+                let ret = unsafe {
+                    libc::ioctl(
+                        slot.buffer.dmabuf_fd().as_raw_fd(),
+                        DMA_BUF_IOCTL_IMPORT_SYNC_FILE as _,
+                        &raw mut import,
+                    )
+                };
+                if ret < 0 {
+                    return Err(format!(
+                        "DMA_BUF_IOCTL_IMPORT_SYNC_FILE failed: {}",
+                        io::Error::last_os_error()
+                    )
+                    .into());
+                }
+            }
         }
         let mut damage_args = [
             WlArgument { i: 0 },
@@ -466,6 +522,14 @@ impl Drop for Display {
             let cb = self.frame_cb.swap(ptr::null_mut(), Ordering::AcqRel);
             if !cb.is_null() {
                 (self.client.proxy_destroy)(cb);
+            }
+            if !self.surface_sync.is_null() {
+                (self.client.proxy_marshal_array)(self.surface_sync, 0, ptr::null_mut());
+                (self.client.proxy_destroy)(self.surface_sync);
+            }
+            if !self.explicit_sync.is_null() {
+                (self.client.proxy_marshal_array)(self.explicit_sync, 0, ptr::null_mut());
+                (self.client.proxy_destroy)(self.explicit_sync);
             }
             if !self.dmabuf.is_null() {
                 (self.client.proxy_marshal_array)(self.dmabuf, 0, ptr::null_mut());

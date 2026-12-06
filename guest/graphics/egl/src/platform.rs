@@ -1,12 +1,17 @@
 #![allow(non_snake_case, reason = "handlers follow the Khronos EGL registry")]
 use crate::{
-    backend, display,
+    backend, desktop_gl,
+    display::{self, Platform},
     egl::{self as e, types::*},
 };
 use std::{
     ffi::{CStr, c_char, c_void},
     ptr,
 };
+
+const EGL_DRM_MASTER_FD_EXT: u32 = 0x333C;
+const CLIENT_EXTENSIONS: &CStr = c"EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_wayland EGL_KHR_platform_wayland EGL_EXT_platform_device EGL_MESA_platform_gbm EGL_KHR_platform_gbm EGL_MESA_platform_surfaceless EGL_EXT_device_base EGL_EXT_device_enumeration EGL_EXT_device_query EGL_KHR_client_get_all_proc_addresses";
+
 macro_rules! call {
     ($name:ident, $fail:expr $(, $arg:expr)*) => {{
         let Some(f) = backend::get().and_then(|b| b.f.$name) else {
@@ -28,29 +33,58 @@ mod surfaces;
 pub use surfaces::*;
 mod config;
 pub use config::*;
+mod device;
+pub use device::*;
+mod image;
+pub use image::*;
 
 pub unsafe fn GetDisplay(id: EGLNativeDisplayType) -> EGLDisplay {
-    display::acquire(id).unwrap_or_else(|error| {
+    display::acquire(Platform::Default, id).unwrap_or_else(|error| {
         backend::error(error);
         ptr::null()
     })
 }
 
-unsafe fn platform_display<T: Copy + TryInto<i32>>(
+unsafe fn platform_display<T: Copy + TryInto<i64>>(
     platform: EGLenum,
     id: *mut c_void,
-    attrs: *const T,
+    mut attrs: *const T,
 ) -> EGLDisplay {
-    if platform != e::PLATFORM_WAYLAND_KHR {
-        backend::error(e::BAD_PARAMETER);
-        return ptr::null();
+    let kind = match platform {
+        e::PLATFORM_WAYLAND_KHR => Platform::Wayland,
+        e::PLATFORM_DEVICE_EXT => {
+            if !device::is_valid_device(id.cast()) {
+                backend::error(e::BAD_PARAMETER);
+                return ptr::null();
+            }
+            Platform::Device
+        }
+        e::PLATFORM_GBM_KHR => Platform::Gbm,
+        e::PLATFORM_SURFACELESS_MESA => Platform::Surfaceless,
+        _ => {
+            backend::error(e::BAD_PARAMETER);
+            return ptr::null();
+        }
+    };
+    // SAFETY: EGL platform attribute lists are key-value pairs terminated by EGL_NONE.
+    unsafe {
+        while !attrs.is_null() {
+            let Ok(key) = (*attrs).try_into() else {
+                backend::error(e::BAD_ATTRIBUTE);
+                return ptr::null();
+            };
+            if key == i64::from(e::NONE) {
+                break;
+            }
+            let allowed = kind == Platform::Device && key as u32 == EGL_DRM_MASTER_FD_EXT;
+            if !allowed {
+                backend::error(e::BAD_ATTRIBUTE);
+                return ptr::null();
+            }
+            attrs = attrs.add(2);
+        }
     }
-    // SAFETY: Wayland platform defines no attributes other than a terminating EGL_NONE.
-    if !attrs.is_null() && unsafe { (*attrs).try_into().ok() } != Some(e::NONE as i32) {
-        backend::error(e::BAD_ATTRIBUTE);
-        return ptr::null();
-    }
-    display::acquire(id).unwrap_or_else(|error| {
+    display::acquire(kind, id).unwrap_or_else(|error| {
         backend::error(error);
         ptr::null()
     })
@@ -75,17 +109,47 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
     if name.to_bytes().starts_with(b"egl") {
         return e::exported(name.to_bytes()).cast();
     }
-    let native = call!(GetProcAddress, ptr::null_mut(), p);
-    if native.is_null() && name.to_bytes().starts_with(b"gl") {
-        return backend::get()
-            .and_then(|b| b.gles_proc(name))
-            .unwrap_or(ptr::null_mut())
-            .cast();
+    if name.to_bytes().starts_with(b"gl") {
+        if let Some(mg) = desktop_gl::active() {
+            let api = desktop_gl::enter(mg, |d| {
+                // SAFETY: `mg_egl_dispatch::query_api` takes no pointers.
+                unsafe { (d.query_api)() }
+            });
+            if api == e::OPENGL_API {
+                // SAFETY: `p` is a valid NUL-terminated GL proc name.
+                return unsafe { (mg.glx_get_proc_address)(p) }.cast();
+            }
+        }
+        if matches!(
+            name.to_bytes(),
+            b"glGetString" | b"glGetStringi" | b"glGetIntegerv"
+        ) && let Some(gles) = backend::get().and_then(|b| b.gles_proc(name))
+        {
+            return gles.cast();
+        }
+        let native = call!(GetProcAddress, ptr::null_mut(), p);
+        if !native.is_null() {
+            return native;
+        }
+        if let Some(gles) = backend::get().and_then(|b| b.gles_proc(name)) {
+            return gles.cast();
+        }
+        if let Some(mg) = desktop_gl::active() {
+            // SAFETY: fallback for desktop-GL loaders probing GL procs before eglBindAPI(OPENGL).
+            return unsafe { (mg.glx_get_proc_address)(p) }.cast();
+        }
+        return ptr::null_mut();
     }
-    native
+    call!(GetProcAddress, ptr::null_mut(), p)
 }
 
 pub unsafe fn GetError() -> EGLint {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |d| {
+            // SAFETY: `mg_egl_dispatch::get_error` takes no pointers.
+            unsafe { (d.get_error)() }
+        });
+    }
     let ours = backend::take_error();
     let raw = call!(GetError, e::NOT_INITIALIZED as i32);
     if ours != e::SUCCESS as i32 { ours } else { raw }
@@ -93,22 +157,146 @@ pub unsafe fn GetError() -> EGLint {
 
 pub unsafe fn QueryString(d: EGLDisplay, k: EGLint) -> *const c_char {
     if d.is_null() && k == e::EXTENSIONS as i32 {
-        return c"EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_wayland EGL_KHR_platform_wayland".as_ptr();
+        return CLIENT_EXTENSIONS.as_ptr();
     }
-    call!(
-        QueryString,
-        ptr::null(),
-        target!(d, ptr::null(), &[], ptr::null()),
-        k
-    )
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: delegates to MobileGlues which re-enters us with `IN_MG` set.
+            unsafe { (mg.query_string)(d, k) }
+        });
+    }
+    let raw_dpy = target!(d, ptr::null(), &[], ptr::null());
+    let raw_str = call!(QueryString, ptr::null(), raw_dpy, k);
+    if k == e::EXTENSIONS as i32 {
+        return device::augmented_display_extensions(d, raw_str);
+    }
+    raw_str
 }
 
 pub unsafe fn Initialize(d: EGLDisplay, major: *mut i32, minor: *mut i32) -> EGLBoolean {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: caller supplies valid output pointers; MobileGlues re-enters with `IN_MG`.
+            unsafe { (mg.initialize)(d, major, minor) }
+        });
+    }
     display::initialize(d, major, minor)
 }
 
 pub unsafe fn Terminate(d: EGLDisplay) -> EGLBoolean {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: MobileGlues updates display refcounts and re-enters with `IN_MG`.
+            unsafe { (mg.terminate)(d) }
+        });
+    }
     display::terminate(d)
+}
+
+pub unsafe fn BindAPI(api: EGLenum) -> EGLBoolean {
+    if api == e::OPENGL_API {
+        let Some(mg) = desktop_gl::ensure() else {
+            backend::error(e::BAD_PARAMETER);
+            return e::FALSE;
+        };
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: `mg_egl_dispatch::bind_api` takes a value enum.
+            unsafe { (mg.bind_api)(api) }
+        });
+    }
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: `mg_egl_dispatch::bind_api` takes a value enum.
+            unsafe { (mg.bind_api)(api) }
+        });
+    }
+    call!(BindAPI, e::FALSE, api)
+}
+
+pub unsafe fn QueryAPI() -> EGLenum {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: `mg_egl_dispatch::query_api` takes no pointers.
+            unsafe { (mg.query_api)() }
+        });
+    }
+    call!(QueryAPI, e::NONE)
+}
+
+pub unsafe fn QueryContext(
+    d: EGLDisplay,
+    ctx: EGLContext,
+    attr: EGLint,
+    value: *mut EGLint,
+) -> EGLBoolean {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: caller supplies valid `value` pointer; MobileGlues re-enters with `IN_MG`.
+            unsafe { (mg.query_context)(d, ctx, attr, value) }
+        });
+    }
+    call!(
+        QueryContext,
+        e::FALSE,
+        target!(d, ctx, &[], e::FALSE),
+        ctx,
+        attr,
+        value
+    )
+}
+
+unsafe fn normalize_gles_context_attrs(mut a: *const i32) -> (Vec<i32>, Option<usize>) {
+    let mut out = Vec::new();
+    let mut flags_idx: Option<usize> = None;
+    let mut major_idx: Option<usize> = None;
+    let mut extra_flags: i32 = 0;
+    // SAFETY: `a` is either null or an EGL_NONE-terminated attribute list.
+    unsafe {
+        while !a.is_null() && *a != e::NONE as i32 {
+            let k = *a as u32;
+            let v = *a.add(1);
+            a = a.add(2);
+            match k {
+                e::CONTEXT_MAJOR_VERSION_KHR => {
+                    if v == 2 {
+                        major_idx = Some(out.len() + 1);
+                    }
+                    out.extend([k as i32, v]);
+                }
+                e::CONTEXT_FLAGS_KHR => {
+                    flags_idx = Some(out.len() + 1);
+                    out.extend([k as i32, v]);
+                }
+                e::CONTEXT_OPENGL_DEBUG => {
+                    if v != 0 {
+                        extra_flags |= e::CONTEXT_OPENGL_DEBUG_BIT_KHR as i32;
+                    }
+                }
+                e::CONTEXT_OPENGL_FORWARD_COMPATIBLE => {
+                    if v != 0 {
+                        extra_flags |= e::CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR as i32;
+                    }
+                }
+                e::CONTEXT_OPENGL_ROBUST_ACCESS => {
+                    if v != 0 {
+                        extra_flags |= e::CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR as i32;
+                    }
+                }
+                e::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY
+                    if v as u32 == e::NO_RESET_NOTIFICATION => {}
+                _ => out.extend([k as i32, v]),
+            }
+        }
+    }
+    if extra_flags != 0 {
+        if let Some(idx) = flags_idx {
+            out[idx] |= extra_flags;
+        } else {
+            out.extend([e::CONTEXT_FLAGS_KHR as i32, extra_flags]);
+        }
+    }
+    out.push(e::NONE as i32);
+    (out, major_idx)
 }
 
 pub unsafe fn CreateContext(
@@ -117,19 +305,54 @@ pub unsafe fn CreateContext(
     share: EGLContext,
     a: *const i32,
 ) -> EGLContext {
-    let ctx = call!(
-        CreateContext,
-        ptr::null(),
-        target!(d, share, &[], ptr::null()),
-        c,
-        share,
-        a
-    );
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: MobileGlues translates desktop GL context attrs and re-enters with `IN_MG`.
+            unsafe { (mg.create_context)(d, c, share, a) }
+        });
+    }
+    let raw = target!(d, share, &[], ptr::null());
+    // SAFETY: `a` is an EGL_NONE-terminated attribute list (or null).
+    let (mut normalized, major_idx) = unsafe { normalize_gles_context_attrs(a) };
+    // GLES 3.0+ is strictly backwards compatible with GLES 2.0 and enables gfxstream's
+    // GL_UNPACK_ROW_LENGTH / GL_UNPACK_SKIP_{ROWS,PIXELS} support (`GL_EXT_unpack_subimage`),
+    // required by unmodified wlroots/weston/Xwayland GLES2 compositors.
+    let mut ctx = ptr::null();
+    if let Some(idx) = major_idx {
+        normalized[idx] = 3;
+        ctx = call!(
+            CreateContext,
+            ptr::null(),
+            raw,
+            c,
+            share,
+            normalized.as_ptr()
+        );
+        if ctx.is_null() {
+            normalized[idx] = 2;
+        }
+    }
+    if ctx.is_null() {
+        ctx = call!(
+            CreateContext,
+            ptr::null(),
+            raw,
+            c,
+            share,
+            normalized.as_ptr()
+        );
+    }
     display::context(d, ctx, true);
     ctx
 }
 
 pub unsafe fn DestroyContext(d: EGLDisplay, c: EGLContext) -> EGLBoolean {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: MobileGlues tracks context teardown and re-enters with `IN_MG`.
+            unsafe { (mg.destroy_context)(d, c) }
+        });
+    }
     let r = call!(DestroyContext, e::FALSE, target!(d, c, &[], e::FALSE), c);
     if r != e::FALSE {
         display::context(d, c, false)
@@ -143,6 +366,12 @@ pub unsafe fn MakeCurrent(
     read: EGLSurface,
     c: EGLContext,
 ) -> EGLBoolean {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: MobileGlues updates current MGContext and re-enters with `IN_MG`.
+            unsafe { (mg.make_current)(d, draw, read, c) }
+        });
+    }
     let Some(binding) = display::Binding::prepare(d, c, draw, read) else {
         return e::FALSE;
     };
@@ -162,6 +391,12 @@ pub unsafe fn GetCurrentDisplay() -> EGLDisplay {
 }
 
 pub unsafe fn ReleaseThread() -> EGLBoolean {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: MobileGlues clears TLS context state and re-enters with `IN_MG`.
+            unsafe { (mg.release_thread)() }
+        });
+    }
     let r = call!(ReleaseThread, e::FALSE);
     if r != e::FALSE {
         display::set_current(display::Binding::default())

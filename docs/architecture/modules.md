@@ -7,10 +7,10 @@
 ```mermaid
 flowchart TB
     App["android/app · UI / 业务调用方（@HiltAndroidApp / DataStore）"] --> Core
-    App --> DevTools["android/devtools · 独立 :devtools 进程 / runsc 会话"]
+    App --> DevTools["android/devtools · :supervisor 进程 / runsc 会话"]
     App --> Startup["android/startup · 并发启动 DAG 框架<br/>annotations / core / hilt / ksp"]
     App -.可选.-> Audio["android/sys/audio + runtime/audio<br/>常驻 AudioRole / PulseAudio 17.0 / Oboe"]
-    App -.可选.-> Display["android/sys/display + runtime/display + guest/graphics<br/>按容器 DisplayRole / 16KB gfxstream / Kumquat / VSYNC"]
+    App -.可选.-> Display["android/sys/display + runtime/display + guest/graphics<br/>按容器 DisplayRole / 原生 Wayland Server / 16KB gfxstream / VSYNC"]
     DevTools --> Core
     subgraph Core["android/sys/core + runtime/sentry + runtime/shim"]
         K["Kotlin/AIDL<br/>EngineRole / SentryRole / ExecutorRole"]
@@ -40,12 +40,12 @@ flowchart TB
 |---|---|---|
 | `android/app` | Kotlin（Compose / Hilt） | 应用界面与业务流程：`@HiltAndroidApp` 入口与 `@AndroidEntryPoint` 界面（`MainActivity`、`DisplayActivity`），全部原生 UI 基于 Jetpack Compose 与 `RosettaTheme`，持久化设置统一经 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）；通过 `//bazel/bundle:android` 消费 `guest/arcane` 构建的 `ui-image.{tar,json}`，经 `DashboardStartupTasks` 声明式编译期 DAG 在主界面进程启动期并行预热 `GeckoRuntime` / `WebExtension` / `DashboardBrowser` 与 `ISupervisor` / `IEngine` / `rosetta-ui` 容器并附着到 Compose `AndroidView(GeckoView)`，接入 `androidx.profileinstaller` 与 Baseline/Startup Profile 优化多进程冷启动；核心框架不感知 Arcane |
 | `android/baselineprofile` | Kotlin（Macrobenchmark） | 基于 `com.android.test` 与 `androidx.baselineprofile` 的 Baseline/Startup Profile 生成器与冷启动基准模块（`BaselineProfileGenerator`、`StartupBenchmarks`），产物落盘至 `android/app/src/main/generated/baselineProfiles/` 供 release 构建打包进 `assets/dexopt/baseline.prof` 并驱动 D8/R8 主 DEX 布局优化 |
-| `android/startup/{annotations,core,hilt,ksp}` | Kotlin | 内部并发启动 DAG 框架（`com.github.rosetta.startup`）：提供 `@Task`/`@Trigger` 注解、单飞缓存与反死锁并发引擎 `StartupEngine`（支持 `invalidate()` 传递失效与关键路径诊断）、Hilt `@Singleton` 多重绑定集成以及 KSP 编译期 Hilt Module 生成，按进程精确路由（主进程与 `:supervisor` 各自触发，`:devtools`/`:worker*`/Gecko 子进程零启动任务） |
+| `android/startup/{annotations,core,hilt,ksp}` | Kotlin | 内部并发启动 DAG 框架（`com.github.rosetta.startup`）：提供 `@Task`/`@Trigger` 注解、单飞缓存与反死锁并发引擎 `StartupEngine`（支持 `invalidate()` 传递失效与关键路径诊断）、Hilt `@Singleton` 多重绑定集成以及 KSP 编译期 Hilt Module 生成，按进程精确路由（主进程与 `:supervisor` 各自触发，`:worker*`/Gecko 子进程零启动任务） |
 | `android/worker/{annotations,ksp,runtime}` | Kotlin/AIDL | 内部通用多进程 Worker 框架（`com.github.rosetta.worker`）：`:worker:annotations` + `:worker:ksp` 生成 512 个 Worker Service 子类、零反射索引与 manifest；`:worker:runtime` 承载 `SupervisorService`（`@AndroidEntryPoint` + `:supervisor` 启动任务）、`WorkerService`（经 `WorkerEntryPoint` 接入 Hilt）、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`（Hilt `@Singleton` 注入，底层保留 `@AutoService` + `ApkServiceLoader` SPI 发现）、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`，以及 `Role`/`RoleFactory`/`WorkerEnvironment`、`ISupervisor`/`IWorker`/`IWorkerHost` 与对应 Parcel 契约 |
 | `android/sys/core` | Kotlin/AIDL | 核心角色库（`com.github.rosetta.sys.core`，合并原 `:shim`）：保留经 AutoService 注册的 `EngineRole`、`SentryRole`、`ExecutorRole` 及其辅助类与专属 AIDL/Parcel，并从 `//bazel/bundle:android` 消费 `libgojni.so`、`libshim.so`、gobind/UniFFI 绑定及拍平的 `assets/mnt/{sysroot,docker,xta64}` |
 | `android/sys/audio` | Kotlin | 可选的宿主全局音频角色模块（`com.github.rosetta.sys.audio`）：只依赖 `:worker:runtime`，注册常驻顶层 `AudioRole`（`RoleKey("audio")`），从 `//bazel/bundle:android` 消费 `runtime/audio` 的 5 个 16 KB 对齐原生库、UniFFI 绑定、`assets/mnt/audio/` 与 `assets/licenses/audio/` |
 | `android/sys/display` | Kotlin | 可选的宿主显示角色模块（`com.github.rosetta.sys.display`）：只依赖 `:worker:runtime`，注册命名子角色 `DisplayRole`（`RoleKey("display")`），从 `//bazel/bundle:android` 消费 `runtime/display` 与 `guest/graphics` 的 16 KB 对齐宿主渲染库、UniFFI 绑定与 `assets/mnt/{display,graphics}/` |
-| `android/devtools` | Kotlin | Android 侧 CLI 接入库：`DevToolsProvider` 独立运行在 `:devtools` 进程（零 Hilt 耦合），经 `SupervisorConnector`、`RunscSession`、`RunscCommand`、`RunscFormatter`、`RunscStdio` 访问公开 AIDL，并将 `//host/devtools:devtools` Fat APE 打包为 APK 的 `assets/host/devtools` |
+| `android/devtools` | Kotlin | Android 侧 CLI 接入库：`DevToolsProvider` 运行在 `:supervisor` 进程（零 Hilt 耦合，复用唯一 FGS 避免 Cached App Freezer 冻结），经 `SupervisorConnector`、`RunscSession`、`RunscCommand`、`RunscFormatter`、`RunscStdio` 访问公开 AIDL，并将 `//host/devtools:devtools` Fat APE 打包为 APK 的 `assets/host/devtools` |
 | `android/proto` | Protobuf / Kotlin | 生成 JVM/gRPC Kotlin 绑定（schema 指向 `contracts/proto/`） |
 | `android/uds` | Kotlin | 基于 `LocalSocket` 的 AF_UNIX `Socket`/`ServerSocket` 与工厂，供 App 让 OkHttp 经 `docker.sock` 访问 Docker Engine API |
 | `android/build-logic` | Kotlin（Gradle） | 极薄的 Gradle 约定插件（`build.android.*`、`build.hilt`、`build.jvm`、`build.bazel.toolchain`）、`BazelBundleTask` 桥接与启动页位图生成 |
@@ -58,8 +58,8 @@ flowchart TB
 | `runtime/sentry/` | Go | gVisor 用户态内核接入、decorfs、Resources、hosted 接缝与[容器引擎](../engine/overview.md)；通过 `//tools/gobind-bazel` 产出唯一 `libgojni.so` |
 | `runtime/shim/` | Rust | executor 内的 DBT 执行端（A64/x64 翻译、持久缓存、UniFFI 接口），产出 `libshim.so`，见 [shim 概览](../shim/overview.md) |
 | `runtime/audio/` | Rust + C | 宿主嵌入式 PulseAudio 17.0（`libpulse`、`libpulsecommon-17.0`、`libpulsecore-17.0`、`libprotocol-native`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `librosetta_audio.so` |
-| `runtime/display/` | Rust + C++ | 宿主 Kumquat GPU 服务、控制面 `memfd`、`AChoreographer` VSYNC 与 16 KB 对齐的 `libgfxstream_backend.so` / `librosetta_display.so` |
-| `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体纯 Wayland 图形栈（自交付合成器 `asl-compositor`、`libmobileglues.so`、`libasl-egl.so`、gfxstream 客体库与 `labwc` 配置），见 [winsys](../graphics/winsys.md) |
+| `runtime/display/` | Rust + C++ | 宿主纯 Rust 标准 Wayland Server、Kumquat GPU 服务、`AChoreographer` VSYNC 合成与 16 KB 对齐的 `libgfxstream_backend.so` / `librosetta_display.so` |
+| `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体标准图形栈（`libasl-egl.so`、`libasl-gbm.so`、`libasl-gles.so`、gfxstream 客体库与 `libmobileglues.so`），见 [winsys](../graphics/winsys.md) |
 | `guest/xta64/` | Rust + Box64 C | x64 兼容层，Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑并经 `//tools/xta64-elf-patch` 产出 `boot`，见 [xta64](../x64/xta64.md) |
 | `guest/arcane/` | Go + Node | 静态构建内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`） |
 | `host/devtools/` | TypeScript + C++20 | 跨平台双架构（`x86_64` + `aarch64`）Fat APE 宿主命令行（QuickJS-NG + nghttp2），提供 `devtools runsc` 与 `devtools docker` |

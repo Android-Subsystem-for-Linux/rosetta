@@ -34,9 +34,7 @@ def _graphics_assets_bundle_impl(ctx):
             "strip": ndk.llvm_strip.path,
             "readelf": ndk.llvm_readelf.path,
             "sysroot_dir": ctx.file._sysroot_marker.dirname,
-            "compositor_sysroot_dir": ctx.file._compositor_sysroot_marker.dirname,
             "mobileglues": ctx.file.mobileglues.path,
-            "asl_compositor": ctx.file.asl_compositor.path,
             "private_libs": private_map,
             "config_json": ctx.file.config_json.path,
             "licenses": license_map,
@@ -55,11 +53,9 @@ def _graphics_assets_bundle_impl(ctx):
         ndk.llvm_strip,
         ndk.llvm_readelf,
         ctx.file._sysroot_marker,
-        ctx.file._compositor_sysroot_marker,
         ctx.file.mobileglues,
-        ctx.file.asl_compositor,
         ctx.file.config_json,
-    ] + ctx.files._sysroot + ctx.files._compositor_sysroot + ctx.files.static_assets
+    ] + ctx.files._sysroot + ctx.files.static_assets
     for t in ctx.attr.private_libs:
         inputs.extend(t.files.to_list())
     for t in ctx.attr.licenses:
@@ -79,7 +75,6 @@ graphics_assets_bundle = rule(
     implementation = _graphics_assets_bundle_impl,
     attrs = {
         "mobileglues": attr.label(mandatory = True, allow_single_file = True),
-        "asl_compositor": attr.label(mandatory = True, allow_single_file = True),
         "private_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "config_json": attr.label(mandatory = True, allow_single_file = True),
         "licenses": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
@@ -87,8 +82,6 @@ graphics_assets_bundle = rule(
         "_packer": attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
         "_sysroot": attr.label(default = Label("@winsys_guest_sysroot//:sysroot")),
         "_sysroot_marker": attr.label(default = Label("@winsys_guest_sysroot//:sysroot_marker"), allow_single_file = True),
-        "_compositor_sysroot": attr.label(default = Label("@compositor_sysroot//:sysroot")),
-        "_compositor_sysroot_marker": attr.label(default = Label("@compositor_sysroot//:sysroot_marker"), allow_single_file = True),
     },
     toolchains = [
         "@rules_python//python:toolchain_type",

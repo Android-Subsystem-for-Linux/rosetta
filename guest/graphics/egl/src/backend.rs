@@ -11,6 +11,7 @@ use std::{
 pub struct Backend {
     pub f: egl::Functions,
     _library: Library,
+    _gles_raw: Library,
     gles: Library,
 }
 
@@ -32,7 +33,7 @@ pub fn get() -> Option<&'static Backend> {
         .ok()
 }
 
-fn library_path(name: &str) -> Result<PathBuf, String> {
+pub(crate) fn library_path(name: &str) -> Result<PathBuf, String> {
     static DIRECTORY: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     DIRECTORY
         .get_or_init(|| {
@@ -85,7 +86,16 @@ impl Backend {
         let lib = Self::provider("libEGL_emulation.so")?;
         // The guest EGL initializer opens the GLES client itself. Bind that client's own
         // gl* calls before initialization can load it into the outer ELF symbol scope.
-        let gles = Self::provider("libGLESv2_emulation.so")?;
+        let gles_raw = Self::provider("libGLESv2_emulation.so")?;
+        // Open `libasl-gles.so` so `eglGetProcAddress` sees synthesized GLES 3.0+ extensions
+        // (`GL_EXT_unpack_subimage`) consistently with `libGLESv2.so.2`.
+        let gles_path = library_path("libasl-gles.so")?;
+        // SAFETY: `libasl-gles.so` is the packaged GLES proxy kept alive in `Backend`.
+        let gles: Library = unsafe {
+            libloading::os::unix::Library::open(Some(&gles_path), libc::RTLD_NOW | libc::RTLD_LOCAL)
+        }
+        .map(Into::into)
+        .map_err(|e| format!("{}: {e}", gles_path.display()))?;
         // SAFETY: this is the named EGL function in the retained provider.
         let resolve = unsafe {
             lib.get::<unsafe extern "system" fn(*const i8) -> *mut c_void>(b"eglGetProcAddress\0")
@@ -105,6 +115,7 @@ impl Backend {
         Ok(Self {
             f,
             _library: lib,
+            _gles_raw: gles_raw,
             gles,
         })
     }
