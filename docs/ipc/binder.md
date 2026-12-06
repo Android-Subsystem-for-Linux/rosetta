@@ -9,7 +9,10 @@
 ```mermaid
 flowchart TB
     UI["App / 测试"] --> Sup["ISupervisor"]
-    CLI["devtools runsc · gRPC server"] <-->|"adb reverse / Attach"| Bridge["devtools DevToolsProvider<br/>:supervisor 进程"]
+    CLI["devtools runsc · gRPC server"] -->|"content read /attach"| Prov["DevToolsProvider<br/>:devtools 进程"]
+    Prov --> Sup
+    Prov -->|"IDevTools.attach"| Bridge["DevToolsRole<br/>:workerN 进程"]
+    CLI <-->|"adb reverse / Attach"| Bridge
     Bridge --> Sup
     Sup --> Tree["WorkerTree"]
     Tree --> W["IWorker<br/>连接 / attachHost / children / trim / 自终止"]
@@ -17,6 +20,7 @@ flowchart TB
     C --> Eng["IEngine"]
     C --> S["ISentry"]
     C --> E["IExecutor"]
+    C --> D["IDevTools"]
     Tree -.->|"每个 Worker 一个"| H["IWorkerHost<br/>本 Worker 的子进程与资源"]
     Bridge --> S
     UI --> S
@@ -31,6 +35,7 @@ flowchart TB
 | ISentryListener | sentry → 订阅者，oneway | `onExit(code)`，init 退出；订阅时已退出则立即通知 |
 | IEngine | App/测试 → engine | `socketPath()` 返回 `docker.sock` 路径；`readConfig()` / `updateConfig(json)` 读写 `daemon.json` 并经 `SIGHUP` 触发 dockerd 热重载；`probeRegistry(target)` 由 engine 进程执行镜像源连通性探测（DNS/TCP/TLS/v2/auth/manifest 分步耗时 JSON）。Docker API 仍走 `docker.sock`，不经过 Binder |
 | IExecutor | sentry → executor | `attach(ExecutorBootstrap, memoryFD, controlFD, killFD)` → ExecutorReady，一次；`createThread(sysmsgId, interruptFD)` → tid；`startThread(sysmsgId)` |
+| IDevTools | `DevToolsProvider` → `DevToolsRole` | `attach(port, token, ISupervisor)`：在 `:workerN` 登记并启动一条发往宿主 reverse 端口的认证 gRPC 会话，立即返回 |
 
 IWorker 只承载进程层的共同动作，不接受任意 role 字符串、JSON 命令或通用 execute。角色业务不堆入 IWorker；AIDL 不要求角色接口继承 IWorker。WorkerConnection 用共同传输结构携带业务 Binder，再由该 Factory.asInterface 适配专属接口；没有中央 endpoint 联合分支。
 
@@ -60,7 +65,7 @@ executor 只获得执行引导 FD、原 systrap 和 native D-Bus；它的 Role �
 
 OCI root/bind 由 Sentry 内的 decorfs 直接固定和挂载，不经过 Binder、挂载批次或独立文件进程。
 
-Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按 gRPC 请求启动，见[启动握手](runsc-control.md)。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
+Provider 在 `:devtools` 维护共享 `ISupervisor` 绑定并在失效时按 SDK 规则重绑，冷启动经 `AttachResult.need_supervisor` 通知 Mac 启动 FGS，随后通过 `IDevTools.attach` 把会话派发给 `:workerN` 内的 `DevToolsRole`，见[启动握手](runsc-control.md)。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 
 ## 消息传输
 

@@ -7,7 +7,7 @@
 ```mermaid
 flowchart TB
     App["app/ · UI / 业务调用方（@HiltAndroidApp / DataStore）"] --> Core
-    App --> DevTools["devtools/android · :supervisor 进程 / runsc 会话"]
+    App --> DevTools["devtools/android · :devtools Provider + DevToolsRole Worker"]
     App --> Startup["framework/startup · 并发启动 DAG 框架<br/>annotations / core / hilt / ksp"]
     App -.可选.-> Audio["runtime/audio/{android,native}<br/>常驻 AudioRole / PulseAudio 17.0 / Oboe"]
     App -.可选.-> Display["runtime/display/{android,native} + guest/graphics<br/>按容器 DisplayRole / 原生 Wayland Server / 16KB gfxstream / VSYNC"]
@@ -55,7 +55,7 @@ flowchart TB
 | `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体标准图形栈（`libasl-egl.so`、`libasl-gbm.so`、`libasl-gles.so`、gfxstream 客体库与 `libmobileglues.so`），见 [winsys](../graphics/winsys.md) |
 | `guest/xta64/` | Rust + Box64 C | x64 兼容层，Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑并经 `//tools/xta64-elf-patch` 产出 `boot`，见 [xta64](../x64/xta64.md) |
 | `guest/arcane/` | Go + Node | 静态构建内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
-| `devtools/{cli,android}/` | TypeScript + C++20、Kotlin | 开发者工具域：`cli` 构建跨平台双架构（`x86_64` + `aarch64`）Fat APE 宿主命令行（QuickJS-NG + nghttp2，提供 `devtools runsc` 与 `devtools docker`）；`android` 提供运行在 `:supervisor` 进程的 `DevToolsProvider` 与 `RunscSession` |
+| `devtools/{cli,android}/` | TypeScript + C++20、Kotlin | 开发者工具域：`cli` 构建跨平台双架构（`x86_64` + `aarch64`）Fat APE 宿主命令行（QuickJS-NG + nghttp2，提供 `devtools runsc` 与 `devtools docker`）；`android` 提供运行在极薄 `:devtools` 进程的 `DevToolsProvider` 与按需顶层 `DevToolsRole`（`RoleKey("devtools")`）承载 `RunscSession` |
 | `bazel/`、`tools/`、`tests/` | Starlark、Kotlin、Go、Rust | 通用构建规则与工具链（`bazel/`）、纯 Kotlin KSP2/Hilt/Lint/APK 打包与根目录 Gradle IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与基准/集成测试，不进入产品 |
 | `3rdparty/` | — | 9 个只读子模块（组织 fork 与原版上游源码树），见[第三方依赖](../development/third-party.md) |
 
@@ -67,7 +67,7 @@ flowchart TB
 |---|---|
 | 通用框架层（`framework/{worker,startup,uds}`） | `framework/worker/runtime` 承载 `SupervisorService`、`WorkerService`、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`、`SupervisorAssetFiles`、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding` 及 DI 绑定；`framework/startup` 承载声明式并发启动 DAG 引擎与 KSP Hilt 生成器 |
 | 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责，支持常驻顶层与具名子 Worker），标注 `@AutoService` 并由 `ApkServiceLoader` 发现、经 Hilt 注入为 `@Singleton RoleFactoryRegistry` |
-| 子系统角色层（`runtime/{core,audio,display}/android`） | `EngineRole`、`SentryRole`、`ExecutorRole`、`AudioRole`、`DisplayRole` 及对应辅助类与专属 AIDL/Parcel；Factory、Arguments 与 Binder 放在同名类内 |
+| 子系统角色层（`runtime/{core,audio,display}/android`、`devtools/android`） | `EngineRole`、`SentryRole`、`ExecutorRole`、`AudioRole`、`DisplayRole`、`DevToolsRole` 及对应辅助类与专属 AIDL/Parcel；Factory、Arguments 与 Binder 放在同名类内 |
 | 记录层（`framework/worker/runtime`） | Supervisor 的 `WorkerStore`/`WorkerDao` 保存公共出生快照与 Worker 父子关系；框架不强制 Role 依赖 `SupervisorDatabase` |
 
 角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色与 Factory](../workers/roles.md)与 [Worker 进程树](../workers/management.md#进程树)。

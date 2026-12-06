@@ -8,7 +8,7 @@
 |---|---|
 | [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置（`runtime/audio/native/`、`runtime/audio/android/`） |
 | [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | systrap 副本、进程与 Worker（`framework/worker/`）、资源、文件元数据、内存、Go（`runtime/core/sentry/`）与 Kotlin（`runtime/core/android/`） |
-| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主 CLI（`devtools/cli/`，C++20 + QuickJS-NG Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:supervisor` 进程）与宿主测试 |
+| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主 CLI（`devtools/cli/`，C++20 + QuickJS-NG Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:devtools` Provider + `DevToolsRole` Worker）与宿主测试 |
 | [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/native/`、`runtime/display/android/`）与客体图形栈（`guest/graphics/`） |
 | [runtime/core/shim/AGENTS.md](runtime/core/shim/AGENTS.md) | 执行端 Rust（`runtime/core/shim/`）、DBT 持久缓存 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |

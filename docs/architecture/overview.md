@@ -10,11 +10,14 @@ guest 是容器内运行的 Linux 程序，host 是承载它的 Android 系统�
 
 ```mermaid
 flowchart TB
-    CLI["devtools runsc"] -->|gRPC| Edge["DevToolsProvider：CLI 接入"]
+    CLI["devtools runsc"] -->|"content read：接入派发"| P["DevToolsProvider（:devtools 进程）"]
+    CLI <-->|gRPC| Edge["DevToolsRole Worker：CLI 会话"]
     Docker["Mac docker CLI"] -->|"Docker API 隧道"| Eng["engine Worker：dockerd + containerd"]
     UI["App 界面"] --> Sup["Supervisor：Worker 进程树"]
+    P -->|ISupervisor / IDevTools| Sup
     Edge -->|ISupervisor| Sup
     Sup -.->|常驻角色| Eng
+    Sup -.->|按需角色| Edge
     Edge -->|"ISentry（命名的顶层 Sentry）"| S
     Eng -->|"ISentry（子进程）"| S["Sentry Worker：Linux 内核语义"]
     S -->|"IWorkerHost.spawn"| E["executor Worker：指令执行"]
@@ -26,7 +29,7 @@ flowchart TB
 | 角色 | 职责 |
 |---|---|
 | Supervisor | Worker 进程树：创建、停止、父进程死亡时级联回收、组件压力与常驻角色；唯一的 FGS，不认识容器 |
-| DevToolsProvider | `devtools/android` 的 CLI 接入组件，运行在 `:supervisor` 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结；代码上仍仅经公开 AIDL 把 runsc 容器创建为以容器 ID 命名的顶层 Sentry，不触发主进程预热 |
+| DevToolsProvider / DevToolsRole | `devtools/android` 的 CLI 接入层：`DevToolsProvider` 独立运行在极薄 `:devtools` 进程（资产下载、`/help` 与按需派发，不拉起 `:supervisor` 或主进程）；`DevToolsRole` 为按需命名的顶层 Worker（`devtools:worker`），在 `:workerN` 受 Supervisor `BIND_IMPORTANT` 保活以免疫 Cached App Freezer，经公开 AIDL 把 runsc 容器创建为以容器 ID 命名的顶层 Sentry |
 | engine | 常驻角色，运行 dockerd 与内嵌的 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../engine/overview.md) |
 | sentry | 一个容器的 gVisor Kernel；同一进程运行 decorfs 原生 VFS，executor 是它的子进程 |
 | executor | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；guest 线程在它的原生线程间迁移 |
@@ -68,7 +71,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 
 | 边界 | 机制 | 契约 |
 |---|---|---|
-| Mac CLI ↔ workers Provider | adb content 接入引导；命令、参数与 stdio 统一走 gRPC；Provider 通过 `ISupervisor` 与 `ISentry` 工作 | [runsc 接入](../ipc/runsc-grpc.md) |
+| Mac CLI ↔ devtools | adb content 同步派发与冷启动回执；命令、参数与 stdio 经 `DevToolsRole`（`:workerN`）单条 gRPC 流传输，只使用公开 `ISupervisor` 与 `ISentry` | [runsc 接入](../ipc/runsc-grpc.md) |
 | Kotlin ↔ Go | gomobile；集合类数据用同源 Protobuf 批量传递 | [参数与 FD](../ipc/native-bindings.md) |
 | Kotlin ↔ Rust | UniFFI；引导消息是同源 Protobuf，`Context.dataDir` 直接传字符串 | [Executor 引导](../ipc/executor-bootstrap.md) |
 | 进程之间 | Binder 传代理和 FD，不传原生堆指针 | [Binder 接口](../ipc/binder.md) |

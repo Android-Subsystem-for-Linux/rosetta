@@ -100,6 +100,8 @@ export class Device {
   }
 }
 
+export type AttachOutcome = "accepted" | "need_supervisor";
+
 /** adb reverse 隧道：设备回连宿主端口，Attach 令牌由 DevToolsProvider 同步确认。 */
 export class ReverseBridge {
   private devicePort = 0;
@@ -130,7 +132,7 @@ export class ReverseBridge {
     throw new DevToolsError(lastError);
   }
 
-  async attach(token: string, signal?: AbortSignal): Promise<void> {
+  async attach(token: string, signal?: AbortSignal): Promise<AttachOutcome> {
     const uri = `${ATTACH_URI_PREFIX}/${this.devicePort}/${token}`;
     const argv =
       this.device.serial !== ""
@@ -162,7 +164,9 @@ export class ReverseBridge {
     }
     switch (reply.result.oneofKind) {
       case "accepted":
-        return;
+        return "accepted";
+      case "needSupervisor":
+        return "need_supervisor";
       case "error":
         if (reply.result.error === "") {
           throw new DevToolsError("设备接入拒绝: 空错误文本");

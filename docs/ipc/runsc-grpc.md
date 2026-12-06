@@ -2,38 +2,41 @@
 
 [文档目录](../README.md) · [启动与控制接口](runsc-control.md) · [参数、stdio 与取消](runsc-stream.md) · [术语表](../guide/glossary.md)
 
-**runsc 在 Mac 运行。`:devtools` 的 DevToolsProvider 与 SupervisorService 同驻 `:supervisor` 进程（复用唯一 FGS 避免 Cached App Freezer 冻结），代码上仍仅经公开 `ISupervisor` 把每个容器创建为以容器 ID 命名的顶层 Sentry Worker，其余命令直接调用它的 `ISentry`。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
+**runsc 在 Mac 运行。`devtools/android` 的 `DevToolsProvider` 独立运行在极薄 `:devtools` 进程，负责 `/host/devtools`、`/help` 与 `/attach` 派发；活跃 gRPC 会话由按需命名的顶层 Worker `DevToolsRole`（`devtools:worker`，运行在受 `SupervisorService` `BIND_IMPORTANT` 保活的 `:workerN` 进程，免疫 Cached App Freezer）承载，经公开 `ISupervisor` 把每个容器创建为以容器 ID 命名的顶层 Sentry Worker，其余命令直接调用它的 `ISentry`。** content 同步完成接入派发（冷启动时返回 `need_supervisor` 指示 Mac 拉起 FGS 后重试），随后仅由 `DevToolsRole` 建立唯一一条认证 gRPC 流。
 
 ```mermaid
 flowchart LR
-    CLI["devtools runsc<br/>命令解析 / bundle / 本机 stdio"] -->|"content read：仅 attach 引导"| P
-    CLI -->|"未连接时：am start-foreground-service"| S
-    CLI <-->|"gRPC · adb reverse"| P
+    CLI["devtools runsc<br/>命令解析 / bundle / 本机 stdio"] -->|"content read：接入派发 / need_supervisor"| P
+    CLI -->|"冷启动时：am start-foreground-service"| S
+    CLI <-->|"gRPC · adb reverse"| D
     subgraph Phone["Android"]
-        P["devtools：DevToolsProvider<br/>:supervisor 进程 / 共享绑定 / CLI 会话"] -->|"ISupervisor"| S["worker：SupervisorService<br/>:supervisor / 唯一 FGS / Worker 进程树"]
+        P["DevToolsProvider<br/>:devtools 进程 / 极薄入口 / 共享绑定"] -->|"ISupervisor"| S["SupervisorService<br/>:supervisor / 唯一 FGS / Worker 进程树"]
+        P -->|"IDevTools.attach"| D["DevToolsRole<br/>:workerN / BIND_IMPORTANT / CLI 会话"]
+        S -->|"BIND_IMPORTANT"| D
+        D -->|"ISupervisor"| S
     end
     UI["App UI"] -->|"同一公开 AIDL"| S
     S --> W["sentry（容器 ID 命名）/ executor"]
-    P -->|"ISentry"| W
+    D -->|"ISentry"| W
 ```
 
 | 层 | 负责什么 |
 |---|---|
-| Mac CLI | 标准命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、本机 stdin/stdout/stderr 和退出码 |
-| DevToolsProvider | 先连接 gRPC，再协商启动 FGS 与绑定/重绑；会话通过公开 AIDL 执行 gRPC 命令 |
+| Mac CLI | 标准命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、冷启动拉起 FGS、本机 stdin/stdout/stderr 和退出码 |
+| DevToolsProvider（`:devtools`） | `/host/devtools`、`/help`，以及维护共享 `SupervisorService` 绑定（`flags=0`）、按需拉起/复用 `DevToolsRole` 并同步派发接入请求；不承载 gRPC 与后台会话 |
+| DevToolsRole（`:workerN`） | 受 `SupervisorService` `BIND_IMPORTANT` 保活的按需顶层 Worker；建立唯一认证 gRPC 流并通过公开 AIDL 执行命令与 stdio 转发 |
 | Supervisor 管理层 | Worker 进程树：命名的顶层 Worker、级联停止、死亡记录与退出码；不解释 CLI、port/token、gRPC 消息或容器语义 |
 
-Provider、会话、命令适配和 stdio 都属于 `:devtools`，不依赖 App 业务类、资源或示例配置。Provider 与 SupervisorService 同驻 `:supervisor` 进程以共享 FGS 生命周期，代码上只使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 Service、WorkerTree、Room 或 Supervisor 的私有作用域。Provider 不加载 Go/Rust 与 Gecko；普通程序走已有 rootfs 与 exec 路径。
+Provider、Role、会话、命令适配和 stdio 都属于 `devtools/android`，不依赖 App 业务类、资源或示例配置。`DevToolsProvider` 位于独立 `:devtools` 进程，`/host/devtools` 与 `/help` 不会唤起 `:supervisor` 或主进程；`DevToolsRole` 经 `@AutoService(RoleFactory::class)` 自动接入通用 Worker 框架，只使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 Service、WorkerTree、Room 或 Supervisor 的私有作用域，不加载 Go/Rust 与 Gecko；普通程序走已有 rootfs 与 exec 路径。
 
 ## 一次命令
 
 ```mermaid
 flowchart LR
-    D["选择并固定 adb 设备"] --> C["content read<br/>一次唤起"]
-    C --> G["认证 gRPC"]
-    G --> B["协商 FGS<br/>绑定 / 必要重绑"]
-    B --> R["取得 ISupervisor Binder"]
-    R --> Start["Start / stdio / Exit"]
+    D["选择并固定 adb 设备"] --> C["content read /attach<br/>冷启动遇 need_supervisor 则拉起 FGS 重试"]
+    C --> W["DevToolsProvider 派发至<br/>DevToolsRole（:workerN）"]
+    W --> G["认证 gRPC → SupervisorConnected"]
+    G --> Start["Start / stdio / Exit"]
 ```
 
 启动协商、绑定与重绑见[握手与重绑](runsc-control.md)；OCI 与 argv 走 Protobuf，不放进 shell 引导参数。
@@ -158,7 +161,7 @@ UI 对容器的 `ISentry` 调用 `connect("tcp", "127.0.0.1:<端口>")`，直接
 
 `wait` 复用容器退出通知，不创建或持有目标容器。已退出且管理记录仍存在的容器立即返回已保存的退出码；并发等待者各自获得结果。取消只解除本次订阅，容器继续运行。前台 `run` / `restore` 正常结束会自动删除容器，它们的独立 `wait` 要在记录删除前接入；不存在或已删除的 ID 报错。`wait --pid`、`--rootpid`、`--checkpoint` 等上游选项没有实现，会明确拒绝。
 
-Sentry 进程在报告退出码之前意外死亡时，Supervisor 在它的死亡记录里写入 137，`wait` 返回它。Supervisor 进程死亡会让它创建的 Worker 级联终止，同时也结束同驻 `:supervisor` 的 Provider gRPC 流：前台 `run` 按 Sentry 死亡以 137 结束，`wait`、`state`、`list` 等管理命令因连接断开或 `ISupervisor` 失效报错退出；业务 Start 已发送，不重连重放等待操作。
+Sentry 进程在报告退出码之前意外死亡时，Supervisor 在它的死亡记录里写入 137，`wait` 返回它。`DevToolsRole` 的 `retainSelf` 为 `false`，Supervisor 进程死亡会让 AMS 立即销毁 `DevToolsRole` 并中断全部活跃 gRPC 流：前台 `run` 与 `wait`、`state`、`list` 等管理命令因连接断开或 `ISupervisor` 失效报错退出；业务 Start 已发送，不重连重放等待操作。`retainSelf` 为 `true` 的容器 Sentry 保持存活，Supervisor 重启认养后可继续查询或删除。
 
 ### ps
 
@@ -213,9 +216,9 @@ Sentry 通过 `SharedByteStream` 转发。读者太慢时只有转发协程等�
 
 | 模块 | 职责 |
 |---|---|
-| `:devtools` 接入层 | Provider/manifest（`:supervisor` 进程）、`SupervisorConnector`、会话/命令/stdio 类型与 grpc-okhttp 依赖；只经公开 AIDL 使用 `:worker:runtime` 与 `:sys:core` |
-| `:worker:runtime` / `:sys:core` 管理层 | `ISupervisor` 与 `ISentry`；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
-| `proto` / `devtools` 生成代码 | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio（Java 包 `com.github.rosetta.devtools`）；Provider 引导直接使用 Bundle 键值 |
+| `devtools/android` 接入层 | `DevToolsProvider`（`:devtools` 进程）+ `SupervisorConnector` + `DevToolsRole`（`:workerN` 进程、`IDevTools.aidl`）+ 会话/命令/stdio 类型与 grpc-okhttp 依赖；只经公开 AIDL 使用 `framework/worker/runtime` 与 `runtime/core/android` |
+| `framework/worker/runtime` / `runtime/core/android` 管理层 | `ISupervisor` 与 `ISentry`；Supervisor 不解释 CLI 引导参数，不感知 `devtools` 角色 |
+| `contracts/proto` 生成代码 | 统一定义 `AttachResult`（含 `accepted`/`need_supervisor`/`error`）、`RunscEdge.Attach` RPC、`SupervisorConnected`、业务命令和 stdio（Java 包 `com.github.rosetta.devtools`） |
 | `devtools/`（宿主 CLI · QuickJS + TypeScript Fat APE） | 设备运行时命令、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |
 

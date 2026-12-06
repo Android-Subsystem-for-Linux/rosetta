@@ -6,47 +6,38 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
+import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.util.Log
 import com.github.rosetta.worker.IOUtils
-import io.grpc.Status
+import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.parcel.ProcessState
+import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.ByteArrayInputStream
 import java.io.FileNotFoundException
 import java.io.PrintWriter
 import java.io.StringWriter
-import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 /**
- * CLI bootstrap, host binary download, and shared Supervisor binding entry in `:supervisor` (so
- * active CLI sessions share the sole FGS lifetime and avoid Cached App Freezer); code remains
- * strictly decoupled over public AIDL. All read paths hand out pipes so compressed APK assets and
- * attach results travel the same way.
+ * Thin CLI entry in `:devtools` (no Hilt, no gRPC, no long-lived background tasks). Serves
+ * `/host/devtools` and `/help` locally without waking `:supervisor`, and dispatches `/attach`
+ * into the on-demand [DevToolsRole] Worker bound by `SupervisorService`.
  */
 class DevToolsProvider : ContentProvider() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutex = Mutex()
-    private val sessions = mutableMapOf<Pair<Int, String>, Job>()
+    private val workerMutex = Mutex()
+    private var cachedWorker: IDevTools? = null
     private lateinit var application: Context
     private lateinit var connector: SupervisorConnector
 
@@ -77,15 +68,25 @@ class DevToolsProvider : ContentProvider() {
         val result = try {
             val segments = uri.pathSegments
             require(uri.query == null && uri.fragment == null) { "引导路径不接受参数: $uri" }
-            require(segments.size == 3 && uri.path == "/$ATTACH/${segments[1]}/${segments[2]}") {
+            require(
+                segments.size == 3 &&
+                    segments[2].isNotEmpty() &&
+                    uri.path == "/$ATTACH/${segments[1]}/${segments[2]}",
+            ) {
                 "非法引导路径: ${uri.path}"
             }
             val port = requireNotNull(segments[1].toIntOrNull()) { "非法接入端口: ${segments[1]}" }
             require(port in MIN_PORT..MAX_PORT) { "非法接入端口: ${segments[1]}" }
-            runBlocking(scope.coroutineContext) { attach(port, segments[2]) }
-            RunscEdgeProto.AttachResult.newBuilder()
-                .setAccepted(RunscEdgeProto.AttachAccepted.getDefaultInstance())
-                .build()
+            val accepted = runBlocking(scope.coroutineContext) { attach(port, segments[2]) }
+            if (accepted) {
+                RunscEdgeProto.AttachResult.newBuilder()
+                    .setAccepted(RunscEdgeProto.AttachAccepted.getDefaultInstance())
+                    .build()
+            } else {
+                RunscEdgeProto.AttachResult.newBuilder()
+                    .setNeedSupervisor(RunscEdgeProto.AttachNeedSupervisor.getDefaultInstance())
+                    .build()
+            }
         } catch (error: Exception) {
             RunscEdgeProto.AttachResult.newBuilder().setError(errorText(error)).build()
         }
@@ -112,7 +113,7 @@ class DevToolsProvider : ContentProvider() {
         return IOUtils.openPipe(asset)
     }
 
-    // The adb surface is also read by people, not only by devtools: `/help` repeats the two paths
+    // The adb surface is also read by people, not only by devtools: `/help` repeats the paths
     // the dispatch above accepts, so a shell caller can use them without the binary in hand. Its
     // text is a string resource, so it follows the device locale like the rest of the app.
     private fun help(uri: Uri): ParcelFileDescriptor {
@@ -130,43 +131,75 @@ class DevToolsProvider : ContentProvider() {
         return writer.toString()
     }
 
-    private suspend fun attach(port: Int, token: String) {
-        val key = port to token
-        val task = mutex.withLock {
-            check(scope.isActive) { "Provider 已关闭" }
-            sessions[key] ?: scope.launch(start = CoroutineStart.LAZY) {
-                serve(port, token)
-            }.also { sessions[key] = it }
-        }
-        task.start()
+    private suspend fun attach(port: Int, token: String): Boolean {
+        val supervisor = connector.connect() ?: return false
+        return dispatchToWorker(supervisor, port, token)
     }
 
-    // A session failure must not cancel other CLI clients or management work.
-    @Suppress("TooGenericExceptionCaught")
-    private suspend fun serve(port: Int, token: String) {
-        val started = TimeSource.Monotonic.markNow()
-        try {
-            while (true) {
-                val remaining = STARTUP_TIMEOUT - started.elapsedNow()
-                if (remaining <= Duration.ZERO) return
-                val session = RunscSession(connector, port, token)
-                try {
-                    session.run(remaining)
-                    return
-                } catch (error: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    val code = Status.fromThrowable(error).code
-                    if (session.commandStarted || code !in RETRY_CODES) throw error
-                    delay(RETRY_DELAY)
-                }
+    private suspend fun dispatchToWorker(
+        supervisor: ISupervisor,
+        port: Int,
+        token: String,
+    ): Boolean {
+        repeat(2) { attempt ->
+            val worker = try {
+                ensureWorker(supervisor)
+            } catch (error: DeadObjectException) {
+                if (!supervisor.asBinder().isBinderAlive) return false
+                throw error
             }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            Log.w(TAG, "CLI 接入终止", error)
-        } finally {
-            val task = currentCoroutineContext().job
-            withContext(NonCancellable) { mutex.withLock { sessions.remove(port to token, task) } }
+            try {
+                worker.attach(port, token, supervisor)
+                return true
+            } catch (error: DeadObjectException) {
+                workerMutex.withLock { if (cachedWorker === worker) cachedWorker = null }
+                if (!supervisor.asBinder().isBinderAlive) return false
+                if (attempt == 1) throw error
+            }
+        }
+        error("unreachable")
+    }
+
+    private suspend fun ensureWorker(supervisor: ISupervisor): IDevTools = workerMutex.withLock {
+        cachedWorker?.takeIf { it.asBinder().isBinderAlive }?.let { return it }
+        cachedWorker = null
+        withTimeout<IDevTools>(WORKER_READY_TIMEOUT) {
+            while (true) {
+                val existing = supervisor.find(DevToolsRole.WORKER_NAME)
+                if (existing != null) {
+                    val endpoint = existing.endpoint?.takeIf { it.isBinderAlive }
+                    if (endpoint != null) {
+                        val worker = checkNotNull(IDevTools.Stub.asInterface(endpoint))
+                        cachedWorker = worker
+                        return@withTimeout worker
+                    }
+                    if (existing.info.state == ProcessState.DEAD) {
+                        supervisor.stopWorker(existing.info.id)
+                    } else {
+                        delay(WORKER_POLL_DELAY)
+                    }
+                    continue
+                }
+                val spawned = try {
+                    supervisor.spawn(
+                        WorkerRequest(
+                            DevToolsRole.KEY,
+                            DevToolsRole.Arguments,
+                            DevToolsRole.WORKER_NAME,
+                        ),
+                    )
+                } catch (error: IllegalStateException) {
+                    if (supervisor.find(DevToolsRole.WORKER_NAME) != null) {
+                        delay(WORKER_POLL_DELAY)
+                        continue
+                    }
+                    throw error
+                }
+                val worker = checkNotNull(IDevTools.Stub.asInterface(spawned.endpoint))
+                cachedWorker = worker
+                return@withTimeout worker
+            }
+            error("unreachable")
         }
     }
 
@@ -200,11 +233,8 @@ class DevToolsProvider : ContentProvider() {
     ): Int = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
     companion object {
-        private val STARTUP_TIMEOUT = 90.seconds
-        private val RETRY_DELAY = 0.25.seconds
-        private val RETRY_CODES =
-            setOf(Status.Code.UNAVAILABLE, Status.Code.ABORTED, Status.Code.DEADLINE_EXCEEDED)
-        private const val TAG = "DevToolsProvider"
+        private val WORKER_READY_TIMEOUT = 8.seconds
+        private val WORKER_POLL_DELAY = 50.milliseconds
         private const val SHELL_UID = 2000 // Process.SHELL_UID is unavailable on API26.
         private const val ATTACH = "attach"
         private const val HOST = "host"

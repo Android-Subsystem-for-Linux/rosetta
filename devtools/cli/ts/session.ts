@@ -1,10 +1,6 @@
 import crypto from "node:crypto";
 import type EventEmitter from "eventemitter3";
-import {
-  DownFrame,
-  Start,
-  SupervisorStartResult,
-} from "../build/generated/proto/rosetta/runsc/runsc";
+import { DownFrame, Start } from "../build/generated/proto/rosetta/runsc/runsc";
 import { Device, ReverseBridge, tokenHex } from "./adb";
 import { AttachServerStream, Code, GrpcServer, failed, ok, type Status } from "./grpc";
 import { errLine, messageOf, utf8Encode } from "./io";
@@ -136,7 +132,7 @@ export class EdgeSession {
         return 1;
       }
       try {
-        await this.bridge.attach(this.token, bootstrapSignal);
+        await this.attachWithBootstrap(bootstrapSignal);
       } catch (error) {
         this.writeStderrLine("runsc 引导失败: " + messageOf(error));
         return 1;
@@ -166,7 +162,7 @@ export class EdgeSession {
             continue;
           }
           try {
-            await this.bridge.attach(this.token, bootstrapSignal);
+            await this.attachWithBootstrap(bootstrapSignal);
           } catch (error) {
             if (!this.committed) {
               this.writeStderrLine("runsc 重新接入失败: " + messageOf(error));
@@ -182,6 +178,29 @@ export class EdgeSession {
     }
 
     return this.waitForFinish(signal);
+  }
+
+  private async attachWithBootstrap(signal: AbortSignal): Promise<void> {
+    for (;;) {
+      if (this.committed || this.finished) {
+        return;
+      }
+      const outcome = await this.bridge.attach(this.token, signal);
+      if (outcome === "accepted") {
+        return;
+      }
+      if (this.options.startSupervisor !== undefined) {
+        await this.options.startSupervisor(signal);
+      } else {
+        // 使用 bridge 已固定好的设备序列号，避免未传 --device 时再次模糊选择设备。
+        await this.bridge.device.startSupervisor(signal);
+      }
+      const slept = await sleepAbortable(RETRY_DELAY_MS, signal);
+      if (!slept) {
+        const reason: unknown = signal.reason;
+        throw reason instanceof Error ? reason : new Error("context canceled");
+      }
+    }
   }
 
   private waitForCommit(signal: AbortSignal, deadline: number): Promise<void> {
@@ -282,7 +301,6 @@ export class EdgeSession {
     let releaseError = "";
     let started = false;
     let failing = false;
-    let startRejected = false;
     let stdoutClosed = false;
     let stopInput = (): void => {};
 
@@ -303,44 +321,8 @@ export class EdgeSession {
       // 只有首次提交 Start 之前的传输层断连才允许替代流重连。
       terminal = true;
       switch (frame.kind.oneofKind) {
-        case "startSupervisor": {
-          if (started || failing || startRejected) {
-            releaseError = "runsc 启动请求阶段非法";
-            return finishAndRelease(failed(Code.invalidArgument, releaseError));
-          }
-          let success = true;
-          let startError = "";
-          try {
-            if (this.options.startSupervisor !== undefined) {
-              await this.options.startSupervisor(stream.signal);
-            } else {
-              // 使用 bridge 已固定好的设备序列号，避免未传 --device 时再次模糊选择设备。
-              await this.bridge.device.startSupervisor(stream.signal);
-            }
-          } catch (error) {
-            success = false;
-            startError = messageOf(error);
-            startRejected = true;
-          }
-          terminal = false;
-          const reply = DownFrame.create({
-            kind: {
-              oneofKind: "supervisorStartResult",
-              supervisorStartResult: SupervisorStartResult.create({
-                success,
-                error: startError,
-              }),
-            },
-          });
-          if (!stream.send(reply)) {
-            releaseError = "runsc 下发启动结果失败";
-            return finishAndRelease(failed(Code.unavailable, releaseError));
-          }
-          break;
-        }
-
         case "supervisorConnected": {
-          if (started || failing || startRejected) {
+          if (started || failing) {
             releaseError = "runsc SupervisorConnected 阶段非法";
             return finishAndRelease(failed(Code.invalidArgument, releaseError));
           }

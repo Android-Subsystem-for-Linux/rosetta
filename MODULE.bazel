@@ -64,6 +64,7 @@ remote_deps.archive(
 remote_deps.archive(
     name = "quickjs_ng",
     build_file = "//bazel/overlays:quickjs-ng.BUILD.bazel",
+    patches = ["//bazel/overlays:quickjs_ng_poll_eintr.patch"],
     strip_prefix = "quickjs-0.18.0",
     url = "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz",
 )

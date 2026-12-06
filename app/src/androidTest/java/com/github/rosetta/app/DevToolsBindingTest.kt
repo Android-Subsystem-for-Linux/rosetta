@@ -7,24 +7,35 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ProviderInfo
 import android.net.Uri
+import android.os.Binder
+import android.os.DeadObjectException
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.devtools.DevToolsProvider
+import com.github.rosetta.devtools.DevToolsRole
+import com.github.rosetta.devtools.IDevTools
 import com.github.rosetta.devtools.RunscEdgeProto
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
 import com.github.rosetta.worker.parcel.NamedWorker
+import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.SpawnedWorker
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerInfo
+import com.github.rosetta.worker.parcel.WorkerLaunch
+import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
-import java.io.File
 import java.io.FileNotFoundException
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -32,25 +43,15 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-/** Drives the public Provider entry against host gRPC, with deterministic SDK callbacks. */
+/** Drives the public [DevToolsProvider] entry with deterministic SDK callbacks and fake Workers. */
 class DevToolsBindingTest {
     @Test
-    fun sharedBindingReconnectionAndRejectedAttempts() = runBlocking(Dispatchers.IO) {
-        val arguments = InstrumentationRegistry.getArguments()
-        val port = arguments.getString("runsc_port")?.toIntOrNull()
-        val prefix = arguments.getString("runsc_token")
-        assumeTrue(
-            "Requires the host TestAndroidBindingCallbacks driver",
-            port != null && prefix != null,
-        )
+    fun sharedBindingReconnectionAndWorkerRecovery() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val authority = "${app.packageName}.devtools"
         val providers = mutableListOf<DevToolsProvider>()
-        val complete = File(app.cacheDir, "runsc-binding-$prefix.done")
-        complete.delete()
         suspend fun provider(context: BindingContext): DevToolsProvider =
             withContext(Dispatchers.Main) {
                 DevToolsProvider().also {
@@ -58,58 +59,15 @@ class DevToolsBindingTest {
                     providers += it
                 }
             }
-        fun attach(provider: DevToolsProvider, label: String) {
-            val target = attachUri(authority, requireNotNull(port), "$prefix.$label")
-            val reply = readAttachResult(provider.openFile(target, "r"))
-            assertTrue("attach rejected: ${reply.error}", reply.hasAccepted())
-        }
         try {
             val shared = BindingContext(app)
             val edge = provider(shared)
-            verifyAttachInputs(edge, authority, requireNotNull(port))
-            verifySharedBinding(edge, shared, ::attach)
-
-            val rejected = BindingContext(app, rejectFirst = true)
-            val rejectedEdge = provider(rejected)
-            attach(rejectedEdge, "false")
-            await { rejected.connections.size == 2 }
-            withContext(Dispatchers.Main) {
-                assertEquals(1, rejected.unbinds.get())
-                rejected.connect(1)
-            }
-            await { rejected.calls.get() == 1 }
-
-            val denied = BindingContext(app, deny = true)
-            attach(provider(denied), "security")
-            await { denied.unbinds.get() == 1 }
-            assertEquals(0, denied.calls.get())
-
-            val empty = BindingContext(app)
-            attach(provider(empty), "null")
-            await { empty.connections.size == 1 }
-            withContext(Dispatchers.Main) {
-                // API26 has no SDK callback. Invoke our own override to test its error path.
-                empty.connections[0].javaClass
-                    .getDeclaredMethod("onNullBinding", ComponentName::class.java)
-                    .apply { isAccessible = true }
-                    .invoke(empty.connections[0], empty.component)
-            }
-            await { empty.unbinds.get() == 1 }
-            assertEquals(0, empty.calls.get())
-
-            // The host creates this only after receiving all seven terminal Exit frames.
-            withTimeout(30.seconds) { while (!complete.exists()) delay(0.05.seconds) }
+            verifyAttachInputs(edge, authority)
+            verifySharedBinding(edge, shared, authority)
+            verifyDeadWorkerRecovery(edge, shared, authority)
+            verifyRejectedAndTerminalBindings(app, authority, ::provider)
         } finally {
             withContext(NonCancellable + Dispatchers.Main) { providers.forEach { it.shutdown() } }
-            complete.delete()
-        }
-    }
-
-    private fun verifyAttachInputs(provider: DevToolsProvider, authority: String, port: Int) {
-        for (path in listOf("/attach/65536/bad-port", "/attach/$port/token/extra")) {
-            val uri = Uri.Builder().scheme("content").authority(authority).path(path).build()
-            val reply = readAttachResult(provider.openFile(uri, "r"))
-            assertFalse("accepted $uri", reply.hasAccepted())
         }
     }
 
@@ -143,50 +101,149 @@ class DevToolsBindingTest {
         }
     }
 
-    private fun attachUri(authority: String, port: Int, token: String): Uri = Uri.Builder()
-        .scheme("content")
-        .authority(authority)
-        .path("/attach/$port/$token")
-        .build()
-
-    private fun readAttachResult(descriptor: ParcelFileDescriptor): RunscEdgeProto.AttachResult {
-        val bytes = ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
-        return RunscEdgeProto.AttachResult.parseFrom(bytes)
+    private fun verifyAttachInputs(provider: DevToolsProvider, authority: String) {
+        for (path in listOf("/attach/65536/bad-port", "/attach/1234/token/extra")) {
+            val uri = Uri.Builder().scheme("content").authority(authority).path(path).build()
+            val reply = readAttachResult(provider.openFile(uri, "r"))
+            assertFalse("accepted $uri", reply.hasAccepted())
+            assertTrue("expected error for $uri", reply.hasError())
+        }
     }
 
     private suspend fun verifySharedBinding(
         edge: DevToolsProvider,
         shared: BindingContext,
-        attach: (DevToolsProvider, String) -> Unit,
-    ) {
-        attach(edge, "shared1")
-        attach(edge, "shared2")
-        await { shared.connections.size == 1 }
+        authority: String,
+    ) = coroutineScope {
+        // Cold path: no onServiceConnected within probeTimeout -> returns need_supervisor while
+        // keeping the single ServiceConnection registered for AMS delivery.
+        val cold = attach(edge, authority, 1001, "cold")
+        assertTrue("expected need_supervisor, got $cold", cold.hasNeedSupervisor())
+        assertEquals(1, shared.connections.size)
+
+        // Two concurrent attaches share the same pending ServiceConnection and spawn one worker.
+        val first = async(Dispatchers.IO) { attach(edge, authority, 1001, "shared1") }
+        val second = async(Dispatchers.IO) { attach(edge, authority, 1002, "shared2") }
+        delay(0.05.seconds)
         withContext(Dispatchers.Main) { shared.connect(0) }
-        await { shared.calls.get() == 2 }
+        assertTrue(first.await().hasAccepted())
+        assertTrue(second.await().hasAccepted())
+        assertEquals(1, shared.connections.size)
+        assertEquals(1, shared.supervisor.spawns.get())
+        assertEquals(
+            setOf(1001 to "shared1", 1002 to "shared2"),
+            shared.supervisor.attached.toSet(),
+        )
+
+        // onServiceDisconnected keeps the same ServiceConnection and waits for redelivery.
         withContext(Dispatchers.Main) {
             shared.connections[0].onServiceDisconnected(shared.component)
         }
-        attach(edge, "reconnect")
-        delay(0.1.seconds)
+        val reconnect = async(Dispatchers.IO) { attach(edge, authority, 1003, "reconnect") }
+        delay(0.05.seconds)
         withContext(Dispatchers.Main) {
             assertEquals(1, shared.connections.size)
             shared.connect(0)
         }
-        await { shared.calls.get() == 3 }
+        assertTrue(reconnect.await().hasAccepted())
+
+        // onBindingDied unbinds the dead registration and opens a replacement; stale callbacks on
+        // the retired connection must be ignored.
         withContext(Dispatchers.Main) { shared.connections[0].onBindingDied(shared.component) }
-        attach(edge, "dead")
+        val dead = async(Dispatchers.IO) { attach(edge, authority, 1004, "dead") }
         await { shared.connections.size == 2 }
         withContext(Dispatchers.Main) {
             assertEquals(1, shared.unbinds.get())
-            // The retired connection must not overwrite the current endpoint.
-            shared.connections[0].onServiceConnected(
-                shared.component,
-                Supervisor(AtomicInteger(-100)),
-            )
+            shared.connections[0].onServiceConnected(shared.component, FakeSupervisor(stale = true))
             shared.connect(1)
         }
-        await { shared.calls.get() == 4 }
+        assertTrue(dead.await().hasAccepted())
+
+        // If onServiceDisconnected is never followed by redelivery (e.g. START_STICKY restart on
+        // flags=0), SupervisorConnector unbinds the stale connection and opens a fresh one.
+        withContext(Dispatchers.Main) {
+            shared.connections[1].onServiceDisconnected(shared.component)
+        }
+        val staleReconnect = async(Dispatchers.IO) { attach(edge, authority, 1005, "stale-rebind") }
+        await { shared.connections.size == 3 }
+        withContext(Dispatchers.Main) {
+            assertEquals(2, shared.unbinds.get())
+            shared.connect(2)
+        }
+        assertTrue(staleReconnect.await().hasAccepted())
+        assertEquals(5, shared.supervisor.attached.size)
+    }
+
+    private fun verifyDeadWorkerRecovery(
+        edge: DevToolsProvider,
+        shared: BindingContext,
+        authority: String,
+    ) {
+        // Cached IDevTools throws DeadObjectException while Supervisor holds a DEAD record;
+        // Provider must retire the DEAD record via stopWorker, spawn a replacement, and succeed.
+        shared.supervisor.killCurrentWorker()
+        val reply = attach(edge, authority, 1005, "recover")
+        assertTrue("worker recovery rejected: ${reply.error}", reply.hasAccepted())
+        assertEquals(1, shared.supervisor.stops.get())
+        assertEquals(2, shared.supervisor.spawns.get())
+        assertTrue(shared.supervisor.attached.contains(1005 to "recover"))
+    }
+
+    private suspend fun verifyRejectedAndTerminalBindings(
+        app: Context,
+        authority: String,
+        provider: suspend (BindingContext) -> DevToolsProvider,
+    ) = coroutineScope {
+        val rejected = BindingContext(app, rejectFirst = true)
+        val rejectedEdge = provider(rejected)
+        val first = attach(rejectedEdge, authority, 2001, "false")
+        assertTrue("expected need_supervisor on false bind, got $first", first.hasNeedSupervisor())
+        assertEquals(1, rejected.unbinds.get())
+        val retry = async(Dispatchers.IO) { attach(rejectedEdge, authority, 2001, "false") }
+        await { rejected.connections.size == 2 }
+        withContext(Dispatchers.Main) { rejected.connect(1) }
+        assertTrue(retry.await().hasAccepted())
+        assertEquals(1, rejected.supervisor.attached.size)
+
+        val denied = BindingContext(app, deny = true)
+        val deniedReply = attach(provider(denied), authority, 2002, "security")
+        assertTrue("expected error on SecurityException", deniedReply.hasError())
+        assertEquals(1, denied.unbinds.get())
+        assertEquals(0, denied.supervisor.attached.size)
+
+        val empty = BindingContext(app)
+        val emptyEdge = provider(empty)
+        val nullPending = async(Dispatchers.IO) { attach(emptyEdge, authority, 2003, "null") }
+        await { empty.connections.size == 1 }
+        withContext(Dispatchers.Main) {
+            // API26 has no SDK callback. Invoke our own override to test its error path.
+            empty.connections[0].javaClass
+                .getDeclaredMethod("onNullBinding", ComponentName::class.java)
+                .apply { isAccessible = true }
+                .invoke(empty.connections[0], empty.component)
+        }
+        assertTrue("expected error on onNullBinding", nullPending.await().hasError())
+        assertEquals(1, empty.unbinds.get())
+        assertEquals(0, empty.supervisor.attached.size)
+    }
+
+    private fun attach(
+        provider: DevToolsProvider,
+        authority: String,
+        port: Int,
+        token: String,
+    ): RunscEdgeProto.AttachResult {
+        val uri = Uri.Builder()
+            .scheme("content")
+            .authority(authority)
+            .path("/attach/$port/$token")
+            .build()
+        return readAttachResult(provider.openFile(uri, "r"))
+    }
+
+    private fun readAttachResult(descriptor: ParcelFileDescriptor): RunscEdgeProto.AttachResult {
+        val bytes = ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+        return RunscEdgeProto.AttachResult.parseFrom(bytes)
     }
 
     private suspend fun await(condition: () -> Boolean) = withTimeout(15.seconds) {
@@ -201,8 +258,7 @@ class DevToolsBindingTest {
         val component = ComponentName(base, SupervisorService::class.java)
         val connections = mutableListOf<ServiceConnection>()
         val unbinds = AtomicInteger()
-        val calls = AtomicInteger()
-        private val supervisor = Supervisor(calls)
+        val supervisor = FakeSupervisor()
 
         override fun getApplicationContext(): Context = this
 
@@ -228,14 +284,73 @@ class DevToolsBindingTest {
         fun connect(index: Int) = connections[index].onServiceConnected(component, supervisor)
     }
 
-    private class Supervisor(private val calls: AtomicInteger) : ISupervisor.Stub() {
-        override fun listWorkers(): MutableList<WorkerInfo> {
-            check(calls.get() >= 0) { "stale Binder used" }
-            calls.incrementAndGet()
-            return mutableListOf()
+    private class FakeSupervisor(private val stale: Boolean = false) : ISupervisor.Stub() {
+        val spawns = AtomicInteger()
+        val stops = AtomicInteger()
+        val attached = CopyOnWriteArrayList<Pair<Int, String>>()
+
+        @Volatile private var current: WorkerRecord? = null
+
+        fun killCurrentWorker() {
+            current?.dead?.set(true)
         }
-        override fun spawn(request: WorkerRequest): SpawnedWorker = error("Unexpected spawn")
-        override fun find(name: String): NamedWorker? = error("Unexpected find")
-        override fun stopWorker(id: WorkerId): Unit = error("Unexpected stopWorker")
+
+        override fun find(name: String): NamedWorker? {
+            check(!stale) { "stale Binder used" }
+            val record = current?.takeIf { name == DevToolsRole.WORKER_NAME } ?: return null
+            val dead = record.dead.get()
+            val info = WorkerInfo(
+                id = record.launch.id,
+                role = DevToolsRole.KEY,
+                name = DevToolsRole.WORKER_NAME,
+                parent = null,
+                component = if (dead) null else "com.github.rosetta.worker.WorkerService0",
+                state = if (dead) ProcessState.DEAD else ProcessState.READY,
+                pid = if (dead) null else 1000,
+                uid = if (dead) null else 10000,
+                exitCode = if (dead) WorkerInfo.KILLED_EXIT_CODE else null,
+            )
+            return NamedWorker(info, record.launch, if (dead) null else record.endpoint.asBinder())
+        }
+
+        override fun spawn(request: WorkerRequest): SpawnedWorker {
+            check(!stale) { "stale Binder used" }
+            assertEquals(DevToolsRole.KEY, request.role)
+            assertEquals(DevToolsRole.WORKER_NAME, request.name)
+            check(current == null) { "Worker name already exists: ${request.name}" }
+            spawns.incrementAndGet()
+            val dead = AtomicBoolean(false)
+            val endpoint = object : IDevTools.Stub() {
+                override fun attach(port: Int, token: String, supervisor: ISupervisor) {
+                    if (dead.get()) throw DeadObjectException("fake DevToolsRole died")
+                    attached += port to token
+                }
+            }
+            val launch = WorkerLaunch(
+                WorkerId(UUID.randomUUID().toString()),
+                request.role,
+                request.arguments,
+            )
+            val record = WorkerRecord(launch, endpoint, dead)
+            current = record
+            val ref = WorkerRef(launch, "com.github.rosetta.worker.WorkerService0", "tok", Binder())
+            return SpawnedWorker(ref, endpoint.asBinder())
+        }
+
+        override fun stopWorker(id: WorkerId) {
+            check(!stale) { "stale Binder used" }
+            if (current?.launch?.id == id) {
+                current = null
+                stops.incrementAndGet()
+            }
+        }
+
+        override fun listWorkers(): MutableList<WorkerInfo> = mutableListOf()
+
+        private class WorkerRecord(
+            val launch: WorkerLaunch,
+            val endpoint: IDevTools.Stub,
+            val dead: AtomicBoolean,
+        )
     }
 }

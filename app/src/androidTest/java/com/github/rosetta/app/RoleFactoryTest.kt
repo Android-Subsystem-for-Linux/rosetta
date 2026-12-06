@@ -45,6 +45,7 @@ class RoleFactoryTest {
                 RoleKey("executor"),
                 RoleKey("audio"),
                 RoleKey("display"),
+                RoleKey("devtools"),
             ),
             factories.map { it.key }.toSet(),
         )

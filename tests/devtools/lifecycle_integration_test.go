@@ -227,7 +227,8 @@ func (f *androidFixture) checkCreatedSnapshot(t *testing.T, state cliContainerSt
 	}
 	for _, row := range strings.Split(f.adb(t, "shell", "ps", "-A", "-o", "PID,NAME"), "\n") {
 		fields := strings.Fields(row)
-		if len(fields) == 2 && fields[0] == strconv.Itoa(state.Pid) && strings.HasPrefix(fields[1], "com.github.rosetta.app:worker") {
+		if len(fields) == 2 && fields[0] == strconv.Itoa(state.Pid) &&
+			(fields[1] == "runsc-sandbox" || strings.HasPrefix(fields[1], "com.github.rosetta.app:worker")) {
 			return
 		}
 	}

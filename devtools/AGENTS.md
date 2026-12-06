@@ -6,13 +6,13 @@
 
 - 宿主命令行（`devtools runsc` 与 `devtools docker`）位于 `devtools/cli/`，由 Bazel（`//devtools/cli:devtools`）以 Cosmopolitan Libc（`cosmocc`）编译为单一双架构（`x86_64` + `aarch64`）Fat APE；Android 库 `//devtools/android` 提供 CLI 接入 Provider 与 runsc 会话，App 打包时将 `//devtools/cli:devtools` 作为 APK 的 `assets/host/devtools`（Deflate 压缩）。
 - `assets/host/devtools` 不进入 `assets/mnt/`、`go:embed` 或 guest 的 `/mnt/asl/`；`//runtime/core/android` 不感知宿主 CLI。
-- `DevToolsProvider`（包 `com.github.rosetta.devtools`）运行在 `:supervisor` 进程（`android:process=":supervisor"`），既不触发 App 主进程（Gecko/Arcane 预热），又复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结活跃 gRPC 会话；只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
-- 会话、命令适配与 stdio 同在 `devtools/android/`，只经 `//framework/worker/runtime` 与 `//runtime/core/android` 的公开 AIDL 使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 WorkerTree、Room 或 Supervisor 的私有作用域。
+- `DevToolsProvider`（包 `com.github.rosetta.devtools`）运行在独立极薄的 `:devtools` 进程（`android:process=":devtools"`），不依赖 Hilt、不建立 gRPC、不留后台常驻任务：`/host/devtools` 与 `/help` 仅在 `:devtools` 内响应，不拉起 `:supervisor` 或主进程；`/attach/<端口>/<令牌>` 经 `SupervisorConnector` 与公开 `ISupervisor` 派发至按需命名的顶层 Worker `DevToolsRole`（`RoleKey("devtools")`、名 `devtools:worker`、运行于受 `SupervisorService` `BIND_IMPORTANT` 保活的 `:workerN` 进程，免疫 Android 14+ Cached App Freezer）。只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
+- `DevToolsRole`（`@AutoService(RoleFactory::class)` SPI 自动注册）、`IDevTools.aidl`、会话、命令适配与 stdio 同在 `devtools/android/`，只经 `//framework/worker/runtime` 与 `//runtime/core/android` 的公开 AIDL 使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 WorkerTree、Room 或 Supervisor 的私有作用域；`//framework/worker/runtime` 不感知 `devtools`。
 
 ## Android 侧
 
-- `devtools/android/src/main/kotlin/com/github/rosetta/devtools/` 只放 CLI 接入：`DevToolsProvider`（运行于 `:supervisor` 进程的 ContentProvider，不依赖 Hilt）、`SupervisorConnector`（共享 Supervisor 绑定）、`RunscSession`（一条认证 gRPC 流）、`RunscCommand`（把 gRPC 命令映射为公开 AIDL 调用）、`RunscFormatter` 与 `RunscStdio`（本次命令的管道）。
-- 只依赖 `//framework/worker/runtime`、`//runtime/core/android` 的公开 AIDL 与 `//contracts/proto:proto_jvm` 的生成类型，不引用 App、Go 绑定或 Supervisor 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
+- `devtools/android/src/main/kotlin/com/github/rosetta/devtools/` 只放 CLI 接入：`DevToolsProvider`（运行于 `:devtools` 进程的极薄 ContentProvider，不依赖 Hilt，负责资产下载、`/help` 与按需派发）、`SupervisorConnector`（共享 Supervisor `flags=0` 绑定与冷启动探测）、`DevToolsRole`（运行于 `:workerN` 的按需顶层 Role，`retainSelf=false`，承载 `IDevTools.attach` 与活跃会话作用域）、`RunscSession`（一条认证 gRPC 流）、`RunscCommand`（把 gRPC 命令映射为公开 AIDL 调用）、`RunscFormatter` 与 `RunscStdio`（本次命令的管道）。
+- 只依赖 `//framework/worker/runtime`、`//runtime/core/android` 的公开 AIDL 与 `//contracts/proto:proto_jvm` 的生成类型，不引用 App、Go 绑定或 Supervisor 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`IDevTools.aidl` 位于 `src/main/aidl/`，`/help` 文本在 `src/main/res/values*/strings.xml`。
 
 ## 运行时结构
 

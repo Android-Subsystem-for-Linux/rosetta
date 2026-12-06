@@ -274,9 +274,7 @@ export class Http2Connection extends EventEmitter {
     });
     socket.on("end", () => {
       this.flush();
-      if (!this.isServer || this.streams.size === 0) {
-        this.destroy();
-      }
+      this.destroy();
     });
     socket.on("error", (err: Error) => {
       this.emit("error", err);

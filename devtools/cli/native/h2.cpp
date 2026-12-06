@@ -69,8 +69,15 @@ void H2SessionFinalizer(JSRuntime* rt, JSValue val) {
   }
 }
 
+void H2SessionGcMark(JSRuntime* rt, JSValueConst val, JS_MarkFunc* mark_func) {
+  auto* st = static_cast<H2Session*>(JS_GetOpaque(val, g_h2_session_class_id));
+  if (st != nullptr && !JS_IsUndefined(st->events)) {
+    JS_MarkValue(rt, st->events, mark_func);
+  }
+}
+
 const JSClassDef kH2SessionClassDef = {
-    "Http2Session", H2SessionFinalizer, nullptr, nullptr, nullptr,
+    "Http2Session", H2SessionFinalizer, H2SessionGcMark, nullptr, nullptr,
 };
 
 H2Session* GetSession(JSContext* ctx, JSValueConst this_val) {

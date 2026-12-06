@@ -6,7 +6,7 @@
 
 ## 流与业务帧
 
-单一源为 `proto/src/main/proto/rosetta/runsc/runsc.proto`。服务保持 `RunscEdge.Attach(stream UpFrame) returns (stream DownFrame)`：Android 是 gRPC client，Mac 是 server，连接经 adb reverse 到 Mac loopback。
+单一源为 `contracts/proto/rosetta/runsc/runsc.proto`。服务保持 `RunscEdge.Attach(stream UpFrame) returns (stream DownFrame)`：Android 侧 `DevToolsRole`（`:workerN`）是 gRPC client，Mac 是 server，连接经 adb reverse 到 Mac loopback。
 
 | 消息 | 字段 | 完整类型 | 含义 |
 |---|---|---|---|
@@ -18,7 +18,7 @@
 | UpFrame | error | `EdgeError`，oneof | message 为 Protobuf string，可读错误；随后必须非零退出 |
 | UpFrame | exit | `Exit`，oneof | code 为 Protobuf int32；有界排空后发送一次 |
 
-认证 metadata 为 `x-rosetta-token`。Attach 先执行[启动协商与绑定](runsc-control.md#grpc-启动消息)，收到 SupervisorConnected 后才发送 Start。启动阶段的 EdgeError / Exit 同样有效；业务 Start 后不再接受启动控制消息。空帧、重复/提前 Start、乱序及未知值报错。content read 只触发接入。
+认证 metadata 为 `x-rosetta-token`。`DevToolsProvider` 同步完成 `SupervisorService` 绑定与 `DevToolsRole` 派发后，由 `DevToolsRole` 建立认证流并发送 `SupervisorConnected`，Mac 确认后下发 `Start`（见[启动握手](runsc-control.md#grpc-启动消息)）。启动阶段的 EdgeError / Exit 同样有效；业务 Start 后不再接受启动控制消息。空帧、重复/提前 Start、乱序及未知值报错。
 
 ### `Start` 参数
 
@@ -57,8 +57,8 @@
 
 ```mermaid
 flowchart TB
-    P["Provider 的进程生命周期所有者"] --> B["共享 Supervisor 绑定与重绑"]
-    P --> S["每 CLI 一个会话子 Job"]
+    P["DevToolsProvider（:devtools 进程）"] --> B["共享 Supervisor 绑定与派发"]
+    W["DevToolsRole（:workerN · WorkerService.lifecycleScope）"] --> S["每 CLI 一个会话子 Job（SupervisorJob）"]
     S --> G["认证 gRPC 流"]
     S --> C["命令与本次资源"]
     S --> IO["stdin / stdout / stderr 子任务"]
@@ -66,7 +66,7 @@ flowchart TB
     End --> Close["关闭 FD / 结束流 / 释放本次资源"]
 ```
 
-Provider 没有 Service lifecycleScope。其接入对象显式持有进程生命周期 Scope，绑定、会话和管道任务都属于这棵树；关闭所有者时取消子任务并解绑。它不借用 Supervisor 的私有 Scope、不伪造 LifecycleOwner，也不将 Supervisor 的生命周期与某个 CLI 耦合。进程被杀不保证 Java finally 执行。
+`DevToolsProvider` 没有 Service `lifecycleScope`，仅在 `:devtools` 进程维护极薄的 `SupervisorConnector` 与 `IDevTools` 缓存，返回 `AttachResult` 后不遗留后台任务；全部活跃 CLI 会话、命令与 stdio 管道运行在 `:workerN` 的 `DevToolsRole` 内，作为 `WorkerService.lifecycleScope` 下的 `SupervisorJob` 子作用域受 `SupervisorService` 的 `BIND_IMPORTANT` 生命周期托管，既避免 Cached App Freezer 冻结，也不访问 Supervisor 的私有 Scope。进程被杀不保证 Java finally 执行。
 
 | 资源 | 所有者与交接 |
 |---|---|
@@ -88,7 +88,7 @@ Binder 调用在 IO 上执行，Mutex 只保护短时会话状态，不包 RPC �
 
 前台 stdio 使用 16KiB 分块、有界队列和挂起背压。公开 SDK AutoCloseInputStream/AutoCloseOutputStream 持有 FD，经 FileChannel 在 `runInterruptible` 中读写，使取消能中断并关闭通道。
 
-TCP 转发发送 `stdout_eof` 后，通过 [Provider 进程的 MessageQueue](runsc-control.md#content-入口)接收 Android 的挂断事件。会话取消时先注销监听，再关闭 FD。
+TCP 转发发送 `stdout_eof` 后，通过 `DevToolsRole` 进程的 `QueuedWork` `MessageQueue` 接收 Android 的挂断事件。会话取消时先注销监听，再关闭 FD。
 
 命令退出后，stdout/stderr 各最多排空 2 秒；超时关闭读端，避免后代持写端时永久等待。已入队输出先于 Exit 发送。没有任何 stdin 数据时 EOF 仍关闭写端。阻塞输入不能阻止发现连接死亡：会话独立观察专用 channel 的状态，失败时结束管道子任务。
 

@@ -22,7 +22,7 @@ flowchart TB
 | WorkerTree | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Worker 创建绑定到其 ID 的 `IWorkerHost`；子进程随父进程停止；命名顶层 Worker 的死亡记录；常驻角色的启动与退避重启；组件压力 |
 | WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接，报告死亡 |
 | SupervisorDatabase / WorkerStore | 出生记录、父子关系、名字与退出码的原子预留和条件状态更新 |
-| DevToolsProvider | `:devtools` 的[CLI 接入组件](../ipc/runsc-grpc.md)，与 Supervisor 同驻 `:supervisor` 进程以复用唯一 FGS 生命周期；通过 `SupervisorConnector` 维护共享绑定、启动协商与会话，只用公开 `ISupervisor` 与 `ISentry` |
+| DevToolsProvider / DevToolsRole | `devtools/android` 的[CLI 接入层](../ipc/runsc-grpc.md)：`DevToolsProvider` 独立运行在极薄 `:devtools` 进程，通过 `SupervisorConnector` 维护共享 `flags=0` 绑定并同步派发至按需顶层 Worker `DevToolsRole`（`devtools:worker`，运行在 `:workerN` 受 `BIND_IMPORTANT` 保活）；两者只用公开 `ISupervisor`、`IDevTools` 与 `ISentry` |
 
 WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。`:supervisor` 不加载 Go 或执行端。
 
@@ -97,8 +97,6 @@ flowchart TB
     S --> Manager["WorkerManager 连接任务"]
     Manager --> B["ServiceBinding 子 Job"]
     S --> T["WorkerTree 子 Job<br/>常驻角色的保持任务"]
-    Edge["devtools Provider 的进程生命周期 Scope"] --> Connection["公开 AIDL 绑定"]
-    Edge --> Sessions["CLI 会话 → 命令 → stdio 子任务"]
 ```
 
 每个 Worker 进程：
@@ -110,9 +108,16 @@ flowchart TB
     Children --> Bindings["ServiceBinding 子 Job"]
 ```
 
+`:devtools` 进程：
+
+```mermaid
+flowchart TB
+    Edge["DevToolsProvider 进程生命周期 Scope"] --> Connection["SupervisorConnector 共享绑定与 IDevTools 派发"]
+```
+
 WorkerTree、子绑定组与单条 ServiceBinding 需要独立关闭自己的工作，因此持有显式挂到父 Job 的子 Job；不建立游离根。不同 Android 进程通过原 Binder 管理生命周期，各自的协程树不能跨进程共享 Job。
 
-Provider 与 Supervisor 同驻 `:supervisor` 进程（以共享唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结），两者与 App 主进程完全隔离。代码上 Provider 会话、命令和 stdio 仍属于独立的接入对象生命周期树，不访问 Supervisor 的内部 Scope，也不唤起主进程；进程死亡时不保证 finally 执行。绑定、取消与资源边界见[CLI 生命周期](../ipc/runsc-stream.md#作用域与-fd-所有权)。
+`DevToolsProvider` 独立运行在极薄 `:devtools` 进程，返回 `AttachResult` 后不遗留后台协程，允许 Android 冻结或回收；所有活跃 CLI 会话作为 `DevToolsRole` 的子作用域运行在 `:workerN` 进程，由 `SupervisorService` 的 `BIND_IMPORTANT` 绑定保活，与 `:supervisor` 及 App 主进程均完全隔离，不访问 Supervisor 内部 Scope 也不唤起主进程；进程死亡时不保证 finally 执行。绑定、取消与资源边界见[CLI 生命周期](../ipc/runsc-stream.md#作用域与-fd-所有权)。
 
 ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UNDISPATCHED 进入有界清理段，再用 withContext(NonCancellable + Dispatchers.IO) 执行解绑、关闭和终结。
 
@@ -147,6 +152,7 @@ WorkerId 表示一次 Android 进程出生，guest PID/task 属于 gVisor。固�
 | 角色 | 父进程 | 业务能力 |
 |---|---|---|
 | engine | 无（常驻、名为 `engine`） | dockerd 与 containerd；经 `IWorkerHost.spawn` 为每个 task 创建 Sentry |
+| devtools | 无（按需、名为 `devtools:worker`） | 承载活跃 `devtools runsc` gRPC 会话、`RunscCommand` 与 stdio 管道；经公开 `ISupervisor`/`ISentry` 操作容器，`retainSelf=false`，组件压力空闲时自退役 |
 | sentry | engine，或无（runsc 容器，名为容器 ID） | 容器 Kernel；经 `IWorkerHost.spawn` 创建 executor 并持有其重要绑定；同进程以 decorfs 原生 VFS 执行文件操作 |
 | executor | sentry | 一次执行资源、原 systrap、控制 D-Bus；执行线程附加过滤 |
 

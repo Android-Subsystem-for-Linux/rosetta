@@ -12,6 +12,7 @@ exports_files([
     "mobileglues.BUILD.bazel",
     "pulseaudio.BUILD.bazel",
     "quickjs-ng.BUILD.bazel",
+    "quickjs_ng_poll_eintr.patch",
     "speexdsp.BUILD.bazel",
     "tini.BUILD.bazel",
 ])

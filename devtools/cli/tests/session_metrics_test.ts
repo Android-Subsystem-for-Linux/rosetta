@@ -2,6 +2,7 @@ import http2, { type HeaderList, type Http2Connection, type Http2Stream } from "
 import net from "node:net";
 import EventEmitter from "eventemitter3";
 import {
+  AttachResult,
   ContainerRef,
   DownFrame,
   Start,
@@ -129,11 +130,19 @@ function grpcStatusOf(result: { headers: HeaderList; trailers: HeaderList }): nu
   return fromHeaders !== undefined ? Number(fromHeaders) : -1;
 }
 
-test("EdgeSession 环回：鉴权拒绝、冲突拒绝、完整 StartSupervisor+Stdio+Exit+Trailers", async () => {
+test("EdgeSession 环回：鉴权拒绝、冲突拒绝、SupervisorConnected+Stdio+Exit+Trailers 与 AttachResult", async () => {
+  const encodedNeed = AttachResult.toBinary(
+    AttachResult.create({ result: { oneofKind: "needSupervisor", needSupervisor: {} } }),
+  );
+  equal(
+    AttachResult.fromBinary(encodedNeed).result.oneofKind,
+    "needSupervisor",
+    "AttachResult.needSupervisor 编解码",
+  );
+
   const stdoutChunks: Uint8Array[] = [];
   const stderrChunks: Uint8Array[] = [];
   let stdoutClosed = false;
-  let supervisorCalls = 0;
   const input = new MockInput();
   const start = Start.create({
     command: { oneofKind: "state", state: ContainerRef.create({ containerId: "demo" }) },
@@ -150,11 +159,7 @@ test("EdgeSession 环回：鉴权拒绝、冲突拒绝、完整 StartSupervisor+
       stdoutClosed = true;
       return true;
     },
-    startSupervisor: async () => {
-      supervisorCalls += 1;
-    },
   });
-  session.markAccepted();
   const port = session.startServer(0);
   const ac = new AbortController();
 
@@ -167,23 +172,20 @@ test("EdgeSession 环回：鉴权拒绝、冲突拒绝、完整 StartSupervisor+
       bad.conn.destroy();
     }
 
-    // 2. 合法流启动，并验证占用期间第二条流被 ABORTED 拒绝
+    // 2. 合法流启动，并验证占用期间第二条流被 ABORTED 拒绝（此时尚未 markAccepted，流等待提交）
     const client = await dialAttach(port, [session.token]);
-    client.sendUp(UpFrame.create({ kind: { oneofKind: "startSupervisor", startSupervisor: {} } }));
-    const supRes = await client.recvDown();
-    assert(supRes?.kind.oneofKind === "supervisorStartResult", "收到 supervisorStartResult");
-    equal(supRes.kind.supervisorStartResult.success, true, "supervisor 启动成功");
-    equal(supervisorCalls, 1, "调用了一次 startSupervisor");
+    client.sendUp(
+      UpFrame.create({ kind: { oneofKind: "supervisorConnected", supervisorConnected: {} } }),
+    );
+    await new Promise<void>((r) => setTimeout(r, 20));
 
     const dup = await dialAttach(port, [session.token]);
     dup.endUp();
     equal(grpcStatusOf(await dup.waitTrailers()), Code.aborted, "并发占位返回 ABORTED");
     dup.conn.destroy();
 
-    // 3. SupervisorConnected -> 收到 Start；双向传输含 NUL 字节的二进制数据 + stdout_eof + Exit(42)
-    client.sendUp(
-      UpFrame.create({ kind: { oneofKind: "supervisorConnected", supervisorConnected: {} } }),
-    );
+    // 3. markAccepted 后服务端下发 Start；双向传输含 NUL 字节的二进制数据 + stdout_eof + Exit(42)
+    session.markAccepted();
     const startDown = await client.recvDown();
     assert(startDown?.kind.oneofKind === "start", "收到 Start");
     assert(startDown.kind.start.command.oneofKind === "state", "Start.state");
@@ -252,6 +254,38 @@ test("EdgeSession 拒绝 Error 后收到 Exit(0)", async () => {
     equal(exitCode, 1, "异常退出码为 1");
     equal(grpcStatusOf(result), Code.invalidArgument, "返回 INVALID_ARGUMENT");
     client.conn.destroy();
+  } finally {
+    await session.stopServer(false);
+  }
+});
+
+test("EdgeSession 在提交 Start 后对端直接关闭 TCP（FIN）时立即非零结束", async () => {
+  const stderrChunks: Uint8Array[] = [];
+  const session = new EdgeSession({
+    start: Start.create({
+      command: { oneofKind: "state", state: ContainerRef.create({ containerId: "fin" }) },
+    }),
+    serial: "test-dev",
+    token: "fedcba9876543210fedcba9876543210",
+    input: null,
+    writeStdout: () => {},
+    writeStderr: (data) => stderrChunks.push(data),
+  });
+  session.markAccepted();
+  const port = session.startServer(0);
+  const ac = new AbortController();
+  try {
+    const client = await dialAttach(port, [session.token]);
+    client.sendUp(
+      UpFrame.create({ kind: { oneofKind: "supervisorConnected", supervisorConnected: {} } }),
+    );
+    const startDown = await client.recvDown();
+    assert(startDown?.kind.oneofKind === "start", "收到 Start");
+    // 模拟设备端进程 SIGKILL 后内核直接发出 TCP FIN（不发 HTTP/2 END_STREAM 或 Exit）。
+    client.conn.destroy();
+    const exitCode = await session.waitFinished(ac.signal);
+    equal(exitCode, 1, "对端 TCP FIN 后立即以非零退出");
+    assert(utf8Decode(concatBytes(stderrChunks)).includes("runsc 接入流中断"), "输出断连诊断");
   } finally {
     await session.stopServer(false);
   }

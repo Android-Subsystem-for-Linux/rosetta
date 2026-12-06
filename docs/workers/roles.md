@@ -13,6 +13,7 @@ flowchart TB
     En["EngineRole.Factory"] --> A
     Au["AudioRole.Factory (可选)"] --> A
     Dp["DisplayRole.Factory (可选)"] --> A
+    Dt["DevToolsRole.Factory (按需)"] --> A
     A --> Gen["AutoService / KSP"]
     Gen --> SPI["META-INF/services/<RoleFactory全名>"]
     SPI --> Loader["ApkServiceLoader"]
@@ -85,6 +86,8 @@ SentryRole 可直接使用带 Arguments/WorkerEnvironment 的构造器。其内�
 |---|---|---|
 | engine | 无（常驻） | 首次 `attachHost` 时启动 dockerd 与 containerd |
 | audio（可选） | 无（常驻） | `bound` 时在独立进程启动全局 PulseAudio 与 Oboe 输出 |
+| display（可选） | containerId（具名子 Worker） | `bound` 时启动原生 Wayland Server、Kumquat GPU 与 VSYNC 呈现 |
+| devtools（按需） | 无（按需顶层，名 `devtools:worker`） | 首次 `/attach` 由 `DevToolsProvider` 按需拉起，`IDevTools.attach` 启动认证 gRPC 会话；空闲时响应 `trim` 自退役 |
 | sentry | containerId、specJson、rootfs，runsc 容器另有 bundlePath | `ISentry.initialize` 启动 Go Kernel；文件系统由 Context 提供目录给 decorfs |
 | executor | nativeThreads | 原 ExecutorBootstrap 与共享/control FD，由父 Sentry 经 `IExecutor.attach` 交付 |
 | 自定义角色（扩展方式） | 由自己的 Arguments 定义 | 专属 AIDL/资源，存储按业务需要 |

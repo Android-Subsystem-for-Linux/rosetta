@@ -1,0 +1,11 @@
+--- a/quickjs-libc.c
++++ b/quickjs-libc.c
+@@ -2955,7 +2955,7 @@ static int js_os_poll_internal(JSContext *ctx, int timeout_ms, int flags)
+     poll_nfds = nfds;
+     nfds = poll(pfds, nfds, min_delay);
+     if (nfds < 0) {
+-        ret = -1;
++        ret = (errno == EINTR) ? 0 : -1;
+         goto done;
+     }
+     for (pfd = pfds; poll_nfds-- > 0; pfd++) {

@@ -2,13 +2,12 @@ package com.github.rosetta.app
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.sys.core.ISentry
 import com.github.rosetta.sys.core.parcel.SentryState
 import com.github.rosetta.worker.ISupervisor
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -49,28 +48,17 @@ class RunscWaitTest {
                 val sentryPID = requireNotNull(
                     guest.supervisor.listWorkers().single { it.id == sentryDeath.worker }.pid,
                 )
-                val exit = CompletableDeferred<Int>()
-                val listener = object : ISentryListener.Stub() {
-                    override fun onExit(code: Int) {
-                        exit.complete(code)
-                    }
-                }
-                try {
-                    stopped.addListener(listener)
-                    assertEquals(37, withTimeout(30.seconds) { exit.await() })
-                } finally {
-                    stopped.removeListener(listener)
-                }
+                assertEquals(37, awaitStoppedExitCode(guest.supervisor, stoppedID))
                 File(directory, "ready.json").writeText(
                     Json.encodeToString(Containers(runningID, stoppedID, sentryDeathID, sentryPID)),
                 )
                 withTimeout(120.seconds) {
                     while (!File(directory, "done").exists()) delay(50.milliseconds)
                 }
-                val signaled = running.state()
-                assertEquals(SentryState.STATE_STOPPED, signaled.state)
-                assertEquals(143, signaled.exitCode)
-                assertEquals(37, stopped.state().exitCode)
+                assertEquals(143, awaitStoppedExitCode(guest.supervisor, runningID))
+                assertEquals(37, awaitStoppedExitCode(guest.supervisor, stoppedID))
+                // Keep unused references alive for finally cleanup without triggering warnings.
+                check(running.worker != stopped.worker)
                 // The killed Sentry's record stays until it is deleted.
                 val dead = requireNotNull(guest.supervisor.find(sentryDeathID))
                 assertEquals(null, dead.endpoint)
@@ -104,6 +92,25 @@ class RunscWaitTest {
             if (!started) container.delete()
         }
     }
+
+    private suspend fun awaitStoppedExitCode(supervisor: ISupervisor, id: String): Int =
+        withTimeout<Int>(30.seconds) {
+            while (true) {
+                val named = checkNotNull(supervisor.find(id)) { "Container missing: $id" }
+                val endpoint = named.endpoint
+                if (endpoint == null) {
+                    named.info.exitCode?.let { return@withTimeout it }
+                } else {
+                    val state = runCatching { ISentry.Stub.asInterface(endpoint).state() }
+                        .getOrNull()
+                    if (state != null && state.state == SentryState.STATE_STOPPED) {
+                        return@withTimeout state.exitCode
+                    }
+                }
+                delay(50.milliseconds)
+            }
+            error("unreachable")
+        }
 
     @Serializable
     private data class Containers(

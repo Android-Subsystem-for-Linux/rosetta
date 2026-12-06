@@ -25,11 +25,14 @@ func runRunscTests(t *tool, arguments []string) error {
 	defer log.Close()
 	output := io.MultiWriter(log, os.Stdout)
 	command := t.command("", bazelBin(),
-		"test", "//tests/devtools:devtools_integration_test",
+		"test", "--config=local", "--strategy=TestRunner=local",
+		"//tests/devtools:devtools_integration_test",
 		"--test_filter="+*filter,
 		"--test_output=streamed",
 		"--nocache_test_results",
 		"--test_timeout=600",
+		"--test_env=PATH",
+		"--test_env=HOME",
 		"--test_env=DEVTOOLS_ANDROID_DEVICE="+t.serial,
 		"--test_env=DEVTOOLS_ANDROID_CLI="+t.cli(),
 		"--test_env=DEVTOOLS_ANDROID_ROOTFS="+*rootfs,

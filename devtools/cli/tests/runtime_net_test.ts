@@ -122,6 +122,43 @@ test("child_process.execFile 非阻塞管道读取、mergeStderr 与超时取消
 
   const timedOut = await childProcess.execFile("/bin/sh", ["-c", "sleep 5"], { timeout: 150 });
   equal(timedOut.timedOut, true, "超时触发 SIGKILL");
+
+  const stdinNull = await childProcess.execFile("/bin/sh", ["-c", "cat"], { timeout: 2000 });
+  equal(stdinNull.exitCode, 0, "子进程 stdin 重定向到 /dev/null 立即 EOF");
+  equal(stdinNull.stdout.length, 0, "子进程 stdin 无残留数据");
+});
+
+test("poll 等待 socket 时收到 SIGINT 仍正常派发 JS 信号处理器", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const server = net.createServer();
+  server.listen({ host: "127.0.0.1", port: 0 });
+  let delivered = false;
+  let handler: (() => void) | null = null;
+  try {
+    const gotSignal = new Promise<void>((resolve) => {
+      handler = (): void => {
+        delivered = true;
+        resolve();
+      };
+      process.once("SIGINT", handler);
+    });
+    const killer = childProcess.execFile(
+      "/bin/sh",
+      ["-c", `sleep 0.1; kill -INT ${process.pid}`],
+      { timeout: 5000 },
+    );
+    await gotSignal;
+    const res = await killer;
+    equal(delivered, true, "SIGINT 回调已执行");
+    equal(res.exitCode, 0, "SIGINT 之后事件循环继续运行并完成后续异步任务");
+  } finally {
+    if (handler !== null) {
+      process.off("SIGINT", handler);
+    }
+    server.close();
+  }
 });
 
 test("H2ConnectPool 遵守 RFC 9113 §8.5 CONNECT 多路复用、半关闭与非 200 拒绝", async () => {

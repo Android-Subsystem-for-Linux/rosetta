@@ -98,12 +98,18 @@ export function execFile(
       sys.setNonblock(stderrRead, true);
     }
 
+    // 子进程（如 adb shell -T content read）不得继承父进程 stdin，否则会抢先读走 CLI 的标准输入。
+    const nullInput = os.open(sys.isWindows() ? "NUL" : "/dev/null", os.O_RDONLY);
+
     const execOpts: os.ExecOptions = {
       block: false,
       usePath: true,
       stdout: stdoutWrite,
       stderr: stderrWrite,
     };
+    if (nullInput >= 0) {
+      execOpts.stdin = nullInput;
+    }
     if (options.cwd !== undefined) {
       execOpts.cwd = options.cwd;
     }
@@ -115,6 +121,9 @@ export function execFile(
     try {
       pid = os.exec([file, ...args], execOpts);
     } catch (error) {
+      if (nullInput >= 0) {
+        os.close(nullInput);
+      }
       os.close(stdoutRead);
       os.close(stdoutWrite);
       if (errPipe !== null) {
@@ -130,6 +139,9 @@ export function execFile(
         spawnError: error instanceof Error ? error.message : String(error),
       });
       return;
+    }
+    if (nullInput >= 0) {
+      os.close(nullInput);
     }
     os.close(stdoutWrite);
     if (errPipe !== null) {
