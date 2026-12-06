@@ -181,13 +181,73 @@ pub fn parse_gles_version(version: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// Returns true if a GL renderer string belongs to a known software rasterizer.
+/// Returns true if a GL/Vulkan renderer or device name belongs to a known software rasterizer.
 pub fn is_software_renderer(renderer: &str) -> bool {
     let lower = renderer.to_ascii_lowercase();
     lower.contains("swiftshader")
         || lower.contains("llvmpipe")
         || lower.contains("softpipe")
         || lower.contains("lavapipe")
+}
+
+pub const VK_API_VERSION_1_1: u32 = (1 << 22) | (1 << 12);
+pub const VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: u32 = 1;
+pub const VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: u32 = 2;
+pub const VK_PHYSICAL_DEVICE_TYPE_CPU: u32 = 4;
+
+pub const REQUIRED_HOST_VULKAN_EXTENSIONS: [&str; 5] = [
+    "VK_ANDROID_external_memory_android_hardware_buffer",
+    "VK_KHR_dedicated_allocation",
+    "VK_KHR_get_memory_requirements2",
+    "VK_KHR_external_memory",
+    "VK_EXT_queue_family_foreign",
+];
+
+pub fn format_vk_api_version(version: u32) -> String {
+    let major = (version >> 22) & 0x7f;
+    let minor = (version >> 12) & 0x3ff;
+    let patch = version & 0xfff;
+    format!("{major}.{minor}.{patch}")
+}
+
+/// Validates whether an enumerated Vulkan physical device qualifies as a real hardware GPU
+/// suitable for gfxstream Vulkan acceleration (zero software fallback).
+pub fn validate_hardware_vulkan_device(
+    device_type: u32,
+    device_name: &str,
+    api_version: u32,
+    has_graphics_queue: bool,
+    extensions: &[&str],
+) -> Result<(), String> {
+    if device_type == VK_PHYSICAL_DEVICE_TYPE_CPU || is_software_renderer(device_name) {
+        return Err(format!(
+            "software Vulkan device rejected: '{device_name}' (type={device_type})"
+        ));
+    }
+    if device_type != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+        && device_type != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+    {
+        return Err(format!(
+            "non-hardware Vulkan device type={device_type} rejected: '{device_name}'"
+        ));
+    }
+    if api_version < VK_API_VERSION_1_1 {
+        return Err(format!(
+            "Vulkan API {} < 1.1 on '{device_name}'",
+            format_vk_api_version(api_version)
+        ));
+    }
+    if !has_graphics_queue {
+        return Err(format!("no VK_QUEUE_GRAPHICS_BIT queue on '{device_name}'"));
+    }
+    for req in REQUIRED_HOST_VULKAN_EXTENSIONS {
+        if !extensions.contains(&req) {
+            return Err(format!(
+                "missing required Vulkan extension '{req}' on '{device_name}'"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -252,5 +312,64 @@ mod tests {
         assert_eq!(parse_gles_version("4.6.0 NVIDIA"), None);
         assert!(is_software_renderer("Google SwiftShader"));
         assert!(!is_software_renderer("Adreno (TM) 619"));
+    }
+
+    #[test]
+    fn hardware_vulkan_validation_rejects_software_and_missing_extensions() {
+        let full_exts = REQUIRED_HOST_VULKAN_EXTENSIONS;
+        assert_eq!(
+            format_vk_api_version((1 << 22) | (1 << 12) | 128),
+            "1.1.128"
+        );
+        assert!(
+            validate_hardware_vulkan_device(
+                VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                "Adreno (TM) 619",
+                (1 << 22) | (1 << 12) | 128,
+                true,
+                &full_exts,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_hardware_vulkan_device(
+                VK_PHYSICAL_DEVICE_TYPE_CPU,
+                "SwiftShader Device (Subzero)",
+                (1 << 22) | (3 << 12),
+                true,
+                &full_exts,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_hardware_vulkan_device(
+                VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                "lavapipe",
+                (1 << 22) | (3 << 12),
+                true,
+                &full_exts,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_hardware_vulkan_device(
+                VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                "Adreno (TM) 512",
+                1 << 22,
+                true,
+                &full_exts,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_hardware_vulkan_device(
+                VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                "Adreno (TM) 619",
+                VK_API_VERSION_1_1,
+                true,
+                &full_exts[..4],
+            )
+            .is_err()
+        );
     }
 }

@@ -37,11 +37,6 @@ func (c *drmFD) ioctlGetParam(ctx context.Context, io usermem.IO, addr hostarch.
 		val = 1
 	case virtgpuParamSupportedCapsets:
 		val = mask
-		// Upstream Mesa DrmVirtGpuDevice::init requires VIRTGPU_DRM_CAPSET_GFXSTREAM_VULKAN
-		// in SUPPORTED_CAPSET_IDs on non-Android Linux even in pure GLES mode.
-		if mask != 0 {
-			val |= 1 << virtgpuCapsetGfxstreamVulkan
-		}
 	case virtgpuParamExplicitDebugName, virtgpuParamCreateGuestHandle:
 		val = 0
 	default:
@@ -195,7 +190,7 @@ func (c *drmFD) ioctlResourceCreate(ctx context.Context, io usermem.IO, addr hos
 	if err != nil {
 		return err
 	}
-	obj, err := newGemObject(resID, uint64(size), 0, memfd)
+	obj, err := newGemObject(resID, uint64(size), 0, memfd, false)
 	if err != nil {
 		_ = conn.ctxDetachResource(ctxID, resID)
 		return err
@@ -203,6 +198,70 @@ func (c *drmFD) ioctlResourceCreate(ctx context.Context, io usermem.IO, addr hos
 	boHandle := c.allocHandleLocked(obj, true, ctxID)
 	put32(buf[:], 40, boHandle)
 	put32(buf[:], 44, resID)
+	return copyOutStruct(ctx, io, addr, buf[:], usize)
+}
+
+func (c *drmFD) ioctlResourceCreateBlob(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
+	var buf [sizeVirtgpuResourceCreateBlob]byte
+	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+		return err
+	}
+	blobMem := u32At(buf[:], 0)
+	blobFlags := u32At(buf[:], 4)
+	size := u64At(buf[:], 16)
+	cmdSize := u32At(buf[:], 28)
+	cmdPtr := hostarch.Addr(u64At(buf[:], 32))
+	blobID := u64At(buf[:], 40)
+	if blobMem == 0 || size == 0 {
+		return linuxerr.EINVAL
+	}
+	if cmdSize > kumquatMaxCommandSize {
+		return linuxerr.EINVAL
+	}
+	var cmd []byte
+	if cmdSize > 0 {
+		if cmdPtr == 0 {
+			return linuxerr.EFAULT
+		}
+		cmd = make([]byte, cmdSize)
+		if _, err := io.CopyIn(ctx, cmdPtr, cmd, usermem.IOOpts{}); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	conn, err := c.ensureConnLocked()
+	if err != nil {
+		return err
+	}
+	ctxID, err := c.ensureContextLocked()
+	if err != nil {
+		return err
+	}
+	if len(cmd) > 0 {
+		if _, err := conn.submit3D(ctxID, 0, 0, cmd); err != nil {
+			return err
+		}
+	}
+	resID, hostFD, handleType, err := conn.resourceCreateBlob(resourceCreateBlobArgs{
+		ctxID:     ctxID,
+		blobMem:   blobMem,
+		blobFlags: blobFlags,
+		blobID:    blobID,
+		size:      size,
+	})
+	if err != nil {
+		return err
+	}
+	isDmaBuf := handleType == kumquatHandleTypeMemDmaBuf
+	obj, err := newGemObject(resID, size, blobMem, hostFD, isDmaBuf)
+	if err != nil {
+		_ = conn.ctxDetachResource(ctxID, resID)
+		return err
+	}
+	boHandle := c.allocHandleLocked(obj, true, ctxID)
+	put32(buf[:], 8, boHandle)
+	put32(buf[:], 12, resID)
 	return copyOutStruct(ctx, io, addr, buf[:], usize)
 }
 

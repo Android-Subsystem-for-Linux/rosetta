@@ -33,6 +33,9 @@ pub struct NativeGpuInfo {
     pub vendor: String,
     pub renderer: String,
     pub version: String,
+    pub vulkan_supported: bool,
+    pub vulkan_device: String,
+    pub vulkan_version: String,
 }
 
 #[uniffi::export(callback_interface)]
@@ -132,6 +135,7 @@ impl NativeDisplaySession {
             "probed host GPU: vendor='{}' renderer='{}' version='{}'",
             probed.vendor, probed.renderer, probed.version
         );
+        let probed_vulkan = probe::probe_hardware_vulkan();
 
         let dir = PathBuf::from(&socket_dir);
         std::fs::create_dir_all(&dir).map_err(|e| {
@@ -139,8 +143,12 @@ impl NativeDisplaySession {
         })?;
 
         let gpu_registry = Arc::new(GpuRegistry::new());
-        let kumquat = KumquatServer::start(dir.join("gpu"), Arc::clone(&gpu_registry))
-            .map_err(DisplayError::msg)?;
+        let kumquat = KumquatServer::start(
+            dir.join("gpu"),
+            Arc::clone(&gpu_registry),
+            probed_vulkan.clone(),
+        )
+        .map_err(DisplayError::msg)?;
         let gpu_info = kumquat.gpu_info().clone();
         let resolved_info = NativeGpuInfo {
             vendor: if gpu_info.vendor.is_empty() {
@@ -158,6 +166,15 @@ impl NativeDisplaySession {
             } else {
                 gpu_info.version
             },
+            vulkan_supported: probed_vulkan.is_some(),
+            vulkan_device: probed_vulkan
+                .as_ref()
+                .map(|v| v.device_name.clone())
+                .unwrap_or_default(),
+            vulkan_version: probed_vulkan
+                .as_ref()
+                .map(|v| v.api_version_string.clone())
+                .unwrap_or_default(),
         };
 
         let (wl_senders, wl_receivers) = WaylandServer::prepare_channels();

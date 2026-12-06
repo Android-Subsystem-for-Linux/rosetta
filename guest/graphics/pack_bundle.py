@@ -91,6 +91,21 @@ def verify_symbol_isolation(readelf_bin, lib_dir, winsys_dir):
         if req not in gles_syms:
             raise RuntimeError(f"libasl-gles.so missing required symbol {req}")
 
+    vk_syms = exported_symbols(readelf_bin, os.path.join(winsys_dir, "libasl-vulkan.so"))
+    for req in (
+        "vk_icdGetInstanceProcAddr",
+        "vk_icdGetPhysicalDeviceProcAddr",
+        "vk_icdNegotiateLoaderICDInterfaceVersion",
+    ):
+        if req not in vk_syms:
+            raise RuntimeError(f"libasl-vulkan.so missing required ICD symbol {req}")
+    unexpected_vk = sorted(
+        s for s in vk_syms
+        if not s.startswith("vk_icd") and s not in ("_edata", "__bss_start", "_end")
+    )
+    if unexpected_vk:
+        raise RuntimeError(f"libasl-vulkan.so leaked non-ICD public symbols: {unexpected_vk[:10]}")
+
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -134,32 +149,56 @@ def main():
     lib_dir = os.path.join(bundle_dir, "lib")
     winsys_dir = os.path.join(lib_dir, "winsys")
     share_dir = os.path.join(bundle_dir, "share", "winsys")
+    icd_dir = os.path.join(bundle_dir, "share", "vulkan", "icd.d")
     licenses_dir = os.path.join(bundle_dir, "licenses")
-    for d in (bin_dir, lib_dir, winsys_dir, share_dir, licenses_dir):
+    for d in (bin_dir, lib_dir, winsys_dir, share_dir, icd_dir, licenses_dir):
         os.makedirs(d, exist_ok=True)
 
-    # 1. Core guest GL/EGL libraries (private C++ runtime isolated inside lib/winsys/)
+    # 1. Core guest GL/EGL/Vulkan libraries (private runtimes isolated inside lib/winsys/)
     copy_and_strip(strip_bin, spec["mobileglues"], os.path.join(lib_dir, "libmobileglues.so"))
 
-    cxx_rts = ["libc++.so.1", "libc++abi.so.1", "libunwind.so.1"]
-    for rt in cxx_rts:
-        src = os.path.join(sysroot, "usr", "lib", "llvm-18", "lib", f"{rt}.0")
-        copy_and_strip(strip_bin, src, os.path.join(winsys_dir, rt))
+    sysroot_rts = [
+        ("libc++.so.1", os.path.join("usr", "lib", "llvm-18", "lib", "libc++.so.1.0")),
+        ("libc++abi.so.1", os.path.join("usr", "lib", "llvm-18", "lib", "libc++abi.so.1.0")),
+        ("libunwind.so.1", os.path.join("usr", "lib", "llvm-18", "lib", "libunwind.so.1.0")),
+        (
+            "libwayland-client.so.0",
+            os.path.join("usr", "lib", "aarch64-linux-gnu", "libwayland-client.so.0.22.0"),
+        ),
+        (
+            "libffi.so.8",
+            os.path.join("usr", "lib", "aarch64-linux-gnu", "libffi.so.8.1.4"),
+        ),
+    ]
+    for rt, rel_src in sysroot_rts:
+        copy_and_strip(strip_bin, os.path.join(sysroot, rel_src), os.path.join(winsys_dir, rt))
 
     private_libs = spec["private_libs"]
     for name, src in sorted(private_libs.items()):
         copy_and_strip(strip_bin, src, os.path.join(winsys_dir, name))
 
-    # 2. Complete ELF audits for GL/EGL libraries
+    # 2. Complete ELF audits for GL/EGL/Vulkan libraries
     verify_elf_common(readelf_bin, os.path.join(lib_dir, "libmobileglues.so"), r"\$ORIGIN/winsys:\$ORIGIN")
-    for rt in cxx_rts:
+    for rt, _ in sysroot_rts:
         verify_elf_common(readelf_bin, os.path.join(winsys_dir, rt), "")
     for name in sorted(private_libs):
         verify_elf_common(readelf_bin, os.path.join(winsys_dir, name), r".*\$ORIGIN:\$ORIGIN/winsys:\$ORIGIN/\.\..*")
     verify_symbol_isolation(readelf_bin, lib_dir, winsys_dir)
 
-    # 3. Config, licenses, and SHA256SUMS over guest-visible graphics files
+    # 3. Config, Vulkan ICD manifest, licenses, and SHA256SUMS over guest-visible graphics files
     shutil.copyfile(spec["config_json"], os.path.join(share_dir, "config.json"))
+    icd_manifest = {
+        "file_format_version": "1.0.0",
+        "ICD": {
+            "library_path": "/mnt/asl/graphics/lib/winsys/libasl-vulkan.so",
+            "api_version": "1.1.0",
+        },
+    }
+    icd_path = os.path.join(icd_dir, "asl_icd.aarch64.json")
+    with open(icd_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(icd_manifest, f, indent=2)
+        f.write("\n")
+    os.chmod(icd_path, 0o644)
     for dst_name, src_path in sorted(spec["licenses"].items()):
         shutil.copyfile(src_path, os.path.join(licenses_dir, dst_name))
 
@@ -205,7 +244,7 @@ def main():
     )
     write_metadata(
         winsys_dir,
-        executables=list(private_libs.keys()) + cxx_rts,
+        executables=list(private_libs.keys()) + [rt for rt, _ in sysroot_rts],
         symlinks={
             "libEGL.so": "libasl-egl.so",
             "libEGL.so.1": "libasl-egl.so",

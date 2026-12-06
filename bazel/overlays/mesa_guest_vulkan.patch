@@ -1,0 +1,285 @@
+--- a/src/gfxstream/guest/platform/drm/DrmVirtGpuDevice.cpp
++++ b/src/gfxstream/guest/platform/drm/DrmVirtGpuDevice.cpp
+@@ -203,14 +203,13 @@
+         mCaps.params[i] = params[i].value;
+     }
+ 
++    auto capset = getCapset();
+ #if !DETECT_OS_ANDROID
+-    if ((mCaps.params[kParamSupportedCapsetIds] & (1 << VIRTGPU_DRM_CAPSET_GFXSTREAM_VULKAN)) ==
+-        0) {
++    if (capset != kCapsetNone &&
++        (mCaps.params[kParamSupportedCapsetIds] & (1ULL << static_cast<uint32_t>(capset))) == 0) {
+         return -EINVAL;
+     }
+ #endif
+-
+-    auto capset = getCapset();
+     get_caps.cap_set_id = static_cast<uint32_t>(capset);
+     switch (capset) {
+         case kCapsetGfxStreamVulkan:
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -164,6 +164,10 @@
+ 
+ 
+    bool sw;
++
++   /* Wait for the swapchain present fence before committing to the compositor
++    * when implicit dma-buf sync and explicit timeline sync are unavailable. */
++   bool wait_before_present;
+ 
+    /* Set to true if the implementation is ok with linear WSI images. */
+    bool wants_linear;
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -2886,7 +2886,7 @@
+ #endif
+       }
+ 
+-      if (wsi->sw) {
++      if (wsi->sw || wsi->wait_before_present) {
+          wsi->WaitForFences(vk_device_to_handle(dev),
+                             1, &swapchain->fences[image_index], true, ~0ull);
+       }
+--- a/src/gfxstream/guest/vulkan/gfxstream_vk_wsi.cpp
++++ b/src/gfxstream/guest/vulkan/gfxstream_vk_wsi.cpp
+@@ -33,6 +33,9 @@
+     physical_device->wsi_device.supports_modifiers = true;
+     // Support wsi_image_create_info::scanout
+     physical_device->wsi_device.supports_scanout = true;
++    // Wait on the per-frame present fence before wl_surface.commit so Android
++    // AHB->EGLImage composition never samples an in-flight Vulkan render target.
++    physical_device->wsi_device.wait_before_present = true;
+ 
+     physical_device->base.wsi_device = &physical_device->wsi_device;
+ 
+--- a/src/gfxstream/codegen/scripts/cereal/functable.py
++++ b/src/gfxstream/codegen/scripts/cereal/functable.py
+@@ -143,6 +143,8 @@
+     # Special cases to handle struct translations in the pNext chain
+     # TODO: Make a codegen module (use deepcopy as reference) to make this more robust
+     "vkAllocateMemory",
++    "vkFlushMappedMemoryRanges",
++    "vkInvalidateMappedMemoryRanges",
+     "vkUpdateDescriptorSets",
+ 
+     # Use vk_common_* entrypoints; usually just dispatches to the "vk*2()" API variant
+--- a/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
++++ b/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
+@@ -718,6 +718,23 @@
+     return vkAllocateMemory_VkResult_return;
+ }
+ 
++VkResult gfxstream_vk_FlushMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCount,
++                                              const VkMappedMemoryRange* pMemoryRanges) {
++    MESA_TRACE_SCOPE("vkFlushMappedMemoryRanges");
++    auto vkEnc = gfxstream::vk::ResourceTracker::getThreadLocalEncoder();
++    auto resources = gfxstream::vk::ResourceTracker::get();
++    return resources->on_vkFlushMappedMemoryRanges(vkEnc, device, memoryRangeCount, pMemoryRanges);
++}
++
++VkResult gfxstream_vk_InvalidateMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCount,
++                                                   const VkMappedMemoryRange* pMemoryRanges) {
++    MESA_TRACE_SCOPE("vkInvalidateMappedMemoryRanges");
++    auto vkEnc = gfxstream::vk::ResourceTracker::getThreadLocalEncoder();
++    auto resources = gfxstream::vk::ResourceTracker::get();
++    return resources->on_vkInvalidateMappedMemoryRanges(vkEnc, device, memoryRangeCount,
++                                                        pMemoryRanges);
++}
++
+ VkResult gfxstream_vk_EnumerateInstanceLayerProperties(uint32_t* pPropertyCount,
+                                                        VkLayerProperties* pProperties) {
+     MESA_TRACE_SCOPE("vkEnumerateInstanceLayerProperties");
+--- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
++++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
+@@ -198,6 +198,12 @@
+                              const VkMemoryMapInfo* pMemoryMapInfo, void** ppData);
+     VkResult on_vkUnmapMemory2(void* context, VkResult input_result, VkDevice device,
+                                const VkMemoryUnmapInfo* pMemoryUnmapInfo);
++    VkResult on_vkFlushMappedMemoryRanges(void* context, VkDevice device,
++                                          uint32_t memoryRangeCount,
++                                          const VkMappedMemoryRange* pMemoryRanges);
++    VkResult on_vkInvalidateMappedMemoryRanges(void* context, VkDevice device,
++                                               uint32_t memoryRangeCount,
++                                               const VkMappedMemoryRange* pMemoryRanges);
+ 
+     VkResult on_vkCreateImage(void* context, VkResult input_result, VkDevice device,
+                               const VkImageCreateInfo* pCreateInfo,
+@@ -782,6 +788,7 @@
+         CoherentMemoryPtr coherentMemory = nullptr;
+         VirtGpuResourcePtr blobPtr = nullptr;
+         int importedFd = -1;
++        int syncDmabufFd = -1;
+     };
+ 
+     struct VkCommandBuffer_Info {
+@@ -937,6 +944,8 @@
+ 
+     void transformImageMemoryRequirementsForGuestLocked(VkImage image, VkMemoryRequirements* reqs);
+     CoherentMemoryPtr freeCoherentMemoryLocked(VkDeviceMemory memory, VkDeviceMemory_Info& info);
++    VkResult syncMappedMemoryRanges(void* context, VkDevice device, uint32_t memoryRangeCount,
++                                    const VkMappedMemoryRange* pMemoryRanges, bool isFlush);
+ 
+     void EmitGuestAndHostTraceMarker(VkEncoder* encoder);
+ 
+--- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
++++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
+@@ -51,6 +51,12 @@
+ 
+ #if DETECT_OS_LINUX
+ #include <drm_fourcc.h>
++#endif
++#if defined(LINUX_GUEST_BUILD)
++#include <errno.h>
++#include <linux/dma-buf.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
+ #endif
+ 
+ #ifndef VK_USE_PLATFORM_FUCHSIA
+@@ -759,6 +765,7 @@
+         }
+ 
+         info.coherentMemory->release(info.coherentMemoryOffset);
++        info.blobPtr.reset();
+ 
+         return std::move(info.coherentMemory);
+     }
+@@ -1219,6 +1226,13 @@
+         zx_handle_close(memInfo.vmoHandle);
+     }
+ 
++#if defined(LINUX_GUEST_BUILD)
++    if (memInfo.syncDmabufFd >= 0) {
++        close(memInfo.syncDmabufFd);
++        memInfo.syncDmabufFd = -1;
++    }
++#endif
++
+     info_VkDeviceMemory.erase(mem);
+ }
+ 
+@@ -3406,6 +3420,7 @@
+         coherentMemory->subAllocate(pAllocateInfo->allocationSize, &ptr, offset);
+         info.coherentMemoryOffset = offset;
+         info.coherentMemory = coherentMemory;
++        info.blobPtr = guestBlob;
+         gfxstream_memory->mapped = ptr;
+     }
+ 
+@@ -4327,6 +4342,12 @@
+         close(info.importedFd);
+         info.importedFd = -1;
+     }
++#if defined(LINUX_GUEST_BUILD)
++    if (info.syncDmabufFd >= 0) {
++        close(info.syncDmabufFd);
++        info.syncDmabufFd = -1;
++    }
++#endif
+ 
+     emitDeviceMemoryReport(info_VkDevice[device],
+                            info.imported ? VK_DEVICE_MEMORY_REPORT_EVENT_TYPE_UNIMPORT_EXT
+@@ -4427,6 +4448,7 @@
+ 
+         deviceMemoryInfo.coherentMemoryOffset = offset;
+         deviceMemoryInfo.coherentMemory = coherentMemory;
++        deviceMemoryInfo.blobPtr = blob;
+         gfxstream_memory->mapped = ptr;
+     }
+ 
+@@ -4466,6 +4488,93 @@
+                                             const VkMemoryUnmapInfo* pMemoryUnmapInfo) {
+     on_vkUnmapMemory(context, device, pMemoryUnmapInfo->memory);
+     return host_result;
++}
++
++VkResult ResourceTracker::syncMappedMemoryRanges(void* context, VkDevice device,
++                                                 uint32_t memoryRangeCount,
++                                                 const VkMappedMemoryRange* pMemoryRanges,
++                                                 bool isFlush) {
++    if (memoryRangeCount == 0) return VK_SUCCESS;
++    if (!pMemoryRanges) return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++    for (uint32_t i = 0; i < memoryRangeCount; ++i) {
++        if (!isValidMemoryRange(pMemoryRanges[i])) {
++            return VK_ERROR_OUT_OF_HOST_MEMORY;
++        }
++    }
++
++#if defined(LINUX_GUEST_BUILD)
++    std::vector<int> fdsToSync;
++    fdsToSync.reserve(memoryRangeCount);
++    std::vector<VkMappedMemoryRange> hostRanges;
++    {
++        std::lock_guard<std::recursive_mutex> lock(mLock);
++        for (uint32_t i = 0; i < memoryRangeCount; ++i) {
++            auto it = info_VkDeviceMemory.find(pMemoryRanges[i].memory);
++            if (it == info_VkDeviceMemory.end() || !it->second.blobPtr) {
++                hostRanges.push_back(pMemoryRanges[i]);
++                continue;
++            }
++            auto& info = it->second;
++            if (info.syncDmabufFd < 0) {
++                VirtGpuExternalHandle handle = {};
++                if (info.blobPtr->exportBlob(handle) == 0 && handle.osHandle >= 0) {
++                    info.syncDmabufFd = handle.osHandle;
++                } else {
++                    mesa_loge("%s: failed to export dmabuf FD for cache sync", __func__);
++                    return VK_ERROR_OUT_OF_HOST_MEMORY;
++                }
++            }
++            if (std::find(fdsToSync.begin(), fdsToSync.end(), info.syncDmabufFd) ==
++                fdsToSync.end()) {
++                fdsToSync.push_back(info.syncDmabufFd);
++            }
++        }
++        struct dma_buf_sync sync = {};
++        sync.flags = isFlush ? (DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE)
++                             : (DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
++        for (int fd : fdsToSync) {
++            int ret;
++            do {
++                ret = ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++            } while (ret < 0 && errno == EINTR);
++            if (ret < 0) {
++                mesa_loge("%s: DMA_BUF_IOCTL_SYNC(fd=%d, flags=0x%llx) failed: %s", __func__, fd,
++                          (unsigned long long)sync.flags, strerror(errno));
++                return VK_ERROR_OUT_OF_HOST_MEMORY;
++            }
++        }
++    }
++    if (hostRanges.empty()) {
++        return VK_SUCCESS;
++    }
++    VkEncoder* enc = (VkEncoder*)context;
++    return isFlush
++               ? enc->vkFlushMappedMemoryRanges(device, static_cast<uint32_t>(hostRanges.size()),
++                                                hostRanges.data(), true /* do lock */)
++               : enc->vkInvalidateMappedMemoryRanges(
++                     device, static_cast<uint32_t>(hostRanges.size()), hostRanges.data(),
++                     true /* do lock */);
++#else
++    VkEncoder* enc = (VkEncoder*)context;
++    return isFlush
++               ? enc->vkFlushMappedMemoryRanges(device, memoryRangeCount, pMemoryRanges,
++                                                true /* do lock */)
++               : enc->vkInvalidateMappedMemoryRanges(device, memoryRangeCount, pMemoryRanges,
++                                                     true /* do lock */);
++#endif
++}
++
++VkResult ResourceTracker::on_vkFlushMappedMemoryRanges(void* context, VkDevice device,
++                                                       uint32_t memoryRangeCount,
++                                                       const VkMappedMemoryRange* pMemoryRanges) {
++    return syncMappedMemoryRanges(context, device, memoryRangeCount, pMemoryRanges, true);
++}
++
++VkResult ResourceTracker::on_vkInvalidateMappedMemoryRanges(
++    void* context, VkDevice device, uint32_t memoryRangeCount,
++    const VkMappedMemoryRange* pMemoryRanges) {
++    return syncMappedMemoryRanges(context, device, memoryRangeCount, pMemoryRanges, false);
+ }
+ 
+ void ResourceTracker::transformImageMemoryRequirements2ForGuest(VkImage image,

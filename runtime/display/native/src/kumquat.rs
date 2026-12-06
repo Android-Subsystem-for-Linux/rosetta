@@ -15,6 +15,7 @@ use magma_gpu::util::{
 use crate::bridge::{self, GpuDeviceInfo};
 use crate::gpu_registry::GpuRegistry;
 use crate::kumquat_client::ClientConnection;
+use crate::probe::VulkanDeviceInfo;
 use crate::stream_renderer::{GfxstreamRenderer, StreamFence};
 
 const CONN_ID_SHUTDOWN: u64 = 0;
@@ -25,7 +26,7 @@ const KUMQUAT_ID_BASE: u32 = 0x4000_0000;
 
 pub(crate) struct TrackedResource {
     pub(crate) attached_contexts: BTreeSet<u32>,
-    pub(crate) _mapping: MemoryMapping,
+    pub(crate) _mapping: Option<MemoryMapping>,
 }
 
 struct FenceTable {
@@ -48,7 +49,11 @@ pub struct KumquatServer {
 }
 
 impl KumquatServer {
-    pub fn start(socket_path: PathBuf, registry: Arc<GpuRegistry>) -> Result<Self, String> {
+    pub fn start(
+        socket_path: PathBuf,
+        registry: Arc<GpuRegistry>,
+        vulkan: Option<VulkanDeviceInfo>,
+    ) -> Result<Self, String> {
         let shutdown_event =
             Event::new().map_err(|e| format!("create kumquat shutdown eventfd: {e}"))?;
         let loop_shutdown = shutdown_event
@@ -60,8 +65,8 @@ impl KumquatServer {
 
         let thread = thread::Builder::new()
             .name("rosetta-kumquat".into())
-            .spawn(
-                move || match init_kumquat(&thread_path, loop_shutdown, registry) {
+            .spawn(move || {
+                match init_kumquat(&thread_path, loop_shutdown, registry, vulkan.as_ref()) {
                     Ok((mut runner, info)) => {
                         let _ = ready_tx.send(Ok(info));
                         runner.serve();
@@ -69,8 +74,8 @@ impl KumquatServer {
                     Err(err) => {
                         let _ = ready_tx.send(Err(err));
                     }
-                },
-            )
+                }
+            })
             .map_err(|e| format!("spawn kumquat thread: {e}"))?;
 
         let gpu_info = ready_rx
@@ -117,18 +122,26 @@ fn init_kumquat(
     socket_path: &PathBuf,
     shutdown_event: Event,
     registry: Arc<GpuRegistry>,
+    vulkan: Option<&VulkanDeviceInfo>,
 ) -> Result<(KumquatRunner, GpuDeviceInfo), String> {
     // Select the hardware EGL/GLES driver inside libgfxstream_backend.so (upstream defaults
     // to SwiftShader when ANDROID_EMU_RENDERER is unset) and disable desktop GL Core Profile
     // via upstream's ANDROID_EGL_ON_EGL switch so native Android GLES drivers use ESSL shaders.
+    // When a real hardware Vulkan GPU was probed, pin its physical device index explicitly so
+    // gfxstream's version-weighted heuristic cannot prefer a software Vulkan ICD.
     // SAFETY: Called during single-threaded Kumquat initialization before gfxstream spawns threads.
     unsafe {
         std::env::set_var("ANDROID_EMU_RENDERER", "host");
         std::env::set_var("ANDROID_EGL_ON_EGL", "1");
+        if let Some(vk) = vulkan {
+            std::env::set_var("ANDROID_EMU_VK_GPU_SELECT", vk.device_index.to_string());
+        } else {
+            std::env::remove_var("ANDROID_EMU_VK_GPU_SELECT");
+        }
     }
 
     let _ = std::fs::remove_file(socket_path);
-    let gpu = GpuState::new(registry)?;
+    let gpu = GpuState::new(registry, vulkan.is_some())?;
     let info = bridge::device_info().unwrap_or(GpuDeviceInfo {
         vendor: String::new(),
         renderer: String::new(),
@@ -260,12 +273,13 @@ fn drop_fence_cookie(ptr: *mut c_void) {
 }
 
 impl GpuState {
-    fn new(registry: Arc<GpuRegistry>) -> Result<Self, String> {
+    fn new(registry: Arc<GpuRegistry>, enable_vulkan: bool) -> Result<Self, String> {
         let fences = Arc::new(FenceTable {
             pending: Mutex::new(BTreeMap::new()),
         });
         let cookie = Arc::into_raw(Arc::clone(&fences)) as *mut c_void;
-        let renderer = GfxstreamRenderer::init(cookie, on_gfxstream_fence, drop_fence_cookie)?;
+        let renderer =
+            GfxstreamRenderer::init(cookie, on_gfxstream_fence, drop_fence_cookie, enable_vulkan)?;
         Ok(Self {
             renderer,
             registry,
@@ -312,7 +326,9 @@ impl GpuState {
         res.attached_contexts.remove(&ctx_id);
         if res.attached_contexts.is_empty() {
             self.registry.remove_handle(resource_id);
-            self.renderer.detach_backing(resource_id);
+            if res._mapping.is_some() {
+                self.renderer.detach_backing(resource_id);
+            }
             self.renderer.unref_resource(resource_id);
         } else {
             self.resources.insert(resource_id, res);

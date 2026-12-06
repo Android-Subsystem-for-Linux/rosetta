@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -23,21 +24,22 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// gemBacking owns the host memfd received from Kumquat for one GEM object.
+// gemBacking owns the host memfd or kernel dma-buf FD received from Kumquat for one GEM object.
 //
 // +stateify savable
 type gemBacking struct {
 	fsutil.MmapFileRefs
 	memmap.NoBufferedIOFallback
 
-	size  uint64
-	mu    sync.Mutex   `state:"nosave"`
-	fd    atomic.Int32 `state:"nosave"`
-	bytes []byte       `state:"nosave"`
+	size     uint64
+	isDmaBuf bool
+	mu       sync.Mutex   `state:"nosave"`
+	fd       atomic.Int32 `state:"nosave"`
+	bytes    []byte       `state:"nosave"`
 }
 
-func newGemBacking(fd int, size uint64) *gemBacking {
-	b := &gemBacking{size: size}
+func newGemBacking(fd int, size uint64, isDmaBuf bool) *gemBacking {
+	b := &gemBacking{size: size, isDmaBuf: isDmaBuf}
 	b.fd.Store(int32(fd))
 	b.Closer = b
 	return b
@@ -92,6 +94,14 @@ func (b *gemBacking) DataFD(memmap.FileRange) (int, error) {
 	return fd, nil
 }
 func (*gemBacking) MemoryType() hostarch.MemoryType { return hostarch.MemoryTypeWriteBack }
+
+// RequiresSharedMapping forces MAP_SHARED even on read-only mappings because
+// Linux's dma_buf_mmap_internal rejects MAP_PRIVATE with EINVAL.
+func (b *gemBacking) RequiresSharedMapping() bool { return b.isDmaBuf }
+
+// NoIdleCache immediately retires unmapped kernel dma-buf FDs from the executor
+// descriptor table so freed GPU/gralloc memory is not pinned in the LRU cache.
+func (b *gemBacking) NoIdleCache() bool { return b.isDmaBuf }
 
 type dmabufFenceHook struct {
 	fence *hostFence
@@ -166,10 +176,10 @@ func (o *gemObject) Translate(_ context.Context, required, optional memmap.Mappa
 	return []memmap.Translation{{Source: source, File: o.backing, Offset: source.Start, Perms: hostarch.ReadWrite}}, nil
 }
 
-func newGemObject(resHandle uint32, size uint64, blobMem uint32, memfd int) (*gemObject, error) {
+func newGemObject(resHandle uint32, size uint64, blobMem uint32, hostFD int, isDmaBuf bool) (*gemObject, error) {
 	aligned, ok := pageRoundUp(size)
 	if !ok {
-		_ = unix.Close(memfd)
+		_ = unix.Close(hostFD)
 		return nil, linuxerr.EINVAL
 	}
 	obj := &gemObject{
@@ -177,7 +187,7 @@ func newGemObject(resHandle uint32, size uint64, blobMem uint32, memfd int) (*ge
 		size:      size,
 		aligned:   aligned,
 		blobMem:   blobMem,
-		backing:   newGemBacking(memfd, size),
+		backing:   newGemBacking(hostFD, size, isDmaBuf),
 	}
 	obj.refs.Store(1)
 	return obj, nil
@@ -414,6 +424,21 @@ func (d *dmabufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx,
 
 func (*dmabufFD) SetStat(context.Context, vfs.SetStatOptions) error { return linuxerr.EPERM }
 
+// Seek implements Linux dma_buf_llseek semantics (SEEK_SET 0 and SEEK_END 0 for size probing).
+func (d *dmabufFD) Seek(_ context.Context, offset int64, whence int32) (int64, error) {
+	if offset != 0 {
+		return 0, linuxerr.EINVAL
+	}
+	switch whence {
+	case linux.SEEK_SET:
+		return 0, nil
+	case linux.SEEK_END:
+		return int64(d.obj.size), nil
+	default:
+		return 0, linuxerr.EINVAL
+	}
+}
+
 func (d *dmabufFD) Readiness(mask waiter.EventMask) waiter.EventMask {
 	return d.obj.dmabufReadiness(mask)
 }
@@ -452,8 +477,26 @@ func (d *dmabufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arc
 		if err := copyInStruct(ctx, io, args[2].Pointer(), buf[:], 8); err != nil {
 			return 0, err
 		}
-		if u64At(buf[:], 0)&^uint64(dmaBufSyncValidMask) != 0 {
+		flags := u64At(buf[:], 0)
+		if flags&^uint64(dmaBufSyncValidMask) != 0 {
 			return 0, linuxerr.EINVAL
+		}
+		if d.obj != nil && d.obj.backing != nil && d.obj.backing.isDmaBuf {
+			fd := d.obj.backing.FD()
+			if fd < 0 {
+				return 0, linuxerr.EBADF
+			}
+			syncArg := flags
+			for {
+				_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(dmaBufIoctlSync), uintptr(unsafe.Pointer(&syncArg)))
+				if errno == unix.EINTR {
+					continue
+				}
+				if errno != 0 {
+					return 0, errno
+				}
+				break
+			}
 		}
 		return 0, nil
 	case dmaBufSetNameA, dmaBufSetNameB:

@@ -7,14 +7,15 @@ use std::os::fd::AsFd;
 use magma_gpu::protocols::ipc::KumquatStream;
 use magma_gpu::protocols::kumquat_gpu_protocol::*;
 use magma_gpu::util::{
-    Error as MagmaError, Event, Handle as MagmaHandle, MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
-    MAGMA_MAP_ACCESS_RW, MAGMA_MAP_CACHE_CACHED, MemoryMapping, OwnedDescriptor, SharedMemory,
-    Tube,
+    Error as MagmaError, Event, Handle as MagmaHandle, MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF,
+    MAGMA_GPU_HANDLE_TYPE_MEM_SHM, MAGMA_MAP_ACCESS_RW, MAGMA_MAP_CACHE_CACHED, MemoryMapping,
+    OwnedDescriptor, SharedMemory, Tube,
 };
 
 use crate::kumquat::{GpuState, TrackedResource};
 use crate::stream_renderer::{
-    FLAG_FENCE, FLAG_FENCE_SHAREABLE, ResourceCreateArgs, StreamBox, StreamFence, TransferRequest,
+    FLAG_FENCE, FLAG_FENCE_SHAREABLE, ResourceCreateArgs, StreamBox, StreamCreateBlob, StreamFence,
+    TransferRequest,
 };
 
 pub(crate) struct ClientConnection {
@@ -56,6 +57,9 @@ impl ClientConnection {
                 }
                 KumquatGpuProtocol::ResourceCreate3d(cmd) => {
                     self.handle_resource_create_3d(gpu, cmd)?;
+                }
+                KumquatGpuProtocol::ResourceCreateBlob(cmd) => {
+                    self.handle_resource_create_blob(gpu, cmd)?;
                 }
                 KumquatGpuProtocol::TransferToHost3d(cmd, fence) => {
                     gpu.renderer.transfer_write(to_transfer_request(&cmd))?;
@@ -191,7 +195,7 @@ impl ClientConnection {
             resource_id,
             TrackedResource {
                 attached_contexts: BTreeSet::from([cmd.ctx_id]),
-                _mapping: mapping,
+                _mapping: Some(mapping),
             },
         );
 
@@ -201,6 +205,7 @@ impl ClientConnection {
                 ..Default::default()
             },
             resource_id,
+            handle_type: MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
             ..Default::default()
         };
         self.stream
@@ -212,6 +217,58 @@ impl ClientConnection {
                 },
             ))
             .map_err(|e| format!("write resource_create_3d: {e}"))
+    }
+
+    fn handle_resource_create_blob(
+        &mut self,
+        gpu: &mut GpuState,
+        cmd: kumquat_gpu_protocol_resource_create_blob,
+    ) -> Result<(), String> {
+        let resource_id = gpu.allocate_id();
+        let blob = StreamCreateBlob {
+            blob_mem: cmd.blob_mem,
+            blob_flags: cmd.blob_flags,
+            blob_id: cmd.blob_id,
+            size: cmd.size,
+        };
+        gpu.renderer.create_blob(cmd.ctx_id, resource_id, &blob)?;
+        gpu.renderer.ctx_attach_resource(cmd.ctx_id, resource_id);
+
+        let magma_handle = match gpu.renderer.export_blob(resource_id) {
+            Ok(h) => h,
+            Err(err) => {
+                gpu.renderer.ctx_detach_resource(cmd.ctx_id, resource_id);
+                gpu.renderer.unref_resource(resource_id);
+                return Err(err);
+            }
+        };
+
+        if magma_handle.handle_type == MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF {
+            let _ = gpu
+                .registry
+                .register_fd(magma_handle.os_handle.as_fd(), resource_id);
+        }
+
+        gpu.resources.insert(
+            resource_id,
+            TrackedResource {
+                attached_contexts: BTreeSet::from([cmd.ctx_id]),
+                _mapping: None,
+            },
+        );
+
+        let resp = kumquat_gpu_protocol_resp_resource_create {
+            hdr: kumquat_gpu_protocol_ctrl_hdr {
+                type_: KUMQUAT_GPU_PROTOCOL_RESP_RESOURCE_CREATE,
+                ..Default::default()
+            },
+            resource_id,
+            handle_type: magma_handle.handle_type,
+            ..Default::default()
+        };
+        self.stream
+            .write(KumquatGpuProtocolWrite::CmdWithHandle(resp, magma_handle))
+            .map_err(|e| format!("write resource_create_blob: {e}"))
     }
 
     fn handle_cmd_submit(

@@ -27,6 +27,10 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（静态链接进宿主音频库） |
 | `@quickjs_ng` | `v0.18.0` | `devtools/cli` 的 QuickJS-NG 运行时；同源编译宿主 `qjsc` 字节码编译器与目标 `libqjs.a`，保证字节码版本一致 |
 | `@nghttp2` | 见 `MODULE.bazel` | `devtools/cli` 的 HTTP/2 帧引擎（`devtools:h2`） |
+| `@expat` | `2.6.4` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
+| `@wayland` | `1.24.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
+| `@wayland_protocols` | `1.45` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
+| `@mesa` | `6e4a7708` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 固定；搭配 `bazel/overlays/mesa_guest_vulkan.patch` 与 `bazel/overlays/mesa_linux_vulkan.BUILD.frag` 交叉编译 Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`） |
 | `@tini` | 见 `MODULE.bazel` | `krallin/tini` 官方静态 ARM64 发布二进制，经 SHA-256 校验打包为 `assets/mnt/docker/docker-init` |
 
 Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)。`Cargo.lock` 固定 Rust 包和 `oboe-sys` 的提交，`oboe-sys` 的 gitlink 固定 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。
@@ -56,7 +60,7 @@ Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/An
 | `arcane` | getarcaneapp/arcane | fork | `v3.1.1` | App 内置的容器管理界面 | [arcane 补丁](../engine/fork.md#arcane-补丁系列) |
 | `mobileglues` | MobileGL-Dev/MobileGlues | fork | `e341beb8` (`2.0.1`) | 客体图形栈的桌面 GL 前端 | [winsys](../graphics/winsys.md) |
 | `box64` | ptitSeb/box64 | 原版 | `v0.4.4` | `guest/xta64` 的兼容层源码与原版对照 | — |
-| `gfxstream` | google/gfxstream | 原版 | `ea1439df` | 客体 GLES 客户端与 Android 16 KB 对齐宿主渲染库 | 仓外补丁 `bazel/overlays/gfxstream_android_native_window.patch`（不改只读子模块） |
+| `gfxstream` | google/gfxstream | 原版 | `ea1439df` | 客体 GLES 客户端与 Android 16 KB 对齐宿主 GLES/Vulkan 渲染库 | 仓外补丁 `bazel/overlays/gfxstream_android_native_window.patch`、`bazel/overlays/gfxstream_android_vulkan.patch`（不改只读子模块） |
 
 MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 

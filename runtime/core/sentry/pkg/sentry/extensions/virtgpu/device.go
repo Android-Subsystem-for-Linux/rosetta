@@ -44,6 +44,20 @@ func NewDevice(socketPath string) *Device {
 	return &Device{socketPath: socketPath}
 }
 
+// HasVulkanCapset queries the host Kumquat server once and reports whether it
+// advertises VIRTGPU_CAPSET_GFXSTREAM_VULKAN (real hardware Vulkan available).
+func HasVulkanCapset(socketPath string) bool {
+	if socketPath == "" {
+		return false
+	}
+	conn, err := dialKumquat(socketPath)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = conn.close() }()
+	return conn.capsetMask&(1<<virtgpuCapsetGfxstreamVulkan) != 0
+}
+
 // Register installs /dev/dri/renderD128 (char 226:128, 0666) in vfsObj.
 func (d *Device) Register(vfsObj *vfs.VirtualFilesystem) error {
 	return vfsObj.RegisterDevice(vfs.CharDevice, CharMajor, RenderMinor, d, &vfs.RegisterDeviceOptions{
@@ -287,6 +301,8 @@ func (c *drmFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.S
 		return 0, c.ioctlContextInit(ctx, io, addr, usize)
 	case drmNRVirtgpuResourceCreate:
 		return 0, c.ioctlResourceCreate(ctx, io, addr, usize)
+	case drmNRVirtgpuResourceCreateBlob:
+		return 0, c.ioctlResourceCreateBlob(ctx, io, addr, usize)
 	case drmNRVirtgpuResourceInfo:
 		return 0, c.ioctlResourceInfo(ctx, io, addr, usize)
 	case drmNRVirtgpuMap:

@@ -427,21 +427,39 @@ def _gfxstream_impl(rctx):
             continue
         rctx.symlink(entry, entry.basename)
 
-    # Materialize only the two host/native_window files patched for Android so the
-    # read-only 3rdparty/gfxstream submodule stays untouched when rctx.patch runs.
+    # Materialize only the host files patched for Android so the read-only
+    # 3rdparty/gfxstream submodule stays untouched when rctx.patch runs.
+    host_patch_files = {
+        "buffer.cpp": True,
+        "color_buffer.cpp": True,
+        "frame_buffer.cpp": True,
+        "virtio_gpu_resource.cpp": True,
+    }
+    host_patch_subdirs = {
+        "native_window": {"BUILD.bazel": True, "native_sub_window_android.cpp": True},
+        "gl": {"color_buffer_gl.cpp": True, "color_buffer_gl.h": True},
+        "vulkan": {"vk_decoder.cpp": True, "vk_decoder_global_state.cpp": True},
+    }
     host_src = gfx.get_child("host")
     for entry in host_src.readdir():
-        if entry.basename != "native_window":
-            rctx.symlink(entry, "host/" + entry.basename)
+        name = entry.basename
+        if name in host_patch_files:
+            rctx.watch(entry)
+            rctx.file("host/" + name, rctx.read(entry), executable = False)
             continue
+        if name not in host_patch_subdirs:
+            rctx.symlink(entry, "host/" + name)
+            continue
+        sub_targets = host_patch_subdirs[name]
         for sub_entry in entry.readdir():
-            dst_rel = "host/native_window/" + sub_entry.basename
-            if sub_entry.basename in ("BUILD.bazel", "native_sub_window_android.cpp"):
+            dst_rel = "host/{}/{}".format(name, sub_entry.basename)
+            if sub_entry.basename in sub_targets:
                 rctx.watch(sub_entry)
                 rctx.file(dst_rel, rctx.read(sub_entry), executable = False)
             else:
                 rctx.symlink(sub_entry, dst_rel)
     rctx.patch(rctx.attr._android_native_window_patch, strip = 1)
+    rctx.patch(rctx.attr._android_vulkan_patch, strip = 1)
 
     tp_src = gfx.get_child("third_party")
     rewrite_subpkgs = {
@@ -478,6 +496,10 @@ def _gfxstream_impl(rctx):
                     "@glslang//:glslangValidator",
                     "@mobileglues_src//:glslangValidator",
                 ),
+                (
+                    '"VK_USE_PLATFORM_DISPLAY_KHR",',
+                    '"VK_USE_PLATFORM_DISPLAY_KHR",\n        "VK_USE_PLATFORM_WAYLAND_KHR",',
+                ),
             ),
             "BUILD.drm.bazel": (
                 (
@@ -511,19 +533,9 @@ filegroup(
 )
 """
                 elif name == "mesa" and sub_name == "BUILD.mesa.bazel":
-                    append_text = """
-exports_files(["meson.build"], visibility = ["//visibility:public"])
-
-filegroup(
-    name = "winsys_window_hdrs",
-    srcs = glob([
-        "include/**",
-        "src/**/*.h",
-        "src/**/*.hpp",
-    ]),
-    visibility = ["//visibility:public"],
-)
-"""
+                    frag_path = rctx.path(rctx.attr._mesa_linux_vulkan_frag)
+                    rctx.watch(frag_path)
+                    append_text = rctx.read(frag_path)
                 _rewrite_gfxstream_build(
                     rctx,
                     sub_entry,
@@ -576,6 +588,12 @@ _gfxstream_repo = repository_rule(
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
         "_android_native_window_patch": attr.label(
             default = Label("//bazel/overlays:gfxstream_android_native_window.patch"),
+        ),
+        "_android_vulkan_patch": attr.label(
+            default = Label("//bazel/overlays:gfxstream_android_vulkan.patch"),
+        ),
+        "_mesa_linux_vulkan_frag": attr.label(
+            default = Label("//bazel/overlays:mesa_linux_vulkan.BUILD.frag"),
         ),
     },
 )

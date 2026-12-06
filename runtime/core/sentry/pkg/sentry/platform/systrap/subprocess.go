@@ -1115,9 +1115,11 @@ func (s *subprocess) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.FileRa
 	}
 	shareFlag := unix.MAP_SHARED
 	if !at.Write {
-		// Read-only mappings never CoW on Linux, so MAP_PRIVATE still observes
-		// live page-cache updates while avoiding EPERM on O_RDWR F_SEAL_WRITE memfds.
-		shareFlag = unix.MAP_PRIVATE
+		if req, ok := f.(interface{ RequiresSharedMapping() bool }); !ok || !req.RequiresSharedMapping() {
+			// Read-only mappings never CoW on Linux, so MAP_PRIVATE still observes
+			// live page-cache updates while avoiding EPERM on O_RDWR F_SEAL_WRITE memfds.
+			shareFlag = unix.MAP_PRIVATE
+		}
 	}
 	args := []arch.SyscallArgument{
 		{Value: uintptr(addr)},

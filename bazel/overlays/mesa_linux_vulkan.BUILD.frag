@@ -1,0 +1,346 @@
+# Linux ARM64 guest Vulkan ICD with Wayland WSI (appended to BUILD.mesa.bazel).
+
+exports_files(
+    [
+        "docs/license.rst",
+        "meson.build",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "winsys_window_hdrs",
+    srcs = glob([
+        "include/**",
+        "src/**/*.h",
+        "src/**/*.hpp",
+    ]),
+    visibility = ["//visibility:public"],
+)
+
+_WL_WSI_PROTOCOLS = [
+    ("fifo_v1", "fifo-v1", "@wayland_protocols//:staging/fifo/fifo-v1.xml"),
+    ("commit_timing_v1", "commit-timing-v1", "@wayland_protocols//:staging/commit-timing/commit-timing-v1.xml"),
+    ("linux_dmabuf_unstable_v1", "linux-dmabuf-unstable-v1", "@wayland_protocols//:unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml"),
+    ("presentation_time", "presentation-time", "@wayland_protocols//:stable/presentation-time/presentation-time.xml"),
+    ("tearing_control_v1", "tearing-control-v1", "@wayland_protocols//:staging/tearing-control/tearing-control-v1.xml"),
+    ("linux_drm_syncobj_v1", "linux-drm-syncobj-v1", "@wayland_protocols//:staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml"),
+    ("color_management_v1", "color-management-v1", "@wayland_protocols//:staging/color-management/color-management-v1.xml"),
+]
+
+[
+    genrule(
+        name = "gen_wl_" + key + "_hdr",
+        srcs = [xml],
+        outs = ["src/vulkan/wsi/" + stem + "-client-protocol.h"],
+        cmd = "$(execpath @wayland//:wayland_scanner) client-header $< $@",
+        tools = ["@wayland//:wayland_scanner"],
+    )
+    for key, stem, xml in _WL_WSI_PROTOCOLS
+]
+
+[
+    genrule(
+        name = "gen_wl_" + key + "_src",
+        srcs = [xml],
+        outs = ["src/vulkan/wsi/" + stem + "-protocol.c"],
+        cmd = "$(execpath @wayland//:wayland_scanner) private-code $< $@",
+        tools = ["@wayland//:wayland_scanner"],
+    )
+    for key, stem, xml in _WL_WSI_PROTOCOLS
+]
+
+cc_library(
+    name = "wayland_wsi_protocols",
+    srcs = [":gen_wl_" + key + "_src" for key, _, _ in _WL_WSI_PROTOCOLS],
+    hdrs = [":gen_wl_" + key + "_hdr" for key, _, _ in _WL_WSI_PROTOCOLS],
+    copts = [
+        "-Wno-unused-variable",
+        "-Wno-unused-parameter",
+    ],
+    features = [
+        "-layering_check",
+        "-parse_headers",
+    ],
+    includes = ["src/vulkan/wsi"],
+    linkstatic = True,
+)
+
+cc_library(
+    name = "loader_wayland_helper",
+    srcs = [
+        "src/loader/loader_wayland_helper.c",
+    ],
+    hdrs = [
+        "src/loader/loader_wayland_helper.h",
+    ],
+    copts = [
+        "-Wno-string-conversion",
+        "-Wno-unused-variable",
+        "-Wno-return-type",
+        "-Wno-sometimes-uninitialized",
+    ],
+    defines = [
+        "HAVE_PTHREAD",
+        "HAVE_STRUCT_TIMESPEC",
+        "_GNU_SOURCE",
+    ],
+    features = [
+        "-layering_check",
+        "-parse_headers",
+    ],
+    includes = ["src/loader"],
+    linkstatic = True,
+    deps = [
+        ":include_directory_include",
+        ":include_directory_src",
+        ":include_directory_src_loader",
+        ":mesa_util",
+        ":mesa_util_c11",
+        ":wayland_wsi_protocols",
+    ],
+)
+
+cc_library(
+    name = "vulkan_wsi_wayland",
+    srcs = [
+        "src/compiler/spirv/spirv_info.h",
+        "src/vulkan/runtime/vk_cmd_enqueue_entrypoints.h",
+        "src/vulkan/runtime/vk_cmd_queue.h",
+        "src/vulkan/runtime/vk_common_entrypoints.h",
+        "src/vulkan/runtime/vk_physical_device_features.h",
+        "src/vulkan/runtime/vk_physical_device_properties.h",
+        "src/vulkan/util/vk_dispatch_table.h",
+        "src/vulkan/util/vk_enum_defines.h",
+        "src/vulkan/util/vk_enum_to_str.h",
+        "src/vulkan/util/vk_extensions.h",
+        "src/vulkan/util/vk_struct_type_cast.h",
+        "src/vulkan/wsi/wsi_common.c",
+        "src/vulkan/wsi/wsi_common_display.c",
+        "src/vulkan/wsi/wsi_common_drm.c",
+        "src/vulkan/wsi/wsi_common_headless.c",
+        "src/vulkan/wsi/wsi_common_wayland.c",
+        ":gen_shader_stats_h",
+        ":gen_u_format_gen_h",
+        ":gen_wsi_entrypoints",
+    ],
+    copts = [
+        "-Wno-string-conversion",
+        "-Wno-unused-variable",
+        "-Wno-return-type",
+        "-Wno-sometimes-uninitialized",
+    ],
+    defines = [
+        "ALLOW_KCMP",
+        "AMD_LLVM_AVAILABLE=1",
+        "DRAW_LLVM_AVAILABLE=1",
+        "ENABLE_SHADER_CACHE",
+        "ETIME=ETIMEDOUT",
+        "GALLIVM_USE_ORCJIT=0",
+        "GLAPI_EXPORT_PROTO_ENTRY_POINTS=1",
+        "HAS_SCHED_GETAFFINITY",
+        "HAS_SCHED_H",
+        "HAVE_COMPRESSION",
+        "HAVE_DLADDR",
+        "HAVE_DLFCN_H",
+        "HAVE_DL_ITERATE_PHDR",
+        "HAVE_DRI2",
+        "HAVE_ENDIAN_H",
+        "HAVE_FMEMOPEN",
+        "HAVE_FUNC_ATTRIBUTE_ALIAS",
+        "HAVE_FUNC_ATTRIBUTE_CONST",
+        "HAVE_FUNC_ATTRIBUTE_FLATTEN",
+        "HAVE_FUNC_ATTRIBUTE_MALLOC",
+        "HAVE_FUNC_ATTRIBUTE_PACKED",
+        "HAVE_FUNC_ATTRIBUTE_PURE",
+        "HAVE_FUNC_ATTRIBUTE_UNUSED",
+        "HAVE_FUNC_ATTRIBUTE_WARN_UNUSED_RESULT",
+        "HAVE_FUNC_ATTRIBUTE_WEAK",
+        "HAVE_GETRANDOM",
+        "HAVE_GFX_COMPUTE",
+        "HAVE_LIBDRM",
+        "HAVE_MEMFD_CREATE",
+        "HAVE_MKOSTEMP",
+        "HAVE_OPENGL=1",
+        "HAVE_OPENGL_ES_1=1",
+        "HAVE_OPENGL_ES_2=1",
+        "HAVE_POSIX_MEMALIGN",
+        "HAVE_PTHREAD",
+        "HAVE_PTHREAD_SETAFFINITY",
+        "HAVE_REALLOCARRAY",
+        "HAVE_RENDERDOC_INTEGRATION=1",
+        "HAVE_SECURE_GETENV",
+        "HAVE_STRTOF",
+        "HAVE_STRTOK_R",
+        "HAVE_STRUCT_TIMESPEC",
+        "HAVE_SYSCONF",
+        "HAVE_UINT128",
+        "HAVE_XLOCALE_H",
+        "HAVE_ZLIB",
+        "HAVE___BUILTIN_ADD_OVERFLOW",
+        "HAVE___BUILTIN_BSWAP32",
+        "HAVE___BUILTIN_BSWAP64",
+        "HAVE___BUILTIN_CLZ",
+        "HAVE___BUILTIN_CLZLL",
+        "HAVE___BUILTIN_CTZ",
+        "HAVE___BUILTIN_EXPECT",
+        "HAVE___BUILTIN_FFS",
+        "HAVE___BUILTIN_FFSLL",
+        "HAVE___BUILTIN_POPCOUNT",
+        "HAVE___BUILTIN_POPCOUNTLL",
+        "HAVE___BUILTIN_TYPES_COMPATIBLE_P",
+        "HAVE___BUILTIN_UNREACHABLE",
+        "LLVM_IS_SHARED=1",
+        "MAJOR_IN_SYSMACROS",
+        "MESA_DEBUG=0",
+        "MESA_LLVM_VERSION_STRING=\\\"15.0.0\\\"",
+        "MESA_SYSTEM_HAS_KMS_DRM=1",
+        "PACKAGE_VERSION=\\\"26.3.0-devel\\\"",
+        "THREAD_SANITIZER=0",
+        "USE_GCC_ATOMIC_BUILTINS",
+        "USE_LIBGLVND=0",
+        "VIDEO_CODEC_AV1DEC=1",
+        "VIDEO_CODEC_AV1ENC=1",
+        "VIDEO_CODEC_H264DEC=0",
+        "VIDEO_CODEC_H264ENC=0",
+        "VIDEO_CODEC_H265DEC=0",
+        "VIDEO_CODEC_H265ENC=0",
+        "VIDEO_CODEC_JPEGDEC=1",
+        "VIDEO_CODEC_MPEG12DEC=1",
+        "VIDEO_CODEC_VC1DEC=0",
+        "VIDEO_CODEC_VP9DEC=1",
+        "VK_USE_PLATFORM_DISPLAY_KHR",
+        "VK_USE_PLATFORM_WAYLAND_KHR",
+        "XXH_FORCE_ALIGN_CHECK=0",
+        "XXH_FORCE_MEMORY_ACCESS=0",
+        "_GNU_SOURCE",
+        "__STDC_CONSTANT_MACROS",
+        "__STDC_FORMAT_MACROS",
+        "__STDC_LIMIT_MACROS",
+    ] + select({
+        "@platforms//cpu:arm64": [],
+        "@platforms//cpu:x86_64": ["USE_SSE41"],
+    }),
+    features = [
+        "-layering_check",
+        "-parse_headers",
+    ],
+    linkstatic = True,
+    deps = [
+        ":blake3",
+        ":include_directory_include",
+        ":include_directory_src",
+        ":include_directory_src_vulkan_runtime",
+        ":include_directory_src_vulkan_runtime_bvh",
+        ":include_directory_src_vulkan_util",
+        ":include_directory_src_vulkan_wsi",
+        ":loader_wayland_helper",
+        ":mesa_util",
+        ":mesa_util_c11",
+        ":wayland_wsi_protocols",
+        ":xmlconfig",
+        "@libdrm",
+        "@zlib",
+    ],
+    alwayslink = True,
+)
+
+MESA_LINUX_VK_COPTS = [
+    c
+    for c in MESA_DEFAULT_COPTS
+    if c not in (
+        "-DANDROID",
+        "-DEND2END_TESTS",
+        "-DGFXSTREAM_ENABLE_GUEST_GOLDFISH",
+        "-DVK_USE_PLATFORM_ANDROID_KHR",
+    )
+] + [
+    "-DLINUX_GUEST_BUILD",
+    "-DGFXSTREAM_VK_WAYLAND",
+    "-DVK_USE_PLATFORM_WAYLAND_KHR",
+    "-D_FILE_OFFSET_BITS=64",
+    "-Wno-unused-variable",
+    "-fvisibility=hidden",
+    "-fstrict-aliasing",
+]
+
+cc_library(
+    name = "mesa_gfxstream_guest_vulkan_linux_impl",
+    srcs = [
+        "src/gfxstream/guest/vulkan/gfxstream_vk_cmd.cpp",
+        "src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp",
+        "src/gfxstream/guest/vulkan/gfxstream_vk_wsi.cpp",
+        "src/gfxstream/guest/vulkan/stubs/GfxStreamRenderControl.cpp",
+        "src/gfxstream/guest/vulkan/stubs/GfxStreamRenderControl.h",
+        "src/gfxstream/guest/vulkan_enc/CommandBufferStagingStream.cpp",
+        "src/gfxstream/guest/vulkan_enc/CommandBufferStagingStream.h",
+        "src/gfxstream/guest/vulkan_enc/DescriptorSetVirtualization.cpp",
+        "src/gfxstream/guest/vulkan_enc/DescriptorSetVirtualization.h",
+        "src/gfxstream/guest/vulkan_enc/GfxStreamVulkanConnection.cpp",
+        "src/gfxstream/guest/vulkan_enc/GfxStreamVulkanConnection.h",
+        "src/gfxstream/guest/vulkan_enc/HostVisibleMemoryVirtualization.cpp",
+        "src/gfxstream/guest/vulkan_enc/HostVisibleMemoryVirtualization.h",
+        "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp",
+        "src/gfxstream/guest/vulkan_enc/ResourceTracker.h",
+        "src/gfxstream/guest/vulkan_enc/Resources.cpp",
+        "src/gfxstream/guest/vulkan_enc/Resources.h",
+        "src/gfxstream/guest/vulkan_enc/Validation.cpp",
+        "src/gfxstream/guest/vulkan_enc/Validation.h",
+        "src/gfxstream/guest/vulkan_enc/VkEncoder.h.inl",
+        "src/gfxstream/guest/vulkan_enc/VulkanHandles.h",
+        "src/gfxstream/guest/vulkan_enc/VulkanStreamGuest.cpp",
+        "src/gfxstream/guest/vulkan_enc/VulkanStreamGuest.h",
+        "src/gfxstream/guest/vulkan_enc/gfxstream_vk_entrypoints.c",
+        "src/gfxstream/guest/vulkan_enc/gfxstream_vk_entrypoints.h",
+        "src/gfxstream/guest/vulkan_enc/gfxstream_vk_private.cpp",
+        "src/gfxstream/guest/vulkan_enc/gfxstream_vk_private.h",
+        "src/gfxstream/guest/vulkan_enc/goldfish_vk_private_defs.h",
+        "src/gfxstream/guest/vulkan_enc/vk_format_info.h",
+        "src/gfxstream/guest/vulkan_enc/vk_platform_compat.h",
+        ":gen_vulkan_gfxstream_header",
+        ":gfxstream_guest_vk_autogen_headers",
+        ":gfxstream_guest_vk_autogen_impl",
+    ],
+    hdrs = [
+        "src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl",
+        "src/gfxstream/guest/vulkan_enc/vkQueueFlushCommandsGOOGLE_encode_impl.cpp.inl",
+    ],
+    copts = MESA_LINUX_VK_COPTS,
+    defines = [
+        "VK_NO_PROTOTYPES",
+        "VK_GFXSTREAM_STRUCTURE_TYPE_EXT",
+        "VK_USE_PLATFORM_WAYLAND_KHR",
+    ],
+    includes = [
+        "src/gfxstream/guest/vulkan",
+        "src/gfxstream/guest/vulkan/stubs",
+        "src/gfxstream/guest/vulkan_enc",
+    ],
+    linkstatic = True,
+    deps = [
+        ":mesa_gfxstream_connection_manager",
+        ":mesa_gfxstream_guest_aemu",
+        ":mesa_util",
+        ":vulkan_instance",
+        ":vulkan_lite_runtime",
+        ":vulkan_util",
+        ":vulkan_wsi_wayland",
+    ],
+)
+
+cc_shared_library(
+    name = "mesa_gfxstream_guest_vulkan_linux",
+    additional_linker_inputs = ["src/vulkan/vulkan.sym"],
+    shared_lib_name = "libvulkan_gfxstream.so",
+    user_link_flags = [
+        "-Wl,--version-script=$(execpath src/vulkan/vulkan.sym)",
+        "-Wl,-soname,libvulkan_gfxstream.so",
+        "-Wl,-Bsymbolic",
+        "-Wl,--gc-sections",
+        "-lwayland-client",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":mesa_gfxstream_guest_vulkan_linux_impl",
+    ],
+)

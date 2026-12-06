@@ -77,6 +77,13 @@ linux_guest_opt_artifact(
     src = "//guest/graphics/gles:asl-gles",
 )
 
+# 4. Linux ARM64 guest Vulkan ICD (`libasl-vulkan.so`, Mesa gfxstream + Wayland WSI)
+linux_guest_cxx_so(
+    name = "asl_vulkan_so",
+    out = "libasl-vulkan.so",
+    src = "@mesa//:mesa_gfxstream_guest_vulkan_linux",
+)
+
 # 4. Complete sys/display Android assets tree (mnt/{display,graphics})
 graphics_assets_bundle(
     name = "assets_tree",
@@ -84,18 +91,22 @@ graphics_assets_bundle(
     licenses = {
         "//:LICENSE": "ASL-GPL-3.0.txt",
         "@gfxstream//:LICENSE": "gfxstream-LICENSE.txt",
+        "@mesa//:docs/license.rst": "mesa-LICENSE.txt",
         "@mobileglues_src//:LICENSE": "mobileglues-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE": "SPIRV-Cross-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/3rdparty/glslang/LICENSE.txt": "glslang-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/3rdparty/xxhash/LICENSE": "xxhash-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/include/ska/LICENSE": "flat-hash-map-LICENSE.txt",
         "@winsys_guest_sysroot//:cxx_license": "llvm-libcxx-LICENSE.txt",
+        "@winsys_guest_sysroot//:libffi_license": "libffi-LICENSE.txt",
+        "@winsys_guest_sysroot//:wayland_license": "wayland-LICENSE.txt",
     },
     mobileglues = ":mobileglues_so",
     private_libs = {
         ":asl_egl_so": "libasl-egl.so",
         ":asl_gbm_so": "libasl-gbm.so",
         ":asl_gles_so": "libasl-gles.so",
+        ":asl_vulkan_so": "libasl-vulkan.so",
         ":egl_emulation_so": "libEGL_emulation.so",
         ":glesv1_cm_emulation_so": "libGLESv1_CM_emulation.so",
         ":glesv1_enc_so": "libGLESv1_enc.so",

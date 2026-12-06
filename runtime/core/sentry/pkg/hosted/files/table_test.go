@@ -601,3 +601,40 @@ func TestPressureReductionImmediatelyFlushesSmallRetirement(t *testing.T) {
 		t.Fatal("pressure flush was not acknowledged")
 	}
 }
+
+type noIdleCacheFile struct {
+	fsutil.MmapCachedFile
+}
+
+func (*noIdleCacheFile) NoIdleCache() bool { return true }
+
+func TestNoIdleCacheRetiresImmediatelyOnUnmap(t *testing.T) {
+	f := fixture{t: t, root: t.TempDir()}
+	table := f.table(64)
+	file, _ := f.file("dmabuf")
+	source := &noIdleCacheFile{}
+	source.SetFD(int(file.Fd()))
+
+	update, err := table.Prepare(source, int(file.Fd()), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.confirm(table, update)
+	table.FinishMapping(4096, 4096, uint64(file.Fd()), false, true)
+
+	table.Unmap(4096, 4096)
+	if table.idle.Len() != 0 {
+		t.Fatalf("NoIdleCache file entered idle LRU (len=%d)", table.idle.Len())
+	}
+	if len(table.retired) != 1 || !table.NeedsReclaim() {
+		t.Fatalf("NoIdleCache file did not retire immediately (retired=%d, needsReclaim=%v)", len(table.retired), table.NeedsReclaim())
+	}
+	reclaim, err := table.Reclaim(false)
+	if err != nil || reclaim == nil || len(reclaim.Retired) != 1 {
+		t.Fatalf("Reclaim(false) = %+v, %v; want 1 retired", reclaim, err)
+	}
+	f.confirm(table, reclaim)
+	if table.NeedsReclaim() {
+		t.Fatal("reclaim state not cleared after Confirm")
+	}
+}

@@ -245,6 +245,38 @@ func (c *kumquatConn) resourceCreate3D(args resourceCreate3DArgs) (resID uint32,
 	return u32At(resp, 8), fds[0], nil
 }
 
+type resourceCreateBlobArgs struct {
+	ctxID     uint32
+	blobMem   uint32
+	blobFlags uint32
+	blobID    uint64
+	size      uint64
+}
+
+func (c *kumquatConn) resourceCreateBlob(args resourceCreateBlobArgs) (resID uint32, fd int, handleType uint32, err error) {
+	var req [40]byte
+	put32(req[:], 0, kumquatCmdResourceCreateBlob)
+	put32(req[:], 8, args.ctxID)
+	put32(req[:], 12, args.blobMem)
+	put32(req[:], 16, args.blobFlags)
+	put64(req[:], 24, args.blobID)
+	put64(req[:], 32, args.size)
+	if err := c.send(req[:]); err != nil {
+		return 0, -1, 0, err
+	}
+	resp, fds, err := c.recv()
+	if err != nil {
+		closeFDs(fds)
+		return 0, -1, 0, err
+	}
+	if len(resp) < 52 || u32At(resp, 0) != kumquatRespResourceCreate || len(fds) < 1 {
+		closeFDs(fds)
+		return 0, -1, 0, linuxerr.EIO
+	}
+	closeFDs(fds[1:])
+	return u32At(resp, 8), fds[0], u32At(resp, 12), nil
+}
+
 type transfer3DArgs struct {
 	x, y, z, w, h, d uint32
 	offset           uint64

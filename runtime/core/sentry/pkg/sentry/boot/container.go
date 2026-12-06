@@ -5,7 +5,9 @@ package boot
 import (
 	"fmt"
 	"os"
+	"strings"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -225,7 +227,8 @@ func (r *Runtime) Start() (int32, error) {
 		return 0, err
 	}
 	process := r.Spec.Process
-	environment, err := user.MaybeAddExecUserHome(ctx, r.rootMount, r.TaskCreds.RealKUID, process.Env)
+	environment := r.applyVulkanEnv(process.Env)
+	environment, err = user.MaybeAddExecUserHome(ctx, r.rootMount, r.TaskCreds.RealKUID, environment)
 	if err != nil {
 		return 0, fmt.Errorf("boot: init 的 HOME: %w", err)
 	}
@@ -462,6 +465,7 @@ func (r *Runtime) ExecStartFor(cid string, process *specs.Process, stdio [3]int)
 	if environment == nil {
 		environment = initial.Env
 	}
+	environment = r.applyVulkanEnv(environment)
 	if environment, err = user.MaybeAddExecUserHome(ctx, view.rootMount, credentials.RealKUID, environment); err != nil {
 		return nil, fmt.Errorf("boot: exec 的 HOME: %w", err)
 	}
@@ -546,6 +550,35 @@ func (r *Runtime) Pause() error {
 	r.Kernel.Pause()
 	r.paused = true
 	return nil
+}
+
+const guestVulkanDriverFilesEnv = "VK_DRIVER_FILES=/mnt/asl/graphics/share/vulkan/icd.d/asl_icd.aarch64.json"
+
+func (r *Runtime) hasVulkanCapset() bool {
+	if !r.virtgpuEnabled {
+		return false
+	}
+	r.vulkanProbeOnce.Do(func() {
+		r.vulkanEnabled = virtgpu.HasVulkanCapset(r.virtgpuSocket)
+	})
+	return r.vulkanEnabled
+}
+
+// applyVulkanEnv injects VK_DRIVER_FILES for container init and docker exec
+// only when the host Kumquat server advertises real hardware Vulkan support.
+func (r *Runtime) applyVulkanEnv(env []string) []string {
+	if !r.hasVulkanCapset() {
+		return env
+	}
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "VK_DRIVER_FILES=") {
+			return env
+		}
+	}
+	out := make([]string, len(env)+1)
+	copy(out, env)
+	out[len(env)] = guestVulkanDriverFilesEnv
+	return out
 }
 
 func (r *Runtime) Resume() error {

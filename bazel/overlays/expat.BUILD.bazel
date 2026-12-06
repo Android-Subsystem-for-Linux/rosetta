@@ -1,0 +1,35 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["COPYING"])
+
+cc_library(
+    name = "expat",
+    srcs = [
+        "lib/xmlparse.c",
+        "lib/xmlrole.c",
+        "lib/xmltok.c",
+    ],
+    hdrs = [
+        "lib/expat.h",
+        "lib/expat_external.h",
+    ],
+    copts = [
+        "-DXML_STATIC",
+        "-DHAVE_MEMMOVE",
+        "-DXML_DEV_URANDOM",
+        "-DXML_GE=1",
+        "-DXML_DTD",
+        "-DXML_NS",
+        "-DBYTEORDER=1234",
+        "-Wno-unused-function",
+        "-Wno-unused-parameter",
+    ],
+    includes = ["lib"],
+    textual_hdrs = glob([
+        "lib/*.h",
+        "lib/*_impl.c",
+        "lib/*_ns.c",
+    ]),
+)

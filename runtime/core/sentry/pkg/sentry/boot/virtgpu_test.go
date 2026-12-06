@@ -30,26 +30,27 @@ import (
 )
 
 const (
-	testIocVersion          = 0xc0406400
-	testIocGemClose         = 0x40086409
-	testIocGetCap           = 0xc010640c
-	testIocPrimeHandleToFD  = 0xc00c642d
-	testIocPrimeFDToHandle  = 0xc00c642e
-	testIocVirtgpuMap       = 0xc0106441
-	testIocVirtgpuExecbuf   = 0xc0406442
-	testIocVirtgpuGetParam  = 0xc0106443
-	testIocVirtgpuResCreate = 0xc0386444
-	testIocVirtgpuResInfo   = 0xc0106445
-	testIocVirtgpuXferFrom  = 0x402c6446
-	testIocVirtgpuXferTo    = 0x402c6447
-	testIocVirtgpuWait      = 0xc0086448
-	testIocVirtgpuGetCaps   = 0xc0186449
-	testIocVirtgpuCtxInit   = 0xc010644b
-	testIocDmabufSync       = 0x40086200
-	testIocDmabufExportSync = 0xc0086202
-	testIocDmabufImportSync = 0x40086203
-	testIocSyncMerge        = 0xc0303e03
-	testIocSyncFileInfo     = 0xc0383e04
+	testIocVersion              = 0xc0406400
+	testIocGemClose             = 0x40086409
+	testIocGetCap               = 0xc010640c
+	testIocPrimeHandleToFD      = 0xc00c642d
+	testIocPrimeFDToHandle      = 0xc00c642e
+	testIocVirtgpuMap           = 0xc0106441
+	testIocVirtgpuExecbuf       = 0xc0406442
+	testIocVirtgpuGetParam      = 0xc0106443
+	testIocVirtgpuResCreate     = 0xc0386444
+	testIocVirtgpuResInfo       = 0xc0106445
+	testIocVirtgpuXferFrom      = 0x402c6446
+	testIocVirtgpuXferTo        = 0x402c6447
+	testIocVirtgpuWait          = 0xc0086448
+	testIocVirtgpuGetCaps       = 0xc0186449
+	testIocVirtgpuResCreateBlob = 0xc030644a
+	testIocVirtgpuCtxInit       = 0xc010644b
+	testIocDmabufSync           = 0x40086200
+	testIocDmabufExportSync     = 0xc0086202
+	testIocDmabufImportSync     = 0x40086203
+	testIocSyncMerge            = 0xc0303e03
+	testIocSyncFileInfo         = 0xc0383e04
 )
 
 // testAddr returns a non-zero offset into a usermem.BytesIO buffer.
@@ -60,6 +61,7 @@ type mockKumquatServer struct {
 	listenFD int
 
 	mu             sync.Mutex
+	enableVulkan   bool
 	nextID         uint32
 	memfds         map[uint32]int
 	pendingFences  []int
@@ -71,6 +73,10 @@ type mockKumquatServer struct {
 }
 
 func startMockKumquatServer(t *testing.T) *mockKumquatServer {
+	return startMockKumquatServerWithVulkan(t, false)
+}
+
+func startMockKumquatServerWithVulkan(t *testing.T, enableVulkan bool) *mockKumquatServer {
 	t.Helper()
 	sockPath := filepath.Join(t.TempDir(), "gpu")
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
@@ -86,12 +92,13 @@ func startMockKumquatServer(t *testing.T) *mockKumquatServer {
 		t.Fatalf("listen: %v", err)
 	}
 	s := &mockKumquatServer{
-		sockPath:   sockPath,
-		listenFD:   fd,
-		nextID:     0x4000_0000,
-		memfds:     make(map[uint32]int),
-		xferDone:   make(chan struct{}, 8),
-		attachDone: make(chan uint32, 8),
+		sockPath:     sockPath,
+		listenFD:     fd,
+		enableVulkan: enableVulkan,
+		nextID:       0x4000_0000,
+		memfds:       make(map[uint32]int),
+		xferDone:     make(chan struct{}, 8),
+		attachDone:   make(chan uint32, 8),
 	}
 	s.wg.Add(1)
 	go s.acceptLoop()
@@ -153,21 +160,57 @@ func (s *mockKumquatServer) serveConn(fd int) {
 		case 0x101: // GET_NUM_CAPSETS
 			var resp [8]byte
 			binary.LittleEndian.PutUint32(resp[0:4], 0x3002)
-			binary.LittleEndian.PutUint32(resp[4:8], 1)
+			num := uint32(1)
+			if s.enableVulkan {
+				num = 2
+			}
+			binary.LittleEndian.PutUint32(resp[4:8], num)
 			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
 		case 0x102: // GET_CAPSET_INFO
+			idx := binary.LittleEndian.Uint32(buf[4:8])
+			capID := uint32(8) // CAPSET_GFXSTREAM_GLES
+			if s.enableVulkan && idx == 1 {
+				capID = 3 // CAPSET_GFXSTREAM_VULKAN
+			}
 			var resp [24]byte
 			binary.LittleEndian.PutUint32(resp[0:4], 0x3003)
-			binary.LittleEndian.PutUint32(resp[8:12], 8) // CAPSET_GFXSTREAM_GLES
+			binary.LittleEndian.PutUint32(resp[8:12], capID)
 			binary.LittleEndian.PutUint32(resp[12:16], 0)
 			binary.LittleEndian.PutUint32(resp[16:20], 16)
 			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
 		case 0x103: // GET_CAPSET
+			capID := binary.LittleEndian.Uint32(buf[8:12])
 			var resp [24]byte
 			binary.LittleEndian.PutUint32(resp[0:4], 0x3004)
 			binary.LittleEndian.PutUint32(resp[4:8], 16)
-			binary.LittleEndian.PutUint32(resp[8:12], 0x12345678)
+			if capID == 3 {
+				binary.LittleEndian.PutUint32(resp[8:12], 0x87654321)
+			} else {
+				binary.LittleEndian.PutUint32(resp[8:12], 0x12345678)
+			}
 			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+		case 0x104: // RESOURCE_CREATE_BLOB
+			size := binary.LittleEndian.Uint64(buf[32:40])
+			blobID := binary.LittleEndian.Uint64(buf[24:32])
+			mfd, err := unix.MemfdCreate("mock-kumquat-blob", unix.MFD_CLOEXEC)
+			if err != nil {
+				return
+			}
+			_ = unix.Ftruncate(mfd, int64(size))
+			s.mu.Lock()
+			resID := s.nextID
+			s.nextID++
+			s.memfds[resID] = mfd
+			s.mu.Unlock()
+			handleType := uint32(0x4) // MAGMA_GPU_HANDLE_TYPE_MEM_SHM (ring blob)
+			if blobID != 0 {
+				handleType = 0x2 // MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF
+			}
+			var resp [52]byte
+			binary.LittleEndian.PutUint32(resp[0:4], 0x3006)
+			binary.LittleEndian.PutUint32(resp[8:12], resID)
+			binary.LittleEndian.PutUint32(resp[12:16], handleType)
+			_ = unix.Sendmsg(fd, resp[:], unix.UnixRights(mfd), nil, 0)
 		case 0x200: // CTX_CREATE
 			s.mu.Lock()
 			id := s.nextID
@@ -339,14 +382,17 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 		t.Fatalf("DRM_CAP_PRIME = %d, want 3", val)
 	}
 
-	// VIRTGPU_GETPARAM(SUPPORTED_CAPSET_IDs) -> includes bit 3 and bit 8.
+	// VIRTGPU_GETPARAM(SUPPORTED_CAPSET_IDs) -> faithful to host (only bit 8 when GLES-only).
 	clear(buf[argOff : argOff+64])
 	binary.LittleEndian.PutUint64(buf[argOff:argOff+8], 7)
 	binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], uint64(testAddr(512)))
 	invokeIoctl(t, task, drm1, mem, testIocVirtgpuGetParam, testAddr(argOff))
 	capMask := binary.LittleEndian.Uint64(buf[512:520])
-	if capMask&(1<<3) == 0 || capMask&(1<<8) == 0 {
-		t.Fatalf("SUPPORTED_CAPSET_IDs = %#x, want bits 3 and 8", capMask)
+	if capMask != (1 << 8) {
+		t.Fatalf("SUPPORTED_CAPSET_IDs = %#x, want %#x (no Vulkan capset on GLES-only host)", capMask, uint64(1<<8))
+	}
+	if env := r.applyVulkanEnv([]string{"FOO=1"}); len(env) != 1 || env[0] != "FOO=1" {
+		t.Fatalf("GLES-only host unexpectedly injected VK_DRIVER_FILES: %v", env)
 	}
 
 	// VIRTGPU_GET_CAPS(capset=8).
@@ -615,4 +661,133 @@ func readGuestTextFile(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds
 		return "", err
 	}
 	return string(out[:n]), nil
+}
+
+func TestVirtGPUResourceCreateBlobAndVulkanEnv(t *testing.T) {
+	srv := startMockKumquatServerWithVulkan(t, true)
+	rootfs := t.TempDir()
+	spec := &specs.Spec{
+		Version: "1.0.2",
+		Root:    &specs.Root{Path: rootfs},
+		Process: &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
+		Annotations: map[string]string{
+			"dev.rosetta.virtgpu.socket": srv.sockPath,
+		},
+		Mounts: []specs.Mount{
+			{Destination: "/dev", Type: "tmpfs"},
+		},
+	}
+	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), Sources{
+		Root: []decorfs.MountOptions{{Source: rootfs}},
+	})
+	if err != nil {
+		t.Fatalf("boot.New: %v", err)
+	}
+	defer r.Close()
+	if err := r.Stage("virtgpu-vk-probe", bootProbeStdio(t)); err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+
+	env := r.applyVulkanEnv([]string{"A=1"})
+	if len(env) != 2 || env[1] != guestVulkanDriverFilesEnv {
+		t.Fatalf("applyVulkanEnv = %v, want %q appended", env, guestVulkanDriverFilesEnv)
+	}
+	override := r.applyVulkanEnv([]string{"VK_DRIVER_FILES=/custom.json"})
+	if len(override) != 1 || override[0] != "VK_DRIVER_FILES=/custom.json" {
+		t.Fatalf("applyVulkanEnv clobbered explicit override: %v", override)
+	}
+
+	ctx := r.Kernel.SupervisorContext()
+	vfsObj := r.Kernel.VFS()
+	root := r.rootMount.Root(ctx)
+	defer root.DecRef(ctx)
+	task := newVirtgpuTestTask(t, r, ctx, root)
+
+	drm, err := vfsObj.OpenAt(task, r.TaskCreds, &vfs.PathOperation{
+		Root: root, Start: root, Path: fspath.Parse("/dev/dri/renderD128"),
+	}, &vfs.OpenOptions{Flags: linux.O_RDWR})
+	if err != nil {
+		t.Fatalf("open renderD128: %v", err)
+	}
+	defer drm.DecRef(task)
+
+	buf := make([]byte, 4096)
+	mem := &usermem.BytesIO{Bytes: buf}
+	const argOff = 64
+
+	// SUPPORTED_CAPSET_IDs includes both bit 3 (Vulkan) and bit 8 (GLES).
+	binary.LittleEndian.PutUint64(buf[argOff:argOff+8], 7)
+	binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], uint64(testAddr(512)))
+	invokeIoctl(t, task, drm, mem, testIocVirtgpuGetParam, testAddr(argOff))
+	if got := binary.LittleEndian.Uint64(buf[512:520]); got != ((1 << 3) | (1 << 8)) {
+		t.Fatalf("SUPPORTED_CAPSET_IDs = %#x, want %#x", got, uint64((1<<3)|(1<<8)))
+	}
+
+	// CONTEXT_INIT(capset=3).
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint64(buf[700:708], 1)
+	binary.LittleEndian.PutUint64(buf[708:716], 3)
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], 1)
+	binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], uint64(testAddr(700)))
+	invokeIoctl(t, task, drm, mem, testIocVirtgpuCtxInit, testAddr(argOff))
+
+	// RESOURCE_CREATE_BLOB (blob_id=42 -> MEM_DMABUF) with embedded command.
+	clear(buf[argOff : argOff+64])
+	copy(buf[800:804], []byte{0xde, 0xad, 0xbe, 0xef})
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], 2)   // VIRTGPU_BLOB_MEM_HOST3D
+	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 3) // MAPPABLE | SHAREABLE
+	binary.LittleEndian.PutUint64(buf[argOff+16:argOff+24], 8192)
+	binary.LittleEndian.PutUint32(buf[argOff+28:argOff+32], 4) // cmd_size
+	binary.LittleEndian.PutUint64(buf[argOff+32:argOff+40], uint64(testAddr(800)))
+	binary.LittleEndian.PutUint64(buf[argOff+40:argOff+48], 42) // blob_id
+	invokeIoctl(t, task, drm, mem, testIocVirtgpuResCreateBlob, testAddr(argOff))
+	boHandle := binary.LittleEndian.Uint32(buf[argOff+8 : argOff+12])
+	resHandle := binary.LittleEndian.Uint32(buf[argOff+12 : argOff+16])
+	if boHandle == 0 || resHandle < 0x4000_0000 {
+		t.Fatalf("RESOURCE_CREATE_BLOB bo=%d res=%#x", boHandle, resHandle)
+	}
+	srv.mu.Lock()
+	gotCmd := append([]byte(nil), srv.lastSubmitCmd...)
+	srv.mu.Unlock()
+	if !bytes.Equal(gotCmd, []byte{0xde, 0xad, 0xbe, 0xef}) {
+		t.Fatalf("embedded blob cmd = %x, want deadbeef", gotCmd)
+	}
+
+	// Verify exported dmabufFD supports lseek(SEEK_END) and its memmap.File marks
+	// RequiresSharedMapping() and NoIdleCache().
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], boHandle)
+	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 0o2000000|0x2)
+	invokeIoctl(t, task, drm, mem, testIocPrimeHandleToFD, testAddr(argOff))
+	dmabufFDNum := int32(binary.LittleEndian.Uint32(buf[argOff+8 : argOff+12]))
+	dmabufFile := task.GetFile(dmabufFDNum)
+	if dmabufFile == nil {
+		t.Fatalf("exported dmabuf fd %d missing", dmabufFDNum)
+	}
+	defer dmabufFile.DecRef(task)
+
+	if sz, err := dmabufFile.Seek(task, 0, linux.SEEK_END); err != nil || sz != 8192 {
+		t.Fatalf("dmabuf Seek(SEEK_END) = %d, %v; want 8192, nil", sz, err)
+	}
+	if pos, err := dmabufFile.Seek(task, 0, linux.SEEK_SET); err != nil || pos != 0 {
+		t.Fatalf("dmabuf Seek(SEEK_SET) = %d, %v; want 0, nil", pos, err)
+	}
+
+	opts := memmap.MMapOpts{Length: 8192, MaxPerms: hostarch.ReadWrite}
+	if err := dmabufFile.ConfigureMMap(task, &opts); err != nil {
+		t.Fatalf("ConfigureMMap: %v", err)
+	}
+	defer opts.MappingIdentity.DecRef(task)
+	trans, err := opts.Mappable.Translate(task, memmap.MappableRange{Start: 0, End: 4096}, memmap.MappableRange{Start: 0, End: 8192}, hostarch.Read)
+	if err != nil || len(trans) != 1 {
+		t.Fatalf("Translate = %v, %v", trans, err)
+	}
+	reqShared, ok := trans[0].File.(interface{ RequiresSharedMapping() bool })
+	if !ok || !reqShared.RequiresSharedMapping() {
+		t.Fatal("dmabuf blob backing must report RequiresSharedMapping() == true")
+	}
+	noIdle, ok := trans[0].File.(interface{ NoIdleCache() bool })
+	if !ok || !noIdle.NoIdleCache() {
+		t.Fatal("dmabuf blob backing must report NoIdleCache() == true")
+	}
 }

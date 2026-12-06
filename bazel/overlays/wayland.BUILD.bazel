@@ -1,0 +1,34 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["COPYING"])
+
+genrule(
+    name = "gen_wayland_version_h",
+    srcs = ["src/wayland-version.h.in"],
+    outs = ["src/wayland-version.h"],
+    cmd = """sed \
+        -e 's/@WAYLAND_VERSION_MAJOR@/1/g' \
+        -e 's/@WAYLAND_VERSION_MINOR@/24/g' \
+        -e 's/@WAYLAND_VERSION_MICRO@/0/g' \
+        -e 's/@WAYLAND_VERSION@/1.24.0/g' \
+        $< > $@""",
+)
+
+cc_binary(
+    name = "wayland_scanner",
+    srcs = [
+        "src/scanner.c",
+        "src/wayland-private.h",
+        "src/wayland-util.c",
+        "src/wayland-util.h",
+        ":gen_wayland_version_h",
+    ],
+    copts = [
+        "-Wno-unused-parameter",
+        "-Wno-sign-compare",
+    ],
+    includes = ["src"],
+    deps = ["@expat"],
+)

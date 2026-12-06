@@ -14,6 +14,9 @@ data class DisplayState(
     val gpuVendor: String = "",
     val gpuRenderer: String = "",
     val gpuVersion: String = "",
+    val vulkanSupported: Boolean = false,
+    val vulkanDevice: String = "",
+    val vulkanVersion: String = "",
     val pointerLocked: Boolean = false,
     val imeActive: Boolean = false,
 ) : Parcelable

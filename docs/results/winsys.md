@@ -1,6 +1,24 @@
 # winsys 与纯 Wayland 图形真机性能
 
-**在真机 22101317C（Qualcomm Adreno 619，Android 14，debug APK，ARM64 多核，零手工环境变量覆盖）上，经宿主 `DisplayRole` 原生纯 Rust Wayland Server 直连测试 `glmark2`（`--swap-mode=immediate`，无 SurfaceView 节流）实测 341 FPS（GLES2）与 354 FPS（MobileGlues 桌面 GL 4.0）；在未修改 Ubuntu 24.04 嵌套 `labwc 0.7.1` 桌面（同时运行 `swaybg` + `waybar` + rootless `Xwayland :0`）内窗口化运行 `glmark2` 实测 112 FPS（GLES2）与 149 FPS（MobileGlues 桌面 GL 4.0），相对同容器软件 `llvmpipe`（~1 FPS）提升超百倍。**
+**在真机 22101317C（Qualcomm Adreno 619，Android 14，debug APK，ARM64 多核，零手工环境变量覆盖）上，宿主 `DisplayRole` 原生纯 Rust Wayland Server 已完整打通硬件 GLES 3.2、MobileGlues 桌面 GL 4.0 与硬件 Vulkan 1.1.128（零拷贝 `zwp_linux_dmabuf_v1` + Android AHB→EGLImage 互操作）：直连 `glmark2` 实测 337–341 FPS（GLES2）与 345–354 FPS（桌面 GL 4.0）；直连 `vkcube-wayland`（60 帧 MAILBOX）、未修改嵌套 `labwc 0.7.1` 下 `vkcube-wayland` 与 `glmark2-es2-wayland`（244 FPS）并发、非一致内存 GPU 拷贝、跨 API Vulkan→AHB→EGLImage→GLES 像素回读与无 `libwayland-client0` 最小容器回退均全部通过。**
+
+## 硬件 Vulkan 与跨 API 零拷贝实测（Adreno 619）
+
+| 设备、源码、产物 | 方法 |
+| --- | --- |
+| 22101317C（`sunstone`），Android 14 / API 34，Qualcomm Adreno 619（系统 Vulkan `1.1.128`、GLES 3.2）。`rosetta_debug.apk`（debuggable，`DisplayRole` 启用硬件 Vulkan 探测与 AHB→EGLImage 零拷贝），`gfxstream` `ea1439df`（仓外补丁）、`@mesa` `6e4a7708`（仓外补丁）、`MobileGlues` `rosetta`（`2.0.1`） | ARM64 多核容器（`--label dev.rosetta.display=true`，零手工 `-e` 参数），由引擎按 Kumquat `CAPSET_GFXSTREAM_VULKAN` 自动注入 `VK_DRIVER_FILES`。覆盖单应用直连、未修改 Ubuntu 24.04 `labwc 0.7.1` 嵌套并发、非一致 `HOST_VISIBLE \| HOST_CACHED` 同步（`DMA_BUF_IOCTL_SYNC`）+ 100 次压测与宿主 FD 计数、跨 API Vulkan→AHB→EGLImage→GLES 像素回读、最小容器 `$ORIGIN` 回退、GLES/MobileGlues 回归与无显示标签隔离；均为无附加 `SurfaceView` 的纯 GPU/协议路径实测。 |
+
+| 运行形态与项目 | 结果 | 实测指标 / 说明 |
+| --- | ---: | --- |
+| 宿主硬件 Vulkan 探测与互操作初始化 | **PASS** | `Adreno (TM) 619`（API `1.1.128`，63 扩展），`AndroidAHB` + `glInteropSupported: true` |
+| 独立查询 · `vulkaninfo --summary` | **PASS** | `Virtio-GPU GFXStream (Adreno (TM) 619)`，API `1.1.128`，`VK_KHR_wayland_surface` rev 6 |
+| 直连宿主 `wayland-0` · `vkcube-wayland --present_mode 1 --c 60` | **PASS** | 60 帧退出码 0，耗时 2.495 s，零拷贝 `zwp_linux_dmabuf_v1` + `open_color_buffer` |
+| 嵌套 `labwc 0.7.1` · 并发 `vkcube-wayland`（60 帧）+ `glmark2-es2-wayland` | **PASS** | 两者均退出码 0，`glmark2-es2` 实测 **244 FPS**（4.112 ms/帧，Score 243） |
+| 独立 Compute/Transfer · 非一致 `memType[1]` 64 KiB 拷贝 + 100× 压测 | **PASS** | `mismatches=0`，`DisplayRole` FD 数 `117 → 116`（零泄漏，零 SELinux `dmabuf` 拒绝） |
+| 跨 API 零拷贝像素验证（Vulkan→AHB→EGLImage→GLES `glReadPixels`） | **PASS** | `RGBA8` 与 `BGRA8` 均精确回读 `(255, 64, 16, 255)`，无 B/R 通道反转 |
+| 最小容器回退（移除系统 `libwayland-client.so*` 与 `libffi.so*`） | **PASS** | 经 `DT_RPATH` 自动装载 `/mnt/asl/graphics/lib/winsys/` 随包库，设备枚举正常 |
+| 回归 · 直连宿主 `wayland-0` `glmark2-es2-wayland` / `glmark2-wayland` | **PASS** | **337 FPS**（2.973 ms/帧） / **345 FPS**（2.904 ms/帧，MobileGlues GL 4.0） |
+| 隔离 · 无 `dev.rosetta.display=true` 标签容器 | **PASS** | 无 `/dev/dri/renderD128`，`VK_DRIVER_FILES` 与 `WAYLAND_DISPLAY` 均未设置 |
 
 ## 宿主 Wayland Server 与嵌套桌面实测（Adreno 619）
 

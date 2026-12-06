@@ -42,6 +42,7 @@ _git_repository(
     ],
     patches = [
         "@gfxstream//third_party/mesa:PATCH.0001_disable_vk_envvar_modification_for_testing.patch",
+        "//bazel/overlays:mesa_guest_vulkan.patch",
     ],
     remote = "https://android.googlesource.com/platform/external/mesa3d.git",
 )

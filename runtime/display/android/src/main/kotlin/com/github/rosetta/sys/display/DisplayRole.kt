@@ -208,6 +208,9 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                     gpuVendor = info.vendor,
                     gpuRenderer = info.renderer,
                     gpuVersion = info.version,
+                    vulkanSupported = info.vulkanSupported,
+                    vulkanDevice = info.vulkanDevice,
+                    vulkanVersion = info.vulkanVersion,
                 )
             }
         }

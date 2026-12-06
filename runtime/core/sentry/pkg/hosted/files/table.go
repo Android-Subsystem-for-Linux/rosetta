@@ -355,6 +355,12 @@ func (t *Table) makeIdle(r *resource) {
 		t.markRetired(r.id)
 		return
 	}
+	if noCache, ok := r.key.file.(interface{ NoIdleCache() bool }); ok && noCache.NoIdleCache() {
+		t.idle.Remove(r.id)
+		t.markRetired(r.id)
+		t.pressureReclaim = true
+		return
+	}
 	if t.idle.Contains(r.id) {
 		return
 	}

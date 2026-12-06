@@ -122,6 +122,20 @@ filegroup(
 )
 
 filegroup(
+    name = "wayland_license",
+    srcs = glob([
+        "sysroot/usr/share/doc/libwayland-client0/copyright",
+    ], allow_empty = True),
+)
+
+filegroup(
+    name = "libffi_license",
+    srcs = glob([
+        "sysroot/usr/share/doc/libffi8/copyright",
+    ], allow_empty = True),
+)
+
+filegroup(
     name = "all_files",
     srcs = glob(["**"], exclude = ["BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"]),
 )

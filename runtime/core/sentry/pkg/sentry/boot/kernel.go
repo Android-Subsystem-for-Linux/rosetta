@@ -90,41 +90,44 @@ func configureTotalMemory(spec *specs.Spec) error {
 }
 
 type Runtime struct {
-	ID             string
-	Kernel         *kernel.Kernel
-	Spec           *specs.Spec
-	RootCreds      *auth.Credentials
-	SetupCreds     *auth.Credentials
-	TaskCreds      *auth.Credentials
-	UserNS         *auth.UserNamespace
-	multiContainer bool
-	virtgpuEnabled bool
-	closed         atomic.Bool
-	closeMu        sync.Mutex
-	mu             sync.Mutex
-	staged         bool
-	restored       bool
-	started        bool
-	paused         bool
-	exited         bool
-	exitCode       int32
-	rootMount      *vfs.MountNamespace
-	pidNS          *kernel.PIDNamespace
-	utsNS          *kernel.UTSNamespace
-	ipcNS          *kernel.IPCNamespace
-	subs           map[string]*subcontainer // protected by mu
-	kernelIO       kernelIO
-	blockProfile   sync.Mutex
-	mutexProfile   sync.Mutex
-	fdTable        *kernel.FDTable
-	limits         *limits.LimitSet
-	sources        Sources
-	decorfs        *decorfs.FilesystemType
-	initTG         *kernel.ThreadGroup
-	initTTY        *kernel.TTY
-	gateway        *gateway.Gateway
-	links          map[string]hostLink               // protected by mu
-	redirects      map[redirectKey]*gateway.Redirect // protected by mu
+	ID              string
+	Kernel          *kernel.Kernel
+	Spec            *specs.Spec
+	RootCreds       *auth.Credentials
+	SetupCreds      *auth.Credentials
+	TaskCreds       *auth.Credentials
+	UserNS          *auth.UserNamespace
+	multiContainer  bool
+	virtgpuEnabled  bool
+	virtgpuSocket   string
+	vulkanProbeOnce sync.Once
+	vulkanEnabled   bool
+	closed          atomic.Bool
+	closeMu         sync.Mutex
+	mu              sync.Mutex
+	staged          bool
+	restored        bool
+	started         bool
+	paused          bool
+	exited          bool
+	exitCode        int32
+	rootMount       *vfs.MountNamespace
+	pidNS           *kernel.PIDNamespace
+	utsNS           *kernel.UTSNamespace
+	ipcNS           *kernel.IPCNamespace
+	subs            map[string]*subcontainer // protected by mu
+	kernelIO        kernelIO
+	blockProfile    sync.Mutex
+	mutexProfile    sync.Mutex
+	fdTable         *kernel.FDTable
+	limits          *limits.LimitSet
+	sources         Sources
+	decorfs         *decorfs.FilesystemType
+	initTG          *kernel.ThreadGroup
+	initTTY         *kernel.TTY
+	gateway         *gateway.Gateway
+	links           map[string]hostLink               // protected by mu
+	redirects       map[redirectKey]*gateway.Redirect // protected by mu
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -335,7 +338,8 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	ipcNS.IncRef()
 	r = &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, multiContainer: opts.multiContainer, virtgpuEnabled: opts.virtgpuSocket != "",
+		UserNS: userNS, multiContainer: opts.multiContainer,
+		virtgpuEnabled: opts.virtgpuSocket != "", virtgpuSocket: opts.virtgpuSocket,
 		pidNS: pidNS, utsNS: utsNS, ipcNS: ipcNS,
 		decorfs: decorfsType, sources: sources, gateway: opts.network.gateway,
 	}

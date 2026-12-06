@@ -38,16 +38,17 @@ const (
 	drmNRPrimeFDToHandle = 0x2e
 
 	// virtio-gpu driver ioctl numbers (_IOC_NR).
-	drmNRVirtgpuMap              = drmCommandBase + 0x01
-	drmNRVirtgpuExecbuffer       = drmCommandBase + 0x02
-	drmNRVirtgpuGetParam         = drmCommandBase + 0x03
-	drmNRVirtgpuResourceCreate   = drmCommandBase + 0x04
-	drmNRVirtgpuResourceInfo     = drmCommandBase + 0x05
-	drmNRVirtgpuTransferFromHost = drmCommandBase + 0x06
-	drmNRVirtgpuTransferToHost   = drmCommandBase + 0x07
-	drmNRVirtgpuWait             = drmCommandBase + 0x08
-	drmNRVirtgpuGetCaps          = drmCommandBase + 0x09
-	drmNRVirtgpuContextInit      = drmCommandBase + 0x0b
+	drmNRVirtgpuMap                = drmCommandBase + 0x01
+	drmNRVirtgpuExecbuffer         = drmCommandBase + 0x02
+	drmNRVirtgpuGetParam           = drmCommandBase + 0x03
+	drmNRVirtgpuResourceCreate     = drmCommandBase + 0x04
+	drmNRVirtgpuResourceInfo       = drmCommandBase + 0x05
+	drmNRVirtgpuTransferFromHost   = drmCommandBase + 0x06
+	drmNRVirtgpuTransferToHost     = drmCommandBase + 0x07
+	drmNRVirtgpuWait               = drmCommandBase + 0x08
+	drmNRVirtgpuGetCaps            = drmCommandBase + 0x09
+	drmNRVirtgpuResourceCreateBlob = drmCommandBase + 0x0a
+	drmNRVirtgpuContextInit        = drmCommandBase + 0x0b
 
 	// DRM_IOCTL_GET_CAP capabilities.
 	drmCapDumbBuffer         = 0x1
@@ -108,36 +109,38 @@ const (
 	syncIocFileInfo = 0xc0383e04
 
 	// Linux UAPI struct sizes (64-bit little-endian).
-	sizeDrmVersion            = 64
-	sizeDrmGemClose           = 8
-	sizeDrmGetCap             = 16
-	sizeDrmPrimeHandle        = 12
-	sizeVirtgpuMap            = 16
-	sizeVirtgpuExecbuffer     = 64
-	sizeVirtgpuGetParam       = 16
-	sizeVirtgpuResourceCreate = 56
-	sizeVirtgpuResourceInfo   = 16
-	sizeVirtgpuTransfer       = 44
-	sizeVirtgpuWait           = 8
-	sizeVirtgpuGetCaps        = 24
-	sizeVirtgpuContextInit    = 16
-	sizeVirtgpuCtxSetParam    = 16
-	sizeSyncMergeData         = 48
-	sizeSyncFileInfo          = 56
-	sizeSyncFenceInfo         = 80
+	sizeDrmVersion                = 64
+	sizeDrmGemClose               = 8
+	sizeDrmGetCap                 = 16
+	sizeDrmPrimeHandle            = 12
+	sizeVirtgpuMap                = 16
+	sizeVirtgpuExecbuffer         = 64
+	sizeVirtgpuGetParam           = 16
+	sizeVirtgpuResourceCreate     = 56
+	sizeVirtgpuResourceInfo       = 16
+	sizeVirtgpuTransfer           = 44
+	sizeVirtgpuWait               = 8
+	sizeVirtgpuGetCaps            = 24
+	sizeVirtgpuResourceCreateBlob = 48
+	sizeVirtgpuContextInit        = 16
+	sizeVirtgpuCtxSetParam        = 16
+	sizeSyncMergeData             = 48
+	sizeSyncFileInfo              = 56
+	sizeSyncFenceInfo             = 80
 
 	// Kumquat wire protocol constants (matching magma-gpu 0.1.85).
-	kumquatCmdGetNumCapsets    = 0x101
-	kumquatCmdGetCapsetInfo    = 0x102
-	kumquatCmdGetCapset        = 0x103
-	kumquatCmdCtxCreate        = 0x200
-	kumquatCmdCtxDestroy       = 0x201
-	kumquatCmdCtxAttachRes     = 0x202
-	kumquatCmdCtxDetachRes     = 0x203
-	kumquatCmdResourceCreate3D = 0x204
-	kumquatCmdTransferToHost   = 0x205
-	kumquatCmdTransferFromHost = 0x206
-	kumquatCmdSubmit3D         = 0x207
+	kumquatCmdGetNumCapsets      = 0x101
+	kumquatCmdGetCapsetInfo      = 0x102
+	kumquatCmdGetCapset          = 0x103
+	kumquatCmdResourceCreateBlob = 0x104
+	kumquatCmdCtxCreate          = 0x200
+	kumquatCmdCtxDestroy         = 0x201
+	kumquatCmdCtxAttachRes       = 0x202
+	kumquatCmdCtxDetachRes       = 0x203
+	kumquatCmdResourceCreate3D   = 0x204
+	kumquatCmdTransferToHost     = 0x205
+	kumquatCmdTransferFromHost   = 0x206
+	kumquatCmdSubmit3D           = 0x207
 
 	kumquatRespNumCapsets     = 0x3002
 	kumquatRespCapsetInfo     = 0x3003
@@ -145,6 +148,8 @@ const (
 	kumquatRespContextCreate  = 0x3005
 	kumquatRespResourceCreate = 0x3006
 	kumquatRespCmdSubmit3D    = 0x3007
+
+	kumquatHandleTypeMemDmaBuf = 0x2
 
 	kumquatFlagFence          = 1 << 0
 	kumquatFlagRingIdx        = 1 << 1
