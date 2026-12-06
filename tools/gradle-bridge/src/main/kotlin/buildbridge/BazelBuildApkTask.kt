@@ -22,6 +22,10 @@ import org.gradle.work.DisableCachingByDefault
  */
 @DisableCachingByDefault(because = "Delegates incremental compilation and remote caching to Bazel")
 abstract class BazelBuildApkTask : DefaultTask() {
+    init {
+        outputs.upToDateWhen { false }
+    }
+
     @get:Input
     abstract val bazelExecutable: Property<String>
 

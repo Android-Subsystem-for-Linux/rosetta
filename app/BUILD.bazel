@@ -133,7 +133,7 @@ ksp2_generate(
         "dagger.fastInit": "enabled",
         "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
         "dagger.hilt.android.internal.projectType": "APP",
-        "dagger.hilt.internal.useAggregatingRootProcessor": "true",
+        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
     },
     plugins = [
         "@build_tools_maven//:com_google_dagger_hilt_compiler",
@@ -173,9 +173,8 @@ _MANIFEST_VALUES = {
 }
 
 _APP_PACK_DEPS = [
-    ":app_hilt_components",
-    ":app_ksp_resources",
     ":app_transformed",
+    ":app_ksp_resources",
 ] + _APP_DEPS
 
 android_binary(

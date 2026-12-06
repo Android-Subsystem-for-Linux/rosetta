@@ -28,12 +28,14 @@ object HiltTransformMain {
     fun main(rawArgs: Array<String>) {
         val args = expandArgs(rawArgs)
         val inputJars = mutableListOf<File>()
+        val classpathJars = mutableListOf<File>()
         var outJar: Path? = null
 
         var i = 0
         while (i < args.size) {
             when (val flag = args[i]) {
                 "--input-jar" -> inputJars += File(args[++i])
+                "--classpath-jar" -> classpathJars += File(args[++i])
                 "--out-jar" -> outJar = Path.of(args[++i])
                 else -> error("Unknown flag: $flag")
             }
@@ -45,55 +47,84 @@ object HiltTransformMain {
         val allClassFqns = hashSetOf<String>()
         val instrumentablePaths = hashSetOf<String>()
         val onReceiveMarkedFqns = hashSetOf<String>()
-        val entryPointAnns = AndroidEntryPointClassVisitor.ANDROID_ENTRY_POINT_ANNOTATIONS
 
         for (jar in inputJars) {
-            ZipInputStream(Files.newInputStream(jar.toPath())).use { zis ->
-                while (true) {
-                    val ze = zis.nextEntry ?: break
-                    if (ze.isDirectory) continue
-                    val name = ze.name
-                    if (name in entries) continue
-                    val bytes = zis.readAllBytes()
-                    entries[name] = bytes
-                    if (!name.endsWith(".class")) continue
-
-                    ClassReader(bytes).accept(
-                        object : ClassVisitor(Opcodes.ASM9) {
-                            private var classFqn = ""
-
-                            override fun visit(
-                                version: Int,
-                                access: Int,
-                                clsName: String,
-                                signature: String?,
-                                superName: String?,
-                                interfaces: Array<String>?,
-                            ) {
-                                classFqn = clsName.replace('/', '.')
-                                allClassFqns += classFqn
-                            }
-
-                            override fun visitAnnotation(
-                                descriptor: String,
-                                visible: Boolean,
-                            ): AnnotationVisitor? {
-                                val fqn = Type.getType(descriptor).className
-                                if (fqn in entryPointAnns) instrumentablePaths += name
-                                if (fqn ==
-                                    AndroidEntryPointClassVisitor.ON_RECEIVE_MARKER_ANNOTATION
-                                ) {
-                                    onReceiveMarkedFqns += classFqn
-                                }
-                                return null
-                            }
-                        },
-                        ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES,
-                    )
-                }
-            }
+            scanJar(jar, entries, allClassFqns, instrumentablePaths, onReceiveMarkedFqns)
+        }
+        for (jar in classpathJars) {
+            scanJar(jar, null, allClassFqns, null, onReceiveMarkedFqns)
         }
 
+        writeTransformedJar(
+            targetJar,
+            entries,
+            allClassFqns,
+            instrumentablePaths,
+            onReceiveMarkedFqns,
+        )
+    }
+
+    private fun scanJar(
+        jar: File,
+        entries: MutableMap<String, ByteArray>?,
+        allClassFqns: MutableSet<String>,
+        instrumentablePaths: MutableSet<String>?,
+        onReceiveMarkedFqns: MutableSet<String>,
+    ) {
+        val entryPointAnns = AndroidEntryPointClassVisitor.ANDROID_ENTRY_POINT_ANNOTATIONS
+        ZipInputStream(Files.newInputStream(jar.toPath())).use { zis ->
+            while (true) {
+                val ze = zis.nextEntry ?: break
+                if (ze.isDirectory) continue
+                val name = ze.name
+                if (entries != null && name in entries) continue
+                val bytes = zis.readAllBytes()
+                if (entries != null) entries[name] = bytes
+                if (!name.endsWith(".class")) continue
+
+                ClassReader(bytes).accept(
+                    object : ClassVisitor(Opcodes.ASM9) {
+                        private var classFqn = ""
+
+                        override fun visit(
+                            version: Int,
+                            access: Int,
+                            clsName: String,
+                            signature: String?,
+                            superName: String?,
+                            interfaces: Array<String>?,
+                        ) {
+                            classFqn = clsName.replace('/', '.')
+                            allClassFqns += classFqn
+                        }
+
+                        override fun visitAnnotation(
+                            descriptor: String,
+                            visible: Boolean,
+                        ): AnnotationVisitor? {
+                            val fqn = Type.getType(descriptor).className
+                            if (instrumentablePaths != null && fqn in entryPointAnns) {
+                                instrumentablePaths += name
+                            }
+                            if (fqn == AndroidEntryPointClassVisitor.ON_RECEIVE_MARKER_ANNOTATION) {
+                                onReceiveMarkedFqns += classFqn
+                            }
+                            return null
+                        }
+                    },
+                    ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES,
+                )
+            }
+        }
+    }
+
+    private fun writeTransformedJar(
+        targetJar: Path,
+        entries: Map<String, ByteArray>,
+        allClassFqns: Set<String>,
+        instrumentablePaths: Set<String>,
+        onReceiveMarkedFqns: Set<String>,
+    ) {
         Files.createDirectories(targetJar.toAbsolutePath().parent)
         JarOutputStream(BufferedOutputStream(FileOutputStream(targetJar.toFile()))).use { jos ->
             for ((entryPath, raw) in entries) {
@@ -111,7 +142,12 @@ object HiltTransformMain {
                         },
                     )
                     cr.accept(visitor, 0)
-                    cw.toByteArray()
+                    val rewritten = cw.toByteArray()
+                    val newSuperFqn = ClassReader(rewritten).superName.replace('/', '.')
+                    check(newSuperFqn in allClassFqns) {
+                        "Missing Hilt generated superclass $newSuperFqn for $entryPath"
+                    }
+                    rewritten
                 } else {
                     raw
                 }

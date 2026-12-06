@@ -8,6 +8,7 @@ common --java_language_version=17
 common --java_runtime_version=remotejdk_21
 common --tool_java_language_version=17
 common --tool_java_runtime_version=remotejdk_21
+build --@rules_android//flags:merge_android_manifest_permissions=true
 build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
 # Use rules_cc's Unix clang detection on macOS instead of apple_support's LaunchServices xcode-locator.
 build:macos --repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1

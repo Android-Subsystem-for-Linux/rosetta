@@ -53,7 +53,7 @@ def _hilt_compile_components_impl(ctx):
         neverlink = True,
     )
     out_jar = ctx.actions.declare_file(ctx.attr.name + ".jar")
-    java_info = java_common.compile(
+    java_common.compile(
         ctx,
         source_jars = ctx.files.srcjars,
         output = out_jar,
@@ -62,9 +62,10 @@ def _hilt_compile_components_impl(ctx):
         strict_deps = "OFF",
         java_toolchain = java_toolchain,
     )
+    # Expose only the generated Hilt components JAR without re-exporting untransformed compile deps.
     return [
         DefaultInfo(files = depset([out_jar])),
-        java_info,
+        JavaInfo(output_jar = out_jar, compile_jar = out_jar),
     ]
 
 hilt_compile_components = rule(
@@ -88,10 +89,17 @@ def _hilt_transform_impl(ctx):
         for jar in dep[JavaInfo].runtime_output_jars:
             direct_jars.append(jar)
 
+    classpath_jars = []
+    for dep in ctx.attr.deps:
+        if JavaInfo in dep:
+            for jar in dep[JavaInfo].runtime_output_jars:
+                classpath_jars.append(jar)
+
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
     args.add_all(direct_jars, before_each = "--input-jar")
+    args.add_all(classpath_jars, before_each = "--classpath-jar")
     args.add("--out-jar", out_jar.path)
 
     ctx.actions.run(
@@ -99,7 +107,7 @@ def _hilt_transform_impl(ctx):
         progress_message = "Transforming Hilt entry-point bytecode for %{label}",
         executable = ctx.executable._hilt_transform,
         arguments = [args],
-        inputs = depset(direct_jars),
+        inputs = depset(direct_jars + classpath_jars),
         outputs = [out_jar],
     )
 

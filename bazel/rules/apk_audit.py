@@ -79,6 +79,14 @@ def main() -> int:
     )
     if "${applicationId}" in xml:
         sys.exit("Unexpanded ${applicationId} placeholder found in AndroidManifest.xml")
+    if (
+        "android:foregroundServiceType" in xml
+        and '"android.permission.FOREGROUND_SERVICE"' not in xml
+    ):
+        sys.exit(
+            "AndroidManifest.xml declares android:foregroundServiceType without "
+            "android.permission.FOREGROUND_SERVICE"
+        )
     for spec in args.min_process_prefix:
         prefix, min_str = spec.split("=", 1)
         min_count = int(min_str)
