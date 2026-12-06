@@ -7,10 +7,13 @@ import com.android.build.api.dsl.LibraryExtension
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import com.android.build.gradle.internal.tasks.ListingFileRedirectTask
 import java.io.File
+import java.net.URI
 import org.gradle.api.Action
 import org.gradle.api.JavaVersion
 import org.gradle.api.Plugin
 import org.gradle.api.Project
+import org.gradle.api.artifacts.ExternalModuleDependency
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.api.initialization.Settings
 import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.kotlin.dsl.configure
@@ -43,6 +46,8 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
             settings.include(mod.gradlePath)
             settings.project(mod.gradlePath).projectDir = File(workspaceDir, mod.pkg)
         }
+
+        registerMavenRepositories(settings, syncModel.mavenRepos)
 
         settings.gradle.beforeProject {
             val buildSubDir = if (path == ":") "root" else path.trimStart(':').replace(':', '/')
@@ -414,6 +419,12 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
             )
         }
 
+        addMavenDeps(project, "implementation", mod.mavenCoords)
+        addMavenDeps(project, "testImplementation", mod.unitTestMavenCoords)
+        if (mod.isAndroid) {
+            addMavenDeps(project, "androidTestImplementation", mod.androidTestMavenCoords)
+        }
+
         val mainJars = mod.compileJars.map { File(execRoot, it) }.filter(File::isFile)
         if (mainJars.isNotEmpty()) {
             project.dependencies.add("implementation", project.files(mainJars))
@@ -432,6 +443,41 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
                     project.files(androidTestJars),
                 )
             }
+        }
+    }
+
+    private fun registerMavenRepositories(settings: Settings, mavenRepos: List<String>) {
+        if (mavenRepos.isEmpty()) return
+        settings.gradle.settingsEvaluated {
+            val repos = settings.dependencyResolutionManagement.repositories
+            val existing = repos
+                .filterIsInstance<MavenArtifactRepository>()
+                .mapNotNull { it.url?.toString()?.trimEnd('/') }
+                .toSet()
+            val hasGoogle = existing.any {
+                it == "https://dl.google.com/dl/android/maven2" ||
+                    it == "https://maven.google.com"
+            }
+            val hasMavenCentral = existing.any {
+                it == "https://repo.maven.apache.org/maven2" ||
+                    it == "https://repo1.maven.org/maven2"
+            }
+            for (repoUrl in mavenRepos) {
+                val normalized = repoUrl.trimEnd('/')
+                if (normalized in existing) continue
+                if (hasGoogle && normalized == "https://maven.google.com") continue
+                if (hasMavenCentral && normalized == "https://repo1.maven.org/maven2") continue
+                repos.maven { url = URI.create(repoUrl) }
+            }
+        }
+    }
+
+    private fun addMavenDeps(project: Project, configName: String, coords: List<String>) {
+        for (rawCoord in coords) {
+            val normalized = rawCoord.removeSuffix("@aar")
+            val dep = project.dependencies.create(normalized) as ExternalModuleDependency
+            dep.isTransitive = false
+            project.dependencies.add(configName, dep)
         }
     }
 }

@@ -44,6 +44,9 @@ internal object BazelIdeSync {
         @SerializedName("res_dirs") val resDirs: List<String> = emptyList(),
         @SerializedName("gen_res_dirs") val genResDirs: List<String> = emptyList(),
         @SerializedName("compile_jars") val compileJars: List<String> = emptyList(),
+        @SerializedName("maven_coords") val mavenCoords: List<String> = emptyList(),
+        @SerializedName("maven_repos") val mavenRepos: List<String> = emptyList(),
+        @SerializedName("maven_jars") val mavenJars: List<String> = emptyList(),
         @SerializedName("direct_deps") val directDeps: List<String> = emptyList(),
     )
 
@@ -68,9 +71,16 @@ internal object BazelIdeSync {
         val compileJars: List<String>,
         val unitTestCompileJars: List<String>,
         val androidTestCompileJars: List<String>,
+        val mavenCoords: List<String> = emptyList(),
+        val unitTestMavenCoords: List<String> = emptyList(),
+        val androidTestMavenCoords: List<String> = emptyList(),
     )
 
-    internal data class SyncModel(val execRoot: String, val modules: List<ModuleModel>)
+    internal data class SyncModel(
+        val execRoot: String,
+        val mavenRepos: List<String> = emptyList(),
+        val modules: List<ModuleModel>,
+    )
 
     fun syncOrLoad(
         settings: Settings,
@@ -105,9 +115,14 @@ internal object BazelIdeSync {
             gson.fromJson(Files.readString(path, StandardCharsets.UTF_8), TargetInfo::class.java)
         }
         val modules = aggregateModules(targets, ext.appPackage)
+        val mavenRepos = targets.flatMap { it.mavenRepos }.toSortedSet().toList()
         materializeGenerated(execRoot, ideDir.toPath().resolve("generated"), modules)
 
-        val model = SyncModel(execRoot = execRoot.toAbsolutePath().toString(), modules = modules)
+        val model = SyncModel(
+            execRoot = execRoot.toAbsolutePath().toString(),
+            mavenRepos = mavenRepos,
+            modules = modules,
+        )
         ideDir.mkdirs()
         modelFile.writeText(gson.toJson(model) + "\n", Charsets.UTF_8)
         logger.lifecycle("Synced ${modules.size} Bazel modules for IDE indexing.")
@@ -119,9 +134,7 @@ internal object BazelIdeSync {
         val forceProp = settings.gradle.startParameter.projectProperties["bazel.ide.sync"]
         if (forceProp.equals("true", ignoreCase = true)) return true
         if (forceProp.equals("false", ignoreCase = true)) return false
-        if (System.getProperty("idea.sync.active").equals("true", ignoreCase = true)) return true
-        val taskNames = settings.gradle.startParameter.taskNames
-        return taskNames.any { it == "bazelSync" || it.endsWith(":bazelSync") }
+        return System.getProperty("idea.sync.active").equals("true", ignoreCase = true)
     }
 
     private fun queryAspectInfoFiles(
@@ -196,6 +209,7 @@ internal object BazelIdeSync {
         targets: List<TargetInfo>,
         appPackage: String,
     ): List<ModuleModel> {
+        val globalMavenJars = targets.flatMapTo(HashSet()) { it.mavenJars }
         val byPkg = TreeMap<String, MutableList<TargetInfo>>()
         for (t in targets) {
             if (t.pkg.isEmpty() || t.pkg.startsWith("bazel/") || t.pkg.startsWith("tools/")) {
@@ -204,63 +218,78 @@ internal object BazelIdeSync {
             byPkg.computeIfAbsent(t.pkg) { mutableListOf() }.add(t)
         }
         val includedPkgs = byPkg.keys.toSet()
-        return byPkg.map { (pkg, group) -> buildModuleModel(pkg, group, includedPkgs, appPackage) }
+        return byPkg.map { (pkg, group) ->
+            buildModuleModel(pkg, group, includedPkgs, globalMavenJars, appPackage)
+        }
+    }
+
+    private class SourceBucket {
+        val srcDirs = TreeSet<String>()
+        val jars = TreeSet<String>()
+        val mavenCoords = TreeSet<String>()
+
+        fun add(roots: List<String>, target: TargetInfo) {
+            srcDirs.addAll(roots)
+            jars.addAll(target.compileJars)
+            mavenCoords.addAll(target.mavenCoords)
+        }
     }
 
     private fun buildModuleModel(
         pkg: String,
         group: List<TargetInfo>,
         includedPkgs: Set<String>,
+        globalMavenJars: Set<String>,
         appPackage: String,
     ): ModuleModel {
         val isApp = pkg == appPackage
         val isAndroid = isApp || group.any { it.isAndroid }
-        val mainSrcDirs = TreeSet<String>()
-        val unitTestSrcDirs = TreeSet<String>()
-        val androidTestSrcDirs = TreeSet<String>()
+        val main = SourceBucket()
+        val unitTest = SourceBucket()
+        val androidTest = SourceBucket()
         val resDirs = TreeSet<String>()
         val genResDirs = TreeSet<String>()
         val srcjars = TreeSet<String>()
         val projectDeps = TreeSet<String>()
         val testProjectDeps = TreeSet<String>()
-        val mainJars = TreeSet<String>()
-        val unitTestJars = TreeSet<String>()
-        val androidTestJars = TreeSet<String>()
         var manifest = ""
 
         for (t in group) {
             resDirs.addAll(t.resDirs)
             genResDirs.addAll(t.genResDirs)
             if (t.manifest.isNotEmpty() && manifest.isEmpty()) manifest = t.manifest
-            val depPkgs = t.directDeps
-                .mapNotNull(::packageOfLabel)
+            val depPkgs = t.directDeps.mapNotNull(::packageOfLabel)
                 .filter { it != pkg && it in includedPkgs }
-
-            if (!t.isTestOnly) {
-                srcjars.addAll(t.srcjars)
-                t.srcs.mapNotNull(::sourceRootOf).forEach(mainSrcDirs::add)
-                projectDeps.addAll(depPkgs)
-                mainJars.addAll(t.compileJars)
-            } else {
-                val roots = t.srcs.mapNotNull(::sourceRootOf)
-                val isAndroidTest = roots.any { it.contains("/src/androidTest/") }
-                if (isAndroidTest) {
-                    androidTestSrcDirs.addAll(roots)
-                    androidTestJars.addAll(t.compileJars)
-                } else {
-                    unitTestSrcDirs.addAll(roots)
-                    unitTestJars.addAll(t.compileJars)
+            val roots = t.srcs.mapNotNull(::sourceRootOf)
+            when {
+                !t.isTestOnly -> {
+                    srcjars.addAll(t.srcjars)
+                    projectDeps.addAll(depPkgs)
+                    main.add(roots, t)
                 }
-                testProjectDeps.addAll(depPkgs)
+
+                roots.any { it.contains("/src/androidTest/") } -> {
+                    testProjectDeps.addAll(depPkgs)
+                    androidTest.add(roots, t)
+                }
+
+                else -> {
+                    testProjectDeps.addAll(depPkgs)
+                    unitTest.add(roots, t)
+                }
             }
         }
 
-        val stripPrefixes = includedPkgs.map { "/bin/$it/" }
-        mainJars.removeAll { jar -> stripPrefixes.any { jar.contains(it) } }
-        unitTestJars.removeAll { jar -> stripPrefixes.any { jar.contains(it) } }
-        androidTestJars.removeAll { jar -> stripPrefixes.any { jar.contains(it) } }
-        unitTestJars.removeAll(mainJars)
-        androidTestJars.removeAll(mainJars)
+        pruneCompileJars(
+            includedPkgs,
+            globalMavenJars,
+            isAndroid,
+            main.jars,
+            unitTest.jars,
+            androidTest.jars,
+        )
+        unitTest.mavenCoords.removeAll(main.mavenCoords)
+        androidTest.mavenCoords.removeAll(main.mavenCoords)
         testProjectDeps.removeAll(projectDeps)
 
         return ModuleModel(
@@ -272,19 +301,43 @@ internal object BazelIdeSync {
             enableCompose = group.any { it.enableCompose },
             enableParcelize = group.any { it.enableParcelize },
             enableSerialization = group.any { it.enableSerialization },
-            mainSrcDirs = mainSrcDirs.toList(),
-            unitTestSrcDirs = unitTestSrcDirs.toList(),
-            androidTestSrcDirs = androidTestSrcDirs.toList(),
+            mainSrcDirs = main.srcDirs.toList(),
+            unitTestSrcDirs = unitTest.srcDirs.toList(),
+            androidTestSrcDirs = androidTest.srcDirs.toList(),
             resDirs = resDirs.toList(),
             genResDirs = genResDirs.toList(),
             manifest = manifest,
             srcjars = srcjars.toList(),
             projectDeps = projectDeps.map(::toGradlePath),
             testProjectDeps = testProjectDeps.map(::toGradlePath),
-            compileJars = mainJars.toList(),
-            unitTestCompileJars = unitTestJars.toList(),
-            androidTestCompileJars = androidTestJars.toList(),
+            compileJars = main.jars.toList(),
+            unitTestCompileJars = unitTest.jars.toList(),
+            androidTestCompileJars = androidTest.jars.toList(),
+            mavenCoords = main.mavenCoords.toList(),
+            unitTestMavenCoords = unitTest.mavenCoords.toList(),
+            androidTestMavenCoords = androidTest.mavenCoords.toList(),
         )
+    }
+
+    private fun pruneCompileJars(
+        includedPkgs: Set<String>,
+        globalMavenJars: Set<String>,
+        isAndroid: Boolean,
+        mainJars: MutableSet<String>,
+        unitTestJars: MutableSet<String>,
+        androidTestJars: MutableSet<String>,
+    ) {
+        val stripPrefixes = includedPkgs.map { "/bin/$it/" }
+        val shouldStrip: (String) -> Boolean = { jar ->
+            jar in globalMavenJars ||
+                stripPrefixes.any { jar.contains(it) } ||
+                (isAndroid && jar.endsWith("/android.jar") && jar.contains("/platforms/android-"))
+        }
+        mainJars.removeAll(shouldStrip)
+        unitTestJars.removeAll(shouldStrip)
+        androidTestJars.removeAll(shouldStrip)
+        unitTestJars.removeAll(mainJars)
+        androidTestJars.removeAll(mainJars)
     }
 
     private fun materializeGenerated(

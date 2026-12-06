@@ -89,7 +89,7 @@ bazel run --config=local //tools/device -- --help
 仓库直接用 Android Studio 打开根目录即可使用，**各业务子模块不维护任何 `build.gradle.kts`**。根目录仅保留极薄的 Gradle Wrapper 与 [settings.gradle.kts](../../settings.gradle.kts)（应用通用插件 `id("build.bazel.ide")`，实现位于 `tools/gradle-bridge/`）：
 
 1. **自包含 Bazel 引导**：按 `bazel.bin` / `BAZEL_BIN` / `local.properties` → 本机 `bazelisk` 或与 `.bazelversion` 匹配的 `bazel`（支持 `PATH`、Homebrew、WinGet、Scoop、登录 Shell）的顺序查找；若缺失（或 `bazel.toolchain.mode=download`），自动从 GitHub Releases 下载对应平台的官方二进制与 `.sha256`，校验通过后缓存到 `~/.gradle/bazel-toolchains/`，并自动注入 NDK 内置 `python3` 与 `ANDROID_HOME`/`ANDROID_NDK_HOME`。
-2. **动态模块同步与跨模块源码跳转**：Gradle Sync 时运行通用 Bazel Aspect（`//bazel/ide:project_info.bzl`），把 KSP2/Hilt/Room/AIDL/Proto/GoBind/UniFFI 的 `.srcjar` 与生成资源展开至被忽略的 `.ide/generated/`，并在内存中动态 `include` 全部 15 个模块、建立模块间 `project(":...")` 依赖与外部编译 JAR 依赖，且将全部 Gradle 输出目录重定向到 `.ide/build/`（零源码树污染）。
+2. **动态模块同步、跨模块与三方库源码跳转**：Gradle Sync 时运行通用 Bazel Aspect（`//bazel/ide:project_info.bzl`），把 KSP2/Hilt/Room/AIDL/Proto/GoBind/UniFFI 的 `.srcjar` 与生成资源展开至被忽略的 `.ide/generated/`，在内存中动态 `include` 全部 15 个模块、建立模块间 `project(":...")` 依赖，并按 Bazel 解析的 `maven_coordinates`（`isTransitive = false`）与 `maven_repository` 自动映射全部三方 Maven 依赖（Android Studio 原生拉取并关联三方库 `-sources.jar`，支持直接跳转源码），同时将全部 Gradle 输出目录重定向到 `.ide/build/`（零源码树污染）。
 3. **100% Bazel 编译与原生安装调试**：插件通过 AGP 9 `SingleArtifact.APK` 替换 API 将 `:app:assembleDebug`、`:app:assembleRelease` 与 `:app:assembleDebugAndroidTest` 完整委托给 `BazelBuildApkTask`（零 Gradle Kotlin/D8/R8/AAPT2 执行），并写入标准 `output-metadata.json` 与 `redirect.txt`。在 Android Studio 中直接点击 **Run ▶**、**Debug 🐞** 或运行 AndroidTest，即可由 Bazel（含 BuildBuddy RBE）出包并交给 AS 原生安装、启动与挂载调试器。
 
 ## 构建架构与边界
