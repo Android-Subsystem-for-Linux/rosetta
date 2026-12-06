@@ -506,8 +506,12 @@ def _gfxstream_impl(rctx):
                     "@mobileglues_src//:glslangValidator",
                 ),
                 (
+                    'load("@rules_cc//cc:cc_binary.bzl", "cc_binary")',
+                    'load("@rules_bison//bison:bison.bzl", "bison")\nload("@rules_cc//cc:cc_binary.bzl", "cc_binary")\nload("@rules_cc//cc:cc_import.bzl", "cc_import")\nload("@rules_flex//flex:flex.bzl", "flex")',
+                ),
+                (
                     '"VK_USE_PLATFORM_DISPLAY_KHR",',
-                    '"VK_USE_PLATFORM_DISPLAY_KHR",\n        "VK_USE_PLATFORM_WAYLAND_KHR",',
+                    '"VK_USE_PLATFORM_DISPLAY_KHR",\n        "VK_USE_PLATFORM_WAYLAND_KHR",\n        "VK_USE_PLATFORM_XCB_KHR",\n        "VK_USE_PLATFORM_XLIB_KHR",',
                 ),
             ),
             "BUILD.drm.bazel": (
@@ -543,8 +547,10 @@ filegroup(
 """
                 elif name == "mesa" and sub_name == "BUILD.mesa.bazel":
                     frag_path = rctx.path(rctx.attr._mesa_linux_vulkan_frag)
+                    zink_frag_path = rctx.path(rctx.attr._mesa_linux_zink_frag)
                     rctx.watch(frag_path)
-                    append_text = rctx.read(frag_path)
+                    rctx.watch(zink_frag_path)
+                    append_text = rctx.read(frag_path) + "\n" + rctx.read(zink_frag_path)
                 _rewrite_gfxstream_build(
                     rctx,
                     sub_entry,
@@ -603,6 +609,9 @@ _gfxstream_repo = repository_rule(
         ),
         "_mesa_linux_vulkan_frag": attr.label(
             default = Label("//bazel/overlays:mesa_linux_vulkan.BUILD.frag"),
+        ),
+        "_mesa_linux_zink_frag": attr.label(
+            default = Label("//bazel/overlays:mesa_linux_zink.BUILD.frag"),
         ),
     },
 )

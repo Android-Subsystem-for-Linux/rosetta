@@ -136,6 +136,20 @@ filegroup(
 )
 
 filegroup(
+    name = "vulkan_loader_license",
+    srcs = glob([
+        "sysroot/usr/share/doc/libvulkan1/copyright",
+    ], allow_empty = True),
+)
+
+filegroup(
+    name = "x11_license",
+    srcs = glob([
+        "sysroot/usr/share/doc/libx11-6/copyright",
+    ], allow_empty = True),
+)
+
+filegroup(
     name = "all_files",
     srcs = glob(["**"], exclude = ["BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"]),
 )

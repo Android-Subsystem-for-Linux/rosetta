@@ -411,6 +411,23 @@ func (c *kumquatConn) syncExportPoint(syncobjID uint32, point uint64) (fenceFD i
 	}
 }
 
+func (c *kumquatConn) queryHostCaps() (uint32, error) {
+	var req [8]byte
+	put32(req[:], 0, kumquatCmdQueryHostCaps)
+	if err := c.send(req[:]); err != nil {
+		return 0, err
+	}
+	resp, fds, err := c.recv()
+	closeFDs(fds)
+	if err != nil {
+		return 0, err
+	}
+	if len(resp) < 8 || u32At(resp, 0) != kumquatRespHostCaps {
+		return 0, linuxerr.EIO
+	}
+	return u32At(resp, 4), nil
+}
+
 func sendOneShotSyncDestroy(socketPath string, syncobjID uint32) {
 	if socketPath == "" || syncobjID == 0 {
 		return

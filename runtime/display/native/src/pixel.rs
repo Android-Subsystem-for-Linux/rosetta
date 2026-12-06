@@ -287,9 +287,62 @@ pub fn is_software_renderer(renderer: &str) -> bool {
 }
 
 pub const VK_API_VERSION_1_1: u32 = (1 << 22) | (1 << 12);
+pub const VK_API_VERSION_1_2: u32 = (1 << 22) | (2 << 12);
 pub const VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: u32 = 1;
 pub const VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: u32 = 2;
 pub const VK_PHYSICAL_DEVICE_TYPE_CPU: u32 = 4;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VulkanZinkFeatures {
+    pub logic_op: bool,
+    pub null_descriptor: bool,
+    pub timeline_semaphore: bool,
+    pub scalar_block_layout: bool,
+}
+
+/// Validates whether a hardware Vulkan physical device meets Mesa 26.3 Zink's
+/// runtime requirements for desktop OpenGL acceleration over Vulkan.
+pub fn validate_zink_capable(
+    api_version: u32,
+    extensions: &[&str],
+    features: VulkanZinkFeatures,
+) -> Result<(), String> {
+    let mut missing = Vec::new();
+    if api_version < VK_API_VERSION_1_1 {
+        missing.push("Vulkan >= 1.1");
+    }
+    let has_robustness2 =
+        extensions.contains(&"VK_EXT_robustness2") || extensions.contains(&"VK_KHR_robustness2");
+    if !has_robustness2 || !features.null_descriptor {
+        missing.push("VK_EXT_robustness2(nullDescriptor)");
+    }
+    let has_timeline =
+        api_version >= VK_API_VERSION_1_2 || extensions.contains(&"VK_KHR_timeline_semaphore");
+    if !has_timeline || !features.timeline_semaphore {
+        missing.push("VK_KHR_timeline_semaphore(timelineSemaphore)");
+    }
+    let has_scalar =
+        api_version >= VK_API_VERSION_1_2 || extensions.contains(&"VK_EXT_scalar_block_layout");
+    if !has_scalar || !features.scalar_block_layout {
+        missing.push("VK_EXT_scalar_block_layout(scalarBlockLayout)");
+    }
+    let has_rp2 =
+        api_version >= VK_API_VERSION_1_2 || extensions.contains(&"VK_KHR_create_renderpass2");
+    if !has_rp2 {
+        missing.push("VK_KHR_create_renderpass2");
+    }
+    if !extensions.contains(&"VK_EXT_transform_feedback") {
+        missing.push("VK_EXT_transform_feedback");
+    }
+    if !features.logic_op {
+        missing.push("VkPhysicalDeviceFeatures.logicOp");
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("missing {}", missing.join(", ")))
+    }
+}
 
 pub const REQUIRED_HOST_VULKAN_EXTENSIONS: [&str; 5] = [
     "VK_ANDROID_external_memory_android_hardware_buffer",
@@ -467,5 +520,31 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn zink_capability_validation_enforces_hard_and_gl_baseline_requirements() {
+        let vk13_exts = ["VK_EXT_robustness2", "VK_EXT_transform_feedback"];
+        let full_feats = VulkanZinkFeatures {
+            logic_op: true,
+            null_descriptor: true,
+            timeline_semaphore: true,
+            scalar_block_layout: true,
+        };
+        assert!(validate_zink_capable((1 << 22) | (3 << 12), &vk13_exts, full_feats).is_ok());
+
+        // Adreno 619 (Vulkan 1.1.128) lacks robustness2, timeline_semaphore, and transform_feedback.
+        let adreno619_exts = ["VK_KHR_create_renderpass2", "VK_EXT_scalar_block_layout"];
+        let adreno619_feats = VulkanZinkFeatures {
+            logic_op: true,
+            null_descriptor: false,
+            timeline_semaphore: false,
+            scalar_block_layout: true,
+        };
+        let err = validate_zink_capable(VK_API_VERSION_1_1 | 128, &adreno619_exts, adreno619_feats)
+            .expect_err("Adreno 619 1.1.128 must fall back to MobileGlues");
+        assert!(err.contains("nullDescriptor"));
+        assert!(err.contains("timelineSemaphore"));
+        assert!(err.contains("VK_EXT_transform_feedback"));
     }
 }

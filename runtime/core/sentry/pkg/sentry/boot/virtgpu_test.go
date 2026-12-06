@@ -62,6 +62,7 @@ type mockKumquatServer struct {
 
 	mu             sync.Mutex
 	enableVulkan   bool
+	enableZink     bool
 	nextID         uint32
 	memfds         map[uint32]int
 	syncobjs       map[uint32]*mockSyncobj
@@ -87,6 +88,10 @@ func startMockKumquatServer(t *testing.T) *mockKumquatServer {
 }
 
 func startMockKumquatServerWithVulkan(t *testing.T, enableVulkan bool) *mockKumquatServer {
+	return startMockKumquatServerWithCaps(t, enableVulkan, false)
+}
+
+func startMockKumquatServerWithCaps(t *testing.T, enableVulkan, enableZink bool) *mockKumquatServer {
 	t.Helper()
 	sockPath := filepath.Join(t.TempDir(), "gpu")
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
@@ -105,6 +110,7 @@ func startMockKumquatServerWithVulkan(t *testing.T, enableVulkan bool) *mockKumq
 		sockPath:     sockPath,
 		listenFD:     fd,
 		enableVulkan: enableVulkan,
+		enableZink:   enableZink,
 		nextID:       0x4000_0000,
 		memfds:       make(map[uint32]int),
 		syncobjs:     make(map[uint32]*mockSyncobj),
@@ -295,6 +301,18 @@ func (s *mockKumquatServer) serveConn(fd int) {
 			}
 		case 0x400, 0x401, 0x402, 0x403:
 			s.serveSyncobjCmd(fd, cmdType, buf[:n], rfds)
+		case 0x404: // QUERY_HOST_CAPS
+			var flags uint32 = 1 << 0 // GLES
+			if s.enableVulkan {
+				flags |= 1 << 1
+			}
+			if s.enableZink {
+				flags |= 1 << 2
+			}
+			var resp [8]byte
+			binary.LittleEndian.PutUint32(resp[0:4], 0x3404)
+			binary.LittleEndian.PutUint32(resp[4:8], flags)
+			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
 		}
 	}
 }
@@ -414,8 +432,15 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 	if capMask != (1 << 8) {
 		t.Fatalf("SUPPORTED_CAPSET_IDs = %#x, want %#x (no Vulkan capset on GLES-only host)", capMask, uint64(1<<8))
 	}
-	if env := r.applyVulkanEnv([]string{"FOO=1"}); len(env) != 1 || env[0] != "FOO=1" {
+	env, err := r.applyGraphicsEnv([]string{"FOO=1"})
+	if err != nil {
+		t.Fatalf("applyGraphicsEnv: %v", err)
+	}
+	if hasEnvVar(env, "VK_DRIVER_FILES") {
 		t.Fatalf("GLES-only host unexpectedly injected VK_DRIVER_FILES: %v", env)
+	}
+	if got := envValue(env, "BOX64_LD_LIBRARY_PATH"); got != guestGraphicsXta64LibDir+":"+guestGraphicsLibDir {
+		t.Fatalf("GLES-only BOX64_LD_LIBRARY_PATH = %q", got)
 	}
 
 	// VIRTGPU_GET_CAPS(capset=8).
@@ -711,13 +736,35 @@ func TestVirtGPUResourceCreateBlobAndVulkanEnv(t *testing.T) {
 		t.Fatalf("Stage: %v", err)
 	}
 
-	env := r.applyVulkanEnv([]string{"A=1"})
-	if len(env) != 2 || env[1] != guestVulkanDriverFilesEnv {
-		t.Fatalf("applyVulkanEnv = %v, want %q appended", env, guestVulkanDriverFilesEnv)
+	env, err := r.applyGraphicsEnv([]string{"A=1", "LD_LIBRARY_PATH=" + guestGraphicsLibDir})
+	if err != nil {
+		t.Fatalf("applyGraphicsEnv: %v", err)
 	}
-	override := r.applyVulkanEnv([]string{"VK_DRIVER_FILES=/custom.json"})
-	if len(override) != 1 || override[0] != "VK_DRIVER_FILES=/custom.json" {
-		t.Fatalf("applyVulkanEnv clobbered explicit override: %v", override)
+	if got := envValue(env, "VK_DRIVER_FILES"); got != assets.OptMountPath+"/graphics/share/vulkan/icd.d/asl_icd.aarch64.json" {
+		t.Fatalf("applyGraphicsEnv VK_DRIVER_FILES = %q", got)
+	}
+	if got := envValue(env, "LD_LIBRARY_PATH"); got != guestGraphicsLibDir {
+		t.Fatalf("non-Zink LD_LIBRARY_PATH = %q, want %q", got, guestGraphicsLibDir)
+	}
+	override, err := r.applyGraphicsEnv([]string{"VK_DRIVER_FILES=/custom.json", "ASL_GL_BACKEND=zink", "LD_LIBRARY_PATH=" + guestGraphicsLibDir})
+	if err != nil {
+		t.Fatalf("applyGraphicsEnv zink override: %v", err)
+	}
+	if got := envValue(override, "VK_DRIVER_FILES"); got != "/custom.json" {
+		t.Fatalf("applyGraphicsEnv clobbered explicit VK_DRIVER_FILES: %v", override)
+	}
+	if got := envValue(override, "LD_LIBRARY_PATH"); got != guestGraphicsZinkLibDir+":"+guestGraphicsLibDir {
+		t.Fatalf("ASL_GL_BACKEND=zink LD_LIBRARY_PATH = %q", got)
+	}
+	fallbackOverride, err := r.applyGraphicsEnv([]string{"ASL_GL_BACKEND=mobileglues", "LD_LIBRARY_PATH=" + guestGraphicsZinkLibDir + ":" + guestGraphicsLibDir})
+	if err != nil {
+		t.Fatalf("applyGraphicsEnv mobileglues override: %v", err)
+	}
+	if got := envValue(fallbackOverride, "LD_LIBRARY_PATH"); got != guestGraphicsLibDir {
+		t.Fatalf("ASL_GL_BACKEND=mobileglues LD_LIBRARY_PATH = %q", got)
+	}
+	if _, err := r.applyGraphicsEnv([]string{"ASL_GL_BACKEND=bogus"}); err == nil {
+		t.Fatal("expected error for invalid ASL_GL_BACKEND")
 	}
 
 	ctx := r.Kernel.SupervisorContext()

@@ -44,18 +44,33 @@ func NewDevice(socketPath string) *Device {
 	return &Device{socketPath: socketPath}
 }
 
-// HasVulkanCapset queries the host Kumquat server once and reports whether it
-// advertises VIRTGPU_CAPSET_GFXSTREAM_VULKAN (real hardware Vulkan available).
-func HasVulkanCapset(socketPath string) bool {
+// HostCaps summarizes hardware graphics capabilities reported by the host
+// DisplayRole Kumquat server.
+type HostCaps struct {
+	HasVulkan bool
+	HasZink   bool
+}
+
+// QueryHostCaps queries the host Kumquat server once and reports hardware
+// Vulkan and Mesa Zink capability bits.
+func QueryHostCaps(socketPath string) HostCaps {
 	if socketPath == "" {
-		return false
+		return HostCaps{}
 	}
 	conn, err := dialKumquat(socketPath)
 	if err != nil {
-		return false
+		return HostCaps{}
 	}
 	defer func() { _ = conn.close() }()
-	return conn.capsetMask&(1<<virtgpuCapsetGfxstreamVulkan) != 0
+	hasVulkan := conn.capsetMask&(1<<virtgpuCapsetGfxstreamVulkan) != 0
+	flags, err := conn.queryHostCaps()
+	if err != nil {
+		return HostCaps{HasVulkan: hasVulkan}
+	}
+	return HostCaps{
+		HasVulkan: hasVulkan || flags&kumquatHostCapVulkan != 0,
+		HasZink:   flags&kumquatHostCapZink != 0,
+	}
 }
 
 // Register installs /dev/dri/renderD128 (char 226:128, 0666) in vfsObj.

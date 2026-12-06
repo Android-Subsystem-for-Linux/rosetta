@@ -180,6 +180,7 @@ const (
 	kumquatCmdSyncDestroy        = 0x401
 	kumquatCmdSyncSignalPoint    = 0x402
 	kumquatCmdSyncExportPoint    = 0x403
+	kumquatCmdQueryHostCaps      = 0x404
 
 	kumquatRespNumCapsets      = 0x3002
 	kumquatRespCapsetInfo      = 0x3003
@@ -189,6 +190,11 @@ const (
 	kumquatRespCmdSubmit3D     = 0x3007
 	kumquatRespSyncCreate      = 0x3400
 	kumquatRespSyncExportPoint = 0x3403
+	kumquatRespHostCaps        = 0x3404
+
+	kumquatHostCapGLES   = 1 << 0
+	kumquatHostCapVulkan = 1 << 1
+	kumquatHostCapZink   = 1 << 2
 
 	kumquatSyncSignalFlagReset = 1 << 0
 	kumquatSyncExportSignaled  = 0

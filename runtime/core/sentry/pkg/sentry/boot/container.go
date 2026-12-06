@@ -228,7 +228,10 @@ func (r *Runtime) Start() (int32, error) {
 		return 0, err
 	}
 	process := r.Spec.Process
-	environment := r.applyVulkanEnv(process.Env)
+	environment, err := r.applyGraphicsEnv(process.Env)
+	if err != nil {
+		return 0, err
+	}
 	environment, err = user.MaybeAddExecUserHome(ctx, r.rootMount, r.TaskCreds.RealKUID, environment)
 	if err != nil {
 		return 0, fmt.Errorf("boot: init 的 HOME: %w", err)
@@ -466,7 +469,10 @@ func (r *Runtime) ExecStartFor(cid string, process *specs.Process, stdio [3]int)
 	if environment == nil {
 		environment = initial.Env
 	}
-	environment = r.applyVulkanEnv(environment)
+	environment, err = r.applyGraphicsEnv(environment)
+	if err != nil {
+		return nil, err
+	}
 	if environment, err = user.MaybeAddExecUserHome(ctx, view.rootMount, credentials.RealKUID, environment); err != nil {
 		return nil, fmt.Errorf("boot: exec 的 HOME: %w", err)
 	}
@@ -553,33 +559,121 @@ func (r *Runtime) Pause() error {
 	return nil
 }
 
-const guestVulkanDriverFilesEnv = "VK_DRIVER_FILES=" + assets.OptMountPath + "/graphics/share/vulkan/icd.d/asl_icd.aarch64.json"
+const (
+	guestVulkanDriverFilesEnv = "VK_DRIVER_FILES=" + assets.OptMountPath + "/graphics/share/vulkan/icd.d/asl_icd.aarch64.json"
+	guestGraphicsLibDir       = assets.OptMountPath + "/graphics/lib"
+	guestGraphicsZinkLibDir   = guestGraphicsLibDir + "/zink"
+)
 
-func (r *Runtime) hasVulkanCapset() bool {
+func (r *Runtime) hostGraphicsCaps() virtgpu.HostCaps {
 	if !r.virtgpuEnabled {
-		return false
+		return virtgpu.HostCaps{}
 	}
-	r.vulkanProbeOnce.Do(func() {
-		r.vulkanEnabled = virtgpu.HasVulkanCapset(r.virtgpuSocket)
+	r.graphicsProbeOnce.Do(func() {
+		r.graphicsCaps = virtgpu.QueryHostCaps(r.virtgpuSocket)
 	})
-	return r.vulkanEnabled
+	return r.graphicsCaps
 }
 
-// applyVulkanEnv injects VK_DRIVER_FILES for container init and docker exec
-// only when the host Kumquat server advertises real hardware Vulkan support.
-func (r *Runtime) applyVulkanEnv(env []string) []string {
-	if !r.hasVulkanCapset() {
-		return env
+// applyGraphicsEnv injects VK_DRIVER_FILES and Zink/MobileGlues LD_LIBRARY_PATH
+// routing (auto-selected from host Vulkan capabilities or overridden via
+// ASL_GL_BACKEND) on container init and exec.
+func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
+	if !r.virtgpuEnabled {
+		return env, nil
 	}
+	caps := r.hostGraphicsCaps()
+	backend := envValue(env, "ASL_GL_BACKEND")
+	var useZink bool
+	switch backend {
+	case "":
+		useZink = caps.HasZink
+	case "zink":
+		useZink = true
+	case "mobileglues":
+		useZink = false
+	default:
+		return nil, fmt.Errorf("boot: invalid ASL_GL_BACKEND=%q (expected \"zink\" or \"mobileglues\")", backend)
+	}
+
+	out := make([]string, len(env))
+	copy(out, env)
+
+	if caps.HasVulkan && !hasEnvVar(out, "VK_DRIVER_FILES") {
+		out = append(out, guestVulkanDriverFilesEnv)
+	}
+	if useZink {
+		out = upsertEnvPath(out, "LD_LIBRARY_PATH", []string{guestGraphicsZinkLibDir}, []string{guestGraphicsLibDir}, "")
+	} else if backend == "mobileglues" {
+		out = upsertEnvPath(out, "LD_LIBRARY_PATH", nil, []string{guestGraphicsLibDir}, guestGraphicsZinkLibDir)
+	}
+	return out, nil
+}
+
+func hasEnvVar(env []string, key string) bool {
+	prefix := key + "="
 	for _, entry := range env {
-		if strings.HasPrefix(entry, "VK_DRIVER_FILES=") {
-			return env
+		if strings.HasPrefix(entry, prefix) {
+			return true
 		}
 	}
-	out := make([]string, len(env)+1)
-	copy(out, env)
-	out[len(env)] = guestVulkanDriverFilesEnv
-	return out
+	return false
+}
+
+func envValue(env []string, key string) string {
+	prefix := key + "="
+	for i := len(env) - 1; i >= 0; i-- {
+		if strings.HasPrefix(env[i], prefix) {
+			return strings.TrimPrefix(env[i], prefix)
+		}
+	}
+	return ""
+}
+
+func upsertEnvPath(env []string, key string, prepend, appendDirs []string, stripDir string) []string {
+	prefix := key + "="
+	idx := -1
+	var existing []string
+	for i, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			idx = i
+			raw := strings.TrimPrefix(entry, prefix)
+			if raw != "" {
+				for _, part := range strings.Split(raw, ":") {
+					if part != "" && part != stripDir {
+						existing = append(existing, part)
+					}
+				}
+			}
+			break
+		}
+	}
+	if idx == -1 && len(prepend) == 0 && len(appendDirs) == 0 {
+		return env
+	}
+	seen := make(map[string]struct{}, len(prepend)+len(existing)+len(appendDirs))
+	merged := make([]string, 0, len(prepend)+len(existing)+len(appendDirs))
+	addUnique := func(dirs []string) {
+		for _, d := range dirs {
+			if d == "" || d == stripDir {
+				continue
+			}
+			if _, ok := seen[d]; ok {
+				continue
+			}
+			seen[d] = struct{}{}
+			merged = append(merged, d)
+		}
+	}
+	addUnique(prepend)
+	addUnique(existing)
+	addUnique(appendDirs)
+	val := prefix + strings.Join(merged, ":")
+	if idx >= 0 {
+		env[idx] = val
+		return env
+	}
+	return append(env, val)
 }
 
 func (r *Runtime) Resume() error {

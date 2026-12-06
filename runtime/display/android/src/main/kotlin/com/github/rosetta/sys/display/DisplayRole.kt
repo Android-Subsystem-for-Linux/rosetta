@@ -234,6 +234,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                     vulkanSupported = info.vulkanSupported,
                     vulkanDevice = info.vulkanDevice,
                     vulkanVersion = info.vulkanVersion,
+                    zinkCapable = info.zinkCapable,
                 )
             }
         }

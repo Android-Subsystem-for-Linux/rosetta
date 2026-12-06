@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -90,45 +91,45 @@ func configureTotalMemory(spec *specs.Spec) error {
 }
 
 type Runtime struct {
-	ID              string
-	Kernel          *kernel.Kernel
-	Spec            *specs.Spec
-	RootCreds       *auth.Credentials
-	SetupCreds      *auth.Credentials
-	TaskCreds       *auth.Credentials
-	UserNS          *auth.UserNamespace
-	multiContainer  bool
-	virtgpuEnabled  bool
-	virtgpuSocket   string
-	vulkanProbeOnce sync.Once
-	vulkanEnabled   bool
-	closed          atomic.Bool
-	closeMu         sync.Mutex
-	mu              sync.Mutex
-	staged          bool
-	restored        bool
-	started         bool
-	paused          bool
-	exited          bool
-	exitCode        int32
-	rootMount       *vfs.MountNamespace
-	waylandLockFD   *vfs.FileDescription
-	pidNS           *kernel.PIDNamespace
-	utsNS           *kernel.UTSNamespace
-	ipcNS           *kernel.IPCNamespace
-	subs            map[string]*subcontainer // protected by mu
-	kernelIO        kernelIO
-	blockProfile    sync.Mutex
-	mutexProfile    sync.Mutex
-	fdTable         *kernel.FDTable
-	limits          *limits.LimitSet
-	sources         Sources
-	decorfs         *decorfs.FilesystemType
-	initTG          *kernel.ThreadGroup
-	initTTY         *kernel.TTY
-	gateway         *gateway.Gateway
-	links           map[string]hostLink               // protected by mu
-	redirects       map[redirectKey]*gateway.Redirect // protected by mu
+	ID                string
+	Kernel            *kernel.Kernel
+	Spec              *specs.Spec
+	RootCreds         *auth.Credentials
+	SetupCreds        *auth.Credentials
+	TaskCreds         *auth.Credentials
+	UserNS            *auth.UserNamespace
+	multiContainer    bool
+	virtgpuEnabled    bool
+	virtgpuSocket     string
+	graphicsProbeOnce sync.Once
+	graphicsCaps      virtgpu.HostCaps
+	closed            atomic.Bool
+	closeMu           sync.Mutex
+	mu                sync.Mutex
+	staged            bool
+	restored          bool
+	started           bool
+	paused            bool
+	exited            bool
+	exitCode          int32
+	rootMount         *vfs.MountNamespace
+	waylandLockFD     *vfs.FileDescription
+	pidNS             *kernel.PIDNamespace
+	utsNS             *kernel.UTSNamespace
+	ipcNS             *kernel.IPCNamespace
+	subs              map[string]*subcontainer // protected by mu
+	kernelIO          kernelIO
+	blockProfile      sync.Mutex
+	mutexProfile      sync.Mutex
+	fdTable           *kernel.FDTable
+	limits            *limits.LimitSet
+	sources           Sources
+	decorfs           *decorfs.FilesystemType
+	initTG            *kernel.ThreadGroup
+	initTTY           *kernel.TTY
+	gateway           *gateway.Gateway
+	links             map[string]hostLink               // protected by mu
+	redirects         map[redirectKey]*gateway.Redirect // protected by mu
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {

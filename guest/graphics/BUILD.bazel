@@ -77,14 +77,63 @@ linux_guest_opt_artifact(
     src = "//guest/graphics/gles:asl-gles",
 )
 
-# 4. Linux ARM64 guest Vulkan ICD (`libasl-vulkan.so`, Mesa gfxstream + Wayland WSI)
+# 4. Linux ARM64 guest Vulkan ICD (`libasl-vulkan.so`, Mesa gfxstream + Wayland/X11 WSI)
 linux_guest_cxx_so(
     name = "asl_vulkan_so",
     out = "libasl-vulkan.so",
     src = "@mesa//:mesa_gfxstream_guest_vulkan_linux",
 )
 
-# 5. Complete guest graphics Android assets tree (mnt/opt/graphics)
+# 5. Linux ARM64 guest Mesa Zink over Vulkan desktop GL/EGL/GBM/GLES stack (zero LLVM)
+linux_guest_cxx_so(
+    name = "zink_gallium_so",
+    out = "libgallium_zink.so",
+    src = "@mesa//:libgallium_zink.so",
+)
+
+linux_guest_cxx_so(
+    name = "zink_gbm_so",
+    out = "libgbm_zink.so",
+    src = "@mesa//:libgbm_zink.so",
+)
+
+linux_guest_cxx_so(
+    name = "zink_dri_gbm_so",
+    out = "dri_gbm.so",
+    src = "@mesa//:dri_gbm.so",
+)
+
+linux_guest_cxx_so(
+    name = "zink_egl_so",
+    out = "libEGL_zink.so",
+    src = "@mesa//:libEGL_zink.so",
+)
+
+linux_guest_cxx_so(
+    name = "zink_gl_so",
+    out = "libGL_zink.so",
+    src = "@mesa//:libGL_zink.so",
+)
+
+linux_guest_cxx_so(
+    name = "zink_opengl_so",
+    out = "libOpenGL_zink.so",
+    src = "@mesa//:libOpenGL_zink.so",
+)
+
+linux_guest_cxx_so(
+    name = "zink_glesv2_so",
+    out = "libGLESv2_zink.so",
+    src = "@mesa//:libGLESv2_zink.so",
+)
+
+linux_guest_cxx_so(
+    name = "zink_glesv1_cm_so",
+    out = "libGLESv1_CM_zink.so",
+    src = "@mesa//:libGLESv1_CM_zink.so",
+)
+
+# 6. Complete guest graphics Android assets tree (mnt/opt/graphics)
 graphics_assets_bundle(
     name = "assets_tree",
     config_json = ":config.json",
@@ -99,7 +148,9 @@ graphics_assets_bundle(
         "@mobileglues_src//:MobileGlues-cpp/include/ska/LICENSE": "flat-hash-map-LICENSE.txt",
         "@winsys_guest_sysroot//:cxx_license": "llvm-libcxx-LICENSE.txt",
         "@winsys_guest_sysroot//:libffi_license": "libffi-LICENSE.txt",
+        "@winsys_guest_sysroot//:vulkan_loader_license": "vulkan-loader-LICENSE.txt",
         "@winsys_guest_sysroot//:wayland_license": "wayland-LICENSE.txt",
+        "@winsys_guest_sysroot//:x11_license": "x11-LICENSE.txt",
     },
     mobileglues = ":mobileglues_so",
     private_libs = {
@@ -116,4 +167,14 @@ graphics_assets_bundle(
         ":opengl_system_common_so": "libOpenglSystemCommon.so",
     },
     static_assets = glob(["assets/mnt/**"]),
+    zink_libs = {
+        ":zink_dri_gbm_so": "dri_gbm.so",
+        ":zink_egl_so": "libEGL_zink.so",
+        ":zink_gallium_so": "libgallium_zink.so",
+        ":zink_gbm_so": "libgbm_zink.so",
+        ":zink_gl_so": "libGL_zink.so",
+        ":zink_glesv1_cm_so": "libGLESv1_CM_zink.so",
+        ":zink_glesv2_so": "libGLESv2_zink.so",
+        ":zink_opengl_so": "libOpenGL_zink.so",
+    },
 )

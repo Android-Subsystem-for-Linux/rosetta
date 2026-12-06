@@ -24,14 +24,20 @@ use crate::stream_renderer::{
 
 const MAX_COMMAND_SIZE: usize = 4096;
 
-// Rosetta syncobj wire opcodes (disjoint from upstream magma-gpu 0x100..0x2ff / 0x3000..0x30ff).
+// Rosetta extension wire opcodes (disjoint from upstream magma-gpu 0x100..0x2ff / 0x3000..0x30ff).
 const KUMQUAT_CMD_SYNC_CREATE: u32 = 0x400;
 const KUMQUAT_CMD_SYNC_DESTROY: u32 = 0x401;
 const KUMQUAT_CMD_SYNC_SIGNAL_POINT: u32 = 0x402;
 const KUMQUAT_CMD_SYNC_EXPORT_POINT: u32 = 0x403;
+const KUMQUAT_CMD_QUERY_HOST_CAPS: u32 = 0x404;
 
 const KUMQUAT_RESP_SYNC_CREATE: u32 = 0x3400;
 const KUMQUAT_RESP_SYNC_EXPORT_POINT: u32 = 0x3403;
+const KUMQUAT_RESP_HOST_CAPS: u32 = 0x3404;
+
+pub(crate) const HOST_CAP_GLES: u32 = 1 << 0;
+pub(crate) const HOST_CAP_VULKAN: u32 = 1 << 1;
+pub(crate) const HOST_CAP_ZINK: u32 = 1 << 2;
 
 const SYNC_CREATE_FLAG_SIGNALED: u32 = 1 << 0;
 const SYNC_SIGNAL_FLAG_RESET: u32 = 1 << 0;
@@ -251,6 +257,14 @@ impl ClientConnection {
                     let syncobj_id = u32::from_le_bytes(req[8..12].try_into().unwrap());
                     let point = u64::from_le_bytes(req[16..24].try_into().unwrap());
                     self.handle_sync_export_point(gpu, syncobj_id, point)?;
+                }
+                KUMQUAT_CMD_QUERY_HOST_CAPS => {
+                    reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
+                    let resp = kumquat_gpu_protocol_ctrl_hdr {
+                        type_: KUMQUAT_RESP_HOST_CAPS,
+                        payload: gpu.host_caps,
+                    };
+                    send_obj!(self, resp, &[])?;
                 }
                 other => {
                     return Err(format!("unsupported kumquat opcode: 0x{other:x}"));

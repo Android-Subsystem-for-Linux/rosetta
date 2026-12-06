@@ -173,7 +173,7 @@ cc_binary(
         "-rdynamic",
         "-Wl,--image-base=0x34800000",
         "-Wl,--disable-new-dtags",
-        "-Wl,-rpath,/mnt/asl/opt/glibc/lib",
+        "-Wl,-rpath,/mnt/asl/opt/glibc/lib:/mnt/asl/opt/graphics/lib/xta64",
         "-Wl,--no-as-needed",
         "-lc",
         "-lm",

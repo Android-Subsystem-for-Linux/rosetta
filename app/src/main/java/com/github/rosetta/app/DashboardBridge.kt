@@ -323,6 +323,10 @@ class DashboardBridge(
             put("gpuVendor", state.gpuVendor)
             put("gpuRenderer", state.gpuRenderer)
             put("gpuVersion", state.gpuVersion)
+            put("vulkanSupported", state.vulkanSupported)
+            put("vulkanDevice", state.vulkanDevice)
+            put("vulkanVersion", state.vulkanVersion)
+            put("zinkCapable", state.zinkCapable)
             put("pointerLocked", state.pointerLocked)
             put("imeActive", state.imeActive)
         }

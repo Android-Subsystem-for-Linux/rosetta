@@ -38,6 +38,7 @@ pub(crate) struct GpuState {
     pub(crate) renderer: GfxstreamRenderer,
     pub(crate) registry: Arc<GpuRegistry>,
     pub(crate) syncobjs: Arc<SyncobjRegistry>,
+    pub(crate) host_caps: u32,
     fences: Arc<FenceTable>,
     next_id: u32,
     pub(crate) resources: BTreeMap<u32, TrackedResource>,
@@ -151,7 +152,9 @@ fn init_kumquat(
     }
 
     let _ = std::fs::remove_file(socket_path);
-    let gpu = GpuState::new(registry, syncobjs, vulkan.is_some())?;
+    let enable_vulkan = vulkan.is_some();
+    let zink_capable = vulkan.is_some_and(|v| v.zink_capable);
+    let gpu = GpuState::new(registry, syncobjs, enable_vulkan, zink_capable)?;
     let info = bridge::device_info().unwrap_or(GpuDeviceInfo {
         vendor: String::new(),
         renderer: String::new(),
@@ -291,6 +294,7 @@ impl GpuState {
         registry: Arc<GpuRegistry>,
         syncobjs: Arc<SyncobjRegistry>,
         enable_vulkan: bool,
+        zink_capable: bool,
     ) -> Result<Self, String> {
         let fences = Arc::new(FenceTable {
             pending: Mutex::new(BTreeMap::new()),
@@ -298,10 +302,18 @@ impl GpuState {
         let cookie = Arc::into_raw(Arc::clone(&fences)) as *mut c_void;
         let renderer =
             GfxstreamRenderer::init(cookie, on_gfxstream_fence, drop_fence_cookie, enable_vulkan)?;
+        let mut host_caps = crate::kumquat_client::HOST_CAP_GLES;
+        if enable_vulkan {
+            host_caps |= crate::kumquat_client::HOST_CAP_VULKAN;
+        }
+        if zink_capable {
+            host_caps |= crate::kumquat_client::HOST_CAP_ZINK;
+        }
         Ok(Self {
             renderer,
             registry,
             syncobjs,
+            host_caps,
             fences,
             next_id: KUMQUAT_ID_BASE,
             resources: BTreeMap::new(),

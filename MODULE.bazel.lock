@@ -141,6 +141,8 @@
     "https://bcr.bazel.build/modules/rules_apple/3.16.0/MODULE.bazel": "0d1caf0b8375942ce98ea944be754a18874041e4e0459401d925577624d3a54a",
     "https://bcr.bazel.build/modules/rules_apple/4.1.0/MODULE.bazel": "76e10fd4a48038d3fc7c5dc6e63b7063bbf5304a2e3bd42edda6ec660eebea68",
     "https://bcr.bazel.build/modules/rules_apple/4.1.0/source.json": "8ee81e1708756f81b343a5eb2b2f0b953f1d25c4ab3d4a68dc02754872e80715",
+    "https://bcr.bazel.build/modules/rules_bison/0.4.bcr.1/MODULE.bazel": "533fafa678511503c661f36fd36f21d860da785c79116a013ec763668e320bbb",
+    "https://bcr.bazel.build/modules/rules_bison/0.4.bcr.1/source.json": "a59670370c902b0a1bc901303e3783b6247c3df73b1554a32cc00927c5c38504",
     "https://bcr.bazel.build/modules/rules_cc/0.0.1/MODULE.bazel": "cb2aa0747f84c6c3a78dad4e2049c154f08ab9d166b1273835a8174940365647",
     "https://bcr.bazel.build/modules/rules_cc/0.0.10/MODULE.bazel": "ec1705118f7eaedd6e118508d3d26deba2a4e76476ada7e0e3965211be012002",
     "https://bcr.bazel.build/modules/rules_cc/0.0.15/MODULE.bazel": "6704c35f7b4a72502ee81f61bf88706b54f06b3cbe5558ac17e2e14666cd5dcc",
@@ -167,6 +169,8 @@
     "https://bcr.bazel.build/modules/rules_cc/0.2.4/MODULE.bazel": "1ff1223dfd24f3ecf8f028446d4a27608aa43c3f41e346d22838a4223980b8cc",
     "https://bcr.bazel.build/modules/rules_cc/0.2.8/MODULE.bazel": "f1df20f0bf22c28192a794f29b501ee2018fa37a3862a1a2132ae2940a23a642",
     "https://bcr.bazel.build/modules/rules_cc/0.2.9/MODULE.bazel": "34263f1dca62ea664265438cef714d7db124c03e1ed55ebb4f1dc860164308d1",
+    "https://bcr.bazel.build/modules/rules_flex/0.4.1/MODULE.bazel": "f3d0e224cdce177fdc17ae8cbae9c7bd7010149b9a9482897d289090b9e78034",
+    "https://bcr.bazel.build/modules/rules_flex/0.4.1/source.json": "09c7de298925d653c98fa242ca490a991703bcfe1da8c4c75432d51c4803e3be",
     "https://bcr.bazel.build/modules/rules_foreign_cc/0.9.0/MODULE.bazel": "c9e8c682bf75b0e7c704166d79b599f93b72cfca5ad7477df596947891feeef6",
     "https://bcr.bazel.build/modules/rules_go/0.41.0/MODULE.bazel": "55861d8e8bb0e62cbd2896f60ff303f62ffcb0eddb74ecb0e5c0cbe36fc292c8",
     "https://bcr.bazel.build/modules/rules_go/0.42.0/MODULE.bazel": "8cfa875b9aa8c6fce2b2e5925e73c1388173ea3c32a0db4d2b4804b453c14270",
@@ -178,6 +182,7 @@
     "https://bcr.bazel.build/modules/rules_java/6.3.0/MODULE.bazel": "a97c7678c19f236a956ad260d59c86e10a463badb7eb2eda787490f4c969b963",
     "https://bcr.bazel.build/modules/rules_java/7.12.2/MODULE.bazel": "579c505165ee757a4280ef83cda0150eea193eed3bef50b1004ba88b99da6de6",
     "https://bcr.bazel.build/modules/rules_java/7.6.1/MODULE.bazel": "2f14b7e8a1aa2f67ae92bc69d1ec0fa8d9f827c4e17ff5e5f02e91caa3b2d0fe",
+    "https://bcr.bazel.build/modules/rules_java/8.11.0/MODULE.bazel": "c3d280bc5ff1038dcb3bacb95d3f6b83da8dd27bba57820ec89ea4085da767ad",
     "https://bcr.bazel.build/modules/rules_java/8.5.1/MODULE.bazel": "d8a9e38cc5228881f7055a6079f6f7821a073df3744d441978e7a43e20226939",
     "https://bcr.bazel.build/modules/rules_java/8.6.0/MODULE.bazel": "9c064c434606d75a086f15ade5edb514308cccd1544c2b2a89bbac4310e41c71",
     "https://bcr.bazel.build/modules/rules_java/8.6.1/MODULE.bazel": "f4808e2ab5b0197f094cabce9f4b006a27766beb6a9975931da07099560ca9c2",
@@ -194,6 +199,9 @@
     "https://bcr.bazel.build/modules/rules_license/0.0.7/MODULE.bazel": "088fbeb0b6a419005b89cf93fe62d9517c0a2b8bb56af3244af65ecfe37e7d5d",
     "https://bcr.bazel.build/modules/rules_license/1.0.0/MODULE.bazel": "a7fda60eefdf3d8c827262ba499957e4df06f659330bbe6cdbdb975b768bb65c",
     "https://bcr.bazel.build/modules/rules_license/1.0.0/source.json": "a52c89e54cc311196e478f8382df91c15f7a2bfdf4c6cd0e2675cc2ff0b56efb",
+    "https://bcr.bazel.build/modules/rules_m4/0.3.1/MODULE.bazel": "dcfb70aa14ba4ab99bcda9605d6fd0c8de4531a74bf854fb76ecd9f93a6f1e7e",
+    "https://bcr.bazel.build/modules/rules_m4/0.3.bcr.1/MODULE.bazel": "41d4602bb89a1495fef1e694837f47bf18fc86e4cd7fb00cd6a4f6c0d2c395e4",
+    "https://bcr.bazel.build/modules/rules_m4/0.3.bcr.1/source.json": "0f3dffd7c11d8ae41eaf65ebcca59df6ed0b6cc44bd323129f1070ded71160f5",
     "https://bcr.bazel.build/modules/rules_nodejs/6.7.7/MODULE.bazel": "e80c95eebba3e38fa28ea0553ec580e4bffbbe8d0e8fa892457fa0e6b616f3d8",
     "https://bcr.bazel.build/modules/rules_nodejs/6.7.7/source.json": "60081c2448d70db3c5c0e75f55c0a55a22b2144646c21977c46c4986dacacdb6",
     "https://bcr.bazel.build/modules/rules_pkg/1.0.1/MODULE.bazel": "5b1df97dbc29623bccdf2b0dcd0f5cb08e2f2c9050aab1092fd39a41e82686ff",
@@ -253,6 +261,93 @@
   },
   "selectedYankedVersions": {},
   "moduleExtensions": {
+    "@@rules_bison+//bison/internal:default_toolchain_ext.bzl%default_toolchain_ext": {
+      "general": {
+        "bzlTransitiveDigest": "dlrkPesfcnFwHilepqP9ieGdcn6SnaxA/FRcRn9l774=",
+        "usagesDigest": "kBaCLGnVttF2Hz+6YD1dzUpcKdWLHSFl/3h0+mPfxMw=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "bison_v3.3.2": {
+            "repoRuleId": "@@rules_bison+//bison/rules:bison_repository.bzl%bison_repository",
+            "attributes": {
+              "version": "3.3.2"
+            }
+          },
+          "bison": {
+            "repoRuleId": "@@rules_bison+//bison/rules:bison_toolchain_repository.bzl%bison_toolchain_repository",
+            "attributes": {
+              "bison_repository": "@bison_v3.3.2"
+            }
+          }
+        },
+        "moduleExtensionMetadata": {
+          "explicitRootModuleDirectDeps": [
+            "bison"
+          ],
+          "explicitRootModuleDirectDevDeps": [],
+          "useAllRepos": "NO",
+          "reproducible": false
+        }
+      }
+    },
+    "@@rules_flex+//flex/internal:default_toolchain_ext.bzl%default_toolchain_ext": {
+      "general": {
+        "bzlTransitiveDigest": "N7zM4XDqpIYBtt0DhdgpWMpP91wlndN5XOpIUU0IiUc=",
+        "usagesDigest": "ZZBq14MWGSERijKxcHRMJGU9sR8XcxkhS79OZB2Bz6k=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "flex_v2.6.4": {
+            "repoRuleId": "@@rules_flex+//flex/rules:flex_repository.bzl%flex_repository",
+            "attributes": {
+              "version": "2.6.4"
+            }
+          },
+          "flex": {
+            "repoRuleId": "@@rules_flex+//flex/rules:flex_toolchain_repository.bzl%flex_toolchain_repository",
+            "attributes": {
+              "flex_repository": "@flex_v2.6.4"
+            }
+          }
+        },
+        "moduleExtensionMetadata": {
+          "explicitRootModuleDirectDeps": [
+            "flex"
+          ],
+          "explicitRootModuleDirectDevDeps": [],
+          "useAllRepos": "NO",
+          "reproducible": false
+        }
+      }
+    },
+    "@@rules_m4+//m4/internal:default_toolchain_ext.bzl%default_toolchain_ext": {
+      "general": {
+        "bzlTransitiveDigest": "f9QX0T4bok6chCgsab761GzOe+jiOgtDXkPKcF8kSgc=",
+        "usagesDigest": "mAPTbsLqgPwbTIUSgrD4eVzTGI+BCmgG19qxyiT7qNY=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "m4_v1.4.18": {
+            "repoRuleId": "@@rules_m4+//m4/rules:m4_repository.bzl%m4_repository",
+            "attributes": {
+              "version": "1.4.18"
+            }
+          },
+          "m4": {
+            "repoRuleId": "@@rules_m4+//m4/rules:m4_toolchain_repository.bzl%m4_toolchain_repository",
+            "attributes": {
+              "m4_repository": "@m4_v1.4.18"
+            }
+          }
+        },
+        "moduleExtensionMetadata": {
+          "explicitRootModuleDirectDeps": [
+            "m4"
+          ],
+          "explicitRootModuleDirectDevDeps": [],
+          "useAllRepos": "NO",
+          "reproducible": false
+        }
+      }
+    },
     "@@rules_python+//python/uv:uv.bzl%uv": {
       "general": {
         "bzlTransitiveDigest": "/TRCIwkFYo7fpSOLJ54wXFHVpcYJ5edXrsPRRAmCrAg=",
@@ -3651,9 +3746,56 @@
       "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/l/llvm-toolchain-18/libc++abi1-18_18.1.3-1_arm64.deb": "8498b93087f4fff45b67cbe38b402311777dde62ff719368ada80c50f306c0a6",
       "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/l/llvm-toolchain-18/libunwind-18-dev_18.1.3-1_arm64.deb": "d7c347fc5a6e3bcb8cb66763307bbd877e06b6790aea2a8673fd679c2197e1de",
       "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/l/llvm-toolchain-18/libunwind-18_18.1.3-1_arm64.deb": "b0e34271cf3503af66038aaa735b541b99c82490c7605dbcde7ca0a73a0aa5f3",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libb/libbsd/libbsd0_0.11.7-2_arm64.deb": "ef00f132ddd268ee67d756998723ee18543db27ab34930c0a9f1cff75cf55382",
       "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libf/libffi/libffi8_3.4.6-1_arm64.deb": "b7c4a61b66bddda60bd0cc821d0c9dd17becae48d7fbae2ddcc26c7682c4060d",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libm/libmd/libmd0_1.0.4-2_arm64.deb": "99a8c7dd591fae9fb37d8bf8dfdffa850e207fa405b3198c5b24711a5f972381",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libx11/libx11-6_1.8.7-1_arm64.deb": "159d6a0d8238ddb78932f8d37bae3de4b4aa68d4c0a7984d483f3777b8b1d67c",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libx11/libx11-dev_1.8.7-1_arm64.deb": "1be4b184d3f546f92bda282aa1bdd63f4c5f5848c40fb9d8de917d3e324436ba",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libx11/libx11-xcb-dev_1.8.7-1_arm64.deb": "8f42e6b35b3a32e07a365b39d78aa64dc864b75ff33f2146ccf046573aed3103",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libx11/libx11-xcb1_1.8.7-1_arm64.deb": "4371354e7107592159bcaeffbc434d9e96426caa5ec6059a214a3f50182ec68b",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxau/libxau-dev_1.0.9-1_arm64.deb": "21db3761a8f388fc83707c00fac645d4332737a859dd727571e1e6ede003b048",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxau/libxau6_1.0.9-1_arm64.deb": "36c2bf400641a80521093771dc2562c903df4065f9eb03add50d90564337ea6c",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-dri3-0_1.15-1_arm64.deb": "a4b2a700d0da1dcaddc6435986d2ae45e8efdb58a2892a2e87cebb0c85dca359",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-dri3-dev_1.15-1_arm64.deb": "b8db68968bc1d30884699dd1426a4573df9d2fd136bb5c2d2540e6ec54ea7ff5",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-glx0-dev_1.15-1_arm64.deb": "fe816750dade3e364a1683c6ba3b1abef7f0694f013f0c47e5b6a8238b9aceaa",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-glx0_1.15-1_arm64.deb": "4ad61651315a9267e4447af9cc1a63b08eded03697af34fa65cc3128f5466e37",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-present-dev_1.15-1_arm64.deb": "91b5e26057209d6611622f4a29f9c98b09d553848c06de45a63cce658ba59d10",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-present0_1.15-1_arm64.deb": "df2148b69f25b6a31af73bcfb355b2ae3724678167457996febb3d335377ca17",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-randr0-dev_1.15-1_arm64.deb": "53c5a310889ca7d2371ff908fda984f499fc8931867447fe23a2be1607e3c2dc",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-randr0_1.15-1_arm64.deb": "9e09fe9b7f6ac596f8b14499e9a10c336b7d3ff27e78f751dffeac9975113004",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-render0-dev_1.15-1_arm64.deb": "41faa12cb10a66b4dd06ef5f0aee1671eb8eda88d7676d194327711f0b05b285",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-render0_1.15-1_arm64.deb": "8d431caeae9dd0f7490caef1d66de0b7a7d3817afe021b6d55bedbba7b19bf43",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-shape0-dev_1.15-1_arm64.deb": "ac3ce3070d8dd13fd6fe8f1548c547b5c8bdea486c78c1b3bb2995a6b1db3408",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-shape0_1.15-1_arm64.deb": "8fd520c537f00cc5d29ff3ef4417d1182c4a7475c5d5c0998f137a9f52eb02a5",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-shm0-dev_1.15-1_arm64.deb": "91dd1dfef7990d1820842001b4a3674359ee049c6f873523260d056b4e880efd",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-shm0_1.15-1_arm64.deb": "825931950d42f51cd795cf2e5b9399d840225491e95ec530e0c5a9145c4ba5a0",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-sync-dev_1.15-1_arm64.deb": "10859a863143b673a1be81459c053736919c198f8ef5758c13f28d029dcabc48",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-sync1_1.15-1_arm64.deb": "63f165fb851ffacf021cdc4224fb93f5694a5c03dc699f2f4237aa67e1550d25",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-xfixes0-dev_1.15-1_arm64.deb": "7a7f518b9976bafdcf38c8b1ffe82b403bdca8ca1368135e611628cb13aaa39d",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb-xfixes0_1.15-1_arm64.deb": "e6cfc1f2a68d4c7f0c10e8bf24ebab20d791ba96ec1ca70824ccd927f0fa9e21",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb1-dev_1.15-1_arm64.deb": "87b5c3f1bb130727df68295ecfaadc305ee10c150afeb1a183e95b9150e18db5",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxcb/libxcb1_1.15-1_arm64.deb": "041d9a68415c3ccf3ce8f4f8b88e4bbfb5dc1f0d97013c6ef8423e620ea50f84",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxdmcp/libxdmcp-dev_1.1.2-3_arm64.deb": "6fd0bc51f3a4e6b7f944f24f15524a4c4ba68a4b0aa136c18bdb96a2d36988f2",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxdmcp/libxdmcp6_1.1.2-3_arm64.deb": "e92569ac33247261aa09adfadc34ced3994ac301cf8b58de415a2d5dbf15ccfc",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxext/libxext-dev_1.3.4-1%2Bb1_arm64.deb": "07f5e3efeba9564071885b2d0d2ba277692fa309a9f05ef862688af0022b1fcf",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxext/libxext6_1.3.4-1%2Bb1_arm64.deb": "5e9c0ad606eb4674c645fe8e0e64330c47d2729f7a59ed569848610efd5d5b62",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxfixes/libxfixes-dev_6.0.0-2_arm64.deb": "25266e1bd10c7624210abf3aa3eb85e3886b6c8c08b2ecc396b8a04f24c10082",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxfixes/libxfixes3_6.0.0-2_arm64.deb": "d47bda8fed01b19b41d503e2df05d9166c58e30e2376f2f8784ceb7a834befe6",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxrender/libxrender-dev_0.9.10-1.1_arm64.deb": "26a3ef50910cae3422c20af90a4a4deb85e7da3680c9192e50efc01b7e1b2f8f",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxrender/libxrender1_0.9.10-1.1_arm64.deb": "f260193deb4eaf0b410a1c61e1f84804366ee3372b8bad9f38005f7dbcd89aae",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxshmfence/libxshmfence-dev_1.3-1_arm64.deb": "b3ba827995bcec974d1517ce23d09c04aa77a8714363c1fc54d0947a853d7ca1",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxshmfence/libxshmfence1_1.3-1_arm64.deb": "fa2edaae6902681ecd02534dcdf8389ac48714d3385d572cc17747160957acc8",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxxf86vm/libxxf86vm-dev_1.1.4-1%2Bb2_arm64.deb": "10950d16ac436cae7dd7e4153fba3cbfdfaa3fd4850ccd732ea3d4609733665d",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/libx/libxxf86vm/libxxf86vm1_1.1.4-1%2Bb2_arm64.deb": "8a4826772ac480804d6b8d776a4130d95260c036b9b218de4c8a0f07eb9c5bba",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/v/vulkan-loader/libvulkan-dev_1.3.275.0-1_arm64.deb": "099c2e7273c47bc214acec94bc63c926163e0b139e6e9bc4dec3b48991b6cb29",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/v/vulkan-loader/libvulkan1_1.3.275.0-1_arm64.deb": "f305d34bdbfeb2f8572b593f5c9ff54fed8e920ef082770ad6c48503deac28b5",
       "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/w/wayland/libwayland-client0_1.22.0-2.1%2Bb1_arm64.deb": "39bfdd29d43f59360e729abe8a39f0940ebe7ca7282abd7e111d4ed81246222b",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/w/wayland/libwayland-cursor0_1.22.0-2.1%2Bb1_arm64.deb": "5d428690e588c063a01c48d629adc087bb67275102627045546551b55dda0ef3",
       "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/w/wayland/libwayland-dev_1.22.0-2.1%2Bb1_arm64.deb": "be91333410d2c8cb6418a58c845cdaf3c68ad1827cfbb8f62bfdeee259c7a643",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/w/wayland/libwayland-egl-backend-dev_1.22.0-2.1%2Bb1_arm64.deb": "3936bf96122e25e0b84a43a3b779b630a5920f27c82debd102aa5589c0339cb5",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/w/wayland/libwayland-egl1_1.22.0-2.1%2Bb1_arm64.deb": "ecf0107c641ff462a23a98103830c889cf8f9a0fa18f221ac330d5748a5e40c5",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/w/wayland/libwayland-server0_1.22.0-2.1%2Bb1_arm64.deb": "742a799dd60f94764ed7c283122bb8d59949fb12ed385d695dd6eb8348a6417b",
+      "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/x/xorgproto/x11proto-dev_2023.2-1_all.deb": "4b9a0df6ffa80436add5fe64c24dd68a3174dddc42c67f5c007835b674d21c59",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/b/busybox/busybox-static_1.37.0-6%2Bb9_arm64.deb": "c833be48abfa16bc19c4966ec93e289ff1ce5d2f1476cad3a57bd105378cd15c",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/g/gcc-16/gcc-16-base_16.2.0-3_arm64.deb": "c9c21cce3ac88d1e8bcf1b990c9589cb6ed7cf4cfb84d6eb7efd35a79896251a",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/g/gcc-16/libgcc-16-dev_16.2.0-3_amd64.deb": "5c35cbcc5730401d8d427bec286b0515ae5aba496587cfd87e4bd7199c3e9062",

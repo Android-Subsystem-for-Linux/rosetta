@@ -34,6 +34,8 @@ def verify_elf_common(readelf_bin, elf_path, expected_rpath_pattern):
     dyn = run([readelf_bin, "-d", elf_path])
     if "(RUNPATH)" in dyn:
         raise RuntimeError(f"{elf_path} unexpectedly uses DT_RUNPATH instead of DT_RPATH:\n{dyn}")
+    if "STATIC_TLS" in dyn:
+        raise RuntimeError(f"{elf_path} sets DF_STATIC_TLS, which breaks dlopen() under glibc:\n{dyn}")
     if expected_rpath_pattern:
         if not re.search(rf"\(RPATH\)[^\n]*\[{expected_rpath_pattern}\]", dyn):
             raise RuntimeError(
@@ -148,10 +150,23 @@ def main():
     bin_dir = os.path.join(bundle_dir, "bin")
     lib_dir = os.path.join(bundle_dir, "lib")
     private_dir = os.path.join(lib_dir, "private")
+    zink_dir = os.path.join(lib_dir, "zink")
+    zink_private_dir = os.path.join(zink_dir, "private")
+    xta64_dir = os.path.join(lib_dir, "xta64")
     mg_share_dir = os.path.join(bundle_dir, "share", "mobileglues")
     icd_dir = os.path.join(bundle_dir, "share", "vulkan", "icd.d")
     licenses_dir = os.path.join(bundle_dir, "licenses")
-    for d in (bin_dir, lib_dir, private_dir, mg_share_dir, icd_dir, licenses_dir):
+    for d in (
+        bin_dir,
+        lib_dir,
+        private_dir,
+        zink_dir,
+        zink_private_dir,
+        xta64_dir,
+        mg_share_dir,
+        icd_dir,
+        licenses_dir,
+    ):
         os.makedirs(d, exist_ok=True)
 
     # 1. Core guest GL/EGL/Vulkan libraries (all private runtimes isolated inside lib/private/)
@@ -173,17 +188,74 @@ def main():
     for rt, rel_src in sysroot_rts:
         copy_and_strip(strip_bin, os.path.join(sysroot, rel_src), os.path.join(private_dir, rt))
 
+    # Isolated ARM64 Vulkan/Wayland/X11/XCB runtime closure for Box64 (BOX64_LD_LIBRARY_PATH)
+    # and fallback RPATH of Zink/Vulkan WSI in minimal Wayland-only containers.
+    xta64_sysroot_rts = [
+        ("libvulkan.so.1", "libvulkan.so.1.3.275"),
+        ("libwayland-cursor.so.0", "libwayland-cursor.so.0.22.0"),
+        ("libwayland-egl.so.1", "libwayland-egl.so.1.22.0"),
+        ("libwayland-server.so.0", "libwayland-server.so.0.22.0"),
+        ("libX11.so.6", "libX11.so.6.4.0"),
+        ("libX11-xcb.so.1", "libX11-xcb.so.1.0.0"),
+        ("libXext.so.6", "libXext.so.6.4.0"),
+        ("libXfixes.so.3", "libXfixes.so.3.1.0"),
+        ("libXrender.so.1", "libXrender.so.1.3.0"),
+        ("libXxf86vm.so.1", "libXxf86vm.so.1.0.0"),
+        ("libXau.so.6", "libXau.so.6.0.0"),
+        ("libXdmcp.so.6", "libXdmcp.so.6.0.0"),
+        ("libxcb.so.1", "libxcb.so.1.1.0"),
+        ("libxcb-glx.so.0", "libxcb-glx.so.0.0.0"),
+        ("libxcb-dri3.so.0", "libxcb-dri3.so.0.1.0"),
+        ("libxcb-present.so.0", "libxcb-present.so.0.0.0"),
+        ("libxcb-sync.so.1", "libxcb-sync.so.1.0.0"),
+        ("libxcb-xfixes.so.0", "libxcb-xfixes.so.0.0.0"),
+        ("libxcb-shm.so.0", "libxcb-shm.so.0.0.0"),
+        ("libxcb-randr.so.0", "libxcb-randr.so.0.1.0"),
+        ("libxcb-render.so.0", "libxcb-render.so.0.0.0"),
+        ("libxcb-shape.so.0", "libxcb-shape.so.0.0.0"),
+        ("libxshmfence.so.1", "libxshmfence.so.1.0.0"),
+        ("libbsd.so.0", "libbsd.so.0.11.7"),
+        ("libmd.so.0", "libmd.so.0.0.5"),
+    ]
+    for soname, src_name in xta64_sysroot_rts:
+        copy_and_strip(
+            strip_bin,
+            os.path.join(sysroot, "usr", "lib", "aarch64-linux-gnu", src_name),
+            os.path.join(xta64_dir, soname),
+        )
+
     private_libs = spec["private_libs"]
     for name, src in sorted(private_libs.items()):
         copy_and_strip(strip_bin, src, os.path.join(private_dir, name))
 
-    # 2. Complete ELF audits for GL/EGL/Vulkan libraries
-    verify_elf_common(readelf_bin, os.path.join(private_dir, "libmobileglues.so"), r"\$ORIGIN:\$ORIGIN/\.\.")
+    zink_libs = spec["zink_libs"]
+    for name, src in sorted(zink_libs.items()):
+        copy_and_strip(strip_bin, src, os.path.join(zink_private_dir, name))
+
+    # 2. Complete ELF audits for GL/EGL/Vulkan/Zink/xta64 libraries
+    verify_elf_common(readelf_bin, os.path.join(private_dir, "libmobileglues.so"), r"\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\.")
     for rt, _ in sysroot_rts:
         verify_elf_common(readelf_bin, os.path.join(private_dir, rt), "")
+    for soname, _ in xta64_sysroot_rts:
+        verify_elf_common(readelf_bin, os.path.join(xta64_dir, soname), "")
     for name in sorted(private_libs):
         verify_elf_common(readelf_bin, os.path.join(private_dir, name), r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*")
+    for name in sorted(zink_libs):
+        verify_elf_common(
+            readelf_bin,
+            os.path.join(zink_private_dir, name),
+            r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
+        )
     verify_symbol_isolation(readelf_bin, private_dir)
+
+    zink_gl_syms = exported_symbols(readelf_bin, os.path.join(zink_private_dir, "libGL_zink.so"))
+    for req in ("glXCreateContext", "glXGetProcAddress", "glGetString"):
+        if req not in zink_gl_syms:
+            raise RuntimeError(f"libGL_zink.so missing required symbol {req}")
+    zink_egl_syms = exported_symbols(readelf_bin, os.path.join(zink_private_dir, "libEGL_zink.so"))
+    for req in ("eglGetDisplay", "eglCreateContext", "eglSwapBuffers"):
+        if req not in zink_egl_syms:
+            raise RuntimeError(f"libEGL_zink.so missing required symbol {req}")
 
     # 3. Config, Vulkan ICD manifest, licenses, and SHA256SUMS over guest-visible graphics files
     shutil.copyfile(spec["config_json"], os.path.join(mg_share_dir, "config.json"))
@@ -231,6 +303,8 @@ def main():
             "libEGL.so.1": "private/libasl-egl.so",
             "libGL.so": "private/libmobileglues.so",
             "libGL.so.1": "private/libmobileglues.so",
+            "libGLX.so": "private/libmobileglues.so",
+            "libGLX.so.0": "private/libmobileglues.so",
             "libGLESv1_CM.so": "private/libGLESv1_CM_emulation.so",
             "libGLESv1_CM.so.1": "private/libGLESv1_CM_emulation.so",
             "libGLESv2.so": "private/libasl-gles.so",
@@ -249,6 +323,41 @@ def main():
             "libEGL.so.1": "libasl-egl.so",
             "libEGL.so.19": "libasl-egl.so",
             "libGLESv3_CM.so": "libGLESv2_emulation.so",
+        },
+    )
+    write_metadata(
+        zink_dir,
+        symlinks={
+            "libEGL.so": "private/libEGL_zink.so",
+            "libEGL.so.1": "private/libEGL_zink.so",
+            "libGL.so": "private/libGL_zink.so",
+            "libGL.so.1": "private/libGL_zink.so",
+            "libGLX.so": "private/libGL_zink.so",
+            "libGLX.so.0": "private/libGL_zink.so",
+            "libGLESv1_CM.so": "private/libGLESv1_CM_zink.so",
+            "libGLESv1_CM.so.1": "private/libGLESv1_CM_zink.so",
+            "libGLESv2.so": "private/libGLESv2_zink.so",
+            "libGLESv2.so.2": "private/libGLESv2_zink.so",
+            "libOpenGL.so": "private/libOpenGL_zink.so",
+            "libOpenGL.so.0": "private/libOpenGL_zink.so",
+            "libgbm.so": "private/libgbm_zink.so",
+            "libgbm.so.1": "private/libgbm_zink.so",
+        },
+    )
+    write_metadata(
+        zink_private_dir,
+        executables=list(zink_libs.keys()),
+        symlinks={
+            "libgbm.so.1": "libgbm_zink.so",
+        },
+    )
+    write_metadata(
+        xta64_dir,
+        executables=[soname for soname, _ in xta64_sysroot_rts],
+        symlinks={
+            "libffi.so.8": "../private/libffi.so.8",
+            "libvulkan.so": "libvulkan.so.1",
+            "libwayland-client.so.0": "../private/libwayland-client.so.0",
         },
     )
     write_metadata(

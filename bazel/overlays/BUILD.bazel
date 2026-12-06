@@ -13,6 +13,7 @@ exports_files([
     "libsndfile.BUILD.bazel",
     "mesa_guest_vulkan.patch",
     "mesa_linux_vulkan.BUILD.frag",
+    "mesa_linux_zink.BUILD.frag",
     "mobileglues.BUILD.bazel",
     "pulseaudio.BUILD.bazel",
     "quickjs-ng.BUILD.bazel",

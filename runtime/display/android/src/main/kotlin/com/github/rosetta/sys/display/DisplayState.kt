@@ -17,6 +17,7 @@ data class DisplayState(
     val vulkanSupported: Boolean = false,
     val vulkanDevice: String = "",
     val vulkanVersion: String = "",
+    val zinkCapable: Boolean = false,
     val pointerLocked: Boolean = false,
     val imeActive: Boolean = false,
     val idleInhibited: Boolean = false,

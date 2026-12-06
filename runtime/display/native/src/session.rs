@@ -39,6 +39,7 @@ pub struct NativeGpuInfo {
     pub vulkan_supported: bool,
     pub vulkan_device: String,
     pub vulkan_version: String,
+    pub zink_capable: bool,
 }
 
 #[uniffi::export(callback_interface)]
@@ -196,6 +197,7 @@ impl NativeDisplaySession {
                 .as_ref()
                 .map(|v| v.api_version_string.clone())
                 .unwrap_or_default(),
+            zink_capable: probed_vulkan.as_ref().is_some_and(|v| v.zink_capable),
         };
 
         let ahb_2d = Arc::new(Native2dStore::new());
