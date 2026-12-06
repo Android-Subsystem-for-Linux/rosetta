@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [gVisor 分支](fork.md) · [Hosted 执行](../shim/hosted.md) · [术语表](../guide/glossary.md)
 
-**Sentry 使用的 systrap 平台是 `runtime/sentry/pkg/sentry/platform/systrap` 下的一份 arm64 副本，不直接引用子模块里的包。保留副本是为了在 hosted 接缝上定制，其余部分逐字跟随上游：消息、寄存器布局、context queue、futex 序号、调度与快速路径控制器都是上游代码。**
+**Sentry 使用的 systrap 平台是 `runtime/core/sentry/pkg/sentry/platform/systrap` 下的一份 arm64 副本，不直接引用子模块里的包。保留副本是为了在 hosted 接缝上定制，其余部分逐字跟随上游：消息、寄存器布局、context queue、futex 序号、调度与快速路径控制器都是上游代码。**
 
 systrap 用共享内存交接 guest 现场，Android 进程模型的差异由外围适配补齐。
 

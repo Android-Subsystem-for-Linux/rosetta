@@ -67,7 +67,7 @@ Mac 经 API 隧道访问它。adb forward 不传递 TCP 半关闭：Mac 一端�
 Windows 的命名管道用消息模式：通过 Cosmopolitan NT 接口在运行期创建 `PIPE_TYPE_MESSAGE` 命名管道，以零长度消息表达写方向结束，docker CLI 每次 attach 的半关闭才能穿过隧道。管道 ACL（`D:P(A;;GA;;;OW)`）限定为创建它的用户，因为这个端点提供完整 Docker API；`--socket` 改成其他 `\\.\pipe\<名字>` 时同样按此设置。
 
 ```sh
-bazel run //host/devtools:devtools -- --device "$ANDROID_SERIAL" docker &   # --socket、--context 可改缺省值
+bazel run --config=local //devtools/cli:devtools -- --device "$ANDROID_SERIAL" docker &   # --socket、--context 可改缺省值
 docker --context rosetta run --rm alpine echo hi
 docker context use rosetta             # 或者设为当前 context
 ```

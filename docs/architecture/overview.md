@@ -26,7 +26,7 @@ flowchart TB
 | 角色 | 职责 |
 |---|---|
 | Supervisor | Worker 进程树：创建、停止、父进程死亡时级联回收、组件压力与常驻角色；唯一的 FGS，不认识容器 |
-| DevToolsProvider | `:devtools` 的 CLI 接入组件，运行在 `:supervisor` 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结；代码上仍仅经公开 AIDL 把 runsc 容器创建为以容器 ID 命名的顶层 Sentry，不触发主进程预热 |
+| DevToolsProvider | `devtools/android` 的 CLI 接入组件，运行在 `:supervisor` 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结；代码上仍仅经公开 AIDL 把 runsc 容器创建为以容器 ID 命名的顶层 Sentry，不触发主进程预热 |
 | engine | 常驻角色，运行 dockerd 与内嵌的 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../engine/overview.md) |
 | sentry | 一个容器的 gVisor Kernel；同一进程运行 decorfs 原生 VFS，executor 是它的子进程 |
 | executor | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；guest 线程在它的原生线程间迁移 |
@@ -74,7 +74,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 进程之间 | Binder 传代理和 FD，不传原生堆指针 | [Binder 接口](../ipc/binder.md) |
 | sentry ↔ executor | 上游 systrap 共享内存与 futex；差异部分走 D-Bus | [D-Bus 控制](../ipc/executor-control.md) · [映射文件](../ipc/mapping-files.md) |
 
-Protobuf schema 只在顶层 `proto/` 定义一次，Go、JVM、Rust 都从它生成，见 [Protobuf 生成](../development/protobuf.md)。
+Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、TypeScript、Rust 都由 Bazel 从它同源生成，见 [Protobuf 生成](../development/protobuf.md)。
 
 ## 设计原则
 
@@ -82,7 +82,7 @@ Protobuf schema 只在顶层 `proto/` 定义一次，Go、JVM、Rust 都从它�
 |---|---|
 | App 与框架 | App 提供界面、程序和配置；core/shim 提供通用运行机制，见[模块职责](modules.md) |
 | 命名边界 | `asl`（guest 侧）与 `Rosetta`（宿主/App 侧）一体两面：guest 内可见的全部路径、环境变量、共享库、Wayland/音频协议与设备名、配置及日志前缀统一只用 `asl` / `ASL`，不得出现 `rosetta`；App 界面、宿主机 CLI 与 Docker/OCI 宿主页签（`dev.rosetta.*`）统一面向用户使用 `Rosetta`，不向 App 用户暴露 `asl` |
-| 构建基础设施 | `bazel/` 工具链与规则、`android/build-logic/` Gradle 约定插件、CI 与构建辅助脚本采用项目无关的通用命名（如 `@ndk_tools`、`build.android.*`、`buildlogic`），不硬编码 `rosetta` 或 `asl`；产物与业务专有名由调用方显式传参 |
+| 构建基础设施 | `bazel/` 工具链与规则、CI 与构建辅助脚本采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`），不硬编码 `rosetta` 或 `asl`；产物与业务专有名由调用方显式传参 |
 | Android 与进程 | Android 管理所有 Worker Service；Supervisor 负责创建、绑定与回收 |
 | gVisor 与执行端 | 保留上游 systrap 共享协议，Android 进程模型的差异放在 hosted 接入与 executor，见 [systrap 副本](../gvisor/systrap.md) |
 | 文件与资源 | rootfs 由调用方提供；运行时资源由统一 Resources 抽象读取，见 [rootfs](../runtime/rootfs.md) 与[运行资源](../runtime/assets.md) |

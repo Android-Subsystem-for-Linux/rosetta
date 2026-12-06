@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [systrap 副本](systrap.md) · [hostcompat](hostcompat.md) · [术语表](../guide/glossary.md)
 
-**`3rdparty/gvisor` 是 gVisor 的分支，工作分支为 `rosetta`。它以 gVisor `go` 分支上某个 release 的合并点为基，上面只放无法在树外实现的接入点。** 文件系统实现全部在树外的 [decorfs](../storage/decorfs/implementation.md)；systrap 平台不在这个分支里修改，它的副本在主仓 `runtime/sentry/`，见 [systrap 副本](systrap.md)。升级同时涉及子模块补丁和 systrap 副本，需要分别核对。
+**`3rdparty/gvisor` 是 gVisor 的分支，工作分支为 `rosetta`。它以 gVisor `go` 分支上某个 release 的合并点为基，上面只放无法在树外实现的接入点。** 文件系统实现全部在树外的 [decorfs](../storage/decorfs/implementation.md)；systrap 平台不在这个分支里修改，它的副本在主仓 `runtime/core/sentry/`，见 [systrap 副本](systrap.md)。升级同时涉及子模块补丁和 systrap 副本，需要分别核对。
 
 ```mermaid
 flowchart LR
@@ -55,7 +55,7 @@ flowchart LR
 
 4. 在 `tools/stateify` 里运行 `go get gvisor.dev/gvisor@<新 release 的 master 提交>`（并同步 `MODULE.bazel` 锁），让树外包的保存代码由同一 release 的 `go_stateify` 在 Bazel 输出树中生成。
 5. 更新 `tools/device/upstream_policy.go` 里的 release、commit 和 Bazel 版本，用 `bazel run //tools/device -- upstream-build` 重新构建测试件。
-6. 运行 `bazel test //...` 与 `android/gradlew -p android qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail`，跑完整 baseline，用 `bazel run //tools/device -- upstream-compare` 与上一轮逐 target/shard/body 对照。
+6. 运行 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_android_test`，跑完整 baseline，用 `bazel run --config=local //tools/device -- upstream-compare` 与上一轮逐 target/shard/body 对照。
 7. 子模块指针、systrap 副本、生成器版本与测试件版本放在同一个主仓提交里；旧分支头在 fork 里保留为 `archive/*` tag。
 
 ## 规则

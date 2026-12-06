@@ -1,0 +1,39 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+load("//bazel/rules:srcjar.bzl", "dir_to_srcjar")
+
+package(default_visibility = ["//visibility:public"])
+
+dir_to_srcjar(
+    name = "audio_uniffi_srcjar",
+    src_dir = "//runtime/audio/native:uniffi_kotlin",
+)
+
+kt_android_module(
+    name = "audio",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.rosetta.sys.audio",
+    enable_parcelize = True,
+    enable_serialization = True,
+    extra_srcjars = [":audio_uniffi_srcjar"],
+    idl_srcs = [
+        "src/main/aidl/com/github/rosetta/sys/audio/IAudio.aidl",
+    ],
+    ksp_plugins = [
+        "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
+    ],
+    manifest = "src/main/AndroidManifest.xml",
+    proguard_specs = ["consumer-rules.pro"],
+    deps = [
+        "//framework/worker/runtime",
+        "@android_maven//:androidx_annotation_annotation",
+        "@android_maven//:com_google_auto_service_auto_service_annotations",
+        "@android_maven//:net_java_dev_jna_jna",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)
+
+alias(
+    name = "android",
+    actual = ":audio",
+)

@@ -152,7 +152,7 @@ func runLint(manifestPath string) error {
 	if len(m.BuildTags) > 0 {
 		args = append(args, "--build-tags", strings.Join(m.BuildTags, ","))
 	}
-	args = append(args, "./runtime/sentry/...")
+	args = append(args, "./runtime/core/sentry/...")
 
 	cmd := exec.Command(golangciBin, args...)
 	cmd.Dir = root

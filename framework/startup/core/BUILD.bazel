@@ -1,0 +1,56 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "core",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.rosetta.startup.core",
+    exports = [
+        "//framework/startup/annotations",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
+    deps = [
+        "//framework/startup/annotations",
+        "@android_maven//:androidx_annotation_annotation",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":core"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",
+    ],
+)
+
+[
+    java_test(
+        name = test_name,
+        test_class = "com.github.rosetta.startup." + cls,
+        runtime_deps = [":unit_tests_lib"],
+    )
+    for test_name, cls in [
+        ("anti_deadlock_coroutine_test", "AntiDeadlockCoroutineTest"),
+        ("diagnostics_test", "DiagnosticsTest"),
+        ("startup_engine_test", "StartupEngineTest"),
+    ]
+]
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)

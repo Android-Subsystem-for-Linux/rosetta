@@ -6,7 +6,7 @@
 
 ## 在手机上开始
 
-1. 准备一台 **arm64、Android 8.0 或以上、系统页大小为 4 KiB** 的设备。在 Mac 或 Linux 上按构建指南准备 Android SDK/NDK、Bazel 与子模块，运行 `android/gradlew -p android :app:assembleDebug`，通过 adb 安装 `android/app/build/outputs/apk/debug/app-debug.apk`。[构建环境](docs/development/building.md) · [检查设备与安装](docs/guide/running.md#需要什么)
+1. 准备一台 **arm64、Android 8.0 或以上、系统页大小为 4 KiB** 的设备。在 Mac 或 Linux 上按构建指南准备 Android SDK/NDK、Bazel 与子模块，运行 `bazel run --config=local //tools/device -- install` 编译并安装 Debug APK（或先 `bazel build //app:rosetta_debug` 再用 adb 安装 `bazel-bin/app/rosetta_debug.apk`）。[构建环境](docs/development/building.md) · [检查设备与安装](docs/guide/running.md#需要什么)
 2. 打开 Rosetta。App 连接本机引擎，按需从 APK 导入内置的 Arcane 管理界面镜像，启动它并自动登录。已有同版本镜像时直接复用。首页列出的 `rosetta-ui` 就是提供当前管理界面的容器。[启动过程](docs/design/splash-screen.md)
 3. 在「镜像」中拉取自己的镜像，在「容器」中创建并打开容器。容器详情提供状态、日志和终端。从菜单可以进入 Compose 项目、数据卷和网络。点引擎状态栏的「Rosetta」可查看本机引擎信息、配置镜像源和诊断连通性。
 
@@ -15,7 +15,7 @@
 连接启用了 USB 调试的手机，用 `adb devices` 查看序列号并将它赋给 `ANDROID_SERIAL`。在仓库根目录运行以下命令，让 `devtools docker` 保持前台运行。`devtools` 是单一跨平台（macOS / Linux / Windows，x86_64 + aarch64）Fat APE 可执行文件，通过 adb 将手机的 Docker API 接到名为 `rosetta` 的 Docker context。
 
 ```sh
-bazel run //host/devtools:devtools -- docker
+bazel run --config=local //devtools/cli:devtools -- docker
 ```
 
 另开一个终端。下面两条命令分别列出手机上的容器，并在手机上运行一个用完即删除的 Alpine 容器。

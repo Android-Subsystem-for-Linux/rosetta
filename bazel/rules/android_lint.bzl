@@ -1,0 +1,152 @@
+"""Hermetic Android Lint and ktlint test rules."""
+
+load("@rules_android//providers:providers.bzl", "AndroidLintRulesInfo")
+load("@rules_java//java/common:java_info.bzl", "JavaInfo")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_COMPILE_SDK", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
+
+_DEFAULT_DISABLED_ISSUES = [
+    "ChromeOsAbiSupport",
+    "GradleDependency",
+    "NewerVersionAvailable",
+    "AndroidGradlePluginVersion",
+    "OldTargetApi",
+    "MissingVersion",
+]
+
+def _android_lint_test_impl(ctx):
+    android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
+    cp_sets = [depset([android_sdk.android_jar]), depset(ctx.files._kotlin_stdlib)]
+    lint_jar_sets = []
+    for d in ctx.attr.deps:
+        if JavaInfo in d:
+            cp_sets.append(d[JavaInfo].transitive_compile_time_jars)
+        if AndroidLintRulesInfo in d:
+            lint_jar_sets.append(d[AndroidLintRulesInfo].lint_jars)
+    cp_files = depset(transitive = cp_sets)
+    lint_jars = depset(transitive = lint_jar_sets)
+
+    res_dirs = []
+    seen_res = {}
+    for rf in ctx.files.resource_files:
+        # Locate standard .../res/<qualifier>/<file> root directory
+        parts = rf.short_path.split("/")
+        for idx in range(len(parts) - 2, -1, -1):
+            if parts[idx] == "res":
+                rdir = "/".join(parts[:idx + 1])
+                if rdir not in seen_res:
+                    seen_res[rdir] = True
+                    res_dirs.append(rdir)
+                break
+
+    runner = ctx.actions.declare_file(ctx.attr.name + "_runner.sh")
+    lines = [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'exec "%s" \\' % ctx.executable._lint_bridge.short_path,
+        '  --name "%s" \\' % ctx.attr.name,
+        '  --module-dir "%s" \\' % (ctx.label.package or "."),
+        '  --compile-sdk "%s" \\' % str(ctx.attr.compile_sdk),
+        '  --min-sdk "%s" \\' % str(ctx.attr.min_sdk),
+        '  --target-sdk "%s" \\' % str(ctx.attr.target_sdk),
+        '  --library "%s" \\' % ("true" if ctx.attr.library else "false"),
+        '  --werror "%s" \\' % ("true" if ctx.attr.werror else "false"),
+        '  --android-jar "%s" \\' % android_sdk.android_jar.short_path,
+    ]
+    for issue in _DEFAULT_DISABLED_ISSUES + ctx.attr.disabled_issues:
+        lines.append('  --disable "%s" \\' % issue)
+    if ctx.file.manifest:
+        lines.append('  --manifest "%s" \\' % ctx.file.manifest.short_path)
+    if ctx.file.lint_config:
+        lines.append('  --lint-config "%s" \\' % ctx.file.lint_config.short_path)
+    for s in ctx.files.srcs:
+        lines.append('  --src "%s" \\' % s.short_path)
+    for ts in ctx.files.test_srcs:
+        lines.append('  --test-src "%s" \\' % ts.short_path)
+    for rdir in res_dirs:
+        lines.append('  --res-dir "%s" \\' % rdir)
+    for cp in cp_files.to_list():
+        lines.append('  --cp "%s" \\' % cp.short_path)
+    for lj in lint_jars.to_list():
+        lines.append('  --lint-check "%s" \\' % lj.short_path)
+    lines.append('  --out-report "${TEST_UNDECLARED_OUTPUTS_DIR:-/tmp}/lint-report.txt"')
+
+    ctx.actions.write(runner, "\n".join(lines) + "\n", is_executable = True)
+
+    direct_files = ctx.files.srcs + ctx.files.test_srcs + ctx.files.resource_files
+    if ctx.file.manifest:
+        direct_files = direct_files + [ctx.file.manifest]
+    if ctx.file.lint_config:
+        direct_files = direct_files + [ctx.file.lint_config]
+
+    runfiles = ctx.runfiles(
+        files = direct_files,
+        transitive_files = depset(transitive = [cp_files, lint_jars]),
+    ).merge(ctx.attr._lint_bridge[DefaultInfo].default_runfiles)
+
+    return [DefaultInfo(executable = runner, runfiles = runfiles)]
+
+android_lint_test = rule(
+    implementation = _android_lint_test_impl,
+    test = True,
+    attrs = {
+        "srcs": attr.label_list(allow_files = [".kt", ".java"]),
+        "test_srcs": attr.label_list(allow_files = [".kt", ".java"]),
+        "resource_files": attr.label_list(allow_files = True),
+        "manifest": attr.label(allow_single_file = [".xml"]),
+        "lint_config": attr.label(allow_single_file = [".xml"]),
+        "disabled_issues": attr.string_list(),
+        "deps": attr.label_list(providers = [JavaInfo]),
+        "compile_sdk": attr.int(default = ANDROID_COMPILE_SDK),
+        "min_sdk": attr.int(default = ANDROID_MIN_SDK),
+        "target_sdk": attr.int(default = ANDROID_TARGET_SDK),
+        "library": attr.bool(default = True),
+        "werror": attr.bool(default = True),
+        "_kotlin_stdlib": attr.label(
+            default = Label("@android_maven//:org_jetbrains_kotlin_kotlin_stdlib"),
+            allow_files = True,
+        ),
+        "_lint_bridge": attr.label(
+            default = Label("//tools/lint-bridge:lint_bridge"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    toolchains = ["@rules_android//toolchains/android_sdk:toolchain_type"],
+)
+
+def _ktlint_test_impl(ctx):
+    runner = ctx.actions.declare_file(ctx.attr.name + "_runner.sh")
+    lines = [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'exec "%s" --editorconfig="%s" \\' % (
+            ctx.executable._ktlint.short_path,
+            ctx.files._editorconfig[0].short_path,
+        ),
+    ]
+    for f in ctx.files.srcs:
+        lines.append('  "%s" \\' % f.short_path)
+    lines[-1] = lines[-1].rstrip(" \\")
+
+    ctx.actions.write(runner, "\n".join(lines) + "\n", is_executable = True)
+    runfiles = ctx.runfiles(
+        files = ctx.files.srcs + ctx.files._editorconfig,
+    ).merge(ctx.attr._ktlint[DefaultInfo].default_runfiles)
+    return [DefaultInfo(executable = runner, runfiles = runfiles)]
+
+ktlint_test = rule(
+    implementation = _ktlint_test_impl,
+    test = True,
+    attrs = {
+        "srcs": attr.label_list(allow_files = [".kt", ".kts"], mandatory = True),
+        "_editorconfig": attr.label(
+            default = Label("//:.editorconfig"),
+            allow_files = True,
+        ),
+        "_ktlint": attr.label(
+            default = Label("//tools/lint-bridge:ktlint_cli"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)

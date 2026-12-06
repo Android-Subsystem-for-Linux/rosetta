@@ -1,6 +1,9 @@
-android
+.ide
+.gradle
+.kotlin
+tools/gradle-bridge/.gradle
 3rdparty
-host/devtools/node_modules
+devtools/cli/node_modules
 tests/build
 target
 .idea

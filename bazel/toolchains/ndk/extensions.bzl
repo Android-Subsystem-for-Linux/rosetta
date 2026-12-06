@@ -1,7 +1,7 @@
 """Single-source Android NDK + SDK Bzlmod extension (`@ndk_tools` + lazy `@ndk_tools_linux_x86_64`).
 
-Resolves exact-version Android NDK (`ndkVersion`) and SDK CMake (`cmakeVersion`) pinned in
-`android/gradle.properties`:
+Resolves exact-version Android NDK (`ANDROID_NDK_VERSION`) and SDK CMake (`ANDROID_CMAKE_VERSION`)
+pinned in `bazel/toolchains/android_versions.bzl`:
 - `@ndk_tools` (`local = True`): local host NDK/SDK for default `:local` builds on macOS, Linux,
   and Windows (zero extra download, zero standalone LLVM/Python/CMake download).
 - `@ndk_tools_linux_x86_64` (lazy): Linux x86_64 NDK LLVM/sysroot used strictly when `:rbe`
@@ -9,6 +9,12 @@ Resolves exact-version Android NDK (`ndkVersion`) and SDK CMake (`cmakeVersion`)
   locally with zero download; on macOS/Windows/Linux-arm64 hosts it downloads the official archive
   resolved from Google's `repository2-3.xml`, verifies SHA-1, and extracts only the slim subset.
 """
+
+load(
+    "//bazel/toolchains:android_versions.bzl",
+    "ANDROID_CMAKE_VERSION",
+    "ANDROID_NDK_VERSION",
+)
 
 _ANDROID_SDK_REPO_XML = "https://dl.google.com/android/repository/repository2-3.xml"
 _ANDROID_SDK_REPO_BASE = "https://dl.google.com/android/repository/"
@@ -42,7 +48,7 @@ def _resolve_sdk_dir(rctx, ws_root):
         if p.exists:
             return str(p)
 
-    local_props_txt = _read_optional_file(rctx, ws_root, ["local.properties", "android/local.properties"])
+    local_props_txt = _read_optional_file(rctx, ws_root, ["local.properties"])
     if local_props_txt:
         sdk_dir = _parse_properties(local_props_txt).get("sdk.dir", "").strip()
         if sdk_dir:
@@ -487,16 +493,8 @@ cc_toolchain(
 
 def _ndk_tools_repo_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
-    gradle_props_txt = _read_optional_file(rctx, ws_root, ["android/gradle.properties"])
-    if not gradle_props_txt:
-        fail("Unable to find android/gradle.properties")
-    props = _parse_properties(gradle_props_txt)
-    ndk_version = props.get("ndkVersion")
-    cmake_version = props.get("cmakeVersion")
-    if not ndk_version:
-        fail("ndkVersion missing from gradle.properties")
-    if not cmake_version:
-        fail("cmakeVersion missing from gradle.properties")
+    ndk_version = ANDROID_NDK_VERSION
+    cmake_version = ANDROID_CMAKE_VERSION
 
     sdk_dir = _resolve_sdk_dir(rctx, ws_root)
     ndk_root = rctx.path(_resolve_ndk_dir(rctx, sdk_dir, ndk_version)).realpath
@@ -841,11 +839,7 @@ def _resolve_linux_ndk_from_sdk_xml(mctx, ndk_version):
     fail("Android SDK repository2-3.xml missing linux archive for ndk;{}".format(ndk_version))
 
 def _ndk_tools_impl(mctx):
-    ws_root = mctx.path(Label("//:MODULE.bazel")).dirname
-    props_txt = mctx.read(ws_root.get_child("android/gradle.properties"))
-    ndk_version = _parse_properties(props_txt).get("ndkVersion")
-    if not ndk_version:
-        fail("ndkVersion missing from android/gradle.properties")
+    ndk_version = ANDROID_NDK_VERSION
 
     linux_meta = mctx.facts.get(ndk_version)
     if not linux_meta:

@@ -1,0 +1,6 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "rules_jvm_external_android.patch",
+    "rules_kotlin_2_5.patch",
+])

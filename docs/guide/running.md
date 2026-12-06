@@ -39,12 +39,11 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 ```sh
 git clone --recursive <仓库地址>
 cd rosetta
-android/gradlew -p android :app:assembleDebug
-adb -s "$DEVICE_SERIAL" install -r android/app/build/outputs/apk/debug/app-debug.apk
+bazel run --config=local //tools/device -- install -serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.rosetta.app
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
-bazel build //host/devtools:devtools
-devtools=bazel-bin/host/devtools/devtools
+bazel build //devtools/cli:devtools
+devtools=bazel-bin/devtools/cli/devtools
 ```
 
 安装会重启应用并终止现有容器，先确认没有运行中的工作。首次安装后打开 App，使设备满足正常启动前台服务的条件。

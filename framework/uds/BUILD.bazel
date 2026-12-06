@@ -1,0 +1,14 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "uds",
+    srcs = glob(["src/main/java/**/*.kt"]),
+    custom_package = "com.github.rosetta.uds",
+    manifest = "src/main/AndroidManifest.xml",
+    proguard_specs = ["consumer-rules.pro"],
+    deps = [
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)

@@ -1,0 +1,56 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "layer",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    srcs = [
+        "apply.go",
+        "archive.go",
+        "changes.go",
+        "copy.go",
+        "export.go",
+        "extract.go",
+        "ops.go",
+        "view.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/layer",
+    visibility = [
+        "//runtime/core/sentry:__pkg__",
+        "//runtime/core/sentry/pkg/engine:__subpackages__",
+    ],
+    deps = [
+        "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_containerd_log//:log",
+        "@com_github_moby_go_archive//:go-archive",
+        "@com_github_moby_go_archive//compression",
+        "@com_github_moby_patternmatcher//:patternmatcher",
+        "@com_github_tonistiigi_dchapes_mode//:dchapes-mode",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "layer_test",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    srcs = [
+        "export_test.go",
+        "ops_test.go",
+        "view_test.go",
+    ],
+    embed = [":layer"],
+    deps = [
+        "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_moby_go_archive//:go-archive",
+        "@org_golang_x_sys//unix",
+    ],
+)

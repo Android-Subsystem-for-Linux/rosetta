@@ -1,4 +1,5 @@
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("//bazel/rules:jvm_proto.bzl", "jvm_grpc_kotlin_proto_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -34,5 +35,16 @@ proto_library(
     deps = [
         ":hosted_proto",
         "@protobuf//:empty_proto",
+    ],
+)
+
+jvm_grpc_kotlin_proto_library(
+    name = "proto_jvm",
+    srcs = [
+        "rosetta/hosted/bindings.proto",
+        "rosetta/hosted/executor.proto",
+        "rosetta/hosted/stream.proto",
+        "rosetta/hosted/trace.proto",
+        "rosetta/runsc/runsc.proto",
     ],
 )

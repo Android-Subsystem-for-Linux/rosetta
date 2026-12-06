@@ -27,7 +27,7 @@ xta64 的兼容层由 `3rdparty/box64` 固定到上游正式版 [v0.4.4](https:/
 flowchart TB
     Package["固定版本源码与运行库包"] --> Prepare["//guest/xta64:payload<br/>Bazel 编译 Box64 + Rust 入口<br/>xta64-elf-patch 适配 ELF 元数据"]
     Package --> Sysroot["@guest_sysroot<br/>glibc / 加载器 / libgcc / 许可证"]
-    Prepare --> Stage["//bazel/bundle:android"]
+    Prepare --> Stage["//app:rosetta_*"]
     Sysroot --> Stage
     Stage --> Assets["APK assets/mnt/xta64<br/>boot / 配置 / 许可证"]
     Stage --> RunAssets["APK assets/mnt/sysroot<br/>glibc / 加载器 / libgcc"]
@@ -39,7 +39,7 @@ flowchart TB
 
 | 项目 | 契约 |
 |---|---|
-| 构建入口 | `//guest/xta64:payload` 随每次 APK 构建经 `//bazel/bundle:android` 交付：Bazel 直接编译只读 `3rdparty/box64` 与 Rust 入口，并打包 Box64 配置与许可证；`@guest_sysroot` 从 `MODULE.bazel` 固定的 Debian ARM64 包提取 A64 glibc、动态加载器与 libgcc |
+| 构建入口 | `//guest/xta64:payload` 随每次 APK 构建汇入 `//app:rosetta_*`：Bazel 直接编译只读 `3rdparty/box64` 与 Rust 入口，并打包 Box64 配置与许可证；`@guest_sysroot` 从 `MODULE.bazel` 固定的 Debian ARM64 包提取 A64 glibc、动态加载器与 libgcc |
 | 包校验 | Debian 包的版本与 SHA-256 固定在 `MODULE.bazel`，不符即构建失败；两份 `SHA256SUMS` 各列出本组件的实际载荷 |
 | 运行库 | 固定 glibc `2.44-2`、libgcc-s1 `16.2.0-3`，保留 pthread 退出/取消延迟装载的 `libgcc_s.so.1` 与许可证；guest 中位于 `/mnt/asl/sysroot/lib/`，xta64 不再自带一份 |
 | 打包与运行 | Debug、Release 共用同一拍平后的 `assets/mnt/` 布局（按文件头魔数自动判定 `+x`）；运行时通过统一资源根在 guest 只读挂载，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |

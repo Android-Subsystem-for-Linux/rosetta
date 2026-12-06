@@ -1,0 +1,144 @@
+diff -ruN a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/GradleBuildScriptGenerator.java b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/GradleBuildScriptGenerator.java
+--- a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/GradleBuildScriptGenerator.java	2026-10-12 16:08:43
++++ b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/GradleBuildScriptGenerator.java	2026-12-06 10:46:56
+@@ -236,8 +236,9 @@
+       notation.append(":").append(dep.getClassifier());
+     }
+     if (dep.getExtension() != null
+-        && dep.getClassifier() != null
+-        && !dep.getClassifier().isEmpty()) {
++        && !dep.getExtension().isEmpty()
++        && (!"jar".equals(dep.getExtension())
++            || (dep.getClassifier() != null && !dep.getClassifier().isEmpty()))) {
+       notation.append("@").append(dep.getExtension());
+     }
+     return "\"" + notation + "\"";
+diff -ruN a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs
+--- a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs	2026-10-12 16:08:43
++++ b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs	2026-12-06 10:46:56
+@@ -42,6 +42,63 @@
+ {{~/each}}
+ }
+ 
++def isAndroidRepo = configurations.implementation.dependencies.any { dep ->
++    (dep.group != null && (dep.group.startsWith("androidx.compose") || dep.group == "androidx.core" || dep.group == "androidx.activity")) ||
++    (dep.group == "com.google.dagger" && dep.name == "hilt-android")
++}
++
++if (isAndroidRepo) {
++    def kotlinPlatformAttr = org.gradle.api.attributes.Attribute.of("org.jetbrains.kotlin.platform.type", String)
++    dependencies.attributesSchema {
++        attribute(org.gradle.api.attributes.LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE) {
++            compatibilityRules.add(AarAcceptsJarRule)
++            disambiguationRules.add(PreferAarRule)
++        }
++        attribute(kotlinPlatformAttr) {
++            compatibilityRules.add(AndroidKotlinPlatformCompatibilityRule)
++            disambiguationRules.add(PreferAndroidKotlinPlatformRule)
++        }
++    }
++    configurations.all {
++        if (canBeResolved) {
++            attributes {
++                attribute(
++                    org.gradle.api.attributes.LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
++                    objects.named(org.gradle.api.attributes.LibraryElements, "aar")
++                )
++                attribute(
++                    org.gradle.api.attributes.java.TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE,
++                    objects.named(org.gradle.api.attributes.java.TargetJvmEnvironment, org.gradle.api.attributes.java.TargetJvmEnvironment.ANDROID)
++                )
++                attribute(kotlinPlatformAttr, "androidJvm")
++            }
++        }
++    }
++}
++
++class AarAcceptsJarRule implements org.gradle.api.attributes.AttributeCompatibilityRule<org.gradle.api.attributes.LibraryElements> {
++    void execute(org.gradle.api.attributes.CompatibilityCheckDetails<org.gradle.api.attributes.LibraryElements> d) {
++        if (d.consumerValue?.name == "aar" && (d.producerValue?.name == "jar" || d.producerValue?.name == "classes")) d.compatible()
++    }
++}
++class PreferAarRule implements org.gradle.api.attributes.AttributeDisambiguationRule<org.gradle.api.attributes.LibraryElements> {
++    void execute(org.gradle.api.attributes.MultipleCandidatesDetails<org.gradle.api.attributes.LibraryElements> d) {
++        def aar = d.candidateValues.find { it.name == "aar" }
++        if (aar != null) d.closestMatch(aar)
++    }
++}
++class AndroidKotlinPlatformCompatibilityRule implements org.gradle.api.attributes.AttributeCompatibilityRule<String> {
++    void execute(org.gradle.api.attributes.CompatibilityCheckDetails<String> d) {
++        if (d.consumerValue == "androidJvm" && (d.producerValue == "jvm" || d.producerValue == "common")) d.compatible()
++    }
++}
++class PreferAndroidKotlinPlatformRule implements org.gradle.api.attributes.AttributeDisambiguationRule<String> {
++    void execute(org.gradle.api.attributes.MultipleCandidatesDetails<String> d) {
++        if (d.candidateValues.contains("androidJvm")) d.closestMatch("androidJvm")
++        else if (d.candidateValues.contains("jvm")) d.closestMatch("jvm")
++    }
++}
++
+ configurations.all {
+ {{~#if globalExclusions}}
+ {{~#each globalExclusions}}
+diff -ruN a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java
+--- a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java	2026-10-12 16:08:43
++++ b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java	2026-12-06 10:46:56
+@@ -121,6 +121,11 @@
+ 
+     Configuration detachedCfg =
+         project.getConfigurations().detachedConfiguration(detachedDeps.toArray(new Dependency[0]));
++    for (Attribute<?> attr : cfg.getAttributes().keySet()) {
++      @SuppressWarnings("unchecked")
++      Attribute<Object> typedAttr = (Attribute<Object>) attr;
++      detachedCfg.getAttributes().attribute(typedAttr, cfg.getAttributes().getAttribute(typedAttr));
++    }
+     // Detached configurations are not covered by `configurations.all`, so the forced module
+     // versions from the generated build script do not apply to them automatically. Without
+     // them, pinned modules can resolve at a different version during the retry.
+
+diff -ruN a/private/dependency_tree_parser.bzl b/private/dependency_tree_parser.bzl
+--- a/private/dependency_tree_parser.bzl
++++ b/private/dependency_tree_parser.bzl
+@@ -588,10 +588,6 @@
+             # parent artifact that just exports its dependencies, instead of
+             # failing.
+             seen_imports[target_label] = True
+-            target_import_string = ["java_library("]
+-            target_import_string.append("\tname = \"%s\"," % target_label)
+-            target_import_string.append("\texports = [")
+-
+             target_import_labels = []
+             artifact_exclusions = exclusions.get(simple_coord, [])
+             for dep in artifact.get("deps", []):
+@@ -605,16 +601,24 @@
+                     target_import_labels.append("\t\t\":%s\",\n" % dep_target_label)
+             target_import_labels = _deduplicate_list(target_import_labels)
+ 
+-            target_import_string.append("".join(target_import_labels) + "\t],")
+             coordinates = artifact.get("maven_coordinates", artifact["coordinates"])
+-            target_import_string.append("\ttags = [\"maven_coordinates=%s\"]," % coordinates)
+-
+             alias_visibility = "\tvisibility = %s,\n" % visibility
+-            target_import_string.append("\tvisibility = %s," % visibility)
+ 
+-            target_import_string.append(")")
+-
+-            all_imports.append("\n".join(target_import_string))
++            # Preserve Android AAR providers (native libs, assets, resources, lint, proguard)
++            # across single-target KMP/GMM variant redirectors.
++            if len(target_import_labels) == 1:
++                single_target = target_import_labels[0].strip().rstrip(",")
++                all_imports.append("alias(\n\tname = \"%s\",\n\tactual = %s,\n%s)" %
++                                   (target_label, single_target, alias_visibility))
++            else:
++                target_import_string = ["java_library("]
++                target_import_string.append("\tname = \"%s\"," % target_label)
++                target_import_string.append("\texports = [")
++                target_import_string.append("".join(target_import_labels) + "\t],")
++                target_import_string.append("\ttags = [\"maven_coordinates=%s\"]," % coordinates)
++                target_import_string.append("\tvisibility = %s," % visibility)
++                target_import_string.append(")")
++                all_imports.append("\n".join(target_import_string))
+ 
+             versioned_target_alias_label = escape(strip_packaging_and_classifier(artifact["coordinates"]))
+             all_imports.append("alias(\n\tname = \"%s\",\n\tactual = \"%s\",\n%s)" %

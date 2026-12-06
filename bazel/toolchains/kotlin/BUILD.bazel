@@ -1,0 +1,50 @@
+load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain", "kt_compiler_plugin", "kt_kotlinc_options")
+load("//bazel/toolchains:android_versions.bzl", "KOTLIN_LANGUAGE_VERSION")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_kotlinc_options(
+    name = "strict_kotlinc_options",
+    warn = "error",
+)
+
+# Single-source kotlin-stdlib pinned from @android_maven to prevent duplicate stdlib classes in D8/R8.
+define_kt_toolchain(
+    name = "kotlin_toolchain",
+    api_version = KOTLIN_LANGUAGE_VERSION,
+    jvm_runtime = [
+        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
+    ],
+    jvm_stdlibs = [
+        "@android_maven//:org_jetbrains_annotations",
+        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
+    ],
+    jvm_target = "17",
+    kotlinc_options = ":strict_kotlinc_options",
+    language_version = KOTLIN_LANGUAGE_VERSION,
+)
+
+kt_compiler_plugin(
+    name = "compose_plugin",
+    id = "androidx.compose.compiler.plugins.kotlin",
+    target_embedded_compiler = True,
+    deps = [
+        "@build_tools_maven//:org_jetbrains_kotlin_kotlin_compose_compiler_plugin_embeddable",
+    ],
+)
+
+kt_compiler_plugin(
+    name = "parcelize_plugin",
+    id = "org.jetbrains.kotlin.parcelize",
+    deps = [
+        "@rules_kotlin//kotlin/compiler:parcelize-compiler-plugin",
+    ],
+)
+
+kt_compiler_plugin(
+    name = "serialization_plugin",
+    id = "org.jetbrains.kotlinx.serialization",
+    deps = [
+        "@rules_kotlin//kotlin/compiler:kotlinx-serialization-compiler-plugin",
+    ],
+)

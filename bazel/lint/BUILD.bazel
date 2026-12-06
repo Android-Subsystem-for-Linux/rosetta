@@ -12,16 +12,16 @@ py_test(
     args = [
         "$(location //:MODULE.bazel)",
         "$(location //:MODULE.bazel.lock)",
-        "$(location //host/devtools:package.json)",
-        "$(location //host/devtools:pnpm-lock.yaml)",
+        "$(location //devtools/cli:package.json)",
+        "$(location //devtools/cli:pnpm-lock.yaml)",
         "$(location //:Cargo.lock)",
     ],
     data = [
         "//:Cargo.lock",
         "//:MODULE.bazel",
         "//:MODULE.bazel.lock",
-        "//host/devtools:package.json",
-        "//host/devtools:pnpm-lock.yaml",
+        "//devtools/cli:package.json",
+        "//devtools/cli:pnpm-lock.yaml",
     ],
 )
 
@@ -31,9 +31,9 @@ _RUST_2024_TARGETS = [
     "//guest/graphics/gbm:rust_srcs",
     "//guest/graphics/gles:rust_srcs",
     "//guest/xta64:rust_srcs",
-    "//runtime/audio:rust_srcs",
-    "//runtime/display:rust_srcs",
-    "//runtime/shim:rust_srcs",
+    "//runtime/audio/native:rust_srcs",
+    "//runtime/display/native:rust_srcs",
+    "//runtime/core/shim:rust_srcs",
     "//tools/uniffi-bindgen:rust_srcs",
     "//tools/xta64-bindings:rust_srcs",
     "//tools/xta64-elf-patch:rust_srcs",

@@ -1,19 +1,20 @@
 # 本机与 IDE
 .DS_Store
 .idea/
+.ide/
+.gradle/
 *.iml
 local.properties
 .tools/
 .buildcache/
 .bazelrc.user
 
-# 构建输出：Gradle、Kotlin daemon、AGP 原生构建、Cargo、Bazel
-.gradle/
+# 构建输出：Cargo、Bazel
 .kotlin/
 .cxx/
 build/
 target/
 /bazel-*
 
-# TypeScript 依赖由 pnpm 安装，不入库。
-host/devtools/node_modules/
+# TypeScript 依赖由 Bazel / pnpm 管理，不入库。
+devtools/cli/node_modules/

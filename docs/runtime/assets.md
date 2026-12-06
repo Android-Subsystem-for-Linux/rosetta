@@ -6,7 +6,7 @@ APK 的 `assets/mnt/` 直接存放拍平后的客体运行资源子树（`audio/
 
 ```mermaid
 flowchart LR
-    Sysroot["Debian ARM64 sysroot<br/>glibc / 加载器 / libgcc"] --> Bundle["Bazel //bazel/bundle:android"]
+    Sysroot["Debian ARM64 sysroot<br/>glibc / 加载器 / libgcc"] --> Bundle["Bazel //app:rosetta_*"]
     Xta64["guest/xta64 + @tini<br/>xta64/ 与 docker/"] --> Bundle
     Graphics["guest/graphics<br/>display/ 与 graphics/"] --> Bundle
     Audio["runtime/audio<br/>audio/"] --> Bundle
@@ -21,13 +21,13 @@ flowchart LR
 
 ## 打包、枚举与执行权限判定
 
-全部客体载荷统一由 Bazel 打包并汇入 `//bazel/bundle:android`（供 APK 与 standalone `go:embed` 共用同一来源）：
+全部客体载荷统一由 Bazel 打包并汇入最终 APK（与 standalone `go:embed` 共用同一来源）：
 
 - `sysroot/`：公共 AArch64 glibc、动态加载器 `ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
 - `xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
 - `docker/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `docker-init` 与许可证；
 - `graphics/` 与 `display/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libmobileglues.so`、`lib/winsys/` 中的 `libasl-egl.so`/`libasl-gbm.so`/`libasl-gles.so`/7 个 gfxstream 客体库/`libc++.so.1`、目录 `.metadata` 声明的标准 SONAME 符号链接、`bin/asl-desktop-session` 启动脚本、配置文件、许可证以及 `display/{sock,runtime}/README.txt` 挂载点占位）；
-- `audio/`（随 `:sys:audio` 引入）：`runtime/audio/assets/mnt/audio/` 下的 ALSA/PipeWire 配置模板与 `pulse/README.txt` 挂载点占位。
+- `audio/`（随 `runtime/audio/android` 引入）：`runtime/audio/native/assets/mnt/audio/` 下的 ALSA/PipeWire 配置模板与 `pulse/README.txt` 挂载点占位。
 
 最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`docker-init`、`.metadata` 和全部嵌套文件。AGP 的 `androidResources.ignoreAssetsPattern` 显式移除了默认的 `.*` 忽略规则，确保 `.metadata` 正常打包进 APK。
 
@@ -159,7 +159,7 @@ assets/host/
 └── devtools
 ```
 
-`//host/devtools:devtools` 经 Cosmopolitan Libc（`cosmocc`）、`@quickjs_ng` 与 `@nghttp2` 静态编译两份架构 ELF，通过 `apelink` 融合为单一 Fat APE 并经 `pecheck` 校验，再由 `//bazel/bundle:android` 交给 `android/devtools` 打进 APK 的 `assets/host/devtools`。同一份二进制可在 macOS、Linux 与 Windows（x86_64 与 aarch64）运行；Windows 上下载后另存为 `devtools.exe`。
+`//devtools/cli:devtools` 经 Cosmopolitan Libc（`cosmocc`）、`@quickjs_ng` 与 `@nghttp2` 静态编译两份架构 ELF，通过 `apelink` 融合为单一 Fat APE 并经 `pecheck` 校验，由 `//app:rosetta_*` 直接打进 APK 的 `assets/host/devtools`。同一份二进制可在 macOS、Linux 与 Windows（x86_64 与 aarch64）运行；Windows 上下载后另存为 `devtools.exe`。
 
 这棵树不进入 `assets/mnt/`、不进入 standalone 的 `go:embed`，也不会出现在 `/mnt/asl/`。宿主二进制保持 ZIP 的默认压缩（Deflate），代价是 `AssetManager.openFd` 不可用。
 

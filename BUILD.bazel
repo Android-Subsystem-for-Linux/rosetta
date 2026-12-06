@@ -3,10 +3,13 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "MODULE.bazel",
     "MODULE.bazel.lock",
+    "android_maven_install.json",
+    "build_tools_maven_install.json",
     "Cargo.toml",
     "Cargo.lock",
     "go.work",
     "LICENSE",
     ".clang-format",
+    ".editorconfig",
     ".golangci.yml",
 ])

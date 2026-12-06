@@ -1,0 +1,43 @@
+load("@rules_java//java:defs.bzl", "java_binary", "java_import")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_jvm_binary(
+    name = "mockable_jar",
+    srcs = ["MockableJarMain.kt"],
+    main_class = "buildtools.lint.MockableJarMain",
+    deps = [
+        "@build_tools_maven//:com_android_tools_build_builder",
+    ],
+)
+
+kt_jvm_binary(
+    name = "lint_bridge",
+    srcs = ["LintBridgeMain.kt"],
+    main_class = "buildtools.lint.LintBridgeMain",
+    deps = [
+        "@build_tools_maven//:com_android_tools_lint_lint",
+        "@build_tools_maven//:org_jetbrains_kotlin_kotlin_reflect",
+    ],
+)
+
+java_import(
+    name = "ktlint_all_jar",
+    jars = ["@ktlint_cli_all//file"],
+)
+
+java_binary(
+    name = "ktlint_cli",
+    main_class = "com.pinterest.ktlint.Main",
+    runtime_deps = [":ktlint_all_jar"],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = [
+        "LintBridgeMain.kt",
+        "MockableJarMain.kt",
+    ],
+)

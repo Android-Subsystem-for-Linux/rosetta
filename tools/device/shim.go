@@ -36,7 +36,7 @@ func runShim(t *tool, arguments []string) error {
 			cfg = "android_release"
 		}
 		var err error
-		if tests, err = t.bazelBuildSingle(cfg, "//runtime/shim:shim_unit_test"); err != nil {
+		if tests, err = t.bazelBuildSingle(cfg, "//runtime/core/shim:shim_unit_test"); err != nil {
 			return err
 		}
 	}

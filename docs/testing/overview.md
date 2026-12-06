@@ -33,7 +33,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 
 | 层次 | 入口 |
 |---|---|
-| 静态检查与宿主测试 | `bazel test //...` 与 `android/gradlew -p android qualityCheck --warning-mode fail`，见[质量检查](../development/quality.md) |
+| 静态检查与宿主测试 | `bazel test --build_tests_only //...`，见[质量检查](../development/quality.md) |
 | 设备测试入口 | `bazel run //tools/device -- COMMAND [flags]`，不带参数时列出全部命令；报告写到 `tests/build/reports/` |
 | Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `bazel run //tools/device -- instrument -serial <序列号> com.github.rosetta.app.DashboardLaunchTest`。两个用例都先经页面的无障碍节点实际触摸 `rosetta-ui` 容器卡片并验证进入了详情页：杀掉 Gecko 内容进程后检查页面自行恢复、路由不变；恢复的路上再让页面退出，检查错误卡出现、原因直接可见，重试后换成新会话 |
 | Rust 设备测试 | [tests/shim-device](../../tests/shim-device/README.md) |
@@ -61,7 +61,7 @@ bazel run //tools/device -- runsc -serial "$DEVICE_SERIAL" -rootfs "$ANDROID_ROO
 
 可用 `-run` 选取定点用例，例如 `-run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
-宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `DevToolsBindingTest` 会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//host/devtools:devtools` 构建，黑盒集成测试位于 `tests/devtools/`，白盒回调/重试测试由 `//host/devtools:devtools-tests` 提供并由同一 `bazel run //tools/device -- runsc ...` 入口调度，入口以 `devtools --device` 前缀调用 `runsc`。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
+宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `DevToolsBindingTest` 会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/cli:devtools` 构建，黑盒集成测试位于 `tests/devtools/`，白盒回调/重试测试由 `//devtools/cli:devtools-tests` 提供并由同一 `bazel run --config=local //tools/device -- runsc ...` 入口调度，入口以 `devtools --device` 前缀调用 `runsc`。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
 
 `TestAndroidPS` 用普通 shell/fork 产生父子进程，将 `ps` 返回的 PID 与 guest 自报的 `$$`、`$!` 对照，核对表格中的 UID、父 PID、进程组和无 TTY 状态，并验证暂停/恢复时仍可查询以及容器删除后的错误。
 
@@ -81,13 +81,13 @@ bazel run //tools/device -- runsc -serial "$DEVICE_SERIAL" -rootfs "$ANDROID_ROO
 
 ### Worker 与空闲 stub
 
-[ExecutorPressureTest](../../android/app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 连续三轮创建六个并发 exec，核对全部原 Worker ID 与 Binder 复用、六个空闲实例保留、容器删除后原 Binder 全部死亡。压力验证占满启动记录的组件预留，保留一个 active 和六个 idle executor，再启动另一容器；全部 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
+[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 连续三轮创建六个并发 exec，核对全部原 Worker ID 与 Binder 复用、六个空闲实例保留、容器删除后原 Binder 全部死亡。压力验证占满启动记录的组件预留，保留一个 active 和六个 idle executor，再启动另一容器；全部 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
 
 角色框架的验收：新增不使用 DB 的测试 Role 及其 Factory 后即可发现、启动、停止、恢复；另验证使用 Context/业务 DB 的角色、公开嵌套 Factory、重复 ID、参数错配、并发初始化、角色不共享、枚举不装 native、取消/关闭、release SPI 打包与冷启动成本。
 
 ### DBT 缓存
 
-shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run //tools/device -- shim -serial SERIAL -emission=false -- runtime::cache::`。[ExecutorPressureTest](../../android/app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 经正常 Worker 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
+shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run --config=local //tools/device -- shim -serial SERIAL -emission=false -- runtime::cache::`。[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 经正常 Worker 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
 
 ## 工具说明
 

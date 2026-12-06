@@ -1,11 +1,11 @@
-"""Workspace-wide formatter runnable (`bazel run //bazel/lint:format`) driving rustfmt, gofmt, and clang-format."""
+"""Workspace-wide formatter runnable (`bazel run //bazel/lint:format`) driving rustfmt, gofmt, clang-format, and ktlint."""
 
 def _workspace_formatter_impl(ctx):
     go_sdk = ctx.toolchains["@io_bazel_rules_go//go:toolchain"].sdk
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
-    gofmt_rel = go_sdk.go.dirname + "/gofmt" + (".exe" if go_sdk.go.basename.endswith(".exe") else "")
     rustfmt_rloc = ctx.executable._rustfmt.short_path
     clang_fmt_rloc = ctx.file._clang_format.short_path
+    ktlint_rloc = ctx.executable._ktlint.short_path
     script_rloc = ctx.file._script.short_path
 
     # Convert short_path (which may start with ../<repo>/) to runfiles path relative to _main or external root.
@@ -31,6 +31,7 @@ exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
     --rustfmt "$RUNFILES_DIR/{rustfmt}" \\
     --gofmt "$RUNFILES_DIR/{gofmt}" \\
     --clang-format "$RUNFILES_DIR/{clang_fmt}" \\
+    --ktlint "$RUNFILES_DIR/{ktlint}" \\
     "$@"
 """.format(
             py_exe = py_exe,
@@ -38,6 +39,7 @@ exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
             rustfmt = _to_rf(rustfmt_rloc),
             gofmt = gofmt_rf,
             clang_fmt = _to_rf(clang_fmt_rloc),
+            ktlint = _to_rf(ktlint_rloc),
         ),
     )
 
@@ -47,7 +49,9 @@ exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
             ctx.file._clang_format,
             go_sdk.go,
         ] + go_sdk.tools.to_list() + ctx.files._llvm_runtime_libs,
-    ).merge(ctx.attr._rustfmt[DefaultInfo].default_runfiles)
+    ).merge(ctx.attr._rustfmt[DefaultInfo].default_runfiles).merge(
+        ctx.attr._ktlint[DefaultInfo].default_runfiles,
+    )
 
     return [DefaultInfo(
         executable = wrapper,
@@ -66,6 +70,11 @@ workspace_formatter = rule(
         "_clang_format": attr.label(
             default = Label("@ndk_tools//:clang_format"),
             allow_single_file = True,
+        ),
+        "_ktlint": attr.label(
+            default = Label("//tools/lint-bridge:ktlint_cli"),
+            executable = True,
+            cfg = "exec",
         ),
         "_llvm_runtime_libs": attr.label(
             default = Label("@ndk_tools//:llvm_runtime_libs"),

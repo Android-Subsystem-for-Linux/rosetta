@@ -4,6 +4,10 @@ common --experimental_isolated_extension_usages
 common --features=external_include_paths
 common --noexperimental_link_static_libraries_once
 common --@protobuf//bazel/toolchains:prefer_prebuilt_protoc
+common --java_language_version=17
+common --java_runtime_version=remotejdk_21
+common --tool_java_language_version=17
+common --tool_java_runtime_version=remotejdk_21
 build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
 # Use rules_cc's Unix clang detection on macOS instead of apple_support's LaunchServices xcode-locator.
 build:macos --repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1
@@ -52,6 +56,12 @@ build:rbe --jobs=80
 build:rbe --host_platform=//bazel/platforms:rbe_linux_x86_64
 build:rbe --extra_execution_platforms=//bazel/platforms:rbe_linux_x86_64
 build:rbe --platforms=//bazel/platforms:rbe_linux_x86_64
+
+# Force local host execution (useful for `bazel run` tools when .bazelrc.user enables --config=rbe).
+build:local --remote_executor=
+build:local --host_platform=@platforms//host
+build:local --extra_execution_platforms=@platforms//host
+build:local --platforms=@platforms//host
 
 # Optional developer-local overrides (disk cache, remote cache, etc.)
 try-import %workspace%/.bazelrc.user

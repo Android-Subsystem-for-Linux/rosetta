@@ -1,0 +1,43 @@
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_jvm_binary(
+    name = "hilt_aggregate",
+    srcs = ["HiltAggregateMain.kt"],
+    jvm_flags = [
+        "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn",
+    ],
+    main_class = "buildtools.hilt.HiltAggregateMain",
+    runtime_deps = [
+        "@build_tools_maven//:org_slf4j_slf4j_simple",
+    ],
+    deps = [
+        "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
+        "@build_tools_maven//:com_squareup_javapoet",
+        "@build_tools_maven//:org_ow2_asm_asm",
+        "@build_tools_maven//:org_slf4j_slf4j_api",
+    ],
+)
+
+kt_jvm_binary(
+    name = "hilt_transform",
+    srcs = ["HiltTransformMain.kt"],
+    main_class = "buildtools.hilt.HiltTransformMain",
+    deps = [
+        # Required only at compile time for overloaded constructor resolution; unused at runtime.
+        "@build_tools_maven//:com_android_tools_build_gradle_api",
+        "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
+        "@build_tools_maven//:org_ow2_asm_asm",
+        "@build_tools_maven//:org_ow2_asm_asm_commons",
+    ],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = [
+        "HiltAggregateMain.kt",
+        "HiltTransformMain.kt",
+    ],
+)

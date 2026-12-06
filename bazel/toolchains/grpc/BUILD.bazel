@@ -1,0 +1,62 @@
+load("@rules_java//java:defs.bzl", "java_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+config_setting(
+    name = "macos_arm64",
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "macos_x86_64",
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+config_setting(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+config_setting(
+    name = "windows_x86_64",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+alias(
+    name = "protoc_gen_grpc_java",
+    actual = select({
+        ":macos_arm64": "@protoc_gen_grpc_java_osx_arm64//file",
+        ":macos_x86_64": "@protoc_gen_grpc_java_osx_x86_64//file",
+        ":linux_arm64": "@protoc_gen_grpc_java_linux_arm64//file",
+        ":linux_x86_64": "@protoc_gen_grpc_java_linux_x86_64//file",
+        ":windows_x86_64": "@protoc_gen_grpc_java_windows_x86_64//file",
+    }),
+)
+
+java_binary(
+    name = "protoc_gen_grpc_kotlin",
+    main_class = "io.grpc.kotlin.generator.GeneratorRunner",
+    runtime_deps = [
+        "@build_tools_maven//:io_grpc_protoc_gen_grpc_kotlin_jdk8",
+    ],
+)

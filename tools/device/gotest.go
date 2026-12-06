@@ -38,7 +38,7 @@ func runRunscTests(t *tool, arguments []string) error {
 	return run(command)
 }
 
-// runGoTests cross-compiles every runtime/sentry go_test target via Bazel and runs the
+// runGoTests cross-compiles every runtime/core/sentry go_test target via Bazel and runs the
 // Android ARM64 binaries one by one on the device.
 func runGoTests(t *tool, arguments []string) error {
 	set := t.flags("[-run REGEX] [-root]")
@@ -47,14 +47,14 @@ func runGoTests(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	query := t.command("", bazelBin(), "query", "kind(go_test, //runtime/sentry/...)")
+	query := t.command("", bazelBin(), "query", "kind(go_test, //runtime/core/sentry/...)")
 	out, err := query.Output()
 	if err != nil {
-		return fmt.Errorf("bazel query runtime/sentry go_test targets: %w", err)
+		return fmt.Errorf("bazel query runtime/core/sentry go_test targets: %w", err)
 	}
 	targets := strings.Fields(string(out))
 	if len(targets) == 0 {
-		return fmt.Errorf("no go_test targets found under //runtime/sentry/...")
+		return fmt.Errorf("no go_test targets found under //runtime/core/sentry/...")
 	}
 	if _, err := t.bazelBuild("android_debug", targets...); err != nil {
 		return err
@@ -72,7 +72,7 @@ func runGoTests(t *tool, arguments []string) error {
 			failed++
 			continue
 		}
-		name := strings.NewReplacer("//runtime/sentry/", "", "/", "_", ":", "_").Replace(target) + ".test"
+		name := strings.NewReplacer("//runtime/core/sentry/", "", "/", "_", ":", "_").Replace(target) + ".test"
 		code, err := t.runGoTest(d, binary, name, *filter, *root)
 		if err != nil {
 			return err

@@ -5,14 +5,14 @@
 **本仓库执行外部依赖单一来源铁律：同一类底层工具链或第三方原生库在整个依赖图中只允许存在一份来源，由 `//bazel/lint:no_duplicate_deps` 强制门禁。** 第三方依赖按性质分三层管理：
 
 1. **未经过 fork 的 C/C++ 库**：在根 `MODULE.bazel` 中以固定版本的官方发布归档声明（校验和由 Bazel 9 Bzlmod `facts` 自动锁定在 `MODULE.bazel.lock`，不手抄 SHA-256），并通过 `bazel/overlays/` 中的 Bazel 构建定义直接编译（不再使用 vcpkg、Corrosion、Meson 或 pkgconf）。
-2. **预编译工具链与客体运行库**：由 Bzlmod 扩展与 `android/gradle.properties` 固定版本（Go、Rust、Node.js/pnpm、golangci-lint、Cosmocc、Buf/protoc、Debian ARM64/x86_64 sysroot、`tini` 与 Android SDK/NDK/CMake），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`；LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3.11 统一复用已安装的单一 Android NDK。
+2. **预编译工具链、JVM 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js/pnpm、golangci-lint、Cosmocc、Buf/protoc、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK/CMake），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3.11 统一复用已安装的单一 Android NDK。
 3. **组织 fork 与完整只读上游源码树**：留在 `3rdparty/` 子模块中，构建期只读、绝不向子模块写入任何文件。
 
-Maven（`android/gradle/libs.versions.toml`）、Go（`go.work`、`runtime/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock` 与 `tests/bench/a64bench/Cargo.lock`）、pnpm（`host/devtools/pnpm-lock.yaml`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
+Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（`go.work`、`runtime/core/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock` 与 `tests/bench/a64bench/Cargo.lock`）、pnpm（`devtools/cli/pnpm-lock.yaml`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
 
 ## 单一来源禁令
 
-`bazel test //bazel/lint:no_duplicate_deps` 静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.toml`、`Cargo.lock` 与 `android/gradle/libs.versions.toml`，拒绝引入重复的工具链或外包构建层：
+`bazel test //bazel/lint:no_duplicate_deps` 静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.toml` 与 `Cargo.lock`，拒绝引入重复的工具链或外包构建层：
 
 - 禁止 `toolchains_llvm`、`rules_python`、`rules_foreign_cc`、`rules_pkg`、`meson`、`pkgconf`、`vcpkg`、`corrosion` 与 Zig；
 - 禁止 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一预编译 `protoc`）；
@@ -22,18 +22,18 @@ Maven（`android/gradle/libs.versions.toml`）、Go（`go.work`、`runtime/sentr
 
 | 外部仓库 | 版本 | 用途 |
 |---|---|---|
-| `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse`、`libpulsecommon-17.0`、`libpulsecore-17.0`、`libprotocol-native`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，内置纯 C Bionic API 26–32 兼容层（`runtime/audio/pulseaudio/android-bionic-compat.{c,h}`） |
+| `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse`、`libpulsecommon-17.0`、`libpulsecore-17.0`、`libprotocol-native`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，内置纯 C Bionic API 26–32 兼容层（`runtime/audio/native/pulseaudio/android-bionic-compat.{c,h}`） |
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，静态链接进宿主音频库） |
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（静态链接进宿主音频库） |
-| `@quickjs_ng` | `v0.18.0` | `host/devtools` 的 QuickJS-NG 运行时；同源编译宿主 `qjsc` 字节码编译器与目标 `libqjs.a`，保证字节码版本一致 |
-| `@nghttp2` | 见 `MODULE.bazel` | `host/devtools` 的 HTTP/2 帧引擎（`devtools:h2`） |
+| `@quickjs_ng` | `v0.18.0` | `devtools/cli` 的 QuickJS-NG 运行时；同源编译宿主 `qjsc` 字节码编译器与目标 `libqjs.a`，保证字节码版本一致 |
+| `@nghttp2` | 见 `MODULE.bazel` | `devtools/cli` 的 HTTP/2 帧引擎（`devtools:h2`） |
 | `@tini` | 见 `MODULE.bazel` | `krallin/tini` 官方静态 ARM64 发布二进制，经 SHA-256 校验打包为 `assets/mnt/docker/docker-init` |
 
 Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)。`Cargo.lock` 固定 Rust 包和 `oboe-sys` 的提交，`oboe-sys` 的 gitlink 固定 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。
 
 ## Android 音频发布材料
 
-宿主 APK 在 `assets/licenses/audio/` 提供 15 份音频授权文本、作者声明与 fork 修改说明，由 `runtime/audio` 的 Bazel 目标从源码与归档直接收集，版本由 `Cargo.lock`、`MODULE.bazel` 与 `android/gradle.properties` 固定：
+宿主 APK 在 `assets/licenses/audio/` 提供 15 份音频授权文本、作者声明与 fork 修改说明，由 `runtime/audio/native` 的 Bazel 目标从源码与归档直接收集，版本由 `Cargo.lock`、`MODULE.bazel` 与 `bazel/toolchains/android_versions.bzl` 固定：
 
 | 链接组件 | 宿主授权文件的来源 |
 |---|---|

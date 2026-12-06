@@ -1,0 +1,50 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bytestream",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    srcs = ["writer.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/bytestream",
+    visibility = ["//visibility:public"],
+    deps = select({
+        "@io_bazel_rules_go//go/platform:android": [
+            "//runtime/core/sentry/api:hosted",
+            "@dev_gvisor_gvisor//pkg/cleanup",
+            "@dev_gvisor_gvisor//pkg/memutil",
+            "@org_golang_google_protobuf//encoding/protodelim",
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "//runtime/core/sentry/api:hosted",
+            "@dev_gvisor_gvisor//pkg/cleanup",
+            "@dev_gvisor_gvisor//pkg/memutil",
+            "@org_golang_google_protobuf//encoding/protodelim",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "bytestream_test",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    srcs = ["writer_test.go"],
+    embed = [":bytestream"],
+    deps = select({
+        "@io_bazel_rules_go//go/platform:android": [
+            "//runtime/core/sentry/api:hosted",
+            "@org_golang_google_protobuf//encoding/protodelim",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "//runtime/core/sentry/api:hosted",
+            "@org_golang_google_protobuf//encoding/protodelim",
+        ],
+        "//conditions:default": [],
+    }),
+)

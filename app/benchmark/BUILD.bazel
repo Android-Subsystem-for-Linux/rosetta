@@ -1,0 +1,69 @@
+load("@rules_android//android:rules.bzl", "android_binary")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
+load("//bazel/rules:apk_pack.bzl", "pack_apk")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_TARGET_SDK")
+
+package(default_visibility = ["//visibility:public"])
+
+_SRCS = glob(["src/main/java/**/*.kt"])
+
+_DEPS = [
+    "@android_maven//:androidx_benchmark_benchmark_macro_junit4",
+    "@android_maven//:androidx_test_ext_junit",
+    "@android_maven//:androidx_test_runner",
+    "@android_maven//:androidx_test_uiautomator_uiautomator",
+    "@android_maven//:junit_junit",
+]
+
+genrule(
+    name = "benchmark_manifest",
+    outs = ["BenchmarkManifest.xml"],
+    cmd = """cat > $@ <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.github.rosetta.baselineprofile">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="%d" />
+    <application />
+    <instrumentation
+        android:name="androidx.test.runner.AndroidJUnitRunner"
+        android:targetPackage="com.github.rosetta.app" />
+</manifest>
+EOF""" % ANDROID_TARGET_SDK,
+)
+
+kt_android_library(
+    name = "benchmark_lib",
+    srcs = _SRCS,
+    custom_package = "com.github.rosetta.baselineprofile.lib",
+    deps = _DEPS,
+)
+
+android_binary(
+    name = "benchmark_base",
+    custom_package = "com.github.rosetta.baselineprofile",
+    manifest = ":benchmark_manifest",
+    deps = [":benchmark_lib"],
+)
+
+pack_apk(
+    name = "benchmark_apk",
+    base_apk = ":benchmark_base.apk",
+    build_mode = "release",
+    min_sdk = 28,
+    deps = [":benchmark_lib"],
+)
+
+android_lint_test(
+    name = "benchmark_lint_test",
+    srcs = _SRCS,
+    library = False,
+    manifest = "src/main/AndroidManifest.xml",
+    min_sdk = 28,
+    deps = [":benchmark_lib"] + _DEPS,
+)
+
+ktlint_test(
+    name = "benchmark_ktlint_test",
+    srcs = _SRCS,
+)

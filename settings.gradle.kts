@@ -1,0 +1,57 @@
+pluginManagement {
+    includeBuild("tools/gradle-bridge")
+    repositories {
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+plugins {
+    id("build.bazel.ide")
+}
+
+bazelIde.configure {
+    versionsFile = "bazel/toolchains/android_versions.bzl"
+    aspect = "//bazel/ide:project_info.bzl%ide_project_info_aspect"
+    appPackage = "app"
+    applicationId = "com.github.rosetta.app"
+    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    ideTargets = listOf(
+        "//app:app_impl",
+        "//app:app_hilt_components",
+        "//app:app_android_test_lib",
+        "//app/benchmark:benchmark_lib",
+        "//framework/startup/ksp:ksp",
+        "//framework/worker/ksp:ksp",
+        "//framework/startup/core:unit_tests_lib",
+        "//runtime/display/android:unit_tests_lib",
+    )
+    apkTargets = mapOf(
+        "debug" to "//app:rosetta_debug",
+        "release" to "//app:rosetta_release",
+        "debugAndroidTest" to "//app:rosetta_android_test",
+    )
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        mavenCentral()
+    }
+}
+
+rootProject.name = "rosetta"

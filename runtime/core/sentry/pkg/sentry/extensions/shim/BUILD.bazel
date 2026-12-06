@@ -1,0 +1,51 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//bazel/rules:go_stateify.bzl", "go_stateify")
+load(":rules.bzl", "shim_abi_go")
+
+shim_abi_go(
+    name = "abi_generated",
+    out = "abi_generated.go",
+)
+
+_SHIM_SRCS = [
+    "device.go",
+    "image.go",
+    ":abi_generated",
+]
+
+go_stateify(
+    name = "shim_state_autogen",
+    srcs = _SHIM_SRCS,
+    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/shim",
+    out = "shim_state_autogen.go",
+)
+
+go_library(
+    name = "shim",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    srcs = _SHIM_SRCS + [
+        ":shim_state_autogen",  # keep
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/shim",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/safemem",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/fsutil",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
+        "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/state",  # keep
+        "@dev_gvisor_gvisor//pkg/sync",
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@org_golang_x_sys//unix",
+    ],
+)

@@ -41,6 +41,7 @@ def main() -> int:
     parser.add_argument("--rustfmt", required=True)
     parser.add_argument("--gofmt", default="")
     parser.add_argument("--clang-format", default="")
+    parser.add_argument("--ktlint", default="")
     parser.add_argument("--edition-2024", nargs="*", default=[])
     parser.add_argument("--edition-2021", nargs="*", default=[])
     args = parser.parse_args()
@@ -59,14 +60,19 @@ def main() -> int:
     rust_2021 = collect_files(ws, ["tests/bench/a64bench/src"], (".rs",))
     go_files = collect_files(
         ws,
-        ["runtime/sentry", "tests", "tools"],
+        ["runtime/core/sentry", "tests", "tools"],
         (".go",),
         exclude_suffixes=("_state_autogen.go", "abi_generated.go", ".pb.go"),
     )
     cpp_files = collect_files(
         ws,
-        ["host/devtools/src", "host/devtools/tests", "runtime/display/bridge"],
+        ["devtools/cli/src", "devtools/cli/tests", "runtime/display/native/bridge"],
         (".c", ".cc", ".cpp", ".h", ".hpp"),
+    )
+    kt_files = collect_files(
+        ws,
+        ["app", "framework", "runtime", "devtools", "tools", "tests/android"],
+        (".kt",),
     )
 
     rc = run_rustfmt(args.rustfmt, "2024", rust_2024, check=False)
@@ -75,6 +81,8 @@ def main() -> int:
         rc |= subprocess.run([args.gofmt, "-w"] + go_files, check=False).returncode
     if args.clang_format and cpp_files:
         rc |= subprocess.run([args.clang_format, "-i", "-style=file"] + cpp_files, cwd=ws, check=False).returncode
+    if args.ktlint and kt_files:
+        rc |= subprocess.run([args.ktlint, "--format"] + kt_files, cwd=ws, check=False).returncode
     return 1 if rc != 0 else 0
 
 

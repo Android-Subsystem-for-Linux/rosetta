@@ -1,0 +1,20 @@
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_jvm_binary(
+    name = "ksp2_bridge",
+    srcs = ["Ksp2BridgeMain.kt"],
+    main_class = "buildtools.ksp2.Ksp2BridgeMain",
+    deps = [
+        "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_aa_embeddable",
+        "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_api",
+        "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_common_deps",
+    ],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = ["Ksp2BridgeMain.kt"],
+)

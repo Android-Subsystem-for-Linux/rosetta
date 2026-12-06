@@ -1,0 +1,109 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func runInstall(t *tool, arguments []string) error {
+	set := t.flags("[-release] [-test]")
+	release := set.Bool("release", false, "build and install //app:rosetta_release instead of //app:rosetta_debug")
+	withTest := set.Bool("test", false, "also build and install //app:rosetta_android_test")
+	if err := t.parse(set, arguments); err != nil {
+		return err
+	}
+	appTarget := "//app:rosetta_debug"
+	if *release {
+		appTarget = "//app:rosetta_release"
+	}
+	apk, err := t.bazelBuildSingle("", appTarget)
+	if err != nil {
+		return err
+	}
+	d := device{serial: t.serial}
+	if _, err := d.output("install", "-r", "-t", apk); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stdout, "Installed %s\n", apk)
+	if *withTest {
+		testApk, err := t.bazelBuildSingle("", "//app:rosetta_android_test")
+		if err != nil {
+			return err
+		}
+		if _, err := d.output("install", "-r", "-t", testApk); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stdout, "Installed %s\n", testApk)
+	}
+	return nil
+}
+
+func runBaselineProfile(t *tool, arguments []string) error {
+	set := t.flags("[-serial SERIAL]")
+	if err := t.parse(set, arguments); err != nil {
+		return err
+	}
+	appApk, err := t.bazelBuildSingle("", "//app:rosetta_release")
+	if err != nil {
+		return err
+	}
+	benchApk, err := t.bazelBuildSingle("", "//app/benchmark:benchmark_apk")
+	if err != nil {
+		return err
+	}
+	d := device{serial: t.serial}
+	if _, err := d.output("install", "-r", "-t", appApk); err != nil {
+		return err
+	}
+	if _, err := d.output("install", "-r", "-t", benchApk); err != nil {
+		return err
+	}
+	logPath := filepath.Join(t.report, "baseline-profile.log")
+	code, err := d.runLogged(
+		[]string{
+			"am", "instrument", "-w",
+			"-e", "class", "com.github.rosetta.baselineprofile.BaselineProfileGenerator",
+			"-e", "targetAppId", "com.github.rosetta.app",
+			"com.github.rosetta.baselineprofile/androidx.test.runner.AndroidJUnitRunner",
+		},
+		logPath,
+	)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("BaselineProfileGenerator exited with status %d, see %s", code, logPath)
+	}
+	outDir := filepath.Join(t.root, "app/profiles")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	const remoteDir = "/sdcard/Android/media/com.github.rosetta.baselineprofile"
+	listing, err := d.output("shell", "ls", "-1", remoteDir)
+	if err != nil {
+		return fmt.Errorf("list generated profiles in %s: %w", remoteDir, err)
+	}
+	var pulled int
+	for _, entry := range strings.Split(listing, "\n") {
+		name := strings.TrimSpace(entry)
+		switch {
+		case strings.HasSuffix(name, "-baseline-prof.txt"):
+			if _, err := d.output("pull", remoteDir+"/"+name, filepath.Join(outDir, "baseline-prof.txt")); err != nil {
+				return err
+			}
+			pulled++
+		case strings.HasSuffix(name, "-startup-prof.txt"):
+			if _, err := d.output("pull", remoteDir+"/"+name, filepath.Join(outDir, "startup-prof.txt")); err != nil {
+				return err
+			}
+			pulled++
+		}
+	}
+	if pulled == 0 {
+		return fmt.Errorf("no generated profile files found under %s", remoteDir)
+	}
+	fmt.Fprintf(os.Stdout, "Updated %d profile file(s) under %s\n", pulled, outDir)
+	return nil
+}

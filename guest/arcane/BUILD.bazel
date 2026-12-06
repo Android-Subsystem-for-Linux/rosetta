@@ -93,10 +93,12 @@ filegroup(
     name = "ui_image_tar",
     srcs = [":ui_image"],
     output_group = "tar",
+    visibility = ["//app:__pkg__"],
 )
 
 filegroup(
     name = "ui_image_json",
     srcs = [":ui_image"],
     output_group = "json",
+    visibility = ["//app:__pkg__"],
 )

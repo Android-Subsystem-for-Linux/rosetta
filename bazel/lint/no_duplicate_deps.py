@@ -54,12 +54,12 @@ def main():
     if len(sys.argv) > 3:
         pkg_json = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
         if '"@bufbuild/buf"' in pkg_json:
-            errors.append("host/devtools/package.json must not declare @bufbuild/buf (use //bazel/toolchains/buf instead)")
+            errors.append("devtools/cli/package.json must not declare @bufbuild/buf (use //bazel/toolchains/buf instead)")
 
     if len(sys.argv) > 4:
         pnpm_lock = pathlib.Path(sys.argv[4]).read_text(encoding="utf-8")
         if "@bufbuild/buf@" in pnpm_lock:
-            errors.append("host/devtools/pnpm-lock.yaml must not contain @bufbuild/buf")
+            errors.append("devtools/cli/pnpm-lock.yaml must not contain @bufbuild/buf")
 
     if len(sys.argv) > 5:
         cargo_lock = pathlib.Path(sys.argv[5]).read_text(encoding="utf-8")

@@ -124,3 +124,68 @@ linux_guest_opt_artifact = rule(
         ),
     },
 )
+
+def _android_arm64_build_transition_impl(settings, attr):
+    is_release = attr.build_mode == "release"
+    return {
+        "//command_line_option:platforms": [Label("//bazel/platforms:android_arm64_api26")],
+        "//command_line_option:compilation_mode": "opt" if is_release else "fastbuild",
+        "//command_line_option:stamp": is_release,
+        "@rules_rust//rust/settings:extra_rustc_flags": [] if is_release else ["-Copt-level=2"],
+    }
+
+android_arm64_build_transition = transition(
+    implementation = _android_arm64_build_transition_impl,
+    inputs = [],
+    outputs = [
+        "//command_line_option:platforms",
+        "//command_line_option:compilation_mode",
+        "//command_line_option:stamp",
+        "@rules_rust//rust/settings:extra_rustc_flags",
+    ],
+)
+
+def _ensure_android_arm64_transition_impl(settings, attr):
+    current = settings["//command_line_option:platforms"]
+    if current and str(current[0]).endswith(":android_arm64_api26"):
+        return {
+            "//command_line_option:platforms": current,
+            "//command_line_option:compilation_mode": settings["//command_line_option:compilation_mode"],
+            "@rules_rust//rust/settings:extra_rustc_flags": settings["@rules_rust//rust/settings:extra_rustc_flags"],
+        }
+    return {
+        "//command_line_option:platforms": [Label("//bazel/platforms:android_arm64_api26")],
+        "//command_line_option:compilation_mode": "fastbuild",
+        "@rules_rust//rust/settings:extra_rustc_flags": ["-Copt-level=2"],
+    }
+
+ensure_android_arm64_transition = transition(
+    implementation = _ensure_android_arm64_transition_impl,
+    inputs = [
+        "//command_line_option:platforms",
+        "//command_line_option:compilation_mode",
+        "@rules_rust//rust/settings:extra_rustc_flags",
+    ],
+    outputs = [
+        "//command_line_option:platforms",
+        "//command_line_option:compilation_mode",
+        "@rules_rust//rust/settings:extra_rustc_flags",
+    ],
+)
+
+def _passthrough_artifact_impl(ctx):
+    src = ctx.attr.src[0]
+    providers = [DefaultInfo(files = src.files)]
+    if OutputGroupInfo in src and hasattr(src[OutputGroupInfo], "_validation"):
+        providers.append(OutputGroupInfo(_validation = src[OutputGroupInfo]._validation))
+    return providers
+
+android_arm64_artifact = rule(
+    implementation = _passthrough_artifact_impl,
+    attrs = {
+        "src": attr.label(mandatory = True, cfg = ensure_android_arm64_transition),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+    },
+)

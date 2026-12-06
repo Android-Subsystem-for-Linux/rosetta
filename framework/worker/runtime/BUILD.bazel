@@ -1,0 +1,45 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "runtime",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.rosetta.worker",
+    enable_hilt = True,
+    enable_parcelize = True,
+    enable_serialization = True,
+    exports = [
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:androidx_room_room_runtime",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+    idl_parcelables = glob(["src/main/aidl/com/github/rosetta/worker/parcel/*.aidl"]),
+    idl_srcs = [
+        "src/main/aidl/com/github/rosetta/worker/ISupervisor.aidl",
+        "src/main/aidl/com/github/rosetta/worker/IWorker.aidl",
+        "src/main/aidl/com/github/rosetta/worker/IWorkerHost.aidl",
+    ],
+    ksp_extra_manifest_option = "manifest.out",
+    ksp_plugins = [
+        "//framework/startup/ksp",
+        "//framework/worker/ksp",
+        "@build_tools_maven//:androidx_room_room_compiler",
+    ],
+    manifest = "src/main/AndroidManifest.xml",
+    proguard_specs = ["consumer-rules.pro"],
+    resource_files = glob(["src/main/res/**"]),
+    deps = [
+        "//framework/startup/hilt",
+        "//framework/worker/annotations",
+        "@android_maven//:androidx_core_core",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:androidx_room_room_runtime",
+        "@android_maven//:androidx_sqlite_sqlite_framework",
+        "@android_maven//:com_google_dagger_hilt_android",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)

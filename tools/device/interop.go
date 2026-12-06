@@ -15,7 +15,7 @@ func runQueue(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	return t.interop("//runtime/shim:queue_peer", "//tests/shim-device/queue-tests:queue_probe",
+	return t.interop("//runtime/core/shim:queue_peer", "//tests/shim-device/queue-tests:queue_probe",
 		[]string{fmt.Sprintf("-rounds=%d", *rounds), "-reuse=" + *reuse, "-event=" + *event}, true)
 }
 
@@ -24,7 +24,7 @@ func runSyscall(t *tool, arguments []string) error {
 	if err := t.parse(t.flags(""), arguments); err != nil {
 		return err
 	}
-	return t.interop("//runtime/shim:syscall_peer", "//tests/shim-device/syscall-tests:syscall_probe", nil, false)
+	return t.interop("//runtime/core/shim:syscall_peer", "//tests/shim-device/syscall-tests:syscall_probe", nil, false)
 }
 
 // interop builds a Bazel peer and driver target and runs them together on the device.
@@ -45,7 +45,7 @@ func runControl(t *tool, arguments []string) error {
 	if err := t.parse(t.flags(""), arguments); err != nil {
 		return err
 	}
-	return t.interop("//runtime/shim:control_peer", "//runtime/sentry/cmd/control-probe:control-probe", nil, false)
+	return t.interop("//runtime/core/shim:control_peer", "//runtime/core/sentry/cmd/control-probe:control-probe", nil, false)
 }
 
 func (t *tool) runPeer(peer, driver string, flags []string, emission bool) error {
@@ -88,7 +88,7 @@ func runExecution(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	probe, err := t.bazelBuildSingle("", "//runtime/shim:execution_probe")
+	probe, err := t.bazelBuildSingle("", "//runtime/core/shim:execution_probe")
 	if err != nil {
 		return err
 	}

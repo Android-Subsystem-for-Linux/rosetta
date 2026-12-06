@@ -59,12 +59,12 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 
 | 文件 | 职责 |
 |---|---|
-| `contracts/proto/rosetta/hosted/executor.proto` | 唯一 schema；Go 由 `//runtime/sentry/api:hosted` 在 Bazel 输出树生成，JVM 由 `android/proto` 生成，Rust 由 `runtime/shim/build.rs` 经 `prost-build` 生成到 `OUT_DIR` |
-| `runtime/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go` | 定义 hosted stub 静态布局常量并构造 `ExecutorBootstrap` |
+| `contracts/proto/rosetta/hosted/executor.proto` | 唯一 schema；Go 由 `//runtime/core/sentry/api:hosted` 在 Bazel 输出树生成，JVM 由 `//contracts/proto:proto_jvm` 生成，Rust 由 `runtime/core/shim/build.rs` 经 `prost-build` 生成到 `OUT_DIR` |
+| `runtime/core/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go` | 定义 hosted stub 静态布局常量并构造 `ExecutorBootstrap` |
 | `tools/hosted-abi/main.go` | 在编译期从 Go 源码向 Rust 导出上游 systrap 与 hosted stub 布局常量 |
-| `runtime/sentry/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付，解析 `ExecutorReady` 并核对容量 |
-| `android/sys/core/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt` | 只包装或转交原 PB 对象；容量承诺在 Sentry 的 Go 侧完成 |
-| `runtime/shim/src/bootstrap.rs` | 编译期核对 Go ABI 布局、校验运行时引导参数并派生各协议区地址；UniFFI 边界编解码 |
+| `runtime/core/sentry/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付，解析 `ExecutorReady` 并核对容量 |
+| `runtime/core/android/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt` | 只包装或转交原 PB 对象；容量承诺在 Sentry 的 Go 侧完成 |
+| `runtime/core/shim/src/bootstrap.rs` | 编译期核对 Go ABI 布局、校验运行时引导参数并派生各协议区地址；UniFFI 边界编解码 |
 
 ## 同类结构的取舍
 

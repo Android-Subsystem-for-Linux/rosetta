@@ -22,6 +22,7 @@ go_library(
         "cpubench_run.go",
         "gotest.go",
         "hosted.go",
+        "install.go",
         "instrument.go",
         "interop.go",
         "main.go",
@@ -48,7 +49,7 @@ go_library(
 go_binary(
     name = "device",
     data = [
-        "//host/devtools:devtools",
+        "//devtools/cli:devtools",
         "@guest_busybox//:busybox-aarch64",
         "@guest_glibc_sysroot//:files",
         "@guest_glibc_sysroot//:lib/libc.so.6",
@@ -66,7 +67,7 @@ go_binary(
     ],
     embed = [":device_lib"],
     x_defs = {
-        "main.rlocDevtools": "$(rlocationpath //host/devtools:devtools)",
+        "main.rlocDevtools": "$(rlocationpath //devtools/cli:devtools)",
         "main.rlocBusybox": "$(rlocationpath @guest_busybox//:busybox-aarch64)",
         "main.rlocGuestLibc": "$(rlocationpath @guest_glibc_sysroot//:lib/libc.so.6)",
         "main.rlocLLVMObjcopy": "$(rlocationpath @ndk_tools//:llvm_objcopy)",

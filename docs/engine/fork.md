@@ -15,7 +15,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `3rdparty/moby` | `docker-v29.10.0`（`06db173`）；containerd 2.4.2 经它的 go.mod 原样引入 | 7 个提交 |
 | `3rdparty/buildkit` | `v0.35.0`（`f55949d`），即 moby 的 go.mod 要求的版本 | 2 个提交 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
-| `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`runtime/sentry/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
+| `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`runtime/core/sentry/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
 | `3rdparty/arcane` | `v3.1.1`（`eb6438a`），容器管理界面（Svelte 5 前端 + Go 后端） | 5 个提交（前端定制与离线依赖 + 后端品牌与启动加速） |
 
 ## moby 补丁系列
@@ -66,7 +66,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 1. 在 moby 子模块里以新的 `docker-v*` tag 为基新建分支，按上表顺序逐个 cherry-pick，解决冲突时保持每个提交的主题不变。
 2. 以新 moby go.mod 要求的 `moby/buildkit`、`containerd/platforms` 与 `moby/sys/mount` 版本为基分别重放 buildkit、platforms 与 sys 补丁。
 3. 在子模块里分别以 `GOOS=linux` 和 `GOOS=android GOARCH=arm64 CGO_ENABLED=1` 运行 `go build` 验证双平台编译。
-4. 在引用这些子模块的 Go 模块里运行 `go mod tidy`，跑 `bazel test //...`、`android/gradlew -p android qualityCheck --warning-mode fail` 与设备验收。
+4. 在引用这些子模块的 Go 模块里运行 `go mod tidy`，跑 `bazel test --build_tests_only //...`、`bazel build //app:rosetta_debug //app:rosetta_release` 与设备验收。
 5. 子模块指针与 go.mod 的变化放在同一个主仓提交里；改写过的旧分支头在 fork 里保留为 `archive/*` tag，主仓历史引用的提交因此仍可取得。
 
 ## 规则

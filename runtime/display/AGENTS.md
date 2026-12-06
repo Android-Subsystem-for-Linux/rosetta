@@ -1,0 +1,17 @@
+# runtime/display 模块约定
+
+本文件覆盖 `runtime/display/android/`（Android 侧 Role 与输入桥）、`runtime/display/native/`（宿主纯 Rust 标准 Wayland Server、Kumquat GPU 服务与 VSYNC 合成桥接）与 `guest/graphics/`（客体 `libasl-egl.so`、`libasl-gbm.so`、`libasl-gles.so`、gfxstream 客体库与 MobileGlues 图形栈），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。
+
+`runtime/display/android`（包 `com.github.rosetta.sys.display`）只依赖 `//framework/worker/runtime`（以 `@AutoService(RoleFactory::class)` 注册命名子角色 `RoleKey("display")` 对应的 `DisplayRole`，参数为 `StringArgument`），并通过同域 Bazel 目标消费 `//runtime/display/native` 的宿主原生库（16 KB 页对齐的 `libgfxstream_backend.so`、`librosetta_display.so`）与 UniFFI Kotlin 绑定，App 打包时汇入拍平的客体图形资产（`assets/mnt/display/`、`assets/mnt/graphics/`），不依赖 `//runtime/core/android` 或 `//app`。移除 `//runtime/display/android` 后，未开启 `dev.rosetta.display=true` 的容器与 Supervisor 保持原行为。
+
+每个开启显示的容器由其 `SentryRole` 派生一个按 `display:<containerId>` 命名的独立 `DisplayRole` Worker 进程（`retainSelf = true`，随 `SentryRole.children()` 参与 Supervisor 重启领养与容器退出回收）。进程内运行：
+
+- 硬件 EGL/GLES >= 3.2 启动探测（拒绝 SwiftShader 等软件实现，且不 `eglTerminate(EGL_DEFAULT_DISPLAY)`）；
+- 嵌入式 Kumquat GPU 服务（复用 `magma-gpu` 线协议 + `stream_renderer_*` C ABI 与未修改的 `libgfxstream_backend.so`，监听 `<dir>/gpu`，维护宿主 `memfd` 的 `(st_dev, st_ino) -> cb_handle` 反查表并在客户端断连时按上下文回收残留资源）；
+- 原生纯 Rust 标准 Wayland Server（`wayland-server` + `wayland-protocols*` + `calloop` + `kbvm`，监听 `<dir>/s/wayland-0`，无宿主 C `libwayland`、`display.proto` 或独立 `control`/`input` socket）：覆盖 `wl_compositor`、`wl_subcompositor`、`wl_shm`、`wl_output`（`ASL-1`）、`wp_viewporter`、`wp_fractional_scale_v1`、`wp_presentation`、`zwp_linux_dmabuf_v1`（v4）、`zwp_linux_explicit_synchronization_v1`、`xdg_wm_base`、`zwlr_layer_shell_v1`、`zxdg_decoration_manager_v1`、`wl_seat`（指针/键盘/10 点触控）、`zwp_relative_pointer_v1`、`zwp_pointer_constraints_v1`、`zwp_text_input_manager_v3`、`wl_data_device_manager` 与 `zwlr_data_control_manager_v1`，在 `calloop` 上异步等待 3D fence 就绪后再提交帧，并将剪贴板/指针锁定/IME 与活跃窗口计数经 UniFFI 回调与 `IDisplayListener` 转发给 UI；
+- 基于 `ALooper` + `AChoreographer`（API 26）的按需 VSYNC 呈现线程（静态桌面零空闲唤醒，与 `attachSurface`/`detachSurface` 串行化，单层不透明全屏直出免合成、多层经 `CompositorGl` 单 Pass 合成）；
+- 通过 UniFFI 直接向 `wl_seat` 投递键盘、指针、触控、剪贴板与 IME 事件（无 `input` UDS）。
+
+宿主目录按 `SHA-256(containerId)` 前 16 位十六进制确定性派生（`<filesDir>/d/<hex16>`，由 `DisplaySockets.socketDirectory` 与 `runtime/core/sentry/pkg/engine/runtime.go` 共用同一规则）：`<dir>/gpu` 供 Sentry 树外 `virtgpu` 直连，`<dir>/s/` 只读 bind 至容器 `/mnt/asl/display/sock` 并仅暴露 `wayland-0`，容器 `/mnt/asl/display/runtime` 挂载可写 `tmpfs` 供 `XDG_RUNTIME_DIR` 使用。容器删除时由引擎清理 `<dir>` 目录。
+
+`libgfxstream_backend.so` 与 `librosetta_display.so` 均由 Bazel `elf_audit_test` 门禁（包含在 `bazel test //...`）逐项校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 26 stub 或声明的同包库范围内。

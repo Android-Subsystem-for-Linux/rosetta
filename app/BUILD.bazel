@@ -1,0 +1,374 @@
+load("@rules_android//android:rules.bzl", "android_binary", "android_library")
+load("@rules_java//java:defs.bzl", "java_import")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
+load("//bazel/rules:apk_pack.bzl", "apk_audit_test", "pack_apk")
+load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
+load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
+load("//bazel/rules:ksp2.bzl", "ksp2_generate")
+load("//bazel/rules:splash_portraits.bzl", "splash_portraits_res")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
+
+package(default_visibility = ["//visibility:private"])
+
+_MAIN_SRCS = glob(["src/main/java/**/*.kt"])
+
+_ANDROID_TEST_SRCS = glob(["src/androidTest/java/**/*.kt"])
+
+_STATIC_RES = glob(["src/main/res/**"])
+
+_STATIC_ASSETS = glob(["src/main/assets/**"])
+
+_APP_DEPS = [
+    "//devtools/android",
+    "//framework/startup/hilt",
+    "//runtime/audio/android",
+    "//runtime/core/android",
+    "//runtime/display/android",
+    "//framework/uds",
+    "//framework/worker/runtime",
+    "@android_maven//:androidx_activity_activity_compose",
+    "@android_maven//:androidx_activity_activity_ktx",
+    "@android_maven//:androidx_compose_foundation_foundation",
+    "@android_maven//:androidx_compose_material3_material3",
+    "@android_maven//:androidx_compose_ui_ui",
+    "@android_maven//:androidx_core_core_ktx",
+    "@android_maven//:androidx_core_core_splashscreen",
+    "@android_maven//:androidx_datastore_datastore_preferences",
+    "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+    "@android_maven//:androidx_profileinstaller_profileinstaller",
+    "@android_maven//:androidx_window_window",
+    "@android_maven//:com_google_dagger_hilt_android",
+    "@android_maven//:com_squareup_okhttp3_okhttp",
+    "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+    "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+    "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    "@android_maven//:org_mozilla_geckoview_geckoview_arm64_v8a",
+]
+
+splash_portraits_res(
+    name = "splash_portraits",
+    drawable_name = "mascot_splash_still.png",
+    portrait = "//docs/design:mascot-splash-still.png",
+)
+
+android_library(
+    name = "app_res",
+    custom_package = "com.github.rosetta.app",
+    exports_manifest = 1,
+    manifest = "src/main/AndroidManifest.xml",
+    resource_files = _STATIC_RES + [":splash_portraits"],
+    deps = _APP_DEPS,
+)
+
+# Pass 1: Multi-round KSP2 (startup:ksp -> Hilt @Module -> hilt-compiler).
+ksp2_generate(
+    name = "app_ksp",
+    srcs = _MAIN_SRCS,
+    module_name = "app",
+    options = {
+        "dagger.fastInit": "enabled",
+        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
+        "dagger.hilt.android.internal.projectType": "APP",
+        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
+    },
+    plugins = [
+        "//framework/startup/ksp",
+        "@build_tools_maven//:com_google_dagger_hilt_compiler",
+    ],
+    deps = [":app_res"] + _APP_DEPS,
+)
+
+filegroup(
+    name = "app_ksp_kt",
+    srcs = [":app_ksp"],
+    output_group = "kt_srcjar",
+)
+
+filegroup(
+    name = "app_ksp_java",
+    srcs = [":app_ksp"],
+    output_group = "java_srcjar",
+)
+
+filegroup(
+    name = "app_ksp_res",
+    srcs = [":app_ksp"],
+    output_group = "res_jar",
+)
+
+java_import(
+    name = "app_ksp_resources",
+    jars = [":app_ksp_res"],
+)
+
+kt_android_library(
+    name = "app_impl",
+    srcs = _MAIN_SRCS + [
+        ":app_ksp_kt",
+        ":app_ksp_java",
+    ],
+    custom_package = "com.github.rosetta.app.impl",
+    plugins = [
+        "//bazel/toolchains/kotlin:compose_plugin",
+        "//bazel/toolchains/kotlin:serialization_plugin",
+    ],
+    deps = [
+        ":app_ksp_resources",
+        ":app_res",
+    ] + _APP_DEPS,
+)
+
+# Pass 2: Cross-module Hilt aggregation -> ComponentTreeDeps -> Dagger Component codegen.
+hilt_aggregate(
+    name = "app_hilt_agg",
+    deps = [":app_impl"] + _APP_DEPS,
+)
+
+ksp2_generate(
+    name = "app_hilt_components_ksp",
+    module_name = "app_hilt_components",
+    options = {
+        "dagger.fastInit": "enabled",
+        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
+        "dagger.hilt.android.internal.projectType": "APP",
+        "dagger.hilt.internal.useAggregatingRootProcessor": "true",
+    },
+    plugins = [
+        "@build_tools_maven//:com_google_dagger_hilt_compiler",
+    ],
+    srcjars = [":app_hilt_agg"],
+    deps = [":app_impl"] + _APP_DEPS,
+)
+
+filegroup(
+    name = "app_hilt_components_ksp_java",
+    srcs = [":app_hilt_components_ksp"],
+    output_group = "java_srcjar",
+)
+
+hilt_compile_components(
+    name = "app_hilt_components",
+    srcjars = [
+        ":app_hilt_agg",
+        ":app_hilt_components_ksp_java",
+    ],
+    deps = [":app_impl"] + _APP_DEPS,
+)
+
+# Pass 3: ASM bytecode transform rewriting @HiltAndroidApp / @AndroidEntryPoint superclasses.
+hilt_transform(
+    name = "app_transformed",
+    transform_deps = [":app_impl"],
+    deps = [":app_hilt_components"] + _APP_DEPS,
+)
+
+_MANIFEST_VALUES = {
+    "applicationId": "com.github.rosetta.app",
+    "minSdkVersion": str(ANDROID_MIN_SDK),
+    "targetSdkVersion": str(ANDROID_TARGET_SDK),
+    "versionCode": "1",
+    "versionName": "1.0",
+}
+
+_APP_PACK_DEPS = [
+    ":app_hilt_components",
+    ":app_ksp_resources",
+    ":app_transformed",
+] + _APP_DEPS
+
+android_binary(
+    name = "app_base",
+    assets = _STATIC_ASSETS,
+    assets_dir = "src/main/assets",
+    custom_package = "com.github.rosetta.app",
+    manifest = "src/main/AndroidManifest.xml",
+    manifest_values = _MANIFEST_VALUES,
+    resource_files = _STATIC_RES + [":splash_portraits"],
+    deps = _APP_PACK_DEPS,
+)
+
+_NATIVE_LIBS = {
+    "//runtime/audio/native:libprotocol_native_so": "arm64-v8a/libprotocol-native.so",
+    "//runtime/audio/native:libpulse_so": "arm64-v8a/libpulse.so",
+    "//runtime/audio/native:libpulsecommon_so": "arm64-v8a/libpulsecommon-17.0.so",
+    "//runtime/audio/native:libpulsecore_so": "arm64-v8a/libpulsecore-17.0.so",
+    "//runtime/audio/native:librosetta_audio_so": "arm64-v8a/librosetta_audio.so",
+    "//runtime/display/native:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
+    "//runtime/display/native:rosetta_display_so": "arm64-v8a/librosetta_display.so",
+    "//runtime/core/sentry:libgojni_so": "arm64-v8a/libgojni.so",
+    "//runtime/core/shim:libshim_so": "arm64-v8a/libshim.so",
+}
+
+_STORED_ASSET_FILES = {
+    "//:LICENSE": "licenses/display/Rosetta-GPL-3.0.txt",
+    "//guest/arcane:ui_image_json": "ui-image.json",
+    "//guest/arcane:ui_image_tar": "ui-image.tar",
+    "//devtools/cli:devtools": "host/devtools",
+    "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
+}
+
+_STORED_ASSET_DIRS = {
+    "//guest/graphics:assets_tree": "",
+    "//runtime/audio/native:assets_tree": "",
+    "//runtime/core/sentry/assets:mnt": "mnt",
+}
+
+# Debug APK: preserves rules_android per-JAR distributed D8 DEX + injects native .so & assets.
+pack_apk(
+    name = "rosetta_debug",
+    base_apk = ":app_base.apk",
+    build_mode = "debug",
+    native_libs = _NATIVE_LIBS,
+    stored_asset_dirs = _STORED_ASSET_DIRS,
+    stored_asset_files = _STORED_ASSET_FILES,
+    deps = _APP_PACK_DEPS,
+)
+
+# Release DEX: whole-program R8 9.5.34 with Startup Profile DEX layout optimization + ART profile rewrite.
+r8_release_dex(
+    name = "rosetta_release_dex",
+    baseline_profile = "profiles/baseline-prof.txt",
+    deploy_jar = ":app_base_deploy.jar",
+    minify = False,
+    startup_profile = "profiles/startup-prof.txt",
+    thread_count = 8,
+    deps = _APP_PACK_DEPS,
+)
+
+filegroup(
+    name = "rosetta_release_rewritten_prof",
+    srcs = [":rosetta_release_dex"],
+    output_group = "rewritten_baseline_profile",
+)
+
+pack_apk(
+    name = "rosetta_release",
+    base_apk = ":app_base.apk",
+    baseline_profile = ":rosetta_release_rewritten_prof",
+    build_mode = "release",
+    dex_zip = ":rosetta_release_dex",
+    native_libs = _NATIVE_LIBS,
+    stored_asset_dirs = _STORED_ASSET_DIRS,
+    stored_asset_files = _STORED_ASSET_FILES,
+    deps = _APP_PACK_DEPS,
+)
+
+# Instrumentation test APK (bundles busybox-aarch64 in assets/rootfs/busybox-aarch64).
+genrule(
+    name = "android_test_manifest",
+    outs = ["AndroidTestManifest.xml"],
+    cmd = """cat > $@ <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.github.rosetta.app.test">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37" />
+    <application android:debuggable="true" />
+    <instrumentation
+        android:name="androidx.test.runner.AndroidJUnitRunner"
+        android:targetPackage="com.github.rosetta.app" />
+</manifest>
+EOF""",
+)
+
+kt_jvm_library(
+    name = "app_android_test_lib",
+    testonly = True,
+    srcs = _ANDROID_TEST_SRCS,
+    associates = [":app_impl"],
+    plugins = [
+        "//bazel/toolchains/kotlin:compose_plugin",
+        "//bazel/toolchains/kotlin:serialization_plugin",
+    ],
+    deps = [
+        ":app_res",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:androidx_test_ext_junit",
+        "@android_maven//:androidx_test_runner",
+        "@android_maven//:junit_junit",
+        "@android_maven//:net_java_dev_jna_jna",
+    ] + _APP_DEPS,
+)
+
+genrule(
+    name = "app_android_test_jar_file",
+    testonly = True,
+    srcs = [":app_android_test_lib"],
+    outs = ["app_android_test_classes.jar"],
+    cmd = "for f in $(locations :app_android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
+)
+
+java_import(
+    name = "app_android_test_jar",
+    testonly = True,
+    jars = [":app_android_test_jar_file"],
+    deps = [
+        "@android_maven//:androidx_test_ext_junit",
+        "@android_maven//:androidx_test_runner",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+android_binary(
+    name = "app_android_test_base",
+    testonly = True,
+    custom_package = "com.github.rosetta.app.test",
+    instruments = ":app_base",
+    manifest = ":android_test_manifest",
+    deps = [":app_android_test_jar"],
+)
+
+pack_apk(
+    name = "rosetta_android_test",
+    testonly = True,
+    base_apk = ":app_android_test_base.apk",
+    build_mode = "debug",
+    stored_asset_files = {
+        "@guest_busybox//:busybox-aarch64": "rootfs/busybox-aarch64",
+    },
+    deps = [":app_android_test_jar"],
+)
+
+# Invariant-driven APK contract audits (all lib/*/*.so 16 KB aligned, all build-declared stored
+# assets present, zipalign 16 KB, v2/v3 sig, 512 :worker services, non-empty RoleFactory SPI).
+apk_audit_test(
+    name = "rosetta_debug_audit_test",
+    apk = ":rosetta_debug",
+    min_process_prefix_counts = {":worker": "512"},
+    required_nonempty_entries = [
+        "META-INF/services/com.github.rosetta.worker.RoleFactory",
+    ],
+)
+
+apk_audit_test(
+    name = "rosetta_release_audit_test",
+    apk = ":rosetta_release",
+    min_process_prefix_counts = {":worker": "512"},
+    required_nonempty_entries = [
+        "META-INF/services/com.github.rosetta.worker.RoleFactory",
+    ],
+)
+
+android_lint_test(
+    name = "app_lint_test",
+    srcs = _MAIN_SRCS,
+    library = False,
+    lint_config = "lint.xml",
+    manifest = "src/main/AndroidManifest.xml",
+    resource_files = _STATIC_RES + [":splash_portraits"],
+    test_srcs = _ANDROID_TEST_SRCS,
+    deps = [
+        ":app_impl",
+        ":app_res",
+        "@android_maven//:androidx_test_ext_junit",
+        "@android_maven//:androidx_test_runner",
+        "@android_maven//:junit_junit",
+        "@android_maven//:net_java_dev_jna_jna",
+    ] + _APP_DEPS,
+)
+
+ktlint_test(
+    name = "app_ktlint_test",
+    srcs = _MAIN_SRCS + _ANDROID_TEST_SRCS,
+)

@@ -1,0 +1,45 @@
+load("@rules_java//java:defs.bzl", "java_binary")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_jvm_binary(
+    name = "apk_packer",
+    srcs = ["ApkPackerMain.kt"],
+    main_class = "buildtools.apk.ApkPackerMain",
+    deps = [
+        "@build_tools_maven//:com_android_tools_build_apksig",
+        "@build_tools_maven//:com_android_tools_build_gradle",
+    ],
+)
+
+kt_jvm_binary(
+    name = "splash_portraits",
+    srcs = ["SplashPortraitsMain.kt"],
+    main_class = "buildtools.apk.SplashPortraitsMain",
+)
+
+java_binary(
+    name = "d8_runner",
+    main_class = "com.android.tools.r8.D8",
+    runtime_deps = [
+        "@build_tools_maven//:com_android_tools_r8",
+    ],
+)
+
+java_binary(
+    name = "r8_runner",
+    main_class = "com.android.tools.r8.R8",
+    runtime_deps = [
+        "@build_tools_maven//:com_android_tools_r8",
+    ],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = [
+        "ApkPackerMain.kt",
+        "SplashPortraitsMain.kt",
+    ],
+)

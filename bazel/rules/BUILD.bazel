@@ -1,7 +1,12 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_reset_target")
+load(":apk_pack.bzl", "debug_keystore")
 load(":protoc.bzl", "resolved_protoc")
 
 package(default_visibility = ["//visibility:public"])
+
+debug_keystore(
+    name = "default_debug_keystore",
+)
 
 resolved_protoc(
     name = "protoc",
@@ -33,9 +38,15 @@ config_setting(
 )
 
 exports_files([
+    "aidl.bzl",
+    "android_lint.bzl",
     "ape.bzl",
+    "apk_audit.py",
+    "apk_pack.bzl",
+    "binary_toolchain.bzl",
     "bundle_tree.bzl",
     "deb_sysroot.bzl",
+    "dex_r8.bzl",
     "elf_audit.bzl",
     "elf_audit.py",
     "extract_gvisor_descriptor.py",
@@ -43,14 +54,21 @@ exports_files([
     "go_stateify.bzl",
     "gobind.bzl",
     "golangci.bzl",
+    "hilt.bzl",
     "hosted_abi.bzl",
+    "jvm_proto.bzl",
+    "ksp2.bzl",
+    "kt_android.bzl",
     "link_ape.py",
+    "mockable_jar.bzl",
     "oci_image.bzl",
     "oci_image.py",
     "platform_transition.bzl",
     "protoc.bzl",
     "remote_deps.bzl",
     "run_buf_go.py",
+    "splash_portraits.bzl",
+    "srcjar.bzl",
     "stage_bundle.py",
     "submodules.bzl",
     "transitions.bzl",

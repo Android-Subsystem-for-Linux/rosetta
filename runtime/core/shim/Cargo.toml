@@ -1,0 +1,50 @@
+[package]
+name = "shim"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[features]
+emission = []
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+shim-abi = { path = "../../../contracts/shim-abi" }
+yaxpeax-x86 = { version = "=2.2.0", default-features = false, features = ["std", "behavior"] }
+uniffi = "=0.32.2"
+thiserror = "2"
+mimalloc = { version = "=0.1.52", default-features = false }
+yaxpeax-arm = "=0.5.0"
+yaxpeax-arch = "0.3"
+zerocopy = { version = "0.8", features = ["derive"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+# 编译期恢复布局去重。
+foldhash = "0.2"
+dynasm = "=5.1.0"
+dynasmrt = "=5.1.0"
+serde = { version = "1", features = ["derive", "rc"] }
+postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
+prost = "=0.14.6"
+
+# 运行时（src/runtime）只在 aarch64 Android/Linux 上编译。
+[target.'cfg(all(target_arch = "aarch64", any(target_os = "android", target_os = "linux")))'.dependencies]
+libc = "0.2"
+log = "0.4"
+rustix = { version = "1", features = ["fs", "mm", "net", "event", "process", "thread"] }
+zbus = { version = "=6.3.0", default-features = false, features = ["default-rt", "p2p", "service"] }
+# 控制线程自己用 block_on 驱动 zbus 连接与定时器，不另起反应器线程。
+zruntime = { version = "=0.2.3", default-features = false, features = ["helper"] }
+futures-lite = "=2.6.1"
+# 复用 libc 未覆盖的 Linux UAPI 常量，不重复生成已有定义。
+linux-raw-sys = { version = "0.12", features = ["ptrace", "elf_uapi"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", default-features = false }
+ndk-sys = "0.6"
+
+[build-dependencies]
+prost-build = "=0.14.6"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }

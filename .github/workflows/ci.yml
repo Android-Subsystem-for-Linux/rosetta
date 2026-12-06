@@ -1,4 +1,4 @@
-# 宿主上能完成的检查：Bazel 宿主测试与静态门禁、Android 质量门与 APK 构建及产物审计（双作业并行）。
+# 宿主上能完成的全部质量门与构建：Go/Rust/C++/TS/Kotlin/Android 静态检查、单元测试、APK 产物审计与构建。
 # 设备测试与上游 baseline 需要 arm64 Android 设备，不在这里运行。
 name: CI
 
@@ -16,10 +16,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  bazel-host-tests:
-    name: Bazel 宿主测试与静态门禁
+  bazel-ci:
+    name: Bazel 全仓库质量门与 APK 构建
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - name: 释放构建磁盘空间
         if: runner.environment == 'github-hosted'
@@ -31,8 +31,7 @@ jobs:
             /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/PyPy \
             /usr/share/miniconda /usr/local/share/boost \
             /usr/local/share/powershell /opt/microsoft/powershell \
-            "$ANDROID_HOME/emulator" "$ANDROID_HOME/system-images" \
-            "$ANDROID_HOME/platforms"
+            "$ANDROID_HOME/emulator" "$ANDROID_HOME/system-images"
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,17 +49,23 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-      - name: 安装 Android NDK 与 CMake
+      - name: 安装 Android SDK 平台、Build-Tools、NDK 与 CMake
         run: |
-          ndk=$(sed -n 's/^ndkVersion=//p' android/gradle.properties)
-          cmake=$(sed -n 's/^cmakeVersion=//p' android/gradle.properties)
+          versions=bazel/toolchains/android_versions.bzl
+          ndk=$(sed -n 's/^ANDROID_NDK_VERSION = "\(.*\)"/\1/p' "$versions")
+          cmake=$(sed -n 's/^ANDROID_CMAKE_VERSION = "\(.*\)"/\1/p' "$versions")
+          sdk_full=$(sed -n 's/^ANDROID_COMPILE_SDK_FULL = "\(.*\)"/\1/p' "$versions")
+          build_tools=$(sed -n 's/^ANDROID_BUILD_TOOLS_VERSION = "\(.*\)"/\1/p' "$versions")
+          platform="android-${sdk_full}"
           if [[ "$RUNNER_ENVIRONMENT" == 'github-hosted' ]]; then
             find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 ! -name "$ndk" -exec rm -rf -- {} +
             find "$ANDROID_HOME/cmake" -mindepth 1 -maxdepth 1 ! -name "$cmake" -exec rm -rf -- {} +
+            find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 ! -name "$platform" -exec rm -rf -- {} +
+            find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 ! -name "$build_tools" -exec rm -rf -- {} +
           fi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;$ndk" "cmake;$cmake"
+            "ndk;$ndk" "cmake;$cmake" "platforms;$platform" "build-tools;$build_tools"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
           df -h .
       - name: 缓存 Bazel 仓库缓存
@@ -69,9 +74,8 @@ jobs:
         with:
           path: |
             ~/.cache/bazel-repo
-          key: bazel-repo-${{ runner.os }}-host-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock', 'android/gradle.properties') }}
+          key: bazel-repo-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock', 'bazel/toolchains/android_versions.bzl') }}
           restore-keys: |
-            bazel-repo-${{ runner.os }}-host-
             bazel-repo-${{ runner.os }}-
       - name: 配置 Bazel 缓存与 RBE
         env:
@@ -113,188 +117,11 @@ jobs:
             echo "Bazel execution mode: local runner (BUILDBUDDY_API_KEY not configured)"
           fi
           bazel --version
-      - name: Bazel 宿主测试与静态门禁
+      - name: Bazel 全仓库质量门、单元测试与 APK 产物审计
         run: |
           bazel test --build_tests_only --test_output=errors //...
+          bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk
           df -h /
       - name: 停止 Bazel 服务以备缓存归档
         if: runner.environment == 'github-hosted' && steps.bazel-cache.outputs.cache-hit != 'true'
         run: bazel shutdown
-
-  android-apk:
-    name: Android 质量门与 APK 构建
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    steps:
-      - name: 释放构建磁盘空间
-        if: runner.environment == 'github-hosted'
-        run: |
-          df -h /
-          sudo rm -rf -- /usr/share/dotnet /usr/share/swift /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go \
-            /opt/hostedtoolcache/Python /opt/hostedtoolcache/node \
-            /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/PyPy \
-            /usr/share/miniconda /usr/local/share/boost \
-            /usr/local/share/powershell /opt/microsoft/powershell \
-            "$ANDROID_HOME/emulator" "$ANDROID_HOME/system-images"
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-          lfs: true
-      - name: 取 moby 的版本标签与提交历史
-        working-directory: 3rdparty/moby
-        shell: bash
-        run: |
-          depth=()
-          if [[ $(git rev-parse --is-shallow-repository) == true ]]; then depth=(--unshallow); fi
-          git fetch "${depth[@]}" --no-tags origin "$(git rev-parse HEAD)" 'refs/tags/docker-v*:refs/tags/docker-v*'
-          git describe --tags --match 'docker-v*' --abbrev=0
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-      - name: 安装 Android SDK 平台、NDK 与 CMake
-        run: |
-          ndk=$(sed -n 's/^ndkVersion=//p' android/gradle.properties)
-          sdk=$(sed -n 's/^androidCompileSdk=//p' android/gradle.properties)
-          sdk_minor=$(sed -n 's/^androidCompileSdkMinor=//p' android/gradle.properties)
-          platform="android-${sdk}.${sdk_minor:-0}"
-          cmake=$(sed -n 's/^cmakeVersion=//p' android/gradle.properties)
-          if [[ "$RUNNER_ENVIRONMENT" == 'github-hosted' ]]; then
-            find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 ! -name "$ndk" -exec rm -rf -- {} +
-            find "$ANDROID_HOME/cmake" -mindepth 1 -maxdepth 1 ! -name "$cmake" -exec rm -rf -- {} +
-            find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 ! -name "$platform" -exec rm -rf -- {} +
-          fi
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          # Android 17 的 SDK 包名包含次版本号。
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;$ndk" "platforms;$platform" "cmake;$cmake"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
-          df -h .
-      - name: 缓存 Bazel 仓库缓存
-        id: bazel-cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            ~/.cache/bazel-repo
-          key: bazel-repo-${{ runner.os }}-android-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock', 'android/gradle.properties') }}
-          restore-keys: |
-            bazel-repo-${{ runner.os }}-android-
-            bazel-repo-${{ runner.os }}-
-      - name: 配置 Bazel 缓存与 RBE
-        env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-          BAZEL_REMOTE_CACHE: ${{ vars.BAZEL_REMOTE_CACHE }}
-        run: |
-          mkdir -p "$HOME/.cache/bazel-repo"
-          {
-            echo "common --repository_cache=$HOME/.cache/bazel-repo"
-            if [[ -n "${BUILDBUDDY_API_KEY:-}" ]]; then
-              echo "build --config=rbe"
-              echo "build --remote_download_toplevel"
-              echo "build --remote_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}"
-              echo "build --bes_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}"
-              echo "build --build_metadata=ROLE=CI"
-              echo "build --build_metadata=REPO_URL=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-              echo "build --build_metadata=COMMIT_SHA=${GITHUB_SHA}"
-              echo "build --build_metadata=BRANCH_NAME=${GITHUB_REF_NAME}"
-              if [[ "${GITHUB_REF}" == "refs/heads/main" && "${GITHUB_EVENT_NAME}" == "push" ]]; then
-                echo "build --remote_upload_local_results=true"
-              else
-                echo "build --remote_upload_local_results=false"
-              fi
-            elif [[ -n "${BAZEL_REMOTE_CACHE:-}" ]]; then
-              echo "common --remote_cache=${BAZEL_REMOTE_CACHE}"
-              if [[ "${GITHUB_REF}" == "refs/heads/main" && "${GITHUB_EVENT_NAME}" == "push" ]]; then
-                echo "common --remote_upload_local_results=true"
-              else
-                echo "common --remote_upload_local_results=false"
-              fi
-            fi
-          } > .bazelrc.user
-          chmod 600 .bazelrc.user
-          if [[ -n "${BUILDBUDDY_API_KEY:-}" ]]; then
-            echo "Bazel execution mode: BuildBuddy RBE (rbe_linux_x86_64, --remote_download_toplevel)"
-          elif [[ -n "${BAZEL_REMOTE_CACHE:-}" ]]; then
-            echo "Bazel execution mode: local runner + remote cache"
-          else
-            echo "Bazel execution mode: local runner (BUILDBUDDY_API_KEY not configured)"
-          fi
-          bazel --version
-      - name: Android 质量门与 APK 构建
-        run: |
-          android/gradlew -p android qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
-          df -h /
-      - name: 校验 APK 关键原生库 16KB 对齐与拍平资产树
-        run: |
-          python3 - <<'PY'
-          import struct, sys, zipfile
-
-          apk = "android/app/build/outputs/apk/debug/app-debug.apk"
-          required_sos = [
-              "lib/arm64-v8a/libgfxstream_backend.so",
-              "lib/arm64-v8a/libgojni.so",
-              "lib/arm64-v8a/libprotocol-native.so",
-              "lib/arm64-v8a/libpulse.so",
-              "lib/arm64-v8a/libpulsecommon-17.0.so",
-              "lib/arm64-v8a/libpulsecore-17.0.so",
-              "lib/arm64-v8a/librosetta_audio.so",
-              "lib/arm64-v8a/librosetta_display.so",
-              "lib/arm64-v8a/libshim.so",
-          ]
-          required_assets = [
-              "assets/mnt/audio/alsa/pulse.conf",
-              "assets/mnt/display/runtime/README.txt",
-              "assets/mnt/display/sock/README.txt",
-              "assets/mnt/docker/.metadata",
-              "assets/mnt/docker/docker-init",
-              "assets/mnt/graphics/bin/.metadata",
-              "assets/mnt/graphics/bin/asl-desktop-session",
-              "assets/mnt/graphics/lib/.metadata",
-              "assets/mnt/graphics/lib/libmobileglues.so",
-              "assets/mnt/graphics/lib/winsys/.metadata",
-              "assets/mnt/graphics/lib/winsys/libc++.so.1",
-              "assets/mnt/graphics/lib/winsys/libasl-egl.so",
-              "assets/mnt/graphics/lib/winsys/libasl-gbm.so",
-              "assets/mnt/graphics/lib/winsys/libasl-gles.so",
-              "assets/mnt/graphics/lib/winsys/libEGL_emulation.so",
-              "assets/mnt/sysroot/lib/.metadata",
-              "assets/mnt/sysroot/lib/ld-linux-aarch64.so.1",
-              "assets/mnt/xta64/.metadata",
-              "assets/mnt/xta64/boot",
-              "assets/ui-image.json",
-              "assets/ui-image.tar",
-              "assets/host/devtools",
-          ]
-          with zipfile.ZipFile(apk) as zf:
-              names = set(zf.namelist())
-              for rel in required_sos + required_assets:
-                  if rel not in names:
-                      sys.exit(f"Missing {rel} in {apk}")
-              for so in required_sos:
-                  data = zf.read(so)
-                  if data[:4] != b"\x7fELF" or data[4] != 2:
-                      sys.exit(f"Not an ELF64 binary: {so}")
-                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
-                  e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
-                  loads = 0
-                  for i in range(e_phnum):
-                      p_type, _, _, _, _, _, _, p_align = struct.unpack_from(
-                          "<IIQQQQQQ", data, e_phoff + i * e_phentsize
-                      )
-                      if p_type == 1:  # PT_LOAD
-                          loads += 1
-                          if p_align < 0x4000:
-                              sys.exit(f"{so}: PT_LOAD align 0x{p_align:x} < 0x4000")
-                  if loads == 0:
-                      sys.exit(f"{so}: no PT_LOAD segments")
-          print(f"Verified {len(required_sos)} 16KB-aligned native libraries and {len(required_assets)} assets in {apk}.")
-          PY
-      - name: 为缓存归档释放构建空间
-        if: runner.environment == 'github-hosted' && steps.bazel-cache.outputs.cache-hit != 'true'
-        run: |
-          android/gradlew -p android --stop
-          bazel shutdown
-          rm -rf -- android/app/build/intermediates "${GRADLE_USER_HOME:-$HOME/.gradle}/caches"
-          df -h .

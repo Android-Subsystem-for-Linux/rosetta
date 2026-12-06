@@ -29,6 +29,23 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "rules_nodejs", version = "6.7.7")
 bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 
+bazel_dep(name = "rules_java", version = "9.9.0")
+bazel_dep(name = "rules_android", version = "0.8.2")
+bazel_dep(name = "rules_kotlin", version = "2.4.21")
+single_version_override(
+    module_name = "rules_kotlin",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_kotlin_2_5.patch"],
+    version = "2.4.21",
+)
+bazel_dep(name = "rules_jvm_external", version = "7.2")
+single_version_override(
+    module_name = "rules_jvm_external",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_jvm_external_android.patch"],
+    version = "7.2",
+)
+
 # BCR C/C++ libraries replacing vcpkg (vulkan_headers reuses 3rdparty/gfxstream)
 bazel_dep(name = "nghttp2", version = "1.71.0")
 
@@ -79,10 +96,62 @@ remote_deps.file(
     url = "https://curl.se/ca/cacert-2026-12-03.pem",
 )
 
+_GRPC_JAVA_VER = "1.85.1"
+
+_GRPC_JAVA_BASE = "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/" + _GRPC_JAVA_VER + "/protoc-gen-grpc-java-" + _GRPC_JAVA_VER
+
+remote_deps.file(
+    name = "protoc_gen_grpc_java_osx_arm64",
+    downloaded_file_path = "protoc-gen-grpc-java",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-osx-aarch_64.exe",
+)
+
+remote_deps.file(
+    name = "protoc_gen_grpc_java_osx_x86_64",
+    downloaded_file_path = "protoc-gen-grpc-java",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-osx-x86_64.exe",
+)
+
+remote_deps.file(
+    name = "protoc_gen_grpc_java_linux_x86_64",
+    downloaded_file_path = "protoc-gen-grpc-java",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-linux-x86_64.exe",
+)
+
+remote_deps.file(
+    name = "protoc_gen_grpc_java_linux_arm64",
+    downloaded_file_path = "protoc-gen-grpc-java",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-linux-aarch_64.exe",
+)
+
+remote_deps.file(
+    name = "protoc_gen_grpc_java_windows_x86_64",
+    downloaded_file_path = "protoc-gen-grpc-java.exe",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-windows-x86_64.exe",
+)
+
+# Standalone shaded ktlint CLI uber-jar (isolated from Kotlin 2.5.0 compiler classpath).
+remote_deps.file(
+    name = "ktlint_cli_all",
+    downloaded_file_path = "ktlint-cli-all.jar",
+    url = "https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar",
+)
+
 use_repo(
     remote_deps,
+    "ktlint_cli_all",
     "libsndfile",
     "mozilla_cacerts",
+    "protoc_gen_grpc_java_linux_arm64",
+    "protoc_gen_grpc_java_linux_x86_64",
+    "protoc_gen_grpc_java_osx_arm64",
+    "protoc_gen_grpc_java_osx_x86_64",
+    "protoc_gen_grpc_java_windows_x86_64",
     "pulseaudio",
     "quickjs_ng",
     "speexdsp",
@@ -377,9 +446,9 @@ crate.from_cargo(
         "//guest/graphics/gbm:Cargo.toml",
         "//guest/graphics/gles:Cargo.toml",
         "//guest/xta64:Cargo.toml",
-        "//runtime/audio:Cargo.toml",
-        "//runtime/display:Cargo.toml",
-        "//runtime/shim:Cargo.toml",
+        "//runtime/audio/native:Cargo.toml",
+        "//runtime/core/shim:Cargo.toml",
+        "//runtime/display/native:Cargo.toml",
         "//tools/uniffi-bindgen:Cargo.toml",
         "//tools/xta64-bindings:Cargo.toml",
         "//tools/xta64-elf-patch:Cargo.toml",
@@ -442,7 +511,7 @@ npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
 npm.npm_translate_lock(
     name = "devtools_npm",
     lifecycle_hooks_exclude = ["esbuild"],
-    pnpm_lock = "//host/devtools:pnpm-lock.yaml",
+    pnpm_lock = "//devtools/cli:pnpm-lock.yaml",
     verify_node_modules_ignored = "//:.bazelignore",
 )
 use_repo(npm, "devtools_npm")
@@ -472,3 +541,153 @@ register_toolchains(
 )
 
 include("//bazel/overlays:gfxstream.MODULE.bazel")
+
+# ---------------------------------------------------------------------------
+# 7. Android SDK (local + lazy RBE Linux x86_64), Kotlin 2.5.0, and Maven lockfiles
+# ---------------------------------------------------------------------------
+kt_ext = use_extension(
+    "@rules_kotlin//src/main/starlark/core/repositories:bzlmod_setup.bzl",
+    "rules_kotlin_extensions",
+)
+kt_ext.kotlinc_version(
+    sha256 = "eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27",
+    version = "2.5.0",
+)
+use_repo(kt_ext, "com_github_jetbrains_kotlin")
+register_toolchains("//bazel/toolchains/kotlin:kotlin_toolchain")
+
+remote_android_tools = use_extension(
+    "@rules_android//bzlmod_extensions:android_extensions.bzl",
+    "remote_android_tools_extensions",
+)
+use_repo(remote_android_tools, "android_tools")
+
+android_sdk = use_extension("//bazel/toolchains/android_sdk:extensions.bzl", "android_sdk_tools")
+use_repo(android_sdk, "android_sdk_linux_x86_64", "android_sdk_tools")
+register_toolchains(
+    "//bazel/toolchains/android_sdk:toolchain_rbe_android_sdk",
+    "//bazel/toolchains/android_sdk:toolchain_local_android_sdk",
+    "//bazel/toolchains/android_sdk:toolchain_rbe_android",
+    "//bazel/toolchains/android_sdk:toolchain_local_android",
+)
+
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(
+    name = "android_maven",
+    aar_import_bzl_label = "@rules_android//android:rules.bzl",
+    artifacts = [
+        "androidx.activity:activity:1.13.0",
+        "androidx.activity:activity-compose:1.13.0",
+        "androidx.activity:activity-ktx:1.13.0",
+        "androidx.annotation:annotation:1.11.0",
+        "androidx.benchmark:benchmark-macro-junit4:1.5.0",
+        "androidx.compose.foundation:foundation",
+        "androidx.compose.material3:material3",
+        "androidx.compose.ui:ui",
+        "androidx.core:core:1.19.1",
+        "androidx.core:core-ktx:1.19.1",
+        "androidx.core:core-splashscreen:1.2.0",
+        "androidx.datastore:datastore-preferences:1.3.0",
+        "androidx.lifecycle:lifecycle-common:2.11.0",
+        "androidx.lifecycle:lifecycle-livedata:2.11.0",
+        "androidx.lifecycle:lifecycle-livedata-core:2.11.0",
+        "androidx.lifecycle:lifecycle-process:2.11.0",
+        "androidx.lifecycle:lifecycle-runtime:2.11.0",
+        "androidx.lifecycle:lifecycle-runtime-ktx:2.11.0",
+        "androidx.lifecycle:lifecycle-viewmodel:2.11.0",
+        "androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.0",
+        "androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.0",
+        "androidx.profileinstaller:profileinstaller:1.4.1",
+        "androidx.room:room-runtime:2.8.5",
+        "androidx.sqlite:sqlite-framework:2.7.1",
+        "androidx.test.ext:junit:1.3.0",
+        "androidx.test.uiautomator:uiautomator:2.4.1",
+        "androidx.test:runner:1.7.0",
+        "androidx.window:window:1.4.0",
+        "com.google.auto.service:auto-service-annotations:1.1.1",
+        "com.google.dagger:hilt-android:2.61",
+        "com.google.devtools.ksp:symbol-processing-api:2.3.15",
+        "com.google.protobuf:protobuf-java:4.36.2",
+        "com.squareup.okhttp3:okhttp:5.5.1",
+        "com.squareup:kotlinpoet-ksp:2.4.0",
+        "dev.zacsweers.kctfork:ksp:0.16.0",
+        "io.grpc:grpc-api:1.85.1",
+        "io.grpc:grpc-kotlin-stub:1.5.0",
+        "io.grpc:grpc-okhttp:1.85.1",
+        "io.grpc:grpc-protobuf:1.85.1",
+        "io.grpc:grpc-stub:1.85.1",
+        "javax.inject:javax.inject:1",
+        "junit:junit:4.13.2",
+        "org.jetbrains.kotlin:kotlin-parcelize-runtime:2.5.0",
+        "org.jetbrains.kotlin:kotlin-stdlib:2.5.0",
+        "org.jetbrains.kotlin:kotlin-test-junit:2.5.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0",
+        "org.jetbrains.kotlinx:kotlinx-serialization-core:1.13.0",
+        "org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0",
+        "org.mozilla.geckoview:geckoview-arm64-v8a:161.0.20261118180411",
+    ],
+    boms = [
+        "androidx.compose:compose-bom:2026.11.01",
+        "org.jetbrains.kotlin:kotlin-bom:2.5.0",
+    ],
+    lock_file = "//:android_maven_install.json",
+    repositories = [
+        "https://repo1.maven.org/maven2",
+        "https://maven.google.com",
+        "https://maven.mozilla.org/maven2",
+    ],
+    resolver = "gradle",
+)
+maven.artifact(
+    name = "android_maven",
+    artifact = "jna",
+    group = "net.java.dev.jna",
+    packaging = "aar",
+    version = "5.19.1",
+)
+use_repo(maven, "android_maven")
+
+maven.install(
+    name = "build_tools_maven",
+    artifacts = [
+        "androidx.room:room-compiler:2.8.5",
+        "com.android.tools.build:apksig:9.5.3",
+        "com.android.tools.build:builder:9.5.3",
+        "com.android.tools.build:gradle:9.5.3",
+        "com.android.tools.lint:lint:32.5.3",
+        "com.android.tools:r8:9.5.34",
+        "com.google.dagger:hilt-android-gradle-plugin:2.61",
+        "com.google.dagger:hilt-compiler:2.61",
+        "com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.15",
+        "com.google.devtools.ksp:symbol-processing-api:2.3.15",
+        "com.google.devtools.ksp:symbol-processing-common-deps:2.3.15",
+        "com.squareup:javapoet:1.13.0",
+        "dev.zacsweers.autoservice:auto-service-ksp:1.2.0",
+        "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.5.0",
+        "org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0",
+        "org.jetbrains.kotlin:kotlin-reflect:2.5.0",
+        "org.jetbrains.kotlin:kotlin-stdlib:2.5.0",
+        "org.ow2.asm:asm:9.8",
+        "org.ow2.asm:asm-commons:9.8",
+        "org.slf4j:slf4j-simple:2.0.17",
+    ],
+    boms = [
+        "org.jetbrains.kotlin:kotlin-bom:2.5.0",
+    ],
+    lock_file = "//:build_tools_maven_install.json",
+    repositories = [
+        "https://repo1.maven.org/maven2",
+        "https://maven.google.com",
+    ],
+    resolver = "gradle",
+)
+maven.artifact(
+    name = "build_tools_maven",
+    artifact = "protoc-gen-grpc-kotlin",
+    classifier = "jdk8",
+    group = "io.grpc",
+    version = "1.5.0",
+)
+use_repo(maven, "build_tools_maven")

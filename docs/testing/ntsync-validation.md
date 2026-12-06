@@ -35,7 +35,7 @@ bazel run //tools/device -- ntsync-build
 安装与设备规则见[测试](overview.md#设备规则)。
 
 ```sh
-android/gradlew -p android :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
+bazel build //app:rosetta_debug //app:rosetta_android_test
 # 按统一验收说明部署；安装结束后固定 APK，不再改装。
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
 bazel run //tools/device -- ntsync -serial <设备>

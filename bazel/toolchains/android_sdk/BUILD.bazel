@@ -1,0 +1,62 @@
+load("@rules_android//toolchains/android:toolchain.bzl", "android_toolchain")
+load("//bazel/rules:mockable_jar.bzl", "mockable_android_jar")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "extensions.bzl",
+    "extract_linux_sdk.py",
+])
+
+_RBE_EXEC_COMPAT = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+    "//bazel/platforms:rbe",
+]
+
+# Execution-platform-resolved Android SDK & Android toolchains:
+# - Local host SDK under :local (zero extra download, reuses ANDROID_HOME / local.properties).
+# - Lazy Linux x86_64 SDK under :rbe (downloaded from Google repository2-3.xml on demand).
+toolchain(
+    name = "toolchain_rbe_android_sdk",
+    exec_compatible_with = _RBE_EXEC_COMPAT,
+    toolchain = "@android_sdk_linux_x86_64//:sdk",
+    toolchain_type = "@rules_android//toolchains/android_sdk:toolchain_type",
+)
+
+toolchain(
+    name = "toolchain_local_android_sdk",
+    exec_compatible_with = ["//bazel/platforms:local"],
+    toolchain = "@android_sdk_tools//:sdk",
+    toolchain_type = "@rules_android//toolchains/android_sdk:toolchain_type",
+)
+
+android_toolchain(
+    name = "rbe_android_toolchain_impl",
+    aapt2 = "@android_sdk_linux_x86_64//:aapt2",
+    adb = "@android_sdk_linux_x86_64//:platform-tools/adb",
+)
+
+toolchain(
+    name = "toolchain_rbe_android",
+    exec_compatible_with = _RBE_EXEC_COMPAT,
+    toolchain = ":rbe_android_toolchain_impl",
+    toolchain_type = "@rules_android//toolchains/android:toolchain_type",
+)
+
+android_toolchain(
+    name = "local_android_toolchain_impl",
+    aapt2 = "@android_sdk_tools//:aapt2",
+    adb = "@android_sdk_tools//:platform-tools/adb",
+)
+
+toolchain(
+    name = "toolchain_local_android",
+    exec_compatible_with = ["//bazel/platforms:local"],
+    toolchain = ":local_android_toolchain_impl",
+    toolchain_type = "@rules_android//toolchains/android:toolchain_type",
+)
+
+mockable_android_jar(
+    name = "mockable_android_jar",
+)

@@ -1,7 +1,7 @@
 go 1.27.4
 
 use (
-	./runtime/sentry
+	./runtime/core/sentry
 	./tests/devtools
 	./tools/device
 	./tools/systrap-sync

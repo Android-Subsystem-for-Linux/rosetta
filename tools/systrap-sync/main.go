@@ -1,4 +1,4 @@
-// Command systrap-sync keeps runtime/sentry/pkg/sentry/platform/systrap, the arm64 copy of
+// Command systrap-sync keeps runtime/core/sentry/pkg/sentry/platform/systrap, the arm64 copy of
 // upstream systrap that departs from it only at the hosted seams, in step with
 // the same directory of 3rdparty/gvisor, which the patch series never touches.
 //
@@ -42,7 +42,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	s := syncer{gvisor: filepath.Join(root, "3rdparty/gvisor"), copy: filepath.Join(root, "runtime/sentry", tree), work: work}
+	s := syncer{gvisor: filepath.Join(root, "3rdparty/gvisor"), copy: filepath.Join(root, "runtime/core/sentry", tree), work: work}
 	args := os.Args[1:]
 	switch {
 	case len(args) == 1 && args[0] == "diff":
@@ -138,7 +138,7 @@ func (s syncer) diff() error {
 	}
 	// git prints absolute paths without the leading slash.
 	copyPath := strings.TrimPrefix(s.copy, "/") + "/"
-	_, err = os.Stdout.Write(bytes.ReplaceAll(out, []byte(copyPath), []byte("runtime/sentry/"+tree+"/")))
+	_, err = os.Stdout.Write(bytes.ReplaceAll(out, []byte(copyPath), []byte("runtime/core/sentry/"+tree+"/")))
 	return err
 }
 

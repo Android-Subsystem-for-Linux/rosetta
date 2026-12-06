@@ -1,8 +1,8 @@
 [workspace]
 members = [
-    "runtime/audio",
-    "runtime/display",
-    "runtime/shim",
+    "runtime/audio/native",
+    "runtime/display/native",
+    "runtime/core/shim",
     "contracts/shim-abi",
     "tools/uniffi-bindgen",
     "tools/xta64-bindings",

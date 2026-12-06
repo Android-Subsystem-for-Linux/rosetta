@@ -76,9 +76,9 @@ func runHosted(t *tool, arguments []string) error {
 
 // prepareHosted builds the peer and driver and unpacks rootfs on the device.
 func (t *tool) prepareHosted(rootfs, remote string, emission bool) (*hosted, error) {
-	peerTarget := "//runtime/shim:hosted_peer"
+	peerTarget := "//runtime/core/shim:hosted_peer"
 	if emission {
-		peerTarget = "//runtime/shim:hosted_peer_emission"
+		peerTarget = "//runtime/core/shim:hosted_peer_emission"
 	}
 	peer, err := t.bazelBuildSingle("android_release", peerTarget)
 	if err != nil {

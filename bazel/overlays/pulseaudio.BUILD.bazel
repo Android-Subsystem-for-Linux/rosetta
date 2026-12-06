@@ -232,7 +232,7 @@ cc_library(
         "src",
     ],
     target_compatible_with = _ANDROID_ARM64,
-    deps = ["@rosetta//runtime/audio/pulseaudio:compat_headers"],
+    deps = ["@rosetta//runtime/audio/native/pulseaudio:compat_headers"],
 )
 
 # ---------------------------------------------------------------------------
@@ -312,7 +312,7 @@ cc_library(
         "src/pulsecore/time-smoother_2.c",
         "src/pulsecore/tokenizer.c",
         "src/pulsecore/usergroup.c",
-        "@rosetta//runtime/audio/pulseaudio:android-bionic-compat.c",
+        "@rosetta//runtime/audio/native/pulseaudio:android-bionic-compat.c",
     ],
     copts = _PA_COPTS,
     target_compatible_with = _ANDROID_ARM64,
@@ -551,6 +551,6 @@ bundle_tree(
     } | {
         ":config_h": "pulseaudio/config.h",
         ":version_h": "pulse/version.h",
-        "@rosetta//runtime/audio/pulseaudio:ltdl.h": "pulseaudio/ltdl.h",
+        "@rosetta//runtime/audio/native/pulseaudio:ltdl.h": "pulseaudio/ltdl.h",
     },
 )

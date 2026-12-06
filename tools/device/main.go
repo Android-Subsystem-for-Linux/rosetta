@@ -34,8 +34,10 @@ var commands = map[string]command{
 	"box64":       {"the official Box64 tests through the installed APK and runsc", runBox64},
 	"box64-suite": {"the official Box64 tests of a manifest through hosted runs", runBox64Suite},
 	"go":          {"core Go package tests on the device", runGoTests},
-	"runsc":       {"host devtools/runsc integration tests against the installed APK", runRunscTests},
-	"instrument":  {"run a JUnit class or method from the installed Android test APK", runInstrumentation},
+	"runsc":            {"host devtools/runsc integration tests against the installed APK", runRunscTests},
+	"install":          {"build and install the debug/release APK (and optional test APK) via Bazel + adb", runInstall},
+	"baseline-profile": {"collect ART Baseline & Startup Profiles into app/profiles/ on a connected device", runBaselineProfile},
+	"instrument":       {"run a JUnit class or method from the installed Android test APK", runInstrumentation},
 	"probes":      {"build the tests/upstream guest instruction probes; no device", runUpstreamProbes},
 	"upstream":    {"the original gVisor syscall tests through the installed APK and runsc", runUpstream},
 	"upstream-build": {"build the original gVisor syscall tests in a Linux container; no device",
@@ -154,7 +156,7 @@ func (t *tool) cli() string {
 	if p, err := resolveRunfile(rlocDevtools); err == nil {
 		return p
 	}
-	return filepath.Join(t.root, "bazel-bin/host/devtools/devtools")
+	return filepath.Join(t.root, "bazel-bin/devtools/cli/devtools")
 }
 
 // apeArgv builds a cross-platform command line for a Fat APE executable without requiring binfmt_misc.

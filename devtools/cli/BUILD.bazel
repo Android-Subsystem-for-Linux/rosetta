@@ -1,0 +1,282 @@
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_run_binary")
+load("@devtools_npm//:defs.bzl", "npm_link_all_packages")
+load("@devtools_npm//devtools/cli:@protobuf-ts/plugin/package_json.bzl", protobuf_ts_bin = "bin")
+load("@devtools_npm//devtools/cli:typescript/package_json.bzl", typescript_bin = "bin")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/rules:ape.bzl", "ape_fat_binary")
+load(":rules.bzl", "devtools_revision", "devtools_ts_proto", "gvisor_descriptor", "qjsc_bytecode")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "tsconfig.json",
+    "scripts/run_buf_ts.py",
+])
+
+npm_link_all_packages(name = "node_modules")
+
+protobuf_ts_bin.protoc_gen_ts_binary(
+    name = "protoc_gen_ts",
+)
+
+gvisor_descriptor(
+    name = "sandbox_options_binpb",
+    out = "build/tmp/sandbox_options.binpb",
+    src = "@gvisor_sandbox_options//:sandbox_options.pb.go",
+)
+
+devtools_ts_proto(
+    name = "ts_proto",
+    binpb = ":sandbox_options_binpb",
+    buf_yaml = "//contracts/proto:buf.yaml",
+    out_dir = "build/generated/proto",
+    plugin_tool = ":protoc_gen_ts",
+    protos = ["//contracts/proto:all_protos"],
+)
+
+devtools_revision(
+    name = "revision",
+    out = "devtools-revision.txt",
+    stamped = select({
+        "//bazel/status:stamped": True,
+        "//conditions:default": False,
+    }),
+)
+
+js_binary(
+    name = "build_mjs",
+    data = [
+        ":node_modules/esbuild",
+    ],
+    entry_point = "scripts/build.mjs",
+)
+
+_TS_SRCS = glob(
+    [
+        "ts/**/*.ts",
+        "tests/**/*.ts",
+    ],
+)
+
+_RUNTIME_NPM_DEPS = [
+    ":node_modules/@noble/hashes",
+    ":node_modules/@protobuf-ts/runtime",
+    ":node_modules/@protobufjs/utf8",
+    ":node_modules/eventemitter3",
+    ":node_modules/parse-duration",
+    ":node_modules/path-browserify",
+]
+
+js_run_binary(
+    name = "bundle_main",
+    srcs = _TS_SRCS + _RUNTIME_NPM_DEPS + [
+        ":package.json",
+        ":revision",
+        ":ts_proto",
+    ],
+    outs = ["ts_dist/main.js"],
+    args = [
+        "--entry",
+        "ts/main.ts",
+        "--out",
+        "ts_dist/main.js",
+        "--revision-file",
+        "devtools-revision.txt",
+    ],
+    chdir = package_name(),
+    mnemonic = "DevtoolsEsbuildMain",
+    tool = ":build_mjs",
+)
+
+js_run_binary(
+    name = "bundle_tests",
+    srcs = _TS_SRCS + _RUNTIME_NPM_DEPS + [
+        ":package.json",
+        ":revision",
+        ":ts_proto",
+    ],
+    outs = ["ts_dist/tests.js"],
+    args = [
+        "--entry",
+        "tests/run.ts",
+        "--out",
+        "ts_dist/tests.js",
+        "--revision-file",
+        "devtools-revision.txt",
+    ],
+    chdir = package_name(),
+    mnemonic = "DevtoolsEsbuildTests",
+    tool = ":build_mjs",
+)
+
+typescript_bin.tsc_test(
+    name = "typecheck_test",
+    size = "small",
+    args = ["--noEmit"],
+    chdir = package_name(),
+    data = _TS_SRCS + _RUNTIME_NPM_DEPS + [
+        ":node_modules/@types/path-browserify",
+        ":package.json",
+        ":ts_proto",
+        ":tsconfig.json",
+    ],
+)
+
+qjsc_bytecode(
+    name = "main_bytecode_c",
+    cname = "devtools_bundle",
+    out = "generated/bytecode/main.c",
+    src = ":bundle_main",
+)
+
+qjsc_bytecode(
+    name = "tests_bytecode_c",
+    cname = "devtools_test_bundle",
+    out = "generated/bytecode/tests.c",
+    src = ":bundle_tests",
+)
+
+cc_library(
+    name = "devtools_npipe_win_nt",
+    srcs = ["native/npipe_win_nt.c"],
+    hdrs = ["native/npipe_win_nt.h"],
+    copts = [
+        "-std=gnu11",
+        "-Wall",
+        "-Wextra",
+        "-Wno-pedantic",
+        "-Werror",
+    ],
+    includes = ["native"],
+    target_compatible_with = ["//bazel/platforms:cosmo"],
+)
+
+cc_library(
+    name = "devtools_native",
+    srcs = [
+        "native/h2.cpp",
+        "native/npipe.cpp",
+        "native/sys.cpp",
+    ],
+    hdrs = [
+        "native/devtools_module.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+    ],
+    includes = ["native"],
+    target_compatible_with = ["//bazel/platforms:cosmo"],
+    deps = [
+        ":devtools_npipe_win_nt",
+        "@nghttp2//:nghttp2",
+        "@quickjs_ng//:qjs",
+    ],
+)
+
+cc_library(
+    name = "devtools_bundle_lib",
+    srcs = [":main_bytecode_c"],
+    copts = ["-w"],
+    target_compatible_with = ["//bazel/platforms:cosmo"],
+    alwayslink = True,
+)
+
+cc_library(
+    name = "devtools_test_bundle_lib",
+    srcs = [":tests_bytecode_c"],
+    copts = ["-w"],
+    target_compatible_with = ["//bazel/platforms:cosmo"],
+    alwayslink = True,
+)
+
+cc_binary(
+    name = "devtools.elf",
+    srcs = ["native/main.cpp"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+    ],
+    local_defines = [
+        "DEVTOOLS_BUNDLE_DATA=devtools_bundle",
+        "DEVTOOLS_BUNDLE_SIZE=devtools_bundle_size",
+    ],
+    target_compatible_with = ["//bazel/platforms:cosmo"],
+    deps = [
+        ":devtools_bundle_lib",
+        ":devtools_native",
+    ],
+)
+
+cc_binary(
+    name = "devtools_tests.elf",
+    srcs = ["native/main.cpp"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+    ],
+    local_defines = [
+        "DEVTOOLS_BUNDLE_DATA=devtools_test_bundle",
+        "DEVTOOLS_BUNDLE_SIZE=devtools_test_bundle_size",
+    ],
+    target_compatible_with = ["//bazel/platforms:cosmo"],
+    deps = [
+        ":devtools_native",
+        ":devtools_test_bundle_lib",
+    ],
+)
+
+ape_fat_binary(
+    name = "devtools",
+    out = "devtools",
+    src = ":devtools.elf",
+)
+
+ape_fat_binary(
+    name = "devtools-tests",
+    out = "devtools-tests",
+    src = ":devtools_tests.elf",
+)
+
+sh_test(
+    name = "devtools_host_test",
+    size = "small",
+    srcs = ["scripts/run_ape_test.sh"],
+    args = ["$(rootpath :devtools-tests)"],
+    data = [":devtools-tests"],
+)
+
+_NATIVE_FORMAT_SRCS = [
+    "native/devtools_module.h",
+    "native/h2.cpp",
+    "native/main.cpp",
+    "native/npipe.cpp",
+    "native/npipe_win_nt.c",
+    "native/npipe_win_nt.h",
+    "native/sys.cpp",
+]
+
+sh_test(
+    name = "clang_format_test",
+    size = "small",
+    srcs = ["scripts/check_clang_format.sh"],
+    args = [
+        "$(rootpath //bazel/toolchains/ndk:clang_format)",
+        "$(rootpath //:.clang-format)",
+    ] + ["$(rootpath :" + s + ")" for s in _NATIVE_FORMAT_SRCS],
+    data = [
+        "//:.clang-format",
+        "//bazel/toolchains/ndk:clang_format",
+        "//bazel/toolchains/ndk:llvm_runtime_libs",
+    ] + _NATIVE_FORMAT_SRCS,
+)

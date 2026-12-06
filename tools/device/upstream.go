@@ -338,7 +338,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	}
 	cli, err := fileDigest(r.cli)
 	if err != nil {
-		return nil, fmt.Errorf("cli: %w; build it with bazel build //host/devtools:devtools", err)
+		return nil, fmt.Errorf("cli: %w; build it with bazel build //devtools/cli:devtools", err)
 	}
 	apk, err := r.installed(appPackage)
 	if err != nil {

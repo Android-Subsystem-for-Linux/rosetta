@@ -14,7 +14,7 @@
 - 以 gVisor `go` 分支上最新 release 的合并点为基，在子模块的 `rosetta` 分支上维护补丁。能在树外实现的（binfmt、xattr/元数据等）放在树外。
 - 宿主兼容包 `pkg/hostcompat` 是例外：放在树内，调用点只替换包前缀。
 - 上游 Gofer/LISAFS 包保持上游原样，不作为产品文件路径或 decorfs 回退；decorfs 在树外直接实现 VFS。
-- systrap 平台不在分支里修改，它的副本在主仓 `runtime/sentry/`，规则见 [android/core/AGENTS.md](../android/core/AGENTS.md#systrap)。
+- systrap 平台不在分支里修改，它的副本在主仓 `runtime/core/sentry/`，规则见 [runtime/core/AGENTS.md](../runtime/core/AGENTS.md#systrap)。
 - 升级流程见 [docs/gvisor/fork.md](../docs/gvisor/fork.md)。
 
 ## Docker Engine 系列与 Arcane

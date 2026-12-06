@@ -62,7 +62,7 @@ func bazelBin() string {
 // bazelBuild builds one or more Bazel targets and returns their absolute output file paths.
 func (t *tool) bazelBuild(config string, targets ...string) ([]string, error) {
 	bin := bazelBin()
-	buildArgs := []string{"build"}
+	buildArgs := []string{"build", "--remote_download_toplevel"}
 	cqueryArgs := []string{"cquery", "--output=files"}
 	if config != "" {
 		buildArgs = append(buildArgs, "--config="+config)
