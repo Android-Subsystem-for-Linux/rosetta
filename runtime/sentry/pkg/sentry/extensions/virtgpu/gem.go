@@ -31,22 +31,22 @@ type gemBacking struct {
 	memmap.NoBufferedIOFallback
 
 	size  uint64
-	mu    sync.Mutex `state:"nosave"`
-	fd    int        `state:"nosave"`
-	bytes []byte     `state:"nosave"`
+	mu    sync.Mutex   `state:"nosave"`
+	fd    atomic.Int32 `state:"nosave"`
+	bytes []byte       `state:"nosave"`
 }
 
 func newGemBacking(fd int, size uint64) *gemBacking {
-	b := &gemBacking{size: size, fd: fd}
+	b := &gemBacking{size: size}
+	b.fd.Store(int32(fd))
 	b.Closer = b
 	return b
 }
 
 func (b *gemBacking) Close() error {
 	b.mu.Lock()
-	fd := b.fd
+	fd := int(b.fd.Swap(-1))
 	bytes := b.bytes
-	b.fd = -1
 	b.bytes = nil
 	b.mu.Unlock()
 	var err error
@@ -62,7 +62,8 @@ func (b *gemBacking) Close() error {
 func (b *gemBacking) MapInternal(fr memmap.FileRange, _ hostarch.AccessType) (safemem.BlockSeq, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.fd < 0 {
+	fd := int(b.fd.Load())
+	if fd < 0 {
 		return safemem.BlockSeq{}, linuxerr.EIO
 	}
 	if b.bytes == nil {
@@ -70,7 +71,7 @@ func (b *gemBacking) MapInternal(fr memmap.FileRange, _ hostarch.AccessType) (sa
 		if !ok {
 			return safemem.BlockSeq{}, linuxerr.ENOMEM
 		}
-		mapped, err := unix.Mmap(b.fd, 0, int(aligned), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+		mapped, err := unix.Mmap(fd, 0, int(aligned), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 		if err != nil {
 			return safemem.BlockSeq{}, err
 		}
@@ -82,9 +83,15 @@ func (b *gemBacking) MapInternal(fr memmap.FileRange, _ hostarch.AccessType) (sa
 	return safemem.BlockSeqOf(safemem.BlockFromSafeSlice(b.bytes[fr.Start:fr.End])), nil
 }
 
-func (b *gemBacking) FD() int                              { return b.fd }
-func (b *gemBacking) DataFD(memmap.FileRange) (int, error) { return b.fd, nil }
-func (*gemBacking) MemoryType() hostarch.MemoryType        { return hostarch.MemoryTypeWriteBack }
+func (b *gemBacking) FD() int { return int(b.fd.Load()) }
+func (b *gemBacking) DataFD(memmap.FileRange) (int, error) {
+	fd := int(b.fd.Load())
+	if fd < 0 {
+		return -1, linuxerr.EIO
+	}
+	return fd, nil
+}
+func (*gemBacking) MemoryType() hostarch.MemoryType { return hostarch.MemoryTypeWriteBack }
 
 type dmabufFenceHook struct {
 	fence *hostFence
@@ -379,6 +386,19 @@ func (d *dmabufFD) Release(context.Context) {
 		d.obj.decRef()
 		d.obj = nil
 	}
+}
+
+// ExportHostFD returns the underlying host memfd for cross-boundary SCM_RIGHTS.
+// The caller borrows the FD while RightsFiles keeps this FileDescription alive.
+func (d *dmabufFD) ExportHostFD() (int, func(bool), error) {
+	if d.obj == nil || d.obj.backing == nil {
+		return -1, nil, linuxerr.EBADF
+	}
+	fd := d.obj.backing.FD()
+	if fd < 0 {
+		return -1, nil, linuxerr.EBADF
+	}
+	return fd, nil, nil
 }
 
 func (d *dmabufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {

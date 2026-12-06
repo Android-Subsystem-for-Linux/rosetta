@@ -64,6 +64,7 @@ type mockKumquatServer struct {
 	memfds         map[uint32]int
 	pendingFences  []int
 	xferDone       chan struct{}
+	attachDone     chan uint32
 	lastSubmitCmd  []byte
 	detachedResIDs []uint32
 	wg             sync.WaitGroup
@@ -85,11 +86,12 @@ func startMockKumquatServer(t *testing.T) *mockKumquatServer {
 		t.Fatalf("listen: %v", err)
 	}
 	s := &mockKumquatServer{
-		sockPath: sockPath,
-		listenFD: fd,
-		nextID:   0x4000_0000,
-		memfds:   make(map[uint32]int),
-		xferDone: make(chan struct{}, 8),
+		sockPath:   sockPath,
+		listenFD:   fd,
+		nextID:     0x4000_0000,
+		memfds:     make(map[uint32]int),
+		xferDone:   make(chan struct{}, 8),
+		attachDone: make(chan uint32, 8),
 	}
 	s.wg.Add(1)
 	go s.acceptLoop()
@@ -175,7 +177,9 @@ func (s *mockKumquatServer) serveConn(fd int) {
 			binary.LittleEndian.PutUint32(resp[0:4], 0x3005)
 			binary.LittleEndian.PutUint32(resp[4:8], id)
 			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-		case 0x201, 0x202: // CTX_DESTROY / CTX_ATTACH
+		case 0x201: // CTX_DESTROY
+		case 0x202: // CTX_ATTACH
+			s.attachDone <- binary.LittleEndian.Uint32(buf[8:12])
 		case 0x203: // CTX_DETACH
 			s.mu.Lock()
 			s.detachedResIDs = append(s.detachedResIDs, binary.LittleEndian.Uint32(buf[12:16]))
@@ -511,7 +515,7 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 	binary.LittleEndian.PutUint32(buf[argOff+32:argOff+36], uint32(exportedSyncFD))
 	invokeIoctl(t, task, syncFile, mem, testIocSyncMerge, testAddr(argOff))
 
-	// 6. Second /dev/dri/renderD128 client (no CONTEXT_INIT) imports dma-buf & queries RESOURCE_INFO.
+	// 6. Second /dev/dri/renderD128 client (no CONTEXT_INIT) imports dma-buf twice (refcounted) & queries RESOURCE_INFO.
 	drm2, err := vfsObj.OpenAt(ctx, r.SetupCreds, renderPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
 	if err != nil {
 		t.Fatalf("open second renderD128: %v", err)
@@ -521,6 +525,30 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 	binary.LittleEndian.PutUint32(buf[argOff+8:argOff+12], uint32(dmabufFDNum))
 	invokeIoctl(t, task, drm2, mem, testIocPrimeFDToHandle, testAddr(argOff))
 	importedHandle := binary.LittleEndian.Uint32(buf[argOff : argOff+4])
+	// Duplicate import on the same drmFD must share handle and increment refcount.
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint32(buf[argOff+8:argOff+12], uint32(dmabufFDNum))
+	invokeIoctl(t, task, drm2, mem, testIocPrimeFDToHandle, testAddr(argOff))
+	if dupHandle := binary.LittleEndian.Uint32(buf[argOff : argOff+4]); dupHandle != importedHandle {
+		t.Fatalf("duplicate PRIME_FD_TO_HANDLE = %d, want %d", dupHandle, importedHandle)
+	}
+	select {
+	case attachCtx := <-srv.attachDone:
+		if attachCtx == 0 {
+			t.Fatalf("expected non-zero implicit ctx attach on drm2, got 0")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for CTX_ATTACH on drm2")
+	}
+	select {
+	case extra := <-srv.attachDone:
+		t.Fatalf("unexpected duplicate CTX_ATTACH ctx=%#x on drm2", extra)
+	default:
+	}
+	// First GEM_CLOSE drops refcount 2 -> 1 without detaching.
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], importedHandle)
+	invokeIoctl(t, task, drm2, mem, testIocGemClose, testAddr(argOff))
 	clear(buf[argOff : argOff+64])
 	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], importedHandle)
 	invokeIoctl(t, task, drm2, mem, testIocVirtgpuResInfo, testAddr(argOff))
@@ -530,6 +558,7 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 	if gotSize := binary.LittleEndian.Uint32(buf[argOff+8 : argOff+12]); gotSize != 4096 {
 		t.Fatalf("RESOURCE_INFO size = %d, want 4096", gotSize)
 	}
+	// Second GEM_CLOSE drops refcount 1 -> 0 and detaches from drm2's implicit context.
 	clear(buf[argOff : argOff+64])
 	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], importedHandle)
 	invokeIoctl(t, task, drm2, mem, testIocGemClose, testAddr(argOff))

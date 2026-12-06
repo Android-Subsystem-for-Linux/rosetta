@@ -122,6 +122,7 @@ type handleEntry struct {
 	mmapOffset  uint64
 	attached    bool
 	attachedCtx uint32
+	refCount    uint32
 }
 
 // drmFD is one open /dev/dri/renderD128 file description.
@@ -135,12 +136,13 @@ type drmFD struct {
 
 	dev *Device
 
-	mu         sync.Mutex              `state:"nosave"`
-	conn       *kumquatConn            `state:"nosave"`
-	ctxID      uint32                  `state:"nosave"`
-	nextHandle uint32                  `state:"nosave"`
-	nextMmap   uint64                  `state:"nosave"`
-	handles    map[uint32]*handleEntry `state:"nosave"`
+	mu          sync.Mutex              `state:"nosave"`
+	conn        *kumquatConn            `state:"nosave"`
+	ctxID       uint32                  `state:"nosave"`
+	implicitCtx bool                    `state:"nosave"`
+	nextHandle  uint32                  `state:"nosave"`
+	nextMmap    uint64                  `state:"nosave"`
+	handles     map[uint32]*handleEntry `state:"nosave"`
 }
 
 var _ vfs.FileDescriptionImpl = (*drmFD)(nil)
@@ -155,6 +157,27 @@ func (c *drmFD) ensureConnLocked() (*kumquatConn, error) {
 	}
 	c.conn = conn
 	return conn, nil
+}
+
+// ensureContextLocked lazily assigns a unique non-zero Kumquat context to open
+// DRM FDs that allocate or import GEM buffers without calling CONTEXT_INIT
+// (e.g. kCapsetNone / GBM / dmabuf importers), so cross-process ColorBuffer
+// attachment counts and crash cleanup stay isolated per client.
+func (c *drmFD) ensureContextLocked() (uint32, error) {
+	if c.ctxID != 0 {
+		return c.ctxID, nil
+	}
+	conn, err := c.ensureConnLocked()
+	if err != nil {
+		return 0, err
+	}
+	ctxID, err := conn.ctxCreate(0, "drm-gem")
+	if err != nil {
+		return 0, err
+	}
+	c.ctxID = ctxID
+	c.implicitCtx = true
+	return ctxID, nil
 }
 
 func (c *drmFD) allocHandleLocked(obj *gemObject, attached bool, attachedCtx uint32) uint32 {
@@ -174,7 +197,7 @@ func (c *drmFD) allocHandleLocked(obj *gemObject, attached bool, attachedCtx uin
 	h := c.nextHandle
 	off := c.nextMmap
 	c.nextMmap += obj.aligned
-	c.handles[h] = &handleEntry{obj: obj, mmapOffset: off, attached: attached, attachedCtx: attachedCtx}
+	c.handles[h] = &handleEntry{obj: obj, mmapOffset: off, attached: attached, attachedCtx: attachedCtx, refCount: 1}
 	return h
 }
 
@@ -185,6 +208,7 @@ func (c *drmFD) Release(context.Context) {
 	handles := c.handles
 	c.conn = nil
 	c.ctxID = 0
+	c.implicitCtx = false
 	c.handles = nil
 	c.mu.Unlock()
 
@@ -342,17 +366,24 @@ func (c *drmFD) ioctlGemClose(ctx context.Context, io usermem.IO, addr hostarch.
 	boHandle := u32At(buf[:], 0)
 	c.mu.Lock()
 	entry, ok := c.handles[boHandle]
+	var releaseObj *gemObject
 	if ok {
-		delete(c.handles, boHandle)
-		if c.conn != nil && entry.attached {
-			_ = c.conn.ctxDetachResource(entry.attachedCtx, entry.obj.resHandle)
+		entry.refCount--
+		if entry.refCount == 0 {
+			delete(c.handles, boHandle)
+			if c.conn != nil && entry.attached {
+				_ = c.conn.ctxDetachResource(entry.attachedCtx, entry.obj.resHandle)
+			}
+			releaseObj = entry.obj
 		}
 	}
 	c.mu.Unlock()
 	if !ok {
 		return linuxerr.EINVAL
 	}
-	entry.obj.decRef()
+	if releaseObj != nil {
+		releaseObj.decRef()
+	}
 	return nil
 }
 
@@ -420,21 +451,34 @@ func (c *drmFD) ioctlPrimeFDToHandle(t *kernel.Task, io usermem.IO, addr hostarc
 	defer c.mu.Unlock()
 	for handle, existing := range c.handles {
 		if existing.obj == obj {
+			existing.refCount++
 			put32(buf[:], 0, handle)
-			return copyOutStruct(t, io, addr, buf[:], usize)
+			if err := copyOutStruct(t, io, addr, buf[:], usize); err != nil {
+				existing.refCount--
+				return err
+			}
+			return nil
 		}
 	}
-	attached := false
-	attachedCtx := uint32(0)
-	if c.conn != nil && c.ctxID != 0 {
-		if err := c.conn.ctxAttachResource(c.ctxID, obj.resHandle); err != nil {
-			return err
-		}
-		attached = true
-		attachedCtx = c.ctxID
+	conn, err := c.ensureConnLocked()
+	if err != nil {
+		return err
+	}
+	ctxID, err := c.ensureContextLocked()
+	if err != nil {
+		return err
+	}
+	if err := conn.ctxAttachResource(ctxID, obj.resHandle); err != nil {
+		return err
 	}
 	obj.incRef()
-	handle := c.allocHandleLocked(obj, attached, attachedCtx)
+	handle := c.allocHandleLocked(obj, true, ctxID)
 	put32(buf[:], 0, handle)
-	return copyOutStruct(t, io, addr, buf[:], usize)
+	if err := copyOutStruct(t, io, addr, buf[:], usize); err != nil {
+		delete(c.handles, handle)
+		_ = conn.ctxDetachResource(ctxID, obj.resHandle)
+		obj.decRef()
+		return err
+	}
+	return nil
 }

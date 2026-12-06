@@ -78,6 +78,12 @@ func (f *hostFence) decRef() {
 	}
 }
 
+func (f *hostFence) hostFDValue() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hostFD
+}
+
 func (f *hostFence) markSignaled() {
 	if f.signaled.CompareAndSwap(false, true) {
 		f.timestamp.Store(time.Now().UnixNano())
@@ -210,6 +216,98 @@ func (sf *syncFileFD) releaseFences() {
 
 func (sf *syncFileFD) Release(context.Context) {
 	sf.releaseFences()
+}
+
+type mergedFenceCallback struct {
+	efd        int
+	fired      *atomic.Bool
+	remaining  *atomic.Int32
+	signaledCh chan<- struct{}
+}
+
+// NotifyEvent runs under fdnotifier's locks and MUST NOT call back into fdnotifier.
+func (cb *mergedFenceCallback) NotifyEvent(waiter.EventMask) {
+	if !cb.fired.CompareAndSwap(false, true) {
+		return
+	}
+	if cb.remaining.Add(-1) == 0 {
+		var one [8]byte
+		one[0] = 1
+		_, _ = unix.Write(cb.efd, one[:])
+		select {
+		case cb.signaledCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// ExportHostFD returns a host pollable FD (eventfd / sync_file) signaling when
+// every fence in sf has signaled. Single-fence sync_files borrow the underlying
+// hostFence FD; receivers must close it on POLLIN without draining it via read.
+func (sf *syncFileFD) ExportHostFD() (int, func(bool), error) {
+	var pending []*hostFence
+	for _, f := range sf.fences {
+		if !f.isSignaled() {
+			pending = append(pending, f)
+		}
+	}
+	if len(pending) == 0 {
+		efd, err := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+		if err != nil {
+			return -1, nil, err
+		}
+		return efd, func(bool) { _ = unix.Close(efd) }, nil
+	}
+	if len(pending) == 1 {
+		if fd := pending[0].hostFDValue(); fd >= 0 {
+			return fd, nil, nil
+		}
+		efd, err := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+		if err != nil {
+			return -1, nil, err
+		}
+		return efd, func(bool) { _ = unix.Close(efd) }, nil
+	}
+	return exportMergedFences(pending)
+}
+
+func exportMergedFences(pending []*hostFence) (int, func(bool), error) {
+	efd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	if err != nil {
+		return -1, nil, err
+	}
+	sentCh := make(chan bool, 1)
+	signaledCh := make(chan struct{}, 1)
+	hooks := make([]waiter.Entry, len(pending))
+	fired := make([]atomic.Bool, len(pending))
+	var remaining atomic.Int32
+	remaining.Store(int32(len(pending)))
+
+	for i, f := range pending {
+		f.incRef()
+		hooks[i].Init(&mergedFenceCallback{
+			efd:        efd,
+			fired:      &fired[i],
+			remaining:  &remaining,
+			signaledCh: signaledCh,
+		}, waiter.ReadableEvents)
+	}
+	// Perform unregister, decRef, and close outside fdnotifier's lock and only
+	// after sendmsg completes so efd stays valid even if all fences fire early.
+	go func() {
+		if sent := <-sentCh; sent {
+			<-signaledCh
+		}
+		for i, f := range pending {
+			f.unregister(&hooks[i])
+			f.decRef()
+		}
+		_ = unix.Close(efd)
+	}()
+	for i, f := range pending {
+		f.register(&hooks[i])
+	}
+	return efd, func(sent bool) { sentCh <- sent }, nil
 }
 
 func (sf *syncFileFD) isSignaled() bool {

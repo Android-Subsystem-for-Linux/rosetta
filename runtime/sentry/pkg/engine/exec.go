@@ -36,18 +36,43 @@ type execProcess struct {
 
 var _ runtime.ExecProcess = (*execProcess)(nil)
 
+func (t *task) prepareExecProcess(raw []byte) ([]byte, *specs.Box, error) {
+	var proc specs.Process
+	if err := json.Unmarshal(raw, &proc); err != nil {
+		return nil, nil, err
+	}
+	if !t.audioEnabled && !t.displayEnabled {
+		return raw, proc.ConsoleSize, nil
+	}
+	if t.audioEnabled {
+		applyAudioEnv(&proc)
+	}
+	if t.displayEnabled {
+		applyDisplayEnv(&proc)
+	}
+	encoded, err := json.Marshal(&proc)
+	if err != nil {
+		return nil, nil, err
+	}
+	return encoded, proc.ConsoleSize, nil
+}
+
 func (t *task) Exec(ctx context.Context, id string, opts runtime.ExecOpts) (runtime.ExecProcess, error) {
 	var (
-		stdio []int
-		pty   *terminalIO
-		err   error
+		stdio       []int
+		pty         *terminalIO
+		err         error
+		processSpec = opts.Spec.GetValue()
+		consoleSize *specs.Box
 	)
-	if opts.IO.Terminal {
-		var proc specs.Process
-		if err := json.Unmarshal(opts.Spec.GetValue(), &proc); err != nil {
+	if opts.IO.Terminal || t.audioEnabled || t.displayEnabled {
+		processSpec, consoleSize, err = t.prepareExecProcess(processSpec)
+		if err != nil {
 			return nil, fmt.Errorf("task %s: exec %s: decoding process: %w", t.id, id, err)
 		}
-		pty, stdio, err = openTerminal(opts.IO, proc.ConsoleSize)
+	}
+	if opts.IO.Terminal {
+		pty, stdio, err = openTerminal(opts.IO, consoleSize)
 	} else {
 		stdio, err = openStdio(opts.IO)
 	}
@@ -57,7 +82,7 @@ func (t *task) Exec(ctx context.Context, id string, opts runtime.ExecOpts) (runt
 	p := &execProcess{
 		task:    t,
 		id:      id,
-		process: opts.Spec.GetValue(),
+		process: processSpec,
 		io:      opts.IO,
 		stdio:   stdio,
 		pty:     pty,

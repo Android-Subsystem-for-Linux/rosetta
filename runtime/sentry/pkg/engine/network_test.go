@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,7 +123,10 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	raw, err := json.Marshal(specs.Spec{
 		Version:     "1.0.2",
 		Annotations: map[string]string{displayAnnotation: "true"},
-		Process:     &specs.Process{Env: []string{"PATH=/usr/bin"}},
+		Process: &specs.Process{
+			User: specs.User{UID: 1000, GID: 1000},
+			Env:  []string{"PATH=/usr/bin", "LD_LIBRARY_PATH=/opt/custom/lib"},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -134,16 +138,25 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if !hasMountDestination(spec.Mounts, guestDisplaySockMount) {
 		t.Fatalf("expected %s mount in %+v", guestDisplaySockMount, spec.Mounts)
 	}
+	if !hasMountDestination(spec.Mounts, guestDisplayRuntimeMount) {
+		t.Fatalf("expected %s tmpfs mount in %+v", guestDisplayRuntimeMount, spec.Mounts)
+	}
 	if got := spec.Annotations[virtgpuSocketAnnotation]; !strings.HasSuffix(got, "/gpu") {
 		t.Fatalf("%s = %q, want .../gpu", virtgpuSocketAnnotation, got)
 	}
-	for _, key := range []string{"ASL_DISPLAY_SOCK_DIR", "GFXSTREAM_TRANSPORT", "GFXSTREAM_TESTDATA_PATH", "LD_LIBRARY_PATH"} {
+	for _, key := range []string{"WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "GFXSTREAM_TRANSPORT", "GFXSTREAM_TESTDATA_PATH", "MG_DIR_PATH", "LD_LIBRARY_PATH"} {
 		if !hasEnvKey(spec.Process.Env, key) {
 			t.Fatalf("expected %s in %v", key, spec.Process.Env)
 		}
 	}
-	if hasEnvKey(spec.Process.Env, "VIRTGPU_KUMQUAT") {
-		t.Fatalf("unexpected VIRTGPU_KUMQUAT in %v", spec.Process.Env)
+	var gotLD string
+	for _, entry := range spec.Process.Env {
+		if strings.HasPrefix(entry, "LD_LIBRARY_PATH=") {
+			gotLD = entry
+		}
+	}
+	if gotLD != "LD_LIBRARY_PATH=/opt/custom/lib:/mnt/asl/graphics/lib" {
+		t.Fatalf("LD_LIBRARY_PATH = %q, want appended path", gotLD)
 	}
 
 	// Subcontainers sharing a sandbox network cannot enable an independent display.
@@ -169,6 +182,37 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	}
 	if _, _, err := sentrySpec(badRaw, dataDir, "moby:bad"); err == nil {
 		t.Fatalf("expected error for invalid %s annotation", displayAnnotation)
+	}
+
+	// docker exec inherits audio/display defaults while preserving explicit overrides.
+	execTask := &task{audioEnabled: true, displayEnabled: true}
+	rawProc, err := json.Marshal(specs.Process{
+		Args: []string{"/bin/sh"},
+		Env:  []string{"WAYLAND_DISPLAY=/custom/wl", "LD_LIBRARY_PATH=/opt/exec/lib"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, _, err := execTask.prepareExecProcess(rawProc)
+	if err != nil {
+		t.Fatalf("prepareExecProcess: %v", err)
+	}
+	var gotProc specs.Process
+	if err := json.Unmarshal(prepared, &gotProc); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		guestPulseServerEnv,
+		"WAYLAND_DISPLAY=/custom/wl",
+		guestXdgRuntimeDirEnv,
+		guestGfxstreamTransportEnv,
+		guestGfxstreamTestdataEnv,
+		guestMobileGluesDirEnv,
+		"LD_LIBRARY_PATH=/opt/exec/lib:/mnt/asl/graphics/lib",
+	} {
+		if !slices.Contains(gotProc.Env, want) {
+			t.Fatalf("exec env %v missing %q", gotProc.Env, want)
+		}
 	}
 }
 

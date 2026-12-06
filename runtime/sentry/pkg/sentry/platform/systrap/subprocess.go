@@ -1113,11 +1113,17 @@ func (s *subprocess) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.FileRa
 	if precommit {
 		flags |= unix.MAP_POPULATE
 	}
+	shareFlag := unix.MAP_SHARED
+	if !at.Write {
+		// Read-only mappings never CoW on Linux, so MAP_PRIVATE still observes
+		// live page-cache updates while avoiding EPERM on O_RDWR F_SEAL_WRITE memfds.
+		shareFlag = unix.MAP_PRIVATE
+	}
 	args := []arch.SyscallArgument{
 		{Value: uintptr(addr)},
 		{Value: uintptr(fr.Length())},
 		{Value: uintptr(at.Prot())},
-		{Value: uintptr(flags | unix.MAP_SHARED | unix.MAP_FIXED)},
+		{Value: uintptr(flags | shareFlag | unix.MAP_FIXED)},
 		{Value: uintptr(fd)},
 		{Value: uintptr(fr.Start)},
 	}

@@ -110,8 +110,10 @@ func (fs *filesystem) newSyntheticDentry(opts *createSyntheticOpts) *dentry {
 		child.inode.symlinkTarget = opts.symlinkTarget
 		child.inode.size.Store(uint64(len(opts.symlinkTarget)))
 	case linux.S_IFSOCK:
+		child.inode.nlink.Store(1)
 		child.inode.endpoint = opts.endpoint
 	case linux.S_IFIFO:
+		child.inode.nlink.Store(1)
 		child.inode.pipe = opts.pipe
 	default:
 		panic(fmt.Sprintf("failed to create synthetic file of unrecognized type: %v", opts.mode.FileType()))

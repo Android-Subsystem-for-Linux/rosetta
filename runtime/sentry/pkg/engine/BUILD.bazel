@@ -83,6 +83,7 @@ go_library(
         "@com_github_moby_buildkit//util/system",
         "@com_github_moby_go_archive//:go-archive",
         "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_v2//daemon",
         "@com_github_moby_moby_v2//daemon/builder",
         "@com_github_moby_moby_v2//daemon/command",
         "@com_github_moby_moby_v2//daemon/libnetwork",

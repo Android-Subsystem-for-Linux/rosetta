@@ -24,6 +24,7 @@ import (
 	cacheutil "github.com/moby/buildkit/cache/util"
 	bkfile "github.com/moby/buildkit/solver/llbsolver/file"
 	"github.com/moby/buildkit/util/archutil"
+	"github.com/moby/moby/v2/daemon"
 	"github.com/moby/moby/v2/daemon/builder"
 	"github.com/moby/moby/v2/daemon/command"
 	"github.com/moby/moby/v2/daemon/libnetwork"
@@ -226,6 +227,9 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		_ = files.Close()
 		return nil, err
 	}
+	daemon.SetAnnotationLabelFilter(func(key string) bool {
+		return strings.HasPrefix(key, "dev.rosetta.")
+	})
 	libnetwork.SetDrivers(net.RegisterDrivers)
 	osl.SetNetwork(net)
 	local.SetRemoveAll(files.RemoveAll)

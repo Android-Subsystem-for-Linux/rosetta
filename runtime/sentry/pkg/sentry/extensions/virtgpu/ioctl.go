@@ -100,7 +100,14 @@ func (c *drmFD) ioctlContextInit(ctx context.Context, io usermem.IO, addr hostar
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ctxID != 0 {
-		return linuxerr.EEXIST
+		if !c.implicitCtx || len(c.handles) > 0 {
+			return linuxerr.EEXIST
+		}
+		if c.conn != nil {
+			_ = c.conn.ctxDestroy(c.ctxID)
+		}
+		c.ctxID = 0
+		c.implicitCtx = false
 	}
 	conn, err := c.ensureConnLocked()
 	if err != nil {
@@ -111,6 +118,7 @@ func (c *drmFD) ioctlContextInit(ctx context.Context, io usermem.IO, addr hostar
 		return err
 	}
 	c.ctxID = ctxID
+	c.implicitCtx = false
 	return nil
 }
 
@@ -165,6 +173,10 @@ func (c *drmFD) ioctlResourceCreate(ctx context.Context, io usermem.IO, addr hos
 	if err != nil {
 		return err
 	}
+	ctxID, err := c.ensureContextLocked()
+	if err != nil {
+		return err
+	}
 	resID, memfd, err := conn.resourceCreate3D(resourceCreate3DArgs{
 		target:    u32At(buf[:], 0),
 		format:    u32At(buf[:], 4),
@@ -178,17 +190,17 @@ func (c *drmFD) ioctlResourceCreate(ctx context.Context, io usermem.IO, addr hos
 		flags:     u32At(buf[:], 36),
 		size:      size,
 		stride:    u32At(buf[:], 52),
-		ctxID:     c.ctxID,
+		ctxID:     ctxID,
 	})
 	if err != nil {
 		return err
 	}
 	obj, err := newGemObject(resID, uint64(size), 0, memfd)
 	if err != nil {
-		_ = conn.ctxDetachResource(c.ctxID, resID)
+		_ = conn.ctxDetachResource(ctxID, resID)
 		return err
 	}
-	boHandle := c.allocHandleLocked(obj, true, c.ctxID)
+	boHandle := c.allocHandleLocked(obj, true, ctxID)
 	put32(buf[:], 40, boHandle)
 	put32(buf[:], 44, resID)
 	return copyOutStruct(ctx, io, addr, buf[:], usize)

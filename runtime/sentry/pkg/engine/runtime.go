@@ -101,6 +101,8 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		checkpoint:       opts.Checkpoint,
 		removeCheckpoint: opts.Checkpoint != "" && !opts.RestoreFromPath,
 		limits:           specLimits(spec),
+		audioEnabled:     spec.Annotations[audioAnnotation] == "true",
+		displayEnabled:   spec.Annotations[displayAnnotation] == "true",
 		status:           runtime.CreatedStatus,
 		exited:           make(chan struct{}),
 		execs:            make(map[string]*execProcess),
@@ -144,17 +146,20 @@ const (
 	hostUDSAnnotation = "dev.gvisor.flag.host-uds"
 	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
 	// package builds without importing linux-only boot code.
-	multiContainerAnnotation    = "dev.rosetta.sandbox.multi-container"
-	audioAnnotation             = "dev.rosetta.audio"
-	guestAudioPulseMount        = "/mnt/asl/audio/pulse"
-	guestPulseServerEnv         = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
-	displayAnnotation           = "dev.rosetta.display"
-	virtgpuSocketAnnotation     = "dev.rosetta.virtgpu.socket"
-	guestDisplaySockMount       = "/mnt/asl/display/sock"
-	guestDisplaySockDirEnv      = "ASL_DISPLAY_SOCK_DIR=/mnt/asl/display/sock"
-	guestGfxstreamTransportEnv  = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
-	guestGfxstreamTestdataEnv   = "GFXSTREAM_TESTDATA_PATH=/mnt/asl/graphics/lib/winsys"
-	guestGraphicsLibraryPathEnv = "LD_LIBRARY_PATH=/mnt/asl/graphics/lib"
+	multiContainerAnnotation   = "dev.rosetta.sandbox.multi-container"
+	audioAnnotation            = "dev.rosetta.audio"
+	guestAudioPulseMount       = "/mnt/asl/audio/pulse"
+	guestPulseServerEnv        = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
+	displayAnnotation          = "dev.rosetta.display"
+	virtgpuSocketAnnotation    = "dev.rosetta.virtgpu.socket"
+	guestDisplaySockMount      = "/mnt/asl/display/sock"
+	guestDisplayRuntimeMount   = "/mnt/asl/display/runtime"
+	guestWaylandDisplayEnv     = "WAYLAND_DISPLAY=/mnt/asl/display/sock/wayland-0"
+	guestXdgRuntimeDirEnv      = "XDG_RUNTIME_DIR=/mnt/asl/display/runtime"
+	guestGfxstreamTransportEnv = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
+	guestGfxstreamTestdataEnv  = "GFXSTREAM_TESTDATA_PATH=/mnt/asl/graphics/lib/winsys"
+	guestMobileGluesDirEnv     = "MG_DIR_PATH=/mnt/asl/graphics/share/winsys"
+	guestGraphicsLibraryDir    = "/mnt/asl/graphics/lib"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
@@ -234,18 +239,24 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 			Options:     []string{"bind", "ro"},
 		})
 	}
-	if spec.Process != nil && !hasEnvKey(spec.Process.Env, "PULSE_SERVER") {
-		spec.Process.Env = append(spec.Process.Env, guestPulseServerEnv)
+	if spec.Process != nil {
+		applyAudioEnv(spec.Process)
 	}
 	return nil
 }
 
+func applyAudioEnv(proc *specs.Process) {
+	if !hasEnvKey(proc.Env, "PULSE_SERVER") {
+		proc.Env = append(proc.Env, guestPulseServerEnv)
+	}
+}
+
 // displaySocketDir derives the deterministic short host directory matching
-// sys.display.DisplaySockets.socketDirectory so `<dir>/{gpu,control,input}`
-// always stays below Linux's 108-byte sockaddr_un.sun_path limit.
+// sys.display.DisplaySockets.socketDirectory so `<dir>/s/wayland-0` and
+// `<dir>/gpu` stay well below Linux's 108-byte sockaddr_un.sun_path limit.
 func displaySocketDir(dataDir, container string) string {
 	sum := sha256.Sum256([]byte(container))
-	return filepath.Join(dataDir, "files", "display", hex.EncodeToString(sum[:12]))
+	return filepath.Join(dataDir, "files", "d", hex.EncodeToString(sum[:8]))
 }
 
 func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
@@ -262,11 +273,15 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	if dataDir == "" || container == "" {
 		return fmt.Errorf("%s requested without host data directory or container ID", displayAnnotation)
 	}
-	parentDir := filepath.Join(dataDir, "files", "display")
+	parentDir := filepath.Join(dataDir, "files", "d")
 	if err := os.MkdirAll(parentDir, 0o700); err != nil {
 		return fmt.Errorf("creating display parent directory %s: %w", parentDir, err)
 	}
-	sockDir := displaySocketDir(dataDir, container)
+	dir := displaySocketDir(dataDir, container)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating display directory %s: %w", dir, err)
+	}
+	sockDir := filepath.Join(dir, "s")
 	if err := os.MkdirAll(sockDir, 0o755); err != nil {
 		return fmt.Errorf("creating display socket directory %s: %w", sockDir, err)
 	}
@@ -274,7 +289,7 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 		return fmt.Errorf("setting permissions on %s: %w", sockDir, err)
 	}
 	if _, ok := spec.Annotations[virtgpuSocketAnnotation]; !ok {
-		spec.Annotations[virtgpuSocketAnnotation] = filepath.Join(sockDir, "gpu")
+		spec.Annotations[virtgpuSocketAnnotation] = filepath.Join(dir, "gpu")
 	}
 	if !hasMountDestination(spec.Mounts, guestDisplaySockMount) {
 		spec.Mounts = append(spec.Mounts, specs.Mount{
@@ -284,19 +299,66 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 			Options:     []string{"bind", "ro"},
 		})
 	}
-	if spec.Process != nil {
-		for _, pair := range [][2]string{
-			{"ASL_DISPLAY_SOCK_DIR", guestDisplaySockDirEnv},
-			{"GFXSTREAM_TRANSPORT", guestGfxstreamTransportEnv},
-			{"GFXSTREAM_TESTDATA_PATH", guestGfxstreamTestdataEnv},
-			{"LD_LIBRARY_PATH", guestGraphicsLibraryPathEnv},
-		} {
-			if !hasEnvKey(spec.Process.Env, pair[0]) {
-				spec.Process.Env = append(spec.Process.Env, pair[1])
-			}
+	if !hasMountDestination(spec.Mounts, guestDisplayRuntimeMount) {
+		var uid, gid uint32
+		if spec.Process != nil {
+			uid = spec.Process.User.UID
+			gid = spec.Process.User.GID
 		}
+		spec.Mounts = append(spec.Mounts, specs.Mount{
+			Destination: guestDisplayRuntimeMount,
+			Type:        "tmpfs",
+			Source:      "tmpfs",
+			Options: []string{
+				"nosuid",
+				"nodev",
+				"mode=0700",
+				fmt.Sprintf("uid=%d", uid),
+				fmt.Sprintf("gid=%d", gid),
+			},
+		})
+	}
+	if spec.Process != nil {
+		applyDisplayEnv(spec.Process)
 	}
 	return nil
+}
+
+func applyDisplayEnv(proc *specs.Process) {
+	for _, pair := range [][2]string{
+		{"WAYLAND_DISPLAY", guestWaylandDisplayEnv},
+		{"XDG_RUNTIME_DIR", guestXdgRuntimeDirEnv},
+		{"GFXSTREAM_TRANSPORT", guestGfxstreamTransportEnv},
+		{"GFXSTREAM_TESTDATA_PATH", guestGfxstreamTestdataEnv},
+		{"MG_DIR_PATH", guestMobileGluesDirEnv},
+	} {
+		if !hasEnvKey(proc.Env, pair[0]) {
+			proc.Env = append(proc.Env, pair[1])
+		}
+	}
+	appendEnvPath(proc, "LD_LIBRARY_PATH", guestGraphicsLibraryDir)
+}
+
+func appendEnvPath(proc *specs.Process, key, dir string) {
+	prefix := key + "="
+	for i, entry := range proc.Env {
+		if !strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		val := strings.TrimPrefix(entry, prefix)
+		if val == "" {
+			proc.Env[i] = prefix + dir
+			return
+		}
+		for _, part := range strings.Split(val, ":") {
+			if part == dir {
+				return
+			}
+		}
+		proc.Env[i] = entry + ":" + dir
+		return
+	}
+	proc.Env = append(proc.Env, prefix+dir)
 }
 
 func hasMountDestination(mounts []specs.Mount, destination string) bool {
@@ -390,6 +452,9 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	exit := t.exitOrNow()
 	t.closePTY()
 	t.cleanupCheckpoint()
+	if rt.dataDir != "" {
+		_ = os.RemoveAll(displaySocketDir(rt.dataDir, t.container))
+	}
 	rt.publish(ctx, runtime.TaskDeleteEventTopic, &eventstypes.TaskDelete{
 		ContainerID: taskID,
 		Pid:         exit.Pid,

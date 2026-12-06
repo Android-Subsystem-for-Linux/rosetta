@@ -100,6 +100,8 @@ func (e *endpoint) UnidirectionalConnect(ctx context.Context) (transport.Sender,
 	}
 
 	if err := c.Init(); err != nil {
+		c.Release(ctx)
+		c.Release(ctx)
 		return nil, syserr.FromError(err)
 	}
 
@@ -115,16 +117,21 @@ func (e *endpoint) newSender(ctx context.Context, sockType linux.SockType, queue
 	hostSockFD, err := e.dentry.inode.host.connect(sockType)
 	e.dentry.inode.fs.renameMu.RUnlock()
 	if err != nil {
-		return nil, syserr.ErrConnectionRefused
+		return nil, syserr.FromError(err)
 	}
 
-	c, serr := transport.NewSCMSender(hostSockFD, queue, e.path)
+	c, serr := transport.NewSCMSenderWithRights(hostSockFD, queue, e.path, hostRightsExporter{})
 	if serr != nil {
 		_ = unix.Close(hostSockFD)
-		log.Warningf("NewSCMSender failed: path=%q, err=%v", e.path, serr)
+		log.Warningf("NewSCMSenderWithRights failed: path=%q, err=%v", e.path, serr)
 		return nil, serr
 	}
 	return c, nil
+}
+
+// PrepareRights implements transport.RightsPreparer for connectionless sends.
+func (e *endpoint) PrepareRights(ctx context.Context, rights transport.RightsControlMessage) error {
+	return (hostRightsExporter{}).PrepareRights(ctx, rights)
 }
 
 // Release implements transport.BoundEndpoint.Release.

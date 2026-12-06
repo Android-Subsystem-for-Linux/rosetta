@@ -8,7 +8,6 @@ go_buf_proto_gen(
     name = "generated_protos",
     buf_yaml = "//contracts/proto:buf.yaml",
     outs = [
-        "rosetta/display/display.pb.go",
         "rosetta/hosted/bindings.pb.go",
         "rosetta/hosted/executor.pb.go",
         "rosetta/hosted/stream.pb.go",
@@ -17,16 +16,6 @@ go_buf_proto_gen(
         "rosetta/runsc/runsc_grpc.pb.go",
     ],
     protos = ["//contracts/proto:all_protos"],
-)
-
-go_library(
-    name = "display",
-    srcs = ["rosetta/display/display.pb.go"],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/display",
-    deps = [
-        "@org_golang_google_protobuf//reflect/protoreflect",
-        "@org_golang_google_protobuf//runtime/protoimpl",
-    ],
 )
 
 go_library(

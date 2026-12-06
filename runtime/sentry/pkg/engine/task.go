@@ -38,6 +38,8 @@ type task struct {
 	checkpoint       string
 	removeCheckpoint bool
 	limits           limits
+	audioEnabled     bool
+	displayEnabled   bool
 
 	mu     sync.Mutex
 	stdio  []int
