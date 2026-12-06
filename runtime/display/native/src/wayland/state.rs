@@ -2,12 +2,13 @@
 //! async `FrameResult` handling, and refcount-safe `ColorBuffer` deferred closing.
 
 use std::collections::{HashMap, HashSet};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::Instant;
 
-use calloop::LoopHandle;
 use calloop::channel::Sender as CalloopSender;
+use calloop::generic::Generic;
+use calloop::{Interest, LoopHandle, Mode, PostAction};
 use wayland_protocols::ext::data_control::v1::server::ext_data_control_manager_v1::ExtDataControlManagerV1;
 use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
@@ -35,7 +36,7 @@ use wayland_server::{DisplayHandle, Resource};
 
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::gpu_registry::GpuRegistry;
-use crate::syncobj_registry::{SyncobjRegistry, TimelineSyncobj};
+use crate::syncobj_registry::{SyncobjRegistry, TimelineSyncobj, poll_fd_ready};
 
 use super::WaylandEvents;
 use super::buffer::BufferStore;
@@ -255,7 +256,7 @@ impl CompositorState {
     }
 
     pub fn maybe_submit_scene(&mut self) {
-        if !self.scene_dirty || !self.visible || self.in_flight.len() >= 2 {
+        if !self.scene_dirty || !self.visible || self.in_flight.len() >= 4 {
             return;
         }
         self.scene_dirty = false;
@@ -275,20 +276,39 @@ impl CompositorState {
     }
 
     pub fn handle_frame_result(&mut self, result: FrameResult) {
+        if let FrameResult::Submitted { seq } = result {
+            if let Some(frame) = self.in_flight.iter_mut().find(|f| f.seq == seq) {
+                let ms = self.start_instant.elapsed().as_millis() as u32;
+                for cb in frame.frame_callbacks.drain(..) {
+                    if cb.is_alive() {
+                        cb.done(ms);
+                    }
+                }
+            }
+            if self.scene_dirty {
+                self.maybe_submit_scene();
+            }
+            return;
+        }
         let seq = match result {
             FrameResult::Presented { seq, .. } | FrameResult::Discarded { seq } => seq,
+            FrameResult::Submitted { .. } => unreachable!(),
         };
         let Some(pos) = self.in_flight.iter().position(|f| f.seq == seq) else {
             return;
         };
         let frame = self.in_flight.remove(pos);
 
-        for rel in frame.releases_on_present {
-            rel.send();
-        }
-
         match result {
-            FrameResult::Presented { vsync_time_ns, .. } => {
+            FrameResult::Presented {
+                vsync_time_ns,
+                mut release_fences,
+                ..
+            } => {
+                for rel in frame.releases_on_present {
+                    let fence = release_fences.remove(&rel.cb_handle);
+                    self.dispatch_release(rel, fence);
+                }
                 self.displayed_cbs = frame.referenced_cbs;
                 let ms = self.start_instant.elapsed().as_millis() as u32;
                 for cb in frame.frame_callbacks {
@@ -303,6 +323,17 @@ impl CompositorState {
                 );
             }
             FrameResult::Discarded { .. } => {
+                for rel in frame.releases_on_present {
+                    if self.visible && self.displayed_cbs.contains(&rel.cb_handle) {
+                        if let Some(next_frame) = self.in_flight.last_mut() {
+                            next_frame.releases_on_present.push(rel);
+                        } else {
+                            self.pending_frame_releases.push(rel);
+                        }
+                    } else {
+                        rel.send_with_fence(None);
+                    }
+                }
                 OutputState::send_presentation_discarded(frame.presentation_feedbacks);
                 // Re-queue frame callbacks so clients resume once a frame actually presents.
                 if !frame.frame_callbacks.is_empty() {
@@ -311,11 +342,59 @@ impl CompositorState {
                     self.pending_frame_callbacks = combined;
                 }
             }
+            FrameResult::Submitted { .. } => unreachable!(),
         }
 
         self.drain_deferred_close_cbs();
         if self.scene_dirty {
             self.maybe_submit_scene();
+        }
+    }
+
+    fn dispatch_release(&self, rel: PendingRelease, fence: Option<OwnedFd>) {
+        let Some(fd) = fence.filter(|f| !poll_fd_ready(f.as_fd())) else {
+            rel.send_with_fence(None);
+            return;
+        };
+        if let Some(rp) = rel.release_point {
+            let watch_fd = fd.try_clone().ok();
+            rp.signal_with_fence(Some(fd));
+            if let Some(wfd) = watch_fd {
+                let watch_rp = rp.clone();
+                let source = Generic::new(wfd, Interest::READ, Mode::OneShot);
+                if self
+                    .loop_handle
+                    .insert_source(source, move |_readiness, _fd, _state| {
+                        watch_rp.timeline.mark_point_signaled(watch_rp.point);
+                        Ok(PostAction::Remove)
+                    })
+                    .is_err()
+                {
+                    rp.timeline.mark_point_signaled(rp.point);
+                }
+            } else {
+                rp.timeline.mark_point_signaled(rp.point);
+            }
+            if rel.buffer.is_alive() {
+                rel.buffer.release();
+            }
+            return;
+        }
+        let wl_buf = rel.buffer;
+        let cb_buf = wl_buf.clone();
+        let source = Generic::new(fd, Interest::READ, Mode::OneShot);
+        if self
+            .loop_handle
+            .insert_source(source, move |_readiness, _fd, _state| {
+                if cb_buf.is_alive() {
+                    cb_buf.release();
+                }
+                Ok(PostAction::Remove)
+            })
+            .is_err()
+            && wl_buf.is_alive()
+        {
+            wl_buf.release();
         }
     }
 

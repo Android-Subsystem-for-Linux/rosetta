@@ -69,7 +69,6 @@ cc_library(
     alwayslink = True,
     deps = [
         "@gfxstream//host/common:gfxstream_host_common",
-        "@gfxstream//third_party/drm:gfxstream_drm_headers",
     ],
 )
 
@@ -104,13 +103,9 @@ android_elf_audit(
     api_level = 26,
     elf = ":libgfxstream_backend_built",
     required_exports = [
-        "rosetta_gfxstream_attach_window",
-        "rosetta_gfxstream_detach_window",
         "rosetta_gfxstream_open_color_buffer",
-        "rosetta_gfxstream_create_2d_buffer",
-        "rosetta_gfxstream_update_2d_buffer",
-        "rosetta_gfxstream_destroy_2d_buffer",
-        "rosetta_gfxstream_present_scene",
+        "rosetta_gfxstream_close_color_buffer",
+        "rosetta_gfxstream_acquire_ahb",
         "rosetta_gfxstream_get_device_info",
     ],
     target_compatible_with = _ANDROID_ARM64,

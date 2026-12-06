@@ -1,6 +1,7 @@
 //! `wl_compositor` v6, `wl_surface`, `wl_region`, and `wl_callback`.
 
 use std::collections::VecDeque;
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_v1::WpFractionalScaleV1;
@@ -74,7 +75,7 @@ pub struct Persistent2dCb {
     pub upload_fourcc: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum SurfaceContent {
     None,
     Texture {
@@ -83,6 +84,7 @@ pub enum SurfaceContent {
         buf_height: i32,
         drm_fourcc: u32,
         y_invert: bool,
+        acquire_fence: Option<OwnedFd>,
     },
     SolidColor {
         r: u8,
@@ -100,8 +102,12 @@ pub struct PendingRelease {
 
 impl PendingRelease {
     pub fn send(self) {
+        self.send_with_fence(None);
+    }
+
+    pub fn send_with_fence(self, fence: Option<OwnedFd>) {
         if let Some(rp) = self.release_point {
-            rp.signal_immediate();
+            rp.signal_with_fence(fence);
         }
         if self.buffer.is_alive() {
             self.buffer.release();
@@ -161,6 +167,7 @@ pub struct QueuedCommit {
     pub viewport_src: Option<Option<(f64, f64, f64, f64)>>,
     pub viewport_dst: Option<Option<(i32, i32)>>,
     pub pending_waiter: Option<(Arc<TimelineSyncobj>, u64)>,
+    pub acquired_sync_fd: Option<OwnedFd>,
     pub fence_armed: bool,
     pub fence_ready: bool,
 }

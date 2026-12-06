@@ -377,7 +377,7 @@ impl Display {
             {
                 return Ok(i);
             }
-            if slots.len() < 3 {
+            if slots.len() < 4 {
                 return Ok(slots.len());
             }
             self.dispatch_blocking()?;
@@ -413,7 +413,7 @@ impl Display {
             wait_handles.push(sync.release_handle);
             wait_points.push(sync.release_point);
         }
-        if slots.len() < 3 {
+        if slots.len() < 4 {
             return Ok(slots.len());
         }
         if wait_handles.is_empty() {

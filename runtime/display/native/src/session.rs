@@ -10,6 +10,7 @@ use log::info;
 use crate::bridge::{self, DisplayBackend, RosettaComposeLayer};
 use crate::gpu_registry::GpuRegistry;
 use crate::kumquat::KumquatServer;
+use crate::presenter::ahb_2d::{Native2dStore, is_native_2d_handle};
 use crate::probe;
 use crate::syncobj_registry::SyncobjRegistry;
 use crate::vsync::{PendingScene, VsyncPresenter};
@@ -73,12 +74,13 @@ impl WaylandEvents for CallbackAdapter {
 }
 
 struct AndroidDisplayBackend {
+    ahb_2d: Arc<Native2dStore>,
     presenter: Arc<VsyncPresenter>,
 }
 
 impl DisplayBackend for AndroidDisplayBackend {
     fn create_2d_buffer(&self, width: i32, height: i32, drm_fourcc: u32) -> Option<u32> {
-        bridge::create_2d_buffer(width, height, drm_fourcc)
+        self.ahb_2d.create(width, height, drm_fourcc)
     }
 
     fn update_2d_buffer(
@@ -91,15 +93,25 @@ impl DisplayBackend for AndroidDisplayBackend {
         drm_fourcc: u32,
         pixels: &[u8],
     ) -> Result<(), String> {
-        bridge::update_2d_buffer(cb_handle, x, y, width, height, drm_fourcc, pixels)
+        self.ahb_2d
+            .update(cb_handle, x, y, width, height, drm_fourcc, pixels)
     }
 
     fn open_color_buffer(&self, cb_handle: u32) -> bool {
-        bridge::open_color_buffer(cb_handle)
+        if is_native_2d_handle(cb_handle) {
+            true
+        } else {
+            bridge::open_color_buffer(cb_handle)
+        }
     }
 
     fn close_color_buffer(&self, cb_handle: u32) {
-        bridge::destroy_2d_buffer(cb_handle);
+        self.presenter.evict_handle(cb_handle);
+        if is_native_2d_handle(cb_handle) {
+            self.ahb_2d.destroy(cb_handle);
+        } else {
+            bridge::close_color_buffer(cb_handle);
+        }
     }
 
     fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>) {
@@ -180,9 +192,11 @@ impl NativeDisplaySession {
                 .unwrap_or_default(),
         };
 
+        let ahb_2d = Arc::new(Native2dStore::new());
         let (wl_senders, wl_receivers) = WaylandServer::prepare_channels();
         let presenter = Arc::new(
             VsyncPresenter::start(
+                Arc::clone(&ahb_2d),
                 wl_senders.frame_result_sender(),
                 wl_senders.redraw_notifier(),
             )
@@ -190,6 +204,7 @@ impl NativeDisplaySession {
         );
 
         let backend: Arc<dyn DisplayBackend> = Arc::new(AndroidDisplayBackend {
+            ahb_2d,
             presenter: Arc::clone(&presenter),
         });
         let events: Arc<dyn WaylandEvents> = Arc::new(CallbackAdapter(callbacks));

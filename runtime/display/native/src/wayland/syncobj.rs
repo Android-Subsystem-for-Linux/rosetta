@@ -1,6 +1,6 @@
 //! Explicit synchronization via standard `wp_linux_drm_syncobj_v1` (v1).
 
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 
 use wayland_protocols::wp::linux_drm_syncobj::v1::server::{
@@ -27,6 +27,10 @@ pub struct SyncPoint {
 impl SyncPoint {
     pub fn signal_immediate(&self) {
         self.timeline.signal_point(self.point, None);
+    }
+
+    pub fn signal_with_fence(&self, fence: Option<OwnedFd>) {
+        self.timeline.signal_point(self.point, fence);
     }
 }
 

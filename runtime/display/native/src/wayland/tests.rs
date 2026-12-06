@@ -42,6 +42,7 @@ struct MockBackend {
     next_cb: AtomicU32,
     refs: Mutex<HashMap<u32, i32>>,
     scenes: Mutex<Vec<(u64, Vec<RosettaComposeLayer>)>>,
+    next_release_fences: Mutex<HashMap<u32, std::os::fd::OwnedFd>>,
     on_frame: Arc<dyn Fn(FrameResult) + Send + Sync>,
 }
 
@@ -51,8 +52,13 @@ impl MockBackend {
             next_cb: AtomicU32::new(100),
             refs: Mutex::new(HashMap::new()),
             scenes: Mutex::new(Vec::new()),
+            next_release_fences: Mutex::new(HashMap::new()),
             on_frame,
         }
+    }
+
+    fn set_next_release_fence(&self, cb: u32, fd: std::os::fd::OwnedFd) {
+        self.next_release_fences.lock().unwrap().insert(cb, fd);
     }
 
     fn ref_count(&self, cb: u32) -> i32 {
@@ -103,9 +109,11 @@ impl DisplayBackend for MockBackend {
 
     fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>) {
         self.scenes.lock().unwrap().push((seq, layers));
+        let release_fences = std::mem::take(&mut *self.next_release_fences.lock().unwrap());
         (self.on_frame)(FrameResult::Presented {
             seq,
             vsync_time_ns: seq * 16_666_667,
+            release_fences,
         });
     }
 }
@@ -476,19 +484,16 @@ fn end_to_end_shm_direct_scanout_kbvm_ime_clipboard_and_dmabuf() {
             cs.buffer_released, 1,
             "2D shm wl_buffer releases immediately"
         );
-        let last_scene = backend
-            .scenes
-            .lock()
-            .unwrap()
-            .last()
-            .cloned()
-            .expect("scene");
-        assert_eq!(last_scene.1.len(), 1);
-        assert_ne!(
-            last_scene.1[0].flags & ROSETTA_LAYER_FLAG_DIRECT_SCANOUT,
-            0,
-            "fullscreen opaque single layer must hit Direct Scanout"
-        );
+        {
+            let scenes = backend.scenes.lock().unwrap();
+            let last_scene = scenes.last().expect("scene");
+            assert_eq!(last_scene.1.len(), 1);
+            assert_ne!(
+                last_scene.1[0].flags & ROSETTA_LAYER_FLAG_DIRECT_SCANOUT,
+                0,
+                "fullscreen opaque single layer must hit Direct Scanout"
+            );
+        }
 
         // Test zwp_text_input_v3 serial echo + Android IME commit.
         text_input.enable();
@@ -726,8 +731,11 @@ fn wp_linux_drm_syncobj_v1_out_of_order_acquire_and_release() {
             "frame 1 release point must stay unsignaled while displayed"
         );
 
-        // Commit frame 2 with already-signaled acquire point 2 -> supersedes frame 1 and signals
-        // frame 1's release point 1!
+        // Commit frame 2 with already-signaled acquire point 2 and an unsignaled hardware release
+        // fence attached to frame 1 (cb=901): frame 1's release timeline point 1 must materialize
+        // with that exact hardware release fence FD until the fence signals!
+        let (rel_fence_r, rel_fence_w) = rustix::pipe::pipe().expect("release fence pipe");
+        backend.set_next_release_fence(901, rel_fence_r);
         acq_tl_host.signal_point(2, None);
         surf.attach(Some(&buf2), 0, 0);
         sync_surf.set_acquire_point(&acq_tl, 0, 2);
@@ -735,9 +743,23 @@ fn wp_linux_drm_syncobj_v1_out_of_order_acquire_and_release() {
         surf.commit();
         eq.roundtrip(&mut cs).expect("commit frame 2");
         assert!(wait_until(Duration::from_secs(1), || {
-            has_cb(902) && rel_tl_host.signaled_point() >= 1
+            has_cb(902) && matches!(rel_tl_host.export_point_fd(1), Ok(Some(_)))
         }));
-        assert_eq!(rel_tl_host.signaled_point(), 1);
+        let exported_rel = rel_tl_host
+            .export_point_fd(1)
+            .expect("point 1 materialized")
+            .expect("point 1 carries hardware release fence fd");
+        assert_eq!(
+            rel_tl_host.signaled_point(),
+            0,
+            "release point 1 must remain unsignaled until hardware release fence signals"
+        );
+        let _ = rustix::io::write(&rel_fence_w, &[1u8]);
+        drop(exported_rel);
+        assert!(
+            wait_until(Duration::from_secs(1), || rel_tl_host.signaled_point() == 1),
+            "calloop must automatically advance release timeline signaled_point when hardware fence signals"
+        );
 
         sync_surf.destroy();
         acq_tl.destroy();

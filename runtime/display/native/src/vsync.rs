@@ -1,20 +1,24 @@
 //! VSYNC-paced scene presenter powered by Android NDK `ALooper` + `AChoreographer` (API 26+).
-//! Serializes `ANativeWindow` attach/detach with frame commits, causes zero idle wakeups
-//! when no frame is pending, and keeps `WaylandServer` as the sole owner of live scene state.
+//!
+//! All `FramePresenter` operations (`attach`, `detach`, `present`, `evict_handles`) execute
+//! exclusively on the dedicated `rosetta-vsync` thread so native EGL contexts never migrate
+//! threads, `ANativeWindow` lifecycle never touches AEMU `FrameBuffer` locks, and idle scenes
+//! cause zero VSYNC wakeups.
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
-use log::{error, warn};
+use log::error;
 
 use crate::bridge::{
-    self, FrameResult, ROSETTA_COMPOSE_DEVICE, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT,
-    RosettaComposeLayer,
+    FrameResult, ROSETTA_COMPOSE_DEVICE, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer,
 };
-use crate::pixel::DRM_FORMAT_ABGR8888;
+use crate::presenter::ahb_2d::Native2dStore;
+use crate::presenter::{FramePresenter, FrameResultFn, PresentOutcome, create_presenter};
 use crate::viewport::{DisplayViewport, LayerGeometry, transform_layer};
 
 pub struct PendingScene {
@@ -22,26 +26,36 @@ pub struct PendingScene {
     pub layers: Vec<RosettaComposeLayer>,
 }
 
-type FrameResultFn = Arc<dyn Fn(FrameResult) + Send + Sync>;
 type RedrawFn = Arc<dyn Fn() + Send + Sync>;
 
-struct SurfaceState {
-    window: Option<NonNull<c_void>>,
-    width: i32,
-    height: i32,
-    target_cb: u32,
-    target_w: i32,
-    target_h: i32,
-    viewport: DisplayViewport,
-    zoomed_scratch: Vec<RosettaComposeLayer>,
+enum ControlCmd {
+    Attach {
+        window: SendWindowPtr,
+        width: i32,
+        height: i32,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
+    Detach {
+        reply: mpsc::SyncSender<()>,
+    },
+    SetViewport {
+        viewport: DisplayViewport,
+    },
+    Stop {
+        reply: mpsc::SyncSender<()>,
+    },
 }
 
-// SAFETY: `ANativeWindow*` is a thread-safe reference-counted NDK handle serialized under `Mutex`.
-unsafe impl Send for SurfaceState {}
+struct SendWindowPtr(NonNull<c_void>);
+// SAFETY: `ANativeWindow*` is an NDK thread-safe reference-counted handle; ownership of one
+// acquired reference transfers strictly across the command channel to the VSYNC thread.
+unsafe impl Send for SendWindowPtr {}
 
 struct SharedState {
-    surface: Mutex<SurfaceState>,
+    commands: Mutex<VecDeque<ControlCmd>>,
     pending: Mutex<Option<PendingScene>>,
+    evictions: Mutex<Vec<u32>>,
+    attached: AtomicBool,
     choreographer_scheduled: AtomicBool,
     stop: AtomicBool,
     on_frame_result: FrameResultFn,
@@ -53,6 +67,15 @@ struct LooperPtr(NonNull<ndk_sys::ALooper>);
 unsafe impl Send for LooperPtr {}
 unsafe impl Sync for LooperPtr {}
 
+struct ThreadState {
+    shared: Arc<SharedState>,
+    presenter: Box<dyn FramePresenter>,
+    window: Option<NonNull<c_void>>,
+    width: i32,
+    height: i32,
+    viewport: DisplayViewport,
+}
+
 pub struct VsyncPresenter {
     shared: Arc<SharedState>,
     looper: LooperPtr,
@@ -61,21 +84,15 @@ pub struct VsyncPresenter {
 
 impl VsyncPresenter {
     pub fn start(
+        ahb_2d: Arc<Native2dStore>,
         on_frame_result: FrameResultFn,
         on_redraw_needed: RedrawFn,
     ) -> Result<Self, String> {
         let shared = Arc::new(SharedState {
-            surface: Mutex::new(SurfaceState {
-                window: None,
-                width: 0,
-                height: 0,
-                target_cb: 0,
-                target_w: 0,
-                target_h: 0,
-                viewport: DisplayViewport::default(),
-                zoomed_scratch: Vec::new(),
-            }),
+            commands: Mutex::new(VecDeque::new()),
             pending: Mutex::new(None),
+            evictions: Mutex::new(Vec::new()),
+            attached: AtomicBool::new(false),
             choreographer_scheduled: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             on_frame_result,
@@ -86,12 +103,12 @@ impl VsyncPresenter {
         let loop_shared = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("rosetta-vsync".into())
-            .spawn(move || vsync_thread_main(loop_shared, tx))
+            .spawn(move || vsync_thread_main(loop_shared, ahb_2d, tx))
             .map_err(|e| format!("spawn vsync thread: {e}"))?;
 
         let looper = rx
             .recv()
-            .map_err(|_| "vsync thread exited before ALooper initialization".to_string())??;
+            .map_err(|_| "vsync thread exited before initialization".to_string())??;
 
         Ok(Self {
             shared,
@@ -101,7 +118,7 @@ impl VsyncPresenter {
     }
 
     /// Takes ownership of one `ANativeWindow` reference (from `ANativeWindow_fromSurface`) and
-    /// attaches it synchronously to gfxstream's `FrameBuffer`.
+    /// attaches it synchronously on the `rosetta-vsync` thread.
     ///
     /// # Safety
     /// `native_window` must be a valid non-null `ANativeWindow*` with an owned reference.
@@ -114,49 +131,27 @@ impl VsyncPresenter {
         let Some(new_win) = NonNull::new(native_window) else {
             return Err("attach_window called with null ANativeWindow".into());
         };
-        {
-            let mut guard = self
-                .shared
-                .surface
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            // SAFETY: `new_win` is a live owned `ANativeWindow*`.
-            let attach_res = unsafe { bridge::attach_window(new_win.as_ptr(), width, height) };
-            if let Err(err) = attach_res {
-                // SAFETY: Releasing the owned reference passed by caller on failure.
-                unsafe { ndk_sys::ANativeWindow_release(new_win.as_ptr().cast()) };
-                return Err(err);
-            }
-            if let Some(prev) = guard.window.replace(new_win) {
-                // SAFETY: gfxstream detached `prev` during setupSubWindow(deleteExisting=true).
-                unsafe { ndk_sys::ANativeWindow_release(prev.as_ptr().cast()) };
-            }
-            if guard.width != width || guard.height != height {
-                guard.viewport = DisplayViewport::default();
-            }
-            guard.width = width;
-            guard.height = height;
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.push_command(ControlCmd::Attach {
+            window: SendWindowPtr(new_win),
+            width,
+            height,
+            reply: reply_tx,
+        });
+        let res = reply_rx
+            .recv()
+            .map_err(|_| "vsync thread terminated during attach_window".to_string())?;
+        if res.is_ok() {
+            (self.shared.on_redraw_needed)();
         }
-        (self.shared.on_redraw_needed)();
-        Ok(())
+        res
     }
 
     /// Synchronously detaches any attached `ANativeWindow` before `surfaceDestroyed` returns.
     pub fn detach_window(&self) {
-        {
-            let mut guard = self
-                .shared
-                .surface
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(prev) = guard.window.take() {
-                if let Err(err) = bridge::detach_window() {
-                    warn!("detach_window bridge error: {err}");
-                }
-                // SAFETY: gfxstream synchronously unbound and released its ref inside detach_window.
-                unsafe { ndk_sys::ANativeWindow_release(prev.as_ptr().cast()) };
-            }
-        }
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.push_command(ControlCmd::Detach { reply: reply_tx });
+        let _ = reply_rx.recv();
         if let Some(pending) = self
             .shared
             .pending
@@ -171,31 +166,23 @@ impl VsyncPresenter {
     }
 
     pub fn set_viewport(&self, zoom: f32, pan_x: f32, pan_y: f32) {
-        let next = DisplayViewport::clamped(zoom, pan_x, pan_y);
-        let should_repaint = {
-            let mut guard = self
-                .shared
-                .surface
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if guard.viewport == next {
-                return;
-            }
-            guard.viewport = next;
-            guard.window.is_some()
-        };
-        if should_repaint {
-            (self.shared.on_redraw_needed)();
+        let viewport = DisplayViewport::clamped(zoom, pan_x, pan_y);
+        self.push_command(ControlCmd::SetViewport { viewport });
+    }
+
+    pub fn evict_handle(&self, cb_handle: u32) {
+        if cb_handle == 0 {
+            return;
         }
+        self.shared
+            .evictions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(cb_handle);
     }
 
     pub fn is_attached(&self) -> bool {
-        self.shared
-            .surface
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .window
-            .is_some()
+        self.shared.attached.load(Ordering::Acquire)
     }
 
     pub fn submit_scene(&self, scene: PendingScene) {
@@ -216,29 +203,32 @@ impl VsyncPresenter {
         if let Some(old) = superseded {
             (self.shared.on_frame_result)(FrameResult::Discarded { seq: old.frame_seq });
         }
-        // SAFETY: `self.looper.0` is an acquired ALooper kept alive until `stop()` joins the thread.
-        unsafe { ndk_sys::ALooper_wake(self.looper.0.as_ptr()) };
+        self.wake_looper();
     }
 
     pub fn stop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
-        // SAFETY: `ALooper_wake` is thread-safe and valid while `self.looper` holds its ref.
-        unsafe { ndk_sys::ALooper_wake(self.looper.0.as_ptr()) };
         if let Some(handle) = self.thread.take() {
+            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+            self.push_command(ControlCmd::Stop { reply: reply_tx });
+            let _ = reply_rx.recv();
+            self.shared.stop.store(true, Ordering::Release);
+            self.wake_looper();
             let _ = handle.join();
         }
-        self.detach_window();
-        let mut guard = self
-            .shared
-            .surface
+    }
+
+    fn push_command(&self, cmd: ControlCmd) {
+        self.shared
+            .commands
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if guard.target_cb != 0 {
-            bridge::destroy_2d_buffer(guard.target_cb);
-            guard.target_cb = 0;
-            guard.target_w = 0;
-            guard.target_h = 0;
-        }
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(cmd);
+        self.wake_looper();
+    }
+
+    fn wake_looper(&self) {
+        // SAFETY: `self.looper.0` is an acquired ALooper kept alive until `Drop`.
+        unsafe { ndk_sys::ALooper_wake(self.looper.0.as_ptr()) };
     }
 }
 
@@ -250,7 +240,11 @@ impl Drop for VsyncPresenter {
     }
 }
 
-fn vsync_thread_main(shared: Arc<SharedState>, ready: mpsc::SyncSender<Result<LooperPtr, String>>) {
+fn vsync_thread_main(
+    shared: Arc<SharedState>,
+    ahb_2d: Arc<Native2dStore>,
+    ready: mpsc::SyncSender<Result<LooperPtr, String>>,
+) {
     // SAFETY: Preparing this dedicated thread's ALooper for AChoreographer callbacks.
     let looper = unsafe {
         ndk_sys::ALooper_prepare(ndk_sys::ALOOPER_PREPARE_ALLOW_NON_CALLBACKS as libc::c_int)
@@ -271,25 +265,49 @@ fn vsync_thread_main(shared: Arc<SharedState>, ready: mpsc::SyncSender<Result<Lo
         return;
     }
 
+    let presenter = match create_presenter(ahb_2d) {
+        Ok(p) => p,
+        Err(err) => {
+            // SAFETY: Release the extra ref before exiting on init failure.
+            unsafe { ndk_sys::ALooper_release(looper_nn.as_ptr()) };
+            let _ = ready.send(Err(format!("create display presenter failed: {err}")));
+            return;
+        }
+    };
+
     if ready.send(Ok(LooperPtr(looper_nn))).is_err() {
         return;
     }
 
-    let raw_shared = Arc::as_ptr(&shared) as *mut c_void;
+    let mut state = Box::new(ThreadState {
+        shared: Arc::clone(&shared),
+        presenter,
+        window: None,
+        width: 0,
+        height: 0,
+        viewport: DisplayViewport::default(),
+    });
+    let state_ptr = (&mut *state as *mut ThreadState).cast::<c_void>();
+
     while !shared.stop.load(Ordering::Acquire) {
+        if process_control_commands(&mut state) {
+            break;
+        }
+        drain_evictions(&mut state);
+
         let has_work = shared
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some();
         if has_work && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
-            // SAFETY: `choreographer` belongs to this thread's ALooper and `shared` lives
-            // until after this thread exits and is joined in `VsyncPresenter::stop`.
+            // SAFETY: `choreographer` belongs to this thread's ALooper and `state` lives
+            // until after this thread exits (no further `ALooper_pollOnce` runs after break).
             unsafe {
                 ndk_sys::AChoreographer_postFrameCallback(
                     choreographer,
                     Some(choreographer_frame_callback),
-                    raw_shared,
+                    state_ptr,
                 );
             }
         }
@@ -303,6 +321,108 @@ fn vsync_thread_main(shared: Arc<SharedState>, ready: mpsc::SyncSender<Result<Lo
             );
         }
     }
+
+    detach_state(&mut state);
+}
+
+fn process_control_commands(state: &mut ThreadState) -> bool {
+    let mut should_stop = false;
+    loop {
+        let cmd = state
+            .shared
+            .commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front();
+        let Some(cmd) = cmd else {
+            break;
+        };
+        match cmd {
+            ControlCmd::Attach {
+                window,
+                width,
+                height,
+                reply,
+            } => {
+                let res = attach_state(state, window.0, width, height);
+                let _ = reply.send(res);
+            }
+            ControlCmd::Detach { reply } => {
+                detach_state(state);
+                let _ = reply.send(());
+            }
+            ControlCmd::SetViewport { viewport } => {
+                if state.viewport != viewport {
+                    state.viewport = viewport;
+                    if state.window.is_some() {
+                        (state.shared.on_redraw_needed)();
+                    }
+                }
+            }
+            ControlCmd::Stop { reply } => {
+                detach_state(state);
+                state.shared.stop.store(true, Ordering::Release);
+                let _ = reply.send(());
+                should_stop = true;
+            }
+        }
+    }
+    should_stop
+}
+
+fn attach_state(
+    state: &mut ThreadState,
+    new_win: NonNull<c_void>,
+    width: i32,
+    height: i32,
+) -> Result<(), String> {
+    if width <= 0 || height <= 0 {
+        // SAFETY: Releasing caller-owned ANativeWindow ref on invalid dimensions.
+        unsafe { ndk_sys::ANativeWindow_release(new_win.as_ptr().cast()) };
+        return Err(format!("attach_window invalid dimensions {width}x{height}"));
+    }
+    if let Err(err) = state.presenter.attach(new_win, width, height) {
+        // SAFETY: Releasing caller-owned ANativeWindow ref on attach failure.
+        unsafe { ndk_sys::ANativeWindow_release(new_win.as_ptr().cast()) };
+        return Err(err);
+    }
+    if let Some(prev) = state.window.replace(new_win) {
+        // SAFETY: Presenter detached `prev` inside `attach()`; releasing our old owned ref.
+        unsafe { ndk_sys::ANativeWindow_release(prev.as_ptr().cast()) };
+    }
+    if state.width != width || state.height != height {
+        state.viewport = DisplayViewport::default();
+    }
+    state.width = width;
+    state.height = height;
+    state.shared.attached.store(true, Ordering::Release);
+    Ok(())
+}
+
+fn detach_state(state: &mut ThreadState) {
+    state.shared.attached.store(false, Ordering::Release);
+    state.presenter.detach();
+    if let Some(prev) = state.window.take() {
+        // SAFETY: Presenter synchronously unbound `prev` inside `detach()`; safe to release.
+        unsafe { ndk_sys::ANativeWindow_release(prev.as_ptr().cast()) };
+    }
+    state.width = 0;
+    state.height = 0;
+}
+
+fn drain_evictions(state: &mut ThreadState) {
+    let handles = {
+        let mut guard = state
+            .shared
+            .evictions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *guard)
+    };
+    state.presenter.evict_handles(&handles);
 }
 
 unsafe extern "C" fn choreographer_frame_callback(
@@ -312,17 +432,23 @@ unsafe extern "C" fn choreographer_frame_callback(
     if data.is_null() {
         return;
     }
-    // SAFETY: `data` was passed as `Arc::as_ptr(&shared)` from `vsync_thread_main`, which stays
-    // alive until after this ALooper thread exits.
-    let shared = unsafe { &*(data as *const SharedState) };
-    shared
+    // SAFETY: Callback executes strictly on the VSYNC thread inside `ALooper_pollOnce`,
+    // where `data` points to the live `ThreadState` owned by `vsync_thread_main`.
+    let state = unsafe { &mut *(data.cast::<ThreadState>()) };
+    state
+        .shared
         .choreographer_scheduled
         .store(false, Ordering::Release);
-    if shared.stop.load(Ordering::Acquire) {
+    if state.shared.stop.load(Ordering::Acquire) {
         return;
     }
+    if process_control_commands(state) {
+        return;
+    }
+    drain_evictions(state);
 
-    let Some(scene) = shared
+    let Some(scene) = state
+        .shared
         .pending
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -331,55 +457,57 @@ unsafe extern "C" fn choreographer_frame_callback(
         return;
     };
 
-    let presented = {
-        let mut surface = shared.surface.lock().unwrap_or_else(|e| e.into_inner());
-        present_with_viewport(&mut surface, &scene.layers, scene.frame_seq)
-    };
-    let result = if presented {
-        let ts = if frame_time_nanos > 0 {
-            frame_time_nanos as u64
-        } else {
-            monotonic_time_ns()
-        };
-        FrameResult::Presented {
+    if state.window.is_none() || state.width <= 0 || state.height <= 0 {
+        (state.shared.on_frame_result)(FrameResult::Discarded {
             seq: scene.frame_seq,
-            vsync_time_ns: ts,
-        }
+        });
+        return;
+    }
+
+    let vsync_ts = if frame_time_nanos > 0 {
+        frame_time_nanos as u64
     } else {
-        FrameResult::Discarded {
-            seq: scene.frame_seq,
-        }
+        monotonic_time_ns()
     };
-    (shared.on_frame_result)(result);
+
+    let layers = apply_viewport(scene.layers, state.width, state.height, state.viewport);
+    match state.presenter.present(
+        scene.frame_seq,
+        layers,
+        state.width,
+        state.height,
+        vsync_ts,
+        &state.shared.on_frame_result,
+    ) {
+        PresentOutcome::Immediate(result) => {
+            if matches!(result, FrameResult::Discarded { .. }) {
+                error!(
+                    "presenter({:?}) discarded frame seq={}",
+                    state.presenter.tier(),
+                    scene.frame_seq
+                );
+            }
+            (state.shared.on_frame_result)(result);
+        }
+        PresentOutcome::AsyncDispatched => {
+            (state.shared.on_frame_result)(FrameResult::Submitted {
+                seq: scene.frame_seq,
+            });
+        }
+    }
 }
 
-fn present_with_viewport(
-    surface: &mut SurfaceState,
-    layers: &[RosettaComposeLayer],
-    seq: u64,
-) -> bool {
-    if surface.window.is_none() || surface.width <= 0 || surface.height <= 0 {
-        return false;
-    }
-    let viewport = surface.viewport;
+fn apply_viewport(
+    layers: Vec<RosettaComposeLayer>,
+    fb_width: i32,
+    fb_height: i32,
+    viewport: DisplayViewport,
+) -> Vec<RosettaComposeLayer> {
     if !viewport.is_zoomed() {
-        let needs_target =
-            layers.len() != 1 || (layers[0].flags & ROSETTA_LAYER_FLAG_DIRECT_SCANOUT) == 0;
-        if needs_target {
-            ensure_target_cb(surface);
-        }
-        if let Err(err) =
-            bridge::present_scene(surface.target_cb, layers, surface.width, surface.height)
-        {
-            error!("present_scene(seq={seq}) failed: {err}");
-            return false;
-        }
-        return true;
+        return layers;
     }
-
-    ensure_target_cb(surface);
-    surface.zoomed_scratch.clear();
-    for layer in layers {
+    let mut out = Vec::with_capacity(layers.len());
+    for mut layer in layers {
         let geom = LayerGeometry {
             dst_left: layer.dst_left,
             dst_top: layer.dst_top,
@@ -392,53 +520,20 @@ fn present_with_viewport(
             transform: layer.transform,
             is_textured: layer.compose_mode == ROSETTA_COMPOSE_DEVICE,
         };
-        if let Some(mapped) = transform_layer(geom, surface.width, surface.height, viewport) {
-            let mut copy = *layer;
-            copy.dst_left = mapped.dst_left;
-            copy.dst_top = mapped.dst_top;
-            copy.dst_right = mapped.dst_right;
-            copy.dst_bottom = mapped.dst_bottom;
-            copy.src_left = mapped.src_left;
-            copy.src_top = mapped.src_top;
-            copy.src_right = mapped.src_right;
-            copy.src_bottom = mapped.src_bottom;
-            copy.flags &= !ROSETTA_LAYER_FLAG_DIRECT_SCANOUT;
-            surface.zoomed_scratch.push(copy);
+        if let Some(mapped) = transform_layer(geom, fb_width, fb_height, viewport) {
+            layer.dst_left = mapped.dst_left;
+            layer.dst_top = mapped.dst_top;
+            layer.dst_right = mapped.dst_right;
+            layer.dst_bottom = mapped.dst_bottom;
+            layer.src_left = mapped.src_left;
+            layer.src_top = mapped.src_top;
+            layer.src_right = mapped.src_right;
+            layer.src_bottom = mapped.src_bottom;
+            layer.flags &= !ROSETTA_LAYER_FLAG_DIRECT_SCANOUT;
+            out.push(layer);
         }
     }
-    if let Err(err) = bridge::present_scene(
-        surface.target_cb,
-        &surface.zoomed_scratch,
-        surface.width,
-        surface.height,
-    ) {
-        error!("present_scene(zoomed seq={seq}) failed: {err}");
-        return false;
-    }
-    true
-}
-
-fn ensure_target_cb(surface: &mut SurfaceState) {
-    if surface.target_cb != 0
-        && surface.target_w == surface.width
-        && surface.target_h == surface.height
-    {
-        return;
-    }
-    if surface.target_cb != 0 {
-        bridge::destroy_2d_buffer(surface.target_cb);
-        surface.target_cb = 0;
-    }
-    if let Some(cb) = bridge::create_2d_buffer(surface.width, surface.height, DRM_FORMAT_ABGR8888) {
-        surface.target_cb = cb;
-        surface.target_w = surface.width;
-        surface.target_h = surface.height;
-    } else {
-        error!(
-            "failed to allocate composition target ColorBuffer {}x{}",
-            surface.width, surface.height
-        );
-    }
+    out
 }
 
 fn monotonic_time_ns() -> u64 {

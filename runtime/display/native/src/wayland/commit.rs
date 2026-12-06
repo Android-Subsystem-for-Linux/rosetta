@@ -1,7 +1,7 @@
 //! Async FIFO `wp_linux_drm_syncobj_v1` acquire-point scheduling, SIGBUS-safe 2D `wl_shm`
 //! uploads, and 3D `dmabuf` deferred buffer release tracking for `wl_surface.commit`.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 
 use calloop::generic::Generic;
@@ -44,7 +44,20 @@ pub fn on_sync_point_materialized(state: &mut CompositorState, msg: SyncWakeMsg)
     };
     match msg.fence_fd {
         None => on_acquire_fence_ready(state, msg.sid, msg.seq),
-        Some(fd) => arm_acquire_fence(state, msg.sid, msg.seq, fd, acquire),
+        Some(fd) => {
+            if is_sync_file_fd(fd.as_fd()) {
+                if let Some(surf) = state.surfaces.get_mut(&msg.sid)
+                    && let Some(front) = surf.commit_queue.front_mut()
+                    && front.seq == msg.seq
+                {
+                    front.acquired_sync_fd = Some(fd);
+                    front.fence_ready = true;
+                }
+                drain_ready_commits(state, msg.sid);
+            } else {
+                arm_acquire_fence(state, msg.sid, msg.seq, fd, acquire);
+            }
+        }
     }
 }
 
@@ -78,6 +91,7 @@ pub fn enqueue_commit(state: &mut CompositorState, sid: SurfaceId) {
         viewport_src: pending.viewport_src,
         viewport_dst: pending.viewport_dst,
         pending_waiter: None,
+        acquired_sync_fd: None,
         fence_armed: false,
         fence_ready: !has_acquire,
     });
@@ -110,8 +124,13 @@ fn drain_ready_commits(state: &mut CompositorState, sid: SurfaceId) {
                                 front.fence_ready = true;
                             }
                             Ok(Some(fd)) => {
-                                arm_acquire_fence(state, sid, commit_seq, fd, Some(acq));
-                                return;
+                                if is_sync_file_fd(fd.as_fd()) {
+                                    front.acquired_sync_fd = Some(fd);
+                                    front.fence_ready = true;
+                                } else {
+                                    arm_acquire_fence(state, sid, commit_seq, fd, Some(acq));
+                                    return;
+                                }
                             }
                             Err(waiter_id) => {
                                 front.pending_waiter = Some((Arc::clone(&acq.timeline), waiter_id));
@@ -213,6 +232,7 @@ fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommi
                 bid,
                 &commit.damage_surface,
                 &commit.damage_buffer,
+                commit.acquired_sync_fd,
                 commit.release_point,
             ),
         }
@@ -248,6 +268,7 @@ fn apply_attached_buffer(
     bid: BufferId,
     damage_surface: &[IRect],
     damage_buffer: &[IRect],
+    acquire_fence: Option<OwnedFd>,
     release_point: Option<SyncPoint>,
 ) {
     let Some((wl_buf, kind)) = state
@@ -305,6 +326,7 @@ fn apply_attached_buffer(
                     buf_height: height,
                     drm_fourcc,
                     y_invert,
+                    acquire_fence,
                 };
                 s.current.held_3d_release.replace(PendingRelease {
                     cb_handle,
@@ -447,6 +469,7 @@ fn apply_shm_buffer(
             buf_height: height,
             drm_fourcc,
             y_invert: false,
+            acquire_fence: None,
         };
         s.current.held_3d_release.take()
     });
@@ -512,5 +535,41 @@ fn compute_clamped_damage(
         })
     } else {
         None
+    }
+}
+
+/// Returns `true` iff `fd` is a real Linux kernel `sync_file` FD (verified via
+/// `SYNC_IOC_FILE_INFO`), which can be passed straight to `ASurfaceTransaction_setBuffer` or
+/// `eglCreateSyncKHR(EGL_SYNC_NATIVE_FENCE_ANDROID)` without waiting on the CPU.
+fn is_sync_file_fd(fd: BorrowedFd<'_>) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        // _IOWR('>', 4, struct sync_file_info) — struct sync_file_info is 56 bytes on 64-bit Linux.
+        const SYNC_IOC_FILE_INFO: libc::Ioctl = 0xC038_3E04u32 as libc::Ioctl;
+        #[repr(C)]
+        struct SyncFileInfo {
+            name: [u8; 32],
+            status: i32,
+            flags: u32,
+            num_fences: u32,
+            pad: u32,
+            sync_fence_info: u64,
+        }
+        let mut info = SyncFileInfo {
+            name: [0; 32],
+            status: 0,
+            flags: 0,
+            num_fences: 0,
+            pad: 0,
+            sync_fence_info: 0,
+        };
+        // SAFETY: `fd` is a valid open descriptor and `info` matches Linux `struct sync_file_info`.
+        unsafe { libc::ioctl(fd.as_raw_fd(), SYNC_IOC_FILE_INFO, &mut info) == 0 }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = fd;
+        false
     }
 }
