@@ -327,6 +327,7 @@ class DashboardBridge(
             put("vulkanDevice", state.vulkanDevice)
             put("vulkanVersion", state.vulkanVersion)
             put("zinkCapable", state.zinkCapable)
+            put("videoDecodeSupported", state.videoDecodeSupported)
             put("pointerLocked", state.pointerLocked)
             put("imeActive", state.imeActive)
         }

@@ -38,6 +38,7 @@ const KUMQUAT_RESP_HOST_CAPS: u32 = 0x3404;
 pub(crate) const HOST_CAP_GLES: u32 = 1 << 0;
 pub(crate) const HOST_CAP_VULKAN: u32 = 1 << 1;
 pub(crate) const HOST_CAP_ZINK: u32 = 1 << 2;
+pub(crate) const HOST_CAP_VIDEO_DECODE: u32 = 1 << 3;
 
 const SYNC_CREATE_FLAG_SIGNALED: u32 = 1 << 0;
 const SYNC_SIGNAL_FLAG_RESET: u32 = 1 << 0;

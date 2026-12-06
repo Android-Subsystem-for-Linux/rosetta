@@ -6,6 +6,7 @@ package boot
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
@@ -91,45 +92,45 @@ func configureTotalMemory(spec *specs.Spec) error {
 }
 
 type Runtime struct {
-	ID                string
-	Kernel            *kernel.Kernel
-	Spec              *specs.Spec
-	RootCreds         *auth.Credentials
-	SetupCreds        *auth.Credentials
-	TaskCreds         *auth.Credentials
-	UserNS            *auth.UserNamespace
-	multiContainer    bool
-	virtgpuEnabled    bool
-	virtgpuSocket     string
-	graphicsProbeOnce sync.Once
-	graphicsCaps      virtgpu.HostCaps
-	closed            atomic.Bool
-	closeMu           sync.Mutex
-	mu                sync.Mutex
-	staged            bool
-	restored          bool
-	started           bool
-	paused            bool
-	exited            bool
-	exitCode          int32
-	rootMount         *vfs.MountNamespace
-	waylandLockFD     *vfs.FileDescription
-	pidNS             *kernel.PIDNamespace
-	utsNS             *kernel.UTSNamespace
-	ipcNS             *kernel.IPCNamespace
-	subs              map[string]*subcontainer // protected by mu
-	kernelIO          kernelIO
-	blockProfile      sync.Mutex
-	mutexProfile      sync.Mutex
-	fdTable           *kernel.FDTable
-	limits            *limits.LimitSet
-	sources           Sources
-	decorfs           *decorfs.FilesystemType
-	initTG            *kernel.ThreadGroup
-	initTTY           *kernel.TTY
-	gateway           *gateway.Gateway
-	links             map[string]hostLink               // protected by mu
-	redirects         map[redirectKey]*gateway.Redirect // protected by mu
+	ID             string
+	Kernel         *kernel.Kernel
+	Spec           *specs.Spec
+	RootCreds      *auth.Credentials
+	SetupCreds     *auth.Credentials
+	TaskCreds      *auth.Credentials
+	UserNS         *auth.UserNamespace
+	multiContainer bool
+	virtgpuEnabled bool
+	videoEnabled   bool
+	virtgpuSocket  string
+	graphicsCaps   virtgpu.HostCaps
+	closed         atomic.Bool
+	closeMu        sync.Mutex
+	mu             sync.Mutex
+	staged         bool
+	restored       bool
+	started        bool
+	paused         bool
+	exited         bool
+	exitCode       int32
+	rootMount      *vfs.MountNamespace
+	waylandLockFD  *vfs.FileDescription
+	pidNS          *kernel.PIDNamespace
+	utsNS          *kernel.UTSNamespace
+	ipcNS          *kernel.IPCNamespace
+	subs           map[string]*subcontainer // protected by mu
+	kernelIO       kernelIO
+	blockProfile   sync.Mutex
+	mutexProfile   sync.Mutex
+	fdTable        *kernel.FDTable
+	limits         *limits.LimitSet
+	sources        Sources
+	decorfs        *decorfs.FilesystemType
+	initTG         *kernel.ThreadGroup
+	initTTY        *kernel.TTY
+	gateway        *gateway.Gateway
+	links          map[string]hostLink               // protected by mu
+	redirects      map[redirectKey]*gateway.Redirect // protected by mu
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -319,7 +320,15 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 decorfs: %w", err)
 	}
-	formats, err := registerFilesystems(k, taskCreds, decorfsType, opts.virtgpuSocket)
+	var hostCaps virtgpu.HostCaps
+	videoSocket := ""
+	if opts.virtgpuSocket != "" {
+		hostCaps = virtgpu.QueryHostCaps(opts.virtgpuSocket)
+		if hostCaps.HasVideoDecode {
+			videoSocket = filepath.Join(filepath.Dir(opts.virtgpuSocket), "video")
+		}
+	}
+	formats, err := registerFilesystems(k, taskCreds, decorfsType, opts.virtgpuSocket, videoSocket)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
@@ -341,7 +350,8 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	r = &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
-		virtgpuEnabled: opts.virtgpuSocket != "", virtgpuSocket: opts.virtgpuSocket,
+		virtgpuEnabled: opts.virtgpuSocket != "", videoEnabled: videoSocket != "",
+		virtgpuSocket: opts.virtgpuSocket, graphicsCaps: hostCaps,
 		pidNS: pidNS, utsNS: utsNS, ipcNS: ipcNS,
 		decorfs: decorfsType, sources: sources, gateway: opts.network.gateway,
 	}

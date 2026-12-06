@@ -312,6 +312,10 @@ deb_sysroot.sysroot(
         "libxrender-dev-0.9.10-1.1.deb": _DEBIAN_2024 + "/libx/libxrender/libxrender-dev_0.9.10-1.1_arm64.deb",
         "libbsd0-0.11.7-2.deb": _DEBIAN_2024 + "/libb/libbsd/libbsd0_0.11.7-2_arm64.deb",
         "libmd0-1.0.4-2.deb": _DEBIAN_2024 + "/libm/libmd/libmd0_1.0.4-2_arm64.deb",
+        "libva2-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva2_2.20.0-2_arm64.deb",
+        "libva-drm2-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva-drm2_2.20.0-2_arm64.deb",
+        "libva-wayland2-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva-wayland2_2.20.0-2_arm64.deb",
+        "libva-dev-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva-dev_2.20.0-2_arm64.deb",
     },
 )
 

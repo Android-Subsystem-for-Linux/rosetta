@@ -57,6 +57,7 @@ impl KumquatServer {
         registry: Arc<GpuRegistry>,
         syncobjs: Arc<SyncobjRegistry>,
         vulkan: Option<VulkanDeviceInfo>,
+        video_decode: bool,
     ) -> Result<Self, String> {
         let shutdown_event =
             Event::new().map_err(|e| format!("create kumquat shutdown eventfd: {e}"))?;
@@ -76,6 +77,7 @@ impl KumquatServer {
                     registry,
                     syncobjs,
                     vulkan.as_ref(),
+                    video_decode,
                 ) {
                     Ok((mut runner, info)) => {
                         let _ = ready_tx.send(Ok(info));
@@ -134,6 +136,7 @@ fn init_kumquat(
     registry: Arc<GpuRegistry>,
     syncobjs: Arc<SyncobjRegistry>,
     vulkan: Option<&VulkanDeviceInfo>,
+    video_decode: bool,
 ) -> Result<(KumquatRunner, GpuDeviceInfo), String> {
     // Select the hardware EGL/GLES driver inside libgfxstream_backend.so (upstream defaults
     // to SwiftShader when ANDROID_EMU_RENDERER is unset) and disable desktop GL Core Profile
@@ -154,7 +157,13 @@ fn init_kumquat(
     let _ = std::fs::remove_file(socket_path);
     let enable_vulkan = vulkan.is_some();
     let zink_capable = vulkan.is_some_and(|v| v.zink_capable);
-    let gpu = GpuState::new(registry, syncobjs, enable_vulkan, zink_capable)?;
+    let gpu = GpuState::new(
+        registry,
+        syncobjs,
+        enable_vulkan,
+        zink_capable,
+        video_decode,
+    )?;
     let info = bridge::device_info().unwrap_or(GpuDeviceInfo {
         vendor: String::new(),
         renderer: String::new(),
@@ -295,6 +304,7 @@ impl GpuState {
         syncobjs: Arc<SyncobjRegistry>,
         enable_vulkan: bool,
         zink_capable: bool,
+        video_decode: bool,
     ) -> Result<Self, String> {
         let fences = Arc::new(FenceTable {
             pending: Mutex::new(BTreeMap::new()),
@@ -308,6 +318,9 @@ impl GpuState {
         }
         if zink_capable {
             host_caps |= crate::kumquat_client::HOST_CAP_ZINK;
+        }
+        if video_decode {
+            host_caps |= crate::kumquat_client::HOST_CAP_VIDEO_DECODE;
         }
         Ok(Self {
             renderer,

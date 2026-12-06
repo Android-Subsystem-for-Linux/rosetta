@@ -1,0 +1,131 @@
+//! Shared handle store mapping `0xC000_0000..=0xFFFF_FFFF` handles to zero-copy hardware-decoded
+//! `OwnedVideoImage` frames so V4L2, `GpuRegistry`, `WaylandServer`, `SurfaceControlPresenter`,
+//! and `NativeEglPresenter` share a single refcounted lifetime.
+
+use std::collections::HashMap;
+use std::os::fd::{BorrowedFd, OwnedFd};
+use std::sync::{Arc, Mutex};
+
+use crate::gpu_registry::GpuRegistry;
+use crate::presenter::ahb_2d::{ARect, OwnedAhb};
+
+use super::image_reader::OwnedVideoImage;
+
+/// Disjoint handle space above `NATIVE_2D_ID_BASE` (`0x8000_0000..0xBFFF_FFFF`).
+pub const VIDEO_FRAME_ID_BASE: u32 = 0xC000_0000;
+
+pub fn is_video_frame_handle(cb_handle: u32) -> bool {
+    cb_handle >= VIDEO_FRAME_ID_BASE
+}
+
+struct VideoFrameEntry {
+    image: Arc<OwnedVideoImage>,
+    refs: usize,
+}
+
+struct StoreInner {
+    next_id: u32,
+    entries: HashMap<u32, VideoFrameEntry>,
+}
+
+pub struct VideoFrameStore {
+    gpu_registry: Arc<GpuRegistry>,
+    inner: Mutex<StoreInner>,
+}
+
+impl VideoFrameStore {
+    pub fn new(gpu_registry: Arc<GpuRegistry>) -> Self {
+        Self {
+            gpu_registry,
+            inner: Mutex::new(StoreInner {
+                next_id: VIDEO_FRAME_ID_BASE,
+                entries: HashMap::new(),
+            }),
+        }
+    }
+
+    /// Registers a freshly acquired video frame alongside its host `memfd` token in `GpuRegistry`.
+    /// Initial refcount is 1 (owned by the V4L2 capture slot until released or re-queued).
+    pub fn insert(
+        &self,
+        image: Arc<OwnedVideoImage>,
+        token_fd: BorrowedFd<'_>,
+    ) -> Result<u32, String> {
+        let id = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let id = alloc_video_id(&mut guard);
+            guard.entries.insert(id, VideoFrameEntry { image, refs: 1 });
+            id
+        };
+        if let Err(err) = self.gpu_registry.register_fd(token_fd, id) {
+            self.release(id, None);
+            return Err(err);
+        }
+        Ok(id)
+    }
+
+    pub fn inc_ref(&self, handle: u32) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = guard.entries.get_mut(&handle) else {
+            return false;
+        };
+        entry.refs = entry.refs.saturating_add(1);
+        true
+    }
+
+    pub fn release(&self, handle: u32, release_fence: Option<OwnedFd>) {
+        let dropped = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = guard.entries.get_mut(&handle) else {
+                return;
+            };
+            if let Some(fence) = release_fence {
+                entry.image.record_release_fence(fence);
+            }
+            if entry.refs > 1 {
+                entry.refs -= 1;
+                None
+            } else {
+                guard.entries.remove(&handle).map(|e| e.image)
+            }
+        };
+        if dropped.is_some() {
+            self.gpu_registry.remove_handle(handle);
+        }
+        drop(dropped);
+    }
+
+    pub fn record_release_fence(&self, handle: u32, fence: OwnedFd) {
+        if let Some(img) = self.get_image(handle) {
+            img.record_release_fence(fence);
+        }
+    }
+
+    pub fn get_image(&self, handle: u32) -> Option<Arc<OwnedVideoImage>> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.entries.get(&handle).map(|e| Arc::clone(&e.image))
+    }
+
+    pub fn acquire_ahb_meta(&self, handle: u32) -> Option<(OwnedAhb, Option<OwnedFd>, i32, ARect)> {
+        let img = self.get_image(handle)?;
+        Some((
+            img.clone_ahb(),
+            img.dup_acquire_fence(),
+            img.dataspace,
+            img.crop,
+        ))
+    }
+}
+
+fn alloc_video_id(inner: &mut StoreInner) -> u32 {
+    loop {
+        let id = inner.next_id;
+        inner.next_id = inner.next_id.checked_add(1).unwrap_or(VIDEO_FRAME_ID_BASE);
+        if inner.next_id < VIDEO_FRAME_ID_BASE {
+            inner.next_id = VIDEO_FRAME_ID_BASE;
+        }
+        if !inner.entries.contains_key(&id) {
+            return id;
+        }
+    }
+}

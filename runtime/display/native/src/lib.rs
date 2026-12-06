@@ -8,6 +8,8 @@ pub mod pixel;
 pub mod presenter;
 #[cfg(unix)]
 pub mod syncobj_registry;
+#[cfg(unix)]
+pub mod video;
 pub mod viewport;
 #[cfg(unix)]
 pub mod wayland;
@@ -27,6 +29,8 @@ mod vsync;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub use session::{DisplayCallbacks, DisplayError, NativeDisplaySession, NativeGpuInfo};
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub use video::server::{NativeVideoCodecCap, NativeVideoInputMeta, VideoCallbacks};
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 uniffi::setup_scaffolding!();

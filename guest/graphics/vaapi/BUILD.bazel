@@ -1,0 +1,68 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "vaapi_pack",
+    srcs = [
+        "h264_pack.c",
+        "hevc_pack.c",
+    ],
+    hdrs = [
+        "bitstream.h",
+        "codec_pack.h",
+    ],
+    copts = [
+        "-std=c17",
+        "-D_GNU_SOURCE",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fvisibility=hidden",
+    ],
+    tags = ["manual"],
+)
+
+cc_binary(
+    name = "asl_drv_video.so",
+    srcs = [
+        "v4l2_client.c",
+        "v4l2_client.h",
+        "va_driver.c",
+        "va_image.c",
+        "va_internal.h",
+        "va_picture.c",
+    ],
+    copts = [
+        "-std=c17",
+        "-D_GNU_SOURCE",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fvisibility=hidden",
+    ],
+    linkopts = [
+        "-Wl,-soname,asl_drv_video.so",
+        "-Wl,--no-undefined",
+        "-Wl,--disable-new-dtags",
+        "-Wl,-rpath,$ORIGIN:$ORIGIN/private:$ORIGIN/..:$ORIGIN/../private",
+        "-lpthread",
+    ],
+    linkshared = True,
+    tags = ["manual"],
+    deps = [":vaapi_pack"],
+)
+
+cc_test(
+    name = "bitstream_test",
+    srcs = [
+        "bitstream.h",
+        "bitstream_test.c",
+    ],
+    copts = [
+        "-std=c17",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+)

@@ -25,10 +25,12 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/ipc"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/v4l2"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 )
 
@@ -189,8 +191,17 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		}
 	}
 	if mount.Type == "sysfs" && r.virtgpuEnabled {
-		if err := virtgpu.MountSysfs(ctx, r.Kernel.VFS(), r.SetupCreds, root); err != nil {
+		var extraChar func(context.Context, *vfs.VirtualFilesystem, *auth.Credentials, vfs.VirtualDentry) error
+		if r.videoEnabled {
+			extraChar = v4l2.PopulateCharSysfs
+		}
+		if err := virtgpu.MountSysfs(ctx, r.Kernel.VFS(), r.SetupCreds, root, extraChar); err != nil {
 			return fmt.Errorf("boot: 挂载 virtgpu sysfs: %w", err)
+		}
+		if r.videoEnabled {
+			if err := v4l2.MountClassSysfs(ctx, r.Kernel.VFS(), r.SetupCreds, root); err != nil {
+				return fmt.Errorf("boot: 挂载 v4l2 sysfs: %w", err)
+			}
 		}
 	}
 	return nil

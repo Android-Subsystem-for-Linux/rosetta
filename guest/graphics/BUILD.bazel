@@ -77,6 +77,12 @@ linux_guest_opt_artifact(
     src = "//guest/graphics/gles:asl-gles",
 )
 
+linux_guest_opt_artifact(
+    name = "asl_vaapi_so",
+    out = "asl_drv_video.so",
+    src = "//guest/graphics/vaapi:asl_drv_video.so",
+)
+
 # 4. Linux ARM64 guest Vulkan ICD (`libasl-vulkan.so`, Mesa gfxstream + Wayland/X11 WSI)
 linux_guest_cxx_so(
     name = "asl_vulkan_so",
@@ -148,9 +154,13 @@ graphics_assets_bundle(
         "@mobileglues_src//:MobileGlues-cpp/include/ska/LICENSE": "flat-hash-map-LICENSE.txt",
         "@winsys_guest_sysroot//:cxx_license": "llvm-libcxx-LICENSE.txt",
         "@winsys_guest_sysroot//:libffi_license": "libffi-LICENSE.txt",
+        "@winsys_guest_sysroot//:libva_license": "libva-LICENSE.txt",
         "@winsys_guest_sysroot//:vulkan_loader_license": "vulkan-loader-LICENSE.txt",
         "@winsys_guest_sysroot//:wayland_license": "wayland-LICENSE.txt",
         "@winsys_guest_sysroot//:x11_license": "x11-LICENSE.txt",
+    },
+    dri_libs = {
+        ":asl_vaapi_so": "asl_drv_video.so",
     },
     mobileglues = ":mobileglues_so",
     private_libs = {

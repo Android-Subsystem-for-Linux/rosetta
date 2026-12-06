@@ -563,21 +563,19 @@ const (
 	guestVulkanDriverFilesEnv = "VK_DRIVER_FILES=" + assets.OptMountPath + "/graphics/share/vulkan/icd.d/asl_icd.aarch64.json"
 	guestGraphicsLibDir       = assets.OptMountPath + "/graphics/lib"
 	guestGraphicsZinkLibDir   = guestGraphicsLibDir + "/zink"
+	guestLibvaDriverNameEnv   = "LIBVA_DRIVER_NAME=asl"
+	guestLibvaDriversPathEnv  = "LIBVA_DRIVERS_PATH=" + guestGraphicsLibDir + "/dri"
 )
 
 func (r *Runtime) hostGraphicsCaps() virtgpu.HostCaps {
 	if !r.virtgpuEnabled {
 		return virtgpu.HostCaps{}
 	}
-	r.graphicsProbeOnce.Do(func() {
-		r.graphicsCaps = virtgpu.QueryHostCaps(r.virtgpuSocket)
-	})
 	return r.graphicsCaps
 }
 
-// applyGraphicsEnv injects VK_DRIVER_FILES and Zink/MobileGlues LD_LIBRARY_PATH
-// routing (auto-selected from host Vulkan capabilities or overridden via
-// ASL_GL_BACKEND) on container init and exec.
+// applyGraphicsEnv injects VK_DRIVER_FILES, Zink/MobileGlues LD_LIBRARY_PATH
+// routing, and VA-API driver selection on container init and exec.
 func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
 	if !r.virtgpuEnabled {
 		return env, nil
@@ -601,6 +599,14 @@ func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
 
 	if caps.HasVulkan && !hasEnvVar(out, "VK_DRIVER_FILES") {
 		out = append(out, guestVulkanDriverFilesEnv)
+	}
+	if caps.HasVideoDecode {
+		if !hasEnvVar(out, "LIBVA_DRIVER_NAME") {
+			out = append(out, guestLibvaDriverNameEnv)
+		}
+		if !hasEnvVar(out, "LIBVA_DRIVERS_PATH") {
+			out = append(out, guestLibvaDriversPathEnv)
+		}
 	}
 	if useZink {
 		out = upsertEnvPath(out, "LD_LIBRARY_PATH", []string{guestGraphicsZinkLibDir}, []string{guestGraphicsLibDir}, "")

@@ -132,6 +132,7 @@ _LINT_TARGETS = [
     "//runtime/core/sentry/pkg/sentry/extensions/binfmt",
     "//runtime/core/sentry/pkg/sentry/extensions/ntsync",
     "//runtime/core/sentry/pkg/sentry/extensions/shim",
+    "//runtime/core/sentry/pkg/sentry/extensions/v4l2",
     "//runtime/core/sentry/pkg/sentry/extensions/virtgpu",
     "//runtime/core/sentry/pkg/sentry/extensions/xta64",
     "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",

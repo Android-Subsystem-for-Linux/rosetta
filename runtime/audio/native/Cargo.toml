@@ -15,7 +15,7 @@ pulse-server = ["dep:bindgen", "dep:libc", "dep:uniffi"]
 [target.'cfg(target_os = "android")'.dependencies]
 oboe = { git = "https://github.com/Android-Subsystem-for-Linux/oboe-rs", rev = "ed99e973736d48b93d0565cb6baa35ebd71d0c3c", default-features = false }
 libc = { version = "0.2", optional = true }
-uniffi = { version = "=0.32.2", default-features = false, optional = true }
+uniffi = { version = "=0.33.0", default-features = false, optional = true }
 
 [build-dependencies]
 bindgen = { version = "0.73", optional = true }

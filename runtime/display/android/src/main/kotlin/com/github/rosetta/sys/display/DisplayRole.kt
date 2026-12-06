@@ -50,6 +50,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     @Volatile
     private var nativeSession: NativeDisplaySession? = null
 
+    private val videoHost = VideoDecoderHost()
     private var surfaceGeneration: Long = -1L
 
     // Keeps the container's display worker alive across Supervisor restarts while SentryRole owns it.
@@ -179,6 +180,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     override suspend fun bound() {
         withContext(Dispatchers.IO) {
             socketDir.mkdirs()
+            val videoCaps = videoHost.discoverHardwareCodecs()
             val opened = NativeDisplaySession.open(
                 socketDir.absolutePath,
                 object : DisplayCallbacks {
@@ -223,7 +225,10 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                         broadcast { it.onIdleInhibitChanged(inhibited) }
                     }
                 },
+                videoCaps,
+                videoHost,
             )
+            videoHost.attachSession(opened)
             nativeSession = opened
             val info = opened.gpuInfo()
             updateState {
@@ -235,6 +240,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                     vulkanDevice = info.vulkanDevice,
                     vulkanVersion = info.vulkanVersion,
                     zinkCapable = info.zinkCapable,
+                    videoDecodeSupported = info.videoDecodeSupported,
                 )
             }
         }

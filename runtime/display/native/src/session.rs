@@ -3,7 +3,7 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use log::info;
 
@@ -14,6 +14,11 @@ use crate::presenter::ahb_2d::{Native2dStore, is_native_2d_handle};
 use crate::presenter::formats::probe_dmabuf_formats;
 use crate::probe;
 use crate::syncobj_registry::SyncobjRegistry;
+use crate::video::protocol::CodecCap;
+use crate::video::server::{
+    NativeVideoCodecCap, NativeVideoInputMeta, VideoCallbacks, VideoServer,
+};
+use crate::video::store::{VideoFrameStore, is_video_frame_handle};
 use crate::vsync::{PendingScene, VsyncPresenter};
 use crate::wayland::{DisplayConfig, WaylandEvents, WaylandServer};
 
@@ -40,6 +45,7 @@ pub struct NativeGpuInfo {
     pub vulkan_device: String,
     pub vulkan_version: String,
     pub zink_capable: bool,
+    pub video_decode_supported: bool,
 }
 
 #[uniffi::export(callback_interface)]
@@ -82,6 +88,7 @@ impl WaylandEvents for CallbackAdapter {
 
 struct AndroidDisplayBackend {
     ahb_2d: Arc<Native2dStore>,
+    video_frames: Arc<VideoFrameStore>,
     presenter: Arc<VsyncPresenter>,
 }
 
@@ -105,7 +112,9 @@ impl DisplayBackend for AndroidDisplayBackend {
     }
 
     fn open_color_buffer(&self, cb_handle: u32) -> bool {
-        if is_native_2d_handle(cb_handle) {
+        if is_video_frame_handle(cb_handle) {
+            self.video_frames.inc_ref(cb_handle)
+        } else if is_native_2d_handle(cb_handle) {
             true
         } else {
             bridge::open_color_buffer(cb_handle)
@@ -114,7 +123,9 @@ impl DisplayBackend for AndroidDisplayBackend {
 
     fn close_color_buffer(&self, cb_handle: u32) {
         self.presenter.evict_handle(cb_handle);
-        if is_native_2d_handle(cb_handle) {
+        if is_video_frame_handle(cb_handle) {
+            self.video_frames.release(cb_handle, None);
+        } else if is_native_2d_handle(cb_handle) {
             self.ahb_2d.destroy(cb_handle);
         } else {
             bridge::close_color_buffer(cb_handle);
@@ -139,6 +150,7 @@ struct RunningSession {
 pub struct NativeDisplaySession {
     gpu_info: NativeGpuInfo,
     inner: Mutex<Option<RunningSession>>,
+    video: RwLock<Option<Arc<Mutex<VideoServer>>>>,
 }
 
 #[uniffi::export]
@@ -147,6 +159,8 @@ impl NativeDisplaySession {
     pub fn open(
         socket_dir: String,
         callbacks: Box<dyn DisplayCallbacks>,
+        video_caps: Vec<NativeVideoCodecCap>,
+        video_callbacks: Box<dyn VideoCallbacks>,
     ) -> Result<Arc<Self>, DisplayError> {
         crate::init_android_logger();
 
@@ -164,11 +178,41 @@ impl NativeDisplaySession {
 
         let gpu_registry = Arc::new(GpuRegistry::new());
         let syncobj_registry = Arc::new(SyncobjRegistry::new());
+        let video_frames = Arc::new(VideoFrameStore::new(Arc::clone(&gpu_registry)));
+        let codec_caps: Vec<CodecCap> = video_caps
+            .into_iter()
+            .map(|c| CodecCap {
+                codec_id: c.codec_id,
+                max_width: c.max_width,
+                max_height: c.max_height,
+                flags: c.flags,
+            })
+            .collect();
+        let video_server = if !codec_caps.is_empty() {
+            let cb_arc: Arc<dyn VideoCallbacks> = Arc::from(video_callbacks);
+            match VideoServer::start(
+                dir.join("video"),
+                codec_caps,
+                Arc::clone(&video_frames),
+                cb_arc,
+            ) {
+                Ok(srv) => Some(Arc::new(Mutex::new(srv))),
+                Err(err) => {
+                    log::warn!("VideoServer disabled: {err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let video_decode_supported = video_server.is_some();
+
         let kumquat = KumquatServer::start(
             dir.join("gpu"),
             Arc::clone(&gpu_registry),
             Arc::clone(&syncobj_registry),
             probed_vulkan.clone(),
+            video_decode_supported,
         )
         .map_err(DisplayError::msg)?;
         let gpu_info = kumquat.gpu_info().clone();
@@ -198,14 +242,32 @@ impl NativeDisplaySession {
                 .map(|v| v.api_version_string.clone())
                 .unwrap_or_default(),
             zink_capable: probed_vulkan.as_ref().is_some_and(|v| v.zink_capable),
+            video_decode_supported,
         };
 
-        let ahb_2d = Arc::new(Native2dStore::new());
+        let ahb_2d = Arc::new(Native2dStore::with_video_frames(Arc::clone(&video_frames)));
         let (wl_senders, wl_receivers) = WaylandServer::prepare_channels();
+        let raw_frame_result = wl_senders.frame_result_sender();
+        let video_frames_for_rel = Arc::clone(&video_frames);
+        let wrapped_frame_result: crate::presenter::FrameResultFn = Arc::new(move |res| {
+            if let crate::bridge::FrameResult::Presented {
+                ref release_fences, ..
+            } = res
+            {
+                for (&cb_handle, fence) in release_fences {
+                    if is_video_frame_handle(cb_handle)
+                        && let Ok(dup_fence) = rustix::io::dup(fence)
+                    {
+                        video_frames_for_rel.record_release_fence(cb_handle, dup_fence);
+                    }
+                }
+            }
+            raw_frame_result(res);
+        });
         let presenter = Arc::new(
             VsyncPresenter::start(
                 Arc::clone(&ahb_2d),
-                wl_senders.frame_result_sender(),
+                wrapped_frame_result,
                 wl_senders.redraw_notifier(),
             )
             .map_err(DisplayError::msg)?,
@@ -213,6 +275,7 @@ impl NativeDisplaySession {
 
         let backend: Arc<dyn DisplayBackend> = Arc::new(AndroidDisplayBackend {
             ahb_2d,
+            video_frames,
             presenter: Arc::clone(&presenter),
         });
         let dmabuf_formats = probe_dmabuf_formats();
@@ -237,6 +300,7 @@ impl NativeDisplaySession {
                 presenter,
                 kumquat,
             })),
+            video: RwLock::new(video_server),
         }))
     }
 
@@ -356,7 +420,94 @@ impl NativeDisplaySession {
         }
     }
 
+    /// Zero-copy fill directly into `MediaCodec.getInputBuffer(index)`'s native `DirectByteBuffer`.
+    pub fn video_fill_input_buffer(
+        &self,
+        decoder_id: u64,
+        mc_index: i32,
+        dst: &mut [u8],
+    ) -> Option<NativeVideoInputMeta> {
+        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
+        let srv = guard.as_ref()?;
+        let srv = srv.lock().unwrap_or_else(|e| e.into_inner());
+        srv.fill_input_buffer(decoder_id, mc_index, dst)
+    }
+
+    pub fn video_on_input_available(&self, decoder_id: u64, generation: u64, mc_index: i32) {
+        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(srv) = guard.as_ref() {
+            srv.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .on_input_available(decoder_id, generation, mc_index);
+        }
+    }
+
+    pub fn video_on_output_available(
+        &self,
+        decoder_id: u64,
+        generation: u64,
+        mc_index: i32,
+        size: i32,
+        pts_us: i64,
+        flags: i32,
+    ) {
+        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(srv) = guard.as_ref() {
+            srv.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .on_output_available(decoder_id, generation, mc_index, size, pts_us, flags);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn video_on_format_changed(
+        &self,
+        decoder_id: u64,
+        generation: u64,
+        width: i32,
+        height: i32,
+        crop_left: i32,
+        crop_top: i32,
+        crop_width: i32,
+        crop_height: i32,
+        color_standard: i32,
+        color_transfer: i32,
+        color_range: i32,
+    ) {
+        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(srv) = guard.as_ref() {
+            srv.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .on_format_changed(
+                    decoder_id,
+                    generation,
+                    width,
+                    height,
+                    crop_left,
+                    crop_top,
+                    crop_width,
+                    crop_height,
+                    color_standard,
+                    color_transfer,
+                    color_range,
+                );
+        }
+    }
+
+    pub fn video_on_error(&self, decoder_id: u64, generation: u64, reason: String) {
+        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(srv) = guard.as_ref() {
+            srv.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .on_error(decoder_id, generation, reason);
+        }
+    }
+
     pub fn shutdown(&self) {
+        let video_srv = self.video.write().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(srv) = video_srv {
+            srv.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+        }
         let Some(running) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return;
         };

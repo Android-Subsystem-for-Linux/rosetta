@@ -27,6 +27,10 @@ fn main() -> anyhow::Result<()> {
         GenerateOptions {
             languages: vec![TargetLanguage::Kotlin],
             source,
+            features: Vec::new(),
+            all_features: false,
+            no_default_features: false,
+            target: None,
             out_dir,
             config_override: None,
             format: false,

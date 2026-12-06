@@ -44,15 +44,16 @@ func NewDevice(socketPath string) *Device {
 	return &Device{socketPath: socketPath}
 }
 
-// HostCaps summarizes hardware graphics capabilities reported by the host
-// DisplayRole Kumquat server.
+// HostCaps summarizes hardware graphics and media capabilities reported by the
+// host DisplayRole Kumquat server.
 type HostCaps struct {
-	HasVulkan bool
-	HasZink   bool
+	HasVulkan      bool
+	HasZink        bool
+	HasVideoDecode bool
 }
 
 // QueryHostCaps queries the host Kumquat server once and reports hardware
-// Vulkan and Mesa Zink capability bits.
+// Vulkan, Mesa Zink, and hardware video decode capability bits.
 func QueryHostCaps(socketPath string) HostCaps {
 	if socketPath == "" {
 		return HostCaps{}
@@ -68,8 +69,9 @@ func QueryHostCaps(socketPath string) HostCaps {
 		return HostCaps{HasVulkan: hasVulkan}
 	}
 	return HostCaps{
-		HasVulkan: hasVulkan || flags&kumquatHostCapVulkan != 0,
-		HasZink:   flags&kumquatHostCapZink != 0,
+		HasVulkan:      hasVulkan || flags&kumquatHostCapVulkan != 0,
+		HasZink:        flags&kumquatHostCapZink != 0,
+		HasVideoDecode: flags&kumquatHostCapVideoDecode != 0,
 	}
 }
 
@@ -83,8 +85,15 @@ func (d *Device) Register(vfsObj *vfs.VirtualFilesystem) error {
 }
 
 // MountSysfs mounts a read-only tmpfs over /sys/dev/char with the minimal
-// platform DRM metadata required by libdrm's drmGetDevices2 discovery.
-func MountSysfs(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds *auth.Credentials, root vfs.VirtualDentry) error {
+// platform DRM metadata required by libdrm's drmGetDevices2 discovery, running
+// optional extra populators before sealing /sys/dev/char read-only.
+func MountSysfs(
+	ctx context.Context,
+	vfsObj *vfs.VirtualFilesystem,
+	creds *auth.Credentials,
+	root vfs.VirtualDentry,
+	populateExtra func(context.Context, *vfs.VirtualFilesystem, *auth.Credentials, vfs.VirtualDentry) error,
+) error {
 	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/sys/dev/char")}
 	mnt, err := vfsObj.MountAt(ctx, creds, "tmpfs", target, tmpfs.Name, &vfs.MountOptions{
 		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true},
@@ -107,6 +116,11 @@ func MountSysfs(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds *auth.
 	subsysPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(devDir + "/device/subsystem")}
 	if err := vfsObj.SymlinkAt(ctx, creds, subsysPop, "../../../../bus/platform"); err != nil {
 		return fmt.Errorf("virtgpu: symlink sysfs subsystem: %w", err)
+	}
+	if populateExtra != nil {
+		if err := populateExtra(ctx, vfsObj, creds, root); err != nil {
+			return err
+		}
 	}
 	return vfsObj.SetMountReadOnly(mnt, true)
 }

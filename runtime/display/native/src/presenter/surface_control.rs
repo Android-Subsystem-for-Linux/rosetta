@@ -14,7 +14,7 @@ use crate::bridge::{
     RosettaComposeLayer,
 };
 
-use super::ahb_2d::{ARect, Native2dStore, OwnedAhb, acquire_ahb_for_handle};
+use super::ahb_2d::{ARect, Native2dStore, OwnedAhb, acquire_layer_ahb};
 use super::native_egl::NativeEglPresenter;
 use super::surface_control_api::*;
 use super::{FramePresenter, FrameResultFn, MAX_HW_OVERLAY_LAYERS, PresentOutcome, PresenterTier};
@@ -214,13 +214,23 @@ impl SurfaceControlPresenter {
             }
             match layer.compose_mode {
                 ROSETTA_COMPOSE_DEVICE => {
-                    let Some(ahb) = acquire_ahb_for_handle(&self.ahb_2d, layer.cb_handle) else {
+                    let Some(acquired) = acquire_layer_ahb(&self.ahb_2d, layer.cb_handle) else {
                         warn!(
                             "SurfaceControlPresenter: missing AHB for cb={} (seq={seq})",
                             layer.cb_handle
                         );
                         continue;
                     };
+                    let ahb = acquired.ahb;
+                    let mut layer = layer;
+                    if layer.acquire_fence.is_none() {
+                        layer.acquire_fence = acquired.default_acquire_fence;
+                    }
+                    if let Some(video_ds) = acquired.default_dataspace
+                        && (layer.dataspace == 0 || layer.dataspace == ADATASPACE_SRGB)
+                    {
+                        layer.dataspace = video_ds;
+                    }
                     let desc = ahb.describe();
                     let buf_w = (desc.width as i32).max(1);
                     let buf_h = (desc.height as i32).max(1);

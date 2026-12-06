@@ -192,9 +192,10 @@ const (
 	kumquatRespSyncExportPoint = 0x3403
 	kumquatRespHostCaps        = 0x3404
 
-	kumquatHostCapGLES   = 1 << 0
-	kumquatHostCapVulkan = 1 << 1
-	kumquatHostCapZink   = 1 << 2
+	kumquatHostCapGLES        = 1 << 0
+	kumquatHostCapVulkan      = 1 << 1
+	kumquatHostCapZink        = 1 << 2
+	kumquatHostCapVideoDecode = 1 << 3
 
 	kumquatSyncSignalFlagReset = 1 << 0
 	kumquatSyncExportSignaled  = 0

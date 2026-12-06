@@ -150,6 +150,13 @@ filegroup(
 )
 
 filegroup(
+    name = "libva_license",
+    srcs = glob([
+        "sysroot/usr/share/doc/libva2/copyright",
+    ], allow_empty = True),
+)
+
+filegroup(
     name = "all_files",
     srcs = glob(["**"], exclude = ["BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"]),
 )

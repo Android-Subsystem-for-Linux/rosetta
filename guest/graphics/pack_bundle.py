@@ -152,6 +152,7 @@ def main():
     private_dir = os.path.join(lib_dir, "private")
     zink_dir = os.path.join(lib_dir, "zink")
     zink_private_dir = os.path.join(zink_dir, "private")
+    dri_dir = os.path.join(lib_dir, "dri")
     xta64_dir = os.path.join(lib_dir, "xta64")
     mg_share_dir = os.path.join(bundle_dir, "share", "mobileglues")
     icd_dir = os.path.join(bundle_dir, "share", "vulkan", "icd.d")
@@ -162,6 +163,7 @@ def main():
         private_dir,
         zink_dir,
         zink_private_dir,
+        dri_dir,
         xta64_dir,
         mg_share_dir,
         icd_dir,
@@ -216,6 +218,9 @@ def main():
         ("libxshmfence.so.1", "libxshmfence.so.1.0.0"),
         ("libbsd.so.0", "libbsd.so.0.11.7"),
         ("libmd.so.0", "libmd.so.0.0.5"),
+        ("libva.so.2", "libva.so.2.2000.0"),
+        ("libva-drm.so.2", "libva-drm.so.2.2000.0"),
+        ("libva-wayland.so.2", "libva-wayland.so.2.2000.0"),
     ]
     for soname, src_name in xta64_sysroot_rts:
         copy_and_strip(
@@ -232,7 +237,11 @@ def main():
     for name, src in sorted(zink_libs.items()):
         copy_and_strip(strip_bin, src, os.path.join(zink_private_dir, name))
 
-    # 2. Complete ELF audits for GL/EGL/Vulkan/Zink/xta64 libraries
+    dri_libs = spec["dri_libs"]
+    for name, src in sorted(dri_libs.items()):
+        copy_and_strip(strip_bin, src, os.path.join(dri_dir, name))
+
+    # 2. Complete ELF audits for GL/EGL/Vulkan/Zink/VA-API/xta64 libraries
     verify_elf_common(readelf_bin, os.path.join(private_dir, "libmobileglues.so"), r"\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\.")
     for rt, _ in sysroot_rts:
         verify_elf_common(readelf_bin, os.path.join(private_dir, rt), "")
@@ -246,6 +255,16 @@ def main():
             os.path.join(zink_private_dir, name),
             r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
         )
+    for name in sorted(dri_libs):
+        verify_elf_common(
+            readelf_bin,
+            os.path.join(dri_dir, name),
+            r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
+        )
+    va_syms = exported_symbols(readelf_bin, os.path.join(dri_dir, "asl_drv_video.so"))
+    for req in ("__vaDriverInit_1_14", "__vaDriverInit_1_20", "__vaDriverInit_1_22"):
+        if req not in va_syms:
+            raise RuntimeError(f"asl_drv_video.so missing required VA-API entry {req}")
     verify_symbol_isolation(readelf_bin, private_dir)
 
     zink_gl_syms = exported_symbols(readelf_bin, os.path.join(zink_private_dir, "libGL_zink.so"))
@@ -350,6 +369,10 @@ def main():
         symlinks={
             "libgbm.so.1": "libgbm_zink.so",
         },
+    )
+    write_metadata(
+        dri_dir,
+        executables=list(dri_libs.keys()),
     )
     write_metadata(
         xta64_dir,

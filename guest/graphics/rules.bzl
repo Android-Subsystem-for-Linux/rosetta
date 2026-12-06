@@ -28,6 +28,13 @@ def _graphics_assets_bundle_impl(ctx):
             fail("expected 1 file from {}, got {}".format(target.label, len(files)))
         zink_map[dst_name] = files[0].path
 
+    dri_map = {}
+    for target, dst_name in ctx.attr.dri_libs.items():
+        files = target.files.to_list()
+        if len(files) != 1:
+            fail("expected 1 file from {}, got {}".format(target.label, len(files)))
+        dri_map[dst_name] = files[0].path
+
     license_map = {}
     for target, dst_name in ctx.attr.licenses.items():
         files = target.files.to_list()
@@ -44,6 +51,7 @@ def _graphics_assets_bundle_impl(ctx):
             "mobileglues": ctx.file.mobileglues.path,
             "private_libs": private_map,
             "zink_libs": zink_map,
+            "dri_libs": dri_map,
             "config_json": ctx.file.config_json.path,
             "licenses": license_map,
             "static_assets": static_map,
@@ -68,6 +76,8 @@ def _graphics_assets_bundle_impl(ctx):
         inputs.extend(t.files.to_list())
     for t in ctx.attr.zink_libs:
         inputs.extend(t.files.to_list())
+    for t in ctx.attr.dri_libs:
+        inputs.extend(t.files.to_list())
     for t in ctx.attr.licenses:
         inputs.extend(t.files.to_list())
 
@@ -87,6 +97,7 @@ graphics_assets_bundle = rule(
         "mobileglues": attr.label(mandatory = True, allow_single_file = True),
         "private_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "zink_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
+        "dri_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "config_json": attr.label(mandatory = True, allow_single_file = True),
         "licenses": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "static_assets": attr.label_list(mandatory = True, allow_files = True),

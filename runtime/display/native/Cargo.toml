@@ -35,7 +35,7 @@ wayland-server = "0.31"
 android_logger = { version = "0.15", default-features = false, optional = true }
 magma-gpu = { version = "=0.1.85", optional = true }
 ndk-sys = { version = "0.6", optional = true }
-uniffi = { version = "=0.32.2", default-features = false, optional = true }
+uniffi = { version = "=0.33.0", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 wayland-client = "0.31"

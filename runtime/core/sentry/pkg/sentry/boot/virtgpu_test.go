@@ -63,6 +63,7 @@ type mockKumquatServer struct {
 	mu             sync.Mutex
 	enableVulkan   bool
 	enableZink     bool
+	enableVideo    bool
 	nextID         uint32
 	memfds         map[uint32]int
 	syncobjs       map[uint32]*mockSyncobj
@@ -308,6 +309,9 @@ func (s *mockKumquatServer) serveConn(fd int) {
 			}
 			if s.enableZink {
 				flags |= 1 << 2
+			}
+			if s.enableVideo {
+				flags |= 1 << 3
 			}
 			var resp [8]byte
 			binary.LittleEndian.PutUint32(resp[0:4], 0x3404)

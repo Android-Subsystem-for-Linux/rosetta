@@ -3,13 +3,15 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::bridge;
 use crate::pixel::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888,
 };
+use crate::video::store::{VIDEO_FRAME_ID_BASE, VideoFrameStore, is_video_frame_handle};
 
 /// Disjoint handle space above Kumquat 3D resource IDs (`0x4000_0000..0x7fff_ffff`).
 pub const NATIVE_2D_ID_BASE: u32 = 0x8000_0000;
@@ -116,7 +118,7 @@ impl Drop for OwnedAhb {
 }
 
 pub fn is_native_2d_handle(cb_handle: u32) -> bool {
-    cb_handle >= NATIVE_2D_ID_BASE
+    (NATIVE_2D_ID_BASE..VIDEO_FRAME_ID_BASE).contains(&cb_handle)
 }
 
 struct Native2dEntry {
@@ -131,9 +133,11 @@ struct StoreInner {
     entries: HashMap<u32, Native2dEntry>,
 }
 
-/// Thread-safe native `AHardwareBuffer` store for host-managed 2D `wl_shm` and cursor layers.
+/// Thread-safe native `AHardwareBuffer` store for host-managed 2D `wl_shm` and cursor layers,
+/// optionally attached to `VideoFrameStore` for zero-copy hardware-decoded video frames.
 pub struct Native2dStore {
     inner: Mutex<StoreInner>,
+    video_frames: Option<Arc<VideoFrameStore>>,
 }
 
 impl Default for Native2dStore {
@@ -149,6 +153,17 @@ impl Native2dStore {
                 next_id: NATIVE_2D_ID_BASE,
                 entries: HashMap::new(),
             }),
+            video_frames: None,
+        }
+    }
+
+    pub fn with_video_frames(video_frames: Arc<VideoFrameStore>) -> Self {
+        Self {
+            inner: Mutex::new(StoreInner {
+                next_id: NATIVE_2D_ID_BASE,
+                entries: HashMap::new(),
+            }),
+            video_frames: Some(video_frames),
         }
     }
 
@@ -300,7 +315,7 @@ fn alloc_2d_id(inner: &mut StoreInner) -> u32 {
     loop {
         let id = inner.next_id;
         inner.next_id = inner.next_id.checked_add(1).unwrap_or(NATIVE_2D_ID_BASE);
-        if inner.next_id < NATIVE_2D_ID_BASE {
+        if !(NATIVE_2D_ID_BASE..VIDEO_FRAME_ID_BASE).contains(&inner.next_id) {
             inner.next_id = NATIVE_2D_ID_BASE;
         }
         if !inner.entries.contains_key(&id) {
@@ -309,17 +324,42 @@ fn alloc_2d_id(inner: &mut StoreInner) -> u32 {
     }
 }
 
-/// Resolves any scene layer `cb_handle` (either a native 2D AHB handle or a gfxstream 3D
-/// `ColorBuffer` handle) into an owned `AHardwareBuffer` reference.
-pub fn acquire_ahb_for_handle(store: &Native2dStore, cb_handle: u32) -> Option<OwnedAhb> {
+pub struct AcquiredLayerAhb {
+    pub ahb: OwnedAhb,
+    pub default_acquire_fence: Option<OwnedFd>,
+    pub default_dataspace: Option<i32>,
+}
+
+/// Resolves any scene layer `cb_handle` (native 2D AHB, hardware-decoded video frame, or
+/// headless gfxstream 3D `ColorBuffer`) into an owned `AHardwareBuffer` + optional video metadata.
+pub fn acquire_layer_ahb(store: &Native2dStore, cb_handle: u32) -> Option<AcquiredLayerAhb> {
     if cb_handle == 0 {
         return None;
     }
-    if is_native_2d_handle(cb_handle) {
-        store.acquire_ahb(cb_handle)
+    if is_video_frame_handle(cb_handle) {
+        let (ahb, fence, dataspace, _) =
+            store.video_frames.as_ref()?.acquire_ahb_meta(cb_handle)?;
+        return Some(AcquiredLayerAhb {
+            ahb,
+            default_acquire_fence: fence,
+            default_dataspace: Some(dataspace),
+        });
+    }
+    let ahb = if is_native_2d_handle(cb_handle) {
+        store.acquire_ahb(cb_handle)?
     } else {
         let ptr = bridge::acquire_ahb(cb_handle)?;
         // SAFETY: `bridge::acquire_ahb` returns a freshly `AHardwareBuffer_acquire`'d pointer.
-        Some(unsafe { OwnedAhb::from_raw(ptr) })
-    }
+        unsafe { OwnedAhb::from_raw(ptr) }
+    };
+    Some(AcquiredLayerAhb {
+        ahb,
+        default_acquire_fence: None,
+        default_dataspace: None,
+    })
+}
+
+/// Resolves any scene layer `cb_handle` into an owned `AHardwareBuffer` reference.
+pub fn acquire_ahb_for_handle(store: &Native2dStore, cb_handle: u32) -> Option<OwnedAhb> {
+    acquire_layer_ahb(store, cb_handle).map(|resolved| resolved.ahb)
 }
