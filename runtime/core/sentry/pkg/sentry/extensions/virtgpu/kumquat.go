@@ -11,10 +11,16 @@ import (
 
 // kumquatConn is a serialized host AF_UNIX SOCK_SEQPACKET client speaking the
 // magma-gpu Kumquat wire protocol to DisplayRole's host GPU server.
+// Callers serialize all methods under drmFD.mu (or exclusive ownership during
+// initialization/teardown), so the connection reuses fixed recv/submit buffers.
 type kumquatConn struct {
 	fd         int
 	capsetMask uint64
 	capsets    map[uint32][]byte
+	recvBuf    [kumquatMaxCommandSize]byte
+	oobBuf     []byte
+	submitBuf  [kumquatMaxCommandSize]byte
+	fdsBuf     [4]int
 }
 
 func dialKumquat(socketPath string) (*kumquatConn, error) {
@@ -29,6 +35,7 @@ func dialKumquat(socketPath string) (*kumquatConn, error) {
 	c := &kumquatConn{
 		fd:      fd,
 		capsets: make(map[uint32][]byte),
+		oobBuf:  make([]byte, unix.CmsgSpace(4*4)),
 	}
 	if err := c.queryCapsets(); err != nil {
 		_ = c.close()
@@ -60,11 +67,12 @@ func (c *kumquatConn) send(payload []byte, fds ...int) error {
 	}
 }
 
+// recv reads one SEQPACKET response into the connection's reusable scratch
+// buffers. Callers must consume the returned payload and fd slices before
+// issuing the next recv on the same connection.
 func (c *kumquatConn) recv() ([]byte, []int, error) {
-	buf := make([]byte, kumquatMaxCommandSize)
-	oob := make([]byte, unix.CmsgSpace(4*4))
 	for {
-		n, oobn, _, _, err := unix.Recvmsg(c.fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		n, oobn, _, _, err := unix.Recvmsg(c.fd, c.recvBuf[:], c.oobBuf, unix.MSG_CMSG_CLOEXEC)
 		if err == unix.EINTR {
 			continue
 		}
@@ -76,7 +84,8 @@ func (c *kumquatConn) recv() ([]byte, []int, error) {
 		}
 		var fds []int
 		if oobn > 0 {
-			cmsgs, err := unix.ParseSocketControlMessage(oob[:oobn])
+			fds = c.fdsBuf[:0]
+			cmsgs, err := unix.ParseSocketControlMessage(c.oobBuf[:oobn])
 			if err != nil {
 				return nil, nil, err
 			}
@@ -89,7 +98,7 @@ func (c *kumquatConn) recv() ([]byte, []int, error) {
 				fds = append(fds, rfds...)
 			}
 		}
-		return buf[:n], fds, nil
+		return c.recvBuf[:n], fds, nil
 	}
 }
 
@@ -309,7 +318,8 @@ func (c *kumquatConn) submit3D(ctxID uint32, ringIdx uint8, hostFlags uint32, cm
 	if 32+len(cmd) > kumquatMaxCommandSize {
 		return -1, linuxerr.EMSGSIZE
 	}
-	buf := make([]byte, 32+len(cmd))
+	buf := c.submitBuf[:32+len(cmd)]
+	clear(buf[:32])
 	put32(buf, 0, kumquatCmdSubmit3D)
 	put32(buf, 8, ctxID)
 	put32(buf, 16, uint32(len(cmd)))

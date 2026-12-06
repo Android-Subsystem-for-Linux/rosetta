@@ -7,15 +7,13 @@ use std::sync::Arc;
 use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction};
 use log::warn;
-use wayland_server::{Resource, protocol::wl_shm};
+use wayland_server::Resource;
 
-use crate::pixel::{PixelRect, is_opaque_fourcc, pack_rect_32bpp, upload_fourcc};
-
-use super::buffer::{BufferId, BufferKind, PoolId};
+use super::buffer::{BufferId, BufferKind};
+use super::shm_upload::apply_shm_buffer;
 use super::state::{CompositorState, SyncWakeMsg};
 use super::surface::{
-    IRect, PendingRelease, Persistent2dCb, QueuedCommit, SubsurfaceId, SurfaceContent, SurfaceId,
-    SurfaceRole,
+    IRect, PendingRelease, QueuedCommit, SubsurfaceId, SurfaceContent, SurfaceId, SurfaceRole,
 };
 use super::syncobj::{SyncPoint, validate_commit_sync};
 
@@ -419,188 +417,6 @@ fn apply_attached_buffer(
             }
             .send();
         }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_shm_buffer(
-    state: &mut CompositorState,
-    sid: SurfaceId,
-    pool_id: PoolId,
-    offset: usize,
-    width: i32,
-    height: i32,
-    stride: usize,
-    drm_fourcc: u32,
-    damage_surface: &[IRect],
-    damage_buffer: &[IRect],
-) {
-    let Some((upload_fmt, swizzle_rb)) = upload_fourcc(drm_fourcc, false) else {
-        return;
-    };
-    let (scale, existing_cb) = match state.surfaces.get(&sid) {
-        Some(s) => (s.current.buffer_scale.max(1), s.current.cb_2d),
-        None => return,
-    };
-
-    let (cb_handle, force_full) = match existing_cb {
-        Some(cb) if cb.width == width && cb.height == height && cb.upload_fourcc == upload_fmt => {
-            (cb.cb_handle, false)
-        }
-        old => {
-            let Some(new_cb) = state.backend.create_2d_buffer(width, height, upload_fmt) else {
-                warn!("create_2d_buffer({width}x{height}) failed for wl_shm");
-                return;
-            };
-            if let Some(prev) = old {
-                state.defer_close_cb(prev.cb_handle);
-            }
-            if let Some(s) = state.surfaces.get_mut(&sid) {
-                s.current.cb_2d = Some(Persistent2dCb {
-                    cb_handle: new_cb,
-                    width,
-                    height,
-                    upload_fourcc: upload_fmt,
-                });
-            }
-            (new_cb, true)
-        }
-    };
-
-    let rect = if force_full {
-        PixelRect {
-            x: 0,
-            y: 0,
-            width: width as usize,
-            height: height as usize,
-        }
-    } else {
-        match compute_clamped_damage(width, height, scale, damage_surface, damage_buffer) {
-            Some(r) => r,
-            None => PixelRect {
-                x: 0,
-                y: 0,
-                width: width as usize,
-                height: height as usize,
-            },
-        }
-    };
-
-    let read_res = {
-        let Some(pool) = state.buffers.pools.get(&pool_id) else {
-            return;
-        };
-        let force_opaque = is_opaque_fourcc(drm_fourcc);
-        match pool.read_rect_rows(offset, stride, rect, &mut state.buffers.read_scratch) {
-            Ok((rows, local_rect)) => pack_rect_32bpp(
-                rows,
-                stride,
-                local_rect,
-                swizzle_rb,
-                force_opaque,
-                &mut state.buffers.pack_scratch,
-            ),
-            Err(e) => Err(e),
-        }
-    };
-
-    match read_res {
-        Ok(()) => {
-            if let Err(err) = state.backend.update_2d_buffer(
-                cb_handle,
-                rect.x as i32,
-                rect.y as i32,
-                rect.width as i32,
-                rect.height as i32,
-                upload_fmt,
-                &state.buffers.pack_scratch,
-            ) {
-                warn!("update_2d_buffer(cb={cb_handle}) failed: {err}");
-            }
-        }
-        Err(reason) => {
-            warn!("wl_shm safe read failed (sid={}): {reason}", sid.0);
-            if let Some(s) = state.surfaces.get(&sid) {
-                s.resource
-                    .post_error(wl_shm::Error::InvalidFd, reason.to_string());
-            }
-            return;
-        }
-    }
-
-    let replaced = state.surfaces.get_mut(&sid).and_then(|s| {
-        s.current.content = SurfaceContent::Texture {
-            cb_handle,
-            buf_width: width,
-            buf_height: height,
-            drm_fourcc,
-            y_invert: false,
-            acquire_fence: None,
-        };
-        s.current.held_3d_release.take()
-    });
-    if let Some(prev) = replaced {
-        state.pending_frame_releases.push(prev);
-    }
-}
-
-fn compute_clamped_damage(
-    buf_w: i32,
-    buf_h: i32,
-    scale: i32,
-    damage_surface: &[IRect],
-    damage_buffer: &[IRect],
-) -> Option<PixelRect> {
-    if damage_surface.is_empty() && damage_buffer.is_empty() {
-        return None;
-    }
-    let mut min_x = buf_w;
-    let mut min_y = buf_h;
-    let mut max_x = 0i32;
-    let mut max_y = 0i32;
-
-    let mut include = |x0: i32, y0: i32, x1: i32, y1: i32| {
-        let cx0 = x0.clamp(0, buf_w);
-        let cy0 = y0.clamp(0, buf_h);
-        let cx1 = x1.clamp(0, buf_w);
-        let cy1 = y1.clamp(0, buf_h);
-        if cx1 > cx0 && cy1 > cy0 {
-            min_x = min_x.min(cx0);
-            min_y = min_y.min(cy0);
-            max_x = max_x.max(cx1);
-            max_y = max_y.max(cy1);
-        }
-    };
-
-    for r in damage_buffer {
-        if r.width > 0 && r.height > 0 {
-            include(
-                r.x,
-                r.y,
-                r.x.saturating_add(r.width),
-                r.y.saturating_add(r.height),
-            );
-        }
-    }
-    for r in damage_surface {
-        if r.width > 0 && r.height > 0 {
-            let x0 = r.x.saturating_mul(scale);
-            let y0 = r.y.saturating_mul(scale);
-            let x1 = r.x.saturating_add(r.width).saturating_mul(scale);
-            let y1 = r.y.saturating_add(r.height).saturating_mul(scale);
-            include(x0, y0, x1, y1);
-        }
-    }
-
-    if max_x > min_x && max_y > min_y {
-        Some(PixelRect {
-            x: min_x as usize,
-            y: min_y as usize,
-            width: (max_x - min_x) as usize,
-            height: (max_y - min_y) as usize,
-        })
-    } else {
-        None
     }
 }
 

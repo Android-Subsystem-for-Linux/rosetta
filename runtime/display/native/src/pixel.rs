@@ -1,5 +1,5 @@
-//! Pixel format conversion (`wl_shm::Format` <-> DRM fourcc), NEON-friendly 32bpp packing,
-//! and OpenGL ES capability string helpers shared across host tests and Android runtime.
+//! Pixel format conversion (`wl_shm::Format` <-> DRM fourcc), ARM64 NEON 32bpp BGRA<->RGBA
+//! swizzling, and OpenGL ES / Vulkan capability helpers shared across host tests and Android runtime.
 
 pub const DRM_FORMAT_XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
 pub const DRM_FORMAT_ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
@@ -142,24 +142,6 @@ pub fn dmabuf_plane0_min_stride(drm_fourcc: u32, width: u32) -> Option<u32> {
     }
 }
 
-/// Maps a DRM fourcc to `(upload_fourcc, swizzle_rb)` accepted by gfxstream's GLES backend.
-/// When `bgra_supported` is false (Android GLES), BGRA formats swizzle to RGBA8 byte order.
-pub fn upload_fourcc(drm_fourcc: u32, bgra_supported: bool) -> Option<(u32, bool)> {
-    if !is_supported_fourcc(drm_fourcc) {
-        return None;
-    }
-    if is_bgra_fourcc(drm_fourcc) && !bgra_supported {
-        let target = if drm_fourcc == DRM_FORMAT_XRGB8888 {
-            DRM_FORMAT_XBGR8888
-        } else {
-            DRM_FORMAT_ABGR8888
-        };
-        Some((target, true))
-    } else {
-        Some((drm_fourcc, false))
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PixelRect {
     pub x: usize,
@@ -168,102 +150,99 @@ pub struct PixelRect {
     pub height: usize,
 }
 
-/// Packs a strided 32bpp sub-rectangle into tightly packed rows, optionally swizzling BGRA -> RGBA
-/// and forcing opaque alpha (`0xFF`) for XRGB/XBGR surfaces.
-pub fn pack_rect_32bpp(
-    src: &[u8],
-    src_stride: usize,
-    rect: PixelRect,
-    swizzle_rb: bool,
-    force_opaque: bool,
-    dst: &mut Vec<u8>,
-) -> Result<(), &'static str> {
-    let row_bytes = rect.width.checked_mul(4).ok_or("row byte overflow")?;
-    let x_bytes = rect.x.checked_mul(4).ok_or("x offset overflow")?;
-    if x_bytes
-        .checked_add(row_bytes)
-        .is_none_or(|end| end > src_stride)
+impl PixelRect {
+    /// Returns the minimal bounding rectangle covering both `self` and `other`.
+    pub fn union(self, other: Self) -> Self {
+        let min_x = self.x.min(other.x);
+        let min_y = self.y.min(other.y);
+        let max_x = self
+            .x
+            .saturating_add(self.width)
+            .max(other.x.saturating_add(other.width));
+        let max_y = self
+            .y
+            .saturating_add(self.height)
+            .max(other.y.saturating_add(other.height));
+        Self {
+            x: min_x,
+            y: min_y,
+            width: max_x - min_x,
+            height: max_y - min_y,
+        }
+    }
+}
+
+/// Copies 32bpp pixels from `src` to `dst` while swapping R and B channels (`BGRA <-> RGBA`),
+/// preserving G and A. Uses ARM64 NEON `vqtbl1q_u8` (4 pixels per instruction, 64 bytes/iter)
+/// on aarch64 and a chunked fallback elsewhere.
+pub fn copy_swizzle_bgra_to_rgba_row(src: &[u8], dst: &mut [u8]) {
+    let len = src.len().min(dst.len()) & !3;
+    #[cfg(target_arch = "aarch64")]
     {
-        return Err("sub-rect exceeds stride");
+        // SAFETY: NEON (`asimd`) is mandatory on AArch64; `len` does not exceed either slice.
+        unsafe {
+            copy_swizzle_bgra_neon(src.as_ptr(), dst.as_mut_ptr(), len);
+        }
     }
-    let last_row = rect.y.checked_add(rect.height).ok_or("y height overflow")?;
-    let required = last_row
-        .checked_mul(src_stride)
-        .ok_or("buffer size overflow")?;
-    if required > src.len() {
-        return Err("sub-rect exceeds shared buffer size");
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for (s, d) in src[..len]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst[..len].as_chunks_mut::<4>().0.iter_mut())
+        {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = s[3];
+        }
     }
+}
 
-    let total_bytes = row_bytes
-        .checked_mul(rect.height)
-        .ok_or("packed size overflow")?;
-    dst.resize(total_bytes, 0);
-
-    match (swizzle_rb, force_opaque) {
-        (true, true) => {
-            for (row_idx, row) in (rect.y..last_row).enumerate() {
-                let start = row * src_stride + x_bytes;
-                let s_line = &src[start..start + row_bytes];
-                let d_line = &mut dst[row_idx * row_bytes..(row_idx + 1) * row_bytes];
-                for (s, d) in s_line
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(d_line.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    d[0] = s[2];
-                    d[1] = s[1];
-                    d[2] = s[0];
-                    d[3] = 0xff;
-                }
-            }
+#[cfg(target_arch = "aarch64")]
+unsafe fn copy_swizzle_bgra_neon(src: *const u8, dst: *mut u8, len: usize) {
+    use std::arch::aarch64::{uint8x16_t, vld1q_u8, vqtbl1q_u8, vst1q_u8};
+    const MASK_BYTES: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+    // SAFETY: `MASK_BYTES` is a valid 16-byte constant.
+    let mask: uint8x16_t = unsafe { vld1q_u8(MASK_BYTES.as_ptr()) };
+    let mut off = 0usize;
+    while off + 64 <= len {
+        // SAFETY: `off + 64 <= len` guarantees 64 readable/writable bytes at `src`/`dst`.
+        unsafe {
+            let v0 = vqtbl1q_u8(vld1q_u8(src.add(off)), mask);
+            let v1 = vqtbl1q_u8(vld1q_u8(src.add(off + 16)), mask);
+            let v2 = vqtbl1q_u8(vld1q_u8(src.add(off + 32)), mask);
+            let v3 = vqtbl1q_u8(vld1q_u8(src.add(off + 48)), mask);
+            vst1q_u8(dst.add(off), v0);
+            vst1q_u8(dst.add(off + 16), v1);
+            vst1q_u8(dst.add(off + 32), v2);
+            vst1q_u8(dst.add(off + 48), v3);
         }
-        (true, false) => {
-            for (row_idx, row) in (rect.y..last_row).enumerate() {
-                let start = row * src_stride + x_bytes;
-                let s_line = &src[start..start + row_bytes];
-                let d_line = &mut dst[row_idx * row_bytes..(row_idx + 1) * row_bytes];
-                for (s, d) in s_line
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(d_line.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    d[0] = s[2];
-                    d[1] = s[1];
-                    d[2] = s[0];
-                    d[3] = s[3];
-                }
-            }
-        }
-        (false, true) => {
-            for (row_idx, row) in (rect.y..last_row).enumerate() {
-                let start = row * src_stride + x_bytes;
-                let s_line = &src[start..start + row_bytes];
-                let d_line = &mut dst[row_idx * row_bytes..(row_idx + 1) * row_bytes];
-                for (s, d) in s_line
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(d_line.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    d[0] = s[0];
-                    d[1] = s[1];
-                    d[2] = s[2];
-                    d[3] = 0xff;
-                }
-            }
-        }
-        (false, false) => {
-            for (row_idx, row) in (rect.y..last_row).enumerate() {
-                let start = row * src_stride + x_bytes;
-                let s_line = &src[start..start + row_bytes];
-                let d_line = &mut dst[row_idx * row_bytes..(row_idx + 1) * row_bytes];
-                d_line.copy_from_slice(s_line);
-            }
-        }
+        off += 64;
     }
-    Ok(())
+    while off + 16 <= len {
+        // SAFETY: `off + 16 <= len` guarantees 16 readable/writable bytes at `src`/`dst`.
+        unsafe {
+            let v = vqtbl1q_u8(vld1q_u8(src.add(off)), mask);
+            vst1q_u8(dst.add(off), v);
+        }
+        off += 16;
+    }
+    while off + 4 <= len {
+        // SAFETY: `off + 4 <= len` guarantees 4 readable/writable bytes at `src`/`dst`.
+        unsafe {
+            let b = *src.add(off);
+            let g = *src.add(off + 1);
+            let r = *src.add(off + 2);
+            let a = *src.add(off + 3);
+            *dst.add(off) = r;
+            *dst.add(off + 1) = g;
+            *dst.add(off + 2) = b;
+            *dst.add(off + 3) = a;
+        }
+        off += 4;
+    }
 }
 
 /// Parses an OpenGL ES version string such as "OpenGL ES 3.2 V@0530.0" into (major, minor).
@@ -419,40 +398,44 @@ mod tests {
     }
 
     #[test]
-    fn pack_rect_swizzles_bgra_to_rgba_and_forces_opaque() {
-        let src = [
-            10, 20, 30, 40, 50, 60, 70, 80, // row 0
-            1, 2, 3, 4, 5, 6, 7, 8, // row 1
-        ];
-        let mut out = Vec::new();
-        let rect = PixelRect {
-            x: 1,
-            y: 0,
-            width: 1,
-            height: 2,
+    fn pixel_rect_union_and_neon_bgra_swizzle_cover_all_tail_sizes() {
+        let a = PixelRect {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
         };
-        pack_rect_32bpp(&src, 8, rect, true, false, &mut out).expect("swizzle");
-        assert_eq!(out, [70, 60, 50, 80, 7, 6, 5, 8]);
-
-        pack_rect_32bpp(&src, 8, rect, true, true, &mut out).expect("swizzle+opaque");
-        assert_eq!(out, [70, 60, 50, 0xff, 7, 6, 5, 0xff]);
-
-        assert!(
-            pack_rect_32bpp(
-                &src,
-                8,
-                PixelRect {
-                    x: 2,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                },
-                false,
-                false,
-                &mut out,
-            )
-            .is_err()
+        let b = PixelRect {
+            x: 5,
+            y: 50,
+            width: 50,
+            height: 25,
+        };
+        assert_eq!(
+            a.union(b),
+            PixelRect {
+                x: 5,
+                y: 20,
+                width: 50,
+                height: 55,
+            }
         );
+
+        for pixels in [0usize, 1, 3, 4, 7, 15, 16, 17, 19, 31, 32, 33, 65] {
+            let mut src = Vec::with_capacity(pixels * 4);
+            let mut expected = Vec::with_capacity(pixels * 4);
+            for i in 0..pixels {
+                let b = (i.wrapping_mul(7) & 0xff) as u8;
+                let g = (i.wrapping_mul(13) & 0xff) as u8;
+                let r = (i.wrapping_mul(29) & 0xff) as u8;
+                let a = (i.wrapping_mul(41) & 0xff) as u8;
+                src.extend_from_slice(&[b, g, r, a]);
+                expected.extend_from_slice(&[r, g, b, a]);
+            }
+            let mut dst = vec![0xaa; pixels * 4];
+            copy_swizzle_bgra_to_rgba_row(&src, &mut dst);
+            assert_eq!(dst, expected, "mismatch for {pixels} pixels");
+        }
     }
 
     #[test]

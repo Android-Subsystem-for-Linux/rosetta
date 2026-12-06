@@ -1,10 +1,11 @@
-//! Embedded Kumquat GPU server lifecycle, event loop, and per-client resource ownership.
+//! Embedded Kumquat GPU server lifecycle, accept loop, and per-client worker concurrency.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 
 use log::{error, info, warn};
@@ -21,9 +22,10 @@ use crate::syncobj_registry::SyncobjRegistry;
 
 const CONN_ID_SHUTDOWN: u64 = 0;
 const CONN_ID_LISTENER: u64 = 1;
-// Keep Kumquat resource handles disjoint from FrameBuffer::genHandleLocked() (1, 2, ...),
-// which allocates handles for host-created 2D shm ColorBuffers and composition targets.
+// Keep Kumquat resource handles disjoint from FrameBuffer::genHandleLocked() (1, 2, ...)
+// and Native2dStore (0x8000_0000..).
 const KUMQUAT_ID_BASE: u32 = 0x4000_0000;
+const KUMQUAT_ID_LIMIT: u32 = 0x8000_0000;
 
 pub(crate) struct TrackedResource {
     pub(crate) attached_contexts: BTreeSet<u32>,
@@ -34,14 +36,88 @@ struct FenceTable {
     pending: Mutex<BTreeMap<u64, Event>>,
 }
 
-pub(crate) struct GpuState {
+/// Serializes calls into `libgfxstream_backend.so`'s `VirtioGpuFrontend` (whose internal
+/// context/resource maps are unlocked) alongside Kumquat's tracked resource table.
+pub(crate) struct RendererState {
     pub(crate) renderer: GfxstreamRenderer,
+    pub(crate) resources: BTreeMap<u32, TrackedResource>,
+}
+
+pub(crate) struct GpuState {
+    renderer_state: Mutex<RendererState>,
     pub(crate) registry: Arc<GpuRegistry>,
     pub(crate) syncobjs: Arc<SyncobjRegistry>,
     pub(crate) host_caps: u32,
     fences: Arc<FenceTable>,
-    next_id: u32,
-    pub(crate) resources: BTreeMap<u32, TrackedResource>,
+    next_id: AtomicU32,
+}
+
+struct ActiveClients {
+    shutting_down: bool,
+    fds: HashMap<u64, i32>,
+}
+
+struct ClientTracker {
+    state: Mutex<ActiveClients>,
+    drained: Condvar,
+}
+
+impl ClientTracker {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ActiveClients {
+                shutting_down: false,
+                fds: HashMap::new(),
+            }),
+            drained: Condvar::new(),
+        }
+    }
+
+    fn register(&self, conn_id: u64, raw_fd: i32) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.shutting_down {
+            return false;
+        }
+        st.fds.insert(conn_id, raw_fd);
+        true
+    }
+
+    fn remove_unspawned(&self, conn_id: u64) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.fds.remove(&conn_id);
+        if st.fds.is_empty() {
+            self.drained.notify_all();
+        }
+    }
+
+    fn unregister_and_close(&self, conn_id: u64, client: ClientConnection) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.fds.remove(&conn_id);
+        drop(client);
+        if st.fds.is_empty() {
+            self.drained.notify_all();
+        }
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shutting_down
+    }
+
+    fn shutdown_and_wait(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.shutting_down = true;
+        for &fd in st.fds.values() {
+            // SAFETY: `fd` belongs to a live `ClientConnection` that cannot drop its socket
+            // until it acquires `self.state` and removes itself from `st.fds`.
+            unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+        }
+        while !st.fds.is_empty() {
+            st = self.drained.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 pub struct KumquatServer {
@@ -125,9 +201,9 @@ struct KumquatRunner {
     wait_ctx: WaitContext,
     listener: Listener,
     _shutdown_event: Event,
-    gpu: GpuState,
+    gpu: Arc<GpuState>,
+    tracker: Arc<ClientTracker>,
     next_conn_id: u64,
-    clients: BTreeMap<u64, ClientConnection>,
 }
 
 fn init_kumquat(
@@ -157,13 +233,13 @@ fn init_kumquat(
     let _ = std::fs::remove_file(socket_path);
     let enable_vulkan = vulkan.is_some();
     let zink_capable = vulkan.is_some_and(|v| v.zink_capable);
-    let gpu = GpuState::new(
+    let gpu = Arc::new(GpuState::new(
         registry,
         syncobjs,
         enable_vulkan,
         zink_capable,
         video_decode,
-    )?;
+    )?);
     let info = bridge::device_info().unwrap_or(GpuDeviceInfo {
         vendor: String::new(),
         renderer: String::new(),
@@ -190,8 +266,8 @@ fn init_kumquat(
             listener,
             _shutdown_event: shutdown_event,
             gpu,
+            tracker: Arc::new(ClientTracker::new()),
             next_conn_id: CONN_ID_LISTENER + 1,
-            clients: BTreeMap::new(),
         },
         info,
     ))
@@ -209,68 +285,67 @@ impl KumquatRunner {
             };
             for event in events {
                 if event.connection_id == CONN_ID_SHUTDOWN {
-                    self.cleanup_all_clients();
+                    self.tracker.shutdown_and_wait();
                     return;
                 }
                 if event.connection_id == CONN_ID_LISTENER {
                     self.accept_client();
-                    continue;
                 }
-                self.handle_client_event(event.connection_id, event.readable, event.hung_up);
             }
         }
-        self.cleanup_all_clients();
+        self.tracker.shutdown_and_wait();
     }
 
     fn accept_client(&mut self) {
         match self.listener.accept() {
             Ok(tube) => {
-                let id = self.next_conn_id;
+                let conn_id = self.next_conn_id;
                 self.next_conn_id += 1;
                 let client = ClientConnection::new(tube);
-                if let Err(err) = self.wait_ctx.add(id, client.as_borrowed_descriptor()) {
-                    warn!("kumquat register client {id} failed: {err}");
+                let raw_fd = client.as_borrowed_descriptor().as_fd().as_raw_fd();
+                if !self.tracker.register(conn_id, raw_fd) {
                     return;
                 }
-                self.clients.insert(id, client);
+                let gpu = Arc::clone(&self.gpu);
+                let tracker = Arc::clone(&self.tracker);
+                let spawn_res = thread::Builder::new()
+                    .name(format!("rosetta-kq-{conn_id}"))
+                    .spawn(move || run_client_loop(conn_id, client, gpu, tracker));
+                if let Err(err) = spawn_res {
+                    warn!("kumquat spawn client {conn_id} thread failed: {err}");
+                    self.tracker.remove_unspawned(conn_id);
+                }
             }
             Err(err) => warn!("kumquat accept failed: {err}"),
         }
     }
+}
 
-    fn handle_client_event(&mut self, conn_id: u64, readable: bool, hung_up: bool) {
-        let mut disconnect = false;
-        if let Entry::Occupied(mut entry) = self.clients.entry(conn_id) {
-            if readable {
-                match entry.get_mut().process_messages(&mut self.gpu) {
-                    // On SOCK_SEQPACKET, a peer that sends trailing SYNC_DESTROY /
-                    // CTX_DESTROY packets and immediately closes triggers EPOLLIN |
-                    // EPOLLHUP. Keep draining via level-triggered epoll until recvmsg
-                    // returns 0 (EOF) so queued teardown messages are never dropped.
-                    Ok(eof) => disconnect = eof,
-                    Err(err) => {
-                        warn!("kumquat client {conn_id} protocol error: {err}");
-                        disconnect = true;
-                    }
+fn run_client_loop(
+    conn_id: u64,
+    mut client: ClientConnection,
+    gpu: Arc<GpuState>,
+    tracker: Arc<ClientTracker>,
+) {
+    let mut read_buf = [0u8; crate::kumquat_client::MAX_COMMAND_SIZE];
+    let mut cmd_buf = [0u8; crate::kumquat_client::MAX_COMMAND_SIZE];
+    loop {
+        match client.process_messages(&gpu, &mut read_buf, &mut cmd_buf) {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(err) => {
+                if !tracker.is_shutting_down() {
+                    warn!("kumquat client {conn_id} protocol error: {err}");
                 }
-            } else if hung_up {
-                disconnect = true;
-            }
-            if disconnect {
-                let _ = self.wait_ctx.delete(entry.get().as_borrowed_descriptor());
-                let client = entry.remove();
-                self.gpu.cleanup_contexts(&client.contexts);
+                break;
             }
         }
     }
-
-    fn cleanup_all_clients(&mut self) {
-        let clients = std::mem::take(&mut self.clients);
-        for (_, client) in clients {
-            let _ = self.wait_ctx.delete(client.as_borrowed_descriptor());
-            self.gpu.cleanup_contexts(&client.contexts);
-        }
-    }
+    gpu.cleanup_contexts(&client.contexts);
+    // Drop `Arc<GpuState>` before signaling `tracker` so `stream_renderer_teardown()`
+    // always runs on the original `rosetta-kumquat` thread after all workers drain.
+    drop(gpu);
+    tracker.unregister_and_close(conn_id, client);
 }
 
 unsafe extern "C" fn on_gfxstream_fence(user_data: *mut c_void, fence_data: *mut StreamFence) {
@@ -312,34 +387,50 @@ impl GpuState {
         let cookie = Arc::into_raw(Arc::clone(&fences)) as *mut c_void;
         let renderer =
             GfxstreamRenderer::init(cookie, on_gfxstream_fence, drop_fence_cookie, enable_vulkan)?;
-        let mut host_caps = crate::kumquat_client::HOST_CAP_GLES;
+        let mut host_caps = crate::kumquat_sync::HOST_CAP_GLES;
         if enable_vulkan {
-            host_caps |= crate::kumquat_client::HOST_CAP_VULKAN;
+            host_caps |= crate::kumquat_sync::HOST_CAP_VULKAN;
         }
         if zink_capable {
-            host_caps |= crate::kumquat_client::HOST_CAP_ZINK;
+            host_caps |= crate::kumquat_sync::HOST_CAP_ZINK;
         }
         if video_decode {
-            host_caps |= crate::kumquat_client::HOST_CAP_VIDEO_DECODE;
+            host_caps |= crate::kumquat_sync::HOST_CAP_VIDEO_DECODE;
         }
         Ok(Self {
-            renderer,
+            renderer_state: Mutex::new(RendererState {
+                renderer,
+                resources: BTreeMap::new(),
+            }),
             registry,
             syncobjs,
             host_caps,
             fences,
-            next_id: KUMQUAT_ID_BASE,
-            resources: BTreeMap::new(),
+            next_id: AtomicU32::new(KUMQUAT_ID_BASE),
         })
     }
 
-    pub(crate) fn allocate_id(&mut self) -> u32 {
-        let id = self.next_id;
-        self.next_id = self.next_id.checked_add(1).unwrap_or(KUMQUAT_ID_BASE);
-        if self.next_id < KUMQUAT_ID_BASE {
-            self.next_id = KUMQUAT_ID_BASE;
+    pub(crate) fn lock_renderer(&self) -> MutexGuard<'_, RendererState> {
+        self.renderer_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn allocate_id(&self) -> u32 {
+        loop {
+            let cur = self.next_id.load(Ordering::Relaxed);
+            let next = cur
+                .checked_add(1)
+                .filter(|&v| (KUMQUAT_ID_BASE..KUMQUAT_ID_LIMIT).contains(&v))
+                .unwrap_or(KUMQUAT_ID_BASE);
+            if self
+                .next_id
+                .compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                return cur;
+            }
         }
-        id
     }
 
     pub(crate) fn insert_pending_fence(&self, fence_id: u64, signaler: Event) {
@@ -359,30 +450,21 @@ impl GpuState {
     }
 
     pub(crate) fn detach_and_maybe_unref(
-        &mut self,
+        &self,
         ctx_id: u32,
         resource_id: u32,
     ) -> Result<(), String> {
-        self.renderer.ctx_detach_resource(ctx_id, resource_id);
-        let Some(mut res) = self.resources.remove(&resource_id) else {
-            return Err(format!("unknown kumquat resource {resource_id}"));
-        };
-        res.attached_contexts.remove(&ctx_id);
-        if res.attached_contexts.is_empty() {
-            self.registry.remove_handle(resource_id);
-            if res._mapping.is_some() {
-                self.renderer.detach_backing(resource_id);
-            }
-            self.renderer.unref_resource(resource_id);
-        } else {
-            self.resources.insert(resource_id, res);
-        }
-        Ok(())
+        let mut st = self.lock_renderer();
+        detach_and_maybe_unref_locked(&mut st, &self.registry, ctx_id, resource_id)
     }
 
-    pub(crate) fn cleanup_contexts(&mut self, contexts: &BTreeSet<u32>) {
+    pub(crate) fn cleanup_contexts(&self, contexts: &BTreeSet<u32>) {
+        if contexts.is_empty() {
+            return;
+        }
+        let mut st = self.lock_renderer();
         for &ctx_id in contexts {
-            let attached_ids: Vec<u32> = self
+            let attached_ids: Vec<u32> = st
                 .resources
                 .iter()
                 .filter_map(|(&res_id, res)| {
@@ -390,9 +472,32 @@ impl GpuState {
                 })
                 .collect();
             for res_id in attached_ids {
-                let _ = self.detach_and_maybe_unref(ctx_id, res_id);
+                let _ = detach_and_maybe_unref_locked(&mut st, &self.registry, ctx_id, res_id);
             }
-            self.renderer.destroy_context(ctx_id);
+            st.renderer.destroy_context(ctx_id);
         }
     }
+}
+
+fn detach_and_maybe_unref_locked(
+    st: &mut RendererState,
+    registry: &GpuRegistry,
+    ctx_id: u32,
+    resource_id: u32,
+) -> Result<(), String> {
+    st.renderer.ctx_detach_resource(ctx_id, resource_id);
+    let Some(mut res) = st.resources.remove(&resource_id) else {
+        return Err(format!("unknown kumquat resource {resource_id}"));
+    };
+    res.attached_contexts.remove(&ctx_id);
+    if res.attached_contexts.is_empty() {
+        registry.remove_handle(resource_id);
+        if res._mapping.is_some() {
+            st.renderer.detach_backing(resource_id);
+        }
+        st.renderer.unref_resource(resource_id);
+    } else {
+        st.resources.insert(resource_id, res);
+    }
+    Ok(())
 }

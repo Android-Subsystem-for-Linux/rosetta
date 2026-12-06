@@ -18,7 +18,9 @@ use crate::bridge::{
     FrameResult, ROSETTA_COMPOSE_DEVICE, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer,
 };
 use crate::presenter::ahb_2d::Native2dStore;
-use crate::presenter::{FramePresenter, FrameResultFn, PresentOutcome, create_presenter};
+use crate::presenter::{
+    FramePresenter, FrameResultFn, PresentOutcome, PresenterTier, create_presenter,
+};
 use crate::viewport::{DisplayViewport, LayerGeometry, transform_layer};
 
 pub struct PendingScene {
@@ -265,7 +267,7 @@ fn vsync_thread_main(
         return;
     }
 
-    let presenter = match create_presenter(ahb_2d) {
+    let presenter = match create_presenter(Arc::clone(&ahb_2d)) {
         Ok(p) => p,
         Err(err) => {
             // SAFETY: Release the extra ref before exiting on init failure.
@@ -274,6 +276,7 @@ fn vsync_thread_main(
             return;
         }
     };
+    ahb_2d.set_allow_gpu_swizzle(presenter.tier() == PresenterTier::NativeEgl);
 
     if ready.send(Ok(LooperPtr(looper_nn))).is_err() {
         return;

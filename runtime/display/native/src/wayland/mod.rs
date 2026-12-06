@@ -19,6 +19,7 @@ pub mod presentation_ext;
 pub mod scene;
 pub mod seat;
 pub mod shell;
+pub mod shm_upload;
 pub mod state;
 pub mod surface;
 pub mod surface_ext;
@@ -29,6 +30,8 @@ pub mod xdg_shell;
 mod tests;
 #[cfg(test)]
 mod tests_m3;
+#[cfg(test)]
+mod tests_shm;
 
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;

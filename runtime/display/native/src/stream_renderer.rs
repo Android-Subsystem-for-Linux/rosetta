@@ -200,6 +200,10 @@ pub struct GfxstreamRenderer {
     drop_cookie: fn(*mut c_void),
 }
 
+// SAFETY: Every `GfxstreamRenderer` FFI call is serialized under `RendererState`'s mutex,
+// and `stream_renderer_teardown` runs only after all client threads have exited.
+unsafe impl Send for GfxstreamRenderer {}
+
 impl GfxstreamRenderer {
     pub fn init(
         fence_cookie: *mut c_void,

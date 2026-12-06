@@ -13,9 +13,9 @@ use crate::bridge::{
     ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90,
     ROSETTA_TRANSFORM_FLIP_V, ROSETTA_TRANSFORM_FLIP_V_ROT_90, ROSETTA_TRANSFORM_NONE,
     ROSETTA_TRANSFORM_ROT_90, ROSETTA_TRANSFORM_ROT_180, ROSETTA_TRANSFORM_ROT_270,
-    RosettaComposeLayer,
+    RosettaComposeLayer, ShmSource,
 };
-use crate::pixel::{DRM_FORMAT_ABGR8888, is_opaque_fourcc};
+use crate::pixel::{DRM_FORMAT_ABGR8888, PixelRect, is_opaque_fourcc};
 
 use super::seat::CursorMode;
 use super::shell::{layer_surface_rect, surface_origin, toplevel_origin};
@@ -413,16 +413,21 @@ fn ensure_default_cursor_cb(state: &mut CompositorState) -> Option<u32> {
         DRM_FORMAT_ABGR8888,
     )?;
     let pixels = render_arrow_cursor_rgba8();
+    let rect = PixelRect {
+        x: 0,
+        y: 0,
+        width: DEFAULT_CURSOR_SIZE as usize,
+        height: DEFAULT_CURSOR_SIZE as usize,
+    };
     if state
         .backend
-        .update_2d_buffer(
+        .upload_2d_buffer(
             cb,
-            0,
-            0,
-            DEFAULT_CURSOR_SIZE,
-            DEFAULT_CURSOR_SIZE,
-            DRM_FORMAT_ABGR8888,
-            &pixels,
+            rect,
+            ShmSource::Slice {
+                data: &pixels,
+                src_stride: (DEFAULT_CURSOR_SIZE as usize) * 4,
+            },
         )
         .is_err()
     {

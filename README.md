@@ -49,7 +49,7 @@ Worker 使用同一个 Android 应用 UID，共享应用权限。在决定运行
 |---|---|
 | 我的工作负载能否运行，有哪些已知限制？ | [内核能力](docs/runtime/kernel-capabilities.md) · [容器网络与端口发布](docs/runtime/network.md) · [ARM64 与 x64 验收结果](docs/results/acceptance.md) |
 | 普通程序和文件操作的实际成本如何？ | [程序性能](docs/results/shim.md) · [文件系统性能](docs/results/filesystem.md) |
-| Linux 窗口和图形接入进展如何？ | [winsys 的 X11、GLX 与 EGL 接入和验证范围](docs/graphics/winsys.md) |
+| Linux 窗口、图形与硬解进展如何？ | [图形与媒体架构](docs/graphics/architecture.md) · [Wayland](docs/graphics/wayland.md) · [渲染栈](docs/graphics/rendering.md) · [硬件视频解码](docs/graphics/video.md) · [真机性能](docs/results/winsys.md) |
 | 怎样排查故障或参与开发？ | [常见问题](docs/guide/troubleshooting.md) · [模块职责](docs/architecture/modules.md) · [测试方法](docs/testing/overview.md) · [完整文档](docs/README.md) |
 
 ## 许可证与协作

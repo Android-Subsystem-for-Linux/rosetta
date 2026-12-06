@@ -245,14 +245,17 @@ impl CompositorState {
         }
     }
 
-    pub fn release_or_defer_3d_buffer(&mut self, release: PendingRelease) {
-        let busy_on_display = release.cb_handle != 0
-            && (self.displayed_cbs.contains(&release.cb_handle)
+    pub fn is_cb_busy_on_display(&self, cb_handle: u32) -> bool {
+        cb_handle != 0
+            && (self.displayed_cbs.contains(&cb_handle)
                 || self
                     .in_flight
                     .iter()
-                    .any(|f| f.referenced_cbs.contains(&release.cb_handle)));
-        if busy_on_display {
+                    .any(|f| f.referenced_cbs.contains(&cb_handle)))
+    }
+
+    pub fn release_or_defer_3d_buffer(&mut self, release: PendingRelease) {
+        if self.is_cb_busy_on_display(release.cb_handle) {
             self.pending_frame_releases.push(release);
         } else {
             release.send();
@@ -491,7 +494,7 @@ impl CompositorState {
         }
         self.surfaces
             .values()
-            .any(|s| s.current.cb_2d.is_some_and(|c| c.cb_handle == cb))
+            .any(|s| s.current.cb_2d.is_some_and(|c| c.slots.contains(&cb)))
     }
 
     pub fn handle_client_disconnected(&mut self, client_id: ClientId) {

@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use log::info;
 
-use crate::bridge::{self, DisplayBackend, RosettaComposeLayer};
+use crate::bridge::{self, DisplayBackend, RosettaComposeLayer, ShmSource, ShmUploadError};
 use crate::gpu_registry::GpuRegistry;
 use crate::kumquat::KumquatServer;
+use crate::pixel::PixelRect;
 use crate::presenter::ahb_2d::{Native2dStore, is_native_2d_handle};
 use crate::presenter::formats::probe_dmabuf_formats;
 use crate::probe;
@@ -97,18 +98,13 @@ impl DisplayBackend for AndroidDisplayBackend {
         self.ahb_2d.create(width, height, drm_fourcc)
     }
 
-    fn update_2d_buffer(
+    fn upload_2d_buffer(
         &self,
         cb_handle: u32,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        drm_fourcc: u32,
-        pixels: &[u8],
-    ) -> Result<(), String> {
-        self.ahb_2d
-            .update(cb_handle, x, y, width, height, drm_fourcc, pixels)
+        rect: PixelRect,
+        source: ShmSource<'_>,
+    ) -> Result<(), ShmUploadError> {
+        self.ahb_2d.upload(cb_handle, rect, source)
     }
 
     fn open_color_buffer(&self, cb_handle: u32) -> bool {

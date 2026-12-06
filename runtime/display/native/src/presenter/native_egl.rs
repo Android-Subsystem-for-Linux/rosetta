@@ -265,13 +265,14 @@ impl NativeEglPresenter {
                 let force_opaque = i32::from(
                     layer.blend_mode == ROSETTA_BLEND_NONE || is_opaque_fourcc(layer.drm_fourcc),
                 );
+                let swizzle_rb = i32::from(self.ahb_2d.needs_rb_swizzle(layer.cb_handle));
                 // SAFETY: Binding layer external texture and uniforms on current context.
                 unsafe {
                     (self.api.gl_active_texture)(GL_TEXTURE0);
                     (self.api.gl_bind_texture)(GL_TEXTURE_EXTERNAL_OES, gl_tex);
                     (self.api.gl_uniform1i)(self.shader.u_mode, 0);
                     (self.api.gl_uniform1i)(self.shader.u_force_opaque, force_opaque);
-                    (self.api.gl_uniform1i)(self.shader.u_swizzle_rb, 0);
+                    (self.api.gl_uniform1i)(self.shader.u_swizzle_rb, swizzle_rb);
                 }
                 Some(layer_quad_uvs(u0, v0, u1, v1, layer.transform))
             }

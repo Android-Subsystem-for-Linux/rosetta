@@ -28,10 +28,11 @@ use wayland_protocols::wp::text_input::zv3::client::{
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use crate::bridge::{
-    DisplayBackend, FrameResult, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer,
+    DisplayBackend, FrameResult, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer, ShmSource,
+    ShmUploadError,
 };
 use crate::gpu_registry::GpuRegistry;
-use crate::pixel::{DRM_FORMAT_ABGR8888, DmabufFormatSet};
+use crate::pixel::{DRM_FORMAT_ABGR8888, DmabufFormatSet, PixelRect};
 use crate::syncobj_registry::SyncobjRegistry;
 
 use super::buffer::create_sealed_memfd;
@@ -42,6 +43,7 @@ pub(super) struct MockBackend {
     next_cb: AtomicU32,
     refs: Mutex<HashMap<u32, i32>>,
     pub(super) scenes: Mutex<Vec<(u64, Vec<RosettaComposeLayer>)>>,
+    pub(super) uploads: Mutex<Vec<(u32, PixelRect)>>,
     next_release_fences: Mutex<HashMap<u32, std::os::fd::OwnedFd>>,
     pub(super) auto_present: AtomicBool,
     on_frame: Arc<dyn Fn(FrameResult) + Send + Sync>,
@@ -53,6 +55,7 @@ impl MockBackend {
             next_cb: AtomicU32::new(100),
             refs: Mutex::new(HashMap::new()),
             scenes: Mutex::new(Vec::new()),
+            uploads: Mutex::new(Vec::new()),
             next_release_fences: Mutex::new(HashMap::new()),
             auto_present: AtomicBool::new(true),
             on_frame,
@@ -79,16 +82,32 @@ impl DisplayBackend for MockBackend {
         Some(cb)
     }
 
-    fn update_2d_buffer(
+    fn upload_2d_buffer(
         &self,
-        _cb: u32,
-        _x: i32,
-        _y: i32,
-        _w: i32,
-        _h: i32,
-        _fmt: u32,
-        _pixels: &[u8],
-    ) -> Result<(), String> {
+        cb: u32,
+        rect: PixelRect,
+        source: ShmSource<'_>,
+    ) -> Result<(), ShmUploadError> {
+        // Exercise Fd pread bounds validation in host tests just like Android Native2dStore.
+        if let ShmSource::Fd {
+            fd,
+            base_offset,
+            src_stride,
+        } = source
+        {
+            let first_off = base_offset + rect.y * src_stride;
+            let mut probe = vec![0u8; rect.height * src_stride];
+            let mut filled = 0usize;
+            while filled < probe.len() {
+                let n = rustix::io::pread(fd, &mut probe[filled..], (first_off + filled) as u64)
+                    .map_err(|_| ShmUploadError::InvalidSource("shm pread failed"))?;
+                if n == 0 {
+                    return Err(ShmUploadError::InvalidSource("shm fd truncated"));
+                }
+                filled += n;
+            }
+        }
+        self.uploads.lock().unwrap().push((cb, rect));
         Ok(())
     }
 

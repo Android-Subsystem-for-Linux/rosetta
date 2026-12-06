@@ -2,11 +2,11 @@
 //! `ColorBuffer` refcounting), and `wp_single_pixel_buffer_manager_v1`.
 
 use std::collections::HashMap;
+use std::os::fd::AsFd;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 
-use rustix::io::pread;
 use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
     backend::ClientId,
@@ -17,6 +17,7 @@ use wayland_server::{
     },
 };
 
+use crate::bridge::ShmSource;
 use crate::pixel::{PixelRect, wl_shm_format_to_drm};
 
 use super::state::CompositorState;
@@ -96,58 +97,45 @@ impl ShmPoolData {
         self.mapping = try_sealed_mmap(&self.fd, new_size);
     }
 
-    /// Reads the byte rows covering `rect` at `offset` with `stride` without risking `SIGBUS`.
-    /// Returns `(slice_starting_at_rect_y_row0, local_rect_y_zero)` by referencing either the
-    /// sealed mmap directly (zero copy) or `scratch` filled via `pread` for unsealed fds.
-    pub fn read_rect_rows<'a>(
-        &'a self,
+    /// Validates `rect` at `offset` with `stride` against the declared pool size and returns
+    /// either a zero-copy slice into the sealed mapping or the raw `BorrowedFd` for `pread`.
+    pub fn as_shm_source(
+        &self,
         offset: usize,
         stride: usize,
         rect: PixelRect,
-        scratch: &'a mut Vec<u8>,
-    ) -> Result<(&'a [u8], PixelRect), &'static str> {
-        let first_row_off = rect
+    ) -> Result<ShmSource<'_>, &'static str> {
+        let row_bytes = rect.width.checked_mul(4).ok_or("shm row overflow")?;
+        let x_bytes = rect.x.checked_mul(4).ok_or("shm x overflow")?;
+        if x_bytes
+            .checked_add(row_bytes)
+            .is_none_or(|end| end > stride)
+        {
+            return Err("shm sub-rect exceeds stride");
+        }
+        let end_off = rect
             .y
-            .checked_mul(stride)
-            .and_then(|v| offset.checked_add(v))
-            .ok_or("shm offset overflow")?;
-        let span_bytes = rect.height.checked_mul(stride).ok_or("shm span overflow")?;
-        let end_off = first_row_off
-            .checked_add(span_bytes)
+            .checked_add(rect.height)
+            .and_then(|last_row| last_row.checked_mul(stride))
+            .and_then(|span| offset.checked_add(span))
             .ok_or("shm end overflow")?;
         if end_off > self.size {
             return Err("shm read exceeds pool size");
         }
-
-        let local_rect = PixelRect {
-            x: rect.x,
-            y: 0,
-            width: rect.width,
-            height: rect.height,
-        };
-
         if let Some(map) = &self.mapping {
             let bytes = map.as_slice();
             if end_off <= bytes.len() {
-                return Ok((&bytes[first_row_off..end_off], local_rect));
+                return Ok(ShmSource::Slice {
+                    data: &bytes[offset..end_off],
+                    src_stride: stride,
+                });
             }
         }
-
-        scratch.resize(span_bytes, 0);
-        let mut filled = 0usize;
-        while filled < span_bytes {
-            let n = pread(
-                &self.fd,
-                &mut scratch[filled..],
-                (first_row_off + filled) as u64,
-            )
-            .map_err(|_| "shm pread failed")?;
-            if n == 0 {
-                return Err("shm fd truncated below declared pool size");
-            }
-            filled += n;
-        }
-        Ok((scratch.as_slice(), local_rect))
+        Ok(ShmSource::Fd {
+            fd: self.fd.as_fd(),
+            base_offset: offset,
+            src_stride: stride,
+        })
     }
 }
 
@@ -200,8 +188,6 @@ pub struct BufferStore {
     pub pools: HashMap<PoolId, ShmPoolData>,
     pub buffers: HashMap<BufferId, BufferData>,
     pub dmabuf_params: HashMap<DmabufParamsId, DmabufParamsData>,
-    pub read_scratch: Vec<u8>,
-    pub pack_scratch: Vec<u8>,
 }
 
 impl BufferStore {

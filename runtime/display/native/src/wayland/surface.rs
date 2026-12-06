@@ -21,6 +21,7 @@ use wayland_server::{
 };
 
 use crate::bridge::ADATASPACE_SRGB;
+use crate::pixel::PixelRect;
 use crate::syncobj_registry::TimelineSyncobj;
 
 use super::buffer::{BufferId, buffer_id};
@@ -69,12 +70,19 @@ pub enum SurfaceRole {
     DragIcon,
 }
 
+/// Double-buffered ping-pong staging `AHardwareBuffer` pair for a 2D `wl_shm` surface.
+/// Uploading into the non-displayed slot prevents tearing and `AHardwareBuffer_lock` contention
+/// with SurfaceFlinger/HWC scanout, while `back_pending_damage` keeps partial updates lossless.
 #[derive(Clone, Copy, Debug)]
 pub struct Persistent2dCb {
-    pub cb_handle: u32,
+    pub slots: [u32; 2],
+    pub front_idx: usize,
     pub width: i32,
     pub height: i32,
-    pub upload_fourcc: u32,
+    pub drm_fourcc: u32,
+    /// Union of damage applied to `slots[front_idx]` since `slots[1 - front_idx]` was last updated.
+    /// `None` means the back slot has not been initialized yet and requires a full-frame upload.
+    pub back_pending_damage: Option<PixelRect>,
 }
 
 #[derive(Debug)]
@@ -339,7 +347,9 @@ pub fn cleanup_surface(state: &mut CompositorState, sid: SurfaceId) {
         }
     }
     if let Some(cb2d) = surf.current.cb_2d {
-        state.defer_close_cb(cb2d.cb_handle);
+        for handle in cb2d.slots {
+            state.defer_close_cb(handle);
+        }
     }
     if let Some(rel) = surf.current.held_3d_release {
         rel.send();

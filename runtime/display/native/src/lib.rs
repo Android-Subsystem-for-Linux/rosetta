@@ -19,6 +19,8 @@ mod kumquat;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 mod kumquat_client;
 #[cfg(all(target_os = "android", feature = "android-display"))]
+mod kumquat_sync;
+#[cfg(all(target_os = "android", feature = "android-display"))]
 mod probe;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 mod session;

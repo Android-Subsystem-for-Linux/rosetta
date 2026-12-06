@@ -58,7 +58,7 @@ Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/An
 | `platforms` | containerd/platforms | fork | `v1.0.0-rc.5` | 镜像平台匹配 | [platforms 补丁](../engine/fork.md#platforms-补丁) |
 | `sys` | moby/sys | fork | `mount/v0.3.5` | mount 库（只替换 `moby/sys/mount`） | [sys 补丁](../engine/fork.md#sys-补丁) |
 | `arcane` | getarcaneapp/arcane | fork | `v3.1.1` | App 内置的容器管理界面 | [arcane 补丁](../engine/fork.md#arcane-补丁系列) |
-| `mobileglues` | MobileGL-Dev/MobileGlues | fork | `e341beb8` (`2.0.1`) | 客体图形栈的桌面 GL 前端 | [winsys](../graphics/winsys.md) |
+| `mobileglues` | MobileGL-Dev/MobileGlues | fork | `d789b40` (`2.0.1`) | 客体图形栈的桌面 GL 回退后端 | [渲染栈](../graphics/rendering.md) |
 | `box64` | ptitSeb/box64 | 原版 | `v0.4.4` | `guest/xta64` 的兼容层源码与原版对照 | — |
 | `gfxstream` | google/gfxstream | 原版 | `ea1439df` | 客体 GLES 客户端与 Android 16 KB 对齐宿主 GLES/Vulkan 渲染库 | 仓外补丁 `bazel/overlays/gfxstream_android_native_window.patch`、`bazel/overlays/gfxstream_android_vulkan.patch`（不改只读子模块） |
 

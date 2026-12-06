@@ -6,9 +6,11 @@ use std::collections::HashMap;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 use std::ffi::{CStr, c_char, c_void};
 #[cfg(unix)]
-use std::os::fd::OwnedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 #[cfg(all(target_os = "android", feature = "android-display"))]
 use std::ptr::NonNull;
+
+use crate::pixel::PixelRect;
 
 pub const ROSETTA_COMPOSE_DEVICE: u32 = 2;
 pub const ROSETTA_COMPOSE_SOLID_COLOR: u32 = 3;
@@ -92,22 +94,38 @@ pub enum FrameResult {
     },
 }
 
+/// Direct 2D `wl_shm` upload source streamed straight into a locked `AHardwareBuffer` without
+/// intermediate full-frame staging buffers.
+pub enum ShmSource<'a> {
+    /// Read-only slice starting at byte offset 0 of the logical buffer (`pool_offset` applied).
+    Slice { data: &'a [u8], src_stride: usize },
+    /// Unsealed `wl_shm` file descriptor read safely via `pread` to prevent `SIGBUS`.
+    #[cfg(unix)]
+    Fd {
+        fd: BorrowedFd<'a>,
+        base_offset: usize,
+        src_stride: usize,
+    },
+}
+
+/// Distinguishes client protocol violations (`wl_shm::Error::InvalidFd`) from host backend failures.
+#[derive(Debug)]
+pub enum ShmUploadError {
+    InvalidSource(&'static str),
+    Backend(String),
+}
+
 /// Host graphics backend abstraction consumed by `WaylandServer`.
 /// Implemented by native `AHardwareBuffer` 2D store + headless `libgfxstream_backend.so` +
 /// `VsyncPresenter` on Android and by a mock in host tests.
 pub trait DisplayBackend: Send + Sync + 'static {
     fn create_2d_buffer(&self, width: i32, height: i32, drm_fourcc: u32) -> Option<u32>;
-    #[allow(clippy::too_many_arguments)]
-    fn update_2d_buffer(
+    fn upload_2d_buffer(
         &self,
         cb_handle: u32,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        drm_fourcc: u32,
-        pixels: &[u8],
-    ) -> Result<(), String>;
+        rect: PixelRect,
+        source: ShmSource<'_>,
+    ) -> Result<(), ShmUploadError>;
     fn open_color_buffer(&self, cb_handle: u32) -> bool;
     fn close_color_buffer(&self, cb_handle: u32);
     fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>);

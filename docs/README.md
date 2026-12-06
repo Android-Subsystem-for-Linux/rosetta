@@ -69,7 +69,7 @@ flowchart TB
 | 主题 | 文档 |
 |---|---|
 | App | [启动页与素材](design/splash-screen.md) |
-| Linux 窗口与桌面 | [纯 Wayland 图形与桌面接入](graphics/winsys.md) |
+| Linux 图形与媒体 | [总体架构](graphics/architecture.md) · [Wayland 协议与桌面](graphics/wayland.md) · [渲染栈（Vulkan / Zink / MobileGlues / EGL）](graphics/rendering.md) · [硬件视频解码（V4L2 / VA-API）](graphics/video.md) |
 
 ## 开发
 

@@ -60,7 +60,12 @@ class DisplayHostSmokeTest {
             override fun onIdleInhibit(inhibited: Boolean) = Unit
         }
 
-        val session = NativeDisplaySession.open(sockDir.absolutePath, callbacks)
+        val session = NativeDisplaySession.open(
+            sockDir.absolutePath,
+            callbacks,
+            emptyList(),
+            VideoDecoderHost(),
+        )
         val texture = SurfaceTexture(0)
         try {
             assertTrue("WaylandServer onReady", readyLatch.await(5, TimeUnit.SECONDS))
