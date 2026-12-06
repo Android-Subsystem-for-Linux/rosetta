@@ -1,21 +1,22 @@
-//! Async FIFO `acquire_fence` scheduling, SIGBUS-safe 2D `wl_shm` uploads, and 3D `dmabuf`
-//! deferred buffer release tracking for `wl_surface.commit`.
+//! Async FIFO `wp_linux_drm_syncobj_v1` acquire-point scheduling, SIGBUS-safe 2D `wl_shm`
+//! uploads, and 3D `dmabuf` deferred buffer release tracking for `wl_surface.commit`.
 
 use std::os::fd::OwnedFd;
+use std::sync::Arc;
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction};
 use log::warn;
-use wayland_protocols::wp::linux_explicit_synchronization::zv1::server::zwp_linux_buffer_release_v1::ZwpLinuxBufferReleaseV1;
 use wayland_server::{Resource, protocol::wl_shm};
 
 use crate::pixel::{PixelRect, is_opaque_fourcc, pack_rect_32bpp, upload_fourcc};
 
 use super::buffer::{BufferId, BufferKind, PoolId};
-use super::state::CompositorState;
+use super::state::{CompositorState, SyncWakeMsg};
 use super::surface::{
     IRect, PendingRelease, Persistent2dCb, QueuedCommit, SubsurfaceId, SurfaceContent, SurfaceId,
 };
+use super::syncobj::{SyncPoint, validate_commit_sync};
 
 pub fn on_acquire_fence_ready(state: &mut CompositorState, sid: SurfaceId, seq: u64) {
     if let Some(surf) = state.surfaces.get_mut(&sid)
@@ -27,7 +28,31 @@ pub fn on_acquire_fence_ready(state: &mut CompositorState, sid: SurfaceId, seq: 
     drain_ready_commits(state, sid);
 }
 
+pub fn on_sync_point_materialized(state: &mut CompositorState, msg: SyncWakeMsg) {
+    let acquire = {
+        let Some(surf) = state.surfaces.get_mut(&msg.sid) else {
+            return;
+        };
+        let Some(front) = surf.commit_queue.front_mut() else {
+            return;
+        };
+        if front.seq != msg.seq {
+            return;
+        }
+        front.pending_waiter = None;
+        front.acquire_point.clone()
+    };
+    match msg.fence_fd {
+        None => on_acquire_fence_ready(state, msg.sid, msg.seq),
+        Some(fd) => arm_acquire_fence(state, msg.sid, msg.seq, fd, acquire),
+    }
+}
+
 pub fn enqueue_commit(state: &mut CompositorState, sid: SurfaceId) {
+    if let Err((sync_obj, code, msg)) = validate_commit_sync(state, sid) {
+        sync_obj.post_error(code, msg);
+        return;
+    }
     let seq = state.alloc_id();
     let Some(surf) = state.surfaces.get_mut(&sid) else {
         return;
@@ -36,7 +61,7 @@ pub fn enqueue_commit(state: &mut CompositorState, sid: SurfaceId) {
     // Preserve persistent buffer_scale and buffer_transform across commits.
     surf.pending.buffer_scale = pending.buffer_scale;
     surf.pending.buffer_transform = pending.buffer_transform;
-    let has_fence = pending.acquire_fence.is_some();
+    let has_acquire = pending.acquire_point.is_some();
     surf.commit_queue.push_back(QueuedCommit {
         seq,
         buffer: pending.buffer,
@@ -48,12 +73,13 @@ pub fn enqueue_commit(state: &mut CompositorState, sid: SurfaceId) {
         input_region: pending.input_region,
         frame_callbacks: pending.frame_callbacks,
         presentation_feedbacks: pending.presentation_feedbacks,
-        buffer_release: pending.buffer_release,
+        acquire_point: pending.acquire_point,
+        release_point: pending.release_point,
         viewport_src: pending.viewport_src,
         viewport_dst: pending.viewport_dst,
-        acquire_fence: pending.acquire_fence,
+        pending_waiter: None,
         fence_armed: false,
-        fence_ready: !has_fence,
+        fence_ready: !has_acquire,
     });
     drain_ready_commits(state, sid);
 }
@@ -61,6 +87,7 @@ pub fn enqueue_commit(state: &mut CompositorState, sid: SurfaceId) {
 fn drain_ready_commits(state: &mut CompositorState, sid: SurfaceId) {
     loop {
         let next = {
+            let sync_wake_tx = state.sync_wake_tx.clone();
             let Some(surf) = state.surfaces.get_mut(&sid) else {
                 return;
             };
@@ -68,14 +95,35 @@ fn drain_ready_commits(state: &mut CompositorState, sid: SurfaceId) {
                 return;
             };
             if !front.fence_ready {
-                if !front.fence_armed
-                    && let Some(fd) = front.acquire_fence.take()
-                {
+                if !front.fence_armed {
                     front.fence_armed = true;
                     let commit_seq = front.seq;
-                    arm_acquire_fence(state, sid, commit_seq, fd);
+                    if let Some(acq) = front.acquire_point.clone() {
+                        match acq.timeline.take_or_subscribe_point(acq.point, move |fd| {
+                            let _ = sync_wake_tx.send(SyncWakeMsg {
+                                sid,
+                                seq: commit_seq,
+                                fence_fd: fd,
+                            });
+                        }) {
+                            Ok(None) => {
+                                front.fence_ready = true;
+                            }
+                            Ok(Some(fd)) => {
+                                arm_acquire_fence(state, sid, commit_seq, fd, Some(acq));
+                                return;
+                            }
+                            Err(waiter_id) => {
+                                front.pending_waiter = Some((Arc::clone(&acq.timeline), waiter_id));
+                                return;
+                            }
+                        }
+                    } else {
+                        front.fence_ready = true;
+                    }
+                } else {
+                    return;
                 }
-                return;
             }
             surf.commit_queue.pop_front()
         };
@@ -85,7 +133,13 @@ fn drain_ready_commits(state: &mut CompositorState, sid: SurfaceId) {
     }
 }
 
-fn arm_acquire_fence(state: &mut CompositorState, sid: SurfaceId, commit_seq: u64, fd: OwnedFd) {
+fn arm_acquire_fence(
+    state: &mut CompositorState,
+    sid: SurfaceId,
+    commit_seq: u64,
+    fd: OwnedFd,
+    acquire: Option<SyncPoint>,
+) {
     let source = Generic::new(fd, Interest::READ, Mode::OneShot);
     let res = state
         .loop_handle
@@ -93,12 +147,15 @@ fn arm_acquire_fence(state: &mut CompositorState, sid: SurfaceId, commit_seq: u6
             // CRITICAL: NEVER `read()` the fence fd — guest `hostFence` shares this eventfd
             // and checks its counter in `isSignaled()`. Simply dropping the `OwnedFd` via
             // `PostAction::Remove` releases our dup cleanly.
+            if let Some(acq) = &acquire {
+                acq.timeline.mark_point_signaled(acq.point);
+            }
             on_acquire_fence_ready(comp_state, sid, commit_seq);
             Ok(PostAction::Remove)
         });
     if let Err(err) = res {
         warn!(
-            "failed to arm acquire_fence on calloop (sid={}): {err}",
+            "failed to arm syncobj acquire fence on calloop (sid={}): {err}",
             sid.0
         );
         on_acquire_fence_ready(state, sid, commit_seq);
@@ -149,20 +206,18 @@ fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommi
 
     if let Some(maybe_bid) = commit.buffer {
         match maybe_bid {
-            None => apply_null_buffer(state, sid, commit.buffer_release),
+            None => apply_null_buffer(state, sid, commit.release_point),
             Some(bid) => apply_attached_buffer(
                 state,
                 sid,
                 bid,
                 &commit.damage_surface,
                 &commit.damage_buffer,
-                commit.buffer_release,
+                commit.release_point,
             ),
         }
-    } else if let Some(rel) = commit.buffer_release
-        && rel.is_alive()
-    {
-        rel.immediate_release();
+    } else if let Some(rp) = commit.release_point {
+        rp.signal_immediate();
     }
 
     super::shell::on_surface_committed(state, sid);
@@ -172,12 +227,10 @@ fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommi
 fn apply_null_buffer(
     state: &mut CompositorState,
     sid: SurfaceId,
-    explicit_release: Option<ZwpLinuxBufferReleaseV1>,
+    release_point: Option<SyncPoint>,
 ) {
-    if let Some(rel) = explicit_release
-        && rel.is_alive()
-    {
-        rel.immediate_release();
+    if let Some(rp) = release_point {
+        rp.signal_immediate();
     }
     let old_release = state.surfaces.get_mut(&sid).and_then(|s| {
         s.current.content = SurfaceContent::None;
@@ -195,7 +248,7 @@ fn apply_attached_buffer(
     bid: BufferId,
     damage_surface: &[IRect],
     damage_buffer: &[IRect],
-    explicit_release: Option<ZwpLinuxBufferReleaseV1>,
+    release_point: Option<SyncPoint>,
 ) {
     let Some((wl_buf, kind)) = state
         .buffers
@@ -203,10 +256,8 @@ fn apply_attached_buffer(
         .get(&bid)
         .map(|b| (b.resource.clone(), b.kind.clone()))
     else {
-        if let Some(rel) = explicit_release
-            && rel.is_alive()
-        {
-            rel.immediate_release();
+        if let Some(rp) = release_point {
+            rp.signal_immediate();
         }
         return;
     };
@@ -236,7 +287,7 @@ fn apply_attached_buffer(
             PendingRelease {
                 cb_handle: 0,
                 buffer: wl_buf,
-                explicit_release,
+                release_point,
             }
             .send();
         }
@@ -258,7 +309,7 @@ fn apply_attached_buffer(
                 s.current.held_3d_release.replace(PendingRelease {
                     cb_handle,
                     buffer: wl_buf,
-                    explicit_release,
+                    release_point,
                 })
             });
             if let Some(prev) = replaced {
@@ -276,7 +327,7 @@ fn apply_attached_buffer(
             PendingRelease {
                 cb_handle: 0,
                 buffer: wl_buf,
-                explicit_release,
+                release_point,
             }
             .send();
         }

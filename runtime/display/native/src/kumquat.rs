@@ -17,6 +17,7 @@ use crate::gpu_registry::GpuRegistry;
 use crate::kumquat_client::ClientConnection;
 use crate::probe::VulkanDeviceInfo;
 use crate::stream_renderer::{GfxstreamRenderer, StreamFence};
+use crate::syncobj_registry::SyncobjRegistry;
 
 const CONN_ID_SHUTDOWN: u64 = 0;
 const CONN_ID_LISTENER: u64 = 1;
@@ -36,6 +37,7 @@ struct FenceTable {
 pub(crate) struct GpuState {
     pub(crate) renderer: GfxstreamRenderer,
     pub(crate) registry: Arc<GpuRegistry>,
+    pub(crate) syncobjs: Arc<SyncobjRegistry>,
     fences: Arc<FenceTable>,
     next_id: u32,
     pub(crate) resources: BTreeMap<u32, TrackedResource>,
@@ -52,6 +54,7 @@ impl KumquatServer {
     pub fn start(
         socket_path: PathBuf,
         registry: Arc<GpuRegistry>,
+        syncobjs: Arc<SyncobjRegistry>,
         vulkan: Option<VulkanDeviceInfo>,
     ) -> Result<Self, String> {
         let shutdown_event =
@@ -66,7 +69,13 @@ impl KumquatServer {
         let thread = thread::Builder::new()
             .name("rosetta-kumquat".into())
             .spawn(move || {
-                match init_kumquat(&thread_path, loop_shutdown, registry, vulkan.as_ref()) {
+                match init_kumquat(
+                    &thread_path,
+                    loop_shutdown,
+                    registry,
+                    syncobjs,
+                    vulkan.as_ref(),
+                ) {
                     Ok((mut runner, info)) => {
                         let _ = ready_tx.send(Ok(info));
                         runner.serve();
@@ -122,6 +131,7 @@ fn init_kumquat(
     socket_path: &PathBuf,
     shutdown_event: Event,
     registry: Arc<GpuRegistry>,
+    syncobjs: Arc<SyncobjRegistry>,
     vulkan: Option<&VulkanDeviceInfo>,
 ) -> Result<(KumquatRunner, GpuDeviceInfo), String> {
     // Select the hardware EGL/GLES driver inside libgfxstream_backend.so (upstream defaults
@@ -141,7 +151,7 @@ fn init_kumquat(
     }
 
     let _ = std::fs::remove_file(socket_path);
-    let gpu = GpuState::new(registry, vulkan.is_some())?;
+    let gpu = GpuState::new(registry, syncobjs, vulkan.is_some())?;
     let info = bridge::device_info().unwrap_or(GpuDeviceInfo {
         vendor: String::new(),
         renderer: String::new(),
@@ -221,7 +231,11 @@ impl KumquatRunner {
         if let Entry::Occupied(mut entry) = self.clients.entry(conn_id) {
             if readable {
                 match entry.get_mut().process_messages(&mut self.gpu) {
-                    Ok(eof) => disconnect = eof || hung_up,
+                    // On SOCK_SEQPACKET, a peer that sends trailing SYNC_DESTROY /
+                    // CTX_DESTROY packets and immediately closes triggers EPOLLIN |
+                    // EPOLLHUP. Keep draining via level-triggered epoll until recvmsg
+                    // returns 0 (EOF) so queued teardown messages are never dropped.
+                    Ok(eof) => disconnect = eof,
                     Err(err) => {
                         warn!("kumquat client {conn_id} protocol error: {err}");
                         disconnect = true;
@@ -273,7 +287,11 @@ fn drop_fence_cookie(ptr: *mut c_void) {
 }
 
 impl GpuState {
-    fn new(registry: Arc<GpuRegistry>, enable_vulkan: bool) -> Result<Self, String> {
+    fn new(
+        registry: Arc<GpuRegistry>,
+        syncobjs: Arc<SyncobjRegistry>,
+        enable_vulkan: bool,
+    ) -> Result<Self, String> {
         let fences = Arc::new(FenceTable {
             pending: Mutex::new(BTreeMap::new()),
         });
@@ -283,6 +301,7 @@ impl GpuState {
         Ok(Self {
             renderer,
             registry,
+            syncobjs,
             fences,
             next_id: KUMQUAT_ID_BASE,
             resources: BTreeMap::new(),

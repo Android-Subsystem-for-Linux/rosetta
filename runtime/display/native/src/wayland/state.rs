@@ -2,15 +2,17 @@
 //! async `FrameResult` handling, and refcount-safe `ColorBuffer` deferred closing.
 
 use std::collections::{HashMap, HashSet};
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::Instant;
 
 use calloop::LoopHandle;
+use calloop::channel::Sender as CalloopSender;
 use wayland_protocols::ext::data_control::v1::server::ext_data_control_manager_v1::ExtDataControlManagerV1;
 use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
-use wayland_protocols::wp::linux_explicit_synchronization::zv1::server::zwp_linux_explicit_synchronization_v1::ZwpLinuxExplicitSynchronizationV1;
+use wayland_protocols::wp::linux_drm_syncobj::v1::server::wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1;
 use wayland_protocols::wp::pointer_constraints::zv1::server::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1;
 use wayland_protocols::wp::presentation_time::server::wp_presentation::WpPresentation;
 use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
@@ -33,6 +35,7 @@ use wayland_server::{DisplayHandle, Resource};
 
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::gpu_registry::GpuRegistry;
+use crate::syncobj_registry::{SyncobjRegistry, TimelineSyncobj};
 
 use super::WaylandEvents;
 use super::buffer::BufferStore;
@@ -44,8 +47,14 @@ use super::seat::SeatState;
 use super::shell::{self, ShellState};
 use super::surface::{
     FractionalScaleId, PendingRelease, RegionData, RegionId, SubsurfaceId, SubsurfaceState,
-    SurfaceId, SurfaceState, SyncSurfaceId, ViewportId, cleanup_surface,
+    SurfaceId, SurfaceState, SyncSurfaceId, SyncTimelineId, ViewportId, cleanup_surface,
 };
+
+pub struct SyncWakeMsg {
+    pub sid: SurfaceId,
+    pub seq: u64,
+    pub fence_fd: Option<OwnedFd>,
+}
 
 struct InFlightFrame {
     seq: u64,
@@ -60,6 +69,8 @@ pub struct CompositorState {
     pub loop_handle: LoopHandle<'static, CompositorState>,
     pub backend: Arc<dyn DisplayBackend>,
     pub gpu_registry: Arc<GpuRegistry>,
+    pub syncobj_registry: Arc<SyncobjRegistry>,
+    pub sync_wake_tx: CalloopSender<SyncWakeMsg>,
     pub events: Arc<dyn WaylandEvents>,
     pub output: OutputState,
     pub buffers: BufferStore,
@@ -69,6 +80,7 @@ pub struct CompositorState {
     pub viewports: HashMap<ViewportId, SurfaceId>,
     pub fractional_scales: HashMap<FractionalScaleId, SurfaceId>,
     pub sync_surfaces: HashMap<SyncSurfaceId, SurfaceId>,
+    pub sync_timelines: HashMap<SyncTimelineId, Arc<TimelineSyncobj>>,
     pub shell: ShellState,
     pub seat: SeatState,
     pub ime: ImeState,
@@ -89,11 +101,14 @@ pub struct CompositorState {
 }
 
 impl CompositorState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         dh: DisplayHandle,
         loop_handle: LoopHandle<'static, CompositorState>,
         backend: Arc<dyn DisplayBackend>,
         gpu_registry: Arc<GpuRegistry>,
+        syncobj_registry: Arc<SyncobjRegistry>,
+        sync_wake_tx: CalloopSender<SyncWakeMsg>,
         events: Arc<dyn WaylandEvents>,
         initial_config: DisplayConfig,
     ) -> Result<Self, String> {
@@ -103,6 +118,8 @@ impl CompositorState {
             loop_handle,
             backend,
             gpu_registry,
+            syncobj_registry,
+            sync_wake_tx,
             events,
             output: OutputState::new(initial_config),
             buffers: BufferStore::default(),
@@ -112,6 +129,7 @@ impl CompositorState {
             viewports: HashMap::new(),
             fractional_scales: HashMap::new(),
             sync_surfaces: HashMap::new(),
+            sync_timelines: HashMap::new(),
             shell: ShellState::default(),
             seat,
             ime: ImeState::default(),
@@ -146,7 +164,7 @@ impl CompositorState {
         dh.create_global::<Self, WpPresentation, _>(1, ());
         dh.create_global::<Self, WpSinglePixelBufferManagerV1, _>(1, ());
         dh.create_global::<Self, ZwpLinuxDmabufV1, _>(4, ());
-        dh.create_global::<Self, ZwpLinuxExplicitSynchronizationV1, _>(2, ());
+        dh.create_global::<Self, WpLinuxDrmSyncobjManagerV1, _>(1, ());
         dh.create_global::<Self, XdgWmBase, _>(6, ());
         dh.create_global::<Self, ZwlrLayerShellV1, _>(4, ());
         dh.create_global::<Self, ZxdgDecorationManagerV1, _>(1, ());

@@ -1,5 +1,5 @@
 //! Dynamic `libwayland-client.so.0` loader and frozen wire protocol descriptors for
-//! `zwp_linux_dmabuf_v1` and `zwp_linux_explicit_synchronization_v1`.
+//! `zwp_linux_dmabuf_v1` and `wp_linux_drm_syncobj_v1`.
 use libloading::Library;
 use std::{
     error::Error,
@@ -78,18 +78,20 @@ pub(super) struct WaylandClient {
     pub wl_callback_interface: *const WlInterface,
     pub dmabuf_interface: Box<WlInterface>,
     pub params_interface: Box<WlInterface>,
-    pub explicit_sync_interface: Box<WlInterface>,
-    pub surface_sync_interface: Box<WlInterface>,
+    pub syncobj_manager_interface: Box<WlInterface>,
+    pub syncobj_surface_interface: Box<WlInterface>,
+    pub syncobj_timeline_interface: Box<WlInterface>,
     _dmabuf_methods: Box<[WlMessage; 2]>,
     _dmabuf_events: Box<[WlMessage; 2]>,
     _dmabuf_types: Box<[*const WlInterface; 4]>,
     _params_methods: Box<[WlMessage; 4]>,
     _params_events: Box<[WlMessage; 2]>,
     _params_types: Box<[*const WlInterface; 12]>,
-    _explicit_sync_methods: Box<[WlMessage; 2]>,
-    _explicit_sync_types: Box<[*const WlInterface; 2]>,
-    _surface_sync_methods: Box<[WlMessage; 3]>,
-    _surface_sync_types: Box<[*const WlInterface; 1]>,
+    _syncobj_timeline_methods: Box<[WlMessage; 1]>,
+    _syncobj_surface_methods: Box<[WlMessage; 3]>,
+    _syncobj_surface_types: Box<[*const WlInterface; 3]>,
+    _syncobj_manager_methods: Box<[WlMessage; 3]>,
+    _syncobj_manager_types: Box<[*const WlInterface; 4]>,
     pub display_create_queue: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub event_queue_destroy: unsafe extern "C" fn(*mut c_void),
     pub display_roundtrip_queue: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
@@ -255,54 +257,81 @@ impl WaylandClient {
             events: dmabuf_events.as_ptr(),
         });
 
-        let surface_sync_types = Box::new([ptr::null()]);
-        let surface_sync_methods = Box::new([
-            WlMessage {
-                name: c"destroy".as_ptr(),
-                signature: c"".as_ptr(),
-                types: ptr::null(),
-            },
-            WlMessage {
-                name: c"set_acquire_fence".as_ptr(),
-                signature: c"h".as_ptr(),
-                types: surface_sync_types.as_ptr(),
-            },
-            WlMessage {
-                name: c"get_release".as_ptr(),
-                signature: c"n".as_ptr(),
-                types: surface_sync_types.as_ptr(),
-            },
-        ]);
-        let surface_sync_interface = Box::new(WlInterface {
-            name: c"zwp_linux_surface_synchronization_v1".as_ptr(),
-            version: 2,
-            method_count: 3,
-            methods: surface_sync_methods.as_ptr(),
+        let syncobj_timeline_methods = Box::new([WlMessage {
+            name: c"destroy".as_ptr(),
+            signature: c"".as_ptr(),
+            types: ptr::null(),
+        }]);
+        let syncobj_timeline_interface = Box::new(WlInterface {
+            name: c"wp_linux_drm_syncobj_timeline_v1".as_ptr(),
+            version: 1,
+            method_count: 1,
+            methods: syncobj_timeline_methods.as_ptr(),
             event_count: 0,
             events: ptr::null(),
         });
 
-        let explicit_sync_types = Box::new([
-            &*surface_sync_interface as *const WlInterface,
-            wl_surface_interface,
+        let syncobj_surface_types = Box::new([
+            &*syncobj_timeline_interface as *const WlInterface,
+            ptr::null(),
+            ptr::null(),
         ]);
-        let explicit_sync_methods = Box::new([
+        let syncobj_surface_methods = Box::new([
             WlMessage {
                 name: c"destroy".as_ptr(),
                 signature: c"".as_ptr(),
                 types: ptr::null(),
             },
             WlMessage {
-                name: c"get_synchronization".as_ptr(),
-                signature: c"no".as_ptr(),
-                types: explicit_sync_types.as_ptr(),
+                name: c"set_acquire_point".as_ptr(),
+                signature: c"ouu".as_ptr(),
+                types: syncobj_surface_types.as_ptr(),
+            },
+            WlMessage {
+                name: c"set_release_point".as_ptr(),
+                signature: c"ouu".as_ptr(),
+                types: syncobj_surface_types.as_ptr(),
             },
         ]);
-        let explicit_sync_interface = Box::new(WlInterface {
-            name: c"zwp_linux_explicit_synchronization_v1".as_ptr(),
-            version: 2,
-            method_count: 2,
-            methods: explicit_sync_methods.as_ptr(),
+        let syncobj_surface_interface = Box::new(WlInterface {
+            name: c"wp_linux_drm_syncobj_surface_v1".as_ptr(),
+            version: 1,
+            method_count: 3,
+            methods: syncobj_surface_methods.as_ptr(),
+            event_count: 0,
+            events: ptr::null(),
+        });
+
+        let syncobj_manager_types = Box::new([
+            &*syncobj_surface_interface as *const WlInterface,
+            wl_surface_interface,
+            &*syncobj_timeline_interface as *const WlInterface,
+            ptr::null(),
+        ]);
+        // SAFETY: offset 2 lies within syncobj_manager_types[0..4] pinned inside Self.
+        let import_timeline_types = unsafe { syncobj_manager_types.as_ptr().add(2) };
+        let syncobj_manager_methods = Box::new([
+            WlMessage {
+                name: c"destroy".as_ptr(),
+                signature: c"".as_ptr(),
+                types: ptr::null(),
+            },
+            WlMessage {
+                name: c"get_surface".as_ptr(),
+                signature: c"no".as_ptr(),
+                types: syncobj_manager_types.as_ptr(),
+            },
+            WlMessage {
+                name: c"import_timeline".as_ptr(),
+                signature: c"nh".as_ptr(),
+                types: import_timeline_types,
+            },
+        ]);
+        let syncobj_manager_interface = Box::new(WlInterface {
+            name: c"wp_linux_drm_syncobj_manager_v1".as_ptr(),
+            version: 1,
+            method_count: 3,
+            methods: syncobj_manager_methods.as_ptr(),
             event_count: 0,
             events: ptr::null(),
         });
@@ -313,18 +342,20 @@ impl WaylandClient {
             wl_callback_interface,
             dmabuf_interface,
             params_interface,
-            explicit_sync_interface,
-            surface_sync_interface,
+            syncobj_manager_interface,
+            syncobj_surface_interface,
+            syncobj_timeline_interface,
             _dmabuf_methods: dmabuf_methods,
             _dmabuf_events: dmabuf_events,
             _dmabuf_types: dmabuf_types,
             _params_methods: params_methods,
             _params_events: params_events,
             _params_types: params_types,
-            _explicit_sync_methods: explicit_sync_methods,
-            _explicit_sync_types: explicit_sync_types,
-            _surface_sync_methods: surface_sync_methods,
-            _surface_sync_types: surface_sync_types,
+            _syncobj_timeline_methods: syncobj_timeline_methods,
+            _syncobj_surface_methods: syncobj_surface_methods,
+            _syncobj_surface_types: syncobj_surface_types,
+            _syncobj_manager_methods: syncobj_manager_methods,
+            _syncobj_manager_types: syncobj_manager_types,
             display_create_queue: sym!(b"wl_display_create_queue\0", _),
             event_queue_destroy: sym!(b"wl_event_queue_destroy\0", _),
             display_roundtrip_queue: sym!(b"wl_display_roundtrip_queue\0", _),

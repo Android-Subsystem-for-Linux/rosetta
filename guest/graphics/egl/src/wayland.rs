@@ -1,7 +1,9 @@
 //! Wayland zero-copy presentation via standard `zwp_linux_dmabuf_v1` and
-//! `zwp_linux_explicit_synchronization_v1` (with `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` fallback).
+//! `wp_linux_drm_syncobj_v1` (with standard `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` fallback when an
+//! external compositor does not advertise `wp_linux_drm_syncobj_manager_v1`).
 use super::{
     native::Buffer,
+    syncobj::{SlotSync, SurfaceSync, timeline_wait},
     wayland_client::{
         DMA_BUF_IOCTL_IMPORT_SYNC_FILE, DMA_BUF_SYNC_WRITE, DmaBufImportSyncFile, Listener,
         WL_EGL_WINDOW_VERSION, WaylandClient, WlArgument, WlEglWindow,
@@ -25,8 +27,7 @@ struct RegistryBind {
     client: &'static WaylandClient,
     dmabuf: *mut c_void,
     dmabuf_version: u32,
-    explicit_sync: *mut c_void,
-    explicit_sync_version: u32,
+    syncobj_manager: *mut c_void,
 }
 
 unsafe extern "C" fn registry_global(
@@ -62,28 +63,26 @@ unsafe extern "C" fn registry_global(
             )
         };
         state.dmabuf_version = bind_version;
-    } else if iface == c"zwp_linux_explicit_synchronization_v1"
+    } else if iface == c"wp_linux_drm_syncobj_manager_v1"
         && version >= 1
-        && state.explicit_sync.is_null()
+        && state.syncobj_manager.is_null()
     {
-        let bind_version = version.min(2);
         let mut args = [
             WlArgument { u: name },
             WlArgument { s: interface },
-            WlArgument { u: bind_version },
+            WlArgument { u: 1 },
             WlArgument { o: ptr::null_mut() },
         ];
         // SAFETY: wl_registry::bind is opcode 0 with signature "usun".
-        state.explicit_sync = unsafe {
+        state.syncobj_manager = unsafe {
             (state.client.proxy_marshal_array_constructor_versioned)(
                 registry,
                 0,
                 args.as_mut_ptr(),
-                &*state.client.explicit_sync_interface,
-                bind_version,
+                &*state.client.syncobj_manager_interface,
+                1,
             )
         };
-        state.explicit_sync_version = bind_version;
     }
 }
 
@@ -135,6 +134,7 @@ pub(super) struct Slot {
     pub size: (u16, u16),
     wl_buffer: *mut c_void,
     busy: Arc<AtomicBool>,
+    sync: Option<SlotSync>,
 }
 
 pub(super) struct Display {
@@ -147,8 +147,8 @@ pub(super) struct Display {
     registry: *mut c_void,
     dmabuf: *mut c_void,
     dmabuf_version: u32,
-    explicit_sync: *mut c_void,
-    surface_sync: *mut c_void,
+    syncobj_manager: *mut c_void,
+    surface_sync: Option<SurfaceSync>,
     egl_window: *mut WlEglWindow,
     interval: i32,
     frame_cb: Arc<AtomicPtr<c_void>>,
@@ -184,8 +184,8 @@ impl Display {
             registry: ptr::null_mut(),
             dmabuf: ptr::null_mut(),
             dmabuf_version: 0,
-            explicit_sync: ptr::null_mut(),
-            surface_sync: ptr::null_mut(),
+            syncobj_manager: ptr::null_mut(),
+            surface_sync: None,
             egl_window,
             interval: 1,
             frame_cb: Arc::new(AtomicPtr::new(ptr::null_mut())),
@@ -223,8 +223,7 @@ impl Display {
             client: self.client,
             dmabuf: ptr::null_mut(),
             dmabuf_version: 0,
-            explicit_sync: ptr::null_mut(),
-            explicit_sync_version: 0,
+            syncobj_manager: ptr::null_mut(),
         };
         // SAFETY: registry belongs to our private queue; roundtrip_queue runs synchronously.
         let roundtrip = unsafe {
@@ -237,28 +236,12 @@ impl Display {
         };
         self.dmabuf = bind.dmabuf;
         self.dmabuf_version = bind.dmabuf_version;
-        self.explicit_sync = bind.explicit_sync;
+        self.syncobj_manager = bind.syncobj_manager;
         if roundtrip < 0 || self.dmabuf.is_null() {
             return Err("Wayland compositor does not advertise zwp_linux_dmabuf_v1 (>= v2)".into());
         }
-        if !self.explicit_sync.is_null() {
-            let mut args = [
-                WlArgument { o: ptr::null_mut() },
-                WlArgument {
-                    o: self.surface_wrapper,
-                },
-            ];
-            // SAFETY: zwp_linux_explicit_synchronization_v1::get_synchronization is opcode 1 ("no").
-            self.surface_sync = unsafe {
-                (self.client.proxy_marshal_array_constructor_versioned)(
-                    self.explicit_sync,
-                    1,
-                    args.as_mut_ptr(),
-                    &*self.client.surface_sync_interface,
-                    bind.explicit_sync_version,
-                )
-            };
-        }
+        self.surface_sync =
+            SurfaceSync::try_new(self.client, self.syncobj_manager, self.surface_wrapper);
         Ok(())
     }
 
@@ -275,6 +258,11 @@ impl Display {
         let size = self.size();
         let stride = u32::from(size.0) * 4;
         let busy = Arc::new(AtomicBool::new(false));
+        let sync = self
+            .surface_sync
+            .as_ref()
+            .map(SurfaceSync::create_slot)
+            .transpose()?;
 
         let mut create_params_args = [WlArgument { o: ptr::null_mut() }];
         // SAFETY: zwp_linux_dmabuf_v1::create_params is opcode 1 ("n").
@@ -288,6 +276,9 @@ impl Display {
             )
         };
         if params.is_null() {
+            if let (Some(ss), Some(s)) = (self.surface_sync.as_ref(), sync.as_ref()) {
+                ss.destroy_slot(s);
+            }
             return Err("zwp_linux_dmabuf_v1::create_params failed".into());
         }
 
@@ -330,6 +321,9 @@ impl Display {
             wl_buffer
         };
         if wl_buffer.is_null() {
+            if let (Some(ss), Some(s)) = (self.surface_sync.as_ref(), sync.as_ref()) {
+                ss.destroy_slot(s);
+            }
             return Err("zwp_linux_buffer_params_v1::create_immed failed".into());
         }
         // SAFETY: wl_buffer inherits our private queue; busy stays pinned in Slot until destroy.
@@ -345,10 +339,14 @@ impl Display {
             size,
             wl_buffer,
             busy,
+            sync,
         })
     }
 
     pub fn release(&self, slot: &Slot) -> Result<()> {
+        if let (Some(ss), Some(s)) = (self.surface_sync.as_ref(), slot.sync.as_ref()) {
+            ss.destroy_slot(s);
+        }
         // SAFETY: wl_buffer::destroy is opcode 0 on a live wl_buffer proxy.
         unsafe {
             (self.client.proxy_marshal_array)(slot.wl_buffer, 0, ptr::null_mut());
@@ -368,6 +366,9 @@ impl Display {
                 self.dispatch_blocking()?;
             }
         }
+        if let Some(ss) = self.surface_sync.as_ref() {
+            return Self::available_syncobj(ss.drm_fd(), slots, current);
+        }
         loop {
             if let Some(i) = slots
                 .iter()
@@ -381,6 +382,51 @@ impl Display {
             }
             self.dispatch_blocking()?;
         }
+    }
+
+    fn available_syncobj(
+        drm_fd: std::os::fd::BorrowedFd<'_>,
+        slots: &mut [Slot],
+        current: usize,
+    ) -> Result<usize> {
+        let mut wait_indices = Vec::with_capacity(slots.len());
+        let mut wait_handles = Vec::with_capacity(slots.len());
+        let mut wait_points = Vec::with_capacity(slots.len());
+        for (i, slot) in slots.iter_mut().enumerate() {
+            if i == current {
+                continue;
+            }
+            let Some(sync) = slot.sync.as_mut() else {
+                if !slot.busy.load(Ordering::Acquire) {
+                    return Ok(i);
+                }
+                continue;
+            };
+            if !sync.pending_release {
+                return Ok(i);
+            }
+            if timeline_wait(drm_fd, &[sync.release_handle], &[sync.release_point], 0)?.is_some() {
+                sync.pending_release = false;
+                return Ok(i);
+            }
+            wait_indices.push(i);
+            wait_handles.push(sync.release_handle);
+            wait_points.push(sync.release_point);
+        }
+        if slots.len() < 3 {
+            return Ok(slots.len());
+        }
+        if wait_handles.is_empty() {
+            return Ok(0);
+        }
+        if let Some(first) = timeline_wait(drm_fd, &wait_handles, &wait_points, i64::MAX)? {
+            let idx = wait_indices[first];
+            if let Some(sync) = slots[idx].sync.as_mut() {
+                sync.pending_release = false;
+            }
+            return Ok(idx);
+        }
+        Ok(wait_indices[0])
     }
 
     pub fn submit(&mut self, slot: &mut Slot, fence: Option<OwnedFd>) -> Result<()> {
@@ -403,37 +449,28 @@ impl Display {
         unsafe {
             (self.client.proxy_marshal_array)(self.surface_wrapper, 1, attach_args.as_mut_ptr());
         }
-        if let Some(fence) = fence {
-            if !self.surface_sync.is_null() {
-                let mut sync_args = [WlArgument {
-                    h: fence.as_raw_fd(),
-                }];
-                // SAFETY: zwp_linux_surface_synchronization_v1::set_acquire_fence is opcode 1 ("h");
-                // libwayland-client duplicates the fd before returning.
-                unsafe {
-                    (self.client.proxy_marshal_array)(self.surface_sync, 1, sync_args.as_mut_ptr());
-                }
-            } else {
-                let mut import = DmaBufImportSyncFile {
-                    flags: DMA_BUF_SYNC_WRITE,
-                    fd: fence.as_raw_fd(),
-                };
-                // SAFETY: slot.buffer.dmabuf_fd() is a live PRIME dma-buf FD and import matches Linux's
-                // dma_buf_import_sync_file ABI for DMA_BUF_IOCTL_IMPORT_SYNC_FILE.
-                let ret = unsafe {
-                    libc::ioctl(
-                        slot.buffer.dmabuf_fd().as_raw_fd(),
-                        DMA_BUF_IOCTL_IMPORT_SYNC_FILE as _,
-                        &raw mut import,
-                    )
-                };
-                if ret < 0 {
-                    return Err(format!(
-                        "DMA_BUF_IOCTL_IMPORT_SYNC_FILE failed: {}",
-                        io::Error::last_os_error()
-                    )
-                    .into());
-                }
+        if let (Some(ss), Some(sync)) = (self.surface_sync.as_ref(), slot.sync.as_mut()) {
+            ss.submit_slot(sync, fence)?;
+        } else if let Some(fence) = fence {
+            let mut import = DmaBufImportSyncFile {
+                flags: DMA_BUF_SYNC_WRITE,
+                fd: fence.as_raw_fd(),
+            };
+            // SAFETY: slot.buffer.dmabuf_fd() is a live PRIME dma-buf FD and import matches Linux's
+            // dma_buf_import_sync_file ABI for DMA_BUF_IOCTL_IMPORT_SYNC_FILE.
+            let ret = unsafe {
+                libc::ioctl(
+                    slot.buffer.dmabuf_fd().as_raw_fd(),
+                    DMA_BUF_IOCTL_IMPORT_SYNC_FILE as _,
+                    &raw mut import,
+                )
+            };
+            if ret < 0 {
+                return Err(format!(
+                    "DMA_BUF_IOCTL_IMPORT_SYNC_FILE failed: {}",
+                    io::Error::last_os_error()
+                )
+                .into());
             }
         }
         let mut damage_args = [
@@ -517,19 +554,17 @@ impl Display {
 
 impl Drop for Display {
     fn drop(&mut self) {
+        // Destroy SurfaceSync proxy while our private event queue is still alive.
+        self.surface_sync = None;
         // SAFETY: destroy all non-null proxies bound to our private queue before the queue itself.
         unsafe {
             let cb = self.frame_cb.swap(ptr::null_mut(), Ordering::AcqRel);
             if !cb.is_null() {
                 (self.client.proxy_destroy)(cb);
             }
-            if !self.surface_sync.is_null() {
-                (self.client.proxy_marshal_array)(self.surface_sync, 0, ptr::null_mut());
-                (self.client.proxy_destroy)(self.surface_sync);
-            }
-            if !self.explicit_sync.is_null() {
-                (self.client.proxy_marshal_array)(self.explicit_sync, 0, ptr::null_mut());
-                (self.client.proxy_destroy)(self.explicit_sync);
+            if !self.syncobj_manager.is_null() {
+                (self.client.proxy_marshal_array)(self.syncobj_manager, 0, ptr::null_mut());
+                (self.client.proxy_destroy)(self.syncobj_manager);
             }
             if !self.dmabuf.is_null() {
                 (self.client.proxy_marshal_array)(self.dmabuf, 0, ptr::null_mut());

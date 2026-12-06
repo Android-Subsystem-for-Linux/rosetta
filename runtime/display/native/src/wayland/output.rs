@@ -301,7 +301,11 @@ impl GlobalDispatch<WpPresentation, ()> for CompositorState {
         data_init: &mut DataInit<'_, Self>,
     ) {
         let pres = data_init.init(resource, ());
-        pres.clock_id(libc::CLOCK_MONOTONIC as u32);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let clock = libc::CLOCK_MONOTONIC as u32;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let clock = libc::CLOCK_MONOTONIC;
+        pres.clock_id(clock);
     }
 }
 

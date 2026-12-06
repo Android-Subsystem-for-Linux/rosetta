@@ -64,12 +64,22 @@ type mockKumquatServer struct {
 	enableVulkan   bool
 	nextID         uint32
 	memfds         map[uint32]int
+	syncobjs       map[uint32]*mockSyncobj
 	pendingFences  []int
 	xferDone       chan struct{}
 	attachDone     chan uint32
 	lastSubmitCmd  []byte
 	detachedResIDs []uint32
 	wg             sync.WaitGroup
+}
+
+type mockSyncobj struct {
+	carrierFD  int
+	notifyFD   int
+	page       []byte
+	lastPoint  uint64
+	lastFence  int
+	signalChan chan uint64
 }
 
 func startMockKumquatServer(t *testing.T) *mockKumquatServer {
@@ -97,6 +107,7 @@ func startMockKumquatServerWithVulkan(t *testing.T, enableVulkan bool) *mockKumq
 		enableVulkan: enableVulkan,
 		nextID:       0x4000_0000,
 		memfds:       make(map[uint32]int),
+		syncobjs:     make(map[uint32]*mockSyncobj),
 		xferDone:     make(chan struct{}, 8),
 		attachDone:   make(chan uint32, 8),
 	}
@@ -109,6 +120,16 @@ func startMockKumquatServerWithVulkan(t *testing.T, enableVulkan bool) *mockKumq
 		s.mu.Lock()
 		for _, mfd := range s.memfds {
 			_ = unix.Close(mfd)
+		}
+		for _, so := range s.syncobjs {
+			if so.page != nil {
+				_ = unix.Munmap(so.page)
+			}
+			_ = unix.Close(so.carrierFD)
+			_ = unix.Close(so.notifyFD)
+			if so.lastFence >= 0 {
+				_ = unix.Close(so.lastFence)
+			}
 		}
 		for _, efd := range s.pendingFences {
 			_ = unix.Close(efd)
@@ -272,6 +293,8 @@ func (s *mockKumquatServer) serveConn(fd int) {
 				binary.LittleEndian.PutUint64(resp[8:16], fenceID)
 				_ = unix.Sendmsg(fd, resp[:], unix.UnixRights(efd), nil, 0)
 			}
+		case 0x400, 0x401, 0x402, 0x403:
+			s.serveSyncobjCmd(fd, cmdType, buf[:n], rfds)
 		}
 	}
 }

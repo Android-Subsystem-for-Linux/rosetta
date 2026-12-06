@@ -1,14 +1,9 @@
 //! Surface extension protocols: `wl_subcompositor`, `wp_viewporter`,
-//! `wp_fractional_scale_v1`, and `zwp_linux_explicit_synchronization_v1` v2.
+//! and `wp_fractional_scale_v1`.
 
 use wayland_protocols::wp::fractional_scale::v1::server::{
     wp_fractional_scale_manager_v1::{self, WpFractionalScaleManagerV1},
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
-};
-use wayland_protocols::wp::linux_explicit_synchronization::zv1::server::{
-    zwp_linux_buffer_release_v1::{self, ZwpLinuxBufferReleaseV1},
-    zwp_linux_explicit_synchronization_v1::{self, ZwpLinuxExplicitSynchronizationV1},
-    zwp_linux_surface_synchronization_v1::{self, ZwpLinuxSurfaceSynchronizationV1},
 };
 use wayland_protocols::wp::viewporter::server::{
     wp_viewport::{self, WpViewport},
@@ -25,8 +20,8 @@ use wayland_server::{
 
 use super::state::CompositorState;
 use super::surface::{
-    FractionalScaleId, SubsurfaceId, SubsurfaceState, SurfaceId, SurfaceRole, SyncSurfaceId,
-    ViewportId, surface_id,
+    FractionalScaleId, SubsurfaceId, SubsurfaceState, SurfaceId, SurfaceRole, ViewportId,
+    surface_id,
 };
 
 impl GlobalDispatch<WlSubcompositor, ()> for CompositorState {
@@ -326,110 +321,5 @@ impl Dispatch<WpFractionalScaleV1, FractionalScaleId> for CompositorState {
         {
             s.fractional_scale = None;
         }
-    }
-}
-
-impl GlobalDispatch<ZwpLinuxExplicitSynchronizationV1, ()> for CompositorState {
-    fn bind(
-        _state: &mut Self,
-        _dh: &DisplayHandle,
-        _client: &Client,
-        resource: New<ZwpLinuxExplicitSynchronizationV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
-
-impl Dispatch<ZwpLinuxExplicitSynchronizationV1, ()> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        resource: &ZwpLinuxExplicitSynchronizationV1,
-        request: zwp_linux_explicit_synchronization_v1::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let zwp_linux_explicit_synchronization_v1::Request::GetSynchronization { id, surface } =
-            request
-        {
-            let Some(sid) = surface_id(&surface) else {
-                data_init.init(id, SyncSurfaceId(0));
-                return;
-            };
-            if let Some(s) = state.surfaces.get_mut(&sid) {
-                if s.has_sync {
-                    resource.post_error(
-                        zwp_linux_explicit_synchronization_v1::Error::SynchronizationExists,
-                        "surface already has explicit synchronization object",
-                    );
-                    data_init.init(id, SyncSurfaceId(0));
-                    return;
-                }
-                s.has_sync = true;
-            }
-            let sync_id = SyncSurfaceId(state.alloc_id());
-            data_init.init(id, sync_id);
-            state.sync_surfaces.insert(sync_id, sid);
-        }
-    }
-}
-
-impl Dispatch<ZwpLinuxSurfaceSynchronizationV1, SyncSurfaceId> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        _resource: &ZwpLinuxSurfaceSynchronizationV1,
-        request: zwp_linux_surface_synchronization_v1::Request,
-        sync_id: &SyncSurfaceId,
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        let Some(&sid) = state.sync_surfaces.get(sync_id) else {
-            return;
-        };
-        match request {
-            zwp_linux_surface_synchronization_v1::Request::SetAcquireFence { fd } => {
-                if let Some(s) = state.surfaces.get_mut(&sid) {
-                    s.pending.acquire_fence = Some(fd);
-                }
-            }
-            zwp_linux_surface_synchronization_v1::Request::GetRelease { release } => {
-                let rel = data_init.init(release, ());
-                if let Some(s) = state.surfaces.get_mut(&sid) {
-                    s.pending.buffer_release = Some(rel);
-                }
-            }
-            zwp_linux_surface_synchronization_v1::Request::Destroy => {}
-            _ => {}
-        }
-    }
-
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &ZwpLinuxSurfaceSynchronizationV1,
-        sync_id: &SyncSurfaceId,
-    ) {
-        if let Some(sid) = state.sync_surfaces.remove(sync_id)
-            && let Some(s) = state.surfaces.get_mut(&sid)
-        {
-            s.has_sync = false;
-        }
-    }
-}
-
-impl Dispatch<ZwpLinuxBufferReleaseV1, ()> for CompositorState {
-    fn request(
-        _state: &mut Self,
-        _client: &Client,
-        _resource: &ZwpLinuxBufferReleaseV1,
-        _request: zwp_linux_buffer_release_v1::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
     }
 }

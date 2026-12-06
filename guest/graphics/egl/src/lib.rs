@@ -6,6 +6,7 @@ mod desktop_gl;
 mod display;
 mod native;
 mod platform;
+mod syncobj;
 mod wayland;
 mod wayland_client;
 mod window;

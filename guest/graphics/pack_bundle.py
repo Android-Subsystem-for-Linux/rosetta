@@ -191,7 +191,7 @@ def main():
         "file_format_version": "1.0.0",
         "ICD": {
             "library_path": "/mnt/asl/opt/graphics/lib/private/libasl-vulkan.so",
-            "api_version": "1.1.0",
+            "api_version": "1.4.0",
         },
     }
     icd_path = os.path.join(icd_dir, "asl_icd.aarch64.json")

@@ -17,6 +17,7 @@ pub mod shell;
 pub mod state;
 pub mod surface;
 pub mod surface_ext;
+pub mod syncobj;
 pub mod xdg_shell;
 
 #[cfg(test)]
@@ -37,6 +38,7 @@ use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::gpu_registry::GpuRegistry;
+use crate::syncobj_registry::SyncobjRegistry;
 
 pub use output::DisplayConfig;
 
@@ -130,6 +132,7 @@ impl WaylandServer {
         socket_path: PathBuf,
         backend: Arc<dyn DisplayBackend>,
         gpu_registry: Arc<GpuRegistry>,
+        syncobj_registry: Arc<SyncobjRegistry>,
         events: Arc<dyn WaylandEvents>,
         initial_config: DisplayConfig,
     ) -> Result<Self, String> {
@@ -138,6 +141,7 @@ impl WaylandServer {
             socket_path,
             backend,
             gpu_registry,
+            syncobj_registry,
             events,
             initial_config,
             senders,
@@ -150,6 +154,7 @@ impl WaylandServer {
         socket_path: PathBuf,
         backend: Arc<dyn DisplayBackend>,
         gpu_registry: Arc<GpuRegistry>,
+        syncobj_registry: Arc<SyncobjRegistry>,
         events: Arc<dyn WaylandEvents>,
         initial_config: DisplayConfig,
         senders: WaylandChannelSenders,
@@ -183,6 +188,7 @@ impl WaylandServer {
                     listener,
                     backend,
                     gpu_registry,
+                    syncobj_registry,
                     thread_events,
                     initial_config,
                     ui_rx,
@@ -284,6 +290,7 @@ fn wayland_thread_main(
     listener: UnixListener,
     backend: Arc<dyn DisplayBackend>,
     gpu_registry: Arc<GpuRegistry>,
+    syncobj_registry: Arc<SyncobjRegistry>,
     events: Arc<dyn WaylandEvents>,
     initial_config: DisplayConfig,
     ui_rx: channel::Channel<UiCommand>,
@@ -307,12 +314,15 @@ fn wayland_thread_main(
     let dh = display.handle();
     let loop_handle = event_loop.handle();
     let loop_signal = event_loop.get_signal();
+    let (sync_wake_tx, sync_wake_rx) = channel::channel::<state::SyncWakeMsg>();
 
     let mut comp_state = match state::CompositorState::new(
         dh,
         loop_handle.clone(),
         backend,
         gpu_registry,
+        syncobj_registry,
+        sync_wake_tx,
         events,
         initial_config,
     ) {
@@ -331,6 +341,7 @@ fn wayland_thread_main(
         display,
         ui_rx,
         frame_rx,
+        sync_wake_rx,
         disconnect_rx,
         disconnect_tx,
     ) {
@@ -358,6 +369,7 @@ fn register_sources(
     display: Display<state::CompositorState>,
     ui_rx: channel::Channel<UiCommand>,
     frame_rx: channel::Channel<FrameResult>,
+    sync_wake_rx: channel::Channel<state::SyncWakeMsg>,
     disconnect_rx: channel::Channel<ClientId>,
     disconnect_tx: channel::Sender<ClientId>,
 ) -> Result<(), String> {
@@ -411,6 +423,14 @@ fn register_sources(
             }
         })
         .map_err(|e| format!("insert frame_rx source: {e}"))?;
+
+    loop_handle
+        .insert_source(sync_wake_rx, |event, _, st| {
+            if let ChannelEvent::Msg(msg) = event {
+                commit::on_sync_point_materialized(st, msg);
+            }
+        })
+        .map_err(|e| format!("insert sync_wake_rx source: {e}"))?;
 
     loop_handle
         .insert_source(disconnect_rx, |event, _, st| {

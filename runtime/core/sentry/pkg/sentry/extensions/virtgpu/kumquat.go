@@ -334,3 +334,97 @@ func (c *kumquatConn) submit3D(ctxID uint32, ringIdx uint8, hostFlags uint32, cm
 	closeFDs(fds[1:])
 	return fds[0], nil
 }
+
+func (c *kumquatConn) syncCreate(flags uint32) (syncobjID uint32, carrierFD, notifyFD int, err error) {
+	var req [8]byte
+	put32(req[:], 0, kumquatCmdSyncCreate)
+	put32(req[:], 4, flags)
+	if err := c.send(req[:]); err != nil {
+		return 0, -1, -1, err
+	}
+	resp, fds, err := c.recv()
+	if err != nil {
+		closeFDs(fds)
+		return 0, -1, -1, err
+	}
+	if len(resp) < 8 || u32At(resp, 0) != kumquatRespSyncCreate || len(fds) < 2 {
+		closeFDs(fds)
+		return 0, -1, -1, linuxerr.EIO
+	}
+	closeFDs(fds[2:])
+	return u32At(resp, 4), fds[0], fds[1], nil
+}
+
+func (c *kumquatConn) syncDestroy(syncobjID uint32) error {
+	var req [8]byte
+	put32(req[:], 0, kumquatCmdSyncDestroy)
+	put32(req[:], 4, syncobjID)
+	return c.send(req[:])
+}
+
+func (c *kumquatConn) syncSignalPoint(syncobjID uint32, point uint64, flags uint32, fenceFD int) error {
+	var req [24]byte
+	put32(req[:], 0, kumquatCmdSyncSignalPoint)
+	put32(req[:], 4, flags)
+	put32(req[:], 8, syncobjID)
+	put64(req[:], 16, point)
+	if fenceFD >= 0 {
+		put32(req[:], 12, 1)
+		return c.send(req[:], fenceFD)
+	}
+	return c.send(req[:])
+}
+
+func (c *kumquatConn) syncExportPoint(syncobjID uint32, point uint64) (fenceFD int, available bool, err error) {
+	var req [24]byte
+	put32(req[:], 0, kumquatCmdSyncExportPoint)
+	put32(req[:], 8, syncobjID)
+	put64(req[:], 16, point)
+	if err := c.send(req[:]); err != nil {
+		return -1, false, err
+	}
+	resp, fds, err := c.recv()
+	if err != nil {
+		closeFDs(fds)
+		return -1, false, err
+	}
+	if len(resp) < 8 || u32At(resp, 0) != kumquatRespSyncExportPoint {
+		closeFDs(fds)
+		return -1, false, linuxerr.EIO
+	}
+	switch u32At(resp, 4) {
+	case kumquatSyncExportSignaled:
+		closeFDs(fds)
+		return -1, true, nil
+	case kumquatSyncExportHasFD:
+		if len(fds) < 1 {
+			return -1, false, linuxerr.EIO
+		}
+		closeFDs(fds[1:])
+		return fds[0], true, nil
+	case kumquatSyncExportUnavail:
+		closeFDs(fds)
+		return -1, false, nil
+	default:
+		closeFDs(fds)
+		return -1, false, linuxerr.EIO
+	}
+}
+
+func sendOneShotSyncDestroy(socketPath string, syncobjID uint32) {
+	if socketPath == "" || syncobjID == 0 {
+		return
+	}
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.Connect(fd, &unix.SockaddrUnix{Name: socketPath}); err != nil {
+		return
+	}
+	var req [8]byte
+	put32(req[:], 0, kumquatCmdSyncDestroy)
+	put32(req[:], 4, syncobjID)
+	_ = unix.Sendmsg(fd, req[:], nil, nil, 0)
+}

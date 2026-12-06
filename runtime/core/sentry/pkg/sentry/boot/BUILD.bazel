@@ -276,6 +276,7 @@ go_test(
         "scm_rights_test.go",
         "subcontainer_test.go",
         "system_runtime_arm64_test.go",
+        "virtgpu_syncobj_test.go",
         "virtgpu_test.go",
     ],
     embed = [":boot"],

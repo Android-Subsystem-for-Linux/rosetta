@@ -245,13 +245,23 @@ func (cb *mergedFenceCallback) NotifyEvent(waiter.EventMask) {
 // every fence in sf has signaled. Single-fence sync_files borrow the underlying
 // hostFence FD; receivers must close it on POLLIN without draining it via read.
 func (sf *syncFileFD) ExportHostFD() (int, func(bool), error) {
+	return exportFencesHostFD(sf.fences, true)
+}
+
+// exportFencesHostFD returns a host pollable FD representing the completion of
+// all fences. When signaledFD is false and every fence is already signaled, it
+// returns (-1, nil, nil) so callers can signal immediately without an eventfd.
+func exportFencesHostFD(fences []*hostFence, signaledFD bool) (int, func(bool), error) {
 	var pending []*hostFence
-	for _, f := range sf.fences {
+	for _, f := range fences {
 		if !f.isSignaled() {
 			pending = append(pending, f)
 		}
 	}
 	if len(pending) == 0 {
+		if !signaledFD {
+			return -1, nil, nil
+		}
 		efd, err := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 		if err != nil {
 			return -1, nil, err
@@ -261,6 +271,9 @@ func (sf *syncFileFD) ExportHostFD() (int, func(bool), error) {
 	if len(pending) == 1 {
 		if fd := pending[0].hostFDValue(); fd >= 0 {
 			return fd, nil, nil
+		}
+		if !signaledFD {
+			return -1, nil, nil
 		}
 		efd, err := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 		if err != nil {

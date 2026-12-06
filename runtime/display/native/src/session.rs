@@ -11,6 +11,7 @@ use crate::bridge::{self, DisplayBackend, RosettaComposeLayer};
 use crate::gpu_registry::GpuRegistry;
 use crate::kumquat::KumquatServer;
 use crate::probe;
+use crate::syncobj_registry::SyncobjRegistry;
 use crate::vsync::{PendingScene, VsyncPresenter};
 use crate::wayland::{DisplayConfig, WaylandEvents, WaylandServer};
 
@@ -143,9 +144,11 @@ impl NativeDisplaySession {
         })?;
 
         let gpu_registry = Arc::new(GpuRegistry::new());
+        let syncobj_registry = Arc::new(SyncobjRegistry::new());
         let kumquat = KumquatServer::start(
             dir.join("gpu"),
             Arc::clone(&gpu_registry),
+            Arc::clone(&syncobj_registry),
             probed_vulkan.clone(),
         )
         .map_err(DisplayError::msg)?;
@@ -194,6 +197,7 @@ impl NativeDisplaySession {
             dir.join("s").join("wayland-0"),
             backend,
             gpu_registry,
+            syncobj_registry,
             events,
             DisplayConfig::default(),
             wl_senders,

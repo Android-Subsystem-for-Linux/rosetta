@@ -31,11 +31,23 @@ const (
 	drmCommandBase = 0x40
 
 	// Core DRM ioctl numbers (_IOC_NR).
-	drmNRVersion         = 0x00
-	drmNRGemClose        = 0x09
-	drmNRGetCap          = 0x0c
-	drmNRPrimeHandleToFD = 0x2d
-	drmNRPrimeFDToHandle = 0x2e
+	drmNRVersion               = 0x00
+	drmNRGemClose              = 0x09
+	drmNRGetCap                = 0x0c
+	drmNRPrimeHandleToFD       = 0x2d
+	drmNRPrimeFDToHandle       = 0x2e
+	drmNRSyncobjCreate         = 0xbf
+	drmNRSyncobjDestroy        = 0xc0
+	drmNRSyncobjHandleToFD     = 0xc1
+	drmNRSyncobjFDToHandle     = 0xc2
+	drmNRSyncobjWait           = 0xc3
+	drmNRSyncobjReset          = 0xc4
+	drmNRSyncobjSignal         = 0xc5
+	drmNRSyncobjTimelineWait   = 0xca
+	drmNRSyncobjQuery          = 0xcb
+	drmNRSyncobjTransfer       = 0xcc
+	drmNRSyncobjTimelineSignal = 0xcd
+	drmNRSyncobjEventfd        = 0xcf
 
 	// virtio-gpu driver ioctl numbers (_IOC_NR).
 	drmNRVirtgpuMap                = drmCommandBase + 0x01
@@ -55,8 +67,21 @@ const (
 	drmCapPrime              = 0x5
 	drmCapTimestampMonotonic = 0x6
 	drmCapSyncobj            = 0x13
+	drmCapSyncobjTimeline    = 0x14
 	drmPrimeCapImport        = 0x1
 	drmPrimeCapExport        = 0x2
+
+	// DRM syncobj flags.
+	drmSyncobjCreateSignaled           = 1 << 0
+	drmSyncobjFDToHandleImportSyncFile = 1 << 0
+	drmSyncobjHandleToFDExportSyncFile = 1 << 0
+	drmSyncobjWaitFlagsWaitAll         = 1 << 0
+	drmSyncobjWaitFlagsWaitForSubmit   = 1 << 1
+	drmSyncobjWaitFlagsWaitAvailable   = 1 << 2
+	drmSyncobjWaitFlagsWaitDeadline    = 1 << 3
+	drmSyncobjWaitFlagsValidMask       = drmSyncobjWaitFlagsWaitAll | drmSyncobjWaitFlagsWaitForSubmit | drmSyncobjWaitFlagsWaitAvailable | drmSyncobjWaitFlagsWaitDeadline
+	drmSyncobjQueryFlagsLastSubmitted  = 1 << 0
+	virtgpuExecbufSyncobjReset         = 1 << 0
 
 	// DRM PRIME flags.
 	drmCloexec = 0o2000000 // O_CLOEXEC
@@ -127,6 +152,16 @@ const (
 	sizeSyncMergeData             = 48
 	sizeSyncFileInfo              = 56
 	sizeSyncFenceInfo             = 80
+	sizeDrmSyncobjCreate          = 8
+	sizeDrmSyncobjDestroy         = 8
+	sizeDrmSyncobjHandle          = 16
+	sizeDrmSyncobjTransfer        = 32
+	sizeDrmSyncobjWait            = 40
+	sizeDrmSyncobjTimelineWait    = 48
+	sizeDrmSyncobjArray           = 16
+	sizeDrmSyncobjTimelineArray   = 24
+	sizeDrmSyncobjEventfd         = 24
+	sizeVirtgpuExecbufSyncobj     = 16
 
 	// Kumquat wire protocol constants (matching magma-gpu 0.1.85).
 	kumquatCmdGetNumCapsets      = 0x101
@@ -141,13 +176,24 @@ const (
 	kumquatCmdTransferToHost     = 0x205
 	kumquatCmdTransferFromHost   = 0x206
 	kumquatCmdSubmit3D           = 0x207
+	kumquatCmdSyncCreate         = 0x400
+	kumquatCmdSyncDestroy        = 0x401
+	kumquatCmdSyncSignalPoint    = 0x402
+	kumquatCmdSyncExportPoint    = 0x403
 
-	kumquatRespNumCapsets     = 0x3002
-	kumquatRespCapsetInfo     = 0x3003
-	kumquatRespCapset         = 0x3004
-	kumquatRespContextCreate  = 0x3005
-	kumquatRespResourceCreate = 0x3006
-	kumquatRespCmdSubmit3D    = 0x3007
+	kumquatRespNumCapsets      = 0x3002
+	kumquatRespCapsetInfo      = 0x3003
+	kumquatRespCapset          = 0x3004
+	kumquatRespContextCreate   = 0x3005
+	kumquatRespResourceCreate  = 0x3006
+	kumquatRespCmdSubmit3D     = 0x3007
+	kumquatRespSyncCreate      = 0x3400
+	kumquatRespSyncExportPoint = 0x3403
+
+	kumquatSyncSignalFlagReset = 1 << 0
+	kumquatSyncExportSignaled  = 0
+	kumquatSyncExportHasFD     = 1
+	kumquatSyncExportUnavail   = 2
 
 	kumquatHandleTypeMemDmaBuf = 0x2
 

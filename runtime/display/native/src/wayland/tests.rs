@@ -18,6 +18,10 @@ use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1,
 };
+use wayland_protocols::wp::linux_drm_syncobj::v1::client::{
+    wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1,
+    wp_linux_drm_syncobj_timeline_v1,
+};
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
 };
@@ -28,6 +32,7 @@ use crate::bridge::{
 };
 use crate::gpu_registry::GpuRegistry;
 use crate::pixel::DRM_FORMAT_ABGR8888;
+use crate::syncobj_registry::SyncobjRegistry;
 
 use super::buffer::create_sealed_memfd;
 use super::input_decode::{EV_KEY, EV_SYN, KEY_F4, SYN_REPORT};
@@ -151,6 +156,8 @@ struct ClientState {
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
     dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
+    syncobj_mgr: Option<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1>,
+    saw_deprecated_explicit_sync: bool,
     text_input_mgr: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
     data_dev_mgr: Option<wl_data_device_manager::WlDataDeviceManager>,
     xdg_configured: bool,
@@ -189,6 +196,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 "wl_seat" => state.seat = Some(reg.bind(name, version.min(9), qh, ())),
                 "zwp_linux_dmabuf_v1" => {
                     state.dmabuf = Some(reg.bind(name, version.min(4), qh, ()));
+                }
+                "wp_linux_drm_syncobj_manager_v1" => {
+                    state.syncobj_mgr = Some(reg.bind(name, version.min(1), qh, ()));
+                }
+                "zwp_linux_explicit_synchronization_v1" => {
+                    state.saw_deprecated_explicit_sync = true;
                 }
                 "zwp_text_input_manager_v3" => {
                     state.text_input_mgr = Some(reg.bind(name, 1, qh, ()));
@@ -341,6 +354,9 @@ noop_dispatch!(
     wl_seat::WlSeat,
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
     zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+    wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
+    wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+    wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     wl_data_device_manager::WlDataDeviceManager,
     wl_data_offer::WlDataOffer,
@@ -381,6 +397,7 @@ fn end_to_end_shm_direct_scanout_kbvm_ime_clipboard_and_dmabuf() {
     let (senders, receivers) = WaylandServer::prepare_channels();
     let backend = Arc::new(MockBackend::new(senders.frame_result_sender()));
     let gpu_reg = Arc::new(GpuRegistry::new());
+    let sync_reg = Arc::new(SyncobjRegistry::new());
     let events = Arc::new(MockEvents::default());
     let cfg = DisplayConfig {
         width: 800,
@@ -393,6 +410,7 @@ fn end_to_end_shm_direct_scanout_kbvm_ime_clipboard_and_dmabuf() {
         sock.clone(),
         Arc::clone(&backend) as Arc<dyn DisplayBackend>,
         Arc::clone(&gpu_reg),
+        Arc::clone(&sync_reg),
         Arc::clone(&events) as Arc<dyn WaylandEvents>,
         cfg,
         senders,
@@ -415,6 +433,10 @@ fn end_to_end_shm_direct_scanout_kbvm_ime_clipboard_and_dmabuf() {
         eq.roundtrip(&mut cs).expect("bound globals roundtrip");
 
         assert_eq!(cs.output_name.as_deref(), Some("ASL-1"));
+        assert!(
+            !cs.saw_deprecated_explicit_sync,
+            "deprecated zwp_linux_explicit_synchronization_v1 must never be advertised"
+        );
         let comp = cs.compositor.clone().expect("wl_compositor");
         let shm = cs.shm.clone().expect("wl_shm");
         let wm_base = cs.wm_base.clone().expect("xdg_wm_base");
@@ -575,4 +597,157 @@ fn end_to_end_shm_direct_scanout_kbvm_ime_clipboard_and_dmabuf() {
     }));
     server.stop();
     assert!(!events.ready.load(Ordering::SeqCst));
+}
+
+#[test]
+fn wp_linux_drm_syncobj_v1_out_of_order_acquire_and_release() {
+    let sock = temp_socket_path("syncobj");
+    let (senders, receivers) = WaylandServer::prepare_channels();
+    let backend = Arc::new(MockBackend::new(senders.frame_result_sender()));
+    let gpu_reg = Arc::new(GpuRegistry::new());
+    let sync_reg = Arc::new(SyncobjRegistry::new());
+    let events = Arc::new(MockEvents::default());
+    let cfg = DisplayConfig {
+        width: 800,
+        height: 600,
+        refresh_mhz: 60_000,
+        scale: 1.0,
+    };
+    let mut server = WaylandServer::start_with_channels(
+        sock.clone(),
+        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
+        Arc::clone(&gpu_reg),
+        Arc::clone(&sync_reg),
+        Arc::clone(&events) as Arc<dyn WaylandEvents>,
+        cfg,
+        senders,
+        receivers,
+    )
+    .expect("start WaylandServer");
+    server.set_visibility(true);
+
+    let (acq_id, acq_carrier, _acq_notify) = sync_reg.create(false).expect("create acq");
+    let (rel_id, rel_carrier, _rel_notify) = sync_reg.create(false).expect("create rel");
+    let acq_tl_host = sync_reg.lookup_id(acq_id).expect("acq timeline");
+    let rel_tl_host = sync_reg.lookup_id(rel_id).expect("rel timeline");
+
+    let dma_fd1 = create_sealed_memfd("syncobj-dma-1", &[0u8; 4096]).expect("dma1");
+    let dma_fd2 = create_sealed_memfd("syncobj-dma-2", &[0u8; 4096]).expect("dma2");
+    backend.seed_cb(901);
+    backend.seed_cb(902);
+    gpu_reg.register_fd(dma_fd1.as_fd(), 901).expect("reg 901");
+    gpu_reg.register_fd(dma_fd2.as_fd(), 902).expect("reg 902");
+
+    {
+        let stream = UnixStream::connect(&sock).expect("connect");
+        let conn = Connection::from_socket(stream).expect("conn");
+        let mut eq = conn.new_event_queue::<ClientState>();
+        let qh = eq.handle();
+        let mut cs = ClientState::default();
+        conn.display().get_registry(&qh, ());
+        eq.roundtrip(&mut cs).expect("roundtrip 1");
+        assert!(!cs.saw_deprecated_explicit_sync);
+
+        let comp = cs.compositor.clone().expect("wl_compositor");
+        let wm_base = cs.wm_base.clone().expect("xdg_wm_base");
+        let dmabuf = cs.dmabuf.clone().expect("dmabuf");
+        let sync_mgr = cs
+            .syncobj_mgr
+            .clone()
+            .expect("wp_linux_drm_syncobj_manager_v1");
+
+        let surf = comp.create_surface(&qh, ());
+        let xdg_surf = wm_base.get_xdg_surface(&surf, &qh, ());
+        let _top = xdg_surf.get_toplevel(&qh, ());
+        surf.commit();
+        eq.roundtrip(&mut cs).expect("configure");
+
+        let p1 = dmabuf.create_params(&qh, ());
+        p1.add(dma_fd1.as_fd(), 0, 0, 800 * 4, 0, 0);
+        let buf1 = p1.create_immed(
+            800,
+            600,
+            DRM_FORMAT_ABGR8888,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+            &qh,
+            (),
+        );
+        let p2 = dmabuf.create_params(&qh, ());
+        p2.add(dma_fd2.as_fd(), 0, 0, 800 * 4, 0, 0);
+        let buf2 = p2.create_immed(
+            800,
+            600,
+            DRM_FORMAT_ABGR8888,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+            &qh,
+            (),
+        );
+
+        let acq_tl = sync_mgr.import_timeline(acq_carrier.as_fd(), &qh, ());
+        let rel_tl = sync_mgr.import_timeline(rel_carrier.as_fd(), &qh, ());
+        let sync_surf = sync_mgr.get_surface(&surf, &qh, ());
+
+        let has_cb = |cb: u32| {
+            backend
+                .scenes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, layers)| layers.iter().any(|l| l.cb_handle == cb))
+        };
+
+        // Commit frame 1 BEFORE acquire point 1 has even materialized (out-of-order submit).
+        surf.attach(Some(&buf1), 0, 0);
+        sync_surf.set_acquire_point(&acq_tl, 0, 1);
+        sync_surf.set_release_point(&rel_tl, 0, 1);
+        surf.commit();
+        eq.roundtrip(&mut cs).expect("commit frame 1");
+        assert!(
+            !has_cb(901),
+            "frame 1 must wait for acquire point 1 materialization"
+        );
+
+        // Materialize acquire point 1 with an unsignaled pipe fence: frame must still wait.
+        let (fence_r, fence_w) = rustix::pipe::pipe().expect("pipe");
+        acq_tl_host.signal_point(1, Some(fence_r));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(
+            !has_cb(901),
+            "frame 1 must wait for in-flight acquire fence readiness"
+        );
+
+        // Signal the fence -> frame 1 presents!
+        let _ = rustix::io::write(&fence_w, &[1u8]);
+        assert!(wait_until(Duration::from_secs(1), || has_cb(901)));
+        assert_eq!(acq_tl_host.signaled_point(), 1);
+        assert_eq!(
+            rel_tl_host.signaled_point(),
+            0,
+            "frame 1 release point must stay unsignaled while displayed"
+        );
+
+        // Commit frame 2 with already-signaled acquire point 2 -> supersedes frame 1 and signals
+        // frame 1's release point 1!
+        acq_tl_host.signal_point(2, None);
+        surf.attach(Some(&buf2), 0, 0);
+        sync_surf.set_acquire_point(&acq_tl, 0, 2);
+        sync_surf.set_release_point(&rel_tl, 0, 2);
+        surf.commit();
+        eq.roundtrip(&mut cs).expect("commit frame 2");
+        assert!(wait_until(Duration::from_secs(1), || {
+            has_cb(902) && rel_tl_host.signaled_point() >= 1
+        }));
+        assert_eq!(rel_tl_host.signaled_point(), 1);
+
+        sync_surf.destroy();
+        acq_tl.destroy();
+        rel_tl.destroy();
+        buf1.destroy();
+        buf2.destroy();
+        eq.roundtrip(&mut cs).expect("cleanup");
+    }
+
+    sync_reg.remove(acq_id);
+    sync_reg.remove(rel_id);
+    server.stop();
 }

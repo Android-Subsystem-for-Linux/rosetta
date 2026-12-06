@@ -2,7 +2,9 @@
 //! `ColorBuffer` refcounting), and `wp_single_pixel_buffer_manager_v1`.
 
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, OwnedFd};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
 
 use rustix::io::pread;
 use wayland_server::{
@@ -38,6 +40,7 @@ struct ShmMapping {
 unsafe impl Send for ShmMapping {}
 
 impl ShmMapping {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn map_read_only(fd: &OwnedFd, len: usize) -> Option<Self> {
         if len == 0 {
             return None;

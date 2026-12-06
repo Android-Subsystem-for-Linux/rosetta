@@ -1,10 +1,10 @@
 //! `wl_compositor` v6, `wl_surface`, `wl_region`, and `wl_callback`.
 
 use std::collections::VecDeque;
-use std::os::fd::OwnedFd;
+use std::sync::Arc;
 
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_v1::WpFractionalScaleV1;
-use wayland_protocols::wp::linux_explicit_synchronization::zv1::server::zwp_linux_buffer_release_v1::ZwpLinuxBufferReleaseV1;
+use wayland_protocols::wp::linux_drm_syncobj::v1::server::wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1;
 use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
 use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
@@ -19,10 +19,13 @@ use wayland_server::{
     },
 };
 
+use crate::syncobj_registry::TimelineSyncobj;
+
 use super::buffer::{BufferId, buffer_id};
 use super::commit::enqueue_commit;
 use super::shell::{LayerSurfaceId, PopupId, ToplevelId};
 use super::state::CompositorState;
+use super::syncobj::SyncPoint;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SurfaceId(pub u64);
@@ -41,6 +44,9 @@ pub struct FractionalScaleId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SyncSurfaceId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SyncTimelineId(pub u64);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IRect {
@@ -89,15 +95,13 @@ pub enum SurfaceContent {
 pub struct PendingRelease {
     pub cb_handle: u32,
     pub buffer: WlBuffer,
-    pub explicit_release: Option<ZwpLinuxBufferReleaseV1>,
+    pub release_point: Option<SyncPoint>,
 }
 
 impl PendingRelease {
     pub fn send(self) {
-        if let Some(rel) = self.explicit_release
-            && rel.is_alive()
-        {
-            rel.immediate_release();
+        if let Some(rp) = self.release_point {
+            rp.signal_immediate();
         }
         if self.buffer.is_alive() {
             self.buffer.release();
@@ -115,8 +119,8 @@ pub struct PendingSurfaceState {
     pub input_region: Option<Option<Vec<IRect>>>,
     pub frame_callbacks: Vec<WlCallback>,
     pub presentation_feedbacks: Vec<WpPresentationFeedback>,
-    pub acquire_fence: Option<OwnedFd>,
-    pub buffer_release: Option<ZwpLinuxBufferReleaseV1>,
+    pub acquire_point: Option<SyncPoint>,
+    pub release_point: Option<SyncPoint>,
     pub viewport_src: Option<Option<(f64, f64, f64, f64)>>,
     pub viewport_dst: Option<Option<(i32, i32)>>,
 }
@@ -133,8 +137,8 @@ impl Default for PendingSurfaceState {
             input_region: None,
             frame_callbacks: Vec::new(),
             presentation_feedbacks: Vec::new(),
-            acquire_fence: None,
-            buffer_release: None,
+            acquire_point: None,
+            release_point: None,
             viewport_src: None,
             viewport_dst: None,
         }
@@ -152,10 +156,11 @@ pub struct QueuedCommit {
     pub input_region: Option<Option<Vec<IRect>>>,
     pub frame_callbacks: Vec<WlCallback>,
     pub presentation_feedbacks: Vec<WpPresentationFeedback>,
-    pub buffer_release: Option<ZwpLinuxBufferReleaseV1>,
+    pub acquire_point: Option<SyncPoint>,
+    pub release_point: Option<SyncPoint>,
     pub viewport_src: Option<Option<(f64, f64, f64, f64)>>,
     pub viewport_dst: Option<Option<(i32, i32)>>,
-    pub acquire_fence: Option<OwnedFd>,
+    pub pending_waiter: Option<(Arc<TimelineSyncobj>, u64)>,
     pub fence_armed: bool,
     pub fence_ready: bool,
 }
@@ -200,7 +205,7 @@ pub struct SurfaceState {
     pub subsurfaces_above: Vec<SubsurfaceId>,
     pub fractional_scale: Option<WpFractionalScaleV1>,
     pub has_viewport: bool,
-    pub has_sync: bool,
+    pub sync_surface: Option<WpLinuxDrmSyncobjSurfaceV1>,
 }
 
 impl SurfaceState {
@@ -286,9 +291,17 @@ pub fn surface_id(resource: &WlSurface) -> Option<SurfaceId> {
 }
 
 pub fn cleanup_surface(state: &mut CompositorState, sid: SurfaceId) {
-    let Some(surf) = state.surfaces.remove(&sid) else {
+    let Some(mut surf) = state.surfaces.remove(&sid) else {
         return;
     };
+    for commit in surf.commit_queue.drain(..) {
+        if let Some((tl, waiter_id)) = commit.pending_waiter {
+            tl.cancel_waiter(waiter_id);
+        }
+        if let Some(rp) = commit.release_point {
+            rp.signal_immediate();
+        }
+    }
     if let Some(cb2d) = surf.current.cb_2d {
         state.defer_close_cb(cb2d.cb_handle);
     }
@@ -350,7 +363,7 @@ impl Dispatch<WlCompositor, ()> for CompositorState {
                         subsurfaces_above: Vec::new(),
                         fractional_scale: None,
                         has_viewport: false,
-                        has_sync: false,
+                        sync_surface: None,
                     },
                 );
             }

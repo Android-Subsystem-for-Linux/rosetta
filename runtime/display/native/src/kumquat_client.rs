@@ -1,83 +1,315 @@
 //! Per-connection Kumquat wire protocol handlers operating on `GpuState`.
+//!
+//! Speaks standard `magma-gpu` Kumquat opcodes (`0x101..0x207`) plus Rosetta's DRM syncobj
+//! control opcodes (`0x400..0x403`) directly over `magma_gpu::util::Tube`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::c_void;
-use std::os::fd::AsFd;
+use std::mem::size_of;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
-use magma_gpu::protocols::ipc::KumquatStream;
 use magma_gpu::protocols::kumquat_gpu_protocol::*;
 use magma_gpu::util::{
-    Error as MagmaError, Event, Handle as MagmaHandle, MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF,
-    MAGMA_GPU_HANDLE_TYPE_MEM_SHM, MAGMA_MAP_ACCESS_RW, MAGMA_MAP_CACHE_CACHED, MemoryMapping,
-    OwnedDescriptor, SharedMemory, Tube,
+    AsBorrowedDescriptor, Error as MagmaError, Event, Handle as MagmaHandle, IntoRawDescriptor,
+    MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF, MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
+    MAGMA_GPU_HANDLE_TYPE_SIGNAL_EVENT_FD, MAGMA_MAP_ACCESS_RW, MAGMA_MAP_CACHE_CACHED,
+    MemoryMapping, OwnedDescriptor, Reader, SharedMemory, Tube, Writer,
 };
 
 use crate::kumquat::{GpuState, TrackedResource};
 use crate::stream_renderer::{
-    FLAG_FENCE, FLAG_FENCE_SHAREABLE, ResourceCreateArgs, StreamBox, StreamCreateBlob, StreamFence,
-    TransferRequest,
+    FLAG_FENCE, FLAG_FENCE_SHAREABLE, ResourceCreateArgs, STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD,
+    StreamBox, StreamCreateBlob, StreamFence, StreamHandle, TransferRequest,
 };
 
+const MAX_COMMAND_SIZE: usize = 4096;
+
+// Rosetta syncobj wire opcodes (disjoint from upstream magma-gpu 0x100..0x2ff / 0x3000..0x30ff).
+const KUMQUAT_CMD_SYNC_CREATE: u32 = 0x400;
+const KUMQUAT_CMD_SYNC_DESTROY: u32 = 0x401;
+const KUMQUAT_CMD_SYNC_SIGNAL_POINT: u32 = 0x402;
+const KUMQUAT_CMD_SYNC_EXPORT_POINT: u32 = 0x403;
+
+const KUMQUAT_RESP_SYNC_CREATE: u32 = 0x3400;
+const KUMQUAT_RESP_SYNC_EXPORT_POINT: u32 = 0x3403;
+
+const SYNC_CREATE_FLAG_SIGNALED: u32 = 1 << 0;
+const SYNC_SIGNAL_FLAG_RESET: u32 = 1 << 0;
+
+const SYNC_EXPORT_STATUS_SIGNALED: u32 = 0;
+const SYNC_EXPORT_STATUS_HAS_FD: u32 = 1;
+const SYNC_EXPORT_STATUS_UNAVAILABLE: u32 = 2;
+
+macro_rules! send_obj {
+    ($conn:expr, $cmd:expr, $fds:expr) => {{
+        let mut writer = Writer::new(&mut $conn.write_buf);
+        writer
+            .write_obj($cmd)
+            .map_err(|e| format!("kumquat encode cmd: {e}"))?;
+        let len = writer.bytes_written();
+        $conn.send_bytes(&$conn.write_buf[..len], $fds)
+    }};
+}
+
+macro_rules! send_obj_with_data {
+    ($conn:expr, $cmd:expr, $data:expr) => {{
+        let mut writer = Writer::new(&mut $conn.write_buf);
+        writer
+            .write_obj($cmd)
+            .map_err(|e| format!("kumquat encode cmd: {e}"))?;
+        writer
+            .write_all($data)
+            .map_err(|e| format!("kumquat encode data: {e}"))?;
+        let len = writer.bytes_written();
+        $conn.send_bytes(&$conn.write_buf[..len], &[])
+    }};
+}
+
 pub(crate) struct ClientConnection {
-    stream: KumquatStream,
+    tube: Tube,
+    read_buf: [u8; MAX_COMMAND_SIZE],
+    write_buf: [u8; MAX_COMMAND_SIZE],
     pub(crate) contexts: BTreeSet<u32>,
 }
 
 impl ClientConnection {
     pub(crate) fn new(tube: Tube) -> Self {
         Self {
-            stream: KumquatStream::new(tube),
+            tube,
+            read_buf: [0; MAX_COMMAND_SIZE],
+            write_buf: [0; MAX_COMMAND_SIZE],
             contexts: BTreeSet::new(),
         }
     }
 
     pub(crate) fn as_borrowed_descriptor(&self) -> &OwnedDescriptor {
-        self.stream.as_borrowed_descriptor()
+        self.tube.as_borrowed_descriptor()
+    }
+
+    fn send_bytes(&self, data: &[u8], descriptors: &[OwnedDescriptor]) -> Result<(), String> {
+        self.tube
+            .send(data, descriptors)
+            .map(|_| ())
+            .map_err(|e| format!("kumquat send: {e}"))
     }
 
     pub(crate) fn process_messages(&mut self, gpu: &mut GpuState) -> Result<bool, String> {
-        let protocols = self
-            .stream
-            .read()
+        let (bytes_read, descriptor_vec) = self
+            .tube
+            .receive(&mut self.read_buf)
             .map_err(|e| format!("kumquat read: {e}"))?;
-        let mut eof = false;
-        for protocol in protocols {
-            match protocol {
-                KumquatGpuProtocol::OkNoData => eof = true,
-                KumquatGpuProtocol::GetNumCapsets => self.handle_get_num_capsets(gpu)?,
-                KumquatGpuProtocol::GetCapsetInfo(idx) => self.handle_get_capset_info(gpu, idx)?,
-                KumquatGpuProtocol::GetCapset(cmd) => self.handle_get_capset(gpu, cmd)?,
-                KumquatGpuProtocol::CtxCreate(cmd) => self.handle_ctx_create(gpu, cmd)?,
-                KumquatGpuProtocol::CtxDestroy(ctx_id) => self.handle_ctx_destroy(gpu, ctx_id),
-                KumquatGpuProtocol::CtxAttachResource(cmd) => {
+        if bytes_read == 0 {
+            return Ok(true);
+        }
+        let mut descriptors: VecDeque<OwnedDescriptor> = descriptor_vec.into();
+        let mut raw_buf = [0u8; MAX_COMMAND_SIZE];
+        raw_buf[..bytes_read].copy_from_slice(&self.read_buf[..bytes_read]);
+        let mut reader = Reader::new(&raw_buf[..bytes_read]);
+
+        while reader.available_bytes() != 0 {
+            let hdr: kumquat_gpu_protocol_ctrl_hdr = reader
+                .peek_obj()
+                .map_err(|e| format!("kumquat peek hdr: {e}"))?;
+            match hdr.type_ {
+                KUMQUAT_GPU_PROTOCOL_GET_NUM_CAPSETS => {
+                    reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
+                    self.handle_get_num_capsets(gpu)?;
+                }
+                KUMQUAT_GPU_PROTOCOL_GET_CAPSET_INFO => {
+                    reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
+                    self.handle_get_capset_info(gpu, hdr.payload)?;
+                }
+                KUMQUAT_GPU_PROTOCOL_GET_CAPSET => {
+                    let cmd: kumquat_gpu_protocol_get_capset = reader
+                        .read_obj()
+                        .map_err(|e| format!("kumquat get_capset: {e}"))?;
+                    self.handle_get_capset(gpu, cmd)?;
+                }
+                KUMQUAT_GPU_PROTOCOL_CTX_CREATE => {
+                    let cmd: kumquat_gpu_protocol_ctx_create = reader
+                        .read_obj()
+                        .map_err(|e| format!("kumquat ctx_create: {e}"))?;
+                    self.handle_ctx_create(gpu, cmd)?;
+                }
+                KUMQUAT_GPU_PROTOCOL_CTX_DESTROY => {
+                    reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
+                    self.handle_ctx_destroy(gpu, hdr.payload);
+                }
+                KUMQUAT_GPU_PROTOCOL_CTX_ATTACH_RESOURCE => {
+                    let cmd: kumquat_gpu_protocol_ctx_resource = reader
+                        .read_obj()
+                        .map_err(|e| format!("kumquat ctx_attach: {e}"))?;
                     self.handle_ctx_attach(gpu, cmd.ctx_id, cmd.resource_id);
                 }
-                KumquatGpuProtocol::CtxDetachResource(cmd) => {
+                KUMQUAT_GPU_PROTOCOL_CTX_DETACH_RESOURCE => {
+                    let cmd: kumquat_gpu_protocol_ctx_resource = reader
+                        .read_obj()
+                        .map_err(|e| format!("kumquat ctx_detach: {e}"))?;
                     gpu.detach_and_maybe_unref(cmd.ctx_id, cmd.resource_id)?;
                 }
-                KumquatGpuProtocol::ResourceCreate3d(cmd) => {
+                KUMQUAT_GPU_PROTOCOL_RESOURCE_CREATE_3D => {
+                    let cmd: kumquat_gpu_protocol_resource_create_3d = reader
+                        .read_obj()
+                        .map_err(|e| format!("kumquat resource_create_3d: {e}"))?;
                     self.handle_resource_create_3d(gpu, cmd)?;
                 }
-                KumquatGpuProtocol::ResourceCreateBlob(cmd) => {
+                KUMQUAT_GPU_PROTOCOL_RESOURCE_CREATE_BLOB => {
+                    let cmd: kumquat_gpu_protocol_resource_create_blob = reader
+                        .read_obj()
+                        .map_err(|e| format!("kumquat resource_create_blob: {e}"))?;
                     self.handle_resource_create_blob(gpu, cmd)?;
                 }
-                KumquatGpuProtocol::TransferToHost3d(cmd, fence) => {
+                KUMQUAT_GPU_PROTOCOL_TRANSFER_TO_HOST_3D => {
+                    let cmd: kumquat_gpu_protocol_transfer_host_3d = reader
+                        .read_obj()
+                        .map_err(|e| format!("kumquat transfer_to_host: {e}"))?;
+                    let os_handle = descriptors
+                        .pop_front()
+                        .ok_or_else(|| "transfer_to_host missing fence fd".to_string())?;
                     gpu.renderer.transfer_write(to_transfer_request(&cmd))?;
-                    signal_fence_handle(fence)?;
+                    signal_fence_handle(MagmaHandle {
+                        os_handle,
+                        handle_type: MAGMA_GPU_HANDLE_TYPE_SIGNAL_EVENT_FD,
+                    })?;
                 }
-                KumquatGpuProtocol::TransferFromHost3d(cmd, fence) => {
+                KUMQUAT_GPU_PROTOCOL_TRANSFER_FROM_HOST_3D => {
+                    let cmd: kumquat_gpu_protocol_transfer_host_3d = reader
+                        .read_obj()
+                        .map_err(|e| format!("kumquat transfer_from_host: {e}"))?;
+                    let os_handle = descriptors
+                        .pop_front()
+                        .ok_or_else(|| "transfer_from_host missing fence fd".to_string())?;
                     gpu.renderer.transfer_read(to_transfer_request(&cmd))?;
-                    signal_fence_handle(fence)?;
+                    signal_fence_handle(MagmaHandle {
+                        os_handle,
+                        handle_type: MAGMA_GPU_HANDLE_TYPE_SIGNAL_EVENT_FD,
+                    })?;
                 }
-                KumquatGpuProtocol::CmdSubmit3d(cmd, mut buf, _fence_ids) => {
-                    self.handle_cmd_submit(gpu, cmd, &mut buf)?;
+                KUMQUAT_GPU_PROTOCOL_SUBMIT_3D => {
+                    let cmd: kumquat_gpu_protocol_cmd_submit = reader
+                        .read_obj()
+                        .map_err(|e| format!("kumquat submit_3d: {e}"))?;
+                    let num_in_fences = cmd.num_in_fences as usize;
+                    let cmd_size = cmd.size as usize;
+                    let mut in_fence_fds: Vec<OwnedDescriptor> = Vec::with_capacity(num_in_fences);
+                    for _ in 0..num_in_fences {
+                        if let Some(fd) = descriptors.pop_front() {
+                            in_fence_fds.push(fd);
+                        } else {
+                            // Standard magma-gpu sends u64 fence_ids inline when no FDs attached.
+                            let _fence_id: u64 = reader
+                                .read_obj()
+                                .map_err(|e| format!("kumquat submit_3d fence_id: {e}"))?;
+                        }
+                    }
+                    let mut cmd_buf = vec![0u8; cmd_size];
+                    if cmd_size > 0 {
+                        reader
+                            .read_exact(&mut cmd_buf)
+                            .map_err(|e| format!("kumquat submit_3d payload: {e}"))?;
+                    }
+                    self.handle_cmd_submit(gpu, cmd, &mut cmd_buf, &in_fence_fds)?;
+                }
+                KUMQUAT_CMD_SYNC_CREATE => {
+                    reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
+                    self.handle_sync_create(gpu, hdr.payload)?;
+                }
+                KUMQUAT_CMD_SYNC_DESTROY => {
+                    reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
+                    gpu.syncobjs.remove(hdr.payload);
+                }
+                KUMQUAT_CMD_SYNC_SIGNAL_POINT => {
+                    let mut req = [0u8; 24];
+                    reader
+                        .read_exact(&mut req)
+                        .map_err(|e| format!("kumquat sync_signal_point: {e}"))?;
+                    let flags = u32::from_le_bytes(req[4..8].try_into().unwrap());
+                    let syncobj_id = u32::from_le_bytes(req[8..12].try_into().unwrap());
+                    let has_fence = u32::from_le_bytes(req[12..16].try_into().unwrap());
+                    let point = u64::from_le_bytes(req[16..24].try_into().unwrap());
+                    let fence_fd = if has_fence != 0 {
+                        let desc = descriptors
+                            .pop_front()
+                            .ok_or_else(|| "sync_signal_point missing fence fd".to_string())?;
+                        Some(descriptor_to_owned_fd(desc))
+                    } else {
+                        None
+                    };
+                    if let Some(syncobj) = gpu.syncobjs.lookup_id(syncobj_id) {
+                        if flags & SYNC_SIGNAL_FLAG_RESET != 0 {
+                            syncobj.reset();
+                        } else {
+                            syncobj.signal_point(point, fence_fd);
+                        }
+                    }
+                }
+                KUMQUAT_CMD_SYNC_EXPORT_POINT => {
+                    let mut req = [0u8; 24];
+                    reader
+                        .read_exact(&mut req)
+                        .map_err(|e| format!("kumquat sync_export_point: {e}"))?;
+                    let syncobj_id = u32::from_le_bytes(req[8..12].try_into().unwrap());
+                    let point = u64::from_le_bytes(req[16..24].try_into().unwrap());
+                    self.handle_sync_export_point(gpu, syncobj_id, point)?;
                 }
                 other => {
-                    return Err(format!("unsupported kumquat protocol command: {other:?}"));
+                    return Err(format!("unsupported kumquat opcode: 0x{other:x}"));
                 }
             }
         }
-        Ok(eof)
+        Ok(false)
+    }
+
+    fn handle_sync_create(&mut self, gpu: &GpuState, flags: u32) -> Result<(), String> {
+        let signaled = flags & SYNC_CREATE_FLAG_SIGNALED != 0;
+        let (syncobj_id, carrier_fd, notify_fd) = gpu.syncobjs.create(signaled)?;
+        let resp = kumquat_gpu_protocol_ctrl_hdr {
+            type_: KUMQUAT_RESP_SYNC_CREATE,
+            payload: syncobj_id,
+        };
+        let descriptors = [
+            OwnedDescriptor::from(carrier_fd),
+            OwnedDescriptor::from(notify_fd),
+        ];
+        send_obj!(self, resp, &descriptors)
+    }
+
+    fn handle_sync_export_point(
+        &mut self,
+        gpu: &GpuState,
+        syncobj_id: u32,
+        point: u64,
+    ) -> Result<(), String> {
+        let Some(syncobj) = gpu.syncobjs.lookup_id(syncobj_id) else {
+            let resp = kumquat_gpu_protocol_ctrl_hdr {
+                type_: KUMQUAT_RESP_SYNC_EXPORT_POINT,
+                payload: SYNC_EXPORT_STATUS_UNAVAILABLE,
+            };
+            return send_obj!(self, resp, &[]);
+        };
+        match syncobj.export_point_fd(point) {
+            Ok(None) => {
+                let resp = kumquat_gpu_protocol_ctrl_hdr {
+                    type_: KUMQUAT_RESP_SYNC_EXPORT_POINT,
+                    payload: SYNC_EXPORT_STATUS_SIGNALED,
+                };
+                send_obj!(self, resp, &[])
+            }
+            Ok(Some(fd)) => {
+                let resp = kumquat_gpu_protocol_ctrl_hdr {
+                    type_: KUMQUAT_RESP_SYNC_EXPORT_POINT,
+                    payload: SYNC_EXPORT_STATUS_HAS_FD,
+                };
+                send_obj!(self, resp, &[OwnedDescriptor::from(fd)])
+            }
+            Err(_) => {
+                let resp = kumquat_gpu_protocol_ctrl_hdr {
+                    type_: KUMQUAT_RESP_SYNC_EXPORT_POINT,
+                    payload: SYNC_EXPORT_STATUS_UNAVAILABLE,
+                };
+                send_obj!(self, resp, &[])
+            }
+        }
     }
 
     fn handle_get_num_capsets(&mut self, gpu: &GpuState) -> Result<(), String> {
@@ -85,9 +317,7 @@ impl ClientConnection {
             type_: KUMQUAT_GPU_PROTOCOL_RESP_NUM_CAPSETS,
             payload: gpu.renderer.num_capsets(),
         };
-        self.stream
-            .write(KumquatGpuProtocolWrite::Cmd(resp))
-            .map_err(|e| format!("write num_capsets: {e}"))
+        send_obj!(self, resp, &[])
     }
 
     fn handle_get_capset_info(&mut self, gpu: &GpuState, idx: u32) -> Result<(), String> {
@@ -102,9 +332,7 @@ impl ClientConnection {
             size,
             ..Default::default()
         };
-        self.stream
-            .write(KumquatGpuProtocolWrite::Cmd(resp))
-            .map_err(|e| format!("write capset_info: {e}"))
+        send_obj!(self, resp, &[])
     }
 
     fn handle_get_capset(
@@ -118,9 +346,7 @@ impl ClientConnection {
             type_: KUMQUAT_GPU_PROTOCOL_RESP_CAPSET,
             payload,
         };
-        self.stream
-            .write(KumquatGpuProtocolWrite::CmdWithData(resp, capset))
-            .map_err(|e| format!("write capset: {e}"))
+        send_obj_with_data!(self, resp, &capset)
     }
 
     fn handle_ctx_create(
@@ -136,9 +362,7 @@ impl ClientConnection {
             type_: KUMQUAT_GPU_PROTOCOL_RESP_CONTEXT_CREATE,
             payload: ctx_id,
         };
-        self.stream
-            .write(KumquatGpuProtocolWrite::Cmd(resp))
-            .map_err(|e| format!("write ctx_create: {e}"))
+        send_obj!(self, resp, &[])
     }
 
     fn handle_ctx_destroy(&mut self, gpu: &mut GpuState, ctx_id: u32) {
@@ -208,15 +432,7 @@ impl ClientConnection {
             handle_type: MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
             ..Default::default()
         };
-        self.stream
-            .write(KumquatGpuProtocolWrite::CmdWithHandle(
-                resp,
-                MagmaHandle {
-                    os_handle: descriptor,
-                    handle_type: MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
-                },
-            ))
-            .map_err(|e| format!("write resource_create_3d: {e}"))
+        send_obj!(self, resp, &[descriptor])
     }
 
     fn handle_resource_create_blob(
@@ -266,9 +482,7 @@ impl ClientConnection {
             handle_type: magma_handle.handle_type,
             ..Default::default()
         };
-        self.stream
-            .write(KumquatGpuProtocolWrite::CmdWithHandle(resp, magma_handle))
-            .map_err(|e| format!("write resource_create_blob: {e}"))
+        send_obj!(self, resp, &[magma_handle.os_handle])
     }
 
     fn handle_cmd_submit(
@@ -276,8 +490,17 @@ impl ClientConnection {
         gpu: &mut GpuState,
         cmd: kumquat_gpu_protocol_cmd_submit,
         cmd_buf: &mut [u8],
+        in_fence_fds: &[OwnedDescriptor],
     ) -> Result<(), String> {
-        gpu.renderer.submit_command(cmd.ctx_id, cmd_buf)?;
+        let mut in_handles: Vec<StreamHandle> = in_fence_fds
+            .iter()
+            .map(|fd| StreamHandle {
+                os_handle: i64::from(fd.as_fd().as_raw_fd()),
+                handle_type: STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD,
+            })
+            .collect();
+        gpu.renderer
+            .submit_command(cmd.ctx_id, cmd_buf, &mut in_handles)?;
         if cmd.flags & FLAG_FENCE == 0 {
             return Ok(());
         }
@@ -313,10 +536,13 @@ impl ClientConnection {
             handle_type: fence_handle.handle_type,
             ..Default::default()
         };
-        self.stream
-            .write(KumquatGpuProtocolWrite::CmdWithHandle(resp, fence_handle))
-            .map_err(|e| format!("write cmd_submit_3d: {e}"))
+        send_obj!(self, resp, &[fence_handle.os_handle])
     }
+}
+
+fn descriptor_to_owned_fd(desc: OwnedDescriptor) -> OwnedFd {
+    // SAFETY: `into_raw_descriptor` transfers ownership of the valid raw fd out of `OwnedDescriptor`.
+    unsafe { OwnedFd::from_raw_fd(desc.into_raw_descriptor()) }
 }
 
 fn to_transfer_request(cmd: &kumquat_gpu_protocol_transfer_host_3d) -> TransferRequest {

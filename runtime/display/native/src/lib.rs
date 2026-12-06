@@ -5,6 +5,8 @@ pub mod bridge;
 #[cfg(unix)]
 pub mod gpu_registry;
 pub mod pixel;
+#[cfg(unix)]
+pub mod syncobj_registry;
 pub mod viewport;
 #[cfg(unix)]
 pub mod wayland;

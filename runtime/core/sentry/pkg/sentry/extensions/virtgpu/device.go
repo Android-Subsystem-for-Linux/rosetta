@@ -121,6 +121,7 @@ func (d *Device) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Dentry, o
 	c := &drmFD{
 		dev:      d,
 		handles:  make(map[uint32]*handleEntry),
+		syncobjs: make(map[uint32]*drmSyncobj),
 		nextMmap: mmapBase,
 	}
 	if err := c.file.Init(c, opts.Flags, auth.CredentialsFromContext(ctx), mnt, dentry, &vfs.FileDescriptionOptions{
@@ -150,13 +151,15 @@ type drmFD struct {
 
 	dev *Device
 
-	mu          sync.Mutex              `state:"nosave"`
-	conn        *kumquatConn            `state:"nosave"`
-	ctxID       uint32                  `state:"nosave"`
-	implicitCtx bool                    `state:"nosave"`
-	nextHandle  uint32                  `state:"nosave"`
-	nextMmap    uint64                  `state:"nosave"`
-	handles     map[uint32]*handleEntry `state:"nosave"`
+	mu             sync.Mutex              `state:"nosave"`
+	conn           *kumquatConn            `state:"nosave"`
+	ctxID          uint32                  `state:"nosave"`
+	implicitCtx    bool                    `state:"nosave"`
+	nextHandle     uint32                  `state:"nosave"`
+	nextSyncHandle uint32                  `state:"nosave"`
+	nextMmap       uint64                  `state:"nosave"`
+	handles        map[uint32]*handleEntry `state:"nosave"`
+	syncobjs       map[uint32]*drmSyncobj  `state:"nosave"`
 }
 
 var _ vfs.FileDescriptionImpl = (*drmFD)(nil)
@@ -220,12 +223,17 @@ func (c *drmFD) Release(context.Context) {
 	conn := c.conn
 	ctxID := c.ctxID
 	handles := c.handles
+	syncobjs := c.syncobjs
 	c.conn = nil
 	c.ctxID = 0
 	c.implicitCtx = false
 	c.handles = nil
+	c.syncobjs = nil
 	c.mu.Unlock()
 
+	for _, sobj := range syncobjs {
+		sobj.decRef(conn)
+	}
 	for _, entry := range handles {
 		if conn != nil && entry.attached {
 			_ = conn.ctxDetachResource(entry.attachedCtx, entry.obj.resHandle)
@@ -293,6 +301,30 @@ func (c *drmFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.S
 		return 0, c.ioctlPrimeHandleToFD(t, io, addr, usize)
 	case drmNRPrimeFDToHandle:
 		return 0, c.ioctlPrimeFDToHandle(t, io, addr, usize)
+	case drmNRSyncobjCreate:
+		return 0, c.ioctlSyncobjCreate(ctx, io, addr, usize)
+	case drmNRSyncobjDestroy:
+		return 0, c.ioctlSyncobjDestroy(ctx, io, addr, usize)
+	case drmNRSyncobjHandleToFD:
+		return 0, c.ioctlSyncobjHandleToFD(t, io, addr, usize)
+	case drmNRSyncobjFDToHandle:
+		return 0, c.ioctlSyncobjFDToHandle(t, io, addr, usize)
+	case drmNRSyncobjWait:
+		return 0, c.ioctlSyncobjWait(t, io, addr, usize)
+	case drmNRSyncobjReset:
+		return 0, c.ioctlSyncobjReset(ctx, io, addr, usize)
+	case drmNRSyncobjSignal:
+		return 0, c.ioctlSyncobjSignal(ctx, io, addr, usize)
+	case drmNRSyncobjTimelineWait:
+		return 0, c.ioctlSyncobjTimelineWait(t, io, addr, usize)
+	case drmNRSyncobjQuery:
+		return 0, c.ioctlSyncobjQuery(ctx, io, addr, usize)
+	case drmNRSyncobjTransfer:
+		return 0, c.ioctlSyncobjTransfer(ctx, io, addr, usize)
+	case drmNRSyncobjTimelineSignal:
+		return 0, c.ioctlSyncobjTimelineSignal(ctx, io, addr, usize)
+	case drmNRSyncobjEventfd:
+		return 0, c.ioctlSyncobjEventfd(t, io, addr, usize)
 	case drmNRVirtgpuGetParam:
 		return 0, c.ioctlGetParam(ctx, io, addr, usize)
 	case drmNRVirtgpuGetCaps:
@@ -363,9 +395,9 @@ func (c *drmFD) ioctlGetCap(ctx context.Context, io usermem.IO, addr hostarch.Ad
 	switch u64At(buf[:], 0) {
 	case drmCapPrime:
 		val = drmPrimeCapImport | drmPrimeCapExport
-	case drmCapTimestampMonotonic:
+	case drmCapTimestampMonotonic, drmCapSyncobj, drmCapSyncobjTimeline:
 		val = 1
-	case drmCapDumbBuffer, drmCapSyncobj:
+	case drmCapDumbBuffer:
 		val = 0
 	default:
 		return linuxerr.EINVAL

@@ -31,6 +31,7 @@ const RENDERER_FLAG_USE_EXTERNAL_BLOB: u64 = 1 << 6;
 const STREAM_HANDLE_TYPE_MEM_OPAQUE_FD: u32 = 0x1;
 const STREAM_HANDLE_TYPE_MEM_DMABUF: u32 = 0x2;
 const STREAM_HANDLE_TYPE_MEM_SHM: u32 = 0x4;
+pub const STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD: u32 = 0x20;
 const STREAM_HANDLE_TYPE_PLATFORM_AHB: u32 = 0x0300_0000;
 
 const DMA_BUF_IOCTL_SYNC: u32 = 0x4008_6200;
@@ -384,15 +385,25 @@ impl GfxstreamRenderer {
         check_rc("stream_renderer_transfer_read_iov", rc)
     }
 
-    pub fn submit_command(&self, ctx_id: u32, cmd_buf: &mut [u8]) -> Result<(), String> {
+    pub fn submit_command(
+        &self,
+        ctx_id: u32,
+        cmd_buf: &mut [u8],
+        in_fences: &mut [StreamHandle],
+    ) -> Result<(), String> {
         let mut cmd = StreamCommand {
             ctx_id,
             cmd_size: cmd_buf.len() as u32,
             cmd: cmd_buf.as_mut_ptr(),
-            num_in_fences: 0,
-            fences: std::ptr::null_mut(),
+            num_in_fences: in_fences.len() as u32,
+            fences: if in_fences.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                in_fences.as_mut_ptr()
+            },
         };
-        // SAFETY: `cmd.cmd` points to `cmd.cmd_size` valid bytes for the duration of the call.
+        // SAFETY: `cmd.cmd` points to `cmd.cmd_size` valid bytes and `cmd.fences` points to
+        // `cmd.num_in_fences` valid `StreamHandle`s for the duration of the call.
         let rc = unsafe { stream_renderer_submit_cmd(&mut cmd) };
         check_rc("stream_renderer_submit_cmd", rc)
     }
