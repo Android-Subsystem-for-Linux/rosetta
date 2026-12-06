@@ -1,11 +1,8 @@
 package buildbridge
 
-import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.dsl.LibraryExtension
-import com.android.build.api.variant.ApplicationAndroidComponentsExtension
-import com.android.build.gradle.internal.tasks.ListingFileRedirectTask
 import java.io.File
 import java.net.URI
 import org.gradle.api.Action
@@ -17,7 +14,6 @@ import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.api.initialization.Settings
 import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.kotlin.dsl.configure
-import org.gradle.kotlin.dsl.register
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 
@@ -186,7 +182,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
                 resDirs,
             )
         }
-        wireBazelApkOverrides(project, workspaceDir, bazelExe, versions, ext)
+        BazelArtifactWiring.wire(project, workspaceDir, bazelExe, versions, ext)
     }
 
     private fun configureAndroidLibrary(
@@ -269,107 +265,6 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
                     java.directories.add(dir.absolutePath)
                     kotlin.directories.add(dir.absolutePath)
                 }
-            }
-        }
-    }
-
-    private fun wireBazelApkOverrides(
-        project: Project,
-        workspaceDir: File,
-        bazelExe: File,
-        versions: AndroidVersions,
-        ext: BazelIdeExtension,
-    ) {
-        val components = project.extensions.getByType(
-            ApplicationAndroidComponentsExtension::class.java,
-        )
-        components.onVariants { variant ->
-            val target = ext.apkTargets[variant.name]
-            if (target != null) {
-                val cap = variant.name.replaceFirstChar(Char::uppercaseChar)
-                val taskProvider = registerBazelApkTask(
-                    project = project,
-                    workspaceDir = workspaceDir,
-                    bazelExe = bazelExe,
-                    versions = versions,
-                    taskName = "bazelBuild${cap}Apk",
-                    bazelTarget = target,
-                    appId = variant.applicationId,
-                    variantName = variant.name,
-                )
-                variant.artifacts
-                    .use(taskProvider)
-                    .wiredWith(BazelBuildApkTask::outputDir)
-                    .toCreate(SingleArtifact.APK)
-                rewireAssembleToBazel(project, cap, taskProvider)
-            }
-
-            val androidTest = variant.androidTest
-            val testTarget = androidTest?.let { ext.apkTargets[it.name] }
-            if (androidTest != null && testTarget != null) {
-                val cap = androidTest.name.replaceFirstChar(Char::uppercaseChar)
-                val taskProvider = registerBazelApkTask(
-                    project = project,
-                    workspaceDir = workspaceDir,
-                    bazelExe = bazelExe,
-                    versions = versions,
-                    taskName = "bazelBuild${cap}Apk",
-                    bazelTarget = testTarget,
-                    appId = androidTest.applicationId,
-                    variantName = androidTest.name,
-                )
-                androidTest.artifacts
-                    .use(taskProvider)
-                    .wiredWith(BazelBuildApkTask::outputDir)
-                    .toCreate(SingleArtifact.APK)
-                rewireAssembleToBazel(project, cap, taskProvider)
-            }
-        }
-    }
-
-    private fun registerBazelApkTask(
-        project: Project,
-        workspaceDir: File,
-        bazelExe: File,
-        versions: AndroidVersions,
-        taskName: String,
-        bazelTarget: String,
-        appId: org.gradle.api.provider.Provider<String>,
-        variantName: String,
-    ) = project.tasks.register<BazelBuildApkTask>(taskName) {
-        group = "bazel"
-        description = "Builds $variantName APK via Bazel ($bazelTarget)."
-        bazelExecutable.set(bazelExe.absolutePath)
-        workspaceDirPath.set(workspaceDir.absolutePath)
-        this.bazelTarget.set(bazelTarget)
-        applicationId.set(appId)
-        this.variantName.set(variantName)
-        apkFileName.set("${project.name}-$variantName.apk")
-        ndkVersion.set(versions.ndkVersion)
-        minSdk.set(versions.minSdk)
-        redirectFilePath.set("")
-    }
-
-    private fun rewireAssembleToBazel(
-        project: Project,
-        cap: String,
-        taskProvider: org.gradle.api.tasks.TaskProvider<BazelBuildApkTask>,
-    ) {
-        project.gradle.projectsEvaluated {
-            val redirectName = "create${cap}ApkListingFileRedirect"
-            if (project.tasks.names.contains(redirectName)) {
-                val redirectTask = project.tasks
-                    .named(redirectName, ListingFileRedirectTask::class.java)
-                    .get()
-                val redirectTargetPath = redirectTask.redirectFile.get().asFile.absolutePath
-                taskProvider.configure { redirectFilePath.set(redirectTargetPath) }
-            }
-            val assembleName = "assemble$cap"
-            if (project.tasks.names.contains(assembleName)) {
-                val bazelTask = taskProvider.get()
-                bazelTask.setFinalizedBy(emptyList<Any>())
-                val assembleTask = project.tasks.named(assembleName).get()
-                assembleTask.setDependsOn(listOf(bazelTask))
             }
         }
     }

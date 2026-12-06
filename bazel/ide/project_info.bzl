@@ -9,7 +9,7 @@ _IdeProjectInfo = provider(
         "artifacts": "depset[File] of .srcjar and non-Maven compile-time .jar files needed by the IDE.",
         "maven_coords": "depset[str] of transitive Maven coordinates discovered from external deps.",
         "maven_repos": "depset[str] of transitive Maven repository URLs discovered from external deps.",
-        "maven_jars": "depset[File] of compile JARs owned by external Maven coordinates.",
+        "maven_jar_coords": "depset[str] of 'jar_path=maven_coord' mappings for external Maven deps.",
     },
 )
 
@@ -40,7 +40,7 @@ def _extract_res_dirs(files):
 def _collect_external_maven_info(target, ctx):
     ext_coords = []
     ext_repos = []
-    ext_jars = []
+    ext_jar_coords = []
     for attr_name in ("deps", "exports"):
         if hasattr(ctx.rule.attr, attr_name):
             val = getattr(ctx.rule.attr, attr_name)
@@ -50,10 +50,11 @@ def _collect_external_maven_info(target, ctx):
                     info = dep[_IdeProjectInfo]
                     ext_coords.append(info.maven_coords)
                     ext_repos.append(info.maven_repos)
-                    ext_jars.append(info.maven_jars)
+                    ext_jar_coords.append(info.maven_jar_coords)
 
     own_coords = []
     own_repos = []
+    own_jar_coords = []
     if JavaInfo in target and hasattr(ctx.rule.attr, "tags"):
         for tag in ctx.rule.attr.tags:
             if tag.startswith("maven_coordinates="):
@@ -61,9 +62,10 @@ def _collect_external_maven_info(target, ctx):
             elif tag.startswith("maven_repository="):
                 own_repos.append(tag[len("maven_repository="):])
         if own_coords:
+            coord = own_coords[0]
             ji = target[JavaInfo]
-            ext_jars.append(ji.compile_jars)
-            ext_jars.append(ji.full_compile_jars)
+            for f in depset(transitive = [ji.compile_jars, ji.full_compile_jars]).to_list():
+                own_jar_coords.append("%s=%s" % (f.path, coord))
 
     return [
         _IdeProjectInfo(
@@ -71,7 +73,7 @@ def _collect_external_maven_info(target, ctx):
             artifacts = depset(),
             maven_coords = depset(own_coords, transitive = ext_coords),
             maven_repos = depset(own_repos, transitive = ext_repos),
-            maven_jars = depset(transitive = ext_jars),
+            maven_jar_coords = depset(own_jar_coords, transitive = ext_jar_coords),
         ),
     ]
 
@@ -83,7 +85,7 @@ def _ide_project_info_aspect_impl(target, ctx):
     child_artifacts = []
     child_maven_coords = []
     child_maven_repos = []
-    child_maven_jars = []
+    child_maven_jar_coords = []
     direct_workspace_deps = []
     for attr_name in ("deps", "exports", "associates", "transform_deps"):
         if hasattr(ctx.rule.attr, attr_name):
@@ -96,13 +98,13 @@ def _ide_project_info_aspect_impl(target, ctx):
                     child_artifacts.append(info.artifacts)
                     child_maven_coords.append(info.maven_coords)
                     child_maven_repos.append(info.maven_repos)
-                    child_maven_jars.append(info.maven_jars)
+                    child_maven_jar_coords.append(info.maven_jar_coords)
                 if dep.label.repo_name == "":
                     direct_workspace_deps.append(str(dep.label))
 
     all_maven_coords = depset(transitive = child_maven_coords)
     all_maven_repos = depset(transitive = child_maven_repos)
-    all_maven_jars = depset(transitive = child_maven_jars)
+    all_maven_jar_coords = depset(transitive = child_maven_jar_coords)
 
     if JavaInfo not in target:
         return [
@@ -111,7 +113,7 @@ def _ide_project_info_aspect_impl(target, ctx):
                 artifacts = depset(transitive = child_artifacts),
                 maven_coords = all_maven_coords,
                 maven_repos = all_maven_repos,
-                maven_jars = all_maven_jars,
+                maven_jar_coords = all_maven_jar_coords,
             ),
             OutputGroupInfo(
                 ide_info = depset(transitive = child_infos),
@@ -155,18 +157,22 @@ def _ide_project_info_aspect_impl(target, ctx):
             plugins.append(str(p.label))
 
     java_info = target[JavaInfo]
-    maven_jar_paths = {f.path: True for f in all_maven_jars.to_list()}
+    maven_jar_coord_map = {}
+    for pair in all_maven_jar_coords.to_list():
+        jar_path, _, coord = pair.partition("=")
+        if jar_path and coord:
+            maven_jar_coord_map[jar_path] = coord
     own_jars = sorted({f.path: True for f in java_info.compile_jars.to_list()}.keys())
     local_jar_files = [
         f
         for f in java_info.transitive_compile_time_jars.to_list()
-        if f.path not in maven_jar_paths
+        if f.path not in maven_jar_coord_map
     ]
     transitive_jars = sorted({f.path: True for f in local_jar_files}.keys())
 
     kind = ctx.rule.kind
     is_android = kind in ("android_library", "android_binary", "kt_android_library") or bool(custom_package)
-    is_testonly = bool(getattr(ctx.rule.attr, "testonly", False))
+    is_testonly = bool(getattr(ctx.rule.attr, "testonly", False)) or kind.endswith("_test")
 
     payload = {
         "label": str(target.label),
@@ -188,7 +194,7 @@ def _ide_project_info_aspect_impl(target, ctx):
         "compile_jars": transitive_jars,
         "maven_coords": sorted(all_maven_coords.to_list()),
         "maven_repos": sorted(all_maven_repos.to_list()),
-        "maven_jars": sorted(maven_jar_paths.keys()),
+        "maven_jar_coords": maven_jar_coord_map,
         "direct_deps": sorted({d: True for d in direct_workspace_deps}.keys()),
     }
 
@@ -206,7 +212,7 @@ def _ide_project_info_aspect_impl(target, ctx):
             artifacts = all_artifacts,
             maven_coords = all_maven_coords,
             maven_repos = all_maven_repos,
-            maven_jars = all_maven_jars,
+            maven_jar_coords = all_maven_jar_coords,
         ),
         OutputGroupInfo(
             ide_info = all_infos,

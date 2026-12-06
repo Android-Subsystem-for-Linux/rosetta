@@ -53,9 +53,9 @@ git lfs pull
 # 统一质量门（提交前运行，含 Go/Rust/C++/TS/Kotlin/KSP2/Hilt/ktlint/Android Lint/ELF 与 APK 审计）
 bazel test --build_tests_only //...
 
-# 构建 Debug / Release / AndroidTest / Benchmark APK
-bazel build //app:rosetta_debug
-bazel build //app:rosetta_release
+# 构建 Debug / Release / AndroidTest / Benchmark APK 与 App Bundle (.aab)
+bazel build //app:rosetta_debug //app:rosetta_debug_aab
+bazel build //app:rosetta_release //app:rosetta_release_aab
 bazel build //app:rosetta_android_test //app/benchmark:benchmark_apk
 
 # 编译并直接安装 Debug / Release APK 到设备
@@ -68,6 +68,7 @@ bazel run --config=local //tools/device -- baseline-profile -serial <序列号>
 # 在 Android Studio 打开仓库根目录即可开箱同步与一键运行，也可从终端强制刷新 IDE 同步缓存：
 ./gradlew bazelSync
 ./gradlew :app:assembleDebug          # 零 Gradle 编译，100% 委托 Bazel 构建 //app:rosetta_debug
+./gradlew :app:bundleDebug            # 零 Gradle 编译，100% 委托 Bazel 构建 //app:rosetta_debug_aab
 
 # 统一自动格式化（Go / Rust / C++ / Kotlin）
 bazel run --config=local //bazel/lint:format
@@ -90,7 +91,7 @@ bazel run --config=local //tools/device -- --help
 
 1. **自包含 Bazel 引导**：按 `bazel.bin` / `BAZEL_BIN` / `local.properties` → 本机 `bazelisk` 或与 `.bazelversion` 匹配的 `bazel`（支持 `PATH`、Homebrew、WinGet、Scoop、登录 Shell）的顺序查找；若缺失（或 `bazel.toolchain.mode=download`），自动从 GitHub Releases 下载对应平台的官方二进制与 `.sha256`，校验通过后缓存到 `~/.gradle/bazel-toolchains/`，并自动注入 NDK 内置 `python3` 与 `ANDROID_HOME`/`ANDROID_NDK_HOME`。
 2. **动态模块同步、跨模块与三方库源码跳转**：Gradle Sync 时运行通用 Bazel Aspect（`//bazel/ide:project_info.bzl`），把 KSP2/Hilt/Room/AIDL/Proto/GoBind/UniFFI 的 `.srcjar` 与生成资源展开至被忽略的 `.ide/generated/`，在内存中动态 `include` 全部 15 个模块、建立模块间 `project(":...")` 依赖，并按 Bazel 解析的 `maven_coordinates`（`isTransitive = false`）与 `maven_repository` 自动映射全部三方 Maven 依赖（Android Studio 原生拉取并关联三方库 `-sources.jar`，支持直接跳转源码），同时将全部 Gradle 输出目录重定向到 `.ide/build/`（零源码树污染）。
-3. **100% Bazel 编译与原生安装调试**：插件通过 AGP 9 `SingleArtifact.APK` 替换 API 将 `:app:assembleDebug`、`:app:assembleRelease` 与 `:app:assembleDebugAndroidTest` 完整委托给 `BazelBuildApkTask`（零 Gradle Kotlin/D8/R8/AAPT2 执行），并写入标准 `output-metadata.json` 与 `redirect.txt`。在 Android Studio 中直接点击 **Run ▶**、**Debug 🐞** 或运行 AndroidTest，即可由 Bazel（含 BuildBuddy RBE）出包并交给 AS 原生安装、启动与挂载调试器。
+3. **100% Bazel 编译与原生安装调试 / 签名出包**：插件通过 AGP 9 `SingleArtifact.APK` 替换与 Bundle 任务改接，将 `:app:assembleDebug`、`:app:assembleRelease`、`:app:assembleDebugAndroidTest` 及 `:app:bundleDebug`、`:app:bundleRelease` 完整委托给 `BazelBuildApkTask` / `BazelBuildBundleTask`（零 Gradle Kotlin/D8/R8/AAPT2 执行），并写入标准 `output-metadata.json` 与 `redirect.txt`。在 Android Studio 中直接点击 **Run ▶**、**Debug 🐞**、**Build APKs / App Bundles**、**Generate Signed App Bundle or APK**（自动读取向导注入的 `android.injected.signing.*` 与 `android.injected.apk.location` 在本地重签并导出，不将私钥传入 Bazel/RBE 缓存）或运行单测与 AndroidTest，全部体验与原生 Gradle 工程保持一致。
 
 ## 构建架构与边界
 

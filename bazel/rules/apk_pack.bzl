@@ -244,3 +244,134 @@ apk_audit_test = rule(
         "@rules_python//python:toolchain_type",
     ],
 )
+
+def _pack_aab_impl(ctx):
+    android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
+    out_aab = ctx.actions.declare_file(ctx.attr.name + ".aab")
+
+    args = ctx.actions.args()
+    args.use_param_file("@%s", use_always = True)
+    args.set_param_file_format("multiline")
+    args.add("--apk", ctx.file.apk.path)
+    args.add("--aapt2", android_sdk.aapt2.executable.path)
+    args.add("--min-sdk", str(ctx.attr.min_sdk))
+    args.add("--out-aab", out_aab.path)
+
+    inputs = [ctx.file.apk]
+    if ctx.file.keystore:
+        args.add("--keystore", ctx.file.keystore.path)
+        inputs.append(ctx.file.keystore)
+
+    ctx.actions.run(
+        mnemonic = "AabPack",
+        progress_message = "Packing Android App Bundle %{label}",
+        executable = ctx.executable._aab_packer,
+        tools = [android_sdk.aapt2],
+        arguments = [args],
+        inputs = depset(inputs),
+        outputs = [out_aab],
+    )
+
+    providers = [DefaultInfo(files = depset([out_aab]))]
+    if ApkPackInfo in ctx.attr.apk:
+        providers.append(ctx.attr.apk[ApkPackInfo])
+    return providers
+
+pack_aab = rule(
+    implementation = _pack_aab_impl,
+    attrs = {
+        "apk": attr.label(allow_single_file = [".apk"], mandatory = True),
+        "keystore": attr.label(
+            default = Label("//bazel/rules:default_debug_keystore"),
+            allow_single_file = True,
+            cfg = "exec",
+        ),
+        "min_sdk": attr.int(default = ANDROID_MIN_SDK),
+        "_aab_packer": attr.label(
+            default = Label("//tools/apk-packer:aab_packer"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    toolchains = ["@rules_android//toolchains/android_sdk:toolchain_type"],
+)
+
+def _aab_audit_test_impl(ctx):
+    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    java_runtime = ctx.toolchains["@bazel_tools//tools/jdk:runtime_toolchain_type"].java_runtime
+    jarsigner = java_runtime.java_executable_exec_path.rsplit("/", 1)[0] + "/jarsigner"
+    if java_runtime.java_executable_exec_path.endswith(".exe"):
+        jarsigner += ".exe"
+    report = ctx.actions.declare_file(ctx.attr.name + "_report.txt")
+
+    args = [
+        ctx.file._audit_script.path,
+        "--aab",
+        ctx.file.aab.path,
+        "--bundletool",
+        ctx.executable._bundletool.path,
+        "--out-report",
+        report.path,
+    ]
+    if ctx.attr.require_signature:
+        args.extend(["--jarsigner", jarsigner])
+
+    extra_inputs = []
+    if ApkPackInfo in ctx.attr.aab:
+        info = ctx.attr.aab[ApkPackInfo]
+        for so in info.native_lib_paths:
+            args.extend(["--expected-so", so])
+        for asset in info.stored_asset_paths:
+            args.extend(["--expected-stored-asset", asset])
+        for prefix, dir_file in info.stored_asset_dir_specs:
+            args.extend(["--expected-stored-asset-dir", "%s=%s" % (prefix, dir_file.path)])
+            extra_inputs.append(dir_file)
+        if info.has_baseline_profile:
+            args.append("--require-baseline-profile")
+
+    for entry in ctx.attr.required_nonempty_entries:
+        args.extend(["--required-nonempty-entry", entry])
+
+    ctx.actions.run(
+        mnemonic = "AabAudit",
+        progress_message = "Auditing AAB contract for %{label}",
+        executable = py_exe,
+        arguments = args,
+        inputs = depset(
+            [ctx.file.aab, ctx.file._audit_script] + extra_inputs,
+            transitive = [java_runtime.files],
+        ),
+        tools = [ctx.attr._bundletool[DefaultInfo].files_to_run],
+        outputs = [report],
+    )
+
+    runner = ctx.actions.declare_file(ctx.attr.name + "_runner.sh")
+    ctx.actions.write(
+        runner,
+        '#!/usr/bin/env bash\nset -euo pipefail\ncat "%s"\n' % report.short_path,
+        is_executable = True,
+    )
+    return [DefaultInfo(executable = runner, runfiles = ctx.runfiles(files = [report]))]
+
+aab_audit_test = rule(
+    implementation = _aab_audit_test_impl,
+    test = True,
+    attrs = {
+        "aab": attr.label(allow_single_file = [".aab"], mandatory = True),
+        "require_signature": attr.bool(default = True),
+        "required_nonempty_entries": attr.string_list(),
+        "_audit_script": attr.label(
+            default = Label("//bazel/rules:aab_audit.py"),
+            allow_single_file = True,
+        ),
+        "_bundletool": attr.label(
+            default = Label("//tools/apk-packer:bundletool_runner"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    toolchains = [
+        "@bazel_tools//tools/jdk:runtime_toolchain_type",
+        "@rules_python//python:toolchain_type",
+    ],
+)

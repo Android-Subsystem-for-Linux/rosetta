@@ -29,7 +29,9 @@ bazelIde.configure {
         "//app:app_android_test_lib",
         "//app/benchmark:benchmark_lib",
         "//framework/startup/ksp:ksp",
+        "//framework/startup/ksp:startup_task_processor_test",
         "//framework/worker/ksp:ksp",
+        "//framework/worker/ksp:process_manifest_test_lib",
         "//framework/startup/core:unit_tests_lib",
         "//runtime/display/android:unit_tests_lib",
     )
@@ -37,6 +39,10 @@ bazelIde.configure {
         "debug" to "//app:rosetta_debug",
         "release" to "//app:rosetta_release",
         "debugAndroidTest" to "//app:rosetta_android_test",
+    )
+    bundleTargets = mapOf(
+        "debug" to "//app:rosetta_debug_aab",
+        "release" to "//app:rosetta_release_aab",
     )
 }
 

@@ -3,7 +3,7 @@ load("@rules_java//java:defs.bzl", "java_import")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
-load("//bazel/rules:apk_pack.bzl", "apk_audit_test", "pack_apk")
+load("//bazel/rules:apk_pack.bzl", "aab_audit_test", "apk_audit_test", "pack_aab", "pack_apk")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
 load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
 load("//bazel/rules:ksp2.bzl", "ksp2_generate")
@@ -254,6 +254,17 @@ pack_apk(
     deps = _APP_PACK_DEPS,
 )
 
+# Android App Bundles (.aab) derived from the contract-verified APKs (16 KB native libs + stored assets).
+pack_aab(
+    name = "rosetta_debug_aab",
+    apk = ":rosetta_debug",
+)
+
+pack_aab(
+    name = "rosetta_release_aab",
+    apk = ":rosetta_release",
+)
+
 # Instrumentation test APK (bundles busybox-aarch64 in assets/rootfs/busybox-aarch64).
 genrule(
     name = "android_test_manifest",
@@ -344,6 +355,22 @@ apk_audit_test(
     name = "rosetta_release_audit_test",
     apk = ":rosetta_release",
     min_process_prefix_counts = {":worker": "512"},
+    required_nonempty_entries = [
+        "META-INF/services/com.github.rosetta.worker.RoleFactory",
+    ],
+)
+
+aab_audit_test(
+    name = "rosetta_debug_aab_audit_test",
+    aab = ":rosetta_debug_aab",
+    required_nonempty_entries = [
+        "META-INF/services/com.github.rosetta.worker.RoleFactory",
+    ],
+)
+
+aab_audit_test(
+    name = "rosetta_release_aab_audit_test",
+    aab = ":rosetta_release_aab",
     required_nonempty_entries = [
         "META-INF/services/com.github.rosetta.worker.RoleFactory",
     ],

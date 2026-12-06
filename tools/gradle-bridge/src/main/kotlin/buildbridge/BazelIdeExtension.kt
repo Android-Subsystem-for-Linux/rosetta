@@ -11,6 +11,7 @@ open class BazelIdeExtension(private val onConfigured: Action<BazelIdeExtension>
     var testInstrumentationRunner: String = "androidx.test.runner.AndroidJUnitRunner"
     var ideTargets: List<String> = emptyList()
     var apkTargets: Map<String, String> = emptyMap()
+    var bundleTargets: Map<String, String> = emptyMap()
 
     fun configure(action: Action<BazelIdeExtension>) {
         action.execute(this)

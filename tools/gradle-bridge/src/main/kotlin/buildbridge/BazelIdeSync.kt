@@ -46,7 +46,7 @@ internal object BazelIdeSync {
         @SerializedName("compile_jars") val compileJars: List<String> = emptyList(),
         @SerializedName("maven_coords") val mavenCoords: List<String> = emptyList(),
         @SerializedName("maven_repos") val mavenRepos: List<String> = emptyList(),
-        @SerializedName("maven_jars") val mavenJars: List<String> = emptyList(),
+        @SerializedName("maven_jar_coords") val mavenJarCoords: Map<String, String> = emptyMap(),
         @SerializedName("direct_deps") val directDeps: List<String> = emptyList(),
     )
 
@@ -209,7 +209,10 @@ internal object BazelIdeSync {
         targets: List<TargetInfo>,
         appPackage: String,
     ): List<ModuleModel> {
-        val globalMavenJars = targets.flatMapTo(HashSet()) { it.mavenJars }
+        val globalJarToCoord = HashMap<String, String>()
+        for (t in targets) {
+            globalJarToCoord.putAll(t.mavenJarCoords)
+        }
         val byPkg = TreeMap<String, MutableList<TargetInfo>>()
         for (t in targets) {
             if (t.pkg.isEmpty() || t.pkg.startsWith("bazel/") || t.pkg.startsWith("tools/")) {
@@ -219,7 +222,7 @@ internal object BazelIdeSync {
         }
         val includedPkgs = byPkg.keys.toSet()
         return byPkg.map { (pkg, group) ->
-            buildModuleModel(pkg, group, includedPkgs, globalMavenJars, appPackage)
+            buildModuleModel(pkg, group, includedPkgs, globalJarToCoord, appPackage)
         }
     }
 
@@ -233,13 +236,22 @@ internal object BazelIdeSync {
             jars.addAll(target.compileJars)
             mavenCoords.addAll(target.mavenCoords)
         }
+
+        fun promoteMappedJars(globalJarToCoord: Map<String, String>) {
+            val iter = jars.iterator()
+            while (iter.hasNext()) {
+                val coord = globalJarToCoord[iter.next()] ?: continue
+                mavenCoords.add(coord)
+                iter.remove()
+            }
+        }
     }
 
     private fun buildModuleModel(
         pkg: String,
         group: List<TargetInfo>,
         includedPkgs: Set<String>,
-        globalMavenJars: Set<String>,
+        globalJarToCoord: Map<String, String>,
         appPackage: String,
     ): ModuleModel {
         val isApp = pkg == appPackage
@@ -280,14 +292,10 @@ internal object BazelIdeSync {
             }
         }
 
-        pruneCompileJars(
-            includedPkgs,
-            globalMavenJars,
-            isAndroid,
-            main.jars,
-            unitTest.jars,
-            androidTest.jars,
-        )
+        main.promoteMappedJars(globalJarToCoord)
+        unitTest.promoteMappedJars(globalJarToCoord)
+        androidTest.promoteMappedJars(globalJarToCoord)
+        pruneCompileJars(includedPkgs, isAndroid, main.jars, unitTest.jars, androidTest.jars)
         unitTest.mavenCoords.removeAll(main.mavenCoords)
         androidTest.mavenCoords.removeAll(main.mavenCoords)
         testProjectDeps.removeAll(projectDeps)
@@ -321,7 +329,6 @@ internal object BazelIdeSync {
 
     private fun pruneCompileJars(
         includedPkgs: Set<String>,
-        globalMavenJars: Set<String>,
         isAndroid: Boolean,
         mainJars: MutableSet<String>,
         unitTestJars: MutableSet<String>,
@@ -329,8 +336,7 @@ internal object BazelIdeSync {
     ) {
         val stripPrefixes = includedPkgs.map { "/bin/$it/" }
         val shouldStrip: (String) -> Boolean = { jar ->
-            jar in globalMavenJars ||
-                stripPrefixes.any { jar.contains(it) } ||
+            stripPrefixes.any { jar.contains(it) } ||
                 (isAndroid && jar.endsWith("/android.jar") && jar.contains("/platforms/android-"))
         }
         mainJars.removeAll(shouldStrip)
