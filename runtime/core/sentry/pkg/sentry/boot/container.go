@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -552,7 +553,7 @@ func (r *Runtime) Pause() error {
 	return nil
 }
 
-const guestVulkanDriverFilesEnv = "VK_DRIVER_FILES=/mnt/asl/graphics/share/vulkan/icd.d/asl_icd.aarch64.json"
+const guestVulkanDriverFilesEnv = "VK_DRIVER_FILES=" + assets.OptMountPath + "/graphics/share/vulkan/icd.d/asl_icd.aarch64.json"
 
 func (r *Runtime) hasVulkanCapset() bool {
 	if !r.virtgpuEnabled {

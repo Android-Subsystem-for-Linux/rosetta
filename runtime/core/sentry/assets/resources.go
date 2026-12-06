@@ -10,13 +10,29 @@ import (
 )
 
 const (
-	// directory is the APK asset subtree that holds every guest-visible resource.
+	// directory is the APK asset subtree that holds every packaged resource.
 	directory = "mnt"
-	// MountPath is the read-only resource root of every container. Relative names
-	// under directory keep their path, so assets/mnt/a/b is MountPath/a/b.
+	// InitResourcePath is the relative path under directory for the container
+	// init binary (tini), bound only from Sentry's source namespace and never
+	// exposed under MountPath.
+	InitResourcePath = "init/tini"
+	// OptResourceDir is the relative directory under directory mounted read-only
+	// at OptMountPath inside every container.
+	OptResourceDir = "opt"
+	// MountPath is the top-level ASL mount root inside every container.
 	MountPath = "/mnt/asl"
-	// SysrootLibraryPath holds the shared AArch64 glibc and its dynamic loader.
-	SysrootLibraryPath = MountPath + "/sysroot/lib"
+	// OptMountPath holds read-only static payloads (sysroot, xta64, graphics, audio).
+	OptMountPath = MountPath + "/" + OptResourceDir
+	// RunMountPath holds on-demand dynamic runtime mounts (pulse, wayland, xdg).
+	RunMountPath = MountPath + "/run"
+	// PulseRunMount is the read-only bind target for the host PulseAudio socket dir.
+	PulseRunMount = RunMountPath + "/pulse"
+	// WaylandRunMount is the read-only bind target for the host Wayland socket dir.
+	WaylandRunMount = RunMountPath + "/wayland"
+	// XDGRuntimeMount is the writable tmpfs XDG_RUNTIME_DIR mountpoint.
+	XDGRuntimeMount = RunMountPath + "/xdg"
+	// GlibcLibraryPath holds the private AArch64 glibc and dynamic loader for xta64.
+	GlibcLibraryPath = OptMountPath + "/glibc/lib"
 )
 
 // Entry is immutable metadata for one child of a resource directory.

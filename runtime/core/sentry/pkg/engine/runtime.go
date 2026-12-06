@@ -148,18 +148,18 @@ const (
 	// package builds without importing linux-only boot code.
 	multiContainerAnnotation   = "dev.rosetta.sandbox.multi-container"
 	audioAnnotation            = "dev.rosetta.audio"
-	guestAudioPulseMount       = "/mnt/asl/audio/pulse"
-	guestPulseServerEnv        = "PULSE_SERVER=unix:/mnt/asl/audio/pulse/native"
+	guestAudioPulseMount       = "/mnt/asl/run/pulse"
+	guestPulseServerEnv        = "PULSE_SERVER=unix:/mnt/asl/run/pulse/native"
 	displayAnnotation          = "dev.rosetta.display"
 	virtgpuSocketAnnotation    = "dev.rosetta.virtgpu.socket"
-	guestDisplaySockMount      = "/mnt/asl/display/sock"
-	guestDisplayRuntimeMount   = "/mnt/asl/display/runtime"
-	guestWaylandDisplayEnv     = "WAYLAND_DISPLAY=/mnt/asl/display/sock/wayland-0"
-	guestXdgRuntimeDirEnv      = "XDG_RUNTIME_DIR=/mnt/asl/display/runtime"
+	guestWaylandMount          = "/mnt/asl/run/wayland"
+	guestXDGRuntimeMount       = "/mnt/asl/run/xdg"
+	guestWaylandDisplayEnv     = "WAYLAND_DISPLAY=wayland-0"
+	guestXdgRuntimeDirEnv      = "XDG_RUNTIME_DIR=/mnt/asl/run/xdg"
 	guestGfxstreamTransportEnv = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
-	guestGfxstreamTestdataEnv  = "GFXSTREAM_TESTDATA_PATH=/mnt/asl/graphics/lib/winsys"
-	guestMobileGluesDirEnv     = "MG_DIR_PATH=/mnt/asl/graphics/share/winsys"
-	guestGraphicsLibraryDir    = "/mnt/asl/graphics/lib"
+	guestGfxstreamTestdataEnv  = "GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private"
+	guestMobileGluesDirEnv     = "MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues"
+	guestGraphicsLibraryDir    = "/mnt/asl/opt/graphics/lib"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
@@ -239,6 +239,7 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 			Options:     []string{"bind", "ro"},
 		})
 	}
+	ensureXDGRuntimeMount(spec)
 	if spec.Process != nil {
 		applyAudioEnv(spec.Process)
 	}
@@ -246,9 +247,37 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 }
 
 func applyAudioEnv(proc *specs.Process) {
-	if !hasEnvKey(proc.Env, "PULSE_SERVER") {
-		proc.Env = append(proc.Env, guestPulseServerEnv)
+	for _, pair := range [][2]string{
+		{"PULSE_SERVER", guestPulseServerEnv},
+		{"XDG_RUNTIME_DIR", guestXdgRuntimeDirEnv},
+	} {
+		if !hasEnvKey(proc.Env, pair[0]) {
+			proc.Env = append(proc.Env, pair[1])
+		}
 	}
+}
+
+func ensureXDGRuntimeMount(spec *specs.Spec) {
+	if hasMountDestination(spec.Mounts, guestXDGRuntimeMount) {
+		return
+	}
+	var uid, gid uint32
+	if spec.Process != nil {
+		uid = spec.Process.User.UID
+		gid = spec.Process.User.GID
+	}
+	spec.Mounts = append(spec.Mounts, specs.Mount{
+		Destination: guestXDGRuntimeMount,
+		Type:        "tmpfs",
+		Source:      "tmpfs",
+		Options: []string{
+			"nosuid",
+			"nodev",
+			"mode=0700",
+			fmt.Sprintf("uid=%d", uid),
+			fmt.Sprintf("gid=%d", gid),
+		},
+	})
 }
 
 // displaySocketDir derives the deterministic short host directory matching
@@ -291,33 +320,15 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	if _, ok := spec.Annotations[virtgpuSocketAnnotation]; !ok {
 		spec.Annotations[virtgpuSocketAnnotation] = filepath.Join(dir, "gpu")
 	}
-	if !hasMountDestination(spec.Mounts, guestDisplaySockMount) {
+	if !hasMountDestination(spec.Mounts, guestWaylandMount) {
 		spec.Mounts = append(spec.Mounts, specs.Mount{
-			Destination: guestDisplaySockMount,
+			Destination: guestWaylandMount,
 			Type:        "bind",
 			Source:      sockDir,
 			Options:     []string{"bind", "ro"},
 		})
 	}
-	if !hasMountDestination(spec.Mounts, guestDisplayRuntimeMount) {
-		var uid, gid uint32
-		if spec.Process != nil {
-			uid = spec.Process.User.UID
-			gid = spec.Process.User.GID
-		}
-		spec.Mounts = append(spec.Mounts, specs.Mount{
-			Destination: guestDisplayRuntimeMount,
-			Type:        "tmpfs",
-			Source:      "tmpfs",
-			Options: []string{
-				"nosuid",
-				"nodev",
-				"mode=0700",
-				fmt.Sprintf("uid=%d", uid),
-				fmt.Sprintf("gid=%d", gid),
-			},
-		})
-	}
+	ensureXDGRuntimeMount(spec)
 	if spec.Process != nil {
 		applyDisplayEnv(spec.Process)
 	}

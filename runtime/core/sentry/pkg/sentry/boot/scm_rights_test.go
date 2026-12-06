@@ -157,7 +157,7 @@ func TestDecorfsHostUDSSCMRightsAllKinds(t *testing.T) {
 	defer root.DecRef(ctx)
 	task := newVirtgpuTestTask(t, r, ctx, root)
 
-	// Connect guest AF_UNIX SOCK_STREAM socket to /mnt/asl/display/sock/wayland-0.
+	// Connect guest AF_UNIX SOCK_STREAM socket to the bound Wayland socket dir.
 	ep := transport.NewConnectioned(task, linux.SOCK_STREAM, r.Kernel)
 	sockFD, serr := sentryunix.NewSockfsFile(task, ep, linux.SOCK_STREAM)
 	if serr != nil {

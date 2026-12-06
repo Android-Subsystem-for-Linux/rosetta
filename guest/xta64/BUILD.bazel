@@ -173,7 +173,7 @@ cc_binary(
         "-rdynamic",
         "-Wl,--image-base=0x34800000",
         "-Wl,--disable-new-dtags",
-        "-Wl,-rpath,/mnt/asl/sysroot/lib",
+        "-Wl,-rpath,/mnt/asl/opt/glibc/lib",
         "-Wl,--no-as-needed",
         "-lc",
         "-lm",
@@ -213,7 +213,7 @@ genrule(
     srcs = [":boot_built"],
     outs = ["boot_elf"],
     cmd = "$(execpath //tools/xta64-elf-patch:xta64-elf-patch) " +
-          "$(execpath :boot_built) $@ /mnt/asl/sysroot/lib/ld-linux-aarch64.so.1",
+          "$(execpath :boot_built) $@ /mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1",
     executable = True,
     tools = ["//tools/xta64-elf-patch:xta64-elf-patch"],
 )

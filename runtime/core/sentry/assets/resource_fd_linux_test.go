@@ -11,7 +11,7 @@ import (
 
 // Standalone builds read embed.FS and must hand out a mappable memfd.
 func TestResourceFDMemfd(t *testing.T) {
-	const name = "xta64/etc/box64rc"
+	const name = "opt/xta64/etc/box64rc"
 	want, err := packagedResources.ReadFile(directory + "/" + name)
 	if err != nil {
 		t.Fatal(err)

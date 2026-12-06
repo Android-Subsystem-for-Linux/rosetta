@@ -14,7 +14,7 @@ rootfs 先打成标准 tar 归档，再传输并在设备解包，保留原符�
 
 Go 主进程直接调用现有 `roles/sentry.Boot/Start/WaitDone/Stop`，内部使用 `host.New`、`systrap.NewHosted`、标准 `MapFile`/Context 和 `Kernel.CreateProcess`。decorfs 在同一 Sentry 进程内固定 rootfs 与 bind 源并直接完成 VFS 挂载，不再创建 Gofer 子进程或 LISAFS 连接。每次请求地址空间时才创建独立 Rust peer，不预拉进程。测试进程间仅保留既定 Executor Bootstrap/三 FD、Ready、Create/Start 的适配；共享 syscall、queue、Context、D-Bus 和终止 pipe 保持原样。Detach 等待原 Rust child 的实际进程死亡。
 
-Go 驱动由 `cmd/` 下的源码直接复用 `core/go.mod` 构建，不需要 overlay、单独的 Go module 或生产源码改动。standalone 使用既有 `go:embed` 资源后端，保留框架正常装配；没有 APK assets 副本目录入口。普通 x86_64 ELF 经现有 binfmt 规则进入 `/mnt/asl/xta64/boot`，由 Box64 兼容层装载，所有 x64 执行交给 shim；它与 APK 使用同源资源，但不能替代 APK assets API 验证。
+Go 驱动由 `cmd/` 下的源码直接复用 `core/go.mod` 构建，不需要 overlay、单独的 Go module 或生产源码改动。standalone 使用既有 `go:embed` 资源后端，保留框架正常装配；没有 APK assets 副本目录入口。普通 x86_64 ELF 经现有 binfmt 规则进入 `/mnt/asl/opt/xta64/boot`，由 Box64 兼容层装载，所有 x64 执行交给 shim；它与 APK 使用同源资源，但不能替代 APK assets API 验证。
 
 报告目录保存 peer 与驱动的 SHA-256（`binaries.sha256`）、设备属性、guest stdout/stderr、完整诊断日志（`hosted.log`、`adb.log`）和 `result.json`。Go mobile 初始化可能重定向原 stderr，因此驱动显式恢复到 `hosted.log`；Rust peer 的测试 logger 同样写 stderr，保留具体 DecodeError、guest PC 和真实进程退出信息。解码或执行失败不会用另一个程序、解释器或缩减输入代替。
 

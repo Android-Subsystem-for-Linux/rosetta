@@ -7,7 +7,7 @@ import "github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 
 const (
 	ResourceDir    = "xta64"
-	BasePath       = assets.MountPath + "/" + ResourceDir
+	BasePath       = assets.OptMountPath + "/" + ResourceDir
 	LoaderPath     = BasePath + "/boot"
 	ConfigPath     = BasePath + "/etc/box64rc"
 	Box64CachePath = "/var/cache/x64loader"

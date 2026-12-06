@@ -368,7 +368,7 @@ mod tests {
         elf[0x700..0x708].copy_from_slice(&DT_RUNPATH.to_le_bytes());
         elf[0x708..0x710].copy_from_slice(&0x42u64.to_le_bytes());
 
-        let target = "/mnt/asl/sysroot/lib/ld-linux-aarch64.so.1";
+        let target = "/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1";
         patch_bytes(&mut elf, target).unwrap();
 
         assert_eq!(read_u64(&elf, p0 + 8).unwrap(), 0x280);

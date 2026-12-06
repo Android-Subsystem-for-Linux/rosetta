@@ -84,7 +84,7 @@ linux_guest_cxx_so(
     src = "@mesa//:mesa_gfxstream_guest_vulkan_linux",
 )
 
-# 4. Complete sys/display Android assets tree (mnt/{display,graphics})
+# 5. Complete guest graphics Android assets tree (mnt/opt/graphics)
 graphics_assets_bundle(
     name = "assets_tree",
     config_json = ":config.json",

@@ -135,7 +135,7 @@ pub(crate) fn ensure() -> Option<&'static MgEglDispatch> {
     if let Some(d) = active() {
         return Some(d);
     }
-    let path = backend::library_path("../libmobileglues.so").ok()?;
+    let path = backend::library_path("libmobileglues.so").ok()?;
     let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: loads the packaged `libmobileglues.so` into a local namespace and keeps it resident.
     let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };

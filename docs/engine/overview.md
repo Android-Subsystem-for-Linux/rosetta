@@ -196,7 +196,7 @@ Android 没有 `/etc/resolv.conf`。engine 每次启动把 engine 网络的 reso
 | 功能 | 当前行为 |
 |---|---|
 | `docker version`、`info`、`pull`、`images` | 可用；Android 上不执行宿主 `runc`/`docker-init --version`（`docker-init` 是运行时资源里的客体程序，Go 的 `os/exec` 在 Android 10 上也会触发被 seccomp 终止的 `pidfd_open`），`info` 里的 runc/init 版本为 `N/A` |
-| `docker run`、`create`、`start`、`stop`、`rm`、`logs` | 每个容器一个 Sentry，退出码与日志正确；`--init` 使用随运行时资源打包的静态 `tini`（`docker/docker-init`），由 Sentry 从源命名空间只读挂到容器的 `/sbin/docker-init` |
+| `docker run`、`create`、`start`、`stop`、`rm`、`logs` | 每个容器一个 Sentry，退出码与日志正确；`--init` 使用随运行时资源打包的静态 `tini`（`init/tini`），由 Sentry 从源命名空间只读挂到容器的 `/sbin/docker-init` |
 | attach | 前台 `docker run`、`-i` 与 `docker attach` 经 [API 隧道](#docker-api) 可用 |
 | 网络 | host、null、[bridge](#bridge-驱动) 与共享网络栈（`--network container:<id>`、compose `network_mode: service:<svc>`）可用：缺省 bridge 与自定义网络出网、容器互访、网络隔离、`network connect`/`disconnect`、`-p`/`-P` [发布端口](#端口发布)、自定义网络的[内嵌 DNS](#内嵌-dns)，以及多容器同 Sentry 共享回环与网卡；同 Sentry 下同时支持 `--pid container:<id>` / `--ipc container:<id>`，单独跨独立网络栈共享 PID/IPC 报 `ErrNotImplemented` |
 | 要在宿主 mount 的选项 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath 与插件报 EPERM；只读 bind 挂载不递归，`bind-recursive=readonly` 报错 |

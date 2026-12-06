@@ -16,7 +16,7 @@
 | 嵌套 `labwc 0.7.1` · 并发 `vkcube-wayland`（60 帧）+ `glmark2-es2-wayland` | **PASS** | 两者均退出码 0，`glmark2-es2` 实测 **244 FPS**（4.112 ms/帧，Score 243） |
 | 独立 Compute/Transfer · 非一致 `memType[1]` 64 KiB 拷贝 + 100× 压测 | **PASS** | `mismatches=0`，`DisplayRole` FD 数 `117 → 116`（零泄漏，零 SELinux `dmabuf` 拒绝） |
 | 跨 API 零拷贝像素验证（Vulkan→AHB→EGLImage→GLES `glReadPixels`） | **PASS** | `RGBA8` 与 `BGRA8` 均精确回读 `(255, 64, 16, 255)`，无 B/R 通道反转 |
-| 最小容器回退（移除系统 `libwayland-client.so*` 与 `libffi.so*`） | **PASS** | 经 `DT_RPATH` 自动装载 `/mnt/asl/graphics/lib/winsys/` 随包库，设备枚举正常 |
+| 最小容器回退（移除系统 `libwayland-client.so*` 与 `libffi.so*`） | **PASS** | 经 `DT_RPATH` 自动装载 `/mnt/asl/opt/graphics/lib/private/` 随包库，设备枚举正常 |
 | 回归 · 直连宿主 `wayland-0` `glmark2-es2-wayland` / `glmark2-wayland` | **PASS** | **337 FPS**（2.973 ms/帧） / **345 FPS**（2.904 ms/帧，MobileGlues GL 4.0） |
 | 隔离 · 无 `dev.rosetta.display=true` 标签容器 | **PASS** | 无 `/dev/dri/renderD128`，`VK_DRIVER_FILES` 与 `WAYLAND_DISPLAY` 均未设置 |
 
@@ -24,7 +24,7 @@
 
 | 设备、源码、产物 | 方法 |
 | --- | --- |
-| 22101317C（`sunstone`），Android 14 / API 34，Qualcomm Adreno 619，系统 GLES 3.2。`app-debug.apk`（debuggable，`:sys:display` 宿主纯 Rust Wayland Server + `libasl-{egl,gbm,gles}.so`），`gfxstream` `ea1439df` 原版只读，`MobileGlues` `rosetta`（基于 `2.0.1`） | ARM64 多核容器（`--label dev.rosetta.display=true`，零手工 `-e` 参数），容器内直接执行 `glmark2-es2-wayland` / `glmark2-wayland`（`-b build:duration=2.0 --visual-config=stencil=8 --swap-mode=immediate`，默认 800×600；Adreno 619 仅提供 `depth=24, stencil=8` 离屏配置，而 `glmark2` 默认参数硬拒绝 `stencil > 0`，普通 EGL/Wayland 应用按 `>= 0` 匹配不受影响）。直连模式为客户端直接连接宿主 `/mnt/asl/display/sock/wayland-0`；嵌套桌面模式在容器内运行未修改 Ubuntu 24.04 `labwc 0.7.1`（`WLR_BACKENDS=wayland WLR_RENDERER=gles2 WLR_WL_OUTPUTS=1`，默认自启 `swaybg`、`waybar` 与 rootless `Xwayland :0`），由 `labwc` 经 `EGL_EXT_image_dma_buf_import` 将窗口化 3D 表面采样合成后再提交宿主 `wayland-0`。两类数据均为无附加 `SurfaceView` 时的纯 GPU/协议路径绝对成本。 |
+| 22101317C（`sunstone`），Android 14 / API 34，Qualcomm Adreno 619，系统 GLES 3.2。`app-debug.apk`（debuggable，`:sys:display` 宿主纯 Rust Wayland Server + `libasl-{egl,gbm,gles}.so`），`gfxstream` `ea1439df` 原版只读，`MobileGlues` `rosetta`（基于 `2.0.1`） | ARM64 多核容器（`--label dev.rosetta.display=true`，零手工 `-e` 参数），容器内直接执行 `glmark2-es2-wayland` / `glmark2-wayland`（`-b build:duration=2.0 --visual-config=stencil=8 --swap-mode=immediate`，默认 800×600；Adreno 619 仅提供 `depth=24, stencil=8` 离屏配置，而 `glmark2` 默认参数硬拒绝 `stencil > 0`，普通 EGL/Wayland 应用按 `>= 0` 匹配不受影响）。直连模式为客户端直接连接宿主 `wayland-0`（经 `/mnt/asl/run/xdg/wayland-0`）；嵌套桌面模式在容器内运行未修改 Ubuntu 24.04 `labwc 0.7.1`（`WLR_BACKENDS=wayland WLR_RENDERER=gles2 WLR_WL_OUTPUTS=1`，默认自启 `swaybg`、`waybar` 与 rootless `Xwayland :0`），由 `labwc` 经 `EGL_EXT_image_dma_buf_import` 将窗口化 3D 表面采样合成后再提交宿主 `wayland-0`。两类数据均为无附加 `SurfaceView` 时的纯 GPU/协议路径绝对成本。 |
 
 | 运行形态与项目 | 结果 | 帧时 / 说明 |
 | --- | ---: | --- |

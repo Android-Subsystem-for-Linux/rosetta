@@ -101,8 +101,14 @@ func TestSentrySpecAudioAnnotation(t *testing.T) {
 	if !hasMountDestination(spec.Mounts, guestAudioPulseMount) {
 		t.Fatalf("expected %s mount in %+v", guestAudioPulseMount, spec.Mounts)
 	}
+	if !hasMountDestination(spec.Mounts, guestXDGRuntimeMount) {
+		t.Fatalf("expected %s tmpfs mount in %+v", guestXDGRuntimeMount, spec.Mounts)
+	}
 	if !hasEnvKey(spec.Process.Env, "PULSE_SERVER") {
 		t.Fatalf("expected PULSE_SERVER in %v", spec.Process.Env)
+	}
+	if !hasEnvKey(spec.Process.Env, "XDG_RUNTIME_DIR") {
+		t.Fatalf("expected XDG_RUNTIME_DIR in %v", spec.Process.Env)
 	}
 
 	badRaw, err := json.Marshal(specs.Spec{
@@ -135,11 +141,11 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("display enabled spec: %v", err)
 	}
-	if !hasMountDestination(spec.Mounts, guestDisplaySockMount) {
-		t.Fatalf("expected %s mount in %+v", guestDisplaySockMount, spec.Mounts)
+	if !hasMountDestination(spec.Mounts, guestWaylandMount) {
+		t.Fatalf("expected %s mount in %+v", guestWaylandMount, spec.Mounts)
 	}
-	if !hasMountDestination(spec.Mounts, guestDisplayRuntimeMount) {
-		t.Fatalf("expected %s tmpfs mount in %+v", guestDisplayRuntimeMount, spec.Mounts)
+	if !hasMountDestination(spec.Mounts, guestXDGRuntimeMount) {
+		t.Fatalf("expected %s tmpfs mount in %+v", guestXDGRuntimeMount, spec.Mounts)
 	}
 	if got := spec.Annotations[virtgpuSocketAnnotation]; !strings.HasSuffix(got, "/gpu") {
 		t.Fatalf("%s = %q, want .../gpu", virtgpuSocketAnnotation, got)
@@ -149,13 +155,16 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 			t.Fatalf("expected %s in %v", key, spec.Process.Env)
 		}
 	}
+	if !slices.Contains(spec.Process.Env, "WAYLAND_DISPLAY=wayland-0") {
+		t.Fatalf("expected relative WAYLAND_DISPLAY=wayland-0 in %v", spec.Process.Env)
+	}
 	var gotLD string
 	for _, entry := range spec.Process.Env {
 		if strings.HasPrefix(entry, "LD_LIBRARY_PATH=") {
 			gotLD = entry
 		}
 	}
-	if gotLD != "LD_LIBRARY_PATH=/opt/custom/lib:/mnt/asl/graphics/lib" {
+	if gotLD != "LD_LIBRARY_PATH=/opt/custom/lib:/mnt/asl/opt/graphics/lib" {
 		t.Fatalf("LD_LIBRARY_PATH = %q, want appended path", gotLD)
 	}
 
@@ -208,7 +217,7 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 		guestGfxstreamTransportEnv,
 		guestGfxstreamTestdataEnv,
 		guestMobileGluesDirEnv,
-		"LD_LIBRARY_PATH=/opt/exec/lib:/mnt/asl/graphics/lib",
+		"LD_LIBRARY_PATH=/opt/exec/lib:/mnt/asl/opt/graphics/lib",
 	} {
 		if !slices.Contains(gotProc.Env, want) {
 			t.Fatalf("exec env %v missing %q", gotProc.Env, want)

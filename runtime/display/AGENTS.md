@@ -2,7 +2,7 @@
 
 本文件覆盖 `runtime/display/android/`（Android 侧 Role 与输入桥）、`runtime/display/native/`（宿主纯 Rust 标准 Wayland Server、Kumquat GPU 服务与 VSYNC 合成桥接）与 `guest/graphics/`（客体 `libasl-egl.so`、`libasl-gbm.so`、`libasl-gles.so`、`libasl-vulkan.so`、gfxstream 客体库与 MobileGlues 图形栈），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。
 
-`runtime/display/android`（包 `com.github.rosetta.sys.display`）只依赖 `//framework/worker/runtime`（以 `@AutoService(RoleFactory::class)` 注册命名子角色 `RoleKey("display")` 对应的 `DisplayRole`，参数为 `StringArgument`），并通过同域 Bazel 目标消费 `//runtime/display/native` 的宿主原生库（16 KB 页对齐的 `libgfxstream_backend.so`、`librosetta_display.so`）与 UniFFI Kotlin 绑定，App 打包时汇入拍平的客体图形资产（`assets/mnt/display/`、`assets/mnt/graphics/`），不依赖 `//runtime/core/android` 或 `//app`。移除 `//runtime/display/android` 后，未开启 `dev.rosetta.display=true` 的容器与 Supervisor 保持原行为。
+`runtime/display/android`（包 `com.github.rosetta.sys.display`）只依赖 `//framework/worker/runtime`（以 `@AutoService(RoleFactory::class)` 注册命名子角色 `RoleKey("display")` 对应的 `DisplayRole`，参数为 `StringArgument`），并通过同域 Bazel 目标消费 `//runtime/display/native` 的宿主原生库（16 KB 页对齐的 `libgfxstream_backend.so`、`librosetta_display.so`）与 UniFFI Kotlin 绑定，App 打包时汇入拍平的客体图形资产（`assets/mnt/opt/graphics/`），不依赖 `//runtime/core/android` 或 `//app`。移除 `//runtime/display/android` 后，未开启 `dev.rosetta.display=true` 的容器与 Supervisor 保持原行为。
 
 每个开启显示的容器由其 `SentryRole` 派生一个按 `display:<containerId>` 命名的独立 `DisplayRole` Worker 进程（`retainSelf = true`，随 `SentryRole.children()` 参与 Supervisor 重启领养与容器退出回收）。进程内运行：
 
@@ -12,6 +12,6 @@
 - 基于 `ALooper` + `AChoreographer`（API 26）的按需 VSYNC 呈现线程（静态桌面零空闲唤醒，与 `attachSurface`/`detachSurface` 串行化，单层不透明全屏直出免合成、多层经 `CompositorGl` 单 Pass 合成）；
 - 通过 UniFFI 直接向 `wl_seat` 投递键盘、指针、触控、剪贴板与 IME 事件（无 `input` UDS）。
 
-宿主目录按 `SHA-256(containerId)` 前 16 位十六进制确定性派生（`<filesDir>/d/<hex16>`，由 `DisplaySockets.socketDirectory` 与 `runtime/core/sentry/pkg/engine/runtime.go` 共用同一规则）：`<dir>/gpu` 供 Sentry 树外 `virtgpu` 直连，`<dir>/s/` 只读 bind 至容器 `/mnt/asl/display/sock` 并仅暴露 `wayland-0`，容器 `/mnt/asl/display/runtime` 挂载可写 `tmpfs` 供 `XDG_RUNTIME_DIR` 使用。容器删除时由引擎清理 `<dir>` 目录。
+宿主目录按 `SHA-256(containerId)` 前 16 位十六进制确定性派生（`<filesDir>/d/<hex16>`，由 `DisplaySockets.socketDirectory` 与 `runtime/core/sentry/pkg/engine/runtime.go` 共用同一规则）：`<dir>/gpu` 供 Sentry 树外 `virtgpu` 直连，`<dir>/s/` 只读 bind 至容器 `/mnt/asl/run/wayland` 并仅暴露 `wayland-0`，容器 `/mnt/asl/run/xdg` 挂载可写 `tmpfs` 供 `XDG_RUNTIME_DIR` 使用，Sentry 并在其内预建 `wayland-0 -> ../wayland/wayland-0` 符号链接与 `flock` 锁定的 `wayland-0.lock`（使标准相对路径 `WAYLAND_DISPLAY=wayland-0` 可用且嵌套合成器自动顺延到 `wayland-1`）。容器删除时由引擎清理 `<dir>` 目录。
 
 `libgfxstream_backend.so` 与 `librosetta_display.so` 均由 Bazel `elf_audit_test` 门禁（包含在 `bazel test //...`）逐项校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 26 stub 或声明的同包库范围内。

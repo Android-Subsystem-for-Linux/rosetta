@@ -90,7 +90,7 @@ fn main() -> io::Result<()> {
     generate_gles_dispatch(&out)?;
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rustc-cdylib-link-arg=-Wl,--disable-new-dtags");
-        println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/winsys:$ORIGIN/..");
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/private:$ORIGIN/..");
         println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libGLESv2.so.2");
         println!("cargo:rustc-cdylib-link-arg=-Wl,-z,defs");
     }

@@ -61,8 +61,8 @@ func TestRegistryIsKernelScopedAndNewestRuleWins(t *testing.T) {
 
 func TestSystemRuleSurvivesUserRegistryChanges(t *testing.T) {
 	r := NewRegistry()
-	system := Rule{Name: "system-x64", Kind: Magic, Pattern: []byte{0x7f, 'E', 'L', 'F'}, Interpreter: "/mnt/asl/xta64/boot"}
-	r.SetSystemRule(system, []string{"BOX64_RCFILE=/mnt/asl/xta64/etc/box64rc"})
+	system := Rule{Name: "system-x64", Kind: Magic, Pattern: []byte{0x7f, 'E', 'L', 'F'}, Interpreter: "/mnt/asl/opt/xta64/boot"}
+	r.SetSystemRule(system, []string{"BOX64_RCFILE=/mnt/asl/opt/xta64/etc/box64rc"})
 	user := Rule{Name: "custom-x64", Kind: Magic, Pattern: []byte{0x7f, 'E', 'L', 'F'}, Interpreter: "/usr/bin/custom"}
 	if err := r.Register(user, nil); err != nil {
 		t.Fatal(err)
@@ -75,7 +75,7 @@ func TestSystemRuleSurvivesUserRegistryChanges(t *testing.T) {
 	r.SetEnabled(false)
 	match, err = r.Match(nil, []byte{0x7f, 'E', 'L', 'F'}, "/bin/app", []string{"app"}, nil)
 	if err != nil || match == nil || match.Interpreter != system.Interpreter ||
-		len(match.EnvAdd) != 1 || match.EnvAdd[0] != "BOX64_RCFILE=/mnt/asl/xta64/etc/box64rc" {
+		len(match.EnvAdd) != 1 || match.EnvAdd[0] != "BOX64_RCFILE=/mnt/asl/opt/xta64/etc/box64rc" {
 		t.Fatalf("系统规则恢复: %+v, %v", match, err)
 	}
 	_, listed := r.Status()

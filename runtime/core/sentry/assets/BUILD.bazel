@@ -13,9 +13,9 @@ config_setting(
 bundle_tree(
     name = "mnt",
     trees = {
-        "//guest/init:payload": "docker",
-        "//guest/sysroot:payload": "sysroot",
-        "//guest/xta64:payload": "xta64",
+        "//guest/init:payload": "init",
+        "//guest/glibc:payload": "opt/glibc",
+        "//guest/xta64:payload": "opt/xta64",
     },
 )
 

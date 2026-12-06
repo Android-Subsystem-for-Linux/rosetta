@@ -112,6 +112,7 @@ type Runtime struct {
 	exited          bool
 	exitCode        int32
 	rootMount       *vfs.MountNamespace
+	waylandLockFD   *vfs.FileDescription
 	pidNS           *kernel.PIDNamespace
 	utsNS           *kernel.UTSNamespace
 	ipcNS           *kernel.IPCNamespace
@@ -405,6 +406,10 @@ func (r *Runtime) Close() {
 		}
 		if r.fdTable != nil {
 			r.fdTable.DecRef(ctx)
+		}
+		if r.waylandLockFD != nil {
+			r.waylandLockFD.DecRef(ctx)
+			r.waylandLockFD = nil
 		}
 		if r.rootMount != nil {
 			r.rootMount.DecRef(ctx)

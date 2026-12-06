@@ -2,34 +2,35 @@
 
 [文档目录](../README.md) · [rootfs](rootfs.md) · [映射文件](../ipc/mapping-files.md) · [术语表](../guide/glossary.md)
 
-APK 的 `assets/mnt/` 直接存放拍平后的客体运行资源子树（`audio/`、`display/`、`docker/`、`graphics/`、`sysroot/`、`xta64/`），并在需要声明可执行位或符号链接的目录下附带隐藏的 `.metadata` 文件（类似 macOS `.DS_Store`，只由 `decorfs` 内部消费，对外完全隐身）。Sentry 在自己的挂载命名空间中，把整个 `assets/mnt/` 只读挂到源命名空间的 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 把整个资源根只读挂到容器的 `/mnt/asl/`：`assets/mnt/<相对路径>` 就是 `/mnt/asl/<相对路径>`，因此新组件的文件只要进入资源树就自动可见，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如容器引擎的 `docker/docker-init`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
+APK 的 `assets/mnt/` 分为两棵子树：`init/`（容器 `--init` 用的静态 `tini`，仅留在 Sentry 源命名空间，不暴露到容器 `/mnt/asl/`）与 `opt/`（`audio/`、`graphics/`、`sysroot/`、`xta64/` 等只读静态运行载荷），并在需要声明可执行位或符号链接的目录下附带隐藏的 `.metadata` 文件（只由 `decorfs` 内部消费，对外完全隐身）。Sentry 在自己的源命名空间中把整个 `assets/mnt/` 只读挂到 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 在容器内挂起极轻量的 `/mnt/asl` 骨架 `tmpfs`，把 `<dataDir>/assets/opt/` 单次只读 bind 到 `/mnt/asl/opt/`，再按容器声明的能力按需执行 OCI 挂载（在 `/mnt/asl/run/` 下动态创建 `pulse/`、`wayland/`、`xdg/`，不再需要静态占位 `README.txt`），最后把 `/mnt/asl` 骨架本身封存为只读。新组件的静态文件只要进入 `assets/mnt/opt/` 就自动出现在 `/mnt/asl/opt/`，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如 `--init` 绑定的 `init/tini`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid
 flowchart LR
-    Sysroot["Debian ARM64 sysroot<br/>glibc / 加载器 / libgcc"] --> Bundle["Bazel //app:rosetta_*"]
-    Xta64["guest/xta64 + @tini<br/>xta64/ 与 docker/"] --> Bundle
-    Graphics["guest/graphics<br/>display/ 与 graphics/"] --> Bundle
-    Audio["runtime/audio<br/>audio/"] --> Bundle
+    Glibc["Debian ARM64 glibc<br/>opt/glibc/"] --> Bundle["Bazel //app:rosetta_*"]
+    Xta64["guest/xta64 + @tini<br/>opt/xta64/ 与 init/tini"] --> Bundle
+    Graphics["guest/graphics<br/>opt/graphics/"] --> Bundle
+    Audio["runtime/audio<br/>opt/audio/"] --> Bundle
     Bundle --> APK["APK assets/mnt/"]
     Bundle --> Embed["standalone 的 embed.FS"]
     APK --> R["Resources"]
     Embed --> R
-    R --> D["Sentry 的 decorfs 挂载<br/>&lt;dataDir&gt;/assets"]
-    D -->|"整个资源根只读挂载"| G["容器 /mnt/asl"]
-    D -->|"只读 OCI bind（如 docker/docker-init）"| B["容器目标路径"]
+    R --> D["Sentry 源命名空间<br/>&lt;dataDir&gt;/assets"]
+    D -->|"opt/ 只读挂载"| G["容器 /mnt/asl/opt/"]
+    D -->|"init/tini 只读 OCI bind"| B["容器 /sbin/docker-init"]
+    Host["宿主 Audio/Display socket + tmpfs"] -->|"按能力按需挂载"| Run["容器 /mnt/asl/run/{pulse,wayland,xdg}"]
 ```
 
 ## 打包、枚举与执行权限判定
 
 全部客体载荷统一由 Bazel 打包并汇入最终 APK（与 standalone `go:embed` 共用同一来源）：
 
-- `sysroot/`：公共 AArch64 glibc、动态加载器 `ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
-- `xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
-- `docker/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `docker-init` 与许可证；
-- `graphics/` 与 `display/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`libmobileglues.so`、`lib/winsys/` 中的 `libasl-egl.so`/`libasl-gbm.so`/`libasl-gles.so`/7 个 gfxstream 客体库/`libc++.so.1`、目录 `.metadata` 声明的标准 SONAME 符号链接、`bin/asl-desktop-session` 启动脚本、配置文件、许可证以及 `display/{sock,runtime}/README.txt` 挂载点占位）；
-- `audio/`（随 `runtime/audio/android` 引入）：`runtime/audio/native/assets/mnt/audio/` 下的 ALSA/PipeWire 配置模板与 `pulse/README.txt` 挂载点占位。
+- `init/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `tini` 与许可证（仅在 Sentry 源命名空间可见，不挂入容器 `/mnt/asl/`）；
+- `opt/glibc/`：供 `xta64` 使用的私有 AArch64 glibc、动态加载器 `ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
+- `opt/xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
+- `opt/graphics/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`lib/` 仅含 `.metadata` 物化的标准 SONAME 符号链接；`lib/private/` 隔离 `libasl-egl.so`/`libasl-gbm.so`/`libasl-gles.so`/`libasl-vulkan.so`/`libmobileglues.so`/7 个 gfxstream 客体库/`libc++.so.1` 与回退 `libwayland-client.so.0`/`libffi.so.8`；`bin/asl-desktop-session` 启动脚本、`share/vulkan/icd.d/asl_icd.aarch64.json`、`share/mobileglues/config.json`、许可证与 `SHA256SUMS`）；
+- `opt/audio/`（随 `runtime/audio/android` 引入）：`runtime/audio/native/assets/mnt/opt/audio/` 下的 ALSA/PipeWire 只读配置模板。
 
-最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`docker-init`、`.metadata` 和全部嵌套文件。AGP 的 `androidResources.ignoreAssetsPattern` 显式移除了默认的 `.*` 忽略规则，确保 `.metadata` 正常打包进 APK。
+最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`tini`、`.metadata` 和全部嵌套文件。APK 打包规则不忽略以 `.` 开头的资产文件，确保 `.metadata` 正常打包进 APK。
 
 逻辑资源名直接相对于 `mnt/`，目录枚举和文件打开都以它为根。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`，`.metadata` 由 Go 侧直接通过 `golang.org/x/mobile/asset.Open`（NDK `AAssetManager_open`）读取（无需额外 Kotlin 桥接，也不走 Supervisor AppFuse 代理）。standalone 使用 `embed.FS`（`//go:embed all:mnt`）。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
 
@@ -47,7 +48,7 @@ APK assets 与 Go `embed.FS` 均不保留源文件 POSIX 权限位，也不原�
 | 符号链接 | 所在目录 `.metadata` 的 `symlinks` 显式声明 | `0777`（`S_IFLNK`） |
 | 其他普通文件 | 未列入 `executables` 的普通文件 | `0444` |
 
-`sysroot/SHA256SUMS`、`xta64/SHA256SUMS` 与 `graphics/SHA256SUMS` 各覆盖本组件对 guest 可见的文件（不含隐藏 `.metadata`），是可读取的校验文件。
+`opt/glibc/SHA256SUMS`、`opt/xta64/SHA256SUMS` 与 `opt/graphics/SHA256SUMS` 各覆盖本组件对 guest 可见的文件（不含隐藏 `.metadata`），是可读取的校验文件。
 
 ## Resources 接口
 
@@ -111,10 +112,11 @@ Supervisor 的资源代理使用进程唯一的 AppFuse 回调 HandlerThread。`
 | 访问位置 | 可见内容 |
 |---|---|
 | Sentry 源命名空间的 `<dataDir>/assets/` | 挂载点由 Sentry 在命名空间内创建，宿主没有对应目录；资源字节保存在 APK 中，普通 VFS 目录操作可枚举全部已打包子项，容器装配前即可访问 |
-| 容器的 `/mnt/asl/` | 整个资源根 `<dataDir>/assets/` 的只读挂载，同一文件在两处的设备号和 inode 号相同；`sysroot/`、`xta64/`、`docker/`、`audio/`、`display/`、`graphics/` 等相对路径原样保留 |
-| 只读 OCI `bind`（源在 `<dataDir>/assets/` 下） | 从源命名空间查找该文件或目录并只读挂入容器（如容器引擎 `--init` 挂入 `/sbin/docker-init`）；未带 `ro` 选项时启动报错 |
+| 容器的 `/mnt/asl/opt/` | 源命名空间 `<dataDir>/assets/opt/` 的只读挂载，同一文件在两处的设备号和 inode 号相同；`glibc/`、`xta64/`、`audio/`、`graphics/` 等静态子树原样保留；`init/` 不挂入 `/mnt/asl/` |
+| 容器的 `/mnt/asl/run/` | 仅在容器启用音频或显示能力时由 OCI 挂载按需创建，承载 `pulse/`（只读 bind）、`wayland/`（只读 bind）与 `xdg/`（容器用户可写 `tmpfs`，作 `XDG_RUNTIME_DIR`）；未启用时目录不存在 |
+| 只读 OCI `bind`（源在 `<dataDir>/assets/` 下） | 从源命名空间查找该文件或目录并只读挂入容器（如容器引擎 `--init` 将 `init/tini` 挂入 `/sbin/docker-init`）；未带 `ro` 选项时启动报错 |
 
-Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<filesDir>` 的挂载点都在这个命名空间里创建；后者以宿主数据目录里的 `files/` 为内容来源（`files/` 不存在时 Sentry 先按 `0700` 建立），前者不需要宿主目录。Sentry 在容器根文件系统中准备 `/mnt/asl` 挂载点。资源根的默认 bind 在 OCI 挂载之前完成，OCI 挂载按原顺序生效；同名或父路径挂载可以覆盖资源根，子路径挂载可以覆盖其中的文件或目录。只读资源树中的子挂载目标须已存在。覆盖后被遮住的运行库或加载器不再可见。没有可写层的 overlay rootfs 需要预先包含 `/mnt/asl` 目录。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
+Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<filesDir>` 的挂载点都在这个命名空间里创建；后者以宿主数据目录里的 `files/` 为内容来源（`files/` 不存在时 Sentry 先按 `0700` 建立），前者不需要宿主目录。Sentry 在容器根文件系统中准备 `/mnt/asl` 骨架 `tmpfs`，先将 `<dataDir>/assets/opt/` 只读 bind 到 `/mnt/asl/opt/`，随后按原顺序执行全部 OCI 挂载（`/mnt/asl/run/*` 子挂载目标由内核自动创建，无需静态占位文件），若同时挂载了 `/mnt/asl/run/wayland` 与 `/mnt/asl/run/xdg` 则自动在 `xdg/` 内建立 `wayland-0 -> ../wayland/wayland-0` 符号链接并持有 `wayland-0.lock` 的独占 BSD `flock`（使标准相对路径 `WAYLAND_DISPLAY=wayland-0` 可用且嵌套合成器自动顺延到 `wayland-1`），最后将 `/mnt/asl` 骨架封存为只读。同名或父路径挂载可以覆盖 `/mnt/asl` 或 `/mnt/asl/opt`，只读 `opt/` 子树内的子挂载目标须已存在。没有可写层的 overlay rootfs 需要预先包含 `/mnt/asl` 目录。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
 
 checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两处路径继续引用同一 inode，已打开资源的数据 FD 从同一构建的 Resources 重新取得。
 
@@ -128,26 +130,26 @@ APK 的完整执行通过 [Box64 官方测试](../testing/x64-validation.md)验�
 
 ## Guest 音频客户端配置
 
-App 选择 `:sys:audio` 后，Bazel 打包的 `assets/mnt/audio/` 随 APK 合并。原有只读资源挂载将两份配置提供在 `/mnt/asl/audio/`，并以 `pulse/README.txt` 在 APK 中保留 `pulse/` 目录，供 socket 目录挂载。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
+App 选择 `:sys:audio` 后，Bazel 打包的 `assets/mnt/opt/audio/` 随 APK 合并，只读资源挂载将两份配置模板提供在 `/mnt/asl/opt/audio/`。镜像负责安装对应的客户端和插件，x86-64 使用 glibc 镜像。
 
 全局只运行一个常驻 PulseAudio 服务进程（由 `:sys:audio` 通过 `@AutoService(RoleFactory::class)` 注册常驻顶层角色 `AudioRole`，Supervisor 在启动时拉起并保持存活）。宿主端点固定为 `<filesDir>/audio/pulse/native`（目录本身永久保留以维持既有容器 `decorfs` 挂载的同一 inode，重启只重建 `native` socket）。Android 装配方可使用 `AudioRole.socketDirectory(context)` 获得目录。
 
-对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/mnt/asl/audio/pulse`，并为需要播放的进程提供 `PULSE_SERVER=unix:/mnt/asl/audio/pulse/native`（经 Docker Engine 启动时，声明标签/注解 `dev.rosetta.audio=true` 即可由引擎自动挂载并注入环境变量）。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。多个挂载同一端点的容器由单一 PulseAudio 原生混音。
+对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/mnt/asl/run/pulse`，并为需要播放的进程提供 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`（经 Docker Engine 启动时，声明标签/注解 `dev.rosetta.audio=true` 即可由引擎自动挂载 `/mnt/asl/run/pulse` 与可写 `tmpfs` `/mnt/asl/run/xdg`，并注入 `PULSE_SERVER` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`）。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。多个挂载同一端点的容器由单一 PulseAudio 原生混音。
 
 `AudioRole` 在独立 Worker 进程内按全局播放需求向 Android 申请唯一一份音频焦点：Rust 侧经 UniFFI 挂起方法 `AudioServer.nextActivity()` 通知播放需求变化，Kotlin 侧 `AudioSession` 在 `QueuedWork`（共享串行 HandlerThread）上串行维护焦点状态与 `AudioManager` 回调，在 `Dispatchers.IO` 上完成 native 启停与焦点同步，全部操作不占用主线程；Sentry 进程不加载 `librosetta_audio.so`。前台服务、容器暂停和 checkpoint 均沿用宿主既有行为。可在 guest 执行 `pactl info` 查看实际连接。
 
 | Guest 应用 | 配置方法 | 播放验证 |
 |---|---|---|
-| ALSA | 安装发行版的 PulseAudio PCM/CTL 插件（Debian/Ubuntu 为 `libasound2-plugins`）。要让默认设备走 PulseAudio，在 `~/.asoundrc` 中单独加入一行 `</mnt/asl/audio/alsa/pulse.conf>`。插件按 libpulse 的规则读取 `PULSE_SERVER`。 | `PULSE_SERVER=unix:/mnt/asl/audio/pulse/native aplay -D default example.wav` |
-| 原生 PipeWire | 安装并运行 Guest PipeWire、会话管理器及 `libpipewire-module-pulse-tunnel`。在 `${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire.conf.d/` 创建指向 `/mnt/asl/audio/pipewire/pulse-tunnel.conf` 的符号链接 `90-asl-audio.conf`，然后重启 Guest PipeWire。 | `pw-play --target asl_output example.wav` |
+| ALSA | 安装发行版的 PulseAudio PCM/CTL 插件（Debian/Ubuntu 为 `libasound2-plugins`）。要让默认设备走 PulseAudio，在 `~/.asoundrc` 中单独加入一行 `</mnt/asl/opt/audio/alsa/pulse.conf>`。插件按 libpulse 的规则读取 `PULSE_SERVER`。 | `PULSE_SERVER=unix:/mnt/asl/run/pulse/native aplay -D default example.wav` |
+| 原生 PipeWire | 安装并运行 Guest PipeWire、会话管理器及 `libpipewire-module-pulse-tunnel`。在 `${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire.conf.d/` 创建指向 `/mnt/asl/opt/audio/pipewire/pulse-tunnel.conf` 的符号链接 `90-asl-audio.conf`，然后重启 Guest PipeWire。 | `pw-play --target asl_output example.wav` |
 
 直接使用 libpulse 的应用只需可连接的服务器地址。ALSA 配置作用于 `default`，显式打开 `hw:` 的应用仍会查找内核声卡。PipeWire 配置把播放节点连接到该容器的 Unix socket，向 PulseAudio 请求 30 ms 延迟。[ALSA 插件配置](https://wiki.freedesktop.org/Software/PulseAudio/Documentation/User/PerfectSetup/) · [PipeWire Pulse Tunnel](https://pipewire.pages.freedesktop.org/pipewire/page_module_pulse_tunnel.html)
 
 ## Guest 显示接入
 
-App 选择 `:sys:display` 后，Bazel 打包的 `assets/mnt/display/{sock,runtime}/README.txt` 保留 `/mnt/asl/display/{sock,runtime}` 挂载点目录。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
+App 选择 `:sys:display` 后，Bazel 打包的 `assets/mnt/opt/graphics/` 随 APK 合并并挂载在 `/mnt/asl/opt/graphics/`。经 Docker Engine 启动容器并声明标签/注解 `dev.rosetta.display=true` 时（不支持共享网络的子容器，也不支持 checkpoint）：
 
-- 引擎按 `SHA-256(containerId)` 前 16 位十六进制在宿主创建 `<filesDir>/d/<hex16>`（确保 `<dir>/s/wayland-0` 与 `<dir>/gpu` 远小于 Linux 108 字节 `sun_path` 上限），将 `<dir>/s/` 只读 bind 到 `/mnt/asl/display/sock`，在 `/mnt/asl/display/runtime` 挂载容器用户可写 `tmpfs`（`mode=0700`），写入 `dev.rosetta.virtgpu.socket=<dir>/gpu` 注解启用 Sentry 虚拟 DRM 渲染节点 `/dev/dri/renderD128`（字符设备 `226:128` 与只读 `/sys/dev/char/226:128` 拓扑），并为初始进程及 `docker exec` 在未显式覆盖时注入 `WAYLAND_DISPLAY=/mnt/asl/display/sock/wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/display/runtime`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/graphics/lib/winsys`、`MG_DIR_PATH=/mnt/asl/graphics/share/winsys` 与 `LD_LIBRARY_PATH` 追加 `/mnt/asl/graphics/lib`。容器删除时由引擎移除 `<dir>`。
+- 引擎按 `SHA-256(containerId)` 前 16 位十六进制在宿主创建 `<filesDir>/d/<hex16>`（确保 `<dir>/s/wayland-0` 与 `<dir>/gpu` 远小于 Linux 108 字节 `sun_path` 上限），将 `<dir>/s/` 只读 bind 到 `/mnt/asl/run/wayland`，在 `/mnt/asl/run/xdg` 挂载容器用户可写 `tmpfs`（`mode=0700`），写入 `dev.rosetta.virtgpu.socket=<dir>/gpu` 注解启用 Sentry 虚拟 DRM 渲染节点 `/dev/dri/renderD128`（字符设备 `226:128` 与只读 `/sys/dev/char/226:128` 拓扑），并为初始进程及 `docker exec` 在未显式覆盖时注入 `WAYLAND_DISPLAY=wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues` 与 `LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`（若宿主 Kumquat 宣告硬件 Vulkan，再由 Sentry 注入 `VK_DRIVER_FILES=/mnt/asl/opt/graphics/share/vulkan/icd.d/asl_icd.aarch64.json`）。容器删除时由引擎移除 `<dir>`。
 - `SentryRole` 在启动容器内核前通过 `RoleFactoryRegistry.find(RoleKey("display"))` 派生名为 `display:<containerId>` 的独立子 Worker（`DisplayRole`），由 `SentryChildBindings` 持有重要绑定并在容器退出时一并回收；`DisplayRole` 在 `<dir>/gpu` 暴露 Kumquat GPU 服务，并在 `<dir>/s/wayland-0` 直接暴露标准 Wayland Server。
 
 ## 宿主工具资产

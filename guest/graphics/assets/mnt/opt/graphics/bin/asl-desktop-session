@@ -1,10 +1,11 @@
 #!/bin/sh
 set -eu
 
-WAYLAND_SOCK="${WAYLAND_DISPLAY:-/mnt/asl/display/sock/wayland-0}"
-case "${WAYLAND_SOCK}" in
-    /*) ;;
-    *) WAYLAND_SOCK="${XDG_RUNTIME_DIR:-/mnt/asl/display/runtime}/${WAYLAND_SOCK}" ;;
+XDG_DIR="${XDG_RUNTIME_DIR:-/mnt/asl/run/xdg}"
+WAYLAND_NAME="${WAYLAND_DISPLAY:-wayland-0}"
+case "${WAYLAND_NAME}" in
+    /*) WAYLAND_SOCK="${WAYLAND_NAME}" ;;
+    *) WAYLAND_SOCK="${XDG_DIR}/${WAYLAND_NAME}" ;;
 esac
 
 if [ ! -S "${WAYLAND_SOCK}" ]; then
@@ -16,8 +17,8 @@ if [ ! -c /dev/dri/renderD128 ]; then
     exit 1
 fi
 
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-/mnt/asl/display/sock/wayland-0}"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/mnt/asl/display/runtime}"
+export WAYLAND_DISPLAY="${WAYLAND_NAME}"
+export XDG_RUNTIME_DIR="${XDG_DIR}"
 export XDG_SESSION_TYPE=wayland
 export LANG="${LANG:-C.UTF-8}"
 export GDK_BACKEND=wayland
@@ -25,8 +26,8 @@ export QT_QPA_PLATFORM=wayland
 export SDL_VIDEODRIVER=wayland
 export MOZ_ENABLE_WAYLAND=1
 
-if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/audio/pulse/native ]; then
-    export PULSE_SERVER="unix:/mnt/asl/audio/pulse/native"
+if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/run/pulse/native ]; then
+    export PULSE_SERVER="unix:/mnt/asl/run/pulse/native"
 fi
 
 if [ "$#" -eq 0 ]; then

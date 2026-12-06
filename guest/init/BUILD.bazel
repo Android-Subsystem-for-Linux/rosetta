@@ -6,17 +6,17 @@ package(default_visibility = ["//visibility:public"])
 exports_files(["licenses/tini"])
 
 platform_binary(
-    name = "docker-init",
-    out = "docker-init",
+    name = "tini",
+    out = "tini",
     platform = "//bazel/platforms:linux_arm64_musl",
     src = "@tini//:tini",
 )
 
 bundle_tree(
     name = "payload",
-    executables = ["docker-init"],
+    executables = ["tini"],
     files = {
-        ":docker-init": "docker-init",
+        ":tini": "tini",
         ":licenses/tini": "licenses/tini",
     },
 )

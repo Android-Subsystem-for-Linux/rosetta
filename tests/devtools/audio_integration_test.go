@@ -16,13 +16,13 @@ import (
 func TestGuestPulsePlayback(t *testing.T) {
 	f := newAndroidFixture(t)
 	const script = `set -eu
-test "$PULSE_SERVER" = unix:/mnt/asl/audio/pulse/native
-test -S /mnt/asl/audio/pulse/native
-test -r /mnt/asl/audio/alsa/pulse.conf
-test -r /mnt/asl/audio/pipewire/pulse-tunnel.conf
+test "$PULSE_SERVER" = unix:/mnt/asl/run/pulse/native
+test -S /mnt/asl/run/pulse/native
+test -r /mnt/asl/opt/audio/alsa/pulse.conf
+test -r /mnt/asl/opt/audio/pipewire/pulse-tunnel.conf
 pactl info
 paplay /tone.wav
-ALSA_CONFIG_PATH=/mnt/asl/audio/alsa/pulse.conf aplay -q -D default /tone.wav
+ALSA_CONFIG_PATH=/mnt/asl/opt/audio/alsa/pulse.conf aplay -q -D default /tone.wav
 dd if=/dev/zero bs=192000 count=5 2>/dev/null | pacat --playback --raw --format=s16le --channels=2 --rate=48000
 echo playback-drained`
 	cmd := f.commandForProcess(t, specs.Process{
@@ -33,7 +33,7 @@ echo playback-drained`
 			"HOME=/tmp",
 			"LC_ALL=C",
 			"PATH=/usr/bin:/bin",
-			"PULSE_SERVER=unix:/mnt/asl/audio/pulse/native",
+			"PULSE_SERVER=unix:/mnt/asl/run/pulse/native",
 		},
 	})
 	id := cmd.Args[len(cmd.Args)-1]
@@ -52,7 +52,7 @@ echo playback-drained`
 	}
 	spec.Annotations["dev.gvisor.flag.host-uds"] = "open"
 	spec.Mounts = append(spec.Mounts, specs.Mount{
-		Destination: "/mnt/asl/audio/pulse",
+		Destination: "/mnt/asl/run/pulse",
 		Type:        "bind",
 		Source:      socketDir,
 		Options:     []string{"bind", "ro"},

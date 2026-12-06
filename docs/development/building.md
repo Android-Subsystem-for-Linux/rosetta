@@ -107,9 +107,9 @@ flowchart TB
         GoPB & XtaBind --> Sentry["runtime/core/sentry<br/>rules_go + stateify + gobind-bazel<br/>libgojni.so"]
         Sentry -->|"GoArchive .x"| HostedAbi["tools/hosted-abi"]
         HostedAbi & Prost --> Shim["runtime/core/shim<br/>rules_rust + UniFFI<br/>libshim.so"]
-        Audio["runtime/audio/native<br/>PulseAudio 17.0 / libsndfile / speexdsp / Oboe<br/>5 个 .so + UniFFI + mnt/audio"]
+        Audio["runtime/audio/native<br/>PulseAudio 17.0 / libsndfile / speexdsp / Oboe<br/>5 个 .so + UniFFI + mnt/opt/audio"]
         Display["runtime/display/native + guest/graphics<br/>宿主 Wayland Server + 16KB libgfxstream_backend.so<br/>+ libasl-{egl,gbm,gles}.so + MobileGlues"]
-        Xta64["guest/xta64 + Debian sysroot + tini<br/>mnt/{xta64,sysroot,docker}"]
+        Xta64["guest/xta64 + guest/glibc + tini<br/>mnt/{init,opt/{xta64,glibc}}"]
         Arcane["guest/arcane<br/>ui-image.{tar,json}"]
         DevToolsCli["devtools/cli<br/>QuickJS-NG + nghttp2 + TS Fat APE"]
     end
@@ -132,7 +132,7 @@ flowchart TB
 | 通用框架 | `framework/{startup,uds,worker}/` | 并发启动 DAG 框架与 KSP 生成器、AF_UNIX Socket 适配、通用多进程 Worker 框架及 512 槽位 KSP 处理器 |
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libshim.so` 与 UniFFI 绑定）与核心角色 Kotlin/AIDL 适配层 |
 | 宿主音频与显示 | `runtime/{audio,display}/{native,android}/` | 嵌入式 PulseAudio 17.0 / `libsndfile` / `speexdsp` / Oboe（5 个 `.so`）与宿主 Wayland Server / 16 KB `libgfxstream_backend.so` / VSYNC 合成，及对应可选角色 Kotlin 适配层 |
-| 客体载荷与 UI 镜像 | `guest/{graphics,xta64,arcane}/` | Linux ARM64 图形栈（`libasl-{egl,gbm,gles}.so`、gfxstream 客体库、`libmobileglues.so`、`asl-desktop-session`）、`xta64` `boot`、Debian ARM64 sysroot、`tini` 与 Arcane `linux/arm64` OCI 镜像 |
+| 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形栈（`libasl-{egl,gbm,gles}.so`、gfxstream 客体库、`libmobileglues.so`、`asl-desktop-session`）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 Arcane `linux/arm64` OCI 镜像 |
 | 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Fat APE CLI（QuickJS-NG + nghttp2 + TS）与 `:supervisor` 进程 Android 接入 Provider |
 | 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与宿主/设备测试套件 |
 

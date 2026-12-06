@@ -1,7 +1,7 @@
 """Stages the guest graphics runtime bundle (`libasl-egl.so`, gfxstream guest libs,
-`libmobileglues.so`, runtime config & licenses), writes per-directory hidden `.metadata`
-for decorfs execute bits and symlinks, runs ELF audits, writes SHA256SUMS, and merges
-static display/graphics assets under mnt/."""
+`libmobileglues.so`, `libasl-vulkan.so`, runtime config & licenses), writes per-directory
+hidden `.metadata` for decorfs execute bits and symlinks, runs ELF audits, writes
+SHA256SUMS, and merges static graphics assets under mnt/opt/graphics/."""
 
 import hashlib
 import json
@@ -63,8 +63,8 @@ def exported_symbols(readelf_bin, elf_path):
     return syms
 
 
-def verify_symbol_isolation(readelf_bin, lib_dir, winsys_dir):
-    mg_syms = exported_symbols(readelf_bin, os.path.join(lib_dir, "libmobileglues.so"))
+def verify_symbol_isolation(readelf_bin, private_dir):
+    mg_syms = exported_symbols(readelf_bin, os.path.join(private_dir, "libmobileglues.so"))
     leaked_egl = sorted(s for s in mg_syms if s.startswith("egl"))
     if leaked_egl:
         raise RuntimeError(f"libmobileglues.so must not export public EGL symbols: {leaked_egl[:10]}")
@@ -73,7 +73,7 @@ def verify_symbol_isolation(readelf_bin, lib_dir, winsys_dir):
     if "glActiveTextureARB" not in mg_syms:
         raise RuntimeError("libmobileglues.so missing required glActiveTextureARB symbol")
 
-    egl_syms = exported_symbols(readelf_bin, os.path.join(winsys_dir, "libasl-egl.so"))
+    egl_syms = exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-egl.so"))
     leaked_gl = sorted(s for s in egl_syms if s.startswith("gl"))
     if leaked_gl:
         raise RuntimeError(f"libasl-egl.so must not export public GL symbols: {leaked_gl[:10]}")
@@ -81,17 +81,17 @@ def verify_symbol_isolation(readelf_bin, lib_dir, winsys_dir):
         if req not in egl_syms:
             raise RuntimeError(f"libasl-egl.so missing required symbol {req}")
 
-    gbm_syms = exported_symbols(readelf_bin, os.path.join(winsys_dir, "libasl-gbm.so"))
+    gbm_syms = exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-gbm.so"))
     for req in ("gbm_create_device", "gbm_bo_create_with_modifiers", "gbm_bo_get_fd"):
         if req not in gbm_syms:
             raise RuntimeError(f"libasl-gbm.so missing required symbol {req}")
 
-    gles_syms = exported_symbols(readelf_bin, os.path.join(winsys_dir, "libasl-gles.so"))
+    gles_syms = exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-gles.so"))
     for req in ("glGetString", "glGetStringi", "glEGLImageTargetTexture2DOES", "glEGLImageTargetRenderbufferStorageOES"):
         if req not in gles_syms:
             raise RuntimeError(f"libasl-gles.so missing required symbol {req}")
 
-    vk_syms = exported_symbols(readelf_bin, os.path.join(winsys_dir, "libasl-vulkan.so"))
+    vk_syms = exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-vulkan.so"))
     for req in (
         "vk_icdGetInstanceProcAddr",
         "vk_icdGetPhysicalDeviceProcAddr",
@@ -144,18 +144,18 @@ def main():
 
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
-    bundle_dir = os.path.join(out_dir, "mnt", "graphics")
+    bundle_dir = os.path.join(out_dir, "mnt", "opt", "graphics")
     bin_dir = os.path.join(bundle_dir, "bin")
     lib_dir = os.path.join(bundle_dir, "lib")
-    winsys_dir = os.path.join(lib_dir, "winsys")
-    share_dir = os.path.join(bundle_dir, "share", "winsys")
+    private_dir = os.path.join(lib_dir, "private")
+    mg_share_dir = os.path.join(bundle_dir, "share", "mobileglues")
     icd_dir = os.path.join(bundle_dir, "share", "vulkan", "icd.d")
     licenses_dir = os.path.join(bundle_dir, "licenses")
-    for d in (bin_dir, lib_dir, winsys_dir, share_dir, icd_dir, licenses_dir):
+    for d in (bin_dir, lib_dir, private_dir, mg_share_dir, icd_dir, licenses_dir):
         os.makedirs(d, exist_ok=True)
 
-    # 1. Core guest GL/EGL/Vulkan libraries (private runtimes isolated inside lib/winsys/)
-    copy_and_strip(strip_bin, spec["mobileglues"], os.path.join(lib_dir, "libmobileglues.so"))
+    # 1. Core guest GL/EGL/Vulkan libraries (all private runtimes isolated inside lib/private/)
+    copy_and_strip(strip_bin, spec["mobileglues"], os.path.join(private_dir, "libmobileglues.so"))
 
     sysroot_rts = [
         ("libc++.so.1", os.path.join("usr", "lib", "llvm-18", "lib", "libc++.so.1.0")),
@@ -171,26 +171,26 @@ def main():
         ),
     ]
     for rt, rel_src in sysroot_rts:
-        copy_and_strip(strip_bin, os.path.join(sysroot, rel_src), os.path.join(winsys_dir, rt))
+        copy_and_strip(strip_bin, os.path.join(sysroot, rel_src), os.path.join(private_dir, rt))
 
     private_libs = spec["private_libs"]
     for name, src in sorted(private_libs.items()):
-        copy_and_strip(strip_bin, src, os.path.join(winsys_dir, name))
+        copy_and_strip(strip_bin, src, os.path.join(private_dir, name))
 
     # 2. Complete ELF audits for GL/EGL/Vulkan libraries
-    verify_elf_common(readelf_bin, os.path.join(lib_dir, "libmobileglues.so"), r"\$ORIGIN/winsys:\$ORIGIN")
+    verify_elf_common(readelf_bin, os.path.join(private_dir, "libmobileglues.so"), r"\$ORIGIN:\$ORIGIN/\.\.")
     for rt, _ in sysroot_rts:
-        verify_elf_common(readelf_bin, os.path.join(winsys_dir, rt), "")
+        verify_elf_common(readelf_bin, os.path.join(private_dir, rt), "")
     for name in sorted(private_libs):
-        verify_elf_common(readelf_bin, os.path.join(winsys_dir, name), r".*\$ORIGIN:\$ORIGIN/winsys:\$ORIGIN/\.\..*")
-    verify_symbol_isolation(readelf_bin, lib_dir, winsys_dir)
+        verify_elf_common(readelf_bin, os.path.join(private_dir, name), r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*")
+    verify_symbol_isolation(readelf_bin, private_dir)
 
     # 3. Config, Vulkan ICD manifest, licenses, and SHA256SUMS over guest-visible graphics files
-    shutil.copyfile(spec["config_json"], os.path.join(share_dir, "config.json"))
+    shutil.copyfile(spec["config_json"], os.path.join(mg_share_dir, "config.json"))
     icd_manifest = {
         "file_format_version": "1.0.0",
         "ICD": {
-            "library_path": "/mnt/asl/graphics/lib/winsys/libasl-vulkan.so",
+            "library_path": "/mnt/asl/opt/graphics/lib/private/libasl-vulkan.so",
             "api_version": "1.1.0",
         },
     }
@@ -226,25 +226,24 @@ def main():
     # 5. Hidden decorfs `.metadata` files (explicit execute bits + real symlinks; excluded from SHA256SUMS)
     write_metadata(
         lib_dir,
-        executables=["libmobileglues.so"],
         symlinks={
-            "libEGL.so": "winsys/libasl-egl.so",
-            "libEGL.so.1": "winsys/libasl-egl.so",
-            "libGL.so": "libmobileglues.so",
-            "libGL.so.1": "libmobileglues.so",
-            "libGLESv1_CM.so": "winsys/libGLESv1_CM_emulation.so",
-            "libGLESv1_CM.so.1": "winsys/libGLESv1_CM_emulation.so",
-            "libGLESv2.so": "winsys/libasl-gles.so",
-            "libGLESv2.so.2": "winsys/libasl-gles.so",
-            "libOpenGL.so": "libmobileglues.so",
-            "libOpenGL.so.0": "libmobileglues.so",
-            "libgbm.so": "winsys/libasl-gbm.so",
-            "libgbm.so.1": "winsys/libasl-gbm.so",
+            "libEGL.so": "private/libasl-egl.so",
+            "libEGL.so.1": "private/libasl-egl.so",
+            "libGL.so": "private/libmobileglues.so",
+            "libGL.so.1": "private/libmobileglues.so",
+            "libGLESv1_CM.so": "private/libGLESv1_CM_emulation.so",
+            "libGLESv1_CM.so.1": "private/libGLESv1_CM_emulation.so",
+            "libGLESv2.so": "private/libasl-gles.so",
+            "libGLESv2.so.2": "private/libasl-gles.so",
+            "libOpenGL.so": "private/libmobileglues.so",
+            "libOpenGL.so.0": "private/libmobileglues.so",
+            "libgbm.so": "private/libasl-gbm.so",
+            "libgbm.so.1": "private/libasl-gbm.so",
         },
     )
     write_metadata(
-        winsys_dir,
-        executables=list(private_libs.keys()) + [rt for rt, _ in sysroot_rts],
+        private_dir,
+        executables=["libmobileglues.so"] + list(private_libs.keys()) + [rt for rt, _ in sysroot_rts],
         symlinks={
             "libEGL.so": "libasl-egl.so",
             "libEGL.so.1": "libasl-egl.so",

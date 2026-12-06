@@ -280,7 +280,7 @@ cc_binary(
         "-lpthread",
         "-Wl,-Bsymbolic-functions",
         "-Wl,--disable-new-dtags",
-        "-Wl,-rpath,$ORIGIN/winsys:$ORIGIN",
+        "-Wl,-rpath,$ORIGIN:$ORIGIN/..",
         "-Wl,-soname,libmobileglues.so",
         "-Wl,--gc-sections",
     ] + _OPT_LTO_LINKOPTS,

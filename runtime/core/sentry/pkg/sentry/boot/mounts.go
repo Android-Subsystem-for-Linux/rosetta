@@ -11,6 +11,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
@@ -18,6 +19,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/dev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devtmpfs"
+	fslock "gvisor.dev/gvisor/pkg/sentry/fsimpl/lock"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/mqfs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/proc"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
@@ -318,16 +320,14 @@ func (r *Runtime) mountRootFor(
 			return nil, err
 		}
 	}
-	// Mount the default resource tree first so OCI mounts can overlay it.
-	if err := r.mountOne(ctx, mns, specs.Mount{
-		Type:        "bind",
-		Source:      r.decorfs.ResourcePath(),
-		Destination: assets.MountPath,
-		Options:     []string{"bind", "ro"},
-	}, nil); err != nil {
+	// Mount an internal tmpfs skeleton at /mnt/asl, bind read-only static assets
+	// at /mnt/asl/opt, let OCI mounts populate /mnt/asl/run/* on demand without
+	// placeholder files, and then seal /mnt/asl itself read-only.
+	aslMount, err := r.mountASLSkeleton(ctx, mns)
+	if err != nil {
 		mns.DecRef(ctx)
 		closePreparedMounts(sources)
-		return nil, fmt.Errorf("boot: runtime resources: %w", err)
+		return nil, err
 	}
 	for _, mount := range spec.Mounts {
 		var source *decorfs.PreparedMount
@@ -346,6 +346,23 @@ func (r *Runtime) mountRootFor(
 			closePreparedMounts(sources)
 			return nil, mountErr
 		}
+	}
+	if hasSpecMount(spec.Mounts, assets.WaylandRunMount) && hasSpecMount(spec.Mounts, assets.XDGRuntimeMount) {
+		lockFD, err := r.setupWaylandRuntime(ctx, mns)
+		if err != nil {
+			mns.DecRef(ctx)
+			closePreparedMounts(sources)
+			return nil, err
+		}
+		if r.waylandLockFD != nil {
+			r.waylandLockFD.DecRef(ctx)
+		}
+		r.waylandLockFD = lockFD
+	}
+	if err := r.Kernel.VFS().SetMountReadOnly(aslMount, true); err != nil {
+		mns.DecRef(ctx)
+		closePreparedMounts(sources)
+		return nil, fmt.Errorf("boot: 封存 %s 为只读: %w", assets.MountPath, err)
 	}
 	// As in runsc, a missing working directory is created, before the root
 	// becomes read-only.
@@ -372,6 +389,81 @@ func (r *Runtime) mountRootFor(
 		}
 	}
 	return mns, nil
+}
+
+func hasSpecMount(mounts []specs.Mount, destination string) bool {
+	target := path.Clean(destination)
+	for _, m := range mounts {
+		if path.Clean(m.Destination) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// mountASLSkeleton mounts a temporary writable tmpfs at /mnt/asl and binds the
+// read-only assets/mnt/opt subtree at /mnt/asl/opt. The caller seals the /mnt/asl
+// mount read-only after OCI mounts finish creating any on-demand /mnt/asl/run/*
+// targets, avoiding placeholder files inside the read-only APK asset tree.
+func (r *Runtime) mountASLSkeleton(ctx context.Context, mns *vfs.MountNamespace) (*vfs.Mount, error) {
+	if err := r.ensureMountTarget(mns, assets.MountPath); err != nil {
+		return nil, fmt.Errorf("boot: 准备挂载点 %q: %w", assets.MountPath, err)
+	}
+	root := mns.Root(ctx)
+	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(assets.MountPath)}
+	aslMount, err := r.Kernel.VFS().MountAt(ctx, r.SetupCreds, "", target, tmpfs.Name, &vfs.MountOptions{
+		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true, Data: "mode=0755"},
+	})
+	root.DecRef(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("boot: 挂载 %s 骨架 tmpfs: %w", assets.MountPath, err)
+	}
+	if err := r.mountOne(ctx, mns, specs.Mount{
+		Type:        "bind",
+		Source:      path.Join(r.decorfs.ResourcePath(), assets.OptResourceDir),
+		Destination: assets.OptMountPath,
+		Options:     []string{"bind", "ro"},
+	}, nil); err != nil {
+		return nil, fmt.Errorf("boot: runtime resources: %w", err)
+	}
+	return aslMount, nil
+}
+
+// setupWaylandRuntime exposes the host Wayland socket at $XDG_RUNTIME_DIR/wayland-0
+// via a relative symlink to ../wayland/wayland-0 and holds an exclusive BSD flock on
+// wayland-0.lock so nested Wayland compositors (libwayland-server) skip wayland-0 and
+// bind wayland-1 without unlinking the host bridge symlink.
+func (r *Runtime) setupWaylandRuntime(ctx context.Context, mns *vfs.MountNamespace) (*vfs.FileDescription, error) {
+	vfsObj := r.Kernel.VFS()
+	root := mns.Root(ctx)
+	defer root.DecRef(ctx)
+
+	sockLink := &vfs.PathOperation{
+		Root:  root,
+		Start: root,
+		Path:  fspath.Parse(path.Join(assets.XDGRuntimeMount, "wayland-0")),
+	}
+	if err := vfsObj.SymlinkAt(ctx, r.SetupCreds, sockLink, "../wayland/wayland-0"); err != nil {
+		return nil, fmt.Errorf("boot: 创建 wayland-0 符号链接: %w", err)
+	}
+
+	lockPath := &vfs.PathOperation{
+		Root:  root,
+		Start: root,
+		Path:  fspath.Parse(path.Join(assets.XDGRuntimeMount, "wayland-0.lock")),
+	}
+	lockFD, err := vfsObj.OpenAt(ctx, r.SetupCreds, lockPath, &vfs.OpenOptions{
+		Flags: linux.O_RDWR | linux.O_CREAT,
+		Mode:  0o666,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("boot: 创建 wayland-0.lock: %w", err)
+	}
+	if err := lockFD.LockBSD(ctx, 0, fslock.WriteLock, false); err != nil {
+		lockFD.DecRef(ctx)
+		return nil, fmt.Errorf("boot: 锁定 wayland-0.lock: %w", err)
+	}
+	return lockFD, nil
 }
 
 func (r *Runtime) mountCgroupsFor(mns *vfs.MountNamespace, mount specs.Mount, id string, spec *specs.Spec) (resultErr error) {

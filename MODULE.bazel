@@ -191,7 +191,7 @@ deb_sysroot = use_extension("//bazel/rules:deb_sysroot.bzl", "deb_sysroot")
 _DEBIAN_2026 = "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main"
 _DEBIAN_2024 = "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main"
 
-# Runtime /mnt/asl/sysroot closure (ARM64 glibc 2.44 + libgcc)
+# Runtime /mnt/asl/opt/glibc closure (ARM64 glibc 2.44 + libgcc)
 deb_sysroot.members(
     name = "guest_glibc_sysroot",
     executable_prefixes = ["lib/"],

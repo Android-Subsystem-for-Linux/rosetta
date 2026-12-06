@@ -75,22 +75,26 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				}
 			}
 		}
-		walk(".")
+		walk(assets.OptResourceDir)
+		for _, hidden := range []string{"/mnt/asl/init", "/mnt/asl/docker", "/mnt/asl/run"} {
+			if _, err := fs.StatAt(ctx, runtime.SetupCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(hidden)}, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
+				t.Fatalf("unexpected entry %s in container: err=%v", hidden, err)
+			}
+		}
 		for _, check := range []struct {
 			path string
 			mode uint16
 		}{
-			{path: "/mnt/asl/docker/docker-init", mode: linux.ModeRegular | 0o555},
-			{path: "/mnt/asl/xta64/boot", mode: linux.ModeRegular | 0o555},
-			{path: "/mnt/asl/sysroot/lib/libc.so.6", mode: linux.ModeRegular | 0o555},
-			{path: "/mnt/asl/sysroot/SHA256SUMS", mode: linux.ModeRegular | 0o444},
+			{path: "/mnt/asl/opt/xta64/boot", mode: linux.ModeRegular | 0o555},
+			{path: "/mnt/asl/opt/glibc/lib/libc.so.6", mode: linux.ModeRegular | 0o555},
+			{path: "/mnt/asl/opt/glibc/SHA256SUMS", mode: linux.ModeRegular | 0o444},
 		} {
 			stat, err := fs.StatAt(ctx, runtime.SetupCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(check.path)}, &vfs.StatOptions{})
 			if err != nil || stat.Mode != check.mode {
 				t.Fatalf("%s stat mode=%#o err=%v, want %#o", check.path, stat.Mode, err, check.mode)
 			}
 		}
-		target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/mnt/asl/xta64/boot")}
+		target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/mnt/asl/opt/xta64/boot")}
 		if _, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_WRONLY}); !errors.Is(err, linuxerr.EROFS) {
 			t.Fatalf("resource write: %v", err)
 		}
@@ -99,13 +103,13 @@ func TestRuntimeResourceMounts(t *testing.T) {
 
 func TestBox64NativeRuntime(t *testing.T) {
 	resources := assets.New(nil)
-	file, err := elf.NewFile(bytes.NewReader(readResource(t, resources, "xta64/boot")))
+	file, err := elf.NewFile(bytes.NewReader(readResource(t, resources, "opt/xta64/boot")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
 	paths, err := file.DynString(elf.DT_RPATH)
-	if err != nil || len(paths) != 1 || paths[0] != assets.SysrootLibraryPath {
+	if err != nil || len(paths) != 1 || paths[0] != assets.GlibcLibraryPath {
 		t.Fatalf("native runtime path: %q err=%v", paths, err)
 	}
 	for _, program := range file.Progs {
@@ -113,7 +117,7 @@ func TestBox64NativeRuntime(t *testing.T) {
 			continue
 		}
 		value, err := io.ReadAll(program.Open())
-		if err != nil || strings.TrimRight(string(value), "\x00") != assets.SysrootLibraryPath+"/ld-linux-aarch64.so.1" {
+		if err != nil || strings.TrimRight(string(value), "\x00") != assets.GlibcLibraryPath+"/ld-linux-aarch64.so.1" {
 			t.Fatalf("interpreter: %q err=%v", value, err)
 		}
 	}
@@ -121,7 +125,7 @@ func TestBox64NativeRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries, err := resources.ReadDir("sysroot/lib")
+	entries, err := resources.ReadDir("opt/glibc/lib")
 	if err != nil {
 		t.Fatal(err)
 	}
