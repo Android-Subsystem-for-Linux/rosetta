@@ -26,6 +26,8 @@ pub struct DisplayConfig {
     pub height: u32,
     pub refresh_mhz: u32,
     pub scale: f32,
+    pub phys_width_mm: u32,
+    pub phys_height_mm: u32,
 }
 
 impl Default for DisplayConfig {
@@ -35,6 +37,8 @@ impl Default for DisplayConfig {
             height: 720,
             refresh_mhz: 60_000,
             scale: 1.0,
+            phys_width_mm: 0,
+            phys_height_mm: 0,
         }
     }
 }
@@ -50,7 +54,23 @@ impl DisplayConfig {
             } else {
                 1.0
             },
+            phys_width_mm: self.phys_width_mm,
+            phys_height_mm: self.phys_height_mm,
         }
+    }
+
+    pub fn effective_phys_mm(self) -> (i32, i32) {
+        let w = if self.phys_width_mm > 0 {
+            self.phys_width_mm as i32
+        } else {
+            ((self.width as f32) * 25.4 / 96.0).round().max(1.0) as i32
+        };
+        let h = if self.phys_height_mm > 0 {
+            self.phys_height_mm as i32
+        } else {
+            ((self.height as f32) * 25.4 / 96.0).round().max(1.0) as i32
+        };
+        (w, h)
     }
 
     pub fn integer_scale(self) -> i32 {
@@ -96,8 +116,7 @@ impl OutputState {
 
     pub fn send_output_info(&self, output: &WlOutput) {
         let cfg = self.config;
-        let phys_w_mm = ((cfg.width as f32) / 6.0).round().max(1.0) as i32;
-        let phys_h_mm = ((cfg.height as f32) / 6.0).round().max(1.0) as i32;
+        let (phys_w_mm, phys_h_mm) = cfg.effective_phys_mm();
         output.geometry(
             0,
             0,

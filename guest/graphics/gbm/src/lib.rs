@@ -12,18 +12,23 @@
 mod bo;
 mod drm;
 mod map;
+mod surface;
 
 pub use bo::*;
 pub use map::*;
+pub use surface::*;
 
-use std::ffi::{c_char, c_int, c_uint, c_void};
+use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
 const BACKEND_NAME: &std::ffi::CStr = c"asl-virtgpu";
 
 pub(crate) const GBM_BO_USE_PROTECTED: u32 = 1 << 5;
+#[cfg(target_os = "linux")]
 pub(crate) const GBM_BO_IMPORT_FD: u32 = 0x5503;
+#[cfg(target_os = "linux")]
 pub(crate) const GBM_BO_IMPORT_FD_MODIFIER: u32 = 0x5504;
+#[cfg(target_os = "linux")]
 pub(crate) const GBM_BO_TRANSFER_READ: u32 = 1 << 0;
 pub(crate) const GBM_BO_TRANSFER_WRITE: u32 = 1 << 1;
 const GBM_MAX_PLANES: usize = 4;
@@ -71,6 +76,7 @@ pub(crate) type DestroyUserDataFn = unsafe extern "C" fn(*mut gbm_bo, *mut c_voi
 
 pub struct gbm_bo {
     pub(crate) device: *mut gbm_device,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fd: c_int,
     pub(crate) bo_handle: u32,
     pub(crate) width: u32,
@@ -78,12 +84,12 @@ pub struct gbm_bo {
     pub(crate) stride: u32,
     pub(crate) size: u32,
     pub(crate) format: u32,
+    pub(crate) modifier: u64,
+    pub(crate) planes: u32,
+    pub(crate) strides: [u32; GBM_MAX_PLANES],
+    pub(crate) offsets: [u32; GBM_MAX_PLANES],
     pub(crate) user_data: *mut c_void,
     pub(crate) destroy_user_data: Option<DestroyUserDataFn>,
-}
-
-pub struct gbm_surface {
-    _private: [u8; 0],
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +168,7 @@ pub unsafe extern "C" fn gbm_device_get_format_modifier_plane_count(
     {
         return -1;
     }
-    1
+    drm::format_plane_count(format) as c_int
 }
 
 #[unsafe(no_mangle)]
@@ -185,74 +191,13 @@ pub unsafe extern "C" fn gbm_format_get_name(
     }
 }
 
-// ---------------------------------------------------------------------------
-// GBM surface ABI stubs (KMS scanout surfaces are unused under Wayland/render nodes)
-// ---------------------------------------------------------------------------
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gbm_surface_create(
-    _gbm: *mut gbm_device,
-    _width: u32,
-    _height: u32,
-    _format: u32,
-    _flags: u32,
-) -> *mut gbm_surface {
-    ptr::null_mut()
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gbm_surface_create_with_modifiers(
-    _gbm: *mut gbm_device,
-    _width: u32,
-    _height: u32,
-    _format: u32,
-    _modifiers: *const u64,
-    _count: c_uint,
-) -> *mut gbm_surface {
-    ptr::null_mut()
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gbm_surface_create_with_modifiers2(
-    _gbm: *mut gbm_device,
-    _width: u32,
-    _height: u32,
-    _format: u32,
-    _modifiers: *const u64,
-    _count: c_uint,
-    _flags: u32,
-) -> *mut gbm_surface {
-    ptr::null_mut()
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gbm_surface_needs_free_buffers(_surface: *mut gbm_surface) -> c_int {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gbm_surface_lock_front_buffer(_surface: *mut gbm_surface) -> *mut gbm_bo {
-    ptr::null_mut()
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gbm_surface_release_buffer(_surface: *mut gbm_surface, _bo: *mut gbm_bo) {}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gbm_surface_has_free_buffers(_surface: *mut gbm_surface) -> c_int {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gbm_surface_destroy(_surface: *mut gbm_surface) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::CStr;
 
     #[test]
-    fn canonicalizes_legacy_and_fourcc_formats() {
+    fn canonicalizes_legacy_hdr_and_yuv_formats() {
         assert_eq!(
             drm::format_to_virgl(drm::GBM_BO_FORMAT_ARGB8888),
             Some(drm::VIRGL_FORMAT_B8G8R8A8_UNORM)
@@ -270,9 +215,37 @@ mod tests {
             Some(drm::VIRGL_FORMAT_R8G8B8X8_UNORM)
         );
         assert_eq!(
-            drm::format_to_virgl(drm::fourcc(b'N', b'V', b'1', b'2')),
-            None
+            drm::format_to_virgl(drm::DRM_FORMAT_ABGR2101010),
+            Some(drm::VIRGL_FORMAT_R10G10B10A2_UNORM)
         );
+        assert_eq!(
+            drm::format_to_virgl(drm::DRM_FORMAT_ABGR16161616F),
+            Some(drm::VIRGL_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            drm::format_to_virgl(drm::DRM_FORMAT_NV12),
+            Some(drm::VIRGL_FORMAT_NV12)
+        );
+        assert_eq!(
+            drm::format_to_virgl(drm::DRM_FORMAT_P010),
+            Some(drm::VIRGL_FORMAT_P010)
+        );
+        assert_eq!(drm::format_plane_count(drm::DRM_FORMAT_NV12), 2);
+        assert_eq!(drm::format_plane_count(drm::DRM_FORMAT_ABGR16161616F), 1);
+    }
+
+    #[test]
+    fn prefers_tiled_layout_unless_linear_explicitly_requested() {
+        assert!(!drm::select_linear_layout(0, None));
+        assert!(drm::select_linear_layout(drm::GBM_BO_USE_LINEAR, None));
+        assert!(drm::select_linear_layout(
+            0,
+            Some(&[drm::DRM_FORMAT_MOD_LINEAR])
+        ));
+        assert!(!drm::select_linear_layout(
+            0,
+            Some(&[drm::DRM_FORMAT_MOD_INVALID, drm::DRM_FORMAT_MOD_LINEAR])
+        ));
     }
 
     #[test]
@@ -286,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_linear_and_invalid_modifiers_only() {
+    fn accepts_linear_and_invalid_modifiers() {
         assert!(drm::modifier_supported(drm::DRM_FORMAT_MOD_LINEAR));
         assert!(drm::modifier_supported(drm::DRM_FORMAT_MOD_INVALID));
         assert!(!drm::modifier_supported(1));

@@ -2,7 +2,7 @@ use crate::egl;
 use libloading::Library;
 use std::{
     cell::Cell,
-    ffi::{CStr, OsStr, c_void},
+    ffi::{CStr, CString, OsStr, c_void},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -33,13 +33,13 @@ pub fn get() -> Option<&'static Backend> {
         .ok()
 }
 
-pub(crate) fn library_path(name: &str) -> Result<PathBuf, String> {
+fn library_dir() -> Result<&'static Path, String> {
     static DIRECTORY: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     DIRECTORY
         .get_or_init(|| {
             let mut info = std::mem::MaybeUninit::uninit();
             // SAFETY: this function belongs to libasl-egl.so and dladdr fills one Dl_info.
-            if unsafe { libc::dladdr(library_path as *const () as _, info.as_mut_ptr()) } == 0 {
+            if unsafe { libc::dladdr(library_dir as *const () as _, info.as_mut_ptr()) } == 0 {
                 return Err("dladdr could not locate libasl-egl.so".into());
             }
             // SAFETY: the loader owns the NUL-terminated pathname.
@@ -51,10 +51,39 @@ pub(crate) fn library_path(name: &str) -> Result<PathBuf, String> {
                 .map(Path::to_owned)
                 .ok_or_else(|| "libasl-egl.so has no library directory".into())
         })
-        .as_ref()
-        .map(|d| d.join(name))
+        .as_deref()
         .map_err(Clone::clone)
 }
+
+pub(crate) fn library_path(name: &str) -> Result<PathBuf, String> {
+    Ok(library_dir()?.join(name))
+}
+
+/// Ensures gfxstream guest GLES defaults (`GFXSTREAM_TRANSPORT` and `GFXSTREAM_TESTDATA_PATH`)
+/// are populated relative to `$ORIGIN` when not explicitly overridden by the caller.
+fn ensure_gfxstream_env() -> Result<(), String> {
+    let dir = library_dir()?;
+    let dir_c = CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| "library directory contains interior NUL")?;
+    // SAFETY: NUL-terminated C strings passed to `setenv(..., 0)` (no overwrite).
+    unsafe {
+        libc::setenv(
+            c"GFXSTREAM_TRANSPORT".as_ptr(),
+            c"virtio-gpu-pipe".as_ptr(),
+            0,
+        );
+        libc::setenv(c"GFXSTREAM_TESTDATA_PATH".as_ptr(), dir_c.as_ptr(), 0);
+    }
+    Ok(())
+}
+
+extern "C" fn init_gfxstream_env() {
+    let _ = ensure_gfxstream_env();
+}
+
+#[used]
+#[unsafe(link_section = ".init_array")]
+static INIT_GFXSTREAM_ENV: extern "C" fn() = init_gfxstream_env;
 
 impl Backend {
     fn provider(name: &str) -> Result<Library, String> {
@@ -83,6 +112,7 @@ impl Backend {
     }
 
     fn open() -> Result<Self, String> {
+        ensure_gfxstream_env()?;
         let lib = Self::provider("libEGL_emulation.so")?;
         // The guest EGL initializer opens the GLES client itself. Bind that client's own
         // gl* calls before initialization can load it into the outer ELF symbol scope.

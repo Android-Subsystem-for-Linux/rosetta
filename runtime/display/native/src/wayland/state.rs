@@ -10,17 +10,23 @@ use calloop::channel::Sender as CalloopSender;
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction};
 use wayland_protocols::ext::data_control::v1::server::ext_data_control_manager_v1::ExtDataControlManagerV1;
+use wayland_protocols::wp::color_management::v1::server::wp_color_manager_v1::WpColorManagerV1;
 use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
+use wayland_protocols::wp::fifo::v1::server::wp_fifo_manager_v1::WpFifoManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::idle_inhibit::zv1::server::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
 use wayland_protocols::wp::linux_drm_syncobj::v1::server::wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1;
 use wayland_protocols::wp::pointer_constraints::zv1::server::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1;
+use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use wayland_protocols::wp::presentation_time::server::wp_presentation::WpPresentation;
 use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
 use wayland_protocols::wp::relative_pointer::zv1::server::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
 use wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+use wayland_protocols::wp::tearing_control::v1::server::wp_tearing_control_manager_v1::WpTearingControlManagerV1;
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::server::wp_viewporter::WpViewporter;
+use wayland_protocols::xdg::activation::v1::server::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::decoration::zv1::server::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
 use wayland_protocols::xdg::xdg_output::zv1::server::zxdg_output_manager_v1::ZxdgOutputManagerV1;
@@ -36,13 +42,18 @@ use wayland_server::{DisplayHandle, Resource};
 
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::gpu_registry::GpuRegistry;
+use crate::pixel::DmabufFormatSet;
 use crate::syncobj_registry::{SyncobjRegistry, TimelineSyncobj, poll_fd_ready};
 
 use super::WaylandEvents;
+use super::activation::ActivationState;
 use super::buffer::BufferStore;
 use super::clipboard::ClipboardState;
+use super::color_management::ColorManagementState;
+use super::gestures::GesturesAndIdleState;
 use super::ime::ImeState;
 use super::output::{DisplayConfig, OutputState};
+use super::presentation_ext::PresentationExtState;
 use super::scene;
 use super::seat::SeatState;
 use super::shell::{self, ShellState};
@@ -74,6 +85,7 @@ pub struct CompositorState {
     pub sync_wake_tx: CalloopSender<SyncWakeMsg>,
     pub events: Arc<dyn WaylandEvents>,
     pub output: OutputState,
+    pub dmabuf_formats: DmabufFormatSet,
     pub buffers: BufferStore,
     pub surfaces: HashMap<SurfaceId, SurfaceState>,
     pub regions: HashMap<RegionId, RegionData>,
@@ -82,6 +94,10 @@ pub struct CompositorState {
     pub fractional_scales: HashMap<FractionalScaleId, SurfaceId>,
     pub sync_surfaces: HashMap<SyncSurfaceId, SurfaceId>,
     pub sync_timelines: HashMap<SyncTimelineId, Arc<TimelineSyncobj>>,
+    pub presentation_ext: PresentationExtState,
+    pub activation: ActivationState,
+    pub color_mgmt: ColorManagementState,
+    pub gestures: GesturesAndIdleState,
     pub shell: ShellState,
     pub seat: SeatState,
     pub ime: ImeState,
@@ -112,6 +128,7 @@ impl CompositorState {
         sync_wake_tx: CalloopSender<SyncWakeMsg>,
         events: Arc<dyn WaylandEvents>,
         initial_config: DisplayConfig,
+        dmabuf_formats: DmabufFormatSet,
     ) -> Result<Self, String> {
         let seat = SeatState::new()?;
         let state = Self {
@@ -123,6 +140,7 @@ impl CompositorState {
             sync_wake_tx,
             events,
             output: OutputState::new(initial_config),
+            dmabuf_formats,
             buffers: BufferStore::default(),
             surfaces: HashMap::new(),
             regions: HashMap::new(),
@@ -131,6 +149,10 @@ impl CompositorState {
             fractional_scales: HashMap::new(),
             sync_surfaces: HashMap::new(),
             sync_timelines: HashMap::new(),
+            presentation_ext: PresentationExtState::default(),
+            activation: ActivationState::default(),
+            color_mgmt: ColorManagementState::default(),
+            gestures: GesturesAndIdleState::default(),
             shell: ShellState::default(),
             seat,
             ime: ImeState::default(),
@@ -166,13 +188,19 @@ impl CompositorState {
         dh.create_global::<Self, WpSinglePixelBufferManagerV1, _>(1, ());
         dh.create_global::<Self, ZwpLinuxDmabufV1, _>(4, ());
         dh.create_global::<Self, WpLinuxDrmSyncobjManagerV1, _>(1, ());
+        dh.create_global::<Self, WpFifoManagerV1, _>(1, ());
+        dh.create_global::<Self, WpTearingControlManagerV1, _>(1, ());
+        dh.create_global::<Self, WpColorManagerV1, _>(1, ());
         dh.create_global::<Self, XdgWmBase, _>(6, ());
+        dh.create_global::<Self, XdgActivationV1, _>(1, ());
         dh.create_global::<Self, ZwlrLayerShellV1, _>(4, ());
         dh.create_global::<Self, ZxdgDecorationManagerV1, _>(1, ());
         dh.create_global::<Self, WlSeat, _>(9, ());
         dh.create_global::<Self, WpCursorShapeManagerV1, _>(1, ());
         dh.create_global::<Self, ZwpRelativePointerManagerV1, _>(1, ());
         dh.create_global::<Self, ZwpPointerConstraintsV1, _>(1, ());
+        dh.create_global::<Self, ZwpPointerGesturesV1, _>(3, ());
+        dh.create_global::<Self, ZwpIdleInhibitManagerV1, _>(1, ());
         dh.create_global::<Self, ZwpTextInputManagerV3, _>(1, ());
         dh.create_global::<Self, WlDataDeviceManager, _>(3, ());
         dh.create_global::<Self, ZwlrDataControlManagerV1, _>(2, ());
@@ -195,6 +223,10 @@ impl CompositorState {
         self.scene_dirty = true;
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
         if visible {
@@ -209,6 +241,7 @@ impl CompositorState {
                 self.release_or_defer_3d_buffer(rel);
             }
             self.drain_deferred_close_cbs();
+            super::presentation_ext::clear_fifo_barriers_and_drain(self);
         }
     }
 
@@ -255,6 +288,25 @@ impl CompositorState {
         self.update_configure(cfg);
     }
 
+    pub fn update_display_metrics(
+        &mut self,
+        refresh_mhz: u32,
+        phys_width_mm: u32,
+        phys_height_mm: u32,
+    ) {
+        let mut cfg = self.output.config;
+        if refresh_mhz >= 1_000 {
+            cfg.refresh_mhz = refresh_mhz;
+        }
+        if phys_width_mm > 0 {
+            cfg.phys_width_mm = phys_width_mm;
+        }
+        if phys_height_mm > 0 {
+            cfg.phys_height_mm = phys_height_mm;
+        }
+        self.update_configure(cfg);
+    }
+
     pub fn maybe_submit_scene(&mut self) {
         if !self.scene_dirty || !self.visible || self.in_flight.len() >= 4 {
             return;
@@ -285,6 +337,7 @@ impl CompositorState {
                     }
                 }
             }
+            super::presentation_ext::clear_fifo_barriers_and_drain(self);
             if self.scene_dirty {
                 self.maybe_submit_scene();
             }
@@ -346,6 +399,7 @@ impl CompositorState {
         }
 
         self.drain_deferred_close_cbs();
+        super::presentation_ext::clear_fifo_barriers_and_drain(self);
         if self.scene_dirty {
             self.maybe_submit_scene();
         }
@@ -454,6 +508,7 @@ impl CompositorState {
         super::seat::cleanup_client(self, &client_id);
         super::ime::cleanup_client(self, &client_id);
         super::clipboard::cleanup_client(self, &client_id);
+        super::gestures::cleanup_client(self, &client_id);
         shell::notify_active_windows(self);
         self.drain_deferred_close_cbs();
         self.mark_scene_dirty();

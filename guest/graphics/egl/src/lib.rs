@@ -4,6 +4,7 @@ mod backend;
 mod bridge;
 mod desktop_gl;
 mod display;
+mod gbm;
 mod native;
 mod platform;
 mod syncobj;

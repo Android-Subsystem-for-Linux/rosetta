@@ -397,7 +397,7 @@ pub(super) fn focus_surface_root_toplevel(state: &mut CompositorState, mut sid: 
                 set_keyboard_focus(state, Some(sid));
                 return;
             }
-            SurfaceRole::None | SurfaceRole::Cursor => return,
+            SurfaceRole::None | SurfaceRole::Cursor | SurfaceRole::DragIcon => return,
         }
     }
 }

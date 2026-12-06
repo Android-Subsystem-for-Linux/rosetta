@@ -106,7 +106,6 @@ class DisplayActivity : ComponentActivity() {
 
         val barStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         configureImmersiveBars()
 
         sessionClient = DisplaySessionClient(
@@ -273,10 +272,11 @@ class DisplayActivity : ComponentActivity() {
 
     private fun displayRefreshMhz(): Int {
         val hz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display?.refreshRate ?: 60f
+            display?.mode?.refreshRate ?: display?.refreshRate ?: 60f
         } else {
             @Suppress("DEPRECATION")
-            windowManager.defaultDisplay?.refreshRate ?: 60f
+            val d = windowManager.defaultDisplay
+            d?.mode?.refreshRate ?: d?.refreshRate ?: 60f
         }
         return (hz * 1000f).roundToInt().coerceIn(30_000, 240_000)
     }
@@ -334,6 +334,7 @@ class DisplayActivity : ComponentActivity() {
         override fun onStateChanged(state: DisplayState) {
             runOnUiThread {
                 if (!state.ready) guestImeActive = false
+                applyKeepScreenOn(state.idleInhibited)
                 uiState = uiState.copy(
                     displayState = state,
                     hasAttachedOnce = uiState.hasAttachedOnce ||
@@ -367,6 +368,18 @@ class DisplayActivity : ComponentActivity() {
                     uiState = uiState.copy(keyboardOpen = true)
                 }
             }
+        }
+
+        override fun onIdleInhibitChanged(inhibited: Boolean) {
+            runOnUiThread { applyKeepScreenOn(inhibited) }
+        }
+    }
+
+    private fun applyKeepScreenOn(keepOn: Boolean) {
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 

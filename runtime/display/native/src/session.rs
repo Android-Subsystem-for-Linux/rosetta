@@ -11,6 +11,7 @@ use crate::bridge::{self, DisplayBackend, RosettaComposeLayer};
 use crate::gpu_registry::GpuRegistry;
 use crate::kumquat::KumquatServer;
 use crate::presenter::ahb_2d::{Native2dStore, is_native_2d_handle};
+use crate::presenter::formats::probe_dmabuf_formats;
 use crate::probe;
 use crate::syncobj_registry::SyncobjRegistry;
 use crate::vsync::{PendingScene, VsyncPresenter};
@@ -47,6 +48,7 @@ pub trait DisplayCallbacks: Send + Sync {
     fn on_clipboard(&self, mime_type: String, data: Vec<u8>);
     fn on_pointer_lock(&self, locked: bool);
     fn on_ime_state(&self, active: bool, cursor_x: i32, cursor_y: i32, width: i32, height: i32);
+    fn on_idle_inhibit(&self, inhibited: bool);
 }
 
 struct CallbackAdapter(Box<dyn DisplayCallbacks>);
@@ -70,6 +72,10 @@ impl WaylandEvents for CallbackAdapter {
 
     fn on_ime_state(&self, active: bool, x: i32, y: i32, width: i32, height: i32) {
         self.0.on_ime_state(active, x, y, width, height);
+    }
+
+    fn on_idle_inhibit(&self, inhibited: bool) {
+        self.0.on_idle_inhibit(inhibited);
     }
 }
 
@@ -207,6 +213,7 @@ impl NativeDisplaySession {
             ahb_2d,
             presenter: Arc::clone(&presenter),
         });
+        let dmabuf_formats = probe_dmabuf_formats();
         let events: Arc<dyn WaylandEvents> = Arc::new(CallbackAdapter(callbacks));
         let wayland = WaylandServer::start_with_channels(
             dir.join("s").join("wayland-0"),
@@ -215,6 +222,7 @@ impl NativeDisplaySession {
             syncobj_registry,
             events,
             DisplayConfig::default(),
+            dmabuf_formats,
             wl_senders,
             wl_receivers,
         )
@@ -235,6 +243,7 @@ impl NativeDisplaySession {
     }
 
     /// Attaches an owned `ANativeWindow*` handle produced by `ANativeWindow_fromSurface`.
+    #[allow(clippy::too_many_arguments)]
     pub fn attach_window(
         &self,
         native_window: u64,
@@ -242,6 +251,8 @@ impl NativeDisplaySession {
         height: i32,
         refresh_mhz: i32,
         scale: f32,
+        phys_width_mm: i32,
+        phys_height_mm: i32,
     ) -> Result<(), DisplayError> {
         let win_ptr = native_window as usize as *mut c_void;
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -260,6 +271,8 @@ impl NativeDisplaySession {
             height: height.max(1) as u32,
             refresh_mhz: refresh_mhz.max(1_000) as u32,
             scale: if scale > 0.0 { scale } else { 1.0 },
+            phys_width_mm: phys_width_mm.max(0) as u32,
+            phys_height_mm: phys_height_mm.max(0) as u32,
         });
         running.wayland.set_visibility(true);
         Ok(())
@@ -271,6 +284,22 @@ impl NativeDisplaySession {
             running
                 .wayland
                 .update_scale(if scale > 0.0 { scale } else { 1.0 });
+        }
+    }
+
+    pub fn update_display_metrics(
+        &self,
+        refresh_mhz: i32,
+        phys_width_mm: i32,
+        phys_height_mm: i32,
+    ) {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(running) = guard.as_ref() {
+            running.wayland.update_display_metrics(
+                refresh_mhz.max(0) as u32,
+                phys_width_mm.max(0) as u32,
+                phys_height_mm.max(0) as u32,
+            );
         }
     }
 

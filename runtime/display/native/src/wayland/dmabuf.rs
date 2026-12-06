@@ -17,16 +17,16 @@ use wayland_server::{
     protocol::wl_buffer::WlBuffer,
 };
 
-use crate::pixel::{SUPPORTED_DMABUF_FORMATS, is_supported_fourcc};
+use crate::pixel::{
+    DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufFormatSet, dmabuf_max_planes,
+    dmabuf_plane0_min_stride,
+};
 
 use super::buffer::{
     BufferData, BufferId, BufferKind, DmabufParamsData, DmabufParamsId, DmabufPlane,
     create_sealed_memfd,
 };
 use super::state::CompositorState;
-
-const DRM_FORMAT_MOD_LINEAR: u64 = 0;
-const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 fn linux_render_node_dev() -> Vec<u8> {
     // `/dev/dri/renderD128` has Linux major 226, minor 128.
@@ -37,28 +37,49 @@ fn linux_render_node_dev() -> Vec<u8> {
     dev.to_ne_bytes().to_vec()
 }
 
-fn send_dmabuf_feedback(feedback: &ZwpLinuxDmabufFeedbackV1) {
-    let mut table = Vec::with_capacity(SUPPORTED_DMABUF_FORMATS.len() * 16);
-    for &fourcc in &SUPPORTED_DMABUF_FORMATS {
+fn send_dmabuf_feedback(feedback: &ZwpLinuxDmabufFeedbackV1, formats: &DmabufFormatSet) {
+    let total = formats.scanout_formats.len() + formats.linear_formats.len();
+    let mut table = Vec::with_capacity(total * 16);
+    let mut scanout_indices = Vec::with_capacity(formats.scanout_formats.len() * 2);
+    let mut linear_indices = Vec::with_capacity(formats.linear_formats.len() * 2);
+    let mut idx = 0u16;
+
+    // Tranche 0: hardware scanout-capable tiled/compressed buffers (implicit AHB modifier).
+    for &fourcc in &formats.scanout_formats {
+        table.extend_from_slice(&fourcc.to_le_bytes());
+        table.extend_from_slice(&0u32.to_le_bytes());
+        table.extend_from_slice(&DRM_FORMAT_MOD_INVALID.to_le_bytes());
+        scanout_indices.extend_from_slice(&idx.to_ne_bytes());
+        idx = idx.saturating_add(1);
+    }
+    // Tranche 1: linear fallback for CPU-mapped / explicit-linear clients.
+    for &fourcc in &formats.linear_formats {
         table.extend_from_slice(&fourcc.to_le_bytes());
         table.extend_from_slice(&0u32.to_le_bytes());
         table.extend_from_slice(&DRM_FORMAT_MOD_LINEAR.to_le_bytes());
+        linear_indices.extend_from_slice(&idx.to_ne_bytes());
+        idx = idx.saturating_add(1);
     }
+
     let Ok(table_fd) = create_sealed_memfd("dmabuf-formats", &table) else {
         warn!("failed to create dmabuf format_table memfd");
         return;
     };
     let dev = linux_render_node_dev();
-    let mut indices = Vec::with_capacity(SUPPORTED_DMABUF_FORMATS.len() * 2);
-    for idx in 0..SUPPORTED_DMABUF_FORMATS.len() as u16 {
-        indices.extend_from_slice(&idx.to_ne_bytes());
-    }
     feedback.main_device(dev.clone());
     feedback.format_table(table_fd.as_fd(), table.len() as u32);
-    feedback.tranche_target_device(dev);
-    feedback.tranche_flags(TrancheFlags::empty());
-    feedback.tranche_formats(indices);
-    feedback.tranche_done();
+    if !scanout_indices.is_empty() {
+        feedback.tranche_target_device(dev.clone());
+        feedback.tranche_flags(TrancheFlags::Scanout);
+        feedback.tranche_formats(scanout_indices);
+        feedback.tranche_done();
+    }
+    if !linear_indices.is_empty() {
+        feedback.tranche_target_device(dev);
+        feedback.tranche_flags(TrancheFlags::empty());
+        feedback.tranche_formats(linear_indices);
+        feedback.tranche_done();
+    }
     feedback.done();
 }
 
@@ -68,7 +89,7 @@ fn send_dmabuf_feedback(feedback: &ZwpLinuxDmabufFeedbackV1) {
 
 impl GlobalDispatch<ZwpLinuxDmabufV1, ()> for CompositorState {
     fn bind(
-        _state: &mut Self,
+        state: &mut Self,
         _dh: &DisplayHandle,
         _client: &Client,
         resource: New<ZwpLinuxDmabufV1>,
@@ -77,10 +98,17 @@ impl GlobalDispatch<ZwpLinuxDmabufV1, ()> for CompositorState {
     ) {
         let dmabuf = data_init.init(resource, ());
         if dmabuf.version() < 4 {
-            for &fourcc in &SUPPORTED_DMABUF_FORMATS {
+            let inv_hi = (DRM_FORMAT_MOD_INVALID >> 32) as u32;
+            let inv_lo = DRM_FORMAT_MOD_INVALID as u32;
+            for fourcc in state.dmabuf_formats.all_unique_formats() {
                 dmabuf.format(fourcc);
                 if dmabuf.version() >= 3 {
-                    dmabuf.modifier(fourcc, 0, 0);
+                    if state.dmabuf_formats.scanout_formats.contains(&fourcc) {
+                        dmabuf.modifier(fourcc, inv_hi, inv_lo);
+                    }
+                    if state.dmabuf_formats.linear_formats.contains(&fourcc) {
+                        dmabuf.modifier(fourcc, 0, 0);
+                    }
                 }
             }
         }
@@ -109,7 +137,7 @@ impl Dispatch<ZwpLinuxDmabufV1, ()> for CompositorState {
             zwp_linux_dmabuf_v1::Request::GetDefaultFeedback { id }
             | zwp_linux_dmabuf_v1::Request::GetSurfaceFeedback { id, .. } => {
                 let fb = data_init.init(id, ());
-                send_dmabuf_feedback(&fb);
+                send_dmabuf_feedback(&fb, &state.dmabuf_formats);
             }
             zwp_linux_dmabuf_v1::Request::Destroy => {}
             _ => {}
@@ -152,24 +180,28 @@ impl Dispatch<ZwpLinuxBufferParamsV1, DmabufParamsId> for CompositorState {
                 let Some(params) = state.buffers.dmabuf_params.get_mut(params_id) else {
                     return;
                 };
-                let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
-                if plane_idx == 0 {
-                    if params.plane0.is_some() {
-                        resource.post_error(
-                            zwp_linux_buffer_params_v1::Error::PlaneSet,
-                            "plane 0 already set",
-                        );
-                        return;
-                    }
-                    params.plane0 = Some(DmabufPlane {
-                        fd: Some(fd),
-                        offset,
-                        stride,
-                        modifier,
-                    });
-                } else {
-                    params.extra_planes = true;
+                let idx = plane_idx as usize;
+                if idx >= params.planes.len() {
+                    resource.post_error(
+                        zwp_linux_buffer_params_v1::Error::PlaneIdx,
+                        format!("plane_idx {plane_idx} out of range"),
+                    );
+                    return;
                 }
+                if params.planes[idx].is_some() {
+                    resource.post_error(
+                        zwp_linux_buffer_params_v1::Error::PlaneSet,
+                        format!("plane {plane_idx} already set"),
+                    );
+                    return;
+                }
+                let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
+                params.planes[idx] = Some(DmabufPlane {
+                    fd: Some(fd),
+                    offset,
+                    stride,
+                    modifier,
+                });
             }
             zwp_linux_buffer_params_v1::Request::Create {
                 width,
@@ -271,18 +303,37 @@ fn validate_and_import_dmabuf(
         );
         return None;
     }
-    if !is_supported_fourcc(format) || params.extra_planes {
+    if !state.dmabuf_formats.is_supported(format) {
         return None;
     }
-    let plane = params.plane0.take()?;
-    if plane.offset != 0
-        || plane.stride < (width as u32).saturating_mul(4)
-        || (plane.modifier != DRM_FORMAT_MOD_LINEAR && plane.modifier != DRM_FORMAT_MOD_INVALID)
+    let max_planes = dmabuf_max_planes(format);
+    if params.planes[max_planes..].iter().any(Option::is_some) {
+        return None;
+    }
+    let plane0 = params.planes[0].take()?;
+    let min_stride = dmabuf_plane0_min_stride(format, width as u32)?;
+    if plane0.offset != 0
+        || plane0.stride < min_stride
+        || (plane0.modifier != DRM_FORMAT_MOD_LINEAR && plane0.modifier != DRM_FORMAT_MOD_INVALID)
     {
         return None;
     }
-    let fd = plane.fd?;
-    let cb_handle = state.gpu_registry.lookup_fd(fd.as_fd())?;
+    let modifier = plane0.modifier;
+    let fd0 = plane0.fd?;
+    let cb_handle = state.gpu_registry.lookup_fd(fd0.as_fd())?;
+    for extra in &mut params.planes[1..max_planes] {
+        if let Some(p) = extra.take() {
+            if p.modifier != modifier {
+                return None;
+            }
+            if let Some(extra_fd) = p.fd
+                && let Some(extra_cb) = state.gpu_registry.lookup_fd(extra_fd.as_fd())
+                && extra_cb != cb_handle
+            {
+                return None;
+            }
+        }
+    }
     if !state.backend.open_color_buffer(cb_handle) {
         warn!("open_color_buffer({cb_handle}) failed during dmabuf import");
         return None;

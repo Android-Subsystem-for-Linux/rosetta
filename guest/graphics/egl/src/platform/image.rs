@@ -9,11 +9,15 @@ use std::sync::{LazyLock, Mutex};
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
-const SUPPORTED_DMABUF_FORMATS: [u32; 4] = [
+const SUPPORTED_DMABUF_FORMATS: [u32; 8] = [
     sys::ASL_DRM_RGBA,
     sys::ASL_DRM_XBGR,
     sys::ASL_DRM_BGRA,
     sys::ASL_DRM_XRGB,
+    sys::ASL_DRM_ABGR2101010,
+    sys::ASL_DRM_XBGR2101010,
+    sys::ASL_DRM_ABGR16161616F,
+    sys::ASL_DRM_NV12,
 ];
 
 struct ImportDevice(UniquePtr<ffi::VirtGpuDevice>);
@@ -25,12 +29,30 @@ unsafe impl Send for ImportDevice {}
 static IMPORT_DEVICE: LazyLock<Mutex<Option<ImportDevice>>> = LazyLock::new(|| Mutex::new(None));
 
 fn map_fourcc_to_ahb_drm(fourcc: u32) -> Option<u32> {
-    // Mesa's EmulatedAHardwareBuffer::getAndroidFormat only recognizes ABGR8888 and ARGB8888
-    // in GetDrmFormatInfoMap(); XBGR8888/XRGB8888 share the same 4bpp memory layout.
+    // Mesa's EmulatedAHardwareBuffer::getAndroidFormat maps canonical fourccs in
+    // GetDrmFormatInfoMap(); XBGR/XRGB variants share the same memory layout.
     match fourcc {
         sys::ASL_DRM_RGBA | sys::ASL_DRM_XBGR => Some(sys::ASL_DRM_RGBA),
         sys::ASL_DRM_BGRA | sys::ASL_DRM_XRGB => Some(sys::ASL_DRM_BGRA),
+        sys::ASL_DRM_ABGR2101010 | sys::ASL_DRM_XBGR2101010 => Some(sys::ASL_DRM_ABGR2101010),
+        sys::ASL_DRM_ABGR16161616F => Some(sys::ASL_DRM_ABGR16161616F),
+        sys::ASL_DRM_NV12 => Some(sys::ASL_DRM_NV12),
         _ => None,
+    }
+}
+
+fn plane0_bytes_per_pixel(fourcc: u32) -> i32 {
+    match fourcc {
+        sys::ASL_DRM_ABGR16161616F => 8,
+        sys::ASL_DRM_NV12 => 1,
+        _ => 4,
+    }
+}
+
+fn max_planes_for_fourcc(fourcc: u32) -> usize {
+    match fourcc {
+        sys::ASL_DRM_NV12 => 2,
+        _ => 1,
     }
 }
 
@@ -54,6 +76,7 @@ fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
     let mut pitch = None;
     let mut mod_lo = None;
     let mut mod_hi = None;
+    let mut extra_plane_idx: usize = 0;
 
     for &(k, v) in pairs {
         match k {
@@ -71,20 +94,29 @@ fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
             | e::YUV_CHROMA_HORIZONTAL_SITING_HINT_EXT
             | e::YUV_CHROMA_VERTICAL_SITING_HINT_EXT => {}
             e::DMA_BUF_PLANE1_FD_EXT
-            | e::DMA_BUF_PLANE2_FD_EXT
-            | e::DMA_BUF_PLANE3_FD_EXT
             | e::DMA_BUF_PLANE1_OFFSET_EXT
-            | e::DMA_BUF_PLANE2_OFFSET_EXT
-            | e::DMA_BUF_PLANE3_OFFSET_EXT
             | e::DMA_BUF_PLANE1_PITCH_EXT
-            | e::DMA_BUF_PLANE2_PITCH_EXT
-            | e::DMA_BUF_PLANE3_PITCH_EXT
             | e::DMA_BUF_PLANE1_MODIFIER_LO_EXT
-            | e::DMA_BUF_PLANE1_MODIFIER_HI_EXT
+            | e::DMA_BUF_PLANE1_MODIFIER_HI_EXT => {
+                if k == e::DMA_BUF_PLANE1_FD_EXT && (v as i32) < 0 {
+                    return Err(e::BAD_PARAMETER);
+                }
+                extra_plane_idx = extra_plane_idx.max(1);
+            }
+            e::DMA_BUF_PLANE2_FD_EXT
+            | e::DMA_BUF_PLANE2_OFFSET_EXT
+            | e::DMA_BUF_PLANE2_PITCH_EXT
             | e::DMA_BUF_PLANE2_MODIFIER_LO_EXT
-            | e::DMA_BUF_PLANE2_MODIFIER_HI_EXT
+            | e::DMA_BUF_PLANE2_MODIFIER_HI_EXT => {
+                extra_plane_idx = extra_plane_idx.max(2);
+            }
+            e::DMA_BUF_PLANE3_FD_EXT
+            | e::DMA_BUF_PLANE3_OFFSET_EXT
+            | e::DMA_BUF_PLANE3_PITCH_EXT
             | e::DMA_BUF_PLANE3_MODIFIER_LO_EXT
-            | e::DMA_BUF_PLANE3_MODIFIER_HI_EXT => return Err(e::BAD_MATCH),
+            | e::DMA_BUF_PLANE3_MODIFIER_HI_EXT => {
+                extra_plane_idx = extra_plane_idx.max(3);
+            }
             _ => return Err(e::BAD_ATTRIBUTE),
         }
     }
@@ -97,6 +129,9 @@ fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
     if width <= 0 || height <= 0 || fd < 0 {
         return Err(e::BAD_PARAMETER);
     }
+    if extra_plane_idx >= max_planes_for_fourcc(fourcc) {
+        return Err(e::BAD_MATCH);
+    }
     if mod_lo.is_some() != mod_hi.is_some() {
         return Err(e::BAD_PARAMETER);
     }
@@ -106,7 +141,9 @@ fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
             return Err(e::BAD_MATCH);
         }
     }
-    let min_pitch = width.checked_mul(4).ok_or(e::BAD_PARAMETER)?;
+    let min_pitch = width
+        .checked_mul(plane0_bytes_per_pixel(fourcc))
+        .ok_or(e::BAD_PARAMETER)?;
     if offset != 0 || pitch < min_pitch {
         return Err(e::BAD_MATCH);
     }

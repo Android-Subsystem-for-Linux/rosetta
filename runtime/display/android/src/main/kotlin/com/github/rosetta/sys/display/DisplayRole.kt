@@ -69,6 +69,8 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             height: Int,
             refreshMhz: Int,
             scale: Float,
+            physWidthMm: Int,
+            physHeightMm: Int,
             generation: Long,
         ) {
             try {
@@ -84,7 +86,15 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                         return
                     }
                     val nativeWindow = nativeWindowFromSurface(surface)
-                    session.attachWindow(nativeWindow, width, height, refreshMhz, scale)
+                    session.attachWindow(
+                        nativeWindow,
+                        width,
+                        height,
+                        refreshMhz,
+                        scale,
+                        physWidthMm,
+                        physHeightMm,
+                    )
                     surfaceGeneration = generation
                     updateState {
                         copy(
@@ -116,6 +126,13 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
 
         override fun updateScale(scale: Float) {
             nativeSession?.updateScale(scale)
+        }
+
+        override fun updateDisplayMetrics(refreshMhz: Int, physWidthMm: Int, physHeightMm: Int) {
+            nativeSession?.updateDisplayMetrics(refreshMhz, physWidthMm, physHeightMm)
+            if (refreshMhz >= 1_000) {
+                updateState { copy(refreshMhz = refreshMhz) }
+            }
         }
 
         override fun setViewport(zoom: Float, panX: Float, panY: Float) {
@@ -172,6 +189,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                                 activeWindows = if (ready) activeWindows else 0,
                                 pointerLocked = if (ready) pointerLocked else false,
                                 imeActive = if (ready) imeActive else false,
+                                idleInhibited = if (ready) idleInhibited else false,
                             )
                         }
                     }
@@ -198,6 +216,11 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                     ) {
                         updateState { copy(imeActive = active) }
                         broadcast { it.onImeStateChanged(active, cursorX, cursorY, width, height) }
+                    }
+
+                    override fun onIdleInhibit(inhibited: Boolean) {
+                        updateState { copy(idleInhibited = inhibited) }
+                        broadcast { it.onIdleInhibitChanged(inhibited) }
                     }
                 },
             )

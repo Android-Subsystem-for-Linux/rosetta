@@ -73,10 +73,10 @@ pub(crate) struct Backend {
 }
 
 #[cfg(target_os = "linux")]
-fn sibling_path(name: &str) -> Result<PathBuf, String> {
+fn sibling_dir() -> Result<PathBuf, String> {
     let mut info = std::mem::MaybeUninit::uninit();
-    // SAFETY: `sibling_path` lives inside `libasl-gles.so`; `dladdr` fills one `Dl_info`.
-    if unsafe { libc::dladdr(sibling_path as *const () as _, info.as_mut_ptr()) } == 0 {
+    // SAFETY: `sibling_dir` lives inside `libasl-gles.so`; `dladdr` fills one `Dl_info`.
+    if unsafe { libc::dladdr(sibling_dir as *const () as _, info.as_mut_ptr()) } == 0 {
         return Err("dladdr could not locate libasl-gles.so".into());
     }
     // SAFETY: the loader owns the NUL-terminated pathname in `dli_fname`.
@@ -85,8 +85,24 @@ fn sibling_path(name: &str) -> Result<PathBuf, String> {
         .canonicalize()
         .map_err(|e| e.to_string())?;
     path.parent()
-        .map(|d| d.join(name))
+        .map(Path::to_owned)
         .ok_or_else(|| "libasl-gles.so has no parent directory".into())
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_gfxstream_env(dir: &Path) -> Result<(), String> {
+    let dir_c = CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| "library directory contains interior NUL")?;
+    // SAFETY: NUL-terminated C strings passed to `setenv(..., 0)` (no overwrite).
+    unsafe {
+        libc::setenv(
+            c"GFXSTREAM_TRANSPORT".as_ptr(),
+            c"virtio-gpu-pipe".as_ptr(),
+            0,
+        );
+        libc::setenv(c"GFXSTREAM_TESTDATA_PATH".as_ptr(), dir_c.as_ptr(), 0);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -94,7 +110,9 @@ pub(crate) fn backend() -> Option<&'static Backend> {
     static INSTANCE: OnceLock<Result<Backend, String>> = OnceLock::new();
     INSTANCE
         .get_or_init(|| {
-            let path = sibling_path("libGLESv2_emulation.so")?;
+            let dir = sibling_dir()?;
+            ensure_gfxstream_env(&dir)?;
+            let path = dir.join("libGLESv2_emulation.so");
             // SAFETY: `libGLESv2_emulation.so` is the packaged gfxstream GLES library kept
             // alive inside `INSTANCE`. `RTLD_LOCAL` shares the link_map with `libEGL_emulation.so`.
             let lib: Library = unsafe {

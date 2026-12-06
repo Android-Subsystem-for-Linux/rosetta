@@ -7,9 +7,10 @@ import com.github.rosetta.sys.display.IDisplayListener;
 interface IDisplay {
     String socketDirectory();
     DisplayState state();
-    void attachSurface(in Surface surface, int width, int height, int refreshMhz, float scale, long generation);
+    void attachSurface(in Surface surface, int width, int height, int refreshMhz, float scale, int physWidthMm, int physHeightMm, long generation);
     void detachSurface(long generation);
     oneway void updateScale(float scale);
+    oneway void updateDisplayMetrics(int refreshMhz, int physWidthMm, int physHeightMm);
     oneway void setViewport(float zoom, float panX, float panY);
     oneway void sendInputEvents(in byte[] events);
     oneway void setClipboard(String mimeType, in byte[] data);

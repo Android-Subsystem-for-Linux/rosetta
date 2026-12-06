@@ -409,6 +409,39 @@ def _rewrite_gfxstream_build(rctx, src_path, dst_rel, extra_replaces = (), appen
         content = content + "\n" + append_text
     rctx.file(dst_rel, content, executable = False)
 
+def _collect_patch_targets(rctx, patch_labels):
+    """Collects relative paths modified by unified diff patches (`+++ b/<path>`)."""
+    targets = {}
+    for lbl in patch_labels:
+        p = rctx.path(lbl)
+        rctx.watch(p)
+        for line in rctx.read(p).splitlines():
+            if line.startswith("+++ b/"):
+                rel = line[len("+++ b/"):].split("\t")[0].strip()
+                if rel and rel != "/dev/null":
+                    targets[rel] = True
+    return targets
+
+def _materialize_subtree(rctx, src_dir, dst_prefix, targets):
+    """Symlinks untouched entries under `src_dir` and copies only leaf files listed in `targets`."""
+    queue = [(src_dir, dst_prefix)]
+    for _ in range(64):
+        if not queue:
+            break
+        cur_src, cur_prefix = queue.pop(0)
+        prefix_slash = cur_prefix + "/"
+        for entry in cur_src.readdir():
+            rel = prefix_slash + entry.basename
+            if rel in targets:
+                rctx.watch(entry)
+                rctx.file(rel, rctx.read(entry), executable = False)
+                continue
+            rel_dir = rel + "/"
+            if any([t.startswith(rel_dir) for t in targets]):
+                queue.append((entry, rel))
+            else:
+                rctx.symlink(entry, rel)
+
 def _gfxstream_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
     gfx = ws_root.get_child("3rdparty/gfxstream")
@@ -427,37 +460,13 @@ def _gfxstream_impl(rctx):
             continue
         rctx.symlink(entry, entry.basename)
 
-    # Materialize only the host files patched for Android so the read-only
-    # 3rdparty/gfxstream submodule stays untouched when rctx.patch runs.
-    host_patch_files = {
-        "buffer.cpp": True,
-        "color_buffer.cpp": True,
-        "frame_buffer.cpp": True,
-        "virtio_gpu_resource.cpp": True,
-    }
-    host_patch_subdirs = {
-        "native_window": {"BUILD.bazel": True, "native_sub_window_android.cpp": True},
-        "gl": {"color_buffer_gl.cpp": True, "color_buffer_gl.h": True},
-        "vulkan": {"vk_decoder.cpp": True, "vk_decoder_global_state.cpp": True},
-    }
-    host_src = gfx.get_child("host")
-    for entry in host_src.readdir():
-        name = entry.basename
-        if name in host_patch_files:
-            rctx.watch(entry)
-            rctx.file("host/" + name, rctx.read(entry), executable = False)
-            continue
-        if name not in host_patch_subdirs:
-            rctx.symlink(entry, "host/" + name)
-            continue
-        sub_targets = host_patch_subdirs[name]
-        for sub_entry in entry.readdir():
-            dst_rel = "host/{}/{}".format(name, sub_entry.basename)
-            if sub_entry.basename in sub_targets:
-                rctx.watch(sub_entry)
-                rctx.file(dst_rel, rctx.read(sub_entry), executable = False)
-            else:
-                rctx.symlink(sub_entry, dst_rel)
+    # Materialize every host file touched by Android patches so the read-only
+    # 3rdparty/gfxstream submodule stays strictly untouched when rctx.patch runs.
+    patch_targets = _collect_patch_targets(
+        rctx,
+        [rctx.attr._android_native_window_patch, rctx.attr._android_vulkan_patch],
+    )
+    _materialize_subtree(rctx, gfx.get_child("host"), "host", patch_targets)
     rctx.patch(rctx.attr._android_native_window_patch, strip = 1)
     rctx.patch(rctx.attr._android_vulkan_patch, strip = 1)
 

@@ -4,10 +4,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.hardware.display.DisplayManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
 import android.view.Surface
 import com.github.rosetta.sys.display.DisplayState
 import com.github.rosetta.sys.display.IDisplay
@@ -15,6 +19,7 @@ import com.github.rosetta.sys.display.IDisplayListener
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +46,25 @@ internal class DisplaySessionClient(
         fun onClipboardChanged(mimeType: String, data: ByteArray)
         fun onPointerLockChanged(locked: Boolean)
         fun onImeStateChanged(active: Boolean)
+        fun onIdleInhibitChanged(inhibited: Boolean)
+    }
+
+    private val displayManager = context.getSystemService(DisplayManager::class.java)
+    private var displayListenerRegistered = false
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY) return
+            if (lastWidth <= 0 || lastHeight <= 0) return
+            val target = endpoint ?: return
+            val refreshMhz = refreshMhzProvider()
+            val (physW, physH) = physicalSizeMm(lastWidth, lastHeight)
+            try {
+                target.updateDisplayMetrics(refreshMhz, physW, physH)
+            } catch (_: RemoteException) {
+            }
+        }
     }
 
     private var supervisor: ISupervisor? = null
@@ -83,10 +107,17 @@ internal class DisplaySessionClient(
             cursorWidth: Int,
             cursorHeight: Int,
         ) = callbacks.onImeStateChanged(active)
+
+        override fun onIdleInhibitChanged(inhibited: Boolean) =
+            callbacks.onIdleInhibitChanged(inhibited)
     }
 
     fun start(initialScale: Float) {
         currentScale = initialScale
+        if (!displayListenerRegistered && displayManager != null) {
+            displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+            displayListenerRegistered = true
+        }
         bindSupervisor()
     }
 
@@ -150,6 +181,10 @@ internal class DisplaySessionClient(
     fun close() {
         connectJob?.cancel()
         connectJob = null
+        if (displayListenerRegistered && displayManager != null) {
+            displayManager.unregisterDisplayListener(displayListener)
+            displayListenerRegistered = false
+        }
         detachEndpoint()
         if (supervisorBound) {
             supervisorBound = false
@@ -229,13 +264,33 @@ internal class DisplaySessionClient(
         activeGeneration = gen
         val refreshMhz = refreshMhzProvider()
         val scale = currentScale
+        val (physW, physH) = physicalSizeMm(width, height)
         scope.launch(Dispatchers.IO) {
             try {
-                target.attachSurface(surface, width, height, refreshMhz, scale, gen)
+                target.attachSurface(
+                    surface,
+                    width,
+                    height,
+                    refreshMhz,
+                    scale,
+                    physW,
+                    physH,
+                    gen,
+                )
             } catch (error: RemoteException) {
                 Log.w(TAG, "attachSurface failed", error)
             }
         }
+    }
+
+    private fun physicalSizeMm(widthPx: Int, heightPx: Int): Pair<Int, Int> {
+        val dm = context.resources.displayMetrics
+        val fallbackDpi = dm.densityDpi.toFloat().coerceAtLeast(120f)
+        val xdpi = if (dm.xdpi >= 30f && dm.xdpi.isFinite()) dm.xdpi else fallbackDpi
+        val ydpi = if (dm.ydpi >= 30f && dm.ydpi.isFinite()) dm.ydpi else fallbackDpi
+        val wMm = (widthPx / xdpi * 25.4f).roundToInt().coerceAtLeast(1)
+        val hMm = (heightPx / ydpi * 25.4f).roundToInt().coerceAtLeast(1)
+        return wMm to hMm
     }
 
     private companion object {

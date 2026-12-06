@@ -1,7 +1,7 @@
 use crate::bridge::{ffi, sys};
 use cxx::{SharedPtr, UniquePtr};
 use std::{
-    os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     pin::Pin,
     ptr::{self, NonNull},
 };
@@ -13,18 +13,18 @@ pub(super) struct Window {
 
 impl Window {
     pub fn new(width: u16, height: u16) -> Result<Self, String> {
+        Self::new_with_format(width, height, sys::ASL_AHB_RGBA)
+    }
+
+    pub fn new_with_format(width: u16, height: u16, ahb_format: u32) -> Result<Self, String> {
         let device = ffi::create_device(sys::VirtGpuCapset::kCapsetNone, -1);
         if device.is_null() {
             return Err("gfxstream could not open the virtio GPU device".into());
         }
         // SAFETY: the upstream platform factory returns a newly allocated device to its caller.
         let device = unsafe { UniquePtr::from_raw(device) };
-        let native = NonNull::new(ffi::new_window(
-            width.into(),
-            height.into(),
-            sys::ASL_AHB_RGBA,
-        ))
-        .ok_or("could not allocate a gfxstream native window")?;
+        let native = NonNull::new(ffi::new_window(width.into(), height.into(), ahb_format))
+            .ok_or("could not allocate a gfxstream native window")?;
         Ok(Self { device, native })
     }
 
@@ -38,13 +38,16 @@ impl Window {
         self.native().handle()
     }
 
-    pub fn allocate(&mut self, size: (u16, u16)) -> Result<Buffer, String> {
+    pub fn allocate(&mut self, size: (u16, u16), linear: bool) -> Result<Buffer, String> {
         let (w, h) = (u32::from(size.0), u32::from(size.1));
         let stride = w * 4;
         let bytes = stride
             .checked_mul(h)
             .ok_or_else(|| format!("virtio color buffer {w}x{h} exceeds 4 GiB"))?;
-        let flags = sys::VIRGL_BIND_RENDER_TARGET | sys::VIRGL_BIND_LINEAR | sys::VIRGL_BIND_SHARED;
+        let mut flags = sys::VIRGL_BIND_RENDER_TARGET | sys::VIRGL_BIND_SHARED;
+        if linear {
+            flags |= sys::VIRGL_BIND_LINEAR;
+        }
         let mut resource = self.device.pin_mut().create_resource(
             w,
             h,
@@ -77,6 +80,45 @@ impl Window {
             native,
             dmabuf_fd,
             drm_format: sys::ASL_DRM_RGBA,
+            linear,
+        })
+    }
+
+    pub fn import_fd(
+        &mut self,
+        width: u32,
+        height: u32,
+        drm_format: u32,
+        fd: OwnedFd,
+    ) -> Result<Buffer, String> {
+        let ahb_drm = match drm_format {
+            sys::ASL_DRM_RGBA | sys::ASL_DRM_XBGR => sys::ASL_DRM_RGBA,
+            sys::ASL_DRM_BGRA | sys::ASL_DRM_XRGB => sys::ASL_DRM_BGRA,
+            sys::ASL_DRM_ABGR2101010 | sys::ASL_DRM_XBGR2101010 => sys::ASL_DRM_ABGR2101010,
+            sys::ASL_DRM_ABGR16161616F => sys::ASL_DRM_ABGR16161616F,
+            other => {
+                return Err(format!("unsupported GBM surface DRM fourcc 0x{other:08x}"));
+            }
+        };
+        // DrmVirtGpuDevice::importBlob closes handle.osHandle; duplicate first so Buffer retains its FD.
+        // SAFETY: `fd` is a valid owned PRIME dma-buf descriptor.
+        let dup_fd = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if dup_fd < 0 {
+            return Err("fcntl(F_DUPFD_CLOEXEC) failed for GBM buffer".into());
+        }
+        let resource = ffi::import_dmabuf(self.device.pin_mut(), dup_fd);
+        if resource.is_null() {
+            return Err(format!(
+                "importing GBM PRIME dma-buf {width}x{height} failed"
+            ));
+        }
+        let native = ffi::new_buffer(width, height, ahb_drm, resource.clone());
+        Ok(Buffer {
+            _resource: resource,
+            native,
+            dmabuf_fd: fd,
+            drm_format: ahb_drm,
+            linear: false,
         })
     }
 
@@ -114,6 +156,7 @@ pub(super) struct Buffer {
     native: UniquePtr<ffi::EmulatedAHardwareBuffer>,
     dmabuf_fd: OwnedFd,
     drm_format: u32,
+    linear: bool,
 }
 
 impl Buffer {
@@ -123,5 +166,9 @@ impl Buffer {
 
     pub fn drm_format(&self) -> u32 {
         self.drm_format
+    }
+
+    pub fn is_linear(&self) -> bool {
+        self.linear
     }
 }

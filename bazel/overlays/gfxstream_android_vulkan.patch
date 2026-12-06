@@ -366,6 +366,43 @@ diff --git a/host/gl/color_buffer_gl.cpp b/host/gl/color_buffer_gl.cpp
  bool ColorBufferGl::importEglNativePixmap(void* pixmap, bool preserveContent) {
      EGLImageKHR image = s_egl.eglCreateImageKHR(m_display, EGL_NO_CONTEXT, EGL_NATIVE_PIXMAP_KHR, pixmap, nullptr);
  
+diff --git a/host/gl/glestranslator/egl/egl_display.cpp b/host/gl/glestranslator/egl/egl_display.cpp
+--- a/host/gl/glestranslator/egl/egl_display.cpp
++++ b/host/gl/glestranslator/egl/egl_display.cpp
+@@ -614,7 +614,7 @@
+         info->green_size > 8 ||
+         info->blue_size > 8 ||
+         info->depth_size < 24 ||
+-        info->stencil_size < 8 ||
++        (info->stencil_size != 0 && info->stencil_size < 8) ||
+         info->samples_per_pixel > 2) {
+         return false;
+     }
+diff --git a/host/gl/glestranslator/egl/egl_os_api_egl.cpp b/host/gl/glestranslator/egl/egl_os_api_egl.cpp
+--- a/host/gl/glestranslator/egl/egl_os_api_egl.cpp
++++ b/host/gl/glestranslator/egl/egl_os_api_egl.cpp
+@@ -691,8 +691,20 @@
+         ((EglOsEglPixelFormat*)configInfo.frmt)->mGreenSize = configInfo.green_size;
+         ((EglOsEglPixelFormat*)configInfo.frmt)->mBlueSize = configInfo.blue_size;
+ #endif // __APPLE__
++        const bool offerNoStencil =
++            configInfo.red_size == 8 && configInfo.green_size == 8 && configInfo.blue_size == 8 &&
++            (configInfo.alpha_size == 0 || configInfo.alpha_size == 8) &&
++            configInfo.depth_size >= 16 && configInfo.stencil_size > 0 &&
++            configInfo.samples_per_pixel == 0;
+         if (!addConfigFunc(addConfigOpaque, &configInfo)) {
+             GFXSTREAM_INFO("%s: Host EGL config %p was not added", __func__, cfg);
+             delete configInfo.frmt;
++        } else if (offerNoStencil) {
++            EglOS::ConfigInfo noStencil = configInfo;
++            noStencil.stencil_size = 0;
++            noStencil.frmt = configInfo.frmt->clone();
++            if (!addConfigFunc(addConfigOpaque, &noStencil)) {
++                delete noStencil.frmt;
++            }
+         }
+     }
+     D("Host gets %d configs\n", numConfigs);
 diff --git a/host/virtio_gpu_resource.cpp b/host/virtio_gpu_resource.cpp
 --- a/host/virtio_gpu_resource.cpp
 +++ b/host/virtio_gpu_resource.cpp

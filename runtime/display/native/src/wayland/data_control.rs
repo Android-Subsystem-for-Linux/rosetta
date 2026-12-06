@@ -14,6 +14,7 @@ use wayland_protocols_wlr::data_control::v1::server::{
 };
 use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
+    protocol::wl_data_device_manager::DndAction,
 };
 
 use super::clipboard::{
@@ -59,6 +60,7 @@ impl Dispatch<ZwlrDataControlManagerV1, ()> for CompositorState {
                         client_id: client.id(),
                         handle: SourceHandle::Wlr(res),
                         mime_types: Vec::new(),
+                        dnd_actions: DndAction::None,
                     },
                 );
             }
@@ -179,6 +181,7 @@ impl Dispatch<ExtDataControlManagerV1, ()> for CompositorState {
                         client_id: client.id(),
                         handle: SourceHandle::Ext(res),
                         mime_types: Vec::new(),
+                        dnd_actions: DndAction::None,
                     },
                 );
             }

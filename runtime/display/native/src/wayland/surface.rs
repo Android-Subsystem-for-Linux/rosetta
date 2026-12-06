@@ -20,6 +20,7 @@ use wayland_server::{
     },
 };
 
+use crate::bridge::ADATASPACE_SRGB;
 use crate::syncobj_registry::TimelineSyncobj;
 
 use super::buffer::{BufferId, buffer_id};
@@ -65,6 +66,7 @@ pub enum SurfaceRole {
     Layer(LayerSurfaceId),
     Subsurface(SubsurfaceId),
     Cursor,
+    DragIcon,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +131,10 @@ pub struct PendingSurfaceState {
     pub release_point: Option<SyncPoint>,
     pub viewport_src: Option<Option<(f64, f64, f64, f64)>>,
     pub viewport_dst: Option<Option<(i32, i32)>>,
+    pub dataspace: Option<i32>,
+    pub allow_tearing: Option<bool>,
+    pub fifo_set_barrier: bool,
+    pub fifo_wait_barrier: bool,
 }
 
 impl Default for PendingSurfaceState {
@@ -147,6 +153,10 @@ impl Default for PendingSurfaceState {
             release_point: None,
             viewport_src: None,
             viewport_dst: None,
+            dataspace: None,
+            allow_tearing: None,
+            fifo_set_barrier: false,
+            fifo_wait_barrier: false,
         }
     }
 }
@@ -166,6 +176,10 @@ pub struct QueuedCommit {
     pub release_point: Option<SyncPoint>,
     pub viewport_src: Option<Option<(f64, f64, f64, f64)>>,
     pub viewport_dst: Option<Option<(i32, i32)>>,
+    pub dataspace: Option<i32>,
+    pub allow_tearing: Option<bool>,
+    pub fifo_set_barrier: bool,
+    pub wait_fifo_barrier: bool,
     pub pending_waiter: Option<(Arc<TimelineSyncobj>, u64)>,
     pub acquired_sync_fd: Option<OwnedFd>,
     pub fence_armed: bool,
@@ -180,6 +194,8 @@ pub struct CurrentSurfaceState {
     pub input_rects: Option<Vec<IRect>>,
     pub viewport_src: Option<(f64, f64, f64, f64)>,
     pub viewport_dst: Option<(i32, i32)>,
+    pub dataspace: i32,
+    pub allow_tearing: bool,
     pub cb_2d: Option<Persistent2dCb>,
     pub held_3d_release: Option<PendingRelease>,
 }
@@ -194,6 +210,8 @@ impl Default for CurrentSurfaceState {
             input_rects: None,
             viewport_src: None,
             viewport_dst: None,
+            dataspace: ADATASPACE_SRGB,
+            allow_tearing: false,
             cb_2d: None,
             held_3d_release: None,
         }
@@ -207,11 +225,16 @@ pub struct SurfaceState {
     pub role: SurfaceRole,
     pub pending: PendingSurfaceState,
     pub commit_queue: VecDeque<QueuedCommit>,
+    pub cached_commits: VecDeque<QueuedCommit>,
     pub current: CurrentSurfaceState,
     pub subsurfaces_below: Vec<SubsurfaceId>,
     pub subsurfaces_above: Vec<SubsurfaceId>,
     pub fractional_scale: Option<WpFractionalScaleV1>,
     pub has_viewport: bool,
+    pub has_fifo: bool,
+    pub fifo_barrier_pending: bool,
+    pub has_tearing_control: bool,
+    pub has_color_surface: bool,
     pub sync_surface: Option<WpLinuxDrmSyncobjSurfaceV1>,
 }
 
@@ -286,6 +309,8 @@ pub struct SubsurfaceState {
     pub y: i32,
     pub pending_x: i32,
     pub pending_y: i32,
+    pub synchronized: bool,
+    pub pending_placement: Option<(SurfaceId, bool)>,
 }
 
 #[derive(Default)]
@@ -301,7 +326,11 @@ pub fn cleanup_surface(state: &mut CompositorState, sid: SurfaceId) {
     let Some(mut surf) = state.surfaces.remove(&sid) else {
         return;
     };
-    for commit in surf.commit_queue.drain(..) {
+    for commit in surf
+        .commit_queue
+        .drain(..)
+        .chain(surf.cached_commits.drain(..))
+    {
         if let Some((tl, waiter_id)) = commit.pending_waiter {
             tl.cancel_waiter(waiter_id);
         }
@@ -318,6 +347,8 @@ pub fn cleanup_surface(state: &mut CompositorState, sid: SurfaceId) {
     super::shell::on_surface_destroyed(state, sid);
     super::seat::on_surface_destroyed(state, sid);
     super::ime::on_surface_destroyed(state, sid);
+    super::dnd::on_surface_destroyed(state, sid);
+    super::gestures::on_surface_destroyed(state, sid);
     state.mark_scene_dirty();
 }
 
@@ -365,11 +396,16 @@ impl Dispatch<WlCompositor, ()> for CompositorState {
                         role: SurfaceRole::None,
                         pending: PendingSurfaceState::default(),
                         commit_queue: VecDeque::new(),
+                        cached_commits: VecDeque::new(),
                         current: CurrentSurfaceState::default(),
                         subsurfaces_below: Vec::new(),
                         subsurfaces_above: Vec::new(),
                         fractional_scale: None,
                         has_viewport: false,
+                        has_fifo: false,
+                        fifo_barrier_pending: false,
+                        has_tearing_control: false,
+                        has_color_surface: false,
                         sync_surface: None,
                     },
                 );

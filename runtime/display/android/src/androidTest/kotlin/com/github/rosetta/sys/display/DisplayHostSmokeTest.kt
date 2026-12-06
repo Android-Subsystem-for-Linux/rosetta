@@ -56,6 +56,8 @@ class DisplayHostSmokeTest {
                 width: Int,
                 height: Int,
             ) = Unit
+
+            override fun onIdleInhibit(inhibited: Boolean) = Unit
         }
 
         val session = NativeDisplaySession.open(sockDir.absolutePath, callbacks)
@@ -77,7 +79,7 @@ class DisplayHostSmokeTest {
                 val surface = Surface(texture)
                 try {
                     val nativeWin = DisplayRole.nativeWindowFromSurface(surface)
-                    session.attachWindow(nativeWin, width, height, 60_000, 1.0f)
+                    session.attachWindow(nativeWin, width, height, 60_000, 1.0f, 70, 150)
                 } finally {
                     surface.release()
                 }
@@ -125,7 +127,7 @@ class DisplayHostSmokeTest {
         val surface = Surface(texture)
         try {
             val nativeWin = DisplayRole.nativeWindowFromSurface(surface)
-            session.attachWindow(nativeWin, width, height, 60_000, 1.0f)
+            session.attachWindow(nativeWin, width, height, 60_000, 1.0f, 70, 150)
         } finally {
             surface.release()
         }

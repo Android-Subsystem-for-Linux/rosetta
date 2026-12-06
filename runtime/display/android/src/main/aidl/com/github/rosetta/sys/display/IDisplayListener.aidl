@@ -7,4 +7,5 @@ interface IDisplayListener {
     oneway void onClipboardChanged(String mimeType, in byte[] data);
     oneway void onPointerLockChanged(boolean locked);
     oneway void onImeStateChanged(boolean active, int cursorX, int cursorY, int cursorWidth, int cursorHeight);
+    oneway void onIdleInhibitChanged(boolean inhibited);
 }

@@ -9,10 +9,11 @@ use wayland_server::protocol::wl_output::Transform;
 
 use crate::bridge::{
     ADATASPACE_SRGB, ROSETTA_BLEND_NONE, ROSETTA_BLEND_PREMULTIPLIED, ROSETTA_COMPOSE_DEVICE,
-    ROSETTA_COMPOSE_SOLID_COLOR, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, ROSETTA_TRANSFORM_FLIP_H,
-    ROSETTA_TRANSFORM_FLIP_H_ROT_90, ROSETTA_TRANSFORM_FLIP_V, ROSETTA_TRANSFORM_FLIP_V_ROT_90,
-    ROSETTA_TRANSFORM_NONE, ROSETTA_TRANSFORM_ROT_90, ROSETTA_TRANSFORM_ROT_180,
-    ROSETTA_TRANSFORM_ROT_270, RosettaComposeLayer,
+    ROSETTA_COMPOSE_SOLID_COLOR, ROSETTA_LAYER_FLAG_ALLOW_TEARING,
+    ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90,
+    ROSETTA_TRANSFORM_FLIP_V, ROSETTA_TRANSFORM_FLIP_V_ROT_90, ROSETTA_TRANSFORM_NONE,
+    ROSETTA_TRANSFORM_ROT_90, ROSETTA_TRANSFORM_ROT_180, ROSETTA_TRANSFORM_ROT_270,
+    RosettaComposeLayer,
 };
 use crate::pixel::{DRM_FORMAT_ABGR8888, is_opaque_fourcc};
 
@@ -83,7 +84,20 @@ pub fn build_scene(state: &mut CompositorState) -> BuiltScene {
         &mut referenced_cbs,
     );
 
-    // Emit software cursor when pointer is active, visible, and not locked.
+    // Emit drag-and-drop icon surface (if dragging) and software cursor above windows.
+    if let Some(icon_sid) = super::dnd::drag_icon_surface(state) {
+        let px = state.seat.pointer_x.round() as i32;
+        let py = state.seat.pointer_y.round() as i32;
+        collect_surface_tree(
+            state,
+            icon_sid,
+            px,
+            py,
+            scale,
+            &mut layers,
+            &mut referenced_cbs,
+        );
+    }
     append_cursor_layer(state, scale, &mut layers, &mut referenced_cbs);
 
     // Prepend black solid background unless the bottom layer already covers the full screen opaquely.
@@ -220,6 +234,12 @@ fn surface_to_layer(
     let viewport_src = surf.current.viewport_src;
     let buffer_scale = surf.current.buffer_scale.max(1);
     let buffer_transform = surf.current.buffer_transform;
+    let dataspace = surf.current.dataspace;
+    let tearing_flag = if surf.current.allow_tearing {
+        ROSETTA_LAYER_FLAG_ALLOW_TEARING
+    } else {
+        0
+    };
 
     match &mut surf.current.content {
         SurfaceContent::None => None,
@@ -296,8 +316,8 @@ fn surface_to_layer(
                 color_a: 255,
                 transform: map_transform(buffer_transform, *y_invert),
                 drm_fourcc: *drm_fourcc,
-                dataspace: ADATASPACE_SRGB,
-                flags: 0,
+                dataspace,
+                flags: tearing_flag,
                 acquire_fence: fence_for_layer,
             })
         }

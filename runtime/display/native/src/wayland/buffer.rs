@@ -191,8 +191,7 @@ pub struct DmabufPlane {
 
 #[derive(Default)]
 pub struct DmabufParamsData {
-    pub plane0: Option<DmabufPlane>,
-    pub extra_planes: bool,
+    pub planes: [Option<DmabufPlane>; 4],
     pub used: bool,
 }
 

@@ -1,4 +1,5 @@
 use crate::{
+    gbm::GbmWindow,
     native,
     wayland::{Display, Slot},
 };
@@ -6,7 +7,7 @@ use std::{error::Error, ffi::c_void, ops::RangeInclusive};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-pub(crate) struct Window {
+struct WaylandWindow {
     display: Display,
     slots: Vec<Slot>,
     native: native::Window,
@@ -16,18 +17,19 @@ pub(crate) struct Window {
 }
 
 // SAFETY: all stateful operations run under the owning EGL surface's mutex.
-unsafe impl Send for Window {}
+unsafe impl Send for WaylandWindow {}
 
-impl Window {
-    pub fn new(
+impl WaylandWindow {
+    fn new(
         wl_display: *mut c_void,
         wl_egl_window: *mut c_void,
         interval_bounds: RangeInclusive<i32>,
     ) -> Result<Self> {
         let display = Display::open(wl_display, wl_egl_window)?;
         let (w, h) = display.size();
+        let linear = display.prefer_linear();
         let mut native = native::Window::new(w, h)?;
-        let mut first = display.slot(native.allocate((w, h))?)?;
+        let mut first = display.slot(native.allocate((w, h), linear)?)?;
         native.queue(&mut first.buffer);
         let mut window = Self {
             display,
@@ -41,32 +43,37 @@ impl Window {
         Ok(window)
     }
 
-    pub fn handle(&mut self) -> usize {
+    fn handle(&mut self) -> usize {
         self.native.handle()
     }
 
-    pub fn interval(&mut self, value: i32) {
+    fn interval(&mut self, value: i32) {
         self.display
             .interval(value.clamp(*self.interval_bounds.start(), *self.interval_bounds.end()));
     }
 
-    pub fn swap(&mut self, backend_swap: impl FnOnce() -> bool) -> Result<()> {
+    fn swap(&mut self, damage: Option<&[i32]>, backend_swap: impl FnOnce() -> bool) -> Result<()> {
         if self.failed {
             return Err("the presentation surface was lost".into());
         }
-        let result = self.next_frame(backend_swap);
+        let result = self.next_frame(damage, backend_swap);
         self.failed = result.is_err();
         result
     }
 
-    fn next_frame(&mut self, backend_swap: impl FnOnce() -> bool) -> Result<()> {
+    fn next_frame(
+        &mut self,
+        damage: Option<&[i32]>,
+        backend_swap: impl FnOnce() -> bool,
+    ) -> Result<()> {
         let next = self.display.available(&mut self.slots, self.current)?;
         let size = self.display.size();
+        let linear = self.display.prefer_linear();
         if next == self.slots.len() {
             self.slots
-                .push(self.display.slot(self.native.allocate(size)?)?);
+                .push(self.display.slot(self.native.allocate(size, linear)?)?);
         } else if self.slots[next].size != size {
-            let new = self.display.slot(self.native.allocate(size)?)?;
+            let new = self.display.slot(self.native.allocate(size, linear)?)?;
             self.display.release(&self.slots[next])?;
             self.slots[next] = new;
         }
@@ -79,14 +86,63 @@ impl Window {
         let submitted = &mut self.slots[self.current];
         let fence = self.native.take(&mut submitted.buffer)?;
         self.current = next;
-        self.display.submit(submitted, fence)
+        self.display.submit(submitted, fence, damage)
     }
 }
 
-impl Drop for Window {
+impl Drop for WaylandWindow {
     fn drop(&mut self) {
         for slot in &self.slots {
             let _ = self.display.release(slot);
+        }
+    }
+}
+
+enum WindowKind {
+    Wayland(WaylandWindow),
+    Gbm(GbmWindow),
+}
+
+pub(crate) struct Window(WindowKind);
+
+impl Window {
+    pub fn new(
+        wl_display: *mut c_void,
+        wl_egl_window: *mut c_void,
+        interval_bounds: RangeInclusive<i32>,
+    ) -> Result<Self> {
+        Ok(Self(WindowKind::Wayland(WaylandWindow::new(
+            wl_display,
+            wl_egl_window,
+            interval_bounds,
+        )?)))
+    }
+
+    pub fn new_gbm(gbm_surface: *mut c_void) -> Result<Self> {
+        Ok(Self(WindowKind::Gbm(GbmWindow::new(gbm_surface)?)))
+    }
+
+    pub fn handle(&mut self) -> usize {
+        match &mut self.0 {
+            WindowKind::Wayland(w) => w.handle(),
+            WindowKind::Gbm(w) => w.handle(),
+        }
+    }
+
+    pub fn interval(&mut self, value: i32) {
+        if let WindowKind::Wayland(w) = &mut self.0 {
+            w.interval(value);
+        }
+    }
+
+    pub fn swap(
+        &mut self,
+        damage: Option<&[i32]>,
+        backend_swap: impl FnOnce() -> bool,
+    ) -> Result<()> {
+        match &mut self.0 {
+            WindowKind::Wayland(w) => w.swap(damage, backend_swap),
+            WindowKind::Gbm(w) => w.swap(backend_swap),
         }
     }
 }

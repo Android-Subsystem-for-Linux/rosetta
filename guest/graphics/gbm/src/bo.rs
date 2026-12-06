@@ -3,18 +3,21 @@
 use std::ffi::{c_int, c_uint, c_void};
 use std::ptr;
 
+use crate::{DestroyUserDataFn, drm, gbm_bo, gbm_bo_handle, gbm_device};
+#[cfg(target_os = "linux")]
 use crate::{
-    DestroyUserDataFn, GBM_BO_IMPORT_FD, GBM_BO_IMPORT_FD_MODIFIER, GBM_BO_USE_PROTECTED, drm,
-    gbm_bo, gbm_bo_handle, gbm_device, gbm_import_fd_data, gbm_import_fd_modifier_data,
+    GBM_BO_IMPORT_FD, GBM_BO_IMPORT_FD_MODIFIER, GBM_BO_USE_PROTECTED, gbm_import_fd_data,
+    gbm_import_fd_modifier_data,
 };
 
 #[cfg(target_os = "linux")]
-unsafe fn create_bo_inner(
+pub(crate) unsafe fn create_bo_inner(
     gbm: *mut gbm_device,
     width: u32,
     height: u32,
     format: u32,
     flags: u32,
+    linear: bool,
 ) -> *mut gbm_bo {
     if gbm.is_null() || width == 0 || height == 0 || (flags & GBM_BO_USE_PROTECTED) != 0 {
         return ptr::null_mut();
@@ -23,18 +26,19 @@ unsafe fn create_bo_inner(
     let Some(virgl_format) = drm::format_to_virgl(canon) else {
         return ptr::null_mut();
     };
-    let Some(stride) = width.checked_mul(4) else {
-        return ptr::null_mut();
-    };
-    let Some(size) = stride.checked_mul(height) else {
+    let Some((stride, size)) = drm::format_plane0_stride_and_size(canon, width, height) else {
         return ptr::null_mut();
     };
     // SAFETY: `gbm` is validated non-null above.
     let fd = unsafe { (*gbm).fd };
+    let mut bind = drm::VIRGL_BIND_RENDER_TARGET | drm::VIRGL_BIND_SHARED;
+    if linear {
+        bind |= drm::VIRGL_BIND_LINEAR;
+    }
     let mut create = drm::DrmVirtgpuResourceCreate {
         target: drm::PIPE_TEXTURE_2D,
         format: virgl_format,
-        bind: drm::VIRGL_BIND_RENDER_TARGET | drm::VIRGL_BIND_LINEAR | drm::VIRGL_BIND_SHARED,
+        bind,
         width,
         height,
         depth: 1,
@@ -57,6 +61,19 @@ unsafe fn create_bo_inner(
     };
     // SAFETY: `create.bo_handle` was just returned by `RESOURCE_CREATE`.
     let _ = unsafe { drm::ioctl_retry(fd, drm::DRM_IOCTL_VIRTGPU_WAIT, &mut wait) };
+    let modifier = if linear {
+        drm::DRM_FORMAT_MOD_LINEAR
+    } else {
+        drm::DRM_FORMAT_MOD_INVALID
+    };
+    let planes = drm::format_plane_count(canon);
+    let mut strides = [0u32; 4];
+    let mut offsets = [0u32; 4];
+    strides[0] = stride;
+    if planes == 2 {
+        strides[1] = stride;
+        offsets[1] = stride.saturating_mul(height);
+    }
     Box::into_raw(Box::new(gbm_bo {
         device: gbm,
         fd,
@@ -66,18 +83,23 @@ unsafe fn create_bo_inner(
         stride,
         size,
         format: canon,
+        modifier,
+        planes,
+        strides,
+        offsets,
         user_data: ptr::null_mut(),
         destroy_user_data: None,
     }))
 }
 
 #[cfg(not(target_os = "linux"))]
-unsafe fn create_bo_inner(
+pub(crate) unsafe fn create_bo_inner(
     _gbm: *mut gbm_device,
     _width: u32,
     _height: u32,
     _format: u32,
     _flags: u32,
+    _linear: bool,
 ) -> *mut gbm_bo {
     ptr::null_mut()
 }
@@ -90,8 +112,9 @@ pub unsafe extern "C" fn gbm_bo_create(
     format: u32,
     flags: u32,
 ) -> *mut gbm_bo {
+    let linear = drm::select_linear_layout(flags, None);
     // SAFETY: forwards validated GBM arguments.
-    unsafe { create_bo_inner(gbm, width, height, format, flags) }
+    unsafe { create_bo_inner(gbm, width, height, format, flags, linear) }
 }
 
 #[unsafe(no_mangle)]
@@ -104,7 +127,7 @@ pub unsafe extern "C" fn gbm_bo_create_with_modifiers2(
     count: c_uint,
     flags: u32,
 ) -> *mut gbm_bo {
-    if count > 0 {
+    let linear = if count > 0 {
         if modifiers.is_null() {
             return ptr::null_mut();
         }
@@ -113,9 +136,12 @@ pub unsafe extern "C" fn gbm_bo_create_with_modifiers2(
         if !mods.iter().copied().any(drm::modifier_supported) {
             return ptr::null_mut();
         }
-    }
+        drm::select_linear_layout(flags, Some(mods))
+    } else {
+        drm::select_linear_layout(flags, None)
+    };
     // SAFETY: forwards validated GBM arguments.
-    unsafe { create_bo_inner(gbm, width, height, format, flags) }
+    unsafe { create_bo_inner(gbm, width, height, format, flags, linear) }
 }
 
 #[unsafe(no_mangle)]
@@ -142,21 +168,44 @@ pub unsafe extern "C" fn gbm_bo_import(
     if gbm.is_null() || buffer.is_null() || (flags & GBM_BO_USE_PROTECTED) != 0 {
         return ptr::null_mut();
     }
-    let (prime_fd, width, height, stride, format) = match type_ {
+    let (prime_fd, width, height, stride, format, modifier, planes, strides, offsets) = match type_
+    {
         GBM_BO_IMPORT_FD => {
             // SAFETY: caller specifies `GBM_BO_IMPORT_FD` with `gbm_import_fd_data*`.
             let data = unsafe { &*(buffer as *const gbm_import_fd_data) };
-            (data.fd, data.width, data.height, data.stride, data.format)
+            let mut strides = [0u32; 4];
+            strides[0] = data.stride;
+            (
+                data.fd,
+                data.width,
+                data.height,
+                data.stride,
+                data.format,
+                drm::DRM_FORMAT_MOD_INVALID,
+                1u32,
+                strides,
+                [0u32; 4],
+            )
         }
         GBM_BO_IMPORT_FD_MODIFIER => {
             // SAFETY: caller specifies `GBM_BO_IMPORT_FD_MODIFIER` with `gbm_import_fd_modifier_data*`.
             let data = unsafe { &*(buffer as *const gbm_import_fd_modifier_data) };
-            if data.num_fds != 1
-                || data.offsets[0] != 0
+            let expected_planes = drm::format_plane_count(data.format);
+            if data.num_fds == 0
+                || data.num_fds > expected_planes.max(4)
                 || data.strides[0] <= 0
-                || !drm::modifier_supported(data.modifier)
+                || data.offsets[0] < 0
             {
                 return ptr::null_mut();
+            }
+            let mut strides = [0u32; 4];
+            let mut offsets = [0u32; 4];
+            for i in 0..(data.num_fds as usize).min(4) {
+                if data.fds[i] < 0 || data.strides[i] <= 0 || data.offsets[i] < 0 {
+                    return ptr::null_mut();
+                }
+                strides[i] = data.strides[i] as u32;
+                offsets[i] = data.offsets[i] as u32;
             }
             (
                 data.fds[0],
@@ -164,15 +213,22 @@ pub unsafe extern "C" fn gbm_bo_import(
                 data.height,
                 data.strides[0] as u32,
                 data.format,
+                data.modifier,
+                data.num_fds,
+                strides,
+                offsets,
             )
         }
         _ => return ptr::null_mut(),
     };
     let canon = drm::canonicalize_format(format);
+    let Some((min_stride, _)) = drm::format_plane0_stride_and_size(canon, width, height) else {
+        return ptr::null_mut();
+    };
     if prime_fd < 0
         || width == 0
         || height == 0
-        || stride < width.saturating_mul(4)
+        || stride < min_stride
         || drm::format_to_virgl(canon).is_none()
     {
         return ptr::null_mut();
@@ -211,6 +267,10 @@ pub unsafe extern "C" fn gbm_bo_import(
         stride,
         size,
         format: canon,
+        modifier,
+        planes,
+        strides,
+        offsets,
         user_data: ptr::null_mut(),
         destroy_user_data: None,
     }))
@@ -259,11 +319,16 @@ pub unsafe extern "C" fn gbm_bo_get_stride(bo: *mut gbm_bo) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_get_stride_for_plane(bo: *mut gbm_bo, plane: c_int) -> u32 {
-    if bo.is_null() || plane != 0 {
-        0
+    if bo.is_null() || plane < 0 {
+        return 0;
+    }
+    // SAFETY: `bo` is non-null.
+    let bo_ref = unsafe { &*bo };
+    let idx = plane as usize;
+    if idx < bo_ref.planes as usize && idx < bo_ref.strides.len() {
+        bo_ref.strides[idx]
     } else {
-        // SAFETY: `bo` is non-null.
-        unsafe { (*bo).stride }
+        0
     }
 }
 
@@ -279,12 +344,27 @@ pub unsafe extern "C" fn gbm_bo_get_format(bo: *mut gbm_bo) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_get_bpp(bo: *mut gbm_bo) -> u32 {
-    if bo.is_null() { 0 } else { 32 }
+    if bo.is_null() {
+        0
+    } else {
+        // SAFETY: `bo` is non-null.
+        drm::format_bpp(unsafe { (*bo).format })
+    }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gbm_bo_get_offset(_bo: *mut gbm_bo, _plane: c_int) -> u32 {
-    0
+pub unsafe extern "C" fn gbm_bo_get_offset(bo: *mut gbm_bo, plane: c_int) -> u32 {
+    if bo.is_null() || plane < 0 {
+        return 0;
+    }
+    // SAFETY: `bo` is non-null.
+    let bo_ref = unsafe { &*bo };
+    let idx = plane as usize;
+    if idx < bo_ref.planes as usize && idx < bo_ref.offsets.len() {
+        bo_ref.offsets[idx]
+    } else {
+        0
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -314,12 +394,15 @@ pub unsafe extern "C" fn gbm_bo_get_handle_for_plane(
     bo: *mut gbm_bo,
     plane: c_int,
 ) -> gbm_bo_handle {
-    if bo.is_null() || plane != 0 {
-        gbm_bo_handle { s32: -1 }
-    } else {
-        // SAFETY: forwards validated plane 0 query.
-        unsafe { gbm_bo_get_handle(bo) }
+    if bo.is_null() || plane < 0 {
+        return gbm_bo_handle { s32: -1 };
     }
+    // SAFETY: `bo` is non-null.
+    if (plane as u32) >= unsafe { (*bo).planes } {
+        return gbm_bo_handle { s32: -1 };
+    }
+    // SAFETY: all planes share the single backing virtio-gpu AHB GEM handle.
+    unsafe { gbm_bo_get_handle(bo) }
 }
 
 #[cfg(target_os = "linux")]
@@ -350,10 +433,14 @@ pub unsafe extern "C" fn gbm_bo_get_fd(_bo: *mut gbm_bo) -> c_int {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_get_fd_for_plane(bo: *mut gbm_bo, plane: c_int) -> c_int {
-    if plane != 0 {
+    if bo.is_null() || plane < 0 {
         return -1;
     }
-    // SAFETY: single-plane linear BOs share plane 0's PRIME FD.
+    // SAFETY: `bo` is non-null.
+    if (plane as u32) >= unsafe { (*bo).planes } {
+        return -1;
+    }
+    // SAFETY: multi-plane YUV/tiled BOs share the single backing AHB PRIME FD.
     unsafe { gbm_bo_get_fd(bo) }
 }
 
@@ -362,13 +449,19 @@ pub unsafe extern "C" fn gbm_bo_get_modifier(bo: *mut gbm_bo) -> u64 {
     if bo.is_null() {
         drm::DRM_FORMAT_MOD_INVALID
     } else {
-        drm::DRM_FORMAT_MOD_LINEAR
+        // SAFETY: `bo` is non-null.
+        unsafe { (*bo).modifier }
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_get_plane_count(bo: *mut gbm_bo) -> c_int {
-    if bo.is_null() { 0 } else { 1 }
+    if bo.is_null() {
+        0
+    } else {
+        // SAFETY: `bo` is non-null.
+        unsafe { (*bo).planes as c_int }
+    }
 }
 
 #[unsafe(no_mangle)]

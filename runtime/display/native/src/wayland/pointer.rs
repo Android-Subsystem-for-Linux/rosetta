@@ -26,6 +26,10 @@ use super::state::CompositorState;
 use super::surface::{SurfaceId, SurfaceRole, surface_id};
 
 pub(super) fn update_pointer_focus_and_motion(state: &mut CompositorState, time_ms: u32) {
+    if super::dnd::is_dragging(state) {
+        super::dnd::handle_drag_motion(state, time_ms);
+        return;
+    }
     let hit = shell::hit_test(state, state.seat.pointer_x, state.seat.pointer_y);
     let next_sid = hit.map(|(sid, _, _)| sid);
     if state.seat.pointer_focus != next_sid {
@@ -62,6 +66,10 @@ fn send_pointer_enter(state: &mut CompositorState, sid: SurfaceId, lx: f64, ly: 
         }
     }
     maybe_activate_pointer_lock(state, sid);
+}
+
+pub(super) fn send_pointer_leave_for_drag(state: &mut CompositorState, sid: SurfaceId) {
+    send_pointer_leave(state, sid);
 }
 
 fn send_pointer_leave(state: &mut CompositorState, sid: SurfaceId) {
@@ -121,6 +129,13 @@ pub(super) fn handle_pointer_button(
     pressed: bool,
     time_ms: u32,
 ) {
+    if super::dnd::is_dragging(state) {
+        if !pressed {
+            super::dnd::handle_drag_drop(state);
+            update_pointer_focus_and_motion(state, time_ms);
+        }
+        return;
+    }
     if !state.seat.is_pointer_locked() {
         update_pointer_focus_and_motion(state, time_ms);
     }

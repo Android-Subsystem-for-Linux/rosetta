@@ -73,6 +73,8 @@ impl Dispatch<WlSubcompositor, ()> for CompositorState {
                     y: 0,
                     pending_x: 0,
                     pending_y: 0,
+                    synchronized: true,
+                    pending_placement: None,
                 },
             );
         }
@@ -83,7 +85,7 @@ impl Dispatch<WlSubsurface, SubsurfaceId> for CompositorState {
     fn request(
         state: &mut Self,
         _client: &Client,
-        _resource: &WlSubsurface,
+        resource: &WlSubsurface,
         request: wl_subsurface::Request,
         sub_id: &SubsurfaceId,
         _dh: &DisplayHandle,
@@ -91,23 +93,37 @@ impl Dispatch<WlSubsurface, SubsurfaceId> for CompositorState {
     ) {
         match request {
             wl_subsurface::Request::SetPosition { x, y } => {
+                // Per wl_subsurface spec, position changes are double-buffered on parent commit.
                 if let Some(sub) = state.subsurfaces.get_mut(sub_id) {
                     sub.pending_x = x;
                     sub.pending_y = y;
-                    sub.x = x;
-                    sub.y = y;
-                    state.mark_scene_dirty();
                 }
             }
             wl_subsurface::Request::PlaceAbove { sibling } => {
-                reorder_subsurface(state, *sub_id, surface_id(&sibling), true);
+                queue_subsurface_placement(state, resource, *sub_id, surface_id(&sibling), true);
             }
             wl_subsurface::Request::PlaceBelow { sibling } => {
-                reorder_subsurface(state, *sub_id, surface_id(&sibling), false);
+                queue_subsurface_placement(state, resource, *sub_id, surface_id(&sibling), false);
             }
-            wl_subsurface::Request::SetSync
-            | wl_subsurface::Request::SetDesync
-            | wl_subsurface::Request::Destroy => {}
+            wl_subsurface::Request::SetSync => {
+                if let Some(sub) = state.subsurfaces.get_mut(sub_id) {
+                    sub.synchronized = true;
+                }
+            }
+            wl_subsurface::Request::SetDesync => {
+                let surface_id = if let Some(sub) = state.subsurfaces.get_mut(sub_id) {
+                    sub.synchronized = false;
+                    Some(sub.surface_id)
+                } else {
+                    None
+                };
+                if let Some(sid) = surface_id
+                    && !super::commit::is_effectively_synchronized(state, sid)
+                {
+                    super::commit::flush_cached_commits(state, sid);
+                }
+            }
+            wl_subsurface::Request::Destroy => {}
             _ => {}
         }
     }
@@ -133,8 +149,9 @@ impl Dispatch<WlSubsurface, SubsurfaceId> for CompositorState {
     }
 }
 
-fn reorder_subsurface(
+fn queue_subsurface_placement(
     state: &mut CompositorState,
+    resource: &WlSubsurface,
     sub_id: SubsurfaceId,
     sibling: Option<SurfaceId>,
     above: bool,
@@ -142,23 +159,71 @@ fn reorder_subsurface(
     let Some(parent_id) = state.subsurfaces.get(&sub_id).map(|s| s.parent_id) else {
         return;
     };
+    let Some(sib_sid) = sibling else {
+        resource.post_error(wl_subsurface::Error::BadSurface, "unknown sibling surface");
+        return;
+    };
+    let is_valid_sibling = sib_sid == parent_id
+        || state
+            .subsurfaces
+            .values()
+            .any(|s| s.surface_id == sib_sid && s.parent_id == parent_id);
+    if !is_valid_sibling {
+        resource.post_error(
+            wl_subsurface::Error::BadSurface,
+            "sibling is neither parent nor shares the same parent",
+        );
+        return;
+    }
+    if let Some(sub) = state.subsurfaces.get_mut(&sub_id) {
+        sub.pending_placement = Some((sib_sid, above));
+    }
+}
+
+/// Applies a double-buffered `place_above`/`place_below` ordering atomically on parent commit.
+pub(super) fn apply_subsurface_placement(
+    state: &mut CompositorState,
+    sub_id: SubsurfaceId,
+    sibling: SurfaceId,
+    above: bool,
+) {
+    let Some(parent_id) = state.subsurfaces.get(&sub_id).map(|s| s.parent_id) else {
+        return;
+    };
+    let sibling_sub = state
+        .subsurfaces
+        .iter()
+        .find_map(|(&id, s)| (s.surface_id == sibling && s.parent_id == parent_id).then_some(id));
     let Some(parent) = state.surfaces.get_mut(&parent_id) else {
         return;
     };
     parent.subsurfaces_below.retain(|id| *id != sub_id);
     parent.subsurfaces_above.retain(|id| *id != sub_id);
-    if sibling == Some(parent_id) {
+    if sibling == parent_id {
         if above {
             parent.subsurfaces_above.insert(0, sub_id);
         } else {
             parent.subsurfaces_below.push(sub_id);
         }
-    } else if above {
+        return;
+    }
+    if let Some(sib_id) = sibling_sub {
+        if let Some(pos) = parent.subsurfaces_above.iter().position(|&id| id == sib_id) {
+            let idx = if above { pos + 1 } else { pos };
+            parent.subsurfaces_above.insert(idx, sub_id);
+            return;
+        }
+        if let Some(pos) = parent.subsurfaces_below.iter().position(|&id| id == sib_id) {
+            let idx = if above { pos + 1 } else { pos };
+            parent.subsurfaces_below.insert(idx, sub_id);
+            return;
+        }
+    }
+    if above {
         parent.subsurfaces_above.push(sub_id);
     } else {
         parent.subsurfaces_below.insert(0, sub_id);
     }
-    state.mark_scene_dirty();
 }
 
 impl GlobalDispatch<WpViewporter, ()> for CompositorState {

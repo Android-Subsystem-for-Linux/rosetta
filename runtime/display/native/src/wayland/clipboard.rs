@@ -26,13 +26,15 @@ use wayland_server::{
     backend::ClientId,
     protocol::{
         wl_data_device::{self, WlDataDevice},
-        wl_data_device_manager::{self, WlDataDeviceManager},
+        wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
         wl_data_offer::{self, WlDataOffer},
         wl_data_source::{self, WlDataSource},
     },
 };
 
+use super::dnd::{self, DragSession};
 use super::state::CompositorState;
+use super::surface::surface_id;
 
 const MAX_CLIPBOARD_BYTES: usize = 8 * 1024 * 1024;
 const TEXT_MIME_UTF8: &str = "text/plain;charset=utf-8";
@@ -84,6 +86,7 @@ pub struct DataSourceData {
     pub client_id: ClientId,
     pub handle: SourceHandle,
     pub mime_types: Vec<String>,
+    pub dnd_actions: DndAction,
 }
 
 #[derive(Clone, Default)]
@@ -111,6 +114,7 @@ pub struct ClipboardState {
     pub owner: SelectionOwner,
     /// Cached copy of the latest client clipboard content so pastes still succeed after exit.
     pub cached_fallback: Option<(String, Vec<u8>)>,
+    pub drag: Option<DragSession>,
     selection_gen: u64,
 }
 
@@ -154,6 +158,7 @@ pub fn send_selection_to_client(state: &mut CompositorState, client_id: &ClientI
 }
 
 pub fn cleanup_client(state: &mut CompositorState, client_id: &ClientId) {
+    dnd::on_client_disconnected(state, client_id);
     state
         .clipboard
         .core_devices
@@ -469,6 +474,7 @@ impl Dispatch<WlDataDeviceManager, ()> for CompositorState {
                         client_id: client.id(),
                         handle: SourceHandle::Core(res),
                         mime_types: Vec::new(),
+                        dnd_actions: DndAction::Copy,
                     },
                 );
             }
@@ -493,7 +499,7 @@ impl Dispatch<WlDataDeviceManager, ()> for CompositorState {
 impl Dispatch<WlDataDevice, ()> for CompositorState {
     fn request(
         state: &mut Self,
-        _client: &Client,
+        client: &Client,
         _resource: &WlDataDevice,
         request: wl_data_device::Request,
         _data: &(),
@@ -505,12 +511,23 @@ impl Dispatch<WlDataDevice, ()> for CompositorState {
                 let sid = source.and_then(|s| s.data::<DataSourceId>().copied());
                 set_client_selection(state, sid);
             }
-            wl_data_device::Request::StartDrag { source, .. } => {
-                if let Some(src) = source
-                    && src.is_alive()
-                {
-                    src.cancelled();
-                }
+            wl_data_device::Request::StartDrag {
+                source,
+                origin,
+                icon,
+                ..
+            } => {
+                let Some(origin_sid) = surface_id(&origin) else {
+                    if let Some(src) = source
+                        && src.is_alive()
+                    {
+                        src.cancelled();
+                    }
+                    return;
+                };
+                let src_id = source.and_then(|s| s.data::<DataSourceId>().copied());
+                let icon_sid = icon.and_then(|s| surface_id(&s));
+                dnd::start_drag(state, client.id(), src_id, origin_sid, icon_sid);
             }
             wl_data_device::Request::Release => {}
             _ => {}
@@ -532,10 +549,20 @@ impl Dispatch<WlDataSource, DataSourceId> for CompositorState {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        if let wl_data_source::Request::Offer { mime_type } = request
-            && let Some(src) = state.clipboard.sources.get_mut(sid)
-        {
-            src.mime_types.push(mime_type);
+        match request {
+            wl_data_source::Request::Offer { mime_type } => {
+                if let Some(src) = state.clipboard.sources.get_mut(sid) {
+                    src.mime_types.push(mime_type);
+                }
+            }
+            wl_data_source::Request::SetActions { dnd_actions } => {
+                if let Ok(actions) = dnd_actions.into_result()
+                    && let Some(src) = state.clipboard.sources.get_mut(sid)
+                {
+                    src.dnd_actions = actions;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -555,12 +582,32 @@ impl Dispatch<WlDataOffer, DataOfferId> for CompositorState {
         _client: &Client,
         _resource: &WlDataOffer,
         request: wl_data_offer::Request,
-        _oid: &DataOfferId,
+        oid: &DataOfferId,
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        if let wl_data_offer::Request::Receive { mime_type, fd } = request {
-            handle_offer_receive(state, mime_type, fd);
+        match request {
+            wl_data_offer::Request::Accept { mime_type, .. } => {
+                dnd::handle_offer_accept(state, *oid, mime_type);
+            }
+            wl_data_offer::Request::Receive { mime_type, fd } => {
+                if let Err(fd) = dnd::handle_offer_receive(state, *oid, mime_type.clone(), fd) {
+                    handle_offer_receive(state, mime_type, fd);
+                }
+            }
+            wl_data_offer::Request::SetActions {
+                dnd_actions,
+                preferred_action,
+            } => {
+                if let (Ok(actions), Ok(preferred)) =
+                    (dnd_actions.into_result(), preferred_action.into_result())
+                {
+                    dnd::handle_offer_set_actions(state, *oid, actions, preferred);
+                }
+            }
+            wl_data_offer::Request::Finish => dnd::handle_offer_finish(state, *oid),
+            wl_data_offer::Request::Destroy => {}
+            _ => {}
         }
     }
 }

@@ -31,41 +31,43 @@ use crate::bridge::{
     DisplayBackend, FrameResult, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer,
 };
 use crate::gpu_registry::GpuRegistry;
-use crate::pixel::DRM_FORMAT_ABGR8888;
+use crate::pixel::{DRM_FORMAT_ABGR8888, DmabufFormatSet};
 use crate::syncobj_registry::SyncobjRegistry;
 
 use super::buffer::create_sealed_memfd;
 use super::input_decode::{EV_KEY, EV_SYN, KEY_F4, SYN_REPORT};
 use super::{DisplayConfig, WaylandEvents, WaylandServer};
 
-struct MockBackend {
+pub(super) struct MockBackend {
     next_cb: AtomicU32,
     refs: Mutex<HashMap<u32, i32>>,
-    scenes: Mutex<Vec<(u64, Vec<RosettaComposeLayer>)>>,
+    pub(super) scenes: Mutex<Vec<(u64, Vec<RosettaComposeLayer>)>>,
     next_release_fences: Mutex<HashMap<u32, std::os::fd::OwnedFd>>,
+    pub(super) auto_present: AtomicBool,
     on_frame: Arc<dyn Fn(FrameResult) + Send + Sync>,
 }
 
 impl MockBackend {
-    fn new(on_frame: Arc<dyn Fn(FrameResult) + Send + Sync>) -> Self {
+    pub(super) fn new(on_frame: Arc<dyn Fn(FrameResult) + Send + Sync>) -> Self {
         Self {
             next_cb: AtomicU32::new(100),
             refs: Mutex::new(HashMap::new()),
             scenes: Mutex::new(Vec::new()),
             next_release_fences: Mutex::new(HashMap::new()),
+            auto_present: AtomicBool::new(true),
             on_frame,
         }
     }
 
-    fn set_next_release_fence(&self, cb: u32, fd: std::os::fd::OwnedFd) {
+    pub(super) fn set_next_release_fence(&self, cb: u32, fd: std::os::fd::OwnedFd) {
         self.next_release_fences.lock().unwrap().insert(cb, fd);
     }
 
-    fn ref_count(&self, cb: u32) -> i32 {
+    pub(super) fn ref_count(&self, cb: u32) -> i32 {
         *self.refs.lock().unwrap().get(&cb).unwrap_or(&0)
     }
 
-    fn seed_cb(&self, cb: u32) {
+    pub(super) fn seed_cb(&self, cb: u32) {
         self.refs.lock().unwrap().insert(cb, 1);
     }
 }
@@ -109,6 +111,9 @@ impl DisplayBackend for MockBackend {
 
     fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>) {
         self.scenes.lock().unwrap().push((seq, layers));
+        if !self.auto_present.load(Ordering::SeqCst) {
+            return;
+        }
         let release_fences = std::mem::take(&mut *self.next_release_fences.lock().unwrap());
         (self.on_frame)(FrameResult::Presented {
             seq,
@@ -118,11 +123,12 @@ impl DisplayBackend for MockBackend {
     }
 }
 
-struct MockEvents {
-    ready: AtomicBool,
-    active_windows: AtomicI32,
-    ime_active: AtomicBool,
-    clipboard: Mutex<Option<(String, Vec<u8>)>>,
+pub(super) struct MockEvents {
+    pub(super) ready: AtomicBool,
+    pub(super) active_windows: AtomicI32,
+    pub(super) ime_active: AtomicBool,
+    pub(super) idle_inhibited: AtomicBool,
+    pub(super) clipboard: Mutex<Option<(String, Vec<u8>)>>,
 }
 
 impl Default for MockEvents {
@@ -131,6 +137,7 @@ impl Default for MockEvents {
             ready: AtomicBool::new(false),
             active_windows: AtomicI32::new(0),
             ime_active: AtomicBool::new(false),
+            idle_inhibited: AtomicBool::new(false),
             clipboard: Mutex::new(None),
         }
     }
@@ -153,6 +160,10 @@ impl WaylandEvents for MockEvents {
 
     fn on_ime_state(&self, active: bool, _x: i32, _y: i32, _w: i32, _h: i32) {
         self.ime_active.store(active, Ordering::SeqCst);
+    }
+
+    fn on_idle_inhibit(&self, inhibited: bool) {
+        self.idle_inhibited.store(inhibited, Ordering::SeqCst);
     }
 }
 
@@ -371,7 +382,7 @@ noop_dispatch!(
     wl_data_source::WlDataSource,
 );
 
-fn temp_socket_path(tag: &str) -> PathBuf {
+pub(super) fn temp_socket_path(tag: &str) -> PathBuf {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
@@ -380,7 +391,7 @@ fn temp_socket_path(tag: &str) -> PathBuf {
     ))
 }
 
-fn push_ev(buf: &mut Vec<u8>, ev_type: u16, code: u16, value: i32) {
+pub(super) fn push_ev(buf: &mut Vec<u8>, ev_type: u16, code: u16, value: i32) {
     buf.extend_from_slice(&0i64.to_le_bytes());
     buf.extend_from_slice(&0i64.to_le_bytes());
     buf.extend_from_slice(&ev_type.to_le_bytes());
@@ -388,7 +399,7 @@ fn push_ev(buf: &mut Vec<u8>, ev_type: u16, code: u16, value: i32) {
     buf.extend_from_slice(&value.to_le_bytes());
 }
 
-fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+pub(super) fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if pred() {
@@ -412,6 +423,8 @@ fn end_to_end_shm_direct_scanout_kbvm_ime_clipboard_and_dmabuf() {
         height: 600,
         refresh_mhz: 60_000,
         scale: 1.0,
+        phys_width_mm: 70,
+        phys_height_mm: 150,
     };
 
     let mut server = WaylandServer::start_with_channels(
@@ -421,6 +434,7 @@ fn end_to_end_shm_direct_scanout_kbvm_ime_clipboard_and_dmabuf() {
         Arc::clone(&sync_reg),
         Arc::clone(&events) as Arc<dyn WaylandEvents>,
         cfg,
+        DmabufFormatSet::default(),
         senders,
         receivers,
     )
@@ -617,6 +631,8 @@ fn wp_linux_drm_syncobj_v1_out_of_order_acquire_and_release() {
         height: 600,
         refresh_mhz: 60_000,
         scale: 1.0,
+        phys_width_mm: 70,
+        phys_height_mm: 150,
     };
     let mut server = WaylandServer::start_with_channels(
         sock.clone(),
@@ -625,6 +641,7 @@ fn wp_linux_drm_syncobj_v1_out_of_order_acquire_and_release() {
         Arc::clone(&sync_reg),
         Arc::clone(&events) as Arc<dyn WaylandEvents>,
         cfg,
+        DmabufFormatSet::default(),
         senders,
         receivers,
     )

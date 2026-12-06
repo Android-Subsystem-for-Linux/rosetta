@@ -182,7 +182,7 @@ pub fn surface_origin(state: &CompositorState, sid: SurfaceId) -> (i32, i32) {
                 (0, 0)
             }
         }
-        SurfaceRole::None | SurfaceRole::Cursor => (0, 0),
+        SurfaceRole::None | SurfaceRole::Cursor | SurfaceRole::DragIcon => (0, 0),
     }
 }
 
@@ -244,7 +244,10 @@ pub fn on_surface_committed(state: &mut CompositorState, sid: SurfaceId) {
             }
             notify_active_windows(state);
         }
-        SurfaceRole::None | SurfaceRole::Subsurface(_) | SurfaceRole::Cursor => {}
+        SurfaceRole::None
+        | SurfaceRole::Subsurface(_)
+        | SurfaceRole::Cursor
+        | SurfaceRole::DragIcon => {}
     }
 }
 

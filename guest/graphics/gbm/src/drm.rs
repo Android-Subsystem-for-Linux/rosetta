@@ -16,16 +16,31 @@ pub const DRM_FORMAT_XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
 pub const DRM_FORMAT_ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
 pub const DRM_FORMAT_XBGR8888: u32 = fourcc(b'X', b'B', b'2', b'4');
 pub const DRM_FORMAT_ABGR8888: u32 = fourcc(b'A', b'B', b'2', b'4');
+pub const DRM_FORMAT_ABGR2101010: u32 = fourcc(b'A', b'B', b'3', b'0');
+pub const DRM_FORMAT_XBGR2101010: u32 = fourcc(b'X', b'B', b'3', b'0');
+pub const DRM_FORMAT_ABGR16161616F: u32 = fourcc(b'A', b'B', b'4', b'H');
+pub const DRM_FORMAT_NV12: u32 = fourcc(b'N', b'V', b'1', b'2');
+pub const DRM_FORMAT_P010: u32 = fourcc(b'P', b'0', b'1', b'0');
 
 pub const VIRGL_FORMAT_B8G8R8A8_UNORM: u32 = 1;
 pub const VIRGL_FORMAT_B8G8R8X8_UNORM: u32 = 2;
+pub const VIRGL_FORMAT_R10G10B10A2_UNORM: u32 = 8;
 pub const VIRGL_FORMAT_R8G8B8A8_UNORM: u32 = 67;
+pub const VIRGL_FORMAT_R16G16B16A16_FLOAT: u32 = 94;
 pub const VIRGL_FORMAT_R8G8B8X8_UNORM: u32 = 134;
+pub const VIRGL_FORMAT_NV12: u32 = 166;
+pub const VIRGL_FORMAT_P010: u32 = 314;
 
+#[cfg(target_os = "linux")]
 pub const PIPE_TEXTURE_2D: u32 = 2;
+#[cfg(target_os = "linux")]
 pub const VIRGL_BIND_RENDER_TARGET: u32 = 1 << 1;
+#[cfg(target_os = "linux")]
 pub const VIRGL_BIND_SHARED: u32 = 1 << 20;
+#[cfg(target_os = "linux")]
 pub const VIRGL_BIND_LINEAR: u32 = 1 << 22;
+
+pub const GBM_BO_USE_LINEAR: u32 = 1 << 4;
 
 #[cfg(target_os = "linux")]
 pub const DRM_CLOEXEC: u32 = libc::O_CLOEXEC as u32;
@@ -174,12 +189,77 @@ pub fn format_to_virgl(format: u32) -> Option<u32> {
         DRM_FORMAT_XBGR8888 => Some(VIRGL_FORMAT_R8G8B8X8_UNORM),
         DRM_FORMAT_ARGB8888 => Some(VIRGL_FORMAT_B8G8R8A8_UNORM),
         DRM_FORMAT_XRGB8888 => Some(VIRGL_FORMAT_B8G8R8X8_UNORM),
+        DRM_FORMAT_ABGR2101010 | DRM_FORMAT_XBGR2101010 => Some(VIRGL_FORMAT_R10G10B10A2_UNORM),
+        DRM_FORMAT_ABGR16161616F => Some(VIRGL_FORMAT_R16G16B16A16_FLOAT),
+        DRM_FORMAT_NV12 => Some(VIRGL_FORMAT_NV12),
+        DRM_FORMAT_P010 => Some(VIRGL_FORMAT_P010),
         _ => None,
+    }
+}
+
+pub fn format_plane_count(format: u32) -> u32 {
+    match canonicalize_format(format) {
+        DRM_FORMAT_NV12 | DRM_FORMAT_P010 => 2,
+        _ => 1,
+    }
+}
+
+pub fn format_bpp(format: u32) -> u32 {
+    match canonicalize_format(format) {
+        DRM_FORMAT_ABGR16161616F => 64,
+        DRM_FORMAT_NV12 => 12,
+        DRM_FORMAT_P010 => 24,
+        _ => 32,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub fn format_plane0_stride_and_size(format: u32, width: u32, height: u32) -> Option<(u32, u32)> {
+    match canonicalize_format(format) {
+        DRM_FORMAT_ABGR16161616F => {
+            let stride = width.checked_mul(8)?;
+            let size = stride.checked_mul(height)?;
+            Some((stride, size))
+        }
+        DRM_FORMAT_NV12 => {
+            let stride = width;
+            let y_bytes = stride.checked_mul(height)?;
+            let uv_h = height.div_ceil(2);
+            let uv_bytes = stride.checked_mul(uv_h)?;
+            Some((stride, y_bytes.checked_add(uv_bytes)?))
+        }
+        DRM_FORMAT_P010 => {
+            let stride = width.checked_mul(2)?;
+            let y_bytes = stride.checked_mul(height)?;
+            let uv_h = height.div_ceil(2);
+            let uv_bytes = stride.checked_mul(uv_h)?;
+            Some((stride, y_bytes.checked_add(uv_bytes)?))
+        }
+        _ => {
+            let stride = width.checked_mul(4)?;
+            let size = stride.checked_mul(height)?;
+            Some((stride, size))
+        }
     }
 }
 
 pub fn modifier_supported(modifier: u64) -> bool {
     modifier == DRM_FORMAT_MOD_LINEAR || modifier == DRM_FORMAT_MOD_INVALID
+}
+
+/// Selects linear layout only when explicitly requested via `GBM_BO_USE_LINEAR` or when the
+/// caller provides an explicit modifier list containing only `DRM_FORMAT_MOD_LINEAR`.
+/// Otherwise returns `false` so host Vulkan/AHB can allocate tiled/compressed (UBWC/AFBC) buffers.
+pub fn select_linear_layout(flags: u32, modifiers: Option<&[u64]>) -> bool {
+    if (flags & GBM_BO_USE_LINEAR) != 0 {
+        return true;
+    }
+    match modifiers {
+        Some(mods) if !mods.is_empty() => {
+            !mods.contains(&DRM_FORMAT_MOD_INVALID) && mods.contains(&DRM_FORMAT_MOD_LINEAR)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -195,5 +275,37 @@ pub unsafe fn ioctl_retry<T>(fd: libc::c_int, req: libc::c_ulong, arg: &mut T) -
         if err != libc::EINTR && err != libc::EAGAIN {
             return -1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stride_size_and_linear_layout_selection() {
+        assert_eq!(
+            format_plane0_stride_and_size(DRM_FORMAT_ABGR8888, 100, 50),
+            Some((400, 20_000))
+        );
+        assert_eq!(
+            format_plane0_stride_and_size(DRM_FORMAT_ABGR16161616F, 100, 50),
+            Some((800, 40_000))
+        );
+        assert_eq!(
+            format_plane0_stride_and_size(DRM_FORMAT_NV12, 640, 480),
+            Some((640, 640 * 480 + 640 * 240))
+        );
+        assert_eq!(
+            format_plane0_stride_and_size(DRM_FORMAT_P010, 640, 480),
+            Some((1280, 1280 * 480 + 1280 * 240))
+        );
+        assert!(!select_linear_layout(0, None));
+        assert!(select_linear_layout(GBM_BO_USE_LINEAR, None));
+        assert!(select_linear_layout(0, Some(&[DRM_FORMAT_MOD_LINEAR])));
+        assert!(!select_linear_layout(
+            0,
+            Some(&[DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR])
+        ));
     }
 }

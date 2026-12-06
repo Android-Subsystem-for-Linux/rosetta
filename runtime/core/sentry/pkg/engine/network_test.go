@@ -150,9 +150,14 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if got := spec.Annotations[virtgpuSocketAnnotation]; !strings.HasSuffix(got, "/gpu") {
 		t.Fatalf("%s = %q, want .../gpu", virtgpuSocketAnnotation, got)
 	}
-	for _, key := range []string{"WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "GFXSTREAM_TRANSPORT", "GFXSTREAM_TESTDATA_PATH", "MG_DIR_PATH", "LD_LIBRARY_PATH"} {
+	for _, key := range []string{"WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "LD_LIBRARY_PATH"} {
 		if !hasEnvKey(spec.Process.Env, key) {
 			t.Fatalf("expected %s in %v", key, spec.Process.Env)
+		}
+	}
+	for _, forbidden := range []string{"GFXSTREAM_TRANSPORT", "GFXSTREAM_TESTDATA_PATH", "MG_DIR_PATH"} {
+		if hasEnvKey(spec.Process.Env, forbidden) {
+			t.Fatalf("private env %s must not be injected into %v", forbidden, spec.Process.Env)
 		}
 	}
 	if !slices.Contains(spec.Process.Env, "WAYLAND_DISPLAY=wayland-0") {

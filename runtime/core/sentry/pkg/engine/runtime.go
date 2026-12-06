@@ -146,20 +146,17 @@ const (
 	hostUDSAnnotation = "dev.gvisor.flag.host-uds"
 	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
 	// package builds without importing linux-only boot code.
-	multiContainerAnnotation   = "dev.rosetta.sandbox.multi-container"
-	audioAnnotation            = "dev.rosetta.audio"
-	guestAudioPulseMount       = "/mnt/asl/run/pulse"
-	guestPulseServerEnv        = "PULSE_SERVER=unix:/mnt/asl/run/pulse/native"
-	displayAnnotation          = "dev.rosetta.display"
-	virtgpuSocketAnnotation    = "dev.rosetta.virtgpu.socket"
-	guestWaylandMount          = "/mnt/asl/run/wayland"
-	guestXDGRuntimeMount       = "/mnt/asl/run/xdg"
-	guestWaylandDisplayEnv     = "WAYLAND_DISPLAY=wayland-0"
-	guestXdgRuntimeDirEnv      = "XDG_RUNTIME_DIR=/mnt/asl/run/xdg"
-	guestGfxstreamTransportEnv = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
-	guestGfxstreamTestdataEnv  = "GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private"
-	guestMobileGluesDirEnv     = "MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues"
-	guestGraphicsLibraryDir    = "/mnt/asl/opt/graphics/lib"
+	multiContainerAnnotation = "dev.rosetta.sandbox.multi-container"
+	audioAnnotation          = "dev.rosetta.audio"
+	guestAudioPulseMount     = "/mnt/asl/run/pulse"
+	guestPulseServerEnv      = "PULSE_SERVER=unix:/mnt/asl/run/pulse/native"
+	displayAnnotation        = "dev.rosetta.display"
+	virtgpuSocketAnnotation  = "dev.rosetta.virtgpu.socket"
+	guestWaylandMount        = "/mnt/asl/run/wayland"
+	guestXDGRuntimeMount     = "/mnt/asl/run/xdg"
+	guestWaylandDisplayEnv   = "WAYLAND_DISPLAY=wayland-0"
+	guestXdgRuntimeDirEnv    = "XDG_RUNTIME_DIR=/mnt/asl/run/xdg"
+	guestGraphicsLibraryDir  = "/mnt/asl/opt/graphics/lib"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
@@ -339,9 +336,6 @@ func applyDisplayEnv(proc *specs.Process) {
 	for _, pair := range [][2]string{
 		{"WAYLAND_DISPLAY", guestWaylandDisplayEnv},
 		{"XDG_RUNTIME_DIR", guestXdgRuntimeDirEnv},
-		{"GFXSTREAM_TRANSPORT", guestGfxstreamTransportEnv},
-		{"GFXSTREAM_TESTDATA_PATH", guestGfxstreamTestdataEnv},
-		{"MG_DIR_PATH", guestMobileGluesDirEnv},
 	} {
 		if !hasEnvKey(proc.Env, pair[0]) {
 			proc.Env = append(proc.Env, pair[1])

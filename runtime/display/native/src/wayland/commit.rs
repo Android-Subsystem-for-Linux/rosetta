@@ -15,6 +15,7 @@ use super::buffer::{BufferId, BufferKind, PoolId};
 use super::state::{CompositorState, SyncWakeMsg};
 use super::surface::{
     IRect, PendingRelease, Persistent2dCb, QueuedCommit, SubsurfaceId, SurfaceContent, SurfaceId,
+    SurfaceRole,
 };
 use super::syncobj::{SyncPoint, validate_commit_sync};
 
@@ -90,6 +91,10 @@ pub fn enqueue_commit(state: &mut CompositorState, sid: SurfaceId) {
         release_point: pending.release_point,
         viewport_src: pending.viewport_src,
         viewport_dst: pending.viewport_dst,
+        dataspace: pending.dataspace,
+        allow_tearing: pending.allow_tearing,
+        fifo_set_barrier: pending.fifo_set_barrier,
+        wait_fifo_barrier: pending.fifo_wait_barrier,
         pending_waiter: None,
         acquired_sync_fd: None,
         fence_armed: false,
@@ -98,16 +103,50 @@ pub fn enqueue_commit(state: &mut CompositorState, sid: SurfaceId) {
     drain_ready_commits(state, sid);
 }
 
-fn drain_ready_commits(state: &mut CompositorState, sid: SurfaceId) {
+/// Returns `true` if `sid` is a `wl_subsurface` that is synchronized or has any synchronized
+/// ancestor subsurface (per the Wayland `wl_subsurface` specification).
+pub fn is_effectively_synchronized(state: &CompositorState, mut sid: SurfaceId) -> bool {
+    for _ in 0..16 {
+        let Some(SurfaceRole::Subsurface(sub_id)) = state.surfaces.get(&sid).map(|s| s.role) else {
+            return false;
+        };
+        let Some(sub) = state.subsurfaces.get(&sub_id) else {
+            return false;
+        };
+        if sub.synchronized {
+            return true;
+        }
+        sid = sub.parent_id;
+    }
+    false
+}
+
+/// Applies all cached synchronized commits on `sid` in FIFO order (and recursively its children).
+pub fn flush_cached_commits(state: &mut CompositorState, sid: SurfaceId) {
+    let cached: Vec<QueuedCommit> = state
+        .surfaces
+        .get_mut(&sid)
+        .map(|s| s.cached_commits.drain(..).collect())
+        .unwrap_or_default();
+    for commit in cached {
+        apply_commit(state, sid, commit);
+    }
+}
+
+pub fn drain_ready_commits(state: &mut CompositorState, sid: SurfaceId) {
     loop {
         let next = {
             let sync_wake_tx = state.sync_wake_tx.clone();
+            let visible = state.is_visible();
             let Some(surf) = state.surfaces.get_mut(&sid) else {
                 return;
             };
             let Some(front) = surf.commit_queue.front_mut() else {
                 return;
             };
+            if front.wait_fifo_barrier && surf.fifo_barrier_pending && visible {
+                return;
+            }
             if !front.fence_ready {
                 if !front.fence_armed {
                     front.fence_armed = true;
@@ -147,7 +186,13 @@ fn drain_ready_commits(state: &mut CompositorState, sid: SurfaceId) {
             surf.commit_queue.pop_front()
         };
         if let Some(commit) = next {
-            apply_commit(state, sid, commit);
+            if is_effectively_synchronized(state, sid) {
+                if let Some(surf) = state.surfaces.get_mut(&sid) {
+                    surf.cached_commits.push_back(commit);
+                }
+            } else {
+                apply_commit(state, sid, commit);
+            }
         }
     }
 }
@@ -182,7 +227,7 @@ fn arm_acquire_fence(
 }
 
 fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommit) {
-    // Apply pending subsurface positions for children of this surface.
+    // Apply double-buffered subsurface placements and positions atomically on parent commit.
     let child_ids: Vec<SubsurfaceId> = state
         .surfaces
         .get(&sid)
@@ -194,10 +239,16 @@ fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommi
                 .collect()
         })
         .unwrap_or_default();
+    let mut child_surfaces = Vec::with_capacity(child_ids.len());
     for sub_id in child_ids {
-        if let Some(sub) = state.subsurfaces.get_mut(&sub_id) {
+        let placement = state.subsurfaces.get_mut(&sub_id).map(|sub| {
             sub.x = sub.pending_x;
             sub.y = sub.pending_y;
+            child_surfaces.push(sub.surface_id);
+            sub.pending_placement.take()
+        });
+        if let Some(Some((sibling, above))) = placement {
+            super::surface_ext::apply_subsurface_placement(state, sub_id, sibling, above);
         }
     }
 
@@ -215,6 +266,15 @@ fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommi
         }
         if let Some(vdst) = commit.viewport_dst {
             surf.current.viewport_dst = vdst;
+        }
+        if let Some(ds) = commit.dataspace {
+            surf.current.dataspace = ds;
+        }
+        if let Some(tearing) = commit.allow_tearing {
+            surf.current.allow_tearing = tearing;
+        }
+        if commit.fifo_set_barrier {
+            surf.fifo_barrier_pending = true;
         }
     }
 
@@ -240,7 +300,13 @@ fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommi
         rp.signal_immediate();
     }
 
+    // Recursively flush cached commits for synchronized child subsurfaces.
+    for child_sid in child_surfaces {
+        flush_cached_commits(state, child_sid);
+    }
+
     super::shell::on_surface_committed(state, sid);
+    super::gestures::refresh_idle_inhibit(state);
     state.mark_scene_dirty();
 }
 

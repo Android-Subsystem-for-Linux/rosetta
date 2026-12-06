@@ -19,4 +19,5 @@ data class DisplayState(
     val vulkanVersion: String = "",
     val pointerLocked: Boolean = false,
     val imeActive: Boolean = false,
+    val idleInhibited: Boolean = false,
 ) : Parcelable

@@ -45,6 +45,7 @@ impl ImportedImage {
 
 pub struct Display {
     pub raw: usize,
+    pub platform: Platform,
     pub wl_display: usize,
 }
 
@@ -220,6 +221,7 @@ pub fn acquire(platform: Platform, native_id: *mut c_void) -> Result<EGLDisplay,
     }
     let d = Arc::new(Display {
         raw: raw as _,
+        platform,
         wl_display,
     });
     let handle = Arc::as_ptr(&d) as usize;

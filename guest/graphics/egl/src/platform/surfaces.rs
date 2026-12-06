@@ -11,28 +11,43 @@ pub unsafe fn CreateWindowSurface(
         return call!(CreateWindowSurface, ptr::null(), d, c, win, a);
     };
     let raw = target!(d, ptr::null(), &[], ptr::null());
-    if logical.wl_display == 0 || win.is_null() {
+    if win.is_null() {
         backend::error(e::BAD_NATIVE_WINDOW);
         return ptr::null();
     }
-    let mut max = 1;
-    if call!(
-        GetConfigAttrib,
-        ptr::null(),
-        raw,
-        c,
-        e::MAX_SWAP_INTERVAL as _,
-        &mut max
-    ) == e::FALSE
-    {
-        return ptr::null();
-    }
-    let mut window = match Window::new(logical.wl_display as *mut c_void, win, 0..=max.max(1)) {
-        Ok(w) => w,
-        Err(err) => {
-            eprintln!("asl-egl: Wayland window {win:p}: {err}");
+    let mut window = if logical.platform == Platform::Gbm {
+        match Window::new_gbm(win) {
+            Ok(w) => w,
+            Err(err) => {
+                eprintln!("asl-egl: GBM surface {win:p}: {err}");
+                backend::error(e::BAD_NATIVE_WINDOW);
+                return ptr::null();
+            }
+        }
+    } else {
+        if logical.wl_display == 0 {
             backend::error(e::BAD_NATIVE_WINDOW);
             return ptr::null();
+        }
+        let mut max = 1;
+        if call!(
+            GetConfigAttrib,
+            ptr::null(),
+            raw,
+            c,
+            e::MAX_SWAP_INTERVAL as _,
+            &mut max
+        ) == e::FALSE
+        {
+            return ptr::null();
+        }
+        match Window::new(logical.wl_display as *mut c_void, win, 0..=max.max(1)) {
+            Ok(w) => w,
+            Err(err) => {
+                eprintln!("asl-egl: Wayland window {win:p}: {err}");
+                backend::error(e::BAD_NATIVE_WINDOW);
+                return ptr::null();
+            }
         }
     };
     let surface = call!(
@@ -155,13 +170,7 @@ pub unsafe fn DestroySurface(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
     r
 }
 
-pub unsafe fn SwapBuffers(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
-    if let Some(mg) = desktop_gl::active() {
-        return desktop_gl::enter(mg, |mg| {
-            // SAFETY: MobileGlues runs optional FSR1/resolution hooks and re-enters with `IN_MG`.
-            unsafe { (mg.swap_buffers)(d, s) }
-        });
-    }
+fn swap_buffers_inner(d: EGLDisplay, s: EGLSurface, damage: Option<&[i32]>) -> EGLBoolean {
     let raw = target!(d, ptr::null(), &[s], e::FALSE);
     let Some(window) = display::window(s).or_else(|| {
         display::current(|c| {
@@ -181,7 +190,7 @@ pub unsafe fn SwapBuffers(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
     match window
         .lock()
         .unwrap()
-        .swap(|| unsafe { f(raw, s) } != e::FALSE)
+        .swap(damage, || unsafe { f(raw, s) } != e::FALSE)
     {
         Ok(()) => e::TRUE,
         Err(err) => {
@@ -190,6 +199,16 @@ pub unsafe fn SwapBuffers(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
             e::FALSE
         }
     }
+}
+
+pub unsafe fn SwapBuffers(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
+    if let Some(mg) = desktop_gl::active() {
+        return desktop_gl::enter(mg, |mg| {
+            // SAFETY: MobileGlues runs optional FSR1/resolution hooks and re-enters with `IN_MG`.
+            unsafe { (mg.swap_buffers)(d, s) }
+        });
+    }
+    swap_buffers_inner(d, s, None)
 }
 
 macro_rules! damage {
@@ -208,8 +227,13 @@ macro_rules! damage {
                 backend::error(e::BAD_PARAMETER);
                 return e::FALSE;
             }
-            // SAFETY: damage is a hint; presenting the full buffer satisfies this EGL contract.
-            unsafe { SwapBuffers(d, s) }
+            let rects = if n > 0 {
+                // SAFETY: caller supplies `n` 4-element `[x, y, w, h]` damage rectangles.
+                Some(unsafe { std::slice::from_raw_parts(r, (n as usize) * 4) })
+            } else {
+                None
+            };
+            swap_buffers_inner(d, s, rects)
         }
     };
 }

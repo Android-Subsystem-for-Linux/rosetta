@@ -2,6 +2,7 @@
 //! `wp_linux_drm_syncobj_v1` (with standard `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` fallback when an
 //! external compositor does not advertise `wp_linux_drm_syncobj_manager_v1`).
 use super::{
+    bridge::sys,
     native::Buffer,
     syncobj::{SlotSync, SurfaceSync, timeline_wait},
     wayland_client::{
@@ -22,6 +23,41 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+
+struct DmabufCaps {
+    supports_invalid_rgba: AtomicBool,
+    supports_linear_rgba: AtomicBool,
+}
+
+unsafe extern "C" fn dmabuf_format(_data: *mut c_void, _dmabuf: *mut c_void, _format: u32) {}
+
+unsafe extern "C" fn dmabuf_modifier(
+    data: *mut c_void,
+    _dmabuf: *mut c_void,
+    format: u32,
+    modifier_hi: u32,
+    modifier_lo: u32,
+) {
+    if data.is_null() || format != sys::ASL_DRM_RGBA {
+        return;
+    }
+    // SAFETY: `data` points to `Display`'s `Arc<DmabufCaps>` alive until `dmabuf` is destroyed.
+    let caps = unsafe { &*data.cast::<DmabufCaps>() };
+    let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
+    if modifier == DRM_FORMAT_MOD_INVALID {
+        caps.supports_invalid_rgba.store(true, Ordering::Release);
+    } else if modifier == DRM_FORMAT_MOD_LINEAR {
+        caps.supports_linear_rgba.store(true, Ordering::Release);
+    }
+}
+
+static DMABUF_LISTENER: Listener<2> = Listener([
+    dmabuf_format as *const c_void,
+    dmabuf_modifier as *const c_void,
+]);
 
 struct RegistryBind {
     client: &'static WaylandClient,
@@ -147,6 +183,8 @@ pub(super) struct Display {
     registry: *mut c_void,
     dmabuf: *mut c_void,
     dmabuf_version: u32,
+    dmabuf_caps: Arc<DmabufCaps>,
+    prefer_linear: bool,
     syncobj_manager: *mut c_void,
     surface_sync: Option<SurfaceSync>,
     egl_window: *mut WlEglWindow,
@@ -184,6 +222,11 @@ impl Display {
             registry: ptr::null_mut(),
             dmabuf: ptr::null_mut(),
             dmabuf_version: 0,
+            dmabuf_caps: Arc::new(DmabufCaps {
+                supports_invalid_rgba: AtomicBool::new(false),
+                supports_linear_rgba: AtomicBool::new(false),
+            }),
+            prefer_linear: false,
             syncobj_manager: ptr::null_mut(),
             surface_sync: None,
             egl_window,
@@ -240,9 +283,33 @@ impl Display {
         if roundtrip < 0 || self.dmabuf.is_null() {
             return Err("Wayland compositor does not advertise zwp_linux_dmabuf_v1 (>= v2)".into());
         }
+        if self.dmabuf_version >= 3 {
+            // SAFETY: `dmabuf_caps` lives in `self` until `Drop` destroys `self.dmabuf`.
+            unsafe {
+                (self.client.proxy_add_listener)(
+                    self.dmabuf,
+                    DMABUF_LISTENER.0.as_ptr(),
+                    Arc::as_ptr(&self.dmabuf_caps) as *mut c_void,
+                );
+                let _ = (self.client.display_roundtrip_queue)(self.wl_display, self.queue);
+            }
+            let has_invalid = self
+                .dmabuf_caps
+                .supports_invalid_rgba
+                .load(Ordering::Acquire);
+            let has_linear = self
+                .dmabuf_caps
+                .supports_linear_rgba
+                .load(Ordering::Acquire);
+            self.prefer_linear = !has_invalid && has_linear;
+        }
         self.surface_sync =
             SurfaceSync::try_new(self.client, self.syncobj_manager, self.surface_wrapper);
         Ok(())
+    }
+
+    pub fn prefer_linear(&self) -> bool {
+        self.prefer_linear
     }
 
     pub fn size(&self) -> (u16, u16) {
@@ -282,6 +349,11 @@ impl Display {
             return Err("zwp_linux_dmabuf_v1::create_params failed".into());
         }
 
+        let modifier = if buffer.is_linear() {
+            DRM_FORMAT_MOD_LINEAR
+        } else {
+            DRM_FORMAT_MOD_INVALID
+        };
         let mut add_args = [
             WlArgument {
                 h: buffer.dmabuf_fd().as_raw_fd(),
@@ -289,8 +361,10 @@ impl Display {
             WlArgument { u: 0 }, // plane_idx
             WlArgument { u: 0 }, // offset
             WlArgument { u: stride },
-            WlArgument { u: 0 }, // DRM_FORMAT_MOD_LINEAR hi
-            WlArgument { u: 0 }, // DRM_FORMAT_MOD_LINEAR lo
+            WlArgument {
+                u: (modifier >> 32) as u32,
+            },
+            WlArgument { u: modifier as u32 },
         ];
         let mut immed_args = [
             WlArgument { o: ptr::null_mut() },
@@ -429,7 +503,12 @@ impl Display {
         Ok(wait_indices[0])
     }
 
-    pub fn submit(&mut self, slot: &mut Slot, fence: Option<OwnedFd>) -> Result<()> {
+    pub fn submit(
+        &mut self,
+        slot: &mut Slot,
+        fence: Option<OwnedFd>,
+        damage: Option<&[i32]>,
+    ) -> Result<()> {
         // SAFETY: wl_egl_window stays valid for the lifetime of the EGLWindowSurface.
         let (dx, dy) = unsafe {
             let dx = (*self.egl_window).dx;
@@ -473,21 +552,62 @@ impl Display {
                 .into());
             }
         }
-        let mut damage_args = [
-            WlArgument { i: 0 },
-            WlArgument { i: 0 },
-            WlArgument { i: i32::MAX },
-            WlArgument { i: i32::MAX },
-        ];
         // wl_surface::damage_buffer (opcode 9) requires wl_surface v4+; fallback to damage (opcode 2).
         let damage_opcode = if self.surface_version >= 4 { 9 } else { 2 };
-        // SAFETY: both damage opcodes take four i32 arguments ("iiii").
-        unsafe {
-            (self.client.proxy_marshal_array)(
-                self.surface_wrapper,
-                damage_opcode,
-                damage_args.as_mut_ptr(),
-            );
+        let mut emitted_damage = false;
+        if let Some(rects) = damage
+            && !rects.is_empty()
+        {
+            let buf_w = i32::from(slot.size.0);
+            let buf_h = i32::from(slot.size.1);
+            for rect in rects.chunks_exact(4) {
+                let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3]);
+                if w <= 0 || h <= 0 {
+                    continue;
+                }
+                // EGL_KHR_swap_buffers_with_damage uses bottom-left origin; Wayland uses top-left.
+                let wl_y = buf_h.saturating_sub(y.saturating_add(h));
+                let x0 = x.clamp(0, buf_w);
+                let y0 = wl_y.clamp(0, buf_h);
+                let x1 = x.saturating_add(w).clamp(0, buf_w);
+                let y1 = wl_y.saturating_add(h).clamp(0, buf_h);
+                let cw = x1 - x0;
+                let ch = y1 - y0;
+                if cw <= 0 || ch <= 0 {
+                    continue;
+                }
+                let mut damage_args = [
+                    WlArgument { i: x0 },
+                    WlArgument { i: y0 },
+                    WlArgument { i: cw },
+                    WlArgument { i: ch },
+                ];
+                // SAFETY: both damage opcodes take four i32 arguments ("iiii").
+                unsafe {
+                    (self.client.proxy_marshal_array)(
+                        self.surface_wrapper,
+                        damage_opcode,
+                        damage_args.as_mut_ptr(),
+                    );
+                }
+                emitted_damage = true;
+            }
+        }
+        if !emitted_damage {
+            let mut damage_args = [
+                WlArgument { i: 0 },
+                WlArgument { i: 0 },
+                WlArgument { i: i32::MAX },
+                WlArgument { i: i32::MAX },
+            ];
+            // SAFETY: both damage opcodes take four i32 arguments ("iiii").
+            unsafe {
+                (self.client.proxy_marshal_array)(
+                    self.surface_wrapper,
+                    damage_opcode,
+                    damage_args.as_mut_ptr(),
+                );
+            }
         }
         if self.interval > 0 {
             let old = self.frame_cb.swap(ptr::null_mut(), Ordering::AcqRel);

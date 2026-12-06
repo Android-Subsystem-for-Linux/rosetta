@@ -1,16 +1,21 @@
 //! Pure-Rust standard Wayland server (`wayland-server` + `wayland-protocols*` + `calloop` + `kbvm`)
 //! running inside Android's `DisplayRole` process and directly testable on macOS/Linux hosts.
 
+pub mod activation;
 pub mod buffer;
 pub mod clipboard;
+pub mod color_management;
 pub mod commit;
 pub mod data_control;
 pub mod dmabuf;
+pub mod dnd;
+pub mod gestures;
 pub mod ime;
 pub mod input_decode;
 pub mod layer_shell;
 pub mod output;
 pub mod pointer;
+pub mod presentation_ext;
 pub mod scene;
 pub mod seat;
 pub mod shell;
@@ -22,6 +27,8 @@ pub mod xdg_shell;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_m3;
 
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -38,6 +45,7 @@ use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::gpu_registry::GpuRegistry;
+use crate::pixel::DmabufFormatSet;
 use crate::syncobj_registry::SyncobjRegistry;
 
 pub use output::DisplayConfig;
@@ -48,11 +56,19 @@ pub trait WaylandEvents: Send + Sync + 'static {
     fn on_clipboard(&self, mime_type: String, data: Vec<u8>);
     fn on_pointer_lock(&self, locked: bool);
     fn on_ime_state(&self, active: bool, x: i32, y: i32, width: i32, height: i32);
+    fn on_idle_inhibit(&self, inhibited: bool) {
+        let _ = inhibited;
+    }
 }
 
 enum UiCommand {
     Configure(DisplayConfig),
     Scale(f32),
+    DisplayMetrics {
+        refresh_mhz: u32,
+        phys_width_mm: u32,
+        phys_height_mm: u32,
+    },
     Visibility(bool),
     Redraw,
     InputEvents(Vec<u8>),
@@ -144,6 +160,7 @@ impl WaylandServer {
             syncobj_registry,
             events,
             initial_config,
+            DmabufFormatSet::default(),
             senders,
             receivers,
         )
@@ -157,6 +174,7 @@ impl WaylandServer {
         syncobj_registry: Arc<SyncobjRegistry>,
         events: Arc<dyn WaylandEvents>,
         initial_config: DisplayConfig,
+        dmabuf_formats: DmabufFormatSet,
         senders: WaylandChannelSenders,
         receivers: WaylandChannelReceivers,
     ) -> Result<Self, String> {
@@ -191,6 +209,7 @@ impl WaylandServer {
                     syncobj_registry,
                     thread_events,
                     initial_config,
+                    dmabuf_formats,
                     ui_rx,
                     frame_rx,
                     ready_tx,
@@ -236,6 +255,19 @@ impl WaylandServer {
 
     pub fn update_scale(&self, scale: f32) {
         let _ = self.ui_tx.send(UiCommand::Scale(scale));
+    }
+
+    pub fn update_display_metrics(
+        &self,
+        refresh_mhz: u32,
+        phys_width_mm: u32,
+        phys_height_mm: u32,
+    ) {
+        let _ = self.ui_tx.send(UiCommand::DisplayMetrics {
+            refresh_mhz,
+            phys_width_mm,
+            phys_height_mm,
+        });
     }
 
     pub fn set_visibility(&self, visible: bool) {
@@ -293,6 +325,7 @@ fn wayland_thread_main(
     syncobj_registry: Arc<SyncobjRegistry>,
     events: Arc<dyn WaylandEvents>,
     initial_config: DisplayConfig,
+    dmabuf_formats: DmabufFormatSet,
     ui_rx: channel::Channel<UiCommand>,
     frame_rx: channel::Channel<FrameResult>,
     ready_tx: mpsc::SyncSender<Result<(), String>>,
@@ -325,6 +358,7 @@ fn wayland_thread_main(
         sync_wake_tx,
         events,
         initial_config,
+        dmabuf_formats,
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -451,6 +485,11 @@ fn handle_ui_command(
     match cmd {
         UiCommand::Configure(cfg) => st.update_configure(cfg),
         UiCommand::Scale(scale) => st.update_scale(scale),
+        UiCommand::DisplayMetrics {
+            refresh_mhz,
+            phys_width_mm,
+            phys_height_mm,
+        } => st.update_display_metrics(refresh_mhz, phys_width_mm, phys_height_mm),
         UiCommand::Visibility(vis) => st.set_visible(vis),
         UiCommand::Redraw => {
             st.mark_scene_dirty();
