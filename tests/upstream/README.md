@@ -5,17 +5,17 @@
 这套 baseline 用于 **ARM64 验收**。保留 `-arch x86_64` 主动诊断能力，但 x64 的结果不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/testing/x64-validation.md)。
 
 ```sh
-android/gradlew -p android :app:assembleDebug :app:assembleDebugAndroidTest
+bazel build //app:rosetta_debug //app:rosetta_android_test
 adb -s <设备> uninstall com.github.rosetta.app.test
 adb -s <设备> uninstall com.github.rosetta.app
-adb -s <设备> install android/app/build/outputs/apk/debug/app-debug.apk
-adb -s <设备> install android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s <设备> install bazel-bin/app/rosetta_debug.apk
+adb -s <设备> install bazel-bin/app/rosetta_android_test.apk
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
-bazel run //tools/device -- upstream-build
-bazel run //tools/device -- upstream -serial <设备> -supplemental-timeout 900
+bazel run --config=local //tools/device -- upstream-build
+bazel run --config=local //tools/device -- upstream -serial <设备> -supplemental-timeout 900
 # 需要复验时，单独运行一个完整目标并把原始结果放入本轮目录
-bazel run //tools/device -- upstream -serial <设备> -report <本轮>/single-runs/sigstop_test sigstop_test
-bazel run //tools/device -- upstream-compare -reference-run <参考轮>/summary.json <本轮>/summary.json
+bazel run --config=local //tools/device -- upstream -serial <设备> -report <本轮>/single-runs/sigstop_test sigstop_test
+bazel run --config=local //tools/device -- upstream-compare -reference-run <参考轮>/summary.json <本轮>/summary.json
 ```
 
 `upstream-build` 在 Linux 容器（Docker，arm64）里用固定 release 指定的 Bazel 构建测试件，并用 Bazel 自己对同一组规则的求值逐项核对解析出的执行策略；产物在 `tests/build/upstream/<架构>/`，已有测试件时无需重跑。宿主上的 Docker 须能挂载仓库所在目录（colima 需 `--mount`）。
@@ -26,7 +26,7 @@ bazel run //tools/device -- upstream-compare -reference-run <参考轮>/summary.
 
 `upstream-compare` 先核对两轮的实际分片、截止时间和固定 release 策略，并要求原 ELF 与 rootfs 输入指纹一致，再以 `-reference-run` 指定的上一轮完整结果为参考，逐 target、shard、GTest body 检查零回退。body 通过集合是 `completed-failed`，所以参考目标或 shard 已失败时，其中原先通过的 body 也不能回退；参考中已通过但本轮未计划执行的覆盖同样不通过。另按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)检查目标，并要求至少 229 项通过；不满足时以非零退出。
 
-`devtools runsc` 是宿主程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。运行器在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
+`devtools runsc` 是宿主程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。运行器在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/subsystems/devtools/overview.md)。
 
 设备规则（清数据、安装时机、前台条件）见[测试](../../docs/testing/overview.md#设备规则)。
 
@@ -54,7 +54,7 @@ flowchart LR
 
 `freeze.json` 绑定实际安装 APK/测试 APK、`cli`（宿主 CLI 的 SHA-256）、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整目标集与历史 231、240、250 及上一冻结 252 通过集合逐项比较，至少 229 项通过且零回退。
 
-隔离、夹具和验收细节见[测试接入](../../docs/testing/upstream-tests.md)、[内核装配](../../docs/runtime/kernel-capabilities.md)和[统一验收](../../docs/testing/validation.md)。产品使用 [decorfs 只读资源目录](../../docs/runtime/assets.md)，原 Linux 测试件由测试 rootfs 提供。部署卸载重装，不迁移旧 DB。
+隔离、夹具和验收细节见[测试接入](../../docs/testing/upstream-tests.md)、[内核装配](../../docs/subsystems/kernel/capabilities.md)和[统一验收](../../docs/testing/validation.md)。产品使用 [decorfs 只读资源目录](../../docs/subsystems/kernel/assets-and-rootfs.md)，原 Linux 测试件由测试 rootfs 提供。部署卸载重装，不迁移旧 DB。
 
 独占指令、x18、向量访存、字面量和缓存维护的独立探针保留原入口，以 `-probe` 运行；它们不是 GTest，也不计入 baseline 成绩。上游模式没有枚举失败后的通过兜底。
 

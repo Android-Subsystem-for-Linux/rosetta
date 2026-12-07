@@ -22,15 +22,15 @@ flowchart TB
 |---|---|
 | 执行线程 | 安装新增过滤；guest SVC 仍由 DBT 交给 gVisor，guest 的 exec、fork、文件和网络功能不使用执行线程的同名宿主调用 |
 | ART、Binder 与辅助线程 | 不安装新增过滤 |
-| 进程属性 | Worker 进程可转储（[原因](../workers/lifecycle.md#启动)），同 UID 进程读取它的 `/proc/<PID>` 条目或 ptrace 它时只受 SELinux 限制 |
+| 进程属性 | Worker 进程可转储（[原因](../subsystems/workers/lifecycle.md#启动)），同 UID 进程读取它的 `/proc/<PID>` 条目或 ptrace 它时只受 SELinux 限制 |
 | 持久缓存 | 以普通应用 UID 读写；源码与编译条件只用于正确性匹配，不是容器之间的安全凭证 |
 | guest 访存 | 不做逐访存指针校验，也不增加代理线程、内核通知或新的 syscall 虚拟化协议 |
 
 ## 网络
 
-guest 的外网流量由 Sentry 以 App UID 的普通 socket 发出，Android 对本 App 的联网权限、按应用的防火墙、VPN 与流量节省规则同样作用于容器。网关不转发到 `127/8` 与 `::1`，guest 访问不到只监听 Android 回环地址的服务，但能访问设备局域网地址上的服务。发布端口缺省监听 Android 的 `127.0.0.1`，设备上的任何 App 都能连接；监听 `0.0.0.0` 会暴露到局域网。机制见[容器网络](../runtime/network.md)。
+guest 的外网流量由 Sentry 以 App UID 的普通 socket 发出，Android 对本 App 的联网权限、按应用的防火墙、VPN 与流量节省规则同样作用于容器。网关不转发到 `127/8` 与 `::1`，guest 访问不到只监听 Android 回环地址的服务，但能访问设备局域网地址上的服务。发布端口缺省监听 Android 的 `127.0.0.1`，设备上的任何 App 都能连接；监听 `0.0.0.0` 会暴露到局域网。机制见[容器网络](../subsystems/kernel/network.md)。
 
-Docker API 的[隧道](../engine/overview.md#docker-api)按 SO_PEERCRED 只接受 App UID、root 与 shell UID，能用 adb 连接设备的人就能完全控制 dockerd 与所有容器，与本机 Docker 的 docker 组相同。
+Docker API 的[隧道](../subsystems/engine/overview.md#docker-api)按 SO_PEERCRED 只接受 App UID、root 与 shell UID，能用 adb 连接设备的人就能完全控制 dockerd 与所有容器，与本机 Docker 的 docker 组相同。
 
 ## 拒绝表
 

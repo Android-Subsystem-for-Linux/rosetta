@@ -1,8 +1,8 @@
 # Protobuf 生成
 
-[文档目录](../README.md) · [构建](building.md) · [原生边界](../ipc/native-bindings.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [构建](building.md) · [原生绑定](../subsystems/ipc/native-bindings.md) · [术语表](../guide/glossary.md)
 
-Protobuf 用 schema（消息结构定义）约定跨语言数据，gRPC 用这些消息进行远程调用。协议源统一放在 `contracts/proto/`；Go、JVM、TypeScript（`devtools/cli`）与 Rust（`runtime/core/shim`）全部由 Bazel 从同一来源在输出树中生成，不写入源码目录。普通方法参数和 JSON 的使用范围见[原生边界](../ipc/native-bindings.md)。
+Protobuf 用 schema（消息结构定义）约定跨语言数据，gRPC 用这些消息进行远程调用。协议源统一放在 `contracts/proto/`；Go、JVM、TypeScript（`devtools/cli`）与 Rust（`runtime/core/shim`）全部由 Bazel 从同一来源在输出树中生成，不写入源码目录。普通方法参数和 JSON 的使用范围见[原生绑定](../subsystems/ipc/native-bindings.md)。
 
 ```mermaid
 flowchart TB
@@ -30,9 +30,10 @@ flowchart TB
 | schema（位于 `contracts/proto/rosetta/`） | 消费端 / 职责 |
 |---|---|
 | `runsc/runsc.proto` | TypeScript（`devtools/cli`）/ JVM（`devtools/android`）；RunscEdge 与宿主 CLI 的 gRPC 双向流 |
-| `hosted/bindings.proto` | Go / JVM / TypeScript；Exec 参数、进程列表、ExecutorUsage、资源目录与容器状态，见 [Kotlin ↔ Go](../ipc/native-bindings.md#批量方法) |
+| `hosted/bindings.proto` | Go / JVM / TypeScript；Exec 参数、进程列表、ExecutorUsage、资源目录与容器状态，见 [Kotlin ↔ Go](../subsystems/ipc/native-bindings.md#批量方法) |
+| `hosted/stream.proto` | Go / JVM（独立零 gRPC 目标 `//contracts/proto:stream_proto_jvm`）；[`SharedByteStream`](../subsystems/ipc/binder.md#共享内存字节流sharedbytestream) 控制消息 |
 | `hosted/trace.proto` | Go / JVM / TypeScript；gVisor seccheck 事件会话配置 |
-| `hosted/executor.proto` | Go / JVM / Rust（`runtime/core/shim`）；[引导配置与就绪结果](../ipc/executor-bootstrap.md) |
+| `hosted/executor.proto` | Go / JVM / Rust（`runtime/core/shim`）；[Executor 引导配置与就绪结果](../subsystems/ipc/executor-channel.md#引导消息与就绪握手) |
 | `sandboxexec/proto/sandbox_options.proto`（取自 `3rdparty/gvisor` 只读描述符） | TypeScript（`devtools/cli`）；`devtools runsc sandboxexec --options` 的 textproto / 二进制解析 |
 
 gomobile 不直接暴露生成的 PB 对象；UniFFI 也不重写同字段 record。FFI 使用标准编码 bytes，业务内部使用生成类型。Binder 直接包装 PB Serializable 对象与真实 PFD；不把原进程 FD 数字当跨进程句柄。必要包装只描述传输/所有权，不复制消息字段。

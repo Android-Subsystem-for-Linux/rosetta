@@ -1,6 +1,6 @@
 # Box64 官方测试
 
-[验收契约](validation.md) · [Box64](../x64/box64.md) · [验收结果](../results/acceptance.md#box64-官方测试) · [术语表](../guide/glossary.md)
+[验收契约](validation.md) · [x86_64 兼容层](../subsystems/execution/x64-compat.md) · [验收结果](../results/acceptance.md#box64-官方测试) · [术语表](../guide/glossary.md)
 
 **x64 用 Box64 官方测试集验收；gVisor x64 只保留主动诊断能力。**
 
@@ -15,7 +15,7 @@ flowchart TB
 
 ## 跑什么、怎样算通过
 
-采用与[当前 xta64 资源](../x64/box64.md#资源与固定版本)对应的上游清单，参数以 [tests/CMakeLists.txt](https://github.com/ptitSeb/box64/blob/2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a/tests/CMakeLists.txt) 为准，判定遵循 [runTest.cmake](https://github.com/ptitSeb/box64/blob/2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a/runTest.cmake)。
+采用与[当前 xta64 资源](../subsystems/execution/x64-compat.md#构建资源版本与装载适配)对应的上游清单，参数以 [tests/CMakeLists.txt](https://github.com/ptitSeb/box64/blob/2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a/tests/CMakeLists.txt) 为准，判定遵循 [runTest.cmake](https://github.com/ptitSeb/box64/blob/2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a/runTest.cmake)。
 
 | 项目 | 契约 |
 |---|---|
@@ -51,4 +51,4 @@ bazel run //tools/device -- box64 -serial <设备序列号>
 
 ## 失败归属
 
-见 [Box64](../x64/box64.md#失败归属)。gVisor 的 x64 测试只作主动诊断，入口见[上游测试](upstream-tests.md#x86_64-诊断)。
+见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)。gVisor 的 x64 测试只作主动诊断，入口见[上游测试](upstream-tests.md#x86_64-诊断)。

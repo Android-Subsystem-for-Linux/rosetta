@@ -9,7 +9,7 @@
 | `a64:LABEL` | A64 ELF 经 Go Sentry/decorfs 与指定的 shim Hosted peer 运行 |
 | `x64:LABEL` | x86_64 ELF 经 Go Sentry/decorfs、xta64 与指定的 shim Hosted peer 运行 |
 
-Box64 和原生对照使用 [box64bench](../box64bench/README.md) 制备的同一份 Box64 与 glibc；shim A64 的 rootfs 带同一份 glibc。Hosted 路径是独立驱动与执行器，不是 APK，见 [hosted-tests](../../../shim/tools/hosted-tests/README.md)。
+Box64 和原生对照使用 [box64bench](../box64bench/README.md) 制备的同一份 Box64 与 glibc；shim A64 的 rootfs 带同一份 glibc。Hosted 路径是独立驱动与执行器，不是 APK，见 [hosted-tests](../../shim-device/hosted-tests/README.md)。
 
 ## 基准
 

@@ -14,10 +14,10 @@
 
 ## 运行
 
-需要已有 Android arm64 真机、4 KiB 页与 ADB；NDK 由 Gradle 提供。显式选择设备上的大核/小核编号；双线程使用 `-cpu` 和相邻的前一个 CPU。无需 root。构建是 **NDK `-O3 -g0` 独立可执行文件**，不存在 debug/release APK。
+需要已有 Android arm64 真机、4 KiB 页与 ADB；NDK 由 Bazel 工具链提供。显式选择设备上的大核/小核编号；双线程使用 `-cpu` 和相邻的前一个 CPU。无需 root。构建是 **NDK `-O3 -g0` 独立可执行文件**，不存在 debug/release APK。
 
 ```sh
-./gradlew device --args='a64dispatch -serial SERIAL -cpu 7 -small-cpu 0 -full'
+bazel run --config=local //tools/device -- a64dispatch -serial SERIAL -cpu 7 -small-cpu 0 -full
 ```
 
 `-suite lookup|returns|space` 只运行指定部分。`-pmu` 额外调用设备的 simpleperf；权限或事件不可用会报错，不能把没有硬件计数的结果解释为已证明缓存层级。每次只测一个硬件事件，避免计数器复用漏计。
@@ -34,4 +34,4 @@
 
 `returns` 的深度为 1/4/16/64；同时核对逻辑 LR、SP、NZCV、计数归零和 checksum。这个刻意短的调用体用于暴露机制成本，不能把其倍数转记给普通递归程序。
 
-这些实验是执行端控制流设计的机制对照（当前设计见 [代码生成](../../../docs/shim/codegen.md#控制流与代码区域)）；结果保存在各次输出目录，不进入文档。
+这些实验是执行端控制流设计的机制对照（当前设计见 [代码生成](../../../docs/subsystems/execution/codegen.md#控制流与代码区域)）；结果保存在各次输出目录，不进入文档。

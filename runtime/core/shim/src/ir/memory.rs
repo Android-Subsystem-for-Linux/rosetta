@@ -90,7 +90,7 @@ pub enum LoadExtension {
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ordering {
     /// 普通访存，不附加围栏。x64 普通访存同 Box64 默认 STRONGMEM=0，
-    /// 见 docs/shim/codegen.md 的内存序一节。
+    /// 见 docs/subsystems/execution/x64-frontend.md 的内存序一节。
     Plain,
     /// A64 LDAR 家族的 RCsc acquire，不创建独占监视器。
     Acquire,

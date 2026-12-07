@@ -16,7 +16,7 @@ flowchart LR
 | Rust | `//bazel/lint:rustfmt_test`、全量 Clippy（`-Dwarnings`）与宿主 `rust_test`，覆盖 `contracts/shim-abi`、`runtime/core/shim`、`runtime/audio/native`、`runtime/display/native`、`guest/xta64`、`guest/graphics`（`egl`、`gbm`、`gles`）、`tools/xta64-*` 与 `tests/bench/a64bench` |
 | C/C++ 与 TypeScript | `devtools/cli` 的 NDK `clang-format`（`.clang-format`）、Cosmocc `-Wall -Wextra -Wpedantic -Werror`、`tsc --noEmit`（strict 模式）与 Fat APE 宿主测试套件 |
 | Kotlin 与 Android | 全仓手写 Kotlin 零警告编译（`-Werror`）、KSP2/Hilt/Room 编译期检查、ktlint（`ktlint_test`）、Android Lint 警告即错误（`android_lint_test`）与全部 JVM 单元测试（`framework/startup/*`、`framework/worker/*`、`runtime/display/android`） |
-| 二进制、APK 与依赖审计 | 全部 Android 原生库的 16 KB 页对齐（`PT_LOAD` `p_align >= 0x4000`）与 API 29 动态符号审计（`elf_audit_test`），`xta64` `boot` 零 `libc++.so.1` 断言，Debug/Release APK 全量 `.so` 16 KB 对齐、构建派生存储资产、签名/16 KB `zipalign`、512 `:worker` 服务、`RoleFactory` SPI 与 `baseline.prof{,m}` 不变量审计（`//app:rosetta_*_audit_test`），以及 `//bazel/lint:no_duplicate_deps` 外部依赖单一来源检查 |
+| 二进制、APK 与依赖审计 | 全部 Android 原生库的 16 KB 页对齐（`PT_LOAD` `p_align >= 0x4000`）与 API 29 动态符号审计（`elf_audit_test`），`guest/graphics` 全量客体共享库的 GLIBC ≤ 2.38 / 无 `DF_STATIC_TLS` / `DT_RPATH` 与符号隔离审计（含 `asl_drv_video.so`），`xta64` `boot` 零 `libc++.so.1` 断言，Debug/Release APK 全量 `.so` 16 KB 对齐、构建派生存储资产、签名/16 KB `zipalign`、512 `:worker` 服务、`RoleFactory` SPI 与 `baseline.prof{,m}` 不变量审计（`//app:rosetta_*_audit_test`），以及 `//bazel/lint:no_duplicate_deps` 外部依赖单一来源检查 |
 
 ```sh
 # 统一自动格式化（Go / Rust / C++ / Kotlin）

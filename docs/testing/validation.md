@@ -29,7 +29,7 @@ flowchart TB
 
 ## x64 验收
 
-x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 binfmt、APK assets API、Sentry 与执行端执行。测试输入、参数、所需库、环境变量及参考输出以固定上游提交为准；退出成功且 stdout 按上游规则匹配参考输出才通过。范围与运行方法见 [Box64 官方测试](x64-validation.md)，失败归属见 [Box64](../x64/box64.md#失败归属)。
+x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 binfmt、APK assets API、Sentry 与执行端执行。测试输入、参数、所需库、环境变量及参考输出以固定上游提交为准；退出成功且 stdout 按上游规则匹配参考输出才通过。范围与运行方法见 [Box64 官方测试](x64-validation.md)，失败归属见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)。
 
 **gVisor 的 syscall 测试不作为 x64 验收标准，不纳入默认验收或自动队列。** 保留 `upstream -arch x86_64` 的主动诊断能力，已有结果只作诊断资料，不要求达到 ARM64 的通过率、通过集合或 229 项下限，入口见 [x86_64 诊断](upstream-tests.md#x86_64-诊断)。每份新产物仍须满足 ARM64 零回退。原生 DBT 探针和性能报告独立记录，不折算为 Box64 测试通过。
 
@@ -42,27 +42,29 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | Worker / KSP | 512 组件池、ID/Launch/Manager/Service 的完整链路；所有角色使用普通应用 UID；merged manifest 没有 isolated 字段；不同角色争抢同一槽位时原子互斥 |
 | 角色 | 一个进程一个固定角色；重复绑定返回原引用；不同 launch 被拒绝；Supervisor 不加载 Go/Rust；新角色只加 Role 与 Factory 即可被发现、启动、停止、恢复 |
 | 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时；Binder 确认死亡后才释放组件；Supervisor 更替后的认养；失去 sentry 时级联回收；停止期间保持重要绑定，原 Binder 死亡后解绑，无 AMS 替代进程 |
-| 空闲 stub | 只在本 sentry 复用，不设额外空闲数量上限；超过四个实例的并发峰值仍全部保留并按原 Worker ID/Binder 复用；借出与归还不写 Room、不调 Binder |
-| Mac runsc / Provider | API29/API36 shell 冷启动、共享绑定、gRPC 协商 FGS、死绑定重绑、迟到回调、初始化失败；正常启动一次 content read、业务 Start 首次发送前后断线边界，接入后只用 gRPC；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
-| 原生参数 | 集合与引导消息使用同源 Protobuf；FD 缺项、重复或部分交接失败时全部回收 |
-| 协程 / Room | `lifecycleScope` 为根；WorkerManager 共用父 Job；锁内没有 Binder、I/O 或等待 |
+| 空闲 stub | 只在本 sentry 复用，按自适应目标 `ceil(peak / 2)`（下限 1、上限 4，45 s / 90 s 空闲回收）保留并按原 Worker ID/Binder 复用；超出目标归还时立即退役；借出与归还不写 Room、不调 Binder |
+| 宿主 DevTools / Provider | API 29 / API 36 shell 冷启动（`AttachResult.need_supervisor` 拉起 FGS）、`:devtools` 共享绑定与死绑定重绑、派发至 `:workerN` `DevToolsRole`、迟到回调、初始化失败；业务 `Start` 首次发送前后断线边界；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
+| 原生参数与异步边界 | 集合与引导消息使用同源 Protobuf；`AsyncReply<T>` / `goasync` / Tokio UniFFI 取消穿透与 FD 零泄漏；FD 缺项、重复或部分交接失败时全部回收 |
+| 协程 / Room | `lifecycleScope` 为根；WorkerManager 共用父 Job；锁内没有 Binder、I/O 或等待；阻塞 AIDL 不占 Binder 线程 |
 | memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收；创建失败直接报错 |
-| 执行端信号 | API29/API36 的 Binder FD 交接；目标线程自绑定、进程强杀绑定；写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀；见[信号端点契约](../ipc/executor-signals.md) |
+| 执行端信号 | API 29 / API 36 的 Binder FD 交接；目标线程自绑定、进程强杀绑定；写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀；见[信号端点契约](../subsystems/ipc/executor-channel.md#执行端信号-pipe) |
 | 进程显示名 | ARM64/x64 的 fork、成功/失败 exec、leader PR_SET_NAME 与 procfs comm 写入；普通线程、vfork/CLONE_VM 不夺取代表名；idle/同 PID 复用、恢复与 Supervisor 认养。真机比较 host comm/cmdline 与原 AMS 组件身份 |
-| executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../workers/executor-pool.md#最终退役) |
+| executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../subsystems/workers/executor-pool.md#最终退役) |
 | seccomp | 选定策略安装成功后才发布 TID；复用不叠加；ART/Binder 与辅助线程不安装；实际规则与拒绝行为记录在报告里 |
-| DBT 缓存 | 格式、预算与崩溃处理只由[持久缓存的文件](../shim/cache.md#持久缓存的文件)定义。shim 库测试 `runtime::cache::` 验证跨实例可见、半个索引项截断、两代轮换与上一代命中的前移、坏包按未命中处理、目录不可用与清空后重建、按相对身份重定位。APK 验证跨 executor 和容器复用、`code_cache` 清理后持久包可读。进程退出后只复用已提交的完整包 |
+| DBT 缓存 | 格式、预算与崩溃处理只由[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件)定义。shim 库测试 `runtime::cache::` 验证跨实例可见、半个索引项截断、两代轮换与上一代命中的前移、坏包按未命中处理、目录不可用与清空后重建、按相对身份重定位。APK 验证跨 executor 和容器复用、`code_cache` 清理后持久包可读。进程退出后只复用已提交的完整包 |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC；ART/Go/信号共存；独占语义、W^X、I-cache、自修改代码、迁移、中断与回收；共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 29 与 36 的实际路径；TTY 保留真实错误 |
 | 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收) |
-| 资源 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/mnt/asl` 与源资源根共享 inode，资源保持只读。见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
+| 运行期资产 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/mnt/asl` 与源资源根共享 inode，资源保持只读。见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
+| 图形、桌面与视频 | Tier 1 `ASurfaceControl` HWC `DEVICE` 直出与 Tier 2 `NativeEglPresenter` 降级对比、2D `wl_shm` 密封/未密封、3D GLES/桌面 GL/Vulkan 与嵌套合成器、V4L2/VA-API 硬解零拷贝与空闲零 VSYNC 唤醒，见[图形与桌面渲染实测](../results/graphics-and-desktop.md) |
+| 音频 | 常驻 `AudioRole` 空闲零唤醒与 Oboe 关流、AAudio Fast Track 低延迟播放、多流并发混音零欠载与 AudioFocus 切换，见[音频实测](../results/audio.md) |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
 
 ## 宿主文件系统验收
 
-decorfs 的协议见[并发协调](../storage/decorfs/concurrency.md)与[操作恢复](../storage/decorfs/recovery.md)。
+decorfs 的协议见[并发协调与操作恢复](../subsystems/storage/internals.md)。
 
 | 领域 | 必须覆盖 |
 |---|---|

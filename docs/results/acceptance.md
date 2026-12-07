@@ -1,6 +1,6 @@
 # 验收结果
 
-[文档目录](../README.md) · [验收契约](../testing/validation.md) · [Box64 官方测试](../testing/x64-validation.md) · [文件系统性能](filesystem.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [验收契约](../testing/validation.md) · [Box64 官方测试](../testing/x64-validation.md) · [文件系统性能](filesystem.md) · [图形与桌面实测](graphics-and-desktop.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
 **`9c7e988c` 的 debug APK 在 API 36 ARM64 模拟器上通过 255/259 个基线目标。** 全量通过 254 项，五个未通过目标以同一安装产物分别完整复验，`sigstop_test` 单跑通过。与 Redmi 参考轮相比，目标、分片和测试体三层零回退。API 36 模拟器上的 Box64 官方测试在 `5a489d7d` 通过 34/34 项。
 
@@ -48,7 +48,7 @@ flowchart LR
 | decorfs Go 包 | API 26、36 通过 | 跨实例换表与 fsync、已换代映射释放、创建与恢复并发、更换所有者清除文件能力，以及原有桶、名字和 FD 用例 |
 | decorfs VFS 定点 | 12/12（较早专项） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
 | 持久翻译缓存 | 7/7 | 设备上的 shim 库测试 `runtime::cache::`（YAL-AL10，Android 10）：跨实例可见、半个索引项截断、两代轮换、坏包、不可用目录、目录清空后重建、重定位 |
-| 质量与构建 | 通过 | `./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail` |
+| 质量与构建 | 通过（已迁至统一 Bazel 质量门） | 历史该轮以旧 Gradle 门禁验证；现行唯一质量门为 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release`，见[质量检查](../development/quality.md) |
 
 Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。API 36 普通 shell 创建宿主 UDS/FIFO 时返回 EACCES。API 26、29 的 userdebug 镜像以 root 通过宿主 UDS/FIFO 与挂载测试，API 36 的完整基线另经测试 APK 运行真实 App 域夹具。
 
@@ -74,7 +74,7 @@ API 36 模拟器与参考轮的 259 份枚举清单逐项相同，共 14,554 个
 
 ## Box64 官方测试
 
-Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0，stdout 与原参考逐字节一致。输入、环境和判定脚本取自[产品固定的上游提交](../x64/box64.md#资源与固定版本)。
+Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0，stdout 与原参考逐字节一致。输入、环境和判定脚本取自[产品固定的上游提交](../subsystems/execution/x64-compat.md#构建资源版本与装载适配)。
 
 实际路径为 Mac runsc → Provider → Supervisor → Worker，普通 x64 ELF 经 rootfs、xta64 与 shim 执行；xta64 资源来自 APK assets。覆盖动态装载、C++ 线程、fork、contexts、longjmp、信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 和 MMX。测试结束后容器清理检查通过。
 
@@ -110,13 +110,13 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 | 提交发布 | 旧写者延迟发布不掩盖后续事务；提交与发布之间中断不会把恢复记录隐藏为“空” |
 | 数据与目录句柄 | 失败写入不扩大缓存大小，重复清理不关闭复用 FD，独立目录描述保持各自快照和偏移 |
 
-追加写按 Gofer Shared 的单 inode 协调范围验证，不把跨 Sentry 或宿主外部写者的原子追加列为通过项。其他使用边界见 [decorfs](../storage/decorfs/overview.md#需要知道的限制)。
+追加写按 Gofer Shared 的单 inode 协调范围验证，不把跨 Sentry 或宿主外部写者的原子追加列为通过项。其他使用边界见 [decorfs](../subsystems/storage/overview.md#需要知道的限制)。
 
 ## 覆盖边界
 
 | 范围 | 限制 |
 |---|---|
-| 平台与构建 | 产品完整结果覆盖 API36 模拟器的 debug APK，不能替代 API26/API29 或 release APK 的完整验收 |
+| 平台与构建 | 产品完整结果覆盖 API 36 模拟器的 debug APK，不能替代 API 29 真机或 release APK 的完整验收（最低支持版本已收敛至 API 29，见[构建](../development/building.md)） |
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |
 | 普通软件全集 | 未穷尽验收集合之外的软件和 Linux 生命周期组合 |

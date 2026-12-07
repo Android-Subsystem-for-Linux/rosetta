@@ -23,19 +23,19 @@ flowchart TD
 | CLI 提示未知选项或多余参数 | 用 `devtools --help`、`devtools runsc --help` 或 `devtools runsc help <命令>` 核对支持范围；`--device` 放在 `devtools` 之后、二级命令之前，`--bundle`、`--all` 等子命令选项放在容器 ID 前 |
 | CLI 等待前台服务或提示启动被拒绝 | 正常打开一次 App 主界面，再按 CLI 错误定位。部分 ROM 对后台启动有额外限制 |
 | 安装 APK 后容器消失 | 包管理器会重启应用。部署前先结束容器；不要在测试或运行期间安装 |
-| 命令中途断线 | 首次业务 Start 发送后不会自动重放。先用 `list`/`state` 核对状态，再决定下一次操作，见[提交边界](../ipc/runsc-control.md#期限并发与失败) |
+| 命令中途断线 | 首次业务 Start 发送后不会自动重放。先用 `list`/`state` 核对状态，再决定下一次操作，见[故障与提交边界](../subsystems/devtools/protocol.md#期限背压与故障处理) |
 
 ## 文件和程序
 
 | 现象 | 检查与处理 |
 |---|---|
-| 提示找不到程序或解释器 | `config.json` 在 Mac 上，`root.path` 指向 Android 上的目录。核对命令在 guest 根目录中是否存在、是否有执行权限，以及 ELF 需要的加载器和库 |
+| 提示找不到程序或解释器 | `config.json` 在宿主机上，`root.path` 指向 Android 上的目录。核对命令在 guest 根目录中是否存在、是否有执行权限，以及 ELF 需要的加载器和库 |
 | x64 程序缺少共享库 | 被 Box64 包装的系统库由运行资源提供；未被包装的应用库由 rootfs 提供。`BOX64_LD_LIBRARY_PATH` 使用 guest 路径 |
-| 文件显示 root 属主，但仍被拒绝 | guest 的 UID 0 不是 Android root。宿主身份、只读挂载和系统策略仍然生效，见[文件权限](../storage/decorfs/ownership.md) |
+| 文件显示 root 属主，但仍被拒绝 | guest 的 UID 0 不是 Android root。宿主身份、只读挂载和系统策略仍然生效，见 [decorfs 所有权与权限](../subsystems/storage/overview.md#所有权权限扩展属性与-inode-生命周期) |
 | App 的 cache 目录内容消失 | 缓存目录可能被 Android 回收。持久输入放在 `files/` 等调用方管理的目录，并检查 `/data` 空间；不存在适用于所有设备的固定剩余空间阈值 |
-| 终端 ioctl 或窗口控制失败 | 当前保留真实宿主错误，不提供 TTY 降级，见[终端边界](../runtime/kernel-capabilities.md#真实-pty-fd) |
-| App 不在前台时容器明显变慢 | 系统按进程状态把进程放进调度组（cpuset 与 cpu cgroup），见 [Worker 的调度组](../workers/management.md#调度组)。App 界面在前台时整棵 Worker 树在 `top-app`；不在前台时退回 `foreground` 或更低，容器线程多数时间只在小核上运行。华为 YAL-AL10（Android 10）上 App 不可见时所有 Rosetta 进程都在 `background` cpuset，只能用 2 个小核。`adb shell cat /proc/<PID>/cpuset` 查看当前分组。性能测量要注明这一点 |
-| 未支持指令、信号或系统调用差异 | 先核对[当前限制](../architecture/overview.md#已知限制)与 [x64 兼容说明](../x64/box64.md)，不要根据一次失败直接判断是哪一层的问题 |
+| 终端 ioctl 或窗口控制失败 | 当前保留真实宿主错误，不提供 TTY 降级，见[终端边界](../subsystems/kernel/capabilities.md#真实-pty-fd) |
+| App 不在前台时容器明显变慢 | 系统按进程状态把进程放进调度组（cpuset 与 cpu cgroup），见 [Worker 的调度组](../subsystems/workers/management.md#调度组)。App 界面在前台时整棵 Worker 树在 `top-app`；不在前台时退回 `foreground` 或更低，容器线程多数时间只在小核上运行。华为 YAL-AL10（Android 10）上 App 不可见时所有 Rosetta 进程都在 `background` cpuset，只能用 2 个小核。`adb shell cat /proc/<PID>/cpuset` 查看当前分组。性能测量要注明这一点 |
+| 未支持指令、信号或系统调用差异 | 先核对[当前限制](../architecture/overview.md#已知限制)与 [x86_64 兼容层](../subsystems/execution/x64-compat.md)，不要根据一次失败直接判断是哪一层的问题 |
 
 ## 提交问题时带上什么
 

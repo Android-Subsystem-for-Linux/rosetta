@@ -15,10 +15,10 @@
 - 宿主兼容包 `pkg/hostcompat` 是例外：放在树内，调用点只替换包前缀。
 - 上游 Gofer/LISAFS 包保持上游原样，不作为产品文件路径或 decorfs 回退；decorfs 在树外直接实现 VFS。
 - systrap 平台不在分支里修改，它的副本在主仓 `runtime/core/sentry/`，规则见 [runtime/core/AGENTS.md](../runtime/core/AGENTS.md#systrap)。
-- 升级流程见 [docs/gvisor/fork.md](../docs/gvisor/fork.md)。
+- 升级流程见 [docs/development/forks.md](../docs/development/forks.md#升级-gvisor)。
 
 ## Docker Engine 系列与 Arcane
 
 - moby、buildkit、platforms、sys 的补丁只放 Android 应用做不到的地方：没有 root、不能 chown、不能 mount、不能起 shim 进程。Linux 上的行为保持上游原样。
 - Android 专属代码只进 `_android.go` 文件或 `android` 构建标签；被替换的 Linux 实现加 `!android`，调用点不感知平台。
-- 补丁系列与升级步骤见 [docs/engine/fork.md](../docs/engine/fork.md)。
+- 补丁系列与升级步骤见 [docs/development/forks.md](../docs/development/forks.md#docker-engine-系列与-arcane-补丁)。

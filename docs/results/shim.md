@@ -35,14 +35,14 @@ flowchart LR
 
 ### 归因
 
-以下计数与采样取自较早的源码 `8b23052`，当前产物的构成已经改变（例如 x64 的 PLT 与 bridge 条目已在编译期折叠，见[折叠的 guest 数据](../shim/coherence.md#折叠的-guest-数据)）。SQLite speedtest1 在同一源码下用 simpleperf 计数（全进程树，同一组事件）：shim A64 的周期是 A64 原生的 1.66 倍、退休指令 1.79 倍；shim x64 对原版 Box64 为 1.27 倍与 1.36 倍。按退休指令采样 shim A64（带发射物的构建，采样本身使 Rust 侧占比偏高），跨产物出口约占全部退休指令的 18%，其中 PLT 的 `br x17`（目标在 Frame）约 4.5%、VDBE 的分派跳转约 5%、函数返回约 4%；访存的窗口加法约 10%。其余三个基准尚未做同样的采样。不能从几个程序的成绩差直接分配成本，也不能把旧产物的计数当作当前产物的精确构成。当前发射路径中可以逐条核对的开销如下：
+以下计数与采样取自较早的源码 `8b23052`，当前产物的构成已经改变（例如 x64 的 PLT 与 bridge 条目已在编译期折叠，见[折叠的 guest 数据](../subsystems/execution/cache-and-coherence.md#折叠的-guest-数据)）。SQLite speedtest1 在同一源码下用 simpleperf 计数（全进程树，同一组事件）：shim A64 的周期是 A64 原生的 1.66 倍、退休指令 1.79 倍；shim x64 对原版 Box64 为 1.27 倍与 1.36 倍。按退休指令采样 shim A64（带发射物的构建，采样本身使 Rust 侧占比偏高），跨产物出口约占全部退休指令的 18%，其中 PLT 的 `br x17`（目标在 Frame）约 4.5%、VDBE 的分派跳转约 5%、函数返回约 4%；访存的窗口加法约 10%。其余三个基准尚未做同样的采样。不能从几个程序的成绩差直接分配成本，也不能把旧产物的计数当作当前产物的精确构成。当前发射路径中可以逐条核对的开销如下：
 
 | 机制 | 生成代码与条件 |
 |---|---|
-| 跨产物出口查表 | 常数目标 2 条（读出口槽、BR），动态目标命中查找缓存 7 条，不中再两级查表；RET 另加弹栈，未命中另走冷路径，见[跳转表](../shim/coherence.md#原生分派与发布同步) |
-| 延迟标志发布 | 记录尚未发布时，用两条 STP 写回四个 64 位字；目标入口依赖该同步，见[恢复约定](../shim/recovery.md#精确异常与恢复) |
-| 普通寄存器 PUSH | 2 条：递减 x4，再 STR 到 `[X27, X4]`；CALL 另加返回地址常数。规则见[压栈与普通 store 的提交](../shim/x64/control.md#压栈与普通-store-的提交)。Box64 的连续 PUSH2/STP 不能直接代替两次独立的 guest 故障提交 |
-| 条件读取 | 紧邻 CMP/TEST 且 NZCV 来源已知时走直接条件分支；之后标志已死时比较不写延迟记录，见[条件读取](../shim/x64/control.md#条件读取与标志来源)。任意入口需要按延迟记录求值，静态分派树包含未执行的分支 |
+| 跨产物出口查表 | 常数目标 2 条（读出口槽、BR），动态目标命中查找缓存 7 条，不中再两级查表；RET 另加弹栈，未命中另走冷路径，见[跳转表](../subsystems/execution/cache-and-coherence.md#原生分派跳转表与发布同步) |
+| 延迟标志发布 | 记录尚未发布时，用两条 STP 写回四个 64 位字；目标入口依赖该同步，见[恢复约定](../subsystems/execution/recovery.md#精确异常与恢复) |
+| 普通寄存器 PUSH | 2 条：递减 x4，再 STR 到 `[X27, X4]`；CALL 另加返回地址常数。规则见[控制流与栈提交](../subsystems/execution/x64-frontend.md#区域扫描真实栈与地址检查)。Box64 的连续 PUSH2/STP 不能直接代替两次独立的 guest 故障提交 |
+| 条件读取 | 紧邻 CMP/TEST 且 NZCV 来源已知时走直接条件分支；之后标志已死时比较不写延迟记录，见[延迟标志与原生标志融合](../subsystems/execution/x64-frontend.md#延迟标志与原生标志融合)。任意入口需要按延迟记录求值，静态分派树包含未执行的分支 |
 
 静态指令数与动态耗时不是同一指标；分析还须说明是否覆盖所有 ISA、产物和恢复点。
 
@@ -57,7 +57,7 @@ flowchart LR
 | 原版 Box64 | 0.168 µs |
 | shim x64（xta64） | 2.13 µs |
 
-shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64，经 Box64 的 `EmuX64Syscall` 发出 A64 系统调用，再调用 enter 回到 x64（见 [xta64 的执行循环](../x64/xta64.md#xta64-的执行循环)）。其中 x87/MMX 状态的导入导出约 20 ns（以去掉转换的构建对照测得），其余未逐项归因。
+shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64，经 Box64 的 `EmuX64Syscall` 发出 A64 系统调用，再调用 enter 回到 x64（见 [xta64 的执行循环](../subsystems/execution/x64-compat.md#xta64-执行循环与信号同步)）。其中 x87/MMX 状态的导入导出约 20 ns（以去掉转换的构建对照测得），其余未逐项归因。
 
 ## 库调用
 
@@ -65,7 +65,7 @@ shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64
 
 | 调用 | A64 原生 | 原版 Box64 | shim x64 | 说明 |
 |---|---:|---:|---:|---|
-| `strlen` | 4.7 ns | 12.8 ns | 41 ns | 只有整数参数的 wrapper，经[直接调用](../x64/execution-device.md#直接调用-a64-函数)进入 A64 库 |
+| `strlen` | 4.7 ns | 12.8 ns | 41 ns | 只有整数参数的 wrapper，经[直接调用](../subsystems/execution/x64-compat.md#直接调用缓存executionbridgecache)进入 A64 库 |
 | `sin` | 22.1 ns | 29.5 ns | 48.7 ns | 浮点参数与返回值直接在 V0 |
 | `snprintf` | 92.9 ns | 131 ns | 620 ns | 可变参数，由 Box64 的 wrapper 处理 |
 | `malloc` + `free` | 9.1 ns | 29.6 ns | 89 ns | |

@@ -2,14 +2,13 @@
 
 [文档目录](../README.md) · [术语](glossary.md) · [排查问题](troubleshooting.md)
 
-本页带你从源码构建调试 APK，在 Android 上准备一个 Linux 根目录，再从 Mac 运行程序。所有 shell 示例都在 **Mac 终端、仓库根目录** 执行；只有 `adb shell` 后面的命令在设备上执行。
+本页带你从源码构建调试 APK，通过 Docker CLI 或 `devtools runsc` 在 Android 上运行 Linux 容器（含图形桌面与音频）。除 `adb shell` 后的设备命令外，示例均在**宿主机（macOS / Linux / Windows）仓库根目录**执行。
 
 ```mermaid
 flowchart LR
-    Build["构建并安装 App"] --> Files["把 Linux 文件放到设备"]
-    Files --> Config["在 Mac 编写 config.json"]
-    Config --> Run["runsc 启动程序"]
-    Run --> Output["接收输出和退出码"]
+    Build["构建并安装 App"] --> Choice{"使用方式"}
+    Choice -->|推荐| Docker["devtools docker + docker CLI<br/>直接拉取镜像 / 启用显示与音频"]
+    Choice -->|底层 OCI| Runsc["准备设备 rootfs + config.json<br/>devtools runsc 运行"]
 ```
 
 ## 需要什么
@@ -17,8 +16,8 @@ flowchart LR
 | 项目 | 要求 |
 |---|---|
 | 设备 | arm64 Android 10.0（API 29）以上，宿主页大小为 4 KiB。支持的环境与已测试范围是两回事，见[验收结果](../results/acceptance.md) |
-| 开发机 | macOS、adb，以及[构建工具链](../development/building.md#环境) |
-| 程序输入 | 你准备的 Linux rootfs，即包含程序及其依赖的根目录；例如有 `/bin/sh` 的 arm64 根目录 |
+| 宿主机 | macOS、Linux 或 Windows（x86_64 / arm64），已安装 `adb`，构建源码另需[构建工具链](../development/building.md#环境) |
+| 程序输入 | Docker 镜像（经 `devtools docker`）或自行准备的 Linux rootfs 目录（经 `devtools runsc`） |
 
 先选择设备并检查页大小：
 
@@ -30,7 +29,7 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 
 最后一条需要返回 `4096`，当前不支持 16 KiB 页设备。页大小不是 APK 的 ELF 文件对齐要求，两者不要混淆。
 
-`DEVICE_SERIAL` 是本页示例的 shell 变量；每次 `devtools` 调用都显式传入 `--device`，不需要修改环境变量。设备选择规则见 [CLI 参数](../ipc/runsc-grpc.md#命令与路径)。
+`DEVICE_SERIAL` 是本页示例的 shell 变量；每次 `devtools` 调用都显式传入 `--device`，不需要修改环境变量。设备选择规则见 [DevTools CLI 概览](../subsystems/devtools/overview.md#runsc-命令参考)。
 
 ## 1. 构建与安装
 
@@ -52,7 +51,7 @@ App 的「后台运行」通知说明 Linux 容器与内置管理界面所需的
 
 Android 13 及以上在管理界面首次打开并在前台稳定停留 3 秒后介绍通知权限。点击「开启通知」再显示系统授权框；「暂时不用」或关闭说明后不再主动提示。拒绝通知权限不阻止启动前台服务，之后可从系统的应用通知设置开启。
 
-`devtools` 是 **宿主程序**，通过 adb 连接设备，不需要推送到 Android：`devtools runsc` 操作设备上的容器，`devtools docker` 让本机的 `docker` CLI 使用设备的 Docker Engine，见[容器引擎](../engine/overview.md#docker-api)。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
+`devtools` 是 **宿主程序**，通过 adb 连接设备，不需要推送到 Android：`devtools runsc` 操作设备上的容器，`devtools docker` 让本机的 `docker` CLI 使用设备的 Docker Engine，见[容器引擎](../subsystems/engine/overview.md#docker-api)。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建与-16-kb-对齐)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
 
 ### 直接下载宿主 CLI
 
@@ -64,18 +63,38 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 chmod +x devtools.new && ./devtools.new runsc --version
 ```
 
-`content read` 的退出码不能证明传输完整，非空也不排除中断。先写临时文件，核对长度或 SHA-256 后再替换本机的 `devtools`。Windows 保存为 `devtools.exe`，用 `cmd.exe /d /c "adb ... > devtools.exe"` 重定向：保留 `shell -T`，不把 stderr 合进文件。资产的组织方式见[宿主工具资产](../runtime/assets.md#宿主工具资产)。
+`content read` 的退出码不能证明传输完整，非空也不排除中断。先写临时文件，核对长度或 SHA-256 后再替换本机的 `devtools`。Windows 保存为 `devtools.exe`，用 `cmd.exe /d /c "adb ... > devtools.exe"` 重定向：保留 `shell -T`，不把 stderr 合进文件。资产的组织方式见[宿主工具资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产assetshostdevtools)。
 
-Provider 的两条路径做什么、怎么读，可以直接问设备上的 APK：
+Provider 的路由（`/host/devtools`、`/attach/<port>/<token>` 与 `/help`）用法可以直接向设备上的 APK 查询：
 
 ```sh
 adb -s "$DEVICE_SERIAL" shell -T content read \
   --uri content://com.github.rosetta.app.devtools/help
 ```
 
-## 2. 在设备上准备 rootfs
+## 使用 Docker CLI（含显示与音频）
 
-rootfs 是普通目录，不是 APK 运行资源，也不是 OCI 配置。以下示例假定 Mac 上的 `rootfs.tar` 解包后直接得到 `bin/`、`lib/` 等内容，而不是多包一层目录。
+大多数场景直接通过内置 Docker Engine 启动标准容器即可：
+
+```sh
+# 1. 启动 Docker API 隧道（保持前台或在后台运行，自动创建 rosetta context）
+"$devtools" --device "$DEVICE_SERIAL" docker &
+
+# 2. 运行标准 Linux 容器（支持 linux/arm64 与 linux/amd64）
+docker --context rosetta run --rm alpine uname -m
+
+# 3. 启用图形显示（Wayland / GPU / 硬解视频）与音频（PulseAudio / Oboe）
+docker --context rosetta run -d --name desktop \
+  --label dev.rosetta.display=true \
+  --label dev.rosetta.audio=true \
+  ubuntu:24.04 sleep infinity
+```
+
+开启 `dev.rosetta.display=true` 后可在 App 容器列表中点击「打开显示」进入全屏 `DisplayActivity`；开启 `dev.rosetta.audio=true` 后容器内 `PULSE_SERVER` 已自动就绪。细节见[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
+
+## 2. 使用底层 `devtools runsc`：准备 rootfs
+
+rootfs 是普通目录，不是 APK 运行资源，也不是 OCI 配置。以下示例假定宿主机上的 `rootfs.tar` 解包后直接得到 `bin/`、`lib/` 等内容，而不是多包一层目录。
 
 ```sh
 adb -s "$DEVICE_SERIAL" push rootfs.tar /data/local/tmp/rosetta-rootfs.tar
@@ -85,11 +104,11 @@ adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 
 `run-as` 使文件由调试 App 的身份写入。完整的设备端命令要放在同一个引号内，避免 `&&` 后面的部分换成其他身份执行。release 包不能使用 `run-as`，其文件由调用方 App 准备。
 
-框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见[文件权限](../storage/decorfs/ownership.md)。
+框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见[decorfs 所有权与权限](../subsystems/storage/overview.md#所有权权限扩展属性与-inode-生命周期)。
 
 ## 3. 写 OCI bundle
 
-**bundle** 是 Mac 上的配置目录；**rootfs** 是设备上的程序目录。先创建 `bundle/`，在其中保存以下 `config.json`：
+**bundle** 是宿主机上的配置目录；**rootfs** 是设备上的程序目录。先创建 `bundle/`，在其中保存以下 `config.json`：
 
 ```json
 {
@@ -110,7 +129,7 @@ adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 
 ```mermaid
 flowchart LR
-    Bundle["Mac：bundle/config.json"] --> Root["root.path：Android 上的目录"]
+    Bundle["宿主机：bundle/config.json"] --> Root["root.path：Android 上的目录"]
     Root --> Guest["guest 看到的 / 根目录"]
     Args["process.args：/bin/sh"] --> Guest
 ```
@@ -146,10 +165,10 @@ flowchart LR
 | `wait <ID>` | 等待 init 退出并输出包含 `id` 和 `exitStatus` 的 JSON；等待者取消不影响容器，CLI 成功返回 0 |
 | `ps [--format table\|json] <ID>` | 显示运行或暂停容器中的 guest 进程；默认表格，json 输出 PID 数组 |
 | `checkpoint --image-path <Android 目录> [--leave-running] <ID>` | 把运行中的容器保存成镜像；缺省时容器随后退出 |
-| `restore [--bundle <目录>] --image-path <Android 目录> <ID>` | 从镜像恢复并像 `run` 一样等待结束，见 [checkpoint 与 restore](../runtime/checkpoint.md) |
+| `restore [--bundle <目录>] --image-path <Android 目录> <ID>` | 从镜像恢复并像 `run` 一样等待结束，见 [checkpoint 与 restore](../subsystems/kernel/checkpoint.md) |
 | `delete <ID>` / `list` | 删除管理记录或枚举容器 |
 
-本项目的 CLI 提供上述子集；未实现的上游选项会明确报错，见[CLI 契约](../ipc/runsc-grpc.md#命令与路径)。
+本项目的 CLI 提供上述子集；未实现的上游选项会明确报错，见 [DevTools CLI 概览](../subsystems/devtools/overview.md#runsc-命令参考)。
 
 ## x86_64 程序
 
@@ -159,6 +178,6 @@ flowchart LR
 |---|---|
 | 被 Box64 包装的系统库 | 使用 APK 提供的 A64 运行库 |
 | 应用自带、未被包装的 x64 库 | 放进 rootfs；必要时在 `process.env` 设置 guest 路径形式的 `BOX64_LD_LIBRARY_PATH` |
-| 浮点选项 | 在 `process.env` 中设置；含义与限制见[x64 浮点](../shim/x64/floating-point.md) |
+| 浮点选项 | 在 `process.env` 中设置；含义与限制见 [x64 浮点](../subsystems/execution/x64-frontend.md#浮点运算与处理器状态) |
 
-不要把“支持 x64 入口”理解为所有 x64 软件都兼容。先看[指令范围](../shim/x64/overview.md)与[兼容边界](../x64/box64.md)，失败时按[排查流程](troubleshooting.md)收集信息。
+不要把“支持 x64 入口”理解为所有 x64 软件都兼容。先看 [x64 前端](../subsystems/execution/x64-frontend.md)与 [x86_64 兼容层](../subsystems/execution/x64-compat.md)，失败时按[排查流程](troubleshooting.md)收集信息。

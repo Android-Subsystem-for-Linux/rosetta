@@ -16,4 +16,4 @@ zig cc -target aarch64-linux-musl -static -O2 tests/bench/jitbench/jit.c -o test
 zig cc -target x86_64-linux-gnu.2.28 -O2 tests/bench/jitbench/jit.c -o tests/build/jitbench/jit-x64-glibc
 ```
 
-运行：`jit MODE ITERATIONS`，输出 `mode=… iterations=… ns_per_iter=… checksum=…`。A64 原生直接执行；原版 Box64 用同机的 A64 loader/glibc 执行 `box64 ./jit-x64-glibc`；shim 两路把两个 ELF 放进 rootfs，经 [hosted-tests](../../../shim/tools/hosted-tests/README.md) 运行 `/jit-a64` 与 `/rosetta /jit-x64-glibc`。四路使用同一 CPU 掩码（性能结论用两颗大核 `c0`）与 release peer。
+运行：`jit MODE ITERATIONS`，输出 `mode=… iterations=… ns_per_iter=… checksum=…`。A64 原生直接执行；原版 Box64 用同机的 A64 loader/glibc 执行 `box64 ./jit-x64-glibc`；shim 两路把两个 ELF 放进 rootfs，经 [hosted-tests](../../shim-device/hosted-tests/README.md) 运行 `/jit-a64` 与 `/rosetta /jit-x64-glibc`。四路使用同一 CPU 掩码（性能结论用两颗大核 `c0`）与 release peer。

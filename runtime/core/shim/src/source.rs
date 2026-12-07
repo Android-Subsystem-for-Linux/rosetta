@@ -34,7 +34,7 @@ pub struct Source {
 }
 
 /// 产物在编译期读取的 guest 数据：产物按这些字节生成常数，运行时与来源字节一样
-/// 维护一致性。只来自只有一条入口指令的产物，见 docs/shim/coherence.md。
+/// 维护一致性。只来自只有一条入口指令的产物，见 docs/subsystems/execution/cache-and-coherence.md。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reads {
     /// 按地址升序、互不重叠。

@@ -1,6 +1,6 @@
 # 上游 syscall 测试接入
 
-[文档目录](../README.md) · [内核装配](../runtime/kernel-capabilities.md) · [验收](validation.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [内核装配](../subsystems/kernel/capabilities.md) · [验收](validation.md) · [术语表](../guide/glossary.md)
 
 **原版 arm64 ELF、完整活动子项、按上游目标/分片时限执行、最多两个活跃测试 Kernel。缺少夹具必须补齐；真实宿主拒绝与未定位异常保留原始失败。**
 
@@ -55,7 +55,7 @@ flowchart TB
     Input["固定 release / ELF 指纹<br/>OCI 输入与子项清单"] --> Fixtures["先运行宿主夹具与隔离目标<br/>一次 Android instrumentation"]
     Fixtures --> SDK["真实 App UID / SELinux 域<br/>公开 AIDL；隔离目标每子项新 Kernel"]
     SDK --> Done["全部容器 / FD / helper 回收"]
-    Done --> CLI["其他目标经 devtools runsc / Provider / AIDL<br/>原产品执行链"]
+    Done --> CLI["其他目标经 devtools runsc / DevToolsProvider / DevToolsRole<br/>原产品执行链"]
     CLI --> Report["逐子项日志 / 退出码 / 覆盖集合<br/>目标汇总与同产物 baseline"]
 ```
 
@@ -71,27 +71,27 @@ UDS 树包含上游要求的 `stream/echo-group`，权限为 0660，组保持普
 
 ```mermaid
 flowchart TB
-    R["Mac 上游运行器<br/>固定 ELF / OCI / 子项清单"] --> A["一次 Android instrumentation"]
+    R["宿主机上游运行器<br/>固定 ELF / OCI / 子项清单"] --> A["一次 Android instrumentation"]
     A --> T["隔离测试运行器<br/>公开 AIDL / 最多两个活动 Kernel"]
     T --> S["Supervisor"]
     S --> K["每子项新容器、新 Kernel<br/>同上游 shard 的子项共用时限"]
     K --> O["原始 stdout / stderr / 退出码<br/>完整覆盖与冻结结果"]
-    R --> C["普通目标：Mac CLI 原执行链"]
-    V["独立 CLI 验证"] --> P["content / gRPC / AIDL<br/>冷暖启动、并发、stdio、取消与故障"]
+    R --> C["普通目标：宿主机 CLI 原执行链"]
+    V["独立 CLI 验证"] --> P["content / gRPC / DevToolsRole / AIDL<br/>冷暖启动、并发、stdio、取消与故障"]
 ```
 
 | 验证对象 | 入口与约束 |
 |---|---|
 | 上游声明隔离的目标 | `cgroup_test`、`proc_isolated_test`、`socket_inet_loopback_isolated_test`；按原声明每子项新 Kernel，Jobs2 |
 | 外部宿主夹具 | 原 PTY/UDS/FIFO 测试继续在 App 域运行，复用同一份通用 guest 执行逻辑 |
-| 其余上游目标 | 继续由 Mac CLI 执行；全部分片数来自固定 release 配置 |
-| Mac CLI | API26/API36 原产品集成测试；增加连续命令验证，单独报告启动成本 |
+| 其余上游目标 | 继续由宿主机 CLI 执行；全部分片数来自固定 release 配置 |
+| 宿主机 CLI | API 29 / API 36 原产品集成测试；增加连续命令验证，单独报告启动成本 |
 
-验收按[上游超时口径](#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。预算由 Mac 运行器解析上游后随测试输入传入，Android 不另设默认时限。每个分片获得许可时开始计时，同分片内顺序创建和运行隔离子项。
+验收按[上游超时口径](#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。预算由宿主机运行器解析上游后随测试输入传入，Android 不另设默认时限。每个分片获得许可时开始计时，同分片内顺序创建和运行隔离子项。
 
 ### 实现边界
 
-测试 APK 严格反序列化 `files/upstream-inputs/<target>.json`。它写到 `upstream-fixtures/<target>/result.json` 的空数组和可选字段在 Mac 汇总时保留原格式。夹具分片的单调时钟以纳秒记录，CLI 分片以秒记录，比较器按各自的单位核对实际预算。
+测试 APK 严格反序列化 `files/upstream-inputs/<target>.json`。它写到 `upstream-fixtures/<target>/result.json` 的空数组和可选字段在宿主机汇总时保留原格式。夹具分片的单调时钟以纳秒记录，CLI 分片以秒记录，比较器按各自的单位核对实际预算。
 
 补充诊断的冻结策略将缺失的上游标签、声明位置、大小和时限类别记为 `null`。独立探针只记录预算来源、秒数、分片数和隔离方式。
 
@@ -100,7 +100,7 @@ flowchart TB
 | App 的 Android 测试代码 | UpstreamTarget 管理分片许可、截止时间与覆盖；UpstreamGuest 统一执行和回收，宿主夹具与隔离运行器复用公开 AIDL、退出监听与输出管道 |
 | `tools/device` 的 upstream 命令 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
 
-运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 AIDL。容器与上游 runner 的 `--network=none` 一样设置 `dev.gvisor.flag.network=none`，初始网络命名空间只有 lo 与按目标预置的虚拟网卡，没有[网关的 eth0](../runtime/network.md)。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Worker 和构建机制保持原设计。
+运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 AIDL。容器与上游 runner 的 `--network=none` 一样设置 `dev.gvisor.flag.network=none`，初始网络命名空间只有 lo 与按目标预置的虚拟网卡，没有[网关的 eth0](../subsystems/kernel/network.md)。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Worker 和构建机制保持原设计。
 
 CLI 超时先发 SIGTERM，给现有清理路径一个有界收尾机会，再在确实不退出时 SIGKILL；结果仍记超时，收尾时间不能改为测试通过。SIGKILL 不能执行 CLI 的 finally，不能保证自动移除 adbd 中的 reverse；回收仅作用于本次拥有的映射，不使用 remove-all。
 
@@ -141,7 +141,7 @@ stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 
 | sigstop_test | 完整 5 项；第四项单独与整目标对照，观察 100 线程 × 10 次 fork 的进度、等待、进程/内存与信号状态；区分竞态、等待逻辑和吞吐 |
 | socket_bind_to_device_distribution_test | 原 16 项、每项原 10000 次工作量、单 Kernel，保持 TCP/UDP 分布与内容检查；该 ELF 无独立 `syscall_test` 声明，结果仅作补充诊断，不套用 600 秒作为上游验收要求 |
 
-UDS connect 由 Sentry 内 decorfs 直接连接固定宿主 socket，真实调用使用 App 身份；guest UID/GID 仍用于 VFS 授权，不作为宿主切换凭据。接入细节见[内核装配](../runtime/kernel-capabilities.md#宿主-uds-的身份)。Native helper 失败与 guest 失败分开记录，均不得当作通过。
+UDS connect 由 Sentry 内 decorfs 直接连接固定宿主 socket，真实调用使用 App 身份；guest UID/GID 仍用于 VFS 授权，不作为宿主切换凭据。接入细节见[内核装配](../subsystems/kernel/capabilities.md#宿主-uds-的身份)。Native helper 失败与 guest 失败分开记录，均不得当作通过。
 
 ## 定位与性能
 
@@ -163,6 +163,6 @@ flowchart TB
 | `tools/device/upstream*.go` | 解析上游策略、布置 rootfs、枚举子项、隔离与分片、时限与结果冻结、结果汇总与比较 |
 | `tests/upstream/Dockerfile` | `upstream-build` 构建测试件所用的 Linux 镜像 |
 | `app/src/androidTest/.../UpstreamHostFixtureTest.kt` | App 域里的外部夹具（PTY、UDS、connector、FIFO） |
-| [内核装配](../runtime/kernel-capabilities.md) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
+| [内核装配](../subsystems/kernel/capabilities.md) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
 
 48 TiB `MAP_FIXED` 不支持、实验 io_uring/nftables 关闭、TTY 不降级，这些目标保留真实失败。

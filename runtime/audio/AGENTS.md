@@ -8,7 +8,7 @@
 
 `AudioSession` 挂在 `AudioRole` 的子协程作用域上，全部操作运行在主线程之外：`AudioServer` 以 `#[uniffi::export(async_runtime = "tokio")]` 将 `open`、`nextActivity`（`tokio::sync::watch`）、`setFocus` 与 `shutdown` 统一导出为原生 Kotlin `suspend fun`（阻塞的 PulseAudio 启停与析构在 Tokio `spawn_blocking` 中执行），Kotlin 侧以单协程 Actor（`Channel` 汇聚 `nextActivity()` 与 `QueuedWork.handler` 投递的 `AudioManager` 焦点回调）串行维护焦点状态。
 
-`runtime/audio/native/assets/mnt/opt/audio/` 存放 guest 客户端的文本配置，由 `//app:rosetta_*` 打包进 APK 的 `assets/mnt/opt/audio/`。路径映射见 [运行资源](../../docs/runtime/assets.md)。
+`runtime/audio/native/assets/mnt/opt/audio/` 存放 guest 客户端的文本配置，由 `//app:rosetta_*` 打包进 APK 的 `assets/mnt/opt/audio/`。路径映射见 [运行资源](../../docs/subsystems/kernel/assets-and-rootfs.md)，架构设计见 [音频系统](../../docs/subsystems/media/audio.md)。
 
 Android 输出使用 `Cargo.lock` 固定的 `oboe-rs` 和随 `oboe-sys` 构建的 Oboe。实时回调只访问预分配的 PCM 和原子状态。设备操作及 PulseAudio 控制由回调之外的所有者负责。
 

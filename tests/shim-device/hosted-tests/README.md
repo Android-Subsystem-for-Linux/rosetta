@@ -3,10 +3,10 @@
 本工具把**Go Sentry/decorfs**与新的 Rust `Executor` 接起来，走现有 rootfs、VFS、普通文件、`execve`/ELF 装载和完整 gVisor task 路径。输入是调用者准备好的 rootfs 与命令；更换程序、参数和目录不修改框架，也不给 Rust 传 guest 代码或程序专用参数。
 
 ```bash
-./gradlew device --args='hosted -serial SERIAL -mask 80 -rootfs /absolute/path/to/a64-rootfs -- /bin/busybox true'
+bazel run --config=local //tools/device -- hosted -serial SERIAL -mask 80 -rootfs /absolute/path/to/a64-rootfs -- /bin/busybox true
 ```
 
-`-checkpoint 1500ms` 在 `Start` 后等待给定时长，把内核保存到设备目录 `checkpoint/`（容器随后以 0 退出），再用新的驱动进程从镜像恢复并等待 guest 结束。两阶段的输出分别保存为 `guest.stdout` 与 `restore-guest.stdout`，各阶段退出码见 `adb.log` 与 `restore-adb.log` 末尾的 `exit=`。guest 的文件偏移随内核保存，恢复后从原偏移写入新文件，所以 `restore-guest.stdout` 开头是与第一阶段输出等长的零字节空洞；同一机制经 APK 的入口见 [checkpoint 与 restore](../../../docs/runtime/checkpoint.md)。
+`-checkpoint 1500ms` 在 `Start` 后等待给定时长，把内核保存到设备目录 `checkpoint/`（容器随后以 0 退出），再用新的驱动进程从镜像恢复并等待 guest 结束。两阶段的输出分别保存为 `guest.stdout` 与 `restore-guest.stdout`，各阶段退出码见 `adb.log` 与 `restore-adb.log` 末尾的 `exit=`。guest 的文件偏移随内核保存，恢复后从原偏移写入新文件，所以 `restore-guest.stdout` 开头是与第一阶段输出等长的零字节空洞；同一机制经 APK 的入口见 [checkpoint 与 restore](../../../docs/subsystems/kernel/checkpoint.md)。
 
 需要设备可执行的 A64 Android Rust peer、Go/NDK 工具链，以及 rootfs 中真实存在的 A64 ELF。rootfs 的解释器和依赖库由调用者提供，工具不静默补装或替换。`-mask 80` 是设备 CPU 亲和性掩码，可省略。需要给定 guest 环境时，在 `--` 前重复传 `-env NAME=VALUE`；它只构造进程环境，不替换程序参数。`-remote-dir /data/local/tmp/rosetta-hosted.NAME` 保留 Sentry 数据，由调用者最终回收。独立 peer 使用进程内 Artifact 缓存。跨进程持久缓存走 [APK 验证](../../../docs/testing/overview.md#dbt-缓存)。默认 60 秒控制 child 取消及 guest 等待，完整程序需要更久时在 `--` 前传 `-timeout 10m` 等 Go 时长；诊断 Sentry 自身 CPU 时直接调用设备上的 `hosted-probe -cpuprofile PATH`（`go tool pprof` 读取，只覆盖 Go 进程）；同步的 Sentry Start/WaitDone/Stop 和外层 adb 没有单独的硬期限，因此不保证整次工具调用在 60 秒内返回。这是**诊断**配置，不是 gVisor baseline 的上游超时。本工具不安装 APK，也不是 APK 接入、完整 baseline 或性能验收的替代。
 

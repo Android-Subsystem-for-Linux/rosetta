@@ -1,6 +1,6 @@
 # 第三方依赖
 
-[文档目录](../README.md) · [构建](building.md) · [gVisor 分支](../gvisor/fork.md) · [moby、buildkit、platforms、sys 与 arcane 分支](../engine/fork.md)
+[文档目录](../README.md) · [构建](building.md) · [上游子模块分支](forks.md) · [术语表](../guide/glossary.md)
 
 **本仓库执行外部依赖单一来源铁律：同一类底层工具链或第三方原生库在整个依赖图中只允许存在一份来源，由 `//bazel/lint:no_duplicate_deps` 强制门禁。** 第三方依赖按性质分三层管理：
 
@@ -14,7 +14,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 
 `bazel test //bazel/lint:no_duplicate_deps` 静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.toml` 与 `Cargo.lock`，拒绝引入重复的工具链或外包构建层：
 
-- 禁止 `toolchains_llvm`、`rules_python`、`rules_foreign_cc`、`rules_pkg`、`meson`、`pkgconf`、`vcpkg`、`corrosion` 与 Zig；
+- 禁止 `toolchains_llvm`、`python.toolchain(`（Python 运行时统一复用 NDK / RBE 单一解释器）、`rules_foreign_cc`、`rules_pkg`、`meson`、`pkgconf`、`vcpkg`、`corrosion` 与 Zig；
 - 禁止 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一预编译 `protoc`）；
 - 禁止第二份 `vulkan-headers`、`esbuild` 或重复版本的 `bindgen`。
 
@@ -30,8 +30,10 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@expat` | `2.6.4` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
 | `@wayland` | `1.24.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
 | `@wayland_protocols` | `1.45` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
-| `@mesa` | `6e4a7708` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 固定；搭配 `bazel/overlays/mesa_guest_vulkan.patch` 与 `bazel/overlays/mesa_linux_vulkan.BUILD.frag` 交叉编译 Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`） |
+| `@mesa` | `6e4a7708` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 固定；搭配 `bazel/overlays/mesa_guest_vulkan.patch` 与 `bazel/overlays/mesa_linux_vulkan.BUILD.frag` 交叉编译 Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）与无 LLVM Mesa Zink 桌面 GL 4.6 后端 |
+| `@libdrm` | 见 `MODULE.bazel` | 提供标准 DRM/KMS 头文件与客体 `libdrm` 支持，服务 Mesa Vulkan/Zink 与 `guest/graphics` |
 | `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），打包为 `assets/mnt/opt/init/tini`（随 `assets/mnt/` 1:1 只读挂入 `/mnt/asl/opt/init/tini`，并在 `--init` 时由 Sentry 从源命名空间只读 bind 到 `/sbin/docker-init`） |
+| `@guest_busybox` / `@mozilla_cacerts` | 见 `MODULE.bazel` | 固定版本的 ARM64 静态 BusyBox（仅测试夹具使用，不进入正式 APK）与内置 Arcane 镜像使用的根证书包 |
 
 Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)。`Cargo.lock` 固定 Rust 包和 `oboe-sys` 的提交，`oboe-sys` 的 gitlink 固定 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。
 
@@ -52,13 +54,13 @@ Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/An
 
 | 子模块 | 上游 | 来源 | 基线 | 用途 | 补丁 |
 |---|---|---|---|---|---|
-| `gvisor` | gvisor/gvisor | fork | `go` 分支上 `release-20261109.0` 的合并点 | Sentry 用户态内核 | [gVisor 分支](../gvisor/fork.md#补丁系列) |
-| `moby` | moby/moby | fork | `docker-v29.10.0` | 进程内 dockerd 与 containerd | [moby 补丁](../engine/fork.md#moby-补丁系列) |
-| `buildkit` | moby/buildkit | fork | `v0.35.0` | `docker build` | [buildkit 补丁](../engine/fork.md#buildkit-补丁系列) |
-| `platforms` | containerd/platforms | fork | `v1.0.0-rc.5` | 镜像平台匹配 | [platforms 补丁](../engine/fork.md#platforms-补丁) |
-| `sys` | moby/sys | fork | `mount/v0.3.5` | mount 库（只替换 `moby/sys/mount`） | [sys 补丁](../engine/fork.md#sys-补丁) |
-| `arcane` | getarcaneapp/arcane | fork | `v3.1.1` | App 内置的容器管理界面 | [arcane 补丁](../engine/fork.md#arcane-补丁系列) |
-| `mobileglues` | MobileGL-Dev/MobileGlues | fork | `d789b40` (`2.0.1`) | 客体图形栈的桌面 GL 回退后端 | [渲染栈](../graphics/rendering.md) |
+| `gvisor` | gvisor/gvisor | fork | `go` 分支上 `release-20261109.0` 的合并点 | Sentry 用户态内核 | [gVisor 补丁](forks.md#gvisor-补丁系列) |
+| `moby` | moby/moby | fork | `docker-v29.10.0` | 进程内 dockerd 与 containerd | [moby 补丁](forks.md#3rdpartymoby7-个提交) |
+| `buildkit` | moby/buildkit | fork | `v0.35.0` | `docker build` | [buildkit 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
+| `platforms` | containerd/platforms | fork | `v1.0.0-rc.5` | 镜像平台匹配 | [platforms 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
+| `sys` | moby/sys | fork | `mount/v0.3.5` | mount 库（只替换 `moby/sys/mount`） | [sys 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
+| `arcane` | getarcaneapp/arcane | fork | `v3.1.1` | App 内置的容器管理界面 | [arcane 补丁](forks.md#3rdpartyarcane3-个提交) |
+| `mobileglues` | MobileGL-Dev/MobileGlues | fork | `d789b40` (`2.0.1`) | 客体图形栈的桌面 GL 回退后端 | [mobileglues 补丁](forks.md#3rdpartymobileglues5-个提交) · [渲染栈](../subsystems/media/rendering.md) |
 | `box64` | ptitSeb/box64 | 原版 | `v0.4.4` | `guest/xta64` 的兼容层源码与原版对照 | — |
 | `gfxstream` | google/gfxstream | 原版 | `ea1439df` | 客体 GLES 客户端与 Android 16 KB 对齐宿主 GLES/Vulkan 渲染库 | 仓外补丁 `bazel/overlays/gfxstream_android_native_window.patch`、`bazel/overlays/gfxstream_android_vulkan.patch`（不改只读子模块） |
 

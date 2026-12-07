@@ -1,6 +1,6 @@
 # 宿主文件系统的性能与成本
 
-[文档目录](../README.md) · [decorfs](../storage/decorfs/overview.md) · [原生实现](../storage/decorfs/implementation.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [decorfs](../subsystems/storage/overview.md) · [原生实现](../subsystems/storage/implementation.md) · [术语表](../guide/glossary.md)
 
 **`9c7e988c` 的真机包级测量中，创建普通文件、写入 15 字节并删除的中位数为 139.5 µs，同轮原生为 42.8 µs，约为原生的 3.3 倍。** 逐项操作和完整 BusyBox 程序的数据取自更早的独立 Hosted 产物，那时属性还存在 SQLite 中，只能作为该产物的成本参考。
 
@@ -29,7 +29,7 @@ flowchart LR
 |---|---|
 | 设备与 CPU | 真机 951bc1ce0622（Redmi 22101317C），`c0`，两颗 A78 |
 | 源码 | 提交基点 `3c79312`，所测工作树补丁 SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`；属性存储为 SQLite，早于当前的桶表实现 |
-| 构建与入口 | release 独立执行器与 Go Sentry/decorfs，经 [Hosted 普通程序入口](../../shim/tools/hosted-tests/README.md)；不是 APK 性能 |
+| 构建与入口 | release 独立执行器与 Go Sentry/decorfs，经 [Hosted 普通程序入口](../../tests/shim-device/hosted-tests/README.md)；不是 APK 性能 |
 | 方法 | 同一静态 A64/musl 程序，500 个 4 KiB 文件；原生和 guest 均从 rootfs 根使用相同相对参数 `./fsbench work 500`；每项先预热一轮、再取五轮中位数，三个独立进程交替运行后取中位数；Hosted 每次使用新的 dataDir |
 
 | 操作 | 原生 | Hosted（decorfs） | 倍数 |
@@ -72,4 +72,4 @@ RSS 是常驻物理内存；这些字段不是所有相关进程的 PSS 总和�
 | 宿主内核细分 | 受设备权限限制，不能把 lookup、statx、flock、调度分别归因 |
 | 多进程共享与大工作集 | 正确性有独立用例；并发写入下的重读、超过缓存容量的扫描和锁等待没有完整性能矩阵 |
 | 全进程资源 | 没有同轮所有进程 PSS 与内核内存的完整归因 |
-| 掉电与外部并发追加 | 不在性能数字中隐含更强保证，具体边界见 [decorfs](../storage/decorfs/overview.md#需要知道的限制) |
+| 掉电与外部并发追加 | 不在性能数字中隐含更强保证，具体边界见 [decorfs](../subsystems/storage/overview.md#需要知道的限制) |

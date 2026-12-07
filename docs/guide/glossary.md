@@ -18,32 +18,46 @@ flowchart LR
 |---|---|---|
 | Rosetta / ASL | 同一系统的宿主与客体两面：面向 App 用户、宿主机 CLI 与 Docker/OCI 宿主页签称 Rosetta；guest 容器内所有可见路径、环境变量、协议与设备名只呈现缩写 `asl`（Android Subsystem for Linux） | [设计原则](../architecture/overview.md#设计原则) |
 | guest / host | guest 是容器里的 Linux 程序及其视图；host 是实际承载它的 Android 系统 | [运行](running.md) |
-| rootfs | 程序看到的根目录内容，例如 `/bin`、`lib`、`etc`；实际输入是设备上的目录 | [rootfs](../runtime/rootfs.md) |
+| rootfs | 程序看到的根目录内容，例如 `/bin`、`lib`、`etc`；实际输入是设备上的目录或容器引擎的镜像层 | [运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | OCI bundle | 启动配置目录，核心文件是 `config.json`，描述命令、根目录和挂载 | [配置示例](running.md#3-写-oci-bundle) |
-| ELF | Linux 可执行文件和共享库的常用格式 | [x64 装载](../x64/box64.md) |
-| ISA / A64 / x64 | ISA 是指令集；本文 A64 指 AArch64/arm64，x64 指 x86_64 | [shim](../shim/overview.md) |
+| ELF | Linux 可执行文件和共享库的常用格式 | [x86_64 兼容层](../subsystems/execution/x64-compat.md) |
+| ISA / A64 / x64 | ISA 是指令集；本文 A64 指 AArch64/arm64，x64 指 x86_64 | [执行引擎概览](../subsystems/execution/overview.md) |
 | syscall | 系统调用，例如打开文件、创建线程；由 Sentry 提供 Linux 语义 | [总体架构](../architecture/overview.md) |
-| stdio | 标准输入 stdin、标准输出 stdout、错误输出 stderr | [命令与字节流](../ipc/runsc-stream.md) |
-| TTY / PTY | 终端 / 伪终端，用于终端属性、窗口大小和前台进程组等行为 | [内核装配](../runtime/kernel-capabilities.md#真实-pty-fd) |
-| NAT 网关 / 发布端口 | 容器 eth0 经 Sentry 内的网关以 App 的 socket 出网 / 把 Android 上的监听端口转给 guest 服务 | [容器网络](../runtime/network.md) |
+| stdio | 标准输入 stdin、标准输出 stdout、错误输出 stderr | [DevTools 协议](../subsystems/devtools/protocol.md) |
+| TTY / PTY | 终端 / 伪终端，用于终端属性、窗口大小和前台进程组等行为 | [内核装配](../subsystems/kernel/capabilities.md#真实-pty-fd) |
+| NAT 网关 / 发布端口 | 容器 eth0 经 Sentry 内的网关以 App 的 socket 出网 / 把 Android 上的监听端口转给 guest 服务 | [容器网络](../subsystems/kernel/network.md) |
+| Fat APE | Actually Portable Executable：由 Cosmopolitan Libc 编译的双架构跨平台单文件可执行格式，`devtools` 宿主 CLI 使用它同时支持 macOS/Linux/Windows | [DevTools CLI 概览](../subsystems/devtools/overview.md) |
 
 ## 进程与通信
 
 | 术语 | 含义 |
 |---|---|
-| Sentry | gVisor 的用户态内核；每个容器有自己的 Sentry |
+| Sentry | gVisor 的用户态内核；每个容器（或共享网络栈的多容器沙箱）有自己的 Sentry |
 | executor / Worker | executor 是执行 guest 指令的角色；Worker 是承载某个固定角色的 Android Service 进程 |
 | Supervisor | 唯一 FGS，管理 Worker 进程树：创建、停止、级联回收与常驻角色；不认识容器 |
-| 常驻角色 | Factory 声明了 `persistentArguments` 的角色，Supervisor 保持它的一个以 RoleKey 命名的顶层实例，死亡后退避重启；当前是 engine |
-| IWorkerHost | Supervisor 交给每个 Worker 的对象；Worker 凭它创建和停止自己的子进程、报告退出码、取得 APK 资源 FD |
+| 常驻角色 | Factory 声明了 `persistentArguments` 的角色，Supervisor 保持它的一个以 RoleKey 命名的顶层实例，死亡后退避重启；当前是 `engine` 与可选的 `audio` |
+| `IWorkerHost` | Supervisor 交给每个 Worker 的对象；Worker 凭它创建和停止自己的子进程、报告退出码、取得 APK 资源 FD |
+| `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
-| Binder / AIDL | Android 的进程间通信机制 / 描述 Binder 接口的方法定义语言 |
-| gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；这里用于 Mac 与设备接入及部分引导数据 |
+| Binder / AIDL / `AsyncReply<T>` | Android IPC 机制 / 接口定义语言 / 阻塞类 AIDL 经 `oneway` 实现零阻塞协程交接与双向取消的通用原语 |
+| `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（shim 同步，audio 与 display 走 Tokio 异步） |
+| gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/` |
 | D-Bus | 执行端控制连接采用的消息协议；这里是两个进程间的直接连接，不依赖系统总线服务 |
-| FD / PFD | 文件描述符是当前进程的整数句柄；ParcelFileDescriptor 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
+| FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | systrap / stub | systrap 是 gVisor 的执行平台；stub 是它承载用户态执行的地址空间。本项目由 executor 承担该角色 |
 | Context / Frame | Context 是 systrap 交接的线程现场；Frame 是 shim 保存和恢复 guest 寄存器等状态的结构 |
 | 认养 | 管理服务恢复后，核对身份并重新连接仍存活的原 Worker，不重新创建角色 |
+
+## 图形、显示与音频
+
+| 术语 | 含义 |
+|---|---|
+| `ASurfaceControl` / Tier 1 & Tier 2 | Android NDK 硬件图层 API：Tier 1 将最多 8 个客体 AHB 直接交给 HWC `DEVICE` 扫描输出免 GPU 合成；超层或指定覆盖时降级到 Tier 2 单 Pass GLES 合成（`NativeEglPresenter`） |
+| `Kumquat` / `gfxstream` | 宿主多线程 GPU 服务端协议与无头 GLES/Vulkan 渲染引擎，经 `/dev/dri/renderD128` 承接客体图形命令并导出 `AHardwareBuffer` |
+| `DMA-BUF` / `drm_syncobj` | Linux 内核跨进程零拷贝图形/视频缓冲句柄与显式时间线同步原语，贯穿客体渲染、视频硬解与 Wayland 呈现 |
+| `Zink` / `MobileGlues` | 客体桌面 OpenGL 双路径：满足条件的高端 Vulkan 设备运行 Mesa Zink（GL 4.6 over Vulkan），Vulkan 1.1 或无 Vulkan 设备自动回落 MobileGlues（GL 4.0 over GLES 3.2） |
+| `V4L2 M2M` / `VA-API` | Linux 硬件视频解码设备节点（`/dev/video0`）与用户态加速接口（`asl_drv_video.so`），经 Android `MediaCodec` + `AImageReader` 零拷贝输出 `NV12`/`P010` |
+| `AAudio Fast Track` / 自适应水线 | Oboe 在 Android AudioFlinger 打开的低延迟浮点直通音轨（`AUDIO_OUTPUT_FLAG_FAST`），配合无锁 SPSC 环缓冲与动态水线避免欠载 |
 
 ## 文件与内存
 
@@ -55,7 +69,7 @@ flowchart LR
 | DAC | 按所有者和权限位决定访问是否允许的机制 |
 | l2s | link2symlink：内部用软链接组织名字，对 guest 呈现硬链接语义 |
 | SH / EX、flock | 共享锁 / 排他锁，以及使用 FD 的文件锁调用；多个读者可共享，写者排他 |
-| 桶 / 名称屏障 / 租约序号 | decorfs 按真实 dev/ino 把 inode 分到 256 个桶，每个桶目录的 `flock` 协调该桶的写者；名称屏障是协调恢复与目录改名的全局锁；租约序号让读者不取锁就能发现写者，见[并发协调](../storage/decorfs/concurrency.md) |
+| 桶 / 名称屏障 / 租约序号 | decorfs 按真实 dev/ino 把 inode 分到 256 个桶，每个桶目录的 `flock` 协调该桶的写者；名称屏障是协调恢复与目录改名的全局锁；租约序号让读者不取锁就能发现写者，见[并发协调](../subsystems/storage/internals.md#并发协调) |
 | memfd / tmpfs | 内核管理的匿名内存文件 / 内存文件系统；它们不是普通磁盘文件的副本目录 |
 | COW | 写时复制：共享页面只在需要独立写入时复制 |
 | WAL | SQLite 先写日志再合并数据库的工作方式；`supervisor.db` 使用它 |

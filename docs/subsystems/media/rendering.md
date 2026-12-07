@@ -1,0 +1,72 @@
+# 渲染栈（Vulkan / 桌面 OpenGL / EGL / GBM / Box64）
+
+[文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [Wayland 与桌面](wayland.md) · [硬件视频解码](video.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
+
+**客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux 动态库 SONAME 暴露完整的硬件加速渲染栈：硬件 Vulkan 1.1–1.4（Mesa gfxstream ICD）、基于宿主能力动态选择的桌面 OpenGL 双后端（Mesa 26.3 Zink GL 4.6 主路径 + MobileGlues GL 4.0 回退路径）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5 与 GBM，并为 Box64 x86_64 客体提供独立的符号与库路径隔离。** 宿主分层呈现与同步契约见 [图形与媒体架构](architecture.md)。
+
+## 客体图形 API 与库映射
+
+客体目录 `/mnt/asl/opt/graphics/lib/` 仅通过隐藏 `.metadata` 物化标准 SONAME 符号链接，内部私有实现库隔离在 `lib/private/` 下，并由 `$ORIGIN` `DT_RPATH` 自发现：
+
+| API | 标准 SONAME | 实际实现 | 核心能力与说明 |
+| --- | --- | --- | --- |
+| Vulkan 1.1–1.4 | `libasl-vulkan.so`（ICD） | `@mesa` gfxstream Vulkan ICD + Wayland / X11 DRI3 WSI | 由 `asl_icd.aarch64.json` 声明 `api_version = "1.4.0"`，仅在宿主探测到真实硬件 Vulkan ≥ 1.1 时启用 |
+| 桌面 OpenGL（主路径） | `libGL.so.1` / `libGLX.so.0` / `libOpenGL.so.0` | 无 LLVM 编译的 Mesa 26.3 Zink（`libgallium_dri.so` + `libEGL_mesa.so` + `libGLX_mesa.so`） | 宿主通过 Zink 能力探测（`HOST_CAP_ZINK`）时启用，提供 OpenGL 4.6 Core/Compat、Wayland EGL 与 X11/XCB DRI3 GLX |
+| 桌面 OpenGL（回退路径） | `libGL.so{,.1}` / `libOpenGL.so{,.0}` | `3rdparty/mobileglues`（`rosetta` fork，`libmobileglues.so`） | 宿主无 Vulkan 或不满足 Zink 必需特性（如 Vulkan 1.1 设备）时自动启用，提供 OpenGL 4.0（经 `mg_egl_dispatch()` 路由） |
+| EGL 1.5 | `libEGL.so{,.1}` | `guest/graphics/egl`（`libasl-egl.so`） | `wayland` / `gbm` / `device` / `surfaceless` 平台、4-slot 交换链、`EGL_EXT_image_dma_buf_import{,_modifiers}`、原生 `glmark2` 配置兼容 |
+| GBM | `libgbm.so{,.1}` | `guest/graphics/gbm`（`libasl-gbm.so`） | 4-slot `gbm_surface`、9 种 AHB 探测格式、`EGL_PLATFORM_GBM_KHR` 零拷贝 DMA-BUF 导出 |
+| OpenGL ES 3.x / 2.0 / 1.1 | `libGLESv2.so{,.2}`、`libGLESv1_CM.so{,.1}` | `guest/graphics/gles`（`libasl-gles.so`）+ `3rdparty/gfxstream` 客体库 | 直通硬件 GLES 3.2，支持 `GL_OES_EGL_image` / `GL_EXT_unpack_subimage` |
+
+## 硬件 Vulkan 与 WSI
+
+宿主 `probe::probe_hardware_vulkan()`（`runtime/display/native/src/probe/vulkan.rs`）在 `DisplayRole` 启动时加载系统 `libvulkan.so`，按以下规则筛选硬件物理设备（拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动名称）：
+
+1. 设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`，API 版本 ≥ **1.1**，存在 `VK_QUEUE_GRAPHICS_BIT` 队列；
+2. 设备支持全部 5 项 Android AHB 零拷贝扩展：`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`；
+3. 探测通过后以 `ANDROID_EMU_VK_GPU_SELECT` 固定该物理设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB`，并在 Kumquat 暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。
+
+客体 `libasl-vulkan.so` 通过仓外补丁 [mesa_guest_vulkan.patch](../../../bazel/overlays/mesa_guest_vulkan.patch) 落地四项关键契约：
+
+- **硬件能力硬校验**：强制核对 `CAPSET_GFXSTREAM_VULKAN`，无硬件 Vulkan 时直接返回不可用；
+- **全链路显式同步零拷贝 WSI**：Wayland WSI 启用 `WSI_WL_BUFFER_NATIVE`（`zwp_linux_dmabuf_v1`）与 `wp_linux_drm_syncobj_v1` + `vk_drm_syncobj`（无 `wait_before_present` CPU 停顿）；同时编译开启 X11/XCB DRI3 WSI（`VK_KHR_xcb_surface` / `VK_KHR_xlib_surface`），支持 `Xwayland` 下的 Vulkan 应用；
+- **非一致内存缓存一致性**：`vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges` 对导出 DMA-BUF FD 调用 `DMA_BUF_IOCTL_SYNC`，保证 `HOST_VISIBLE | HOST_CACHED` 读写一致；
+- **最小容器自足回退**：`libasl-vulkan.so` 声明标准 `DT_NEEDED: libwayland-client.so.0` 与 `libxcb*.so`，同时在 `lib/private/` 随包提供 Debian ARM64 回退库——Wayland/X11 容器自动经 glibc SONAME 去重共享系统库，无 Wayland 库的最小 Vulkan Compute 容器自动回落到随包库。
+
+宿主仓外补丁 [gfxstream_android_vulkan.patch](../../../bazel/overlays/gfxstream_android_vulkan.patch) 负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、GL+VK 共存内存 flush 保护，以及在 Vulkan 1.1 设备（缺少 `vkQueueSubmit2`）上将 `VkSubmitInfo2` 自动降级到 `vkQueueSubmit`。
+
+## 桌面 OpenGL 双路径（Zink 与 MobileGlues）
+
+桌面 OpenGL 同时覆盖高端 Vulkan 1.2/1.3+ 设备与中低端 Vulkan 1.1 / 无 Vulkan 设备，按宿主实时能力探测自动路由，不允许软件光栅回退：
+
+| 条件 | 探测项（`pixel::validate_zink_capable`） | 选中路径 |
+| --- | --- | --- |
+| **满足全部 Zink 必需能力**（`HOST_CAP_ZINK` 置位） | Vulkan ≥ 1.1；`VK_EXT/KHR_robustness2(nullDescriptor)`；`VK_KHR_timeline_semaphore(timelineSemaphore)`（或 Vulkan ≥ 1.2）；`VK_EXT_scalar_block_layout(scalarBlockLayout)`（或 Vulkan ≥ 1.2）；`VK_KHR_create_renderpass2`（或 Vulkan ≥ 1.2）；`VK_EXT_transform_feedback`；`VkPhysicalDeviceFeatures.logicOp` | **Mesa 26.3 Zink**（无 LLVM 编译，通过 Vulkan 驱动提供 OpenGL 4.6、Wayland EGL 与 X11/XCB DRI3 GLX） |
+| **任一项缺失或无硬件 Vulkan**（例如 Adreno 619 Vulkan `1.1.128` 缺 `robustness2` / `timeline_semaphore` / `transform_feedback` / `logicOp`） | — | **MobileGlues `rosetta` fork**（将桌面 OpenGL 4.0 翻译到客体硬件 GLES 3.2，经 `libasl-egl.so` `eglBindAPI(EGL_OPENGL_API)` 路由至 `mg_egl_dispatch()`） |
+
+`libmobileglues.so` 以 `-DMG_NO_PUBLIC_EGL` 编译，避免与 `libasl-egl.so` 发生 `egl*` 符号冲突；配置目录默认指向 `/mnt/asl/opt/graphics/share/mobileglues`。
+
+## EGL / GBM / GLES 关键设计
+
+- **4-slot 硬件交换链**：`libasl-egl.so`（Wayland WSI）与 `libasl-gbm.so`（`gbm_surface`）均采用 4 槽交换链，配合 `wp_linux_drm_syncobj_v1` 硬件 release fence，消除 120 Hz 屏幕下 3 槽循环偶发阻塞；
+- **`$ORIGIN` 自发现与标准配置评分**：`libasl-egl.so` 通过 `dladdr` + `$ORIGIN` 相对路径定位私有依赖，不硬编码绝对路径；`eglChooseConfig` 在筛选离屏/窗口配置时按 EGL 1.5 规范排序并兼容 Adreno 默认 `depth=24, stencil=8` 配置，使未修改的原版 `glmark2` / `glmark2-es2-wayland` 零额外参数开箱运行；
+- **全格式 DMA-BUF 协商**：`eglQueryDmaBufFormatsEXT` / `eglQueryDmaBufModifiersEXT` 暴露 9 种 AHB 支持格式（含 `NV12` 与 `P010`），供 `labwc`、`mpv` 与 `Xwayland` glamor 零拷贝导入 3D 与硬件视频解码纹理。
+
+## Box64 x86_64 图形栈隔离
+
+运行 x86_64 容器（`guest/xta64/` + `3rdparty/box64`）时，ARM64 宿主侧图形运行库与 x86_64 客体进程严格隔离：
+
+- x86_64 图形包装库与配置独立安放于 `/mnt/asl/opt/graphics/lib/xta64/`，通过 `BOX64_LD_LIBRARY_PATH` 与 `xta64` 启动环境注入，不污染 ARM64 `LD_LIBRARY_PATH`；
+- Box64 原生库封装层直接将 x86_64 应用的 `libEGL`/`libGLESv2`/`libGL`/`libvulkan`/`libwayland-client` 调用桥接到 `/mnt/asl/opt/graphics/lib/` 下的 ARM64 硬件运行库，既复用全部硬件 GLES / MobileGlues / Zink / Vulkan 零拷贝路径，又避免 x86_64 应用误载入容器内软件 Mesa (`llvmpipe`/`lavapipe`)。
+
+## 构建与产物审计
+
+全部客体图形组件（`guest/graphics/`、`3rdparty/gfxstream` 客体库、无 LLVM `@mesa` Vulkan ICD 与 Zink、`3rdparty/mobileglues`、`asl_drv_video.so`）与宿主显示库（`runtime/display/native`）由仓库根单一 Bazel 构建统一产出并受门禁审计：
+
+```sh
+bazel build //guest/graphics:assets_tree                                             # 客体图形与视频驱动包
+bazel build //runtime/display/native:libgfxstream_backend_so //runtime/display/native:rosetta_display_so
+bazel test //guest/graphics/... //runtime/display/...                                # 单测、Clippy、符号与 16 KB 对齐审计
+```
+
+- **客体包校核（`guest/graphics/pack_bundle.py`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制断言 AArch64 ELF64、GLIBC 符号上限（≤ `2.38`）、无 `DF_STATIC_TLS`（所有客体库以 `-ftls-model=local-dynamic` 编译，确保 `dlopen` 与 Box64 动态装载安全）、`DT_RPATH`（禁用 `DT_RUNPATH`）与各库符号隔离（`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`）；
+- **宿主库审计（`elf_audit_test`）**：强制校验 `libgfxstream_backend.so` 与 `librosetta_display.so` 全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 29 stub 或同包声明库内。

@@ -10,7 +10,7 @@ flowchart TB
     App --> DevTools["devtools/android · :devtools Provider + DevToolsRole Worker"]
     App --> Startup["framework/startup · 并发启动 DAG 框架<br/>annotations / core / hilt / ksp"]
     App -.可选.-> Audio["runtime/audio/{android,native}<br/>常驻 AudioRole / PulseAudio 17.0 / Oboe"]
-    App -.可选.-> Display["runtime/display/{android,native} + guest/graphics<br/>按容器 DisplayRole / 原生 Wayland Server / 16KB gfxstream / VSYNC"]
+    App -.可选.-> Display["runtime/display/{android,native} + guest/graphics<br/>按容器 DisplayRole / 原生 Wayland / Kumquat / 硬解视频 / ASurfaceControl"]
     DevTools --> Core
     subgraph Core["runtime/core/{android,sentry,shim}"]
         K["runtime/core/android（Kotlin/AIDL）<br/>EngineRole / SentryRole / ExecutorRole"]
@@ -49,11 +49,12 @@ flowchart TB
 | 目录 | 语言 | 职责 |
 |---|---|---|
 | `contracts/` | Protobuf、Rust | 跨语言单一契约：`contracts/proto/`（Go / JVM / TS / Rust 同源生成）与 `contracts/shim-abi/`（`/dev/shim` 执行接口） |
-| `runtime/core/{android,sentry,shim}/` | Kotlin/AIDL、Go、Rust | 核心执行域：`sentry`（gVisor 内核接入、decorfs、Resources、hosted 接缝与[容器引擎](../engine/overview.md)，产出 `libgojni.so`）、`shim`（executor 内 DBT 执行端与持久缓存，产出 `libshim.so`，见 [shim 概览](../shim/overview.md)）与 `android`（`EngineRole`、`SentryRole`、`ExecutorRole` 及 gobind/UniFFI 绑定） |
-| `runtime/audio/{android,native}/` | Kotlin、Rust + C | 可选的宿主全局音频域：`native` 编译嵌入式 PulseAudio 17.0（4 个 `.so`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `librosetta_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻顶层 `AudioRole`（`RoleKey("audio")`） |
-| `runtime/display/{android,native}/` | Kotlin、Rust + C++ | 可选的宿主显示域：`native` 承载纯 Rust 标准 Wayland Server、Kumquat GPU 服务、`AChoreographer` VSYNC 合成与 16 KB 对齐的 `libgfxstream_backend.so` / `librosetta_display.so`；`android` 只依赖 `//framework/worker/runtime`，注册命名子角色 `DisplayRole`（`RoleKey("display")`） |
-| `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体标准图形与硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so` 与 Box64 x64 隔离包装），见 [渲染栈](../graphics/rendering.md) 与 [硬件视频解码](../graphics/video.md) |
-| `guest/xta64/` | Rust + Box64 C | x64 兼容层，Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑并经 `//tools/xta64-elf-patch` 产出 `boot`，见 [xta64](../x64/xta64.md) |
+| `runtime/core/{android,sentry,shim}/` | Kotlin/AIDL、Go、Rust | 核心执行域：`sentry`（gVisor 内核接入、decorfs、Resources、hosted 接缝与[容器引擎](../subsystems/engine/overview.md)，产出 `libgojni.so`）、`shim`（executor 内 DBT 执行端与持久缓存，产出 `libshim.so`，见[执行引擎概览](../subsystems/execution/overview.md)）与 `android`（`EngineRole`、`SentryRole`、`ExecutorRole` 及 gobind/UniFFI 绑定） |
+| `runtime/audio/{android,native}/` | Kotlin、Rust + C | 可选的宿主全局音频域：`native` 编译嵌入式 PulseAudio 17.0（4 个 `.so`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `librosetta_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻顶层 `AudioRole`（`RoleKey("audio")`），见[音频子系统](../subsystems/media/audio.md) |
+| `runtime/display/{android,native}/` | Kotlin、Rust + C++ | 可选的宿主显示与媒体域：`native` 承载纯 Rust 标准 Wayland Server、多线程 Kumquat GPU 服务、`VideoServer` 硬件视频解码、`ASurfaceControl`（Tier 1）/ `NativeEglPresenter`（Tier 2）分层呈现与 16 KB 对齐的 `libgfxstream_backend.so` / `librosetta_display.so`；`android` 只依赖 `//framework/worker/runtime`，注册命名子角色 `DisplayRole`（`RoleKey("display")`）与 `VideoDecoderHost`，见[图形与媒体架构](../subsystems/media/architecture.md) |
+| `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体标准图形与硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so` 与 Box64 x64 隔离包装），见[渲染栈](../subsystems/media/rendering.md)与[硬件视频解码](../subsystems/media/video.md) |
+| `guest/xta64/` | Rust + Box64 C | x64 兼容层，Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑并经 `//tools/xta64-elf-patch` 产出 `boot`，见 [x86_64 兼容层](../subsystems/execution/x64-compat.md) |
+| `guest/{glibc,init}/` | Bazel 打包 | 客体只读运行载荷：固定 Debian ARM64 glibc/libgcc（`@guest_glibc`）与静态 `tini`（`--init`） |
 | `guest/arcane/` | Go + Node | 静态构建内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `devtools/{cli,android}/` | TypeScript + C++20、Kotlin | 开发者工具域：`cli` 构建跨平台双架构（`x86_64` + `aarch64`）Fat APE 宿主命令行（QuickJS-NG + nghttp2，提供 `devtools runsc` 与 `devtools docker`）；`android` 提供运行在极薄 `:devtools` 进程的 `DevToolsProvider` 与按需顶层 `DevToolsRole`（`RoleKey("devtools")`）承载 `RunscSession` |
 | `bazel/`、`tools/`、`tests/` | Starlark、Kotlin、Go、Rust | 通用构建规则与工具链（`bazel/`）、纯 Kotlin KSP2/Hilt/Lint/APK 打包与根目录 Gradle IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与基准/集成测试，不进入产品 |
@@ -70,21 +71,21 @@ flowchart TB
 | 子系统角色层（`runtime/{core,audio,display}/android`、`devtools/android`） | `EngineRole`、`SentryRole`、`ExecutorRole`、`AudioRole`、`DisplayRole`、`DevToolsRole` 及对应辅助类与专属 AIDL/Parcel；Factory、Arguments 与 Binder 放在同名类内 |
 | 记录层（`framework/worker/runtime`） | Supervisor 的 `WorkerStore`/`WorkerDao` 保存公共出生快照与 Worker 父子关系；框架不强制 Role 依赖 `SupervisorDatabase` |
 
-角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色与 Factory](../workers/roles.md)与 [Worker 进程树](../workers/management.md#进程树)。
+角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色与 Factory](../subsystems/workers/roles.md)与 [Worker 进程树](../subsystems/workers/management.md#进程树)。
 
 ## Go 的主要位置（`runtime/core/sentry/`）
 
 | 路径 | 内容 |
 |---|---|
-| `runtime/core/sentry/bind` | 只服务 gobind 绑定的导出，见 [Kotlin ↔ Go](../ipc/native-bindings.md) |
+| `runtime/core/sentry/bind` | 只服务 gobind 绑定的导出，见[原生绑定边界](../subsystems/ipc/native-bindings.md) |
 | `runtime/core/sentry/pkg/roles/sentry` | sentry 角色 |
-| `runtime/core/sentry/pkg/engine` | 容器引擎：进程内的 dockerd、differ、task 运行时与 bridge 网络，见[容器引擎](../engine/overview.md) |
+| `runtime/core/sentry/pkg/engine` | 容器引擎：进程内的 dockerd、differ、task 运行时与 bridge 网络，见[容器引擎](../subsystems/engine/overview.md) |
 | `runtime/core/sentry/pkg/logcat` | Go 侧写 Android 日志缓冲的唯一包装：Sentry 的 gVisor 日志与 engine 的 dockerd 日志 |
-| `runtime/core/sentry/pkg/sentry/fsimpl/decorfs` | [decorfs](../storage/decorfs/overview.md) |
-| `runtime/core/sentry/pkg/sentry/gateway` | 容器 eth0 的 NAT 网关、DNS 与发布端口，见[容器网络](../runtime/network.md) |
+| `runtime/core/sentry/pkg/sentry/fsimpl/decorfs` | [decorfs](../subsystems/storage/overview.md) |
+| `runtime/core/sentry/pkg/sentry/gateway` | 容器 eth0 的 NAT 网关、DNS 与发布端口，见[容器网络](../subsystems/kernel/network.md) |
 | `runtime/core/sentry/pkg/hosted/{goasync,host,proxy,control}` | 双向异步协程模板接口、宿主与地址空间代理，不识别 Worker 组件槽 |
-| `runtime/core/sentry/pkg/hosted/files` | 映射 FD 关联，执行端对应 `runtime::files`，见[映射文件](../ipc/mapping-files.md) |
-| `runtime/core/sentry/assets` | Resources/ResourceManager；Sentry 选择挂载点，decorfs 提供通用只读目录挂载，见[运行资源](../runtime/assets.md) |
+| `runtime/core/sentry/pkg/hosted/files` | 映射 FD 关联，执行端对应 `runtime::files`，见[映射文件](../subsystems/ipc/mapping-files.md) |
+| `runtime/core/sentry/assets` | Resources/ResourceManager；Sentry 选择挂载点，decorfs 提供通用只读目录挂载，见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 
 ## KSP 的职责
 
@@ -96,4 +97,4 @@ flowchart LR
     Processor --> Manifest["非导出 Service<br/>:worker0…511"]
 ```
 
-注解只有 `count` 和 `name`，生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目（通过 `//tools/ksp2-bridge` 在 Bazel 沙箱内确定性输出）。统一组件池上限 512，所有角色共用，不预启动进程。角色注册（AutoService/ServiceLoader）与构建边界见[角色与 Factory](../workers/roles.md)。
+注解只有 `count` 和 `name`，生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目（通过 `//tools/ksp2-bridge` 在 Bazel 沙箱内确定性输出）。统一组件池上限 512，所有角色共用，不预启动进程。角色注册（AutoService/ServiceLoader）与构建边界见[角色与 Factory](../subsystems/workers/roles.md)。
