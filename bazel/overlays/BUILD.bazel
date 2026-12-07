@@ -8,8 +8,6 @@ exports_files([
     "box64_codegen.py",
     "expat.BUILD.bazel",
     "gfxstream.MODULE.bazel",
-    "gfxstream_android_native_window.patch",
-    "gfxstream_android_vulkan.patch",
     "harmonyos_sans.BUILD.bazel",
     "khronos_api.patch",
     "libdrm.BUILD.bazel",

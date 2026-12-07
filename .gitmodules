@@ -7,6 +7,10 @@
 	path = 3rdparty/buildkit
 	url = https://github.com/Android-Subsystem-for-Linux/buildkit.git
 	branch = rosetta
+[submodule "3rdparty/gfxstream"]
+	path = 3rdparty/gfxstream
+	url = https://github.com/Android-Subsystem-for-Linux/gfxstream.git
+	branch = rosetta
 [submodule "3rdparty/gvisor"]
 	path = 3rdparty/gvisor
 	url = https://github.com/Android-Subsystem-for-Linux/gvisor.git
@@ -31,6 +35,3 @@
 [submodule "3rdparty/box64"]
 	path = 3rdparty/box64
 	url = https://github.com/ptitSeb/box64.git
-[submodule "3rdparty/gfxstream"]
-	path = 3rdparty/gfxstream
-	url = https://github.com/google/gfxstream.git

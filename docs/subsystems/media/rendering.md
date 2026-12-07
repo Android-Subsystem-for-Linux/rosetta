@@ -32,7 +32,7 @@
 - **非一致内存缓存一致性**：`vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges` 对导出 DMA-BUF FD 调用 `DMA_BUF_IOCTL_SYNC`，保证 `HOST_VISIBLE | HOST_CACHED` 读写一致；
 - **最小容器自足回退**：`libasl-vulkan.so` 声明标准 `DT_NEEDED: libwayland-client.so.0` 与 `libxcb*.so`，同时在 `lib/private/` 随包提供 Debian ARM64 回退库——Wayland/X11 容器自动经 glibc SONAME 去重共享系统库，无 Wayland 库的最小 Vulkan Compute 容器自动回落到随包库。
 
-宿主仓外补丁 [gfxstream_android_vulkan.patch](../../../bazel/overlays/gfxstream_android_vulkan.patch) 负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、GL+VK 共存内存 flush 保护，以及在 Vulkan 1.1 设备（缺少 `vkQueueSubmit2`）上将 `VkSubmitInfo2` 自动降级到 `vkQueueSubmit`。
+宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，详见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream5-个提交)）负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、无头 GLES `COMPOSER_OVERLAY` AHB 导出、GL+VK 共存内存 flush 保护，以及在 Vulkan 1.1 设备（缺少 `vkQueueSubmit2`）上将 `VkSubmitInfo2` 自动降级到 `vkQueueSubmit`。
 
 ## 桌面 OpenGL 双路径（Zink 与 MobileGlues）
 
