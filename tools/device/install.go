@@ -86,6 +86,7 @@ func runBaselineProfile(t *tool, arguments []string) error {
 		return fmt.Errorf("list generated profiles in %s: %w", remoteDir, err)
 	}
 	var pulled int
+	var hasBaseline, hasStartup bool
 	for _, entry := range strings.Split(listing, "\n") {
 		name := strings.TrimSpace(entry)
 		switch {
@@ -93,13 +94,25 @@ func runBaselineProfile(t *tool, arguments []string) error {
 			if _, err := d.output("pull", remoteDir+"/"+name, filepath.Join(outDir, "baseline-prof.txt")); err != nil {
 				return err
 			}
+			hasBaseline = true
 			pulled++
 		case strings.HasSuffix(name, "-startup-prof.txt"):
 			if _, err := d.output("pull", remoteDir+"/"+name, filepath.Join(outDir, "startup-prof.txt")); err != nil {
 				return err
 			}
+			hasStartup = true
 			pulled++
 		}
+	}
+	if hasStartup && !hasBaseline {
+		data, err := os.ReadFile(filepath.Join(outDir, "startup-prof.txt"))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(outDir, "baseline-prof.txt"), data, 0o644); err != nil {
+			return err
+		}
+		pulled++
 	}
 	if pulled == 0 {
 		return fmt.Errorf("no generated profile files found under %s", remoteDir)

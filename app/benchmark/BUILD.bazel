@@ -13,6 +13,8 @@ _DEPS = [
     "@android_maven//:androidx_test_ext_junit",
     "@android_maven//:androidx_test_runner",
     "@android_maven//:androidx_test_uiautomator_uiautomator",
+    # Supplies ListenableFuture when @android_maven pins listenablefuture:9999.0-empty-to-avoid-conflict-with-guava.
+    "@android_maven//:com_google_guava_guava",
     "@android_maven//:junit_junit",
 ]
 
@@ -24,10 +26,13 @@ genrule(
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.github.rosetta.baselineprofile">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="%d" />
+    <queries>
+        <package android:name="com.github.rosetta.app" />
+    </queries>
     <application />
     <instrumentation
         android:name="androidx.test.runner.AndroidJUnitRunner"
-        android:targetPackage="com.github.rosetta.app" />
+        android:targetPackage="com.github.rosetta.baselineprofile" />
 </manifest>
 EOF""" % ANDROID_TARGET_SDK,
 )
