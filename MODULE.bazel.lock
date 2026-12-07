@@ -3826,7 +3826,7 @@
     }
   },
   "facts": {
-    "//bazel/rules:deb_sysroot.bzl%deb_sysroot": {
+    "//bazel/rules:deb_packages.bzl%deb_packages": {
       "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/g/gcc-13/libgcc-13-dev_13.2.0-23_arm64.deb": "38b59f3210f287489aaafc951a7a35e00c193b91514aa94d2b26cc12f7cd8cab",
       "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/g/gcc-14/libgcc-s1_14-20240330-1_arm64.deb": "369cc26aba4485be7e0b0e20a1484a4ecb88a29b3c22e2940afb4b74efd465be",
       "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main/g/glibc/libc6-dev_2.37-17_arm64.deb": "baaae94474b4ff381be6d9d64d54d9bd1dae99d8f1b352149bb2d6d108fa747d",

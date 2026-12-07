@@ -6,6 +6,6 @@ bundle_tree(
     name = "payload",
     executable_prefixes = ["lib/"],
     trees = {
-        "@guest_glibc_sysroot//:files": "",
+        "@guest_glibc//:files": "",
     },
 )

@@ -88,26 +88,26 @@ toolchain(
 )
 
 toolchain(
-    name = "toolchain_rbe_linux_arm64_guest",
+    name = "toolchain_rbe_linux_arm64_gnu",
     exec_compatible_with = _RBE_EXEC_COMPAT,
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
         "//bazel/platforms:gnu",
     ],
-    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_linux_arm64_guest",
+    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_linux_arm64_gnu",
     toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
 )
 
 toolchain(
-    name = "toolchain_local_linux_arm64_guest",
+    name = "toolchain_local_linux_arm64_gnu",
     exec_compatible_with = _LOCAL_EXEC_COMPAT,
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
         "//bazel/platforms:gnu",
     ],
-    toolchain = "@ndk_tools//:cc_toolchain_linux_arm64_guest",
+    toolchain = "@ndk_tools//:cc_toolchain_linux_arm64_gnu",
     toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
 )
 
@@ -136,26 +136,26 @@ toolchain(
 )
 
 toolchain(
-    name = "toolchain_rbe_x86_64_linux_gnu",
+    name = "toolchain_rbe_linux_x86_64_gnu",
     exec_compatible_with = _RBE_EXEC_COMPAT,
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
         "//bazel/platforms:gnu",
     ],
-    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_x86_64_linux_gnu",
+    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_linux_x86_64_gnu",
     toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
 )
 
 toolchain(
-    name = "toolchain_local_x86_64_linux_gnu",
+    name = "toolchain_local_linux_x86_64_gnu",
     exec_compatible_with = _LOCAL_EXEC_COMPAT,
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
         "//bazel/platforms:gnu",
     ],
-    toolchain = "@ndk_tools//:cc_toolchain_x86_64_linux_gnu",
+    toolchain = "@ndk_tools//:cc_toolchain_linux_x86_64_gnu",
     toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
 )
 

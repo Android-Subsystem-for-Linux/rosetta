@@ -199,16 +199,16 @@ use_repo(
 )
 
 # ---------------------------------------------------------------------------
-# 1. Pinned Debian sysroots & runtime payloads (zero Zig, busybox out of Git LFS)
+# 1. Pinned Debian cross-compilation sysroots & runtime payloads (zero Zig, busybox out of Git LFS)
 # ---------------------------------------------------------------------------
-deb_sysroot = use_extension("//bazel/rules:deb_sysroot.bzl", "deb_sysroot")
+deb_packages = use_extension("//bazel/rules:deb_packages.bzl", "deb_packages")
 
 _DEBIAN_2026 = "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main"
 _DEBIAN_2024 = "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main"
 
 # Runtime /mnt/asl/opt/glibc closure (ARM64 glibc 2.44 + libgcc)
-deb_sysroot.members(
-    name = "guest_glibc_sysroot",
+deb_packages.members(
+    name = "guest_glibc",
     executable_prefixes = ["lib/"],
     members = {
         "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1": "lib/ld-linux-aarch64.so.1",
@@ -235,7 +235,7 @@ deb_sysroot.members(
 )
 
 # Static ARM64 BusyBox for androidTest and upstream rootfs (removed from Git LFS).
-deb_sysroot.members(
+deb_packages.members(
     name = "guest_busybox",
     executable_prefixes = ["busybox-aarch64"],
     members = {
@@ -248,8 +248,21 @@ deb_sysroot.members(
 )
 
 # Linux ARM64 glibc 2.37 + libc++ 18 cross-compilation sysroot
-deb_sysroot.sysroot(
-    name = "winsys_guest_sysroot",
+deb_packages.sysroot(
+    name = "linux_arm64_gnu_sysroot",
+    filegroups = {
+        "cxx_runtime_libs": [
+            "usr/lib/llvm-18/lib/libc++.so.1.0",
+            "usr/lib/llvm-18/lib/libc++abi.so.1.0",
+            "usr/lib/llvm-18/lib/libunwind.so.1.0",
+        ],
+        "cxx_license": ["usr/share/doc/libc++1-18/copyright"],
+        "wayland_license": ["usr/share/doc/libwayland-client0/copyright"],
+        "libffi_license": ["usr/share/doc/libffi8/copyright"],
+        "vulkan_loader_license": ["usr/share/doc/libvulkan1/copyright"],
+        "x11_license": ["usr/share/doc/libx11-6/copyright"],
+        "libva_license": ["usr/share/doc/libva2/copyright"],
+    },
     urls = {
         "libc6-2.37-17.deb": _DEBIAN_2024 + "/g/glibc/libc6_2.37-17_arm64.deb",
         "libc6-dev-2.37-17.deb": _DEBIAN_2024 + "/g/glibc/libc6-dev_2.37-17_arm64.deb",
@@ -320,8 +333,8 @@ deb_sysroot.sysroot(
 )
 
 # Linux ARM64 static musl sysroot (a64bench, static guest tests; replaces Zig)
-deb_sysroot.sysroot(
-    name = "musl_arm64_sysroot",
+deb_packages.sysroot(
+    name = "linux_arm64_musl_sysroot",
     extra_symlinks = {
         "usr/include/aarch64-linux-musl/asm": "../aarch64-linux-gnu/asm",
     },
@@ -334,8 +347,8 @@ deb_sysroot.sysroot(
 )
 
 # Linux x86_64 glibc 2.44 sysroot (upgraded x64 benchmarks & guest tests; replaces Zig)
-deb_sysroot.sysroot(
-    name = "x86_64_guest_sysroot",
+deb_packages.sysroot(
+    name = "linux_x86_64_gnu_sysroot",
     urls = {
         "libc6-2.44-2-amd64.deb": _DEBIAN_2026 + "/g/glibc/libc6_2.44-2_amd64.deb",
         "libc6-dev-2.44-2-amd64.deb": _DEBIAN_2026 + "/g/glibc/libc6-dev_2.44-2_amd64.deb",
@@ -346,12 +359,12 @@ deb_sysroot.sysroot(
 )
 
 use_repo(
-    deb_sysroot,
+    deb_packages,
     "guest_busybox",
-    "guest_glibc_sysroot",
-    "musl_arm64_sysroot",
-    "winsys_guest_sysroot",
-    "x86_64_guest_sysroot",
+    "guest_glibc",
+    "linux_arm64_gnu_sysroot",
+    "linux_arm64_musl_sysroot",
+    "linux_x86_64_gnu_sysroot",
 )
 
 # ---------------------------------------------------------------------------
@@ -368,14 +381,14 @@ register_toolchains(
     "//bazel/toolchains/rbe:toolchain_python_builtin",
     "//bazel/toolchains/ndk:toolchain_rbe_ndk_tools",
     "//bazel/toolchains/ndk:toolchain_rbe_android_arm64_api26",
-    "//bazel/toolchains/ndk:toolchain_rbe_linux_arm64_guest",
+    "//bazel/toolchains/ndk:toolchain_rbe_linux_arm64_gnu",
     "//bazel/toolchains/ndk:toolchain_rbe_linux_arm64_musl",
-    "//bazel/toolchains/ndk:toolchain_rbe_x86_64_linux_gnu",
+    "//bazel/toolchains/ndk:toolchain_rbe_linux_x86_64_gnu",
     "//bazel/toolchains/ndk:toolchain_local_ndk_tools",
     "//bazel/toolchains/ndk:toolchain_local_android_arm64_api26",
-    "//bazel/toolchains/ndk:toolchain_local_linux_arm64_guest",
+    "//bazel/toolchains/ndk:toolchain_local_linux_arm64_gnu",
     "//bazel/toolchains/ndk:toolchain_local_linux_arm64_musl",
-    "//bazel/toolchains/ndk:toolchain_local_x86_64_linux_gnu",
+    "//bazel/toolchains/ndk:toolchain_local_linux_x86_64_gnu",
     "//bazel/toolchains/ndk:toolchain_local_python",
     "//bazel/toolchains/ndk:toolchain_local_python_builtin",
 )

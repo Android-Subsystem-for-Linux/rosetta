@@ -38,10 +38,10 @@ filegroup(
         "//bazel/toolchains/smoke:smoke_rs",
         "//bazel/toolchains/smoke:x86_64_gnu_c",
         "@guest_busybox//:busybox-aarch64",
-        "@guest_glibc_sysroot//:files",
-        "@musl_arm64_sysroot//:sysroot",
-        "@winsys_guest_sysroot//:cxx_runtime_libs",
-        "@x86_64_guest_sysroot//:sysroot",
+        "@guest_glibc//:files",
+        "@linux_arm64_gnu_sysroot//:cxx_runtime_libs",
+        "@linux_arm64_musl_sysroot//:sysroot",
+        "@linux_x86_64_gnu_sysroot//:sysroot",
     ] + select({
         "//bazel/platforms:is_rbe": [],
         "//conditions:default": [

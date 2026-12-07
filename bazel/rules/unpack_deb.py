@@ -2,7 +2,7 @@
 """Stages uncompressed Debian `data.tar` payloads into Bazel external repositories.
 
 `.deb` (`ar`) extraction and `.xz`/`.zst`/`.gz`/`.bz2` decompression happen natively in
-`deb_sysroot.bzl` via Bazel's built-in extractors, so this script only reads plain tar streams
+`deb_packages.bzl` via Bazel's built-in extractors, so this script only reads plain tar streams
 and does not require optional Python compression extensions such as `_lzma`.
 
 Supports two modes:

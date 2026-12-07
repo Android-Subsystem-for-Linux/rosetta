@@ -39,6 +39,6 @@ platform_binary(
     name = "jit_x64",
     compilation_mode = "opt",
     out = "jit-x64-glibc",
-    platform = "//bazel/platforms:x86_64_linux_gnu",
+    platform = "//bazel/platforms:linux_x86_64_gnu",
     src = ":jit_x64_raw",
 )

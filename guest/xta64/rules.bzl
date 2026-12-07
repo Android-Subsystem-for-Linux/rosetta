@@ -42,8 +42,8 @@ xta64_simple_wrappers = rule(
         "box64_headers": attr.label_list(mandatory = True, allow_files = True),
         "box64_gen_headers": attr.label_list(mandatory = True, allow_files = True),
         "_script": attr.label(default = Label("//guest/xta64:gen_simple_wrappers.py"), allow_single_file = True),
-        "_sysroot": attr.label(default = Label("@winsys_guest_sysroot//:sysroot")),
-        "_sysroot_marker": attr.label(default = Label("@winsys_guest_sysroot//:sysroot_marker"), allow_single_file = True),
+        "_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
+        "_sysroot_marker": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot_marker"), allow_single_file = True),
     },
     toolchains = [
         "@rules_python//python:toolchain_type",

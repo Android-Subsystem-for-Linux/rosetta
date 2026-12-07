@@ -6,27 +6,27 @@
 
 ## 制备与运行
 
-需要 Zig、ar、adb，以及已安装的 debug 产品。先运行 `./gradlew :core:stageRuntimeAssets` 生成产品运行库（`core/assets/files/mnt/files/sysroot/lib`），再下载 Debian 的 [box64_0.4.3-3+dfsg-1_arm64.deb](https://deb.debian.org/debian/pool/main/b/box64/box64_0.4.3-3%2Bdfsg-1_arm64.deb)，构建命令按其中固定的 SHA-256 校验。两个命令都不会修改或安装 APK。
+需要 `ar`、`adb`，以及已安装的 debug 产品（A64/x64 基准二进制与 `@guest_glibc` 运行库均由 Bazel 自动提供）。先下载 Debian 的 [box64_0.4.3-3+dfsg-1_arm64.deb](https://deb.debian.org/debian/pool/main/b/box64/box64_0.4.3-3%2Bdfsg-1_arm64.deb)，构建命令按其中固定的 SHA-256 校验。两个命令都不会修改或安装 APK。
 
 ```sh
-./gradlew device --args='box64bench-build -box64-deb /path/to/box64_0.4.3-3+dfsg-1_arm64.deb'
+bazel run --config=local //tools/device -- box64bench-build -box64-deb /path/to/box64_0.4.3-3+dfsg-1_arm64.deb
 
-./gradlew device --args='box64bench -serial <真机序列号> -unbound -passes 6 -repetitions 2
-  -mode compute -mode syscall -mode business -mode startup'
+bazel run --config=local //tools/device -- box64bench -serial <真机序列号> -unbound -passes 6 -repetitions 2 \
+  -mode compute -mode syscall -mode business -mode startup
 
 # 完整业务程序的启动到退出计时：立即释放门控，不插入诊断等待
-./gradlew device --args='box64bench -serial <真机序列号> -unbound -passes 6 -repetitions 2
-  -mode business -skip-thread-inspection'
+bazel run --config=local //tools/device -- box64bench -serial <真机序列号> -unbound -passes 6 -repetitions 2 \
+  -mode business -skip-thread-inspection
 ```
 
-第一层使用相同ELF和运行库、固定核，仅执行原生两条路径：
+第一层使用相同 ELF 和运行库、固定核，仅执行原生两条路径：
 
 ```sh
-./gradlew device --args='box64bench -serial <真机序列号> -native-only -cpu 7 -cpu 0 -passes 9
-  -repetitions 2 -mode compute'
+bazel run --config=local //tools/device -- box64bench -serial <真机序列号> -native-only -cpu 7 -cpu 0 -passes 9 \
+  -repetitions 2 -mode compute
 ```
 
-Zig 不在 PATH 上时用 `-zig` 指定。结果目录缺省为 `tests/build/reports/box64bench-<时间>`，`-report` 可指定新目录。
+结果目录缺省为 `tests/build/reports/box64bench-<时间>`，`-report` 可指定新目录。
 
 `-native-only`只运行原生ARM64与原版Box64，nice=0，与独立Engine实验的优先级相同；不访问APK、App私有rootfs或runsc，结束后删除设备临时输入。每个CPU和路径正反顺序各一次，24批预热；首次函数调用及稳态第0批单列，其余各16个样本用于汇总。两侧的实际执行TID、单CPU亲和性和nice前后核验；原生`CLOCK_THREAD_CPUTIME_ID`是宿主执行线程时间。跨ISA的编译结果及musl/glibc差异保留为比较边界。
 

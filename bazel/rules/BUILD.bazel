@@ -41,7 +41,7 @@ exports_files([
     "apk_pack.bzl",
     "binary_toolchain.bzl",
     "bundle_tree.bzl",
-    "deb_sysroot.bzl",
+    "deb_packages.bzl",
     "dex_r8.bzl",
     "elf_audit.bzl",
     "elf_audit.py",

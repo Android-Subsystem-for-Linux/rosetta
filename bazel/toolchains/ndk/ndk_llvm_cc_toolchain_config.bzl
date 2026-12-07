@@ -2,9 +2,9 @@
 
 Serves all Android and Linux cross-compilation targets with zero standalone LLVM download:
 - `android_arm64_api26` (aarch64-linux-android26, prioritizes api-26 libc.so over static libc.a)
-- `linux_arm64_guest`   (aarch64-unknown-linux-gnu + Debian glibc 2.37 + libc++ 18 headers)
+- `linux_arm64_gnu`     (aarch64-unknown-linux-gnu + Debian glibc 2.37 + libc++ 18 headers)
 - `linux_arm64_musl`    (aarch64-unknown-linux-musl + Debian musl-dev + libgcc-13-dev, static)
-- `x86_64_linux_gnu`    (x86_64-unknown-linux-gnu + Debian glibc 2.44)
+- `linux_x86_64_gnu`    (x86_64-unknown-linux-gnu + Debian glibc 2.44)
 """
 
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
@@ -105,7 +105,7 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
         target_cpu = "arm64-v8a"
         target_libc = "bionic"
 
-    elif mode == "linux_arm64_guest":
+    elif mode == "linux_arm64_gnu":
         target_triple = "aarch64-unknown-linux-gnu"
         sysroot_rel = ctx.attr.sysroot.label.workspace_root + "/sysroot"
         compile_flags.extend([
@@ -171,7 +171,7 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
         target_cpu = "aarch64"
         target_libc = "musl"
 
-    elif mode == "x86_64_linux_gnu":
+    elif mode == "linux_x86_64_gnu":
         target_triple = "x86_64-unknown-linux-gnu"
         sysroot_rel = ctx.attr.sysroot.label.workspace_root + "/sysroot"
         compile_flags.extend([
@@ -268,9 +268,9 @@ ndk_llvm_cc_toolchain_config = rule(
             mandatory = True,
             values = [
                 "android_arm64_api26",
-                "linux_arm64_guest",
+                "linux_arm64_gnu",
                 "linux_arm64_musl",
-                "x86_64_linux_gnu",
+                "linux_x86_64_gnu",
             ],
         ),
         "sysroot": attr.label(),

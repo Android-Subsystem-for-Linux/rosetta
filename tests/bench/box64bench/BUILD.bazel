@@ -47,6 +47,6 @@ platform_binary(
     name = "bench_x64",
     compilation_mode = "opt",
     out = "bench-x64",
-    platform = "//bazel/platforms:x86_64_linux_gnu",
+    platform = "//bazel/platforms:linux_x86_64_gnu",
     src = ":bench_x64_raw",
 )

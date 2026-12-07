@@ -35,7 +35,7 @@ _GUEST_PROBES = {
         platform_binary(
             name = name,
             out = name,
-            platform = "//bazel/platforms:x86_64_linux_gnu",
+            platform = "//bazel/platforms:linux_x86_64_gnu",
             src = ":" + name + "_raw",
         ),
     )

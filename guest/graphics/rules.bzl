@@ -102,8 +102,8 @@ graphics_assets_bundle = rule(
         "licenses": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "static_assets": attr.label_list(mandatory = True, allow_files = True),
         "_packer": attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
-        "_sysroot": attr.label(default = Label("@winsys_guest_sysroot//:sysroot")),
-        "_sysroot_marker": attr.label(default = Label("@winsys_guest_sysroot//:sysroot_marker"), allow_single_file = True),
+        "_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
+        "_sysroot_marker": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot_marker"), allow_single_file = True),
     },
     toolchains = [
         "@rules_python//python:toolchain_type",

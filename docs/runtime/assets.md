@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [rootfs](rootfs.md) · [映射文件](../ipc/mapping-files.md) · [术语表](../guide/glossary.md)
 
-APK 的 `assets/mnt/` 分为两棵子树：`init/`（容器 `--init` 用的静态 `tini`，仅留在 Sentry 源命名空间，不暴露到容器 `/mnt/asl/`）与 `opt/`（`audio/`、`graphics/`、`sysroot/`、`xta64/` 等只读静态运行载荷），并在需要声明可执行位或符号链接的目录下附带隐藏的 `.metadata` 文件（只由 `decorfs` 内部消费，对外完全隐身）。Sentry 在自己的源命名空间中把整个 `assets/mnt/` 只读挂到 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 在容器内挂起极轻量的 `/mnt/asl` 骨架 `tmpfs`，把 `<dataDir>/assets/opt/` 单次只读 bind 到 `/mnt/asl/opt/`，再按容器声明的能力按需执行 OCI 挂载（在 `/mnt/asl/run/` 下动态创建 `pulse/`、`wayland/`、`xdg/`，不再需要静态占位 `README.txt`），最后把 `/mnt/asl` 骨架本身封存为只读。新组件的静态文件只要进入 `assets/mnt/opt/` 就自动出现在 `/mnt/asl/opt/`，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如 `--init` 绑定的 `init/tini`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
+APK 的 `assets/mnt/` 分为两棵子树：`init/`（容器 `--init` 用的静态 `tini`，仅留在 Sentry 源命名空间，不暴露到容器 `/mnt/asl/`）与 `opt/`（`audio/`、`glibc/`、`graphics/`、`xta64/` 等只读静态运行载荷），并在需要声明可执行位或符号链接的目录下附带隐藏的 `.metadata` 文件（只由 `decorfs` 内部消费，对外完全隐身）。Sentry 在自己的源命名空间中把整个 `assets/mnt/` 只读挂到 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 在容器内挂起极轻量的 `/mnt/asl` 骨架 `tmpfs`，把 `<dataDir>/assets/opt/` 单次只读 bind 到 `/mnt/asl/opt/`，再按容器声明的能力按需执行 OCI 挂载（在 `/mnt/asl/run/` 下动态创建 `pulse/`、`wayland/`、`xdg/`，不再需要静态占位 `README.txt`），最后把 `/mnt/asl` 骨架本身封存为只读。新组件的静态文件只要进入 `assets/mnt/opt/` 就自动出现在 `/mnt/asl/opt/`，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如 `--init` 绑定的 `init/tini`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid
 flowchart LR

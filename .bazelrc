@@ -32,9 +32,9 @@ build:android_release --config=android_base
 build:android_release --compilation_mode=opt
 build:android_release --stamp
 
-# Linux ARM64 guest graphics / glibc builds
-build:linux_arm64_guest --platforms=//bazel/platforms:linux_arm64_guest
-build:linux_arm64_guest --compilation_mode=opt
+# Linux ARM64 glibc builds
+build:linux_arm64_gnu --platforms=//bazel/platforms:linux_arm64_gnu
+build:linux_arm64_gnu --compilation_mode=opt
 
 # Linux ARM64 static musl builds (a64bench, guest tests)
 build:linux_arm64_musl --platforms=//bazel/platforms:linux_arm64_musl

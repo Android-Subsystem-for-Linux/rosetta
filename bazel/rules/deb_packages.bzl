@@ -1,4 +1,4 @@
-"""Bzlmod extension to fetch SHA-256 verified Debian `.deb` sysroots and runtime payloads."""
+"""Bzlmod extension to fetch SHA-256 verified Debian `.deb` cross-compilation sysroots and extracted payloads."""
 
 _DATA_TAR_FORMATS = (
     ("data.tar.xz", "xz"),
@@ -7,6 +7,8 @@ _DATA_TAR_FORMATS = (
     ("data.tar.bz2", "bz2"),
     ("data.tar", ""),
 )
+
+_RESERVED_SYSROOT_TARGETS = ("sysroot", "sysroot_marker", "all_files")
 
 def _extract_deb_data_tar(rctx, filename, url, sha256):
     # Unpack `.deb` (`ar`) and decompress `data.tar.*` via Bazel's built-in JVM extractors so
@@ -66,13 +68,13 @@ def _deb_repo_impl(rctx):
     rctx.watch(script_path)
     res = rctx.execute([python, str(script_path), str(rctx.path("_unpack_spec.json"))])
     if res.return_code != 0:
-        fail("deb_sysroot unpack failed for @{}:\n{}\n{}".format(rctx.name, res.stdout, res.stderr))
+        fail("deb_packages unpack failed for @{}:\n{}\n{}".format(rctx.name, res.stdout, res.stderr))
 
     rctx.delete("_debs")
     rctx.delete("_tars")
     rctx.delete("_unpack_spec.json")
     if rctx.attr.mode == "sysroot":
-        rctx.file("sysroot/.deb_sysroot", "deb-sysroot\n", executable = False)
+        rctx.file("sysroot/.sysroot", "sysroot\n", executable = False)
     rctx.file("BUILD.bazel", rctx.attr.build_file_content, executable = False)
 
 _deb_repo = repository_rule(
@@ -91,76 +93,47 @@ _deb_repo = repository_rule(
     },
 )
 
-_SYSROOT_BUILD = """package(default_visibility = ["//visibility:public"])
-
-exports_files(["sysroot/.deb_sysroot"])
-
-filegroup(
-    name = "sysroot_marker",
-    srcs = ["sysroot/.deb_sysroot"],
-)
-
-filegroup(
-    name = "sysroot",
-    srcs = glob(["sysroot/**"], allow_empty = False),
-)
-
-filegroup(
-    name = "cxx_runtime_libs",
-    srcs = glob([
-        "sysroot/usr/lib/llvm-18/lib/libc++.so.1.0",
-        "sysroot/usr/lib/llvm-18/lib/libc++abi.so.1.0",
-        "sysroot/usr/lib/llvm-18/lib/libunwind.so.1.0",
-    ], allow_empty = True),
-)
-
-filegroup(
-    name = "cxx_license",
-    srcs = glob([
-        "sysroot/usr/share/doc/libc++1-18/copyright",
-    ], allow_empty = True),
-)
-
-filegroup(
-    name = "wayland_license",
-    srcs = glob([
-        "sysroot/usr/share/doc/libwayland-client0/copyright",
-    ], allow_empty = True),
-)
-
-filegroup(
-    name = "libffi_license",
-    srcs = glob([
-        "sysroot/usr/share/doc/libffi8/copyright",
-    ], allow_empty = True),
-)
-
-filegroup(
-    name = "vulkan_loader_license",
-    srcs = glob([
-        "sysroot/usr/share/doc/libvulkan1/copyright",
-    ], allow_empty = True),
-)
-
-filegroup(
-    name = "x11_license",
-    srcs = glob([
-        "sysroot/usr/share/doc/libx11-6/copyright",
-    ], allow_empty = True),
-)
-
-filegroup(
-    name = "libva_license",
-    srcs = glob([
-        "sysroot/usr/share/doc/libva2/copyright",
-    ], allow_empty = True),
-)
-
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"], exclude = ["BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"]),
-)
-"""
+def _sysroot_build(filegroups):
+    lines = [
+        'package(default_visibility = ["//visibility:public"])',
+        "",
+        'exports_files(["sysroot/.sysroot"])',
+        "",
+        "filegroup(",
+        '    name = "sysroot_marker",',
+        '    srcs = ["sysroot/.sysroot"],',
+        ")",
+        "",
+        "filegroup(",
+        '    name = "sysroot",',
+        '    srcs = glob(["sysroot/**"], allow_empty = False),',
+        ")",
+        "",
+    ]
+    for name in sorted(filegroups):
+        if name in _RESERVED_SYSROOT_TARGETS:
+            fail("deb_packages.sysroot filegroup '{}' collides with reserved target".format(name))
+        paths = filegroups[name]
+        if not paths:
+            fail("deb_packages.sysroot filegroup '{}' must list at least one file".format(name))
+        lines.append("filegroup(")
+        lines.append('    name = "{}",'.format(name))
+        lines.append("    srcs = [")
+        for rel in paths:
+            if not rel or rel.startswith("/") or ".." in rel.split("/"):
+                fail("deb_packages.sysroot filegroup '{}' has invalid path '{}'".format(name, rel))
+            lines.append('        "sysroot/{}",'.format(rel))
+        lines.append("    ],")
+        lines.append(")")
+        lines.append("")
+    lines.extend([
+        "filegroup(",
+        '    name = "all_files",',
+        '    srcs = glob(["**"], exclude = ["BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"]),',
+        ")",
+        "",
+    ])
+    return "\n".join(lines)
 
 def _members_build(exports):
     lines = [
@@ -193,7 +166,7 @@ def _resolve_deb_sha256s(mctx, facts, urls, counter):
         sha256s[name] = digest
     return sha256s
 
-def _deb_sysroot_ext_impl(mctx):
+def _deb_packages_ext_impl(mctx):
     facts = {}
     counter = [0]
     for mod in mctx.modules:
@@ -209,7 +182,7 @@ def _deb_sysroot_ext_impl(mctx):
                 sha256s = sha256s,
                 out_subdir = "sysroot",
                 extra_symlinks = tag.extra_symlinks,
-                build_file_content = _SYSROOT_BUILD,
+                build_file_content = _sysroot_build(tag.filegroups),
             )
         for tag in mod.tags.members:
             urls = dict(tag.urls)
@@ -230,13 +203,14 @@ def _deb_sysroot_ext_impl(mctx):
             )
     return mctx.extension_metadata(reproducible = True, facts = facts)
 
-deb_sysroot = module_extension(
-    implementation = _deb_sysroot_ext_impl,
+deb_packages = module_extension(
+    implementation = _deb_packages_ext_impl,
     tag_classes = {
         "sysroot": tag_class(attrs = {
             "name": attr.string(mandatory = True),
             "urls": attr.string_dict(mandatory = True),
             "extra_symlinks": attr.string_dict(),
+            "filegroups": attr.string_list_dict(),
         }),
         "members": tag_class(attrs = {
             "name": attr.string(mandatory = True),

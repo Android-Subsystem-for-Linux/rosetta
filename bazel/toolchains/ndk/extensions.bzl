@@ -123,9 +123,9 @@ def _render_common_ndk_build(
         prebuilt_abs,
         config_bzl,
         tools_bzl,
-        winsys_sysroot,
-        musl_sysroot,
-        x86_64_sysroot):
+        linux_arm64_gnu_sysroot,
+        linux_arm64_musl_sysroot,
+        linux_x86_64_gnu_sysroot):
     return """load("@rules_cc//cc:defs.bzl", "cc_import", "cc_toolchain")
 load("{config_bzl}", "ndk_llvm_cc_toolchain_config")
 load("{tools_bzl}", "ndk_tools_toolchain")
@@ -396,38 +396,38 @@ cc_toolchain(
     toolchain_identifier = "ndk-llvm-android_arm64_api26",
 )
 
-# 2. Linux ARM64 Guest glibc 2.37 + libc++ 18 headers (no implicit -lc++)
+# 2. Linux ARM64 glibc 2.37 + libc++ 18 headers (no implicit -lc++)
 filegroup(
-    name = "linux_arm64_guest_files",
-    srcs = [":llvm_tool_files", "{winsys_sysroot}"],
+    name = "linux_arm64_gnu_files",
+    srcs = [":llvm_tool_files", "{linux_arm64_gnu_sysroot}"],
 )
 
 ndk_llvm_cc_toolchain_config(
-    name = "linux_arm64_guest_config",
+    name = "linux_arm64_gnu_config",
     is_windows = {is_windows_bzl},
-    mode = "linux_arm64_guest",
+    mode = "linux_arm64_gnu",
     ndk_prebuilt_abs = "{prebuilt_abs}",
-    sysroot = "{winsys_sysroot}",
+    sysroot = "{linux_arm64_gnu_sysroot}",
 )
 
 cc_toolchain(
-    name = "cc_toolchain_linux_arm64_guest",
-    all_files = ":linux_arm64_guest_files",
-    ar_files = ":linux_arm64_guest_files",
-    as_files = ":linux_arm64_guest_files",
-    compiler_files = ":linux_arm64_guest_files",
+    name = "cc_toolchain_linux_arm64_gnu",
+    all_files = ":linux_arm64_gnu_files",
+    ar_files = ":linux_arm64_gnu_files",
+    as_files = ":linux_arm64_gnu_files",
+    compiler_files = ":linux_arm64_gnu_files",
     dwp_files = ":empty",
-    linker_files = ":linux_arm64_guest_files",
-    objcopy_files = ":linux_arm64_guest_files",
-    strip_files = ":linux_arm64_guest_files",
-    toolchain_config = ":linux_arm64_guest_config",
-    toolchain_identifier = "ndk-llvm-linux_arm64_guest",
+    linker_files = ":linux_arm64_gnu_files",
+    objcopy_files = ":linux_arm64_gnu_files",
+    strip_files = ":linux_arm64_gnu_files",
+    toolchain_config = ":linux_arm64_gnu_config",
+    toolchain_identifier = "ndk-llvm-linux_arm64_gnu",
 )
 
 # 3. Linux ARM64 static musl
 filegroup(
     name = "linux_arm64_musl_files",
-    srcs = [":llvm_tool_files", "{musl_sysroot}"],
+    srcs = [":llvm_tool_files", "{linux_arm64_musl_sysroot}"],
 )
 
 ndk_llvm_cc_toolchain_config(
@@ -435,7 +435,7 @@ ndk_llvm_cc_toolchain_config(
     is_windows = {is_windows_bzl},
     mode = "linux_arm64_musl",
     ndk_prebuilt_abs = "{prebuilt_abs}",
-    sysroot = "{musl_sysroot}",
+    sysroot = "{linux_arm64_musl_sysroot}",
 )
 
 cc_toolchain(
@@ -454,30 +454,30 @@ cc_toolchain(
 
 # 4. Linux x86_64 glibc 2.44
 filegroup(
-    name = "x86_64_linux_gnu_files",
-    srcs = [":llvm_tool_files", "{x86_64_sysroot}"],
+    name = "linux_x86_64_gnu_files",
+    srcs = [":llvm_tool_files", "{linux_x86_64_gnu_sysroot}"],
 )
 
 ndk_llvm_cc_toolchain_config(
-    name = "x86_64_linux_gnu_config",
+    name = "linux_x86_64_gnu_config",
     is_windows = {is_windows_bzl},
-    mode = "x86_64_linux_gnu",
+    mode = "linux_x86_64_gnu",
     ndk_prebuilt_abs = "{prebuilt_abs}",
-    sysroot = "{x86_64_sysroot}",
+    sysroot = "{linux_x86_64_gnu_sysroot}",
 )
 
 cc_toolchain(
-    name = "cc_toolchain_x86_64_linux_gnu",
-    all_files = ":x86_64_linux_gnu_files",
-    ar_files = ":x86_64_linux_gnu_files",
-    as_files = ":x86_64_linux_gnu_files",
-    compiler_files = ":x86_64_linux_gnu_files",
+    name = "cc_toolchain_linux_x86_64_gnu",
+    all_files = ":linux_x86_64_gnu_files",
+    ar_files = ":linux_x86_64_gnu_files",
+    as_files = ":linux_x86_64_gnu_files",
+    compiler_files = ":linux_x86_64_gnu_files",
     dwp_files = ":empty",
-    linker_files = ":x86_64_linux_gnu_files",
-    objcopy_files = ":x86_64_linux_gnu_files",
-    strip_files = ":x86_64_linux_gnu_files",
-    toolchain_config = ":x86_64_linux_gnu_config",
-    toolchain_identifier = "ndk-llvm-x86_64_linux_gnu",
+    linker_files = ":linux_x86_64_gnu_files",
+    objcopy_files = ":linux_x86_64_gnu_files",
+    strip_files = ":linux_x86_64_gnu_files",
+    toolchain_config = ":linux_x86_64_gnu_config",
+    toolchain_identifier = "ndk-llvm-linux_x86_64_gnu",
 )
 """.format(
         exe = exe,
@@ -486,9 +486,9 @@ cc_toolchain(
         prebuilt_abs = prebuilt_abs,
         config_bzl = config_bzl,
         tools_bzl = tools_bzl,
-        winsys_sysroot = winsys_sysroot,
-        musl_sysroot = musl_sysroot,
-        x86_64_sysroot = x86_64_sysroot,
+        linux_arm64_gnu_sysroot = linux_arm64_gnu_sysroot,
+        linux_arm64_musl_sysroot = linux_arm64_musl_sysroot,
+        linux_x86_64_gnu_sysroot = linux_x86_64_gnu_sysroot,
     )
 
 def _ndk_tools_repo_impl(rctx):
@@ -545,9 +545,9 @@ def _ndk_tools_repo_impl(rctx):
         prebuilt_abs = str(prebuilt).replace("\\", "/"),
         config_bzl = str(rctx.attr._config_bzl),
         tools_bzl = str(rctx.attr._tools_bzl),
-        winsys_sysroot = str(rctx.attr._winsys_sysroot),
-        musl_sysroot = str(rctx.attr._musl_sysroot),
-        x86_64_sysroot = str(rctx.attr._x86_64_sysroot),
+        linux_arm64_gnu_sysroot = str(rctx.attr._linux_arm64_gnu_sysroot),
+        linux_arm64_musl_sysroot = str(rctx.attr._linux_arm64_musl_sysroot),
+        linux_x86_64_gnu_sysroot = str(rctx.attr._linux_x86_64_gnu_sysroot),
     )
 
     local_extra = """load("@rules_python//python:py_runtime.bzl", "py_runtime")
@@ -657,9 +657,9 @@ def _ndk_linux_x86_64_repo_impl(rctx):
             prebuilt_abs = "",
             config_bzl = str(rctx.attr._config_bzl),
             tools_bzl = str(rctx.attr._tools_bzl),
-            winsys_sysroot = str(rctx.attr._winsys_sysroot),
-            musl_sysroot = str(rctx.attr._musl_sysroot),
-            x86_64_sysroot = str(rctx.attr._x86_64_sysroot),
+            linux_arm64_gnu_sysroot = str(rctx.attr._linux_arm64_gnu_sysroot),
+            linux_arm64_musl_sysroot = str(rctx.attr._linux_arm64_musl_sysroot),
+            linux_x86_64_gnu_sysroot = str(rctx.attr._linux_x86_64_gnu_sysroot),
         ),
         executable = False,
     )
@@ -668,9 +668,9 @@ _COMMON_ATTRS = {
     "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
     "_config_bzl": attr.label(default = Label("//bazel/toolchains/ndk:ndk_llvm_cc_toolchain_config.bzl")),
     "_tools_bzl": attr.label(default = Label("//bazel/toolchains/ndk:tools_toolchain.bzl")),
-    "_winsys_sysroot": attr.label(default = Label("@winsys_guest_sysroot//:sysroot")),
-    "_musl_sysroot": attr.label(default = Label("@musl_arm64_sysroot//:sysroot")),
-    "_x86_64_sysroot": attr.label(default = Label("@x86_64_guest_sysroot//:sysroot")),
+    "_linux_arm64_gnu_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
+    "_linux_arm64_musl_sysroot": attr.label(default = Label("@linux_arm64_musl_sysroot//:sysroot")),
+    "_linux_x86_64_gnu_sysroot": attr.label(default = Label("@linux_x86_64_gnu_sysroot//:sysroot")),
 }
 
 _ndk_tools_repo = repository_rule(

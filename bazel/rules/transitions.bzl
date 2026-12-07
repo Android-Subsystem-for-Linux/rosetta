@@ -25,7 +25,7 @@ _android_gfxstream_transition = transition(
 
 def _linux_guest_cxx_transition_impl(settings, attr):
     return {
-        "//command_line_option:platforms": "//bazel/platforms:linux_arm64_guest",
+        "//command_line_option:platforms": "//bazel/platforms:linux_arm64_gnu",
         "//command_line_option:compilation_mode": "opt",
         "//command_line_option:stamp": False,
         "@rules_rust//rust/settings:extra_rustc_flags": [],
@@ -53,7 +53,7 @@ _linux_guest_cxx_transition = transition(
 
 def _linux_guest_opt_transition_impl(settings, attr):
     return {
-        "//command_line_option:platforms": "//bazel/platforms:linux_arm64_guest",
+        "//command_line_option:platforms": "//bazel/platforms:linux_arm64_gnu",
         "//command_line_option:compilation_mode": "opt",
         "//command_line_option:stamp": False,
         "@rules_rust//rust/settings:extra_rustc_flags": list(attr.extra_rustc_flags),

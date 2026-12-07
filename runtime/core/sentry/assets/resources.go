@@ -21,7 +21,7 @@ const (
 	OptResourceDir = "opt"
 	// MountPath is the top-level ASL mount root inside every container.
 	MountPath = "/mnt/asl"
-	// OptMountPath holds read-only static payloads (sysroot, xta64, graphics, audio).
+	// OptMountPath holds read-only static payloads (glibc, xta64, graphics, audio).
 	OptMountPath = MountPath + "/" + OptResourceDir
 	// RunMountPath holds on-demand dynamic runtime mounts (pulse, wayland, xdg).
 	RunMountPath = MountPath + "/run"
