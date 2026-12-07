@@ -13,17 +13,15 @@ const (
 	// directory is the APK asset subtree that holds every packaged resource.
 	directory = "mnt"
 	// InitResourcePath is the relative path under directory for the container
-	// init binary (tini), bound only from Sentry's source namespace and never
-	// exposed under MountPath.
-	InitResourcePath = "init/tini"
-	// OptResourceDir is the relative directory under directory mounted read-only
-	// at OptMountPath inside every container.
-	OptResourceDir = "opt"
-	// MountPath is the top-level ASL mount root inside every container.
+	// init binary (tini), bound read-only from Sentry's source namespace to
+	// /sbin/docker-init when --init is requested.
+	InitResourcePath = "opt/init/tini"
+	// MountPath is the read-only resource root of every container. Relative names
+	// under directory keep their 1:1 path, so assets/mnt/a/b is MountPath/a/b.
 	MountPath = "/mnt/asl"
-	// OptMountPath holds read-only static payloads (glibc, xta64, graphics, audio).
-	OptMountPath = MountPath + "/" + OptResourceDir
-	// RunMountPath holds on-demand dynamic runtime mounts (pulse, wayland, xdg).
+	// OptMountPath holds read-only static payloads (audio, glibc, graphics, init, xta64).
+	OptMountPath = MountPath + "/opt"
+	// RunMountPath holds pre-created empty runtime mountpoints (pulse, wayland, xdg).
 	RunMountPath = MountPath + "/run"
 	// PulseRunMount is the read-only bind target for the host PulseAudio socket dir.
 	PulseRunMount = RunMountPath + "/pulse"

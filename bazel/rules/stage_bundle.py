@@ -12,9 +12,20 @@ def copy_file(src, dst):
     shutil.copy2(src, dst)
 
 
-def write_declared_metadata(root, executables, executable_prefixes, symlinks):
+def normalize_empty_dir(rel):
+    if "\\" in rel:
+        raise RuntimeError(f"invalid empty_dir path (backslash not allowed): {rel!r}")
+    norm = rel.strip("/")
+    parts = norm.split("/") if norm else []
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise RuntimeError(f"invalid empty_dir path: {rel!r}")
+    return "/".join(parts)
+
+
+def write_declared_metadata(root, executables, executable_prefixes, symlinks, empty_dirs):
     dir_execs = {}
     dir_links = {}
+    empty_dir_set = {normalize_empty_dir(rel) for rel in empty_dirs}
 
     for rel in executables:
         norm = rel.strip("/")
@@ -40,7 +51,7 @@ def write_declared_metadata(root, executables, executable_prefixes, symlinks):
         dir_rel = os.path.dirname(norm)
         dir_links.setdefault(dir_rel, {})[os.path.basename(norm)] = target
 
-    for dir_rel in sorted(set(dir_execs) | set(dir_links)):
+    for dir_rel in sorted(set(dir_execs) | set(dir_links) | empty_dir_set):
         dirpath = os.path.join(root, dir_rel) if dir_rel else root
         os.makedirs(dirpath, exist_ok=True)
         meta_path = os.path.join(dirpath, ".metadata")
@@ -56,7 +67,7 @@ def write_declared_metadata(root, executables, executable_prefixes, symlinks):
             payload["executables"] = merged_execs
         if merged_links:
             payload["symlinks"] = dict(sorted(merged_links.items()))
-        if not payload:
+        if not payload and dir_rel not in empty_dir_set:
             continue
         with open(meta_path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(payload, f, indent=2, sort_keys=True)
@@ -89,8 +100,9 @@ def main():
     executables = spec.get("executables", [])
     executable_prefixes = spec.get("executable_prefixes", [])
     symlinks = spec.get("symlinks", {})
-    if executables or executable_prefixes or symlinks:
-        write_declared_metadata(out_dir, executables, executable_prefixes, symlinks)
+    empty_dirs = spec.get("empty_dirs", [])
+    if executables or executable_prefixes or symlinks or empty_dirs:
+        write_declared_metadata(out_dir, executables, executable_prefixes, symlinks, empty_dirs)
 
 
 if __name__ == "__main__":

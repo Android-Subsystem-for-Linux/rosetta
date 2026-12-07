@@ -440,11 +440,8 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applyGraphicsEnv: %v", err)
 	}
-	if hasEnvVar(env, "VK_DRIVER_FILES") {
-		t.Fatalf("GLES-only host unexpectedly injected VK_DRIVER_FILES: %v", env)
-	}
-	if got := envValue(env, "BOX64_LD_LIBRARY_PATH"); got != guestGraphicsXta64LibDir+":"+guestGraphicsLibDir {
-		t.Fatalf("GLES-only BOX64_LD_LIBRARY_PATH = %q", got)
+	if len(env) != 1 || env[0] != "FOO=1" {
+		t.Fatalf("GLES-only host unexpectedly modified env: %v", env)
 	}
 
 	// VIRTGPU_GET_CAPS(capset=8).

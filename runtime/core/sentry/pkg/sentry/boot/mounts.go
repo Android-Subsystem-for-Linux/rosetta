@@ -331,14 +331,16 @@ func (r *Runtime) mountRootFor(
 			return nil, err
 		}
 	}
-	// Mount an internal tmpfs skeleton at /mnt/asl, bind read-only static assets
-	// at /mnt/asl/opt, let OCI mounts populate /mnt/asl/run/* on demand without
-	// placeholder files, and then seal /mnt/asl itself read-only.
-	aslMount, err := r.mountASLSkeleton(ctx, mns)
-	if err != nil {
+	// Mount the default resource tree first so OCI mounts can overlay it.
+	if err := r.mountOne(ctx, mns, specs.Mount{
+		Type:        "bind",
+		Source:      r.decorfs.ResourcePath(),
+		Destination: assets.MountPath,
+		Options:     []string{"bind", "ro"},
+	}, nil); err != nil {
 		mns.DecRef(ctx)
 		closePreparedMounts(sources)
-		return nil, err
+		return nil, fmt.Errorf("boot: runtime resources: %w", err)
 	}
 	for _, mount := range spec.Mounts {
 		var source *decorfs.PreparedMount
@@ -369,11 +371,6 @@ func (r *Runtime) mountRootFor(
 			r.waylandLockFD.DecRef(ctx)
 		}
 		r.waylandLockFD = lockFD
-	}
-	if err := r.Kernel.VFS().SetMountReadOnly(aslMount, true); err != nil {
-		mns.DecRef(ctx)
-		closePreparedMounts(sources)
-		return nil, fmt.Errorf("boot: 封存 %s 为只读: %w", assets.MountPath, err)
 	}
 	// As in runsc, a missing working directory is created, before the root
 	// becomes read-only.
@@ -410,34 +407,6 @@ func hasSpecMount(mounts []specs.Mount, destination string) bool {
 		}
 	}
 	return false
-}
-
-// mountASLSkeleton mounts a temporary writable tmpfs at /mnt/asl and binds the
-// read-only assets/mnt/opt subtree at /mnt/asl/opt. The caller seals the /mnt/asl
-// mount read-only after OCI mounts finish creating any on-demand /mnt/asl/run/*
-// targets, avoiding placeholder files inside the read-only APK asset tree.
-func (r *Runtime) mountASLSkeleton(ctx context.Context, mns *vfs.MountNamespace) (*vfs.Mount, error) {
-	if err := r.ensureMountTarget(mns, assets.MountPath); err != nil {
-		return nil, fmt.Errorf("boot: 准备挂载点 %q: %w", assets.MountPath, err)
-	}
-	root := mns.Root(ctx)
-	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(assets.MountPath)}
-	aslMount, err := r.Kernel.VFS().MountAt(ctx, r.SetupCreds, "", target, tmpfs.Name, &vfs.MountOptions{
-		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true, Data: "mode=0755"},
-	})
-	root.DecRef(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("boot: 挂载 %s 骨架 tmpfs: %w", assets.MountPath, err)
-	}
-	if err := r.mountOne(ctx, mns, specs.Mount{
-		Type:        "bind",
-		Source:      path.Join(r.decorfs.ResourcePath(), assets.OptResourceDir),
-		Destination: assets.OptMountPath,
-		Options:     []string{"bind", "ro"},
-	}, nil); err != nil {
-		return nil, fmt.Errorf("boot: runtime resources: %w", err)
-	}
-	return aslMount, nil
 }
 
 // setupWaylandRuntime exposes the host Wayland socket at $XDG_RUNTIME_DIR/wayland-0

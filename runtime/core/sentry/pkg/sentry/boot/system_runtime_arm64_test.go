@@ -50,12 +50,16 @@ func TestRuntimeResourceMounts(t *testing.T) {
 			}
 			for _, entry := range entries {
 				name := path.Join(directory, entry.Name)
+				// 字面路径就是 guest 契约：常量跟着实现一起漂移时，这里必须失败。
+				target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/mnt/asl/" + name)}
 				if entry.Mode.IsDir() {
+					stat, err := fs.StatAt(ctx, runtime.SetupCreds, target, &vfs.StatOptions{})
+					if err != nil || stat.Mode != linux.ModeDirectory|0o555 {
+						t.Fatalf("resource dir %s: mode=%#o err=%v, want dir 0555", name, stat.Mode, err)
+					}
 					walk(name)
 					continue
 				}
-				// 字面路径就是 guest 契约：常量跟着实现一起漂移时，这里必须失败。
-				target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/mnt/asl/" + name)}
 				if entry.Name == ".metadata" {
 					if _, err := fs.StatAt(ctx, runtime.SetupCreds, target, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
 						t.Fatalf("hidden metadata %s visible: err=%v", name, err)
@@ -75,16 +79,17 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				}
 			}
 		}
-		walk(assets.OptResourceDir)
-		for _, hidden := range []string{"/mnt/asl/init", "/mnt/asl/docker", "/mnt/asl/run"} {
-			if _, err := fs.StatAt(ctx, runtime.SetupCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(hidden)}, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
-				t.Fatalf("unexpected entry %s in container: err=%v", hidden, err)
+		walk(".")
+		for _, legacy := range []string{"/mnt/asl/init", "/mnt/asl/docker"} {
+			if _, err := fs.StatAt(ctx, runtime.SetupCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(legacy)}, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
+				t.Fatalf("unexpected legacy entry %s in container: err=%v", legacy, err)
 			}
 		}
 		for _, check := range []struct {
 			path string
 			mode uint16
 		}{
+			{path: "/mnt/asl/opt/init/tini", mode: linux.ModeRegular | 0o555},
 			{path: "/mnt/asl/opt/xta64/boot", mode: linux.ModeRegular | 0o555},
 			{path: "/mnt/asl/opt/glibc/lib/libc.so.6", mode: linux.ModeRegular | 0o555},
 			{path: "/mnt/asl/opt/glibc/SHA256SUMS", mode: linux.ModeRegular | 0o444},
@@ -109,8 +114,9 @@ func TestBox64NativeRuntime(t *testing.T) {
 	}
 	defer func() { _ = file.Close() }()
 	paths, err := file.DynString(elf.DT_RPATH)
-	if err != nil || len(paths) != 1 || paths[0] != assets.GlibcLibraryPath {
-		t.Fatalf("native runtime path: %q err=%v", paths, err)
+	wantRPATH := assets.GlibcLibraryPath + ":" + assets.OptMountPath + "/graphics/lib/xta64"
+	if err != nil || len(paths) != 1 || paths[0] != wantRPATH {
+		t.Fatalf("native runtime path: %q err=%v, want [%q]", paths, err, wantRPATH)
 	}
 	for _, program := range file.Progs {
 		if program.Type != elf.PT_INTERP {

@@ -109,9 +109,9 @@ flowchart LR
 | --- | --- | --- |
 | `<dir>/gpu` | `/dev/dri/renderD128`（`226:128`） | Sentry `virtgpu` 连接宿主 `KumquatServer` |
 | `<dir>/video` | `/dev/video0`（`81:0`，需宿主存在硬件解码器） | Sentry V4L2 M2M 连接宿主 `VideoServer` |
-| `<dir>/s/`（只读 bind） | `/mnt/asl/run/wayland/wayland-0` | 宿主纯 Rust Wayland Server 监听目录 |
-| 容器可写 `tmpfs`（`0700`） | `/mnt/asl/run/xdg`（预建 `wayland-0 -> ../wayland/wayland-0` 与 `flock` 锁定的 `wayland-0.lock`） | `XDG_RUNTIME_DIR`，确保嵌套合成器自动顺延到 `wayland-1` |
-| APK `assets/mnt/opt/graphics/` | `/mnt/asl/opt/graphics/` | 客体图形运行库、ICD、VA-API 驱动与会话脚本 |
+| `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/wayland/wayland-0` | 宿主纯 Rust Wayland Server 监听目录 |
+| 容器可写 `tmpfs`（`0700`，覆盖预建空挂载点） | `/mnt/asl/run/xdg`（预建 `wayland-0 -> ../wayland/wayland-0` 与 `flock` 锁定的 `wayland-0.lock`） | `XDG_RUNTIME_DIR`，确保嵌套合成器自动顺延到 `wayland-1` |
+| APK `assets/mnt/opt/graphics/`（随 `assets/mnt/` 1:1 只读挂载） | `/mnt/asl/opt/graphics/` | 客体图形运行库、ICD、VA-API 驱动与会话脚本 |
 
 引擎按宿主 Kumquat `QUERY_HOST_CAPS`（`0x404`/`0x3404`）能力位为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：始终注入 `WAYLAND_DISPLAY=wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`、`LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`；按能力位条件注入 `VK_DRIVER_FILES`（`HOST_CAP_VULKAN`）、Zink 桌面 GL 覆盖（`HOST_CAP_ZINK`）与 `LIBVA_DRIVER_NAME=asl` / `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`（`HOST_CAP_VIDEO_DECODE`）。未声明 `dev.rosetta.display=true` 的容器完全隔离，不暴露任何图形/视频设备节点或环境变量。
 

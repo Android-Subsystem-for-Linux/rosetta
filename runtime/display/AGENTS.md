@@ -17,6 +17,6 @@
   - 基于 `ALooper` + `AChoreographer`（API 26）的按需 VSYNC 呈现线程独占 `FramePresenter` 生命周期，静态桌面零空闲唤醒，`attachSurface`/`detachSurface` 通过同步控制队列串行执行；
 - 通过 UniFFI 直接向 `wl_seat` 投递键盘、指针、触控、剪贴板与 IME 事件（无 `input` UDS）。
 
-宿主目录按 `SHA-256(containerId)` 前 16 位十六进制确定性派生（`<filesDir>/d/<hex16>`，由 `DisplaySockets.socketDirectory` 与 `runtime/core/sentry/pkg/engine/runtime.go` 共用同一规则）：`<dir>/gpu` 供 Sentry 树外 `virtgpu` 直连，`<dir>/s/` 只读 bind 至容器 `/mnt/asl/run/wayland` 并仅暴露 `wayland-0`，容器 `/mnt/asl/run/xdg` 挂载可写 `tmpfs` 供 `XDG_RUNTIME_DIR` 使用，Sentry 并在其内预建 `wayland-0 -> ../wayland/wayland-0` 符号链接与 `flock` 锁定的 `wayland-0.lock`（使标准相对路径 `WAYLAND_DISPLAY=wayland-0` 可用且嵌套合成器自动顺延到 `wayland-1`）。容器删除时由引擎清理 `<dir>` 目录。
+宿主目录按 `SHA-256(containerId)` 前 16 位十六进制确定性派生（`<filesDir>/d/<hex16>`，由 `DisplaySockets.socketDirectory` 与 `runtime/core/sentry/pkg/engine/runtime.go` 共用同一规则）：`<dir>/gpu` 供 Sentry 树外 `virtgpu` 直连；在 `/mnt/asl/` 整树只读挂载预创建的只读空挂载点之上，`<dir>/s/` 只读 bind 覆盖容器 `/mnt/asl/run/wayland` 并仅暴露 `wayland-0`，容器 `/mnt/asl/run/xdg` 覆盖挂载可写 `tmpfs` 供 `XDG_RUNTIME_DIR` 使用，Sentry 并在其内预建 `wayland-0 -> ../wayland/wayland-0` 符号链接与 `flock` 锁定的 `wayland-0.lock`（使标准相对路径 `WAYLAND_DISPLAY=wayland-0` 可用且嵌套合成器自动顺延到 `wayland-1`）。容器删除时由引擎清理 `<dir>` 目录。
 
 `libgfxstream_backend.so` 与 `librosetta_display.so` 均由 Bazel `elf_audit_test` 门禁（包含在 `bazel test //...`）逐项校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 26 stub 或声明的同包库范围内。

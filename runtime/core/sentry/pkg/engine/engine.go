@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/network"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/logcat"
@@ -228,9 +229,9 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		// There is no docker-proxy binary: the bridge driver publishes ports
 		// itself.
 		"--userland-proxy=false",
-		// tini is packaged in the APK runtime resources under init/tini and
+		// tini is packaged in the APK runtime resources under opt/init/tini and
 		// bind-mounted read-only by Sentry from its source namespace when --init is used.
-		"--init-path", filepath.Join(decorfs.ResourcePath(dataDir), "init/tini"),
+		"--init-path", filepath.Join(decorfs.ResourcePath(dataDir), assets.InitResourcePath),
 	})
 
 	runtime := registerTaskRuntime(host, dataDir, supported)

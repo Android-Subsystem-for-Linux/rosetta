@@ -2,12 +2,11 @@
 
 [文档目录](../README.md) · [rootfs](rootfs.md) · [映射文件](../ipc/mapping-files.md) · [术语表](../guide/glossary.md)
 
-APK 的 `assets/mnt/` 分为两棵子树：`init/`（容器 `--init` 用的静态 `tini`，仅留在 Sentry 源命名空间，不暴露到容器 `/mnt/asl/`）与 `opt/`（`audio/`、`glibc/`、`graphics/`、`xta64/` 等只读静态运行载荷），并在需要声明可执行位或符号链接的目录下附带隐藏的 `.metadata` 文件（只由 `decorfs` 内部消费，对外完全隐身）。Sentry 在自己的源命名空间中把整个 `assets/mnt/` 只读挂到 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 在容器内挂起极轻量的 `/mnt/asl` 骨架 `tmpfs`，把 `<dataDir>/assets/opt/` 单次只读 bind 到 `/mnt/asl/opt/`，再按容器声明的能力按需执行 OCI 挂载（在 `/mnt/asl/run/` 下动态创建 `pulse/`、`wayland/`、`xdg/`，不再需要静态占位 `README.txt`），最后把 `/mnt/asl` 骨架本身封存为只读。新组件的静态文件只要进入 `assets/mnt/opt/` 就自动出现在 `/mnt/asl/opt/`，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如 `--init` 绑定的 `init/tini`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
+APK 的 `assets/mnt/` 与容器 `/mnt/asl/` 保持 1:1 整树只读映射，分为两棵子树：`opt/`（`audio/`、`glibc/`、`graphics/`、`init/`、`xta64/` 等只读静态运行载荷）与 `run/`（`pulse/`、`wayland/`、`xdg/` 运行期动态挂载点目录，构建期通过 `bundle_tree.empty_dirs` 写出仅含 `{}` 的隐身 `.metadata` 占位，由 `decorfs` 物化为 `0555` 只读纯空目录）。需要声明可执行位或符号链接的目录同样在构建期附带隐身 `.metadata` 文件（只由 `decorfs` 内部消费，对外完全隐身）。Sentry 在自己的源命名空间中把整个 `assets/mnt/` 只读挂到 `<dataDir>/assets/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 单次将 `<dataDir>/assets/` 只读 bind 到容器 `/mnt/asl/`，随后按原顺序执行全部 OCI 挂载（开启音频或显示能力时直接覆盖在预创建的 `/mnt/asl/run/{pulse,wayland,xdg}` 空目录挂载点上）。新组件的文件只要进入 `assets/mnt/` 就自动出现在 `/mnt/asl/` 对应相对路径下，不需要新增挂载代码。OCI `bind` 挂载的源路径落在 `<dataDir>/assets/` 下且声明为只读时（例如 `--init` 绑定的 `opt/init/tini`），同样从源命名空间直接只读挂入容器。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid
 flowchart LR
-    Glibc["Debian ARM64 glibc<br/>opt/glibc/"] --> Bundle["Bazel //app:rosetta_*"]
-    Xta64["guest/xta64 + @tini<br/>opt/xta64/ 与 init/tini"] --> Bundle
+    Core["guest/{glibc,xta64,init} + empty_dirs<br/>opt/{glibc,xta64,init}/ 与 run/{pulse,wayland,xdg}/"] --> Bundle["Bazel //app:rosetta_*"]
     Graphics["guest/graphics<br/>opt/graphics/"] --> Bundle
     Audio["runtime/audio<br/>opt/audio/"] --> Bundle
     Bundle --> APK["APK assets/mnt/"]
@@ -15,26 +14,27 @@ flowchart LR
     APK --> R["Resources"]
     Embed --> R
     R --> D["Sentry 源命名空间<br/>&lt;dataDir&gt;/assets"]
-    D -->|"opt/ 只读挂载"| G["容器 /mnt/asl/opt/"]
-    D -->|"init/tini 只读 OCI bind"| B["容器 /sbin/docker-init"]
-    Host["宿主 Audio/Display socket + tmpfs"] -->|"按能力按需挂载"| Run["容器 /mnt/asl/run/{pulse,wayland,xdg}"]
+    D -->|"整树 1:1 只读挂载"| G["容器 /mnt/asl/<br/>opt/* + 纯空 run/*"]
+    D -->|"opt/init/tini 只读 OCI bind"| B["容器 /sbin/docker-init"]
+    Host["宿主 Audio/Display socket + tmpfs"] -->|"按能力覆盖挂载"| Run["容器 /mnt/asl/run/{pulse,wayland,xdg}"]
 ```
 
 ## 打包、枚举与执行权限判定
 
 全部客体载荷统一由 Bazel 打包并汇入最终 APK（与 standalone `go:embed` 共用同一来源）：
 
-- `init/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `tini` 与许可证（仅在 Sentry 源命名空间可见，不挂入容器 `/mnt/asl/`）；
+- `opt/init/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `tini` 与许可证（`--init` 由 Sentry 从源命名空间只读 bind 到容器 `/sbin/docker-init`）；
 - `opt/glibc/`：供 `xta64` 使用的私有 AArch64 glibc、动态加载器 `ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
 - `opt/xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
-- `opt/graphics/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`lib/` 仅含 `.metadata` 物化的标准 SONAME 符号链接；`lib/private/` 隔离 `libasl-egl.so`/`libasl-gbm.so`/`libasl-gles.so`/`libasl-vulkan.so`/`libmobileglues.so`/7 个 gfxstream 客体库/`libc++.so.1` 与回退 `libwayland-client.so.0`/`libffi.so.8`；`bin/asl-desktop-session` 启动脚本、`share/vulkan/icd.d/asl_icd.aarch64.json`、`share/mobileglues/config.json`、许可证与 `SHA256SUMS`）；
-- `opt/audio/`（随 `runtime/audio/android` 引入）：`runtime/audio/native/assets/mnt/opt/audio/` 下的 ALSA/PipeWire 只读配置模板。
+- `opt/graphics/`（随 `:sys:display` 引入）：`guest/graphics` 交叉编译并校核的 Linux ARM64 图形载荷（`lib/` 仅含 `.metadata` 物化的标准 SONAME 符号链接；`lib/private/` 隔离 `libasl-egl.so`/`libasl-gbm.so`/`libasl-gles.so`/`libasl-vulkan.so`/`libmobileglues.so`/7 个 gfxstream 客体库/`libc++.so.1` 与回退 `libwayland-client.so.0`/`libffi.so.8`；`lib/zink/`、`lib/dri/` 与 `lib/xta64/` 承载 Mesa Zink、`asl_drv_video.so` 与 Box64 图形运行库闭包；`bin/asl-desktop-session` 启动脚本、`share/vulkan/icd.d/asl_icd.aarch64.json`、`share/mobileglues/config.json`、许可证与 `SHA256SUMS`）；
+- `opt/audio/`（随 `runtime/audio/android` 引入）：`runtime/audio/native/assets/mnt/opt/audio/` 下的 ALSA/PipeWire 只读配置模板；
+- `run/{pulse,wayland,xdg}/`（由核心 `//runtime/core/sentry/assets:mnt` 通过 `bundle_tree.empty_dirs` 生成）：各目录仅含内容为 `{}` 的隐身 `.metadata`，经 `decorfs` 物化为 `0555` 只读纯空挂载点目录，避免各可选子系统资产重复声明，并保证 APK 与 standalone `go:embed` 拥有完全一致的挂载点拓扑。
 
 最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP 的 `STORED`（不压缩）方法，包含无扩展名的 `boot`/`tini`、`.metadata` 和全部嵌套文件。APK 打包规则不忽略以 `.` 开头的资产文件，确保 `.metadata` 正常打包进 APK。
 
-逻辑资源名直接相对于 `mnt/`，目录枚举和文件打开都以它为根。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`，`.metadata` 由 Go 侧直接通过 `golang.org/x/mobile/asset.Open`（NDK `AAssetManager_open`）读取（无需额外 Kotlin 桥接，也不走 Supervisor AppFuse 代理）。standalone 使用 `embed.FS`（`//go:embed all:mnt`）。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
+逻辑资源名直接相对于 `mnt/`，目录枚举和文件打开都以它为根。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`，`.metadata` 由 Go 侧直接通过 `golang.org/x/mobile/asset.Open`（NDK `AAssetManager_open`）读取（无需额外 Kotlin 桥接，也不走 Supervisor AppFuse 代理）。standalone 使用 `embed.FS`（`//go:embed all:mnt`）。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点，因此需要预建的纯空挂载点目录统一由 `bundle_tree.empty_dirs` 在构建期生成内容为 `{}` 的隐身 `.metadata`（不向源码树落盘静态点文件），既让 APK 与 `embed.FS` 保留目录项，又经 `decorfs` 对容器呈现为纯空 `0555` 目录。
 
-APK assets 与 Go `embed.FS` 均不保留源文件 POSIX 权限位，也不原生支持符号链接。每个需要声明可执行文件或虚拟符号链接的目录在构建期自动生成 `.metadata`（UTF-8 JSON，支持 `executables` 数组与 `symlinks` 映射），由 `decorfs` 在装载只读资源树时读取并消费：
+APK assets 与 Go `embed.FS` 均不保留源文件 POSIX 权限位，也不原生支持符号链接。每个需要声明可执行文件、虚拟符号链接或纯空挂载点占位的目录在构建期自动生成 `.metadata`（UTF-8 JSON，支持 `executables` 数组与 `symlinks` 映射；空挂载点目录为 `{}`），由 `decorfs` 在装载只读资源树时读取并消费：
 
 - `.metadata` 对 `decorfs` 外部完全隐身：不创建 VFS 目录项，`readdir`/`stat`/`lstat`/`open`/`readlink` 均不可见（返回 `ENOENT`）；
 - 未出现在 `executables` 中的普通文件一律为 `0444`，不再通过读取文件头魔数猜测可执行权限；出现在 `executables` 中的普通文件为 `0555`；目录为 `0555`；
@@ -112,11 +112,11 @@ Supervisor 的资源代理使用进程唯一的 AppFuse 回调 HandlerThread。`
 | 访问位置 | 可见内容 |
 |---|---|
 | Sentry 源命名空间的 `<dataDir>/assets/` | 挂载点由 Sentry 在命名空间内创建，宿主没有对应目录；资源字节保存在 APK 中，普通 VFS 目录操作可枚举全部已打包子项，容器装配前即可访问 |
-| 容器的 `/mnt/asl/opt/` | 源命名空间 `<dataDir>/assets/opt/` 的只读挂载，同一文件在两处的设备号和 inode 号相同；`glibc/`、`xta64/`、`audio/`、`graphics/` 等静态子树原样保留；`init/` 不挂入 `/mnt/asl/` |
-| 容器的 `/mnt/asl/run/` | 仅在容器启用音频或显示能力时由 OCI 挂载按需创建，承载 `pulse/`（只读 bind）、`wayland/`（只读 bind）与 `xdg/`（容器用户可写 `tmpfs`，作 `XDG_RUNTIME_DIR`）；未启用时目录不存在 |
-| 只读 OCI `bind`（源在 `<dataDir>/assets/` 下） | 从源命名空间查找该文件或目录并只读挂入容器（如容器引擎 `--init` 将 `init/tini` 挂入 `/sbin/docker-init`）；未带 `ro` 选项时启动报错 |
+| 容器的 `/mnt/asl/` | 源命名空间 `<dataDir>/assets/` 的单次整树 1:1 只读挂载，同一文件在两处的设备号和 inode 号相同；包含静态载荷 `opt/{audio,glibc,graphics,init,xta64}/` 与预创建的只读纯空挂载点目录 `run/{pulse,wayland,xdg}/` |
+| 容器的 `/mnt/asl/run/{pulse,wayland,xdg}` | 未启用音频或显示能力时为 `decorfs` 由隐身 `{}` `.metadata` 物化的 `0555` 只读纯空目录；启用对应能力时由 OCI 挂载直接覆盖为 `pulse/`（只读 bind）、`wayland/`（只读 bind）与 `xdg/`（容器用户可写 `tmpfs`，作 `XDG_RUNTIME_DIR`） |
+| 只读 OCI `bind`（源在 `<dataDir>/assets/` 下） | 从源命名空间查找该文件或目录并只读挂入容器（如容器引擎 `--init` 将 `opt/init/tini` 挂入 `/sbin/docker-init`）；未带 `ro` 选项时启动报错 |
 
-Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<filesDir>` 的挂载点都在这个命名空间里创建；后者以宿主数据目录里的 `files/` 为内容来源（`files/` 不存在时 Sentry 先按 `0700` 建立），前者不需要宿主目录。Sentry 在容器根文件系统中准备 `/mnt/asl` 骨架 `tmpfs`，先将 `<dataDir>/assets/opt/` 只读 bind 到 `/mnt/asl/opt/`，随后按原顺序执行全部 OCI 挂载（`/mnt/asl/run/*` 子挂载目标由内核自动创建，无需静态占位文件），若同时挂载了 `/mnt/asl/run/wayland` 与 `/mnt/asl/run/xdg` 则自动在 `xdg/` 内建立 `wayland-0 -> ../wayland/wayland-0` 符号链接并持有 `wayland-0.lock` 的独占 BSD `flock`（使标准相对路径 `WAYLAND_DISPLAY=wayland-0` 可用且嵌套合成器自动顺延到 `wayland-1`），最后将 `/mnt/asl` 骨架封存为只读。同名或父路径挂载可以覆盖 `/mnt/asl` 或 `/mnt/asl/opt`，只读 `opt/` 子树内的子挂载目标须已存在。没有可写层的 overlay rootfs 需要预先包含 `/mnt/asl` 目录。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
+Sentry 的源命名空间随内核创建和释放。`<dataDir>/assets` 与 `<filesDir>` 的挂载点都在这个命名空间里创建；后者以宿主数据目录里的 `files/` 为内容来源（`files/` 不存在时 Sentry 先按 `0700` 建立），前者不需要宿主目录。容器启动时，Sentry 在执行 OCI 挂载之前先单次将 `<dataDir>/assets/` 只读 bind 到容器 `/mnt/asl/`，随后按原顺序执行全部 OCI 挂载（音频/显示挂载直接覆盖在预创建的 `/mnt/asl/run/{pulse,wayland,xdg}` 空目录挂载点上）；若同时挂载了 `/mnt/asl/run/wayland` 与 `/mnt/asl/run/xdg`，则自动在 `xdg/` 内建立 `wayland-0 -> ../wayland/wayland-0` 符号链接并持有 `wayland-0.lock` 的独占 BSD `flock`（使标准相对路径 `WAYLAND_DISPLAY=wayland-0` 可用且嵌套合成器自动顺延到 `wayland-1`）。同名或父路径挂载可以覆盖 `/mnt/asl` 或其子目录，只读 `/mnt/asl` 子树内的子挂载目标须已存在。没有可写层的 overlay rootfs 需要预先包含 `/mnt/asl` 目录。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
 
 checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两处路径继续引用同一 inode，已打开资源的数据 FD 从同一构建的 Resources 重新取得。
 

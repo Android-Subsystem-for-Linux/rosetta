@@ -28,6 +28,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//runtime/core/sentry/api:hosted",
+        "//runtime/core/sentry/assets",
         "//runtime/core/sentry/pkg/engine/internal/layer",
         "//runtime/core/sentry/pkg/engine/internal/network",
         "//runtime/core/sentry/pkg/hosted/goasync",

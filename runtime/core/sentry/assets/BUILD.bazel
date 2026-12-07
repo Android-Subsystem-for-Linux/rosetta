@@ -12,8 +12,13 @@ config_setting(
 
 bundle_tree(
     name = "mnt",
+    empty_dirs = [
+        "run/pulse",
+        "run/wayland",
+        "run/xdg",
+    ],
     trees = {
-        "//guest/init:payload": "init",
+        "//guest/init:payload": "opt/init",
         "//guest/glibc:payload": "opt/glibc",
         "//guest/xta64:payload": "opt/xta64",
     },

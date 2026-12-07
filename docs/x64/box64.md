@@ -33,7 +33,7 @@ flowchart TB
     Stage --> RunAssets["APK assets/mnt/opt/glibc<br/>glibc / 加载器 / libgcc"]
     Assets --> API["运行时 APK assets API"]
     RunAssets --> API
-    API --> Guest["decorfs 只读资源挂载<br/>/mnt/asl/opt"]
+    API --> Guest["decorfs 1:1 只读资源挂载<br/>/mnt/asl/"]
     Stage --> Embed["standalone 同源 go:embed"]
 ```
 

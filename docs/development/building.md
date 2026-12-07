@@ -110,7 +110,7 @@ flowchart TB
         HostedAbi & Prost --> Shim["runtime/core/shim<br/>rules_rust + UniFFI<br/>libshim.so"]
         Audio["runtime/audio/native<br/>PulseAudio 17.0 / libsndfile / speexdsp / Oboe<br/>5 个 .so + UniFFI + mnt/opt/audio"]
         Display["runtime/display/native + guest/graphics<br/>宿主 Wayland Server + 16KB libgfxstream_backend.so<br/>+ libasl-{egl,gbm,gles}.so + MobileGlues"]
-        Xta64["guest/xta64 + guest/glibc + tini<br/>mnt/{init,opt/{xta64,glibc}}"]
+        Xta64["guest/xta64 + guest/glibc + guest/init<br/>mnt/{opt/{xta64,glibc,init},run/{pulse,wayland,xdg}}"]
         Arcane["guest/arcane<br/>ui-image.{tar,json}"]
         DevToolsCli["devtools/cli<br/>QuickJS-NG + nghttp2 + TS Fat APE"]
     end
