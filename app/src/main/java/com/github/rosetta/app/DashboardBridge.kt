@@ -12,6 +12,7 @@ import com.github.rosetta.sys.display.DisplayRole
 import com.github.rosetta.sys.display.DisplayState
 import com.github.rosetta.sys.display.IDisplay
 import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.parcel.AsyncReply
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -258,18 +259,22 @@ class DashboardBridge(
     private suspend fun dispatch(method: String, params: JsonObject?): JsonElement = when (method) {
         "getStatus" -> buildStatus()
 
-        "readConfig" -> JsonPrimitive(engine.readConfig())
+        "readConfig" -> {
+            val config = AsyncReply.await(engine) { readConfig(it) }
+            JsonPrimitive(config)
+        }
 
         "updateConfig" -> {
             val configJson = params?.get("configJson")?.jsonPrimitive?.content
                 ?: error("Missing configJson")
-            engine.updateConfig(configJson)
+            AsyncReply.awaitUnit(engine) { updateConfig(configJson, it) }
             buildJsonObject { put("ok", true) }
         }
 
         "probeRegistry" -> {
             val target = params?.get("target")?.jsonPrimitive?.content.orEmpty()
-            JsonPrimitive(engine.probeRegistry(target))
+            val result = AsyncReply.await(engine) { probeRegistry(target, it) }
+            JsonPrimitive(result)
         }
 
         "openDisplay" -> {
@@ -296,9 +301,11 @@ class DashboardBridge(
         else -> error("Unknown bridge method: $method")
     }
 
-    private fun queryDisplayState(containerId: String): JsonObject? {
+    private suspend fun queryDisplayState(containerId: String): JsonObject? {
         for (name in listOf("display:moby:$containerId", "display:$containerId")) {
-            val endpoint = runCatching { supervisor.find(name)?.endpoint }.getOrNull() ?: continue
+            val endpoint = runCatching {
+                AsyncReply.awaitOrNull(supervisor) { find(name, it) }?.endpoint
+            }.getOrNull() ?: continue
             val state = runCatching { IDisplay.Stub.asInterface(endpoint).state() }.getOrNull()
                 ?: continue
             return displayStateJson(containerId, state)
@@ -306,12 +313,16 @@ class DashboardBridge(
         return null
     }
 
-    private fun listDisplayStates(): JsonElement = buildJsonArray {
-        val workers = runCatching { supervisor.listWorkers() }.getOrDefault(emptyList())
+    private suspend fun listDisplayStates(): JsonElement = buildJsonArray {
+        val workers = runCatching {
+            AsyncReply.await(supervisor) { listWorkers(it) }
+        }.getOrDefault(emptyList())
         for (info in workers) {
             if (info.role != DisplayRole.KEY) continue
             val name = info.name ?: continue
-            val endpoint = runCatching { supervisor.find(name)?.endpoint }.getOrNull() ?: continue
+            val endpoint = runCatching {
+                AsyncReply.awaitOrNull(supervisor) { find(name, it) }?.endpoint
+            }.getOrNull() ?: continue
             val state = runCatching { IDisplay.Stub.asInterface(endpoint).state() }.getOrNull()
                 ?: continue
             val containerId = name.removePrefix("display:moby:").removePrefix("display:")
@@ -340,8 +351,8 @@ class DashboardBridge(
             put("imeActive", state.imeActive)
         }
 
-    private fun buildStatus(): JsonObject {
-        val socketPath = engine.socketPath()
+    private suspend fun buildStatus(): JsonObject {
+        val socketPath = AsyncReply.await(engine) { socketPath(it) }
         val info = documentOrNull("/info")
         val version = documentOrNull("/version")
         return buildJsonObject {

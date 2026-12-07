@@ -2,7 +2,7 @@
 
 [Binder](binder.md) · [runsc 输出转发](runsc-stream.md) · [内存文件](../runtime/memory.md)
 
-`SharedByteStream` 是框架的大块顺序输出接口。UI 与 runsc 接入层从容器 AIDL 得到同一种可关闭的 Parcelable。生产者包括 guest 文件读取、Sentry 栈输出、Go 性能采集和指标导出。
+`SharedByteStream`（`com.github.rosetta.worker.parcel.SharedByteStream`，位于 `framework/worker/runtime`）是通用框架的大块顺序输出接口。UI、runsc 接入层与任意角色均可经 AIDL 传递同一种可关闭的 Parcelable。生产者包括 guest 文件读取、Sentry 栈输出、Go 性能采集和指标导出。
 
 ```mermaid
 flowchart LR
@@ -23,7 +23,7 @@ Sentry 可以把 Go Reader 的字节直接读入共享映射，也可以把写�
 
 ## 发布与终态
 
-控制消息由 `proto/src/main/proto/rosetta/hosted/stream.proto` 定义，使用长度前缀 Protobuf。两端都按槽序读取，游标由各端自己维护。
+控制消息由 `contracts/proto/rosetta/hosted/stream.proto`（独立 JVM 目标 `//contracts/proto:stream_proto_jvm`，零 gRPC 依赖）定义，使用长度前缀 Protobuf。两端都按槽序读取，游标由各端自己维护。
 
 | 消息 | 语义 |
 |---|---|

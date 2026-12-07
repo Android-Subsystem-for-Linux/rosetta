@@ -42,7 +42,7 @@ sequenceDiagram
 | FGS | `SupervisorService` 是唯一 FGS；冷启动时 Provider 返回 `need_supervisor`，由 Mac 执行既定 shell `am` 命令 |
 | 绑定 | Application Context、`flags=0`；整个 `:devtools` 进程共用一条逻辑 `ServiceConnection`，不使用 `BIND_AUTO_CREATE` |
 | 初始化等待 | `ISupervisor` 等现有方法内部等待 `readyGate`；`SupervisorConnected` 确认 `DevToolsRole` 已持有效 `ISupervisor` 且流就绪 |
-| 权限 | Provider 导出并声明 `DUMP`；同步入口先捕获并核对实际 Binder UID，再进入协程；`IDevTools.attach` 通过 `Role.fromBinder` 核对同应用 UID |
+| 权限 | Provider 导出并声明 `DUMP`；同步入口先捕获并核对实际 Binder UID，再进入协程；`IDevTools.attach` 通过 `Role.asyncBinder` 在 Binder 线程同步核对同应用 UID |
 
 ## content 入口
 

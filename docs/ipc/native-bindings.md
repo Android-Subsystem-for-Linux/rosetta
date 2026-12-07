@@ -24,14 +24,14 @@ flowchart TB
 
 | 方向 | Go 侧原语（`pkg/hosted/goasync`） | `gobind-bazel` 生成的 Kotlin 侧产物 | 取消与异常语义 |
 |---|---|---|---|
-| Kotlin → Go | `Run` / `RunVoid` / `RunInt64` / `RunString` / `RunBytes` 派生 `context.Context` 并在 goroutine 内执行（带 panic 恢复） | `<Pkg>Async.kt` 去掉 `Async` 后缀与 `cb` 生成 `suspend fun`（如 `sentryBoot`、`engineStart`、`Sentry_.waitDone`、`Daemon.probeRegistry`、`ExecSession.waitExit`） | 协程取消触发 `CancelHandle.cancel()` 取消 Go `ctx`；`canceled=true` 映射 `CancellationException`，业务错误映射 `GoException`（由 `Role.fromBinder` 转为 Binder 可序列化的 `IllegalStateException`） |
+| Kotlin → Go | `Run` / `RunVoid` / `RunInt64` / `RunString` / `RunBytes` 派生 `context.Context` 并在 goroutine 内执行（带 panic 恢复） | `<Pkg>Async.kt` 去掉 `Async` 后缀与 `cb` 生成 `suspend fun`（如 `sentryBoot`、`engineStart`、`Sentry_.waitDone`、`Daemon.probeRegistry`、`ExecSession.waitExit`） | 协程取消触发 `CancelHandle.cancel()` 取消 Go `ctx`；`canceled=true` 映射 `CancellationException`，业务错误映射 `GoException`（由 `AsyncReply` / `Role.syncBinder` 转为 Binder 可序列化的 `IllegalStateException`） |
 | Go → Kotlin | `Await` / `AwaitVoid` / `AwaitInt64` / `AwaitString` / `AwaitBytes` 等待回调；`ctx` 取消时调用 `CancelHandle.Cancel()` 并等待宿主回调结束 | `Suspend<Iface>.kt` 生成 `interface Suspend<Iface>` 与 `toGobind(scope)` 适配器（如 `SuspendSentryHostProxy`、`SuspendAddressSpaceProxy`、`SuspendHost`） | `launchGobindProxy` 以 `CoroutineStart.UNDISPATCHED` 启动，保证 `ParcelFileDescriptor.adoptFd` 与 `try/finally` 在即时取消时仍确定性关闭 FD；`Await` 等 Kotlin `finally` 完成后再返回以防借用 FD 提前关闭 |
 
 安全不变量（由 `goasync_test` 回归守护）：
 
 - **`[]byte` 临时借用防 UAF**：gomobile 对所有 Java → Go 的 `[]byte` 入参采用 `modeTransient`（`GetByteArrayElements` 零拷贝），Go 方法一旦返回 C 侧立即 `ReleaseByteArrayElements`。因此所有 Kotlin → Go 的 `*Async(..., data []byte, ...)` 必须在起 goroutine 前同步 `bytes.Clone(data)`，`goasync` 的 `BytesCompletion.Resolve(value []byte)` 同样在发往 channel 前先 `bytes.Clone(value)`。
 - **跨 JNI 接口值必须可哈希**：gomobile 的 `seq.ToRefNum` 以 `map[any]int32` 索引所有跨边界 Go 对象，含函数字段的 `CancelHandle` 与 `*Completion` 实现一律使用指针接收者。
-- **热路径与瞬时操作保持同步**：`CreateThread` / `StartThread`、`State` / `SwapHost` / `ExecutorUsage` / `SetLogLevel`、`Signal` / `SignalForeground`、`SocketPath` / `ContainerExited`、`ReadDir` / `OpenAssetFD` 以及仅做非阻塞通道建链的 `SharedByteStream` 启动方法保持同步。
+- **热路径与瞬时操作保持同步**：`CreateThread` / `StartThread`、`State` / `SwapHost` / `ExecutorUsage` / `SetLogLevel`、`Signal` / `SignalForeground`、`SocketPath` / `ContainerExited`、`ReadDir` 以及仅做非阻塞通道建链的 `SharedByteStream` 启动方法保持同步。`OpenAssetFDAsync` 经 `goasync.AwaitInt64` 接入 `IWorkerHost.openAssetFd` 的 `AsyncReply`，避免冷打开 APK 资产时阻塞 `:supervisor` Binder 线程。
 
 ## 直接类型化的方法
 
@@ -84,7 +84,7 @@ flowchart TB
 
 dockerd 的日志不经过 Kotlin：engine 经共用的 `core/pkg/logcat` 直接写 logcat，标签 `dockerd`，优先级按 android.util.Log 映射。
 
-`engine.Host` 中除 `Signal` / `SignalForeground` 保持同步外，其余跨进程 Binder RPC 均为 `*Async(..., cb) goasync.CancelHandle`（Kotlin 侧实现生成的 `SuspendHost` 接口，由 `EngineContainerHost` 在 `Dispatchers.IO` 执行并在挂起前同步接管所有传入 FD），Go 侧经 `goasync.Await*` 接入 containerd task `ctx`：
+`engine.Host` 中除 `Signal` / `SignalForeground` 保持同步外，其余跨进程 Binder RPC 均为 `*Async(..., cb) goasync.CancelHandle`（Kotlin 侧实现生成的 `SuspendHost` 接口，由 `EngineContainerHost` 直接经 `AsyncReply.await*` 非阻塞发起并在挂起前同步接管所有传入 FD），Go 侧经 `goasync.Await*` 接入 containerd task `ctx`：
 
 | 方法 | 参数与结果 |
 |---|---|

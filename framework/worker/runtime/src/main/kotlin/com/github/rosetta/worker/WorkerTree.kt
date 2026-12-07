@@ -6,6 +6,7 @@ import android.os.Parcelable
 import android.os.Process
 import android.util.Log
 import com.github.rosetta.worker.parcel.AssetFileResult
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.NamedWorker
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.RoleKey
@@ -30,7 +31,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -98,10 +98,14 @@ class WorkerTree(
         claimed: MutableSet<WorkerId>,
     ) {
         workers.connect(launch, true, expected)
-        workers.callWorker(launch.id) { it.attachHost(Host(launch.id)) }
+        workers.callWorker(launch.id) { worker ->
+            AsyncReply.await(worker) { attachHost(Host(launch.id), it) }
+        }
         workers.ready(launch.id)
         claimed += launch.id
-        val children = workers.callWorker(launch.id) { it.children() }
+        val children = workers.callWorker(launch.id) { worker ->
+            AsyncReply.await(worker) { children(it) }
+        }
         // A child that died, for example while Supervisor was gone, is retired as an orphan
         // without failing its parent.
         for (child in children) {
@@ -179,7 +183,9 @@ class WorkerTree(
         var spawned: SpawnedWorker? = null
         try {
             val connection = workers.connect(launch)
-            workers.callWorker(launch.id) { it.attachHost(Host(launch.id)) }
+            workers.callWorker(launch.id) { worker ->
+                AsyncReply.await(worker) { attachHost(Host(launch.id), it) }
+            }
             workers.ready(launch.id)
             spawned = SpawnedWorker(workers.reference(launch.id), connection.roleEndpoint)
             return spawned
@@ -250,7 +256,11 @@ class WorkerTree(
         } catch (_: WorkerStore.ComponentsExhausted) {}
         for (record in store.all()) {
             if (record.state == ProcessState.READY) {
-                runCatching { workers.callWorker(record.id) { it.trim() } }.onFailure {}
+                runCatching {
+                    workers.callWorker(record.id) { worker ->
+                        AsyncReply.await(worker) { trim(it) }
+                    }
+                }.onFailure {}
             }
         }
         withTimeout(COMPONENT_RELEASE_TIMEOUT) {
@@ -263,15 +273,17 @@ class WorkerTree(
 
     /** One per Worker; holding it is what lets that Worker manage its own children. */
     inner class Host(private val owner: WorkerId) : IWorkerHost.Stub() {
-        private fun <Result> fromWorker(action: suspend () -> Result): Result {
+        private fun checkWorkerCaller() {
             check(Binder.getCallingUid() == Process.myUid())
-            return runBlocking(scope.coroutineContext) { action() }
         }
 
-        override fun spawn(request: WorkerRequest): SpawnedWorker =
-            fromWorker { this@WorkerTree.spawn(request, owner) }
+        private fun <Result> fromWorker(reply: AsyncReply<Result>, action: suspend () -> Result) =
+            reply.serve(scope, ::checkWorkerCaller, block = action)
 
-        override fun stop(child: WorkerId): Unit = fromWorker {
+        override fun spawn(request: WorkerRequest, reply: AsyncReply<SpawnedWorker>) =
+            fromWorker(reply) { this@WorkerTree.spawn(request, owner) }
+
+        override fun stop(child: WorkerId, reply: AsyncReply<Unit>) = fromWorker(reply) {
             val record = store.get(child) ?: return@fromWorker
             check(record.parent == owner) {
                 "Worker ${child.value} is not a child of ${owner.value}"
@@ -279,9 +291,11 @@ class WorkerTree(
             this@WorkerTree.stop(child)
         }
 
-        override fun exited(code: Int) = fromWorker { store.reportExit(owner, code) }
+        override fun exited(code: Int, reply: AsyncReply<Unit>) =
+            fromWorker(reply) { store.reportExit(owner, code) }
 
-        override fun openAssetFd(name: String): AssetFileResult = fromWorker { assets.open(name) }
+        override fun openAssetFd(name: String, reply: AsyncReply<AssetFileResult>) =
+            fromWorker(reply) { assets.open(name) }
     }
 
     override fun close() {

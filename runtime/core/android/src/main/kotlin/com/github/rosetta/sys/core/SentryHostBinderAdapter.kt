@@ -15,12 +15,12 @@ import com.github.rosetta.sys.core.gobind.proxy.SuspendSentryHostProxy
 import com.github.rosetta.sys.core.gobind.proxy.toGobind
 import com.github.rosetta.sys.core.parcel.Envelope
 import com.github.rosetta.worker.IWorkerHost
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.FileNotFoundException
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
@@ -59,9 +59,9 @@ class SentryHostBinderAdapter(
         return directory.build().toByteArray()
     }
 
-    override fun openAssetFD(name: String): Int {
-        val result = host.openAssetFd(name)
-        return result.file?.use { it.detachFd() } ?: -result.errno
+    override suspend fun openAssetFD(name: String): Long {
+        val result = AsyncReply.await(host) { openAssetFd(name, it) }
+        return (result.file?.use { it.detachFd() } ?: -result.errno).toLong()
     }
 
     override suspend fun spawnAddressSpace(
@@ -71,25 +71,26 @@ class SentryHostBinderAdapter(
         killFD: Long,
     ): AddressSpaceProxy {
         val bootstrap = ExecutorBootstrap.parseFrom(config)
-        val spawned = withContext(Dispatchers.IO) {
-            host.spawn(
+        val spawned = AsyncReply.await(host) {
+            spawn(
                 WorkerRequest(executorRole, ExecutorRole.Arguments(bootstrap.maximumThreads - 1)),
+                it,
             )
         }
         var retained = false
         try {
             val service = IExecutor.Stub.asInterface(spawned.endpoint)
-            val ready = withContext(Dispatchers.IO) {
-                /* systrap 原 fd 归 Go 的数据面所有，必须 dup 而非 adopt：adopt 会让 Kotlin PFD
-                 * 与 Go shared.close 成为双主（fdsan 崩进程）。transact 再 dup 进 executor。 */
-                val fds = listOf(memoryFileFD, controlFD, killFD).map {
-                    ParcelFileDescriptor.fromFd(it.toInt())
-                }
-                try {
-                    service.attach(Envelope(bootstrap), fds[0], fds[1], fds[2]).payload
-                } finally {
-                    fds.forEach { runCatching { it.close() }.onFailure {} }
-                }
+            /* systrap 原 fd 归 Go 的数据面所有，必须 dup 而非 adopt：adopt 会让 Kotlin PFD
+             * 与 Go shared.close 成为双主（fdsan 崩进程）。transact 再 dup 进 executor。 */
+            val fds = listOf(memoryFileFD, controlFD, killFD).map {
+                ParcelFileDescriptor.fromFd(it.toInt())
+            }
+            val ready = try {
+                AsyncReply.await(service) {
+                    attach(Envelope(bootstrap), fds[0], fds[1], fds[2], it)
+                }.payload
+            } finally {
+                fds.forEach { runCatching { it.close() }.onFailure {} }
             }
             val info = ExecutorBinding(spawned.worker, service, ready)
             children.retainExecutor(info)
@@ -97,8 +98,8 @@ class SentryHostBinderAdapter(
             return AddressSpaceProxyImpl(info, children).toGobind(scope)
         } finally {
             if (!retained) {
-                withContext(Dispatchers.IO + NonCancellable) {
-                    runCatching { host.stop(spawned.id) }.onFailure {}
+                withContext(NonCancellable) {
+                    runCatching { AsyncReply.await(host) { stop(spawned.id, it) } }.onFailure {}
                 }
             }
         }

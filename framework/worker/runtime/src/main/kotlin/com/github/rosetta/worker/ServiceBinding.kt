@@ -15,7 +15,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -134,12 +133,10 @@ class ServiceBinding(
         }
     }
 
-    suspend fun <R> call(timeout: Duration = CALL_TIMEOUT, action: () -> R): R {
-        val job = scope.async { action() }
+    suspend fun <R> call(timeout: Duration = CALL_TIMEOUT, action: suspend () -> R): R {
         try {
-            return withTimeout(timeout) { job.await() }
+            return withTimeout(timeout) { action() }
         } catch (error: CancellationException) {
-            job.cancel()
             stop()
             throw error
         }

@@ -1,9 +1,11 @@
 package assets
 
 import (
+	"context"
 	"io"
 	"io/fs"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/fd"
 )
@@ -22,7 +24,9 @@ func (m *ResourceManager) openFD(name string) (int, error) {
 	if m.apk == nil {
 		return m.memFD(name)
 	}
-	raw, err := m.apk.OpenAssetFD(name)
+	raw, err := goasync.AwaitInt64(context.Background(), func(cb goasync.Int64Completion) goasync.CancelHandle {
+		return m.apk.OpenAssetFDAsync(name, cb)
+	})
 	if err != nil {
 		return -1, err
 	}

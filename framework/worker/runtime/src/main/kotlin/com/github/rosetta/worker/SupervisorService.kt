@@ -11,6 +11,7 @@ import android.os.Process
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.startup.StartupEngine
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.NamedWorker
 import com.github.rosetta.worker.parcel.SpawnedWorker
 import com.github.rosetta.worker.parcel.WorkerId
@@ -27,7 +28,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
@@ -154,23 +154,18 @@ class SupervisorService : ComponentService() {
 
     override fun onBind(intent: Intent?): IBinder = rootBinder
 
-    // Capture Android's caller identity on the Binder thread before entering coroutines.
-    private fun <T> fromBinder(action: suspend () -> T): T {
-        checkCaller()
-        return runBlocking(scope.coroutineContext) { action() }
-    }
-
     private val rootBinder = object : ISupervisor.Stub() {
-        override fun spawn(request: WorkerRequest): SpawnedWorker =
-            fromBinder { requireTree().spawn(request, null) }
+        override fun spawn(request: WorkerRequest, reply: AsyncReply<SpawnedWorker>) =
+            reply.serve(scope, ::checkCaller) { requireTree().spawn(request, null) }
 
-        override fun find(name: String): NamedWorker? = fromBinder { requireTree().find(name) }
+        override fun find(name: String, reply: AsyncReply<NamedWorker?>) =
+            reply.serve(scope, ::checkCaller) { requireTree().find(name) }
 
-        override fun listWorkers(): MutableList<WorkerInfo> = fromBinder {
-            requireTree().list().toMutableList()
-        }
+        override fun listWorkers(reply: AsyncReply<List<WorkerInfo>>) =
+            reply.serve(scope, ::checkCaller) { requireTree().list() }
 
-        override fun stopWorker(id: WorkerId) = fromBinder { requireTree().stop(id) }
+        override fun stopWorker(id: WorkerId, reply: AsyncReply<Unit>) =
+            reply.serve(scope, ::checkCaller) { requireTree().stop(id) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

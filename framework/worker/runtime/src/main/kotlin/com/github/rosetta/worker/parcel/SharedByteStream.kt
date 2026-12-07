@@ -1,4 +1,4 @@
-package com.github.rosetta.sys.core.parcel
+package com.github.rosetta.worker.parcel
 
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
@@ -18,7 +18,7 @@ import kotlinx.parcelize.Parcelize
 
 /** A single reader endpoint. Transfer it before the first read and close it after use. */
 @Parcelize
-class SharedByteStream internal constructor(
+class SharedByteStream(
     private val memory: ParcelFileDescriptor,
     private val control: ParcelFileDescriptor,
     private val capacity: Int,

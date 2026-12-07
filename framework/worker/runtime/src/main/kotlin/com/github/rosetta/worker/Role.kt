@@ -5,9 +5,9 @@ import android.os.Binder
 import android.os.IInterface
 import android.os.Parcelable
 import android.os.RemoteException
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.WorkerRef
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.runBlocking
 
 abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
     protected val arguments: Arguments,
@@ -35,17 +35,27 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 
     abstract suspend fun close()
 
-    protected fun <Result> fromBinder(action: suspend () -> Result): Result {
-        val uid = Binder.getCallingUid()
-        check(uid == context.applicationInfo.uid)
-        return runCatching {
-            runBlocking(scope.coroutineContext) { action() }
-        }.getOrElse { error ->
-            // Binder carries RuntimeException/RemoteException, not gomobile's checked Exception.
+    protected fun <Result> asyncBinder(
+        reply: AsyncReply<Result>,
+        onRejected: () -> Unit = {},
+        action: suspend () -> Result,
+    ) = reply.serve(scope, ::checkCaller, onRejected, action)
+
+    @Suppress("TooGenericExceptionCaught") // Wraps non-RuntimeExceptions for synchronous Binder.
+    protected fun <Result> syncBinder(action: () -> Result): Result {
+        checkCaller()
+        return try {
+            action()
+        } catch (error: Throwable) {
+            // Binder carries RuntimeException/RemoteException, not checked Exceptions from FFI.
             when (error) {
                 is RuntimeException, is RemoteException, is Error -> throw error
                 else -> throw IllegalStateException(error.message, error)
             }
         }
+    }
+
+    private fun checkCaller() {
+        check(Binder.getCallingUid() == context.applicationInfo.uid)
     }
 }

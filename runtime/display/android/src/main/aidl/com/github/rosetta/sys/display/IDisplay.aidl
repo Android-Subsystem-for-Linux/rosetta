@@ -3,12 +3,24 @@ package com.github.rosetta.sys.display;
 import android.view.Surface;
 import com.github.rosetta.sys.display.DisplayState;
 import com.github.rosetta.sys.display.IDisplayListener;
+import com.github.rosetta.worker.parcel.AsyncReply;
+import kotlin.Unit;
 
 interface IDisplay {
     String socketDirectory();
     DisplayState state();
-    void attachSurface(in Surface surface, int width, int height, int refreshMhz, float scale, int physWidthMm, int physHeightMm, long generation);
-    void detachSurface(long generation);
+    oneway void attachSurface(
+        in Surface surface,
+        int width,
+        int height,
+        int refreshMhz,
+        float scale,
+        int physWidthMm,
+        int physHeightMm,
+        long generation,
+        in AsyncReply<Unit> reply
+    );
+    oneway void detachSurface(long generation, in AsyncReply<Unit> reply);
     oneway void updateScale(float scale);
     oneway void updateDisplayMetrics(int refreshMhz, int physWidthMm, int physHeightMm);
     oneway void setViewport(float zoom, float panX, float panY);

@@ -7,6 +7,7 @@ import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.RoleKey
 import com.google.auto.service.AutoService
 import io.grpc.Status
@@ -61,7 +62,12 @@ class DevToolsRole(arguments: Arguments, environment: WorkerEnvironment) :
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
 
     override val endpoint: IDevTools = object : IDevTools.Stub() {
-        override fun attach(port: Int, token: String, supervisor: ISupervisor) = fromBinder {
+        override fun attach(
+            port: Int,
+            token: String,
+            supervisor: ISupervisor,
+            reply: AsyncReply<Unit>,
+        ) = asyncBinder(reply) {
             require(port in MIN_PORT..MAX_PORT) { "非法接入端口: $port" }
             require(token.isNotEmpty()) { "接入令牌为空" }
             attachSession(port, token, supervisor)

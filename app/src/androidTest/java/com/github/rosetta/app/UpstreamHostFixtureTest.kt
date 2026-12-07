@@ -10,9 +10,11 @@ import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
+import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.ISentry
 import com.github.rosetta.sys.core.SentryRole
 import com.github.rosetta.sys.core.parcel.Envelope
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.WorkerRequest
 import com.sun.jna.Library
 import com.sun.jna.Native
@@ -33,7 +35,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -79,14 +80,17 @@ class UpstreamHostFixtureTest {
                 "stdio-rejected-${UUID.randomUUID()}",
                 Json.encodeToString(baseSpec("connect_external_test")),
             )
-            val spawned = guest.supervisor.spawn(
-                WorkerRequest(SentryRole.Factory().key, arguments, arguments.containerId),
-            )
+            val spawned = AsyncReply.await(guest.supervisor) {
+                spawn(
+                    WorkerRequest(SentryRole.Factory().key, arguments, arguments.containerId),
+                    it,
+                )
+            }
             val container = ISentry.Stub.asInterface(spawned.endpoint)
             try {
                 rejectStdio(container)
             } finally {
-                guest.supervisor.stopWorker(spawned.id)
+                AsyncReply.await(guest.supervisor) { stopWorker(spawned.id, it) }
             }
         }
     }
@@ -102,17 +106,23 @@ class UpstreamHostFixtureTest {
                         ParcelFileDescriptor.MODE_READ_ONLY,
                     ).use { input ->
                         val stdio = arrayOf(input, output.stdout[1], output.stderr[1])
-                        assertThrows(IllegalStateException::class.java) {
+                        val error = runCatching {
                             if (operation == "start") {
-                                container.start(stdio)
+                                AsyncReply.awaitUnit(container) { start(stdio, it) }
                             } else {
                                 val command = ExecOverrides.newBuilder().addArgv("/bin/true")
                                 val request = ExecRequest.newBuilder()
                                     .setOverrides(command)
                                     .build()
-                                container.exec("", Envelope(request), stdio)
+                                AsyncReply.await(container, IExecSession.Stub::asInterface) {
+                                    exec("", Envelope(request), stdio, it)
+                                }
                             }
-                        }
+                        }.exceptionOrNull()
+                        assertTrue(
+                            "Expected IllegalStateException for $operation, got $error",
+                            error is IllegalStateException,
+                        )
                     }
                 } finally {
                     output.finish(System.nanoTime() + 5.seconds.inWholeNanoseconds)

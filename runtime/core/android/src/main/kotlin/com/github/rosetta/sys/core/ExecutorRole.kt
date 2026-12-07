@@ -10,11 +10,11 @@ import com.github.rosetta.sys.core.shim.Executor
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.RoleKey
 import com.google.auto.service.AutoService
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 
@@ -44,7 +44,9 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     private val initialized = AtomicBoolean(false)
     private val closing = AtomicBoolean(false)
-    private val ready = CompletableDeferred<Executor>()
+
+    @Volatile
+    private var executor: Executor? = null
 
     override suspend fun close() {
         closing.set(true)
@@ -58,34 +60,36 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
             memoryFile: ParcelFileDescriptor,
             control: ParcelFileDescriptor,
             kill: ParcelFileDescriptor,
-        ): Envelope<ExecutorReady> = memoryFile.use { memory ->
-            control.use { socket ->
-                kill.use { termination ->
-                    fromBinder {
+            reply: AsyncReply<Envelope<ExecutorReady>>,
+        ) = asyncBinder(
+            reply,
+            onRejected = {
+                runCatching { memoryFile.close() }.onFailure {}
+                runCatching { control.close() }.onFailure {}
+                runCatching { kill.close() }.onFailure {}
+            },
+        ) {
+            memoryFile.use { memory ->
+                control.use { socket ->
+                    kill.use { termination ->
                         check(initialized.compareAndSet(false, true)) {
                             "Executor already attached"
                         }
-                        runCatching {
-                            check(!closing.get()) { "Executor is stopping" }
-                            check(
-                                config.payload.maximumThreads == arguments.nativeThreads + 1,
-                            )
-                            val native = Executor(
-                                config.payload.toByteArray(),
-                                listOf(
-                                    memory.detachFd(),
-                                    socket.detachFd(),
-                                    termination.detachFd(),
-                                ),
-                                context.applicationInfo.uid.toUInt(),
-                                File(context.codeCacheDir, CODE_CACHE).path,
-                            )
-                            check(!closing.get()) { "Executor stopped during attach" }
-                            ready.complete(native)
-                            Envelope(ExecutorReady.parseFrom(native.ready()))
-                        }.onFailure { error ->
-                            ready.completeExceptionally(error)
-                        }.getOrThrow()
+                        check(!closing.get()) { "Executor is stopping" }
+                        check(config.payload.maximumThreads == arguments.nativeThreads + 1)
+                        val native = Executor(
+                            config.payload.toByteArray(),
+                            listOf(
+                                memory.detachFd(),
+                                socket.detachFd(),
+                                termination.detachFd(),
+                            ),
+                            context.applicationInfo.uid.toUInt(),
+                            File(context.codeCacheDir, CODE_CACHE).path,
+                        )
+                        check(!closing.get()) { "Executor stopped during attach" }
+                        executor = native
+                        Envelope(ExecutorReady.parseFrom(native.ready()))
                     }
                 }
             }
@@ -93,15 +97,17 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun createThread(sysmsgId: Long, interrupt: ParcelFileDescriptor): Int =
             interrupt.use { receiver ->
-                fromBinder {
+                syncBinder {
                     require(sysmsgId in 0..UInt.MAX_VALUE.toLong())
-                    ready.await().createThread(sysmsgId.toUInt(), receiver.detachFd())
+                    val native = checkNotNull(executor) { "Executor has not been attached" }
+                    native.createThread(sysmsgId.toUInt(), receiver.detachFd())
                 }
             }
 
-        override fun startThread(sysmsgId: Long) = fromBinder {
+        override fun startThread(sysmsgId: Long) = syncBinder {
             require(sysmsgId in 0..UInt.MAX_VALUE.toLong())
-            ready.await().startThread(sysmsgId.toUInt())
+            val native = checkNotNull(executor) { "Executor has not been attached" }
+            native.startThread(sysmsgId.toUInt())
         }
     }
 

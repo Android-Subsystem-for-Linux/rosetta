@@ -82,7 +82,7 @@ flowchart TB
 | port-forward socket | 会话持有容器 AIDL 交付的双向 FD。`stdin_eof` 关闭 Android socket 写端，`stdout_eof` 关闭 Mac socket 写端。会话完成或取消时关闭 FD |
 | 查询/信号操作 | 不取得目标容器的生命周期 |
 
-Binder 调用在 IO 上执行，Mutex 只保护短时会话状态，不包 RPC 或等待。进入挂起领域后不嵌套 runBlocking。取消不代表远端操作未执行；存活接入对象记录已取得的资源并在 finally 清理，不自动重放业务操作。
+阻塞/I/O 类 Binder 调用通过 `AsyncReply` 以非阻塞协程交接执行并向远端穿透取消，Mutex 只保护短时会话状态，不包 RPC 或等待。进入挂起领域后不嵌套 runBlocking。取消不代表远端操作未开始或无副作用；存活接入对象记录已取得的资源并在 finally 清理，不自动重放业务操作。
 
 ## 流量、结束与故障
 

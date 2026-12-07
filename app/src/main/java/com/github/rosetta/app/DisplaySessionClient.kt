@@ -18,15 +18,16 @@ import com.github.rosetta.sys.display.IDisplay
 import com.github.rosetta.sys.display.IDisplayListener
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
+import com.github.rosetta.worker.parcel.AsyncReply
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Manages the [SupervisorService] binding, `display:<containerId>` endpoint discovery,
@@ -146,11 +147,18 @@ internal class DisplaySessionClient(
         val gen = activeGeneration
         activeGeneration = -1L
         lastSurface = null
+        val target = endpoint ?: return
         if (gen >= 0L) {
-            try {
-                endpoint?.detachSurface(gen)
-            } catch (error: RemoteException) {
-                Log.w(TAG, "detachSurface failed on surfaceDestroyed", error)
+            // SurfaceHolder.Callback.surfaceDestroyed requires the consumer to stop using the
+            // Surface before returning; keep the wait bounded in case DisplayRole is unresponsive.
+            runBlocking {
+                try {
+                    withTimeoutOrNull(DETACH_TIMEOUT) {
+                        AsyncReply.awaitUnit(target) { detachSurface(gen, it) }
+                    }
+                } catch (error: RemoteException) {
+                    Log.w(TAG, "detachSurface failed on surfaceDestroyed", error)
+                }
             }
         }
     }
@@ -205,7 +213,7 @@ internal class DisplaySessionClient(
         connectJob?.cancel()
         callbacks.onUnavailable(false)
         connectJob = scope.launch {
-            val found = withContext(Dispatchers.IO) { findDisplayWithRetry() }
+            val found = findDisplayWithRetry()
             if (found == null) {
                 callbacks.onUnavailable(true)
                 return@launch
@@ -231,7 +239,9 @@ internal class DisplaySessionClient(
         val candidates = listOf("display:moby:$containerId", "display:$containerId")
         repeat(DISCOVERY_ATTEMPTS) {
             for (name in candidates) {
-                val worker = runCatching { sup.find(name) }.getOrNull()
+                val worker = runCatching {
+                    AsyncReply.awaitOrNull(sup) { find(name, it) }
+                }.getOrNull()
                 if (worker?.endpoint != null) {
                     return IDisplay.Stub.asInterface(worker.endpoint)
                 }
@@ -249,7 +259,11 @@ internal class DisplaySessionClient(
             val gen = activeGeneration
             activeGeneration = -1L
             if (gen >= 0L) {
-                runCatching { current.detachSurface(gen) }.onFailure {}
+                scope.launch {
+                    runCatching {
+                        AsyncReply.await(current) { detachSurface(gen, it) }
+                    }.onFailure {}
+                }
             }
         }
     }
@@ -265,18 +279,21 @@ internal class DisplaySessionClient(
         val refreshMhz = refreshMhzProvider()
         val scale = currentScale
         val (physW, physH) = physicalSizeMm(width, height)
-        scope.launch(Dispatchers.IO) {
+        scope.launch {
             try {
-                target.attachSurface(
-                    surface,
-                    width,
-                    height,
-                    refreshMhz,
-                    scale,
-                    physW,
-                    physH,
-                    gen,
-                )
+                AsyncReply.awaitUnit(target) {
+                    attachSurface(
+                        surface,
+                        width,
+                        height,
+                        refreshMhz,
+                        scale,
+                        physW,
+                        physH,
+                        gen,
+                        it,
+                    )
+                }
             } catch (error: RemoteException) {
                 Log.w(TAG, "attachSurface failed", error)
             }
@@ -297,6 +314,7 @@ internal class DisplaySessionClient(
         const val TAG = "DisplaySessionClient"
         const val DISCOVERY_ATTEMPTS = 40
         val DISCOVERY_POLL = 100.milliseconds
+        val DETACH_TIMEOUT = 500.milliseconds
         val surfaceGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos())
     }
 }

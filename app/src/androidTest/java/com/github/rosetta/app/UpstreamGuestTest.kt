@@ -1,6 +1,7 @@
 package com.github.rosetta.app
 
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.worker.parcel.AsyncReply
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
@@ -33,7 +34,10 @@ class UpstreamGuestTest {
                 assertNull(result.error)
                 assertEquals("output", File(directory, "stdout.log").readText())
                 assertEquals("error", File(directory, "stderr.log").readText())
-                assertNull(guest.supervisor.find(result.containerId))
+                val remaining = AsyncReply.awaitOrNull(guest.supervisor) {
+                    find(result.containerId, it)
+                }
+                assertNull(remaining)
             }
         } finally {
             directory.deleteRecursively()
@@ -50,7 +54,10 @@ class UpstreamGuestTest {
                     System.nanoTime() + 4.seconds.inWholeNanoseconds,
                 )
                 assertEquals(124, result.rc)
-                assertNull(guest.supervisor.find(result.containerId))
+                val remaining = AsyncReply.awaitOrNull(guest.supervisor) {
+                    find(result.containerId, it)
+                }
+                assertNull(remaining)
             }
         } finally {
             directory.deleteRecursively()

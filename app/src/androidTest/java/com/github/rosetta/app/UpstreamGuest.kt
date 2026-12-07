@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import com.github.rosetta.sys.core.ISentryListener
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
+import com.github.rosetta.worker.parcel.AsyncReply
 import java.io.File
 import java.io.IOException
 import java.nio.Buffer
@@ -71,8 +72,11 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
         directory: File,
         deadline: Long,
         input: ParcelFileDescriptor? = null,
-        launch: (GuestContainer, Array<ParcelFileDescriptor>) -> Unit = { container, stdio ->
-            container.start(stdio)
+        launch: suspend (
+            GuestContainer,
+            Array<ParcelFileDescriptor>,
+        ) -> Unit = { container, stdio ->
+            AsyncReply.await(container) { start(stdio, it) }
         },
         onStarted: suspend (GuestContainer) -> Unit = {},
     ): Result = coroutineScope {
@@ -86,7 +90,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
         directory: File,
         private val deadline: Long,
         private val input: ParcelFileDescriptor?,
-        private val launch: (GuestContainer, Array<ParcelFileDescriptor>) -> Unit,
+        private val launch: suspend (GuestContainer, Array<ParcelFileDescriptor>) -> Unit,
         private val onStarted: suspend (GuestContainer) -> Unit,
         scope: CoroutineScope,
     ) {

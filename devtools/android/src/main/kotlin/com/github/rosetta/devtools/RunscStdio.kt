@@ -56,7 +56,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
         }
     }
 
-    fun <T> handoff(action: (Array<ParcelFileDescriptor?>) -> T): T = try {
+    suspend fun <T> handoff(action: suspend (Array<ParcelFileDescriptor?>) -> T): T = try {
         action(ends.descriptors)
     } finally {
         closeDescriptors()

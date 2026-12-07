@@ -14,14 +14,17 @@ import com.github.rosetta.sys.core.ISentryListener
 import com.github.rosetta.sys.core.SentryRole
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -104,12 +107,15 @@ class ConsoleRootfsTest {
                     ),
                 ),
             )
-            val spawned = supervisor.spawn(
-                WorkerRequest(SentryRole.Factory().key, SentryRole.Arguments(id, spec), id),
-            )
+            val spawned = AsyncReply.await(supervisor) {
+                spawn(
+                    WorkerRequest(SentryRole.Factory().key, SentryRole.Arguments(id, spec), id),
+                    it,
+                )
+            }
             worker = spawned.id
             val sentry = ISentry.Stub.asInterface(spawned.endpoint)
-            sentry.initialize()
+            AsyncReply.await(sentry) { initialize(it) }
             val stdout = kotlinx.coroutines.coroutineScope {
                 val readOut = async(Dispatchers.IO) {
                     ParcelFileDescriptor.AutoCloseInputStream(outPipe[0]).bufferedReader().use {
@@ -127,7 +133,7 @@ class ConsoleRootfsTest {
                         exit.complete(code)
                     }
                 })
-                sentry.start(arrayOf(null, outPipe[1], errPipe[1]))
+                AsyncReply.await(sentry) { start(arrayOf(null, outPipe[1], errPipe[1]), it) }
                 outPipe[1].close()
                 errPipe[1].close()
                 val code = withTimeout(60.seconds) { exit.await() }
@@ -137,7 +143,11 @@ class ConsoleRootfsTest {
         } finally {
             runCatching { outPipe[1].close() }.onFailure {}
             runCatching { errPipe[1].close() }.onFailure {}
-            runCatching { worker?.let(supervisor::stopWorker) }.onFailure {}
+            withContext(NonCancellable) {
+                runCatching {
+                    worker?.let { id -> AsyncReply.await(supervisor) { stopWorker(id, it) } }
+                }.onFailure {}
+            }
         }
     }
 }

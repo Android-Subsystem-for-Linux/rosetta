@@ -11,6 +11,7 @@ import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.RoleFactoryRegistry
 import com.github.rosetta.worker.SupervisorDatabase
 import com.github.rosetta.worker.WorkerManager
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerId
@@ -88,7 +89,10 @@ class RoleFactoryTest {
             val reference = manager.reference(launch.id)
             assertTrue(reference.binder.isBinderAlive)
             reference.service.stop(WorkerId(UUID.randomUUID().toString()))
-            assertEquals(connected.description, reference.service.connect().description)
+            assertEquals(
+                connected.description,
+                AsyncReply.await(reference.service) { connect(it) }.description,
+            )
             manager.stop(launch.id)
             manager.awaitDeath(launch.id)
             assertFalse(reference.binder.isBinderAlive)
@@ -125,7 +129,10 @@ class RoleFactoryTest {
             original.close()
             val adopted = replacement.reference(launch.id)
             assertEquals(reference.binder, adopted.binder)
-            assertEquals(connected.description, adopted.service.connect().description)
+            assertEquals(
+                connected.description,
+                AsyncReply.await(adopted.service) { connect(it) }.description,
+            )
             replacement.stop(launch.id)
             replacement.awaitDeath(launch.id)
             assertFalse(reference.binder.isBinderAlive)

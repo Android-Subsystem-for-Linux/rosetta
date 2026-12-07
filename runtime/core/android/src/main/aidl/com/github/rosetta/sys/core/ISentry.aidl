@@ -20,43 +20,62 @@ import com.github.rosetta.sys.core.IExecSession;
 import com.github.rosetta.sys.core.ISentryListener;
 import com.github.rosetta.sys.core.parcel.Envelope;
 import com.github.rosetta.sys.core.parcel.SentryState;
-import com.github.rosetta.sys.core.parcel.SharedByteStream;
+import com.github.rosetta.worker.parcel.AsyncReply;
+import com.github.rosetta.worker.parcel.SharedByteStream;
+import kotlin.Unit;
 /* 一个容器的 gVisor 内核。init 退出后 Sentry 通知监听者、经 IWorkerHost.exited 报告退出码，然后结束进程。 */
 interface ISentry {
     /* 按出生参数启动内核，只调用一次。 */
-    SentryState initialize();
+    oneway void initialize(in AsyncReply<SentryState> reply);
     /* 订阅 init 的退出；已退出时立即通知。 */
     void addListener(ISentryListener listener);
     void removeListener(ISentryListener listener);
-    void start(in ParcelFileDescriptor[] stdio);
-    void createSubcontainer(
+    oneway void start(in ParcelFileDescriptor[] stdio, in AsyncReply<Unit> reply);
+    oneway void createSubcontainer(
         String containerId,
         String specJson,
         in Envelope<Rootfs> rootfs,
         String pidTargetId,
-        String ipcTargetId
+        String ipcTargetId,
+        in AsyncReply<Unit> reply
     );
-    void startSubcontainer(
+    oneway void startSubcontainer(
         String containerId,
         in ParcelFileDescriptor[] stdio,
-        ISentryListener listener
+        ISentryListener listener,
+        in AsyncReply<Unit> reply
     );
-    void destroySubcontainer(String containerId);
-    void pause();
-    void resume();
-    void checkpoint(String imagePath, boolean leaveRunning);
-    void restore(String imagePath, in ParcelFileDescriptor[] stdio);
+    oneway void destroySubcontainer(String containerId, in AsyncReply<Unit> reply);
+    oneway void pause(in AsyncReply<Unit> reply);
+    oneway void resume(in AsyncReply<Unit> reply);
+    oneway void checkpoint(String imagePath, boolean leaveRunning, in AsyncReply<Unit> reply);
+    oneway void restore(
+        String imagePath,
+        in ParcelFileDescriptor[] stdio,
+        in AsyncReply<Unit> reply
+    );
     void signal(String containerId, int signo, boolean all);
     void signalForeground(String containerId, int signo);
     SentryState state();
     /* 这个 Sentry 的 executor 子 Worker 各自处在哪个阶段（活跃、清理、空闲、退役）。 */
     Envelope<ExecutorUsageSnapshot> executorUsage();
-    Envelope<ProcessList> processes(String containerId);
-    Envelope<MemoryUsage> memoryUsage(boolean full);
-    Envelope<ContainerStats> stats(String containerId);
-    String readCgroupControl(String controller, String groupPath, String name);
-    void writeCgroupControl(String controller, String groupPath, String name, String value);
-    void updatePidsLimit(long limit);
+    oneway void processes(String containerId, in AsyncReply<Envelope<ProcessList>> reply);
+    oneway void memoryUsage(boolean full, in AsyncReply<Envelope<MemoryUsage>> reply);
+    oneway void stats(String containerId, in AsyncReply<Envelope<ContainerStats>> reply);
+    oneway void readCgroupControl(
+        String controller,
+        String groupPath,
+        String name,
+        in AsyncReply<String> reply
+    );
+    oneway void writeCgroupControl(
+        String controller,
+        String groupPath,
+        String name,
+        String value,
+        in AsyncReply<Unit> reply
+    );
+    oneway void updatePidsLimit(long limit, in AsyncReply<Unit> reply);
     SharedByteStream readFile(String path, long offset, long size);
     SharedByteStream dumpStacks();
     SharedByteStream profile(in Envelope<ProfileRequest> request);
@@ -69,28 +88,44 @@ interface ISentry {
     SharedByteStream streamTrace();
     Envelope<CpuFeatures> cpuFeatures();
     Envelope<SyscallCompatibility> syscallCompatibility(String os, String arch);
-    ParcelFileDescriptor connect(String network, String address);
-    void redirect(String network, String guestAddress, String hostAddress);
-    void addNetworkInterface(in ParcelFileDescriptor link, in Envelope<NetworkInterface> config);
-    void removeNetworkInterface(String name);
-    void addRoute(in Envelope<Route> route);
-    void removeRoute(in Envelope<Route> route);
+    oneway void connect(String network, String address, in AsyncReply<ParcelFileDescriptor> reply);
+    oneway void redirect(
+        String network,
+        String guestAddress,
+        String hostAddress,
+        in AsyncReply<Unit> reply
+    );
+    oneway void addNetworkInterface(
+        in ParcelFileDescriptor link,
+        in Envelope<NetworkInterface> config,
+        in AsyncReply<Unit> reply
+    );
+    oneway void removeNetworkInterface(String name, in AsyncReply<Unit> reply);
+    oneway void addRoute(in Envelope<Route> route, in AsyncReply<Unit> reply);
+    oneway void removeRoute(in Envelope<Route> route, in AsyncReply<Unit> reply);
     void setLogLevel(int level);
-    Envelope<PathStat> statPath(String containerId, String path);
-    Envelope<FileOpResult> archivePath(
+    oneway void statPath(
         String containerId,
         String path,
-        in ParcelFileDescriptor output
+        in AsyncReply<Envelope<PathStat>> reply
     );
-    Envelope<FileOpResult> extractToDir(
+    oneway void archivePath(
+        String containerId,
+        String path,
+        in ParcelFileDescriptor output,
+        in AsyncReply<Envelope<FileOpResult>> reply
+    );
+    oneway void extractToDir(
         String containerId,
         String path,
         in Envelope<ExtractOptions> options,
-        in ParcelFileDescriptor input
+        in ParcelFileDescriptor input,
+        in AsyncReply<Envelope<FileOpResult>> reply
     );
-    IExecSession exec(
+    oneway void exec(
         String containerId,
         in Envelope<ExecRequest> request,
-        in ParcelFileDescriptor[] stdio
+        in ParcelFileDescriptor[] stdio,
+        in AsyncReply<IExecSession> reply
     );
 }

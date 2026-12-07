@@ -28,14 +28,16 @@ flowchart TB
 
 | 接口 | 调用方向 | 方法与职责 |
 |---|---|---|
-| ISupervisor | App/Provider/测试 → Supervisor | `spawn(WorkerRequest)` → SpawnedWorker，创建顶层 Worker；`find(name)` → NamedWorker；`listWorkers()` → WorkerInfo[]；`stopWorker(WorkerId)` 停止 Worker 及其后代并删除记录 |
-| IWorkerHost | Worker → Supervisor | `spawn(WorkerRequest)` 创建本 Worker 的子进程；`stop(child)`；`exited(code)` 记录退出码；`openAssetFd(name)` → AssetFileResult |
-| IWorker | Supervisor → WorkerService | `connect()` → WorkerConnection；`attachHost(IWorkerHost)`，创建后与 Supervisor 重启后各一次；`children()` → WorkerRef[]；`trim()`；oneway `stop(expectedId)`，匹配出生 ID 后关闭本实例，不等待会因进程退出丢失的回复 |
-| ISentry | 父进程 / runsc 接入 → sentry | `initialize()` → SentryState，一次；`addListener`/`removeListener(ISentryListener)`；主容器与子容器生命周期（`start`、`createSubcontainer`/`startSubcontainer`/`destroySubcontainer`）；按 `containerId` 分派的 `exec`、`signal`/`signalForeground`、`processes`、`stats` 与实时 VFS 文件操作（`statPath`/`archivePath`/`extractToDir`）；内核级暂停/恢复、checkpoint/restore、`state()`、[内存](../runtime/memory.md#容器内存用量)与 executor 用量快照；[cgroup 控制](../runtime/kernel-capabilities.md#cgroup-控制)、[网卡与路由](../runtime/kernel-capabilities.md#加入的网卡)、连接与转发、trace 与诊断流 |
+| ISupervisor | App/Provider/测试 → Supervisor | 全部经 `oneway + AsyncReply<T>` 异步交接：`spawn(WorkerRequest)` → SpawnedWorker，创建顶层 Worker；`find(name)` → 可空 NamedWorker；`listWorkers()` → `List<WorkerInfo>`；`stopWorker(WorkerId)` 停止 Worker 及其后代并等待死亡后删除记录 |
+| IWorkerHost | Worker → Supervisor | 全部经 `oneway + AsyncReply<T>` 异步交接：`spawn(WorkerRequest)` 创建本 Worker 的子进程；`stop(child)` 停止子进程树；`exited(code)` 记录退出码；`openAssetFd(name)` → AssetFileResult |
+| IWorker | Supervisor → WorkerService | `connect()` → WorkerConnection、`attachHost(IWorkerHost)`（创建后与 Supervisor 重启后各一次）、`children()` → `List<WorkerRef>`、`trim()` 均经 `oneway + AsyncReply<T>` 异步交接；`oneway stop(expectedId)` 匹配出生 ID 后自终止，不等待回复 |
+| ISentry | 父进程 / runsc 接入 → sentry | 阻塞/I/O/网络/cgroup/生命周期方法经 `oneway + AsyncReply<T>` 异步交接：`initialize()` → SentryState、`start`、`createSubcontainer`/`startSubcontainer`/`destroySubcontainer`、`pause`/`resume`、`checkpoint`/`restore`、`processes`/`memoryUsage`/`stats`、`readCgroupControl`/`writeCgroupControl`/`updatePidsLimit`、`connect`/`redirect`/`addNetworkInterface`/`removeNetworkInterface`/`addRoute`/`removeRoute`、`statPath`/`archivePath`/`extractToDir`、`exec` → `IExecSession`。瞬时内存查询、信号、trace 控制、监听订阅与非阻塞 `SharedByteStream` 建链保持同步（`Role.syncBinder`，零 `runBlocking`） |
 | ISentryListener | sentry → 订阅者，oneway | `onExit(code)`，init 退出；订阅时已退出则立即通知 |
-| IEngine | App/测试 → engine | `socketPath()` 返回 `docker.sock` 路径；`readConfig()` / `updateConfig(json)` 读写 `daemon.json` 并经 `SIGHUP` 触发 dockerd 热重载；`probeRegistry(target)` 由 engine 进程执行镜像源连通性探测（DNS/TCP/TLS/v2/auth/manifest 分步耗时 JSON）。Docker API 仍走 `docker.sock`，不经过 Binder |
-| IExecutor | sentry → executor | `attach(ExecutorBootstrap, memoryFD, controlFD, killFD)` → ExecutorReady，一次；`createThread(sysmsgId, interruptFD)` → tid；`startThread(sysmsgId)` |
-| IDevTools | `DevToolsProvider` → `DevToolsRole` | `attach(port, token, ISupervisor)`：在 `:workerN` 登记并启动一条发往宿主 reverse 端口的认证 gRPC 会话，立即返回 |
+| IEngine | App/测试 → engine | 全部经 `oneway + AsyncReply<T>` 异步交接：`socketPath()` 返回 `docker.sock` 路径；`readConfig()` / `updateConfig(json)` 读写 `daemon.json` 并经 `SIGHUP` 触发 dockerd 热重载；`probeRegistry(target)` 由 engine 进程执行镜像源连通性探测（DNS/TCP/TLS/v2/auth/manifest 分步耗时 JSON）。Docker API 仍走 `docker.sock`，不经过 Binder |
+| IExecutor | sentry → executor | `attach(ExecutorBootstrap, memoryFD, controlFD, killFD)` → `Envelope<ExecutorReady>` 经 `oneway + AsyncReply` 异步引导一次；热路径 `createThread(sysmsgId, interruptFD)` → tid 与 `startThread(sysmsgId)` 保持同步（`Role.syncBinder`） |
+| IDisplay | App → `DisplayRole` | `attachSurface`、`detachSurface` 经 `oneway + AsyncReply<Unit>` 异步交接；`socketDirectory`、`state`、`registerListener`/`unregisterListener` 保持同步；缩放、视口、输入、剪贴板与 IME 保持 `oneway` 单向推送 |
+| IAudio | App/调用方 → `AudioRole` | `socketPath()` 保持瞬时同步（`Role.syncBinder`） |
+| IDevTools | `DevToolsProvider` → `DevToolsRole` | `attach(port, token, ISupervisor)` 经 `oneway + AsyncReply<Unit>` 在 `:workerN` 登记并启动认证 gRPC 会话 |
 
 IWorker 只承载进程层的共同动作，不接受任意 role 字符串、JSON 命令或通用 execute。角色业务不堆入 IWorker；AIDL 不要求角色接口继承 IWorker。WorkerConnection 用共同传输结构携带业务 Binder，再由该 Factory.asInterface 适配专属接口；没有中央 endpoint 联合分支。
 
@@ -67,6 +69,15 @@ OCI root/bind 由 Sentry 内的 decorfs 直接固定和挂载，不经过 Binder
 
 Provider 在 `:devtools` 维护共享 `ISupervisor` 绑定并在失效时按 SDK 规则重绑，冷启动经 `AttachResult.need_supervisor` 通知 Mac 启动 FGS，随后通过 `IDevTools.attach` 把会话派发给 `:workerN` 内的 `DevToolsRole`，见[启动握手](runsc-control.md)。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 
+## 协程异步交接（`AsyncReply<T>`）
+
+阻塞、I/O、持锁或跨进程级联的 AIDL 方法不在 Binder 线程池内调用 `runBlocking`，统一通过 `framework/worker/runtime` 提供的泛型 `Parcelable` —— `com.github.rosetta.worker.parcel.AsyncReply<T>`（配合 `kotlin/Unit.aidl` 支持 `AsyncReply<Unit>`）以 `oneway` 方法完成 Kotlin 协程跨进程交接：
+
+- **调用方零阻塞**：通过 `AsyncReply.await(target) { ... }`、`AsyncReply.awaitOrNull(target) { ... }`、`AsyncReply.awaitUnit(target) { ... }` 或 `AsyncReply.await(target, Stub::asInterface) { ... }` 传入 `AsyncReply<T>`。`FLAG_ONEWAY` 将 Parcel 写入内核缓冲后即刻挂起协程，无需切 `Dispatchers.IO`，并在调用前对目标 `IBinder` 挂接 `DeathRecipient`（远端死亡立即以 `DeadObjectException` 唤醒）。
+- **服务端零 Binder 线程占用**：Stub 在 Binder 线程经 `reply.serve(scope, validateCaller, onRejected) { ... }`（Role 子类用 `Role.asyncBinder`）同步校验 `Binder.getCallingUid()`、对客户端回执通道挂接 `DeathRecipient`，随后派发至 `scope`（`Dispatchers.IO`）并向客户端回传轻量取消令牌 `IBinder`；Binder 线程在微秒级释放。
+- **双向取消与资源零泄漏**：调用方协程取消或客户端崩溃会触发远端 `Job.cancel()` 穿透至 Room / `ServiceBinding` / `goasync.CancelHandle`。传入的 FD/`Surface` 由 `serve` 保证“要么进入协程体由其 `finally` 释放，要么执行一次 `onRejected` 立即释放”；返回的 `Parcelable` 统一以 `Parcelable.PARCELABLE_WRITE_RETURN_VALUE` 写出（自动关闭服务端副本），并在服务端取消前、客户端迟到交付与 `continuation.resume(..., onCancellation)` 三处兜底关闭 `Closeable`（含 `ParcelFileDescriptor`、`SharedByteStream`、`AssetFileResult`）。
+- **异常保真与协程树隔离**：线协议还原常见运行时与 Binder 异常类型（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`DeadObjectException`、`RemoteException`）；服务端自身退出引发的 `CancellationException` 映射为 `IllegalStateException`，不静默中止调用方的结构化并发作用域。同进程调用直通内存交付。
+
 ## 消息传输
 
 AIDL 用 `Envelope<T>` 传递跨 Binder 的载荷，当前实际载荷都是生成的 Protobuf 消息。例如 `memoryUsage(full)` 返回 `Envelope<MemoryUsage>`，调用方通过 record 生成的 `payload()` 读取消息字段。类型上界只到 `Serializable`，`Envelope` 不含业务语义：消息的真实类型由 AIDL 的类型参数规定，结构与默认值由 `proto/` 中的 schema 定义，共用的 `CREATOR` 通过 `readSerializable()` 读回实际类型。跨 Binder 的载荷统一走这条通道，不为单次调用另加 parcelable 或手写 `Parcel` 读写。
@@ -77,7 +88,7 @@ AIDL 用 `Envelope<T>` 传递跨 Binder 的载荷，当前实际载荷都是生�
 
 ## 容器输出流
 
-`ISentry.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()` 和 `exportMetrics()` 通过 AIDL 交付 `SharedByteStream`，由调用方读取和关闭。协议和 FD 所有权见 [共享内存字节流](shared-byte-stream.md)。
+`ISentry.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()` 和 `exportMetrics()` 通过 AIDL 交付 `com.github.rosetta.worker.parcel.SharedByteStream`（位于 `framework/worker/runtime`），由调用方读取和关闭。协议和 FD 所有权见 [共享内存字节流](shared-byte-stream.md)。
 
 ## 容器连接
 

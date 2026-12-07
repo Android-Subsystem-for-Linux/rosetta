@@ -37,13 +37,14 @@ class AudioRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun asInterface(binder: IBinder): IAudio = IAudio.Stub.asInterface(binder)
     }
 
+    @Volatile
     private var session: AudioSession? = null
 
     // Keeps the shared PulseAudio server alive across Supervisor restarts.
     override val retainSelf: Boolean = true
 
     override val endpoint: IAudio = object : IAudio.Stub() {
-        override fun socketPath(): String = fromBinder {
+        override fun socketPath(): String = syncBinder {
             check(session != null) { "Audio session unavailable" }
             socketFile(applicationContext).absolutePath
         }

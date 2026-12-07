@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.sys.core.ISentry
 import com.github.rosetta.sys.core.parcel.SentryState
 import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.parcel.AsyncReply
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -46,7 +47,8 @@ class RunscWaitTest {
                 val sentryDeath = start(guest.supervisor, sentryDeathID, root, "sleep", "120")
                     .also { containers += it }
                 val sentryPID = requireNotNull(
-                    guest.supervisor.listWorkers().single { it.id == sentryDeath.worker }.pid,
+                    AsyncReply.await(guest.supervisor) { listWorkers(it) }
+                        .single { it.id == sentryDeath.worker }.pid,
                 )
                 assertEquals(37, awaitStoppedExitCode(guest.supervisor, stoppedID))
                 File(directory, "ready.json").writeText(
@@ -60,7 +62,10 @@ class RunscWaitTest {
                 // Keep unused references alive for finally cleanup without triggering warnings.
                 check(running.worker != stopped.worker)
                 // The killed Sentry's record stays until it is deleted.
-                val dead = requireNotNull(guest.supervisor.find(sentryDeathID))
+                val deadWorker = AsyncReply.awaitOrNull(guest.supervisor) {
+                    find(sentryDeathID, it)
+                }
+                val dead = requireNotNull(deadWorker)
                 assertEquals(null, dead.endpoint)
                 assertEquals(137, dead.info.exitCode)
             } finally {
@@ -70,7 +75,7 @@ class RunscWaitTest {
         }
     }
 
-    private fun start(
+    private suspend fun start(
         supervisor: ISupervisor,
         id: String,
         root: String,
@@ -85,7 +90,7 @@ class RunscWaitTest {
         var started = false
         try {
             ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
-                .use { fd -> container.start(arrayOf(fd, fd, fd)) }
+                .use { fd -> AsyncReply.await(container) { start(arrayOf(fd, fd, fd), it) } }
             started = true
             return container
         } finally {
@@ -96,7 +101,8 @@ class RunscWaitTest {
     private suspend fun awaitStoppedExitCode(supervisor: ISupervisor, id: String): Int =
         withTimeout<Int>(30.seconds) {
             while (true) {
-                val named = checkNotNull(supervisor.find(id)) { "Container missing: $id" }
+                val found = AsyncReply.awaitOrNull(supervisor) { find(id, it) }
+                val named = checkNotNull(found) { "Container missing: $id" }
                 val endpoint = named.endpoint
                 if (endpoint == null) {
                     named.info.exitCode?.let { return@withTimeout it }

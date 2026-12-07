@@ -5,9 +5,9 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.sys.core.parcel.SharedByteStream
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.QueuedWork
+import com.github.rosetta.worker.parcel.SharedByteStream
 import com.google.protobuf.ByteString
 import io.grpc.CallOptions
 import io.grpc.Channel as GrpcChannel

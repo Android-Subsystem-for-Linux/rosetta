@@ -33,6 +33,9 @@ kt_android_module(
         ":gobind_srcjar",
         ":shim_uniffi_srcjar",
     ],
+    idl_deps = [
+        "//framework/worker/runtime:runtime_aidl",
+    ],
     idl_parcelables = glob([
         "src/main/aidl/com/github/rosetta/proto/hosted/*.aidl",
         "src/main/aidl/com/github/rosetta/sys/core/parcel/*.aidl",

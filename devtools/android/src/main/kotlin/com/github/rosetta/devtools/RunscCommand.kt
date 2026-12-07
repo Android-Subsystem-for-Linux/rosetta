@@ -13,9 +13,10 @@ import com.github.rosetta.sys.core.ISentryListener
 import com.github.rosetta.sys.core.SentryRole
 import com.github.rosetta.sys.core.parcel.Envelope
 import com.github.rosetta.sys.core.parcel.SentryState
-import com.github.rosetta.sys.core.parcel.SharedByteStream
 import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.NamedWorker
+import com.github.rosetta.worker.parcel.SharedByteStream
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerInfo
 import com.github.rosetta.worker.parcel.WorkerRequest
@@ -27,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -60,12 +62,12 @@ internal class RunscCommand(
     private suspend fun dispatch(start: RunscEdgeProto.Start): Int = when (start.commandCase) {
         RunscEdgeProto.Start.CommandCase.RUN ->
             run(start.run.container, start.run.detach) { container, stdio ->
-                container.start(stdio)
+                AsyncReply.await(container) { start(stdio, it) }
             }
 
         RunscEdgeProto.Start.CommandCase.RESTORE ->
             run(start.restore.container, start.restore.detach) { container, stdio ->
-                container.restore(start.restore.imagePath, stdio)
+                AsyncReply.await(container) { restore(start.restore.imagePath, stdio, it) }
             }
 
         RunscEdgeProto.Start.CommandCase.EXEC -> exec(start.exec)
@@ -73,7 +75,9 @@ internal class RunscCommand(
         RunscEdgeProto.Start.CommandCase.PORT_FORWARD -> {
             val request = start.portForward
             val address = "127.0.0.1:${request.port}"
-            session.relaySocket(container(request.containerId).connect("tcp", address))
+            val target = container(request.containerId)
+            val socket = AsyncReply.await(target) { connect("tcp", address, it) }
+            session.relaySocket(socket)
             0
         }
 
@@ -122,7 +126,7 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.START_CONTAINER -> {
                 session.stopInput()
-                container(start.startContainer.containerId).start(DETACHED_STDIO)
+                withContainer(start.startContainer.containerId) { start(DETACHED_STDIO, it) }
             }
 
             RunscEdgeProto.Start.CommandCase.KILL -> {
@@ -133,16 +137,23 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.STATE -> state(start.state.containerId)
 
-            RunscEdgeProto.Start.CommandCase.DELETE ->
-                supervisor.stopWorker(named(start.delete.containerId).info.id)
+            RunscEdgeProto.Start.CommandCase.DELETE -> {
+                val id = named(start.delete.containerId).info.id
+                AsyncReply.awaitUnit(supervisor) { stopWorker(id, it) }
+            }
 
-            RunscEdgeProto.Start.CommandCase.PAUSE -> container(start.pause.containerId).pause()
+            RunscEdgeProto.Start.CommandCase.PAUSE ->
+                withContainer(start.pause.containerId) { pause(it) }
 
-            RunscEdgeProto.Start.CommandCase.RESUME -> container(start.resume.containerId).resume()
+            RunscEdgeProto.Start.CommandCase.RESUME ->
+                withContainer(start.resume.containerId) { resume(it) }
 
-            RunscEdgeProto.Start.CommandCase.CHECKPOINT ->
-                container(start.checkpoint.containerId)
-                    .checkpoint(start.checkpoint.imagePath, start.checkpoint.leaveRunning)
+            RunscEdgeProto.Start.CommandCase.CHECKPOINT -> {
+                val command = start.checkpoint
+                withContainer(command.containerId) {
+                    checkpoint(command.imagePath, command.leaveRunning, it)
+                }
+            }
 
             RunscEdgeProto.Start.CommandCase.PS -> processes(start.ps)
 
@@ -157,21 +168,24 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.UPDATE_PIDS_LIMIT -> {
                 val request = start.updatePidsLimit
-                container(request.containerId).updatePidsLimit(request.limit)
+                withContainer(request.containerId) { updatePidsLimit(request.limit, it) }
             }
 
             RunscEdgeProto.Start.CommandCase.READ_CONTROL -> {
                 val file = start.readControl
                 val target = container(file.containerId)
-                val value = target.readCgroupControl(file.controller, file.path, file.name)
+                val value = AsyncReply.await(target) {
+                    readCgroupControl(file.controller, file.path, file.name, it)
+                }
                 stdout("$value\n")
             }
 
             RunscEdgeProto.Start.CommandCase.WRITE_CONTROL -> {
                 val command = start.writeControl
                 val file = command.file
-                val target = container(file.containerId)
-                target.writeCgroupControl(file.controller, file.path, file.name, command.value)
+                withContainer(file.containerId) {
+                    writeCgroupControl(file.controller, file.path, file.name, command.value, it)
+                }
             }
 
             RunscEdgeProto.Start.CommandCase.LIST_PLATFORMS ->
@@ -183,12 +197,17 @@ internal class RunscCommand(
         }
     }
 
-    private fun named(id: String): NamedWorker = checkNotNull(supervisor.find(id)) { "容器不存在: $id" }
+    private suspend fun named(id: String): NamedWorker = checkNotNull(
+        AsyncReply.awaitOrNull(supervisor) { find(id, it) },
+    ) { "容器不存在: $id" }
 
     /** The Sentry of a runsc container, a named top-level Worker. */
-    private fun container(id: String): ISentry = ISentry.Stub.asInterface(
+    private suspend fun container(id: String): ISentry = ISentry.Stub.asInterface(
         checkNotNull(named(id).endpoint) { "容器 $id 的 Sentry 已经退出" },
     )
+
+    private suspend fun withContainer(id: String, call: ISentry.(AsyncReply<Unit>) -> Unit) =
+        AsyncReply.awaitUnit(container(id), call)
 
     private class Created(val worker: WorkerId, val sentry: ISentry)
 
@@ -199,28 +218,33 @@ internal class RunscCommand(
     private inner class ExitWatch(private val id: String, private val sentry: ISentry) :
         AutoCloseable {
         private val exit = CompletableDeferred<Int>()
+        private val died = CompletableDeferred<Unit>()
         private val listener = object : ISentryListener.Stub() {
             override fun onExit(code: Int) {
                 exit.complete(code)
             }
         }
-        private val death = IBinder.DeathRecipient {
-            val recorded = runCatching { supervisor.find(id)?.info?.exitCode }
-                .onFailure { error -> Log.w(TAG, "Reading the exit code of $id failed", error) }
-                .getOrNull()
-            exit.complete(recorded ?: WorkerInfo.KILLED_EXIT_CODE)
-        }
+        private val death = IBinder.DeathRecipient { died.complete(Unit) }
 
         init {
             try {
                 sentry.asBinder().linkToDeath(death, 0)
                 sentry.addListener(listener)
             } catch (_: DeadObjectException) {
-                death.binderDied()
+                died.complete(Unit)
             }
         }
 
-        suspend fun await(): Int = exit.await()
+        suspend fun await(): Int = select {
+            exit.onAwait { it }
+            died.onAwait {
+                val recorded = runCatching {
+                    AsyncReply.awaitOrNull(supervisor) { find(id, it) }?.info?.exitCode
+                }.onFailure { error -> Log.w(TAG, "Reading the exit code of $id failed", error) }
+                    .getOrNull()
+                recorded ?: WorkerInfo.KILLED_EXIT_CODE
+            }
+        }
 
         override fun close() {
             sentry.asBinder().unlinkToDeath(death, 0)
@@ -229,27 +253,29 @@ internal class RunscCommand(
         }
     }
 
-    private fun create(config: RunscEdgeProto.ContainerConfig): Created {
+    private suspend fun create(config: RunscEdgeProto.ContainerConfig): Created {
         val arguments = SentryRole.Arguments(
             config.containerId,
             config.specJson,
             bundlePath = if (config.hasBundlePath()) config.bundlePath else null,
         )
-        val spawned = supervisor.spawn(WorkerRequest(SENTRY, arguments, config.containerId))
+        val spawned = AsyncReply.await(supervisor) {
+            spawn(WorkerRequest(SENTRY, arguments, config.containerId), it)
+        }
         var initialized = false
         try {
             val sentry = ISentry.Stub.asInterface(spawned.endpoint)
-            sentry.initialize()
+            AsyncReply.await(sentry) { initialize(it) }
             initialized = true
             return Created(spawned.id, sentry)
         } finally {
-            if (!initialized) runCatching { supervisor.stopWorker(spawned.id) }.onFailure {}
+            if (!initialized) stopBestEffort(spawned.id)
         }
     }
 
     private suspend fun runDetached(
         config: RunscEdgeProto.ContainerConfig,
-        launch: (ISentry, Array<ParcelFileDescriptor?>) -> Unit,
+        launch: suspend (ISentry, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int {
         session.stopInput()
         val created = create(config)
@@ -259,17 +285,19 @@ internal class RunscCommand(
             started = true
             return 0
         } finally {
-            if (!started) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { supervisor.stopWorker(created.worker) }.onFailure {}
-                }
-            }
+            if (!started) stopBestEffort(created.worker)
         }
     }
 
+    private suspend fun stopBestEffort(id: WorkerId) = withContext(NonCancellable) {
+        runCatching { AsyncReply.awaitUnit(supervisor) { stopWorker(id, it) } }.onFailure {}
+    }
+
     private suspend fun processes(request: RunscEdgeProto.Ps) {
-        val processes = container(request.containerId)
-            .processes(request.containerId).payload.processesList
+        val target = container(request.containerId)
+        val processes = AsyncReply.await(target) {
+            processes(request.containerId, it)
+        }.payload.processesList
         val text = when (request.format) {
             RunscEdgeProto.Ps.Format.TABLE -> RunscFormatter.processTable(processes)
             RunscEdgeProto.Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
@@ -279,7 +307,8 @@ internal class RunscCommand(
     }
 
     private suspend fun listContainers(request: RunscEdgeProto.ListContainers) {
-        val containers = supervisor.listWorkers()
+        val workers = AsyncReply.await(supervisor) { listWorkers(it) }
+        val containers = workers
             .filter { it.role == SENTRY && it.parent == null && it.name != null }
             .map { summary(requireNotNull(it.name)) }
         val text = when (request.format) {
@@ -312,7 +341,7 @@ internal class RunscCommand(
         fun json() = ContainerSummary(id, statusName(state), exitCode)
     }
 
-    private fun summary(id: String): Summary {
+    private suspend fun summary(id: String): Summary {
         val worker = named(id)
         val arguments = worker.launch.arguments as SentryRole.Arguments
         val endpoint = worker.endpoint ?: return Summary(
@@ -350,7 +379,8 @@ internal class RunscCommand(
     }
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
-        val usage = container(request.containerId).memoryUsage(request.full).payload
+        val target = container(request.containerId)
+        val usage = AsyncReply.await(target) { memoryUsage(request.full, it) }.payload
         stdout("${RunscFormatter.memoryUsageJson(usage)}\n")
     }
 
@@ -388,10 +418,8 @@ internal class RunscCommand(
         session.stopInput()
         val target = container(request.containerId)
         while (true) {
-            val sample = RunscFormatter.statsJson(
-                request.containerId,
-                target.stats(request.containerId).payload,
-            )
+            val stats = AsyncReply.await(target) { stats(request.containerId, it) }.payload
+            val sample = RunscFormatter.statsJson(request.containerId, stats)
             stdout("$sample\n")
             if (request.stats) return 0
             delay(request.intervalSeconds.seconds)
@@ -404,7 +432,7 @@ internal class RunscCommand(
         )
     }
 
-    private suspend fun stream(open: () -> SharedByteStream): Int {
+    private suspend fun stream(open: suspend () -> SharedByteStream): Int {
         session.stopInput()
         session.relayOutput(open())
         return 0
@@ -454,7 +482,9 @@ internal class RunscCommand(
         if (request.hasLogLevel()) target.setLogLevel(request.logLevel)
         if (request.stacks) session.relayOutput(target.dumpStacks())
         if (request.ps) {
-            val list = target.processes(request.containerId).payload.processesList
+            val list = AsyncReply.await(target) {
+                processes(request.containerId, it)
+            }.payload.processesList
             stdout(RunscFormatter.processTable(list) + "\n")
         }
         return 0
@@ -482,7 +512,7 @@ internal class RunscCommand(
     private suspend fun run(
         config: RunscEdgeProto.ContainerConfig,
         detach: Boolean,
-        launch: (ISentry, Array<ParcelFileDescriptor?>) -> Unit,
+        launch: suspend (ISentry, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int = coroutineScope {
         if (detach) return@coroutineScope runDetached(config, launch)
         val stdio = RunscStdio(session, this)
@@ -497,7 +527,7 @@ internal class RunscCommand(
             withContext(NonCancellable + Dispatchers.IO) {
                 stdio.finish()
                 watch?.close()
-                runCatching { created?.let { supervisor.stopWorker(it.worker) } }.onFailure {}
+                created?.let { stopBestEffort(it.worker) }
             }
         }
     }
@@ -508,8 +538,10 @@ internal class RunscCommand(
         var running: IExecSession? = null
         var completed = false
         try {
-            val started = stdio.handoff {
-                target.exec(request.containerId, Envelope(request.request), it)
+            val started = stdio.handoff { fds ->
+                AsyncReply.await(target, IExecSession.Stub::asInterface) {
+                    exec(request.containerId, Envelope(request.request), fds, it)
+                }
             }
             running = started
             val exit = CompletableDeferred<Int>()

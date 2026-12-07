@@ -18,6 +18,7 @@ import com.github.rosetta.devtools.IDevTools
 import com.github.rosetta.devtools.RunscEdgeProto
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.NamedWorker
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.SpawnedWorker
@@ -295,9 +296,10 @@ class DevToolsBindingTest {
             current?.dead?.set(true)
         }
 
-        override fun find(name: String): NamedWorker? {
+        override fun find(name: String, reply: AsyncReply<NamedWorker?>) = reply.completeWith {
             check(!stale) { "stale Binder used" }
-            val record = current?.takeIf { name == DevToolsRole.WORKER_NAME } ?: return null
+            val record = current?.takeIf { name == DevToolsRole.WORKER_NAME }
+                ?: return@completeWith null
             val dead = record.dead.get()
             val info = WorkerInfo(
                 id = record.launch.id,
@@ -310,34 +312,41 @@ class DevToolsBindingTest {
                 uid = if (dead) null else 10000,
                 exitCode = if (dead) WorkerInfo.KILLED_EXIT_CODE else null,
             )
-            return NamedWorker(info, record.launch, if (dead) null else record.endpoint.asBinder())
+            NamedWorker(info, record.launch, if (dead) null else record.endpoint.asBinder())
         }
 
-        override fun spawn(request: WorkerRequest): SpawnedWorker {
-            check(!stale) { "stale Binder used" }
-            assertEquals(DevToolsRole.KEY, request.role)
-            assertEquals(DevToolsRole.WORKER_NAME, request.name)
-            check(current == null) { "Worker name already exists: ${request.name}" }
-            spawns.incrementAndGet()
-            val dead = AtomicBoolean(false)
-            val endpoint = object : IDevTools.Stub() {
-                override fun attach(port: Int, token: String, supervisor: ISupervisor) {
-                    if (dead.get()) throw DeadObjectException("fake DevToolsRole died")
-                    attached += port to token
+        override fun spawn(request: WorkerRequest, reply: AsyncReply<SpawnedWorker>) =
+            reply.completeWith {
+                check(!stale) { "stale Binder used" }
+                assertEquals(DevToolsRole.KEY, request.role)
+                assertEquals(DevToolsRole.WORKER_NAME, request.name)
+                check(current == null) { "Worker name already exists: ${request.name}" }
+                spawns.incrementAndGet()
+                val dead = AtomicBoolean(false)
+                val endpoint = object : IDevTools.Stub() {
+                    override fun attach(
+                        port: Int,
+                        token: String,
+                        supervisor: ISupervisor,
+                        reply: AsyncReply<Unit>,
+                    ) = reply.completeWith {
+                        if (dead.get()) throw DeadObjectException("fake DevToolsRole died")
+                        attached += port to token
+                    }
                 }
+                val launch = WorkerLaunch(
+                    WorkerId(UUID.randomUUID().toString()),
+                    request.role,
+                    request.arguments,
+                )
+                val record = WorkerRecord(launch, endpoint, dead)
+                current = record
+                val ref =
+                    WorkerRef(launch, "com.github.rosetta.worker.WorkerService0", "tok", Binder())
+                SpawnedWorker(ref, endpoint.asBinder())
             }
-            val launch = WorkerLaunch(
-                WorkerId(UUID.randomUUID().toString()),
-                request.role,
-                request.arguments,
-            )
-            val record = WorkerRecord(launch, endpoint, dead)
-            current = record
-            val ref = WorkerRef(launch, "com.github.rosetta.worker.WorkerService0", "tok", Binder())
-            return SpawnedWorker(ref, endpoint.asBinder())
-        }
 
-        override fun stopWorker(id: WorkerId) {
+        override fun stopWorker(id: WorkerId, reply: AsyncReply<Unit>) = reply.completeWith {
             check(!stale) { "stale Binder used" }
             if (current?.launch?.id == id) {
                 current = null
@@ -345,7 +354,9 @@ class DevToolsBindingTest {
             }
         }
 
-        override fun listWorkers(): MutableList<WorkerInfo> = mutableListOf()
+        override fun listWorkers(reply: AsyncReply<List<WorkerInfo>>) = reply.completeWith {
+            emptyList()
+        }
 
         private class WorkerRecord(
             val launch: WorkerLaunch,

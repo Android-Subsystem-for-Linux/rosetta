@@ -86,8 +86,8 @@ func (h *Host) ContainerExited(code int64) { h.sessionSnapshot().process.Contain
 
 func (h *Host) ReadDir(name string) ([]byte, error) { return h.sessionSnapshot().apk.ReadDir(name) }
 
-func (h *Host) OpenAssetFD(name string) (int32, error) {
-	return h.sessionSnapshot().apk.OpenAssetFD(name)
+func (h *Host) OpenAssetFDAsync(name string, cb goasync.Int64Completion) goasync.CancelHandle {
+	return h.sessionSnapshot().apk.OpenAssetFDAsync(name, cb)
 }
 
 func (h *Host) sessionSnapshot() hostSession {

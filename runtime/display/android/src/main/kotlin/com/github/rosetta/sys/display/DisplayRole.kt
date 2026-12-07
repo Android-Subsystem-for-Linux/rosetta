@@ -8,6 +8,7 @@ import android.view.Surface
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.StringArgument
 import com.google.auto.service.AutoService
@@ -69,7 +70,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     override val retainSelf: Boolean = true
 
     override val endpoint: IDisplay = object : IDisplay.Stub() {
-        override fun socketDirectory(): String = fromBinder {
+        override fun socketDirectory(): String = syncBinder {
             check(nativeSession != null) { "Display session unavailable for $containerId" }
             socketDir.absolutePath
         }
@@ -85,39 +86,38 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             physWidthMm: Int,
             physHeightMm: Int,
             generation: Long,
-        ) {
+            reply: AsyncReply<Unit>,
+        ) = asyncBinder(reply, onRejected = { surface.release() }) {
             try {
-                fromBinder {
-                    surfaceMutex.withLock {
-                        val session = checkNotNull(nativeSession) {
-                            "Display session unavailable for $containerId"
-                        }
-                        if (generation < surfaceGeneration) {
-                            Log.i(
-                                TAG,
-                                "Ignoring stale attachSurface(gen=$generation < $surfaceGeneration)",
-                            )
-                            return@withLock
-                        }
-                        val nativeWindow = nativeWindowFromSurface(surface)
-                        session.attachWindow(
-                            nativeWindow,
-                            width,
-                            height,
-                            refreshMhz,
-                            scale,
-                            physWidthMm,
-                            physHeightMm,
+                surfaceMutex.withLock {
+                    val session = checkNotNull(nativeSession) {
+                        "Display session unavailable for $containerId"
+                    }
+                    if (generation < surfaceGeneration) {
+                        Log.i(
+                            TAG,
+                            "Ignoring stale attachSurface(gen=$generation < $surfaceGeneration)",
                         )
-                        surfaceGeneration = generation
-                        updateState {
-                            copy(
-                                surfaceAttached = true,
-                                width = width,
-                                height = height,
-                                refreshMhz = refreshMhz,
-                            )
-                        }
+                        return@withLock
+                    }
+                    val nativeWindow = nativeWindowFromSurface(surface)
+                    session.attachWindow(
+                        nativeWindow,
+                        width,
+                        height,
+                        refreshMhz,
+                        scale,
+                        physWidthMm,
+                        physHeightMm,
+                    )
+                    surfaceGeneration = generation
+                    updateState {
+                        copy(
+                            surfaceAttached = true,
+                            width = width,
+                            height = height,
+                            refreshMhz = refreshMhz,
+                        )
                     }
                 }
             } finally {
@@ -125,7 +125,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             }
         }
 
-        override fun detachSurface(generation: Long) = fromBinder {
+        override fun detachSurface(generation: Long, reply: AsyncReply<Unit>) = asyncBinder(reply) {
             surfaceMutex.withLock {
                 if (generation != surfaceGeneration) {
                     Log.i(

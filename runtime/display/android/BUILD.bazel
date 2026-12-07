@@ -18,6 +18,9 @@ kt_android_module(
     enable_parcelize = True,
     enable_serialization = True,
     extra_srcjars = [":display_uniffi_srcjar"],
+    idl_deps = [
+        "//framework/worker/runtime:runtime_aidl",
+    ],
     idl_parcelables = [
         "src/main/aidl/com/github/rosetta/sys/display/DisplayState.aidl",
     ],

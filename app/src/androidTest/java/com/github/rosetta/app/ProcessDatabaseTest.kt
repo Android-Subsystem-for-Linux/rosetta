@@ -18,6 +18,7 @@ import com.github.rosetta.worker.RoleFactoryRegistry
 import com.github.rosetta.worker.SupervisorDatabase
 import com.github.rosetta.worker.SupervisorService
 import com.github.rosetta.worker.WorkerStore
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerDescription
@@ -166,12 +167,13 @@ class ProcessDatabaseTest {
                                 ParcelFileDescriptor.MODE_READ_WRITE,
                             )
                     }
-                    container.start(stdio.toTypedArray())
+                    AsyncReply.await(container) { start(stdio.toTypedArray(), it) }
                 } finally {
                     stdio.forEach { it.close() }
                 }
                 assertEquals(0, withTimeout(60.seconds) { exit.await() })
-                assertNotNull(supervisor.find(id))
+                val found = AsyncReply.awaitOrNull(supervisor) { find(id, it) }
+                assertNotNull(found)
                 assertNoGoRuntime(Process.myPid())
                 assertNoGoRuntime(supervisorPid)
             } finally {
@@ -210,7 +212,7 @@ class ProcessDatabaseTest {
         )
         try {
             val supervisor = withTimeout(30.seconds) { ready.await() }
-            supervisor.listWorkers()
+            AsyncReply.await(supervisor) { listWorkers(it) }
             return action(supervisor)
         } finally {
             context.unbindService(connection)

@@ -3,6 +3,7 @@ package com.github.rosetta.app
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.sys.core.parcel.SentryState
+import com.github.rosetta.worker.parcel.AsyncReply
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
@@ -15,7 +16,6 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -34,7 +34,7 @@ class CheckpointRestoreTest {
                 val spec = spec(COUNTER)
                 val first = guest.run(spec, saved, deadline(), onStarted = { container ->
                     awaitLine(File(saved, "stdout.log"), "5")
-                    container.checkpoint(image.absolutePath, false)
+                    AsyncReply.await(container) { checkpoint(image.absolutePath, false, it) }
                 })
                 // Without leave-running, the saved container exits normally.
                 assertEquals(0, first.rc)
@@ -62,11 +62,11 @@ class CheckpointRestoreTest {
                 var savedAt = emptyList<String>()
                 val first = guest.run(spec, original, deadline(), onStarted = { container ->
                     awaitLine(File(original, "stdout.log"), "5")
-                    container.pause()
+                    AsyncReply.await(container) { pause(it) }
                     savedAt = lines(original)
-                    container.checkpoint(image.absolutePath, true)
+                    AsyncReply.await(container) { checkpoint(image.absolutePath, true, it) }
                     assertEquals(SentryState.STATE_PAUSED, container.state().state)
-                    container.resume()
+                    AsyncReply.await(container) { resume(it) }
                     assertEquals(SentryState.STATE_RUNNING, container.state().state)
                 })
                 assertEquals(0, first.rc)
@@ -95,9 +95,15 @@ class CheckpointRestoreTest {
                     deadline(),
                     onStarted = { container ->
                         awaitLine(File(original, "stdout.log"), "5")
-                        assertThrows(IllegalStateException::class.java) {
-                            container.checkpoint(image.absolutePath, false)
-                        }
+                        val failure = runCatching {
+                            AsyncReply.await(container) {
+                                checkpoint(image.absolutePath, false, it)
+                            }
+                        }.exceptionOrNull()
+                        assertTrue(
+                            "Expected IllegalStateException, got $failure",
+                            failure is IllegalStateException,
+                        )
                         assertTrue(destination.isDirectory)
                         assertEquals(SentryState.STATE_RUNNING, container.state().state)
                     },
@@ -123,7 +129,7 @@ class CheckpointRestoreTest {
                 val spec = spec(COUNTER)
                 val saved = guest.run(spec, original, deadline(), onStarted = { container ->
                     awaitLine(File(original, "stdout.log"), "5")
-                    container.checkpoint(image.absolutePath, false)
+                    AsyncReply.await(container) { checkpoint(image.absolutePath, false, it) }
                 })
                 assertEquals(0, saved.rc)
                 val truncated = File(image, "checkpoint.img")
@@ -139,13 +145,16 @@ class CheckpointRestoreTest {
                         File("/dev/null"),
                         ParcelFileDescriptor.MODE_READ_WRITE,
                     ).use { fd ->
-                        assertThrows(Exception::class.java) {
-                            container.restore(damaged.absolutePath, arrayOf(fd, fd, fd))
-                        }
+                        val failure = runCatching {
+                            AsyncReply.await(container) {
+                                restore(damaged.absolutePath, arrayOf(fd, fd, fd), it)
+                            }
+                        }.exceptionOrNull()
+                        assertTrue("Expected failure on truncated image", failure is Exception)
                     }
                     withTimeout(30.seconds) {
                         while (container.state().state != SentryState.STATE_STOPPED ||
-                            guest.supervisor.listWorkers().isNotEmpty()
+                            AsyncReply.await(guest.supervisor) { listWorkers(it) }.isNotEmpty()
                         ) {
                             delay(20.milliseconds)
                         }
@@ -163,8 +172,11 @@ class CheckpointRestoreTest {
         }
     }
 
-    private fun restoreFrom(image: File): (GuestContainer, Array<ParcelFileDescriptor>) -> Unit =
-        { container, stdio -> container.restore(image.absolutePath, stdio) }
+    private fun restoreFrom(
+        image: File,
+    ): suspend (GuestContainer, Array<ParcelFileDescriptor>) -> Unit = { container, stdio ->
+        AsyncReply.await(container) { restore(image.absolutePath, stdio, it) }
+    }
 
     private suspend fun awaitLine(file: File, line: String) = withTimeout(30.seconds) {
         while (!file.exists() || line !in file.readLines()) delay(20.milliseconds)

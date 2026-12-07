@@ -22,6 +22,7 @@ import com.github.rosetta.worker.SupervisorDatabase
 import com.github.rosetta.worker.WorkerManager
 import com.github.rosetta.worker.WorkerServiceGroup
 import com.github.rosetta.worker.WorkerTree
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerInfo
@@ -159,8 +160,8 @@ class ExecutorPressureTest {
             assertTrue(replacement.id !in original)
             assertTrue(replacement.component != null)
             assertEquals(SentryState.STATE_RUNNING, fixture.call { first.state().state })
-            fixture.call { first.pause() }
-            fixture.call { first.resume() }
+            fixture.call { AsyncReply.await(first) { pause(it) } }
+            fixture.call { AsyncReply.await(first) { resume(it) } }
 
             fixture.delete(second)
             fixture.exec(first)
@@ -307,7 +308,7 @@ class ExecutorPressureTest {
             val spawned = tree.spawn(WorkerRequest(SENTRY, arguments, id), null)
             val container = Container(id, spawned.id, ISentry.Stub.asInterface(spawned.endpoint))
             containers.add(container)
-            call { container.initialize() }
+            call { AsyncReply.await(container) { initialize(it) } }
             if (run) run(container)
             return container
         }
@@ -315,7 +316,7 @@ class ExecutorPressureTest {
         suspend fun run(container: Container) {
             call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
-                    .use { fd -> container.start(arrayOf(fd, fd, fd)) }
+                    .use { fd -> AsyncReply.await(container) { start(arrayOf(fd, fd, fd), it) } }
             }
             assertEquals(SentryState.STATE_RUNNING, call { container.state().state })
         }
@@ -341,7 +342,11 @@ class ExecutorPressureTest {
                         File("/dev/null"),
                         ParcelFileDescriptor.MODE_READ_WRITE,
                     )
-                        .use { fd -> container.exec(container.id, request, arrayOf(fd, fd, fd)) }
+                        .use { fd ->
+                            AsyncReply.await(container, IExecSession.Stub::asInterface) {
+                                exec(container.id, request, arrayOf(fd, fd, fd), it)
+                            }
+                        }
                 }
             }
             assertTrue(
@@ -371,7 +376,9 @@ class ExecutorPressureTest {
             val session = call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
                     .use { fd ->
-                        container.exec(container.id, execRequest(*argv), arrayOf(fd, fd, fd))
+                        AsyncReply.await(container, IExecSession.Stub::asInterface) {
+                            exec(container.id, execRequest(*argv), arrayOf(fd, fd, fd), it)
+                        }
                     }
             }
             awaitExit(session)
@@ -387,11 +394,14 @@ class ExecutorPressureTest {
                             ParcelFileDescriptor.MODE_READ_WRITE,
                         )
                             .use { output ->
-                                container.exec(
-                                    container.id,
-                                    execRequest("/bin/busybox", "cat"),
-                                    arrayOf(input, output, output),
-                                )
+                                AsyncReply.await(container, IExecSession.Stub::asInterface) {
+                                    exec(
+                                        container.id,
+                                        execRequest("/bin/busybox", "cat"),
+                                        arrayOf(input, output, output),
+                                        it,
+                                    )
+                                }
                             }
                     }
                 }
@@ -479,17 +489,7 @@ class ExecutorPressureTest {
             containers.remove(container)
         }
 
-        suspend fun <T> call(action: () -> T): T {
-            val completion = CompletableDeferred<T>()
-            Thread {
-                try {
-                    completion.complete(action())
-                } catch (failure: Exception) {
-                    completion.completeExceptionally(failure)
-                }
-            }.start()
-            return withTimeout(TEST_TIMEOUT) { completion.await() }
-        }
+        suspend fun <T> call(action: suspend () -> T): T = withTimeout(TEST_TIMEOUT) { action() }
 
         suspend fun close() {
             try {

@@ -11,7 +11,9 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import com.github.rosetta.worker.IOUtils
 import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.ProcessState
+import com.github.rosetta.worker.parcel.SpawnedWorker
 import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.ByteArrayInputStream
 import java.io.FileNotFoundException
@@ -149,7 +151,7 @@ class DevToolsProvider : ContentProvider() {
                 throw error
             }
             try {
-                worker.attach(port, token, supervisor)
+                AsyncReply.await(worker) { attach(port, token, supervisor, it) }
                 return true
             } catch (error: DeadObjectException) {
                 workerMutex.withLock { if (cachedWorker === worker) cachedWorker = null }
@@ -165,7 +167,9 @@ class DevToolsProvider : ContentProvider() {
         cachedWorker = null
         withTimeout<IDevTools>(WORKER_READY_TIMEOUT) {
             while (true) {
-                val existing = supervisor.find(DevToolsRole.WORKER_NAME)
+                val existing = AsyncReply.awaitOrNull(supervisor) {
+                    find(DevToolsRole.WORKER_NAME, it)
+                }
                 if (existing != null) {
                     val endpoint = existing.endpoint?.takeIf { it.isBinderAlive }
                     if (endpoint != null) {
@@ -174,22 +178,28 @@ class DevToolsProvider : ContentProvider() {
                         return@withTimeout worker
                     }
                     if (existing.info.state == ProcessState.DEAD) {
-                        supervisor.stopWorker(existing.info.id)
+                        AsyncReply.await(supervisor) { stopWorker(existing.info.id, it) }
                     } else {
                         delay(WORKER_POLL_DELAY)
                     }
                     continue
                 }
-                val spawned = try {
-                    supervisor.spawn(
-                        WorkerRequest(
-                            DevToolsRole.KEY,
-                            DevToolsRole.Arguments,
-                            DevToolsRole.WORKER_NAME,
-                        ),
-                    )
+                val spawned: SpawnedWorker = try {
+                    AsyncReply.await(supervisor) {
+                        spawn(
+                            WorkerRequest(
+                                DevToolsRole.KEY,
+                                DevToolsRole.Arguments,
+                                DevToolsRole.WORKER_NAME,
+                            ),
+                            it,
+                        )
+                    }
                 } catch (error: IllegalStateException) {
-                    if (supervisor.find(DevToolsRole.WORKER_NAME) != null) {
+                    val raced = AsyncReply.awaitOrNull(supervisor) {
+                        find(DevToolsRole.WORKER_NAME, it)
+                    }
+                    if (raced != null) {
                         delay(WORKER_POLL_DELAY)
                         continue
                     }

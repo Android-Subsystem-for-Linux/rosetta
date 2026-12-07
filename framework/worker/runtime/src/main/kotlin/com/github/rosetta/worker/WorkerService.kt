@@ -14,6 +14,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.worker.annotations.RosettaProcess
 import com.github.rosetta.worker.di.WorkerEntryPoint
+import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.WorkerConnection
 import com.github.rosetta.worker.parcel.WorkerDescription
 import com.github.rosetta.worker.parcel.WorkerId
@@ -31,7 +32,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
@@ -122,9 +122,8 @@ open class WorkerService : ComponentService() {
     }
 
     private val management = object : IWorker.Stub() {
-        override fun connect(): WorkerConnection {
-            check(Binder.getCallingUid() == applicationInfo.uid)
-            return runBlocking(scope.coroutineContext) {
+        override fun connect(reply: AsyncReply<WorkerConnection>) =
+            reply.serve(scope, ::checkCaller) {
                 val selected = roleResult.await()
                 check(!ending.get()) { "Worker is stopping" }
                 WorkerConnection(
@@ -132,13 +131,14 @@ open class WorkerService : ComponentService() {
                     selected.endpoint.asBinder(),
                 )
             }
-        }
 
-        override fun attachHost(host: IWorkerHost) = fromSupervisor { it.attachHost(host) }
+        override fun attachHost(host: IWorkerHost, reply: AsyncReply<Unit>) =
+            fromSupervisor(reply) { it.attachHost(host) }
 
-        override fun children(): List<WorkerRef> = fromSupervisor { it.children() }
+        override fun children(reply: AsyncReply<List<WorkerRef>>) =
+            fromSupervisor(reply) { it.children() }
 
-        override fun trim() = fromSupervisor { it.trim() }
+        override fun trim(reply: AsyncReply<Unit>) = fromSupervisor(reply) { it.trim() }
 
         override fun stop(expectedId: WorkerId) {
             check(getCallingUid() == applicationInfo.uid)
@@ -147,13 +147,17 @@ open class WorkerService : ComponentService() {
         }
     }
 
-    private fun <Result> fromSupervisor(action: suspend (Role<*, *>) -> Result): Result {
+    private fun checkCaller() {
         check(Binder.getCallingUid() == applicationInfo.uid)
-        return runBlocking(scope.coroutineContext) {
-            val selected = roleResult.await()
-            check(!ending.get()) { "Worker is stopping" }
-            action(selected)
-        }
+    }
+
+    private fun <Result> fromSupervisor(
+        reply: AsyncReply<Result>,
+        action: suspend (Role<*, *>) -> Result,
+    ) = reply.serve(scope, ::checkCaller) {
+        val selected = roleResult.await()
+        check(!ending.get()) { "Worker is stopping" }
+        action(selected)
     }
 
     private fun terminate() {
