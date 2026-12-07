@@ -125,7 +125,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [devtools 总览](subsystems/devtools/overview.md) | 跨平台 Fat APE（Cosmopolitan Python + `uv`）、`devtools docker`/`runsc` 命令与 `:devtools` Provider |
+| [devtools 总览](subsystems/devtools/overview.md) | 跨平台 Fat APE（Cosmopolitan Python + `uv`）、`devtools docker`/`runsc` 命令与 `DevToolsProvider` |
 | [接入协议与流控](subsystems/devtools/protocol.md) | `/attach` 冷启动重绑、`RunscEdge.Attach` 双向 h2c gRPC 流、参数、stdio 与取消语义 |
 
 ---

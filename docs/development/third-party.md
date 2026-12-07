@@ -17,7 +17,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 - 禁止 `toolchains_llvm`、`python.toolchain(`（宿主构建 Python 运行时统一复用 NDK / RBE 单一解释器）、`aspect_rules_js`、`rules_foreign_cc`、`rules_pkg`、`meson`、`pkgconf`、`vcpkg`、`corrosion` 与 Zig；
 - 禁止 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一预编译 `protoc`）；
 - 禁止第二份 `vulkan-headers`、`esbuild` 或重复版本的 `bindgen`；
-- 审计 `devtools/cli/uv.lock`：运行时包及其传递依赖必须全部为纯 Python `*-py3-none-any.whl`，且禁止在 Python 依赖中引入重复的 `protoc`/`buf` 或平台原生扩展。
+- 审计 `devtools/cli/uv.lock`：运行时包及其传递依赖必须全部提供纯 Python `*-py3-none-any.whl`，且禁止引入 `grpcio`/`grpcio-tools`/`pywin32` 等平台原生扩展或重复的 `protoc`/`buf`。
 
 ## 固定版本 Bazel 原生覆盖库（`bazel/overlays/`）
 
@@ -27,7 +27,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，静态链接进宿主音频库） |
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（静态链接进宿主音频库） |
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` 的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python Fat APE 底座，经 `remote_deps.file` 固定并由 `//bazel/rules:cosmo_python.bzl` 裁剪重打包 |
-| `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线解析的纯 Python `py3-none-any.whl` 依赖：运行时为 `protobuf`（6.33.x）与 `h2`/`hpack`/`hyperframe`，仅测试期含 `mypy` 与 `types-protobuf` |
+| `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线精确筛选的纯 Python `*-py3-none-any.whl` 依赖：运行时为 `protobuf`（6.33.x）、`grpclib`（含 `h2`/`hpack`/`hyperframe`/`multidict`）、`click`、`prometheus-client`，仅测试期含 `mypy` 与 `types-protobuf` |
 | `@expat` | `2.6.4` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
 | `@wayland` | `1.24.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
 | `@wayland_protocols` | `1.45` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |

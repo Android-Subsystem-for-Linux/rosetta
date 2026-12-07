@@ -9,11 +9,9 @@
 ```mermaid
 flowchart TB
     UI["App / 测试"] --> Sup["ISupervisor"]
-    CLI["devtools runsc · gRPC server"] -->|"content read /attach"| Prov["DevToolsProvider<br/>:devtools 进程"]
+    CLI["devtools runsc · gRPC server"] -->|"content read /attach"| Prov["DevToolsProvider<br/>:supervisor 进程"]
+    CLI <-->|"adb reverse / Attach"| Prov
     Prov --> Sup
-    Prov -->|"IDevTools.attach"| Bridge["DevToolsRole<br/>:workerN 进程"]
-    CLI <-->|"adb reverse / Attach"| Bridge
-    Bridge --> Sup
     Sup --> Tree["WorkerTree"]
     Tree --> W["IWorker<br/>连接 / attachHost / children / trim / 自终止"]
     W --> C["WorkerConnection<br/>描述 + 角色业务 Binder"]
@@ -22,9 +20,8 @@ flowchart TB
     C --> E["IExecutor"]
     C --> Disp["IDisplay"]
     C --> Aud["IAudio"]
-    C --> D["IDevTools"]
     Tree -.->|"每个 Worker 一个"| H["IWorkerHost<br/>本 Worker 的子进程与资源"]
-    Bridge --> S
+    Prov --> S
     UI --> S
     UI --> Eng
     UI --> Disp
@@ -42,7 +39,6 @@ flowchart TB
 | `IExecutor` | sentry → executor | `attach(ExecutorBootstrap, memoryFD, controlFD, killFD)` → `Envelope<ExecutorReady>` 经 `oneway + AsyncReply` 异步引导一次；热路径 `createThread(sysmsgId, interruptFD)` → tid 与 `startThread(sysmsgId)` 保持同步（`Role.syncBinder`） |
 | `IDisplay` | App / Engine → `DisplayRole` | `attachSurface`、`detachSurface` 经 `oneway + AsyncReply<Unit>` 异步交接；`socketDirectory`、`state`、`registerListener`/`unregisterListener` 保持同步；缩放、视口、输入、剪贴板与 IME 保持 `oneway` 单向推送 |
 | `IAudio` | App / Engine → `AudioRole` | `socketPath()` 保持瞬时同步（`Role.syncBinder`） |
-| `IDevTools` | `DevToolsProvider` → `DevToolsRole` | `attach(port, token, ISupervisor)` 经 `oneway + AsyncReply<Unit>` 在 `:workerN` 登记并启动认证 gRPC 会话 |
 
 `IWorker` 只承载进程层的共同动作，不接受任意 role 字符串、JSON 命令或通用 execute。角色业务不堆入 `IWorker`；AIDL 不要求角色接口继承 `IWorker`。`WorkerConnection` 用共同传输结构携带业务 Binder，再由该 `RoleFactory.asInterface` 适配专属接口；没有中央 endpoint 联合分支。
 
@@ -70,7 +66,7 @@ executor 的 Sentry 绑定同时承担共享页回收前的死亡确认，停止
 
 OCI root/bind 由 Sentry 内的 decorfs 直接固定和挂载，不经过 Binder、挂载批次或独立文件进程。
 
-`DevToolsProvider` 在 `:devtools` 维护共享 `ISupervisor` 绑定并在失效时按 SDK 规则重绑，冷启动经 `AttachResult.need_supervisor` 通知宿主机 CLI 启动 FGS，随后通过 `IDevTools.attach` 把会话派发给 `:workerN` 内的 `DevToolsRole`，见[协议与启动握手](../devtools/protocol.md)。`RunscEdge` 的 gRPC 方向与全部命令见[宿主 DevTools CLI](../devtools/overview.md)。跨语言直接参数、批量 PB 与 UniFFI 边界见[原生绑定](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 `ParcelFileDescriptor`。
+`DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期，通过 `SupervisorConnector` 维护共享 `ISupervisor` 绑定并在失效时按 SDK 规则重绑，冷启动经 gRPC `StartSupervisor` 通知宿主机 CLI 启动 FGS，见[协议与启动握手](../devtools/protocol.md)。`RunscEdge` 的 gRPC 方向与全部命令见[宿主 DevTools CLI](../devtools/overview.md)。跨语言直接参数、批量 PB 与 UniFFI 边界见[原生绑定](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 `ParcelFileDescriptor`。
 
 ## 协程异步交接（`AsyncReply<T>`）
 
@@ -91,7 +87,7 @@ AIDL 用 `Envelope<T>` 传递跨 Binder 的载荷，当前实际载荷都是生�
 
 ## 共享内存字节流（`SharedByteStream`）
 
-`SharedByteStream`（`com.github.rosetta.worker.parcel.SharedByteStream`，位于 `framework/worker/runtime`）是通用框架的大块顺序输出接口。App UI、`DevToolsRole` 与任意角色均可经 AIDL 传递同一种可关闭的 Parcelable。生产者包括 `ISentry.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 和 `streamTrace()`。
+`SharedByteStream`（`com.github.rosetta.worker.parcel.SharedByteStream`，位于 `framework/worker/runtime`）是通用框架的大块顺序输出接口。App UI、`DevToolsProvider` 与任意角色均可经 AIDL 传递同一种可关闭的 Parcelable。生产者包括 `ISentry.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 和 `streamTrace()`。
 
 ```mermaid
 flowchart LR
@@ -100,7 +96,7 @@ flowchart LR
     S <-->|"发布、归还、终态"| C["Unix 控制 socket"]
     C <--> R
     R --> UI["App UI"]
-    R --> D["DevToolsRole (:workerN)"]
+    R --> D["DevToolsProvider (:supervisor)"]
     D -->|"既有 gRPC"| CLI["devtools runsc"]
 ```
 
@@ -135,7 +131,7 @@ Sentry 可以把 Go Reader 的字节直接读入共享映射，也可以把写�
 | `WorkerId` | `value`：字符串，一次进程出生的唯一 ID |
 | `RoleKey` | `value`：字符串，由 Role 实现声明的稳定 ID，不使用混淆类名 |
 | `WorkerLaunch` | `id`：`WorkerId`；`role`：`RoleKey`；`arguments`：该角色的 Parcelable 值对象 |
-| `WorkerRequest` | `role`：`RoleKey`；`arguments`：该角色的 Parcelable 值对象；`name`：可空，顶层与子 Worker 均可命名（例如 `engine`、`audio`、`display:<containerId>`、`devtools:worker`），全局唯一 |
+| `WorkerRequest` | `role`：`RoleKey`；`arguments`：该角色的 Parcelable 值对象；`name`：可空，顶层与子 Worker 均可命名（例如 `engine`、`audio`、`display:<containerId>`），全局唯一 |
 | `SpawnedWorker` | `worker`：`WorkerRef`；`endpoint`：角色业务 Binder |
 | `NamedWorker` | `info`：`WorkerInfo`；`launch`：`WorkerLaunch`；`endpoint`：角色业务 Binder，进程已死时为空 |
 | `WorkerInfo` | `id`、`role`、`name`、`parent`、`component`、`state`、`pid`、`uid`、`exitCode`；未知或不适用的字段为空 |
@@ -144,7 +140,6 @@ Sentry 可以把 Go Reader 的字节直接读入共享映射，也可以把写�
 | `EngineRole.Arguments` | 无字段 |
 | `AudioRole.Arguments` | 无字段 |
 | `DisplayRole.Arguments` | `containerId`、`socketDir`：字符串；`width`、`height`、`refreshMhz`、`scale` 等初始显示配置 |
-| `DevToolsRole.Arguments` | 无字段 |
 | `WorkerDescription` | `launch`：`WorkerLaunch`；`instanceToken`：固定出生字符串；`pid`/`uid`：有符号 32 位整数 |
 | `WorkerConnection` | `description`：`WorkerDescription`；`roleEndpoint`：标准 Android Binder 接口引用 |
 | `WorkerRef` | `launch`：`WorkerLaunch`；`component`：组件名字符串；`instanceToken`：固定出生字符串；`IWorker` 管理引用 |

@@ -1,10 +1,12 @@
 [project]
 name = "devtools-cli"
 version = "0.1.0"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
-    "h2>=4.2.0,<5",
-    "protobuf>=6.33.4,<6.34",
+    "protobuf>=6.33.0,<6.34",
+    "grpclib>=0.4.7,<0.5",
+    "click>=8.1.7,<9",
+    "prometheus-client>=0.21.0,<1",
 ]
 
 [dependency-groups]
@@ -18,10 +20,13 @@ python_version = "3.12"
 strict = true
 warn_unused_ignores = true
 warn_redundant_casts = true
-warn_unreachable = true
+disallow_any_generics = true
 no_implicit_reexport = true
-show_error_codes = true
 
 [[tool.mypy.overrides]]
 module = ["google.*"]
 ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = ["rosetta.*"]
+ignore_errors = false

@@ -1,16 +1,18 @@
-"""Prometheus text exposition parser, cross-container merger, and sorted formatter."""
+"""Prometheus text exposition parser (via prometheus-client), merger, and sorted formatter."""
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 
+from prometheus_client.metrics_core import Metric
+from prometheus_client.parser import text_string_to_metric_families
+from prometheus_client.samples import Sample, Timestamp
+
 _EXPORTER_PREFIX_RE = re.compile(r"^(?:[a-zA-Z_:][a-zA-Z0-9_:]*)?$")
-_PROM_FLOAT_RE = re.compile(
-    r"^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[iI][nN][fF]|[nN][aA][nN])$"
-)
-_PROM_INT_RE = re.compile(r"^[+-]?\d+$")
-_HISTOGRAM_SUFFIXES = ("_bucket", "_count", "_sum")
+_TYPE_HEADER_RE = re.compile(r"^[ \t]*#[ \t]*TYPE[ \t]+([^\s]+)[ \t]+([^\s]+)[ \t]*$")
+_HELP_HEADER_RE = re.compile(r"^[ \t]*#[ \t]*HELP[ \t]+([^\s]+)(?:[ \t]+(.*))?$")
 
 
 @dataclass
@@ -18,7 +20,7 @@ class MetricFamily:
     name: str
     help: str = ""
     type: str = ""
-    sample_lines: list[str] = field(default_factory=list)
+    samples: list[Sample] = field(default_factory=list)
 
 
 MetricFamilyMap = dict[str, MetricFamily]
@@ -28,116 +30,129 @@ def is_valid_exporter_prefix(prefix: str) -> bool:
     return _EXPORTER_PREFIX_RE.match(prefix) is not None
 
 
-def _trim_line(line: str) -> str:
-    return line.lstrip(" \t").rstrip(" \t\r")
+def _escape_help(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("\n", "\\n")
 
 
-def _is_metric_first_char(ch: str) -> bool:
-    return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ch in ("_", ":")
+def _escape_label_value(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
-def _is_metric_rest_char(ch: str) -> bool:
-    return _is_metric_first_char(ch) or ("0" <= ch <= "9")
+def _format_float(value: float | int) -> str:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    fval = float(value)
+    if math.isnan(fval):
+        return "NaN"
+    if math.isinf(fval):
+        return "+Inf" if fval > 0 else "-Inf"
+    if fval.is_integer() and abs(fval) < 1e15:
+        return str(int(fval))
+    return repr(fval)
 
 
-def _validate_sample_line(line: str) -> bool:
-    if not line or not _is_metric_first_char(line[0]):
-        return False
-    i = 1
-    n = len(line)
-    while i < n and _is_metric_rest_char(line[i]):
-        i += 1
-    if i < n and line[i] == "{":
-        i += 1
-        in_quotes = False
-        escaped = False
-        closed = False
-        while i < n:
-            c = line[i]
-            i += 1
-            if in_quotes:
-                if escaped:
-                    escaped = False
-                elif c == "\\":
-                    escaped = True
-                elif c == '"':
-                    in_quotes = False
-            elif c == '"':
-                in_quotes = True
-            elif c == "}":
-                closed = True
-                break
-        if in_quotes or not closed:
-            return False
-    if i >= n or line[i] not in (" ", "\t"):
-        return False
-    rest = line[i:].strip()
-    if not rest:
-        return False
-    fields = re.split(r"[ \t]+", rest)
-    if len(fields) > 2 or not _PROM_FLOAT_RE.match(fields[0]):
-        return False
-    if len(fields) == 2 and not _PROM_INT_RE.match(fields[1]):
-        return False
-    return True
+def _format_timestamp(ts: float | Timestamp | None) -> str:
+    if ts is None:
+        return ""
+    if isinstance(ts, Timestamp):
+        ms = ts.sec * 1000 + ts.nsec // 1_000_000
+        return f" {ms}"
+    return f" {int(round(ts * 1000.0))}"
 
 
-def _extract_sample_family(line: str, families: MetricFamilyMap) -> str:
-    end = 0
-    n = len(line)
-    while end < n and line[end] not in ("{", " ", "\t"):
-        end += 1
-    raw = line[:end]
-    if raw in families:
-        return raw
-    for suffix in _HISTOGRAM_SUFFIXES:
-        if len(raw) > len(suffix) and raw.endswith(suffix):
-            base = raw[: -len(suffix)]
-            fam = families.get(base)
-            if fam is not None and fam.type in ("histogram", "summary"):
-                return base
-    return raw
+def _format_sample(sample: Sample) -> str:
+    if sample.labels:
+        pairs = ",".join(
+            f'{k}="{_escape_label_value(v)}"' for k, v in sample.labels.items()
+        )
+        prefix = f"{sample.name}{{{pairs}}}"
+    else:
+        prefix = sample.name
+    return f"{prefix} {_format_float(sample.value)}{_format_timestamp(sample.timestamp)}"
 
 
-def _get_or_create(families: MetricFamilyMap, name: str) -> MetricFamily:
-    fam = families.get(name)
-    if fam is None:
-        fam = MetricFamily(name=name)
-        families[name] = fam
-    return fam
+def _scan_raw_headers(text: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Collect original Prometheus 0.0.4 TYPE/HELP names and detect malformed comment headers."""
+    raw_types: dict[str, str] = {}
+    raw_helps: dict[str, str] = {}
+    for idx, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped.startswith("#"):
+            continue
+        rest = stripped[1:].lstrip(" \t")
+        if rest.startswith("HELP") and (len(rest) == 4 or rest[4] in (" ", "\t")):
+            m = _HELP_HEADER_RE.match(raw_line)
+            if m is None or m.group(2) is None:
+                raise ValueError(f"line {idx}: malformed HELP")
+            raw_helps[m.group(1)] = m.group(2).strip()
+        elif rest.startswith("TYPE") and (len(rest) == 4 or rest[4] in (" ", "\t")):
+            m = _TYPE_HEADER_RE.match(raw_line)
+            if m is None:
+                raise ValueError(f"line {idx}: malformed TYPE")
+            raw_types[m.group(1)] = m.group(2).strip()
+    return raw_types, raw_helps
 
 
-def parse_prometheus_text(text: str) -> MetricFamilyMap:
+def _restore_family(
+    parsed: Metric,
+    raw_types: dict[str, str],
+    raw_helps: dict[str, str],
+    sandbox: str | None,
+) -> MetricFamily:
+    # prometheus_client normalizes Prometheus 0.0.4 counter names by stripping/adding `_total`
+    # and maps `untyped` -> `unknown`. Preserve the exact upstream Prometheus 0.0.4 names.
+    name = parsed.name
+    typ = parsed.type
+    strip_counter_total = False
+
+    if typ == "counter":
+        if f"{name}_total" in raw_types or f"{name}_total" in raw_helps:
+            name = f"{name}_total"
+        elif name in raw_types or name in raw_helps:
+            strip_counter_total = True
+    elif typ == "unknown":
+        if raw_types.get(name) == "untyped":
+            typ = "untyped"
+        elif name not in raw_types:
+            typ = ""
+
+    help_text = raw_helps.get(name, _escape_help(parsed.documentation))
+    samples: list[Sample] = []
+    for s in parsed.samples:
+        s_name = s.name
+        if strip_counter_total and s_name == f"{name}_total":
+            s_name = name
+        labels = dict(s.labels)
+        if sandbox is not None and "sandbox" not in labels:
+            labels["sandbox"] = sandbox
+        samples.append(
+            Sample(
+                name=s_name,
+                labels=labels,
+                value=s.value,
+                timestamp=s.timestamp,
+                exemplar=s.exemplar,
+                native_histogram=s.native_histogram,
+            )
+        )
+    return MetricFamily(name=name, help=help_text, type=typ, samples=samples)
+
+
+def parse_prometheus_text(text: str, *, sandbox: str | None = None) -> MetricFamilyMap:
+    """Parse Prometheus text exposition via prometheus_client and preserve family definitions."""
+    raw_types, raw_helps = _scan_raw_headers(text)
     families: MetricFamilyMap = {}
-    for idx, raw_line in enumerate(text.split("\n")):
-        line_no = idx + 1
-        line = _trim_line(raw_line)
-        if not line:
-            continue
-        if line.startswith("#"):
-            rest = _trim_line(line[1:])
-            if rest.startswith("HELP") and (len(rest) == 4 or rest[4] in (" ", "\t")):
-                body = _trim_line(rest[4:])
-                m = re.search(r"[ \t]", body)
-                if m is None:
-                    raise ValueError(f"line {line_no}: malformed HELP")
-                name = body[: m.start()]
-                help_text = _trim_line(body[m.start() + 1 :])
-                _get_or_create(families, name).help = help_text
-            elif rest.startswith("TYPE") and (len(rest) == 4 or rest[4] in (" ", "\t")):
-                body = _trim_line(rest[4:])
-                m = re.search(r"[ \t]", body)
-                if m is None:
-                    raise ValueError(f"line {line_no}: malformed TYPE")
-                name = body[: m.start()]
-                metric_type = _trim_line(body[m.start() + 1 :])
-                _get_or_create(families, name).type = metric_type
-            continue
-
-        if not _validate_sample_line(line):
-            raise ValueError(f"line {line_no}: invalid metric sample: {line}")
-        fam_name = _extract_sample_family(line, families)
-        _get_or_create(families, fam_name).sample_lines.append(line)
+    for parsed in text_string_to_metric_families(text):
+        fam = _restore_family(parsed, raw_types, raw_helps, sandbox)
+        existing = families.get(fam.name)
+        if existing is not None:
+            existing.samples.extend(fam.samples)
+            if fam.help:
+                existing.help = fam.help
+            if fam.type:
+                existing.type = fam.type
+        else:
+            families[fam.name] = fam
     return families
 
 
@@ -147,13 +162,13 @@ def merge_metric_families(target: MetricFamilyMap, snapshot: MetricFamilyMap) ->
         if existing is not None:
             if existing.type != incoming.type or existing.help != incoming.help:
                 raise ValueError(f'指标 "{name}" 在不同容器中的定义不一致')
-            existing.sample_lines.extend(incoming.sample_lines)
+            existing.samples.extend(incoming.samples)
         else:
             target[name] = MetricFamily(
                 name=incoming.name,
                 help=incoming.help,
                 type=incoming.type,
-                sample_lines=list(incoming.sample_lines),
+                samples=list(incoming.samples),
             )
 
 
@@ -165,5 +180,6 @@ def format_prometheus_text(families: MetricFamilyMap) -> str:
             lines.append(f"# HELP {name} {fam.help}")
         if fam.type != "":
             lines.append(f"# TYPE {name} {fam.type}")
-        lines.extend(fam.sample_lines)
+        for sample in fam.samples:
+            lines.append(_format_sample(sample))
     return "" if not lines else "\n".join(lines) + "\n"

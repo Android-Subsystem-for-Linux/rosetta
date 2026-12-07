@@ -10,15 +10,13 @@ guest 是容器内运行的 Linux 程序，host 是承载它的 Android 系统�
 
 ```mermaid
 flowchart TB
-    CLI["devtools runsc"] -->|"content read：接入派发"| P["DevToolsProvider（:devtools 进程）"]
-    CLI <-->|gRPC| Edge["DevToolsRole Worker：CLI 会话"]
+    CLI["devtools runsc"] -->|"content read：接入触发"| Edge["DevToolsProvider（:supervisor 进程）"]
+    CLI <-->|gRPC| Edge
     Docker["宿主机 docker CLI"] -->|"Docker API 隧道"| Eng["engine Worker：dockerd + containerd"]
     UI["App 界面<br/>MainActivity · DisplayActivity"] --> Sup["Supervisor：Worker 进程树"]
-    P -->|ISupervisor / IDevTools| Sup
     Edge -->|ISupervisor| Sup
     Sup -.->|常驻角色| Eng
     Sup -.->|可选常驻角色| Aud["audio Worker：PulseAudio + Oboe"]
-    Sup -.->|按需角色| Edge
     Edge -->|"ISentry（命名的顶层 Sentry）"| S
     Eng -->|"ISentry（子进程）"| S["Sentry Worker：Linux 内核语义"]
     S -->|"IWorkerHost.spawn"| E["executor Worker：指令执行"]
@@ -32,7 +30,7 @@ flowchart TB
 | 角色 | 职责 |
 |---|---|
 | `Supervisor` | Worker 进程树：创建、停止、父进程死亡时级联回收、组件压力与常驻角色；唯一的 FGS，不认识容器 |
-| `DevToolsProvider` / `DevToolsRole` | `devtools/android` 的 CLI 接入层：`DevToolsProvider` 独立运行在极薄 `:devtools` 进程（资产下载、`/help` 与按需派发，不拉起 `:supervisor` 或主进程）；`DevToolsRole` 为按需命名顶层 Worker（`devtools:worker`），受 `BIND_IMPORTANT` 保活免受 Cached App Freezer 冻结，经公开 AIDL 管理 runsc 容器 |
+| `DevToolsProvider` | `devtools/android` 的 CLI 接入层：运行在 `:supervisor` 进程复用唯一 FGS 生命周期免受 Cached App Freezer 冻结（资产下载、`/help` 与认证 gRPC 会话），不依赖 Hilt，仅经公开 AIDL 管理 runsc 容器 |
 | `engine` | 常驻角色（`retainSelf=true`），运行 dockerd 与内嵌 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../subsystems/engine/overview.md) |
 | `audio` | 可选常驻角色（`retainSelf=true`），运行全局嵌入式 PulseAudio 17.0 与 Oboe AAudio 输出，见[音频子系统](../subsystems/media/audio.md) |
 | `sentry` | 一个容器（或共享网络栈的多容器沙箱）的 gVisor Kernel（`retainSelf=true`）；同进程运行 decorfs 原生 VFS，派生 `executor` 与可选 `display` 子进程 |
@@ -54,16 +52,14 @@ ELF 是 Linux 可执行文件格式。shim 的组成见[执行引擎概览](../s
 ```mermaid
 sequenceDiagram
     participant C as 宿主机 devtools runsc
-    participant P as DevToolsProvider (:devtools)
-    participant D as DevToolsRole (:workerN)
+    participant P as DevToolsProvider (:supervisor)
     participant Sup as Supervisor
     participant S as sentry
     participant E as executor
     C->>P: content read /attach
-    P->>D: IDevTools.attach
-    D<-->C: gRPC 双向流（Start / stdio）
-    D->>Sup: spawn(sentry, 容器 ID)
-    D->>S: ISentry.initialize / start
+    P<-->C: gRPC 双向流（StartSupervisor / Start / stdio）
+    P->>Sup: spawn(sentry, 容器 ID)
+    P->>S: ISentry.initialize / start
     S->>Sup: IWorkerHost.spawn(executor)
     Sup->>E: 创建并连接 Worker
     S->>E: 共享现场与队列
@@ -78,7 +74,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 
 | 边界 | 机制 | 契约 |
 |---|---|---|
-| 宿主机 CLI ↔ Android | `devtools runsc` 走 `content read /attach` 派发至 `DevToolsRole` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
+| 宿主机 CLI ↔ Android | `devtools runsc` 走 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
 | 进程之间（AIDL） | 阻塞/I/O/级联方法走 `oneway + AsyncReply<T>` 零阻塞协程交接；大块输出走 `SharedByteStream`；仅瞬时操作与 `createThread`/`startThread` 同步 | [Binder 协议与共享内存字节流](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | `gomobile` + `goasync` 双向协程化；集合类与三语言结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogomobile--goasync) |
 | Kotlin ↔ Rust | `UniFFI`：shim 为同步导出（PB bytes + FD 列表 + `Context.codeCacheDir`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi) · [Executor 通道](../subsystems/ipc/executor-channel.md) |

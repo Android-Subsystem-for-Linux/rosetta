@@ -1,24 +1,22 @@
-"""EdgeSession gRPC loopback, Prometheus merging, and MetricServer HTTP loopback tests."""
+"""EdgeSession grpclib RunscEdgeStub loopback, Prometheus client merge, and MetricServer tests."""
 
 from __future__ import annotations
 
+import asyncio
 import json
-import queue
 import re
-import socket
-import threading
-import time
 import unittest
-from collections.abc import Sequence
+from collections.abc import Coroutine
+from typing import TypeVar
 
-from rosetta.runsc import runsc_pb2
+from grpclib.client import Channel
+from grpclib.const import Status
+from grpclib.exceptions import GRPCError
+from rosetta.runsc import runsc_grpc, runsc_pb2
 
-from devtools_cli.adb import AttachOutcome
-from devtools_cli.grpc import ATTACH_PATH, Code, MessageReader, TOKEN_HEADER, frame_message
-from devtools_cli.h2_stream import H2Stream, HeaderList, header_value
-from devtools_cli.h2_transport import H2ConnectionLoop
+from devtools_cli.adb import parse_attach_result
 from devtools_cli.metrics import MetricServer, MetricServerConfig
-from devtools_cli.platform_util import CancelToken
+from devtools_cli.platform_util import CancelToken, new_poll_event_loop
 from devtools_cli.prometheus import (
     format_prometheus_text,
     merge_metric_families,
@@ -26,80 +24,51 @@ from devtools_cli.prometheus import (
 )
 from devtools_cli.session import EdgeSession, EdgeSessionOptions
 
+_T = TypeVar("_T")
 
-class _MockInput:
+
+def _run_poll(coro: Coroutine[object, object, _T]) -> _T:
+    loop = new_poll_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        loop.close()
+
+
+class _AsyncMockInput:
     def __init__(self) -> None:
-        self._q: queue.Queue[bytes] = queue.Queue()
+        self._q: asyncio.Queue[bytes] = asyncio.Queue()
 
     def push(self, data: bytes) -> None:
-        self._q.put(data)
+        self._q.put_nowait(data)
 
     def close(self) -> None:
-        self._q.put(b"")
+        self._q.put_nowait(b"")
 
-    def read(self, _size: int) -> bytes:
-        return self._q.get()
-
-
-class _GrpcClient:
-    def __init__(self, port: int, tokens: Sequence[str]) -> None:
-        sock = socket.create_connection(("127.0.0.1", port), timeout=3.0)
-        self.conn = H2ConnectionLoop(sock, is_server=False)
-        req_headers: HeaderList = [
-            (":method", "POST"),
-            (":scheme", "http"),
-            (":authority", f"127.0.0.1:{port}"),
-            (":path", ATTACH_PATH),
-            ("content-type", "application/grpc"),
-            ("te", "trailers"),
-            *[(TOKEN_HEADER, tok) for tok in tokens],
-        ]
-        self.stream: H2Stream = self.conn.request(req_headers, end_stream=False)
-        self._reader = MessageReader()
-        self._pending: list[runsc_pb2.DownFrame] = []
-
-    def send_up(self, frame: runsc_pb2.UpFrame) -> None:
-        self.stream.write(frame_message(frame.SerializeToString()))
-
-    def end_up(self) -> None:
-        self.stream.end()
-
-    def recv_down(self) -> runsc_pb2.DownFrame | None:
-        if self._pending:
-            return self._pending.pop(0)
-        while True:
-            chunk = self.stream.read()
-            if not chunk:
-                return None
-            for payload in self._reader.push(chunk):
-                msg = runsc_pb2.DownFrame()
-                msg.ParseFromString(payload)
-                self._pending.append(msg)
-            if self._pending:
-                return self._pending.pop(0)
-
-    def wait_grpc_status(self) -> int:
-        headers, trailers = self.stream.wait_trailers()
-        raw = header_value(trailers, "grpc-status")
-        if raw is None:
-            raw = header_value(headers, "grpc-status")
-        return int(raw, 10) if raw is not None else -1
-
-    def destroy(self) -> None:
-        self.conn.close(graceful=False)
+    async def read(self, _size: int) -> bytes:
+        return await self._q.get()
 
 
-def _http_get(port: int, req_path: str) -> tuple[int, str]:
-    with socket.create_connection(("127.0.0.1", port), timeout=3.0) as sock:
+async def _http_get(port: int, req_path: str) -> tuple[int, str]:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
         req = f"GET {req_path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-        sock.sendall(req.encode("ascii"))
-        chunks: list[bytes] = []
-        while True:
-            data = sock.recv(4096)
-            if not data:
-                break
-            chunks.append(data)
-    raw = b"".join(chunks).decode("utf-8", errors="replace")
+        writer.write(req.encode("ascii"))
+        await writer.drain()
+        raw_bytes = await reader.read()
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+    raw = raw_bytes.decode("utf-8", errors="replace")
     sep = raw.find("\r\n\r\n")
     head = raw[:sep] if sep >= 0 else raw
     body = raw[sep + 4 :] if sep >= 0 else ""
@@ -108,184 +77,263 @@ def _http_get(port: int, req_path: str) -> tuple[int, str]:
 
 
 class SessionMetricsTest(unittest.TestCase):
-    def test_edge_session_auth_conflict_stdio_and_attach_result(self) -> None:
-        encoded_need = runsc_pb2.AttachResult(
-            need_supervisor=runsc_pb2.AttachNeedSupervisor()
-        ).SerializeToString()
-        decoded_need = runsc_pb2.AttachResult()
-        decoded_need.ParseFromString(encoded_need)
-        self.assertEqual(decoded_need.WhichOneof("result"), "need_supervisor")
+    def test_edge_session_auth_conflict_stdio_via_runsc_edge_stub(self) -> None:
+        async def _scenario() -> None:
+            encoded_ok = runsc_pb2.AttachResult(
+                accepted=runsc_pb2.AttachAccepted()
+            ).SerializeToString()
+            parse_attach_result(encoded_ok)
 
-        stdout_chunks: list[bytes] = []
-        stderr_chunks: list[bytes] = []
-        stdout_closed = False
-        mock_in = _MockInput()
+            stdout_chunks: list[bytes] = []
+            stderr_chunks: list[bytes] = []
+            stdout_closed = False
+            start_calls: list[int] = []
+            mock_in = _AsyncMockInput()
 
-        def _close_stdout() -> bool:
-            nonlocal stdout_closed
-            stdout_closed = True
-            return True
+            async def _fake_start(_c: CancelToken) -> None:
+                start_calls.append(1)
 
-        start = runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="demo"))
-        session = EdgeSession(
-            EdgeSessionOptions(
-                start=start,
-                serial="test-dev",
-                token="0123456789abcdef0123456789abcdef",
-                input_source=mock_in,
-                write_stdout=stdout_chunks.append,
-                write_stderr=stderr_chunks.append,
-                close_stdout=_close_stdout,
+            def _close_stdout() -> bool:
+                nonlocal stdout_closed
+                stdout_closed = True
+                return True
+
+            start = runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="demo"))
+            session = EdgeSession(
+                EdgeSessionOptions(
+                    start=start,
+                    serial="test-dev",
+                    token="0123456789abcdef0123456789abcdef",
+                    input_source=mock_in,
+                    write_stdout=stdout_chunks.append,
+                    write_stderr=stderr_chunks.append,
+                    close_stdout=_close_stdout,
+                    start_supervisor=_fake_start,
+                )
             )
-        )
-        port = session.start_server(0)
-        cancel = CancelToken()
-        try:
-            # 1. Missing, wrong, and duplicate tokens return UNAUTHENTICATED.
-            for bad_tokens in ([], ["wrong"], [session.token, session.token]):
-                bad = _GrpcClient(port, bad_tokens)
-                bad.end_up()
-                self.assertEqual(bad.wait_grpc_status(), Code.UNAUTHENTICATED)
-                bad.destroy()
+            port = await session.start_server(0)
+            cancel = CancelToken()
+            channel = Channel("127.0.0.1", port)
+            stub = runsc_grpc.RunscEdgeStub(channel)
+            try:
+                # 1. Missing, wrong, and duplicate tokens return UNAUTHENTICATED.
+                bad_cases: list[list[tuple[str, str]]] = [
+                    [],
+                    [("x-rosetta-token", "wrong")],
+                    [("x-rosetta-token", session.token), ("x-rosetta-token", session.token)],
+                ]
+                for meta in bad_cases:
+                    with self.assertRaises(GRPCError) as ctx_err:
+                        async with stub.Attach.open(metadata=meta) as bad_stream:
+                            await bad_stream.send_request(end=True)
+                            await bad_stream.recv_message()
+                    self.assertEqual(ctx_err.exception.status, Status.UNAUTHENTICATED)
 
-            # 2. Active unaccepted stream rejects concurrent second stream with ABORTED.
-            client = _GrpcClient(port, [session.token])
-            client.send_up(
-                runsc_pb2.UpFrame(supervisor_connected=runsc_pb2.SupervisorConnected())
-            )
-            time.sleep(0.05)
+                # 2. Cold-start StartSupervisor -> SupervisorStartResult, plus concurrent ABORTED.
+                async with stub.Attach.open(
+                    metadata=[("x-rosetta-token", session.token)]
+                ) as stream:
+                    await stream.send_message(
+                        runsc_pb2.UpFrame(start_supervisor=runsc_pb2.StartSupervisor())
+                    )
+                    start_reply = await stream.recv_message()
+                    assert start_reply is not None
+                    self.assertEqual(start_reply.WhichOneof("kind"), "supervisor_start_result")
+                    self.assertTrue(start_reply.supervisor_start_result.success)
+                    self.assertEqual(start_reply.supervisor_start_result.error, "")
+                    self.assertEqual(len(start_calls), 1)
 
-            dup = _GrpcClient(port, [session.token])
-            dup.end_up()
-            self.assertEqual(dup.wait_grpc_status(), Code.ABORTED)
-            dup.destroy()
+                    await stream.send_message(
+                        runsc_pb2.UpFrame(supervisor_connected=runsc_pb2.SupervisorConnected())
+                    )
+                    await asyncio.sleep(0.05)
 
-            # 3. After mark_accepted(), server delivers Start; late stream gets ALREADY_EXISTS.
-            session.mark_accepted()
-            start_down = client.recv_down()
-            assert start_down is not None
-            self.assertEqual(start_down.WhichOneof("kind"), "start")
-            self.assertEqual(start_down.start.WhichOneof("command"), "state")
-            self.assertEqual(start_down.start.state.container_id, "demo")
+                    with self.assertRaises(GRPCError) as dup_err:
+                        async with stub.Attach.open(
+                            metadata=[("x-rosetta-token", session.token)]
+                        ) as dup_stream:
+                            await dup_stream.send_request(end=True)
+                            await dup_stream.recv_message()
+                    self.assertEqual(dup_err.exception.status, Status.ABORTED)
 
-            late = _GrpcClient(port, [session.token])
-            late.end_up()
-            self.assertEqual(late.wait_grpc_status(), Code.ALREADY_EXISTS)
-            late.destroy()
+                    # 3. After mark_accepted(), server sends Start; late stream gets ALREADY_EXISTS.
+                    session.mark_accepted()
+                    start_down = await stream.recv_message()
+                    assert start_down is not None
+                    self.assertEqual(start_down.WhichOneof("kind"), "start")
+                    self.assertEqual(start_down.start.WhichOneof("command"), "state")
+                    self.assertEqual(start_down.start.state.container_id, "demo")
 
-            # Binary stdin with NUL bytes + EOF
-            bin_in = bytes([0x00, 0x01, 0xFF, 0x7F])
-            mock_in.push(bin_in)
-            mock_in.close()
+                    with self.assertRaises(GRPCError) as late_err:
+                        async with stub.Attach.open(
+                            metadata=[("x-rosetta-token", session.token)]
+                        ) as late_stream:
+                            await late_stream.send_request(end=True)
+                            await late_stream.recv_message()
+                    self.assertEqual(late_err.exception.status, Status.ALREADY_EXISTS)
 
-            stdin_frame = client.recv_down()
-            assert stdin_frame is not None
-            self.assertEqual(stdin_frame.WhichOneof("kind"), "stdin")
-            self.assertEqual(stdin_frame.stdin, bin_in)
-            eof_frame = client.recv_down()
-            assert eof_frame is not None
-            self.assertEqual(eof_frame.WhichOneof("kind"), "stdin_eof")
+                    # Binary stdin with NUL bytes + EOF
+                    bin_in = bytes([0x00, 0x01, 0xFF, 0x7F])
+                    mock_in.push(bin_in)
+                    mock_in.close()
 
-            # Binary stdout + stdout_eof + stderr + Exit(42)
-            client.send_up(runsc_pb2.UpFrame(stdout=bytes([0, 9, 255])))
-            client.send_up(runsc_pb2.UpFrame(stdout_eof=True))
-            client.send_up(runsc_pb2.UpFrame(stderr=b"warn\n"))
-            client.send_up(runsc_pb2.UpFrame(exit=runsc_pb2.Exit(code=42)))
-            client.end_up()
+                    stdin_frame = await stream.recv_message()
+                    assert stdin_frame is not None
+                    self.assertEqual(stdin_frame.WhichOneof("kind"), "stdin")
+                    self.assertEqual(stdin_frame.stdin, bin_in)
+                    eof_frame = await stream.recv_message()
+                    assert eof_frame is not None
+                    self.assertEqual(eof_frame.WhichOneof("kind"), "stdin_eof")
 
-            exit_code = session.wait_finished(cancel)
-            self.assertEqual(exit_code, 42)
-            self.assertEqual(client.wait_grpc_status(), Code.OK)
-            self.assertEqual(b"".join(stdout_chunks), bytes([0, 9, 255]))
-            self.assertTrue(stdout_closed)
-            self.assertEqual(b"".join(stderr_chunks), b"warn\n")
-            client.destroy()
-        finally:
-            session.stop_server(graceful=False)
+                    # Binary stdout + stdout_eof + stderr + Exit(42)
+                    await stream.send_message(runsc_pb2.UpFrame(stdout=bytes([0, 9, 255])))
+                    await stream.send_message(runsc_pb2.UpFrame(stdout_eof=True))
+                    await stream.send_message(runsc_pb2.UpFrame(stderr=b"warn\n"))
+                    await stream.send_message(runsc_pb2.UpFrame(exit=runsc_pb2.Exit(code=42)))
+                    await stream.end()
+                    self.assertIsNone(await stream.recv_message())
+
+                exit_code = await session.wait_finished(cancel)
+                self.assertEqual(exit_code, 42)
+                self.assertEqual(b"".join(stdout_chunks), bytes([0, 9, 255]))
+                self.assertTrue(stdout_closed)
+                self.assertEqual(b"".join(stderr_chunks), b"warn\n")
+            finally:
+                channel.close()
+                await session.stop_server()
+
+        _run_poll(_scenario())
 
     def test_edge_session_rejects_exit_zero_after_error(self) -> None:
-        session = EdgeSession(
-            EdgeSessionOptions(
-                start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="err")),
-                serial="test-dev",
-                token="abcdef0123456789abcdef0123456789",
-                input_source=None,
-                write_stdout=lambda _: None,
-                write_stderr=lambda _: None,
+        async def _scenario() -> None:
+            session = EdgeSession(
+                EdgeSessionOptions(
+                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="err")),
+                    serial="test-dev",
+                    token="abcdef0123456789abcdef0123456789",
+                    input_source=None,
+                    write_stdout=lambda _: None,
+                    write_stderr=lambda _: None,
+                )
             )
-        )
-        session.mark_accepted()
-        port = session.start_server(0)
-        cancel = CancelToken()
-        try:
-            client = _GrpcClient(port, [session.token])
-            client.send_up(runsc_pb2.UpFrame(error=runsc_pb2.EdgeError(message="boom")))
-            client.send_up(runsc_pb2.UpFrame(exit=runsc_pb2.Exit(code=0)))
-            client.end_up()
+            session.mark_accepted()
+            port = await session.start_server(0)
+            cancel = CancelToken()
+            channel = Channel("127.0.0.1", port)
+            stub = runsc_grpc.RunscEdgeStub(channel)
+            try:
+                with self.assertRaises(GRPCError) as ctx_err:
+                    async with stub.Attach.open(
+                        metadata=[("x-rosetta-token", session.token)]
+                    ) as stream:
+                        await stream.send_message(
+                            runsc_pb2.UpFrame(error=runsc_pb2.EdgeError(message="boom"))
+                        )
+                        await stream.send_message(runsc_pb2.UpFrame(exit=runsc_pb2.Exit(code=0)))
+                        await stream.end()
+                        await stream.recv_message()
+                self.assertEqual(ctx_err.exception.status, Status.INVALID_ARGUMENT)
+                self.assertEqual(await session.wait_finished(cancel), 1)
+            finally:
+                channel.close()
+                await session.stop_server()
 
-            self.assertEqual(session.wait_finished(cancel), 1)
-            self.assertEqual(client.wait_grpc_status(), Code.INVALID_ARGUMENT)
-            client.destroy()
-        finally:
-            session.stop_server(graceful=False)
+        _run_poll(_scenario())
 
     def test_edge_session_peer_tcp_fin_after_start_exits_nonzero(self) -> None:
-        stderr_chunks: list[bytes] = []
-        session = EdgeSession(
-            EdgeSessionOptions(
-                start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="fin")),
-                serial="test-dev",
-                token="fedcba9876543210fedcba9876543210",
-                input_source=None,
-                write_stdout=lambda _: None,
-                write_stderr=stderr_chunks.append,
+        async def _scenario() -> None:
+            stderr_chunks: list[bytes] = []
+            session = EdgeSession(
+                EdgeSessionOptions(
+                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="fin")),
+                    serial="test-dev",
+                    token="fedcba9876543210fedcba9876543210",
+                    input_source=None,
+                    write_stdout=lambda _: None,
+                    write_stderr=stderr_chunks.append,
+                )
             )
-        )
-        session.mark_accepted()
-        port = session.start_server(0)
-        cancel = CancelToken()
-        try:
-            client = _GrpcClient(port, [session.token])
-            client.send_up(
-                runsc_pb2.UpFrame(supervisor_connected=runsc_pb2.SupervisorConnected())
+            session.mark_accepted()
+            port = await session.start_server(0)
+            cancel = CancelToken()
+            channel = Channel("127.0.0.1", port)
+            stub = runsc_grpc.RunscEdgeStub(channel)
+            try:
+                async with stub.Attach.open(
+                    metadata=[("x-rosetta-token", session.token)]
+                ) as stream:
+                    await stream.send_message(
+                        runsc_pb2.UpFrame(supervisor_connected=runsc_pb2.SupervisorConnected())
+                    )
+                    start_down = await stream.recv_message()
+                    assert start_down is not None
+                    self.assertEqual(start_down.WhichOneof("kind"), "start")
+                    # Simulate remote SIGKILL: abrupt TCP close without END_STREAM or Exit.
+                    channel.close()
+                    break_wait = await asyncio.wait_for(session.wait_finished(cancel), timeout=3.0)
+                    self.assertEqual(break_wait, 1)
+                    self.assertIn("runsc 接入流中断", b"".join(stderr_chunks).decode("utf-8"))
+                    return
+            except Exception:
+                # Exiting the stream context after channel.close() may raise StreamTerminatedError.
+                self.assertEqual(await asyncio.wait_for(session.wait_finished(cancel), timeout=3.0), 1)
+                self.assertIn("runsc 接入流中断", b"".join(stderr_chunks).decode("utf-8"))
+            finally:
+                channel.close()
+                await session.stop_server()
+
+        _run_poll(_scenario())
+
+    def test_edge_session_start_supervisor_failure_and_rejection_guard(self) -> None:
+        async def _scenario() -> None:
+            async def _failing_start(_c: CancelToken) -> None:
+                raise RuntimeError("FGS start denied")
+
+            session = EdgeSession(
+                EdgeSessionOptions(
+                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="boot")),
+                    serial="test-dev",
+                    token="00112233445566778899aabbccddeeff",
+                    input_source=None,
+                    write_stdout=lambda _: None,
+                    write_stderr=lambda _: None,
+                    start_supervisor=_failing_start,
+                )
             )
-            start_down = client.recv_down()
-            assert start_down is not None
-            self.assertEqual(start_down.WhichOneof("kind"), "start")
+            session.mark_accepted()
+            port = await session.start_server(0)
+            cancel = CancelToken()
+            channel = Channel("127.0.0.1", port)
+            stub = runsc_grpc.RunscEdgeStub(channel)
+            try:
+                with self.assertRaises(GRPCError) as ctx_err:
+                    async with stub.Attach.open(
+                        metadata=[("x-rosetta-token", session.token)]
+                    ) as stream:
+                        await stream.send_message(
+                            runsc_pb2.UpFrame(start_supervisor=runsc_pb2.StartSupervisor())
+                        )
+                        reply = await stream.recv_message()
+                        assert reply is not None
+                        self.assertEqual(reply.WhichOneof("kind"), "supervisor_start_result")
+                        self.assertFalse(reply.supervisor_start_result.success)
+                        self.assertIn("FGS start denied", reply.supervisor_start_result.error)
+                        # After start failure, SupervisorConnected must be rejected.
+                        await stream.send_message(
+                            runsc_pb2.UpFrame(
+                                supervisor_connected=runsc_pb2.SupervisorConnected()
+                            )
+                        )
+                        await stream.recv_message()
+                self.assertEqual(ctx_err.exception.status, Status.INVALID_ARGUMENT)
+                self.assertEqual(await session.wait_finished(cancel), 1)
+            finally:
+                channel.close()
+                await session.stop_server()
 
-            # Simulate remote SIGKILL: abrupt TCP close without END_STREAM or Exit.
-            client.destroy()
-            self.assertEqual(session.wait_finished(cancel), 1)
-            self.assertIn("runsc 接入流中断", b"".join(stderr_chunks).decode("utf-8"))
-        finally:
-            session.stop_server(graceful=False)
+        _run_poll(_scenario())
 
-    def test_edge_session_need_supervisor_bootstrap_retry(self) -> None:
-        outcomes_list: list[AttachOutcome] = ["need_supervisor", "need_supervisor", "accepted"]
-        outcomes = iter(outcomes_list)
-        fgs_calls: list[int] = []
-        session = EdgeSession(
-            EdgeSessionOptions(
-                start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="boot")),
-                serial="test-dev",
-                token="00112233445566778899aabbccddeeff",
-                input_source=None,
-                write_stdout=lambda _: None,
-                write_stderr=lambda _: None,
-                start_supervisor=lambda _c: fgs_calls.append(1),
-            )
-        )
-
-        def _fake_attach(token: str, cancel: CancelToken | None = None) -> AttachOutcome:
-            del token, cancel
-            return next(outcomes)
-
-        session._bridge.attach = _fake_attach  # type: ignore[method-assign]
-        cancel = CancelToken()
-        session._attach_with_bootstrap(cancel)
-        self.assertEqual(len(fgs_calls), 2)
-
-    def test_prometheus_parse_merge_conflict_and_sort(self) -> None:
+    def test_prometheus_client_parse_merge_conflict_and_sort(self) -> None:
         snap1 = parse_prometheus_text(
             "\n".join(
                 [
@@ -298,7 +346,8 @@ class SessionMetricsTest(unittest.TestCase):
                     "# TYPE runsc_alpha counter",
                     'runsc_alpha{id="a"} 1',
                 ]
-            )
+            ),
+            sandbox="a",
         )
         snap2 = parse_prometheus_text(
             "\n".join(
@@ -309,7 +358,8 @@ class SessionMetricsTest(unittest.TestCase):
                     'runsc_lat_sum{id="b"} 4.0',
                     'runsc_lat_count{id="b"} 5',
                 ]
-            )
+            ),
+            sandbox="b",
         )
         merge_metric_families(snap1, snap2)
         formatted = format_prometheus_text(snap1)
@@ -317,7 +367,8 @@ class SessionMetricsTest(unittest.TestCase):
             formatted.index("# HELP runsc_alpha Alpha counter"),
             formatted.index("# HELP runsc_lat Latency histogram"),
         )
-        self.assertIn('runsc_lat_bucket{id="b",le="1"} 5', formatted)
+        self.assertIn('runsc_lat_bucket{id="b",le="1",sandbox="b"} 5', formatted)
+        self.assertIn('runsc_alpha{id="a",sandbox="a"} 1', formatted)
 
         with self.assertRaises(ValueError):
             parse_prometheus_text("not a valid metric")
@@ -330,67 +381,65 @@ class SessionMetricsTest(unittest.TestCase):
             )
 
     def test_metric_server_http_loopback(self) -> None:
-        hold_export = threading.Event()
-        entered_export = threading.Event()
-        block_once = [False]
+        async def _scenario() -> None:
+            hold_export = asyncio.Event()
+            entered_export = asyncio.Event()
+            block_once = [False]
 
-        def _query(start: runsc_pb2.Start, _cancel: CancelToken) -> bytes:
-            cmd = start.WhichOneof("command")
-            if cmd == "list_containers":
-                return json.dumps(
-                    [
-                        {"id": "c1", "status": "running"},
-                        {"id": "c2", "status": "stopped"},
-                        {"id": "c3", "status": "paused"},
-                    ]
-                ).encode("utf-8")
-            if cmd == "export_metrics":
-                if block_once[0]:
-                    block_once[0] = False
-                    entered_export.set()
-                    hold_export.wait(timeout=5.0)
-                cid = start.export_metrics.container_id
-                flt = start.export_metrics.filter
-                return (
-                    f'# HELP runsc_up Up\n# TYPE runsc_up gauge\n'
-                    f'runsc_up{{id="{cid}",f="{flt}"}} 1\n'
-                ).encode("utf-8")
-            raise RuntimeError("unexpected command")
+            async def _query(start: runsc_pb2.Start, _cancel: CancelToken) -> bytes:
+                cmd = start.WhichOneof("command")
+                if cmd == "list_containers":
+                    return json.dumps(
+                        [
+                            {"id": "c1", "status": "running"},
+                            {"id": "c2", "status": "stopped"},
+                            {"id": "c3", "status": "paused"},
+                        ]
+                    ).encode("utf-8")
+                if cmd == "export_metrics":
+                    if block_once[0]:
+                        block_once[0] = False
+                        entered_export.set()
+                        await asyncio.wait_for(hold_export.wait(), timeout=5.0)
+                    cid = start.export_metrics.container_id
+                    flt = start.export_metrics.filter
+                    return (
+                        f'# HELP runsc_up Up\n# TYPE runsc_up gauge\n'
+                        f'runsc_up{{id="{cid}",f="{flt}"}} 1\n'
+                    ).encode("utf-8")
+                raise RuntimeError("unexpected command")
 
-        server = MetricServer(MetricServerConfig("127.0.0.1:0", "runsc_"), "dev", _query)
-        cancel = CancelToken()
-        url = server.start(cancel)
-        m = re.search(r":(\d+)/metrics$", url)
-        assert m is not None
-        port = int(m.group(1), 10)
+            server = MetricServer(MetricServerConfig("127.0.0.1:0", "runsc_"), "dev", _query)
+            cancel = CancelToken()
+            url = await server.start(cancel)
+            m = re.search(r":(\d+)/metrics$", url)
+            assert m is not None
+            port = int(m.group(1), 10)
 
-        try:
-            status, body = _http_get(port, "/metrics?runsc-sandbox-metrics-filter=up.*")
-            self.assertEqual(status, 200)
-            self.assertIn('id="c1",f="up.*"', body)
-            self.assertIn('id="c3",f="up.*"', body)
-            self.assertNotIn('id="c2"', body)
+            try:
+                status, body = await _http_get(port, "/metrics?runsc-sandbox-metrics-filter=up.*")
+                self.assertEqual(status, 200)
+                self.assertIn('id="c1",f="up.*"', body)
+                self.assertIn('id="c3",f="up.*"', body)
+                self.assertNotIn('id="c2"', body)
 
-            bad_status, _ = _http_get(port, "/metrics?runsc-sandbox-metrics-filter=%5B")
-            self.assertEqual(bad_status, 400)
+                bad_status, _ = await _http_get(port, "/metrics?runsc-sandbox-metrics-filter=%5B")
+                self.assertEqual(bad_status, 400)
 
-            not_found, _ = _http_get(port, "/other")
-            self.assertEqual(not_found, 404)
+                not_found, _ = await _http_get(port, "/other")
+                self.assertEqual(not_found, 404)
 
-            # Concurrent scrape returns 503.
-            block_once[0] = True
-            first_result: list[tuple[int, str]] = []
-            t = threading.Thread(
-                target=lambda: first_result.append(_http_get(port, "/metrics")),
-                daemon=True,
-            )
-            t.start()
-            self.assertTrue(entered_export.wait(timeout=3.0))
-            second_status, _ = _http_get(port, "/metrics")
-            self.assertEqual(second_status, 503)
-            hold_export.set()
-            t.join(timeout=3.0)
-            self.assertEqual(first_result[0][0], 200)
-        finally:
-            cancel.cancel("test done")
-            server.close()
+                # Concurrent scrape returns 503.
+                block_once[0] = True
+                first_task = asyncio.create_task(_http_get(port, "/metrics"))
+                await asyncio.wait_for(entered_export.wait(), timeout=3.0)
+                second_status, _ = await _http_get(port, "/metrics")
+                self.assertEqual(second_status, 503)
+                hold_export.set()
+                first_status, _ = await first_task
+                self.assertEqual(first_status, 200)
+            finally:
+                cancel.cancel("test done")
+                await server.close()
+
+        _run_poll(_scenario())

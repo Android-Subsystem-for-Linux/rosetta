@@ -1,61 +1,71 @@
-"""Root CLI argument parser: devtools [--device <serial>] <runsc|docker> ..."""
+"""Top-level Click `devtools` group dispatching `--device`, `docker`, `runsc`, and `help`."""
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Literal
 
-from .flags import FlagSet, HelpSignal
-from .io_util import UsageError, out
+import click
 
-_ROOT_USAGE = """devtools [--device <序列号>] <命令> [选项] [参数]
-
-命令:
-  runsc   在设备上运行容器
-  docker  把设备的 Docker Engine 转发到本机
-
-全局选项必须放在命令前。--device 缺省取 ANDROID_SERIAL，都没有时由 adb 选择唯一设备。
-使用 devtools <命令> --help 查看命令帮助。"""
-
-RootCommand = Literal["runsc", "docker", ""]
+from .click_go import GoFlagCommand, GoFlagGroup, emit_help, invoke_click
+from .commands.docker import DockerCommandSpec, docker_cmd, run_docker_spec
+from .commands.runsc import execute_runsc_parsed, runsc_group
+from .commands.runsc_types import ParseContext, ParsedCommand
+from .io_util import UsageError
+from .platform_util import CancelToken
 
 
-@dataclass(frozen=True)
-class RootDispatch:
-    help: bool
-    device: str
-    command: RootCommand
-    args: list[str]
+@click.group(
+    name="devtools",
+    cls=GoFlagGroup,
+    invoke_without_command=True,
+    help="Rosetta 宿主机命令行工具：提供 devtools docker 隧道与 devtools runsc 容器管理。",
+)
+@click.option(
+    "--device",
+    default=None,
+    envvar="ANDROID_SERIAL",
+    help="Android 设备序列号（覆盖 ANDROID_SERIAL）",
+)
+@click.pass_context
+def devtools_group(ctx: click.Context, device: str | None) -> None:
+    if device is not None and device == "":
+        source = ctx.get_parameter_source("device")
+        if source == click.core.ParameterSource.COMMANDLINE:
+            raise UsageError("devtools: --device 不能为空")
+    resolved = device or ""
+    if isinstance(ctx.obj, ParseContext):
+        ctx.obj.serial = resolved
+    else:
+        ctx.obj = ParseContext(serial=resolved)
+    if ctx.invoked_subcommand is None:
+        raise UsageError("devtools: 缺子命令；使用 devtools --help 查看用法")
 
 
-def parse_root_args(
-    argv: Sequence[str],
-    default_device: str | None = None,
-) -> RootDispatch:
-    device = os.environ.get("ANDROID_SERIAL", "") if default_device is None else default_device
-    flags = FlagSet("devtools", _ROOT_USAGE)
+@click.command(name="help", cls=GoFlagCommand, help="显示 devtools 帮助信息。")
+def _help_cmd() -> ParsedCommand:
+    return ParsedCommand(local=lambda: emit_help(devtools_group, "devtools"))
 
-    def _set_device(value: str) -> None:
-        nonlocal device
-        if value == "":
-            raise ValueError("设备序列号不能为空")
-        device = value
 
-    flags.func("device", "adb 设备`序列号`；优先于 ANDROID_SERIAL，缺省由 adb 选择", _set_device)
+devtools_group.add_command(docker_cmd)
+devtools_group.add_command(runsc_group)
+devtools_group.add_command(_help_cmd)
 
-    try:
-        rest = flags.parse(argv)
-    except HelpSignal:
-        out(flags.usage_text())
-        return RootDispatch(help=True, device=device, command="", args=[])
 
-    if not rest:
-        raise UsageError("devtools: 缺命令；使用 devtools --help 查看用法")
-    command = rest[0]
-    if command == "runsc":
-        return RootDispatch(help=False, device=device, command="runsc", args=rest[1:])
-    if command == "docker":
-        return RootDispatch(help=False, device=device, command="docker", args=rest[1:])
-    raise UsageError(f'devtools: 未知命令 "{command}"')
+def parse_devtools_args(args: Sequence[str]) -> tuple[str, ParsedCommand | DockerCommandSpec | None]:
+    """Parse full `devtools` argv through the 3-level Click tree without executing I/O."""
+    ctx_obj = ParseContext()
+    result = invoke_click(devtools_group, "devtools", args, obj=ctx_obj)
+    if result is None:
+        return ctx_obj.serial, None
+    if isinstance(result, (ParsedCommand, DockerCommandSpec)):
+        return ctx_obj.serial, result
+    raise UsageError("devtools: 内部解析异常")
+
+
+async def run_cli_main(args: Sequence[str], cancel: CancelToken) -> int:
+    serial, parsed = parse_devtools_args(args)
+    if parsed is None:
+        return 0
+    if isinstance(parsed, DockerCommandSpec):
+        return await run_docker_spec(parsed, serial, cancel)
+    return await execute_runsc_parsed(parsed, serial, cancel)

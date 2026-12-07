@@ -1,42 +1,76 @@
-"""RunscEdge/Attach session: local h2c gRPC server, adb reverse, bootstrap retry, and stdio pump."""
+"""RunscEdge/Attach session backed by grpclib.server.Server and generated RunscEdgeBase."""
 
 from __future__ import annotations
 
+import asyncio
 import hmac
-import threading
+import socket
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from rosetta.runsc import runsc_pb2
+from grpclib.config import Configuration
+from grpclib.const import Status
+from grpclib.exceptions import GRPCError, ProtocolError, StreamTerminatedError
+from grpclib.server import Server, Stream
+from rosetta.runsc import runsc_grpc, runsc_pb2
 
 from .adb import Device, ReverseBridge, token_hex
-from .grpc import AttachServerStream, Code, GrpcServer, Status, failed, ok
 from .io_util import err_line, message_of
+from .net_addr import listen_tcp_socket
 from .platform_util import CancelToken
 
 _BOOTSTRAP_DEADLINE_SEC = 90.0
 _RETRY_DELAY_SEC = 0.25
 STDIN_CHUNK_BYTES = 16 * 1024
+_SERVER_CONFIG = Configuration(
+    http2_connection_window_size=4 * 1024 * 1024,
+    http2_stream_window_size=1024 * 1024,
+)
 
 
-class ReadableInput(Protocol):
-    """Blocking binary input source pumped into DownFrame.stdin in 16 KiB chunks."""
+class AsyncReadableInput(Protocol):
+    """Async binary input source pumped into DownFrame.stdin in 16 KiB chunks."""
 
-    def read(self, size: int) -> bytes: ...
+    async def read(self, size: int) -> bytes: ...
+    def close(self) -> None: ...
 
 
 @dataclass
 class EdgeSessionOptions:
     start: runsc_pb2.Start
     serial: str
-    input_source: ReadableInput | None
-    write_stdout: Callable[[bytes], None]
-    write_stderr: Callable[[bytes], None]
-    close_stdout: Callable[[], bool] | None = None
-    start_supervisor: Callable[[CancelToken], None] | None = None
+    input_source: AsyncReadableInput | None
+    write_stdout: Callable[[bytes], None | Awaitable[None]]
+    write_stderr: Callable[[bytes], None | Awaitable[None]]
+    close_stdout: Callable[[], bool | Awaitable[bool]] | None = None
+    start_supervisor: Callable[[CancelToken], Awaitable[None]] | None = None
     token: str | None = None
+
+
+async def _maybe_await_none(res: None | Awaitable[None]) -> None:
+    if res is not None:
+        await res
+
+
+async def _maybe_await_bool(res: bool | Awaitable[bool]) -> bool:
+    if isinstance(res, bool):
+        return res
+    return await res
+
+
+class _RunscEdgeService(runsc_grpc.RunscEdgeBase):
+    """Generated RunscEdgeBase implementation delegating Attach to an EdgeSession."""
+
+    def __init__(self, session: EdgeSession) -> None:
+        self._session = session
+
+    async def Attach(
+        self,
+        stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame],
+    ) -> None:
+        await self._session._handle_attach(stream)
 
 
 class EdgeSession:
@@ -46,9 +80,15 @@ class EdgeSession:
         self._options = options
         self.token: str = options.token if options.token is not None else token_hex()
         self._bridge = ReverseBridge(Device(options.serial))
-        self._server = GrpcServer(self._handle_attach)
+        self._service = _RunscEdgeService(self)
+        self._server: Server | None = None
+        self._listen_sock: socket.socket | None = None
+        self._session_cancel: CancelToken | None = None
 
-        self._cond = threading.Condition()
+        self._state_changed = asyncio.Event()
+        self._accepted_event = asyncio.Event()
+        self._finished_event = asyncio.Event()
+
         self._accepted = False
         self._committed = False
         self._terminal = False
@@ -59,321 +99,437 @@ class EdgeSession:
 
     @property
     def is_committed(self) -> bool:
-        with self._cond:
-            return self._committed
+        return self._committed
 
     @property
     def is_finished(self) -> bool:
-        with self._cond:
-            return self._finished
+        return self._finished
 
     def mark_accepted(self) -> None:
-        with self._cond:
-            self._accepted = True
-            self._cond.notify_all()
+        self._accepted = True
+        self._accepted_event.set()
+        self._pulse()
 
-    def start_server(self, port: int = 0) -> int:
-        return self._server.start(port)
+    def _pulse(self) -> None:
+        self._state_changed.set()
+        self._state_changed = asyncio.Event()
 
-    def stop_server(self, *, graceful: bool = True) -> None:
-        self._server.stop(graceful=graceful)
+    async def start_server(self, port: int = 0) -> int:
+        sock, _host, bound_port = listen_tcp_socket("127.0.0.1", port, backlog=16)
+        server = Server([self._service], config=_SERVER_CONFIG)
+        try:
+            await server.start(sock=sock)
+        except Exception:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
+        self._listen_sock = sock
+        self._server = server
+        return bound_port
 
-    def wait_finished(self, cancel: CancelToken) -> int:
-        return self._wait_for_finish(cancel)
+    async def stop_server(self, *, graceful: bool = True) -> None:
+        server = self._server
+        sock = self._listen_sock
+        self._server = None
+        self._listen_sock = None
+        if server is not None:
+            server.close()
+            # When finishing gracefully, let Android's OkHttp client finish reading OK trailers
+            # and execute channel.shutdownNow() before removing `adb reverse`; otherwise a
+            # reconnect packet arriving after `adb reverse --remove` crashes host adb (adb.cpp:526).
+            wait_budget = 2.0 if graceful else 0.2
+            try:
+                await asyncio.wait_for(server.wait_closed(), timeout=wait_budget)
+            except TimeoutError:
+                raw_srv = server._server
+                if raw_srv is not None:
+                    close_clients = getattr(raw_srv, "close_clients", None)
+                    if callable(close_clients):
+                        close_clients()
+                    abort_clients = getattr(raw_srv, "abort_clients", None)
+                    try:
+                        await asyncio.wait_for(server.wait_closed(), timeout=0.25)
+                    except TimeoutError:
+                        if callable(abort_clients):
+                            abort_clients()
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
-    def run(self, cancel: CancelToken) -> int:
-        port = self._server.start(0)
+    async def wait_finished(self, cancel: CancelToken) -> int:
+        if self._finished:
+            return self._finished_code
+        if cancel.cancelled:
+            return 1
+        fin_task = asyncio.create_task(self._finished_event.wait())
+        can_task = asyncio.create_task(cancel.wait())
+        try:
+            await asyncio.wait({fin_task, can_task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in (fin_task, can_task):
+                if not t.done():
+                    t.cancel()
+        return self._finished_code if self._finished else 1
+
+    async def run(self, cancel: CancelToken) -> int:
+        self._session_cancel = cancel
+        port = await self.start_server(0)
         graceful = False
         try:
-            code = self._run_session(cancel, port)
-            with self._cond:
-                graceful = self._finished
+            code = await self._run_session(cancel, port)
+            graceful = self._finished and not cancel.cancelled
             return code
         finally:
-            self._server.stop(graceful=graceful)
+            await self.stop_server(graceful=graceful)
             try:
-                self._bridge.close()
+                await self._bridge.close()
             except Exception as exc:
                 err_line("runsc 隧道释放失败: " + message_of(exc))
 
-    def _run_session(self, cancel: CancelToken, port: int) -> int:
+    async def _run_session(self, cancel: CancelToken, port: int) -> int:
         bootstrap_cancel, unlink = CancelToken.link(cancel)
         deadline = time.monotonic() + _BOOTSTRAP_DEADLINE_SEC
-        timer = threading.Timer(
+        loop = asyncio.get_running_loop()
+        timer = loop.call_later(
             _BOOTSTRAP_DEADLINE_SEC,
             lambda: bootstrap_cancel.cancel("context deadline exceeded"),
         )
-        timer.daemon = True
-        timer.start()
         try:
             try:
-                self._bridge.open(port, bootstrap_cancel)
+                await self._bridge.open(port, bootstrap_cancel)
             except Exception as exc:
-                self._write_stderr_line("runsc adb 接入失败: " + message_of(exc))
+                await self._write_stderr_line("runsc adb 接入失败: " + message_of(exc))
                 return 1
             try:
-                self._attach_with_bootstrap(bootstrap_cancel)
+                await self._bridge.attach(self.token, bootstrap_cancel)
             except Exception as exc:
-                self._write_stderr_line("runsc 引导失败: " + message_of(exc))
+                await self._write_stderr_line("runsc 引导失败: " + message_of(exc))
                 return 1
             self.mark_accepted()
 
-            unreg_cancel = cancel.add_callback(self._notify_cond)
+            unreg_cancel = cancel.add_callback(self._pulse)
             try:
                 while True:
-                    with self._cond:
-                        if self._committed:
-                            break
-                        if self._finished:
-                            return self._finished_code
-                        if cancel.cancelled:
-                            self._write_stderr_line("runsc 回拨未接入: context canceled")
-                            return 1
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            self._write_stderr_line("runsc 回拨未接入: context deadline exceeded")
-                            return 1
-                        if self._retry_pending:
-                            self._retry_pending = False
-                            should_retry = True
-                        else:
-                            should_retry = False
-                            self._cond.wait(timeout=remaining)
-
-                    if should_retry:
-                        if not bootstrap_cancel.sleep(_RETRY_DELAY_SEC):
+                    if self._committed:
+                        break
+                    if self._finished:
+                        return self._finished_code
+                    if cancel.cancelled:
+                        await self._write_stderr_line("runsc 回拨未接入: context canceled")
+                        return 1
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        await self._write_stderr_line(
+                            "runsc 回拨未接入: context deadline exceeded"
+                        )
+                        return 1
+                    if self._retry_pending:
+                        self._retry_pending = False
+                        if not await bootstrap_cancel.sleep(_RETRY_DELAY_SEC):
                             continue
-                        if self.is_committed or self.is_finished:
+                        if self._committed or self._finished:
                             continue
                         try:
-                            self._attach_with_bootstrap(bootstrap_cancel)
+                            await self._bridge.attach(self.token, bootstrap_cancel)
                         except Exception as exc:
-                            if not self.is_committed:
-                                self._write_stderr_line("runsc 重新接入失败: " + message_of(exc))
+                            if not self._committed:
+                                await self._write_stderr_line(
+                                    "runsc 重新接入失败: " + message_of(exc)
+                                )
                                 return 1
+                        continue
+
+                    waiter = self._state_changed
+                    try:
+                        await asyncio.wait_for(waiter.wait(), timeout=remaining)
+                    except TimeoutError:
+                        pass
             finally:
                 unreg_cancel()
         finally:
             timer.cancel()
             unlink()
 
-        return self._wait_for_finish(cancel)
+        return await self.wait_finished(cancel)
 
-    def _attach_with_bootstrap(self, cancel: CancelToken) -> None:
-        while True:
-            with self._cond:
-                if self._committed or self._finished:
-                    return
-            outcome = self._bridge.attach(self.token, cancel)
-            if outcome == "accepted":
-                return
-            if self._options.start_supervisor is not None:
-                self._options.start_supervisor(cancel)
-            else:
-                self._bridge.device.start_supervisor(cancel)
-            if not cancel.sleep(_RETRY_DELAY_SEC):
-                raise RuntimeError(cancel.reason or "context canceled")
-
-    def _wait_for_finish(self, cancel: CancelToken) -> int:
-        unreg = cancel.add_callback(self._notify_cond)
+    async def _write_stderr_line(self, message: str) -> None:
         try:
-            with self._cond:
-                while not self._finished and not cancel.cancelled:
-                    self._cond.wait()
-                if self._finished:
-                    return self._finished_code
-                return 1
-        finally:
-            unreg()
-
-    def _notify_cond(self) -> None:
-        with self._cond:
-            self._cond.notify_all()
-
-    def _write_stderr_line(self, message: str) -> None:
-        try:
-            self._options.write_stderr((message + "\n").encode("utf-8"))
+            await _maybe_await_none(self._options.write_stderr((message + "\n").encode("utf-8")))
         except Exception:
             pass
 
-    def _claim(self, tokens: list[str]) -> Status:
-        if len(tokens) != 1 or not hmac.compare_digest(
-            tokens[0].encode("utf-8"), self.token.encode("utf-8")
+    def _claim(self, stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame]) -> None:
+        raw_tokens: list[str] = []
+        if stream.metadata is not None:
+            for val in stream.metadata.getall("x-rosetta-token", []):
+                if isinstance(val, str):
+                    raw_tokens.append(val)
+                else:
+                    raw_tokens.append(val.decode("utf-8", errors="replace"))
+
+        if len(raw_tokens) != 1 or not hmac.compare_digest(
+            raw_tokens[0].encode("utf-8"), self.token.encode("utf-8")
         ):
-            return failed(Code.UNAUTHENTICATED, "runsc 接入令牌校验失败")
-        with self._cond:
-            if self._committed or self._terminal:
-                return failed(Code.ALREADY_EXISTS, "runsc 接入会话已提交或结束")
-            if self._active:
-                return failed(Code.ABORTED, "runsc 启动流仍被占用")
-            self._active = True
-        return ok()
+            raise GRPCError(Status.UNAUTHENTICATED, "runsc 接入令牌校验失败")
+        if self._committed or self._terminal:
+            raise GRPCError(Status.ALREADY_EXISTS, "runsc 接入会话已提交或结束")
+        if self._active:
+            raise GRPCError(Status.ABORTED, "runsc 启动流仍被占用")
+        self._active = True
 
-    def _release(self, code: int, terminal: bool, error: str) -> None:
-        with self._cond:
-            self._active = False
-            became_terminal = terminal or self._committed
-            self._terminal = became_terminal
-            if became_terminal:
-                if error:
-                    self._write_stderr_line("runsc 接入流中断: " + error)
-                if not self._finished:
-                    self._finished = True
-                    self._finished_code = code
-            else:
-                self._retry_pending = True
-            self._cond.notify_all()
+    async def _release(self, code: int, terminal: bool, error: str) -> None:
+        self._active = False
+        became_terminal = terminal or self._committed
+        self._terminal = became_terminal
+        if became_terminal:
+            if error:
+                await self._write_stderr_line("runsc 接入流中断: " + error)
+            if not self._finished:
+                self._finished = True
+                self._finished_code = code
+                self._finished_event.set()
+        else:
+            self._retry_pending = True
+        self._pulse()
 
-    def _wait_accepted(self, stream: AttachServerStream) -> bool:
-        unreg = stream.cancel.add_callback(self._notify_cond)
-        try:
-            with self._cond:
-                while not self._accepted and not stream.cancel.cancelled:
-                    self._cond.wait()
-                return self._accepted
-        finally:
-            unreg()
-
-    def _handle_attach(self, stream: AttachServerStream) -> Status:
-        claim = self._claim(stream.tokens)
-        if claim.code != Code.OK:
-            return claim
+    async def _handle_attach(
+        self,
+        stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame],
+    ) -> None:
+        self._claim(stream)
 
         code = 1
         terminal = False
         release_error = ""
         started = False
         failing = False
+        start_rejected = False
         stdout_closed = False
-        stop_input: Callable[[], None] = lambda: None
+        input_task: asyncio.Task[None] | None = None
 
-        def _finish_and_release(status: Status) -> Status:
-            stop_input()
-            stream.finish(status)
-            self._release(code, terminal, release_error)
-            return status
+        completed = False
 
-        while True:
-            recv = stream.recv()
-            if recv.frame is None:
-                release_error = recv.error or "EOF"
-                return _finish_and_release(failed(Code.UNAVAILABLE, release_error))
-
-            # Only transport disconnect prior to committing Start permits retry on a new stream.
-            terminal = True
-            frame = recv.frame
-            kind = frame.WhichOneof("kind")
-
-            if kind == "supervisor_connected":
-                if started or failing:
-                    release_error = "runsc SupervisorConnected 阶段非法"
-                    return _finish_and_release(failed(Code.INVALID_ARGUMENT, release_error))
-                if not self._wait_accepted(stream):
-                    terminal = False
-                    release_error = "context canceled"
-                    return _finish_and_release(failed(Code.CANCELLED, release_error))
-                with self._cond:
-                    self._committed = True
-                    self._cond.notify_all()
-                started = True
-                start_frame = runsc_pb2.DownFrame(start=self._options.start)
-                if not stream.send(start_frame):
-                    release_error = "runsc 下发启动命令失败"
-                    return _finish_and_release(failed(Code.UNAVAILABLE, release_error))
-                stop_input = self._start_input(stream)
-
-            elif kind == "stdout":
-                if not started or stdout_closed:
-                    release_error = "runsc stdout 阶段非法"
-                    return _finish_and_release(failed(Code.INVALID_ARGUMENT, release_error))
+        async def _finish_and_release(status: Status, status_msg: str = "") -> None:
+            nonlocal completed
+            completed = True
+            if self._options.input_source is not None:
                 try:
-                    self._options.write_stdout(frame.stdout)
-                except Exception as exc:
-                    release_error = message_of(exc)
-                    return _finish_and_release(failed(Code.INTERNAL, release_error))
-
-            elif kind == "stdout_eof":
-                if (
-                    not started
-                    or stdout_closed
-                    or self._options.close_stdout is None
-                    or frame.stdout_eof is not True
-                ):
-                    release_error = "runsc stdout_eof 阶段非法"
-                    return _finish_and_release(failed(Code.INVALID_ARGUMENT, release_error))
-                stdout_closed = True
+                    self._options.input_source.close()
+                except Exception:
+                    pass
+            if input_task is not None and not input_task.done():
+                input_task.cancel()
                 try:
-                    if not self._options.close_stdout():
-                        release_error = "runsc 关闭输出失败"
-                        return _finish_and_release(failed(Code.INTERNAL, release_error))
-                except Exception as exc:
-                    release_error = message_of(exc)
-                    return _finish_and_release(failed(Code.INTERNAL, release_error))
-
-            elif kind == "stderr":
-                if not started:
-                    release_error = "runsc 启动期间收到 stderr"
-                    return _finish_and_release(failed(Code.INVALID_ARGUMENT, release_error))
-                try:
-                    self._options.write_stderr(frame.stderr)
-                except Exception as exc:
-                    release_error = message_of(exc)
-                    return _finish_and_release(failed(Code.INTERNAL, release_error))
-
-            elif kind == "error":
-                msg = frame.error.message
-                if not msg:
-                    release_error = "runsc 错误消息为空"
-                    return _finish_and_release(failed(Code.INVALID_ARGUMENT, release_error))
-                try:
-                    self._options.write_stderr((msg + "\n").encode("utf-8"))
-                except Exception as exc:
-                    release_error = message_of(exc)
-                    return _finish_and_release(failed(Code.INTERNAL, release_error))
-                failing = True
-
-            elif kind == "exit":
-                exit_code = int(frame.exit.code)
-                if (
-                    not started
-                    or failing
-                    or (self._options.close_stdout is not None and not stdout_closed)
-                ) and exit_code == 0:
-                    release_error = "runsc 启动失败或错误之后收到成功退出码"
-                    return _finish_and_release(failed(Code.INVALID_ARGUMENT, release_error))
-                code = exit_code
-                release_error = ""
-                return _finish_and_release(ok())
-
-            else:
-                release_error = "runsc 收到空的输出消息"
-                return _finish_and_release(failed(Code.INVALID_ARGUMENT, release_error))
-
-            terminal = failing
-
-    def _start_input(self, stream: AttachServerStream) -> Callable[[], None]:
-        src = self._options.input_source
-        if src is None:
-            stream.send(runsc_pb2.DownFrame(stdin_eof=True))
-            return lambda: None
-
-        stopped = threading.Event()
-
-        def _pump() -> None:
+                    await input_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             try:
-                while not stopped.is_set() and not stream.cancel.cancelled:
-                    chunk = src.read(STDIN_CHUNK_BYTES)
-                    if stopped.is_set() or stream.cancel.cancelled:
-                        return
-                    if not chunk:
-                        stream.send(runsc_pb2.DownFrame(stdin_eof=True))
-                        return
-                    if not stream.send(runsc_pb2.DownFrame(stdin=chunk)):
-                        return
-            except Exception:
-                if not stopped.is_set() and not stream.cancel.cancelled:
-                    stream.send(runsc_pb2.DownFrame(stdin_eof=True))
+                await stream.send_trailing_metadata(
+                    status=status,
+                    status_message=status_msg or None,
+                )
+            except BaseException:
+                pass
+            # Defer release until the next loop tick so Attach() returns cleanly out of grpclib's
+            # request_handler before EdgeSession.run() calls server.close().
+            loop = asyncio.get_running_loop()
+            rel_code, rel_terminal, rel_err = code, terminal, release_error
+            loop.call_soon(
+                lambda: asyncio.create_task(self._release(rel_code, rel_terminal, rel_err))
+            )
 
-        t = threading.Thread(target=_pump, name="devtools-stdin-pump", daemon=True)
-        t.start()
-        return stopped.set
+        try:
+            while True:
+                try:
+                    frame = await stream.recv_message()
+                except (StreamTerminatedError, ProtocolError, OSError) as exc:
+                    release_error = message_of(exc) or "EOF"
+                    await _finish_and_release(Status.UNAVAILABLE, release_error)
+                    return
+
+                if frame is None:
+                    release_error = "EOF"
+                    await _finish_and_release(Status.UNAVAILABLE, release_error)
+                    return
+
+                # Only transport disconnect prior to committing Start permits retry on a new stream.
+                terminal = True
+                kind = frame.WhichOneof("kind")
+
+                if kind == "start_supervisor":
+                    if started or failing or start_rejected:
+                        release_error = "runsc 启动请求阶段非法"
+                        await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
+                        return
+                    success = True
+                    start_error = ""
+                    start_cancel = self._session_cancel or CancelToken()
+                    try:
+                        if self._options.start_supervisor is not None:
+                            await self._options.start_supervisor(start_cancel)
+                        else:
+                            await self._bridge.device.start_supervisor(start_cancel)
+                    except Exception as exc:
+                        success = False
+                        start_error = message_of(exc)
+                        start_rejected = True
+                    terminal = False
+                    try:
+                        await stream.send_message(
+                            runsc_pb2.DownFrame(
+                                supervisor_start_result=runsc_pb2.SupervisorStartResult(
+                                    success=success,
+                                    error=start_error,
+                                )
+                            )
+                        )
+                    except Exception:
+                        release_error = "runsc 下发启动结果失败"
+                        await _finish_and_release(Status.UNAVAILABLE, release_error)
+                        return
+
+                elif kind == "supervisor_connected":
+                    if started or failing or start_rejected:
+                        release_error = "runsc SupervisorConnected 阶段非法"
+                        await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
+                        return
+                    if not self._accepted:
+                        await self._accepted_event.wait()
+                    self._committed = True
+                    self._pulse()
+                    started = True
+                    try:
+                        await stream.send_message(runsc_pb2.DownFrame(start=self._options.start))
+                    except Exception:
+                        release_error = "runsc 下发启动命令失败"
+                        await _finish_and_release(Status.UNAVAILABLE, release_error)
+                        return
+                    input_task = self._start_input(stream)
+
+                elif kind == "stdout":
+                    if not started or stdout_closed:
+                        release_error = "runsc stdout 阶段非法"
+                        await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
+                        return
+                    try:
+                        await _maybe_await_none(self._options.write_stdout(frame.stdout))
+                    except Exception as exc:
+                        release_error = message_of(exc)
+                        await _finish_and_release(Status.INTERNAL, release_error)
+                        return
+
+                elif kind == "stdout_eof":
+                    if (
+                        not started
+                        or stdout_closed
+                        or self._options.close_stdout is None
+                        or frame.stdout_eof is not True
+                    ):
+                        release_error = "runsc stdout_eof 阶段非法"
+                        await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
+                        return
+                    stdout_closed = True
+                    try:
+                        if not await _maybe_await_bool(self._options.close_stdout()):
+                            release_error = "runsc 关闭输出失败"
+                            await _finish_and_release(Status.INTERNAL, release_error)
+                            return
+                    except Exception as exc:
+                        release_error = message_of(exc)
+                        await _finish_and_release(Status.INTERNAL, release_error)
+                        return
+
+                elif kind == "stderr":
+                    if not started:
+                        release_error = "runsc 启动期间收到 stderr"
+                        await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
+                        return
+                    try:
+                        await _maybe_await_none(self._options.write_stderr(frame.stderr))
+                    except Exception as exc:
+                        release_error = message_of(exc)
+                        await _finish_and_release(Status.INTERNAL, release_error)
+                        return
+
+                elif kind == "error":
+                    msg = frame.error.message
+                    if not msg:
+                        release_error = "runsc 错误消息为空"
+                        await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
+                        return
+                    try:
+                        await _maybe_await_none(
+                            self._options.write_stderr((msg + "\n").encode("utf-8"))
+                        )
+                    except Exception as exc:
+                        release_error = message_of(exc)
+                        await _finish_and_release(Status.INTERNAL, release_error)
+                        return
+                    failing = True
+
+                elif kind == "exit":
+                    exit_code = int(frame.exit.code)
+                    if (
+                        not started
+                        or failing
+                        or (self._options.close_stdout is not None and not stdout_closed)
+                    ) and exit_code == 0:
+                        release_error = "runsc 启动失败或错误之后收到成功退出码"
+                        await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
+                        return
+                    code = exit_code
+                    release_error = ""
+                    await _finish_and_release(Status.OK)
+                    return
+
+                else:
+                    release_error = "runsc 收到空的输出消息"
+                    await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
+                    return
+
+                terminal = failing
+        except asyncio.CancelledError:
+            if not completed:
+                if self._options.input_source is not None:
+                    try:
+                        self._options.input_source.close()
+                    except Exception:
+                        pass
+                if input_task is not None and not input_task.done():
+                    input_task.cancel()
+                await self._release(1, terminal, release_error or "context canceled")
+            raise
+
+    def _start_input(
+        self,
+        stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame],
+    ) -> asyncio.Task[None]:
+        src = self._options.input_source
+
+        async def _pump() -> None:
+            if src is None:
+                try:
+                    await stream.send_message(runsc_pb2.DownFrame(stdin_eof=True))
+                except Exception:
+                    pass
+                return
+            try:
+                while True:
+                    chunk = await src.read(STDIN_CHUNK_BYTES)
+                    if not chunk:
+                        await stream.send_message(runsc_pb2.DownFrame(stdin_eof=True))
+                        return
+                    await stream.send_message(runsc_pb2.DownFrame(stdin=chunk))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                try:
+                    await stream.send_message(runsc_pb2.DownFrame(stdin_eof=True))
+                except Exception:
+                    pass
+
+        return asyncio.create_task(_pump())

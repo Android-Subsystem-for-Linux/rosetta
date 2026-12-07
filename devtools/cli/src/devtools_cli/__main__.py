@@ -1,63 +1,54 @@
-"""Entry point for `python -m devtools_cli` inside Cosmopolitan Python Fat APE."""
+"""Executable entry point for the Cosmopolitan Python Fat APE (`python -I -m devtools_cli`)."""
 
 from __future__ import annotations
 
 import os
-
-# Must be set before importing google.protobuf so pure-Python implementation is always selected.
-os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
-
 import signal
 import sys
-import traceback
-from types import FrameType
 
-from .cli import parse_root_args
-from .commands.docker import run_docker
-from .commands.runsc import run_runsc
-from .io_util import DevToolsError, UsageError, err_line, message_of
-from .platform_util import CancelToken
+# Must be configured before importing protobuf, grpclib, or multidict so pure-Python backends are used.
+os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+os.environ.setdefault("MULTIDICT_NO_EXTENSIONS", "1")
+
+if hasattr(signal, "SIGPIPE"):
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+
+from .cli import run_cli_main  # noqa: E402
+from .io_util import DevToolsError, UsageError, err_line, message_of  # noqa: E402
+from .platform_util import CancelToken, install_cancel_signals, new_poll_event_loop  # noqa: E402
 
 
-def main(argv: list[str] | None = None) -> int:
-    if hasattr(signal, "SIGPIPE"):
-        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-
-    cancel = CancelToken()
-
-    def _on_signal(signum: int, _frame: FrameType | None) -> None:
-        cancel.cancel(f"interrupted ({signum})")
-
-    prev_int = signal.signal(signal.SIGINT, _on_signal)
-    prev_term = (
-        signal.signal(signal.SIGTERM, _on_signal) if hasattr(signal, "SIGTERM") else None
-    )
-
+def main() -> int:
+    loop = new_poll_event_loop()
     try:
-        args = sys.argv[1:] if argv is None else argv
-        parsed = parse_root_args(args)
-        if parsed.help:
-            return 0
-        if parsed.command == "runsc":
-            return run_runsc(parsed.args, parsed.device, cancel)
-        return run_docker(parsed.args, parsed.device, cancel)
-    except UsageError as exc:
-        err_line(message_of(exc))
-        return 2
-    except DevToolsError as exc:
-        err_line(message_of(exc))
-        return 1
-    except KeyboardInterrupt:
-        return 1
-    except Exception as exc:
-        err_line(message_of(exc))
-        err_line(traceback.format_exc().rstrip("\n"))
-        return 1
+        import asyncio
+
+        asyncio.set_event_loop(loop)
+        cancel = CancelToken()
+        restore_signals = install_cancel_signals(loop, cancel)
+        try:
+            return loop.run_until_complete(run_cli_main(sys.argv[1:], cancel))
+        except UsageError as exc:
+            err_line(message_of(exc))
+            return 2
+        except DevToolsError as exc:
+            err_line(message_of(exc))
+            return 1
+        except KeyboardInterrupt:
+            return 130
+        except Exception as exc:
+            err_line(message_of(exc))
+            return 1
+        finally:
+            restore_signals()
+            # Cancel any lingering background tasks before closing the event loop.
+            pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
     finally:
-        cancel.cancel("shutdown")
-        signal.signal(signal.SIGINT, prev_int)
-        if prev_term is not None and hasattr(signal, "SIGTERM"):
-            signal.signal(signal.SIGTERM, prev_term)
+        loop.close()
 
 
 if __name__ == "__main__":

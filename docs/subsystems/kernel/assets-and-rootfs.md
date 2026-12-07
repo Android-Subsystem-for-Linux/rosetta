@@ -121,7 +121,7 @@ sequenceDiagram
 
 `assets/host/` 是与 `mnt/` 平级的宿主工具树，仅包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件 `assets/host/devtools`（由 `//devtools/cli:devtools` 基于 `cosmo-python` 重打包，Deflate 压缩打入 APK，不进入 `assets/mnt/`、`go:embed` 或容器 `/mnt/asl/`）。
 
-`DevToolsProvider`（`:devtools` 进程）提供三条路由：
+`DevToolsProvider`（`:supervisor` 进程）提供三条路由：
 
 - `/host/devtools`：经 `AssetManager.open` 流式写入新管道供宿主机拉取（无缓存 FD 或暂存文件；Windows 拉取后另存为 `devtools.exe`）；
 - `/attach/<port>/<token>`：runsc 接入握手，见[启动握手与流协议](../devtools/protocol.md)；

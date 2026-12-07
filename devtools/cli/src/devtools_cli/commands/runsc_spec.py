@@ -1,4 +1,4 @@
-"""runsc spec, do, sandboxexec, and statefile subcommands."""
+"""Click commands for runsc spec, do, sandboxexec, and statefile."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ import posixpath
 import secrets
 from collections.abc import Sequence
 
+import click
 from rosetta.runsc import runsc_pb2
 
-from ..flags import FlagSet
+from ..click_go import GoBoolFlag, GoFlagCommand
 from ..io_util import DevToolsError, UsageError, message_of
 from ..spec import (
     JsonDict,
@@ -20,7 +21,7 @@ from ..spec import (
     write_spec_file,
 )
 from ..statefile import inspect_statefile
-from .runsc_types import ParseContext, ParsedCommand, help_aware
+from .runsc_types import ParseContext, ParsedCommand
 
 
 def _validate_process_paths(cmd: str, rootfs: str, cwd: str, argv: Sequence[str]) -> None:
@@ -45,75 +46,77 @@ def _build_run_from_spec(name: str, spec: JsonDict, network: str, detach: bool) 
             detach=detach,
         )
     )
-    return ParsedCommand(start=start, retained_id=cid if detach else "")
+    return ParsedCommand(start=start, retained_id=cid if detach else None)
 
 
-def parse_spec(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet(
-        "runsc spec",
-        "runsc [全局选项] spec [--bundle <目录>] --rootfs <Android 绝对路径> "
-        "[--cwd <guest 目录>] [-- 程序 参数...]",
-    )
-    flags.string("bundle", ".", "Mac 上写入 config.json 的现有`目录`；不覆盖已有文件")
-    flags.string("rootfs", "", "Android 上已准备好的 rootfs 绝对`路径`（必填）")
-    flags.string("cwd", "/", "guest 进程的绝对工作`目录`")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    rootfs = flags.get_string("rootfs")
-    cwd = flags.get_string("cwd")
-    argv = ["sh"] if not pos else pos
+@click.command(
+    name="spec",
+    cls=GoFlagCommand,
+    help="在宿主机现有 bundle 目录生成 config.json（不覆盖已有文件）。",
+)
+@click.option("--bundle", default=".", show_default=True, help="Mac 上写入 config.json 的现有目录")
+@click.option("--rootfs", default="", help="Android 上已准备好的 rootfs 绝对路径（必填）")
+@click.option("--cwd", default="/", show_default=True, help="guest 进程的绝对工作目录")
+@click.argument("command", nargs=-1, type=click.UNPROCESSED)
+def spec_cmd(bundle: str, rootfs: str, cwd: str, command: tuple[str, ...]) -> ParsedCommand:
+    argv = ["sh"] if not command else list(command)
     _validate_process_paths("runsc spec", rootfs, cwd, argv)
     spec = build_base_oci_spec(rootfs, cwd, argv)
-    bundle = flags.get_string("bundle")
     return ParsedCommand(local=lambda: write_spec_file(bundle, spec))
 
 
-def parse_do(args: Sequence[str], ctx: ParseContext) -> ParsedCommand:
-    flags = FlagSet(
-        "runsc do",
-        "runsc [全局选项] do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数...]",
-    )
-    flags.string("root", "", "Android 上已准备好的 rootfs 绝对`路径`（必填）")
-    flags.string("cwd", "/", "guest 进程的绝对工作`目录`")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    root = flags.get_string("root")
-    cwd = flags.get_string("cwd")
-    _validate_process_paths("runsc do", root, cwd, pos)
-    spec = build_base_oci_spec(root, cwd, pos)
+@click.command(
+    name="do",
+    cls=GoFlagCommand,
+    help="使用默认配置前台执行临时容器，退出后自动清理。",
+)
+@click.option("--root", "rootfs", default="", help="Android 上已准备好的 rootfs 绝对路径（必填）")
+@click.option("--cwd", default="/", show_default=True, help="guest 进程的绝对工作目录")
+@click.argument("command", nargs=-1, type=click.UNPROCESSED)
+@click.pass_obj
+def do_cmd(ctx_obj: ParseContext, rootfs: str, cwd: str, command: tuple[str, ...]) -> ParsedCommand:
+    argv = list(command)
+    _validate_process_paths("runsc do", rootfs, cwd, argv)
+    spec = build_base_oci_spec(rootfs, cwd, argv)
     try:
-        return _build_run_from_spec("do", spec, ctx.network, detach=False)
+        return _build_run_from_spec("do", spec, ctx_obj.network, detach=False)
     except Exception as exc:
         raise UsageError(f"runsc do: {message_of(exc)}") from exc
 
 
-def parse_sandbox_exec(args: Sequence[str], ctx: ParseContext) -> ParsedCommand:
-    flags = FlagSet(
-        "runsc sandboxexec",
-        "runsc sandboxexec --rootfs <Android 绝对路径> --options <Mac 文件> "
-        "[--cwd <guest 目录>] [--] <程序> [参数...]",
-    )
-    flags.string("rootfs", "", "Android 上已准备好的 rootfs 绝对`路径`（必填）")
-    flags.string("cwd", "/", "guest 进程的绝对工作`目录`")
-    flags.string("options", "", "Mac 上的 SandboxOptions `文件`，支持 textproto 或二进制 Protobuf")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    rootfs = flags.get_string("rootfs")
-    cwd = flags.get_string("cwd")
-    _validate_process_paths("runsc sandboxexec", rootfs, cwd, pos)
-    if not posixpath.isabs(pos[0]):
-        raise UsageError(f'runsc sandboxexec: 程序须为 guest 绝对路径，收到 "{pos[0]}"')
-    options_path = flags.get_string("options")
+@click.command(
+    name="sandboxexec",
+    cls=GoFlagCommand,
+    help="从上游 SandboxOptions 启动分离容器并输出容器 ID。",
+)
+@click.option("--rootfs", default="", help="Android 上已准备好的 rootfs 绝对路径（必填）")
+@click.option("--cwd", default="/", show_default=True, help="guest 进程的绝对工作目录")
+@click.option(
+    "--options",
+    "options_path",
+    default="",
+    help="Mac 上的 SandboxOptions 文件，支持 textproto 或二进制 Protobuf",
+)
+@click.argument("command", nargs=-1, type=click.UNPROCESSED)
+@click.pass_obj
+def sandboxexec_cmd(
+    ctx_obj: ParseContext,
+    rootfs: str,
+    cwd: str,
+    options_path: str,
+    command: tuple[str, ...],
+) -> ParsedCommand:
+    argv = list(command)
+    _validate_process_paths("runsc sandboxexec", rootfs, cwd, argv)
+    if not posixpath.isabs(argv[0]):
+        raise UsageError(f'runsc sandboxexec: 程序须为 guest 绝对路径，收到 "{argv[0]}"')
     if options_path == "":
         raise UsageError("runsc sandboxexec: 需要 --options")
-    spec = build_base_oci_spec(rootfs, cwd, pos)
+    spec = build_base_oci_spec(rootfs, cwd, argv)
     try:
         options = read_sandbox_options_file(options_path)
         apply_sandbox_options(spec, options)
-        return _build_run_from_spec("sandboxexec", spec, ctx.network, detach=True)
+        return _build_run_from_spec("sandboxexec", spec, ctx_obj.network, detach=True)
     except Exception as exc:
         detail = message_of(exc)
         raise UsageError(
@@ -121,25 +124,26 @@ def parse_sandbox_exec(args: Sequence[str], ctx: ParseContext) -> ParsedCommand:
         ) from exc
 
 
-def parse_statefile(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet(
-        "runsc statefile",
-        "runsc statefile [--list | --get <键>] [--key <密钥>] <Mac 镜像文件>",
-    )
-    flags.bool("list", False, "列出镜像头中的元数据键（默认行为）")
-    flags.string("get", "", "读取镜像头中的一个元数据`键`")
-    flags.string("key", "", "镜像完整性校验`密钥`")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    if len(pos) != 1 or pos[0] == "":
-        raise UsageError(f"runsc statefile: 需要一个 Mac 镜像文件，收到 [{' '.join(pos)}]")
-    is_list = flags.get_bool("list")
-    get_key = flags.get_string("get")
+@click.command(
+    name="statefile",
+    cls=GoFlagCommand,
+    help="本机读取 checkpoint 镜像头元数据并校验完整性。",
+)
+@click.option("--list", "is_list", cls=GoBoolFlag, default=False, help="列出镜像头中的元数据键")
+@click.option("--get", "get_key", default="", help="读取镜像头中的一个元数据键")
+@click.option("--key", default="", help="镜像完整性校验密钥")
+@click.argument("files", nargs=-1, type=click.UNPROCESSED)
+def statefile_cmd(
+    is_list: bool,
+    get_key: str,
+    key: str,
+    files: tuple[str, ...],
+) -> ParsedCommand:
+    if len(files) != 1 or files[0] == "":
+        raise UsageError(f"runsc statefile: 需要一个 Mac 镜像文件，收到 [{' '.join(files)}]")
     if is_list and get_key != "":
         raise UsageError("runsc statefile: --list 与 --get 只能指定一项")
-    file_path = pos[0]
-    key = flags.get_string("key")
+    file_path = files[0]
 
     def _run_local() -> None:
         try:
@@ -148,3 +152,11 @@ def parse_statefile(args: Sequence[str]) -> ParsedCommand:
             raise DevToolsError(f'runsc statefile "{file_path}": {message_of(exc)}') from exc
 
     return ParsedCommand(local=_run_local)
+
+
+SPEC_COMMANDS: tuple[click.Command, ...] = (
+    spec_cmd,
+    do_cmd,
+    sandboxexec_cmd,
+    statefile_cmd,
+)

@@ -4,22 +4,19 @@
 
 **宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker` 与 `devtools runsc` 两个二级命令。**
 
-Android 侧 `devtools/android` 由两个职责严格分离的组件承接：`DevToolsProvider` 独立运行在极薄 `:devtools` 进程，负责 `/host/devtools` 资产下载、`/help` 与 `/attach` 派发；活跃 `runsc` gRPC 会话则由按需命名的顶层 Worker `DevToolsRole`（名 `devtools:worker`，运行于受 `SupervisorService` `BIND_IMPORTANT` 保活的 `:workerN` 进程，免疫 Android 14+ Cached App Freezer）承载，通过公开 `ISupervisor` 与 `ISentry` 操作容器。
+Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:supervisor` 进程，复用 `SupervisorService` 唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 gRPC 会话，代码上零 Hilt 耦合，仅通过公开 `ISupervisor` 与 `ISentry` 操作容器。
 
 ```mermaid
 flowchart LR
     CLI["devtools Fat APE<br/>macOS / Linux / Windows<br/>runsc（gRPC server）· docker（隧道）"] -->|"content read /attach"| P
     CLI -->|"冷启动：am start-foreground-service"| S
-    CLI <-->|"runsc：gRPC over adb reverse"| D
+    CLI <-->|"runsc：gRPC over adb reverse"| P
     CLI <-->|"docker：adb forward → abstract socket"| Eng
     subgraph Phone["Android 设备"]
-        P["DevToolsProvider<br/>:devtools 极薄进程"] -->|"ISupervisor"| S["SupervisorService<br/>:supervisor 唯一 FGS"]
-        P -->|"IDevTools.attach"| D["DevToolsRole<br/>:workerN · BIND_IMPORTANT"]
-        S -->|"BIND_IMPORTANT"| D
-        D -->|"ISupervisor"| S
+        P["DevToolsProvider<br/>:supervisor 进程"] -->|"ISupervisor"| S["SupervisorService<br/>:supervisor 唯一 FGS"]
         S --> W["Sentry（容器 ID 命名）/ Executor"]
         S --> Eng["EngineRole（dockerd）"]
-        D -->|"ISentry"| W
+        P -->|"ISentry"| W
     end
 ```
 
@@ -29,31 +26,29 @@ flowchart LR
 
 | 层 | 源码位置 | 职责 |
 |---|---|---|
-| `cosmo-python` 底座与隔离启动 | `@cosmo_python`、`/zip/.args`、`src/devtools_cli/__main__.py` | 单文件包含 `x86_64`/`aarch64` Cosmopolitan Python 解释器与裁剪后的标准库（内置 `ssl`/CA 证书、`_ctypes`、`zlib` 等）；`/zip/.args` 通过 `-I -m devtools_cli` 彻底隔离宿主机 Python 环境，入口早期设置纯 Python Protobuf 后端并忽略 `SIGPIPE` |
-| 跨平台与传输层 | `devtools/cli/src/devtools_cli/{platform_util,subprocess_util,net_addr,npipe_win,h2_transport,grpc}.py` | 经 `os.uname().sysname` 判定 Windows；`subprocess_util` 固定 `stdin=DEVNULL` 与取消终止；`h2_transport` 基于 `hyper-h2` + `selectors.PollSelector` 实现 h2c gRPC 服务端（含 RFC 9113 §8.1 `RST_STREAM(NO_ERROR)` 与流控）及 RFC 9113 §8.5 `CONNECT` 多路复用池；`npipe_win` 经 `ctypes.CDLL("kernel32.dll" / "advapi32.dll")`、`D:P(A;;GA;;;OW)` 与 `OVERLAPPED.Internal` `NTSTATUS` 实现可取消的 Windows 命名管道 |
-| 业务与命令层 | `devtools/cli/src/devtools_cli/{cli,flags,adb,session,spec,statefile,prometheus,metrics}.py`、`commands/` | Go `flag` 兼容解析、`adb reverse`/`forward` 隧道管理、90 秒冷启动握手与 `EdgeSession` 状态机、OCI/`SandboxOptions` 校验、`statefile` 读取、`metric-server` 与 `devtools docker`/`runsc` 全部子命令。Protobuf 消息类与 `.pyi` 桩由工作区唯一 `@protobuf//:protoc` 从 `contracts/proto/` 与 `3rdparty/gvisor` 的 `SandboxOptions` 在 Bazel 输出树单步生成 |
-| 打包与依赖锁定 | `devtools/cli/{BUILD.bazel,pyproject.toml,uv.lock}`、`bazel/rules/{uv_lock,cosmo_python}.bzl` | `uv_lock.bzl` 离线解析 `uv.lock` 中的纯 Python `py3-none-any.whl`（`protobuf`、`h2`/`hpack`/`hyperframe` 及仅测试期 `mypy`）；`pack_cosmo_ape.py` 保留 APE 二进制前缀、剔除不需要的标准库、调用底座预编译 `.pyc` 并输出确定性 ZIP 归档 |
+| `cosmo-python` 底座与隔离启动 | `@cosmo_python`、`/zip/.args`、`src/devtools_cli/__main__.py` | 单文件包含 `x86_64`/`aarch64` Cosmopolitan Python 解释器与裁剪后的标准库（内置 `asyncio`、`ssl`/CA 证书、`_ctypes`、`zlib` 等）；`/zip/.args` 通过 `-I -m devtools_cli` 彻底隔离宿主机 Python 环境，入口早期设置纯 Python Protobuf 与 `MULTIDICT_NO_EXTENSIONS=1`、忽略 `SIGPIPE`，并显式运行于 `asyncio.SelectorEventLoop(selectors.PollSelector())` |
+| 跨平台与传输层 | `devtools/cli/src/devtools_cli/{platform_util,subprocess_util,net_addr,npipe_win,h2_connect,session}.py` | 经 `os.uname().sysname` 判定 Windows；`subprocess_util` 基于 `asyncio.create_subprocess_exec(..., stdin=DEVNULL)` 管理外部命令；`session` 基于 `grpclib.server.Server` 继承生成的 `RunscEdgeBase` 实现 h2c gRPC 双向流与 90 秒引导状态机；`h2_connect` 复用 `h2.connection.H2Connection` 实现 RFC 9113 §8.5 `CONNECT` 多路复用池；`npipe_win` 经 `ctypes.CDLL("kernel32.dll" / "advapi32.dll")`、`D:P(A;;GA;;;OW)` 与 `OVERLAPPED.Internal` `NTSTATUS` 实现可取消的 Windows 命名管道 |
+| 业务与命令层 | `devtools/cli/src/devtools_cli/{cli,click_go,adb,spec,statefile,prometheus,metrics}.py`、`commands/` | 基于 `click`（`allow_interspersed_args=False` 与 Go 风格单横杠长选项归一化）组织三层命令树；`google.protobuf.text_format.Parse` 解析 `SandboxOptions`；`prometheus-client` 负责 Prometheus 文本指标解析并经 `asyncio` `MetricServer` 聚合导出；`*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py` 由唯一 `@protobuf//:protoc` + `grpclib.plugin.main` 在 Bazel 输出树单步生成 |
+| 打包与依赖锁定 | `devtools/cli/{BUILD.bazel,pyproject.toml,uv.lock}`、`bazel/rules/{uv_lock,cosmo_python}.bzl` | `uv_lock.bzl` 离线精确筛选 `uv.lock` 中的纯 Python `*-py3-none-any.whl`（`protobuf`、`grpclib`、`h2`/`hpack`/`hyperframe`/`multidict`、`click`、`prometheus-client` 及仅测试期 `mypy`/`types-protobuf`）；`pack_cosmo_ape.py` 保留 APE 二进制前缀、剔除不需要的标准库、调用底座预编译 `.pyc` 并输出确定性 ZIP 归档 |
 
 ## `devtools docker`
 
-`devtools [--device <序列号>] docker [--listen <本机监听地址>]` 在宿主机暴露一个标准 Docker API 端点（macOS / Linux 默认 Unix socket，Windows 默认命名管道），经 `adb forward` 直连设备端 `EngineRole` 的抽象 Unix socket，使宿主机 `docker --context rosetta ...` 可透明管理设备上的容器、镜像与构建。该链路不经过 `DevToolsProvider`、gRPC 或 `DevToolsRole`，冷启动时按需拉起 FGS 并等待 `dockerd` 就绪，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
+`devtools [--device <序列号>] docker [--listen <本机监听地址>]` 在宿主机暴露一个标准 Docker API 端点（macOS / Linux 默认 Unix socket，Windows 默认命名管道），经 `adb forward` 直连设备端 `EngineRole` 的抽象 Unix socket，使宿主机 `docker --context rosetta ...` 可透明管理设备上的容器、镜像与构建。该链路不经过 `DevToolsProvider` 或 gRPC，冷启动时按需拉起 FGS 并等待 `dockerd` 就绪，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
 
 ## `devtools runsc` 架构与边界
 
 | 层 | 负责什么 |
 |---|---|
 | 宿主 CLI（`devtools runsc`） | 命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、冷启动拉起 FGS、本机 stdin/stdout/stderr 和退出码 |
-| `DevToolsProvider`（`:devtools`） | `/host/devtools`、`/help`，以及维护共享 `SupervisorService` 绑定（`flags=0`）、按需拉起/复用 `DevToolsRole` 并同步派发接入请求；不承载 gRPC 与后台会话，不依赖 Hilt，返回后零后台任务 |
-| `DevToolsRole`（`:workerN`） | `@AutoService(RoleFactory::class)` 自动接入通用 Worker 框架、`retainSelf=false`、`persistentArguments=null`；受 `SupervisorService` `BIND_IMPORTANT` 保活，建立唯一认证 gRPC 流并通过公开 `ISupervisor` / `ISentry` / `IExecSession` 执行命令与 stdio 转发 |
+| `DevToolsProvider`（`:supervisor`） | `/host/devtools`、`/help`，以及维护共享 `SupervisorService` 绑定（`flags=0`）、建立唯一认证 gRPC 流并通过公开 `ISupervisor` / `ISentry` / `IExecSession` 执行命令与 stdio 转发；与 `SupervisorService` 同进程免受 Cached App Freezer 冻结，不依赖 Hilt |
 | Supervisor 管理层 | Worker 进程树：命名的顶层 Worker、级联停止、死亡记录与退出码；不解释 CLI、`port`/`token`、gRPC 消息或容器语义 |
 
-`DevToolsProvider` 与 `DevToolsRole` 均位于 `devtools/android/`，不依赖 App 业务类、资源或示例配置，不访问 `WorkerTree`、Room 或 Supervisor 私有作用域，也不加载 Go/Rust 或 WebView。
+`DevToolsProvider` 位于 `devtools/android/`，不依赖 App 业务类、资源或示例配置，不访问 `WorkerTree`、Room 或 Supervisor 私有作用域，也不加载 Go/Rust 或 WebView。
 
 ```mermaid
 flowchart LR
-    D["选择并固定 adb 设备"] --> C["content read /attach<br/>冷启动遇 need_supervisor 则拉起 FGS 重试"]
-    C --> W["DevToolsProvider 派发至<br/>DevToolsRole（:workerN）"]
-    W --> G["认证 gRPC → SupervisorConnected"]
+    D["选择并固定 adb 设备"] --> C["content read /attach<br/>同步返回 accepted"]
+    C --> G["认证 gRPC →（冷启动 StartSupervisor）→ SupervisorConnected"]
     G --> Start["Start / stdio / Exit"]
 ```
 
@@ -143,7 +138,7 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源和 guest
 
 #### `wait` 与进程死亡
 
-`wait` 订阅容器退出通知，不持有容器生命周期；Sentry 在报告退出码前意外死亡时 Supervisor 记录 137。`DevToolsRole` 的 `retainSelf=false`，Supervisor 死亡会令 AMS 立即销毁 `DevToolsRole` 并中断所有活跃 gRPC 流；`retainSelf=true` 的容器 Sentry 保持存活，Supervisor 重启认养后可继续查询或删除。
+`wait` 订阅容器退出通知，不持有容器生命周期；Sentry 在报告退出码前意外死亡时 Supervisor 记录 137。`DevToolsProvider` 与 `SupervisorService` 同属 `:supervisor` 进程，Supervisor 死亡会立即中断所有活跃 gRPC 流；`retainSelf=true` 的容器 Sentry 保持存活，Supervisor 重启认养后可继续查询或删除。
 
 #### `ps`、文件读取、调试与 `profile`
 

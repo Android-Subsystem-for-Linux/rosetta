@@ -1,4 +1,4 @@
-"""runsc container lifecycle, control, exec, kill, cgroup, debug, and query subcommands."""
+"""Click commands for runsc container lifecycle, control, exec, kill, cgroup, debug, and queries."""
 
 from __future__ import annotations
 
@@ -7,13 +7,14 @@ import re
 from collections.abc import Sequence
 from typing import Literal
 
+import click
 from rosetta.hosted import bindings_pb2
 from rosetta.runsc import runsc_pb2
 
-from ..flags import FlagSet
+from ..click_go import GoBoolFlag, GoFlagCommand
 from ..io_util import UsageError, message_of
 from ..spec import absolute_path, apply_network_to_bundle_json, read_bundle_config
-from .runsc_types import ParseContext, ParsedCommand, help_aware, require_container_id
+from .runsc_types import ParseContext, ParsedCommand, require_container_id, strip_single_dashdash
 
 _CONTAINER_ID_RE = re.compile(r"^[\w+.-]+$")
 _DIGITS_RE = re.compile(r"^\d+$")
@@ -78,132 +79,6 @@ def _read_bundle(
         raise UsageError(f"runsc {cmd}: {message_of(exc)}") from exc
 
 
-def parse_run(args: Sequence[str], ctx: ParseContext) -> ParsedCommand:
-    flags = FlagSet("runsc run", "runsc [全局选项] run [--bundle <目录>] [--detach] <容器 ID>")
-    flags.string("bundle", ".", "Mac 上包含 config.json 的 bundle `目录`")
-    flags.bool("detach", False, "启动后立即返回并保留容器；stdin EOF，输出由 Android 丢弃")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    container = _read_bundle("run", flags.get_string("bundle"), pos, ctx.network)
-    return ParsedCommand(
-        start=runsc_pb2.Start(
-            run=runsc_pb2.Run(container=container, detach=flags.get_bool("detach"))
-        )
-    )
-
-
-def parse_create(args: Sequence[str], ctx: ParseContext) -> ParsedCommand:
-    flags = FlagSet("runsc create", "runsc [全局选项] create [--bundle <目录>] <容器 ID>")
-    flags.string("bundle", ".", "Mac 上包含 config.json 的 bundle `目录`")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    container = _read_bundle("create", flags.get_string("bundle"), pos, ctx.network)
-    return ParsedCommand(start=runsc_pb2.Start(create=container))
-
-
-def parse_checkpoint(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet(
-        "runsc checkpoint",
-        "runsc [全局选项] checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>",
-    )
-    flags.string("image-path", "", "Android 上保存 checkpoint 镜像的绝对路径`目录`")
-    flags.bool("leave-running", False, "保存后容器继续运行；缺省时容器随后退出")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    cid = require_container_id("checkpoint", pos)
-    image_path = flags.get_string("image-path")
-    if image_path == "":
-        raise UsageError("runsc checkpoint: 缺 --image-path")
-    return ParsedCommand(
-        start=runsc_pb2.Start(
-            checkpoint=runsc_pb2.Checkpoint(
-                container_id=cid,
-                image_path=image_path,
-                leave_running=flags.get_bool("leave-running"),
-            )
-        )
-    )
-
-
-def parse_restore(args: Sequence[str], ctx: ParseContext) -> ParsedCommand:
-    flags = FlagSet(
-        "runsc restore",
-        "runsc [全局选项] restore [--bundle <目录>] --image-path <Android 目录> [--detach] <容器 ID>",
-    )
-    flags.string("bundle", ".", "Mac 上包含 config.json 的 bundle `目录`")
-    flags.string("image-path", "", "Android 上保存 checkpoint 镜像的绝对路径`目录`")
-    flags.bool("detach", False, "恢复后立即返回并保留容器；stdin EOF，输出由 Android 丢弃")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    image_path = flags.get_string("image-path")
-    if image_path == "":
-        raise UsageError("runsc restore: 缺 --image-path")
-    container = _read_bundle("restore", flags.get_string("bundle"), pos, ctx.network)
-    return ParsedCommand(
-        start=runsc_pb2.Start(
-            restore=runsc_pb2.Restore(
-                container=container,
-                image_path=image_path,
-                detach=flags.get_bool("detach"),
-            )
-        )
-    )
-
-
-def parse_exec(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet(
-        "runsc exec",
-        "runsc [全局选项] exec [--cwd <guest 目录>] [--env <名称=值>]... "
-        "<容器 ID> [--] <命令> [参数...]",
-    )
-    cwd = ""
-
-    def _set_cwd(directory: str) -> None:
-        nonlocal cwd
-        if not posixpath.isabs(directory):
-            raise ValueError(f'guest 工作目录 "{directory}" 不是绝对路径')
-        cwd = directory
-
-    flags.func("cwd", "覆盖 guest 工作目录（绝对路径）", _set_cwd)
-    flags.variadic("env", "添加或覆盖环境变量`名称=值`，可重复指定")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-
-    envs = flags.get_all("env")
-    for entry in envs:
-        if entry.find("=") <= 0:
-            raise UsageError("runsc exec: 环境变量应为名称=值")
-    if not pos or pos[0] == "":
-        raise UsageError(f"runsc exec: 缺容器 ID，收到 [{' '.join(pos)}]")
-
-    cid = pos[0]
-    index = 1
-    if index < len(pos) and pos[index] == "--":
-        index += 1
-    if index >= len(pos):
-        raise UsageError(f'runsc exec: 容器 "{cid}" 缺命令')
-
-    return ParsedCommand(
-        start=runsc_pb2.Start(
-            exec=runsc_pb2.Exec(
-                container_id=cid,
-                request=bindings_pb2.ExecRequest(
-                    overrides=bindings_pb2.ExecOverrides(
-                        argv=pos[index:],
-                        cwd=cwd,
-                        env=envs,
-                    )
-                ),
-            )
-        )
-    )
-
-
 def _parse_linux_signal(value: str) -> int:
     if _DIGITS_RE.match(value):
         numeric = int(value, 10)
@@ -220,138 +95,218 @@ def _parse_linux_signal(value: str) -> int:
     raise UsageError(f'runsc kill: 非法信号 "{value}"')
 
 
-def parse_kill(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet("runsc kill", "runsc [全局选项] kill [--all] <容器 ID> [信号，默认 TERM]")
-    flags.bool("all", False, "向容器内全部进程发送信号")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+@click.command(name="run", cls=GoFlagCommand, help="从宿主机 bundle 创建并运行容器。")
+@click.option("--bundle", default=".", show_default=True, help="Mac 上包含 config.json 的 bundle 目录")
+@click.option(
+    "--detach",
+    cls=GoBoolFlag,
+    default=False,
+    help="启动后立即返回并保留容器；stdin EOF，输出由 Android 丢弃",
+)
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+@click.pass_obj
+def run_cmd(ctx_obj: ParseContext, bundle: str, detach: bool, pos: tuple[str, ...]) -> ParsedCommand:
+    container = _read_bundle("run", bundle, pos, ctx_obj.network)
+    return ParsedCommand(start=runsc_pb2.Start(run=runsc_pb2.Run(container=container, detach=detach)))
+
+
+@click.command(name="create", cls=GoFlagCommand, help="创建容器但不执行 init。")
+@click.option("--bundle", default=".", show_default=True, help="Mac 上包含 config.json 的 bundle 目录")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+@click.pass_obj
+def create_cmd(ctx_obj: ParseContext, bundle: str, pos: tuple[str, ...]) -> ParsedCommand:
+    container = _read_bundle("create", bundle, pos, ctx_obj.network)
+    return ParsedCommand(start=runsc_pb2.Start(create=container))
+
+
+@click.command(name="checkpoint", cls=GoFlagCommand, help="保存容器 checkpoint 镜像到 Android 目录。")
+@click.option("--image-path", default="", help="Android 上保存 checkpoint 镜像的绝对路径目录")
+@click.option(
+    "--leave-running",
+    cls=GoBoolFlag,
+    default=False,
+    help="保存后容器继续运行；缺省时容器随后退出",
+)
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def checkpoint_cmd(image_path: str, leave_running: bool, pos: tuple[str, ...]) -> ParsedCommand:
+    cid = require_container_id("checkpoint", pos)
+    if image_path == "":
+        raise UsageError("runsc checkpoint: 缺 --image-path")
+    return ParsedCommand(
+        start=runsc_pb2.Start(
+            checkpoint=runsc_pb2.Checkpoint(
+                container_id=cid,
+                image_path=image_path,
+                leave_running=leave_running,
+            )
+        )
+    )
+
+
+@click.command(name="restore", cls=GoFlagCommand, help="从 checkpoint 镜像恢复容器。")
+@click.option("--bundle", default=".", show_default=True, help="Mac 上包含 config.json 的 bundle 目录")
+@click.option("--image-path", default="", help="Android 上保存 checkpoint 镜像的绝对路径目录")
+@click.option(
+    "--detach",
+    cls=GoBoolFlag,
+    default=False,
+    help="恢复后立即返回并保留容器；stdin EOF，输出由 Android 丢弃",
+)
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+@click.pass_obj
+def restore_cmd(
+    ctx_obj: ParseContext,
+    bundle: str,
+    image_path: str,
+    detach: bool,
+    pos: tuple[str, ...],
+) -> ParsedCommand:
+    if image_path == "":
+        raise UsageError("runsc restore: 缺 --image-path")
+    container = _read_bundle("restore", bundle, pos, ctx_obj.network)
+    return ParsedCommand(
+        start=runsc_pb2.Start(
+            restore=runsc_pb2.Restore(
+                container=container,
+                image_path=image_path,
+                detach=detach,
+            )
+        )
+    )
+
+
+@click.command(name="exec", cls=GoFlagCommand, help="在运行中的容器内启动新进程。")
+@click.option("--cwd", default="", help="覆盖 guest 工作目录（绝对路径）")
+@click.option("--env", "envs", multiple=True, help="添加或覆盖环境变量 名称=值，可重复指定")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def exec_cmd(cwd: str, envs: tuple[str, ...], pos: tuple[str, ...]) -> ParsedCommand:
+    if cwd != "" and not posixpath.isabs(cwd):
+        raise UsageError(f'runsc exec: guest 工作目录 "{cwd}" 不是绝对路径')
+    for entry in envs:
+        if entry.find("=") <= 0:
+            raise UsageError("runsc exec: 环境变量应为名称=值")
+    if not pos or pos[0] == "":
+        raise UsageError(f"runsc exec: 缺容器 ID，收到 [{' '.join(pos)}]")
+    cid = pos[0]
+    argv = strip_single_dashdash(pos[1:])
+    if not argv:
+        raise UsageError(f'runsc exec: 容器 "{cid}" 缺命令')
+    return ParsedCommand(
+        start=runsc_pb2.Start(
+            exec=runsc_pb2.Exec(
+                container_id=cid,
+                request=bindings_pb2.ExecRequest(
+                    overrides=bindings_pb2.ExecOverrides(
+                        argv=argv,
+                        cwd=cwd,
+                        env=list(envs),
+                    )
+                ),
+            )
+        )
+    )
+
+
+@click.command(name="kill", cls=GoFlagCommand, help="向容器 init 或全部进程发送 Linux ABI 信号。")
+@click.option("--all", "all_procs", cls=GoBoolFlag, default=False, help="向容器内全部进程发送信号")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def kill_cmd(all_procs: bool, pos: tuple[str, ...]) -> ParsedCommand:
     if len(pos) == 0 or len(pos) > 2 or pos[0] == "":
         raise UsageError(f"runsc kill: 需要容器 ID 和可选信号，收到 [{' '.join(pos)}]")
     sig_num = _parse_linux_signal(pos[1]) if len(pos) == 2 else 15
     return ParsedCommand(
         start=runsc_pb2.Start(
-            kill=runsc_pb2.Kill(
-                container_id=pos[0],
-                all=flags.get_bool("all"),
-                signal=sig_num,
-            )
+            kill=runsc_pb2.Kill(container_id=pos[0], all=all_procs, signal=sig_num)
         )
     )
 
 
-def parse_ps(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet("runsc ps", "runsc [全局选项] ps [--format table|json] <容器 ID>")
-    flags.string("format", "table", "输出格式: table 或 json(PID 数组)")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+@click.command(name="ps", cls=GoFlagCommand, help="列出容器内 guest 进程。")
+@click.option("--format", "fmt_raw", default="table", show_default=True, help="输出格式: table 或 json")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def ps_cmd(fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("ps", pos)
-    raw = flags.get_string("format")
-    if raw == "table":
+    if fmt_raw == "table":
         fmt = runsc_pb2.Ps.TABLE
-    elif raw == "json":
+    elif fmt_raw == "json":
         fmt = runsc_pb2.Ps.JSON
     else:
-        raise UsageError(f'runsc ps: 不支持的格式 "{raw}"')
+        raise UsageError(f'runsc ps: 不支持的格式 "{fmt_raw}"')
     return ParsedCommand(start=runsc_pb2.Start(ps=runsc_pb2.Ps(container_id=cid, format=fmt)))
 
 
-def parse_usage(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet("runsc usage", "runsc [全局选项] usage [--full] <容器 ID>")
-    flags.bool("full", False, "按类别采集详细的内存用量")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+@click.command(name="usage", cls=GoFlagCommand, help="输出容器内存用量 JSON。")
+@click.option("--full", cls=GoBoolFlag, default=False, help="按类别采集详细的内存用量")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def usage_cmd(full: bool, pos: tuple[str, ...]) -> ParsedCommand:
     return ParsedCommand(
         start=runsc_pb2.Start(
             memory_usage=runsc_pb2.MemoryUsageRequest(
                 container_id=require_container_id("usage", pos),
-                full=flags.get_bool("full"),
+                full=full,
             )
         )
     )
 
 
-def parse_events(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet("runsc events", "runsc [全局选项] events [--stats] [--interval <秒>] <容器 ID>")
-    flags.bool("stats", False, "采集一次统计后退出")
-    flags.int("interval", 5, "持续输出时的采集间隔，单位秒")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+@click.command(name="events", cls=GoFlagCommand, help="采样并输出容器统计 JSON。")
+@click.option("--stats", cls=GoBoolFlag, default=False, help="采集一次统计后退出")
+@click.option("--interval", type=int, default=5, show_default=True, help="持续输出时的采集间隔（秒）")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def events_cmd(stats: bool, interval: int, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("events", pos)
-    interval = flags.get_int("interval")
     if interval <= 0 or interval > _INT32_MAX:
         raise UsageError(f"runsc events: 非法采集间隔 {interval} 秒")
     return ParsedCommand(
         start=runsc_pb2.Start(
-            events=runsc_pb2.Events(
-                container_id=cid,
-                stats=flags.get_bool("stats"),
-                interval_seconds=interval,
-            )
+            events=runsc_pb2.Events(container_id=cid, stats=stats, interval_seconds=interval)
         )
     )
 
 
-def parse_features(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet("runsc features", "runsc [全局选项] features\n输出 Android 运行时的 OCI 能力 JSON。")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+@click.command(name="features", cls=GoFlagCommand, help="输出 Android 运行时的 OCI 能力 JSON。")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def features_cmd(pos: tuple[str, ...]) -> ParsedCommand:
     if pos:
         raise UsageError(f"runsc features: 不接受位置参数，收到 [{' '.join(pos)}]")
     return ParsedCommand(start=runsc_pb2.Start(features=runsc_pb2.FeaturesRequest()))
 
 
-def parse_cpu_features(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet("runsc cpu-features", "runsc cpu-features [--bitmask] <容器 ID>")
-    flags.bool("bitmask", False, "输出逗号分隔的十六进制 uint32 位图")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+@click.command(name="cpu-features", cls=GoFlagCommand, help="查询目标容器 Sentry 看到的宿主 CPU 特征。")
+@click.option("--bitmask", cls=GoBoolFlag, default=False, help="输出逗号分隔的十六进制 uint32 位图")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def cpu_features_cmd(bitmask: bool, pos: tuple[str, ...]) -> ParsedCommand:
     return ParsedCommand(
         start=runsc_pb2.Start(
             cpu_features=runsc_pb2.CpuFeaturesRequest(
                 container_id=require_container_id("cpu-features", pos),
-                bitmask=flags.get_bool("bitmask"),
+                bitmask=bitmask,
             )
         )
     )
 
 
-def parse_update(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet("runsc update", "runsc [全局选项] update --pids-limit <上限> <容器 ID>")
-    flags.int("pids-limit", 0, "guest cgroup v2 子组的进程与线程总数上限（正整数）")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+@click.command(name="update", cls=GoFlagCommand, help="更新容器 guest cgroup 限制。")
+@click.option("--pids-limit", type=int, default=0, help="guest cgroup v2 子组的进程与线程总数上限（正整数）")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def update_cmd(pids_limit: int, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("update", pos)
-    limit = flags.get_int("pids-limit")
-    if limit <= 0:
-        raise UsageError(f"runsc update: --pids-limit 须为正整数，收到 {limit}")
+    if pids_limit <= 0:
+        raise UsageError(f"runsc update: --pids-limit 须为正整数，收到 {pids_limit}")
     return ParsedCommand(
         start=runsc_pb2.Start(
-            update_pids_limit=runsc_pb2.UpdatePidsLimit(container_id=cid, limit=limit)
+            update_pids_limit=runsc_pb2.UpdatePidsLimit(container_id=cid, limit=pids_limit)
         )
     )
 
 
-def parse_read(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet(
-        "runsc read",
-        "runsc [全局选项] read [--offset <偏移>] [--size <字节数>] <容器 ID> <guest 绝对路径>",
-    )
-    flags.int("offset", 0, "从文件的此字节偏移开始")
-    flags.int("size", 0, "最多读取的字节数，0 表示读到 EOF")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+@click.command(name="read", cls=GoFlagCommand, help="读取运行或暂停容器内文件字节流。")
+@click.option("--offset", type=int, default=0, show_default=True, help="从文件的此字节偏移开始")
+@click.option("--size", type=int, default=0, show_default=True, help="最多读取的字节数，0 表示读到 EOF")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def read_cmd(offset: int, size: int, pos: tuple[str, ...]) -> ParsedCommand:
     if len(pos) != 2 or pos[0] == "" or not posixpath.isabs(pos[1]):
         raise UsageError(f"runsc read: 需要容器 ID 和 guest 绝对路径，收到 [{' '.join(pos)}]")
-    offset = flags.get_int("offset")
-    size = flags.get_int("size")
     if offset < 0 or size < 0:
         raise UsageError(f"runsc read: 偏移和长度须为非负整数，收到 {offset}、{size}")
     return ParsedCommand(
@@ -366,87 +321,81 @@ def parse_read(args: Sequence[str]) -> ParsedCommand:
     )
 
 
-def parse_debug(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet(
-        "runsc debug",
-        "runsc [全局选项] debug [--stacks] [--ps] [--log-level warning|info|debug] <容器 ID>",
-    )
-    flags.bool("stacks", False, "输出 Sentry 的 Go goroutine 栈")
-    flags.bool("ps", False, "输出 guest 进程表")
-    log_level_box: list[int | None] = [None]
-
-    def _set_level(raw: str) -> None:
-        low = raw.lower()
+@click.command(name="debug", cls=GoFlagCommand, help="调整 Sentry 日志级别或导出 Go 栈/进程表。")
+@click.option("--stacks", cls=GoBoolFlag, default=False, help="输出 Sentry 的 Go goroutine 栈")
+@click.option("--ps", cls=GoBoolFlag, default=False, help="输出 guest 进程表")
+@click.option(
+    "--log-level",
+    default=None,
+    help="设置 Sentry 日志级别，warning (0)、info (1) 或 debug (2)",
+)
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def debug_cmd(
+    stacks: bool,
+    ps: bool,
+    log_level: str | None,
+    pos: tuple[str, ...],
+) -> ParsedCommand:
+    parsed_level: int | None = None
+    if log_level is not None:
+        low = log_level.lower()
         if low in ("warning", "0"):
-            log_level_box[0] = 0
+            parsed_level = 0
         elif low in ("info", "1"):
-            log_level_box[0] = 1
+            parsed_level = 1
         elif low in ("debug", "2"):
-            log_level_box[0] = 2
+            parsed_level = 2
         else:
-            raise ValueError(f'不支持的日志级别 "{raw}"')
-
-    flags.func("log-level", "设置 Sentry 日志级别，warning (0)、info (1) 或 debug (2)", _set_level)
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+            raise UsageError(f'runsc debug: 不支持的日志级别 "{log_level}"')
     cid = require_container_id("debug", pos)
-    stacks = flags.get_bool("stacks")
-    ps = flags.get_bool("ps")
-    log_level = log_level_box[0]
-    if not stacks and not ps and log_level is None:
+    if not stacks and not ps and parsed_level is None:
         raise UsageError("runsc debug: 请指定 --stacks、--ps 或 --log-level")
     debug_msg = runsc_pb2.Debug(container_id=cid, stacks=stacks, ps=ps)
-    if log_level is not None:
-        debug_msg.log_level = log_level
+    if parsed_level is not None:
+        debug_msg.log_level = parsed_level
     return ParsedCommand(start=runsc_pb2.Start(debug=debug_msg))
 
 
-def parse_cgroup_control(
-    name: Literal["read-control", "write-control"],
-    args: Sequence[str],
-) -> ParsedCommand:
+def _make_cgroup_cmd(name: Literal["read-control", "write-control"]) -> click.Command:
     expected = 5 if name == "write-control" else 4
-    suffix = " <值>" if name == "write-control" else ""
-    usage = f"runsc [全局选项] {name} <容器 ID> <控制器> <cgroup 路径> <文件名>{suffix}"
-    flags = FlagSet(f"runsc {name}", usage)
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    if len(pos) != expected or pos[0] == "":
-        raise UsageError(f"runsc {name}: 需要 {expected} 个位置参数和非空容器 ID")
-    ref = runsc_pb2.CgroupControlRef(
-        container_id=pos[0],
-        controller=pos[1],
-        path=pos[2],
-        name=pos[3],
-    )
-    if name == "read-control":
-        return ParsedCommand(start=runsc_pb2.Start(read_control=ref))
-    return ParsedCommand(
-        start=runsc_pb2.Start(
-            write_control=runsc_pb2.CgroupControlWrite(file=ref, value=pos[4])
+    help_text = "写入容器 guest cgroup 控制文件。" if name == "write-control" else "读取容器 guest cgroup 控制文件。"
+
+    @click.command(name=name, cls=GoFlagCommand, help=help_text)
+    @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+    def _cmd(pos: tuple[str, ...]) -> ParsedCommand:
+        if len(pos) != expected or pos[0] == "":
+            raise UsageError(f"runsc {name}: 需要 {expected} 个位置参数和非空容器 ID")
+        ref = runsc_pb2.CgroupControlRef(
+            container_id=pos[0],
+            controller=pos[1],
+            path=pos[2],
+            name=pos[3],
         )
-    )
+        if name == "read-control":
+            return ParsedCommand(start=runsc_pb2.Start(read_control=ref))
+        return ParsedCommand(
+            start=runsc_pb2.Start(
+                write_control=runsc_pb2.CgroupControlWrite(file=ref, value=pos[4])
+            )
+        )
+
+    return _cmd
 
 
-def parse_list(args: Sequence[str]) -> ParsedCommand:
-    flags = FlagSet("runsc list", "runsc [全局选项] list [--quiet] [--format text|json]")
-    flags.bool("quiet", False, "只输出容器 ID，每行一个")
-    flags.string("format", "text", "输出格式: text 或 json")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
+@click.command(name="list", cls=GoFlagCommand, help="列出 Android 设备上的容器。")
+@click.option("--quiet", cls=GoBoolFlag, default=False, help="只输出容器 ID，每行一个")
+@click.option("--format", "fmt_raw", default="text", show_default=True, help="输出格式: text 或 json")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def list_cmd(quiet: bool, fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
     if pos:
         raise UsageError(f"runsc list: 不接受位置参数，收到 [{' '.join(pos)}]")
-    raw = flags.get_string("format")
-    if raw == "text":
+    if fmt_raw == "text":
         fmt = runsc_pb2.ListContainers.TEXT
-    elif raw == "json":
+    elif fmt_raw == "json":
         fmt = runsc_pb2.ListContainers.JSON
     else:
-        raise UsageError(f'runsc list: 不支持的格式 "{raw}"')
-    if flags.get_bool("quiet"):
+        raise UsageError(f'runsc list: 不支持的格式 "{fmt_raw}"')
+    if quiet:
         fmt = runsc_pb2.ListContainers.IDS
     return ParsedCommand(
         start=runsc_pb2.Start(list_containers=runsc_pb2.ListContainers(format=fmt))
@@ -458,25 +407,61 @@ ControlCommand = Literal[
 ]
 
 
-def parse_control(name: ControlCommand, args: Sequence[str]) -> ParsedCommand:
-    usage = f"runsc [全局选项] {name} <容器 ID>"
-    if name == "start":
-        usage += "\n启动已创建的容器并立即返回；stdin EOF，输出由 Android 丢弃，容器由 delete 删除。"
-    flags = FlagSet(f"runsc {name}", usage)
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    ref = runsc_pb2.ContainerRef(container_id=require_container_id(name, pos))
-    if name == "start":
-        return ParsedCommand(start=runsc_pb2.Start(start_container=ref))
-    if name == "state":
-        return ParsedCommand(start=runsc_pb2.Start(state=ref))
-    if name == "delete":
-        return ParsedCommand(start=runsc_pb2.Start(delete=ref))
-    if name == "pause":
-        return ParsedCommand(start=runsc_pb2.Start(pause=ref))
-    if name == "resume":
-        return ParsedCommand(start=runsc_pb2.Start(resume=ref))
-    if name == "wait":
-        return ParsedCommand(start=runsc_pb2.Start(wait=ref))
-    return ParsedCommand(start=runsc_pb2.Start(metric_metadata=ref))
+def _make_control_cmd(name: ControlCommand) -> click.Command:
+    help_map: dict[ControlCommand, str] = {
+        "start": "启动已创建的容器并立即返回；stdin EOF，输出由 Android 丢弃。",
+        "state": "查询单个容器的 JSON 状态。",
+        "delete": "删除已停止的容器。",
+        "pause": "暂停运行中的容器。",
+        "resume": "恢复已暂停的容器。",
+        "wait": "等待容器 init 退出并输出退出码 JSON。",
+        "metric-metadata": "查询容器 Prometheus 指标元数据。",
+    }
+
+    @click.command(name=name, cls=GoFlagCommand, help=help_map[name])
+    @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+    def _cmd(pos: tuple[str, ...]) -> ParsedCommand:
+        ref = runsc_pb2.ContainerRef(container_id=require_container_id(name, pos))
+        if name == "start":
+            return ParsedCommand(start=runsc_pb2.Start(start_container=ref))
+        if name == "state":
+            return ParsedCommand(start=runsc_pb2.Start(state=ref))
+        if name == "delete":
+            return ParsedCommand(start=runsc_pb2.Start(delete=ref))
+        if name == "pause":
+            return ParsedCommand(start=runsc_pb2.Start(pause=ref))
+        if name == "resume":
+            return ParsedCommand(start=runsc_pb2.Start(resume=ref))
+        if name == "wait":
+            return ParsedCommand(start=runsc_pb2.Start(wait=ref))
+        return ParsedCommand(start=runsc_pb2.Start(metric_metadata=ref))
+
+    return _cmd
+
+
+LIFECYCLE_COMMANDS: tuple[click.Command, ...] = (
+    run_cmd,
+    create_cmd,
+    checkpoint_cmd,
+    restore_cmd,
+    exec_cmd,
+    kill_cmd,
+    ps_cmd,
+    usage_cmd,
+    events_cmd,
+    features_cmd,
+    cpu_features_cmd,
+    update_cmd,
+    read_cmd,
+    debug_cmd,
+    _make_cgroup_cmd("read-control"),
+    _make_cgroup_cmd("write-control"),
+    list_cmd,
+    _make_control_cmd("start"),
+    _make_control_cmd("state"),
+    _make_control_cmd("delete"),
+    _make_control_cmd("pause"),
+    _make_control_cmd("resume"),
+    _make_control_cmd("wait"),
+    _make_control_cmd("metric-metadata"),
+)

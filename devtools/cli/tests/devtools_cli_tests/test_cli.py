@@ -1,4 +1,4 @@
-"""CLI argument parsing, FlagSet, runsc subcommands, and Go duration unit tests."""
+"""Click 3-level CLI, Go flag single/double-dash, guest passthrough, and runsc subcommand tests."""
 
 from __future__ import annotations
 
@@ -7,58 +7,128 @@ import os
 import tempfile
 import unittest
 
-from devtools_cli.cli import parse_root_args
+from devtools_cli.cli import parse_devtools_args
+from devtools_cli.commands.docker import DockerCommandSpec
 from devtools_cli.commands.runsc import parse_runsc_args
 from devtools_cli.commands.runsc_inspect import parse_go_duration_nanos
-from devtools_cli.flags import FlagSet, HelpSignal
+from devtools_cli.commands.runsc_types import ParsedCommand
 from devtools_cli.io_util import UsageError
 from devtools_cli.spec import NETWORK_ANNOTATION
 
 
 class CliTest(unittest.TestCase):
-    def test_parse_root_args(self) -> None:
-        with_flag = parse_root_args(
-            ["--device", "abc123", "docker", "--context", "dev"], default_device="envdev"
+    def test_three_level_click_dispatch_and_device_env(self) -> None:
+        prev_env = os.environ.get("ANDROID_SERIAL")
+        try:
+            os.environ["ANDROID_SERIAL"] = "envdev"
+
+            serial, parsed = parse_devtools_args(
+                ["--device", "abc123", "docker", "--context", "dev", "--socket", "/tmp/d.sock"]
+            )
+            self.assertEqual(serial, "abc123")
+            assert isinstance(parsed, DockerCommandSpec)
+            self.assertEqual(parsed.context_name, "dev")
+            self.assertEqual(parsed.socket_address, "/tmp/d.sock")
+
+            # Single-dash long flags work at every level (`-device`, `-quiet`, `-format=json`).
+            serial_single, parsed_single = parse_devtools_args(
+                ["-device", "s9", "runsc", "list", "-quiet"]
+            )
+            self.assertEqual(serial_single, "s9")
+            assert isinstance(parsed_single, ParsedCommand)
+            assert parsed_single.start is not None
+            self.assertEqual(parsed_single.start.WhichOneof("command"), "list_containers")
+
+            # Falls back to ANDROID_SERIAL when --device omitted.
+            serial_env, parsed_env = parse_devtools_args(["runsc", "list", "-format=json"])
+            self.assertEqual(serial_env, "envdev")
+            assert isinstance(parsed_env, ParsedCommand)
+            assert parsed_env.start is not None
+            self.assertEqual(parsed_env.start.list_containers.format, 2)
+
+            # Empty --device on command line is rejected.
+            with self.assertRaises(UsageError):
+                parse_devtools_args(["--device", "", "runsc", "list"])
+            with self.assertRaises(UsageError):
+                parse_devtools_args([])
+            with self.assertRaises(UsageError):
+                parse_devtools_args(["unknown"])
+        finally:
+            if prev_env is None:
+                os.environ.pop("ANDROID_SERIAL", None)
+            else:
+                os.environ["ANDROID_SERIAL"] = prev_env
+
+    def test_stop_at_first_positional_preserves_guest_flags(self) -> None:
+        # Guest `--device`, `--help`, `-c`, `--network`, and empty args must never be swallowed.
+        serial, parsed = parse_devtools_args(
+            [
+                "--device",
+                "hostdev",
+                "runsc",
+                "-network=none",
+                "do",
+                "-root",
+                "/data/rootfs",
+                "/bin/sh",
+                "-c",
+                "echo --device guest --help",
+                "",
+            ]
         )
-        self.assertEqual(with_flag.device, "abc123")
-        self.assertEqual(with_flag.command, "docker")
-        self.assertEqual(with_flag.args, ["--context", "dev"])
-
-        with_env = parse_root_args(["runsc", "list", "--quiet"], default_device="envdev")
-        self.assertEqual(with_env.device, "envdev")
-        self.assertEqual(with_env.command, "runsc")
-        self.assertEqual(with_env.args, ["list", "--quiet"])
-
-        with self.assertRaises(UsageError):
-            parse_root_args(["--device", "", "runsc", "list"], default_device="")
-        with self.assertRaises(UsageError):
-            parse_root_args([], default_device="")
-        with self.assertRaises(UsageError):
-            parse_root_args(["unknown"], default_device="")
-
-    def test_flag_set_go_semantics(self) -> None:
-        flags = FlagSet("runsc exec", "usage")
-        flags.string("cwd", "", "")
-        flags.variadic("env", "")
-        flags.int("n", 3, "")
-        flags.bool("flag", False, "")
-
-        pos = flags.parse(
-            ["-env", "A=1", "--env=B=2", "--n", "7", "--flag=false", "cid", "-env", "C=3"]
+        self.assertEqual(serial, "hostdev")
+        assert isinstance(parsed, ParsedCommand) and parsed.start is not None
+        spec = json.loads(parsed.start.run.container.spec_json)
+        self.assertEqual(
+            spec["process"]["args"],
+            ["/bin/sh", "-c", "echo --device guest --help", ""],
         )
-        self.assertEqual(pos, ["cid", "-env", "C=3"])
-        self.assertEqual(flags.get_all("env"), ["A=1", "B=2"])
-        self.assertEqual(flags.get_int("n"), 7)
-        self.assertFalse(flags.get_bool("flag"))
+        self.assertEqual(spec["annotations"][NETWORK_ANNOTATION], "none")
 
-        with self.assertRaises(UsageError):
-            flags.parse(["--n", "abc"])
-        with self.assertRaises(UsageError):
-            flags.parse(["--nope"])
-        with self.assertRaises(UsageError):
-            flags.parse(["--cwd"])
-        with self.assertRaises(HelpSignal):
-            flags.parse(["--help"])
+        # Double-dash delimiter preserves leading-dash program names.
+        parsed_dd = parse_runsc_args(["do", "--root", "/data/rootfs", "--", "--weird", "-x"], "")
+        assert parsed_dd.start is not None
+        spec_dd = json.loads(parsed_dd.start.run.container.spec_json)
+        self.assertEqual(spec_dd["process"]["args"], ["--weird", "-x"])
+
+    def test_single_dash_go_flags_and_unsupported_upstream_flags(self) -> None:
+        # Single-dash long flags must NOT be split into short flags (`-detach` != `-d -e -t ...`).
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"ociVersion": "1.0.2"}, f)
+
+            parsed = parse_runsc_args(
+                ["-network=none", "run", "-bundle", tmp, "-detach=true", "c1"], ""
+            )
+            assert parsed.start is not None
+            self.assertTrue(parsed.start.run.detach)
+            self.assertEqual(parsed.start.run.container.container_id, "c1")
+
+            parsed_false = parse_runsc_args(["run", "-bundle", tmp, "-detach=false", "c1"], "")
+            assert parsed_false.start is not None
+            self.assertFalse(parsed_false.start.run.detach)
+
+        # Unsupported upstream runsc global flags must be rejected with UsageError (exit 2).
+        for bad_args in (
+            ["--platform=systrap", "list"],
+            ["-platform", "systrap", "list"],
+            ["--root", "/tmp/root", "list"],
+            ["--debug", "list"],
+            ["--network=host", "list"],
+            ["-network=host", "list"],
+            ["--nope", "list"],
+        ):
+            with self.assertRaises(UsageError):
+                parse_runsc_args(bad_args, "")
+
+        # --version and --help exit cleanly via local callback.
+        ver = parse_runsc_args(["-version"], "")
+        self.assertIsNotNone(ver.local)
+        self.assertIsNone(ver.start)
+
+        hlp = parse_runsc_args(["help", "run"], "")
+        self.assertIsNotNone(hlp.local)
+        self.assertIsNone(hlp.start)
 
     def test_run_create_restore_bundle_network(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -86,13 +156,23 @@ class CliTest(unittest.TestCase):
             self.assertIsNone(restore.retained_id)
 
             with self.assertRaises(UsageError):
-                parse_runsc_args(["--network", "host", "list"], "")
-            with self.assertRaises(UsageError):
                 parse_runsc_args(["run", "--bundle", tmp, "bad/id"], "")
 
     def test_exec_and_kill_linux_signal(self) -> None:
         exec_cmd = parse_runsc_args(
-            ["exec", "--cwd", "/work", "--env", "K=1", "--env", "M=2", "c1", "--", "sh", "-c", "id"],
+            [
+                "exec",
+                "-cwd",
+                "/work",
+                "-env",
+                "K=1",
+                "--env=M=2",
+                "c1",
+                "--",
+                "sh",
+                "-c",
+                "id --env C=3",
+            ],
             "",
         )
         assert exec_cmd.start is not None
@@ -101,7 +181,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(req.WhichOneof("process"), "overrides")
         self.assertEqual(req.overrides.cwd, "/work")
         self.assertEqual(list(req.overrides.env), ["K=1", "M=2"])
-        self.assertEqual(list(req.overrides.argv), ["sh", "-c", "id"])
+        self.assertEqual(list(req.overrides.argv), ["sh", "-c", "id --env C=3"])
 
         kill_cmd = parse_runsc_args(["kill", "--all", "c1", "USR1"], "")
         assert kill_cmd.start is not None

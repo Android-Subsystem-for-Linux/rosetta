@@ -48,9 +48,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 
-/** One authenticated CLI stream and its command/stdio children inside [DevToolsRole]. */
+/** One authenticated CLI stream and its command/stdio children. */
 internal class RunscSession(
-    private val supervisor: ISupervisor,
+    private val connector: SupervisorConnector,
     private val port: Int,
     private val token: String,
 ) {
@@ -60,8 +60,10 @@ internal class RunscSession(
     private val inputStopped = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private lateinit var owner: Job
+    private lateinit var endpoint: CompletableDeferred<ISupervisor>
     private lateinit var startReceived: CompletableDeferred<Unit>
     private val controlMutex = Mutex()
+    private var pendingStart: CompletableDeferred<RunscEdgeProto.SupervisorStartResult>? = null
 
     @Volatile
     var commandStarted = false
@@ -72,17 +74,28 @@ internal class RunscSession(
 
     suspend fun run(startupTimeout: Duration) = coroutineScope {
         owner = coroutineContext.job
+        endpoint = CompletableDeferred(owner)
         startReceived = CompletableDeferred(owner)
         val channel = OkHttpChannelBuilder.forAddress("127.0.0.1", port)
             .usePlaintext().intercept(disconnectInterceptor()).build()
         try {
             val headers = Metadata().apply { put(TOKEN_METADATA, token) }
             val stub = RunscEdgeGrpcKt.RunscEdgeCoroutineStub(channel)
-            val startup = launch { handshake(startupTimeout) }
+            val startup = launch { connect(startupTimeout) }
             var command: Job? = null
             stub.attach(output.consumeAsFlow(), headers).collect { frame ->
                 when (frame.kindCase) {
+                    RunscEdgeProto.DownFrame.KindCase.SUPERVISOR_START_RESULT -> {
+                        check(!commandStarted) { "runsc 业务阶段收到启动结果" }
+                        val pending = controlMutex.withLock { pendingStart }
+                        check(pending != null && pending.complete(frame.supervisorStartResult)) {
+                            "runsc 收到无对应请求或重复的启动结果"
+                        }
+                    }
+
                     RunscEdgeProto.DownFrame.KindCase.START -> {
+                        check(endpoint.isCompleted) { "runsc Start 早于 SupervisorConnected" }
+                        val supervisor = endpoint.await()
                         controlMutex.withLock {
                             check(!commandStarted && !exitQueued.get()) { "runsc Start 阶段非法" }
                             commandStarted = true
@@ -113,9 +126,11 @@ internal class RunscSession(
 
     // Startup failures use the same Error/Exit path as command failures.
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun handshake(timeout: Duration) {
+    private suspend fun connect(timeout: Duration) {
         try {
             withTimeout(timeout) {
+                val supervisor = connector.connect { requestSupervisorStart() }
+                endpoint.complete(supervisor)
                 output.send(
                     RunscEdgeProto.UpFrame.newBuilder()
                         .setSupervisorConnected(
@@ -131,6 +146,28 @@ internal class RunscSession(
             throw error
         } catch (error: Exception) {
             fail("runsc 启动失败: ${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
+    private suspend fun requestSupervisorStart() {
+        val result = CompletableDeferred<RunscEdgeProto.SupervisorStartResult>(owner)
+        controlMutex.withLock {
+            check(pendingStart == null) { "runsc 已有未完成启动请求" }
+            pendingStart = result
+        }
+        try {
+            output.send(
+                RunscEdgeProto.UpFrame.newBuilder()
+                    .setStartSupervisor(
+                        RunscEdgeProto.StartSupervisor.getDefaultInstance(),
+                    ).build(),
+            )
+            val reply = result.await()
+            require(reply.success == reply.error.isEmpty()) { "runsc 启动结果矛盾" }
+            check(reply.success) { reply.error }
+        } finally {
+            controlMutex.withLock { if (pendingStart === result) pendingStart = null }
+            result.cancel()
         }
     }
 
@@ -268,7 +305,9 @@ internal class RunscSession(
         stopInput()
         stdio?.close()
         output.cancel()
+        endpoint.cancel()
         startReceived.cancel()
+        pendingStart?.cancel()
     }
 
     // Channel callbacks remain observable when stdin backpressure blocks response collection.

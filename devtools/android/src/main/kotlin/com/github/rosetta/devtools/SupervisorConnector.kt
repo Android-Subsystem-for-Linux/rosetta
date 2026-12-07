@@ -14,73 +14,53 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Shared, self-healing binding from [DevToolsProvider] to [SupervisorService]'s [ISupervisor]. */
-internal class SupervisorConnector(
+class SupervisorConnector(
     private val context: Context,
     private val scope: CoroutineScope,
     private val probeTimeout: Duration = PROBE_TIMEOUT,
-    private val startTimeout: Duration = START_TIMEOUT,
+    private val rebindTimeout: Duration = REBIND_TIMEOUT,
 ) {
     // Accessed only on Dispatchers.Main.immediate, including all ServiceConnection callbacks.
     private var binding: Binding? = null
-    private var awaitingStart = false
 
-    /**
-     * Returns a live [ISupervisor], or null when [SupervisorService] is not yet bound within the
-     * bounded wait window (signaling the host CLI to start the FGS and retry).
-     */
-    suspend fun connect(): ISupervisor? {
+    suspend fun connect(requestStart: suspend () -> Unit): ISupervisor {
         while (true) {
             val state = withContext(Dispatchers.Main.immediate) { acquireState() }
             if (state.endpoint != null) return state.endpoint
-            val waiting = state.waiting ?: return null
-            val connected = try {
-                withTimeoutOrNull(state.timeout) { waiting.await() }
-            } catch (_: RetryBinding) {
-                withContext(Dispatchers.Main.immediate) { awaitingStart = true }
-                return null
+            val waiting = state.waiting
+            if (waiting == null) {
+                delay(RETRY_DELAY)
+                continue
             }
-            if (connected == null) {
-                val replaceStale = withContext(Dispatchers.Main.immediate) {
-                    if (binding === state.binding && state.binding.disconnected) {
-                        state.binding.close(RetryBinding("Supervisor 断连后未重交付，重建绑定"))
-                        true
-                    } else {
-                        if (binding === state.binding && awaitingStart) {
-                            state.binding.close(RetryBinding("Supervisor 等待启动超时，重建绑定"))
+            try {
+                // Fast probe: if SupervisorService is already running in :supervisor,
+                // onServiceConnected arrives in milliseconds and skips an unnecessary adb start.
+                val warm = withTimeoutOrNull(probeTimeout) { waiting.await() }
+                if (warm != null) {
+                    if (accept(state.binding, warm)) return warm
+                    continue
+                }
+                requestStart()
+                val connected = withTimeoutOrNull(rebindTimeout) { waiting.await() }
+                if (connected == null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (binding === state.binding) {
+                            state.binding.close(RetryBinding("Supervisor 启动后未交付连接，重建绑定"))
                         }
-                        awaitingStart = true
-                        false
                     }
+                    continue
                 }
-                if (replaceStale) continue
-                return null
-            }
-            val accepted = withContext(Dispatchers.Main.immediate) {
-                val live = state.binding.endpoint()
-                state.binding.failure?.let {
-                    if (it is RetryBinding) {
-                        awaitingStart = true
-                        return@withContext false
-                    }
-                    throw it
-                }
-                if (binding === state.binding && live === connected) {
-                    awaitingStart = false
-                    true
-                } else {
-                    null
-                }
-            }
-            when (accepted) {
-                true -> return connected
-                false -> return null
-                null -> continue
+                if (accept(state.binding, connected)) return connected
+            } catch (_: RetryBinding) {
+                // A false/dead binding is no longer registered. Retry within the session deadline.
+                delay(RETRY_DELAY)
             }
         }
     }
@@ -97,33 +77,34 @@ internal class SupervisorConnector(
             it.open()
         }
         current.failure?.let { error ->
-            if (error is RetryBinding) {
-                awaitingStart = true
-                return State(current, null, null, probeTimeout)
-            }
+            if (error is RetryBinding) return State(current, null, null)
             throw error
         }
         val endpoint = current.endpoint()
         current.failure?.let { error ->
-            if (error is RetryBinding) {
-                awaitingStart = true
-                return State(current, null, null, probeTimeout)
-            }
+            if (error is RetryBinding) return State(current, null, null)
             throw error
         }
-        if (endpoint != null) {
-            awaitingStart = false
-            return State(current, endpoint, null, probeTimeout)
+        return if (endpoint != null) {
+            State(current, endpoint, null)
+        } else {
+            State(current, null, current.connected)
         }
-        val timeout = if (awaitingStart) startTimeout else probeTimeout
-        return State(current, null, current.connected, timeout)
     }
+
+    private suspend fun accept(target: Binding, candidate: ISupervisor): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            target.failure?.let { error ->
+                if (error is RetryBinding) return@withContext false
+                throw error
+            }
+            binding === target && target.endpoint() === candidate
+        }
 
     private class State(
         val binding: Binding,
         val endpoint: ISupervisor?,
         val waiting: CompletableDeferred<ISupervisor>?,
-        val timeout: Duration,
     )
 
     private inner class Binding : ServiceConnection {
@@ -131,8 +112,6 @@ internal class SupervisorConnector(
             private set
         private var value: ISupervisor? = null
         private var registered = false
-        var disconnected = false
-            private set
         var failure: Exception? = null
             private set
 
@@ -161,14 +140,12 @@ internal class SupervisorConnector(
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             if (binding !== this) return
-            disconnected = false
             value = ISupervisor.Stub.asInterface(binder)
             connected.complete(requireNotNull(value))
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
             if (binding !== this) return
-            disconnected = true
             value = null
             if (connected.isCompleted) connected = CompletableDeferred(scope.coroutineContext.job)
         }
@@ -200,7 +177,8 @@ internal class SupervisorConnector(
     private class RetryBinding(message: String) : Exception(message)
 
     private companion object {
-        val PROBE_TIMEOUT = 250.milliseconds
-        val START_TIMEOUT = 5.seconds
+        val PROBE_TIMEOUT = 100.milliseconds
+        val REBIND_TIMEOUT = 5.seconds
+        val RETRY_DELAY = 250.milliseconds
     }
 }

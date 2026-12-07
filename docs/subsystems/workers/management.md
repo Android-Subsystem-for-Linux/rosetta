@@ -22,7 +22,7 @@ flowchart TB
 | WorkerTree | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Worker 创建绑定到其 ID 的 `IWorkerHost`；子进程随父进程停止；命名顶层 Worker 的死亡记录；常驻角色的启动与退避重启；组件压力 |
 | WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接，报告死亡 |
 | SupervisorDatabase / WorkerStore | 出生记录、父子关系、名字与退出码的原子预留和条件状态更新 |
-| DevToolsProvider / DevToolsRole | `devtools/android` 的 [CLI 接入层](../devtools/overview.md)：`DevToolsProvider` 独立运行在极薄 `:devtools` 进程，通过 `SupervisorConnector` 维护共享 `flags=0` 绑定并同步派发至按需顶层 Worker `DevToolsRole`（`devtools:worker`，运行在 `:workerN` 受 `SupervisorService` `BIND_IMPORTANT` 保活）；两者只用公开 `ISupervisor`、`IDevTools` 与 `ISentry` |
+| DevToolsProvider | `devtools/android` 的 [CLI 接入层](../devtools/overview.md)：运行在 `:supervisor` 进程复用唯一 FGS 生命周期免受 Cached App Freezer 冻结，通过 `SupervisorConnector` 维护共享 `flags=0` 绑定并承载认证 gRPC 会话；仅经公开 `ISupervisor` 与 `ISentry` 操作容器 |
 
 WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。`:supervisor` 不加载 Go 或执行端。
 
@@ -60,7 +60,7 @@ CLI 启动和系统重建均使用同一资源配置；通知点击通过宿主�
 | 名字 | 顶层 Worker 与子 Worker（如 `display:<containerId>`）均可命名，名字全局唯一；同名记录存在时 `spawn` 报错 |
 | 死亡记录 | 命名的非常驻顶层 Worker 意外死亡后，记录保留为 DEAD 和退出码（未报告时记 137），直到 `stopWorker`，类似未被 wait 的进程。请求停止和未命名的 Worker 死亡后记录直接删除 |
 | 常驻角色 | Factory 声明 `persistentArguments` 的角色由 Supervisor 保持一个以 RoleKey 命名的顶层实例。意外死亡后从 1 s 起翻倍退避重启，上限 60 s；存活满 60 s 后退避归位。当前有 `engine` 与可选的 `audio` |
-| 组件压力 | 组件用尽时对所有 READY Worker 调用 `IWorker.trim()`，等待组件释放（20 s 内），再重试一次。Sentry 借此退役[空闲 executor](executor-pool.md)，`DevToolsRole` 在无活跃会话时自退役 |
+| 组件压力 | 组件用尽时对所有 READY Worker 调用 `IWorker.trim()`，等待组件释放（20 s 内），再重试一次。Sentry 借此退役[空闲 executor](executor-pool.md) |
 
 ### 调度组
 
@@ -108,16 +108,17 @@ flowchart TB
     Children --> Bindings["ServiceBinding 子 Job"]
 ```
 
-`:devtools` 进程：
+`DevToolsProvider`（同在 `:supervisor` 进程，独立协程作用域）：
 
 ```mermaid
 flowchart TB
-    Edge["DevToolsProvider 进程生命周期 Scope"] --> Connection["SupervisorConnector 共享绑定与 IDevTools 派发"]
+    Edge["DevToolsProvider 进程生命周期 Scope"] --> Connection["SupervisorConnector 共享绑定"]
+    Edge --> Sessions["每 CLI 会话子 Job（SupervisorJob）"]
 ```
 
 WorkerTree、子绑定组与单条 ServiceBinding 需要独立关闭自己的工作，因此持有显式挂到父 Job 的子 Job；不建立游离根。不同 Android 进程通过原 Binder 管理生命周期，各自的协程树不能跨进程共享 Job。
 
-`DevToolsProvider` 独立运行在极薄 `:devtools` 进程，返回 `AttachResult` 后不遗留后台协程，允许 Android 冻结或回收；所有活跃 CLI 会话作为 `DevToolsRole` 的子作用域运行在 `:workerN` 进程，由 `SupervisorService` 的 `BIND_IMPORTANT` 绑定保活，与 `:supervisor` 及 App 主进程均完全隔离，不访问 Supervisor 内部 Scope 也不唤起主进程；进程死亡时不保证 finally 执行。绑定、取消与资源边界见[DevTools 协议与作用域](../devtools/protocol.md#作用域fd-所有权与故障语义)。
+`DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，但在代码与作用域上与 `SupervisorService` 严格隔离，仅经公开 `ISupervisor` AIDL 访问，不接触 Supervisor 内部 Scope 也不唤起主进程；进程死亡时不保证 finally 执行。绑定、取消与资源边界见[DevTools 协议与作用域](../devtools/protocol.md#作用域fd-所有权与故障语义)。
 
 ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UNDISPATCHED 进入有界清理段，再用 withContext(NonCancellable + Dispatchers.IO) 执行解绑、关闭和终结。
 
@@ -153,7 +154,6 @@ WorkerId 表示一次 Android 进程出生，guest PID/task 属于 gVisor。固�
 |---|---|---|
 | `engine` | 无（常驻、名为 `engine`） | `retainSelf=true`；dockerd 与 embedded containerd；经 `IWorkerHost.spawn` 为每个 task 创建 Sentry |
 | `audio` | 无（可选常驻、名为 `audio`） | `retainSelf=true`；全局嵌入式 PulseAudio 17.0 + Oboe AAudio Fast Track 输出与单协程 AudioFocus 管理，见[音频子系统](../media/audio.md) |
-| `devtools` | 无（按需、名为 `devtools:worker`） | `retainSelf=false`；承载活跃 `devtools runsc` gRPC 会话与 stdio 管道；经公开 `ISupervisor`/`ISentry` 操作容器，空闲响应 `trim` 自退役 |
 | `sentry` | `engine`，或无（runsc 容器，名为容器 ID） | `retainSelf=true`；容器 Kernel；经 `IWorkerHost.spawn` 创建 `executor` 与按需子 Worker `display:<containerId>`；同进程以 decorfs 执行文件操作 |
 | `display` | `sentry`（具名子 Worker `display:<containerId>`） | `retainSelf=true`；单容器原生 Wayland Server、Kumquat GPU、`VideoServer` 硬件解码与 `AChoreographer` VSYNC 呈现，见[显示与图形架构](../media/architecture.md) |
 | `executor` | `sentry` | `retainSelf=false`；一次执行资源、原 systrap、控制 D-Bus 与 DBT 执行线程（含轻量 seccomp 过滤） |

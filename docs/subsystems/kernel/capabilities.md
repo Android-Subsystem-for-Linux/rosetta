@@ -111,7 +111,7 @@ flowchart TB
 
 PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin 管道。双方的 dup/close、控制终端、窗口尺寸变化和前台进程组信号使用原上游机制。
 
-`start/exec` 的 stdio 在每次远程 Binder 调用时复制。调用层（App / `EngineRole` / `DevToolsRole`）在返回、失败或取消时关闭本层持有的 PFD；Sentry 将收到的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。
+`start/exec` 的 stdio 在每次远程 Binder 调用时复制。调用层（App / `EngineRole` / `DevToolsProvider`）在返回、失败或取消时关闭本层持有的 PFD；Sentry 将收到的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。
 
 保留原生 ioctl 的真实错误；不增加 SIGSYS 模拟，不修改 SELinux/seccomp，不以 EACCES/EPERM 自动触发 TTY 降级。对受宿主策略拒绝的 ioctl 保留原版子测试失败及宿主证据，不伪造成功。
 

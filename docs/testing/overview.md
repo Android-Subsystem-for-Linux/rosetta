@@ -61,7 +61,7 @@ bazel run //tools/device -- runsc -serial "$DEVICE_SERIAL" -rootfs "$ANDROID_ROO
 
 可用 `-run` 选取定点用例，例如 `-run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
-`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tools/device -- instrument -serial "$DEVICE_SERIAL" com.github.rosetta.app.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/cli:devtools` 构建，黑盒集成测试位于 `tests/devtools/`，宿主环回/解析测试由 `//devtools/cli:devtools-tests` 提供（含在 `bazel test //devtools/cli/...`），设备端黑盒回归由 `bazel run --config=local //tools/device -- runsc ...` 调度，入口以 `devtools --device` 前缀调用 `runsc`。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `DevToolsRole`（`retainSelf=false`）随同终止、`run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
+`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tools/device -- instrument -serial "$DEVICE_SERIAL" com.github.rosetta.app.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/cli:devtools` 构建，黑盒集成测试位于 `tests/devtools/`，宿主环回/解析测试由 `//devtools/cli:devtools-tests` 提供（含在 `bazel test //devtools/cli/...`），设备端黑盒回归由 `bazel run --config=local //tools/device -- runsc ...` 调度，入口以 `devtools --device` 前缀调用 `runsc`。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时同进程的 `DevToolsProvider` 会话立即中断、`run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
 
 `TestAndroidPS` 用普通 shell/fork 产生父子进程，将 `ps` 返回的 PID 与 guest 自报的 `$$`、`$!` 对照，核对表格中的 UID、父 PID、进程组和无 TTY 状态，并验证暂停/恢复时仍可查询以及容器删除后的错误。
 

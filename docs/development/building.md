@@ -103,7 +103,7 @@ flowchart TB
         Abi["contracts/shim-abi"]
     end
     subgraph Runtime["核心与子系统运行时（runtime/ + guest/ + devtools/）"]
-        Proto --> GoPB["Go PB / gRPC"] & JvmPB["JVM / gRPC Kotlin"] & PyPB["Python PB + .pyi"] & Prost["Rust prost"]
+        Proto --> GoPB["Go PB / gRPC"] & JvmPB["JVM / gRPC Kotlin"] & PyPB["Python PB / grpclib"] & Prost["Rust prost"]
         Abi --> XtaBind["tools/xta64-bindings"]
         GoPB & XtaBind --> Sentry["runtime/core/sentry<br/>rules_go + stateify + gobind-bazel<br/>libgojni.so"]
         Sentry -->|"GoArchive .x"| HostedAbi["tools/hosted-abi"]
@@ -134,7 +134,7 @@ flowchart TB
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libshim.so` 与 UniFFI 绑定）与核心角色 Kotlin/AIDL 适配层 |
 | 宿主音频与显示 | `runtime/{audio,display}/{native,android}/` | 嵌入式 PulseAudio 17.0 / `libsndfile` / `speexdsp` / Oboe（5 个 `.so`）与宿主 Wayland Server / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（16 KB `libgfxstream_backend.so`），及对应可选角色 Kotlin 适配层 |
 | 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形与视频硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-desktop-session` 与 Box64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 Arcane `linux/arm64` OCI 镜像 |
-| 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + `uv` Fat APE CLI 与极薄 `:devtools` 进程 `DevToolsProvider` + `:workerN` `DevToolsRole` 接入层 |
+| 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + `uv` Fat APE CLI 与 `:supervisor` 进程 `DevToolsProvider` 接入层 |
 | 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与宿主/设备测试套件 |
 
 ## 发布构建与 16 KB 对齐
@@ -157,7 +157,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 - Go 协议绑定、`abi_generated.go`、`*_state_autogen.go` 与 `gobind-bazel` 胶水均在 Bazel 输出树内生成并直接参与 `rules_go` 编译（仅 `runtime/core/sentry/pkg/sentry/platform/systrap` 保留上游 go 分支自带的 `*_autogen.go` 与 `sighandler.built-in.arm64.bin`）。
 - Kotlin/Java 的 Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Worker Service + Manifest）、Hilt 2.61 聚合与组件、UniFFI Kotlin 绑定与启动页位图均在 Bazel 输出树生成。
 - Rust 的 `prost` 绑定、`hosted_arm64.rs`（`//tools/hosted-abi`）与 Box64 `bindgen`/`cbindgen` 绑定均在 Bazel 输出树生成。
-- `devtools/cli` 的 Python Protobuf（`*_pb2.py` 与 `*_pb2.pyi`）、版本模块、预编译 `.pyc` 与重打包 Fat APE 均在 Bazel 输出树生成。
+- `devtools/cli` 的 Python Protobuf/grpclib 桩（`*_pb2.py`、`*_pb2.pyi`、`*_grpc.py`）、版本模块、预编译 `.pyc` 与重打包 Fat APE 均在 Bazel 输出树生成。
 - 连续两次运行 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk` 后，第二次不重做未变更动作，工作树与全部子模块保持 100% 干净。
 
 ## 参与贡献与许可

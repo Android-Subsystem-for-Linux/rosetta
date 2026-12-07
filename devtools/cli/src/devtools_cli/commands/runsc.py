@@ -1,133 +1,170 @@
-"""runsc top-level dispatcher, global flags, and session/file execution."""
+"""Click `runsc` command group and async execution driver."""
 
 from __future__ import annotations
 
+import asyncio
 import os
+import selectors
 import sys
+import threading
 from collections.abc import Sequence
 
+import click
 from rosetta.runsc import runsc_pb2
 
 from .._version import REVISION
-from ..flags import FlagSet, HelpSignal
+from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, invoke_click
 from ..io_util import DevToolsError, UsageError, err_bytes, message_of, out, out_bytes, out_line
 from ..metrics import start_metric_server
 from ..platform_util import CancelToken
 from ..session import EdgeSession, EdgeSessionOptions
 from ..spec import parse_network_mode
-from .runsc_inspect import (
-    parse_metric_export,
-    parse_metric_server,
-    parse_platforms,
-    parse_profile,
-    parse_syscalls,
-    parse_trace,
-)
-from .runsc_lifecycle import (
-    parse_cgroup_control,
-    parse_checkpoint,
-    parse_control,
-    parse_cpu_features,
-    parse_create,
-    parse_debug,
-    parse_events,
-    parse_exec,
-    parse_features,
-    parse_kill,
-    parse_list,
-    parse_ps,
-    parse_read,
-    parse_restore,
-    parse_run,
-    parse_update,
-    parse_usage,
-)
-from .runsc_port_forward import parse_port_forward, run_port_forward
-from .runsc_spec import parse_do, parse_sandbox_exec, parse_spec, parse_statefile
-from .runsc_types import ParseContext, ParsedCommand, help_aware
+from .runsc_inspect import INSPECT_COMMANDS, make_help_group
+from .runsc_lifecycle import LIFECYCLE_COMMANDS
+from .runsc_port_forward import port_forward_cmd, run_port_forward
+from .runsc_spec import SPEC_COMMANDS
+from .runsc_types import ParseContext, ParsedCommand
 
 _OCI_SPEC_VERSION = "1.3.0"
 
-_ROOT_USAGE = """runsc [--network sandbox|none] <命令> [选项] [参数]
-runsc --version
 
-命令:
-  spec [--bundle <目录>] --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]
-  do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数...]
-  sandboxexec --rootfs <Android 绝对路径> --options <Mac 文件> [--cwd <guest 目录>] [--] <程序> [参数...]
-  run [--bundle <目录>] [--detach] <容器 ID>
-  create [--bundle <目录>] <容器 ID>
-  start <容器 ID>
-  exec [--cwd <guest 目录>] [--env <名称=值>]... <容器 ID> [--] <命令> [参数...]
-  port-forward [--stream <Mac Unix socket>] <容器 ID> [本机端口:]guest 端口
-  checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>
-  restore [--bundle <目录>] --image-path <Android 目录> [--detach] <容器 ID>
-  statefile [--list | --get <键>] [--key <密钥>] <Mac 镜像文件>
-  kill [--all] <容器 ID> [信号]
-  state | delete | pause | resume | wait <容器 ID>
-  ps [--format table|json] <容器 ID>
-  usage [--full] <容器 ID>
-  events [--stats] [--interval <秒>] <容器 ID>
-  read-control <容器 ID> <控制器> <cgroup 路径> <文件名>
-  write-control <容器 ID> <控制器> <cgroup 路径> <文件名> <值>
-  update --pids-limit <上限> <容器 ID>
-  read [--offset <偏移>] [--size <字节数>] <容器 ID> <guest 绝对路径>
-  debug [--stacks] [--ps] [--log-level warning|info|debug] <容器 ID>
-  profile <cpu|heap|goroutine|block|mutex|trace> [选项] <容器 ID>
-  trace <create|delete|list|metadata|stream> [选项] <容器 ID>
-  metric-metadata <容器 ID>
-  export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <正则表达式>] <容器 ID>
-  metric-server [--listen <Mac 回环地址:端口>] [--exporter-prefix <前缀>]
-  features
-  cpu-features [--bitmask] <容器 ID>
-  list [--quiet] [--format text|json]
-  help platforms
-  help syscalls [--format table|csv|json] [--os <系统>] [--arch <架构>] [--filename <Mac 文件>] <容器 ID>
-  help [命令]
-  flags
-
-全局选项必须放在子命令前，子命令选项必须放在容器 ID 前。
-使用 runsc <命令> --help 查看命令帮助。"""
-
-
-class _RawStdinInput:
-    """Reads directly from fd 0 via os.read so interactive pipes never block waiting for 16 KiB."""
+class _AsyncStdinInput:
+    """Poll-driven daemon thread reading fd 0 without mutating O_NONBLOCK or blocking exit."""
 
     def __init__(self) -> None:
         self._fd = sys.stdin.fileno()
+        self._loop = asyncio.get_running_loop()
+        self._queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self._slots = threading.Semaphore(16)
+        self._closed = False
+        self._lock = threading.Lock()
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
+        self._thread = threading.Thread(
+            target=self._run_reader,
+            name="devtools-stdin-reader",
+            daemon=True,
+        )
+        self._thread.start()
 
-    def read(self, size: int) -> bytes:
-        while True:
+    def _enqueue(self, data: bytes) -> None:
+        if not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._queue.put_nowait, data)
+
+    def _run_reader(self) -> None:
+        sel = selectors.PollSelector()
+        try:
+            sel.register(self._wake_r, selectors.EVENT_READ, "wake")
             try:
-                return os.read(self._fd, size)
-            except InterruptedError:
-                continue
+                sel.register(self._fd, selectors.EVENT_READ, "stdin")
+                pollable = True
+            except (OSError, ValueError):
+                pollable = False
+
+            while not self._closed:
+                if pollable:
+                    try:
+                        ready = sel.select()
+                    except InterruptedError:
+                        continue
+                    except OSError:
+                        break
+                    if any(key.data == "wake" for key, _ in ready):
+                        break
+                self._slots.acquire()
+                if self._closed:
+                    break
+                try:
+                    chunk = os.read(self._fd, 16 * 1024)
+                except InterruptedError:
+                    self._slots.release()
+                    continue
+                except OSError:
+                    self._enqueue(b"")
+                    return
+                self._enqueue(chunk)
+                if not chunk:
+                    return
+        finally:
+            try:
+                sel.close()
+            except Exception:
+                pass
+            self._close_wake_read()
+
+    def _close_wake_read(self) -> None:
+        with self._lock:
+            r_fd = self._wake_r
+            self._wake_r = -1
+        if r_fd >= 0:
+            try:
+                os.close(r_fd)
             except OSError:
-                return b""
+                pass
+
+    async def read(self, _size: int) -> bytes:
+        if self._closed and self._queue.empty():
+            return b""
+        chunk = await self._queue.get()
+        if chunk:
+            self._slots.release()
+        return chunk
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            w_fd = self._wake_w
+            self._wake_w = -1
+        self._slots.release()
+        if w_fd >= 0:
+            try:
+                os.write(w_fd, b"\x01")
+            except OSError:
+                pass
+            try:
+                os.close(w_fd)
+            except OSError:
+                pass
+        self._enqueue(b"")
 
 
-def parse_runsc_args(args: Sequence[str], serial: str) -> ParsedCommand:
-    root = FlagSet("runsc", _ROOT_USAGE)
-    root.bool("version", False, "显示本机 runsc 的源码版本和 OCI 规范版本")
-    network = ""
+@click.group(
+    name="runsc",
+    cls=GoFlagGroup,
+    invoke_without_command=True,
+    help="通过 Android DevToolsProvider 管理与调试容器。",
+)
+@click.option(
+    "--version",
+    "show_version",
+    cls=GoBoolFlag,
+    default=False,
+    help="显示本机 runsc 的源码版本和 OCI 规范版本",
+)
+@click.option(
+    "--network",
+    default="",
+    help="新容器的网络：sandbox 经 NAT 网关出网，none 只有回环；缺省按 OCI annotation，没有时为 sandbox",
+)
+@click.pass_context
+def runsc_group(
+    ctx: click.Context,
+    show_version: bool,
+    network: str,
+) -> ParsedCommand | None:
+    if network != "":
+        try:
+            parse_network_mode(network)
+        except Exception as exc:
+            raise UsageError(f"runsc: {message_of(exc)}") from exc
+    if not isinstance(ctx.obj, ParseContext):
+        ctx.obj = ParseContext()
+    ctx.obj.network = network
 
-    def _set_network(value: str) -> None:
-        nonlocal network
-        parse_network_mode(value)
-        network = value
-
-    root.func(
-        "network",
-        "新容器的网络：sandbox 经 NAT 网关出网，none 只有回环；缺省按 OCI annotation，没有时为 sandbox",
-        _set_network,
-    )
-
-    try:
-        rest = root.parse(args)
-    except HelpSignal:
-        return ParsedCommand(local=lambda: out(root.usage_text()))
-
-    if root.get_bool("version"):
+    if show_version:
 
         def _print_version() -> None:
             out_line(f"runsc version rosetta {REVISION}")
@@ -135,149 +172,81 @@ def parse_runsc_args(args: Sequence[str], serial: str) -> ParsedCommand:
 
         return ParsedCommand(local=_print_version)
 
-    if not rest:
+    if ctx.invoked_subcommand is None:
         raise UsageError("runsc: 缺子命令；使用 runsc --help 查看用法")
-
-    name = rest[0]
-    sub: list[str] = rest[1:]
-    if name == "help":
-        if sub and sub[0] == "platforms":
-            return parse_platforms(sub[1:])
-        if sub and sub[0] == "syscalls":
-            return parse_syscalls(sub[1:])
-        if len(sub) > 1:
-            raise UsageError(f"runsc help: 至多指定一个命令，收到 [{' '.join(sub)}]")
-        if not sub:
-            return ParsedCommand(local=lambda: out(root.usage_text()))
-        name = sub[0]
-        sub = ["--help"]
-
-    ctx = ParseContext(network=network, serial=serial)
-    return _parse_subcommand(name, sub, root, ctx)
+    return None
 
 
-def run_runsc(args: Sequence[str], serial: str, cancel: CancelToken) -> int:
-    parsed = parse_runsc_args(args, serial)
+@click.command(name="flags", cls=GoFlagCommand, help="列出本机 runsc 支持的全局选项。")
+@click.argument("pos", nargs=-1, type=click.UNPROCESSED)
+def flags_cmd(pos: tuple[str, ...]) -> ParsedCommand:
+    if pos:
+        raise UsageError(f"runsc flags: 不接受位置参数，收到 [{' '.join(pos)}]")
+
+    def _print_flags() -> None:
+        lines: list[str] = []
+        for param in runsc_group.params:
+            if isinstance(param, click.Option):
+                opt_names = ", ".join(param.opts)
+                lines.append(f"  {opt_names}\n    \t{param.help or ''}")
+        out("\n".join(lines) + "\n")
+
+    return ParsedCommand(local=_print_flags)
+
+
+for _cmd in (*SPEC_COMMANDS, *LIFECYCLE_COMMANDS, *INSPECT_COMMANDS, port_forward_cmd, flags_cmd):
+    runsc_group.add_command(_cmd)
+runsc_group.add_command(make_help_group(runsc_group))
+
+
+def parse_runsc_args(args: Sequence[str], serial: str) -> ParsedCommand:
+    """Parse `runsc` argv using the Click command tree without executing remote calls."""
+    result = invoke_click(runsc_group, "runsc", args, obj=ParseContext(serial=serial))
+    if result is None:
+        return ParsedCommand(local=lambda: None)
+    assert isinstance(result, ParsedCommand)
+    return result
+
+
+async def execute_runsc_parsed(parsed: ParsedCommand, serial: str, cancel: CancelToken) -> int:
     if parsed.local is not None:
         parsed.local()
         return 0
     if parsed.metric_server is not None:
-        return start_metric_server(parsed.metric_server, serial, cancel)
+        return await start_metric_server(parsed.metric_server, serial, cancel)
     if parsed.port_forward is not None:
         assert parsed.start is not None
-        return run_port_forward(parsed.start, parsed.port_forward, serial, cancel)
+        return await run_port_forward(parsed.start, parsed.port_forward, serial, cancel)
     assert parsed.start is not None
     if parsed.stdout_path is not None:
-        return _run_session_to_file(
+        return await _run_session_to_file(
             parsed.start, serial, parsed.stdout_path, cancel, parsed.retained_id
         )
-    code = _run_session(parsed.start, serial, cancel)
+    code = await _run_session(parsed.start, serial, cancel)
     if code == 0 and parsed.retained_id:
         out_line(parsed.retained_id)
     return code
 
 
-def _parse_subcommand(
-    name: str,
-    args: Sequence[str],
-    global_flags: FlagSet,
-    ctx: ParseContext,
-) -> ParsedCommand:
-    if name == "flags":
-        return _parse_flags_command(args, global_flags)
-    if name == "spec":
-        return parse_spec(args)
-    if name == "do":
-        return parse_do(args, ctx)
-    if name == "sandboxexec":
-        return parse_sandbox_exec(args, ctx)
-    if name == "statefile":
-        return parse_statefile(args)
-    if name == "run":
-        return parse_run(args, ctx)
-    if name == "create":
-        return parse_create(args, ctx)
-    if name == "checkpoint":
-        return parse_checkpoint(args)
-    if name == "restore":
-        return parse_restore(args, ctx)
-    if name == "exec":
-        return parse_exec(args)
-    if name == "port-forward":
-        return parse_port_forward(args)
-    if name == "kill":
-        return parse_kill(args)
-    if name == "ps":
-        return parse_ps(args)
-    if name == "usage":
-        return parse_usage(args)
-    if name == "events":
-        return parse_events(args)
-    if name == "features":
-        return parse_features(args)
-    if name == "cpu-features":
-        return parse_cpu_features(args)
-    if name == "update":
-        return parse_update(args)
-    if name == "read":
-        return parse_read(args)
-    if name == "debug":
-        return parse_debug(args)
-    if name == "profile":
-        return parse_profile(args)
-    if name == "trace":
-        return parse_trace(args)
-    if name == "export-metrics":
-        return parse_metric_export(args)
-    if name == "metric-server":
-        return parse_metric_server(args)
-    if name == "read-control":
-        return parse_cgroup_control("read-control", args)
-    if name == "write-control":
-        return parse_cgroup_control("write-control", args)
-    if name == "list":
-        return parse_list(args)
-    if name == "start":
-        return parse_control("start", args)
-    if name == "state":
-        return parse_control("state", args)
-    if name == "delete":
-        return parse_control("delete", args)
-    if name == "pause":
-        return parse_control("pause", args)
-    if name == "resume":
-        return parse_control("resume", args)
-    if name == "wait":
-        return parse_control("wait", args)
-    if name == "metric-metadata":
-        return parse_control("metric-metadata", args)
-    raise UsageError(f'runsc: 未知子命令 "{name}"')
+async def run_runsc(args: Sequence[str], serial: str, cancel: CancelToken) -> int:
+    parsed = parse_runsc_args(args, serial)
+    return await execute_runsc_parsed(parsed, serial, cancel)
 
 
-def _parse_flags_command(args: Sequence[str], global_flags: FlagSet) -> ParsedCommand:
-    flags = FlagSet("runsc flags", "runsc flags\n列出本机 runsc 的全局选项。")
-    pos = help_aware(flags, lambda: flags.parse(args))
-    if pos is None:
-        return ParsedCommand(local=lambda: None)
-    if pos:
-        raise UsageError(f"runsc flags: 不接受位置参数，收到 [{' '.join(pos)}]")
-    return ParsedCommand(local=lambda: out(global_flags.options_text()))
-
-
-def _run_session(start: runsc_pb2.Start, serial: str, cancel: CancelToken) -> int:
+async def _run_session(start: runsc_pb2.Start, serial: str, cancel: CancelToken) -> int:
     session = EdgeSession(
         EdgeSessionOptions(
             start=start,
             serial=serial,
-            input_source=_RawStdinInput(),
+            input_source=_AsyncStdinInput(),
             write_stdout=out_bytes,
             write_stderr=err_bytes,
         )
     )
-    return session.run(cancel)
+    return await session.run(cancel)
 
 
-def _run_session_to_file(
+async def _run_session_to_file(
     start: runsc_pb2.Start,
     serial: str,
     file_path: str,
@@ -299,12 +268,12 @@ def _run_session_to_file(
             EdgeSessionOptions(
                 start=start,
                 serial=serial,
-                input_source=_RawStdinInput(),
+                input_source=_AsyncStdinInput(),
                 write_stdout=_write,
                 write_stderr=err_bytes,
             )
         )
-        code = session.run(cancel)
+        code = await session.run(cancel)
         if code == 0 and retained_id:
             _write((retained_id + "\n").encode("utf-8"))
         return code

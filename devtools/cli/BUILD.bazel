@@ -21,6 +21,8 @@ devtools_py_proto(
     binpb = ":sandbox_options_binpb",
     buf_yaml = "//contracts/proto:buf.yaml",
     out_dir = "build/generated/proto",
+    plugin_packages = ["@devtools_py//:runtime"],
+    plugin_roots = ["@devtools_py//:runtime_roots"],
     protos = ["//contracts/proto:all_protos"],
 )
 

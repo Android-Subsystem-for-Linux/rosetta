@@ -55,7 +55,7 @@ flowchart TB
     Input["固定 release / ELF 指纹<br/>OCI 输入与子项清单"] --> Fixtures["先运行宿主夹具与隔离目标<br/>一次 Android instrumentation"]
     Fixtures --> SDK["真实 App UID / SELinux 域<br/>公开 AIDL；隔离目标每子项新 Kernel"]
     SDK --> Done["全部容器 / FD / helper 回收"]
-    Done --> CLI["其他目标经 devtools runsc / DevToolsProvider / DevToolsRole<br/>原产品执行链"]
+    Done --> CLI["其他目标经 devtools runsc / DevToolsProvider<br/>原产品执行链"]
     CLI --> Report["逐子项日志 / 退出码 / 覆盖集合<br/>目标汇总与同产物 baseline"]
 ```
 
@@ -77,7 +77,7 @@ flowchart TB
     S --> K["每子项新容器、新 Kernel<br/>同上游 shard 的子项共用时限"]
     K --> O["原始 stdout / stderr / 退出码<br/>完整覆盖与冻结结果"]
     R --> C["普通目标：宿主机 CLI 原执行链"]
-    V["独立 CLI 验证"] --> P["content / gRPC / DevToolsRole / AIDL<br/>冷暖启动、并发、stdio、取消与故障"]
+    V["独立 CLI 验证"] --> P["content / gRPC / DevToolsProvider / AIDL<br/>冷暖启动、并发、stdio、取消与故障"]
 ```
 
 | 验证对象 | 入口与约束 |

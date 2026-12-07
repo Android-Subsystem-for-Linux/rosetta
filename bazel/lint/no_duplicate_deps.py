@@ -29,11 +29,13 @@ BANNED_PYTHON_PACKAGES = frozenset(
     {
         "buf",
         "bufbuild",
+        "grpcio",
         "grpcio-tools",
         "mypy-protobuf",
         "protoc",
         "protoc-bin-vendored",
         "protoc-wheel-0",
+        "pywin32",
     }
 )
 

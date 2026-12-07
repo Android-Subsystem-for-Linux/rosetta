@@ -1,34 +1,127 @@
-"""Socket, Unix listener, subprocess, SIGINT wakeup, H2ConnectPool, and Win32 struct unit tests."""
+"""Asyncio PollSelector, Unix listener, subprocess, SIGINT, H2ConnectPool, and Win32 ABI tests."""
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import os
-import selectors
 import signal
 import socket
 import tempfile
 import threading
 import unittest
-from concurrent.futures import ThreadPoolExecutor
-from types import FrameType
+from collections.abc import Coroutine
+from typing import TypeVar
 
-from devtools_cli.commands.docker import H2ConnectPool
-from devtools_cli.h2_stream import H2Stream, HeaderList, header_value
-from devtools_cli.h2_transport import H2Server
+from h2.config import H2Configuration
+from h2.connection import H2Connection
+from h2.events import DataReceived, RequestReceived, StreamEnded
+
+from devtools_cli.h2_connect import H2ConnectPool, H2ConnectStream, HeaderList, header_value
 from devtools_cli.net_addr import listen_tcp_socket, listen_unix_socket, remove_unix_socket
 from devtools_cli.npipe_win import OVERLAPPED, SECURITY_ATTRIBUTES, _utf16z
-from devtools_cli.platform_util import CancelToken, is_windows
+from devtools_cli.platform_util import (
+    CancelToken,
+    install_cancel_signals,
+    is_windows,
+    new_poll_event_loop,
+)
 from devtools_cli.subprocess_util import exec_file
 
+_T = TypeVar("_T")
 
-def _read_all_stream(stream: H2Stream, cancel: CancelToken) -> bytes:
+
+def _run_poll(coro: Coroutine[object, object, _T]) -> _T:
+    loop = new_poll_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        loop.close()
+
+
+async def _read_all_stream(stream: H2ConnectStream, cancel: CancelToken) -> bytes:
     chunks: list[bytes] = []
     while True:
-        chunk = stream.read(cancel)
+        chunk = await stream.read(cancel)
         if not chunk:
             return b"".join(chunks)
         chunks.append(chunk)
+
+
+class _MiniH2ConnectEchoServer:
+    """Minimal asyncio h2 server verifying RFC 9113 §8.5 CONNECT headers and half-close echo."""
+
+    def __init__(self) -> None:
+        self.seen_headers: list[HeaderList] = []
+        self._server: asyncio.Server | None = None
+
+    async def start(self) -> int:
+        sock, _, port = listen_tcp_socket("127.0.0.1", 0)
+        self._server = await asyncio.start_server(self._handle, sock=sock)
+        return port
+
+    async def stop(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            close_clients = getattr(self._server, "close_clients", None)
+            if callable(close_clients):
+                close_clients()
+            try:
+                await asyncio.wait_for(self._server.wait_closed(), timeout=0.5)
+            except TimeoutError:
+                pass
+
+    async def _handle(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        conn = H2Connection(config=H2Configuration(client_side=False, header_encoding="utf-8"))
+        conn.initiate_connection()
+        writer.write(conn.data_to_send())
+        await writer.drain()
+        try:
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    return
+                for ev in conn.receive_data(data):
+                    if isinstance(ev, RequestReceived):
+                        hdrs: HeaderList = [
+                            (
+                                k.decode("utf-8") if isinstance(k, bytes) else str(k),
+                                v.decode("utf-8") if isinstance(v, bytes) else str(v),
+                            )
+                            for k, v in ev.headers
+                        ]
+                        self.seen_headers.append(hdrs)
+                        auth = header_value(hdrs, ":authority")
+                        if auth == "deny":
+                            conn.send_headers(ev.stream_id, [(":status", "503")], end_stream=False)
+                            conn.send_data(ev.stream_id, b"dockerd unavailable", end_stream=True)
+                        else:
+                            conn.send_headers(ev.stream_id, [(":status", "200")], end_stream=False)
+                    elif isinstance(ev, DataReceived):
+                        conn.acknowledge_received_data(ev.flow_controlled_length, ev.stream_id)
+                        if ev.data:
+                            conn.send_data(ev.stream_id, ev.data, end_stream=False)
+                    elif isinstance(ev, StreamEnded):
+                        conn.send_data(ev.stream_id, b"", end_stream=True)
+                out = conn.data_to_send()
+                if out:
+                    writer.write(out)
+                    await writer.drain()
+        except OSError:
+            pass
+        finally:
+            if not writer.is_closing():
+                writer.close()
 
 
 class RuntimeNetTest(unittest.TestCase):
@@ -64,7 +157,6 @@ class RuntimeNetTest(unittest.TestCase):
     def test_unix_socket_parent_mode_stale_cleanup_and_regular_file_protection(self) -> None:
         if is_windows():
             return
-        # macOS sockaddr_un.sun_path is limited to 104 bytes; Bazel TEST_TMPDIR exceeds that.
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="dt-u-") as tmp:
             sock_path = os.path.join(tmp, "nested", "docker.sock")
             srv = listen_unix_socket(sock_path)
@@ -99,140 +191,109 @@ class RuntimeNetTest(unittest.TestCase):
             with open(regular, "r", encoding="utf-8") as f:
                 self.assertEqual(f.read(), "keep-me")
 
-    def test_subprocess_exec_file_merge_timeout_and_stdin_devnull(self) -> None:
+    def test_async_subprocess_merge_timeout_and_stdin_devnull(self) -> None:
         if is_windows():
             return
-        merged = exec_file(
-            "/bin/sh",
-            ["-c", "printf 'out-line\\n'; printf 'err-line\\n' >&2"],
-            timeout_ms=5000,
-            merge_stderr=True,
-        )
-        self.assertEqual(merged.exit_code, 0)
-        merged_text = merged.stdout.decode("utf-8")
-        self.assertIn("out-line", merged_text)
-        self.assertIn("err-line", merged_text)
 
-        separated = exec_file(
-            "/bin/sh",
-            ["-c", "printf 'only-out'; printf 'only-err' >&2"],
-            timeout_ms=5000,
-            merge_stderr=False,
-        )
-        self.assertEqual(separated.stdout, b"only-out")
-        self.assertEqual(separated.stderr, b"only-err")
-
-        timed_out = exec_file("/bin/sh", ["-c", "sleep 5"], timeout_ms=150)
-        self.assertTrue(timed_out.timed_out)
-
-        stdin_null = exec_file("/bin/sh", ["-c", "cat"], timeout_ms=2000)
-        self.assertEqual(stdin_null.exit_code, 0)
-        self.assertEqual(stdin_null.stdout, b"")
-
-    def test_poll_selector_dispatches_sigint(self) -> None:
-        if is_windows():
-            return
-        r_fd, w_fd = os.pipe()
-        os.set_blocking(r_fd, False)
-        os.set_blocking(w_fd, False)
-        sel = selectors.PollSelector()
-        sel.register(r_fd, selectors.EVENT_READ)
-        delivered = False
-
-        def _on_sigint(_signum: int, _frame: FrameType | None) -> None:
-            nonlocal delivered
-            delivered = True
-            try:
-                os.write(w_fd, b"x")
-            except OSError:
-                pass
-
-        prev = signal.signal(signal.SIGINT, _on_sigint)
-        killer_res: list[int] = []
-
-        def _send_sig() -> None:
-            res = exec_file(
+        async def _scenario() -> None:
+            merged = await exec_file(
                 "/bin/sh",
-                ["-c", f"sleep 0.1; kill -INT {os.getpid()}"],
+                ["-c", "printf 'out-line\\n'; printf 'err-line\\n' >&2"],
                 timeout_ms=5000,
+                merge_stderr=True,
             )
-            killer_res.append(res.exit_code)
+            self.assertEqual(merged.exit_code, 0)
+            merged_text = merged.stdout.decode("utf-8")
+            self.assertIn("out-line", merged_text)
+            self.assertIn("err-line", merged_text)
 
-        t = threading.Thread(target=_send_sig, daemon=True)
-        t.start()
-        try:
-            events = sel.select(timeout=3.0)
-            self.assertTrue(delivered)
-            self.assertGreaterEqual(len(events), 1)
-            t.join(timeout=3.0)
-            self.assertEqual(killer_res, [0])
-        finally:
-            signal.signal(signal.SIGINT, prev)
-            sel.close()
-            os.close(r_fd)
-            os.close(w_fd)
+            separated = await exec_file(
+                "/bin/sh",
+                ["-c", "printf 'only-out'; printf 'only-err' >&2"],
+                timeout_ms=5000,
+                merge_stderr=False,
+            )
+            self.assertEqual(separated.stdout, b"only-out")
+            self.assertEqual(separated.stderr, b"only-err")
+
+            timed_out = await exec_file("/bin/sh", ["-c", "sleep 5"], timeout_ms=150)
+            self.assertTrue(timed_out.timed_out)
+
+            stdin_null = await exec_file("/bin/sh", ["-c", "cat"], timeout_ms=2000)
+            self.assertEqual(stdin_null.exit_code, 0)
+            self.assertEqual(stdin_null.stdout, b"")
+
+        _run_poll(_scenario())
+
+    def test_poll_loop_dispatches_sigint_to_cancel_token(self) -> None:
+        if is_windows():
+            return
+
+        async def _scenario() -> None:
+            loop = asyncio.get_running_loop()
+            cancel = CancelToken()
+            restore = install_cancel_signals(loop, cancel)
+            try:
+                killer = asyncio.create_task(
+                    exec_file(
+                        "/bin/sh",
+                        ["-c", f"sleep 0.1; kill -INT {os.getpid()}"],
+                        timeout_ms=5000,
+                    )
+                )
+                await asyncio.wait_for(cancel.wait(), timeout=3.0)
+                self.assertTrue(cancel.cancelled)
+                self.assertEqual(cancel.reason, "SIGINT")
+                res = await killer
+                self.assertEqual(res.exit_code, 0)
+            finally:
+                restore()
+
+        _run_poll(_scenario())
 
     def test_h2_connect_pool_multiplex_half_close_and_non_200(self) -> None:
-        seen_lock = threading.Lock()
-        seen_headers: list[HeaderList] = []
+        async def _scenario() -> None:
+            server = _MiniH2ConnectEchoServer()
+            port = await server.start()
+            pool = H2ConnectPool("127.0.0.1", port)
+            cancel = CancelToken()
+            try:
+                a, b = await asyncio.gather(
+                    pool.open_connect("docker", cancel),
+                    pool.open_connect("docker", cancel),
+                )
+                self.assertEqual(a.status, 200)
+                self.assertEqual(b.status, 200)
 
-        def _on_request(stream: H2Stream, headers: HeaderList) -> None:
-            with seen_lock:
-                seen_headers.append(headers)
-            authority = header_value(headers, ":authority")
-            if authority == "deny:80":
-                stream.respond([(":status", "503")], end_stream=False)
-                stream.end(b"dockerd unavailable")
-                return
-            stream.respond([(":status", "200")], end_stream=False)
+                await a.stream.write(b"alpha-1:")
+                await b.stream.write(b"beta-1:")
+                await a.stream.end(b"alpha-2")
+                await b.stream.end(b"beta-2")
 
-            def _echo() -> None:
-                while True:
-                    try:
-                        chunk = stream.read()
-                    except Exception:
-                        return
-                    if not chunk:
-                        stream.end()
-                        return
-                    stream.write(chunk)
+                res_a, res_b = await asyncio.gather(
+                    _read_all_stream(a.stream, cancel),
+                    _read_all_stream(b.stream, cancel),
+                )
+                self.assertEqual(res_a, b"alpha-1:alpha-2")
+                self.assertEqual(res_b, b"beta-1:beta-2")
 
-            threading.Thread(target=_echo, daemon=True).start()
-
-        server = H2Server(_on_request)
-        port = server.start("127.0.0.1", 0)
-        pool = H2ConnectPool("127.0.0.1", port)
-        cancel = CancelToken()
-        try:
-            with ThreadPoolExecutor(max_workers=2) as ex:
-                fa = ex.submit(pool.open_connect, "docker:80", cancel)
-                fb = ex.submit(pool.open_connect, "docker:80", cancel)
-                a = fa.result()
-                b = fb.result()
-
-            self.assertEqual(a.status, 200)
-            self.assertEqual(b.status, 200)
-
-            a.stream.write(b"alpha-1:")
-            b.stream.write(b"beta-1:")
-            a.stream.end(b"alpha-2")
-            b.stream.end(b"beta-2")
-
-            self.assertEqual(_read_all_stream(a.stream, cancel), b"alpha-1:alpha-2")
-            self.assertEqual(_read_all_stream(b.stream, cancel), b"beta-1:beta-2")
-
-            with seen_lock:
-                for hdrs in seen_headers:
+                for hdrs in server.seen_headers:
                     self.assertEqual(header_value(hdrs, ":method"), "CONNECT")
+                    self.assertEqual(header_value(hdrs, ":authority"), "docker")
                     self.assertIsNone(header_value(hdrs, ":scheme"))
                     self.assertIsNone(header_value(hdrs, ":path"))
 
-            denied = pool.open_connect("deny:80", cancel)
-            self.assertEqual(denied.status, 503)
-            self.assertEqual(_read_all_stream(denied.stream, cancel), b"dockerd unavailable")
-        finally:
-            pool.close_all()
-            server.stop(graceful=False)
+                denied = await pool.open_connect("deny", cancel)
+                self.assertEqual(denied.status, 503)
+                self.assertEqual(
+                    await _read_all_stream(denied.stream, cancel),
+                    b"dockerd unavailable",
+                )
+            finally:
+                pool.close_all()
+                await server.stop()
+
+        _run_poll(_scenario())
 
     def test_win32_npipe_abi_structs(self) -> None:
         self.assertEqual(ctypes.sizeof(OVERLAPPED), 32)

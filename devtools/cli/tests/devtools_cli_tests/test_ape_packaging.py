@@ -15,6 +15,11 @@ class ApePackagingTest(unittest.TestCase):
     def test_runtime_isolation_and_protobuf_impl(self) -> None:
         self.assertEqual(sys.flags.isolated, 1)
         self.assertEqual(os.environ.get("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"), "python")
+        self.assertEqual(os.environ.get("MULTIDICT_NO_EXTENSIONS"), "1")
+        poisoned = os.environ.get("PYTHONPATH", "")
+        if poisoned:
+            for entry in poisoned.split(os.pathsep):
+                self.assertNotIn(entry, sys.path)
         self.assertTrue(bool(REVISION))
         self.assertEqual(
             is_windows(),
