@@ -31,7 +31,7 @@ class TaskExecutionScope internal constructor(
      * Marks the end of upstream dependency waiting and runs the task's own [body], applying
      * [TaskExecutionContext], listener notification, and optional per-task timeout.
      */
-    @Suppress("DEPRECATION") // Thread.id is required on Android API 26–35 (threadId() is API 36+).
+    @Suppress("DEPRECATION") // Thread.id is required on Android API 29–35 (threadId() is API 36+).
     suspend fun <R> execute(body: suspend () -> R): R {
         val thread = Thread.currentThread()
         execStartNanos = System.nanoTime()

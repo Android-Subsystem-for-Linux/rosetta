@@ -4,7 +4,7 @@ load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_context", "go_rule")
 
 def _android_arm64_go_transition_impl(settings, attr):
     return {
-        "//command_line_option:platforms": "//bazel/platforms:android_arm64_api26",
+        "//command_line_option:platforms": "//bazel/platforms:android_arm64_api29",
         "//command_line_option:compilation_mode": "fastbuild",
         "//command_line_option:stamp": False,
         "@rules_rust//rust/settings:extra_rustc_flags": [],

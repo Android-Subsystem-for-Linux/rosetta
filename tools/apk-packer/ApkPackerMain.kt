@@ -89,7 +89,7 @@ object ApkPackerMain {
         var storePass = "android"
         var keyAlias = "androiddebugkey"
         var keyPass = "android"
-        var minSdk = 26
+        var minSdk = 29
         var outApk: Path? = null
         val resourceJars = mutableListOf<Path>()
         val abiFilters = linkedSetOf<String>()

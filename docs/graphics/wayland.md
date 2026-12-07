@@ -47,7 +47,7 @@
 
 ### 2. `zwp_linux_dmabuf_v1` 3D 与视频缓冲
 
-- 启动时 `probe_dmabuf_formats` 按 Android API 级别（API 29+ 走 `AHardwareBuffer_isSupported`，API 26–28 走保守 5 格式集）探测 9 种格式（`ABGR8888`/`XBGR8888`/`ARGB8888`/`XRGB8888`/`ABGR2101010`/`XBGR2101010`/`ABGR16161616F`/`NV12`/`P010`），以密封 memfd 构造 v4 反馈格式表，区分 **Tranche 0（带 `SCANOUT` 标志的 `DRM_FORMAT_MOD_INVALID` 硬件压缩/平铺扫描输出）** 与 **Tranche 1（线性回退）**；
+- 启动时 `probe_dmabuf_formats` 直接调用 `AHardwareBuffer_isSupported`（API 29+）探测 9 种格式（`ABGR8888`/`XBGR8888`/`ARGB8888`/`XRGB8888`/`ABGR2101010`/`XBGR2101010`/`ABGR16161616F`/`NV12`/`P010`），以密封 memfd 构造 v4 反馈格式表，区分 **Tranche 0（带 `SCANOUT` 标志的 `DRM_FORMAT_MOD_INVALID` 硬件压缩/平铺扫描输出）** 与 **Tranche 1（线性回退）**；
 - 客体传入的 DMA-BUF FD 经 `GpuRegistry` 按 `(st_dev, st_ino)` 查得对应的 gfxstream 3D `ColorBuffer` 句柄或 `VideoFrameStore` 视频帧句柄，并对句柄增加引用计数直至客户端销毁 `wl_buffer` 且屏幕扫描释放；
 - 同步提交严格遵循 `wp_linux_drm_syncobj_v1` 规范校验（例如未附着缓冲不得携带同步点、携带 acquire 点必须同时携带缓冲），违规时按协议发出错误码。
 

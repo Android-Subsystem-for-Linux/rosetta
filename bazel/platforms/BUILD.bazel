@@ -67,9 +67,9 @@ platform(
     },
 )
 
-# Android ARM64 API 26 宿主目标平台
+# Android ARM64 API 29 宿主目标平台
 platform(
-    name = "android_arm64_api26",
+    name = "android_arm64_api29",
     constraint_values = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",

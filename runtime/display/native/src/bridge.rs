@@ -41,6 +41,40 @@ pub const ADATASPACE_BT2020_HLG: i32 = 168_165_376;
 /// Android `ADATASPACE_SCRGB_LINEAR` (`STANDARD_BT709 | TRANSFER_LINEAR | RANGE_EXTENDED`).
 pub const ADATASPACE_SCRGB_LINEAR: i32 = 406_913_024;
 
+/// CIE 1931 xy chromaticity coordinate matching Android NDK `AColor_xy`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrColorXy {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// SMPTE ST 2086 mastering display color volume matching Android NDK `AHdrMetadata_smpte2086`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrMetadataSmpte2086 {
+    pub display_primary_red: HdrColorXy,
+    pub display_primary_green: HdrColorXy,
+    pub display_primary_blue: HdrColorXy,
+    pub white_point: HdrColorXy,
+    pub max_luminance: f32,
+    pub min_luminance: f32,
+}
+
+/// CTA-861.3 HDR static metadata matching Android NDK `AHdrMetadata_cta861_3`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrMetadataCta8613 {
+    pub max_content_light_level: f32,
+    pub max_frame_average_light_level: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HdrStaticMetadata {
+    pub smpte2086: Option<HdrMetadataSmpte2086>,
+    pub cta861_3: Option<HdrMetadataCta8613>,
+}
+
 #[derive(Debug)]
 pub struct RosettaComposeLayer {
     pub cb_handle: u32,
@@ -62,6 +96,8 @@ pub struct RosettaComposeLayer {
     pub transform: u32,
     pub drm_fourcc: u32,
     pub dataspace: i32,
+    pub hdr_metadata: HdrStaticMetadata,
+    pub damage_rect: Option<PixelRect>,
     pub flags: u32,
     #[cfg(unix)]
     pub acquire_fence: Option<OwnedFd>,

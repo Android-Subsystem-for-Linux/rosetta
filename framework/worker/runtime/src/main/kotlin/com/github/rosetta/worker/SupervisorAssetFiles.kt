@@ -2,6 +2,7 @@ package com.github.rosetta.worker
 
 import android.content.Context
 import android.content.res.AssetFileDescriptor
+import android.os.FileUtils
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
 import android.os.RemoteException
@@ -109,7 +110,7 @@ internal class SupervisorAssetFiles(
         val path = File.createTempFile("asset", ".tmp", directory)
         try {
             context.assets.open("$ROOT/$name").use { input ->
-                FileOutputStream(path).use { output -> input.copyTo(output) }
+                FileOutputStream(path).use { output -> FileUtils.copy(input, output) }
             }
             val file = ParcelFileDescriptor.open(path, ParcelFileDescriptor.MODE_READ_ONLY)
             if (!path.delete()) Log.w(TAG, "资源副本 unlink 失败，下次启动清理: $path")

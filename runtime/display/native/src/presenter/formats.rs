@@ -1,4 +1,4 @@
-//! Runtime `AHardwareBuffer_isSupported` (API 29+) probing for `zwp_linux_dmabuf_v1`
+//! Hardware `AHardwareBuffer_isSupported` (NDK API 29+) probing for `zwp_linux_dmabuf_v1`
 //! format and scanout/linear tranche advertisement.
 
 use std::ffi::c_int;
@@ -22,7 +22,9 @@ const AHB_FMT_YCBCR_P010: u32 = 0x36;
 const AHB_USAGE_GPU_SAMPLED_IMAGE: u64 = 1 << 8;
 const AHB_USAGE_COMPOSER_OVERLAY: u64 = 1 << 11;
 
-type IsSupportedFn = unsafe extern "C" fn(*const ndk_sys::AHardwareBuffer_Desc) -> c_int;
+unsafe extern "C" {
+    fn AHardwareBuffer_isSupported(buffer: *const ndk_sys::AHardwareBuffer_Desc) -> c_int;
+}
 
 const CANDIDATES: &[(u32, u32)] = &[
     (DRM_FORMAT_ABGR8888, AHB_FMT_R8G8B8A8),
@@ -36,7 +38,7 @@ const CANDIDATES: &[(u32, u32)] = &[
     (DRM_FORMAT_P010, AHB_FMT_YCBCR_P010),
 ];
 
-fn probe_usage(check: IsSupportedFn, ahb_format: u32, usage: u64) -> bool {
+fn probe_usage(ahb_format: u32, usage: u64) -> bool {
     let desc = ndk_sys::AHardwareBuffer_Desc {
         width: 64,
         height: 64,
@@ -47,35 +49,21 @@ fn probe_usage(check: IsSupportedFn, ahb_format: u32, usage: u64) -> bool {
         rfu0: 0,
         rfu1: 0,
     };
-    // SAFETY: `check` is resolved from `libandroid.so` (`AHardwareBuffer_isSupported`, API 29+).
-    unsafe { check(&desc) != 0 }
+    // SAFETY: `desc` is a valid initialized `AHardwareBuffer_Desc` stack value.
+    unsafe { AHardwareBuffer_isSupported(&desc) != 0 }
 }
 
-/// Probes Android hardware format support for Wayland `zwp_linux_dmabuf_v1`.
-/// Uses `AHardwareBuffer_isSupported` on API 29+ via `dlsym` and falls back to the
-/// conservative baseline set on API 26–28.
+/// Probes Android hardware format support for Wayland `zwp_linux_dmabuf_v1` via
+/// `AHardwareBuffer_isSupported`.
 pub fn probe_dmabuf_formats() -> DmabufFormatSet {
-    // SAFETY: `dlsym(RTLD_DEFAULT, ...)` probes the optional API 29+ symbol safely on API 26+.
-    let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"AHardwareBuffer_isSupported".as_ptr()) };
-    if sym.is_null() {
-        let set = DmabufFormatSet::conservative_api26();
-        info!(
-            "dmabuf format probe: AHardwareBuffer_isSupported unavailable (API < 29); using baseline ({} formats)",
-            set.linear_formats.len()
-        );
-        return set;
-    }
-    // SAFETY: `AHardwareBuffer_isSupported` has exact C ABI `int(const AHardwareBuffer_Desc*)`.
-    let check: IsSupportedFn = unsafe { std::mem::transmute(sym) };
-
     let mut scanout = Vec::with_capacity(CANDIDATES.len());
     let mut linear = Vec::with_capacity(CANDIDATES.len());
     let scanout_usage = AHB_USAGE_GPU_SAMPLED_IMAGE | AHB_USAGE_COMPOSER_OVERLAY;
 
     for &(fourcc, ahb_fmt) in CANDIDATES {
         let is_core = CORE_8BIT_DMABUF_FORMATS.contains(&fourcc);
-        let ok_scanout = probe_usage(check, ahb_fmt, scanout_usage);
-        let ok_sampled = ok_scanout || probe_usage(check, ahb_fmt, AHB_USAGE_GPU_SAMPLED_IMAGE);
+        let ok_scanout = probe_usage(ahb_fmt, scanout_usage);
+        let ok_sampled = ok_scanout || probe_usage(ahb_fmt, AHB_USAGE_GPU_SAMPLED_IMAGE);
         if ok_scanout || is_core {
             scanout.push(fourcc);
         }

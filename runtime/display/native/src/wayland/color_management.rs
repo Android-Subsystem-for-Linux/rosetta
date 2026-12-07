@@ -10,10 +10,8 @@ use wayland_protocols::wp::color_management::v1::server::{
     wp_color_manager_v1::{
         self, Feature, Primaries, RenderIntent, TransferFunction, WpColorManagerV1,
     },
-    wp_image_description_creator_icc_v1::{self, WpImageDescriptionCreatorIccV1},
-    wp_image_description_creator_params_v1::{self, WpImageDescriptionCreatorParamsV1},
     wp_image_description_info_v1::{self, WpImageDescriptionInfoV1},
-    wp_image_description_v1::{self, Cause, WpImageDescriptionV1},
+    wp_image_description_v1::{self, WpImageDescriptionV1},
 };
 use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
@@ -21,7 +19,7 @@ use wayland_server::{
 
 use crate::bridge::{
     ADATASPACE_BT2020_HLG, ADATASPACE_BT2020_PQ, ADATASPACE_DISPLAY_P3, ADATASPACE_SCRGB_LINEAR,
-    ADATASPACE_SRGB,
+    ADATASPACE_SRGB, HdrColorXy, HdrStaticMetadata,
 };
 
 use super::state::CompositorState;
@@ -36,12 +34,13 @@ pub struct ColorCreatorId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageDescId(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageDescriptionData {
     pub ready: bool,
     pub primaries: Primaries,
     pub tf: TransferFunction,
     pub dataspace: i32,
+    pub hdr_metadata: HdrStaticMetadata,
 }
 
 impl ImageDescriptionData {
@@ -51,6 +50,7 @@ impl ImageDescriptionData {
             primaries: Primaries::Srgb,
             tf: TransferFunction::Srgb,
             dataspace: ADATASPACE_SRGB,
+            hdr_metadata: HdrStaticMetadata::default(),
         }
     }
 
@@ -60,6 +60,7 @@ impl ImageDescriptionData {
             primaries: Primaries::Srgb,
             tf: TransferFunction::ExtLinear,
             dataspace: ADATASPACE_SCRGB_LINEAR,
+            hdr_metadata: HdrStaticMetadata::default(),
         }
     }
 }
@@ -68,6 +69,10 @@ impl ImageDescriptionData {
 pub struct ParametricCreatorData {
     pub primaries: Option<Primaries>,
     pub tf: Option<TransferFunction>,
+    pub mastering_primaries: Option<[HdrColorXy; 4]>,
+    pub mastering_luminance: Option<(f32, f32)>,
+    pub max_cll: Option<f32>,
+    pub max_fall: Option<f32>,
 }
 
 #[derive(Default)]
@@ -87,14 +92,14 @@ pub fn resolve_android_dataspace(primaries: Primaries, tf: TransferFunction) -> 
     }
 }
 
-fn is_supported_primaries(p: Primaries) -> bool {
+pub(super) fn is_supported_primaries(p: Primaries) -> bool {
     matches!(
         p,
         Primaries::Srgb | Primaries::DisplayP3 | Primaries::DciP3 | Primaries::Bt2020
     )
 }
 
-fn is_supported_tf(tf: TransferFunction) -> bool {
+pub(super) fn is_supported_tf(tf: TransferFunction) -> bool {
     matches!(
         tf,
         TransferFunction::Srgb
@@ -109,7 +114,7 @@ fn is_supported_intent(intent: RenderIntent) -> bool {
     matches!(intent, RenderIntent::Perceptual | RenderIntent::Relative)
 }
 
-fn create_ready_desc(
+pub(super) fn create_ready_desc(
     state: &mut CompositorState,
     new_id: New<WpImageDescriptionV1>,
     data_init: &mut DataInit<'_, CompositorState>,
@@ -138,6 +143,7 @@ impl GlobalDispatch<WpColorManagerV1, ()> for CompositorState {
         mgr.supported_intent(RenderIntent::Perceptual);
         mgr.supported_intent(RenderIntent::Relative);
         mgr.supported_feature(Feature::Parametric);
+        mgr.supported_feature(Feature::SetMasteringDisplayPrimaries);
         mgr.supported_feature(Feature::WindowsScrgb);
         mgr.supported_primaries_named(Primaries::Srgb);
         mgr.supported_primaries_named(Primaries::DisplayP3);
@@ -302,12 +308,14 @@ impl Dispatch<WpColorManagementSurfaceV1, ColorSurfaceId> for CompositorState {
                 };
                 if let Some(s) = state.surfaces.get_mut(&sid) {
                     s.pending.dataspace = Some(desc.dataspace);
+                    s.pending.hdr_metadata = Some(desc.hdr_metadata);
                 }
             }
             wp_color_management_surface_v1::Request::UnsetImageDescription => {
                 if let Some(&sid) = state.color_mgmt.color_surfaces.get(csid) {
                     if let Some(s) = state.surfaces.get_mut(&sid) {
                         s.pending.dataspace = Some(ADATASPACE_SRGB);
+                        s.pending.hdr_metadata = Some(HdrStaticMetadata::default());
                     } else {
                         resource.post_error(
                             wp_color_management_surface_v1::Error::Inert,
@@ -332,6 +340,7 @@ impl Dispatch<WpColorManagementSurfaceV1, ColorSurfaceId> for CompositorState {
         {
             s.has_color_surface = false;
             s.pending.dataspace = Some(ADATASPACE_SRGB);
+            s.pending.hdr_metadata = Some(HdrStaticMetadata::default());
         }
     }
 }
@@ -362,140 +371,6 @@ impl Dispatch<WpColorManagementSurfaceFeedbackV1, ()> for CompositorState {
             }
             _ => {}
         }
-    }
-}
-
-impl Dispatch<WpImageDescriptionCreatorIccV1, ()> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        _resource: &WpImageDescriptionCreatorIccV1,
-        request: wp_image_description_creator_icc_v1::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let wp_image_description_creator_icc_v1::Request::Create { image_description } = request
-        {
-            let id = ImageDescId(state.alloc_id());
-            let obj = data_init.init(image_description, id);
-            obj.failed(Cause::Unsupported, "ICC profiles not supported".into());
-        }
-    }
-}
-
-impl Dispatch<WpImageDescriptionCreatorParamsV1, ColorCreatorId> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        resource: &WpImageDescriptionCreatorParamsV1,
-        request: wp_image_description_creator_params_v1::Request,
-        cid: &ColorCreatorId,
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        match request {
-            wp_image_description_creator_params_v1::Request::SetTfNamed { tf } => {
-                let Some(creator) = state.color_mgmt.parametric_creators.get_mut(cid) else {
-                    return;
-                };
-                if creator.tf.is_some() {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::AlreadySet,
-                        "transfer function already set",
-                    );
-                    return;
-                }
-                let Ok(parsed) = tf.into_result() else {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::InvalidTf,
-                        "unknown transfer function",
-                    );
-                    return;
-                };
-                if !is_supported_tf(parsed) {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::InvalidTf,
-                        "unsupported transfer function",
-                    );
-                    return;
-                }
-                creator.tf = Some(parsed);
-            }
-            wp_image_description_creator_params_v1::Request::SetPrimariesNamed { primaries } => {
-                let Some(creator) = state.color_mgmt.parametric_creators.get_mut(cid) else {
-                    return;
-                };
-                if creator.primaries.is_some() {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::AlreadySet,
-                        "primaries already set",
-                    );
-                    return;
-                }
-                let Ok(parsed) = primaries.into_result() else {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::InvalidPrimariesNamed,
-                        "unknown primaries",
-                    );
-                    return;
-                };
-                if !is_supported_primaries(parsed) {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::InvalidPrimariesNamed,
-                        "unsupported primaries",
-                    );
-                    return;
-                }
-                creator.primaries = Some(parsed);
-            }
-            wp_image_description_creator_params_v1::Request::Create { image_description } => {
-                let Some(creator) = state.color_mgmt.parametric_creators.remove(cid) else {
-                    let id = ImageDescId(state.alloc_id());
-                    let obj = data_init.init(image_description, id);
-                    obj.failed(Cause::Unsupported, "creator already consumed".into());
-                    return;
-                };
-                let primaries = creator.primaries.unwrap_or(Primaries::Srgb);
-                let tf = creator.tf.unwrap_or(TransferFunction::Srgb);
-                let dataspace = resolve_android_dataspace(primaries, tf);
-                create_ready_desc(
-                    state,
-                    image_description,
-                    data_init,
-                    ImageDescriptionData {
-                        ready: true,
-                        primaries,
-                        tf,
-                        dataspace,
-                    },
-                );
-            }
-            wp_image_description_creator_params_v1::Request::SetTfPower { .. }
-            | wp_image_description_creator_params_v1::Request::SetPrimaries { .. }
-            | wp_image_description_creator_params_v1::Request::SetLuminances { .. }
-            | wp_image_description_creator_params_v1::Request::SetMasteringDisplayPrimaries {
-                ..
-            }
-            | wp_image_description_creator_params_v1::Request::SetMasteringLuminance { .. }
-            | wp_image_description_creator_params_v1::Request::SetMaxCll { .. }
-            | wp_image_description_creator_params_v1::Request::SetMaxFall { .. } => {
-                resource.post_error(
-                    wp_image_description_creator_params_v1::Error::UnsupportedFeature,
-                    "custom parametric feature not advertised",
-                );
-            }
-            _ => {}
-        }
-    }
-
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &WpImageDescriptionCreatorParamsV1,
-        cid: &ColorCreatorId,
-    ) {
-        state.color_mgmt.parametric_creators.remove(cid);
     }
 }
 

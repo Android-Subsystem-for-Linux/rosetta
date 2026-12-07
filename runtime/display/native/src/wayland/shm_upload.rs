@@ -40,6 +40,8 @@ pub fn apply_shm_buffer(
     let cur_damage = compute_clamped_damage(width, height, scale, damage_surface, damage_buffer)
         .unwrap_or(full_rect);
 
+    let reused_size = existing_cb
+        .is_some_and(|cb| cb.width == width && cb.height == height && cb.drm_fourcc == drm_fourcc);
     let (target_cb, upload_rect, next_cb) = match existing_cb {
         Some(cb) if cb.width == width && cb.height == height && cb.drm_fourcc == drm_fourcc => {
             let front = cb.front_idx;
@@ -123,6 +125,16 @@ pub fn apply_shm_buffer(
 
     let replaced = state.surfaces.get_mut(&sid).and_then(|s| {
         s.current.cb_2d = Some(next_cb);
+        if reused_size && !s.current.needs_full_present_damage {
+            s.current.pending_present_damage = Some(
+                s.current
+                    .pending_present_damage
+                    .map_or(cur_damage, |prev| prev.union(cur_damage)),
+            );
+        } else {
+            s.current.needs_full_present_damage = true;
+            s.current.pending_present_damage = None;
+        }
         s.current.content = SurfaceContent::Texture {
             cb_handle: target_cb,
             buf_width: width,
@@ -138,7 +150,7 @@ pub fn apply_shm_buffer(
     }
 }
 
-fn compute_clamped_damage(
+pub(super) fn compute_clamped_damage(
     buf_w: i32,
     buf_h: i32,
     scale: i32,

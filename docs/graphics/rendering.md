@@ -67,4 +67,4 @@ bazel test //guest/graphics/... //runtime/display/...                           
 ```
 
 - **客体包校核（`guest/graphics/pack_bundle.py`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制断言 AArch64 ELF64、GLIBC 符号上限（≤ `2.38`）、`DT_RPATH`（禁用 `DT_RUNPATH`）与各库符号隔离（`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`）；
-- **宿主库审计（`elf_audit_test`）**：强制校验 `libgfxstream_backend.so` 与 `librosetta_display.so` 全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 26 stub 或同包声明库内。
+- **宿主库审计（`elf_audit_test`）**：强制校验 `libgfxstream_backend.so` 与 `librosetta_display.so` 全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 29 stub 或同包声明库内。

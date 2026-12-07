@@ -90,7 +90,7 @@ class TaskCompute<T>(
         }
     }
 
-    @Suppress("DEPRECATION") // Thread.id is required on Android API 26–35 (threadId() is API 36+).
+    @Suppress("DEPRECATION") // Thread.id is required on Android API 29–35 (threadId() is API 36+).
     private suspend fun runTask(running: State.Running<T>): TaskOutcome<T> {
         val root = currentCoroutineContext()[RootContext]
         val runId = root?.runId ?: 0L

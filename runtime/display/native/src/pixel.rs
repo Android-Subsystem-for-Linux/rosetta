@@ -55,20 +55,6 @@ impl Default for DmabufFormatSet {
 }
 
 impl DmabufFormatSet {
-    pub fn conservative_api26() -> Self {
-        let fmts = vec![
-            DRM_FORMAT_ABGR8888,
-            DRM_FORMAT_XBGR8888,
-            DRM_FORMAT_ARGB8888,
-            DRM_FORMAT_XRGB8888,
-            DRM_FORMAT_NV12,
-        ];
-        Self {
-            scanout_formats: fmts.clone(),
-            linear_formats: fmts,
-        }
-    }
-
     pub fn is_supported(&self, fourcc: u32) -> bool {
         self.scanout_formats.contains(&fourcc) || self.linear_formats.contains(&fourcc)
     }

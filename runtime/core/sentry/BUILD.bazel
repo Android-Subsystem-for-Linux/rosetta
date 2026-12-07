@@ -111,7 +111,6 @@ go_binary(
 
 android_elf_audit(
     name = "libgojni_so",
-    api_level = 26,
     elf = ":libgojni_raw",
     target_compatible_with = _ANDROID_ARM64,
 )

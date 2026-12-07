@@ -39,7 +39,7 @@ _TARGETS = {
             name = name,
             compilation_mode = "opt",
             out = name,
-            platform = "//bazel/platforms:android_arm64_api26",
+            platform = "//bazel/platforms:android_arm64_api29",
             src = ":" + name + "_raw",
         ),
     )

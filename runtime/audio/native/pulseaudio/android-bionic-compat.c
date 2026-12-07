@@ -1,13 +1,11 @@
-/* Runtime Bionic API 26-32 compatibility for PulseAudio on Android.
+/* Runtime Bionic API 29-32 compatibility for PulseAudio on Android.
  *
- * Delegates to libc.so via dlsym when running on newer Android releases
- * (API 28+ for pthread_mutexattr_setprotocol, API 33+ for backtrace), and
- * provides POSIX-compliant / _Unwind_Backtrace + dladdr fallbacks on older APIs.
+ * Delegates to libc.so via dlsym when running on Android API 33+ for backtrace,
+ * and provides _Unwind_Backtrace + dladdr fallbacks on API 29-32.
  */
 #define ROSETTA_PA_BIONIC_COMPAT_IMPL 1
 
 #include <dlfcn.h>
-#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,12 +13,10 @@
 #include <string.h>
 #include <unwind.h>
 
-typedef int (*setprotocol_fn)(pthread_mutexattr_t *, int);
 typedef int (*backtrace_fn)(void **, int);
 typedef char **(*backtrace_symbols_fn)(void *const *, int);
 
 static pthread_once_t bionic_once = PTHREAD_ONCE_INIT;
-static setprotocol_fn bionic_setprotocol = NULL;
 static backtrace_fn bionic_backtrace = NULL;
 static backtrace_symbols_fn bionic_backtrace_symbols = NULL;
 
@@ -29,23 +25,8 @@ static void resolve_bionic(void) {
     if (!libc) {
         return;
     }
-    bionic_setprotocol = (setprotocol_fn) dlsym(libc, "pthread_mutexattr_setprotocol");
     bionic_backtrace = (backtrace_fn) dlsym(libc, "backtrace");
     bionic_backtrace_symbols = (backtrace_symbols_fn) dlsym(libc, "backtrace_symbols");
-}
-
-int rosetta_pa_mutexattr_setprotocol(pthread_mutexattr_t *attr, int protocol) {
-    pthread_once(&bionic_once, resolve_bionic);
-    if (bionic_setprotocol) {
-        return bionic_setprotocol(attr, protocol);
-    }
-    if (protocol == PTHREAD_PRIO_NONE) {
-        return 0;
-    }
-    if (protocol == PTHREAD_PRIO_INHERIT) {
-        return ENOTSUP;
-    }
-    return EINVAL;
 }
 
 struct unwind_state {

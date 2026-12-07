@@ -87,7 +87,7 @@ impl Arena {
                 "code budget must be a positive whole number of host pages",
             ));
         }
-        // API26 的 bionic 未提供 memfd_create 符号；直接使用 Linux 系统调用。
+        // API 29 的 bionic 未提供 memfd_create 符号（API 30+）；直接使用 Linux 系统调用。
         let raw = unsafe {
             libc::syscall(
                 libc::SYS_memfd_create,

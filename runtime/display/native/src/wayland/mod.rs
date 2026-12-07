@@ -5,6 +5,7 @@ pub mod activation;
 pub mod buffer;
 pub mod clipboard;
 pub mod color_management;
+pub mod color_params;
 pub mod commit;
 pub mod data_control;
 pub mod dmabuf;

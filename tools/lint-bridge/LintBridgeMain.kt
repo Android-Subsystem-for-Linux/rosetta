@@ -86,7 +86,7 @@ object LintBridgeMain {
         var projectName = "module"
         var moduleDir: Path? = null
         var compileSdk = "37"
-        var minSdk = "26"
+        var minSdk = "29"
         var targetSdk = "37"
         var library = true
         var werror = true

@@ -1,4 +1,4 @@
-//! VSYNC-paced scene presenter powered by Android NDK `ALooper` + `AChoreographer` (API 26+).
+//! VSYNC-paced scene presenter powered by Android NDK `ALooper` + `AChoreographer`.
 //!
 //! All `FramePresenter` operations (`attach`, `detach`, `present`, `evict_handles`) execute
 //! exclusively on the dedicated `rosetta-vsync` thread so native EGL contexts never migrate
@@ -191,7 +191,7 @@ impl VsyncPresenter {
         self.shared.attached.load(Ordering::Acquire)
     }
 
-    pub fn submit_scene(&self, scene: PendingScene) {
+    pub fn submit_scene(&self, mut scene: PendingScene) {
         if !self.is_attached() {
             (self.shared.on_frame_result)(FrameResult::Discarded {
                 seq: scene.frame_seq,
@@ -204,6 +204,12 @@ impl VsyncPresenter {
                 .pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            if guard.is_some() {
+                // Coalesced frames drop earlier partial damage; present full layers so HWC stays exact.
+                for layer in &mut scene.layers {
+                    layer.damage_rect = None;
+                }
+            }
             guard.replace(scene)
         };
         if let Some(old) = superseded {
@@ -537,6 +543,7 @@ fn apply_viewport(
             layer.src_top = mapped.src_top;
             layer.src_right = mapped.src_right;
             layer.src_bottom = mapped.src_bottom;
+            layer.damage_rect = None;
             layer.flags &= !ROSETTA_LAYER_FLAG_DIRECT_SCANOUT;
             out.push(layer);
         }

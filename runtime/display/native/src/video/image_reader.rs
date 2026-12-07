@@ -1,4 +1,4 @@
-//! Safe Rust wrapper over Android NDK API 26 `libmediandk.so` `AImageReader` and `AImage`
+//! Safe Rust wrapper over Android NDK `libmediandk.so` `AImageReader` and `AImage`
 //! for zero-copy hardware video decode (`AHardwareBuffer` + hardware `acquire_fence` + NV12
 //! plane extraction when CPU readback is explicitly requested).
 
@@ -150,13 +150,13 @@ impl VideoImageReader {
         let mut actual_pool = clamped_pool;
         let mut actual_format = format;
         let mut raw: *mut AImageReader = std::ptr::null_mut();
-        // SAFETY: Valid output pointer and API 26+ `AImageReader_newWithUsage` arguments.
+        // SAFETY: Valid output pointer and `AImageReader_newWithUsage` arguments.
         let mut rc = unsafe {
             AImageReader_newWithUsage(clamped_w, clamped_h, format, usage, actual_pool, &mut raw)
         };
         if rc != AMEDIA_OK && actual_pool > 16 {
             actual_pool = 16;
-            // SAFETY: Valid output pointer and API 26+ `AImageReader_newWithUsage` arguments.
+            // SAFETY: Valid output pointer and `AImageReader_newWithUsage` arguments.
             rc = unsafe {
                 AImageReader_newWithUsage(
                     clamped_w,
@@ -179,7 +179,7 @@ impl VideoImageReader {
             } else {
                 AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY
             };
-            // SAFETY: Valid output pointer and API 26+ `AImageReader_newWithUsage` arguments.
+            // SAFETY: Valid output pointer and `AImageReader_newWithUsage` arguments.
             rc = unsafe {
                 AImageReader_newWithUsage(
                     clamped_w,

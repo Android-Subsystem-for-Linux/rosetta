@@ -5,7 +5,7 @@ load("@io_bazel_rules_go//go/tools/gopackagesdriver:aspect.bzl", "GoPkgInfo", "g
 
 def _golangci_transition_impl(settings, attr):
     return {
-        "//command_line_option:platforms": "//bazel/platforms:android_arm64_api26",
+        "//command_line_option:platforms": "//bazel/platforms:android_arm64_api29",
         "@io_bazel_rules_go//go/config:export_stdlib": True,
         "@io_bazel_rules_go//go/config:tags": list(attr.gotags),
     }

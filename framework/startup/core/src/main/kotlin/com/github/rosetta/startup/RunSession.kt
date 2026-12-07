@@ -67,7 +67,7 @@ internal class RunSession(
         }
     }
 
-    @Suppress("DEPRECATION") // Thread.id is required on Android API 26–35 (threadId() is API 36+).
+    @Suppress("DEPRECATION") // Thread.id is required on Android API 29–35 (threadId() is API 36+).
     fun recordCachedIfAbsent(
         name: String,
         dependencies: List<String>,
@@ -130,7 +130,7 @@ internal class RunSession(
         }
     }
 
-    @Suppress("DEPRECATION") // Thread.id is required on Android API 26–35 (threadId() is API 36+).
+    @Suppress("DEPRECATION") // Thread.id is required on Android API 29–35 (threadId() is API 36+).
     fun recordFailureIfAbsent(
         name: String,
         dependencies: List<String>,

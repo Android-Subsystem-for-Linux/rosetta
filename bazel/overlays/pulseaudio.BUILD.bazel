@@ -30,7 +30,7 @@ _PA_COMMON_LINKOPTS = [
     "-Wl,-z,max-page-size=16384",
 ]
 
-# Fixed Android ARM64 API 26 configuration (zero Meson/pkgconf, zero ephemeral paths).
+# Fixed Android ARM64 API 29 configuration (zero Meson/pkgconf, zero ephemeral paths).
 genrule(
     name = "config_h",
     outs = ["config.h"],

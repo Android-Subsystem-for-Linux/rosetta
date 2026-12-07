@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
  * covering Rosetta's cold launch path across the main UI process, `:supervisor`, and container
  * worker bootstrap through first dashboard hand-off.
  *
- * Run on a connected arm64 device (API 33+) or userdebug emulator (API 28+) with:
+ * Run on a connected arm64 device (API 33+) or userdebug emulator (API 29+) with:
  * `bazel run --config=local //tools/device -- baseline-profile -serial <serial>`
  */
 @RunWith(AndroidJUnit4::class)

@@ -1,4 +1,4 @@
-//! Host hardware video decode subsystem: NDK API 26 `AImageReader` zero-copy frame acquisition,
+//! Host hardware video decode subsystem: NDK `AImageReader` zero-copy frame acquisition,
 //! shared `VideoFrameStore` handle lifecycle, and `<socketDir>/video` `SOCK_SEQPACKET` server
 //! paired with Kotlin's async `MediaCodec` controller.
 

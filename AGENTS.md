@@ -82,7 +82,7 @@
 
 - 只服务单个类的实现逻辑放在该类内部，不单拆文件，不写非工具性质的顶层函数。
 - 生产代码和测试代码都控制单文件体量，不把不同职责或不断增加的指令族堆在一个文件中。文件开始膨胀时先按真实职责拆分，再继续加功能；保留清楚的入口和单一状态所有权，不用无职责包装类、转发层或重复状态换取表面行数下降。大型类型可以把关联实现按职责组织为模块，不因此另造一套对象或管理链。
-- Kotlin：每个 `.kt` 文件只有一个同名顶层类型；compileSdk 与 targetSdk 为 37，minSdk 26，都在 `bazel/toolchains/android_versions.bzl` 集中声明，由 Kotlin/Android 构建规则、工具链与 `tools/gradle-bridge/` 共同读取。
+- Kotlin：每个 `.kt` 文件只有一个同名顶层类型；compileSdk 与 targetSdk 为 37，minSdk 29，都在 `bazel/toolchains/android_versions.bzl` 集中声明，由 Kotlin/Android 构建规则、工具链与 `tools/gradle-bridge/` 共同读取。
 
 ### 日常维护
 
@@ -101,7 +101,7 @@
 
 ## 4. 质量
 
-- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings` 与宿主单测）、C/C++ 与 TypeScript（`devtools/cli` 的 NDK `clang-format`、`-Werror`、`tsc` 与 Fat APE 宿主测试）、Kotlin 与 Android（零警告编译 `-Werror`、KSP2/Hilt/Room 编译期检查、ktlint、Android Lint `-Werror`、JVM 单元测试）、全部 Android 原生库 16 KB 页对齐与 API 26 符号审计、Debug/Release APK 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）以及外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
+- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings` 与宿主单测）、C/C++ 与 TypeScript（`devtools/cli` 的 NDK `clang-format`、`-Werror`、`tsc` 与 Fat APE 宿主测试）、Kotlin 与 Android（零警告编译 `-Werror`、KSP2/Hilt/Room 编译期检查、ktlint、Android Lint `-Werror`、JVM 单元测试）、全部 Android 原生库 16 KB 页对齐与 API 29 符号审计、Debug/Release APK 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）以及外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
 - 手写源码的编译与 Lint 警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `3rdparty` 不格式化、不手改。
 

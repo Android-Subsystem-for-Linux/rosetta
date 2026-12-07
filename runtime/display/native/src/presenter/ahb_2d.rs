@@ -1,4 +1,4 @@
-//! Native `AHardwareBuffer` (API 26+) backing store for 2D `wl_shm` and cursor surfaces, plus
+//! Native `AHardwareBuffer` backing store for 2D `wl_shm` and cursor surfaces, plus
 //! unified RAII `OwnedAhb` resolution across native 2D handles and headless gfxstream 3D handles.
 
 use std::collections::HashMap;
@@ -45,7 +45,7 @@ pub struct AHardwareBufferDesc {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ARect {
     pub left: i32,
     pub top: i32,
@@ -203,7 +203,7 @@ impl Native2dStore {
     }
 
     /// Enables GPU shader R/B swizzle (zero CPU swizzle) when the active presenter is Tier 2
-    /// `NativeEglPresenter` (API 26–28) rather than Tier 1 `ASurfaceControl` HWC direct overlay.
+    /// `NativeEglPresenter` rather than Tier 1 `ASurfaceControl` HWC direct overlay.
     pub fn set_allow_gpu_swizzle(&self, allow: bool) {
         self.allow_gpu_swizzle.store(allow, Ordering::Release);
     }

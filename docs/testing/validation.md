@@ -20,7 +20,7 @@ flowchart TB
 | 项目 | 要求 |
 |---|---|
 | 输入 | 固定 release 的全部原版 arm64 ELF（数量见 [tests/upstream](../../tests/upstream/README.md)），不修改 ELF、子项或循环次数 |
-| 设备 | API 36、4 KiB 页；arm64/API 26 另做兼容验证 |
+| 设备 | API 36、4 KiB 页；arm64/API 29 另做兼容验证 |
 | 参数 | Jobs2；超时、分片与隔离按固定上游 release 声明，覆盖全部子项与分片；见[时限规则](upstream-tests.md#超时口径) |
 | 结果 | 以全量及同产物完整单跑的验收集合与上一轮逐 target、shard、GTest body 比较，所有原通过项零回退且没有覆盖缺口；参考目标/shard 已失败也保护其中的原通过 body。`bazel run //tools/device -- upstream-compare …` 强制要求 `-reference-run`，并按 `tests/upstream/reference/pass-sets.json` 检查历史目标集合；历史下限为 229 项通过 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
@@ -43,18 +43,18 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 角色 | 一个进程一个固定角色；重复绑定返回原引用；不同 launch 被拒绝；Supervisor 不加载 Go/Rust；新角色只加 Role 与 Factory 即可被发现、启动、停止、恢复 |
 | 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时；Binder 确认死亡后才释放组件；Supervisor 更替后的认养；失去 sentry 时级联回收；停止期间保持重要绑定，原 Binder 死亡后解绑，无 AMS 替代进程 |
 | 空闲 stub | 只在本 sentry 复用，不设额外空闲数量上限；超过四个实例的并发峰值仍全部保留并按原 Worker ID/Binder 复用；借出与归还不写 Room、不调 Binder |
-| Mac runsc / Provider | API26/API36 shell 冷启动、共享绑定、gRPC 协商 FGS、死绑定重绑、迟到回调、初始化失败；正常启动一次 content read、业务 Start 首次发送前后断线边界，接入后只用 gRPC；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
+| Mac runsc / Provider | API29/API36 shell 冷启动、共享绑定、gRPC 协商 FGS、死绑定重绑、迟到回调、初始化失败；正常启动一次 content read、业务 Start 首次发送前后断线边界，接入后只用 gRPC；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
 | 原生参数 | 集合与引导消息使用同源 Protobuf；FD 缺项、重复或部分交接失败时全部回收 |
 | 协程 / Room | `lifecycleScope` 为根；WorkerManager 共用父 Job；锁内没有 Binder、I/O 或等待 |
 | memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收；创建失败直接报错 |
-| 执行端信号 | API26/API36 的 Binder FD 交接；目标线程自绑定、进程强杀绑定；写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀；见[信号端点契约](../ipc/executor-signals.md) |
+| 执行端信号 | API29/API36 的 Binder FD 交接；目标线程自绑定、进程强杀绑定；写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀；见[信号端点契约](../ipc/executor-signals.md) |
 | 进程显示名 | ARM64/x64 的 fork、成功/失败 exec、leader PR_SET_NAME 与 procfs comm 写入；普通线程、vfork/CLONE_VM 不夺取代表名；idle/同 PID 复用、恢复与 Supervisor 认养。真机比较 host comm/cmdline 与原 AMS 组件身份 |
 | executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../workers/executor-pool.md#最终退役) |
 | seccomp | 选定策略安装成功后才发布 TID；复用不叠加；ART/Binder 与辅助线程不安装；实际规则与拒绝行为记录在报告里 |
 | DBT 缓存 | 格式、预算与崩溃处理只由[持久缓存的文件](../shim/cache.md#持久缓存的文件)定义。shim 库测试 `runtime::cache::` 验证跨实例可见、半个索引项截断、两代轮换与上一代命中的前移、坏包按未命中处理、目录不可用与清空后重建、按相对身份重定位。APK 验证跨 executor 和容器复用、`code_cache` 清理后持久包可读。进程退出后只复用已提交的完整包 |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC；ART/Go/信号共存；独占语义、W^X、I-cache、自修改代码、迁移、中断与回收；共享 ABI 与映射顺序保持上游 |
-| 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径；TTY 保留真实错误 |
+| 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 29 与 36 的实际路径；TTY 保留真实错误 |
 | 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收) |
 | 资源 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/mnt/asl` 与源资源根共享 inode，资源保持只读。见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
 
@@ -67,13 +67,13 @@ decorfs 的协议见[并发协调](../storage/decorfs/concurrency.md)与[操作�
 | 领域 | 必须覆盖 |
 |---|---|
 | 桶与 FD | 编号 000～255、独立进程哈希一致、同桶碰撞与同桶去重；每实例 256 个按需桶 FD 加 1 个名称屏障 FD，Close 释放 |
-| 内核/本地锁 | API26/API36 目录指定 flags；真实多进程 SH/EX、第一读者退出仍持锁、最后读者及 SIGKILL 释放；同一 FD 本地读者不提前解锁 |
+| 内核/本地锁 | API29/API36 目录指定 flags；真实多进程 SH/EX、第一读者退出仍持锁、最后读者及 SIGKILL 释放；同一 FD 本地读者不提前解锁 |
 | 只读观察 | 与另一实例的写者重叠时在 SH 下重读并读到其提交；写者死在 EX 内留下的奇数序号由下一次共享租约补齐 |
 | 加锁顺序 | 多父目录、多 inode、编号逆序的调用均按排序取得；发现新身份不持锁补拿，变化时释放重查 |
 | 首次转换 | 与普通 unlink/rename、另一次 link、临时权限调整竞争；不存在计数行也协调 |
 | 共享身份 | 不同容器、不同挂载路径、hardlink/bind/固定 FD 指向同 inode 时同桶同对象；没有根归属 |
 | 路径重验 | 共享属性更新、名称及祖先替换、普通名称转为 l2s、用户符号链接、受限父目录与临时子 inode 权限；重验前恢复未完成操作，不复用替换对象的旧属性 |
-| 临时权限 | API26/API36 上的 O_PATH、目录、已删除的 FD、l2s 移动、撤回失败与并发 |
+| 临时权限 | API29/API36 上的 O_PATH、目录、已删除的 FD、l2s 移动、撤回失败与并发 |
 | 数据句柄 | 追加写对齐 Gofer 的单 inode 协调语义，PWrite 不移动 guest 描述偏移，F_SETFL 切换追加；失败写入不扩大观察到的文件大小；FIFO/socket 的连续传输不使用定位 I/O |
 | 属性表发布 | 跨实例扩容保留已有槽，换代中断后按当前路径重开，显式同步与清理作用于当前代；另一实例后置设置的文件能力可被写入者清除 |
 | 原语义 | 原生/模拟链接混用、rename 覆盖与 exchange、最后模拟名字删除、原 FD/mmap 及真实硬链接继续生存 |

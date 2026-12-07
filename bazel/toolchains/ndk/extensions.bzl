@@ -172,7 +172,7 @@ _UNUSED_SYSROOT_EXCLUDES = [
 ] + [
     "prebuilt/sysroot/usr/lib/aarch64-linux-android/" + str(api) + "/**"
     for api in range(21, 40)
-    if api != 26
+    if api != 29
 ]
 
 _UNUSED_LLVM_TOOL_EXCLUDES = [
@@ -331,8 +331,8 @@ filegroup(
         allow_empty = True,
     ),
 )
-filegroup(name = "android_api26_stubs", srcs = glob(["prebuilt/sysroot/usr/lib/aarch64-linux-android/26/*.so"]))
-filegroup(name = "android_api26_libc_stub", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/26/libc.so"])
+filegroup(name = "android_api29_stubs", srcs = glob(["prebuilt/sysroot/usr/lib/aarch64-linux-android/29/*.so"]))
+filegroup(name = "android_api29_libc_stub", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/29/libc.so"])
 filegroup(
     name = "llvm_tool_files",
     srcs = glob(["prebuilt/**"], exclude = _UNUSED_LLVM_TOOL_EXCLUDES),
@@ -355,8 +355,8 @@ cc_import(
 ndk_tools_toolchain(
     name = "ndk_tools_info",
     all_llvm_files = ":all_llvm_files",
-    android_api26_libc_stub = ":android_api26_libc_stub",
-    android_api26_stubs = ":android_api26_stubs",
+    android_api29_libc_stub = ":android_api29_libc_stub",
+    android_api29_stubs = ":android_api29_stubs",
     clang = ":clang",
     clang_format = ":clang_format",
     clangxx = ":clangxx",
@@ -374,16 +374,16 @@ ndk_tools_toolchain(
     sysroot_files = ":sysroot_files",
 )
 
-# 1. Android ARM64 API 26 toolchain (prioritizes API 26 dynamic libc.so over static libc.a)
+# 1. Android ARM64 API 29 toolchain (prioritizes API 29 dynamic libc.so over static libc.a)
 ndk_llvm_cc_toolchain_config(
-    name = "android_arm64_api26_config",
+    name = "android_arm64_api29_config",
     is_windows = {is_windows_bzl},
-    mode = "android_arm64_api26",
+    mode = "android_arm64_api29",
     ndk_prebuilt_abs = "{prebuilt_abs}",
 )
 
 cc_toolchain(
-    name = "cc_toolchain_android_arm64_api26",
+    name = "cc_toolchain_android_arm64_api29",
     all_files = ":all_llvm_files",
     ar_files = ":all_llvm_files",
     as_files = ":all_llvm_files",
@@ -392,8 +392,8 @@ cc_toolchain(
     linker_files = ":all_llvm_files",
     objcopy_files = ":all_llvm_files",
     strip_files = ":all_llvm_files",
-    toolchain_config = ":android_arm64_api26_config",
-    toolchain_identifier = "ndk-llvm-android_arm64_api26",
+    toolchain_config = ":android_arm64_api29_config",
+    toolchain_identifier = "ndk-llvm-android_arm64_api29",
 )
 
 # 2. Linux ARM64 glibc 2.37 + libc++ 18 headers (no implicit -lc++)

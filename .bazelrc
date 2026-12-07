@@ -21,8 +21,8 @@ build:macos --host_macos_minimum_os=11.0
 # Stable workspace metadata for moby/arcane; volatile devtools revision requires --stamp.
 build --workspace_status_command=bazel/status/workspace_status.sh
 
-# Android ARM64 API 26 host builds
-build:android_base --platforms=//bazel/platforms:android_arm64_api26
+# Android ARM64 API 29 host builds
+build:android_base --platforms=//bazel/platforms:android_arm64_api29
 
 build:android_debug --config=android_base
 build:android_debug --compilation_mode=fastbuild

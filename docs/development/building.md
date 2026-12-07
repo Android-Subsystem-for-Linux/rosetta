@@ -144,9 +144,9 @@ flowchart TB
 | DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `assets/dexopt/baseline.prof{,m}` |
 | `libgojni.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
 | `libshim.so` / `librosetta_audio.so` / `librosetta_display.so` | `fastbuild` + Rust `-Copt-level=2` | `opt`，LTO + `strip=debuginfo`（保留 UniFFI 符号表） |
-| `libgfxstream_backend.so` 与 4 个 PulseAudio `.so` | `android_arm64_api26` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
+| `libgfxstream_backend.so` 与 4 个 PulseAudio `.so` | `android_arm64_api29` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-APK `lib/arm64-v8a/` 中全部 9 个项目原生库（`libgfxstream_backend.so`、`libgojni.so`、`libprotocol-native.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`librosetta_audio.so`、`librosetta_display.so`、`libshim.so`）均按 Android arm64 API 26 构建，并在 `bazel test //...` 与 `//app:rosetta_*_audit_test` 中强制校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、APK 16 KB `zipalign` 与无超 API 26 动态符号。
+APK `lib/arm64-v8a/` 中全部 9 个项目原生库（`libgfxstream_backend.so`、`libgojni.so`、`libprotocol-native.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`librosetta_audio.so`、`librosetta_display.so`、`libshim.so`）均按 Android arm64 API 29 构建，并在 `bazel test //...` 与 `//app:rosetta_*_audit_test` 中强制校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、APK 16 KB `zipalign` 与无超 API 29 动态符号。
 
 debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时必须注明 APK 变体和实际 dexopt 状态；当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KB ELF 对齐不表示支持 16 KB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
 

@@ -19,6 +19,7 @@ import com.github.rosetta.worker.parcel.WorkerLaunch
 import java.io.File
 import java.util.ServiceLoader
 import java.util.UUID
+import java.util.concurrent.Executor
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -191,11 +192,12 @@ class RoleFactoryTest {
         override fun getDatabasePath(name: String): File = File(directory, name)
         override fun bindService(
             service: Intent,
-            connection: ServiceConnection,
             flags: Int,
+            executor: Executor,
+            conn: ServiceConnection,
         ): Boolean {
-            if (!loseBinding) return super.bindService(service, connection, flags)
-            connection.onServiceDisconnected(requireNotNull(service.component))
+            if (!loseBinding) return super.bindService(service, flags, executor, conn)
+            executor.execute { conn.onServiceDisconnected(requireNotNull(service.component)) }
             return true
         }
     }

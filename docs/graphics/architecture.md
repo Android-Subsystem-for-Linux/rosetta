@@ -1,6 +1,6 @@
 # 图形与媒体架构
 
-**宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内提供纯 Rust 标准 Wayland Server、多线程 Kumquat GPU 服务、硬件视频解码服务与按 Android API 分层的原生呈现管线；`libgfxstream_backend.so` 仅以无头渲染引擎运行，窗口生命周期与屏幕合成完全由 Android 原生 `ASurfaceControl`（API 29+）或独立 `NativeEglPresenter`（API 26–28）承担。** 容器声明 `--label dev.rosetta.display=true` 后，客体可通过标准 Linux 接口（Wayland、`DMA-BUF`、Linux DRM `drm_syncobj`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）直接驱动宿主 GPU 与硬件视频解码器，不引入废弃协议或软件渲染回退。
+**宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内提供纯 Rust 标准 Wayland Server、多线程 Kumquat GPU 服务、硬件视频解码服务与原生分层呈现管线；`libgfxstream_backend.so` 仅以无头渲染引擎运行，窗口生命周期与屏幕合成完全由 Android 原生 `ASurfaceControl`（Tier 1 默认主路径）及超层数/离屏降级 `NativeEglPresenter`（Tier 2）承担。** 容器声明 `--label dev.rosetta.display=true` 后，客体可通过标准 Linux 接口（Wayland、`DMA-BUF`、Linux DRM `drm_syncobj`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）直接驱动宿主 GPU 与硬件视频解码器，不引入废弃协议或软件渲染回退。
 
 ```mermaid
 flowchart LR
@@ -28,7 +28,7 @@ flowchart LR
         GFX["无头 libgfxstream_backend.so<br/>导出 COMPOSER_OVERLAY AHB"]
         VS["VideoServer + MediaCodec + AImageReader<br/>VideoFrameStore 零拷贝 NV12/P010 AHB"]
         REG["GpuRegistry（(st_dev, st_ino) → cb_handle）<br/>SyncobjRegistry（timeline 同步）"]
-        PRES["VsyncPresenter（AChoreographer）<br/>Tier 1: ASurfaceControl（API 29+）<br/>Tier 2: NativeEglPresenter（API 26–28）"]
+        PRES["VsyncPresenter（AChoreographer）<br/>Tier 1: ASurfaceControl（默认主路径）<br/>Tier 2: NativeEglPresenter（超层/降级）"]
         VirtGPU --> KQ --> GFX
         V4L2 --> VS
         SCM --> WL
@@ -50,12 +50,12 @@ flowchart LR
 
 ## 宿主无头渲染与按 API 分层呈现
 
-`libgfxstream_backend.so` 不持有宿主 `ANativeWindow`、不创建窗口 `EGLSurface`，也不运行上游 AEMU `CompositorGl` 或 `FrameBuffer::post()`。它只执行客体 GLES/Vulkan 渲染命令并将 3D `ColorBuffer` 导出为带 `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY` 标志的 `AHardwareBuffer`；屏幕呈现与窗口附着/分离由 `runtime/display/native/src/vsync.rs` 独占线程（`rosetta-vsync`，基于 API 26 `ALooper` + `AChoreographer`）按 Android API 级别分层驱动：
+`libgfxstream_backend.so` 不持有宿主 `ANativeWindow`、不创建窗口 `EGLSurface`，也不运行上游 AEMU `CompositorGl` 或 `FrameBuffer::post()`。它只执行客体 GLES/Vulkan 渲染命令并将 3D `ColorBuffer` 导出为带 `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY` 标志的 `AHardwareBuffer`；屏幕呈现与窗口附着/分离由 `runtime/display/native/src/vsync.rs` 独占线程（`rosetta-vsync`，基于 `ALooper` + `AChoreographer`）按 Android API 级别分层驱动：
 
 | 呈现层级 | 适用范围 | 合成与扫描输出机制 | 同步与释放语义 |
 | --- | --- | --- | --- |
-| **Tier 1：`SurfaceControlPresenter`** | Android API 29+ 主路径 | `ASurfaceControl` + `ASurfaceTransaction` 原子提交；最多 8 层直接映射 HWC `DEVICE` 硬件 Overlay（3D、2D `wl_shm` 与硬件解码视频帧均免 GPU 二次合成） | `ASurfaceTransaction_setBuffer` 透传内核 `sync_file` acquire fence；`OnComplete` 回调返回真实 `latchTime` 与每层硬件 `previousReleaseFenceFd` |
-| **Tier 2：`NativeEglPresenter`** | API 26–28 主路径；Tier 1 超过 8 层、API 29–30 非全屏纯色层或非 SurfaceFlinger 窗口（如 `SurfaceTexture`）时自动降级 | 独立 `EGLContext` 单 Pass `samplerExternalOES` 硬件合成（`eglSwapBuffersWithDamageKHR`）；作为 Tier 1 降级时先合成到离屏环形 `AHardwareBuffer` 再提交 `ASurfaceTransaction` | `EGL_ANDROID_native_fence_sync` GPU 侧等待 acquire fence 并导出绘制完成 release `sync_file` |
+| **Tier 1：`SurfaceControlPresenter`** | 默认主路径（Android 10 / API 29+ 全系直连） | `ASurfaceControl` + `ASurfaceTransaction` 原子提交；最多 8 层直接映射 HWC `DEVICE` 硬件 Overlay（3D、2D `wl_shm` 与硬件解码视频帧均免 GPU 二次合成），并通过 `ASurfaceTransaction_setDamageRegion` 透传局部脏区、通过 `setHdrMetadata_smpte2086`/`cta861_3` 透传 HDR10 静态元数据 | `ASurfaceTransaction_setBuffer` 透传内核 `sync_file` acquire fence；`OnComplete` 回调返回真实 `latchTime` 与每层硬件 `previousReleaseFenceFd` |
+| **Tier 2：`NativeEglPresenter`** | Tier 1 超过 8 层、API 29–30 非全屏纯色层、非 SurfaceFlinger 窗口（如 `SurfaceTexture`）或 `debug.rosetta.presenter=egl` 时降级 | 独立 `EGLContext` 单 Pass `samplerExternalOES` 硬件合成（`eglSwapBuffersWithDamageKHR`）；作为 Tier 1 降级时先合成到离屏环形 `AHardwareBuffer` 再提交 `ASurfaceTransaction` | `EGL_ANDROID_native_fence_sync` GPU 侧等待 acquire fence 并导出绘制完成 release `sync_file` |
 
 可通过系统属性 `debug.rosetta.presenter=egl` 在 API 29+ 设备上强制回落到 Tier 2 做对比回归。静态桌面在无脏帧时自动停止请求 `AChoreographer` 回调，保持零空闲 VSYNC 唤醒。
 
@@ -76,7 +76,7 @@ flowchart LR
 
 ## 2D `wl_shm` 直写与双缓冲加速
 
-2D `wl_shm` 表面与默认光标脱离 gfxstream `ColorBuffer`，直接由 `Native2dStore`（`runtime/display/native/src/presenter/ahb_2d.rs`）分配原生 API 26 `AHardwareBuffer`：
+2D `wl_shm` 表面与默认光标脱离 gfxstream `ColorBuffer`，直接由 `Native2dStore`（`runtime/display/native/src/presenter/ahb_2d.rs`）分配原生 `AHardwareBuffer`：
 
 - **格式探测与免 CPU 通道重排**：启动时首次探测 `HAL_PIXEL_FORMAT_BGRA_8888`（值 `5`，带 `CPU_WRITE_OFTEN | GPU_SAMPLED_IMAGE | COMPOSER_OVERLAY`）。硬件支持时（如高通 Adreno Android 14），Wayland `ARGB8888`/`XRGB8888` 直接按原始字节写入 BGRA AHB，`XRGB8888` 依靠 HWC `ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE` 与着色器 `uForceOpaque` 忽略 X 通道，实现**零 CPU 字节重排、零 CPU Alpha 改写与 Tier 1 HWC `DEVICE` 直出**；硬件不支持原生 BGRA AHB 时，Tier 2 通过片段着色器 `uSwizzleRb` 零 CPU 重排，Tier 1 通过单遍 ARM64 NEON `vqtbl1q_u8`（每指令 4 像素、64 字节展开）融合进写操作直写锁定 AHB。
 - **零整帧中转直写**：带 `F_SEAL_SHRINK` 的 `wl_shm` 池直接从只读 `mmap` 单次拷贝/NEON 流写进 `AHardwareBuffer_lock` 地址；未加封 FD 在全宽连续步距免重排场景下单次 `pread` 直写锁定 AHB，其余场景以 64 KiB L2 驻留条带分块 `pread` 后只写输出到 AHB，避免读取 Android Write-Combining gralloc 内存并彻底消除 16 MiB 级中转 `Vec`。

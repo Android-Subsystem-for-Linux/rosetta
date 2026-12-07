@@ -341,11 +341,7 @@ internal class VideoDecoderHost {
             ) {
                 return false
             }
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                info.isHardwareAccelerated && !info.isSoftwareOnly
-            } else {
-                true
-            }
+            return info.isHardwareAccelerated && !info.isSoftwareOnly
         }
 
         private fun mimeToCodecId(mime: String): UInt? = when (mime.lowercase()) {
@@ -353,7 +349,7 @@ internal class VideoDecoderHost {
             MediaFormat.MIMETYPE_VIDEO_HEVC -> CODEC_HEVC
             MediaFormat.MIMETYPE_VIDEO_VP8 -> CODEC_VP8
             MediaFormat.MIMETYPE_VIDEO_VP9 -> CODEC_VP9
-            "video/av01" -> CODEC_AV1
+            MediaFormat.MIMETYPE_VIDEO_AV1 -> CODEC_AV1
             else -> null
         }
 
@@ -365,11 +361,7 @@ internal class VideoDecoderHost {
             return when (codecId) {
                 CODEC_HEVC -> profiles.any {
                     it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
-                        (
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                                it.profile ==
-                                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
-                            )
+                        it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
                 }
 
                 CODEC_VP9 -> profiles.any {
@@ -377,7 +369,7 @@ internal class VideoDecoderHost {
                         it.profile == MediaCodecInfo.CodecProfileLevel.VP9Profile2HDR
                 }
 
-                CODEC_AV1 -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && profiles.any {
+                CODEC_AV1 -> profiles.any {
                     it.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10
                 }
 

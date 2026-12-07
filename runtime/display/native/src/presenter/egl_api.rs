@@ -1,5 +1,5 @@
 //! Dynamically loaded Android native EGL 1.4+ / GLES 2+ extension function table for
-//! `NativeEglPresenter` (zero hard symbol dependencies beyond API 26 libc/dlfcn).
+//! `NativeEglPresenter` (zero hard symbol dependencies beyond API 29 libc/dlfcn).
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::sync::OnceLock;

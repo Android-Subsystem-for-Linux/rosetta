@@ -33,7 +33,7 @@ flowchart LR
 
 ## 支持范围与硬件探测规则
 
-`VideoDecoderHost.discoverHardwareCodecs()`（`runtime/display/android/src/main/kotlin/com/github/rosetta/sys/display/VideoDecoderHost.kt`）在 `DisplayRole` 启动时遍历 `MediaCodecList(REGULAR_CODECS)`，**仅接受真实硬件解码器**（API 29+ 强制要求 `info.isHardwareAccelerated == true` 且非软件实现；API 26–28 按前缀拒绝 `OMX.google.*`、`c2.android.*`、`OMX.ffmpeg.*` 等已知软解器），不做软件解码回退：
+`VideoDecoderHost.discoverHardwareCodecs()`（`runtime/display/android/src/main/kotlin/com/github/rosetta/sys/display/VideoDecoderHost.kt`）在 `DisplayRole` 启动时遍历 `MediaCodecList(REGULAR_CODECS)`，**仅接受真实硬件解码器**（拒绝 `OMX.google.*`、`c2.android.*`、`OMX.ffmpeg.*` 等已知软解前缀，并强制要求 `info.isHardwareAccelerated == true && !info.isSoftwareOnly`），不做软件解码回退：
 
 | 编解码器 | V4L2 FourCC | VA-API Profile | 输出像素格式 | 说明 |
 | --- | --- | --- | --- | --- |

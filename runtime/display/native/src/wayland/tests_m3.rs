@@ -545,10 +545,16 @@ fn fifo_barrier_tearing_color_management_and_activation() {
     surf.commit();
     eq.roundtrip(&mut cs).unwrap();
 
-    // Create BT.2020 PQ, Display-P3, and scRGB linear color descriptions.
+    // Create BT.2020 PQ (with HDR10 SMPTE 2086 + CTA-861.3 static metadata), Display-P3, and scRGB linear.
     let c_pq = color_mgr.create_parametric_creator(&qh, ());
     c_pq.set_primaries_named(wp_color_manager_v1::Primaries::Bt2020);
     c_pq.set_tf_named(wp_color_manager_v1::TransferFunction::St2084Pq);
+    c_pq.set_mastering_display_primaries(
+        708_000, 292_000, 170_000, 797_000, 131_000, 46_000, 312_700, 329_000,
+    );
+    c_pq.set_mastering_luminance(50, 1000);
+    c_pq.set_max_cll(1000);
+    c_pq.set_max_fall(400);
     let desc_pq = c_pq.create(&qh, ());
 
     let c_p3 = color_mgr.create_parametric_creator(&qh, ());
@@ -626,15 +632,25 @@ fn fifo_barrier_tearing_color_management_and_activation() {
                 l.compose_mode == ROSETTA_COMPOSE_DEVICE
                     && l.cb_handle == 701
                     && l.dataspace == ADATASPACE_BT2020_PQ
+                    && l.damage_rect.is_none()
+                    && l.hdr_metadata.smpte2086.is_some_and(|m| {
+                        (m.max_luminance - 1000.0).abs() < 1e-3
+                            && (m.min_luminance - 0.005).abs() < 1e-5
+                    })
+                    && l.hdr_metadata.cta861_3.is_some_and(|c| {
+                        (c.max_content_light_level - 1000.0).abs() < 1e-3
+                            && (c.max_frame_average_light_level - 400.0).abs() < 1e-3
+                    })
                     && (l.flags & ROSETTA_LAYER_FLAG_ALLOW_TEARING) != 0
             })
         })
     }));
 
-    // Commit #2 sets wait_barrier + Display-P3; must stay blocked while frame 1 hasn't Submitted.
+    // Commit #2 sets wait_barrier + Display-P3 + partial buffer damage; must stay blocked while frame 1 hasn't Submitted.
     let seq_before = backend.scenes.lock().unwrap().last().unwrap().0;
     color_surf.set_image_description(&desc_p3, wp_color_manager_v1::RenderIntent::Relative);
     surf.attach(Some(&b2), 0, 0);
+    surf.damage_buffer(10, 20, 120, 80);
     fifo.wait_barrier();
     surf.commit();
     eq.roundtrip(&mut cs).unwrap();
@@ -645,7 +661,8 @@ fn fifo_barrier_tearing_color_management_and_activation() {
         "wp_fifo_v1.wait_barrier must block commit #2 until frame #1 submits"
     );
 
-    // Deliver FrameResult::Submitted -> barrier clears -> commit #2 submits with ADATASPACE_DISPLAY_P3.
+    // Deliver FrameResult::Submitted -> barrier clears -> commit #2 submits with ADATASPACE_DISPLAY_P3,
+    // cleared HDR metadata, and exact partial buffer damage rect.
     backend.auto_present.store(true, Ordering::SeqCst);
     frame_tx(FrameResult::Submitted { seq: seq_before });
     assert!(wait_until(Duration::from_secs(2), || {
@@ -655,6 +672,15 @@ fn fifo_barrier_tearing_color_management_and_activation() {
                 l.compose_mode == ROSETTA_COMPOSE_DEVICE
                     && l.cb_handle == 702
                     && l.dataspace == ADATASPACE_DISPLAY_P3
+                    && l.hdr_metadata.smpte2086.is_none()
+                    && l.hdr_metadata.cta861_3.is_none()
+                    && l.damage_rect
+                        == Some(crate::pixel::PixelRect {
+                            x: 10,
+                            y: 20,
+                            width: 120,
+                            height: 80,
+                        })
             })
         })
     }));

@@ -136,7 +136,7 @@ def is_excluded(rel: str) -> bool:
             return True
     if rel.startswith("sysroot/usr/lib/aarch64-linux-android/"):
         parts = rel.split("/")
-        if len(parts) >= 5 and parts[4].isdigit() and parts[4] != "26":
+        if len(parts) >= 5 and parts[4].isdigit() and parts[4] != "29":
             return True
     for pat in EXCLUDED_GLOBS:
         if fnmatch.fnmatch(rel, pat):

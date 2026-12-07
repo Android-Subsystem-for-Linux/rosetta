@@ -53,7 +53,7 @@ class DevToolsProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         require(mode == "r") { "仅支持只读读取: $mode" }
         val caller = Binder.getCallingUid()
-        check(caller == Process.myUid() || caller == SHELL_UID || caller == 0) {
+        check(caller == Process.myUid() || caller == Process.SHELL_UID || caller == 0) {
             "CLI 调用者无权限: $caller"
         }
         return when (uri.pathSegments.firstOrNull()) {
@@ -245,7 +245,6 @@ class DevToolsProvider : ContentProvider() {
     companion object {
         private val WORKER_READY_TIMEOUT = 8.seconds
         private val WORKER_POLL_DELAY = 50.milliseconds
-        private const val SHELL_UID = 2000 // Process.SHELL_UID is unavailable on API26.
         private const val ATTACH = "attach"
         private const val HOST = "host"
         private const val HOST_BINARY = "devtools"

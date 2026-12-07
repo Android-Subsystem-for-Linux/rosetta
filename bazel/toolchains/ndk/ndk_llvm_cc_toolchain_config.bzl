@@ -1,7 +1,7 @@
 """Unified Bazel cc_toolchain_config reusing Android NDK's bundled LLVM/Clang/LLD.
 
 Serves all Android and Linux cross-compilation targets with zero standalone LLVM download:
-- `android_arm64_api26` (aarch64-linux-android26, prioritizes api-26 libc.so over static libc.a)
+- `android_arm64_api29` (aarch64-linux-android29, prioritizes api-29 libc.so over static libc.a)
 - `linux_arm64_gnu`     (aarch64-unknown-linux-gnu + Debian glibc 2.37 + libc++ 18 headers)
 - `linux_arm64_musl`    (aarch64-unknown-linux-musl + Debian musl-dev + libgcc-13-dev, static)
 - `linux_x86_64_gnu`    (x86_64-unknown-linux-gnu + Debian glibc 2.44)
@@ -66,8 +66,8 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
 
     supports_pic_enabled = True
 
-    if mode == "android_arm64_api26":
-        target_triple = "aarch64-linux-android26"
+    if mode == "android_arm64_api29":
+        target_triple = "aarch64-linux-android29"
         sysroot_rel = ndk_root + "/sysroot"
         sysroot_abs = ndk_abs + "/sysroot" if ndk_abs else ""
         compile_flags.extend([
@@ -78,9 +78,9 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
         link_flags.extend([
             "--target=" + target_triple,
             "--sysroot=" + sysroot_rel,
-            # Prioritize API 26 dynamic libc.so ahead of parent dir static libc.a
+            # Prioritize API 29 dynamic libc.so ahead of parent dir static libc.a
             # (NDK r30 libc.a defines rust_eh_personality and collides with Rust libstd).
-            "-L" + sysroot_rel + "/usr/lib/aarch64-linux-android/26",
+            "-L" + sysroot_rel + "/usr/lib/aarch64-linux-android/29",
             # Static C++ runtime archives are only pulled in when C++ symbols are referenced.
             "-lc++_static",
             "-lc++abi",
@@ -267,7 +267,7 @@ ndk_llvm_cc_toolchain_config = rule(
         "mode": attr.string(
             mandatory = True,
             values = [
-                "android_arm64_api26",
+                "android_arm64_api29",
                 "linux_arm64_gnu",
                 "linux_arm64_musl",
                 "linux_x86_64_gnu",

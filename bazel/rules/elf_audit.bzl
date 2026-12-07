@@ -1,5 +1,7 @@
 """ELF dynamic import/export/ABI audit gates using NDK llvm-readelf and llvm-nm."""
 
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+
 def _android_elf_audit_impl(ctx):
     stamp = ctx.actions.declare_file(ctx.label.name + ".ok")
     spec = ctx.actions.declare_file(ctx.label.name + ".spec.json")
@@ -12,7 +14,7 @@ def _android_elf_audit_impl(ctx):
             "mode": "android_api",
             "api_level": ctx.attr.api_level,
             "elf": ctx.file.elf.path,
-            "stubs_dir": ndk.android_api26_libc_stub.dirname,
+            "stubs_dir": ndk.android_api29_libc_stub.dirname,
             "extra_providers": {
                 f.basename: f.path
                 for f in ctx.files.extra_providers
@@ -37,12 +39,12 @@ def _android_elf_audit_impl(ctx):
                 ctx.file._script,
                 ndk.llvm_readelf,
                 ndk.llvm_nm,
-                ndk.android_api26_libc_stub,
+                ndk.android_api29_libc_stub,
                 ctx.file.elf,
                 spec,
             ] + ctx.files.extra_providers,
             transitive = [
-                ndk.android_api26_stubs,
+                ndk.android_api29_stubs,
                 ndk.llvm_runtime_libs,
             ],
         ),
@@ -59,7 +61,7 @@ android_elf_audit = rule(
     implementation = _android_elf_audit_impl,
     attrs = {
         "elf": attr.label(mandatory = True, allow_single_file = True),
-        "api_level": attr.int(default = 26),
+        "api_level": attr.int(default = ANDROID_MIN_SDK),
         "extra_providers": attr.label_list(allow_files = True),
         "required_exports": attr.string_list(),
         "allow_weak_undefined": attr.bool(default = True),

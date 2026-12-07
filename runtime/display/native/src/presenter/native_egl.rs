@@ -1,5 +1,5 @@
-//! Tier 2 single-pass native EGL / GLES 3.2 hardware presenter (API 26–28 primary and
-//! Tier 1 >8-layer offscreen AHB fallback composer).
+//! Tier 2 single-pass native EGL / GLES 3.2 hardware presenter (Tier 1 >8-layer /
+//! non-SurfaceFlinger offscreen AHB fallback composer and `debug.rosetta.presenter=egl` override).
 
 use std::collections::HashMap;
 use std::ffi::{c_int, c_uint, c_void};

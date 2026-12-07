@@ -162,7 +162,7 @@ unsafe fn load_vk_fn<T: Copy>(
     }
 }
 
-/// Probes Android's `libvulkan.so` dynamically (API 26 safe, no link-time dependency) for a real
+/// Probes Android's `libvulkan.so` dynamically (no link-time dependency) for a real
 /// hardware Vulkan >= 1.1 GPU supporting AHB external memory interop. Returns `None` when only
 /// software or incompatible Vulkan devices exist (zero software fallback).
 pub fn probe_hardware_vulkan() -> Option<VulkanDeviceInfo> {

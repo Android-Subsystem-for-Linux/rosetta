@@ -22,7 +22,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 
 | 外部仓库 | 版本 | 用途 |
 |---|---|---|
-| `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse`、`libpulsecommon-17.0`、`libpulsecore-17.0`、`libprotocol-native`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，内置纯 C Bionic API 26–32 兼容层（`runtime/audio/native/pulseaudio/android-bionic-compat.{c,h}`） |
+| `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse`、`libpulsecommon-17.0`、`libpulsecore-17.0`、`libprotocol-native`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，内置纯 C Bionic API 29–32 兼容层（`runtime/audio/native/pulseaudio/android-bionic-compat.{c,h}`） |
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，静态链接进宿主音频库） |
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（静态链接进宿主音频库） |
 | `@quickjs_ng` | `v0.18.0` | `devtools/cli` 的 QuickJS-NG 运行时；同源编译宿主 `qjsc` 字节码编译器与目标 `libqjs.a`，保证字节码版本一致 |

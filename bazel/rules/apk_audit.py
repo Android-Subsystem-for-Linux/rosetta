@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generic invariant-driven APK contract auditor.
 
-Audits universal APK invariants (16 KB zipalign, v2/v3 signatures, all lib/*/*.so ELF64 16 KB
+Audits universal APK invariants (16 KB zipalign, v3 signature, all lib/*/*.so ELF64 16 KB
 PT_LOAD + ZIP_STORED, all classes*.dex ZIP_STORED, zero unexpanded ${applicationId}) plus
 build-derived native libs, stored asset trees, and optional ART baseline profiles from ApkPackInfo.
 """
@@ -68,8 +68,7 @@ def main() -> int:
         text=True,
         check=True,
     )
-    if "Verified using v2 scheme (APK Signature Scheme v2): true" not in sig.stdout:
-        sys.exit(f"APK missing v2 signature:\n{sig.stdout}")
+    # On minSdk >= 28, apksigner verify validates APK Signature Scheme v3 (which supersedes v2).
     if "Verified using v3 scheme (APK Signature Scheme v3): true" not in sig.stdout:
         sys.exit(f"APK missing v3 signature:\n{sig.stdout}")
 

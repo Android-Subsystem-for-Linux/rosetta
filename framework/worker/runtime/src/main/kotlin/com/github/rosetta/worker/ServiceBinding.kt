@@ -14,7 +14,9 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -86,7 +88,7 @@ class ServiceBinding(
                 finish()
                 error("Original AMS Service is no longer running")
             }
-            registered.set(context.bindService(intent, connection, flags))
+            registered.set(context.bindService(intent, flags, BINDING_EXECUTOR, connection))
             if (!registered.get()) {
                 runCatching { context.unbindService(connection) }.onFailure {}
                 finish()
@@ -128,7 +130,14 @@ class ServiceBinding(
     fun retain() {
         if (flags and Context.BIND_AUTO_CREATE != 0) return
         check(!released.get() && !stopRequested.get())
-        check(context.bindService(intent, connection, flags or Context.BIND_AUTO_CREATE)) {
+        check(
+            context.bindService(
+                intent,
+                flags or Context.BIND_AUTO_CREATE,
+                BINDING_EXECUTOR,
+                connection,
+            ),
+        ) {
             "AMS rejected the validated Service retention"
         }
     }
@@ -193,6 +202,7 @@ class ServiceBinding(
     }
 
     private companion object {
+        val BINDING_EXECUTOR = Dispatchers.Default.asExecutor()
         val CONNECT_TIMEOUT = 15.seconds
         val CALL_TIMEOUT = 30.seconds
         val DEATH_TIMEOUT = 20.seconds

@@ -36,23 +36,8 @@ _WAYLAND_DEPS = [
 ]
 
 # ---------------------------------------------------------------------------
-# 1. Host libgfxstream_backend.so (Android ARM64 API 26, 16 KB page-aligned)
+# 1. Host libgfxstream_backend.so (Android ARM64 API 29, 16 KB page-aligned)
 # ---------------------------------------------------------------------------
-cc_library(
-    name = "bionic26",
-    srcs = ["bridge/bionic26.c"],
-    copts = [
-        "-std=c11",
-        "-fPIC",
-        "-fvisibility=hidden",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-    ],
-    target_compatible_with = _ANDROID_ARM64,
-    alwayslink = True,
-)
-
 cc_library(
     name = "android_window_bridge",
     srcs = ["bridge/android_window_bridge.cpp"],
@@ -78,7 +63,6 @@ cc_binary(
     linkopts = [
         "-Wl,-soname,libgfxstream_backend.so",
         "-Wl,-z,max-page-size=16384",
-        "-Wl,-u,aligned_alloc",
         "-Wl,-u,initLibrary",
         "-Wl,-u,stream_renderer_init",
     ],
@@ -87,7 +71,6 @@ cc_binary(
     target_compatible_with = _ANDROID_ARM64,
     deps = [
         ":android_window_bridge",
-        ":bionic26",
         "@gfxstream//host:gfxstream_backend_shared",
     ],
 )
@@ -101,7 +84,6 @@ android_gfxstream_so(
 
 android_elf_audit(
     name = "libgfxstream_backend_so",
-    api_level = 26,
     elf = ":libgfxstream_backend_built",
     required_exports = [
         "rosetta_gfxstream_open_color_buffer",
@@ -152,7 +134,6 @@ rust_shared_library(
 
 android_elf_audit(
     name = "rosetta_display_so",
-    api_level = 26,
     elf = ":rosetta_display",
     extra_providers = [":libgfxstream_backend_so"],
     target_compatible_with = _ANDROID_ARM64,
@@ -193,6 +174,6 @@ rust_clippy_test(
 
 rust_clippy_test(
     name = "display_clippy_android_test",
-    platform = "//bazel/platforms:android_arm64_api26",
+    platform = "//bazel/platforms:android_arm64_api29",
     targets = [":rosetta_display"],
 )

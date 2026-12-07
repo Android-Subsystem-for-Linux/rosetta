@@ -31,8 +31,8 @@ toolchain_type(name = "tools_toolchain_type")
         "libclang_files",
         "llvm_runtime_libs",
         "libclang_runtime_files",
-        "android_api26_stubs",
-        "android_api26_libc_stub",
+        "android_api29_stubs",
+        "android_api29_libc_stub",
         "llvm_tool_files",
         "sysroot_files",
         "all_llvm_files",
@@ -64,26 +64,26 @@ toolchain(
 )
 
 toolchain(
-    name = "toolchain_rbe_android_arm64_api26",
+    name = "toolchain_rbe_android_arm64_api29",
     exec_compatible_with = _RBE_EXEC_COMPAT,
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
         "//bazel/platforms:bionic",
     ],
-    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_android_arm64_api26",
+    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_android_arm64_api29",
     toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
 )
 
 toolchain(
-    name = "toolchain_local_android_arm64_api26",
+    name = "toolchain_local_android_arm64_api29",
     exec_compatible_with = _LOCAL_EXEC_COMPAT,
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
         "//bazel/platforms:bionic",
     ],
-    toolchain = "@ndk_tools//:cc_toolchain_android_arm64_api26",
+    toolchain = "@ndk_tools//:cc_toolchain_android_arm64_api29",
     toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
 )
 

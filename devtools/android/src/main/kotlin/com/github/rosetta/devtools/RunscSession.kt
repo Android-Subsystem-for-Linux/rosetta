@@ -230,7 +230,7 @@ internal class RunscSession(
 
     private suspend fun relayOutput(stderr: Boolean, read: suspend (ByteBuffer) -> Int) {
         val bytes = ByteBuffer.allocateDirect(OUTPUT_CHUNK_BYTES)
-        // Buffer's methods are available on API26 without covariant ByteBuffer overrides.
+        // Upcast to Buffer so API 29-30 ART does not resolve JDK 9+ covariant ByteBuffer overrides.
         val state: Buffer = bytes
         while (true) {
             state.clear()

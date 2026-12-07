@@ -1,4 +1,4 @@
-//! Tier 1 Android API 29+ hardware overlay presenter powered by `ASurfaceControl` and atomic
+//! Tier 1 Android hardware overlay presenter powered by `ASurfaceControl` and atomic
 //! `ASurfaceTransaction` commits (zero GPU blit HWC `DEVICE` direct scanout + hardware release fences).
 
 use std::collections::HashMap;
@@ -23,6 +23,7 @@ struct BufferSlot {
     sc: NonNull<ASurfaceControl>,
     in_tree: bool,
     current_cb: Option<u32>,
+    last_geometry: Option<(ARect, ARect, u32)>,
 }
 
 struct ColorSlot {
@@ -31,7 +32,6 @@ struct ColorSlot {
 }
 
 pub struct SurfaceControlPresenter {
-    api: &'static SurfaceControlApi,
     ahb_2d: Arc<Native2dStore>,
     root_sc: Option<NonNull<ASurfaceControl>>,
     width: i32,
@@ -44,9 +44,8 @@ pub struct SurfaceControlPresenter {
 }
 
 impl SurfaceControlPresenter {
-    pub fn new(api: &'static SurfaceControlApi, ahb_2d: Arc<Native2dStore>) -> Self {
+    pub fn new(ahb_2d: Arc<Native2dStore>) -> Self {
         Self {
-            api,
             ahb_2d,
             root_sc: None,
             width: 0,
@@ -70,7 +69,7 @@ impl SurfaceControlPresenter {
         if layers.len() > MAX_HW_OVERLAY_LAYERS {
             return false;
         }
-        let has_color_bounds = self.api.has_api31_color_bounds();
+        let has_color_bounds = api31_color_bounds().is_some();
         for layer in layers {
             match layer.compose_mode {
                 ROSETTA_COMPOSE_DEVICE => {
@@ -103,11 +102,12 @@ impl SurfaceControlPresenter {
             let n = self.buffer_slots.len();
             let name = CString::new(format!("RosettaLayer-{n}")).ok()?;
             // SAFETY: `root` is a live `ASurfaceControl*` and `name` is NUL-terminated.
-            let sc = NonNull::new(unsafe { (self.api.create)(root.as_ptr(), name.as_ptr()) })?;
+            let sc = NonNull::new(unsafe { ASurfaceControl_create(root.as_ptr(), name.as_ptr()) })?;
             self.buffer_slots.push(BufferSlot {
                 sc,
                 in_tree: true,
                 current_cb: None,
+                last_geometry: None,
             });
         }
         self.buffer_slots.get_mut(idx)
@@ -122,7 +122,7 @@ impl SurfaceControlPresenter {
             let n = self.color_slots.len();
             let name = CString::new(format!("RosettaColor-{n}")).ok()?;
             // SAFETY: `root` is a live `ASurfaceControl*` and `name` is NUL-terminated.
-            let sc = NonNull::new(unsafe { (self.api.create)(root.as_ptr(), name.as_ptr()) })?;
+            let sc = NonNull::new(unsafe { ASurfaceControl_create(root.as_ptr(), name.as_ptr()) })?;
             self.color_slots.push(ColorSlot { sc, in_tree: true });
         }
         self.color_slots.get_mut(idx)
@@ -132,12 +132,13 @@ impl SurfaceControlPresenter {
         if self.fallback_slot.is_none() {
             // SAFETY: `root` is a live `ASurfaceControl*`.
             let sc = NonNull::new(unsafe {
-                (self.api.create)(root.as_ptr(), c"RosettaFallback".as_ptr())
+                ASurfaceControl_create(root.as_ptr(), c"RosettaFallback".as_ptr())
             })?;
             self.fallback_slot = Some(BufferSlot {
                 sc,
                 in_tree: true,
                 current_cb: None,
+                last_geometry: None,
             });
         }
         self.fallback_slot.as_mut()
@@ -156,10 +157,11 @@ impl SurfaceControlPresenter {
                 // SAFETY: Clearing buffer and reparenting unused child out of tree guarantees
                 // immediate AHB drop and release fence delivery in OnComplete.
                 unsafe {
-                    (self.api.tx_set_buffer)(tx, slot.sc.as_ptr(), std::ptr::null_mut(), -1);
-                    (self.api.tx_reparent)(tx, slot.sc.as_ptr(), std::ptr::null_mut());
+                    ASurfaceTransaction_setBuffer(tx, slot.sc.as_ptr(), std::ptr::null_mut(), -1);
+                    ASurfaceTransaction_reparent(tx, slot.sc.as_ptr(), std::ptr::null_mut());
                 }
                 slot.in_tree = false;
+                slot.last_geometry = None;
                 if let Some(prev) = slot.current_cb.take() {
                     replaced_by_sc.insert(slot.sc.as_ptr() as usize, prev);
                 }
@@ -168,7 +170,7 @@ impl SurfaceControlPresenter {
         for slot in self.color_slots.iter_mut().skip(used_colors) {
             if slot.in_tree {
                 // SAFETY: Reparenting unused solid-color child out of tree.
-                unsafe { (self.api.tx_reparent)(tx, slot.sc.as_ptr(), std::ptr::null_mut()) };
+                unsafe { ASurfaceTransaction_reparent(tx, slot.sc.as_ptr(), std::ptr::null_mut()) };
                 slot.in_tree = false;
             }
         }
@@ -178,11 +180,12 @@ impl SurfaceControlPresenter {
         {
             // SAFETY: Clearing buffer and reparenting fallback slot out of tree when returning to direct overlays.
             unsafe {
-                (self.api.tx_set_buffer)(tx, fb.sc.as_ptr(), std::ptr::null_mut(), -1);
-                (self.api.tx_reparent)(tx, fb.sc.as_ptr(), std::ptr::null_mut());
+                ASurfaceTransaction_setBuffer(tx, fb.sc.as_ptr(), std::ptr::null_mut(), -1);
+                ASurfaceTransaction_reparent(tx, fb.sc.as_ptr(), std::ptr::null_mut());
             }
             fb.in_tree = false;
             fb.current_cb = None;
+            fb.last_geometry = None;
         }
     }
 
@@ -196,9 +199,8 @@ impl SurfaceControlPresenter {
         on_frame_result: &FrameResultFn,
     ) -> PresentOutcome {
         let (fb_w, fb_h) = fb_size;
-        let api = self.api;
         // SAFETY: Creating a new atomic ASurfaceTransaction.
-        let tx = unsafe { (api.tx_create)() };
+        let tx = unsafe { ASurfaceTransaction_create() };
         if tx.is_null() {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
@@ -258,21 +260,29 @@ impl SurfaceControlPresenter {
                     buf_idx += 1;
 
                     let sc = slot.sc.as_ptr();
+                    let was_in_tree = slot.in_tree;
                     if !slot.in_tree {
                         // SAFETY: Reattaching pooled child slot under live `root`.
-                        unsafe { (api.tx_reparent)(tx, sc, root.as_ptr()) };
+                        unsafe { ASurfaceTransaction_reparent(tx, sc, root.as_ptr()) };
                         slot.in_tree = true;
                     }
-                    if let Some(prev) = slot.current_cb.replace(layer.cb_handle)
+                    let prev_cb = slot.current_cb.replace(layer.cb_handle);
+                    if let Some(prev) = prev_cb
                         && prev != layer.cb_handle
                     {
                         replaced_by_sc.insert(sc as usize, prev);
                     }
+                    let geom = (src_rect, dst_rect, layer.transform);
+                    let can_partial_damage =
+                        was_in_tree && prev_cb.is_some() && slot.last_geometry == Some(geom);
+                    slot.last_geometry = Some(geom);
+                    if !can_partial_damage {
+                        layer.damage_rect = None;
+                    }
 
-                    // SAFETY: `tx`, `sc`, and `ahb` stay live across `tx_apply`.
+                    // SAFETY: `tx`, `sc`, and `ahb` stay live across `ASurfaceTransaction_apply`.
                     unsafe {
                         apply_buffer_layer_tx(
-                            api,
                             tx,
                             sc,
                             &ahb,
@@ -292,11 +302,11 @@ impl SurfaceControlPresenter {
                     let sc = slot.sc.as_ptr();
                     if !slot.in_tree {
                         // SAFETY: Reattaching pooled solid-color slot under live `root`.
-                        unsafe { (api.tx_reparent)(tx, sc, root.as_ptr()) };
+                        unsafe { ASurfaceTransaction_reparent(tx, sc, root.as_ptr()) };
                         slot.in_tree = true;
                     }
                     // SAFETY: `tx` and `sc` are valid live pointers.
-                    unsafe { apply_color_layer_tx(api, tx, sc, z_order as i32, &layer) };
+                    unsafe { apply_color_layer_tx(tx, sc, z_order as i32, &layer) };
                 }
                 _ => {}
             }
@@ -344,9 +354,8 @@ impl SurfaceControlPresenter {
             }
         };
 
-        let api = self.api;
         // SAFETY: Creating atomic transaction for the composed fallback buffer.
-        let tx = unsafe { (api.tx_create)() };
+        let tx = unsafe { ASurfaceTransaction_create() };
         if tx.is_null() {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
@@ -356,13 +365,13 @@ impl SurfaceControlPresenter {
 
         let Some(slot) = self.ensure_fallback_slot(root) else {
             // SAFETY: Deleting unused transaction on error.
-            unsafe { (api.tx_delete)(tx) };
+            unsafe { ASurfaceTransaction_delete(tx) };
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         };
         let sc = slot.sc.as_ptr();
         if !slot.in_tree {
             // SAFETY: Reattaching fallback slot under live `root`.
-            unsafe { (api.tx_reparent)(tx, sc, root.as_ptr()) };
+            unsafe { ASurfaceTransaction_reparent(tx, sc, root.as_ptr()) };
             slot.in_tree = true;
         }
         let full = ARect {
@@ -374,13 +383,20 @@ impl SurfaceControlPresenter {
         let acq_fd = acq_fence.map(IntoRawFd::into_raw_fd).unwrap_or(-1);
         // SAFETY: Submitting composed AHB and its GPU completion fence on `fallback_slot`.
         unsafe {
-            (api.tx_set_buffer)(tx, sc, ahb.as_ptr(), acq_fd);
-            (api.tx_set_geometry)(tx, sc, &full, &full, 0);
-            (api.tx_set_z_order)(tx, sc, 0);
-            (api.tx_set_buffer_alpha)(tx, sc, 1.0);
-            (api.tx_set_buffer_transparency)(tx, sc, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-            (api.tx_set_buffer_data_space)(tx, sc, ADATASPACE_SRGB);
-            (api.tx_set_visibility)(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+            ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ptr(), acq_fd);
+            ASurfaceTransaction_setGeometry(tx, sc, &full, &full, 0);
+            ASurfaceTransaction_setZOrder(tx, sc, 0);
+            ASurfaceTransaction_setBufferAlpha(tx, sc, 1.0);
+            ASurfaceTransaction_setBufferTransparency(
+                tx,
+                sc,
+                ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE,
+            );
+            ASurfaceTransaction_setBufferDataSpace(tx, sc, ADATASPACE_SRGB);
+            ASurfaceTransaction_setDamageRegion(tx, sc, std::ptr::null(), 0);
+            ASurfaceTransaction_setHdrMetadata_smpte2086(tx, sc, std::ptr::null());
+            ASurfaceTransaction_setHdrMetadata_cta861_3(tx, sc, std::ptr::null());
+            ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
         }
 
         self.apply_transaction(
@@ -405,7 +421,6 @@ impl SurfaceControlPresenter {
         on_frame_result: &FrameResultFn,
     ) {
         let ctx = Box::new(OnCompleteContext {
-            api: self.api,
             seq,
             fallback_time_ns,
             replaced_by_sc,
@@ -416,9 +431,9 @@ impl SurfaceControlPresenter {
         // SAFETY: `raw_ctx` transfers ownership to `on_surface_tx_complete`, which SurfaceFlinger
         // invokes exactly once per applied transaction and reclaims via `Box::from_raw`.
         unsafe {
-            (self.api.tx_set_on_complete)(tx, raw_ctx, on_surface_tx_complete);
-            (self.api.tx_apply)(tx);
-            (self.api.tx_delete)(tx);
+            ASurfaceTransaction_setOnComplete(tx, raw_ctx, on_surface_tx_complete);
+            ASurfaceTransaction_apply(tx);
+            ASurfaceTransaction_delete(tx);
         }
     }
 }
@@ -432,7 +447,7 @@ impl FramePresenter for SurfaceControlPresenter {
         self.detach();
         // SAFETY: `window` is a valid live `ANativeWindow*` kept alive until `detach()`.
         let Some(root) = NonNull::new(unsafe {
-            (self.api.create_from_window)(window.as_ptr(), c"RosettaRoot".as_ptr())
+            ASurfaceControl_createFromWindow(window.as_ptr(), c"RosettaRoot".as_ptr())
         }) else {
             // Non-SurfaceFlinger windows (e.g. app-side SurfaceTexture) have no parent SurfaceControl.
             warn!(
@@ -448,24 +463,24 @@ impl FramePresenter for SurfaceControlPresenter {
 
         // SAFETY: Initializing root visibility and optional API 31+ clip bounds.
         unsafe {
-            let tx = (self.api.tx_create)();
+            let tx = ASurfaceTransaction_create();
             if !tx.is_null() {
-                (self.api.tx_set_visibility)(
+                ASurfaceTransaction_setVisibility(
                     tx,
                     root.as_ptr(),
                     ASURFACE_TRANSACTION_VISIBILITY_SHOW,
                 );
-                if let Some(set_crop) = self.api.tx_set_crop {
+                if let Some(bounds_api) = api31_color_bounds() {
                     let bounds = ARect {
                         left: 0,
                         top: 0,
                         right: width.max(1),
                         bottom: height.max(1),
                     };
-                    set_crop(tx, root.as_ptr(), &bounds);
+                    (bounds_api.tx_set_crop)(tx, root.as_ptr(), &bounds);
                 }
-                (self.api.tx_apply)(tx);
-                (self.api.tx_delete)(tx);
+                ASurfaceTransaction_apply(tx);
+                ASurfaceTransaction_delete(tx);
             }
         }
         self.root_sc = Some(root);
@@ -478,33 +493,38 @@ impl FramePresenter for SurfaceControlPresenter {
         if let Some(root) = self.root_sc.take() {
             // SAFETY: Atomically detaching root and all children from the window before release.
             unsafe {
-                let tx = (self.api.tx_create)();
+                let tx = ASurfaceTransaction_create();
                 if !tx.is_null() {
                     for slot in &self.buffer_slots {
-                        (self.api.tx_set_buffer)(tx, slot.sc.as_ptr(), std::ptr::null_mut(), -1);
-                        (self.api.tx_reparent)(tx, slot.sc.as_ptr(), std::ptr::null_mut());
+                        ASurfaceTransaction_setBuffer(
+                            tx,
+                            slot.sc.as_ptr(),
+                            std::ptr::null_mut(),
+                            -1,
+                        );
+                        ASurfaceTransaction_reparent(tx, slot.sc.as_ptr(), std::ptr::null_mut());
                     }
                     for slot in &self.color_slots {
-                        (self.api.tx_reparent)(tx, slot.sc.as_ptr(), std::ptr::null_mut());
+                        ASurfaceTransaction_reparent(tx, slot.sc.as_ptr(), std::ptr::null_mut());
                     }
                     if let Some(fb) = &self.fallback_slot {
-                        (self.api.tx_set_buffer)(tx, fb.sc.as_ptr(), std::ptr::null_mut(), -1);
-                        (self.api.tx_reparent)(tx, fb.sc.as_ptr(), std::ptr::null_mut());
+                        ASurfaceTransaction_setBuffer(tx, fb.sc.as_ptr(), std::ptr::null_mut(), -1);
+                        ASurfaceTransaction_reparent(tx, fb.sc.as_ptr(), std::ptr::null_mut());
                     }
-                    (self.api.tx_reparent)(tx, root.as_ptr(), std::ptr::null_mut());
-                    (self.api.tx_apply)(tx);
-                    (self.api.tx_delete)(tx);
+                    ASurfaceTransaction_reparent(tx, root.as_ptr(), std::ptr::null_mut());
+                    ASurfaceTransaction_apply(tx);
+                    ASurfaceTransaction_delete(tx);
                 }
                 for slot in self.buffer_slots.drain(..) {
-                    (self.api.release)(slot.sc.as_ptr());
+                    ASurfaceControl_release(slot.sc.as_ptr());
                 }
                 for slot in self.color_slots.drain(..) {
-                    (self.api.release)(slot.sc.as_ptr());
+                    ASurfaceControl_release(slot.sc.as_ptr());
                 }
                 if let Some(fb) = self.fallback_slot.take() {
-                    (self.api.release)(fb.sc.as_ptr());
+                    ASurfaceControl_release(fb.sc.as_ptr());
                 }
-                (self.api.release)(root.as_ptr());
+                ASurfaceControl_release(root.as_ptr());
             }
         }
         self.window_egl_mode = false;

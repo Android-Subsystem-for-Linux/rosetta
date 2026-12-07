@@ -45,25 +45,25 @@ go_binary(
 platform_target(
     name = "android_c",
     actual = ":smoke_c",
-    platform = "//bazel/platforms:android_arm64_api26",
+    platform = "//bazel/platforms:android_arm64_api29",
 )
 
 platform_target(
     name = "android_cc",
     actual = ":smoke_cc",
-    platform = "//bazel/platforms:android_arm64_api26",
+    platform = "//bazel/platforms:android_arm64_api29",
 )
 
 platform_target(
     name = "android_rs",
     actual = ":smoke_rs",
-    platform = "//bazel/platforms:android_arm64_api26",
+    platform = "//bazel/platforms:android_arm64_api29",
 )
 
 platform_target(
     name = "android_go",
     actual = ":smoke_go",
-    platform = "//bazel/platforms:android_arm64_api26",
+    platform = "//bazel/platforms:android_arm64_api29",
 )
 
 platform_target(

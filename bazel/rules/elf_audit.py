@@ -54,6 +54,20 @@ def verify_16kb_alignment(readelf_bin, elf):
         raise RuntimeError(f"{elf} has no PT_LOAD segments")
 
 
+def verify_no_static_tls(readelf_bin, elf, dynamic):
+    # Android API 29+ uses native ELF TLS; Bionic's dlopen rejects initial-exec TLS
+    # (DF_STATIC_TLS / R_AARCH64_TLS_TPREL64) in APK shared libraries.
+    if re.search(r"\(FLAGS\)\s+.*\bSTATIC_TLS\b", dynamic):
+        raise RuntimeError(
+            f"{elf} sets DF_STATIC_TLS (initial-exec TLS), which Android Bionic dlopen rejects"
+        )
+    relocs = run_tool([readelf_bin, "-rW", elf])
+    if "R_AARCH64_TLS_TPREL64" in relocs:
+        raise RuntimeError(
+            f"{elf} contains R_AARCH64_TLS_TPREL64 (initial-exec TLS), incompatible with Android dlopen"
+        )
+
+
 def audit_android_api(readelf_bin, nm_bin, spec):
     elf = spec["elf"]
     stubs_dir = spec["stubs_dir"]
@@ -63,6 +77,7 @@ def audit_android_api(readelf_bin, nm_bin, spec):
     verify_16kb_alignment(readelf_bin, elf)
 
     dynamic = run_tool([readelf_bin, "-d", elf])
+    verify_no_static_tls(readelf_bin, elf, dynamic)
     needed = re.findall(r"Shared library: \[([^\]]+)\]", dynamic)
 
     available = set()

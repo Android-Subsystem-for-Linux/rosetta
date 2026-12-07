@@ -217,11 +217,7 @@ class DevToolsBindingTest {
         val nullPending = async(Dispatchers.IO) { attach(emptyEdge, authority, 2003, "null") }
         await { empty.connections.size == 1 }
         withContext(Dispatchers.Main) {
-            // API26 has no SDK callback. Invoke our own override to test its error path.
-            empty.connections[0].javaClass
-                .getDeclaredMethod("onNullBinding", ComponentName::class.java)
-                .apply { isAccessible = true }
-                .invoke(empty.connections[0], empty.component)
+            empty.connections[0].onNullBinding(empty.component)
         }
         assertTrue("expected error on onNullBinding", nullPending.await().hasError())
         assertEquals(1, empty.unbinds.get())

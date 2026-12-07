@@ -16,7 +16,7 @@ flowchart LR
 
 | 项目 | 要求 |
 |---|---|
-| 设备 | arm64 Android 8.0（API 26）以上，宿主页大小为 4 KiB。支持的环境与已测试范围是两回事，见[验收结果](../results/acceptance.md) |
+| 设备 | arm64 Android 10.0（API 29）以上，宿主页大小为 4 KiB。支持的环境与已测试范围是两回事，见[验收结果](../results/acceptance.md) |
 | 开发机 | macOS、adb，以及[构建工具链](../development/building.md#环境) |
 | 程序输入 | 你准备的 Linux rootfs，即包含程序及其依赖的根目录；例如有 `/bin/sh` 的 arm64 根目录 |
 

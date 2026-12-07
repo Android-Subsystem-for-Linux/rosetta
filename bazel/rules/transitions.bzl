@@ -2,7 +2,7 @@
 
 def _android_gfxstream_transition_impl(settings, attr):
     return {
-        "//command_line_option:platforms": "//bazel/platforms:android_arm64_api26",
+        "//command_line_option:platforms": "//bazel/platforms:android_arm64_api29",
         "//command_line_option:compilation_mode": "opt",
         "//command_line_option:stamp": False,
         "@rules_rust//rust/settings:extra_rustc_flags": [],
@@ -128,7 +128,7 @@ linux_guest_opt_artifact = rule(
 def _android_arm64_build_transition_impl(settings, attr):
     is_release = attr.build_mode == "release"
     return {
-        "//command_line_option:platforms": [Label("//bazel/platforms:android_arm64_api26")],
+        "//command_line_option:platforms": [Label("//bazel/platforms:android_arm64_api29")],
         "//command_line_option:compilation_mode": "opt" if is_release else "fastbuild",
         "//command_line_option:stamp": is_release,
         "@rules_rust//rust/settings:extra_rustc_flags": [] if is_release else ["-Copt-level=2"],
@@ -147,14 +147,14 @@ android_arm64_build_transition = transition(
 
 def _ensure_android_arm64_transition_impl(settings, attr):
     current = settings["//command_line_option:platforms"]
-    if current and str(current[0]).endswith(":android_arm64_api26"):
+    if current and str(current[0]).endswith(":android_arm64_api29"):
         return {
             "//command_line_option:platforms": current,
             "//command_line_option:compilation_mode": settings["//command_line_option:compilation_mode"],
             "@rules_rust//rust/settings:extra_rustc_flags": settings["@rules_rust//rust/settings:extra_rustc_flags"],
         }
     return {
-        "//command_line_option:platforms": [Label("//bazel/platforms:android_arm64_api26")],
+        "//command_line_option:platforms": [Label("//bazel/platforms:android_arm64_api29")],
         "//command_line_option:compilation_mode": "fastbuild",
         "@rules_rust//rust/settings:extra_rustc_flags": ["-Copt-level=2"],
     }

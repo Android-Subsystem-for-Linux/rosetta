@@ -10,7 +10,7 @@ use log::warn;
 use wayland_server::Resource;
 
 use super::buffer::{BufferId, BufferKind};
-use super::shm_upload::apply_shm_buffer;
+use super::shm_upload::{apply_shm_buffer, compute_clamped_damage};
 use super::state::{CompositorState, SyncWakeMsg};
 use super::surface::{
     IRect, PendingRelease, QueuedCommit, SubsurfaceId, SurfaceContent, SurfaceId, SurfaceRole,
@@ -90,6 +90,7 @@ pub fn enqueue_commit(state: &mut CompositorState, sid: SurfaceId) {
         viewport_src: pending.viewport_src,
         viewport_dst: pending.viewport_dst,
         dataspace: pending.dataspace,
+        hdr_metadata: pending.hdr_metadata,
         allow_tearing: pending.allow_tearing,
         fifo_set_barrier: pending.fifo_set_barrier,
         wait_fifo_barrier: pending.fifo_wait_barrier,
@@ -251,7 +252,10 @@ fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommi
     }
 
     if let Some(surf) = state.surfaces.get_mut(&sid) {
-        surf.current.buffer_scale = commit.buffer_scale.max(1);
+        let next_scale = commit.buffer_scale.max(1);
+        let mut geometry_changed = surf.current.buffer_scale != next_scale
+            || surf.current.buffer_transform != commit.buffer_transform;
+        surf.current.buffer_scale = next_scale;
         surf.current.buffer_transform = commit.buffer_transform;
         if let Some(opaque) = commit.opaque_region {
             surf.current.opaque_rects = opaque;
@@ -260,13 +264,26 @@ fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommi
             surf.current.input_rects = input;
         }
         if let Some(vsrc) = commit.viewport_src {
+            if surf.current.viewport_src != vsrc {
+                geometry_changed = true;
+            }
             surf.current.viewport_src = vsrc;
         }
         if let Some(vdst) = commit.viewport_dst {
+            if surf.current.viewport_dst != vdst {
+                geometry_changed = true;
+            }
             surf.current.viewport_dst = vdst;
+        }
+        if geometry_changed {
+            surf.current.needs_full_present_damage = true;
+            surf.current.pending_present_damage = None;
         }
         if let Some(ds) = commit.dataspace {
             surf.current.dataspace = ds;
+        }
+        if let Some(hdr) = commit.hdr_metadata {
+            surf.current.hdr_metadata = hdr;
         }
         if let Some(tearing) = commit.allow_tearing {
             surf.current.allow_tearing = tearing;
@@ -318,6 +335,8 @@ fn apply_null_buffer(
     }
     let old_release = state.surfaces.get_mut(&sid).and_then(|s| {
         s.current.content = SurfaceContent::None;
+        s.current.needs_full_present_damage = true;
+        s.current.pending_present_damage = None;
         s.current.held_3d_release.take()
     });
     if let Some(rel) = old_release {
@@ -384,6 +403,33 @@ fn apply_attached_buffer(
             y_invert,
         } => {
             let replaced = state.surfaces.get_mut(&sid).and_then(|s| {
+                let same_dims = matches!(
+                    s.current.content,
+                    SurfaceContent::Texture {
+                        buf_width,
+                        buf_height,
+                        y_invert: prev_y_invert,
+                        ..
+                    } if buf_width == width && buf_height == height && prev_y_invert == y_invert
+                );
+                let scale = s.current.buffer_scale.max(1);
+                let partial = same_dims
+                    .then(|| {
+                        compute_clamped_damage(width, height, scale, damage_surface, damage_buffer)
+                    })
+                    .flatten();
+                if let Some(dmg) = partial
+                    && !s.current.needs_full_present_damage
+                {
+                    s.current.pending_present_damage = Some(
+                        s.current
+                            .pending_present_damage
+                            .map_or(dmg, |prev| prev.union(dmg)),
+                    );
+                } else {
+                    s.current.needs_full_present_damage = true;
+                    s.current.pending_present_damage = None;
+                }
                 s.current.content = SurfaceContent::Texture {
                     cb_handle,
                     buf_width: width,

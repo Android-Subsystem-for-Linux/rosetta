@@ -132,7 +132,6 @@ rust_shared_library(
 
 android_elf_audit(
     name = "libshim_so",
-    api_level = 26,
     elf = ":shim_so_raw",
     target_compatible_with = _ANDROID_ARM64,
 )
@@ -172,7 +171,7 @@ rust_clippy_test(
 
 rust_clippy_test(
     name = "shim_clippy_android_test",
-    platform = "//bazel/platforms:android_arm64_api26",
+    platform = "//bazel/platforms:android_arm64_api29",
     targets = [":shim_so_raw"],
 )
 

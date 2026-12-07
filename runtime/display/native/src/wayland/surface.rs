@@ -20,7 +20,7 @@ use wayland_server::{
     },
 };
 
-use crate::bridge::ADATASPACE_SRGB;
+use crate::bridge::{ADATASPACE_SRGB, HdrStaticMetadata};
 use crate::pixel::PixelRect;
 use crate::syncobj_registry::TimelineSyncobj;
 
@@ -140,6 +140,7 @@ pub struct PendingSurfaceState {
     pub viewport_src: Option<Option<(f64, f64, f64, f64)>>,
     pub viewport_dst: Option<Option<(i32, i32)>>,
     pub dataspace: Option<i32>,
+    pub hdr_metadata: Option<HdrStaticMetadata>,
     pub allow_tearing: Option<bool>,
     pub fifo_set_barrier: bool,
     pub fifo_wait_barrier: bool,
@@ -162,6 +163,7 @@ impl Default for PendingSurfaceState {
             viewport_src: None,
             viewport_dst: None,
             dataspace: None,
+            hdr_metadata: None,
             allow_tearing: None,
             fifo_set_barrier: false,
             fifo_wait_barrier: false,
@@ -185,6 +187,7 @@ pub struct QueuedCommit {
     pub viewport_src: Option<Option<(f64, f64, f64, f64)>>,
     pub viewport_dst: Option<Option<(i32, i32)>>,
     pub dataspace: Option<i32>,
+    pub hdr_metadata: Option<HdrStaticMetadata>,
     pub allow_tearing: Option<bool>,
     pub fifo_set_barrier: bool,
     pub wait_fifo_barrier: bool,
@@ -203,9 +206,12 @@ pub struct CurrentSurfaceState {
     pub viewport_src: Option<(f64, f64, f64, f64)>,
     pub viewport_dst: Option<(i32, i32)>,
     pub dataspace: i32,
+    pub hdr_metadata: HdrStaticMetadata,
     pub allow_tearing: bool,
     pub cb_2d: Option<Persistent2dCb>,
     pub held_3d_release: Option<PendingRelease>,
+    pub pending_present_damage: Option<PixelRect>,
+    pub needs_full_present_damage: bool,
 }
 
 impl Default for CurrentSurfaceState {
@@ -219,9 +225,12 @@ impl Default for CurrentSurfaceState {
             viewport_src: None,
             viewport_dst: None,
             dataspace: ADATASPACE_SRGB,
+            hdr_metadata: HdrStaticMetadata::default(),
             allow_tearing: false,
             cb_2d: None,
             held_3d_release: None,
+            pending_present_damage: None,
+            needs_full_present_damage: true,
         }
     }
 }

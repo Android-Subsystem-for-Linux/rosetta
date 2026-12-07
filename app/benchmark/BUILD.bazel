@@ -2,7 +2,7 @@ load("@rules_android//android:rules.bzl", "android_binary")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
 load("//bazel/rules:apk_pack.bzl", "pack_apk")
-load("//bazel/toolchains:android_versions.bzl", "ANDROID_TARGET_SDK")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -25,7 +25,7 @@ genrule(
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.github.rosetta.baselineprofile">
-    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="%d" />
+    <uses-sdk android:minSdkVersion="%d" android:targetSdkVersion="%d" />
     <queries>
         <package android:name="com.github.rosetta.app" />
     </queries>
@@ -34,7 +34,7 @@ genrule(
         android:name="androidx.test.runner.AndroidJUnitRunner"
         android:targetPackage="com.github.rosetta.baselineprofile" />
 </manifest>
-EOF""" % ANDROID_TARGET_SDK,
+EOF""" % (ANDROID_MIN_SDK, ANDROID_TARGET_SDK),
 )
 
 kt_android_library(
@@ -55,7 +55,7 @@ pack_apk(
     name = "benchmark_apk",
     base_apk = ":benchmark_base.apk",
     build_mode = "release",
-    min_sdk = 28,
+    min_sdk = ANDROID_MIN_SDK,
     deps = [":benchmark_lib"],
 )
 
@@ -64,7 +64,7 @@ android_lint_test(
     srcs = _SRCS,
     library = False,
     manifest = "src/main/AndroidManifest.xml",
-    min_sdk = 28,
+    min_sdk = ANDROID_MIN_SDK,
     deps = [":benchmark_lib"] + _DEPS,
 )
 

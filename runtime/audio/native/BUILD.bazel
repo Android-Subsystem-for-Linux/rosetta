@@ -4,6 +4,7 @@ load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_sha
 load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -27,14 +28,12 @@ _ANDROID_ARM64 = [
 # ---------------------------------------------------------------------------
 android_elf_audit(
     name = "libpulsecommon_so",
-    api_level = 26,
     elf = "@pulseaudio//:libpulsecommon-17.0.so",
     target_compatible_with = _ANDROID_ARM64,
 )
 
 android_elf_audit(
     name = "libpulse_so",
-    api_level = 26,
     elf = "@pulseaudio//:libpulse.so",
     extra_providers = [":libpulsecommon_so"],
     target_compatible_with = _ANDROID_ARM64,
@@ -42,7 +41,6 @@ android_elf_audit(
 
 android_elf_audit(
     name = "libpulsecore_so",
-    api_level = 26,
     elf = "@pulseaudio//:libpulsecore-17.0.so",
     extra_providers = [":libpulsecommon_so"],
     target_compatible_with = _ANDROID_ARM64,
@@ -50,7 +48,6 @@ android_elf_audit(
 
 android_elf_audit(
     name = "libprotocol_native_so",
-    api_level = 26,
     elf = "@pulseaudio//:libprotocol-native.so",
     extra_providers = [
         ":libpulsecommon_so",
@@ -95,7 +92,7 @@ cargo_build_script(
     build_script_env = {
         "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
-        "PULSE_ANDROID_API": "26",
+        "PULSE_ANDROID_API": str(ANDROID_MIN_SDK),
         "PULSE_BINDINGS_HEADER": "$(execpath src/pulse/bindings.h)",
         "PULSE_INCLUDE_DIR": "$(execpath @pulseaudio//:bindgen_include)",
     },
@@ -161,7 +158,6 @@ rust_test(
 
 android_elf_audit(
     name = "librosetta_audio_so",
-    api_level = 26,
     elf = ":rosetta_audio",
     extra_providers = [
         ":libprotocol_native_so",
@@ -211,7 +207,7 @@ rust_test(
 
 rust_clippy_test(
     name = "audio_clippy_android_test",
-    platform = "//bazel/platforms:android_arm64_api26",
+    platform = "//bazel/platforms:android_arm64_api29",
     targets = [
         ":rosetta_audio",
         ":audio_oboe_device_test",

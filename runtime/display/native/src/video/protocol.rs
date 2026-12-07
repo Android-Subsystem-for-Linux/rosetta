@@ -52,7 +52,7 @@ pub const COLOR_TRANSFER_HLG: u32 = 7;
 pub const COLOR_RANGE_FULL: u32 = 1;
 pub const COLOR_RANGE_LIMITED: u32 = 2;
 
-// Android NDK `ADataSpace` bitfields (data_space.h, API 28/29+).
+// Android NDK `ADataSpace` bitfields (data_space.h, API 29+).
 const STANDARD_BT709: i32 = 1 << 16;
 const STANDARD_BT601_625: i32 = 2 << 16;
 const STANDARD_BT601_525: i32 = 4 << 16;

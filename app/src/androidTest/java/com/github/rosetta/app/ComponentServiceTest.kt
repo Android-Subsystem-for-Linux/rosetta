@@ -22,6 +22,7 @@ import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerLaunch
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -188,7 +189,7 @@ class ComponentServiceTest {
         }
     }
 
-    @Suppress("DEPRECATION") // Public own-Service queries work on API26; flags objects need API33.
+    @Suppress("DEPRECATION") // Flags-based getServiceInfo overload requires API 33+.
     private suspend fun assertNoReplacement(context: Context, component: String, originalPid: Int) {
         val activityManager = context.getSystemService(ActivityManager::class.java)
         val name = ComponentName(context, component)
@@ -235,8 +236,9 @@ class ComponentServiceTest {
 
         override fun bindService(
             service: Intent,
-            connection: ServiceConnection,
             flags: Int,
+            executor: Executor,
+            conn: ServiceConnection,
         ): Boolean {
             bound.complete(Unit)
             return true

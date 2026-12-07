@@ -99,7 +99,7 @@ object AabPackerMain {
         var inputApk: Path? = null
         var aapt2Bin: Path? = null
         var outAab: Path? = null
-        var minSdk = 26
+        var minSdk = 29
         var keystore: Path? = null
         var storePass = "android"
         var keyAlias = "androiddebugkey"

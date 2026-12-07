@@ -8,8 +8,8 @@ use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_shell_v1::Layer;
 use wayland_server::protocol::wl_output::Transform;
 
 use crate::bridge::{
-    ADATASPACE_SRGB, ROSETTA_BLEND_NONE, ROSETTA_BLEND_PREMULTIPLIED, ROSETTA_COMPOSE_DEVICE,
-    ROSETTA_COMPOSE_SOLID_COLOR, ROSETTA_LAYER_FLAG_ALLOW_TEARING,
+    ADATASPACE_SRGB, HdrStaticMetadata, ROSETTA_BLEND_NONE, ROSETTA_BLEND_PREMULTIPLIED,
+    ROSETTA_COMPOSE_DEVICE, ROSETTA_COMPOSE_SOLID_COLOR, ROSETTA_LAYER_FLAG_ALLOW_TEARING,
     ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90,
     ROSETTA_TRANSFORM_FLIP_V, ROSETTA_TRANSFORM_FLIP_V_ROT_90, ROSETTA_TRANSFORM_NONE,
     ROSETTA_TRANSFORM_ROT_90, ROSETTA_TRANSFORM_ROT_180, ROSETTA_TRANSFORM_ROT_270,
@@ -235,6 +235,14 @@ fn surface_to_layer(
     let buffer_scale = surf.current.buffer_scale.max(1);
     let buffer_transform = surf.current.buffer_transform;
     let dataspace = surf.current.dataspace;
+    let hdr_metadata = surf.current.hdr_metadata;
+    let damage_rect = if surf.current.needs_full_present_damage {
+        surf.current.needs_full_present_damage = false;
+        surf.current.pending_present_damage = None;
+        None
+    } else {
+        surf.current.pending_present_damage.take()
+    };
     let tearing_flag = if surf.current.allow_tearing {
         ROSETTA_LAYER_FLAG_ALLOW_TEARING
     } else {
@@ -268,6 +276,8 @@ fn surface_to_layer(
             transform: ROSETTA_TRANSFORM_NONE,
             drm_fourcc: 0,
             dataspace: ADATASPACE_SRGB,
+            hdr_metadata: HdrStaticMetadata::default(),
+            damage_rect: None,
             flags: 0,
             acquire_fence: None,
         }),
@@ -317,6 +327,8 @@ fn surface_to_layer(
                 transform: map_transform(buffer_transform, *y_invert),
                 drm_fourcc: *drm_fourcc,
                 dataspace,
+                hdr_metadata,
+                damage_rect,
                 flags: tearing_flag,
                 acquire_fence: fence_for_layer,
             })
@@ -396,6 +408,8 @@ fn append_cursor_layer(
                 transform: ROSETTA_TRANSFORM_NONE,
                 drm_fourcc: DRM_FORMAT_ABGR8888,
                 dataspace: ADATASPACE_SRGB,
+                hdr_metadata: HdrStaticMetadata::default(),
+                damage_rect: None,
                 flags: 0,
                 acquire_fence: None,
             });
@@ -497,6 +511,8 @@ fn solid_black_layer(width: i32, height: i32) -> RosettaComposeLayer {
         transform: ROSETTA_TRANSFORM_NONE,
         drm_fourcc: 0,
         dataspace: ADATASPACE_SRGB,
+        hdr_metadata: HdrStaticMetadata::default(),
+        damage_rect: None,
         flags: 0,
         acquire_fence: None,
     }
