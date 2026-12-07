@@ -25,16 +25,17 @@ _ANDROID_ARM64 = [
 _WAYLAND_DEPS = [
     "@crates//:calloop",
     "@crates//:fontdue",
-    "@crates//:kbvm",
     "@crates//:libc",
     "@crates//:log",
     "@crates//:rustix",
+    "@crates//:smithay",
     "@crates//:thiserror",
     "@crates//:tiny-skia",
     "@crates//:tokio",
     "@crates//:wayland-protocols",
     "@crates//:wayland-protocols-wlr",
     "@crates//:wayland-server",
+    "@crates//:xkbcommon",
 ]
 
 # ---------------------------------------------------------------------------

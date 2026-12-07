@@ -1,27 +1,30 @@
-//! Window-stack state, lifecycle transitions, focus cycling,
-//! and active-window notifications for xdg-shell and layer-shell surfaces.
+//! Window-stack state, lifecycle transitions, focus cycling, and active-window reporting.
+//! Smithay shell handler trait implementations live in `shell_handlers.rs`.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
 
-use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1;
-use wayland_protocols::xdg::shell::server::{
-    xdg_popup::XdgPopup, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel,
+use smithay::wayland::compositor::{get_parent, with_states};
+use smithay::wayland::foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListState};
+use smithay::wayland::shell::wlr_layer::{
+    KeyboardInteractivity, LayerSurface, LayerSurfaceData, WlrLayerShellState,
 };
-use wayland_protocols_wlr::layer_shell::v1::server::{
-    zwlr_layer_shell_v1::Layer,
-    zwlr_layer_surface_v1::{Anchor as LayerAnchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+use smithay::wayland::shell::xdg::{
+    PopupSurface, PositionerState, ToplevelSurface, XdgShellState, decoration::XdgDecorationState,
+    dialog::XdgDialogState,
 };
-use wayland_server::Resource;
+use smithay::wayland::xdg_activation::XdgActivationState;
+use wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities;
+use wayland_server::DisplayHandle;
+use wayland_server::protocol::wl_surface::WlSurface;
 
-pub use super::layer_shell::{layer_surface_rect, send_layer_configure, usable_rect};
-use super::layout;
+use super::grab;
+use super::layout::{self, send_layer_configure, usable_rect};
+use super::shell_handlers::configure_popup;
 use super::ssd;
 use super::state::CompositorState;
-use super::surface::{IRect, SurfaceId, SurfaceRole};
+use super::surface_state::{IRect, surface_is_mapped};
 use super::wm::{self, DecorationState, PendingConfigure, ResizeAnchor, WindowMode};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct XdgSurfaceId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ToplevelId(pub u64);
@@ -30,30 +33,36 @@ pub struct ToplevelId(pub u64);
 pub struct PopupId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PositionerId(pub u64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LayerSurfaceId(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct DecorationId(pub u64);
-
-pub struct XdgSurfaceData {
-    pub surface_id: SurfaceId,
-    pub resource: XdgSurface,
-    pub initial_configure_sent: bool,
-    pub pending_geometry: Option<IRect>,
-    pub geometry: Option<IRect>,
-    pub last_acked_serial: u32,
-    pub toplevel_id: Option<ToplevelId>,
-    pub popup_id: Option<PopupId>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellSurfaceTag {
+    Toplevel(ToplevelId),
+    Popup(PopupId),
+    Layer(LayerSurfaceId),
 }
 
-pub struct ToplevelData {
+pub fn set_shell_tag(surface: &WlSurface, tag: Option<ShellSurfaceTag>) {
+    with_states(surface, |states| {
+        let cell = states
+            .data_map
+            .get_or_insert_threadsafe(|| Mutex::new(None::<ShellSurfaceTag>));
+        *cell.lock().unwrap() = tag;
+    });
+}
+
+pub fn shell_tag(surface: &WlSurface) -> Option<ShellSurfaceTag> {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<Mutex<Option<ShellSurfaceTag>>>()
+            .and_then(|cell| *cell.lock().unwrap())
+    })
+}
+
+pub struct ToplevelRecord {
     pub id: ToplevelId,
-    pub xdg_surface_id: XdgSurfaceId,
-    pub surface_id: SurfaceId,
-    pub resource: XdgToplevel,
+    pub surface: ToplevelSurface,
     pub mode: WindowMode,
     pub minimized: bool,
     pub activated: bool,
@@ -61,83 +70,92 @@ pub struct ToplevelData {
     pub title: String,
     pub app_id: String,
     pub parent: Option<ToplevelId>,
-    pub min_size: (i32, i32),
-    pub max_size: (i32, i32),
     pub is_modal: bool,
     pub decoration: DecorationState,
     pub pos: (i32, i32),
     pub placed: bool,
     pub saved_floating_rect: Option<IRect>,
-    pub capabilities_sent: bool,
     pub pending_configures: VecDeque<PendingConfigure>,
     pub acked_anchor: Option<ResizeAnchor>,
+    pub foreign_handle: Option<ForeignToplevelHandle>,
 }
 
-impl ToplevelData {
+impl ToplevelRecord {
     pub fn is_fullscreen(&self) -> bool {
         self.mode == WindowMode::Fullscreen
     }
 }
 
-pub struct PopupData {
+pub struct PopupRecord {
     pub id: PopupId,
-    pub xdg_surface_id: XdgSurfaceId,
-    pub surface_id: SurfaceId,
-    pub parent_surface_id: Option<SurfaceId>,
-    pub resource: XdgPopup,
+    pub surface: PopupSurface,
+    pub positioner: PositionerState,
     pub rel_x: i32,
     pub rel_y: i32,
     pub width: i32,
     pub height: i32,
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct PositionerData {
-    pub width: i32,
-    pub height: i32,
-    pub anchor_rect: IRect,
-    pub anchor: u32,
-    pub gravity: u32,
-    pub offset_x: i32,
-    pub offset_y: i32,
-}
-
-pub struct LayerSurfaceData {
+pub struct LayerRecord {
     pub id: LayerSurfaceId,
-    pub surface_id: SurfaceId,
-    pub resource: ZwlrLayerSurfaceV1,
-    pub layer: Layer,
-    pub anchor: LayerAnchor,
-    pub desired_w: u32,
-    pub desired_h: u32,
-    pub exclusive_zone: i32,
-    pub margin_top: i32,
-    pub margin_right: i32,
-    pub margin_bottom: i32,
-    pub margin_left: i32,
-    pub keyboard_interactivity: KeyboardInteractivity,
-    pub initial_configure_sent: bool,
+    pub surface: LayerSurface,
     pub configured_w: i32,
     pub configured_h: i32,
 }
 
-#[derive(Default)]
 pub struct ShellState {
-    pub xdg_surfaces: HashMap<XdgSurfaceId, XdgSurfaceData>,
-    pub toplevels: HashMap<ToplevelId, ToplevelData>,
+    pub xdg_shell: XdgShellState,
+    pub layer_shell: WlrLayerShellState,
+    pub xdg_decoration: XdgDecorationState,
+    pub xdg_dialog: XdgDialogState,
+    pub xdg_activation: XdgActivationState,
+    pub foreign_toplevel_list: ForeignToplevelListState,
+    pub toplevels: HashMap<ToplevelId, ToplevelRecord>,
     /// Stacking order: back of Vec is topmost / most recently focused.
     pub toplevel_order: Vec<ToplevelId>,
-    pub popups: HashMap<PopupId, PopupData>,
+    pub popups: HashMap<PopupId, PopupRecord>,
     pub popup_order: Vec<PopupId>,
-    pub positioners: HashMap<PositionerId, PositionerData>,
-    pub layer_surfaces: HashMap<LayerSurfaceId, LayerSurfaceData>,
+    pub layer_surfaces: HashMap<LayerSurfaceId, LayerRecord>,
     pub layer_order: Vec<LayerSurfaceId>,
-    pub decorations: HashMap<DecorationId, (ZxdgToplevelDecorationV1, ToplevelId)>,
     pub last_cascade: Option<(i32, i32)>,
+    pub last_usable_rect: Option<IRect>,
     pub last_reported_active_windows: i32,
 }
 
 impl ShellState {
+    pub fn new(dh: &DisplayHandle) -> Self {
+        let xdg_shell = XdgShellState::new_with_capabilities::<CompositorState>(
+            dh,
+            [
+                WmCapabilities::Maximize,
+                WmCapabilities::Fullscreen,
+                WmCapabilities::Minimize,
+            ],
+        );
+        let layer_shell = WlrLayerShellState::new::<CompositorState>(dh);
+        let xdg_decoration = XdgDecorationState::new::<CompositorState>(dh);
+        let xdg_dialog = XdgDialogState::new::<CompositorState>(dh);
+        let xdg_activation = XdgActivationState::new::<CompositorState>(dh);
+        let foreign_toplevel_list = ForeignToplevelListState::new::<CompositorState>(dh);
+        Self {
+            xdg_shell,
+            layer_shell,
+            xdg_decoration,
+            xdg_dialog,
+            xdg_activation,
+            foreign_toplevel_list,
+            toplevels: HashMap::new(),
+            toplevel_order: Vec::new(),
+            popups: HashMap::new(),
+            popup_order: Vec::new(),
+            layer_surfaces: HashMap::new(),
+            layer_order: Vec::new(),
+            last_cascade: None,
+            last_usable_rect: None,
+            last_reported_active_windows: 0,
+        }
+    }
+
     pub fn focused_toplevel(&self) -> Option<ToplevelId> {
         self.toplevel_order.iter().rev().copied().find(|id| {
             self.toplevels
@@ -151,33 +169,19 @@ impl ShellState {
     }
 }
 
-fn latch_xdg_geometry(state: &mut CompositorState, xid: XdgSurfaceId) {
-    if let Some(xdg) = state.shell.xdg_surfaces.get_mut(&xid)
-        && let Some(g) = xdg.pending_geometry.take()
-        && g.width > 0
-        && g.height > 0
-    {
-        xdg.geometry = Some(g);
-    }
-}
-
-pub fn on_surface_committed(state: &mut CompositorState, sid: SurfaceId) {
-    let Some(role) = state.surfaces.get(&sid).map(|s| s.role) else {
+pub fn on_surface_committed(state: &mut CompositorState, surface: &WlSurface) {
+    let Some(tag) = shell_tag(surface) else {
         return;
     };
-    let is_mapped = state.surfaces.get(&sid).is_some_and(|s| s.is_mapped());
-    match role {
-        SurfaceRole::Toplevel(tid) => {
-            if let Some(xid) = state.shell.toplevels.get(&tid).map(|t| t.xdg_surface_id) {
-                latch_xdg_geometry(state, xid);
-            }
+    let is_mapped = surface_is_mapped(surface);
+    match tag {
+        ShellSurfaceTag::Toplevel(tid) => {
             wm::apply_acked_configure_on_commit(state, tid);
             let needs_initial = state
                 .shell
                 .toplevels
                 .get(&tid)
-                .and_then(|t| state.shell.xdg_surfaces.get(&t.xdg_surface_id))
-                .is_some_and(|x| !x.initial_configure_sent);
+                .is_some_and(|t| !t.surface.is_initial_configure_sent());
             if needs_initial {
                 wm::send_toplevel_configure(state, tid, true, None, false, None);
             }
@@ -189,106 +193,85 @@ pub fn on_surface_committed(state: &mut CompositorState, sid: SurfaceId) {
             if newly_mapped {
                 layout::place_initial_toplevel(state, tid);
                 focus_toplevel(state, tid);
+                register_foreign_toplevel(state, tid);
                 super::foreign_toplevel::on_toplevel_mapped(state, tid);
             }
             notify_active_windows(state);
         }
-        SurfaceRole::Popup(pid) => {
-            if let Some(xid) = state.shell.popups.get(&pid).map(|p| p.xdg_surface_id) {
-                latch_xdg_geometry(state, xid);
-            }
+        ShellSurfaceTag::Popup(pid) => {
             let needs_initial = state
                 .shell
                 .popups
                 .get(&pid)
-                .and_then(|p| state.shell.xdg_surfaces.get(&p.xdg_surface_id))
-                .is_some_and(|x| !x.initial_configure_sent);
+                .is_some_and(|p| !p.surface.is_initial_configure_sent());
             if needs_initial {
-                send_popup_configure(state, pid);
+                configure_popup(state, pid, None);
             }
         }
-        SurfaceRole::Layer(lid) => {
-            let needs_initial = state
-                .shell
-                .layer_surfaces
-                .get(&lid)
-                .is_some_and(|l| !l.initial_configure_sent);
+        ShellSurfaceTag::Layer(lid) => {
+            let needs_initial = with_states(surface, |states| {
+                states
+                    .data_map
+                    .get::<LayerSurfaceData>()
+                    .is_some_and(|d| !d.lock().unwrap().initial_configure_sent)
+            });
             if needs_initial {
                 send_layer_configure(state, lid);
             }
             if is_mapped {
-                let exclusive_kbd =
-                    state.shell.layer_surfaces.get(&lid).is_some_and(|l| {
-                        l.keyboard_interactivity == KeyboardInteractivity::Exclusive
-                    });
+                let exclusive_kbd = state.shell.layer_surfaces.get(&lid).is_some_and(|l| {
+                    l.surface.with_cached_state(|c| c.keyboard_interactivity)
+                        == KeyboardInteractivity::Exclusive
+                });
                 if exclusive_kbd {
-                    super::seat::set_keyboard_focus(state, Some(sid));
+                    super::seat::set_keyboard_focus(state, Some(surface.clone()));
                 }
-                reconfigure_all_toplevels(state);
+                maybe_reconfigure_for_usable_rect(state);
             }
             notify_active_windows(state);
         }
-        SurfaceRole::None
-        | SurfaceRole::Subsurface(_)
-        | SurfaceRole::Cursor
-        | SurfaceRole::DragIcon => {}
     }
 }
 
-pub fn on_surface_unmapped(state: &mut CompositorState, sid: SurfaceId) {
-    let Some(role) = state.surfaces.get(&sid).map(|s| s.role) else {
-        return;
-    };
-    if let SurfaceRole::Toplevel(tid) = role {
-        super::grab::cancel_grab_for_toplevel(state, tid);
-        ssd::cleanup_toplevel(state, tid);
-        super::foreign_toplevel::on_toplevel_closed(state, tid);
-        let was_focused = state.shell.focused_toplevel() == Some(tid);
-        if let Some(tl) = state.shell.toplevels.get_mut(&tid) {
-            tl.mapped = false;
-            tl.activated = false;
-            tl.placed = false;
-        }
-        if was_focused {
-            if let Some(next) = state.shell.focused_toplevel() {
-                focus_toplevel(state, next);
-            } else {
-                super::seat::set_keyboard_focus(state, None);
+pub fn on_surface_unmapped(state: &mut CompositorState, surface: &WlSurface) {
+    match shell_tag(surface) {
+        Some(ShellSurfaceTag::Toplevel(tid)) => {
+            grab::cancel_grab_for_toplevel(state, tid);
+            ssd::cleanup_toplevel(state, tid);
+            unregister_foreign_toplevel(state, tid);
+            super::foreign_toplevel::on_toplevel_closed(state, tid);
+            let was_focused = state.shell.focused_toplevel() == Some(tid);
+            if let Some(tl) = state.shell.toplevels.get_mut(&tid) {
+                tl.mapped = false;
+                tl.activated = false;
+                tl.placed = false;
             }
+            if was_focused {
+                if let Some(next) = state.shell.focused_toplevel() {
+                    focus_toplevel(state, next);
+                } else {
+                    super::seat::set_keyboard_focus(state, None);
+                }
+            }
+            notify_active_windows(state);
         }
+        Some(ShellSurfaceTag::Layer(_)) => {
+            maybe_reconfigure_for_usable_rect(state);
+            notify_active_windows(state);
+        }
+        _ => {}
     }
-    notify_active_windows(state);
 }
 
-pub fn on_surface_destroyed(state: &mut CompositorState, sid: SurfaceId) {
-    let tid_match = state
-        .shell
-        .toplevels
-        .iter()
-        .find_map(|(&id, t)| (t.surface_id == sid).then_some(id));
-    if let Some(tid) = tid_match {
-        remove_toplevel(state, tid);
+pub fn on_surface_destroyed(state: &mut CompositorState, surface: &WlSurface) {
+    let tag = shell_tag(surface);
+    set_shell_tag(surface, None);
+    match tag {
+        Some(ShellSurfaceTag::Toplevel(tid)) => remove_toplevel(state, tid),
+        Some(ShellSurfaceTag::Popup(pid)) => remove_popup(state, pid),
+        Some(ShellSurfaceTag::Layer(lid)) => remove_layer(state, lid),
+        None => {}
     }
-    let pid_match = state
-        .shell
-        .popups
-        .iter()
-        .find_map(|(&id, p)| (p.surface_id == sid).then_some(id));
-    if let Some(pid) = pid_match {
-        state.shell.popups.remove(&pid);
-        state.shell.popup_order.retain(|id| *id != pid);
-    }
-    let lid_match = state
-        .shell
-        .layer_surfaces
-        .iter()
-        .find_map(|(&id, l)| (l.surface_id == sid).then_some(id));
-    if let Some(lid) = lid_match {
-        state.shell.layer_surfaces.remove(&lid);
-        state.shell.layer_order.retain(|id| *id != lid);
-        reconfigure_all_toplevels(state);
-    }
-    notify_active_windows(state);
 }
 
 pub fn reconfigure_all_surfaces(state: &mut CompositorState) {
@@ -296,6 +279,7 @@ pub fn reconfigure_all_surfaces(state: &mut CompositorState) {
     for lid in lids {
         send_layer_configure(state, lid);
     }
+    state.shell.last_usable_rect = Some(usable_rect(state));
     reconfigure_all_toplevels(state);
 }
 
@@ -308,11 +292,18 @@ pub fn reconfigure_all_toplevels(state: &mut CompositorState) {
             .shell
             .toplevels
             .get(&tid)
-            .and_then(|t| state.shell.xdg_surfaces.get(&t.xdg_surface_id))
-            .is_some_and(|x| x.initial_configure_sent);
+            .is_some_and(|t| t.surface.is_initial_configure_sent());
         if initial_sent {
             wm::send_toplevel_configure(state, tid, focused == Some(tid), None, false, None);
         }
+    }
+}
+
+fn maybe_reconfigure_for_usable_rect(state: &mut CompositorState) {
+    let rect = usable_rect(state);
+    if state.shell.last_usable_rect != Some(rect) {
+        state.shell.last_usable_rect = Some(rect);
+        reconfigure_all_toplevels(state);
     }
 }
 
@@ -339,8 +330,13 @@ pub fn focus_toplevel(state: &mut CompositorState, target: ToplevelId) {
             super::foreign_toplevel::on_toplevel_state_changed(state, tid);
         }
     }
-    if let Some(sid) = state.shell.toplevels.get(&target).map(|t| t.surface_id) {
-        super::seat::set_keyboard_focus(state, Some(sid));
+    if let Some(surf) = state
+        .shell
+        .toplevels
+        .get(&target)
+        .map(|t| t.surface.wl_surface().clone())
+    {
+        super::seat::set_keyboard_focus(state, Some(surf));
     }
     state.mark_scene_dirty();
 }
@@ -386,9 +382,9 @@ pub fn cycle_focus(state: &mut CompositorState) {
 
 pub fn close_toplevel(state: &CompositorState, tid: ToplevelId) {
     if let Some(tl) = state.shell.toplevels.get(&tid)
-        && tl.resource.is_alive()
+        && tl.surface.alive()
     {
-        tl.resource.close();
+        tl.surface.send_close();
     }
 }
 
@@ -398,80 +394,120 @@ pub fn close_focused(state: &mut CompositorState) {
     }
 }
 
-pub fn surface_root_toplevel(state: &CompositorState, mut sid: SurfaceId) -> Option<ToplevelId> {
+pub fn surface_root_toplevel(state: &CompositorState, surface: &WlSurface) -> Option<ToplevelId> {
+    let mut cur = surface.clone();
     for _ in 0..16 {
-        let role = state.surfaces.get(&sid)?.role;
-        match role {
-            SurfaceRole::Toplevel(tid) => return Some(tid),
-            SurfaceRole::Subsurface(sub_id) => sid = state.subsurfaces.get(&sub_id)?.parent_id,
-            SurfaceRole::Popup(pid) => sid = state.shell.popups.get(&pid)?.parent_surface_id?,
+        if let Some(parent) = get_parent(&cur) {
+            cur = parent;
+            continue;
+        }
+        match shell_tag(&cur) {
+            Some(ShellSurfaceTag::Toplevel(tid)) => return Some(tid),
+            Some(ShellSurfaceTag::Popup(pid)) => {
+                cur = state.shell.popups.get(&pid)?.surface.get_parent_surface()?;
+            }
             _ => return None,
         }
     }
     None
 }
 
-pub fn focus_surface_root_toplevel(state: &mut CompositorState, mut sid: SurfaceId) {
+pub fn focus_surface_root_toplevel(state: &mut CompositorState, surface: &WlSurface) {
+    let mut cur = surface.clone();
     for _ in 0..16 {
-        let Some(role) = state.surfaces.get(&sid).map(|s| s.role) else {
-            return;
-        };
-        match role {
-            SurfaceRole::Toplevel(tid) => {
+        if let Some(parent) = get_parent(&cur) {
+            cur = parent;
+            continue;
+        }
+        match shell_tag(&cur) {
+            Some(ShellSurfaceTag::Toplevel(tid)) => {
                 focus_toplevel(state, tid);
                 return;
             }
-            SurfaceRole::Subsurface(sub_id) => {
-                if let Some(sub) = state.subsurfaces.get(&sub_id) {
-                    sid = sub.parent_id;
-                } else {
-                    return;
-                }
-            }
-            SurfaceRole::Popup(pid) => {
-                if let Some(p) = state.shell.popups.get(&pid)
-                    && let Some(ps) = p.parent_surface_id
+            Some(ShellSurfaceTag::Popup(pid)) => {
+                if let Some(ps) = state
+                    .shell
+                    .popups
+                    .get(&pid)
+                    .and_then(|p| p.surface.get_parent_surface())
                 {
-                    sid = ps;
+                    cur = ps;
                 } else {
                     return;
                 }
             }
-            SurfaceRole::Layer(_) => {
-                super::seat::set_keyboard_focus(state, Some(sid));
+            Some(ShellSurfaceTag::Layer(_)) => {
+                super::seat::set_keyboard_focus(state, Some(cur));
                 return;
             }
-            SurfaceRole::None | SurfaceRole::Cursor | SurfaceRole::DragIcon => return,
+            None => return,
         }
     }
 }
 
-pub(super) fn send_popup_configure(state: &mut CompositorState, pid: PopupId) {
-    let serial = state.next_serial();
-    let Some(p) = state.shell.popups.get(&pid) else {
+pub fn notify_active_windows(state: &mut CompositorState) {
+    let mapped_toplevels = state.shell.toplevels.values().filter(|t| t.mapped).count();
+    let mapped_layers = state
+        .shell
+        .layer_surfaces
+        .values()
+        .filter(|l| surface_is_mapped(l.surface.wl_surface()))
+        .count();
+    let count = (mapped_toplevels + mapped_layers) as i32;
+    if count != state.shell.last_reported_active_windows {
+        state.shell.last_reported_active_windows = count;
+        state.events.on_active_windows(count);
+    }
+}
+
+fn register_foreign_toplevel(state: &mut CompositorState, tid: ToplevelId) {
+    let Some((title, app_id, already)) = state.shell.toplevels.get(&tid).map(|tl| {
+        (
+            tl.title.clone(),
+            tl.app_id.clone(),
+            tl.foreign_handle.is_some(),
+        )
+    }) else {
         return;
     };
-    let xdg_id = p.xdg_surface_id;
-    if p.resource.is_alive() {
-        p.resource.configure(p.rel_x, p.rel_y, p.width, p.height);
+    if already {
+        return;
     }
-    if let Some(xdg) = state.shell.xdg_surfaces.get_mut(&xdg_id) {
-        xdg.initial_configure_sent = true;
-        if xdg.resource.is_alive() {
-            xdg.resource.configure(serial);
-        }
+    let handle = state
+        .shell
+        .foreign_toplevel_list
+        .new_toplevel_with_identifier::<CompositorState>(
+            title,
+            app_id,
+            format!("asl-tl-{}", tid.0),
+        );
+    if let Some(tl) = state.shell.toplevels.get_mut(&tid) {
+        tl.foreign_handle = Some(handle);
+    }
+}
+
+fn unregister_foreign_toplevel(state: &mut CompositorState, tid: ToplevelId) {
+    let handle = state
+        .shell
+        .toplevels
+        .get_mut(&tid)
+        .and_then(|tl| tl.foreign_handle.take());
+    if let Some(h) = handle {
+        state.shell.foreign_toplevel_list.remove_toplevel(&h);
     }
 }
 
 pub(super) fn remove_toplevel(state: &mut CompositorState, tid: ToplevelId) {
-    super::grab::cancel_grab_for_toplevel(state, tid);
+    if !state.shell.toplevels.contains_key(&tid) {
+        return;
+    }
+    grab::cancel_grab_for_toplevel(state, tid);
     ssd::cleanup_toplevel(state, tid);
+    unregister_foreign_toplevel(state, tid);
     super::foreign_toplevel::on_toplevel_closed(state, tid);
-    super::xdg_dialog::remove_toplevel(state, tid);
     let was_focused = state.shell.focused_toplevel() == Some(tid);
     state.shell.toplevels.remove(&tid);
     state.shell.toplevel_order.retain(|id| *id != tid);
-    state.shell.decorations.retain(|_, (_, t)| *t != tid);
     for other in state.shell.toplevels.values_mut() {
         if other.parent == Some(tid) {
             other.parent = None;
@@ -488,22 +524,18 @@ pub(super) fn remove_toplevel(state: &mut CompositorState, tid: ToplevelId) {
     state.mark_scene_dirty();
 }
 
-pub fn notify_active_windows(state: &mut CompositorState) {
-    let mapped_toplevels = state.shell.toplevels.values().filter(|t| t.mapped).count();
-    let mapped_layers = state
-        .shell
-        .layer_surfaces
-        .values()
-        .filter(|l| {
-            state
-                .surfaces
-                .get(&l.surface_id)
-                .is_some_and(|s| s.is_mapped())
-        })
-        .count();
-    let count = (mapped_toplevels + mapped_layers) as i32;
-    if count != state.shell.last_reported_active_windows {
-        state.shell.last_reported_active_windows = count;
-        state.events.on_active_windows(count);
+pub(super) fn remove_popup(state: &mut CompositorState, pid: PopupId) {
+    if state.shell.popups.remove(&pid).is_some() {
+        state.shell.popup_order.retain(|id| *id != pid);
+        state.mark_scene_dirty();
+    }
+}
+
+pub(super) fn remove_layer(state: &mut CompositorState, lid: LayerSurfaceId) {
+    if state.shell.layer_surfaces.remove(&lid).is_some() {
+        state.shell.layer_order.retain(|id| *id != lid);
+        maybe_reconfigure_for_usable_rect(state);
+        notify_active_windows(state);
+        state.mark_scene_dirty();
     }
 }

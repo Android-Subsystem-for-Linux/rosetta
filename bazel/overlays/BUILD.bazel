@@ -17,11 +17,20 @@ exports_files([
     "mesa_linux_zink.BUILD.frag",
     "mobileglues.BUILD.bazel",
     "pulseaudio.BUILD.bazel",
+    "reis_macos.patch",
+    "smithay_android.patch",
     "speexdsp.BUILD.bazel",
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",
+    "xkbcommon.BUILD.bazel",
+    "xkbcommon_crate.patch",
     "xwayland_satellite.BUILD.bazel",
 ])
+
+alias(
+    name = "libxkbcommon",
+    actual = "@libxkbcommon//:xkbcommon",
+)
 
 filegroup(
     name = "rust_srcs",

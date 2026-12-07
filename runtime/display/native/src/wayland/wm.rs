@@ -1,18 +1,21 @@
 //! Floating, maximized, fullscreen, and split-tiled window management for `xdg_toplevel`
 //! surfaces: mode transitions, `ack_configure`-anchored resize stabilization, WM hotkeys,
-//! configure dispatch, and modal focus redirection.
+//! configure dispatch via Smithay `ToplevelSurface`, and modal focus redirection.
 
-use wayland_protocols::xdg::shell::server::xdg_toplevel::{State as ToplevelState, WmCapabilities};
-use wayland_server::Resource;
+use smithay::input::keyboard::ModifiersState;
+use smithay::utils::{Logical, Serial, Size};
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
+use wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelState;
 
 use super::input_decode::{
     KEY_DOWN, KEY_F4, KEY_F10, KEY_F11, KEY_LEFT, KEY_RIGHT, KEY_TAB, KEY_UP,
 };
-use super::layer_shell::usable_rect;
-use super::layout::{clamp_floating_pos, toplevel_geometry_rect, xdg_surface_geometry};
-use super::shell::{self, ToplevelData, ToplevelId, XdgSurfaceId};
+use super::layout::{
+    clamp_floating_pos, toplevel_geometry_rect, usable_rect, xdg_surface_geometry,
+};
+use super::shell::{self, ToplevelId, ToplevelRecord};
 use super::state::CompositorState;
-use super::surface::{IRect, SurfaceId};
+use super::surface_state::IRect;
 
 /// Logical height (dp) of host-drawn SSD titlebars when active.
 pub const SSD_TITLEBAR_HEIGHT: i32 = 32;
@@ -51,16 +54,15 @@ pub struct ResizeAnchor {
 
 #[derive(Clone, Copy, Debug)]
 pub struct PendingConfigure {
-    pub serial: u32,
-    pub mode: WindowMode,
+    pub serial: Serial,
     pub anchor: Option<ResizeAnchor>,
 }
 
-pub fn toplevel_has_ssd(tl: &ToplevelData) -> bool {
+pub fn toplevel_has_ssd(tl: &ToplevelRecord) -> bool {
     tl.decoration == DecorationState::ServerSide && tl.mode != WindowMode::Fullscreen
 }
 
-pub fn toplevel_titlebar_height(tl: &ToplevelData) -> i32 {
+pub fn toplevel_titlebar_height(tl: &ToplevelRecord) -> i32 {
     if toplevel_has_ssd(tl) {
         SSD_TITLEBAR_HEIGHT
     } else {
@@ -68,12 +70,11 @@ pub fn toplevel_titlebar_height(tl: &ToplevelData) -> i32 {
     }
 }
 
-/// Applies any pending resize anchor or mode-bound origin update on `wl_surface.commit`.
+/// Applies any pending resize anchor origin update on `wl_surface.commit`.
 pub fn apply_acked_configure_on_commit(state: &mut CompositorState, tid: ToplevelId) {
-    let Some((xid, sid, anchor, mode, th)) = state.shell.toplevels.get_mut(&tid).map(|tl| {
+    let Some((wl_surface, anchor, mode, th)) = state.shell.toplevels.get_mut(&tid).map(|tl| {
         (
-            tl.xdg_surface_id,
-            tl.surface_id,
+            tl.surface.wl_surface().clone(),
             tl.acked_anchor.take(),
             tl.mode,
             toplevel_titlebar_height(tl),
@@ -87,7 +88,7 @@ pub fn apply_acked_configure_on_commit(state: &mut CompositorState, tid: Topleve
     if mode != WindowMode::Floating {
         return;
     }
-    let geom = xdg_surface_geometry(state, xid, sid);
+    let geom = xdg_surface_geometry(&wl_surface);
     let cur_pos = state.shell.toplevels.get(&tid).map_or((0, 0), |t| t.pos);
     let next_x = anchor.anchor_right.map_or(cur_pos.0, |r| r - geom.width);
     let next_y = anchor.anchor_bottom.map_or(cur_pos.1, |b| b - geom.height);
@@ -97,19 +98,13 @@ pub fn apply_acked_configure_on_commit(state: &mut CompositorState, tid: Topleve
     }
 }
 
-pub fn on_ack_configure(state: &mut CompositorState, xid: XdgSurfaceId, serial: u32) {
-    let Some(tid) = state.shell.xdg_surfaces.get_mut(&xid).and_then(|xdg| {
-        xdg.last_acked_serial = serial;
-        xdg.toplevel_id
-    }) else {
-        return;
-    };
+pub fn on_ack_configure(state: &mut CompositorState, tid: ToplevelId, serial: Serial) {
     let Some(tl) = state.shell.toplevels.get_mut(&tid) else {
         return;
     };
     let mut matched = None;
     while let Some(front) = tl.pending_configures.front().copied() {
-        let diff = serial.wrapping_sub(front.serial) as i32;
+        let diff = u32::from(serial).wrapping_sub(u32::from(front.serial)) as i32;
         if diff < 0 {
             break;
         }
@@ -126,19 +121,13 @@ pub fn on_ack_configure(state: &mut CompositorState, xid: XdgSurfaceId, serial: 
 }
 
 pub fn set_window_mode(state: &mut CompositorState, tid: ToplevelId, next: WindowMode) {
-    let Some((cur_mode, xid, sid, activated, initial_sent)) =
+    let Some((cur_mode, wl_surface, activated, initial_sent)) =
         state.shell.toplevels.get(&tid).map(|tl| {
-            let sent = state
-                .shell
-                .xdg_surfaces
-                .get(&tl.xdg_surface_id)
-                .is_some_and(|x| x.initial_configure_sent);
             (
                 tl.mode,
-                tl.xdg_surface_id,
-                tl.surface_id,
+                tl.surface.wl_surface().clone(),
                 tl.activated,
-                sent,
+                tl.surface.is_initial_configure_sent(),
             )
         })
     else {
@@ -162,7 +151,7 @@ pub fn set_window_mode(state: &mut CompositorState, tid: ToplevelId, next: Windo
     }
 
     let restore_size = if next == WindowMode::Floating {
-        restore_floating_origin_and_size(state, tid, xid, sid)
+        restore_floating_origin_and_size(state, tid, &wl_surface)
     } else {
         None
     };
@@ -180,8 +169,7 @@ pub fn set_window_mode(state: &mut CompositorState, tid: ToplevelId, next: Windo
 fn restore_floating_origin_and_size(
     state: &mut CompositorState,
     tid: ToplevelId,
-    xid: XdgSurfaceId,
-    sid: SurfaceId,
+    wl_surface: &wayland_server::protocol::wl_surface::WlSurface,
 ) -> Option<(i32, i32)> {
     let (saved, th) = state
         .shell
@@ -196,7 +184,7 @@ fn restore_floating_origin_and_size(
             Some((sr.width, sr.height)),
         )
     } else {
-        let g = xdg_surface_geometry(state, xid, sid);
+        let g = xdg_surface_geometry(wl_surface);
         let area = usable_rect(state);
         let raw = (
             area.x + ((area.width - g.width) / 2).max(0),
@@ -268,22 +256,26 @@ pub fn set_minimized(state: &mut CompositorState, tid: ToplevelId, minimized: bo
             send_toplevel_configure(state, tid, false, None, false, None);
         }
         if let Some(next) = state.shell.focused_toplevel() {
-            super::shell::focus_toplevel(state, next);
+            shell::focus_toplevel(state, next);
         } else {
             super::seat::set_keyboard_focus(state, None);
         }
     } else {
-        super::shell::focus_toplevel(state, tid);
+        shell::focus_toplevel(state, tid);
     }
     super::foreign_toplevel::on_toplevel_state_changed(state, tid);
     state.mark_scene_dirty();
 }
 
 /// Dispatches compositor-owned window-management hotkeys. Returns `true` if consumed.
-pub fn handle_wm_shortcut(state: &mut CompositorState, evdev_code: u32) -> bool {
-    let alt = state.seat.alt_held();
-    let super_mod = state.seat.super_held();
-    let other_mods = state.seat.ctrl_or_shift_held();
+pub fn handle_wm_shortcut(
+    state: &mut CompositorState,
+    evdev_code: u32,
+    mods: &ModifiersState,
+) -> bool {
+    let alt = mods.alt;
+    let super_mod = mods.logo;
+    let other_mods = mods.ctrl || mods.shift;
 
     if alt && evdev_code == KEY_F4 {
         shell::close_focused(state);
@@ -373,119 +365,114 @@ pub fn send_toplevel_configure(
     let area = usable_rect(state);
     let out_w = state.output.config.logical_width();
     let out_h = state.output.config.logical_height();
-    let serial = state.next_serial();
 
-    let (xdg_id, tl_res, mode, th, sent_caps) = match state.shell.toplevels.get_mut(&tid) {
+    let (toplevel, mode, decoration, th) = match state.shell.toplevels.get_mut(&tid) {
         Some(tl) => {
             tl.activated = activated;
             let th = toplevel_titlebar_height(tl);
-            let sent = tl.capabilities_sent;
-            tl.capabilities_sent = true;
-            tl.pending_configures.push_back(PendingConfigure {
-                serial,
-                mode: tl.mode,
-                anchor,
-            });
-            while tl.pending_configures.len() > MAX_PENDING_CONFIGURES {
-                tl.pending_configures.pop_front();
-            }
-            (tl.xdg_surface_id, tl.resource.clone(), tl.mode, th, sent)
+            (tl.surface.clone(), tl.mode, tl.decoration, th)
         }
         None => return,
     };
-
-    if tl_res.is_alive() {
-        let ver = tl_res.version();
-        if ver >= 5 && !sent_caps {
-            let caps: Vec<u8> = [
-                WmCapabilities::Maximize as u32,
-                WmCapabilities::Fullscreen as u32,
-                WmCapabilities::Minimize as u32,
-            ]
-            .into_iter()
-            .flat_map(u32::to_ne_bytes)
-            .collect();
-            tl_res.wm_capabilities(caps);
-        }
-        if ver >= 4 {
-            let bounds_w = if mode == WindowMode::Fullscreen {
-                out_w
-            } else {
-                area.width
-            };
-            let bounds_h = if mode == WindowMode::Fullscreen {
-                out_h
-            } else {
-                (area.height - th).max(1)
-            };
-            tl_res.configure_bounds(bounds_w, bounds_h);
-        }
-        let (w, h, states) = build_configure_params(
-            mode,
-            activated,
-            resizing,
-            explicit_size,
-            area,
-            (out_w, out_h),
-            th,
-            ver,
-        );
-        let raw_states: Vec<u8> = states.into_iter().flat_map(u32::to_ne_bytes).collect();
-        tl_res.configure(w, h, raw_states);
+    if !toplevel.alive() {
+        return;
     }
-    if let Some(xdg) = state.shell.xdg_surfaces.get_mut(&xdg_id) {
-        xdg.initial_configure_sent = true;
-        if xdg.resource.is_alive() {
-            xdg.resource.configure(serial);
+
+    let bounds = if mode == WindowMode::Fullscreen {
+        Size::from((out_w, out_h))
+    } else {
+        Size::from((area.width, (area.height - th).max(1)))
+    };
+    let size = configured_size(mode, explicit_size, area, (out_w, out_h), th);
+    let deco_mode = match decoration {
+        DecorationState::ServerSide => Some(DecorationMode::ServerSide),
+        DecorationState::ClientSide => Some(DecorationMode::ClientSide),
+        DecorationState::Unbound => None,
+    };
+
+    toplevel.with_pending_state(|s| {
+        s.size = size;
+        s.bounds = Some(bounds);
+        s.decoration_mode = deco_mode;
+        apply_toplevel_states(&mut s.states, mode, activated, resizing);
+    });
+    let serial = toplevel.send_configure();
+
+    if let Some(tl) = state.shell.toplevels.get_mut(&tid) {
+        tl.pending_configures
+            .push_back(PendingConfigure { serial, anchor });
+        while tl.pending_configures.len() > MAX_PENDING_CONFIGURES {
+            tl.pending_configures.pop_front();
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_configure_params(
+fn configured_size(
     mode: WindowMode,
-    activated: bool,
-    resizing: bool,
     explicit_size: Option<(i32, i32)>,
     area: IRect,
     output_size: (i32, i32),
     th: i32,
-    ver: u32,
-) -> (i32, i32, Vec<u32>) {
-    let mut states = Vec::with_capacity(5);
-    let (w, h) = match mode {
+) -> Option<Size<i32, Logical>> {
+    match mode {
+        WindowMode::Fullscreen => Some(Size::from(output_size)),
+        WindowMode::Maximized => Some(Size::from((area.width, (area.height - th).max(1)))),
+        WindowMode::TiledLeft => Some(Size::from((
+            (area.width / 2).max(1),
+            (area.height - th).max(1),
+        ))),
+        WindowMode::TiledRight => {
+            let half = (area.width / 2).max(1);
+            Some(Size::from((
+                (area.width - half).max(1),
+                (area.height - th).max(1),
+            )))
+        }
+        WindowMode::Floating => explicit_size.map(Size::from),
+    }
+}
+
+fn apply_toplevel_states(
+    states: &mut smithay::wayland::shell::xdg::ToplevelStateSet,
+    mode: WindowMode,
+    activated: bool,
+    resizing: bool,
+) {
+    for st in [
+        ToplevelState::Maximized,
+        ToplevelState::Fullscreen,
+        ToplevelState::TiledLeft,
+        ToplevelState::TiledRight,
+        ToplevelState::TiledTop,
+        ToplevelState::TiledBottom,
+        ToplevelState::Resizing,
+        ToplevelState::Activated,
+    ] {
+        states.unset(st);
+    }
+    match mode {
         WindowMode::Fullscreen => {
-            states.push(ToplevelState::Fullscreen as u32);
-            output_size
+            states.set(ToplevelState::Fullscreen);
         }
         WindowMode::Maximized => {
-            states.push(ToplevelState::Maximized as u32);
-            (area.width, (area.height - th).max(1))
+            states.set(ToplevelState::Maximized);
         }
         WindowMode::TiledLeft => {
-            if ver >= 2 {
-                states.push(ToplevelState::TiledLeft as u32);
-                states.push(ToplevelState::TiledTop as u32);
-                states.push(ToplevelState::TiledBottom as u32);
-            }
-            ((area.width / 2).max(1), (area.height - th).max(1))
+            states.set(ToplevelState::TiledLeft);
+            states.set(ToplevelState::TiledTop);
+            states.set(ToplevelState::TiledBottom);
         }
         WindowMode::TiledRight => {
-            if ver >= 2 {
-                states.push(ToplevelState::TiledRight as u32);
-                states.push(ToplevelState::TiledTop as u32);
-                states.push(ToplevelState::TiledBottom as u32);
-            }
-            let half = (area.width / 2).max(1);
-            ((area.width - half).max(1), (area.height - th).max(1))
+            states.set(ToplevelState::TiledRight);
+            states.set(ToplevelState::TiledTop);
+            states.set(ToplevelState::TiledBottom);
         }
-        WindowMode::Floating => explicit_size.unwrap_or((0, 0)),
-    };
+        WindowMode::Floating => {}
+    }
     if resizing {
-        states.push(ToplevelState::Resizing as u32);
+        states.set(ToplevelState::Resizing);
     }
     if activated {
-        states.push(ToplevelState::Activated as u32);
+        states.set(ToplevelState::Activated);
     }
-    (w, h, states)
 }

@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [Wayland 与桌面](wayland.md) · [渲染栈](rendering.md) · [硬件视频解码](video.md) · [音频子系统](audio.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内提供纯 Rust 标准 Wayland Server 与内置多窗口管理器（支持浮动/最大化/全屏/左右分屏平铺、纯 Rust SSD 标题栏与全屏遮挡剔除）、多线程 Kumquat GPU 服务、硬件视频解码服务与原生分层呈现管线；`libgfxstream_backend.so` 仅以无头渲染引擎运行，窗口生命周期与屏幕合成完全由 Android 原生 `ASurfaceControl`（Tier 1 默认主路径）及超层数/离屏降级 `NativeEglPresenter`（Tier 2）承担。** 容器声明 `--label dev.rosetta.display=true` 后，客体既可在不运行嵌套合成器的情况下直接组建多窗口桌面（`swaybg` + `waybar` + 原生 Wayland 应用 + `xwayland-satellite` 无根 X11 应用），也可通过标准 Linux 接口（Wayland、`DMA-BUF`、Linux DRM `drm_syncobj`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）直接驱动宿主 GPU 与硬件视频解码器，不引入废弃协议或软件渲染回退。
+**宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内提供基于上游 Smithay（仅启用 `wayland_frontend`）的标准 Wayland Server 与内置多窗口管理器（支持浮动/最大化/全屏/左右分屏平铺、纯 Rust SSD 标题栏与全屏遮挡剔除）、多线程 Kumquat GPU 服务、硬件视频解码服务与原生分层呈现管线；`libgfxstream_backend.so` 仅以无头渲染引擎运行，窗口生命周期与屏幕合成完全由 Android 原生 `ASurfaceControl`（Tier 1 默认主路径）及超层数/离屏降级 `NativeEglPresenter`（Tier 2）承担。** 容器声明 `--label dev.rosetta.display=true` 后，客体既可在不运行嵌套合成器的情况下直接组建多窗口桌面（`swaybg` + `waybar` + 原生 Wayland 应用 + `xwayland-satellite` 无根 X11 应用），也可通过标准 Linux 接口（Wayland、`DMA-BUF`、Linux DRM `drm_syncobj`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）直接驱动宿主 GPU 与硬件视频解码器，不引入废弃协议或软件渲染回退。
 
 ```mermaid
 flowchart TB
@@ -21,7 +21,7 @@ flowchart TB
     GLVK --> VirtGPU
     VA --> V4L2
     subgraph Host["3. Android DisplayRole（runtime/display）"]
-        WL["纯 Rust Wayland Server + 窗口管理器<br/>32 项协议 · SSD 标题栏 · 全屏遮挡剔除"]
+        WL["Wayland Server（Smithay wayland_frontend）+ 窗口管理器<br/>32 项协议 · SSD 标题栏 · 全屏遮挡剔除"]
         KQ["多线程 KumquatServer<br/>+ 无头 libgfxstream_backend.so"]
         VS["VideoServer + MediaCodec<br/>+ AImageReader（NV12/P010 AHB）"]
         REG["GpuRegistry · SyncobjRegistry<br/>DMA-BUF 句柄与 timeline 显式同步"]
@@ -39,7 +39,7 @@ flowchart TB
 图形、显示与媒体专题按职责分为五篇：
 
 - 本文：**端到端显示架构、分层呈现、显式同步、传输与版本边界、容器接入**
-- [Wayland 协议与桌面接入](wayland.md)：纯 Rust Wayland Server 32 项协议清单、内置浮动/平铺窗口管理器与 SSD 标题栏、`xwayland-satellite` 无根 X11、统一 HarmonyOS Sans 字体与嵌套合成器接入
+- [Wayland 协议与桌面接入](wayland.md)：Smithay `wayland_frontend` + Android 零拷贝数据面 32 项协议分工、内置浮动/平铺窗口管理器与 SSD 标题栏、`xwayland-satellite` 无根 X11、统一 HarmonyOS Sans 字体与嵌套合成器接入
 - [渲染栈（Vulkan / Zink / MobileGlues / EGL / Box64）](rendering.md)：Vulkan 1.1–1.4 能力探测、桌面 GL 双路径、EGL/GBM/GLES 与 x86_64 隔离
 - [硬件视频解码（V4L2 M2M / VA-API）](video.md)：MediaCodec 异步管线、AImageReader 零拷贝、`/dev/video0` 与 `asl_drv_video.so`
 - [音频子系统（PulseAudio + Oboe）](audio.md)：全局常驻 `AudioRole`、嵌入式 PulseAudio 17.0、AAudio Fast Track、自适应水线与 AudioFocus
@@ -61,7 +61,7 @@ flowchart TB
 3D 帧与视频帧同步统一采用 Linux DRM timeline `drm_syncobj` 与 Wayland `wp_linux_drm_syncobj_v1`，不实现已废弃的 `zwp_linux_explicit_synchronization_v1`，客体 Vulkan WSI 亦移除 `wait_before_present` CPU 停顿：
 
 1. 客体通过 `/dev/dri/renderD128` 创建/导出 `drm_syncobj`，Sentry 经 Kumquat 扩展操作码（`0x400..0x403`）在宿主 `SyncobjRegistry` 分配成对的载体 FD 与事件通知 FD，并在客体 `DRM_IOCTL_VIRTGPU_EXECBUFFER` 完成后异步物化对应 timeline 点；
-2. 客体提交 `wl_surface.commit` 时附带 acquire/release `(timeline, point)`；Wayland Server 在 `calloop` 事件循环内按表面 FIFO 队列异步等待 acquire 点物化：若为真实内核 `sync_file` 则直接交由 `ASurfaceTransaction_setBuffer` 或 `eglWaitSyncKHR` 在硬件侧等待，否则由 `calloop` 一次性监听事件就绪；
+2. 客体提交 `wl_surface.commit` 时附带 acquire/release `(timeline, point)`；Wayland Server 通过挂入 Smithay `add_pre_commit_hook` 的 `SyncobjBlocker` 在 `calloop` 事件循环内按表面事务队列异步等待 acquire 点物化（与同步 `wl_subsurface`、`wp_fifo_v1` 严格原子联动）：若为真实内核 `sync_file` 则直接交由 `ASurfaceTransaction_setBuffer` 或 `eglWaitSyncKHR` 在硬件侧等待，否则由 `calloop` 一次性监听事件就绪；
 3. 当帧被下一帧替换时，`SurfaceControlPresenter` 从 `OnComplete` 取回 `previousReleaseFenceFd`（或 `NativeEglPresenter` 导出绘制完成 `sync_file`），`calloop` 监听该硬件 fence 就绪后再通知客体 release timeline 点与 `wl_buffer.release`。对未送入 SurfaceFlinger 即被新帧覆盖丢弃（`Discarded`）的中间帧，被替换 3D 缓冲随 `Discarded` 立即释放；同时 `CompositorState::maybe_submit_scene` 将 SurfaceFlinger 在途未完成事务数上限约束在 2 帧（`submitted_count < 2`），配合客体 `libasl-egl` 惰性扩展至最多 6 槽的 Wayland 交换链，既覆盖 120 Hz 下 SurfaceFlinger 约 2 个 VSYNC 的 `OnComplete` 管线深度，又让 `immediate`/`mailbox` 模式彻底消除无谓阻塞。
 
 ## Kumquat 并发模型与零分配热路径

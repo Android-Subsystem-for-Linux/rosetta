@@ -28,8 +28,8 @@ use crate::gpu_registry::GpuRegistry;
 use crate::pixel::DmabufFormatSet;
 use crate::syncobj_registry::SyncobjRegistry;
 
-use super::buffer::create_sealed_memfd;
 use super::input_decode::{ABS_MAX, ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT};
+use super::shm::create_sealed_memfd;
 use super::tests::{MockBackend, MockEvents, push_ev, temp_socket_path, wait_until};
 use super::{DisplayConfig, TitlebarFontConfig, WaylandEvents, WaylandServer};
 
@@ -56,6 +56,7 @@ pub(super) struct WmClient {
     pub(super) closed_count: u32,
     pub(super) popup_rect: Option<(i32, i32, i32, i32)>,
     pub(super) layer_configured: u32,
+    pub(super) entered_surfaces: Vec<wayland_client::backend::ObjectId>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for WmClient {
@@ -205,6 +206,22 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for WmClient {
     }
 }
 
+impl Dispatch<wl_pointer::WlPointer, ()> for WmClient {
+    fn event(
+        s: &mut Self,
+        _: &wl_pointer::WlPointer,
+        ev: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_pointer::Event::Enter { surface, .. } = ev {
+            use wayland_client::Proxy;
+            s.entered_surfaces.push(surface.id());
+        }
+    }
+}
+
 macro_rules! noop_dispatch_wm {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -231,7 +248,6 @@ noop_dispatch_wm!(
     wl_buffer::WlBuffer,
     wl_output::WlOutput,
     wl_seat::WlSeat,
-    wl_pointer::WlPointer,
     xdg_wm_base::XdgWmBase,
     xdg_positioner::XdgPositioner,
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,

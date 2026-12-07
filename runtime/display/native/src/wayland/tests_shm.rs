@@ -17,7 +17,7 @@ use crate::gpu_registry::GpuRegistry;
 use crate::pixel::{DmabufFormatSet, PixelRect};
 use crate::syncobj_registry::SyncobjRegistry;
 
-use super::buffer::create_sealed_memfd;
+use super::shm::create_sealed_memfd;
 use super::tests::{MockBackend, MockEvents, temp_socket_path};
 use super::{DisplayConfig, WaylandEvents, WaylandServer};
 
@@ -385,6 +385,101 @@ fn shm_triple_buffers_lazily_when_displayed_and_in_flight_slots_are_both_busy() 
         backend.ref_count(slot0) == 0
             && backend.ref_count(slot1) == 0
             && backend.ref_count(slot2) == 0
+    }));
+
+    server.stop();
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn shm_lazy_third_slot_closes_cleanly_after_invalid_upload() {
+    let sock = temp_socket_path("shm_tri_err_close");
+    let (senders, receivers) = WaylandServer::prepare_channels();
+    let frame_tx = senders.frame_result_sender();
+    let backend = Arc::new(MockBackend::new(Arc::clone(&frame_tx)));
+    let events = Arc::new(MockEvents::default());
+    let mut server = WaylandServer::start_with_channels(
+        sock.clone(),
+        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
+        Arc::new(GpuRegistry::new()),
+        Arc::new(SyncobjRegistry::new()),
+        Arc::clone(&events) as Arc<dyn WaylandEvents>,
+        DisplayConfig::default(),
+        DmabufFormatSet::default(),
+        super::TitlebarFontConfig::default(),
+        senders,
+        receivers,
+    )
+    .expect("start WaylandServer");
+    server.set_visibility(true);
+
+    let conn = Connection::from_socket(UnixStream::connect(&sock).unwrap()).unwrap();
+    let mut eq = conn.new_event_queue::<ShmTestClient>();
+    let qh = eq.handle();
+    let mut cs = ShmTestClient::default();
+    conn.display().get_registry(&qh, ());
+    eq.roundtrip(&mut cs).unwrap();
+
+    let comp = cs.compositor.as_ref().unwrap().clone();
+    let shm = cs.shm.as_ref().unwrap().clone();
+    let wm = cs.wm_base.as_ref().unwrap().clone();
+
+    let surf = comp.create_surface(&qh, ());
+    let xdg_s = wm.get_xdg_surface(&surf, &qh, ());
+    let _tl = xdg_s.get_toplevel(&qh, ());
+    surf.commit();
+    eq.roundtrip(&mut cs).unwrap();
+
+    let full_size = 200 * 100 * 4;
+    let valid_fd = create_sealed_memfd("shm-tri-valid", &vec![0x44u8; full_size]).unwrap();
+    let valid_pool = shm.create_pool(valid_fd.as_fd(), full_size as i32, &qh, ());
+    let valid_buf =
+        valid_pool.create_buffer(0, 200, 100, 200 * 4, wl_shm::Format::Argb8888, &qh, ());
+
+    // Truncated unsealed pool: passes CreateBuffer bounds against declared size, fails pread.
+    let trunc_fd = create_sealed_memfd("shm-tri-trunc", &[0u8; 16]).unwrap();
+    let trunc_pool = shm.create_pool(trunc_fd.as_fd(), full_size as i32, &qh, ());
+    let trunc_buf =
+        trunc_pool.create_buffer(0, 200, 100, 200 * 4, wl_shm::Format::Argb8888, &qh, ());
+
+    // Commit 1 -> slot0 displayed; Commit 2 (async) -> slot1 in-flight.
+    surf.attach(Some(&valid_buf), 0, 0);
+    surf.commit();
+    eq.roundtrip(&mut cs).unwrap();
+    assert!(wait_for(Duration::from_secs(1), || {
+        backend.uploads.lock().unwrap().len() == 1
+    }));
+
+    backend
+        .auto_present
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    surf.attach(Some(&valid_buf), 0, 0);
+    surf.commit();
+    eq.roundtrip(&mut cs).unwrap();
+    assert!(wait_for(Duration::from_secs(1), || {
+        backend.uploads.lock().unwrap().len() == 2 && backend.scenes.lock().unwrap().len() >= 2
+    }));
+    let seq1 = backend.scenes.lock().unwrap().last().unwrap().0;
+    (frame_tx)(FrameResult::Submitted { seq: seq1 });
+
+    // Commit 3 with truncated buffer lazily allocates slot2, then aborts with InvalidFd error.
+    let refs_before = backend.refs.lock().unwrap().len();
+    surf.attach(Some(&trunc_buf), 0, 0);
+    surf.commit();
+    let _ = eq.roundtrip(&mut cs);
+    assert!(wait_for(Duration::from_secs(1), || {
+        backend.refs.lock().unwrap().len() == refs_before + 1
+    }));
+
+    // Disconnect client and retire in-flight frame: all 3 allocated AHB handles must close cleanly.
+    drop(conn);
+    backend
+        .auto_present
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    (frame_tx)(FrameResult::Discarded { seq: seq1 });
+    assert!(wait_for(Duration::from_secs(1), || {
+        let refs = backend.refs.lock().unwrap();
+        refs.len() >= 3 && refs.values().all(|&c| c == 0)
     }));
 
     server.stop();

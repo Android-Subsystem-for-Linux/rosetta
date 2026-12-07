@@ -1,23 +1,28 @@
-//! Explicit synchronization via standard `wp_linux_drm_syncobj_v1` (v1).
+//! Explicit synchronization via `wp_linux_drm_syncobj_v1` (v1) integrated into Smithay's
+//! `add_pre_commit_hook` + `Blocker` + `Cacheable` transaction pipeline. Protocol `Dispatch2`
+//! handlers live in `syncobj_dispatch.rs`.
 
-use std::os::fd::{AsFd, OwnedFd};
-use std::sync::Arc;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction};
-use wayland_protocols::wp::linux_drm_syncobj::v1::server::{
-    wp_linux_drm_syncobj_manager_v1::{self, WpLinuxDrmSyncobjManagerV1},
-    wp_linux_drm_syncobj_surface_v1::{self, WpLinuxDrmSyncobjSurfaceV1},
-    wp_linux_drm_syncobj_timeline_v1::{self, WpLinuxDrmSyncobjTimelineV1},
+use log::warn;
+use smithay::wayland::compositor::{
+    Blocker, BlockerState, BufferAssignment, Cacheable, CompositorHandler, SurfaceAttributes,
+    add_blocker, with_states,
 };
-use wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
+use wayland_protocols::wp::linux_drm_syncobj::v1::server::wp_linux_drm_syncobj_surface_v1::{
+    self, WpLinuxDrmSyncobjSurfaceV1,
 };
+use wayland_server::{DisplayHandle, Resource, Weak, protocol::wl_surface::WlSurface};
 
 use crate::syncobj_registry::{TimelineSyncobj, poll_fd_ready};
 
+use super::dmabuf::DmabufBufferData;
 use super::state::CompositorState;
-use super::surface::{PendingRelease, SurfaceId, SyncSurfaceId, SyncTimelineId, surface_id};
+use super::surface_state::PendingRelease;
 
 /// One `(timeline, point)` pair attached to a surface commit as acquire or release sync.
 #[derive(Clone)]
@@ -35,6 +40,84 @@ impl SyncPoint {
         self.timeline.signal_point(self.point, fence);
     }
 }
+
+type SyncWaiterSlot = Arc<Mutex<Option<(Arc<TimelineSyncobj>, u64)>>>;
+
+/// Message delivered from Kumquat's GPU thread to the `calloop` Wayland thread when a
+/// previously-unmaterialized timeline acquire point becomes available.
+pub struct SyncWakeMsg {
+    pub surface: Weak<WlSurface>,
+    pub ready: Arc<AtomicBool>,
+    pub waiter: SyncWaiterSlot,
+    pub sync_fd_slot: Arc<Mutex<Option<OwnedFd>>>,
+    pub acquire: SyncPoint,
+    pub fence_fd: Option<OwnedFd>,
+}
+
+/// Double-buffered explicit synchronization state stored in Smithay's `MultiCache`.
+#[derive(Default)]
+pub struct SyncobjCachedState {
+    pub acquire_point: Option<SyncPoint>,
+    pub release_point: Option<SyncPoint>,
+    pub acquired_sync_fd: Option<Arc<Mutex<Option<OwnedFd>>>>,
+}
+
+impl Cacheable for SyncobjCachedState {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        Self {
+            acquire_point: self.acquire_point.take(),
+            release_point: self.release_point.take(),
+            acquired_sync_fd: self.acquired_sync_fd.take(),
+        }
+    }
+
+    fn merge_into(mut self, into: &mut Self, _dh: &DisplayHandle) {
+        if self.acquire_point.is_some() || self.release_point.is_some() {
+            into.acquire_point = self.acquire_point.take();
+            if let Some(old_rel) = into.release_point.take() {
+                old_rel.signal_immediate();
+            }
+            into.release_point = self.release_point.take();
+            into.acquired_sync_fd = self.acquired_sync_fd.take();
+        }
+    }
+}
+
+impl Drop for SyncobjCachedState {
+    fn drop(&mut self) {
+        if let Some(rp) = self.release_point.take() {
+            rp.signal_immediate();
+        }
+    }
+}
+
+/// Smithay `Blocker` that holds a surface transaction until the commit's acquire point is ready.
+struct SyncobjBlocker {
+    ready: Arc<AtomicBool>,
+    waiter: SyncWaiterSlot,
+}
+
+impl Blocker for SyncobjBlocker {
+    fn state(&self) -> BlockerState {
+        if self.ready.load(Ordering::Acquire) {
+            BlockerState::Released
+        } else {
+            BlockerState::Pending
+        }
+    }
+}
+
+impl Drop for SyncobjBlocker {
+    fn drop(&mut self) {
+        if let Some((tl, waiter_id)) = self.waiter.lock().unwrap().take() {
+            tl.cancel_waiter(waiter_id);
+        }
+    }
+}
+
+/// Marker stored in `SurfaceData::data_map` to enforce single `wp_linux_drm_syncobj_surface_v1`
+/// per surface and install the pre-commit hook only once.
+pub(super) struct SyncobjSurfaceMarker(pub(super) Mutex<Option<Weak<WpLinuxDrmSyncobjSurfaceV1>>>);
 
 /// Signals explicit release sync point and/or releases `wl_buffer`, deferring via `calloop`
 /// until `fence` becomes readable when a display release fence is still unsignaled.
@@ -87,242 +170,260 @@ pub fn dispatch_buffer_release(
     }
 }
 
-impl GlobalDispatch<WpLinuxDrmSyncobjManagerV1, ()> for CompositorState {
-    fn bind(
-        _state: &mut Self,
-        _dh: &DisplayHandle,
-        _client: &Client,
-        resource: New<WpLinuxDrmSyncobjManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
-
-impl Dispatch<WpLinuxDrmSyncobjManagerV1, ()> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        resource: &WpLinuxDrmSyncobjManagerV1,
-        request: wp_linux_drm_syncobj_manager_v1::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        match request {
-            wp_linux_drm_syncobj_manager_v1::Request::GetSurface { id, surface } => {
-                let Some(sid) = surface_id(&surface) else {
-                    data_init.init(id, SyncSurfaceId(0));
-                    return;
-                };
-                if let Some(s) = state.surfaces.get(&sid)
-                    && s.sync_surface.is_some()
-                {
-                    resource.post_error(
-                        wp_linux_drm_syncobj_manager_v1::Error::SurfaceExists,
-                        "surface already has wp_linux_drm_syncobj_surface_v1",
-                    );
-                    data_init.init(id, SyncSurfaceId(0));
-                    return;
-                }
-                let sync_id = SyncSurfaceId(state.alloc_id());
-                let obj = data_init.init(id, sync_id);
-                if let Some(s) = state.surfaces.get_mut(&sid) {
-                    s.sync_surface = Some(obj);
-                }
-                state.sync_surfaces.insert(sync_id, sid);
-            }
-            wp_linux_drm_syncobj_manager_v1::Request::ImportTimeline { id, fd } => {
-                let Some(timeline) = state.syncobj_registry.lookup_fd(fd.as_fd()) else {
-                    resource.post_error(
-                        wp_linux_drm_syncobj_manager_v1::Error::InvalidTimeline,
-                        "unknown drm_syncobj fd in SyncobjRegistry",
-                    );
-                    data_init.init(id, SyncTimelineId(0));
-                    return;
-                };
-                let tid = SyncTimelineId(state.alloc_id());
-                data_init.init(id, tid);
-                state.sync_timelines.insert(tid, timeline);
-            }
-            wp_linux_drm_syncobj_manager_v1::Request::Destroy => {}
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<WpLinuxDrmSyncobjTimelineV1, SyncTimelineId> for CompositorState {
-    fn request(
-        _state: &mut Self,
-        _client: &Client,
-        _resource: &WpLinuxDrmSyncobjTimelineV1,
-        _request: wp_linux_drm_syncobj_timeline_v1::Request,
-        _tid: &SyncTimelineId,
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-    }
-
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &WpLinuxDrmSyncobjTimelineV1,
-        tid: &SyncTimelineId,
-    ) {
-        // Removing the Wayland resource ID does not affect any `Arc<TimelineSyncobj>` already
-        // captured by pending or in-flight surface commits, matching the protocol specification.
-        state.sync_timelines.remove(tid);
-    }
-}
-
-impl Dispatch<WpLinuxDrmSyncobjSurfaceV1, SyncSurfaceId> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        resource: &WpLinuxDrmSyncobjSurfaceV1,
-        request: wp_linux_drm_syncobj_surface_v1::Request,
-        sync_id: &SyncSurfaceId,
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-        let Some(&sid) = state.sync_surfaces.get(sync_id) else {
+/// Signals any unconsumed release points stored on a dying surface immediately.
+pub fn clear_surface_syncobj(surface: &WlSurface) {
+    with_states(surface, |states| {
+        if !states.cached_state.has::<SyncobjCachedState>() {
             return;
+        }
+        let mut guard = states.cached_state.get::<SyncobjCachedState>();
+        if let Some(rp) = guard.pending().release_point.take() {
+            rp.signal_immediate();
+        }
+        if let Some(rp) = guard.current().release_point.take() {
+            rp.signal_immediate();
+        }
+    });
+}
+
+/// Handles a `SyncWakeMsg` sent from Kumquat when an acquire timeline point materializes.
+pub fn on_sync_point_materialized(state: &mut CompositorState, msg: SyncWakeMsg) {
+    // Waiter already fired; prevent `SyncobjBlocker::drop` from calling `cancel_waiter`.
+    let _ = msg.waiter.lock().unwrap().take();
+    match msg.fence_fd {
+        None => release_sync_blocker(state, &msg.surface, &msg.ready),
+        Some(fd) => {
+            if is_sync_file_fd(fd.as_fd()) {
+                *msg.sync_fd_slot.lock().unwrap() = Some(fd);
+                release_sync_blocker(state, &msg.surface, &msg.ready);
+            } else {
+                arm_acquire_eventfd(state, msg.surface, fd, msg.acquire, msg.ready);
+            }
+        }
+    }
+}
+
+fn release_sync_blocker(
+    state: &mut CompositorState,
+    weak_surface: &Weak<WlSurface>,
+    ready: &AtomicBool,
+) {
+    ready.store(true, Ordering::Release);
+    if let Ok(surface) = weak_surface.upgrade()
+        && let Some(client) = surface.client()
+    {
+        let dh = state.dh.clone();
+        state
+            .client_compositor_state(&client)
+            .blocker_cleared(state, &dh);
+    }
+}
+
+fn arm_acquire_eventfd(
+    state: &mut CompositorState,
+    weak_surface: Weak<WlSurface>,
+    fd: OwnedFd,
+    acquire: SyncPoint,
+    ready: Arc<AtomicBool>,
+) {
+    let source = Generic::new(fd, Interest::READ, Mode::OneShot);
+    let weak_cb = weak_surface.clone();
+    let ready_cb = Arc::clone(&ready);
+    let res = state
+        .loop_handle
+        .insert_source(source, move |_readiness, _fd, comp_state| {
+            // CRITICAL: NEVER `read()` the fence fd — guest `hostFence` shares this eventfd
+            // and checks its counter in `isSignaled()`. Simply dropping the `OwnedFd` via
+            // `PostAction::Remove` releases our dup cleanly.
+            acquire.timeline.mark_point_signaled(acquire.point);
+            release_sync_blocker(comp_state, &weak_cb, &ready_cb);
+            Ok(PostAction::Remove)
+        });
+    if let Err(err) = res {
+        warn!("failed to arm syncobj acquire fence on calloop: {err}");
+        release_sync_blocker(state, &weak_surface, &ready);
+    }
+}
+
+pub(super) fn syncobj_pre_commit_hook(
+    state: &mut CompositorState,
+    _dh: &DisplayHandle,
+    surface: &WlSurface,
+) {
+    let validation = with_states(surface, |states| {
+        let sync_obj = states
+            .data_map
+            .get::<SyncobjSurfaceMarker>()
+            .and_then(|m| m.0.lock().unwrap().as_ref().and_then(|w| w.upgrade().ok()));
+        let Some(sync_obj) = sync_obj.filter(|r| r.is_alive()) else {
+            return Ok(None);
         };
-        match request {
-            wp_linux_drm_syncobj_surface_v1::Request::SetAcquirePoint {
-                timeline,
-                point_hi,
-                point_lo,
-            } => {
-                let Some(tl) = lookup_timeline(state, &timeline) else {
-                    return;
-                };
-                let point = (u64::from(point_hi) << 32) | u64::from(point_lo);
-                if let Some(s) = state.surfaces.get_mut(&sid) {
-                    s.pending.acquire_point = Some(SyncPoint {
-                        timeline: tl,
-                        point,
-                    });
-                } else {
-                    resource.post_error(
-                        wp_linux_drm_syncobj_surface_v1::Error::NoSurface,
-                        "associated wl_surface was destroyed",
-                    );
-                }
+        let attached_buf = {
+            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+            match &attrs.pending().buffer {
+                Some(BufferAssignment::NewBuffer(buf)) => Some(buf.clone()),
+                _ => None,
             }
-            wp_linux_drm_syncobj_surface_v1::Request::SetReleasePoint {
-                timeline,
-                point_hi,
-                point_lo,
-            } => {
-                let Some(tl) = lookup_timeline(state, &timeline) else {
-                    return;
-                };
-                let point = (u64::from(point_hi) << 32) | u64::from(point_lo);
-                if let Some(s) = state.surfaces.get_mut(&sid) {
-                    s.pending.release_point = Some(SyncPoint {
-                        timeline: tl,
-                        point,
-                    });
-                } else {
-                    resource.post_error(
-                        wp_linux_drm_syncobj_surface_v1::Error::NoSurface,
-                        "associated wl_surface was destroyed",
-                    );
-                }
+        };
+        let mut sync_guard = states.cached_state.get::<SyncobjCachedState>();
+        let pending = sync_guard.pending();
+        let Some(buf) = attached_buf else {
+            if pending.acquire_point.is_some() || pending.release_point.is_some() {
+                pending.acquire_point = None;
+                pending.release_point = None;
+                return Err((
+                    sync_obj,
+                    wp_linux_drm_syncobj_surface_v1::Error::NoBuffer,
+                    "syncobj acquire/release point set without attaching a non-null buffer",
+                ));
             }
-            wp_linux_drm_syncobj_surface_v1::Request::Destroy => {}
-            _ => {}
-        }
-    }
-
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &WpLinuxDrmSyncobjSurfaceV1,
-        sync_id: &SyncSurfaceId,
-    ) {
-        if let Some(sid) = state.sync_surfaces.remove(sync_id)
-            && let Some(s) = state.surfaces.get_mut(&sid)
-        {
-            s.sync_surface = None;
-            s.pending.acquire_point = None;
-            s.pending.release_point = None;
-        }
-    }
-}
-
-fn lookup_timeline(
-    state: &CompositorState,
-    resource: &WpLinuxDrmSyncobjTimelineV1,
-) -> Option<Arc<TimelineSyncobj>> {
-    let tid = resource.data::<SyncTimelineId>()?;
-    state.sync_timelines.get(tid).map(Arc::clone)
-}
-
-pub fn validate_commit_sync(
-    state: &CompositorState,
-    sid: SurfaceId,
-) -> Result<
-    (),
-    (
-        WpLinuxDrmSyncobjSurfaceV1,
-        wp_linux_drm_syncobj_surface_v1::Error,
-        &'static str,
-    ),
-> {
-    let Some(surf) = state.surfaces.get(&sid) else {
-        return Ok(());
-    };
-    let Some(sync_obj) = surf.sync_surface.as_ref().filter(|r| r.is_alive()) else {
-        return Ok(());
-    };
-    let attached_bid = surf.pending.buffer.flatten();
-    let has_acquire = surf.pending.acquire_point.is_some();
-    let has_release = surf.pending.release_point.is_some();
-
-    let Some(bid) = attached_bid else {
-        if has_acquire || has_release {
+            return Ok(None);
+        };
+        if buf.data::<DmabufBufferData>().is_none() {
+            pending.acquire_point = None;
+            pending.release_point = None;
             return Err((
-                sync_obj.clone(),
-                wp_linux_drm_syncobj_surface_v1::Error::NoBuffer,
-                "syncobj acquire/release point set without attaching a non-null buffer",
+                sync_obj,
+                wp_linux_drm_syncobj_surface_v1::Error::UnsupportedBuffer,
+                "wp_linux_drm_syncobj_v1 requires a linux-dmabuf buffer",
             ));
         }
-        return Ok(());
+        let Some(acq) = pending.acquire_point.clone() else {
+            pending.release_point = None;
+            return Err((
+                sync_obj,
+                wp_linux_drm_syncobj_surface_v1::Error::NoAcquirePoint,
+                "buffer committed with wp_linux_drm_syncobj_surface_v1 without acquire point",
+            ));
+        };
+        let Some(rel) = pending.release_point.as_ref() else {
+            pending.acquire_point = None;
+            return Err((
+                sync_obj,
+                wp_linux_drm_syncobj_surface_v1::Error::NoReleasePoint,
+                "buffer committed with wp_linux_drm_syncobj_surface_v1 without release point",
+            ));
+        };
+        if acq.timeline.id() == rel.timeline.id() && acq.point >= rel.point {
+            pending.acquire_point = None;
+            pending.release_point = None;
+            return Err((
+                sync_obj,
+                wp_linux_drm_syncobj_surface_v1::Error::ConflictingPoints,
+                "acquire point must be strictly less than release point on the same timeline",
+            ));
+        }
+        Ok(Some(acq))
+    });
+
+    let acq = match validation {
+        Ok(Some(acq)) => acq,
+        Ok(None) => return,
+        Err((sync_obj, code, msg)) => {
+            sync_obj.post_error(code, msg);
+            return;
+        }
     };
 
-    if let Some(buf) = state.buffers.buffers.get(&bid)
-        && !matches!(buf.kind, super::buffer::BufferKind::Dmabuf { .. })
+    arm_or_attach_acquire_point(state, surface, acq);
+}
+
+fn arm_or_attach_acquire_point(state: &mut CompositorState, surface: &WlSurface, acq: SyncPoint) {
+    let ready = Arc::new(AtomicBool::new(false));
+    let waiter_slot: SyncWaiterSlot = Arc::new(Mutex::new(None));
+    let sync_fd_slot: Arc<Mutex<Option<OwnedFd>>> = Arc::new(Mutex::new(None));
+
+    let sync_wake_tx = state.sync_wake_tx.clone();
+    let weak_cb = surface.downgrade();
+    let ready_cb = Arc::clone(&ready);
+    let waiter_cb = Arc::clone(&waiter_slot);
+    let slot_cb = Arc::clone(&sync_fd_slot);
+    let acq_cb = acq.clone();
+
+    match acq.timeline.take_or_subscribe_point(acq.point, move |fd| {
+        let _ = sync_wake_tx.send(SyncWakeMsg {
+            surface: weak_cb,
+            ready: ready_cb,
+            waiter: waiter_cb,
+            sync_fd_slot: slot_cb,
+            acquire: acq_cb,
+            fence_fd: fd,
+        });
+    }) {
+        Ok(None) => {}
+        Ok(Some(fd)) => {
+            if is_sync_file_fd(fd.as_fd()) {
+                *sync_fd_slot.lock().unwrap() = Some(fd);
+                with_states(surface, |states| {
+                    states
+                        .cached_state
+                        .get::<SyncobjCachedState>()
+                        .pending()
+                        .acquired_sync_fd = Some(sync_fd_slot);
+                });
+            } else {
+                add_blocker(
+                    surface,
+                    SyncobjBlocker {
+                        ready: Arc::clone(&ready),
+                        waiter: waiter_slot,
+                    },
+                );
+                arm_acquire_eventfd(state, surface.downgrade(), fd, acq, ready);
+            }
+        }
+        Err(waiter_id) => {
+            *waiter_slot.lock().unwrap() = Some((Arc::clone(&acq.timeline), waiter_id));
+            with_states(surface, |states| {
+                states
+                    .cached_state
+                    .get::<SyncobjCachedState>()
+                    .pending()
+                    .acquired_sync_fd = Some(sync_fd_slot);
+            });
+            add_blocker(
+                surface,
+                SyncobjBlocker {
+                    ready,
+                    waiter: waiter_slot,
+                },
+            );
+        }
+    }
+}
+
+/// Returns `true` iff `fd` is a real Linux kernel `sync_file` FD (verified via
+/// `SYNC_IOC_FILE_INFO`), which can be passed straight to `ASurfaceTransaction_setBuffer` or
+/// `eglCreateSyncKHR(EGL_SYNC_NATIVE_FENCE_ANDROID)` without waiting on the CPU.
+fn is_sync_file_fd(fd: BorrowedFd<'_>) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        return Err((
-            sync_obj.clone(),
-            wp_linux_drm_syncobj_surface_v1::Error::UnsupportedBuffer,
-            "wp_linux_drm_syncobj_v1 requires a linux-dmabuf buffer",
-        ));
+        use std::os::fd::AsRawFd;
+        // _IOWR('>', 4, struct sync_file_info) — struct sync_file_info is 56 bytes on 64-bit Linux.
+        const SYNC_IOC_FILE_INFO: libc::Ioctl = 0xC038_3E04u32 as libc::Ioctl;
+        #[repr(C)]
+        struct SyncFileInfo {
+            name: [u8; 32],
+            status: i32,
+            flags: u32,
+            num_fences: u32,
+            pad: u32,
+            sync_fence_info: u64,
+        }
+        let mut info = SyncFileInfo {
+            name: [0; 32],
+            status: 0,
+            flags: 0,
+            num_fences: 0,
+            pad: 0,
+            sync_fence_info: 0,
+        };
+        // SAFETY: `fd` is a valid open descriptor and `info` matches Linux `struct sync_file_info`.
+        unsafe { libc::ioctl(fd.as_raw_fd(), SYNC_IOC_FILE_INFO, &mut info) == 0 }
     }
-
-    let Some(acq) = surf.pending.acquire_point.as_ref() else {
-        return Err((
-            sync_obj.clone(),
-            wp_linux_drm_syncobj_surface_v1::Error::NoAcquirePoint,
-            "buffer committed with wp_linux_drm_syncobj_surface_v1 without acquire point",
-        ));
-    };
-    let Some(rel) = surf.pending.release_point.as_ref() else {
-        return Err((
-            sync_obj.clone(),
-            wp_linux_drm_syncobj_surface_v1::Error::NoReleasePoint,
-            "buffer committed with wp_linux_drm_syncobj_surface_v1 without release point",
-        ));
-    };
-    if acq.timeline.id() == rel.timeline.id() && acq.point >= rel.point {
-        return Err((
-            sync_obj.clone(),
-            wp_linux_drm_syncobj_surface_v1::Error::ConflictingPoints,
-            "acquire point must be strictly less than release point on the same timeline",
-        ));
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = fd;
+        false
     }
-    Ok(())
 }

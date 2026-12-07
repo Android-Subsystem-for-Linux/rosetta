@@ -1,503 +1,350 @@
-//! Async FIFO `wp_linux_drm_syncobj_v1` acquire-point scheduling, SIGBUS-safe 2D `wl_shm`
-//! uploads, and 3D `dmabuf` deferred buffer release tracking for `wl_surface.commit`.
+//! Smithay `CompositorHandler`, `BufferHandler`, and `FractionalScaleHandler` implementations
+//! dispatching `wl_shm`, `zwp_linux_dmabuf_v1`, and `wp_single_pixel_buffer_v1` commits into
+//! our Android zero-copy data plane.
 
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::sync::Arc;
+use std::os::fd::OwnedFd;
 
-use calloop::generic::Generic;
-use calloop::{Interest, Mode, PostAction};
-use log::warn;
-use wayland_server::Resource;
-
-use super::buffer::{BufferId, BufferKind};
-use super::shm_upload::{apply_shm_buffer, compute_clamped_damage};
-use super::state::{CompositorState, SyncWakeMsg};
-use super::surface::{
-    IRect, PendingRelease, QueuedCommit, SubsurfaceId, SurfaceContent, SurfaceId, SurfaceRole,
+use smithay::utils::{Size, Transform};
+use smithay::wayland::buffer::BufferHandler;
+use smithay::wayland::compositor::{
+    BufferAssignment, CompositorClientState, CompositorHandler,
+    CompositorState as SmithayCompositorState, Damage, SurfaceAttributes, send_surface_state,
+    with_states,
 };
-use super::syncobj::{SyncPoint, validate_commit_sync};
+use smithay::wayland::fractional_scale::{FractionalScaleHandler, with_fractional_scale};
+use smithay::wayland::presentation::PresentationFeedbackCachedState;
+use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
+use smithay::wayland::viewporter::{ViewportCachedState, ensure_viewport_valid};
+use wayland_server::{
+    Client, Resource,
+    protocol::{wl_buffer::WlBuffer, wl_output::Transform as WlTransform, wl_surface::WlSurface},
+};
 
-pub fn on_acquire_fence_ready(state: &mut CompositorState, sid: SurfaceId, seq: u64) {
-    if let Some(surf) = state.surfaces.get_mut(&sid)
-        && let Some(front) = surf.commit_queue.front_mut()
-        && front.seq == seq
-    {
-        front.fence_ready = true;
-    }
-    drain_ready_commits(state, sid);
+use super::WaylandClientData;
+use super::dmabuf::DmabufBufferData;
+use super::shm::ShmBufferData;
+use super::shm_upload::{apply_shm_buffer, compute_clamped_damage};
+use super::state::CompositorState;
+use super::surface_state::{
+    PendingRelease, SurfaceContent, buffer_logical_size, cleanup_surface_render_state,
+    with_render_state, with_render_state_from_data,
+};
+use super::syncobj::{SyncPoint, SyncobjCachedState};
+
+impl BufferHandler for CompositorState {
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
 }
 
-pub fn on_sync_point_materialized(state: &mut CompositorState, msg: SyncWakeMsg) {
-    let acquire = {
-        let Some(surf) = state.surfaces.get_mut(&msg.sid) else {
-            return;
-        };
-        let Some(front) = surf.commit_queue.front_mut() else {
-            return;
-        };
-        if front.seq != msg.seq {
-            return;
-        }
-        front.pending_waiter = None;
-        front.acquire_point.clone()
-    };
-    match msg.fence_fd {
-        None => on_acquire_fence_ready(state, msg.sid, msg.seq),
-        Some(fd) => {
-            if is_sync_file_fd(fd.as_fd()) {
-                if let Some(surf) = state.surfaces.get_mut(&msg.sid)
-                    && let Some(front) = surf.commit_queue.front_mut()
-                    && front.seq == msg.seq
-                {
-                    front.acquired_sync_fd = Some(fd);
-                    front.fence_ready = true;
-                }
-                drain_ready_commits(state, msg.sid);
-            } else {
-                arm_acquire_fence(state, msg.sid, msg.seq, fd, acquire);
-            }
-        }
-    }
-}
-
-pub fn enqueue_commit(state: &mut CompositorState, sid: SurfaceId) {
-    if let Err((sync_obj, code, msg)) = validate_commit_sync(state, sid) {
-        sync_obj.post_error(code, msg);
-        return;
-    }
-    let seq = state.alloc_id();
-    let Some(surf) = state.surfaces.get_mut(&sid) else {
-        return;
-    };
-    let pending = std::mem::take(&mut surf.pending);
-    // Preserve persistent buffer_scale and buffer_transform across commits.
-    surf.pending.buffer_scale = pending.buffer_scale;
-    surf.pending.buffer_transform = pending.buffer_transform;
-    let has_acquire = pending.acquire_point.is_some();
-    surf.commit_queue.push_back(QueuedCommit {
-        seq,
-        buffer: pending.buffer,
-        buffer_scale: pending.buffer_scale,
-        buffer_transform: pending.buffer_transform,
-        damage_surface: pending.damage_surface,
-        damage_buffer: pending.damage_buffer,
-        opaque_region: pending.opaque_region,
-        input_region: pending.input_region,
-        frame_callbacks: pending.frame_callbacks,
-        presentation_feedbacks: pending.presentation_feedbacks,
-        acquire_point: pending.acquire_point,
-        release_point: pending.release_point,
-        viewport_src: pending.viewport_src,
-        viewport_dst: pending.viewport_dst,
-        dataspace: pending.dataspace,
-        hdr_metadata: pending.hdr_metadata,
-        allow_tearing: pending.allow_tearing,
-        fifo_set_barrier: pending.fifo_set_barrier,
-        wait_fifo_barrier: pending.fifo_wait_barrier,
-        pending_waiter: None,
-        acquired_sync_fd: None,
-        fence_armed: false,
-        fence_ready: !has_acquire,
-    });
-    drain_ready_commits(state, sid);
-}
-
-/// Returns `true` if `sid` is a `wl_subsurface` that is synchronized or has any synchronized
-/// ancestor subsurface (per the Wayland `wl_subsurface` specification).
-pub fn is_effectively_synchronized(state: &CompositorState, mut sid: SurfaceId) -> bool {
-    for _ in 0..16 {
-        let Some(SurfaceRole::Subsurface(sub_id)) = state.surfaces.get(&sid).map(|s| s.role) else {
-            return false;
-        };
-        let Some(sub) = state.subsurfaces.get(&sub_id) else {
-            return false;
-        };
-        if sub.synchronized {
-            return true;
-        }
-        sid = sub.parent_id;
-    }
-    false
-}
-
-/// Applies all cached synchronized commits on `sid` in FIFO order (and recursively its children).
-pub fn flush_cached_commits(state: &mut CompositorState, sid: SurfaceId) {
-    let cached: Vec<QueuedCommit> = state
-        .surfaces
-        .get_mut(&sid)
-        .map(|s| s.cached_commits.drain(..).collect())
-        .unwrap_or_default();
-    for commit in cached {
-        apply_commit(state, sid, commit);
-    }
-}
-
-pub fn drain_ready_commits(state: &mut CompositorState, sid: SurfaceId) {
-    loop {
-        let next = {
-            let sync_wake_tx = state.sync_wake_tx.clone();
-            let visible = state.is_visible();
-            let Some(surf) = state.surfaces.get_mut(&sid) else {
-                return;
-            };
-            let Some(front) = surf.commit_queue.front_mut() else {
-                return;
-            };
-            if front.wait_fifo_barrier && surf.fifo_barrier_pending && visible {
-                return;
-            }
-            if !front.fence_ready {
-                if !front.fence_armed {
-                    front.fence_armed = true;
-                    let commit_seq = front.seq;
-                    if let Some(acq) = front.acquire_point.clone() {
-                        match acq.timeline.take_or_subscribe_point(acq.point, move |fd| {
-                            let _ = sync_wake_tx.send(SyncWakeMsg {
-                                sid,
-                                seq: commit_seq,
-                                fence_fd: fd,
-                            });
-                        }) {
-                            Ok(None) => {
-                                front.fence_ready = true;
-                            }
-                            Ok(Some(fd)) => {
-                                if is_sync_file_fd(fd.as_fd()) {
-                                    front.acquired_sync_fd = Some(fd);
-                                    front.fence_ready = true;
-                                } else {
-                                    arm_acquire_fence(state, sid, commit_seq, fd, Some(acq));
-                                    return;
-                                }
-                            }
-                            Err(waiter_id) => {
-                                front.pending_waiter = Some((Arc::clone(&acq.timeline), waiter_id));
-                                return;
-                            }
-                        }
-                    } else {
-                        front.fence_ready = true;
-                    }
-                } else {
-                    return;
-                }
-            }
-            surf.commit_queue.pop_front()
-        };
-        if let Some(commit) = next {
-            if is_effectively_synchronized(state, sid) {
-                if let Some(surf) = state.surfaces.get_mut(&sid) {
-                    surf.cached_commits.push_back(commit);
-                }
-            } else {
-                apply_commit(state, sid, commit);
-            }
-        }
-    }
-}
-
-fn arm_acquire_fence(
-    state: &mut CompositorState,
-    sid: SurfaceId,
-    commit_seq: u64,
-    fd: OwnedFd,
-    acquire: Option<SyncPoint>,
-) {
-    let source = Generic::new(fd, Interest::READ, Mode::OneShot);
-    let res = state
-        .loop_handle
-        .insert_source(source, move |_readiness, _fd, comp_state| {
-            // CRITICAL: NEVER `read()` the fence fd — guest `hostFence` shares this eventfd
-            // and checks its counter in `isSignaled()`. Simply dropping the `OwnedFd` via
-            // `PostAction::Remove` releases our dup cleanly.
-            if let Some(acq) = &acquire {
-                acq.timeline.mark_point_signaled(acq.point);
-            }
-            on_acquire_fence_ready(comp_state, sid, commit_seq);
-            Ok(PostAction::Remove)
+impl FractionalScaleHandler for CompositorState {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        let scale = f64::from(self.output.config.scale);
+        with_states(&surface, |states| {
+            with_fractional_scale(states, |fs| fs.set_preferred_scale(scale));
         });
-    if let Err(err) = res {
-        warn!(
-            "failed to arm syncobj acquire fence on calloop (sid={}): {err}",
-            sid.0
-        );
-        on_acquire_fence_ready(state, sid, commit_seq);
     }
 }
 
-fn apply_commit(state: &mut CompositorState, sid: SurfaceId, commit: QueuedCommit) {
-    // Apply double-buffered subsurface placements and positions atomically on parent commit.
-    let child_ids: Vec<SubsurfaceId> = state
-        .surfaces
-        .get(&sid)
-        .map(|s| {
-            s.subsurfaces_below
-                .iter()
-                .chain(s.subsurfaces_above.iter())
-                .copied()
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut child_surfaces = Vec::with_capacity(child_ids.len());
-    for sub_id in child_ids {
-        let placement = state.subsurfaces.get_mut(&sub_id).map(|sub| {
-            sub.x = sub.pending_x;
-            sub.y = sub.pending_y;
-            child_surfaces.push(sub.surface_id);
-            sub.pending_placement.take()
+impl CompositorHandler for CompositorState {
+    fn compositor_state(&mut self) -> &mut SmithayCompositorState {
+        &mut self.compositor_state
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client
+            .get_data::<WaylandClientData>()
+            .expect("WaylandClientData missing on client")
+            .compositor_state
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        let int_scale = self.output.config.integer_scale();
+        let frac_scale = f64::from(self.output.config.scale);
+        with_states(surface, |states| {
+            send_surface_state(surface, states, int_scale, Transform::Normal);
+            with_fractional_scale(states, |fs| fs.set_preferred_scale(frac_scale));
         });
-        if let Some(Some((sibling, above))) = placement {
-            super::surface_ext::apply_subsurface_placement(state, sub_id, sibling, above);
-        }
+        self.live_surfaces.push(surface.clone());
     }
 
-    if let Some(surf) = state.surfaces.get_mut(&sid) {
-        let next_scale = commit.buffer_scale.max(1);
-        let mut geometry_changed = surf.current.buffer_scale != next_scale
-            || surf.current.buffer_transform != commit.buffer_transform;
-        surf.current.buffer_scale = next_scale;
-        surf.current.buffer_transform = commit.buffer_transform;
-        if let Some(opaque) = commit.opaque_region {
-            surf.current.opaque_rects = opaque;
-        }
-        if let Some(input) = commit.input_region {
-            surf.current.input_rects = input;
-        }
-        if let Some(vsrc) = commit.viewport_src {
-            if surf.current.viewport_src != vsrc {
-                geometry_changed = true;
+    fn commit(&mut self, surface: &WlSurface) {
+        let commit = extract_committed_surface_state(surface);
+        self.pending_frame_callbacks.extend(commit.frame_callbacks);
+        self.pending_presentation_feedbacks
+            .extend(commit.presentation_feedbacks);
+
+        match commit.buffer {
+            None => {
+                if let Some(rp) = commit.release_point {
+                    rp.signal_immediate();
+                }
             }
-            surf.current.viewport_src = vsrc;
-        }
-        if let Some(vdst) = commit.viewport_dst {
-            if surf.current.viewport_dst != vdst {
-                geometry_changed = true;
+            Some(BufferAssignment::Removed) => {
+                apply_null_buffer(self, surface, commit.release_point);
             }
-            surf.current.viewport_dst = vdst;
+            Some(BufferAssignment::NewBuffer(wl_buf)) => {
+                apply_attached_buffer(
+                    self,
+                    surface,
+                    wl_buf,
+                    commit.buffer_scale,
+                    commit.buffer_transform,
+                    &commit.damage,
+                    commit.acquire_fence,
+                    commit.release_point,
+                );
+            }
         }
-        if geometry_changed {
-            surf.current.needs_full_present_damage = true;
-            surf.current.pending_present_damage = None;
+
+        if !self.is_visible() {
+            super::tearing::clear_surface_fifo_barrier(self, surface);
         }
-        if let Some(ds) = commit.dataspace {
-            surf.current.dataspace = ds;
-        }
-        if let Some(hdr) = commit.hdr_metadata {
-            surf.current.hdr_metadata = hdr;
-        }
-        if let Some(tearing) = commit.allow_tearing {
-            surf.current.allow_tearing = tearing;
-        }
-        if commit.fifo_set_barrier {
-            surf.fifo_barrier_pending = true;
-        }
+
+        super::shell::on_surface_committed(self, surface);
+        super::seat_ext::refresh_idle_inhibit(self);
+        self.mark_scene_dirty();
     }
 
-    state.pending_frame_callbacks.extend(commit.frame_callbacks);
-    state
-        .pending_presentation_feedbacks
-        .extend(commit.presentation_feedbacks);
-
-    if let Some(maybe_bid) = commit.buffer {
-        match maybe_bid {
-            None => apply_null_buffer(state, sid, commit.release_point),
-            Some(bid) => apply_attached_buffer(
-                state,
-                sid,
-                bid,
-                &commit.damage_surface,
-                &commit.damage_buffer,
-                commit.acquired_sync_fd,
-                commit.release_point,
-            ),
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.live_surfaces.retain(|s| s.id() != surface.id());
+        super::syncobj::clear_surface_syncobj(surface);
+        cleanup_surface_render_state(self, surface);
+        super::shell::on_surface_destroyed(self, surface);
+        super::seat::on_surface_destroyed(self, surface);
+        super::clipboard::on_surface_destroyed(self, surface);
+        if let Some(client) = surface.client() {
+            let dh = self.dh.clone();
+            self.client_compositor_state(&client)
+                .blocker_cleared(self, &dh);
         }
-    } else if let Some(rp) = commit.release_point {
-        rp.signal_immediate();
+        self.mark_scene_dirty();
     }
+}
 
-    // Recursively flush cached commits for synchronized child subsurfaces.
-    for child_sid in child_surfaces {
-        flush_cached_commits(state, child_sid);
-    }
+struct ExtractedCommit {
+    buffer: Option<BufferAssignment>,
+    buffer_scale: i32,
+    buffer_transform: WlTransform,
+    damage: Vec<Damage>,
+    frame_callbacks: Vec<wayland_server::protocol::wl_callback::WlCallback>,
+    presentation_feedbacks: Vec<smithay::wayland::presentation::PresentationFeedbackCallback>,
+    acquire_fence: Option<OwnedFd>,
+    release_point: Option<SyncPoint>,
+}
 
-    super::shell::on_surface_committed(state, sid);
-    super::gestures::refresh_idle_inhibit(state);
-    state.mark_scene_dirty();
+fn extract_committed_surface_state(surface: &WlSurface) -> ExtractedCommit {
+    with_states(surface, |states| {
+        let (buffer, buffer_scale, buffer_transform, damage, frame_callbacks) = {
+            let mut guard = states.cached_state.get::<SurfaceAttributes>();
+            let cur = guard.current();
+            (
+                cur.buffer.take(),
+                cur.buffer_scale.max(1),
+                cur.buffer_transform,
+                std::mem::take(&mut cur.damage),
+                std::mem::take(&mut cur.frame_callbacks),
+            )
+        };
+        let vp = *states.cached_state.get::<ViewportCachedState>().current();
+        with_render_state_from_data(states, |r| {
+            let geometry_changed = r.last_buffer_scale != buffer_scale
+                || r.last_buffer_transform != buffer_transform
+                || r.last_viewport_src != vp.src
+                || r.last_viewport_dst != vp.dst;
+            r.last_buffer_scale = buffer_scale;
+            r.last_buffer_transform = buffer_transform;
+            r.last_viewport_src = vp.src;
+            r.last_viewport_dst = vp.dst;
+            if geometry_changed {
+                r.needs_full_present_damage = true;
+                r.pending_present_damage = None;
+            }
+        });
+        let presentation_feedbacks = if states.cached_state.has::<PresentationFeedbackCachedState>()
+        {
+            std::mem::take(
+                &mut states
+                    .cached_state
+                    .get::<PresentationFeedbackCachedState>()
+                    .current()
+                    .callbacks,
+            )
+        } else {
+            Vec::new()
+        };
+        let (acquire_fence, release_point) = if states.cached_state.has::<SyncobjCachedState>() {
+            let mut guard = states.cached_state.get::<SyncobjCachedState>();
+            let cur = guard.current();
+            let fence = cur
+                .acquired_sync_fd
+                .take()
+                .and_then(|slot| slot.lock().unwrap().take());
+            (fence, cur.release_point.take())
+        } else {
+            (None, None)
+        };
+        ExtractedCommit {
+            buffer,
+            buffer_scale,
+            buffer_transform,
+            damage,
+            frame_callbacks,
+            presentation_feedbacks,
+            acquire_fence,
+            release_point,
+        }
+    })
 }
 
 fn apply_null_buffer(
     state: &mut CompositorState,
-    sid: SurfaceId,
+    surface: &WlSurface,
     release_point: Option<SyncPoint>,
 ) {
     if let Some(rp) = release_point {
         rp.signal_immediate();
     }
-    let old_release = state.surfaces.get_mut(&sid).and_then(|s| {
-        s.current.content = SurfaceContent::None;
-        s.current.needs_full_present_damage = true;
-        s.current.pending_present_damage = None;
-        s.current.held_3d_release.take()
+    let old_release = with_render_state(surface, |r| {
+        r.content = SurfaceContent::None;
+        r.needs_full_present_damage = true;
+        r.pending_present_damage = None;
+        r.held_3d_release.take()
     });
     if let Some(rel) = old_release {
         state.release_or_defer_3d_buffer(rel);
     }
-    super::shell::on_surface_unmapped(state, sid);
+    super::shell::on_surface_unmapped(state, surface);
 }
 
+fn send_immediate_release(buffer: WlBuffer, release_point: Option<SyncPoint>) {
+    PendingRelease {
+        cb_handle: 0,
+        buffer,
+        release_point,
+    }
+    .send();
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_attached_buffer(
     state: &mut CompositorState,
-    sid: SurfaceId,
-    bid: BufferId,
-    damage_surface: &[IRect],
-    damage_buffer: &[IRect],
+    surface: &WlSurface,
+    wl_buf: WlBuffer,
+    buffer_scale: i32,
+    buffer_transform: WlTransform,
+    damage: &[Damage],
     acquire_fence: Option<OwnedFd>,
     release_point: Option<SyncPoint>,
 ) {
-    let Some((wl_buf, kind)) = state
-        .buffers
-        .buffers
-        .get(&bid)
-        .map(|b| (b.resource.clone(), b.kind.clone()))
-    else {
-        if let Some(rp) = release_point {
-            rp.signal_immediate();
+    if let Some(shm) = wl_buf.data::<ShmBufferData>() {
+        let valid = with_states(surface, |states| {
+            ensure_viewport_valid(
+                states,
+                buffer_logical_size(shm.width, shm.height, buffer_scale, buffer_transform),
+            )
+        });
+        if valid {
+            apply_shm_buffer(state, surface, shm, buffer_scale, damage);
         }
+        // 2D upload completed synchronously into Native2dStore; release client wl_buffer immediately.
+        send_immediate_release(wl_buf, release_point);
         return;
-    };
+    }
 
-    match kind {
-        BufferKind::Shm {
-            pool_id,
-            offset,
-            width,
-            height,
-            stride,
-            drm_fourcc,
-        } => {
-            apply_shm_buffer(
-                state,
-                sid,
-                pool_id,
-                offset,
-                width,
-                height,
-                stride,
-                drm_fourcc,
-                damage_surface,
-                damage_buffer,
-            );
-            // 2D upload completed synchronously into gfxstream; release client wl_buffer immediately.
-            PendingRelease {
-                cb_handle: 0,
-                buffer: wl_buf,
-                release_point,
-            }
-            .send();
+    if let Some(dmabuf) = wl_buf.data::<DmabufBufferData>().copied()
+        && dmabuf.cb_handle != 0
+    {
+        let valid = with_states(surface, |states| {
+            ensure_viewport_valid(
+                states,
+                buffer_logical_size(dmabuf.width, dmabuf.height, buffer_scale, buffer_transform),
+            )
+        });
+        if !valid {
+            send_immediate_release(wl_buf, release_point);
+            return;
         }
-        BufferKind::Dmabuf {
-            cb_handle,
-            width,
-            height,
-            drm_fourcc,
-            y_invert,
-        } => {
-            let replaced = state.surfaces.get_mut(&sid).and_then(|s| {
-                let same_dims = matches!(
-                    s.current.content,
-                    SurfaceContent::Texture {
-                        buf_width,
-                        buf_height,
-                        y_invert: prev_y_invert,
-                        ..
-                    } if buf_width == width && buf_height == height && prev_y_invert == y_invert
-                );
-                let scale = s.current.buffer_scale.max(1);
-                let partial = same_dims
-                    .then(|| {
-                        compute_clamped_damage(width, height, scale, damage_surface, damage_buffer)
-                    })
-                    .flatten();
-                if let Some(dmg) = partial
-                    && !s.current.needs_full_present_damage
-                {
-                    s.current.pending_present_damage = Some(
-                        s.current
-                            .pending_present_damage
-                            .map_or(dmg, |prev| prev.union(dmg)),
-                    );
-                } else {
-                    s.current.needs_full_present_damage = true;
-                    s.current.pending_present_damage = None;
-                }
-                s.current.content = SurfaceContent::Texture {
-                    cb_handle,
-                    buf_width: width,
-                    buf_height: height,
-                    drm_fourcc,
-                    y_invert,
-                    acquire_fence,
-                };
-                s.current.held_3d_release.replace(PendingRelease {
-                    cb_handle,
-                    buffer: wl_buf,
-                    release_point,
-                })
+        apply_dmabuf_buffer(
+            state,
+            surface,
+            wl_buf,
+            dmabuf,
+            buffer_scale,
+            damage,
+            acquire_fence,
+            release_point,
+        );
+        return;
+    }
+
+    if let Ok(sp) = get_single_pixel_buffer(&wl_buf) {
+        let valid = with_states(surface, |states| {
+            ensure_viewport_valid(states, Size::from((1, 1)))
+        });
+        if valid {
+            let [r, g, b, a] = sp.rgba8888();
+            let replaced = with_render_state(surface, |rs| {
+                rs.content = SurfaceContent::SolidColor { r, g, b, a };
+                rs.held_3d_release.take()
             });
             if let Some(prev) = replaced {
                 state.release_or_defer_3d_buffer(prev);
             }
-        }
-        BufferKind::SinglePixel { r, g, b, a } => {
-            let replaced = state.surfaces.get_mut(&sid).and_then(|s| {
-                s.current.content = SurfaceContent::SolidColor { r, g, b, a };
-                s.current.held_3d_release.take()
-            });
-            if let Some(prev) = replaced {
-                state.release_or_defer_3d_buffer(prev);
-            }
-            PendingRelease {
-                cb_handle: 0,
-                buffer: wl_buf,
-                release_point,
-            }
-            .send();
         }
     }
+
+    send_immediate_release(wl_buf, release_point);
 }
 
-/// Returns `true` iff `fd` is a real Linux kernel `sync_file` FD (verified via
-/// `SYNC_IOC_FILE_INFO`), which can be passed straight to `ASurfaceTransaction_setBuffer` or
-/// `eglCreateSyncKHR(EGL_SYNC_NATIVE_FENCE_ANDROID)` without waiting on the CPU.
-fn is_sync_file_fd(fd: BorrowedFd<'_>) -> bool {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use std::os::fd::AsRawFd;
-        // _IOWR('>', 4, struct sync_file_info) — struct sync_file_info is 56 bytes on 64-bit Linux.
-        const SYNC_IOC_FILE_INFO: libc::Ioctl = 0xC038_3E04u32 as libc::Ioctl;
-        #[repr(C)]
-        struct SyncFileInfo {
-            name: [u8; 32],
-            status: i32,
-            flags: u32,
-            num_fences: u32,
-            pad: u32,
-            sync_fence_info: u64,
+#[allow(clippy::too_many_arguments)]
+fn apply_dmabuf_buffer(
+    state: &mut CompositorState,
+    surface: &WlSurface,
+    wl_buf: WlBuffer,
+    dmabuf: DmabufBufferData,
+    buffer_scale: i32,
+    damage: &[Damage],
+    acquire_fence: Option<OwnedFd>,
+    release_point: Option<SyncPoint>,
+) {
+    let replaced = with_render_state(surface, |r| {
+        let same_dims = matches!(
+            r.content,
+            SurfaceContent::Texture {
+                buf_width,
+                buf_height,
+                y_invert,
+                ..
+            } if buf_width == dmabuf.width
+                && buf_height == dmabuf.height
+                && y_invert == dmabuf.y_invert
+        );
+        let partial = same_dims
+            .then(|| compute_clamped_damage(dmabuf.width, dmabuf.height, buffer_scale, damage))
+            .flatten();
+        if let Some(dmg) = partial
+            && !r.needs_full_present_damage
+        {
+            r.pending_present_damage =
+                Some(r.pending_present_damage.map_or(dmg, |prev| prev.union(dmg)));
+        } else {
+            r.needs_full_present_damage = true;
+            r.pending_present_damage = None;
         }
-        let mut info = SyncFileInfo {
-            name: [0; 32],
-            status: 0,
-            flags: 0,
-            num_fences: 0,
-            pad: 0,
-            sync_fence_info: 0,
+        r.content = SurfaceContent::Texture {
+            cb_handle: dmabuf.cb_handle,
+            buf_width: dmabuf.width,
+            buf_height: dmabuf.height,
+            drm_fourcc: dmabuf.drm_fourcc,
+            y_invert: dmabuf.y_invert,
+            acquire_fence,
         };
-        // SAFETY: `fd` is a valid open descriptor and `info` matches Linux `struct sync_file_info`.
-        unsafe { libc::ioctl(fd.as_raw_fd(), SYNC_IOC_FILE_INFO, &mut info) == 0 }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let _ = fd;
-        false
+        r.held_3d_release.replace(PendingRelease {
+            cb_handle: dmabuf.cb_handle,
+            buffer: wl_buf,
+            release_point,
+        })
+    });
+    if let Some(prev) = replaced {
+        state.release_or_defer_3d_buffer(prev);
     }
 }

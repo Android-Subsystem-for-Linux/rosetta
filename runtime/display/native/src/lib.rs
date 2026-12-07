@@ -1,5 +1,5 @@
 //! Android host display service library: hardware EGL probe, embedded Kumquat GPU server,
-//! pure-Rust Wayland server (`wayland-server` + `calloop` + `kbvm`), and `AChoreographer` VSYNC presenter.
+//! pure-Rust Wayland server (Smithay `wayland_frontend` + `calloop`), and `AChoreographer` VSYNC presenter.
 
 pub mod bridge;
 #[cfg(unix)]

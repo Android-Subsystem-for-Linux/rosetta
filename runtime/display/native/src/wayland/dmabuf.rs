@@ -1,20 +1,20 @@
-//! `zwp_linux_dmabuf_v1` v4 (with `GpuRegistry` lookup and `ColorBuffer` refcounting)
-//! and `wp_single_pixel_buffer_manager_v1` v1.
+//! Android zero-copy `zwp_linux_dmabuf_v1` v4 with `AHardwareBuffer_isSupported` dual-tranche
+//! format feedback and `(st_dev, st_ino) -> GpuRegistry` `ColorBuffer` refcounting.
 
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::Mutex;
 
 use log::warn;
+use smithay::wayland::{Dispatch2, GlobalDispatch2};
 use wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_buffer_params_v1::{self, Flags as DmabufFlags, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_feedback_v1::{self, TrancheFlags, ZwpLinuxDmabufFeedbackV1},
     zwp_linux_dmabuf_v1::{self, ZwpLinuxDmabufV1},
 };
-use wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::{
-    self, WpSinglePixelBufferManagerV1,
-};
 use wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
-    protocol::wl_buffer::WlBuffer,
+    Client, DataInit, DisplayHandle, New, Resource, WEnum,
+    backend::ClientId,
+    protocol::wl_buffer::{self, WlBuffer},
 };
 
 use crate::pixel::{
@@ -22,11 +22,49 @@ use crate::pixel::{
     dmabuf_plane0_min_stride,
 };
 
-use super::buffer::{
-    BufferData, BufferId, BufferKind, DmabufParamsData, DmabufParamsId, DmabufPlane,
-    create_sealed_memfd,
-};
+use super::shm::create_sealed_memfd;
 use super::state::CompositorState;
+
+pub struct DmabufGlobalData;
+
+pub struct DmabufFeedbackUserData;
+
+#[derive(Default)]
+struct DmabufPlane {
+    fd: Option<OwnedFd>,
+    offset: u32,
+    stride: u32,
+    modifier: u64,
+}
+
+#[derive(Default)]
+struct DmabufParamsInner {
+    planes: [Option<DmabufPlane>; 4],
+    used: bool,
+}
+
+pub struct DmabufParamsUserData(Mutex<DmabufParamsInner>);
+
+#[derive(Clone, Copy, Debug)]
+pub struct DmabufBufferData {
+    pub cb_handle: u32,
+    pub width: i32,
+    pub height: i32,
+    pub drm_fourcc: u32,
+    pub y_invert: bool,
+}
+
+impl DmabufBufferData {
+    fn invalid() -> Self {
+        Self {
+            cb_handle: 0,
+            width: 0,
+            height: 0,
+            drm_fourcc: 0,
+            y_invert: false,
+        }
+    }
+}
 
 fn linux_render_node_dev() -> Vec<u8> {
     // `/dev/dri/renderD128` has Linux major 226, minor 128.
@@ -84,19 +122,19 @@ fn send_dmabuf_feedback(feedback: &ZwpLinuxDmabufFeedbackV1, formats: &DmabufFor
 }
 
 // ---------------------------------------------------------------------------
-// zwp_linux_dmabuf_v1 (v4)
+// Dispatch2: zwp_linux_dmabuf_v1 (v4) / feedback / buffer_params / wl_buffer
 // ---------------------------------------------------------------------------
 
-impl GlobalDispatch<ZwpLinuxDmabufV1, ()> for CompositorState {
+impl GlobalDispatch2<ZwpLinuxDmabufV1, CompositorState> for DmabufGlobalData {
     fn bind(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _dh: &DisplayHandle,
         _client: &Client,
         resource: New<ZwpLinuxDmabufV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
-        let dmabuf = data_init.init(resource, ());
+        let dmabuf = data_init.init(resource, DmabufGlobalData);
         if dmabuf.version() < 4 {
             let inv_hi = (DRM_FORMAT_MOD_INVALID >> 32) as u32;
             let inv_lo = DRM_FORMAT_MOD_INVALID as u32;
@@ -115,28 +153,23 @@ impl GlobalDispatch<ZwpLinuxDmabufV1, ()> for CompositorState {
     }
 }
 
-impl Dispatch<ZwpLinuxDmabufV1, ()> for CompositorState {
+impl Dispatch2<ZwpLinuxDmabufV1, CompositorState> for DmabufGlobalData {
     fn request(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _client: &Client,
         _resource: &ZwpLinuxDmabufV1,
         request: zwp_linux_dmabuf_v1::Request,
-        _data: &(),
         _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         match request {
             zwp_linux_dmabuf_v1::Request::CreateParams { params_id } => {
-                let pid = DmabufParamsId(state.alloc_id());
-                data_init.init(params_id, pid);
-                state
-                    .buffers
-                    .dmabuf_params
-                    .insert(pid, DmabufParamsData::default());
+                data_init.init(params_id, DmabufParamsUserData(Mutex::default()));
             }
             zwp_linux_dmabuf_v1::Request::GetDefaultFeedback { id }
             | zwp_linux_dmabuf_v1::Request::GetSurfaceFeedback { id, .. } => {
-                let fb = data_init.init(id, ());
+                let fb = data_init.init(id, DmabufFeedbackUserData);
                 send_dmabuf_feedback(&fb, &state.dmabuf_formats);
             }
             zwp_linux_dmabuf_v1::Request::Destroy => {}
@@ -145,28 +178,28 @@ impl Dispatch<ZwpLinuxDmabufV1, ()> for CompositorState {
     }
 }
 
-impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for CompositorState {
+impl Dispatch2<ZwpLinuxDmabufFeedbackV1, CompositorState> for DmabufFeedbackUserData {
     fn request(
-        _state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _client: &Client,
         _resource: &ZwpLinuxDmabufFeedbackV1,
         _request: zwp_linux_dmabuf_feedback_v1::Request,
-        _data: &(),
         _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
+        _data_init: &mut DataInit<'_, CompositorState>,
     ) {
     }
 }
 
-impl Dispatch<ZwpLinuxBufferParamsV1, DmabufParamsId> for CompositorState {
+impl Dispatch2<ZwpLinuxBufferParamsV1, CompositorState> for DmabufParamsUserData {
     fn request(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         client: &Client,
         resource: &ZwpLinuxBufferParamsV1,
         request: zwp_linux_buffer_params_v1::Request,
-        params_id: &DmabufParamsId,
         dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         match request {
             zwp_linux_buffer_params_v1::Request::Add {
@@ -176,62 +209,37 @@ impl Dispatch<ZwpLinuxBufferParamsV1, DmabufParamsId> for CompositorState {
                 stride,
                 modifier_hi,
                 modifier_lo,
-            } => {
-                let Some(params) = state.buffers.dmabuf_params.get_mut(params_id) else {
-                    return;
-                };
-                let idx = plane_idx as usize;
-                if idx >= params.planes.len() {
-                    resource.post_error(
-                        zwp_linux_buffer_params_v1::Error::PlaneIdx,
-                        format!("plane_idx {plane_idx} out of range"),
-                    );
-                    return;
-                }
-                if params.planes[idx].is_some() {
-                    resource.post_error(
-                        zwp_linux_buffer_params_v1::Error::PlaneSet,
-                        format!("plane {plane_idx} already set"),
-                    );
-                    return;
-                }
-                let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
-                params.planes[idx] = Some(DmabufPlane {
-                    fd: Some(fd),
-                    offset,
-                    stride,
-                    modifier,
-                });
-            }
+            } => handle_add_plane(
+                &self.0,
+                resource,
+                fd,
+                plane_idx,
+                offset,
+                stride,
+                (u64::from(modifier_hi) << 32) | u64::from(modifier_lo),
+            ),
             zwp_linux_buffer_params_v1::Request::Create {
                 width,
                 height,
                 format,
                 flags,
             } => {
-                let Some(kind) = validate_and_import_dmabuf(
-                    state, resource, *params_id, width, height, format, flags,
+                let Some(buf_data) = validate_and_import_dmabuf(
+                    state, resource, &self.0, width, height, format, flags,
                 ) else {
                     resource.failed();
                     return;
                 };
-                let bid = BufferId(state.alloc_id());
-                match client.create_resource::<WlBuffer, BufferId, CompositorState>(dh, 1, bid) {
+                match client
+                    .create_resource::<WlBuffer, DmabufBufferData, CompositorState>(dh, 1, buf_data)
+                {
                     Ok(buf) => {
+                        state.track_dmabuf_cb_added(buf_data.cb_handle);
                         resource.created(&buf);
-                        state.buffers.buffers.insert(
-                            bid,
-                            BufferData {
-                                resource: buf,
-                                kind,
-                            },
-                        );
                     }
                     Err(err) => {
                         warn!("create_resource(wl_buffer) for dmabuf failed: {err}");
-                        if let BufferKind::Dmabuf { cb_handle, .. } = kind {
-                            state.defer_close_cb(cb_handle);
-                        }
+                        state.defer_close_cb(buf_data.cb_handle);
                         resource.failed();
                     }
                 }
@@ -243,51 +251,88 @@ impl Dispatch<ZwpLinuxBufferParamsV1, DmabufParamsId> for CompositorState {
                 format,
                 flags,
             } => {
-                let Some(kind) = validate_and_import_dmabuf(
-                    state, resource, *params_id, width, height, format, flags,
+                let Some(buf_data) = validate_and_import_dmabuf(
+                    state, resource, &self.0, width, height, format, flags,
                 ) else {
                     resource.post_error(
                         zwp_linux_buffer_params_v1::Error::InvalidWlBuffer,
                         "dmabuf import failed in create_immed",
                     );
-                    data_init.init(new_buf, BufferId(0));
+                    data_init.init(new_buf, DmabufBufferData::invalid());
                     return;
                 };
-                let bid = BufferId(state.alloc_id());
-                let buf = data_init.init(new_buf, bid);
-                state.buffers.buffers.insert(
-                    bid,
-                    BufferData {
-                        resource: buf,
-                        kind,
-                    },
-                );
+                state.track_dmabuf_cb_added(buf_data.cb_handle);
+                data_init.init(new_buf, buf_data);
             }
             zwp_linux_buffer_params_v1::Request::Destroy => {}
             _ => {}
         }
     }
+}
 
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &ZwpLinuxBufferParamsV1,
-        params_id: &DmabufParamsId,
+impl Dispatch2<WlBuffer, CompositorState> for DmabufBufferData {
+    fn request(
+        &self,
+        _state: &mut CompositorState,
+        _client: &Client,
+        _resource: &WlBuffer,
+        _request: wl_buffer::Request,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, CompositorState>,
     ) {
-        state.buffers.dmabuf_params.remove(params_id);
     }
+
+    fn destroyed(&self, state: &mut CompositorState, _client: ClientId, _resource: &WlBuffer) {
+        if self.cb_handle != 0 {
+            state.track_dmabuf_cb_removed(self.cb_handle);
+            state.defer_close_cb(self.cb_handle);
+        }
+    }
+}
+
+fn handle_add_plane(
+    params_lock: &Mutex<DmabufParamsInner>,
+    resource: &ZwpLinuxBufferParamsV1,
+    fd: OwnedFd,
+    plane_idx: u32,
+    offset: u32,
+    stride: u32,
+    modifier: u64,
+) {
+    let mut params = params_lock.lock().unwrap();
+    let idx = plane_idx as usize;
+    if idx >= params.planes.len() {
+        resource.post_error(
+            zwp_linux_buffer_params_v1::Error::PlaneIdx,
+            format!("plane_idx {plane_idx} out of range"),
+        );
+        return;
+    }
+    if params.planes[idx].is_some() {
+        resource.post_error(
+            zwp_linux_buffer_params_v1::Error::PlaneSet,
+            format!("plane {plane_idx} already set"),
+        );
+        return;
+    }
+    params.planes[idx] = Some(DmabufPlane {
+        fd: Some(fd),
+        offset,
+        stride,
+        modifier,
+    });
 }
 
 fn validate_and_import_dmabuf(
     state: &mut CompositorState,
     resource: &ZwpLinuxBufferParamsV1,
-    params_id: DmabufParamsId,
+    params_lock: &Mutex<DmabufParamsInner>,
     width: i32,
     height: i32,
     format: u32,
-    flags: wayland_server::WEnum<DmabufFlags>,
-) -> Option<BufferKind> {
-    let params = state.buffers.dmabuf_params.get_mut(&params_id)?;
+    flags: WEnum<DmabufFlags>,
+) -> Option<DmabufBufferData> {
+    let mut params = params_lock.lock().unwrap();
     if params.used {
         resource.post_error(
             zwp_linux_buffer_params_v1::Error::AlreadyUsed,
@@ -341,62 +386,11 @@ fn validate_and_import_dmabuf(
     let y_invert = flags
         .into_result()
         .is_ok_and(|f| f.contains(DmabufFlags::YInvert));
-    Some(BufferKind::Dmabuf {
+    Some(DmabufBufferData {
         cb_handle,
         width,
         height,
         drm_fourcc: format,
         y_invert,
     })
-}
-
-// ---------------------------------------------------------------------------
-// wp_single_pixel_buffer_manager_v1
-// ---------------------------------------------------------------------------
-
-impl GlobalDispatch<WpSinglePixelBufferManagerV1, ()> for CompositorState {
-    fn bind(
-        _state: &mut Self,
-        _dh: &DisplayHandle,
-        _client: &Client,
-        resource: New<WpSinglePixelBufferManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
-
-impl Dispatch<WpSinglePixelBufferManagerV1, ()> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        _resource: &WpSinglePixelBufferManagerV1,
-        request: wp_single_pixel_buffer_manager_v1::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let wp_single_pixel_buffer_manager_v1::Request::CreateU32RgbaBuffer { id, r, g, b, a } =
-            request
-        {
-            let bid = BufferId(state.alloc_id());
-            let buf = data_init.init(id, bid);
-            let to_u8 = |v: u32| {
-                ((u64::from(v) * 255 + (u64::from(u32::MAX) / 2)) / u64::from(u32::MAX)) as u8
-            };
-            state.buffers.buffers.insert(
-                bid,
-                BufferData {
-                    resource: buf,
-                    kind: BufferKind::SinglePixel {
-                        r: to_u8(r),
-                        g: to_u8(g),
-                        b: to_u8(b),
-                        a: to_u8(a),
-                    },
-                },
-            );
-        }
-    }
 }

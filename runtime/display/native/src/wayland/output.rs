@@ -1,18 +1,14 @@
-//! `wl_output` v4 (`ASL-1`), `zxdg_output_manager_v1` v3, and `wp_presentation` v1.
+//! `wl_output` v4 (`ASL-1`), `zxdg_output_manager_v1` v3, and `wp_presentation` v2
+//! backed by Smithay's `Output`, `OutputManagerState`, and `PresentationState`.
 
-use wayland_protocols::wp::presentation_time::server::{
-    wp_presentation::{self, WpPresentation},
-    wp_presentation_feedback::{self, Kind as PresentationKind, WpPresentationFeedback},
-};
-use wayland_protocols::xdg::xdg_output::zv1::server::{
-    zxdg_output_manager_v1::{self, ZxdgOutputManagerV1},
-    zxdg_output_v1::{self, ZxdgOutputV1},
-};
-use wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-    backend::ClientId,
-    protocol::wl_output::{self, Mode, Subpixel, Transform, WlOutput},
-};
+use std::time::Duration;
+
+use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::utils::Transform;
+use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::presentation::{PresentationFeedbackCallback, PresentationState, Refresh};
+use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as PresentationKind;
+use wayland_server::{DisplayHandle, Resource, backend::GlobalId, protocol::wl_output::WlOutput};
 
 use super::state::CompositorState;
 
@@ -97,270 +93,119 @@ impl DisplayConfig {
             16_666_667
         }
     }
+
+    fn smithay_mode(self) -> Mode {
+        Mode {
+            size: (self.width as i32, self.height as i32).into(),
+            refresh: self.refresh_mhz as i32,
+        }
+    }
 }
 
 pub struct OutputState {
     pub config: DisplayConfig,
-    pub outputs: Vec<WlOutput>,
-    pub xdg_outputs: Vec<(ZxdgOutputV1, WlOutput)>,
+    pub output: Output,
+    _output_global: GlobalId,
+    _output_manager: OutputManagerState,
+    _presentation: PresentationState,
 }
 
 impl OutputState {
-    pub fn new(initial: DisplayConfig) -> Self {
-        Self {
-            config: initial.sanitized(),
-            outputs: Vec::new(),
-            xdg_outputs: Vec::new(),
-        }
-    }
-
-    pub fn send_output_info(&self, output: &WlOutput) {
-        let cfg = self.config;
+    pub fn new(dh: &DisplayHandle, initial: DisplayConfig) -> Self {
+        let cfg = initial.sanitized();
         let (phys_w_mm, phys_h_mm) = cfg.effective_phys_mm();
-        output.geometry(
-            0,
-            0,
-            phys_w_mm,
-            phys_h_mm,
-            Subpixel::Unknown,
-            OUTPUT_MAKE.to_string(),
-            OUTPUT_MODEL.to_string(),
-            Transform::Normal,
+        let output = Output::new(
+            OUTPUT_NAME.to_string(),
+            PhysicalProperties {
+                size: (phys_w_mm, phys_h_mm).into(),
+                subpixel: Subpixel::Unknown,
+                make: OUTPUT_MAKE.to_string(),
+                model: OUTPUT_MODEL.to_string(),
+                serial_number: String::new(),
+            },
         );
-        output.mode(
-            Mode::Current | Mode::Preferred,
-            cfg.width as i32,
-            cfg.height as i32,
-            cfg.refresh_mhz as i32,
+        let mode = cfg.smithay_mode();
+        output.set_preferred(mode);
+        output.change_current_state(
+            Some(mode),
+            Some(Transform::Normal),
+            Some(Scale::Fractional(f64::from(cfg.scale))),
+            Some((0, 0).into()),
         );
-        if output.version() >= 2 {
-            output.scale(cfg.integer_scale());
-        }
-        if output.version() >= 4 {
-            output.name(OUTPUT_NAME.to_string());
-            output.description(OUTPUT_MODEL.to_string());
-        }
-        if output.version() >= 2 {
-            output.done();
-        }
-    }
+        let output_global = output.create_global::<CompositorState>(dh);
+        let output_manager = OutputManagerState::new_with_xdg_output::<CompositorState>(dh);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let clock_id = libc::CLOCK_MONOTONIC as u32;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let clock_id = libc::CLOCK_MONOTONIC;
+        let presentation = PresentationState::new::<CompositorState>(dh, clock_id);
 
-    pub fn send_xdg_output_info(&self, xdg_out: &ZxdgOutputV1, wl_out: &WlOutput) {
-        let cfg = self.config;
-        xdg_out.logical_position(0, 0);
-        xdg_out.logical_size(cfg.logical_width(), cfg.logical_height());
-        if xdg_out.version() >= 2 {
-            xdg_out.name(OUTPUT_NAME.to_string());
-            xdg_out.description(OUTPUT_MODEL.to_string());
-        }
-        if xdg_out.version() < 3 {
-            xdg_out.done();
-        } else if wl_out.version() >= 2 {
-            wl_out.done();
+        Self {
+            config: cfg,
+            output,
+            _output_global: output_global,
+            _output_manager: output_manager,
+            _presentation: presentation,
         }
     }
 
     pub fn broadcast_config(&mut self, cfg: DisplayConfig) {
-        self.config = cfg.sanitized();
-        self.outputs.retain(|o| o.is_alive());
-        self.xdg_outputs.retain(|(x, _)| x.is_alive());
-        for (xdg_out, wl_out) in &self.xdg_outputs {
-            let lw = self.config.logical_width();
-            let lh = self.config.logical_height();
-            xdg_out.logical_position(0, 0);
-            xdg_out.logical_size(lw, lh);
-            if xdg_out.version() < 3 {
-                xdg_out.done();
-            } else if wl_out.version() >= 2 {
-                // `wl_output.done` below closes the atomic update.
+        let next = cfg.sanitized();
+        let old_mode = self.output.current_mode();
+        let new_mode = next.smithay_mode();
+        let (phys_w_mm, phys_h_mm) = next.effective_phys_mm();
+        let scale_changed = (self.config.scale - next.scale).abs() > f32::EPSILON;
+        self.config = next;
+
+        self.output.set_physical_size((phys_w_mm, phys_h_mm).into());
+        if old_mode != Some(new_mode) {
+            self.output.set_preferred(new_mode);
+            self.output.change_current_state(
+                Some(new_mode),
+                None,
+                Some(Scale::Fractional(f64::from(next.scale))),
+                None,
+            );
+            if let Some(old) = old_mode {
+                self.output.delete_mode(old);
             }
-        }
-        for output in &self.outputs {
-            self.send_output_info(output);
+        } else if scale_changed {
+            self.output.change_current_state(
+                None,
+                None,
+                Some(Scale::Fractional(f64::from(next.scale))),
+                None,
+            );
         }
     }
 
     pub fn send_presentation_presented(
         &self,
-        feedbacks: Vec<WpPresentationFeedback>,
+        feedbacks: Vec<PresentationFeedbackCallback>,
         vsync_time_ns: u64,
         seq: u64,
     ) {
-        let sec = vsync_time_ns / 1_000_000_000;
-        let nsec = (vsync_time_ns % 1_000_000_000) as u32;
-        let tv_sec_hi = (sec >> 32) as u32;
-        let tv_sec_lo = (sec & 0xffff_ffff) as u32;
-        let seq_hi = (seq >> 32) as u32;
-        let seq_lo = (seq & 0xffff_ffff) as u32;
-        let refresh = self.config.refresh_period_ns();
+        let time = Duration::from_nanos(vsync_time_ns);
+        let refresh = Refresh::fixed(Duration::from_nanos(u64::from(
+            self.config.refresh_period_ns(),
+        )));
         let flags = PresentationKind::Vsync | PresentationKind::HwClock;
-
         for fb in feedbacks {
-            if !fb.is_alive() {
-                continue;
-            }
-            if let Some(client) = fb.client()
-                && let Some(out) = self
-                    .outputs
-                    .iter()
-                    .find(|o| o.client() == Some(client.clone()))
-            {
-                fb.sync_output(out);
-            }
-            fb.presented(tv_sec_hi, tv_sec_lo, nsec, refresh, seq_hi, seq_lo, flags);
+            fb.presented(&self.output, time, refresh, seq, flags);
         }
     }
 
-    pub fn send_presentation_discarded(feedbacks: Vec<WpPresentationFeedback>) {
+    pub fn send_presentation_discarded(feedbacks: Vec<PresentationFeedbackCallback>) {
         for fb in feedbacks {
-            if fb.is_alive() {
-                fb.discarded();
-            }
-        }
-    }
-
-    pub fn cleanup_client(&mut self, client_id: &ClientId) {
-        self.outputs
-            .retain(|o| o.client().is_some_and(|c| &c.id() != client_id));
-        self.xdg_outputs
-            .retain(|(x, _)| x.client().is_some_and(|c| &c.id() != client_id));
-    }
-}
-
-impl GlobalDispatch<WlOutput, ()> for CompositorState {
-    fn bind(
-        state: &mut Self,
-        _dh: &DisplayHandle,
-        client: &Client,
-        resource: New<WlOutput>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        let output = data_init.init(resource, ());
-        state.output.send_output_info(&output);
-        super::foreign_toplevel::on_client_bound_output(state, &client.id(), &output);
-        state.output.outputs.push(output);
-    }
-}
-
-impl Dispatch<WlOutput, ()> for CompositorState {
-    fn request(
-        _state: &mut Self,
-        _client: &Client,
-        _resource: &WlOutput,
-        request: wl_output::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-        let wl_output::Request::Release = request else {
-            return;
-        };
-    }
-
-    fn destroyed(state: &mut Self, _client: ClientId, resource: &WlOutput, _data: &()) {
-        state.output.outputs.retain(|o| o != resource);
-    }
-}
-
-impl GlobalDispatch<ZxdgOutputManagerV1, ()> for CompositorState {
-    fn bind(
-        _state: &mut Self,
-        _dh: &DisplayHandle,
-        _client: &Client,
-        resource: New<ZxdgOutputManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
-
-impl Dispatch<ZxdgOutputManagerV1, ()> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        _resource: &ZxdgOutputManagerV1,
-        request: zxdg_output_manager_v1::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let zxdg_output_manager_v1::Request::GetXdgOutput { id, output } = request {
-            let xdg_out = data_init.init(id, ());
-            state.output.send_xdg_output_info(&xdg_out, &output);
-            state.output.xdg_outputs.push((xdg_out, output));
+            fb.discarded();
         }
     }
 }
 
-impl Dispatch<ZxdgOutputV1, ()> for CompositorState {
-    fn request(
-        _state: &mut Self,
-        _client: &Client,
-        _resource: &ZxdgOutputV1,
-        _request: zxdg_output_v1::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-    }
-
-    fn destroyed(state: &mut Self, _client: ClientId, resource: &ZxdgOutputV1, _data: &()) {
-        state.output.xdg_outputs.retain(|(x, _)| x != resource);
-    }
-}
-
-impl GlobalDispatch<WpPresentation, ()> for CompositorState {
-    fn bind(
-        _state: &mut Self,
-        _dh: &DisplayHandle,
-        _client: &Client,
-        resource: New<WpPresentation>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        let pres = data_init.init(resource, ());
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let clock = libc::CLOCK_MONOTONIC as u32;
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let clock = libc::CLOCK_MONOTONIC;
-        pres.clock_id(clock);
-    }
-}
-
-impl Dispatch<WpPresentation, ()> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        _resource: &WpPresentation,
-        request: wp_presentation::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let wp_presentation::Request::Feedback { surface, callback } = request {
-            let fb = data_init.init(callback, ());
-            if let Some(sid) = super::surface::surface_id(&surface)
-                && let Some(surf) = state.surfaces.get_mut(&sid)
-            {
-                surf.pending.presentation_feedbacks.push(fb);
-            } else {
-                fb.discarded();
-            }
+impl OutputHandler for CompositorState {
+    fn output_bound(&mut self, _output: Output, wl_output: WlOutput) {
+        if let Some(client) = wl_output.client() {
+            super::foreign_toplevel::on_client_bound_output(self, &client.id(), &wl_output);
         }
-    }
-}
-
-impl Dispatch<WpPresentationFeedback, ()> for CompositorState {
-    fn request(
-        _state: &mut Self,
-        _client: &Client,
-        _resource: &WpPresentationFeedback,
-        _request: wp_presentation_feedback::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
     }
 }

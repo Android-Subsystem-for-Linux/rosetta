@@ -1,5 +1,6 @@
-//! Central `CompositorState` uniting all Wayland protocol modules, scene submission,
-//! async `FrameResult` handling, and refcount-safe `ColorBuffer` deferred closing.
+//! Central `CompositorState` uniting Smithay `wayland_frontend` globals, our 6 Android-specific
+//! `Dispatch2` protocols, scene submission, async `FrameResult` handling, and refcount-safe
+//! `ColorBuffer` deferred closing.
 
 use std::collections::{HashMap, HashSet};
 use std::os::fd::OwnedFd;
@@ -8,80 +9,53 @@ use std::time::Instant;
 
 use calloop::LoopHandle;
 use calloop::channel::Sender as CalloopSender;
-use wayland_protocols::ext::data_control::v1::server::ext_data_control_manager_v1::ExtDataControlManagerV1;
-use wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
+use smithay::utils::Transform;
+use smithay::wayland::compositor::{
+    CompositorState as SmithayCompositorState, send_surface_state, with_states,
+};
+use smithay::wayland::fifo::FifoManagerState;
+use smithay::wayland::fractional_scale::{FractionalScaleManagerState, with_fractional_scale};
+use smithay::wayland::presentation::PresentationFeedbackCallback;
+use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
+use smithay::wayland::viewporter::ViewporterState;
 use wayland_protocols::wp::color_management::v1::server::wp_color_manager_v1::WpColorManagerV1;
-use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
-use wayland_protocols::wp::fifo::v1::server::wp_fifo_manager_v1::WpFifoManagerV1;
-use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
-use wayland_protocols::wp::idle_inhibit::zv1::server::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
 use wayland_protocols::wp::linux_drm_syncobj::v1::server::wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1;
-use wayland_protocols::wp::pointer_constraints::zv1::server::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1;
-use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
-use wayland_protocols::wp::presentation_time::server::wp_presentation::WpPresentation;
-use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
-use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
-use wayland_protocols::wp::relative_pointer::zv1::server::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
-use wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols::wp::tearing_control::v1::server::wp_tearing_control_manager_v1::WpTearingControlManagerV1;
-use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
-use wayland_protocols::wp::viewporter::server::wp_viewporter::WpViewporter;
-use wayland_protocols::xdg::activation::v1::server::xdg_activation_v1::XdgActivationV1;
-use wayland_protocols::xdg::decoration::zv1::server::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
-use wayland_protocols::xdg::dialog::v1::server::xdg_wm_dialog_v1::XdgWmDialogV1;
-use wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
-use wayland_protocols::xdg::xdg_output::zv1::server::zxdg_output_manager_v1::ZxdgOutputManagerV1;
-use wayland_protocols_wlr::data_control::v1::server::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1;
 use wayland_protocols_wlr::foreign_toplevel::v1::server::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
-use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use wayland_server::backend::ClientId;
-use wayland_server::protocol::{
-    wl_callback::WlCallback, wl_compositor::WlCompositor,
-    wl_data_device_manager::WlDataDeviceManager, wl_output::WlOutput, wl_seat::WlSeat,
-    wl_shm::WlShm, wl_subcompositor::WlSubcompositor,
-};
+use wayland_server::protocol::{wl_callback::WlCallback, wl_shm::WlShm, wl_surface::WlSurface};
 use wayland_server::{DisplayHandle, Resource};
 
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::gpu_registry::GpuRegistry;
 use crate::pixel::DmabufFormatSet;
-use crate::syncobj_registry::{SyncobjRegistry, TimelineSyncobj};
+use crate::syncobj_registry::SyncobjRegistry;
 
 use super::WaylandEvents;
-use super::activation::ActivationState;
-use super::buffer::BufferStore;
-use super::clipboard::ClipboardState;
-use super::color_management::ColorManagementState;
-use super::foreign_toplevel::ForeignToplevelState;
-use super::gestures::GesturesAndIdleState;
-use super::ime::ImeState;
+use super::clipboard::ClipboardBridgeState;
+use super::color_management::ColorManagerGlobalData;
+use super::dmabuf::DmabufGlobalData;
+use super::foreign_toplevel::{ForeignToplevelState, WlrForeignToplevelGlobalData};
 use super::output::{DisplayConfig, OutputState};
-use super::presentation_ext::PresentationExtState;
-use super::primary_selection::PrimarySelectionState;
 use super::scene;
-use super::seat::SeatState;
+use super::seat::SeatBridgeState;
 use super::shell::{self, ShellState};
+use super::shm::ShmGlobalData;
 use super::ssd::SsdState;
 use super::ssd_render::TitlebarFontConfig;
-use super::surface::{
-    FractionalScaleId, PendingRelease, RegionData, RegionId, SubsurfaceId, SubsurfaceState,
-    SurfaceId, SurfaceState, SyncSurfaceId, SyncTimelineId, ViewportId, cleanup_surface,
-};
-use super::xdg_dialog::XdgDialogState;
-
-pub struct SyncWakeMsg {
-    pub sid: SurfaceId,
-    pub seq: u64,
-    pub fence_fd: Option<OwnedFd>,
-}
+use super::surface_state::{PendingRelease, cleanup_surface_render_state, surface_has_2d_cb};
+use super::syncobj::SyncWakeMsg;
+use super::syncobj_dispatch::SyncobjManagerData;
+use super::tearing::{TearingManagerData, TrackedFifoBarrier};
 
 struct InFlightFrame {
     seq: u64,
     submitted: bool,
     referenced_cbs: HashSet<u32>,
     frame_callbacks: Vec<WlCallback>,
-    presentation_feedbacks: Vec<WpPresentationFeedback>,
+    presentation_feedbacks: Vec<PresentationFeedbackCallback>,
+    fifo_barriers: Vec<TrackedFifoBarrier>,
 }
 
 struct DeferredRelease {
@@ -97,31 +71,24 @@ pub struct CompositorState {
     pub syncobj_registry: Arc<SyncobjRegistry>,
     pub sync_wake_tx: CalloopSender<SyncWakeMsg>,
     pub events: Arc<dyn WaylandEvents>,
-    pub output: OutputState,
     pub dmabuf_formats: DmabufFormatSet,
-    pub buffers: BufferStore,
-    pub surfaces: HashMap<SurfaceId, SurfaceState>,
-    pub regions: HashMap<RegionId, RegionData>,
-    pub subsurfaces: HashMap<SubsurfaceId, SubsurfaceState>,
-    pub viewports: HashMap<ViewportId, SurfaceId>,
-    pub fractional_scales: HashMap<FractionalScaleId, SurfaceId>,
-    pub sync_surfaces: HashMap<SyncSurfaceId, SurfaceId>,
-    pub sync_timelines: HashMap<SyncTimelineId, Arc<TimelineSyncobj>>,
-    pub presentation_ext: PresentationExtState,
-    pub activation: ActivationState,
-    pub color_mgmt: ColorManagementState,
-    pub gestures: GesturesAndIdleState,
+    pub compositor_state: SmithayCompositorState,
+    _viewporter: ViewporterState,
+    _fractional_scale: FractionalScaleManagerState,
+    _single_pixel_buffer: SinglePixelBufferState,
+    _fifo: FifoManagerState,
+    pub output: OutputState,
     pub shell: ShellState,
     pub foreign_toplevel: ForeignToplevelState,
-    pub xdg_dialogs: XdgDialogState,
     pub ssd: SsdState,
-    pub seat: SeatState,
-    pub ime: ImeState,
-    pub clipboard: ClipboardState,
-    pub primary_selection: PrimarySelectionState,
+    pub seat: SeatBridgeState,
+    pub clipboard: ClipboardBridgeState,
+    pub live_surfaces: Vec<WlSurface>,
     pub default_cursor_cb: Option<u32>,
     pub pending_frame_callbacks: Vec<WlCallback>,
-    pub pending_presentation_feedbacks: Vec<WpPresentationFeedback>,
+    pub pending_presentation_feedbacks: Vec<PresentationFeedbackCallback>,
+    pending_fifo_barriers: Vec<TrackedFifoBarrier>,
+    active_dmabuf_cbs: HashMap<u32, usize>,
     deferred_releases: Vec<DeferredRelease>,
     in_flight: Vec<InFlightFrame>,
     displayed_cbs: HashSet<u32>,
@@ -130,7 +97,6 @@ pub struct CompositorState {
     visible: bool,
     start_instant: Instant,
     next_id: u64,
-    next_serial: u32,
     next_frame_seq: u64,
 }
 
@@ -148,7 +114,16 @@ impl CompositorState {
         dmabuf_formats: DmabufFormatSet,
         titlebar_fonts: TitlebarFontConfig,
     ) -> Result<Self, String> {
-        let seat = SeatState::new()?;
+        let compositor_state = SmithayCompositorState::new_v6::<Self>(&dh);
+        let viewporter = ViewporterState::new::<Self>(&dh);
+        let fractional_scale = FractionalScaleManagerState::new::<Self>(&dh);
+        let single_pixel_buffer = SinglePixelBufferState::new::<Self>(&dh);
+        let fifo = FifoManagerState::new::<Self>(&dh);
+        let output = OutputState::new(&dh, initial_config);
+        let shell = ShellState::new(&dh);
+        let seat = SeatBridgeState::new(&dh)?;
+        let clipboard = ClipboardBridgeState::new(&dh);
+
         let state = Self {
             dh,
             loop_handle,
@@ -157,31 +132,24 @@ impl CompositorState {
             syncobj_registry,
             sync_wake_tx,
             events,
-            output: OutputState::new(initial_config),
             dmabuf_formats,
-            buffers: BufferStore::default(),
-            surfaces: HashMap::new(),
-            regions: HashMap::new(),
-            subsurfaces: HashMap::new(),
-            viewports: HashMap::new(),
-            fractional_scales: HashMap::new(),
-            sync_surfaces: HashMap::new(),
-            sync_timelines: HashMap::new(),
-            presentation_ext: PresentationExtState::default(),
-            activation: ActivationState::default(),
-            color_mgmt: ColorManagementState::default(),
-            gestures: GesturesAndIdleState::default(),
-            shell: ShellState::default(),
+            compositor_state,
+            _viewporter: viewporter,
+            _fractional_scale: fractional_scale,
+            _single_pixel_buffer: single_pixel_buffer,
+            _fifo: fifo,
+            output,
+            shell,
             foreign_toplevel: ForeignToplevelState::default(),
-            xdg_dialogs: XdgDialogState::default(),
             ssd: SsdState::with_fonts(titlebar_fonts),
             seat,
-            ime: ImeState::default(),
-            clipboard: ClipboardState::default(),
-            primary_selection: PrimarySelectionState::default(),
+            clipboard,
+            live_surfaces: Vec::new(),
             default_cursor_cb: None,
             pending_frame_callbacks: Vec::new(),
             pending_presentation_feedbacks: Vec::new(),
+            pending_fifo_barriers: Vec::new(),
+            active_dmabuf_cbs: HashMap::new(),
             deferred_releases: Vec::new(),
             in_flight: Vec::new(),
             displayed_cbs: HashSet::new(),
@@ -190,59 +158,26 @@ impl CompositorState {
             visible: false,
             start_instant: Instant::now(),
             next_id: 1,
-            next_serial: 1,
             next_frame_seq: 1,
         };
-        state.register_globals();
+        state.register_custom_globals();
         Ok(state)
     }
 
-    fn register_globals(&self) {
+    fn register_custom_globals(&self) {
         let dh = &self.dh;
-        dh.create_global::<Self, WlCompositor, _>(6, ());
-        dh.create_global::<Self, WlSubcompositor, _>(1, ());
-        dh.create_global::<Self, WlShm, _>(1, ());
-        dh.create_global::<Self, WlOutput, _>(4, ());
-        dh.create_global::<Self, ZxdgOutputManagerV1, _>(3, ());
-        dh.create_global::<Self, WpViewporter, _>(1, ());
-        dh.create_global::<Self, WpFractionalScaleManagerV1, _>(1, ());
-        dh.create_global::<Self, WpPresentation, _>(1, ());
-        dh.create_global::<Self, WpSinglePixelBufferManagerV1, _>(1, ());
-        dh.create_global::<Self, ZwpLinuxDmabufV1, _>(4, ());
-        dh.create_global::<Self, WpLinuxDrmSyncobjManagerV1, _>(1, ());
-        dh.create_global::<Self, WpFifoManagerV1, _>(1, ());
-        dh.create_global::<Self, WpTearingControlManagerV1, _>(1, ());
-        dh.create_global::<Self, WpColorManagerV1, _>(1, ());
-        dh.create_global::<Self, XdgWmBase, _>(6, ());
-        dh.create_global::<Self, XdgActivationV1, _>(1, ());
-        dh.create_global::<Self, ZwlrLayerShellV1, _>(4, ());
-        dh.create_global::<Self, ZxdgDecorationManagerV1, _>(1, ());
-        dh.create_global::<Self, XdgWmDialogV1, _>(1, ());
-        dh.create_global::<Self, ZwlrForeignToplevelManagerV1, _>(3, ());
-        dh.create_global::<Self, ExtForeignToplevelListV1, _>(1, ());
-        dh.create_global::<Self, WlSeat, _>(9, ());
-        dh.create_global::<Self, WpCursorShapeManagerV1, _>(1, ());
-        dh.create_global::<Self, ZwpRelativePointerManagerV1, _>(1, ());
-        dh.create_global::<Self, ZwpPointerConstraintsV1, _>(1, ());
-        dh.create_global::<Self, ZwpPointerGesturesV1, _>(3, ());
-        dh.create_global::<Self, ZwpIdleInhibitManagerV1, _>(1, ());
-        dh.create_global::<Self, ZwpTextInputManagerV3, _>(1, ());
-        dh.create_global::<Self, WlDataDeviceManager, _>(3, ());
-        dh.create_global::<Self, ZwpPrimarySelectionDeviceManagerV1, _>(1, ());
-        dh.create_global::<Self, ZwlrDataControlManagerV1, _>(2, ());
-        dh.create_global::<Self, ExtDataControlManagerV1, _>(1, ());
+        dh.create_global::<Self, WlShm, _>(1, ShmGlobalData);
+        dh.create_global::<Self, ZwpLinuxDmabufV1, _>(4, DmabufGlobalData);
+        dh.create_global::<Self, WpLinuxDrmSyncobjManagerV1, _>(1, SyncobjManagerData);
+        dh.create_global::<Self, WpTearingControlManagerV1, _>(1, TearingManagerData);
+        dh.create_global::<Self, WpColorManagerV1, _>(1, ColorManagerGlobalData);
+        dh.create_global::<Self, ZwlrForeignToplevelManagerV1, _>(3, WlrForeignToplevelGlobalData);
     }
 
     pub fn alloc_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
-    }
-
-    pub fn next_serial(&mut self) -> u32 {
-        let s = self.next_serial;
-        self.next_serial = self.next_serial.wrapping_add(1).max(1);
-        s
     }
 
     pub fn mark_scene_dirty(&mut self) {
@@ -264,7 +199,30 @@ impl CompositorState {
             self.displayed_cbs.clear();
             self.drain_deferred_releases(None);
             self.drain_deferred_close_cbs();
-            super::presentation_ext::clear_fifo_barriers_and_drain(self);
+            super::tearing::clear_all_fifo_barriers_and_drain(self);
+        }
+    }
+
+    pub fn take_all_tracked_fifo_barriers(&mut self) -> Vec<TrackedFifoBarrier> {
+        let mut all = std::mem::take(&mut self.pending_fifo_barriers);
+        for frame in &mut self.in_flight {
+            all.append(&mut frame.fifo_barriers);
+        }
+        all
+    }
+
+    pub fn track_dmabuf_cb_added(&mut self, cb: u32) {
+        if cb != 0 {
+            *self.active_dmabuf_cbs.entry(cb).or_insert(0) += 1;
+        }
+    }
+
+    pub fn track_dmabuf_cb_removed(&mut self, cb: u32) {
+        if let Some(count) = self.active_dmabuf_cbs.get_mut(&cb) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.active_dmabuf_cbs.remove(&cb);
+            }
         }
     }
 
@@ -338,17 +296,14 @@ impl CompositorState {
             return;
         }
         self.output.broadcast_config(next);
-        let frac = next.fractional_scale_120();
+        let frac = f64::from(next.scale);
         let int_scale = next.integer_scale();
-        for surf in self.surfaces.values() {
-            if surf.resource.is_alive() && surf.resource.version() >= 6 {
-                surf.resource.preferred_buffer_scale(int_scale);
-            }
-            if let Some(fs) = &surf.fractional_scale
-                && fs.is_alive()
-            {
-                fs.preferred_scale(frac);
-            }
+        self.live_surfaces.retain(|s| s.is_alive());
+        for surface in &self.live_surfaces {
+            with_states(surface, |states| {
+                send_surface_state(surface, states, int_scale, Transform::Normal);
+                with_fractional_scale(states, |fs| fs.set_preferred_scale(frac));
+            });
         }
         shell::reconfigure_all_surfaces(self);
         self.scene_dirty = true;
@@ -394,12 +349,16 @@ impl CompositorState {
         let seq = self.next_frame_seq;
         self.next_frame_seq += 1;
 
+        let mut fifo_barriers = std::mem::take(&mut self.pending_fifo_barriers);
+        fifo_barriers.extend(super::tearing::take_surface_fifo_barriers(self));
+
         let frame = InFlightFrame {
             seq,
             submitted: false,
             referenced_cbs: built.referenced_cbs,
             frame_callbacks: std::mem::take(&mut self.pending_frame_callbacks),
             presentation_feedbacks: std::mem::take(&mut self.pending_presentation_feedbacks),
+            fifo_barriers,
         };
         self.in_flight.push(frame);
         self.backend.submit_scene(seq, built.layers);
@@ -407,6 +366,7 @@ impl CompositorState {
 
     pub fn handle_frame_result(&mut self, result: FrameResult) {
         if let FrameResult::Submitted { seq } = result {
+            let mut barriers = Vec::new();
             if let Some(frame) = self.in_flight.iter_mut().find(|f| f.seq == seq) {
                 frame.submitted = true;
                 let ms = self.start_instant.elapsed().as_millis() as u32;
@@ -415,8 +375,9 @@ impl CompositorState {
                         cb.done(ms);
                     }
                 }
+                barriers = std::mem::take(&mut frame.fifo_barriers);
             }
-            super::presentation_ext::clear_fifo_barriers_and_drain(self);
+            super::tearing::signal_fifo_barriers_and_drain(self, barriers);
             if self.scene_dirty {
                 self.maybe_submit_scene();
             }
@@ -431,6 +392,7 @@ impl CompositorState {
         };
         let frame = self.in_flight.remove(pos);
 
+        let mut barriers_to_signal = Vec::new();
         match result {
             FrameResult::Presented {
                 vsync_time_ns,
@@ -450,25 +412,27 @@ impl CompositorState {
                     vsync_time_ns,
                     seq,
                 );
+                barriers_to_signal = frame.fifo_barriers;
             }
             FrameResult::Discarded { .. } => {
-                // Removing `frame` from `in_flight` above may free any superseded 3D buffers that
-                // were only referenced by this never-presented scene, while keeping buffers still
-                // displayed or in other in-flight transactions pinned.
                 self.drain_deferred_releases(None);
                 OutputState::send_presentation_discarded(frame.presentation_feedbacks);
-                // Re-queue frame callbacks so clients resume once a frame actually presents.
                 if !frame.frame_callbacks.is_empty() {
                     let mut combined = frame.frame_callbacks;
                     combined.append(&mut self.pending_frame_callbacks);
                     self.pending_frame_callbacks = combined;
+                }
+                if !frame.fifo_barriers.is_empty() {
+                    let mut combined = frame.fifo_barriers;
+                    combined.append(&mut self.pending_fifo_barriers);
+                    self.pending_fifo_barriers = combined;
                 }
             }
             FrameResult::Submitted { .. } => unreachable!(),
         }
 
         self.drain_deferred_close_cbs();
-        super::presentation_ext::clear_fifo_barriers_and_drain(self);
+        super::tearing::signal_fifo_barriers_and_drain(self, barriers_to_signal);
         if self.scene_dirty {
             self.maybe_submit_scene();
         }
@@ -508,31 +472,19 @@ impl CompositorState {
         {
             return true;
         }
-        if self.buffers.has_buffer_referencing_cb(cb) || self.ssd.is_cb_referenced(cb) {
+        if self.active_dmabuf_cbs.contains_key(&cb) || self.ssd.is_cb_referenced(cb) {
             return true;
         }
-        self.surfaces
-            .values()
-            .any(|s| s.current.cb_2d.is_some_and(|c| c.slots.contains(&cb)))
+        self.live_surfaces
+            .iter()
+            .any(|s| s.is_alive() && surface_has_2d_cb(s, cb))
     }
 
     pub fn handle_client_disconnected(&mut self, client_id: ClientId) {
-        let sids: Vec<SurfaceId> = self
-            .surfaces
-            .values()
-            .filter(|s| s.client_id == client_id)
-            .map(|s| s.id)
-            .collect();
-        for sid in sids {
-            cleanup_surface(self, sid);
-        }
-        self.output.cleanup_client(&client_id);
-        super::seat::cleanup_client(self, &client_id);
-        super::ime::cleanup_client(self, &client_id);
-        super::clipboard::cleanup_client(self, &client_id);
-        super::primary_selection::cleanup_client(self, &client_id);
+        self.live_surfaces.retain(|s| s.is_alive());
         super::foreign_toplevel::cleanup_client(self, &client_id);
-        super::gestures::cleanup_client(self, &client_id);
+        super::clipboard::on_client_disconnected(self, &client_id);
+        super::seat_ext::refresh_idle_inhibit(self);
         shell::notify_active_windows(self);
         self.drain_deferred_close_cbs();
         self.mark_scene_dirty();
@@ -550,17 +502,16 @@ impl CompositorState {
         for cb in self.ssd.take_all_cbs() {
             self.backend.close_color_buffer(cb);
         }
-        let sids: Vec<SurfaceId> = self.surfaces.keys().copied().collect();
-        for sid in sids {
-            cleanup_surface(self, sid);
+        let surfaces = std::mem::take(&mut self.live_surfaces);
+        for surface in surfaces {
+            cleanup_surface_render_state(self, &surface);
         }
-        for (_, buf) in self.buffers.buffers.drain() {
-            if let super::buffer::BufferKind::Dmabuf { cb_handle, .. } = buf.kind {
-                self.deferred_close_cbs.push(cb_handle);
-            }
-        }
+        let dmabuf_cbs: Vec<u32> = self.active_dmabuf_cbs.drain().map(|(cb, _)| cb).collect();
+        self.deferred_close_cbs.extend(dmabuf_cbs);
         for cb in self.deferred_close_cbs.drain(..) {
             self.backend.close_color_buffer(cb);
         }
     }
 }
+
+smithay::delegate_dispatch2!(CompositorState);

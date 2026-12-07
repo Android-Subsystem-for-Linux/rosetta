@@ -1,8 +1,10 @@
 //! `wp_color_management_v1` (v1) mapping sRGB, Display-P3, BT.2020 PQ/HLG, and scRGB
 //! image descriptions directly to Android `ADataSpace` for `ASurfaceTransaction_setBufferDataSpace`.
 
-use std::collections::HashMap;
+use std::sync::Mutex;
 
+use smithay::wayland::compositor::{Cacheable, with_states};
+use smithay::wayland::{Dispatch2, GlobalDispatch2};
 use wayland_protocols::wp::color_management::v1::server::{
     wp_color_management_output_v1::{self, WpColorManagementOutputV1},
     wp_color_management_surface_feedback_v1::{self, WpColorManagementSurfaceFeedbackV1},
@@ -14,7 +16,8 @@ use wayland_protocols::wp::color_management::v1::server::{
     wp_image_description_v1::{self, WpImageDescriptionV1},
 };
 use wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
+    Client, DataInit, DisplayHandle, New, Resource, Weak, backend::ClientId,
+    protocol::wl_surface::WlSurface,
 };
 
 use crate::bridge::{
@@ -22,17 +25,48 @@ use crate::bridge::{
     ADATASPACE_SRGB, HdrColorXy, HdrStaticMetadata,
 };
 
+use super::color_params::{ColorCreatorIccUserData, ColorCreatorParamsUserData};
 use super::state::CompositorState;
-use super::surface::{SurfaceId, surface_id};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ColorSurfaceId(pub u64);
+/// Double-buffered color management state stored in Smithay's `MultiCache`.
+#[derive(Clone, Copy, Debug)]
+pub struct ColorSurfaceCachedState {
+    pub dataspace: i32,
+    pub hdr_metadata: HdrStaticMetadata,
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ColorCreatorId(pub u64);
+impl Default for ColorSurfaceCachedState {
+    fn default() -> Self {
+        Self {
+            dataspace: ADATASPACE_SRGB,
+            hdr_metadata: HdrStaticMetadata::default(),
+        }
+    }
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ImageDescId(pub u64);
+impl Cacheable for ColorSurfaceCachedState {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        *self
+    }
+
+    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
+        *into = self;
+    }
+}
+
+struct ColorSurfaceMarker(Mutex<bool>);
+
+pub struct ColorManagerGlobalData;
+
+pub struct ColorOutputUserData;
+
+pub struct ColorSurfaceFeedbackUserData;
+
+pub struct ImageDescInfoUserData;
+
+pub struct ColorSurfaceUserData {
+    surface: Option<Weak<WlSurface>>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageDescriptionData {
@@ -63,7 +97,20 @@ impl ImageDescriptionData {
             hdr_metadata: HdrStaticMetadata::default(),
         }
     }
+
+    pub fn not_ready() -> Self {
+        Self {
+            ready: false,
+            primaries: Primaries::Srgb,
+            tf: TransferFunction::Srgb,
+            dataspace: ADATASPACE_SRGB,
+            hdr_metadata: HdrStaticMetadata::default(),
+        }
+    }
 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct ImageDescUserData(pub ImageDescriptionData);
 
 #[derive(Default)]
 pub struct ParametricCreatorData {
@@ -73,13 +120,6 @@ pub struct ParametricCreatorData {
     pub mastering_luminance: Option<(f32, f32)>,
     pub max_cll: Option<f32>,
     pub max_fall: Option<f32>,
-}
-
-#[derive(Default)]
-pub struct ColorManagementState {
-    pub color_surfaces: HashMap<ColorSurfaceId, SurfaceId>,
-    pub parametric_creators: HashMap<ColorCreatorId, ParametricCreatorData>,
-    pub image_descriptions: HashMap<ImageDescId, ImageDescriptionData>,
 }
 
 pub fn resolve_android_dataspace(primaries: Primaries, tf: TransferFunction) -> i32 {
@@ -120,26 +160,25 @@ pub(super) fn create_ready_desc(
     data_init: &mut DataInit<'_, CompositorState>,
     desc: ImageDescriptionData,
 ) {
-    let id = ImageDescId(state.alloc_id());
-    let obj = data_init.init(new_id, id);
-    state.color_mgmt.image_descriptions.insert(id, desc);
-    obj.ready(id.0 as u32);
+    let identity = state.alloc_id() as u32;
+    let obj = data_init.init(new_id, ImageDescUserData(desc));
+    obj.ready(identity);
 }
 
 // ---------------------------------------------------------------------------
-// wp_color_manager_v1 (v1)
+// Dispatch2: wp_color_manager_v1 (v1)
 // ---------------------------------------------------------------------------
 
-impl GlobalDispatch<WpColorManagerV1, ()> for CompositorState {
+impl GlobalDispatch2<WpColorManagerV1, CompositorState> for ColorManagerGlobalData {
     fn bind(
-        _state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _dh: &DisplayHandle,
         _client: &Client,
         resource: New<WpColorManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
-        let mgr = data_init.init(resource, ());
+        let mgr = data_init.init(resource, ColorManagerGlobalData);
         mgr.supported_intent(RenderIntent::Perceptual);
         mgr.supported_intent(RenderIntent::Relative);
         mgr.supported_feature(Feature::Parametric);
@@ -158,57 +197,60 @@ impl GlobalDispatch<WpColorManagerV1, ()> for CompositorState {
     }
 }
 
-impl Dispatch<WpColorManagerV1, ()> for CompositorState {
+impl Dispatch2<WpColorManagerV1, CompositorState> for ColorManagerGlobalData {
     fn request(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _client: &Client,
         resource: &WpColorManagerV1,
         request: wp_color_manager_v1::Request,
-        _data: &(),
         _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         match request {
             wp_color_manager_v1::Request::GetOutput { id, .. } => {
-                data_init.init(id, ());
+                data_init.init(id, ColorOutputUserData);
             }
             wp_color_manager_v1::Request::GetSurface { id, surface } => {
-                let Some(sid) = surface_id(&surface) else {
-                    data_init.init(id, ColorSurfaceId(0));
-                    return;
-                };
-                if let Some(s) = state.surfaces.get_mut(&sid) {
-                    if s.has_color_surface {
-                        resource.post_error(
-                            wp_color_manager_v1::Error::SurfaceExists,
-                            "surface already has wp_color_management_surface_v1",
-                        );
-                        data_init.init(id, ColorSurfaceId(0));
-                        return;
+                let exists = with_states(&surface, |states| {
+                    let marker = states
+                        .data_map
+                        .get_or_insert_threadsafe(|| ColorSurfaceMarker(Mutex::new(false)));
+                    let mut guard = marker.0.lock().unwrap();
+                    if *guard {
+                        true
+                    } else {
+                        *guard = true;
+                        false
                     }
-                    s.has_color_surface = true;
+                });
+                if exists {
+                    resource.post_error(
+                        wp_color_manager_v1::Error::SurfaceExists,
+                        "surface already has wp_color_management_surface_v1",
+                    );
+                    data_init.init(id, ColorSurfaceUserData { surface: None });
+                    return;
                 }
-                let csid = ColorSurfaceId(state.alloc_id());
-                data_init.init(id, csid);
-                state.color_mgmt.color_surfaces.insert(csid, sid);
+                data_init.init(
+                    id,
+                    ColorSurfaceUserData {
+                        surface: Some(surface.downgrade()),
+                    },
+                );
             }
             wp_color_manager_v1::Request::GetSurfaceFeedback { id, .. } => {
-                data_init.init(id, ());
+                data_init.init(id, ColorSurfaceFeedbackUserData);
             }
             wp_color_manager_v1::Request::CreateIccCreator { obj } => {
                 resource.post_error(
                     wp_color_manager_v1::Error::UnsupportedFeature,
                     "ICC profile creators are not supported; use parametric creator",
                 );
-                data_init.init(obj, ());
+                data_init.init(obj, ColorCreatorIccUserData);
             }
             wp_color_manager_v1::Request::CreateParametricCreator { obj } => {
-                let cid = ColorCreatorId(state.alloc_id());
-                data_init.init(obj, cid);
-                state
-                    .color_mgmt
-                    .parametric_creators
-                    .insert(cid, ParametricCreatorData::default());
+                data_init.init(obj, ColorCreatorParamsUserData::new());
             }
             wp_color_manager_v1::Request::CreateWindowsScrgb { image_description } => {
                 create_ready_desc(
@@ -224,15 +266,15 @@ impl Dispatch<WpColorManagerV1, ()> for CompositorState {
     }
 }
 
-impl Dispatch<WpColorManagementOutputV1, ()> for CompositorState {
+impl Dispatch2<WpColorManagementOutputV1, CompositorState> for ColorOutputUserData {
     fn request(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _client: &Client,
         _resource: &WpColorManagementOutputV1,
         request: wp_color_management_output_v1::Request,
-        _data: &(),
         _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         if let wp_color_management_output_v1::Request::GetImageDescription { image_description } =
             request
@@ -247,31 +289,31 @@ impl Dispatch<WpColorManagementOutputV1, ()> for CompositorState {
     }
 }
 
-impl Dispatch<WpColorManagementSurfaceV1, ColorSurfaceId> for CompositorState {
+impl Dispatch2<WpColorManagementSurfaceV1, CompositorState> for ColorSurfaceUserData {
     fn request(
-        state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _client: &Client,
         resource: &WpColorManagementSurfaceV1,
         request: wp_color_management_surface_v1::Request,
-        csid: &ColorSurfaceId,
         _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
+        _data_init: &mut DataInit<'_, CompositorState>,
     ) {
+        let Some(weak_surface) = self.surface.as_ref() else {
+            return;
+        };
         match request {
             wp_color_management_surface_v1::Request::SetImageDescription {
                 image_description,
                 render_intent,
             } => {
-                let Some(&sid) = state.color_mgmt.color_surfaces.get(csid) else {
-                    return;
-                };
-                if !state.surfaces.contains_key(&sid) {
+                let Ok(surface) = weak_surface.upgrade() else {
                     resource.post_error(
                         wp_color_management_surface_v1::Error::Inert,
                         "wl_surface was destroyed",
                     );
                     return;
-                }
+                };
                 let Ok(intent) = render_intent.into_result() else {
                     resource.post_error(
                         wp_color_management_surface_v1::Error::RenderIntent,
@@ -286,18 +328,9 @@ impl Dispatch<WpColorManagementSurfaceV1, ColorSurfaceId> for CompositorState {
                     );
                     return;
                 }
-                let Some(desc_id) = image_description.data::<ImageDescId>().copied() else {
-                    resource.post_error(
-                        wp_color_management_surface_v1::Error::ImageDescription,
-                        "unknown image description",
-                    );
-                    return;
-                };
-                let Some(desc) = state
-                    .color_mgmt
-                    .image_descriptions
-                    .get(&desc_id)
-                    .copied()
+                let Some(desc) = image_description
+                    .data::<ImageDescUserData>()
+                    .map(|d| d.0)
                     .filter(|d| d.ready)
                 else {
                     resource.post_error(
@@ -306,23 +339,27 @@ impl Dispatch<WpColorManagementSurfaceV1, ColorSurfaceId> for CompositorState {
                     );
                     return;
                 };
-                if let Some(s) = state.surfaces.get_mut(&sid) {
-                    s.pending.dataspace = Some(desc.dataspace);
-                    s.pending.hdr_metadata = Some(desc.hdr_metadata);
-                }
+                with_states(&surface, |states| {
+                    let mut guard = states.cached_state.get::<ColorSurfaceCachedState>();
+                    let pending = guard.pending();
+                    pending.dataspace = desc.dataspace;
+                    pending.hdr_metadata = desc.hdr_metadata;
+                });
             }
             wp_color_management_surface_v1::Request::UnsetImageDescription => {
-                if let Some(&sid) = state.color_mgmt.color_surfaces.get(csid) {
-                    if let Some(s) = state.surfaces.get_mut(&sid) {
-                        s.pending.dataspace = Some(ADATASPACE_SRGB);
-                        s.pending.hdr_metadata = Some(HdrStaticMetadata::default());
-                    } else {
-                        resource.post_error(
-                            wp_color_management_surface_v1::Error::Inert,
-                            "wl_surface was destroyed",
-                        );
-                    }
-                }
+                let Ok(surface) = weak_surface.upgrade() else {
+                    resource.post_error(
+                        wp_color_management_surface_v1::Error::Inert,
+                        "wl_surface was destroyed",
+                    );
+                    return;
+                };
+                with_states(&surface, |states| {
+                    *states
+                        .cached_state
+                        .get::<ColorSurfaceCachedState>()
+                        .pending() = ColorSurfaceCachedState::default();
+                });
             }
             wp_color_management_surface_v1::Request::Destroy => {}
             _ => {}
@@ -330,30 +367,37 @@ impl Dispatch<WpColorManagementSurfaceV1, ColorSurfaceId> for CompositorState {
     }
 
     fn destroyed(
-        state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _client: ClientId,
         _resource: &WpColorManagementSurfaceV1,
-        csid: &ColorSurfaceId,
     ) {
-        if let Some(sid) = state.color_mgmt.color_surfaces.remove(csid)
-            && let Some(s) = state.surfaces.get_mut(&sid)
-        {
-            s.has_color_surface = false;
-            s.pending.dataspace = Some(ADATASPACE_SRGB);
-            s.pending.hdr_metadata = Some(HdrStaticMetadata::default());
-        }
+        let Some(Ok(surface)) = self.surface.as_ref().map(Weak::upgrade) else {
+            return;
+        };
+        with_states(&surface, |states| {
+            if let Some(marker) = states.data_map.get::<ColorSurfaceMarker>() {
+                *marker.0.lock().unwrap() = false;
+            }
+            *states
+                .cached_state
+                .get::<ColorSurfaceCachedState>()
+                .pending() = ColorSurfaceCachedState::default();
+        });
     }
 }
 
-impl Dispatch<WpColorManagementSurfaceFeedbackV1, ()> for CompositorState {
+impl Dispatch2<WpColorManagementSurfaceFeedbackV1, CompositorState>
+    for ColorSurfaceFeedbackUserData
+{
     fn request(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _client: &Client,
         _resource: &WpColorManagementSurfaceFeedbackV1,
         request: wp_color_management_surface_feedback_v1::Request,
-        _data: &(),
         _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         match request {
             wp_color_management_surface_feedback_v1::Request::GetPreferred {
@@ -374,23 +418,21 @@ impl Dispatch<WpColorManagementSurfaceFeedbackV1, ()> for CompositorState {
     }
 }
 
-impl Dispatch<WpImageDescriptionV1, ImageDescId> for CompositorState {
+impl Dispatch2<WpImageDescriptionV1, CompositorState> for ImageDescUserData {
     fn request(
-        state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _client: &Client,
         resource: &WpImageDescriptionV1,
         request: wp_image_description_v1::Request,
-        id: &ImageDescId,
         _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         if let wp_image_description_v1::Request::GetInformation { information } = request {
-            let info = data_init.init(information, ());
-            if let Some(desc) = state.color_mgmt.image_descriptions.get(id).copied()
-                && desc.ready
-            {
-                info.primaries_named(desc.primaries);
-                info.tf_named(desc.tf);
+            let info = data_init.init(information, ImageDescInfoUserData);
+            if self.0.ready {
+                info.primaries_named(self.0.primaries);
+                info.tf_named(self.0.tf);
                 info.done();
             } else {
                 resource.post_error(
@@ -400,26 +442,17 @@ impl Dispatch<WpImageDescriptionV1, ImageDescId> for CompositorState {
             }
         }
     }
-
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &WpImageDescriptionV1,
-        id: &ImageDescId,
-    ) {
-        state.color_mgmt.image_descriptions.remove(id);
-    }
 }
 
-impl Dispatch<WpImageDescriptionInfoV1, ()> for CompositorState {
+impl Dispatch2<WpImageDescriptionInfoV1, CompositorState> for ImageDescInfoUserData {
     fn request(
-        _state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _client: &Client,
         _resource: &WpImageDescriptionInfoV1,
         _request: wp_image_description_info_v1::Request,
-        _data: &(),
         _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
+        _data_init: &mut DataInit<'_, CompositorState>,
     ) {
     }
 }

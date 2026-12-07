@@ -1,48 +1,50 @@
-//! Pure-Rust standard Wayland server (`wayland-server` + `wayland-protocols*` + `calloop` + `kbvm`)
-//! running inside Android's `DisplayRole` process and directly testable on macOS/Linux hosts.
+//! Pure-Rust standard Wayland server built on Smithay (`wayland_frontend`) and Android
+//! zero-copy data plane, running inside `DisplayRole` and directly testable on macOS/Linux hosts.
 
-pub mod activation;
-pub mod buffer;
 pub mod clipboard;
 pub mod color_management;
 pub mod color_params;
 pub mod commit;
-pub mod data_control;
+mod cursor;
 pub mod dmabuf;
-pub mod dnd;
 pub mod foreign_toplevel;
-pub mod gestures;
 pub mod grab;
-pub mod ime;
+mod grab_handlers;
 pub mod input_decode;
-pub mod layer_shell;
 pub mod layout;
 pub mod output;
-pub mod pointer;
-pub mod presentation_ext;
-pub mod primary_selection;
 pub mod scene;
 pub mod seat;
+pub mod seat_ext;
 pub mod shell;
+mod shell_handlers;
+pub mod shm;
 pub mod shm_upload;
 pub mod ssd;
 pub mod ssd_render;
 pub mod state;
-pub mod surface;
-pub mod surface_ext;
+pub mod surface_state;
 pub mod syncobj;
+pub mod syncobj_dispatch;
+pub mod tearing;
 pub mod wm;
-pub mod xdg_dialog;
-pub mod xdg_shell;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_e2e;
+#[cfg(test)]
 mod tests_m3;
+#[cfg(test)]
+mod tests_m3_ext;
+#[cfg(test)]
+mod tests_m3_fifo;
 #[cfg(test)]
 mod tests_release;
 #[cfg(test)]
 mod tests_shm;
+#[cfg(test)]
+mod tests_syncobj;
 #[cfg(test)]
 mod tests_wm;
 #[cfg(test)]
@@ -60,6 +62,7 @@ use calloop::channel::{self, Event as ChannelEvent};
 use calloop::generic::Generic;
 use calloop::{EventLoop, Interest, Mode, PostAction};
 use log::{info, warn};
+use smithay::wayland::compositor::CompositorClientState;
 use wayland_server::Display;
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 
@@ -107,7 +110,8 @@ enum UiCommand {
     Shutdown,
 }
 
-struct WaylandClientData {
+pub(super) struct WaylandClientData {
+    pub(super) compositor_state: CompositorClientState,
     disconnect_tx: channel::Sender<ClientId>,
 }
 
@@ -257,7 +261,6 @@ impl WaylandServer {
         })
     }
 
-    /// Returns a cloneable sender for `VsyncPresenter` to report async `FrameResult`s.
     pub fn frame_result_sender(&self) -> Arc<dyn Fn(FrameResult) + Send + Sync> {
         let tx = self.frame_tx.clone();
         Arc::new(move |res| {
@@ -265,7 +268,6 @@ impl WaylandServer {
         })
     }
 
-    /// Returns a cloneable notifier that requests an immediate scene rebuild and submission.
     pub fn redraw_notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
         let tx = self.ui_tx.clone();
         Arc::new(move || {
@@ -373,7 +375,7 @@ fn wayland_thread_main(
     let dh = display.handle();
     let loop_handle = event_loop.handle();
     let loop_signal = event_loop.get_signal();
-    let (sync_wake_tx, sync_wake_rx) = channel::channel::<state::SyncWakeMsg>();
+    let (sync_wake_tx, sync_wake_rx) = channel::channel::<syncobj::SyncWakeMsg>();
 
     let mut comp_state = match state::CompositorState::new(
         dh,
@@ -430,7 +432,7 @@ fn register_sources(
     display: Display<state::CompositorState>,
     ui_rx: channel::Channel<UiCommand>,
     frame_rx: channel::Channel<FrameResult>,
-    sync_wake_rx: channel::Channel<state::SyncWakeMsg>,
+    sync_wake_rx: channel::Channel<syncobj::SyncWakeMsg>,
     disconnect_rx: channel::Channel<ClientId>,
     disconnect_tx: channel::Sender<ClientId>,
 ) -> Result<(), String> {
@@ -441,6 +443,7 @@ fn register_sources(
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let data = Arc::new(WaylandClientData {
+                            compositor_state: CompositorClientState::default(),
                             disconnect_tx: disconnect_tx.clone(),
                         });
                         if let Err(err) = st.dh.insert_client(stream, data) {
@@ -488,7 +491,7 @@ fn register_sources(
     loop_handle
         .insert_source(sync_wake_rx, |event, _, st| {
             if let ChannelEvent::Msg(msg) = event {
-                commit::on_sync_point_materialized(st, msg);
+                syncobj::on_sync_point_materialized(st, msg);
             }
         })
         .map_err(|e| format!("insert sync_wake_rx source: {e}"))?;
@@ -533,7 +536,7 @@ fn handle_ui_command(
             delete_before,
             delete_after,
         } => {
-            ime::handle_ime_commit(
+            seat_ext::handle_ime_commit(
                 st,
                 preedit_text,
                 commit_text,

@@ -1,11 +1,16 @@
-//! Window-stack scene builder producing `Vec<RosettaComposeLayer>` for single-pass
-//! hardware composition (`CompositorGl`) and Direct Scanout (`fb->post()`).
+//! Window-stack scene builder producing `Vec<RosettaComposeLayer>` for Tier 1
+//! `ASurfaceControl` hardware overlay composition and Direct Scanout.
 
 use std::collections::HashSet;
 use std::os::fd::{AsRawFd, OwnedFd};
 
-use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_shell_v1::Layer;
-use wayland_server::protocol::wl_output::Transform;
+use smithay::wayland::compositor::{
+    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, get_parent,
+    with_surface_tree_upward,
+};
+use smithay::wayland::shell::wlr_layer::Layer;
+use smithay::wayland::viewporter::ViewportCachedState;
+use wayland_server::protocol::{wl_output::Transform, wl_surface::WlSurface};
 
 use crate::bridge::{
     ADATASPACE_SRGB, HdrStaticMetadata, ROSETTA_BLEND_NONE, ROSETTA_BLEND_PREMULTIPLIED,
@@ -13,18 +18,21 @@ use crate::bridge::{
     ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90,
     ROSETTA_TRANSFORM_FLIP_V, ROSETTA_TRANSFORM_FLIP_V_ROT_90, ROSETTA_TRANSFORM_NONE,
     ROSETTA_TRANSFORM_ROT_90, ROSETTA_TRANSFORM_ROT_180, ROSETTA_TRANSFORM_ROT_270,
-    RosettaComposeLayer, ShmSource,
+    RosettaComposeLayer,
 };
-use crate::pixel::{DRM_FORMAT_ABGR8888, PixelRect, is_opaque_fourcc};
+use crate::pixel::{PixelRect, is_opaque_fourcc};
 use crate::viewport::cull_occluded_layers;
 
-use super::layout::{surface_origin, toplevel_surface_origin};
-use super::seat::CursorMode;
-use super::shell::{ToplevelId, layer_surface_rect};
+use super::color_management::ColorSurfaceCachedState;
+use super::cursor::append_cursor_layer;
+use super::layout::{layer_surface_rect, surface_origin, toplevel_surface_origin};
+use super::shell::{PopupId, ShellSurfaceTag, ToplevelId, shell_tag};
 use super::state::CompositorState;
-use super::surface::{SurfaceContent, SurfaceId, SurfaceRole};
-
-const DEFAULT_CURSOR_SIZE: i32 = 24;
+use super::surface_state::{
+    SurfaceContent, surface_logical_size_from_data, surface_opaque_covers_all,
+    with_render_state_from_data,
+};
+use super::tearing::TearingCachedState;
 
 /// Built composition scene together with all `cb_handle`s referenced by device layers.
 pub struct BuiltScene {
@@ -43,10 +51,9 @@ pub fn build_scene(state: &mut CompositorState) -> BuiltScene {
     let popups = state.shell.popup_order.clone();
     if let Some(fs_tid) = active_fs {
         // Per xdg_toplevel.set_fullscreen, a fullscreen toplevel owns the entire output over
-        // an opaque black backdrop (hiding desktop shell/background/other windows beneath it).
-        // Keeping only this backdrop below `fs_tid` lets `cull_occluded_layers` drop it when
-        // `fs_tid` is opaque (1-layer DIRECT_SCANOUT) while keeping alpha-format fullscreen
-        // apps (e.g. ABGR8888 GL/Vulkan games) on 2 hardware overlay layers without GLES fallback.
+        // an opaque black backdrop. `cull_occluded_layers` drops this backdrop when `fs_tid`
+        // is opaque (1-layer DIRECT_SCANOUT), while alpha-format fullscreen apps stay on 2 HWC
+        // overlay layers without GLES fallback.
         layers.push(solid_black_layer(phys_w, phys_h));
         collect_toplevel_window(state, fs_tid, scale, &mut layers);
         for &pid in &popups {
@@ -71,11 +78,10 @@ pub fn build_scene(state: &mut CompositorState) -> BuiltScene {
 
     collect_layer_surfaces(state, Layer::Overlay, scale, &mut layers);
 
-    // Emit drag-and-drop icon surface (if dragging) and software cursor above windows.
-    if let Some(icon_sid) = super::dnd::drag_icon_surface(state) {
+    if let Some(icon_surf) = state.clipboard.dnd_icon.clone() {
         let px = state.seat.pointer_x.round() as i32;
         let py = state.seat.pointer_y.round() as i32;
-        collect_surface_tree(state, icon_sid, px, py, scale, &mut layers);
+        collect_surface_tree(&icon_surf, px, py, scale, &mut layers);
     }
     append_cursor_layer(state, scale, &mut layers);
 
@@ -84,7 +90,6 @@ pub fn build_scene(state: &mut CompositorState) -> BuiltScene {
         layers.insert(0, solid_black_layer(phys_w, phys_h));
     }
 
-    // Mark single fullscreen opaque uncropped unrotated device layer for Direct Scanout.
     if layers.len() == 1 {
         let l = &mut layers[0];
         if l.compose_mode == ROSETTA_COMPOSE_DEVICE
@@ -127,32 +132,30 @@ pub(super) fn active_fullscreen_toplevel(state: &CompositorState) -> Option<Topl
 
 pub(super) fn popup_belongs_to_toplevel(
     state: &CompositorState,
-    pid: super::shell::PopupId,
+    pid: PopupId,
     target: ToplevelId,
 ) -> bool {
     let mut cur = state
         .shell
         .popups
         .get(&pid)
-        .and_then(|p| p.parent_surface_id);
+        .and_then(|p| p.surface.get_parent_surface());
     for _ in 0..16 {
-        let Some(sid) = cur else {
+        let Some(surf) = cur else {
             return false;
         };
-        let Some(role) = state.surfaces.get(&sid).map(|s| s.role) else {
-            return false;
-        };
-        match role {
-            SurfaceRole::Toplevel(tid) => return tid == target,
-            SurfaceRole::Popup(parent_pid) => {
+        if let Some(parent) = get_parent(&surf) {
+            cur = Some(parent);
+            continue;
+        }
+        match shell_tag(&surf) {
+            Some(ShellSurfaceTag::Toplevel(tid)) => return tid == target,
+            Some(ShellSurfaceTag::Popup(parent_pid)) => {
                 cur = state
                     .shell
                     .popups
                     .get(&parent_pid)
-                    .and_then(|p| p.parent_surface_id);
-            }
-            SurfaceRole::Subsurface(sub_id) => {
-                cur = state.subsurfaces.get(&sub_id).map(|sub| sub.parent_id);
+                    .and_then(|p| p.surface.get_parent_surface());
             }
             _ => return false,
         }
@@ -166,12 +169,12 @@ fn collect_toplevel_window(
     scale: f32,
     layers: &mut Vec<RosettaComposeLayer>,
 ) {
-    let Some(sid) = state
+    let Some(wl_surf) = state
         .shell
         .toplevels
         .get(&tid)
         .filter(|tl| tl.mapped && !tl.minimized)
-        .map(|tl| tl.surface_id)
+        .map(|tl| tl.surface.wl_surface().clone())
     else {
         return;
     };
@@ -179,196 +182,250 @@ fn collect_toplevel_window(
         layers.push(titlebar);
     }
     let (ox, oy) = toplevel_surface_origin(state, tid);
-    collect_surface_tree(state, sid, ox, oy, scale, layers);
+    collect_surface_tree(&wl_surf, ox, oy, scale, layers);
 }
 
 fn collect_popup_window(
-    state: &mut CompositorState,
-    pid: super::shell::PopupId,
+    state: &CompositorState,
+    pid: PopupId,
     scale: f32,
     layers: &mut Vec<RosettaComposeLayer>,
 ) {
-    if let Some(sid) = state.shell.popups.get(&pid).map(|p| p.surface_id) {
-        let (ox, oy) = surface_origin(state, sid);
-        collect_surface_tree(state, sid, ox, oy, scale, layers);
+    if let Some(wl_surf) = state
+        .shell
+        .popups
+        .get(&pid)
+        .map(|p| p.surface.wl_surface().clone())
+    {
+        let (ox, oy) = surface_origin(state, &wl_surf);
+        collect_surface_tree(&wl_surf, ox, oy, scale, layers);
     }
 }
 
 fn collect_layer_surfaces(
-    state: &mut CompositorState,
+    state: &CompositorState,
     layer: Layer,
     scale: f32,
     layers: &mut Vec<RosettaComposeLayer>,
 ) {
-    let ids = state.shell.layer_order.clone();
-    for lid in ids {
-        let surface_id = match state.shell.layer_surfaces.get(&lid) {
-            Some(ls) if ls.layer == layer => ls.surface_id,
-            _ => continue,
+    for &lid in &state.shell.layer_order {
+        let Some(ls) = state.shell.layer_surfaces.get(&lid) else {
+            continue;
         };
+        if ls.surface.with_cached_state(|c| c.layer) != layer {
+            continue;
+        }
         let r = layer_surface_rect(state, lid);
-        collect_surface_tree(state, surface_id, r.x, r.y, scale, layers);
+        collect_surface_tree(ls.surface.wl_surface(), r.x, r.y, scale, layers);
     }
 }
 
-fn collect_surface_tree(
-    state: &mut CompositorState,
-    sid: SurfaceId,
+pub(super) fn collect_surface_tree(
+    root: &WlSurface,
     ox: i32,
     oy: i32,
     scale: f32,
     layers: &mut Vec<RosettaComposeLayer>,
 ) {
-    let Some((below, above)) = state
-        .surfaces
-        .get(&sid)
-        .map(|s| (s.subsurfaces_below.clone(), s.subsurfaces_above.clone()))
-    else {
-        return;
-    };
-    for sub_id in below {
-        if let Some((sub_sid, sx, sy)) = state
-            .subsurfaces
-            .get(&sub_id)
-            .map(|sub| (sub.surface_id, sub.x, sub.y))
-        {
-            collect_surface_tree(state, sub_sid, ox + sx, oy + sy, scale, layers);
-        }
-    }
-    if let Some(layer) = surface_to_layer(state, sid, ox, oy, scale) {
-        layers.push(layer);
-    }
-    for sub_id in above {
-        if let Some((sub_sid, sx, sy)) = state
-            .subsurfaces
-            .get(&sub_id)
-            .map(|sub| (sub.surface_id, sub.x, sub.y))
-        {
-            collect_surface_tree(state, sub_sid, ox + sx, oy + sy, scale, layers);
-        }
-    }
+    with_surface_tree_upward(
+        root,
+        ((ox, oy), true),
+        |_, states, &(origin, is_root)| {
+            let cur = if is_root {
+                origin
+            } else {
+                let loc = states
+                    .cached_state
+                    .get::<SubsurfaceCachedState>()
+                    .current()
+                    .location;
+                (origin.0 + loc.x, origin.1 + loc.y)
+            };
+            TraversalAction::DoChildren((cur, false))
+        },
+        |_, states, &(origin, is_root)| {
+            let (sx, sy) = if is_root {
+                origin
+            } else {
+                let loc = states
+                    .cached_state
+                    .get::<SubsurfaceCachedState>()
+                    .current()
+                    .location;
+                (origin.0 + loc.x, origin.1 + loc.y)
+            };
+            if let Some(layer) = surface_data_to_layer(states, sx, sy, scale) {
+                layers.push(layer);
+            }
+        },
+        |_, _, _| true,
+    );
 }
 
-fn surface_to_layer(
-    state: &mut CompositorState,
-    sid: SurfaceId,
+fn surface_data_to_layer(
+    states: &SurfaceData,
     ox: i32,
     oy: i32,
     scale: f32,
 ) -> Option<RosettaComposeLayer> {
-    let surf = state.surfaces.get_mut(&sid)?;
-    let (lw, lh) = surf.logical_size()?;
-    let dst_left = (ox as f32 * scale).round() as i32;
-    let dst_top = (oy as f32 * scale).round() as i32;
-    let dst_right = ((ox + lw) as f32 * scale).round() as i32;
-    let dst_bottom = ((oy + lh) as f32 * scale).round() as i32;
-    if dst_right <= dst_left || dst_bottom <= dst_top {
+    let (lw, lh) = surface_logical_size_from_data(states)?;
+    let dst = (
+        (ox as f32 * scale).round() as i32,
+        (oy as f32 * scale).round() as i32,
+        ((ox + lw) as f32 * scale).round() as i32,
+        ((oy + lh) as f32 * scale).round() as i32,
+    );
+    if dst.2 <= dst.0 || dst.3 <= dst.1 {
         return None;
     }
 
-    let opaque_surface = surf.opaque_covers_surface();
-    let viewport_src = surf.current.viewport_src;
-    let buffer_scale = surf.current.buffer_scale.max(1);
-    let buffer_transform = surf.current.buffer_transform;
-    let dataspace = surf.current.dataspace;
-    let hdr_metadata = surf.current.hdr_metadata;
-    let damage_rect = if surf.current.needs_full_present_damage {
-        surf.current.needs_full_present_damage = false;
-        surf.current.pending_present_damage = None;
-        None
-    } else {
-        surf.current.pending_present_damage.take()
+    enum ContentSnapshot {
+        Solid(u8, u8, u8, u8),
+        Texture {
+            cb_handle: u32,
+            buf_size: (i32, i32),
+            drm_fourcc: u32,
+            y_invert: bool,
+            acquire_fence: Option<OwnedFd>,
+            damage_rect: Option<PixelRect>,
+        },
+    }
+
+    let snapshot = with_render_state_from_data(states, |r| {
+        let damage_rect = if r.needs_full_present_damage {
+            r.needs_full_present_damage = false;
+            r.pending_present_damage = None;
+            None
+        } else {
+            r.pending_present_damage.take()
+        };
+        match &mut r.content {
+            SurfaceContent::None => None,
+            SurfaceContent::SolidColor { r, g, b, a } => {
+                Some(ContentSnapshot::Solid(*r, *g, *b, *a))
+            }
+            SurfaceContent::Texture {
+                cb_handle,
+                buf_width,
+                buf_height,
+                drm_fourcc,
+                y_invert,
+                acquire_fence,
+            } => Some(ContentSnapshot::Texture {
+                cb_handle: *cb_handle,
+                buf_size: (*buf_width, *buf_height),
+                drm_fourcc: *drm_fourcc,
+                y_invert: *y_invert,
+                acquire_fence: clone_unsignaled_fence(acquire_fence),
+                damage_rect,
+            }),
+        }
+    })?;
+
+    match snapshot {
+        ContentSnapshot::Solid(r, g, b, a) => Some(solid_color_layer(dst, r, g, b, a)),
+        ContentSnapshot::Texture {
+            cb_handle,
+            buf_size,
+            drm_fourcc,
+            y_invert,
+            acquire_fence,
+            damage_rect,
+        } => Some(build_texture_layer(
+            states,
+            dst,
+            (lw, lh),
+            cb_handle,
+            buf_size,
+            drm_fourcc,
+            y_invert,
+            acquire_fence,
+            damage_rect,
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_texture_layer(
+    states: &SurfaceData,
+    dst: (i32, i32, i32, i32),
+    logical_size: (i32, i32),
+    cb_handle: u32,
+    buf_size: (i32, i32),
+    drm_fourcc: u32,
+    y_invert: bool,
+    acquire_fence: Option<OwnedFd>,
+    damage_rect: Option<PixelRect>,
+) -> RosettaComposeLayer {
+    let (buffer_scale, buffer_transform) = {
+        let mut guard = states.cached_state.get::<SurfaceAttributes>();
+        let cur = guard.current();
+        (cur.buffer_scale.max(1), cur.buffer_transform)
     };
-    let tearing_flag = if surf.current.allow_tearing {
+    let (src_left, src_top, src_right, src_bottom) = if let Some(src) = states
+        .cached_state
+        .get::<ViewportCachedState>()
+        .current()
+        .src
+    {
+        let bs = f64::from(buffer_scale);
+        (
+            (src.loc.x * bs) as f32,
+            (src.loc.y * bs) as f32,
+            ((src.loc.x + src.size.w) * bs) as f32,
+            ((src.loc.y + src.size.h) * bs) as f32,
+        )
+    } else {
+        (0.0, 0.0, buf_size.0 as f32, buf_size.1 as f32)
+    };
+    let (dataspace, hdr_metadata) = if states.cached_state.has::<ColorSurfaceCachedState>() {
+        let mut guard = states.cached_state.get::<ColorSurfaceCachedState>();
+        let cur = guard.current();
+        (cur.dataspace, cur.hdr_metadata)
+    } else {
+        (ADATASPACE_SRGB, HdrStaticMetadata::default())
+    };
+    let flags = if states.cached_state.has::<TearingCachedState>()
+        && states
+            .cached_state
+            .get::<TearingCachedState>()
+            .current()
+            .allow_tearing
+    {
         ROSETTA_LAYER_FLAG_ALLOW_TEARING
     } else {
         0
     };
-
-    match &mut surf.current.content {
-        SurfaceContent::None => None,
-        SurfaceContent::SolidColor { r, g, b, a } => Some(RosettaComposeLayer {
-            cb_handle: 0,
-            compose_mode: ROSETTA_COMPOSE_SOLID_COLOR,
-            dst_left,
-            dst_top,
-            dst_right,
-            dst_bottom,
-            src_left: 0.0,
-            src_top: 0.0,
-            src_right: 0.0,
-            src_bottom: 0.0,
-            blend_mode: if *a == 255 {
-                ROSETTA_BLEND_NONE
-            } else {
-                ROSETTA_BLEND_PREMULTIPLIED
-            },
-            // Keep alpha = 1.0: `color_a` already carries the alpha channel for solid fills.
-            alpha: 1.0,
-            color_r: *r,
-            color_g: *g,
-            color_b: *b,
-            color_a: *a,
-            transform: ROSETTA_TRANSFORM_NONE,
-            drm_fourcc: 0,
-            dataspace: ADATASPACE_SRGB,
-            hdr_metadata: HdrStaticMetadata::default(),
-            damage_rect: None,
-            flags: 0,
-            acquire_fence: None,
-        }),
-        SurfaceContent::Texture {
-            cb_handle,
-            buf_width,
-            buf_height,
-            drm_fourcc,
-            y_invert,
-            acquire_fence,
-        } => {
-            let fence_for_layer = clone_unsignaled_fence(acquire_fence);
-            let (src_left, src_top, src_right, src_bottom) =
-                if let Some((sx, sy, sw, sh)) = viewport_src {
-                    let bs = buffer_scale as f64;
-                    (
-                        (sx * bs) as f32,
-                        (sy * bs) as f32,
-                        ((sx + sw) * bs) as f32,
-                        ((sy + sh) * bs) as f32,
-                    )
-                } else {
-                    (0.0, 0.0, *buf_width as f32, *buf_height as f32)
-                };
-            let opaque = is_opaque_fourcc(*drm_fourcc) || opaque_surface;
-            Some(RosettaComposeLayer {
-                cb_handle: *cb_handle,
-                compose_mode: ROSETTA_COMPOSE_DEVICE,
-                dst_left,
-                dst_top,
-                dst_right,
-                dst_bottom,
-                src_left,
-                src_top,
-                src_right,
-                src_bottom,
-                blend_mode: if opaque {
-                    ROSETTA_BLEND_NONE
-                } else {
-                    ROSETTA_BLEND_PREMULTIPLIED
-                },
-                alpha: 1.0,
-                color_r: 0,
-                color_g: 0,
-                color_b: 0,
-                color_a: 255,
-                transform: map_transform(buffer_transform, *y_invert),
-                drm_fourcc: *drm_fourcc,
-                dataspace,
-                hdr_metadata,
-                damage_rect,
-                flags: tearing_flag,
-                acquire_fence: fence_for_layer,
-            })
-        }
+    let opaque = is_opaque_fourcc(drm_fourcc)
+        || surface_opaque_covers_all(states, logical_size.0, logical_size.1);
+    RosettaComposeLayer {
+        cb_handle,
+        compose_mode: ROSETTA_COMPOSE_DEVICE,
+        dst_left: dst.0,
+        dst_top: dst.1,
+        dst_right: dst.2,
+        dst_bottom: dst.3,
+        src_left,
+        src_top,
+        src_right,
+        src_bottom,
+        blend_mode: if opaque {
+            ROSETTA_BLEND_NONE
+        } else {
+            ROSETTA_BLEND_PREMULTIPLIED
+        },
+        alpha: 1.0,
+        color_r: 0,
+        color_g: 0,
+        color_b: 0,
+        color_a: 255,
+        transform: map_transform(buffer_transform, y_invert),
+        drm_fourcc,
+        dataspace,
+        hdr_metadata,
+        damage_rect,
+        flags,
+        acquire_fence,
     }
 }
 
@@ -388,159 +445,38 @@ fn clone_unsignaled_fence(slot: &mut Option<OwnedFd>) -> Option<OwnedFd> {
     fd.try_clone().ok()
 }
 
-fn append_cursor_layer(
-    state: &mut CompositorState,
-    scale: f32,
-    layers: &mut Vec<RosettaComposeLayer>,
-) {
-    if !state.seat.pointer_visible || state.seat.is_pointer_locked() {
-        return;
-    }
-    let px = state.seat.pointer_x.round() as i32;
-    let py = state.seat.pointer_y.round() as i32;
-    match state.seat.cursor_mode {
-        CursorMode::Hidden => {}
-        CursorMode::Surface {
-            surface_id,
-            hotspot_x,
-            hotspot_y,
-        } => {
-            collect_surface_tree(
-                state,
-                surface_id,
-                px - hotspot_x,
-                py - hotspot_y,
-                scale,
-                layers,
-            );
-        }
-        CursorMode::DefaultArrow => {
-            let Some(cb) = ensure_default_cursor_cb(state) else {
-                return;
-            };
-            let dl = (px as f32 * scale).round() as i32;
-            let dt = (py as f32 * scale).round() as i32;
-            let size_px = (DEFAULT_CURSOR_SIZE as f32 * scale).round().max(12.0) as i32;
-            layers.push(RosettaComposeLayer {
-                cb_handle: cb,
-                compose_mode: ROSETTA_COMPOSE_DEVICE,
-                dst_left: dl,
-                dst_top: dt,
-                dst_right: dl + size_px,
-                dst_bottom: dt + size_px,
-                src_left: 0.0,
-                src_top: 0.0,
-                src_right: DEFAULT_CURSOR_SIZE as f32,
-                src_bottom: DEFAULT_CURSOR_SIZE as f32,
-                blend_mode: ROSETTA_BLEND_PREMULTIPLIED,
-                alpha: 1.0,
-                color_r: 0,
-                color_g: 0,
-                color_b: 0,
-                color_a: 255,
-                transform: ROSETTA_TRANSFORM_NONE,
-                drm_fourcc: DRM_FORMAT_ABGR8888,
-                dataspace: ADATASPACE_SRGB,
-                hdr_metadata: HdrStaticMetadata::default(),
-                damage_rect: None,
-                flags: 0,
-                acquire_fence: None,
-            });
-        }
-    }
-}
-
-fn ensure_default_cursor_cb(state: &mut CompositorState) -> Option<u32> {
-    if let Some(cb) = state.default_cursor_cb {
-        return Some(cb);
-    }
-    let cb = state.backend.create_2d_buffer(
-        DEFAULT_CURSOR_SIZE,
-        DEFAULT_CURSOR_SIZE,
-        DRM_FORMAT_ABGR8888,
-    )?;
-    let pixels = render_arrow_cursor_rgba8();
-    let rect = PixelRect {
-        x: 0,
-        y: 0,
-        width: DEFAULT_CURSOR_SIZE as usize,
-        height: DEFAULT_CURSOR_SIZE as usize,
-    };
-    if state
-        .backend
-        .upload_2d_buffer(
-            cb,
-            rect,
-            ShmSource::Slice {
-                data: &pixels,
-                src_stride: (DEFAULT_CURSOR_SIZE as usize) * 4,
-            },
-        )
-        .is_err()
-    {
-        state.backend.close_color_buffer(cb);
-        return None;
-    }
-    state.default_cursor_cb = Some(cb);
-    Some(cb)
-}
-
-/// Renders a crisp 24x24 premultiplied RGBA8 arrow pointer with a 1px black outline.
-fn render_arrow_cursor_rgba8() -> Vec<u8> {
-    const N: usize = DEFAULT_CURSOR_SIZE as usize;
-    let mut pixels = vec![0u8; N * N * 4];
-    for y in 0..N {
-        for x in 0..N {
-            let in_body = (y <= 18 && x <= y && (y < 14 || x <= (18 - y) * 2))
-                || ((14..22).contains(&y) && (4..9).contains(&x) && x + 8 >= y && x + 5 <= y);
-            let is_outline = if !in_body {
-                let neighbors = [
-                    (x.wrapping_sub(1), y),
-                    (x + 1, y),
-                    (x, y.wrapping_sub(1)),
-                    (x, y + 1),
-                ];
-                neighbors.iter().any(|&(nx, ny)| {
-                    nx < N
-                        && ny < N
-                        && ((ny <= 18 && nx <= ny && (ny < 14 || nx <= (18 - ny) * 2))
-                            || ((14..22).contains(&ny)
-                                && (4..9).contains(&nx)
-                                && nx + 8 >= ny
-                                && nx + 5 <= ny))
-                })
-            } else {
-                false
-            };
-            let idx = (y * N + x) * 4;
-            if in_body {
-                pixels[idx..idx + 4].copy_from_slice(&[255, 255, 255, 255]);
-            } else if is_outline {
-                pixels[idx..idx + 4].copy_from_slice(&[0, 0, 0, 255]);
-            }
-        }
-    }
-    pixels
-}
-
 fn solid_black_layer(width: i32, height: i32) -> RosettaComposeLayer {
+    solid_color_layer((0, 0, width, height), 0, 0, 0, 255)
+}
+
+fn solid_color_layer(
+    dst: (i32, i32, i32, i32),
+    color_r: u8,
+    color_g: u8,
+    color_b: u8,
+    color_a: u8,
+) -> RosettaComposeLayer {
     RosettaComposeLayer {
         cb_handle: 0,
         compose_mode: ROSETTA_COMPOSE_SOLID_COLOR,
-        dst_left: 0,
-        dst_top: 0,
-        dst_right: width,
-        dst_bottom: height,
+        dst_left: dst.0,
+        dst_top: dst.1,
+        dst_right: dst.2,
+        dst_bottom: dst.3,
         src_left: 0.0,
         src_top: 0.0,
         src_right: 0.0,
         src_bottom: 0.0,
-        blend_mode: ROSETTA_BLEND_NONE,
+        blend_mode: if color_a == 255 {
+            ROSETTA_BLEND_NONE
+        } else {
+            ROSETTA_BLEND_PREMULTIPLIED
+        },
         alpha: 1.0,
-        color_r: 0,
-        color_g: 0,
-        color_b: 0,
-        color_a: 255,
+        color_r,
+        color_g,
+        color_b,
+        color_a,
         transform: ROSETTA_TRANSFORM_NONE,
         drm_fourcc: 0,
         dataspace: ADATASPACE_SRGB,
@@ -566,7 +502,6 @@ fn map_transform(transform: Transform, y_invert: bool) -> u32 {
     if !y_invert {
         return base;
     }
-    // Compose vertical flip (bit 1 in HWC2 transform representation for non-rotated cases).
     match base {
         ROSETTA_TRANSFORM_NONE => ROSETTA_TRANSFORM_FLIP_V,
         ROSETTA_TRANSFORM_FLIP_V => ROSETTA_TRANSFORM_NONE,

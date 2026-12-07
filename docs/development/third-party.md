@@ -29,6 +29,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` 的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python Fat APE 底座，经 `remote_deps.file` 固定并由 `//bazel/rules:cosmo_python.bzl` 裁剪重打包 |
 | `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线精确筛选的纯 Python `*-py3-none-any.whl` 依赖：运行时为 `protobuf`（6.33.x）、`grpclib`（含 `h2`/`hpack`/`hyperframe`/`multidict`）、`click`、`prometheus-client`，仅测试期含 `mypy` 与 `types-protobuf` |
 | `@expat` | `2.6.4` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
+| `@libxkbcommon` | `1.13.3` | 宿主 Wayland 键盘映射纯 C 核心库（`bazel/overlays/xkbcommon.BUILD.bazel`，无 `pkgconf`/`meson`、不编译 X11/Wayland CLI，以静态库链接进 macOS ARM64 / Linux x86_64 RBE `host_test` 与 Android ARM64 API 29 `librosetta_display.so`，经内嵌 `keymap_us.xkb` 构造键位图，无需打包 `xkeyboard-config`） |
 | `@wayland` | `1.24.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
 | `@wayland_protocols` | `1.45` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
 | `@mesa` | `6e4a7708` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 固定；搭配 `bazel/overlays/mesa_guest_vulkan.patch` 与 `bazel/overlays/mesa_linux_vulkan.BUILD.frag` 交叉编译 Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）与无 LLVM Mesa Zink 桌面 GL 4.6 后端 |
@@ -39,6 +40,12 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@guest_busybox` / `@mozilla_cacerts` | 见 `MODULE.bazel` | 固定版本的 ARM64 静态 BusyBox（仅测试夹具使用，不进入正式 APK）与内置 Arcane 镜像使用的根证书包 |
 
 Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)。`Cargo.lock` 固定 Rust 包和 `oboe-sys` 的提交，`oboe-sys` 的 gitlink 固定 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。
+
+宿主 Wayland 协议状态机直接引用上游 [Smithay](https://github.com/Smithay/smithay)（固定提交 `1eb03be9`，仅启用 `wayland_frontend`、`default-features = false`，不 fork 至 `3rdparty/`）与 `xkbcommon 0.9`，在 `MODULE.bazel` 中以最小 `crate.annotation(patches = [...])` 挂载三处隔离补丁（待上游合入后移除）：
+
+- `bazel/overlays/smithay_android.patch`（上游 PR 跟进项）：新增 `Seat::add_keyboard_from_string`（免磁盘 `xkeyboard-config`）、Android `<v7` `KeymapFile` `memfd_create` 匿名回退、`TextInputActivation::cursor_rectangle_changed` 与 `compositor_input_method` 绑定期自动 `enter`、`Output::set_physical_size` 实时物理尺寸更新、`SelectionSource::client` 剪贴板属主识别、macOS `security_context` `socket_type` 兼容，以及修复上游 `impl Source for WlDataSource` 缺失的 `accepted -> wl_data_source.target` 转发；
+- `bazel/overlays/xkbcommon_crate.patch`：移除 `src/xkb/ffi.rs` 中硬编码的 `#[link(name = "xkbcommon")]`，由 `MODULE.bazel` 的 `link_deps` 静态链接 Bazel 编译的 `@libxkbcommon`；
+- `bazel/overlays/reis_macos.patch`（上游 PR 跟进项）：在 `target_vendor = "apple"` 上将 `reis/src/util.rs` 中 Linux 专有的 `SendFlags::NOSIGNAL` / `RecvFlags::CMSG_CLOEXEC` 替换为 `empty()` 并在 `recvmsg` 后通过 `fcntl_setfd` 补设 `FD_CLOEXEC`，使其通过 macOS 宿主测试编译。
 
 ## Android 音频发布材料
 

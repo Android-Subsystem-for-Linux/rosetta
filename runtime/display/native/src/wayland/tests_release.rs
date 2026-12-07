@@ -21,7 +21,7 @@ use crate::gpu_registry::GpuRegistry;
 use crate::pixel::{DRM_FORMAT_ABGR8888, DmabufFormatSet};
 use crate::syncobj_registry::SyncobjRegistry;
 
-use super::buffer::create_sealed_memfd;
+use super::shm::create_sealed_memfd;
 use super::tests::{MockBackend, MockEvents, temp_socket_path};
 use super::{DisplayConfig, WaylandEvents, WaylandServer};
 

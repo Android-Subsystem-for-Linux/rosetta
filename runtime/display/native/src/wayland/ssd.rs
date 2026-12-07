@@ -1,16 +1,13 @@
-//! Server-Side Decorations (`zxdg_decoration_manager_v1` 3-state negotiation), per-window
-//! cached `Native2dStore` titlebar AHB management, and mouse/touch titlebar + 8 dp resize-border
-//! interaction.
+//! Server-Side Decorations (`zxdg_decoration_manager_v1` 3-state negotiation via Smithay
+//! `XdgDecorationHandler`), per-window cached `Native2dStore` titlebar AHB management, and
+//! mouse/touch titlebar + 8 dp resize-border interaction.
 
 use std::collections::HashMap;
 
-use wayland_protocols::xdg::decoration::zv1::server::{
-    zxdg_decoration_manager_v1::{self, ZxdgDecorationManagerV1},
-    zxdg_toplevel_decoration_v1::{self, Mode as DecorationMode, ZxdgToplevelDecorationV1},
-};
-use wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
-};
+use smithay::backend::input::TouchSlot;
+use smithay::utils::SERIAL_COUNTER;
+use smithay::wayland::shell::xdg::{ToplevelSurface, decoration::XdgDecorationHandler};
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 
 use crate::bridge::{
     ADATASPACE_SRGB, HdrStaticMetadata, ROSETTA_BLEND_NONE, ROSETTA_BLEND_PREMULTIPLIED,
@@ -18,10 +15,10 @@ use crate::bridge::{
 };
 use crate::pixel::{DRM_FORMAT_ABGR8888, PixelRect};
 
-use super::grab::{self, EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT, EDGE_TOP, GrabSource};
+use super::grab::{self, EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT, EDGE_TOP};
 use super::input_decode::BTN_LEFT;
 use super::layout::toplevel_geometry_rect;
-use super::shell::{self, DecorationId, ToplevelId};
+use super::shell::{self, ShellSurfaceTag, ToplevelId, shell_tag};
 use super::ssd_render::{
     SsdButton, SsdFontBank, TitlebarFontConfig, TitlebarRenderParams, render_titlebar_rgba8,
     titlebar_button_at,
@@ -140,7 +137,6 @@ pub fn hit_test_window_ssd(
     if lx < outer_l || lx >= outer_r || ly < outer_t || ly >= outer_b {
         return None;
     }
-    // Exclude inner client rectangle (already checked, kept for defensive clarity).
     if lx >= f64::from(left)
         && lx < f64::from(right)
         && ly >= f64::from(tb_top)
@@ -198,6 +194,7 @@ pub fn handle_pointer_button(
     }
     shell::focus_toplevel(state, tid);
     let (px, py) = (state.seat.pointer_x, state.seat.pointer_y);
+    let serial = SERIAL_COUNTER.next_serial();
     match part {
         SsdHitPart::Button(btn) => {
             state.ssd.pressed_button = Some((tid, btn));
@@ -213,11 +210,11 @@ pub fn handle_pointer_button(
                 wm::toggle_maximized(state, tid);
             } else {
                 state.ssd.last_titlebar_click = Some((tid, time_ms, px, py));
-                grab::start_move(state, tid, GrabSource::Pointer { button }, px, py);
+                grab::start_pointer_move(state, tid, button, px, py, serial);
             }
         }
         SsdHitPart::ResizeBorder(edges) => {
-            grab::start_resize(state, tid, GrabSource::Pointer { button }, edges, px, py);
+            grab::start_pointer_resize(state, tid, button, edges, px, py, serial);
         }
     }
     true
@@ -227,18 +224,19 @@ pub fn handle_touch_down(
     state: &mut CompositorState,
     tid: ToplevelId,
     part: SsdHitPart,
-    slot: usize,
+    slot: TouchSlot,
     lx: f64,
     ly: f64,
 ) -> bool {
     shell::focus_toplevel(state, tid);
+    let serial = SERIAL_COUNTER.next_serial();
     match part {
         SsdHitPart::Button(btn) => execute_button_action(state, tid, btn),
         SsdHitPart::Titlebar => {
-            grab::start_move(state, tid, GrabSource::Touch { slot }, lx, ly);
+            grab::start_touch_move(state, tid, slot, lx, ly, serial);
         }
         SsdHitPart::ResizeBorder(edges) => {
-            grab::start_resize(state, tid, GrabSource::Touch { slot }, edges, lx, ly);
+            grab::start_touch_resize(state, tid, slot, edges, lx, ly, serial);
         }
     }
     true
@@ -283,97 +281,27 @@ pub fn build_titlebar_layer(
     let dst_bottom = (g.y as f32 * scale).round() as i32;
     let phys_w = (dst_right - dst_left).max(1);
     let phys_h = (dst_bottom - dst_top).max(1);
-
     let hover = state
         .ssd
         .hovered
         .and_then(|(t, b)| (t == tid).then_some(b))
         .unwrap_or(SsdButton::None);
 
-    let needs_redraw = state.ssd.caches.get(&tid).is_none_or(|c| {
-        c.phys_w != phys_w
-            || c.phys_h != phys_h
-            || c.title != title
-            || c.active != active
-            || c.maximized != maximized
-            || c.floating != floating
-            || c.hover != hover
-    });
+    let cb_handle = ensure_titlebar_cb(
+        state,
+        tid,
+        TitlebarSpec {
+            phys_w,
+            phys_h,
+            scale,
+            title,
+            active,
+            maximized,
+            floating,
+            hover,
+        },
+    )?;
 
-    if needs_redraw {
-        let pixels = render_titlebar_rgba8(
-            &mut state.ssd.fonts,
-            &TitlebarRenderParams {
-                phys_w: phys_w as u32,
-                phys_h: phys_h as u32,
-                scale,
-                title: &title,
-                active,
-                maximized,
-                floating,
-                hover,
-            },
-        )?;
-        let reuse_cb = state
-            .ssd
-            .caches
-            .get(&tid)
-            .filter(|c| {
-                c.phys_w == phys_w
-                    && c.phys_h == phys_h
-                    && !state.is_cb_busy_on_display(c.cb_handle)
-            })
-            .map(|c| c.cb_handle);
-        let cb_handle = match reuse_cb {
-            Some(cb) => cb,
-            None => {
-                if let Some(old) = state.ssd.caches.remove(&tid) {
-                    state.defer_close_cb(old.cb_handle);
-                }
-                state
-                    .backend
-                    .create_2d_buffer(phys_w, phys_h, DRM_FORMAT_ABGR8888)?
-            }
-        };
-        let rect = PixelRect {
-            x: 0,
-            y: 0,
-            width: phys_w as usize,
-            height: phys_h as usize,
-        };
-        if state
-            .backend
-            .upload_2d_buffer(
-                cb_handle,
-                rect,
-                ShmSource::Slice {
-                    data: &pixels,
-                    src_stride: (phys_w as usize) * 4,
-                },
-            )
-            .is_err()
-        {
-            if reuse_cb.is_none() {
-                state.defer_close_cb(cb_handle);
-            }
-            return None;
-        }
-        state.ssd.caches.insert(
-            tid,
-            SsdTitlebarCache {
-                cb_handle,
-                phys_w,
-                phys_h,
-                title,
-                active,
-                maximized,
-                floating,
-                hover,
-            },
-        );
-    }
-
-    let cb_handle = state.ssd.caches.get(&tid)?.cb_handle;
     Some(RosettaComposeLayer {
         cb_handle,
         compose_mode: ROSETTA_COMPOSE_DEVICE,
@@ -405,132 +333,167 @@ pub fn build_titlebar_layer(
     })
 }
 
+struct TitlebarSpec {
+    phys_w: i32,
+    phys_h: i32,
+    scale: f32,
+    title: String,
+    active: bool,
+    maximized: bool,
+    floating: bool,
+    hover: SsdButton,
+}
+
+fn titlebar_matches(c: &SsdTitlebarCache, spec: &TitlebarSpec) -> bool {
+    c.phys_w == spec.phys_w
+        && c.phys_h == spec.phys_h
+        && c.title == spec.title
+        && c.active == spec.active
+        && c.maximized == spec.maximized
+        && c.floating == spec.floating
+        && c.hover == spec.hover
+}
+
+fn acquire_titlebar_cb(
+    state: &mut CompositorState,
+    tid: ToplevelId,
+    w: i32,
+    h: i32,
+) -> Option<(u32, bool)> {
+    let reuse = state
+        .ssd
+        .caches
+        .get(&tid)
+        .filter(|c| c.phys_w == w && c.phys_h == h && !state.is_cb_busy_on_display(c.cb_handle))
+        .map(|c| c.cb_handle);
+    if let Some(cb) = reuse {
+        return Some((cb, true));
+    }
+    if let Some(old) = state.ssd.caches.remove(&tid) {
+        state.defer_close_cb(old.cb_handle);
+    }
+    let cb = state.backend.create_2d_buffer(w, h, DRM_FORMAT_ABGR8888)?;
+    Some((cb, false))
+}
+
+fn ensure_titlebar_cb(
+    state: &mut CompositorState,
+    tid: ToplevelId,
+    spec: TitlebarSpec,
+) -> Option<u32> {
+    if let Some(c) = state.ssd.caches.get(&tid)
+        && titlebar_matches(c, &spec)
+    {
+        return Some(c.cb_handle);
+    }
+    let pixels = render_titlebar_rgba8(
+        &mut state.ssd.fonts,
+        &TitlebarRenderParams {
+            phys_w: spec.phys_w as u32,
+            phys_h: spec.phys_h as u32,
+            scale: spec.scale,
+            title: &spec.title,
+            active: spec.active,
+            maximized: spec.maximized,
+            floating: spec.floating,
+            hover: spec.hover,
+        },
+    )?;
+    let (cb_handle, reused) = acquire_titlebar_cb(state, tid, spec.phys_w, spec.phys_h)?;
+    let rect = PixelRect {
+        x: 0,
+        y: 0,
+        width: spec.phys_w as usize,
+        height: spec.phys_h as usize,
+    };
+    if state
+        .backend
+        .upload_2d_buffer(
+            cb_handle,
+            rect,
+            ShmSource::Slice {
+                data: &pixels,
+                src_stride: (spec.phys_w as usize) * 4,
+            },
+        )
+        .is_err()
+    {
+        if !reused {
+            state.defer_close_cb(cb_handle);
+        }
+        return None;
+    }
+    state.ssd.caches.insert(
+        tid,
+        SsdTitlebarCache {
+            cb_handle,
+            phys_w: spec.phys_w,
+            phys_h: spec.phys_h,
+            title: spec.title,
+            active: spec.active,
+            maximized: spec.maximized,
+            floating: spec.floating,
+            hover: spec.hover,
+        },
+    );
+    Some(cb_handle)
+}
+
 // ---------------------------------------------------------------------------
-// `zxdg_decoration_manager_v1` 3-state negotiation
+// Smithay `XdgDecorationHandler` 3-state negotiation
 // ---------------------------------------------------------------------------
 
 fn apply_decoration_state(
     state: &mut CompositorState,
-    tid: ToplevelId,
+    toplevel: &ToplevelSurface,
     next: DecorationState,
-    res: Option<&ZxdgToplevelDecorationV1>,
 ) {
+    let Some(ShellSurfaceTag::Toplevel(tid)) = shell_tag(toplevel.wl_surface()) else {
+        return;
+    };
     let changed = state.shell.toplevels.get_mut(&tid).is_some_and(|tl| {
         let diff = tl.decoration != next;
         tl.decoration = next;
         diff
     });
-    if let Some(r) = res
-        && r.is_alive()
-    {
-        let wire = match next {
-            DecorationState::ClientSide => DecorationMode::ClientSide,
-            DecorationState::ServerSide | DecorationState::Unbound => DecorationMode::ServerSide,
-        };
-        r.configure(wire);
+    if next != DecorationState::ServerSide {
+        cleanup_toplevel(state, tid);
+    }
+    let wire_mode = match next {
+        DecorationState::ServerSide => Some(DecorationMode::ServerSide),
+        DecorationState::ClientSide => Some(DecorationMode::ClientSide),
+        DecorationState::Unbound => None,
+    };
+    toplevel.with_pending_state(|s| {
+        s.decoration_mode = wire_mode;
+    });
+    if toplevel.is_initial_configure_sent() {
+        let activated = state.shell.toplevels.get(&tid).is_some_and(|t| t.activated);
+        wm::send_toplevel_configure(state, tid, activated, None, false, None);
     }
     if changed {
-        if next != DecorationState::ServerSide {
-            cleanup_toplevel(state, tid);
-        }
-        let initial_sent = state
-            .shell
-            .toplevels
-            .get(&tid)
-            .and_then(|t| state.shell.xdg_surfaces.get(&t.xdg_surface_id))
-            .is_some_and(|x| x.initial_configure_sent);
-        if initial_sent {
-            let activated = state.shell.toplevels.get(&tid).is_some_and(|t| t.activated);
-            wm::send_toplevel_configure(state, tid, activated, None, false, None);
-        }
         state.mark_scene_dirty();
     }
 }
 
-impl GlobalDispatch<ZxdgDecorationManagerV1, ()> for CompositorState {
-    fn bind(
-        _state: &mut Self,
-        _dh: &DisplayHandle,
-        _client: &Client,
-        resource: New<ZxdgDecorationManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
-
-impl Dispatch<ZxdgDecorationManagerV1, ()> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        _resource: &ZxdgDecorationManagerV1,
-        request: zxdg_decoration_manager_v1::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let zxdg_decoration_manager_v1::Request::GetToplevelDecoration { id, toplevel } = request
-        {
-            let did = DecorationId(state.alloc_id());
-            let res = data_init.init(id, did);
-            if let Some(tid) = toplevel.data::<ToplevelId>().copied() {
-                state.shell.decorations.insert(did, (res.clone(), tid));
-                apply_decoration_state(state, tid, DecorationState::ServerSide, Some(&res));
-            } else {
-                res.configure(DecorationMode::ServerSide);
-            }
-        }
-    }
-}
-
-impl Dispatch<ZxdgToplevelDecorationV1, DecorationId> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        resource: &ZxdgToplevelDecorationV1,
-        request: zxdg_toplevel_decoration_v1::Request,
-        did: &DecorationId,
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-        let tid = state.shell.decorations.get(did).map(|(_, t)| *t);
-        match request {
-            zxdg_toplevel_decoration_v1::Request::SetMode { mode } => {
-                let next = match mode.into_result() {
-                    Ok(DecorationMode::ClientSide) => DecorationState::ClientSide,
-                    _ => DecorationState::ServerSide,
-                };
-                if let Some(tid) = tid {
-                    apply_decoration_state(state, tid, next, Some(resource));
-                } else {
-                    resource.configure(if next == DecorationState::ClientSide {
-                        DecorationMode::ClientSide
-                    } else {
-                        DecorationMode::ServerSide
-                    });
-                }
-            }
-            zxdg_toplevel_decoration_v1::Request::UnsetMode => {
-                if let Some(tid) = tid {
-                    apply_decoration_state(state, tid, DecorationState::ServerSide, Some(resource));
-                } else {
-                    resource.configure(DecorationMode::ServerSide);
-                }
-            }
-            zxdg_toplevel_decoration_v1::Request::Destroy => {}
-            _ => {}
-        }
+impl XdgDecorationHandler for CompositorState {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        apply_decoration_state(self, &toplevel, DecorationState::ServerSide);
     }
 
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &ZxdgToplevelDecorationV1,
-        did: &DecorationId,
-    ) {
-        if let Some((_, tid)) = state.shell.decorations.remove(did) {
-            apply_decoration_state(state, tid, DecorationState::Unbound, None);
-        }
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        let next = match mode {
+            DecorationMode::ClientSide => DecorationState::ClientSide,
+            _ => DecorationState::ServerSide,
+        };
+        apply_decoration_state(self, &toplevel, next);
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        apply_decoration_state(self, &toplevel, DecorationState::ServerSide);
+    }
+
+    fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
+        apply_decoration_state(self, &toplevel, DecorationState::Unbound);
     }
 }

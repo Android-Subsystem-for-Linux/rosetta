@@ -14,8 +14,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use crate::bridge::{ROSETTA_BLEND_NONE, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT};
 use crate::pixel::DRM_FORMAT_XBGR8888;
 
-use super::buffer::create_sealed_memfd;
 use super::input_decode::{BTN_LEFT, KEY_DOWN, KEY_F11, KEY_LEFT, KEY_RIGHT, KEY_TAB, KEY_UP};
+use super::shm::create_sealed_memfd;
 use super::ssd_render::BUTTON_WIDTH_DP;
 use super::tests::wait_until;
 use super::tests_wm::{
@@ -195,13 +195,19 @@ fn fullscreen_z_order_and_direct_scanout_occlusion_culling() {
 
     // Layer::Background (swaybg) + Layer::Top (waybar 32dp) + Floating window A.
     let bg_s = comp.create_surface(&qh, ());
-    let _bg = ls.get_layer_surface(
+    let bg = ls.get_layer_surface(
         &bg_s,
         None,
         zwlr_layer_shell_v1::Layer::Background,
         "bg".into(),
         &qh,
         (),
+    );
+    bg.set_anchor(
+        zwlr_layer_surface_v1::Anchor::Top
+            | zwlr_layer_surface_v1::Anchor::Bottom
+            | zwlr_layer_surface_v1::Anchor::Left
+            | zwlr_layer_surface_v1::Anchor::Right,
     );
     bg_s.commit();
     let bar_s = comp.create_surface(&qh, ());
@@ -405,6 +411,146 @@ fn wm_hotkeys_tiling_maximize_minimize_and_alt_tab() {
     send_key_chord(&server, Some(KEY_LEFTALT), KEY_TAB as u16);
     assert!(wait_until(Duration::from_secs(2), || {
         latest_scene(&backend).iter().any(|l| layer_w(l) == 400)
+    }));
+
+    server.stop();
+}
+
+#[test]
+fn ssd_decoration_destroy_reverts_to_csd() {
+    let (mut server, backend, _gpu, sock) = start_wm_server("wm_ssd_destroy", 1000, 800);
+    let conn = Connection::from_socket(UnixStream::connect(&sock).unwrap()).unwrap();
+    let mut eq = conn.new_event_queue::<WmClient>();
+    let qh = eq.handle();
+    let mut st = WmClient::default();
+    let _reg = conn.display().get_registry(&qh, ());
+    eq.roundtrip(&mut st).unwrap();
+
+    let comp = st.compositor.clone().unwrap();
+    let shm = st.shm.clone().unwrap();
+    let wm = st.wm_base.clone().unwrap();
+    let deco_mgr = st.deco_mgr.clone().unwrap();
+
+    let surf = comp.create_surface(&qh, ());
+    let xdg = wm.get_xdg_surface(&surf, &qh, ());
+    let tl = xdg.get_toplevel(&qh, ());
+    let deco = deco_mgr.get_toplevel_decoration(&tl, &qh, ());
+    deco.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
+    surf.commit();
+    eq.roundtrip(&mut st).unwrap();
+
+    let buf = make_shm_buf(&shm, &qh, 400, 300, true);
+    surf.attach(Some(&buf), 0, 0);
+    surf.commit();
+    eq.roundtrip(&mut st).unwrap();
+    assert!(wait_until(Duration::from_secs(2), || {
+        latest_scene(&backend)
+            .iter()
+            .any(|l| layer_h(l) == SSD_TITLEBAR_HEIGHT)
+    }));
+
+    // Destroying the decoration object triggers XdgDecorationHandler::decoration_destroyed and
+    // drops the SSD titlebar cleanly back to CSD.
+    deco.destroy();
+    surf.commit();
+    eq.roundtrip(&mut st).unwrap();
+    assert!(wait_until(Duration::from_secs(2), || {
+        let layers = latest_scene(&backend);
+        layers.iter().any(|l| layer_w(l) == 400)
+            && !layers.iter().any(|l| layer_h(l) == SSD_TITLEBAR_HEIGHT)
+    }));
+
+    server.stop();
+}
+
+#[test]
+fn fullscreen_backdrop_blocks_clicks_to_hidden_windows() {
+    use wayland_client::Proxy;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1, zwlr_layer_surface_v1,
+    };
+
+    let (mut server, backend, _gpu, sock) = start_wm_server("wm_fs_backdrop", 1000, 800);
+    let conn = Connection::from_socket(UnixStream::connect(&sock).unwrap()).unwrap();
+    let mut eq = conn.new_event_queue::<WmClient>();
+    let qh = eq.handle();
+    let mut st = WmClient::default();
+    let _reg = conn.display().get_registry(&qh, ());
+    eq.roundtrip(&mut st).unwrap();
+
+    let comp = st.compositor.clone().unwrap();
+    let shm = st.shm.clone().unwrap();
+    let wm = st.wm_base.clone().unwrap();
+    let ls_mgr = st.layer_shell.clone().unwrap();
+    let _ptr = st.seat.as_ref().unwrap().get_pointer(&qh, ());
+
+    // Map a Layer::Top panel at the top edge (1000x40) and a background floating toplevel.
+    let bar_surf = comp.create_surface(&qh, ());
+    let bar = ls_mgr.get_layer_surface(
+        &bar_surf,
+        None,
+        zwlr_layer_shell_v1::Layer::Top,
+        "bar".into(),
+        &qh,
+        (),
+    );
+    bar.set_anchor(
+        zwlr_layer_surface_v1::Anchor::Top
+            | zwlr_layer_surface_v1::Anchor::Left
+            | zwlr_layer_surface_v1::Anchor::Right,
+    );
+    bar.set_size(0, 40);
+    bar_surf.commit();
+    eq.roundtrip(&mut st).unwrap();
+    let bar_buf = make_shm_buf(&shm, &qh, 1000, 40, true);
+    bar_surf.attach(Some(&bar_buf), 0, 0);
+    bar_surf.commit();
+
+    let bg_surf = comp.create_surface(&qh, ());
+    let bg_xdg = wm.get_xdg_surface(&bg_surf, &qh, ());
+    let _bg_tl = bg_xdg.get_toplevel(&qh, ());
+    bg_surf.commit();
+    eq.roundtrip(&mut st).unwrap();
+    let bg_buf = make_shm_buf(&shm, &qh, 600, 500, true);
+    bg_surf.attach(Some(&bg_buf), 0, 0);
+    bg_surf.commit();
+
+    // Map a smaller 200x200 fullscreen toplevel leaving black bars over the hidden bar & bg window.
+    let fs_surf = comp.create_surface(&qh, ());
+    let fs_xdg = wm.get_xdg_surface(&fs_surf, &qh, ());
+    let fs_tl = fs_xdg.get_toplevel(&qh, ());
+    fs_tl.set_fullscreen(None);
+    fs_surf.commit();
+    eq.roundtrip(&mut st).unwrap();
+    let fs_buf = make_shm_buf(&shm, &qh, 200, 200, true);
+    fs_surf.attach(Some(&fs_buf), 0, 0);
+    fs_surf.commit();
+    eq.roundtrip(&mut st).unwrap();
+    assert!(wait_until(Duration::from_secs(2), || {
+        latest_scene(&backend).iter().any(|l| layer_w(l) == 200)
+    }));
+
+    st.entered_surfaces.clear();
+    // Click over hidden Layer::Top bar (900, 20) and hidden background window (500, 400).
+    send_abs_pointer(&server, 1000.0, 800.0, 900.0, 20.0);
+    send_mouse_btn(&server, BTN_LEFT as u16, true);
+    send_mouse_btn(&server, BTN_LEFT as u16, false);
+    send_abs_pointer(&server, 1000.0, 800.0, 500.0, 400.0);
+    send_mouse_btn(&server, BTN_LEFT as u16, true);
+    send_mouse_btn(&server, BTN_LEFT as u16, false);
+    eq.roundtrip(&mut st).unwrap();
+
+    assert!(
+        !st.entered_surfaces.contains(&bar_surf.id())
+            && !st.entered_surfaces.contains(&bg_surf.id()),
+        "fullscreen black backdrop must not pass clicks through to hidden Layer::Top or windows, got {:?}",
+        st.entered_surfaces
+    );
+    // Moving onto the fullscreen surface itself (100, 100) still hits it normally.
+    send_abs_pointer(&server, 1000.0, 800.0, 100.0, 100.0);
+    assert!(wait_until(Duration::from_secs(2), || {
+        let _ = eq.roundtrip(&mut st);
+        st.entered_surfaces.contains(&fs_surf.id())
     }));
 
     server.stop();

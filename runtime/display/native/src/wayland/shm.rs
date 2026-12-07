@@ -1,15 +1,17 @@
-//! SIGBUS-safe `wl_shm` pools, `zwp_linux_dmabuf_v1` v4 (with `GpuRegistry` lookup and
-//! `ColorBuffer` refcounting), and `wp_single_pixel_buffer_manager_v1`.
+//! SIGBUS-safe Android `wl_shm` implementation (deliberately NOT using Smithay's `ShmState`
+//! whose process-global `SIGBUS` handler conflicts with Android ART `libsigchain`):
+//! `F_SEAL_SHRINK`-verified zero-copy read-only `mmap` with safe `pread` fallback for unsealed
+//! client pools, plus `create_sealed_memfd` for read-only protocol tables.
 
-use std::collections::HashMap;
 use std::os::fd::AsFd;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
+use std::sync::{Arc, Mutex};
 
+use smithay::wayland::{Dispatch2, GlobalDispatch2};
 use wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-    backend::ClientId,
+    Client, DataInit, DisplayHandle, New, Resource,
     protocol::{
         wl_buffer::{self, WlBuffer},
         wl_shm::{self, Format as WlShmFormat, WlShm},
@@ -22,22 +24,13 @@ use crate::pixel::{PixelRect, wl_shm_format_to_drm};
 
 use super::state::CompositorState;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PoolId(pub u64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BufferId(pub u64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct DmabufParamsId(pub u64);
-
 /// Read-only `MAP_SHARED` mapping created ONLY for `F_SEAL_SHRINK`-sealed `wl_shm` pools.
 struct ShmMapping {
     ptr: *mut libc::c_void,
     len: usize,
 }
 
-// SAFETY: Mapping is read-only and owned exclusively on the single `calloop` Wayland thread.
+// SAFETY: Mapping is read-only and backed by an owned fd verified with `F_SEAL_SHRINK`.
 unsafe impl Send for ShmMapping {}
 
 impl ShmMapping {
@@ -80,13 +73,13 @@ impl Drop for ShmMapping {
     }
 }
 
-pub struct ShmPoolData {
+pub struct ShmPoolInner {
     fd: OwnedFd,
-    pub size: usize,
+    size: usize,
     mapping: Option<ShmMapping>,
 }
 
-impl ShmPoolData {
+impl ShmPoolInner {
     fn new(fd: OwnedFd, size: usize) -> Self {
         let mapping = try_sealed_mmap(&fd, size);
         Self { fd, size, mapping }
@@ -139,77 +132,34 @@ impl ShmPoolData {
     }
 }
 
-#[derive(Clone, Debug)]
-pub enum BufferKind {
-    Shm {
-        pool_id: PoolId,
-        offset: usize,
-        width: i32,
-        height: i32,
-        stride: usize,
-        drm_fourcc: u32,
-    },
-    Dmabuf {
-        cb_handle: u32,
-        width: i32,
-        height: i32,
-        drm_fourcc: u32,
-        y_invert: bool,
-    },
-    SinglePixel {
-        r: u8,
-        g: u8,
-        b: u8,
-        a: u8,
-    },
+pub struct ShmGlobalData;
+
+pub struct ShmPoolUserData(Arc<Mutex<Option<ShmPoolInner>>>);
+
+pub struct ShmBufferData {
+    pub pool: Option<Arc<Mutex<Option<ShmPoolInner>>>>,
+    pub offset: usize,
+    pub width: i32,
+    pub height: i32,
+    pub stride: usize,
+    pub drm_fourcc: u32,
 }
 
-pub struct BufferData {
-    pub resource: WlBuffer,
-    pub kind: BufferKind,
-}
-
-#[derive(Default)]
-pub struct DmabufPlane {
-    pub fd: Option<OwnedFd>,
-    pub offset: u32,
-    pub stride: u32,
-    pub modifier: u64,
-}
-
-#[derive(Default)]
-pub struct DmabufParamsData {
-    pub planes: [Option<DmabufPlane>; 4],
-    pub used: bool,
-}
-
-#[derive(Default)]
-pub struct BufferStore {
-    pub pools: HashMap<PoolId, ShmPoolData>,
-    pub buffers: HashMap<BufferId, BufferData>,
-    pub dmabuf_params: HashMap<DmabufParamsId, DmabufParamsData>,
-}
-
-impl BufferStore {
-    pub fn has_buffer_referencing_cb(&self, cb_handle: u32) -> bool {
-        self.buffers.values().any(|b| {
-            matches!(
-                b.kind,
-                BufferKind::Dmabuf {
-                    cb_handle: h,
-                    ..
-                } if h == cb_handle
-            )
-        })
+impl ShmBufferData {
+    fn invalid() -> Self {
+        Self {
+            pool: None,
+            offset: 0,
+            width: 0,
+            height: 0,
+            stride: 0,
+            drm_fourcc: 0,
+        }
     }
 }
 
-pub fn buffer_id(resource: &WlBuffer) -> Option<BufferId> {
-    resource.data::<BufferId>().copied()
-}
-
 /// Creates a read-only sealed memfd (Linux/Android) or unlinked temp file (macOS host tests)
-/// initialized with `data`, suitable for Wayland `keymap` and `dmabuf_feedback.format_table`.
+/// initialized with `data`, suitable for Wayland `dmabuf_feedback.format_table`.
 pub fn create_sealed_memfd(name: &str, data: &[u8]) -> Result<OwnedFd, String> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -280,19 +230,19 @@ fn try_sealed_mmap(fd: &OwnedFd, size: usize) -> Option<ShmMapping> {
 }
 
 // ---------------------------------------------------------------------------
-// wl_shm / wl_shm_pool / wl_buffer
+// Dispatch2: wl_shm / wl_shm_pool / wl_buffer (ShmBufferData)
 // ---------------------------------------------------------------------------
 
-impl GlobalDispatch<WlShm, ()> for CompositorState {
+impl GlobalDispatch2<WlShm, CompositorState> for ShmGlobalData {
     fn bind(
-        _state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _dh: &DisplayHandle,
         _client: &Client,
         resource: New<WlShm>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
-        let shm = data_init.init(resource, ());
+        let shm = data_init.init(resource, ShmGlobalData);
         shm.format(WlShmFormat::Argb8888);
         shm.format(WlShmFormat::Xrgb8888);
         shm.format(WlShmFormat::Abgr8888);
@@ -300,41 +250,42 @@ impl GlobalDispatch<WlShm, ()> for CompositorState {
     }
 }
 
-impl Dispatch<WlShm, ()> for CompositorState {
+impl Dispatch2<WlShm, CompositorState> for ShmGlobalData {
     fn request(
-        state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _client: &Client,
         resource: &WlShm,
         request: wl_shm::Request,
-        _data: &(),
         _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         if let wl_shm::Request::CreatePool { id, fd, size } = request {
             if size <= 0 {
                 resource.post_error(wl_shm::Error::InvalidStride, "pool size must be positive");
-                data_init.init(id, PoolId(0));
+                data_init.init(id, ShmPoolUserData(Arc::new(Mutex::new(None))));
                 return;
             }
-            let pid = PoolId(state.alloc_id());
-            data_init.init(id, pid);
-            state
-                .buffers
-                .pools
-                .insert(pid, ShmPoolData::new(fd, size as usize));
+            data_init.init(
+                id,
+                ShmPoolUserData(Arc::new(Mutex::new(Some(ShmPoolInner::new(
+                    fd,
+                    size as usize,
+                ))))),
+            );
         }
     }
 }
 
-impl Dispatch<WlShmPool, PoolId> for CompositorState {
+impl Dispatch2<WlShmPool, CompositorState> for ShmPoolUserData {
     fn request(
-        state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _client: &Client,
         resource: &WlShmPool,
         request: wl_shm_pool::Request,
-        pool_id: &PoolId,
         _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         match request {
             wl_shm_pool::Request::CreateBuffer {
@@ -351,49 +302,42 @@ impl Dispatch<WlShmPool, PoolId> for CompositorState {
                         wl_shm::Error::InvalidFormat,
                         format!("unsupported wl_shm format 0x{raw_fmt:08x}"),
                     );
-                    data_init.init(id, BufferId(0));
+                    data_init.init(id, ShmBufferData::invalid());
                     return;
                 };
                 if width <= 0 || height <= 0 || offset < 0 || stride < width.saturating_mul(4) {
                     resource.post_error(
                         wl_shm::Error::InvalidStride,
-                        format!("invalid shm buffer geometry {width}x{height} stride={stride} off={offset}"),
+                        format!(
+                            "invalid shm buffer geometry {width}x{height} stride={stride} off={offset}"
+                        ),
                     );
-                    data_init.init(id, BufferId(0));
+                    data_init.init(id, ShmBufferData::invalid());
                     return;
                 }
                 let needed = (offset as usize)
                     .checked_add((stride as usize).saturating_mul(height as usize));
-                let pool_size = state
-                    .buffers
-                    .pools
-                    .get(pool_id)
-                    .map(|p| p.size)
-                    .unwrap_or(0);
+                let pool_size = self.0.lock().unwrap().as_ref().map_or(0, |p| p.size);
                 if needed.is_none_or(|end| end > pool_size) {
                     resource.post_error(wl_shm::Error::InvalidFd, "shm buffer exceeds pool size");
-                    data_init.init(id, BufferId(0));
+                    data_init.init(id, ShmBufferData::invalid());
                     return;
                 }
-                let bid = BufferId(state.alloc_id());
-                let buf = data_init.init(id, bid);
-                state.buffers.buffers.insert(
-                    bid,
-                    BufferData {
-                        resource: buf,
-                        kind: BufferKind::Shm {
-                            pool_id: *pool_id,
-                            offset: offset as usize,
-                            width,
-                            height,
-                            stride: stride as usize,
-                            drm_fourcc,
-                        },
+                data_init.init(
+                    id,
+                    ShmBufferData {
+                        pool: Some(Arc::clone(&self.0)),
+                        offset: offset as usize,
+                        width,
+                        height,
+                        stride: stride as usize,
+                        drm_fourcc,
                     },
                 );
             }
             wl_shm_pool::Request::Resize { size } => {
-                let Some(pool) = state.buffers.pools.get_mut(pool_id) else {
+                let mut guard = self.0.lock().unwrap();
+                let Some(pool) = guard.as_mut() else {
                     return;
                 };
                 if size < 0 || (size as usize) < pool.size {
@@ -409,29 +353,17 @@ impl Dispatch<WlShmPool, PoolId> for CompositorState {
             _ => {}
         }
     }
-
-    fn destroyed(state: &mut Self, _client: ClientId, _resource: &WlShmPool, pool_id: &PoolId) {
-        state.buffers.pools.remove(pool_id);
-    }
 }
 
-impl Dispatch<WlBuffer, BufferId> for CompositorState {
+impl Dispatch2<WlBuffer, CompositorState> for ShmBufferData {
     fn request(
-        _state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _client: &Client,
         _resource: &WlBuffer,
         _request: wl_buffer::Request,
-        _data: &BufferId,
         _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
+        _data_init: &mut DataInit<'_, CompositorState>,
     ) {
-    }
-
-    fn destroyed(state: &mut Self, _client: ClientId, _resource: &WlBuffer, bid: &BufferId) {
-        if let Some(buf) = state.buffers.buffers.remove(bid)
-            && let BufferKind::Dmabuf { cb_handle, .. } = buf.kind
-        {
-            state.defer_close_cb(cb_handle);
-        }
     }
 }

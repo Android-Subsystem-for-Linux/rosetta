@@ -1,20 +1,17 @@
-//! `zwlr_foreign_toplevel_manager_v1` v3 (for `waybar`/`sfwbar`/`yambar` taskbars) and
-//! `ext_foreign_toplevel_list_v1` v1 (for `xwayland-satellite` and modern Wayland panels).
+//! `zwlr_foreign_toplevel_manager_v1` v3 (for `waybar`/`sfwbar`/`yambar` taskbars).
+//!
+//! `ext_foreign_toplevel_list_v1` is handled directly by Smithay's `ForeignToplevelListState`
+//! inside `shell.rs`.
 
 use std::collections::HashMap;
 
-use wayland_protocols::ext::foreign_toplevel_list::v1::server::{
-    ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
-    ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
-};
+use smithay::wayland::{Dispatch2, GlobalDispatch2};
 use wayland_protocols_wlr::foreign_toplevel::v1::server::{
     zwlr_foreign_toplevel_handle_v1::{self, State as WlrState, ZwlrForeignToplevelHandleV1},
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 use wayland_server::protocol::wl_output::WlOutput;
-use wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
-};
+use wayland_server::{Client, DataInit, DisplayHandle, New, Resource, backend::ClientId};
 
 use super::shell::{self, ToplevelId};
 use super::state::CompositorState;
@@ -26,11 +23,13 @@ pub struct WlrManagerId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WlrHandleId(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ExtListId(pub u64);
+pub struct WlrForeignToplevelGlobalData;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ExtHandleId(pub u64);
+#[derive(Clone, Copy, Debug)]
+pub struct WlrManagerUserData(pub WlrManagerId);
+
+#[derive(Clone, Copy, Debug)]
+pub struct WlrHandleUserData(pub WlrHandleId);
 
 struct WlrHandleEntry {
     manager_id: WlrManagerId,
@@ -39,19 +38,10 @@ struct WlrHandleEntry {
     resource: ZwlrForeignToplevelHandleV1,
 }
 
-struct ExtHandleEntry {
-    list_id: ExtListId,
-    client_id: ClientId,
-    toplevel_id: ToplevelId,
-    resource: ExtForeignToplevelHandleV1,
-}
-
 #[derive(Default)]
 pub struct ForeignToplevelState {
     wlr_managers: HashMap<WlrManagerId, (ClientId, ZwlrForeignToplevelManagerV1)>,
     wlr_handles: HashMap<WlrHandleId, WlrHandleEntry>,
-    ext_lists: HashMap<ExtListId, (ClientId, ExtForeignToplevelListV1)>,
-    ext_handles: HashMap<ExtHandleId, ExtHandleEntry>,
 }
 
 fn encode_wlr_state(state: &CompositorState, tid: ToplevelId) -> Vec<u8> {
@@ -90,10 +80,10 @@ fn create_wlr_handle_for_manager(
     };
     let hid = WlrHandleId(state.alloc_id());
     let Ok(handle) = client
-        .create_resource::<ZwlrForeignToplevelHandleV1, WlrHandleId, CompositorState>(
+        .create_resource::<ZwlrForeignToplevelHandleV1, WlrHandleUserData, CompositorState>(
             &state.dh,
             mgr.version(),
-            hid,
+            WlrHandleUserData(hid),
         )
     else {
         return;
@@ -106,10 +96,8 @@ fn create_wlr_handle_for_manager(
     };
     handle.title(title);
     handle.app_id(app_id);
-    for out in &state.output.outputs {
-        if out.is_alive() && out.client().is_some_and(|c| c.id() == cid) {
-            handle.output_enter(out);
-        }
+    for out in state.output.output.client_outputs(&client) {
+        handle.output_enter(&out);
     }
     handle.state(encode_wlr_state(state, tid));
     if handle.version() >= 3
@@ -138,47 +126,6 @@ fn create_wlr_handle_for_manager(
     );
 }
 
-fn create_ext_handle_for_list(state: &mut CompositorState, list_id: ExtListId, tid: ToplevelId) {
-    let Some((cid, list)) = state.foreign_toplevel.ext_lists.get(&list_id).cloned() else {
-        return;
-    };
-    if !list.is_alive() {
-        return;
-    }
-    let Some(client) = list.client() else {
-        return;
-    };
-    let hid = ExtHandleId(state.alloc_id());
-    let Ok(handle) = client
-        .create_resource::<ExtForeignToplevelHandleV1, ExtHandleId, CompositorState>(
-            &state.dh,
-            list.version(),
-            hid,
-        )
-    else {
-        return;
-    };
-    list.toplevel(&handle);
-    let (title, app_id) = match state.shell.toplevels.get(&tid) {
-        Some(tl) => (tl.title.clone(), tl.app_id.clone()),
-        None => return,
-    };
-    handle.identifier(format!("asl-tl-{}", tid.0));
-    handle.title(title);
-    handle.app_id(app_id);
-    handle.done();
-
-    state.foreign_toplevel.ext_handles.insert(
-        hid,
-        ExtHandleEntry {
-            list_id,
-            client_id: cid,
-            toplevel_id: tid,
-            resource: handle,
-        },
-    );
-}
-
 pub fn on_toplevel_mapped(state: &mut CompositorState, tid: ToplevelId) {
     let mgr_ids: Vec<WlrManagerId> = state
         .foreign_toplevel
@@ -194,17 +141,6 @@ pub fn on_toplevel_mapped(state: &mut CompositorState, tid: ToplevelId) {
             .any(|h| h.manager_id == mgr_id && h.toplevel_id == tid);
         if !exists {
             create_wlr_handle_for_manager(state, mgr_id, tid);
-        }
-    }
-    let list_ids: Vec<ExtListId> = state.foreign_toplevel.ext_lists.keys().copied().collect();
-    for list_id in list_ids {
-        let exists = state
-            .foreign_toplevel
-            .ext_handles
-            .values()
-            .any(|h| h.list_id == list_id && h.toplevel_id == tid);
-        if !exists {
-            create_ext_handle_for_list(state, list_id, tid);
         }
     }
 }
@@ -225,12 +161,6 @@ pub fn on_toplevel_title_changed(state: &CompositorState, tid: ToplevelId) {
             h.resource.done();
         }
     }
-    for h in state.foreign_toplevel.ext_handles.values() {
-        if h.toplevel_id == tid && h.resource.is_alive() {
-            h.resource.title(title.clone());
-            h.resource.done();
-        }
-    }
 }
 
 pub fn on_toplevel_app_id_changed(state: &CompositorState, tid: ToplevelId) {
@@ -244,12 +174,6 @@ pub fn on_toplevel_app_id_changed(state: &CompositorState, tid: ToplevelId) {
         return;
     };
     for h in state.foreign_toplevel.wlr_handles.values() {
-        if h.toplevel_id == tid && h.resource.is_alive() {
-            h.resource.app_id(app_id.clone());
-            h.resource.done();
-        }
-    }
-    for h in state.foreign_toplevel.ext_handles.values() {
         if h.toplevel_id == tid && h.resource.is_alive() {
             h.resource.app_id(app_id.clone());
             h.resource.done();
@@ -311,16 +235,6 @@ pub fn on_toplevel_closed(state: &mut CompositorState, tid: ToplevelId) {
             true
         }
     });
-    state.foreign_toplevel.ext_handles.retain(|_, h| {
-        if h.toplevel_id == tid {
-            if h.resource.is_alive() {
-                h.resource.closed();
-            }
-            false
-        } else {
-            true
-        }
-    });
 }
 
 pub fn on_client_bound_output(state: &CompositorState, cid: &ClientId, output: &WlOutput) {
@@ -341,31 +255,25 @@ pub fn cleanup_client(state: &mut CompositorState, client_id: &ClientId) {
         .foreign_toplevel
         .wlr_handles
         .retain(|_, h| &h.client_id != client_id);
-    state
-        .foreign_toplevel
-        .ext_lists
-        .retain(|_, (c, _)| c != client_id);
-    state
-        .foreign_toplevel
-        .ext_handles
-        .retain(|_, h| &h.client_id != client_id);
 }
 
 // ---------------------------------------------------------------------------
-// Dispatch: `zwlr_foreign_toplevel_manager_v1` (v3)
+// Dispatch2: `zwlr_foreign_toplevel_manager_v1` (v3)
 // ---------------------------------------------------------------------------
 
-impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for CompositorState {
+impl GlobalDispatch2<ZwlrForeignToplevelManagerV1, CompositorState>
+    for WlrForeignToplevelGlobalData
+{
     fn bind(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _dh: &DisplayHandle,
         client: &Client,
         resource: New<ZwlrForeignToplevelManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         let mid = WlrManagerId(state.alloc_id());
-        let mgr = data_init.init(resource, mid);
+        let mgr = data_init.init(resource, WlrManagerUserData(mid));
         state
             .foreign_toplevel
             .wlr_managers
@@ -383,18 +291,18 @@ impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for CompositorState {
     }
 }
 
-impl Dispatch<ZwlrForeignToplevelManagerV1, WlrManagerId> for CompositorState {
+impl Dispatch2<ZwlrForeignToplevelManagerV1, CompositorState> for WlrManagerUserData {
     fn request(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _client: &Client,
         resource: &ZwlrForeignToplevelManagerV1,
         request: zwlr_foreign_toplevel_manager_v1::Request,
-        mid: &WlrManagerId,
         _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
+        _data_init: &mut DataInit<'_, CompositorState>,
     ) {
         if let zwlr_foreign_toplevel_manager_v1::Request::Stop = request {
-            state.foreign_toplevel.wlr_managers.remove(mid);
+            state.foreign_toplevel.wlr_managers.remove(&self.0);
             if resource.is_alive() {
                 resource.finished();
             }
@@ -402,29 +310,29 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, WlrManagerId> for CompositorState {
     }
 
     fn destroyed(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _client: ClientId,
         _resource: &ZwlrForeignToplevelManagerV1,
-        mid: &WlrManagerId,
     ) {
-        state.foreign_toplevel.wlr_managers.remove(mid);
+        state.foreign_toplevel.wlr_managers.remove(&self.0);
     }
 }
 
-impl Dispatch<ZwlrForeignToplevelHandleV1, WlrHandleId> for CompositorState {
+impl Dispatch2<ZwlrForeignToplevelHandleV1, CompositorState> for WlrHandleUserData {
     fn request(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _client: &Client,
         _resource: &ZwlrForeignToplevelHandleV1,
         request: zwlr_foreign_toplevel_handle_v1::Request,
-        hid: &WlrHandleId,
         _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
+        _data_init: &mut DataInit<'_, CompositorState>,
     ) {
         let Some(tid) = state
             .foreign_toplevel
             .wlr_handles
-            .get(hid)
+            .get(&self.0)
             .map(|h| h.toplevel_id)
         else {
             return;
@@ -475,93 +383,11 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, WlrHandleId> for CompositorState {
     }
 
     fn destroyed(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _client: ClientId,
         _resource: &ZwlrForeignToplevelHandleV1,
-        hid: &WlrHandleId,
     ) {
-        state.foreign_toplevel.wlr_handles.remove(hid);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Dispatch: `ext_foreign_toplevel_list_v1` (v1)
-// ---------------------------------------------------------------------------
-
-impl GlobalDispatch<ExtForeignToplevelListV1, ()> for CompositorState {
-    fn bind(
-        state: &mut Self,
-        _dh: &DisplayHandle,
-        client: &Client,
-        resource: New<ExtForeignToplevelListV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        let lid = ExtListId(state.alloc_id());
-        let list = data_init.init(resource, lid);
-        state
-            .foreign_toplevel
-            .ext_lists
-            .insert(lid, (client.id(), list));
-        let mapped: Vec<ToplevelId> = state
-            .shell
-            .toplevel_order
-            .iter()
-            .copied()
-            .filter(|id| state.shell.toplevels.get(id).is_some_and(|t| t.mapped))
-            .collect();
-        for tid in mapped {
-            create_ext_handle_for_list(state, lid, tid);
-        }
-    }
-}
-
-impl Dispatch<ExtForeignToplevelListV1, ExtListId> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        resource: &ExtForeignToplevelListV1,
-        request: ext_foreign_toplevel_list_v1::Request,
-        lid: &ExtListId,
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let ext_foreign_toplevel_list_v1::Request::Stop = request {
-            state.foreign_toplevel.ext_lists.remove(lid);
-            if resource.is_alive() {
-                resource.finished();
-            }
-        }
-    }
-
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &ExtForeignToplevelListV1,
-        lid: &ExtListId,
-    ) {
-        state.foreign_toplevel.ext_lists.remove(lid);
-    }
-}
-
-impl Dispatch<ExtForeignToplevelHandleV1, ExtHandleId> for CompositorState {
-    fn request(
-        _state: &mut Self,
-        _client: &Client,
-        _resource: &ExtForeignToplevelHandleV1,
-        _request: ext_foreign_toplevel_handle_v1::Request,
-        _hid: &ExtHandleId,
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-    }
-
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &ExtForeignToplevelHandleV1,
-        hid: &ExtHandleId,
-    ) {
-        state.foreign_toplevel.ext_handles.remove(hid);
+        state.foreign_toplevel.wlr_handles.remove(&self.0);
     }
 }

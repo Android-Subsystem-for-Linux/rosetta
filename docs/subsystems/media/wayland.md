@@ -2,46 +2,46 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [渲染栈](rendering.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**宿主 `DisplayRole` 内置纯 Rust 标准 Wayland Server 与轻量级浮动/平铺窗口管理器（`runtime/display/native/src/wayland/`，基于 `wayland-server`、`wayland-protocols*`、`calloop`、`kbvm`、`tiny-skia` 与 `fontdue`，无宿主 C `libwayland`/`libxkbcommon` 或 `wlroots` 依赖），对外发布 32 项现代 Wayland 全局协议、零废弃协议，支持零嵌套合成器直连多窗口桌面、原版 `xwayland-satellite` 无根 X11 与未修改第三方嵌套合成器。** 整体分层与硬件呈现见 [图形与媒体架构](architecture.md)。
+**宿主 `DisplayRole` 内置基于上游 Smithay（仅启用 `wayland_frontend`，不拉入 `drm`/`gbm`/`libinput`/`libseat`/`glow`/`ash` 等桌面 Linux 后端）的标准 Wayland Server 与轻量级浮动/平铺窗口管理器（`runtime/display/native/src/wayland/`，配合 Bazel 自包含静态编译的 `libxkbcommon 1.13.3`、`calloop`、`tiny-skia` 与 `fontdue`，无宿主 C `libwayland` 或 `wlroots` 依赖），对外发布 32 项现代 Wayland 全局协议、零废弃协议，支持零嵌套合成器直连多窗口桌面、原版 `xwayland-satellite` 无根 X11 与未修改第三方嵌套合成器。** 整体分层与硬件呈现见 [图形与媒体架构](architecture.md)。
 
 ## 已发布协议清单
 
-所有全局接口在 `CompositorState::register_globals`（`runtime/display/native/src/wayland/state.rs`）统一注册，不包含任何已废弃协议（例如 `zwp_linux_explicit_synchronization_v1`、`wl_shell`、`zxdg_shell_v6`）：
+所有全局接口在 `CompositorState::new` / `register_custom_globals`（`runtime/display/native/src/wayland/state.rs`）统一注册，不包含任何已废弃协议（例如 `zwp_linux_explicit_synchronization_v1`、`wl_shell`、`zxdg_shell_v6`）。其中 **26 项通用协议交由 Smithay `wayland_frontend` 托管**，**6 项 Android 专属数据面与扩展协议保留自研 `Dispatch2` 实现**（`wl_shm` 禁止使用 Smithay 内置 `ShmState` 以避免其全局 `SIGBUS` 处理器与 Android ART `libsigchain` 冲突）：
 
-| 类别 | 全局接口 | 版本 | 职责与实现要点 |
-| --- | --- | ---: | --- |
-| 核心合成 | `wl_compositor` | 6 | 表面双缓冲状态、缓冲缩放/变换、`preferred_buffer_scale`/`transform`、区域 |
-| 核心合成 | `wl_subcompositor` | 1 | `wl_subsurface` 同步/异步模式、相对定位、父表面提交时原子生效与递归冲刷 |
-| 核心缓冲 | `wl_shm` | 1 | `ARGB8888`/`XRGB8888`/`ABGR8888`/`XBGR8888`，`F_SEAL_SHRINK` 安全只读 `mmap` 与未加封 FD `pread` |
-| 核心缓冲 | `zwp_linux_dmabuf_v1` | 4 | 硬件探测 9 种 AHB 格式（8/10/16-bit RGB + `NV12`/`P010`），v3 modifier 与 v4 双 Tranche 反馈表 |
-| 核心缓冲 | `wp_single_pixel_buffer_manager_v1` | 1 | 零分配单像素纯色层（`ROSETTA_COMPOSE_SOLID_COLOR`） |
-| 显式同步 | `wp_linux_drm_syncobj_manager_v1` | 1 | 全链路 Linux DRM timeline 同步，异步 FIFO acquire 等待与硬件 release `sync_file` 通知 |
-| 显示与几何 | `wl_output` | 4 | 动态输出名 `ASL-1`，上报 Android `Display.Mode` 真实分辨率、刷新率与物理尺寸（mm） |
-| 显示与几何 | `zxdg_output_manager_v1` | 3 | 逻辑输出几何与名称，供 GTK/Qt/wlroots 准确计算窗口与缩放 |
-| 显示与几何 | `wp_viewporter` | 1 | 亚像素源裁剪与目标缩放（供视频播放、高清缩放与嵌套合成器使用） |
-| 显示与几何 | `wp_fractional_scale_manager_v1` | 1 | 120 分度分数缩放因子（跟随 Android 密度与视口缩放动态广播） |
-| 呈现控制 | `wp_presentation` | 1 | 真实 `ASurfaceTransactionStats_getLatchTime` / VSYNC 上屏时间戳与 `presented`/`discarded` 反馈 |
-| 呈现控制 | `wp_fifo_manager_v1` | 1 | FIFO 呈现屏障，按屏幕刷新节拍限制客户端提前队列堆积 |
-| 呈现控制 | `wp_tearing_control_manager_v1` | 1 | 记录表面 `allow_tearing` 异步呈现偏好标记 |
-| 色彩管理 | `wp_color_manager_v1` | 1 | 映射 sRGB / Display-P3 / BT.2020 PQ / BT.2020 HLG / scRGB 线性色彩空间到 Android `ADataSpace` |
-| 窗口管理 | `xdg_wm_base` | 6 | `xdg_surface`（双缓冲 `set_window_geometry` 阴影边距映射）/ `xdg_toplevel`（居中/层叠浮动、最大化、全屏、左右平铺、`configure_bounds`、`wm_capabilities`、`ack_configure` 对边锚定缩放）/ `xdg_popup`（定位器翻转/滑动与重定位） |
-| 窗口管理 | `xdg_activation_v1` | 1 | 跨窗口激活令牌分发与焦点切换 |
-| 窗口管理 | `zwlr_layer_shell_v1` | 4 | 桌面面板/壁纸/浮层（`Background`/`Bottom`/`Top`/`Overlay` 四层及独占边距；活动全屏窗口置于 `Top` 之上、`Overlay` 之下） |
-| 窗口管理 | `zxdg_decoration_manager_v1` | 1 | 三态装饰协商：未绑定与显式 `ClientSide` 保持 CSD（无双重标题栏）；`ServerSide`/未指定启用宿主纯 Rust SSD 标题栏，全屏时自动隐藏 |
-| 窗口管理 | `xdg_wm_dialog_v1` | 1 | 模态对话框标记，点击父窗口时自动将键盘焦点重定向至顶层模态子窗口 |
-| 窗口管理 | `zwlr_foreign_toplevel_manager_v1` | 3 | 向 `waybar`（`wlr/taskbar`）等面板实时广播窗口标题、`app_id`、状态与输出，并响应远程激活/最小化/最大化/全屏/关闭请求 |
-| 窗口管理 | `ext_foreign_toplevel_list_v1` | 1 | 标准上游顶层窗口只读列表与稳定 `identifier` 广播 |
-| 输入与光标 | `wl_seat` | 9 | 指针、键盘（`kbvm` 编译标准美式键位图，通过密封 memfd 下发）与 10 点多点触控 |
-| 输入与光标 | `wp_cursor_shape_manager_v1` | 1 | 标准指针形状请求，与客户端光标表面及默认 24×24 硬件光标协同 |
-| 输入与光标 | `zwp_relative_pointer_manager_v1` | 1 | Android `requestPointerCapture` 相对鼠标位移投递（适配 3D 游戏与远程桌面） |
-| 输入与光标 | `zwp_pointer_constraints_v1` | 1 | 指针锁定与区域限制，双向联动 Android 侧捕获状态 |
-| 输入与光标 | `zwp_pointer_gestures_v1` | 3 | 触控板双指/多指滑动（swipe）、捏合缩放（pinch）与按住（hold）手势 |
-| 输入与光标 | `zwp_idle_inhibit_manager_v1` | 1 | 视频播放/全屏游戏抑制锁屏，经 UniFFI 回调联动 Android `KEEP_SCREEN_ON` |
-| 输入法 | `zwp_text_input_manager_v3` | 1 | 双向联动 Android `DisplayInputConnection`（中/英/Emoji 预编辑、提交与光标矩形定位） |
-| 剪贴板与拖放 | `wl_data_device_manager` | 3 | 客户端间剪贴板、拖放图标表面（`DragIcon`）及 Android 系统剪贴板双向桥接 |
-| 剪贴板与拖放 | `zwp_primary_selection_device_manager_v1` | 1 | 中键 Primary Selection 选区同步，供终端与 `xwayland-satellite` X11 互操作 |
-| 剪贴板与拖放 | `zwlr_data_control_manager_v1` | 2 | 供 `wl-copy` / `wl-paste` 等无窗口 CLI 工具访问系统剪贴板 |
-| 剪贴板与拖放 | `ext_data_control_manager_v1` | 1 | 标准上游无窗口剪贴板控制协议 |
+| 类别 | 全局接口 | 版本 | 归属 | 职责与实现要点 |
+| --- | --- | ---: | --- | --- |
+| 核心合成 | `wl_compositor` | 6 | Smithay | 表面双缓冲状态、缓冲缩放/变换、`preferred_buffer_scale`/`transform`、区域与提交事务闸门 |
+| 核心合成 | `wl_subcompositor` | 1 | Smithay | `wl_subsurface` 同步/异步模式、相对定位、父表面提交时原子生效与递归冲刷 |
+| 核心缓冲 | `wl_shm` | 1 | 自研 | `ARGB8888`/`XRGB8888`/`ABGR8888`/`XBGR8888`，`F_SEAL_SHRINK` 安全只读 `mmap` + 未加封 FD `pread` 直写 3 槽 `Native2dStore` AHB |
+| 核心缓冲 | `zwp_linux_dmabuf_v1` | 4 | 自研 | 硬件探测 9 种 AHB 格式（8/10/16-bit RGB + `NV12`/`P010`），v3 modifier、v4 双 Tranche 反馈表与 `(st_dev, st_ino) -> GpuRegistry` 零拷贝映射 |
+| 核心缓冲 | `wp_single_pixel_buffer_manager_v1` | 1 | Smithay | 零分配单像素纯色层（`ROSETTA_COMPOSE_SOLID_COLOR`） |
+| 显式同步 | `wp_linux_drm_syncobj_manager_v1` | 1 | 自研 | Kumquat `SyncobjRegistry` + Android `sync_file` 时间轴，经 `add_pre_commit_hook` + `SyncobjBlocker` 挂入 Smithay 事务管线 |
+| 显示与几何 | `wl_output` | 4 | Smithay | 动态输出名 `ASL-1`，上报 Android `Display.Mode` 真实分辨率、刷新率与物理尺寸（mm） |
+| 显示与几何 | `zxdg_output_manager_v1` | 3 | Smithay | 逻辑输出几何与名称，供 GTK/Qt/wlroots 准确计算窗口与缩放 |
+| 显示与几何 | `wp_viewporter` | 1 | Smithay | 亚像素源裁剪与目标缩放（供视频播放、高清缩放与嵌套合成器使用） |
+| 显示与几何 | `wp_fractional_scale_manager_v1` | 1 | Smithay | 120 分度分数缩放因子（跟随 Android 密度与视口缩放动态广播） |
+| 呈现控制 | `wp_presentation` | 1 | Smithay | 真实 `ASurfaceTransactionStats_getLatchTime` / VSYNC 上屏时间戳与 `presented`/`discarded` 反馈 |
+| 呈现控制 | `wp_fifo_manager_v1` | 1 | Smithay | 托管 `FifoBarrierCachedState` 屏障，按 `InFlightFrame` 精确绑定并在 `Submitted`/`Presented`/隐藏时解锁 |
+| 呈现控制 | `wp_tearing_control_manager_v1` | 1 | 自研 | 上游 Smithay 尚未提供；记录双缓冲 `TearingCachedState` 透传 `ROSETTA_LAYER_FLAG_ALLOW_TEARING` |
+| 色彩管理 | `wp_color_manager_v1` | 1 | 自研 | 上游 Smithay 尚未提供；映射 sRGB / Display-P3 / BT.2020 PQ / BT.2020 HLG / scRGB 线性色彩空间与 HDR10 静态元数据到 Android `ADataSpace` |
+| 窗口管理 | `xdg_wm_base` | 6 | Smithay | `xdg_surface`（双缓冲 `set_window_geometry` 阴影边距映射）/ `xdg_toplevel`（居中/层叠浮动、最大化、全屏、左右平铺、`configure_bounds`、`wm_capabilities`、`ack_configure` 对边锚定缩放）/ `xdg_popup`（定位器翻转/滑动与重定位） |
+| 窗口管理 | `xdg_activation_v1` | 1 | Smithay | 跨窗口激活令牌分发与焦点切换 |
+| 窗口管理 | `zwlr_layer_shell_v1` | 4 | Smithay | 桌面面板/壁纸/浮层（`Background`/`Bottom`/`Top`/`Overlay` 四层及独占边距；活动全屏窗口置于 `Top` 之上、`Overlay` 之下） |
+| 窗口管理 | `zxdg_decoration_manager_v1` | 1 | Smithay | 三态装饰协商：未绑定与显式 `ClientSide` 保持 CSD（无双重标题栏）；`ServerSide`/未指定启用宿主纯 Rust SSD 标题栏，全屏与对象销毁时自动清理 |
+| 窗口管理 | `xdg_wm_dialog_v1` | 1 | Smithay | 模态对话框标记，点击父窗口时自动将键盘焦点重定向至顶层模态子窗口 |
+| 窗口管理 | `zwlr_foreign_toplevel_manager_v1` | 3 | 自研 | 上游 Smithay 未提供；向 `waybar`（`wlr/taskbar`）等面板实时广播窗口标题、`app_id`、状态与输出，并响应远程激活/最小化/最大化/全屏/关闭请求 |
+| 窗口管理 | `ext_foreign_toplevel_list_v1` | 1 | Smithay | 标准上游顶层窗口只读列表与稳定 `asl-tl-<id>` `identifier` 广播 |
+| 输入与光标 | `wl_seat` | 9 | Smithay | 指针、键盘（静态 `libxkbcommon 1.13.3` 编译内嵌 `keymap_us.xkb`，经密封/匿名 memfd 下发）与 10 点多点触控 |
+| 输入与光标 | `wp_cursor_shape_manager_v1` | 1 | Smithay | 标准指针形状请求，与客户端光标表面及默认 24×24 硬件光标协同 |
+| 输入与光标 | `zwp_relative_pointer_manager_v1` | 1 | Smithay | Android `requestPointerCapture` 相对鼠标位移投递（适配 3D 游戏与远程桌面） |
+| 输入与光标 | `zwp_pointer_constraints_v1` | 1 | Smithay | 指针锁定与区域限制，经 `PointerConstraintsHandler` 双向联动 Android 侧捕获状态 |
+| 输入与光标 | `zwp_pointer_gestures_v1` | 3 | Smithay | 触控板双指/多指滑动（swipe）、捏合缩放（pinch）与按住（hold）手势 |
+| 输入与光标 | `zwp_idle_inhibit_manager_v1` | 1 | Smithay | 视频播放/全屏游戏抑制锁屏，经 UniFFI 回调联动 Android `KEEP_SCREEN_ON` |
+| 输入法 | `zwp_text_input_manager_v3` | 1 | Smithay | 双向联动 Android `DisplayInputConnection`（中/英/Emoji 预编辑、提交与光标矩形定位） |
+| 剪贴板与拖放 | `wl_data_device_manager` | 3 | Smithay | 客户端间剪贴板（含源退出缓存兜底）、`DnDGrab` 拖放图标表面及 Android 系统剪贴板非阻塞 `calloop` 双向桥接 |
+| 剪贴板与拖放 | `zwp_primary_selection_device_manager_v1` | 1 | Smithay | 中键 Primary Selection 选区同步，供终端与 `xwayland-satellite` X11 互操作 |
+| 剪贴板与拖放 | `zwlr_data_control_manager_v1` | 2 | Smithay | 供 `wl-copy` / `wl-paste` 等无窗口 CLI 工具访问系统剪贴板 |
+| 剪贴板与拖放 | `ext_data_control_manager_v1` | 1 | Smithay | 标准上游无窗口剪贴板控制协议 |
 
 ## 缓冲、子表面与同步生命周期
 
@@ -59,12 +59,12 @@
 
 ### 3. `wl_subsurface` 层次树
 
-- `wl_subsurface` 默认处于同步（`synchronized`）模式，或由任意同步祖先传递同步状态；同步子表面的提交先缓存到 `cached_commits`，随父表面下一次提交按 FIFO 顺序与 `place_above`/`place_below`/`set_position` 一起原子生效；
+- `wl_subsurface` 的同步/异步事务缓冲与层级排序（`place_above`/`place_below`/`set_position`）由 Smithay `wl_subcompositor` 统一管理；同步子表面的提交随父表面下一次（含 `SyncobjBlocker` / `wp_fifo_v1` 解锁后的）提交原子生效；
 - 设为异步（`desynchronized`）的子表面独立立即提交（适配视频播放器内嵌硬件解码覆盖层）。
 
 ## 内置窗口管理器、纯 Rust SSD 与遮挡剔除
 
-宿主 `DisplayRole` 原生提供现代轻量级浮动/平铺窗口管理器（`wayland/{wm,layout,grab,ssd,ssd_render,scene}.rs`），无需客体嵌套合成器即可直接管理多窗口桌面：
+宿主 `DisplayRole` 原生提供现代轻量级浮动/平铺窗口管理器（`wayland/{shell,shell_handlers,wm,layout,grab,grab_handlers,ssd,ssd_render,scene,cursor}.rs`），基于 Smithay `XdgShellHandler`/`WlrLayerShellHandler`/`PointerGrab`/`TouchGrab` 实现，无需客体嵌套合成器即可直接管理多窗口桌面：
 
 - **初始放置与显示适配**：新顶层窗口首次映射按默认浮动模式启动（`configure(0, 0, [Activated])`），首窗在可用区（扣除 `zwlr_layer_shell_v1` 独占边距）居中，后续浮动窗口按 `(+32, +32)` 步进层叠，子窗口居中对齐父窗口；显示分辨率或横竖屏切换时自动将浮动窗口拉回可用区内，窗口移出屏幕边界由呈现层按源裁剪比例裁切（覆盖全部 8 种 `ROSETTA_TRANSFORM_*`）。
 - **交互移动、缩放与快捷键**：支持 `xdg_toplevel.{move,resize}` 鼠标/单指触控拖拽、SSD 标题栏拖拽/双击最大化/8 dp 隐形外缘缩放、拖离最大化自动恢复、以及 `ack_configure` 对边锚定（上/左边缩放零抖动）。内置全局快捷键：`Alt+F4` 关闭、`Alt+Tab` 轮换焦点并唤醒最小化窗口、`Super+Left/Right` 左右分屏、`Super+Up`/`Alt+F10` 最大化切换、`Super+Down` 还原/最小化、`F11`/`Alt+F11` 全屏切换、`Alt+左键拖拽` 移动、`Alt+右键拖拽` 四象限缩放。

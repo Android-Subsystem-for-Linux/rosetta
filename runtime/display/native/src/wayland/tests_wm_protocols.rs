@@ -31,8 +31,8 @@ use crate::gpu_registry::GpuRegistry;
 use crate::pixel::DmabufFormatSet;
 use crate::syncobj_registry::SyncobjRegistry;
 
-use super::buffer::create_sealed_memfd;
 use super::input_decode::{ABS_MAX, ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT};
+use super::shm::create_sealed_memfd;
 use super::ssd_render::TitlebarFontConfig;
 use super::tests::{MockBackend, MockEvents, push_ev, temp_socket_path, wait_until};
 use super::{DisplayConfig, WaylandEvents, WaylandServer};

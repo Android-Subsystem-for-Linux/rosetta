@@ -82,6 +82,13 @@ remote_deps.file(
 )
 
 remote_deps.archive(
+    name = "libxkbcommon",
+    build_file = "//bazel/overlays:xkbcommon.BUILD.bazel",
+    strip_prefix = "libxkbcommon-xkbcommon-1.13.3",
+    url = "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.3.tar.gz",
+)
+
+remote_deps.archive(
     name = "libsndfile",
     build_file = "//bazel/overlays:libsndfile.BUILD.bazel",
     strip_prefix = "libsndfile-1.2.2",
@@ -197,6 +204,7 @@ use_repo(
     "harmonyos_sans",
     "ktlint_cli_all",
     "libsndfile",
+    "libxkbcommon",
     "mozilla_cacerts",
     "protoc_gen_grpc_java_linux_arm64",
     "protoc_gen_grpc_java_linux_x86_64",
@@ -561,8 +569,28 @@ crate.annotation(
     crate = "wayland-protocols",
 )
 crate.annotation(
+    compile_data_glob = ["protocols/**/*.xml"],
+    crate = "wayland-protocols-misc",
+)
+crate.annotation(
     compile_data_glob = ["wlr-protocols/**/*.xml"],
     crate = "wayland-protocols-wlr",
+)
+crate.annotation(
+    crate = "reis",
+    patch_args = ["-p1"],
+    patches = ["//bazel/overlays:reis_macos.patch"],
+)
+crate.annotation(
+    crate = "smithay",
+    patch_args = ["-p1"],
+    patches = ["//bazel/overlays:smithay_android.patch"],
+)
+crate.annotation(
+    crate = "xkbcommon",
+    link_deps = ["@@//bazel/overlays:libxkbcommon"],
+    patch_args = ["-p1"],
+    patches = ["//bazel/overlays:xkbcommon_crate.patch"],
 )
 crate.from_cargo(
     name = "crates",

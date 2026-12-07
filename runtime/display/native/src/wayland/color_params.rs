@@ -2,21 +2,40 @@
 //! converting named primaries/TF and SMPTE ST 2086 / CTA-861.3 static HDR metadata into
 //! Android `ADataSpace` + `HdrStaticMetadata`.
 
+use std::sync::Mutex;
+
+use smithay::wayland::Dispatch2;
 use wayland_protocols::wp::color_management::v1::server::{
     wp_color_manager_v1::{Primaries, TransferFunction},
     wp_image_description_creator_icc_v1::{self, WpImageDescriptionCreatorIccV1},
     wp_image_description_creator_params_v1::{self, WpImageDescriptionCreatorParamsV1},
     wp_image_description_v1::Cause,
 };
-use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource, backend::ClientId};
+use wayland_server::{Client, DataInit, DisplayHandle, Resource};
 
 use crate::bridge::{HdrColorXy, HdrMetadataCta8613, HdrMetadataSmpte2086, HdrStaticMetadata};
 
 use super::color_management::{
-    ColorCreatorId, ImageDescId, ImageDescriptionData, ParametricCreatorData, create_ready_desc,
+    ImageDescUserData, ImageDescriptionData, ParametricCreatorData, create_ready_desc,
     is_supported_primaries, is_supported_tf, resolve_android_dataspace,
 };
 use super::state::CompositorState;
+
+pub struct ColorCreatorIccUserData;
+
+pub struct ColorCreatorParamsUserData(Mutex<Option<ParametricCreatorData>>);
+
+impl ColorCreatorParamsUserData {
+    pub fn new() -> Self {
+        Self(Mutex::new(Some(ParametricCreatorData::default())))
+    }
+}
+
+impl Default for ColorCreatorParamsUserData {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 fn default_primaries_xy(primaries: Primaries) -> [HdrColorXy; 4] {
     match primaries {
@@ -83,38 +102,41 @@ fn build_hdr_metadata(creator: &ParametricCreatorData, primaries: Primaries) -> 
     }
 }
 
-impl Dispatch<WpImageDescriptionCreatorIccV1, ()> for CompositorState {
+impl Dispatch2<WpImageDescriptionCreatorIccV1, CompositorState> for ColorCreatorIccUserData {
     fn request(
-        state: &mut Self,
+        &self,
+        _state: &mut CompositorState,
         _client: &Client,
         _resource: &WpImageDescriptionCreatorIccV1,
         request: wp_image_description_creator_icc_v1::Request,
-        _data: &(),
         _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         if let wp_image_description_creator_icc_v1::Request::Create { image_description } = request
         {
-            let id = ImageDescId(state.alloc_id());
-            let obj = data_init.init(image_description, id);
+            let obj = data_init.init(
+                image_description,
+                ImageDescUserData(ImageDescriptionData::not_ready()),
+            );
             obj.failed(Cause::Unsupported, "ICC profiles not supported".into());
         }
     }
 }
 
-impl Dispatch<WpImageDescriptionCreatorParamsV1, ColorCreatorId> for CompositorState {
+impl Dispatch2<WpImageDescriptionCreatorParamsV1, CompositorState> for ColorCreatorParamsUserData {
     fn request(
-        state: &mut Self,
+        &self,
+        state: &mut CompositorState,
         _client: &Client,
         resource: &WpImageDescriptionCreatorParamsV1,
         request: wp_image_description_creator_params_v1::Request,
-        cid: &ColorCreatorId,
         _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, CompositorState>,
     ) {
         match request {
             wp_image_description_creator_params_v1::Request::SetTfNamed { tf } => {
-                let Some(creator) = state.color_mgmt.parametric_creators.get_mut(cid) else {
+                let mut guard = self.0.lock().unwrap();
+                let Some(creator) = guard.as_mut() else {
                     return;
                 };
                 if creator.tf.is_some() {
@@ -141,7 +163,8 @@ impl Dispatch<WpImageDescriptionCreatorParamsV1, ColorCreatorId> for CompositorS
                 creator.tf = Some(parsed);
             }
             wp_image_description_creator_params_v1::Request::SetPrimariesNamed { primaries } => {
-                let Some(creator) = state.color_mgmt.parametric_creators.get_mut(cid) else {
+                let mut guard = self.0.lock().unwrap();
+                let Some(creator) = guard.as_mut() else {
                     return;
                 };
                 if creator.primaries.is_some() {
@@ -168,9 +191,11 @@ impl Dispatch<WpImageDescriptionCreatorParamsV1, ColorCreatorId> for CompositorS
                 creator.primaries = Some(parsed);
             }
             wp_image_description_creator_params_v1::Request::Create { image_description } => {
-                let Some(creator) = state.color_mgmt.parametric_creators.remove(cid) else {
-                    let id = ImageDescId(state.alloc_id());
-                    let obj = data_init.init(image_description, id);
+                let Some(creator) = self.0.lock().unwrap().take() else {
+                    let obj = data_init.init(
+                        image_description,
+                        ImageDescUserData(ImageDescriptionData::not_ready()),
+                    );
                     obj.failed(Cause::Unsupported, "creator already consumed".into());
                     return;
                 };
@@ -201,7 +226,8 @@ impl Dispatch<WpImageDescriptionCreatorParamsV1, ColorCreatorId> for CompositorS
                 w_x,
                 w_y,
             } => {
-                let Some(creator) = state.color_mgmt.parametric_creators.get_mut(cid) else {
+                let mut guard = self.0.lock().unwrap();
+                let Some(creator) = guard.as_mut() else {
                     return;
                 };
                 if creator.mastering_primaries.is_some() {
@@ -235,7 +261,8 @@ impl Dispatch<WpImageDescriptionCreatorParamsV1, ColorCreatorId> for CompositorS
                 min_lum,
                 max_lum,
             } => {
-                let Some(creator) = state.color_mgmt.parametric_creators.get_mut(cid) else {
+                let mut guard = self.0.lock().unwrap();
+                let Some(creator) = guard.as_mut() else {
                     return;
                 };
                 if creator.mastering_luminance.is_some() {
@@ -255,12 +282,12 @@ impl Dispatch<WpImageDescriptionCreatorParamsV1, ColorCreatorId> for CompositorS
                 creator.mastering_luminance = Some((min_lum as f32 / 10_000.0, max_lum as f32));
             }
             wp_image_description_creator_params_v1::Request::SetMaxCll { max_cll } => {
-                if let Some(creator) = state.color_mgmt.parametric_creators.get_mut(cid) {
+                if let Some(creator) = self.0.lock().unwrap().as_mut() {
                     creator.max_cll = (max_cll > 0).then_some(max_cll as f32);
                 }
             }
             wp_image_description_creator_params_v1::Request::SetMaxFall { max_fall } => {
-                if let Some(creator) = state.color_mgmt.parametric_creators.get_mut(cid) {
+                if let Some(creator) = self.0.lock().unwrap().as_mut() {
                     creator.max_fall = (max_fall > 0).then_some(max_fall as f32);
                 }
             }
@@ -274,14 +301,5 @@ impl Dispatch<WpImageDescriptionCreatorParamsV1, ColorCreatorId> for CompositorS
             }
             _ => {}
         }
-    }
-
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &WpImageDescriptionCreatorParamsV1,
-        cid: &ColorCreatorId,
-    ) {
-        state.color_mgmt.parametric_creators.remove(cid);
     }
 }
