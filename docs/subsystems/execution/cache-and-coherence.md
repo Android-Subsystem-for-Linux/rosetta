@@ -24,7 +24,7 @@ flowchart TB
 
 ## 取码、L1 Arena 与 L2 持久缓存
 
-冷取码先核对逻辑 EXEC，再用同 PID `process_vm_readv` 读取当前 guest 投影的有界字节，保留私有 COW 与 EOF 尾页。首个字真实不可读时，用同一执行线程执行一条本引擎编译的 `LDR W0,[X0]`，以真实 `SIGSEGV`/`SIGBUS` 作为取指故障证据；无映射或无 EXEC 产生软件取指异常（虚拟 IABT）。热比较与取指探针是汇编叶函数（`runtime/asm/source.S`），只有其五个来源 load 点允许把 SEGV/BUS 修正为“不可读”返回。
+冷取码先核对逻辑 EXEC，再用同 PID `process_vm_readv` 读取当前 guest 投影的有界字节，保留私有 COW 与 EOF 尾页。首个字真实不可读时，用同一执行线程执行一条本引擎编译的 `LDR W0,[X0]`，以真实 `SIGSEGV`/`SIGBUS` 作为取指故障证据；无映射或无 EXEC 产生软件取指异常（虚拟 IABT）。热比较与取指探针是汇编叶函数（`runtime/core/shim/src/runtime/asm/source.S`），只有其五个来源 load 点允许把 SEGV/BUS 修正为“不可读”返回。
 
 | 策略 | 内容 |
 |---|---|
@@ -38,15 +38,14 @@ flowchart TB
 持久缓存位于 `<dataDir>/code_cache/shim/<group>/`，由 Rust 直接读写，同一 App 的 executor 共享，不经 Kotlin。每个 group 一个目录，按代保存翻译包，采用 [Bitcask](https://riak.com/assets/bitcask-intro.pdf) 结构：只追加数据文件与索引文件，两代分段淘汰。
 
 ```mermaid
-flowchart LR
-    subgraph Dir["code_cache/shim/&lt;group&gt;/"]
-        L["lock：写者的 flock"]
-        I1["N-1.index / N-1.data：上一代"]
-        I2["N.index / N.data：当前代"]
+flowchart TB
+    X["executor A：进程内键表"] -->|"读索引 · pread 单个包"| I1 & I2
+    Y["executor B：后台缓存线程"] -->|"持目录 flock 追加写入"| I2
+    subgraph Dir["code_cache/shim/&lt;group&gt;/（两代 Bitcask）"]
+        L["lock：写者排他 flock"]
+        I1["N-1.index / N-1.data<br/>上一代（命中时前移）"]
+        I2["N.index / N.data<br/>当前追加代"]
     end
-    X["executor A：键表"] -->|"读索引、pread 单个包"| I1
-    X --> I2
-    Y["executor B：缓存线程"] -->|"flock 内追加"| I2
 ```
 
 | 环节 | 做法 |
@@ -63,18 +62,18 @@ flowchart LR
 ## 原生分派、跳转表与发布同步
 
 ```mermaid
-flowchart TD
-    E[产物出口：恢复规范 bank，目标在寄存器或为常数] --> C{常数目标}
-    C -->|是| S{出口槽指向目标入口}
-    C -->|否| L{本线程查找缓存的这一项是该 PC}
-    L -->|是| A
-    L -->|否| T{Frame.table 根与叶都存在}
-    T -->|否| R[写 Frame.pc 与出口类型，完整离场，Rust 冷取码]
-    T -->|是| H{叶中该 PC 的入口非 0}
-    H -->|否| R
-    S -->|否，指向离场桩| R
-    S -->|是| A[BR 到目标产物入口]
-    H -->|是| W[写回查找缓存]
+flowchart TB
+    E["产物出口：恢复规范 bank<br/>目标在寄存器或为常数"] --> C{"编译期常数目标？"}
+    C -->|"是"| S{"出口槽已填目标入口？"}
+    C -->|"否"| L{"命中每线程查找缓存？"}
+    L -->|"是"| A["BR 直跳目标产物入口"]
+    L -->|"否"| T{"Frame.table 根与叶存在？"}
+    T -->|"否"| R["写 Frame.pc 与出口类型<br/>完整离场回 Rust 冷取码"]
+    T -->|"是"| H{"叶表项入口非 0？"}
+    H -->|"否"| R
+    S -->|"否（指向离场桩）"| R
+    S -->|"是"| A
+    H -->|"是"| W["写回本线程查找缓存"]
     W --> A
 ```
 

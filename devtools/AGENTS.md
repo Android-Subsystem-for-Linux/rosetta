@@ -30,6 +30,6 @@
 ## 质量与测试
 
 - `bazel test //devtools/cli/...` 直接执行两项门禁：
-  - `//devtools/cli:typecheck_test`：基于 `uv.lock` 中纯 Python `mypy`（`--strict`）与 `types-protobuf` 离线检查全部 `src/devtools_cli/` 与 `tests/devtools_cli_tests/` 源码及生成的 `*_pb2.pyi`/`*_grpc.py`；
+  - `//devtools/cli:typecheck_test`：基于 `uv.lock` 中纯 Python `mypy`（`--strict`）与 `types-protobuf` 离线检查全部 `devtools/cli/src/devtools_cli/` 与 `devtools/cli/tests/devtools_cli_tests/` 源码及生成的 `*_pb2.pyi`/`*_grpc.py`；
   - `//devtools/cli:devtools_host_test`：将测试入口 `devtools/cli/tests/devtools_cli_tests/` 经同一 `cosmo_python_binary` 链路打包为 `devtools-tests` Fat APE 在宿主执行（测试脚本注入恶意 `PYTHONPATH` 验证 `-I` 隔离），使用生成的 `RunscEdgeStub` 环回验证 `EdgeSession` 状态机，并覆盖 Click 三层 Go `flag` 解析、OCI/`SandboxOptions`、`statefile`、异步子进程/Unix socket/`SIGINT`、`H2ConnectPool` 多路复用半关闭、`prometheus-client` 合并冲突检测与 `MetricServer` 503 保护。
 - 涉及真实 Android 设备的端到端路径（Attach 引导、端口转发、Docker 隧道）由 `tests/devtools` 经 `bazel run --config=local //tools/device -- runsc ...` 在真机验证。

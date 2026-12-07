@@ -5,14 +5,14 @@
 **容器里的 x86_64 ELF 由 `/mnt/asl/opt/xta64/boot` 启动。`boot` 由 Box64 兼容层（ELF 装载、动态链接、A64 库 wrapping、Linux ABI、回调、信号与线程）加上本项目的 Rust crate `xta64` 构成，通过内核虚拟设备 `/dev/shim` 把全部 x64 与 A64 指令交给 shim 执行，不使用 Box64 的解释器或 dynarec。**
 
 ```mermaid
-flowchart LR
-    X["x86_64 ELF"] --> F["binfmt"]
-    F --> B["/mnt/asl/opt/xta64/boot<br/>decorfs 只读资源挂载"]
-    B --> C["Box64 兼容层<br/>装载 / wrapping / ABI（A64 代码）"]
-    B --> XCode["guest x64 代码"]
-    C -->|"open / ioctl / mmap /dev/shim"| E["shim<br/>A64 与 x64 前端"]
+flowchart TB
+    X["容器内 x86_64 ELF"] --> F["Sentry binfmt 识别"]
+    F --> B["/mnt/asl/opt/xta64/boot<br/>（decorfs 只读资源挂载）"]
+    B --> C["Box64 兼容层（A64 代码）<br/>装载 · 动态链接 · 库 wrapping · ABI"]
+    B --> XCode["guest x64 指令流"]
+    C -->|"open / ioctl / mmap /dev/shim"| E["executor shim<br/>A64 与 x64 双前端"]
     XCode --> E
-    E <-->|"systrap"| K["Sentry"]
+    E <-->|"systrap 共享内存与信号"| K["gVisor Sentry"]
 ```
 
 原版 Box64 成品只作只读的功能与性能对照，不是 shim 的执行回退。
@@ -71,7 +71,7 @@ sequenceDiagram
 - 仅登记全寄存器传参（`RDI..R9 → x0..x5`、`XMM0..7 → V0..V7`）且返回在 `RAX/RDX` 或 `XMM0` 的函数；可变参数、栈参数、结构体与 x87 返回值走常规 `Breakpoint`。
 - 缓存宜按页对齐并独占所在页，以便 shim 编译期[折叠缓存槽](cache-and-coherence.md#折叠的-guest-数据)时避免无关写入触发页写保护故障。
 
-实现位置：设备与映像在 `runtime/core/sentry/pkg/sentry/extensions/shim/`，执行端导入在 `runtime/core/shim/src/runtime/files/execution.rs`，原生切换与直接调用在 `runtime/core/shim/src/runtime/gate` 与 `bridge.S`。
+实现位置：设备与映像在 `runtime/core/sentry/pkg/sentry/extensions/shim/`，执行端导入在 `runtime/core/shim/src/runtime/files/execution.rs`，原生切换与直接调用在 `runtime/core/shim/src/runtime/gate.rs` 与 `runtime/core/shim/src/runtime/asm/bridge.S`。
 
 ---
 
@@ -82,22 +82,20 @@ sequenceDiagram
 Box64 唯一执行入口 `Run(emu)` 由 `guest/xta64/src/run.rs` 实现：
 
 ```mermaid
-flowchart LR
-    A["Run(emu)"] --> B["首次：open /dev/shim<br/>ioctl + mmap"]
-    B --> C["导入 x87/MMX/MXCSR"]
-    C --> D["enter(state)"]
-    D --> E["导出 x87/MMX/MXCSR"]
-    E --> F{"事件"}
-    F -->|Syscall| G["EmuX64Syscall"]
-    F -->|Breakpoint| H["EmuInt3：wrapper 或信号"]
-    F -->|异常/未实现| I["EmitSignal / UnimpOpcode"]
-    G --> C
-    H --> C
-    I --> C
+flowchart TB
+    A["Run(emu) 入口"] --> B["首次：open /dev/shim<br/>ioctl + mmap 执行映像"]
+    B --> C["导入 x87 / MMX / MXCSR"]
+    C --> D["调用 enter(state) 执行 x64"]
+    D --> E["导出 x87 / MMX / MXCSR"]
+    E --> F{"ExecutionEvent"}
+    F -->|"Syscall"| G["EmuX64Syscall"]
+    F -->|"Breakpoint"| H["EmuInt3<br/>库 wrapper 或信号"]
+    F -->|"异常 / 未实现"| I["EmitSignal / UnimpOpcode"]
+    G & H & I --> C
 ```
 
 - 首次调用 `Run` 时把 Box64 已解析的 `BOX64_DYNAREC_FASTNAN`/`FASTROUND` 传给 `/dev/shim` 并登记直接调用缓存；公开寄存器视图直接指向 `x64emu_t.regs`（编译期 `offset_of!` 断言布局一致），仅 x87/MMX/MXCSR 在每次进出时以纯整数就近偶数舍入导入导出（不触碰 guest FPCR/FPSR）。
-- `guest/xta64/interop/` 通过强制包含改名头文件包装 `signals.c` 与 `tools/bridge.c`（不改只读 `3rdparty/box64` 源码）：信号处理器若在“导入完成至导出完成”窗口触发，先幂等导出公开状态再交 Box64 处理器；`FreeBridge` 卸载库前先清缓存。
+- `guest/xta64/interop/` 通过强制包含改名头文件包装 `3rdparty/box64/src/` 下的 `signals/signals.c` 与 `tools/bridge.c`（不改只读 `3rdparty/box64` 源码）：信号处理器若在“导入完成至导出完成”窗口触发，先幂等导出公开状态再交 Box64 处理器；`FreeBridge` 卸载库前先清缓存。
 
 ### 原生调用内的 ISA 切换（`Gate::native`）
 

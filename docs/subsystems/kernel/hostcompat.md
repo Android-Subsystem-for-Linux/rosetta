@@ -64,13 +64,11 @@ Android 的门禁：statx 从 API 30 起允许尝试，membarrier 从 API 29 起
 ## decorfs 与上游默认路径
 
 ```mermaid
-flowchart LR
-    Product["Android 产品 / 挂载测试"] --> DecorFS["树外 decorfs 原生 VFS"]
-    DecorFS --> Native["openat / 原 FD 操作"]
-    DecorFS --> Stat["hostcompat.Statx"]
+flowchart TB
+    Product["Android 产品与挂载测试"] --> DecorFS["树外 decorfs 原生 VFS"]
+    DecorFS --> Native["openat 与原生 FD 操作"] & Stat["pkg/hostcompat（Statx 等）"]
     Host["host VFS / stdio / PTY"] --> Stat
-    Default["上游 Gofer 包"] --> Upstream["保持上游，不作为产品路径"]
-    Upstream --> Original["原 unix.Statx / unix.Openat2"]
+    Default["上游 Gofer 包（保持零定制，非产品路径）"] --> Original["上游 unix.Statx / unix.Openat2"]
 ```
 
 decorfs 直接调用宿主 FD 操作和 hostcompat，不使用 Connection、BackendFile 或 LISAFS。`runsc/fsgofer/lisafs.go` 与 `pkg/sentry/fsimpl/gofer` 保持上游，hostcompat 不提供 Openat2 包装；上游默认实现也不作为错误回退。

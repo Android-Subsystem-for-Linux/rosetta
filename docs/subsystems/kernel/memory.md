@@ -27,11 +27,11 @@ flowchart TB
 memfd_create 失败直接返回真实错误，不试探另一种存储；产品不调用 ASharedMemory_create。
 
 ```mermaid
-flowchart LR
-    Create["memfd"] --> Grow["ftruncate / 原 pgalloc"]
-    Grow --> Map["MAP_SHARED / 原 futex"]
-    Map --> Release["解除各方映射 / 关闭各方 FD"]
-    Release --> Last["最后引用消失，内核回收"]
+flowchart TB
+    Create["memfd_create 创建匿名内存文件"] --> Grow["ftruncate 扩缩 · 上游 pgalloc 管理页"]
+    Grow --> Map["跨进程 MAP_SHARED 共享映射与 futex"]
+    Map --> Release["各方解除映射并关闭所持 FD"]
+    Release --> Last["最后一个引用释放后由内核立即回收"]
 ```
 
 仅重启界面或 Supervisor 不保证释放存活 Worker 的引用。动态内存没有宿主临时目录、命名创建/unlink 或残留扫描。

@@ -5,10 +5,10 @@
 本页带你从源码构建调试 APK，通过 Docker CLI 或 `devtools runsc` 在 Android 上运行 Linux 容器（含图形桌面与音频）。除 `adb shell` 后的设备命令外，示例均在**宿主机（macOS / Linux / Windows）仓库根目录**执行。
 
 ```mermaid
-flowchart LR
-    Build["构建并安装 App"] --> Choice{"使用方式"}
-    Choice -->|推荐| Docker["devtools docker + docker CLI<br/>直接拉取镜像 / 启用显示与音频"]
-    Choice -->|底层 OCI| Runsc["准备设备 rootfs + config.json<br/>devtools runsc 运行"]
+flowchart TB
+    Build["1. 构建并安装 Rosetta APK"] --> Choice{"2. 选择运行方式"}
+    Choice -->|"推荐"| Docker["devtools docker + docker CLI<br/>直接拉取镜像 · 启用显示与音频"]
+    Choice -->|"底层 OCI"| Runsc["准备设备 rootfs + config.json<br/>经 devtools runsc 直接运行"]
 ```
 
 ## 需要什么
@@ -128,10 +128,10 @@ adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 ```
 
 ```mermaid
-flowchart LR
-    Bundle["宿主机：bundle/config.json"] --> Root["root.path：Android 上的目录"]
-    Root --> Guest["guest 看到的 / 根目录"]
-    Args["process.args：/bin/sh"] --> Guest
+flowchart TB
+    Bundle["宿主机：bundle/config.json"] --> Root["root.path：Android 设备上的 rootfs 目录"]
+    Bundle --> Args["process.args：容器内启动命令（如 /bin/sh）"]
+    Root & Args --> Guest["guest 容器内看到的 / 根目录与初始进程"]
 ```
 
 示例路径假定 App 位于 Android 主用户（user 0）。其他 Android 用户应填写实际 App 数据目录。`process.args`、`cwd` 和挂载的 `destination` 都是 guest 路径；bind 挂载的 `source` 是 Android 路径。

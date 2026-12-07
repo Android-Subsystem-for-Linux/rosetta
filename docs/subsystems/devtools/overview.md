@@ -7,17 +7,22 @@
 Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:supervisor` 进程，复用 `SupervisorService` 唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 gRPC 会话，代码上零 Hilt 耦合，仅通过公开 `ISupervisor` 与 `ISentry` 操作容器。
 
 ```mermaid
-flowchart LR
-    CLI["devtools Fat APE<br/>macOS / Linux / Windows<br/>runsc（gRPC server）· docker（隧道）"] -->|"content read /attach"| P
-    CLI -->|"冷启动：am start-foreground-service"| S
-    CLI <-->|"runsc：gRPC over adb reverse"| P
-    CLI <-->|"docker：adb forward → abstract socket"| Eng
+flowchart TB
+    CLI["宿主机 devtools Fat APE（macOS / Linux / Windows）<br/>runsc（gRPC server） · docker（HTTP/2 CONNECT 隧道）"]
     subgraph Phone["Android 设备"]
-        P["DevToolsProvider<br/>:supervisor 进程"] -->|"ISupervisor"| S["SupervisorService<br/>:supervisor 唯一 FGS"]
-        S --> W["Sentry（容器 ID 命名）/ Executor"]
-        S --> Eng["EngineRole（dockerd）"]
+        P["DevToolsProvider<br/>（:supervisor 进程）"]
+        S["SupervisorService<br/>（:supervisor 唯一 FGS）"]
+        W["Sentry（容器 ID 命名）<br/>与 Executor 子进程"]
+        Eng["EngineRole<br/>dockerd + containerd"]
+        P -->|"ISupervisor"| S
         P -->|"ISentry"| W
+        S --> W
+        S --> Eng
     end
+    CLI -->|"content read /attach"| P
+    CLI <-->|"runsc：adb reverse h2c gRPC"| P
+    CLI -->|"冷启动：am start-foreground-service"| S
+    CLI <-->|"docker：adb forward 抽象 socket"| Eng
 ```
 
 ## 宿主 Fat APE 运行时架构
@@ -46,10 +51,10 @@ flowchart LR
 `DevToolsProvider` 位于 `devtools/android/`，不依赖 App 业务类、资源或示例配置，不访问 `WorkerTree`、Room 或 Supervisor 私有作用域，也不加载 Go/Rust 或 WebView。
 
 ```mermaid
-flowchart LR
-    D["选择并固定 adb 设备"] --> C["content read /attach<br/>同步返回 accepted"]
-    C --> G["认证 gRPC →（冷启动 StartSupervisor）→ SupervisorConnected"]
-    G --> Start["Start / stdio / Exit"]
+flowchart TB
+    D["1. 选择并固定 adb 设备序列号"] --> C["2. content read /attach<br/>同步返回 AttachResult{accepted}"]
+    C --> G["3. 建立认证 h2c gRPC 流<br/>（冷启动按需 StartSupervisor）→ SupervisorConnected"]
+    G --> Start["4. 提交唯一业务 Start<br/>双向转发 stdio 并以 Exit 退出"]
 ```
 
 启动握手、重绑与流式帧格式见[启动握手与流协议](protocol.md)。

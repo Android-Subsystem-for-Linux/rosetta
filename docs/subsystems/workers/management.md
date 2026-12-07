@@ -125,11 +125,11 @@ ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UND
 清理与错误处理都在块内完成，不依赖切回已取消父上下文之后的代码；主线程不运行原生/数据库关闭，也不通过 launch(NonCancellable) 建立脱离父树的任务。[Lifecycle scope](https://developer.android.com/reference/androidx/lifecycle/LifecycleOwnerKt)、[取消时清理](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-non-cancellable/)
 
 ```mermaid
-flowchart LR
-    Binder["oneway Binder + AsyncReply<T><br/>先在 Binder 线程捕获 UID/PID"] --> Dispatch["派发至所属 Scope（Dispatchers.IO）<br/>零 runBlocking，微秒释放 Binder 线程"]
-    Dispatch --> Suspend["挂起管理函数 / Mutex / goasync / Tokio UniFFI"]
-    Local["框架内部协程"] --> Suspend
-    Suspend --> DAO["挂起 DAO"]
+flowchart TB
+    Binder["oneway Binder + AsyncReply&lt;T&gt;<br/>先在 Binder 线程同步捕获 UID/PID"] --> Dispatch["派发至所属 Scope（Dispatchers.IO）<br/>零 runBlocking · 微秒级释放 Binder 线程"]
+    Dispatch --> Suspend["挂起管理函数 · 协程 Mutex<br/>goasync · Tokio UniFFI"]
+    Local["框架内部协程调用"] --> Suspend
+    Suspend --> DAO["Room 挂起 DAO"]
     DAO --> Tx["useWriterConnection<br/>Transactor.withTransaction"]
 ```
 

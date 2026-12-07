@@ -8,15 +8,12 @@ Role 是固定在一个 Worker 进程中的职责实现，由 Factory 创建。�
 
 ```mermaid
 flowchart TB
-    S["SentryRole.Factory"] --> A["@AutoService(RoleFactory::class)"]
-    E["ExecutorRole.Factory"] --> A
-    En["EngineRole.Factory"] --> A
-    Au["AudioRole.Factory (可选)"] --> A
-    Dp["DisplayRole.Factory (可选)"] --> A
-    A --> Gen["AutoService / KSP"]
-    Gen --> SPI["META-INF/services/<RoleFactory全名>"]
+    CoreF["核心角色 Factory<br/>EngineRole · SentryRole · ExecutorRole"] --> A["@AutoService(RoleFactory::class)"]
+    OptF["可选角色 Factory<br/>AudioRole · DisplayRole"] --> A
+    A --> Gen["auto-service-ksp 编译期生成"]
+    Gen --> SPI["META-INF/services/&lt;RoleFactory全名&gt;"]
     SPI --> Loader["ApkServiceLoader"]
-    Loader --> Map["RoleFactoryRegistry<br/>RoleKey → Factory"]
+    Loader --> Map["RoleFactoryRegistry<br/>RoleKey → RoleFactory 只读映射"]
 ```
 
 Factory 是公开无参的具体类，RoleFactory 是接口。Factory 只含稳定元数据与创建/接口适配逻辑，不保存 Context、当前 Worker 或 native 资源。Google 处理器生成 SPI 配置，框架不维护注册名单。[AutoService](https://github.com/google/auto/tree/main/service)、[ServiceLoader](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/ServiceLoader.html)

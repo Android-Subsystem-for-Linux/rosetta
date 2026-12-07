@@ -49,12 +49,12 @@ x64 前端直接译码 x86_64，并与 A64 前端共用后端、运行时和恢�
 xta64 是 A64 Linux guest 中的兼容层。它复用 Box64 的装载、动态链接、库包装、回调、信号与线程实现；Box64 的解释器和 dynarec 不进入产品 loader，`guest/xta64/src/run.rs` 只负责经执行入口运行 x64 并把事件交回兼容层，不维护第二套装载器或符号表。
 
 ```mermaid
-flowchart LR
-    X["x64 程序与未包装的 x64 库"] --> G["/dev/shim 执行入口：切换指令集与现场"]
-    G <--> S["shim x64 前端"]
-    G <--> A["xta64：Box64 兼容层与 A64 库"]
+flowchart TB
+    X["x64 程序与未包装的 x64 共享库"] --> G["/dev/shim 执行入口<br/>原生切换指令集与寄存器现场"]
+    G <--> S["shim x64 前端<br/>直接译为 A64 执行"]
+    G <--> A["xta64：Box64 兼容层<br/>与已包装 A64 系统库"]
     A --> B["shim A64 前端"]
-    B --> K["系统调用交给 Sentry"]
+    B --> K["systrap 交由 Sentry 处理系统调用"]
 ```
 
 包装（wrapping）是把 x64 库调用转换为 A64 库调用；执行入口是 xta64 经 [`/dev/shim`](x64-compat.md#devshim-执行接口) 取得的普通函数，负责切换指令集和寄存器现场。兼容层、库搜索、状态切换与 bridge 直接调用见 [x86_64 兼容层](x64-compat.md)。

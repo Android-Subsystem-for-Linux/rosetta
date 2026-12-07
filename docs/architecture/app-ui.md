@@ -22,16 +22,16 @@
 `RosettaApplication` 通过 `framework/startup` 提供的 `StartupEngine` 按进程精确路由启动任务（`@Trigger(processes = ...)`）：仅主界面进程执行 `DashboardStartupTasks`，`:supervisor` 进程只执行 `SupervisorStartupTasks`（并行打开 `supervisor.db` 与清理 `<cacheDir>/asset-fd/`），`:worker*` 与测试进程零启动任务。
 
 ```mermaid
-flowchart TD
-    A["RosettaApplication（StartupEngine 按进程路由）"] --> B["MainActivity：系统角色动画 → 同位静帧 → 收进状态胶囊、骨架升起"]
-    A --> C["IO 并行根节点：preferences / arcane_config / supervisor_engine → loopback_default_ip + arcane_container → arcane_sign_in"]
-    A --> W["Main 根节点：dashboard_browser（预热系统 WebView 与 CookieManager）"]
-    C --> D["dashboard_load：打开 /containers（复用已预热 WebView）"]
+flowchart TB
+    A["RosettaApplication<br/>StartupEngine 按进程路由"] --> B["MainActivity 启动页<br/>角色动画 → 静帧 → 状态胶囊与骨架"]
+    A --> C["IO 并行任务链<br/>preferences / arcane_config / supervisor_engine<br/>→ arcane_container → arcane_sign_in"]
+    A --> W["Main 预热节点<br/>dashboard_browser（WebView + CookieManager）"]
     W --> C
+    C --> D["dashboard_load<br/>复用已预热 WebView 打开 /containers"]
     W --> D
-    D --> E["Svelte 挂载当前环境的列表或空状态"]
-    E --> F["网页桥通知 → 测量标题与底部导航 → postVisualStateCallback"]
-    F --> G["启动界面原位淡出，报告 reportFullyDrawn()"]
+    D --> E["Svelte 挂载当前环境列表或空状态"]
+    E --> F["网页桥通知并测量导航<br/>postVisualStateCallback"]
+    F --> G["启动界面原位淡出<br/>调用 reportFullyDrawn()"]
     B --> G
 ```
 

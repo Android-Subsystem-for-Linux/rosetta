@@ -5,32 +5,32 @@
 **容器开启 `--label dev.rosetta.display=true` 且宿主设备存在硬件视频解码器时，Rosetta 通过 V4L2 M2M 状态解码节点 `/dev/video0` 与 VA-API 驱动 `asl_drv_video.so` 提供端到端零拷贝硬件视频解码：客体压缩码流经 UniFFI `&mut [u8]` 零拷贝填入 Android `MediaCodec` 原生 `DirectByteBuffer`，硬件解码出的 `NV12`/`P010` 帧直接落入 NDK `AImageReader` 的 `AHardwareBuffer`，并经 `zwp_linux_dmabuf_v1` 交由 Tier 1 `ASurfaceControl` HWC `DEVICE` Overlay 直接扫描输出。** 整体架构见 [图形与媒体架构](architecture.md)，真机 PSNR 与 CPU 卸载实测见 [图形与桌面渲染实测](../../results/graphics-and-desktop.md)。
 
 ```mermaid
-flowchart LR
-    subgraph Guest["Linux 容器"]
-        Player["ffmpeg / mpv / GStreamer / Chromium"]
+flowchart TB
+    subgraph Guest["1. Linux 容器"]
+        Player["ffmpeg · mpv · GStreamer · Chromium"]
         VA["asl_drv_video.so<br/>VA-API 驱动（H.264 / HEVC / VP9 / AV1）"]
+        DevNode["/dev/video0（字符设备 81:0）"]
         Player -->|"VA-API"| VA
-        Player -->|"V4L2 M2M"| DevNode
-        VA -->|"V4L2 M2M ioctl"| DevNode["/dev/video0（81:0）"]
+        VA -->|"V4L2 M2M ioctl"| DevNode
+        Player -->|"直连 V4L2 M2M"| DevNode
     end
-    subgraph Sentry["gVisor Sentry（runtime/core/sentry/pkg/sentry/extensions/v4l2）"]
-        V4L2Dev["V4L2 M2M 状态解码器<br/>OUTPUT（码流）+ CAPTURE（NV12/P010 DMA-BUF）"]
-        DevNode --> V4L2Dev
+    subgraph Sentry["2. gVisor Sentry（extensions/v4l2）"]
+        V4L2Dev["V4L2 M2M 状态解码器<br/>OUTPUT（共享 memfd 码流）+ CAPTURE（DMA-BUF）"]
     end
-    subgraph Host["Android DisplayRole（runtime/display）"]
-        VS["VideoServer（<dir>/video SEQPACKET）<br/>Tokio AsyncFd + JoinSet + 单帧在途节流"]
-        MC["VideoDecoderHost.kt<br/>QueuedWork.dispatcher 协程 + 异步 MediaCodec"]
-        AIR["NDK AImageReader<br/>AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY"]
-        Store["VideoFrameStore + GpuRegistry<br/>(st_dev, st_ino) → video_handle"]
-        WL["Wayland Server → ASurfaceControl<br/>HWC DEVICE Overlay + release sync_file"]
-        V4L2Dev -->|"SEQPACKET + memfd"| VS
-        VS <-->|"UniFFI Tokio suspend + &mut [u8]"| MC
-        MC -->|"ANativeWindow_toSurface"| AIR
-        AIR --> Store
-        Store -->|"DMA-BUF FD"| V4L2Dev
-        Store --> WL
+    DevNode --> V4L2Dev
+    subgraph Host["3. Android DisplayRole（runtime/display）"]
+        VS["VideoServer（&lt;dir&gt;/video SEQPACKET）<br/>Tokio AsyncFd · 单帧在途节流"]
+        MC["VideoDecoderHost.kt<br/>异步硬件 MediaCodec"]
+        AIR["NDK AImageReader<br/>COMPOSER_OVERLAY AHB"]
+        Store["VideoFrameStore + GpuRegistry<br/>NV12/P010 DMA-BUF 与围栏跟踪"]
+        WL["Wayland Server → ASurfaceControl<br/>HWC DEVICE Overlay 直出"]
+        VS <-->|"UniFFI suspend + &amp;mut [u8] 零拷贝"| MC
+        MC --> AIR --> Store
+        Store -->|"zwp_linux_dmabuf_v1"| WL
         WL -->|"previousReleaseFenceFd"| Store
     end
+    V4L2Dev <-->|"SEQPACKET + memfd / DMA-BUF FD"| VS
+    Store -->|"导出 CAPTURE DMA-BUF"| V4L2Dev
 ```
 
 ## 支持范围与硬件探测规则

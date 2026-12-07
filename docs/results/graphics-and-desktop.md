@@ -145,6 +145,6 @@
 
 | 未覆盖项 | 当前边界 |
 | --- | --- |
-| Release APK 实屏对比 | 第 1–4 节均为 `rosetta_debug.apk`（Rust `-Copt-level=2`、gfxstream `opt`，Go/ART 为 debug）；Release（全量 `opt` + R8 + Baseline Profile）尚未同机复测 |
+| Release APK 全矩阵实屏对比 | 除第 2.4 节直连多窗口桌面与无根 X11 验收使用 `rosetta_release.apk` 外，第 1–4 节其余 Tier 1/2 对照与吞吐数据均为 `rosetta_debug.apk`（Rust `-Copt-level=2`、gfxstream `opt`，Go/ART 为 debug）；Release（全量 `opt` + R8 + Baseline Profile）尚未补齐完整对照矩阵 |
 | Vulkan 1.2+ / Mesa Zink 设备 | 22101317C（Adreno 619）为 Vulkan 1.1.128（`zink_capable=false`）；Zink 桌面 GL 4.6 与 Vulkan ASG 实屏性能需在支持 Vulkan 1.2+ 且具备全部 Zink 扩展的真机上实测 |
 | 真实复杂桌面应用与 x64 3D | 浏览器/办公套件的长期内存与交互帧率、以及 Box64 x64 图形应用的端到端 3D 帧率尚未建立独立基线 |

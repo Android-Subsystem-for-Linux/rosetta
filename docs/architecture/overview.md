@@ -10,21 +10,21 @@ guest 是容器内运行的 Linux 程序，host 是承载它的 Android 系统�
 
 ```mermaid
 flowchart TB
-    CLI["devtools runsc"] -->|"content read：接入触发"| Edge["DevToolsProvider（:supervisor 进程）"]
-    CLI <-->|gRPC| Edge
-    Docker["宿主机 docker CLI"] -->|"Docker API 隧道"| Eng["engine Worker：dockerd + containerd"]
-    UI["App 界面<br/>MainActivity · DisplayActivity"] --> Sup["Supervisor：Worker 进程树"]
-    Edge -->|ISupervisor| Sup
-    Sup -.->|常驻角色| Eng
-    Sup -.->|可选常驻角色| Aud["audio Worker：PulseAudio + Oboe"]
-    Edge -->|"ISentry（命名的顶层 Sentry）"| S
-    Eng -->|"ISentry（子进程）"| S["Sentry Worker：Linux 内核语义"]
-    S -->|"IWorkerHost.spawn"| E["executor Worker：指令执行"]
-    S -.->|"可选具名子进程"| Disp["display:&lt;id&gt; Worker：Wayland / GPU / Video"]
-    S <-->|systrap 共享现场| E
-    S --> F["同进程 decorfs：宿主文件与虚拟属性"]
-    E --> Shim["shim：A64 / x64 翻译与恢复"]
-    UI -.->|IDisplay| Disp
+    CLI["宿主机 devtools runsc"] -->|"content read /attach"| Edge["DevToolsProvider<br/>（:supervisor 进程）"]
+    CLI <-->|"h2c gRPC"| Edge
+    Docker["宿主机 docker CLI"] -->|"devtools docker 隧道"| Eng["engine Worker<br/>dockerd + containerd"]
+    UI["App 界面<br/>MainActivity · DisplayActivity"] --> Sup["Supervisor<br/>Worker 进程树"]
+    Edge -->|"ISupervisor"| Sup
+    Sup -.->|"常驻角色"| Eng
+    Sup -.->|"可选常驻"| Aud["audio Worker<br/>PulseAudio + Oboe"]
+    Edge -->|"ISentry（顶层）"| S["Sentry Worker<br/>Linux 内核语义"]
+    Eng -->|"ISentry（子进程）"| S
+    S -->|"IWorkerHost.spawn"| E["executor Worker<br/>指令执行"]
+    S -.->|"可选具名子进程"| Disp["display:&lt;id&gt; Worker<br/>Wayland · GPU · Video"]
+    S <-->|"systrap 共享现场"| E
+    S --> F["同进程 decorfs<br/>宿主文件与虚拟属性"]
+    E --> Shim["shim<br/>A64 / x64 翻译与恢复"]
+    UI -.->|"IDisplay"| Disp
 ```
 
 | 角色 | 职责 |
@@ -57,7 +57,8 @@ sequenceDiagram
     participant S as sentry
     participant E as executor
     C->>P: content read /attach
-    P<-->C: gRPC 双向流（StartSupervisor / Start / stdio）
+    P->>C: Attach（h2c gRPC，按需 StartSupervisor）
+    C->>P: Start 与 stdin 流
     P->>Sup: spawn(sentry, 容器 ID)
     P->>S: ISentry.initialize / start
     S->>Sup: IWorkerHost.spawn(executor)
@@ -66,6 +67,7 @@ sequenceDiagram
     E->>E: 翻译并执行
     E->>S: syscall / 缺页 / 信号
     S-->>E: 结果，继续执行
+    P-->>C: stdout / stderr / Exit
 ```
 
 guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。shim 内部用于代码写保护和暂停的通知先在执行端处理；x64 系统调用还要经过 xta64 的调用约定转换。地址、TPIDR 与 syscall 的虚拟化见[代码生成](../subsystems/execution/codegen.md)，与 Sentry 的交接见 [Hosted 执行](../subsystems/execution/hosted.md)。
@@ -107,4 +109,4 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | fork 成本 | 无空闲 executor 时要等 Android 创建进程；复用仍有映射与页管理成本。并发 fork 结果见[验收结果](../results/acceptance.md#arm64-baseline) |
 | 文件元数据操作 | `stat`/`open` 逐级重验宿主路径并合成共享属性，名字操作需取跨进程桶锁；创建加删除约原生 3.3 倍，见[宿主文件系统性能](../results/filesystem.md) |
 | x86_64 | 能力边界取决于 Box64 兼容层与 shim x64 前端，见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)与 [shim 能力边界](../subsystems/execution/overview.md#能力边界) |
-| 图形与桌面 | `Xwayland` glamor 在回退至 MobileGlues 的设备（如 Adreno 619 Vulkan 1.1）上因缺少 `GL_OES_EGL_image` 回落软件渲染；嵌套 Wayland 合成器会叠加一次 IPC 与 `wl_shm` 纹理上传，见[图形与桌面渲染实测](../results/graphics-and-desktop.md) |
+| 图形与桌面 | 宿主硬件 Vulkan 探测要求 Vulkan ≥ 1.1（仅 Vulkan 1.0 或无硬件 Vulkan 的设备自动回落 GLES 3.2 + MobileGlues GL 4.0，均已支持 `Xwayland` glamor 硬件加速）；嵌套 Wayland 合成器会叠加一次 IPC 与 `wl_shm` 纹理上传，见[图形与桌面渲染实测](../results/graphics-and-desktop.md) |

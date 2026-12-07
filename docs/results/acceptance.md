@@ -25,13 +25,11 @@
 模拟器结果用于判断正确性。真机性能及独立 Hosted 的构建条件见[文件系统成本](filesystem.md)，不把独立入口的性能当作 APK 启动成本。
 
 ```mermaid
-flowchart LR
-    F["冻结源码 / APK / 原始输入"] --> A["ARM64 完整目标与分片"]
+flowchart TB
+    F["冻结源码 · APK · 原始测试输入"] --> A["ARM64 gVisor 完整目标与分片"]
     F --> X["Box64 原版 CTest 与参考输出"]
-    F --> C["保存恢复 / 共享 inode"]
-    A --> V["原判定 + 参考通过集合逐层比较"]
-    X --> V
-    C --> V
+    F --> C["checkpoint 恢复 · 共享 inode 专项"]
+    A & X & C --> V["原版判定 + 参考通过集合逐层零回退比较"]
 ```
 
 ## 验证一览

@@ -6,16 +6,15 @@ Protobuf 用 schema（消息结构定义）约定跨语言数据，gRPC 用这�
 
 ```mermaid
 flowchart TB
-    Proto["contracts/proto/rosetta"] --> BazelGo["Bazel · //bazel/toolchains/buf + protoc-gen-go"]
-    BazelGo --> Go["Go PB / gRPC（Bazel 输出树）"]
-    Go --> Core["runtime/core/sentry（sentry / engine）"]
-    Proto --> BazelJvm["Bazel · //contracts/proto:proto_jvm<br/>唯一 protoc + protoc-gen-grpc-{java,kotlin}"]
-    BazelJvm --> JVM["Java PB / gRPC Java / gRPC Kotlin（Bazel 输出树）"]
-    JVM --> AndroidConsumers["runtime/core/android · devtools/android"]
-    Proto --> BazelPy["Bazel · 唯一 protoc（--python_out + --pyi_out + grpclib）<br/>+ SandboxOptions 描述符"]
-    BazelPy --> DevTools["devtools/cli · Cosmopolitan Python Fat APE"]
-    Proto --> Prost["Bazel · prost-build（使用唯一预编译 protoc）"]
-    Prost --> Rust["runtime/core/shim"]
+    Proto["contracts/proto/rosetta<br/>唯一 Protobuf 契约源（输出树同源生成）"]
+    Proto --> BazelGo["Go 生成链<br/>buf + protoc-gen-go"]
+    Proto --> BazelJvm["JVM 生成链<br/>protoc + grpc-java/kotlin"]
+    Proto --> BazelPy["Python 生成链<br/>protoc + pyi + grpclib"]
+    Proto --> Prost["Rust 生成链<br/>prost-build + 唯一 protoc"]
+    BazelGo --> Core["runtime/core/sentry<br/>sentry · engine"]
+    BazelJvm --> AndroidConsumers["runtime/core/android<br/>devtools/android"]
+    BazelPy --> DevTools["devtools/cli<br/>Cosmo Python Fat APE"]
+    Prost --> Rust["runtime/core/shim<br/>Executor 引导协议"]
 ```
 
 - **Go（`runtime/core/sentry`）**：Bazel 在输出树通过 `//bazel/toolchains/buf`（跨平台惰性工具链）、`protoc-gen-go` 与 `protoc-gen-go-grpc` 直接生成 Go 代码并喂给 `rules_go`，源码树零落盘。

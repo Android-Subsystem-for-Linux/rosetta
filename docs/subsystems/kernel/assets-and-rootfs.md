@@ -48,18 +48,15 @@ flowchart TB
 APK 的 `assets/mnt/` 与容器 `/mnt/asl/` 保持 1:1 整树只读映射，分为 `opt/`（只读静态运行载荷）与 `run/`（运行期动态挂载点目录）。Sentry 在自己的源命名空间中将整个 `assets/mnt/` 只读挂到 `<dataDir>/assets/`，容器启动时单次只读 bind 到 `/mnt/asl/`，随后按顺序执行全部 OCI 挂载（开启音频或显示能力时直接覆盖 `/mnt/asl/run/{pulse,wayland,xdg}`）。OCI `bind` 源落在 `<dataDir>/assets/` 下且声明为只读时（例如 `--init` 绑定 `opt/init/tini`），直接从源命名空间只读挂入容器。
 
 ```mermaid
-flowchart LR
-    Core["guest/{glibc,xta64,init} + empty_dirs<br/>opt/{glibc,xta64,init}/ 与 run/{pulse,wayland,xdg}/"] --> Bundle["Bazel //app:rosetta_*"]
-    Graphics["guest/graphics<br/>opt/graphics/"] --> Bundle
-    Audio["runtime/audio<br/>opt/audio/"] --> Bundle
-    Bundle --> APK["APK assets/mnt/（STORED 不压缩）"]
-    Bundle --> Embed["standalone 的 embed.FS"]
-    APK --> R["Resources 接口"]
-    Embed --> R
+flowchart TB
+    Core["guest/{glibc,xta64,init}<br/>opt/{glibc,xta64,init} + 空 run/*"] --> Bundle["Bazel //app:rosetta_*"]
+    Media["guest/graphics + runtime/audio<br/>opt/graphics · opt/audio"] --> Bundle
+    Bundle --> APK["APK assets/mnt/<br/>（STORED 不压缩）"] & Embed["standalone<br/>同源 embed.FS"]
+    APK & Embed --> R["统一 Resources 接口"]
     R --> D["Sentry 源命名空间<br/>&lt;dataDir&gt;/assets"]
     D -->|"整树 1:1 只读挂载"| G["容器 /mnt/asl/<br/>opt/* + 纯空 run/*"]
-    D -->|"opt/init/tini 只读 OCI bind"| B["容器 /sbin/docker-init"]
-    Host["宿主 Audio / Display socket + tmpfs"] -->|"按能力覆盖挂载"| Run["容器 /mnt/asl/run/{pulse,wayland,xdg}"]
+    D -->|"opt/init/tini 只读 bind"| B["容器 /sbin/docker-init"]
+    Host["宿主 Audio / Display<br/>socket + 可写 tmpfs"] -->|"按能力覆盖挂载"| Run["容器 /mnt/asl/run/<br/>{pulse,wayland,xdg}"]
 ```
 
 ### 客体载荷清单与 `.metadata` 权限判定
@@ -101,7 +98,7 @@ sequenceDiagram
         alt 映射成功
             Note over U: 保留代理 FD 至进程退出
         else AppFuse 不可用或拒绝映射
-            U->>U: 复制到 <cacheDir>/asset-fd/，打开后立即 unlink
+            U->>U: 复制到 cacheDir/asset-fd/，打开后立即 unlink
             Note over U: 保留匿名副本 FD
         end
     end

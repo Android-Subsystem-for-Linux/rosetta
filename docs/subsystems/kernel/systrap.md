@@ -7,10 +7,13 @@
 systrap 用共享内存交接 guest 现场，Android 进程模型的差异由外围适配补齐。
 
 ```mermaid
-flowchart LR
-    S["Sentry 上游调度逻辑"] <-->|"共享 Context、队列与 futex"| E["executor 中的 shim"]
-    S <-->|"D-Bus：FD 与控制"| E
-    E --> T["原生执行线程"]
+flowchart TB
+    S["Sentry 上游 systrap 调度逻辑"]
+    E["executor Worker 中的 shim"]
+    T["a64-exec-* 原生执行线程"]
+    S <-->|"共享 Context · 队列 · futex"| E
+    S <-->|"D-Bus P2P：映射 FD 与控制"| E
+    E --> T
 ```
 
 ## 为什么需要接缝

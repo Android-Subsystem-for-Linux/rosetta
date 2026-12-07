@@ -27,10 +27,10 @@ OCI 挂载在 `/dev` 的文件系统不论声明什么类型，都换成 gVisor 
 ## 宿主 UDS 的身份
 
 ```mermaid
-flowchart LR
-    Guest["guest UID/GID"] --> DAC["通用 VFS 权限算法<br/>decorfs 提供合成属性"]
-    DAC --> DecorFS["Sentry 内 decorfs transport.BoundSocketFD"]
-    DecorFS --> Host["按真实 App 身份 connect / bind / accept<br/>保留真实宿主 errno"]
+flowchart TB
+    Guest["guest UID / GID"] --> DAC["通用 VFS 权限算法<br/>（decorfs 提供合成属性）"]
+    DAC --> DecorFS["Sentry 内 decorfs<br/>transport.BoundSocketFD"]
+    DecorFS --> Host["按真实 App 身份 connect / bind / accept<br/>原样保留真实宿主 errno"]
 ```
 
 在[宿主文件系统](../storage/overview.md)中，guest DAC 仍在 Sentry 判断；decorfs 使用真实 App 身份直接执行宿主 socket 操作。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。HostUDS=all 使用宿主 endpoint；禁用或创建受限时使用 synthetic endpoint，listener 与已接受连接沿各自 FD 生命周期存活。
@@ -38,12 +38,12 @@ flowchart LR
 ## 虚拟 cgroup v1
 
 ```mermaid
-flowchart LR
-    Kernel["Sentry Kernel"] --> Registry["原 CgroupRegistry<br/>cpu / cpuacct / cpuset<br/>devices / job / memory / pids"]
+flowchart TB
+    Kernel["Sentry Kernel"] --> Registry["上游 CgroupRegistry<br/>cpu · cpuacct · cpuset · devices · job · memory · pids"]
     Registry --> Roots["每个 controller 的内部 mount"]
-    Roots --> Sub["本容器子 cgroup"]
-    Sub --> View["/sys/fs/cgroup/<controller><br/>通过原 VFS bind 接入"]
-    Sub --> Tasks["Start / Exec 初始成员<br/>fork 按上游继承"]
+    Roots --> Sub["本容器专属子 cgroup"]
+    Sub --> View["/sys/fs/cgroup/&lt;controller&gt;<br/>经上游 VFS bind 暴露给容器"]
+    Sub --> Tasks["Start / Exec 初始成员<br/>fork 子任务按上游规则继承"]
 ```
 
 复用上游 `mountCgroupMounts`、`mountCgroupSubmounts` 的装配与引用所有权：登记 controller 的内部 filesystem/mount，在 Stage 创建容器子目录并挂到 guest，Start/Exec 使用该容器的初始成员身份。`proc` 输出、迁移和控制文件由上游实现。CPU/memory 默认值来自已有容器资源配置，不伪造宿主资源。

@@ -8,24 +8,20 @@
 
 ```mermaid
 flowchart TB
-    UI["App / 测试"] --> Sup["ISupervisor"]
-    CLI["devtools runsc · gRPC server"] -->|"content read /attach"| Prov["DevToolsProvider<br/>:supervisor 进程"]
-    CLI <-->|"adb reverse / Attach"| Prov
+    UI["App UI / 测试"] --> Sup["ISupervisor<br/>（:supervisor 进程）"]
+    CLI["宿主机 devtools runsc"] -->|"content read /attach<br/>+ adb reverse gRPC"| Prov["DevToolsProvider<br/>（:supervisor 进程）"]
     Prov --> Sup
     Sup --> Tree["WorkerTree"]
-    Tree --> W["IWorker<br/>连接 / attachHost / children / trim / 自终止"]
-    W --> C["WorkerConnection<br/>描述 + 角色业务 Binder"]
-    C --> Eng["IEngine"]
-    C --> S["ISentry"]
-    C --> E["IExecutor"]
-    C --> Disp["IDisplay"]
-    C --> Aud["IAudio"]
-    Tree -.->|"每个 Worker 一个"| H["IWorkerHost<br/>本 Worker 的子进程与资源"]
-    Prov --> S
-    UI --> S
-    UI --> Eng
-    UI --> Disp
-    UI --> Aud
+    Tree -.->|"每 Worker 独立身份"| H["IWorkerHost<br/>子进程派生 · 资产 FD"]
+    Tree --> W["IWorker<br/>connect · attachHost · trim · stop"]
+    W --> C["WorkerConnection<br/>出生描述 + 角色专属 Binder"]
+    subgraph Endpoints["角色专属 AIDL 接口"]
+        CoreEP["核心执行接口<br/>IEngine · ISentry · IExecutor"]
+        MediaEP["媒体扩展接口<br/>IDisplay · IAudio"]
+    end
+    C --> CoreEP & MediaEP
+    Prov -->|"ISentry"| CoreEP
+    UI --> CoreEP & MediaEP
 ```
 
 | 接口 | 调用方向 | 方法与职责 |
@@ -90,14 +86,14 @@ AIDL 用 `Envelope<T>` 传递跨 Binder 的载荷，当前实际载荷都是生�
 `SharedByteStream`（`com.github.rosetta.worker.parcel.SharedByteStream`，位于 `framework/worker/runtime`）是通用框架的大块顺序输出接口。App UI、`DevToolsProvider` 与任意角色均可经 AIDL 传递同一种可关闭的 Parcelable。生产者包括 `ISentry.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 和 `streamTrace()`。
 
 ```mermaid
-flowchart LR
-    S["Sentry Go 生产者"] -->|"逐槽写入"| M["固定大小的 memfd"]
-    M -->|"按偏移读取"| R["Android SharedByteStream"]
-    S <-->|"发布、归还、终态"| C["Unix 控制 socket"]
+flowchart TB
+    S["Sentry Go 生产者<br/>（8 × 16 KiB 环形槽）"] -->|"逐槽写入数据"| M["固定大小共享 memfd"]
+    S <-->|"ready_bytes / consumed / finished"| C["Unix 控制 socket"]
+    M -->|"FileChannel 按偏移读取"| R["Android SharedByteStream"]
     C <--> R
-    R --> UI["App UI"]
-    R --> D["DevToolsProvider (:supervisor)"]
-    D -->|"既有 gRPC"| CLI["devtools runsc"]
+    R --> UI["App UI 消费端"]
+    R --> D["DevToolsProvider（:supervisor）"]
+    D -->|"h2c gRPC stdout 帧"| CLI["宿主机 devtools runsc"]
 ```
 
 ### 交付与读取

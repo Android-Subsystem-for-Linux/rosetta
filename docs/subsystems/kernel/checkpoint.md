@@ -5,20 +5,17 @@
 **`runsc checkpoint` 把运行中容器的整个 gVisor 内核保存成 Android 上的一个镜像文件；`runsc restore` 在新的 sentry 里装回这个内核，guest 进程从保存时的位置继续运行。** 机制是上游 gVisor 的 `Kernel.SaveTo` / `Kernel.LoadFrom`：任务、寄存器、内存页、VFS 与网络栈一起序列化。本项目补齐树外对象的保存代码，并在恢复时重建宿主资源：decorfs 的宿主 FD、执行端进程和 stdio。
 
 ```mermaid
-flowchart LR
-    subgraph Save["checkpoint（原 sentry）"]
-        P["暂停全部任务<br/>取回寄存器"] --> F["文件系统 PrepareSave<br/>刷回缓存、记下已删除仍打开的文件"]
-        F --> W["写 checkpoint.img<br/>flate 压缩"]
-        W --> C["fsync + rename 落盘"]
-        C --> K["缺省：全部进程以 0 退出<br/>--leave-running：保持原运行/暂停状态"]
+flowchart TB
+    subgraph Save["1. checkpoint（原 Sentry）"]
+        P["暂停全部任务并取回寄存器"] --> F["文件系统 PrepareSave<br/>刷回缓存 · 记录已删仍打开文件"]
+        F --> W["写出 flate 压缩 checkpoint.img<br/>并 fsync + rename 原子落盘"]
+        W --> K["缺省：全部进程以 0 退出<br/>--leave-running：保持运行或暂停"]
     end
-    subgraph Restore["restore（新 sentry）"]
-        O["读镜像头<br/>核对 root/mounts、承诺地址容量"] --> L["LoadFrom<br/>新 MemoryFile 装回内存页"]
-        L --> A["decorfs 按名字重开宿主文件"]
-        A --> X["终止旧 exec 进程"]
-        X --> S["Kernel.Start<br/>init 使用新 stdio"]
+    subgraph Restore["2. restore（新 Sentry）"]
+        O["读取镜像头<br/>核对 root/mounts 与承诺地址容量"] --> L["LoadFrom 装回新 MemoryFile<br/>decorfs 按路径重开宿主文件"]
+        L --> X["清理旧 exec 进程<br/>Kernel.Start 绑定新 stdio 续跑"]
     end
-    K -. 镜像目录 .-> O
+    K -. "镜像目录" .-> O
 ```
 
 ## 命令

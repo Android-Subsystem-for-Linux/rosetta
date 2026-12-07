@@ -7,12 +7,12 @@
 decorfs 在 Sentry 进程内直接实现 gVisor VFS，在 guest 挂载表中的类型是 `decorfs`。不同容器访问同一宿主 inode 时按真实 `host_dev/host_ino` 共享内容和虚拟属性，没有 `container_id` 分区。
 
 ```mermaid
-flowchart LR
-    App["调用方提供 rootfs / bind 来源"] --> Mount["decorfs 挂载"]
-    Program["容器中的普通程序"] --> VFS["Sentry VFS：路径 / 权限 / FD"]
+flowchart TB
+    App["调用方提供 rootfs / bind 目录"] --> Mount["decorfs 原生挂载"]
+    Program["容器内普通 Linux 程序"] --> VFS["Sentry VFS（路径 · 权限 · FD）"]
     Mount --> VFS
-    VFS --> Host["宿主文件：内容 / mode / 大小 / 时间"]
-    VFS --> Metadata["filesystem/：guest UID/GID / xattr / l2s 计数"]
+    VFS --> Host["Android 宿主文件<br/>内容 · mode · 大小 · 时间"]
+    VFS --> Metadata["&lt;dataDir&gt;/filesystem/<br/>稀疏 UID/GID · xattr · l2s 计数"]
 ```
 
 ## 文件操作可见行为
@@ -119,12 +119,12 @@ flowchart TB
 **Android 的 App 数据目录不允许创建真实硬链接。decorfs 先尝试宿主 `linkat`，遇到 `EPERM`/`EACCES`/`EOPNOTSUPP` 时改用 link2symlink（l2s）：把原 inode 移进私有桶目录的固定名字 `<桶>/<object_id>` 下，每个 guest 名字成为指向它的内部软链接，对 guest 呈现为原文件。**
 
 ```mermaid
-flowchart LR
-    X["rootfs A / a"] -->|"内部软链接"| O["桶目录 / object_id<br/>原 inode"]
-    Y["rootfs B / b"] -->|"内部软链接"| O
+flowchart TB
+    X["目录项 A（内部软链接）"] --> O["桶目录承载对象 object_id<br/>（同一真实宿主 inode）"]
+    Y["目录项 B（内部软链接）"] --> O
     Z["已有真实硬链接"] --- O
-    FD["原 FD / 映射"] --- O
-    O --- S[("桶内槽<br/>object + links")]
+    FD["已打开 FD 与 mmap"] --- O
+    O --- S[("桶属性槽<br/>object + links 计数")]
 ```
 
 | 项目 | 规则 |

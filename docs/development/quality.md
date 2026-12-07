@@ -5,9 +5,9 @@
 **提交前运行统一质量门：`bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release`。它覆盖全部语言格式、静态分析、ELF 与 APK 二进制契约、依赖单一来源并运行全部宿主单元测试；需要 Android 设备的验证不在其中，入口见[测试](../testing/overview.md#测试层次)。**
 
 ```mermaid
-flowchart LR
-    Source["手写源码"] --> BazelGate["bazel test --build_tests_only //...<br/>Go / Rust / Python / Kotlin / Android Lint / ktlint / ELF / 依赖审计 / APK 审计"]
-    BazelGate --> Apk["//app:rosetta_debug<br/>//app:rosetta_release"]
+flowchart TB
+    Source["手写源码（Go / Rust / Python / C++ / Kotlin）"] --> BazelGate["统一质量门：bazel test --build_tests_only //...<br/>格式 · Clippy/Lint/mypy/ktlint · 宿主单测<br/>16KB 页对齐 · API 29 符号 · 依赖单一来源审计"]
+    BazelGate --> Apk["出包与产物审计<br/>//app:rosetta_debug · //app:rosetta_release"]
 ```
 
 | 门禁 | 覆盖范围 |

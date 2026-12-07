@@ -5,12 +5,12 @@
 **shim 用 `yaxpeax-x86` 译码 x86_64 指令并直接生成 A64 机器码，与 A64 前端共用后端、运行时、跳转表与精确恢复机制。** Box64 dynarec 不参与这条路径；尚未支持的指令明确返回 `Unsupported`，无解释器回退。
 
 ```mermaid
-flowchart LR
-    E["x64 ELF"] --> X["xta64：装载与库兼容"]
-    X --> D["shim：yaxpeax-x86 译码与语义分析"]
-    D --> A["A64 机器码（含 NEON / LSE）"]
-    A --> R["执行与精确恢复"]
-    R -->|系统调用 / 包装库| X
+flowchart TB
+    E["x64 ELF"] --> X["xta64：ELF 装载与库兼容"]
+    X --> D["shim：yaxpeax-x86 译码与区域分析"]
+    D --> A["生成 A64 机器码（含 NEON / LSE）"]
+    A --> R["原生执行与精确故障恢复"]
+    R -->|"SYSCALL / 包装库调用"| X
     X --> S["A64 系统调用路径 → Sentry"]
 ```
 
@@ -60,13 +60,13 @@ flowchart LR
 ## 内存序与原子操作
 
 ```mermaid
-flowchart LR
-    A["x64 访存"] --> B{"操作类型"}
-    B -->|普通读写| C["地址转换后直接访存（A64 弱序）"]
-    B -->|LOCK 或 XCHG| D{"操作数地址"}
-    D -->|对齐或 16 B 内未对齐| E["DMB ISH + LSE / LL-SC + DMB ISH"]
-    D -->|跨越 16 字节边界| F["排空同进程执行会话后排他执行"]
-    B -->|LFENCE / MFENCE / SFENCE| G["DMB LD / DMB SY / DMB ST"]
+flowchart TB
+    A["x64 访存与屏障指令"] --> B{"操作类型"}
+    B -->|"普通读写"| C["地址平移后直接访存<br/>（A64 弱内存序 STRONGMEM=0）"]
+    B -->|"LFENCE / MFENCE / SFENCE"| G["发射 DMB LD / DMB SY / DMB ST"]
+    B -->|"LOCK 前缀或 XCHG"| D{"操作数地址边界"}
+    D -->|"对齐或 16 B 内未对齐"| E["DMB ISH + LSE / LL-SC + DMB ISH"]
+    D -->|"跨越 16 字节边界"| F["排空同进程执行会话后<br/>进程内排他执行"]
 ```
 
 ### x64 内存序（`STRONGMEM=0`）
@@ -114,12 +114,10 @@ x64 运行期间 A64 `FPCR` 的 RMode/FZ 始终与 `MXCSR` 同步（`LDMXCSR`/`F
 ## SIMD 向量数据路径
 
 ```mermaid
-flowchart LR
-    Y["256 位 YMM 输入"] --> L["低 128 位：原生 V0–15"]
-    Y --> H["高 128 位：Frame.q16–31"]
-    L --> N["NEON 分半计算（V16–31 暂用）"]
-    H --> N
-    N --> R["按指令规则提交（VEX.128 清零高半部）"]
+flowchart TB
+    Y["256 位 YMM 向量输入"] --> L["低 128 位<br/>常驻原生 V0–15"] & H["高 128 位<br/>保存于 Frame.q16–31"]
+    L & H --> N["NEON 分两半计算<br/>（借用 V16–31 临时寄存器）"]
+    N --> R["按指令语义提交结果<br/>（VEX.128 自动清零高 128 位）"]
 ```
 
 `XMM0–15` 固定驻留原生 `V0–15`，`YMM0–15` 高 128 位存 `Frame.q16–31`；宽操作用 `Q28–31` 保原值、`Q24–27` 保待提交高半部，确保恢复只见原始或完整状态。传统 128 位整数 SSE 内存源强制检查 16 字节对齐（违规 `#GP`），`MOVDQU` 等允许未对齐。内存源读入临时 `V16` 后恢复使用捕获值不重读内存。

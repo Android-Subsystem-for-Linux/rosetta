@@ -5,41 +5,35 @@
 **宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内提供纯 Rust 标准 Wayland Server 与内置多窗口管理器（支持浮动/最大化/全屏/左右分屏平铺、纯 Rust SSD 标题栏与全屏遮挡剔除）、多线程 Kumquat GPU 服务、硬件视频解码服务与原生分层呈现管线；`libgfxstream_backend.so` 仅以无头渲染引擎运行，窗口生命周期与屏幕合成完全由 Android 原生 `ASurfaceControl`（Tier 1 默认主路径）及超层数/离屏降级 `NativeEglPresenter`（Tier 2）承担。** 容器声明 `--label dev.rosetta.display=true` 后，客体既可在不运行嵌套合成器的情况下直接组建多窗口桌面（`swaybg` + `waybar` + 原生 Wayland 应用 + `xwayland-satellite` 无根 X11 应用），也可通过标准 Linux 接口（Wayland、`DMA-BUF`、Linux DRM `drm_syncobj`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）直接驱动宿主 GPU 与硬件视频解码器，不引入废弃协议或软件渲染回退。
 
 ```mermaid
-flowchart LR
-    subgraph Guest["Linux 容器（/mnt/asl/）"]
-        App["2D/3D Wayland 应用 · waybar / swaybg<br/>xwayland-satellite（无根 X11）· 嵌套合成器（可选）<br/>Vulkan Compute · ffmpeg / mpv"]
-        GLStack["libasl-{egl,gbm,gles}.so<br/>Mesa Zink GL 4.6 / MobileGlues GL 4.0"]
-        VK["libasl-vulkan.so（Mesa gfxstream ICD）<br/>Wayland + X11/XCB DRI3 WSI"]
-        VA["asl_drv_video.so（VA-API 后端）"]
-        App --> GLStack
-        App --> VK
-        App --> VA
+flowchart TB
+    subgraph Guest["1. Linux 容器（/mnt/asl/）"]
+        App["2D/3D Wayland 应用 · waybar / swaybg<br/>xwayland-satellite（无根 X11）· ffmpeg / mpv"]
+        GLVK["libasl-{egl,gbm,gles}.so（Zink / MobileGlues）<br/>libasl-vulkan.so（Mesa gfxstream ICD）"]
+        VA["asl_drv_video.so<br/>VA-API 硬解驱动"]
+        App --> GLVK & VA
     end
-    subgraph Sentry["gVisor Sentry（runtime/core/sentry）"]
-        VirtGPU["/dev/dri/renderD128<br/>GEM / Blob / drm_syncobj / DMA-BUF"]
+    subgraph Sentry["2. gVisor Sentry（runtime/core/sentry）"]
+        SCM["decorfs AF_UNIX + SCM_RIGHTS<br/>dmabuf · sync_file · memfd"]
+        VirtGPU["/dev/dri/renderD128<br/>GEM · Blob · drm_syncobj"]
         V4L2["/dev/video0<br/>V4L2 M2M 状态解码器"]
-        SCM["decorfs SCM_RIGHTS<br/>dmabuf · sync_file · memfd · pipe"]
-        GLStack --> VirtGPU
-        VK --> VirtGPU
-        VA --> V4L2
-        App -->|"AF_UNIX"| SCM
     end
-    subgraph Host["Android DisplayRole（runtime/display）"]
-        WL["纯 Rust Wayland Server + 窗口管理器（wayland-0）<br/>32 项协议 · 纯 Rust SSD 标题栏 · 全屏遮挡剔除<br/>calloop 异步 syncobj + 惰性 3 槽 2D AHB"]
-        KQ["多线程 KumquatServer<br/>每客户端线程 · VirtioGpuFrontend 互斥保护"]
-        GFX["无头 libgfxstream_backend.so<br/>导出 COMPOSER_OVERLAY AHB"]
-        VS["VideoServer + MediaCodec + AImageReader<br/>VideoFrameStore 零拷贝 NV12/P010 AHB"]
-        REG["GpuRegistry（(st_dev, st_ino) → cb_handle）<br/>SyncobjRegistry（timeline 同步）"]
-        PRES["VsyncPresenter（AChoreographer）<br/>Tier 1: ASurfaceControl（默认主路径）<br/>Tier 2: NativeEglPresenter（超层/降级）"]
-        VirtGPU --> KQ --> GFX
-        V4L2 --> VS
-        SCM --> WL
-        KQ <--> REG
-        VS --> REG
+    App -->|"wayland-0"| SCM
+    GLVK --> VirtGPU
+    VA --> V4L2
+    subgraph Host["3. Android DisplayRole（runtime/display）"]
+        WL["纯 Rust Wayland Server + 窗口管理器<br/>32 项协议 · SSD 标题栏 · 全屏遮挡剔除"]
+        KQ["多线程 KumquatServer<br/>+ 无头 libgfxstream_backend.so"]
+        VS["VideoServer + MediaCodec<br/>+ AImageReader（NV12/P010 AHB）"]
+        REG["GpuRegistry · SyncobjRegistry<br/>DMA-BUF 句柄与 timeline 显式同步"]
+        PRES["VsyncPresenter（AChoreographer）<br/>Tier 1: ASurfaceControl · Tier 2: NativeEglPresenter"]
+        KQ & VS --> REG
         WL <--> REG
         WL --> PRES
     end
-    PRES --> Surface["DisplayActivity / ANativeWindow"]
+    SCM --> WL
+    VirtGPU --> KQ
+    V4L2 --> VS
+    PRES --> Surface["DisplayActivity / SurfaceFlinger HWC"]
 ```
 
 图形、显示与媒体专题按职责分为五篇：

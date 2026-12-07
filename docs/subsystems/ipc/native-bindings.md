@@ -11,14 +11,17 @@ Rosetta 在 Android 进程内部存在两类跨语言原生边界：**Kotlin ↔
 
 ```mermaid
 flowchart TB
-    Call[跨 Kotlin 原生边界] --> Go[Kotlin ↔ Go · gomobile]
-    Call --> Rust[Kotlin ↔ Rust · UniFFI]
-    Go --> Direct[标量 / 快照对象]
-    Go --> GoAsync["goasync（*Async + *Completion + CancelHandle）<br/>gobind-bazel 生成 GoAsync.kt / &lt;Pkg&gt;Async.kt / Suspend&lt;Iface&gt;.kt"]
-    Go --> PB[contracts/proto 单源 PB bytes]
-    Go --> JSON[OCI JSON / kotlinx.serialization]
-    Rust --> SyncU["同步 UniFFI：runtime/core/shim<br/>Executor（PB bytes + FD 列表）"]
-    Rust --> AsyncU["Tokio 异步 UniFFI：audio / display<br/>AudioServer / NativeDisplaySession<br/>suspend 方法与事件流"]
+    Call["Kotlin 跨原生语言边界"] --> Go["Kotlin ↔ Go（gomobile）"] & Rust["Kotlin ↔ Rust（UniFFI 0.33）"]
+    subgraph GoSide["Go 边界契约（SentryRole · EngineRole）"]
+        GoDirect["标量与不可变快照对象<br/>+ OCI JSON 原文"]
+        GoPB["contracts/proto 单源 PB bytes<br/>+ goasync 双向 suspend 协程"]
+    end
+    subgraph RustSide["Rust 边界契约（Executor · Audio · Display）"]
+        SyncU["同步 UniFFI（shim）<br/>Executor 引导 PB + OwnedFd"]
+        AsyncU["Tokio 异步 UniFFI（audio / display）<br/>suspend 控制与事件流"]
+    end
+    Go --> GoDirect & GoPB
+    Rust --> SyncU & AsyncU
 ```
 
 ---

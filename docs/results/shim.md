@@ -5,17 +5,11 @@
 在四个公开的单线程基准中，shim A64 的速度为原生的 0.63–0.90 倍，shim x64 为同机原版 Box64 的 0.94–1.31 倍：CoreMark 比 Box64 快 31%，SciMark2 与 Box64 持平，7-Zip 与 SQLite speedtest1 仍慢 5% 与 6%。这是 release 独立 Hosted 路径上程序自报的计算成绩，不能代表 APK 启动、多线程或系统调用密集的程序。
 
 ```mermaid
-flowchart LR
-    S["同一份基准源码"] --> A["A64 ELF"]
-    S --> X["x86_64 ELF"]
-    A --> N["A64 原生"]
-    A --> SA["Sentry / decorfs → shim A64"]
-    X --> B["原版 Box64"]
-    X --> SX["Sentry / decorfs → xta64 → shim x64"]
-    N --> V["核对程序自检与校验值，再比较成绩"]
-    SA --> V
-    B --> V
-    SX --> V
+flowchart TB
+    S["同一份公开基准源码"] --> A["编译 A64 ELF"] & X["编译 x86_64 ELF"]
+    A --> N["A64 原生直跑"] & SA["Sentry / decorfs<br/>→ shim A64"]
+    X --> B["同机原版 Box64"] & SX["Sentry / decorfs<br/>→ xta64 → shim x64"]
+    N & SA & B & SX --> V["核对程序自检与结果哈希一致后比较成绩"]
 ```
 
 ## 公开基准

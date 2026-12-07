@@ -14,7 +14,7 @@ sequenceDiagram
     participant P as DevToolsProvider (:supervisor)
     participant A as Android AMS
     participant S as SupervisorService (:supervisor)
-    C->>P: content read /attach/<port>/<token>
+    C->>P: content read /attach/{port}/{token}
     P-->>C: AttachResult{accepted}
     P->>C: Attach，metadata 认证
     alt Supervisor 尚未绑定

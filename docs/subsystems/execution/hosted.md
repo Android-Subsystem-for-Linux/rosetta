@@ -8,16 +8,16 @@ Hosted 是 shim 在 executor 进程中承接 gVisor systrap 的方式：经既�
 
 ```mermaid
 flowchart TB
-    E[Executor：对外生命周期] --> J[线程句柄与 Start 闸]
-    E --> C[控制 socket 取消端与 kill 接收端]
-    E --> S[Arc State]
+    E["Executor：对外生命周期"] --> J["线程句柄与一次性 Start 闸"]
+    E --> C["控制 socket 取消端与 kill 接收端"]
+    E --> S["Arc&lt;State&gt; 共享状态"]
     J --> S
-    S --> A[AddressSpace 与文件资源表]
-    S --> M[双页 syscall Message 与 Queue]
-    S --> R[RunControl：本地命令与执行许可]
-    S --> B[Code：产物目录与 Arena]
-    B --> X[entries：Executable 强所有权]
-    B --> N[JumpTables：每种 ISA 的非拥有入口表]
+    S --> A["AddressSpace<br/>与文件资源表"]
+    S --> M["双页 syscall Message<br/>与 Context Queue"]
+    S --> R["RunControl<br/>本地命令与执行许可"]
+    S --> B["Code<br/>产物目录与 24 MiB Arena"]
+    B --> X["entries<br/>Executable 强所有权"]
+    B --> N["JumpTables<br/>每 ISA 非拥有两级入口表"]
 ```
 
 `Executor` 持有原生线程的 join、一次性 Start sender、Wake 强引用和两个服务线程；线程只持 `Arc<State>`，不反向持有 Executor。UniFFI 导出 Executor 与四个方法，close 与 Drop 共用停止/join。

@@ -5,11 +5,11 @@
 不必先记住所有缩写。下面按阅读场景解释常用词；具体参数和限制由链接指向的专题维护。
 
 ```mermaid
-flowchart LR
-    Program["guest：容器里的程序"] --> Syscall["syscall：请求内核服务"]
+flowchart TB
+    Program["guest：容器里的 Linux 程序"] --> Syscall["syscall：请求内核服务"]
+    Program --> DBT["DBT（shim）：运行时翻译指令"]
     Syscall --> Sentry["Sentry：用户态 Linux 内核"]
-    Program --> DBT["DBT：运行时翻译指令"]
-    DBT --> Host["host：Android 设备"]
+    Sentry & DBT --> Host["host：承载运行的 Android 设备"]
 ```
 
 ## 运行程序

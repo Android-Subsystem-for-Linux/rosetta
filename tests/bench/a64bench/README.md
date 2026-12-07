@@ -7,11 +7,10 @@
 ## 构建与运行
 
 ```sh
-rustup target add aarch64-unknown-linux-musl   # 一次性
-./gradlew device --args='a64bench -serial <设备>'
+bazel run --config=local //tools/device -- a64bench -serial <设备>
 ```
 
-`a64bench` 命令先以 release 构建 aarch64 musl 静态 ELF（`target/aarch64-unknown-linux-musl/release/a64bench`）。macOS 默认 cc 不能当 musl 链接器，命令改用工具链自带的 rust-lld。随后把同一 ELF 推到设备 shell 原生运行，并放进 App 私有 rootfs `files/bench-rootfs`，经 Mac runsc 和 Android Provider 在容器内运行，比对同名指标。OCI bundle 保留在结果目录，文件系统输入仍位于设备。性能数据必须绑定同一 ELF、环境和运行参数，失败不能用另一轮结果替代。
+`a64bench` 命令先由 Bazel（`//tests/bench/a64bench:a64bench`，目标平台 `//bazel/platforms:linux_arm64_musl`）交叉构建 `aarch64` musl 静态 release ELF，随后把同一 ELF 推到设备 shell 原生运行，并放进 App 私有 rootfs `files/bench-rootfs`，经宿主机 `devtools runsc` 和 Android `DevToolsProvider` 在容器内运行，比对同名指标。OCI bundle 保留在结果目录，文件系统输入仍位于设备。性能数据必须绑定同一 ELF、环境和运行参数，失败不能用另一轮结果替代。
 
 ## 固定指令核的容器集成测量
 
@@ -21,7 +20,7 @@ CPU、流式 RMW/SIMD、表驱动间接跳转及跨调用 NZCV/LR 载荷按参�
 
 每个核跑四轮，逐轮输出 JSONL。第一轮单列，第二至四轮取中位数；流式核在计时范围外检查全部结果，间接分支检查各目标计数，callret 检查 callee 读到的 LR 和跨调用标志。`cold_blocks` 创建默认 4096 个不同入口；当前两条指令的块低于持久缓存的 16 条门槛，首轮本地翻译，后三轮复用已发布的代码与查找结构。其他核首轮可能命中磁盘缓存，须同时留存执行端缓存目录状态。大块准备、缓存维护、清零和输出均在计时范围外；一次核调用的固定入口、返回及 callret 的最终 LR 检查包含在时间内。
 
-`a64bench` 命令逐轮交替两侧并保存 `native-N.jsonl`、`guest-N.jsonl`；单独保存的两侧 JSONL 用 `./gradlew device --args='a64bench-compare native.jsonl guest.jsonl'` 对照。对照要求十二个核的四轮齐全，拒绝重复记录、迭代数差异和校验值差异，输出每次操作的时延与倍数。getpid 往返、fork 和页填充继续使用现有默认基准及 `forkonly`，分别报告系统调度和 AMS 出生开销。
+`a64bench` 命令逐轮交替两侧并保存 `native-N.jsonl`、`guest-N.jsonl`；单独保存的两侧 JSONL 用 `bazel run --config=local //tools/device -- a64bench-compare native.jsonl guest.jsonl` 对照。对照要求十二个核的四轮齐全，拒绝重复记录、迭代数差异和校验值差异，输出每次操作的时延与倍数。getpid 往返、fork 和页填充继续使用现有默认基准及 `forkonly`，分别报告系统调度和 AMS 出生开销。
 
 `a64bench -serial SERIAL -apk APK` 在已有安装时先经 `run-as` 以 debug 应用自身 UID 执行 `pm clear`，再用 `adb install -r` 覆盖安装，不卸载包；无安装时直接安装。每次显式指定 APK 都从空数据开始，避免 A/B 复用上一产物的持久缓存。清数据和安装前必须确认没有运行中的容器或 baseline。release 包不可 `run-as`：先用同一 ELF 经 debug 包布置 rootfs，再以同签名 release 包 `install -r` 覆盖，然后加 `-staged` 运行；`identity.json` 记录 `debuggable` 与 `rootfs_staged_earlier`。
 

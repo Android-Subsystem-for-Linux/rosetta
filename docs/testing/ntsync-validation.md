@@ -5,11 +5,11 @@
 **NT 同步设备使用三层测试：Go 中的状态与竞态测试、真实 guest ioctl 下的 Linux 官方 selftests，以及补充契约测试。** 官方测试保持原源码、参数、判定和 skip 行为，核对上游行为；契约测试核对本项目的对象、取消和关闭契约。这些专用测试不计入 gVisor syscall baseline。
 
 ```mermaid
-flowchart LR
-    S["固定 Linux selftests"] --> B["构建原始测试件"]
-    B --> R["通过 runsc 在容器执行"]
-    C["本项目契约测试"] --> R
-    R --> V["核对输出、退出状态与完整覆盖"]
+flowchart TB
+    S["固定 Linux 内核 ntsync selftests"] --> B["ntsync-build 构建原始测试 ELF"]
+    C["本项目补充契约与性能探针"] --> R["经 devtools runsc 在容器内执行"]
+    B --> R
+    R --> V["核对 TAP 覆盖、退出码与原始结果"]
 ```
 
 ## 构建测试件

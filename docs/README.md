@@ -15,11 +15,11 @@ Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内�
 
 ```mermaid
 flowchart TB
-    L1["1. guide · 上手运行、排错、术语"] --> L2["2. architecture · 全局架构、模块分工、App UI、存储布局、安全"]
-    L2 --> L3["3. subsystems · 8 大子系统设计与契约"]
-    L2 --> L4["4. development · Bazel 构建、质量门、Protobuf、依赖与 Fork"]
-    L4 --> L5["5. testing · 测试矩阵、验收契约、性能方法与专项测试"]
-    L5 --> L6["6. results · 验收成绩、指令/文件/图形/桌面/音频真机实测"]
+    L1["1. guide<br/>上手运行 · 排错 · 术语"] --> L2["2. architecture<br/>全局架构 · 模块 · UI · 存储 · 安全"]
+    L2 --> L3["3. subsystems<br/>8 大子系统设计与契约"]
+    L2 --> L4["4. development<br/>Bazel 构建 · 质量门 · Proto · 依赖与 Fork"]
+    L4 --> L5["5. testing<br/>测试矩阵 · 验收契约 · 性能方法"]
+    L5 --> L6["6. results<br/>验收成绩 · 指令/文件/图形/音频真机实测"]
 ```
 
 ---
@@ -42,7 +42,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [总体架构](architecture/overview.md) | 六大 Worker 角色、进程树、ARM64/x64 执行链路、跨语言边界、命名约定与已知限制 |
+| [总体架构](architecture/overview.md) | 五大 Worker 角色、进程树、ARM64/x64 执行链路、跨语言边界、命名约定与已知限制 |
 | [模块职责](architecture/modules.md) | 顶层目录与 Bazel 包分工、依赖方向、KSP2/UniFFI/gobind 代码生成归属 |
 | [App 与启动架构](architecture/app-ui.md) | `StartupEngine` DAG、Arcane WebView、`DisplayActivity` 桌面交互、启动页与 Baseline Profile |
 | [应用数据目录与存储布局](architecture/storage-layout.md) | `<filesDir>`、`<cacheDir>`、`<codeCacheDir>`、`supervisor.db` 与各子系统目录所有权 |
@@ -58,7 +58,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [角色与 Factory](subsystems/workers/roles.md) | `Role` / `RoleFactory` SPI 扩展模型与 6 类角色（`engine`/`audio`/`sentry`/`executor`/`display`/`devtools`） |
+| [角色与 Factory](subsystems/workers/roles.md) | `Role` / `RoleFactory` SPI 扩展模型与 5 类角色（`engine`/`audio`/`sentry`/`executor`/`display`） |
 | [管理与身份](subsystems/workers/management.md) | `SupervisorService`、`WorkerTree`、命名 Worker、常驻与领养规则、纯挂起管理链 |
 | [生命周期与级联停止](subsystems/workers/lifecycle.md) | 启动、连接、死亡观察、`retainSelf`、父死子停级联回收与重连协议 |
 | [空闲 executor 复用](subsystems/workers/executor-pool.md) | 自适应空闲池（上限 4、45 s/90 s 淘汰）、进程显示名与组件压力 `trim` 回收 |
@@ -140,7 +140,7 @@ flowchart TB
 | [质量门禁与审计](development/quality.md) | `bazel test --build_tests_only //...` 全语言 Lint/单测、ELF API 29/16 KB 审计与 APK 产物门禁 |
 | [Protobuf 生成](development/protobuf.md) | `contracts/proto/` 单一 schema 源与 Go/Kotlin/Python/Rust 多语言生成规则 |
 | [第三方依赖管理](development/third-party.md) | `MODULE.bazel` 固定版本叠加层、预编译工具链、只读子模块与单一来源门禁 |
-| [上游子模块分支与补丁维护](development/forks.md) | gVisor、moby/buildkit/platforms/sys、Arcane 与 MobileGlues 的 `rosetta` 补丁系列及升级流程 |
+| [上游子模块分支与补丁维护](development/forks.md) | gVisor、moby/buildkit/platforms/sys、Arcane、MobileGlues 与 gfxstream 的 `rosetta` 补丁系列及升级流程 |
 
 ---
 

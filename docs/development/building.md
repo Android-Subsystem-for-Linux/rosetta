@@ -23,7 +23,7 @@
 | 本地构建（默认） | 无需任何配置 | 克隆仓库即可开箱运行 `bazel test //...` 与 `bazel build //app:rosetta_debug`，使用 `//bazel/platforms:local` 约束与本机 SDK/NDK，**不下载**任何 Linux RBE 工具链或远端镜像 |
 | BuildBuddy RBE | `--config=rbe`（或写入 `.bazelrc.user`） | 跨平台支持 **macOS / Linux / Windows** 任意宿主，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64`（固定 `gcr.io/flame-public/rbe-ubuntu24-04@sha256:...` 镜像摘要）与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链以 `--jobs=80` 远端执行（含 Go/Rust/C++/Python/Kotlin/KSP2/Hilt/Android Lint/D8/R8/APK 与 AAB 打包），同时开启 `--experimental_platform_in_output_dir`、压缩远端缓存与 BES 面板；**无需本机安装 Android SDK/NDK**（`@ndk_tools` 与 `@android_sdk_tools` 完全惰性，RBE 仅拉取瘦身后的 `@ndk_tools_linux_x86_64` 与 `@android_sdk_linux_x86_64`），不同宿主 OS 与 CI 共享同一份远端缓存 |
 | RBE 编译 + 本地运行 | `--config=rbe_run` | 在 RBE 远端交叉编译当前宿主可运行工具（`//tools/device`、`//devtools/cli:devtools`、`//tools/systrap-sync`）并仅下载顶层产物到本机执行，避免开启 RBE 时为 `bazel run` 回退本地重编译 |
-| 本地执行覆盖 | `--config=local` | 关闭远端执行、远端缓存与 BES 上报，当 `.bazelrc.user` 全局开启 `--config=rbe` 时用于仅限本机执行的命令（`//bazel/lint:format`、`//tools/ide-sync`）或离线构建 |
+| 本地执行覆盖 | `--config=local` | 关闭远端执行、远端缓存与 BES 上报，当 `.bazelrc.user` 全局开启 `--config=rbe` 时用于仅限本机执行的命令（`//bazel/lint:format`、`//tools/device`）或离线构建 |
 
 本机 BuildBuddy 凭证统一配置在仓库根的 `.bazelrc.user`（已在 [.gitignore](../../.gitignore) 中忽略，不会随 Git 提交）：
 
@@ -98,29 +98,30 @@ bazel run --config=local //tools/device -- --help
 
 ```mermaid
 flowchart TB
-    subgraph Contracts["契约层（contracts/）"]
-        Proto["contracts/proto"]
-        Abi["contracts/shim-abi"]
+    subgraph Contracts["1. 契约层（contracts/）"]
+        Proto["contracts/proto<br/>Go · JVM · Python · Rust 同源生成"]
+        Abi["contracts/shim-abi<br/>xta64-bindings 派生 C / Go 常量"]
     end
-    subgraph Runtime["核心与子系统运行时（runtime/ + guest/ + devtools/）"]
-        Proto --> GoPB["Go PB / gRPC"] & JvmPB["JVM / gRPC Kotlin"] & PyPB["Python PB / grpclib"] & Prost["Rust prost"]
-        Abi --> XtaBind["tools/xta64-bindings"]
-        GoPB & XtaBind --> Sentry["runtime/core/sentry<br/>rules_go + stateify + gobind-bazel<br/>libgojni.so"]
-        Sentry -->|"GoArchive .x"| HostedAbi["tools/hosted-abi"]
-        HostedAbi & Prost --> Shim["runtime/core/shim<br/>rules_rust + UniFFI<br/>libshim.so"]
-        Audio["runtime/audio/native<br/>PulseAudio 17.0 / libsndfile / speexdsp / Oboe<br/>5 个 .so + UniFFI + mnt/opt/audio"]
-        Display["runtime/display/native + guest/graphics<br/>宿主 Wayland / Kumquat / VideoServer / 16KB gfxstream<br/>+ libasl-{egl,gbm,gles,vulkan} / Zink / MobileGlues / VA-API"]
-        Xta64["guest/xta64 + guest/glibc + guest/init<br/>mnt/{opt/{xta64,glibc,init},run/{pulse,wayland,xdg}}"]
-        Arcane["guest/arcane<br/>ui-image.{tar,json}"]
-        DevToolsCli["devtools/cli<br/>Cosmopolitan Python + uv Fat APE"]
+    subgraph CoreNative["2. 核心内核、DBT 与媒体原生层"]
+        Sentry["runtime/core/sentry<br/>rules_go · stateify · gobind-bazel<br/>libgojni.so"]
+        Shim["runtime/core/shim<br/>hosted-abi · rules_rust · UniFFI<br/>libshim.so"]
+        MediaNative["runtime/{audio,display}/native<br/>PulseAudio 17.0 · Oboe<br/>Wayland · Kumquat · 16KB gfxstream"]
+        Proto & Abi --> Sentry
+        Sentry -->|"GoArchive .x"| Shim
+        Proto --> Shim
     end
-    subgraph FrameworkAndApp["框架、Android 适配层与打包（framework/ + */android + app/）"]
-        Ksp["tools/ksp2-bridge<br/>KSP2 多轮（startup:ksp / worker:ksp / Room / AutoService / Hilt）"]
-        Hilt["tools/hilt-bridge<br/>Hilt 2.61 聚合 + 组件生成 + ASM 字节码注入"]
-        Worker["framework/{startup,uds,worker}"]
-        AndroidAdapters["runtime/{core,audio,display}/android + devtools/android"]
-        JvmPB & Sentry & Shim & Audio & Display & Ksp & Hilt --> AndroidAdapters
-        Worker & AndroidAdapters & Xta64 & Arcane & DevToolsCli --> App["//app:rosetta_debug（分布式 D8）<br/>//app:rosetta_release（R8 + profgen）"]
+    subgraph Payloads["3. 客体载荷、UI 镜像与宿主 CLI"]
+        GuestPkg["guest/{graphics,xta64,glibc,init}<br/>libasl-* · Zink · MobileGlues<br/>VA-API · boot · tini"]
+        ExtraPkg["guest/arcane（ui-image.tar）<br/>devtools/cli（Cosmo Python Fat APE）"]
+        Abi --> GuestPkg
+        Proto --> ExtraPkg
+    end
+    subgraph AndroidPack["4. Android 框架、KSP/Hilt 与 APK 打包"]
+        Codegen["tools/{ksp2-bridge,hilt-bridge}<br/>Startup · Worker 512 槽 · Room · Hilt 2.61"]
+        Adapters["framework/* + runtime/*/android<br/>+ devtools/android"]
+        App["//app:rosetta_debug（分布式 D8）<br/>//app:rosetta_release（R8 + profgen）"]
+        Proto & Sentry & Shim & MediaNative & Codegen --> Adapters
+        Adapters & GuestPkg & ExtraPkg --> App
     end
 ```
 

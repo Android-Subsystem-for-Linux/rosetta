@@ -37,11 +37,11 @@ bazel run --config=local //tools/device -- upstream-compare -reference-run <参�
 ## 执行与覆盖
 
 ```mermaid
-flowchart LR
-    Input["原 ELF / libs / aux<br/>App 私有测试 rootfs"] --> Fixture["一次 instrumentation<br/>PTY / UDS / connector / FIFO"]
-    Fixture --> Reclaim["回收夹具与容器"]
-    Reclaim --> CLI["devtools runsc / Provider / AIDL<br/>其他目标 Jobs2"]
-    CLI --> Results["freeze.json / summary.json<br/>逐子项输出与原 OCI 输入"]
+flowchart TB
+    Input["部署原版 ELF / libs / aux<br/>至 App 私有测试 rootfs"] --> Fixture["单次 instrumentation 阶段<br/>执行 PTY / UDS / FIFO 与隔离目标"]
+    Fixture --> Reclaim["回收全部测试夹具与容器并重开主界面"]
+    Reclaim --> CLI["宿主机 devtools runsc 阶段<br/>其余 252 个目标按 Jobs2 执行"]
+    CLI --> Results["写出 freeze.json · summary.json<br/>保存逐子项日志与原始 OCI 输入"]
 ```
 
 每次运行先把测试 rootfs 打成一个 tar 推到设备，以 App 身份整体替换 `files/upstream-rootfs-<架构>`，再逐个核对 ELF 指纹。原ELF在guest内枚举完整GTest索引。所有分片数量和one_sandbox均来自固定release；禁用body保留索引，按上游索引选取后才排除不执行项。同一分片的枚举、创建、全部子项和回收共用上游时限，排队的分片尚不计时。每个one_sandbox=False子项使用新Kernel，同分片顺序执行，最多两个分片并发。distribution保持单Kernel完整16项及原工作量，结果单列为补充诊断。

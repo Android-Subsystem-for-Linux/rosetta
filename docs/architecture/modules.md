@@ -6,29 +6,27 @@
 
 ```mermaid
 flowchart TB
-    App["app/ · UI / 业务调用方（@HiltAndroidApp / DataStore）"] --> Core
-    App --> DevTools["devtools/android · DevToolsProvider（:supervisor）"]
-    App --> Startup["framework/startup · 并发启动 DAG 框架<br/>annotations / core / hilt / ksp"]
-    App -.可选.-> Audio["runtime/audio/{android,native}<br/>常驻 AudioRole / PulseAudio 17.0 / Oboe"]
-    App -.可选.-> Display["runtime/display/{android,native} + guest/graphics<br/>按容器 DisplayRole / 原生 Wayland / Kumquat / 硬解视频 / ASurfaceControl"]
+    App["app/ · UI / 业务调用方<br/>@HiltAndroidApp · Compose · DataStore"] --> Core
+    App --> DevTools["devtools/android<br/>DevToolsProvider（:supervisor）"]
+    App --> Startup["framework/startup<br/>并发启动 DAG 框架"]
+    App -. "可选" .-> Audio["runtime/audio/{android,native}<br/>AudioRole · PulseAudio 17.0 · Oboe"]
+    App -. "可选" .-> Display["runtime/display + guest/graphics<br/>DisplayRole · Wayland · Kumquat · 硬解"]
     DevTools --> Core
     subgraph Core["runtime/core/{android,sentry,shim}"]
-        K["runtime/core/android（Kotlin/AIDL）<br/>EngineRole / SentryRole / ExecutorRole"]
-        G["runtime/core/sentry（Go）<br/>gVisor / sentry / decorfs / engine · libgojni.so"]
+        K["runtime/core/android（Kotlin/AIDL）<br/>EngineRole · SentryRole · ExecutorRole"]
+        G["runtime/core/sentry（Go）<br/>Sentry · decorfs · engine · libgojni.so"]
         S["runtime/core/shim（Rust）<br/>executor DBT · libshim.so"]
         K -->|"gobind-bazel"| G
         K -->|"UniFFI"| S
     end
-    K --> Worker["framework/worker/runtime · 通用多进程 Worker 框架<br/>Supervisor / WorkerService / Role / Hilt DI + SPI"]
+    K --> Worker["framework/worker/runtime<br/>Supervisor · WorkerService · Role SPI"]
     Audio --> Worker
     Display --> Worker
     Worker --> Startup
     S --- X["guest/xta64（Rust + Box64）<br/>x64 兼容层"]
-    Proto["contracts/proto"] --> JVM["//contracts/proto:proto_jvm · JVM PB / gRPC"]
+    Proto["contracts/proto<br/>单一 Protobuf 契约源"] --> JVM["JVM PB / gRPC"] & GoPB["Go PB / gRPC"] & HostCLI["devtools/cli<br/>Cosmo Python Fat APE"]
     JVM --> K
-    Proto --> GoPB["Go PB / gRPC（输出树）"]
     GoPB --> G
-    Proto --> HostCLI["devtools/cli · Cosmopolitan Python Fat APE"]
     KSP["framework/worker/{annotations,ksp}<br/>512 个 Service + 索引 + manifest"] --> Worker
 ```
 
@@ -91,11 +89,11 @@ flowchart TB
 ## KSP 的职责
 
 ```mermaid
-flowchart LR
-    Annotation["@RosettaProcess(count=512, name=worker)"] --> Processor["Service 生成器"]
-    Processor --> Classes["WorkerServiceGroup / Process0…511"]
+flowchart TB
+    Annotation["@RosettaProcess(count=512, name=worker)"] --> Processor["KSP2 Service 生成器"]
+    Processor --> Classes["WorkerServiceGroup<br/>Process0…511"]
     Processor --> Index["Count / of(index)<br/>零反射组件索引"]
-    Processor --> Manifest["非导出 Service<br/>:worker0…511"]
+    Processor --> Manifest["非导出 Service 清单<br/>:worker0…511"]
 ```
 
 注解只有 `count` 和 `name`，生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目（通过 `//tools/ksp2-bridge` 在 Bazel 沙箱内确定性输出）。统一组件池上限 512，所有角色共用，不预启动进程。角色注册（AutoService/ServiceLoader）与构建边界见[角色与 Factory](../subsystems/workers/roles.md)。

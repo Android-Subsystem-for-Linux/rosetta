@@ -89,12 +89,12 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 同一条预连接 D-Bus P2P 连接承载双向控制：Sentry 通过 `ExecutorControl` 的 `FilesUpdated` 交付映射资源、`SetProcessName` 更新宿主进程名，执行端反向调用 `FdSnapshot` 通知进程资源压力。
 
 ```mermaid
-flowchart LR
-    S["Sentry · Go"] -->|"ExecutorControl.FilesUpdated<br/>导入 / 关联 / 退役"| E["executor · 执行端"]
-    S -->|"ExecutorControl.SetProcessName<br/>进程名"| E
-    E -->|"SentryControl.FdSnapshot<br/>初始快照 / 显著压力变化"| S
-    S -->|"成功收件回复"| E
-    E -->|"确认文件更新序号"| S
+flowchart TB
+    S["Sentry（Go 控制客户端）"]
+    E["executor（Rust zbus 控制服务）"]
+    S -->|"ExecutorControl.FilesUpdated（导入 / 关联 / 退役）<br/>ExecutorControl.SetProcessName（同步进程名）"| E
+    E -->|"确认 applied_revision"| S
+    E -->|"SentryControl.FdSnapshot（初始与压力变化快照）"| S
 ```
 
 | 方向 | 对象路径 | 接口 / 方法 |

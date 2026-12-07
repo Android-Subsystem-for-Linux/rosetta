@@ -7,12 +7,12 @@
 ## 接入与生命周期
 
 ```mermaid
-flowchart LR
-    Guest["guest open / ioctl"] --> VFS["gVisor VFS / FDTable"]
-    VFS --> Instance["每次 open 独立的 ntsync 实例"]
-    Instance --> Objects["匿名 FD<br/>信号量 / 互斥量 / 事件"]
-    Objects --> Wait["对象队列 / 原子获取"]
-    Wait --> Task["gVisor Task 等待<br/>guest 时钟 / 信号 / 取消"]
+flowchart TB
+    Guest["guest open(/dev/ntsync) 与 ioctl"] --> VFS["gVisor VFS / FDTable"]
+    VFS --> Instance["每次 open 创建独立 ntsync 实例"]
+    Instance --> Objects["派生同步对象匿名 FD<br/>信号量 · 互斥量 · 事件"]
+    Objects --> Wait["等待队列登记与原子状态获取"]
+    Wait --> Task["gVisor Task 阻塞等待<br/>（绑定 guest 时钟 · 信号中断 · 取消）"]
 ```
 
 `boot.registerFilesystems` 在挂载设备文件系统前注册设备。上游 devtmpfs 根据注册项创建权限为 `0666` 的字符设备节点；设备号由当前 VFS 动态分配，不依赖 Android 的设备号。

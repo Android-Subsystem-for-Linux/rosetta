@@ -5,12 +5,16 @@
 **`9c7e988c` 的真机包级测量中，创建普通文件、写入 15 字节并删除的中位数为 139.5 µs，同轮原生为 42.8 µs，约为原生的 3.3 倍。** 逐项操作和完整 BusyBox 程序的数据取自更早的独立 Hosted 产物，那时属性还存在 SQLite 中，只能作为该产物的成本参考。
 
 ```mermaid
-flowchart LR
-    P["stat / open / rename"] --> L["名称重验证 / 桶观察或租约"]
-    L --> A["真实 statx + 共享属性"]
-    W["已有 FD 的写入"] --> C["观察文件能力，存在时取 inode 桶 EX 清除"]
-    C --> H["宿主定位写入"]
-    M["名字和属性修改"] --> T["桶租约 / 决定记录 / 共享槽"]
+flowchart TB
+    subgraph Lookup["路径查询与打开"]
+        P["stat / open"] --> L["名称逐级重验证 + 桶观察"] --> A["宿主 statx + 合成共享属性"]
+    end
+    subgraph Write["已打开 FD 写入"]
+        W["pwrite / write"] --> C["观察文件能力（存在时取桶 EX 清除）"] --> H["宿主定位写入"]
+    end
+    subgraph Mutate["名字与属性变更"]
+        M["create / unlink / rename / chown"] --> T["桶 EX 租约 + 待办决定记录 + 更新共享槽"]
+    end
 ```
 
 图示表示调用关系，不表示时间比例。

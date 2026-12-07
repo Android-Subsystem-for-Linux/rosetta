@@ -35,11 +35,11 @@ Docker API 的[隧道](../subsystems/engine/overview.md#docker-api)按 SO_PEERCR
 ## 拒绝表
 
 ```mermaid
-flowchart LR
-    Call["宿主 syscall"] --> Arch["核对 AArch64"]
+flowchart TB
+    Call["执行线程触发宿主 syscall"] --> Arch["核对 AArch64 架构"]
     Arch --> Fast["futex 等高频必要调用直接 ALLOW"]
-    Fast --> Rules["少量危险调用拒绝 / 必要的 PID 检查"]
-    Rules --> Result["命中拒绝 → EPERM<br/>其他 → ALLOW"]
+    Fast --> Rules["检查少量危险调用拒绝表与目标 PID"]
+    Rules --> Result["命中拒绝返回 EPERM · 其余 ALLOW"]
 ```
 
 | 拒绝调用 | 理由 |

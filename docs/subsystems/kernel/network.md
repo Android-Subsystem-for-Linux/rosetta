@@ -5,14 +5,16 @@
 **容器默认有一张 eth0，经 Sentry 进程内的用户态 NAT 网关访问外网：guest 的 TCP、UDP 与 ping 由 App UID 的普通 Android socket 发出，DNS 交给 Android 解析器，不需要 root、TUN 或 VpnService。IPv4 与 IPv6 同时可用，IPv6 的可达性跟随 Android 当前网络。发布端口把 Android 上的监听转给 guest 服务，guest 里的 root 照常绑定 80 等低端口。**
 
 ```mermaid
-flowchart LR
+flowchart TB
+    Client["Android 侧客户端"] -->|"如 127.0.0.1:8080"| Publish["发布端口监听器"]
     subgraph Sentry["Sentry 进程"]
-        App["guest 程序"] --> Guest["guest netstack<br/>eth0 10.0.2.100/24 · fd00::100/64"]
-        Guest <-->|veth| GW["网关 netstack<br/>路由器 10.0.2.2 · fd00::2<br/>DNS 10.0.2.3 · fd00::3<br/>混杂模式，以对端地址回包"]
-        GW --> NAT["TCP 转发 · UDP/ping 映射 · DNS"]
+        App["容器内 guest 程序"] --> Guest["guest netstack<br/>eth0 10.0.2.100/24 · fd00::100/64"]
+        Guest <-->|"虚拟 veth"| GW["网关 netstack（混杂模式）<br/>路由 10.0.2.2 / fd00::2<br/>DNS 10.0.2.3 / fd00::3"]
+        GW --> NAT["TCP 转发 · UDP/ping 映射 · DNS 解析"]
     end
-    NAT --> Socket["Android socket<br/>App UID"] --> Net["Android 网络<br/>Wi-Fi / 蜂窝 / VPN"]
-    Client["Android 上的客户端"] -->|"127.0.0.1:8080"| Publish["发布端口"] --> GW
+    Publish --> GW
+    NAT --> Socket["Android 宿主 socket（App UID）"]
+    Socket --> Net["Android 网络（Wi-Fi / 蜂窝 / VPN）"]
 ```
 
 网关是一个独立的 gVisor netstack，与 guest 的 netstack 同在 Sentry 进程，经一对 veth 相连。它在混杂模式下接收发往任意地址的包，在 Android 上为每条流打开一个 socket，再以原目的地址为源把应答写回 guest。这是 slirp4netns 与 gVisor netstack 转发器的做法：guest 看到的是一台普通路由器后的局域网，Android 看到的是 App 自己发起的连接。

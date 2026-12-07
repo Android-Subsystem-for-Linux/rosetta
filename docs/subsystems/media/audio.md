@@ -5,28 +5,26 @@
 **全局只运行一个常驻独立 Worker 进程 `AudioRole`（`RoleKey("audio")`、`persistentArguments = Arguments`、`retainSelf = true`），内置嵌入式 PulseAudio 17.0 服务与 Google Oboe（AAudio Fast Track）输出，固定监听 `<filesDir>/audio/pulse/native`。** 容器声明 `--label dev.rosetta.audio=true` 后自动挂入该 Unix socket 并获得 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`，多容器并发播放由单一 PulseAudio 原生混音，全局只向 Android 申请一份音频焦点；空闲时彻底关闭 Oboe 硬件流与 AudioFlinger 音轨、放弃焦点，保持零 CPU 唤醒。
 
 ```mermaid
-flowchart LR
-    subgraph Guest["Linux 容器（可多容器并发）"]
-        PAApp["libpulse 原生应用（pacat / mpv / Firefox 等）"]
-        ALSA["ALSA 应用 + pulse.conf"]
-        PW["Guest PipeWire + pulse-tunnel"]
-        ALSA --> PAApp
-        PW --> PAApp
+flowchart TB
+    subgraph Guest["1. Linux 容器（支持多容器并发混音）"]
+        ALSA["ALSA 应用 + pulse.conf"] --> PAApp["libpulse 客户端<br/>（pacat / mpv / Firefox 等）"]
+        PW["Guest PipeWire + pulse-tunnel"] --> PAApp
     end
-    subgraph Sentry["gVisor Sentry"]
-        UDS["decorfs 宿主 UDS（AF_UNIX stream）<br/>/mnt/asl/run/pulse/native<br/>同 UID SO_PASSCRED · SCM_RIGHTS（memfd / eventfd）"]
-        PAApp --> UDS
+    subgraph Sentry["2. gVisor Sentry"]
+        UDS["decorfs 宿主 UDS（/mnt/asl/run/pulse/native）<br/>同 UID SO_PASSCRED · SCM_RIGHTS（memfd / eventfd）"]
     end
-    subgraph AudioWorker["Android AudioRole（常驻 :workerN）"]
-        PA["rosetta-pa 线程<br/>嵌入式 PulseAudio 17.0<br/>pa_core（memfd SHM + srbchannel=true）"]
+    PAApp --> UDS
+    subgraph AudioWorker["3. Android AudioRole（全局常驻 Worker）"]
+        PA["rosetta-pa 线程：嵌入式 PulseAudio 17.0<br/>pa_core（memfd SHM + srbchannel=true）"]
         Sink["rosetta-sink 线程<br/>asl_output / asl-oboe（f32le 48 kHz 2ch）"]
-        Ring["无锁 SPSC Ring<br/>(burst×4).next_pow2().clamp(4096, 32768)<br/>自适应水线（2×burst ～ 3×burst+）"]
-        Oboe["Oboe 实时回调线程<br/>AAudio Fast Track（AUDIO_OUTPUT_FLAG_FAST）"]
-        Act["AudioSession 单协程 Actor<br/>Tokio UniFFI nextActivity() ↔ AudioManager Focus"]
-        UDS --> PA --> Sink --> Ring --> Oboe
+        Act["AudioSession 单协程 Actor<br/>UniFFI nextActivity() ↔ AudioFocus"]
+        Ring["无锁 SPSC Ring（4096–32768 帧）<br/>自适应水线（2×burst ～ 3×burst+）"]
+        Oboe["Oboe 实时回调线程<br/>AAudio Fast Track"]
+        PA --> Sink --> Ring --> Oboe
         Sink -.->|"tokio::sync::watch"| Act
         Act -.->|"setFocus(Play/Duck/Suspend)"| PA
     end
+    UDS --> PA
     Oboe --> AF["Android audioserver / AudioFlinger"]
 ```
 

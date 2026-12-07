@@ -5,24 +5,24 @@
 **engine 是常驻的 Worker 角色，在自己的进程里运行移植的 dockerd（Docker 29.10），containerd 用上游的 embedded 模式跑在同一进程。Docker API、CLI 与 compose 看到的是原版 dockerd；每个 containerd task 是一个 Rosetta 容器，即 engine 的一个 Sentry 子进程。** 宿主不能 mount、chown 或起 shim 进程，这些位置由 engine 注册的 containerd 插件和 [moby 分支](../../development/forks.md#3rdpartymoby7-个提交)的补丁替代。
 
 ```mermaid
-flowchart LR
-    HostCLI["宿主机 docker CLI"] -->|"本机 socket/管道 · docker context rosetta"| Fwd["devtools docker"]
-    Fwd -->|"HTTP/2 CONNECT · adb forward"| T
+flowchart TB
+    HostCLI["宿主机 docker CLI（context: rosetta）"] -->|"本机 Unix socket / 命名管道"| Fwd["宿主 devtools docker"]
+    Fwd -->|"HTTP/2 CONNECT（adb forward）"| T
     subgraph EngP["engine Worker 进程"]
-        subgraph Go["engine（Go，在 libgojni.so 里）"]
-            T["API 隧道"] -->|"docker.sock"| D
-            D["dockerd"] --> CD["containerd（embedded）"]
+        subgraph Go["engine（Go · libgojni.so）"]
+            T["API 隧道（@*.docker）"] -->|"docker.sock"| D["dockerd（Docker 29.10）"]
+            D --> CD["embedded containerd"]
             D --> Net["bridge 驱动 · engine 网络"]
-            CD --> Snap["overlay snapshotter（上游，清理经 decorfs）"]
+            CD --> Snap["overlay snapshotter<br/>（清理经 decorfs）"]
             CD --> Diff["differ rosetta"]
             CD --> RT["task 运行时"]
         end
         RT <-->|"engine.Host"| Role["EngineRole（Kotlin）"]
-        Diff -->|"decorfs 宿主侧 API"| FS["层目录 + filesystem/"]
     end
-    Role -->|"IWorkerHost.spawn · ISentry"| S["Sentry Worker（子进程）"]
+    Diff -->|"decorfs 宿主 API"| FS["镜像层目录 + filesystem/"]
+    Role -->|"IWorkerHost.spawn · ISentry"| S["Sentry Worker（容器子进程）"]
     S -->|"分层 rootfs"| FS
-    Net <-->|"eth0 · SOCK_DGRAM 链路"| S
+    Net <-->|"eth0 · SOCK_DGRAM"| S
 ```
 
 ## 进程与入口
@@ -121,25 +121,23 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 **engine 进程里有一个 gVisor netstack，角色是 RootlessKit 为 rootless Docker 创建的网络命名空间：每个 bridge 网络是其中的一个 bridge 设备，每个 endpoint 是一对链路，一端接 bridge，另一端加入容器的 Sentry；它的 eth0 经 NAT 网关出网，即 rootless Docker 的 tap0 与 slirp4netns。** 驱动与 osl 的接缝见 [moby 补丁](../../development/forks.md#3rdpartymoby7-个提交)，代码在 `runtime/core/sentry/pkg/engine/internal/network`。
 
 ```mermaid
-flowchart LR
-    subgraph Sentry1["Sentry：容器 A"]
-        A["eth0 172.17.0.2"]
+flowchart TB
+    subgraph Containers["容器 Sentry 子进程"]
+        A["容器 A · eth0<br/>172.17.0.2"]
+        B["容器 B · eth0<br/>172.18.0.2"]
     end
-    subgraph Sentry2["Sentry：容器 B"]
-        B["eth0 172.18.0.2"]
-    end
-    subgraph Engine["engine 网络（engine 进程）"]
-        D0["docker0 172.17.0.1"]
-        BR["br-… 172.18.0.1"]
-        E0["eth0 10.0.2.100"]
-        GW["NAT 网关 10.0.2.2 · DNS 10.0.2.3"]
+    subgraph Engine["engine 网络（engine 进程 gVisor netstack）"]
+        D0["docker0<br/>172.17.0.1"]
+        BR["自定义 br-…<br/>172.18.0.1"]
+        E0["engine eth0<br/>10.0.2.100"]
+        GW["NAT 网关 10.0.2.2<br/>内嵌 DNS 10.0.2.3"]
         D0 -->|"转发 · MASQUERADE"| E0
         BR -->|"转发 · MASQUERADE"| E0
         E0 --- GW
     end
     A <-->|"SOCK_DGRAM 链路"| D0
     B <-->|"SOCK_DGRAM 链路"| BR
-    GW --> Net["Android socket · App UID"]
+    GW --> Net["Android 宿主 socket（App UID）"]
 ```
 
 Create 按 spec 里的网络命名空间设置 Sentry 的网络 annotation `dev.gvisor.flag.network`，对应 runsc 复制它所在命名空间的做法；spec 已带这个 annotation 时以它为准，与 containerd-shim-runsc-v1 让 annotation 覆盖 runsc 参数相同：
