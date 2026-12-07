@@ -8,8 +8,8 @@
 bazel build //app:rosetta_debug //app:rosetta_android_test
 adb -s <设备> uninstall com.github.rosetta.app.test
 adb -s <设备> uninstall com.github.rosetta.app
-adb -s <设备> install bazel-bin/app/rosetta_debug.apk
-adb -s <设备> install bazel-bin/app/rosetta_android_test.apk
+adb -s <设备> install bazel-bin/app/outputs/apk/debug/rosetta-debug.apk
+adb -s <设备> install bazel-bin/app/outputs/apk/androidTest/debug/rosetta-androidTest.apk
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
 bazel run --config=local //tools/device -- upstream-build
 bazel run --config=local //tools/device -- upstream -serial <设备> -supplemental-timeout 900

@@ -5,6 +5,7 @@ load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
 load("//bazel/rules:apk_pack.bzl", "aab_audit_test", "apk_audit_test", "pack_aab", "pack_apk")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
+load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
 load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
 load("//bazel/rules:ksp2.bzl", "ksp2_generate")
 load("//bazel/rules:splash_portraits.bzl", "splash_portraits_res")
@@ -221,6 +222,7 @@ pack_apk(
     base_apk = ":app_base.apk",
     build_mode = "debug",
     native_libs = _NATIVE_LIBS,
+    out = "outputs/apk/debug/rosetta-debug.apk",
     stored_asset_dirs = _STORED_ASSET_DIRS,
     stored_asset_files = _STORED_ASSET_FILES,
     deps = _APP_PACK_DEPS,
@@ -250,6 +252,7 @@ pack_apk(
     build_mode = "release",
     dex_zip = ":rosetta_release_dex",
     native_libs = _NATIVE_LIBS,
+    out = "outputs/apk/release/rosetta-release.apk",
     stored_asset_dirs = _STORED_ASSET_DIRS,
     stored_asset_files = _STORED_ASSET_FILES,
     deps = _APP_PACK_DEPS,
@@ -259,11 +262,39 @@ pack_apk(
 pack_aab(
     name = "rosetta_debug_aab",
     apk = ":rosetta_debug",
+    out = "outputs/bundle/debug/rosetta-debug.aab",
 )
 
 pack_aab(
     name = "rosetta_release_aab",
     apk = ":rosetta_release",
+    out = "outputs/bundle/release/rosetta-release.aab",
+)
+
+export_artifacts(
+    name = "export_debug",
+    artifacts = {
+        ":rosetta_debug": "apk/debug/rosetta-debug.apk",
+        ":rosetta_debug_aab": "bundle/debug/rosetta-debug.aab",
+    },
+)
+
+export_artifacts(
+    name = "export_release",
+    artifacts = {
+        ":rosetta_release": "apk/release/rosetta-release.apk",
+        ":rosetta_release_aab": "bundle/release/rosetta-release.aab",
+    },
+)
+
+export_artifacts(
+    name = "export",
+    artifacts = {
+        ":rosetta_debug": "apk/debug/rosetta-debug.apk",
+        ":rosetta_release": "apk/release/rosetta-release.apk",
+        ":rosetta_debug_aab": "bundle/debug/rosetta-debug.aab",
+        ":rosetta_release_aab": "bundle/release/rosetta-release.aab",
+    },
 )
 
 # Instrumentation test APK (bundles busybox-aarch64 in assets/rootfs/busybox-aarch64).
@@ -335,6 +366,7 @@ pack_apk(
     testonly = True,
     base_apk = ":app_android_test_base.apk",
     build_mode = "debug",
+    out = "outputs/apk/androidTest/debug/rosetta-androidTest.apk",
     stored_asset_files = {
         "@guest_busybox//:busybox-aarch64": "rootfs/busybox-aarch64",
     },

@@ -55,9 +55,15 @@ git lfs pull
 bazel test --build_tests_only //...
 
 # 构建 Debug / Release / AndroidTest / Benchmark APK 与 App Bundle (.aab)
+# 产物自动落在固定的 bazel-bin/app/outputs/{apk,bundle}/...（无 ST-* 哈希目录）
 bazel build //app:rosetta_debug //app:rosetta_debug_aab
 bazel build //app:rosetta_release //app:rosetta_release_aab
 bazel build //app:rosetta_android_test //app/benchmark:benchmark_apk
+
+# 一键构建并导出到可见的仓库根 build/outputs/{apk,bundle}/...（同时兼容本地与 RBE）
+bazel run //app:export_debug
+bazel run //app:export_release
+bazel run //app:export
 
 # 编译并直接安装 Debug / Release APK 到设备
 bazel run --config=local //tools/device -- install
@@ -86,13 +92,29 @@ bazel run --config=local //tools/device -- --help
 
 质量检查的范围见[质量检查](quality.md)，设备测试见[测试](../testing/overview.md#测试层次)，安装与设备准备见[运行指南](../guide/running.md#1-构建与安装)。`cmd package compile -m speed -f` 是请求 Android 提前编译应用字节码（dexopt）；实际编译状态受 ROM 与 debuggable 属性影响，测量时应记录状态，不假定每次请求都有同样效果。
 
+### 关键产物固定位置
+
+`pack_apk` 与 `pack_aab` 将最终包暴露在顶层配置树下的固定路径（不再落入带随机哈希的 `bazel-out/*-ST-*/` 目录），Gradle/Android Studio 与 `bazel run //app:export*` 则同步落盘到被 Git 与 Bazel 忽略的仓库根 `build/outputs/`，两处相对目录结构完全一致：
+
+| 产物 | `bazel build` 固定路径 | Gradle / AS 与 `bazel run //app:export*` 固定路径 |
+|---|---|---|
+| Debug APK | `bazel-bin/app/outputs/apk/debug/rosetta-debug.apk` | `build/outputs/apk/debug/rosetta-debug.apk` |
+| Release APK | `bazel-bin/app/outputs/apk/release/rosetta-release.apk` | `build/outputs/apk/release/rosetta-release.apk` |
+| AndroidTest APK | `bazel-bin/app/outputs/apk/androidTest/debug/rosetta-androidTest.apk` | `build/outputs/apk/androidTest/debug/rosetta-androidTest.apk` |
+| Debug AAB | `bazel-bin/app/outputs/bundle/debug/rosetta-debug.aab` | `build/outputs/bundle/debug/rosetta-debug.aab` |
+| Release AAB | `bazel-bin/app/outputs/bundle/release/rosetta-release.aab` | `build/outputs/bundle/release/rosetta-release.aab` |
+| Benchmark APK | `bazel-bin/app/benchmark/outputs/apk/release/benchmark-release.apk` | — |
+| 宿主 CLI（Fat APE） | `bazel-bin/devtools/cli/devtools` | — |
+
+开启 `--config=rbe` 且 `.bazelrc.user` 配有 `--remote_download_minimal` 时，直接 `bazel build` 需附加 `--remote_download_toplevel` 才会把顶层 APK/AAB 拉回本地 `bazel-bin/`；使用 `bazel run //app:export*` 或 Gradle 任务则会自动下载并导出到 `build/outputs/`。
+
 ## Android Studio 根目录开箱接入（`tools/gradle-bridge/`）
 
 仓库直接用 Android Studio 打开根目录即可使用，**各业务子模块不维护任何 `build.gradle.kts`**。根目录仅保留极薄的 Gradle Wrapper 与 [settings.gradle.kts](../../settings.gradle.kts)（应用通用插件 `id("build.bazel.ide")`，实现位于 `tools/gradle-bridge/`）：
 
 1. **自包含 Bazel 引导**：按 `bazel.bin` / `BAZEL_BIN` / `local.properties` → 本机 `bazelisk` 或与 `.bazelversion` 匹配的 `bazel`（支持 `PATH`、Homebrew、WinGet、Scoop、登录 Shell）的顺序查找；若缺失（或 `bazel.toolchain.mode=download`），自动从 GitHub Releases 下载对应平台的官方二进制与 `.sha256`，校验通过后缓存到 `~/.gradle/bazel-toolchains/`，并自动注入 NDK 内置 `python3` 与 `ANDROID_HOME`/`ANDROID_NDK_HOME`。
 2. **动态模块同步、跨模块与三方库源码跳转**：Gradle Sync 时运行通用 Bazel Aspect（`//bazel/ide:project_info.bzl`），把 KSP2/Hilt/Room/AIDL/Proto/GoBind/UniFFI 的 `.srcjar` 与生成资源展开至被忽略的 `.ide/generated/`，在内存中动态 `include` 全部 15 个模块、建立模块间 `project(":...")` 依赖，并按 Bazel 解析的 `maven_coordinates`（`isTransitive = false`）与 `maven_repository` 自动映射全部三方 Maven 依赖（Android Studio 原生拉取并关联三方库 `-sources.jar`，支持直接跳转源码），同时将全部 Gradle 输出目录重定向到 `.ide/build/`（零源码树污染）。
-3. **100% Bazel 编译与原生安装调试 / 签名出包**：插件通过 AGP 9 `SingleArtifact.APK` 替换与 Bundle 任务改接，将 `:app:assembleDebug`、`:app:assembleRelease`、`:app:assembleDebugAndroidTest` 及 `:app:bundleDebug`、`:app:bundleRelease` 完整委托给 `BazelBuildApkTask` / `BazelBuildBundleTask`（零 Gradle Kotlin/D8/R8/AAPT2 执行），并写入标准 `output-metadata.json` 与 `redirect.txt`。在 Android Studio 中直接点击 **Run ▶**、**Debug 🐞**、**Build APKs / App Bundles**、**Generate Signed App Bundle or APK**（自动读取向导注入的 `android.injected.signing.*` 与 `android.injected.apk.location` 在本地重签并导出，不将私钥传入 Bazel/RBE 缓存）或运行单测与 AndroidTest，全部体验与原生 Gradle 工程保持一致。
+3. **100% Bazel 编译与原生安装调试 / 签名出包**：插件通过 AGP 9 `SingleArtifact.APK` 替换与 Bundle 任务改接，将 `:app:assembleDebug`、`:app:assembleRelease`、`:app:assembleDebugAndroidTest` 及 `:app:bundleDebug`、`:app:bundleRelease` 完整委托给 `BazelBuildApkTask` / `BazelBuildBundleTask`（零 Gradle Kotlin/D8/R8/AAPT2 执行），并写入标准 `output-metadata.json` 与 `redirect.txt`，同时将最终 APK/AAB 零拷贝硬链镜像至仓库根可见的 `build/outputs/{apk,bundle}/...`。在 Android Studio 中直接点击 **Run ▶**、**Debug 🐞**、**Build APKs / App Bundles**、**Generate Signed App Bundle or APK**（自动读取向导注入的 `android.injected.signing.*` 与 `android.injected.apk.location` 在本地重签并导出，不将私钥传入 Bazel/RBE 缓存）或运行单测与 AndroidTest，全部体验与原生 Gradle 工程保持一致。
 
 ## 构建架构与边界
 
@@ -153,7 +175,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 
 ## 零落盘生成物
 
-所有代码生成物与打包资产都写入 Bazel 输出树（或被忽略的 `.ide/`），不写入源码目录、不随源码提交：
+所有代码生成物与打包资产都写入 Bazel 输出树（或被忽略的 `.ide/` 与仓库根 `build/outputs/`），不写入源码目录、不随源码提交：
 
 - Go 协议绑定、`abi_generated.go`、`*_state_autogen.go` 与 `gobind-bazel` 胶水均在 Bazel 输出树内生成并直接参与 `rules_go` 编译（仅 `runtime/core/sentry/pkg/sentry/platform/systrap` 保留上游 go 分支自带的 `*_autogen.go` 与 `sighandler.built-in.arm64.bin`）。
 - Kotlin/Java 的 Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Worker Service + Manifest）、Hilt 2.61 聚合与组件、UniFFI Kotlin 绑定与启动页位图均在 Bazel 输出树生成。

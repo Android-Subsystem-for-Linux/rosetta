@@ -46,6 +46,7 @@ exports_files([
     "dex_r8.bzl",
     "elf_audit.bzl",
     "elf_audit.py",
+    "export_artifacts.bzl",
     "extract_gvisor_descriptor.py",
     "go_proto.bzl",
     "go_stateify.bzl",

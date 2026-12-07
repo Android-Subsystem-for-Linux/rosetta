@@ -4,9 +4,11 @@ import com.android.apksig.ApkSigner
 import com.android.apksig.KeyConfig
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
@@ -112,6 +114,38 @@ internal object IdeSigningHelper {
             redirectFile.parentFile.toPath().relativize(metadataFile.toPath()).toString()
         }.getOrElse { metadataFile.canonicalPath }.replace('\\', '/')
         redirectFile.writeText("#- File Locator -\nlistingFile=$rel\n", Charsets.UTF_8)
+    }
+
+    fun mirrorToWorkspaceOutputs(
+        workspaceDir: File,
+        bazelArtifact: Path,
+        materializedFile: Path,
+        fallbackRelPath: String,
+    ): Path {
+        val normalized = bazelArtifact.toAbsolutePath().toString().replace('\\', '/')
+        val marker = "/outputs/"
+        val idx = normalized.lastIndexOf(marker)
+        val relPath = if (idx >= 0) {
+            normalized.substring(idx + marker.length)
+        } else {
+            fallbackRelPath
+        }
+        val outputsRoot = workspaceDir.toPath().resolve("build/outputs").normalize()
+        val dest = outputsRoot.resolve(relPath).normalize()
+        require(dest.startsWith(outputsRoot)) {
+            "Refusing to mirror artifact outside build/outputs: $relPath"
+        }
+        Files.createDirectories(dest.parent)
+        Files.deleteIfExists(dest)
+        materializedFile.toFile().setWritable(true)
+        try {
+            Files.createLink(dest, materializedFile)
+        } catch (_: UnsupportedOperationException) {
+            Files.copy(materializedFile, dest, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: IOException) {
+            Files.copy(materializedFile, dest, StandardCopyOption.REPLACE_EXISTING)
+        }
+        return dest
     }
 
     private fun loadKey(signing: InjectedSigning): LoadedKey {

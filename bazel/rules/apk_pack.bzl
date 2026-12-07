@@ -100,7 +100,7 @@ def _pack_apk_impl(ctx):
         ),
     ]
 
-pack_apk = rule(
+_pack_apk_raw = rule(
     implementation = _pack_apk_impl,
     cfg = android_arm64_build_transition,
     attrs = {
@@ -129,6 +129,47 @@ pack_apk = rule(
     },
     toolchains = ["@rules_android//toolchains/android_sdk:toolchain_type"],
 )
+
+def _expose_apk_impl(ctx):
+    src = ctx.attr.src
+    in_apk = ctx.file.src
+    out_path = ctx.attr.out if ctx.attr.out else ctx.attr.name + ".apk"
+    out_apk = ctx.actions.declare_file(out_path)
+    ctx.actions.symlink(output = out_apk, target_file = in_apk)
+    providers = [DefaultInfo(files = depset([out_apk]))]
+    if ApkPackInfo in src:
+        providers.append(src[ApkPackInfo])
+    return providers
+
+_expose_apk = rule(
+    implementation = _expose_apk_impl,
+    attrs = {
+        "src": attr.label(allow_single_file = [".apk"], mandatory = True),
+        "out": attr.string(default = ""),
+    },
+)
+
+def pack_apk(name, out = None, visibility = None, tags = None, testonly = None, **kwargs):
+    """Packs an Android ARM64 APK and exposes it in the top-level bazel-bin tree without ST-* hashes."""
+    raw_name = "_" + name + "_raw"
+    raw_tags = list(tags) if tags else []
+    if "manual" not in raw_tags:
+        raw_tags.append("manual")
+    _pack_apk_raw(
+        name = raw_name,
+        tags = raw_tags,
+        testonly = testonly,
+        visibility = ["//visibility:private"],
+        **kwargs
+    )
+    _expose_apk(
+        name = name,
+        src = ":" + raw_name,
+        out = out if out else name + ".apk",
+        tags = tags,
+        testonly = testonly,
+        visibility = visibility,
+    )
 
 def _apk_audit_test_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
@@ -204,7 +245,8 @@ apk_audit_test = rule(
 
 def _pack_aab_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
-    out_aab = ctx.actions.declare_file(ctx.attr.name + ".aab")
+    out_path = ctx.attr.out if ctx.attr.out else ctx.attr.name + ".aab"
+    out_aab = ctx.actions.declare_file(out_path)
 
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
@@ -243,6 +285,7 @@ pack_aab = rule(
             allow_single_file = True,
         ),
         "min_sdk": attr.int(default = ANDROID_MIN_SDK),
+        "out": attr.string(default = ""),
         "_aab_packer": attr.label(
             default = Label("//tools/apk-packer:aab_packer"),
             executable = True,

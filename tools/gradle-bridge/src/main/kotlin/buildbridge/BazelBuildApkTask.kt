@@ -116,9 +116,15 @@ abstract class BazelBuildApkTask : DefaultTask() {
         } else {
             metadataFile
         }
+        val mirroredApk = IdeSigningHelper.mirrorToWorkspaceOutputs(
+            workspaceDir = workspaceDir,
+            bazelArtifact = builtApk,
+            materializedFile = destApk.toPath(),
+            fallbackRelPath = "apk/${variantName.get()}/${destApk.name}",
+        )
         IdeSigningHelper.writeListingRedirect(effectiveMetadata, File(redirectFilePath.get()))
 
-        logger.lifecycle("Materialized Bazel APK ($target) -> ${destApk.absolutePath}")
+        logger.lifecycle("Materialized Bazel APK ($target) -> $mirroredApk")
     }
 
     private fun writeOutputMetadata(outDirFile: File, fileName: String): File {

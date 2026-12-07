@@ -2,6 +2,7 @@
 .gradle
 .kotlin
 tools/gradle-bridge/.gradle
+build
 3rdparty
 tests/build
 target

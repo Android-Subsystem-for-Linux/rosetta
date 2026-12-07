@@ -96,6 +96,7 @@ abstract class BazelBuildBundleTask : DefaultTask() {
             IdeSigningHelper.reSignAab(builtAab, destAab.toPath(), signing, minSdk.get())
             logger.lifecycle("Re-signed AAB with IDE keystore (${signing.keyAlias})")
         } else {
+            Files.deleteIfExists(destAab.toPath())
             Files.copy(builtAab, destAab.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
 
@@ -110,13 +111,19 @@ abstract class BazelBuildBundleTask : DefaultTask() {
             destAab
         }
 
+        val mirroredAab = IdeSigningHelper.mirrorToWorkspaceOutputs(
+            workspaceDir = workspaceDir,
+            bazelArtifact = builtAab,
+            materializedFile = destAab.toPath(),
+            fallbackRelPath = "bundle/${variantName.get()}/${destAab.name}",
+        )
         val modelPath = bundleIdeModelPath.get()
         if (modelPath.isNotBlank()) {
             val modelFile = writeBundleIdeModel(File(modelPath), effectiveAab)
             IdeSigningHelper.writeListingRedirect(modelFile, File(redirectFilePath.get()))
         }
 
-        logger.lifecycle("Materialized Bazel AAB ($target) -> ${destAab.absolutePath}")
+        logger.lifecycle("Materialized Bazel AAB ($target) -> $mirroredAab")
     }
 
     private fun writeBundleIdeModel(modelFile: File, bundleFile: File): File {

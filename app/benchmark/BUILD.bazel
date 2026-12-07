@@ -56,6 +56,7 @@ pack_apk(
     base_apk = ":benchmark_base.apk",
     build_mode = "release",
     min_sdk = ANDROID_MIN_SDK,
+    out = "outputs/apk/release/benchmark-release.apk",
     deps = [":benchmark_lib"],
 )
 
