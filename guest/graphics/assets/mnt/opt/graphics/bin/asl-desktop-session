@@ -1,6 +1,28 @@
 #!/bin/sh
 set -eu
 
+USE_XWAYLAND=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --xwayland)
+            USE_XWAYLAND=1
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "asl-desktop-session: unknown option: $1" >&2
+            echo "usage: asl-desktop-session [--xwayland] [--] <command> [args...]" >&2
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 XDG_DIR="${XDG_RUNTIME_DIR:-/mnt/asl/run/xdg}"
 WAYLAND_NAME="${WAYLAND_DISPLAY:-wayland-0}"
 case "${WAYLAND_NAME}" in
@@ -30,9 +52,65 @@ if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/run/pulse/native ]; then
     export PULSE_SERVER="unix:/mnt/asl/run/pulse/native"
 fi
 
+ASL_FONTS_DIR="/mnt/asl/opt/graphics/share/fonts/harmonyos-sans"
+if [ -d "${ASL_FONTS_DIR}" ]; then
+    USER_FONTS_DIR="${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/fonts"
+    if [ ! -e "${USER_FONTS_DIR}/asl-harmonyos-sans" ] && mkdir -p "${USER_FONTS_DIR}" 2>/dev/null; then
+        ln -s "${ASL_FONTS_DIR}" "${USER_FONTS_DIR}/asl-harmonyos-sans" 2>/dev/null || true
+    fi
+fi
+
 if [ "$#" -eq 0 ]; then
-    echo "usage: asl-desktop-session <command> [args...]" >&2
+    echo "usage: asl-desktop-session [--xwayland] [--] <command> [args...]" >&2
     exit 2
+fi
+
+XSAT_PID=""
+cleanup() {
+    if [ -n "${XSAT_PID}" ]; then
+        kill "${XSAT_PID}" 2>/dev/null || true
+        wait "${XSAT_PID}" 2>/dev/null || true
+    fi
+}
+
+if [ "${USE_XWAYLAND}" -eq 1 ] && [ -z "${DISPLAY:-}" ]; then
+    XSAT_BIN="/mnt/asl/opt/graphics/bin/xwayland-satellite"
+    if [ ! -x "${XSAT_BIN}" ]; then
+        echo "asl-desktop-session: missing ${XSAT_BIN}" >&2
+        exit 1
+    fi
+    if ! command -v Xwayland >/dev/null 2>&1; then
+        echo "asl-desktop-session: --xwayland requested but Xwayland is not installed in container" >&2
+        exit 1
+    fi
+    XDISP_NUM=0
+    while [ -S "/tmp/.X11-unix/X${XDISP_NUM}" ] && [ "${XDISP_NUM}" -lt 32 ]; do
+        XDISP_NUM=$((XDISP_NUM + 1))
+    done
+    trap cleanup EXIT INT TERM
+    "${XSAT_BIN}" ":${XDISP_NUM}" &
+    XSAT_PID=$!
+    i=0
+    while [ ! -S "/tmp/.X11-unix/X${XDISP_NUM}" ]; do
+        if ! kill -0 "${XSAT_PID}" 2>/dev/null; then
+            echo "asl-desktop-session: xwayland-satellite exited before :${XDISP_NUM} became ready" >&2
+            exit 1
+        fi
+        i=$((i + 1))
+        if [ "${i}" -ge 100 ]; then
+            echo "asl-desktop-session: timed out waiting for /tmp/.X11-unix/X${XDISP_NUM}" >&2
+            exit 1
+        fi
+        sleep 0.05 2>/dev/null || sleep 1
+    done
+    export DISPLAY=":${XDISP_NUM}"
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+        dbus-run-session -- "$@"
+    else
+        "$@"
+    fi
+    rc=$?
+    exit "${rc}"
 fi
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then

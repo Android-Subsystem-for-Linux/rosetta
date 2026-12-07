@@ -1,10 +1,8 @@
 //! `xdg_wm_base` v6 (`xdg_surface`, `xdg_toplevel`, `xdg_popup`, `xdg_positioner`)
-//! and `zxdg_decoration_manager_v1` v1 protocol dispatch.
+//! protocol dispatch.
 
-use wayland_protocols::xdg::decoration::zv1::server::{
-    zxdg_decoration_manager_v1::{self, ZxdgDecorationManagerV1},
-    zxdg_toplevel_decoration_v1::{self, Mode as DecorationMode, ZxdgToplevelDecorationV1},
-};
+use std::collections::VecDeque;
+
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::{self, Anchor as PosAnchor, Gravity as PosGravity, XdgPositioner},
@@ -16,13 +14,15 @@ use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
 };
 
+use super::grab;
+use super::layout::xdg_geometry_origin;
 use super::shell::{
-    DecorationId, PopupData, PopupId, PositionerData, PositionerId, ToplevelData, ToplevelId,
-    XdgSurfaceData, XdgSurfaceId, remove_toplevel, send_popup_configure, send_toplevel_configure,
-    surface_origin,
+    PopupData, PopupId, PositionerData, PositionerId, ToplevelData, ToplevelId, XdgSurfaceData,
+    XdgSurfaceId, remove_toplevel, send_popup_configure,
 };
 use super::state::CompositorState;
 use super::surface::{IRect, SurfaceRole, surface_id};
+use super::wm::{self, DecorationState, WindowMode};
 
 fn compute_popup_rect(
     pos: PositionerData,
@@ -147,7 +147,9 @@ impl Dispatch<XdgWmBase, ()> for CompositorState {
                             surface_id: sid,
                             resource: res,
                             initial_configure_sent: false,
+                            pending_geometry: None,
                             geometry: None,
+                            last_acked_serial: 0,
                             toplevel_id: None,
                             popup_id: None,
                         },
@@ -241,9 +243,23 @@ impl Dispatch<XdgSurface, XdgSurfaceId> for CompositorState {
                         xdg_surface_id: *xid,
                         surface_id: sid,
                         resource: res,
-                        fullscreen: false,
+                        mode: WindowMode::Floating,
+                        minimized: false,
                         activated: false,
                         mapped: false,
+                        title: String::new(),
+                        app_id: String::new(),
+                        parent: None,
+                        min_size: (0, 0),
+                        max_size: (0, 0),
+                        is_modal: false,
+                        decoration: DecorationState::Unbound,
+                        pos: (0, 0),
+                        placed: false,
+                        saved_floating_rect: None,
+                        capabilities_sent: false,
+                        pending_configures: VecDeque::new(),
+                        acked_anchor: None,
                     },
                 );
                 state.shell.toplevel_order.push(tid);
@@ -268,7 +284,7 @@ impl Dispatch<XdgSurface, XdgSurfaceId> for CompositorState {
                     .copied()
                     .unwrap_or_default();
                 let parent_origin = parent_sid
-                    .map(|ps| surface_origin(state, ps))
+                    .map(|ps| xdg_geometry_origin(state, ps))
                     .unwrap_or((0, 0));
                 let (rx, ry, w, h) = compute_popup_rect(
                     pos,
@@ -305,7 +321,7 @@ impl Dispatch<XdgSurface, XdgSurfaceId> for CompositorState {
                 height,
             } => {
                 if let Some(xdg) = state.shell.xdg_surfaces.get_mut(xid) {
-                    xdg.geometry = Some(IRect {
+                    xdg.pending_geometry = Some(IRect {
                         x,
                         y,
                         width,
@@ -313,7 +329,10 @@ impl Dispatch<XdgSurface, XdgSurfaceId> for CompositorState {
                     });
                 }
             }
-            xdg_surface::Request::AckConfigure { .. } | xdg_surface::Request::Destroy => {}
+            xdg_surface::Request::AckConfigure { serial } => {
+                wm::on_ack_configure(state, *xid, serial);
+            }
+            xdg_surface::Request::Destroy => {}
             _ => {}
         }
     }
@@ -334,24 +353,87 @@ impl Dispatch<XdgToplevel, ToplevelId> for CompositorState {
         _data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
-            xdg_toplevel::Request::SetFullscreen { .. } => {
-                if let Some(tl) = state.shell.toplevels.get_mut(tid) {
-                    tl.fullscreen = true;
+            xdg_toplevel::Request::SetTitle { title } => {
+                if let Some(tl) = state.shell.toplevels.get_mut(tid)
+                    && tl.title != title
+                {
+                    tl.title = title;
+                    super::foreign_toplevel::on_toplevel_title_changed(state, *tid);
+                    state.mark_scene_dirty();
                 }
-                let activated = state.shell.toplevels.get(tid).is_some_and(|t| t.activated);
-                send_toplevel_configure(state, *tid, activated);
+            }
+            xdg_toplevel::Request::SetAppId { app_id } => {
+                if let Some(tl) = state.shell.toplevels.get_mut(tid)
+                    && tl.app_id != app_id
+                {
+                    tl.app_id = app_id;
+                    super::foreign_toplevel::on_toplevel_app_id_changed(state, *tid);
+                }
+            }
+            xdg_toplevel::Request::SetParent { parent } => {
+                let parent_id = parent
+                    .and_then(|p| p.data::<ToplevelId>().copied())
+                    .filter(|p| p != tid);
+                if let Some(tl) = state.shell.toplevels.get_mut(tid)
+                    && tl.parent != parent_id
+                {
+                    tl.parent = parent_id;
+                    super::foreign_toplevel::on_toplevel_parent_changed(state, *tid);
+                }
+            }
+            xdg_toplevel::Request::SetMinSize { width, height } => {
+                if let Some(tl) = state.shell.toplevels.get_mut(tid) {
+                    tl.min_size = (width.max(0), height.max(0));
+                }
+            }
+            xdg_toplevel::Request::SetMaxSize { width, height } => {
+                if let Some(tl) = state.shell.toplevels.get_mut(tid) {
+                    tl.max_size = (width.max(0), height.max(0));
+                }
+            }
+            xdg_toplevel::Request::Move { serial, .. } => {
+                grab::try_client_move(state, *tid, serial);
+            }
+            xdg_toplevel::Request::Resize { serial, edges, .. } => {
+                let edge_bits: u32 = edges.into();
+                grab::try_client_resize(state, *tid, serial, edge_bits);
+            }
+            xdg_toplevel::Request::SetMaximized => {
+                wm::set_window_mode(state, *tid, WindowMode::Maximized);
+            }
+            xdg_toplevel::Request::UnsetMaximized => {
+                if state
+                    .shell
+                    .toplevels
+                    .get(tid)
+                    .is_some_and(|t| t.mode == WindowMode::Maximized)
+                {
+                    wm::set_window_mode(state, *tid, WindowMode::Floating);
+                } else {
+                    let activated = state.shell.toplevels.get(tid).is_some_and(|t| t.activated);
+                    wm::send_toplevel_configure(state, *tid, activated, None, false, None);
+                }
+            }
+            xdg_toplevel::Request::SetFullscreen { .. } => {
+                wm::set_window_mode(state, *tid, WindowMode::Fullscreen);
             }
             xdg_toplevel::Request::UnsetFullscreen => {
-                if let Some(tl) = state.shell.toplevels.get_mut(tid) {
-                    tl.fullscreen = false;
+                if state
+                    .shell
+                    .toplevels
+                    .get(tid)
+                    .is_some_and(|t| t.mode == WindowMode::Fullscreen)
+                {
+                    wm::set_window_mode(state, *tid, WindowMode::Floating);
+                } else {
+                    let activated = state.shell.toplevels.get(tid).is_some_and(|t| t.activated);
+                    wm::send_toplevel_configure(state, *tid, activated, None, false, None);
                 }
-                let activated = state.shell.toplevels.get(tid).is_some_and(|t| t.activated);
-                send_toplevel_configure(state, *tid, activated);
             }
-            xdg_toplevel::Request::SetMaximized | xdg_toplevel::Request::UnsetMaximized => {
-                let activated = state.shell.toplevels.get(tid).is_some_and(|t| t.activated);
-                send_toplevel_configure(state, *tid, activated);
+            xdg_toplevel::Request::SetMinimized => {
+                wm::set_minimized(state, *tid, true);
             }
+            xdg_toplevel::Request::Destroy => {}
             _ => {}
         }
     }
@@ -382,7 +464,7 @@ impl Dispatch<XdgPopup, PopupId> for CompositorState {
                 .popups
                 .get(pid)
                 .and_then(|p| p.parent_surface_id)
-                .map(|ps| surface_origin(state, ps))
+                .map(|ps| xdg_geometry_origin(state, ps))
                 .unwrap_or((0, 0));
             let (rx, ry, w, h) = compute_popup_rect(
                 pos,
@@ -407,69 +489,5 @@ impl Dispatch<XdgPopup, PopupId> for CompositorState {
         state.shell.popups.remove(pid);
         state.shell.popup_order.retain(|id| id != pid);
         state.mark_scene_dirty();
-    }
-}
-
-impl GlobalDispatch<ZxdgDecorationManagerV1, ()> for CompositorState {
-    fn bind(
-        _state: &mut Self,
-        _dh: &DisplayHandle,
-        _client: &Client,
-        resource: New<ZxdgDecorationManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
-
-impl Dispatch<ZxdgDecorationManagerV1, ()> for CompositorState {
-    fn request(
-        state: &mut Self,
-        _client: &Client,
-        _resource: &ZxdgDecorationManagerV1,
-        request: zxdg_decoration_manager_v1::Request,
-        _data: &(),
-        _dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let zxdg_decoration_manager_v1::Request::GetToplevelDecoration { id, toplevel } = request
-        {
-            let did = DecorationId(state.alloc_id());
-            let res = data_init.init(id, did);
-            res.configure(DecorationMode::ServerSide);
-            if let Some(tid) = toplevel.data::<ToplevelId>().copied() {
-                state.shell.decorations.insert(did, (res, tid));
-            }
-        }
-    }
-}
-
-impl Dispatch<ZxdgToplevelDecorationV1, DecorationId> for CompositorState {
-    fn request(
-        _state: &mut Self,
-        _client: &Client,
-        resource: &ZxdgToplevelDecorationV1,
-        request: zxdg_toplevel_decoration_v1::Request,
-        _did: &DecorationId,
-        _dh: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-        if matches!(
-            request,
-            zxdg_toplevel_decoration_v1::Request::SetMode { .. }
-                | zxdg_toplevel_decoration_v1::Request::UnsetMode
-        ) {
-            resource.configure(DecorationMode::ServerSide);
-        }
-    }
-
-    fn destroyed(
-        state: &mut Self,
-        _client: ClientId,
-        _resource: &ZxdgToplevelDecorationV1,
-        did: &DecorationId,
-    ) {
-        state.shell.decorations.remove(did);
     }
 }

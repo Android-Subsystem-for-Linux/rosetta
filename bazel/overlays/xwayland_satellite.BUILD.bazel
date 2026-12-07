@@ -1,0 +1,109 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_proc_macro")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE",
+    "macros/Cargo.toml",
+    "testwl/Cargo.toml",
+    "wl_drm/Cargo.toml",
+])
+
+rust_proc_macro(
+    name = "macros",
+    srcs = glob(["macros/src/**/*.rs"]),
+    crate_name = "macros",
+    crate_root = "macros/src/lib.rs",
+    edition = "2021",
+    deps = [
+        "@xwayland_satellite_crates//:proc-macro2",
+        "@xwayland_satellite_crates//:quote",
+        "@xwayland_satellite_crates//:syn",
+    ],
+)
+
+genrule(
+    name = "wl_drm_env",
+    srcs = ["wl_drm/Cargo.toml"],
+    outs = ["wl_drm.env"],
+    cmd = """printf 'CARGO_MANIFEST_DIR=$${pwd}/%s\\n' "$$(dirname $(location wl_drm/Cargo.toml))" > $@""",
+)
+
+rust_library(
+    name = "wl_drm",
+    srcs = ["wl_drm/src/lib.rs"],
+    compile_data = ["wl_drm/src/drm.xml"],
+    crate_name = "wl_drm",
+    crate_root = "wl_drm/src/lib.rs",
+    edition = "2021",
+    proc_macro_deps = [
+        "@xwayland_satellite_crates//:wayland-scanner",
+    ],
+    rustc_env_files = [":wl_drm_env"],
+    deps = [
+        "@xwayland_satellite_crates//:wayland-client",
+        "@xwayland_satellite_crates//:wayland-server",
+    ],
+)
+
+_XSAT_DEPS = [
+    ":wl_drm",
+    "@xwayland_satellite_crates//:ab_glyph",
+    "@xwayland_satellite_crates//:bitflags",
+    "@xwayland_satellite_crates//:fontdue",
+    "@xwayland_satellite_crates//:hecs",
+    "@xwayland_satellite_crates//:log",
+    "@xwayland_satellite_crates//:num_enum",
+    "@xwayland_satellite_crates//:pretty_env_logger",
+    "@xwayland_satellite_crates//:rustix",
+    "@xwayland_satellite_crates//:smithay-client-toolkit",
+    "@xwayland_satellite_crates//:syslog",
+    "@xwayland_satellite_crates//:tiny-skia",
+    "@xwayland_satellite_crates//:wayland-client",
+    "@xwayland_satellite_crates//:wayland-protocols",
+    "@xwayland_satellite_crates//:wayland-server",
+    "@xwayland_satellite_crates//:xcb",
+    "@xwayland_satellite_crates//:xcb-util-cursor",
+]
+
+rust_library(
+    name = "xwayland_satellite_lib",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    compile_data = ["OpenSans-Regular.ttf"],
+    crate_name = "xwayland_satellite",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    proc_macro_deps = [":macros"],
+    rustc_env = {
+        "CARGO_PKG_VERSION": "0.8.3",
+        "VERGEN_GIT_DESCRIBE": "v0.8.3",
+    },
+    tags = ["manual"],
+    deps = _XSAT_DEPS,
+)
+
+rust_binary(
+    name = "xwayland-satellite",
+    srcs = ["src/main.rs"],
+    crate_name = "xwayland_satellite",
+    crate_root = "src/main.rs",
+    edition = "2024",
+    proc_macro_deps = [":macros"],
+    rustc_env = {
+        "CARGO_PKG_VERSION": "0.8.3",
+        "VERGEN_GIT_DESCRIBE": "v0.8.3",
+    },
+    rustc_flags = [
+        "-C",
+        "link-arg=-Wl,--disable-new-dtags",
+        "-C",
+        "link-arg=-Wl,-rpath,$$ORIGIN/../lib/private:$$ORIGIN/../lib/xta64",
+    ],
+    tags = ["manual"],
+    deps = [":xwayland_satellite_lib"] + _XSAT_DEPS,
+)

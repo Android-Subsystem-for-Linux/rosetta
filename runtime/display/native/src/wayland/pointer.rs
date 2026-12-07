@@ -20,17 +20,33 @@ use wayland_server::{
     protocol::wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer},
 };
 
-use super::seat::{CursorMode, LockedPointerData, LockedPointerId, focus_surface_root_toplevel};
-use super::shell;
+use super::grab::{self, GrabSource};
+use super::input_decode::{BTN_LEFT, BTN_RIGHT};
+use super::layout::{self, HitResult};
+use super::seat::{CursorMode, LockedPointerData, LockedPointerId};
+use super::shell::{focus_surface_root_toplevel, surface_root_toplevel};
+use super::ssd;
 use super::state::CompositorState;
 use super::surface::{SurfaceId, SurfaceRole, surface_id};
 
 pub(super) fn update_pointer_focus_and_motion(state: &mut CompositorState, time_ms: u32) {
+    if grab::handle_pointer_motion(state) {
+        return;
+    }
     if super::dnd::is_dragging(state) {
         super::dnd::handle_drag_motion(state, time_ms);
         return;
     }
-    let hit = shell::hit_test(state, state.seat.pointer_x, state.seat.pointer_y);
+    let detailed = layout::hit_test_detailed(state, state.seat.pointer_x, state.seat.pointer_y);
+    let ssd_hit = match detailed {
+        Some(HitResult::Ssd(tid, part)) => Some((tid, part)),
+        _ => None,
+    };
+    ssd::update_hover(state, ssd_hit);
+    let hit = match detailed {
+        Some(HitResult::Surface(sid, lx, ly)) => Some((sid, lx, ly)),
+        _ => None,
+    };
     let next_sid = hit.map(|(sid, _, _)| sid);
     if state.seat.pointer_focus != next_sid {
         let old_sid = state.seat.pointer_focus.take();
@@ -129,6 +145,9 @@ pub(super) fn handle_pointer_button(
     pressed: bool,
     time_ms: u32,
 ) {
+    if grab::handle_pointer_button(state, button, pressed, time_ms) {
+        return;
+    }
     if super::dnd::is_dragging(state) {
         if !pressed {
             super::dnd::handle_drag_drop(state);
@@ -138,17 +157,48 @@ pub(super) fn handle_pointer_button(
     }
     if !state.seat.is_pointer_locked() {
         update_pointer_focus_and_motion(state, time_ms);
+        let ssd_hit =
+            match layout::hit_test_detailed(state, state.seat.pointer_x, state.seat.pointer_y) {
+                Some(HitResult::Ssd(tid, part)) => Some((tid, part)),
+                _ => None,
+            };
+        if ssd::handle_pointer_button(state, ssd_hit, button, pressed, time_ms) {
+            return;
+        }
     }
     let Some(sid) = state.seat.pointer_focus else {
         return;
     };
     if pressed {
         focus_surface_root_toplevel(state, sid);
+        if state.seat.alt_held()
+            && !state.seat.is_pointer_locked()
+            && let Some(tid) = surface_root_toplevel(state, sid)
+        {
+            let (px, py) = (state.seat.pointer_x, state.seat.pointer_y);
+            if button == BTN_LEFT {
+                grab::start_move(state, tid, GrabSource::Pointer { button }, px, py);
+                return;
+            }
+            if button == BTN_RIGHT {
+                let edges = grab::quadrant_resize_edges(state, tid, px, py);
+                grab::start_resize(state, tid, GrabSource::Pointer { button }, edges, px, py);
+                return;
+            }
+        }
     }
     let Some(cid) = state.surfaces.get(&sid).map(|s| s.client_id.clone()) else {
         return;
     };
     let serial = state.next_serial();
+    if pressed {
+        state.seat.last_press = Some((
+            serial,
+            GrabSource::Pointer { button },
+            state.seat.pointer_x,
+            state.seat.pointer_y,
+        ));
+    }
     let btn_state = if pressed {
         ButtonState::Pressed
     } else {

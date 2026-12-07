@@ -231,13 +231,14 @@ impl GlobalDispatch<WlOutput, ()> for CompositorState {
     fn bind(
         state: &mut Self,
         _dh: &DisplayHandle,
-        _client: &Client,
+        client: &Client,
         resource: New<WlOutput>,
         _global_data: &(),
         data_init: &mut DataInit<'_, Self>,
     ) {
         let output = data_init.init(resource, ());
         state.output.send_output_info(&output);
+        super::foreign_toplevel::on_client_bound_output(state, &client.id(), &output);
         state.output.outputs.push(output);
     }
 }

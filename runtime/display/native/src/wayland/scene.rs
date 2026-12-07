@@ -16,11 +16,13 @@ use crate::bridge::{
     RosettaComposeLayer, ShmSource,
 };
 use crate::pixel::{DRM_FORMAT_ABGR8888, PixelRect, is_opaque_fourcc};
+use crate::viewport::cull_occluded_layers;
 
+use super::layout::{surface_origin, toplevel_surface_origin};
 use super::seat::CursorMode;
-use super::shell::{layer_surface_rect, surface_origin, toplevel_origin};
+use super::shell::{ToplevelId, layer_surface_rect};
 use super::state::CompositorState;
-use super::surface::{SurfaceContent, SurfaceId};
+use super::surface::{SurfaceContent, SurfaceId, SurfaceRole};
 
 const DEFAULT_CURSOR_SIZE: i32 = 24;
 
@@ -36,78 +38,48 @@ pub fn build_scene(state: &mut CompositorState) -> BuiltScene {
     let phys_h = state.output.config.height as i32;
     let scale = state.output.config.scale;
     let mut layers = Vec::with_capacity(8);
-    let mut referenced_cbs = HashSet::new();
 
-    collect_layer_surfaces(
-        state,
-        Layer::Background,
-        scale,
-        &mut layers,
-        &mut referenced_cbs,
-    );
-    collect_layer_surfaces(
-        state,
-        Layer::Bottom,
-        scale,
-        &mut layers,
-        &mut referenced_cbs,
-    );
-
-    let toplevels = state.shell.toplevel_order.clone();
-    for tid in toplevels {
-        let Some(tl) = state.shell.toplevels.get(&tid) else {
-            continue;
-        };
-        if !tl.mapped {
-            continue;
-        }
-        let sid = tl.surface_id;
-        let (ox, oy) = toplevel_origin(state, tid);
-        collect_surface_tree(state, sid, ox, oy, scale, &mut layers, &mut referenced_cbs);
-    }
-
+    let active_fs = active_fullscreen_toplevel(state);
     let popups = state.shell.popup_order.clone();
-    for pid in popups {
-        if let Some(p) = state.shell.popups.get(&pid) {
-            let sid = p.surface_id;
-            let (ox, oy) = surface_origin(state, sid);
-            collect_surface_tree(state, sid, ox, oy, scale, &mut layers, &mut referenced_cbs);
+    if let Some(fs_tid) = active_fs {
+        // Per xdg_toplevel.set_fullscreen, a fullscreen toplevel owns the entire output over
+        // an opaque black backdrop (hiding desktop shell/background/other windows beneath it).
+        // Keeping only this backdrop below `fs_tid` lets `cull_occluded_layers` drop it when
+        // `fs_tid` is opaque (1-layer DIRECT_SCANOUT) while keeping alpha-format fullscreen
+        // apps (e.g. ABGR8888 GL/Vulkan games) on 2 hardware overlay layers without GLES fallback.
+        layers.push(solid_black_layer(phys_w, phys_h));
+        collect_toplevel_window(state, fs_tid, scale, &mut layers);
+        for &pid in &popups {
+            if popup_belongs_to_toplevel(state, pid, fs_tid) {
+                collect_popup_window(state, pid, scale, &mut layers);
+            }
         }
+    } else {
+        collect_layer_surfaces(state, Layer::Background, scale, &mut layers);
+        collect_layer_surfaces(state, Layer::Bottom, scale, &mut layers);
+
+        let toplevels = state.shell.toplevel_order.clone();
+        for tid in toplevels {
+            collect_toplevel_window(state, tid, scale, &mut layers);
+        }
+        for &pid in &popups {
+            collect_popup_window(state, pid, scale, &mut layers);
+        }
+
+        collect_layer_surfaces(state, Layer::Top, scale, &mut layers);
     }
 
-    collect_layer_surfaces(state, Layer::Top, scale, &mut layers, &mut referenced_cbs);
-    collect_layer_surfaces(
-        state,
-        Layer::Overlay,
-        scale,
-        &mut layers,
-        &mut referenced_cbs,
-    );
+    collect_layer_surfaces(state, Layer::Overlay, scale, &mut layers);
 
     // Emit drag-and-drop icon surface (if dragging) and software cursor above windows.
     if let Some(icon_sid) = super::dnd::drag_icon_surface(state) {
         let px = state.seat.pointer_x.round() as i32;
         let py = state.seat.pointer_y.round() as i32;
-        collect_surface_tree(
-            state,
-            icon_sid,
-            px,
-            py,
-            scale,
-            &mut layers,
-            &mut referenced_cbs,
-        );
+        collect_surface_tree(state, icon_sid, px, py, scale, &mut layers);
     }
-    append_cursor_layer(state, scale, &mut layers, &mut referenced_cbs);
+    append_cursor_layer(state, scale, &mut layers);
 
-    // Prepend black solid background unless the bottom layer already covers the full screen opaquely.
-    let covered_opaquely = layers.first().is_some_and(|l| {
-        l.blend_mode == ROSETTA_BLEND_NONE
-            && l.dst_left <= 0
-            && l.dst_top <= 0
-            && l.dst_right >= phys_w
-            && l.dst_bottom >= phys_h
-    });
+    let (mut layers, covered_opaquely) = cull_occluded_layers(layers, phys_w, phys_h);
     if !covered_opaquely {
         layers.insert(0, solid_black_layer(phys_w, phys_h));
     }
@@ -131,9 +103,94 @@ pub fn build_scene(state: &mut CompositorState) -> BuiltScene {
         }
     }
 
+    let referenced_cbs: HashSet<u32> = layers
+        .iter()
+        .filter(|l| l.compose_mode == ROSETTA_COMPOSE_DEVICE && l.cb_handle != 0)
+        .map(|l| l.cb_handle)
+        .collect();
+
     BuiltScene {
         layers,
         referenced_cbs,
+    }
+}
+
+pub(super) fn active_fullscreen_toplevel(state: &CompositorState) -> Option<ToplevelId> {
+    let focused = state.shell.focused_toplevel()?;
+    state
+        .shell
+        .toplevels
+        .get(&focused)
+        .filter(|tl| tl.mapped && !tl.minimized && tl.is_fullscreen())
+        .map(|_| focused)
+}
+
+pub(super) fn popup_belongs_to_toplevel(
+    state: &CompositorState,
+    pid: super::shell::PopupId,
+    target: ToplevelId,
+) -> bool {
+    let mut cur = state
+        .shell
+        .popups
+        .get(&pid)
+        .and_then(|p| p.parent_surface_id);
+    for _ in 0..16 {
+        let Some(sid) = cur else {
+            return false;
+        };
+        let Some(role) = state.surfaces.get(&sid).map(|s| s.role) else {
+            return false;
+        };
+        match role {
+            SurfaceRole::Toplevel(tid) => return tid == target,
+            SurfaceRole::Popup(parent_pid) => {
+                cur = state
+                    .shell
+                    .popups
+                    .get(&parent_pid)
+                    .and_then(|p| p.parent_surface_id);
+            }
+            SurfaceRole::Subsurface(sub_id) => {
+                cur = state.subsurfaces.get(&sub_id).map(|sub| sub.parent_id);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn collect_toplevel_window(
+    state: &mut CompositorState,
+    tid: ToplevelId,
+    scale: f32,
+    layers: &mut Vec<RosettaComposeLayer>,
+) {
+    let Some(sid) = state
+        .shell
+        .toplevels
+        .get(&tid)
+        .filter(|tl| tl.mapped && !tl.minimized)
+        .map(|tl| tl.surface_id)
+    else {
+        return;
+    };
+    if let Some(titlebar) = super::ssd::build_titlebar_layer(state, tid, scale) {
+        layers.push(titlebar);
+    }
+    let (ox, oy) = toplevel_surface_origin(state, tid);
+    collect_surface_tree(state, sid, ox, oy, scale, layers);
+}
+
+fn collect_popup_window(
+    state: &mut CompositorState,
+    pid: super::shell::PopupId,
+    scale: f32,
+    layers: &mut Vec<RosettaComposeLayer>,
+) {
+    if let Some(sid) = state.shell.popups.get(&pid).map(|p| p.surface_id) {
+        let (ox, oy) = surface_origin(state, sid);
+        collect_surface_tree(state, sid, ox, oy, scale, layers);
     }
 }
 
@@ -142,7 +199,6 @@ fn collect_layer_surfaces(
     layer: Layer,
     scale: f32,
     layers: &mut Vec<RosettaComposeLayer>,
-    referenced_cbs: &mut HashSet<u32>,
 ) {
     let ids = state.shell.layer_order.clone();
     for lid in ids {
@@ -151,7 +207,7 @@ fn collect_layer_surfaces(
             _ => continue,
         };
         let r = layer_surface_rect(state, lid);
-        collect_surface_tree(state, surface_id, r.x, r.y, scale, layers, referenced_cbs);
+        collect_surface_tree(state, surface_id, r.x, r.y, scale, layers);
     }
 }
 
@@ -162,7 +218,6 @@ fn collect_surface_tree(
     oy: i32,
     scale: f32,
     layers: &mut Vec<RosettaComposeLayer>,
-    referenced_cbs: &mut HashSet<u32>,
 ) {
     let Some((below, above)) = state
         .surfaces
@@ -177,21 +232,10 @@ fn collect_surface_tree(
             .get(&sub_id)
             .map(|sub| (sub.surface_id, sub.x, sub.y))
         {
-            collect_surface_tree(
-                state,
-                sub_sid,
-                ox + sx,
-                oy + sy,
-                scale,
-                layers,
-                referenced_cbs,
-            );
+            collect_surface_tree(state, sub_sid, ox + sx, oy + sy, scale, layers);
         }
     }
     if let Some(layer) = surface_to_layer(state, sid, ox, oy, scale) {
-        if layer.compose_mode == ROSETTA_COMPOSE_DEVICE && layer.cb_handle != 0 {
-            referenced_cbs.insert(layer.cb_handle);
-        }
         layers.push(layer);
     }
     for sub_id in above {
@@ -200,15 +244,7 @@ fn collect_surface_tree(
             .get(&sub_id)
             .map(|sub| (sub.surface_id, sub.x, sub.y))
         {
-            collect_surface_tree(
-                state,
-                sub_sid,
-                ox + sx,
-                oy + sy,
-                scale,
-                layers,
-                referenced_cbs,
-            );
+            collect_surface_tree(state, sub_sid, ox + sx, oy + sy, scale, layers);
         }
     }
 }
@@ -356,7 +392,6 @@ fn append_cursor_layer(
     state: &mut CompositorState,
     scale: f32,
     layers: &mut Vec<RosettaComposeLayer>,
-    referenced_cbs: &mut HashSet<u32>,
 ) {
     if !state.seat.pointer_visible || state.seat.is_pointer_locked() {
         return;
@@ -377,7 +412,6 @@ fn append_cursor_layer(
                 py - hotspot_y,
                 scale,
                 layers,
-                referenced_cbs,
             );
         }
         CursorMode::DefaultArrow => {
@@ -387,7 +421,6 @@ fn append_cursor_layer(
             let dl = (px as f32 * scale).round() as i32;
             let dt = (py as f32 * scale).round() as i32;
             let size_px = (DEFAULT_CURSOR_SIZE as f32 * scale).round().max(12.0) as i32;
-            referenced_cbs.insert(cb);
             layers.push(RosettaComposeLayer {
                 cb_handle: cb,
                 compose_mode: ROSETTA_COMPOSE_DEVICE,

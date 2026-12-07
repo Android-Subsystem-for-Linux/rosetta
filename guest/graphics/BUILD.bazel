@@ -83,6 +83,12 @@ linux_guest_opt_artifact(
     src = "//guest/graphics/vaapi:asl_drv_video.so",
 )
 
+linux_guest_opt_artifact(
+    name = "xwayland_satellite_bin",
+    out = "xwayland-satellite",
+    src = "@xwayland_satellite//:xwayland-satellite",
+)
+
 # 4. Linux ARM64 guest Vulkan ICD (`libasl-vulkan.so`, Mesa gfxstream + Wayland/X11 WSI)
 linux_guest_cxx_so(
     name = "asl_vulkan_so",
@@ -158,7 +164,14 @@ graphics_assets_bundle(
         "@linux_arm64_gnu_sysroot//:vulkan_loader_license": "vulkan-loader-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:wayland_license": "wayland-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:x11_license": "x11-LICENSE.txt",
+        "@harmonyos_sans//:license": "harmonyos-sans-LICENSE.txt",
+        "@xwayland_satellite//:LICENSE": "xwayland-satellite-LICENSE.txt",
     },
+    bin_exes = {
+        ":xwayland_satellite_bin": "xwayland-satellite",
+    },
+    font_license = "@harmonyos_sans//:license",
+    fonts = ["@harmonyos_sans//:font_files"],
     dri_libs = {
         ":asl_vaapi_so": "asl_drv_video.so",
     },

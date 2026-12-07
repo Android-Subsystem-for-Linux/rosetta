@@ -23,7 +23,16 @@ use crate::video::protocol::CodecCap;
 use crate::video::server::{NativeVideoCodecCap, NativeVideoInputMeta, VideoServer};
 use crate::video::store::{VideoFrameStore, is_video_frame_handle};
 use crate::vsync::{PendingScene, VsyncPresenter};
-use crate::wayland::{DisplayConfig, WaylandEvents, WaylandServer};
+use crate::wayland::{
+    DisplayConfig, TitlebarFontConfig, TitlebarFontSource, WaylandEvents, WaylandServer,
+};
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct NativeFontSlice {
+    pub path: String,
+    pub offset: u64,
+    pub length: u64,
+}
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum DisplayError {
@@ -207,6 +216,7 @@ fn start_display_stack(
     syncobj_registry: Arc<SyncobjRegistry>,
     video_frames: Arc<VideoFrameStore>,
     video_decode_supported: bool,
+    titlebar_fonts: TitlebarFontConfig,
     events_tx: mpsc::UnboundedSender<NativeDisplayEvent>,
 ) -> Result<(NativeGpuInfo, RunningSession), DisplayError> {
     let probed = probe::probe_hardware_gles32().map_err(DisplayError::msg)?;
@@ -297,6 +307,7 @@ fn start_display_stack(
         events,
         DisplayConfig::default(),
         dmabuf_formats,
+        titlebar_fonts,
         wl_senders,
         wl_receivers,
     )
@@ -345,8 +356,21 @@ impl NativeDisplaySession {
     pub async fn open(
         socket_dir: String,
         video_caps: Vec<NativeVideoCodecCap>,
+        titlebar_fonts: Vec<NativeFontSlice>,
     ) -> Result<Arc<Self>, DisplayError> {
         crate::init_android_logger();
+
+        let mut font_iter = titlebar_fonts
+            .into_iter()
+            .map(|f| TitlebarFontSource::FileSlice {
+                path: PathBuf::from(f.path),
+                offset: f.offset,
+                length: f.length,
+            });
+        let font_config = TitlebarFontConfig {
+            primary: font_iter.next(),
+            fallback: font_iter.next(),
+        };
 
         let dir = PathBuf::from(&socket_dir);
         std::fs::create_dir_all(&dir).map_err(|e| {
@@ -395,6 +419,7 @@ impl NativeDisplaySession {
                 syncobj_registry,
                 video_frames,
                 video_decode_supported,
+                font_config,
                 events_tx,
             )
         })

@@ -40,7 +40,7 @@ class DisplayHostSmokeTest {
         val unmapped = CompletableDeferred<Unit>()
         val activeWindows = AtomicInteger(0)
 
-        val session = NativeDisplaySession.open(sockDir.absolutePath, emptyList())
+        val session = NativeDisplaySession.open(sockDir.absolutePath, emptyList(), emptyList())
         val eventJob = launch(Dispatchers.Default) {
             while (true) {
                 when (val event = session.nextDisplayEvent() ?: break) {

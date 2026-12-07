@@ -378,11 +378,37 @@ class DashboardBrowser(
         view: WebView,
         request: WebResourceRequest,
     ): WebResourceResponse? {
+        if (request.method == "GET" && isSameOrigin(request.url)) {
+            interceptBundledFont(request.url.encodedPath)?.let { return it }
+        }
         if (supportsDocumentStartScript) return null
         if (!request.isForMainFrame || request.method != "GET" || !isSameOrigin(request.url)) {
             return null
         }
         return documentInjector.intercept(request)
+    }
+
+    private fun interceptBundledFont(encodedPath: String?): WebResourceResponse? {
+        if (encodedPath == null || !encodedPath.startsWith(FONT_URL_PREFIX)) return null
+        val fileName = encodedPath.removePrefix(FONT_URL_PREFIX)
+        if (fileName !in BUNDLED_FONT_FILES) return null
+        return try {
+            val stream = appContext.assets.open("$FONT_ASSET_DIR/$fileName")
+            WebResourceResponse(
+                "font/ttf",
+                null,
+                200,
+                "OK",
+                mapOf(
+                    "Cache-Control" to "public, max-age=31536000, immutable",
+                    "Access-Control-Allow-Origin" to ArcaneBootstrap.ARCANE_ORIGIN,
+                ),
+                stream,
+            )
+        } catch (error: IOException) {
+            Log.w(TAG, "Failed opening bundled font asset $fileName", error)
+            null
+        }
     }
 
     /**
@@ -538,6 +564,23 @@ class DashboardBrowser(
         const val BRIDGE_NAME = "rosettaBridge"
         const val LEGACY_BRIDGE_NAME = "__rosettaNative"
         const val SCRIPT_ASSET = "bridge.js"
+        const val FONT_URL_PREFIX = "/__rosetta_fonts/"
+        const val FONT_ASSET_DIR = "mnt/opt/graphics/share/fonts/harmonyos-sans"
         const val UNRESPONSIVE_TERMINATE_MS = 10_000L
+
+        val BUNDLED_FONT_FILES = setOf(
+            "HarmonyOS_Sans_SC_Thin.ttf",
+            "HarmonyOS_Sans_SC_Light.ttf",
+            "HarmonyOS_Sans_SC_Regular.ttf",
+            "HarmonyOS_Sans_SC_Medium.ttf",
+            "HarmonyOS_Sans_SC_Bold.ttf",
+            "HarmonyOS_Sans_SC_Black.ttf",
+            "HarmonyOS_Sans_Thin_Italic.ttf",
+            "HarmonyOS_Sans_Light_Italic.ttf",
+            "HarmonyOS_Sans_Regular_Italic.ttf",
+            "HarmonyOS_Sans_Medium_Italic.ttf",
+            "HarmonyOS_Sans_Bold_Italic.ttf",
+            "HarmonyOS_Sans_Black_Italic.ttf",
+        )
     }
 }

@@ -429,6 +429,12 @@ internal object DisplaySettingsSheet {
                 fontFamily = RosettaTheme.MonoFontFamily,
                 fontSize = 11.5.sp,
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.display_fonts_notice),
+                color = tokens.inkMuted,
+                fontSize = 11.sp,
+            )
         }
     }
 

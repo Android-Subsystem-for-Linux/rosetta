@@ -236,22 +236,13 @@ impl SurfaceControlPresenter {
                     let desc = ahb.describe();
                     let buf_w = (desc.width as i32).max(1);
                     let buf_h = (desc.height as i32).max(1);
-                    let src_rect = clamp_source_rect(
-                        layer.src_left,
-                        layer.src_top,
-                        layer.src_right,
-                        layer.src_bottom,
-                        buf_w,
-                        buf_h,
-                    );
-                    let dst_rect = ARect {
-                        left: layer.dst_left.clamp(0, fb_w),
-                        top: layer.dst_top.clamp(0, fb_h),
-                        right: layer.dst_right.clamp(0, fb_w),
-                        bottom: layer.dst_bottom.clamp(0, fb_h),
-                    };
-                    if dst_rect.right <= dst_rect.left || dst_rect.bottom <= dst_rect.top {
+                    let Some((src_rect, dst_rect, was_clipped)) =
+                        clip_buffer_layer_rects(&layer, buf_w, buf_h, fb_w, fb_h)
+                    else {
                         continue;
+                    };
+                    if was_clipped {
+                        layer.damage_rect = None;
                     }
                     let Some(slot) = self.ensure_buffer_slot(buf_idx, root) else {
                         error!("ASurfaceControl_create failed for buffer slot {buf_idx}");
@@ -294,6 +285,10 @@ impl SurfaceControlPresenter {
                     held_ahbs.push(ahb);
                 }
                 ROSETTA_COMPOSE_SOLID_COLOR => {
+                    let mut layer = layer;
+                    if !clip_color_layer_bounds(&mut layer, fb_w, fb_h) {
+                        continue;
+                    }
                     let Some(slot) = self.ensure_color_slot(color_idx, root) else {
                         error!("ASurfaceControl_create failed for color slot {color_idx}");
                         continue;

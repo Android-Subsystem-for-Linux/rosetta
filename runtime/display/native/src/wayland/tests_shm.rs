@@ -112,6 +112,7 @@ fn shm_double_buffering_ping_pongs_slots_unions_damage_and_cleans_up_both() {
         Arc::clone(&events) as Arc<dyn WaylandEvents>,
         DisplayConfig::default(),
         DmabufFormatSet::default(),
+        super::TitlebarFontConfig::default(),
         senders,
         receivers,
     )
@@ -262,6 +263,7 @@ fn shm_triple_buffers_lazily_when_displayed_and_in_flight_slots_are_both_busy() 
         Arc::clone(&events) as Arc<dyn WaylandEvents>,
         DisplayConfig::default(),
         DmabufFormatSet::default(),
+        super::TitlebarFontConfig::default(),
         senders,
         receivers,
     )

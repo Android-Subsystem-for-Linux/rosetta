@@ -12,6 +12,7 @@
   - **3D 1080×2400 全屏与嵌套桌面**：结合 SurfaceFlinger 在途上限约束（`submitted_count < 2`）、`Discarded` 即时释放与客体惰性 6 槽 Wayland EGL 交换链，Tier 1 在 `immediate` 不限帧模式下达到 **170 FPS（GLES2）/ 162 FPS（MobileGlues GL 4.0）**（基本追平 Tier 2 的 **173 / 171 FPS**），在 `fifo` VSYNC 模式下达到 **87 FPS**（高于 Tier 2 的 **76 FPS**），在嵌套 `labwc` 800×600 下达到 **126 FPS**（高于 Tier 2 的 **121 FPS**），同时全程保持 `App` 主进程 CPU **0.0%–0.5%**（vs Tier 2 **6.7%–11.8%**）并节省 **~25 MiB Graphics PSS**。
   - **`Xwayland` glamor 硬件加速**：`3rdparty/mobileglues` 补齐 `GL_OES_EGL_image`、传统 GLSL 降级与原始着色器源码查询后，Adreno 619（Vulkan 1.1 / MobileGlues）上的独立 `Xwayland` 与 `labwc` 内置 rootless `Xwayland` 均以硬件 glamor 正常启动运行，不再回退软件光栅。
 - **嵌套合成器叠加显著 2D 纹理上传与双倍 IPC 成本**：在嵌套 `labwc 0.7.1` 下，1080p 2D `wl_shm` 因 `wlroots` 经 `virtio-gpu-pipe` 每帧 `glTexSubImage2D` 上传 8 MiB 像素而受限于 **56.6–58.1 FPS**；3D 窗口则使 Sentry CPU 从 **58.5%** 升至 **80.5%**（双重 Wayland/GPU IPC）。
+- **直连多窗口桌面与全屏遮挡剔除（Release APK 实测）**：在不运行嵌套合成器的直连桌面模式下（`swaybg` + `waybar` + 2 个带纯 Rust SSD 标题栏的 `foot` 浮动窗口），全部 6 层（1 层 `SOLID_COLOR` + 5 层 `DEVICE`）均由 Tier 1 `ASurfaceControl` 硬件 Overlay 直接扫描输出（零 `RosettaFallback` GPU 合成）；在此桌面后台存活时启动全屏 `glmark2-es2-wayland --fullscreen`（1080×2400），遮挡剔除将其坍缩为单层 `RosettaLayer-0` HWC `DEVICE` 直扫，达到 **160 FPS（6.26 ms，`build`）/ 39 FPS（26.03 ms，`terrain`）**。
 - **硬件视频解码逐比特精确**：H.264 / HEVC / VP9 1080p60 硬解全部 `PSNR=inf`，CPU 耗时降低 **1.7–2.5×**，纯解码吞吐 **171 FPS**。
 
 ---
@@ -75,6 +76,17 @@
    - 3D GLES2 `fifo` VSYNC：**68 → 87 FPS**（+28%，反超 Tier 2 的 76 FPS）；
    - 嵌套 `labwc` GLES2 800×600 `immediate`：**84 → 126 FPS**（+50%，反超 Tier 2 的 121 FPS）。
 3. **MobileGlues GL 4.0 开销极低且支持 `Xwayland` glamor**：全屏 1080×2400 下 MobileGlues（**162 FPS**）与原生 GLES2（**170 FPS**）差距仅 ~4.7%，且原生支撑 `Xwayland` glamor 硬件加速。
+
+### 2.4 直连多窗口桌面与无根 X11 实机验收（Release APK）
+
+条件：22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，540×1200 @ 2.0×），`rosetta_release.apk`，ARM64 多核，直连宿主 `wayland-0`（零嵌套合成器）。
+
+| 验收场景 | HWC 合成层级（`dumpsys SurfaceFlinger`） | 实测结果 |
+| --- | --- | --- |
+| 直连多窗口桌面（`swaybg` + `waybar` + 2× `foot` + 2× 纯 Rust SSD 标题栏） | 6 层全部硬件直出：`1× SOLID_COLOR`（`swaybg`）+ `5× DEVICE`（2× 标题栏 + 2× 终端 + `waybar`），零 `RosettaFallback` | **PASS**；`waybar` 通过 `zwlr_foreign_toplevel_manager_v1` v3 实时列窗，SSD 标题栏与客体 Fontconfig 自动呈现 HarmonyOS Sans（含中文回退） |
+| 桌面存活下全屏 3D（`glmark2-es2-wayland --fullscreen`，1080×2400） | **1 层 `RosettaLayer-0`（`DEVICE`）**，背景壁纸、状态栏与终端窗口完全被遮挡剔除 | **`build` 160 FPS（6.26 ms） / `terrain` 39 FPS（26.03 ms）** |
+| 直连无根 X11（`asl-desktop-session --xwayland`，`xwayland-satellite v0.8.3` + `Xwayland -rootless`） | 透明异形 X11 `xeyes` 与 Wayland `foot` 同屏叠放，自动获得宿主 SSD 标题栏 | **PASS**（`xdpyinfo` / `xeyes` 正常，原版零补丁 `xwayland-satellite`） |
+| 嵌套 `labwc` 回归（`WLR_BACKENDS=wayland WLR_RENDERER=gles2 labwc`） | 正常接入 `wayland-0` 并派生 `wayland-1` | **PASS**（零回退） |
 
 ---
 

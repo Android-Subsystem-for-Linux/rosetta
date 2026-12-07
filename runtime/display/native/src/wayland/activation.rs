@@ -10,7 +10,7 @@ use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
 };
 
-use super::seat::focus_surface_root_toplevel;
+use super::shell::focus_surface_root_toplevel;
 use super::state::CompositorState;
 use super::surface::{SurfaceId, surface_id};
 

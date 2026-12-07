@@ -21,14 +21,18 @@ use wayland_server::{
 };
 
 use super::buffer::create_sealed_memfd;
-use super::input_decode::{DecodedInput, InputDecoder, KEY_F4, KEY_TAB};
+use super::grab::{self, GrabSource, SeatGrab};
+use super::input_decode::{DecodedInput, InputDecoder};
+use super::layout::{self, HitResult, surface_origin};
 use super::pointer::{
     deactivate_pointer_lock_for_surface, handle_pointer_button, handle_pointer_scroll,
     send_relative_motion, update_pointer_focus_and_motion,
 };
-use super::shell::{self, surface_origin};
+use super::shell::focus_surface_root_toplevel;
+use super::ssd;
 use super::state::CompositorState;
-use super::surface::{SurfaceId, SurfaceRole};
+use super::surface::SurfaceId;
+use super::wm;
 
 const SEAT_NAME: &str = "seat0";
 const KEYMAP_BYTES: &[u8] = include_bytes!("keymap_us.xkb");
@@ -68,6 +72,8 @@ pub struct SeatState {
     pub cursor_mode: CursorMode,
     pub pointer_focus: Option<SurfaceId>,
     pub keyboard_focus: Option<SurfaceId>,
+    pub active_grab: Option<SeatGrab>,
+    pub last_press: Option<(u32, GrabSource, f64, f64)>,
     pressed_keys: Vec<u32>,
     touch_slots: HashMap<usize, (i32, SurfaceId)>,
     keymap_fd: Option<OwnedFd>,
@@ -115,6 +121,8 @@ impl SeatState {
             cursor_mode: CursorMode::DefaultArrow,
             pointer_focus: None,
             keyboard_focus: None,
+            active_grab: None,
+            last_press: None,
             pressed_keys: Vec::new(),
             touch_slots: HashMap::new(),
             keymap_fd,
@@ -128,6 +136,18 @@ impl SeatState {
 
     pub fn is_pointer_locked(&self) -> bool {
         self.active_lock.is_some()
+    }
+
+    pub fn alt_held(&self) -> bool {
+        (self.kb_components.mods.0 & ModifierMask::ALT.0) != 0
+    }
+
+    pub fn super_held(&self) -> bool {
+        (self.kb_components.mods.0 & ModifierMask::MOD4.0) != 0
+    }
+
+    pub fn ctrl_or_shift_held(&self) -> bool {
+        (self.kb_components.mods.0 & (ModifierMask::CONTROL.0 | ModifierMask::SHIFT.0)) != 0
     }
 
     pub fn modifiers_raw(&self) -> (u32, u32, u32, u32) {
@@ -248,14 +268,7 @@ fn handle_key(state: &mut CompositorState, evdev_code: u32, pressed: bool, time_
         }
     }
 
-    // Compositor shortcuts: Alt+F4 closes focused window; Alt+Tab cycles when >= 2 windows.
-    let alt_held = (state.seat.kb_components.mods.0 & ModifierMask::ALT.0) != 0;
-    if pressed && alt_held && evdev_code == KEY_F4 {
-        shell::close_focused(state);
-        return;
-    }
-    if pressed && alt_held && evdev_code == KEY_TAB && state.shell.mapped_toplevel_count() >= 2 {
-        shell::cycle_focus(state);
+    if pressed && wm::handle_wm_shortcut(state, evdev_code) {
         return;
     }
 
@@ -291,10 +304,18 @@ fn handle_touch_down(
     ly: f64,
     time_ms: u32,
 ) {
-    let Some((sid, local_x, local_y)) = shell::hit_test(state, lx, ly) else {
+    let Some(hit) = layout::hit_test_detailed(state, lx, ly) else {
         return;
     };
     state.seat.pointer_visible = false;
+    let (sid, local_x, local_y) = match hit {
+        HitResult::Ssd(tid, part) => {
+            ssd::handle_touch_down(state, tid, part, slot, lx, ly);
+            state.mark_scene_dirty();
+            return;
+        }
+        HitResult::Surface(sid, x, y) => (sid, x, y),
+    };
     focus_surface_root_toplevel(state, sid);
     state.seat.touch_slots.insert(slot, (id, sid));
     let Some((cid, surf_res)) = state
@@ -305,6 +326,7 @@ fn handle_touch_down(
         return;
     };
     let serial = state.next_serial();
+    state.seat.last_press = Some((serial, GrabSource::Touch { slot }, lx, ly));
     for t in &state.seat.touches {
         if t.is_alive() && t.client().is_some_and(|c| c.id() == cid) {
             t.down(serial, time_ms, &surf_res, id, local_x, local_y);
@@ -313,7 +335,10 @@ fn handle_touch_down(
     state.mark_scene_dirty();
 }
 
-fn handle_touch_motion(state: &CompositorState, slot: usize, lx: f64, ly: f64, time_ms: u32) {
+fn handle_touch_motion(state: &mut CompositorState, slot: usize, lx: f64, ly: f64, time_ms: u32) {
+    if grab::handle_touch_motion(state, slot, lx, ly) {
+        return;
+    }
     let Some(&(id, sid)) = state.seat.touch_slots.get(&slot) else {
         return;
     };
@@ -331,6 +356,10 @@ fn handle_touch_motion(state: &CompositorState, slot: usize, lx: f64, ly: f64, t
 }
 
 fn handle_touch_up(state: &mut CompositorState, slot: usize, time_ms: u32) {
+    if grab::handle_touch_up(state, slot) {
+        state.seat.touch_slots.remove(&slot);
+        return;
+    }
     let Some((id, sid)) = state.seat.touch_slots.remove(&slot) else {
         return;
     };
@@ -346,6 +375,7 @@ fn handle_touch_up(state: &mut CompositorState, slot: usize, time_ms: u32) {
 }
 
 fn handle_touch_cancel(state: &mut CompositorState) {
+    grab::cancel_grab(state);
     let cids: HashSet<ClientId> = state
         .seat
         .touch_slots
@@ -363,41 +393,6 @@ fn handle_touch_frame(state: &CompositorState) {
     for t in &state.seat.touches {
         if t.is_alive() {
             t.frame();
-        }
-    }
-}
-
-pub(super) fn focus_surface_root_toplevel(state: &mut CompositorState, mut sid: SurfaceId) {
-    for _ in 0..16 {
-        let Some(role) = state.surfaces.get(&sid).map(|s| s.role) else {
-            return;
-        };
-        match role {
-            SurfaceRole::Toplevel(tid) => {
-                shell::focus_toplevel(state, tid);
-                return;
-            }
-            SurfaceRole::Subsurface(sub_id) => {
-                if let Some(sub) = state.subsurfaces.get(&sub_id) {
-                    sid = sub.parent_id;
-                } else {
-                    return;
-                }
-            }
-            SurfaceRole::Popup(pid) => {
-                if let Some(p) = state.shell.popups.get(&pid)
-                    && let Some(ps) = p.parent_surface_id
-                {
-                    sid = ps;
-                } else {
-                    return;
-                }
-            }
-            SurfaceRole::Layer(_) => {
-                set_keyboard_focus(state, Some(sid));
-                return;
-            }
-            SurfaceRole::None | SurfaceRole::Cursor | SurfaceRole::DragIcon => return,
         }
     }
 }
@@ -444,6 +439,7 @@ pub fn set_keyboard_focus(state: &mut CompositorState, next: Option<SurfaceId>) 
             }
         }
         super::clipboard::send_selection_to_client(state, &cid);
+        super::primary_selection::send_selection_to_client(state, &cid);
     }
     super::ime::set_focus(state, next);
 }

@@ -393,6 +393,7 @@ fn spawn_test_server(tag: &str, cfg: DisplayConfig) -> TestServerHarness {
         Arc::clone(&events) as Arc<dyn WaylandEvents>,
         cfg,
         DmabufFormatSet::default(),
+        super::TitlebarFontConfig::default(),
         senders,
         receivers,
     )

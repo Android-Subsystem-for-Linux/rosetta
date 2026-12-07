@@ -24,9 +24,11 @@ thiserror = "2"
 
 [target.'cfg(unix)'.dependencies]
 calloop = { version = "0.14", default-features = false }
+fontdue = "0.9"
 kbvm = "0.2"
 libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "time"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
 wayland-protocols = { version = "0.32", features = ["server", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["server"] }

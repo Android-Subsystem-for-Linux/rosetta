@@ -14,7 +14,6 @@ use wayland_server::{
 
 use super::clipboard::{DataOfferId, DataSourceId, SourceHandle};
 use super::pointer::send_pointer_leave_for_drag;
-use super::shell;
 use super::state::CompositorState;
 use super::surface::{SurfaceId, SurfaceRole};
 
@@ -96,7 +95,7 @@ pub fn handle_drag_motion(state: &mut CompositorState, time_ms: u32) {
     if !is_dragging(state) {
         return;
     }
-    let hit = shell::hit_test(state, state.seat.pointer_x, state.seat.pointer_y);
+    let hit = super::layout::hit_test(state, state.seat.pointer_x, state.seat.pointer_y);
     let next_sid = hit.map(|(sid, _, _)| sid);
     let prev_sid = state
         .clipboard

@@ -2,14 +2,14 @@
 //! async `FrameResult` handling, and refcount-safe `ColorBuffer` deferred closing.
 
 use std::collections::{HashMap, HashSet};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::Instant;
 
+use calloop::LoopHandle;
 use calloop::channel::Sender as CalloopSender;
-use calloop::generic::Generic;
-use calloop::{Interest, LoopHandle, Mode, PostAction};
 use wayland_protocols::ext::data_control::v1::server::ext_data_control_manager_v1::ExtDataControlManagerV1;
+use wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
 use wayland_protocols::wp::color_management::v1::server::wp_color_manager_v1::WpColorManagerV1;
 use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fifo::v1::server::wp_fifo_manager_v1::WpFifoManagerV1;
@@ -21,6 +21,7 @@ use wayland_protocols::wp::pointer_constraints::zv1::server::zwp_pointer_constra
 use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use wayland_protocols::wp::presentation_time::server::wp_presentation::WpPresentation;
 use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
+use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
 use wayland_protocols::wp::relative_pointer::zv1::server::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
 use wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols::wp::tearing_control::v1::server::wp_tearing_control_manager_v1::WpTearingControlManagerV1;
@@ -28,9 +29,11 @@ use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::Z
 use wayland_protocols::wp::viewporter::server::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::server::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::decoration::zv1::server::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
+use wayland_protocols::xdg::dialog::v1::server::xdg_wm_dialog_v1::XdgWmDialogV1;
 use wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
 use wayland_protocols::xdg::xdg_output::zv1::server::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols_wlr::data_control::v1::server::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1;
+use wayland_protocols_wlr::foreign_toplevel::v1::server::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use wayland_server::backend::ClientId;
 use wayland_server::protocol::{
@@ -43,24 +46,29 @@ use wayland_server::{DisplayHandle, Resource};
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::gpu_registry::GpuRegistry;
 use crate::pixel::DmabufFormatSet;
-use crate::syncobj_registry::{SyncobjRegistry, TimelineSyncobj, poll_fd_ready};
+use crate::syncobj_registry::{SyncobjRegistry, TimelineSyncobj};
 
 use super::WaylandEvents;
 use super::activation::ActivationState;
 use super::buffer::BufferStore;
 use super::clipboard::ClipboardState;
 use super::color_management::ColorManagementState;
+use super::foreign_toplevel::ForeignToplevelState;
 use super::gestures::GesturesAndIdleState;
 use super::ime::ImeState;
 use super::output::{DisplayConfig, OutputState};
 use super::presentation_ext::PresentationExtState;
+use super::primary_selection::PrimarySelectionState;
 use super::scene;
 use super::seat::SeatState;
 use super::shell::{self, ShellState};
+use super::ssd::SsdState;
+use super::ssd_render::TitlebarFontConfig;
 use super::surface::{
     FractionalScaleId, PendingRelease, RegionData, RegionId, SubsurfaceId, SubsurfaceState,
     SurfaceId, SurfaceState, SyncSurfaceId, SyncTimelineId, ViewportId, cleanup_surface,
 };
+use super::xdg_dialog::XdgDialogState;
 
 pub struct SyncWakeMsg {
     pub sid: SurfaceId,
@@ -104,9 +112,13 @@ pub struct CompositorState {
     pub color_mgmt: ColorManagementState,
     pub gestures: GesturesAndIdleState,
     pub shell: ShellState,
+    pub foreign_toplevel: ForeignToplevelState,
+    pub xdg_dialogs: XdgDialogState,
+    pub ssd: SsdState,
     pub seat: SeatState,
     pub ime: ImeState,
     pub clipboard: ClipboardState,
+    pub primary_selection: PrimarySelectionState,
     pub default_cursor_cb: Option<u32>,
     pub pending_frame_callbacks: Vec<WlCallback>,
     pub pending_presentation_feedbacks: Vec<WpPresentationFeedback>,
@@ -134,6 +146,7 @@ impl CompositorState {
         events: Arc<dyn WaylandEvents>,
         initial_config: DisplayConfig,
         dmabuf_formats: DmabufFormatSet,
+        titlebar_fonts: TitlebarFontConfig,
     ) -> Result<Self, String> {
         let seat = SeatState::new()?;
         let state = Self {
@@ -159,9 +172,13 @@ impl CompositorState {
             color_mgmt: ColorManagementState::default(),
             gestures: GesturesAndIdleState::default(),
             shell: ShellState::default(),
+            foreign_toplevel: ForeignToplevelState::default(),
+            xdg_dialogs: XdgDialogState::default(),
+            ssd: SsdState::with_fonts(titlebar_fonts),
             seat,
             ime: ImeState::default(),
             clipboard: ClipboardState::default(),
+            primary_selection: PrimarySelectionState::default(),
             default_cursor_cb: None,
             pending_frame_callbacks: Vec::new(),
             pending_presentation_feedbacks: Vec::new(),
@@ -200,6 +217,9 @@ impl CompositorState {
         dh.create_global::<Self, XdgActivationV1, _>(1, ());
         dh.create_global::<Self, ZwlrLayerShellV1, _>(4, ());
         dh.create_global::<Self, ZxdgDecorationManagerV1, _>(1, ());
+        dh.create_global::<Self, XdgWmDialogV1, _>(1, ());
+        dh.create_global::<Self, ZwlrForeignToplevelManagerV1, _>(3, ());
+        dh.create_global::<Self, ExtForeignToplevelListV1, _>(1, ());
         dh.create_global::<Self, WlSeat, _>(9, ());
         dh.create_global::<Self, WpCursorShapeManagerV1, _>(1, ());
         dh.create_global::<Self, ZwpRelativePointerManagerV1, _>(1, ());
@@ -208,6 +228,7 @@ impl CompositorState {
         dh.create_global::<Self, ZwpIdleInhibitManagerV1, _>(1, ());
         dh.create_global::<Self, ZwpTextInputManagerV3, _>(1, ());
         dh.create_global::<Self, WlDataDeviceManager, _>(3, ());
+        dh.create_global::<Self, ZwpPrimarySelectionDeviceManagerV1, _>(1, ());
         dh.create_global::<Self, ZwlrDataControlManagerV1, _>(2, ());
         dh.create_global::<Self, ExtDataControlManagerV1, _>(1, ());
     }
@@ -303,7 +324,7 @@ impl CompositorState {
                 let fence = presented
                     .as_mut()
                     .and_then(|(_, fences)| fences.remove(&cb));
-                self.dispatch_release(entry.release, fence);
+                super::syncobj::dispatch_buffer_release(&self.loop_handle, entry.release, fence);
             } else {
                 keep.push(entry);
             }
@@ -453,53 +474,6 @@ impl CompositorState {
         }
     }
 
-    fn dispatch_release(&self, rel: PendingRelease, fence: Option<OwnedFd>) {
-        let Some(fd) = fence.filter(|f| !poll_fd_ready(f.as_fd())) else {
-            rel.send_with_fence(None);
-            return;
-        };
-        if let Some(rp) = rel.release_point {
-            let watch_fd = fd.try_clone().ok();
-            rp.signal_with_fence(Some(fd));
-            if let Some(wfd) = watch_fd {
-                let watch_rp = rp.clone();
-                let source = Generic::new(wfd, Interest::READ, Mode::OneShot);
-                if self
-                    .loop_handle
-                    .insert_source(source, move |_readiness, _fd, _state| {
-                        watch_rp.timeline.mark_point_signaled(watch_rp.point);
-                        Ok(PostAction::Remove)
-                    })
-                    .is_err()
-                {
-                    rp.timeline.mark_point_signaled(rp.point);
-                }
-            } else {
-                rp.timeline.mark_point_signaled(rp.point);
-            }
-            if rel.buffer.is_alive() {
-                rel.buffer.release();
-            }
-            return;
-        }
-        let wl_buf = rel.buffer;
-        let cb_buf = wl_buf.clone();
-        let source = Generic::new(fd, Interest::READ, Mode::OneShot);
-        if self
-            .loop_handle
-            .insert_source(source, move |_readiness, _fd, _state| {
-                if cb_buf.is_alive() {
-                    cb_buf.release();
-                }
-                Ok(PostAction::Remove)
-            })
-            .is_err()
-            && wl_buf.is_alive()
-        {
-            wl_buf.release();
-        }
-    }
-
     pub fn defer_close_cb(&mut self, cb_handle: u32) {
         if cb_handle != 0 {
             self.deferred_close_cbs.push(cb_handle);
@@ -534,7 +508,7 @@ impl CompositorState {
         {
             return true;
         }
-        if self.buffers.has_buffer_referencing_cb(cb) {
+        if self.buffers.has_buffer_referencing_cb(cb) || self.ssd.is_cb_referenced(cb) {
             return true;
         }
         self.surfaces
@@ -556,6 +530,8 @@ impl CompositorState {
         super::seat::cleanup_client(self, &client_id);
         super::ime::cleanup_client(self, &client_id);
         super::clipboard::cleanup_client(self, &client_id);
+        super::primary_selection::cleanup_client(self, &client_id);
+        super::foreign_toplevel::cleanup_client(self, &client_id);
         super::gestures::cleanup_client(self, &client_id);
         shell::notify_active_windows(self);
         self.drain_deferred_close_cbs();
@@ -569,6 +545,9 @@ impl CompositorState {
             entry.release.send();
         }
         if let Some(cb) = self.default_cursor_cb.take() {
+            self.backend.close_color_buffer(cb);
+        }
+        for cb in self.ssd.take_all_cbs() {
             self.backend.close_color_buffer(cb);
         }
         let sids: Vec<SurfaceId> = self.surfaces.keys().copied().collect();

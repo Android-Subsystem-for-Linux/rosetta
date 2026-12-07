@@ -10,6 +10,7 @@ use crate::bridge::{
     ADATASPACE_SRGB, FrameResult, HdrMetadataCta8613, HdrMetadataSmpte2086, ROSETTA_BLEND_NONE,
     RosettaComposeLayer,
 };
+use crate::viewport::{LayerGeometry, clip_layer_to_bounds};
 
 use super::FrameResultFn;
 use super::ahb_2d::{ARect, OwnedAhb};
@@ -299,6 +300,76 @@ pub(super) fn clamp_source_rect(
         right,
         bottom,
     }
+}
+
+/// Clips a textured buffer layer to `[0..fb_w, 0..fb_h]` while proportionally cropping its
+/// source rect across all 8 transforms. Returns `(src_rect, dst_rect, was_clipped)`.
+pub(super) fn clip_buffer_layer_rects(
+    layer: &RosettaComposeLayer,
+    buf_w: i32,
+    buf_h: i32,
+    fb_w: i32,
+    fb_h: i32,
+) -> Option<(ARect, ARect, bool)> {
+    let geom = LayerGeometry {
+        dst_left: layer.dst_left,
+        dst_top: layer.dst_top,
+        dst_right: layer.dst_right,
+        dst_bottom: layer.dst_bottom,
+        src_left: layer.src_left.clamp(0.0, buf_w as f32),
+        src_top: layer.src_top.clamp(0.0, buf_h as f32),
+        src_right: layer.src_right.clamp(0.0, buf_w as f32),
+        src_bottom: layer.src_bottom.clamp(0.0, buf_h as f32),
+        transform: layer.transform,
+        is_textured: true,
+    };
+    let clipped = clip_layer_to_bounds(geom, fb_w, fb_h)?;
+    let was_clipped = clipped.dst_left != layer.dst_left
+        || clipped.dst_top != layer.dst_top
+        || clipped.dst_right != layer.dst_right
+        || clipped.dst_bottom != layer.dst_bottom;
+    let src_rect = clamp_source_rect(
+        clipped.src_left,
+        clipped.src_top,
+        clipped.src_right,
+        clipped.src_bottom,
+        buf_w,
+        buf_h,
+    );
+    let dst_rect = ARect {
+        left: clipped.dst_left,
+        top: clipped.dst_top,
+        right: clipped.dst_right,
+        bottom: clipped.dst_bottom,
+    };
+    Some((src_rect, dst_rect, was_clipped))
+}
+
+pub(super) fn clip_color_layer_bounds(
+    layer: &mut RosettaComposeLayer,
+    fb_w: i32,
+    fb_h: i32,
+) -> bool {
+    let geom = LayerGeometry {
+        dst_left: layer.dst_left,
+        dst_top: layer.dst_top,
+        dst_right: layer.dst_right,
+        dst_bottom: layer.dst_bottom,
+        src_left: 0.0,
+        src_top: 0.0,
+        src_right: 0.0,
+        src_bottom: 0.0,
+        transform: layer.transform,
+        is_textured: false,
+    };
+    let Some(clipped) = clip_layer_to_bounds(geom, fb_w, fb_h) else {
+        return false;
+    };
+    layer.dst_left = clipped.dst_left;
+    layer.dst_top = clipped.dst_top;
+    layer.dst_right = clipped.dst_right;
+    layer.dst_bottom = clipped.dst_bottom;
+    true
 }
 
 /// Applies buffer, geometry, z-order, alpha, transparency, dataspace, and visibility onto `sc`.

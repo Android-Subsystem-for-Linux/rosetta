@@ -7,6 +7,35 @@
 	if (window.__rosettaBridgeInit) return;
 	window.__rosettaBridgeInit = true;
 
+	// Unified HarmonyOS Sans typography for Arcane WebUI served from the single APK font bundle.
+	(function injectHarmonyOsFonts() {
+		var styleId = 'rosetta-harmonyos-fonts';
+		function ensureStyle() {
+			if (document.getElementById(styleId)) return;
+			var style = document.createElement('style');
+			style.id = styleId;
+			style.textContent =
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Thin.ttf') format('truetype');font-weight:100 200;font-style:normal;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Light.ttf') format('truetype');font-weight:300;font-style:normal;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Medium.ttf') format('truetype');font-weight:500;font-style:normal;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Bold.ttf') format('truetype');font-weight:600 700;font-style:normal;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Black.ttf') format('truetype');font-weight:800 900;font-style:normal;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_Regular_Italic.ttf') format('truetype');font-weight:400;font-style:italic;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_Medium_Italic.ttf') format('truetype');font-weight:500;font-style:italic;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_Bold_Italic.ttf') format('truetype');font-weight:600 700;font-style:italic;font-display:swap;}" +
+				":root{--font-sans:'HarmonyOS Sans',system-ui,-apple-system,sans-serif !important;}" +
+				"html,body,button,input,select,textarea{font-family:'HarmonyOS Sans',system-ui,-apple-system,sans-serif !important;}" +
+				"code,pre,kbd,samp,.font-mono,.xterm,.xterm *{font-family:var(--font-mono,ui-monospace,'JetBrains Mono',monospace) !important;}";
+			var target = document.head || document.documentElement;
+			if (target) target.appendChild(style);
+		}
+		ensureStyle();
+		if (!document.head) {
+			document.addEventListener('DOMContentLoaded', ensureStyle, { once: true });
+		}
+	})();
+
 	var bridge = window.rosettaBridge;
 	if (!bridge && window.__rosettaNative) {
 		var listeners = [];

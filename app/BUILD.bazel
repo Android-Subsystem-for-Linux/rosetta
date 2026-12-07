@@ -206,6 +206,7 @@ _STORED_ASSET_FILES = {
     "//guest/arcane:ui_image_tar": "ui-image.tar",
     "//devtools/cli:devtools": "host/devtools",
     "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
+    "@harmonyos_sans//:license": "licenses/display/harmonyos-sans-LICENSE.txt",
 }
 
 _STORED_ASSET_DIRS = {

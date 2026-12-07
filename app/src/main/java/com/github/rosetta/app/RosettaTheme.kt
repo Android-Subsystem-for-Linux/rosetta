@@ -1,5 +1,6 @@
 package com.github.rosetta.app
 
+import android.content.res.AssetManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -20,6 +21,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -28,6 +30,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -82,40 +85,31 @@ internal object RosettaTheme {
         val pill = RoundedCornerShape(999.dp)
     }
 
-    val SansFontFamily: FontFamily = FontFamily(
-        Font(
-            resId = R.font.mona_sans,
-            weight = FontWeight.Normal,
-            variationSettings = FontVariation.Settings(
-                FontVariation.weight(FontWeight.Normal.weight),
-                FontVariation.width(100f),
-            ),
-        ),
-        Font(
-            resId = R.font.mona_sans,
-            weight = FontWeight.Medium,
-            variationSettings = FontVariation.Settings(
-                FontVariation.weight(FontWeight.Medium.weight),
-                FontVariation.width(100f),
-            ),
-        ),
-        Font(
-            resId = R.font.mona_sans,
-            weight = FontWeight.SemiBold,
-            variationSettings = FontVariation.Settings(
-                FontVariation.weight(FontWeight.SemiBold.weight),
-                FontVariation.width(100f),
-            ),
-        ),
-        Font(
-            resId = R.font.mona_sans,
-            weight = FontWeight.Bold,
-            variationSettings = FontVariation.Settings(
-                FontVariation.weight(FontWeight.Bold.weight),
-                FontVariation.width(100f),
-            ),
-        ),
-    )
+    private const val HARMONY_FONT_DIR = "mnt/opt/graphics/share/fonts/harmonyos-sans"
+
+    @Volatile
+    private var cachedSansFontFamily: FontFamily? = null
+
+    private fun sansFontFamily(assets: AssetManager): FontFamily =
+        cachedSansFontFamily ?: synchronized(this) {
+            cachedSansFontFamily ?: FontFamily(
+                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Thin.ttf", assets, FontWeight.Thin),
+                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Thin.ttf", assets, FontWeight.ExtraLight),
+                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Light.ttf", assets, FontWeight.Light),
+                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Regular.ttf", assets, FontWeight.Normal),
+                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Medium.ttf", assets, FontWeight.Medium),
+                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Bold.ttf", assets, FontWeight.SemiBold),
+                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Bold.ttf", assets, FontWeight.Bold),
+                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Black.ttf", assets, FontWeight.ExtraBold),
+                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Black.ttf", assets, FontWeight.Black),
+            ).also { cachedSansFontFamily = it }
+        }
+
+    private val LocalSansFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.SansSerif }
+
+    val SansFontFamily: FontFamily
+        @Composable
+        get() = LocalSansFontFamily.current
 
     val MonoFontFamily: FontFamily = FontFamily(
         Font(
@@ -148,66 +142,66 @@ internal object RosettaTheme {
         ),
     )
 
-    val AppTypography: Typography = Typography(
+    private fun buildTypography(sans: FontFamily): Typography = Typography(
         headlineSmall = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.Bold,
             fontSize = 22.sp,
             lineHeight = 28.sp,
             letterSpacing = (-0.02).em,
         ),
         titleLarge = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.SemiBold,
             fontSize = 19.sp,
             lineHeight = 25.sp,
             letterSpacing = (-0.015).em,
         ),
         titleMedium = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.SemiBold,
             fontSize = 16.sp,
             lineHeight = 22.sp,
             letterSpacing = (-0.01).em,
         ),
         titleSmall = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.sp,
             lineHeight = 20.sp,
         ),
         bodyLarge = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.Normal,
             fontSize = 15.sp,
             lineHeight = 22.sp,
         ),
         bodyMedium = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.Normal,
             fontSize = 14.sp,
             lineHeight = 20.sp,
         ),
         bodySmall = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.Normal,
             fontSize = 12.sp,
             lineHeight = 17.sp,
         ),
         labelLarge = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.Medium,
             fontSize = 14.sp,
             lineHeight = 20.sp,
         ),
         labelMedium = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.Medium,
             fontSize = 12.sp,
             lineHeight = 16.sp,
         ),
         labelSmall = TextStyle(
-            fontFamily = SansFontFamily,
+            fontFamily = sans,
             fontWeight = FontWeight.Medium,
             fontSize = 11.sp,
             lineHeight = 14.sp,
@@ -425,10 +419,16 @@ internal object RosettaTheme {
                 surfaceContainerLowest = current.page,
             )
         }
-        CompositionLocalProvider(LocalTokens provides current) {
+        val assets = LocalContext.current.applicationContext.assets
+        val sans = remember(assets) { sansFontFamily(assets) }
+        val typography = remember(sans) { buildTypography(sans) }
+        CompositionLocalProvider(
+            LocalTokens provides current,
+            LocalSansFontFamily provides sans,
+        ) {
             MaterialTheme(
                 colorScheme = colorScheme,
-                typography = AppTypography,
+                typography = typography,
                 content = content,
             )
         }

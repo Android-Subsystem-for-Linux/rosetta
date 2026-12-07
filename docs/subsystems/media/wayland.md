@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [渲染栈](rendering.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**宿主 `DisplayRole` 内置纯 Rust 标准 Wayland Server（`runtime/display/native/src/wayland/`，基于 `wayland-server`、`wayland-protocols*`、`calloop` 与 `kbvm`，无宿主 C `libwayland` 或 `wlroots` 依赖），对外发布 28 项现代 Wayland 全局协议、零废弃协议，支持单应用直连、未修改第三方嵌套合成器与 `Xwayland`。** 整体分层与硬件呈现见 [图形与媒体架构](architecture.md)。
+**宿主 `DisplayRole` 内置纯 Rust 标准 Wayland Server 与轻量级浮动/平铺窗口管理器（`runtime/display/native/src/wayland/`，基于 `wayland-server`、`wayland-protocols*`、`calloop`、`kbvm`、`tiny-skia` 与 `fontdue`，无宿主 C `libwayland`/`libxkbcommon` 或 `wlroots` 依赖），对外发布 32 项现代 Wayland 全局协议、零废弃协议，支持零嵌套合成器直连多窗口桌面、原版 `xwayland-satellite` 无根 X11 与未修改第三方嵌套合成器。** 整体分层与硬件呈现见 [图形与媒体架构](architecture.md)。
 
 ## 已发布协议清单
 
@@ -24,10 +24,13 @@
 | 呈现控制 | `wp_fifo_manager_v1` | 1 | FIFO 呈现屏障，按屏幕刷新节拍限制客户端提前队列堆积 |
 | 呈现控制 | `wp_tearing_control_manager_v1` | 1 | 记录表面 `allow_tearing` 异步呈现偏好标记 |
 | 色彩管理 | `wp_color_manager_v1` | 1 | 映射 sRGB / Display-P3 / BT.2020 PQ / BT.2020 HLG / scRGB 线性色彩空间到 Android `ADataSpace` |
-| 窗口管理 | `xdg_wm_base` | 6 | `xdg_surface` / `xdg_toplevel` / `xdg_popup`（含定位器翻转/滑动与重定位）、全屏/最大化/标题状态 |
+| 窗口管理 | `xdg_wm_base` | 6 | `xdg_surface`（双缓冲 `set_window_geometry` 阴影边距映射）/ `xdg_toplevel`（居中/层叠浮动、最大化、全屏、左右平铺、`configure_bounds`、`wm_capabilities`、`ack_configure` 对边锚定缩放）/ `xdg_popup`（定位器翻转/滑动与重定位） |
 | 窗口管理 | `xdg_activation_v1` | 1 | 跨窗口激活令牌分发与焦点切换 |
-| 窗口管理 | `zwlr_layer_shell_v1` | 4 | 桌面面板/壁纸/浮层（`Background`/`Bottom`/`Top`/`Overlay` 四层及独占边距） |
-| 窗口管理 | `zxdg_decoration_manager_v1` | 1 | 协商客户端装饰（CSD），避免无装饰宿主的标题栏缺失 |
+| 窗口管理 | `zwlr_layer_shell_v1` | 4 | 桌面面板/壁纸/浮层（`Background`/`Bottom`/`Top`/`Overlay` 四层及独占边距；活动全屏窗口置于 `Top` 之上、`Overlay` 之下） |
+| 窗口管理 | `zxdg_decoration_manager_v1` | 1 | 三态装饰协商：未绑定与显式 `ClientSide` 保持 CSD（无双重标题栏）；`ServerSide`/未指定启用宿主纯 Rust SSD 标题栏，全屏时自动隐藏 |
+| 窗口管理 | `xdg_wm_dialog_v1` | 1 | 模态对话框标记，点击父窗口时自动将键盘焦点重定向至顶层模态子窗口 |
+| 窗口管理 | `zwlr_foreign_toplevel_manager_v1` | 3 | 向 `waybar`（`wlr/taskbar`）等面板实时广播窗口标题、`app_id`、状态与输出，并响应远程激活/最小化/最大化/全屏/关闭请求 |
+| 窗口管理 | `ext_foreign_toplevel_list_v1` | 1 | 标准上游顶层窗口只读列表与稳定 `identifier` 广播 |
 | 输入与光标 | `wl_seat` | 9 | 指针、键盘（`kbvm` 编译标准美式键位图，通过密封 memfd 下发）与 10 点多点触控 |
 | 输入与光标 | `wp_cursor_shape_manager_v1` | 1 | 标准指针形状请求，与客户端光标表面及默认 24×24 硬件光标协同 |
 | 输入与光标 | `zwp_relative_pointer_manager_v1` | 1 | Android `requestPointerCapture` 相对鼠标位移投递（适配 3D 游戏与远程桌面） |
@@ -36,6 +39,7 @@
 | 输入与光标 | `zwp_idle_inhibit_manager_v1` | 1 | 视频播放/全屏游戏抑制锁屏，经 UniFFI 回调联动 Android `KEEP_SCREEN_ON` |
 | 输入法 | `zwp_text_input_manager_v3` | 1 | 双向联动 Android `DisplayInputConnection`（中/英/Emoji 预编辑、提交与光标矩形定位） |
 | 剪贴板与拖放 | `wl_data_device_manager` | 3 | 客户端间剪贴板、拖放图标表面（`DragIcon`）及 Android 系统剪贴板双向桥接 |
+| 剪贴板与拖放 | `zwp_primary_selection_device_manager_v1` | 1 | 中键 Primary Selection 选区同步，供终端与 `xwayland-satellite` X11 互操作 |
 | 剪贴板与拖放 | `zwlr_data_control_manager_v1` | 2 | 供 `wl-copy` / `wl-paste` 等无窗口 CLI 工具访问系统剪贴板 |
 | 剪贴板与拖放 | `ext_data_control_manager_v1` | 1 | 标准上游无窗口剪贴板控制协议 |
 
@@ -58,14 +62,23 @@
 - `wl_subsurface` 默认处于同步（`synchronized`）模式，或由任意同步祖先传递同步状态；同步子表面的提交先缓存到 `cached_commits`，随父表面下一次提交按 FIFO 顺序与 `place_above`/`place_below`/`set_position` 一起原子生效；
 - 设为异步（`desynchronized`）的子表面独立立即提交（适配视频播放器内嵌硬件解码覆盖层）。
 
+## 内置窗口管理器、纯 Rust SSD 与遮挡剔除
+
+宿主 `DisplayRole` 原生提供现代轻量级浮动/平铺窗口管理器（`wayland/{wm,layout,grab,ssd,ssd_render,scene}.rs`），无需客体嵌套合成器即可直接管理多窗口桌面：
+
+- **初始放置与显示适配**：新顶层窗口首次映射按默认浮动模式启动（`configure(0, 0, [Activated])`），首窗在可用区（扣除 `zwlr_layer_shell_v1` 独占边距）居中，后续浮动窗口按 `(+32, +32)` 步进层叠，子窗口居中对齐父窗口；显示分辨率或横竖屏切换时自动将浮动窗口拉回可用区内，窗口移出屏幕边界由呈现层按源裁剪比例裁切（覆盖全部 8 种 `ROSETTA_TRANSFORM_*`）。
+- **交互移动、缩放与快捷键**：支持 `xdg_toplevel.{move,resize}` 鼠标/单指触控拖拽、SSD 标题栏拖拽/双击最大化/8 dp 隐形外缘缩放、拖离最大化自动恢复、以及 `ack_configure` 对边锚定（上/左边缩放零抖动）。内置全局快捷键：`Alt+F4` 关闭、`Alt+Tab` 轮换焦点并唤醒最小化窗口、`Super+Left/Right` 左右分屏、`Super+Up`/`Alt+F10` 最大化切换、`Super+Down` 还原/最小化、`F11`/`Alt+F11` 全屏切换、`Alt+左键拖拽` 移动、`Alt+右键拖拽` 四象限缩放。
+- **三态 SSD 标题栏与单一来源 HarmonyOS Sans 字体**：仅对绑定 `zxdg_decoration_manager_v1` 且非显式 `ClientSide` 的非全屏窗口绘制 32 dp 宿主 SSD 标题栏（`tiny-skia 0.11` 矢量圆角与按钮 + `fontdue 0.9` 惰性字形栅格化），GTK4/Firefox/Electron 等 CSD 应用零双重标题栏。每窗口仅分配 1 个缓存的 `Native2dStore` AHB 层（标题/尺寸/焦点/悬停未变时 0% CPU 重绘）。字库统一采用官方原版 **HarmonyOS Sans**（单份打包于 APK `assets/mnt/opt/graphics/share/fonts/harmonyos-sans/`），同步复用给 Android Compose UI、Arcane WebUI（`/__rosetta_fonts/`）、宿主 SSD 标题栏（通过通用 Manifest `<meta-data>` 向框架传入 APK 文件偏移切片，惰性先载入 143 KB 拉丁字库、仅遇到缺字时按需加载 CJK 字库）与客体桌面（`asl-desktop-session` 自动软链至 `~/.local/share/fonts/asl-harmonyos-sans` 供 Fontconfig 发现）。
+- **全屏 Z-Order 与遮挡剔除**：活动全屏窗口置于 `Layer::Top`（如 `waybar`）之上、`Layer::Overlay` 之下并附带规范要求的黑色底板；场景提交前自顶向下执行精确不透明矩形遮挡剔除（`viewport::cull_occluded_layers`），当桌面壁纸、状态栏与多个窗口在后台存活时，不透明全屏 3D/视频应用仍自动坍缩为单层 Tier 1 `RosettaLayer-0`（`ROSETTA_LAYER_FLAG_DIRECT_SCANOUT`），带 alpha 通道的全屏 3D 应用（如未设 `opaque_region` 的 `ABGR8888` EGL 窗口）也停留在 Tier 1 HWC `DEVICE` 直接扫描输出，不落回 `RosettaFallback` GPU 合成。
+
 ## 三种运行形态
 
-在开启 `--label dev.rosetta.display=true` 的容器内，无需任何补丁或手动环境变量，支持三类窗口形态：
+在开启 `--label dev.rosetta.display=true` 的容器内，无需任何补丁或手动环境变量，支持三类运行形态：
 
-1. **单 Wayland 2D/3D 应用直连**：直接执行 `foot`、`glmark2-es2-wayland`、`glmark2-wayland`、`vkcube-wayland`、`mpv --hwdec=vaapi --vo=dmabuf-wayland` 等程序；也可用 `/mnt/asl/opt/graphics/bin/asl-desktop-session <cmd>` 自动设置 `GDK_BACKEND=wayland`、`QT_QPA_PLATFORM=wayland`、`SDL_VIDEODRIVER=wayland` 并拉起 `dbus-run-session`。
-2. **未修改第三方嵌套 Wayland 合成器/桌面**：通过发行版包管理器安装 `labwc`、`weston`、`sway`、`kwin_wayland` 或 `mutter`，以其原生 Wayland 后端直连宿主 `wayland-0`（由于 `/mnt/asl/run/xdg/wayland-0.lock` 已被 Sentry 独占锁定，嵌套合成器自动监听 `wayland-1`），例如：
+1. **直连多窗口桌面（推荐默认，零嵌套合成器）**：所有 2D/3D Wayland 客户端（`swaybg`、`waybar`、`foot`、`glmark2-es2-wayland`、`vkcube-wayland`、`mpv --hwdec=vaapi --vo=dmabuf-wayland` 等）直接连向宿主 `wayland-0`，每个窗口直接映射 Android `ASurfaceControl` 硬件 Overlay（`Native2dStore` 零拷 2D + `DMA-BUF` 零拷 3D/视频），消除嵌套 `wlroots` 的每帧 8 MiB `glTexSubImage2D` 纹理上传与双倍 IPC 开销。可用 `/mnt/asl/opt/graphics/bin/asl-desktop-session <cmd>` 自动设置 `GDK_BACKEND=wayland`、`QT_QPA_PLATFORM=wayland`、`SDL_VIDEODRIVER=wayland`、Fontconfig HarmonyOS Sans 符号链接与 `dbus-run-session`。
+2. **直连无根 X11（`asl-desktop-session --xwayland`）**：容器内已安装 `Xwayland` 时，传入 `--xwayland` 会启动随包内置的原版零补丁 `/mnt/asl/opt/graphics/bin/xwayland-satellite`（`v0.8.3`，MPL-2.0），按需托管 `Xwayland -rootless` 并导出 `DISPLAY=:<n>`；每个 X11 顶层窗口、弹出菜单与剪贴板/Primary Selection 直接桥接为宿主 Wayland 窗口并获得宿主 SSD 标题栏与窗口管理能力（退出时自动清理）。
+3. **未修改第三方嵌套 Wayland 合成器/桌面（可选兼容）**：仍支持通过发行版包管理器安装 `labwc`、`weston`、`sway`、`kwin_wayland` 或 `mutter` 以原生 Wayland 后端接入宿主 `wayland-0`（由于 `/mnt/asl/run/xdg/wayland-0.lock` 已被 Sentry 独占锁定，嵌套合成器自动监听 `wayland-1`），例如：
    ```sh
    WLR_BACKENDS=wayland WLR_RENDERER=gles2 WLR_WL_OUTPUTS=1 labwc
    ```
-   嵌套桌面内可并发运行 `swaybg`、`waybar`、2D 应用、GLES/桌面 GL 应用、硬件 Vulkan 应用与硬件解码视频播放器，跨客户端经 `EGL_EXT_image_dma_buf_import` 零拷贝合成。
-3. **标准 `Xwayland`**：直接启动 `Xwayland` 或在 `labwc` 等桌面内启用 rootless `Xwayland`，运行传统 X11 应用（支持 GLX 与 Vulkan X11/XCB DRI3 WSI）。无论是 Mesa Zink（Vulkan 1.2+）还是 MobileGlues 桌面 GL（已通过 `3rdparty/mobileglues` 补全 `GL_OES_EGL_image`、传统 GLSL 1.10–1.30/compatibility 到 `#version 330` 核心降级与原始着色器源码查询），均原生开启 `glamor` 硬件加速，无需回退软件光栅。
+   嵌套桌面与独立 `Xwayland` 均原生支持 `glamor` 硬件加速（无论是 Mesa Zink 还是补齐 `GL_OES_EGL_image` 与 GLSL 降级的 MobileGlues）。

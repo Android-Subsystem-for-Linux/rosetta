@@ -11,7 +11,7 @@ use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
 };
 
-use super::shell::surface_origin;
+use super::layout::surface_origin;
 use super::state::CompositorState;
 use super::surface::{IRect, SurfaceId};
 

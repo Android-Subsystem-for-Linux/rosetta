@@ -2,12 +2,12 @@
 
 [文档目录](../../README.md) · [Wayland 与桌面](wayland.md) · [渲染栈](rendering.md) · [硬件视频解码](video.md) · [音频子系统](audio.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内提供纯 Rust 标准 Wayland Server、多线程 Kumquat GPU 服务、硬件视频解码服务与原生分层呈现管线；`libgfxstream_backend.so` 仅以无头渲染引擎运行，窗口生命周期与屏幕合成完全由 Android 原生 `ASurfaceControl`（Tier 1 默认主路径）及超层数/离屏降级 `NativeEglPresenter`（Tier 2）承担。** 容器声明 `--label dev.rosetta.display=true` 后，客体可通过标准 Linux 接口（Wayland、`DMA-BUF`、Linux DRM `drm_syncobj`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）直接驱动宿主 GPU 与硬件视频解码器，不引入废弃协议或软件渲染回退。
+**宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内提供纯 Rust 标准 Wayland Server 与内置多窗口管理器（支持浮动/最大化/全屏/左右分屏平铺、纯 Rust SSD 标题栏与全屏遮挡剔除）、多线程 Kumquat GPU 服务、硬件视频解码服务与原生分层呈现管线；`libgfxstream_backend.so` 仅以无头渲染引擎运行，窗口生命周期与屏幕合成完全由 Android 原生 `ASurfaceControl`（Tier 1 默认主路径）及超层数/离屏降级 `NativeEglPresenter`（Tier 2）承担。** 容器声明 `--label dev.rosetta.display=true` 后，客体既可在不运行嵌套合成器的情况下直接组建多窗口桌面（`swaybg` + `waybar` + 原生 Wayland 应用 + `xwayland-satellite` 无根 X11 应用），也可通过标准 Linux 接口（Wayland、`DMA-BUF`、Linux DRM `drm_syncobj`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）直接驱动宿主 GPU 与硬件视频解码器，不引入废弃协议或软件渲染回退。
 
 ```mermaid
 flowchart LR
     subgraph Guest["Linux 容器（/mnt/asl/）"]
-        App["2D/3D Wayland 应用 · 嵌套合成器（labwc 等）<br/>Xwayland · Vulkan Compute · ffmpeg / mpv"]
+        App["2D/3D Wayland 应用 · waybar / swaybg<br/>xwayland-satellite（无根 X11）· 嵌套合成器（可选）<br/>Vulkan Compute · ffmpeg / mpv"]
         GLStack["libasl-{egl,gbm,gles}.so<br/>Mesa Zink GL 4.6 / MobileGlues GL 4.0"]
         VK["libasl-vulkan.so（Mesa gfxstream ICD）<br/>Wayland + X11/XCB DRI3 WSI"]
         VA["asl_drv_video.so（VA-API 后端）"]
@@ -25,7 +25,7 @@ flowchart LR
         App -->|"AF_UNIX"| SCM
     end
     subgraph Host["Android DisplayRole（runtime/display）"]
-        WL["纯 Rust Wayland Server（wayland-0）<br/>calloop 异步 syncobj + 惰性 3 槽 2D AHB"]
+        WL["纯 Rust Wayland Server + 窗口管理器（wayland-0）<br/>32 项协议 · 纯 Rust SSD 标题栏 · 全屏遮挡剔除<br/>calloop 异步 syncobj + 惰性 3 槽 2D AHB"]
         KQ["多线程 KumquatServer<br/>每客户端线程 · VirtioGpuFrontend 互斥保护"]
         GFX["无头 libgfxstream_backend.so<br/>导出 COMPOSER_OVERLAY AHB"]
         VS["VideoServer + MediaCodec + AImageReader<br/>VideoFrameStore 零拷贝 NV12/P010 AHB"]
@@ -45,7 +45,7 @@ flowchart LR
 图形、显示与媒体专题按职责分为五篇：
 
 - 本文：**端到端显示架构、分层呈现、显式同步、传输与版本边界、容器接入**
-- [Wayland 协议与桌面接入](wayland.md)：纯 Rust Wayland Server 协议清单、对象生命周期、输入与嵌套桌面
+- [Wayland 协议与桌面接入](wayland.md)：纯 Rust Wayland Server 32 项协议清单、内置浮动/平铺窗口管理器与 SSD 标题栏、`xwayland-satellite` 无根 X11、统一 HarmonyOS Sans 字体与嵌套合成器接入
 - [渲染栈（Vulkan / Zink / MobileGlues / EGL / Box64）](rendering.md)：Vulkan 1.1–1.4 能力探测、桌面 GL 双路径、EGL/GBM/GLES 与 x86_64 隔离
 - [硬件视频解码（V4L2 M2M / VA-API）](video.md)：MediaCodec 异步管线、AImageReader 零拷贝、`/dev/video0` 与 `asl_drv_video.so`
 - [音频子系统（PulseAudio + Oboe）](audio.md)：全局常驻 `AudioRole`、嵌入式 PulseAudio 17.0、AAudio Fast Track、自适应水线与 AudioFocus
@@ -114,7 +114,7 @@ flowchart LR
 | `<dir>/video` | `/dev/video0`（`81:0`，需宿主存在硬件解码器） | Sentry V4L2 M2M 连接宿主 `VideoServer` |
 | `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/wayland/wayland-0` | 宿主纯 Rust Wayland Server 监听目录 |
 | 容器可写 `tmpfs`（`0700`，覆盖预建空挂载点） | `/mnt/asl/run/xdg`（预建 `wayland-0 -> ../wayland/wayland-0` 与 `flock` 锁定的 `wayland-0.lock`） | `XDG_RUNTIME_DIR`，确保嵌套合成器自动顺延到 `wayland-1` |
-| APK `assets/mnt/opt/graphics/`（随 `assets/mnt/` 1:1 只读挂载） | `/mnt/asl/opt/graphics/` | 客体图形运行库、ICD、VA-API 驱动与会话脚本 |
+| APK `assets/mnt/opt/graphics/`（随 `assets/mnt/` 1:1 只读挂载） | `/mnt/asl/opt/graphics/` | 客体图形运行库、ICD、VA-API 驱动、无根 X11 桥 `bin/xwayland-satellite`、会话脚本 `bin/asl-desktop-session` 与单一来源 `share/fonts/harmonyos-sans/` 字体包（供 App Compose/WebUI、宿主 SSD 标题栏与客体桌面共享） |
 
 引擎按宿主 Kumquat `QUERY_HOST_CAPS`（`0x404`/`0x3404`）能力位为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：始终注入 `WAYLAND_DISPLAY=wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`、`LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`；按能力位条件注入 `VK_DRIVER_FILES`（`HOST_CAP_VULKAN`）、Zink 桌面 GL 覆盖（`HOST_CAP_ZINK`）与 `LIBVA_DRIVER_NAME=asl` / `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`（`HOST_CAP_VIDEO_DECODE`）。未声明 `dev.rosetta.display=true` 的容器完全隔离，不暴露任何图形/视频设备节点或环境变量。
 

@@ -126,6 +126,20 @@ remote_deps.archive(
     url = "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.45/downloads/wayland-protocols-1.45.tar.xz",
 )
 
+remote_deps.archive(
+    name = "harmonyos_sans",
+    build_file = "//bazel/overlays:harmonyos_sans.BUILD.bazel",
+    strip_prefix = "HarmonyOS Sans",
+    url = "https://developer.huawei.com/images/download/general/HarmonyOS-Sans.zip",
+)
+
+remote_deps.archive(
+    name = "xwayland_satellite",
+    build_file = "//bazel/overlays:xwayland_satellite.BUILD.bazel",
+    strip_prefix = "xwayland-satellite-0.8.3",
+    url = "https://github.com/Supreeeme/xwayland-satellite/archive/refs/tags/v0.8.3.tar.gz",
+)
+
 remote_deps.file(
     name = "mozilla_cacerts",
     downloaded_file_path = "ca-certificates.crt",
@@ -182,6 +196,7 @@ remote_deps.file(
 use_repo(
     remote_deps,
     "expat",
+    "harmonyos_sans",
     "ktlint_cli_all",
     "libsndfile",
     "mozilla_cacerts",
@@ -196,6 +211,7 @@ use_repo(
     "tini",
     "wayland",
     "wayland_protocols",
+    "xwayland_satellite",
 )
 
 # ---------------------------------------------------------------------------
@@ -309,6 +325,15 @@ deb_packages.sysroot(
         "libxcb-render0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-render0-dev_1.15-1_arm64.deb",
         "libxcb-shape0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-shape0_1.15-1_arm64.deb",
         "libxcb-shape0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-shape0-dev_1.15-1_arm64.deb",
+        "libxcb-composite0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-composite0_1.15-1_arm64.deb",
+        "libxcb-composite0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-composite0-dev_1.15-1_arm64.deb",
+        "libxcb-res0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-res0_1.15-1_arm64.deb",
+        "libxcb-res0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-res0-dev_1.15-1_arm64.deb",
+        "libxcb-cursor0-0.1.4-1+b1.deb": _DEBIAN_2024 + "/x/xcb-util-cursor/libxcb-cursor0_0.1.4-1%2Bb1_arm64.deb",
+        "libxcb-cursor-dev-0.1.4-1+b1.deb": _DEBIAN_2024 + "/x/xcb-util-cursor/libxcb-cursor-dev_0.1.4-1%2Bb1_arm64.deb",
+        "libxcb-render-util0-0.3.9-1+b1.deb": _DEBIAN_2024 + "/x/xcb-util-renderutil/libxcb-render-util0_0.3.9-1%2Bb1_arm64.deb",
+        "libxcb-image0-0.4.0-2+b1.deb": _DEBIAN_2024 + "/x/xcb-util-image/libxcb-image0_0.4.0-2%2Bb1_arm64.deb",
+        "libxcb-util1-0.4.0-1+b1.deb": _DEBIAN_2024 + "/x/xcb-util/libxcb-util1_0.4.0-1%2Bb1_arm64.deb",
         "libxext6-1.3.4-1+b1.deb": _DEBIAN_2024 + "/libx/libxext/libxext6_1.3.4-1%2Bb1_arm64.deb",
         "libxext-dev-1.3.4-1+b1.deb": _DEBIAN_2024 + "/libx/libxext/libxext-dev_1.3.4-1%2Bb1_arm64.deb",
         "libxfixes3-6.0.0-2.deb": _DEBIAN_2024 + "/libx/libxfixes/libxfixes3_6.0.0-2_arm64.deb",
@@ -587,6 +612,62 @@ a64bench_crate.from_cargo(
     ],
 )
 use_repo(a64bench_crate, "a64bench_crates")
+
+# Isolated crate universe for upstream xwayland-satellite v0.8.3 (Linux ARM64 guest XWM bridge).
+xsat_crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
+xsat_crate.render_config(
+    generate_target_compatible_with = False,
+)
+xsat_crate.annotation(
+    compile_data_glob = ["wayland.xml"],
+    crate = "wayland-server",
+)
+xsat_crate.annotation(
+    compile_data_glob = ["wayland.xml"],
+    crate = "wayland-client",
+)
+xsat_crate.annotation(
+    compile_data_glob = ["protocols/**/*.xml"],
+    crate = "wayland-protocols",
+)
+xsat_crate.annotation(
+    compile_data_glob = ["wlr-protocols/**/*.xml"],
+    crate = "wayland-protocols-wlr",
+)
+xsat_crate.annotation(
+    compile_data_glob = ["protocols/**/*.xml"],
+    crate = "wayland-protocols-misc",
+)
+xsat_crate.annotation(
+    compile_data_glob = ["protocols/**/*.xml"],
+    crate = "wayland-protocols-experimental",
+)
+xsat_crate.annotation(
+    build_script_data_glob = ["xml/**"],
+    crate = "xcb",
+)
+xsat_crate.annotation(
+    crate = "xcb-util-cursor-sys",
+    override_target_build_script = "//bazel/overlays:xcb_util_cursor_sys_build_script",
+)
+xsat_crate.from_cargo(
+    name = "xwayland_satellite_crates",
+    cargo_config = "//bazel/toolchains/rust:cargo_config.toml",
+    cargo_lockfile = "@xwayland_satellite//:Cargo.lock",
+    manifests = [
+        "@xwayland_satellite//:Cargo.toml",
+        "@xwayland_satellite//:macros/Cargo.toml",
+        "@xwayland_satellite//:wl_drm/Cargo.toml",
+        "@xwayland_satellite//:testwl/Cargo.toml",
+    ],
+    supported_platform_triples = [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(xsat_crate, "xwayland_satellite_crates")
 
 # ---------------------------------------------------------------------------
 # 5. Single Node.js 26.14.0 hermetic toolchain (digests locked in MODULE.bazel.lock)

@@ -32,9 +32,18 @@ pub const ABS_MT_TRACKING_ID: u16 = 0x39;
 
 pub const BTN_MOUSE_MIN: u16 = 0x110;
 pub const BTN_MOUSE_MAX: u16 = 0x117;
+pub const BTN_LEFT: u32 = 0x110;
+pub const BTN_RIGHT: u32 = 0x111;
+pub const BTN_MIDDLE: u32 = 0x112;
 
 pub const KEY_TAB: u32 = 15;
 pub const KEY_F4: u32 = 62;
+pub const KEY_F10: u32 = 68;
+pub const KEY_F11: u32 = 87;
+pub const KEY_UP: u32 = 103;
+pub const KEY_LEFT: u32 = 105;
+pub const KEY_RIGHT: u32 = 106;
+pub const KEY_DOWN: u32 = 108;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DecodedInput {

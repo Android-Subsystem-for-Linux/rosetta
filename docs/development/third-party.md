@@ -32,6 +32,8 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@wayland_protocols` | `1.45` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
 | `@mesa` | `6e4a7708` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 固定；搭配 `bazel/overlays/mesa_guest_vulkan.patch` 与 `bazel/overlays/mesa_linux_vulkan.BUILD.frag` 交叉编译 Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）与无 LLVM Mesa Zink 桌面 GL 4.6 后端 |
 | `@libdrm` | 见 `MODULE.bazel` | 提供标准 DRM/KMS 头文件与客体 `libdrm` 支持，服务 Mesa Vulkan/Zink 与 `guest/graphics` |
+| `@xwayland_satellite` | `v0.8.3` | 无根 X11-to-Wayland 桥接器（MPL-2.0，原版零补丁源码），经隔离 `xsat_crate`（`@xwayland_satellite_crates`）与 `override_target_build_script` 复用仓内唯一 `@crates//:bindgen` 和 NDK `libclang` 交叉编译 Linux ARM64 二进制，打包至 `/mnt/asl/opt/graphics/bin/xwayland-satellite` 与 `licenses/xwayland-satellite-LICENSE.txt`（配套在 `@linux_arm64_gnu_sysroot` 中引入 `libxcb-{composite,res,cursor,render-util,image,util}`） |
+| `@harmonyos_sans` | 官方发布包 | Huawei HarmonyOS Sans / HarmonyOS Sans SC 原版未修改 TTF 字库与官方 `LICENSE.txt`，单份打包于 APK `assets/mnt/opt/graphics/share/fonts/harmonyos-sans/`，由 Android Compose UI、Arcane WebUI、宿主纯 Rust SSD 标题栏（`tiny-skia 0.11` + `fontdue 0.9`）与客体桌面共享 |
 | `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），打包为 `assets/mnt/opt/init/tini`（随 `assets/mnt/` 1:1 只读挂入 `/mnt/asl/opt/init/tini`，并在 `--init` 时由 Sentry 从源命名空间只读 bind 到 `/sbin/docker-init`） |
 | `@guest_busybox` / `@mozilla_cacerts` | 见 `MODULE.bazel` | 固定版本的 ARM64 静态 BusyBox（仅测试夹具使用，不进入正式 APK）与内置 Arcane 镜像使用的根证书包 |
 

@@ -116,7 +116,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [图形与媒体总体架构](subsystems/media/architecture.md) | `DisplayRole`、多线程 Kumquat GPU、`libgfxstream_backend.so` 与 Tier 1/2 原生呈现管线 |
-| [Wayland 协议与桌面会话](subsystems/media/wayland.md) | 纯 Rust Wayland Server（28 项协议）、显式同步、`asl-desktop-session` 与嵌套合成器/XWayland 边界 |
+| [Wayland 协议与桌面会话](subsystems/media/wayland.md) | 纯 Rust Wayland Server（32 项协议）、内置浮动/平铺窗口管理器与纯 Rust SSD、`xwayland-satellite` 无根 X11、`asl-desktop-session` 与嵌套合成器边界 |
 | [客体渲染栈](subsystems/media/rendering.md) | `libasl-{egl,gbm,gles,vulkan}.so`、Mesa Zink、MobileGlues、Box64 x64 隔离与零 `DF_STATIC_TLS` 门禁 |
 | [硬件视频解码](subsystems/media/video.md) | `VideoServer`、Android `MediaCodec` + `AImageReader` 零拷贝管线与客体 V4L2/VA-API 驱动 |
 | [音频系统](subsystems/media/audio.md) | `AudioRole` 常驻进程、嵌入式 PulseAudio 17.0、Oboe/AAudio Fast Track、SPSC 环与焦点状态机 |

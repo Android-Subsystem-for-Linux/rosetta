@@ -3,6 +3,8 @@
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 
+use calloop::generic::Generic;
+use calloop::{Interest, LoopHandle, Mode, PostAction};
 use wayland_protocols::wp::linux_drm_syncobj::v1::server::{
     wp_linux_drm_syncobj_manager_v1::{self, WpLinuxDrmSyncobjManagerV1},
     wp_linux_drm_syncobj_surface_v1::{self, WpLinuxDrmSyncobjSurfaceV1},
@@ -12,10 +14,10 @@ use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
 };
 
-use crate::syncobj_registry::TimelineSyncobj;
+use crate::syncobj_registry::{TimelineSyncobj, poll_fd_ready};
 
 use super::state::CompositorState;
-use super::surface::{SurfaceId, SyncSurfaceId, SyncTimelineId, surface_id};
+use super::surface::{PendingRelease, SurfaceId, SyncSurfaceId, SyncTimelineId, surface_id};
 
 /// One `(timeline, point)` pair attached to a surface commit as acquire or release sync.
 #[derive(Clone)]
@@ -31,6 +33,57 @@ impl SyncPoint {
 
     pub fn signal_with_fence(&self, fence: Option<OwnedFd>) {
         self.timeline.signal_point(self.point, fence);
+    }
+}
+
+/// Signals explicit release sync point and/or releases `wl_buffer`, deferring via `calloop`
+/// until `fence` becomes readable when a display release fence is still unsignaled.
+pub fn dispatch_buffer_release(
+    loop_handle: &LoopHandle<'static, CompositorState>,
+    rel: PendingRelease,
+    fence: Option<OwnedFd>,
+) {
+    let Some(fd) = fence.filter(|f| !poll_fd_ready(f.as_fd())) else {
+        rel.send_with_fence(None);
+        return;
+    };
+    if let Some(rp) = rel.release_point {
+        let watch_fd = fd.try_clone().ok();
+        rp.signal_with_fence(Some(fd));
+        if let Some(wfd) = watch_fd {
+            let watch_rp = rp.clone();
+            let source = Generic::new(wfd, Interest::READ, Mode::OneShot);
+            if loop_handle
+                .insert_source(source, move |_readiness, _fd, _state| {
+                    watch_rp.timeline.mark_point_signaled(watch_rp.point);
+                    Ok(PostAction::Remove)
+                })
+                .is_err()
+            {
+                rp.timeline.mark_point_signaled(rp.point);
+            }
+        } else {
+            rp.timeline.mark_point_signaled(rp.point);
+        }
+        if rel.buffer.is_alive() {
+            rel.buffer.release();
+        }
+        return;
+    }
+    let wl_buf = rel.buffer;
+    let cb_buf = wl_buf.clone();
+    let source = Generic::new(fd, Interest::READ, Mode::OneShot);
+    if loop_handle
+        .insert_source(source, move |_readiness, _fd, _state| {
+            if cb_buf.is_alive() {
+                cb_buf.release();
+            }
+            Ok(PostAction::Remove)
+        })
+        .is_err()
+        && wl_buf.is_alive()
+    {
+        wl_buf.release();
     }
 }
 

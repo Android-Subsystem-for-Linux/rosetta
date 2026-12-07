@@ -1,3 +1,5 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
@@ -8,6 +10,7 @@ exports_files([
     "gfxstream.MODULE.bazel",
     "gfxstream_android_native_window.patch",
     "gfxstream_android_vulkan.patch",
+    "harmonyos_sans.BUILD.bazel",
     "khronos_api.patch",
     "libdrm.BUILD.bazel",
     "libsndfile.BUILD.bazel",
@@ -21,4 +24,36 @@ exports_files([
     "speexdsp.BUILD.bazel",
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",
+    "xwayland_satellite.BUILD.bazel",
 ])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["*.rs"]),
+)
+
+cargo_build_script(
+    name = "xcb_util_cursor_sys_build_script",
+    srcs = ["xcb_util_cursor_sys_build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "XCB_SYSROOT_MARKER": "$(execpath @linux_arm64_gnu_sysroot//:sysroot_marker)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "@linux_arm64_gnu_sysroot//:sysroot",
+        "@linux_arm64_gnu_sysroot//:sysroot_marker",
+    ],
+    edition = "2024",
+    links = "xcb-cursor",
+    pkg_name = "xcb-util-cursor-sys",
+    rundir = ".",
+    tags = ["manual"],
+    deps = [
+        "@crates//:bindgen",
+    ],
+)

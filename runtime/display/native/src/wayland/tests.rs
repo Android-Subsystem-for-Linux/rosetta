@@ -454,6 +454,7 @@ fn end_to_end_shm_direct_scanout_kbvm_ime_clipboard_and_dmabuf() {
         Arc::clone(&events) as Arc<dyn WaylandEvents>,
         cfg,
         DmabufFormatSet::default(),
+        super::TitlebarFontConfig::default(),
         senders,
         receivers,
     )
@@ -661,6 +662,7 @@ fn wp_linux_drm_syncobj_v1_out_of_order_acquire_and_release() {
         Arc::clone(&events) as Arc<dyn WaylandEvents>,
         cfg,
         DmabufFormatSet::default(),
+        super::TitlebarFontConfig::default(),
         senders,
         receivers,
     )

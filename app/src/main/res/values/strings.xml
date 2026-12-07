@@ -104,6 +104,7 @@
     <string name="display_gesture_ime_v">Toggle keyboard</string>
     <string name="display_hud_format">Zero-readback Wayland · 2D Shm · %1$s</string>
     <string name="display_hud_locked_format">Zero-readback Wayland · 2D Shm · %1$s · Pointer Locked</string>
+    <string name="display_fonts_notice">Typography: HarmonyOS Sans Fonts (Copyright Huawei Device Co., Ltd.)</string>
     <string name="display_status_logical">%1$d×%2$d @ %3$s · %4$dHz</string>
     <string name="display_status_hz">%1$dHz</string>
 </resources>

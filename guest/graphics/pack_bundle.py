@@ -159,6 +159,7 @@ def main():
     dri_dir = os.path.join(lib_dir, "dri")
     xta64_dir = os.path.join(lib_dir, "xta64")
     mg_share_dir = os.path.join(bundle_dir, "share", "mobileglues")
+    fonts_dir = os.path.join(bundle_dir, "share", "fonts", "harmonyos-sans")
     icd_dir = os.path.join(bundle_dir, "share", "vulkan", "icd.d")
     licenses_dir = os.path.join(bundle_dir, "licenses")
     for d in (
@@ -170,6 +171,7 @@ def main():
         dri_dir,
         xta64_dir,
         mg_share_dir,
+        fonts_dir,
         icd_dir,
         licenses_dir,
     ):
@@ -219,6 +221,12 @@ def main():
         ("libxcb-randr.so.0", "libxcb-randr.so.0.1.0"),
         ("libxcb-render.so.0", "libxcb-render.so.0.0.0"),
         ("libxcb-shape.so.0", "libxcb-shape.so.0.0.0"),
+        ("libxcb-composite.so.0", "libxcb-composite.so.0.0.0"),
+        ("libxcb-res.so.0", "libxcb-res.so.0.0.0"),
+        ("libxcb-cursor.so.0", "libxcb-cursor.so.0.0.0"),
+        ("libxcb-render-util.so.0", "libxcb-render-util.so.0.0.0"),
+        ("libxcb-image.so.0", "libxcb-image.so.0.0.0"),
+        ("libxcb-util.so.1", "libxcb-util.so.1.0.0"),
         ("libxshmfence.so.1", "libxshmfence.so.1.0.0"),
         ("libbsd.so.0", "libbsd.so.0.11.7"),
         ("libmd.so.0", "libmd.so.0.0.5"),
@@ -245,6 +253,10 @@ def main():
     for name, src in sorted(dri_libs.items()):
         copy_and_strip(strip_bin, src, os.path.join(dri_dir, name))
 
+    bin_exes = spec.get("bin_exes", {})
+    for name, src in sorted(bin_exes.items()):
+        copy_and_strip(strip_bin, src, os.path.join(bin_dir, name))
+
     # 2. Complete ELF audits for GL/EGL/Vulkan/Zink/VA-API/xta64 libraries
     verify_elf_common(readelf_bin, os.path.join(private_dir, "libmobileglues.so"), r"\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\.")
     for rt, _ in sysroot_rts:
@@ -264,6 +276,12 @@ def main():
             readelf_bin,
             os.path.join(dri_dir, name),
             r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
+        )
+    for name in sorted(bin_exes):
+        verify_elf_common(
+            readelf_bin,
+            os.path.join(bin_dir, name),
+            r"\$ORIGIN/\.\./lib/private:\$ORIGIN/\.\./lib/xta64",
         )
     va_syms = exported_symbols(readelf_bin, os.path.join(dri_dir, "asl_drv_video.so"))
     for req in ("__vaDriverInit_1_14", "__vaDriverInit_1_20", "__vaDriverInit_1_22"):
@@ -296,6 +314,16 @@ def main():
     os.chmod(icd_path, 0o644)
     for dst_name, src_path in sorted(spec["licenses"].items()):
         shutil.copyfile(src_path, os.path.join(licenses_dir, dst_name))
+
+    for dst_name, src_path in sorted(spec.get("fonts", {}).items()):
+        dst = os.path.join(fonts_dir, dst_name)
+        shutil.copyfile(src_path, dst)
+        os.chmod(dst, 0o644)
+    font_license = spec.get("font_license", "")
+    if font_license:
+        dst = os.path.join(fonts_dir, "LICENSE.txt")
+        shutil.copyfile(font_license, dst)
+        os.chmod(dst, 0o644)
 
     bundle_rel_files = []
     for root, _, files in os.walk(bundle_dir):
@@ -389,7 +417,7 @@ def main():
     )
     write_metadata(
         bin_dir,
-        executables=["asl-desktop-session"],
+        executables=["asl-desktop-session"] + sorted(bin_exes.keys()),
     )
 
 

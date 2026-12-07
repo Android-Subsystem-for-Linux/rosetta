@@ -164,6 +164,7 @@ fn discarded_pending_3d_frame_releases_only_unreferenced_buffers_immediately() {
         Arc::clone(&events) as Arc<dyn WaylandEvents>,
         DisplayConfig::default(),
         DmabufFormatSet::default(),
+        super::TitlebarFontConfig::default(),
         senders,
         receivers,
     )

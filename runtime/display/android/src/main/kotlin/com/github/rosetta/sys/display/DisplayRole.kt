@@ -1,5 +1,7 @@
 package com.github.rosetta.sys.display
 
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.IBinder
 import android.os.RemoteCallbackList
 import android.os.RemoteException
@@ -17,6 +19,7 @@ import com.sun.jna.Library
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -194,7 +197,8 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     override suspend fun bound() {
         socketDir.mkdirs()
         val videoCaps = videoHost.discoverHardwareCodecs()
-        val opened = NativeDisplaySession.open(socketDir.absolutePath, videoCaps)
+        val titlebarFonts = resolveTitlebarFonts()
+        val opened = NativeDisplaySession.open(socketDir.absolutePath, videoCaps, titlebarFonts)
         try {
             currentCoroutineContext().ensureActive()
             nativeSession = opened
@@ -289,6 +293,46 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         }
     }
 
+    private fun resolveTitlebarFonts(): List<NativeFontSlice> {
+        val apkPath = applicationContext.applicationInfo.sourceDir ?: return emptyList()
+        val meta = runCatching {
+            val pm = applicationContext.packageManager
+            val pkg = applicationContext.packageName
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(
+                    pkg,
+                    PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
+                )
+            } else {
+                // Required on API 29-32 before ApplicationInfoFlags existed.
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
+            }
+            info.metaData
+        }.getOrNull() ?: return emptyList()
+
+        val result = ArrayList<NativeFontSlice>(2)
+        for (key in listOf(META_TITLEBAR_FONT_ASSET, META_TITLEBAR_FALLBACK_FONT_ASSET)) {
+            val assetPath = meta.getString(key)?.takeIf { it.isNotBlank() } ?: continue
+            try {
+                applicationContext.assets.openFd(assetPath).use { afd ->
+                    if (afd.length > 0L) {
+                        result.add(
+                            NativeFontSlice(
+                                path = apkPath,
+                                offset = afd.startOffset.toULong(),
+                                length = afd.length.toULong(),
+                            ),
+                        )
+                    }
+                }
+            } catch (error: IOException) {
+                Log.w(TAG, "Unable to open titlebar font asset '$assetPath'", error)
+            }
+        }
+        return result
+    }
+
     private fun updateState(transform: DisplayState.() -> DisplayState) {
         val next = stateRef.updateAndGet(transform)
         broadcast { it.onStateChanged(next) }
@@ -310,6 +354,10 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
 
     companion object {
         internal const val TAG = "RosettaDisplay"
+        private const val META_TITLEBAR_FONT_ASSET =
+            "com.github.rosetta.display.TITLEBAR_FONT_ASSET"
+        private const val META_TITLEBAR_FALLBACK_FONT_ASSET =
+            "com.github.rosetta.display.TITLEBAR_FALLBACK_FONT_ASSET"
         val KEY = RoleKey("display")
 
         private val fromSurface by lazy {

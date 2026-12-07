@@ -106,4 +106,5 @@
     <string name="display_hud_locked_format">零读回 Wayland · 2D Shm · %1$s · 指针已锁定</string>
     <string name="display_status_logical">%1$d×%2$d @ %3$s · %4$dHz</string>
     <string name="display_status_hz">%1$dHz</string>
+    <string name="display_fonts_notice">字体：HarmonyOS Sans Fonts（Copyright Huawei Device Co., Ltd.）</string>
 </resources>

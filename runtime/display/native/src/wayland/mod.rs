@@ -10,21 +10,29 @@ pub mod commit;
 pub mod data_control;
 pub mod dmabuf;
 pub mod dnd;
+pub mod foreign_toplevel;
 pub mod gestures;
+pub mod grab;
 pub mod ime;
 pub mod input_decode;
 pub mod layer_shell;
+pub mod layout;
 pub mod output;
 pub mod pointer;
 pub mod presentation_ext;
+pub mod primary_selection;
 pub mod scene;
 pub mod seat;
 pub mod shell;
 pub mod shm_upload;
+pub mod ssd;
+pub mod ssd_render;
 pub mod state;
 pub mod surface;
 pub mod surface_ext;
 pub mod syncobj;
+pub mod wm;
+pub mod xdg_dialog;
 pub mod xdg_shell;
 
 #[cfg(test)]
@@ -35,6 +43,12 @@ mod tests_m3;
 mod tests_release;
 #[cfg(test)]
 mod tests_shm;
+#[cfg(test)]
+mod tests_wm;
+#[cfg(test)]
+mod tests_wm_protocols;
+#[cfg(test)]
+mod tests_wm_ssd;
 
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -55,6 +69,7 @@ use crate::pixel::DmabufFormatSet;
 use crate::syncobj_registry::SyncobjRegistry;
 
 pub use output::DisplayConfig;
+pub use ssd_render::{TitlebarFontConfig, TitlebarFontSource};
 
 pub trait WaylandEvents: Send + Sync + 'static {
     fn on_ready(&self, ready: bool);
@@ -167,6 +182,7 @@ impl WaylandServer {
             events,
             initial_config,
             DmabufFormatSet::default(),
+            TitlebarFontConfig::default(),
             senders,
             receivers,
         )
@@ -181,6 +197,7 @@ impl WaylandServer {
         events: Arc<dyn WaylandEvents>,
         initial_config: DisplayConfig,
         dmabuf_formats: DmabufFormatSet,
+        titlebar_fonts: TitlebarFontConfig,
         senders: WaylandChannelSenders,
         receivers: WaylandChannelReceivers,
     ) -> Result<Self, String> {
@@ -216,6 +233,7 @@ impl WaylandServer {
                     thread_events,
                     initial_config,
                     dmabuf_formats,
+                    titlebar_fonts,
                     ui_rx,
                     frame_rx,
                     ready_tx,
@@ -333,6 +351,7 @@ fn wayland_thread_main(
     events: Arc<dyn WaylandEvents>,
     initial_config: DisplayConfig,
     dmabuf_formats: DmabufFormatSet,
+    titlebar_fonts: TitlebarFontConfig,
     ui_rx: channel::Channel<UiCommand>,
     frame_rx: channel::Channel<FrameResult>,
     ready_tx: mpsc::SyncSender<Result<(), String>>,
@@ -366,6 +385,7 @@ fn wayland_thread_main(
         events,
         initial_config,
         dmabuf_formats,
+        titlebar_fonts,
     ) {
         Ok(s) => s,
         Err(err) => {
