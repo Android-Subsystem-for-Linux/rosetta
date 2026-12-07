@@ -17,7 +17,7 @@ use crate::pixel::{DRM_FORMAT_ABGR8888, PixelRect};
 
 use super::grab::{self, EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT, EDGE_TOP};
 use super::input_decode::BTN_LEFT;
-use super::layout::toplevel_geometry_rect;
+use super::layout::{clamp_floating_pos, toplevel_geometry_rect, xdg_surface_geometry};
 use super::shell::{self, ShellSurfaceTag, ToplevelId, shell_tag};
 use super::ssd_render::{
     SsdButton, SsdFontBank, TitlebarFontConfig, TitlebarRenderParams, render_titlebar_rgba8,
@@ -26,6 +26,7 @@ use super::ssd_render::{
 use super::state::CompositorState;
 use super::wm::{
     self, DecorationState, SSD_RESIZE_BORDER, SSD_TITLEBAR_HEIGHT, WindowMode, toplevel_has_ssd,
+    toplevel_titlebar_height,
 };
 
 const DOUBLE_CLICK_MS: u32 = 400;
@@ -177,8 +178,10 @@ pub fn handle_pointer_button(
     time_ms: u32,
 ) -> bool {
     if !pressed {
-        if let Some((pressed_tid, pressed_btn)) = state.ssd.pressed_button.take() {
-            if button == BTN_LEFT && hit == Some((pressed_tid, SsdHitPart::Button(pressed_btn))) {
+        if button == BTN_LEFT
+            && let Some((pressed_tid, pressed_btn)) = state.ssd.pressed_button.take()
+        {
+            if hit == Some((pressed_tid, SsdHitPart::Button(pressed_btn))) {
                 execute_button_action(state, pressed_tid, pressed_btn);
             }
             return true;
@@ -458,6 +461,26 @@ fn apply_decoration_state(
     });
     if next != DecorationState::ServerSide {
         cleanup_toplevel(state, tid);
+    }
+    if changed
+        && let Some((pos, th, wl_surface)) = state
+            .shell
+            .toplevels
+            .get(&tid)
+            .filter(|tl| tl.mode == WindowMode::Floating && tl.placed)
+            .map(|tl| {
+                (
+                    tl.pos,
+                    toplevel_titlebar_height(tl),
+                    tl.surface.wl_surface().clone(),
+                )
+            })
+    {
+        let geom = xdg_surface_geometry(&wl_surface);
+        let clamped = clamp_floating_pos(state, pos, (geom.width, geom.height), th);
+        if let Some(tl) = state.shell.toplevels.get_mut(&tid) {
+            tl.pos = clamped;
+        }
     }
     let wire_mode = match next {
         DecorationState::ServerSide => Some(DecorationMode::ServerSide),

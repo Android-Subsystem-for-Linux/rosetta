@@ -38,6 +38,7 @@ pub(super) struct MockBackend {
     pub(super) uploads: Mutex<Vec<(u32, PixelRect)>>,
     next_release_fences: Mutex<HashMap<u32, std::os::fd::OwnedFd>>,
     pub(super) auto_present: AtomicBool,
+    pub(super) fail_next_upload: AtomicBool,
     on_frame: Arc<dyn Fn(FrameResult) + Send + Sync>,
 }
 
@@ -50,6 +51,7 @@ impl MockBackend {
             uploads: Mutex::new(Vec::new()),
             next_release_fences: Mutex::new(HashMap::new()),
             auto_present: AtomicBool::new(true),
+            fail_next_upload: AtomicBool::new(false),
             on_frame,
         }
     }
@@ -80,6 +82,9 @@ impl DisplayBackend for MockBackend {
         rect: PixelRect,
         source: ShmSource<'_>,
     ) -> Result<(), ShmUploadError> {
+        if self.fail_next_upload.swap(false, Ordering::SeqCst) {
+            return Err(ShmUploadError::Backend("injected upload failure".into()));
+        }
         // Exercise Fd pread bounds validation in host tests just like Android Native2dStore.
         if let ShmSource::Fd {
             fd,
@@ -200,6 +205,9 @@ pub(super) struct ClientState {
     pub(super) toplevel_closed: bool,
     pub(super) buffer_released: u32,
     pub(super) keymap_received: bool,
+    pub(super) key_events: Vec<(u32, u32)>,
+    pub(super) surface_enters: u32,
+    pub(super) surface_leaves: u32,
     pub(super) ime_done_serials: Vec<u32>,
     pub(super) ime_commits: Vec<String>,
     pub(super) selection_offer: Option<wl_data_offer::WlDataOffer>,
@@ -327,8 +335,31 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Keymap { .. } = event {
-            state.keymap_received = true;
+        match event {
+            wl_keyboard::Event::Keymap { .. } => state.keymap_received = true,
+            wl_keyboard::Event::Key {
+                key,
+                state: key_state,
+                ..
+            } => state.key_events.push((key, key_state.into())),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_surface::WlSurface, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_surface::Event::Enter { .. } => state.surface_enters += 1,
+            wl_surface::Event::Leave { .. } => state.surface_leaves += 1,
+            _ => {}
         }
     }
 }
@@ -391,7 +422,6 @@ noop_dispatch!(
     wl_compositor::WlCompositor,
     wl_subcompositor::WlSubcompositor,
     wl_subsurface::WlSubsurface,
-    wl_surface::WlSurface,
     wl_shm::WlShm,
     wl_shm_pool::WlShmPool,
     wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,

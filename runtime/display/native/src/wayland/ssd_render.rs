@@ -257,10 +257,11 @@ fn draw_window_buttons(
         line_join: LineJoin::Round,
         ..Stroke::default()
     };
-    let buttons = [SsdButton::Minimize, SsdButton::Maximize, SsdButton::Close];
-    for (idx, btn) in buttons.into_iter().enumerate() {
-        let bx = buttons_left + idx as f32 * btn_w;
-        let cx = bx + btn_w * 0.5;
+    for (idx, btn) in [SsdButton::Minimize, SsdButton::Maximize, SsdButton::Close]
+        .into_iter()
+        .enumerate()
+    {
+        let cx = buttons_left + idx as f32 * btn_w + btn_w * 0.5;
         let cy = h * 0.5;
         if params.hover == btn {
             let mut hp = Paint {
@@ -277,49 +278,71 @@ fn draw_window_buttons(
                 pixmap.fill_path(&circle, &hp, FillRule::Winding, Transform::identity(), None);
             }
         }
-        let mut ip = Paint {
-            anti_alias: true,
-            ..Paint::default()
-        };
-        ip.set_color(if params.hover == btn && btn == SsdButton::Close {
-            Color::WHITE
-        } else {
-            icon_color
-        });
-        let half = 4.5 * s;
-        let mut pb = PathBuilder::new();
-        match btn {
-            SsdButton::Minimize => {
-                pb.move_to(cx - half, cy + 2.0 * s);
-                pb.line_to(cx + half, cy + 2.0 * s);
-            }
-            SsdButton::Maximize => {
-                if params.maximized {
-                    let off = 1.6 * s;
-                    let r1 =
-                        Rect::from_ltrb(cx - half, cy - half + off, cx + half - off, cy + half);
-                    if let Some(r) = r1 {
-                        pb.push_rect(r);
-                    }
-                    pb.move_to(cx - half + off, cy - half);
-                    pb.line_to(cx + half, cy - half);
-                    pb.line_to(cx + half, cy + half - off);
-                } else if let Some(r) = Rect::from_ltrb(cx - half, cy - half, cx + half, cy + half)
+        draw_button_glyph(
+            pixmap,
+            btn,
+            cx,
+            cy,
+            s,
+            params.maximized,
+            if params.hover == btn && btn == SsdButton::Close {
+                Color::WHITE
+            } else {
+                icon_color
+            },
+            &stroke,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_button_glyph(
+    pixmap: &mut Pixmap,
+    btn: SsdButton,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    maximized: bool,
+    color: Color,
+    stroke: &Stroke,
+) {
+    let mut ip = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    ip.set_color(color);
+    let half = 4.5 * s;
+    let mut pb = PathBuilder::new();
+    match btn {
+        SsdButton::Minimize => {
+            pb.move_to(cx - half, cy + 2.0 * s);
+            pb.line_to(cx + half, cy + 2.0 * s);
+        }
+        SsdButton::Maximize => {
+            if maximized {
+                let off = 1.6 * s;
+                if let Some(r) =
+                    Rect::from_ltrb(cx - half, cy - half + off, cx + half - off, cy + half)
                 {
                     pb.push_rect(r);
                 }
+                pb.move_to(cx - half + off, cy - half);
+                pb.line_to(cx + half, cy - half);
+                pb.line_to(cx + half, cy + half - off);
+            } else if let Some(r) = Rect::from_ltrb(cx - half, cy - half, cx + half, cy + half) {
+                pb.push_rect(r);
             }
-            SsdButton::Close => {
-                pb.move_to(cx - half, cy - half);
-                pb.line_to(cx + half, cy + half);
-                pb.move_to(cx + half, cy - half);
-                pb.line_to(cx - half, cy + half);
-            }
-            SsdButton::None => {}
         }
-        if let Some(path) = pb.finish() {
-            pixmap.stroke_path(&path, &ip, &stroke, Transform::identity(), None);
+        SsdButton::Close => {
+            pb.move_to(cx - half, cy - half);
+            pb.line_to(cx + half, cy + half);
+            pb.move_to(cx + half, cy - half);
+            pb.line_to(cx - half, cy + half);
         }
+        SsdButton::None => {}
+    }
+    if let Some(path) = pb.finish() {
+        pixmap.stroke_path(&path, &ip, stroke, Transform::identity(), None);
     }
 }
 

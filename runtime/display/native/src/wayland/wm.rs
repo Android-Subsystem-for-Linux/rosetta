@@ -150,15 +150,16 @@ pub fn set_window_mode(state: &mut CompositorState, tid: ToplevelId, next: Windo
         }
     }
 
+    if let Some(tl) = state.shell.toplevels.get_mut(&tid) {
+        tl.mode = next;
+    }
+
     let restore_size = if next == WindowMode::Floating {
         restore_floating_origin_and_size(state, tid, &wl_surface)
     } else {
         None
     };
 
-    if let Some(tl) = state.shell.toplevels.get_mut(&tid) {
-        tl.mode = next;
-    }
     if initial_sent {
         send_toplevel_configure(state, tid, activated, restore_size, false, None);
     }
@@ -251,6 +252,7 @@ pub fn set_minimized(state: &mut CompositorState, tid: ToplevelId, minimized: bo
     tl.minimized = minimized;
     if minimized {
         super::grab::cancel_grab_for_toplevel(state, tid);
+        super::seat::on_toplevel_minimized(state, tid);
         let was_activated = state.shell.toplevels.get(&tid).is_some_and(|t| t.activated);
         if was_activated {
             send_toplevel_configure(state, tid, false, None, false, None);

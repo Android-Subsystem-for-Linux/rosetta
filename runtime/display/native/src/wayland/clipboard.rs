@@ -9,8 +9,7 @@ use calloop::{Interest, Mode, PostAction};
 use log::warn;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{read, write};
-use rustix::pipe::pipe;
-use smithay::backend::input::InputTime;
+use smithay::backend::input::{InputTime, TouchSlot};
 use smithay::input::Seat;
 use smithay::input::dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source};
 use smithay::input::pointer::{Focus, MotionEvent as PointerMotionEvent};
@@ -39,12 +38,19 @@ pub struct ClipboardSourceData {
     pub data: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum DndIconOrigin {
+    Pointer,
+    Touch { slot: TouchSlot, x: f64, y: f64 },
+}
+
 pub struct ClipboardBridgeState {
     pub data_device: DataDeviceState,
     pub primary_selection: PrimarySelectionState,
     pub wlr_data_control: wlr_data_control::DataControlState,
     pub ext_data_control: ext_data_control::DataControlState,
     pub dnd_icon: Option<WlSurface>,
+    dnd_origin: Option<DndIconOrigin>,
     cached_fallback: Option<(String, Vec<u8>)>,
     owner_client: Option<ClientId>,
     host_owned: bool,
@@ -71,11 +77,34 @@ impl ClipboardBridgeState {
             wlr_data_control,
             ext_data_control,
             dnd_icon: None,
+            dnd_origin: None,
             cached_fallback: None,
             owner_client: None,
             host_owned: false,
             selection_gen: 0,
         }
+    }
+
+    pub fn dnd_icon_pos(&self, pointer_x: f64, pointer_y: f64) -> (f64, f64) {
+        match self.dnd_origin {
+            Some(DndIconOrigin::Touch { x, y, .. }) => (x, y),
+            _ => (pointer_x, pointer_y),
+        }
+    }
+
+    pub fn update_touch_dnd_pos(&mut self, slot: TouchSlot, x: f64, y: f64) -> bool {
+        if let Some(DndIconOrigin::Touch {
+            slot: active_slot,
+            x: cur_x,
+            y: cur_y,
+        }) = &mut self.dnd_origin
+            && *active_slot == slot
+        {
+            *cur_x = x;
+            *cur_y = y;
+            return self.dnd_icon.is_some();
+        }
+        false
     }
 }
 
@@ -115,6 +144,7 @@ pub fn on_surface_destroyed(state: &mut CompositorState, surface: &WlSurface) {
         .is_some_and(|s| s.id() == surface.id())
     {
         state.clipboard.dnd_icon = None;
+        state.clipboard.dnd_origin = None;
     }
 }
 
@@ -165,6 +195,20 @@ fn spawn_nonblocking_pipe_write(state: &CompositorState, fd: OwnedFd, data: Vec<
         });
 }
 
+fn create_cloexec_pipe() -> rustix::io::Result<(OwnedFd, OwnedFd)> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let (r, w) = rustix::pipe::pipe()?;
+        let _ = rustix::io::fcntl_setfd(&r, rustix::io::FdFlags::CLOEXEC);
+        let _ = rustix::io::fcntl_setfd(&w, rustix::io::FdFlags::CLOEXEC);
+        Ok((r, w))
+    }
+}
+
 fn read_client_selection_async(
     state: &mut CompositorState,
     seat: &Seat<CompositorState>,
@@ -174,7 +218,7 @@ fn read_client_selection_async(
     if state.clipboard.selection_gen != sel_gen {
         return;
     }
-    let Ok((read_fd, write_fd)) = pipe() else {
+    let Ok((read_fd, write_fd)) = create_cloexec_pipe() else {
         warn!("pipe() failed for clipboard read");
         return;
     };
@@ -194,11 +238,17 @@ fn read_client_selection_async(
                 match read(fd.as_fd(), &mut chunk) {
                     Ok(0) => {
                         if comp_state.clipboard.selection_gen == sel_gen {
+                            let data = std::mem::take(&mut buf);
                             comp_state.clipboard.cached_fallback =
-                                Some((mime.clone(), buf.clone()));
-                            comp_state
-                                .events
-                                .on_clipboard(mime.clone(), std::mem::take(&mut buf));
+                                Some((mime.clone(), data.clone()));
+                            comp_state.events.on_clipboard(mime.clone(), data.clone());
+                            // Source client may exit after writing the pipe before EOF fires here;
+                            // promote immediately so Wayland pastes still succeed.
+                            if !comp_state.clipboard.host_owned
+                                && comp_state.clipboard.owner_client.is_none()
+                            {
+                                set_host_clipboard(comp_state, mime.clone(), data);
+                            }
                         }
                         return Ok(PostAction::Remove);
                     }
@@ -294,6 +344,7 @@ impl WaylandDndGrabHandler for CompositorState {
                 let focus = start_data.focus.clone();
                 let location = start_data.location;
                 self.clipboard.dnd_icon = icon;
+                self.clipboard.dnd_origin = Some(DndIconOrigin::Pointer);
                 let grab = DnDGrab::new_pointer(&self.dh, start_data, source, seat);
                 ptr.set_grab(self, grab, serial, Focus::Clear);
                 // Emit initial `wl_data_device.enter` on the origin surface immediately so clients
@@ -322,6 +373,11 @@ impl WaylandDndGrabHandler for CompositorState {
                 let slot = start_data.slot;
                 let location = start_data.location;
                 self.clipboard.dnd_icon = icon;
+                self.clipboard.dnd_origin = Some(DndIconOrigin::Touch {
+                    slot,
+                    x: location.x,
+                    y: location.y,
+                });
                 let grab = DnDGrab::new_touch(&self.dh, start_data, source, seat);
                 touch.set_grab(self, grab, serial);
                 touch.motion(
@@ -348,11 +404,13 @@ impl DndGrabHandler for CompositorState {
         _location: Point<f64, Logical>,
     ) {
         self.clipboard.dnd_icon = None;
+        self.clipboard.dnd_origin = None;
         self.mark_scene_dirty();
     }
 
     fn cancelled(&mut self, _seat: Seat<Self>, _location: Point<f64, Logical>) {
         self.clipboard.dnd_icon = None;
+        self.clipboard.dnd_origin = None;
         self.mark_scene_dirty();
     }
 }

@@ -9,7 +9,7 @@ use smithay::wayland::shell::wlr_layer::{Anchor, ExclusiveZone, Layer, LayerSurf
 use smithay::wayland::shell::xdg::SurfaceCachedState;
 use wayland_server::protocol::wl_surface::WlSurface;
 
-use super::scene::{active_fullscreen_toplevel, popup_belongs_to_toplevel};
+use super::scene::{active_fullscreen_toplevel, popup_belongs_to_toplevel, popup_root_layer};
 use super::shell::{LayerSurfaceId, ShellSurfaceTag, ToplevelId, shell_tag};
 use super::ssd::{self, SsdHitPart};
 use super::state::CompositorState;
@@ -122,6 +122,32 @@ pub fn layer_surface_rect(state: &CompositorState, lid: LayerSurfaceId) -> IRect
         width: w.max(1),
         height: h.max(1),
     }
+}
+
+pub fn layer_surface_needs_reconfigure(state: &CompositorState, lid: LayerSurfaceId) -> bool {
+    let Some(ls) = state.shell.layer_surfaces.get(&lid) else {
+        return false;
+    };
+    let out_w = state.output.config.logical_width();
+    let out_h = state.output.config.logical_height();
+    let (anchor, desired, margin) = ls
+        .surface
+        .with_cached_state(|c: &LayerSurfaceCachedState| (c.anchor, c.size, c.margin));
+    let target_w = if anchor.anchored_horizontally() {
+        (out_w - margin.left - margin.right).max(1)
+    } else if desired.w > 0 {
+        desired.w.max(1)
+    } else {
+        ls.configured_w
+    };
+    let target_h = if anchor.anchored_vertically() {
+        (out_h - margin.top - margin.bottom).max(1)
+    } else if desired.h > 0 {
+        desired.h.max(1)
+    } else {
+        ls.configured_h
+    };
+    target_w != ls.configured_w || target_h != ls.configured_h
 }
 
 pub fn send_layer_configure(state: &mut CompositorState, lid: LayerSurfaceId) {
@@ -402,21 +428,19 @@ pub fn clamp_all_floating_windows(state: &mut CompositorState) {
 /// Hit-tests `(lx, ly)` in logical output space top-to-bottom, matching `scene::build_scene`
 /// and including host-drawn SSD titlebars / 8 dp resize borders in exact window Z-order.
 pub fn hit_test_detailed(state: &CompositorState, lx: f64, ly: f64) -> Option<HitResult> {
+    if let Some(hit) = hit_test_popups(state, lx, ly, |pid| {
+        popup_root_layer(state, pid) == Some(Layer::Overlay)
+    }) {
+        return Some(hit);
+    }
     if let Some((surf, orig, x, y)) = hit_test_layer(state, Layer::Overlay, lx, ly) {
         return Some(HitResult::Surface(surf, orig, x, y));
     }
-    let active_fs = active_fullscreen_toplevel(state);
-    if let Some(fs_tid) = active_fs {
-        for &pid in state.shell.popup_order.iter().rev() {
-            if popup_belongs_to_toplevel(state, pid, fs_tid)
-                && let Some(p) = state.shell.popups.get(&pid)
-            {
-                let surf = p.surface.wl_surface();
-                let (ox, oy) = surface_origin(state, surf);
-                if let Some((hit_surf, orig, x, y)) = hit_test_surface_tree(surf, ox, oy, lx, ly) {
-                    return Some(HitResult::Surface(hit_surf, orig, x, y));
-                }
-            }
+    if let Some(fs_tid) = active_fullscreen_toplevel(state) {
+        if let Some(hit) = hit_test_popups(state, lx, ly, |pid| {
+            popup_belongs_to_toplevel(state, pid, fs_tid)
+        }) {
+            return Some(hit);
         }
         if let Some(tl) = state.shell.toplevels.get(&fs_tid) {
             let (ox, oy) = toplevel_surface_origin(state, fs_tid);
@@ -430,17 +454,21 @@ pub fn hit_test_detailed(state: &CompositorState, lx: f64, ly: f64) -> Option<Hi
         // its opaque black backdrop, blocking clicks from passing through to hidden panels/windows.
         return None;
     }
+    if let Some(hit) = hit_test_popups(state, lx, ly, |pid| {
+        popup_root_layer(state, pid) == Some(Layer::Top)
+    }) {
+        return Some(hit);
+    }
     if let Some((surf, orig, x, y)) = hit_test_layer(state, Layer::Top, lx, ly) {
         return Some(HitResult::Surface(surf, orig, x, y));
     }
-    for &pid in state.shell.popup_order.iter().rev() {
-        if let Some(p) = state.shell.popups.get(&pid) {
-            let surf = p.surface.wl_surface();
-            let (ox, oy) = surface_origin(state, surf);
-            if let Some((hit_surf, orig, x, y)) = hit_test_surface_tree(surf, ox, oy, lx, ly) {
-                return Some(HitResult::Surface(hit_surf, orig, x, y));
-            }
-        }
+    if let Some(hit) = hit_test_popups(state, lx, ly, |pid| {
+        !matches!(
+            popup_root_layer(state, pid),
+            Some(Layer::Top | Layer::Overlay)
+        )
+    }) {
+        return Some(hit);
     }
     for &tid in state.shell.toplevel_order.iter().rev() {
         if let Some(tl) = state.shell.toplevels.get(&tid)
@@ -461,6 +489,26 @@ pub fn hit_test_detailed(state: &CompositorState, lx: f64, ly: f64) -> Option<Hi
     for layer in [Layer::Bottom, Layer::Background] {
         if let Some((surf, orig, x, y)) = hit_test_layer(state, layer, lx, ly) {
             return Some(HitResult::Surface(surf, orig, x, y));
+        }
+    }
+    None
+}
+
+fn hit_test_popups(
+    state: &CompositorState,
+    lx: f64,
+    ly: f64,
+    pred: impl Fn(super::shell::PopupId) -> bool,
+) -> Option<HitResult> {
+    for &pid in state.shell.popup_order.iter().rev() {
+        if pred(pid)
+            && let Some(p) = state.shell.popups.get(&pid)
+        {
+            let surf = p.surface.wl_surface();
+            let (ox, oy) = surface_origin(state, surf);
+            if let Some((hit_surf, orig, x, y)) = hit_test_surface_tree(surf, ox, oy, lx, ly) {
+                return Some(HitResult::Surface(hit_surf, orig, x, y));
+            }
         }
     }
     None

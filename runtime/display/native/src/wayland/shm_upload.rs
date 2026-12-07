@@ -4,7 +4,7 @@ use log::warn;
 use smithay::wayland::compositor::Damage;
 use wayland_server::{
     Resource,
-    protocol::{wl_shm, wl_surface::WlSurface},
+    protocol::{wl_output::Transform as WlTransform, wl_shm, wl_surface::WlSurface},
 };
 
 use crate::bridge::ShmUploadError;
@@ -16,11 +16,14 @@ use super::surface_state::{
     MAX_2D_SLOTS, Persistent2dCb, SlotSync, SurfaceContent, with_render_state,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub fn apply_shm_buffer(
     state: &mut CompositorState,
     surface: &WlSurface,
     buf: &ShmBufferData,
     buffer_scale: i32,
+    buffer_transform: WlTransform,
+    has_viewport: bool,
     damage: &[Damage],
 ) {
     if !is_supported_fourcc(buf.drm_fourcc) || buf.width <= 0 || buf.height <= 0 {
@@ -37,8 +40,15 @@ pub fn apply_shm_buffer(
         width: buf.width as usize,
         height: buf.height as usize,
     };
-    let cur_damage =
-        compute_clamped_damage(buf.width, buf.height, scale, damage).unwrap_or(full_rect);
+    let cur_damage = compute_clamped_damage(
+        buf.width,
+        buf.height,
+        scale,
+        buffer_transform,
+        has_viewport,
+        damage,
+    )
+    .unwrap_or(full_rect);
 
     let reused_size = existing_cb.is_some_and(|cb| {
         cb.width == buf.width && cb.height == buf.height && cb.drm_fourcc == buf.drm_fourcc
@@ -72,9 +82,30 @@ pub fn apply_shm_buffer(
         }
         Err(ShmUploadError::Backend(err)) => {
             warn!("upload_2d_buffer(cb={target_cb}) failed: {err}");
+            return;
         }
     }
 
+    commit_shm_render_state(
+        state,
+        surface,
+        buf,
+        target_cb,
+        next_cb,
+        reused_size,
+        cur_damage,
+    );
+}
+
+fn commit_shm_render_state(
+    state: &mut CompositorState,
+    surface: &WlSurface,
+    buf: &ShmBufferData,
+    target_cb: u32,
+    next_cb: Persistent2dCb,
+    reused_size: bool,
+    cur_damage: PixelRect,
+) {
     let replaced = with_render_state(surface, |r| {
         r.cb_2d = Some(next_cb);
         if reused_size && !r.needs_full_present_damage {
@@ -273,6 +304,8 @@ pub(super) fn compute_clamped_damage(
     buf_w: i32,
     buf_h: i32,
     scale: i32,
+    buffer_transform: WlTransform,
+    has_viewport: bool,
     damage: &[Damage],
 ) -> Option<PixelRect> {
     if damage.is_empty() {
@@ -307,6 +340,12 @@ pub(super) fn compute_clamped_damage(
                 );
             }
             Damage::Surface(r) if r.size.w > 0 && r.size.h > 0 => {
+                // Surface-space damage cannot be scaled linearly into buffer pixels when
+                // a viewport crop/scale or non-identity buffer transform is active; fall back
+                // to full-buffer damage so no updated pixels are clipped.
+                if has_viewport || buffer_transform != WlTransform::Normal {
+                    return None;
+                }
                 let x0 = r.loc.x.saturating_mul(scale);
                 let y0 = r.loc.y.saturating_mul(scale);
                 let x1 = r.loc.x.saturating_add(r.size.w).saturating_mul(scale);

@@ -24,7 +24,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1,
 };
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
-    zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
+    zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
 };
 use wayland_protocols::wp::pointer_gestures::zv1::client::{
     zwp_pointer_gesture_hold_v1, zwp_pointer_gesture_pinch_v1, zwp_pointer_gesture_swipe_v1,
@@ -72,7 +72,11 @@ pub(super) struct M3Client {
     pub(super) tranche_count: u32,
     pub(super) feedback_done: bool,
     pub(super) last_button_serial: u32,
+    pub(super) pointer_enters: u32,
+    pub(super) pointer_motions: Vec<(f64, f64)>,
     pub(super) pointer_locked_events: u32,
+    pub(super) pointer_unlocked_events: u32,
+    pub(super) pointer_confined_events: u32,
     pub(super) dnd_offer: Option<wl_data_offer::WlDataOffer>,
     pub(super) dnd_entered: bool,
     pub(super) dnd_motions: u32,
@@ -334,8 +338,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for M3Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Button { serial, .. } = ev {
-            s.last_button_serial = serial;
+        match ev {
+            wl_pointer::Event::Enter { .. } => s.pointer_enters += 1,
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => s.pointer_motions.push((surface_x, surface_y)),
+            wl_pointer::Event::Button { serial, .. } => s.last_button_serial = serial,
+            _ => {}
         }
     }
 }
@@ -349,8 +360,25 @@ impl Dispatch<zwp_locked_pointer_v1::ZwpLockedPointerV1, ()> for M3Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwp_locked_pointer_v1::Event::Locked = ev {
-            s.pointer_locked_events += 1;
+        match ev {
+            zwp_locked_pointer_v1::Event::Locked => s.pointer_locked_events += 1,
+            zwp_locked_pointer_v1::Event::Unlocked => s.pointer_unlocked_events += 1,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zwp_confined_pointer_v1::ZwpConfinedPointerV1, ()> for M3Client {
+    fn event(
+        s: &mut Self,
+        _: &zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+        ev: zwp_confined_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_confined_pointer_v1::Event::Confined = ev {
+            s.pointer_confined_events += 1;
         }
     }
 }

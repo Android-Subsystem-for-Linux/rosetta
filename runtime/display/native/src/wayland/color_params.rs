@@ -88,10 +88,12 @@ fn build_hdr_metadata(creator: &ParametricCreatorData, primaries: Primaries) -> 
         } else {
             None
         };
-    let cta861_3 = if creator.max_cll.is_some() || creator.max_fall.is_some() {
+    let cll = creator.max_cll.filter(|&v| v > 0).map(|v| v as f32);
+    let fall = creator.max_fall.filter(|&v| v > 0).map(|v| v as f32);
+    let cta861_3 = if cll.is_some() || fall.is_some() {
         Some(HdrMetadataCta8613 {
-            max_content_light_level: creator.max_cll.unwrap_or(0.0),
-            max_frame_average_light_level: creator.max_fall.unwrap_or(0.0),
+            max_content_light_level: cll.unwrap_or(0.0),
+            max_frame_average_light_level: fall.unwrap_or(0.0),
         })
     } else {
         None
@@ -135,86 +137,13 @@ impl Dispatch2<WpImageDescriptionCreatorParamsV1, CompositorState> for ColorCrea
     ) {
         match request {
             wp_image_description_creator_params_v1::Request::SetTfNamed { tf } => {
-                let mut guard = self.0.lock().unwrap();
-                let Some(creator) = guard.as_mut() else {
-                    return;
-                };
-                if creator.tf.is_some() {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::AlreadySet,
-                        "transfer function already set",
-                    );
-                    return;
-                }
-                let Ok(parsed) = tf.into_result() else {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::InvalidTf,
-                        "unknown transfer function",
-                    );
-                    return;
-                };
-                if !is_supported_tf(parsed) {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::InvalidTf,
-                        "unsupported transfer function",
-                    );
-                    return;
-                }
-                creator.tf = Some(parsed);
+                handle_set_tf_named(&self.0, resource, tf);
             }
             wp_image_description_creator_params_v1::Request::SetPrimariesNamed { primaries } => {
-                let mut guard = self.0.lock().unwrap();
-                let Some(creator) = guard.as_mut() else {
-                    return;
-                };
-                if creator.primaries.is_some() {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::AlreadySet,
-                        "primaries already set",
-                    );
-                    return;
-                }
-                let Ok(parsed) = primaries.into_result() else {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::InvalidPrimariesNamed,
-                        "unknown primaries",
-                    );
-                    return;
-                };
-                if !is_supported_primaries(parsed) {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::InvalidPrimariesNamed,
-                        "unsupported primaries",
-                    );
-                    return;
-                }
-                creator.primaries = Some(parsed);
+                handle_set_primaries_named(&self.0, resource, primaries);
             }
             wp_image_description_creator_params_v1::Request::Create { image_description } => {
-                let Some(creator) = self.0.lock().unwrap().take() else {
-                    let obj = data_init.init(
-                        image_description,
-                        ImageDescUserData(ImageDescriptionData::not_ready()),
-                    );
-                    obj.failed(Cause::Unsupported, "creator already consumed".into());
-                    return;
-                };
-                let primaries = creator.primaries.unwrap_or(Primaries::Srgb);
-                let tf = creator.tf.unwrap_or(TransferFunction::Srgb);
-                let dataspace = resolve_android_dataspace(primaries, tf);
-                let hdr_metadata = build_hdr_metadata(&creator, primaries);
-                create_ready_desc(
-                    state,
-                    image_description,
-                    data_init,
-                    ImageDescriptionData {
-                        ready: true,
-                        primaries,
-                        tf,
-                        dataspace,
-                        hdr_metadata,
-                    },
-                );
+                handle_create_parametric(&self.0, state, image_description, data_init);
             }
             wp_image_description_creator_params_v1::Request::SetMasteringDisplayPrimaries {
                 r_x,
@@ -225,71 +154,20 @@ impl Dispatch2<WpImageDescriptionCreatorParamsV1, CompositorState> for ColorCrea
                 b_y,
                 w_x,
                 w_y,
-            } => {
-                let mut guard = self.0.lock().unwrap();
-                let Some(creator) = guard.as_mut() else {
-                    return;
-                };
-                if creator.mastering_primaries.is_some() {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::AlreadySet,
-                        "mastering display primaries already set",
-                    );
-                    return;
-                }
-                const SCALE: f32 = 1_000_000.0;
-                creator.mastering_primaries = Some([
-                    HdrColorXy {
-                        x: r_x as f32 / SCALE,
-                        y: r_y as f32 / SCALE,
-                    },
-                    HdrColorXy {
-                        x: g_x as f32 / SCALE,
-                        y: g_y as f32 / SCALE,
-                    },
-                    HdrColorXy {
-                        x: b_x as f32 / SCALE,
-                        y: b_y as f32 / SCALE,
-                    },
-                    HdrColorXy {
-                        x: w_x as f32 / SCALE,
-                        y: w_y as f32 / SCALE,
-                    },
-                ]);
-            }
+            } => handle_set_mastering_primaries(
+                &self.0,
+                resource,
+                [(r_x, r_y), (g_x, g_y), (b_x, b_y), (w_x, w_y)],
+            ),
             wp_image_description_creator_params_v1::Request::SetMasteringLuminance {
                 min_lum,
                 max_lum,
-            } => {
-                let mut guard = self.0.lock().unwrap();
-                let Some(creator) = guard.as_mut() else {
-                    return;
-                };
-                if creator.mastering_luminance.is_some() {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::AlreadySet,
-                        "mastering luminance already set",
-                    );
-                    return;
-                }
-                if u64::from(max_lum) * 10_000 <= u64::from(min_lum) {
-                    resource.post_error(
-                        wp_image_description_creator_params_v1::Error::InvalidLuminance,
-                        "max luminance must exceed min luminance",
-                    );
-                    return;
-                }
-                creator.mastering_luminance = Some((min_lum as f32 / 10_000.0, max_lum as f32));
-            }
+            } => handle_set_mastering_luminance(&self.0, resource, min_lum, max_lum),
             wp_image_description_creator_params_v1::Request::SetMaxCll { max_cll } => {
-                if let Some(creator) = self.0.lock().unwrap().as_mut() {
-                    creator.max_cll = (max_cll > 0).then_some(max_cll as f32);
-                }
+                handle_set_max_light(&self.0, resource, max_cll, true);
             }
             wp_image_description_creator_params_v1::Request::SetMaxFall { max_fall } => {
-                if let Some(creator) = self.0.lock().unwrap().as_mut() {
-                    creator.max_fall = (max_fall > 0).then_some(max_fall as f32);
-                }
+                handle_set_max_light(&self.0, resource, max_fall, false);
             }
             wp_image_description_creator_params_v1::Request::SetTfPower { .. }
             | wp_image_description_creator_params_v1::Request::SetPrimaries { .. }
@@ -302,4 +180,183 @@ impl Dispatch2<WpImageDescriptionCreatorParamsV1, CompositorState> for ColorCrea
             _ => {}
         }
     }
+}
+
+fn handle_set_tf_named(
+    lock: &Mutex<Option<ParametricCreatorData>>,
+    resource: &WpImageDescriptionCreatorParamsV1,
+    tf: wayland_server::WEnum<TransferFunction>,
+) {
+    let mut guard = lock.lock().unwrap();
+    let Some(creator) = guard.as_mut() else {
+        return;
+    };
+    if creator.tf.is_some() {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::AlreadySet,
+            "transfer function already set",
+        );
+        return;
+    }
+    let Ok(parsed) = tf.into_result() else {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::InvalidTf,
+            "unknown transfer function",
+        );
+        return;
+    };
+    if !is_supported_tf(parsed) {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::InvalidTf,
+            "unsupported transfer function",
+        );
+        return;
+    }
+    creator.tf = Some(parsed);
+}
+
+fn handle_set_primaries_named(
+    lock: &Mutex<Option<ParametricCreatorData>>,
+    resource: &WpImageDescriptionCreatorParamsV1,
+    primaries: wayland_server::WEnum<Primaries>,
+) {
+    let mut guard = lock.lock().unwrap();
+    let Some(creator) = guard.as_mut() else {
+        return;
+    };
+    if creator.primaries.is_some() {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::AlreadySet,
+            "primaries already set",
+        );
+        return;
+    }
+    let Ok(parsed) = primaries.into_result() else {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::InvalidPrimariesNamed,
+            "unknown primaries",
+        );
+        return;
+    };
+    if !is_supported_primaries(parsed) {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::InvalidPrimariesNamed,
+            "unsupported primaries",
+        );
+        return;
+    }
+    creator.primaries = Some(parsed);
+}
+
+fn handle_create_parametric(
+    lock: &Mutex<Option<ParametricCreatorData>>,
+    state: &mut CompositorState,
+    image_description: wayland_server::New<
+        wayland_protocols::wp::color_management::v1::server::wp_image_description_v1::WpImageDescriptionV1,
+    >,
+    data_init: &mut DataInit<'_, CompositorState>,
+) {
+    let Some(creator) = lock.lock().unwrap().take() else {
+        let obj = data_init.init(
+            image_description,
+            ImageDescUserData(ImageDescriptionData::not_ready()),
+        );
+        obj.failed(Cause::Unsupported, "creator already consumed".into());
+        return;
+    };
+    let primaries = creator.primaries.unwrap_or(Primaries::Srgb);
+    let tf = creator.tf.unwrap_or(TransferFunction::Srgb);
+    let dataspace = resolve_android_dataspace(primaries, tf);
+    let hdr_metadata = build_hdr_metadata(&creator, primaries);
+    create_ready_desc(
+        state,
+        image_description,
+        data_init,
+        ImageDescriptionData {
+            ready: true,
+            primaries,
+            tf,
+            dataspace,
+            hdr_metadata,
+        },
+    );
+}
+
+fn handle_set_mastering_primaries(
+    lock: &Mutex<Option<ParametricCreatorData>>,
+    resource: &WpImageDescriptionCreatorParamsV1,
+    coords: [(i32, i32); 4],
+) {
+    let mut guard = lock.lock().unwrap();
+    let Some(creator) = guard.as_mut() else {
+        return;
+    };
+    if creator.mastering_primaries.is_some() {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::AlreadySet,
+            "mastering display primaries already set",
+        );
+        return;
+    }
+    const SCALE: f32 = 1_000_000.0;
+    creator.mastering_primaries = Some(coords.map(|(x, y)| HdrColorXy {
+        x: x as f32 / SCALE,
+        y: y as f32 / SCALE,
+    }));
+}
+
+fn handle_set_mastering_luminance(
+    lock: &Mutex<Option<ParametricCreatorData>>,
+    resource: &WpImageDescriptionCreatorParamsV1,
+    min_lum: u32,
+    max_lum: u32,
+) {
+    let mut guard = lock.lock().unwrap();
+    let Some(creator) = guard.as_mut() else {
+        return;
+    };
+    if creator.mastering_luminance.is_some() {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::AlreadySet,
+            "mastering luminance already set",
+        );
+        return;
+    }
+    if u64::from(max_lum) * 10_000 <= u64::from(min_lum) {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::InvalidLuminance,
+            "max luminance must exceed min luminance",
+        );
+        return;
+    }
+    creator.mastering_luminance = Some((min_lum as f32 / 10_000.0, max_lum as f32));
+}
+
+fn handle_set_max_light(
+    lock: &Mutex<Option<ParametricCreatorData>>,
+    resource: &WpImageDescriptionCreatorParamsV1,
+    value: u32,
+    is_cll: bool,
+) {
+    let mut guard = lock.lock().unwrap();
+    let Some(creator) = guard.as_mut() else {
+        return;
+    };
+    let slot = if is_cll {
+        &mut creator.max_cll
+    } else {
+        &mut creator.max_fall
+    };
+    if slot.is_some() {
+        resource.post_error(
+            wp_image_description_creator_params_v1::Error::AlreadySet,
+            if is_cll {
+                "max_cll already set"
+            } else {
+                "max_fall already set"
+            },
+        );
+        return;
+    }
+    *slot = Some(value);
 }

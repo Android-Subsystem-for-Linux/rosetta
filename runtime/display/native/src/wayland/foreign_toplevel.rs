@@ -68,52 +68,43 @@ fn create_wlr_handle_for_manager(
     state: &mut CompositorState,
     mgr_id: WlrManagerId,
     tid: ToplevelId,
-) {
-    let Some((cid, mgr)) = state.foreign_toplevel.wlr_managers.get(&mgr_id).cloned() else {
-        return;
-    };
+    emit_parent_and_done: bool,
+) -> Option<WlrHandleId> {
+    let (title, app_id, parent) = state
+        .shell
+        .toplevels
+        .get(&tid)
+        .map(|tl| (tl.title.clone(), tl.app_id.clone(), tl.parent))?;
+    let (cid, mgr) = state.foreign_toplevel.wlr_managers.get(&mgr_id).cloned()?;
     if !mgr.is_alive() {
-        return;
+        return None;
     }
-    let Some(client) = mgr.client() else {
-        return;
-    };
+    let client = mgr.client()?;
     let hid = WlrHandleId(state.alloc_id());
-    let Ok(handle) = client
+    let handle = client
         .create_resource::<ZwlrForeignToplevelHandleV1, WlrHandleUserData, CompositorState>(
             &state.dh,
             mgr.version(),
             WlrHandleUserData(hid),
         )
-    else {
-        return;
-    };
+        .ok()?;
     mgr.toplevel(&handle);
 
-    let (title, app_id, parent) = match state.shell.toplevels.get(&tid) {
-        Some(tl) => (tl.title.clone(), tl.app_id.clone(), tl.parent),
-        None => return,
-    };
     handle.title(title);
     handle.app_id(app_id);
     for out in state.output.output.client_outputs(&client) {
         handle.output_enter(&out);
     }
     handle.state(encode_wlr_state(state, tid));
-    if handle.version() >= 3
-        && let Some(parent_tid) = parent
-    {
-        let parent_handle = state
-            .foreign_toplevel
-            .wlr_handles
-            .values()
-            .find(|h| {
-                h.manager_id == mgr_id && h.toplevel_id == parent_tid && h.resource.is_alive()
-            })
-            .map(|h| h.resource.clone());
-        handle.parent(parent_handle.as_ref());
+    if emit_parent_and_done {
+        if handle.version() >= 3
+            && let Some(parent_tid) = parent
+        {
+            let parent_handle = find_wlr_handle(state, mgr_id, parent_tid);
+            handle.parent(parent_handle.as_ref());
+        }
+        handle.done();
     }
-    handle.done();
 
     state.foreign_toplevel.wlr_handles.insert(
         hid,
@@ -124,6 +115,20 @@ fn create_wlr_handle_for_manager(
             resource: handle,
         },
     );
+    Some(hid)
+}
+
+fn find_wlr_handle(
+    state: &CompositorState,
+    mgr_id: WlrManagerId,
+    tid: ToplevelId,
+) -> Option<ZwlrForeignToplevelHandleV1> {
+    state
+        .foreign_toplevel
+        .wlr_handles
+        .values()
+        .find(|h| h.manager_id == mgr_id && h.toplevel_id == tid && h.resource.is_alive())
+        .map(|h| h.resource.clone())
 }
 
 pub fn on_toplevel_mapped(state: &mut CompositorState, tid: ToplevelId) {
@@ -140,7 +145,7 @@ pub fn on_toplevel_mapped(state: &mut CompositorState, tid: ToplevelId) {
             .values()
             .any(|h| h.manager_id == mgr_id && h.toplevel_id == tid);
         if !exists {
-            create_wlr_handle_for_manager(state, mgr_id, tid);
+            create_wlr_handle_for_manager(state, mgr_id, tid, true);
         }
     }
 }
@@ -285,8 +290,23 @@ impl GlobalDispatch2<ZwlrForeignToplevelManagerV1, CompositorState>
             .copied()
             .filter(|id| state.shell.toplevels.get(id).is_some_and(|t| t.mapped))
             .collect();
+        let mut created = Vec::with_capacity(mapped.len());
         for tid in mapped {
-            create_wlr_handle_for_manager(state, mid, tid);
+            if let Some(hid) = create_wlr_handle_for_manager(state, mid, tid, false) {
+                created.push((hid, tid));
+            }
+        }
+        for (hid, tid) in created {
+            let parent_tid = state.shell.toplevels.get(&tid).and_then(|tl| tl.parent);
+            let parent_res = parent_tid.and_then(|pt| find_wlr_handle(state, mid, pt));
+            if let Some(entry) = state.foreign_toplevel.wlr_handles.get(&hid)
+                && entry.resource.is_alive()
+            {
+                if entry.resource.version() >= 3 && parent_res.is_some() {
+                    entry.resource.parent(parent_res.as_ref());
+                }
+                entry.resource.done();
+            }
         }
     }
 }

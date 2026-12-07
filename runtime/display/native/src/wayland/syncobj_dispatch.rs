@@ -20,7 +20,8 @@ use crate::syncobj_registry::TimelineSyncobj;
 
 use super::state::CompositorState;
 use super::syncobj::{
-    SyncPoint, SyncobjCachedState, SyncobjSurfaceMarker, syncobj_pre_commit_hook,
+    SyncPoint, SyncobjCachedState, SyncobjSurfaceData, SyncobjSurfaceMarker,
+    syncobj_pre_commit_hook,
 };
 
 pub struct SyncobjManagerData;
@@ -61,7 +62,11 @@ impl Dispatch2<WpLinuxDrmSyncobjManagerV1, CompositorState> for SyncobjManagerDa
                     (
                         existing.is_none(),
                         existing.is_some_and(|m| {
-                            m.0.lock().unwrap().as_ref().is_some_and(Weak::is_alive)
+                            m.0.lock()
+                                .unwrap()
+                                .resource
+                                .as_ref()
+                                .is_some_and(Weak::is_alive)
                         }),
                     )
                 });
@@ -83,10 +88,10 @@ impl Dispatch2<WpLinuxDrmSyncobjManagerV1, CompositorState> for SyncobjManagerDa
                     },
                 );
                 with_states(&surface, |states| {
-                    let marker = states
-                        .data_map
-                        .get_or_insert_threadsafe(|| SyncobjSurfaceMarker(Mutex::new(None)));
-                    *marker.0.lock().unwrap() = Some(obj.downgrade());
+                    let marker = states.data_map.get_or_insert_threadsafe(|| {
+                        SyncobjSurfaceMarker(Mutex::new(SyncobjSurfaceData::default()))
+                    });
+                    marker.0.lock().unwrap().resource = Some(obj.downgrade());
                 });
             }
             wp_linux_drm_syncobj_manager_v1::Request::ImportTimeline { id, fd } => {
@@ -159,7 +164,7 @@ impl Dispatch2<WpLinuxDrmSyncobjSurfaceV1, CompositorState> for SyncobjSurfaceUs
         };
         with_states(&surface, |states| {
             if let Some(marker) = states.data_map.get::<SyncobjSurfaceMarker>() {
-                *marker.0.lock().unwrap() = None;
+                marker.0.lock().unwrap().resource = None;
             }
             if states.cached_state.has::<SyncobjCachedState>() {
                 let mut guard = states.cached_state.get::<SyncobjCachedState>();

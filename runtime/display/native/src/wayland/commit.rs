@@ -27,7 +27,7 @@ use super::shm_upload::{apply_shm_buffer, compute_clamped_damage};
 use super::state::CompositorState;
 use super::surface_state::{
     PendingRelease, SurfaceContent, buffer_logical_size, cleanup_surface_render_state,
-    with_render_state, with_render_state_from_data,
+    surface_is_mapped, with_render_state, with_render_state_from_data,
 };
 use super::syncobj::{SyncPoint, SyncobjCachedState};
 
@@ -67,10 +67,13 @@ impl CompositorHandler for CompositorState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let was_mapped = surface_is_mapped(surface);
         let commit = extract_committed_surface_state(surface);
         self.pending_frame_callbacks.extend(commit.frame_callbacks);
-        self.pending_presentation_feedbacks
-            .extend(commit.presentation_feedbacks);
+        if commit.buffer.is_some() {
+            self.discard_surface_presentation_feedbacks(&surface.id());
+        }
+        self.queue_presentation_feedbacks(surface.id(), commit.presentation_feedbacks);
 
         match commit.buffer {
             None => {
@@ -88,11 +91,19 @@ impl CompositorHandler for CompositorState {
                     wl_buf,
                     commit.buffer_scale,
                     commit.buffer_transform,
+                    commit.has_viewport,
                     &commit.damage,
                     commit.acquire_fence,
                     commit.release_point,
                 );
             }
+        }
+
+        let is_mapped = surface_is_mapped(surface);
+        if !was_mapped && is_mapped {
+            self.output.output.enter(surface);
+        } else if was_mapped && !is_mapped {
+            self.output.output.leave(surface);
         }
 
         if !self.is_visible() {
@@ -106,7 +117,10 @@ impl CompositorHandler for CompositorState {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.live_surfaces.retain(|s| s.id() != surface.id());
-        super::syncobj::clear_surface_syncobj(surface);
+        self.discard_surface_presentation_feedbacks(&surface.id());
+        self.pending_frame_callbacks.retain(|cb| cb.is_alive());
+        self.output.output.leave(surface);
+        super::syncobj::clear_surface_syncobj(self, surface);
         cleanup_surface_render_state(self, surface);
         super::shell::on_surface_destroyed(self, surface);
         super::seat::on_surface_destroyed(self, surface);
@@ -124,6 +138,7 @@ struct ExtractedCommit {
     buffer: Option<BufferAssignment>,
     buffer_scale: i32,
     buffer_transform: WlTransform,
+    has_viewport: bool,
     damage: Vec<Damage>,
     frame_callbacks: Vec<wayland_server::protocol::wl_callback::WlCallback>,
     presentation_feedbacks: Vec<smithay::wayland::presentation::PresentationFeedbackCallback>,
@@ -186,6 +201,7 @@ fn extract_committed_surface_state(surface: &WlSurface) -> ExtractedCommit {
             buffer,
             buffer_scale,
             buffer_transform,
+            has_viewport: vp.src.is_some() || vp.dst.is_some(),
             damage,
             frame_callbacks,
             presentation_feedbacks,
@@ -212,6 +228,7 @@ fn apply_null_buffer(
     if let Some(rel) = old_release {
         state.release_or_defer_3d_buffer(rel);
     }
+    super::seat::on_surface_unmapped(state, surface);
     super::shell::on_surface_unmapped(state, surface);
 }
 
@@ -231,6 +248,7 @@ fn apply_attached_buffer(
     wl_buf: WlBuffer,
     buffer_scale: i32,
     buffer_transform: WlTransform,
+    has_viewport: bool,
     damage: &[Damage],
     acquire_fence: Option<OwnedFd>,
     release_point: Option<SyncPoint>,
@@ -243,7 +261,15 @@ fn apply_attached_buffer(
             )
         });
         if valid {
-            apply_shm_buffer(state, surface, shm, buffer_scale, damage);
+            apply_shm_buffer(
+                state,
+                surface,
+                shm,
+                buffer_scale,
+                buffer_transform,
+                has_viewport,
+                damage,
+            );
         }
         // 2D upload completed synchronously into Native2dStore; release client wl_buffer immediately.
         send_immediate_release(wl_buf, release_point);
@@ -269,6 +295,8 @@ fn apply_attached_buffer(
             wl_buf,
             dmabuf,
             buffer_scale,
+            buffer_transform,
+            has_viewport,
             damage,
             acquire_fence,
             release_point,
@@ -302,6 +330,8 @@ fn apply_dmabuf_buffer(
     wl_buf: WlBuffer,
     dmabuf: DmabufBufferData,
     buffer_scale: i32,
+    buffer_transform: WlTransform,
+    has_viewport: bool,
     damage: &[Damage],
     acquire_fence: Option<OwnedFd>,
     release_point: Option<SyncPoint>,
@@ -319,7 +349,16 @@ fn apply_dmabuf_buffer(
                 && y_invert == dmabuf.y_invert
         );
         let partial = same_dims
-            .then(|| compute_clamped_damage(dmabuf.width, dmabuf.height, buffer_scale, damage))
+            .then(|| {
+                compute_clamped_damage(
+                    dmabuf.width,
+                    dmabuf.height,
+                    buffer_scale,
+                    buffer_transform,
+                    has_viewport,
+                    damage,
+                )
+            })
             .flatten();
         if let Some(dmg) = partial
             && !r.needs_full_present_damage

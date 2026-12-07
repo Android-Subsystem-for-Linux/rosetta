@@ -223,51 +223,102 @@ impl Dispatch2<ZwpLinuxBufferParamsV1, CompositorState> for DmabufParamsUserData
                 height,
                 format,
                 flags,
-            } => {
-                let Some(buf_data) = validate_and_import_dmabuf(
-                    state, resource, &self.0, width, height, format, flags,
-                ) else {
-                    resource.failed();
-                    return;
-                };
-                match client
-                    .create_resource::<WlBuffer, DmabufBufferData, CompositorState>(dh, 1, buf_data)
-                {
-                    Ok(buf) => {
-                        state.track_dmabuf_cb_added(buf_data.cb_handle);
-                        resource.created(&buf);
-                    }
-                    Err(err) => {
-                        warn!("create_resource(wl_buffer) for dmabuf failed: {err}");
-                        state.defer_close_cb(buf_data.cb_handle);
-                        resource.failed();
-                    }
-                }
-            }
+            } => handle_create_dmabuf(
+                state, client, resource, &self.0, dh, width, height, format, flags,
+            ),
             zwp_linux_buffer_params_v1::Request::CreateImmed {
                 buffer_id: new_buf,
                 width,
                 height,
                 format,
                 flags,
-            } => {
-                let Some(buf_data) = validate_and_import_dmabuf(
-                    state, resource, &self.0, width, height, format, flags,
-                ) else {
-                    resource.post_error(
-                        zwp_linux_buffer_params_v1::Error::InvalidWlBuffer,
-                        "dmabuf import failed in create_immed",
-                    );
-                    data_init.init(new_buf, DmabufBufferData::invalid());
-                    return;
-                };
-                state.track_dmabuf_cb_added(buf_data.cb_handle);
-                data_init.init(new_buf, buf_data);
-            }
+            } => handle_create_immed_dmabuf(
+                state, resource, &self.0, new_buf, width, height, format, flags, data_init,
+            ),
             zwp_linux_buffer_params_v1::Request::Destroy => {}
             _ => {}
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_create_dmabuf(
+    state: &mut CompositorState,
+    client: &Client,
+    resource: &ZwpLinuxBufferParamsV1,
+    params_lock: &Mutex<DmabufParamsInner>,
+    dh: &DisplayHandle,
+    width: i32,
+    height: i32,
+    format: u32,
+    flags: WEnum<DmabufFlags>,
+) {
+    let buf_data = match validate_and_import_dmabuf(
+        state,
+        resource,
+        params_lock,
+        width,
+        height,
+        format,
+        flags,
+    ) {
+        Ok(data) => data,
+        Err(DmabufImportError::Failed) => {
+            resource.failed();
+            return;
+        }
+        Err(DmabufImportError::ProtocolErrorPosted) => return,
+    };
+    match client.create_resource::<WlBuffer, DmabufBufferData, CompositorState>(dh, 1, buf_data) {
+        Ok(buf) => {
+            state.track_dmabuf_cb_added(buf_data.cb_handle);
+            resource.created(&buf);
+        }
+        Err(err) => {
+            warn!("create_resource(wl_buffer) for dmabuf failed: {err}");
+            state.defer_close_cb(buf_data.cb_handle);
+            resource.failed();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_create_immed_dmabuf(
+    state: &mut CompositorState,
+    resource: &ZwpLinuxBufferParamsV1,
+    params_lock: &Mutex<DmabufParamsInner>,
+    new_buf: New<WlBuffer>,
+    width: i32,
+    height: i32,
+    format: u32,
+    flags: WEnum<DmabufFlags>,
+    data_init: &mut DataInit<'_, CompositorState>,
+) {
+    let buf_data = match validate_and_import_dmabuf(
+        state,
+        resource,
+        params_lock,
+        width,
+        height,
+        format,
+        flags,
+    ) {
+        Ok(data) => data,
+        Err(DmabufImportError::Failed) => {
+            resource.post_error(
+                zwp_linux_buffer_params_v1::Error::InvalidWlBuffer,
+                "dmabuf import failed in create_immed",
+            );
+            data_init.init(new_buf, DmabufBufferData::invalid());
+            return;
+        }
+        Err(DmabufImportError::ProtocolErrorPosted) => {
+            data_init.init(new_buf, DmabufBufferData::invalid());
+            return;
+        }
+    };
+    state.track_dmabuf_cb_added(buf_data.cb_handle);
+    data_init.init(new_buf, buf_data);
 }
 
 impl Dispatch2<WlBuffer, CompositorState> for DmabufBufferData {
@@ -284,8 +335,13 @@ impl Dispatch2<WlBuffer, CompositorState> for DmabufBufferData {
 
     fn destroyed(&self, state: &mut CompositorState, _client: ClientId, _resource: &WlBuffer) {
         if self.cb_handle != 0 {
-            state.track_dmabuf_cb_removed(self.cb_handle);
-            state.defer_close_cb(self.cb_handle);
+            if state.track_dmabuf_cb_removed(self.cb_handle) > 0 {
+                // Another live `wl_buffer` still holds an `open_color_buffer` refcount for this
+                // handle, so releasing this destroyed buffer's refcount immediately is safe.
+                state.backend.close_color_buffer(self.cb_handle);
+            } else {
+                state.defer_close_cb(self.cb_handle);
+            }
         }
     }
 }
@@ -323,6 +379,11 @@ fn handle_add_plane(
     });
 }
 
+enum DmabufImportError {
+    Failed,
+    ProtocolErrorPosted,
+}
+
 fn validate_and_import_dmabuf(
     state: &mut CompositorState,
     resource: &ZwpLinuxBufferParamsV1,
@@ -331,14 +392,14 @@ fn validate_and_import_dmabuf(
     height: i32,
     format: u32,
     flags: WEnum<DmabufFlags>,
-) -> Option<DmabufBufferData> {
+) -> Result<DmabufBufferData, DmabufImportError> {
     let mut params = params_lock.lock().unwrap();
     if params.used {
         resource.post_error(
             zwp_linux_buffer_params_v1::Error::AlreadyUsed,
             "dmabuf params already used",
         );
-        return None;
+        return Err(DmabufImportError::ProtocolErrorPosted);
     }
     params.used = true;
     if width <= 0 || height <= 0 {
@@ -346,47 +407,53 @@ fn validate_and_import_dmabuf(
             zwp_linux_buffer_params_v1::Error::InvalidDimensions,
             format!("invalid dmabuf dimensions {width}x{height}"),
         );
-        return None;
+        return Err(DmabufImportError::ProtocolErrorPosted);
     }
     if !state.dmabuf_formats.is_supported(format) {
-        return None;
+        return Err(DmabufImportError::Failed);
     }
     let max_planes = dmabuf_max_planes(format);
     if params.planes[max_planes..].iter().any(Option::is_some) {
-        return None;
+        return Err(DmabufImportError::Failed);
     }
-    let plane0 = params.planes[0].take()?;
-    let min_stride = dmabuf_plane0_min_stride(format, width as u32)?;
+    let plane0 = params.planes[0].take().ok_or(DmabufImportError::Failed)?;
+    let min_stride =
+        dmabuf_plane0_min_stride(format, width as u32).ok_or(DmabufImportError::Failed)?;
     if plane0.offset != 0
         || plane0.stride < min_stride
         || (plane0.modifier != DRM_FORMAT_MOD_LINEAR && plane0.modifier != DRM_FORMAT_MOD_INVALID)
     {
-        return None;
+        return Err(DmabufImportError::Failed);
     }
     let modifier = plane0.modifier;
-    let fd0 = plane0.fd?;
-    let cb_handle = state.gpu_registry.lookup_fd(fd0.as_fd())?;
+    let fd0 = plane0.fd.ok_or(DmabufImportError::Failed)?;
+    let cb_handle = state
+        .gpu_registry
+        .lookup_fd(fd0.as_fd())
+        .ok_or(DmabufImportError::Failed)?;
     for extra in &mut params.planes[1..max_planes] {
         if let Some(p) = extra.take() {
             if p.modifier != modifier {
-                return None;
+                return Err(DmabufImportError::Failed);
             }
-            if let Some(extra_fd) = p.fd
-                && let Some(extra_cb) = state.gpu_registry.lookup_fd(extra_fd.as_fd())
-                && extra_cb != cb_handle
-            {
-                return None;
+            let extra_fd = p.fd.ok_or(DmabufImportError::Failed)?;
+            let extra_cb = state
+                .gpu_registry
+                .lookup_fd(extra_fd.as_fd())
+                .ok_or(DmabufImportError::Failed)?;
+            if extra_cb != cb_handle {
+                return Err(DmabufImportError::Failed);
             }
         }
     }
     if !state.backend.open_color_buffer(cb_handle) {
         warn!("open_color_buffer({cb_handle}) failed during dmabuf import");
-        return None;
+        return Err(DmabufImportError::Failed);
     }
     let y_invert = flags
         .into_result()
         .is_ok_and(|f| f.contains(DmabufFlags::YInvert));
-    Some(DmabufBufferData {
+    Ok(DmabufBufferData {
         cb_handle,
         width,
         height,

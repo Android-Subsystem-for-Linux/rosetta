@@ -2,7 +2,7 @@
 //! core Smithay `SeatHandler` integration. Extension handlers (pointer constraints, idle inhibit,
 //! text-input IME) live in `seat_ext.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use smithay::backend::input::{
     Axis, AxisSource, ButtonState, InputTime, KeyState, Keycode, TouchSlot,
@@ -28,7 +28,10 @@ use wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface};
 use super::grab;
 use super::input_decode::{BTN_LEFT, BTN_RIGHT, DecodedInput, InputDecoder};
 use super::layout::{self, HitResult, surface_origin};
-use super::seat_ext::{maybe_activate_pointer_lock, refresh_idle_inhibit, sync_ime_report};
+use super::seat_ext::{
+    clamp_pointer_to_active_confine, maybe_activate_pointer_constraint,
+    on_focus_changed_constraints, sync_ime_report,
+};
 use super::shell::{focus_surface_root_toplevel, surface_root_toplevel};
 use super::ssd;
 use super::state::CompositorState;
@@ -61,6 +64,7 @@ pub struct SeatBridgeState {
     pub(super) ime_active: bool,
     pub(super) ime_cursor_rect: IRect,
     pub(super) last_reported_ime: (bool, i32, i32, i32, i32),
+    pub(super) intercepted_keys: HashSet<u32>,
     touch_slots: HashMap<usize, TouchSlot>,
 }
 
@@ -105,6 +109,7 @@ impl SeatBridgeState {
             ime_active: false,
             ime_cursor_rect: IRect::default(),
             last_reported_ime: (false, 0, 0, 0, 0),
+            intercepted_keys: HashSet::new(),
             touch_slots: HashMap::new(),
         })
     }
@@ -134,8 +139,11 @@ fn dispatch_decoded_input(state: &mut CompositorState, ev: DecodedInput) {
             if state.seat.is_pointer_locked() {
                 return;
             }
-            state.seat.pointer_x = (x_norm * lw).clamp(0.0, (lw - 1.0).max(0.0));
-            state.seat.pointer_y = (y_norm * lh).clamp(0.0, (lh - 1.0).max(0.0));
+            let raw_x = (x_norm * lw).clamp(0.0, (lw - 1.0).max(0.0));
+            let raw_y = (y_norm * lh).clamp(0.0, (lh - 1.0).max(0.0));
+            let (nx, ny) = clamp_pointer_to_active_confine(state, raw_x, raw_y);
+            state.seat.pointer_x = nx;
+            state.seat.pointer_y = ny;
             state.seat.pointer_visible = true;
             update_pointer_focus_and_motion(state, time_ms);
             state.mark_scene_dirty();
@@ -191,8 +199,11 @@ fn handle_pointer_relative(
     let time = InputTime::from_millis(time_ms);
     let pointer = state.seat.pointer.clone();
     if !state.seat.is_pointer_locked() {
-        state.seat.pointer_x = (state.seat.pointer_x + dx).clamp(0.0, (lw - 1.0).max(0.0));
-        state.seat.pointer_y = (state.seat.pointer_y + dy).clamp(0.0, (lh - 1.0).max(0.0));
+        let raw_x = (state.seat.pointer_x + dx).clamp(0.0, (lw - 1.0).max(0.0));
+        let raw_y = (state.seat.pointer_y + dy).clamp(0.0, (lh - 1.0).max(0.0));
+        let (nx, ny) = clamp_pointer_to_active_confine(state, raw_x, raw_y);
+        state.seat.pointer_x = nx;
+        state.seat.pointer_y = ny;
         state.seat.pointer_visible = true;
         update_pointer_focus_and_motion(state, time_ms);
         state.mark_scene_dirty();
@@ -220,7 +231,7 @@ pub(super) fn update_pointer_focus_and_motion(state: &mut CompositorState, time_
     let time = InputTime::from_millis(time_ms);
     let pointer = state.seat.pointer.clone();
 
-    if grab::is_wm_grab_active(state) {
+    if grab::is_pointer_wm_grab_active(state) {
         pointer.motion(
             state,
             None,
@@ -246,14 +257,13 @@ pub(super) fn update_pointer_focus_and_motion(state: &mut CompositorState, time_
     };
     ssd::update_hover(state, ssd_hit);
 
-    let focus = match detailed {
-        Some(HitResult::Surface(surf, (ox, oy), _, _)) => {
-            Some((surf, Point::from((f64::from(ox), f64::from(oy)))))
-        }
-        _ => None,
+    let (focus, hit_local) = match detailed {
+        Some(HitResult::Surface(surf, (ox, oy), lx, ly)) => (
+            Some((surf.clone(), Point::from((f64::from(ox), f64::from(oy))))),
+            Some((surf, lx, ly)),
+        ),
+        _ => (None, None),
     };
-    let prev_focus = pointer.current_focus();
-    let next_surface = focus.as_ref().map(|(s, _)| s.clone());
 
     pointer.motion(
         state,
@@ -267,10 +277,10 @@ pub(super) fn update_pointer_focus_and_motion(state: &mut CompositorState, time_
     pointer.frame(state);
 
     if !grabbed
-        && prev_focus != next_surface
-        && let Some(surf) = next_surface
+        && !state.seat.is_pointer_locked()
+        && let Some((surf, lx, ly)) = hit_local
     {
-        maybe_activate_pointer_lock(state, &surf, &pointer);
+        maybe_activate_pointer_constraint(state, &surf, &pointer, lx, ly);
     }
 }
 
@@ -283,7 +293,8 @@ fn handle_pointer_button(state: &mut CompositorState, button: u32, pressed: bool
     let pointer = state.seat.pointer.clone();
     let time = InputTime::from_millis(time_ms);
 
-    if grab::is_wm_grab_active(state) {
+    let was_grabbed = pointer.is_grabbed();
+    if grab::is_pointer_wm_grab_active(state) {
         pointer.button(
             state,
             &ButtonEvent {
@@ -294,13 +305,13 @@ fn handle_pointer_button(state: &mut CompositorState, button: u32, pressed: bool
             },
         );
         pointer.frame(state);
-        if !grab::is_wm_grab_active(state) {
+        if !pointer.is_grabbed() {
             update_pointer_focus_and_motion(state, time_ms);
         }
         return;
     }
 
-    if !pointer.is_grabbed()
+    if !was_grabbed
         && !state.seat.is_pointer_locked()
         && intercept_unlocked_pointer_button(state, &pointer, button, pressed, time_ms, time)
     {
@@ -317,6 +328,9 @@ fn handle_pointer_button(state: &mut CompositorState, button: u32, pressed: bool
         },
     );
     pointer.frame(state);
+    if was_grabbed && !pointer.is_grabbed() {
+        update_pointer_focus_and_motion(state, time_ms);
+    }
 }
 
 fn intercept_unlocked_pointer_button(
@@ -402,7 +416,14 @@ fn handle_key(state: &mut CompositorState, evdev_code: u32, pressed: bool, time_
         serial,
         time,
         |st, mods, _handle| {
-            if pressed && wm::handle_wm_shortcut(st, evdev_code, mods) {
+            if pressed {
+                if wm::handle_wm_shortcut(st, evdev_code, mods) {
+                    st.seat.intercepted_keys.insert(evdev_code);
+                    FilterResult::Intercept(())
+                } else {
+                    FilterResult::Forward
+                }
+            } else if st.seat.intercepted_keys.remove(&evdev_code) {
                 FilterResult::Intercept(())
             } else {
                 FilterResult::Forward
@@ -419,11 +440,26 @@ fn handle_touch_down(
     ly: f64,
     time_ms: u32,
 ) {
+    let touch_slot = TouchSlot::from(Some(id as u32));
+    let touch = state.seat.touch.clone();
+    if touch.is_grabbed() {
+        state.seat.touch_slots.insert(slot, touch_slot);
+        touch.down(
+            state,
+            None,
+            &DownEvent {
+                slot: touch_slot,
+                location: Point::from((lx, ly)),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: InputTime::from_millis(time_ms),
+            },
+        );
+        return;
+    }
     let Some(hit) = layout::hit_test_detailed(state, lx, ly) else {
         return;
     };
     state.seat.pointer_visible = false;
-    let touch_slot = TouchSlot::from(Some(id as u32));
     state.seat.touch_slots.insert(slot, touch_slot);
     let (surf, (ox, oy)) = match hit {
         HitResult::Ssd(tid, part) => {
@@ -434,7 +470,6 @@ fn handle_touch_down(
         HitResult::Surface(surf, orig, _, _) => (surf, orig),
     };
     focus_surface_root_toplevel(state, &surf);
-    let touch = state.seat.touch.clone();
     touch.down(
         state,
         Some((surf, Point::from((f64::from(ox), f64::from(oy))))),
@@ -452,6 +487,9 @@ fn handle_touch_motion(state: &mut CompositorState, slot: usize, lx: f64, ly: f6
     let Some(&touch_slot) = state.seat.touch_slots.get(&slot) else {
         return;
     };
+    if state.clipboard.update_touch_dnd_pos(touch_slot, lx, ly) {
+        state.mark_scene_dirty();
+    }
     let focus = layout::hit_test_surface(state, lx, ly)
         .map(|(s, (ox, oy))| (s, Point::from((f64::from(ox), f64::from(oy)))));
     let touch = state.seat.touch.clone();
@@ -488,58 +526,11 @@ fn handle_touch_cancel(state: &mut CompositorState) {
     touch.cancel(state);
 }
 
+pub use super::seat_ext::{on_surface_destroyed, on_surface_unmapped, on_toplevel_minimized};
+
 pub fn set_keyboard_focus(state: &mut CompositorState, next: Option<WlSurface>) {
     let keyboard = state.seat.keyboard.clone();
     keyboard.set_focus(state, next, SERIAL_COUNTER.next_serial());
-}
-
-pub fn on_surface_destroyed(state: &mut CompositorState, surface: &WlSurface) {
-    if state
-        .seat
-        .active_lock_surface
-        .as_ref()
-        .is_some_and(|s| s.id() == surface.id())
-    {
-        state.seat.active_lock_surface = None;
-        state.events.on_pointer_lock(false);
-    }
-    if state
-        .seat
-        .keyboard
-        .current_focus()
-        .as_ref()
-        .is_some_and(|s| s.id() == surface.id())
-    {
-        set_keyboard_focus(state, None);
-    }
-    if state
-        .seat
-        .pointer
-        .current_focus()
-        .as_ref()
-        .is_some_and(|s| s.id() == surface.id())
-    {
-        let pointer = state.seat.pointer.clone();
-        pointer.motion(
-            state,
-            None,
-            &MotionEvent {
-                location: Point::from((state.seat.pointer_x, state.seat.pointer_y)),
-                serial: SERIAL_COUNTER.next_serial(),
-                time: InputTime::now(),
-            },
-        );
-        pointer.frame(state);
-    }
-    if matches!(&state.seat.cursor_status, CursorImageStatus::Surface(s) if s.id() == surface.id())
-    {
-        state.seat.cursor_status = CursorImageStatus::default_named();
-    }
-    state
-        .seat
-        .idle_inhibited_surfaces
-        .retain(|s| s.id() != surface.id());
-    refresh_idle_inhibit(state);
 }
 
 impl SeatHandler for CompositorState {
@@ -555,6 +546,7 @@ impl SeatHandler for CompositorState {
         let client = focused.and_then(|s| self.dh.get_client(s.id()).ok());
         set_data_device_focus(&self.dh, seat, client.clone());
         set_primary_focus(&self.dh, seat, client);
+        on_focus_changed_constraints(self, focused);
         self.seat.ime_active = false;
         self.seat.ime_cursor_rect = IRect::default();
         sync_ime_report(self);

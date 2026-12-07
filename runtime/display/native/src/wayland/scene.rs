@@ -2,7 +2,7 @@
 //! `ASurfaceControl` hardware overlay composition and Direct Scanout.
 
 use std::collections::HashSet;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 
 use smithay::wayland::compositor::{
     SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, get_parent,
@@ -21,7 +21,8 @@ use crate::bridge::{
     RosettaComposeLayer,
 };
 use crate::pixel::{PixelRect, is_opaque_fourcc};
-use crate::viewport::cull_occluded_layers;
+use crate::syncobj_registry::poll_fd_ready;
+use crate::viewport::{cull_occluded_layers, map_dest_uv_to_source};
 
 use super::color_management::ColorSurfaceCachedState;
 use super::cursor::append_cursor_layer;
@@ -47,41 +48,19 @@ pub fn build_scene(state: &mut CompositorState) -> BuiltScene {
     let scale = state.output.config.scale;
     let mut layers = Vec::with_capacity(8);
 
-    let active_fs = active_fullscreen_toplevel(state);
-    let popups = state.shell.popup_order.clone();
-    if let Some(fs_tid) = active_fs {
-        // Per xdg_toplevel.set_fullscreen, a fullscreen toplevel owns the entire output over
-        // an opaque black backdrop. `cull_occluded_layers` drops this backdrop when `fs_tid`
-        // is opaque (1-layer DIRECT_SCANOUT), while alpha-format fullscreen apps stay on 2 HWC
-        // overlay layers without GLES fallback.
-        layers.push(solid_black_layer(phys_w, phys_h));
-        collect_toplevel_window(state, fs_tid, scale, &mut layers);
-        for &pid in &popups {
-            if popup_belongs_to_toplevel(state, pid, fs_tid) {
-                collect_popup_window(state, pid, scale, &mut layers);
-            }
-        }
-    } else {
-        collect_layer_surfaces(state, Layer::Background, scale, &mut layers);
-        collect_layer_surfaces(state, Layer::Bottom, scale, &mut layers);
-
-        let toplevels = state.shell.toplevel_order.clone();
-        for tid in toplevels {
-            collect_toplevel_window(state, tid, scale, &mut layers);
-        }
-        for &pid in &popups {
-            collect_popup_window(state, pid, scale, &mut layers);
-        }
-
-        collect_layer_surfaces(state, Layer::Top, scale, &mut layers);
-    }
-
-    collect_layer_surfaces(state, Layer::Overlay, scale, &mut layers);
+    collect_shell_layers(state, phys_w, phys_h, scale, &mut layers);
 
     if let Some(icon_surf) = state.clipboard.dnd_icon.clone() {
-        let px = state.seat.pointer_x.round() as i32;
-        let py = state.seat.pointer_y.round() as i32;
-        collect_surface_tree(&icon_surf, px, py, scale, &mut layers);
+        let (dx, dy) = state
+            .clipboard
+            .dnd_icon_pos(state.seat.pointer_x, state.seat.pointer_y);
+        collect_surface_tree(
+            &icon_surf,
+            dx.round() as i32,
+            dy.round() as i32,
+            scale,
+            &mut layers,
+        );
     }
     append_cursor_layer(state, scale, &mut layers);
 
@@ -89,24 +68,7 @@ pub fn build_scene(state: &mut CompositorState) -> BuiltScene {
     if !covered_opaquely {
         layers.insert(0, solid_black_layer(phys_w, phys_h));
     }
-
-    if layers.len() == 1 {
-        let l = &mut layers[0];
-        if l.compose_mode == ROSETTA_COMPOSE_DEVICE
-            && l.blend_mode == ROSETTA_BLEND_NONE
-            && l.transform == ROSETTA_TRANSFORM_NONE
-            && l.dst_left == 0
-            && l.dst_top == 0
-            && l.dst_right == phys_w
-            && l.dst_bottom == phys_h
-            && l.src_left == 0.0
-            && l.src_top == 0.0
-            && (l.src_right - phys_w as f32).abs() < 0.5
-            && (l.src_bottom - phys_h as f32).abs() < 0.5
-        {
-            l.flags |= ROSETTA_LAYER_FLAG_DIRECT_SCANOUT;
-        }
-    }
+    mark_direct_scanout_if_eligible(&mut layers, phys_w, phys_h);
 
     let referenced_cbs: HashSet<u32> = layers
         .iter()
@@ -120,6 +82,74 @@ pub fn build_scene(state: &mut CompositorState) -> BuiltScene {
     }
 }
 
+fn collect_shell_layers(
+    state: &mut CompositorState,
+    phys_w: i32,
+    phys_h: i32,
+    scale: f32,
+    layers: &mut Vec<RosettaComposeLayer>,
+) {
+    let popups = state.shell.popup_order.clone();
+    if let Some(fs_tid) = active_fullscreen_toplevel(state) {
+        // Per xdg_toplevel.set_fullscreen, a fullscreen toplevel owns the entire output over
+        // an opaque black backdrop. `cull_occluded_layers` drops this backdrop when `fs_tid`
+        // is opaque (1-layer DIRECT_SCANOUT), while alpha-format fullscreen apps stay on 2 HWC
+        // overlay layers without GLES fallback.
+        layers.push(solid_black_layer(phys_w, phys_h));
+        collect_toplevel_window(state, fs_tid, scale, layers);
+        for &pid in &popups {
+            if popup_belongs_to_toplevel(state, pid, fs_tid) {
+                collect_popup_window(state, pid, scale, layers);
+            }
+        }
+    } else {
+        collect_layer_surfaces(state, Layer::Background, scale, layers);
+        collect_layer_surfaces(state, Layer::Bottom, scale, layers);
+        let toplevels = state.shell.toplevel_order.clone();
+        for tid in toplevels {
+            collect_toplevel_window(state, tid, scale, layers);
+        }
+        for &pid in &popups {
+            if !matches!(
+                popup_root_layer(state, pid),
+                Some(Layer::Top | Layer::Overlay)
+            ) {
+                collect_popup_window(state, pid, scale, layers);
+            }
+        }
+        collect_layer_surfaces(state, Layer::Top, scale, layers);
+        for &pid in &popups {
+            if popup_root_layer(state, pid) == Some(Layer::Top) {
+                collect_popup_window(state, pid, scale, layers);
+            }
+        }
+    }
+    collect_layer_surfaces(state, Layer::Overlay, scale, layers);
+    for &pid in &popups {
+        if popup_root_layer(state, pid) == Some(Layer::Overlay) {
+            collect_popup_window(state, pid, scale, layers);
+        }
+    }
+}
+
+fn mark_direct_scanout_if_eligible(layers: &mut [RosettaComposeLayer], phys_w: i32, phys_h: i32) {
+    if let [l] = layers
+        && l.compose_mode == ROSETTA_COMPOSE_DEVICE
+        && l.blend_mode == ROSETTA_BLEND_NONE
+        && l.transform == ROSETTA_TRANSFORM_NONE
+        && l.dst_left == 0
+        && l.dst_top == 0
+        && l.dst_right == phys_w
+        && l.dst_bottom == phys_h
+        && l.src_left == 0.0
+        && l.src_top == 0.0
+        && (l.src_right - phys_w as f32).abs() < 0.5
+        && (l.src_bottom - phys_h as f32).abs() < 0.5
+    {
+        l.flags |= ROSETTA_LAYER_FLAG_DIRECT_SCANOUT;
+    }
+}
+
 pub(super) fn active_fullscreen_toplevel(state: &CompositorState) -> Option<ToplevelId> {
     let focused = state.shell.focused_toplevel()?;
     state
@@ -128,6 +158,39 @@ pub(super) fn active_fullscreen_toplevel(state: &CompositorState) -> Option<Topl
         .get(&focused)
         .filter(|tl| tl.mapped && !tl.minimized && tl.is_fullscreen())
         .map(|_| focused)
+}
+
+pub(super) fn popup_root_layer(state: &CompositorState, pid: PopupId) -> Option<Layer> {
+    let mut cur = state
+        .shell
+        .popups
+        .get(&pid)
+        .and_then(|p| p.surface.get_parent_surface());
+    for _ in 0..16 {
+        let surf = cur?;
+        if let Some(parent) = get_parent(&surf) {
+            cur = Some(parent);
+            continue;
+        }
+        match shell_tag(&surf) {
+            Some(ShellSurfaceTag::Layer(lid)) => {
+                return state
+                    .shell
+                    .layer_surfaces
+                    .get(&lid)
+                    .map(|ls| ls.surface.with_cached_state(|c| c.layer));
+            }
+            Some(ShellSurfaceTag::Popup(parent_pid)) => {
+                cur = state
+                    .shell
+                    .popups
+                    .get(&parent_pid)
+                    .and_then(|p| p.surface.get_parent_surface());
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 pub(super) fn popup_belongs_to_toplevel(
@@ -262,36 +325,20 @@ pub(super) fn collect_surface_tree(
     );
 }
 
-fn surface_data_to_layer(
-    states: &SurfaceData,
-    ox: i32,
-    oy: i32,
-    scale: f32,
-) -> Option<RosettaComposeLayer> {
-    let (lw, lh) = surface_logical_size_from_data(states)?;
-    let dst = (
-        (ox as f32 * scale).round() as i32,
-        (oy as f32 * scale).round() as i32,
-        ((ox + lw) as f32 * scale).round() as i32,
-        ((oy + lh) as f32 * scale).round() as i32,
-    );
-    if dst.2 <= dst.0 || dst.3 <= dst.1 {
-        return None;
-    }
+enum ContentSnapshot {
+    Solid(u8, u8, u8, u8),
+    Texture {
+        cb_handle: u32,
+        buf_size: (i32, i32),
+        drm_fourcc: u32,
+        y_invert: bool,
+        acquire_fence: Option<OwnedFd>,
+        damage_rect: Option<PixelRect>,
+    },
+}
 
-    enum ContentSnapshot {
-        Solid(u8, u8, u8, u8),
-        Texture {
-            cb_handle: u32,
-            buf_size: (i32, i32),
-            drm_fourcc: u32,
-            y_invert: bool,
-            acquire_fence: Option<OwnedFd>,
-            damage_rect: Option<PixelRect>,
-        },
-    }
-
-    let snapshot = with_render_state_from_data(states, |r| {
+fn snapshot_surface_content(states: &SurfaceData) -> Option<ContentSnapshot> {
+    with_render_state_from_data(states, |r| {
         let damage_rect = if r.needs_full_present_damage {
             r.needs_full_present_damage = false;
             r.pending_present_damage = None;
@@ -320,9 +367,27 @@ fn surface_data_to_layer(
                 damage_rect,
             }),
         }
-    })?;
+    })
+}
 
-    match snapshot {
+fn surface_data_to_layer(
+    states: &SurfaceData,
+    ox: i32,
+    oy: i32,
+    scale: f32,
+) -> Option<RosettaComposeLayer> {
+    let (lw, lh) = surface_logical_size_from_data(states)?;
+    let dst = (
+        (ox as f32 * scale).round() as i32,
+        (oy as f32 * scale).round() as i32,
+        ((ox + lw) as f32 * scale).round() as i32,
+        ((oy + lh) as f32 * scale).round() as i32,
+    );
+    if dst.2 <= dst.0 || dst.3 <= dst.1 {
+        return None;
+    }
+
+    match snapshot_surface_content(states)? {
         ContentSnapshot::Solid(r, g, b, a) => Some(solid_color_layer(dst, r, g, b, a)),
         ContentSnapshot::Texture {
             cb_handle,
@@ -345,6 +410,42 @@ fn surface_data_to_layer(
     }
 }
 
+fn resolve_source_crop(
+    states: &SurfaceData,
+    buf_size: (i32, i32),
+    buffer_scale: i32,
+    buffer_transform: Transform,
+    layer_transform: u32,
+) -> (f32, f32, f32, f32) {
+    let bw = buf_size.0.max(1) as f32;
+    let bh = buf_size.1.max(1) as f32;
+    let Some(src) = states
+        .cached_state
+        .get::<ViewportCachedState>()
+        .current()
+        .src
+    else {
+        return (0.0, 0.0, bw, bh);
+    };
+    let bs = f64::from(buffer_scale.max(1));
+    let (tw, th) = match buffer_transform {
+        Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270 => (
+            f64::from(buf_size.1.max(1)) / bs,
+            f64::from(buf_size.0.max(1)) / bs,
+        ),
+        _ => (
+            f64::from(buf_size.0.max(1)) / bs,
+            f64::from(buf_size.1.max(1)) / bs,
+        ),
+    };
+    let u0 = (src.loc.x / tw).clamp(0.0, 1.0) as f32;
+    let u1 = ((src.loc.x + src.size.w) / tw).clamp(0.0, 1.0) as f32;
+    let v0 = (src.loc.y / th).clamp(0.0, 1.0) as f32;
+    let v1 = ((src.loc.y + src.size.h) / th).clamp(0.0, 1.0) as f32;
+    let (su0, su1, sv0, sv1) = map_dest_uv_to_source(layer_transform, u0, u1, v0, v1);
+    (su0 * bw, sv0 * bh, su1 * bw, sv1 * bh)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_texture_layer(
     states: &SurfaceData,
@@ -362,22 +463,9 @@ fn build_texture_layer(
         let cur = guard.current();
         (cur.buffer_scale.max(1), cur.buffer_transform)
     };
-    let (src_left, src_top, src_right, src_bottom) = if let Some(src) = states
-        .cached_state
-        .get::<ViewportCachedState>()
-        .current()
-        .src
-    {
-        let bs = f64::from(buffer_scale);
-        (
-            (src.loc.x * bs) as f32,
-            (src.loc.y * bs) as f32,
-            ((src.loc.x + src.size.w) * bs) as f32,
-            ((src.loc.y + src.size.h) * bs) as f32,
-        )
-    } else {
-        (0.0, 0.0, buf_size.0 as f32, buf_size.1 as f32)
-    };
+    let transform = map_transform(buffer_transform, y_invert);
+    let (src_left, src_top, src_right, src_bottom) =
+        resolve_source_crop(states, buf_size, buffer_scale, buffer_transform, transform);
     let (dataspace, hdr_metadata) = if states.cached_state.has::<ColorSurfaceCachedState>() {
         let mut guard = states.cached_state.get::<ColorSurfaceCachedState>();
         let cur = guard.current();
@@ -419,7 +507,7 @@ fn build_texture_layer(
         color_g: 0,
         color_b: 0,
         color_a: 255,
-        transform: map_transform(buffer_transform, y_invert),
+        transform,
         drm_fourcc,
         dataspace,
         hdr_metadata,
@@ -431,14 +519,7 @@ fn build_texture_layer(
 
 fn clone_unsignaled_fence(slot: &mut Option<OwnedFd>) -> Option<OwnedFd> {
     let fd = slot.as_ref()?;
-    let mut pfd = libc::pollfd {
-        fd: fd.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: Non-blocking `poll(timeout=0)` on a valid live `sync_file` FD.
-    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
-    if rc > 0 && (pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLNVAL)) != 0 {
+    if poll_fd_ready(fd.as_fd()) {
         *slot = None;
         return None;
     }

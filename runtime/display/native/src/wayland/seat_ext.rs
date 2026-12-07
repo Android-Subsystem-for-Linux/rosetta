@@ -2,7 +2,7 @@
 //! `zwp_idle_inhibit_manager_v1` (`KEEP_SCREEN_ON`), and `zwp_text_input_manager_v3` (Android IME).
 
 use smithay::backend::input::InputTime;
-use smithay::input::pointer::{MotionEvent, PointerHandle};
+use smithay::input::pointer::{CursorImageStatus, MotionEvent, PointerHandle};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use smithay::wayland::idle_inhibit::IdleInhibitHandler;
 use smithay::wayland::pointer_constraints::{
@@ -15,8 +15,10 @@ use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 use super::layout::surface_origin;
+use super::seat::set_keyboard_focus;
+use super::shell::{ToplevelId, surface_root_toplevel};
 use super::state::CompositorState;
-use super::surface_state::{IRect, surface_is_mapped};
+use super::surface_state::{IRect, surface_is_mapped, surface_logical_size};
 
 pub fn handle_ime_commit(
     state: &mut CompositorState,
@@ -61,21 +63,107 @@ pub fn refresh_idle_inhibit(state: &mut CompositorState) {
     }
 }
 
-pub(super) fn maybe_activate_pointer_lock(
+fn surface_matches_keyboard_focus(state: &CompositorState, surface: &WlSurface) -> bool {
+    let Some(kbd) = state.seat.keyboard.current_focus() else {
+        return false;
+    };
+    if kbd.id() == surface.id() {
+        return true;
+    }
+    surface_root_toplevel(state, &kbd)
+        .is_some_and(|tid| surface_root_toplevel(state, surface) == Some(tid))
+}
+
+pub(super) fn deactivate_pointer_lock(state: &mut CompositorState) {
+    let Some(lock_surf) = state.seat.active_lock_surface.take() else {
+        return;
+    };
+    let pointer = state.seat.pointer.clone();
+    with_pointer_constraint(&lock_surf, &pointer, |c| {
+        if let Some(c) = c
+            && c.is_active()
+        {
+            c.deactivate();
+        }
+    });
+    state.events.on_pointer_lock(false);
+    state.mark_scene_dirty();
+}
+
+pub(super) fn deactivate_pointer_constraint_on(state: &mut CompositorState, surface: &WlSurface) {
+    if state
+        .seat
+        .active_lock_surface
+        .as_ref()
+        .is_some_and(|s| s.id() == surface.id())
+    {
+        deactivate_pointer_lock(state);
+        return;
+    }
+    let pointer = state.seat.pointer.clone();
+    with_pointer_constraint(surface, &pointer, |c| {
+        if let Some(c) = c
+            && c.is_active()
+        {
+            c.deactivate();
+        }
+    });
+}
+
+pub(super) fn on_focus_changed_constraints(
+    state: &mut CompositorState,
+    focused: Option<&WlSurface>,
+) {
+    if let Some(lock_surf) = state.seat.active_lock_surface.clone() {
+        let still_focused = focused.is_some_and(|f| {
+            f.id() == lock_surf.id()
+                || surface_root_toplevel(state, f)
+                    .is_some_and(|tid| surface_root_toplevel(state, &lock_surf) == Some(tid))
+        });
+        if !still_focused {
+            deactivate_pointer_lock(state);
+        }
+    }
+    if let Some(ptr_surf) = state.seat.pointer.current_focus() {
+        let same_focus = focused.is_some_and(|f| {
+            f.id() == ptr_surf.id()
+                || surface_root_toplevel(state, f)
+                    .is_some_and(|tid| surface_root_toplevel(state, &ptr_surf) == Some(tid))
+        });
+        if !same_focus {
+            deactivate_pointer_constraint_on(state, &ptr_surf);
+        }
+    }
+}
+
+pub(super) fn maybe_activate_pointer_constraint(
     state: &mut CompositorState,
     surface: &WlSurface,
     pointer: &PointerHandle<CompositorState>,
+    local_x: f64,
+    local_y: f64,
 ) {
-    let mut activated = false;
+    if !surface_matches_keyboard_focus(state, surface) {
+        return;
+    }
+    let pt = (local_x.floor() as i32, local_y.floor() as i32);
+    let mut activated_lock = false;
     with_pointer_constraint(surface, pointer, |constraint| {
-        if let Some(c) = constraint
-            && matches!(&*c, PointerConstraint::Locked(_))
-        {
-            c.activate();
-            activated = true;
+        let Some(c) = constraint else {
+            return;
+        };
+        if c.is_active() {
+            return;
         }
+        if let Some(region) = c.region()
+            && !region.contains(pt)
+        {
+            return;
+        }
+        c.activate();
+        activated_lock = matches!(&*c, PointerConstraint::Locked(_));
     });
-    if activated {
+    if activated_lock {
         let was_locked = state.seat.active_lock_surface.is_some();
         state.seat.active_lock_surface = Some(surface.clone());
         if !was_locked {
@@ -83,6 +171,116 @@ pub(super) fn maybe_activate_pointer_lock(
         }
         state.mark_scene_dirty();
     }
+}
+
+/// Clamps `(target_x, target_y)` inside the active `zwp_confined_pointer_v1` surface/region if any.
+pub(super) fn clamp_pointer_to_active_confine(
+    state: &CompositorState,
+    target_x: f64,
+    target_y: f64,
+) -> (f64, f64) {
+    let Some(surf) = state.seat.pointer.current_focus() else {
+        return (target_x, target_y);
+    };
+    let active_region = with_pointer_constraint(&surf, &state.seat.pointer, |c| match c {
+        Some(c) if c.is_active() && matches!(&*c, PointerConstraint::Confined(_)) => {
+            Some(c.region().cloned())
+        }
+        _ => None,
+    });
+    let Some(region_opt) = active_region else {
+        return (target_x, target_y);
+    };
+    let Some((sw, sh)) = surface_logical_size(&surf) else {
+        return (target_x, target_y);
+    };
+    let (ox, oy) = surface_origin(state, &surf);
+    let min_x = f64::from(ox);
+    let min_y = f64::from(oy);
+    let max_x = (f64::from(ox + sw) - 1e-3).max(min_x);
+    let max_y = (f64::from(oy + sh) - 1e-3).max(min_y);
+    let cx = target_x.clamp(min_x, max_x);
+    let cy = target_y.clamp(min_y, max_y);
+    let Some(region) = region_opt else {
+        return (cx, cy);
+    };
+    let in_region =
+        |x: f64, y: f64| region.contains(((x - min_x).floor() as i32, (y - min_y).floor() as i32));
+    if in_region(cx, cy) {
+        return (cx, cy);
+    }
+    let cur_x = state.seat.pointer_x.clamp(min_x, max_x);
+    let cur_y = state.seat.pointer_y.clamp(min_y, max_y);
+    if in_region(cx, cur_y) {
+        (cx, cur_y)
+    } else if in_region(cur_x, cy) {
+        (cur_x, cy)
+    } else {
+        (cur_x, cur_y)
+    }
+}
+
+fn clear_pointer_focus(state: &mut CompositorState) {
+    let pointer = state.seat.pointer.clone();
+    pointer.motion(
+        state,
+        None,
+        &MotionEvent {
+            location: Point::from((state.seat.pointer_x, state.seat.pointer_y)),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: InputTime::now(),
+        },
+    );
+    pointer.frame(state);
+}
+
+pub fn on_surface_unmapped(state: &mut CompositorState, surface: &WlSurface) {
+    deactivate_pointer_constraint_on(state, surface);
+    if state
+        .seat
+        .pointer
+        .current_focus()
+        .as_ref()
+        .is_some_and(|s| s.id() == surface.id())
+    {
+        clear_pointer_focus(state);
+    }
+    if matches!(&state.seat.cursor_status, CursorImageStatus::Surface(s) if s.id() == surface.id())
+    {
+        state.seat.cursor_status = CursorImageStatus::default_named();
+    }
+}
+
+pub fn on_toplevel_minimized(state: &mut CompositorState, tid: ToplevelId) {
+    if let Some(lock_surf) = state.seat.active_lock_surface.clone()
+        && surface_root_toplevel(state, &lock_surf) == Some(tid)
+    {
+        deactivate_pointer_constraint_on(state, &lock_surf);
+    }
+    if let Some(ptr_surf) = state.seat.pointer.current_focus()
+        && surface_root_toplevel(state, &ptr_surf) == Some(tid)
+    {
+        deactivate_pointer_constraint_on(state, &ptr_surf);
+        clear_pointer_focus(state);
+    }
+}
+
+pub fn on_surface_destroyed(state: &mut CompositorState, surface: &WlSurface) {
+    on_surface_unmapped(state, surface);
+    if state
+        .seat
+        .keyboard
+        .current_focus()
+        .as_ref()
+        .is_some_and(|s| s.id() == surface.id())
+    {
+        set_keyboard_focus(state, None);
+    }
+    state
+        .seat
+        .idle_inhibited_surfaces
+        .retain(|s| s.id() != surface.id());
+    refresh_idle_inhibit(state);
 }
 
 pub(super) fn sync_ime_report(state: &mut CompositorState) {
@@ -112,22 +310,21 @@ pub(super) fn sync_ime_report(state: &mut CompositorState) {
 
 impl PointerConstraintsHandler for CompositorState {
     fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
-        if pointer.is_grabbed() {
+        if pointer.is_grabbed() || !surface_matches_keyboard_focus(self, surface) {
             return;
         }
-        let is_locked = with_pointer_constraint(surface, pointer, |c| {
-            matches!(c.as_deref(), Some(PointerConstraint::Locked(_)))
+        let has_region = with_pointer_constraint(surface, pointer, |c| {
+            c.as_ref().map(|c| c.region().is_some())
         });
-        if !is_locked {
+        let Some(has_region) = has_region else {
             return;
-        }
+        };
         let ptr_focused = pointer.current_focus().as_ref() == Some(surface);
-        let kbd_focused = self.seat.keyboard.current_focus().as_ref() == Some(surface);
-        if !ptr_focused && !kbd_focused {
-            return;
-        }
+        let (ox, oy) = surface_origin(self, surface);
         if !ptr_focused {
-            let (ox, oy) = surface_origin(self, surface);
+            if has_region {
+                return;
+            }
             pointer.motion(
                 self,
                 Some((surface.clone(), Point::from((f64::from(ox), f64::from(oy))))),
@@ -139,7 +336,13 @@ impl PointerConstraintsHandler for CompositorState {
             );
             pointer.frame(self);
         }
-        maybe_activate_pointer_lock(self, surface, pointer);
+        maybe_activate_pointer_constraint(
+            self,
+            surface,
+            pointer,
+            self.seat.pointer_x - f64::from(ox),
+            self.seat.pointer_y - f64::from(oy),
+        );
     }
 
     fn remove_constraint(

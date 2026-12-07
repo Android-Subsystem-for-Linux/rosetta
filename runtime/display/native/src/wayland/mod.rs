@@ -40,6 +40,8 @@ mod tests_m3_ext;
 #[cfg(test)]
 mod tests_m3_fifo;
 #[cfg(test)]
+mod tests_regressions;
+#[cfg(test)]
 mod tests_release;
 #[cfg(test)]
 mod tests_shm;
@@ -424,16 +426,10 @@ fn wayland_thread_main(
     comp_state.shutdown_cleanup();
 }
 
-#[allow(clippy::too_many_arguments)]
-fn register_sources(
+fn register_wayland_sockets(
     loop_handle: &calloop::LoopHandle<'static, state::CompositorState>,
-    loop_signal: calloop::LoopSignal,
     listener: UnixListener,
     display: Display<state::CompositorState>,
-    ui_rx: channel::Channel<UiCommand>,
-    frame_rx: channel::Channel<FrameResult>,
-    sync_wake_rx: channel::Channel<syncobj::SyncWakeMsg>,
-    disconnect_rx: channel::Channel<ClientId>,
     disconnect_tx: channel::Sender<ClientId>,
 ) -> Result<(), String> {
     let listen_src = Generic::new(listener, Interest::READ, Mode::Level);
@@ -472,6 +468,22 @@ fn register_sources(
             Ok(PostAction::Continue)
         })
         .map_err(|e| format!("insert display source: {e}"))?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_sources(
+    loop_handle: &calloop::LoopHandle<'static, state::CompositorState>,
+    loop_signal: calloop::LoopSignal,
+    listener: UnixListener,
+    display: Display<state::CompositorState>,
+    ui_rx: channel::Channel<UiCommand>,
+    frame_rx: channel::Channel<FrameResult>,
+    sync_wake_rx: channel::Channel<syncobj::SyncWakeMsg>,
+    disconnect_rx: channel::Channel<ClientId>,
+    disconnect_tx: channel::Sender<ClientId>,
+) -> Result<(), String> {
+    register_wayland_sockets(loop_handle, listener, display, disconnect_tx)?;
 
     loop_handle
         .insert_source(ui_rx, move |event, _, st| match event {

@@ -46,18 +46,12 @@ pub(super) struct ResizeGrabData {
     last_sent_size: (i32, i32),
 }
 
-pub fn is_wm_grab_active(state: &CompositorState) -> bool {
-    let ptr_wm = state
+pub fn is_pointer_wm_grab_active(state: &CompositorState) -> bool {
+    state
         .seat
         .pointer
         .with_grab(|_, g| pointer_grab_toplevel(g).is_some())
-        .unwrap_or(false);
-    let touch_wm = state
-        .seat
-        .touch
-        .with_grab(|_, g| touch_grab_toplevel(g).is_some())
-        .unwrap_or(false);
-    ptr_wm || touch_wm
+        .unwrap_or(false)
 }
 
 pub fn start_pointer_move(

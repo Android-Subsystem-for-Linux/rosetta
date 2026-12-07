@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use smithay::wayland::compositor::{get_parent, with_states};
 use smithay::wayland::foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListState};
 use smithay::wayland::shell::wlr_layer::{
-    KeyboardInteractivity, LayerSurface, LayerSurfaceData, WlrLayerShellState,
+    KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceData, WlrLayerShellState,
 };
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellState, decoration::XdgDecorationState,
@@ -15,11 +15,11 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::xdg_activation::XdgActivationState;
 use wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities;
-use wayland_server::DisplayHandle;
 use wayland_server::protocol::wl_surface::WlSurface;
+use wayland_server::{DisplayHandle, Resource};
 
 use super::grab;
-use super::layout::{self, send_layer_configure, usable_rect};
+use super::layout::{self, layer_surface_needs_reconfigure, send_layer_configure, usable_rect};
 use super::shell_handlers::configure_popup;
 use super::ssd;
 use super::state::CompositorState;
@@ -215,7 +215,7 @@ pub fn on_surface_committed(state: &mut CompositorState, surface: &WlSurface) {
                     .get::<LayerSurfaceData>()
                     .is_some_and(|d| !d.lock().unwrap().initial_configure_sent)
             });
-            if needs_initial {
+            if needs_initial || layer_surface_needs_reconfigure(state, lid) {
                 send_layer_configure(state, lid);
             }
             if is_mapped {
@@ -225,6 +225,14 @@ pub fn on_surface_committed(state: &mut CompositorState, surface: &WlSurface) {
                 });
                 if exclusive_kbd {
                     super::seat::set_keyboard_focus(state, Some(surface.clone()));
+                } else if state
+                    .seat
+                    .keyboard
+                    .current_focus()
+                    .as_ref()
+                    .is_some_and(|s| s.id() == surface.id())
+                {
+                    restore_keyboard_focus_after_layer_change(state, surface);
                 }
                 maybe_reconfigure_for_usable_rect(state);
             }
@@ -256,6 +264,7 @@ pub fn on_surface_unmapped(state: &mut CompositorState, surface: &WlSurface) {
             notify_active_windows(state);
         }
         Some(ShellSurfaceTag::Layer(_)) => {
+            restore_keyboard_focus_after_layer_change(state, surface);
             maybe_reconfigure_for_usable_rect(state);
             notify_active_windows(state);
         }
@@ -531,9 +540,47 @@ pub(super) fn remove_popup(state: &mut CompositorState, pid: PopupId) {
     }
 }
 
+fn restore_keyboard_focus_after_layer_change(
+    state: &mut CompositorState,
+    departed_surface: &WlSurface,
+) {
+    let cur = state.seat.keyboard.current_focus();
+    let should_restore = cur.as_ref().is_none_or(|s| s.id() == departed_surface.id());
+    if !should_restore {
+        return;
+    }
+    let next_exclusive = [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background]
+        .into_iter()
+        .find_map(|target_layer| {
+            state.shell.layer_order.iter().rev().find_map(|lid| {
+                let ls = state.shell.layer_surfaces.get(lid)?;
+                let surf = ls.surface.wl_surface();
+                if surf.id() == departed_surface.id() || !surface_is_mapped(surf) {
+                    return None;
+                }
+                let matches = ls.surface.with_cached_state(|c| {
+                    c.layer == target_layer
+                        && c.keyboard_interactivity == KeyboardInteractivity::Exclusive
+                });
+                matches.then(|| surf.clone())
+            })
+        });
+    if let Some(surf) = next_exclusive {
+        super::seat::set_keyboard_focus(state, Some(surf));
+        return;
+    }
+    let next_tl = state
+        .shell
+        .focused_toplevel()
+        .and_then(|tid| state.shell.toplevels.get(&tid))
+        .map(|tl| tl.surface.wl_surface().clone());
+    super::seat::set_keyboard_focus(state, next_tl);
+}
+
 pub(super) fn remove_layer(state: &mut CompositorState, lid: LayerSurfaceId) {
-    if state.shell.layer_surfaces.remove(&lid).is_some() {
+    if let Some(removed) = state.shell.layer_surfaces.remove(&lid) {
         state.shell.layer_order.retain(|id| *id != lid);
+        restore_keyboard_focus_after_layer_change(state, removed.surface.wl_surface());
         maybe_reconfigure_for_usable_rect(state);
         notify_active_windows(state);
         state.mark_scene_dirty();

@@ -118,8 +118,8 @@ pub struct ParametricCreatorData {
     pub tf: Option<TransferFunction>,
     pub mastering_primaries: Option<[HdrColorXy; 4]>,
     pub mastering_luminance: Option<(f32, f32)>,
-    pub max_cll: Option<f32>,
-    pub max_fall: Option<f32>,
+    pub max_cll: Option<u32>,
+    pub max_fall: Option<u32>,
 }
 
 pub fn resolve_android_dataspace(primaries: Primaries, tf: TransferFunction) -> i32 {

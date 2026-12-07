@@ -298,3 +298,120 @@ fn discarded_pending_3d_frame_releases_only_unreferenced_buffers_immediately() {
     server.stop();
     let _ = std::fs::remove_file(&sock);
 }
+
+#[test]
+fn shared_dmabuf_refcount_multi_buffer_and_two_surface_release_safety() {
+    let sock = temp_socket_path("shared_cb_rel");
+    let (senders, receivers) = WaylandServer::prepare_channels();
+    let frame_tx = senders.frame_result_sender();
+    let backend = Arc::new(MockBackend::new(Arc::clone(&frame_tx)));
+    let gpu_reg = Arc::new(GpuRegistry::new());
+    let mut server = WaylandServer::start_with_channels(
+        sock.clone(),
+        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
+        Arc::clone(&gpu_reg),
+        Arc::new(SyncobjRegistry::new()),
+        Arc::new(MockEvents::default()) as Arc<dyn WaylandEvents>,
+        DisplayConfig::default(),
+        DmabufFormatSet::default(),
+        super::TitlebarFontConfig::default(),
+        senders,
+        receivers,
+    )
+    .expect("start WaylandServer");
+    server.set_visibility(true);
+
+    let conn = Connection::from_socket(UnixStream::connect(&sock).unwrap()).unwrap();
+    let mut eq = conn.new_event_queue::<ReleaseClient>();
+    let qh = eq.handle();
+    let mut cs = ReleaseClient::default();
+    conn.display().get_registry(&qh, ());
+    eq.roundtrip(&mut cs).unwrap();
+
+    let comp = cs.compositor.as_ref().unwrap().clone();
+    let wm = cs.wm_base.as_ref().unwrap().clone();
+    let dmabuf = cs.dmabuf.as_ref().unwrap().clone();
+
+    // Two wl_buffers referencing the same ColorBuffer 950 (refcount = 1 seed + 2 imports = 3).
+    let shared_fd = create_sealed_memfd("shared-950", &[0u8; 4096]).unwrap();
+    backend.seed_cb(950);
+    gpu_reg.register_fd(shared_fd.as_fd(), 950).unwrap();
+    let p_a = dmabuf.create_params(&qh, ());
+    p_a.add(shared_fd.as_fd(), 0, 0, 400 * 4, 0, 0);
+    let buf_a = p_a.create_immed(
+        400,
+        300,
+        DRM_FORMAT_ABGR8888,
+        zwp_linux_buffer_params_v1::Flags::empty(),
+        &qh,
+        950,
+    );
+    let p_b = dmabuf.create_params(&qh, ());
+    p_b.add(shared_fd.as_fd(), 0, 0, 400 * 4, 0, 0);
+    let buf_b = p_b.create_immed(
+        400,
+        300,
+        DRM_FORMAT_ABGR8888,
+        zwp_linux_buffer_params_v1::Flags::empty(),
+        &qh,
+        9500,
+    );
+    let (_f_other, buf_other) = make_dmabuf(&dmabuf, &backend, &gpu_reg, &qh, 951);
+    eq.roundtrip(&mut cs).unwrap();
+    assert_eq!(backend.ref_count(950), 3);
+
+    // Map two toplevels both presenting CB 950.
+    let s1 = comp.create_surface(&qh, ());
+    let x1 = wm.get_xdg_surface(&s1, &qh, ());
+    let _t1 = x1.get_toplevel(&qh, ());
+    s1.commit();
+    let s2 = comp.create_surface(&qh, ());
+    let x2 = wm.get_xdg_surface(&s2, &qh, ());
+    let _t2 = x2.get_toplevel(&qh, ());
+    s2.commit();
+    eq.roundtrip(&mut cs).unwrap();
+
+    s1.attach(Some(&buf_a), 0, 0);
+    s1.commit();
+    s2.attach(Some(&buf_b), 0, 0);
+    s2.commit();
+    eq.roundtrip(&mut cs).unwrap();
+
+    // Switch s1 to CB 951 while s2 still displays CB 950: buf_a MUST NOT release yet because
+    // CB 950 is still scanned out on s2 (and no hardware release fence was returned for CB 950).
+    s1.attach(Some(&buf_other), 0, 0);
+    s1.commit();
+    eq.roundtrip(&mut cs).unwrap();
+    assert!(
+        !cs.released.contains(&950),
+        "CB 950 must stay pinned while s2 still displays it"
+    );
+
+    // Destroying buf_a while buf_b still holds CB 950 drops its refcount immediately (3 -> 2).
+    buf_a.destroy();
+    eq.roundtrip(&mut cs).unwrap();
+    assert_eq!(backend.ref_count(950), 2);
+
+    // Once s2 unmaps CB 950, server.stop() must release all remaining active dmabuf refcounts.
+    let p_c = dmabuf.create_params(&qh, ());
+    p_c.add(shared_fd.as_fd(), 0, 0, 400 * 4, 0, 0);
+    let _buf_c = p_c.create_immed(
+        400,
+        300,
+        DRM_FORMAT_ABGR8888,
+        zwp_linux_buffer_params_v1::Flags::empty(),
+        &qh,
+        9501,
+    );
+    eq.roundtrip(&mut cs).unwrap();
+    assert_eq!(backend.ref_count(950), 3);
+
+    // Stop server while two live wl_buffers still reference CB 950: shutdown_cleanup must close both.
+    server.stop();
+    assert_eq!(
+        backend.ref_count(950),
+        1,
+        "shutdown_cleanup must close every active wl_buffer refcount for the same cb_handle"
+    );
+    let _ = std::fs::remove_file(&sock);
+}

@@ -23,7 +23,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_v1::ZwpLi
 use wayland_protocols::wp::linux_drm_syncobj::v1::server::wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1;
 use wayland_protocols::wp::tearing_control::v1::server::wp_tearing_control_manager_v1::WpTearingControlManagerV1;
 use wayland_protocols_wlr::foreign_toplevel::v1::server::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
-use wayland_server::backend::ClientId;
+use wayland_server::backend::{ClientId, ObjectId};
 use wayland_server::protocol::{wl_callback::WlCallback, wl_shm::WlShm, wl_surface::WlSurface};
 use wayland_server::{DisplayHandle, Resource};
 
@@ -86,7 +86,7 @@ pub struct CompositorState {
     pub live_surfaces: Vec<WlSurface>,
     pub default_cursor_cb: Option<u32>,
     pub pending_frame_callbacks: Vec<WlCallback>,
-    pub pending_presentation_feedbacks: Vec<PresentationFeedbackCallback>,
+    pending_presentation_feedbacks: Vec<(ObjectId, PresentationFeedbackCallback)>,
     pending_fifo_barriers: Vec<TrackedFifoBarrier>,
     active_dmabuf_cbs: HashMap<u32, usize>,
     deferred_releases: Vec<DeferredRelease>,
@@ -197,9 +197,50 @@ impl CompositorState {
             // Detached ANativeWindow no longer scans out `displayed_cbs`: drop those pins and
             // release any superseded 3D buffers not still referenced by an in-flight presentation.
             self.displayed_cbs.clear();
+            let discarded: Vec<PresentationFeedbackCallback> = self
+                .pending_presentation_feedbacks
+                .drain(..)
+                .map(|(_, cb)| cb)
+                .collect();
+            super::output::OutputState::send_presentation_discarded(discarded);
             self.drain_deferred_releases(None);
             self.drain_deferred_close_cbs();
             super::tearing::clear_all_fifo_barriers_and_drain(self);
+        }
+    }
+
+    pub fn discard_surface_presentation_feedbacks(&mut self, surface_id: &ObjectId) {
+        if self.pending_presentation_feedbacks.is_empty() {
+            return;
+        }
+        let mut keep = Vec::with_capacity(self.pending_presentation_feedbacks.len());
+        let mut discarded = Vec::new();
+        for (sid, cb) in std::mem::take(&mut self.pending_presentation_feedbacks) {
+            if &sid == surface_id {
+                discarded.push(cb);
+            } else {
+                keep.push((sid, cb));
+            }
+        }
+        self.pending_presentation_feedbacks = keep;
+        super::output::OutputState::send_presentation_discarded(discarded);
+    }
+
+    pub fn queue_presentation_feedbacks(
+        &mut self,
+        surface_id: ObjectId,
+        feedbacks: Vec<PresentationFeedbackCallback>,
+    ) {
+        if feedbacks.is_empty() {
+            return;
+        }
+        if !self.visible {
+            super::output::OutputState::send_presentation_discarded(feedbacks);
+            return;
+        }
+        for cb in feedbacks {
+            self.pending_presentation_feedbacks
+                .push((surface_id.clone(), cb));
         }
     }
 
@@ -217,12 +258,16 @@ impl CompositorState {
         }
     }
 
-    pub fn track_dmabuf_cb_removed(&mut self, cb: u32) {
+    pub fn track_dmabuf_cb_removed(&mut self, cb: u32) -> usize {
         if let Some(count) = self.active_dmabuf_cbs.get_mut(&cb) {
             *count = count.saturating_sub(1);
-            if *count == 0 {
+            let remaining = *count;
+            if remaining == 0 {
                 self.active_dmabuf_cbs.remove(&cb);
             }
+            remaining
+        } else {
+            0
         }
     }
 
@@ -271,14 +316,18 @@ impl CompositorState {
         for entry in pending {
             let cb = entry.release.cb_handle;
             let busy = self.is_cb_busy_on_display(cb);
-            let superseded_same_cb = presented.as_ref().is_some_and(|&(presented_seq, _)| {
-                presented_seq >= entry.retired_before_seq
-                    && !self
-                        .in_flight
-                        .iter()
-                        .any(|f| f.referenced_cbs.contains(&cb))
-            });
-            if !busy || superseded_same_cb {
+            let has_hardware_release_fence =
+                presented
+                    .as_ref()
+                    .is_some_and(|&(presented_seq, ref fences)| {
+                        presented_seq >= entry.retired_before_seq
+                            && fences.contains_key(&cb)
+                            && !self
+                                .in_flight
+                                .iter()
+                                .any(|f| f.referenced_cbs.contains(&cb))
+                    });
+            if !busy || has_hardware_release_fence {
                 let fence = presented
                     .as_mut()
                     .and_then(|(_, fences)| fences.remove(&cb));
@@ -352,12 +401,17 @@ impl CompositorState {
         let mut fifo_barriers = std::mem::take(&mut self.pending_fifo_barriers);
         fifo_barriers.extend(super::tearing::take_surface_fifo_barriers(self));
 
+        let presentation_feedbacks: Vec<PresentationFeedbackCallback> = self
+            .pending_presentation_feedbacks
+            .drain(..)
+            .map(|(_, cb)| cb)
+            .collect();
         let frame = InFlightFrame {
             seq,
             submitted: false,
             referenced_cbs: built.referenced_cbs,
             frame_callbacks: std::mem::take(&mut self.pending_frame_callbacks),
-            presentation_feedbacks: std::mem::take(&mut self.pending_presentation_feedbacks),
+            presentation_feedbacks,
             fifo_barriers,
         };
         self.in_flight.push(frame);
@@ -472,7 +526,7 @@ impl CompositorState {
         {
             return true;
         }
-        if self.active_dmabuf_cbs.contains_key(&cb) || self.ssd.is_cb_referenced(cb) {
+        if self.ssd.is_cb_referenced(cb) {
             return true;
         }
         self.live_surfaces
@@ -506,8 +560,17 @@ impl CompositorState {
         for surface in surfaces {
             cleanup_surface_render_state(self, &surface);
         }
-        let dmabuf_cbs: Vec<u32> = self.active_dmabuf_cbs.drain().map(|(cb, _)| cb).collect();
-        self.deferred_close_cbs.extend(dmabuf_cbs);
+        let discarded: Vec<PresentationFeedbackCallback> = self
+            .pending_presentation_feedbacks
+            .drain(..)
+            .map(|(_, cb)| cb)
+            .collect();
+        super::output::OutputState::send_presentation_discarded(discarded);
+        for (cb, count) in self.active_dmabuf_cbs.drain() {
+            for _ in 0..count {
+                self.deferred_close_cbs.push(cb);
+            }
+        }
         for cb in self.deferred_close_cbs.drain(..) {
             self.backend.close_color_buffer(cb);
         }

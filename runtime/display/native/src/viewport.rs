@@ -224,7 +224,7 @@ fn crop_source_for_subrect(
     )
 }
 
-fn map_dest_uv_to_source(
+pub(crate) fn map_dest_uv_to_source(
     transform: u32,
     u0: f32,
     u1: f32,

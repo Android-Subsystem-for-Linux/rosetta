@@ -108,6 +108,10 @@ fn end_to_end_shm_direct_scanout_xkb_ime_clipboard_and_dmabuf() {
         eq.roundtrip(&mut cs).expect("2d shm commit");
 
         assert_eq!(events.active_windows.load(Ordering::SeqCst), 1);
+        assert!(
+            cs.surface_enters >= 1,
+            "mapped wl_surface must receive wl_surface.enter(wl_output)"
+        );
         assert_eq!(
             cs.buffer_released, 1,
             "2D shm wl_buffer releases immediately"
@@ -201,24 +205,39 @@ fn end_to_end_shm_direct_scanout_xkb_ime_clipboard_and_dmabuf() {
             before_rel + 1,
             "superseded 3D dmabuf must release immediately when output is hidden"
         );
-        // Test LeftAlt + F4 shortcut sends xdg_toplevel.close() while mapped.
+        // Test LeftAlt + F4 shortcut sends xdg_toplevel.close() while mapped, and its paired
+        // release is also intercepted (never leaked as a stray key release to the client).
         let mut key_batch = Vec::new();
         push_ev(&mut key_batch, EV_KEY, 56, 1); // KEY_LEFTALT down
         push_ev(&mut key_batch, EV_SYN, SYN_REPORT, 0);
         push_ev(&mut key_batch, EV_KEY, KEY_F4 as u16, 1); // F4 down -> close
+        push_ev(&mut key_batch, EV_SYN, SYN_REPORT, 0);
+        push_ev(&mut key_batch, EV_KEY, KEY_F4 as u16, 0); // F4 up -> also intercepted
+        push_ev(&mut key_batch, EV_SYN, SYN_REPORT, 0);
+        push_ev(&mut key_batch, EV_KEY, 56, 0); // KEY_LEFTALT up
         push_ev(&mut key_batch, EV_SYN, SYN_REPORT, 0);
         server.send_input_events(key_batch);
         assert!(wait_until(Duration::from_secs(1), || {
             let _ = eq.roundtrip(&mut cs);
             cs.toplevel_closed
         }));
+        eq.roundtrip(&mut cs).expect("drain post-shortcut keys");
+        assert!(
+            cs.key_events.iter().all(|&(code, _)| code != KEY_F4),
+            "intercepted WM shortcut must not leak press or release to client: {:?}",
+            cs.key_events
+        );
 
-        // Detach and destroy 3D dmabuf buffers to verify refcounts return to 1.
+        // Detach and destroy 3D dmabuf buffers to verify wl_surface.leave and refcounts return to 1.
         surf.attach(None, 0, 0);
         surf.commit();
         dma_buf1.destroy();
         dma_buf2.destroy();
         eq.roundtrip(&mut cs).expect("destroy dmabuf wl_buffers");
+        assert!(
+            cs.surface_leaves >= 1,
+            "unmapped wl_surface must receive wl_surface.leave(wl_output)"
+        );
         assert_eq!(backend.ref_count(cb_3d_1), 1);
         assert_eq!(backend.ref_count(cb_3d_2), 1);
         server.set_visibility(true);

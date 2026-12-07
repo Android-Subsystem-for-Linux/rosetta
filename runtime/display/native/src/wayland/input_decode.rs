@@ -290,16 +290,19 @@ impl InputDecoder {
     }
 
     fn flush_touch(&mut self, time_ms: u32, out: &mut Vec<DecodedInput>) {
-        let mut any_cancel = false;
-        let mut any_touch = false;
-        for (idx, s) in self.slots.iter_mut().enumerate() {
-            if s.pending_cancel {
+        if self.slots.iter().any(|s| s.pending_cancel) {
+            for s in &mut self.slots {
                 s.pending_cancel = false;
+                s.pending_down = false;
+                s.pending_up = false;
                 s.active = false;
                 s.dirty_pos = false;
-                any_cancel = true;
-                continue;
             }
+            out.push(DecodedInput::TouchCancel);
+            return;
+        }
+        let mut any_touch = false;
+        for (idx, s) in self.slots.iter_mut().enumerate() {
             if s.pending_down {
                 s.pending_down = false;
                 s.active = true;
@@ -331,13 +334,7 @@ impl InputDecoder {
                 any_touch = true;
             }
         }
-        if any_cancel {
-            for s in &mut self.slots {
-                s.active = false;
-                s.dirty_pos = false;
-            }
-            out.push(DecodedInput::TouchCancel);
-        } else if any_touch {
+        if any_touch {
             out.push(DecodedInput::TouchFrame);
         }
     }
