@@ -76,13 +76,20 @@ func (e *endpoint) BidirectionalConnect(ctx context.Context, ce transport.Connec
 		return syserr.ErrInvalidEndpointState
 	}
 
-	c, err := e.newSender(ctx, ce.Type(), ce.WaiterQueue())
+	c, peerCreds, err := e.newSender(ctx, ce.Type(), ce.WaiterQueue())
 	if err != nil {
 		ce.Unlock()
 		return err
 	}
 
-	returnConnect(c, c)
+	var recv transport.Receiver = c
+	var send transport.Sender = c
+	if peerCreds != nil {
+		ep := &hostPeerCredsEndpoint{SCMSender: c, creds: *peerCreds}
+		recv = ep
+		send = ep
+	}
+	returnConnect(recv, send)
 	ce.Unlock()
 	if err := c.Init(); err != nil {
 		return syserr.FromError(err)
@@ -94,7 +101,7 @@ func (e *endpoint) BidirectionalConnect(ctx context.Context, ce transport.Connec
 // UnidirectionalConnect implements
 // transport.BoundEndpoint.UnidirectionalConnect.
 func (e *endpoint) UnidirectionalConnect(ctx context.Context) (transport.Sender, *syserr.Error) {
-	c, err := e.newSender(ctx, linux.SOCK_DGRAM, &waiter.Queue{})
+	c, _, err := e.newSender(ctx, linux.SOCK_DGRAM, &waiter.Queue{})
 	if err != nil {
 		return nil, err
 	}
@@ -112,21 +119,26 @@ func (e *endpoint) UnidirectionalConnect(ctx context.Context) (transport.Sender,
 	return c, nil
 }
 
-func (e *endpoint) newSender(ctx context.Context, sockType linux.SockType, queue *waiter.Queue) (*transport.SCMSender, *syserr.Error) {
+func (e *endpoint) newSender(ctx context.Context, sockType linux.SockType, queue *waiter.Queue) (*transport.SCMSender, *hostPeerCreds, *syserr.Error) {
 	e.dentry.inode.fs.renameMu.RLock()
 	hostSockFD, err := e.dentry.inode.host.connect(sockType)
 	e.dentry.inode.fs.renameMu.RUnlock()
 	if err != nil {
-		return nil, syserr.FromError(err)
+		return nil, nil, syserr.FromError(err)
+	}
+
+	var peerCreds *hostPeerCreds
+	if sockType != linux.SOCK_DGRAM {
+		peerCreds = sameHostUIDPeerCreds(ctx, hostSockFD)
 	}
 
 	c, serr := transport.NewSCMSenderWithRights(hostSockFD, queue, e.path, hostRightsExporter{})
 	if serr != nil {
 		_ = unix.Close(hostSockFD)
 		log.Warningf("NewSCMSenderWithRights failed: path=%q, err=%v", e.path, serr)
-		return nil, serr
+		return nil, nil, serr
 	}
-	return c, nil
+	return c, peerCreds, nil
 }
 
 // PrepareRights implements transport.RightsPreparer for connectionless sends.

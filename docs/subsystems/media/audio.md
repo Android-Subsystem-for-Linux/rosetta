@@ -14,11 +14,11 @@ flowchart LR
         PW --> PAApp
     end
     subgraph Sentry["gVisor Sentry"]
-        UDS["decorfs 宿主 UDS（AF_UNIX stream）<br/>/mnt/asl/run/pulse/native"]
+        UDS["decorfs 宿主 UDS（AF_UNIX stream）<br/>/mnt/asl/run/pulse/native<br/>同 UID SO_PASSCRED · SCM_RIGHTS（memfd / eventfd）"]
         PAApp --> UDS
     end
     subgraph AudioWorker["Android AudioRole（常驻 :workerN）"]
-        PA["rosetta-pa 线程<br/>嵌入式 PulseAudio 17.0<br/>pa_core（srbchannel=false, 无 SHM）"]
+        PA["rosetta-pa 线程<br/>嵌入式 PulseAudio 17.0<br/>pa_core（memfd SHM + srbchannel=true）"]
         Sink["rosetta-sink 线程<br/>asl_output / asl-oboe（f32le 48 kHz 2ch）"]
         Ring["无锁 SPSC Ring<br/>(burst×4).next_pow2().clamp(4096, 32768)<br/>自适应水线（2×burst ～ 3×burst+）"]
         Oboe["Oboe 实时回调线程<br/>AAudio Fast Track（AUDIO_OUTPUT_FLAG_FAST）"]
@@ -44,7 +44,7 @@ flowchart LR
 
 | 组件与参数 | 现行实现 | 设计依据 |
 |---|---|---|
-| `pa_core` 与传输通道 | `pa_core_new(api, false, false, 4 MiB)`、`srbchannel = false`，禁用 PulseAudio 跨进程 POSIX SHM 与 srbchannel | 客体位于 gVisor Sentry 沙箱内，直接复走标准 `AF_UNIX` 流式 socket 无需跨边界 memfd 协商；同时注意高频率小块写会让 Sentry 承担主要 UDS 系统调用开销（见[性能归因](../../results/audio.md#4-开销归因与瓶颈)） |
+| `pa_core` 与传输通道 | `pa_core_new(api, true, true, 4 MiB)`（`shared=true, enable_memfd=true`）、`srbchannel = true`，启用 `memfd` 零拷贝共享内存与 `srbchannel` 环形控制通道 | 跨沙箱协作由两处通用契约支撑：① `decorfs` 的 `hostPeerCredsEndpoint` 对同宿主 UID 的外部 UDS 合成 `SO_PASSCRED` 凭据（满足 PulseAudio SHM/srbchannel 同 UID 校验）；② gVisor `eventfd` 在读/写外部导入的阻塞宿主 `eventfd`（`!sentryOwnedHostfd`）前先执行非阻塞就绪探测，既不阻塞 `efd.mu` 也不篡改共享给 `pa_fdsem` 的宿主 `O_NONBLOCK`。高并发低延迟流下将 Sentry CPU 降低 2.3×、总 CPU 降低 2.2×（见[性能与开销](../../results/audio.md)）；客户端断连时自动解除全部 client memfd 映射 |
 | 固定 Sink 格式 | 节点名 `asl_output`、驱动名 `asl-oboe`、描述 `ASL Audio`；固定 `float32le`、48 kHz、立体声；`pa_sink_set_fixed_latency(20_000)`（20 ms），单次最大渲染 `MAX_REQUEST_FRAMES = 1024` | 匹配 Android AAudio `PCM_FLOAT` Fast Track，避免 AudioFlinger 侧重采样与格式转换；由 PulseAudio 内部 `speexdsp` 统一处理非 48 kHz / S16 客体流 |
 | 无锁 SPSC `Ring` 与自适应水线 | 环容量 `(burst × 4).next_power_of_two().clamp(4096, 32768)` 帧（例如 `burst = 192` 时为 4096 帧 = 85.3 ms）；水线初始 `3 × burst`（12 ms），发生欠载（underrun）上调 `+burst`，连续稳定 5 s 后逐级回落至下限 `2 × burst`（8 ms） | Oboe 实时回调只访问预分配环缓冲与原子指针，绝不分配内存、不持互斥锁；自适应水线在低延迟与抗调度抖动之间自动收敛 |
 | 资源与安全上限 | `MAX_STREAMS_PER_DIRECTION = 32`、`MAX_SAMPLES = 32`、`MAX_CACHED_BYTES = 16 MiB`（`runtime/audio/native/src/pulse/limits.rs`） | 防止容器内异常客户端耗尽常驻音频进程内存或音轨配额 |

@@ -25,7 +25,7 @@ flowchart LR
         App -->|"AF_UNIX"| SCM
     end
     subgraph Host["Android DisplayRole（runtime/display）"]
-        WL["纯 Rust Wayland Server（wayland-0）<br/>calloop 异步 syncobj + 双缓冲 2D AHB"]
+        WL["纯 Rust Wayland Server（wayland-0）<br/>calloop 异步 syncobj + 惰性 3 槽 2D AHB"]
         KQ["多线程 KumquatServer<br/>每客户端线程 · VirtioGpuFrontend 互斥保护"]
         GFX["无头 libgfxstream_backend.so<br/>导出 COMPOSER_OVERLAY AHB"]
         VS["VideoServer + MediaCodec + AImageReader<br/>VideoFrameStore 零拷贝 NV12/P010 AHB"]
@@ -68,7 +68,7 @@ flowchart LR
 
 1. 客体通过 `/dev/dri/renderD128` 创建/导出 `drm_syncobj`，Sentry 经 Kumquat 扩展操作码（`0x400..0x403`）在宿主 `SyncobjRegistry` 分配成对的载体 FD 与事件通知 FD，并在客体 `DRM_IOCTL_VIRTGPU_EXECBUFFER` 完成后异步物化对应 timeline 点；
 2. 客体提交 `wl_surface.commit` 时附带 acquire/release `(timeline, point)`；Wayland Server 在 `calloop` 事件循环内按表面 FIFO 队列异步等待 acquire 点物化：若为真实内核 `sync_file` 则直接交由 `ASurfaceTransaction_setBuffer` 或 `eglWaitSyncKHR` 在硬件侧等待，否则由 `calloop` 一次性监听事件就绪；
-3. 当帧被下一帧替换时，`SurfaceControlPresenter` 从 `OnComplete` 取回 `previousReleaseFenceFd`（或 `NativeEglPresenter` 导出绘制完成 `sync_file`），`calloop` 监听该硬件 fence 就绪后再通知客体 release timeline 点与 `wl_buffer.release`，保证 4-slot 交换链在 120 Hz 高刷下无提前覆写。
+3. 当帧被下一帧替换时，`SurfaceControlPresenter` 从 `OnComplete` 取回 `previousReleaseFenceFd`（或 `NativeEglPresenter` 导出绘制完成 `sync_file`），`calloop` 监听该硬件 fence 就绪后再通知客体 release timeline 点与 `wl_buffer.release`。对未送入 SurfaceFlinger 即被新帧覆盖丢弃（`Discarded`）的中间帧，被替换 3D 缓冲随 `Discarded` 立即释放；同时 `CompositorState::maybe_submit_scene` 将 SurfaceFlinger 在途未完成事务数上限约束在 2 帧（`submitted_count < 2`），配合客体 `libasl-egl` 惰性扩展至最多 6 槽的 Wayland 交换链，既覆盖 120 Hz 下 SurfaceFlinger 约 2 个 VSYNC 的 `OnComplete` 管线深度，又让 `immediate`/`mailbox` 模式彻底消除无谓阻塞。
 
 ## Kumquat 并发模型与零分配热路径
 
@@ -77,13 +77,13 @@ flowchart LR
 - **Sentry 侧（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/kumquat.go`）**：`kumquatConn` 在 `drmFD.mu` 保护下串行使用，连接内复用固定 `recvBuf`、`oobBuf`、`submitBuf` 与 `fdsBuf`，消除热路径每次 `recv()` / `submit3D()` 的 4 KiB 堆分配；
 - **宿主侧（`runtime/display/native/src/{kumquat.rs,kumquat_client.rs}`）**：`KumquatServer` 在 accept 循环中为每个客户端连接派生独立工作线程（`rosetta-kq-<id>`），每线程复用栈上 `read_buf` 与 `cmd_buf`（零 4 KiB 副本、零 `SUBMIT_3D` `Vec` 分配）。Socket 收发、线协议编解码、`QUERY_HOST_CAPS`、`SYNC_*` timeline 操作、memfd/mmap 建图、`GpuRegistry` 登记与事件信号均在无锁路径并发执行；仅对内部 map 无锁的 `VirtioGpuFrontend`（`libgfxstream_backend.so`）与跟踪资源表以 `Mutex<RendererState>` 互斥保护。停机时在持锁状态下对所有活跃客户端 FD 调用 `shutdown(SHUT_RDWR)` 并等待工作线程全部退出后再在原始初始化线程执行 `stream_renderer_teardown()`。
 
-## 2D `wl_shm` 直写与双缓冲加速
+## 2D `wl_shm` 直写与惰性 3 槽缓冲加速
 
 2D `wl_shm` 表面与默认光标脱离 gfxstream `ColorBuffer`，直接由 `Native2dStore`（`runtime/display/native/src/presenter/ahb_2d.rs`）分配原生 `AHardwareBuffer`：
 
 - **格式探测与免 CPU 通道重排**：启动时首次探测 `HAL_PIXEL_FORMAT_BGRA_8888`（值 `5`，带 `CPU_WRITE_OFTEN | GPU_SAMPLED_IMAGE | COMPOSER_OVERLAY`）。硬件支持时（如高通 Adreno Android 14），Wayland `ARGB8888`/`XRGB8888` 直接按原始字节写入 BGRA AHB，`XRGB8888` 依靠 HWC `ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE` 与着色器 `uForceOpaque` 忽略 X 通道，实现**零 CPU 字节重排、零 CPU Alpha 改写与 Tier 1 HWC `DEVICE` 直出**；硬件不支持原生 BGRA AHB 时，Tier 2 通过片段着色器 `uSwizzleRb` 零 CPU 重排，Tier 1 通过单遍 ARM64 NEON `vqtbl1q_u8`（每指令 4 像素、64 字节展开）融合进写操作直写锁定 AHB。
 - **零整帧中转直写**：带 `F_SEAL_SHRINK` 的 `wl_shm` 池直接从只读 `mmap` 单次拷贝/NEON 流写进 `AHardwareBuffer_lock` 地址；未加封 FD 在全宽连续步距免重排场景下单次 `pread` 直写锁定 AHB，其余场景以 64 KiB L2 驻留条带分块 `pread` 后只写输出到 AHB，避免读取 Android Write-Combining gralloc 内存并彻底消除 16 MiB 级中转 `Vec`。
-- **每表面双缓冲乒乓**：`Persistent2dCb` 为每个 2D 表面维护一对 AHB 槽位（`slots: [u32; 2]`）与 `back_pending_damage`。当当前前缓冲正在被 HWC 扫描或处于 in-flight 时，新提交自动切到后缓冲并上传两次提交的脏区并集，避免撕裂与 `AHardwareBuffer_lock` 争用；若前缓冲尚未上屏（VSYNC 内合并提交），则原地更新前缓冲，绝不触碰仍在屏幕扫描的后缓冲。
+- **每表面惰性 3 槽暂存**：`Persistent2dCb` 为每个 2D 表面默认分配 2 个 AHB 槽位（`slots: [u32; 3]`，第 3 槽按需惰性分配）并按槽记录累积脏区。提交前统一按完整在用集合（`displayed_cbs` 与全部 `in_flight` 帧）检查槽位占用：若当前前槽空闲则原地更新；若前槽正被扫描输出或在途，则优先切到另一空闲槽位；仅当 Tier 1 异步 `OnComplete` 令前两槽同时在用时才惰性分配第 3 槽，彻底消除双槽盲切引发的 `AHardwareBuffer_lock` 争用与撕裂风险，且低频/Tier 2 场景零额外内存。
 
 ## 关键架构边界与决策依据
 

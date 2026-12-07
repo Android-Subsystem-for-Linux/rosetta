@@ -2,22 +2,23 @@
 
 [文档目录](../README.md) · [图形与媒体架构](../subsystems/media/architecture.md) · [Wayland 与桌面](../subsystems/media/wayland.md) · [渲染栈](../subsystems/media/rendering.md) · [硬件视频解码](../subsystems/media/video.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
-**本页汇总 `DisplayRole` 在真机上的完整实测性能与资源开销，覆盖空闲常驻成本、前台 `DisplayActivity` 实屏渲染（Tier 1 `ASurfaceControl` vs Tier 2 `NativeEglPresenter` 受控 A/B）、直连 Wayland 与嵌套 `labwc` 桌面对比、无头极限吞吐、硬件视频解码以及离屏 GPU 相对原生对照。**
+**本页汇总 `DisplayRole` 在真机上的完整实测性能与资源开销，覆盖空闲常驻成本、前台 `DisplayActivity` 实屏渲染（Tier 1 `ASurfaceControl` vs Tier 2 `NativeEglPresenter` 受控对比）、直连 Wayland 与嵌套 `labwc` 桌面、无头极限吞吐、硬件视频解码以及离屏 GPU 相对原生对照。**
 
-核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，debug APK `f329810a`，ARM64 多核 `top-app`）：
+核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，`rosetta_debug.apk`，ARM64 多核 `top-app`）：
 
 - **空闲常驻成本极低**：无头空闲 `DisplayRole` 占 **58.4 MiB PSS**（Graphics 2.1 MiB，38 线程，124 FD，CPU ~0.4%）；前台直连静态应用（`foot`）时 `rosetta-vsync` 与 `rosetta-wayland` 均为 **0.00% CPU**（零空闲 VSYNC 唤醒）。完整嵌套桌面（`labwc` + `swaybg` + `waybar` + `foot` + `mako`）静置时 `DisplayRole` 仅占 **3.4% CPU**（108.7 MiB PSS），主要待机 CPU 来自容器内 `waybar` 轮询触发的 Sentry（57.4%）与客体合成器（35.0%）。
-- **Tier 1 默认主路径大幅节省内存与合成 CPU，但受制于异步 `OnComplete` 回收节拍**：
-  - 1080p 2D 120 Hz 持续刷新下，Tier 1 凭借 `BGRA_8888` HWC `DEVICE` 零拷贝直出跑出 **103.0 FPS（p50 8.53 ms）**，优于 Tier 2 的 **82.2 FPS（p50 9.44 ms，p95 24.4 ms）**，同时 `Graphics PSS` 仅 **2.1 MiB vs 59.3 MiB**（省 57.2 MiB）、`rosetta-vsync` CPU 仅 **3.8% vs 16.9%**（低 4.4×）、App 主进程 CPU 仅 **0.9% vs 13.6%**。
-  - 全屏 1080×2400 3D `immediate` 不限帧模式下，Tier 2 靠 `SurfaceView(BLAST)` 立即回收客体缓冲达到 **173 FPS（GLES2） / 171 FPS（MobileGlues GL 4.0）**；Tier 1 因 4 槽交换链需等待 SurfaceFlinger `ASurfaceTransaction_OnComplete` 才释放被替换的 3D `wl_buffer`，帧率止步于 **76 FPS**（但节省 **82 MiB Graphics PSS** 与 ~10% App CPU）。VSYNC 限帧（`fifo`）下两者接近（**68 FPS vs 76 FPS**）。
-- **嵌套合成器叠加显著 2D 纹理上传与双倍 IPC 成本**：在嵌套 `labwc 0.7.1` 下，1080p 2D `wl_shm` 因 `wlroots` 经 `virtio-gpu-pipe` 每帧 `glTexSubImage2D` 上传 8 MiB 像素而跌至 **50.8–56.3 FPS**；3D 窗口则使 Sentry CPU 从 **43.7%** 升至 **86.9%**（双重 Wayland/GPU IPC）。
+- **Tier 1（`ASurfaceControl` HWC `DEVICE` 零拷贝直出）全面领先且内存/App CPU 更低**：
+  - **2D 1080p 120 Hz 持续刷新**：凭借原生 `BGRA_8888` AHB 零拷贝直出与惰性 3 槽暂存，Tier 1 达到 **117.0 FPS（p50 8.37 ms，p95 10.08 ms）**，领先 Tier 2 的 **82.2 FPS（p50 9.44 ms，p95 24.43 ms）** 42%，纯 2D 模式下 `DisplayRole` 总 PSS 仅 **58.9 MiB**（`Graphics PSS` **2.1 MiB vs 59.3 MiB**，省 57.2 MiB）、`rosetta-vsync` CPU **6.6% vs 16.9%**、App 主进程 CPU **0.5% vs 13.6%**。
+  - **3D 1080×2400 全屏与嵌套桌面**：结合 SurfaceFlinger 在途上限约束（`submitted_count < 2`）、`Discarded` 即时释放与客体惰性 6 槽 Wayland EGL 交换链，Tier 1 在 `immediate` 不限帧模式下达到 **170 FPS（GLES2）/ 162 FPS（MobileGlues GL 4.0）**（基本追平 Tier 2 的 **173 / 171 FPS**），在 `fifo` VSYNC 模式下达到 **87 FPS**（高于 Tier 2 的 **76 FPS**），在嵌套 `labwc` 800×600 下达到 **126 FPS**（高于 Tier 2 的 **121 FPS**），同时全程保持 `App` 主进程 CPU **0.0%–0.5%**（vs Tier 2 **6.7%–11.8%**）并节省 **~25 MiB Graphics PSS**。
+  - **`Xwayland` glamor 硬件加速**：`3rdparty/mobileglues` 补齐 `GL_OES_EGL_image`、传统 GLSL 降级与原始着色器源码查询后，Adreno 619（Vulkan 1.1 / MobileGlues）上的独立 `Xwayland` 与 `labwc` 内置 rootless `Xwayland` 均以硬件 glamor 正常启动运行，不再回退软件光栅。
+- **嵌套合成器叠加显著 2D 纹理上传与双倍 IPC 成本**：在嵌套 `labwc 0.7.1` 下，1080p 2D `wl_shm` 因 `wlroots` 经 `virtio-gpu-pipe` 每帧 `glTexSubImage2D` 上传 8 MiB 像素而受限于 **56.6–58.1 FPS**；3D 窗口则使 Sentry CPU 从 **58.5%** 升至 **80.5%**（双重 Wayland/GPU IPC）。
 - **硬件视频解码逐比特精确**：H.264 / HEVC / VP9 1080p60 硬解全部 `PSNR=inf`，CPU 耗时降低 **1.7–2.5×**，纯解码吞吐 **171 FPS**。
 
 ---
 
 ## 1. 空闲与桌面待机开销（Adreno 619，实屏前台）
 
-条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），源码 `f329810a`，`rosetta_debug.apk`（Rust `-Copt-level=2`、C++ gfxstream `opt`、Go `fastbuild`），ARM64 8 核，前台测试均在 `DisplayActivity` 可见（`top-app`）下通过 `/proc/<pid>/stat`、`/proc/<pid>/task/*/stat` 与 `dumpsys meminfo` 采样 5–10 秒；CPU% 以 `100% = 1 物理核` 计，PSS 单位为 MiB（`KiB / 1024`）。
+条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），`rosetta_debug.apk`（Rust `-Copt-level=2`、C++ gfxstream `opt`、Go `fastbuild`），ARM64 8 核，前台测试均在 `DisplayActivity` 可见（`top-app`）下通过 `/proc/<pid>/stat`、`/proc/<pid>/task/*/stat` 与 `dumpsys meminfo` 采样 5–10 秒；CPU% 以 `100% = 1 物理核` 计，PSS 单位为 MiB（`KiB / 1024`）。
 
 | 场景 | `DisplayRole` CPU%（核心线程） | `Sentry` CPU% | `SurfaceFlinger` CPU% | `App` CPU% | `DisplayRole` 总 PSS / Graphics / Native | 线程 / FD |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -31,20 +32,20 @@
 
 ---
 
-## 2. 实屏渲染：Tier 1（`ASurfaceControl`）vs Tier 2（`NativeEglPresenter`）受控 A/B
+## 2. 实屏渲染：Tier 1（`ASurfaceControl`）vs Tier 2（`NativeEglPresenter`）对比
 
-条件：同第 1 节（22101317C，1080×2400 @ 120 Hz，`f329810a`，`rosetta_debug.apk`，`DisplayActivity` 前台 `top-app`）。仅切换 `debug.rosetta.presenter`（空 = Tier 1 默认 `ASurfaceControl`，`egl` = Tier 2 `NativeEglPresenter`），同一容器镜像与同一测试二进制串行运行。`dumpsys SurfaceFlinger` 确认 Tier 1 2D/3D 均以 `RosettaLayer-0` 命中 HWC **`DEVICE`** 直接扫描输出，Tier 2 走 `SurfaceView[DisplayActivity](BLAST)`。
+条件：同第 1 节（22101317C，1080×2400 @ 120 Hz，`rosetta_debug.apk`，`DisplayActivity` 前台 `top-app`）。`debug.rosetta.presenter` 为空时走 Tier 1 默认 `ASurfaceControl`（`dumpsys SurfaceFlinger` 确认 2D/3D 均以 `RosettaLayer-0` 命中 HWC **`DEVICE`** 直接扫描输出），设为 `egl` 时走 Tier 2 `NativeEglPresenter`（`SurfaceView[DisplayActivity](BLAST)`）。
 
 ### 2.1 实屏 2D `wl_shm` 吞吐与延迟
 
 | 负载（1920×1080，实屏附着） | Tier 1（`ASurfaceControl`） | Tier 2（`NativeEglPresenter`） | 说明 |
 | --- | ---: | ---: | --- |
-| 1080p 全帧 `ARGB8888` 加封（`immediate`） | **231.7 FPS**（p50 4.23 ms） | **357.4 FPS**（p50 2.66 ms） | Tier 1 受双槽 AHB 与异步 `OnComplete` 乒乓影响，见下节归因 |
-| 1080p 全帧 `ABGR8888` 加封（`immediate`） | **228.8 FPS**（p50 4.18 ms） | **360.4 FPS**（p50 2.66 ms） | 与 `ARGB8888` 持平，证实原生 `BGRA_8888` AHB 零通道重排 |
-| 1080p 全帧 `ARGB8888` 未加封 `pread`（`immediate`） | **153.8 FPS**（p50 6.37 ms） | **193.7 FPS**（p50 5.00 ms） | 无 `F_SEAL_SHRINK`，直接 `pread` 写入锁定 AHB |
-| 256×256 局部脏区加封（`immediate`） | **423.9 FPS**（p50 2.26 ms） | **923.5 FPS**（p50 1.02 ms） | Tier 2 帧间及时清空 `in_flight` 从而原地更新前槽 |
-| **1080p 全帧加封 120 Hz VSYNC 持续（800 帧）** | **103.0 FPS**（p50 **8.53 ms** / p95 **17.27 ms**） | **82.2 FPS**（p50 **9.44 ms** / p95 **24.43 ms**） | **真实交互模式：Tier 1 快 25% 且尾延迟显著更稳** |
-| 嵌套 `labwc` 内 1080p 加封（`immediate` / `vsync`） | **53.4** / **50.8 FPS**（p50 18.74 / 19.37 ms） | **56.3** / **53.6 FPS**（p50 17.88 / 18.38 ms） | 瓶颈在 `wlroots` 每帧经 `virtio-gpu-pipe` 上传 8 MiB 纹理 |
+| 1080p 全帧 `ARGB8888` 加封（`immediate`） | **295.5 FPS**（p50 3.27 ms） | **357.4 FPS**（p50 2.66 ms） | Tier 1 启用惰性 3 槽暂存后消除双槽争用，吞吐较双槽提升 +28% |
+| 1080p 全帧 `ABGR8888` 加封（`immediate`） | **267.2 FPS**（p50 3.56 ms） | **360.4 FPS**（p50 2.66 ms） | 与 `ARGB8888` 同阶，原生 `BGRA_8888` AHB 零通道重排 |
+| 1080p 全帧 `ARGB8888` 未加封 `pread`（`immediate`） | **179.0 FPS**（p50 5.54 ms） | **193.7 FPS**（p50 5.00 ms） | 无 `F_SEAL_SHRINK`，直接 `pread` 写入锁定 AHB |
+| 256×256 局部脏区加封（`immediate`） | **656.1 FPS**（p50 1.45 ms） | **923.5 FPS**（p50 1.02 ms） | 惰性 3 槽提升 +55%，免碰仍在扫描的 AHB |
+| **1080p 全帧加封 120 Hz VSYNC 持续（800 帧）** | **117.0 FPS**（p50 **8.37 ms** / p95 **10.08 ms**） | **82.2 FPS**（p50 **9.44 ms** / p95 **24.43 ms**） | **真实交互模式：Tier 1 紧贴 120 Hz（8.33 ms），比 Tier 2 快 42% 且 p95 低 2.4×** |
+| 嵌套 `labwc` 内 1080p 加封（`immediate` / `vsync`） | **58.1** / **56.6 FPS**（p50 17.13 / 17.54 ms） | **56.3** / **53.6 FPS**（p50 17.88 / 18.38 ms） | 瓶颈在 `wlroots` 每帧经 `virtio-gpu-pipe` 上传 8 MiB 纹理 |
 
 ### 2.2 实屏 3D 与桌面合成 FPS、CPU 与内存完整对比
 
@@ -52,25 +53,28 @@
 
 | 场景 | 呈现层 | FPS（帧时） | `DisplayRole` CPU%（`vsync` 线程） | `Sentry` CPU% | `SurfaceFlinger` CPU% | `App` CPU% | 总 PSS / Graphics / Native（MiB） | FD |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2D 1080p VSYNC（120 Hz） | **Tier 1** | **103.0**（8.53 ms） | **48.7%**（**3.8%**） | 19.5% | 63.1% | **0.9%** | **68.4** / **2.1** / 11.0 | 130 |
-| 2D 1080p VSYNC（120 Hz） | Tier 2 | 82.2（9.44 ms） | 53.9%（**16.9%**） | 30.1% | 57.7% | **13.6%** | 124.0 / **59.3** / 11.9 | 140 |
-| 3D GLES2 全屏（`immediate`） | **Tier 1** | 76（13.31 ms） | **44.8%**（**4.7%**） | 43.7% | **47.7%** | **1.2%** | **94.1** / **22.2** / — | 139 |
-| 3D GLES2 全屏（`immediate`） | Tier 2 | **173**（5.78 ms） | 59.3%（**10.7%**） | 49.8% | 68.0% | **10.8%** | 208.5 / **104.2** / 55.0 | 182 |
-| 3D GLES2 全屏（`fifo` VSYNC） | **Tier 1** | 68（14.80 ms） | **39.1%**（**4.2%**） | 41.7% | **45.7%** | **0.7%** | **152.6** / **48.2** / 55.8 | 176 |
-| 3D GLES2 全屏（`fifo` VSYNC） | Tier 2 | **76**（13.28 ms） | 41.7%（**9.5%**） | 39.4% | 53.2% | **11.8%** | 201.9 / **99.5** / 53.1 | 180 |
-| 3D MobileGlues GL 4.0（`immediate`） | **Tier 1** | 76（13.25 ms） | **45.8%**（**4.7%**） | 41.8% | **45.4%** | **0.9%** | **105.9** / **32.6** / 24.9 | 162 |
-| 3D MobileGlues GL 4.0（`immediate`） | Tier 2 | **171**（5.87 ms） | 66.1%（**12.0%**） | 49.5% | 72.0% | **11.8%** | 166.7 / **83.4** / 34.1 | 173 |
-| 嵌套 `labwc` GLES2 800×600（`immediate`） | **Tier 1** | 84（11.96 ms） | **31.7%**（**3.3%**） | **86.9%** | **37.3%** | **0.1%** | —（`labwc` 33.0%） | — |
-| 嵌套 `labwc` GLES2 800×600（`immediate`） | Tier 2 | **121**（8.29 ms） | 39.3%（**8.1%**） | **80.7%** | 43.8% | **6.7%** | —（`labwc` 28.5%） | — |
+| 2D 1080p VSYNC（120 Hz） | **Tier 1** | **117.0**（8.37 ms） | **49.8%**（**6.6%**） | **21.5%** | 76.7% | **0.5%** | **58.9** / **2.1** / 9.3 | 133 |
+| 2D 1080p VSYNC（120 Hz） | Tier 2 | 82.2（9.44 ms） | 53.9%（16.9%） | 30.1% | 57.7% | 13.6% | 124.0 / 59.3 / 11.9 | 140 |
+| 3D GLES2 全屏（`immediate`） | **Tier 1** | **170**（5.89 ms） | **57.3%**（**7.4%**） | 58.5% | **59.5%** | **0.2%** | **205.1** / **79.5** / 74.6 | 191 |
+| 3D GLES2 全屏（`immediate`） | Tier 2 | 173（5.78 ms） | 59.3%（10.7%） | 49.8% | 68.0% | 10.8% | 208.5 / 104.2 / 55.0 | 182 |
+| 3D GLES2 全屏（`fifo` VSYNC） | **Tier 1** | **87**（11.60 ms） | **50.0%**（**8.3%**） | 52.3% | 62.4% | **0.0%** | **190.4** / **74.5** / 65.1 | 186 |
+| 3D GLES2 全屏（`fifo` VSYNC） | Tier 2 | 76（13.28 ms） | 41.7%（9.5%） | 39.4% | 53.2% | 11.8% | 201.9 / 99.5 / 53.1 | 180 |
+| 3D MobileGlues GL 4.0（`immediate`） | **Tier 1** | **162**（6.19 ms） | **62.9%**（**7.1%**） | 49.3% | **58.0%** | **0.5%** | **215.0** / **89.5** / 74.7 | 201 |
+| 3D MobileGlues GL 4.0（`immediate`） | Tier 2 | 171（5.87 ms） | 66.1%（12.0%） | 49.5% | 72.0% | 11.8% | 166.7 / 83.4 / 34.1 | 173 |
+| 嵌套 `labwc` GLES2 800×600（`immediate`） | **Tier 1** | **126**（7.94 ms） | **44.7%**（**6.8%**） | 80.5% | 61.3% | **0.0%** | **181.6** / **74.1** / 55.3（`labwc` 34.0%） | 187 |
+| 嵌套 `labwc` GLES2 800×600（`immediate`） | Tier 2 | 121（8.29 ms） | 39.3%（8.1%） | 80.7% | 43.8% | 6.7% | —（`labwc` 28.5%） | — |
 
-### 2.3 机制归因与已知瓶颈
+（注：Tier 1 纯 2D 1080p VSYNC 的内存与 FD 采自未加载 3D gfxstream 池的全新 `DisplayRole` 进程；Tier 1 3D `immediate` 在不限帧压测下惰性分配至 6 槽交换链，故 `Graphics PSS` 约 79.5 MiB，仍比 Tier 2 的 104.2 MiB 低 ~25 MiB。）
 
-1. **为什么 Tier 1 内存与合成 CPU 显著更低、2D VSYNC 更快**：Tier 1 直接把客体 2D/3D `AHardwareBuffer` 交给 SurfaceFlinger HWC `DEVICE` 扫描输出，无需额外建立 1080×2400 三缓冲 `SurfaceView(BLAST)` 交换链（节省 **51–82 MiB Graphics PSS**），也不在 `rosetta-vsync` 做全屏 GLES 纹理拷贝（`vsync` 线程 CPU 降低 **2.3×–4.4×**，且避免 App 进程产生 **10–13%** 的 BLAST BufferQueue 回调开销）。在 1080p 2D 120 Hz 持续刷新时，省去这次全屏 GPU blit 让帧时间稳在 8.33 ms 预算内（**103.0 FPS vs 82.2 FPS**）。
-2. **为什么 Tier 1 3D `immediate` 止步 76 FPS（vs Tier 2 173 FPS）**：
-   - `NativeEglPresenter`（Tier 2）以 `eglSwapInterval(0)` 将客体缓冲拷贝到自身 BLAST 交换链后即刻返回 `FrameResult::Presented` 并附 GPU 绘制完成 fence（~1–2 ms），客体 4 槽交换链得以不限帧高速循环。
-   - `SurfaceControlPresenter`（Tier 1）返回 `PresentOutcome::AsyncDispatched`，被替换 3D 缓冲的 `wl_buffer.release` / `drm_syncobj` 释放点必须等到 SurfaceFlinger 实际锁存下一帧并触发 `ASurfaceTransaction_OnComplete`（约 1–2 个 VSYNC 周期，~12–16 ms）才下发；此外，在 `wayland/state.rs` 中，两次 VSYNC 之间被合并丢弃（`Discarded`）的中间帧所对应的旧 `cb_handle` 已经挂进后继帧的 `releases_on_present`，未能随中间帧丢弃立即释放，使 4 槽交换链迅速填满并在 `available_syncobj` 中阻塞等待 `OnComplete`。
-3. **为什么 Tier 1 2D `immediate` 低于 Tier 2**：`wayland/shm_upload.rs` 为每个 2D 表面维护 2 槽 AHB（`Persistent2dCb`）。Tier 1 的异步 `OnComplete` 让 `in_flight` 长时间同时占用两槽，使 `immediate` 压测每帧都在两槽间乒乓（并触碰在途 AHB 锁）；Tier 2 每次 VSYNC 后立即清空 `in_flight`，高频提交可直接原地更新空闲前槽（256×256 达 **923.5 FPS vs 423.9 FPS**）。
-4. **MobileGlues GL 4.0 开销极低**：在 1080×2400 全屏下，MobileGlues（Tier 1 **76 FPS** / Tier 2 **171 FPS**）与原生 GLES2（**76 FPS** / **173 FPS**）几乎持平（差距 < 1.5%）。
+### 2.3 机制归因
+
+1. **为什么 Tier 1 内存与合成 CPU 更低、2D VSYNC 紧贴 120 Hz**：Tier 1 直接把客体 2D/3D `AHardwareBuffer` 交给 SurfaceFlinger HWC `DEVICE` 扫描输出，无需额外建立 1080×2400 三缓冲 `SurfaceView(BLAST)` 交换链（纯 2D 节省 **57.2 MiB Graphics PSS**，3D 节省 **~25 MiB**），也不在 `rosetta-vsync` 做全屏 GLES 纹理拷贝（`vsync` 线程 CPU 更低，且避免 App 进程产生 **6.7%–13.6%** 的 BLAST BufferQueue 回调开销）。配合惰性 3 槽 2D 暂存（`Persistent2dCb` 按完整 `displayed_cbs + in_flight` 集合避开在途 AHB），1080p 2D 120 Hz 持续刷新达到 **117.0 FPS**（p50 **8.37 ms**，p95 **10.08 ms**），相比 Tier 2 的 82.2 FPS（p95 24.43 ms）流畅度与尾延迟均显著更优。
+2. **Tier 1 3D 管线深度与惰性 6 槽交换链**：Android 14 120 Hz（8.33 ms/VSYNC）下，SurfaceFlinger `ASurfaceTransaction_OnComplete` 的合成管线深度约为 2 个 VSYNC（`mWorkDuration 12.3 ms + mReadyDuration 11.7 ms ≈ 24 ms`）。将 `CompositorState::maybe_submit_scene` 的在途未完成事务数约束在 `submitted_count < 2`，配合 `Discarded` 即时释放与客体 `libasl-egl` 惰性 6 槽交换链（`1 displayed + 2 submitted + 1 pending + 1 current + 1 next`），彻底消除了早期 4 槽交换链被 SurfaceFlinger 异步 `OnComplete` 钉死在 ~76 FPS 的瓶颈：
+   - 3D GLES2 `immediate`：**76 → 170 FPS**（+124%，与 Tier 2 173 FPS 持平）；
+   - 3D MobileGlues GL 4.0 `immediate`：**76 → 162 FPS**（+113%）；
+   - 3D GLES2 `fifo` VSYNC：**68 → 87 FPS**（+28%，反超 Tier 2 的 76 FPS）；
+   - 嵌套 `labwc` GLES2 800×600 `immediate`：**84 → 126 FPS**（+50%，反超 Tier 2 的 121 FPS）。
+3. **MobileGlues GL 4.0 开销极低且支持 `Xwayland` glamor**：全屏 1080×2400 下 MobileGlues（**162 FPS**）与原生 GLES2（**170 FPS**）差距仅 ~4.7%，且原生支撑 `Xwayland` glamor 硬件加速。
 
 ---
 
@@ -84,12 +88,12 @@
 | 2D `wl_shm` 1080p 全帧 `ARGB8888` / `ABGR8888`（未加封 `pread`） | **260.2 / 260.9 FPS** | p50 **3.744 / 3.729 ms**（零 16 MiB 中转缓冲） |
 | 2D `wl_shm` 256×256 局部脏区（加封 / 未加封） | **1677.0 / 891.3 FPS** | p50 **0.496 / 1.044 ms** |
 | 实屏 HWC 色彩验证（`ARGB8888` & `XRGB8888` `X=0x00`） | **PASS** | `RosettaLayer-0` HWC `DEVICE`，`screencap` 中心 `(255, 64, 16, 255)` 精确匹配 |
-| 直连 `glmark2-es2-wayland` / `glmark2-wayland`（800×600，`immediate`） | **339 / 348 FPS** | 2.956 / 2.881 ms/帧，零 `--visual-config` 开箱运行 |
+| 直连 `glmark2-es2-wayland` / `glmark2-wayland`（800×600 / 1280×720，`immediate`） | **339 / 362 FPS** | 2.956 / 2.769 ms/帧，零 `--visual-config` 开箱运行，零 `DRM_IOCTL_VIRTGPU_CONTEXT_INIT` 日志噪声 |
 | 嵌套 `labwc 0.7.1` 下 `glmark2-es2-wayland`（800×600，`immediate`） | **285 FPS** | 3.519 ms/帧 |
 | 4 客户端并发压测（GLES + GL + 720 帧 2D shm + 10× 校验） | **4/4 PASS** | GLES **116 FPS** + GL **142 FPS** + 2D **575.6 FPS**，零死锁，`DisplayRole` 145 FD |
 | 独立硬件 Vulkan（`vulkaninfo` / `vkcube-wayland` 60 帧 / 100× 非一致同步） | **PASS** | `Virtio-GPU GFXStream (Adreno 619)`，`mismatches=0`，FD `117 → 116`（零泄漏） |
 | 跨 API 零拷贝回读（Vulkan→AHB→EGLImage→GLES `glReadPixels`） | **PASS** | `RGBA8` 与 `BGRA8` 精确回读 `(255, 64, 16, 255)` |
-| `Xwayland`（Adreno 619 MobileGlues 路径） | **软件回退** | `Xwayland` 可正常启动并运行 X11 应用，但因 MobileGlues 桌面 GL 尚未提供 `GL_OES_EGL_image`，glamor 自动禁用并回落软件光栅 |
+| `Xwayland` glamor（Adreno 619 MobileGlues 路径，独立与 `labwc` 内置） | **PASS（硬件加速）** | 独立 `Xwayland :9` 与 `labwc` 懒加载 `Xwayland :0 -rootless` 均正常开启 glamor 硬件加速，零 `GL_OES_EGL_image` / GLSL 链接失败 |
 | Box64 x86_64 官方测试集（`xta64` 图形隔离后） | **34 / 34 PASS** | `/mnt/asl/opt/graphics/lib/xta64/` 隔离验证无回退 |
 
 ---
@@ -121,7 +125,7 @@
 | 复用纹理，采样绘满 1024×1024 | 1.34 / 1.53 | 2.82 / 3.23 | 2.84 / 3.51 | 2.12× |
 | 上传 4 MiB RGBA8 纹理再采样绘满 1024×1024 | 2.88 / 3.43 | 28.06 / 29.47 | 28.49 / 29.54 | 9.90× |
 
-纹理常驻时桌面 GL 约为原生 1.8–2.1×；每批重传 4 MiB 纹理升至 **9.9×**（28.49 ms），额外成本集中在两者共用的 `virtio-gpu-pipe` 命令流传输与客体内存拷贝上（亦解释了嵌套 `labwc` 上传 8 MiB `wl_shm` 降至 ~51 FPS 的现象）。
+纹理常驻时桌面 GL 约为原生 1.8–2.1×；每批重传 4 MiB 纹理升至 **9.9×**（28.49 ms），额外成本集中在两者共用的 `virtio-gpu-pipe` 命令流传输与客体内存拷贝上（亦解释了嵌套 `labwc` 上传 8 MiB `wl_shm` 降至 ~57 FPS 的现象）。
 
 ---
 
@@ -130,5 +134,5 @@
 | 未覆盖项 | 当前边界 |
 | --- | --- |
 | Release APK 实屏对比 | 第 1–4 节均为 `rosetta_debug.apk`（Rust `-Copt-level=2`、gfxstream `opt`，Go/ART 为 debug）；Release（全量 `opt` + R8 + Baseline Profile）尚未同机复测 |
-| Vulkan 1.2+ / Mesa Zink 设备 | 22101317C（Adreno 619）为 Vulkan 1.1.128（`zink_capable=false`）；Zink 桌面 GL 4.6 与 `Xwayland` glamor 硬件加速需在支持 Vulkan 1.2+ 且具备全部 Zink 扩展的真机上实测 |
+| Vulkan 1.2+ / Mesa Zink 设备 | 22101317C（Adreno 619）为 Vulkan 1.1.128（`zink_capable=false`）；Zink 桌面 GL 4.6 与 Vulkan ASG 实屏性能需在支持 Vulkan 1.2+ 且具备全部 Zink 扩展的真机上实测 |
 | 真实复杂桌面应用与 x64 3D | 浏览器/办公套件的长期内存与交互帧率、以及 Box64 x64 图形应用的端到端 3D 帧率尚未建立独立基线 |

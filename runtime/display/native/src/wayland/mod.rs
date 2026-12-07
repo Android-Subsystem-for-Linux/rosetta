@@ -32,6 +32,8 @@ mod tests;
 #[cfg(test)]
 mod tests_m3;
 #[cfg(test)]
+mod tests_release;
+#[cfg(test)]
 mod tests_shm;
 
 use std::os::unix::fs::PermissionsExt;

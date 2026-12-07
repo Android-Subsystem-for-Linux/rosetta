@@ -44,8 +44,8 @@
 ### 1. `wl_shm` 2D 缓冲
 
 - 客户端调用 `wl_shm.create_pool` 时，服务端检查 `F_SEAL_SHRINK` 与 `st_size`：已加封池建立只读 `MAP_SHARED` 映射，未加封池拒绝 `mmap` 以彻底杜绝客体 `ftruncate` 引发宿主 `SIGBUS`；
-- `wl_surface.commit` 调用 `apply_shm_buffer`（`runtime/display/native/src/wayland/shm_upload.rs`）将脏区直接流写进每表面双缓冲乒乓 `AHardwareBuffer` 槽位后立即发送 `wl_buffer.release`；
-- 表面销毁或尺寸/格式变化时，双槽句柄进入 `deferred_close_cbs`，确保仅在 HWC 扫描输出与 in-flight 帧完全退出后才释放 AHB。
+- `wl_surface.commit` 调用 `apply_shm_buffer`（`runtime/display/native/src/wayland/shm_upload.rs`）将脏区直接流写进每表面惰性 3 槽 `AHardwareBuffer`（默认 2 槽，前两槽同时被 `displayed_cbs` / `in_flight` 占用时按需分配第 3 槽）后立即发送 `wl_buffer.release`；
+- 表面销毁或尺寸/格式变化时，所有已分配槽位句柄进入 `deferred_close_cbs`，确保仅在 HWC 扫描输出与 in-flight 帧完全退出后才释放 AHB。
 
 ### 2. `zwp_linux_dmabuf_v1` 3D 与视频缓冲
 
@@ -68,4 +68,4 @@
    WLR_BACKENDS=wayland WLR_RENDERER=gles2 WLR_WL_OUTPUTS=1 labwc
    ```
    嵌套桌面内可并发运行 `swaybg`、`waybar`、2D 应用、GLES/桌面 GL 应用、硬件 Vulkan 应用与硬件解码视频播放器，跨客户端经 `EGL_EXT_image_dma_buf_import` 零拷贝合成。
-3. **标准 `Xwayland`**：直接启动 `Xwayland` 或在 `labwc` 等桌面内启用 rootless `Xwayland`，运行传统 X11 应用（支持 GLX 与 Vulkan X11/XCB DRI3 WSI）。在启用 Mesa Zink（Vulkan 1.2+ 且具备全部 Zink 特性）的设备上可启用 glamor 硬件加速；在回退到 MobileGlues 桌面 GL 的设备（如 Adreno 619 Vulkan 1.1）上，因 MobileGlues 桌面 GL 尚未暴露 `GL_OES_EGL_image`，`Xwayland` glamor 初始化失败并自动回落到软件光栅（`Failed to initialize glamor, falling back to sw`）。
+3. **标准 `Xwayland`**：直接启动 `Xwayland` 或在 `labwc` 等桌面内启用 rootless `Xwayland`，运行传统 X11 应用（支持 GLX 与 Vulkan X11/XCB DRI3 WSI）。无论是 Mesa Zink（Vulkan 1.2+）还是 MobileGlues 桌面 GL（已通过 `3rdparty/mobileglues` 补全 `GL_OES_EGL_image`、传统 GLSL 1.10–1.30/compatibility 到 `#version 330` 核心降级与原始着色器源码查询），均原生开启 `glamor` 硬件加速，无需回退软件光栅。

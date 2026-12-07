@@ -70,10 +70,15 @@ pub struct SyncWakeMsg {
 
 struct InFlightFrame {
     seq: u64,
+    submitted: bool,
     referenced_cbs: HashSet<u32>,
-    releases_on_present: Vec<PendingRelease>,
     frame_callbacks: Vec<WlCallback>,
     presentation_feedbacks: Vec<WpPresentationFeedback>,
+}
+
+struct DeferredRelease {
+    retired_before_seq: u64,
+    release: PendingRelease,
 }
 
 pub struct CompositorState {
@@ -105,7 +110,7 @@ pub struct CompositorState {
     pub default_cursor_cb: Option<u32>,
     pub pending_frame_callbacks: Vec<WlCallback>,
     pub pending_presentation_feedbacks: Vec<WpPresentationFeedback>,
-    pub pending_frame_releases: Vec<PendingRelease>,
+    deferred_releases: Vec<DeferredRelease>,
     in_flight: Vec<InFlightFrame>,
     displayed_cbs: HashSet<u32>,
     deferred_close_cbs: Vec<u32>,
@@ -160,7 +165,7 @@ impl CompositorState {
             default_cursor_cb: None,
             pending_frame_callbacks: Vec::new(),
             pending_presentation_feedbacks: Vec::new(),
-            pending_frame_releases: Vec::new(),
+            deferred_releases: Vec::new(),
             in_flight: Vec::new(),
             displayed_cbs: HashSet::new(),
             deferred_close_cbs: Vec::new(),
@@ -236,13 +241,23 @@ impl CompositorState {
             // Detached ANativeWindow no longer scans out `displayed_cbs`: drop those pins and
             // release any superseded 3D buffers not still referenced by an in-flight presentation.
             self.displayed_cbs.clear();
-            let pending = std::mem::take(&mut self.pending_frame_releases);
-            for rel in pending {
-                self.release_or_defer_3d_buffer(rel);
-            }
+            self.drain_deferred_releases(None);
             self.drain_deferred_close_cbs();
             super::presentation_ext::clear_fifo_barriers_and_drain(self);
         }
+    }
+
+    pub fn is_cb_displayed(&self, cb_handle: u32) -> bool {
+        cb_handle != 0 && self.displayed_cbs.contains(&cb_handle)
+    }
+
+    pub fn is_cb_presented_or_submitted(&self, cb_handle: u32) -> bool {
+        cb_handle != 0
+            && (self.displayed_cbs.contains(&cb_handle)
+                || self
+                    .in_flight
+                    .iter()
+                    .any(|f| f.submitted && f.referenced_cbs.contains(&cb_handle)))
     }
 
     pub fn is_cb_busy_on_display(&self, cb_handle: u32) -> bool {
@@ -256,10 +271,44 @@ impl CompositorState {
 
     pub fn release_or_defer_3d_buffer(&mut self, release: PendingRelease) {
         if self.is_cb_busy_on_display(release.cb_handle) {
-            self.pending_frame_releases.push(release);
+            self.deferred_releases.push(DeferredRelease {
+                retired_before_seq: self.next_frame_seq,
+                release,
+            });
         } else {
             release.send();
         }
+    }
+
+    fn drain_deferred_releases(
+        &mut self,
+        mut presented: Option<(u64, &mut HashMap<u32, OwnedFd>)>,
+    ) {
+        if self.deferred_releases.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.deferred_releases);
+        let mut keep = Vec::with_capacity(pending.len());
+        for entry in pending {
+            let cb = entry.release.cb_handle;
+            let busy = self.is_cb_busy_on_display(cb);
+            let superseded_same_cb = presented.as_ref().is_some_and(|&(presented_seq, _)| {
+                presented_seq >= entry.retired_before_seq
+                    && !self
+                        .in_flight
+                        .iter()
+                        .any(|f| f.referenced_cbs.contains(&cb))
+            });
+            if !busy || superseded_same_cb {
+                let fence = presented
+                    .as_mut()
+                    .and_then(|(_, fences)| fences.remove(&cb));
+                self.dispatch_release(entry.release, fence);
+            } else {
+                keep.push(entry);
+            }
+        }
+        self.deferred_releases = keep;
     }
 
     pub fn update_configure(&mut self, cfg: DisplayConfig) {
@@ -311,7 +360,12 @@ impl CompositorState {
     }
 
     pub fn maybe_submit_scene(&mut self) {
-        if !self.scene_dirty || !self.visible || self.in_flight.len() >= 4 {
+        // At most 2 uncompleted ASurfaceTransactions in SurfaceFlinger keeps 120 Hz scanout
+        // fed across SurfaceFlinger's ~2-VSYNC OnComplete pipeline without pinning 3-4 extra
+        // buffers or inflating input-to-photon latency; newer commits coalesce directly on the
+        // surface and release superseded 3D buffers immediately.
+        let submitted_count = self.in_flight.iter().filter(|f| f.submitted).count();
+        if !self.scene_dirty || !self.visible || submitted_count >= 2 || self.in_flight.len() >= 8 {
             return;
         }
         self.scene_dirty = false;
@@ -321,8 +375,8 @@ impl CompositorState {
 
         let frame = InFlightFrame {
             seq,
+            submitted: false,
             referenced_cbs: built.referenced_cbs,
-            releases_on_present: std::mem::take(&mut self.pending_frame_releases),
             frame_callbacks: std::mem::take(&mut self.pending_frame_callbacks),
             presentation_feedbacks: std::mem::take(&mut self.pending_presentation_feedbacks),
         };
@@ -333,6 +387,7 @@ impl CompositorState {
     pub fn handle_frame_result(&mut self, result: FrameResult) {
         if let FrameResult::Submitted { seq } = result {
             if let Some(frame) = self.in_flight.iter_mut().find(|f| f.seq == seq) {
+                frame.submitted = true;
                 let ms = self.start_instant.elapsed().as_millis() as u32;
                 for cb in frame.frame_callbacks.drain(..) {
                     if cb.is_alive() {
@@ -361,11 +416,8 @@ impl CompositorState {
                 mut release_fences,
                 ..
             } => {
-                for rel in frame.releases_on_present {
-                    let fence = release_fences.remove(&rel.cb_handle);
-                    self.dispatch_release(rel, fence);
-                }
                 self.displayed_cbs = frame.referenced_cbs;
+                self.drain_deferred_releases(Some((seq, &mut release_fences)));
                 let ms = self.start_instant.elapsed().as_millis() as u32;
                 for cb in frame.frame_callbacks {
                     if cb.is_alive() {
@@ -379,17 +431,10 @@ impl CompositorState {
                 );
             }
             FrameResult::Discarded { .. } => {
-                for rel in frame.releases_on_present {
-                    if self.visible && self.displayed_cbs.contains(&rel.cb_handle) {
-                        if let Some(next_frame) = self.in_flight.last_mut() {
-                            next_frame.releases_on_present.push(rel);
-                        } else {
-                            self.pending_frame_releases.push(rel);
-                        }
-                    } else {
-                        rel.send_with_fence(None);
-                    }
-                }
+                // Removing `frame` from `in_flight` above may free any superseded 3D buffers that
+                // were only referenced by this never-presented scene, while keeping buffers still
+                // displayed or in other in-flight transactions pinned.
+                self.drain_deferred_releases(None);
                 OutputState::send_presentation_discarded(frame.presentation_feedbacks);
                 // Re-queue frame callbacks so clients resume once a frame actually presents.
                 if !frame.frame_callbacks.is_empty() {
@@ -520,6 +565,9 @@ impl CompositorState {
     pub fn shutdown_cleanup(&mut self) {
         self.displayed_cbs.clear();
         self.in_flight.clear();
+        for entry in self.deferred_releases.drain(..) {
+            entry.release.send();
+        }
         if let Some(cb) = self.default_cursor_cb.take() {
             self.backend.close_color_buffer(cb);
         }

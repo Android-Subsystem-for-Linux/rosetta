@@ -275,6 +275,7 @@ go_test(
         "network_interfaces_test.go",
         "resource_directory_test.go",
         "rootfs_android_test.go",
+        "scm_peer_test.go",
         "scm_rights_test.go",
         "subcontainer_test.go",
         "system_runtime_arm64_test.go",

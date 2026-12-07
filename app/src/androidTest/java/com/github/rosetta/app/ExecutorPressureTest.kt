@@ -2,6 +2,7 @@ package com.github.rosetta.app
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -54,27 +55,45 @@ class ExecutorPressureTest {
         val sessions = mutableListOf<Pair<IExecSession, ParcelFileDescriptor>>()
         try {
             val container = fixture.start()
-            var original = emptyMap<WorkerId, IBinder>()
-            repeat(3) { round ->
+            // Peak = 7 (1 init + 6 execs) -> adaptive idleTarget = ceil(7/2) = 4 (maxIdleExecutors).
+            repeat(6) { sessions += fixture.holdExec(container) }
+            val peakRunning = fixture.executors(container, ExecutorPhase.ACTIVE)
+            assertEquals(7, peakRunning.size)
+            val peakBinders = peakRunning.associate { it.id to fixture.workerBinder(it.id) }
+            sessions.forEach { it.second.close() }
+            sessions.forEach { fixture.awaitExit(it.first) }
+            sessions.clear()
+            fixture.awaitIdle(container, count = 4, active = 1)
+            val initWorker = fixture.executors(container, ExecutorPhase.ACTIVE).single()
+            val retainedIdle = fixture.executors(container, ExecutorPhase.IDLE)
+            assertEquals(4, retainedIdle.size)
+            val retained = (listOf(initWorker) + retainedIdle)
+                .associate { it.id to fixture.workerBinder(it.id) }
+            assertTrue(retained.values.all { it.isBinderAlive })
+            assertTrue(
+                peakBinders.filterKeys { it !in retained }.values.none { it.isBinderAlive },
+            )
+
+            repeat(2) { round ->
                 val started = SystemClock.elapsedRealtimeNanos()
-                repeat(6) { sessions += fixture.holdExec(container) }
+                repeat(4) { sessions += fixture.holdExec(container) }
                 val running = fixture.executors(container, ExecutorPhase.ACTIVE)
-                assertEquals(7, running.size)
+                assertEquals(5, running.size)
                 val current = running.associate { it.id to fixture.workerBinder(it.id) }
-                if (round == 0) original = current else assertEquals(original, current)
+                assertEquals(retained, current)
                 sessions.forEach { it.second.close() }
                 sessions.forEach { fixture.awaitExit(it.first) }
                 sessions.clear()
-                fixture.awaitIdle(container, count = 6, active = 1)
-                assertTrue(original.values.all { it.isBinderAlive })
+                fixture.awaitIdle(container, count = 4, active = 1)
+                assertTrue(retained.values.all { it.isBinderAlive })
                 println(
-                    "STUB_REUSE round=$round executors=${current.size} idle=6 " +
+                    "STUB_REUSE round=$round executors=${current.size} idle=4 " +
                         "elapsed_ns=${SystemClock.elapsedRealtimeNanos() - started} " +
                         "pids=${running.map { it.pid }}",
                 )
             }
             fixture.delete(container)
-            assertTrue(original.values.none { it.isBinderAlive })
+            assertTrue(retained.values.none { it.isBinderAlive })
         } finally {
             sessions.forEach { runCatching { it.second.close() }.onFailure {} }
             fixture.close()
@@ -140,10 +159,10 @@ class ExecutorPressureTest {
             sessions.forEach { it.second.close() }
             sessions.forEach { fixture.awaitExit(it.first) }
             sessions.clear()
-            fixture.awaitIdle(first, count = 6, active = 1)
+            fixture.awaitIdle(first, count = 4, active = 1)
             val active = fixture.executors(first, ExecutorPhase.ACTIVE).single()
             val idle = fixture.executors(first, ExecutorPhase.IDLE)
-            assertEquals(6, idle.size)
+            assertEquals(4, idle.size)
             val original = idle.associate { it.id to fixture.workerBinder(it.id) }
             fixture.fillReservations(owner)
 
@@ -362,7 +381,11 @@ class ExecutorPressureTest {
                 while (true) {
                     val named = tree.find(container.id)
                     val stopped = named?.endpoint == null ||
-                        call { container.state().state } == SentryState.STATE_STOPPED
+                        try {
+                            call { container.state().state } == SentryState.STATE_STOPPED
+                        } catch (_: DeadObjectException) {
+                            true
+                        }
                     if (stopped && tree.list().none { it.parent == container.worker }) break
                     delay(20.milliseconds)
                 }

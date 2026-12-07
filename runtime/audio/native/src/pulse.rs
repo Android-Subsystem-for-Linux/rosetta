@@ -72,7 +72,7 @@ impl Server {
             });
             pa_threaded_mainloop_set_name(mainloop, c"rosetta-pa".as_ptr());
             let api = pa_threaded_mainloop_get_api(mainloop);
-            let core = pa_core_new(api, false, false, 4 * 1024 * 1024);
+            let core = pa_core_new(api, true, true, 4 * 1024 * 1024);
             if core.is_null() {
                 return Err(libc::ENOMEM);
             }
@@ -98,7 +98,7 @@ impl Server {
             server.protocol.native = pa_native_protocol_get(core);
             server.protocol.options = pa_native_options_new();
             (*server.protocol.options).auth_anonymous = true;
-            (*server.protocol.options).srbchannel = false;
+            (*server.protocol.options).srbchannel = true;
             server.listener = pa_socket_server_new_unix(api, path.as_ptr());
             if server.listener.is_null() {
                 return Err(io::Error::last_os_error()

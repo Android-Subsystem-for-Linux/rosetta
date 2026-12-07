@@ -16,13 +16,13 @@ flowchart LR
 
 | 子模块 | 上游基线 | 补丁概览 |
 |---|---|---|
-| `3rdparty/gvisor` | `release-20261109.0`（`go` 分支合并点 `c36d70fce`，master `a0e6be6f`） | 12 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、UDS/tmpfs 零拷贝导出等） |
+| `3rdparty/gvisor` | `release-20261109.0`（`go` 分支合并点 `c36d70fce`，master `a0e6be6f`） | 13 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、UDS/tmpfs/eventfd 跨边界零拷贝协作等） |
 | `3rdparty/moby` | `docker-v29.10.0`（`06db173`；含 containerd 2.4.2） | 7 个提交（App UID/GID、Linux 容器 OS、嵌入式运行时与 BuildKit/checkpoint、合并 FS、netstack、进程/cgroup 与标签转发） |
 | `3rdparty/buildkit` | `v0.35.0`（`f55949d`） | 2 个提交（无宿主 mount 分层访问与导出、Android 平台探测与资源采样适配） |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
 | `3rdparty/arcane` | `v3.1.1`（`eb6438a`） | 3 个提交（后端品牌与启动加速、前端 Rosetta 定制与 UI 视觉统一、离线构建与 API 29 WebView 兼容） |
-| `3rdparty/mobileglues` | MobileGlues 上游 `rosetta` 分支（`d789b40`） | 5 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`） |
+| `3rdparty/mobileglues` | MobileGlues 上游 `rosetta` 分支（`4723161`） | 6 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级） |
 
 ---
 
@@ -44,6 +44,7 @@ flowchart LR
 | `unix: add HostRightsExporter hook for HostSender.Send and preserve rights on EWOULDBLOCK` | 为 `HostSender` 增加 `HostRightsExporter`/`RightsPreparer` 钩子并修复 `EWOULDBLOCK` 重试丢 `Control.Rights` | 供树外跨宿主 UDS 零拷贝导出 `dmabuf`/`sync_file`/`tmpfs` memfd 与管道 |
 | `tmpfs: lazily promote regular files to a host memfd on PrepareHostMemFD` | 为 `tmpfs` 常规文件提供 `PrepareHostMemFD` 惰性提升（撤回共享执行器 PTE、迁移内容与 seal 到宿主 memfd 并拒绝 checkpoint） | 为 Wayland `wl_shm` 经 `SCM_RIGHTS` 零拷贝导出提供支撑，普通 tmpfs 文件零开销 |
 | `fsutil/host: map read-only cached files privately and enforce write seals` | `MmapCachedFile` 只读映射改用 `MAP_PRIVATE`；`hostfs` 对写封存文件拒绝可写 `MAP_SHARED` | 对齐 Linux 封存 memfd 语义（Wayland XKB keymap 与 dma-buf 格式表） |
+| `eventfd: poll imported host eventfds before blocking reads and writes` | 对外部导入的宿主 eventfd（`!sentryOwnedHostfd`）在 `hostReadLocked`/`Signal` 读写前用 `fdnotifier.NonBlockingPoll` 探测就绪，未就绪返回 `ErrWouldBlock` | 避免持 `efd.mu` 阻塞宿主线程且不篡改共享给宿主对端（如 PulseAudio `srbchannel` `fdsem`）的 `O_NONBLOCK` 标志 |
 
 ### 升级 gVisor
 
@@ -86,13 +87,14 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`frontend: customize the web UI for Rosetta`**：与 Android Compose 1:1 对应的暖色 Light/Dark/OLED 表面、同心圆角、三键导航净距与 `html.no-blur`；保留 `en`/`zh-CN`/`zh-TW`（首屏 JS 由 2.36 MB 降至 1.78 MB）；新增 `/settings/rosetta`（`daemon.json` 与镜像源探活）、本地容器 Wayland 显示/音频状态卡与首屏可交互桥接。
 - **`frontend: support offline builds and Android API 29 WebView (Chromium 74+)`**：离线锁定 `@inlang/*` 插件（满足断网 RBE）；面向 Chromium 74+ 的单束原生 ESM 兼容管线（现代 WebView 125+ 零额外开销，旧 WebView 按版本按需加载 `compat-polyfills.js`/`*.legacy.css`/`legacy-theme.js`）。
 
-### `3rdparty/mobileglues`（5 个提交）
+### `3rdparty/mobileglues`（6 个提交）
 
 - **`shader: pass the converted source to glShaderSource as one string`**：合并转换后的着色器源码为单字符串传给驱动；
 - **`build: remove the perfetto submodule`**：移除不必要的嵌套子模块以适配单仓 Bazel 构建；
 - **`egl: support hidden EGL symbols with mg_egl_dispatch table`**：支持隐藏内部 EGL 符号并通过 `mg_egl_dispatch` 分发；
 - **`glx: support RTLD_LOCAL lookup and export GLX and ARB compatibility symbols`**：支持 `RTLD_LOCAL` 查找并导出 GLX/ARB 兼容符号；
-- **`config: resolve default config directory relative to library $ORIGIN`**：按共享库 `$ORIGIN` 解析默认配置目录（`/mnt/asl/opt/graphics/share/mobileglues`）。
+- **`config: resolve default config directory relative to library $ORIGIN`**：按共享库 `$ORIGIN` 解析默认配置目录（`/mnt/asl/opt/graphics/share/mobileglues`）；
+- **`gl: support GL_OES_EGL_image, legacy GLSL lowering, and original shader source queries`**：补全 `GL_OES_EGL_image`（`glEGLImageTargetTexture2DOES` / `glEGLImageTargetRenderbufferStorageOES` 及纹理状态同步）、修复 `replace_line_starting_with` 并将 GLSL `< 140`/compatibility 降级到 `#version 330` 核心配合 SPIRV-Cross 清除自动分配的阶段 I/O location（保留 `glBindAttribLocation` 与按名 varying 链接）、记录原始着色器源码供 `glGetShaderiv(GL_SHADER_SOURCE_LENGTH)` / `glGetShaderSource` 查询，使 `Xwayland` glamor 与旧版桌面 GL 程序在 MobileGlues 上正常硬件加速。
 
 ### 升级 Docker Engine 系列与 Arcane
 

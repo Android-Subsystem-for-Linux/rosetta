@@ -5,6 +5,7 @@ package decorfs
 import (
 	"bytes"
 	"io"
+	"os"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -13,10 +14,12 @@ import (
 	"gvisor.dev/gvisor/pkg/fdnotifier"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/pipe"
 	"gvisor.dev/gvisor/pkg/sentry/socket/control"
 	"gvisor.dev/gvisor/pkg/sentry/socket/unix/transport"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/syserr"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
@@ -41,6 +44,56 @@ type nativeHostFD interface {
 // hostRightsExporter bridges outgoing guest SCM_RIGHTS FDs over a host Unix
 // socket without modifying gVisor's transport internals for each FD kind.
 type hostRightsExporter struct{}
+
+// +stateify savable
+type hostPeerCreds struct {
+	kuid auth.KUID
+	kgid auth.KGID
+}
+
+func (c hostPeerCreds) Equals(other transport.CredentialsControlMessage) bool {
+	o, ok := other.(hostPeerCreds)
+	return ok && c == o
+}
+
+func (c hostPeerCreds) Credentials(t *kernel.Task) (kernel.ThreadID, auth.UID, auth.GID) {
+	// The host peer lives outside the guest PID namespace, so pid is 0 while
+	// uid/gid map into the receiver's user namespace.
+	return 0, c.kuid.In(t.UserNamespace()).OrOverflow(), c.kgid.In(t.UserNamespace()).OrOverflow()
+}
+
+// hostPeerCredsEndpoint wraps an SCMSender connected to a same-UID host service
+// so guest SO_PASSCRED observes the connecting task's guest UID/GID instead of
+// gVisor's default nobody (65534) credentials.
+//
+// +stateify savable
+type hostPeerCredsEndpoint struct {
+	*transport.SCMSender
+	creds hostPeerCreds
+}
+
+func (e *hostPeerCredsEndpoint) Recv(ctx context.Context, data [][]byte, args transport.RecvArgs) (transport.RecvOutput, bool, *syserr.Error) {
+	out, notify, err := e.SCMSender.Recv(ctx, data, args)
+	if err == nil && args.Creds && out.Control.Credentials == nil {
+		out.Control.Credentials = e.creds
+	}
+	return out, notify, err
+}
+
+func sameHostUIDPeerCreds(ctx context.Context, hostSockFD int) *hostPeerCreds {
+	creds := auth.CredentialsFromContext(ctx)
+	if creds == nil {
+		return nil
+	}
+	ucred, err := unix.GetsockoptUcred(hostSockFD, unix.SOL_SOCKET, unix.SO_PEERCRED)
+	if err != nil || ucred.Uid != uint32(os.Geteuid()) {
+		return nil
+	}
+	return &hostPeerCreds{
+		kuid: creds.EffectiveKUID,
+		kgid: creds.EffectiveKGID,
+	}
+}
 
 func (hostRightsExporter) PrepareRights(_ context.Context, rights transport.RightsControlMessage) error {
 	rf, ok := rights.(*control.RightsFiles)

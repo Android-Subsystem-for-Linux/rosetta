@@ -246,3 +246,145 @@ fn shm_double_buffering_ping_pongs_slots_unions_damage_and_cleans_up_both() {
     server.stop();
     let _ = std::fs::remove_file(&sock);
 }
+
+#[test]
+fn shm_triple_buffers_lazily_when_displayed_and_in_flight_slots_are_both_busy() {
+    let sock = temp_socket_path("shm_tri_buf");
+    let (senders, receivers) = WaylandServer::prepare_channels();
+    let frame_tx = senders.frame_result_sender();
+    let backend = Arc::new(MockBackend::new(Arc::clone(&frame_tx)));
+    let events = Arc::new(MockEvents::default());
+    let mut server = WaylandServer::start_with_channels(
+        sock.clone(),
+        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
+        Arc::new(GpuRegistry::new()),
+        Arc::new(SyncobjRegistry::new()),
+        Arc::clone(&events) as Arc<dyn WaylandEvents>,
+        DisplayConfig::default(),
+        DmabufFormatSet::default(),
+        senders,
+        receivers,
+    )
+    .expect("start WaylandServer");
+    server.set_visibility(true);
+
+    let conn = Connection::from_socket(UnixStream::connect(&sock).unwrap()).unwrap();
+    let mut eq = conn.new_event_queue::<ShmTestClient>();
+    let qh = eq.handle();
+    let mut cs = ShmTestClient::default();
+    conn.display().get_registry(&qh, ());
+    eq.roundtrip(&mut cs).unwrap();
+
+    let comp = cs.compositor.as_ref().unwrap().clone();
+    let shm = cs.shm.as_ref().unwrap().clone();
+    let wm = cs.wm_base.as_ref().unwrap().clone();
+
+    let surf = comp.create_surface(&qh, ());
+    let xdg_s = wm.get_xdg_surface(&surf, &qh, ());
+    let _tl = xdg_s.get_toplevel(&qh, ());
+    surf.commit();
+    eq.roundtrip(&mut cs).unwrap();
+
+    let pixels = vec![0x55u8; 200 * 100 * 4];
+    let fd = create_sealed_memfd("shm-tribuf", &pixels).unwrap();
+    let pool = shm.create_pool(fd.as_fd(), pixels.len() as i32, &qh, ());
+    let buf = pool.create_buffer(0, 200, 100, 200 * 4, wl_shm::Format::Argb8888, &qh, ());
+
+    // Commit 1: slot0 presented and pinned in displayed_cbs.
+    surf.attach(Some(&buf), 0, 0);
+    surf.commit();
+    eq.roundtrip(&mut cs).unwrap();
+    assert!(wait_for(Duration::from_secs(1), || {
+        backend.uploads.lock().unwrap().len() == 1
+    }));
+    let (slot0, _) = backend.uploads.lock().unwrap()[0];
+
+    // Switch to Tier 1-style async completion: commit 2 uploads to slot1 and is Submitted
+    // (NOT yet Presented), so BOTH slot0 (displayed) and slot1 (in_flight) are simultaneously busy.
+    backend
+        .auto_present
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    surf.attach(Some(&buf), 0, 0);
+    surf.damage_buffer(10, 10, 20, 20);
+    surf.commit();
+    eq.roundtrip(&mut cs).unwrap();
+    assert!(wait_for(Duration::from_secs(1), || {
+        backend.uploads.lock().unwrap().len() == 2 && backend.scenes.lock().unwrap().len() >= 2
+    }));
+    let (slot1, _) = backend.uploads.lock().unwrap()[1];
+    let seq1 = backend.scenes.lock().unwrap().last().unwrap().0;
+    assert_ne!(slot1, slot0);
+    (frame_tx)(FrameResult::Submitted { seq: seq1 });
+
+    // Commit 3 while slot0 is displayed and slot1 is in-flight: must lazily allocate slot2
+    // instead of writing into live scanout slot0!
+    surf.attach(Some(&buf), 0, 0);
+    surf.damage_buffer(40, 20, 30, 30);
+    surf.commit();
+    eq.roundtrip(&mut cs).unwrap();
+    assert!(wait_for(Duration::from_secs(1), || {
+        backend.uploads.lock().unwrap().len() == 3
+    }));
+    let (slot2, rect2) = backend.uploads.lock().unwrap()[2];
+    assert_ne!(slot2, slot0, "must not clobber displayed slot0");
+    assert_ne!(slot2, slot1, "must not clobber in-flight slot1");
+    assert_eq!(
+        rect2,
+        PixelRect {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 100
+        }
+    );
+
+    // Complete seq1 (slot1 becomes displayed, freeing slot0) and discard seq2 (freeing slot2).
+    let seq2 = backend.scenes.lock().unwrap().last().unwrap().0;
+    (frame_tx)(FrameResult::Presented {
+        seq: seq1,
+        vsync_time_ns: 1_000,
+        release_fences: std::collections::HashMap::new(),
+    });
+    (frame_tx)(FrameResult::Discarded { seq: seq2 });
+    eq.roundtrip(&mut cs).unwrap();
+
+    // Commit 4: slot2 is now free and already up to date, so it should be reused in place with only
+    // its new damage rect (5, 5, 10, 10).
+    surf.attach(Some(&buf), 0, 0);
+    surf.damage_buffer(5, 5, 10, 10);
+    surf.commit();
+    eq.roundtrip(&mut cs).unwrap();
+    assert!(wait_for(Duration::from_secs(1), || {
+        backend.uploads.lock().unwrap().len() == 4
+    }));
+    let (slot3, rect3) = backend.uploads.lock().unwrap()[3];
+    assert_eq!(slot3, slot2);
+    assert_eq!(
+        rect3,
+        PixelRect {
+            x: 5,
+            y: 5,
+            width: 10,
+            height: 10
+        }
+    );
+
+    // Destroy surface with auto_present restored so the empty post-destroy scene clears
+    // displayed_cbs and ALL THREE staging slots close cleanly.
+    let seq3 = backend.scenes.lock().unwrap().last().unwrap().0;
+    (frame_tx)(FrameResult::Discarded { seq: seq3 });
+    backend
+        .auto_present
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    surf.destroy();
+    eq.roundtrip(&mut cs).unwrap();
+    drop(conn);
+    assert!(wait_for(Duration::from_secs(1), || {
+        backend.ref_count(slot0) == 0
+            && backend.ref_count(slot1) == 0
+            && backend.ref_count(slot2) == 0
+    }));
+
+    server.stop();
+    let _ = std::fs::remove_file(&sock);
+}

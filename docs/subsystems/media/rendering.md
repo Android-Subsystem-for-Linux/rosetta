@@ -13,7 +13,7 @@
 | Vulkan 1.1–1.4 | `libasl-vulkan.so`（ICD） | `@mesa` gfxstream Vulkan ICD + Wayland / X11 DRI3 WSI | 由 `asl_icd.aarch64.json` 声明 `api_version = "1.4.0"`，仅在宿主探测到真实硬件 Vulkan ≥ 1.1 时启用 |
 | 桌面 OpenGL（主路径） | `libGL.so.1` / `libGLX.so.0` / `libOpenGL.so.0` | 无 LLVM 编译的 Mesa 26.3 Zink（`libgallium_dri.so` + `libEGL_mesa.so` + `libGLX_mesa.so`） | 宿主通过 Zink 能力探测（`HOST_CAP_ZINK`）时启用，提供 OpenGL 4.6 Core/Compat、Wayland EGL 与 X11/XCB DRI3 GLX |
 | 桌面 OpenGL（回退路径） | `libGL.so{,.1}` / `libOpenGL.so{,.0}` | `3rdparty/mobileglues`（`rosetta` fork，`libmobileglues.so`） | 宿主无 Vulkan 或不满足 Zink 必需特性（如 Vulkan 1.1 设备）时自动启用，提供 OpenGL 4.0（经 `mg_egl_dispatch()` 路由） |
-| EGL 1.5 | `libEGL.so{,.1}` | `guest/graphics/egl`（`libasl-egl.so`） | `wayland` / `gbm` / `device` / `surfaceless` 平台、4-slot 交换链、`EGL_EXT_image_dma_buf_import{,_modifiers}`、原生 `glmark2` 配置兼容 |
+| EGL 1.5 | `libEGL.so{,.1}` | `guest/graphics/egl`（`libasl-egl.so`） | `wayland` / `gbm` / `device` / `surfaceless` 平台、惰性 6 槽 Wayland 交换链、`EGL_EXT_image_dma_buf_import{,_modifiers}`、原生 `glmark2` 配置兼容 |
 | GBM | `libgbm.so{,.1}` | `guest/graphics/gbm`（`libasl-gbm.so`） | 4-slot `gbm_surface`、9 种 AHB 探测格式、`EGL_PLATFORM_GBM_KHR` 零拷贝 DMA-BUF 导出 |
 | OpenGL ES 3.x / 2.0 / 1.1 | `libGLESv2.so{,.2}`、`libGLESv1_CM.so{,.1}` | `guest/graphics/gles`（`libasl-gles.so`）+ `3rdparty/gfxstream` 客体库 | 直通硬件 GLES 3.2，支持 `GL_OES_EGL_image` / `GL_EXT_unpack_subimage` |
 
@@ -47,7 +47,7 @@
 
 ## EGL / GBM / GLES 关键设计
 
-- **4-slot 硬件交换链**：`libasl-egl.so`（Wayland WSI）与 `libasl-gbm.so`（`gbm_surface`）均采用 4 槽交换链，配合 `wp_linux_drm_syncobj_v1` 硬件 release fence，消除 120 Hz 屏幕下 3 槽循环偶发阻塞；
+- **惰性 6 槽 Wayland / 4 槽 GBM 硬件交换链**：`libasl-egl.so`（Wayland WSI）采用按需分配的最多 6 槽交换链（`MAX_SWAPCHAIN_SLOTS = 6`；低帧率与 Tier 2 仅分配 2–4 槽，Tier 1 120 Hz `ASurfaceControl` 不限帧模式按需扩展至 6 槽以覆盖 SurfaceFlinger ~2 个 VSYNC 的异步 `OnComplete` 管线），`libasl-gbm.so`（`gbm_surface`）保持 4 槽，均配合 `wp_linux_drm_syncobj_v1` 硬件 release fence；
 - **`$ORIGIN` 自发现与标准配置评分**：`libasl-egl.so` 通过 `dladdr` + `$ORIGIN` 相对路径定位私有依赖，不硬编码绝对路径；`eglChooseConfig` 在筛选离屏/窗口配置时按 EGL 1.5 规范排序并兼容 Adreno 默认 `depth=24, stencil=8` 配置，使未修改的原版 `glmark2` / `glmark2-es2-wayland` 零额外参数开箱运行；
 - **全格式 DMA-BUF 协商**：`eglQueryDmaBufFormatsEXT` / `eglQueryDmaBufModifiersEXT` 暴露 9 种 AHB 支持格式（含 `NV12` 与 `P010`），供 `labwc`、`mpv` 与 `Xwayland` glamor 零拷贝导入 3D 与硬件视频解码纹理。
 

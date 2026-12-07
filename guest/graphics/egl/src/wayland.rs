@@ -26,6 +26,11 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+// Lazy upper bound on Wayland EGL swapchain buffers: Tier 1 ASurfaceControl @ 120 Hz can pin
+// 1 displayed + up to 2 submitted transactions in SurfaceFlinger + 1 latest pending commit +
+// 1 current draw buffer, needing a 6th slot to keep immediate/mailbox unthrottled without
+// stalling on ASurfaceTransaction_OnComplete. Low-rate and Tier 2 clients stop at 2-4 slots.
+const MAX_SWAPCHAIN_SLOTS: usize = 6;
 
 struct DmabufCaps {
     supports_invalid_rgba: AtomicBool,
@@ -451,7 +456,7 @@ impl Display {
             {
                 return Ok(i);
             }
-            if slots.len() < 4 {
+            if slots.len() < MAX_SWAPCHAIN_SLOTS {
                 return Ok(slots.len());
             }
             self.dispatch_blocking()?;
@@ -487,7 +492,7 @@ impl Display {
             wait_handles.push(sync.release_handle);
             wait_points.push(sync.release_point);
         }
-        if slots.len() < 4 {
+        if slots.len() < MAX_SWAPCHAIN_SLOTS {
             return Ok(slots.len());
         }
         if wait_handles.is_empty() {

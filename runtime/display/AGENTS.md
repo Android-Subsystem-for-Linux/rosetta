@@ -13,7 +13,7 @@
 - 无头模式 `libgfxstream_backend.so`（不创建宿主 `EGLSurface`、不运行 AEMU `CompositorGl`/`FrameBuffer::post`，仅负责客体 Vulkan/GLES 渲染并导出带 `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY` 标志的 `AHardwareBuffer`）与按 Android API 分层的原生呈现器：
   - Tier 1（默认主路径，`SurfaceControlPresenter`）：`ASurfaceControl` + `ASurfaceTransaction` 原子提交，最多 8 层直接映射 HWC `DEVICE` 硬件 Overlay 扫描输出，零 GPU 二次合成，透传局部脏区（`ASurfaceTransaction_setDamageRegion`）、HDR10 静态元数据（`setHdrMetadata_smpte2086`/`cta861_3`）与内核 `sync_file` acquire fence 并在 `OnComplete` 回调中提取真实 `latchTime` 与硬件 `previousReleaseFenceFd`；超过硬件 Overlay 上限、API 29–30 非全屏纯色层或非 SurfaceFlinger 窗口（如 `SurfaceTexture`）时自动降级到 Tier 2；
   - Tier 2（降级与回归路径，`NativeEglPresenter`）：独立 `EGLContext` 单 Pass `samplerExternalOES` 合成器，支持 `EGL_ANDROID_native_fence_sync` GPU 侧 acquire/release fence 与 `eglSwapBuffersWithDamageKHR`，可通过 `debug.rosetta.presenter=egl` 强制回归；
-  - 2D `wl_shm` 与光标使用原生 `AHardwareBuffer` 存储（`Native2dStore`），优先探测原生 `HAL_PIXEL_FORMAT_BGRA_8888` 实现零 CPU 重排（不支持时 Tier 2 走着色器 `uSwizzleRb`、Tier 1 走单遍 ARM64 NEON `vqtbl1q_u8`），直接流写锁定 AHB 并为每表面维护双缓冲乒乓槽位；
+  - 2D `wl_shm` 与光标使用原生 `AHardwareBuffer` 存储（`Native2dStore`），优先探测原生 `HAL_PIXEL_FORMAT_BGRA_8888` 实现零 CPU 重排（不支持时 Tier 2 走着色器 `uSwizzleRb`、Tier 1 走单遍 ARM64 NEON `vqtbl1q_u8`），直接流写锁定 AHB 并为每表面维护惰性 3 槽暂存（默认 2 槽，前两槽同时被 `displayed_cbs`/`in_flight` 占用时按需分配第 3 槽）；
   - 基于 `ALooper` + `AChoreographer` 的按需 VSYNC 呈现线程独占 `FramePresenter` 生命周期，静态桌面零空闲唤醒，`attachSurface`/`detachSurface` 通过同步控制队列串行执行；
 - 通过 UniFFI 直接向 `wl_seat` 投递键盘、指针、触控、剪贴板与 IME 事件（无 `input` UDS）。
 

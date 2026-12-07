@@ -70,10 +70,14 @@ def verify_symbol_isolation(readelf_bin, private_dir):
     leaked_egl = sorted(s for s in mg_syms if s.startswith("egl"))
     if leaked_egl:
         raise RuntimeError(f"libmobileglues.so must not export public EGL symbols: {leaked_egl[:10]}")
-    if "mg_egl_dispatch" not in mg_syms:
-        raise RuntimeError("libmobileglues.so missing required mg_egl_dispatch symbol")
-    if "glActiveTextureARB" not in mg_syms:
-        raise RuntimeError("libmobileglues.so missing required glActiveTextureARB symbol")
+    for req in (
+        "mg_egl_dispatch",
+        "glActiveTextureARB",
+        "glEGLImageTargetTexture2DOES",
+        "glEGLImageTargetRenderbufferStorageOES",
+    ):
+        if req not in mg_syms:
+            raise RuntimeError(f"libmobileglues.so missing required {req} symbol")
 
     egl_syms = exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-egl.so"))
     leaked_gl = sorted(s for s in egl_syms if s.startswith("gl"))

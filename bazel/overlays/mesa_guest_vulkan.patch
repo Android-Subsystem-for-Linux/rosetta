@@ -49,6 +49,14 @@ index 39da870..025172d 100644
      get_caps.cap_set_id = static_cast<uint32_t>(capset);
      switch (capset) {
          case kCapsetGfxStreamVulkan:
+@@ -265,6 +264,6 @@ int32_t DrmVirtGpuDevice::init(int32_t descriptor) {
+     init.ctx_set_params = (unsigned long long)&ctx_set_params[0];
+     ret = drmIoctl(mDeviceHandle, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &init);
+-    if (ret) {
++    if (ret && !(descriptor >= 0 && capset == kCapsetNone && errno == EEXIST)) {
+         mesa_loge("DRM_IOCTL_VIRTGPU_CONTEXT_INIT failed with %s, continuing without context...",
+                   strerror(errno));
+     }
 diff --git a/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp b/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
 index a56d328..c664657 100644
 --- a/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp

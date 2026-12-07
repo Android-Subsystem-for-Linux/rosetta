@@ -70,19 +70,30 @@ pub enum SurfaceRole {
     DragIcon,
 }
 
-/// Double-buffered ping-pong staging `AHardwareBuffer` pair for a 2D `wl_shm` surface.
-/// Uploading into the non-displayed slot prevents tearing and `AHardwareBuffer_lock` contention
-/// with SurfaceFlinger/HWC scanout, while `back_pending_damage` keeps partial updates lossless.
+pub const MAX_2D_SLOTS: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotSync {
+    /// Slot has never been uploaded (or was just lazily allocated) and requires a full upload.
+    Uninitialized,
+    /// Slot contains the exact pixels of the latest commit.
+    Current,
+    /// Slot lags behind the latest commit by the union of damage rects since its last upload.
+    Behind(PixelRect),
+}
+
+/// Staging `AHardwareBuffer` pool (2 eager slots + 1 lazy slot on contention) for a 2D `wl_shm`
+/// surface. Uploading into a non-busy slot prevents tearing and `AHardwareBuffer_lock` contention
+/// with SurfaceFlinger/HWC scanout and async in-flight Tier 1 transactions, while `slot_sync`
+/// keeps partial-damage uploads lossless across slot switches.
 #[derive(Clone, Copy, Debug)]
 pub struct Persistent2dCb {
-    pub slots: [u32; 2],
+    pub slots: [u32; MAX_2D_SLOTS],
+    pub slot_sync: [SlotSync; MAX_2D_SLOTS],
     pub front_idx: usize,
     pub width: i32,
     pub height: i32,
     pub drm_fourcc: u32,
-    /// Union of damage applied to `slots[front_idx]` since `slots[1 - front_idx]` was last updated.
-    /// `None` means the back slot has not been initialized yet and requires a full-frame upload.
-    pub back_pending_damage: Option<PixelRect>,
 }
 
 #[derive(Debug)]
@@ -357,7 +368,9 @@ pub fn cleanup_surface(state: &mut CompositorState, sid: SurfaceId) {
     }
     if let Some(cb2d) = surf.current.cb_2d {
         for handle in cb2d.slots {
-            state.defer_close_cb(handle);
+            if handle != 0 {
+                state.defer_close_cb(handle);
+            }
         }
     }
     if let Some(rel) = surf.current.held_3d_release {

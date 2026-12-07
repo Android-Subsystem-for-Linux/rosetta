@@ -8,7 +8,7 @@ use crate::pixel::{PixelRect, is_supported_fourcc};
 
 use super::buffer::PoolId;
 use super::state::CompositorState;
-use super::surface::{IRect, Persistent2dCb, SurfaceContent, SurfaceId};
+use super::surface::{IRect, MAX_2D_SLOTS, Persistent2dCb, SlotSync, SurfaceContent, SurfaceId};
 
 #[allow(clippy::too_many_arguments)]
 pub fn apply_shm_buffer(
@@ -43,30 +43,26 @@ pub fn apply_shm_buffer(
     let reused_size = existing_cb
         .is_some_and(|cb| cb.width == width && cb.height == height && cb.drm_fourcc == drm_fourcc);
     let (target_cb, upload_rect, next_cb) = match existing_cb {
-        Some(cb) if cb.width == width && cb.height == height && cb.drm_fourcc == drm_fourcc => {
-            let front = cb.front_idx;
-            let back = 1 - front;
-            if !state.is_cb_busy_on_display(cb.slots[front]) {
-                // Front slot has not been presented yet (coalesced commits before VSYNC):
-                // update it in place without touching a back slot that HWC may still scan out.
-                let next = Persistent2dCb {
-                    back_pending_damage: cb.back_pending_damage.map(|prev| prev.union(cur_damage)),
-                    ..cb
+        Some(mut cb) if cb.width == width && cb.height == height && cb.drm_fourcc == drm_fourcc => {
+            let target_idx = select_2d_slot(state, &mut cb);
+            let upload_rect = match cb.slot_sync[target_idx] {
+                SlotSync::Uninitialized => full_rect,
+                SlotSync::Current => cur_damage,
+                SlotSync::Behind(prev) => prev.union(cur_damage),
+            };
+            for idx in 0..MAX_2D_SLOTS {
+                if idx == target_idx || cb.slots[idx] == 0 {
+                    continue;
+                }
+                cb.slot_sync[idx] = match cb.slot_sync[idx] {
+                    SlotSync::Uninitialized => SlotSync::Uninitialized,
+                    SlotSync::Current => SlotSync::Behind(cur_damage),
+                    SlotSync::Behind(prev) => SlotSync::Behind(prev.union(cur_damage)),
                 };
-                (cb.slots[front], cur_damage, next)
-            } else {
-                // Front slot is displayed or in flight: ping-pong to the back slot and catch it
-                // up with the union of missed front-slot damage plus the new commit damage.
-                let upload_rect = cb
-                    .back_pending_damage
-                    .map_or(full_rect, |prev| prev.union(cur_damage));
-                let next = Persistent2dCb {
-                    front_idx: back,
-                    back_pending_damage: Some(cur_damage),
-                    ..cb
-                };
-                (cb.slots[back], upload_rect, next)
             }
+            cb.slot_sync[target_idx] = SlotSync::Current;
+            cb.front_idx = target_idx;
+            (cb.slots[target_idx], upload_rect, cb)
         }
         old => {
             let Some(slot0) = state.backend.create_2d_buffer(width, height, drm_fourcc) else {
@@ -80,16 +76,22 @@ pub fn apply_shm_buffer(
             };
             if let Some(prev) = old {
                 for h in prev.slots {
-                    state.defer_close_cb(h);
+                    if h != 0 {
+                        state.defer_close_cb(h);
+                    }
                 }
             }
             let created = Persistent2dCb {
-                slots: [slot0, slot1],
+                slots: [slot0, slot1, 0],
+                slot_sync: [
+                    SlotSync::Current,
+                    SlotSync::Uninitialized,
+                    SlotSync::Uninitialized,
+                ],
                 front_idx: 0,
                 width,
                 height,
                 drm_fourcc,
-                back_pending_damage: None,
             };
             if let Some(s) = state.surfaces.get_mut(&sid) {
                 s.current.cb_2d = Some(created);
@@ -146,8 +148,67 @@ pub fn apply_shm_buffer(
         s.current.held_3d_release.take()
     });
     if let Some(prev) = replaced {
-        state.pending_frame_releases.push(prev);
+        state.release_or_defer_3d_buffer(prev);
     }
+}
+
+/// Chooses the staging AHB slot for the next 2D `wl_shm` commit:
+/// 1. If the current front slot is not displayed or in flight, update it in place (coalesced commits).
+/// 2. Otherwise pick an allocated non-busy slot (preferring already-initialized slots to keep partial damage small).
+/// 3. If all allocated slots are busy (e.g. one displayed by HWC + one in-flight Tier 1 transaction),
+///    lazily allocate the 3rd slot so CPU writes never race against live scanout.
+/// 4. If all 3 slots are simultaneously busy, fall back to a non-displayed slot if any, else the next slot.
+fn select_2d_slot(state: &CompositorState, cb: &mut Persistent2dCb) -> usize {
+    let front = cb.front_idx;
+    if cb.slots[front] != 0 && !state.is_cb_busy_on_display(cb.slots[front]) {
+        return front;
+    }
+
+    let mut best_free: Option<usize> = None;
+    for offset in 1..MAX_2D_SLOTS {
+        let idx = (front + offset) % MAX_2D_SLOTS;
+        let handle = cb.slots[idx];
+        if handle == 0 || state.is_cb_busy_on_display(handle) {
+            continue;
+        }
+        if !matches!(cb.slot_sync[idx], SlotSync::Uninitialized) {
+            return idx;
+        }
+        if best_free.is_none() {
+            best_free = Some(idx);
+        }
+    }
+    if let Some(idx) = best_free {
+        return idx;
+    }
+
+    for idx in 0..MAX_2D_SLOTS {
+        if cb.slots[idx] == 0 {
+            if let Some(handle) = state
+                .backend
+                .create_2d_buffer(cb.width, cb.height, cb.drm_fourcc)
+            {
+                cb.slots[idx] = handle;
+                cb.slot_sync[idx] = SlotSync::Uninitialized;
+                return idx;
+            }
+            break;
+        }
+    }
+
+    for offset in 0..MAX_2D_SLOTS {
+        let idx = (front + offset) % MAX_2D_SLOTS;
+        if cb.slots[idx] != 0 && !state.is_cb_presented_or_submitted(cb.slots[idx]) {
+            return idx;
+        }
+    }
+    for offset in 1..MAX_2D_SLOTS {
+        let idx = (front + offset) % MAX_2D_SLOTS;
+        if cb.slots[idx] != 0 && !state.is_cb_displayed(cb.slots[idx]) {
+            return idx;
+        }
+    }
+    (front + 1) % MAX_2D_SLOTS
 }
 
 pub(super) fn compute_clamped_damage(
