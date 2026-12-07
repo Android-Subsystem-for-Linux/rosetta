@@ -68,15 +68,20 @@ func (f *androidFixture) waitForProcesses(t *testing.T, id string, count int) []
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	var lastErr error
+	var lastOutput []byte
 	for {
 		output, err := f.runsc(ctx, "ps", "--format=json", id).CombinedOutput()
 		var pids []int
 		if err == nil && json.Unmarshal(output, &pids) == nil && len(pids) == count {
 			return pids
 		}
+		if len(output) > 0 || lastErr == nil {
+			lastErr, lastOutput = err, output
+		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("processes did not start: %v %s", err, output)
+			t.Fatalf("processes did not start: %v %s", lastErr, lastOutput)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

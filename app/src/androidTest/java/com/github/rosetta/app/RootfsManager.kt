@@ -28,16 +28,20 @@ object RootfsManager {
     /**
      * 写入测试示例的 busybox、applet 链接与基础目录;已存在的文件保留调用方提供的内容。
      *
-     * decorfs 直接以宿主 mode 作为 guest mode,busybox 需要 0755 才能被 guest 非属主用户执行;
-     * 文件位于目标 App 私有目录内，内容来自测试 APK。
+     * decorfs 直接以宿主 mode 作为 guest mode，根目录、子目录与 busybox 均需 0755、
+     * `/etc` 文件需 0644 才能被非 root 的 guest 用户遍历和执行；文件位于目标 App 私有目录内。
      */
     @SuppressLint("SetWorldReadable")
     fun prepareExample(context: Context, testAssets: AssetManager): File {
         val root = location(context)
+        ensureDirectory(root)
         for (path in exampleDirectories) {
             val directory = File(root, path)
-            check(directory.isDirectory || directory.mkdirs()) {
-                "Cannot create rootfs directory ${directory.path}"
+            ensureDirectory(directory)
+            var parent = directory.parentFile
+            while (parent != null && parent != root) {
+                ensureDirectory(parent)
+                parent = parent.parentFile
             }
         }
         val busybox = File(root, "bin/busybox")
@@ -45,9 +49,9 @@ object RootfsManager {
             testAssets.open("rootfs/busybox-aarch64").use { input ->
                 busybox.outputStream().use { output -> input.copyTo(output) }
             }
-            check(busybox.setReadable(true, false) && busybox.setExecutable(true, false)) {
-                "Cannot make ${busybox.path} executable"
-            }
+        }
+        check(busybox.setReadable(true, false) && busybox.setExecutable(true, false)) {
+            "Cannot make ${busybox.path} executable"
         }
         for (applet in exampleApplets) {
             val link = File(root, "bin/$applet")
@@ -58,7 +62,18 @@ object RootfsManager {
         for ((path, content) in exampleFiles) {
             val file = File(root, path)
             if (!file.exists()) file.writeText(content)
+            check(file.setReadable(true, false)) { "Cannot make ${file.path} readable" }
         }
         return root
+    }
+
+    @SuppressLint("SetWorldReadable")
+    private fun ensureDirectory(directory: File) {
+        check(directory.isDirectory || directory.mkdirs()) {
+            "Cannot create rootfs directory ${directory.path}"
+        }
+        check(directory.setReadable(true, false) && directory.setExecutable(true, false)) {
+            "Cannot make ${directory.path} traversable"
+        }
     }
 }

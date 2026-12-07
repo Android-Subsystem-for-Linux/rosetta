@@ -182,10 +182,16 @@ func (f *androidFixture) adb(t *testing.T, args ...string) string {
 // runsc builds a devtools command line of the fixture device.
 func (f *androidFixture) runsc(ctx context.Context, args ...string) *exec.Cmd {
 	full := append([]string{"--device", f.bridge.Serial, "runsc"}, args...)
+	var command *exec.Cmd
 	if runtime.GOOS == "windows" {
-		return exec.CommandContext(ctx, f.devtools, full...)
+		command = exec.CommandContext(ctx, f.devtools, full...)
+	} else {
+		command = exec.CommandContext(ctx, "/bin/sh", append([]string{f.devtools}, full...)...)
 	}
-	return exec.CommandContext(ctx, "/bin/sh", append([]string{f.devtools}, full...)...)
+	// Give the CLI a chance to remove its adb reverse mapping on context cancellation.
+	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	command.WaitDelay = 5 * time.Second
+	return command
 }
 
 func (f *androidFixture) command(t *testing.T, args []string) *exec.Cmd {
