@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.net.Uri
 import android.os.IBinder
+import android.webkit.CookieManager
 import com.github.rosetta.sys.core.IEngine
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
@@ -36,9 +37,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import org.mozilla.geckoview.GeckoWebExecutor
-import org.mozilla.geckoview.WebRequest
-import org.mozilla.geckoview.WebResponse
 
 /** Boots Supervisor, loads the bundled Arcane OCI image, and starts the container. */
 @Singleton
@@ -80,44 +78,69 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         fun isAlive(): Boolean = connection.isAlive()
 
         /**
-         * Signs the browser in. Requests through [executor] read and store cookies in the same
-         * jar as the page, so an existing session is kept and a new one needs no hand-over.
+         * Signs the browser in and writes any issued `Set-Cookie` headers into [cookieManager]
+         * so the WebView loads an authenticated session directly.
          */
-        suspend fun signIn(executor: GeckoWebExecutor) = withContext(Dispatchers.IO) {
-            if (fetch(executor, "GET", "/api/auth/me").use { it.ok }) return@withContext
-            if (fetch(executor, "POST", "/api/auth/refresh", "{}").use { it.ok }) return@withContext
-            val payload = buildJsonObject {
-                put("username", secrets.username)
-                put("password", secrets.password)
-            }.toString()
-            fetch(executor, "POST", "/api/auth/login", payload).use {
-                check(it.ok) { "Arcane auto-login failed (${it.status}): ${it.text()}" }
+        suspend fun signIn(cookieManager: CookieManager) {
+            val issued = withContext(Dispatchers.IO) {
+                authenticate(cookieManager.getCookie(ARCANE_ORIGIN))
             }
+            if (issued.isEmpty()) return
+            for (cookie in issued) cookieManager.setCookie(ARCANE_ORIGIN, cookie)
+            cookieManager.flush()
         }
 
         override fun close() = connection.close()
 
-        private class Reply(private val response: WebResponse) : AutoCloseable {
-            val status = response.statusCode
+        private class Reply(val status: Int, val text: String, val cookies: List<String>) {
             val ok = status in 200..299
+        }
 
-            fun text() = response.body?.bufferedReader()?.readText().orEmpty()
-
-            override fun close() {
-                response.body?.close()
+        /** Returns the cookies to store; none when the existing session is still valid. */
+        private fun authenticate(cookie: String?): List<String> {
+            if (cookie != null) {
+                if (fetch("GET", "/api/auth/me", cookie).ok) return emptyList()
+                val refreshed = fetch("POST", "/api/auth/refresh", cookie, "{}")
+                if (refreshed.ok && refreshed.cookies.isNotEmpty()) return refreshed.cookies
             }
+            val payload = buildJsonObject {
+                put("username", secrets.username)
+                put("password", secrets.password)
+            }.toString()
+            val login = fetch("POST", "/api/auth/login", null, payload)
+            check(login.ok) { "Arcane auto-login failed (${login.status}): ${login.text}" }
+            check(login.cookies.isNotEmpty()) { "Arcane login returned no Set-Cookie headers" }
+            return login.cookies
         }
 
         private fun fetch(
-            executor: GeckoWebExecutor,
             method: String,
             path: String,
+            cookie: String?,
             body: String? = null,
         ): Reply {
-            val request = WebRequest.Builder("$ARCANE_ORIGIN$path").method(method)
-            if (body != null) request.header("Content-Type", "application/json").body(body)
-            val response = executor.fetch(request.build()).poll(REQUEST_TIMEOUT.inWholeMilliseconds)
-            return Reply(checkNotNull(response) { "No response from $method $path" })
+            val connection = URL("$ARCANE_ORIGIN$path").openConnection() as HttpURLConnection
+            connection.requestMethod = method
+            connection.connectTimeout = REQUEST_TIMEOUT.inWholeMilliseconds.toInt()
+            connection.readTimeout = REQUEST_TIMEOUT.inWholeMilliseconds.toInt()
+            cookie?.let { connection.setRequestProperty("Cookie", it) }
+            try {
+                if (body != null) {
+                    connection.doOutput = true
+                    connection.setRequestProperty("Content-Type", "application/json")
+                    connection.outputStream.use { it.write(body.toByteArray()) }
+                }
+                val status = connection.responseCode
+                val ok = status in 200..299
+                val stream = if (ok) connection.inputStream else connection.errorStream
+                val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val cookies = connection.headerFields
+                    .filterKeys { it.equals("Set-Cookie", ignoreCase = true) }
+                    .values.flatten()
+                return Reply(status, text, cookies)
+            } finally {
+                connection.disconnect()
+            }
         }
     }
 

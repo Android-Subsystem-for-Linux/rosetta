@@ -1,73 +1,98 @@
 package com.github.rosetta.app
 
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.MutableContextWrapper
 import android.content.pm.ApplicationInfo
-import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.view.PixelCopy
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.accessibility.AccessibilityEvent
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.unit.IntSize
+import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.lifecycleScope
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.io.ByteArrayInputStream
 import java.io.IOException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import org.mozilla.geckoview.AllowOrDeny
-import org.mozilla.geckoview.BasicSelectionActionDelegate
-import org.mozilla.geckoview.GeckoResult
-import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoRuntimeSettings
-import org.mozilla.geckoview.GeckoSession
-import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
-import org.mozilla.geckoview.GeckoView
-import org.mozilla.geckoview.WebExtension
-import org.mozilla.geckoview.WebRequestError
-import org.mozilla.geckoview.WebResponse
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
 
 /**
- * Process-scoped GeckoView engine host: owns the active [GeckoSession] across [MainActivity]
- * lifecycles while [GeckoView] instances and Activity-scoped delegates attach and detach with UI.
+ * Process-scoped WebView host: prewarms and owns the active [WebView] across [MainActivity]
+ * lifecycles while Activity delegates and the Compose host container attach and detach with UI.
+ *
+ * Adapts the JS bridge across three WebView capability tiers down to stock Android API 26
+ * (Chromium 58): `WEB_MESSAGE_LISTENER` + `DOCUMENT_START_SCRIPT` (106+), `WEB_MESSAGE_LISTENER`
+ * + HTML `<head>` injection (82–105), and `@JavascriptInterface` + HTML `<head>` injection (58–81).
  */
 class DashboardBrowser(
-    private val runtime: GeckoRuntime,
+    context: Context,
     private val onBackStack: (canGoBack: Boolean) -> Unit,
     private val onFailed: (Exception) -> Unit,
     private val onRestoring: () -> Unit,
     private val onPainted: () -> Unit,
-) : GeckoSession.NavigationDelegate,
-    GeckoSession.ContentDelegate,
-    GeckoSession.ProgressDelegate,
+) : WebViewClient(),
     DefaultLifecycleObserver {
     /** Activity-bound delegates attached while [MainActivity] is alive. */
-    class ActivityHost(
-        val activity: ComponentActivity,
-        val prompts: DashboardPrompts,
-        val selection: BasicSelectionActionDelegate,
-    )
+    class ActivityHost(val activity: ComponentActivity, val prompts: DashboardPrompts)
 
+    private val appContext = context.applicationContext
+    val cookieManager: CookieManager = CookieManager.getInstance()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val origin = ArcaneBootstrap.ARCANE_ORIGIN.toUri()
+    private val supportsDocumentStartScript =
+        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+    private val script by lazy {
+        appContext.assets.open(SCRIPT_ASSET).bufferedReader().use { it.readText() }
+    }
+
     private var host: ActivityHost? = null
-    private var attachedView: GeckoView? = null
-    private var extension: WebExtension? = null
-    private var session: GeckoSession? = null
+    private var attachedContainer: FrameLayout? = null
+    private var view: WebView? = null
+    private var viewContext: MutableContextWrapper? = null
     private var bridge: DashboardBridge? = null
-    private var state: GeckoSession.SessionState? = null
+    private var state: Bundle? = null
     private var stage = Stage.Blank
     private var restorePending = false
     private var canGoBackState = false
+    private var interactive = false
+    private var visualStateRequest = 0L
 
     private val layoutListener = View.OnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
         if (right > left) bridge?.onViewportReady()
     }
 
-    /** [Blank] is the warmed-up session, [Loading] a requested document that has not painted. */
+    /** [Blank] is a prewarmed view with no document, [Loading] a requested document not yet painted. */
     private enum class Stage { Blank, Loading, Showing }
 
     val isShowing: Boolean
@@ -80,26 +105,22 @@ class DashboardBrowser(
         get() = canGoBackState
 
     init {
-        // Open the warmed session immediately in parallel with built-in extension installation so
-        // Gecko's GPU process and chrome startup do not wait on XPI scanning.
-        openSession()
+        if (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+        cookieManager.setAcceptCookie(true)
+        replaceView()
     }
 
-    /** Syncs dark mode and system locale changes into the process-lived [GeckoRuntime]. */
-    fun syncConfiguration(configuration: Configuration) {
-        runtime.configurationChanged(configuration)
-        runtime.settings.locales = null
-    }
-
-    /** Binds [MainActivity]-scoped delegates without disturbing the running [GeckoSession]. */
+    /** Binds [MainActivity] context and delegates without disturbing the running [WebView]. */
     fun attachActivity(next: ActivityHost) {
         host?.let { detachActivity(it.activity) }
         host = next
-        syncConfiguration(next.activity.resources.configuration)
         next.activity.lifecycle.addObserver(this)
-        session?.let { current ->
-            current.promptDelegate = next.prompts
-            current.selectionActionDelegate = next.selection
+        viewContext?.baseContext = next.activity
+        view?.let { current ->
+            current.webChromeClient = next.prompts
+            current.setDownloadListener(next.prompts)
         }
         onBackStack(canGoBackState)
         if (restorePending &&
@@ -109,207 +130,404 @@ class DashboardBrowser(
         }
     }
 
-    /** Detaches [MainActivity] references and releases the view surface while keeping the session. */
+    /** Detaches [MainActivity] references and resets the wrapper context while keeping the page. */
     fun detachActivity(activity: ComponentActivity) {
         val current = host ?: return
         if (current.activity !== activity) return
         activity.lifecycle.removeObserver(this)
-        attachedView?.let(::detachView)
-        session?.let { active ->
-            active.promptDelegate = null
-            active.selectionActionDelegate = null
+        current.prompts.cancelPending()
+        view?.let { active ->
+            active.webChromeClient = null
+            active.setDownloadListener(null)
         }
+        viewContext?.baseContext = appContext
         host = null
     }
 
-    /** Binds the [GeckoView] instantiated by Compose's `AndroidView` to the active session. */
-    fun attachView(view: GeckoView) {
-        attachedView?.removeOnLayoutChangeListener(layoutListener)
-        attachedView = view
-        view.addOnLayoutChangeListener(layoutListener)
-        val current = session ?: return
-        if (view.session !== current) {
-            view.setSession(current)
-            view.coverUntilFirstPaint(view.context.getColor(R.color.dashboard_page))
+    /** Hosts the active [WebView] inside the Compose-owned [container]. */
+    fun attachContainer(container: FrameLayout) {
+        if (attachedContainer === container) return
+        attachedContainer = container
+        view?.let { attachViewToContainer(it, container) }
+    }
+
+    /** Removes the [WebView] from [container] when the `AndroidView` leaves composition. */
+    fun detachContainer(container: FrameLayout) {
+        if (attachedContainer !== container) return
+        view?.let(container::removeView)
+        attachedContainer = null
+    }
+
+    fun setInteractive(value: Boolean) {
+        if (interactive == value) return
+        interactive = value
+        view?.let(::expose)
+    }
+
+    fun viewportSize(): IntSize = view?.let { IntSize(it.width, it.height) } ?: IntSize.Zero
+
+    /**
+     * Captures the currently attached [WebView]'s rendered surface via API 26 [PixelCopy] into an
+     * `ARGB_8888` bitmap and invokes [onResult] on [handler] (or with `null` if unavailable).
+     */
+    fun capturePixels(window: Window, handler: Handler, onResult: (Bitmap?) -> Unit) {
+        val current = view ?: return onResult(null)
+        val width = current.width
+        val height = current.height
+        if (!current.isAttachedToWindow || width <= 0 || height <= 0) {
+            onResult(null)
+            return
         }
-        if (view.width > 0) bridge?.onViewportReady()
+        val location = IntArray(2)
+        current.getLocationInWindow(location)
+        val sourceRect = Rect(location[0], location[1], location[0] + width, location[1] + height)
+        val bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(
+                window,
+                sourceRect,
+                bitmap,
+                { result ->
+                    if (result == PixelCopy.SUCCESS) {
+                        onResult(bitmap)
+                    } else {
+                        bitmap.recycle()
+                        Log.w(TAG, "PixelCopy failed with status $result")
+                        onResult(null)
+                    }
+                },
+                handler,
+            )
+        } catch (error: IllegalArgumentException) {
+            bitmap.recycle()
+            Log.w(TAG, "PixelCopy could not read window surface", error)
+            onResult(null)
+        }
     }
-
-    /** Releases the [GeckoView] when the `AndroidView` leaves composition. */
-    fun detachView(view: GeckoView) {
-        if (attachedView !== view) return
-        view.removeOnLayoutChangeListener(layoutListener)
-        view.releaseSession()
-        attachedView = null
-    }
-
-    fun viewportSize(): IntSize = attachedView?.let { IntSize(it.width, it.height) } ?: IntSize.Zero
-
-    fun capturePixels(): GeckoResult<Bitmap>? = attachedView?.capturePixels()
 
     fun focusForAccessibility() {
-        val view = attachedView ?: return
-        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-        view.isFocusableInTouchMode = true
-        view.requestFocus()
+        val current = view ?: return
+        interactive = true
+        expose(current)
+        current.requestFocus()
     }
 
     /**
-     * Loads [url] with [page] wired to [extension]. On initial startup this reuses the pre-warmed
-     * blank session; pass [freshSession] = true on retry to discard prior history/state.
+     * Loads [url] with [page]. Reuses the prewarmed blank view on initial startup; pass
+     * [freshSession] = true on retry to discard prior history/state.
      */
-    fun load(
-        url: String,
-        page: DashboardBridge,
-        extension: WebExtension,
-        freshSession: Boolean = false,
-    ) {
-        this.extension = extension
+    fun load(url: String, page: DashboardBridge, freshSession: Boolean = false) {
         restorePending = false
         state = null
         canGoBackState = false
         onBackStack(false)
-        val current = if (freshSession) {
-            openSession()
-        } else {
-            session?.takeIf { it.isOpen } ?: openSession()
-        }
+        val current = if (freshSession) replaceView() else (view ?: replaceView())
         bridge = page
         stage = Stage.Loading
-        current.webExtensionController.setMessageDelegate(extension, page, NATIVE_APP)
-        current.loadUri(url)
+        current.loadUrl(url)
     }
 
-    fun goBack() = checkNotNull(session).goBack()
+    fun goBack() {
+        view?.goBack()
+    }
 
-    /**
-     * Gives the view a new session. A session that lost its content process is not reopened in
-     * place: the view keeps it, so it would never get a surface again and the page never paints.
-     * The back stack is reset by [load], not here: a restored page keeps the one it had.
-     */
-    private fun openSession(): GeckoSession {
-        session?.close()
-        val next = GeckoSession()
-        next.navigationDelegate = this
-        next.contentDelegate = this
-        next.progressDelegate = this
-        host?.let { active ->
-            next.promptDelegate = active.prompts
-            next.selectionActionDelegate = active.selection
-        }
-        next.open(runtime)
-        attachedView?.let { view ->
-            view.setSession(next)
-            view.coverUntilFirstPaint(view.context.getColor(R.color.dashboard_page))
-        }
-        session = next
+    private fun replaceView(): WebView {
+        discardView()
+        val wrapper = MutableContextWrapper(host?.activity ?: appContext)
+        val next = WebView(wrapper)
+        configureView(next)
+        installBridge(next)
+        expose(next)
+        next.addOnLayoutChangeListener(layoutListener)
+        viewContext = wrapper
+        view = next
         stage = Stage.Blank
+        attachedContainer?.let { attachViewToContainer(next, it) }
         return next
     }
 
-    override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-        if (session === this.session) {
-            canGoBackState = canGoBack
-            onBackStack(canGoBack)
+    // SetJavaScriptEnabled: the dashboard is a local JavaScript SPA on 127.0.0.1.
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureView(target: WebView) {
+        target.setBackgroundColor((host?.activity ?: appContext).getColor(R.color.dashboard_page))
+        target.settings.javaScriptEnabled = true
+        target.settings.domStorageEnabled = true
+        disableAutoDarkening(target.settings)
+        target.webViewClient = this
+        host?.prompts?.let { prompts ->
+            target.webChromeClient = prompts
+            target.setDownloadListener(prompts)
         }
+    }
+
+    private fun disableAutoDarkening(settings: WebSettings) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
+        } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+            // API 29-32 WebView fallback when ALGORITHMIC_DARKENING is unavailable.
+            @Suppress("DEPRECATION")
+            WebSettingsCompat.setForceDark(settings, WebSettingsCompat.FORCE_DARK_OFF)
+        }
+    }
+
+    private fun installBridge(target: WebView) {
+        val origins = setOf(ArcaneBootstrap.ARCANE_ORIGIN)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(target, BRIDGE_NAME, origins, ::onWebMessage)
+        } else {
+            val channel = LegacyChannel(target)
+            target.addJavascriptInterface(
+                LegacyBridgeInterface(target, channel),
+                LEGACY_BRIDGE_NAME,
+            )
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(target, script, origins)
+        }
+    }
+
+    private fun attachViewToContainer(target: WebView, container: FrameLayout) {
+        (target.parent as? ViewGroup)?.removeView(target)
+        container.addView(
+            target,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        if (target.width > 0) bridge?.onViewportReady()
+    }
+
+    private fun discardView() {
+        val old = view ?: return
+        view = null
+        viewContext?.baseContext = appContext
+        viewContext = null
+        detachAndDestroy(old)
+    }
+
+    private fun detachAndDestroy(target: WebView) {
+        target.removeOnLayoutChangeListener(layoutListener)
+        target.webChromeClient = null
+        target.setDownloadListener(null)
+        (target.parent as? ViewGroup)?.removeView(target)
+        target.destroy()
+    }
+
+    private fun expose(target: WebView) {
+        target.importantForAccessibility = if (interactive) {
+            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        } else {
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        target.isFocusable = interactive
+        target.isFocusableInTouchMode = interactive
+        if (interactive && target.isAttachedToWindow) {
+            target.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        }
+    }
+
+    private fun onWebMessage(
+        from: WebView,
+        message: WebMessageCompat,
+        sourceOrigin: Uri,
+        isMainFrame: Boolean,
+        reply: JavaScriptReplyProxy,
+    ) {
+        if (from !== view || !isMainFrame || !isSameOrigin(sourceOrigin)) return
+        val raw = message.data ?: return
+        bridge?.onMessage(from, raw, DashboardBridge.HostChannel(reply::postMessage))
+    }
+
+    override fun shouldInterceptRequest(
+        view: WebView,
+        request: WebResourceRequest,
+    ): WebResourceResponse? {
+        if (supportsDocumentStartScript) return null
+        if (!request.isForMainFrame || request.method != "GET" || !isSameOrigin(request.url)) {
+            return null
+        }
+        return interceptHtmlDocument(request)
     }
 
     /**
-     * Gecko serializes the session state lazily, so a page that dies before the next flush has no
-     * state to restore. The page and its routes are the only things that change here, so flush at
-     * each of them.
+     * Injects [SCRIPT_ASSET] into same-origin main-frame HTML on WebViews lacking
+     * `DOCUMENT_START_SCRIPT` (Chromium 58–105), preserving document-start execution timing.
      */
-    override fun onLocationChange(
-        session: GeckoSession,
-        url: String?,
-        perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
-        hasUserGesture: Boolean,
-    ) {
-        if (session === this.session && stage != Stage.Blank) session.flushSessionState()
+    private fun interceptHtmlDocument(request: WebResourceRequest): WebResourceResponse? {
+        val urlString = request.url.toString()
+        val connection = try {
+            URL(urlString).openConnection() as HttpURLConnection
+        } catch (error: IOException) {
+            Log.w(TAG, "Failed opening $urlString for bridge injection", error)
+            return null
+        }
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = INTERCEPT_TIMEOUT_MS
+        connection.readTimeout = INTERCEPT_TIMEOUT_MS
+        var hasCookieHeader = false
+        for ((name, value) in request.requestHeaders) {
+            if (name.equals("Accept-Encoding", ignoreCase = true) ||
+                name.equals("If-None-Match", ignoreCase = true) ||
+                name.equals("If-Modified-Since", ignoreCase = true)
+            ) {
+                continue
+            }
+            if (name.equals("Cookie", ignoreCase = true)) hasCookieHeader = true
+            connection.setRequestProperty(name, value)
+        }
+        connection.setRequestProperty("Accept-Encoding", "identity")
+        if (!hasCookieHeader) {
+            cookieManager.getCookie(urlString)?.let { connection.setRequestProperty("Cookie", it) }
+        }
+        return try {
+            val status = connection.responseCode
+            val contentType = connection.contentType.orEmpty()
+            if (status != HttpURLConnection.HTTP_OK ||
+                !contentType.startsWith("text/html", ignoreCase = true)
+            ) {
+                return null
+            }
+            forwardResponseCookies(urlString, connection)
+            val html = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val injected = injectBridgeScript(html, script).toByteArray(Charsets.UTF_8)
+            val headers = buildResponseHeaders(connection)
+            WebResourceResponse(
+                "text/html",
+                "UTF-8",
+                status,
+                connection.responseMessage?.ifEmpty { "OK" } ?: "OK",
+                headers,
+                ByteArrayInputStream(injected),
+            )
+        } catch (error: IOException) {
+            Log.w(TAG, "Failed reading $urlString for bridge injection", error)
+            null
+        } finally {
+            connection.disconnect()
+        }
     }
 
-    override fun onLoadRequest(
-        session: GeckoSession,
-        request: LoadRequest,
-    ): GeckoResult<AllowOrDeny> {
-        val uri = request.uri.toUri()
-        if (uri.scheme == origin.scheme && uri.host == origin.host && uri.port == origin.port) {
-            if (request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
-                return GeckoResult.allow()
+    private fun forwardResponseCookies(url: String, connection: HttpURLConnection) {
+        val cookies = connection.headerFields
+            .filterKeys { it.equals("Set-Cookie", ignoreCase = true) }
+            .values.flatten()
+        if (cookies.isEmpty()) return
+        for (cookie in cookies) cookieManager.setCookie(url, cookie)
+        cookieManager.flush()
+    }
+
+    private fun buildResponseHeaders(connection: HttpURLConnection): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        for ((key, values) in connection.headerFields) {
+            if (key == null || values.isEmpty()) continue
+            if (key.equals("Content-Length", ignoreCase = true) ||
+                key.equals("Content-Encoding", ignoreCase = true) ||
+                key.equals("Transfer-Encoding", ignoreCase = true) ||
+                key.equals("Set-Cookie", ignoreCase = true) ||
+                key.equals("Cache-Control", ignoreCase = true)
+            ) {
+                continue
             }
-            session.loadUri(request.uri)
-            return GeckoResult.deny()
+            headers[key] = values.joinToString(", ")
         }
-        if (uri.scheme != "http" && uri.scheme != "https") return GeckoResult.allow()
+        headers["Cache-Control"] = "no-store"
+        return headers
+    }
+
+    /**
+     * A dead WebView cannot be asked for its history, so save state at each navigation update.
+     */
+    override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+        if (view !== this.view || stage == Stage.Blank) return
+        canGoBackState = view.canGoBack()
+        onBackStack(canGoBackState)
+        state = Bundle().also(view::saveState)
+    }
+
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        val uri = request.url
+        if (isSameOrigin(uri)) return false
+        if (uri.scheme != "http" && uri.scheme != "https") return false
         try {
             host?.activity?.startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (error: ActivityNotFoundException) {
             Log.w(TAG, "No application can open $uri", error)
         }
-        return GeckoResult.deny()
+        return true
     }
 
-    override fun onLoadError(
-        session: GeckoSession,
-        uri: String?,
-        error: WebRequestError,
-    ): GeckoResult<String>? {
-        onFailed(
-            IOException("$uri: Gecko error ${error.code} (category ${error.category})", error),
-        )
-        return null
-    }
-
-    override fun onSessionStateChange(
-        session: GeckoSession,
-        sessionState: GeckoSession.SessionState,
+    override fun onReceivedError(
+        view: WebView,
+        request: WebResourceRequest,
+        error: WebResourceError,
     ) {
-        // The warmed-up about:blank is not a page to come back to.
-        if (session === this.session && stage != Stage.Blank) state = sessionState
-    }
-
-    override fun onFirstContentfulPaint(session: GeckoSession) {
-        if (session !== this.session || stage != Stage.Loading) return
-        stage = Stage.Showing
-        onPainted()
-    }
-
-    /**
-     * A page that is showing paints again into the surface that comes back with the activity.
-     * Gecko keeps its paint status meanwhile, so only the compositor reports the new frame.
-     */
-    override fun onFirstComposite(session: GeckoSession) {
-        if (session === this.session && stage == Stage.Showing) onPainted()
-    }
-
-    override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-        host?.prompts?.save(response)
-    }
-
-    override fun onCrash(session: GeckoSession) {
-        if (session === this.session && stage != Stage.Blank) {
-            onFailed(IOException("The dashboard content process crashed"))
+        if (view === this.view && request.isForMainFrame) {
+            onFailed(IOException("${request.url}: error ${error.errorCode} ${error.description}"))
         }
     }
 
-    /**
-     * Without a crash reporter Gecko reports every death of the content process as a kill, and
-     * Android reclaiming it in the background is expected. A page the user was looking at is
-     * restored from its last state; one that dies before its first paint is a failure, so a page
-     * that keeps dying is not reloaded in a loop.
-     */
-    override fun onKill(session: GeckoSession) {
-        if (session !== this.session || stage == Stage.Blank) return
-        if (stage == Stage.Loading) {
-            onFailed(IOException("The dashboard content process exited"))
-            return
+    override fun onReceivedHttpError(
+        view: WebView,
+        request: WebResourceRequest,
+        errorResponse: WebResourceResponse,
+    ) {
+        if (view === this.view && request.isForMainFrame) {
+            onFailed(
+                IOException(
+                    "${request.url}: HTTP ${errorResponse.statusCode} ${errorResponse.reasonPhrase}",
+                ),
+            )
         }
+    }
+
+    override fun onPageCommitVisible(view: WebView, url: String?) {
+        if (view !== this.view || stage != Stage.Loading) return
+        val requestId = ++visualStateRequest
+        view.postVisualStateCallback(
+            requestId,
+            object : WebView.VisualStateCallback() {
+                override fun onComplete(id: Long) {
+                    if (id != visualStateRequest || view !== this@DashboardBrowser.view ||
+                        stage != Stage.Loading
+                    ) {
+                        return
+                    }
+                    stage = Stage.Showing
+                    onPainted()
+                }
+            },
+        )
+    }
+
+    /**
+     * Android reclaiming the renderer in the background is expected; a crash is a failure.
+     * A showing page is restored in a fresh WebView; a page that dies before painting fails so
+     * it never enters a reload loop.
+     */
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        if (view !== this.view) {
+            detachAndDestroy(view)
+            return true
+        }
+        val previousStage = stage
+        discardView()
+        when {
+            previousStage == Stage.Blank -> Unit
+            detail.didCrash() -> onFailed(IOException("The dashboard renderer crashed"))
+            previousStage == Stage.Loading -> onFailed(IOException("The dashboard renderer exited"))
+            else -> scheduleRestore()
+        }
+        return true
+    }
+
+    private fun scheduleRestore() {
         val active = host
         if (active != null &&
             active.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         ) {
-            // Drop the dead session once Gecko is done dispatching its death.
-            active.activity.lifecycleScope.launch(Dispatchers.Main) { restore() }
+            // Open the replacement view once WebView finishes dispatching the death callback.
+            mainHandler.post { restore() }
         } else {
             restorePending = true
         }
@@ -317,14 +535,12 @@ class DashboardBrowser(
 
     private fun restore() {
         restorePending = false
-        val page = bridge ?: return
-        val activeExtension = extension ?: return
+        if (bridge == null) return
         val saved = state ?: return onFailed(
-            IOException("The dashboard content process exited before its page was recorded"),
+            IOException("The dashboard renderer exited before its page was recorded"),
         )
         onRestoring()
-        val next = openSession()
-        next.webExtensionController.setMessageDelegate(activeExtension, page, NATIVE_APP)
+        val next = replaceView()
         stage = Stage.Loading
         next.restoreState(saved)
     }
@@ -333,53 +549,58 @@ class DashboardBrowser(
         if (restorePending) restore()
     }
 
-    companion object {
-        private const val TAG = "DashboardBrowser"
-        private const val EXTENSION_ID = "bridge@rosetta.app"
-        private const val EXTENSION_LOCATION = "resource://android/assets/bridge/"
-        private const val NATIVE_APP = "rosetta"
+    private fun isSameOrigin(uri: Uri): Boolean =
+        uri.scheme == origin.scheme && uri.host == origin.host && uri.port == origin.port
 
-        /**
-         * One runtime per process; only the UI process creates it. The dashboard only loads a
-         * single localhost origin (`http://127.0.0.1:3552`) with a content-script-only built-in
-         * extension, so disabling per-site isolation and the separate extension process lets the
-         * warmed content process handle the page directly instead of spawning extra tab processes.
-         */
-        fun createRuntime(context: Context): GeckoRuntime {
-            val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-            val settings = GeckoRuntimeSettings.Builder()
-                .remoteDebuggingEnabled(debuggable)
-                .consoleOutput(debuggable)
-                // The dashboard is an app surface: focusing a field or double-tapping does not zoom.
-                .inputAutoZoomEnabled(false)
-                .doubleTapZoomingEnabled(false)
-                .fissionEnabled(false)
-                .extensionsProcessEnabled(false)
-                .build()
-            settings.setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_NOTHING)
-            return GeckoRuntime.create(context.applicationContext, settings).also { it.warmUp() }
-        }
-
-        suspend fun installExtension(runtime: GeckoRuntime): WebExtension {
-            val result = CompletableDeferred<WebExtension>()
-            // Gecko keeps an installed built-in extension's manifest until its version changes.
-            runtime.webExtensionController.ensureBuiltIn(EXTENSION_LOCATION, EXTENSION_ID).accept(
-                { ext ->
-                    if (ext != null) {
-                        result.complete(ext)
-                    } else {
-                        result.completeExceptionally(
-                            IllegalStateException("Bridge extension $EXTENSION_ID did not install"),
-                        )
-                    }
-                },
-                { error ->
-                    result.completeExceptionally(
-                        error ?: IllegalStateException("Bridge extension $EXTENSION_ID failed"),
-                    )
-                },
+    private inner class LegacyChannel(private val owner: WebView) : DashboardBridge.HostChannel {
+        override fun postMessage(message: String) {
+            if (owner !== view) return
+            val encoded = JSONObject.quote(message)
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029")
+            owner.evaluateJavascript(
+                "window.__rosettaDeliver && window.__rosettaDeliver($encoded)",
+                null,
             )
-            return result.await()
+        }
+    }
+
+    private inner class LegacyBridgeInterface(
+        private val owner: WebView,
+        private val channel: DashboardBridge.HostChannel,
+    ) {
+        @JavascriptInterface
+        fun postMessage(data: String) {
+            mainHandler.post {
+                if (owner !== view) return@post
+                val currentUrl = owner.url ?: return@post
+                if (!isSameOrigin(currentUrl.toUri())) {
+                    Log.w(TAG, "Rejected legacy bridge message from $currentUrl")
+                    return@post
+                }
+                bridge?.onMessage(owner, data, channel)
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "DashboardBrowser"
+        const val BRIDGE_NAME = "rosettaBridge"
+        const val LEGACY_BRIDGE_NAME = "__rosettaNative"
+        const val SCRIPT_ASSET = "bridge.js"
+        const val INTERCEPT_TIMEOUT_MS = 10_000
+        val HEAD_OPEN_TAG = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
+
+        fun injectBridgeScript(html: String, bridgeScript: String): String {
+            val match = HEAD_OPEN_TAG.find(html) ?: return html
+            val insertAt = match.range.last + 1
+            return buildString(html.length + bridgeScript.length + 17) {
+                append(html, 0, insertAt)
+                append("<script>")
+                append(bridgeScript)
+                append("</script>")
+                append(html, insertAt, html.length)
+            }
         }
     }
 }

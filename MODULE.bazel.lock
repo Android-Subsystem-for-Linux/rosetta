@@ -3932,14 +3932,14 @@
       }
     },
     "//bazel/toolchains/android_sdk:extensions.bzl%android_sdk_tools": {
-      "37.2:36.1.0": {
+      "37.0:36.1.0": {
         "build_tools": {
           "sha1": "936a0d6bd5ae3e2118a7567dddbc95ff67ed46e9",
           "url": "https://dl.google.com/android/repository/build-tools_r36.1_linux.zip"
         },
         "platform": {
-          "sha1": "d52b3062af96f7c4dfdca5a479cd1db33ae83762",
-          "url": "https://dl.google.com/android/repository/platform-37.2_r02.zip"
+          "sha1": "ed8ebf7f8822a4de5686d427f237d2fa30ff7410",
+          "url": "https://dl.google.com/android/repository/platform-37.0_r02.zip"
         }
       }
     },

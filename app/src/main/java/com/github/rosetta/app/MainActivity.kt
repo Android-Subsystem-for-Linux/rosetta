@@ -10,8 +10,8 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
-import android.view.View
 import android.view.accessibility.AccessibilityManager
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -58,13 +58,40 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.mozilla.geckoview.BasicSelectionActionDelegate
-import org.mozilla.geckoview.GeckoResult
-import org.mozilla.geckoview.GeckoView
 
-/** Hosts the bundled Arcane web dashboard inside a full-screen Compose-embedded GeckoView. */
+/** Hosts the bundled Arcane web dashboard inside a full-screen Compose-embedded WebView. */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    /** Holds an in-flight background snapshot until consumed by restore or discarded on resume. */
+    private class PendingSnapshot {
+        private var bitmap: Bitmap? = null
+        private var closed = false
+
+        @Synchronized
+        fun complete(result: Bitmap?) {
+            if (closed) {
+                result?.recycle()
+            } else {
+                bitmap = result
+            }
+        }
+
+        @Synchronized
+        fun consume(): Bitmap? {
+            closed = true
+            val result = bitmap
+            bitmap = null
+            return result
+        }
+
+        @Synchronized
+        fun discard() {
+            closed = true
+            bitmap?.recycle()
+            bitmap = null
+        }
+    }
+
     @Inject lateinit var host: DashboardHost
 
     @Inject lateinit var appPreferences: AppPreferences
@@ -72,14 +99,13 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var launchState: DashboardLaunchState
 
     private val prompts = DashboardPrompts(this)
-    private val selection = BasicSelectionActionDelegate(this)
 
     private var launchScreen by mutableStateOf<DashboardLaunchScreen?>(null)
     private var restoreScreen by mutableStateOf<DashboardRestoreScreen?>(null)
     private var showNotificationDialog by mutableStateOf(false)
     private var pageDark by mutableStateOf(false)
     private lateinit var page: DashboardBridge.Frame
-    private var snapshot: GeckoResult<Bitmap>? = null
+    private var snapshot: PendingSnapshot? = null
     private var lateFailure: Exception? = null
     private var canGoBack = false
     private var systemInsets = Insets.NONE
@@ -121,7 +147,6 @@ class MainActivity : ComponentActivity() {
             pageDark = host.pageDark
             canGoBack = host.canGoBack
             updateBars(!pageDark, !pageDark)
-            cover(null)
             splash.setOnExitAnimationListener { it.remove() }
             markFullyDrawn()
         } else {
@@ -133,10 +158,9 @@ class MainActivity : ComponentActivity() {
             DashboardHost.UiHost(
                 activity = this,
                 prompts = prompts,
-                selection = selection,
                 onBackStack = ::onBackStack,
                 onPageFailed = ::onPageFailed,
-                onRestoring = { cover(null) },
+                onRestoring = { cover(consumeSnapshot()) },
                 onPainted = { restoreScreen?.reveal(::uncover) },
                 onScheme = ::onPageScheme,
                 onOpenDisplay = ::openDisplay,
@@ -154,21 +178,21 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Captures the page as soon as the app loses the top resumed position: with shell transitions
-     * [onPause] and [onStop] arrive milliseconds apart after the transition ends, so a readback
-     * started in [onPause] is aborted when [onStop] destroys the surface and pauses the compositor.
+     * Captures the page as soon as the app loses top-resumed position so [PixelCopy] reads the
+     * window before [onStop] tears down the hardware surface; consumed only if the renderer dies
+     * in the background.
      */
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
-        if (isTopResumedActivity) snapshot = null else capturePage()
+        if (isTopResumedActivity) discardSnapshot() else capturePage()
     }
 
     /** API 26–28 equivalent of [onTopResumedActivityChanged], covering Android 9 recents gestures. */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
-        if (hasFocus) snapshot = null else capturePage()
+        if (hasFocus) discardSnapshot() else capturePage()
     }
 
     /** Fallback capture for pauses that do not lose top-resumed or window focus first, such as sleep. */
@@ -177,26 +201,14 @@ class MainActivity : ComponentActivity() {
         capturePage()
     }
 
-    override fun onStart() {
-        super.onStart()
-        val pending = snapshot ?: return
-        snapshot = null
-        pending.runCatching {
-            poll(0)
-        }.onSuccess {
-            cover(it)
-        }.onFailure {
-            Log.w(TAG, "Could not capture the page as the app left", it)
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         suppressRestoreCapture = false
-        snapshot = null
+        discardSnapshot()
     }
 
     override fun onDestroy() {
+        discardSnapshot()
         notificationOffer?.cancel()
         notificationOffer = null
         showNotificationDialog = false
@@ -221,26 +233,12 @@ class MainActivity : ComponentActivity() {
             ) {
                 AndroidView(
                     factory = { context ->
-                        GeckoView(context).also { view ->
-                            view.importantForAccessibility =
-                                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                            view.isFocusable = false
-                            host.attachView(view)
-                        }
+                        FrameLayout(context).also(host::attachContainer)
                     },
-                    update = { view ->
-                        view.importantForAccessibility = if (pageInteractive) {
-                            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                        } else {
-                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                        }
-                        if (pageInteractive) {
-                            view.isFocusableInTouchMode = true
-                        } else {
-                            view.isFocusable = false
-                        }
+                    update = {
+                        host.setInteractive(pageInteractive)
                     },
-                    onRelease = { view -> host.detachView(view) },
+                    onRelease = host::detachContainer,
                     modifier = Modifier.fillMaxSize(),
                 )
                 // Launch screen sits below restore screen so a failed restore fades out over it.
@@ -248,7 +246,6 @@ class MainActivity : ComponentActivity() {
                 restoreScreen?.Content()
             }
         }
-        prompts.Content(dark = pageDark)
         if (showNotificationDialog && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             DashboardNotificationDialog.Content(
                 dark = pageDark,
@@ -307,9 +304,36 @@ class MainActivity : ComponentActivity() {
             return
         }
         val radius = SNAPSHOT_BLUR_DP * resources.displayMetrics.density
-        snapshot = host.capturePixels()?.withHandler(QueuedWork.handler)?.map { picture ->
-            picture?.let { BitmapBlur.blur(this, it, radius) }
+        val appContext = applicationContext
+        val pending = PendingSnapshot()
+        snapshot = pending
+        host.capturePixels(window, QueuedWork.handler) { raw ->
+            if (raw == null) {
+                pending.complete(null)
+                return@capturePixels
+            }
+            try {
+                val blurred = BitmapBlur.blur(appContext, raw, radius)
+                if (blurred !== raw) raw.recycle()
+                pending.complete(blurred)
+            } catch (error: Exception) {
+                raw.recycle()
+                Log.w(TAG, "Could not blur captured page snapshot", error)
+                pending.complete(null)
+            }
         }
+    }
+
+    private fun consumeSnapshot(): Bitmap? {
+        val pending = snapshot ?: return null
+        snapshot = null
+        return pending.consume()
+    }
+
+    private fun discardSnapshot() {
+        val pending = snapshot ?: return
+        snapshot = null
+        pending.discard()
     }
 
     private fun openLaunchScreen(fromSplash: Boolean): DashboardLaunchScreen {
@@ -328,9 +352,10 @@ class MainActivity : ComponentActivity() {
         return screen
     }
 
-    /** Covers the handed-over page until it paints again; [picture] is how it looked. */
+    /** Covers the handed-over page while its WebView renderer restores; [picture] is blurred. */
     private fun cover(picture: Bitmap?) {
         if (launchScreen != null || restoreScreen != null) return
+        host.setInteractive(false)
         notificationOffer?.cancel()
         notificationOffer = null
         val screen = DashboardRestoreScreen(this, lifecycleScope, picture, page)
@@ -464,7 +489,7 @@ class MainActivity : ComponentActivity() {
         oled: Boolean,
     ) {
         suppressRestoreCapture = true
-        snapshot = null
+        discardSnapshot()
         startActivity(DisplayActivity.createIntent(this, containerId, containerName, dark, oled))
     }
 

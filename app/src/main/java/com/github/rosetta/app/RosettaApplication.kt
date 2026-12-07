@@ -1,7 +1,6 @@
 package com.github.rosetta.app
 
 import android.app.Application
-import android.content.res.Configuration
 import android.util.Log
 import com.github.rosetta.app.di.ProcessScope
 import com.github.rosetta.startup.StartupEngine
@@ -13,8 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 
 /**
  * Multi-process Application root. Dispatches process-filtered startup DAGs via [StartupEngine]:
- * the main UI process prewarms GeckoView + Arcane, `:supervisor` pre-opens Room DB + cleans asset
- * staging, while `:worker*` and Gecko child processes execute zero startup tasks.
+ * the main UI process prewarms WebView + Arcane, `:supervisor` pre-opens Room DB + cleans asset
+ * staging, while `:worker*` processes execute zero startup tasks.
  */
 @HiltAndroidApp
 class RosettaApplication : Application() {
@@ -32,13 +31,6 @@ class RosettaApplication : Application() {
                 }
             }
         }
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        startupEngine
-            .getCompletedOrNull<DashboardBrowser>(DashboardStartupTasks.TASK_DASHBOARD_BROWSER)
-            ?.syncConfiguration(newConfig)
     }
 
     private fun isInstrumented(): Boolean =

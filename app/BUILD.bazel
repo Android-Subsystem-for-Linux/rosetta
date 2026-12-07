@@ -38,13 +38,13 @@ _APP_DEPS = [
     "@android_maven//:androidx_datastore_datastore_preferences",
     "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
     "@android_maven//:androidx_profileinstaller_profileinstaller",
+    "@android_maven//:androidx_webkit_webkit",
     "@android_maven//:androidx_window_window",
     "@android_maven//:com_google_dagger_hilt_android",
     "@android_maven//:com_squareup_okhttp3_okhttp",
     "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
     "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
-    "@android_maven//:org_mozilla_geckoview_geckoview_arm64_v8a",
 ]
 
 splash_portraits_res(

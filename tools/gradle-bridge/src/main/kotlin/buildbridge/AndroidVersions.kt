@@ -5,7 +5,6 @@ import java.io.File
 /** Parses Android SDK, NDK, AGP, and Kotlin versions from the single Starlark source of truth. */
 internal data class AndroidVersions(
     val compileSdk: Int,
-    val compileSdkMinor: Int,
     val targetSdk: Int,
     val minSdk: Int,
     val ndkVersion: String,
@@ -18,7 +17,6 @@ internal data class AndroidVersions(
             val text = file.readText(Charsets.UTF_8)
             return AndroidVersions(
                 compileSdk = readInt(text, "ANDROID_COMPILE_SDK", file),
-                compileSdkMinor = readInt(text, "ANDROID_COMPILE_SDK_MINOR", file),
                 targetSdk = readInt(text, "ANDROID_TARGET_SDK", file),
                 minSdk = readInt(text, "ANDROID_MIN_SDK", file),
                 ndkVersion = readString(text, "ANDROID_NDK_VERSION", file),

@@ -9,24 +9,19 @@ import com.github.rosetta.startup.Triggers
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoWebExecutor
-import org.mozilla.geckoview.WebExtension
 
 /**
  * Compile-time startup DAG for the main UI process.
  *
- * Four independent root tasks (`preferences`, `arcane_config`, `gecko_runtime`,
- * `supervisor_engine`) fan out concurrently at `Application.onCreate()`, followed by parallel
- * Gecko warmup (`bridge_extension`, `dashboard_browser`) and backend bring-up
- * (`loopback_default_ip`, `arcane_container` -> `arcane_sign_in`), converging at `dashboard_load`.
+ * Four independent root tasks (`preferences`, `arcane_config`, `dashboard_browser`,
+ * `supervisor_engine`) fan out concurrently at `Application.onCreate()`: WebView provider warmup
+ * runs in parallel with backend bring-up (`loopback_default_ip`, `arcane_container` ->
+ * `arcane_sign_in`), converging at `dashboard_load`.
  */
 object DashboardStartupTasks {
     const val TASK_PREFERENCES = "preferences"
     const val TASK_ARCANE_CONFIG = "arcane_config"
-    const val TASK_GECKO_RUNTIME = "gecko_runtime"
     const val TASK_SUPERVISOR_ENGINE = "supervisor_engine"
-    const val TASK_BRIDGE_EXTENSION = "bridge_extension"
     const val TASK_DASHBOARD_BROWSER = "dashboard_browser"
     const val TASK_LOOPBACK_DEFAULT_IP = "loopback_default_ip"
     const val TASK_ARCANE_CONTAINER = "arcane_container"
@@ -48,12 +43,14 @@ object DashboardStartupTasks {
             arcaneBootstrap.loadLaunchConfig()
         }
 
-    @Task(name = TASK_GECKO_RUNTIME)
+    @Task(name = TASK_DASHBOARD_BROWSER)
     @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
-    suspend fun createGeckoRuntime(@ApplicationContext context: Context): GeckoRuntime =
-        withContext(Dispatchers.Main.immediate) {
-            DashboardBrowser.createRuntime(context)
-        }
+    suspend fun warmDashboardBrowser(
+        @ApplicationContext context: Context,
+        host: DashboardHost,
+    ): DashboardBrowser = withContext(Dispatchers.Main.immediate) {
+        host.createBrowser(context)
+    }
 
     @Task(name = TASK_SUPERVISOR_ENGINE, retryOnFailure = true)
     @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
@@ -63,23 +60,6 @@ object DashboardStartupTasks {
     ): ArcaneBootstrap.EngineConnection = withContext(Dispatchers.IO) {
         launchState.stage(R.string.status_starting_engine)
         arcaneBootstrap.connectEngine()
-    }
-
-    @Task(name = TASK_BRIDGE_EXTENSION, retryOnFailure = true)
-    @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
-    suspend fun installBridgeExtension(
-        @Task(TASK_GECKO_RUNTIME) runtime: GeckoRuntime,
-    ): WebExtension = withContext(Dispatchers.Main.immediate) {
-        DashboardBrowser.installExtension(runtime)
-    }
-
-    @Task(name = TASK_DASHBOARD_BROWSER)
-    @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
-    suspend fun warmDashboardBrowser(
-        @Task(TASK_GECKO_RUNTIME) runtime: GeckoRuntime,
-        host: DashboardHost,
-    ): DashboardBrowser = withContext(Dispatchers.Main.immediate) {
-        host.createBrowser(runtime)
     }
 
     @Task(
@@ -115,11 +95,11 @@ object DashboardStartupTasks {
     @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
     suspend fun signInArcane(
         @Task(TASK_ARCANE_CONTAINER) session: ArcaneBootstrap.Session,
-        @Task(TASK_GECKO_RUNTIME) runtime: GeckoRuntime,
+        @Task(TASK_DASHBOARD_BROWSER) browser: DashboardBrowser,
         launchState: DashboardLaunchState,
     ): ArcaneBootstrap.Session {
         launchState.stage(R.string.status_signing_in)
-        session.signIn(GeckoWebExecutor(runtime))
+        session.signIn(browser.cookieManager)
         return session
     }
 
@@ -127,12 +107,11 @@ object DashboardStartupTasks {
     @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
     suspend fun loadDashboard(
         @Task(TASK_ARCANE_SIGN_IN) session: ArcaneBootstrap.Session,
-        @Task(TASK_BRIDGE_EXTENSION) extension: WebExtension,
         @Task(TASK_DASHBOARD_BROWSER) browser: DashboardBrowser,
         host: DashboardHost,
         launchState: DashboardLaunchState,
     ): DashboardBridge = withContext(Dispatchers.Main.immediate) {
         launchState.stage(R.string.status_opening_page)
-        host.loadDashboard(session, browser, extension)
+        host.loadDashboard(session, browser)
     }
 }

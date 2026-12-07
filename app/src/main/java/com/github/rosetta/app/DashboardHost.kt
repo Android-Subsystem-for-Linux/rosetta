@@ -1,7 +1,11 @@
 package com.github.rosetta.app
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.os.Handler
 import android.util.Log
+import android.view.Window
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import com.github.rosetta.app.di.ProcessScope
@@ -13,16 +17,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import org.mozilla.geckoview.BasicSelectionActionDelegate
-import org.mozilla.geckoview.GeckoResult
-import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoView
-import org.mozilla.geckoview.WebExtension
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 /**
  * Process-scoped UI coordinator bridging [MainActivity] and the [StartupEngine]-orchestrated
- * dashboard runtime (`GeckoRuntime`, `DashboardBrowser`, `DashboardBridge`, `ArcaneBootstrap`).
+ * dashboard runtime (`DashboardBrowser`, `DashboardBridge`, `ArcaneBootstrap`).
  */
 @Singleton
 class DashboardHost @Inject constructor(
@@ -33,7 +35,6 @@ class DashboardHost @Inject constructor(
     class UiHost(
         val activity: ComponentActivity,
         val prompts: DashboardPrompts,
-        val selection: BasicSelectionActionDelegate,
         val onBackStack: (canGoBack: Boolean) -> Unit,
         val onPageFailed: (Exception) -> Unit,
         val onRestoring: () -> Unit,
@@ -49,7 +50,8 @@ class DashboardHost @Inject constructor(
 
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ui: UiHost? = null
-    private var pendingView: GeckoView? = null
+    private var pendingContainer: FrameLayout? = null
+    private var pendingInteractive = false
     private var browser: DashboardBrowser? = null
     private var activeSession: ArcaneBootstrap.Session? = null
     private var bridge: DashboardBridge? = null
@@ -79,26 +81,26 @@ class DashboardHost @Inject constructor(
         get() = browser?.canGoBack == true
 
     /** Called on the main thread by [DashboardStartupTasks.warmDashboardBrowser]. */
-    internal fun createBrowser(runtime: GeckoRuntime): DashboardBrowser {
+    internal fun createBrowser(context: Context): DashboardBrowser {
         browser?.let { return it }
         val created = DashboardBrowser(
-            runtime = runtime,
+            context = context,
             onBackStack = ::onBackStack,
             onFailed = ::onBrowserFailure,
             onRestoring = ::onRestoring,
             onPainted = ::onPainted,
         )
         browser = created
+        created.setInteractive(pendingInteractive)
         ui?.let { active ->
             created.attachActivity(
                 DashboardBrowser.ActivityHost(
                     activity = active.activity,
                     prompts = active.prompts,
-                    selection = active.selection,
                 ),
             )
         }
-        pendingView?.let(created::attachView)
+        pendingContainer?.let(created::attachContainer)
         return created
     }
 
@@ -106,7 +108,6 @@ class DashboardHost @Inject constructor(
     internal fun loadDashboard(
         session: ArcaneBootstrap.Session,
         browser: DashboardBrowser,
-        extension: WebExtension,
     ): DashboardBridge {
         activeSession = session
         val nextBridge = DashboardBridge(
@@ -115,12 +116,13 @@ class DashboardHost @Inject constructor(
             viewportSize = browser::viewportSize,
             viewport = ::viewportMessage,
             onScheme = ::onPageScheme,
+            onDownload = ::onDownload,
             onOpenDisplay = ::onOpenDisplay,
         )
         bridge = nextBridge
         val fresh = freshSessionPending
         freshSessionPending = false
-        browser.load(session.landingUrl, nextBridge, extension, freshSession = fresh)
+        browser.load(session.landingUrl, nextBridge, freshSession = fresh)
         return nextBridge
     }
 
@@ -130,7 +132,6 @@ class DashboardHost @Inject constructor(
             DashboardBrowser.ActivityHost(
                 activity = next.activity,
                 prompts = next.prompts,
-                selection = next.selection,
             ),
         )
         pendingPageFailure?.let { error ->
@@ -146,19 +147,28 @@ class DashboardHost @Inject constructor(
         ui = null
     }
 
-    fun attachView(view: GeckoView) {
-        pendingView = view
-        browser?.attachView(view)
+    fun attachContainer(container: FrameLayout) {
+        pendingContainer = container
+        browser?.attachContainer(container)
     }
 
-    fun detachView(view: GeckoView) {
-        if (pendingView === view) pendingView = null
-        browser?.detachView(view)
+    fun detachContainer(container: FrameLayout) {
+        if (pendingContainer === container) pendingContainer = null
+        browser?.detachContainer(container)
     }
 
-    fun capturePixels(): GeckoResult<Bitmap>? = browser?.capturePixels()
+    fun setInteractive(value: Boolean) {
+        pendingInteractive = value
+        browser?.setInteractive(value)
+    }
+
+    fun capturePixels(window: Window, handler: Handler, onResult: (Bitmap?) -> Unit) {
+        val activeBrowser = browser ?: return onResult(null)
+        activeBrowser.capturePixels(window, handler, onResult)
+    }
 
     fun focusForAccessibility() {
+        pendingInteractive = true
         browser?.focusForAccessibility()
     }
 
@@ -208,7 +218,7 @@ class DashboardHost @Inject constructor(
         return activeBridge.firstFrame(lifecycle)
     }
 
-    /** Invalidates only the affected startup subgraph and requests a fresh session on reload. */
+    /** Invalidates only the affected startup subgraph and requests a fresh WebView on reload. */
     fun retry() {
         freshSessionPending = true
         pendingPageFailure = null
@@ -259,6 +269,10 @@ class DashboardHost @Inject constructor(
         ui?.onScheme?.invoke(dark)
     }
 
+    private fun onDownload(name: String, data: ByteArray) {
+        ui?.prompts?.save(name, data)
+    }
+
     private fun onOpenDisplay(
         containerId: String,
         containerName: String,
@@ -268,11 +282,14 @@ class DashboardHost @Inject constructor(
         ui?.onOpenDisplay?.invoke(containerId, containerName, dark, oled)
     }
 
-    /** Safe-area and hinge CSS variables; Gecko's own env() insets omit the system bars below API 30. */
-    private fun viewportMessage(): JSONObject = JSONObject()
-        .put("type", "viewport")
-        .put("properties", JSONObject(insetCss + hingeCss))
-        .put("posture", posture)
+    /** Safe-area and hinge CSS variables; WebView's own env() insets omit system bars on older APIs. */
+    private fun viewportMessage(): JsonObject = buildJsonObject {
+        put("type", "viewport")
+        putJsonObject("properties") {
+            for ((key, value) in insetCss + hingeCss) put(key, value)
+        }
+        put("posture", posture)
+    }
 
     private companion object {
         const val TAG = "DashboardHost"

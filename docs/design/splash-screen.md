@@ -2,27 +2,27 @@
 
 [文档目录](../README.md) · [构建](../development/building.md) · [安装](../guide/running.md#1-构建与安装)
 
-打开 App 时，Android 显示角色图案，`RosettaApplication` 通过内部并发启动框架 `StartupEngine` 在主界面进程按编译期声明的 `DashboardStartupTasks` DAG 并行预热本机 Arcane 服务、`GeckoRuntime`、内置网页桥扩展与预开会话；`MainActivity` 仅通过 Compose `AndroidView` 轻量创建并附着 `GeckoView`。准备超过 900 ms，角色收进底部的状态胶囊，下面露出容器页的骨架。容器页挂载首批列表或空状态、绑定交互后通知 Android，启动界面在原位淡出，把画面、触控和焦点交给真实页面。进程存活期间 `MainActivity` 销毁重建或退出重进时直接复用已有会话与服务连接，附着新 `GeckoView` 并等首次合成后揭开恢复遮罩；从后台返回同样由恢复遮罩接续系统快照，见[从后台返回](#从后台返回)。
+打开 App 时，Android 显示角色图案，`RosettaApplication` 通过内部并发启动框架 `StartupEngine` 在主界面进程按编译期声明的 `DashboardStartupTasks` DAG 并行预热本机 Arcane 服务与进程级系统 WebView（`DashboardBrowser`，基于 `androidx.webkit` 按运行时能力自适应至 API 26）；`MainActivity` 仅通过 Compose `AndroidView` 轻量附着容器。准备超过 900 ms，角色收进底部的状态胶囊，下面露出容器页的骨架。容器页挂载首批列表或空状态、绑定交互后通知 Android，等 `WebView.postVisualStateCallback` 确认已绘制后启动界面在原位淡出，把画面、触控和焦点交给真实页面。进程存活期间 `MainActivity` 销毁重建或退出重进时直接复用已有 WebView 与服务连接；若后台期间 WebView 渲染进程被系统回收，回到前台时由恢复遮罩接续离开前的模糊截图，见[渲染进程恢复](#渲染进程恢复)。
 
 ## 启动契约
 
 ```mermaid
 flowchart TD
     A["RosettaApplication（StartupEngine 按进程路由）"] --> B["MainActivity：系统角色动画 → 同位静帧 → 收进状态胶囊、骨架升起"]
-    A --> C["IO 并行根节点：bundled_image / arcane_credentials / projects_dir / supervisor_engine → loopback_default_ip + arcane_container → arcane_sign_in"]
-    A --> W["Main 根节点：gecko_runtime（禁 Fission 与独立扩展进程）→ 并行 bridge_extension + dashboard_browser"]
-    C --> D["dashboard_load：打开 /containers（复用已预热内容进程）"]
+    A --> C["IO 并行根节点：preferences / arcane_config / supervisor_engine → loopback_default_ip + arcane_container → arcane_sign_in"]
+    A --> W["Main 根节点：dashboard_browser（预热系统 WebView 与 CookieManager）"]
+    C --> D["dashboard_load：打开 /containers（复用已预热 WebView）"]
     W --> C
     W --> D
     D --> E["Svelte 挂载当前环境的列表或空状态"]
-    E --> F["网页桥通知 → 测量标题与底部导航"]
+    E --> F["网页桥通知 → 测量标题与底部导航 → postVisualStateCallback"]
     F --> G["启动界面原位淡出，露出真实页面"]
     B --> G
 ```
 
-登录在引擎就绪之后进行，经 `GeckoWebExecutor` 请求 Arcane 的认证接口：这些请求与页面共用同一个 Cookie 库，已有的会话直接沿用，新签发的 Cookie 无需转交。`StartupEngine` 按 `@Trigger(processes = ...)` 精确隔离各进程：仅主界面进程执行 `DashboardStartupTasks`，`:supervisor` 进程只执行 `SupervisorStartupTasks`（并行打开 `supervisor.db` 与清理资产暂存目录），`:worker*`、Gecko 子进程与测试进程不会拉起 GeckoView 或 Arcane。首屏交接完成时 `MainActivity` 调用 `reportFullyDrawn()` 向系统与 Macrobenchmark 报告 TTFD；`:app` 显式接入 `androidx.profileinstaller`（1.4.1，修复多进程 Profile 采集/安装）并随 release APK 打包由 `:baselineprofile` 采集的 Baseline Profile 与 Startup Profile（覆盖主进程、`:supervisor`、Worker 及 Gecko 子进程启动热点）。网页桥、Cookie 与页面托管的结构见[模块](../architecture/modules.md)。
+登录在容器就绪与 WebView 预热之后进行，经 `HttpURLConnection` 请求 Arcane 的认证接口，将签发的 `Set-Cookie` 写入 `CookieManager` 并立即 `flush()`，让 WebView 直接带有效会话打开页面。`StartupEngine` 按 `@Trigger(processes = ...)` 精确隔离各进程：仅主界面进程执行 `DashboardStartupTasks`，`:supervisor` 进程只执行 `SupervisorStartupTasks`（并行打开 `supervisor.db` 与清理资产暂存目录），`:worker*` 与测试进程不会拉起 WebView 或 Arcane。首屏交接完成时 `MainActivity` 调用 `reportFullyDrawn()` 向系统与 Macrobenchmark 报告 TTFD；`:app` 显式接入 `androidx.profileinstaller`（1.4.1，修复多进程 Profile 采集/安装）并随 release APK 打包由 `//app/benchmark` 采集的 Baseline Profile 与 Startup Profile（覆盖主进程、`:supervisor` 与 Worker 启动热点）。网页桥、Cookie 与页面托管的结构见[模块](../architecture/modules.md)。
 
-依赖版本以 [版本目录](../../gradle/libs.versions.toml) 的 `coreSplashscreen` 为准。启动主题只设在 `MainActivity`，Application 与 Worker、Supervisor 继续使用原主题，运行框架不依赖启动图案。
+依赖版本以 [MODULE.bazel](../../MODULE.bazel) 为准。启动主题只设在 `MainActivity`，Application 与 Worker、Supervisor 继续使用原主题，运行框架不依赖启动图案。
 
 | 项目 | 契约 |
 |---|---|
@@ -36,7 +36,7 @@ flowchart TD
 
 ## 加载界面
 
-骨架照着网页的布局画出容器页，交接时只需淡出覆盖层，网页本身不平移也不缩放。GeckoView 用 SurfaceView 绘制，跟随原生动画做变换并不可靠，所以动画全部放在覆盖层上。
+骨架照着网页的布局画出容器页，交接时只需淡出覆盖层，网页本身不平移也不缩放，避免在交接帧对硬件加速的 WebView 做几何变换。
 
 | 元素 | 来源与行为 |
 |---|---|
@@ -58,33 +58,33 @@ flowchart TD
 
 ## 就绪与失败
 
-容器页就绪由当前环境的真实查询结果驱动。登录提示可以单独接手。网页桥（内置扩展 `assets/bridge` 的 content script）在主文档里提供页面使用的 `window.rosettaBridge`，并只接受本机 Arcane 来源的连接。Android 收到首屏通知后，让 content script 在两帧之后测量标题和底部导航的位置，再开始交接。Activity 停止（熄屏、锁屏或切到后台）时页面没有绘制表面，Gecko 不执行帧回调，首屏等待停止计时；回到前台后重新计满 45 秒，挂起的帧回调随页面重绘继续执行。安全区与折叠屏铰链在连接时写入网页，之后变化时更新。
+容器页就绪由当前环境的真实查询结果驱动。登录提示可以单独接手。网页桥脚本 `assets/bridge.js`（纯 ES5）按系统 WebView 能力分三级接入并只向本机 Arcane 来源（`http://127.0.0.1:3552`）暴露 `window.rosettaBridge`：WebView ≥ 106 使用 `WEB_MESSAGE_LISTENER` + `DOCUMENT_START_SCRIPT`；WebView 82–105 使用 `WEB_MESSAGE_LISTENER` 搭配 `shouldInterceptRequest` 在同源主文档 `<head>` 注入脚本；API 26 原装 WebView（Chromium 58–81）降级为在主线程校验同源的 `@JavascriptInterface` + `evaluateJavascript` 搭配 `<head>` 注入。Android 收到首屏通知后让脚本测量标题和底部导航的位置，经 `WebView.postVisualStateCallback` 确认页面已提交绘制后再开始交接。Activity 停止（熄屏、锁屏或切到后台）时首屏等待停止计时；回到前台后重新计满 45 秒。安全区与折叠屏铰链在连接时写入网页，之后变化时更新。
 
 | 失败 | 界面 | 重试 |
 |---|---|---|
 | 引擎、镜像、容器、健康检查或登录 | 错误卡 | 重新准备服务 |
-| 首屏路由错误、主文档加载错误、在前台连续 45 秒没有首屏、页面首次绘制前内容进程退出 | 错误卡；交接之后发生时启动界面以失败状态回到页面上方 | 只换一个新的 Gecko 会话重开网页 |
-| 页面已经显示后内容进程退出（前台崩溃或后台被回收） | 不报错，[恢复遮罩](#从后台返回)盖住页面，直到新会话首次绘制 | 新会话恢复原来的历史和地址；没有记录到状态、或恢复后首次绘制前又退出才按上一行处理 |
+| 首屏路由错误、主文档加载错误、在前台连续 45 秒没有首屏、渲染进程崩溃（`didCrash = true`）或页面首次绘制前退出 | 错误卡；交接之后发生时启动界面以失败状态回到页面上方 | 只换一个新的 WebView 重开网页 |
+| 页面已经显示后渲染进程被系统回收（`didCrash = false`） | 不报错，[恢复遮罩](#渲染进程恢复)盖住页面，直到新 WebView 首次绘制 | 新 WebView 通过 `restoreState` 恢复原来的历史和地址；没有记录到状态、或恢复后首次绘制前又退出才按上一行处理 |
 
-页面是否“已经显示”按首次内容绘制判断，与收到退出通知时的前后台状态无关：界面进程在后台被冻结时，系统回收内容进程的通知要等回到前台才送到，按生命周期判断会把这种情况误报成前台崩溃。恢复后的页面不套容器页骨架，它不一定是容器页。
+页面是否“已经显示”按 `onPageCommitVisible` 后的 `postVisualStateCallback` 完成判断。恢复后的页面不套容器页骨架，它不一定是容器页。
 
-引擎就绪前预热的空白会话如果失去内容进程，打开网页时直接换新会话，不算失败。返回仍在运行的界面保留页面和滚动位置。引擎栏的 CPU 和内存采样独立更新。
+引擎就绪前预热的空白 WebView 如果失去渲染进程，打开网页时直接换新 WebView，不算失败。返回仍在运行的界面时 WebView 视图直接保留页面和滚动位置，无需遮罩。引擎栏的 CPU 和内存采样独立更新。
 
-## 从后台返回
+## 渲染进程恢复
 
-GeckoView 的 Surface 随窗口进入后台而销毁，回到前台后要等 Gecko 重新合成一帧才有画面。后台期间内容进程如果被系统回收，还要等新会话恢复页面并首次绘制。这段时间由恢复遮罩盖住页面：先用离开时的页面截图接续系统的任务快照，等得久了再给出状态胶囊。
+正常退到后台再返回时，只要系统没有回收 WebView 渲染进程，页面立刻可见，不显示恢复遮罩。后台期间渲染进程若被系统回收（`onRenderProcessGone(didCrash = false)`），原 WebView 不能复用，回到前台后需要用新 WebView 通过 `restoreState` 重建页面并等待首次提交绘制。这段时间由恢复遮罩盖住页面：先用离开时的模糊页面截图接续系统的任务快照，等得久了再给出状态胶囊。
 
 | 时机 | 行为 |
 |---|---|
-| 离开前台 | 页面已交接且没有遮罩时，在 API 29+ 失去顶层活动位置（`onTopResumedActivityChanged(false)`）或 API 26–28 失去窗口焦点（`onWindowFocusChanged(false)`）时即用 `GeckoView.capturePixels()` 截取页面并在后台线程经 OpenGL ES 3.0 高斯模糊，`onPause` 兜底；取消离开或回到前台时丢弃未消费的截图。Shell Transitions 与 Android 9 手势过渡下 `onPause` 与 `onStop` 紧邻到达，等到 `onPause` 才发起异步读回会被 `onStop` 销毁 Surface 并暂停合成器中断 |
-| 回到前台（`onStart`） | 有截图就铺在页面上方。截图尺寸与窗口不符时改用页面底色。遮罩期间触摸不交给页面，返回键不在页面内后退 |
-| 内容进程已被回收 | 新会话恢复页面；没有截图（前台被回收、截图失败）时以页面底色遮罩开始 |
+| 离开前台 | 页面已交接且没有遮罩时，在 API 29+ 失去顶层活动位置（`onTopResumedActivityChanged(false)`）或 API 26–28 失去窗口焦点（`onWindowFocusChanged(false)`）时即通过 API 26 `PixelCopy.request` 截取 WebView 区域并在后台线程经 OpenGL ES 3.0（`BitmapBlur`）高斯模糊，`onPause` 兜底；未发生渲染进程恢复时在取消离开或 `onResume` 时丢弃并回收未消费的截图 |
+| 回到前台（渲染进程存活） | 直接显示原 WebView，不触发恢复遮罩，丢弃未消费的截图 |
+| 回到前台（渲染进程已被回收） | `DashboardBrowser.onStart` 触发恢复，先消费已准备好的模糊截图铺在页面上方（无截图或尺寸不符时改用页面底色），同时新建 WebView 并 `restoreState`；遮罩期间触摸不交给页面，返回键不在页面内后退 |
 | 300 ms 内重新绘制 | 遮罩 120 ms 淡出，与系统快照衔接时看不出切换 |
 | 300 ms 后仍未绘制 | 200 ms 内蒙上 12% 的页面底色，表示页面暂不可操作。状态胶囊在底部导航的位置淡入，240 ms 内落到启动时的位置，头像、「正在恢复页面」和进度线随之出现。宽屏或窗口尺寸与首屏测量时不同，胶囊从头像处向右展开；减少动效时只淡入 |
 | 重新绘制 | 竖屏紧凑布局时胶囊 120 ms 收回底部导航，整层在 60–260 ms 淡出；其他情况 260 ms 淡出。减少动效 80 ms 淡变，系统关闭动画时直接移除 |
 | 恢复失败 | 启动界面以失败状态出现在遮罩下方，遮罩 260 ms 淡出 |
 
-“重新绘制”按会话区分。页面仍在显示时，取回到前台后的首次合成：Surface 换新后 Gecko 重启合成器并再次报告 `onFirstComposite`，首次内容绘制状态则保持不变。恢复出的新会话取 `onFirstContentfulPaint`。
+“重新绘制”以 `onPageCommitVisible` 后挂载的 `WebView.postVisualStateCallback` 完成为准。
 
 ## 发布素材与 LFS
 

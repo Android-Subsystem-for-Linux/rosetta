@@ -10,7 +10,7 @@
 |---|---|---|
 | Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.3.3`） | 仓库根统一构建引擎；由 Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go、Rust、Kotlin、Node.js、pnpm、Cosmocc、Buf/protoc 等全部宿主与交叉工具链；通过 Android Studio 打开仓库根时，若本机未安装匹配版本会由 `tools/gradle-bridge` 自动从官方 Releases 下载并校验 SHA-256 |
 | JDK | 启动 `./gradlew` 需要 17 及以上 | Gradle daemon 固定用 JDK 25（[gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties)），本机没有时自动下载；Bazel 编译使用自带远端/本地 JDK |
-| Android SDK / NDK / CMake | 以 [bazel/toolchains/android_versions.bzl](../../bazel/toolchains/android_versions.bzl) 为准 | `ANDROID_COMPILE_SDK`（含 `ANDROID_COMPILE_SDK_MINOR`，GeckoView 要求 37.2）、`ANDROID_TARGET_SDK`、`ANDROID_MIN_SDK`、`ANDROID_NDK_VERSION`、`ANDROID_BUILD_TOOLS_VERSION`、`ANDROID_CMAKE_VERSION` 与 Kotlin/KSP/Hilt/AGP/ktlint 版本的唯一声明点；Bazel 通过 `@ndk_tools` 与 `@android_sdk_tools` 直接读取该文件并复用 NDK 内置 LLVM/Clang/LLD、`libclang`、`clang-format`、Python 3.11 与 SDK CMake/Ninja |
+| Android SDK / NDK / CMake | 以 [bazel/toolchains/android_versions.bzl](../../bazel/toolchains/android_versions.bzl) 为准 | `ANDROID_COMPILE_SDK`、`ANDROID_TARGET_SDK`、`ANDROID_MIN_SDK`、`ANDROID_NDK_VERSION`、`ANDROID_BUILD_TOOLS_VERSION`、`ANDROID_CMAKE_VERSION` 与 Kotlin/KSP/Hilt/AGP/ktlint 版本的唯一声明点；Bazel 通过 `@ndk_tools` 与 `@android_sdk_tools` 直接读取该文件并复用 NDK 内置 LLVM/Clang/LLD、`libclang`、`clang-format`、Python 3.11 与 SDK CMake/Ninja |
 | Git LFS | 当前稳定版 | 拉取启动素材与测试 rootfs 的 BusyBox；构建和测试使用真实文件，不读取 LFS 指针 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器（打包内置 Arcane OCI 镜像完全由 Bazel 静态完成，不依赖宿主 Docker） |
 

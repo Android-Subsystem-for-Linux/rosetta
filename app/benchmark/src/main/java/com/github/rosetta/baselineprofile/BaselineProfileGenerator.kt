@@ -16,7 +16,7 @@ import org.junit.runner.RunWith
  * worker bootstrap through first dashboard hand-off.
  *
  * Run on a connected arm64 device (API 33+) or userdebug emulator (API 28+) with:
- * `android/gradlew -p android :app:generateBaselineProfile`
+ * `bazel run --config=local //tools/device -- baseline-profile -serial <serial>`
  */
 @RunWith(AndroidJUnit4::class)
 @LargeTest
@@ -40,7 +40,7 @@ class BaselineProfileGenerator {
             pressHome()
             startActivityAndWait()
             // Wait until DashboardLaunchScreen hands over to the rendered Arcane dashboard so
-            // StartupEngine DAG, Compose splash/skeleton, GeckoView, and :supervisor startup are
+            // StartupEngine DAG, Compose splash/skeleton, WebView, and :supervisor startup are
             // all exercised within the recorded profile.
             device.wait(Until.gone(By.res(LAUNCH_OVERLAY_TAG)), LAUNCH_TIMEOUT_MS)
             device.waitForIdle()

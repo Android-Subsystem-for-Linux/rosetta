@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Page tokens shared with the system window theme and GeckoView first-paint cover. -->
+    <!-- Page tokens shared with the system window theme and WebView background. -->
     <color name="dashboard_page">#FFFBECEF</color>
     <color name="dashboard_ink">#FF61354E</color>
     <color name="dashboard_ink_muted">#FF723B5C</color>

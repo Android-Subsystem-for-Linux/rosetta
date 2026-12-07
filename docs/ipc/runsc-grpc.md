@@ -27,7 +27,7 @@ flowchart LR
 | DevToolsRole（`:workerN`） | 受 `SupervisorService` `BIND_IMPORTANT` 保活的按需顶层 Worker；建立唯一认证 gRPC 流并通过公开 AIDL 执行命令与 stdio 转发 |
 | Supervisor 管理层 | Worker 进程树：命名的顶层 Worker、级联停止、死亡记录与退出码；不解释 CLI、port/token、gRPC 消息或容器语义 |
 
-Provider、Role、会话、命令适配和 stdio 都属于 `devtools/android`，不依赖 App 业务类、资源或示例配置。`DevToolsProvider` 位于独立 `:devtools` 进程，`/host/devtools` 与 `/help` 不会唤起 `:supervisor` 或主进程；`DevToolsRole` 经 `@AutoService(RoleFactory::class)` 自动接入通用 Worker 框架，只使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 Service、WorkerTree、Room 或 Supervisor 的私有作用域，不加载 Go/Rust 与 Gecko；普通程序走已有 rootfs 与 exec 路径。
+Provider、Role、会话、命令适配和 stdio 都属于 `devtools/android`，不依赖 App 业务类、资源或示例配置。`DevToolsProvider` 位于独立 `:devtools` 进程，`/host/devtools` 与 `/help` 不会唤起 `:supervisor` 或主进程；`DevToolsRole` 经 `@AutoService(RoleFactory::class)` 自动接入通用 Worker 框架，只使用 `ISupervisor`、`ISentry` 与 `IExecSession`，不访问 Service、WorkerTree、Room 或 Supervisor 的私有作用域，不加载 Go/Rust 与 WebView；普通程序走已有 rootfs 与 exec 路径。
 
 ## 一次命令
 

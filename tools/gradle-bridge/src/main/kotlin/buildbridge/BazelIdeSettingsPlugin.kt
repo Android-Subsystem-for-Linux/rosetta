@@ -163,7 +163,6 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
         project.extensions.configure<ApplicationExtension> {
             namespace = mod.namespace
             compileSdk = versions.compileSdk
-            compileSdkMinor = versions.compileSdkMinor
             defaultConfig {
                 if (ext.applicationId.isNotEmpty()) applicationId = ext.applicationId
                 minSdk = versions.minSdk
@@ -198,7 +197,6 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
         project.extensions.configure<LibraryExtension> {
             namespace = mod.namespace
             compileSdk = versions.compileSdk
-            compileSdkMinor = versions.compileSdkMinor
             defaultConfig {
                 minSdk = versions.minSdk
             }

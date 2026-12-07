@@ -5,14 +5,13 @@ import android.app.UiAutomation
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
-import android.os.Process
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.webkit.WebView
 import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
-import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -21,21 +20,20 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertNotSame
 import org.junit.Test
-import org.mozilla.geckoview.GeckoSession
-import org.mozilla.geckoview.GeckoView
 
 class DashboardLaunchTest {
     @Test
     fun killedPageRestoresWhereItWas() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        // A connected UiAutomation enables accessibility, so Gecko exposes the page's nodes.
+        // A connected UiAutomation enables accessibility, so WebView exposes the page's nodes.
         val automation = instrumentation.uiAutomation
         val activity = start(instrumentation)
         try {
             awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
-            val first = withContext(Dispatchers.Main) { session(activity) }
-            killContentProcesses()
-            awaitUi { session(activity) !== first }
+            val first = withContext(Dispatchers.Main) { page(activity) }
+            killRenderer(first)
+            awaitUi { page(activity).let { it != null && it !== first } }
+            awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
             // The restored page keeps its route, so the container card is still there to tap.
             tap(automation, "rosetta-ui")
             awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
@@ -52,10 +50,14 @@ class DashboardLaunchTest {
         val activity = start(instrumentation)
         try {
             awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
-            val first = withContext(Dispatchers.Main) { session(activity) }
-            killContentProcesses()
-            awaitUi { session(activity) !== first }
-            withContext(Dispatchers.Main) { session(activity).loadUri("about:crashcontent") }
+            val first = withContext(Dispatchers.Main) { page(activity) }
+            killRenderer(first)
+            var restoring: WebView? = null
+            awaitUi {
+                restoring = page(activity)?.takeIf { it !== first }
+                restoring != null
+            }
+            killRenderer(restoring)
             awaitAccessibility {
                 findByTag(automation, DashboardStatusCapsule.TAG_RETRY_BUTTON) != null
             }
@@ -69,7 +71,7 @@ class DashboardLaunchTest {
             check(retry.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
             withContext(Dispatchers.Main) {
-                assertNotSame(first, session(activity))
+                assertNotSame(restoring, page(activity))
                 check(!activity.onBackPressedDispatcher.hasEnabledCallbacks())
             }
             tap(automation, "rosetta-ui")
@@ -86,31 +88,23 @@ class DashboardLaunchTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as MainActivity
 
-    private fun session(activity: MainActivity): GeckoSession = checkNotNull(
-        activity.window.decorView.allViews.filterIsInstance<GeckoView>().single().session,
-    )
+    /** The dashboard's active WebView; none between a reclaimed renderer and its restore. */
+    private fun page(activity: MainActivity): WebView? =
+        activity.window.decorView.allViews.filterIsInstance<WebView>().singleOrNull()
 
-    /** Kills the Gecko content processes, as the system does when it reclaims them. */
-    private fun killContentProcesses() {
-        val pids = File("/proc").listFiles().orEmpty()
-            .filter { it.name.all(Char::isDigit) }
-            // Gecko names them "<package>:tab<N>" or "<package>:sandboxed_tab_<...>".
-            .filter { pid -> commandLine(pid).contains("tab") }
-            .map { it.name.toInt() }
-        check(pids.isNotEmpty()) { "No Gecko content process to kill" }
-        pids.forEach { Process.killProcess(it) }
-    }
-
-    /** The process entry can disappear between listing it and reading it. */
-    private fun commandLine(pid: File): String =
-        runCatching { File(pid, "cmdline").readText() }.getOrDefault("")
+    /**
+     * Ends the renderer without a crash, as the system does when it reclaims it. The isolated
+     * renderer runs under another UID, so the test cannot signal it directly.
+     */
+    private suspend fun killRenderer(page: WebView?) =
+        withContext(Dispatchers.Main) { checkNotNull(page).loadUrl("chrome://kill") }
 
     /** Touches the middle of the first page node labelled [label], as a finger would. */
     private suspend fun tap(automation: UiAutomation, label: String) {
         val bounds = Rect()
         withTimeout(60.seconds) {
             while (true) {
-                val node = automation.rootInActiveWindow?.let { find(it, label) }
+                val node = rootNode(automation)?.let { find(it, label) }
                 if (node != null) {
                     node.getBoundsInScreen(bounds)
                     break
@@ -135,17 +129,19 @@ class DashboardLaunchTest {
     }
 
     /**
-     * Queries the live Compose accessibility tree off the main thread. Android's in-process
-     * `AccessibilityCache` can retain removed Compose virtual nodes across polling ticks, so flush
-     * it on API 34+ and verify any match via [AccessibilityNodeInfo.refresh] on older releases.
+     * Queries the live accessibility tree off the main thread. Android's in-process
+     * `AccessibilityCache` can retain stale Compose or WebView nodes across polling ticks, so
+     * flush it on API 34+ before querying.
      */
-    private fun findByTag(automation: UiAutomation, tag: String): AccessibilityNodeInfo? {
+    private fun rootNode(automation: UiAutomation): AccessibilityNodeInfo? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             automation.clearCache()
         }
-        return automation.rootInActiveWindow?.let { searchByTag(it, tag) }
-            ?.takeIf { it.refresh() }
+        return automation.rootInActiveWindow
     }
+
+    private fun findByTag(automation: UiAutomation, tag: String): AccessibilityNodeInfo? =
+        rootNode(automation)?.let { searchByTag(it, tag) }?.takeIf { it.refresh() }
 
     private fun searchByTag(node: AccessibilityNodeInfo, tag: String): AccessibilityNodeInfo? {
         if (node.viewIdResourceName == tag) return node
@@ -170,6 +166,6 @@ class DashboardLaunchTest {
     }
 
     private suspend fun awaitUi(visible: () -> Boolean) = withTimeout(180.seconds) {
-        while (!withContext(Dispatchers.Main) { visible() }) delay(50)
+        while (!withContext(Dispatchers.Main) { visible() }) delay(10)
     }
 }

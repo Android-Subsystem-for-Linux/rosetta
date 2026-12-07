@@ -1,9 +1,10 @@
 package com.github.rosetta.app
 
 import android.graphics.RectF
+import android.util.Base64
 import android.util.Log
+import android.webkit.WebView
 import androidx.compose.ui.unit.IntSize
-import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.github.rosetta.sys.core.IEngine
@@ -20,7 +21,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -29,33 +30,36 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import org.json.JSONArray
-import org.json.JSONObject
-import org.mozilla.geckoview.WebExtension
 
 /**
- * Serves one dashboard session over the bridge extension's native port: the page's
- * window.rosettaBridge requests go to [IEngine], and the host sends viewport and layout commands.
+ * Serves one dashboard session over the WebView bridge channel: the page's `window.rosettaBridge`
+ * requests go to [IEngine] and [ISupervisor], while the host sends viewport and layout commands.
  */
 class DashboardBridge(
     private val scope: CoroutineScope,
     session: ArcaneBootstrap.Session,
     private val viewportSize: () -> IntSize,
-    private val viewport: () -> JSONObject,
+    private val viewport: () -> JsonObject,
     private val onScheme: (dark: Boolean) -> Unit,
+    private val onDownload: (name: String, data: ByteArray) -> Unit,
     private val onOpenDisplay: (
         containerId: String,
         containerName: String,
         dark: Boolean,
         oled: Boolean,
     ) -> Unit,
-) : WebExtension.MessageDelegate,
-    WebExtension.PortDelegate {
-    /** The first interactive page, in the pixels of a [viewWidth] x [viewHeight] GeckoView. */
+) {
+    /** Delivers a JSON message string back to the page (WebMessageListener or JS bridge). */
+    fun interface HostChannel {
+        fun postMessage(message: String)
+    }
+
+    /** The first interactive page, in the pixels of a [viewWidth] x [viewHeight] WebView. */
     data class Frame(
         val viewWidth: Int,
         val viewHeight: Int,
@@ -69,20 +73,40 @@ class DashboardBridge(
         val reduceMotion: Boolean,
     )
 
+    @Serializable
+    private class Title(val text: String, val box: List<Float>)
+
+    @Serializable
+    private class Nav(val box: List<Float>, val radius: Float)
+
+    @Serializable
+    private class Measurement(
+        val width: Float,
+        val windowClass: String,
+        val title: Title?,
+        val nav: Nav?,
+        val dark: Boolean,
+        val reduceMotion: Boolean,
+    )
+
+    @Serializable
+    private class Scheme(val dark: Boolean)
+
+    @Serializable
+    private class Download(val name: String, val data: String)
+
     private val supervisor: ISupervisor = session.supervisor
     private val engine: IEngine = session.engine
     private val docker = session.docker
-    private val origin = session.origin.toUri()
     private val frame = CompletableDeferred<Frame>()
-    private var port: WebExtension.Port? = null
+    private var host: HostChannel? = null
     private var reported: Boolean? = null
     private var measurePending = false
 
     /**
-     * Waits for the page's first painted frame. A stopped activity has no surface and Gecko runs
-     * no frame callbacks for it, so only started time counts: each return to the foreground gives
-     * the page the whole [FIRST_FRAME_TIMEOUT] again. Cancelling a caller does not cancel the
-     * shared [frame], so a recreated activity can keep waiting on the same load.
+     * Waits for the page's first painted frame. Only started foreground time counts against
+     * [FIRST_FRAME_TIMEOUT], and cancelling a caller does not cancel the shared [frame], so a
+     * recreated activity keeps waiting on the same load.
      */
     suspend fun firstFrame(lifecycle: Lifecycle): Frame = coroutineScope {
         val deadline = launch {
@@ -98,62 +122,52 @@ class DashboardBridge(
         }
     }
 
-    /** Retries the first-frame measurement once a [GeckoView] has been laid out with a size. */
+    /** Retries the first-frame measurement once the WebView has been laid out with a size. */
     fun onViewportReady() {
-        if (measurePending && !frame.isCompleted && viewportSize().width > 0 && port != null) {
+        if (measurePending && !frame.isCompleted && viewportSize().width > 0 && host != null) {
             measurePending = false
-            post(JSONObject().put("type", "measure"))
+            post(buildJsonObject { put("type", "measure") })
         }
     }
 
     /** Fails the wait for the first frame; false once the page has been handed over. */
     fun fail(error: Exception): Boolean = frame.completeExceptionally(error)
 
-    fun post(message: JSONObject) {
-        port?.postMessage(message)
+    fun post(message: JsonObject) {
+        host?.postMessage(message.toString())
     }
 
-    fun focusTitle() = post(JSONObject().put("type", "focusTitle"))
+    fun focusTitle() = post(buildJsonObject { put("type", "focusTitle") })
 
-    override fun onConnect(port: WebExtension.Port) {
-        val sender = port.sender.url.toUri()
-        if (sender.scheme != origin.scheme || sender.host != origin.host ||
-            sender.port != origin.port
-        ) {
-            Log.w(TAG, "Rejected bridge port from ${port.sender.url}")
-            port.disconnect()
-            return
-        }
-        port.setDelegate(this)
-        this.port = port
-        port.postMessage(viewport())
-        onViewportReady()
-    }
+    fun onMessage(view: WebView, raw: String, channel: HostChannel) {
+        // SerializationException and JSON accessor errors are IllegalArgumentExceptions.
+        try {
+            val content = JSON.parseToJsonElement(raw).jsonObject
+            when (val type = (content["type"] as? JsonPrimitive)?.content) {
+                null -> receive(content, raw, channel)
 
-    override fun onDisconnect(port: WebExtension.Port) {
-        if (this.port === port) this.port = null
-    }
+                "connect" -> {
+                    host = channel
+                    post(viewport())
+                    onViewportReady()
+                }
 
-    override fun onPortMessage(message: Any, port: WebExtension.Port) {
-        val content = message as JSONObject
-        when (val type = content.getString("type")) {
-            "page" -> receive(content.getString("data"), port)
-            "frame" -> measured(content)
-            "scheme" -> onScheme(content.getBoolean("dark"))
-            else -> Log.w(TAG, "Unknown bridge message type: $type")
-        }
-    }
+                "frame" -> measured(view, JSON.decodeFromJsonElement(content))
 
-    private fun receive(raw: String, port: WebExtension.Port) {
-        val request = try {
-            JSON.parseToJsonElement(raw).jsonObject
-        } catch (error: SerializationException) {
-            Log.w(TAG, "Malformed bridge request: $raw", error)
-            return
+                "scheme" -> onScheme(JSON.decodeFromJsonElement<Scheme>(content).dark)
+
+                "download" -> JSON.decodeFromJsonElement<Download>(content).let {
+                    onDownload(it.name, Base64.decode(it.data, Base64.DEFAULT))
+                }
+
+                else -> Log.w(TAG, "Unknown bridge message type: $type")
+            }
         } catch (error: IllegalArgumentException) {
-            Log.w(TAG, "Bridge request is not an object: $raw", error)
-            return
+            Log.w(TAG, "Malformed bridge message: ${raw.take(MAX_LOGGED)}", error)
         }
+    }
+
+    private fun receive(request: JsonObject, raw: String, channel: HostChannel) {
         val method = (request["method"] as? JsonPrimitive)?.content
         val params = request["params"] as? JsonObject
         if (method == "firstPage") {
@@ -162,7 +176,7 @@ class DashboardBridge(
         }
         val id = (request["id"] as? JsonPrimitive)?.content
         if (method == null || id == null) {
-            Log.w(TAG, "Bridge request without method or id: $raw")
+            Log.w(TAG, "Bridge request without method or id: ${raw.take(MAX_LOGGED)}")
             return
         }
         scope.launch(Dispatchers.IO) {
@@ -179,14 +193,8 @@ class DashboardBridge(
                     put("error", error.message ?: error.javaClass.simpleName)
                 }
             }
-            withContext(Dispatchers.Main) {
-                // A reload replaces the port; its replies are dropped with the old document.
-                if (this@DashboardBridge.port === port) {
-                    port.postMessage(
-                        JSONObject().put("type", "reply").put("data", response.toString()),
-                    )
-                }
-            }
+            // A reply to a replaced document matches none of its pending requests.
+            withContext(Dispatchers.Main) { channel.postMessage(response.toString()) }
         }
     }
 
@@ -195,9 +203,9 @@ class DashboardBridge(
         when (val kind = (params["kind"] as? JsonPrimitive)?.content) {
             "containers", "prompt" -> {
                 reported = kind == "containers"
-                if (viewportSize().width > 0 && port != null) {
+                if (viewportSize().width > 0 && host != null) {
                     measurePending = false
-                    post(JSONObject().put("type", "measure"))
+                    post(buildJsonObject { put("type", "measure") })
                 } else {
                     measurePending = true
                 }
@@ -214,38 +222,38 @@ class DashboardBridge(
         }
     }
 
-    private fun measured(content: JSONObject) {
+    /** The hand-off waits until the WebView's next draw shows the measured page. */
+    private fun measured(view: WebView, content: Measurement) {
         val containers = reported ?: return
         val size = viewportSize()
-        val cssWidth = content.getDouble("width").toFloat()
-        if (size.width <= 0 || cssWidth <= 0f) {
+        if (size.width <= 0 || content.width <= 0f) {
             measurePending = true
             return
         }
-        val scale = size.width / cssWidth
-        val title = content.optJSONObject("title")
-        val nav = content.optJSONObject("nav")
-        val measured = Frame(
+        val scale = size.width / content.width
+        val measuredFrame = Frame(
             viewWidth = size.width,
             viewHeight = size.height,
             containers = containers,
-            compact = content.getString("windowClass") == "compact",
-            title = title?.getString("text"),
-            titleTop = title?.getJSONArray("box")?.getDouble(1)?.toFloat()?.times(scale),
-            nav = nav?.getJSONArray("box")?.let { box(it, scale) },
-            navRadius = (nav?.getDouble("radius")?.toFloat() ?: 0f) * scale,
-            dark = content.getBoolean("dark"),
-            reduceMotion = content.getBoolean("reduceMotion"),
+            compact = content.windowClass == "compact",
+            title = content.title?.text,
+            titleTop = content.title?.box?.get(1)?.times(scale),
+            nav = content.nav?.box?.let {
+                RectF(it[0] * scale, it[1] * scale, it[2] * scale, it[3] * scale)
+            },
+            navRadius = (content.nav?.radius ?: 0f) * scale,
+            dark = content.dark,
+            reduceMotion = content.reduceMotion,
         )
-        frame.complete(measured)
+        view.postVisualStateCallback(
+            0,
+            object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    frame.complete(measuredFrame)
+                }
+            },
+        )
     }
-
-    private fun box(values: JSONArray, scale: Float) = RectF(
-        values.getDouble(0).toFloat() * scale,
-        values.getDouble(1).toFloat() * scale,
-        values.getDouble(2).toFloat() * scale,
-        values.getDouble(3).toFloat() * scale,
-    )
 
     private suspend fun dispatch(method: String, params: JsonObject?): JsonElement = when (method) {
         "getStatus" -> buildStatus()
@@ -364,6 +372,7 @@ class DashboardBridge(
 
     private companion object {
         const val TAG = "DashboardBridge"
+        const val MAX_LOGGED = 256
         val JSON = Json { ignoreUnknownKeys = true }
         val FIRST_FRAME_TIMEOUT = 45.seconds
         val COUNTS = listOf("ContainersRunning", "ContainersPaused", "ContainersStopped", "Images")
