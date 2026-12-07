@@ -29,6 +29,7 @@ _WAYLAND_DEPS = [
     "@crates//:log",
     "@crates//:rustix",
     "@crates//:thiserror",
+    "@crates//:tokio",
     "@crates//:wayland-protocols",
     "@crates//:wayland-protocols-wlr",
     "@crates//:wayland-server",

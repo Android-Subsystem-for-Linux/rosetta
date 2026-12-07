@@ -1,109 +1,62 @@
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::Mutex,
-    task::{Context, Poll, Waker},
-};
+use std::sync::Mutex;
+use tokio::sync::watch;
 
-struct State {
-    active: bool,
+/// Latest-state playback demand sender owned by the PA sink thread.
+pub(crate) struct ActivitySender {
+    tx: Mutex<Option<watch::Sender<bool>>>,
+}
+
+/// Async receiver delivering coalesced playback demand edges and draining the final edge before
+/// closing with `None`.
+pub(crate) struct ActivityReceiver {
+    rx: watch::Receiver<bool>,
     delivered: bool,
-    closed: bool,
-    waker: Option<Waker>,
 }
 
-/// Latest-state playback demand signal shared between the PA sink thread and UniFFI async callers.
-pub(crate) struct ActivitySignal {
-    state: Mutex<State>,
+pub(crate) fn channel() -> (ActivitySender, ActivityReceiver) {
+    let (tx, rx) = watch::channel(false);
+    (
+        ActivitySender {
+            tx: Mutex::new(Some(tx)),
+        },
+        ActivityReceiver {
+            rx,
+            delivered: false,
+        },
+    )
 }
 
-impl ActivitySignal {
-    pub(crate) fn new() -> Self {
-        Self {
-            state: Mutex::new(State {
-                active: false,
-                delivered: false,
-                closed: false,
-                waker: None,
-            }),
-        }
-    }
-
+impl ActivitySender {
     pub(crate) fn set(&self, active: bool) {
-        let waker = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.closed || state.active == active {
-                return;
-            }
-            state.active = active;
-            state.waker.take()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
+        let guard = self.tx.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(tx) = guard.as_ref() {
+            tx.send_if_modified(|current| {
+                if *current == active {
+                    false
+                } else {
+                    *current = active;
+                    true
+                }
+            });
         }
     }
 
     pub(crate) fn close(&self) {
-        let waker = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.closed {
-                return;
+        let mut guard = self.tx.lock().unwrap_or_else(|error| error.into_inner());
+        guard.take();
+    }
+}
+
+impl ActivityReceiver {
+    pub(crate) async fn next(&mut self) -> Option<bool> {
+        let delivered = self.delivered;
+        match self.rx.wait_for(|&active| active != delivered).await {
+            Ok(guard) => {
+                let next = *guard;
+                self.delivered = next;
+                Some(next)
             }
-            state.closed = true;
-            state.waker.take()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-    }
-
-    pub(crate) fn next(&self) -> NextActivity<'_> {
-        NextActivity {
-            signal: self,
-            registered: false,
-        }
-    }
-}
-
-pub(crate) struct NextActivity<'a> {
-    signal: &'a ActivitySignal,
-    registered: bool,
-}
-
-impl Future for NextActivity<'_> {
-    type Output = Option<bool>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self
-            .signal
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if state.active != state.delivered {
-            let next = state.active;
-            state.delivered = next;
-            self.registered = false;
-            return Poll::Ready(Some(next));
-        }
-        if state.closed {
-            self.registered = false;
-            return Poll::Ready(None);
-        }
-        state.waker = Some(cx.waker().clone());
-        self.registered = true;
-        Poll::Pending
-    }
-}
-
-impl Drop for NextActivity<'_> {
-    fn drop(&mut self) {
-        if self.registered {
-            let mut state = self
-                .signal
-                .state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            state.waker = None;
+            Err(_) => None,
         }
     }
 }
@@ -111,58 +64,45 @@ impl Drop for NextActivity<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    use std::task::Wake;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
 
-    struct CounterWaker(AtomicUsize);
+    #[tokio::test(flavor = "current_thread")]
+    async fn delivers_transitions_coalesces_and_drains_before_close() {
+        let (tx, mut rx) = channel();
 
-    impl Wake for CounterWaker {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::Relaxed);
+        // Pending before any state change.
+        {
+            let mut fut = pin!(rx.next());
+            let mut cx = Context::from_waker(Waker::noop());
+            assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
         }
-    }
 
-    fn context(waker: &Arc<CounterWaker>) -> Waker {
-        Waker::from(Arc::clone(waker))
-    }
+        // Transition false -> true delivers Some(true).
+        tx.set(true);
+        assert_eq!(rx.next().await, Some(true));
 
-    #[test]
-    fn delivers_transitions_coalesces_and_drains_before_close() {
-        let signal = ActivitySignal::new();
-        let wakes = Arc::new(CounterWaker(AtomicUsize::new(0)));
-        let waker = context(&wakes);
-        let mut cx = Context::from_waker(&waker);
-
-        let mut next = signal.next();
-        assert_eq!(Pin::new(&mut next).poll(&mut cx), Poll::Pending);
-
-        signal.set(true);
-        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
-        assert_eq!(Pin::new(&mut next).poll(&mut cx), Poll::Ready(Some(true)));
-
-        // Rapid off->on before polling coalesces to the already-delivered state.
-        signal.set(false);
-        signal.set(true);
-        let mut idle = signal.next();
-        assert_eq!(Pin::new(&mut idle).poll(&mut cx), Poll::Pending);
-
-        // Dropping a pending future clears its stored waker.
-        drop(idle);
-        assert!(signal.state.lock().unwrap().waker.is_none());
+        // Rapid true -> false -> true before awaiting coalesces to already-delivered state.
+        tx.set(false);
+        tx.set(true);
+        {
+            let mut fut = pin!(rx.next());
+            let mut cx = Context::from_waker(Waker::noop());
+            assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        }
 
         // Shutdown flushes the trailing false edge before ending the stream with None.
-        signal.set(false);
-        signal.close();
-        assert_eq!(
-            Pin::new(&mut signal.next()).poll(&mut cx),
-            Poll::Ready(Some(false))
-        );
-        assert_eq!(
-            Pin::new(&mut signal.next()).poll(&mut cx),
-            Poll::Ready(None)
-        );
+        tx.set(false);
+        tx.close();
+        assert_eq!(rx.next().await, Some(false));
+        assert_eq!(rx.next().await, None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn close_without_pending_transition_ends_immediately() {
+        let (tx, mut rx) = channel();
+        tx.close();
+        assert_eq!(rx.next().await, None);
     }
 }

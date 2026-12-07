@@ -135,7 +135,27 @@ rust_shared_library(
         ":rosetta_audio_build_script",
         "@crates//:libc",
         "@crates//:oboe",
+        "@crates//:tokio",
         "@crates//:uniffi",
+    ],
+)
+
+rust_library(
+    name = "rosetta_audio_host",
+    srcs = _AUDIO_SRCS,
+    crate_features = ["pulse-server"],
+    crate_name = "rosetta_audio",
+    edition = "2024",
+    deps = [
+        "@crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "audio_host_test",
+    crate = ":rosetta_audio_host",
+    deps = [
+        "@crates//:tokio",
     ],
 )
 

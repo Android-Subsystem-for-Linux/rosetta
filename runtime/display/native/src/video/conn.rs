@@ -1,11 +1,10 @@
-//! Per-client `<socketDir>/video` `SOCK_SEQPACKET` connection loop and command handlers.
+//! Per-client `<socketDir>/video` `SOCK_SEQPACKET` async Tokio loop and command handlers.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::IoSlice;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::io::{self, IoSlice};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 use log::warn;
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
@@ -14,202 +13,308 @@ use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags, SocketFlags, accept_with, recvmsg, sendmsg,
 };
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use crate::pixel::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
 
+use super::bridge::{NativeVideoCommand, VideoCommandBridge};
 use super::image_reader::VideoImageReader;
 use super::instance::{DecoderInstance, DecoderState, PendingInput, QueuedCapture};
 use super::protocol::*;
-use super::server::VideoCallbacks;
 use super::store::VideoFrameStore;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn accept_loop(
+pub(super) async fn accept_loop(
     listener: OwnedFd,
-    stop: Arc<AtomicBool>,
+    mut stop_rx: watch::Receiver<bool>,
     caps: Arc<Vec<CodecCap>>,
     next_id: Arc<AtomicU64>,
     decoders: Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
     frame_store: Arc<VideoFrameStore>,
-    callbacks: Arc<dyn VideoCallbacks>,
+    bridge: Arc<VideoCommandBridge>,
 ) {
-    while !stop.load(Ordering::Acquire) {
-        match accept_with(&listener, SocketFlags::CLOEXEC) {
-            Ok(client_fd) => {
-                let caps_c = Arc::clone(&caps);
-                let next_c = Arc::clone(&next_id);
-                let decoders_c = Arc::clone(&decoders);
-                let store_c = Arc::clone(&frame_store);
-                let cb_c = Arc::clone(&callbacks);
-                let _ = thread::Builder::new()
-                    .name("rosetta-video-client".into())
-                    .spawn(move || {
-                        serve_client(client_fd, caps_c, next_c, decoders_c, store_c, cb_c);
-                    });
-            }
-            Err(_) if stop.load(Ordering::Acquire) => break,
+    // SAFETY: `listener` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd` until
+    // drop; its descriptor is never closed or replaced externally.
+    let async_listener =
+        match unsafe { AsyncFd::register_with_interest(listener, Interest::READABLE) } {
+            Ok(fd) => fd,
             Err(err) => {
-                warn!("video accept failed: {err}");
-                break;
+                warn!("video AsyncFd(listener) failed: {err}");
+                return;
             }
+        };
+    let mut clients = JoinSet::new();
+
+    while !*stop_rx.borrow() {
+        tokio::select! {
+            biased;
+            _ = stop_rx.changed() => break,
+            Some(_) = clients.join_next(), if !clients.is_empty() => {}
+            ready = async_listener.readable() => {
+                let Ok(mut guard) = ready else { break };
+                match guard.try_io(|inner| accept_nonblocking(inner.get_ref())) {
+                    Ok(Ok(client_fd)) => {
+                        let stop_c = stop_rx.clone();
+                        let caps_c = Arc::clone(&caps);
+                        let next_c = Arc::clone(&next_id);
+                        let decoders_c = Arc::clone(&decoders);
+                        let store_c = Arc::clone(&frame_store);
+                        let bridge_c = Arc::clone(&bridge);
+                        clients.spawn(async move {
+                            serve_client(
+                                client_fd,
+                                stop_c,
+                                caps_c,
+                                next_c,
+                                decoders_c,
+                                store_c,
+                                bridge_c,
+                            )
+                            .await;
+                        });
+                    }
+                    Ok(Err(err)) => {
+                        warn!("video accept failed: {err}");
+                        break;
+                    }
+                    Err(_would_block) => continue,
+                }
+            }
+        }
+    }
+
+    while clients.join_next().await.is_some() {}
+}
+
+fn accept_nonblocking(listener: &OwnedFd) -> io::Result<OwnedFd> {
+    accept_with(listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK).map_err(io::Error::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_client(
+    conn: OwnedFd,
+    mut stop_rx: watch::Receiver<bool>,
+    caps: Arc<Vec<CodecCap>>,
+    next_id: Arc<AtomicU64>,
+    decoders: Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
+    frame_store: Arc<VideoFrameStore>,
+    bridge: Arc<VideoCommandBridge>,
+) {
+    // SAFETY: `conn` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd` until drop;
+    // its descriptor is never closed or replaced externally.
+    let async_conn = match unsafe { AsyncFd::register_with_interest(conn, Interest::READABLE) } {
+        Ok(fd) => fd,
+        Err(err) => {
+            warn!("video AsyncFd(client) failed: {err}");
+            return;
+        }
+    };
+    let mut active_decoder: Option<Arc<DecoderInstance>> = None;
+    let mut buf = [0u8; 4096];
+
+    while let Some((nbytes, fds)) = recv_seqpacket_async(&async_conn, &mut stop_rx, &mut buf).await
+    {
+        let data = &buf[..nbytes];
+        let (Some(opcode), Some(seq)) = (read_u32(data, 0), read_u32(data, 4)) else {
+            break;
+        };
+        dispatch_command(
+            opcode,
+            seq,
+            data,
+            fds,
+            async_conn.get_ref(),
+            &caps,
+            &next_id,
+            &decoders,
+            &frame_store,
+            &bridge,
+            &mut active_decoder,
+        )
+        .await;
+    }
+
+    if let Some(inst) = active_decoder.take() {
+        destroy_instance(&inst, &decoders, &bridge).await;
+    }
+}
+
+async fn recv_seqpacket_async(
+    async_conn: &AsyncFd<OwnedFd>,
+    stop_rx: &mut watch::Receiver<bool>,
+    buf: &mut [u8],
+) -> Option<(usize, Vec<OwnedFd>)> {
+    loop {
+        if *stop_rx.borrow() {
+            return None;
+        }
+        let mut guard = tokio::select! {
+            biased;
+            _ = stop_rx.changed() => return None,
+            ready = async_conn.readable() => ready.ok()?,
+        };
+        match guard.try_io(|inner| recv_seqpacket_nonblocking(inner.get_ref(), buf)) {
+            Ok(Ok((0, _))) | Ok(Err(_)) => return None,
+            Ok(Ok(packet)) => return Some(packet),
+            Err(_would_block) => continue,
         }
     }
 }
 
-fn serve_client(
-    conn: OwnedFd,
-    caps: Arc<Vec<CodecCap>>,
-    next_id: Arc<AtomicU64>,
-    decoders: Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
-    frame_store: Arc<VideoFrameStore>,
-    callbacks: Arc<dyn VideoCallbacks>,
-) {
-    let mut active_decoder: Option<Arc<DecoderInstance>> = None;
-    let mut buf = [0u8; 4096];
+fn recv_seqpacket_nonblocking(conn: &OwnedFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
     let mut cmsg_space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
-
-    loop {
-        let mut iov = [std::io::IoSliceMut::new(&mut buf)];
-        let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
-        let res = recvmsg(&conn, &mut iov, &mut anc, RecvFlags::CMSG_CLOEXEC);
-        let Ok(msg) = res else { break };
-        if msg.bytes == 0 {
-            break;
-        }
-        let mut fds: Vec<OwnedFd> = Vec::new();
-        for cmsg in anc.drain() {
-            if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
-                fds.extend(iter);
-            }
-        }
-        let data = &buf[..msg.bytes];
-        let (Some(opcode), Some(seq)) = (read_u32(data, 0), read_u32(data, 4)) else {
-            break;
-        };
-
-        match opcode {
-            VIDEO_CMD_QUERY_CAPS => {
-                let resp = encode_resp_caps(seq, &caps);
-                let _ = send_seqpacket(conn.as_fd(), &resp, &[]);
-            }
-            VIDEO_CMD_CREATE => {
-                if let Some(old) = active_decoder.take() {
-                    destroy_instance(&old, &decoders, &callbacks);
-                }
-                let status = handle_create_cmd(
-                    data,
-                    &conn,
-                    &caps,
-                    &next_id,
-                    &decoders,
-                    &frame_store,
-                    &callbacks,
-                    &mut active_decoder,
-                );
-                let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
-            }
-            VIDEO_CMD_QUEUE_INPUT => {
-                let status = match active_decoder.as_ref() {
-                    Some(inst) => handle_queue_input(inst, data, fds),
-                    None => -libc::EINVAL,
-                };
-                if status != 0 {
-                    let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
-                }
-            }
-            VIDEO_CMD_QUEUE_CAPTURE => {
-                let status = match active_decoder.as_ref() {
-                    Some(inst) => handle_queue_capture(inst, data, fds),
-                    None => -libc::EINVAL,
-                };
-                if status != 0 {
-                    let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
-                }
-            }
-            VIDEO_CMD_RELEASE_CAPTURE => {
-                if let (Some(inst), Some(cap_index)) = (active_decoder.as_ref(), read_u32(data, 8))
-                {
-                    if cap_index == u32::MAX {
-                        let handles: Vec<u32> = {
-                            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
-                            st.queued_captures.clear();
-                            st.active_handles.drain().map(|(_, h)| h).collect()
-                        };
-                        for h in handles {
-                            frame_store.release(h, None);
-                        }
-                    } else {
-                        let handle = inst
-                            .state
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .active_handles
-                            .remove(&cap_index);
-                        if let Some(h) = handle {
-                            frame_store.release(h, None);
-                        }
-                    }
-                }
-            }
-            VIDEO_CMD_FLUSH => {
-                let status = if let Some(inst) = active_decoder.as_ref() {
-                    inst.flush();
-                    0
-                } else {
-                    -libc::EINVAL
-                };
-                let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
-            }
-            VIDEO_CMD_DRAIN => {
-                let status = if let Some(inst) = active_decoder.as_ref() {
-                    {
-                        let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
-                        st.pending_v4l2_inputs.push_back(PendingInput {
-                            buf_index: None,
-                            fd: None,
-                            offset: 0,
-                            len: 0,
-                            pts_us: 0,
-                            flags: VIDEO_INPUT_FLAG_EOS,
-                        });
-                    }
-                    inst.dispatch_ready_inputs();
-                    0
-                } else {
-                    -libc::EINVAL
-                };
-                let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
-            }
-            VIDEO_CMD_READ_FRAME => {
-                let status = handle_read_frame(&frame_store, data, fds);
-                let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
-            }
-            VIDEO_CMD_DESTROY => {
-                if let Some(old) = active_decoder.take() {
-                    destroy_instance(&old, &decoders, &callbacks);
-                }
-                let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, 0), &[]);
-            }
-            _ => {
-                let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, -libc::EINVAL), &[]);
-            }
+    let mut iov = [io::IoSliceMut::new(buf)];
+    let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
+    let msg =
+        recvmsg(conn, &mut iov, &mut anc, RecvFlags::CMSG_CLOEXEC).map_err(io::Error::from)?;
+    let mut fds = Vec::new();
+    for cmsg in anc.drain() {
+        if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
+            fds.extend(iter);
         }
     }
+    Ok((msg.bytes, fds))
+}
 
-    if let Some(inst) = active_decoder.take() {
-        destroy_instance(&inst, &decoders, &callbacks);
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_command(
+    opcode: u32,
+    seq: u32,
+    data: &[u8],
+    fds: Vec<OwnedFd>,
+    conn: &OwnedFd,
+    caps: &[CodecCap],
+    next_id: &AtomicU64,
+    decoders: &Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
+    frame_store: &Arc<VideoFrameStore>,
+    bridge: &Arc<VideoCommandBridge>,
+    active_decoder: &mut Option<Arc<DecoderInstance>>,
+) {
+    match opcode {
+        VIDEO_CMD_QUERY_CAPS => {
+            let resp = encode_resp_caps(seq, caps);
+            let _ = send_seqpacket(conn.as_fd(), &resp, &[]);
+        }
+        VIDEO_CMD_CREATE => {
+            if let Some(old) = active_decoder.take() {
+                destroy_instance(&old, decoders, bridge).await;
+            }
+            let status = handle_create_cmd(
+                data,
+                conn,
+                caps,
+                next_id,
+                decoders,
+                frame_store,
+                bridge,
+                active_decoder,
+            )
+            .await;
+            let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
+        }
+        VIDEO_CMD_QUEUE_INPUT => {
+            let status = match active_decoder.as_ref() {
+                Some(inst) => handle_queue_input(inst, data, fds),
+                None => -libc::EINVAL,
+            };
+            if status != 0 {
+                let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
+            }
+        }
+        VIDEO_CMD_QUEUE_CAPTURE => {
+            let status = match active_decoder.as_ref() {
+                Some(inst) => handle_queue_capture(inst, data, fds),
+                None => -libc::EINVAL,
+            };
+            if status != 0 {
+                let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
+            }
+        }
+        VIDEO_CMD_RELEASE_CAPTURE => {
+            if let (Some(inst), Some(cap_index)) = (active_decoder.as_ref(), read_u32(data, 8)) {
+                release_capture_slot(inst, frame_store, cap_index);
+            }
+        }
+        VIDEO_CMD_FLUSH => {
+            let status = if let Some(inst) = active_decoder.as_ref() {
+                inst.flush().await;
+                0
+            } else {
+                -libc::EINVAL
+            };
+            let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
+        }
+        VIDEO_CMD_DRAIN => {
+            let status = if let Some(inst) = active_decoder.as_ref() {
+                {
+                    let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.pending_v4l2_inputs.push_back(PendingInput {
+                        buf_index: None,
+                        fd: None,
+                        offset: 0,
+                        len: 0,
+                        pts_us: 0,
+                        flags: VIDEO_INPUT_FLAG_EOS,
+                    });
+                }
+                inst.dispatch_ready_inputs();
+                0
+            } else {
+                -libc::EINVAL
+            };
+            let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
+        }
+        VIDEO_CMD_READ_FRAME => {
+            let status = handle_read_frame(frame_store, data, fds).await;
+            let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, status), &[]);
+        }
+        VIDEO_CMD_DESTROY => {
+            if let Some(old) = active_decoder.take() {
+                destroy_instance(&old, decoders, bridge).await;
+            }
+            let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, 0), &[]);
+        }
+        _ => {
+            let _ = send_seqpacket(conn.as_fd(), &encode_resp_ok(seq, -libc::EINVAL), &[]);
+        }
+    }
+}
+
+fn release_capture_slot(inst: &DecoderInstance, frame_store: &VideoFrameStore, cap_index: u32) {
+    if cap_index == u32::MAX {
+        let handles: Vec<u32> = {
+            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.queued_captures.clear();
+            st.active_handles.drain().map(|(_, h)| h).collect()
+        };
+        for h in handles {
+            frame_store.release(h, None);
+        }
+    } else {
+        let handle = inst
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_handles
+            .remove(&cap_index);
+        if let Some(h) = handle {
+            frame_store.release(h, None);
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_create_cmd(
+async fn handle_create_cmd(
     data: &[u8],
     conn: &OwnedFd,
     caps: &[CodecCap],
     next_id: &AtomicU64,
     decoders: &Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
     frame_store: &Arc<VideoFrameStore>,
-    callbacks: &Arc<dyn VideoCallbacks>,
+    bridge: &Arc<VideoCommandBridge>,
     slot: &mut Option<Arc<DecoderInstance>>,
 ) -> i32 {
     let (Some(codec_id), Some(width), Some(height), Some(pool_size), Some(flags)) = (
@@ -294,7 +399,7 @@ fn handle_create_cmd(
             eos_pending: false,
             eos_sent: false,
         }),
-        callbacks: Arc::clone(callbacks),
+        bridge: Arc::clone(bridge),
         frame_store: Arc::clone(frame_store),
     });
 
@@ -303,7 +408,17 @@ fn handle_create_cmd(
         .unwrap_or_else(|e| e.into_inner())
         .insert(decoder_id, Arc::clone(&inst));
 
-    if let Err(err) = callbacks.on_create_decoder(decoder_id, codec_id, w, h, surface_window) {
+    let create_res = bridge
+        .request(|request_id| NativeVideoCommand::Create {
+            request_id,
+            decoder_id,
+            codec_id,
+            width: w,
+            height: h,
+            surface_window,
+        })
+        .await;
+    if let Err(err) = create_res {
         warn!("MediaCodec create failed for codec={codec_id} {w}x{h}: {err}");
         decoders
             .lock()
@@ -371,7 +486,11 @@ fn handle_queue_capture(inst: &DecoderInstance, data: &[u8], mut fds: Vec<OwnedF
     0
 }
 
-fn handle_read_frame(frame_store: &VideoFrameStore, data: &[u8], mut fds: Vec<OwnedFd>) -> i32 {
+async fn handle_read_frame(
+    frame_store: &VideoFrameStore,
+    data: &[u8],
+    mut fds: Vec<OwnedFd>,
+) -> i32 {
     let Some(frame_handle) = read_u32(data, 8) else {
         return -libc::EINVAL;
     };
@@ -382,19 +501,24 @@ fn handle_read_frame(frame_store: &VideoFrameStore, data: &[u8], mut fds: Vec<Ow
     let Some(img) = frame_store.get_image(frame_handle) else {
         return -libc::ENOENT;
     };
-    match img.copy_nv12_to_fd(dst_fd.as_fd()) {
-        Ok(_) => 0,
-        Err(err) => {
+    let res = tokio::task::spawn_blocking(move || img.copy_nv12_to_fd(dst_fd.as_fd())).await;
+    match res {
+        Ok(Ok(_)) => 0,
+        Ok(Err(err)) => {
             warn!("video read_frame({frame_handle:#x}) failed: {err}");
+            -libc::EIO
+        }
+        Err(err) => {
+            warn!("video read_frame({frame_handle:#x}) task failed: {err}");
             -libc::EIO
         }
     }
 }
 
-fn destroy_instance(
+async fn destroy_instance(
     inst: &Arc<DecoderInstance>,
     decoders: &Mutex<HashMap<u64, Arc<DecoderInstance>>>,
-    callbacks: &Arc<dyn VideoCallbacks>,
+    bridge: &VideoCommandBridge,
 ) {
     {
         let st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -419,7 +543,12 @@ fn destroy_instance(
         .unwrap_or_else(|e| e.into_inner())
         .remove(&inst.id);
     // Destroy Kotlin MediaCodec + Surface BEFORE releasing frames / dropping AImageReader.
-    callbacks.on_destroy_decoder(inst.id);
+    let _ = bridge
+        .request(|request_id| NativeVideoCommand::Destroy {
+            request_id,
+            decoder_id: inst.id,
+        })
+        .await;
     inst.release_all_captures();
 }
 
@@ -441,11 +570,32 @@ pub(super) fn send_seqpacket(
 ) -> Result<(), String> {
     let iov = [IoSlice::new(payload)];
     let mut cmsg_buf = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
-    let mut anc = SendAncillaryBuffer::new(&mut cmsg_buf);
-    if !fds.is_empty() {
-        anc.push(SendAncillaryMessage::ScmRights(fds));
+    let mut retries = 0u32;
+    loop {
+        let mut anc = SendAncillaryBuffer::new(&mut cmsg_buf);
+        if !fds.is_empty() {
+            anc.push(SendAncillaryMessage::ScmRights(fds));
+        }
+        match sendmsg(sock, &iov, &mut anc, SendFlags::NOSIGNAL) {
+            Ok(_) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(rustix::io::Errno::AGAIN) if retries < 10 => {
+                retries += 1;
+                let mut pfd = libc::pollfd {
+                    fd: sock.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: `pfd` is a valid stack pollfd referencing `sock` for a single fd.
+                let rc = unsafe { libc::poll(&mut pfd, 1, 100) };
+                if rc < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    return Err(format!(
+                        "video poll(POLLOUT): {}",
+                        io::Error::last_os_error()
+                    ));
+                }
+            }
+            Err(err) => return Err(format!("video sendmsg: {err}")),
+        }
     }
-    sendmsg(sock, &iov, &mut anc, SendFlags::NOSIGNAL)
-        .map(|_| ())
-        .map_err(|e| format!("video sendmsg: {e}"))
 }

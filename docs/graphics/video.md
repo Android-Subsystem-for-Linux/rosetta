@@ -16,13 +16,13 @@ flowchart LR
         DevNode --> V4L2Dev
     end
     subgraph Host["Android DisplayRole（runtime/display）"]
-        VS["VideoServer（<dir>/video SEQPACKET）<br/>每会话工作线程 + 单帧在途节流"]
-        MC["VideoDecoderHost.kt<br/>异步 MediaCodec（QueuedWork.handler）"]
+        VS["VideoServer（<dir>/video SEQPACKET）<br/>Tokio AsyncFd + JoinSet + 单帧在途节流"]
+        MC["VideoDecoderHost.kt<br/>QueuedWork.dispatcher 协程 + 异步 MediaCodec"]
         AIR["NDK AImageReader<br/>AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY"]
         Store["VideoFrameStore + GpuRegistry<br/>(st_dev, st_ino) → video_handle"]
         WL["Wayland Server → ASurfaceControl<br/>HWC DEVICE Overlay + release sync_file"]
         V4L2Dev -->|"SEQPACKET + memfd"| VS
-        VS <-->|"UniFFI 0.33 &mut [u8]"| MC
+        VS <-->|"UniFFI Tokio suspend + &mut [u8]"| MC
         MC -->|"ANativeWindow_toSurface"| AIR
         AIR --> Store
         Store -->|"DMA-BUF FD"| V4L2Dev

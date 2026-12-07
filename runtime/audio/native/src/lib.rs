@@ -1,24 +1,29 @@
-#![cfg(target_os = "android")]
-
-#[cfg(feature = "pulse-server")]
+#[cfg(all(feature = "pulse-server", any(test, target_os = "android")))]
 mod activity;
-#[cfg(feature = "pulse-server")]
+#[cfg(all(target_os = "android", feature = "pulse-server"))]
 mod endpoint;
+#[cfg(target_os = "android")]
 mod output;
-#[cfg(feature = "pulse-server")]
+#[cfg(all(target_os = "android", feature = "pulse-server"))]
 mod pulse;
+#[cfg(target_os = "android")]
 mod ring;
 
-#[cfg(feature = "pulse-server")]
+#[cfg(all(target_os = "android", feature = "pulse-server"))]
 uniffi::setup_scaffolding!();
 
-#[cfg(feature = "pulse-server")]
+#[cfg(all(target_os = "android", feature = "pulse-server"))]
 pub use api::{AudioError, AudioServer, FocusMode};
 
-#[cfg(feature = "pulse-server")]
+#[cfg(all(target_os = "android", feature = "pulse-server"))]
 mod api {
-    use crate::{activity::ActivitySignal, endpoint::Endpoint, pulse::Server};
+    use crate::{
+        activity::{self, ActivityReceiver},
+        endpoint::Endpoint,
+        pulse::Server,
+    };
     use std::{ffi::CString, fmt, io, sync::Arc};
+    use tokio::{sync::Mutex, task};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
     pub enum FocusMode {
@@ -43,53 +48,82 @@ mod api {
 
     impl std::error::Error for AudioError {}
 
-    #[derive(uniffi::Object)]
-    pub struct AudioServer {
+    struct RunningAudio {
         // Drop the listener and join its callbacks before releasing the directory inode.
         server: Box<Server>,
-        activity: Arc<ActivitySignal>,
         _endpoint: Endpoint,
     }
 
-    // SAFETY: Server::set_focus serializes against the PA mainloop with pa_threaded_mainloop_lock,
-    // ActivitySignal synchronizes via Mutex, and UniFFI drops AudioServer only after all method
-    // calls (including active RustFutures) have completed or been freed.
-    unsafe impl Send for AudioServer {}
-    // SAFETY: Every &self operation on Server synchronizes via pa_threaded_mainloop_lock and
-    // ActivitySignal synchronizes via Mutex.
-    unsafe impl Sync for AudioServer {}
+    // SAFETY: `RunningAudio` is held exclusively behind `tokio::sync::Mutex`, so `Server::set_focus`
+    // and `Server::drop` never overlap across threads; PA's mainloop lock further serializes against
+    // the internal PulseAudio thread.
+    unsafe impl Send for RunningAudio {}
 
-    #[uniffi::export]
+    #[derive(uniffi::Object)]
+    pub struct AudioServer {
+        running: Arc<Mutex<Option<RunningAudio>>>,
+        activity: Mutex<ActivityReceiver>,
+    }
+
+    #[uniffi::export(async_runtime = "tokio")]
     impl AudioServer {
         #[uniffi::constructor]
-        pub fn new(path: String) -> Result<Arc<Self>, AudioError> {
-            let path = CString::new(path)
-                .map_err(|error| AudioError::Os(format!("invalid audio socket path: {error}")))?;
-            let endpoint = Endpoint::reserve(&path)
-                .map_err(|error| AudioError::Os(format!("{}: {error}", path.to_string_lossy())))?;
-            let activity = Arc::new(ActivitySignal::new());
-            let server = Server::start(&path, Arc::clone(&activity)).map_err(|errno| {
-                AudioError::Os(format!(
-                    "{}: {} (errno {errno})",
-                    path.to_string_lossy(),
-                    io::Error::from_raw_os_error(errno)
-                ))
-            })?;
+        pub async fn open(path: String) -> Result<Arc<Self>, AudioError> {
+            let (activity_tx, activity_rx) = activity::channel();
+            let running = task::spawn_blocking(move || {
+                let path = CString::new(path).map_err(|error| {
+                    AudioError::Os(format!("invalid audio socket path: {error}"))
+                })?;
+                let endpoint = Endpoint::reserve(&path).map_err(|error| {
+                    AudioError::Os(format!("{}: {error}", path.to_string_lossy()))
+                })?;
+                let server = Server::start(&path, Arc::new(activity_tx)).map_err(|errno| {
+                    AudioError::Os(format!(
+                        "{}: {} (errno {errno})",
+                        path.to_string_lossy(),
+                        io::Error::from_raw_os_error(errno)
+                    ))
+                })?;
+                Ok::<_, AudioError>(RunningAudio {
+                    server,
+                    _endpoint: endpoint,
+                })
+            })
+            .await
+            .map_err(|error| AudioError::Os(format!("audio startup task failed: {error}")))??;
+
             Ok(Arc::new(Self {
-                server,
-                activity,
-                _endpoint: endpoint,
+                running: Arc::new(Mutex::new(Some(running))),
+                activity: Mutex::new(activity_rx),
             }))
         }
 
         /// Suspends until playback demand changes from the last observed state, returning `None`
         /// once the server shuts down.
         pub async fn next_activity(&self) -> Option<bool> {
-            self.activity.next().await
+            self.activity.lock().await.next().await
         }
 
-        pub fn set_focus(&self, mode: FocusMode) {
-            self.server.set_focus(mode);
+        /// Applies the Android audio focus mode without blocking caller threads.
+        pub async fn set_focus(&self, mode: FocusMode) {
+            let guard = Arc::clone(&self.running).lock_owned().await;
+            if guard.is_none() {
+                return;
+            }
+            let _ = task::spawn_blocking(move || {
+                if let Some(running) = guard.as_ref() {
+                    running.server.set_focus(mode);
+                }
+            })
+            .await;
+        }
+
+        /// Idempotently stops PulseAudio, drains queued Oboe audio, and closes `next_activity()`.
+        pub async fn shutdown(&self) {
+            let running = self.running.lock().await.take();
+            if let Some(running) = running {
+                let _ = task::spawn_blocking(move || drop(running)).await;
+            }
         }
     }
 }

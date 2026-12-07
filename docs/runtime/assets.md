@@ -136,7 +136,7 @@ App 选择 `:sys:audio` 后，Bazel 打包的 `assets/mnt/opt/audio/` 随 APK �
 
 对于**本来就允许连接宿主 Unix socket** 的容器，调用方在 OCI spec 增加一个只读 bind，将该目录挂到 `/mnt/asl/run/pulse`，并为需要播放的进程提供 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`（经 Docker Engine 启动时，声明标签/注解 `dev.rosetta.audio=true` 即可由引擎自动挂载 `/mnt/asl/run/pulse` 与可写 `tmpfs` `/mnt/asl/run/xdg`，并注入 `PULSE_SERVER` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`）。使用独立环境的 exec 请求也由调用方给出地址。普通 runsc 的宿主 UDS 策略遵循原有设置；现有 `dev.gvisor.flag.host-uds` 作用于 rootfs 和普通 bind。多个挂载同一端点的容器由单一 PulseAudio 原生混音。
 
-`AudioRole` 在独立 Worker 进程内按全局播放需求向 Android 申请唯一一份音频焦点：Rust 侧经 UniFFI 挂起方法 `AudioServer.nextActivity()` 通知播放需求变化，Kotlin 侧 `AudioSession` 在 `QueuedWork`（共享串行 HandlerThread）上串行维护焦点状态与 `AudioManager` 回调，在 `Dispatchers.IO` 上完成 native 启停与焦点同步，全部操作不占用主线程；Sentry 进程不加载 `librosetta_audio.so`。前台服务、容器暂停和 checkpoint 均沿用宿主既有行为。可在 guest 执行 `pactl info` 查看实际连接。
+`AudioRole` 在独立 Worker 进程内按全局播放需求向 Android 申请唯一一份音频焦点：Rust 侧通过 `#[uniffi::export(async_runtime = "tokio")]` 将 `AudioServer` 的 `open()`、`nextActivity()`（`tokio::sync::watch`）、`setFocus()` 与 `shutdown()` 全部导出为原生 Kotlin `suspend fun`，Kotlin 侧 `AudioSession` 以单协程 Actor 汇聚播放需求与 `AudioManager` 回调，全部操作不占用主线程；Sentry 进程不加载 `librosetta_audio.so`。前台服务、容器暂停和 checkpoint 均沿用宿主既有行为。可在 guest 执行 `pactl info` 查看实际连接。
 
 | Guest 应用 | 配置方法 | 播放验证 |
 |---|---|---|

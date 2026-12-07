@@ -30,9 +30,11 @@ mod stream_renderer;
 mod vsync;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
-pub use session::{DisplayCallbacks, DisplayError, NativeDisplaySession, NativeGpuInfo};
+pub use session::{DisplayError, NativeDisplayEvent, NativeDisplaySession, NativeGpuInfo};
 #[cfg(all(target_os = "android", feature = "android-display"))]
-pub use video::server::{NativeVideoCodecCap, NativeVideoInputMeta, VideoCallbacks};
+pub use video::bridge::NativeVideoCommand;
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub use video::server::{NativeVideoCodecCap, NativeVideoInputMeta};
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 uniffi::setup_scaffolding!();

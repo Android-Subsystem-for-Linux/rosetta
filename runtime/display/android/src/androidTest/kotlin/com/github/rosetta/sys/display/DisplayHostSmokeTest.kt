@@ -14,9 +14,15 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,49 +32,35 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class DisplayHostSmokeTest {
     @Test
-    fun hardwareAttachDetachWaylandShmAndResumeRedrawRoundtrip() {
+    fun hardwareAttachDetachWaylandShmAndResumeRedrawRoundtrip() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val sockDir = File(context.cacheDir, "d-smoke-${System.nanoTime()}").apply { mkdirs() }
-        val readyLatch = CountDownLatch(1)
-        val mappedLatch = CountDownLatch(1)
-        val unmappedLatch = CountDownLatch(1)
+        val ready = CompletableDeferred<Unit>()
+        val mapped = CompletableDeferred<Unit>()
+        val unmapped = CompletableDeferred<Unit>()
         val activeWindows = AtomicInteger(0)
 
-        val callbacks = object : DisplayCallbacks {
-            override fun onReady(ready: Boolean) {
-                if (ready) readyLatch.countDown()
+        val session = NativeDisplaySession.open(sockDir.absolutePath, emptyList())
+        val eventJob = launch(Dispatchers.Default) {
+            while (true) {
+                when (val event = session.nextDisplayEvent() ?: break) {
+                    is NativeDisplayEvent.Ready -> {
+                        if (event.ready) ready.complete(Unit)
+                    }
+
+                    is NativeDisplayEvent.ActiveWindows -> {
+                        activeWindows.set(event.count)
+                        if (event.count > 0) mapped.complete(Unit)
+                        if (event.count == 0 && mapped.isCompleted) unmapped.complete(Unit)
+                    }
+
+                    else -> Unit
+                }
             }
-
-            override fun onActiveWindows(count: Int) {
-                activeWindows.set(count)
-                if (count > 0) mappedLatch.countDown()
-                if (count == 0 && mappedLatch.count == 0L) unmappedLatch.countDown()
-            }
-
-            override fun onClipboard(mimeType: String, data: ByteArray) = Unit
-
-            override fun onPointerLock(locked: Boolean) = Unit
-
-            override fun onImeState(
-                active: Boolean,
-                cursorX: Int,
-                cursorY: Int,
-                width: Int,
-                height: Int,
-            ) = Unit
-
-            override fun onIdleInhibit(inhibited: Boolean) = Unit
         }
-
-        val session = NativeDisplaySession.open(
-            sockDir.absolutePath,
-            callbacks,
-            emptyList(),
-            VideoDecoderHost(),
-        )
         val texture = SurfaceTexture(0)
         try {
-            assertTrue("WaylandServer onReady", readyLatch.await(5, TimeUnit.SECONDS))
+            withTimeout(5.seconds) { ready.await() }
             val gpu = session.gpuInfo()
             assertTrue("expected hardware GPU renderer, got '$gpu'", gpu.renderer.isNotEmpty())
             assertFalse(
@@ -98,32 +90,32 @@ class DisplayHostSmokeTest {
             val waylandSock = File(File(sockDir, "s"), "wayland-0")
             assertTrue("wayland-0 socket exists", waylandSock.exists())
 
-            LocalSocket(LocalSocket.SOCKET_STREAM).use { client ->
-                client.connect(
-                    LocalSocketAddress(
-                        waylandSock.absolutePath,
-                        LocalSocketAddress.Namespace.FILESYSTEM,
-                    ),
-                )
-                client.soTimeout = 5_000
-                runWaylandShmSmoke(client, sockDir, session, texture, mappedLatch)
+            withContext(Dispatchers.IO) {
+                LocalSocket(LocalSocket.SOCKET_STREAM).use { client ->
+                    client.connect(
+                        LocalSocketAddress(
+                            waylandSock.absolutePath,
+                            LocalSocketAddress.Namespace.FILESYSTEM,
+                        ),
+                    )
+                    client.soTimeout = 5_000
+                    runWaylandShmSmoke(client, sockDir, session, texture, mapped)
+                }
             }
 
-            assertTrue(
-                "activeWindows drops to 0 after client disconnect",
-                unmappedLatch.await(5, TimeUnit.SECONDS),
-            )
+            withTimeout(5.seconds) { unmapped.await() }
             assertEquals(0, activeWindows.get())
         } finally {
             session.detachWindow()
             session.shutdown()
+            eventJob.cancelAndJoin()
             session.close()
             texture.release()
             sockDir.deleteRecursively()
         }
     }
 
-    private fun attachNewSurface(
+    private suspend fun attachNewSurface(
         session: NativeDisplaySession,
         texture: SurfaceTexture,
         width: Int,
@@ -138,12 +130,12 @@ class DisplayHostSmokeTest {
         }
     }
 
-    private fun runWaylandShmSmoke(
+    private suspend fun runWaylandShmSmoke(
         client: LocalSocket,
         workDir: File,
         session: NativeDisplaySession,
         texture: SurfaceTexture,
-        mappedLatch: CountDownLatch,
+        mapped: CompletableDeferred<Unit>,
     ) {
         val input = DataInputStream(client.inputStream)
         val globals = mutableMapOf<String, Pair<Int, Int>>()
@@ -223,7 +215,7 @@ class DisplayHostSmokeTest {
             }
         }
         assertTrue("2D wl_shm wl_buffer.release received", bufferReleased)
-        assertTrue("activeWindows incremented to 1", mappedLatch.await(5, TimeUnit.SECONDS))
+        withTimeout(5.seconds) { mapped.await() }
 
         // 5. Simulate background detach -> resume re-attach and verify frame callback still completes
         session.detachWindow()

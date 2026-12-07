@@ -12,17 +12,16 @@ import com.sun.jna.JNIEnv
 import com.sun.jna.Library
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.withContext
 
 /**
- * Hardware-only Android [MediaCodec] asynchronous decoder host driven by [QueuedWork.handler]
- * (API 26–37 unified async path). Bitstream input is filled zero-copy into [MediaCodec]'s
- * native direct `ByteBuffer` via UniFFI 0.33.0 `&mut [u8]`; decoded frames land directly in
- * Rust's NDK `AImageReader` via [ANativeWindow_toSurface].
+ * Hardware-only Android [MediaCodec] asynchronous decoder host driven by a structured coroutine on
+ * [QueuedWork.dispatcher] (the exact same [android.os.Looper] thread as [QueuedWork.handler] where
+ * [MediaCodec.Callback] executes). Bitstream input is filled zero-copy into [MediaCodec]'s native
+ * direct `ByteBuffer` via UniFFI 0.33.0 `&mut [u8]`; decoded frames land directly in Rust's NDK
+ * `AImageReader` via [ANativeWindow_toSurface].
  */
-internal class VideoDecoderHost : VideoCallbacks {
+internal class VideoDecoderHost {
 
     private data class CodecBinding(
         val codecId: UInt,
@@ -37,10 +36,9 @@ internal class VideoDecoderHost : VideoCallbacks {
         var generation: ULong = 1uL,
     )
 
-    private val sessionRef = AtomicReference<NativeDisplaySession?>(null)
     private val codecsById = HashMap<UInt, CodecBinding>()
 
-    // Accessed exclusively on QueuedWork.handler.
+    // Accessed exclusively on QueuedWork.dispatcher / QueuedWork.handler.
     private val decoders = HashMap<ULong, DecoderEntry>()
 
     fun discoverHardwareCodecs(): List<NativeVideoCodecCap> {
@@ -85,117 +83,130 @@ internal class VideoDecoderHost : VideoCallbacks {
         return discovered
     }
 
-    fun attachSession(session: NativeDisplaySession) {
-        sessionRef.set(session)
-    }
-
-    override fun onCreateDecoder(
-        decoderId: ULong,
-        codecId: UInt,
-        width: Int,
-        height: Int,
-        surfaceWindow: ULong,
-    ) {
-        val binding = codecsById[codecId]
-            ?: throw DisplayException.Failed("No hardware decoder for codecId=$codecId")
-        val latch = CountDownLatch(1)
-        val failure = AtomicReference<Throwable?>(null)
-        QueuedWork.handler.post {
-            try {
-                createOnHandler(decoderId, binding, width, height, surfaceWindow)
-            } catch (t: Throwable) {
-                failure.set(t)
-            } finally {
-                latch.countDown()
+    /**
+     * Runs the decoder command loop serially on [QueuedWork.dispatcher] until [session] closes its
+     * video command stream or the enclosing coroutine is cancelled.
+     */
+    suspend fun run(session: NativeDisplaySession) = withContext(QueuedWork.dispatcher) {
+        try {
+            while (true) {
+                val cmd = session.nextVideoCommand() ?: break
+                handleCommand(session, cmd)
             }
-        }
-        if (!latch.await(5, TimeUnit.SECONDS)) {
-            throw DisplayException.Failed(
-                "Timed out creating hardware MediaCodec ${binding.codecName}",
-            )
-        }
-        failure.get()?.let { err ->
-            throw DisplayException.Failed(
-                "MediaCodec create(${binding.codecName}) failed: ${err.message}",
-            )
+        } finally {
+            session.videoHostClosed()
+            releaseAllDecoders()
         }
     }
 
-    override fun onFeedInput(decoderId: ULong, generation: ULong, mcIndex: Int) {
-        QueuedWork.handler.post {
-            val entry = decoders[decoderId] ?: return@post
-            if (entry.generation != generation) return@post
-            val session = sessionRef.get() ?: return@post
-            try {
-                val dst = entry.codec.getInputBuffer(mcIndex) ?: return@post
-                dst.clear()
-                val meta = session.videoFillInputBuffer(decoderId, mcIndex, dst) ?: return@post
-                entry.codec.queueInputBuffer(mcIndex, 0, meta.size, meta.ptsUs, meta.flags)
-            } catch (t: Throwable) {
-                Log.w(TAG, "queueInputBuffer($decoderId, idx=$mcIndex) failed: ${t.message}")
-                session.videoOnError(decoderId, generation, t.message ?: "queueInputBuffer failed")
-            }
-        }
-    }
-
-    override fun onReleaseOutput(
-        decoderId: ULong,
-        generation: ULong,
-        mcIndex: Int,
-        render: Boolean,
-    ) {
-        QueuedWork.handler.post {
-            val entry = decoders[decoderId] ?: return@post
-            if (entry.generation != generation) return@post
-            try {
-                entry.codec.releaseOutputBuffer(mcIndex, render)
-            } catch (t: Throwable) {
-                Log.w(TAG, "releaseOutputBuffer($decoderId, idx=$mcIndex) failed: ${t.message}")
-            }
-        }
-    }
-
-    override fun onFlushDecoder(decoderId: ULong, generation: ULong) {
-        val latch = CountDownLatch(1)
-        QueuedWork.handler.post {
-            try {
-                val entry = decoders[decoderId] ?: return@post
-                entry.generation = generation
-                entry.codec.flush()
-                // Async MediaCodec requires start() after flush() to resume input/output callbacks.
-                entry.codec.start()
-            } catch (t: Throwable) {
-                Log.w(TAG, "MediaCodec flush($decoderId) failed: ${t.message}")
-            } finally {
-                latch.countDown()
-            }
-        }
-        latch.await(2, TimeUnit.SECONDS)
-    }
-
-    override fun onDestroyDecoder(decoderId: ULong) {
-        val latch = CountDownLatch(1)
-        QueuedWork.handler.post {
-            try {
-                decoders.remove(decoderId)?.let { entry ->
-                    try {
-                        entry.codec.stop()
-                    } catch (_: Throwable) {
-                    }
-                    try {
-                        entry.codec.release()
-                    } catch (_: Throwable) {
-                    }
-                    entry.surface.release()
+    private fun handleCommand(session: NativeDisplaySession, cmd: NativeVideoCommand) {
+        when (cmd) {
+            is NativeVideoCommand.Create -> {
+                val error = runCatching {
+                    val binding = codecsById[cmd.codecId]
+                        ?: error("No hardware decoder for codecId=${cmd.codecId}")
+                    createDecoder(
+                        session = session,
+                        decoderId = cmd.decoderId,
+                        binding = binding,
+                        width = cmd.width,
+                        height = cmd.height,
+                        surfaceWindow = cmd.surfaceWindow,
+                    )
+                }.exceptionOrNull()?.let { err ->
+                    "MediaCodec create(codec=${cmd.codecId}) failed: ${err.message}"
                 }
-            } finally {
-                latch.countDown()
+                session.videoCompleteCommand(cmd.requestId, error)
+            }
+
+            is NativeVideoCommand.FeedInput -> {
+                val entry = decoders[cmd.decoderId] ?: return
+                if (entry.generation != cmd.generation) return
+                try {
+                    val dst = entry.codec.getInputBuffer(cmd.mcIndex) ?: return
+                    dst.clear()
+                    val meta = session.videoFillInputBuffer(
+                        cmd.decoderId,
+                        cmd.mcIndex,
+                        dst,
+                    ) ?: return
+                    entry.codec.queueInputBuffer(
+                        cmd.mcIndex,
+                        0,
+                        meta.size,
+                        meta.ptsUs,
+                        meta.flags,
+                    )
+                } catch (t: Throwable) {
+                    Log.w(
+                        TAG,
+                        "queueInputBuffer(${cmd.decoderId}, idx=${cmd.mcIndex}) failed: ${t.message}",
+                    )
+                    session.videoOnError(
+                        cmd.decoderId,
+                        cmd.generation,
+                        t.message ?: "queueInputBuffer failed",
+                    )
+                }
+            }
+
+            is NativeVideoCommand.ReleaseOutput -> {
+                val entry = decoders[cmd.decoderId] ?: return
+                if (entry.generation != cmd.generation) return
+                try {
+                    entry.codec.releaseOutputBuffer(cmd.mcIndex, cmd.render)
+                } catch (t: Throwable) {
+                    Log.w(
+                        TAG,
+                        "releaseOutputBuffer(${cmd.decoderId}, idx=${cmd.mcIndex}) failed: ${t.message}",
+                    )
+                }
+            }
+
+            is NativeVideoCommand.Flush -> {
+                val error = runCatching {
+                    val entry = decoders[cmd.decoderId] ?: return@runCatching
+                    entry.generation = cmd.generation
+                    entry.codec.flush()
+                    // Async MediaCodec requires start() after flush() to resume callbacks.
+                    entry.codec.start()
+                }.exceptionOrNull()?.let { err ->
+                    Log.w(TAG, "MediaCodec flush(${cmd.decoderId}) failed: ${err.message}")
+                    err.message ?: "MediaCodec flush failed"
+                }
+                session.videoCompleteCommand(cmd.requestId, error)
+            }
+
+            is NativeVideoCommand.Destroy -> {
+                destroyDecoder(cmd.decoderId)
+                session.videoCompleteCommand(cmd.requestId, null)
             }
         }
-        latch.await(5, TimeUnit.SECONDS)
     }
 
-    private fun createOnHandler(
+    private fun destroyDecoder(decoderId: ULong) {
+        decoders.remove(decoderId)?.let { entry ->
+            try {
+                entry.codec.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                entry.codec.release()
+            } catch (_: Throwable) {
+            }
+            entry.surface.release()
+        }
+    }
+
+    private fun releaseAllDecoders() {
+        val ids = decoders.keys.toList()
+        for (id in ids) {
+            destroyDecoder(id)
+        }
+    }
+
+    private fun createDecoder(
+        session: NativeDisplaySession,
         decoderId: ULong,
         binding: CodecBinding,
         width: Int,
@@ -212,11 +223,7 @@ internal class VideoDecoderHost : VideoCallbacks {
                     override fun onInputBufferAvailable(mc: MediaCodec, index: Int) {
                         val current = decoders[decoderId] ?: return
                         if (current.codec !== mc) return
-                        sessionRef.get()?.videoOnInputAvailable(
-                            decoderId,
-                            current.generation,
-                            index,
-                        )
+                        session.videoOnInputAvailable(decoderId, current.generation, index)
                     }
 
                     override fun onOutputBufferAvailable(
@@ -226,7 +233,7 @@ internal class VideoDecoderHost : VideoCallbacks {
                     ) {
                         val current = decoders[decoderId] ?: return
                         if (current.codec !== mc) return
-                        sessionRef.get()?.videoOnOutputAvailable(
+                        session.videoOnOutputAvailable(
                             decoderId,
                             current.generation,
                             index,
@@ -239,11 +246,7 @@ internal class VideoDecoderHost : VideoCallbacks {
                     override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
                         val current = decoders[decoderId] ?: return
                         if (current.codec !== mc) return
-                        sessionRef.get()?.videoOnError(
-                            decoderId,
-                            current.generation,
-                            e.diagnosticInfo,
-                        )
+                        session.videoOnError(decoderId, current.generation, e.diagnosticInfo)
                     }
 
                     override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {
@@ -265,7 +268,7 @@ internal class VideoDecoderHost : VideoCallbacks {
                         } else {
                             h
                         }
-                        sessionRef.get()?.videoOnFormatChanged(
+                        session.videoOnFormatChanged(
                             decoderId,
                             current.generation,
                             w,

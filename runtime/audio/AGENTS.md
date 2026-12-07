@@ -6,7 +6,7 @@
 
 `AudioRole` 在独立常驻 Worker 进程中运行唯一全局 `pa_core` 与 Oboe 输出流，固定监听 `<filesDir>/audio/pulse/native`（目录本身永久保留以维持既有容器 `decorfs` 挂载的同 inode，仅重建 `native` socket），并设 `retainSelf = true` 跨越 Supervisor 重启；多容器同时播放由 PulseAudio 原生混音，全局只持有一份 Android 音频焦点。
 
-`AudioSession` 挂在 `AudioRole` 的子协程作用域上，所有操作运行在主线程之外：阻塞的 native 启停与 `setFocus` 在 `Dispatchers.IO` 执行，播放需求经 UniFFI 导出的可挂起 `AudioServer.nextActivity()` 驱动，焦点状态机与 `AudioManager` 回调串行运行在全局 `com.github.rosetta.worker.QueuedWork` 的 `dispatcher`/`handler` 上。
+`AudioSession` 挂在 `AudioRole` 的子协程作用域上，全部操作运行在主线程之外：`AudioServer` 以 `#[uniffi::export(async_runtime = "tokio")]` 将 `open`、`nextActivity`（`tokio::sync::watch`）、`setFocus` 与 `shutdown` 统一导出为原生 Kotlin `suspend fun`（阻塞的 PulseAudio 启停与析构在 Tokio `spawn_blocking` 中执行），Kotlin 侧以单协程 Actor（`Channel` 汇聚 `nextActivity()` 与 `QueuedWork.handler` 投递的 `AudioManager` 焦点回调）串行维护焦点状态。
 
 `runtime/audio/native/assets/mnt/opt/audio/` 存放 guest 客户端的文本配置，由 `//app:rosetta_*` 打包进 APK 的 `assets/mnt/opt/audio/`。路径映射见 [运行资源](../../docs/runtime/assets.md)。
 

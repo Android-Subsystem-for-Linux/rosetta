@@ -1,11 +1,14 @@
-//! UniFFI-exported `NativeDisplaySession` orchestrating hardware EGL probe, Kumquat GPU
-//! server, shared `GpuRegistry`, pure-Rust `WaylandServer`, and `AChoreographer` VSYNC presenter.
+//! UniFFI-exported `NativeDisplaySession` orchestrating hardware EGL/Vulkan probes, Kumquat GPU
+//! server, Tokio async `VideoServer`, pure-Rust `WaylandServer`, and `AChoreographer` VSYNC
+//! presenter via coroutine-friendly async streams and methods.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use log::info;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::task;
 
 use crate::bridge::{self, DisplayBackend, RosettaComposeLayer, ShmSource, ShmUploadError};
 use crate::gpu_registry::GpuRegistry;
@@ -15,10 +18,9 @@ use crate::presenter::ahb_2d::{Native2dStore, is_native_2d_handle};
 use crate::presenter::formats::probe_dmabuf_formats;
 use crate::probe;
 use crate::syncobj_registry::SyncobjRegistry;
+use crate::video::bridge::{NativeVideoCommand, VideoCommandBridge};
 use crate::video::protocol::CodecCap;
-use crate::video::server::{
-    NativeVideoCodecCap, NativeVideoInputMeta, VideoCallbacks, VideoServer,
-};
+use crate::video::server::{NativeVideoCodecCap, NativeVideoInputMeta, VideoServer};
 use crate::video::store::{VideoFrameStore, is_video_frame_handle};
 use crate::vsync::{PendingScene, VsyncPresenter};
 use crate::wayland::{DisplayConfig, WaylandEvents, WaylandServer};
@@ -49,41 +51,66 @@ pub struct NativeGpuInfo {
     pub video_decode_supported: bool,
 }
 
-#[uniffi::export(callback_interface)]
-pub trait DisplayCallbacks: Send + Sync {
-    fn on_ready(&self, ready: bool);
-    fn on_active_windows(&self, count: i32);
-    fn on_clipboard(&self, mime_type: String, data: Vec<u8>);
-    fn on_pointer_lock(&self, locked: bool);
-    fn on_ime_state(&self, active: bool, cursor_x: i32, cursor_y: i32, width: i32, height: i32);
-    fn on_idle_inhibit(&self, inhibited: bool);
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum NativeDisplayEvent {
+    Ready {
+        ready: bool,
+    },
+    ActiveWindows {
+        count: i32,
+    },
+    Clipboard {
+        mime_type: String,
+        data: Vec<u8>,
+    },
+    PointerLock {
+        locked: bool,
+    },
+    ImeState {
+        active: bool,
+        cursor_x: i32,
+        cursor_y: i32,
+        width: i32,
+        height: i32,
+    },
+    IdleInhibit {
+        inhibited: bool,
+    },
 }
 
-struct CallbackAdapter(Box<dyn DisplayCallbacks>);
+struct WaylandEventChannel(mpsc::UnboundedSender<NativeDisplayEvent>);
 
-impl WaylandEvents for CallbackAdapter {
+impl WaylandEvents for WaylandEventChannel {
     fn on_ready(&self, ready: bool) {
-        self.0.on_ready(ready);
+        let _ = self.0.send(NativeDisplayEvent::Ready { ready });
     }
 
     fn on_active_windows(&self, count: i32) {
-        self.0.on_active_windows(count);
+        let _ = self.0.send(NativeDisplayEvent::ActiveWindows { count });
     }
 
     fn on_clipboard(&self, mime_type: String, data: Vec<u8>) {
-        self.0.on_clipboard(mime_type, data);
+        let _ = self
+            .0
+            .send(NativeDisplayEvent::Clipboard { mime_type, data });
     }
 
     fn on_pointer_lock(&self, locked: bool) {
-        self.0.on_pointer_lock(locked);
+        let _ = self.0.send(NativeDisplayEvent::PointerLock { locked });
     }
 
     fn on_ime_state(&self, active: bool, x: i32, y: i32, width: i32, height: i32) {
-        self.0.on_ime_state(active, x, y, width, height);
+        let _ = self.0.send(NativeDisplayEvent::ImeState {
+            active,
+            cursor_x: x,
+            cursor_y: y,
+            width,
+            height,
+        });
     }
 
     fn on_idle_inhibit(&self, inhibited: bool) {
-        self.0.on_idle_inhibit(inhibited);
+        let _ = self.0.send(NativeDisplayEvent::IdleInhibit { inhibited });
     }
 }
 
@@ -137,35 +164,189 @@ impl DisplayBackend for AndroidDisplayBackend {
 }
 
 struct RunningSession {
-    wayland: WaylandServer,
+    wayland: RwLock<Option<WaylandServer>>,
     presenter: Arc<VsyncPresenter>,
-    kumquat: KumquatServer,
+    kumquat: Mutex<Option<KumquatServer>>,
+}
+
+impl RunningSession {
+    fn with_wayland(&self, f: impl FnOnce(&WaylandServer)) {
+        let guard = self.wayland.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(wayland) = guard.as_ref() {
+            f(wayland);
+        }
+    }
+
+    fn stop_blocking(&self) {
+        // Strict teardown order: stop & drop WaylandServer first so its `Arc<VsyncPresenter>`
+        // and `WaylandEventChannel` references are released before stopping VSYNC and Kumquat.
+        let wayland = self
+            .wayland
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(mut wl) = wayland {
+            wl.stop();
+            drop(wl);
+        }
+        self.presenter.stop();
+        let kumquat = self
+            .kumquat
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(mut kq) = kumquat {
+            kq.stop();
+        }
+    }
+}
+
+fn start_display_stack(
+    dir: PathBuf,
+    gpu_registry: Arc<GpuRegistry>,
+    syncobj_registry: Arc<SyncobjRegistry>,
+    video_frames: Arc<VideoFrameStore>,
+    video_decode_supported: bool,
+    events_tx: mpsc::UnboundedSender<NativeDisplayEvent>,
+) -> Result<(NativeGpuInfo, RunningSession), DisplayError> {
+    let probed = probe::probe_hardware_gles32().map_err(DisplayError::msg)?;
+    info!(
+        "probed host GPU: vendor='{}' renderer='{}' version='{}'",
+        probed.vendor, probed.renderer, probed.version
+    );
+    let probed_vulkan = probe::probe_hardware_vulkan();
+
+    let kumquat = KumquatServer::start(
+        dir.join("gpu"),
+        Arc::clone(&gpu_registry),
+        Arc::clone(&syncobj_registry),
+        probed_vulkan.clone(),
+        video_decode_supported,
+    )
+    .map_err(DisplayError::msg)?;
+    let gpu_info = kumquat.gpu_info().clone();
+    let resolved_info = NativeGpuInfo {
+        vendor: if gpu_info.vendor.is_empty() {
+            probed.vendor
+        } else {
+            gpu_info.vendor
+        },
+        renderer: if gpu_info.renderer.is_empty() {
+            probed.renderer
+        } else {
+            gpu_info.renderer
+        },
+        version: if gpu_info.version.is_empty() {
+            probed.version
+        } else {
+            gpu_info.version
+        },
+        vulkan_supported: probed_vulkan.is_some(),
+        vulkan_device: probed_vulkan
+            .as_ref()
+            .map(|v| v.device_name.clone())
+            .unwrap_or_default(),
+        vulkan_version: probed_vulkan
+            .as_ref()
+            .map(|v| v.api_version_string.clone())
+            .unwrap_or_default(),
+        zink_capable: probed_vulkan.as_ref().is_some_and(|v| v.zink_capable),
+        video_decode_supported,
+    };
+
+    let ahb_2d = Arc::new(Native2dStore::with_video_frames(Arc::clone(&video_frames)));
+    let (wl_senders, wl_receivers) = WaylandServer::prepare_channels();
+    let raw_frame_result = wl_senders.frame_result_sender();
+    let video_frames_for_rel = Arc::clone(&video_frames);
+    let wrapped_frame_result: crate::presenter::FrameResultFn = Arc::new(move |res| {
+        if let crate::bridge::FrameResult::Presented {
+            ref release_fences, ..
+        } = res
+        {
+            for (&cb_handle, fence) in release_fences {
+                if is_video_frame_handle(cb_handle)
+                    && let Ok(dup_fence) = rustix::io::dup(fence)
+                {
+                    video_frames_for_rel.record_release_fence(cb_handle, dup_fence);
+                }
+            }
+        }
+        raw_frame_result(res);
+    });
+    let presenter = Arc::new(
+        VsyncPresenter::start(
+            Arc::clone(&ahb_2d),
+            wrapped_frame_result,
+            wl_senders.redraw_notifier(),
+        )
+        .map_err(DisplayError::msg)?,
+    );
+
+    let backend: Arc<dyn DisplayBackend> = Arc::new(AndroidDisplayBackend {
+        ahb_2d,
+        video_frames,
+        presenter: Arc::clone(&presenter),
+    });
+    let dmabuf_formats = probe_dmabuf_formats();
+    let events: Arc<dyn WaylandEvents> = Arc::new(WaylandEventChannel(events_tx));
+    let wayland = WaylandServer::start_with_channels(
+        dir.join("s").join("wayland-0"),
+        backend,
+        gpu_registry,
+        syncobj_registry,
+        events,
+        DisplayConfig::default(),
+        dmabuf_formats,
+        wl_senders,
+        wl_receivers,
+    )
+    .map_err(DisplayError::msg)?;
+
+    Ok((
+        resolved_info,
+        RunningSession {
+            wayland: RwLock::new(Some(wayland)),
+            presenter,
+            kumquat: Mutex::new(Some(kumquat)),
+        },
+    ))
 }
 
 #[derive(uniffi::Object)]
 pub struct NativeDisplaySession {
     gpu_info: NativeGpuInfo,
-    inner: Mutex<Option<RunningSession>>,
-    video: RwLock<Option<Arc<Mutex<VideoServer>>>>,
+    inner: RwLock<Option<Arc<RunningSession>>>,
+    display_events: AsyncMutex<mpsc::UnboundedReceiver<NativeDisplayEvent>>,
+    video_bridge: Arc<VideoCommandBridge>,
+    video: RwLock<Option<Arc<VideoServer>>>,
 }
 
-#[uniffi::export]
+impl NativeDisplaySession {
+    fn running(&self) -> Option<Arc<RunningSession>> {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .cloned()
+    }
+
+    fn video_server(&self) -> Option<Arc<VideoServer>> {
+        self.video
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .cloned()
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
 impl NativeDisplaySession {
     #[uniffi::constructor]
-    pub fn open(
+    pub async fn open(
         socket_dir: String,
-        callbacks: Box<dyn DisplayCallbacks>,
         video_caps: Vec<NativeVideoCodecCap>,
-        video_callbacks: Box<dyn VideoCallbacks>,
     ) -> Result<Arc<Self>, DisplayError> {
         crate::init_android_logger();
-
-        let probed = probe::probe_hardware_gles32().map_err(DisplayError::msg)?;
-        info!(
-            "probed host GPU: vendor='{}' renderer='{}' version='{}'",
-            probed.vendor, probed.renderer, probed.version
-        );
-        let probed_vulkan = probe::probe_hardware_vulkan();
 
         let dir = PathBuf::from(&socket_dir);
         std::fs::create_dir_all(&dir).map_err(|e| {
@@ -175,6 +356,7 @@ impl NativeDisplaySession {
         let gpu_registry = Arc::new(GpuRegistry::new());
         let syncobj_registry = Arc::new(SyncobjRegistry::new());
         let video_frames = Arc::new(VideoFrameStore::new(Arc::clone(&gpu_registry)));
+        let video_bridge = Arc::new(VideoCommandBridge::new());
         let codec_caps: Vec<CodecCap> = video_caps
             .into_iter()
             .map(|c| CodecCap {
@@ -185,14 +367,13 @@ impl NativeDisplaySession {
             })
             .collect();
         let video_server = if !codec_caps.is_empty() {
-            let cb_arc: Arc<dyn VideoCallbacks> = Arc::from(video_callbacks);
             match VideoServer::start(
                 dir.join("video"),
                 codec_caps,
                 Arc::clone(&video_frames),
-                cb_arc,
+                Arc::clone(&video_bridge),
             ) {
-                Ok(srv) => Some(Arc::new(Mutex::new(srv))),
+                Ok(srv) => Some(Arc::new(srv)),
                 Err(err) => {
                     log::warn!("VideoServer disabled: {err}");
                     None
@@ -202,100 +383,40 @@ impl NativeDisplaySession {
             None
         };
         let video_decode_supported = video_server.is_some();
+        if !video_decode_supported {
+            video_bridge.close();
+        }
 
-        let kumquat = KumquatServer::start(
-            dir.join("gpu"),
-            Arc::clone(&gpu_registry),
-            Arc::clone(&syncobj_registry),
-            probed_vulkan.clone(),
-            video_decode_supported,
-        )
-        .map_err(DisplayError::msg)?;
-        let gpu_info = kumquat.gpu_info().clone();
-        let resolved_info = NativeGpuInfo {
-            vendor: if gpu_info.vendor.is_empty() {
-                probed.vendor
-            } else {
-                gpu_info.vendor
-            },
-            renderer: if gpu_info.renderer.is_empty() {
-                probed.renderer
-            } else {
-                gpu_info.renderer
-            },
-            version: if gpu_info.version.is_empty() {
-                probed.version
-            } else {
-                gpu_info.version
-            },
-            vulkan_supported: probed_vulkan.is_some(),
-            vulkan_device: probed_vulkan
-                .as_ref()
-                .map(|v| v.device_name.clone())
-                .unwrap_or_default(),
-            vulkan_version: probed_vulkan
-                .as_ref()
-                .map(|v| v.api_version_string.clone())
-                .unwrap_or_default(),
-            zink_capable: probed_vulkan.as_ref().is_some_and(|v| v.zink_capable),
-            video_decode_supported,
-        };
-
-        let ahb_2d = Arc::new(Native2dStore::with_video_frames(Arc::clone(&video_frames)));
-        let (wl_senders, wl_receivers) = WaylandServer::prepare_channels();
-        let raw_frame_result = wl_senders.frame_result_sender();
-        let video_frames_for_rel = Arc::clone(&video_frames);
-        let wrapped_frame_result: crate::presenter::FrameResultFn = Arc::new(move |res| {
-            if let crate::bridge::FrameResult::Presented {
-                ref release_fences, ..
-            } = res
-            {
-                for (&cb_handle, fence) in release_fences {
-                    if is_video_frame_handle(cb_handle)
-                        && let Ok(dup_fence) = rustix::io::dup(fence)
-                    {
-                        video_frames_for_rel.record_release_fence(cb_handle, dup_fence);
-                    }
-                }
-            }
-            raw_frame_result(res);
-        });
-        let presenter = Arc::new(
-            VsyncPresenter::start(
-                Arc::clone(&ahb_2d),
-                wrapped_frame_result,
-                wl_senders.redraw_notifier(),
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let stack_result = task::spawn_blocking(move || {
+            start_display_stack(
+                dir,
+                gpu_registry,
+                syncobj_registry,
+                video_frames,
+                video_decode_supported,
+                events_tx,
             )
-            .map_err(DisplayError::msg)?,
-        );
+        })
+        .await
+        .map_err(|e| DisplayError::msg(format!("display startup task failed: {e}")))?;
 
-        let backend: Arc<dyn DisplayBackend> = Arc::new(AndroidDisplayBackend {
-            ahb_2d,
-            video_frames,
-            presenter: Arc::clone(&presenter),
-        });
-        let dmabuf_formats = probe_dmabuf_formats();
-        let events: Arc<dyn WaylandEvents> = Arc::new(CallbackAdapter(callbacks));
-        let wayland = WaylandServer::start_with_channels(
-            dir.join("s").join("wayland-0"),
-            backend,
-            gpu_registry,
-            syncobj_registry,
-            events,
-            DisplayConfig::default(),
-            dmabuf_formats,
-            wl_senders,
-            wl_receivers,
-        )
-        .map_err(DisplayError::msg)?;
+        let (resolved_info, running) = match stack_result {
+            Ok(pair) => pair,
+            Err(err) => {
+                if let Some(srv) = video_server {
+                    srv.shutdown().await;
+                }
+                video_bridge.close();
+                return Err(err);
+            }
+        };
 
         Ok(Arc::new(Self {
             gpu_info: resolved_info,
-            inner: Mutex::new(Some(RunningSession {
-                wayland,
-                presenter,
-                kumquat,
-            })),
+            inner: RwLock::new(Some(Arc::new(running))),
+            display_events: AsyncMutex::new(events_rx),
+            video_bridge,
             video: RwLock::new(video_server),
         }))
     }
@@ -304,9 +425,32 @@ impl NativeDisplaySession {
         self.gpu_info.clone()
     }
 
+    /// Suspends until the Wayland compositor emits the next event, or returns `None` after
+    /// shutdown drains all pending events.
+    pub async fn next_display_event(&self) -> Option<NativeDisplayEvent> {
+        self.display_events.lock().await.recv().await
+    }
+
+    /// Suspends until `VideoServer` dispatches the next decoder command, or returns `None` when
+    /// video decoding is disabled or the session shuts down.
+    pub async fn next_video_command(&self) -> Option<NativeVideoCommand> {
+        self.video_bridge.next().await
+    }
+
+    /// Completes a synchronous `Create` / `Flush` / `Destroy` command from `next_video_command()`.
+    pub fn video_complete_command(&self, request_id: u64, error: Option<String>) {
+        self.video_bridge.complete(request_id, error);
+    }
+
+    /// Signals that the Kotlin `VideoDecoderHost` coroutine has exited, unblocking any waiting
+    /// Rust video command requests immediately.
+    pub fn video_host_closed(&self) {
+        self.video_bridge.close();
+    }
+
     /// Attaches an owned `ANativeWindow*` handle produced by `ANativeWindow_fromSurface`.
     #[allow(clippy::too_many_arguments)]
-    pub fn attach_window(
+    pub async fn attach_window(
         &self,
         native_window: u64,
         width: i32,
@@ -316,36 +460,43 @@ impl NativeDisplaySession {
         phys_width_mm: i32,
         phys_height_mm: i32,
     ) -> Result<(), DisplayError> {
-        let win_ptr = native_window as usize as *mut c_void;
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(running) = guard.as_ref() else {
+        let Some(running) = self.running() else {
+            let win_ptr = native_window as usize as *mut c_void;
             if !win_ptr.is_null() {
                 // SAFETY: Releasing caller-owned ANativeWindow ref when session is already closed.
                 unsafe { ndk_sys::ANativeWindow_release(win_ptr.cast()) };
             }
             return Err(DisplayError::msg("display session is closed"));
         };
-        // SAFETY: `native_window` is an owned ANativeWindow* from JNI `ANativeWindow_fromSurface`.
-        unsafe { running.presenter.attach_window(win_ptr, width, height) }
-            .map_err(DisplayError::msg)?;
-        running.wayland.update_configure(DisplayConfig {
-            width: width.max(1) as u32,
-            height: height.max(1) as u32,
-            refresh_mhz: refresh_mhz.max(1_000) as u32,
-            scale: if scale > 0.0 { scale } else { 1.0 },
-            phys_width_mm: phys_width_mm.max(0) as u32,
-            phys_height_mm: phys_height_mm.max(0) as u32,
+        let attach_fut = {
+            let win_ptr = native_window as usize as *mut c_void;
+            // SAFETY: `native_window` is an owned ANativeWindow* from JNI `ANativeWindow_fromSurface`.
+            unsafe {
+                running
+                    .presenter
+                    .attach_window_async(win_ptr, width, height)
+            }
+        };
+        attach_fut.await.map_err(DisplayError::msg)?;
+        running.with_wayland(|wayland| {
+            wayland.update_configure(DisplayConfig {
+                width: width.max(1) as u32,
+                height: height.max(1) as u32,
+                refresh_mhz: refresh_mhz.max(1_000) as u32,
+                scale: if scale > 0.0 { scale } else { 1.0 },
+                phys_width_mm: phys_width_mm.max(0) as u32,
+                phys_height_mm: phys_height_mm.max(0) as u32,
+            });
+            wayland.set_visibility(true);
         });
-        running.wayland.set_visibility(true);
         Ok(())
     }
 
     pub fn update_scale(&self, scale: f32) {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(running) = guard.as_ref() {
-            running
-                .wayland
-                .update_scale(if scale > 0.0 { scale } else { 1.0 });
+        if let Some(running) = self.running() {
+            running.with_wayland(|wayland| {
+                wayland.update_scale(if scale > 0.0 { scale } else { 1.0 });
+            });
         }
     }
 
@@ -355,44 +506,41 @@ impl NativeDisplaySession {
         phys_width_mm: i32,
         phys_height_mm: i32,
     ) {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(running) = guard.as_ref() {
-            running.wayland.update_display_metrics(
-                refresh_mhz.max(0) as u32,
-                phys_width_mm.max(0) as u32,
-                phys_height_mm.max(0) as u32,
-            );
+        if let Some(running) = self.running() {
+            running.with_wayland(|wayland| {
+                wayland.update_display_metrics(
+                    refresh_mhz.max(0) as u32,
+                    phys_width_mm.max(0) as u32,
+                    phys_height_mm.max(0) as u32,
+                );
+            });
         }
     }
 
     pub fn set_viewport(&self, zoom: f32, pan_x: f32, pan_y: f32) {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(running) = guard.as_ref() {
+        if let Some(running) = self.running() {
             running.presenter.set_viewport(zoom, pan_x, pan_y);
         }
     }
 
-    /// Synchronously detaches the active `ANativeWindow` before `surfaceDestroyed` returns.
-    pub fn detach_window(&self) {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(running) = guard.as_ref() else {
+    /// Asynchronously detaches the active `ANativeWindow` on `rosetta-vsync`.
+    pub async fn detach_window(&self) {
+        let Some(running) = self.running() else {
             return;
         };
-        running.wayland.set_visibility(false);
-        running.presenter.detach_window();
+        running.with_wayland(|wayland| wayland.set_visibility(false));
+        running.presenter.detach_window_async().await;
     }
 
     pub fn send_input_events(&self, events: Vec<u8>) {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(running) = guard.as_ref() {
-            running.wayland.send_input_events(events);
+        if let Some(running) = self.running() {
+            running.with_wayland(|wayland| wayland.send_input_events(events));
         }
     }
 
     pub fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(running) = guard.as_ref() {
-            running.wayland.set_clipboard(mime_type, data);
+        if let Some(running) = self.running() {
+            running.with_wayland(|wayland| wayland.set_clipboard(mime_type, data));
         }
     }
 
@@ -404,15 +552,16 @@ impl NativeDisplaySession {
         delete_before: i32,
         delete_after: i32,
     ) {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(running) = guard.as_ref() {
-            running.wayland.send_ime_commit(
-                preedit_text,
-                commit_text,
-                clear_preedit,
-                delete_before,
-                delete_after,
-            );
+        if let Some(running) = self.running() {
+            running.with_wayland(|wayland| {
+                wayland.send_ime_commit(
+                    preedit_text,
+                    commit_text,
+                    clear_preedit,
+                    delete_before,
+                    delete_after,
+                );
+            });
         }
     }
 
@@ -423,18 +572,13 @@ impl NativeDisplaySession {
         mc_index: i32,
         dst: &mut [u8],
     ) -> Option<NativeVideoInputMeta> {
-        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
-        let srv = guard.as_ref()?;
-        let srv = srv.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = self.video_server()?;
         srv.fill_input_buffer(decoder_id, mc_index, dst)
     }
 
     pub fn video_on_input_available(&self, decoder_id: u64, generation: u64, mc_index: i32) {
-        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(srv) = guard.as_ref() {
-            srv.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .on_input_available(decoder_id, generation, mc_index);
+        if let Some(srv) = self.video_server() {
+            srv.on_input_available(decoder_id, generation, mc_index);
         }
     }
 
@@ -447,11 +591,8 @@ impl NativeDisplaySession {
         pts_us: i64,
         flags: i32,
     ) {
-        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(srv) = guard.as_ref() {
-            srv.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .on_output_available(decoder_id, generation, mc_index, size, pts_us, flags);
+        if let Some(srv) = self.video_server() {
+            srv.on_output_available(decoder_id, generation, mc_index, size, pts_us, flags);
         }
     }
 
@@ -470,57 +611,39 @@ impl NativeDisplaySession {
         color_transfer: i32,
         color_range: i32,
     ) {
-        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(srv) = guard.as_ref() {
-            srv.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .on_format_changed(
-                    decoder_id,
-                    generation,
-                    width,
-                    height,
-                    crop_left,
-                    crop_top,
-                    crop_width,
-                    crop_height,
-                    color_standard,
-                    color_transfer,
-                    color_range,
-                );
+        if let Some(srv) = self.video_server() {
+            srv.on_format_changed(
+                decoder_id,
+                generation,
+                width,
+                height,
+                crop_left,
+                crop_top,
+                crop_width,
+                crop_height,
+                color_standard,
+                color_transfer,
+                color_range,
+            );
         }
     }
 
     pub fn video_on_error(&self, decoder_id: u64, generation: u64, reason: String) {
-        let guard = self.video.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(srv) = guard.as_ref() {
-            srv.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .on_error(decoder_id, generation, reason);
+        if let Some(srv) = self.video_server() {
+            srv.on_error(decoder_id, generation, reason);
         }
     }
 
-    pub fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         let video_srv = self.video.write().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(srv) = video_srv {
-            srv.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+            srv.shutdown().await;
         }
-        let Some(running) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-            return;
-        };
-        let RunningSession {
-            mut wayland,
-            mut presenter,
-            mut kumquat,
-        } = running;
-        // Strict teardown order: stop & drop WaylandServer first so its `Arc<VsyncPresenter>`
-        // reference is released, allowing `Arc::get_mut` to join `rosetta-vsync` cleanly.
-        wayland.stop();
-        drop(wayland);
-        if let Some(p) = Arc::get_mut(&mut presenter) {
-            p.stop();
-        } else {
-            presenter.detach_window();
+        self.video_bridge.close();
+
+        let running = self.inner.write().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(running) = running {
+            let _ = task::spawn_blocking(move || running.stop_blocking()).await;
         }
-        kumquat.stop();
     }
 }

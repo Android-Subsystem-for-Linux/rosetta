@@ -17,13 +17,22 @@ import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
  * Per-container host display worker running hardware EGL/GLES probing, embedded Kumquat GPU
- * hosting, native pure-Rust Wayland server (`<dir>/s/wayland-0`), and AChoreographer VSYNC
- * presentation inside an isolated Worker process.
+ * hosting, native pure-Rust Wayland server (`<dir>/s/wayland-0`), Tokio async hardware video
+ * decoding, and AChoreographer VSYNC presentation inside an isolated Worker process.
  */
 class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     Role<StringArgument, IDisplay>(arguments, environment) {
@@ -44,8 +53,11 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         DisplaySockets.socketDirectory(applicationContext, containerId)
     }
     private val listeners = RemoteCallbackList<IDisplayListener>()
-    private val surfaceLock = Any()
+    private val surfaceMutex = Mutex()
     private val stateRef = AtomicReference(DisplayState())
+    private val sessionScope = CoroutineScope(
+        scope.coroutineContext + SupervisorJob(scope.coroutineContext.job),
+    )
 
     @Volatile
     private var nativeSession: NativeDisplaySession? = null
@@ -75,35 +87,37 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             generation: Long,
         ) {
             try {
-                synchronized(surfaceLock) {
-                    val session = checkNotNull(nativeSession) {
-                        "Display session unavailable for $containerId"
-                    }
-                    if (generation < surfaceGeneration) {
-                        Log.i(
-                            TAG,
-                            "Ignoring stale attachSurface(gen=$generation < $surfaceGeneration)",
+                fromBinder {
+                    surfaceMutex.withLock {
+                        val session = checkNotNull(nativeSession) {
+                            "Display session unavailable for $containerId"
+                        }
+                        if (generation < surfaceGeneration) {
+                            Log.i(
+                                TAG,
+                                "Ignoring stale attachSurface(gen=$generation < $surfaceGeneration)",
+                            )
+                            return@withLock
+                        }
+                        val nativeWindow = nativeWindowFromSurface(surface)
+                        session.attachWindow(
+                            nativeWindow,
+                            width,
+                            height,
+                            refreshMhz,
+                            scale,
+                            physWidthMm,
+                            physHeightMm,
                         )
-                        return
-                    }
-                    val nativeWindow = nativeWindowFromSurface(surface)
-                    session.attachWindow(
-                        nativeWindow,
-                        width,
-                        height,
-                        refreshMhz,
-                        scale,
-                        physWidthMm,
-                        physHeightMm,
-                    )
-                    surfaceGeneration = generation
-                    updateState {
-                        copy(
-                            surfaceAttached = true,
-                            width = width,
-                            height = height,
-                            refreshMhz = refreshMhz,
-                        )
+                        surfaceGeneration = generation
+                        updateState {
+                            copy(
+                                surfaceAttached = true,
+                                width = width,
+                                height = height,
+                                refreshMhz = refreshMhz,
+                            )
+                        }
                     }
                 }
             } finally {
@@ -111,14 +125,14 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             }
         }
 
-        override fun detachSurface(generation: Long) {
-            synchronized(surfaceLock) {
+        override fun detachSurface(generation: Long) = fromBinder {
+            surfaceMutex.withLock {
                 if (generation != surfaceGeneration) {
                     Log.i(
                         TAG,
                         "Ignoring stale detachSurface(gen=$generation != $surfaceGeneration)",
                     )
-                    return
+                    return@withLock
                 }
                 nativeSession?.detachWindow()
                 updateState { copy(surfaceAttached = false) }
@@ -178,57 +192,11 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     }
 
     override suspend fun bound() {
-        withContext(Dispatchers.IO) {
-            socketDir.mkdirs()
-            val videoCaps = videoHost.discoverHardwareCodecs()
-            val opened = NativeDisplaySession.open(
-                socketDir.absolutePath,
-                object : DisplayCallbacks {
-                    override fun onReady(ready: Boolean) {
-                        updateState {
-                            copy(
-                                ready = ready,
-                                activeWindows = if (ready) activeWindows else 0,
-                                pointerLocked = if (ready) pointerLocked else false,
-                                imeActive = if (ready) imeActive else false,
-                                idleInhibited = if (ready) idleInhibited else false,
-                            )
-                        }
-                    }
-
-                    override fun onActiveWindows(count: Int) {
-                        updateState { copy(activeWindows = count.coerceAtLeast(0)) }
-                    }
-
-                    override fun onClipboard(mimeType: String, data: ByteArray) {
-                        broadcast { it.onClipboardChanged(mimeType, data) }
-                    }
-
-                    override fun onPointerLock(locked: Boolean) {
-                        updateState { copy(pointerLocked = locked) }
-                        broadcast { it.onPointerLockChanged(locked) }
-                    }
-
-                    override fun onImeState(
-                        active: Boolean,
-                        cursorX: Int,
-                        cursorY: Int,
-                        width: Int,
-                        height: Int,
-                    ) {
-                        updateState { copy(imeActive = active) }
-                        broadcast { it.onImeStateChanged(active, cursorX, cursorY, width, height) }
-                    }
-
-                    override fun onIdleInhibit(inhibited: Boolean) {
-                        updateState { copy(idleInhibited = inhibited) }
-                        broadcast { it.onIdleInhibitChanged(inhibited) }
-                    }
-                },
-                videoCaps,
-                videoHost,
-            )
-            videoHost.attachSession(opened)
+        socketDir.mkdirs()
+        val videoCaps = videoHost.discoverHardwareCodecs()
+        val opened = NativeDisplaySession.open(socketDir.absolutePath, videoCaps)
+        try {
+            currentCoroutineContext().ensureActive()
             nativeSession = opened
             val info = opened.gpuInfo()
             updateState {
@@ -243,21 +211,81 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                     videoDecodeSupported = info.videoDecodeSupported,
                 )
             }
+            sessionScope.launch { collectDisplayEvents(opened) }
+            if (info.videoDecodeSupported) {
+                sessionScope.launch { videoHost.run(opened) }
+            }
+        } catch (error: Throwable) {
+            withContext(NonCancellable) {
+                nativeSession = null
+                opened.shutdown()
+                opened.close()
+            }
+            throw error
         }
     }
 
-    override suspend fun close() {
-        withContext(Dispatchers.IO) {
-            val current = synchronized(surfaceLock) {
-                val existing = nativeSession
-                nativeSession = null
-                existing
+    override suspend fun close() = withContext(NonCancellable) {
+        val current = surfaceMutex.withLock {
+            nativeSession.also { nativeSession = null }
+        }
+        // Shutdown native servers while collector coroutines are still active so VideoServer can
+        // cleanly await MediaCodec Destroy commands before closing streams.
+        current?.shutdown()
+        sessionScope.coroutineContext.job.cancelAndJoin()
+        current?.close()
+        listeners.kill()
+    }
+
+    private suspend fun collectDisplayEvents(session: NativeDisplaySession) {
+        while (true) {
+            val event = session.nextDisplayEvent() ?: break
+            handleDisplayEvent(event)
+        }
+    }
+
+    private fun handleDisplayEvent(event: NativeDisplayEvent) {
+        when (event) {
+            is NativeDisplayEvent.Ready -> updateState {
+                copy(
+                    ready = event.ready,
+                    activeWindows = if (event.ready) activeWindows else 0,
+                    pointerLocked = if (event.ready) pointerLocked else false,
+                    imeActive = if (event.ready) imeActive else false,
+                    idleInhibited = if (event.ready) idleInhibited else false,
+                )
             }
-            if (current != null) {
-                current.shutdown()
-                current.close()
+
+            is NativeDisplayEvent.ActiveWindows -> updateState {
+                copy(activeWindows = event.count.coerceAtLeast(0))
             }
-            listeners.kill()
+
+            is NativeDisplayEvent.Clipboard -> broadcast {
+                it.onClipboardChanged(event.mimeType, event.data)
+            }
+
+            is NativeDisplayEvent.PointerLock -> {
+                updateState { copy(pointerLocked = event.locked) }
+                broadcast { it.onPointerLockChanged(event.locked) }
+            }
+
+            is NativeDisplayEvent.ImeState -> {
+                updateState { copy(imeActive = event.active) }
+                broadcast {
+                    it.onImeStateChanged(
+                        event.active,
+                        event.cursorX,
+                        event.cursorY,
+                        event.width,
+                        event.height,
+                    )
+                }
+            }
+
+            is NativeDisplayEvent.IdleInhibit -> {
+                updateState { copy(idleInhibited = event.inhibited) }
+                broadcast { it.onIdleInhibitChanged(event.inhibited) }
+            }
         }
     }
 

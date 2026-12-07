@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use log::error;
+use tokio::sync::oneshot;
 
 use crate::bridge::{
     FrameResult, ROSETTA_COMPOSE_DEVICE, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer,
@@ -35,16 +36,16 @@ enum ControlCmd {
         window: SendWindowPtr,
         width: i32,
         height: i32,
-        reply: mpsc::SyncSender<Result<(), String>>,
+        reply: oneshot::Sender<Result<(), String>>,
     },
     Detach {
-        reply: mpsc::SyncSender<()>,
+        reply: oneshot::Sender<()>,
     },
     SetViewport {
         viewport: DisplayViewport,
     },
     Stop {
-        reply: mpsc::SyncSender<()>,
+        reply: oneshot::Sender<()>,
     },
 }
 
@@ -81,7 +82,7 @@ struct ThreadState {
 pub struct VsyncPresenter {
     shared: Arc<SharedState>,
     looper: LooperPtr,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl VsyncPresenter {
@@ -115,45 +116,48 @@ impl VsyncPresenter {
         Ok(Self {
             shared,
             looper,
-            thread: Some(thread),
+            thread: Mutex::new(Some(thread)),
         })
     }
 
     /// Takes ownership of one `ANativeWindow` reference (from `ANativeWindow_fromSurface`) and
-    /// attaches it synchronously on the `rosetta-vsync` thread.
+    /// attaches it asynchronously on the `rosetta-vsync` thread without blocking the caller.
     ///
     /// # Safety
     /// `native_window` must be a valid non-null `ANativeWindow*` with an owned reference.
-    pub unsafe fn attach_window(
+    pub unsafe fn attach_window_async(
         &self,
         native_window: *mut c_void,
         width: i32,
         height: i32,
-    ) -> Result<(), String> {
-        let Some(new_win) = NonNull::new(native_window) else {
-            return Err("attach_window called with null ANativeWindow".into());
-        };
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        self.push_command(ControlCmd::Attach {
-            window: SendWindowPtr(new_win),
-            width,
-            height,
-            reply: reply_tx,
-        });
-        let res = reply_rx
-            .recv()
-            .map_err(|_| "vsync thread terminated during attach_window".to_string())?;
-        if res.is_ok() {
-            (self.shared.on_redraw_needed)();
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send + '_ {
+        let window = NonNull::new(native_window).map(SendWindowPtr);
+        async move {
+            let Some(window) = window else {
+                return Err("attach_window called with null ANativeWindow".into());
+            };
+            let (reply_tx, reply_rx) = oneshot::channel();
+            self.push_command(ControlCmd::Attach {
+                window,
+                width,
+                height,
+                reply: reply_tx,
+            });
+            let res = reply_rx
+                .await
+                .map_err(|_| "vsync thread terminated during attach_window".to_string())?;
+            if res.is_ok() {
+                (self.shared.on_redraw_needed)();
+            }
+            res
         }
-        res
     }
 
-    /// Synchronously detaches any attached `ANativeWindow` before `surfaceDestroyed` returns.
-    pub fn detach_window(&self) {
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    /// Asynchronously detaches any attached `ANativeWindow` on the `rosetta-vsync` thread.
+    pub async fn detach_window_async(&self) {
+        let (reply_tx, reply_rx) = oneshot::channel();
         self.push_command(ControlCmd::Detach { reply: reply_tx });
-        let _ = reply_rx.recv();
+        let _ = reply_rx.await;
         if let Some(pending) = self
             .shared
             .pending
@@ -208,11 +212,12 @@ impl VsyncPresenter {
         self.wake_looper();
     }
 
-    pub fn stop(&mut self) {
-        if let Some(handle) = self.thread.take() {
-            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    pub fn stop(&self) {
+        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = handle {
+            let (reply_tx, reply_rx) = oneshot::channel();
             self.push_command(ControlCmd::Stop { reply: reply_tx });
-            let _ = reply_rx.recv();
+            let _ = reply_rx.blocking_recv();
             self.shared.stop.store(true, Ordering::Release);
             self.wake_looper();
             let _ = handle.join();

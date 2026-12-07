@@ -1,22 +1,21 @@
 //! Bidirectional `AF_UNIX` + `SOCK_SEQPACKET` host video server (`<socketDir>/video`) pairing
-//! Sentry's `/dev/video0` V4L2 M2M stateful decoder with Kotlin's async `MediaCodec` controller
-//! and NDK `AImageReader` zero-copy output frames.
+//! Sentry's `/dev/video0` V4L2 M2M stateful decoder with Kotlin's coroutine-driven `MediaCodec`
+//! controller and NDK `AImageReader` zero-copy output frames.
 
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
 
 use log::{info, warn};
-use rustix::io::{dup, pread};
+use rustix::io::pread;
 use rustix::net::{
     AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, listen, socket_with,
 };
+use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::task::JoinHandle;
 
-use crate::session::DisplayError;
-
+use super::bridge::{NativeVideoCommand, VideoCommandBridge};
 use super::conn::accept_loop;
 use super::instance::{DecoderInstance, ReadyOutput};
 use super::protocol::*;
@@ -42,44 +41,28 @@ pub struct NativeVideoInputMeta {
     pub flags: i32,
 }
 
-#[uniffi::export(callback_interface)]
-pub trait VideoCallbacks: Send + Sync {
-    fn on_create_decoder(
-        &self,
-        decoder_id: u64,
-        codec_id: u32,
-        width: i32,
-        height: i32,
-        surface_window: u64,
-    ) -> Result<(), DisplayError>;
-    fn on_feed_input(&self, decoder_id: u64, generation: u64, mc_index: i32);
-    fn on_release_output(&self, decoder_id: u64, generation: u64, mc_index: i32, render: bool);
-    fn on_flush_decoder(&self, decoder_id: u64, generation: u64);
-    fn on_destroy_decoder(&self, decoder_id: u64);
-}
-
 pub struct VideoServer {
     socket_path: PathBuf,
-    stop: Arc<AtomicBool>,
-    listener_fd: OwnedFd,
-    accept_thread: Option<JoinHandle<()>>,
+    stop_tx: watch::Sender<bool>,
+    accept_task: AsyncMutex<Option<JoinHandle<()>>>,
     decoders: Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
-    callbacks: Arc<dyn VideoCallbacks>,
+    bridge: Arc<VideoCommandBridge>,
     frame_store: Arc<VideoFrameStore>,
 }
 
 impl VideoServer {
+    /// Starts the async `SOCK_SEQPACKET` listener on the active Tokio runtime.
     pub fn start(
         socket_path: PathBuf,
         caps: Vec<CodecCap>,
         frame_store: Arc<VideoFrameStore>,
-        callbacks: Arc<dyn VideoCallbacks>,
+        bridge: Arc<VideoCommandBridge>,
     ) -> Result<Self, String> {
         let _ = std::fs::remove_file(&socket_path);
         let listener = socket_with(
             AddressFamily::UNIX,
             SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
             None,
         )
         .map_err(|e| format!("video socket(): {e}"))?;
@@ -89,40 +72,29 @@ impl VideoServer {
             .map_err(|e| format!("video bind({}): {e}", socket_path.display()))?;
         listen(&listener, 16).map_err(|e| format!("video listen(): {e}"))?;
 
-        let stop = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop_rx) = watch::channel(false);
         let decoders: Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let next_id = Arc::new(AtomicU64::new(1));
         let caps = Arc::new(caps);
 
-        let listener_dup = dup(&listener).map_err(|e| format!("dup video listener: {e}"))?;
-        let stop_bg = Arc::clone(&stop);
-        let decoders_bg = Arc::clone(&decoders);
-        let callbacks_bg = Arc::clone(&callbacks);
-        let store_bg = Arc::clone(&frame_store);
-        let accept_thread = thread::Builder::new()
-            .name("rosetta-video-accept".into())
-            .spawn(move || {
-                accept_loop(
-                    listener_dup,
-                    stop_bg,
-                    caps,
-                    next_id,
-                    decoders_bg,
-                    store_bg,
-                    callbacks_bg,
-                );
-            })
-            .map_err(|e| format!("spawn video accept thread: {e}"))?;
+        let accept_task = tokio::spawn(accept_loop(
+            listener,
+            stop_rx,
+            caps,
+            next_id,
+            Arc::clone(&decoders),
+            Arc::clone(&frame_store),
+            Arc::clone(&bridge),
+        ));
 
         info!("VideoServer listening on {}", socket_path.display());
         Ok(Self {
             socket_path,
-            stop,
-            listener_fd: listener,
-            accept_thread: Some(accept_thread),
+            stop_tx,
+            accept_task: AsyncMutex::new(Some(accept_task)),
             decoders,
-            callbacks,
+            bridge,
             frame_store,
         })
     }
@@ -233,8 +205,12 @@ impl VideoServer {
         };
         let is_eos = (flags & MC_FLAG_END_OF_STREAM) != 0;
         if is_eos && size <= 0 {
-            self.callbacks
-                .on_release_output(decoder_id, generation, mc_index, false);
+            self.bridge.send(NativeVideoCommand::ReleaseOutput {
+                decoder_id,
+                generation,
+                mc_index,
+                render: false,
+            });
             let emit_now = {
                 let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
                 if st.generation != generation {
@@ -360,23 +336,26 @@ impl VideoServer {
         inst.send_msg(&encode_evt_error(-libc::EIO), &[]);
     }
 
-    pub fn shutdown(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        // SAFETY: Shutting down listening socket unblocks `accept_with`.
-        unsafe {
-            let _ = libc::shutdown(self.listener_fd.as_raw_fd(), libc::SHUT_RDWR);
-        }
-        if let Some(handle) = self.accept_thread.take() {
-            let _ = handle.join();
+    pub async fn shutdown(&self) {
+        let _ = self.stop_tx.send(true);
+        if let Some(handle) = self.accept_task.lock().await.take() {
+            let _ = handle.await;
         }
         let active: Vec<Arc<DecoderInstance>> = {
             let mut map = self.decoders.lock().unwrap_or_else(|e| e.into_inner());
             map.drain().map(|(_, v)| v).collect()
         };
         for inst in active {
-            self.callbacks.on_destroy_decoder(inst.id);
+            let _ = self
+                .bridge
+                .request(|request_id| NativeVideoCommand::Destroy {
+                    request_id,
+                    decoder_id: inst.id,
+                })
+                .await;
             inst.release_all_captures();
         }
+        self.bridge.close();
         let _ = std::fs::remove_file(&self.socket_path);
         let _ = &self.frame_store;
     }
@@ -384,6 +363,8 @@ impl VideoServer {
 
 impl Drop for VideoServer {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.stop_tx.send(true);
+        self.bridge.close();
+        let _ = std::fs::remove_file(&self.socket_path);
     }
 }

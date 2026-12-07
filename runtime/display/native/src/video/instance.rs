@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use log::warn;
 
+use super::bridge::{NativeVideoCommand, VideoCommandBridge};
 use super::conn::{create_video_token_memfd, send_seqpacket};
 use super::image_reader::VideoImageReader;
 use super::protocol::*;
-use super::server::VideoCallbacks;
 use super::store::VideoFrameStore;
 
 pub(super) struct PendingInput {
@@ -71,7 +71,7 @@ pub(super) struct DecoderInstance {
     pub(super) send_lock: Mutex<()>,
     pub(super) release_lock: Mutex<()>,
     pub(super) state: Mutex<DecoderState>,
-    pub(super) callbacks: Arc<dyn VideoCallbacks>,
+    pub(super) bridge: Arc<VideoCommandBridge>,
     pub(super) frame_store: Arc<VideoFrameStore>,
 }
 
@@ -98,7 +98,11 @@ impl DecoderInstance {
             }
         }
         for (generation, mc_idx) in to_feed {
-            self.callbacks.on_feed_input(self.id, generation, mc_idx);
+            self.bridge.send(NativeVideoCommand::FeedInput {
+                decoder_id: self.id,
+                generation,
+                mc_index: mc_idx,
+            });
         }
     }
 
@@ -129,8 +133,12 @@ impl DecoderInstance {
             }
         };
         if let Some((generation, mc_idx)) = to_release {
-            self.callbacks
-                .on_release_output(self.id, generation, mc_idx, true);
+            self.bridge.send(NativeVideoCommand::ReleaseOutput {
+                decoder_id: self.id,
+                generation,
+                mc_index: mc_idx,
+                render: true,
+            });
         }
     }
 
@@ -276,7 +284,7 @@ impl DecoderInstance {
         self.dispatch_ready_outputs();
     }
 
-    pub(super) fn flush(&self) -> u64 {
+    pub(super) async fn flush(&self) -> u64 {
         let (new_gen, drained_inputs) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.generation = st.generation.wrapping_add(1);
@@ -301,7 +309,17 @@ impl DecoderInstance {
         for idx in drained_inputs {
             self.send_msg(&encode_evt_input_done(idx, 0), &[]);
         }
-        self.callbacks.on_flush_decoder(self.id, new_gen);
+        if let Err(err) = self
+            .bridge
+            .request(|request_id| NativeVideoCommand::Flush {
+                request_id,
+                decoder_id: self.id,
+                generation: new_gen,
+            })
+            .await
+        {
+            warn!("video decoder {} flush command failed: {err}", self.id);
+        }
         new_gen
     }
 

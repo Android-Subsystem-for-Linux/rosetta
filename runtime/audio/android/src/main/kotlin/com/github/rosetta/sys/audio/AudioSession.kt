@@ -7,73 +7,125 @@ import android.util.Log
 import com.github.rosetta.worker.QueuedWork
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Coordinates one embedded PulseAudio [AudioServer] with Android audio focus off the main thread.
- *
- * Focus state and [AudioManager] callbacks are serialized on [QueuedWork] (same HandlerThread
- * behind [QueuedWork.dispatcher] and [QueuedWork.handler]), while blocking native setup, focus
- * propagation, and server teardown run on [Dispatchers.IO].
+ * Coordinates one embedded PulseAudio [AudioServer] with Android audio focus via structured
+ * coroutines. All native lifecycle and focus propagation calls are UniFFI `suspend fun`s backed by
+ * Tokio; focus state lives exclusively inside a single actor coroutine consuming both
+ * [AudioServer.nextActivity] and [AudioManager] focus callbacks.
  */
 internal class AudioSession private constructor(
     private val manager: AudioManager,
     private val server: AudioServer,
     parentScope: CoroutineScope,
 ) {
+    private sealed interface Event {
+        data class Demand(val active: Boolean) : Event
+        data class FocusChange(val owner: AudioFocusRequest, val change: Int) : Event
+    }
+
     private val scope = CoroutineScope(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
     )
-    private val closeMutex = Mutex()
-    private val focusMode = MutableStateFlow(FocusMode.SUSPEND)
+    private val events = Channel<Event>(Channel.UNLIMITED)
 
-    // Accessed exclusively on QueuedWork.dispatcher / QueuedWork.handler.
-    private var request: AudioFocusRequest? = null
-    private var closed = false
-    private var serverClosed = false
-
-    private fun start() {
-        scope.launch(Dispatchers.IO) {
-            var applied = FocusMode.SUSPEND
-            focusMode.collect { mode ->
-                if (mode != applied) {
-                    server.setFocus(mode)
-                    applied = mode
+    init {
+        scope.launch {
+            try {
+                while (true) {
+                    val active = server.nextActivity() ?: break
+                    events.send(Event.Demand(active))
                 }
+            } finally {
+                events.close()
             }
         }
-        scope.launch(QueuedWork.dispatcher) {
-            while (true) {
-                val active = server.nextActivity() ?: break
-                updateDemand(active)
+        scope.launch { runFocusActor() }
+    }
+
+    private suspend fun runFocusActor() {
+        var request: AudioFocusRequest? = null
+        var applied = FocusMode.SUSPEND
+
+        suspend fun applyFocus(mode: FocusMode) {
+            if (mode != applied) {
+                server.setFocus(mode)
+                applied = mode
+            }
+        }
+
+        try {
+            for (event in events) {
+                when (event) {
+                    is Event.Demand -> {
+                        if (!event.active) {
+                            applyFocus(FocusMode.SUSPEND)
+                            request?.let { current ->
+                                request = null
+                                manager.abandonAudioFocusRequest(current)
+                            }
+                        } else if (request == null) {
+                            lateinit var next: AudioFocusRequest
+                            next = buildFocusRequest { change ->
+                                events.trySend(Event.FocusChange(next, change))
+                            }
+                            request = next
+                            when (manager.requestAudioFocus(next)) {
+                                AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                                    applyFocus(FocusMode.PLAY)
+                                }
+
+                                AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                                    applyFocus(FocusMode.SUSPEND)
+                                }
+
+                                else -> {
+                                    request = null
+                                    applyFocus(FocusMode.SUSPEND)
+                                    Log.w(AudioRole.TAG, "Android denied audio focus")
+                                }
+                            }
+                        }
+                    }
+
+                    is Event.FocusChange -> {
+                        if (request !== event.owner) continue
+                        when (event.change) {
+                            AudioManager.AUDIOFOCUS_GAIN -> applyFocus(FocusMode.PLAY)
+
+                            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                                applyFocus(FocusMode.DUCK)
+                            }
+
+                            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> applyFocus(FocusMode.SUSPEND)
+
+                            AudioManager.AUDIOFOCUS_LOSS -> {
+                                request = null
+                                applyFocus(FocusMode.SUSPEND)
+                                manager.abandonAudioFocusRequest(event.owner)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                request?.let { manager.abandonAudioFocusRequest(it) }
             }
         }
     }
 
-    private fun updateDemand(active: Boolean) {
-        if (closed) return
-        if (!active) {
-            focusMode.value = FocusMode.SUSPEND
-            request?.let { current ->
-                request = null
-                manager.abandonAudioFocusRequest(current)
-            }
-            return
-        }
-        if (request != null) return
-        lateinit var next: AudioFocusRequest
-        next = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+    private fun buildFocusRequest(onChange: (Int) -> Unit): AudioFocusRequest =
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -81,61 +133,13 @@ internal class AudioSession private constructor(
                     .build(),
             )
             .setAcceptsDelayedFocusGain(true)
-            .setOnAudioFocusChangeListener(
-                { change -> focusChanged(next, change) },
-                QueuedWork.handler,
-            )
+            .setOnAudioFocusChangeListener(onChange, QueuedWork.handler)
             .build()
-        request = next
-        when (manager.requestAudioFocus(next)) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> focusMode.value = FocusMode.PLAY
-
-            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> focusMode.value = FocusMode.SUSPEND
-
-            else -> {
-                request = null
-                focusMode.value = FocusMode.SUSPEND
-                Log.w(AudioRole.TAG, "Android denied audio focus")
-            }
-        }
-    }
-
-    private fun focusChanged(owner: AudioFocusRequest, change: Int) {
-        if (closed || request !== owner) return
-        when (change) {
-            AudioManager.AUDIOFOCUS_GAIN -> focusMode.value = FocusMode.PLAY
-
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> focusMode.value = FocusMode.DUCK
-
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> focusMode.value = FocusMode.SUSPEND
-
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                request = null
-                focusMode.value = FocusMode.SUSPEND
-                manager.abandonAudioFocusRequest(owner)
-            }
-        }
-    }
 
     suspend fun close() = withContext(NonCancellable) {
-        closeMutex.withLock {
-            if (serverClosed) return@withLock
-            serverClosed = true
-            val focusToAbandon = withContext(QueuedWork.dispatcher) {
-                closed = true
-                request.also { request = null }
-            }
-            scope.coroutineContext.job.cancelAndJoin()
-            try {
-                withContext(Dispatchers.IO) { server.close() }
-            } finally {
-                if (focusToAbandon != null) {
-                    withContext(QueuedWork.dispatcher) {
-                        manager.abandonAudioFocusRequest(focusToAbandon)
-                    }
-                }
-            }
-        }
+        server.shutdown()
+        scope.coroutineContext.job.cancelAndJoin()
+        server.close()
     }
 
     companion object {
@@ -144,19 +148,14 @@ internal class AudioSession private constructor(
             path: File,
             parentScope: CoroutineScope,
         ): AudioSession {
-            var created: AudioServer? = null
+            val server = AudioServer.open(path.absolutePath)
             return try {
-                val server = withContext(Dispatchers.IO) {
-                    AudioServer(path.absolutePath).also { created = it }
-                }
                 currentCoroutineContext().ensureActive()
-                AudioSession(manager, server, parentScope).also {
-                    created = null
-                    it.start()
-                }
+                AudioSession(manager, server, parentScope)
             } catch (error: Throwable) {
-                created?.let { server ->
-                    withContext(NonCancellable + Dispatchers.IO) { server.close() }
+                withContext(NonCancellable) {
+                    server.shutdown()
+                    server.close()
                 }
                 throw error
             }

@@ -66,7 +66,24 @@ kt_jvm_library(
 
 ktlint_test(
     name = "test_ktlint_test",
-    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    srcs = glob([
+        "src/test/kotlin/**/*.kt",
+        "src/androidTest/kotlin/**/*.kt",
+    ]),
+)
+
+kt_jvm_library(
+    name = "android_test_lib",
+    testonly = True,
+    srcs = glob(["src/androidTest/kotlin/**/*.kt"]),
+    associates = [":display"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:androidx_test_ext_junit",
+        "@android_maven//:androidx_test_monitor",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
 )
 
 alias(

@@ -305,10 +305,11 @@ impl WaylandServer {
     }
 
     pub fn stop(&mut self) {
+        let Some(handle) = self.thread.take() else {
+            return;
+        };
         let _ = self.ui_tx.send(UiCommand::Shutdown);
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
+        let _ = handle.join();
         let _ = std::fs::remove_file(&self.socket_path);
         self.events.on_ready(false);
     }

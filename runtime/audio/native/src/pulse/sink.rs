@@ -1,7 +1,7 @@
 use super::ffi::*;
 use crate::{
     FocusMode,
-    activity::ActivitySignal,
+    activity::ActivitySender,
     output::{MAX_TAIL, Playback},
 };
 use std::{
@@ -35,7 +35,7 @@ struct SinkIo {
     latency: AtomicU64,
     drain_on_shutdown: AtomicBool,
     focus: Cell<FocusMode>,
-    activity: Arc<ActivitySignal>,
+    activity: Arc<ActivitySender>,
 }
 
 impl Sink {
@@ -43,7 +43,7 @@ impl Sink {
     /// The caller owns the Core's mainloop lock and the Core outlives the sink.
     pub(super) unsafe fn new(
         core: *mut pa_core,
-        activity: Arc<ActivitySignal>,
+        activity: Arc<ActivitySender>,
     ) -> Result<Self, i32> {
         // SAFETY: the queue is allocated at its final address before its events capture it.
         unsafe {
