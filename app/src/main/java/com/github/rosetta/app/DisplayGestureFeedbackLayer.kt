@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
+import com.github.rosetta.app.RosettaTheme.elevatedSurface
 import com.github.rosetta.sys.display.DisplayInputBridge
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -57,7 +56,7 @@ internal object DisplayGestureFeedbackLayer {
     private const val LONG_PRESS_REVEAL_DELAY_MS = 130L
     private const val LONG_PRESS_CHARGE_MS = 290
     private const val RIPPLE_MS = 260
-    private val PillShape = RoundedCornerShape(999.dp)
+    private val PillShape = RosettaTheme.Shapes.pill
 
     @Composable
     fun Content(
@@ -108,8 +107,13 @@ internal object DisplayGestureFeedbackLayer {
             ) {
                 Box(
                     modifier = Modifier
-                        .background(tokens.card, PillShape)
-                        .border(1.dp, tokens.borderStrong, PillShape)
+                        .elevatedSurface(
+                            shape = PillShape,
+                            backgroundColor = tokens.card,
+                            borderColor = tokens.borderStrong,
+                            topHighlightColor = tokens.topHighlight,
+                            elevation = 8.dp,
+                        )
                         .padding(horizontal = 16.dp, vertical = 9.dp),
                 ) {
                     Text(
@@ -267,9 +271,14 @@ internal object DisplayGestureFeedbackLayer {
                 val pct = String.format(Locale.US, "%.1f×", zoom)
                 Row(
                     modifier = Modifier
+                        .elevatedSurface(
+                            shape = PillShape,
+                            backgroundColor = tokens.card,
+                            borderColor = tokens.borderStrong,
+                            topHighlightColor = tokens.topHighlight,
+                            elevation = 6.dp,
+                        )
                         .clip(PillShape)
-                        .background(tokens.card)
-                        .border(1.dp, tokens.borderStrong, PillShape)
                         .clickable(onClick = onResetZoom)
                         .padding(horizontal = 11.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -284,6 +293,7 @@ internal object DisplayGestureFeedbackLayer {
                     Text(
                         text = stringResource(R.string.display_zoom_badge, pct),
                         color = tokens.ink,
+                        fontFamily = RosettaTheme.MonoFontFamily,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )

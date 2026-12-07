@@ -1,10 +1,12 @@
 package com.github.rosetta.app
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
+import com.github.rosetta.app.RosettaTheme.scaleOf
 import com.github.rosetta.sys.display.LinuxInputCodec
 
 /**
@@ -43,7 +45,7 @@ import com.github.rosetta.sys.display.LinuxInputCodec
  * primary modifiers/navigation row, expandable Fn + combos row, and pinned keyboard-hide button.
  */
 internal object DisplayExtraKeysBar {
-    private val KeyShape = RoundedCornerShape(10.dp)
+    private val KeyShape = RosettaTheme.Shapes.md
     private const val KEY_A = 30
     private const val KEY_C = 46
     private const val KEY_S = 31
@@ -171,12 +173,23 @@ internal object DisplayExtraKeysBar {
                 Spacer(Modifier.width(6.dp))
                 KeyCap(label = "Fn", active = fnExpanded) { fnExpanded = !fnExpanded }
                 Spacer(Modifier.width(5.dp))
+                val hideInteraction = remember { MutableInteractionSource() }
+                val hideScale = RosettaTheme.rememberPressScale(
+                    hideInteraction,
+                    pressedScale = 0.94f,
+                )
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 36.dp, minHeight = 34.dp)
+                        .scaleOf(hideScale)
+                        .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
                         .clip(KeyShape)
                         .background(tokens.surfaceSubtle)
-                        .clickable(onClick = onHideKeyboard)
+                        .border(1.dp, tokens.border, KeyShape)
+                        .clickable(
+                            interactionSource = hideInteraction,
+                            indication = LocalIndication.current,
+                            onClick = onHideKeyboard,
+                        )
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -195,9 +208,12 @@ internal object DisplayExtraKeysBar {
     private fun KeyCap(label: String, active: Boolean, onClick: () -> Unit) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
+        val interaction = remember(label) { MutableInteractionSource() }
+        val scale = RosettaTheme.rememberPressScale(interaction, pressedScale = 0.94f)
         Box(
             modifier = Modifier
-                .defaultMinSize(minWidth = 36.dp, minHeight = 34.dp)
+                .scaleOf(scale)
+                .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
                 .clip(KeyShape)
                 .background(if (active) tokens.primary else tokens.surfaceSubtle)
                 .border(
@@ -205,7 +221,10 @@ internal object DisplayExtraKeysBar {
                     color = if (active) tokens.primary else tokens.border,
                     shape = KeyShape,
                 )
-                .clickable {
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                ) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
                 }
@@ -215,6 +234,7 @@ internal object DisplayExtraKeysBar {
             Text(
                 text = label,
                 color = if (active) tokens.onPrimary else tokens.ink,
+                fontFamily = RosettaTheme.MonoFontFamily,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )

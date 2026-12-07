@@ -27,6 +27,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebViewRenderProcess
+import android.webkit.WebViewRenderProcessClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.unit.IntSize
@@ -40,19 +42,16 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import java.io.ByteArrayInputStream
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import org.json.JSONObject
 
 /**
  * Process-scoped WebView host: prewarms and owns the active [WebView] across [MainActivity]
  * lifecycles while Activity delegates and the Compose host container attach and detach with UI.
  *
- * Adapts the JS bridge across three WebView capability tiers down to stock Android API 26
- * (Chromium 58): `WEB_MESSAGE_LISTENER` + `DOCUMENT_START_SCRIPT` (106+), `WEB_MESSAGE_LISTENER`
- * + HTML `<head>` injection (82–105), and `@JavascriptInterface` + HTML `<head>` injection (58–81).
+ * Adapts the JS bridge across three WebView capability tiers down to stock Android 10 (API 29,
+ * Chromium 74): `WEB_MESSAGE_LISTENER` + `DOCUMENT_START_SCRIPT` (106+), `WEB_MESSAGE_LISTENER`
+ * + HTML `<head>` injection (82–105), and `@JavascriptInterface` + HTML `<head>` injection (74–81).
  */
 class DashboardBrowser(
     context: Context,
@@ -75,6 +74,7 @@ class DashboardBrowser(
     private val script by lazy {
         appContext.assets.open(SCRIPT_ASSET).bufferedReader().use { it.readText() }
     }
+    private val documentInjector = DashboardDocumentInjector(cookieManager) { script }
 
     private var host: ActivityHost? = null
     private var attachedContainer: FrameLayout? = null
@@ -87,6 +87,33 @@ class DashboardBrowser(
     private var canGoBackState = false
     private var interactive = false
     private var visualStateRequest = 0L
+    private var unresponsiveWatchdog: Runnable? = null
+
+    private val renderProcessClient = object : WebViewRenderProcessClient() {
+        override fun onRenderProcessUnresponsive(
+            target: WebView,
+            renderer: WebViewRenderProcess?,
+        ) {
+            if (target !== view) return
+            Log.w(TAG, "Dashboard renderer unresponsive (stage=$stage)")
+            if (stage != Stage.Showing || renderer == null || unresponsiveWatchdog != null) return
+            val terminate = Runnable {
+                unresponsiveWatchdog = null
+                if (target === view && stage == Stage.Showing) {
+                    Log.w(TAG, "Terminating unresponsive dashboard renderer for recovery")
+                    renderer.terminate()
+                }
+            }
+            unresponsiveWatchdog = terminate
+            mainHandler.postDelayed(terminate, UNRESPONSIVE_TERMINATE_MS)
+        }
+
+        override fun onRenderProcessResponsive(target: WebView, renderer: WebViewRenderProcess?) {
+            if (target !== view) return
+            cancelUnresponsiveWatchdog()
+            Log.i(TAG, "Dashboard renderer responsive again")
+        }
+    }
 
     private val layoutListener = View.OnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
         if (right > left) bridge?.onViewportReady()
@@ -167,7 +194,7 @@ class DashboardBrowser(
     fun viewportSize(): IntSize = view?.let { IntSize(it.width, it.height) } ?: IntSize.Zero
 
     /**
-     * Captures the currently attached [WebView]'s rendered surface via API 26 [PixelCopy] into an
+     * Captures the currently attached [WebView]'s rendered surface via [PixelCopy] into an
      * `ARGB_8888` bitmap and invokes [onResult] on [handler] (or with `null` if unavailable).
      */
     fun capturePixels(window: Window, handler: Handler, onResult: (Bitmap?) -> Unit) {
@@ -254,6 +281,7 @@ class DashboardBrowser(
         target.settings.domStorageEnabled = true
         disableAutoDarkening(target.settings)
         target.webViewClient = this
+        target.setWebViewRenderProcessClient(renderProcessClient)
         host?.prompts?.let { prompts ->
             target.webChromeClient = prompts
             target.setDownloadListener(prompts)
@@ -306,8 +334,15 @@ class DashboardBrowser(
         detachAndDestroy(old)
     }
 
+    private fun cancelUnresponsiveWatchdog() {
+        unresponsiveWatchdog?.let(mainHandler::removeCallbacks)
+        unresponsiveWatchdog = null
+    }
+
     private fun detachAndDestroy(target: WebView) {
+        cancelUnresponsiveWatchdog()
         target.removeOnLayoutChangeListener(layoutListener)
+        target.setWebViewRenderProcessClient(null)
         target.webChromeClient = null
         target.setDownloadListener(null)
         (target.parent as? ViewGroup)?.removeView(target)
@@ -347,92 +382,7 @@ class DashboardBrowser(
         if (!request.isForMainFrame || request.method != "GET" || !isSameOrigin(request.url)) {
             return null
         }
-        return interceptHtmlDocument(request)
-    }
-
-    /**
-     * Injects [SCRIPT_ASSET] into same-origin main-frame HTML on WebViews lacking
-     * `DOCUMENT_START_SCRIPT` (Chromium 58–105), preserving document-start execution timing.
-     */
-    private fun interceptHtmlDocument(request: WebResourceRequest): WebResourceResponse? {
-        val urlString = request.url.toString()
-        val connection = try {
-            URL(urlString).openConnection() as HttpURLConnection
-        } catch (error: IOException) {
-            Log.w(TAG, "Failed opening $urlString for bridge injection", error)
-            return null
-        }
-        connection.instanceFollowRedirects = false
-        connection.connectTimeout = INTERCEPT_TIMEOUT_MS
-        connection.readTimeout = INTERCEPT_TIMEOUT_MS
-        var hasCookieHeader = false
-        for ((name, value) in request.requestHeaders) {
-            if (name.equals("Accept-Encoding", ignoreCase = true) ||
-                name.equals("If-None-Match", ignoreCase = true) ||
-                name.equals("If-Modified-Since", ignoreCase = true)
-            ) {
-                continue
-            }
-            if (name.equals("Cookie", ignoreCase = true)) hasCookieHeader = true
-            connection.setRequestProperty(name, value)
-        }
-        connection.setRequestProperty("Accept-Encoding", "identity")
-        if (!hasCookieHeader) {
-            cookieManager.getCookie(urlString)?.let { connection.setRequestProperty("Cookie", it) }
-        }
-        return try {
-            val status = connection.responseCode
-            val contentType = connection.contentType.orEmpty()
-            if (status != HttpURLConnection.HTTP_OK ||
-                !contentType.startsWith("text/html", ignoreCase = true)
-            ) {
-                return null
-            }
-            forwardResponseCookies(urlString, connection)
-            val html = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val injected = injectBridgeScript(html, script).toByteArray(Charsets.UTF_8)
-            val headers = buildResponseHeaders(connection)
-            WebResourceResponse(
-                "text/html",
-                "UTF-8",
-                status,
-                connection.responseMessage?.ifEmpty { "OK" } ?: "OK",
-                headers,
-                ByteArrayInputStream(injected),
-            )
-        } catch (error: IOException) {
-            Log.w(TAG, "Failed reading $urlString for bridge injection", error)
-            null
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun forwardResponseCookies(url: String, connection: HttpURLConnection) {
-        val cookies = connection.headerFields
-            .filterKeys { it.equals("Set-Cookie", ignoreCase = true) }
-            .values.flatten()
-        if (cookies.isEmpty()) return
-        for (cookie in cookies) cookieManager.setCookie(url, cookie)
-        cookieManager.flush()
-    }
-
-    private fun buildResponseHeaders(connection: HttpURLConnection): Map<String, String> {
-        val headers = LinkedHashMap<String, String>()
-        for ((key, values) in connection.headerFields) {
-            if (key == null || values.isEmpty()) continue
-            if (key.equals("Content-Length", ignoreCase = true) ||
-                key.equals("Content-Encoding", ignoreCase = true) ||
-                key.equals("Transfer-Encoding", ignoreCase = true) ||
-                key.equals("Set-Cookie", ignoreCase = true) ||
-                key.equals("Cache-Control", ignoreCase = true)
-            ) {
-                continue
-            }
-            headers[key] = values.joinToString(", ")
-        }
-        headers["Cache-Control"] = "no-store"
-        return headers
+        return documentInjector.intercept(request)
     }
 
     /**
@@ -588,19 +538,6 @@ class DashboardBrowser(
         const val BRIDGE_NAME = "rosettaBridge"
         const val LEGACY_BRIDGE_NAME = "__rosettaNative"
         const val SCRIPT_ASSET = "bridge.js"
-        const val INTERCEPT_TIMEOUT_MS = 10_000
-        val HEAD_OPEN_TAG = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
-
-        fun injectBridgeScript(html: String, bridgeScript: String): String {
-            val match = HEAD_OPEN_TAG.find(html) ?: return html
-            val insertAt = match.range.last + 1
-            return buildString(html.length + bridgeScript.length + 17) {
-                append(html, 0, insertAt)
-                append("<script>")
-                append(bridgeScript)
-                append("</script>")
-                append(html, insertAt, html.length)
-            }
-        }
+        const val UNRESPONSIVE_TERMINATE_MS = 10_000L
     }
 }

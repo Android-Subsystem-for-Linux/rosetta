@@ -83,6 +83,7 @@ internal object DisplayFloatingHandle {
         val dockedY = (minY + (maxY - minY) * yFraction.coerceIn(0f, 1f)).coerceIn(minY, maxY)
 
         var dragging by remember { mutableStateOf(false) }
+        var pressed by remember { mutableStateOf(false) }
         var dragX by remember { mutableFloatStateOf(dockedX) }
         var dragY by remember { mutableFloatStateOf(dockedY) }
         var wakeNonce by remember { mutableIntStateOf(0) }
@@ -133,6 +134,11 @@ internal object DisplayFloatingHandle {
             animationSpec = tween(durationMillis = 260),
             label = "handle_alpha",
         )
+        val scaleAnimState = animateFloatAsState(
+            targetValue = if (pressed || dragging) 0.93f else 1f,
+            animationSpec = spring(dampingRatio = 0.75f, stiffness = 850f),
+            label = "handle_scale",
+        )
 
         val latestMinX by rememberUpdatedState(minX)
         val latestMaxX by rememberUpdatedState(maxX)
@@ -158,12 +164,24 @@ internal object DisplayFloatingHandle {
                 .systemGestureExclusion()
                 .graphicsLayer {
                     alpha = alphaAnimState.value
-                    shadowElevation = if (idle) 3.dp.toPx() else 8.dp.toPx()
+                    scaleX = scaleAnimState.value
+                    scaleY = scaleAnimState.value
+                    shadowElevation = if (idle) 3.dp.toPx() else 10.dp.toPx()
                     shape = CircleShape
                     clip = false
                 }
-                .background(tokens.card, CircleShape)
-                .border(1.5.dp, tokens.primary, CircleShape)
+                .background(tokens.card.copy(alpha = 0.92f), CircleShape)
+                .border(
+                    1.dp,
+                    if (hasActiveIndicator) {
+                        tokens.primary.copy(
+                            alpha = 0.65f,
+                        )
+                    } else {
+                        tokens.borderStrong
+                    },
+                    CircleShape,
+                )
                 .semantics {
                     contentDescription = cd
                     role = Role.Button
@@ -172,6 +190,7 @@ internal object DisplayFloatingHandle {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
+                        pressed = true
                         wakeNonce++
                         var moved = false
                         var totalDx = 0f
@@ -181,30 +200,34 @@ internal object DisplayFloatingHandle {
                         var curX = startX
                         var curY = startY
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                change.consume()
-                                break
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                val delta = change.position - change.previousPosition
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (!moved && hypot(totalDx, totalDy) > dragSlopPx) {
+                                    moved = true
+                                    dragging = true
+                                }
+                                if (moved) {
+                                    change.consume()
+                                    curX = (curX + delta.x).coerceIn(latestMinX, latestMaxX)
+                                    curY = (curY + delta.y).coerceIn(latestMinY, latestMaxY)
+                                    dragX = curX
+                                    dragY = curY
+                                }
                             }
-                            val delta = change.position - change.previousPosition
-                            totalDx += delta.x
-                            totalDy += delta.y
-                            if (!moved && hypot(totalDx, totalDy) > dragSlopPx) {
-                                moved = true
-                                dragging = true
-                            }
-                            if (moved) {
-                                change.consume()
-                                curX = (curX + delta.x).coerceIn(latestMinX, latestMaxX)
-                                curY = (curY + delta.y).coerceIn(latestMinY, latestMaxY)
-                                dragX = curX
-                                dragY = curY
-                            }
+                        } finally {
+                            pressed = false
+                            dragging = false
                         }
                         if (moved) {
-                            dragging = false
                             val snapRight = (curX + sizePx / 2f) >= latestParentW / 2f
                             val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
                             val nextFrac = ((curY - latestMinY) / spanY).coerceIn(0f, 1f)
@@ -222,8 +245,8 @@ internal object DisplayFloatingHandle {
             Icon(
                 imageVector = DisplayIcons.ControlHub,
                 contentDescription = null,
-                tint = tokens.primary,
-                modifier = Modifier.size(21.dp),
+                tint = if (hasActiveIndicator) tokens.primary else tokens.ink,
+                modifier = Modifier.size(20.dp),
             )
             if (hasActiveIndicator) {
                 Box(

@@ -1,6 +1,7 @@
 package com.github.rosetta.app
 
 import android.net.Uri
+import android.os.FileUtils
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
@@ -88,7 +89,7 @@ class DashboardPrompts(private val activity: ComponentActivity) :
             try {
                 val status = connection.responseCode
                 if (status !in 200..299) throw IOException("GET $url returned HTTP $status")
-                connection.inputStream.use { it.copyTo(output) }
+                connection.inputStream.use { FileUtils.copy(it, output) }
             } finally {
                 connection.disconnect()
             }

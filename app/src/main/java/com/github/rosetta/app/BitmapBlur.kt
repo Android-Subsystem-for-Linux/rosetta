@@ -19,7 +19,7 @@ import kotlin.math.exp
 
 /**
  * Applies a Gaussian blur to a [Bitmap] using OpenGL ES 3.0 and returns a blurred `ARGB_8888`
- * [Bitmap] with the same dimensions. Uses a single code path on Android 8.0+ (API 26+) and is safe
+ * [Bitmap] with the same dimensions. Uses a single code path on Android 10.0+ (API 29+) and is safe
  * to call from any thread.
  */
 object BitmapBlur {

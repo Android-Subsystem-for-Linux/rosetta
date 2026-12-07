@@ -39,7 +39,7 @@ class DashboardHost @Inject constructor(
         val onPageFailed: (Exception) -> Unit,
         val onRestoring: () -> Unit,
         val onPainted: () -> Unit,
-        val onScheme: (dark: Boolean) -> Unit,
+        val onScheme: (dark: Boolean, oled: Boolean) -> Unit,
         val onOpenDisplay: (
             containerId: String,
             containerName: String,
@@ -65,6 +65,9 @@ class DashboardHost @Inject constructor(
         private set
 
     var pageDark: Boolean = false
+        private set
+
+    var pageOled: Boolean = false
         private set
 
     private var handedOver = false
@@ -194,6 +197,7 @@ class DashboardHost @Inject constructor(
     fun markHandedOver(frame: DashboardBridge.Frame) {
         page = frame
         pageDark = frame.dark
+        pageOled = frame.oled
         handedOver = true
     }
 
@@ -264,9 +268,10 @@ class DashboardHost @Inject constructor(
         ui?.onPainted?.invoke()
     }
 
-    private fun onPageScheme(dark: Boolean) {
+    private fun onPageScheme(dark: Boolean, oled: Boolean) {
         pageDark = dark
-        ui?.onScheme?.invoke(dark)
+        pageOled = oled
+        ui?.onScheme?.invoke(dark, oled)
     }
 
     private fun onDownload(name: String, data: ByteArray) {

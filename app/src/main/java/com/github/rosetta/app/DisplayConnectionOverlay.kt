@@ -1,8 +1,10 @@
 package com.github.rosetta.app
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,26 +17,34 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.github.rosetta.app.RosettaTheme.elevatedSurface
+import com.github.rosetta.app.RosettaTheme.scaleOf
 
-/** Connecting and session-unavailable overlay for [DisplayActivity] with Back and Retry actions. */
+/**
+ * Connecting and session-unavailable overlay for [DisplayActivity]. Always renders as a dark glass
+ * card over the dark Wayland canvas backdrop so entering a desktop never flashes a light surface.
+ */
 internal object DisplayConnectionOverlay {
-    private val CardShape = RoundedCornerShape(24.dp)
-    private val ButtonShape = RoundedCornerShape(20.dp)
+    private val DangerBadgeBg = Color(0xFF472130)
+    private val DangerBadgeInk = Color(0xFFFF93B0)
+    private val SubtleActionBg = Color(0x1FFAD2E8)
 
     @Composable
     fun Content(
@@ -45,10 +55,17 @@ internal object DisplayConnectionOverlay {
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
+        val cardShape = RosettaTheme.Shapes.xxl
+        val buttonShape = RosettaTheme.Shapes.lg
+        val backInteraction = remember { MutableInteractionSource() }
+        val retryInteraction = remember { MutableInteractionSource() }
+        val backScale = RosettaTheme.rememberPressScale(backInteraction)
+        val retryScale = RosettaTheme.rememberPressScale(retryInteraction)
+
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(tokens.page)
+                .background(tokens.canvasBackdrop)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) awaitPointerEvent()
@@ -59,30 +76,40 @@ internal object DisplayConnectionOverlay {
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(min = 260.dp, max = 340.dp)
-                    .background(tokens.card, CardShape)
-                    .border(1.dp, tokens.borderStrong, CardShape)
-                    .padding(horizontal = 24.dp, vertical = 22.dp),
+                    .widthIn(min = 264.dp, max = 344.dp)
+                    .elevatedSurface(
+                        shape = cardShape,
+                        backgroundColor = tokens.glassDarkSurface,
+                        borderColor = tokens.glassDarkBorder,
+                        topHighlightColor = Color(0x1AFFFFFF),
+                        elevation = 16.dp,
+                    )
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (unavailable) {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .background(tokens.dangerBg, RoundedCornerShape(14.dp)),
+                            .background(DangerBadgeBg, RosettaTheme.Shapes.lg)
+                            .border(
+                                1.dp,
+                                DangerBadgeInk.copy(alpha = 0.28f),
+                                RosettaTheme.Shapes.lg,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = DisplayIcons.Close,
                             contentDescription = null,
-                            tint = tokens.dangerInk,
-                            modifier = Modifier.size(22.dp),
+                            tint = DangerBadgeInk,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 } else {
                     CircularProgressIndicator(
-                        color = tokens.primary,
-                        trackColor = tokens.surfaceSubtle,
+                        color = Color(0xFFFB639B),
+                        trackColor = Color(0x24FAD2E8),
                         strokeWidth = 3.dp,
                         modifier = Modifier.size(36.dp),
                     )
@@ -91,8 +118,9 @@ internal object DisplayConnectionOverlay {
                     Spacer(Modifier.height(14.dp))
                     Text(
                         text = containerName,
-                        color = tokens.ink,
+                        color = tokens.glassDarkInk,
                         fontSize = 16.sp,
+                        letterSpacing = (-0.01).em,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -106,31 +134,38 @@ internal object DisplayConnectionOverlay {
                 }
                 Text(
                     text = stringResource(statusRes),
-                    color = tokens.inkMuted,
+                    color = tokens.glassDarkMuted,
                     fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier
+                            .scaleOf(backScale)
                             .defaultMinSize(minHeight = 40.dp)
-                            .clip(ButtonShape)
-                            .background(tokens.surfaceSubtle)
-                            .clickable(onClick = onExit)
+                            .clip(buttonShape)
+                            .background(SubtleActionBg)
+                            .border(1.dp, tokens.glassDarkBorder, buttonShape)
+                            .clickable(
+                                interactionSource = backInteraction,
+                                indication = LocalIndication.current,
+                                onClick = onExit,
+                            )
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             imageVector = DisplayIcons.ArrowBack,
                             contentDescription = null,
-                            tint = tokens.ink,
+                            tint = tokens.glassDarkInk,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.display_back),
-                            color = tokens.ink,
+                            color = tokens.glassDarkInk,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -138,23 +173,28 @@ internal object DisplayConnectionOverlay {
                     if (unavailable) {
                         Row(
                             modifier = Modifier
+                                .scaleOf(retryScale)
                                 .defaultMinSize(minHeight = 40.dp)
-                                .clip(ButtonShape)
-                                .background(tokens.primary)
-                                .clickable(onClick = onRetry)
+                                .clip(buttonShape)
+                                .background(Color(0xFFFB639B))
+                                .clickable(
+                                    interactionSource = retryInteraction,
+                                    indication = LocalIndication.current,
+                                    onClick = onRetry,
+                                )
                                 .padding(horizontal = 18.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 imageVector = DisplayIcons.Refresh,
                                 contentDescription = null,
-                                tint = tokens.onPrimary,
+                                tint = Color(0xFF241B2B),
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.action_retry),
-                                color = tokens.onPrimary,
+                                color = Color(0xFF241B2B),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )

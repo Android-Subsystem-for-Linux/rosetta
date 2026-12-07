@@ -3,15 +3,25 @@ package com.github.rosetta.app
 import android.annotation.SuppressLint
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -38,6 +48,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.github.rosetta.app.DisplayImeInput.bind
+import com.github.rosetta.app.RosettaTheme.elevatedSurface
 import com.github.rosetta.sys.display.DisplayInputBridge
 import com.github.rosetta.sys.display.DisplayInputConnection
 
@@ -152,17 +163,20 @@ internal object DisplayScreen {
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(horizontal = 28.dp)
-                            .background(
-                                tokens.card.copy(alpha = 0.86f),
-                                RoundedCornerShape(16.dp),
+                            .elevatedSurface(
+                                shape = RosettaTheme.Shapes.xl,
+                                backgroundColor = tokens.glassDarkSurface,
+                                borderColor = tokens.glassDarkBorder,
+                                topHighlightColor = tokens.topHighlight,
+                                elevation = 12.dp,
                             )
-                            .border(1.dp, tokens.borderStrong, RoundedCornerShape(16.dp))
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                     ) {
                         Text(
                             text = stringResource(R.string.display_idle_hint),
-                            color = tokens.inkMuted,
+                            color = tokens.glassDarkMuted,
                             fontSize = 13.sp,
+                            lineHeight = 19.sp,
                             textAlign = TextAlign.Center,
                         )
                     }
@@ -226,37 +240,115 @@ internal object DisplayScreen {
                     )
                 }
 
-                when (state.activePanel) {
-                    DisplayUiState.ActivePanel.HUB -> DisplayControlHub.Content(
-                        state = state,
-                        zoomState = zoomState,
-                        safeInsets = safeInsets,
-                        actions = actions,
-                    )
+                PanelOverlayHost(
+                    state = state,
+                    zoomState = zoomState,
+                    safeInsets = safeInsets,
+                    actions = actions,
+                )
 
-                    DisplayUiState.ActivePanel.SHORTCUTS -> DisplayShortcutsSheet.Content(
-                        state = state,
-                        safeInsets = safeInsets,
-                        actions = actions,
-                    )
-
-                    DisplayUiState.ActivePanel.SETTINGS -> DisplaySettingsSheet.Content(
-                        state = state,
-                        zoomState = zoomState,
-                        safeInsets = safeInsets,
-                        actions = actions,
-                    )
-
-                    DisplayUiState.ActivePanel.NONE -> Unit
-                }
-
-                if (!state.isConnectedAndReady) {
+                AnimatedVisibility(
+                    visible = !state.isConnectedAndReady,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(240)),
+                ) {
                     DisplayConnectionOverlay.Content(
                         containerName = state.containerName,
                         unavailable = state.unavailable,
                         onRetry = actions::onRetryConnect,
                         onExit = actions::onExit,
                     )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun PanelOverlayHost(
+        state: DisplayUiState,
+        zoomState: FloatState,
+        safeInsets: Insets,
+        actions: DisplayUiState.Actions,
+    ) {
+        val tokens = RosettaTheme.tokens
+        val density = LocalDensity.current
+        val panelOpen = state.activePanel != DisplayUiState.ActivePanel.NONE
+        var renderedPanel by remember { mutableStateOf(DisplayUiState.ActivePanel.HUB) }
+        if (panelOpen) {
+            renderedPanel = state.activePanel
+        }
+
+        val padStart = with(density) { safeInsets.left.toDp() } + 12.dp
+        val padEnd = with(density) { safeInsets.right.toDp() } + 12.dp
+        val padTop = with(density) { safeInsets.top.toDp() } + 12.dp
+        val padBottom = with(density) { safeInsets.bottom.toDp() } + 14.dp
+
+        AnimatedVisibility(
+            visible = panelOpen,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(tokens.scrim)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                    ),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = panelOpen,
+            enter = slideInVertically(
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 540f),
+                initialOffsetY = { it / 3 },
+            ) + fadeIn(tween(160)),
+            exit = slideOutVertically(
+                animationSpec = tween(150),
+                targetOffsetY = { it / 4 },
+            ) + fadeOut(tween(130)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = padStart, top = padTop, end = padEnd, bottom = padBottom),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                AnimatedContent(
+                    targetState = renderedPanel,
+                    transitionSpec = {
+                        (
+                            fadeIn(
+                                tween(160),
+                            ) + scaleIn(tween(160), initialScale = 0.97f)
+                            ) togetherWith
+                            fadeOut(tween(110))
+                    },
+                    label = "display_panel_content",
+                ) { panel ->
+                    when (panel) {
+                        DisplayUiState.ActivePanel.HUB -> DisplayControlHub.Content(
+                            state = state,
+                            zoomState = zoomState,
+                            actions = actions,
+                        )
+
+                        DisplayUiState.ActivePanel.SHORTCUTS -> DisplayShortcutsSheet.Content(
+                            state = state,
+                            actions = actions,
+                        )
+
+                        DisplayUiState.ActivePanel.SETTINGS -> DisplaySettingsSheet.Content(
+                            state = state,
+                            zoomState = zoomState,
+                            actions = actions,
+                        )
+
+                        DisplayUiState.ActivePanel.NONE -> Unit
+                    }
                 }
             }
         }

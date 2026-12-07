@@ -18,8 +18,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
     private var restoreScreen by mutableStateOf<DashboardRestoreScreen?>(null)
     private var showNotificationDialog by mutableStateOf(false)
     private var pageDark by mutableStateOf(false)
+    private var pageOled by mutableStateOf(false)
     private lateinit var page: DashboardBridge.Frame
     private var snapshot: PendingSnapshot? = null
     private var lateFailure: Exception? = null
@@ -145,6 +146,7 @@ class MainActivity : ComponentActivity() {
             val livePage = checkNotNull(host.page)
             page = livePage
             pageDark = host.pageDark
+            pageOled = host.pageOled
             canGoBack = host.canGoBack
             updateBars(!pageDark, !pageDark)
             splash.setOnExitAnimationListener { it.remove() }
@@ -182,20 +184,12 @@ class MainActivity : ComponentActivity() {
      * window before [onStop] tears down the hardware surface; consumed only if the renderer dies
      * in the background.
      */
-    @RequiresApi(Build.VERSION_CODES.Q)
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         if (isTopResumedActivity) discardSnapshot() else capturePage()
     }
 
-    /** API 26–28 equivalent of [onTopResumedActivityChanged], covering Android 9 recents gestures. */
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
-        if (hasFocus) discardSnapshot() else capturePage()
-    }
-
-    /** Fallback capture for pauses that do not lose top-resumed or window focus first, such as sleep. */
+    /** Fallback capture for pauses that do not lose top-resumed first, such as sleep. */
     override fun onPause() {
         super.onPause()
         capturePage()
@@ -224,7 +218,9 @@ class MainActivity : ComponentActivity() {
     private fun MainContent() {
         SystemInsetsObserver()
         val pageInteractive = launchScreen == null && restoreScreen == null
-        RosettaTheme {
+        val activeDark = if (launchScreen == null) pageDark else isSystemInDarkTheme()
+        val activeOled = if (launchScreen == null) pageOled else false
+        RosettaTheme(dark = activeDark, oled = activeOled) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -249,6 +245,7 @@ class MainActivity : ComponentActivity() {
         if (showNotificationDialog && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             DashboardNotificationDialog.Content(
                 dark = pageDark,
+                oled = pageOled,
                 onAllow = {
                     showNotificationDialog = false
                     notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -404,6 +401,7 @@ class MainActivity : ComponentActivity() {
         }
         page = frame
         pageDark = frame.dark
+        pageOled = frame.oled
         host.markHandedOver(frame)
         markFullyDrawn()
         updateBack()
@@ -477,8 +475,9 @@ class MainActivity : ComponentActivity() {
         restoreScreen?.dismiss(::uncover)
     }
 
-    private fun onPageScheme(dark: Boolean) {
+    private fun onPageScheme(dark: Boolean, oled: Boolean) {
         pageDark = dark
+        pageOled = oled
         if (launchScreen == null) updateBars(!dark, !dark)
     }
 

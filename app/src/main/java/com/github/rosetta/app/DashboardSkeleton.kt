@@ -51,11 +51,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.core.graphics.Insets
 import kotlin.math.pow
 
@@ -69,12 +69,12 @@ internal object DashboardSkeleton {
     private const val RISE_EXPONENT = 3.2f
     private const val SHIMMER_MS = 1_600
     private const val SHIMMER_ANGLE_DEG = 20f
-    private val CardCornerRadius = 24.dp
-    private val PanelCornerRadius = 16.dp
-    private val PillShape = RoundedCornerShape(999.dp)
-    private val TileShape = RoundedCornerShape(5.dp)
-    private val CardShape = RoundedCornerShape(CardCornerRadius)
-    private val PanelShape = RoundedCornerShape(PanelCornerRadius)
+    private val CardCornerRadius = 16.dp
+    private val PanelCornerRadius = 20.dp
+    private val PillShape = RosettaTheme.Shapes.pill
+    private val TileShape = RosettaTheme.Shapes.xs
+    private val CardShape = RosettaTheme.Shapes.xl
+    private val PanelShape = RosettaTheme.Shapes.xxl
 
     private class OffsetHolder(var x: Float = 0f, var y: Float = 0f)
 
@@ -643,9 +643,10 @@ internal object DashboardSkeleton {
                 text = stringResource(R.string.containers),
                 color = tokens.ink,
                 style = TextStyle(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = RosettaTheme.SansFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = with(density) { sizeDp.toSp() },
+                    letterSpacing = (-0.02).em,
                     platformStyle = PlatformTextStyle(includeFontPadding = false),
                 ),
                 maxLines = 1,

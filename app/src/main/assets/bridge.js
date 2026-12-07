@@ -1,8 +1,8 @@
 'use strict';
 
 // Runs at document start in the local dashboard's documents, next to window.rosettaBridge
-// (provided by WebMessageListener on WebView 82+, or wrapped over __rosettaNative on API 26-81).
-// Written in pure ES5 so stock Android API 26 WebView (Chrome 58) parses and runs it directly.
+// (provided by WebMessageListener on WebView 82+, or wrapped over __rosettaNative on Chromium 74-81).
+// Written in pure ES5 so stock Android 10 WebView (Chromium 74) parses and runs it directly.
 (function () {
 	if (window.__rosettaBridgeInit) return;
 	window.__rosettaBridgeInit = true;
@@ -50,6 +50,10 @@
 		return root.classList.contains('dark');
 	}
 
+	function isOled() {
+		return root.classList.contains('oled');
+	}
+
 	function measure() {
 		var title = document.querySelector('main h1');
 		var nav = document.querySelector('[data-testid="mobile-floating-nav"]');
@@ -66,6 +70,7 @@
 				? { box: box(nav), radius: parseFloat(getComputedStyle(nav).borderTopLeftRadius) || 0 }
 				: null,
 			dark: isDark(),
+			oled: isOled(),
 			reduceMotion: reduceMotion
 		};
 	}
@@ -135,11 +140,14 @@
 	);
 
 	var dark = null;
+	var oled = null;
 	function reportScheme() {
-		var next = isDark();
-		if (next === dark) return;
-		dark = next;
-		send({ type: 'scheme', dark: dark });
+		var nextDark = isDark();
+		var nextOled = isOled();
+		if (nextDark === dark && nextOled === oled) return;
+		dark = nextDark;
+		oled = nextOled;
+		send({ type: 'scheme', dark: dark, oled: oled });
 	}
 	new MutationObserver(reportScheme).observe(root, {
 		attributes: true,

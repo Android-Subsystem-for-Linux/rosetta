@@ -8,17 +8,17 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 
-    <style name="Base.Theme.Rosetta.Starting" parent="Theme.SplashScreen">
+    <style name="Theme.Rosetta.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/mascot_splash_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/mascot_splash</item>
         <item name="windowSplashScreenAnimationDuration">1000</item>
         <item name="postSplashScreenTheme">@style/Theme.Rosetta</item>
         <item name="android:statusBarColor">@color/mascot_splash_background</item>
-        <item name="android:navigationBarColor">@color/mascot_splash_navigation_bar</item>
+        <item name="android:navigationBarColor">@color/mascot_splash_background</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
-
-    <style name="Theme.Rosetta.Starting" parent="Base.Theme.Rosetta.Starting" />
 </resources>

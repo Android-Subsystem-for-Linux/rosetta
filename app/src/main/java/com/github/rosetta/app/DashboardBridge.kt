@@ -46,7 +46,7 @@ class DashboardBridge(
     session: ArcaneBootstrap.Session,
     private val viewportSize: () -> IntSize,
     private val viewport: () -> JsonObject,
-    private val onScheme: (dark: Boolean) -> Unit,
+    private val onScheme: (dark: Boolean, oled: Boolean) -> Unit,
     private val onDownload: (name: String, data: ByteArray) -> Unit,
     private val onOpenDisplay: (
         containerId: String,
@@ -71,6 +71,7 @@ class DashboardBridge(
         val nav: RectF?,
         val navRadius: Float,
         val dark: Boolean,
+        val oled: Boolean = false,
         val reduceMotion: Boolean,
     )
 
@@ -87,11 +88,12 @@ class DashboardBridge(
         val title: Title?,
         val nav: Nav?,
         val dark: Boolean,
+        val oled: Boolean = false,
         val reduceMotion: Boolean,
     )
 
     @Serializable
-    private class Scheme(val dark: Boolean)
+    private class Scheme(val dark: Boolean, val oled: Boolean = false)
 
     @Serializable
     private class Download(val name: String, val data: String)
@@ -155,7 +157,9 @@ class DashboardBridge(
 
                 "frame" -> measured(view, JSON.decodeFromJsonElement(content))
 
-                "scheme" -> onScheme(JSON.decodeFromJsonElement<Scheme>(content).dark)
+                "scheme" -> JSON.decodeFromJsonElement<Scheme>(content).let {
+                    onScheme(it.dark, it.oled)
+                }
 
                 "download" -> JSON.decodeFromJsonElement<Download>(content).let {
                     onDownload(it.name, Base64.decode(it.data, Base64.DEFAULT))
@@ -244,6 +248,7 @@ class DashboardBridge(
             },
             navRadius = (content.nav?.radius ?: 0f) * scale,
             dark = content.dark,
+            oled = content.oled,
             reduceMotion = content.reduceMotion,
         )
         view.postVisualStateCallback(

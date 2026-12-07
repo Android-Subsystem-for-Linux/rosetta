@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [构建](../development/building.md) · [安装](../guide/running.md#1-构建与安装)
 
-打开 App 时，Android 显示角色图案，`RosettaApplication` 通过内部并发启动框架 `StartupEngine` 在主界面进程按编译期声明的 `DashboardStartupTasks` DAG 并行预热本机 Arcane 服务与进程级系统 WebView（`DashboardBrowser`，基于 `androidx.webkit` 按运行时能力自适应至 API 26）；`MainActivity` 仅通过 Compose `AndroidView` 轻量附着容器。准备超过 900 ms，角色收进底部的状态胶囊，下面露出容器页的骨架。容器页挂载首批列表或空状态、绑定交互后通知 Android，等 `WebView.postVisualStateCallback` 确认已绘制后启动界面在原位淡出，把画面、触控和焦点交给真实页面。进程存活期间 `MainActivity` 销毁重建或退出重进时直接复用已有 WebView 与服务连接；若后台期间 WebView 渲染进程被系统回收，回到前台时由恢复遮罩接续离开前的模糊截图，见[渲染进程恢复](#渲染进程恢复)。
+打开 App 时，Android 显示角色图案，`RosettaApplication` 通过内部并发启动框架 `StartupEngine` 在主界面进程按编译期声明的 `DashboardStartupTasks` DAG 并行预热本机 Arcane 服务与进程级系统 WebView（`DashboardBrowser`，基于 `androidx.webkit` 按运行时能力自适应至 API 29）；`MainActivity` 仅通过 Compose `AndroidView` 轻量附着容器。准备超过 900 ms，角色收进底部的状态胶囊，下面露出容器页的骨架。容器页挂载首批列表或空状态、绑定交互后通知 Android，等 `WebView.postVisualStateCallback` 确认已绘制后启动界面在原位淡出，把画面、触控和焦点交给真实页面。进程存活期间 `MainActivity` 销毁重建或退出重进时直接复用已有 WebView 与服务连接；若后台期间 WebView 渲染进程被系统回收，回到前台时由恢复遮罩接续离开前的模糊截图，见[渲染进程恢复](#渲染进程恢复)。
 
 ## 启动契约
 
@@ -28,9 +28,9 @@ flowchart TD
 |---|---|
 | 图标 | `@drawable/mascot_splash`，无独立图标底板的 `Theme.SplashScreen` |
 | Android 12+（API 31+） | 原生 AnimatedVectorDrawable（动画矢量），单次 1000 ms |
-| API 26–30 | AndroidX 兼容启动窗口显示静态图标。系统按屏幕密度选择 PNG，画面取自 AVD 的眨眼比耶姿态 |
+| API 29–30 | AndroidX 兼容启动窗口显示静态图标。系统按屏幕密度选择 PNG，画面取自 AVD 的眨眼比耶姿态 |
 | 构图 | 288 × 288 dp 画布，系统安全圆直径 192 dp。人物圆在 1024 × 1024 视口内的圆心为 (512, 512)，半径为 338，实际直径约 190.1 dp |
-| 浅色／深色 | 人物圆外的窗口背景统一为浅粉色 `#FAD2E8`。状态栏使用深色图标。API 27+ 导航栏同为浅粉色并使用深色按钮，API 26 为浅色按钮保留深色导航栏 |
+| 浅色／深色 | 人物圆外的窗口背景统一为浅粉色 `#FAD2E8`。状态栏与导航栏同为浅粉色并使用深色图标/按钮 |
 | 系统图案交接 | AndroidX 的退出回调保留本次系统图标，清除退出层背景，让下方的准备面板可见。页面仍在准备时继续播放本次角色动作，结束时直接对系统图标与同源静帧做 100 ms 交叉淡变，完成后移除系统层。静帧对齐系统图标中心并使用完整 288 dp 画布 |
 | 系统栏 | 内容绘制到透明系统栏后方。导航栏关闭系统对比度底色，图标明暗随角色底色、骨架和真实网页切换。网页的浮动按钮保留手势与显示切口安全区 |
 
@@ -42,7 +42,7 @@ flowchart TD
 |---|---|
 | 骨架 | 由 Compose 的 `DashboardSkeleton` 绘制，尺寸取自网页的紧凑布局：网页 1 CSS px 等于 1 dp，h1 在状态栏下方 44 dp（外壳的 1.75rem 加分区的 1rem），左右边距 12 dp，下面依次是页头按钮、副标题、计数、工具栏和 3 张容器卡片占位。宽度 600 dp 起换成宽屏外壳：侧栏（840 dp 以下为 64 dp 图标栏，840 dp 起为 288 dp 完整侧栏）、圆角主面板里的 8 行表格、32 dp 底部引擎状态栏。标题是真实文字「容器」，其余是占位块 |
 | 占位块 | 页面前景色 7%（深色 9%）的圆角块，卡片与面板用网页的卡片色和描边。准备期间一道斜向高光每 1.6 s 扫过卡片与主面板内部，页面背景保持纯色，分隔铰链处的骨架断开 |
-| 状态胶囊 | 占底部导航的位置和尺寸：宽为窗口的 98%、最多 448 dp，底边距离屏幕底部不少于 24 dp。宽屏时宽 360 dp，浮在主面板上、引擎状态栏上方。左端是角色头像，右侧是当前阶段，底边一条细进度线：一般阶段来回移动，导入镜像时按已写入的字节显示真实百分比，并在下面提示镜像保存在本机 |
+| 状态胶囊 | 占底部导航的位置和尺寸：宽为窗口的 98%、最多 448 dp，底边距离屏幕底部为 `max(24 dp, insets.bottom + 10 dp)`（三键导航栏与手势导航均留出净间距，与网页 `--inset-floating-nav` 1:1 对齐）。宽屏时宽 360 dp，浮在主面板上、引擎状态栏上方。左端是角色头像，右侧是当前阶段，底边一条细进度线：一般阶段来回移动，导入镜像时按已写入的字节显示真实百分比，并在下面提示镜像保存在本机 |
 | 错误卡 | 失败时胶囊在 240 ms 内向上展开：出错的步骤、可选中的原始错误（等宽字体，最多 8 行，可滚动）、复制详情与重试。占位块同时在 200 ms 内压暗到 40%，高光停止 |
 
 | 阶段 | 画面 |
@@ -58,7 +58,7 @@ flowchart TD
 
 ## 就绪与失败
 
-容器页就绪由当前环境的真实查询结果驱动。登录提示可以单独接手。网页桥脚本 `assets/bridge.js`（纯 ES5）按系统 WebView 能力分三级接入并只向本机 Arcane 来源（`http://127.0.0.1:3552`）暴露 `window.rosettaBridge`：WebView ≥ 106 使用 `WEB_MESSAGE_LISTENER` + `DOCUMENT_START_SCRIPT`；WebView 82–105 使用 `WEB_MESSAGE_LISTENER` 搭配 `shouldInterceptRequest` 在同源主文档 `<head>` 注入脚本；API 26 原装 WebView（Chromium 58–81）降级为在主线程校验同源的 `@JavascriptInterface` + `evaluateJavascript` 搭配 `<head>` 注入。Android 收到首屏通知后让脚本测量标题和底部导航的位置，经 `WebView.postVisualStateCallback` 确认页面已提交绘制后再开始交接。Activity 停止（熄屏、锁屏或切到后台）时首屏等待停止计时；回到前台后重新计满 45 秒。安全区与折叠屏铰链在连接时写入网页，之后变化时更新。
+容器页就绪由当前环境的真实查询结果驱动。登录提示可以单独接手。网页桥脚本 `assets/bridge.js` 按系统 WebView 能力分三级接入并只向本机 Arcane 来源（`http://127.0.0.1:3552`）暴露 `window.rosettaBridge`：WebView ≥ 106 使用 `WEB_MESSAGE_LISTENER` + `DOCUMENT_START_SCRIPT`；WebView 82–105 使用 `WEB_MESSAGE_LISTENER` 搭配 `shouldInterceptRequest` 在同源主文档 `<head>` 注入脚本；API 29 原装 WebView（Chromium 74–81）降级为在主线程校验同源的 `@JavascriptInterface` + `evaluateJavascript` 搭配 `<head>` 注入。Android 收到首屏通知后让脚本测量标题和底部导航的位置，经 `WebView.postVisualStateCallback` 确认页面已提交绘制后再开始交接。Activity 停止（熄屏、锁屏或切到后台）时首屏等待停止计时；回到前台后重新计满 45 秒。安全区与折叠屏铰链在连接时写入网页，之后变化时更新。
 
 | 失败 | 界面 | 重试 |
 |---|---|---|
@@ -76,7 +76,7 @@ flowchart TD
 
 | 时机 | 行为 |
 |---|---|
-| 离开前台 | 页面已交接且没有遮罩时，在 API 29+ 失去顶层活动位置（`onTopResumedActivityChanged(false)`）或 API 26–28 失去窗口焦点（`onWindowFocusChanged(false)`）时即通过 API 26 `PixelCopy.request` 截取 WebView 区域并在后台线程经 OpenGL ES 3.0（`BitmapBlur`）高斯模糊，`onPause` 兜底；未发生渲染进程恢复时在取消离开或 `onResume` 时丢弃并回收未消费的截图 |
+| 离开前台 | 页面已交接且没有遮罩时，在失去顶层活动位置（`onTopResumedActivityChanged(false)`）时即通过 `PixelCopy.request` 截取 WebView 区域并在后台线程经 OpenGL ES 3.0（`BitmapBlur`）高斯模糊，`onPause` 兜底；未发生渲染进程恢复时在取消离开或 `onResume` 时丢弃并回收未消费的截图 |
 | 回到前台（渲染进程存活） | 直接显示原 WebView，不触发恢复遮罩，丢弃未消费的截图 |
 | 回到前台（渲染进程已被回收） | `DashboardBrowser.onStart` 触发恢复，先消费已准备好的模糊截图铺在页面上方（无截图或尺寸不符时改用页面底色），同时新建 WebView 并 `restoreState`；遮罩期间触摸不交给页面，返回键不在页面内后退 |
 | 300 ms 内重新绘制 | 遮罩 120 ms 淡出，与系统快照衔接时看不出切换 |
@@ -99,7 +99,7 @@ flowchart TD
 | `app/src/main/res/drawable-anydpi-v31/mascot_splash.xml`、`app/src/main/res/animator-v31/`、`app/src/main/res/interpolator-v31/` | 动画入口、109 个目标、106 份 animator 和袖口共用的回弹曲线 | 合计约 96.5 KiB |
 | `app/src/main/res/color/mascot_splash_gradient_*.xml` | 164 份动画渐变定义 | 合计约 62.2 KiB |
 
-Gradle 按完整画布用预乘透明度逐级缩小静帧，生成 ldpi 至 xxxhdpi 六种标准密度的 `mascot_splash_still` PNG。缩放保留 288 dp 画布的透明边距。系统图标在 API 26–30 引用这组静帧，API 31+ 优先选用 `anydpi-v31` 动画，App 内同位接续始终使用这组静帧。
+Gradle 按完整画布用预乘透明度逐级缩小静帧，生成 ldpi 至 xxxhdpi 六种标准密度的 `mascot_splash_still` PNG。缩放保留 288 dp 画布的透明边距。系统图标在 API 29–30 引用这组静帧，API 31+ 优先选用 `anydpi-v31` 动画，App 内同位接续始终使用这组静帧。
 
 ### 动画图层
 

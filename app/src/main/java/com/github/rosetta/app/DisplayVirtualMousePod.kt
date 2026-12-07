@@ -1,12 +1,16 @@
 package com.github.rosetta.app
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -16,7 +20,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -33,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -47,6 +49,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
+import com.github.rosetta.app.RosettaTheme.elevatedSurface
+import com.github.rosetta.app.RosettaTheme.scaleOf
 import com.github.rosetta.sys.display.LinuxInputCodec
 import kotlin.math.roundToInt
 
@@ -55,9 +59,9 @@ import kotlin.math.roundToInt
  * Drag Lock toggle, and a tactile vertical scroll wheel strip usable one-handed or while zoomed.
  */
 internal object DisplayVirtualMousePod {
-    private val PodShape = RoundedCornerShape(20.dp)
-    private val ButtonShape = RoundedCornerShape(13.dp)
-    private val WheelShape = RoundedCornerShape(12.dp)
+    private val PodShape = RosettaTheme.Shapes.xxl
+    private val ButtonShape = RosettaTheme.Shapes.lg
+    private val WheelShape = RosettaTheme.Shapes.md
     private const val MARGIN_DP = 10f
     private const val SCROLL_DP_PER_NOTCH = 22f
 
@@ -118,13 +122,13 @@ internal object DisplayVirtualMousePod {
                     podH = it.height
                 }
                 .systemGestureExclusion()
-                .graphicsLayer {
-                    shadowElevation = 8.dp.toPx()
-                    shape = PodShape
-                    clip = false
-                }
-                .background(tokens.card, PodShape)
-                .border(1.dp, tokens.borderStrong, PodShape)
+                .elevatedSurface(
+                    shape = PodShape,
+                    backgroundColor = tokens.card,
+                    borderColor = tokens.borderStrong,
+                    topHighlightColor = tokens.topHighlight,
+                    elevation = 10.dp,
+                )
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -184,12 +188,22 @@ internal object DisplayVirtualMousePod {
 
             // Drag Lock toggle
             val haptic = LocalHapticFeedback.current
+            val dragLockInteraction = remember { MutableInteractionSource() }
+            val dragLockScale = RosettaTheme.rememberPressScale(
+                dragLockInteraction,
+                pressedScale = 0.94f,
+            )
             Box(
                 modifier = Modifier
+                    .scaleOf(dragLockScale)
                     .size(width = 36.dp, height = 44.dp)
                     .clip(ButtonShape)
                     .background(if (dragLocked) tokens.primary else tokens.surfaceSubtle)
-                    .clickable {
+                    .border(1.dp, if (dragLocked) tokens.primary else tokens.border, ButtonShape)
+                    .clickable(
+                        interactionSource = dragLockInteraction,
+                        indication = LocalIndication.current,
+                    ) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onToggleDragLock()
                     },
@@ -235,12 +249,19 @@ internal object DisplayVirtualMousePod {
         val haptic = LocalHapticFeedback.current
         var pressed by remember { mutableStateOf(false) }
         val latestCallback by rememberUpdatedState(onMouseButton)
+        val scale = animateFloatAsState(
+            targetValue = if (pressed) 0.94f else 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 900f),
+            label = "mouse_button_scale",
+        )
 
         Box(
             modifier = Modifier
+                .scaleOf(scale)
                 .defaultMinSize(minWidth = minWidthDp.dp, minHeight = 44.dp)
                 .clip(ButtonShape)
                 .background(if (pressed) tokens.primary else tokens.surfaceSubtle)
+                .border(1.dp, if (pressed) tokens.primary else tokens.border, ButtonShape)
                 .pointerInput(evdevButton) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)

@@ -16,7 +16,7 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `3rdparty/buildkit` | `v0.35.0`（`f55949d`），即 moby 的 go.mod 要求的版本 | 2 个提交 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`），即 moby 的 go.mod 要求的版本 | 1 个提交 |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`），即 moby 的 go.mod 要求的版本；`runtime/core/sentry/go.mod` 只替换其中的 `github.com/moby/sys/mount` 模块 | 1 个提交 |
-| `3rdparty/arcane` | `v3.1.1`（`eb6438a`），容器管理界面（Svelte 5 前端 + Go 后端） | 6 个提交（前端定制、API 26 WebView 兼容与离线依赖 + 后端品牌与启动加速） |
+| `3rdparty/arcane` | `v3.1.1`（`eb6438a`），容器管理界面（Svelte 5 前端 + Go 后端） | 7 个提交（前端定制、API 29 WebView 兼容、UI 视觉统一与离线依赖 + 后端品牌与启动加速） |
 
 ## moby 补丁系列
 
@@ -60,7 +60,8 @@ Go 的 `android` 目标同时满足 `linux` 构建约束，也匹配 `_linux.go`
 | `backend: brand as Rosetta, clear stale actor leases, and start faster` | Rosetta 图标与默认管理员显示名；启动前在确认 loopback UDP 端口未占用后清理本地 SQLite 中同地址的过期 Francis 宿主租约；HTTP 监听提前到调度器初始化之前；卷清理异步化、工作流根扫描合并为单次、跳过未变化或禁用任务的 actor 激活、只读 SQLite 连接去掉写 PRAGMA、存在本地用户时跳过无用的 Argon2id 占位哈希 | 进程被系统强杀（如 MIUI SwipeUpClean）后旧租约最长阻塞 150 秒；并发与串行启动开销使冷启动耗时过长 |
 | `frontend: add local-only Rosetta Wayland display and audio controls` | 仅限本地环境的 Wayland 显示与音频标签开关、容器列表快捷入口及详情页实时状态卡片（显示就绪状态与活跃窗口数） | 允许在 App 内直接切换客体显示与音频设置并观察 Wayland 窗口状态 |
 | `frontend: bundle inlang plugins via pnpm for offline builds` | 将 `@inlang/plugin-message-format` 与 `@inlang/plugin-m-function-matcher` 纳入 `frontend/package.json` + `pnpm-lock.yaml`，`project.inlang/settings.json` 改指 `./node_modules/@inlang/...` | 上游 `settings.json` 在构建期实时从 jsDelivr 拉取插件，在断网沙箱与 RBE（`dockerNetwork: off`）下无法构建 |
-| `frontend: add Android API 26 WebView (Chrome 58+) compatibility` | 新增构建期三档加载与降级管线（`frontend/build-compat/`）：现代 WebView（Chrome 120+）零额外开销直跑原生 ESM；中龄 WebView（Chrome 85–119）加载 `polyfills-es2022.js` 后跑原生 ESM；旧版 WebView（Chrome 58–84，含 API 26 原装 WebView 58）经纯 ES5 入口加载 `polyfills-legacy.js`（含无 `BigInt` 的 `Temporal` shim）+ `system.min.js` 运行 Babel 转译后的 `*.legacy.js` 产物；CSS 经 PostCSS（`@layer`、`:is()`/`:where()`、`color-mix()`、独立变换、`dvh`、`gap` 兜底）+ LightningCSS（Chrome 58 目标）全量兼容，运行时主题同步提供 sRGB 兜底；构建末执行 AST + CSS 产物门禁校验 | App 改回系统 `androidx.webkit` WebView，需兼容未升级的 Android 8.0（API 26，Chromium 58）及旧版 OEM WebView（如 Chrome 83/114），同时保持现代 WebView 零性能退化 |
+| `frontend: add Android API 29 WebView (Chromium 74+) compatibility` | 新增面向 Android 10+（Chromium 74+）的轻量单产物兼容管线（`frontend/legacy-webview/`）：以 Vite `build.target: 'chrome74'` 与 esbuild 语法验证产出单一原生 ESM（不引入 SystemJS/Babel 双产物，且直接复用 Chromium 74 原生 `BigInt` + `temporal-polyfill`、`env(safe-area-inset-*)` 与 Variable Fonts）；现代 WebView（Chromium 125+）零额外脚本直跑；Chromium 111–124 仅加载 `compat-polyfills.js`；Chromium 74–110 加载降级后的 `*.legacy.css`（Chromium < 84 另加 `flex-gap.legacy.css`）与 `legacy-theme.js`（同步运行时主题透明色变量并改写懒加载路由样式表）；并将结构性 `:has()` 依赖改为响应式上下文/显式类 | App 的 `minSdk` 为 29（Android 10 原装 WebView 最低为 Chromium 74，已原生支持 ESM、`BigInt`、`env()`、Variable Fonts 与 Grid `gap`），在保持现代 WebView 零额外开销的同时，让旧版系统 WebView 稳定渲染且不崩溃 |
+| `frontend: unify surface tokens, concentric radii, and mobile chrome with native Compose UI` | 恢复与 Android Compose 1:1 对应的同心圆角阶梯（`6/8/10/12/16/20/26/32px`）、修正三键导航栏底部浮动间距（`max(24px, calc(var(--rosetta-inset-bottom) + 10px))`）、将 `html.no-blur` 从误伤交互态的 `[class*='bg-.../'] !important` 改为精确的毛玻璃槽位选择器，并统一卡片、表单、弹窗、抽屉、底部悬浮导航、引擎卡片与 Rosetta 设置页的暖色表面、阴影和 OLED 配色 | 消除无毛玻璃模式下的交互态与拖拽条异常，避免三键导航栏贴边遮挡，使 Arcane WebUI 与宿主 Compose 界面视觉风格完全融合 |
 
 ## 升级
 

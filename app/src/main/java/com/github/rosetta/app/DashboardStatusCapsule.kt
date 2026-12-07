@@ -20,8 +20,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,7 +81,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -87,6 +89,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
+import com.github.rosetta.app.RosettaTheme.scaleOf
 import java.text.NumberFormat
 import kotlin.math.abs
 import kotlin.math.max
@@ -109,8 +112,8 @@ internal object DashboardStatusCapsule {
     private const val SWEEP_MS = 1_400
     private val StandardEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     private val AccelerateDecelerate = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
-    private val ActionShape = RoundedCornerShape(20.dp)
-    private val DetailsShape = RoundedCornerShape(12.dp)
+    private val ActionShape = RosettaTheme.Shapes.lg
+    private val DetailsShape = RosettaTheme.Shapes.lg
 
     @Immutable
     data class Failure(val stageText: String, val detail: String)
@@ -130,10 +133,11 @@ internal object DashboardStatusCapsule {
     fun computePlacement(windowWidthPx: Int, density: Float, insets: Insets): Placement {
         val windowWidthDp = windowWidthPx / density.coerceAtLeast(1f)
         val marginPx = (24f * density).roundToInt()
+        val navGapPx = (10f * density).roundToInt()
         if (windowWidthDp < 600f) {
             val widthPx = min(windowWidthPx * 0.98f, 448f * density).roundToInt().coerceAtLeast(1)
             val leftPx = (windowWidthPx - widthPx) / 2
-            val bottomPx = max(marginPx, insets.bottom)
+            val bottomPx = max(marginPx, insets.bottom + navGapPx)
             return Placement(leftPx, bottomPx, widthPx)
         }
         val gapPx = (8f * density).roundToInt()
@@ -210,7 +214,7 @@ internal object DashboardStatusCapsule {
         val tokens = RosettaTheme.tokens
         val placement = computePlacement(windowWidthPx, density.density, insets)
         val rowHeightPx = with(density) { ROW_HEIGHT_DP.dp.toPx() }
-        val baseRadiusPx = rowHeightPx / 2f
+        val baseRadiusPx = min(with(density) { 26.dp.toPx() }, rowHeightPx / 2f)
         val baseShape = remember(baseRadiusPx) { RoundedCornerShape(baseRadiusPx) }
         val strokePx = density.density.coerceAtLeast(1f)
         val animatorsOn = ValueAnimator.areAnimatorsEnabled()
@@ -341,7 +345,7 @@ internal object DashboardStatusCapsule {
                             )
                             val half = strokePx / 2f
                             drawRoundRect(
-                                color = tokens.border,
+                                color = tokens.borderStrong,
                                 topLeft = Offset(half, half),
                                 size = Size(
                                     (bounds.width - strokePx).coerceAtLeast(0f),
@@ -350,6 +354,15 @@ internal object DashboardStatusCapsule {
                                 cornerRadius = CornerRadius(bounds.radius, bounds.radius),
                                 style = Stroke(width = strokePx),
                             )
+                            val inset = min(bounds.radius, bounds.width * 0.25f)
+                            if (bounds.width > inset * 2f) {
+                                drawLine(
+                                    color = tokens.topHighlight,
+                                    start = Offset(inset, strokePx),
+                                    end = Offset(bounds.width - inset, strokePx),
+                                    strokeWidth = strokePx,
+                                )
+                            }
                         },
                 ) {
                     Column(
@@ -541,7 +554,9 @@ internal object DashboardStatusCapsule {
                     text = percentText,
                     color = tokens.inkMuted,
                     style = TextStyle(
-                        fontSize = 14.sp,
+                        fontFamily = RosettaTheme.MonoFontFamily,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
                         fontFeatureSettings = "tnum",
                     ),
                     modifier = Modifier
@@ -607,28 +622,39 @@ internal object DashboardStatusCapsule {
                 Text(
                     text = failure.detail,
                     color = tokens.ink,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = RosettaTheme.MonoFontFamily,
                     fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    lineHeight = 17.sp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 152.dp)
                         .background(tokens.page, DetailsShape)
+                        .border(1.dp, tokens.border, DetailsShape)
                         .verticalScroll(rememberScrollState())
                         .padding(12.dp)
                         .semantics { testTag = TAG_FAILURE_DETAILS },
                 )
             }
             Spacer(Modifier.height(14.dp))
+            val copyInteraction = remember { MutableInteractionSource() }
+            val retryInteraction = remember { MutableInteractionSource() }
+            val copyScale = RosettaTheme.rememberPressScale(copyInteraction)
+            val retryScale = RosettaTheme.rememberPressScale(retryInteraction)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
                 Box(
                     modifier = Modifier
+                        .scaleOf(copyScale)
                         .defaultMinSize(minHeight = 40.dp)
                         .clip(ActionShape)
-                        .clickable {
+                        .background(tokens.surfaceSubtle)
+                        .border(1.dp, tokens.border, ActionShape)
+                        .clickable(
+                            interactionSource = copyInteraction,
+                            indication = LocalIndication.current,
+                        ) {
                             val full = "${failure.stageText}\n${failure.detail}"
                             context.getSystemService(ClipboardManager::class.java)
                                 .setPrimaryClip(ClipData.newPlainText(statusLabel, full))
@@ -640,23 +666,28 @@ internal object DashboardStatusCapsule {
                                 ).show()
                             }
                         }
-                        .padding(horizontal = 18.dp),
+                        .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = stringResource(R.string.action_copy_details),
-                        color = tokens.primary,
-                        fontSize = 14.sp,
+                        color = tokens.ink,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
+                        .scaleOf(retryScale)
                         .defaultMinSize(minHeight = 40.dp)
                         .clip(ActionShape)
                         .background(tokens.primary)
-                        .clickable(onClick = onRetry)
+                        .clickable(
+                            interactionSource = retryInteraction,
+                            indication = LocalIndication.current,
+                            onClick = onRetry,
+                        )
                         .padding(horizontal = 18.dp)
                         .semantics { testTag = TAG_RETRY_BUTTON },
                     contentAlignment = Alignment.Center,
@@ -664,8 +695,8 @@ internal object DashboardStatusCapsule {
                     Text(
                         text = stringResource(R.string.action_retry),
                         color = tokens.onPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }

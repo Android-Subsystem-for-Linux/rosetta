@@ -1,5 +1,6 @@
 package com.github.rosetta.app
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -32,15 +31,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.Insets
+import com.github.rosetta.app.RosettaTheme.elevatedSurface
+import com.github.rosetta.app.RosettaTheme.scaleOf
 import com.github.rosetta.sys.display.LinuxInputCodec
 
 /**
@@ -48,11 +47,6 @@ import com.github.rosetta.sys.display.LinuxInputCodec
  * common combos, sticky modifiers + D-pad/edit keys, and F1-F12.
  */
 internal object DisplayShortcutsSheet {
-    private val CardShape = RoundedCornerShape(24.dp)
-    private val TabTrackShape = RoundedCornerShape(14.dp)
-    private val TabPillShape = RoundedCornerShape(10.dp)
-    private val KeyShape = RoundedCornerShape(12.dp)
-
     private const val KEY_A = 30
     private const val KEY_C = 46
     private const val KEY_S = 31
@@ -139,91 +133,117 @@ internal object DisplayShortcutsSheet {
     @Composable
     fun Content(
         state: DisplayUiState,
-        safeInsets: Insets,
         actions: DisplayUiState.Actions,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
-        val density = LocalDensity.current
         var selectedTab by remember { mutableIntStateOf(0) }
 
-        val padStart = with(density) { safeInsets.left.toDp() } + 12.dp
-        val padEnd = with(density) { safeInsets.right.toDp() } + 12.dp
-        val padTop = with(density) { safeInsets.top.toDp() } + 12.dp
-        val padBottom = with(density) { safeInsets.bottom.toDp() } + 14.dp
-
-        Box(
+        Column(
             modifier = modifier
-                .fillMaxSize()
-                .background(tokens.scrim.copy(alpha = 0.3f))
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .heightIn(max = 440.dp)
+                .elevatedSurface(
+                    shape = RosettaTheme.Shapes.xxxl,
+                    backgroundColor = tokens.card,
+                    borderColor = tokens.borderStrong,
+                    topHighlightColor = tokens.topHighlight,
+                    elevation = 16.dp,
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                    onClick = {},
                 )
-                .padding(start = padStart, top = padTop, end = padEnd, bottom = padBottom),
-            contentAlignment = Alignment.BottomCenter,
+                .padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 16.dp),
         ) {
-            Column(
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                RosettaTheme.SheetDragHandle()
+            }
+            Spacer(Modifier.height(10.dp))
+            HeaderRow(
+                onBack = { actions.onOpenPanel(DisplayUiState.ActivePanel.HUB) },
+                onClose = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+            )
+            Spacer(Modifier.height(10.dp))
+            TabBar(selectedTab) { selectedTab = it }
+            Spacer(Modifier.height(12.dp))
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 460.dp)
-                    .heightIn(max = 420.dp)
-                    .background(tokens.card, CardShape)
-                    .border(1.dp, tokens.borderStrong, CardShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
-                    .padding(16.dp),
+                    .verticalScroll(rememberScrollState()),
             ) {
-                HeaderRow(onClose = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) })
-                Spacer(Modifier.height(10.dp))
-                TabBar(selectedTab) { selectedTab = it }
-                Spacer(Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    when (selectedTab) {
-                        0 -> CombosGrid(actions)
-                        1 -> NavPad(state.stickyModifiers, actions)
-                        else -> FunctionGrid(actions)
-                    }
+                when (selectedTab) {
+                    0 -> CombosGrid(actions)
+                    1 -> NavPad(state.stickyModifiers, actions)
+                    else -> FunctionGrid(actions)
                 }
             }
         }
     }
 
     @Composable
-    private fun HeaderRow(onClose: () -> Unit) {
+    private fun HeaderRow(onBack: () -> Unit, onClose: () -> Unit) {
         val tokens = RosettaTheme.tokens
+        val backInteraction = remember { MutableInteractionSource() }
+        val closeInteraction = remember { MutableInteractionSource() }
+        val backScale = RosettaTheme.rememberPressScale(backInteraction)
+        val closeScale = RosettaTheme.rememberPressScale(closeInteraction)
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(
+                modifier = Modifier
+                    .scaleOf(backScale)
+                    .size(32.dp)
+                    .clip(RosettaTheme.Shapes.md)
+                    .background(tokens.surfaceSubtle)
+                    .border(1.dp, tokens.border, RosettaTheme.Shapes.md)
+                    .clickable(
+                        interactionSource = backInteraction,
+                        indication = LocalIndication.current,
+                        onClick = onBack,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = DisplayIcons.ArrowBack,
+                    contentDescription = stringResource(R.string.display_back),
+                    tint = tokens.ink,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
             Text(
                 text = stringResource(R.string.display_shortcuts_title),
                 color = tokens.ink,
-                fontSize = 15.sp,
+                fontSize = 15.5.sp,
+                letterSpacing = (-0.01).em,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
             Box(
                 modifier = Modifier
+                    .scaleOf(closeScale)
                     .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RosettaTheme.Shapes.md)
                     .background(tokens.surfaceSubtle)
-                    .clickable(onClick = onClose),
+                    .border(1.dp, tokens.border, RosettaTheme.Shapes.md)
+                    .clickable(
+                        interactionSource = closeInteraction,
+                        indication = LocalIndication.current,
+                        onClick = onClose,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = DisplayIcons.Close,
                     contentDescription = stringResource(R.string.display_done),
                     tint = tokens.ink,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }
@@ -235,18 +255,25 @@ internal object DisplayShortcutsSheet {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(tokens.surfaceSubtle, TabTrackShape)
+                .background(tokens.surfaceSubtle, RosettaTheme.Shapes.lg)
+                .border(1.dp, tokens.border, RosettaTheme.Shapes.lg)
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             TAB_LABELS.forEachIndexed { idx, res ->
                 val active = idx == selected
+                val interaction = remember(idx) { MutableInteractionSource() }
+                val scale = RosettaTheme.rememberPressScale(interaction)
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(TabPillShape)
+                        .scaleOf(scale)
+                        .clip(RosettaTheme.Shapes.md)
                         .background(if (active) tokens.primary else tokens.surfaceSubtle)
-                        .clickable { onSelect(idx) }
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = LocalIndication.current,
+                        ) { onSelect(idx) }
                         .padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -274,13 +301,22 @@ internal object DisplayShortcutsSheet {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     for (spec in rowItems) {
+                        val interaction = remember(spec.keys) { MutableInteractionSource() }
+                        val scale = RosettaTheme.rememberPressScale(
+                            interaction,
+                            pressedScale = 0.96f,
+                        )
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(KeyShape)
+                                .scaleOf(scale)
+                                .clip(RosettaTheme.Shapes.lg)
                                 .background(tokens.surfaceSubtle)
-                                .border(1.dp, tokens.border, KeyShape)
-                                .clickable {
+                                .border(1.dp, tokens.border, RosettaTheme.Shapes.lg)
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = LocalIndication.current,
+                                ) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     actions.onSendCombo(*spec.codes)
                                 }
@@ -298,7 +334,7 @@ internal object DisplayShortcutsSheet {
                             Text(
                                 text = spec.keys,
                                 color = tokens.inkMuted,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = RosettaTheme.MonoFontFamily,
                                 fontSize = 10.5.sp,
                                 maxLines = 1,
                             )
@@ -425,13 +461,23 @@ internal object DisplayShortcutsSheet {
     ) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
+        val interaction = remember(label) { MutableInteractionSource() }
+        val scale = RosettaTheme.rememberPressScale(interaction, pressedScale = 0.95f)
         Box(
             modifier = modifier
+                .scaleOf(scale)
                 .defaultMinSize(minHeight = 40.dp)
-                .clip(KeyShape)
+                .clip(RosettaTheme.Shapes.md)
                 .background(if (active) tokens.primary else tokens.surfaceSubtle)
-                .border(1.dp, if (active) tokens.primary else tokens.border, KeyShape)
-                .clickable {
+                .border(
+                    1.dp,
+                    if (active) tokens.primary else tokens.border,
+                    RosettaTheme.Shapes.md,
+                )
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                ) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
                 }
@@ -441,7 +487,8 @@ internal object DisplayShortcutsSheet {
             Text(
                 text = label,
                 color = if (active) tokens.onPrimary else tokens.ink,
-                fontSize = 12.5.sp,
+                fontFamily = RosettaTheme.MonoFontFamily,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
