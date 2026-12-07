@@ -1,0 +1,50 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+_COMPAT_COPTS = [
+    "-std=gnu11",
+    "-O2",
+    "-fvisibility=hidden",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+]
+
+# Transparent <execinfo.h> compatibility for Android API 29-32 (introduced in Bionic API 33).
+# Evaluates to an empty no-op library on non-Android platforms so cross-platform targets can
+# depend on it unconditionally.
+cc_library(
+    name = "execinfo",
+    srcs = select({
+        "@platforms//os:android": ["src/execinfo.c"],
+        "//conditions:default": [],
+    }),
+    hdrs = select({
+        "@platforms//os:android": ["include/execinfo.h"],
+        "//conditions:default": [],
+    }),
+    copts = select({
+        "@platforms//os:android": _COMPAT_COPTS,
+        "//conditions:default": [],
+    }),
+    includes = select({
+        "@platforms//os:android": ["include"],
+        "//conditions:default": [],
+    }),
+    linkopts = select({
+        "@platforms//os:android": ["-ldl"],
+        "//conditions:default": [],
+    }),
+    linkstatic = True,
+)
+
+# Aggregate target exposing all Android Bionic API 29+ compatibility shims.
+# Static archive members are pulled on demand per referenced symbol (no alwayslink).
+cc_library(
+    name = "bionic-compat",
+    linkstatic = True,
+    deps = [
+        ":execinfo",
+    ],
+)

@@ -1,0 +1,156 @@
+/* Runtime Bionic API 29-32 compatibility for <execinfo.h>.
+ *
+ * Delegates to libc.so via dlsym when running on Android API 33+ and falls back
+ * to _Unwind_Backtrace + dladdr on API 29-32.
+ */
+#include <dlfcn.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <unwind.h>
+
+typedef int (*backtrace_fn)(void**, int);
+typedef char** (*backtrace_symbols_fn)(void* const*, int);
+typedef void (*backtrace_symbols_fd_fn)(void* const*, int, int);
+
+static pthread_once_t bionic_once = PTHREAD_ONCE_INIT;
+static backtrace_fn bionic_backtrace = NULL;
+static backtrace_symbols_fn bionic_backtrace_symbols = NULL;
+static backtrace_symbols_fd_fn bionic_backtrace_symbols_fd = NULL;
+
+static void resolve_bionic(void) {
+  void* libc = dlopen("libc.so", RTLD_NOW | RTLD_LOCAL);
+  if (!libc) {
+    return;
+  }
+  bionic_backtrace = (backtrace_fn)dlsym(libc, "backtrace");
+  bionic_backtrace_symbols = (backtrace_symbols_fn)dlsym(libc, "backtrace_symbols");
+  bionic_backtrace_symbols_fd = (backtrace_symbols_fd_fn)dlsym(libc, "backtrace_symbols_fd");
+}
+
+struct unwind_state {
+  void** frames;
+  int count;
+  int used;
+};
+
+static _Unwind_Reason_Code unwind_step(struct _Unwind_Context* ctx, void* arg) {
+  struct unwind_state* state = (struct unwind_state*)arg;
+  uintptr_t ip = _Unwind_GetIP(ctx);
+  if (!ip) {
+    return _URC_NO_REASON;
+  }
+  if (state->used >= state->count) {
+    return _URC_END_OF_STACK;
+  }
+  state->frames[state->used++] = (void*)ip;
+  return _URC_NO_REASON;
+}
+
+static size_t format_frame(void* addr, char* buf, size_t cap) {
+  Dl_info info;
+  memset(&info, 0, sizeof(info));
+  if (dladdr(addr, &info) != 0) {
+    const char* fname = info.dli_fname ? info.dli_fname : "";
+    if (info.dli_sname) {
+      uintptr_t delta = (uintptr_t)addr - (uintptr_t)info.dli_saddr;
+      int n = snprintf(buf, cap, "%s(%s+0x%zx) [%p]", fname, info.dli_sname, (size_t)delta, addr);
+      return n > 0 ? (size_t)n : 0;
+    }
+    int n = snprintf(buf, cap, "%s [%p]", fname, addr);
+    return n > 0 ? (size_t)n : 0;
+  }
+  int n = snprintf(buf, cap, " [%p]", addr);
+  return n > 0 ? (size_t)n : 0;
+}
+
+static void write_all(int fd, const char* buf, size_t len) {
+  size_t off = 0;
+  while (off < len) {
+    ssize_t written = write(fd, buf + off, len - off);
+    if (written < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return;
+    }
+    if (written == 0) {
+      return;
+    }
+    off += (size_t)written;
+  }
+}
+
+int bionic_compat_backtrace(void** frames, int count) {
+  if (count <= 0) {
+    return 0;
+  }
+  pthread_once(&bionic_once, resolve_bionic);
+  if (bionic_backtrace) {
+    return bionic_backtrace(frames, count);
+  }
+  struct unwind_state state = {frames, count, 0};
+  _Unwind_Backtrace(unwind_step, &state);
+  return state.used;
+}
+
+char** bionic_compat_backtrace_symbols(void* const* frames, int count) {
+  if (count <= 0) {
+    return NULL;
+  }
+  pthread_once(&bionic_once, resolve_bionic);
+  if (bionic_backtrace_symbols) {
+    return bionic_backtrace_symbols(frames, count);
+  }
+  size_t n = (size_t)count;
+  if (n > SIZE_MAX / sizeof(char*)) {
+    return NULL;
+  }
+  size_t table_bytes = n * sizeof(char*);
+  size_t text_bytes = 0;
+  for (size_t i = 0; i < n; i++) {
+    size_t len = format_frame(frames[i], NULL, 0) + 1;
+    if (len > SIZE_MAX - text_bytes) {
+      return NULL;
+    }
+    text_bytes += len;
+  }
+  if (text_bytes > SIZE_MAX - table_bytes) {
+    return NULL;
+  }
+  char** table = (char**)malloc(table_bytes + text_bytes);
+  if (!table) {
+    return NULL;
+  }
+  char* cursor = (char*)(table + n);
+  size_t remaining = text_bytes;
+  for (size_t i = 0; i < n; i++) {
+    table[i] = cursor;
+    size_t written = format_frame(frames[i], cursor, remaining) + 1;
+    cursor += written;
+    remaining -= written;
+  }
+  return table;
+}
+
+void bionic_compat_backtrace_symbols_fd(void* const* frames, int count, int fd) {
+  if (count <= 0) {
+    return;
+  }
+  pthread_once(&bionic_once, resolve_bionic);
+  if (bionic_backtrace_symbols_fd) {
+    bionic_backtrace_symbols_fd(frames, count, fd);
+    return;
+  }
+  char line[512];
+  for (int i = 0; i < count; i++) {
+    size_t n = format_frame(frames[i], line, sizeof(line) - 1);
+    size_t len = n < sizeof(line) - 1 ? n : sizeof(line) - 2;
+    line[len++] = '\n';
+    write_all(fd, line, len);
+  }
+}

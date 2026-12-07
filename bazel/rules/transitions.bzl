@@ -6,9 +6,6 @@ def _android_gfxstream_transition_impl(settings, attr):
         "//command_line_option:compilation_mode": "opt",
         "//command_line_option:stamp": False,
         "@rules_rust//rust/settings:extra_rustc_flags": [],
-        "//command_line_option:per_file_copt": [
-            "(heap_memory|vk_common_operations)\\.cpp$@-D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__",
-        ],
     }
 
 _android_gfxstream_transition = transition(
@@ -19,7 +16,6 @@ _android_gfxstream_transition = transition(
         "//command_line_option:compilation_mode",
         "//command_line_option:stamp",
         "@rules_rust//rust/settings:extra_rustc_flags",
-        "//command_line_option:per_file_copt",
     ],
 )
 

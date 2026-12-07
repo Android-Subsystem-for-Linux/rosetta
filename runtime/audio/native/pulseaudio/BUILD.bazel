@@ -3,15 +3,12 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
-    "android-bionic-compat.c",
-    "android-bionic-compat.h",
     "ltdl.h",
 ])
 
 cc_library(
-    name = "compat_headers",
+    name = "ltdl_stub",
     hdrs = [
-        "android-bionic-compat.h",
         "ltdl.h",
     ],
     includes = ["."],

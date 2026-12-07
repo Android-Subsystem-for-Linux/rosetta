@@ -66,7 +66,12 @@ def main() -> int:
     )
     cpp_files = collect_files(
         ws,
-        ["devtools/cli/src", "devtools/cli/tests", "runtime/display/native/bridge"],
+        [
+            "devtools/cli/src",
+            "devtools/cli/tests",
+            "framework/bionic-compat",
+            "runtime/display/native/bridge",
+        ],
         (".c", ".cc", ".cpp", ".h", ".hpp"),
     )
     kt_files = collect_files(
