@@ -1,0 +1,27 @@
+[project]
+name = "devtools-cli"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "h2>=4.2.0,<5",
+    "protobuf>=6.33.4,<6.34",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.18.0,<1.19",
+    "types-protobuf>=6.32,<7",
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unreachable = true
+no_implicit_reexport = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+module = ["google.*"]
+ignore_errors = true

@@ -125,7 +125,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [devtools 总览](subsystems/devtools/overview.md) | 跨平台 Fat APE（C++20 + QuickJS-NG + TS）、`devtools docker`/`runsc` 命令与 `:devtools` Provider |
+| [devtools 总览](subsystems/devtools/overview.md) | 跨平台 Fat APE（Cosmopolitan Python + `uv`）、`devtools docker`/`runsc` 命令与 `:devtools` Provider |
 | [接入协议与流控](subsystems/devtools/protocol.md) | `/attach` 冷启动重绑、`RunscEdge.Attach` 双向 h2c gRPC 流、参数、stdio 与取消语义 |
 
 ---
@@ -138,7 +138,7 @@ flowchart TB
 |---|---|
 | [构建指南](development/building.md) | 全仓库单一 Bazel 构建、BuildBuddy RBE、Android Studio 桥接、16 KB 对齐、发布包与贡献约定 |
 | [质量门禁与审计](development/quality.md) | `bazel test --build_tests_only //...` 全语言 Lint/单测、ELF API 29/16 KB 审计与 APK 产物门禁 |
-| [Protobuf 生成](development/protobuf.md) | `contracts/proto/` 单一 schema 源与 Go/Kotlin/TypeScript/Rust 多语言生成规则 |
+| [Protobuf 生成](development/protobuf.md) | `contracts/proto/` 单一 schema 源与 Go/Kotlin/Python/Rust 多语言生成规则 |
 | [第三方依赖管理](development/third-party.md) | `MODULE.bazel` 固定版本叠加层、预编译工具链、只读子模块与单一来源门禁 |
 | [上游子模块分支与补丁维护](development/forks.md) | gVisor、moby/buildkit/platforms/sys、Arcane 与 MobileGlues 的 `rosetta` 补丁系列及升级流程 |
 

@@ -3,7 +3,6 @@
 .kotlin
 tools/gradle-bridge/.gradle
 3rdparty
-devtools/cli/node_modules
 tests/build
 target
 .idea

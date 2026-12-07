@@ -16,5 +16,7 @@ build/
 target/
 /bazel-*
 
-# TypeScript 依赖由 Bazel / pnpm 管理，不入库。
-devtools/cli/node_modules/
+# Python 本地缓存与虚拟环境不入库。
+__pycache__/
+*.pyc
+devtools/cli/.venv/

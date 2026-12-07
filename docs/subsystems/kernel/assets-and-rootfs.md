@@ -119,7 +119,7 @@ sequenceDiagram
 
 ## 宿主工具资产（`assets/host/devtools`）
 
-`assets/host/` 是与 `mnt/` 平级的宿主工具树，仅包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件 `assets/host/devtools`（由 `//devtools/cli:devtools` 编译，Deflate 压缩打入 APK，不进入 `assets/mnt/`、`go:embed` 或容器 `/mnt/asl/`）。
+`assets/host/` 是与 `mnt/` 平级的宿主工具树，仅包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件 `assets/host/devtools`（由 `//devtools/cli:devtools` 基于 `cosmo-python` 重打包，Deflate 压缩打入 APK，不进入 `assets/mnt/`、`go:embed` 或容器 `/mnt/asl/`）。
 
 `DevToolsProvider`（`:devtools` 进程）提供三条路由：
 

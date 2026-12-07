@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    Source["手写源码"] --> BazelGate["bazel test --build_tests_only //...<br/>Go / Rust / C++ / TS / Kotlin / Android Lint / ktlint / ELF / 依赖审计 / APK 审计"]
+    Source["手写源码"] --> BazelGate["bazel test --build_tests_only //...<br/>Go / Rust / Python / Kotlin / Android Lint / ktlint / ELF / 依赖审计 / APK 审计"]
     BazelGate --> Apk["//app:rosetta_debug<br/>//app:rosetta_release"]
 ```
 
@@ -14,7 +14,7 @@ flowchart LR
 |---|---|
 | Go | `golangci-lint`（`govet`、`staticcheck`、`ineffassign`、`unused`、`errcheck`）覆盖 `runtime/core/sentry` 全部包；宿主单元测试覆盖 `tools/device`、`tools/gobind-bazel`、`tools/hosted-abi`、`tools/systrap-sync`、`tests/devtools` 以及 Linux 兼容的 `runtime/core/sentry` 包（`hosted/{files,control,bytestream}`、`sentry/gateway`、`sentry/extensions/{binfmt,ntsync}`、`engine/internal/layer`；`decorfs` 在非 root Linux 宿主运行） |
 | Rust | `//bazel/lint:rustfmt_test`、全量 Clippy（`-Dwarnings`）与宿主 `rust_test`，覆盖 `contracts/shim-abi`、`runtime/core/shim`、`runtime/audio/native`、`runtime/display/native`、`guest/xta64`、`guest/graphics`（`egl`、`gbm`、`gles`）、`tools/xta64-*` 与 `tests/bench/a64bench` |
-| C/C++ 与 TypeScript | `devtools/cli` 的 NDK `clang-format`（`.clang-format`）、Cosmocc `-Wall -Wextra -Wpedantic -Werror`、`tsc --noEmit`（strict 模式）与 Fat APE 宿主测试套件 |
+| Python（`devtools/cli`） | `//devtools/cli:typecheck_test`（`mypy --strict`，含 `*_pb2.pyi` 与 `types-protobuf` 离线校验）与 `//devtools/cli:devtools_host_test`（`devtools-tests` Fat APE 宿主测试套件） |
 | Kotlin 与 Android | 全仓手写 Kotlin 零警告编译（`-Werror`）、KSP2/Hilt/Room 编译期检查、ktlint（`ktlint_test`）、Android Lint 警告即错误（`android_lint_test`）与全部 JVM 单元测试（`framework/startup/*`、`framework/worker/*`、`runtime/display/android`） |
 | 二进制、APK 与依赖审计 | 全部 Android 原生库的 16 KB 页对齐（`PT_LOAD` `p_align >= 0x4000`）与 API 29 动态符号审计（`elf_audit_test`），`guest/graphics` 全量客体共享库的 GLIBC ≤ 2.38 / 无 `DF_STATIC_TLS` / `DT_RPATH` 与符号隔离审计（含 `asl_drv_video.so`），`xta64` `boot` 零 `libc++.so.1` 断言，Debug/Release APK 全量 `.so` 16 KB 对齐、构建派生存储资产、签名/16 KB `zipalign`、512 `:worker` 服务、`RoleFactory` SPI 与 `baseline.prof{,m}` 不变量审计（`//app:rosetta_*_audit_test`），以及 `//bazel/lint:no_duplicate_deps` 外部依赖单一来源检查 |
 
@@ -27,7 +27,7 @@ bazel test --build_tests_only //...
 bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk
 
 # 定点子集
-bazel test //devtools/cli/...                  # devtools CLI 格式、类型检查与宿主测试
+bazel test //devtools/cli/...                  # devtools CLI 类型检查与 Fat APE 宿主测试
 bazel test //runtime/core/shim/...             # shim 宿主单测与 Clippy
 bazel test //app:all                           # App Lint、ktlint、Debug/Release APK 审计
 bazel test //bazel/lint/...                    # rustfmt 与依赖单一来源门禁

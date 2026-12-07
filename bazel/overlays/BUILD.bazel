@@ -17,8 +17,6 @@ exports_files([
     "mesa_linux_zink.BUILD.frag",
     "mobileglues.BUILD.bazel",
     "pulseaudio.BUILD.bazel",
-    "quickjs-ng.BUILD.bazel",
-    "quickjs_ng_poll_eintr.patch",
     "speexdsp.BUILD.bazel",
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",

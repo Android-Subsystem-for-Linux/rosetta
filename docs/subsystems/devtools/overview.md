@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [启动握手与流协议](protocol.md) · [容器引擎](../engine/overview.md) · [术语表](../../guide/glossary.md)
 
-**宿主机 CLI `devtools` 是用 C++20 + QuickJS-NG + TypeScript 编译而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker` 与 `devtools runsc` 两个二级命令。**
+**宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker` 与 `devtools runsc` 两个二级命令。**
 
 Android 侧 `devtools/android` 由两个职责严格分离的组件承接：`DevToolsProvider` 独立运行在极薄 `:devtools` 进程，负责 `/host/devtools` 资产下载、`/help` 与 `/attach` 派发；活跃 `runsc` gRPC 会话则由按需命名的顶层 Worker `DevToolsRole`（名 `devtools:worker`，运行于受 `SupervisorService` `BIND_IMPORTANT` 保活的 `:workerN` 进程，免疫 Android 14+ Cached App Freezer）承载，通过公开 `ISupervisor` 与 `ISentry` 操作容器。
 
@@ -25,14 +25,14 @@ flowchart LR
 
 ## 宿主 Fat APE 运行时架构
 
-`devtools/cli/` 由 Bazel（`//devtools/cli:devtools`）以 Cosmopolitan Libc（`cosmocc`）编译为单一双架构（`x86_64` + `aarch64`）Fat APE，并作为 `assets/host/devtools`（Deflate 压缩）打入 APK，宿主机可通过 `adb shell content read` 直接拉取运行，见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产assetshostdevtools)。
+`devtools/cli/` 由 Bazel（`//devtools/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座与纯 Python 依赖/源码确定性重打包为单一双架构（`x86_64` + `aarch64`）Fat APE，并作为 `assets/host/devtools`（Deflate 压缩）打入 APK，宿主机可通过 `adb shell content read` 直接拉取运行，见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产assetshostdevtools)。
 
 | 层 | 源码位置 | 职责 |
 |---|---|---|
-| C++20 入口与原生扩展 | `devtools/cli/native/` | `main.cpp` 初始化 QuickJS-NG 运行时、注册 3 个原生扩展模块并执行内嵌字节码，业务逻辑不写进 C++：`devtools:sys`（非阻塞 TCP/Unix socket、`setNonblock`/`chmod`/`randomBytes`/`isWindows`）、`devtools:h2`（基于 `@nghttp2` 的 `Http2Session`，承载 h2c gRPC 帧收发与 trailers）、`devtools:npipe`（Windows 命名管道 `NamedPipeServer`/`NamedPipeSocket`，用于 Windows 侧 Docker context） |
-| Node 风格适配层 | `devtools/cli/ts/node/` | 在 `devtools:*` 与 `quickjs-libc` 之上提供 `node:process`、`node:fs`、`node:path`、`node:crypto`、`node:child_process`、`node:net`、`node:http`、`node:http2` 与标准全局（`TextEncoder`/`AbortController`/`setTimeout` 等），隔离底层差异 |
-| TypeScript 业务层 | `devtools/cli/ts/` | 全部面向 `node:*` 编程：`runsc` 参数解析与命令分发、h2c gRPC 服务端与状态机、`adb reverse`/`forward` 隧道管理、OCI / `SandboxOptions` 解析、`statefile` 读取、`metric-server` 与 `devtools docker` 桥接。Protobuf 类型由 `contracts/proto/` 与 `3rdparty/gvisor` 的 `SandboxOptions` 经 `buf` + `protoc-gen-ts` 在 Bazel 输出树生成 |
-| 打包链路 | `devtools/cli/BUILD.bazel` | `esbuild` 单文件打包 → 同源 `@quickjs_ng` 的宿主 `qjsc` 编译为字节码 → 链接 `x86_64`/`aarch64` ELF → `apelink` 合并为 Fat APE |
+| `cosmo-python` 底座与隔离启动 | `@cosmo_python`、`/zip/.args`、`src/devtools_cli/__main__.py` | 单文件包含 `x86_64`/`aarch64` Cosmopolitan Python 解释器与裁剪后的标准库（内置 `ssl`/CA 证书、`_ctypes`、`zlib` 等）；`/zip/.args` 通过 `-I -m devtools_cli` 彻底隔离宿主机 Python 环境，入口早期设置纯 Python Protobuf 后端并忽略 `SIGPIPE` |
+| 跨平台与传输层 | `devtools/cli/src/devtools_cli/{platform_util,subprocess_util,net_addr,npipe_win,h2_transport,grpc}.py` | 经 `os.uname().sysname` 判定 Windows；`subprocess_util` 固定 `stdin=DEVNULL` 与取消终止；`h2_transport` 基于 `hyper-h2` + `selectors.PollSelector` 实现 h2c gRPC 服务端（含 RFC 9113 §8.1 `RST_STREAM(NO_ERROR)` 与流控）及 RFC 9113 §8.5 `CONNECT` 多路复用池；`npipe_win` 经 `ctypes.CDLL("kernel32.dll" / "advapi32.dll")`、`D:P(A;;GA;;;OW)` 与 `OVERLAPPED.Internal` `NTSTATUS` 实现可取消的 Windows 命名管道 |
+| 业务与命令层 | `devtools/cli/src/devtools_cli/{cli,flags,adb,session,spec,statefile,prometheus,metrics}.py`、`commands/` | Go `flag` 兼容解析、`adb reverse`/`forward` 隧道管理、90 秒冷启动握手与 `EdgeSession` 状态机、OCI/`SandboxOptions` 校验、`statefile` 读取、`metric-server` 与 `devtools docker`/`runsc` 全部子命令。Protobuf 消息类与 `.pyi` 桩由工作区唯一 `@protobuf//:protoc` 从 `contracts/proto/` 与 `3rdparty/gvisor` 的 `SandboxOptions` 在 Bazel 输出树单步生成 |
+| 打包与依赖锁定 | `devtools/cli/{BUILD.bazel,pyproject.toml,uv.lock}`、`bazel/rules/{uv_lock,cosmo_python}.bzl` | `uv_lock.bzl` 离线解析 `uv.lock` 中的纯 Python `py3-none-any.whl`（`protobuf`、`h2`/`hpack`/`hyperframe` 及仅测试期 `mypy`）；`pack_cosmo_ape.py` 保留 APE 二进制前缀、剔除不需要的标准库、调用底座预编译 `.pyc` 并输出确定性 ZIP 归档 |
 
 ## `devtools docker`
 

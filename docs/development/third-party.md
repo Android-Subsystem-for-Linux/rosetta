@@ -5,18 +5,19 @@
 **本仓库执行外部依赖单一来源铁律：同一类底层工具链或第三方原生库在整个依赖图中只允许存在一份来源，由 `//bazel/lint:no_duplicate_deps` 强制门禁。** 第三方依赖按性质分三层管理：
 
 1. **未经过 fork 的 C/C++ 库**：在根 `MODULE.bazel` 中以固定版本的官方发布归档声明（校验和由 Bazel 9 Bzlmod `facts` 自动锁定在 `MODULE.bazel.lock`，不手抄 SHA-256），并通过 `bazel/overlays/` 中的 Bazel 构建定义直接编译（不再使用 vcpkg、Corrosion、Meson 或 pkgconf）。
-2. **预编译工具链、JVM 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js/pnpm、golangci-lint、Cosmocc、Buf/protoc、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK/CMake），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3.11 统一复用已安装的单一 Android NDK。
+2. **预编译工具链、JVM/Python 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js（`guest/arcane`）、golangci-lint、`cosmo-python`、`devtools/cli/uv.lock` 纯 Python wheel、Cosmocc、Buf/protoc、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK/CMake），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`devtools/cli/uv.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3.11 统一复用已安装的单一 Android NDK。
 3. **组织 fork 与完整只读上游源码树**：留在 `3rdparty/` 子模块中，构建期只读、绝不向子模块写入任何文件。
 
-Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（`go.work`、`runtime/core/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock` 与 `tests/bench/a64bench/Cargo.lock`）、pnpm（`devtools/cli/pnpm-lock.yaml`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
+Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（`go.work`、`runtime/core/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock` 与 `tests/bench/a64bench/Cargo.lock`）、`uv`（`devtools/cli/uv.lock`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
 
 ## 单一来源禁令
 
-`bazel test //bazel/lint:no_duplicate_deps` 静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.toml` 与 `Cargo.lock`，拒绝引入重复的工具链或外包构建层：
+`bazel test //bazel/lint:no_duplicate_deps` 静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.toml`、`Cargo.lock` 与 `devtools/cli/uv.lock`，拒绝引入重复的工具链或外包构建层：
 
-- 禁止 `toolchains_llvm`、`python.toolchain(`（Python 运行时统一复用 NDK / RBE 单一解释器）、`rules_foreign_cc`、`rules_pkg`、`meson`、`pkgconf`、`vcpkg`、`corrosion` 与 Zig；
+- 禁止 `toolchains_llvm`、`python.toolchain(`（宿主构建 Python 运行时统一复用 NDK / RBE 单一解释器）、`aspect_rules_js`、`rules_foreign_cc`、`rules_pkg`、`meson`、`pkgconf`、`vcpkg`、`corrosion` 与 Zig；
 - 禁止 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一预编译 `protoc`）；
-- 禁止第二份 `vulkan-headers`、`esbuild` 或重复版本的 `bindgen`。
+- 禁止第二份 `vulkan-headers`、`esbuild` 或重复版本的 `bindgen`；
+- 审计 `devtools/cli/uv.lock`：运行时包及其传递依赖必须全部为纯 Python `*-py3-none-any.whl`，且禁止在 Python 依赖中引入重复的 `protoc`/`buf` 或平台原生扩展。
 
 ## 固定版本 Bazel 原生覆盖库（`bazel/overlays/`）
 
@@ -25,8 +26,8 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse`、`libpulsecommon-17.0`、`libpulsecore-17.0`、`libprotocol-native`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，复用共享 Bionic API 29–32 兼容模块（`//framework/bionic-compat:execinfo`） |
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，静态链接进宿主音频库） |
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（静态链接进宿主音频库） |
-| `@quickjs_ng` | `v0.18.0` | `devtools/cli` 的 QuickJS-NG 运行时；同源编译宿主 `qjsc` 字节码编译器与目标 `libqjs.a`，保证字节码版本一致 |
-| `@nghttp2` | 见 `MODULE.bazel` | `devtools/cli` 的 HTTP/2 帧引擎（`devtools:h2`） |
+| `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` 的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python Fat APE 底座，经 `remote_deps.file` 固定并由 `//bazel/rules:cosmo_python.bzl` 裁剪重打包 |
+| `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线解析的纯 Python `py3-none-any.whl` 依赖：运行时为 `protobuf`（6.33.x）与 `h2`/`hpack`/`hyperframe`，仅测试期含 `mypy` 与 `types-protobuf` |
 | `@expat` | `2.6.4` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
 | `@wayland` | `1.24.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
 | `@wayland_protocols` | `1.45` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |

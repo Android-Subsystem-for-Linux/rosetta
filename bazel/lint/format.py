@@ -67,8 +67,6 @@ def main() -> int:
     cpp_files = collect_files(
         ws,
         [
-            "devtools/cli/src",
-            "devtools/cli/tests",
             "framework/bionic-compat",
             "runtime/display/native/bridge",
         ],

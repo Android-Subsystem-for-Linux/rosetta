@@ -8,7 +8,7 @@
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.3.3`） | 仓库根统一构建引擎；由 Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go、Rust、Kotlin、Node.js、pnpm、Cosmocc、Buf/protoc 等全部宿主与交叉工具链；通过 Android Studio 打开仓库根时，若本机未安装匹配版本会由 `tools/gradle-bridge` 自动从官方 Releases 下载并校验 SHA-256 |
+| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.3.3`） | 仓库根统一构建引擎；由 Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go、Rust、Kotlin、Node.js（`guest/arcane`）、Cosmopolitan Python（`devtools/cli`）、Cosmocc、Buf/protoc 等全部宿主与交叉工具链；通过 Android Studio 打开仓库根时，若本机未安装匹配版本会由 `tools/gradle-bridge` 自动从官方 Releases 下载并校验 SHA-256 |
 | JDK | 启动 `./gradlew` 需要 17 及以上 | Gradle daemon 固定用 JDK 25（[gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties)），本机没有时自动下载；Bazel 编译使用自带远端/本地 JDK |
 | Android SDK / NDK / CMake | 以 [bazel/toolchains/android_versions.bzl](../../bazel/toolchains/android_versions.bzl) 为准 | `ANDROID_COMPILE_SDK`、`ANDROID_TARGET_SDK`、`ANDROID_MIN_SDK`、`ANDROID_NDK_VERSION`、`ANDROID_BUILD_TOOLS_VERSION`、`ANDROID_CMAKE_VERSION` 与 Kotlin/KSP/Hilt/AGP/ktlint 版本的唯一声明点；Bazel 通过 `@ndk_tools` 与 `@android_sdk_tools` 直接读取该文件并复用 NDK 内置 LLVM/Clang/LLD、`libclang`、`clang-format`、Python 3.11 与 SDK CMake/Ninja |
 | Git LFS | 当前稳定版 | 拉取 `docs/design/` 下的启动页角色图片与 `app/` 中的启动动画矢量底图（测试 rootfs 的 BusyBox 经 `MODULE.bazel` 的 `@guest_busybox` 拉取，不放进 LFS）；构建使用真实文件，不读取 LFS 指针 |
@@ -21,7 +21,7 @@
 | 模式 | 触发方式 | 说明 |
 |---|---|---|
 | 本地构建（默认） | 无需任何配置 | 克隆仓库即可开箱运行 `bazel test //...` 与 `bazel build //app:rosetta_debug`，使用 `//bazel/platforms:local` 约束与本机 SDK/NDK，**不下载**任何 Linux RBE 工具链或远端镜像 |
-| BuildBuddy RBE | `--config=rbe`（或写入 `.bazelrc.user`） | 跨平台支持 **macOS / Linux / Windows** 任意宿主，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64`（固定 `gcr.io/flame-public/rbe-ubuntu24-04@sha256:...` 镜像摘要）与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链以 `--jobs=80` 远端执行（含 Go/Rust/C++/TS/Kotlin/KSP2/Hilt/Android Lint/D8/R8/APK 与 AAB 打包），同时开启 `--experimental_platform_in_output_dir`、压缩远端缓存与 BES 面板；**无需本机安装 Android SDK/NDK**（`@ndk_tools` 与 `@android_sdk_tools` 完全惰性，RBE 仅拉取瘦身后的 `@ndk_tools_linux_x86_64` 与 `@android_sdk_linux_x86_64`），不同宿主 OS 与 CI 共享同一份远端缓存 |
+| BuildBuddy RBE | `--config=rbe`（或写入 `.bazelrc.user`） | 跨平台支持 **macOS / Linux / Windows** 任意宿主，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64`（固定 `gcr.io/flame-public/rbe-ubuntu24-04@sha256:...` 镜像摘要）与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链以 `--jobs=80` 远端执行（含 Go/Rust/C++/Python/Kotlin/KSP2/Hilt/Android Lint/D8/R8/APK 与 AAB 打包），同时开启 `--experimental_platform_in_output_dir`、压缩远端缓存与 BES 面板；**无需本机安装 Android SDK/NDK**（`@ndk_tools` 与 `@android_sdk_tools` 完全惰性，RBE 仅拉取瘦身后的 `@ndk_tools_linux_x86_64` 与 `@android_sdk_linux_x86_64`），不同宿主 OS 与 CI 共享同一份远端缓存 |
 | RBE 编译 + 本地运行 | `--config=rbe_run` | 在 RBE 远端交叉编译当前宿主可运行工具（`//tools/device`、`//devtools/cli:devtools`、`//tools/systrap-sync`）并仅下载顶层产物到本机执行，避免开启 RBE 时为 `bazel run` 回退本地重编译 |
 | 本地执行覆盖 | `--config=local` | 关闭远端执行、远端缓存与 BES 上报，当 `.bazelrc.user` 全局开启 `--config=rbe` 时用于仅限本机执行的命令（`//bazel/lint:format`、`//tools/ide-sync`）或离线构建 |
 
@@ -51,7 +51,7 @@ git lfs pull
 ## 常用命令
 
 ```sh
-# 统一质量门（提交前运行，含 Go/Rust/C++/TS/Kotlin/KSP2/Hilt/ktlint/Android Lint/ELF 与 APK 审计）
+# 统一质量门（提交前运行，含 Go/Rust/Python/Kotlin/KSP2/Hilt/ktlint/Android Lint/ELF 与 APK 审计）
 bazel test --build_tests_only //...
 
 # 构建 Debug / Release / AndroidTest / Benchmark APK 与 App Bundle (.aab)
@@ -103,7 +103,7 @@ flowchart TB
         Abi["contracts/shim-abi"]
     end
     subgraph Runtime["核心与子系统运行时（runtime/ + guest/ + devtools/）"]
-        Proto --> GoPB["Go PB / gRPC"] & JvmPB["JVM / gRPC Kotlin"] & TsPB["TS PB"] & Prost["Rust prost"]
+        Proto --> GoPB["Go PB / gRPC"] & JvmPB["JVM / gRPC Kotlin"] & PyPB["Python PB + .pyi"] & Prost["Rust prost"]
         Abi --> XtaBind["tools/xta64-bindings"]
         GoPB & XtaBind --> Sentry["runtime/core/sentry<br/>rules_go + stateify + gobind-bazel<br/>libgojni.so"]
         Sentry -->|"GoArchive .x"| HostedAbi["tools/hosted-abi"]
@@ -112,7 +112,7 @@ flowchart TB
         Display["runtime/display/native + guest/graphics<br/>宿主 Wayland / Kumquat / VideoServer / 16KB gfxstream<br/>+ libasl-{egl,gbm,gles,vulkan} / Zink / MobileGlues / VA-API"]
         Xta64["guest/xta64 + guest/glibc + guest/init<br/>mnt/{opt/{xta64,glibc,init},run/{pulse,wayland,xdg}}"]
         Arcane["guest/arcane<br/>ui-image.{tar,json}"]
-        DevToolsCli["devtools/cli<br/>QuickJS-NG + nghttp2 + TS Fat APE"]
+        DevToolsCli["devtools/cli<br/>Cosmopolitan Python + uv Fat APE"]
     end
     subgraph FrameworkAndApp["框架、Android 适配层与打包（framework/ + */android + app/）"]
         Ksp["tools/ksp2-bridge<br/>KSP2 多轮（startup:ksp / worker:ksp / Room / AutoService / Hilt）"]
@@ -128,13 +128,13 @@ flowchart TB
 
 | 领域 | 目录 / 目标 | 说明 |
 |---|---|---|
-| 契约 | `contracts/proto/`、`contracts/shim-abi/` | 跨语言 Protobuf（Go / JVM / TS / Rust 同源生成）与 `/dev/shim` 执行接口的唯一定义源 |
+| 契约 | `contracts/proto/`、`contracts/shim-abi/` | 跨语言 Protobuf（Go / JVM / Python / Rust 同源生成）与 `/dev/shim` 执行接口的唯一定义源 |
 | 应用与基准 | `app/`、`app/benchmark/` | 应用界面、启动页位图派生（`//app:splash_portraits`）、Baseline/Startup Profile（`app/profiles/`）、Debug（分布式 D8）与 Release（全程序 R8 + `profgen`）APK 打包及产物审计门禁（`//app:rosetta_*_audit_test`） |
 | 通用框架 | `framework/{bionic-compat,startup,uds,worker}/` | 共享 Android Bionic API 29+ 兼容静态库、并发启动 DAG 框架与 KSP 生成器、AF_UNIX Socket 适配、通用多进程 Worker 框架及 512 槽位 KSP 处理器 |
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libshim.so` 与 UniFFI 绑定）与核心角色 Kotlin/AIDL 适配层 |
 | 宿主音频与显示 | `runtime/{audio,display}/{native,android}/` | 嵌入式 PulseAudio 17.0 / `libsndfile` / `speexdsp` / Oboe（5 个 `.so`）与宿主 Wayland Server / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（16 KB `libgfxstream_backend.so`），及对应可选角色 Kotlin 适配层 |
 | 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形与视频硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-desktop-session` 与 Box64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 Arcane `linux/arm64` OCI 镜像 |
-| 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Fat APE CLI（QuickJS-NG + nghttp2 + TS）与极薄 `:devtools` 进程 `DevToolsProvider` + `:workerN` `DevToolsRole` 接入层 |
+| 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + `uv` Fat APE CLI 与极薄 `:devtools` 进程 `DevToolsProvider` + `:workerN` `DevToolsRole` 接入层 |
 | 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与宿主/设备测试套件 |
 
 ## 发布构建与 16 KB 对齐
@@ -157,7 +157,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 - Go 协议绑定、`abi_generated.go`、`*_state_autogen.go` 与 `gobind-bazel` 胶水均在 Bazel 输出树内生成并直接参与 `rules_go` 编译（仅 `runtime/core/sentry/pkg/sentry/platform/systrap` 保留上游 go 分支自带的 `*_autogen.go` 与 `sighandler.built-in.arm64.bin`）。
 - Kotlin/Java 的 Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Worker Service + Manifest）、Hilt 2.61 聚合与组件、UniFFI Kotlin 绑定与启动页位图均在 Bazel 输出树生成。
 - Rust 的 `prost` 绑定、`hosted_arm64.rs`（`//tools/hosted-abi`）与 Box64 `bindgen`/`cbindgen` 绑定均在 Bazel 输出树生成。
-- `devtools/cli` 的 TypeScript Protobuf 消息类、esbuild 产物与 QuickJS 字节码均在 Bazel 输出树生成。
+- `devtools/cli` 的 Python Protobuf（`*_pb2.py` 与 `*_pb2.pyi`）、版本模块、预编译 `.pyc` 与重打包 Fat APE 均在 Bazel 输出树生成。
 - 连续两次运行 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk` 后，第二次不重做未变更动作，工作树与全部子模块保持 100% 干净。
 
 ## 参与贡献与许可

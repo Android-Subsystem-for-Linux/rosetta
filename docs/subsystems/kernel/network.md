@@ -110,4 +110,4 @@ UDP 与 ping 的映射按 Linux nf_conntrack 的缺省值老化：没有应答�
 |---|---|
 | `runtime/core/sentry/pkg/sentry/gateway` | 网关：地址与转发（`gateway.go`、`tcp.go`、`datagram.go`、`packet.go`）、DNS（`dns.go`）、发布端口（`publish.go`）、TCP 双向转发（`relay.go`，port-forward 共用）、guest 到 Android 服务的转发（`redirect.go`，见[连接与转发](capabilities.md#连接与转发)）、annotation 解析（`config.go`） |
 | `runtime/core/sentry/pkg/sentry/boot/network.go` | 为初始网络命名空间创建 lo 与网关；restore 时重建 |
-| `devtools/cli/ts/` | `--network` 与 `sandboxexec` 的网络选项解析与 annotation 写入 |
+| `devtools/cli/src/devtools_cli/` | `--network` 与 `sandboxexec` 的网络选项解析与 annotation 写入 |

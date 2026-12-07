@@ -107,7 +107,7 @@ platform(
     ],
 )
 
-# Cosmopolitan Fat APE x86_64 平台（保留 os:linux 以兼容 BCR nghttp2 等 select）
+# Cosmopolitan Fat APE x86_64 平台（保留 os:linux 以兼容 BCR select）
 platform(
     name = "cosmo_x64",
     constraint_values = [

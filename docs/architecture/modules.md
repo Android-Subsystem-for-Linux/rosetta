@@ -28,7 +28,7 @@ flowchart TB
     JVM --> K
     Proto --> GoPB["Go PB / gRPC（输出树）"]
     GoPB --> G
-    Proto --> HostCLI["devtools/cli · QuickJS + TS Fat APE"]
+    Proto --> HostCLI["devtools/cli · Cosmopolitan Python Fat APE"]
     KSP["framework/worker/{annotations,ksp}<br/>512 个 Service + 索引 + manifest"] --> Worker
 ```
 
@@ -49,7 +49,7 @@ flowchart TB
 
 | 目录 | 语言 | 职责 |
 |---|---|---|
-| `contracts/` | Protobuf、Rust | 跨语言单一契约：`contracts/proto/`（Go / JVM / TS / Rust 同源生成）与 `contracts/shim-abi/`（`/dev/shim` 执行接口） |
+| `contracts/` | Protobuf、Rust | 跨语言单一契约：`contracts/proto/`（Go / JVM / Python / Rust 同源生成）与 `contracts/shim-abi/`（`/dev/shim` 执行接口） |
 | `runtime/core/{android,sentry,shim}/` | Kotlin/AIDL、Go、Rust | 核心执行域：`sentry`（gVisor 内核接入、decorfs、Resources、hosted 接缝与[容器引擎](../subsystems/engine/overview.md)，产出 `libgojni.so`）、`shim`（executor 内 DBT 执行端与持久缓存，产出 `libshim.so`，见[执行引擎概览](../subsystems/execution/overview.md)）与 `android`（`EngineRole`、`SentryRole`、`ExecutorRole` 及 gobind/UniFFI 绑定） |
 | `runtime/audio/{android,native}/` | Kotlin、Rust + C | 可选的宿主全局音频域：`native` 编译嵌入式 PulseAudio 17.0（4 个 `.so`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `librosetta_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻顶层 `AudioRole`（`RoleKey("audio")`），见[音频子系统](../subsystems/media/audio.md) |
 | `runtime/display/{android,native}/` | Kotlin、Rust + C++ | 可选的宿主显示与媒体域：`native` 承载纯 Rust 标准 Wayland Server、多线程 Kumquat GPU 服务、`VideoServer` 硬件视频解码、`ASurfaceControl`（Tier 1）/ `NativeEglPresenter`（Tier 2）分层呈现与 16 KB 对齐的 `libgfxstream_backend.so` / `librosetta_display.so`；`android` 只依赖 `//framework/worker/runtime`，注册命名子角色 `DisplayRole`（`RoleKey("display")`）与 `VideoDecoderHost`，见[图形与媒体架构](../subsystems/media/architecture.md) |
@@ -57,7 +57,7 @@ flowchart TB
 | `guest/xta64/` | Rust + Box64 C | x64 兼容层，Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑并经 `//tools/xta64-elf-patch` 产出 `boot`，见 [x86_64 兼容层](../subsystems/execution/x64-compat.md) |
 | `guest/{glibc,init}/` | Bazel 打包 | 客体只读运行载荷：固定 Debian ARM64 glibc/libgcc（`@guest_glibc`）与静态 `tini`（`--init`） |
 | `guest/arcane/` | Go + Node | 静态构建内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
-| `devtools/{cli,android}/` | TypeScript + C++20、Kotlin | 开发者工具域：`cli` 构建跨平台双架构（`x86_64` + `aarch64`）Fat APE 宿主命令行（QuickJS-NG + nghttp2，提供 `devtools runsc` 与 `devtools docker`）；`android` 提供运行在极薄 `:devtools` 进程的 `DevToolsProvider` 与按需顶层 `DevToolsRole`（`RoleKey("devtools")`）承载 `RunscSession` |
+| `devtools/{cli,android}/` | Python、Kotlin | 开发者工具域：`cli` 基于 `cosmo-python` + `uv` 打包跨平台双架构（`x86_64` + `aarch64`）纯 Python Fat APE 宿主命令行（`hyper-h2` + `protobuf`，提供 `devtools runsc` 与 `devtools docker`）；`android` 提供运行在极薄 `:devtools` 进程的 `DevToolsProvider` 与按需顶层 `DevToolsRole`（`RoleKey("devtools")`）承载 `RunscSession` |
 | `bazel/`、`tools/`、`tests/` | Starlark、Kotlin、Go、Rust | 通用构建规则与工具链（`bazel/`）、纯 Kotlin KSP2/Hilt/Lint/APK 打包与根目录 Gradle IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与基准/集成测试，不进入产品 |
 | `3rdparty/` | — | 9 个只读子模块（组织 fork 与原版上游源码树），见[第三方依赖](../development/third-party.md) |
 

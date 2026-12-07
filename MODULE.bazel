@@ -33,7 +33,6 @@ bazel_dep(name = "rules_go", version = "0.65.0", repo_name = "io_bazel_rules_go"
 bazel_dep(name = "gazelle", version = "0.54.0")
 
 bazel_dep(name = "rules_nodejs", version = "6.7.7")
-bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 
 bazel_dep(name = "rules_java", version = "9.9.0")
 bazel_dep(name = "rules_android", version = "0.8.2")
@@ -59,7 +58,6 @@ single_version_override(
 )
 
 # BCR C/C++ libraries replacing vcpkg (vulkan_headers reuses 3rdparty/gfxstream)
-bazel_dep(name = "nghttp2", version = "1.71.0")
 bazel_dep(name = "rules_bison", version = "0.4.bcr.1")
 bazel_dep(name = "rules_flex", version = "0.4.1")
 
@@ -76,12 +74,11 @@ remote_deps.file(
     url = "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-arm64",
 )
 
-remote_deps.archive(
-    name = "quickjs_ng",
-    build_file = "//bazel/overlays:quickjs-ng.BUILD.bazel",
-    patches = ["//bazel/overlays:quickjs_ng_poll_eintr.patch"],
-    strip_prefix = "quickjs-0.18.0",
-    url = "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz",
+remote_deps.file(
+    name = "cosmo_python",
+    downloaded_file_path = "python-3.12.12-cosmo.com",
+    executable = True,
+    url = "https://github.com/metaist/cosmo-python/releases/download/20260119-034107/python-3.12.12-cosmo.com",
 )
 
 remote_deps.archive(
@@ -195,6 +192,7 @@ remote_deps.file(
 
 use_repo(
     remote_deps,
+    "cosmo_python",
     "expat",
     "harmonyos_sans",
     "ktlint_cli_all",
@@ -206,7 +204,6 @@ use_repo(
     "protoc_gen_grpc_java_osx_x86_64",
     "protoc_gen_grpc_java_windows_x86_64",
     "pulseaudio",
-    "quickjs_ng",
     "speexdsp",
     "tini",
     "wayland",
@@ -680,7 +677,7 @@ use_repo(node, "nodejs_toolchains")
 register_toolchains("@nodejs_toolchains//:all")
 
 # ---------------------------------------------------------------------------
-# 6. Buf (cross-platform lazy toolchain), devtools npm packages, and read-only submodule repos
+# 6. Buf (cross-platform lazy toolchain), devtools Python wheels (uv.lock), and read-only submodule repos
 # ---------------------------------------------------------------------------
 buf = use_extension("//bazel/toolchains/buf:extensions.bzl", "buf")
 buf.toolchain(version = "1.75.0")
@@ -695,14 +692,13 @@ use_repo(
 )
 register_toolchains("//bazel/toolchains/buf:all")
 
-npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
-npm.npm_translate_lock(
-    name = "devtools_npm",
-    lifecycle_hooks_exclude = ["esbuild"],
-    pnpm_lock = "//devtools/cli:pnpm-lock.yaml",
-    verify_node_modules_ignored = "//:.bazelignore",
+uv_lock = use_extension("//bazel/rules:uv_lock.bzl", "uv_lock")
+uv_lock.from_file(
+    name = "devtools_py",
+    lock = "//devtools/cli:uv.lock",
+    root_package = "devtools-cli",
 )
-use_repo(npm, "devtools_npm")
+use_repo(uv_lock, "devtools_py")
 
 submodules = use_extension("//bazel/rules:submodules.bzl", "submodules")
 use_repo(

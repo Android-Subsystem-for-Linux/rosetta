@@ -84,7 +84,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | Kotlin ↔ Rust | `UniFFI`：shim 为同步导出（PB bytes + FD 列表 + `Context.codeCacheDir`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
 | sentry ↔ executor | 上游 systrap 共享内存与 futex；映射 FD / 进程名 / 压力通知走 D-Bus P2P；中断与终止走内核信号 pipe | [Executor 通道](../subsystems/ipc/executor-channel.md) · [映射文件协议](../subsystems/ipc/mapping-files.md) |
 
-Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、TypeScript、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 生成](../development/protobuf.md)。
+Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python（`devtools/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 生成](../development/protobuf.md)。
 
 ## 设计原则
 
