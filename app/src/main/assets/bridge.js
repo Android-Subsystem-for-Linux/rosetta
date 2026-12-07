@@ -65,6 +65,67 @@
 	}
 	if (!bridge) return;
 
+	// Stock Android 10 WebView (Chromium 74-75) lacks prefers-color-scheme, causing
+	// mode-watcher's `(prefers-color-scheme: light)` check to stay false and lock to dark.
+	var systemScheme = null;
+	if (
+		typeof window.matchMedia === 'function' &&
+		!window.matchMedia('(prefers-color-scheme: light)').matches &&
+		!window.matchMedia('(prefers-color-scheme: dark)').matches
+	) {
+		(function installColorSchemeShim() {
+			var nativeMatchMedia = window.matchMedia.bind(window);
+			var currentDark = false;
+			var queries = [];
+			function parseScheme(query) {
+				var m = /^\s*\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)\s*$/i.exec(String(query || ''));
+				return m ? m[1].toLowerCase() : null;
+			}
+			window.matchMedia = function (query) {
+				var target = parseScheme(query);
+				if (!target) return nativeMatchMedia(query);
+				var listeners = [];
+				var mql = {
+					media: String(query),
+					get matches() {
+						return target === 'dark' ? currentDark : !currentDark;
+					},
+					onchange: null,
+					addEventListener: function (type, fn) {
+						if (type === 'change' && typeof fn === 'function' && listeners.indexOf(fn) === -1) {
+							listeners.push(fn);
+						}
+					},
+					removeEventListener: function (type, fn) {
+						if (type !== 'change') return;
+						var idx = listeners.indexOf(fn);
+						if (idx !== -1) listeners.splice(idx, 1);
+					},
+					addListener: function (fn) {
+						mql.addEventListener('change', fn);
+					},
+					removeListener: function (fn) {
+						mql.removeEventListener('change', fn);
+					}
+				};
+				queries.push({ mql: mql, listeners: listeners });
+				return mql;
+			};
+			systemScheme = function (nextDark) {
+				var darkVal = !!nextDark;
+				if (darkVal === currentDark) return;
+				currentDark = darkVal;
+				for (var i = 0; i < queries.length; i++) {
+					var entry = queries[i];
+					var evt = { matches: entry.mql.matches, media: entry.mql.media };
+					if (typeof entry.mql.onchange === 'function') entry.mql.onchange(evt);
+					var copy = entry.listeners.slice();
+					for (var j = 0; j < copy.length; j++) copy[j](evt);
+				}
+			};
+		})();
+	}
+
 	var root = document.documentElement;
 	function send(message) {
 		bridge.postMessage(JSON.stringify(message));
@@ -116,6 +177,9 @@
 					root.style.setProperty(keys[i], props[keys[i]]);
 				}
 				root.setAttribute('data-rosetta-posture', message.posture);
+				if (systemScheme && typeof message.systemDark === 'boolean') {
+					systemScheme(message.systemDark);
+				}
 				break;
 			}
 			case 'measure':

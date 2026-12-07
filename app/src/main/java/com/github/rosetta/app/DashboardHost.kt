@@ -1,6 +1,7 @@
 package com.github.rosetta.app
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Handler
 import android.util.Log
@@ -60,6 +61,7 @@ class DashboardHost @Inject constructor(
     private var insetCss: Map<String, String> = emptyMap()
     private var hingeCss: Map<String, String> = emptyMap()
     private var posture = "flat"
+    private var systemDark = false
 
     var page: DashboardBridge.Frame? = null
         private set
@@ -86,6 +88,7 @@ class DashboardHost @Inject constructor(
     /** Called on the main thread by [DashboardStartupTasks.warmDashboardBrowser]. */
     internal fun createBrowser(context: Context): DashboardBrowser {
         browser?.let { return it }
+        systemDark = isNightMode(context)
         val created = DashboardBrowser(
             context = context,
             onBackStack = ::onBackStack,
@@ -131,12 +134,18 @@ class DashboardHost @Inject constructor(
 
     fun attachUi(next: UiHost) {
         ui = next
+        val nextSystemDark = isNightMode(next.activity)
+        val systemDarkChanged = nextSystemDark != systemDark
+        systemDark = nextSystemDark
         browser?.attachActivity(
             DashboardBrowser.ActivityHost(
                 activity = next.activity,
                 prompts = next.prompts,
             ),
         )
+        if (systemDarkChanged) {
+            bridge?.post(viewportMessage())
+        }
         pendingPageFailure?.let { error ->
             pendingPageFailure = null
             next.onPageFailed(error)
@@ -198,6 +207,7 @@ class DashboardHost @Inject constructor(
         page = frame
         pageDark = frame.dark
         pageOled = frame.oled
+        browser?.setPageScheme(frame.dark, frame.oled)
         handedOver = true
     }
 
@@ -271,6 +281,7 @@ class DashboardHost @Inject constructor(
     private fun onPageScheme(dark: Boolean, oled: Boolean) {
         pageDark = dark
         pageOled = oled
+        browser?.setPageScheme(dark, oled)
         ui?.onScheme?.invoke(dark, oled)
     }
 
@@ -294,7 +305,12 @@ class DashboardHost @Inject constructor(
             for ((key, value) in insetCss + hingeCss) put(key, value)
         }
         put("posture", posture)
+        put("systemDark", systemDark)
     }
+
+    private fun isNightMode(context: Context): Boolean =
+        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
     private companion object {
         const val TAG = "DashboardHost"

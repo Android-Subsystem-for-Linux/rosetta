@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.MutableContextWrapper
 import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
@@ -31,6 +32,7 @@ import android.webkit.WebViewRenderProcess
 import android.webkit.WebViewRenderProcessClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
@@ -88,6 +90,8 @@ class DashboardBrowser(
     private var interactive = false
     private var visualStateRequest = 0L
     private var unresponsiveWatchdog: Runnable? = null
+    private var lastUiNightMode = Configuration.UI_MODE_NIGHT_UNDEFINED
+    private var pageBackgroundColor: Int? = null
 
     private val renderProcessClient = object : WebViewRenderProcessClient() {
         override fun onRenderProcessUnresponsive(
@@ -145,9 +149,18 @@ class DashboardBrowser(
         host = next
         next.activity.lifecycle.addObserver(this)
         viewContext?.baseContext = next.activity
+        val config = next.activity.resources.configuration
+        val nightMode = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
         view?.let { current ->
             current.webChromeClient = next.prompts
             current.setDownloadListener(next.prompts)
+            if (nightMode != lastUiNightMode) {
+                lastUiNightMode = nightMode
+                current.dispatchConfigurationChanged(config)
+            }
+            current.setBackgroundColor(
+                pageBackgroundColor ?: next.activity.getColor(R.color.dashboard_page),
+            )
         }
         onBackStack(canGoBackState)
         if (restorePending &&
@@ -189,6 +202,14 @@ class DashboardBrowser(
         if (interactive == value) return
         interactive = value
         view?.let(::expose)
+    }
+
+    /** Keeps the native WebView backing color aligned with the active page scheme. */
+    fun setPageScheme(dark: Boolean, oled: Boolean) {
+        val color = RosettaTheme.tokensFor(dark, oled).page.toArgb()
+        if (pageBackgroundColor == color) return
+        pageBackgroundColor = color
+        view?.setBackgroundColor(color)
     }
 
     fun viewportSize(): IntSize = view?.let { IntSize(it.width, it.height) } ?: IntSize.Zero
@@ -261,6 +282,8 @@ class DashboardBrowser(
     private fun replaceView(): WebView {
         discardView()
         val wrapper = MutableContextWrapper(host?.activity ?: appContext)
+        lastUiNightMode =
+            wrapper.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         val next = WebView(wrapper)
         configureView(next)
         installBridge(next)
@@ -276,7 +299,9 @@ class DashboardBrowser(
     // SetJavaScriptEnabled: the dashboard is a local JavaScript SPA on 127.0.0.1.
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureView(target: WebView) {
-        target.setBackgroundColor((host?.activity ?: appContext).getColor(R.color.dashboard_page))
+        target.setBackgroundColor(
+            pageBackgroundColor ?: (host?.activity ?: appContext).getColor(R.color.dashboard_page),
+        )
         target.settings.javaScriptEnabled = true
         target.settings.domStorageEnabled = true
         disableAutoDarkening(target.settings)
@@ -288,13 +313,22 @@ class DashboardBrowser(
         }
     }
 
+    // API 29-32 WebView (< 105) uses ForceDark APIs before ALGORITHMIC_DARKENING existed.
+    @Suppress("DEPRECATION")
     private fun disableAutoDarkening(settings: WebSettings) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
         } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-            // API 29-32 WebView fallback when ALGORITHMIC_DARKENING is unavailable.
-            @Suppress("DEPRECATION")
-            WebSettingsCompat.setForceDark(settings, WebSettingsCompat.FORCE_DARK_OFF)
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+                // Propagate prefers-color-scheme: dark to the web UI without algorithmic inversion.
+                WebSettingsCompat.setForceDarkStrategy(
+                    settings,
+                    WebSettingsCompat.DARK_STRATEGY_WEB_THEME_DARKENING_ONLY,
+                )
+                WebSettingsCompat.setForceDark(settings, WebSettingsCompat.FORCE_DARK_AUTO)
+            } else {
+                WebSettingsCompat.setForceDark(settings, WebSettingsCompat.FORCE_DARK_OFF)
+            }
         }
     }
 
