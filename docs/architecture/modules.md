@@ -59,7 +59,7 @@ flowchart TB
 | `bazel/`、`tools/`、`tests/` | Starlark、Kotlin、Go、Rust | 通用构建规则与工具链（`bazel/`）、纯 Kotlin KSP2/Hilt/Lint/APK 打包与根目录 Gradle IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与基准/集成测试，不进入产品 |
 | `3rdparty/` | — | 9 个只读子模块（组织 fork 与原版上游源码树），见[第三方依赖](../development/third-party.md) |
 
-一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/core/sentry` 里一次绑定成 `libgojni.so` 与 `com.github.rosetta.sys.core.gobind` 下的 Java 类。不为每个角色新建模块；原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
+一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/core/sentry` 里一次经 `tools/gobind-bazel` 绑定成 `libgojni.so` 与 `com.github.rosetta.sys.core.gobind` 下的 Java 类及 Kotlin 协程封装（`GoAsync.kt`、`<Pkg>Async.kt`、`Suspend<Iface>.kt`）。不为每个角色新建模块；原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
 
 ## Kotlin 的分层
 
@@ -82,7 +82,7 @@ flowchart TB
 | `runtime/core/sentry/pkg/logcat` | Go 侧写 Android 日志缓冲的唯一包装：Sentry 的 gVisor 日志与 engine 的 dockerd 日志 |
 | `runtime/core/sentry/pkg/sentry/fsimpl/decorfs` | [decorfs](../storage/decorfs/overview.md) |
 | `runtime/core/sentry/pkg/sentry/gateway` | 容器 eth0 的 NAT 网关、DNS 与发布端口，见[容器网络](../runtime/network.md) |
-| `runtime/core/sentry/pkg/hosted/{host,proxy,control}` | 宿主与地址空间代理，不识别 Worker 组件槽 |
+| `runtime/core/sentry/pkg/hosted/{goasync,host,proxy,control}` | 双向异步协程模板接口、宿主与地址空间代理，不识别 Worker 组件槽 |
 | `runtime/core/sentry/pkg/hosted/files` | 映射 FD 关联，执行端对应 `runtime::files`，见[映射文件](../ipc/mapping-files.md) |
 | `runtime/core/sentry/assets` | Resources/ResourceManager；Sentry 选择挂载点，decorfs 提供通用只读目录挂载，见[运行资源](../runtime/assets.md) |
 

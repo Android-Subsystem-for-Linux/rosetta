@@ -4,12 +4,24 @@
 package bind
 
 import (
+	"bytes"
+	"context"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/roles/sentry"
 )
 
-// SentryBoot 是 ISentry.initialize 的首启语义入口(Kotlin SentryStub 调用):
+// SentryBootAsync 是 ISentry.initialize 的首启语义入口(Kotlin SentryRole 调用):
 // 按 specJson 与 encoded Rootfs 准备平台与文件源,返回可被 gomobile 方法驱动的角色对象。
-func SentryBoot(containerID, dataDir, specJSON string, rootfs []byte, session proxy.SentryHostProxy) (*sentry.Sentry, error) {
-	return sentry.Boot(containerID, dataDir, specJSON, rootfs, session, session)
+func SentryBootAsync(
+	containerID, dataDir, specJSON string,
+	rootfs []byte,
+	session proxy.SentryHostProxy,
+	cb sentry.SentryCompletion,
+) goasync.CancelHandle {
+	rootfsCopy := bytes.Clone(rootfs)
+	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (*sentry.Sentry, error) {
+		return sentry.Boot(containerID, dataDir, specJSON, rootfsCopy, session, session)
+	})
 }

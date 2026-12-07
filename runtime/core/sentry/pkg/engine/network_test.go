@@ -219,9 +219,6 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 		guestPulseServerEnv,
 		"WAYLAND_DISPLAY=/custom/wl",
 		guestXdgRuntimeDirEnv,
-		guestGfxstreamTransportEnv,
-		guestGfxstreamTestdataEnv,
-		guestMobileGluesDirEnv,
 		"LD_LIBRARY_PATH=/opt/exec/lib:/mnt/asl/opt/graphics/lib",
 	} {
 		if !slices.Contains(gotProc.Env, want) {

@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -29,11 +31,15 @@ func (c containerNetworks) AddNetworkInterface(containerID string, link int, con
 		_ = unix.Close(link)
 		return err
 	}
-	return c.host.AddNetworkInterface(containerID, int64(link), encoded)
+	return goasync.AwaitVoid(context.Background(), func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return c.host.AddNetworkInterfaceAsync(containerID, int64(link), encoded, cb)
+	})
 }
 
 func (c containerNetworks) RemoveNetworkInterface(containerID, name string) error {
-	return c.host.RemoveNetworkInterface(containerID, name)
+	return goasync.AwaitVoid(context.Background(), func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return c.host.RemoveNetworkInterfaceAsync(containerID, name, cb)
+	})
 }
 
 func (c containerNetworks) AddRoute(containerID string, route *hostedpb.Route) error {
@@ -41,7 +47,9 @@ func (c containerNetworks) AddRoute(containerID string, route *hostedpb.Route) e
 	if err != nil {
 		return err
 	}
-	return c.host.AddRoute(containerID, encoded)
+	return goasync.AwaitVoid(context.Background(), func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return c.host.AddRouteAsync(containerID, encoded, cb)
+	})
 }
 
 func (c containerNetworks) RemoveRoute(containerID string, route *hostedpb.Route) error {
@@ -49,20 +57,28 @@ func (c containerNetworks) RemoveRoute(containerID string, route *hostedpb.Route
 	if err != nil {
 		return err
 	}
-	return c.host.RemoveRoute(containerID, encoded)
+	return goasync.AwaitVoid(context.Background(), func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return c.host.RemoveRouteAsync(containerID, encoded, cb)
+	})
 }
 
 func (c containerNetworks) Connect(containerID, network, address string) (int, error) {
-	fd, err := c.host.Connect(containerID, network, address)
+	fd, err := goasync.AwaitInt64(context.Background(), func(cb goasync.Int64Completion) goasync.CancelHandle {
+		return c.host.ConnectAsync(containerID, network, address, cb)
+	})
 	return int(fd), err
 }
 
 func (c containerNetworks) Redirect(containerID, network, guestAddress, hostAddress string) error {
-	return c.host.Redirect(containerID, network, guestAddress, hostAddress)
+	return goasync.AwaitVoid(context.Background(), func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return c.host.RedirectAsync(containerID, network, guestAddress, hostAddress, cb)
+	})
 }
 
 func (c containerNetworks) Stats(containerID string) (*hostedpb.ContainerStats, error) {
-	encoded, err := c.host.Stats(containerID)
+	encoded, err := goasync.AwaitBytes(context.Background(), func(cb goasync.BytesCompletion) goasync.CancelHandle {
+		return c.host.StatsAsync(containerID, cb)
+	})
 	if err != nil {
 		return nil, err
 	}

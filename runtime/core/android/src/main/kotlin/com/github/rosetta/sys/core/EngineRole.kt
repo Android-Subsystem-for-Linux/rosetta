@@ -1,34 +1,23 @@
 package com.github.rosetta.sys.core
 
-import android.os.DeadObjectException
 import android.os.IBinder
-import android.os.ParcelFileDescriptor
 import android.os.Parcelable
-import com.github.rosetta.proto.hosted.ExecRequest
-import com.github.rosetta.proto.hosted.ExtractOptions
-import com.github.rosetta.proto.hosted.NetworkInterface
-import com.github.rosetta.proto.hosted.Rootfs
-import com.github.rosetta.proto.hosted.Route
-import com.github.rosetta.sys.core.gobind.bind.Bind
+import com.github.rosetta.sys.core.gobind.bind.engineStart
 import com.github.rosetta.sys.core.gobind.engine.Daemon
-import com.github.rosetta.sys.core.gobind.engine.ExecSession
-import com.github.rosetta.sys.core.gobind.engine.ExecSessionListener
-import com.github.rosetta.sys.core.gobind.engine.Host
-import com.github.rosetta.sys.core.parcel.Envelope
+import com.github.rosetta.sys.core.gobind.engine.probeRegistry
+import com.github.rosetta.sys.core.gobind.engine.readConfig
+import com.github.rosetta.sys.core.gobind.engine.stop
+import com.github.rosetta.sys.core.gobind.engine.toGobind
+import com.github.rosetta.sys.core.gobind.engine.updateConfig
 import com.github.rosetta.worker.IWorkerHost
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
 import com.github.rosetta.worker.parcel.RoleKey
-import com.github.rosetta.worker.parcel.SpawnedWorker
-import com.github.rosetta.worker.parcel.WorkerInfo
 import com.github.rosetta.worker.parcel.WorkerRef
-import com.github.rosetta.worker.parcel.WorkerRequest
 import com.google.auto.service.AutoService
 import go.Seq
 import java.io.File
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
@@ -57,7 +46,7 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
     }
 
     private val sentryRole = environment.roles.get(SentryRole.Factory::class.java).key
-    private val containers = ContainerHost()
+    private val containers = EngineContainerHost(sentryRole)
     private val daemonReady = CompletableDeferred<Daemon>()
     private var daemon: Daemon? = null
 
@@ -83,12 +72,12 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
         if (daemon != null) return
         Seq.setContext(applicationContext)
         val started = try {
-            Bind.engineStart(
+            engineStart(
                 File(applicationContext.dataDir, "engine").path,
                 applicationContext.dataDir.path,
                 "${applicationContext.packageName}.docker",
                 PLATFORMS,
-                containers,
+                containers.toGobind(scope),
             )
         } catch (error: Throwable) {
             daemonReady.completeExceptionally(error)
@@ -104,301 +93,6 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
     override suspend fun close() {
         daemonReady.cancel()
         daemon?.stop()
-    }
-
-    /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */
-    private inner class ContainerHost : Host {
-        @Volatile lateinit var host: IWorkerHost
-
-        @Volatile lateinit var daemon: Daemon
-        private val sandboxes = ConcurrentHashMap<String, Sandbox>()
-        private val containers = ConcurrentHashMap<String, Sandbox>()
-
-        // A Sentry that dies without reporting init's exit was killed. The task keeps the first
-        // exit, and a normal exit reaches the listener long before the process ends.
-        private inner class Sandbox(val rootID: String, val spawned: SpawnedWorker) :
-            IBinder.DeathRecipient {
-            val sentry: ISentry = ISentry.Stub.asInterface(spawned.endpoint)
-            val members: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
-
-            @Volatile var pid: Long = 0L
-            var closed: Boolean = false
-
-            init {
-                members.add(rootID)
-            }
-
-            override fun binderDied() {
-                members.toList().forEach { id ->
-                    daemon.containerExited(id, WorkerInfo.KILLED_EXIT_CODE)
-                }
-            }
-        }
-
-        fun workers(): List<WorkerRef> = sandboxes.values.map { it.spawned.worker }
-
-        override fun create(
-            containerID: String,
-            sandboxID: String,
-            pidTargetID: String,
-            ipcTargetID: String,
-            specJSON: String,
-            rootfs: ByteArray?,
-        ): Long {
-            // gomobile delivers a zero-byte Protobuf as null.
-            val parsedRootfs = Rootfs.parseFrom(rootfs ?: ByteArray(0))
-            if (sandboxID.isNotEmpty()) {
-                return createSubcontainer(
-                    containerID,
-                    sandboxID,
-                    pidTargetID,
-                    ipcTargetID,
-                    specJSON,
-                    parsedRootfs,
-                )
-            }
-            val arguments = SentryRole.Arguments(containerID, specJSON, parsedRootfs)
-            val sandbox = Sandbox(containerID, host.spawn(WorkerRequest(sentryRole, arguments)))
-            var created = false
-            try {
-                check(sandboxes.putIfAbsent(containerID, sandbox) == null) {
-                    "Container $containerID already exists"
-                }
-                check(containers.putIfAbsent(containerID, sandbox) == null) {
-                    "Container $containerID already exists"
-                }
-                sandbox.spawned.endpoint.linkToDeath(sandbox, 0)
-                sandbox.sentry.addListener(
-                    object : ISentryListener.Stub() {
-                        override fun onExit(code: Int) = daemon.containerExited(containerID, code)
-                    },
-                )
-                val pid = sandbox.sentry.initialize().pid.toLong()
-                sandbox.pid = pid
-                created = true
-                return pid
-            } finally {
-                if (!created) {
-                    containers.remove(containerID, sandbox)
-                    sandboxes.remove(containerID, sandbox)
-                    runCatching { stop(sandbox) }.onFailure {}
-                }
-            }
-        }
-
-        private fun createSubcontainer(
-            containerID: String,
-            sandboxID: String,
-            pidTargetID: String,
-            ipcTargetID: String,
-            specJSON: String,
-            rootfs: Rootfs,
-        ): Long {
-            val sandbox = containers[sandboxID] ?: error("No sandbox container $sandboxID")
-            synchronized(sandbox) {
-                check(!sandbox.closed) { "Sandbox $sandboxID is closing" }
-                check(!containers.containsKey(containerID)) {
-                    "Container $containerID already exists"
-                }
-                sandbox.sentry.createSubcontainer(
-                    containerID,
-                    specJSON,
-                    Envelope(rootfs),
-                    pidTargetID,
-                    ipcTargetID,
-                )
-                sandbox.members.add(containerID)
-                containers[containerID] = sandbox
-                return sandbox.pid
-            }
-        }
-
-        override fun start(containerID: String, stdin: Long, stdout: Long, stderr: Long): Long {
-            val stdio = longArrayOf(stdin, stdout, stderr)
-                .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
-                .toTypedArray()
-            try {
-                val sandbox = sandbox(containerID)
-                if (containerID == sandbox.rootID) {
-                    sandbox.sentry.start(stdio)
-                } else {
-                    sandbox.sentry.startSubcontainer(
-                        containerID,
-                        stdio,
-                        object : ISentryListener.Stub() {
-                            override fun onExit(code: Int) =
-                                daemon.containerExited(containerID, code)
-                        },
-                    )
-                }
-                return sandbox.pid
-            } finally {
-                // Binder hands copies to the Sentry; these are this side's.
-                stdio.forEach(ParcelFileDescriptor::close)
-            }
-        }
-
-        override fun signal(containerID: String, signal: Int, all: Boolean) =
-            sentry(containerID).signal(containerID, signal, all)
-
-        override fun signalForeground(containerID: String, signal: Int) =
-            sentry(containerID).signalForeground(containerID, signal)
-
-        override fun pause(containerID: String) = sentry(containerID).pause()
-
-        override fun resume(containerID: String) = sentry(containerID).resume()
-
-        override fun checkpoint(containerID: String, imagePath: String, leaveRunning: Boolean) =
-            sentry(containerID).checkpoint(imagePath, leaveRunning)
-
-        override fun restore(
-            containerID: String,
-            imagePath: String,
-            stdin: Long,
-            stdout: Long,
-            stderr: Long,
-        ): Long {
-            val stdio = longArrayOf(stdin, stdout, stderr)
-                .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
-                .toTypedArray()
-            try {
-                val sandbox = sandbox(containerID)
-                sandbox.sentry.restore(imagePath, stdio)
-                return sandbox.pid
-            } finally {
-                // Binder hands copies to the Sentry; these are this side's.
-                stdio.forEach(ParcelFileDescriptor::close)
-            }
-        }
-
-        override fun writeCgroupControl(
-            containerID: String,
-            controller: String,
-            groupPath: String,
-            name: String,
-            value: String,
-        ) = sentry(containerID).writeCgroupControl(controller, groupPath, name, value)
-
-        override fun delete(containerID: String) {
-            val sandbox = containers[containerID] ?: error("No container $containerID")
-            val isSub = containerID != sandbox.rootID
-            val lastMember = synchronized(sandbox) {
-                containers.remove(containerID, sandbox)
-                sandbox.members.remove(containerID)
-                sandbox.members.isEmpty().also { empty ->
-                    if (empty) {
-                        sandbox.closed = true
-                        sandboxes.remove(sandbox.rootID, sandbox)
-                    }
-                }
-            }
-            if (lastMember) {
-                stop(sandbox)
-            } else if (isSub) {
-                try {
-                    sandbox.sentry.destroySubcontainer(containerID)
-                } catch (_: DeadObjectException) {
-                    // The Sentry process already exited; no subcontainer cleanup remains.
-                }
-            }
-        }
-
-        private fun stop(sandbox: Sandbox) {
-            // A deleted task has no exit to report. The link is gone if the Sentry already died.
-            runCatching { sandbox.spawned.endpoint.unlinkToDeath(sandbox, 0) }.onFailure {}
-            host.stop(sandbox.spawned.id)
-        }
-
-        override fun addNetworkInterface(containerID: String, link: Long, config: ByteArray) =
-            ParcelFileDescriptor.adoptFd(link.toInt()).use {
-                sentry(containerID).addNetworkInterface(
-                    it,
-                    Envelope(NetworkInterface.parseFrom(config)),
-                )
-            }
-
-        override fun removeNetworkInterface(containerID: String, name: String) =
-            sentry(containerID).removeNetworkInterface(name)
-
-        override fun addRoute(containerID: String, route: ByteArray) =
-            sentry(containerID).addRoute(Envelope(Route.parseFrom(route)))
-
-        override fun removeRoute(containerID: String, route: ByteArray) =
-            sentry(containerID).removeRoute(Envelope(Route.parseFrom(route)))
-
-        override fun connect(containerID: String, network: String, address: String): Long =
-            sentry(containerID).connect(network, address).detachFd().toLong()
-
-        override fun redirect(
-            containerID: String,
-            network: String,
-            guestAddress: String,
-            hostAddress: String,
-        ) = sentry(containerID).redirect(network, guestAddress, hostAddress)
-
-        override fun exec(
-            containerID: String,
-            processJSON: String,
-            stdin: Long,
-            stdout: Long,
-            stderr: Long,
-            listener: ExecSessionListener,
-        ): ExecSession {
-            val stdio = longArrayOf(stdin, stdout, stderr)
-                .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
-                .toTypedArray()
-            try {
-                val request = ExecRequest.newBuilder().setProcessJson(processJSON).build()
-                val session = sentry(containerID).exec(containerID, Envelope(request), stdio)
-                session.addListener(
-                    object : IExecSessionListener.Stub() {
-                        override fun onExit(code: Int) = listener.onExit(code)
-                    },
-                )
-                return object : ExecSession {
-                    override fun signal(signal: Int) = session.signal(signal)
-                    override fun signalForeground(signal: Int) = session.signalForeground(signal)
-                }
-            } finally {
-                // Binder hands copies to the Sentry; these are this side's.
-                stdio.forEach(ParcelFileDescriptor::close)
-            }
-        }
-
-        override fun processes(containerID: String): ByteArray =
-            sentry(containerID).processes(containerID).payload.toByteArray()
-
-        override fun stats(containerID: String): ByteArray =
-            sentry(containerID).stats(containerID).payload.toByteArray()
-
-        override fun statPath(containerID: String, path: String): ByteArray =
-            sentry(containerID).statPath(containerID, path).payload.toByteArray()
-
-        override fun archivePath(containerID: String, path: String, outputFD: Long): ByteArray =
-            ParcelFileDescriptor.adoptFd(outputFD.toInt()).use {
-                sentry(containerID).archivePath(containerID, path, it).payload.toByteArray()
-            }
-
-        override fun extractToDir(
-            containerID: String,
-            path: String,
-            options: ByteArray?,
-            inputFD: Long,
-        ): ByteArray = ParcelFileDescriptor.adoptFd(inputFD.toInt()).use {
-            // gomobile delivers a zero-byte Protobuf as null.
-            val parsedOptions = ExtractOptions.parseFrom(options ?: ByteArray(0))
-            sentry(containerID).extractToDir(
-                containerID,
-                path,
-                Envelope(parsedOptions),
-                it,
-            ).payload.toByteArray()
-        }
-
-        private fun sandbox(containerID: String): Sandbox =
-            containers[containerID] ?: error("No container $containerID")
-
-        private fun sentry(containerID: String): ISentry = sandbox(containerID).sentry
     }
 
     private companion object {

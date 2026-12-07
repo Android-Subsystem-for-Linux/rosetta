@@ -131,6 +131,9 @@ func main() {
 	if err := emitPackage(fset, *javaPkg, *goDir, *javaDir, nil, nil, typePkgs); err != nil {
 		fail(err)
 	}
+	if err := emitKotlinAsync(*javaPkg, *javaDir, typePkgs); err != nil {
+		fail(err)
+	}
 
 	if err := writeFile(filepath.Join(*goDir, "seq.h"), func(w io.Writer) error {
 		genPkgH(w, "seq")

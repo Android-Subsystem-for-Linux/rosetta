@@ -27,6 +27,7 @@ go_library(
             "//runtime/core/sentry/api:hosted",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/hosted/bytestream",
+            "//runtime/core/sentry/pkg/hosted/goasync",
             "//runtime/core/sentry/pkg/hosted/host",
             "//runtime/core/sentry/pkg/hosted/proxy",
             "//runtime/core/sentry/pkg/logcat",

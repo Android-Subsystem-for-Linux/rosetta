@@ -23,10 +23,31 @@ import com.github.rosetta.proto.hosted.Route
 import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.proto.hosted.TraceCreateRequest
 import com.github.rosetta.proto.hosted.TraceSessionList
-import com.github.rosetta.sys.core.gobind.bind.Bind
-import com.github.rosetta.sys.core.gobind.sentry.ExitListener
+import com.github.rosetta.sys.core.gobind.bind.sentryBoot
+import com.github.rosetta.sys.core.gobind.proxy.toGobind
 import com.github.rosetta.sys.core.gobind.sentry.Sentry_ as NativeSentry
 import com.github.rosetta.sys.core.gobind.sentry.StreamDescriptors
+import com.github.rosetta.sys.core.gobind.sentry.archivePath
+import com.github.rosetta.sys.core.gobind.sentry.checkpoint
+import com.github.rosetta.sys.core.gobind.sentry.connect
+import com.github.rosetta.sys.core.gobind.sentry.createSubcontainer
+import com.github.rosetta.sys.core.gobind.sentry.destroySubcontainer
+import com.github.rosetta.sys.core.gobind.sentry.exec
+import com.github.rosetta.sys.core.gobind.sentry.extractToDir
+import com.github.rosetta.sys.core.gobind.sentry.memoryUsage
+import com.github.rosetta.sys.core.gobind.sentry.pause
+import com.github.rosetta.sys.core.gobind.sentry.processes
+import com.github.rosetta.sys.core.gobind.sentry.restore
+import com.github.rosetta.sys.core.gobind.sentry.resume
+import com.github.rosetta.sys.core.gobind.sentry.start
+import com.github.rosetta.sys.core.gobind.sentry.startSubcontainer
+import com.github.rosetta.sys.core.gobind.sentry.statPath
+import com.github.rosetta.sys.core.gobind.sentry.stats
+import com.github.rosetta.sys.core.gobind.sentry.stop
+import com.github.rosetta.sys.core.gobind.sentry.trimIdleExecutors
+import com.github.rosetta.sys.core.gobind.sentry.waitDone
+import com.github.rosetta.sys.core.gobind.sentry.waitExit
+import com.github.rosetta.sys.core.gobind.sentry.waitSubcontainer
 import com.github.rosetta.sys.core.parcel.Envelope
 import com.github.rosetta.sys.core.parcel.SentryState
 import com.github.rosetta.sys.core.parcel.SharedByteStream
@@ -43,9 +64,11 @@ import com.google.auto.service.AutoService
 import go.Seq
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -107,14 +130,21 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     override suspend fun close() {
         closing.set(true)
         if (initialized.get()) {
-            runCatching { ready.await() }.getOrNull()?.stop()
+            val runtime = try {
+                ready.await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Throwable) {
+                null
+            }
+            runtime?.stop()
         }
         children.close()
     }
 
     override suspend fun attachHost(host: IWorkerHost) {
         this.host = host
-        native?.swapHost(adapter(host))
+        native?.swapHost(adapter(host).toGobind(scope))
     }
 
     override suspend fun children(): List<WorkerRef> {
@@ -217,17 +247,15 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                         ),
                     )
                     displayWorkerId = spawned.id
-                    runBlocking(scope.coroutineContext) {
-                        children.retainAuxiliary(spawned.worker)
-                    }
+                    children.retainAuxiliary(spawned.worker)
                 }
                 Seq.setContext(applicationContext)
-                val runtime = Bind.sentryBoot(
+                val runtime = sentryBoot(
                     arguments.containerId,
                     applicationContext.dataDir.absolutePath,
                     arguments.specJson,
                     arguments.rootfs.toByteArray(),
-                    adapter(supervisor),
+                    adapter(supervisor).toGobind(scope),
                 )
                 created = runtime
                 check(!closing.get()) { "Sentry stopped during initialization" }
@@ -240,8 +268,10 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                 stateOf(runtime)
             }.onFailure { error ->
                 ready.completeExceptionally(error)
-                runCatching { created?.stop() }.onFailure {}
-                displayWorkerId?.let { id -> runCatching { supervisor.stop(id) }.onFailure {} }
+                withContext(NonCancellable) {
+                    runCatching { created?.stop() }.onFailure {}
+                    displayWorkerId?.let { id -> runCatching { supervisor.stop(id) }.onFailure {} }
+                }
             }.getOrThrow()
         }
 
@@ -283,17 +313,25 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             listener: ISentryListener?,
         ) = withStdio(stdio) {
             fromBinder {
-                requireNative().startSubcontainer(
+                val runtime = requireNative()
+                runtime.startSubcontainer(
                     containerId,
                     fdOf(stdio, 0),
                     fdOf(stdio, 1),
                     fdOf(stdio, 2),
-                    listener?.let { target ->
-                        ExitListener { code ->
-                            runCatching { target.onExit(code.toInt()) }.onFailure {}
-                        }
-                    },
                 )
+                if (listener != null) {
+                    scope.launch {
+                        val code = try {
+                            runtime.waitSubcontainer(containerId)
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Throwable) {
+                            -1L
+                        }
+                        runCatching { listener.onExit(code.toInt()) }.onFailure {}
+                    }
+                }
             }
         }
         override fun destroySubcontainer(containerId: String) = fromBinder {
@@ -491,9 +529,17 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                         Unit
                     }
                     override fun addListener(listener: IExecSessionListener) = fromBinder {
-                        session.addExitListener { code ->
+                        scope.launch {
+                            val code = try {
+                                session.waitExit()
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Throwable) {
+                                -1L
+                            }
                             runCatching { listener.onExit(code.toInt()) }.onFailure {}
                         }
+                        Unit
                     }
                 }
             }

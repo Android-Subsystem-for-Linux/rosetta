@@ -5,12 +5,14 @@ package host
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/control"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
 )
@@ -21,7 +23,9 @@ type retirementProxy struct {
 	ready []byte
 }
 
-func (p *retirementProxy) Detach() error { return p.wait() }
+func (p *retirementProxy) DetachAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error { return p.wait() })
+}
 func (p *retirementProxy) Ready() []byte { return p.ready }
 func (p *retirementProxy) ID() string    { return "original-executor" }
 
@@ -30,8 +34,10 @@ type bootstrapProxy struct {
 	spawn func(int64) (proxy.AddressSpaceProxy, error)
 }
 
-func (p *bootstrapProxy) SpawnAddressSpace(_ []byte, _, _, killFD int64) (proxy.AddressSpaceProxy, error) {
-	return p.spawn(killFD)
+func (p *bootstrapProxy) SpawnAddressSpaceAsync(_ []byte, _, _, killFD int64, cb proxy.AddressSpaceCompletion) goasync.CancelHandle {
+	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (proxy.AddressSpaceProxy, error) {
+		return p.spawn(killFD)
+	})
 }
 
 func TestBootstrapErrorDistinguishesUnconfirmedHolder(t *testing.T) {
@@ -68,7 +74,7 @@ func TestBootstrapErrorDistinguishesUnconfirmedHolder(t *testing.T) {
 			if errors.Is(err, ErrUnconfirmedBootstrap) != unknown || waited == unknown {
 				t.Fatalf("bootstrap ownership: err=%v waited=%t unknown=%t", err, waited, unknown)
 			}
-			if unknown && !errors.Is(err, injected) {
+			if unknown && !strings.Contains(err.Error(), injected.Error()) {
 				t.Fatalf("lost original spawn error: %v", err)
 			}
 		})
@@ -122,7 +128,8 @@ func TestRetirementRevokesBeforeWaitingForBinderDeath(t *testing.T) {
 			}
 			close(died)
 			for range cap(finished) {
-				if err := <-finished; !errors.Is(err, deathErr) {
+				err := <-finished
+				if (err == nil) != (deathErr == nil) || (err != nil && err.Error() != deathErr.Error()) {
 					t.Errorf("retirement returned %v, want %v", err, deathErr)
 				}
 			}

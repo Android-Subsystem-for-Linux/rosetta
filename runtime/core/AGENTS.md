@@ -46,10 +46,11 @@
 ## Go
 
 - `runtime/core/sentry`（Go 模块）与 `runtime/core/android`（合并了 shim 绑定的 Android 壳）共同构成核心执行层；原生库（`libgojni.so`、`libshim.so`）、Java/Kotlin 绑定与拍平资产均由 Bazel 在同仓库依赖图中直接组装进 APK。`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用，不 fork 该库。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
+- 跨 gomobile 边界的阻塞/I/O/可取消调用统一采用 `runtime/core/sentry/pkg/hosted/goasync` 模板接口（`*Async(..., cb *Completion) goasync.CancelHandle`）并由 `tools/gobind-bazel` 自动生成 Kotlin 协程绑定（`GoAsync.kt`、`<Pkg>Async.kt`、`Suspend<Iface>.kt`）。遵守两条 gomobile 内存/映射铁律：① 所有 Java → Go 的 `[]byte` 入参（含 `*Async` 方法与 `BytesCompletion.Resolve`）均为 `modeTransient` 借用，跨返回边界传递前必须同步 `bytes.Clone`；② 跨 JNI 的 `CancelHandle` / `*Completion` 实现必须使用指针接收者以供 `seq.ToRefNum` 哈希索引。
 
 ## Kotlin
 
 - `runtime/core/android` 的 Kotlin 部分负责各 Role 实现，全部在 `com.github.rosetta.sys.core` 包；通用进程架构层在 `framework/worker/runtime`（`com.github.rosetta.worker`）。原生交互优先使用满足功能要求的 Android SDK 公开 API。功能需要隐藏 API 时，优先使用相应的隐藏 API。需要直接调用原生接口时，使用已授权的 JNA。替换既有接入以实际问题或功能需求为依据。
-- SupervisorService 与 WorkerService 继承 ComponentService，以 `lifecycleScope` 为生命周期根；WorkerManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder/gomobile 桥接不剥离父 Job。
-- 管理链、DAO、事务与等待使用挂起函数与协程 Mutex。`runBlocking` 只用于同步 Binder/gomobile/测试入口，进入挂起领域后不再嵌套。Binder 的 UID/PID 在进入协程前捕获。
+- SupervisorService 与 WorkerService 继承 ComponentService，以 `lifecycleScope` 为生命周期根；WorkerManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder 桥接不剥离父 Job。
+- 管理链、DAO、事务、等待与反向 gobind 代理（实现生成的 `Suspend*` 接口并经 `toGobind(scope)` 交给 Go）统一使用挂起函数与协程 Mutex。`runBlocking` 只用于同步 Binder 入口（`Role.fromBinder`）与测试，进入挂起领域后不再嵌套，也不在反向 gobind 回调里使用 `runBlocking`。Binder 的 UID/PID 在进入协程前捕获。
 - Parcelable 只用于 IPC，不把 Parcel 字节持久化；Worker 参数由 Factory 提供 KSerializer，用 kotlinx.serialization 存为 JSON。

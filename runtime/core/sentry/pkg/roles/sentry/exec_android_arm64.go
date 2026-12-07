@@ -3,21 +3,41 @@
 package sentry
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"path"
 	"strings"
-	"sync"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/runsc/specutils"
 )
 
-// Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
-func (s *Sentry) Exec(containerID string, encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
+// ExecSessionCompletion receives the started ExecSession from Sentry.ExecAsync.
+type ExecSessionCompletion interface {
+	Resolve(value *ExecSession)
+	Reject(msg string, canceled bool)
+}
+
+// ExecAsync 在容器内起新进程;调用方经 ExecSession.WaitExitAsync 等待退出码。
+func (s *Sentry) ExecAsync(
+	containerID string,
+	encoded []byte,
+	stdinFD, stdoutFD, stderrFD int64,
+	cb ExecSessionCompletion,
+) goasync.CancelHandle {
+	encodedCopy := bytes.Clone(encoded)
+	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (*ExecSession, error) {
+		return s.exec(containerID, encodedCopy, stdinFD, stdoutFD, stderrFD)
+	})
+}
+
+func (s *Sentry) exec(containerID string, encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
 	defer closeFDs(stdio)
 	runtime, err := s.current()
@@ -36,13 +56,17 @@ func (s *Sentry) Exec(containerID string, encoded []byte, stdinFD, stdoutFD, std
 	if err != nil {
 		return nil, err
 	}
-	session := &ExecSession{handle: handle}
+	session := &ExecSession{
+		handle: handle,
+		done:   make(chan struct{}),
+	}
 	go func() {
 		code, err := handle.Wait()
 		if err != nil {
 			code = -1
 		}
-		session.fire(code)
+		session.exitCode = code
+		close(session.done)
 	}()
 	return session, nil
 }
@@ -93,11 +117,9 @@ func (s *Sentry) execProcess(containerID string, request *hostedpb.ExecRequest) 
 
 // ExecSession 是 IExecSession 的 Go 端。
 type ExecSession struct {
-	handle    *boot.ExecHandle
-	mu        sync.Mutex
-	listeners []ExitListener
-	fired     bool
-	lastCode  int32
+	handle   *boot.ExecHandle
+	done     chan struct{}
+	exitCode int32
 }
 
 // Signal 向该 exec 进程投递信号;进程已退出时报错。
@@ -110,29 +132,14 @@ func (s *ExecSession) SignalForeground(signo int64) error {
 	return s.handle.SignalForeground(int32(signo))
 }
 
-// ExitListener 由 Kotlin 的 IExecSession.Stub 实现。
-type ExitListener interface {
-	NotifyExit(code int64)
-}
-
-func (s *ExecSession) AddExitListener(l ExitListener) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.fired {
-		go l.NotifyExit(int64(s.lastCode))
-		return
-	}
-	s.listeners = append(s.listeners, l)
-}
-
-func (s *ExecSession) fire(code int32) {
-	s.mu.Lock()
-	s.fired = true
-	s.lastCode = code
-	listeners := s.listeners
-	s.listeners = nil
-	s.mu.Unlock()
-	for _, l := range listeners {
-		l.NotifyExit(int64(code))
-	}
+// WaitExitAsync resolves with the exec process exit code once it terminates.
+func (s *ExecSession) WaitExitAsync(cb goasync.Int64Completion) goasync.CancelHandle {
+	return goasync.RunInt64(cb, func(ctx context.Context) (int64, error) {
+		select {
+		case <-s.done:
+			return int64(s.exitCode), nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	})
 }

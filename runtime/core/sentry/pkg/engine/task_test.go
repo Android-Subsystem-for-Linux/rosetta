@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/containerd/typeurl/v2"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
@@ -19,9 +20,11 @@ type stubTaskHost struct {
 	writes []cgroupWrite
 }
 
-func (h *stubTaskHost) WriteCgroupControl(_, controller, groupPath, name, value string) error {
-	h.writes = append(h.writes, cgroupWrite{controller, groupPath, name, value})
-	return nil
+func (h *stubTaskHost) WriteCgroupControlAsync(_, controller, groupPath, name, value string, cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		h.writes = append(h.writes, cgroupWrite{controller, groupPath, name, value})
+		return nil
+	})
 }
 
 func TestTaskUpdateWritesCgroupControlsAndUpdatesLimits(t *testing.T) {

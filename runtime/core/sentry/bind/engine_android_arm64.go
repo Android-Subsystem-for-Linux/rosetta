@@ -2,10 +2,21 @@
 
 package bind
 
-import "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine"
+import (
+	"context"
 
-// EngineStart 在 engine Worker 进程启动 dockerd(Kotlin EngineRole 调用)。
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+)
+
+// EngineStartAsync 在 engine Worker 进程启动 dockerd(Kotlin EngineRole 调用)。
 // host 把 containerd task 映射到子 Sentry 的 ISentry;日志由 engine 直接写 logcat。
-func EngineStart(root, dataDir, apiSocket, platformList string, host engine.Host) (*engine.Daemon, error) {
-	return engine.Start(root, dataDir, apiSocket, platformList, host)
+func EngineStartAsync(
+	root, dataDir, apiSocket, platformList string,
+	host engine.Host,
+	cb engine.DaemonCompletion,
+) goasync.CancelHandle {
+	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (*engine.Daemon, error) {
+		return engine.Start(root, dataDir, apiSocket, platformList, host)
+	})
 }

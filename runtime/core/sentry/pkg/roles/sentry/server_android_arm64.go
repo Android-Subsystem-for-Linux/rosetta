@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/logcat"
@@ -38,6 +40,12 @@ const (
 	checkpointBuffer = 1 << 20
 	metadataCapacity = "rosetta.logical-capacity"
 )
+
+// SentryCompletion receives the initialized Sentry from Bind.SentryBootAsync.
+type SentryCompletion interface {
+	Resolve(value *Sentry)
+	Reject(msg string, canceled bool)
+}
 
 type Sentry struct {
 	containerID string
@@ -153,8 +161,14 @@ func (s *Sentry) SwapHost(session proxy.SentryHostProxy) error {
 	return nil
 }
 
-// Start 启动容器 init:decorfs 挂载 + 内核引导 + stdio 落位。
-func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
+// StartAsync 启动容器 init:decorfs 挂载 + 内核引导 + stdio 落位。
+func (s *Sentry) StartAsync(stdinFD, stdoutFD, stderrFD int64, cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		return s.start(stdinFD, stdoutFD, stderrFD)
+	})
+}
+
+func (s *Sentry) start(stdinFD, stdoutFD, stderrFD int64) error {
 	return s.launch([3]int{int(stdinFD), int(stdoutFD), int(stderrFD)}, func(hosted *systrap.Systrap, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
 		runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources)
 		if err != nil {
@@ -168,9 +182,15 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	})
 }
 
-// Restore 从 imageDir 的 checkpoint 重建内核并继续运行;stdio 成为恢复后
+// RestoreAsync 从 imageDir 的 checkpoint 重建内核并继续运行;stdio 成为恢复后
 // init 的标准输入输出。OCI root/mounts 必须与 checkpoint 时相同。
-func (s *Sentry) Restore(imageDir string, stdinFD, stdoutFD, stderrFD int64) error {
+func (s *Sentry) RestoreAsync(imageDir string, stdinFD, stdoutFD, stderrFD int64, cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		return s.restore(imageDir, stdinFD, stdoutFD, stderrFD)
+	})
+}
+
+func (s *Sentry) restore(imageDir string, stdinFD, stdoutFD, stderrFD int64) error {
 	stdio := [3]int{int(stdinFD), int(stdoutFD), int(stderrFD)}
 	if !filepath.IsAbs(imageDir) {
 		closeFDs(stdio[:])
@@ -195,8 +215,8 @@ func (s *Sentry) Restore(imageDir string, stdinFD, stdoutFD, stderrFD int64) err
 		runtime, err := boot.Restore(hosted, &s.spec, memory, s.resources, s.dataDir, s.sources, image, stdio)
 		if err != nil {
 			// LoadFrom may leave a partial object graph that cannot be released.
-			// Stop wakes WaitDone so the Worker terminates its hosting process.
-			s.Stop()
+			// stop wakes WaitDoneAsync so the Worker terminates its hosting process.
+			s.stop()
 		}
 		return runtime, err
 	})
@@ -264,7 +284,7 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 		s.mu.Lock()
 		s.status, s.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, -1
 		s.mu.Unlock()
-		s.Stop()
+		s.stop()
 		return err
 	}
 	s.mu.Lock()
@@ -296,10 +316,16 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 	return nil
 }
 
-// Checkpoint 把运行中的容器内核保存为 imageDir 下的 checkpoint 镜像。
+// CheckpointAsync 把运行中的容器内核保存为 imageDir 下的 checkpoint 镜像。
 // leaveRunning 为 false 时,镜像落盘后容器内全部进程以 0 退出,与
 // runsc checkpoint 的缺省语义相同;写入失败时容器继续运行。
-func (s *Sentry) Checkpoint(imageDir string, leaveRunning bool) error {
+func (s *Sentry) CheckpointAsync(imageDir string, leaveRunning bool, cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		return s.checkpoint(imageDir, leaveRunning)
+	})
+}
+
+func (s *Sentry) checkpoint(imageDir string, leaveRunning bool) error {
 	runtime, err := s.current()
 	if err != nil {
 		return err
@@ -365,32 +391,58 @@ func (s *Sentry) runtimeContainerID(runtime *boot.Runtime, containerID string) s
 	return containerID
 }
 
-func (s *Sentry) Pause() error {
-	runtime, err := s.current()
-	if err != nil {
-		return err
+func (s *Sentry) callContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	merged, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.done, cancel)
+	return merged, func() {
+		stop()
+		cancel()
 	}
-	if err := runtime.Pause(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.status = hostedpb.ContainerStatus_CONTAINER_PAUSED
-	s.mu.Unlock()
-	return nil
 }
 
-func (s *Sentry) Resume() error {
-	runtime, err := s.current()
-	if err != nil {
-		return err
+func (s *Sentry) wrapCallErr(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
 	}
-	if err := runtime.Resume(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	s.mu.Lock()
-	s.status = hostedpb.ContainerStatus_CONTAINER_RUNNING
-	s.mu.Unlock()
-	return nil
+	if s.done.Err() != nil {
+		return errors.New("sentry: 容器已停止")
+	}
+	return err
+}
+
+func (s *Sentry) PauseAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		runtime, err := s.current()
+		if err != nil {
+			return err
+		}
+		if err := runtime.Pause(); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.status = hostedpb.ContainerStatus_CONTAINER_PAUSED
+		s.mu.Unlock()
+		return nil
+	})
+}
+
+func (s *Sentry) ResumeAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		runtime, err := s.current()
+		if err != nil {
+			return err
+		}
+		if err := runtime.Resume(); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.status = hostedpb.ContainerStatus_CONTAINER_RUNNING
+		s.mu.Unlock()
+		return nil
+	})
 }
 
 func (s *Sentry) Signal(containerID string, signo int64, all bool) error {
@@ -451,8 +503,15 @@ func (s *Sentry) UpdatePidsLimit(limit int64) error {
 	return runtime.UpdatePidsLimit(limit)
 }
 
-// Stop 关停内核 runtime;地址空间随进程消亡(self-termination 兜底)。
-func (s *Sentry) Stop() {
+// StopAsync 关停内核 runtime;地址空间随进程消亡(self-termination 兜底)。
+func (s *Sentry) StopAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		s.stop()
+		return nil
+	})
+}
+
+func (s *Sentry) stop() {
 	s.mu.Lock()
 	s.stopping = true
 	runtime, hosted := s.runtime, s.platform
@@ -477,19 +536,29 @@ func (s *Sentry) Stop() {
 	s.finish()
 }
 
-// WaitDone 阻塞至容器停止或 Stop(gomobile 同步调用,Kotlin 在 IO 协程等待)。
-func (s *Sentry) WaitDone() {
-	<-s.done.Done()
+// WaitDoneAsync resolves when the container stops or StopAsync completes.
+func (s *Sentry) WaitDoneAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(ctx context.Context) error {
+		select {
+		case <-s.done.Done():
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 }
 
-// TrimIdleExecutors retires only hosted available subprocesses.
-func (s *Sentry) TrimIdleExecutors() {
-	s.mu.Lock()
-	p := s.platform
-	s.mu.Unlock()
-	if p != nil {
-		p.TrimHostedIdle()
-	}
+// TrimIdleExecutorsAsync retires only hosted available subprocesses.
+func (s *Sentry) TrimIdleExecutorsAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		s.mu.Lock()
+		p := s.platform
+		s.mu.Unlock()
+		if p != nil {
+			p.TrimHostedIdle()
+		}
+		return nil
+	})
 }
 
 // ExecutorUsage is queried only for management snapshots, not on borrow/return.

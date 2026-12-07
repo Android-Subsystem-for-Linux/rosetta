@@ -30,6 +30,7 @@ go_library(
         "//runtime/core/sentry/api:hosted",
         "//runtime/core/sentry/pkg/engine/internal/layer",
         "//runtime/core/sentry/pkg/engine/internal/network",
+        "//runtime/core/sentry/pkg/hosted/goasync",
         "//runtime/core/sentry/pkg/logcat",
         "//runtime/core/sentry/pkg/proctitle",
         "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
@@ -124,6 +125,7 @@ go_test(
     deps = [
         "//runtime/core/sentry/api:hosted",
         "//runtime/core/sentry/pkg/engine/internal/layer",
+        "//runtime/core/sentry/pkg/hosted/goasync",
         "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
         "//runtime/core/sentry/pkg/sentry/gateway",
         "@com_github_containerd_containerd_v2//core/mount",

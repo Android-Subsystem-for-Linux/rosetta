@@ -10,6 +10,7 @@ import (
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/layer"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/errdefs"
@@ -94,9 +95,9 @@ func (f *containerFS) CopyDir(_ context.Context, rootfs []mount.Mount, srcPath, 
 	return v.CopyDir(srcPath, destDir)
 }
 
-func (f *containerFS) StatPath(_ context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, p string) (*containertypes.PathStat, error) {
+func (f *containerFS) StatPath(ctx context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, p string) (*containertypes.PathStat, error) {
 	if running {
-		return f.statRunning(id, p)
+		return f.statRunning(ctx, id, p)
 	}
 	v, err := f.openView(rootfs, mounts)
 	if err != nil {
@@ -116,9 +117,9 @@ func (f *containerFS) StatPath(_ context.Context, id string, running bool, rootf
 	}, nil
 }
 
-func (f *containerFS) ArchivePath(_ context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, p string, w io.Writer) error {
+func (f *containerFS) ArchivePath(ctx context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, p string, w io.Writer) error {
 	if running {
-		return f.archiveRunning(id, p, w)
+		return f.archiveRunning(ctx, id, p, w)
 	}
 	v, err := f.openView(rootfs, mounts)
 	if err != nil {
@@ -128,9 +129,9 @@ func (f *containerFS) ArchivePath(_ context.Context, id string, running bool, ro
 	return v.ArchivePath(p, w)
 }
 
-func (f *containerFS) ExtractToDir(_ context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, readonlyRootfs bool, p string, opts snapshotter.ExtractOptions, r io.Reader) error {
+func (f *containerFS) ExtractToDir(ctx context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, readonlyRootfs bool, p string, opts snapshotter.ExtractOptions, r io.Reader) error {
 	if running {
-		return f.extractRunning(id, p, opts, r)
+		return f.extractRunning(ctx, id, p, opts, r)
 	}
 	v, err := f.openView(rootfs, mounts)
 	if err != nil {
@@ -155,12 +156,14 @@ func (f *containerFS) runningContainer(taskID string) (string, error) {
 	return cid, nil
 }
 
-func (f *containerFS) statRunning(taskID, p string) (*containertypes.PathStat, error) {
+func (f *containerFS) statRunning(ctx context.Context, taskID, p string) (*containertypes.PathStat, error) {
 	cid, err := f.runningContainer(taskID)
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := f.sentry.StatPath(cid, p)
+	encoded, err := goasync.AwaitBytes(ctx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
+		return f.sentry.StatPathAsync(cid, p, cb)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +183,7 @@ func (f *containerFS) statRunning(taskID, p string) (*containertypes.PathStat, e
 	}, nil
 }
 
-func (f *containerFS) archiveRunning(taskID, p string, w io.Writer) error {
+func (f *containerFS) archiveRunning(ctx context.Context, taskID, p string, w io.Writer) error {
 	cid, err := f.runningContainer(taskID)
 	if err != nil {
 		return err
@@ -194,7 +197,14 @@ func (f *containerFS) archiveRunning(taskID, p string, w io.Writer) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		encoded, callErr := f.sentry.ArchivePath(cid, p, writeFD)
+		started := false
+		encoded, callErr := goasync.AwaitBytes(ctx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
+			started = true
+			return f.sentry.ArchivePathAsync(cid, p, writeFD, cb)
+		})
+		if !started {
+			_ = unix.Close(int(writeFD))
+		}
 		if callErr != nil {
 			errCh <- callErr
 			return
@@ -216,7 +226,7 @@ func (f *containerFS) archiveRunning(taskID, p string, w io.Writer) error {
 	return copyErr
 }
 
-func (f *containerFS) extractRunning(taskID, p string, opts snapshotter.ExtractOptions, r io.Reader) error {
+func (f *containerFS) extractRunning(ctx context.Context, taskID, p string, opts snapshotter.ExtractOptions, r io.Reader) error {
 	cid, err := f.runningContainer(taskID)
 	if err != nil {
 		return err
@@ -248,9 +258,16 @@ func (f *containerFS) extractRunning(taskID, p string, opts snapshotter.ExtractO
 		copyDone <- errors.Join(err, closeErr)
 	}()
 
-	encoded, callErr := f.sentry.ExtractToDir(cid, p, encodedOpts, readFD)
-	// f.sentry.ExtractToDir has closed its copy of readFD (and Sentry closed its
-	// copy), so an early error unblocks the writer goroutine with EPIPE.
+	started := false
+	encoded, callErr := goasync.AwaitBytes(ctx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
+		started = true
+		return f.sentry.ExtractToDirAsync(cid, p, encodedOpts, readFD, cb)
+	})
+	if !started {
+		_ = unix.Close(int(readFD))
+	}
+	// f.sentry.ExtractToDirAsync has closed its copy of readFD (and Sentry closed
+	// its copy), so an early error unblocks the writer goroutine with EPIPE.
 	copyErr := <-copyDone
 	if callErr != nil {
 		return callErr

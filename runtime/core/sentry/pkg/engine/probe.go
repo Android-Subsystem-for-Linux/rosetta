@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 )
 
 const (
@@ -46,21 +48,23 @@ type RegistryProbeStep struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
-// ProbeRegistry tests connectivity to target (a mirror URL or registry host)
+// ProbeRegistryAsync tests connectivity to target (a mirror URL or registry host)
 // from the engine process using the same resolver and egress as image pulls.
 // Network and protocol failures are reported inside the returned JSON result;
-// only invalid input returns an error.
-func (d *Daemon) ProbeRegistry(target string) (string, error) {
-	insecure := loadInsecureRegistries(d.configFile)
-	res, err := probeRegistry(context.Background(), target, insecure, nil)
-	if err != nil {
-		return "", err
-	}
-	encoded, err := json.Marshal(res)
-	if err != nil {
-		return "", fmt.Errorf("engine: encoding probe result: %w", err)
-	}
-	return string(encoded), nil
+// invalid input or caller cancellation rejects the completion.
+func (d *Daemon) ProbeRegistryAsync(target string, cb goasync.StringCompletion) goasync.CancelHandle {
+	return goasync.RunString(cb, func(ctx context.Context) (string, error) {
+		insecure := loadInsecureRegistries(d.configFile)
+		res, err := probeRegistry(ctx, target, insecure, nil)
+		if err != nil {
+			return "", err
+		}
+		encoded, err := json.Marshal(res)
+		if err != nil {
+			return "", fmt.Errorf("engine: encoding probe result: %w", err)
+		}
+		return string(encoded), nil
+	})
 }
 
 func loadInsecureRegistries(configFile string) []string {
@@ -278,6 +282,9 @@ func probeRegistry(
 
 	res.Steps = appendTransportSteps(res.Steps, timings, u)
 	if v2Err != nil {
+		if parent.Err() != nil {
+			return RegistryProbeResult{}, parent.Err()
+		}
 		failStep := classifyTransportFailure(timings)
 		res.FailedStep = failStep
 		res.Error = v2Err.Error()
@@ -313,6 +320,9 @@ func probeRegistry(
 
 	// Step 5: Bearer token authentication if requested by /v2/.
 	token, authStep, authErr := fetchProbeToken(ctx, client, wwwAuth)
+	if authErr != nil && parent.Err() != nil {
+		return RegistryProbeResult{}, parent.Err()
+	}
 	res.Steps = append(res.Steps, authStep)
 	if authErr != nil {
 		res.FailedStep = "auth"
@@ -322,6 +332,9 @@ func probeRegistry(
 
 	// Step 6: Manifest HEAD probe for library/alpine:latest.
 	manifestStep, manifestErr := fetchProbeManifest(ctx, client, u.String(), token)
+	if manifestErr != nil && parent.Err() != nil {
+		return RegistryProbeResult{}, parent.Err()
+	}
 	res.Steps = append(res.Steps, manifestStep)
 	if manifestErr != nil {
 		res.FailedStep = "manifest"

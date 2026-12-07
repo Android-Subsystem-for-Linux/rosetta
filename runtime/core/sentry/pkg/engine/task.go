@@ -10,6 +10,7 @@ import (
 	"time"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	eventstypes "github.com/containerd/containerd/api/events"
 	runcoptions "github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/v2/core/mount"
@@ -62,7 +63,7 @@ func encodeRootfs(mounts []mount.Mount) ([]byte, error) {
 	return proto.Marshal(rootfs)
 }
 
-func (t *task) create(spec, rootfs []byte, consoleSize *specs.Box) error {
+func (t *task) create(ctx context.Context, spec, rootfs []byte, consoleSize *specs.Box) error {
 	var (
 		stdio []int
 		pty   *terminalIO
@@ -78,7 +79,9 @@ func (t *task) create(spec, rootfs []byte, consoleSize *specs.Box) error {
 	}
 	// As with runc, the task has a PID from creation: libnetwork names the
 	// task's network namespace by it before the task starts.
-	pid, err := t.runtime.host.Create(t.container, t.sandbox, t.pidTarget, t.ipcTarget, string(spec), rootfs)
+	pid, err := goasync.AwaitInt64(ctx, func(cb goasync.Int64Completion) goasync.CancelHandle {
+		return t.runtime.host.CreateAsync(t.container, t.sandbox, t.pidTarget, t.ipcTarget, string(spec), rootfs, cb)
+	})
 	if err != nil {
 		closeAll(stdio)
 		if pty != nil {
@@ -165,15 +168,27 @@ func (t *task) Start(ctx context.Context) error {
 	stdio, pty := t.stdio, t.pty
 	t.stdio = nil
 	t.mu.Unlock()
+	started := false
+	defer func() {
+		if !started {
+			closeAll(stdio)
+		}
+	}()
 	var (
 		pid int64
 		err error
 	)
 	if t.checkpoint != "" {
-		pid, err = t.runtime.host.Restore(t.container, t.checkpoint, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]))
+		pid, err = goasync.AwaitInt64(ctx, func(cb goasync.Int64Completion) goasync.CancelHandle {
+			started = true
+			return t.runtime.host.RestoreAsync(t.container, t.checkpoint, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
+		})
 		t.cleanupCheckpoint()
 	} else {
-		pid, err = t.runtime.host.Start(t.container, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]))
+		pid, err = goasync.AwaitInt64(ctx, func(cb goasync.Int64Completion) goasync.CancelHandle {
+			started = true
+			return t.runtime.host.StartAsync(t.container, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
+		})
 	}
 	if err != nil {
 		if pty != nil {
@@ -240,7 +255,9 @@ func (t *task) exitOrNow() *runtime.Exit {
 }
 
 func (t *task) Pause(ctx context.Context) error {
-	if err := t.runtime.host.Pause(t.container); err != nil {
+	if err := goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return t.runtime.host.PauseAsync(t.container, cb)
+	}); err != nil {
 		return err
 	}
 	t.setStatus(runtime.PausedStatus)
@@ -249,7 +266,9 @@ func (t *task) Pause(ctx context.Context) error {
 }
 
 func (t *task) Resume(ctx context.Context) error {
-	if err := t.runtime.host.Resume(t.container); err != nil {
+	if err := goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return t.runtime.host.ResumeAsync(t.container, cb)
+	}); err != nil {
 		return err
 	}
 	t.setStatus(runtime.RunningStatus)
@@ -320,7 +339,9 @@ func (t *task) Checkpoint(ctx context.Context, path string, opts *types.Any) err
 			leaveRunning = !cpOpts.Exit
 		}
 	}
-	if err := t.runtime.host.Checkpoint(t.container, path, leaveRunning); err != nil {
+	if err := goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return t.runtime.host.CheckpointAsync(t.container, path, leaveRunning, cb)
+	}); err != nil {
 		return fmt.Errorf("task %s: checkpoint: %w", t.id, err)
 	}
 	if !leaveRunning {
@@ -335,7 +356,7 @@ func (t *task) Checkpoint(ctx context.Context, path string, opts *types.Any) err
 	return nil
 }
 
-func (t *task) Update(_ context.Context, resources *types.Any, _ map[string]string) error {
+func (t *task) Update(ctx context.Context, resources *types.Any, _ map[string]string) error {
 	if resources == nil {
 		return nil
 	}
@@ -347,13 +368,15 @@ func (t *task) Update(_ context.Context, resources *types.Any, _ map[string]stri
 	if !ok {
 		return fmt.Errorf("task %s: unsupported update resources %T: %w", t.id, v, errdefs.ErrInvalidArgument)
 	}
-	return t.applyResources(res)
+	return t.applyResources(ctx, res)
 }
 
-func (t *task) applyResources(res *specs.LinuxResources) error {
+func (t *task) applyResources(ctx context.Context, res *specs.LinuxResources) error {
 	group := "/" + t.container
 	write := func(controller, name, value string) error {
-		return t.runtime.host.WriteCgroupControl(t.container, controller, group, name, value)
+		return goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
+			return t.runtime.host.WriteCgroupControlAsync(t.container, controller, group, name, value, cb)
+		})
 	}
 	if mem := res.Memory; mem != nil {
 		if mem.Limit != nil {

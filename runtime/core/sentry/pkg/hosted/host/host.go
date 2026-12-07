@@ -17,6 +17,7 @@ import (
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/control"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/files"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
@@ -133,12 +134,20 @@ type Attachment struct {
 	closeErr  error
 }
 
+type addressSpaceCompletion struct {
+	resolve func(proxy.AddressSpaceProxy)
+	reject  func(string, bool)
+}
+
+func (c *addressSpaceCompletion) Resolve(value proxy.AddressSpaceProxy) { c.resolve(value) }
+func (c *addressSpaceCompletion) Reject(msg string, canceled bool)      { c.reject(msg, canceled) }
+
 func (a *Attachment) Close() error {
 	a.closeOnce.Do(func() {
 		// Revoking the last kill writer terminates the original kernel process.
-		// Transport closure cancels requests; only Detach confirms Binder death.
+		// Transport closure cancels requests; only DetachAsync confirms Binder death.
 		a.Revoke()
-		a.closeErr = a.proxy.Detach()
+		a.closeErr = goasync.AwaitVoid(context.Background(), a.proxy.DetachAsync)
 	})
 	return a.closeErr
 }
@@ -180,11 +189,24 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 			}
 		}
 	}()
-	space, err := h.sessionSnapshot().process.SpawnAddressSpace(encoded, int64(memory.FD()), int64(sockets[1]), int64(kill.read))
+	spawnStarted := false
+	space, err := goasync.Await(ctx, func(resolve func(proxy.AddressSpaceProxy), reject func(string, bool)) goasync.CancelHandle {
+		spawnStarted = true
+		return h.sessionSnapshot().process.SpawnAddressSpaceAsync(
+			encoded,
+			int64(memory.FD()),
+			int64(sockets[1]),
+			int64(kill.read),
+			&addressSpaceCompletion{resolve: resolve, reject: reject},
+		)
+	})
 	_ = unix.Close(kill.read)
 	kill.read = -1
 	_ = unix.Close(sockets[1])
 	if err != nil {
+		if !spawnStarted {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %w", ErrUnconfirmedBootstrap, err)
 	}
 	attachment.ID, attachment.proxy = space.ID(), space

@@ -39,6 +39,7 @@ gobind_generate(
     java_pkg = "com.github.rosetta.sys.core.gobind",
     package_names = [
         "bind",
+        "goasync",
         "proxy",
         "sentry",
         "engine",
@@ -47,6 +48,7 @@ gobind_generate(
     deps = [
         "//runtime/core/sentry/bind",
         "//runtime/core/sentry/pkg/engine",
+        "//runtime/core/sentry/pkg/hosted/goasync",
         "//runtime/core/sentry/pkg/hosted/proxy",
         "//runtime/core/sentry/pkg/roles/sentry",
     ],
@@ -99,6 +101,7 @@ go_binary(
     deps = [
         "//runtime/core/sentry/bind",
         "//runtime/core/sentry/pkg/engine",
+        "//runtime/core/sentry/pkg/hosted/goasync",
         "//runtime/core/sentry/pkg/hosted/proxy",
         "//runtime/core/sentry/pkg/roles/sentry",
         "@org_golang_x_mobile//bind/java",
@@ -123,6 +126,7 @@ _LINT_TARGETS = [
     "//runtime/core/sentry/pkg/hosted/bytestream",
     "//runtime/core/sentry/pkg/hosted/control",
     "//runtime/core/sentry/pkg/hosted/files",
+    "//runtime/core/sentry/pkg/hosted/goasync",
     "//runtime/core/sentry/pkg/hosted/host",
     "//runtime/core/sentry/pkg/hosted/proxy",
     "//runtime/core/sentry/pkg/logcat",

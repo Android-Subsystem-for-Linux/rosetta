@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	eventstypes "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/core/events"
@@ -124,7 +125,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	t.sandbox, t.pidTarget, t.ipcTarget = sandboxID, pidTargetID, ipcTargetID
 	rt.tasks[t.container] = t
 	rt.mu.Unlock()
-	if err := t.create(encoded, rootfs, consoleSize); err != nil {
+	if err := t.create(ctx, encoded, rootfs, consoleSize); err != nil {
 		rt.remove(t)
 		t.cleanupCheckpoint()
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
@@ -450,7 +451,9 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 		return nil, err
 	}
 	t := value.(*task)
-	if err := rt.host.Delete(t.container); err != nil {
+	if err := goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return rt.host.DeleteAsync(t.container, cb)
+	}); err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	rt.remove(t)

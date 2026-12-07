@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/network"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/logcat"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/proctitle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
@@ -36,66 +37,78 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// DaemonCompletion receives the started Daemon from Bind.EngineStartAsync.
+type DaemonCompletion interface {
+	Resolve(value *Daemon)
+	Reject(msg string, canceled bool)
+}
+
+// ExecSessionCompletion receives the started ExecSession from Host.ExecAsync.
+type ExecSessionCompletion interface {
+	Resolve(value ExecSession)
+	Reject(msg string, canceled bool)
+}
+
 // Host runs the Rosetta containers that back containerd tasks. Container IDs
 // are Rosetta container IDs. FDs passed to Host belong to the callee.
 type Host interface {
-	// Create creates a container from an OCI spec and an encoded hosted
-	// Rootfs, and returns the Sentry PID. When sandboxID is non-empty, the
+	// CreateAsync creates a container from an OCI spec and an encoded hosted
+	// Rootfs, and resolves with the Sentry PID. When sandboxID is non-empty, the
 	// container joins that existing container's Sentry and shares its network
 	// namespace; pidTargetID and ipcTargetID optionally name a container in
 	// the same Sentry whose PID or IPC namespace to share.
-	Create(containerID, sandboxID, pidTargetID, ipcTargetID, specJSON string, rootfs []byte) (int64, error)
-	// Start starts the init process with the given stdio and returns the
-	// Sentry PID.
-	Start(containerID string, stdin, stdout, stderr int64) (int64, error)
+	CreateAsync(containerID, sandboxID, pidTargetID, ipcTargetID, specJSON string, rootfs []byte, cb goasync.Int64Completion) goasync.CancelHandle
+	// StartAsync starts the init process with the given stdio and resolves with
+	// the Sentry PID.
+	StartAsync(containerID string, stdin, stdout, stderr int64, cb goasync.Int64Completion) goasync.CancelHandle
 	// Signal sends a signal to the init process, or to all processes.
 	Signal(containerID string, signal int32, all bool) error
 	// SignalForeground sends a signal to the foreground process group of the
 	// container's controlling terminal.
 	SignalForeground(containerID string, signal int32) error
-	Pause(containerID string) error
-	Resume(containerID string) error
-	// Checkpoint saves the running container kernel into imagePath.
-	Checkpoint(containerID, imagePath string, leaveRunning bool) error
-	// Restore rebuilds the container kernel from imagePath with the given stdio
-	// and returns the Sentry PID.
-	Restore(containerID, imagePath string, stdin, stdout, stderr int64) (int64, error)
-	// WriteCgroupControl writes a cgroup control file of the container.
-	WriteCgroupControl(containerID, controller, groupPath, name, value string) error
-	// Delete stops the container if needed and removes it.
-	Delete(containerID string) error
-	// AddNetworkInterface adds an Ethernet interface on link to the initial
+	PauseAsync(containerID string, cb goasync.VoidCompletion) goasync.CancelHandle
+	ResumeAsync(containerID string, cb goasync.VoidCompletion) goasync.CancelHandle
+	// CheckpointAsync saves the running container kernel into imagePath.
+	CheckpointAsync(containerID, imagePath string, leaveRunning bool, cb goasync.VoidCompletion) goasync.CancelHandle
+	// RestoreAsync rebuilds the container kernel from imagePath with the given
+	// stdio and resolves with the Sentry PID.
+	RestoreAsync(containerID, imagePath string, stdin, stdout, stderr int64, cb goasync.Int64Completion) goasync.CancelHandle
+	// WriteCgroupControlAsync writes a cgroup control file of the container.
+	WriteCgroupControlAsync(containerID, controller, groupPath, name, value string, cb goasync.VoidCompletion) goasync.CancelHandle
+	// DeleteAsync stops the container if needed and removes it.
+	DeleteAsync(containerID string, cb goasync.VoidCompletion) goasync.CancelHandle
+	// AddNetworkInterfaceAsync adds an Ethernet interface on link to the initial
 	// network namespace of the container, see ISentry. config is an
 	// encoded hosted NetworkInterface.
-	AddNetworkInterface(containerID string, link int64, config []byte) error
-	RemoveNetworkInterface(containerID, name string) error
-	// AddRoute and RemoveRoute change a route of the initial network
+	AddNetworkInterfaceAsync(containerID string, link int64, config []byte, cb goasync.VoidCompletion) goasync.CancelHandle
+	RemoveNetworkInterfaceAsync(containerID, name string, cb goasync.VoidCompletion) goasync.CancelHandle
+	// AddRouteAsync and RemoveRouteAsync change a route of the initial network
 	// namespace. route is an encoded hosted Route.
-	AddRoute(containerID string, route []byte) error
-	RemoveRoute(containerID string, route []byte) error
-	// Connect connects to address from the initial network namespace over
-	// network, tcp or udp, and returns a socket FD that the caller owns, see
-	// ISentry.
-	Connect(containerID, network, address string) (int64, error)
-	// Redirect makes what the initial network namespace sends to
+	AddRouteAsync(containerID string, route []byte, cb goasync.VoidCompletion) goasync.CancelHandle
+	RemoveRouteAsync(containerID string, route []byte, cb goasync.VoidCompletion) goasync.CancelHandle
+	// ConnectAsync connects to address from the initial network namespace over
+	// network, tcp or udp, and resolves with a socket FD that the caller owns,
+	// see ISentry.
+	ConnectAsync(containerID, network, address string, cb goasync.Int64Completion) goasync.CancelHandle
+	// RedirectAsync makes what the initial network namespace sends to
 	// guestAddress over network reach hostAddress on Android.
-	Redirect(containerID, network, guestAddress, hostAddress string) error
-	// Exec starts a process in a running container from an OCI runtime-spec
+	RedirectAsync(containerID, network, guestAddress, hostAddress string, cb goasync.VoidCompletion) goasync.CancelHandle
+	// ExecAsync starts a process in a running container from an OCI runtime-spec
 	// Process in JSON with the given stdio. listener receives its exit code.
-	Exec(containerID, processJSON string, stdin, stdout, stderr int64, listener ExecSessionListener) (ExecSession, error)
-	// Processes returns an encoded hosted ProcessList of the container.
-	Processes(containerID string) ([]byte, error)
-	// Stats returns an encoded hosted ContainerStats of the container.
-	Stats(containerID string) ([]byte, error)
-	// StatPath returns an encoded hosted PathStat for path in a running container.
-	StatPath(containerID, path string) ([]byte, error)
-	// ArchivePath writes an uncompressed tar of path in a running container to
-	// outputFD (owned by callee) and returns an encoded hosted FileOpResult.
-	ArchivePath(containerID, path string, outputFD int64) ([]byte, error)
-	// ExtractToDir unpacks an uncompressed tar from inputFD (owned by callee)
-	// into path in a running container with encoded ExtractOptions, returning
+	ExecAsync(containerID, processJSON string, stdin, stdout, stderr int64, listener ExecSessionListener, cb ExecSessionCompletion) goasync.CancelHandle
+	// ProcessesAsync resolves with an encoded hosted ProcessList of the container.
+	ProcessesAsync(containerID string, cb goasync.BytesCompletion) goasync.CancelHandle
+	// StatsAsync resolves with an encoded hosted ContainerStats of the container.
+	StatsAsync(containerID string, cb goasync.BytesCompletion) goasync.CancelHandle
+	// StatPathAsync resolves with an encoded hosted PathStat for path in a running container.
+	StatPathAsync(containerID, path string, cb goasync.BytesCompletion) goasync.CancelHandle
+	// ArchivePathAsync writes an uncompressed tar of path in a running container
+	// to outputFD (owned by callee) and resolves with an encoded hosted FileOpResult.
+	ArchivePathAsync(containerID, path string, outputFD int64, cb goasync.BytesCompletion) goasync.CancelHandle
+	// ExtractToDirAsync unpacks an uncompressed tar from inputFD (owned by callee)
+	// into path in a running container with encoded ExtractOptions, resolving with
 	// an encoded hosted FileOpResult.
-	ExtractToDir(containerID, path string, options []byte, inputFD int64) ([]byte, error)
+	ExtractToDirAsync(containerID, path string, options []byte, inputFD int64, cb goasync.BytesCompletion) goasync.CancelHandle
 }
 
 // ExecSession is a process that Host.Exec started.
@@ -263,14 +276,16 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	return d, nil
 }
 
-// Stop stops dockerd and returns once it exits. Containers keep running, but
-// their bridge networks end with the engine's network.
-func (d *Daemon) Stop() error {
-	tunnelErr := d.tunnel.close()
-	d.cancel()
-	<-d.done
-	d.network.Close()
-	return errors.Join(tunnelErr, d.err, d.files.Close())
+// StopAsync stops dockerd and resolves once it exits. Containers keep running,
+// but their bridge networks end with the engine's network.
+func (d *Daemon) StopAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		tunnelErr := d.tunnel.close()
+		d.cancel()
+		<-d.done
+		d.network.Close()
+		return errors.Join(tunnelErr, d.err, d.files.Close())
+	})
 }
 
 // containerdConfig selects the engine's plugins in the embedded containerd, in

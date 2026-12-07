@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/v2/daemon/snapshotter"
 	"google.golang.org/protobuf/proto"
@@ -25,33 +26,39 @@ type stubArchiveHost struct {
 	rejectEarly bool
 }
 
-func (h *stubArchiveHost) StatPath(_, _ string) ([]byte, error) {
-	return proto.Marshal(h.statResp)
+func (h *stubArchiveHost) StatPathAsync(_, _ string, cb goasync.BytesCompletion) goasync.CancelHandle {
+	return goasync.RunBytes(cb, func(context.Context) ([]byte, error) {
+		return proto.Marshal(h.statResp)
+	})
 }
 
-func (h *stubArchiveHost) ArchivePath(_, _ string, outputFD int64) ([]byte, error) {
-	f := os.NewFile(uintptr(outputFD), "stub-out")
-	if len(h.archiveData) > 0 {
-		_, _ = f.Write(h.archiveData)
-	}
-	_ = f.Close()
-	return proto.Marshal(h.archiveRes)
-}
-
-func (h *stubArchiveHost) ExtractToDir(_, _ string, options []byte, inputFD int64) ([]byte, error) {
-	f := os.NewFile(uintptr(inputFD), "stub-in")
-	var opts hostedpb.ExtractOptions
-	if err := proto.Unmarshal(options, &opts); err != nil {
+func (h *stubArchiveHost) ArchivePathAsync(_, _ string, outputFD int64, cb goasync.BytesCompletion) goasync.CancelHandle {
+	return goasync.RunBytes(cb, func(context.Context) ([]byte, error) {
+		f := os.NewFile(uintptr(outputFD), "stub-out")
+		if len(h.archiveData) > 0 {
+			_, _ = f.Write(h.archiveData)
+		}
 		_ = f.Close()
-		return nil, err
-	}
-	h.extractOpts = &opts
-	if !h.rejectEarly {
-		data, _ := io.ReadAll(f)
-		h.extracted = data
-	}
-	_ = f.Close()
-	return proto.Marshal(h.extractRes)
+		return proto.Marshal(h.archiveRes)
+	})
+}
+
+func (h *stubArchiveHost) ExtractToDirAsync(_, _ string, options []byte, inputFD int64, cb goasync.BytesCompletion) goasync.CancelHandle {
+	return goasync.RunBytes(cb, func(context.Context) ([]byte, error) {
+		f := os.NewFile(uintptr(inputFD), "stub-in")
+		var opts hostedpb.ExtractOptions
+		if err := proto.Unmarshal(options, &opts); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		h.extractOpts = &opts
+		if !h.rejectEarly {
+			data, _ := io.ReadAll(f)
+			h.extracted = data
+		}
+		_ = f.Close()
+		return proto.Marshal(h.extractRes)
+	})
 }
 
 func TestContainerFSRunningArchiveAndExtractPipes(t *testing.T) {

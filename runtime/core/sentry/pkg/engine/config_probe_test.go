@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -122,5 +123,34 @@ func TestNormalizeRegistryTarget(t *testing.T) {
 	}
 	if _, err := normalizeRegistryTarget("   "); err == nil {
 		t.Fatalf("expected empty target error")
+	}
+}
+
+func TestProbeRegistryRespectsCallerCancellation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := probeRegistry(ctx, srv.URL, nil, srv.Client().Transport.(*http.Transport))
+		errCh <- err
+	}()
+	<-started
+	cancel()
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err %v, want context.Canceled", err)
 	}
 }

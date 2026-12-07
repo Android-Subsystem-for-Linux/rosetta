@@ -1,13 +1,30 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_reset_target")
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_reset_target", "go_test")
 
 package(default_visibility = ["//visibility:public"])
 
-go_binary(
-    name = "gobind-bazel",
-    srcs = ["main.go"],
+go_library(
+    name = "gobind-bazel_lib",
+    srcs = [
+        "kotlin_async.go",
+        "kotlin_types.go",
+        "main.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/gobind-bazel",
+    visibility = ["//visibility:private"],
     deps = [
         "@org_golang_x_mobile//bind",
     ],
+)
+
+go_binary(
+    name = "gobind-bazel",
+    embed = [":gobind-bazel_lib"],
+)
+
+go_test(
+    name = "gobind_bazel_test",
+    srcs = ["kotlin_async_test.go"],
+    embed = [":gobind-bazel_lib"],
 )
 
 go_reset_target(
