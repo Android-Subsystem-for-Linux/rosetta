@@ -21,6 +21,14 @@ build:macos --host_macos_minimum_os=11.0
 # Stable workspace metadata for moby/arcane; volatile devtools revision requires --stamp.
 build --workspace_status_command=bazel/status/workspace_status.sh
 
+# Cap local singleplex JVM worker concurrency and reclaim idle workers under memory pressure.
+build --worker_max_instances=auto
+build --worker_max_instances=Desugar=2
+build --worker_max_instances=Ksp2Generate=2
+build --worker_max_instances=KotlinCompile=2
+build --experimental_total_worker_memory_limit_mb=HOST_RAM*0.25
+build --experimental_shrink_worker_pool
+
 # Android ARM64 API 29 host builds
 build:android_base --platforms=//bazel/platforms:android_arm64_api29
 
