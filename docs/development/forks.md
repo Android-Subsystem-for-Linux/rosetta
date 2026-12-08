@@ -24,6 +24,7 @@ flowchart TB
 | `3rdparty/arcane` | `v3.1.1`（`eb6438a`） | 3 个提交（后端品牌与启动加速、前端 Rosetta 定制与 UI 视觉统一、离线构建与 API 29 WebView 兼容） |
 | `3rdparty/mobileglues` | MobileGlues 上游 `rosetta` 分支（`4723161`） | 6 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级） |
 | `3rdparty/gfxstream` | `google/gfxstream`（`ea1439df`，`rosetta` 分支 `60e4451`） | 6 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐） |
+| `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`，`rosetta` 分支 `c2c2935`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
 
 ---
 
@@ -105,6 +106,11 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`host: enable Android AHB-to-EGLImage interop, headless GLES AHB export, and overlay usage`**：在 Android 宿主通过 `EGL_ANDROID_image_native_buffer` + `ColorBufferGl::importAndroidHardwareBuffer`（含 `eglSetImageInfoANDROID` 与 blit 后 `glFlush`）打通 GL-VK 零拷贝互操作，为无 Vulkan 设备的纯 GLES `ColorBuffer` 分配导出 `COMPOSER_OVERLAY` AHB，并为 Vulkan 彩色格式 AHB 附加 `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY`（带回退重试）；
 - **`host/vulkan: guard unmapped memory range sync and fall back vkQueueSubmit2 to vkQueueSubmit`**：在 `vkFlushMappedMemoryRanges`/`vkInvalidateMappedMemoryRanges` 过滤宿主未映射的直接映射 blob 范围，并在缺少 `vkQueueSubmit2`/`vkQueueSubmit2KHR` 的 Vulkan 1.1 宿主上自动降级到 `vkQueueSubmit`；
 - **`host/vulkan: allow injected libvulkan handle and handle size=0 deferred AHB layouts`**：在 `VulkanDispatchImpl` 增加 `setVulkanLibraryHandle(void*)` 接受 `libadrenotools` 返回的 memfd 隔离 `libvulkan.so` 句柄，并在 `on_vkGetImageSubresourceLayout{,2}` 将 deferred AHB stride 补齐条件扩至 `rowPitch == 0 || size == 0`（修复 Mesa Turnip `fdl_pitch` 对未绑定 AHB 图像返回 `rowPitch=1, size=0` 导致 Wayland dmabuf 导入失败的问题）。
+
+### `3rdparty/oboe-rs`（2 个提交）
+
+- **`Support Oboe 1.11.2 with thread-safe callback contexts`**：将内嵌 `sys/oboe` 升级至 Google Oboe 1.11.2、重新生成 Android 绑定并修正回调上下文所有权；
+- **`build: add native Bazel module building standalone liboboe.so`**：新增原生 Bzlmod 定义（`MODULE.bazel`、`BUILD.bazel`、`defs.bzl`、`sys/BUILD.bazel`），直接以 Bazel 并行编译上游 Google Oboe 1.11.2 为独立 16 KB 对齐的 `liboboe.so`（动态链接 `libc++_shared.so`），取代 Cargo `build.rs` 静态编入。
 
 ### 升级 Docker Engine 系列与 Arcane
 

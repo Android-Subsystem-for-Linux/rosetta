@@ -9,6 +9,9 @@ mod pulse;
 #[cfg(target_os = "android")]
 mod ring;
 
+#[global_allocator]
+static GLOBAL_ALLOCATOR: rosetta_mimalloc::MiMalloc = rosetta_mimalloc::MiMalloc;
+
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 uniffi::setup_scaffolding!();
 

@@ -190,15 +190,22 @@ android_binary(
 )
 
 _NATIVE_LIBS = {
+    "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
+    "//framework/mimalloc:libmimalloc_so": "arm64-v8a/libmimalloc.so",
+    "//runtime/audio/native:liboboe_so": "arm64-v8a/liboboe.so",
     "//runtime/audio/native:libprotocol_native_so": "arm64-v8a/libprotocol-native.so",
     "//runtime/audio/native:libpulse_so": "arm64-v8a/libpulse.so",
     "//runtime/audio/native:libpulsecommon_so": "arm64-v8a/libpulsecommon-17.0.so",
     "//runtime/audio/native:libpulsecore_so": "arm64-v8a/libpulsecore-17.0.so",
     "//runtime/audio/native:librosetta_audio_so": "arm64-v8a/librosetta_audio.so",
+    "//runtime/audio/native:libsndfile_so": "arm64-v8a/libsndfile.so",
+    "//runtime/audio/native:libspeexdsp_so": "arm64-v8a/libspeexdsp.so",
     "//runtime/display/native:libadrenotools_so": "arm64-v8a/libadrenotools.so",
     "//runtime/display/native:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
     "//runtime/display/native:libhook_impl_so": "arm64-v8a/libhook_impl.so",
+    "//runtime/display/native:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
     "//runtime/display/native:libmain_hook_so": "arm64-v8a/libmain_hook.so",
+    "//runtime/display/native:libxkbcommon_so": "arm64-v8a/libxkbcommon.so",
     "//runtime/display/native:rosetta_display_so": "arm64-v8a/librosetta_display.so",
     "//runtime/core/sentry:libgojni_so": "arm64-v8a/libgojni.so",
     "//runtime/core/shim:libshim_so": "arm64-v8a/libshim.so",
@@ -213,6 +220,8 @@ _STORED_ASSET_FILES = {
     "@harmonyos_sans//:license": "licenses/display/harmonyos-sans-LICENSE.txt",
     "@libadrenotools//:LICENSE": "licenses/display/libadrenotools-LICENSE.txt",
     "@liblinkernsbypass//:LICENSE": "licenses/display/liblinkernsbypass-LICENSE.txt",
+    "@libxkbcommon//:LICENSE": "licenses/display/libxkbcommon-LICENSE.txt",
+    "@mimalloc//:LICENSE": "licenses/core/mimalloc-LICENSE.txt",
 }
 
 _STORED_ASSET_DIRS = {
@@ -378,8 +387,19 @@ pack_apk(
     deps = [":app_android_test_jar"],
 )
 
-# Invariant-driven APK contract audits (all lib/*/*.so 16 KB aligned, all build-declared stored
-# assets present, zipalign 16 KB, v2/v3 sig, 512 :worker services, non-empty RoleFactory SPI).
+_UNIQUE_SYMBOL_PROVIDERS = {
+    "libc++_shared.so": ["_ZNSt6__ndk14coutE"],
+    "liblinkernsbypass.so": ["linkernsbypass_load_status"],
+    "libmimalloc.so": ["mi_malloc_aligned"],
+    "liboboe.so": ["_ZN4oboe13getSdkVersionEv"],
+    "libsndfile.so": ["sf_open"],
+    "libspeexdsp.so": ["speex_resampler_init"],
+    "libxkbcommon.so": ["xkb_context_new"],
+}
+
+# Invariant-driven APK contract audits (all lib/*/*.so 16 KB aligned, zero duplicated shared
+# library symbols, all build-declared stored assets present, zipalign 16 KB, v2/v3 sig, 512 :worker
+# services, non-empty RoleFactory SPI).
 apk_audit_test(
     name = "rosetta_debug_audit_test",
     apk = ":rosetta_debug",
@@ -387,6 +407,7 @@ apk_audit_test(
     required_nonempty_entries = [
         "META-INF/services/com.github.rosetta.worker.RoleFactory",
     ],
+    unique_symbol_providers = _UNIQUE_SYMBOL_PROVIDERS,
 )
 
 apk_audit_test(
@@ -396,6 +417,7 @@ apk_audit_test(
     required_nonempty_entries = [
         "META-INF/services/com.github.rosetta.worker.RoleFactory",
     ],
+    unique_symbol_providers = _UNIQUE_SYMBOL_PROVIDERS,
 )
 
 aab_audit_test(

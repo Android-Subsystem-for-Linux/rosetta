@@ -324,8 +324,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33ef9e3e8154a45c7a95cff4c1299702106ad94062d7bb85fdc5d3a5afd91d45"
 dependencies = [
  "find-msvc-tools",
- "jobserver",
- "libc",
  "shlex",
 ]
 
@@ -862,16 +860,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jobserver"
-version = "0.1.35"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
-dependencies = [
- "getrandom",
- "libc",
-]
-
-[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -915,15 +903,6 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
-name = "libmimalloc-sys"
-version = "0.1.49"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
-dependencies = [
- "cc",
-]
 
 [[package]]
 name = "link-cplusplus"
@@ -986,15 +965,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mimalloc"
-version = "0.1.52"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
-dependencies = [
- "libmimalloc-sys",
-]
-
-[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1054,24 +1024,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "oboe"
-version = "0.7.0"
-source = "git+https://github.com/Android-Subsystem-for-Linux/oboe-rs?rev=ed99e973736d48b93d0565cb6baa35ebd71d0c3c#ed99e973736d48b93d0565cb6baa35ebd71d0c3c"
-dependencies = [
- "num-derive",
- "num-traits",
- "oboe-sys",
-]
-
-[[package]]
-name = "oboe-sys"
-version = "0.7.0"
-source = "git+https://github.com/Android-Subsystem-for-Linux/oboe-rs?rev=ed99e973736d48b93d0565cb6baa35ebd71d0c3c#ed99e973736d48b93d0565cb6baa35ebd71d0c3c"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -1379,7 +1331,9 @@ version = "0.1.0"
 dependencies = [
  "bindgen",
  "libc",
- "oboe",
+ "num-derive",
+ "num-traits",
+ "rosetta-mimalloc",
  "tokio",
  "uniffi",
 ]
@@ -1396,6 +1350,7 @@ dependencies = [
  "log",
  "magma-gpu",
  "ndk-sys",
+ "rosetta-mimalloc",
  "rustix",
  "smithay",
  "thiserror",
@@ -1408,6 +1363,10 @@ dependencies = [
  "wayland-server",
  "xkbcommon",
 ]
+
+[[package]]
+name = "rosetta-mimalloc"
+version = "0.1.0"
 
 [[package]]
 name = "rustc-hash"
@@ -1545,11 +1504,11 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "log",
- "mimalloc",
  "ndk-sys",
  "postcard",
  "prost",
  "prost-build",
+ "rosetta-mimalloc",
  "rustix",
  "serde",
  "shim-abi",

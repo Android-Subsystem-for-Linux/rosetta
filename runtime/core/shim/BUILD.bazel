@@ -80,9 +80,9 @@ cargo_build_script(
 _COMMON_DEPS = [
     ":shim_build_script",
     "//contracts/shim-abi:shim_abi",
+    "//framework/mimalloc:rosetta_mimalloc",
     "@crates//:dynasmrt",
     "@crates//:foldhash",
-    "@crates//:mimalloc",
     "@crates//:postcard",
     "@crates//:prost",
     "@crates//:serde",
@@ -133,6 +133,7 @@ rust_shared_library(
 android_elf_audit(
     name = "libshim_so",
     elf = ":shim_so_raw",
+    extra_providers = ["//framework/mimalloc:libmimalloc_so"],
     target_compatible_with = _ANDROID_ARM64,
 )
 

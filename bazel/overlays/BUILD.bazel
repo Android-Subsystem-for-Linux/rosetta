@@ -1,3 +1,4 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 
 package(default_visibility = ["//visibility:public"])
@@ -17,6 +18,7 @@ exports_files([
     "mesa_guest_vulkan.patch",
     "mesa_linux_vulkan.BUILD.frag",
     "mesa_linux_zink.BUILD.frag",
+    "mimalloc.BUILD.bazel",
     "mobileglues.BUILD.bazel",
     "pulseaudio.BUILD.bazel",
     "reis_macos.patch",
@@ -32,6 +34,14 @@ exports_files([
 alias(
     name = "libxkbcommon",
     actual = "@libxkbcommon//:xkbcommon",
+)
+
+cc_library(
+    name = "guest_zlib",
+    linkopts = select({
+        "@platforms//os:linux": ["-lz"],
+        "//conditions:default": [],
+    }),
 )
 
 filegroup(

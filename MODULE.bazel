@@ -24,7 +24,6 @@ single_version_override(
     patches = ["//bazel/patches:protobuf_prebuilt_cc_toolchain.patch"],
     version = "33.4",
 )
-bazel_dep(name = "zlib", version = "1.3.2.bcr.3")
 bazel_dep(name = "googletest", version = "1.17.0.bcr.2", repo_name = "com_google_googletest")
 
 bazel_dep(name = "rules_rust", version = "0.75.0")
@@ -114,6 +113,13 @@ remote_deps.archive(
     build_file = "//bazel/overlays:speexdsp.BUILD.bazel",
     strip_prefix = "speexdsp-1.2.1",
     url = "https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz",
+)
+
+remote_deps.archive(
+    name = "mimalloc",
+    build_file = "//bazel/overlays:mimalloc.BUILD.bazel",
+    strip_prefix = "mimalloc-3.3.2",
+    url = "https://github.com/microsoft/mimalloc/archive/refs/tags/v3.3.2.tar.gz",
 )
 
 remote_deps.archive(
@@ -221,6 +227,7 @@ use_repo(
     "liblinkernsbypass",
     "libsndfile",
     "libxkbcommon",
+    "mimalloc",
     "mozilla_cacerts",
     "protoc_gen_grpc_java_linux_arm64",
     "protoc_gen_grpc_java_linux_x86_64",
@@ -299,6 +306,7 @@ deb_packages.sysroot(
         "vulkan_loader_license": ["usr/share/doc/libvulkan1/copyright"],
         "x11_license": ["usr/share/doc/libx11-6/copyright"],
         "libva_license": ["usr/share/doc/libva2/copyright"],
+        "zlib_license": ["usr/share/doc/zlib1g/copyright"],
     },
     urls = {
         "libc6-2.37-17.deb": _DEBIAN_2024 + "/g/glibc/libc6_2.37-17_arm64.deb",
@@ -375,6 +383,8 @@ deb_packages.sysroot(
         "libva-drm2-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva-drm2_2.20.0-2_arm64.deb",
         "libva-wayland2-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva-wayland2_2.20.0-2_arm64.deb",
         "libva-dev-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva-dev_2.20.0-2_arm64.deb",
+        "zlib1g-1.3.dfsg-3.1.deb": _DEBIAN_2024 + "/z/zlib/zlib1g_1.3.dfsg-3.1_arm64.deb",
+        "zlib1g-dev-1.3.dfsg-3.1.deb": _DEBIAN_2024 + "/z/zlib/zlib1g-dev_1.3.dfsg-3.1_arm64.deb",
     },
 )
 
@@ -615,6 +625,7 @@ crate.from_cargo(
     manifests = [
         "//:Cargo.toml",
         "//contracts/shim-abi:Cargo.toml",
+        "//framework/mimalloc:Cargo.toml",
         "//guest/graphics/egl:Cargo.toml",
         "//guest/graphics/gbm:Cargo.toml",
         "//guest/graphics/gles:Cargo.toml",
@@ -769,6 +780,12 @@ register_toolchains(
 )
 
 include("//bazel/overlays:gfxstream.MODULE.bazel")
+
+bazel_dep(name = "oboe_rs", version = "0.7.0")
+local_path_override(
+    module_name = "oboe_rs",
+    path = "3rdparty/oboe-rs",
+)
 
 # ---------------------------------------------------------------------------
 # 7. Android SDK (local + lazy RBE Linux x86_64), Kotlin 2.5.0, and Maven lockfiles

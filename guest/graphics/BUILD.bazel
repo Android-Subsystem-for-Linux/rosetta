@@ -8,11 +8,17 @@ exports_files([
     "pack_bundle.py",
 ])
 
-# 1. Native Bazel MobileGlues (zero CMake)
+# 1. Native Bazel MobileGlues & shared guest libdrm.so.2 (zero CMake)
 linux_guest_opt_artifact(
     name = "mobileglues_so",
     out = "libmobileglues.so",
     src = "@mobileglues_src//:libmobileglues.so",
+)
+
+linux_guest_opt_artifact(
+    name = "drm_so",
+    out = "libdrm.so.2",
+    src = "@libdrm//:libdrm.so.2",
 )
 
 # 2. 7 upstream gfxstream Linux ARM64 guest shared libraries
@@ -152,6 +158,7 @@ graphics_assets_bundle(
     licenses = {
         "//:LICENSE": "ASL-GPL-3.0.txt",
         "@gfxstream//:LICENSE": "gfxstream-LICENSE.txt",
+        "@libdrm//:LICENSE": "libdrm-LICENSE.txt",
         "@mesa//:docs/license.rst": "mesa-LICENSE.txt",
         "@mobileglues_src//:LICENSE": "mobileglues-LICENSE.txt",
         "@mobileglues_src//:MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE": "SPIRV-Cross-LICENSE.txt",
@@ -164,6 +171,7 @@ graphics_assets_bundle(
         "@linux_arm64_gnu_sysroot//:vulkan_loader_license": "vulkan-loader-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:wayland_license": "wayland-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:x11_license": "x11-LICENSE.txt",
+        "@linux_arm64_gnu_sysroot//:zlib_license": "zlib-LICENSE.txt",
         "@harmonyos_sans//:license": "harmonyos-sans-LICENSE.txt",
         "@xwayland_satellite//:LICENSE": "xwayland-satellite-LICENSE.txt",
     },
@@ -181,6 +189,7 @@ graphics_assets_bundle(
         ":asl_gbm_so": "libasl-gbm.so",
         ":asl_gles_so": "libasl-gles.so",
         ":asl_vulkan_so": "libasl-vulkan.so",
+        ":drm_so": "libdrm.so.2",
         ":egl_emulation_so": "libEGL_emulation.so",
         ":glesv1_cm_emulation_so": "libGLESv1_CM_emulation.so",
         ":glesv1_enc_so": "libGLESv1_enc.so",

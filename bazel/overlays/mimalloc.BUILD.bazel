@@ -1,0 +1,95 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["LICENSE"])
+
+_MIMALLOC_COPTS = [
+    "-std=gnu11",
+    "-O3",
+    "-fPIC",
+    "-fvisibility=hidden",
+    "-DMI_SHARED_LIB",
+    "-DMI_SHARED_LIB_EXPORT",
+    "-DMI_DEBUG=0",
+    "-DMI_BUILD_RELEASE",
+    "-DNDEBUG",
+    "-Wno-error=date-time",
+    "-w",
+] + select({
+    # Android API 29+ Bionic dlopen rejects DF_STATIC_TLS (initial-exec TLS);
+    # Linux shared libraries use local-dynamic as well to stay dlopen-safe.
+    "@platforms//os:android": ["-ftls-model=local-dynamic"],
+    "@platforms//os:linux": ["-ftls-model=local-dynamic"],
+    "//conditions:default": [],
+})
+
+cc_library(
+    name = "mimalloc_objs",
+    srcs = ["src/static.c"],
+    copts = _MIMALLOC_COPTS,
+    includes = [
+        "include",
+        "src",
+    ],
+    textual_hdrs = glob(
+        [
+            "include/**/*.h",
+            "src/**/*.c",
+            "src/**/*.h",
+        ],
+        exclude = ["src/static.c"],
+    ),
+    alwayslink = True,
+)
+
+cc_binary(
+    name = "libmimalloc.so",
+    linkopts = [
+        "-Wl,-soname,libmimalloc.so",
+        "-Wl,--no-undefined",
+    ] + select({
+        "@platforms//os:android": [
+            "-Wl,-z,max-page-size=16384",
+            "-ldl",
+        ],
+        "@platforms//os:linux": [
+            "-lpthread",
+            "-ldl",
+        ],
+        "//conditions:default": [],
+    }),
+    linkshared = True,
+    deps = [":mimalloc_objs"],
+)
+
+cc_import(
+    name = "mimalloc_elf_import",
+    shared_library = ":libmimalloc.so",
+)
+
+cc_binary(
+    name = "libmimalloc.dylib",
+    linkopts = [
+        "-Wl,-install_name,@rpath/libmimalloc.dylib",
+    ],
+    linkshared = True,
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":mimalloc_objs"],
+)
+
+cc_import(
+    name = "mimalloc_macos_import",
+    shared_library = ":libmimalloc.dylib",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_library(
+    name = "mimalloc",
+    hdrs = glob(["include/**/*.h"]),
+    includes = ["include"],
+    deps = select({
+        "@platforms//os:macos": [":mimalloc_macos_import"],
+        "//conditions:default": [":mimalloc_elf_import"],
+    }),
+)

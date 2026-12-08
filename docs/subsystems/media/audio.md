@@ -38,7 +38,7 @@ flowchart TB
 
 ## 嵌入式 PulseAudio 17.0 与实时输出管线
 
-`runtime/audio/native` 由 Bazel 直接编译嵌入式 PulseAudio 17.0（`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、`oboe-rs` 及 `librosetta_audio.so`（`<execinfo.h>` API 29–32 Bionic 兼容层复用共享模块 `//framework/bionic-compat:execinfo`），全部 5 个 `.so` 纳入 16 KB 页对齐与 Android API 29 符号审计。
+`runtime/audio/native` 由 Bazel 直接编译嵌入式 PulseAudio 17.0（`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`）、独立共享库 `libsndfile.so`（1.2.2）、`libspeexdsp.so`（1.2.1）、`liboboe.so`（`3rdparty/oboe-rs` 原生 Bazel 模块编译的 Google Oboe 1.11.2）及 `librosetta_audio.so`（共享唯一 `libc++_shared.so` 与 `libmimalloc.so`；`<execinfo.h>` API 29–32 Bionic 兼容层复用共享模块 `//framework/bionic-compat:execinfo`），全部 8 个音频 `.so` 纳入 16 KB 页对齐与 Android API 29 符号审计。
 
 | 组件与参数 | 现行实现 | 设计依据 |
 |---|---|---|

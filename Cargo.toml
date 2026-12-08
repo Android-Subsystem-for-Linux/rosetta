@@ -4,6 +4,7 @@ members = [
     "runtime/display/native",
     "runtime/core/shim",
     "contracts/shim-abi",
+    "framework/mimalloc",
     "tools/uniffi-bindgen",
     "tools/xta64-bindings",
     "tools/xta64-elf-patch",

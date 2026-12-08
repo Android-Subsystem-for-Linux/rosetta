@@ -173,6 +173,7 @@ def pack_apk(name, out = None, visibility = None, tags = None, testonly = None, 
 
 def _apk_audit_test_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
+    ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     report = ctx.actions.declare_file(ctx.attr.name + "_report.txt")
 
@@ -186,6 +187,8 @@ def _apk_audit_test_impl(ctx):
         android_sdk.apk_signer.executable.path,
         "--aapt2",
         android_sdk.aapt2.executable.path,
+        "--llvm-nm",
+        ndk.llvm_nm.path,
         "--out-report",
         report.path,
     ]
@@ -206,13 +209,19 @@ def _apk_audit_test_impl(ctx):
         args.extend(["--required-nonempty-entry", entry])
     for prefix, min_count in ctx.attr.min_process_prefix_counts.items():
         args.extend(["--min-process-prefix", "%s=%s" % (prefix, min_count)])
+    for owner_so, symbols in ctx.attr.unique_symbol_providers.items():
+        for sym in symbols:
+            args.extend(["--unique-symbol-owner", "%s=%s" % (owner_so, sym)])
 
     ctx.actions.run(
         mnemonic = "ApkAudit",
         progress_message = "Auditing APK contract for %{label}",
         executable = py_exe,
         arguments = args,
-        inputs = [ctx.file.apk, ctx.file._audit_script] + extra_inputs,
+        inputs = depset(
+            direct = [ctx.file.apk, ctx.file._audit_script, ndk.llvm_nm] + extra_inputs,
+            transitive = [ndk.llvm_runtime_libs],
+        ),
         tools = [android_sdk.zip_align, android_sdk.apk_signer, android_sdk.aapt2],
         outputs = [report],
     )
@@ -232,6 +241,7 @@ apk_audit_test = rule(
         "apk": attr.label(allow_single_file = [".apk"], mandatory = True),
         "required_nonempty_entries": attr.string_list(),
         "min_process_prefix_counts": attr.string_dict(),
+        "unique_symbol_providers": attr.string_list_dict(),
         "_audit_script": attr.label(
             default = Label("//bazel/rules:apk_audit.py"),
             allow_single_file = True,
@@ -240,6 +250,7 @@ apk_audit_test = rule(
     toolchains = [
         "@rules_android//toolchains/android_sdk:toolchain_type",
         "@rules_python//python:toolchain_type",
+        "//bazel/toolchains/ndk:tools_toolchain_type",
     ],
 )
 

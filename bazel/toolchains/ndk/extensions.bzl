@@ -333,6 +333,7 @@ filegroup(
 )
 filegroup(name = "android_api29_stubs", srcs = glob(["prebuilt/sysroot/usr/lib/aarch64-linux-android/29/*.so"]))
 filegroup(name = "android_api29_libc_stub", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/29/libc.so"])
+filegroup(name = "android_arm64_libcxx_shared", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"])
 filegroup(
     name = "llvm_tool_files",
     srcs = glob(["prebuilt/**"], exclude = _UNUSED_LLVM_TOOL_EXCLUDES),
@@ -357,6 +358,7 @@ ndk_tools_toolchain(
     all_llvm_files = ":all_llvm_files",
     android_api29_libc_stub = ":android_api29_libc_stub",
     android_api29_stubs = ":android_api29_stubs",
+    android_arm64_libcxx_shared = ":android_arm64_libcxx_shared",
     clang = ":clang",
     clang_format = ":clang_format",
     clangxx = ":clangxx",

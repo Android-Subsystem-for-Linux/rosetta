@@ -24,7 +24,7 @@ pub(crate) mod abi {
 uniffi::setup_scaffolding!();
 
 #[global_allocator]
-static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static GLOBAL_ALLOCATOR: rosetta_mimalloc::MiMalloc = rosetta_mimalloc::MiMalloc;
 
 #[cfg(all(
     target_arch = "aarch64",

@@ -469,6 +469,10 @@ def _gfxstream_impl(rctx):
                     '"VK_USE_PLATFORM_DISPLAY_KHR",',
                     '"VK_USE_PLATFORM_DISPLAY_KHR",\n        "VK_USE_PLATFORM_WAYLAND_KHR",\n        "VK_USE_PLATFORM_XCB_KHR",\n        "VK_USE_PLATFORM_XLIB_KHR",',
                 ),
+                (
+                    '"@zlib",',
+                    '"@@//bazel/overlays:guest_zlib",',
+                ),
             ),
             "BUILD.drm.bazel": (
                 (

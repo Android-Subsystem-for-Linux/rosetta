@@ -21,6 +21,7 @@ android-display = [
 
 [dependencies]
 log = "0.4"
+rosetta-mimalloc = { path = "../../../framework/mimalloc" }
 thiserror = "2"
 
 [target.'cfg(unix)'.dependencies]

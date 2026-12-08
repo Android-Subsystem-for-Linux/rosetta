@@ -141,10 +141,14 @@ def main() -> None:
 
     if len(sys.argv) > 4:
         cargo_lock = pathlib.Path(sys.argv[4]).read_text(encoding="utf-8")
-        if 'name = "protoc-bin-vendored"' in cargo_lock:
-            errors.append(
-                "Cargo.lock must not contain protoc-bin-vendored (use @protobuf//:protoc instead)"
-            )
+        banned_crates = (
+            ("protoc-bin-vendored", "use @protobuf//:protoc instead"),
+            ("libmimalloc-sys", "use @mimalloc//:libmimalloc.so via //framework/mimalloc instead"),
+            ("oboe-sys", "use @oboe_rs submodule (3rdparty/oboe-rs) instead"),
+        )
+        for crate_name, reason in banned_crates:
+            if f'name = "{crate_name}"' in cargo_lock:
+                errors.append(f"Cargo.lock must not contain {crate_name} ({reason})")
 
     if errors:
         for err in errors:

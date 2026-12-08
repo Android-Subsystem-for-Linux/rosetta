@@ -81,9 +81,11 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
             # Prioritize API 29 dynamic libc.so ahead of parent dir static libc.a
             # (NDK r30 libc.a defines rust_eh_personality and collides with Rust libstd).
             "-L" + sysroot_rel + "/usr/lib/aarch64-linux-android/29",
-            # Static C++ runtime archives are only pulled in when C++ symbols are referenced.
-            "-lc++_static",
-            "-lc++abi",
+            # Link shared libc++_shared.so only when C++ symbols are actually referenced,
+            # so pure C/Rust libraries do not acquire an unused libc++_shared.so dependency.
+            "-Wl,--as-needed",
+            "-lc++_shared",
+            "-Wl,--no-as-needed",
             "-lm",
             "-Wl,-z,max-page-size=16384",
             "-Wl,-z,noexecstack",

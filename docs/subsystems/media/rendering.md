@@ -30,7 +30,7 @@
 - **硬件能力硬校验**：强制核对 `CAPSET_GFXSTREAM_VULKAN`，无硬件 Vulkan 时直接返回不可用；
 - **全链路显式同步零拷贝 WSI**：Wayland WSI 启用 `WSI_WL_BUFFER_NATIVE`（`zwp_linux_dmabuf_v1`）与 `wp_linux_drm_syncobj_v1` + `vk_drm_syncobj`（无 `wait_before_present` CPU 停顿）；同时编译开启 X11/XCB DRI3 WSI（`VK_KHR_xcb_surface` / `VK_KHR_xlib_surface`），支持 `Xwayland` 下的 Vulkan 应用；
 - **非一致内存缓存一致性**：`vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges` 对导出 DMA-BUF FD 调用 `DMA_BUF_IOCTL_SYNC`，保证 `HOST_VISIBLE | HOST_CACHED` 读写一致；
-- **最小容器自足回退**：`libasl-vulkan.so` 声明标准 `DT_NEEDED: libwayland-client.so.0` 与 `libxcb*.so`，同时在 `lib/private/` 随包提供 Debian ARM64 回退库——Wayland/X11 容器自动经 glibc SONAME 去重共享系统库，无 Wayland 库的最小 Vulkan Compute 容器自动回落到随包库。
+- **最小容器自足回退**：`libasl-vulkan.so` 与 Mesa Zink/gfxstream 客体库声明标准 `DT_NEEDED`（`libdrm.so.2`、`libz.so.1`、`libwayland-client.so.0` 与 `libxcb*.so`），并在 `lib/private/` 与 `lib/xta64/` 随包提供单份回退库——完整容器经 glibc SONAME 去重优先共享系统库，无系统库的最小容器自动回落到随包库。
 
 宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，详见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream6-个提交)）负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、无头 GLES `COMPOSER_OVERLAY` AHB 导出、GL+VK 共存内存 flush 保护、Vulkan 1.1 `vkQueueSubmit2` 自动降级、外部预打开 `libvulkan.so` 句柄注入（`setVulkanLibraryHandle`，供 `libadrenotools` 自定义驱动复用），以及在未绑定 AHB 图像上按 `rowPitch == 0 || size == 0` 触发 deferred AHB stride 补全（兼容 Turnip `fdl_pitch` 未解析时返回 `rowPitch=1, size=0`）。
 
@@ -68,5 +68,5 @@ bazel build //runtime/display/native:libgfxstream_backend_so //runtime/display/n
 bazel test //guest/graphics/... //runtime/display/...                                # 单测、Clippy、符号与 16 KB 对齐审计
 ```
 
-- **客体包校核（`guest/graphics/pack_bundle.py`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制断言 AArch64 ELF64、GLIBC 符号上限（≤ `2.38`）、无 `DF_STATIC_TLS`（所有客体库以 `-ftls-model=local-dynamic` 编译，确保 `dlopen` 与 Box64 动态装载安全）、`DT_RPATH`（禁用 `DT_RUNPATH`）与各库符号隔离（`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`）；
-- **宿主库审计（`elf_audit_test`）**：强制校验 `libgfxstream_backend.so`、`librosetta_display.so` 与 `libadrenotools` 三件套（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 29 stub 或同包声明库内。
+- **客体包校核（`guest/graphics/pack_bundle.py`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制断言 AArch64 ELF64、GLIBC 符号上限（≤ `2.38`）、无 `DF_STATIC_TLS`（所有客体库以 `-ftls-model=local-dynamic` 编译，确保 `dlopen` 与 Box64 动态装载安全）、`DT_RPATH`（禁用 `DT_RUNPATH`）、各库符号隔离（`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`）以及零重复静态嵌入（`libdrm.so.2` 与 `libz.so.1` 为全包唯一提供方）；
+- **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：强制校验 `libgfxstream_backend.so`、`librosetta_display.so`、`libxkbcommon.so`、`liblinkernsbypass.so` 与 `libadrenotools` 三件套（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、动态导入符号全部落在 Android API 29 stub 或同包声明库内，且共享库符号在整包 APK 中无重复定义。

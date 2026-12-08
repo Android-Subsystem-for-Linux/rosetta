@@ -1,4 +1,5 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -7,6 +8,11 @@ exports_files([
     "include/sndfile.h",
     "include/sndfile.hh",
 ])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
 
 # Fixed Android ARM64 API 29 configuration (zero external Xiph/MPEG/SQLite deps).
 genrule(
@@ -106,10 +112,25 @@ genrule(
 EOF""",
 )
 
-cc_library(
-    name = "sndfile",
+py_binary(
+    name = "create_symbols_file",
+    srcs = ["src/create_symbols_file.py"],
+    main = "src/create_symbols_file.py",
+)
+
+genrule(
+    name = "sndfile_version_script",
+    outs = ["libsndfile.map"],
+    cmd = "$(execpath :create_symbols_file) linux 1.2.2 > $@",
+    tools = [":create_symbols_file"],
+)
+
+cc_binary(
+    name = "libsndfile.so",
     srcs = [
         ":config_h",
+        "include/sndfile.h",
+        "include/sndfile.hh",
         "src/ALAC/ALACAudioTypes.h",
         "src/ALAC/ALACBitUtilities.c",
         "src/ALAC/ALACBitUtilities.h",
@@ -228,22 +249,42 @@ cc_library(
         "src/wve.c",
         "src/xi.c",
     ],
-    hdrs = [
-        "include/sndfile.h",
-        "include/sndfile.hh",
-    ],
+    additional_linker_inputs = [":sndfile_version_script"],
     copts = [
         "-std=gnu99",
         "-O2",
+        "-fPIC",
         "-w",
     ],
     includes = [
         "include",
         "src",
     ],
-    linkopts = ["-lm"],
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
+    linkopts = [
+        "-Wl,-soname,libsndfile.so",
+        "-Wl,-z,max-page-size=16384",
+        "-Wl,--no-undefined",
+        "-Wl,--undefined-version",
+        "-Wl,--version-script=$(execpath :sndfile_version_script)",
+        "-lm",
     ],
+    linkshared = True,
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "sndfile_import",
+    shared_library = ":libsndfile.so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_library(
+    name = "sndfile",
+    hdrs = [
+        "include/sndfile.h",
+        "include/sndfile.hh",
+    ],
+    includes = ["include"],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [":sndfile_import"],
 )

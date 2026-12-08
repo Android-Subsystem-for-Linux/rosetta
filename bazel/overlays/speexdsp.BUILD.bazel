@@ -1,10 +1,15 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "COPYING",
 ])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
 
 genrule(
     name = "speexdsp_config_types_h",
@@ -24,9 +29,16 @@ typedef uint32_t spx_uint32_t;
 EOF""",
 )
 
-cc_library(
-    name = "speexdsp",
+cc_binary(
+    name = "libspeexdsp.so",
     srcs = [
+        ":speexdsp_config_types_h",
+        "include/speex/speex_buffer.h",
+        "include/speex/speex_echo.h",
+        "include/speex/speex_jitter.h",
+        "include/speex/speex_preprocess.h",
+        "include/speex/speex_resampler.h",
+        "include/speex/speexdsp_types.h",
         "libspeexdsp/arch.h",
         "libspeexdsp/bfin.h",
         "libspeexdsp/buffer.c",
@@ -54,6 +66,42 @@ cc_library(
         "libspeexdsp/smallft.h",
         "libspeexdsp/vorbis_psy.h",
     ],
+    copts = [
+        "-O2",
+        "-fPIC",
+        "-fvisibility=hidden",
+        '-DEXPORT=__attribute__((visibility(\\"default\\")))',
+        "-w",
+    ],
+    includes = [
+        "include",
+        "include/speex",
+    ],
+    linkopts = [
+        "-Wl,-soname,libspeexdsp.so",
+        "-Wl,-z,max-page-size=16384",
+        "-Wl,--no-undefined",
+        "-lm",
+    ],
+    linkshared = True,
+    local_defines = [
+        "FLOATING_POINT",
+        "USE_SMALLFT",
+        "USE_NEON",
+        "VAR_ARRAYS",
+        "HAVE_STDINT_H=1",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "speexdsp_import",
+    shared_library = ":libspeexdsp.so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_library(
+    name = "speexdsp",
     hdrs = [
         ":speexdsp_config_types_h",
         "include/speex/speex_buffer.h",
@@ -63,26 +111,10 @@ cc_library(
         "include/speex/speex_resampler.h",
         "include/speex/speexdsp_types.h",
     ],
-    copts = [
-        "-O2",
-        "-fvisibility=hidden",
-        "-w",
-    ],
     includes = [
         "include",
         "include/speex",
     ],
-    linkopts = ["-lm"],
-    local_defines = [
-        "FLOATING_POINT",
-        "USE_SMALLFT",
-        "USE_NEON",
-        "VAR_ARRAYS",
-        "HAVE_STDINT_H=1",
-        "EXPORT=",
-    ],
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [":speexdsp_import"],
 )

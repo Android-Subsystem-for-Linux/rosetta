@@ -66,7 +66,7 @@ flowchart TB
 - `opt/init/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `tini` 与许可证（`--init` 只读 bind 到 `/sbin/docker-init`）；
 - `opt/glibc/`：供 `xta64` 使用的私有 AArch64 glibc、`ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
 - `opt/xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
-- `opt/graphics/`（随 `runtime/display/android` 引入）：`guest/graphics` 交叉编译的 Linux ARM64 图形载荷（`lib/` 仅含 `.metadata` 物化的标准 SONAME 符号链接；`lib/private/` 隔离 `libasl-egl.so`/`libasl-gbm.so`/`libasl-gles.so`/`libasl-vulkan.so`/`libmobileglues.so`/7 个 gfxstream 客体库/`libc++.so.1` 与回退 `libwayland-client.so.0`/`libffi.so.8`；`lib/zink/`、`lib/dri/` 与 `lib/xta64/` 承载 Mesa Zink、`asl_drv_video.so` 与 Box64 图形闭包；`bin/asl-desktop-session`、Vulkan ICD JSON、MobileGlues 配置与 `SHA256SUMS`）；
+- `opt/graphics/`（随 `runtime/display/android` 引入）：`guest/graphics` 交叉编译的 Linux ARM64 图形载荷（`lib/` 仅含 `.metadata` 物化的标准 SONAME 符号链接；`lib/private/` 隔离 `libasl-egl.so`/`libasl-gbm.so`/`libasl-gles.so`/`libasl-vulkan.so`/`libmobileglues.so`/7 个 gfxstream 客体库/`libdrm.so.2`/`libc++.so.1` 与回退 `libz.so.1`/`libwayland-client.so.0`/`libffi.so.8`；`lib/zink/`、`lib/dri/` 与 `lib/xta64/` 承载 Mesa Zink、`asl_drv_video.so` 与 Box64 图形闭包；`bin/asl-desktop-session`、Vulkan ICD JSON、MobileGlues 配置与 `SHA256SUMS`）；
 - `opt/audio/`（随 `runtime/audio/android` 引入）：ALSA 与 PipeWire 客户端只读配置模板；
 - `run/{pulse,wayland,xdg}/`（由 `//runtime/core/sentry/assets:mnt` 通过 `bundle_tree.empty_dirs` 生成）：仅含 `{}` 隐身 `.metadata`，由 `decorfs` 物化为 `0555` 只读纯空挂载点目录。
 

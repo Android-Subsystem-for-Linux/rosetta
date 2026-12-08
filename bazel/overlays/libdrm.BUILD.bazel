@@ -1,7 +1,9 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary")
 
 package(default_visibility = ["//visibility:public"])
+
+exports_files(["LICENSE"])
 
 cc_library(
     name = "libdrm_fourcc",
@@ -26,14 +28,24 @@ genrule(
     name = "gen_generated_static_table_fourcc_h",
     srcs = ["include/drm/drm_fourcc.h"],
     outs = ["generated_static_table_fourcc.h"],
-    cmd = "$(execpath :gen_table_fourcc_py) $(location include/drm/drm_fourcc.h) $@",
+    cmd = "$(execpath :gen_table_fourcc_py) $(execpath include/drm/drm_fourcc.h) $@",
     tools = [":gen_table_fourcc_py"],
 )
 
-cc_library(
-    name = "libdrm",
+_LIBDRM_PUBLIC_HDRS = [
+    "include/drm/drm.h",
+    "include/drm/drm_fourcc.h",
+    "include/drm/drm_mode.h",
+    "xf86drm.h",
+    "xf86drmHash.h",
+    "xf86drmMode.h",
+    "xf86drmRandom.h",
+]
+
+cc_binary(
+    name = "libdrm.so.2",
     srcs = [
-        "generated_static_table_fourcc.h",
+        ":gen_generated_static_table_fourcc_h",
         "libdrm_macros.h",
         "util_math.h",
         "xf86drm.c",
@@ -41,17 +53,11 @@ cc_library(
         "xf86drmMode.c",
         "xf86drmRandom.c",
         "xf86drmSL.c",
-    ],
-    hdrs = [
-        "include/drm/drm.h",
-        "include/drm/drm_fourcc.h",
-        "include/drm/drm_mode.h",
-        "xf86drm.h",
-        "xf86drmHash.h",
-        "xf86drmMode.h",
-        "xf86drmRandom.h",
-    ],
+    ] + _LIBDRM_PUBLIC_HDRS,
     copts = [
+        "-O2",
+        "-fPIC",
+        "-fvisibility=hidden",
         "-D_GNU_SOURCE",
         "-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1",
         "-DHAVE_VISIBILITY=1",
@@ -63,4 +69,28 @@ cc_library(
         "include",
         "include/drm",
     ],
+    linkopts = [
+        "-Wl,-soname,libdrm.so.2",
+        "-Wl,--no-undefined",
+        "-Wl,--disable-new-dtags",
+        "-Wl,-rpath,$ORIGIN:$ORIGIN/private:$ORIGIN/..",
+        "-lm",
+    ],
+    linkshared = True,
+)
+
+cc_import(
+    name = "libdrm_import",
+    shared_library = ":libdrm.so.2",
+)
+
+cc_library(
+    name = "libdrm",
+    hdrs = _LIBDRM_PUBLIC_HDRS,
+    includes = [
+        ".",
+        "include",
+        "include/drm",
+    ],
+    deps = [":libdrm_import"],
 )

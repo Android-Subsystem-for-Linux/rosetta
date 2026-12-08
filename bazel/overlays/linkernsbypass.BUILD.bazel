@@ -1,24 +1,50 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["LICENSE"])
 
-cc_library(
-    name = "linkernsbypass",
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+genrule(
+    name = "linkernsbypass_version_script",
+    outs = ["linkernsbypass.map"],
+    cmd = """cat > $@ <<'EOF'
+{
+  global:
+    linkernsbypass_load_status;
+    android_create_namespace;
+    android_create_namespace_escape;
+    android_get_exported_namespace;
+    android_link_namespaces_all_libs;
+    android_link_namespaces;
+    linkernsbypass_link_namespace_to_default_all_libs;
+    linkernsbypass_namespace_dlopen;
+    linkernsbypass_namespace_dlopen_unique;
+  local:
+    *;
+};
+EOF""",
+)
+
+cc_binary(
+    name = "liblinkernsbypass.so",
     srcs = [
         "android_linker_ns.cpp",
+        "android_linker_ns.h",
         "elf_soname_patcher.cpp",
         "elf_soname_patcher.h",
     ],
-    hdrs = [
-        "android_linker_ns.h",
-    ],
+    additional_linker_inputs = [":linkernsbypass_version_script"],
     copts = [
         "-std=c++17",
         "-O2",
         "-fPIC",
-        "-fvisibility=hidden",
         "-Wall",
         "-Wextra",
         "-Wno-unused-parameter",
@@ -26,10 +52,27 @@ cc_library(
         "-Wno-format-truncation",
     ],
     includes = ["."],
-    linkopts = ["-ldl"],
-    linkstatic = True,
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
+    linkopts = [
+        "-Wl,-soname,liblinkernsbypass.so",
+        "-Wl,-z,max-page-size=16384",
+        "-Wl,--no-undefined",
+        "-Wl,--version-script=$(execpath :linkernsbypass_version_script)",
+        "-ldl",
     ],
+    linkshared = True,
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "linkernsbypass_import",
+    shared_library = ":liblinkernsbypass.so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_library(
+    name = "linkernsbypass",
+    hdrs = ["android_linker_ns.h"],
+    includes = ["."],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [":linkernsbypass_import"],
 )

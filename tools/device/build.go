@@ -107,6 +107,20 @@ func (t *tool) bazelBuildSingle(config, target string) (string, error) {
 	return paths[0], nil
 }
 
+// pushAndroidLibs builds Android shared library targets and pushes them into d.dir.
+func (t *tool) pushAndroidLibs(d *device, config string, targets ...string) error {
+	paths, err := t.bazelBuild(config, targets...)
+	if err != nil {
+		return err
+	}
+	for _, p := range paths {
+		if err := d.push(p, filepath.Base(p)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // copyFile copies src to dst with mode, replacing any existing file.
 func copyFile(src, dst string, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {

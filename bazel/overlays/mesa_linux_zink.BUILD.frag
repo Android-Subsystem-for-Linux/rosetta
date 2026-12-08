@@ -576,7 +576,7 @@ cc_library(
         ":mesa_util",
         ":mesa_util_c11",
         "@libdrm",
-        "@zlib",
+        "@@//bazel/overlays:guest_zlib",
     ],
 )
 
@@ -1190,7 +1190,7 @@ cc_library(
         ":nir",
         ":xmlconfig",
         "@libdrm",
-        "@zlib",
+        "@@//bazel/overlays:guest_zlib",
     ],
 )
 
@@ -1231,7 +1231,7 @@ cc_library(
         ":zink_loader",
         ":zink_mesa_hdrs",
         "@libdrm",
-        "@zlib",
+        "@@//bazel/overlays:guest_zlib",
     ],
 )
 
@@ -1298,7 +1298,7 @@ cc_library(
         ":xmlconfig",
         ":zink_mesa_hdrs",
         "@libdrm",
-        "@zlib",
+        "@@//bazel/overlays:guest_zlib",
     ],
 )
 

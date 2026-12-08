@@ -16,8 +16,8 @@ shim-abi = { path = "../../../contracts/shim-abi" }
 yaxpeax-x86 = { version = "=2.2.0", default-features = false, features = ["std", "behavior"] }
 uniffi = "=0.33.0"
 thiserror = "2"
-# Android API 29+ 启用原生 ELF TLS，dlopen 共享库禁止使用 initial-exec (DF_STATIC_TLS)。
-mimalloc = { version = "=0.1.52", default-features = false, features = ["local_dynamic_tls"] }
+# 宿主 Rust 库统一动态链接独立的 libmimalloc.so（本地动态 TLS，兼容 Android API 29+ dlopen）。
+rosetta-mimalloc = { path = "../../../framework/mimalloc" }
 yaxpeax-arm = "=0.5.0"
 yaxpeax-arch = "0.3"
 zerocopy = { version = "0.8", features = ["derive"] }

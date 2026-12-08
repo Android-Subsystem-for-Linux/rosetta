@@ -63,13 +63,17 @@ func (t *tool) runPeer(peer, driver string, flags []string, emission bool) error
 	if err := d.push(driver, "probe"); err != nil {
 		return err
 	}
-	argv := t.taskset(append(append([]string{d.path("probe")}, flags...), d.path("peer")))
+	if err := t.pushAndroidLibs(d, "android_release", "//framework/mimalloc:libmimalloc_so"); err != nil {
+		return err
+	}
+	envArgs := []string{"env", "LD_LIBRARY_PATH=" + d.dir}
 	if emission {
-		argv = append([]string{"env", "SHIM_EMIT_DIR=" + d.path("emission")}, argv...)
+		envArgs = append(envArgs, "SHIM_EMIT_DIR="+d.path("emission"))
 		if _, err := d.output("shell", "mkdir", d.path("emission")); err != nil {
 			return err
 		}
 	}
+	argv := append(envArgs, t.taskset(append(append([]string{d.path("probe")}, flags...), d.path("peer")))...)
 	code, err := d.runLogged(argv, filepath.Join(t.report, "device.log"))
 	if err != nil {
 		return err

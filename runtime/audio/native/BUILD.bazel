@@ -1,3 +1,4 @@
+load("@oboe_rs//:defs.bzl", "oboe_rust_library")
 load("@rules_cc//cc:defs.bzl", "cc_import")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
@@ -24,11 +25,51 @@ _ANDROID_ARM64 = [
 ]
 
 # ---------------------------------------------------------------------------
-# 1. Embedded PulseAudio 17.0 shared libraries (pure Bazel cc_binary + audit)
+# 1. Embedded PulseAudio 17.0 & audio DSP shared libraries (pure Bazel + audit)
 # ---------------------------------------------------------------------------
+oboe_rust_library(
+    name = "oboe",
+    num_derive = "@crates//:num-derive",
+    num_traits = "@crates//:num-traits",
+)
+
+android_elf_audit(
+    name = "liboboe_so",
+    elf = "@oboe_rs//sys:liboboe.so",
+    extra_providers = ["//bazel/toolchains/ndk:libc++_shared_so"],
+    required_exports = [
+        "_ZN4oboe13getSdkVersionEv",
+        "_ZN4oboe18AudioStreamBuilder17isAAudioSupportedEv",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libsndfile_so",
+    elf = "@libsndfile//:libsndfile.so",
+    required_exports = [
+        "sf_open",
+        "sf_close",
+        "sf_readf_float",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libspeexdsp_so",
+    elf = "@speexdsp//:libspeexdsp.so",
+    required_exports = [
+        "speex_resampler_init",
+        "speex_resampler_process_interleaved_float",
+        "speex_resampler_destroy",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
 android_elf_audit(
     name = "libpulsecommon_so",
     elf = "@pulseaudio//:libpulsecommon-17.0.so",
+    extra_providers = [":libsndfile_so"],
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -42,7 +83,11 @@ android_elf_audit(
 android_elf_audit(
     name = "libpulsecore_so",
     elf = "@pulseaudio//:libpulsecore-17.0.so",
-    extra_providers = [":libpulsecommon_so"],
+    extra_providers = [
+        ":libpulsecommon_so",
+        ":libsndfile_so",
+        ":libspeexdsp_so",
+    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -129,9 +174,10 @@ rust_shared_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
+        ":oboe",
         ":rosetta_audio_build_script",
+        "//framework/mimalloc:rosetta_mimalloc",
         "@crates//:libc",
-        "@crates//:oboe",
         "@crates//:tokio",
         "@crates//:uniffi",
     ],
@@ -144,6 +190,7 @@ rust_library(
     crate_name = "rosetta_audio",
     edition = "2024",
     deps = [
+        "//framework/mimalloc:rosetta_mimalloc",
         "@crates//:tokio",
     ],
 )
@@ -160,10 +207,13 @@ android_elf_audit(
     name = "librosetta_audio_so",
     elf = ":rosetta_audio",
     extra_providers = [
+        ":liboboe_so",
         ":libprotocol_native_so",
         ":libpulse_so",
         ":libpulsecommon_so",
         ":libpulsecore_so",
+        "//bazel/toolchains/ndk:libc++_shared_so",
+        "//framework/mimalloc:libmimalloc_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )
@@ -193,8 +243,9 @@ rust_library(
     edition = "2024",
     target_compatible_with = _ANDROID_ARM64,
     deps = [
+        ":oboe",
         ":rosetta_audio_oboe_build_script",
-        "@crates//:oboe",
+        "//framework/mimalloc:rosetta_mimalloc",
     ],
 )
 
@@ -226,6 +277,7 @@ bundle_tree(
         for src in _STATIC_ASSETS
     } | {
         "//:LICENSE": "licenses/audio/Rosetta-GPL-3.0.txt",
+        "@oboe_rs//sys:oboe/LICENSE": "licenses/audio/Oboe-LICENSE.txt",
         "@libsndfile//:COPYING": "licenses/audio/libsndfile-copyright.txt",
         "@pulseaudio//:LGPL": "licenses/audio/PulseAudio-LGPL.txt",
         "@pulseaudio//:LICENSE": "licenses/audio/PulseAudio-LICENSE.txt",

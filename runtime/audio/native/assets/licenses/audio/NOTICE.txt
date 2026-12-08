@@ -5,12 +5,13 @@ The corresponding source and build files are in runtime/audio and
 android/sys/audio of https://github.com/Android-Subsystem-for-Linux/rosetta
 
 oboe-rs and oboe-sys by K. <kayo@illumium.org> and contributors use the
-Apache License 2.0. The Rosetta fork updates Oboe, generates matching
-Android bindings and changes ownership of callback state.
+Apache License 2.0. The Rosetta fork (3rdparty/oboe-rs) updates Oboe, adds native
+Bazel rules building standalone liboboe.so, generates matching Android bindings,
+and changes ownership of callback state.
 https://github.com/Android-Subsystem-for-Linux/oboe-rs
 
 Google Oboe is copyright The Android Open Source Project and its contributors.
-See Oboe-AUTHORS.txt and Apache-2.0.txt.
+See Oboe-LICENSE.txt, Oboe-AUTHORS.txt and Apache-2.0.txt.
 https://github.com/google/oboe
 
 PulseAudio upstream license information, the LGPL and the WebKit filter
@@ -18,15 +19,17 @@ notice are distributed here. PulseAudio-G711.txt contains the Sun notice.
 https://www.freedesktop.org/wiki/Software/PulseAudio/
 
 The accompanying libsndfile and speexdsp copyright files come from the pinned
-upstream release archives built by Bazel and linked into the native audio
-libraries. libsndfile also contains components from Apple (ALAC, Apache-2.0),
-Jutta Degener and Carsten Bormann (GSM 06.10), and Sun Microsystems (G.72x).
-See the corresponding libsndfile notices and Apache-2.0.txt.
+upstream release archives built by Bazel as standalone shared libraries
+(libsndfile.so and libspeexdsp.so). libsndfile also contains components from
+Apple (ALAC, Apache-2.0), Jutta Degener and Carsten Bormann (GSM 06.10), and
+Sun Microsystems (G.72x). See the corresponding libsndfile notices and
+Apache-2.0.txt.
 
 NDK-LLVM-runtime.txt contains the common LLVM license and the component
 notices for compiler-rt, libc++ and libc++abi from Android NDK r30's
-NOTICE.toolchain. Rust-runtime.txt lists the Rust libraries linked by the
-audio module, with their author attributions and applicable MIT and MPL-2.0
-terms. The repository pins exact versions in Cargo.lock, MODULE.bazel (with
-Bazel overlays for PulseAudio 17.0, libsndfile 1.2.2 and speexdsp 1.2.1),
-and android/gradle.properties (NDK version setting).
+NOTICE.toolchain (linked dynamically via libc++_shared.so). Rust-runtime.txt
+lists the Rust libraries linked by the audio module, with their author
+attributions and applicable MIT and MPL-2.0 terms. The repository pins exact
+versions in Cargo.lock, MODULE.bazel (with Bazel overlays for PulseAudio 17.0,
+libsndfile 1.2.2, speexdsp 1.2.1 and mimalloc 3.3.2), 3rdparty/oboe-rs, and
+bazel/toolchains/android_versions.bzl (NDK version setting).

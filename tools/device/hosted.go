@@ -123,6 +123,9 @@ func (t *tool) unpack(d *device, peer, driver, rootfs string) error {
 			return err
 		}
 	}
+	if err := t.pushAndroidLibs(d, "android_release", "//framework/mimalloc:libmimalloc_so"); err != nil {
+		return err
+	}
 	_, err = d.output("shell", "cd "+d.dir+" && mkdir -p rootfs && tar -xpf rootfs.tar -C rootfs && rm rootfs.tar")
 	return err
 }
@@ -142,9 +145,8 @@ func (h *hosted) run(report string, r hostedRun) (int, error) {
 	}
 	argv = append(append(argv, r.extra...), "--")
 	argv = h.t.taskset(append(argv, r.argv...))
-	if len(r.environment) > 0 {
-		argv = append(append([]string{"env"}, r.environment...), argv...)
-	}
+	envArgs := append([]string{"env", "LD_LIBRARY_PATH=" + d.dir}, r.environment...)
+	argv = append(envArgs, argv...)
 	if err := os.MkdirAll(report, 0o755); err != nil {
 		return 0, err
 	}

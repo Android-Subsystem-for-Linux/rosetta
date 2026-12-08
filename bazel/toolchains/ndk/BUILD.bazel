@@ -1,4 +1,5 @@
-load(":tools_toolchain.bzl", "ndk_tool")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load(":tools_toolchain.bzl", "ndk_strip_lib", "ndk_tool")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -33,11 +34,27 @@ toolchain_type(name = "tools_toolchain_type")
         "libclang_runtime_files",
         "android_api29_stubs",
         "android_api29_libc_stub",
+        "android_arm64_libcxx_shared",
         "llvm_tool_files",
         "sysroot_files",
         "all_llvm_files",
     )
 ]
+
+ndk_strip_lib(
+    name = "libc++_shared_raw",
+    out = "libc++_shared.so",
+    tool = "android_arm64_libcxx_shared",
+)
+
+android_elf_audit(
+    name = "libc++_shared_so",
+    elf = ":libc++_shared_raw",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+)
 
 # Lazy RBE Linux x86_64 toolchains: @ndk_tools_linux_x86_64 is only fetched when --config=rbe selects them.
 # Lazy local host toolchains: @ndk_tools is only fetched when //bazel/platforms:local selects them.

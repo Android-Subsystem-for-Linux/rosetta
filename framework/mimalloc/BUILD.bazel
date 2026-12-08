@@ -1,0 +1,48 @@
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+android_elf_audit(
+    name = "libmimalloc_so",
+    elf = "@mimalloc//:libmimalloc.so",
+    required_exports = [
+        "mi_collect",
+        "mi_free",
+        "mi_malloc_aligned",
+        "mi_realloc_aligned",
+        "mi_zalloc_aligned",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+rust_library(
+    name = "rosetta_mimalloc",
+    srcs = ["src/lib.rs"],
+    crate_name = "rosetta_mimalloc",
+    edition = "2024",
+    link_deps = ["@mimalloc//:mimalloc"],
+)
+
+rust_clippy_test(
+    name = "mimalloc_clippy_host_test",
+    targets = [":rosetta_mimalloc"],
+)
+
+rust_clippy_test(
+    name = "mimalloc_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":rosetta_mimalloc"],
+)

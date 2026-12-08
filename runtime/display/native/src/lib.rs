@@ -39,6 +39,9 @@ pub use video::bridge::NativeVideoCommand;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub use video::server::{NativeVideoCodecCap, NativeVideoInputMeta};
 
+#[global_allocator]
+static GLOBAL_ALLOCATOR: rosetta_mimalloc::MiMalloc = rosetta_mimalloc::MiMalloc;
+
 #[cfg(all(target_os = "android", feature = "android-display"))]
 uniffi::setup_scaffolding!();
 

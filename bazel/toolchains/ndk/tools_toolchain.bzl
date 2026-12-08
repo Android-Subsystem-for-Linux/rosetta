@@ -18,6 +18,7 @@ NdkToolsInfo = provider(
         "libclang_runtime_files",
         "android_api29_stubs",
         "android_api29_libc_stub",
+        "android_arm64_libcxx_shared",
         "llvm_tool_files",
         "sysroot_files",
         "all_llvm_files",
@@ -41,6 +42,7 @@ def _ndk_tools_toolchain_impl(ctx):
         libclang_runtime_files = ctx.attr.libclang_runtime_files.files,
         android_api29_stubs = ctx.attr.android_api29_stubs.files,
         android_api29_libc_stub = ctx.file.android_api29_libc_stub,
+        android_arm64_libcxx_shared = ctx.file.android_arm64_libcxx_shared,
         llvm_tool_files = ctx.attr.llvm_tool_files.files,
         sysroot_files = ctx.attr.sysroot_files.files,
         all_llvm_files = ctx.attr.all_llvm_files.files,
@@ -65,6 +67,7 @@ ndk_tools_toolchain = rule(
         "libclang_runtime_files": attr.label(mandatory = True),
         "android_api29_stubs": attr.label(mandatory = True),
         "android_api29_libc_stub": attr.label(mandatory = True, allow_single_file = True),
+        "android_arm64_libcxx_shared": attr.label(mandatory = True, allow_single_file = True),
         "llvm_tool_files": attr.label(mandatory = True),
         "sysroot_files": attr.label(mandatory = True),
         "all_llvm_files": attr.label(mandatory = True),
@@ -84,6 +87,32 @@ ndk_tool = rule(
     implementation = _ndk_tool_impl,
     attrs = {
         "tool": attr.string(mandatory = True),
+    },
+    toolchains = ["//bazel/toolchains/ndk:tools_toolchain_type"],
+)
+
+def _ndk_strip_lib_impl(ctx):
+    ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
+    src = getattr(ndk, ctx.attr.tool)
+    out = ctx.actions.declare_file(ctx.attr.out)
+    ctx.actions.run(
+        executable = ndk.llvm_strip,
+        arguments = ["--strip-unneeded", "-o", out.path, src.path],
+        inputs = depset(
+            direct = [src, ndk.llvm_strip],
+            transitive = [ndk.llvm_runtime_libs],
+        ),
+        outputs = [out],
+        mnemonic = "NdkStripLib",
+        progress_message = "Stripping NDK runtime library %s" % out.basename,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+ndk_strip_lib = rule(
+    implementation = _ndk_strip_lib_impl,
+    attrs = {
+        "tool": attr.string(mandatory = True),
+        "out": attr.string(mandatory = True),
     },
     toolchains = ["//bazel/toolchains/ndk:tools_toolchain_type"],
 )

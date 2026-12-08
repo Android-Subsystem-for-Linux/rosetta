@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [渲染栈](rendering.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**宿主 `DisplayRole` 内置基于上游 Smithay（仅启用 `wayland_frontend`，不拉入 `drm`/`gbm`/`libinput`/`libseat`/`glow`/`ash` 等桌面 Linux 后端）的标准 Wayland Server 与轻量级浮动/平铺窗口管理器（`runtime/display/native/src/wayland/`，配合 Bazel 自包含静态编译的 `libxkbcommon 1.13.3`、`calloop`、`tiny-skia` 与 `fontdue`，无宿主 C `libwayland` 或 `wlroots` 依赖），对外发布 32 项现代 Wayland 全局协议、零废弃协议，支持零嵌套合成器直连多窗口桌面、原版 `xwayland-satellite` 无根 X11 与未修改第三方嵌套合成器。** 整体分层与硬件呈现见 [图形与媒体架构](architecture.md)。
+**宿主 `DisplayRole` 内置基于上游 Smithay（仅启用 `wayland_frontend`，不拉入 `drm`/`gbm`/`libinput`/`libseat`/`glow`/`ash` 等桌面 Linux 后端）的标准 Wayland Server 与轻量级浮动/平铺窗口管理器（`runtime/display/native/src/wayland/`，配合 Bazel 独立共享库 `libxkbcommon.so`（1.13.3）、`calloop`、`tiny-skia` 与 `fontdue`，无宿主 C `libwayland` 或 `wlroots` 依赖），对外发布 32 项现代 Wayland 全局协议、零废弃协议，支持零嵌套合成器直连多窗口桌面、原版 `xwayland-satellite` 无根 X11 与未修改第三方嵌套合成器。** 整体分层与硬件呈现见 [图形与媒体架构](architecture.md)。
 
 ## 已发布协议清单
 
@@ -31,7 +31,7 @@
 | 窗口管理 | `xdg_wm_dialog_v1` | 1 | Smithay | 模态对话框标记，点击父窗口时自动将键盘焦点重定向至顶层模态子窗口 |
 | 窗口管理 | `zwlr_foreign_toplevel_manager_v1` | 3 | 自研 | 上游 Smithay 未提供；向 `waybar`（`wlr/taskbar`）等面板实时广播窗口标题、`app_id`、状态与输出，并响应远程激活/最小化/最大化/全屏/关闭请求 |
 | 窗口管理 | `ext_foreign_toplevel_list_v1` | 1 | Smithay | 标准上游顶层窗口只读列表与稳定 `asl-tl-<id>` `identifier` 广播 |
-| 输入与光标 | `wl_seat` | 9 | Smithay | 指针、键盘（静态 `libxkbcommon 1.13.3` 编译内嵌 `keymap_us.xkb`，经密封/匿名 memfd 下发）与 10 点多点触控 |
+| 输入与光标 | `wl_seat` | 9 | Smithay | 指针、键盘（动态链接 `libxkbcommon.so` 1.13.3 编译内嵌 `keymap_us.xkb`，经密封/匿名 memfd 下发）与 10 点多点触控 |
 | 输入与光标 | `wp_cursor_shape_manager_v1` | 1 | Smithay | 标准指针形状请求，与客户端光标表面及默认 24×24 硬件光标协同 |
 | 输入与光标 | `zwp_relative_pointer_manager_v1` | 1 | Smithay | Android `requestPointerCapture` 相对鼠标位移投递（适配 3D 游戏与远程桌面） |
 | 输入与光标 | `zwp_pointer_constraints_v1` | 1 | Smithay | 指针锁定与区域限制，经 `PointerConstraintsHandler` 双向联动 Android 侧捕获状态 |

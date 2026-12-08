@@ -23,6 +23,7 @@ _ANDROID_ARM64 = [
 ]
 
 _WAYLAND_DEPS = [
+    "//framework/mimalloc:rosetta_mimalloc",
     "@crates//:calloop",
     "@crates//:fontdue",
     "@crates//:libc",
@@ -63,8 +64,25 @@ cc_library(
 )
 
 android_elf_audit(
+    name = "liblinkernsbypass_so",
+    elf = "@liblinkernsbypass//:liblinkernsbypass.so",
+    extra_providers = ["//bazel/toolchains/ndk:libc++_shared_so"],
+    required_exports = [
+        "linkernsbypass_load_status",
+        "android_create_namespace",
+        "linkernsbypass_namespace_dlopen",
+        "linkernsbypass_namespace_dlopen_unique",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
     name = "libadrenotools_so",
     elf = "@libadrenotools//:libadrenotools.so",
+    extra_providers = [
+        ":liblinkernsbypass_so",
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
     required_exports = [
         "adrenotools_open_libvulkan",
     ],
@@ -74,6 +92,10 @@ android_elf_audit(
 android_elf_audit(
     name = "libhook_impl_so",
     elf = "@libadrenotools//:libhook_impl.so",
+    extra_providers = [
+        ":liblinkernsbypass_so",
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -111,6 +133,7 @@ android_gfxstream_so(
 android_elf_audit(
     name = "libgfxstream_backend_so",
     elf = ":libgfxstream_backend_built",
+    extra_providers = ["//bazel/toolchains/ndk:libc++_shared_so"],
     required_exports = [
         "rosetta_gfxstream_open_color_buffer",
         "rosetta_gfxstream_close_color_buffer",
@@ -162,9 +185,24 @@ rust_shared_library(
 )
 
 android_elf_audit(
+    name = "libxkbcommon_so",
+    elf = "@libxkbcommon//:libxkbcommon.so",
+    required_exports = [
+        "xkb_context_new",
+        "xkb_keymap_new_from_string",
+        "xkb_state_new",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
     name = "rosetta_display_so",
     elf = ":rosetta_display",
-    extra_providers = [":libgfxstream_backend_so"],
+    extra_providers = [
+        ":libgfxstream_backend_so",
+        ":libxkbcommon_so",
+        "//framework/mimalloc:libmimalloc_so",
+    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 

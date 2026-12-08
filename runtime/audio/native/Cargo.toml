@@ -13,10 +13,14 @@ crate-type = ["cdylib", "rlib"]
 pulse-server = ["dep:bindgen", "dep:libc", "dep:tokio", "dep:uniffi"]
 
 [dependencies]
+rosetta-mimalloc = { path = "../../../framework/mimalloc" }
 tokio = { version = "1", default-features = false, features = ["rt", "sync"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-oboe = { git = "https://github.com/Android-Subsystem-for-Linux/oboe-rs", rev = "ed99e973736d48b93d0565cb6baa35ebd71d0c3c", default-features = false }
+# oboe 本体由 3rdparty/oboe-rs 子模块（@oboe_rs）原生 Bazel 构建并拆出 liboboe.so，
+# 此处仅声明其依赖的纯 Rust crate 供 @crates 解析。
+num-derive = "0.4"
+num-traits = "0.2"
 libc = { version = "0.2", optional = true }
 uniffi = { version = "=0.33.0", default-features = false, features = ["tokio"], optional = true }
 

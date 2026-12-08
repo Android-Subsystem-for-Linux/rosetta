@@ -34,7 +34,17 @@ func audioTests(pkg string) func(*tool, []string) error {
 		if err := d.push(tests, "audio-tests"); err != nil {
 			return err
 		}
-		argv := t.taskset([]string{d.path("audio-tests"), "--test-threads=1", "--nocapture"})
+		if err := t.pushAndroidLibs(d, "android_release",
+			"//bazel/toolchains/ndk:libc++_shared_so",
+			"//framework/mimalloc:libmimalloc_so",
+			"//runtime/audio/native:liboboe_so",
+		); err != nil {
+			return err
+		}
+		argv := append(
+			[]string{"env", "LD_LIBRARY_PATH=" + d.dir},
+			t.taskset([]string{d.path("audio-tests"), "--test-threads=1", "--nocapture"})...,
+		)
 		code, err := d.runLogged(append(argv, set.Args()...), filepath.Join(t.report, "device.log"))
 		if err != nil {
 			return err

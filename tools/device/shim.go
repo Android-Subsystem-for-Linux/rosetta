@@ -29,12 +29,12 @@ func runShim(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
+	cfg := "android_debug"
+	if *release {
+		cfg = "android_release"
+	}
 	tests := t.path(*binary)
 	if *binary == "" {
-		cfg := "android_debug"
-		if *release {
-			cfg = "android_release"
-		}
 		var err error
 		if tests, err = t.bazelBuildSingle(cfg, "//runtime/core/shim:shim_unit_test"); err != nil {
 			return err
@@ -51,7 +51,10 @@ func runShim(t *tool, arguments []string) error {
 	if err := d.push(tests, "tests"); err != nil {
 		return err
 	}
-	argv := []string{"env"}
+	if err := t.pushAndroidLibs(d, cfg, "//framework/mimalloc:libmimalloc_so"); err != nil {
+		return err
+	}
+	argv := []string{"env", "LD_LIBRARY_PATH=" + d.dir}
 	if *emission {
 		argv = append(argv, "SHIM_EMIT_DIR="+d.path("emission"))
 	}

@@ -287,7 +287,7 @@ cc_library(
         ":xmlconfig",
         ":zink_loader",
         "@libdrm",
-        "@zlib",
+        "@@//bazel/overlays:guest_zlib",
     ],
     alwayslink = True,
 )
