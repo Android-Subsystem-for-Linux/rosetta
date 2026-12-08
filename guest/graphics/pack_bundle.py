@@ -293,6 +293,19 @@ def main():
             raise RuntimeError(f"asl_drv_video.so missing required VA-API entry {req}")
     verify_symbol_isolation(readelf_bin, private_dir)
 
+    zink_notes = run([readelf_bin, "-n", os.path.join(zink_private_dir, "libgallium_zink.so")])
+    if "NT_GNU_BUILD_ID" not in zink_notes:
+        raise RuntimeError("libgallium_zink.so missing NT_GNU_BUILD_ID (required by zink disk_cache_init)")
+
+    # Mesa's emulated C11 threads (thrd_busy == 3) share names with glibc's <threads.h>
+    # (thrd_busy == 1); any unversioned dynamic mtx_*/cnd_* reference can bind to glibc.
+    c11_thread_sym = re.compile(r"^(mtx|cnd|thrd|tss)_|^call_once$")
+    for name in sorted(zink_libs):
+        out = run([readelf_bin, "--dyn-syms", "-W", os.path.join(zink_private_dir, name)])
+        leaked = sorted({p[7] for p in (line.split() for line in out.splitlines()) if len(p) >= 8 and c11_thread_sym.search(p[7])})
+        if leaked:
+            raise RuntimeError(f"{name} has unversioned dynamic C11 thread symbols: {leaked[:10]}")
+
     zink_gl_syms = exported_symbols(readelf_bin, os.path.join(zink_private_dir, "libGL_zink.so"))
     for req in ("glXCreateContext", "glXGetProcAddress", "glGetString"):
         if req not in zink_gl_syms:

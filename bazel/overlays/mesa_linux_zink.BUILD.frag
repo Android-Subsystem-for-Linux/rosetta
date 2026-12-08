@@ -484,6 +484,34 @@ genrule(
     cmd = "sed -E '/@[a-zA-Z0-9_]+@/d' $< > $@",
 )
 
+# Upstream meson builds every Mesa static library with -fvisibility=hidden, so
+# libgbm/libGL/dri_gbm only export their public ABI. The shared upstream Bazel
+# targets (mesa_util, mesa_util_c11, xmlconfig, ...) are compiled with default
+# visibility; without a version script the emulated C11 mtx_*/cnd_* leak out,
+# sibling libraries link against them as unversioned imports, and at runtime
+# glibc's same-named <threads.h> functions (different thrd_* values) win.
+_ZINK_VERSION_SCRIPT_AWK = "awk 'BEGIN { print \"{\\n\\tglobal:\" } NF && $$1 !~ /^#/ { print \"\\t\\t\" $$1 \";\" } END { print \"\\tlocal:\\n\\t\\t*;\\n};\" }'"
+
+genrule(
+    name = "gen_zink_gbm_sym",
+    srcs = ["src/gbm/gbm-symbols.txt"],
+    outs = ["src/gbm/gbm_zink.sym"],
+    cmd = _ZINK_VERSION_SCRIPT_AWK + " $< > $@",
+)
+
+genrule(
+    name = "gen_zink_libgl_sym",
+    srcs = ["src/glx/libgl-symbols.txt"],
+    outs = ["src/glx/libgl_zink.sym"],
+    cmd = _ZINK_VERSION_SCRIPT_AWK + " $< > $@",
+)
+
+genrule(
+    name = "gen_zink_dri_gbm_sym",
+    outs = ["src/gbm/backends/dri/dri_gbm_zink.sym"],
+    cmd = "echo gbmint_get_backend | " + _ZINK_VERSION_SCRIPT_AWK + " > $@",
+)
+
 # ---------------------------------------------------------------------------
 # 2. Mesa include helpers & LLVM-free static libraries for Zink
 # ---------------------------------------------------------------------------
@@ -1360,6 +1388,7 @@ cc_binary(
     ],
     linkopts = [
         "-Wl,-soname,libgallium_zink.so",
+        "-Wl,--build-id=sha1",
         "-Wl,--version-script=$(execpath :gen_zink_dri_sym)",
         "-Wl,--dynamic-list=$(execpath src/gallium/targets/dri.dyn)",
         "-Wl,-Bsymbolic",
@@ -1424,8 +1453,10 @@ cc_library(
 
 cc_binary(
     name = "libgbm_zink.so",
+    additional_linker_inputs = [":gen_zink_gbm_sym"],
     linkopts = [
         "-Wl,-soname,libgbm.so.1",
+        "-Wl,--version-script=$(execpath :gen_zink_gbm_sym)",
         "-Wl,--gc-sections",
         "-Wl,--no-undefined",
         "-ldl",
@@ -1469,8 +1500,10 @@ cc_library(
 
 cc_binary(
     name = "dri_gbm.so",
+    additional_linker_inputs = [":gen_zink_dri_gbm_sym"],
     linkopts = [
         "-Wl,-soname,dri_gbm.so",
+        "-Wl,--version-script=$(execpath :gen_zink_dri_gbm_sym)",
         "-Wl,--gc-sections",
         "-Wl,--no-undefined",
         "-ldl",
@@ -1636,8 +1669,10 @@ cc_library(
 
 cc_binary(
     name = "libGL_zink.so",
+    additional_linker_inputs = [":gen_zink_libgl_sym"],
     linkopts = [
         "-Wl,-soname,libGL.so.1",
+        "-Wl,--version-script=$(execpath :gen_zink_libgl_sym)",
         "-Wl,-Bsymbolic",
         "-Wl,--gc-sections",
         "-Wl,--no-undefined",
