@@ -574,24 +574,24 @@ func (r *Runtime) hostGraphicsCaps() virtgpu.HostCaps {
 	return r.graphicsCaps
 }
 
-// applyGraphicsEnv injects VK_DRIVER_FILES, Zink/MobileGlues LD_LIBRARY_PATH
-// routing, and VA-API driver selection on container init and exec.
+// applyGraphicsEnv injects VK_DRIVER_FILES, the opt-in Zink LD_LIBRARY_PATH
+// routing, and VA-API driver selection on container init and exec. GL/GLES
+// default to gfxstream forwarding; Zink is used only for ASL_GL_BACKEND=zink.
 func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
 	if !r.virtgpuEnabled {
 		return env, nil
 	}
 	caps := r.hostGraphicsCaps()
-	backend := envValue(env, "ASL_GL_BACKEND")
 	var useZink bool
-	switch backend {
+	switch backend := envValue(env, "ASL_GL_BACKEND"); backend {
 	case "":
-		useZink = caps.HasZink
 	case "zink":
+		if !caps.HasZink {
+			return nil, fmt.Errorf("boot: ASL_GL_BACKEND=zink requires a Zink-capable host Vulkan driver (host caps: vulkan=%t zink=%t)", caps.HasVulkan, caps.HasZink)
+		}
 		useZink = true
-	case "mobileglues":
-		useZink = false
 	default:
-		return nil, fmt.Errorf("boot: invalid ASL_GL_BACKEND=%q (expected \"zink\" or \"mobileglues\")", backend)
+		return nil, fmt.Errorf("boot: invalid ASL_GL_BACKEND=%q (expected \"zink\" or unset)", backend)
 	}
 
 	out := make([]string, len(env))
@@ -609,9 +609,7 @@ func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
 		}
 	}
 	if useZink {
-		out = upsertEnvPath(out, "LD_LIBRARY_PATH", []string{guestGraphicsZinkLibDir}, []string{guestGraphicsLibDir}, "")
-	} else if backend == "mobileglues" {
-		out = upsertEnvPath(out, "LD_LIBRARY_PATH", nil, []string{guestGraphicsLibDir}, guestGraphicsZinkLibDir)
+		out = upsertEnvPath(out, "LD_LIBRARY_PATH", []string{guestGraphicsZinkLibDir}, []string{guestGraphicsLibDir})
 	}
 	return out, nil
 }
@@ -636,32 +634,22 @@ func envValue(env []string, key string) string {
 	return ""
 }
 
-func upsertEnvPath(env []string, key string, prepend, appendDirs []string, stripDir string) []string {
+func upsertEnvPath(env []string, key string, prepend, appendDirs []string) []string {
 	prefix := key + "="
 	idx := -1
 	var existing []string
 	for i, entry := range env {
 		if strings.HasPrefix(entry, prefix) {
 			idx = i
-			raw := strings.TrimPrefix(entry, prefix)
-			if raw != "" {
-				for _, part := range strings.Split(raw, ":") {
-					if part != "" && part != stripDir {
-						existing = append(existing, part)
-					}
-				}
-			}
+			existing = strings.Split(strings.TrimPrefix(entry, prefix), ":")
 			break
 		}
 	}
-	if idx == -1 && len(prepend) == 0 && len(appendDirs) == 0 {
-		return env
-	}
 	seen := make(map[string]struct{}, len(prepend)+len(existing)+len(appendDirs))
 	merged := make([]string, 0, len(prepend)+len(existing)+len(appendDirs))
-	addUnique := func(dirs []string) {
+	for _, dirs := range [][]string{prepend, existing, appendDirs} {
 		for _, d := range dirs {
-			if d == "" || d == stripDir {
+			if d == "" {
 				continue
 			}
 			if _, ok := seen[d]; ok {
@@ -671,9 +659,6 @@ func upsertEnvPath(env []string, key string, prepend, appendDirs []string, strip
 			merged = append(merged, d)
 		}
 	}
-	addUnique(prepend)
-	addUnique(existing)
-	addUnique(appendDirs)
 	val := prefix + strings.Join(merged, ":")
 	if idx >= 0 {
 		env[idx] = val

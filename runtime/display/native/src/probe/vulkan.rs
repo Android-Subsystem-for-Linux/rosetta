@@ -268,13 +268,13 @@ fn inspect_physical_device(
             {
                 Ok(()) => {
                     info!(
-                        "host Vulkan probe: dev[{idx}] '{device_name}' is Zink-capable (Desktop GL defaults to Mesa Zink)"
+                        "host Vulkan probe: dev[{idx}] '{device_name}' is Zink-capable (Mesa Zink available on opt-in)"
                     );
                     true
                 }
                 Err(reason) => {
                     info!(
-                        "host Vulkan probe: dev[{idx}] '{device_name}' not Zink-capable ({reason}); Desktop GL defaults to MobileGlues"
+                        "host Vulkan probe: dev[{idx}] '{device_name}' not Zink-capable ({reason})"
                     );
                     false
                 }

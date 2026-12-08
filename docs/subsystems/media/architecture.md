@@ -96,7 +96,7 @@ flowchart TB
 
 1. **同步回读与上下文切换竞态**：上游 GLES ASG 环在多线程嵌套合成器（如 `labwc` 并发 GLES 客户端）执行同步 `glReadPixels`/`glFinish` 与频繁 `eglMakeCurrent` 时存在环形缓冲区消费者/生产者唤醒停顿问题；
 2. **Android EGL-on-EGL 翻译器刷出顺序假设**：宿主 `libgfxstream_backend.so` 启用 `ANDROID_EGL_ON_EGL=1` 走原生 Android GLES 驱动，GLES ASG 批处理刷出边界在上游主要面向桌面宿主机测试，未覆盖非 KVM Android `SOCK_SEQPACKET` Kumquat 路径；
-3. **收益边界明确**：现代高负载 3D 应用与支持 Zink 的设备的桌面 OpenGL 已直接走 Vulkan ASG 通道；保留 `virtio-gpu-pipe` 使 GLES 与 MobileGlues 在全量设备上保持确定性与零死锁，不以牺牲稳定性换取未验证的上游实验开关。
+3. **收益边界明确**：Vulkan 应用与显式启用 Zink 的 GL 已直接走 Vulkan ASG 通道；保留 `virtio-gpu-pipe` 使 GLES 与 MobileGlues 在全量设备上保持确定性与零死锁，不以牺牲稳定性换取未验证的上游实验开关。
 
 ## 容器接入与命名边界
 
@@ -110,6 +110,6 @@ flowchart TB
 | 容器可写 `tmpfs`（`0700`，覆盖预建空挂载点） | `/mnt/asl/run/xdg`（预建 `wayland-0 -> ../wayland/wayland-0` 与 `flock` 锁定的 `wayland-0.lock`） | `XDG_RUNTIME_DIR`，确保嵌套合成器自动顺延到 `wayland-1` |
 | APK `assets/mnt/opt/graphics/`（随 `assets/mnt/` 1:1 只读挂载） | `/mnt/asl/opt/graphics/` | 客体图形运行库、ICD、VA-API 驱动、无根 X11 桥 `bin/xwayland-satellite`、会话脚本 `bin/asl-desktop-session` 与单一来源 `share/fonts/harmonyos-sans/` 字体包（供 App Compose/WebUI、宿主 SSD 标题栏与客体桌面共享） |
 
-引擎按宿主 Kumquat `QUERY_HOST_CAPS`（`0x404`/`0x3404`）能力位为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：始终注入 `WAYLAND_DISPLAY=wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`、`LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`；按能力位条件注入 `VK_DRIVER_FILES`（`HOST_CAP_VULKAN`）、Zink 桌面 GL 覆盖（`HOST_CAP_ZINK`）与 `LIBVA_DRIVER_NAME=asl` / `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`（`HOST_CAP_VIDEO_DECODE`）。未声明 `dev.rosetta.display=true` 的容器完全隔离，不暴露任何图形/视频设备节点或环境变量。
+引擎按宿主 Kumquat `QUERY_HOST_CAPS`（`0x404`/`0x3404`）能力位为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：始终注入 `WAYLAND_DISPLAY=wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`、`LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`；按能力位条件注入 `VK_DRIVER_FILES`（`HOST_CAP_VULKAN`）、Zink 覆盖（仅当容器显式设置 `ASL_GL_BACKEND=zink`，且要求 `HOST_CAP_ZINK`，否则报错）与 `LIBVA_DRIVER_NAME=asl` / `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`（`HOST_CAP_VIDEO_DECODE`）。未声明 `dev.rosetta.display=true` 的容器完全隔离，不暴露任何图形/视频设备节点或环境变量。
 
 Android 侧由 `runtime/display/android` 提供 `DisplayRole`、`DisplayInputBridge`、`DisplayInputConnection` 与 `DisplayClipboardSync`，由 `app/` 的全屏 [DisplayActivity](../../../app/src/main/java/com/github/rosetta/app/DisplayActivity.kt) 提供 1.0×–4.0× 视口缩放平移与远控套件（详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时窗口状态。

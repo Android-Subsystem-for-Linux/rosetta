@@ -55,7 +55,7 @@ flowchart TB
 | `ASurfaceControl` / Tier 1 & Tier 2 | Android NDK 硬件图层 API：Tier 1 将最多 8 个客体 AHB 直接交给 HWC `DEVICE` 扫描输出免 GPU 合成；超层或指定覆盖时降级到 Tier 2 单 Pass GLES 合成（`NativeEglPresenter`） |
 | `Kumquat` / `gfxstream` | 宿主多线程 GPU 服务端协议与无头 GLES/Vulkan 渲染引擎，经 `/dev/dri/renderD128` 承接客体图形命令并导出 `AHardwareBuffer` |
 | `DMA-BUF` / `drm_syncobj` | Linux 内核跨进程零拷贝图形/视频缓冲句柄与显式时间线同步原语，贯穿客体渲染、视频硬解与 Wayland 呈现 |
-| `Zink` / `MobileGlues` | 客体桌面 OpenGL 双路径：满足条件的高端 Vulkan 设备运行 Mesa Zink（GL 4.6 over Vulkan），Vulkan 1.1 或无 Vulkan 设备自动回落 MobileGlues（GL 4.0 over GLES 3.2） |
+| `Zink` / `MobileGlues` | 客体桌面 OpenGL 双路径：默认 MobileGlues（GL 4.0 over GLES 3.2，经 gfxstream 转发到宿主原厂驱动）；容器设置 `ASL_GL_BACKEND=zink` 且宿主 Vulkan 满足 Zink 必需特性时运行 Mesa Zink（GL 4.6 over Vulkan） |
 | `V4L2 M2M` / `VA-API` | Linux 硬件视频解码设备节点（`/dev/video0`）与用户态加速接口（`asl_drv_video.so`），经 Android `MediaCodec` + `AImageReader` 零拷贝输出 `NV12`/`P010` |
 | `AAudio Fast Track` / 自适应水线 | Oboe 在 Android AudioFlinger 打开的低延迟浮点直通音轨（`AUDIO_OUTPUT_FLAG_FAST`），配合无锁 SPSC 环缓冲与动态水线避免欠载 |
 

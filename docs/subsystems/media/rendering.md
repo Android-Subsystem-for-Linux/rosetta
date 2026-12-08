@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [Wayland 与桌面](wayland.md) · [硬件视频解码](video.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux 动态库 SONAME 暴露完整的硬件加速渲染栈：硬件 Vulkan 1.1–1.4（Mesa gfxstream ICD）、基于宿主能力动态选择的桌面 OpenGL 双后端（Mesa 26.3 Zink GL 4.6 主路径 + MobileGlues GL 4.0 回退路径）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5 与 GBM，并为 Box64 x86_64 客体提供独立的符号与库路径隔离。** 宿主分层呈现与同步契约见 [图形与媒体架构](architecture.md)。
+**客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux 动态库 SONAME 暴露完整的硬件加速渲染栈：硬件 Vulkan 1.1–1.4（Mesa gfxstream ICD）、桌面 OpenGL 双后端（默认 MobileGlues GL 4.0，经 gfxstream 转发到宿主原厂驱动；按容器显式启用的 Mesa 26.3 Zink GL 4.6）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5 与 GBM，并为 Box64 x86_64 客体提供独立的符号与库路径隔离。** 宿主分层呈现与同步契约见 [图形与媒体架构](architecture.md)。
 
 ## 客体图形 API 与库映射
 
@@ -11,8 +11,8 @@
 | API | 标准 SONAME | 实际实现 | 核心能力与说明 |
 | --- | --- | --- | --- |
 | Vulkan 1.1–1.4 | `libasl-vulkan.so`（ICD） | `@mesa` gfxstream Vulkan ICD + Wayland / X11 DRI3 WSI | 由 `asl_icd.aarch64.json` 声明 `api_version = "1.4.0"`，仅在宿主探测到真实硬件 Vulkan ≥ 1.1 时启用 |
-| 桌面 OpenGL（主路径） | `libGL.so.1` / `libGLX.so.0` / `libOpenGL.so.0` | 无 LLVM 编译的 Mesa 26.3 Zink（`libgallium_dri.so` + `libEGL_mesa.so` + `libGLX_mesa.so`） | 宿主通过 Zink 能力探测（`HOST_CAP_ZINK`）时启用，提供 OpenGL 4.6 Core/Compat、Wayland EGL 与 X11/XCB DRI3 GLX |
-| 桌面 OpenGL（回退路径） | `libGL.so{,.1}` / `libOpenGL.so{,.0}` | `3rdparty/mobileglues`（`rosetta` fork，`libmobileglues.so`） | 宿主无 Vulkan 或不满足 Zink 必需特性（如 Vulkan 1.1 设备）时自动启用，提供 OpenGL 4.0（经 `mg_egl_dispatch()` 路由） |
+| 桌面 OpenGL（默认） | `libGL.so{,.1}` / `libOpenGL.so{,.0}` | `3rdparty/mobileglues`（`rosetta` fork，`libmobileglues.so`） | 提供 OpenGL 4.0（经 `mg_egl_dispatch()` 路由），GL 命令翻译为 GLES 后经 gfxstream 转发到宿主原厂 GLES 驱动 |
+| 桌面 OpenGL（显式启用） | `libGL.so.1` / `libOpenGL.so.0` / `libEGL.so.1` / `libGLESv2.so.2` / `libgbm.so.1` | 无 LLVM 编译的 Mesa 26.3 Zink（`lib/zink/`：`libgallium_zink.so`、`libEGL_zink.so`、`libGL_zink.so` 等） | 容器设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时启用，提供 OpenGL 4.6 Core/Compat、Wayland EGL 与 X11/XCB DRI3 GLX；同进程 GLES 也随 Mesa EGL 走 Zink |
 | EGL 1.5 | `libEGL.so{,.1}` | `guest/graphics/egl`（`libasl-egl.so`） | `wayland` / `gbm` / `device` / `surfaceless` 平台、惰性 6 槽 Wayland 交换链、`EGL_EXT_image_dma_buf_import{,_modifiers}`、原生 `glmark2` 配置兼容 |
 | GBM | `libgbm.so{,.1}` | `guest/graphics/gbm`（`libasl-gbm.so`） | 4-slot `gbm_surface`、9 种 AHB 探测格式、`EGL_PLATFORM_GBM_KHR` 零拷贝 DMA-BUF 导出 |
 | OpenGL ES 3.x / 2.0 / 1.1 | `libGLESv2.so{,.2}`、`libGLESv1_CM.so{,.1}` | `guest/graphics/gles`（`libasl-gles.so`）+ `3rdparty/gfxstream` 客体库 | 直通硬件 GLES 3.2，支持 `GL_OES_EGL_image` / `GL_EXT_unpack_subimage` |
@@ -34,14 +34,17 @@
 
 宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，详见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream6-个提交)）负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、无头 GLES `COMPOSER_OVERLAY` AHB 导出、GL+VK 共存内存 flush 保护、Vulkan 1.1 `vkQueueSubmit2` 自动降级、外部预打开 `libvulkan.so` 句柄注入（`setVulkanLibraryHandle`，供 `libadrenotools` 自定义驱动复用），以及在未绑定 AHB 图像上按 `rowPitch == 0 || size == 0` 触发 deferred AHB stride 补全（兼容 Turnip `fdl_pitch` 未解析时返回 `rowPitch=1, size=0`）。
 
-## 桌面 OpenGL 双路径（Zink 与 MobileGlues）
+## 桌面 OpenGL 双路径（MobileGlues 与 Zink）
 
-桌面 OpenGL 同时覆盖高端 Vulkan 1.2/1.3+ 设备与中低端 Vulkan 1.1 / 无 Vulkan 设备，按宿主实时能力探测自动路由，不允许软件光栅回退：
+默认所有 GL/GLES 都经 gfxstream 转发到宿主原厂 GLES 驱动；Zink 只在容器显式选择时启用，不允许软件光栅回退：
 
-| 条件 | 探测项（`pixel::validate_zink_capable`） | 选中路径 |
+| 客体路径 | 选择方式 | 链路 |
 | --- | --- | --- |
-| **满足全部 Zink 必需能力**（`HOST_CAP_ZINK` 置位） | Vulkan ≥ 1.1；`VK_EXT/KHR_robustness2(nullDescriptor)`；`VK_KHR_timeline_semaphore(timelineSemaphore)`（或 Vulkan ≥ 1.2）；`VK_EXT_scalar_block_layout(scalarBlockLayout)`（或 Vulkan ≥ 1.2）；`VK_KHR_create_renderpass2`（或 Vulkan ≥ 1.2）；`VK_EXT_transform_feedback`；`VkPhysicalDeviceFeatures.logicOp` | **Mesa 26.3 Zink**（无 LLVM 编译，通过 Vulkan 驱动提供 OpenGL 4.6、Wayland EGL 与 X11/XCB DRI3 GLX） |
-| **任一项缺失或无硬件 Vulkan**（例如 Adreno 619 Vulkan `1.1.128` 缺 `robustness2` / `timeline_semaphore` / `transform_feedback` / `logicOp`） | — | **MobileGlues `rosetta` fork**（将桌面 OpenGL 4.0 翻译到客体硬件 GLES 3.2，经 `libasl-egl.so` `eglBindAPI(EGL_OPENGL_API)` 路由至 `mg_egl_dispatch()`） |
+| **GLES 直通**（GLES 程序，默认） | 不设置 `ASL_GL_BACKEND` | GLES → gfxstream GLES 编码（`virtio-gpu-pipe`）→ 宿主 GLES 转译器 → 原厂 GLES |
+| **MobileGlues**（桌面 GL 程序，默认） | 不设置 `ASL_GL_BACKEND` | 桌面 GL 4.0 → MobileGlues 翻译为 GLES 3.2（`libasl-egl.so` `eglBindAPI(EGL_OPENGL_API)` 路由至 `mg_egl_dispatch()`）→ GLES 直通 |
+| **Zink**（桌面 GL 与 GLES） | `-e ASL_GL_BACKEND=zink` | GL 4.6 / GLES 3.1 → Mesa Zink → gfxstream Vulkan（ASG）→ 宿主 Vulkan 驱动 |
+
+`ASL_GL_BACKEND` 只接受 `zink`，其他值与宿主未置位 `HOST_CAP_ZINK` 时的 `zink` 都在容器启动或 `docker exec` 时报错。`HOST_CAP_ZINK` 由 `pixel::validate_zink_capable` 判定：Vulkan ≥ 1.1；`VK_EXT/KHR_robustness2(nullDescriptor)`；`VK_KHR_timeline_semaphore(timelineSemaphore)`（或 Vulkan ≥ 1.2）；`VK_EXT_scalar_block_layout(scalarBlockLayout)`（或 Vulkan ≥ 1.2）；`VK_KHR_create_renderpass2`（或 Vulkan ≥ 1.2）；`VK_EXT_transform_feedback`；`VkPhysicalDeviceFeatures.logicOp`。Adreno 619 原厂 Vulkan `1.1.128` 不满足；换装 Turnip（`dev.rosetta.display.vulkan-driver`）后满足。Zink 的 GL 调用要先展开为 Vulkan 再逐条编码转发，GLES 场景明显慢于 GLES 直通，因此只作为需要 GL 4.1+ 的程序的显式选项。
 
 `libmobileglues.so` 以 `-DMG_NO_PUBLIC_EGL` 编译，避免与 `libasl-egl.so` 发生 `egl*` 符号冲突；配置目录默认指向 `/mnt/asl/opt/graphics/share/mobileglues`。
 

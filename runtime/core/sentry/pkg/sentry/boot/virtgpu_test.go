@@ -745,7 +745,18 @@ func TestVirtGPUResourceCreateBlobAndVulkanEnv(t *testing.T) {
 		t.Fatalf("applyGraphicsEnv VK_DRIVER_FILES = %q", got)
 	}
 	if got := envValue(env, "LD_LIBRARY_PATH"); got != guestGraphicsLibDir {
-		t.Fatalf("non-Zink LD_LIBRARY_PATH = %q, want %q", got, guestGraphicsLibDir)
+		t.Fatalf("default LD_LIBRARY_PATH = %q, want %q", got, guestGraphicsLibDir)
+	}
+	if _, err := r.applyGraphicsEnv([]string{"ASL_GL_BACKEND=zink"}); err == nil {
+		t.Fatal("expected error for ASL_GL_BACKEND=zink without HOST_CAP_ZINK")
+	}
+	r.graphicsCaps.HasZink = true
+	zinkDefault, err := r.applyGraphicsEnv([]string{"LD_LIBRARY_PATH=" + guestGraphicsLibDir})
+	if err != nil {
+		t.Fatalf("applyGraphicsEnv zink-capable default: %v", err)
+	}
+	if got := envValue(zinkDefault, "LD_LIBRARY_PATH"); got != guestGraphicsLibDir {
+		t.Fatalf("zink-capable host without opt-in LD_LIBRARY_PATH = %q, want %q", got, guestGraphicsLibDir)
 	}
 	override, err := r.applyGraphicsEnv([]string{"VK_DRIVER_FILES=/custom.json", "ASL_GL_BACKEND=zink", "LD_LIBRARY_PATH=" + guestGraphicsLibDir})
 	if err != nil {
@@ -757,15 +768,10 @@ func TestVirtGPUResourceCreateBlobAndVulkanEnv(t *testing.T) {
 	if got := envValue(override, "LD_LIBRARY_PATH"); got != guestGraphicsZinkLibDir+":"+guestGraphicsLibDir {
 		t.Fatalf("ASL_GL_BACKEND=zink LD_LIBRARY_PATH = %q", got)
 	}
-	fallbackOverride, err := r.applyGraphicsEnv([]string{"ASL_GL_BACKEND=mobileglues", "LD_LIBRARY_PATH=" + guestGraphicsZinkLibDir + ":" + guestGraphicsLibDir})
-	if err != nil {
-		t.Fatalf("applyGraphicsEnv mobileglues override: %v", err)
-	}
-	if got := envValue(fallbackOverride, "LD_LIBRARY_PATH"); got != guestGraphicsLibDir {
-		t.Fatalf("ASL_GL_BACKEND=mobileglues LD_LIBRARY_PATH = %q", got)
-	}
-	if _, err := r.applyGraphicsEnv([]string{"ASL_GL_BACKEND=bogus"}); err == nil {
-		t.Fatal("expected error for invalid ASL_GL_BACKEND")
+	for _, bad := range []string{"ASL_GL_BACKEND=mobileglues", "ASL_GL_BACKEND=bogus"} {
+		if _, err := r.applyGraphicsEnv([]string{bad}); err == nil {
+			t.Fatalf("expected error for %s", bad)
+		}
 	}
 
 	ctx := r.Kernel.SupervisorContext()
