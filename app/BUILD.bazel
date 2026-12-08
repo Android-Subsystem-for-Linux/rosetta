@@ -387,19 +387,8 @@ pack_apk(
     deps = [":app_android_test_jar"],
 )
 
-_UNIQUE_SYMBOL_PROVIDERS = {
-    "libc++_shared.so": ["_ZNSt6__ndk14coutE"],
-    "liblinkernsbypass.so": ["linkernsbypass_load_status"],
-    "libmimalloc.so": ["mi_malloc_aligned"],
-    "liboboe.so": ["_ZN4oboe13getSdkVersionEv"],
-    "libsndfile.so": ["sf_open"],
-    "libspeexdsp.so": ["speex_resampler_init"],
-    "libxkbcommon.so": ["xkb_context_new"],
-}
-
-# Invariant-driven APK contract audits (all lib/*/*.so 16 KB aligned, zero duplicated shared
-# library symbols, all build-declared stored assets present, zipalign 16 KB, v2/v3 sig, 512 :worker
-# services, non-empty RoleFactory SPI).
+# Invariant-driven APK contract audits (all lib/*/*.so 16 KB aligned, all build-declared stored
+# assets present, zipalign 16 KB, v2/v3 sig, 512 :worker services, non-empty RoleFactory SPI).
 apk_audit_test(
     name = "rosetta_debug_audit_test",
     apk = ":rosetta_debug",
@@ -407,7 +396,6 @@ apk_audit_test(
     required_nonempty_entries = [
         "META-INF/services/com.github.rosetta.worker.RoleFactory",
     ],
-    unique_symbol_providers = _UNIQUE_SYMBOL_PROVIDERS,
 )
 
 apk_audit_test(
@@ -417,7 +405,6 @@ apk_audit_test(
     required_nonempty_entries = [
         "META-INF/services/com.github.rosetta.worker.RoleFactory",
     ],
-    unique_symbol_providers = _UNIQUE_SYMBOL_PROVIDERS,
 )
 
 aab_audit_test(

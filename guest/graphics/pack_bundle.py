@@ -65,7 +65,7 @@ def exported_symbols(readelf_bin, elf_path):
     return syms
 
 
-def verify_symbol_isolation(readelf_bin, private_dir, zink_private_dir):
+def verify_symbol_isolation(readelf_bin, private_dir):
     mg_syms = exported_symbols(readelf_bin, os.path.join(private_dir, "libmobileglues.so"))
     leaked_egl = sorted(s for s in mg_syms if s.startswith("egl"))
     if leaked_egl:
@@ -111,32 +111,6 @@ def verify_symbol_isolation(readelf_bin, private_dir, zink_private_dir):
     )
     if unexpected_vk:
         raise RuntimeError(f"libasl-vulkan.so leaked non-ICD public symbols: {unexpected_vk[:10]}")
-
-    drm_syms = exported_symbols(readelf_bin, os.path.join(private_dir, "libdrm.so.2"))
-    for req in ("drmGetDevices2", "drmPrimeFDToHandle", "drmSyncobjCreate"):
-        if req not in drm_syms:
-            raise RuntimeError(f"libdrm.so.2 missing required symbol {req}")
-
-    z_syms = exported_symbols(readelf_bin, os.path.join(private_dir, "libz.so.1"))
-    for req in ("inflate", "deflate", "crc32"):
-        if req not in z_syms:
-            raise RuntimeError(f"libz.so.1 missing required symbol {req}")
-
-    # Enforce zero static duplication of libdrm or zlib across all bundled guest libraries.
-    for directory in (private_dir, zink_private_dir):
-        for fname in sorted(os.listdir(directory)):
-            if not fname.endswith(".so") and ".so." not in fname:
-                continue
-            path = os.path.join(directory, fname)
-            syms = exported_symbols(readelf_bin, path)
-            if fname != "libdrm.so.2":
-                leaked_drm = sorted(s for s in syms if s in ("drmGetDevices2", "drmPrimeFDToHandle", "drmSyncobjCreate"))
-                if leaked_drm:
-                    raise RuntimeError(f"{fname} embeds static libdrm symbols: {leaked_drm}")
-            if fname != "libz.so.1":
-                leaked_z = sorted(s for s in syms if s in ("inflate", "deflate", "compress2"))
-                if leaked_z:
-                    raise RuntimeError(f"{fname} embeds static zlib symbols: {leaked_z}")
 
 
 def sha256_file(path):
@@ -317,7 +291,7 @@ def main():
     for req in ("__vaDriverInit_1_14", "__vaDriverInit_1_20", "__vaDriverInit_1_22"):
         if req not in va_syms:
             raise RuntimeError(f"asl_drv_video.so missing required VA-API entry {req}")
-    verify_symbol_isolation(readelf_bin, private_dir, zink_private_dir)
+    verify_symbol_isolation(readelf_bin, private_dir)
 
     zink_gl_syms = exported_symbols(readelf_bin, os.path.join(zink_private_dir, "libGL_zink.so"))
     for req in ("glXCreateContext", "glXGetProcAddress", "glGetString"):

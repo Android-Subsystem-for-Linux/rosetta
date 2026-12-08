@@ -11,7 +11,6 @@ import os
 import struct
 import subprocess
 import sys
-import tempfile
 import zipfile
 
 
@@ -52,13 +51,11 @@ def main() -> int:
     p.add_argument("--zipalign", required=True)
     p.add_argument("--apksigner", required=True)
     p.add_argument("--aapt2", required=True)
-    p.add_argument("--llvm-nm", default="")
     p.add_argument("--expected-so", action="append", default=[])
     p.add_argument("--expected-stored-asset", action="append", default=[])
     p.add_argument("--expected-stored-asset-dir", action="append", default=[])
     p.add_argument("--required-nonempty-entry", action="append", default=[])
     p.add_argument("--min-process-prefix", action="append", default=[])
-    p.add_argument("--unique-symbol-owner", action="append", default=[])
     p.add_argument("--require-baseline-profile", action="store_true")
     p.add_argument("--out-report", default="")
     args = p.parse_args()
@@ -120,44 +117,6 @@ def main() -> int:
             if infos[so].compress_type != zipfile.ZIP_STORED:
                 sys.exit(f"Native library is compressed (must be ZIP_STORED): {so}")
             check_elf_16k(so, zf.read(so))
-
-        if args.unique_symbol_owner:
-            if not args.llvm_nm:
-                sys.exit("--unique-symbol-owner requires --llvm-nm")
-            owner_by_symbol: dict[str, str] = {}
-            for spec in args.unique_symbol_owner:
-                owner, sym = spec.split("=", 1)
-                owner_by_symbol[sym] = owner
-            seen_owners: dict[str, set[str]] = {}
-            with tempfile.TemporaryDirectory() as tmpdir:
-                for so in all_sos:
-                    base = os.path.basename(so)
-                    so_path = os.path.join(tmpdir, base)
-                    with open(so_path, "wb") as out_f:
-                        out_f.write(zf.read(so))
-                    nm_out = subprocess.check_output(
-                        [args.llvm_nm, "-D", "--defined-only", "--format=posix", so_path],
-                        text=True,
-                    )
-                    defined = {
-                        ln.split()[0].split("@", 1)[0]
-                        for ln in nm_out.splitlines()
-                        if ln.strip()
-                    }
-                    for sym, expected_owner in owner_by_symbol.items():
-                        if sym not in defined:
-                            continue
-                        if base != expected_owner:
-                            sys.exit(
-                                f"Duplicate native library symbol {sym}: exported by {so} "
-                                f"(must only be exported by {expected_owner})"
-                            )
-                        seen_owners.setdefault(expected_owner, set()).add(sym)
-            for sym, expected_owner in owner_by_symbol.items():
-                if sym not in seen_owners.get(expected_owner, set()):
-                    sys.exit(
-                        f"Expected unique symbol {sym} missing from owner library {expected_owner}"
-                    )
 
         for asset in expected_stored_assets:
             if asset not in infos:

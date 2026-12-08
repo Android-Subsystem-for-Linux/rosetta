@@ -15,7 +15,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 `bazel test //bazel/lint:no_duplicate_deps` 静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.toml`、`Cargo.lock` 与 `devtools/cli/uv.lock`，拒绝引入重复的工具链或外包构建层：
 
 - 禁止 `toolchains_llvm`、`python.toolchain(`（宿主构建 Python 运行时统一复用 NDK / RBE 单一解释器）、`aspect_rules_js`、`rules_foreign_cc`、`rules_pkg`、`meson`、`pkgconf`、`vcpkg`、`corrosion` 与 Zig；
-- 禁止 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一预编译 `protoc`）、`libmimalloc-sys`（统一由 `@mimalloc//:libmimalloc.so` + `//framework/mimalloc` 提供）与 `oboe-sys`（统一由 `3rdparty/oboe-rs` 原生 Bazel 模块 `@oboe_rs` 提供）；
+- 禁止 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一预编译 `protoc`）；
 - 禁止第二份 `vulkan-headers`、`esbuild` 或重复版本的 `bindgen`；
 - 审计 `devtools/cli/uv.lock`：运行时包及其传递依赖必须全部提供纯 Python `*-py3-none-any.whl`，且禁止引入 `grpcio`/`grpcio-tools`/`pywin32` 等平台原生扩展或重复的 `protoc`/`buf`。
 
