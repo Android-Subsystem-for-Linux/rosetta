@@ -147,17 +147,18 @@ const (
 	hostUDSAnnotation = "dev.gvisor.flag.host-uds"
 	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
 	// package builds without importing linux-only boot code.
-	multiContainerAnnotation = "dev.rosetta.sandbox.multi-container"
-	audioAnnotation          = "dev.rosetta.audio"
-	guestAudioPulseMount     = "/mnt/asl/run/pulse"
-	guestPulseServerEnv      = "PULSE_SERVER=unix:/mnt/asl/run/pulse/native"
-	displayAnnotation        = "dev.rosetta.display"
-	virtgpuSocketAnnotation  = "dev.rosetta.virtgpu.socket"
-	guestWaylandMount        = "/mnt/asl/run/wayland"
-	guestXDGRuntimeMount     = "/mnt/asl/run/xdg"
-	guestWaylandDisplayEnv   = "WAYLAND_DISPLAY=wayland-0"
-	guestXdgRuntimeDirEnv    = "XDG_RUNTIME_DIR=/mnt/asl/run/xdg"
-	guestGraphicsLibraryDir  = "/mnt/asl/opt/graphics/lib"
+	multiContainerAnnotation      = "dev.rosetta.sandbox.multi-container"
+	audioAnnotation               = "dev.rosetta.audio"
+	guestAudioPulseMount          = "/mnt/asl/run/pulse"
+	guestPulseServerEnv           = "PULSE_SERVER=unix:/mnt/asl/run/pulse/native"
+	displayAnnotation             = "dev.rosetta.display"
+	displayVulkanDriverAnnotation = "dev.rosetta.display.vulkan-driver"
+	virtgpuSocketAnnotation       = "dev.rosetta.virtgpu.socket"
+	guestWaylandMount             = "/mnt/asl/run/wayland"
+	guestXDGRuntimeMount          = "/mnt/asl/run/xdg"
+	guestWaylandDisplayEnv        = "WAYLAND_DISPLAY=wayland-0"
+	guestXdgRuntimeDirEnv         = "XDG_RUNTIME_DIR=/mnt/asl/run/xdg"
+	guestGraphicsLibraryDir       = "/mnt/asl/opt/graphics/lib"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
@@ -287,12 +288,21 @@ func displaySocketDir(dataDir, container string) string {
 }
 
 func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
+	driverPath, hasDriver := spec.Annotations[displayVulkanDriverAnnotation]
 	value, ok := spec.Annotations[displayAnnotation]
 	if !ok || value == "false" {
+		if hasDriver {
+			return fmt.Errorf("%s requires %s=true", displayVulkanDriverAnnotation, displayAnnotation)
+		}
 		return nil
 	}
 	if value != "true" {
 		return fmt.Errorf("invalid %s annotation %q", displayAnnotation, value)
+	}
+	if hasDriver {
+		if err := validateVulkanDriverPath(driverPath); err != nil {
+			return fmt.Errorf("invalid %s annotation %q: %w", displayVulkanDriverAnnotation, driverPath, err)
+		}
 	}
 	if isSubcontainer {
 		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", displayAnnotation, errdefs.ErrNotImplemented)
@@ -329,6 +339,26 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	ensureXDGRuntimeMount(spec)
 	if spec.Process != nil {
 		applyDisplayEnv(spec.Process)
+	}
+	return nil
+}
+
+func validateVulkanDriverPath(path string) error {
+	if path == "" || strings.ContainsRune(path, 0) {
+		return fmt.Errorf("path must be non-empty without NUL bytes")
+	}
+	if !strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") {
+		return fmt.Errorf("path must be an absolute file path")
+	}
+	parts := strings.Split(path, "/")
+	for _, seg := range parts {
+		if seg == ".." {
+			return fmt.Errorf("path must not contain '..'")
+		}
+	}
+	last := parts[len(parts)-1]
+	if last == "" || last == "." {
+		return fmt.Errorf("path must reference a driver file")
 	}
 	return nil
 }

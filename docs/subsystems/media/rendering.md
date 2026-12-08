@@ -19,11 +19,11 @@
 
 ## 硬件 Vulkan 与 WSI
 
-宿主 `probe::probe_hardware_vulkan()`（`runtime/display/native/src/probe/vulkan.rs`）在 `DisplayRole` 启动时加载系统 `libvulkan.so`，按以下规则筛选硬件物理设备（拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动名称）：
+宿主 `probe::probe_hardware_vulkan()`（`runtime/display/native/src/probe/vulkan.rs`，基于 `ash` 动态装载，不手写裸 Vulkan FFI 符号绑定）在 `DisplayRole` 启动时探测硬件物理设备（拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动名称）：
 
-1. 设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`，API 版本 ≥ **1.1**，存在 `VK_QUEUE_GRAPHICS_BIT` 队列；
-2. 设备支持全部 5 项 Android AHB 零拷贝扩展：`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`；
-3. 探测通过后以 `ANDROID_EMU_VK_GPU_SELECT` 固定该物理设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB`，并在 Kumquat 暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。
+1. **默认路径**：调用 `ash::Entry::load()` 加载系统 `libvulkan.so`，完全不加载 `libadrenotools.so`；
+2. **自定义宿主 Vulkan 驱动（`dev.rosetta.display.vulkan-driver`）**：当容器同时声明 `dev.rosetta.display=true` 与 `dev.rosetta.display.vulkan-driver=<宿主 .so 绝对路径>`（如开源 Mesa Turnip 的 `vulkan.ad07xx.so`）时，`DisplayRole` 解析 `libmain_hook.so` 所在目录（同时支持传统解压的 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），由 `rosetta_adrenotools_open_libvulkan()` 按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并经 `ash::Entry::from_static_fn` 绑定；完成设备枚举后校验 `/proc/self/maps` 确已映射目标驱动文件的 `(dev_major, dev_minor, ino)`（杜绝上游 `libadrenotools` 静默回退到系统驱动），再经 `rosetta_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。目标文件缺失、损坏或探测未通过时直接失败报错；
+3. **硬件准入与导出**：要求物理设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`，API 版本 ≥ **1.1**，存在 `VK_QUEUE_GRAPHICS_BIT` 队列，且支持全部 5 项 Android AHB 零拷贝扩展（`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`）；探测通过后以 `ANDROID_EMU_VK_GPU_SELECT` 固定物理设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB`，并在 Kumquat 暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。
 
 客体 `libasl-vulkan.so` 通过仓外补丁 [mesa_guest_vulkan.patch](../../../bazel/overlays/mesa_guest_vulkan.patch) 落地四项关键契约：
 
@@ -32,7 +32,7 @@
 - **非一致内存缓存一致性**：`vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges` 对导出 DMA-BUF FD 调用 `DMA_BUF_IOCTL_SYNC`，保证 `HOST_VISIBLE | HOST_CACHED` 读写一致；
 - **最小容器自足回退**：`libasl-vulkan.so` 声明标准 `DT_NEEDED: libwayland-client.so.0` 与 `libxcb*.so`，同时在 `lib/private/` 随包提供 Debian ARM64 回退库——Wayland/X11 容器自动经 glibc SONAME 去重共享系统库，无 Wayland 库的最小 Vulkan Compute 容器自动回落到随包库。
 
-宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，详见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream5-个提交)）负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、无头 GLES `COMPOSER_OVERLAY` AHB 导出、GL+VK 共存内存 flush 保护，以及在 Vulkan 1.1 设备（缺少 `vkQueueSubmit2`）上将 `VkSubmitInfo2` 自动降级到 `vkQueueSubmit`。
+宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，详见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream6-个提交)）负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、无头 GLES `COMPOSER_OVERLAY` AHB 导出、GL+VK 共存内存 flush 保护、Vulkan 1.1 `vkQueueSubmit2` 自动降级、外部预打开 `libvulkan.so` 句柄注入（`setVulkanLibraryHandle`，供 `libadrenotools` 自定义驱动复用），以及在未绑定 AHB 图像上按 `rowPitch == 0 || size == 0` 触发 deferred AHB stride 补全（兼容 Turnip `fdl_pitch` 未解析时返回 `rowPitch=1, size=0`）。
 
 ## 桌面 OpenGL 双路径（Zink 与 MobileGlues）
 
@@ -69,4 +69,4 @@ bazel test //guest/graphics/... //runtime/display/...                           
 ```
 
 - **客体包校核（`guest/graphics/pack_bundle.py`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制断言 AArch64 ELF64、GLIBC 符号上限（≤ `2.38`）、无 `DF_STATIC_TLS`（所有客体库以 `-ftls-model=local-dynamic` 编译，确保 `dlopen` 与 Box64 动态装载安全）、`DT_RPATH`（禁用 `DT_RUNPATH`）与各库符号隔离（`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`）；
-- **宿主库审计（`elf_audit_test`）**：强制校验 `libgfxstream_backend.so` 与 `librosetta_display.so` 全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 29 stub 或同包声明库内。
+- **宿主库审计（`elf_audit_test`）**：强制校验 `libgfxstream_backend.so`、`librosetta_display.so` 与 `libadrenotools` 三件套（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 29 stub 或同包声明库内。

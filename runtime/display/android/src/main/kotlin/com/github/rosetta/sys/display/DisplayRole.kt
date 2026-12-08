@@ -21,6 +21,7 @@ import com.sun.jna.Pointer
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -32,6 +33,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 /**
  * Per-container host display worker running hardware EGL/GLES probing, embedded Kumquat GPU
@@ -52,7 +55,11 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         override fun asInterface(binder: IBinder): IDisplay = IDisplay.Stub.asInterface(binder)
     }
 
-    private val containerId: String = arguments.value
+    @Serializable
+    internal data class LaunchConfig(val containerId: String, val vulkanDriverPath: String? = null)
+
+    private val launchConfig: LaunchConfig = parseLaunchConfig(arguments.value)
+    private val containerId: String = launchConfig.containerId
     private val socketDir: File by lazy {
         DisplaySockets.socketDirectory(applicationContext, containerId)
     }
@@ -198,7 +205,18 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         socketDir.mkdirs()
         val videoCaps = videoHost.discoverHardwareCodecs()
         val titlebarFonts = resolveTitlebarFonts()
-        val opened = NativeDisplaySession.open(socketDir.absolutePath, videoCaps, titlebarFonts)
+        val vulkanDriver = launchConfig.vulkanDriverPath?.let { driverPath ->
+            NativeVulkanDriver(
+                driverPath = driverPath,
+                hookLibDir = resolveVulkanHookLibDir(),
+            )
+        }
+        val opened = NativeDisplaySession.open(
+            socketDir.absolutePath,
+            videoCaps,
+            titlebarFonts,
+            vulkanDriver,
+        )
         try {
             currentCoroutineContext().ensureActive()
             nativeSession = opened
@@ -333,6 +351,31 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         return result
     }
 
+    private fun resolveVulkanHookLibDir(): String {
+        val appInfo = applicationContext.applicationInfo
+        val nativeDir = appInfo.nativeLibraryDir
+        if (!nativeDir.isNullOrEmpty() && File(nativeDir, HOOK_LIB_NAME).isFile) {
+            return nativeDir
+        }
+        val entryPath = "lib/$HOOK_LIB_ABI/$HOOK_LIB_NAME"
+        val apkPaths = buildList {
+            appInfo.sourceDir?.let(::add)
+            appInfo.splitSourceDirs?.forEach(::add)
+        }
+        for (apkPath in apkPaths) {
+            val hasHook = try {
+                ZipFile(apkPath).use { it.getEntry(entryPath) != null }
+            } catch (e: IOException) {
+                Log.w(TAG, "Failed to inspect APK $apkPath for $entryPath", e)
+                false
+            }
+            if (hasHook) {
+                return "$apkPath!/lib/$HOOK_LIB_ABI"
+            }
+        }
+        error("Unable to locate $HOOK_LIB_NAME in nativeLibraryDir or installed APKs")
+    }
+
     private fun updateState(transform: DisplayState.() -> DisplayState) {
         val next = stateRef.updateAndGet(transform)
         broadcast { it.onStateChanged(next) }
@@ -354,11 +397,33 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
 
     companion object {
         internal const val TAG = "RosettaDisplay"
+        private const val HOOK_LIB_ABI = "arm64-v8a"
+        private const val HOOK_LIB_NAME = "libmain_hook.so"
         private const val META_TITLEBAR_FONT_ASSET =
             "com.github.rosetta.display.TITLEBAR_FONT_ASSET"
         private const val META_TITLEBAR_FALLBACK_FONT_ASSET =
             "com.github.rosetta.display.TITLEBAR_FALLBACK_FONT_ASSET"
         val KEY = RoleKey("display")
+
+        internal fun parseLaunchConfig(raw: String): LaunchConfig {
+            val config = Json.decodeFromString<LaunchConfig>(raw)
+            require(config.containerId.isNotEmpty()) {
+                "DisplayRole launch argument requires non-empty containerId"
+            }
+            config.vulkanDriverPath?.let { path ->
+                require(
+                    path.isNotEmpty() &&
+                        path.indexOf('\u0000') < 0 &&
+                        path.startsWith('/') &&
+                        !path.endsWith('/') &&
+                        path.split('/').none { it == ".." } &&
+                        path.substringAfterLast('/') != ".",
+                ) {
+                    "Invalid DisplayRole vulkanDriverPath: '$path'"
+                }
+            }
+            return config
+        }
 
         private val fromSurface by lazy {
             NativeLibrary

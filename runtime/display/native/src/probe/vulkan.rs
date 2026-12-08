@@ -1,13 +1,26 @@
-//! Dynamic `libvulkan.so` hardware Vulkan >= 1.1 and Mesa Zink capability probe.
+//! Hardware Vulkan >= 1.1 and Mesa Zink capability probe powered by `ash`.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, CString};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
+use ash::{Entry, Instance, StaticFn, vk};
 use log::{info, warn};
 
-use crate::pixel::{
-    VK_API_VERSION_1_1, VK_API_VERSION_1_2, VulkanZinkFeatures, format_vk_api_version,
-    validate_hardware_vulkan_device, validate_zink_capable,
+use crate::bridge::{
+    AdrenotoolsVulkanLoader, open_adrenotools_vulkan, proc_maps_contains_file, set_vulkan_loader,
+    split_custom_vulkan_driver_path,
 };
+use crate::pixel::{
+    VK_API_VERSION_1_2, VulkanZinkFeatures, format_vk_api_version, validate_hardware_vulkan_device,
+    validate_zink_capable,
+};
+
+#[derive(Clone, Debug)]
+pub struct CustomVulkanDriver {
+    pub driver_path: String,
+    pub hook_lib_dir: String,
+}
 
 #[derive(Clone, Debug)]
 pub struct VulkanDeviceInfo {
@@ -17,384 +30,224 @@ pub struct VulkanDeviceInfo {
     pub zink_capable: bool,
 }
 
-const VK_SUCCESS: i32 = 0;
-const VK_STRUCTURE_TYPE_APPLICATION_INFO: u32 = 0;
-const VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO: u32 = 1;
-const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: u32 = 1_000_059_000;
-const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: u32 = 1_000_207_000;
-const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES: u32 = 1_000_221_000;
-const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT: u32 = 1_000_286_000;
-const VK_QUEUE_GRAPHICS_BIT: u32 = 0x1;
-const VK_FEATURE_LOGIC_OP_INDEX: usize = 8;
-
-type VkInstance = *mut c_void;
-type VkPhysicalDevice = *mut c_void;
-
-#[repr(C)]
-struct VkApplicationInfo {
-    s_type: u32,
-    p_next: *const c_void,
-    p_application_name: *const c_char,
-    application_version: u32,
-    p_engine_name: *const c_char,
-    engine_version: u32,
-    api_version: u32,
-}
-
-#[repr(C)]
-struct VkInstanceCreateInfo {
-    s_type: u32,
-    p_next: *const c_void,
-    flags: u32,
-    p_application_info: *const VkApplicationInfo,
-    enabled_layer_count: u32,
-    pp_enabled_layer_names: *const *const c_char,
-    enabled_extension_count: u32,
-    pp_enabled_extension_names: *const *const c_char,
-}
-
-#[repr(C, align(8))]
-struct VkPhysicalDevicePropertiesBuf {
-    api_version: u32,
-    driver_version: u32,
-    vendor_id: u32,
-    device_id: u32,
-    device_type: u32,
-    device_name: [c_char; 256],
-    pipeline_cache_uuid: [u8; 16],
-    // Covers VkPhysicalDeviceLimits + VkPhysicalDeviceSparseProperties (total spec size = 824 B).
-    _tail: [u8; 1024],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VkQueueFamilyProperties {
-    queue_flags: u32,
-    queue_count: u32,
-    timestamp_valid_bits: u32,
-    min_image_transfer_granularity: [u32; 3],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct VkExtensionProperties {
-    extension_name: [c_char; 256],
-    spec_version: u32,
-}
-
-#[repr(C)]
-struct VkPhysicalDeviceFeatures2 {
-    s_type: u32,
-    p_next: *mut c_void,
-    features: [u32; 55],
-}
-
-#[repr(C)]
-struct VkPhysicalDeviceRobustness2FeaturesExt {
-    s_type: u32,
-    p_next: *mut c_void,
-    robust_buffer_access2: u32,
-    robust_image_access2: u32,
-    null_descriptor: u32,
-}
-
-#[repr(C)]
-struct VkPhysicalDeviceSingleBoolFeature {
-    s_type: u32,
-    p_next: *mut c_void,
-    enabled: u32,
-}
-
-type PfnVkGetInstanceProcAddr = unsafe extern "C" fn(VkInstance, *const c_char) -> *const c_void;
-type PfnVkCreateInstance =
-    unsafe extern "C" fn(*const VkInstanceCreateInfo, *const c_void, *mut VkInstance) -> i32;
-type PfnVkDestroyInstance = unsafe extern "C" fn(VkInstance, *const c_void);
-type PfnVkEnumeratePhysicalDevices =
-    unsafe extern "C" fn(VkInstance, *mut u32, *mut VkPhysicalDevice) -> i32;
-type PfnVkGetPhysicalDeviceProperties =
-    unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDevicePropertiesBuf);
-type PfnVkGetPhysicalDeviceFeatures2 =
-    unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceFeatures2);
-type PfnVkGetPhysicalDeviceQueueFamilyProperties =
-    unsafe extern "C" fn(VkPhysicalDevice, *mut u32, *mut VkQueueFamilyProperties);
-type PfnVkEnumerateDeviceExtensionProperties = unsafe extern "C" fn(
-    VkPhysicalDevice,
-    *const c_char,
-    *mut u32,
-    *mut VkExtensionProperties,
-) -> i32;
-
-struct DlHandle(*mut c_void);
-impl Drop for DlHandle {
+struct InstanceGuard(Instance);
+impl Drop for InstanceGuard {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: Handle came from `libc::dlopen` in `probe_hardware_vulkan`.
-            unsafe { libc::dlclose(self.0) };
+        // SAFETY: `self.0` was created by `Entry::create_instance` and has no child objects left.
+        unsafe { self.0.destroy_instance(None) };
+    }
+}
+
+/// Probes Android's Vulkan loader for a real hardware Vulkan >= 1.1 GPU supporting AHB external
+/// memory interop.
+///
+/// - When `custom` is `None`, loads system `libvulkan.so` via `ash::Entry::load()` and returns
+///   `Ok(None)` when no qualifying hardware GPU is available (zero software fallback).
+/// - When `custom` is `Some`, opens an isolated `libvulkan.so` redirected to the custom driver via
+///   `libadrenotools`, binds `ash::Entry` to its `vkGetInstanceProcAddr`, injects the loader handle
+///   into `libgfxstream_backend.so`, and returns `Err` on any failure so broken drivers never
+///   silently fall back to the vendor driver.
+pub fn probe_hardware_vulkan(
+    custom: Option<&CustomVulkanDriver>,
+) -> Result<Option<VulkanDeviceInfo>, String> {
+    if let Some(cfg) = custom {
+        let (loader, dev_id, ino) = open_custom_vulkan_loader(cfg)?;
+        let static_fn = StaticFn::load_checked(|_| loader.get_instance_proc_addr.as_ptr())
+            .map_err(|e| format!("custom Vulkan driver missing vkGetInstanceProcAddr: {e}"))?;
+        // SAFETY: `loader.handle` stays loaded for the DisplayRole process lifetime and exports
+        // Android `libvulkan.so`'s valid `vkGetInstanceProcAddr`.
+        let entry = unsafe { Entry::from_static_fn(static_fn) };
+        let selected =
+            probe_with_entry(&entry, Some((&cfg.driver_path, dev_id, ino))).map_err(|reason| {
+                set_vulkan_loader(None);
+                format!(
+                    "custom Vulkan driver '{}' failed probe: {reason}",
+                    cfg.driver_path
+                )
+            })?;
+        // Keep `loader.handle` alive for gfxstream's process lifetime so it reuses the exact
+        // isolated libvulkan.so instance without creating a second linker namespace.
+        set_vulkan_loader(Some(loader.handle));
+        return Ok(Some(selected));
+    }
+
+    set_vulkan_loader(None);
+    // SAFETY: Standard Android system `libvulkan.so` loaded dynamically via `ash`/`libloading`.
+    let entry = match unsafe { Entry::load() } {
+        Ok(entry) => entry,
+        Err(err) => {
+            info!("host Vulkan probe: libvulkan.so unavailable ({err}); Vulkan backend disabled");
+            return Ok(None);
+        }
+    };
+    match probe_with_entry(&entry, None) {
+        Ok(selected) => Ok(Some(selected)),
+        Err(reason) => {
+            info!("host Vulkan probe: {reason}; Vulkan backend disabled");
+            Ok(None)
         }
     }
 }
 
-struct VkInstanceGuard {
-    instance: VkInstance,
-    destroy: PfnVkDestroyInstance,
-}
-impl Drop for VkInstanceGuard {
-    fn drop(&mut self) {
-        if !self.instance.is_null() {
-            // SAFETY: `instance` was created by `vkCreateInstance` and `destroy` was resolved from it.
-            unsafe { (self.destroy)(self.instance, std::ptr::null()) };
-        }
+fn open_custom_vulkan_loader(
+    cfg: &CustomVulkanDriver,
+) -> Result<(AdrenotoolsVulkanLoader, u64, u64), String> {
+    if cfg.hook_lib_dir.is_empty() {
+        return Err("custom Vulkan driver requires non-empty hook_lib_dir".into());
     }
-}
-
-unsafe fn load_vk_fn<T: Copy>(
-    get_proc: PfnVkGetInstanceProcAddr,
-    instance: VkInstance,
-    name: &'static CStr,
-) -> Option<T> {
-    // SAFETY: Caller passes a valid `vkGetInstanceProcAddr` and null-terminated Vulkan symbol name.
-    let ptr = unsafe { get_proc(instance, name.as_ptr()) };
-    if ptr.is_null() {
-        None
-    } else {
-        // SAFETY: `T` is a Vulkan `extern "C" fn` pointer matching `name`.
-        Some(unsafe { std::mem::transmute_copy(&ptr) })
-    }
-}
-
-/// Probes Android's `libvulkan.so` dynamically (no link-time dependency) for a real
-/// hardware Vulkan >= 1.1 GPU supporting AHB external memory interop. Returns `None` when only
-/// software or incompatible Vulkan devices exist (zero software fallback).
-pub fn probe_hardware_vulkan() -> Option<VulkanDeviceInfo> {
-    // SAFETY: Standard Android Vulkan loader library name.
-    let raw_lib =
-        unsafe { libc::dlopen(c"libvulkan.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-    if raw_lib.is_null() {
-        info!("host Vulkan probe: libvulkan.so unavailable; Vulkan backend disabled");
-        return None;
-    }
-    let _lib = DlHandle(raw_lib);
-
-    // SAFETY: `raw_lib` is non-null from `dlopen`.
-    let sym = unsafe { libc::dlsym(raw_lib, c"vkGetInstanceProcAddr".as_ptr()) };
-    if sym.is_null() {
-        warn!("host Vulkan probe: vkGetInstanceProcAddr missing; Vulkan backend disabled");
-        return None;
-    }
-    // SAFETY: `vkGetInstanceProcAddr` has the exact C signature `PfnVkGetInstanceProcAddr`.
-    let get_proc: PfnVkGetInstanceProcAddr = unsafe { std::mem::transmute(sym) };
-
-    // SAFETY: Resolving global `vkCreateInstance` with null instance.
-    let create_instance: PfnVkCreateInstance =
-        unsafe { load_vk_fn(get_proc, std::ptr::null_mut(), c"vkCreateInstance") }?;
-
-    let app_info = VkApplicationInfo {
-        s_type: VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        p_next: std::ptr::null(),
-        p_application_name: c"RosettaDisplayProbe".as_ptr(),
-        application_version: 1,
-        p_engine_name: c"Rosetta".as_ptr(),
-        engine_version: 1,
-        api_version: VK_API_VERSION_1_1,
-    };
-    let create_info = VkInstanceCreateInfo {
-        s_type: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-        p_next: std::ptr::null(),
-        flags: 0,
-        p_application_info: &app_info,
-        enabled_layer_count: 0,
-        pp_enabled_layer_names: std::ptr::null(),
-        enabled_extension_count: 0,
-        pp_enabled_extension_names: std::ptr::null(),
-    };
-    let mut instance: VkInstance = std::ptr::null_mut();
-    // SAFETY: Valid stack `VkInstanceCreateInfo` and output pointer.
-    let res = unsafe { create_instance(&create_info, std::ptr::null(), &mut instance) };
-    if res != VK_SUCCESS || instance.is_null() {
-        warn!("host Vulkan probe: vkCreateInstance failed (VkResult={res}); Vulkan disabled");
-        return None;
-    }
-
-    // SAFETY: `instance` was successfully created above.
-    let destroy_instance: PfnVkDestroyInstance =
-        unsafe { load_vk_fn(get_proc, instance, c"vkDestroyInstance") }?;
-    let _instance_guard = VkInstanceGuard {
-        instance,
-        destroy: destroy_instance,
-    };
-
-    // SAFETY: Resolving instance-level Vulkan 1.0/1.1 core functions.
-    let enum_phys: PfnVkEnumeratePhysicalDevices =
-        unsafe { load_vk_fn(get_proc, instance, c"vkEnumeratePhysicalDevices") }?;
-    // SAFETY: Resolving instance-level Vulkan core function.
-    let get_props: PfnVkGetPhysicalDeviceProperties =
-        unsafe { load_vk_fn(get_proc, instance, c"vkGetPhysicalDeviceProperties") }?;
-    // SAFETY: Resolving instance-level Vulkan core function.
-    let get_queues: PfnVkGetPhysicalDeviceQueueFamilyProperties = unsafe {
-        load_vk_fn(
-            get_proc,
-            instance,
-            c"vkGetPhysicalDeviceQueueFamilyProperties",
+    let (driver_dir, driver_name) = split_custom_vulkan_driver_path(&cfg.driver_path)?;
+    let meta = std::fs::metadata(Path::new(&cfg.driver_path)).map_err(|e| {
+        format!(
+            "custom Vulkan driver '{}' unavailable: {e}",
+            cfg.driver_path
         )
-    }?;
-    // SAFETY: Resolving instance-level Vulkan core function.
-    let enum_exts: PfnVkEnumerateDeviceExtensionProperties =
-        unsafe { load_vk_fn(get_proc, instance, c"vkEnumerateDeviceExtensionProperties") }?;
-    // SAFETY: `vkGetPhysicalDeviceFeatures2` is Vulkan 1.1 core (optional fallback for 1.0 loaders).
-    let get_features2: Option<PfnVkGetPhysicalDeviceFeatures2> =
-        unsafe { load_vk_fn(get_proc, instance, c"vkGetPhysicalDeviceFeatures2") };
-
-    let mut count = 0u32;
-    // SAFETY: Standard Vulkan two-call enumeration pattern.
-    if unsafe { enum_phys(instance, &mut count, std::ptr::null_mut()) } != VK_SUCCESS || count == 0
-    {
-        info!("host Vulkan probe: no physical devices enumerated; Vulkan backend disabled");
-        return None;
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "custom Vulkan driver '{}' is not a regular file",
+            cfg.driver_path
+        ));
     }
-    let mut devices = vec![std::ptr::null_mut(); count as usize];
-    // SAFETY: `devices` has length `count`.
-    if unsafe { enum_phys(instance, &mut count, devices.as_mut_ptr()) } != VK_SUCCESS {
-        warn!("host Vulkan probe: vkEnumeratePhysicalDevices failed; Vulkan backend disabled");
-        return None;
-    }
-    devices.truncate(count as usize);
+    let hook_dir_c = CString::new(cfg.hook_lib_dir.as_str())
+        .map_err(|_| "custom Vulkan hook_lib_dir contains NUL byte".to_string())?;
+    let driver_dir_c = CString::new(driver_dir.as_str())
+        .map_err(|_| "custom Vulkan driver directory contains NUL byte".to_string())?;
+    let driver_name_c = CString::new(driver_name.as_str())
+        .map_err(|_| "custom Vulkan driver filename contains NUL byte".to_string())?;
 
-    for (idx, &phys) in devices.iter().enumerate() {
-        if let Some(selected) = inspect_physical_device(
-            idx as u32,
-            phys,
-            get_props,
-            get_queues,
-            enum_exts,
-            get_features2,
-        ) {
-            return Some(selected);
+    info!(
+        "host Vulkan probe: loading custom driver '{}' (dir='{}', hook_lib_dir='{}')",
+        driver_name, driver_dir, cfg.hook_lib_dir
+    );
+    let loader =
+        open_adrenotools_vulkan(&hook_dir_c, &driver_dir_c, &driver_name_c).ok_or_else(|| {
+            format!(
+                "adrenotools failed to open custom Vulkan driver '{}' (hook_lib_dir='{}')",
+                cfg.driver_path, cfg.hook_lib_dir
+            )
+        })?;
+    Ok((loader, meta.dev(), meta.ino()))
+}
+
+fn verify_custom_driver_mapped(driver_path: &str, dev_id: u64, ino: u64) -> Result<(), String> {
+    let dev_major = ((dev_id >> 8) & 0xfff) | ((dev_id >> 32) & !0xfff);
+    let dev_minor = (dev_id & 0xff) | ((dev_id >> 12) & !0xff);
+    let maps = std::fs::read_to_string("/proc/self/maps")
+        .map_err(|e| format!("read /proc/self/maps to verify custom driver: {e}"))?;
+    if !proc_maps_contains_file(&maps, dev_major, dev_minor, ino) {
+        return Err(format!(
+            "driver '{driver_path}' (dev={dev_major:x}:{dev_minor:x}, ino={ino}) was not mapped into process (loader fell back to system driver)"
+        ));
+    }
+    Ok(())
+}
+
+fn probe_with_entry(
+    entry: &Entry,
+    expected_driver: Option<(&str, u64, u64)>,
+) -> Result<VulkanDeviceInfo, String> {
+    let app_info = vk::ApplicationInfo::default()
+        .application_name(c"RosettaDisplayProbe")
+        .application_version(1)
+        .engine_name(c"Rosetta")
+        .engine_version(1)
+        .api_version(vk::API_VERSION_1_1);
+    let create_info = vk::InstanceCreateInfo::default().application_info(&app_info);
+
+    // SAFETY: `create_info` and `app_info` remain live for the duration of `create_instance`.
+    let instance = unsafe { entry.create_instance(&create_info, None) }.map_err(|err| {
+        warn!("host Vulkan probe: vkCreateInstance failed ({err})");
+        format!("vkCreateInstance failed ({err})")
+    })?;
+    let guard = InstanceGuard(instance);
+
+    // SAFETY: `guard.0` is a valid live `VkInstance`.
+    let devices = unsafe { guard.0.enumerate_physical_devices() }.map_err(|err| {
+        warn!("host Vulkan probe: vkEnumeratePhysicalDevices failed ({err})");
+        format!("vkEnumeratePhysicalDevices failed ({err})")
+    })?;
+    if let Some((path, dev_id, ino)) = expected_driver {
+        verify_custom_driver_mapped(path, dev_id, ino)?;
+    }
+    if devices.is_empty() {
+        return Err("no physical devices enumerated".into());
+    }
+
+    let mut rejections = Vec::new();
+    for (idx, phys) in devices.into_iter().enumerate() {
+        match inspect_physical_device(&guard.0, idx as u32, phys) {
+            Ok(selected) => return Ok(selected),
+            Err(reason) => rejections.push(format!("dev[{idx}]: {reason}")),
         }
     }
 
-    info!("host Vulkan probe: no qualifying hardware Vulkan GPU found; Vulkan backend disabled");
-    None
+    Err(format!(
+        "no qualifying hardware Vulkan GPU found ({})",
+        rejections.join("; ")
+    ))
 }
 
 fn query_zink_features(
-    phys: VkPhysicalDevice,
+    instance: &Instance,
+    phys: vk::PhysicalDevice,
     api_version: u32,
     ext_refs: &[&str],
-    get_features2: Option<PfnVkGetPhysicalDeviceFeatures2>,
 ) -> VulkanZinkFeatures {
-    let Some(get_features2) = get_features2 else {
-        return VulkanZinkFeatures::default();
-    };
-    let mut rb2 = VkPhysicalDeviceRobustness2FeaturesExt {
-        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
-        p_next: std::ptr::null_mut(),
-        robust_buffer_access2: 0,
-        robust_image_access2: 0,
-        null_descriptor: 0,
-    };
-    let mut timeline = VkPhysicalDeviceSingleBoolFeature {
-        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-        p_next: std::ptr::null_mut(),
-        enabled: 0,
-    };
-    let mut scalar = VkPhysicalDeviceSingleBoolFeature {
-        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
-        p_next: std::ptr::null_mut(),
-        enabled: 0,
-    };
-    let mut next: *mut c_void = std::ptr::null_mut();
+    let mut rb2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
+    let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
+    let mut scalar = vk::PhysicalDeviceScalarBlockLayoutFeatures::default();
+    let mut feats2 = vk::PhysicalDeviceFeatures2::default();
+
     if ext_refs.contains(&"VK_EXT_robustness2") || ext_refs.contains(&"VK_KHR_robustness2") {
-        rb2.p_next = next;
-        next = (&mut rb2 as *mut VkPhysicalDeviceRobustness2FeaturesExt).cast();
+        feats2 = feats2.push_next(&mut rb2);
     }
     if api_version >= VK_API_VERSION_1_2 || ext_refs.contains(&"VK_KHR_timeline_semaphore") {
-        timeline.p_next = next;
-        next = (&mut timeline as *mut VkPhysicalDeviceSingleBoolFeature).cast();
+        feats2 = feats2.push_next(&mut timeline);
     }
     if api_version >= VK_API_VERSION_1_2 || ext_refs.contains(&"VK_EXT_scalar_block_layout") {
-        scalar.p_next = next;
-        next = (&mut scalar as *mut VkPhysicalDeviceSingleBoolFeature).cast();
+        feats2 = feats2.push_next(&mut scalar);
     }
-    let mut feats2 = VkPhysicalDeviceFeatures2 {
-        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-        p_next: next,
-        features: [0; 55],
-    };
-    // SAFETY: Every chained struct lives on this stack frame with matching Vulkan `sType`.
-    unsafe { get_features2(phys, &mut feats2) };
+
+    // SAFETY: `phys` belongs to `instance` (Vulkan >= 1.1 verified by caller) and every pushed
+    // feature struct lives on this stack frame for the duration of the call.
+    unsafe { instance.get_physical_device_features2(phys, &mut feats2) };
     VulkanZinkFeatures {
-        logic_op: feats2.features[VK_FEATURE_LOGIC_OP_INDEX] != 0,
+        logic_op: feats2.features.logic_op != 0,
         null_descriptor: rb2.null_descriptor != 0,
-        timeline_semaphore: timeline.enabled != 0,
-        scalar_block_layout: scalar.enabled != 0,
+        timeline_semaphore: timeline.timeline_semaphore != 0,
+        scalar_block_layout: scalar.scalar_block_layout != 0,
     }
 }
 
 fn inspect_physical_device(
+    instance: &Instance,
     idx: u32,
-    phys: VkPhysicalDevice,
-    get_props: PfnVkGetPhysicalDeviceProperties,
-    get_queues: PfnVkGetPhysicalDeviceQueueFamilyProperties,
-    enum_exts: PfnVkEnumerateDeviceExtensionProperties,
-    get_features2: Option<PfnVkGetPhysicalDeviceFeatures2>,
-) -> Option<VulkanDeviceInfo> {
-    let mut props = std::mem::MaybeUninit::<VkPhysicalDevicePropertiesBuf>::zeroed();
-    // SAFETY: Zeroed buffer is >= sizeof(VkPhysicalDeviceProperties) with 8-byte alignment.
-    unsafe { get_props(phys, props.as_mut_ptr()) };
-    // SAFETY: `vkGetPhysicalDeviceProperties` initializes the struct.
-    let props = unsafe { props.assume_init() };
-    // SAFETY: `device_name` is a null-terminated 256-byte C string per Vulkan spec.
+    phys: vk::PhysicalDevice,
+) -> Result<VulkanDeviceInfo, String> {
+    // SAFETY: `phys` was enumerated from `instance`.
+    let props = unsafe { instance.get_physical_device_properties(phys) };
+    // SAFETY: `device_name` is a NUL-terminated fixed-size C string per Vulkan spec.
     let device_name = unsafe { CStr::from_ptr(props.device_name.as_ptr()) }
         .to_string_lossy()
         .into_owned();
     let api_version_string = format_vk_api_version(props.api_version);
 
-    let mut qcount = 0u32;
-    // SAFETY: Two-call query for queue family properties.
-    unsafe { get_queues(phys, &mut qcount, std::ptr::null_mut()) };
-    let mut queues = vec![VkQueueFamilyProperties::default(); qcount as usize];
-    if qcount > 0 {
-        // SAFETY: `queues` has length `qcount`.
-        unsafe { get_queues(phys, &mut qcount, queues.as_mut_ptr()) };
-    }
+    // SAFETY: `phys` was enumerated from `instance`.
+    let queues = unsafe { instance.get_physical_device_queue_family_properties(phys) };
     let has_graphics = queues
         .iter()
-        .any(|q| q.queue_count > 0 && (q.queue_flags & VK_QUEUE_GRAPHICS_BIT) != 0);
+        .any(|q| q.queue_count > 0 && q.queue_flags.contains(vk::QueueFlags::GRAPHICS));
 
-    let mut ext_count = 0u32;
-    // SAFETY: Two-call query for device extensions.
-    if unsafe { enum_exts(phys, std::ptr::null(), &mut ext_count, std::ptr::null_mut()) }
-        != VK_SUCCESS
-    {
-        warn!("host Vulkan probe: dev[{idx}] '{device_name}' extension count query failed");
-        return None;
-    }
-    let mut ext_props = vec![
-        VkExtensionProperties {
-            extension_name: [0; 256],
-            spec_version: 0,
-        };
-        ext_count as usize
-    ];
-    if ext_count > 0
-        // SAFETY: `ext_props` has length `ext_count`.
-        && unsafe {
-            enum_exts(
-                phys,
-                std::ptr::null(),
-                &mut ext_count,
-                ext_props.as_mut_ptr(),
-            )
-        } != VK_SUCCESS
-    {
-        warn!("host Vulkan probe: dev[{idx}] '{device_name}' extension list query failed");
-        return None;
-    }
-    ext_props.truncate(ext_count as usize);
+    // SAFETY: `phys` was enumerated from `instance`.
+    let ext_props =
+        unsafe { instance.enumerate_device_extension_properties(phys) }.map_err(|err| {
+            warn!("host Vulkan probe: dev[{idx}] '{device_name}' extension query failed ({err})");
+            format!("'{device_name}' extension query failed ({err})")
+        })?;
     let ext_names: Vec<String> = ext_props
         .iter()
         .map(|e| {
-            // SAFETY: `extension_name` is null-terminated per Vulkan spec.
+            // SAFETY: `extension_name` is NUL-terminated per Vulkan spec.
             unsafe { CStr::from_ptr(e.extension_name.as_ptr()) }
                 .to_string_lossy()
                 .into_owned()
@@ -403,14 +256,14 @@ fn inspect_physical_device(
     let ext_refs: Vec<&str> = ext_names.iter().map(String::as_str).collect();
 
     match validate_hardware_vulkan_device(
-        props.device_type,
+        props.device_type.as_raw() as u32,
         &device_name,
         props.api_version,
         has_graphics,
         &ext_refs,
     ) {
         Ok(()) => {
-            let zink_feats = query_zink_features(phys, props.api_version, &ext_refs, get_features2);
+            let zink_feats = query_zink_features(instance, phys, props.api_version, &ext_refs);
             let zink_capable = match validate_zink_capable(props.api_version, &ext_refs, zink_feats)
             {
                 Ok(()) => {
@@ -430,7 +283,7 @@ fn inspect_physical_device(
                 "host Vulkan probe: selected hardware dev[{idx}] '{device_name}' (API {api_version_string}, {} extensions, zink_capable={zink_capable})",
                 ext_refs.len()
             );
-            Some(VulkanDeviceInfo {
+            Ok(VulkanDeviceInfo {
                 device_index: idx,
                 device_name,
                 api_version_string,
@@ -439,7 +292,7 @@ fn inspect_physical_device(
         }
         Err(reason) => {
             info!("host Vulkan probe: skipping dev[{idx}] ({reason})");
-            None
+            Err(reason)
         }
     }
 }

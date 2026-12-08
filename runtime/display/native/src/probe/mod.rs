@@ -3,7 +3,7 @@
 
 mod vulkan;
 
-pub use vulkan::{VulkanDeviceInfo, probe_hardware_vulkan};
+pub use vulkan::{CustomVulkanDriver, VulkanDeviceInfo, probe_hardware_vulkan};
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 

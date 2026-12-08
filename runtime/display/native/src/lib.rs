@@ -30,7 +30,10 @@ mod stream_renderer;
 mod vsync;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
-pub use session::{DisplayError, NativeDisplayEvent, NativeDisplaySession, NativeGpuInfo};
+pub use session::{
+    DisplayError, NativeDisplayEvent, NativeDisplaySession, NativeFontSlice, NativeGpuInfo,
+    NativeVulkanDriver,
+};
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub use video::bridge::NativeVideoCommand;
 #[cfg(all(target_os = "android", feature = "android-display"))]

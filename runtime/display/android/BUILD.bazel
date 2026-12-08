@@ -52,6 +52,8 @@ kt_jvm_library(
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )
 
@@ -63,6 +65,7 @@ kt_jvm_library(
     )
     for test_name, cls in [
         ("display_input_bridge_test", "DisplayInputBridgeTest"),
+        ("display_role_config_test", "DisplayRoleConfigTest"),
         ("linux_input_codec_test", "LinuxInputCodecTest"),
     ]
 ]

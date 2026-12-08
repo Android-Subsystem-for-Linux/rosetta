@@ -1,0 +1,35 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["LICENSE"])
+
+cc_library(
+    name = "linkernsbypass",
+    srcs = [
+        "android_linker_ns.cpp",
+        "elf_soname_patcher.cpp",
+        "elf_soname_patcher.h",
+    ],
+    hdrs = [
+        "android_linker_ns.h",
+    ],
+    copts = [
+        "-std=c++17",
+        "-O2",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-Wall",
+        "-Wextra",
+        "-Wno-unused-parameter",
+        "-Wno-missing-field-initializers",
+        "-Wno-format-truncation",
+    ],
+    includes = ["."],
+    linkopts = ["-ldl"],
+    linkstatic = True,
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+)

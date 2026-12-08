@@ -198,6 +198,43 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 		t.Fatalf("expected error for invalid %s annotation", displayAnnotation)
 	}
 
+	// Valid custom Vulkan driver annotation is accepted when display is enabled.
+	driverSpecRaw, err := json.Marshal(specs.Spec{
+		Version: "1.0.2",
+		Annotations: map[string]string{
+			displayAnnotation:             "true",
+			displayVulkanDriverAnnotation: "/data/user/0/app/files/drivers/vulkan.ad07xx.so",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	driverSpec, _, err := sentrySpec(driverSpecRaw, dataDir, "moby:vk-driver")
+	if err != nil {
+		t.Fatalf("valid custom vulkan driver spec: %v", err)
+	}
+	if got := driverSpec.Annotations[displayVulkanDriverAnnotation]; got != "/data/user/0/app/files/drivers/vulkan.ad07xx.so" {
+		t.Fatalf("driver annotation = %q", got)
+	}
+
+	// Custom Vulkan driver requires display=true and a valid absolute file path.
+	for _, annotations := range []map[string]string{
+		{displayVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
+		{displayAnnotation: "false", displayVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
+		{displayAnnotation: "true", displayVulkanDriverAnnotation: ""},
+		{displayAnnotation: "true", displayVulkanDriverAnnotation: "relative/vulkan.so"},
+		{displayAnnotation: "true", displayVulkanDriverAnnotation: "/data/drivers/"},
+		{displayAnnotation: "true", displayVulkanDriverAnnotation: "/data/../vulkan.so"},
+	} {
+		invalidRaw, err := json.Marshal(specs.Spec{Version: "1.0.2", Annotations: annotations})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := sentrySpec(invalidRaw, dataDir, "moby:vk-bad"); err == nil {
+			t.Fatalf("expected error for annotations %v", annotations)
+		}
+	}
+
 	// docker exec inherits audio/display defaults while preserving explicit overrides.
 	execTask := &task{audioEnabled: true, displayEnabled: true}
 	rawProc, err := json.Marshal(specs.Process{

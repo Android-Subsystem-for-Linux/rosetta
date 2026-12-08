@@ -23,7 +23,7 @@ flowchart TB
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
 | `3rdparty/arcane` | `v3.1.1`（`eb6438a`） | 3 个提交（后端品牌与启动加速、前端 Rosetta 定制与 UI 视觉统一、离线构建与 API 29 WebView 兼容） |
 | `3rdparty/mobileglues` | MobileGlues 上游 `rosetta` 分支（`4723161`） | 6 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级） |
-| `3rdparty/gfxstream` | `google/gfxstream`（`ea1439df`，`rosetta` 分支 `2bfff5d`） | 5 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级） |
+| `3rdparty/gfxstream` | `google/gfxstream`（`ea1439df`，`rosetta` 分支 `60e4451`） | 6 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐） |
 
 ---
 
@@ -97,13 +97,14 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`config: resolve default config directory relative to library $ORIGIN`**：按共享库 `$ORIGIN` 解析默认配置目录（`/mnt/asl/opt/graphics/share/mobileglues`）；
 - **`gl: support GL_OES_EGL_image, legacy GLSL lowering, and original shader source queries`**：补全 `GL_OES_EGL_image`（`glEGLImageTargetTexture2DOES` / `glEGLImageTargetRenderbufferStorageOES` 及纹理状态同步）、修复 `replace_line_starting_with` 并将 GLSL `< 140`/compatibility 降级到 `#version 330` 核心配合 SPIRV-Cross 清除自动分配的阶段 I/O location（保留 `glBindAttribLocation` 与按名 varying 链接）、记录原始着色器源码供 `glGetShaderiv(GL_SHADER_SOURCE_LENGTH)` / `glGetShaderSource` 查询，使 `Xwayland` glamor 与旧版桌面 GL 程序在 MobileGlues 上正常硬件加速。
 
-### `3rdparty/gfxstream`（5 个提交）
+### `3rdparty/gfxstream`（6 个提交）
 
 - **`host/native_window: scope xcb dependency to Linux in BUILD.bazel`**：将 `//third_party/xcb` 限定在 `@platforms//os:linux`，使无头 Android 构建直接编译 `native_sub_window_stub.cpp` 且不拉入 X11/xcb；
 - **`host/gl: allow stencil-free EGL configs and clone no-stencil variants`**：在 `EglDisplay::addConfig` 放行 `stencil_size == 0` 并为 8-bit 深度配置克隆无 stencil 条目，兼容原版 `glmark2` 等标准 Linux 客户端；
 - **`host: fix GL+VK buffer creation, ColorBuffer cleanup, and Android AHB refcounting`**：修复 GL+VK 共存下 `BufferVk::create` 传入 `vulkanOnly=false` 必败、修复 `cleanupProcGLObjects_locked` 在 `guestManagedColorBufferLifetime=true` 时跳过 `m_procOwnedColorBuffers` 回收导致的 ColorBuffer 泄漏，并补齐 `VirtioGpuResource` 与 `dupColorBufferExtMemoryHandle` 的对称 `AHardwareBuffer_acquire`/`release`；
 - **`host: enable Android AHB-to-EGLImage interop, headless GLES AHB export, and overlay usage`**：在 Android 宿主通过 `EGL_ANDROID_image_native_buffer` + `ColorBufferGl::importAndroidHardwareBuffer`（含 `eglSetImageInfoANDROID` 与 blit 后 `glFlush`）打通 GL-VK 零拷贝互操作，为无 Vulkan 设备的纯 GLES `ColorBuffer` 分配导出 `COMPOSER_OVERLAY` AHB，并为 Vulkan 彩色格式 AHB 附加 `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY`（带回退重试）；
-- **`host/vulkan: guard unmapped memory range sync and fall back vkQueueSubmit2 to vkQueueSubmit`**：在 `vkFlushMappedMemoryRanges`/`vkInvalidateMappedMemoryRanges` 过滤宿主未映射的直接映射 blob 范围，并在缺少 `vkQueueSubmit2`/`vkQueueSubmit2KHR` 的 Vulkan 1.1 宿主上自动降级到 `vkQueueSubmit`。
+- **`host/vulkan: guard unmapped memory range sync and fall back vkQueueSubmit2 to vkQueueSubmit`**：在 `vkFlushMappedMemoryRanges`/`vkInvalidateMappedMemoryRanges` 过滤宿主未映射的直接映射 blob 范围，并在缺少 `vkQueueSubmit2`/`vkQueueSubmit2KHR` 的 Vulkan 1.1 宿主上自动降级到 `vkQueueSubmit`；
+- **`host/vulkan: allow injected libvulkan handle and handle size=0 deferred AHB layouts`**：在 `VulkanDispatchImpl` 增加 `setVulkanLibraryHandle(void*)` 接受 `libadrenotools` 返回的 memfd 隔离 `libvulkan.so` 句柄，并在 `on_vkGetImageSubresourceLayout{,2}` 将 deferred AHB stride 补齐条件扩至 `rowPitch == 0 || size == 0`（修复 Mesa Turnip `fdl_pitch` 对未绑定 AHB 图像返回 `rowPitch=1, size=0` 导致 Wayland dmabuf 导入失败的问题）。
 
 ### 升级 Docker Engine 系列与 Arcane
 

@@ -178,7 +178,8 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         val supervisor = checkNotNull(host) { "Sentry has no Supervisor host" }
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
-            if (hasDisplayEnabled(arguments.specJson)) {
+            val displayArg = resolveDisplayArgument(arguments.containerId, arguments.specJson)
+            if (displayArg != null) {
                 val displayFactory = checkNotNull(
                     environment.roles.find(DISPLAY_ROLE),
                 ) { "Display role unavailable for dev.rosetta.display=true" }
@@ -186,7 +187,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                     spawn(
                         WorkerRequest(
                             displayFactory.key,
-                            StringArgument(arguments.containerId),
+                            displayArg,
                             name = "display:${arguments.containerId}",
                         ),
                         it,
@@ -272,11 +273,40 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     companion object {
         private const val TAG = "RosettaSentry"
         internal const val DISPLAY_ANNOTATION = "dev.rosetta.display"
+        internal const val DISPLAY_VULKAN_DRIVER_ANNOTATION = "dev.rosetta.display.vulkan-driver"
         private val DISPLAY_ROLE = RoleKey("display")
 
-        internal fun hasDisplayEnabled(specJson: String): Boolean {
-            val annotations = JSONObject(specJson).optJSONObject("annotations") ?: return false
-            return annotations.optString(DISPLAY_ANNOTATION) == "true"
+        internal fun resolveDisplayArgument(
+            containerId: String,
+            specJson: String,
+        ): StringArgument? {
+            val annotations = JSONObject(specJson).optJSONObject("annotations") ?: return null
+            val hasDriver = annotations.has(DISPLAY_VULKAN_DRIVER_ANNOTATION)
+            val enabled = annotations.optString(DISPLAY_ANNOTATION) == "true"
+            if (!enabled) {
+                require(!hasDriver) {
+                    "$DISPLAY_VULKAN_DRIVER_ANNOTATION requires $DISPLAY_ANNOTATION=true"
+                }
+                return null
+            }
+            val payload = JSONObject().put("containerId", containerId)
+            if (hasDriver) {
+                val driverPath = annotations.getString(DISPLAY_VULKAN_DRIVER_ANNOTATION)
+                require(isValidAbsoluteFilePath(driverPath)) {
+                    "Invalid $DISPLAY_VULKAN_DRIVER_ANNOTATION path: '$driverPath'"
+                }
+                payload.put("vulkanDriverPath", driverPath)
+            }
+            return StringArgument(payload.toString())
+        }
+
+        private fun isValidAbsoluteFilePath(path: String): Boolean {
+            if (path.isEmpty() || path.indexOf('\u0000') >= 0) return false
+            if (!path.startsWith('/') || path.endsWith('/')) return false
+            val parts = path.split('/')
+            if (parts.any { it == ".." }) return false
+            val last = parts.last()
+            return last.isNotEmpty() && last != "."
         }
     }
 }

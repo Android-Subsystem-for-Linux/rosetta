@@ -195,7 +195,10 @@ _NATIVE_LIBS = {
     "//runtime/audio/native:libpulsecommon_so": "arm64-v8a/libpulsecommon-17.0.so",
     "//runtime/audio/native:libpulsecore_so": "arm64-v8a/libpulsecore-17.0.so",
     "//runtime/audio/native:librosetta_audio_so": "arm64-v8a/librosetta_audio.so",
+    "//runtime/display/native:libadrenotools_so": "arm64-v8a/libadrenotools.so",
     "//runtime/display/native:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
+    "//runtime/display/native:libhook_impl_so": "arm64-v8a/libhook_impl.so",
+    "//runtime/display/native:libmain_hook_so": "arm64-v8a/libmain_hook.so",
     "//runtime/display/native:rosetta_display_so": "arm64-v8a/librosetta_display.so",
     "//runtime/core/sentry:libgojni_so": "arm64-v8a/libgojni.so",
     "//runtime/core/shim:libshim_so": "arm64-v8a/libshim.so",
@@ -208,6 +211,8 @@ _STORED_ASSET_FILES = {
     "//devtools/cli:devtools": "host/devtools",
     "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
     "@harmonyos_sans//:license": "licenses/display/harmonyos-sans-LICENSE.txt",
+    "@libadrenotools//:LICENSE": "licenses/display/libadrenotools-LICENSE.txt",
+    "@liblinkernsbypass//:LICENSE": "licenses/display/liblinkernsbypass-LICENSE.txt",
 }
 
 _STORED_ASSET_DIRS = {

@@ -177,6 +177,13 @@ unsafe extern "C" {
         renderer: *mut *const c_char,
         version: *mut *const c_char,
     ) -> i32;
+    fn rosetta_gfxstream_set_vulkan_loader(dlopen_handle: *mut c_void);
+    fn rosetta_adrenotools_open_libvulkan(
+        hook_lib_dir: *const c_char,
+        custom_driver_dir: *const c_char,
+        custom_driver_name: *const c_char,
+        out_get_instance_proc_addr: *mut *mut c_void,
+    ) -> *mut c_void;
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -222,4 +229,162 @@ pub fn device_info() -> Option<GpuDeviceInfo> {
         renderer: read_str(renderer),
         version: read_str(version),
     })
+}
+
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub fn set_vulkan_loader(handle: Option<NonNull<c_void>>) {
+    let raw = handle.map_or(std::ptr::null_mut(), NonNull::as_ptr);
+    // SAFETY: Caller keeps `handle` alive for gfxstream's process lifetime (or passes null).
+    unsafe { rosetta_gfxstream_set_vulkan_loader(raw) };
+}
+
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub struct AdrenotoolsVulkanLoader {
+    pub handle: NonNull<c_void>,
+    pub get_instance_proc_addr: NonNull<c_void>,
+}
+
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub fn open_adrenotools_vulkan(
+    hook_lib_dir: &CStr,
+    custom_driver_dir: &CStr,
+    custom_driver_name: &CStr,
+) -> Option<AdrenotoolsVulkanLoader> {
+    let mut gipa: *mut c_void = std::ptr::null_mut();
+    // SAFETY: All three string arguments are valid NUL-terminated C strings and `gipa` is a valid stack slot.
+    let ptr = unsafe {
+        rosetta_adrenotools_open_libvulkan(
+            hook_lib_dir.as_ptr(),
+            custom_driver_dir.as_ptr(),
+            custom_driver_name.as_ptr(),
+            &mut gipa,
+        )
+    };
+    Some(AdrenotoolsVulkanLoader {
+        handle: NonNull::new(ptr)?,
+        get_instance_proc_addr: NonNull::new(gipa)?,
+    })
+}
+
+/// Validates an absolute custom Vulkan driver `.so` path and splits it into
+/// `(driver_dir_with_trailing_slash, driver_filename)` as required by `adrenotools_open_libvulkan`.
+pub fn split_custom_vulkan_driver_path(driver_path: &str) -> Result<(String, String), String> {
+    if driver_path.is_empty() {
+        return Err("custom Vulkan driver path must not be empty".into());
+    }
+    if driver_path.as_bytes().contains(&0) {
+        return Err("custom Vulkan driver path contains NUL byte".into());
+    }
+    if !driver_path.starts_with('/') {
+        return Err(format!(
+            "custom Vulkan driver path must be absolute: '{driver_path}'"
+        ));
+    }
+    if driver_path.ends_with('/') {
+        return Err(format!(
+            "custom Vulkan driver path must point to a .so file, not a directory: '{driver_path}'"
+        ));
+    }
+    for segment in driver_path.split('/') {
+        if segment == ".." {
+            return Err(format!(
+                "custom Vulkan driver path must not contain '..': '{driver_path}'"
+            ));
+        }
+    }
+    let slash = driver_path
+        .rfind('/')
+        .ok_or_else(|| format!("invalid custom Vulkan driver path: '{driver_path}'"))?;
+    let file_name = &driver_path[slash + 1..];
+    if file_name.is_empty() || file_name == "." || file_name == ".." {
+        return Err(format!(
+            "custom Vulkan driver path has invalid filename: '{driver_path}'"
+        ));
+    }
+    let dir_with_slash = &driver_path[..=slash];
+    Ok((dir_with_slash.to_string(), file_name.to_string()))
+}
+
+/// Checks whether a `/proc/self/maps` snapshot contains a mapping matching the given Linux
+/// `(dev_major, dev_minor, ino)` file identity. Used to confirm `libadrenotools` actually mapped
+/// the requested custom driver instead of silently falling back to the system vendor ICD.
+pub fn proc_maps_contains_file(maps: &str, dev_major: u64, dev_minor: u64, ino: u64) -> bool {
+    if ino == 0 {
+        return false;
+    }
+    for line in maps.lines() {
+        let mut fields = line.split_whitespace();
+        let (_range, _perms, _offset, Some(dev), Some(inode)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        let Some((maj_hex, min_hex)) = dev.split_once(':') else {
+            continue;
+        };
+        if let (Ok(maj), Ok(min), Ok(parsed_ino)) = (
+            u64::from_str_radix(maj_hex, 16),
+            u64::from_str_radix(min_hex, 16),
+            inode.parse::<u64>(),
+        ) && maj == dev_major
+            && min == dev_minor
+            && parsed_ino == ino
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{proc_maps_contains_file, split_custom_vulkan_driver_path};
+
+    #[test]
+    fn splits_valid_custom_vulkan_driver_paths() {
+        assert_eq!(
+            split_custom_vulkan_driver_path("/data/user/0/app/files/turnip/vulkan.ad07xx.so"),
+            Ok((
+                "/data/user/0/app/files/turnip/".to_string(),
+                "vulkan.ad07xx.so".to_string(),
+            ))
+        );
+        assert_eq!(
+            split_custom_vulkan_driver_path("/vulkan.so"),
+            Ok(("/".to_string(), "vulkan.so".to_string()))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_custom_vulkan_driver_paths() {
+        for bad in [
+            "",
+            "relative/vulkan.so",
+            "/data/drivers/",
+            "/data/../vulkan.so",
+            "/data/.",
+            "/data/bad\0.so",
+        ] {
+            assert!(
+                split_custom_vulkan_driver_path(bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn detects_mapped_driver_by_dev_and_inode() {
+        let maps = "\
+7b12000000-7b12010000 r--p 00000000 fe:28 987654   /data/user/0/app/files/turnip/vulkan.ad07xx.so
+7b13000000-7b13010000 r-xp 00000000 00:00 0        [anon:dalvik]
+";
+        assert!(proc_maps_contains_file(maps, 0xfe, 0x28, 987_654));
+        assert!(!proc_maps_contains_file(maps, 0xfe, 0x28, 111_111));
+        assert!(!proc_maps_contains_file(maps, 0xfe, 0x29, 987_654));
+        assert!(!proc_maps_contains_file(maps, 0, 0, 0));
+    }
 }

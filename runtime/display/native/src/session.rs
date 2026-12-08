@@ -34,6 +34,12 @@ pub struct NativeFontSlice {
     pub length: u64,
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct NativeVulkanDriver {
+    pub driver_path: String,
+    pub hook_lib_dir: String,
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum DisplayError {
     #[error("{reason}")]
@@ -210,21 +216,37 @@ impl RunningSession {
     }
 }
 
-fn start_display_stack(
+struct DisplayStackConfig {
     dir: PathBuf,
     gpu_registry: Arc<GpuRegistry>,
     syncobj_registry: Arc<SyncobjRegistry>,
     video_frames: Arc<VideoFrameStore>,
     video_decode_supported: bool,
     titlebar_fonts: TitlebarFontConfig,
+    vulkan_driver: Option<probe::CustomVulkanDriver>,
     events_tx: mpsc::UnboundedSender<NativeDisplayEvent>,
+}
+
+fn start_display_stack(
+    cfg: DisplayStackConfig,
 ) -> Result<(NativeGpuInfo, RunningSession), DisplayError> {
+    let DisplayStackConfig {
+        dir,
+        gpu_registry,
+        syncobj_registry,
+        video_frames,
+        video_decode_supported,
+        titlebar_fonts,
+        vulkan_driver,
+        events_tx,
+    } = cfg;
     let probed = probe::probe_hardware_gles32().map_err(DisplayError::msg)?;
     info!(
         "probed host GPU: vendor='{}' renderer='{}' version='{}'",
         probed.vendor, probed.renderer, probed.version
     );
-    let probed_vulkan = probe::probe_hardware_vulkan();
+    let probed_vulkan =
+        probe::probe_hardware_vulkan(vulkan_driver.as_ref()).map_err(DisplayError::msg)?;
 
     let kumquat = KumquatServer::start(
         dir.join("gpu"),
@@ -357,6 +379,7 @@ impl NativeDisplaySession {
         socket_dir: String,
         video_caps: Vec<NativeVideoCodecCap>,
         titlebar_fonts: Vec<NativeFontSlice>,
+        vulkan_driver: Option<NativeVulkanDriver>,
     ) -> Result<Arc<Self>, DisplayError> {
         crate::init_android_logger();
 
@@ -411,17 +434,22 @@ impl NativeDisplaySession {
             video_bridge.close();
         }
 
+        let custom_vulkan = vulkan_driver.map(|d| probe::CustomVulkanDriver {
+            driver_path: d.driver_path,
+            hook_lib_dir: d.hook_lib_dir,
+        });
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let stack_result = task::spawn_blocking(move || {
-            start_display_stack(
+            start_display_stack(DisplayStackConfig {
                 dir,
                 gpu_registry,
                 syncobj_registry,
                 video_frames,
                 video_decode_supported,
-                font_config,
+                titlebar_fonts: font_config,
+                vulkan_driver: custom_vulkan,
                 events_tx,
-            )
+            })
         })
         .await
         .map_err(|e| DisplayError::msg(format!("display startup task failed: {e}")))?;

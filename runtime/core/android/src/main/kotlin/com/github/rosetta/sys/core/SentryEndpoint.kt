@@ -65,7 +65,7 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         ipcTargetId: String,
         reply: AsyncReply<Unit>,
     ) = role.runAsync(reply) {
-        require(!SentryRole.hasDisplayEnabled(specJson)) {
+        require(SentryRole.resolveDisplayArgument(containerId, specJson) == null) {
             "Subcontainers cannot enable ${SentryRole.DISPLAY_ANNOTATION}"
         }
         role.requireNative().createSubcontainer(

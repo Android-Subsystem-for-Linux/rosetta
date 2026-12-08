@@ -3,6 +3,7 @@ load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "adrenotools.BUILD.bazel",
     "box64.BUILD.bazel",
     "box64_codegen.bzl",
     "box64_codegen.py",
@@ -12,6 +13,7 @@ exports_files([
     "khronos_api.patch",
     "libdrm.BUILD.bazel",
     "libsndfile.BUILD.bazel",
+    "linkernsbypass.BUILD.bazel",
     "mesa_guest_vulkan.patch",
     "mesa_linux_vulkan.BUILD.frag",
     "mesa_linux_zink.BUILD.frag",

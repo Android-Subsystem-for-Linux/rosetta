@@ -1,0 +1,128 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["LICENSE"])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+# Public headers only (consumed by callers that lazily dlopen libadrenotools.so).
+cc_library(
+    name = "adrenotools_headers",
+    hdrs = [
+        "include/adrenotools/driver.h",
+        "include/adrenotools/priv.h",
+    ],
+    includes = ["include"],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+# Standalone shared library matching upstream BUILD_SHARED_LIBS=ON so liblinkernsbypass's
+# constructor only runs when a custom Vulkan driver is explicitly requested.
+cc_binary(
+    name = "libadrenotools.so",
+    srcs = [
+        "include/adrenotools/driver.h",
+        "include/adrenotools/priv.h",
+        "src/driver.cpp",
+        "src/hook/hook_impl_params.h",
+        "src/hook/kgsl.h",
+    ],
+    copts = [
+        "-std=c++17",
+        "-O2",
+        "-fPIC",
+        "-Wall",
+        "-Wextra",
+        "-Wno-unused-parameter",
+        "-Wno-missing-field-initializers",
+    ],
+    includes = [
+        "include",
+        "src",
+    ],
+    linkopts = [
+        "-Wl,-soname,libadrenotools.so",
+        "-Wl,-z,max-page-size=16384",
+        "-ldl",
+    ],
+    linkshared = True,
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        "@liblinkernsbypass//:linkernsbypass",
+    ],
+)
+
+cc_binary(
+    name = "libhook_impl.so",
+    srcs = [
+        "include/adrenotools/priv.h",
+        "src/hook/hook_impl.cpp",
+        "src/hook/hook_impl.h",
+        "src/hook/hook_impl_params.h",
+        "src/hook/kgsl.h",
+    ],
+    copts = [
+        "-std=c++17",
+        "-O2",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-Wall",
+        "-Wextra",
+        "-Wno-unused-parameter",
+        "-Wno-missing-field-initializers",
+    ],
+    includes = [
+        "include",
+        "src/hook",
+    ],
+    linkopts = [
+        "-Wl,-soname,libhook_impl.so",
+        "-Wl,-z,max-page-size=16384",
+        "-llog",
+        "-ldl",
+    ],
+    linkshared = True,
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        "@liblinkernsbypass//:linkernsbypass",
+    ],
+)
+
+cc_import(
+    name = "hook_impl_import",
+    shared_library = ":libhook_impl.so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_binary(
+    name = "libmain_hook.so",
+    srcs = [
+        "src/hook/hook_impl.h",
+        "src/hook/main_hook.c",
+    ],
+    copts = [
+        "-std=c11",
+        "-O2",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-Wall",
+        "-Wextra",
+    ],
+    includes = ["src/hook"],
+    linkopts = [
+        "-Wl,-soname,libmain_hook.so",
+        "-Wl,-z,global",
+        "-Wl,-z,max-page-size=16384",
+    ],
+    linkshared = True,
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":hook_impl_import",
+    ],
+)

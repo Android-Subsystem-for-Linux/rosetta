@@ -25,6 +25,22 @@ void* rosetta_gfxstream_acquire_ahb(uint32_t cb_handle);
 int32_t rosetta_gfxstream_get_device_info(const char** vendor, const char** renderer,
                                           const char** version);
 
+/*
+ * Injects a pre-opened dlopen handle for libvulkan.so into gfxstream before stream_renderer_init().
+ * Passing NULL restores default system loader discovery.
+ */
+void rosetta_gfxstream_set_vulkan_loader(void* dlopen_handle);
+
+/*
+ * Opens an isolated libvulkan.so instance redirected to a custom Android Vulkan HAL driver via
+ * libadrenotools. `custom_driver_dir` must end with '/'. On success writes `vkGetInstanceProcAddr`
+ * to `*out_get_instance_proc_addr` (if non-NULL) and returns the dlopen handle; returns NULL on
+ * failure.
+ */
+void* rosetta_adrenotools_open_libvulkan(const char* hook_lib_dir, const char* custom_driver_dir,
+                                         const char* custom_driver_name,
+                                         void** out_get_instance_proc_addr);
+
 #ifdef __cplusplus
 }
 #endif

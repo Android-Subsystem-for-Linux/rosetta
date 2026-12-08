@@ -1,6 +1,9 @@
 #include "android_window_bridge.h"
 
+#include <adrenotools/driver.h>
+#include <adrenotools/priv.h>
 #include <android/hardware_buffer.h>
+#include <dlfcn.h>
 
 #include <cstdint>
 #include <optional>
@@ -20,6 +23,10 @@ class FrameBuffer {
   std::optional<BlobDescriptorInfo> exportColorBuffer(uint32_t colorBufferHandle);
   void getDeviceInfo(const char** vendor, const char** renderer, const char** version) const;
 };
+
+namespace vk {
+void setVulkanLibraryHandle(void* handle);
+}  // namespace vk
 
 }  // namespace host
 }  // namespace gfxstream
@@ -80,6 +87,45 @@ ROSETTA_EXPORT int32_t rosetta_gfxstream_get_device_info(const char** vendor, co
   }
   fb->getDeviceInfo(vendor, renderer, version);
   return 0;
+}
+
+ROSETTA_EXPORT void rosetta_gfxstream_set_vulkan_loader(void* dlopen_handle) {
+  gfxstream::host::vk::setVulkanLibraryHandle(dlopen_handle);
+}
+
+ROSETTA_EXPORT void* rosetta_adrenotools_open_libvulkan(const char* hook_lib_dir,
+                                                        const char* custom_driver_dir,
+                                                        const char* custom_driver_name,
+                                                        void** out_get_instance_proc_addr) {
+  if (!hook_lib_dir || !custom_driver_dir || !custom_driver_name) {
+    return nullptr;
+  }
+  using OpenLibVulkanFn = decltype(&adrenotools_open_libvulkan);
+  static OpenLibVulkanFn sOpenLibVulkan = []() -> OpenLibVulkanFn {
+    void* lib = dlopen("libadrenotools.so", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) {
+      return nullptr;
+    }
+    return reinterpret_cast<OpenLibVulkanFn>(dlsym(lib, "adrenotools_open_libvulkan"));
+  }();
+  if (!sOpenLibVulkan) {
+    return nullptr;
+  }
+  void* handle =
+      sOpenLibVulkan(RTLD_NOW | RTLD_LOCAL, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hook_lib_dir,
+                     custom_driver_dir, custom_driver_name, nullptr, nullptr);
+  if (!handle) {
+    return nullptr;
+  }
+  void* gipa = dlsym(handle, "vkGetInstanceProcAddr");
+  if (!gipa) {
+    dlclose(handle);
+    return nullptr;
+  }
+  if (out_get_instance_proc_addr) {
+    *out_get_instance_proc_addr = gipa;
+  }
+  return handle;
 }
 
 }  // extern "C"

@@ -58,7 +58,30 @@ cc_library(
     alwayslink = True,
     deps = [
         "@gfxstream//host/common:gfxstream_host_common",
+        "@libadrenotools//:adrenotools_headers",
     ],
+)
+
+android_elf_audit(
+    name = "libadrenotools_so",
+    elf = "@libadrenotools//:libadrenotools.so",
+    required_exports = [
+        "adrenotools_open_libvulkan",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libhook_impl_so",
+    elf = "@libadrenotools//:libhook_impl.so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libmain_hook_so",
+    elf = "@libadrenotools//:libmain_hook.so",
+    extra_providers = [":libhook_impl_so"],
+    target_compatible_with = _ANDROID_ARM64,
 )
 
 cc_binary(
@@ -93,6 +116,8 @@ android_elf_audit(
         "rosetta_gfxstream_close_color_buffer",
         "rosetta_gfxstream_acquire_ahb",
         "rosetta_gfxstream_get_device_info",
+        "rosetta_gfxstream_set_vulkan_loader",
+        "rosetta_adrenotools_open_libvulkan",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )
@@ -129,6 +154,7 @@ rust_shared_library(
     deps = _WAYLAND_DEPS + [
         ":rosetta_display_build_script",
         "@crates//:android_logger",
+        "@crates//:ash",
         "@crates//:magma-gpu",
         "@crates//:ndk-sys",
         "@crates//:uniffi",

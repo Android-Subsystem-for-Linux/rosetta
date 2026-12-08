@@ -29,6 +29,8 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` 的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python Fat APE 底座，经 `remote_deps.file` 固定并由 `//bazel/rules:cosmo_python.bzl` 裁剪重打包 |
 | `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线精确筛选的纯 Python `*-py3-none-any.whl` 依赖：运行时为 `protobuf`（6.33.x）、`grpclib`（含 `h2`/`hpack`/`hyperframe`/`multidict`）、`click`、`prometheus-client`，仅测试期含 `mypy` 与 `types-protobuf` |
 | `@expat` | `2.6.4` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
+| `@liblinkernsbypass` | `aa397589` | 原版零补丁 `bylaws/liblinkernsbypass`（BSD-2-Clause，静态链接进 `@libadrenotools` 共享库，含 16 KB 页大小 `getpagesize()` 修复） |
+| `@libadrenotools` | `8fae8ce2` | 原版零补丁 `bylaws/libadrenotools`（BSD-2-Clause，3 个 16 KB 对齐 `.so`：`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`，与两份 `LICENSE` 打包入 APK `licenses/display/`）；仅在容器显式声明 `dev.rosetta.display.vulkan-driver` 时由 `DisplayRole` 按需 `dlopen` |
 | `@libxkbcommon` | `1.13.3` | 宿主 Wayland 键盘映射纯 C 核心库（`bazel/overlays/xkbcommon.BUILD.bazel`，无 `pkgconf`/`meson`、不编译 X11/Wayland CLI，以静态库链接进 macOS ARM64 / Linux x86_64 RBE `host_test` 与 Android ARM64 API 29 `librosetta_display.so`，经内嵌 `keymap_us.xkb` 构造键位图，无需打包 `xkeyboard-config`） |
 | `@wayland` | `1.24.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
 | `@wayland_protocols` | `1.45` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
@@ -71,7 +73,7 @@ Android 音频输出使用组织维护的 [oboe-rs 分支](https://github.com/An
 | `sys` | moby/sys | fork | `mount/v0.3.5` | mount 库（只替换 `moby/sys/mount`） | [sys 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `arcane` | getarcaneapp/arcane | fork | `v3.1.1` | App 内置的容器管理界面 | [arcane 补丁](forks.md#3rdpartyarcane3-个提交) |
 | `mobileglues` | MobileGL-Dev/MobileGlues | fork | `d789b40` (`2.0.1`) | 客体图形栈的桌面 GL 回退后端 | [mobileglues 补丁](forks.md#3rdpartymobileglues6-个提交) · [渲染栈](../subsystems/media/rendering.md) |
-| `gfxstream` | google/gfxstream | fork | `ea1439df` | 客体 GLES 客户端与 Android 16 KB 对齐宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream5-个提交) · [渲染栈](../subsystems/media/rendering.md) |
+| `gfxstream` | google/gfxstream | fork | `ea1439df` | 客体 GLES 客户端与 Android 16 KB 对齐宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream6-个提交) · [渲染栈](../subsystems/media/rendering.md) |
 | `box64` | ptitSeb/box64 | 原版 | `v0.4.4` | `guest/xta64` 的兼容层源码与原版对照 | — |
 
 MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
