@@ -208,11 +208,11 @@ impl State {
             for segment in prepared.source().segments() {
                 space.watch_code(segment.start()..segment.end())?;
             }
-            let unchanged = prepared.source().segments().iter().all(|segment| {
-                space
-                    .read_source_bytes(segment.start(), segment.bytes().len())
-                    .is_ok_and(|bytes| *bytes == *segment.bytes())
-            });
+            let unchanged = prepared
+                .source()
+                .segments()
+                .iter()
+                .all(|segment| space.source_bytes_match(segment.start(), segment.bytes()));
             if !unchanged {
                 return Ok(Entry::Retry);
             }

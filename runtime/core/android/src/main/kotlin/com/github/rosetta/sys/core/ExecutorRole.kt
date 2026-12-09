@@ -76,9 +76,12 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                             "Executor already attached"
                         }
                         check(!closing.get()) { "Executor is stopping" }
-                        check(config.payload.maximumThreads == arguments.nativeThreads + 1)
+                        check(
+                            config.parse(ExecutorBootstrap.parser()).maximumThreads ==
+                                arguments.nativeThreads + 1,
+                        )
                         val native = Executor(
-                            config.payload.toByteArray(),
+                            config.bytes,
                             listOf(
                                 memory.detachFd(),
                                 socket.detachFd(),
@@ -89,7 +92,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                         )
                         check(!closing.get()) { "Executor stopped during attach" }
                         executor = native
-                        Envelope(ExecutorReady.parseFrom(native.ready()))
+                        Envelope.raw(native.ready())
                     }
                 }
             }

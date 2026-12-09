@@ -9,7 +9,6 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.proto.hosted.ExecutorReady
 import com.github.rosetta.sys.core.ExecutorBinding
 import com.github.rosetta.sys.core.ExecutorRole
 import com.github.rosetta.sys.core.SentryChildBindings
@@ -66,7 +65,7 @@ class ComponentServiceTest {
             val value = ExecutorBinding(
                 reference,
                 factory.asInterface(connected.roleEndpoint),
-                ExecutorReady.getDefaultInstance(),
+                ByteArray(0),
             )
             children.retainExecutor(value)
             val entered = CompletableDeferred<Unit>()

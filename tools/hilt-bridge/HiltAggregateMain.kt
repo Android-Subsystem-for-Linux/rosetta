@@ -18,6 +18,7 @@ import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.LocalDateTime
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.objectweb.asm.Opcodes
@@ -29,6 +30,8 @@ import org.slf4j.LoggerFactory
  * Scans transitive runtime JARs via ASM and emits ComponentTreeDeps, proxy, and root sentinel sources.
  */
 object HiltAggregateMain {
+    private val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
+
     @JvmStatic
     fun main(rawArgs: Array<String>) {
         val args = expandArgs(rawArgs)
@@ -185,7 +188,7 @@ object HiltAggregateMain {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip.toFile()))).use { zos ->
             for (f in files) {
                 val rel = dir.relativize(f).toString().replace('\\', '/')
-                zos.putNextEntry(ZipEntry(rel).apply { time = 0L })
+                zos.putNextEntry(ZipEntry(rel).apply { timeLocal = FIXED_ZIP_TIME })
                 zos.write(Files.readAllBytes(f))
                 zos.closeEntry()
             }

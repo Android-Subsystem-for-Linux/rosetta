@@ -10,12 +10,12 @@ use std::sync::Arc;
 use log::{error, warn};
 
 use crate::bridge::{
-    FrameResult, ROSETTA_BLEND_NONE, ROSETTA_COMPOSE_DEVICE, ROSETTA_COMPOSE_SOLID_COLOR,
-    RosettaComposeLayer,
+    ADATASPACE_SRGB, FrameResult, ROSETTA_BLEND_NONE, ROSETTA_COMPOSE_DEVICE,
+    ROSETTA_COMPOSE_SOLID_COLOR, RosettaComposeLayer,
 };
 use crate::pixel::is_opaque_fourcc;
 
-use super::ahb_2d::{Native2dStore, OwnedAhb, acquire_ahb_for_handle};
+use super::ahb_2d::{Native2dStore, OwnedAhb, acquire_layer_ahb};
 use super::egl_api::*;
 use super::egl_shader::{
     OffscreenRing, ShaderProgram, choose_egl_config, compile_program, create_draw_done_fence,
@@ -177,8 +177,12 @@ impl NativeEglPresenter {
         self.offscreen.clear(self.api, self.display, current);
     }
 
-    fn get_or_import_texture(&mut self, cb_handle: u32, seq: u64) -> Option<(c_uint, u32, u32)> {
-        let ahb = acquire_ahb_for_handle(&self.ahb_2d, cb_handle)?;
+    fn get_or_import_texture(
+        &mut self,
+        cb_handle: u32,
+        ahb: &OwnedAhb,
+        seq: u64,
+    ) -> Option<(c_uint, u32, u32)> {
         let raw_ptr = ahb.as_ptr() as usize;
 
         if let Some(entry) = self.image_cache.get_mut(&cb_handle)
@@ -203,7 +207,7 @@ impl NativeEglPresenter {
         }
 
         let desc = ahb.describe();
-        let egl_image = match create_egl_image_for_ahb(self.api, self.display, &ahb) {
+        let egl_image = match create_egl_image_for_ahb(self.api, self.display, ahb) {
             Ok(img) => img,
             Err(err) => {
                 warn!("EGLImage import failed for cb={cb_handle}: {err}");
@@ -250,11 +254,14 @@ impl NativeEglPresenter {
         &mut self,
         seq: u64,
         layer: &RosettaComposeLayer,
+        ahb: Option<&OwnedAhb>,
         used_cbs: &mut Vec<u32>,
     ) -> Option<[(f32, f32); 4]> {
         match layer.compose_mode {
             ROSETTA_COMPOSE_DEVICE => {
-                let (gl_tex, buf_w, buf_h) = self.get_or_import_texture(layer.cb_handle, seq)?;
+                let ahb = ahb?;
+                let (gl_tex, buf_w, buf_h) =
+                    self.get_or_import_texture(layer.cb_handle, ahb, seq)?;
                 used_cbs.push(layer.cb_handle);
                 let bw = buf_w as f32;
                 let bh = buf_h as f32;
@@ -320,6 +327,24 @@ impl NativeEglPresenter {
             if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
                 continue;
             }
+            let acquired_ahb = if layer.compose_mode == ROSETTA_COMPOSE_DEVICE {
+                let Some(acquired) = acquire_layer_ahb(&self.ahb_2d, layer.cb_handle) else {
+                    continue;
+                };
+                if layer.acquire_fence.is_none() {
+                    layer.acquire_fence = acquired.default_acquire_fence;
+                }
+                if let Some(video_ds) = acquired.default_dataspace
+                    && (layer.dataspace == 0 || layer.dataspace == ADATASPACE_SRGB)
+                {
+                    // Align dataspace resolution with Tier 1; GLES `samplerExternalOES`
+                    // uses the AHB's gralloc dataspace metadata when sampling into sRGB.
+                    layer.dataspace = video_ds;
+                }
+                Some(acquired.ahb)
+            } else {
+                None
+            };
             if let Some(fence) = layer.acquire_fence.take() {
                 wait_acquire_fence_on_gpu(self.api, self.display, self.has_native_fence, fence);
             }
@@ -350,7 +375,9 @@ impl NativeEglPresenter {
                 (self.api.gl_uniform1f)(self.shader.u_alpha, layer.alpha.clamp(0.0, 1.0));
             }
 
-            let Some(uvs) = self.bind_layer_source(seq, &layer, &mut used_cbs) else {
+            let Some(uvs) =
+                self.bind_layer_source(seq, &layer, acquired_ahb.as_ref(), &mut used_cbs)
+            else {
                 continue;
             };
 

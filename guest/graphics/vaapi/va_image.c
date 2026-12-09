@@ -1,10 +1,27 @@
-/* VABuffer and VAImage management plus on-demand CPU NV12 readback via dma-buf mmap. */
+/* VABuffer and VAImage management plus on-demand CPU NV12/P010 readback via dma-buf mmap. */
 #include "va_internal.h"
 
+#include <errno.h>
+#include <linux/dma-buf.h>
+#include <linux/videodev2.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+#ifndef V4L2_PIX_FMT_P010
+#define V4L2_PIX_FMT_P010 v4l2_fourcc('P', '0', '1', '0')
+#endif
+
+static int dmabuf_sync(int fd, uint64_t flags) {
+    struct dma_buf_sync sync = {.flags = flags};
+    int rc;
+    do {
+        rc = ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+    } while (rc < 0 && errno == EINTR);
+    return rc;
+}
 
 VAStatus asl_vaCreateBuffer(
     VADriverContextP ctx, VAContextID context, VABufferType type,
@@ -234,6 +251,12 @@ VAStatus asl_vaGetImage(
         pthread_mutex_unlock(&d->mu);
         return VA_STATUS_ERROR_INVALID_BUFFER;
     }
+    uint32_t expected_va_fourcc =
+        (s->frame.fourcc == V4L2_PIX_FMT_P010) ? VA_FOURCC_P010 : VA_FOURCC_NV12;
+    if (img->format.fourcc != expected_va_fourcc) {
+        pthread_mutex_unlock(&d->mu);
+        return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
+    }
     int dmabuf_fd = asl_v4l2_export_capture_dmabuf(&c->dec, s->frame.cap_index);
     asl_v4l2_frame f = s->frame;
     uint32_t img_w = img->width;
@@ -249,8 +272,14 @@ VAStatus asl_vaGetImage(
         map_len = f.sizeimage;
     }
     uint8_t *src = (uint8_t *)mmap(NULL, map_len, PROT_READ, MAP_SHARED, dmabuf_fd, 0);
-    close(dmabuf_fd);
     if (src == MAP_FAILED) {
+        close(dmabuf_fd);
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    int sync_rc = dmabuf_sync(dmabuf_fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+    if (sync_rc < 0 && errno != ENOTTY && errno != EINVAL) {
+        munmap(src, map_len);
+        close(dmabuf_fd);
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
 
@@ -264,18 +293,30 @@ VAStatus asl_vaGetImage(
     }
     uint32_t ux = x > 0 ? (uint32_t)x : 0;
     uint32_t uy = y > 0 ? (uint32_t)y : 0;
+    uint32_t bpp = (f.fourcc == V4L2_PIX_FMT_P010) ? 2u : 1u;
+    size_t dst_pitch = (size_t)img_w * bpp;
+    size_t row_bytes = (size_t)copy_w * bpp;
+    size_t x_bytes = (size_t)ux * bpp;
+    size_t uv_x_bytes = (size_t)(ux & ~1u) * bpp;
     for (uint32_t r = 0; r < copy_h; r++) {
-        memcpy(dst + (size_t)r * img_w, src + (size_t)(uy + r) * f.stride_y + ux, copy_w);
+        memcpy(
+            dst + (size_t)r * dst_pitch,
+            src + (size_t)(uy + r) * f.stride_y + x_bytes,
+            row_bytes);
     }
-    uint8_t *dst_uv = dst + (size_t)img_w * img_h;
+    uint8_t *dst_uv = dst + dst_pitch * img_h;
     const uint8_t *src_uv = src + f.uv_offset;
     for (uint32_t r = 0; r < copy_h / 2u; r++) {
         memcpy(
-            dst_uv + (size_t)r * img_w,
-            src_uv + (size_t)(uy / 2u + r) * f.stride_uv + (ux & ~1u),
-            copy_w);
+            dst_uv + (size_t)r * dst_pitch,
+            src_uv + (size_t)(uy / 2u + r) * f.stride_uv + uv_x_bytes,
+            row_bytes);
+    }
+    if (sync_rc == 0) {
+        (void)dmabuf_sync(dmabuf_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
     }
     munmap(src, map_len);
+    close(dmabuf_fd);
     return VA_STATUS_SUCCESS;
 }
 

@@ -49,7 +49,7 @@ class WorkerStore internal constructor(
             if (name != null && dao.named(name) != null) {
                 throw NameTaken(name)
             }
-            val occupied = dao.all().mapNotNull { it.component }.toSet()
+            val occupied = dao.occupiedComponents().toSet()
             val component = components.firstOrNull { it !in occupied }
                 ?: throw ComponentsExhausted()
             dao.insert(WorkerRow(launch.id, launch.role, snapshot, component, parent, name))
@@ -61,6 +61,7 @@ class WorkerStore internal constructor(
     suspend fun all(): List<Record> = dao.all().map(::record)
     suspend fun children(parent: WorkerId): List<Record> = dao.children(parent).map(::record)
     suspend fun named(name: String): Record? = dao.named(name)?.let(::record)
+    suspend fun occupiedCount(): Int = dao.occupiedCount()
 
     suspend fun describe(value: WorkerDescription) {
         check(

@@ -87,8 +87,8 @@ class SentryHostBinderAdapter(
             }
             val ready = try {
                 AsyncReply.await(service) {
-                    attach(Envelope(bootstrap), fds[0], fds[1], fds[2], it)
-                }.payload
+                    attach(Envelope.raw(config), fds[0], fds[1], fds[2], it)
+                }.bytes
             } finally {
                 fds.forEach { runCatching { it.close() }.onFailure {} }
             }
@@ -117,7 +117,7 @@ class SentryHostBinderAdapter(
             children.awaitExecutorDeath(info)
         }
 
-        override fun ready(): ByteArray = info.ready.toByteArray()
+        override fun ready(): ByteArray = info.ready
 
         override fun createThread(sysmsgID: Long, interruptFD: Long): Long =
             ParcelFileDescriptor.fromFd(interruptFD.toInt()).use { interrupt ->

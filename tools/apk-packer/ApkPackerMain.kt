@@ -17,6 +17,7 @@ import java.nio.file.Path
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
+import java.time.LocalDateTime
 import java.util.TreeMap
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -32,6 +33,8 @@ import java.util.zip.ZipOutputStream
  *  5. APK Signature Scheme v2/v3 via apksig preserving 16 KB alignment
  */
 object ApkPackerMain {
+    private val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
+
     private class EntryData(val bytes: ByteArray, val stored: Boolean)
 
     private data class CliConfig(
@@ -296,7 +299,7 @@ object ApkPackerMain {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip.toFile()))).use { zos ->
             for ((name, ed) in entries) {
                 val ze = ZipEntry(name).apply {
-                    time = 0L
+                    timeLocal = FIXED_ZIP_TIME
                     if (ed.stored) {
                         method = ZipEntry.STORED
                         size = ed.bytes.size.toLong()

@@ -172,6 +172,14 @@ impl Registration {
     pub(in crate::runtime) fn clear_recovery_cache(&mut self) {
         self.recovery_cache.clear();
     }
+
+    /// 当前线程是否已登记执行端信号处置（已安装进程级 SIGSEGV/SIGBUS fixup
+    /// 处理器与本线程 sigaltstack）。未登记线程（如宿主机单测、D-Bus 线程）
+    /// 返回 false，避免在缺少 fixup 处理器时直接解引用 guest 映射。
+    #[inline]
+    pub(in crate::runtime) fn has_source_fixup() -> bool {
+        !Self::current().is_null()
+    }
 }
 
 impl Drop for Registration {

@@ -35,6 +35,17 @@ pub unsafe extern "C" fn my_sigactionhandler(
     unsafe { ffi::signals::xta64_x64_signal_handler(signal, info, context) }
 }
 
+/// Box64 信号处理器在 `siglongjmp` 跳过内层 `Run` 栈帧前调用，按目标 `jmpbuf`
+/// 回退本线程的 `CURRENT_RUN` 链，避免 `CURRENT_RUN` 悬空指向已销毁的栈帧。
+///
+/// # Safety
+///
+/// 仅由 `interop/signals.h` 的 `siglongjmp` 包装在真正跳转前调用。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xta64_before_siglongjmp(jmpbuf: *const c_void) {
+    run::unwind_to_jmpbuf(jmpbuf);
+}
+
 fn synchronize() {
     run::with_current_run(|current| {
         // SAFETY: current 是本线程最内层 RunState；信号可在任意指令处到达，

@@ -35,6 +35,7 @@ pub(super) struct QueuedCapture {
 }
 
 pub(super) struct AwaitingImage {
+    pub(super) mc_index: i32,
     pub(super) cap_index: u32,
     pub(super) pts_us: i64,
     pub(super) flags: u32,
@@ -124,6 +125,7 @@ impl DecoderInstance {
                 let out = st.ready_mc_outputs.pop_front().expect("checked non-empty");
                 let cap = st.queued_captures.pop_front().expect("checked non-empty");
                 st.awaiting_images.push_back(AwaitingImage {
+                    mc_index: out.mc_index,
                     cap_index: cap.cap_index,
                     pts_us: out.pts_us,
                     flags: out.flags,

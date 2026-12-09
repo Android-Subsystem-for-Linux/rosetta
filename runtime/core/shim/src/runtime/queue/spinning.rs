@@ -38,11 +38,6 @@ impl Spinners {
         true
     }
 
-    pub fn pop(&self) {
-        self.end.fetch_sub(1, Ordering::AcqRel);
-        self.length.fetch_sub(1, Ordering::AcqRel);
-    }
-
     /// timeout=0 强制归还一个票；超时票最多重新排一次，抑制 clock 偏差。
     pub fn remove_first(&self, timeout: u64) -> bool {
         let reenqueue;

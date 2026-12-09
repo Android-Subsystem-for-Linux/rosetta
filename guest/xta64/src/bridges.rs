@@ -22,9 +22,15 @@ const EMPTY_SLOT: ExecutionBridge = ExecutionBridge {
     continuation: 0,
 };
 
-/// 供 shim 与本模块共享的静态缓存；写入只经原子字段，Rust 侧不创建引用。
-#[repr(transparent)]
+/// 供 shim 与本模块共享的静态缓存；按 16 KB 页对齐独占所在页，避免与其他静态数据共页
+/// 导致 shim 写保护折叠触发伪写故障。写入只经原子字段，Rust 侧不创建引用。
+#[repr(C, align(16384))]
 struct SyncCell<T>(UnsafeCell<T>);
+
+const _: () = {
+    assert!(core::mem::align_of::<SyncCell<ExecutionBridgeCache>>() == 16384);
+    assert!(core::mem::size_of::<SyncCell<ExecutionBridgeCache>>().is_multiple_of(16384));
+};
 
 // SAFETY: 所有跨线程访问都通过槽位的原子字段；没有 Rust 引用跨越调用方。
 unsafe impl<T> Sync for SyncCell<T> {}
@@ -92,6 +98,8 @@ pub unsafe fn note_bridge(emu: *mut x64emu_s) {
         {
             return;
         }
+        let target = field.f as u64;
+        let continuation = ptr::addr_of!(field.C3) as u64;
         let cache = BRIDGE_CACHE.get();
         let mut index = ((pc >> 2) & (EXECUTION_BRIDGE_SLOTS as u64 - 1)) as usize;
         for _ in 0..EXECUTION_BRIDGE_PROBES {
@@ -107,8 +115,8 @@ pub unsafe fn note_bridge(emu: *mut x64emu_s) {
                     .compare_exchange(0, u64::MAX, Ordering::Acquire, Ordering::Relaxed)
                     .is_ok()
             {
-                (*slot).target = field.f as u64;
-                (*slot).continuation = ptr::addr_of!(field.C3) as u64;
+                (*slot).target = target;
+                (*slot).continuation = continuation;
                 published.store(pc, Ordering::Release);
                 return;
             }
@@ -117,7 +125,31 @@ pub unsafe fn note_bridge(emu: *mut x64emu_s) {
     }
 }
 
-/// 卸载库时其 bridge 地址可能被复用；清空后不会命中旧目标。
+unsafe fn pc_in_bridge(bridge: *const ffi::bridge::bridge_t, pc: u64) -> bool {
+    // SAFETY: `bridge` 指向待释放的有效 `bridge_t`，其 `brick_t` 链表在
+    // `xta64_free_bridge` 调用前保持不变。
+    unsafe {
+        let one_size = core::mem::size_of::<onebridge_s>() as u64;
+        let mut brick = (*bridge).head;
+        while !brick.is_null() {
+            let start = (*brick).b as u64;
+            let count = (*brick).sz;
+            if start != 0 && count > 0 {
+                let len = (count as u64).saturating_mul(one_size);
+                let end = start.saturating_add(len);
+                if (start..end).contains(&pc) {
+                    return true;
+                }
+            }
+            brick = (*brick).next;
+        }
+        false
+    }
+}
+
+/// 卸载库时其 bridge 地址可能被复用；按待释放 `bridge_t` 的地址范围无锁清槽，
+/// 遇到并发写入占位（`u64::MAX`）时自旋等待发布完成后再校验并 `CAS(old_pc, 0)`，
+/// 保证 `xta64_free_bridge` 前无活跃写入踩槽且不误清其他库的槽位。
 ///
 /// # Safety
 ///
@@ -125,10 +157,32 @@ pub unsafe fn note_bridge(emu: *mut x64emu_s) {
 pub unsafe fn free_bridge(bridge: *mut *mut ffi::bridge::bridge_t) {
     // SAFETY: 缓存是本模块的静态存储；随后调用 Box64 原来的 FreeBridge。
     unsafe {
-        let cache = BRIDGE_CACHE.get();
-        for index in 0..EXECUTION_BRIDGE_SLOTS {
-            let slot = ptr::addr_of_mut!((*cache).slots[index]);
-            AtomicU64::from_ptr(ptr::addr_of_mut!((*slot).pc)).store(0, Ordering::Release);
+        if !bridge.is_null() && !(*bridge).is_null() {
+            let bridge_ptr = *bridge;
+            let cache = BRIDGE_CACHE.get();
+            for index in 0..EXECUTION_BRIDGE_SLOTS {
+                let slot = ptr::addr_of_mut!((*cache).slots[index]);
+                let published = AtomicU64::from_ptr(ptr::addr_of_mut!((*slot).pc));
+                loop {
+                    let key = published.load(Ordering::Acquire);
+                    if key == 0 {
+                        break;
+                    }
+                    if key == u64::MAX {
+                        core::hint::spin_loop();
+                        continue;
+                    }
+                    if !pc_in_bridge(bridge_ptr, key) {
+                        break;
+                    }
+                    if published
+                        .compare_exchange(key, 0, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        break;
+                    }
+                }
+            }
         }
         ffi::bridge::xta64_free_bridge(bridge);
     }

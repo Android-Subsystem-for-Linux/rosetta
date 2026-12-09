@@ -5,7 +5,13 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
+import com.github.rosetta.proto.hosted.ContainerStats
+import com.github.rosetta.proto.hosted.CpuFeatures
 import com.github.rosetta.proto.hosted.Features
+import com.github.rosetta.proto.hosted.MemoryUsage
+import com.github.rosetta.proto.hosted.ProcessList
+import com.github.rosetta.proto.hosted.SyscallCompatibility
+import com.github.rosetta.proto.hosted.TraceSessionList
 import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.IExecSessionListener
 import com.github.rosetta.sys.core.ISentry
@@ -94,7 +100,7 @@ internal class RunscCommand(
 
         RunscEdgeProto.Start.CommandCase.PROFILE -> stream {
             val command = start.profile
-            container(command.containerId).profile(Envelope(command.request))
+            container(command.containerId).profile(Envelope.of(command.request))
         }
 
         RunscEdgeProto.Start.CommandCase.METRIC_METADATA -> stream {
@@ -297,7 +303,7 @@ internal class RunscCommand(
         val target = container(request.containerId)
         val processes = AsyncReply.await(target) {
             processes(request.containerId, it)
-        }.payload.processesList
+        }.parse(ProcessList.parser()).processesList
         val text = when (request.format) {
             RunscEdgeProto.Ps.Format.TABLE -> RunscFormatter.processTable(processes)
             RunscEdgeProto.Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
@@ -380,12 +386,14 @@ internal class RunscCommand(
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
         val target = container(request.containerId)
-        val usage = AsyncReply.await(target) { memoryUsage(request.full, it) }.payload
+        val usage = AsyncReply.await(target) {
+            memoryUsage(request.full, it)
+        }.parse(MemoryUsage.parser())
         stdout("${RunscFormatter.memoryUsageJson(usage)}\n")
     }
 
     private suspend fun cpuFeatures(request: RunscEdgeProto.CpuFeaturesRequest) {
-        val features = container(request.containerId).cpuFeatures().payload
+        val features = container(request.containerId).cpuFeatures().parse(CpuFeatures.parser())
         val values = if (request.bitmask) {
             features.bitmaskList.joinToString(",") {
                 "0x${it.toUInt().toString(16).padStart(8, '0')}"
@@ -398,7 +406,8 @@ internal class RunscCommand(
 
     private suspend fun syscalls(request: RunscEdgeProto.SyscallsRequest) {
         val table = container(request.containerId)
-            .syscallCompatibility(request.os, request.arch).payload
+            .syscallCompatibility(request.os, request.arch)
+            .parse(SyscallCompatibility.parser())
         val text = when (request.format) {
             RunscEdgeProto.SyscallsRequest.Format.TABLE -> RunscFormatter.syscallTable(table)
 
@@ -418,7 +427,9 @@ internal class RunscCommand(
         session.stopInput()
         val target = container(request.containerId)
         while (true) {
-            val stats = AsyncReply.await(target) { stats(request.containerId, it) }.payload
+            val stats = AsyncReply.await(target) {
+                stats(request.containerId, it)
+            }.parse(ContainerStats.parser())
             val sample = RunscFormatter.statsJson(request.containerId, stats)
             stdout("$sample\n")
             if (request.stats) return 0
@@ -443,7 +454,7 @@ internal class RunscCommand(
         session.stopInput()
         when (request.operationCase) {
             RunscEdgeProto.Trace.OperationCase.CREATE -> {
-                target.createTrace(Envelope(request.create))
+                target.createTrace(Envelope.of(request.create))
                 stdout("Trace session \"${request.create.session.name}\" created.\n")
             }
 
@@ -453,7 +464,7 @@ internal class RunscCommand(
             }
 
             RunscEdgeProto.Trace.OperationCase.LIST -> {
-                val snapshots = target.listTrace().payload
+                val snapshots = target.listTrace().parse(TraceSessionList.parser())
                 val text = buildString {
                     appendLine("SESSIONS (${snapshots.sessionsCount})")
                     for (snapshot in snapshots.sessionsList) {
@@ -484,7 +495,7 @@ internal class RunscCommand(
         if (request.ps) {
             val list = AsyncReply.await(target) {
                 processes(request.containerId, it)
-            }.payload.processesList
+            }.parse(ProcessList.parser()).processesList
             stdout(RunscFormatter.processTable(list) + "\n")
         }
         return 0
@@ -540,7 +551,7 @@ internal class RunscCommand(
         try {
             val started = stdio.handoff { fds ->
                 AsyncReply.await(target, IExecSession.Stub::asInterface) {
-                    exec(request.containerId, Envelope(request.request), fds, it)
+                    exec(request.containerId, Envelope.of(request.request), fds, it)
                 }
             }
             running = started

@@ -63,7 +63,7 @@ impl<'q> Thread<'q> {
         loop {
             match self.take_id(control) {
                 Ok(Some(id)) => {
-                    self.queue.spinners.pop();
+                    self.queue.spinners.remove_first(0);
                     return Ok(Some(id));
                 }
                 Err(error) => {

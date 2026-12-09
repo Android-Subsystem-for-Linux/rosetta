@@ -243,9 +243,41 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
             name = "supports_dynamic_linker",
             enabled = supports_pic_enabled,
         ),
-        feature(name = "dbg"),
-        feature(name = "opt"),
+        feature(
+            name = "dbg",
+            flag_sets = [
+                flag_set(
+                    actions = ALL_COMPILE_ACTIONS,
+                    flag_groups = [flag_group(flags = ["-g"])],
+                ),
+            ],
+        ),
+        feature(
+            name = "opt",
+            flag_sets = [
+                flag_set(
+                    actions = ALL_COMPILE_ACTIONS,
+                    flag_groups = [flag_group(flags = ["-O2", "-DNDEBUG"])],
+                ),
+            ],
+        ),
         feature(name = "fastbuild"),
+        feature(
+            name = "user_compile_flags",
+            enabled = True,
+            flag_sets = [
+                flag_set(
+                    actions = ALL_COMPILE_ACTIONS,
+                    flag_groups = [
+                        flag_group(
+                            flags = ["%{user_compile_flags}"],
+                            iterate_over = "user_compile_flags",
+                            expand_if_available = "user_compile_flags",
+                        ),
+                    ],
+                ),
+            ],
+        ),
     ]
 
     return cc_common.create_cc_toolchain_config_info(

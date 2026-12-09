@@ -5,8 +5,7 @@ use std::ops::Range;
 impl Code {
     pub(in super::super) fn deferred_ready(space: &AddressSpace, deferred: &[u64]) -> bool {
         deferred.iter().any(|&pc| {
-            !space.is_execution_mapping(pc).unwrap_or(false)
-                && space.read_code(pc, 4).is_ok_and(|bytes| bytes.len() == 4)
+            !space.is_execution_mapping(pc).unwrap_or(false) && space.is_code_readable(pc)
         })
     }
 
@@ -87,11 +86,9 @@ impl Code {
     /// 折叠了 range 内数据的产物只在读到的字节确已改变时撤下。
     pub(in super::super) fn unadmit_written(&mut self, space: &AddressSpace, range: Range<u64>) {
         let changed = |code: &Arc<Executable>| {
-            code.source_reads().iter().any(|segment| {
-                !space
-                    .read_source_bytes(segment.start(), segment.bytes().len())
-                    .is_ok_and(|bytes| bytes == segment.bytes())
-            })
+            code.source_reads()
+                .iter()
+                .any(|segment| !space.source_bytes_match(segment.start(), segment.bytes()))
         };
         let withdrawn: Vec<_> = self
             .admitted_overlapping(range.clone())
@@ -208,11 +205,10 @@ impl Code {
     ) -> Vec<(u64, Isa)> {
         Self::overlapping(&self.entries, range)
             .filter(|(_, code)| {
-                !code.source_segments().all(|(start, expected)| {
-                    space
-                        .read_source_bytes(start, expected.len())
-                        .is_ok_and(|bytes| expected == &*bytes)
-                }) || Self::deferred_ready(space, code.deferred())
+                !code
+                    .source_segments()
+                    .all(|(start, expected)| space.source_bytes_match(start, expected))
+                    || Self::deferred_ready(space, code.deferred())
             })
             .map(|(&key, _)| key)
             .collect()

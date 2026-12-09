@@ -106,8 +106,8 @@ class AsyncReplyTest {
             assertEquals(
                 1234,
                 AsyncReply.await(target) { reply: AsyncReply<Envelope<ExecutorReady>> ->
-                    unparcel(reply).serve(serverScope) { Envelope(ready) }
-                }.payload.pid,
+                    unparcel(reply).serve(serverScope) { Envelope.of(ready) }
+                }.parse(ExecutorReady.parser()).pid,
             )
             assertNull(
                 AsyncReply.awaitOrNull(target) { reply: AsyncReply<WorkerId?> ->

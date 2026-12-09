@@ -213,17 +213,16 @@ func (h *stubHost) sweepIdle(gen int) {
 // 队列未创建或已满时退回同步退役。
 func (h *stubHost) enqueueRetire(s *subprocess) {
 	h.pool.mu.Lock()
-	ch := h.retire
+	if h.retire != nil {
+		select {
+		case h.retire <- s:
+			h.pool.mu.Unlock()
+			return
+		default:
+		}
+	}
 	h.pool.mu.Unlock()
-	if ch == nil {
-		s.disposeHosted()
-		return
-	}
-	select {
-	case ch <- s:
-	default:
-		s.disposeHosted()
-	}
+	s.disposeHosted()
 }
 
 func (h *stubHost) retireLoop(ch <-chan *subprocess, done chan<- struct{}) {
@@ -339,10 +338,11 @@ type stubSession struct {
 	shared               []sharedRegion
 	// counted 表示本次借出已计入 owner.active；idleAt 是归还进池的时刻。
 	// 两者都受 owner.pool.mu 保护。
-	counted     bool
-	idleAt      time.Time
-	reclaimWake chan struct{}
-	reclaimDone chan struct{}
+	counted           bool
+	idleAt            time.Time
+	reclaimWake       chan struct{}
+	reclaimDone       chan struct{}
+	reclaimTimerArmed bool // protected by subprocess.syscallThreadMu
 
 	// nameMu protects the ordered groups sharing this address space and the
 	// latest diagnostic title. It is never held across a D-Bus call.
@@ -523,7 +523,8 @@ func (h *stubSession) watch() {
 // evictions and shares the original serialization boundary with mmap.
 func (h *stubSession) reclaimFiles() {
 	defer close(h.reclaimDone)
-	age := time.NewTicker(hostedfiles.ReclaimInterval)
+	age := time.NewTimer(hostedfiles.ReclaimInterval)
+	age.Stop()
 	defer age.Stop()
 	// 空的已发布名让首次唤醒就把期望名推到 executor。
 	publishedName := ""
@@ -551,14 +552,28 @@ func (h *stubSession) reclaimFiles() {
 			}
 			continue
 		}
+		var nextDelay time.Duration
 		h.subprocess.syscallThreadMu.Lock()
 		if h.alive() {
 			h.attachment.ApplyPendingPressure()
 			if err := h.attachment.ReclaimFiles(false); err != nil {
 				h.attachment.Revoke()
+				h.reclaimTimerArmed = false
+			} else if delay, pending := h.attachment.ReclaimDelay(); pending {
+				nextDelay = delay
+				h.reclaimTimerArmed = true
+			} else {
+				h.reclaimTimerArmed = false
 			}
+		} else {
+			h.reclaimTimerArmed = false
 		}
 		h.subprocess.syscallThreadMu.Unlock()
+		if nextDelay > 0 {
+			age.Reset(nextDelay)
+		} else {
+			age.Stop()
+		}
 	}
 }
 
@@ -567,6 +582,16 @@ func (h *stubSession) wakeReclaim() {
 		select {
 		case h.reclaimWake <- struct{}{}:
 		default:
+		}
+		return
+	}
+	if !h.reclaimTimerArmed {
+		if _, pending := h.attachment.ReclaimDelay(); pending {
+			h.reclaimTimerArmed = true
+			select {
+			case h.reclaimWake <- struct{}{}:
+			default:
+			}
 		}
 	}
 }

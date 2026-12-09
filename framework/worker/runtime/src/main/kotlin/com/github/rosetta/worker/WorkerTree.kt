@@ -18,17 +18,22 @@ import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
 import java.util.UUID
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -55,6 +60,7 @@ class WorkerTree(
     )
     private val assets = SupervisorAssetFiles(context, scope)
     private val mutex = Mutex()
+    private val slotReleased = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     // Workers being stopped on request; their death removes the record instead of leaving one.
     private val reaping = mutableSetOf<WorkerId>()
@@ -231,6 +237,7 @@ class WorkerTree(
     }
 
     private suspend fun died(id: WorkerId) {
+        slotReleased.tryEmit(Unit)
         val record = store.get(id) ?: return
         for (child in store.children(id)) stop(child.id)
         val requested = mutex.withLock { reaping.remove(id) }
@@ -254,19 +261,22 @@ class WorkerTree(
             action()
             return
         } catch (_: WorkerStore.ComponentsExhausted) {}
-        for (record in store.all()) {
-            if (record.state == ProcessState.READY) {
-                runCatching {
-                    workers.callWorker(record.id) { worker ->
-                        AsyncReply.await(worker) { trim(it) }
-                    }
-                }.onFailure {}
-            }
+        val ready = store.all().filter { it.state == ProcessState.READY }
+        coroutineScope {
+            ready.map { record ->
+                async {
+                    runCatching {
+                        workers.callWorker(record.id) { worker ->
+                            AsyncReply.await(worker) { trim(it) }
+                        }
+                    }.onFailure { currentCoroutineContext().ensureActive() }
+                }
+            }.awaitAll()
         }
         withTimeout(COMPONENT_RELEASE_TIMEOUT) {
-            while (store.all().count { it.component != null } >= WorkerServiceGroup.Count) {
-                delay(COMPONENT_RELEASE_POLL)
-            }
+            slotReleased
+                .onSubscription { emit(Unit) }
+                .first { store.occupiedCount() < WorkerServiceGroup.Count }
         }
         action()
     }
@@ -307,7 +317,6 @@ class WorkerTree(
     private companion object {
         const val TAG = "WorkerTree"
         val COMPONENT_RELEASE_TIMEOUT = 20.seconds
-        val COMPONENT_RELEASE_POLL = 20.milliseconds
         val FIRST_RESTART = 1.seconds
         val LAST_RESTART = 60.seconds
         val STABLE = 60.seconds

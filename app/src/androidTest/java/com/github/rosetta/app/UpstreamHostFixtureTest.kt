@@ -115,7 +115,7 @@ class UpstreamHostFixtureTest {
                                     .setOverrides(command)
                                     .build()
                                 AsyncReply.await(container, IExecSession.Stub::asInterface) {
-                                    exec("", Envelope(request), stdio, it)
+                                    exec("", Envelope.of(request), stdio, it)
                                 }
                             }
                         }.exceptionOrNull()

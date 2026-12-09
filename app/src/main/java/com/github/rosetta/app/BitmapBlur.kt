@@ -552,10 +552,6 @@ object BitmapBlur {
                 EGL14.eglDestroyContext(display, context)
                 context = EGL14.EGL_NO_CONTEXT
             }
-            if (initialized) {
-                EGL14.eglTerminate(display)
-                initialized = false
-            }
             if (!hadPrevious) {
                 EGL14.eglReleaseThread()
             }

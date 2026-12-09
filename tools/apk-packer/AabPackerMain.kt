@@ -13,6 +13,7 @@ import java.nio.file.Path
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
+import java.time.LocalDateTime
 import java.util.Locale
 import java.util.TreeSet
 import java.util.zip.CRC32
@@ -33,6 +34,7 @@ object AabPackerMain {
     private const val PROFILE_META_DIR = "com.android.tools.build.profiles"
     private const val BASELINE_PROF_ASSET = "assets/dexopt/baseline.prof"
     private const val BASELINE_PROFM_ASSET = "assets/dexopt/baseline.profm"
+    private val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
 
     private data class CliConfig(
         val inputApk: Path,
@@ -318,7 +320,7 @@ object AabPackerMain {
     }
 
     private fun streamEntry(zf: ZipFile, ze: ZipEntry, zos: ZipOutputStream, destName: String) {
-        val outEntry = ZipEntry(destName).apply { time = 0L }
+        val outEntry = ZipEntry(destName).apply { timeLocal = FIXED_ZIP_TIME }
         zos.putNextEntry(outEntry)
         zf.getInputStream(ze).use { it.copyTo(zos) }
         zos.closeEntry()
@@ -326,7 +328,7 @@ object AabPackerMain {
 
     private fun writeStoredEntry(zos: ZipOutputStream, name: String, bytes: ByteArray) {
         val ze = ZipEntry(name).apply {
-            time = 0L
+            timeLocal = FIXED_ZIP_TIME
             method = ZipEntry.STORED
             size = bytes.size.toLong()
             compressedSize = bytes.size.toLong()

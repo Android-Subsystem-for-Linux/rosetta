@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 
 use super::bridge::{NativeVideoCommand, VideoCommandBridge};
 use super::conn::accept_loop;
-use super::instance::{DecoderInstance, ReadyOutput};
+use super::instance::{DecoderInstance, QueuedCapture, ReadyOutput};
 use super::protocol::*;
 use super::store::VideoFrameStore;
 
@@ -334,6 +334,73 @@ impl VideoServer {
         }
         warn!("video decoder {decoder_id} MediaCodec error: {reason}");
         inst.send_msg(&encode_evt_error(-libc::EIO), &[]);
+    }
+
+    pub fn on_feed_input_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
+        let Some(inst) = self
+            .decoders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&decoder_id)
+            .cloned()
+        else {
+            return;
+        };
+        let removed_buf_idx = {
+            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.generation != generation {
+                return;
+            }
+            st.in_flight_fills
+                .remove(&mc_index)
+                .and_then(|inp| inp.buf_index)
+        };
+        if let Some(buf_idx) = removed_buf_idx {
+            inst.send_msg(&encode_evt_input_done(buf_idx, -libc::EIO), &[]);
+        }
+        inst.dispatch_ready_inputs();
+    }
+
+    pub fn on_release_output_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
+        let Some(inst) = self
+            .decoders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&decoder_id)
+            .cloned()
+        else {
+            return;
+        };
+        let emit_eos = {
+            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.generation != generation {
+                return;
+            }
+            if let Some(pos) = st
+                .awaiting_images
+                .iter()
+                .position(|aw| aw.mc_index == mc_index)
+                && let Some(aw) = st.awaiting_images.remove(pos)
+            {
+                st.queued_captures.push_front(QueuedCapture {
+                    cap_index: aw.cap_index,
+                    cpu_memfd: aw.cpu_memfd,
+                });
+            }
+            let ready_eos = st.eos_pending
+                && st.awaiting_images.is_empty()
+                && st.ready_mc_outputs.is_empty()
+                && st.sending_outputs == 0
+                && !st.eos_sent;
+            if ready_eos {
+                st.eos_sent = true;
+            }
+            ready_eos
+        };
+        if emit_eos {
+            inst.send_msg(&encode_evt_eos(), &[]);
+        }
+        inst.dispatch_ready_outputs();
     }
 
     pub async fn shutdown(&self) {

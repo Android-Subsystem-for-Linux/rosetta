@@ -4,10 +4,7 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.github.rosetta.proto.hosted.ExecRequest
-import com.github.rosetta.proto.hosted.ExtractOptions
-import com.github.rosetta.proto.hosted.NetworkInterface
 import com.github.rosetta.proto.hosted.Rootfs
-import com.github.rosetta.proto.hosted.Route
 import com.github.rosetta.sys.core.gobind.engine.Daemon
 import com.github.rosetta.sys.core.gobind.engine.ExecSession
 import com.github.rosetta.sys.core.gobind.engine.ExecSessionListener
@@ -67,7 +64,6 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         specJSON: String,
         rootfs: ByteArray,
     ): Long {
-        val parsedRootfs = Rootfs.parseFrom(rootfs)
         if (sandboxID.isNotEmpty()) {
             return createSubcontainer(
                 containerID,
@@ -75,10 +71,10 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
                 pidTargetID,
                 ipcTargetID,
                 specJSON,
-                parsedRootfs,
+                rootfs,
             )
         }
-        val arguments = SentryRole.Arguments(containerID, specJSON, parsedRootfs)
+        val arguments = SentryRole.Arguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
         val spawned = AsyncReply.await(host) { spawn(WorkerRequest(sentryRole, arguments), it) }
         val sandbox = Sandbox(containerID, spawned)
         var created = false
@@ -116,7 +112,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         pidTargetID: String,
         ipcTargetID: String,
         specJSON: String,
-        rootfs: Rootfs,
+        rootfs: ByteArray,
     ): Long {
         val sandbox = containers[sandboxID] ?: error("No sandbox container $sandboxID")
         return sandbox.mutex.withLock {
@@ -128,7 +124,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
                 createSubcontainer(
                     containerID,
                     specJSON,
-                    Envelope(rootfs),
+                    Envelope.raw(rootfs),
                     pidTargetID,
                     ipcTargetID,
                     it,
@@ -247,8 +243,9 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     override suspend fun addNetworkInterface(containerID: String, link: Long, config: ByteArray) {
         val pfd = ParcelFileDescriptor.adoptFd(link.toInt())
         pfd.use {
-            val parsed = Envelope(NetworkInterface.parseFrom(config))
-            AsyncReply.await(sentry(containerID)) { addNetworkInterface(pfd, parsed, it) }
+            AsyncReply.await(sentry(containerID)) {
+                addNetworkInterface(pfd, Envelope.raw(config), it)
+            }
         }
     }
 
@@ -256,10 +253,10 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         AsyncReply.await(sentry(containerID)) { removeNetworkInterface(name, it) }
 
     override suspend fun addRoute(containerID: String, route: ByteArray) =
-        AsyncReply.await(sentry(containerID)) { addRoute(Envelope(Route.parseFrom(route)), it) }
+        AsyncReply.await(sentry(containerID)) { addRoute(Envelope.raw(route), it) }
 
     override suspend fun removeRoute(containerID: String, route: ByteArray) =
-        AsyncReply.await(sentry(containerID)) { removeRoute(Envelope(Route.parseFrom(route)), it) }
+        AsyncReply.await(sentry(containerID)) { removeRoute(Envelope.raw(route), it) }
 
     override suspend fun connect(containerID: String, network: String, address: String): Long =
         AsyncReply.await(sentry(containerID)) { connect(network, address, it) }.detachFd().toLong()
@@ -285,7 +282,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         try {
             val request = ExecRequest.newBuilder().setProcessJson(processJSON).build()
             val session = AsyncReply.await(sentry(containerID), IExecSession.Stub::asInterface) {
-                exec(containerID, Envelope(request), stdio, it)
+                exec(containerID, Envelope.of(request), stdio, it)
             }
             session.addListener(
                 object : IExecSessionListener.Stub() {
@@ -303,20 +300,18 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     }
 
     override suspend fun processes(containerID: String): ByteArray =
-        AsyncReply.await(sentry(containerID)) { processes(containerID, it) }.payload.toByteArray()
+        AsyncReply.await(sentry(containerID)) { processes(containerID, it) }.bytes
 
     override suspend fun stats(containerID: String): ByteArray =
-        AsyncReply.await(sentry(containerID)) { stats(containerID, it) }.payload.toByteArray()
+        AsyncReply.await(sentry(containerID)) { stats(containerID, it) }.bytes
 
     override suspend fun statPath(containerID: String, path: String): ByteArray =
-        AsyncReply.await(sentry(containerID)) { statPath(containerID, path, it) }
-            .payload.toByteArray()
+        AsyncReply.await(sentry(containerID)) { statPath(containerID, path, it) }.bytes
 
     override suspend fun archivePath(containerID: String, path: String, outputFD: Long): ByteArray {
         val pfd = ParcelFileDescriptor.adoptFd(outputFD.toInt())
         return pfd.use {
-            AsyncReply.await(sentry(containerID)) { archivePath(containerID, path, pfd, it) }
-                .payload.toByteArray()
+            AsyncReply.await(sentry(containerID)) { archivePath(containerID, path, pfd, it) }.bytes
         }
     }
 
@@ -328,10 +323,9 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     ): ByteArray {
         val pfd = ParcelFileDescriptor.adoptFd(inputFD.toInt())
         return pfd.use {
-            val parsedOptions = Envelope(ExtractOptions.parseFrom(options))
             AsyncReply.await(sentry(containerID)) {
-                extractToDir(containerID, path, parsedOptions, pfd, it)
-            }.payload.toByteArray()
+                extractToDir(containerID, path, Envelope.raw(options), pfd, it)
+            }.bytes
         }
     }
 

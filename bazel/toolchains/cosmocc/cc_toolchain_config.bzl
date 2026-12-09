@@ -104,9 +104,41 @@ def _cosmocc_toolchain_config_impl(ctx):
         enabled = False,
     )
 
-    no_legacy_features = feature(
-        name = "no_legacy_features",
+    dbg_feature = feature(
+        name = "dbg",
+        flag_sets = [
+            flag_set(
+                actions = ALL_COMPILE_ACTIONS,
+                flag_groups = [flag_group(flags = ["-g"])],
+            ),
+        ],
+    )
+
+    opt_feature = feature(
+        name = "opt",
+        flag_sets = [
+            flag_set(
+                actions = ALL_COMPILE_ACTIONS,
+                flag_groups = [flag_group(flags = ["-O2", "-DNDEBUG"])],
+            ),
+        ],
+    )
+
+    user_compile_flags = feature(
+        name = "user_compile_flags",
         enabled = True,
+        flag_sets = [
+            flag_set(
+                actions = ALL_COMPILE_ACTIONS,
+                flag_groups = [
+                    flag_group(
+                        flags = ["%{user_compile_flags}"],
+                        iterate_over = "user_compile_flags",
+                        expand_if_available = "user_compile_flags",
+                    ),
+                ],
+            ),
+        ],
     )
 
     features = [
@@ -114,9 +146,10 @@ def _cosmocc_toolchain_config_impl(ctx):
         default_link_flags,
         deterministic_env,
         supports_pic,
-        feature(name = "dbg"),
-        feature(name = "opt"),
+        dbg_feature,
+        opt_feature,
         feature(name = "fastbuild"),
+        user_compile_flags,
     ]
 
     repo_root = ctx.label.workspace_root

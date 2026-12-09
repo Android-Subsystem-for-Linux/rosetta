@@ -116,6 +116,25 @@ pub(super) unsafe fn source_copy(destination: &mut [u8], source: u64) -> Result<
     if fault == 0 { Ok(()) } else { Err(fault) }
 }
 
+/// Same signal and lifetime contract as source_matches; writes every byte of
+/// destination on `Ok(())`, and leaves a prefix partially written on `Err`.
+#[inline]
+pub(super) unsafe fn source_copy_uninit(
+    destination: &mut [core::mem::MaybeUninit<u8>],
+    source: u64,
+) -> Result<(), u64> {
+    // SAFETY: The caller holds the guest window and synchronous fault handler;
+    // shim_source_copy only writes to destination and never reads it.
+    let fault = unsafe {
+        shim_source_copy(
+            destination.as_mut_ptr().cast::<u8>(),
+            source as *const u8,
+            destination.len(),
+        )
+    };
+    if fault == 0 { Ok(()) } else { Err(fault) }
+}
+
 /// Same signal and lifetime contract as source_matches; destination is the
 /// actual guest projection and receives all of source unless a store faults.
 #[inline]

@@ -19,6 +19,7 @@ use shim_abi::{ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionS
 #[repr(C)]
 pub struct RunState {
     pub emu: *mut x64emu_s,
+    pub jmpbuf: *const c_void,
     pub view: ExecutionStateView,
     pub floating: ExecutionFloatingPoint,
     pub floating_live: ffi::box64::sig_atomic_t,
@@ -39,6 +40,33 @@ pub(crate) fn with_current_run<R>(f: impl FnOnce(*mut RunState) -> R) -> R {
     }
 }
 
+/// 在 `siglongjmp(jmpbuf, ..)` 跳过一个或多个 `run()` 栈帧前，将 `CURRENT_RUN`
+/// 回退到最外层匹配该 `jmpbuf` 的 `RunState` 的 `outer`。若链表中不包含该
+/// `jmpbuf`（例如 `signals.c` 内部局部 `SIG_JMPBUF`），则保持 `CURRENT_RUN` 不变。
+pub(crate) fn unwind_to_jmpbuf(jmpbuf: *const c_void) {
+    if jmpbuf.is_null() {
+        return;
+    }
+    let _ = CURRENT_RUN.try_with(|current| {
+        let mut cursor = current.get();
+        let mut last_match: *mut RunState = ptr::null_mut();
+        while !cursor.is_null() {
+            // SAFETY: `CURRENT_RUN` 链上的节点均为当前线程仍在栈上的活动 `RunState`。
+            let (node_jmpbuf, outer) = unsafe { ((*cursor).jmpbuf, (*cursor).outer) };
+            if node_jmpbuf == jmpbuf {
+                last_match = cursor;
+            }
+            cursor = outer;
+        }
+        if !last_match.is_null() {
+            // SAFETY: `last_match` 来自上面的链表遍历，有效且仍在栈上。
+            let restored = unsafe { (*last_match).outer };
+            current.set(restored);
+            compiler_fence(Ordering::SeqCst);
+        }
+    });
+}
+
 /// Box64 的执行入口。
 ///
 /// # Safety
@@ -57,6 +85,7 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
         let outer = with_current_run(|current| current);
         let mut state = RunState {
             emu,
+            jmpbuf: ptr::null(),
             view: ExecutionStateView::default(),
             floating: empty_floating(),
             floating_live: 0,
@@ -112,6 +141,7 @@ unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
     // SAFETY: `emu` 有效；公开寄存器视图直接指向 x64emu_t 的存储，布局由编译期断言核对。
     unsafe {
         state.emu = emu;
+        state.jmpbuf = (*emu).jmpbuf.cast();
         state.view = ExecutionStateView {
             registers: ptr::addr_of!((*emu).regs) as u64,
             segments: ptr::addr_of!((*emu).segs_offs[ffi::box64::_FS as usize]) as u64,

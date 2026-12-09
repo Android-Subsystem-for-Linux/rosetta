@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
+import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.sys.core.ExecutorRole
 import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.IExecSessionListener
@@ -342,7 +343,8 @@ class ExecutorPressureTest {
 
         /** The container's executors in phase, by the Sentry's own report. */
         suspend fun executors(container: Container, phase: ExecutorPhase): List<WorkerInfo> {
-            val phases = call { container.executorUsage() }.payload.executorsList
+            val phases = call { container.executorUsage() }
+                .parse(ExecutorUsageSnapshot.parser()).executorsList
                 .associate { it.workerId to it.phase }
             return tree.list().filter {
                 it.parent == container.worker && phases[it.id.value] == phase
@@ -435,7 +437,7 @@ class ExecutorPressureTest {
             }
         }
 
-        private fun execRequest(vararg argv: String) = Envelope(
+        private fun execRequest(vararg argv: String) = Envelope.of(
             ExecRequest.newBuilder()
                 .setOverrides(ExecOverrides.newBuilder().addAllArgv(argv.asList()))
                 .build(),
@@ -456,7 +458,8 @@ class ExecutorPressureTest {
         suspend fun awaitIdle(container: Container, count: Int = 1, active: Int? = null) =
             withTimeout(TEST_TIMEOUT) {
                 while (true) {
-                    val phases = call { container.executorUsage() }.payload.executorsList
+                    val phases = call { container.executorUsage() }
+                        .parse(ExecutorUsageSnapshot.parser()).executorsList
                         .map { it.phase }
                     val activeReady = active?.let { expected ->
                         phases.size == count + expected &&

@@ -12,6 +12,10 @@ import java.util.concurrent.Executor
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.android.asCoroutineDispatcher
 
+/**
+ * 刻意复用进程启动时必定初始化且在这些进程中几乎全程空闲的系统 `QueuedWork` Looper，
+ * 避免额外常驻 `HandlerThread` 开销；仅在反射不可用时回退自建线程。
+ */
 @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
 object QueuedWork {
     private const val TAG = "QueuedWork"

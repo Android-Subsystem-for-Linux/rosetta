@@ -97,7 +97,14 @@ class ServiceBinding(
             if (released.get()) unbind()
             return awaitConnected().also { established = true }
         } finally {
-            if (!established) stop()
+            if (!established) {
+                stop()
+                if (!deathReported.get() && endpoint == null) {
+                    unbind()
+                    runCatching { context.stopService(intent) }.onFailure {}
+                    if (originalServiceAbsent()) finish()
+                }
+            }
         }
     }
 

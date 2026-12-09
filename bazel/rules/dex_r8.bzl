@@ -11,21 +11,67 @@ def _collect_runtime_jars(deps):
             jar_sets.append(d[JavaInfo].transitive_runtime_jars)
     return depset(transitive = jar_sets).to_list()
 
+def _collect_compile_time_jars(deps):
+    jar_sets = []
+    for d in deps:
+        if JavaInfo in d:
+            jar_sets.append(d[JavaInfo].transitive_compile_time_jars)
+    return depset(transitive = jar_sets).to_list()
+
+def _is_external_jar(jar):
+    if jar.owner and jar.owner.workspace_name != "":
+        return True
+    return jar.path.startswith("external/") or "/external/" in jar.path
+
+def _stable_bucket(jar, num_buckets):
+    return (hash(jar.short_path) & 0x7fffffff) % num_buckets
+
 def _sharded_d8_dex_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     all_jars = _collect_runtime_jars(ctx.attr.deps)
-    num_shards = min(ctx.attr.shards, len(all_jars)) if all_jars else 1
-    buckets = [[] for _ in range(num_shards)]
-    for idx, jar in enumerate(all_jars):
-        buckets[idx % num_shards].append(jar)
+    compile_jars = _collect_compile_time_jars(ctx.attr.deps) or all_jars
+
+    ext_jars = []
+    app_jars = []
+    for jar in all_jars:
+        if _is_external_jar(jar):
+            ext_jars.append(jar)
+        else:
+            app_jars.append(jar)
+
+    all_cp_jars = sorted(compile_jars, key = lambda j: j.short_path)
+    ext_cp_jars = [j for j in all_cp_jars if _is_external_jar(j)]
+
+    total_shards = max(1, ctx.attr.shards)
+    app_pool_size = max(1, total_shards // 4)
+    ext_pool_size = max(1, total_shards - app_pool_size)
+
+    ext_buckets = [[] for _ in range(ext_pool_size)]
+    for jar in ext_jars:
+        ext_buckets[_stable_bucket(jar, ext_pool_size)].append(jar)
+
+    app_buckets = [[] for _ in range(app_pool_size)]
+    for jar in app_jars:
+        app_buckets[_stable_bucket(jar, app_pool_size)].append(jar)
+
+    # Isolate third-party external JARs from first-party JARs so app edits never
+    # invalidate cached external D8 shards. External shards only need external
+    # compile-time JARs on --classpath since external repos cannot depend on the
+    # main repo.
+    shard_specs = []
+    for b_idx, bucket in enumerate(ext_buckets):
+        if bucket:
+            shard_specs.append(("ext_%d" % b_idx, sorted(bucket, key = lambda j: j.short_path), ext_cp_jars))
+    for b_idx, bucket in enumerate(app_buckets):
+        if bucket:
+            shard_specs.append(("app_%d" % b_idx, sorted(bucket, key = lambda j: j.short_path), all_cp_jars))
 
     shard_zips = []
     globals_zips = []
-    for s_idx, bucket in enumerate(buckets):
-        if not bucket:
-            continue
-        shard_zip = ctx.actions.declare_file("%s_shard_%d.dex.zip" % (ctx.attr.name, s_idx))
-        globals_zip = ctx.actions.declare_file("%s_shard_%d.globals.zip" % (ctx.attr.name, s_idx))
+    num_active = len(shard_specs)
+    for s_idx, (shard_tag, bucket, cp_jars) in enumerate(shard_specs):
+        shard_zip = ctx.actions.declare_file("%s_shard_%s.dex.zip" % (ctx.attr.name, shard_tag))
+        globals_zip = ctx.actions.declare_file("%s_shard_%s.globals.zip" % (ctx.attr.name, shard_tag))
         shard_zips.append(shard_zip)
         globals_zips.append(globals_zip)
 
@@ -36,7 +82,7 @@ def _sharded_d8_dex_impl(ctx):
         args.add("--debug")
         args.add("--min-api", str(ctx.attr.min_api))
         args.add("--lib", android_sdk.android_jar.path)
-        for cp in all_jars:
+        for cp in cp_jars:
             args.add("--classpath", cp.path)
         args.add("--globals-output", globals_zip.path)
         args.add("--output", shard_zip.path)
@@ -44,10 +90,10 @@ def _sharded_d8_dex_impl(ctx):
 
         ctx.actions.run(
             mnemonic = "D8ShardCompile",
-            progress_message = "D8 intermediate shard %d/%d for %%{label}" % (s_idx + 1, num_shards),
+            progress_message = "D8 intermediate shard %d/%d (%s) for %%{label}" % (s_idx + 1, num_active, shard_tag),
             executable = ctx.executable._d8_runner,
             arguments = [args],
-            inputs = depset([android_sdk.android_jar] + all_jars),
+            inputs = depset([android_sdk.android_jar] + bucket + cp_jars),
             outputs = [shard_zip, globals_zip],
         )
 
@@ -76,7 +122,6 @@ def _sharded_d8_dex_impl(ctx):
 sharded_d8_dex = rule(
     implementation = _sharded_d8_dex_impl,
     attrs = {
-        "deploy_jar": attr.label(allow_single_file = [".jar"]),
         "deps": attr.label_list(providers = [JavaInfo], mandatory = True),
         "min_api": attr.int(default = ANDROID_MIN_SDK),
         "shards": attr.int(default = 8),

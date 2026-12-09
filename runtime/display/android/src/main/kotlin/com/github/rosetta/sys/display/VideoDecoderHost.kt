@@ -119,49 +119,9 @@ internal class VideoDecoderHost {
                 session.videoCompleteCommand(cmd.requestId, error)
             }
 
-            is NativeVideoCommand.FeedInput -> {
-                val entry = decoders[cmd.decoderId] ?: return
-                if (entry.generation != cmd.generation) return
-                try {
-                    val dst = entry.codec.getInputBuffer(cmd.mcIndex) ?: return
-                    dst.clear()
-                    val meta = session.videoFillInputBuffer(
-                        cmd.decoderId,
-                        cmd.mcIndex,
-                        dst,
-                    ) ?: return
-                    entry.codec.queueInputBuffer(
-                        cmd.mcIndex,
-                        0,
-                        meta.size,
-                        meta.ptsUs,
-                        meta.flags,
-                    )
-                } catch (t: Throwable) {
-                    Log.w(
-                        TAG,
-                        "queueInputBuffer(${cmd.decoderId}, idx=${cmd.mcIndex}) failed: ${t.message}",
-                    )
-                    session.videoOnError(
-                        cmd.decoderId,
-                        cmd.generation,
-                        t.message ?: "queueInputBuffer failed",
-                    )
-                }
-            }
+            is NativeVideoCommand.FeedInput -> handleFeedInput(session, cmd)
 
-            is NativeVideoCommand.ReleaseOutput -> {
-                val entry = decoders[cmd.decoderId] ?: return
-                if (entry.generation != cmd.generation) return
-                try {
-                    entry.codec.releaseOutputBuffer(cmd.mcIndex, cmd.render)
-                } catch (t: Throwable) {
-                    Log.w(
-                        TAG,
-                        "releaseOutputBuffer(${cmd.decoderId}, idx=${cmd.mcIndex}) failed: ${t.message}",
-                    )
-                }
-            }
+            is NativeVideoCommand.ReleaseOutput -> handleReleaseOutput(session, cmd)
 
             is NativeVideoCommand.Flush -> {
                 val error = runCatching {
@@ -181,6 +141,69 @@ internal class VideoDecoderHost {
                 destroyDecoder(cmd.decoderId)
                 session.videoCompleteCommand(cmd.requestId, null)
             }
+        }
+    }
+
+    private fun handleFeedInput(session: NativeDisplaySession, cmd: NativeVideoCommand.FeedInput) {
+        val entry = decoders[cmd.decoderId]
+        if (entry == null || entry.generation != cmd.generation) {
+            session.videoOnFeedInputFailed(cmd.decoderId, cmd.generation, cmd.mcIndex)
+            return
+        }
+        try {
+            val dst = entry.codec.getInputBuffer(cmd.mcIndex)
+            if (dst == null) {
+                session.videoOnFeedInputFailed(cmd.decoderId, cmd.generation, cmd.mcIndex)
+                return
+            }
+            dst.clear()
+            val meta = session.videoFillInputBuffer(
+                cmd.decoderId,
+                cmd.mcIndex,
+                dst,
+            )
+            if (meta == null) {
+                session.videoOnFeedInputFailed(cmd.decoderId, cmd.generation, cmd.mcIndex)
+                return
+            }
+            entry.codec.queueInputBuffer(
+                cmd.mcIndex,
+                0,
+                meta.size,
+                meta.ptsUs,
+                meta.flags,
+            )
+        } catch (t: Throwable) {
+            Log.w(
+                TAG,
+                "queueInputBuffer(${cmd.decoderId}, idx=${cmd.mcIndex}) failed: ${t.message}",
+            )
+            session.videoOnFeedInputFailed(cmd.decoderId, cmd.generation, cmd.mcIndex)
+            session.videoOnError(
+                cmd.decoderId,
+                cmd.generation,
+                t.message ?: "queueInputBuffer failed",
+            )
+        }
+    }
+
+    private fun handleReleaseOutput(
+        session: NativeDisplaySession,
+        cmd: NativeVideoCommand.ReleaseOutput,
+    ) {
+        val entry = decoders[cmd.decoderId]
+        if (entry == null || entry.generation != cmd.generation) {
+            session.videoOnReleaseOutputFailed(cmd.decoderId, cmd.generation, cmd.mcIndex)
+            return
+        }
+        try {
+            entry.codec.releaseOutputBuffer(cmd.mcIndex, cmd.render)
+        } catch (t: Throwable) {
+            Log.w(
+                TAG,
+                "releaseOutputBuffer(${cmd.decoderId}, idx=${cmd.mcIndex}) failed: ${t.message}",
+            )
+            session.videoOnReleaseOutputFailed(cmd.decoderId, cmd.generation, cmd.mcIndex)
         }
     }
 

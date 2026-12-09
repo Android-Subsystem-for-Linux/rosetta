@@ -687,6 +687,18 @@ impl NativeDisplaySession {
         }
     }
 
+    pub fn video_on_feed_input_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
+        if let Some(srv) = self.video_server() {
+            srv.on_feed_input_failed(decoder_id, generation, mc_index);
+        }
+    }
+
+    pub fn video_on_release_output_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
+        if let Some(srv) = self.video_server() {
+            srv.on_release_output_failed(decoder_id, generation, mc_index);
+        }
+    }
+
     pub async fn shutdown(&self) {
         let video_srv = self.video.write().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(srv) = video_srv {

@@ -15,6 +15,7 @@ import java.net.URLClassLoader
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.LocalDateTime
 import java.util.ServiceLoader
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -26,6 +27,8 @@ import kotlin.system.exitProcess
  * single-shot execution, and Bazel JSON Persistent Worker mode (--persistent_worker).
  */
 object Ksp2BridgeMain {
+    private val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
+
     @JvmStatic
     fun main(rawArgs: Array<String>) {
         if (rawArgs.size == 1 && rawArgs[0] == "--persistent_worker") {
@@ -261,7 +264,7 @@ object Ksp2BridgeMain {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip.toFile()))).use { zos ->
             for (f in files) {
                 val rel = dir.relativize(f).toString().replace('\\', '/')
-                zos.putNextEntry(ZipEntry(rel).apply { time = 0L })
+                zos.putNextEntry(ZipEntry(rel).apply { timeLocal = FIXED_ZIP_TIME })
                 zos.write(Files.readAllBytes(f))
                 zos.closeEntry()
             }

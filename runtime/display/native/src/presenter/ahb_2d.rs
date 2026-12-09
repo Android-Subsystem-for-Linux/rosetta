@@ -585,8 +585,3 @@ pub fn acquire_layer_ahb(store: &Native2dStore, cb_handle: u32) -> Option<Acquir
         default_dataspace: None,
     })
 }
-
-/// Resolves any scene layer `cb_handle` into an owned `AHardwareBuffer` reference.
-pub fn acquire_ahb_for_handle(store: &Native2dStore, cb_handle: u32) -> Option<OwnedAhb> {
-    acquire_layer_ahb(store, cb_handle).map(|resolved| resolved.ahb)
-}

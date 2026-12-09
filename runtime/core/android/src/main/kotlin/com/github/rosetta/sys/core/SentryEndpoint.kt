@@ -71,7 +71,7 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         role.requireNative().createSubcontainer(
             containerId,
             specJson,
-            rootfs.payload.toByteArray(),
+            rootfs.bytes,
             pidTargetId,
             ipcTargetId,
         )
@@ -137,22 +137,22 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
     override fun state(): SentryState = role.runSync { role.currentState() }
 
     override fun executorUsage(): Envelope<ExecutorUsageSnapshot> = role.runSync {
-        Envelope(ExecutorUsageSnapshot.parseFrom(role.requireNative().executorUsage()))
+        Envelope.raw(role.requireNative().executorUsage())
     }
 
     override fun processes(containerId: String, reply: AsyncReply<Envelope<ProcessList>>) =
         role.runAsync(reply) {
-            Envelope(ProcessList.parseFrom(role.requireNative().processes(containerId)))
+            Envelope.raw(role.requireNative().processes(containerId))
         }
 
     override fun memoryUsage(full: Boolean, reply: AsyncReply<Envelope<MemoryUsage>>) =
         role.runAsync(reply) {
-            Envelope(MemoryUsage.parseFrom(role.requireNative().memoryUsage(full)))
+            Envelope.raw(role.requireNative().memoryUsage(full))
         }
 
     override fun stats(containerId: String, reply: AsyncReply<Envelope<ContainerStats>>) =
         role.runAsync(reply) {
-            Envelope(ContainerStats.parseFrom(role.requireNative().stats(containerId)))
+            Envelope.raw(role.requireNative().stats(containerId))
         }
 
     override fun readCgroupControl(
@@ -187,7 +187,7 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
     }
 
     override fun profile(request: Envelope<ProfileRequest>): SharedByteStream = role.runSync {
-        role.adoptStream(role.requireNative().profile(request.payload.toByteArray()))
+        role.adoptStream(role.requireNative().profile(request.bytes))
     }
 
     override fun metricMetadata(): SharedByteStream = role.runSync {
@@ -199,15 +199,14 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
     }
 
     override fun createTrace(request: Envelope<TraceCreateRequest>) = role.runSync {
-        role.requireNative().createTrace(request.payload.toByteArray())
+        role.requireNative().createTrace(request.bytes)
     }
 
     override fun deleteTrace(name: String) = role.runSync { role.requireNative().deleteTrace(name) }
 
     override fun listTrace(): Envelope<TraceSessionList> = role.runSync {
         // gomobile delivers a zero-byte Protobuf as null.
-        val encoded = role.requireNative().listTrace() ?: ByteArray(0)
-        Envelope(TraceSessionList.parseFrom(encoded))
+        Envelope.raw(role.requireNative().listTrace())
     }
 
     override fun traceMetadata(): SharedByteStream = role.runSync {
@@ -219,14 +218,12 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
     }
 
     override fun cpuFeatures(): Envelope<CpuFeatures> = role.runSync {
-        Envelope(CpuFeatures.parseFrom(role.requireNative().cpuFeatures()))
+        Envelope.raw(role.requireNative().cpuFeatures())
     }
 
     override fun syscallCompatibility(os: String, arch: String): Envelope<SyscallCompatibility> =
         role.runSync {
-            Envelope(
-                SyscallCompatibility.parseFrom(role.requireNative().syscallCompatibility(os, arch)),
-            )
+            Envelope.raw(role.requireNative().syscallCompatibility(os, arch))
         }
 
     override fun setLogLevel(level: Int) = role.runSync {
@@ -238,7 +235,7 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         path: String,
         reply: AsyncReply<Envelope<PathStat>>,
     ) = role.runAsync(reply) {
-        Envelope(PathStat.parseFrom(role.requireNative().statPath(containerId, path)))
+        Envelope.raw(role.requireNative().statPath(containerId, path))
     }
 
     override fun archivePath(
@@ -248,7 +245,7 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         reply: AsyncReply<Envelope<FileOpResult>>,
     ) = withFdBinder(output, reply) { pfd ->
         val raw = role.requireNative().archivePath(containerId, path, pfd.detachFd().toLong())
-        Envelope(FileOpResult.parseFrom(raw))
+        Envelope.raw(raw)
     }
 
     override fun extractToDir(
@@ -261,10 +258,10 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         val raw = role.requireNative().extractToDir(
             containerId,
             path,
-            options.payload.toByteArray(),
+            options.bytes,
             pfd.detachFd().toLong(),
         )
-        Envelope(FileOpResult.parseFrom(raw))
+        Envelope.raw(raw)
     }
 
     override fun connect(
@@ -288,7 +285,7 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         reply: AsyncReply<Unit>,
     ) = withFdBinder(link, reply) { pfd ->
         role.requireNative().addNetworkInterface(
-            config.payload.toByteArray(),
+            config.bytes,
             pfd.detachFd().toLong(),
         )
     }
@@ -297,11 +294,11 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         role.runAsync(reply) { role.requireNative().removeNetworkInterface(name) }
 
     override fun addRoute(route: Envelope<Route>, reply: AsyncReply<Unit>) = role.runAsync(reply) {
-        role.requireNative().addRoute(route.payload.toByteArray())
+        role.requireNative().addRoute(route.bytes)
     }
 
     override fun removeRoute(route: Envelope<Route>, reply: AsyncReply<Unit>) =
-        role.runAsync(reply) { role.requireNative().removeRoute(route.payload.toByteArray()) }
+        role.runAsync(reply) { role.requireNative().removeRoute(route.bytes) }
 
     override fun exec(
         containerId: String,
@@ -311,7 +308,7 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
     ) = withStdioBinder(stdio, reply) {
         val session = role.requireNative().exec(
             containerId,
-            request.payload.toByteArray(),
+            request.bytes,
             fdOf(stdio, 0),
             fdOf(stdio, 1),
             fdOf(stdio, 2),

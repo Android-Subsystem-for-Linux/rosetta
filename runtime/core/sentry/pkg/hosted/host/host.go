@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/control"
@@ -404,6 +405,8 @@ func (a *Attachment) FinishMapping(start, length, fd uint64, anonymous, success 
 func (a *Attachment) Unmapped(start, length uint64) { a.files.Unmap(start, length) }
 
 func (a *Attachment) NeedsReclaim() bool { return a.files.NeedsReclaim() }
+
+func (a *Attachment) ReclaimDelay() (time.Duration, bool) { return a.files.ReclaimDelay() }
 
 func (a *Attachment) SetProcessName(name string) error {
 	return a.control.SetProcessName(context.Background(), name)

@@ -464,6 +464,19 @@ func (t *Table) NeedsReclaim() bool {
 		(len(t.retired) != 0 && time.Since(t.retiredSince) >= ReclaimInterval)
 }
 
+// ReclaimDelay reports whether retired descriptors are waiting for batched
+// reclamation and how long until ReclaimInterval elapses for the oldest one.
+func (t *Table) ReclaimDelay() (time.Duration, bool) {
+	if len(t.retired) == 0 {
+		return 0, false
+	}
+	remaining := ReclaimInterval - time.Since(t.retiredSince)
+	if remaining <= 0 {
+		return time.Nanosecond, true
+	}
+	return remaining, true
+}
+
 // Reclaim freezes retirement after use has ended; flush ignores the batching
 // thresholds. Idle references stay with an idle stub under the same budget and
 // pressure: an upstream stub shares the Sentry FD table, so the next guest that

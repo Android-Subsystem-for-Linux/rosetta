@@ -78,6 +78,8 @@ pub struct AddressSpace {
     faults: BTreeMap<u64, u32>,
     /// 首次映射执行映像时固定的配置；整 guest 窗口归还时清除。
     execution: Option<shim_abi::ExecutionConfig>,
+    /// 缓存当前进程 PID，避免 `process_vm_readv` 回退路径每次调用 `getpid()`。
+    pid: libc::pid_t,
 }
 
 const _: () = assert!(AddressSpace::PAGE_SIZE == 4096);
@@ -120,6 +122,8 @@ impl AddressSpace {
             watched: BTreeSet::new(),
             faults: BTreeMap::new(),
             execution: None,
+            // SAFETY: getpid 无前提条件，恒返回当前进程 PID。
+            pid: unsafe { libc::getpid() },
         })
     }
 

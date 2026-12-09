@@ -7,6 +7,7 @@ import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.LocalDateTime
 import java.util.TreeMap
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
@@ -24,6 +25,8 @@ import org.objectweb.asm.Type
  * overlapping generated injector/root classes across KSP and component-generation JARs.
  */
 object HiltTransformMain {
+    private val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
+
     @JvmStatic
     fun main(rawArgs: Array<String>) {
         val args = expandArgs(rawArgs)
@@ -151,7 +154,7 @@ object HiltTransformMain {
                 } else {
                     raw
                 }
-                jos.putNextEntry(JarEntry(entryPath).apply { time = 0L })
+                jos.putNextEntry(JarEntry(entryPath).apply { timeLocal = FIXED_ZIP_TIME })
                 jos.write(outBytes)
                 jos.closeEntry()
             }

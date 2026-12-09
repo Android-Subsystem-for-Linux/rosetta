@@ -144,6 +144,31 @@ impl AddressSpace {
         unsafe { crate::runtime::asm::source_readable(address) }
     }
 
+    /// 比对 guest 源码字节是否与 `expected` 完全一致（只要求可读）。
+    /// 当前线程已登记信号 fixup 时走零分配 `asm::source_matches`，否则回退内核读取。
+    pub(in crate::runtime) fn source_bytes_match(&self, start: u64, expected: &[u8]) -> bool {
+        if crate::runtime::signal::Registration::has_source_fixup() {
+            // SAFETY: 当前线程已登记 runtime 信号处置（SIGSEGV/SIGBUS fixup 已就绪），
+            // 映射在调用期间由调用方持有的 AS 锁或执行许可保持有效。
+            unsafe { self.matches_data(start, expected) }
+        } else {
+            self.read_source_bytes(start, expected.len())
+                .is_ok_and(|bytes| bytes == expected)
+        }
+    }
+
+    /// 检查 `pc` 处四字节指令是否完整可读（要求可读且有 guest EXEC）。
+    /// 当前线程已登记信号 fixup 时走零分配 `asm::source_readable`，否则回退内核读取。
+    pub(in crate::runtime) fn is_code_readable(&self, pc: u64) -> bool {
+        if crate::runtime::signal::Registration::has_source_fixup() {
+            // SAFETY: 当前线程已登记 runtime 信号处置（SIGSEGV/SIGBUS fixup 已就绪），
+            // 映射在调用期间由调用方持有的 AS 锁或执行许可保持有效。
+            unsafe { self.code_readable(pc) }
+        } else {
+            self.read_code(pc, 4).is_ok_and(|bytes| bytes.len() == 4)
+        }
+    }
+
     fn source_range(&self, start: u64, maximum: usize, required: i32) -> io::Result<(u64, usize)> {
         self.live()?;
         if maximum == 0 {
@@ -187,6 +212,22 @@ impl AddressSpace {
     fn read_source(&self, start: u64, maximum: usize, required: i32) -> io::Result<Vec<u8>> {
         let (address, length) = self.source_range(start, maximum, required)?;
         let mut bytes = Vec::<u8>::with_capacity(length);
+        if crate::runtime::signal::Registration::has_source_fixup() {
+            // SAFETY: 当前线程已登记 runtime 信号处置（SIGSEGV/SIGBUS fixup 已就绪），
+            // `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
+            if unsafe {
+                crate::runtime::asm::source_copy_uninit(
+                    &mut bytes.spare_capacity_mut()[..length],
+                    address,
+                )
+            }
+            .is_ok()
+            {
+                // SAFETY: `source_copy_uninit` 返回 `Ok(())` 表示前 `length` 字节均已写入。
+                unsafe { bytes.set_len(length) };
+                return Ok(bytes);
+            }
+        }
         let local = libc::iovec {
             iov_base: bytes.as_mut_ptr().cast(),
             iov_len: length,
@@ -197,11 +238,12 @@ impl AddressSpace {
         };
         // 唯一远端是当前进程；内核读取实际页，包括 Private COW 和 EOF 尾页，
         // 并把读取故障作为 errno/短读返回，不在 Rust 中解引用可能故障的源码。
-        let copied = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+        // SAFETY: `local` 指向容量至少为 `length` 的有效缓冲，`self.pid` 为当前进程。
+        let copied = unsafe { libc::process_vm_readv(self.pid, &local, 1, &remote, 1, 0) };
         if copied < 0 {
             return Err(io::Error::last_os_error());
         }
-        // 内核只初始化返回的 copied 字节，且不会超过本地 iov_len。
+        // SAFETY: 内核只初始化返回的 `copied` 字节，且不会超过本地 `iov_len`。
         unsafe { bytes.set_len(copied as usize) };
         Ok(bytes)
     }
