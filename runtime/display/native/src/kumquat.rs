@@ -10,7 +10,8 @@ use std::thread::{self, JoinHandle};
 
 use log::{error, info, warn};
 use magma_gpu::util::{
-    AsBorrowedDescriptor, Event, Listener, MemoryMapping, WaitContext, WaitTimeout,
+    AsBorrowedDescriptor, EventSignaler, EventWaiter, Listener, MemoryMapping, WaitContext,
+    WaitTimeout, create_event_pair,
 };
 
 use crate::bridge::{self, GpuDeviceInfo};
@@ -33,7 +34,7 @@ pub(crate) struct TrackedResource {
 }
 
 struct FenceTable {
-    pending: Mutex<BTreeMap<u64, Event>>,
+    pending: Mutex<BTreeMap<u64, EventSignaler>>,
 }
 
 /// Serializes calls into `libgfxstream_backend.so`'s `VirtioGpuFrontend` (whose internal
@@ -122,7 +123,7 @@ impl ClientTracker {
 
 pub struct KumquatServer {
     socket_path: PathBuf,
-    shutdown_event: Event,
+    shutdown_event: EventSignaler,
     thread: Option<JoinHandle<()>>,
     gpu_info: GpuDeviceInfo,
 }
@@ -135,11 +136,8 @@ impl KumquatServer {
         vulkan: Option<VulkanDeviceInfo>,
         video_decode: bool,
     ) -> Result<Self, String> {
-        let shutdown_event =
-            Event::new().map_err(|e| format!("create kumquat shutdown eventfd: {e}"))?;
-        let loop_shutdown = shutdown_event
-            .try_clone()
-            .map_err(|e| format!("clone kumquat shutdown eventfd: {e}"))?;
+        let (shutdown_event, loop_shutdown) =
+            create_event_pair().map_err(|e| format!("create kumquat shutdown eventfd: {e}"))?;
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<GpuDeviceInfo, String>>(1);
         let thread_path = socket_path.clone();
@@ -200,7 +198,7 @@ impl Drop for KumquatServer {
 struct KumquatRunner {
     wait_ctx: WaitContext,
     listener: Listener,
-    _shutdown_event: Event,
+    _shutdown_event: EventWaiter,
     gpu: Arc<GpuState>,
     tracker: Arc<ClientTracker>,
     next_conn_id: u64,
@@ -208,7 +206,7 @@ struct KumquatRunner {
 
 fn init_kumquat(
     socket_path: &PathBuf,
-    shutdown_event: Event,
+    shutdown_event: EventWaiter,
     registry: Arc<GpuRegistry>,
     syncobjs: Arc<SyncobjRegistry>,
     vulkan: Option<&VulkanDeviceInfo>,
@@ -252,7 +250,7 @@ fn init_kumquat(
 
     let listener = Listener::bind(socket_path)
         .map_err(|e| format!("kumquat bind({}): {e}", socket_path.display()))?;
-    let mut wait_ctx = WaitContext::new().map_err(|e| format!("kumquat WaitContext::new: {e}"))?;
+    let wait_ctx = WaitContext::new().map_err(|e| format!("kumquat WaitContext::new: {e}"))?;
     wait_ctx
         .add(CONN_ID_SHUTDOWN, shutdown_event.as_borrowed_descriptor())
         .map_err(|e| format!("kumquat register shutdown fd: {e}"))?;
@@ -433,7 +431,7 @@ impl GpuState {
         }
     }
 
-    pub(crate) fn insert_pending_fence(&self, fence_id: u64, signaler: Event) {
+    pub(crate) fn insert_pending_fence(&self, fence_id: u64, signaler: EventSignaler) {
         self.fences
             .pending
             .lock()

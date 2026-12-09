@@ -20,9 +20,9 @@ import (
 // The gVisor release whose original syscall tests and execution policy the baseline uses; it
 // is the release 3rdparty/gvisor is based on.
 const (
-	upstreamRelease = "release-20261109.0"
-	upstreamCommit  = "a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9"
-	upstreamBazel   = "9.3.1"
+	upstreamRelease = "release-20261207.0"
+	upstreamCommit  = "78acc7acc9a0a988c2326cef75bda80f69c59723"
+	upstreamBazel   = "9.3.3"
 )
 
 var (

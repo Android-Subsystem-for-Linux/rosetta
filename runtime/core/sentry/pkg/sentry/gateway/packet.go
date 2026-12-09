@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"bytes"
+	"net/netip"
 
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/log"
@@ -16,7 +17,7 @@ import (
 // writeToGuest 以 src 为源经 eth0 向 guest 的 dst 发出一个传输层报文：
 // hdr 是已填好端口或类型的首部，校验和在组装后计算。网关栈的 IP 层负责
 // 邻居解析与分片。
-func (g *Gateway) writeToGuest(src, dst tcpip.Address, protocol tcpip.TransportProtocolNumber, ttl uint8, hdr, payload []byte) {
+func (g *Gateway) writeToGuest(src, dst netip.Addr, protocol tcpip.TransportProtocolNumber, ttl uint8, hdr, payload []byte) {
 	route, err := g.stack.FindRoute(gatewayNIC, src, dst, familyOf(dst).protocol, false)
 	if err != nil {
 		log.Debugf("gateway: 到 guest 的路由 %v→%v: %v", src, dst, err)

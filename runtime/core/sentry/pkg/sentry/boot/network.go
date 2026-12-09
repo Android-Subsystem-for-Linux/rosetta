@@ -4,6 +4,7 @@ package boot
 
 import (
 	"fmt"
+	"net/netip"
 	"sync/atomic"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
@@ -82,13 +83,13 @@ func (c *networkConfig) configureLinks(stackImpl *stack.Stack) error {
 	}
 	if c.loopbackUp {
 		for _, address := range []tcpip.ProtocolAddress{
-			{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddressWithPrefix{Address: header.IPv4Loopback, PrefixLen: 8}},
-			{Protocol: ipv6.ProtocolNumber, AddressWithPrefix: header.IPv6Loopback.WithPrefix()},
+			{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: netip.PrefixFrom(header.IPv4Loopback, 8)},
+			{Protocol: ipv6.ProtocolNumber, AddressWithPrefix: tcpip.FullPrefix(header.IPv6Loopback)},
 		} {
 			if err := stackImpl.AddProtocolAddress(nic, address, stack.AddressProperties{}); err != nil {
 				return fmt.Errorf("boot: loopback 地址 %v: %v", address, err)
 			}
-			stackImpl.AddRoute(tcpip.Route{Destination: address.AddressWithPrefix.Subnet(), NIC: nic})
+			stackImpl.AddRoute(tcpip.Route{Destination: address.AddressWithPrefix.Masked(), NIC: nic})
 		}
 	}
 	for index := 0; index < c.extraNICs; index++ {

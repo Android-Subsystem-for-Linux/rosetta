@@ -49,33 +49,61 @@ internal data class DisplayUiState(
     @Stable
     interface Actions {
         fun onOpenPanel(panel: ActivePanel)
+
         fun onSelectTouchMode(mode: DisplayInputBridge.TouchMode)
+
         fun onToggleKeyboard()
+
         fun onHideKeyboard()
+
         fun onImeVisibilityChanged(visible: Boolean)
+
         fun onToggleVirtualMouse()
+
         fun onSetVirtualMouse(enabled: Boolean)
+
         fun onCycleOrientation()
+
         fun onSelectOrientation(mode: DisplayPreferences.OrientationMode)
+
         fun onToggleQuickZoom()
+
         fun onSetZoom(zoom: Float)
+
         fun onResetZoom()
+
         fun onToggleDragLock()
+
         fun onReleaseDragLock()
+
         fun onPasteClipboard()
+
         fun onSelectScale(scaleChoice: Float)
+
         fun onSetSensitivity(sensitivity: Float)
+
         fun onSetNaturalScroll(enabled: Boolean)
+
         fun onSetAutoShowKeyboard(enabled: Boolean)
+
         fun onSetEdgePeekHandle(enabled: Boolean)
+
         fun onMouseButton(evdevButton: Int, pressed: Boolean)
+
         fun onVirtualScroll(deltaVHiRes: Int)
+
         fun onSendKeyTap(evdevCode: Int)
+
         fun onToggleStickyModifier(evdevCode: Int)
+
         fun onSendCombo(vararg evdevCodes: Int)
+
         fun onOrbPositionChanged(onRight: Boolean, yFraction: Float)
+
         fun onMousePodPositionChanged(xFraction: Float, yFraction: Float)
+
         fun onRetryConnect()
+
         fun onExit()
     }
 

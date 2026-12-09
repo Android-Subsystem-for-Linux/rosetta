@@ -45,7 +45,7 @@ func ParseNetworkInterface(config *hostedpb.NetworkInterface) (NetworkInterface,
 		}
 		iface.Addresses = append(iface.Addresses, tcpip.ProtocolAddress{
 			Protocol:          protocolOf(prefix.Addr()),
-			AddressWithPrefix: tcpip.AddressWithPrefix{Address: tcpip.AddrFromSlice(prefix.Addr().AsSlice()), PrefixLen: prefix.Bits()},
+			AddressWithPrefix: prefix,
 		})
 	}
 	return iface, nil
@@ -54,8 +54,8 @@ func ParseNetworkInterface(config *hostedpb.NetworkInterface) (NetworkInterface,
 // Route is a route of the initial network namespace, parsed from its hosted
 // message.
 type Route struct {
-	Destination tcpip.Subnet
-	Gateway     tcpip.Address
+	Destination netip.Prefix
+	Gateway     netip.Addr
 	Interface   string
 }
 
@@ -67,7 +67,7 @@ func ParseRoute(config *hostedpb.Route) (Route, error) {
 		return route, fmt.Errorf("boot: 路由目的地址: %w", err)
 	}
 	destination = destination.Masked()
-	route.Destination = tcpip.AddressWithPrefix{Address: tcpip.AddrFromSlice(destination.Addr().AsSlice()), PrefixLen: destination.Bits()}.Subnet()
+	route.Destination = destination
 	if raw := config.GetGateway(); raw != "" {
 		gateway, err := netip.ParseAddr(raw)
 		if err != nil {
@@ -76,7 +76,7 @@ func ParseRoute(config *hostedpb.Route) (Route, error) {
 		if gateway.Is4() != destination.Addr().Is4() {
 			return route, fmt.Errorf("boot: 路由 %s 的网关 %s 属于另一个地址族", destination, gateway)
 		}
-		route.Gateway = tcpip.AddrFromSlice(gateway.AsSlice())
+		route.Gateway = gateway
 	}
 	return route, nil
 }
@@ -148,7 +148,7 @@ func (r *Runtime) AddNetworkInterface(iface NetworkInterface, link int) error {
 			removeLink(s, added)
 			return fmt.Errorf("boot: 网卡 %s 的地址 %s: %v", iface.Name, address.AddressWithPrefix, err)
 		}
-		s.AddRoute(tcpip.Route{Destination: address.AddressWithPrefix.Subnet(), NIC: id})
+		s.AddRoute(tcpip.Route{Destination: address.AddressWithPrefix.Masked(), NIC: id})
 	}
 	if r.links == nil {
 		r.links = make(map[string]hostLink)

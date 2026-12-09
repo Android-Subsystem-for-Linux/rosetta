@@ -153,7 +153,7 @@ flowchart TB
 | [测试与工具索引](testing/overview.md) | 宿主单测、设备规则、`//tools/device` 工具集与各子系统验证入口 |
 | [统一验收契约](testing/validation.md) | 进程/Worker、音频、显示、内核、执行与安全模型的验收检查项 |
 | [性能测量方法](testing/performance.md) | 分层对照口径、优化分析必需证据、设备条件与报告规范 |
-| [gVisor 上游测试接入](testing/upstream-tests.md) | `release-20261109.0` 259 目标分片、超时口径、隔离执行器与比较器规则 |
+| [gVisor 上游测试接入](testing/upstream-tests.md) | `release-20261207.0` 目标分片、超时口径、隔离执行器与比较器规则 |
 | [Box64 官方测试验证](testing/x64-validation.md) | x86_64 官方测试集的原测试件保留规则、对照运行与判定口径 |
 | [ntsync 设备测试](testing/ntsync-validation.md) | Linux 原版 `ntsync` 测试件构建、TAP 覆盖核对与性能口径 |
 

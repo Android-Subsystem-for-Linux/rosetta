@@ -30,7 +30,7 @@ func (r *Runtime) Redirect(network string, guest, host netip.AddrPort) error {
 		old.Close()
 		delete(r.redirects, key)
 	}
-	address := tcpip.FullAddress{Addr: tcpip.AddrFromSlice(guest.Addr().AsSlice()), Port: guest.Port()}
+	address := tcpip.FullAddress{Addr: guest.Addr(), Port: guest.Port()}
 	redirect, err := gateway.NewRedirect(s, network, address, protocolOf(guest.Addr()), host)
 	if err != nil {
 		return fmt.Errorf("boot: 容器 %q 转发 %s %v 到 %v: %w", r.ID, network, guest, host, err)

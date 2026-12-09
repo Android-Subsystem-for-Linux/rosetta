@@ -19,6 +19,7 @@ interface RoleFactory<Arguments : Parcelable, Endpoint : IInterface> {
     val persistentArguments: Arguments? get() = null
 
     fun create(arguments: Arguments, environment: WorkerEnvironment): Role<Arguments, Endpoint>
+
     fun asInterface(binder: IBinder): Endpoint
 
     /** The checked bridge keeps type erasure confined to the creation boundary. */

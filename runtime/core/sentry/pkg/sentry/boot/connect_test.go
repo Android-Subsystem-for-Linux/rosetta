@@ -4,6 +4,7 @@ package boot
 
 import (
 	"context"
+	"net/netip"
 	"os"
 	"testing"
 	"time"
@@ -26,12 +27,12 @@ func TestConnectedDatagramsEndWithTheCaller(t *testing.T) {
 	if err := s.CreateNIC(1, loopback.New()); err != nil {
 		t.Fatal(err)
 	}
-	loopbackAddress := tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4([4]byte{127, 0, 0, 1}), PrefixLen: 8}
+	loopbackAddress := netip.MustParsePrefix("127.0.0.1/8")
 	if err := s.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: loopbackAddress}, stack.AddressProperties{}); err != nil {
 		t.Fatal(err)
 	}
-	s.SetRouteTable([]tcpip.Route{{Destination: loopbackAddress.Subnet(), NIC: 1}})
-	server := tcpip.FullAddress{Addr: loopbackAddress.Address, Port: 53}
+	s.SetRouteTable([]tcpip.Route{{Destination: loopbackAddress.Masked(), NIC: 1}})
+	server := tcpip.FullAddress{Addr: loopbackAddress.Addr(), Port: 53}
 	echo, err := gonet.DialUDP(s, &server, nil, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)

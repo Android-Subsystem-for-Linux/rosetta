@@ -5,6 +5,7 @@ package boot
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"testing"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
@@ -48,7 +49,7 @@ func TestNetworkInterfaceCarriesFramesUntilRemoved(t *testing.T) {
 
 	// Sending to the gateway resolves it on the link first.
 	s := runtime.rootStack()
-	conn, err := gonet.DialUDP(s, nil, &tcpip.FullAddress{Addr: tcpip.AddrFrom4([4]byte{172, 17, 0, 1}), Port: 9}, ipv4.ProtocolNumber)
+	conn, err := gonet.DialUDP(s, nil, &tcpip.FullAddress{Addr: netip.AddrFrom4([4]byte{172, 17, 0, 1}), Port: 9}, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
 	}

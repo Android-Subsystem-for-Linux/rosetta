@@ -10,10 +10,10 @@ use std::os::fd::{AsFd, AsRawFd};
 
 use magma_gpu::protocols::kumquat_gpu_protocol::*;
 use magma_gpu::util::{
-    AsBorrowedDescriptor, Error as MagmaError, Event, Handle as MagmaHandle,
+    AsBorrowedDescriptor, Error as MagmaError, EventSignaler, Handle as MagmaHandle,
     MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF, MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
     MAGMA_GPU_HANDLE_TYPE_SIGNAL_EVENT_FD, MAGMA_MAP_ACCESS_RW, MAGMA_MAP_CACHE_CACHED,
-    MemoryMapping, OwnedDescriptor, Reader, SharedMemory, Tube, Writer,
+    MemoryMapping, OwnedDescriptor, Reader, SharedMemory, Tube, Writer, create_event_pair,
 };
 
 use crate::kumquat::{GpuState, TrackedResource};
@@ -46,7 +46,7 @@ macro_rules! send_obj_with_data {
             .write_all($data)
             .map_err(|e| format!("kumquat encode data: {e}"))?;
         let len = writer.bytes_written();
-        $conn.send_bytes(&$conn.write_buf[..len], &[])
+        $conn.send_bytes(&$conn.write_buf[..len], Vec::new())
     }};
 }
 
@@ -69,7 +69,7 @@ impl ClientConnection {
         self.tube.as_borrowed_descriptor()
     }
 
-    fn send_bytes(&self, data: &[u8], descriptors: &[OwnedDescriptor]) -> Result<(), String> {
+    fn send_bytes(&self, data: &[u8], descriptors: Vec<OwnedDescriptor>) -> Result<(), String> {
         self.tube
             .send(data, descriptors)
             .map(|_| ())
@@ -80,7 +80,7 @@ impl ClientConnection {
         &mut self,
         type_: u32,
         payload: u32,
-        fds: &[OwnedDescriptor],
+        fds: Vec<OwnedDescriptor>,
     ) -> Result<(), String> {
         send_obj!(self, kumquat_gpu_protocol_ctrl_hdr { type_, payload }, fds)
     }
@@ -255,7 +255,7 @@ impl ClientConnection {
 
     fn handle_get_num_capsets(&mut self, gpu: &GpuState) -> Result<(), String> {
         let payload = gpu.lock_renderer().renderer.num_capsets();
-        self.send_ctrl(KUMQUAT_GPU_PROTOCOL_RESP_NUM_CAPSETS, payload, &[])
+        self.send_ctrl(KUMQUAT_GPU_PROTOCOL_RESP_NUM_CAPSETS, payload, Vec::new())
     }
 
     fn handle_get_capset_info(&mut self, gpu: &GpuState, idx: u32) -> Result<(), String> {
@@ -270,7 +270,7 @@ impl ClientConnection {
             size,
             ..Default::default()
         };
-        send_obj!(self, resp, &[])
+        send_obj!(self, resp, Vec::new())
     }
 
     fn handle_get_capset(
@@ -300,7 +300,7 @@ impl ClientConnection {
             .renderer
             .create_context(ctx_id, cmd.context_init, &cmd.debug_name)?;
         self.contexts.insert(ctx_id);
-        self.send_ctrl(KUMQUAT_GPU_PROTOCOL_RESP_CONTEXT_CREATE, ctx_id, &[])
+        self.send_ctrl(KUMQUAT_GPU_PROTOCOL_RESP_CONTEXT_CREATE, ctx_id, Vec::new())
     }
 
     fn handle_ctx_destroy(&mut self, gpu: &GpuState, ctx_id: u32) {
@@ -383,7 +383,7 @@ impl ClientConnection {
             handle_type: MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
             ..Default::default()
         };
-        send_obj!(self, resp, &[descriptor])
+        send_obj!(self, resp, vec![descriptor])
     }
 
     fn handle_resource_create_blob(
@@ -435,7 +435,7 @@ impl ClientConnection {
             handle_type: magma_handle.handle_type,
             ..Default::default()
         };
-        send_obj!(self, resp, &[magma_handle.os_handle])
+        send_obj!(self, resp, vec![magma_handle.os_handle])
     }
 
     fn handle_cmd_submit(
@@ -460,10 +460,8 @@ impl ClientConnection {
             0
         };
         let emulated_waiter = if need_fence && !actual_fence {
-            let signaler = Event::new().map_err(|e| format!("Event::new: {e}"))?;
-            let waiter = signaler
-                .try_clone()
-                .map_err(|e| format!("Event::try_clone: {e}"))?;
+            let (signaler, waiter) =
+                create_event_pair().map_err(|e| format!("create_event_pair: {e}"))?;
             Some((signaler, waiter))
         } else {
             None
@@ -508,7 +506,7 @@ impl ClientConnection {
             handle_type: fence_handle.handle_type,
             ..Default::default()
         };
-        send_obj!(self, resp, &[fence_handle.os_handle])
+        send_obj!(self, resp, vec![fence_handle.os_handle])
     }
 }
 
@@ -532,7 +530,7 @@ fn to_transfer_request(cmd: &kumquat_gpu_protocol_transfer_host_3d) -> TransferR
 }
 
 fn signal_fence_handle(handle: MagmaHandle) -> Result<(), String> {
-    let signaler: Event = handle
+    let signaler: EventSignaler = handle
         .try_into()
         .map_err(|e: MagmaError| format!("convert emulated fence: {e}"))?;
     signaler

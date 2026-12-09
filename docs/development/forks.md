@@ -16,14 +16,14 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁概览 |
 |---|---|---|
-| `3rdparty/gvisor` | `release-20261109.0`（`go` 分支合并点 `c36d70fce`，master `a0e6be6f`） | 13 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、UDS/tmpfs/eventfd 跨边界零拷贝协作等） |
-| `3rdparty/moby` | `docker-v29.10.0`（`06db173`；含 containerd 2.4.2） | 7 个提交（App UID/GID、Linux 容器 OS、嵌入式运行时与 BuildKit/checkpoint、合并 FS、netstack、进程/cgroup 与标签转发） |
-| `3rdparty/buildkit` | `v0.35.0`（`f55949d`） | 2 个提交（无宿主 mount 分层访问与导出、Android 平台探测与资源采样适配） |
+| `3rdparty/gvisor` | `release-20261207.0`（`go` 分支合并点 `477588b4b`，master `78acc7ac`） | 13 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、UDS/tmpfs/eventfd 跨边界零拷贝协作等） |
+| `3rdparty/moby` | `docker-v29.10.1`（`54cd494`；含 containerd 2.4.2） | 7 个提交（App UID/GID、Linux 容器 OS、嵌入式运行时与 BuildKit/checkpoint、合并 FS、netstack、进程/cgroup 与标签转发） |
+| `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 2 个提交（无宿主 mount 分层访问与导出、Android 平台探测与资源采样适配） |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
-| `3rdparty/arcane` | `v3.1.1`（`eb6438a`） | 3 个提交（后端品牌与启动加速、前端 Rosetta 定制与 UI 视觉统一、离线构建与 API 29 WebView 兼容） |
+| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 3 个提交（后端品牌与启动加速、前端 Rosetta 定制与 UI 视觉统一、离线构建与 API 29 WebView 兼容） |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`，`rosetta` 分支 `68506e4`） | 7 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块） |
-| `3rdparty/gfxstream` | `google/gfxstream`（`ea1439df`，`rosetta` 分支 `60e4451`） | 6 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐） |
+| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`，`rosetta` 分支 `cd57ff3`） | 6 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐） |
 | `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`，`rosetta` 分支 `c2c2935`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
 
 ---
@@ -40,8 +40,8 @@ flowchart TB
 | `loader: add a kernel-scoped binary format handler` | Kernel 级 binfmt 接缝；procfs 提供 `/proc/sys/fs/binfmt_misc` 并保持永久为空 | 具体 binfmt 实现在树外；子用户命名空间挂 proc 依赖底层目录可见性 |
 | `tcpip: let stacks opt out of the saved dangling endpoint set` | `stack.Options.ExcludeFromSave`：排除不随内核保存的栈关闭的 TCP 端点 | 该集合为 `tcpip` 包全局状态，树外 [NAT 网关](../subsystems/kernel/network.md#资源与生命周期)无法自行排除 |
 | `ipv6: handle received address unreachable and prohibited errors` | 将 ICMPv6 代码 3/1 交给传输层按主机不可达报告，对齐 ICMPv4 | 网关用两者转告 Android 的 `EHOSTUNREACH`/`EACCES` |
-| `overlay: support OCI whiteouts, dentry caching, and read-write mapped copy-up` | `OCIWhiteouts`（`.wh.X`）、`MaxCachedDentries`（4096 项 LRU）及映射文件 copy-up 改用 `O_RDWR\|O_CREAT\|O_EXCL` | App UID 不能建 0:0 字符设备；多层镜像查路径按层数放大；`decorfs` `ConfigureMMap` 需要可读宿主 FD |
-| `tcpip/bridge: use FDB for outbound unicast and stop flooding bridge-local frames` | `BridgeEndpoint` 按 FDB 单播转发，不再向所有容器端口泛洪单播帧 | 消除空闲容器被无关流量唤醒与多倍 `PacketBuffer` 复制 |
+| `overlay: support OCI whiteouts and dentry caching` | `OCIWhiteouts`（`.wh.X`）与 `MaxCachedDentries`（4096 项 LRU） | App UID 不能建 0:0 字符设备；多层镜像查路径按层数放大 |
+| `tcpip/bridge: use FDB for outbound unicast` | `BridgeEndpoint` 出站 `WritePackets` 按 FDB 单播转发，不再向所有容器端口泛洪已知目标帧 | 消除空闲容器被无关出站流量唤醒与多倍 `PacketBuffer` 复制 |
 | `kernel: expose optional address space process naming notifications` | 可选 `ProcessNameObserver` 在 task 创建/恢复/exec/leader 改名/组退出时通知地址空间名 | 生命周期状态在树内，树外只负责交付宿主 `SetProcessName` |
 | `unix: add HostRightsExporter hook for HostSender.Send and preserve rights on EWOULDBLOCK` | 为 `HostSender` 增加 `HostRightsExporter`/`RightsPreparer` 钩子并修复 `EWOULDBLOCK` 重试丢 `Control.Rights` | 供树外跨宿主 UDS 零拷贝导出 `dmabuf`/`sync_file`/`tmpfs` memfd 与管道 |
 | `tmpfs: lazily promote regular files to a host memfd on PrepareHostMemFD` | 为 `tmpfs` 常规文件提供 `PrepareHostMemFD` 惰性提升（撤回共享执行器 PTE、迁移内容与 seal 到宿主 memfd 并拒绝 checkpoint） | 为 Wayland `wl_shm` 经 `SCM_RIGHTS` 零拷贝导出提供支撑，普通 tmpfs 文件零开销 |
@@ -103,7 +103,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 
 - **`host/native_window: scope xcb dependency to Linux in BUILD.bazel`**：将 `//third_party/xcb` 限定在 `@platforms//os:linux`，使无头 Android 构建直接编译 `native_sub_window_stub.cpp` 且不拉入 X11/xcb；
 - **`host/gl: allow stencil-free EGL configs and clone no-stencil variants`**：在 `EglDisplay::addConfig` 放行 `stencil_size == 0` 并为 8-bit 深度配置克隆无 stencil 条目，兼容原版 `glmark2` 等标准 Linux 客户端；
-- **`host: fix GL+VK buffer creation, ColorBuffer cleanup, and Android AHB refcounting`**：修复 GL+VK 共存下 `BufferVk::create` 传入 `vulkanOnly=false` 必败、修复 `cleanupProcGLObjects_locked` 在 `guestManagedColorBufferLifetime=true` 时跳过 `m_procOwnedColorBuffers` 回收导致的 ColorBuffer 泄漏，并补齐 `VirtioGpuResource` 与 `dupColorBufferExtMemoryHandle` 的对称 `AHardwareBuffer_acquire`/`release`；
+- **`host: fix GL+VK buffer creation, ColorBuffer cleanup, and Android AHB refcounting`**：修复 GL+VK 共存下 `BufferVk::create` 传入 `vulkanOnly=false` 必败、修复 `cleanupProcGLObjects_locked` 在 `guestManagedColorBufferLifetime=true` 时跳过 `m_procOwnedColorBuffers` 回收导致的 ColorBuffer 泄漏，并补齐 `VirtioGpuResource` 与 `acquireColorBufferExtMemoryHandle` 的对称 `AHardwareBuffer_acquire`/`release`；
 - **`host: enable Android AHB-to-EGLImage interop, headless GLES AHB export, and overlay usage`**：在 Android 宿主通过 `EGL_ANDROID_image_native_buffer` + `ColorBufferGl::importAndroidHardwareBuffer`（含 `eglSetImageInfoANDROID` 与 blit 后 `glFlush`）打通 GL-VK 零拷贝互操作，为无 Vulkan 设备的纯 GLES `ColorBuffer` 分配导出 `COMPOSER_OVERLAY` AHB，并为 Vulkan 彩色格式 AHB 附加 `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY`（带回退重试）；
 - **`host/vulkan: guard unmapped memory range sync and fall back vkQueueSubmit2 to vkQueueSubmit`**：在 `vkFlushMappedMemoryRanges`/`vkInvalidateMappedMemoryRanges` 过滤宿主未映射的直接映射 blob 范围，并在缺少 `vkQueueSubmit2`/`vkQueueSubmit2KHR` 的 Vulkan 1.1 宿主上自动降级到 `vkQueueSubmit`；
 - **`host/vulkan: allow injected libvulkan handle and handle size=0 deferred AHB layouts`**：在 `VulkanDispatchImpl` 增加 `setVulkanLibraryHandle(void*)` 接受 `libadrenotools` 返回的 memfd 隔离 `libvulkan.so` 句柄，并在 `on_vkGetImageSubresourceLayout{,2}` 将 deferred AHB stride 补齐条件扩至 `rowPitch == 0 || size == 0`（修复 Mesa Turnip `fdl_pitch` 对未绑定 AHB 图像返回 `rowPitch=1, size=0` 导致 Wayland dmabuf 导入失败的问题）。

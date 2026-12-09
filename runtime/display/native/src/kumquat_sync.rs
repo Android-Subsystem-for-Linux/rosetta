@@ -49,7 +49,7 @@ pub(crate) fn dispatch_extension_opcode(
             conn.send_ctrl(
                 KUMQUAT_RESP_SYNC_CREATE,
                 syncobj_id,
-                &[
+                vec![
                     OwnedDescriptor::from(carrier_fd),
                     OwnedDescriptor::from(notify_fd),
                 ],
@@ -77,7 +77,7 @@ pub(crate) fn dispatch_extension_opcode(
         }
         KUMQUAT_CMD_QUERY_HOST_CAPS => {
             reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
-            conn.send_ctrl(KUMQUAT_RESP_HOST_CAPS, gpu.host_caps, &[])?;
+            conn.send_ctrl(KUMQUAT_RESP_HOST_CAPS, gpu.host_caps, Vec::new())?;
             Ok(true)
         }
         _ => Ok(false),
@@ -126,24 +126,24 @@ fn handle_sync_export_point(
         return conn.send_ctrl(
             KUMQUAT_RESP_SYNC_EXPORT_POINT,
             SYNC_EXPORT_STATUS_UNAVAILABLE,
-            &[],
+            Vec::new(),
         );
     };
     match syncobj.export_point_fd(point) {
         Ok(None) => conn.send_ctrl(
             KUMQUAT_RESP_SYNC_EXPORT_POINT,
             SYNC_EXPORT_STATUS_SIGNALED,
-            &[],
+            Vec::new(),
         ),
         Ok(Some(fd)) => conn.send_ctrl(
             KUMQUAT_RESP_SYNC_EXPORT_POINT,
             SYNC_EXPORT_STATUS_HAS_FD,
-            &[OwnedDescriptor::from(fd)],
+            vec![OwnedDescriptor::from(fd)],
         ),
         Err(_) => conn.send_ctrl(
             KUMQUAT_RESP_SYNC_EXPORT_POINT,
             SYNC_EXPORT_STATUS_UNAVAILABLE,
-            &[],
+            Vec::new(),
         ),
     }
 }

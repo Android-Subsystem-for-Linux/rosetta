@@ -42,7 +42,7 @@ func (h *Host) startProxy(binding types.PortBinding, socket *os.File) (func() er
 		return nil, fmt.Errorf("bridge: detaching the filter of %v: %w", binding, err)
 	}
 	ip, _ := netip.AddrFromSlice(binding.IP)
-	target := tcpip.FullAddress{Addr: tcpip.AddrFromSlice(ip.Unmap().AsSlice()), Port: binding.Port}
+	target := tcpip.FullAddress{Addr: ip.Unmap(), Port: binding.Port}
 	ctx, cancel := context.WithCancel(h.ctx)
 	var proxies sync.WaitGroup
 	switch binding.Proto {
@@ -163,7 +163,7 @@ func (p *udpProxy) client(proxies *sync.WaitGroup, from netip.AddrPort, oob []by
 		return client
 	}
 	protocol := ipv4.ProtocolNumber
-	if p.target.Addr.Len() == net.IPv6len {
+	if p.target.Addr.Is6() {
 		protocol = ipv6.ProtocolNumber
 	}
 	conn, err := gonet.DialUDP(p.host.stack, nil, &p.target, protocol)

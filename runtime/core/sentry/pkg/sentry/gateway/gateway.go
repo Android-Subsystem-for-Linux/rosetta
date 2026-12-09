@@ -31,33 +31,33 @@ import (
 // family 是一个地址族在 eth0 上的地址，沿用 slirp4netns 的约定。
 type family struct {
 	protocol tcpip.NetworkProtocolNumber
-	guest    tcpip.AddressWithPrefix
-	router   tcpip.Address
-	dns      tcpip.Address
-	anywhere tcpip.Subnet
+	guest    netip.Prefix
+	router   netip.Addr
+	dns      netip.Addr
+	anywhere netip.Prefix
 }
 
 var (
 	ipv4Family = family{
 		protocol: ipv4.ProtocolNumber,
-		guest:    tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4([4]byte{10, 0, 2, 100}), PrefixLen: 24},
-		router:   tcpip.AddrFrom4([4]byte{10, 0, 2, 2}),
-		dns:      tcpip.AddrFrom4([4]byte{10, 0, 2, 3}),
+		guest:    netip.MustParsePrefix("10.0.2.100/24"),
+		router:   netip.AddrFrom4([4]byte{10, 0, 2, 2}),
+		dns:      netip.AddrFrom4([4]byte{10, 0, 2, 3}),
 		anywhere: header.IPv4EmptySubnet,
 	}
 	ipv6Family = family{
 		protocol: ipv6.ProtocolNumber,
-		guest:    tcpip.AddressWithPrefix{Address: tcpip.AddrFrom16(netip.MustParseAddr("fd00::100").As16()), PrefixLen: 64},
-		router:   tcpip.AddrFrom16(netip.MustParseAddr("fd00::2").As16()),
-		dns:      tcpip.AddrFrom16(netip.MustParseAddr("fd00::3").As16()),
+		guest:    netip.MustParsePrefix("fd00::100/64"),
+		router:   netip.MustParseAddr("fd00::2"),
+		dns:      netip.MustParseAddr("fd00::3"),
 		anywhere: header.IPv6EmptySubnet,
 	}
 	families = [...]*family{&ipv4Family, &ipv6Family}
 )
 
 // familyOf 返回 address 所属的地址族。
-func familyOf(address tcpip.Address) *family {
-	if address.Len() == header.IPv6AddressSize {
+func familyOf(address netip.Addr) *family {
+	if address.Is6() {
 		return &ipv6Family
 	}
 	return &ipv4Family
@@ -154,16 +154,16 @@ func (g *Gateway) configure() error {
 	}
 	var routes []tcpip.Route
 	for _, f := range families {
-		router := tcpip.ProtocolAddress{Protocol: f.protocol, AddressWithPrefix: tcpip.AddressWithPrefix{Address: f.router, PrefixLen: f.guest.PrefixLen}}
+		router := tcpip.ProtocolAddress{Protocol: f.protocol, AddressWithPrefix: netip.PrefixFrom(f.router, f.guest.Bits())}
 		if err := s.AddProtocolAddress(gatewayNIC, router, stack.AddressProperties{}); err != nil {
 			return fmt.Errorf("gateway: 地址 %v: %v", router.AddressWithPrefix, err)
 		}
 		// DNS 地址只用于应答，网关主动连接 guest 时以路由器地址为源。
-		dns := tcpip.ProtocolAddress{Protocol: f.protocol, AddressWithPrefix: f.dns.WithPrefix()}
+		dns := tcpip.ProtocolAddress{Protocol: f.protocol, AddressWithPrefix: tcpip.FullPrefix(f.dns)}
 		if err := s.AddProtocolAddress(gatewayNIC, dns, stack.AddressProperties{PEB: stack.NeverPrimaryEndpoint}); err != nil {
 			return fmt.Errorf("gateway: 地址 %v: %v", dns.AddressWithPrefix, err)
 		}
-		routes = append(routes, tcpip.Route{Destination: f.guest.Subnet(), NIC: gatewayNIC})
+		routes = append(routes, tcpip.Route{Destination: f.guest.Masked(), NIC: gatewayNIC})
 	}
 	s.SetRouteTable(routes)
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, g.tcp.handle)
@@ -184,7 +184,7 @@ func attachGuest(guest *stack.Stack, link stack.LinkEndpoint) error {
 		if err := guest.AddProtocolAddress(nic, address, stack.AddressProperties{}); err != nil {
 			return fmt.Errorf("gateway: eth0 地址 %v: %v", address.AddressWithPrefix, err)
 		}
-		guest.AddRoute(tcpip.Route{Destination: f.guest.Subnet(), NIC: nic})
+		guest.AddRoute(tcpip.Route{Destination: f.guest.Masked(), NIC: nic})
 		guest.AddRoute(tcpip.Route{Destination: f.anywhere, Gateway: f.router, NIC: nic})
 	}
 	return nil
@@ -277,9 +277,9 @@ const (
 	unroutable
 )
 
-func classify(address tcpip.Address) destination {
+func classify(address netip.Addr) destination {
 	f := familyOf(address)
-	subnet := f.guest.Subnet()
+	subnet := f.guest.Masked()
 	switch {
 	case address == f.router || address == f.dns:
 		return local
@@ -300,11 +300,6 @@ func classify(address tcpip.Address) destination {
 		return unroutable
 	}
 	return external
-}
-
-func addrPort(address tcpip.Address, port uint16) netip.AddrPort {
-	ip, _ := netip.AddrFromSlice(address.AsSlice())
-	return netip.AddrPortFrom(ip, port)
 }
 
 // unreachable 是路由器为 Android socket 的错误回给 guest 的 ICMP 不可达原因。

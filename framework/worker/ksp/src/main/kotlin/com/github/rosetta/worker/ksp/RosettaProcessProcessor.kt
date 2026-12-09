@@ -172,6 +172,7 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
             val prefix: String,
         ) {
             fun component(index: Int) = "$packageName.$group\$Process$index"
+
             fun process(index: Int) = ":$prefix$index"
         }
 

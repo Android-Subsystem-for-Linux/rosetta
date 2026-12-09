@@ -7,10 +7,17 @@ exports_files(["COPYING"])
 cc_library(
     name = "expat",
     srcs = [
+        "lib/xcs.c",
         "lib/xmlparse.c",
         "lib/xmlrole.c",
         "lib/xmltok.c",
-    ],
+    ] + select({
+        "@platforms//os:windows": ["lib/random_rand_s.c"],
+        "//conditions:default": [
+            "lib/random_arc4random_buf.c",
+            "lib/random_dev_urandom.c",
+        ],
+    }),
     hdrs = [
         "lib/expat.h",
         "lib/expat_external.h",
@@ -18,14 +25,16 @@ cc_library(
     copts = [
         "-DXML_STATIC",
         "-DHAVE_MEMMOVE",
-        "-DXML_DEV_URANDOM",
         "-DXML_GE=1",
         "-DXML_DTD",
         "-DXML_NS",
         "-DBYTEORDER=1234",
         "-Wno-unused-function",
         "-Wno-unused-parameter",
-    ],
+    ] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-DXML_DEV_URANDOM"],
+    }),
     includes = ["lib"],
     textual_hdrs = glob([
         "lib/*.h",

@@ -50,8 +50,10 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         override val key = KEY
         override val argumentsType = StringArgument::class.java
         override val argumentsSerializer = StringArgument.serializer()
+
         override fun create(arguments: StringArgument, environment: WorkerEnvironment) =
             DisplayRole(arguments, environment)
+
         override fun asInterface(binder: IBinder): IDisplay = IDisplay.Stub.asInterface(binder)
     }
 

@@ -127,7 +127,7 @@ func (h *Host) addBridge(name string, mtu uint32, addresses []tcpip.ProtocolAddr
 			_ = h.stack.RemoveNIC(id)
 			return fmt.Errorf("network: bridge %s address %s: %v", name, address.AddressWithPrefix, err)
 		}
-		h.stack.AddRoute(tcpip.Route{Destination: address.AddressWithPrefix.Subnet(), NIC: id})
+		h.stack.AddRoute(tcpip.Route{Destination: address.AddressWithPrefix.Masked(), NIC: id})
 	}
 	h.bridges[name] = &bridgeDevice{nic: id}
 	return nil
@@ -233,7 +233,7 @@ func (h *Host) forgetNeighbors(bridge string, addresses ...netip.Addr) {
 			protocol = ipv6.ProtocolNumber
 		}
 		// Fails only when nothing was resolved for the address.
-		_ = h.stack.RemoveNeighbor(device.nic, protocol, tcpip.AddrFromSlice(address.AsSlice()))
+		_ = h.stack.RemoveNeighbor(device.nic, protocol, address)
 	}
 }
 

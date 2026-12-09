@@ -32,8 +32,10 @@ class AudioRole(arguments: Arguments, environment: WorkerEnvironment) :
         override val argumentsType = Arguments::class.java
         override val argumentsSerializer = Arguments.serializer()
         override val persistentArguments = Arguments
+
         override fun create(arguments: Arguments, environment: WorkerEnvironment) =
             AudioRole(arguments, environment)
+
         override fun asInterface(binder: IBinder): IAudio = IAudio.Stub.asInterface(binder)
     }
 

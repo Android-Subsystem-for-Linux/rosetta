@@ -198,10 +198,35 @@ func readSource(fset *token.FileSet, dir string) (*source, error) {
 }
 
 func (s *source) indexFile(file *ast.File) {
+	layout4K := extractLayout4K(file)
 	var declarations []ast.Decl
 	for _, decl := range file.Decls {
 		group, ok := decl.(*ast.GenDecl)
-		if !ok || (group.Tok != token.TYPE && group.Tok != token.CONST) {
+		if !ok || (group.Tok != token.TYPE && group.Tok != token.CONST && group.Tok != token.VAR) {
+			continue
+		}
+		if group.Tok == token.VAR {
+			for _, spec := range group.Specs {
+				vs := spec.(*ast.ValueSpec)
+				if len(vs.Names) != len(vs.Values) {
+					continue
+				}
+				for i, name := range vs.Names {
+					expr := constExpr4K(vs.Values[i], layout4K)
+					if expr == nil {
+						continue
+					}
+					synth := &ast.GenDecl{
+						Tok: token.CONST,
+						Specs: []ast.Spec{&ast.ValueSpec{
+							Names:  []*ast.Ident{name},
+							Values: []ast.Expr{expr},
+						}},
+					}
+					s.declarations[name.Name] = &declaration{file, synth}
+					declarations = append(declarations, synth)
+				}
+			}
 			continue
 		}
 		if group.Tok == token.CONST {
@@ -223,6 +248,87 @@ func (s *source) indexFile(file *ast.File) {
 		}
 	}
 	file.Decls = declarations
+}
+
+func extractLayout4K(file *ast.File) map[string]ast.Expr {
+	fields := map[string]ast.Expr{}
+	for _, decl := range file.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range group.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for i, name := range vs.Names {
+				if name.Name != "threadMemLayouts" || i >= len(vs.Values) {
+					continue
+				}
+				lit, ok := vs.Values[i].(*ast.CompositeLit)
+				if !ok {
+					continue
+				}
+				for _, elt := range lit.Elts {
+					kv, ok := elt.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					key, ok := kv.Key.(*ast.Ident)
+					if !ok || key.Name != "pageSize4K" {
+						continue
+					}
+					inner, ok := kv.Value.(*ast.CompositeLit)
+					if !ok {
+						continue
+					}
+					for _, f := range inner.Elts {
+						fkv, ok := f.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						fname, ok := fkv.Key.(*ast.Ident)
+						if ok {
+							fields[fname.Name] = fkv.Value
+						}
+					}
+				}
+			}
+		}
+	}
+	return fields
+}
+
+func constExpr4K(expr ast.Expr, layout4K map[string]ast.Expr) ast.Expr {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		return e
+	case *ast.ParenExpr:
+		if inner := constExpr4K(e.X, layout4K); inner != nil {
+			return &ast.ParenExpr{X: inner}
+		}
+	case *ast.UnaryExpr:
+		if inner := constExpr4K(e.X, layout4K); inner != nil {
+			return &ast.UnaryExpr{Op: e.Op, X: inner}
+		}
+	case *ast.BinaryExpr:
+		x, y := constExpr4K(e.X, layout4K), constExpr4K(e.Y, layout4K)
+		if x != nil && y != nil {
+			return &ast.BinaryExpr{X: x, Op: e.Op, Y: y}
+		}
+	case *ast.CallExpr:
+		if ident, ok := e.Fun.(*ast.Ident); ok && ident.Name == "uintptr" && len(e.Args) == 1 {
+			return constExpr4K(e.Args[0], layout4K)
+		}
+	case *ast.SelectorExpr:
+		if x, ok := e.X.(*ast.Ident); ok {
+			if x.Name == "layout" {
+				return layout4K[e.Sel.Name]
+			}
+			if x.Name == "hostarch" && e.Sel.Name == "PageSize" {
+				return &ast.SelectorExpr{X: ast.NewIdent("hostarch"), Sel: ast.NewIdent("MinPageSize")}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *source) selectDeclarations(roots []string) ([]*ast.File, error) {

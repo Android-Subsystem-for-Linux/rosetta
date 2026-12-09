@@ -42,11 +42,17 @@ internal class DisplaySessionClient(
 ) {
     interface Callbacks {
         fun onEndpointConnected()
+
         fun onStateChanged(state: DisplayState)
+
         fun onUnavailable(unavailable: Boolean)
+
         fun onClipboardChanged(mimeType: String, data: ByteArray)
+
         fun onPointerLockChanged(locked: Boolean)
+
         fun onImeStateChanged(active: Boolean)
+
         fun onIdleInhibitChanged(inhibited: Boolean)
     }
 
@@ -54,7 +60,9 @@ internal class DisplaySessionClient(
     private var displayListenerRegistered = false
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
+
         override fun onDisplayRemoved(displayId: Int) = Unit
+
         override fun onDisplayChanged(displayId: Int) {
             if (displayId != Display.DEFAULT_DISPLAY) return
             if (lastWidth <= 0 || lastHeight <= 0) return

@@ -66,12 +66,15 @@ ROSETTA_EXPORT void* rosetta_gfxstream_acquire_ahb(uint32_t cb_handle) {
     return nullptr;
   }
   auto exported = fb->exportColorBuffer(cb_handle);
-  if (!exported || exported->descriptorInfo.streamHandleType != STREAM_HANDLE_TYPE_PLATFORM_AHB ||
-      exported->descriptorInfo.handle == 0) {
+  if (!exported || exported->descriptorInfo.streamHandleType != STREAM_HANDLE_TYPE_PLATFORM_AHB) {
     return nullptr;
   }
-  auto* ahb =
-      reinterpret_cast<AHardwareBuffer*>(static_cast<uintptr_t>(exported->descriptorInfo.handle));
+  const auto* rawHandle =
+      std::get_if<gfxstream::host::ExternalHandleType>(&exported->descriptorInfo.descriptor);
+  if (!rawHandle || *rawHandle == 0) {
+    return nullptr;
+  }
+  auto* ahb = reinterpret_cast<AHardwareBuffer*>(static_cast<uintptr_t>(*rawHandle));
   AHardwareBuffer_acquire(ahb);
   return ahb;
 }

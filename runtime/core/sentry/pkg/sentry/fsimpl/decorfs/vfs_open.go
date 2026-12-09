@@ -42,6 +42,9 @@ func (fs *filesystem) OpenAt(ctx context.Context, rp *vfs.ResolvingPath, opts vf
 		if mustCreate {
 			return nil, linuxerr.EEXIST
 		}
+		if rp.MustBeDir() && !start.isDir() {
+			return nil, linuxerr.ENOTDIR
+		}
 		if !start.inode.isSynthetic() {
 			// Refresh dentry's attributes before opening.
 			if err := start.inode.updateMetadata(ctx); err != nil {
@@ -104,24 +107,34 @@ afterTrailingSymlink:
 		// created by another goroutine since we checked for existence
 		// a few lines ago. We must handle that case.
 		parent.opMu.Lock()
-		fd, createErr := parent.createAndOpenChildLocked(ctx, rp, &opts, &ds)
-		if !linuxerr.Equals(linuxerr.EEXIST, createErr) {
+		fd, landlockDenied, createErr := parent.createAndOpenChildLocked(ctx, rp, &opts, &ds)
+		if landlockDenied {
+			// Landlock denies creating the file, but the file may exist on
+			// the host although the lookup above did not find it. Look it up
+			// again: if it exists, open it as an existing file, which needs no
+			// LANDLOCK_ACCESS_FS_MAKE_REG.
+			child, _, err = fs.stepLocked(ctx, resolvingPathFull(rp), parent, false /* mayFollowSymlinks */, &ds)
+			parent.opMu.Unlock()
+			if linuxerr.Equals(linuxerr.ENOENT, err) {
+				return nil, createErr
+			}
+		} else if !linuxerr.Equals(linuxerr.EEXIST, createErr) {
 			// Either the creation was a success, or we got an
 			// unexpected error. Either way we can return here.
 			parent.opMu.Unlock()
 			return fd, createErr
-		}
+		} else {
+			// We raced, and now the file exists.
+			if mustCreate {
+				parent.opMu.Unlock()
+				return nil, linuxerr.EEXIST
+			}
 
-		// We raced, and now the file exists.
-		if mustCreate {
+			// Step to the file again. Since we still hold opMu for
+			// writing, there can't be a race here.
+			child, _, err = fs.stepLocked(ctx, resolvingPathFull(rp), parent, false /* mayFollowSymlinks */, &ds)
 			parent.opMu.Unlock()
-			return nil, linuxerr.EEXIST
 		}
-
-		// Step to the file again. Since we still hold opMu for
-		// writing, there can't be a race here.
-		child, _, err = fs.stepLocked(ctx, resolvingPathFull(rp), parent, false /* mayFollowSymlinks */, &ds)
-		parent.opMu.Unlock()
 	}
 	if err != nil {
 		return nil, err
@@ -161,13 +174,8 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 	if err := d.checkPermissions(rp.Credentials(), ats); err != nil {
 		return nil, err
 	}
-	if ats.MayWrite() {
-		// Reject writes to a file that is currently being executed, as Linux
-		// does in fs/namei.c:may_open() and fs/open.c:handle_truncate(). This
-		// covers O_TRUNC, which AccessTypesForOpenFlags folds into MayWrite.
-		if err := d.inode.writeCount.CheckWrite(); err != nil {
-			return nil, err
-		}
+	if err := rp.CheckOpenExistingFile(ctx, &d.vfsd, linux.FileMode(d.inode.fileType()), false /* copiesUpForWrite */, opts); err != nil {
+		return nil, err
 	}
 	if !d.inode.isSynthetic() {
 		// renameMu is locked here because it is required by d.openHandle(), which
@@ -208,14 +216,6 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 		}
 		vfd = &fd.vfsfd
 	case linux.S_IFDIR:
-		// Can't open directories with O_CREAT.
-		if opts.Flags&linux.O_CREAT != 0 {
-			return nil, linuxerr.EISDIR
-		}
-		// Can't open directories writably.
-		if ats&vfs.MayWrite != 0 {
-			return nil, linuxerr.EISDIR
-		}
 		if opts.Flags&linux.O_DIRECT != 0 {
 			return nil, linuxerr.EINVAL
 		}
@@ -352,18 +352,21 @@ retry:
 //   - !d.inode.isSynthetic().
 //
 // +checklocks:d.opMu
-func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.OpenOptions, ds **[]*dentry) (*vfs.FileDescription, error) {
+func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.OpenOptions, ds **[]*dentry) (*vfs.FileDescription, bool, error) {
 	if err := d.checkPermissions(rp.Credentials(), vfs.MayWrite); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if d.isDeleted() {
-		return nil, linuxerr.ENOENT
+		return nil, false, linuxerr.ENOENT
 	}
 	mnt := rp.Mount()
 	if err := mnt.CheckBeginWrite(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer mnt.EndWrite()
+	if err := rp.CheckLandlockCreateOpen(ctx, &d.vfsd, opts); err != nil {
+		return nil, true, err
+	}
 
 	creds := rp.Credentials()
 	name := rp.Component()
@@ -376,7 +379,7 @@ func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.Resolving
 
 	child, h, err := d.inode.host.openCreate(name, opts.Flags&linux.O_ACCMODE, opts.Mode, creds.FilesystemKUID, kgid, true /* createDentry */)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// Insert the dentry into the tree.
@@ -389,14 +392,14 @@ func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.Resolving
 
 	d.inode.watches.Notify(withCheckCachingList(ctx, ds), name, linux.IN_CREATE, 0, vfs.PathEvent, false /* unlinked */)
 	if err := child.ensureSharedHandle(ctx, vfs.MayReadFileWithOpenFlags(opts.Flags), vfs.MayWriteFileWithOpenFlags(opts.Flags), false, h); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	fd, err := newRegularFileFD(mnt, child, opts.Flags, creds)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	fd.vfsfd.SetCreated()
-	return &fd.vfsfd, nil
+	return &fd.vfsfd, false, nil
 }
 
 // ReadlinkAt implements vfs.FilesystemImpl.ReadlinkAt.

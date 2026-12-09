@@ -74,6 +74,7 @@ object StartupReportFormatter {
         val criticalNames = stats.criticalPath().mapTo(HashSet()) { it.name }
         val recordsByName = stats.tasks.associateBy { it.name }
         val nodeIds = HashMap<String, String>()
+
         fun nodeId(name: String): String = nodeIds.getOrPut(name) { "t${nodeIds.size}" }
 
         return buildString {

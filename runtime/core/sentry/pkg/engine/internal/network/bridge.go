@@ -141,13 +141,13 @@ func (d *driver) createNetworkLocked(config *networkConfig) error {
 		}
 		address := tcpip.ProtocolAddress{
 			Protocol:          ipv4.ProtocolNumber,
-			AddressWithPrefix: tcpip.AddressWithPrefix{Address: tcpip.AddrFromSlice(prefix.Addr().AsSlice()), PrefixLen: prefix.Bits()},
+			AddressWithPrefix: prefix,
 		}
 		if prefix.Addr().Is6() {
 			address.Protocol = ipv6.ProtocolNumber
 		}
 		addresses = append(addresses, address)
-		rules.addresses = append(rules.addresses, address.AddressWithPrefix)
+		rules.addresses = append(rules.addresses, prefix)
 	}
 	if err := d.host.addBridge(config.BridgeName, config.mtu(), addresses); err != nil {
 		return err

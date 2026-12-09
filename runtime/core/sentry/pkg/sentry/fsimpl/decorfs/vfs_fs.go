@@ -159,6 +159,14 @@ func (fs *filesystem) getOrCreateInode(inoKey inoKey, dontCache bool, onCacheHit
 	return inode
 }
 
+// DrainDentryCache implements vfs.FilesystemImpl.DrainDentryCache.
+func (fs *filesystem) DrainDentryCache(ctx context.Context) error {
+	fs.renameMu.Lock()
+	defer fs.renameMu.Unlock()
+	fs.evictAllCachedDentriesLocked(ctx, true /* keepRenameMu */)
+	return nil
+}
+
 // Release implements vfs.FilesystemImpl.Release.
 func (fs *filesystem) Release(ctx context.Context) {
 	fs.released.Store(1)
@@ -198,7 +206,7 @@ func (fs *filesystem) Release(ctx context.Context) {
 	if fs.root != nil && (fs.resourceMount || refs.GetLeakMode() != refs.NoLeakChecking) {
 		fs.renameMu.Lock()
 		fs.root.releaseExtraRefsRecursiveLocked(ctx)
-		fs.evictAllCachedDentriesLocked(ctx)
+		fs.evictAllCachedDentriesLocked(ctx, false /* keepRenameMu */)
 		fs.renameMu.Unlock()
 
 		// An extra reference was held by the filesystem on the root to prevent it from
@@ -218,7 +226,7 @@ func (fs *filesystem) Release(ctx context.Context) {
 func (d *dentry) releaseExtraRefsRecursiveLocked(ctx context.Context) {
 	if d.inode.isSynthetic() || d.inode.endpoint != nil {
 		d.decRefNoCaching()
-		d.checkCachingLocked(ctx, true /* renameMuWriteLocked */)
+		d.checkCachingLocked(ctx, true /* renameMuWriteLocked */, false /* keepRenameMu */)
 	}
 	if d.isDir() {
 		var children []*dentry

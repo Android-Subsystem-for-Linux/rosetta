@@ -30,6 +30,7 @@ internal class AudioSession private constructor(
 ) {
     private sealed interface Event {
         data class Demand(val active: Boolean) : Event
+
         data class FocusChange(val owner: AudioFocusRequest, val change: Int) : Event
     }
 

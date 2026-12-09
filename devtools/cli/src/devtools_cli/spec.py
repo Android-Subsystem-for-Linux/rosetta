@@ -140,8 +140,7 @@ def _has_unknown_fields(msg: Message) -> bool:
     before = msg.SerializeToString()
     clone = type(msg)()
     clone.ParseFromString(before)
-    # types-protobuf omits Message.DiscardUnknownFields() even though protobuf runtime provides it.
-    clone.DiscardUnknownFields()  # type: ignore[attr-defined]
+    clone.DiscardUnknownFields()
     return len(clone.SerializeToString()) != len(before)
 
 

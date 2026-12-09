@@ -75,15 +75,16 @@ index b8d571d..4bcbae3 100644
              focus: None,
              pending_focus: None,
              pressed_keys: HashSet::new(),
-@@ -296,7 +322,7 @@ impl<D: SeatHandler + 'static> KbdInternal<D> {
+@@ -296,8 +322,8 @@ impl<D: SeatHandler + 'static> KbdInternal<D> {
              repeat_delay,
+             compositor_side_repeat: false,
              led_mapping,
              led_state,
 -        })
 +        }
      }
  
-     // Feed a key event from `source` into the shared seat state. Returns
+     /// The repeat rate to advertise to a `wl_keyboard` of the given version
 @@ -767,7 +793,32 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
                  debug!("Loading keymap failed");
                  Error::BadKeymap

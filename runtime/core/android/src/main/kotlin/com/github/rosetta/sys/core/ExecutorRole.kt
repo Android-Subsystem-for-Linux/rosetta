@@ -26,6 +26,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
         init {
             require(nativeThreads in 1..MAX_NATIVE_THREADS)
         }
+
         companion object {
             private const val MAX_NATIVE_THREADS = 128
         }
@@ -37,8 +38,10 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
         override val key = RoleKey("executor")
         override val argumentsType = Arguments::class.java
         override val argumentsSerializer = Arguments.serializer()
+
         override fun create(arguments: Arguments, environment: WorkerEnvironment) =
             ExecutorRole(arguments, environment)
+
         override fun asInterface(binder: IBinder): IExecutor = IExecutor.Stub.asInterface(binder)
     }
 

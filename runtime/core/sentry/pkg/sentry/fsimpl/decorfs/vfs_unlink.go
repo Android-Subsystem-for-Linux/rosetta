@@ -70,6 +70,22 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 	}
 	parent.childrenMu.Unlock()
 
+	if vfs.LandlockDomainOf(rp.Credentials()) != nil {
+		// Look the child up before the Landlock check, so that a missing
+		// child fails with ENOENT rather than with the denial. Callers
+		// without a domain do not pay for the lookup.
+		if _, err := fs.getChildLocked(ctx, parent, name, &ds); err != nil {
+			return err
+		}
+		removeAccessFS := uint64(linux.LANDLOCK_ACCESS_FS_REMOVE_FILE)
+		if dir {
+			removeAccessFS = linux.LANDLOCK_ACCESS_FS_REMOVE_DIR
+		}
+		if err := rp.CheckLandlock(ctx, &parent.vfsd, removeAccessFS); err != nil {
+			return err
+		}
+	}
+
 	// Load child if sticky bit is set because we need to determine whether
 	// deletion is allowed.
 	var child *dentry
@@ -83,7 +99,7 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 			return linuxerr.ENOENT
 		}
 	} else {
-		child, _, err = fs.stepLocked(ctx, resolvingPathFull(rp), parent, false /* mayFollowSymlinks */, &ds)
+		child, err = fs.getChildLocked(ctx, parent, name, &ds)
 		if err != nil {
 			return err
 		}
@@ -234,16 +250,8 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 		return err
 	}
 
-	// Support flags:
-	// - RENAME_NOREPLACE
-	// - RENAME_EXCHANGE
-	if opts.Flags&^(linux.RENAME_NOREPLACE|linux.RENAME_EXCHANGE) != 0 {
-		return linuxerr.EINVAL
-	}
-
-	// RENAME_NOREPLACE can't be employed together with RENAME_EXCHANGE.
-	if opts.Flags&(linux.RENAME_EXCHANGE|linux.RENAME_NOREPLACE) == linux.RENAME_EXCHANGE|linux.RENAME_NOREPLACE {
-		return linuxerr.EINVAL
+	if err := vfs.CheckRenameFlags(opts.Flags); err != nil {
+		return err
 	}
 	exchange := opts.Flags&linux.RENAME_EXCHANGE != 0
 
@@ -276,6 +284,11 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	if err := oldParent.checkPermissions(creds, vfs.MayWrite|vfs.MayExec); err != nil {
 		return err
 	}
+	if oldParent != newParent {
+		if err := newParent.checkPermissions(creds, vfs.MayExec); err != nil {
+			return err
+		}
+	}
 
 	vfsObj := rp.VirtualFilesystem()
 	if err := fs.revalidateOne(ctx, vfsObj, newParent, newName, &ds); err != nil {
@@ -293,17 +306,9 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	if err != nil {
 		return err
 	}
-	if err := oldParent.mayDelete(creds, renamed); err != nil {
-		return err
-	}
 	if renamed.isDir() {
 		if renamed == newParent || genericIsAncestorDentry(fs, renamed, newParent) {
 			return linuxerr.EINVAL
-		}
-		if oldParent != newParent {
-			if err := renamed.checkPermissions(creds, vfs.MayWrite); err != nil {
-				return err
-			}
 		}
 	} else {
 		if !exchange && (opts.MustBeDir || rp.MustBeDir()) {
@@ -312,9 +317,6 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	}
 
 	if oldParent != newParent {
-		if err := newParent.checkPermissions(creds, vfs.MayWrite|vfs.MayExec); err != nil {
-			return err
-		}
 		newParent.opMu.Lock()
 		defer newParent.opMu.Unlock()
 	}
@@ -325,28 +327,57 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	if err != nil && !linuxerr.Equals(linuxerr.ENOENT, err) {
 		return err
 	}
-	var replacedVFSD *vfs.Dentry
+	if replaced != nil && opts.Flags&linux.RENAME_NOREPLACE != 0 {
+		return linuxerr.EEXIST
+	}
+	if replaced == nil && exchange {
+		// RENAME_EXCHANGE requires that the target file exist.
+		return linuxerr.ENOENT
+	}
+	var replacedType linux.FileMode
 	if replaced != nil {
-		if opts.Flags&linux.RENAME_NOREPLACE != 0 {
-			return linuxerr.EEXIST
-		}
-		if err := newParent.mayDelete(creds, replaced); err != nil {
-			return err
-		}
-		replacedVFSD = &replaced.vfsd
-		if exchange {
-			// The exchanged files may differ in type, and a directory being
-			// exchanged may be non-empty; but exchanging a file with an
-			// ancestor directory would disconnect the latter from the tree.
-			if genericIsAncestorDentry(fs, replaced, renamed) {
+		if genericIsAncestorDentry(fs, replaced, renamed) {
+			if exchange {
 				return linuxerr.EINVAL
 			}
+			return linuxerr.ENOTEMPTY
+		}
+		if exchange {
 			if rp.MustBeDir() && !replaced.isDir() {
 				return linuxerr.ENOTDIR
 			}
 			if opts.MustBeDir && !renamed.isDir() {
 				return linuxerr.ENOTDIR
 			}
+		}
+		replacedType = replaced.inode.landlockFileType()
+	}
+	if err := rp.CheckLandlockRename(ctx, &oldParent.vfsd, &newParent.vfsd, renamed.inode.landlockFileType(), replacedType, opts.Flags); err != nil {
+		return err
+	}
+	if opts.Flags&linux.RENAME_WHITEOUT != 0 {
+		return linuxerr.EINVAL
+	}
+	if err := oldParent.mayDelete(creds, renamed); err != nil {
+		return err
+	}
+	if oldParent != newParent {
+		if renamed.isDir() {
+			if err := renamed.checkPermissions(creds, vfs.MayWrite); err != nil {
+				return err
+			}
+		}
+		if err := newParent.checkPermissions(creds, vfs.MayWrite|vfs.MayExec); err != nil {
+			return err
+		}
+	}
+	var replacedVFSD *vfs.Dentry
+	if replaced != nil {
+		if err := newParent.mayDelete(creds, replaced); err != nil {
+			return err
+		}
+		replacedVFSD = &replaced.vfsd
+		if exchange {
 			if oldParent != newParent && replaced.isDir() {
 				// Writability is needed to change replaced's "..".
 				if err := replaced.checkPermissions(creds, vfs.MayWrite); err != nil {
@@ -357,18 +388,10 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 			if !renamed.isDir() {
 				return linuxerr.EISDIR
 			}
-			if genericIsAncestorDentry(fs, replaced, renamed) {
-				return linuxerr.ENOTEMPTY
-			}
 		} else {
 			if rp.MustBeDir() || renamed.isDir() {
 				return linuxerr.ENOTDIR
 			}
-		}
-	} else { // replaced == nil
-		if exchange {
-			// RENAME_EXCHANGE requires that the target file exist.
-			return linuxerr.ENOENT
 		}
 	}
 

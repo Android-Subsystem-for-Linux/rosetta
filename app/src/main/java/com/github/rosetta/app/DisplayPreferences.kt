@@ -29,6 +29,7 @@ class DisplayPreferences @Inject constructor(
     @Volatile
     var current: Snapshot? = null
         private set
+
     enum class OrientationMode {
         AUTO,
         LANDSCAPE,

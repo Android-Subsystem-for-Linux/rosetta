@@ -9,9 +9,9 @@ go_library(
     srcs = [
         "sighandler_arm64.go",
         "sysmsg.go",
-        "sysmsg_4k.go",
         "sysmsg_arm64.go",
         "sysmsg_arm64_state_autogen.go",
+        "sysmsg_layout_arm64.go",
         "sysmsg_unsafe.go",
         "sysmsg_unsafe_state_autogen.go",
     ],

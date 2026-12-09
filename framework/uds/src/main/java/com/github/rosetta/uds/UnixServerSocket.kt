@@ -211,7 +211,9 @@ class UnixServerSocket private constructor() : ServerSocket() {
 
     // AF_UNIX 无 InetAddress/端口语义。
     override fun getInetAddress(): InetAddress? = null
+
     override fun getLocalPort(): Int = -1
+
     override fun getChannel(): ServerSocketChannel? = null
 
     override fun setSoTimeout(timeout: Int) {

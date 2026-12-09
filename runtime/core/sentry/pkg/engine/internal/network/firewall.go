@@ -1,8 +1,9 @@
 package network
 
 import (
-	"bytes"
 	"maps"
+	"net"
+	"net/netip"
 	"slices"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -15,7 +16,7 @@ import (
 type bridgeRules struct {
 	// addresses are the bridge's addresses. Their subnets are masqueraded
 	// when they leave through another interface if masquerade is set.
-	addresses  []tcpip.AddressWithPrefix
+	addresses  []netip.Prefix
 	masquerade bool
 	// internal networks forward nothing. Others forward only to and from
 	// eth0, which isolates the networks from each other.
@@ -65,12 +66,13 @@ func (h *Host) applyRulesLocked() {
 		names := slices.Sorted(maps.Keys(h.bridges))
 		for _, name := range names {
 			for _, address := range h.bridges[name].rules.addresses {
-				if (address.Address.BitLen() == header.IPv6AddressSizeBits) != family.ipv6 {
+				addr := address.Addr()
+				if addr.Is6() != family.ipv6 {
 					continue
 				}
 				local := family.empty()
-				local.Dst = address.Address
-				local.DstMask = tcpip.AddrFromSlice(bytes.Repeat([]byte{0xff}, address.Address.Len()))
+				local.Dst = addr
+				local.DstMask = prefixMask(addr.BitLen(), addr.BitLen())
 				forward = append(forward, stack.Rule{Filter: local, Target: &stack.AcceptTarget{NetworkProtocol: family.protocol}})
 			}
 		}
@@ -92,13 +94,14 @@ func (h *Host) applyRulesLocked() {
 				continue
 			}
 			for _, address := range rules.addresses {
-				if (address.Address.BitLen() == header.IPv6AddressSizeBits) != family.ipv6 {
+				addr := address.Addr()
+				if addr.Is6() != family.ipv6 {
 					continue
 				}
-				subnet := address.Subnet()
+				subnet := address.Masked()
 				leave := family.empty()
-				mask := subnet.Mask()
-				leave.Src, leave.SrcMask = subnet.ID(), tcpip.AddrFromSlice(mask.AsSlice())
+				leave.Src = subnet.Addr()
+				leave.SrcMask = prefixMask(subnet.Bits(), addr.BitLen())
 				leave.OutputInterface, leave.OutputInterfaceInvert = name, true
 				postrouting = append(postrouting, stack.Rule{Filter: leave, Target: &stack.MasqueradeTarget{NetworkProtocol: family.protocol}})
 			}
@@ -129,4 +132,9 @@ func buildTable(protocol tcpip.NetworkProtocolNumber, empty func() stack.IPHeade
 	}
 	table.Rules = append(table.Rules, stack.Rule{Filter: empty(), Target: &stack.ErrorTarget{NetworkProtocol: protocol}})
 	return table
+}
+
+func prefixMask(ones, bits int) netip.Addr {
+	mask, _ := netip.AddrFromSlice(net.CIDRMask(ones, bits))
+	return mask
 }

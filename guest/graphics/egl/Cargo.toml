@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 [target.'cfg(target_os = "linux")'.dependencies]
 cxx = "=1.0.205"
 libc = "0.2"
-libloading = "0.8"
+libloading = "0.9"
 
 [build-dependencies]
 bindgen = "0.73"

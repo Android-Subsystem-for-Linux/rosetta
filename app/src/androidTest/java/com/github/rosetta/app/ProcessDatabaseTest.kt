@@ -201,6 +201,7 @@ class ProcessDatabaseTest {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 ready.complete(ISupervisor.Stub.asInterface(binder))
             }
+
             override fun onServiceDisconnected(name: ComponentName) = Unit
         }
         check(
@@ -227,6 +228,7 @@ class ProcessDatabaseTest {
     private class DatabaseContext(base: Context, private val directory: File) :
         ContextWrapper(base) {
         override fun getApplicationContext(): Context = this
+
         override fun getDatabasePath(name: String): File = File(directory, name)
     }
 }

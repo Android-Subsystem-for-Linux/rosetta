@@ -396,6 +396,7 @@ class AsyncReplyTest {
 
     private class DummyTarget : IInterface {
         private val binder = Binder()
+
         override fun asBinder(): IBinder = binder
     }
 

@@ -52,6 +52,7 @@ class DevToolsBindingTest {
             DevToolsProvider().also { it.attachInfo(app, ProviderInfo()) }
         }
         val connectors = mutableListOf<Pair<CoroutineScope, SupervisorConnector>>()
+
         fun connector(context: BindingContext): SupervisorConnector {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             return SupervisorConnector(

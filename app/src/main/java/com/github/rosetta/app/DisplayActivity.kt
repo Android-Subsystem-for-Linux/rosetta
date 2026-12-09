@@ -445,6 +445,7 @@ class DisplayActivity : ComponentActivity() {
         }
 
         override fun sendAsciiFallback(text: CharSequence) = inputBridge.sendAsciiText(text)
+
         override fun sendKeyEvent(event: KeyEvent): Boolean = inputBridge.onKeyEvent(event)
     }
 
@@ -494,12 +495,14 @@ class DisplayActivity : ComponentActivity() {
         }
 
         override fun onToggleVirtualMouse() = onSetVirtualMouse(!uiState.showVirtualMouse)
+
         override fun onSetVirtualMouse(enabled: Boolean) {
             prefs.setShowVirtualMouse(enabled)
             uiState = uiState.copy(showVirtualMouse = enabled)
         }
 
         override fun onCycleOrientation() = onSelectOrientation(uiState.orientation.next())
+
         override fun onSelectOrientation(mode: DisplayPreferences.OrientationMode) {
             prefs.setOrientation(mode)
             uiState = uiState.copy(orientation = mode)
@@ -513,11 +516,15 @@ class DisplayActivity : ComponentActivity() {
         }
 
         override fun onSetZoom(zoom: Float) = inputBridge.setViewportZoom(zoom)
+
         override fun onResetZoom() = inputBridge.resetViewport()
+
         override fun onToggleDragLock() {
             inputBridge.toggleDragLock()
         }
+
         override fun onReleaseDragLock() = inputBridge.setDragLock(false)
+
         override fun onPasteClipboard() {
             clipboardSync.pushAndroidClipboardToGuest()
             sendCombo(LinuxInputCodec.KEY_LEFTCTRL, KEY_V)
@@ -561,11 +568,15 @@ class DisplayActivity : ComponentActivity() {
             inputBridge.setVirtualMouseButton(evdevButton, pressed)
 
         override fun onVirtualScroll(deltaVHiRes: Int) = inputBridge.sendScroll(deltaVHiRes)
+
         override fun onSendKeyTap(evdevCode: Int) = inputBridge.sendKeyTap(evdevCode)
+
         override fun onToggleStickyModifier(evdevCode: Int) {
             inputBridge.toggleStickyModifier(evdevCode)
         }
+
         override fun onSendCombo(vararg evdevCodes: Int) = sendCombo(*evdevCodes)
+
         override fun onOrbPositionChanged(onRight: Boolean, yFraction: Float) {
             prefs.setOrbPosition(onRight, yFraction)
             uiState = uiState.copy(orbOnRight = onRight, orbYFraction = yFraction)
@@ -577,6 +588,7 @@ class DisplayActivity : ComponentActivity() {
         }
 
         override fun onRetryConnect() = sessionClient.retry()
+
         override fun onExit() = finish()
     }
 

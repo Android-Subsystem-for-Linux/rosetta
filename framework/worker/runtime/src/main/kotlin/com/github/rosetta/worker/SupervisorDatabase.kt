@@ -158,6 +158,7 @@ abstract class SupervisorDatabase : RoomDatabase() {
     }
 
     abstract fun workers(): WorkerDao
+
     abstract fun supervisorState(): SupervisorStateDao
 
     fun workerStore(roles: RoleFactoryRegistry): WorkerStore = WorkerStore(this, roles)

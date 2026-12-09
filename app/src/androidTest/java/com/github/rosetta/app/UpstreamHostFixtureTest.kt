@@ -429,9 +429,13 @@ class UpstreamHostFixtureTest {
 
     private interface LibC : Library {
         fun posix_openpt(flags: Int): Int
+
         fun fcntl(fd: Int, command: Int, value: Int): Int
+
         fun grantpt(fd: Int): Int
+
         fun unlockpt(fd: Int): Int
+
         fun ptsname(fd: Int): Pointer?
     }
 

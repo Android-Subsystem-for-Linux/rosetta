@@ -23,12 +23,19 @@ class DisplayInputBridge(
 
     interface Callbacks {
         fun onViewportChanged(zoom: Float, panX: Float, panY: Float) {}
+
         fun onThreeFingerTap() {}
+
         fun onGestureFeedback(feedback: GestureFeedback) {}
+
         fun onTouchVisual(kind: TouchVisual, x: Float, y: Float) {}
+
         fun onDragLockChanged(locked: Boolean) {}
+
         fun onStickyModifiersChanged(active: Set<Int>) {}
+
         fun onScheduleLongPress(delayMs: Long, action: () -> Unit) {}
+
         fun onCancelLongPress() {}
     }
 

@@ -15,7 +15,6 @@ import (
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/log"
-	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
@@ -36,7 +35,7 @@ var (
 
 // flowKey 是 guest 的一个数据报来源；id 是 UDP 源端口或 ICMP echo 标识符。
 type flowKey struct {
-	guest tcpip.Address
+	guest netip.Addr
 	id    uint16
 }
 
@@ -343,7 +342,7 @@ func receivedTTL(oob []byte) uint8 {
 
 // handleUDP 转发 guest 发往外部地址的 UDP。
 func (g *Gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
-	switch classify(id.LocalAddress) {
+	switch classify(id.Local.Addr()) {
 	case local:
 		return false // 没有监听者的端口，网关栈回 ICMP 端口不可达。
 	case unroutable:
@@ -354,7 +353,7 @@ func (g *Gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 	if !ok {
 		return true
 	}
-	g.udp.send(flowKey{guest: id.RemoteAddress, id: id.RemotePort}, addrPort(id.LocalAddress, id.LocalPort), payload, pkt)
+	g.udp.send(flowKey{guest: id.Remote.Addr(), id: id.Remote.Port()}, id.Local, payload, pkt)
 	return true
 }
 
@@ -374,7 +373,7 @@ func (g *Gateway) handleEcho(id stack.TransportEndpointID, pkt *stack.PacketBuff
 		}
 		ident = request.Ident()
 	}
-	switch classify(id.LocalAddress) {
+	switch classify(id.Local.Addr()) {
 	case local:
 		return false // 网关栈应答自己的地址。
 	case unroutable:
@@ -383,7 +382,7 @@ func (g *Gateway) handleEcho(id stack.TransportEndpointID, pkt *stack.PacketBuff
 	// Android 内核把标识符改写为 socket 的端口，应答时换回 guest 的值。
 	message := stack.PayloadSince(pkt.TransportHeader())
 	defer message.Release()
-	g.ping.send(flowKey{guest: id.RemoteAddress, id: ident}, addrPort(id.LocalAddress, 0), message.AsSlice(), pkt)
+	g.ping.send(flowKey{guest: id.Remote.Addr(), id: ident}, netip.AddrPortFrom(id.Local.Addr(), 0), message.AsSlice(), pkt)
 	return true
 }
 
@@ -392,7 +391,7 @@ func (g *Gateway) deliverUDP(m *mapping, from netip.AddrPort, payload []byte, tt
 	header.UDP(hdr[:]).Encode(&header.UDPFields{
 		SrcPort: from.Port(), DstPort: m.key.id, Length: uint16(header.UDPMinimumSize + len(payload)),
 	})
-	g.writeToGuest(tcpip.AddrFromSlice(from.Addr().AsSlice()), m.key.guest, header.UDPProtocolNumber, ttl, hdr[:], payload)
+	g.writeToGuest(from.Addr(), m.key.guest, header.UDPProtocolNumber, ttl, hdr[:], payload)
 }
 
 // deliverEchoReply 把 Android ping socket 收到的 echo 应答交给 guest；
@@ -409,5 +408,5 @@ func (g *Gateway) deliverEchoReply(m *mapping, from netip.AddrPort, message []by
 	} else {
 		header.ICMPv4(reply).SetIdent(m.key.id)
 	}
-	g.writeToGuest(tcpip.AddrFromSlice(from.Addr().AsSlice()), m.key.guest, protocol, ttl, reply, payload)
+	g.writeToGuest(from.Addr(), m.key.guest, protocol, ttl, reply, payload)
 }

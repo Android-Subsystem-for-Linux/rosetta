@@ -188,7 +188,9 @@ class RoleFactoryTest {
         private val loseBinding: Boolean = false,
     ) : ContextWrapper(base) {
         override fun getApplicationContext(): Context = this
+
         override fun getDatabasePath(name: String): File = File(directory, name)
+
         override fun bindService(
             service: Intent,
             flags: Int,

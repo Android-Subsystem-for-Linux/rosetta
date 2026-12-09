@@ -15,16 +15,10 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "rules_shell", version = "0.10.0")
-bazel_dep(name = "rules_python", version = "1.9.3")
+bazel_dep(name = "rules_python", version = "2.5.2")
 bazel_dep(name = "rules_license", version = "1.0.0")
-bazel_dep(name = "protobuf", version = "33.4")
-single_version_override(
-    module_name = "protobuf",
-    patch_strip = 1,
-    patches = ["//bazel/patches:protobuf_prebuilt_cc_toolchain.patch"],
-    version = "33.4",
-)
-bazel_dep(name = "googletest", version = "1.17.0.bcr.2", repo_name = "com_google_googletest")
+bazel_dep(name = "protobuf", version = "37.0")
+bazel_dep(name = "googletest", version = "1.18.0.bcr.1", repo_name = "com_google_googletest")
 
 bazel_dep(name = "rules_rust", version = "0.75.0")
 
@@ -57,7 +51,7 @@ single_version_override(
 )
 
 # BCR C/C++ libraries replacing vcpkg (vulkan_headers reuses 3rdparty/gfxstream)
-bazel_dep(name = "rules_bison", version = "0.4.bcr.1")
+bazel_dep(name = "rules_bison", version = "0.4.bcr.2")
 bazel_dep(name = "rules_flex", version = "0.4.1")
 
 # ---------------------------------------------------------------------------
@@ -118,8 +112,8 @@ remote_deps.archive(
 remote_deps.archive(
     name = "mimalloc",
     build_file = "//bazel/overlays:mimalloc.BUILD.bazel",
-    strip_prefix = "mimalloc-3.4.5",
-    url = "https://github.com/microsoft/mimalloc/archive/refs/tags/v3.4.5.tar.gz",
+    strip_prefix = "mimalloc-3.7.2",
+    url = "https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz",
 )
 
 remote_deps.archive(
@@ -132,22 +126,22 @@ remote_deps.archive(
 remote_deps.archive(
     name = "expat",
     build_file = "//bazel/overlays:expat.BUILD.bazel",
-    strip_prefix = "expat-2.6.4",
-    url = "https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.gz",
+    strip_prefix = "expat-2.11.0",
+    url = "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.gz",
 )
 
 remote_deps.archive(
     name = "wayland",
     build_file = "//bazel/overlays:wayland.BUILD.bazel",
-    strip_prefix = "wayland-1.24.0",
-    url = "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.24.0/downloads/wayland-1.24.0.tar.xz",
+    strip_prefix = "wayland-1.26.0",
+    url = "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz",
 )
 
 remote_deps.archive(
     name = "wayland_protocols",
     build_file = "//bazel/overlays:wayland_protocols.BUILD.bazel",
-    strip_prefix = "wayland-protocols-1.45",
-    url = "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.45/downloads/wayland-protocols-1.45.tar.xz",
+    strip_prefix = "wayland-protocols-1.50",
+    url = "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz",
 )
 
 remote_deps.archive(
@@ -171,7 +165,7 @@ remote_deps.file(
     url = "https://curl.se/ca/cacert-2026-12-03.pem",
 )
 
-_GRPC_JAVA_VER = "1.85.1"
+_GRPC_JAVA_VER = "1.86.0"
 
 _GRPC_JAVA_BASE = "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/" + _GRPC_JAVA_VER + "/protoc-gen-grpc-java-" + _GRPC_JAVA_VER
 
@@ -214,7 +208,7 @@ remote_deps.file(
 remote_deps.file(
     name = "ktlint_cli_all",
     downloaded_file_path = "ktlint-cli-all.jar",
-    url = "https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar",
+    url = "https://repo1.maven.org/maven2/io/github/ktlint/core/ktlint-cli/2.0.0/ktlint-cli-2.0.0-all.jar",
 )
 
 use_repo(
@@ -461,12 +455,12 @@ register_toolchains(
 )
 
 # ---------------------------------------------------------------------------
-# 3. Go 1.27.4 hermetic SDK (digests locked automatically in MODULE.bazel.lock)
+# 3. Go 1.27.5 hermetic SDK (digests locked automatically in MODULE.bazel.lock)
 # ---------------------------------------------------------------------------
 go_sdk = use_extension("@io_bazel_rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.download(
     name = "go_sdk",
-    version = "1.27.4",
+    version = "1.27.5",
 )
 use_repo(go_sdk, "go_sdk")
 
@@ -546,11 +540,10 @@ stateify_go_deps.gazelle_override(
 use_repo(
     stateify_go_deps,
     stateify_gvisor = "dev_gvisor_gvisor",
-    stateify_x_tools = "org_golang_x_tools",
 )
 
 golangci = use_extension("//bazel/toolchains/golangci:extensions.bzl", "golangci")
-golangci.toolchain(version = "2.15.0")
+golangci.toolchain(version = "2.16.0")
 use_repo(
     golangci,
     "golangci_lint_darwin_amd64",
@@ -563,12 +556,12 @@ use_repo(
 register_toolchains("//bazel/toolchains/golangci:all")
 
 # ---------------------------------------------------------------------------
-# 4. Rust 1.100.0 hermetic toolchain (Host + Android arm64 + Linux arm64 gnu/musl)
+# 4. Rust 1.100.1 hermetic toolchain (Host + Android arm64 + Linux arm64 gnu/musl)
 #    and Cargo workspace crate universe (`@crates`)
 # ---------------------------------------------------------------------------
 include("//bazel/toolchains/rust:rust.MODULE.bazel")
 
-crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
 crate.annotation(
     build_script_data_glob = [
         "api/**",
@@ -723,11 +716,11 @@ xsat_crate.from_cargo(
 use_repo(xsat_crate, "xwayland_satellite_crates")
 
 # ---------------------------------------------------------------------------
-# 5. Single Node.js 26.14.0 hermetic toolchain (digests locked in MODULE.bazel.lock)
+# 5. Single Node.js 26.15.0 hermetic toolchain (digests locked in MODULE.bazel.lock)
 # ---------------------------------------------------------------------------
 node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
 node.toolchain(
-    node_version = "26.14.0",
+    node_version = "26.15.0",
 )
 use_repo(node, "nodejs_toolchains")
 register_toolchains("@nodejs_toolchains//:all")
@@ -736,7 +729,7 @@ register_toolchains("@nodejs_toolchains//:all")
 # 6. Buf (cross-platform lazy toolchain), devtools Python wheels (uv.lock), and read-only submodule repos
 # ---------------------------------------------------------------------------
 buf = use_extension("//bazel/toolchains/buf:extensions.bzl", "buf")
-buf.toolchain(version = "1.75.0")
+buf.toolchain(version = "1.76.0")
 use_repo(
     buf,
     "buf_darwin_arm64",
@@ -839,15 +832,15 @@ maven.install(
         "androidx.core:core-ktx:1.19.1",
         "androidx.core:core-splashscreen:1.2.0",
         "androidx.datastore:datastore-preferences:1.3.0",
-        "androidx.lifecycle:lifecycle-common:2.11.0",
-        "androidx.lifecycle:lifecycle-livedata:2.11.0",
-        "androidx.lifecycle:lifecycle-livedata-core:2.11.0",
-        "androidx.lifecycle:lifecycle-process:2.11.0",
-        "androidx.lifecycle:lifecycle-runtime:2.11.0",
-        "androidx.lifecycle:lifecycle-runtime-ktx:2.11.0",
-        "androidx.lifecycle:lifecycle-viewmodel:2.11.0",
-        "androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.0",
-        "androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.0",
+        "androidx.lifecycle:lifecycle-common:2.11.1",
+        "androidx.lifecycle:lifecycle-livedata:2.11.1",
+        "androidx.lifecycle:lifecycle-livedata-core:2.11.1",
+        "androidx.lifecycle:lifecycle-process:2.11.1",
+        "androidx.lifecycle:lifecycle-runtime:2.11.1",
+        "androidx.lifecycle:lifecycle-runtime-ktx:2.11.1",
+        "androidx.lifecycle:lifecycle-viewmodel:2.11.1",
+        "androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1",
+        "androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.1",
         "androidx.profileinstaller:profileinstaller:1.4.1",
         "androidx.room:room-runtime:2.8.5",
         "androidx.sqlite:sqlite-framework:2.7.1",
@@ -855,19 +848,19 @@ maven.install(
         "androidx.test.uiautomator:uiautomator:2.4.1",
         "androidx.test:runner:1.7.0",
         "androidx.webkit:webkit:1.18.0",
-        "androidx.window:window:1.4.0",
+        "androidx.window:window:1.5.1",
         "com.google.auto.service:auto-service-annotations:1.1.1",
         "com.google.dagger:hilt-android:2.61",
         "com.google.devtools.ksp:symbol-processing-api:2.3.15",
-        "com.google.protobuf:protobuf-java:4.36.2",
+        "com.google.protobuf:protobuf-java:4.37.0",
         "com.squareup.okhttp3:okhttp:5.5.1",
         "com.squareup:kotlinpoet-ksp:2.4.0",
         "dev.zacsweers.kctfork:ksp:0.16.0",
-        "io.grpc:grpc-api:1.85.1",
+        "io.grpc:grpc-api:1.86.0",
         "io.grpc:grpc-kotlin-stub:1.5.0",
-        "io.grpc:grpc-okhttp:1.85.1",
-        "io.grpc:grpc-protobuf:1.85.1",
-        "io.grpc:grpc-stub:1.85.1",
+        "io.grpc:grpc-okhttp:1.86.0",
+        "io.grpc:grpc-protobuf:1.86.0",
+        "io.grpc:grpc-stub:1.86.0",
         "javax.inject:javax.inject:1",
         "junit:junit:4.13.2",
         "org.jetbrains.kotlin:kotlin-parcelize-runtime:2.5.0",
@@ -880,7 +873,7 @@ maven.install(
         "org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0",
     ],
     boms = [
-        "androidx.compose:compose-bom:2026.11.01",
+        "androidx.compose:compose-bom:2026.12.00",
         "org.jetbrains.kotlin:kotlin-bom:2.5.0",
     ],
     lock_file = "//:android_maven_install.json",
@@ -907,7 +900,7 @@ maven.install(
         "com.android.tools.build:builder:9.5.3",
         "com.android.tools.build:gradle:9.5.3",
         "com.android.tools.lint:lint:32.5.3",
-        "com.android.tools:r8:9.5.34",
+        "com.android.tools:r8:9.6.1",
         "com.google.dagger:hilt-android-gradle-plugin:2.61",
         "com.google.dagger:hilt-compiler:2.61",
         "com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.15",
@@ -919,9 +912,9 @@ maven.install(
         "org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0",
         "org.jetbrains.kotlin:kotlin-reflect:2.5.0",
         "org.jetbrains.kotlin:kotlin-stdlib:2.5.0",
-        "org.ow2.asm:asm:9.8",
-        "org.ow2.asm:asm-commons:9.8",
-        "org.slf4j:slf4j-simple:2.0.17",
+        "org.ow2.asm:asm:9.11.1",
+        "org.ow2.asm:asm-commons:9.11.1",
+        "org.slf4j:slf4j-simple:2.0.20",
     ],
     boms = [
         "org.jetbrains.kotlin:kotlin-bom:2.5.0",

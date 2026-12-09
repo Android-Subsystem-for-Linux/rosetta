@@ -15,7 +15,6 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
-	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -37,7 +36,7 @@ func DialTCP(ctx context.Context, s *stack.Stack, remote tcpip.FullAddress) (*go
 		return nil, nil, err
 	}
 	protocol := ipv4.ProtocolNumber
-	if remote.Addr.Len() == header.IPv6AddressSize {
+	if remote.Addr.Is6() {
 		protocol = ipv6.ProtocolNumber
 	}
 	var queue waiter.Queue

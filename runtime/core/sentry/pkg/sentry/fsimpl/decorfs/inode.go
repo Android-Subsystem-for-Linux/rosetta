@@ -166,6 +166,9 @@ type inode struct {
 	// a more in-depth discussion on this matter).
 	watches vfs.Watches
 
+	// landlock holds the Landlock object of this inode.
+	landlock vfs.LandlockFileSlot
+
 	// refs is the reference count of the inode. A dentry holds a reference on the inode
 	// it points to. rsfs is protected by fs.inodeMu.
 	refs inodeRefs
@@ -268,6 +271,12 @@ func (i *inode) readlink() (string, error) {
 
 func (i *inode) fileType() uint32 {
 	return i.mode.Load() & linux.S_IFMT
+}
+
+// landlockFileType returns i's file type for Landlock checks; see
+// vfs.LandlockFileType.
+func (i *inode) landlockFileType() linux.FileMode {
+	return vfs.LandlockFileType(linux.FileMode(i.mode.Load()), i.rdevMajor, i.rdevMinor)
 }
 
 func (d *dentry) statTo(stat *linux.Statx) {

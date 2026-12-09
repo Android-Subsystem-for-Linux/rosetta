@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 shim-abi = { path = "../../../contracts/shim-abi" }
-yaxpeax-x86 = { version = "=2.2.0", default-features = false, features = ["std", "behavior"] }
+yaxpeax-x86 = { version = "=2.2.1", default-features = false, features = ["std", "behavior"] }
 uniffi = "=0.33.0"
 thiserror = "2"
 # 宿主 Rust 库统一动态链接独立的 libmimalloc.so（本地动态 TLS，兼容 Android API 29+ dlopen）。
@@ -27,7 +27,7 @@ foldhash = "0.2"
 dynasm = "=5.1.0"
 dynasmrt = "=5.1.0"
 serde = { version = "1", features = ["derive", "rc"] }
-postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
+postcard = { version = "=1.2.0", default-features = false, features = ["use-std"] }
 prost = "=0.14.6"
 
 # 运行时（src/runtime）只在 aarch64 Android/Linux 上编译。
@@ -35,10 +35,10 @@ prost = "=0.14.6"
 libc = "0.2"
 log = "0.4"
 rustix = { version = "1", features = ["fs", "mm", "net", "event", "process", "thread"] }
-zbus = { version = "=6.3.0", default-features = false, features = ["default-rt", "p2p", "service"] }
+zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "p2p", "service"] }
 # 控制线程自己用 block_on 驱动 zbus 连接与定时器，不另起反应器线程。
-zruntime = { version = "=0.2.3", default-features = false, features = ["helper"] }
-futures-lite = "=2.6.1"
+zruntime = { version = "=0.2.4", default-features = false, features = ["helper"] }
+futures-lite = "=2.7.0"
 # 复用 libc 未覆盖的 Linux UAPI 常量，不重复生成已有定义。
 linux-raw-sys = { version = "0.12", features = ["ptrace", "elf_uapi"] }
 

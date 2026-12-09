@@ -1,4 +1,4 @@
-//! Pure-Rust SSD titlebar rasterizer powered by `tiny-skia 0.11` (vector chrome & window buttons)
+//! Pure-Rust SSD titlebar rasterizer powered by `tiny-skia 0.12` (vector chrome & window buttons)
 //! and `fontdue 0.9` (lazy-loaded HarmonyOS Sans glyphs with built-in 5x7 ASCII fallback for tests).
 
 use std::fs::File;

@@ -361,19 +361,29 @@ class UnixSocket private constructor(
     // ── 状态面(close 后 connected/bound 保持,同 java.net.Socket) ──
 
     override fun isConnected(): Boolean = connected
+
     override fun isBound(): Boolean = bound
+
     override fun isClosed(): Boolean = closed.get()
+
     override fun isInputShutdown(): Boolean = inputShutdown
+
     override fun isOutputShutdown(): Boolean = outputShutdown
 
     // ── 地址/端口面(AF_UNIX 无 InetAddress/端口语义) ──
 
     override fun getRemoteSocketAddress(): SocketAddress? = remote
+
     override fun getLocalSocketAddress(): SocketAddress? = localBound
+
     override fun getInetAddress(): InetAddress? = null
+
     override fun getLocalAddress(): InetAddress? = null
+
     override fun getPort(): Int = -1
+
     override fun getLocalPort(): Int = -1
+
     override fun getChannel(): SocketChannel? = null
 
     // ── 选项面 ──

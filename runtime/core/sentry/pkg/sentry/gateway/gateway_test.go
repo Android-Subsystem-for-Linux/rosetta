@@ -83,7 +83,7 @@ func hostNetwork(t *testing.T, f *family) (netip.Addr, netip.Prefix) {
 			ip, _ := netip.AddrFromSlice(network.IP)
 			ip = ip.Unmap()
 			ones, _ := network.Mask.Size()
-			if address := tcpip.AddrFromSlice(ip.AsSlice()); familyOf(address) == f && classify(address) == external {
+			if familyOf(ip) == f && classify(ip) == external {
 				return ip, netip.PrefixFrom(ip, ones)
 			}
 		}
@@ -93,7 +93,7 @@ func hostNetwork(t *testing.T, f *family) (netip.Addr, netip.Prefix) {
 }
 
 func fullAddress(address netip.AddrPort) tcpip.FullAddress {
-	return tcpip.FullAddress{Addr: tcpip.AddrFromSlice(address.Addr().AsSlice()), Port: address.Port()}
+	return tcpip.FullAddress{Addr: address.Addr(), Port: address.Port()}
 }
 
 func testContext(t *testing.T) context.Context {
@@ -281,7 +281,7 @@ func TestEchoThroughGateway(t *testing.T) {
 			message[0] = request
 			binary.BigEndian.PutUint16(message[6:], 7)
 			message = append(message, "ping"...)
-			to := tcpip.FullAddress{Addr: tcpip.AddrFromSlice(host.AsSlice())}
+			to := tcpip.FullAddress{Addr: host}
 			if _, err := endpoint.Write(bytes.NewReader(message), tcpip.WriteOptions{To: &to}); err != nil {
 				t.Fatal(err)
 			}
@@ -377,7 +377,7 @@ func TestClosedEndpointsAreNotSaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, endpoint := range tcpip.GetDanglingEndpoints() {
-		if info := endpoint.Info().(*stack.TransportEndpointInfo); info.ID.LocalAddress == ipv4Family.dns {
+		if info := endpoint.Info().(*stack.TransportEndpointInfo); info.ID.Local.Addr() == ipv4Family.dns {
 			t.Fatalf("网关端点 %+v 进入了 dangling 集合", info.ID)
 		}
 	}
@@ -457,7 +457,7 @@ func TestCloseReleasesEth0AndSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = server.Close() }()
-	client, err := gonet.DialUDP(guest, nil, &tcpip.FullAddress{Addr: tcpip.AddrFrom4(host.As4()), Port: uint16(server.LocalAddr().(*net.UDPAddr).Port)}, ipv4.ProtocolNumber)
+	client, err := gonet.DialUDP(guest, nil, &tcpip.FullAddress{Addr: host, Port: uint16(server.LocalAddr().(*net.UDPAddr).Port)}, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
 	}

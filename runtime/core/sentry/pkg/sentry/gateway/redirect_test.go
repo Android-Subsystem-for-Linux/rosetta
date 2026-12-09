@@ -26,16 +26,16 @@ func newLoopbackStack(t *testing.T) *stack.Stack {
 	}
 	address := tcpip.ProtocolAddress{
 		Protocol:          ipv4.ProtocolNumber,
-		AddressWithPrefix: tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4([4]byte{127, 0, 0, 1}), PrefixLen: 8},
+		AddressWithPrefix: netip.MustParsePrefix("127.0.0.1/8"),
 	}
 	if err := s.AddProtocolAddress(1, address, stack.AddressProperties{}); err != nil {
 		t.Fatal(err)
 	}
-	s.SetRouteTable([]tcpip.Route{{Destination: address.AddressWithPrefix.Subnet(), NIC: 1}})
+	s.SetRouteTable([]tcpip.Route{{Destination: address.AddressWithPrefix.Masked(), NIC: 1}})
 	return s
 }
 
-var resolverAddress = tcpip.FullAddress{Addr: tcpip.AddrFrom4([4]byte{127, 0, 0, 11}), Port: 53}
+var resolverAddress = tcpip.FullAddress{Addr: netip.AddrFrom4([4]byte{127, 0, 0, 11}), Port: 53}
 
 func TestRedirectReachesTheHostService(t *testing.T) {
 	s := newLoopbackStack(t)

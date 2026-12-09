@@ -16,13 +16,16 @@ class UnixSocketFactory(private val target: UnixAddress) : SocketFactory() {
     override fun createSocket(): Socket = UnixSocket.forTarget(target)
 
     override fun createSocket(host: String, port: Int): Socket = unsupported()
+
     override fun createSocket(
         host: String,
         port: Int,
         localHost: InetAddress?,
         localPort: Int,
     ): Socket = unsupported()
+
     override fun createSocket(host: InetAddress?, port: Int): Socket = unsupported()
+
     override fun createSocket(
         address: InetAddress?,
         port: Int,

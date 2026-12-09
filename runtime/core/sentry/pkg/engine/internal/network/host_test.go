@@ -23,7 +23,7 @@ import (
 // guest is a container's netstack on the peer end of a link pair.
 type guest struct {
 	stack   *stack.Stack
-	address tcpip.Address
+	address netip.Addr
 }
 
 func newHost(t *testing.T) *Host {
@@ -42,7 +42,7 @@ func protocolAddress(t *testing.T, cidr string) tcpip.ProtocolAddress {
 	prefix := netip.MustParsePrefix(cidr)
 	return tcpip.ProtocolAddress{
 		Protocol:          ipv4.ProtocolNumber,
-		AddressWithPrefix: tcpip.AddressWithPrefix{Address: tcpip.AddrFromSlice(prefix.Addr().AsSlice()), PrefixLen: prefix.Bits()},
+		AddressWithPrefix: prefix,
 	}
 }
 
@@ -53,7 +53,7 @@ func addBridge(t *testing.T, h *Host, name, cidr string, internal bool) {
 	if err := h.addBridge(name, defaultMTU, []tcpip.ProtocolAddress{address}); err != nil {
 		t.Fatal(err)
 	}
-	h.setRules(name, bridgeRules{addresses: []tcpip.AddressWithPrefix{address.AddressWithPrefix}, masquerade: true, internal: internal})
+	h.setRules(name, bridgeRules{addresses: []netip.Prefix{address.AddressWithPrefix}, masquerade: true, internal: internal})
 }
 
 // join adds a link pair to bridge and moves its peer into a new guest stack
@@ -85,15 +85,15 @@ func join(t *testing.T, h *Host, bridge, peer, cidr, gateway string) *guest {
 		t.Fatal(err)
 	}
 	s.SetRouteTable([]tcpip.Route{
-		{Destination: address.AddressWithPrefix.Subnet(), NIC: 1},
-		{Destination: protocolAddress(t, "0.0.0.0/0").AddressWithPrefix.Subnet(), Gateway: protocolAddress(t, gateway+"/32").AddressWithPrefix.Address, NIC: 1},
+		{Destination: address.AddressWithPrefix.Masked(), NIC: 1},
+		{Destination: netip.MustParsePrefix("0.0.0.0/0"), Gateway: netip.MustParseAddr(gateway), NIC: 1},
 	})
-	return &guest{stack: s, address: address.AddressWithPrefix.Address}
+	return &guest{stack: s, address: address.AddressWithPrefix.Addr()}
 }
 
 // reaches reports whether a UDP datagram from source arrives at a listener on
 // destination within the timeout.
-func reaches(t *testing.T, source *guest, destination *stack.Stack, address tcpip.Address) bool {
+func reaches(t *testing.T, source *guest, destination *stack.Stack, address netip.Addr) bool {
 	t.Helper()
 	listener, err := gonet.DialUDP(destination, &tcpip.FullAddress{Addr: address, Port: 7000}, nil, ipv4.ProtocolNumber)
 	if err != nil {
@@ -132,7 +132,7 @@ func TestBridgeConnectsItsPortsAndTheHost(t *testing.T) {
 	if !reaches(t, a, b.stack, b.address) {
 		t.Fatal("a container did not reach another on its bridge")
 	}
-	if !reaches(t, a, h.stack, protocolAddress(t, "172.20.0.1/16").AddressWithPrefix.Address) {
+	if !reaches(t, a, h.stack, netip.MustParseAddr("172.20.0.1")) {
 		t.Fatal("a container did not reach its gateway")
 	}
 }
@@ -152,7 +152,7 @@ func TestBridgesAreIsolated(t *testing.T) {
 		t.Fatal("a container reached a container on an internal bridge")
 	}
 	// The host's addresses on other bridges are local, as on Linux.
-	if !reaches(t, a, h.stack, protocolAddress(t, "172.21.0.1/16").AddressWithPrefix.Address) {
+	if !reaches(t, a, h.stack, netip.MustParseAddr("172.21.0.1")) {
 		t.Fatal("a container did not reach the host's address on another bridge")
 	}
 }
@@ -271,7 +271,7 @@ func transferGatewayTCP(t *testing.T, dst *guest, lanIP string, total int) time.
 	tcpAddr := hostLn.Addr().(*net.TCPAddr)
 	t0 := time.Now()
 	gc, _, err := gateway.DialTCP(t.Context(), dst.stack, tcpip.FullAddress{
-		Addr: tcpip.AddrFrom4Slice(tcpAddr.IP.To4()),
+		Addr: tcpAddr.AddrPort().Addr().Unmap(),
 		Port: uint16(tcpAddr.Port),
 	})
 	if err != nil {

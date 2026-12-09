@@ -216,6 +216,7 @@ class ComponentServiceTest {
         val unboundWhileAlive = AtomicBoolean(false)
 
         override fun getApplicationContext(): Context = this
+
         override fun getDatabasePath(name: String): File = File(directory, name)
 
         override fun unbindService(connection: ServiceConnection) {
@@ -231,6 +232,7 @@ class ComponentServiceTest {
             private set
 
         override fun getApplicationContext(): Context = this
+
         override fun getDatabasePath(name: String): File = File(directory, name)
 
         override fun bindService(

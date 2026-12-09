@@ -39,7 +39,7 @@ func (r *Runtime) Connect(caller context.Context, network string, address netip.
 		return -1, err
 	}
 	s := r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack).Stack
-	remote := tcpip.FullAddress{Addr: tcpip.AddrFromSlice(address.Addr().AsSlice()), Port: address.Port()}
+	remote := tcpip.FullAddress{Addr: address.Addr(), Port: address.Port()}
 	var fd int
 	var relay func()
 	switch network {

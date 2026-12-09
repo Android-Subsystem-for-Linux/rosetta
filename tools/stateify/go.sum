@@ -1,10 +1,2 @@
-github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
-github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
-golang.org/x/mod v0.42.0 h1:ICeL3t2L30ljSPHHxDnR4fqVcBt/zR2zJAb9juavmQg=
-golang.org/x/mod v0.42.0/go.mod h1:u5fzIrRInkL8MaO1cbRkUHT64v303YIT5KEqpNr7jRs=
-golang.org/x/sync v0.24.0 h1:iqiDrGoDgyuvAKrhLQthUEzU/R378N78gXbBjxed7oA=
-golang.org/x/sync v0.24.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
-golang.org/x/tools v0.52.0 h1:ryxg4U63oaUYk7uOLTF37n43f4qgtGvqV4Ioit1BaEs=
-golang.org/x/tools v0.52.0/go.mod h1:ItcP5UNaVGG+Yc4eIYmaFLNJ4soEopkx5Y2d4lcEurs=
-gvisor.dev/gvisor v0.0.0-20261110062528-a0e6be6fb5e0 h1:aj0mz6a17efONZ6svgslCAoURZQj/M1OvVQ9hrM6evY=
-gvisor.dev/gvisor v0.0.0-20261110062528-a0e6be6fb5e0/go.mod h1:Ml6ZH/vUKATC2FmyegP0ISP5Bu3U+DXEXJHB6MlH1dY=
+gvisor.dev/gvisor v0.0.0-20261208024649-78acc7acc9a0 h1:PdLnBmqTEDr+0sUgIU/KOa/6K/z2yQYKBzOqhGcIHUA=
+gvisor.dev/gvisor v0.0.0-20261208024649-78acc7acc9a0/go.mod h1:DF/9DDr2UswU8V6tWGVj1vTc38CRPPBz0iYkjRMY7sc=

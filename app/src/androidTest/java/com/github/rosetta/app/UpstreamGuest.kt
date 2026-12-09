@@ -296,6 +296,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
 
         private fun remaining(deadline: Long) =
             (deadline - System.nanoTime()).coerceAtLeast(1).nanoseconds
+
         private fun secondsSince(start: Long) = (System.nanoTime() - start) / 1e9
 
         suspend fun <T> withSupervisor(context: Context, action: suspend (UpstreamGuest) -> T): T =
@@ -305,6 +306,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
                     override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                         ready.complete(ISupervisor.Stub.asInterface(binder))
                     }
+
                     override fun onServiceDisconnected(name: ComponentName) = Unit
                 }
                 var attempted = false

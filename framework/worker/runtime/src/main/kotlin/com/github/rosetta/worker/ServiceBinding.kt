@@ -65,13 +65,16 @@ class ServiceBinding(
             connected.complete(remote)
             if (stopRequested.get()) stop()
         }
+
         override fun onServiceDisconnected(name: ComponentName) {
             if (endpoint?.asBinder()?.isBinderAlive != true) finish()
         }
+
         override fun onBindingDied(name: ComponentName) {
             connected.completeExceptionally(IllegalStateException("AMS binding died"))
             if (endpoint?.asBinder()?.isBinderAlive != true) finish()
         }
+
         override fun onNullBinding(name: ComponentName) {
             connected.completeExceptionally(IllegalStateException("Service returned null Binder"))
             stopRequested.set(true)

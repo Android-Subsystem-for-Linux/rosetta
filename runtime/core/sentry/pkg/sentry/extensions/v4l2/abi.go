@@ -364,10 +364,11 @@ func put32(b []byte, off int, v uint32) { binary.LittleEndian.PutUint32(b[off:of
 func putI64(b []byte, off int, v int64) { binary.LittleEndian.PutUint64(b[off:off+8], uint64(v)) }
 
 func pageRoundUp(size uint64) (uint64, bool) {
-	if size == 0 || size > math.MaxUint64-hostarch.PageSize {
+	pageSize := uint64(hostarch.PageSize)
+	if size == 0 || size > math.MaxUint64-pageSize {
 		return 0, false
 	}
-	return (size + hostarch.PageSize - 1) &^ (hostarch.PageSize - 1), true
+	return (size + pageSize - 1) &^ (pageSize - 1), true
 }
 
 func errnoToError(status int32) error {

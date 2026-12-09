@@ -41,8 +41,10 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
         override val argumentsType = Arguments::class.java
         override val argumentsSerializer = Arguments.serializer()
         override val persistentArguments = Arguments
+
         override fun create(arguments: Arguments, environment: WorkerEnvironment) =
             EngineRole(arguments, environment)
+
         override fun asInterface(binder: IBinder): IEngine = IEngine.Stub.asInterface(binder)
     }
 

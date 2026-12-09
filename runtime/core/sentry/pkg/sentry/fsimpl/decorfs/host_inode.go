@@ -108,7 +108,7 @@ func (i *hostInode) initHost(fs *filesystem, file *HostFile, stat *unix.Statx_t,
 			mode:      atomicbitops.FromUint32(uint32(stat.Mode)),
 			uid:       atomicbitops.FromUint32(stat.Uid),
 			gid:       atomicbitops.FromUint32(stat.Gid),
-			blockSize: atomicbitops.FromUint32(hostarch.PageSize),
+			blockSize: atomicbitops.FromUint32(uint32(hostarch.PageSize)),
 		},
 		file: file,
 	}

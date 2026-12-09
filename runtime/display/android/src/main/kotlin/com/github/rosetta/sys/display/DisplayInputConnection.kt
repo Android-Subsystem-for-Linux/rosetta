@@ -15,6 +15,7 @@ class DisplayInputConnection(targetView: View, private val sink: Sink) :
     interface Sink {
         val isGuestImeActive: Boolean
         val hasStickyModifiers: Boolean get() = false
+
         fun sendImeCommit(
             preeditText: String,
             commitText: String,
@@ -22,7 +23,9 @@ class DisplayInputConnection(targetView: View, private val sink: Sink) :
             deleteBefore: Int,
             deleteAfter: Int,
         )
+
         fun sendAsciiFallback(text: CharSequence)
+
         fun sendKeyEvent(event: KeyEvent): Boolean
     }
 

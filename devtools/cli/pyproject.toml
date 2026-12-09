@@ -3,16 +3,17 @@ name = "devtools-cli"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "protobuf>=6.33.0,<6.34",
-    "grpclib>=0.4.7,<0.5",
-    "click>=8.1.7,<9",
-    "prometheus-client>=0.21.0,<1",
+    "protobuf>=7.37.0,<8",
+    "grpclib>=0.4.9,<0.5",
+    "click>=8.5.1,<9",
+    "prometheus-client>=0.26.0,<1",
 ]
 
 [dependency-groups]
 dev = [
-    "mypy>=1.18.0,<1.19",
-    "types-protobuf>=6.32,<7",
+    # cosmo-python 仅可装载纯 Python py3-none-any wheel；mypy >= 1.19 引入原生 C 扩展 librt/ast-serialize。
+    "mypy>=1.18.2,<1.19",
+    "types-protobuf>=7.35,<8",
 ]
 
 [tool.mypy]

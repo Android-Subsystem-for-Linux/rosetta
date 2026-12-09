@@ -30,7 +30,7 @@ java_import(
 
 java_binary(
     name = "ktlint_cli",
-    main_class = "com.pinterest.ktlint.Main",
+    main_class = "io.github.ktlint.core.Main",
     runtime_deps = [":ktlint_all_jar"],
 )
 

@@ -291,6 +291,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             )
             return object : ExecSession {
                 override fun signal(signal: Int) = session.signal(signal)
+
                 override fun signalForeground(signal: Int) = session.signalForeground(signal)
             }
         } finally {

@@ -26,25 +26,25 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，动态链接 `libsndfile.so` / `libspeexdsp.so`，复用共享 Bionic API 29–32 兼容模块（`//framework/bionic-compat:execinfo`） |
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，按上游 `create_symbols_file.py` 版本脚本编为独立 16 KB 对齐 `libsndfile.so`，供 `libpulsecommon-17.0.so` 与 `libpulsecore-17.0.so` 共用） |
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（按上游可见性编为独立 16 KB 对齐 `libspeexdsp.so`） |
-| `@mimalloc` | `3.4.5` | 微软 `microsoft/mimalloc` 内存分配器（`MI_SHARED_LIB` + `-ftls-model=local-dynamic` 编为独立 16 KB 对齐 `libmimalloc.so` / 宿主测试 `.dylib`，经 `//framework/mimalloc` 供 `libshim.so`、`librosetta_display.so` 与 `librosetta_audio.so` 共同作为 `#[global_allocator]` 复用） |
+| `@mimalloc` | `3.7.2` | 微软 `microsoft/mimalloc` 内存分配器（`MI_SHARED_LIB` + `-ftls-model=local-dynamic` 编为独立 16 KB 对齐 `libmimalloc.so` / 宿主测试 `.dylib`，经 `//framework/mimalloc` 供 `libshim.so`、`librosetta_display.so` 与 `librosetta_audio.so` 共同作为 `#[global_allocator]` 复用） |
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` 的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python Fat APE 底座，经 `remote_deps.file` 固定并由 `//bazel/rules:cosmo_python.bzl` 裁剪重打包 |
-| `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线精确筛选的纯 Python `*-py3-none-any.whl` 依赖：运行时为 `protobuf`（6.33.x）、`grpclib`（含 `h2`/`hpack`/`hyperframe`/`multidict`）、`click`、`prometheus-client`，仅测试期含 `mypy` 与 `types-protobuf` |
-| `@expat` | `2.6.4` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
+| `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线精确筛选的纯 Python `*-py3-none-any.whl` 依赖：运行时为 `protobuf`（7.37.x）、`grpclib`（含 `h2`/`hpack`/`hyperframe`/`multidict`）、`click`、`prometheus-client`，仅测试期含 `mypy` 与 `types-protobuf` |
+| `@expat` | `2.11.0` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
 | `@liblinkernsbypass` | `aa397589` | 原版零补丁 `bylaws/liblinkernsbypass`（BSD-2-Clause，独立 16 KB 对齐 `liblinkernsbypass.so`，仅导出 `android_linker_ns.h` 9 个公开符号，供 `libadrenotools.so` 与 `libhook_impl.so` 共用；默认路径零加载） |
 | `@libadrenotools` | `8fae8ce2` | 原版零补丁 `bylaws/libadrenotools`（BSD-2-Clause，3 个 16 KB 对齐 `.so`：`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`，动态链接 `liblinkernsbypass.so` 与 `libc++_shared.so`，与两份 `LICENSE` 打包入 APK `licenses/display/`）；仅在容器显式声明 `dev.rosetta.display.vulkan-driver` 时由 `DisplayRole` 按需 `dlopen` |
 | `@libxkbcommon` | `1.13.3` | 宿主 Wayland 键盘映射纯 C 核心库（`bazel/overlays/xkbcommon.BUILD.bazel`，无 `pkgconf`/`meson`、不编译 X11/Wayland CLI，按上游 `xkbcommon.map` 编为独立 16 KB 对齐 `libxkbcommon.so` 与 macOS `libxkbcommon.dylib` 供 `librosetta_display.so` 与宿主 `host_test` 动态链接，经内嵌 `keymap_us.xkb` 构造键位图，无需打包 `xkeyboard-config`） |
-| `@wayland` | `1.24.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
-| `@wayland_protocols` | `1.45` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
+| `@wayland` | `1.26.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
+| `@wayland_protocols` | `1.50` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
 | `@mesa` | `6e4a7708` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 固定；搭配 `bazel/overlays/mesa_guest_vulkan.patch` 与 `bazel/overlays/mesa_linux_vulkan.BUILD.frag` 交叉编译 Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）与无 LLVM Mesa Zink 桌面 GL 4.6 后端（动态链接 `libdrm.so.2` 与 Debian sysroot `libz.so.1`） |
 | `@libdrm` | `2.4.124` | 按上游可见性编译唯一客体共享库 `libdrm.so.2`（打包至 `lib/private/libdrm.so.2` 并软链至 `lib/xta64/`），供 Mesa Vulkan/Zink、gfxstream 客体库与 `libva-drm.so.2` 动态链接 |
 | `@xwayland_satellite` | `v0.8.3` | 无根 X11-to-Wayland 桥接器（MPL-2.0，原版零补丁源码），经隔离 `xsat_crate`（`@xwayland_satellite_crates`）与 `override_target_build_script` 复用仓内唯一 `@crates//:bindgen` 和 NDK `libclang` 交叉编译 Linux ARM64 二进制，打包至 `/mnt/asl/opt/graphics/bin/xwayland-satellite` 与 `licenses/xwayland-satellite-LICENSE.txt`（配套在 `@linux_arm64_gnu_sysroot` 中引入 `libxcb-{composite,res,cursor,render-util,image,util}`） |
-| `@harmonyos_sans` | 官方发布包 | Huawei HarmonyOS Sans / HarmonyOS Sans SC 原版未修改 TTF 字库与官方 `LICENSE.txt`，单份打包于 APK `assets/mnt/opt/graphics/share/fonts/harmonyos-sans/`，由 Android Compose UI、Arcane WebUI、宿主纯 Rust SSD 标题栏（`tiny-skia 0.11` + `fontdue 0.9`）与客体桌面共享 |
+| `@harmonyos_sans` | 官方发布包 | Huawei HarmonyOS Sans / HarmonyOS Sans SC 原版未修改 TTF 字库与官方 `LICENSE.txt`，单份打包于 APK `assets/mnt/opt/graphics/share/fonts/harmonyos-sans/`，由 Android Compose UI、Arcane WebUI、宿主纯 Rust SSD 标题栏（`tiny-skia 0.12` + `fontdue 0.9`）与客体桌面共享 |
 | `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），打包为 `assets/mnt/opt/init/tini`（随 `assets/mnt/` 1:1 只读挂入 `/mnt/asl/opt/init/tini`，并在 `--init` 时由 Sentry 从源命名空间只读 bind 到 `/sbin/docker-init`） |
 | `@guest_busybox` / `@mozilla_cacerts` | 见 `MODULE.bazel` | 固定版本的 ARM64 静态 BusyBox（仅测试夹具使用，不进入正式 APK）与内置 Arcane 镜像使用的根证书包 |
 
 Android 音频输出使用子模块 `3rdparty/oboe-rs`（组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)），通过 `MODULE.bazel` 原生 Bzlmod 模块 `@oboe_rs` 直接编译 `sys/oboe`（[Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)）为独立 16 KB 对齐的 `liboboe.so`。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。
 
-宿主 Wayland 协议状态机直接引用上游 [Smithay](https://github.com/Smithay/smithay)（固定提交 `1eb03be9`，仅启用 `wayland_frontend`、`default-features = false`，不 fork 至 `3rdparty/`）与 `xkbcommon 0.9`，在 `MODULE.bazel` 中以最小 `crate.annotation(patches = [...])` 挂载三处隔离补丁（待上游合入后移除）：
+宿主 Wayland 协议状态机直接引用上游 [Smithay](https://github.com/Smithay/smithay)（固定提交 `18f064c3`，仅启用 `wayland_frontend`、`default-features = false`，不 fork 至 `3rdparty/`）与 `xkbcommon 0.9`，在 `MODULE.bazel` 中以最小 `crate.annotation(patches = [...])` 挂载三处隔离补丁（待上游合入后移除）：
 
 - `bazel/overlays/smithay_android.patch`（上游 PR 跟进项）：新增 `Seat::add_keyboard_from_string`（免磁盘 `xkeyboard-config`）、Android `<v7` `KeymapFile` `memfd_create` 匿名回退、`TextInputActivation::cursor_rectangle_changed` 与 `compositor_input_method` 绑定期自动 `enter`、`Output::set_physical_size` 实时物理尺寸更新、`SelectionSource::client` 剪贴板属主识别、macOS `security_context` `socket_type` 兼容，以及修复上游 `impl Source for WlDataSource` 缺失的 `accepted -> wl_data_source.target` 转发；
 - `bazel/overlays/xkbcommon_crate.patch`：移除 `src/xkb/ffi.rs` 中硬编码的 `#[link(name = "xkbcommon")]`，避免裸 `-lxkbcommon` 污染宿主/RBE 查找路径，改为在编译为独立共享库 `libxkbcommon.so` / `libxkbcommon.dylib` 的前提下，由 `MODULE.bazel` 的 `link_deps` 显式动态链接 Bazel 编译的 `@libxkbcommon`；
@@ -67,14 +67,14 @@ Android 音频输出使用子模块 `3rdparty/oboe-rs`（组织维护的 [oboe-r
 
 | 子模块 | 上游 | 来源 | 基线 | 用途 | 补丁 |
 |---|---|---|---|---|---|
-| `gvisor` | gvisor/gvisor | fork | `go` 分支上 `release-20261109.0` 的合并点 | Sentry 用户态内核 | [gVisor 补丁](forks.md#gvisor-补丁系列) |
-| `moby` | moby/moby | fork | `docker-v29.10.0` | 进程内 dockerd 与 containerd | [moby 补丁](forks.md#3rdpartymoby7-个提交) |
-| `buildkit` | moby/buildkit | fork | `v0.35.0` | `docker build` | [buildkit 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
+| `gvisor` | gvisor/gvisor | fork | `go` 分支上 `release-20261207.0` 的合并点 | Sentry 用户态内核 | [gVisor 补丁](forks.md#gvisor-补丁系列) |
+| `moby` | moby/moby | fork | `docker-v29.10.1` | 进程内 dockerd 与 containerd | [moby 补丁](forks.md#3rdpartymoby7-个提交) |
+| `buildkit` | moby/buildkit | fork | `v0.35.1` | `docker build` | [buildkit 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `platforms` | containerd/platforms | fork | `v1.0.0-rc.5` | 镜像平台匹配 | [platforms 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `sys` | moby/sys | fork | `mount/v0.3.5` | mount 库（只替换 `moby/sys/mount`） | [sys 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
-| `arcane` | getarcaneapp/arcane | fork | `v3.1.1` | App 内置的容器管理界面 | [arcane 补丁](forks.md#3rdpartyarcane3-个提交) |
+| `arcane` | getarcaneapp/arcane | fork | `v3.2.1` | App 内置的容器管理界面 | [arcane 补丁](forks.md#3rdpartyarcane3-个提交) |
 | `mobileglues` | MobileGL-Dev/MobileGlues | fork | `e341beb` (`2.0.1`) | 客体图形栈的桌面 GL 默认后端与原生 Bazel `libmobileglues.so` / `glslangValidator` 构建 | [mobileglues 补丁](forks.md#3rdpartymobileglues7-个提交) · [渲染栈](../subsystems/media/rendering.md) |
-| `gfxstream` | google/gfxstream | fork | `ea1439df` | 客体 GLES 客户端与 Android 16 KB 对齐宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream6-个提交) · [渲染栈](../subsystems/media/rendering.md) |
+| `gfxstream` | google/gfxstream | fork | `d5932aa7` | 客体 GLES 客户端与 Android 16 KB 对齐宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream6-个提交) · [渲染栈](../subsystems/media/rendering.md) |
 | `oboe-rs` | katyo/oboe-rs | fork | `0.6.1`（`7ea2b9b`；Google Oboe `1.11.2`） | Android 音频 Oboe 绑定与原生 Bazel `liboboe.so` 构建 | [oboe-rs 补丁](forks.md#3rdpartyoboe-rs2-个提交) · [音频系统](../subsystems/media/audio.md) |
 | `box64` | ptitSeb/box64 | 原版 | `v0.4.4` | `guest/xta64` 的兼容层源码与原版对照 | — |
 

@@ -42,7 +42,7 @@ func (t *tcpNAT) init(g *Gateway) {
 }
 
 func (t *tcpNAT) handle(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
-	switch classify(id.LocalAddress) {
+	switch classify(id.Local.Addr()) {
 	case local:
 		return false
 	case unroutable:
@@ -85,7 +85,7 @@ func (t *tcpNAT) connect(request *tcp.ForwarderRequest) {
 		return
 	}
 	defer t.g.releaseSocket()
-	destination := addrPort(id.LocalAddress, id.LocalPort)
+	destination := id.Local
 	host, err := t.dialer.DialContext(t.g.ctx, "tcp", destination.String())
 	if err != nil {
 		reason, unreachable := unreachableReason(err)

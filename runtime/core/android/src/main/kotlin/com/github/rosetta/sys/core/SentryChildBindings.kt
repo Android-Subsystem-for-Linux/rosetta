@@ -18,7 +18,9 @@ import kotlinx.coroutines.withContext
 /** The sentry holds its executor address spaces and optional auxiliary child workers (e.g. display). */
 class SentryChildBindings(private val context: Context, parentScope: CoroutineScope) {
     private class ExecutorChild(val value: ExecutorBinding, val connection: ServiceBinding)
+
     private class AuxiliaryChild(val worker: WorkerRef, val connection: ServiceBinding)
+
     private val scope = CoroutineScope(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
     )

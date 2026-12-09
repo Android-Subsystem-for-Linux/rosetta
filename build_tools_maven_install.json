@@ -6,7 +6,7 @@
     "com.android.tools.build:builder": 676943807,
     "com.android.tools.build:gradle": 2072623841,
     "com.android.tools.lint:lint": -125129264,
-    "com.android.tools:r8": 1356289528,
+    "com.android.tools:r8": 1626198111,
     "com.google.dagger:hilt-android-gradle-plugin": 1254428044,
     "com.google.dagger:hilt-compiler": -2065608330,
     "com.google.devtools.ksp:symbol-processing-aa-embeddable": -1807396486,
@@ -20,9 +20,9 @@
     "org.jetbrains.kotlin:kotlin-metadata-jvm": -1220147707,
     "org.jetbrains.kotlin:kotlin-reflect": 1704618349,
     "org.jetbrains.kotlin:kotlin-stdlib": 1694659238,
-    "org.ow2.asm:asm": 1585548667,
-    "org.ow2.asm:asm-commons": -961517482,
-    "org.slf4j:slf4j-simple": -487947767,
+    "org.ow2.asm:asm": 1350841764,
+    "org.ow2.asm:asm-commons": 890415337,
+    "org.slf4j:slf4j-simple": -917181919,
     "repositories": 1670674627
   },
   "__RESOLVED_ARTIFACTS_HASH": {
@@ -43,17 +43,17 @@
     "com.android.tools.analytics-library:shared": 1541616566,
     "com.android.tools.analytics-library:tracker": 1487262226,
     "com.android.tools.build.jetifier:jetifier-core": -1627926216,
-    "com.android.tools.build.jetifier:jetifier-processor": 378491675,
+    "com.android.tools.build.jetifier:jetifier-processor": 1429895516,
     "com.android.tools.build:aapt2-proto": -64014290,
     "com.android.tools.build:aaptcompiler": -1696634730,
     "com.android.tools.build:apksig": -542660165,
     "com.android.tools.build:apkzlib": -658816640,
-    "com.android.tools.build:builder": 558407499,
+    "com.android.tools.build:builder": 895931938,
     "com.android.tools.build:builder-model": -1862511045,
     "com.android.tools.build:builder-test-api": -2129575509,
-    "com.android.tools.build:bundletool": 311711415,
-    "com.android.tools.build:gradle": 1298612787,
-    "com.android.tools.build:gradle-api": 1520133784,
+    "com.android.tools.build:bundletool": 984635611,
+    "com.android.tools.build:gradle": 319084970,
+    "com.android.tools.build:gradle-api": -1583049498,
     "com.android.tools.build:gradle-common-api": 595986986,
     "com.android.tools.build:gradle-settings-api": -1365810955,
     "com.android.tools.build:manifest-merger": 972585026,
@@ -62,17 +62,17 @@
     "com.android.tools.external.com-intellij:kotlin-compiler": 2064558163,
     "com.android.tools.external.org-jetbrains:uast": 1863710806,
     "com.android.tools.layoutlib:layoutlib-api": -173612423,
-    "com.android.tools.lint:lint": -900086173,
-    "com.android.tools.lint:lint-api": 1170692214,
-    "com.android.tools.lint:lint-checks": 1493929903,
+    "com.android.tools.lint:lint": 1124869981,
+    "com.android.tools.lint:lint-api": 356240824,
+    "com.android.tools.lint:lint-checks": -1781895136,
     "com.android.tools.lint:lint-model": -743696585,
-    "com.android.tools.lint:lint-typedef-remover": -619654194,
+    "com.android.tools.lint:lint-typedef-remover": -959338256,
     "com.android.tools.utp:gradle-work-action-api": -655022927,
     "com.android.tools:annotations": 664679266,
     "com.android.tools:common": 1818174415,
     "com.android.tools:dvlib": -1351699725,
     "com.android.tools:play-sdk-proto": 1534384005,
-    "com.android.tools:r8": 624328985,
+    "com.android.tools:r8": -1794263444,
     "com.android.tools:repository": 1647673295,
     "com.android.tools:sdk-common": -1375446799,
     "com.android.tools:sdklib": -147318436,
@@ -87,7 +87,7 @@
     "com.google.dagger:dagger": 1457475335,
     "com.google.dagger:dagger-compiler": 353745234,
     "com.google.dagger:dagger-spi": 201926995,
-    "com.google.dagger:hilt-android-gradle-plugin": -1979898560,
+    "com.google.dagger:hilt-android-gradle-plugin": -449027778,
     "com.google.dagger:hilt-compiler": 696024528,
     "com.google.devtools.ksp:symbol-processing-aa-embeddable": 400421669,
     "com.google.devtools.ksp:symbol-processing-api": 1356323503,
@@ -178,13 +178,13 @@
     "org.jetbrains:annotations": -1663747638,
     "org.jspecify:jspecify": 117231129,
     "org.jvnet.staxex:stax-ex": -1540368555,
-    "org.ow2.asm:asm": -1385251582,
-    "org.ow2.asm:asm-analysis": 406759724,
-    "org.ow2.asm:asm-commons": -1289057325,
-    "org.ow2.asm:asm-tree": 1481382205,
-    "org.ow2.asm:asm-util": -1860008386,
-    "org.slf4j:slf4j-api": -1521593912,
-    "org.slf4j:slf4j-simple": -662389614,
+    "org.ow2.asm:asm": -406993722,
+    "org.ow2.asm:asm-analysis": 60986661,
+    "org.ow2.asm:asm-commons": 1705619162,
+    "org.ow2.asm:asm-tree": -1950755079,
+    "org.ow2.asm:asm-util": -67549029,
+    "org.slf4j:slf4j-api": -736053657,
+    "org.slf4j:slf4j-simple": -506243416,
     "org.tensorflow:tensorflow-lite-metadata": 545129459,
     "org.xerial:sqlite-jdbc": -555770884
   },
@@ -467,9 +467,9 @@
     },
     "com.android.tools:r8": {
       "shasums": {
-        "jar": "4707833a0187bc2715a0f7da0193954a27e411bfdf2f4ebdd320d35fdb630a35"
+        "jar": "1067d4bb884a065f7a73119e8adbfecfe260d5c53018a4cb4f2592061cbf62a2"
       },
-      "version": "9.5.34"
+      "version": "9.6.1"
     },
     "com.android.tools:repository": {
       "shasums": {
@@ -1088,9 +1088,9 @@
     },
     "org.ow2.asm:asm": {
       "shasums": {
-        "jar": "03d99a74ad1ee5c71334ef67437f4ef4fe3488caa7c96d8645abc73c8e2017d4"
+        "jar": "ae4e6e10d59d0a1500317764b21881ad883f8550e33c66e6142f7032c6fb566c"
       },
-      "version": "9.9"
+      "version": "9.11.1"
     },
     "org.ow2.asm:asm-analysis": {
       "shasums": {
@@ -1100,15 +1100,15 @@
     },
     "org.ow2.asm:asm-commons": {
       "shasums": {
-        "jar": "db2f6f26150bbe7c126606b4a1151836bcc22a1e05a423b3585698bece995ff8"
+        "jar": "6a5095ec53726156a78b2cd2efd45bc4e877754eca7c234f61224a53d6bfa661"
       },
-      "version": "9.9"
+      "version": "9.11.1"
     },
     "org.ow2.asm:asm-tree": {
       "shasums": {
-        "jar": "42178f3775c9c63f9e5e1446747d29b4eca4d91bd6e75e5c43cfa372a47d38c6"
+        "jar": "2b15c3c1b288a9fad3bb2cd6d988ba9521554914ed1f2a2029141fa3f483154a"
       },
-      "version": "9.9"
+      "version": "9.11.1"
     },
     "org.ow2.asm:asm-util": {
       "shasums": {
@@ -1118,15 +1118,15 @@
     },
     "org.slf4j:slf4j-api": {
       "shasums": {
-        "jar": "7b751d952061954d5abfed7181c1f645d336091b679891591d63329c622eb832"
+        "jar": "7e1446499b359675d8aabe6af2de86b85e72ae8a2a932c0b40d0e5ba57097439"
       },
-      "version": "2.0.17"
+      "version": "2.0.20"
     },
     "org.slf4j:slf4j-simple": {
       "shasums": {
-        "jar": "ddfea59ac074c6d3e24ac2c38622d2d963895e17f70b38ed4bdae4d780be6964"
+        "jar": "8e701404786a4f87219d39d4853c86dfe4e86ae99376a39749df6c08e75022e0"
       },
-      "version": "2.0.17"
+      "version": "2.0.20"
     },
     "org.tensorflow:tensorflow-lite-metadata": {
       "shasums": {
@@ -1158,10 +1158,9 @@
     "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.2.10": "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.5.0",
     "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0": "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.9.0",
     "org.jetbrains:annotations:13.0": "org.jetbrains:annotations:23.0.0",
-    "org.ow2.asm:asm-commons:9.8": "org.ow2.asm:asm-commons:9.9",
+    "org.ow2.asm:asm-tree:9.9": "org.ow2.asm:asm-tree:9.11.1",
     "org.ow2.asm:asm-util:8.0.1": "org.ow2.asm:asm-util:9.9",
-    "org.ow2.asm:asm:9.8": "org.ow2.asm:asm:9.9",
-    "org.slf4j:slf4j-api:1.7.30": "org.slf4j:slf4j-api:2.0.17"
+    "org.slf4j:slf4j-api:1.7.30": "org.slf4j:slf4j-api:2.0.20"
   },
   "dependencies": {
     "androidx.annotation:annotation": [
@@ -3979,6 +3978,7 @@
     "com.android.tools:r8": [
       "com.android.tools.r8",
       "com.android.tools.r8.androidapi",
+      "com.android.tools.r8.assistant.cli",
       "com.android.tools.r8.assistant.postprocessing",
       "com.android.tools.r8.assistant.runtime",
       "com.android.tools.r8.com.google.protobuf",
@@ -3990,11 +3990,13 @@
       "com.android.tools.r8.diagnostic.internal",
       "com.android.tools.r8.errors",
       "com.android.tools.r8.experimental.graphinfo",
+      "com.android.tools.r8.features.diagnostic",
       "com.android.tools.r8.graph",
       "com.android.tools.r8.graph.proto",
+      "com.android.tools.r8.horizontalclassmerging",
+      "com.android.tools.r8.horizontalclassmerging.policies",
       "com.android.tools.r8.inspector",
       "com.android.tools.r8.internal",
-      "com.android.tools.r8.ir.analysis.value",
       "com.android.tools.r8.ir.desugar.desugaredlibrary.lint",
       "com.android.tools.r8.ir.optimize",
       "com.android.tools.r8.ir.optimize.inliner",
@@ -4027,7 +4029,8 @@
       "com.android.tools.r8.threading.providers.singlethreaded",
       "com.android.tools.r8.tracereferences",
       "com.android.tools.r8.utils",
-      "com.android.tools.r8.utils.positions"
+      "com.android.tools.r8.utils.positions",
+      "com.android.tools.r8.utils.timing"
     ],
     "com.android.tools:repository": [
       "com.android.repository",
@@ -7388,8 +7391,8 @@
       ]
     },
     "com.android.tools:r8": {
-      "com.android.tools.r8.internal.p82": [
-        "com.android.tools.r8.internal.gm1"
+      "com.android.tools.r8.internal.n62": [
+        "com.android.tools.r8.internal.sk1"
       ]
     },
     "com.google.dagger:dagger-compiler": {

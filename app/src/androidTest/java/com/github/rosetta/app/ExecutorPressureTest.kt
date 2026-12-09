@@ -291,6 +291,7 @@ class ExecutorPressureTest {
 
         /** A test container: a named top-level Sentry of this fixture's tree. */
         class Container(val id: String, val worker: WorkerId, sentry: ISentry) : ISentry by sentry
+
         private val reservations = mutableListOf<Pair<WorkerId, String>>()
 
         suspend fun start(
@@ -534,8 +535,11 @@ class ExecutorPressureTest {
     private class DatabaseContext(base: Context, private val directory: File) :
         ContextWrapper(base) {
         override fun getApplicationContext(): Context = this
+
         override fun getDataDir(): File = directory
+
         override fun getCacheDir(): File = File(directory, "cache").apply { mkdirs() }
+
         override fun getDatabasePath(name: String): File = File(directory, "databases").apply {
             mkdirs()
         }.resolve(name)

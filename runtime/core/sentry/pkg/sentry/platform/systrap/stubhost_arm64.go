@@ -358,6 +358,14 @@ func NewHosted(opts platform.Options, host *hostedhost.Host, nativeThreads int, 
 	if host == nil || nativeThreads < 1 || nativeThreads > 128 || maximum != 0 {
 		return nil, fmt.Errorf("systrap: 宿主或线程参数非法;容量必须由真实执行端承诺")
 	}
+	if err := hostarch.CheckHostPageSize(); err != nil {
+		return nil, err
+	}
+	if hostarch.PageSize != uintptr(hostedPageSize) ||
+		sysmsg.PerThreadMemSize != uintptr(hostedPerThreadMemSize) ||
+		sysmsg.SpinningQueueMemSize != uintptr(hostedPageSize) {
+		return nil, fmt.Errorf("systrap: hosted 执行端固定 4K 协议页布局，宿主页大小 %d 不兼容", hostarch.PageSize)
+	}
 	configureSystrapAddressSpace()
 	archState.Init()
 	maxSysmsgThreads = nativeThreads
@@ -385,10 +393,13 @@ func NewHosted(opts platform.Options, host *hostedhost.Host, nativeThreads int, 
 // Hosted 私有协议区的逻辑标签，不在 sentry 或执行端原地 mmap；
 // 由 tools/hosted-abi 在编译期导出给 Rust，两边共享同一份布局定义。
 const (
+	hostedPageSize              uint64 = hostarch.MinPageSize
+	hostedPageMask              uint64 = hostedPageSize - 1
+	hostedPerThreadMemSize      uint64 = 8 * hostedPageSize
 	hostedStubStart             uint64 = 1 << 47
-	hostedSysmsgStack           uint64 = hostedStubStart + sysmsg.PerThreadMemSize
-	hostedContextQueueRegionLen uint64 = (uint64(unsafe.Sizeof(contextQueue{})) + hostarch.PageMask) &^ hostarch.PageMask
-	hostedContextRegionOffset   uint64 = hostedContextQueueRegionLen + sysmsg.SpinningQueueMemSize
+	hostedSysmsgStack           uint64 = hostedStubStart + hostedPerThreadMemSize
+	hostedContextQueueRegionLen uint64 = (uint64(unsafe.Sizeof(contextQueue{})) + hostedPageMask) &^ hostedPageMask
+	hostedContextRegionOffset   uint64 = hostedContextQueueRegionLen + hostedPageSize
 	hostedContextRegionLen      uint64 = uint64(sysmsg.AllocatedSizeofThreadContextStruct) * (maxGuestContexts + 1)
 	hostedStubEndOffset         uint64 = hostedContextRegionOffset + hostedContextRegionLen
 )

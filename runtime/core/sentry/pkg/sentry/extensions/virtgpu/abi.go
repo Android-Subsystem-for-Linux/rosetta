@@ -258,8 +258,9 @@ func put64(b []byte, off int, v uint64) {
 }
 
 func pageRoundUp(size uint64) (uint64, bool) {
-	if size == 0 || size > math.MaxUint64-hostarch.PageSize {
+	pageSize := uint64(hostarch.PageSize)
+	if size == 0 || size > math.MaxUint64-pageSize {
 		return 0, false
 	}
-	return (size + hostarch.PageSize - 1) &^ (hostarch.PageSize - 1), true
+	return (size + pageSize - 1) &^ (pageSize - 1), true
 }

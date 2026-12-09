@@ -58,9 +58,13 @@ class WorkerStore internal constructor(
     }
 
     suspend fun get(id: WorkerId): Record? = dao.get(id)?.let(::record)
+
     suspend fun all(): List<Record> = dao.all().map(::record)
+
     suspend fun children(parent: WorkerId): List<Record> = dao.children(parent).map(::record)
+
     suspend fun named(name: String): Record? = dao.named(name)?.let(::record)
+
     suspend fun occupiedCount(): Int = dao.occupiedCount()
 
     suspend fun describe(value: WorkerDescription) {

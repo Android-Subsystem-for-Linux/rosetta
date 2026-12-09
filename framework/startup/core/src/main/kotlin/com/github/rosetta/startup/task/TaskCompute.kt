@@ -25,8 +25,11 @@ class TaskCompute<T>(
 ) {
     private sealed interface State<out T> {
         data object Idle : State<Nothing>
+
         data class Running<T>(val deferred: CompletableDeferred<TaskOutcome<T>>) : State<T>
+
         data class Completed<T>(val outcome: TaskOutcome<T>) : State<T>
+
         data class Failed(
             val error: Throwable,
             val scheduleNanos: Long,

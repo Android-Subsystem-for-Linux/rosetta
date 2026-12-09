@@ -65,8 +65,10 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         object RootfsSerializer : KSerializer<Rootfs> {
             override val descriptor =
                 PrimitiveSerialDescriptor("rosetta.hosted.Rootfs", PrimitiveKind.STRING)
+
             override fun serialize(encoder: Encoder, value: Rootfs) =
                 encoder.encodeString(Base64.getEncoder().encodeToString(value.toByteArray()))
+
             override fun deserialize(decoder: Decoder): Rootfs =
                 Rootfs.parseFrom(Base64.getDecoder().decode(decoder.decodeString()))
         }
@@ -78,8 +80,10 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override val key = RoleKey("sentry")
         override val argumentsType = Arguments::class.java
         override val argumentsSerializer = Arguments.serializer()
+
         override fun create(arguments: Arguments, environment: WorkerEnvironment) =
             SentryRole(arguments, environment)
+
         override fun asInterface(binder: IBinder): ISentry = ISentry.Stub.asInterface(binder)
     }
 

@@ -72,7 +72,7 @@ func (h *Host) Dial(network, address string) (net.Conn, error) {
 		return nil, fmt.Errorf("network: dialing %s: %w", address, err)
 	}
 	ip := remote.Addr().Unmap()
-	target := tcpip.FullAddress{Addr: tcpip.AddrFromSlice(ip.AsSlice()), Port: remote.Port()}
+	target := tcpip.FullAddress{Addr: ip, Port: remote.Port()}
 	switch network {
 	case "tcp":
 		ctx, cancel := context.WithTimeout(h.ctx, dialTimeout)

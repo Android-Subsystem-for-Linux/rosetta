@@ -29,8 +29,8 @@ calloop = { version = "0.14", default-features = false }
 fontdue = "0.9"
 libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "time"] }
-smithay = { git = "https://github.com/Smithay/smithay", rev = "1eb03be98863c302525558527762aa08e25c2b83", default-features = false, features = ["wayland_frontend"] }
-tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+smithay = { git = "https://github.com/Smithay/smithay", rev = "18f064c34da9d5d4aa32f0ba44408e5934f2475c", default-features = false, features = ["wayland_frontend"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
 wayland-protocols = { version = "0.32", features = ["server", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["server"] }
@@ -40,7 +40,7 @@ xkbcommon = { version = "0.9", default-features = false, features = ["wayland"] 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false, optional = true }
 ash = { version = "0.38", default-features = false, features = ["loaded"], optional = true }
-magma-gpu = { version = "=0.1.85", optional = true }
+magma-gpu = { version = "=0.1.91", optional = true }
 ndk-sys = { version = "0.6", optional = true }
 uniffi = { version = "=0.33.0", default-features = false, features = ["tokio"], optional = true }
 
