@@ -31,5 +31,5 @@ NOTICE.toolchain (linked dynamically via libc++_shared.so). Rust-runtime.txt
 lists the Rust libraries linked by the audio module, with their author
 attributions and applicable MIT and MPL-2.0 terms. The repository pins exact
 versions in Cargo.lock, MODULE.bazel (with Bazel overlays for PulseAudio 17.0,
-libsndfile 1.2.2, speexdsp 1.2.1 and mimalloc 3.3.2), 3rdparty/oboe-rs, and
+libsndfile 1.2.2, speexdsp 1.2.1 and mimalloc 3.4.5), 3rdparty/oboe-rs, and
 bazel/toolchains/android_versions.bzl (NDK version setting).
