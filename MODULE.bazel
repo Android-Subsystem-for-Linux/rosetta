@@ -629,6 +629,7 @@ crate.from_cargo(
         "//guest/graphics/egl:Cargo.toml",
         "//guest/graphics/gbm:Cargo.toml",
         "//guest/graphics/gles:Cargo.toml",
+        "//guest/graphics/vaapi:Cargo.toml",
         "//guest/xta64:Cargo.toml",
         "//runtime/audio/native:Cargo.toml",
         "//runtime/core/shim:Cargo.toml",

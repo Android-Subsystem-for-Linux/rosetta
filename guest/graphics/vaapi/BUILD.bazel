@@ -1,68 +1,56 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
-cc_library(
-    name = "vaapi_pack",
-    srcs = [
-        "h264_pack.c",
-        "hevc_pack.c",
-    ],
-    hdrs = [
-        "bitstream.h",
-        "codec_pack.h",
-    ],
-    copts = [
-        "-std=c17",
-        "-D_GNU_SOURCE",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-fvisibility=hidden",
-    ],
-    tags = ["manual"],
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
 )
 
-cc_binary(
-    name = "asl_drv_video.so",
-    srcs = [
-        "v4l2_client.c",
-        "v4l2_client.h",
-        "va_driver.c",
-        "va_image.c",
-        "va_internal.h",
-        "va_picture.c",
+cargo_build_script(
+    name = "build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "ASL_SYSROOT_MARKER": "$(execpath @linux_arm64_gnu_sysroot//:sysroot_marker)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "wrapper.h",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "@linux_arm64_gnu_sysroot//:sysroot",
+        "@linux_arm64_gnu_sysroot//:sysroot_marker",
     ],
-    copts = [
-        "-std=c17",
-        "-D_GNU_SOURCE",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-fvisibility=hidden",
-    ],
-    linkopts = [
-        "-Wl,-soname,asl_drv_video.so",
-        "-Wl,--no-undefined",
-        "-Wl,--disable-new-dtags",
-        "-Wl,-rpath,$ORIGIN:$ORIGIN/private:$ORIGIN/..:$ORIGIN/../private",
-        "-lpthread",
-    ],
-    linkshared = True,
+    edition = "2024",
+    rundir = ".",
     tags = ["manual"],
-    deps = [":vaapi_pack"],
+    deps = ["@crates//:bindgen"],
 )
 
-cc_test(
-    name = "bitstream_test",
-    srcs = [
-        "bitstream.h",
-        "bitstream_test.c",
+rust_shared_library(
+    name = "asl-vaapi",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_vaapi",
+    edition = "2024",
+    rustc_flags = ["-Crelocation-model=pic"],
+    tags = ["manual"],
+    deps = [
+        ":build_script",
+        "@crates//:libc",
+        "@crates//:rustix",
     ],
-    copts = [
-        "-std=c17",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-    ],
+)
+
+rust_test(
+    name = "host_test",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_vaapi",
+    edition = "2024",
+    deps = ["@crates//:libc"],
 )

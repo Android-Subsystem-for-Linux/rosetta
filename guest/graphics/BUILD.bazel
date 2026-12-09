@@ -86,7 +86,7 @@ linux_guest_opt_artifact(
 linux_guest_opt_artifact(
     name = "asl_vaapi_so",
     out = "asl_drv_video.so",
-    src = "//guest/graphics/vaapi:asl_drv_video.so",
+    src = "//guest/graphics/vaapi:asl-vaapi",
 )
 
 linux_guest_opt_artifact(

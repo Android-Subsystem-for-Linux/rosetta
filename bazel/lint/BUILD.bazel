@@ -30,6 +30,7 @@ _RUST_2024_TARGETS = [
     "//guest/graphics/egl:rust_srcs",
     "//guest/graphics/gbm:rust_srcs",
     "//guest/graphics/gles:rust_srcs",
+    "//guest/graphics/vaapi:rust_srcs",
     "//guest/xta64:rust_srcs",
     "//runtime/audio/native:rust_srcs",
     "//runtime/display/native:rust_srcs",

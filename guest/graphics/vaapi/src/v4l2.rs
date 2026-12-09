@@ -1,0 +1,531 @@
+//! V4L2 M2M stateful decoder client over `/dev/video0`.
+
+use crate::sys;
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    fd::{AsRawFd, FromRawFd, OwnedFd},
+    fs::{Mode, OFlags, open},
+    io::Errno,
+    mm::{MapFlags, ProtFlags, mmap, munmap},
+};
+use std::{ffi::c_void, mem::MaybeUninit, ptr::NonNull};
+
+pub const MAX_OUT_BUFS: u32 = 6;
+pub const MAX_CAP_BUFS: u32 = 32;
+
+#[derive(Default, Clone, Copy)]
+pub struct V4l2Caps {
+    pub has_h264: bool,
+    pub has_hevc: bool,
+    pub has_vp8: bool,
+    pub has_vp9: bool,
+    pub has_av1: bool,
+    pub has_p010: bool,
+    pub max_w_h264: u32,
+    pub max_h_h264: u32,
+    pub max_w_hevc: u32,
+    pub max_h_hevc: u32,
+    pub max_w_vp8: u32,
+    pub max_h_vp8: u32,
+    pub max_w_vp9: u32,
+    pub max_h_vp9: u32,
+    pub max_w_av1: u32,
+    pub max_h_av1: u32,
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct V4l2Frame {
+    pub cap_index: u32,
+    pub pts_us: i64,
+    pub width: u32,
+    pub height: u32,
+    pub stride_y: u32,
+    pub stride_uv: u32,
+    pub uv_offset: u32,
+    pub sizeimage: u32,
+    pub crop_w: u32,
+    pub crop_h: u32,
+    pub fourcc: u32,
+}
+
+pub enum DequeueResult {
+    Frame(V4l2Frame),
+    WouldBlock,
+    EosOrError,
+}
+
+struct OutBuf {
+    ptr: NonNull<u8>,
+    length: usize,
+    in_use: bool,
+}
+
+// SAFETY: OutBuf wraps a MAP_SHARED V4L2 output buffer exclusively owned by V4l2Decoder
+// and accessed under the driver Mutex.
+unsafe impl Send for OutBuf {}
+
+impl Drop for OutBuf {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` was returned by `mmap` with `self.length` bytes and has not been unmapped.
+        let _ = unsafe { munmap(self.ptr.as_ptr().cast::<c_void>(), self.length) };
+    }
+}
+
+pub struct V4l2Decoder {
+    fd: OwnedFd,
+    started: bool,
+    draining: bool,
+    cap_fourcc: u32,
+    cap_width: u32,
+    cap_height: u32,
+    cap_stride_y: u32,
+    cap_sizeimage: u32,
+    crop_w: u32,
+    crop_h: u32,
+    out_bufs: Vec<OutBuf>,
+}
+
+fn xioctl<T>(fd: &OwnedFd, req: libc::c_ulong, arg: &mut T) -> Result<(), Errno> {
+    loop {
+        // SAFETY: `fd` is a valid open V4L2 device descriptor and `arg` points to the
+        // kernel-expected struct for `req`.
+        let rc = unsafe { libc::ioctl(fd.as_raw_fd(), req, (arg as *mut T).cast::<c_void>()) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = Errno::from_raw_os_error(
+            std::io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EIO),
+        );
+        if err != Errno::INTR {
+            return Err(err);
+        }
+    }
+}
+
+pub fn dmabuf_sync(fd: &OwnedFd, flags: u64) -> Result<(), Errno> {
+    let mut sync = sys::dma_buf_sync { flags };
+    xioctl(fd, sys::ASL_DMA_BUF_IOCTL_SYNC, &mut sync)
+}
+
+fn zeroed<T>() -> T {
+    // SAFETY: All V4L2 C ABI structs are POD types where all-zero is a valid representation.
+    unsafe { MaybeUninit::zeroed().assume_init() }
+}
+
+fn query_max_size(fd: &OwnedFd, fourcc: u32) -> (u32, u32) {
+    let mut fs: sys::v4l2_frmsizeenum = zeroed();
+    fs.index = 0;
+    fs.pixel_format = fourcc;
+    if xioctl(fd, sys::ASL_VIDIOC_ENUM_FRAMESIZES, &mut fs).is_ok()
+        && fs.type_ == sys::V4L2_FRMSIZE_TYPE_STEPWISE
+    {
+        // SAFETY: `fs.type_ == V4L2_FRMSIZE_TYPE_STEPWISE` selects the `stepwise` union field.
+        let sw = unsafe { fs.__bindgen_anon_1.stepwise };
+        (sw.max_width, sw.max_height)
+    } else {
+        (3840, 2160)
+    }
+}
+
+pub fn probe_caps() -> Option<V4l2Caps> {
+    let fd = open(
+        c"/dev/video0",
+        OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut cap: sys::v4l2_capability = zeroed();
+    xioctl(&fd, sys::ASL_VIDIOC_QUERYCAP, &mut cap).ok()?;
+    let dev_caps = if (cap.capabilities & sys::V4L2_CAP_DEVICE_CAPS) != 0 {
+        cap.device_caps
+    } else {
+        cap.capabilities
+    };
+    if (dev_caps & sys::V4L2_CAP_VIDEO_M2M_MPLANE) == 0 || (dev_caps & sys::V4L2_CAP_STREAMING) == 0
+    {
+        return None;
+    }
+
+    let mut out = V4l2Caps::default();
+    for i in 0..32u32 {
+        let mut fm: sys::v4l2_fmtdesc = zeroed();
+        fm.index = i;
+        fm.type_ = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+        if xioctl(&fd, sys::ASL_VIDIOC_ENUM_FMT, &mut fm).is_err() {
+            break;
+        }
+        match fm.pixelformat {
+            f if f == sys::ASL_V4L2_PIX_FMT_H264 => {
+                out.has_h264 = true;
+                (out.max_w_h264, out.max_h_h264) = query_max_size(&fd, f);
+            }
+            f if f == sys::ASL_V4L2_PIX_FMT_HEVC => {
+                out.has_hevc = true;
+                (out.max_w_hevc, out.max_h_hevc) = query_max_size(&fd, f);
+            }
+            f if f == sys::ASL_V4L2_PIX_FMT_VP8 => {
+                out.has_vp8 = true;
+                (out.max_w_vp8, out.max_h_vp8) = query_max_size(&fd, f);
+            }
+            f if f == sys::ASL_V4L2_PIX_FMT_VP9 => {
+                out.has_vp9 = true;
+                (out.max_w_vp9, out.max_h_vp9) = query_max_size(&fd, f);
+            }
+            f if f == sys::ASL_V4L2_PIX_FMT_AV1 => {
+                out.has_av1 = true;
+                (out.max_w_av1, out.max_h_av1) = query_max_size(&fd, f);
+            }
+            _ => {}
+        }
+    }
+
+    for i in 0..16u32 {
+        let mut fm: sys::v4l2_fmtdesc = zeroed();
+        fm.index = i;
+        fm.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        if xioctl(&fd, sys::ASL_VIDIOC_ENUM_FMT, &mut fm).is_err() {
+            break;
+        }
+        if fm.pixelformat == sys::ASL_V4L2_PIX_FMT_P010 {
+            out.has_p010 = true;
+        }
+    }
+
+    (out.has_h264 || out.has_hevc || out.has_vp8 || out.has_vp9 || out.has_av1).then_some(out)
+}
+
+impl V4l2Decoder {
+    pub fn open(
+        out_fourcc: u32,
+        cap_fourcc: u32,
+        width: u32,
+        height: u32,
+        cap_slots: u32,
+    ) -> Result<Self, Errno> {
+        let fd = open(
+            c"/dev/video0",
+            OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+
+        let mut sub: sys::v4l2_event_subscription = zeroed();
+        sub.type_ = sys::V4L2_EVENT_SOURCE_CHANGE;
+        let _ = xioctl(&fd, sys::ASL_VIDIOC_SUBSCRIBE_EVENT, &mut sub);
+
+        let mut ofmt: sys::v4l2_format = zeroed();
+        ofmt.type_ = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+        // SAFETY: `ofmt.type_` is `VIDEO_OUTPUT_MPLANE`, selecting `pix_mp`.
+        unsafe {
+            ofmt.fmt.pix_mp.width = width;
+            ofmt.fmt.pix_mp.height = height;
+            ofmt.fmt.pix_mp.pixelformat = out_fourcc;
+            ofmt.fmt.pix_mp.num_planes = 1;
+            ofmt.fmt.pix_mp.plane_fmt[0].sizeimage = 2 * 1024 * 1024;
+        }
+        xioctl(&fd, sys::ASL_VIDIOC_S_FMT, &mut ofmt)?;
+
+        let mut cfmt: sys::v4l2_format = zeroed();
+        cfmt.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        cfmt.fmt.pix_mp.width = width;
+        cfmt.fmt.pix_mp.height = height;
+        cfmt.fmt.pix_mp.pixelformat = cap_fourcc;
+        cfmt.fmt.pix_mp.num_planes = 1;
+        xioctl(&fd, sys::ASL_VIDIOC_S_FMT, &mut cfmt)?;
+
+        let mut dec = Self {
+            fd,
+            started: false,
+            draining: false,
+            cap_fourcc,
+            cap_width: width,
+            cap_height: height,
+            cap_stride_y: width,
+            cap_sizeimage: 0,
+            crop_w: width,
+            crop_h: height,
+            out_bufs: Vec::new(),
+        };
+        dec.refresh_capture_geometry();
+
+        let mut req: sys::v4l2_requestbuffers = zeroed();
+        req.count = MAX_OUT_BUFS;
+        req.type_ = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+        req.memory = sys::V4L2_MEMORY_MMAP;
+        xioctl(&dec.fd, sys::ASL_VIDIOC_REQBUFS, &mut req)?;
+        if req.count == 0 {
+            return Err(Errno::NOMEM);
+        }
+        let out_count = req.count.min(MAX_OUT_BUFS);
+        for i in 0..out_count {
+            let mut pl: sys::v4l2_plane = zeroed();
+            let mut q: sys::v4l2_buffer = zeroed();
+            q.type_ = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+            q.memory = sys::V4L2_MEMORY_MMAP;
+            q.index = i;
+            q.length = 1;
+            q.m.planes = &mut pl;
+            xioctl(&dec.fd, sys::ASL_VIDIOC_QUERYBUF, &mut q)?;
+            // SAFETY: `pl` was populated by `VIDIOC_QUERYBUF` for `V4L2_MEMORY_MMAP`,
+            // so `pl.m.mem_offset` and `pl.length` describe a valid mmap region on `dec.fd`.
+            let offset = unsafe { pl.m.mem_offset };
+            let ptr = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    pl.length as usize,
+                    ProtFlags::READ | ProtFlags::WRITE,
+                    MapFlags::SHARED,
+                    &dec.fd,
+                    u64::from(offset),
+                )?
+            };
+            let ptr = NonNull::new(ptr.cast::<u8>()).ok_or(Errno::NOMEM)?;
+            dec.out_bufs.push(OutBuf {
+                ptr,
+                length: pl.length as usize,
+                in_use: false,
+            });
+        }
+
+        let mut creq: sys::v4l2_requestbuffers = zeroed();
+        creq.count = cap_slots.clamp(8, MAX_CAP_BUFS);
+        creq.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        creq.memory = sys::V4L2_MEMORY_MMAP;
+        xioctl(&dec.fd, sys::ASL_VIDIOC_REQBUFS, &mut creq)?;
+        if creq.count == 0 {
+            return Err(Errno::NOMEM);
+        }
+        for i in 0..creq.count {
+            dec.requeue_capture(i)?;
+        }
+
+        let mut out_type = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+        let mut cap_type = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        xioctl(&dec.fd, sys::ASL_VIDIOC_STREAMON, &mut out_type)?;
+        xioctl(&dec.fd, sys::ASL_VIDIOC_STREAMON, &mut cap_type)?;
+        dec.started = true;
+        Ok(dec)
+    }
+
+    fn refresh_capture_geometry(&mut self) {
+        let mut fmt: sys::v4l2_format = zeroed();
+        fmt.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        if xioctl(&self.fd, sys::ASL_VIDIOC_G_FMT, &mut fmt).is_ok() {
+            // SAFETY: `fmt.type_` is `VIDEO_CAPTURE_MPLANE`, selecting `pix_mp`.
+            let mp = unsafe { fmt.fmt.pix_mp };
+            self.cap_width = mp.width;
+            self.cap_height = mp.height;
+            self.cap_fourcc = mp.pixelformat;
+            self.cap_stride_y = if mp.plane_fmt[0].bytesperline != 0 {
+                mp.plane_fmt[0].bytesperline
+            } else {
+                mp.width
+            };
+            self.cap_sizeimage = mp.plane_fmt[0].sizeimage;
+        }
+        let mut sel: sys::v4l2_selection = zeroed();
+        sel.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        sel.target = sys::V4L2_SEL_TGT_COMPOSE;
+        if xioctl(&self.fd, sys::ASL_VIDIOC_G_SELECTION, &mut sel).is_ok()
+            && sel.r.width > 0
+            && sel.r.height > 0
+        {
+            self.crop_w = sel.r.width;
+            self.crop_h = sel.r.height;
+        } else {
+            self.crop_w = self.cap_width;
+            self.crop_h = self.cap_height;
+        }
+    }
+
+    fn drain_events(&mut self) {
+        let mut ev: sys::v4l2_event = zeroed();
+        while xioctl(&self.fd, sys::ASL_VIDIOC_DQEVENT, &mut ev).is_ok() {
+            if ev.type_ == sys::V4L2_EVENT_SOURCE_CHANGE {
+                self.refresh_capture_geometry();
+            }
+        }
+    }
+
+    fn reclaim_done_outputs(&mut self) {
+        loop {
+            let mut pl: sys::v4l2_plane = zeroed();
+            let mut buf: sys::v4l2_buffer = zeroed();
+            buf.type_ = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+            buf.memory = sys::V4L2_MEMORY_MMAP;
+            buf.length = 1;
+            buf.m.planes = &mut pl;
+            if xioctl(&self.fd, sys::ASL_VIDIOC_DQBUF, &mut buf).is_err() {
+                break;
+            }
+            if let Some(slot) = self.out_bufs.get_mut(buf.index as usize) {
+                slot.in_use = false;
+            }
+        }
+    }
+
+    pub fn submit_frame(&mut self, data: &[u8], pts_us: i64, keyframe: bool) -> Result<(), Errno> {
+        if !self.started {
+            return Err(Errno::INVAL);
+        }
+        if self.draining {
+            let mut cmd: sys::v4l2_decoder_cmd = zeroed();
+            cmd.cmd = sys::V4L2_DEC_CMD_START;
+            let _ = xioctl(&self.fd, sys::ASL_VIDIOC_DECODER_CMD, &mut cmd);
+            self.draining = false;
+        }
+
+        let mut slot_idx = None;
+        for _ in 0..200 {
+            self.reclaim_done_outputs();
+            if let Some(idx) = self.out_bufs.iter().position(|b| !b.in_use) {
+                slot_idx = Some(idx);
+                break;
+            }
+            let mut pfd = [PollFd::new(&self.fd, PollFlags::OUT | PollFlags::PRI)];
+            let timeout = Timespec {
+                tv_sec: 0,
+                tv_nsec: 10_000_000,
+            };
+            let _ = poll(&mut pfd, Some(&timeout));
+            if pfd[0].revents().contains(PollFlags::PRI) {
+                self.drain_events();
+            }
+        }
+        let idx = slot_idx.ok_or(Errno::AGAIN)?;
+        let slot = &mut self.out_bufs[idx];
+        if data.len() > slot.length {
+            return Err(Errno::MSGSIZE);
+        }
+        // SAFETY: `slot.ptr` is valid for `slot.length >= data.len()` bytes and `slot.in_use` is false.
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), slot.ptr.as_ptr(), data.len());
+        }
+
+        let mut pl: sys::v4l2_plane = zeroed();
+        let mut buf: sys::v4l2_buffer = zeroed();
+        pl.bytesused = data.len() as u32;
+        pl.length = slot.length as u32;
+        buf.index = idx as u32;
+        buf.type_ = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+        buf.memory = sys::V4L2_MEMORY_MMAP;
+        buf.length = 1;
+        buf.m.planes = &mut pl;
+        buf.timestamp.tv_sec = pts_us.div_euclid(1_000_000);
+        buf.timestamp.tv_usec = pts_us.rem_euclid(1_000_000);
+        if keyframe {
+            buf.flags |= sys::V4L2_BUF_FLAG_KEYFRAME;
+        }
+        xioctl(&self.fd, sys::ASL_VIDIOC_QBUF, &mut buf)?;
+        self.out_bufs[idx].in_use = true;
+        Ok(())
+    }
+
+    pub fn dequeue_frame(&mut self, mut timeout_ms: u64) -> DequeueResult {
+        if !self.started {
+            return DequeueResult::EosOrError;
+        }
+        self.drain_events();
+        self.reclaim_done_outputs();
+
+        loop {
+            let mut pl: sys::v4l2_plane = zeroed();
+            let mut buf: sys::v4l2_buffer = zeroed();
+            buf.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+            buf.memory = sys::V4L2_MEMORY_MMAP;
+            buf.length = 1;
+            buf.m.planes = &mut pl;
+            match xioctl(&self.fd, sys::ASL_VIDIOC_DQBUF, &mut buf) {
+                Ok(()) => {
+                    if pl.bytesused == 0 && (buf.flags & sys::V4L2_BUF_FLAG_LAST) != 0 {
+                        let _ = self.requeue_capture(buf.index);
+                        return DequeueResult::EosOrError;
+                    }
+                    self.refresh_capture_geometry();
+                    return DequeueResult::Frame(V4l2Frame {
+                        cap_index: buf.index,
+                        pts_us: buf.timestamp.tv_sec * 1_000_000 + buf.timestamp.tv_usec,
+                        width: self.cap_width,
+                        height: self.cap_height,
+                        stride_y: self.cap_stride_y,
+                        stride_uv: self.cap_stride_y,
+                        uv_offset: self.cap_stride_y.saturating_mul(self.cap_height),
+                        sizeimage: self.cap_sizeimage,
+                        crop_w: self.crop_w,
+                        crop_h: self.crop_h,
+                        fourcc: self.cap_fourcc,
+                    });
+                }
+                Err(Errno::PIPE) => return DequeueResult::EosOrError,
+                Err(Errno::AGAIN) if timeout_ms == 0 => return DequeueResult::WouldBlock,
+                Err(Errno::AGAIN) => {
+                    let mut pfd = [PollFd::new(&self.fd, PollFlags::IN | PollFlags::PRI)];
+                    let ts = Timespec {
+                        tv_sec: (timeout_ms / 1000) as i64,
+                        tv_nsec: ((timeout_ms % 1000) * 1_000_000) as i64,
+                    };
+                    match poll(&mut pfd, Some(&ts)) {
+                        Ok(n) if n > 0 => {
+                            let rev = pfd[0].revents();
+                            if rev.contains(PollFlags::PRI) {
+                                self.drain_events();
+                            }
+                            if rev.contains(PollFlags::ERR) {
+                                return DequeueResult::EosOrError;
+                            }
+                            timeout_ms = 0;
+                        }
+                        _ => return DequeueResult::WouldBlock,
+                    }
+                }
+                Err(_) => return DequeueResult::EosOrError,
+            }
+        }
+    }
+
+    pub fn requeue_capture(&self, cap_index: u32) -> Result<(), Errno> {
+        let mut pl: sys::v4l2_plane = zeroed();
+        let mut buf: sys::v4l2_buffer = zeroed();
+        buf.index = cap_index;
+        buf.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        buf.memory = sys::V4L2_MEMORY_MMAP;
+        buf.length = 1;
+        buf.m.planes = &mut pl;
+        xioctl(&self.fd, sys::ASL_VIDIOC_QBUF, &mut buf)
+    }
+
+    pub fn export_capture_dmabuf(&self, cap_index: u32) -> Result<OwnedFd, Errno> {
+        let mut exp: sys::v4l2_exportbuffer = zeroed();
+        exp.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        exp.index = cap_index;
+        exp.plane = 0;
+        exp.flags = (libc::O_CLOEXEC | libc::O_RDONLY) as u32;
+        xioctl(&self.fd, sys::ASL_VIDIOC_EXPBUF, &mut exp)?;
+        // SAFETY: `VIDIOC_EXPBUF` succeeded and returned a fresh owned file descriptor in `exp.fd`.
+        Ok(unsafe { OwnedFd::from_raw_fd(exp.fd) })
+    }
+
+    pub fn drain(&mut self) -> Result<(), Errno> {
+        if !self.started || self.draining {
+            return Ok(());
+        }
+        let mut cmd: sys::v4l2_decoder_cmd = zeroed();
+        cmd.cmd = sys::V4L2_DEC_CMD_STOP;
+        xioctl(&self.fd, sys::ASL_VIDIOC_DECODER_CMD, &mut cmd)?;
+        self.draining = true;
+        Ok(())
+    }
+}
+
+impl Drop for V4l2Decoder {
+    fn drop(&mut self) {
+        if self.started {
+            let mut out_type = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+            let mut cap_type = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+            let _ = xioctl(&self.fd, sys::ASL_VIDIOC_STREAMOFF, &mut out_type);
+            let _ = xioctl(&self.fd, sys::ASL_VIDIOC_STREAMOFF, &mut cap_type);
+            self.started = false;
+        }
+    }
+}

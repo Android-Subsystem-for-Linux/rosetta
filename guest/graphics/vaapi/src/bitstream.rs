@@ -1,0 +1,197 @@
+//! Deterministic Exp-Golomb RBSP bit writer/reader with Annex-B EBSP framing.
+
+pub struct BitWriter {
+    buf: Vec<u8>,
+    cur: u8,
+    bit_pos: u8,
+}
+
+impl BitWriter {
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(cap),
+            cur: 0,
+            bit_pos: 0,
+        }
+    }
+
+    pub fn write_u1(&mut self, bit: u32) {
+        if (bit & 1) != 0 {
+            self.cur |= 1u8 << (7 - self.bit_pos);
+        }
+        self.bit_pos += 1;
+        if self.bit_pos == 8 {
+            self.buf.push(self.cur);
+            self.cur = 0;
+            self.bit_pos = 0;
+        }
+    }
+
+    pub fn write_bits(&mut self, val: u32, nbits: u32) {
+        for i in (0..nbits).rev() {
+            self.write_u1((val >> i) & 1);
+        }
+    }
+
+    pub fn write_ue(&mut self, val: u32) {
+        let code = val.saturating_add(1);
+        let bits = 32 - code.leading_zeros();
+        for _ in 0..(bits - 1) {
+            self.write_u1(0);
+        }
+        self.write_bits(code, bits);
+    }
+
+    pub fn write_se(&mut self, val: i32) {
+        let code = if val > 0 {
+            (2 * val - 1) as u32
+        } else {
+            (-2 * val) as u32
+        };
+        self.write_ue(code);
+    }
+
+    pub fn finish_rbsp(mut self) -> Vec<u8> {
+        self.write_u1(1);
+        if self.bit_pos != 0 {
+            self.buf.push(self.cur);
+        }
+        self.buf
+    }
+}
+
+/// Emits `00 00 00 01` + `hdr` + EBSP(`rbsp`) with Annex-B `0x03` emulation-prevention bytes.
+pub fn emit_annexb_nalu(hdr: &[u8], rbsp: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + hdr.len() + rbsp.len() + 8);
+    out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]);
+    out.extend_from_slice(hdr);
+    let mut zeros = 0u32;
+    for &b in rbsp {
+        if zeros >= 2 && b <= 0x03 {
+            out.push(0x03);
+            zeros = 0;
+        }
+        out.push(b);
+        zeros = if b == 0x00 { zeros + 1 } else { 0 };
+    }
+    out
+}
+
+pub struct BitReader<'a> {
+    data: &'a [u8],
+    byte_pos: usize,
+    bit_pos: u8,
+    zero_run: u32,
+}
+
+impl<'a> BitReader<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            byte_pos: 0,
+            bit_pos: 0,
+            zero_run: 0,
+        }
+    }
+
+    pub fn read_u1(&mut self) -> u32 {
+        if self.byte_pos >= self.data.len() {
+            return 0;
+        }
+        if self.bit_pos == 0 {
+            if self.zero_run >= 2 && self.data[self.byte_pos] == 0x03 {
+                self.byte_pos += 1;
+                self.zero_run = 0;
+            }
+            if self.byte_pos >= self.data.len() {
+                return 0;
+            }
+        }
+        let b = self.data[self.byte_pos];
+        let bit = u32::from((b >> (7 - self.bit_pos)) & 1);
+        self.bit_pos += 1;
+        if self.bit_pos == 8 {
+            self.bit_pos = 0;
+            self.byte_pos += 1;
+            self.zero_run = if b == 0x00 { self.zero_run + 1 } else { 0 };
+        }
+        bit
+    }
+
+    pub fn read_bits(&mut self, nbits: u32) -> u32 {
+        let mut val = 0u32;
+        for _ in 0..nbits {
+            val = (val << 1) | self.read_u1();
+        }
+        val
+    }
+
+    pub fn read_ue(&mut self) -> u32 {
+        let mut zeros = 0u32;
+        while self.byte_pos < self.data.len() && self.read_u1() == 0 && zeros < 31 {
+            zeros += 1;
+        }
+        if zeros == 0 {
+            return 0;
+        }
+        ((1u32 << zeros) - 1) + self.read_bits(zeros)
+    }
+}
+
+/// Returns byte offset past an optional Annex-B start code (`00 00 01` or `00 00 00 01`).
+pub fn skip_start_code(p: &[u8]) -> usize {
+    if p.len() >= 4 && p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 1 {
+        4
+    } else if p.len() >= 3 && p[0] == 0 && p[1] == 0 && p[2] == 1 {
+        3
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exp_golomb_round_trip_with_emulation_prevention() {
+        let mut w = BitWriter::with_capacity(64);
+        w.write_bits(0x00, 8);
+        w.write_bits(0x00, 8);
+        w.write_bits(0x01, 8); // forces emulation-prevention 0x03 byte
+        w.write_ue(0);
+        w.write_ue(1);
+        w.write_ue(42);
+        w.write_ue(255);
+        w.write_se(-13);
+        w.write_se(7);
+        let rbsp = w.finish_rbsp();
+        assert!(!rbsp.is_empty());
+
+        let nalu = emit_annexb_nalu(&[0x67], &rbsp);
+        assert!(nalu.len() > 8);
+        assert_eq!(&nalu[0..5], &[0x00, 0x00, 0x00, 0x01, 0x67]);
+        assert_eq!(&nalu[5..9], &[0x00, 0x00, 0x03, 0x01]);
+        assert_eq!(skip_start_code(&nalu), 4);
+
+        let mut r = BitReader::new(&nalu[5..]);
+        assert_eq!(r.read_bits(8), 0x00);
+        assert_eq!(r.read_bits(8), 0x00);
+        assert_eq!(r.read_bits(8), 0x01);
+        assert_eq!(r.read_ue(), 0);
+        assert_eq!(r.read_ue(), 1);
+        assert_eq!(r.read_ue(), 42);
+        assert_eq!(r.read_ue(), 255);
+        // Signed -13 -> code 26, +7 -> code 13.
+        assert_eq!(r.read_ue(), 26);
+        assert_eq!(r.read_ue(), 13);
+    }
+
+    #[test]
+    fn skip_start_code_variants() {
+        assert_eq!(skip_start_code(&[0, 0, 0, 1, 0x65]), 4);
+        assert_eq!(skip_start_code(&[0, 0, 1, 0x65]), 3);
+        assert_eq!(skip_start_code(&[0x65, 0x88]), 0);
+        assert_eq!(skip_start_code(&[]), 0);
+    }
+}

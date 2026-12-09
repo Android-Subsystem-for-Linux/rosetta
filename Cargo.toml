@@ -11,6 +11,7 @@ members = [
     "guest/graphics/egl",
     "guest/graphics/gbm",
     "guest/graphics/gles",
+    "guest/graphics/vaapi",
     "guest/xta64",
 ]
 # a64bench 是独立的 arm64 客体基准，保留自己的锁与 profile。
