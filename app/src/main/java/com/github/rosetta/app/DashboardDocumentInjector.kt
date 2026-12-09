@@ -7,6 +7,7 @@ import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 
 /**
@@ -20,7 +21,7 @@ internal class DashboardDocumentInjector(
     fun intercept(request: WebResourceRequest): WebResourceResponse? {
         val urlString = request.url.toString()
         val connection = try {
-            URL(urlString).openConnection() as HttpURLConnection
+            URL(urlString).openConnection(Proxy.NO_PROXY) as HttpURLConnection
         } catch (error: IOException) {
             Log.w(TAG, "Failed opening $urlString for bridge injection", error)
             return null

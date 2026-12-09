@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,7 +81,7 @@ class DashboardPrompts(private val activity: ComponentActivity) :
         contentLength: Long,
     ) {
         save(fileName(contentDisposition, url)) { output ->
-            val connection = URL(url).openConnection() as HttpURLConnection
+            val connection = URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection
             connection.connectTimeout = DOWNLOAD_TIMEOUT_MS
             connection.readTimeout = DOWNLOAD_TIMEOUT_MS
             if (userAgent.isNotEmpty()) connection.setRequestProperty("User-Agent", userAgent)

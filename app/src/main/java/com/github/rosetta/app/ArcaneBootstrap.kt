@@ -17,6 +17,7 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -120,7 +121,8 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
             cookie: String?,
             body: String? = null,
         ): Reply {
-            val connection = URL("$ARCANE_ORIGIN$path").openConnection() as HttpURLConnection
+            val connection =
+                URL("$ARCANE_ORIGIN$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
             connection.requestMethod = method
             connection.connectTimeout = REQUEST_TIMEOUT.inWholeMilliseconds.toInt()
             connection.readTimeout = REQUEST_TIMEOUT.inWholeMilliseconds.toInt()
@@ -441,7 +443,7 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
             while (true) {
                 val healthy = runCatching {
                     val conn = URL("$ARCANE_ORIGIN/api/health")
-                        .openConnection() as HttpURLConnection
+                        .openConnection(Proxy.NO_PROXY) as HttpURLConnection
                     conn.connectTimeout = 2_000
                     conn.readTimeout = 2_000
                     try {
@@ -493,6 +495,11 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
 
     companion object {
         const val ARCANE_PORT = 3552
+
+        /**
+         * Loopback only. Direct connections use `Proxy.NO_PROXY`: the platform `ProxySelector`
+         * routes 127.0.0.1 to a Wi-Fi proxy whose exclusion list omits loopback.
+         */
         const val ARCANE_ORIGIN = "http://127.0.0.1:$ARCANE_PORT"
 
         private val JSON = Json { ignoreUnknownKeys = true }
