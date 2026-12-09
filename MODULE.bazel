@@ -765,7 +765,6 @@ use_repo(
     "box64_src",
     "gfxstream",
     "gvisor_sandbox_options",
-    "mobileglues_src",
     "pnpm_darwin_arm64",
     "pnpm_darwin_x64",
     "pnpm_linux_arm64",
@@ -780,6 +779,12 @@ register_toolchains(
 )
 
 include("//bazel/overlays:gfxstream.MODULE.bazel")
+
+bazel_dep(name = "mobileglues", version = "2.0.1")
+local_path_override(
+    module_name = "mobileglues",
+    path = "3rdparty/mobileglues",
+)
 
 bazel_dep(name = "oboe_rs", version = "0.7.0")
 local_path_override(

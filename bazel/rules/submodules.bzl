@@ -459,7 +459,7 @@ def _gfxstream_impl(rctx):
                 ),
                 (
                     "@glslang//:glslangValidator",
-                    "@mobileglues_src//:glslangValidator",
+                    "@mobileglues//:glslangValidator",
                 ),
                 (
                     'load("@rules_cc//cc:cc_binary.bzl", "cc_binary")',
@@ -570,21 +570,6 @@ _gfxstream_repo = repository_rule(
     },
 )
 
-def _mobileglues_impl(rctx):
-    ws_root = rctx.path(rctx.attr._root_marker).dirname
-    mg = ws_root.get_child("3rdparty/mobileglues")
-    rctx.symlink(mg.get_child("LICENSE"), "LICENSE")
-    rctx.symlink(mg.get_child("MobileGlues-cpp"), "MobileGlues-cpp")
-    rctx.symlink(rctx.path(rctx.attr._build_file), "BUILD.bazel")
-
-_mobileglues_repo = repository_rule(
-    implementation = _mobileglues_impl,
-    attrs = {
-        "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
-        "_build_file": attr.label(default = Label("//bazel/overlays:mobileglues.BUILD.bazel")),
-    },
-)
-
 def _box64_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
     box64 = ws_root.get_child("3rdparty/box64")
@@ -652,7 +637,6 @@ def _submodules_ext_impl(mctx):
         )
     _arcane_go_modcache_repo(name = "arcane_go_modcache")
     _gfxstream_repo(name = "gfxstream")
-    _mobileglues_repo(name = "mobileglues_src")
     _box64_repo(name = "box64_src")
     return mctx.extension_metadata(
         reproducible = True,

@@ -19,7 +19,6 @@ exports_files([
     "mesa_linux_vulkan.BUILD.frag",
     "mesa_linux_zink.BUILD.frag",
     "mimalloc.BUILD.bazel",
-    "mobileglues.BUILD.bazel",
     "pulseaudio.BUILD.bazel",
     "reis_macos.patch",
     "smithay_android.patch",

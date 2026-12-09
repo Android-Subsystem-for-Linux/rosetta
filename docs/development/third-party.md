@@ -73,12 +73,12 @@ Android 音频输出使用子模块 `3rdparty/oboe-rs`（组织维护的 [oboe-r
 | `platforms` | containerd/platforms | fork | `v1.0.0-rc.5` | 镜像平台匹配 | [platforms 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `sys` | moby/sys | fork | `mount/v0.3.5` | mount 库（只替换 `moby/sys/mount`） | [sys 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `arcane` | getarcaneapp/arcane | fork | `v3.1.1` | App 内置的容器管理界面 | [arcane 补丁](forks.md#3rdpartyarcane3-个提交) |
-| `mobileglues` | MobileGL-Dev/MobileGlues | fork | `d789b40` (`2.0.1`) | 客体图形栈的桌面 GL 回退后端 | [mobileglues 补丁](forks.md#3rdpartymobileglues6-个提交) · [渲染栈](../subsystems/media/rendering.md) |
+| `mobileglues` | MobileGL-Dev/MobileGlues | fork | `e341beb` (`2.0.1`) | 客体图形栈的桌面 GL 默认后端与原生 Bazel `libmobileglues.so` / `glslangValidator` 构建 | [mobileglues 补丁](forks.md#3rdpartymobileglues7-个提交) · [渲染栈](../subsystems/media/rendering.md) |
 | `gfxstream` | google/gfxstream | fork | `ea1439df` | 客体 GLES 客户端与 Android 16 KB 对齐宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream6-个提交) · [渲染栈](../subsystems/media/rendering.md) |
 | `oboe-rs` | katyo/oboe-rs | fork | `0.6.1`（`7ea2b9b`；Google Oboe `1.11.2`） | Android 音频 Oboe 绑定与原生 Bazel `liboboe.so` 构建 | [oboe-rs 补丁](forks.md#3rdpartyoboe-rs2-个提交) · [音频系统](../subsystems/media/audio.md) |
 | `box64` | ptitSeb/box64 | 原版 | `v0.4.4` | `guest/xta64` 的兼容层源码与原版对照 | — |
 
-MobileGlues 的 `rosetta` 分支自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块，版本由上游固定。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
+MobileGlues 的 `rosetta` 分支经 `MODULE.bazel` 原生 Bzlmod 模块 `@mobileglues` 接入，自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块（版本由上游固定，同时提供主机端 `@mobileglues//:glslangValidator` 与无 GPU 宿主单测）。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 
 取得源码：
 

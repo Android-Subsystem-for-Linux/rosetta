@@ -9,10 +9,10 @@ exports_files([
 ])
 
 # 1. Native Bazel MobileGlues & shared guest libdrm.so.2 (zero CMake)
-linux_guest_opt_artifact(
+linux_guest_cxx_so(
     name = "mobileglues_so",
     out = "libmobileglues.so",
-    src = "@mobileglues_src//:libmobileglues.so",
+    src = "@mobileglues//:libmobileglues.so",
 )
 
 linux_guest_opt_artifact(
@@ -160,11 +160,11 @@ graphics_assets_bundle(
         "@gfxstream//:LICENSE": "gfxstream-LICENSE.txt",
         "@libdrm//:LICENSE": "libdrm-LICENSE.txt",
         "@mesa//:docs/license.rst": "mesa-LICENSE.txt",
-        "@mobileglues_src//:LICENSE": "mobileglues-LICENSE.txt",
-        "@mobileglues_src//:MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE": "SPIRV-Cross-LICENSE.txt",
-        "@mobileglues_src//:MobileGlues-cpp/3rdparty/glslang/LICENSE.txt": "glslang-LICENSE.txt",
-        "@mobileglues_src//:MobileGlues-cpp/3rdparty/xxhash/LICENSE": "xxhash-LICENSE.txt",
-        "@mobileglues_src//:MobileGlues-cpp/include/ska/LICENSE": "flat-hash-map-LICENSE.txt",
+        "@mobileglues//:LICENSE": "mobileglues-LICENSE.txt",
+        "@mobileglues//:MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE": "SPIRV-Cross-LICENSE.txt",
+        "@mobileglues//:MobileGlues-cpp/3rdparty/glslang/LICENSE.txt": "glslang-LICENSE.txt",
+        "@mobileglues//:MobileGlues-cpp/3rdparty/xxhash/LICENSE": "xxhash-LICENSE.txt",
+        "@mobileglues//:MobileGlues-cpp/include/ska/LICENSE": "flat-hash-map-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:cxx_license": "llvm-libcxx-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:libffi_license": "libffi-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:libva_license": "libva-LICENSE.txt",

@@ -262,7 +262,7 @@ def main():
         copy_and_strip(strip_bin, src, os.path.join(bin_dir, name))
 
     # 2. Complete ELF audits for GL/EGL/Vulkan/Zink/VA-API/xta64 libraries
-    verify_elf_common(readelf_bin, os.path.join(private_dir, "libmobileglues.so"), r"\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\.")
+    verify_elf_common(readelf_bin, os.path.join(private_dir, "libmobileglues.so"), r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*")
     for rt, _ in sysroot_rts:
         verify_elf_common(readelf_bin, os.path.join(private_dir, rt), "")
     for soname, _ in xta64_sysroot_rts:

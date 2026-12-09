@@ -22,7 +22,7 @@ flowchart TB
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
 | `3rdparty/arcane` | `v3.1.1`（`eb6438a`） | 3 个提交（后端品牌与启动加速、前端 Rosetta 定制与 UI 视觉统一、离线构建与 API 29 WebView 兼容） |
-| `3rdparty/mobileglues` | MobileGlues 上游 `rosetta` 分支（`4723161`） | 6 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级） |
+| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`，`rosetta` 分支 `68506e4`） | 7 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块） |
 | `3rdparty/gfxstream` | `google/gfxstream`（`ea1439df`，`rosetta` 分支 `60e4451`） | 6 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐） |
 | `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`，`rosetta` 分支 `c2c2935`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
 
@@ -89,14 +89,15 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`frontend: customize the web UI for Rosetta`**：与 Android Compose 1:1 对应的暖色 Light/Dark/OLED 表面、同心圆角、三键导航净距与 `html.no-blur`；保留 `en`/`zh-CN`/`zh-TW`（首屏 JS 由 2.36 MB 降至 1.78 MB）；新增 `/settings/rosetta`（`daemon.json` 与镜像源探活）、本地容器 Wayland 显示/音频状态卡与首屏可交互桥接。
 - **`frontend: support offline builds and Android API 29 WebView (Chromium 74+)`**：离线锁定 `@inlang/*` 插件（满足断网 RBE）；面向 Chromium 74+ 的单束原生 ESM 兼容管线（现代 WebView 125+ 零额外开销，旧 WebView 按版本按需加载 `compat-polyfills.js`/`*.legacy.css`/`legacy-theme.js`）。
 
-### `3rdparty/mobileglues`（6 个提交）
+### `3rdparty/mobileglues`（7 个提交）
 
 - **`shader: pass the converted source to glShaderSource as one string`**：合并转换后的着色器源码为单字符串传给驱动；
 - **`build: remove the perfetto submodule`**：移除不必要的嵌套子模块以适配单仓 Bazel 构建；
 - **`egl: support hidden EGL symbols with mg_egl_dispatch table`**：支持隐藏内部 EGL 符号并通过 `mg_egl_dispatch` 分发；
 - **`glx: support RTLD_LOCAL lookup and export GLX and ARB compatibility symbols`**：支持 `RTLD_LOCAL` 查找并导出 GLX/ARB 兼容符号；
 - **`config: resolve default config directory relative to library $ORIGIN`**：按共享库 `$ORIGIN` 解析默认配置目录（`/mnt/asl/opt/graphics/share/mobileglues`）；
-- **`gl: support GL_OES_EGL_image, legacy GLSL lowering, and original shader source queries`**：补全 `GL_OES_EGL_image`（`glEGLImageTargetTexture2DOES` / `glEGLImageTargetRenderbufferStorageOES` 及纹理状态同步）、修复 `replace_line_starting_with` 并将 GLSL `< 140`/compatibility 降级到 `#version 330` 核心配合 SPIRV-Cross 清除自动分配的阶段 I/O location（保留 `glBindAttribLocation` 与按名 varying 链接）、记录原始着色器源码供 `glGetShaderiv(GL_SHADER_SOURCE_LENGTH)` / `glGetShaderSource` 查询，使 `Xwayland` glamor 与旧版桌面 GL 程序在 MobileGlues 上正常硬件加速。
+- **`gl: support GL_OES_EGL_image, legacy GLSL lowering, and original shader source queries`**：补全 `GL_OES_EGL_image`（`glEGLImageTargetTexture2DOES` / `glEGLImageTargetRenderbufferStorageOES` 及纹理状态同步）、修复 `replace_line_starting_with` 并将 GLSL `< 140`/compatibility 降级到 `#version 330` 核心配合 SPIRV-Cross 清除自动分配的阶段 I/O location（保留 `glBindAttribLocation` 与按名 varying 链接）、记录原始着色器源码供 `glGetShaderiv(GL_SHADER_SOURCE_LENGTH)` / `glGetShaderSource` 查询，使 `Xwayland` glamor 与旧版桌面 GL 程序在 MobileGlues 上正常硬件加速；
+- **`build: add native Bazel module support`**：新增原生 Bzlmod 定义（`MODULE.bazel`、`BUILD.bazel`），直接由自带头文件与子模块构建 Linux/Android `libmobileglues.so`（Linux 隐藏公共 EGL 符号与 `local-dynamic` TLS，Android 16 KB 页对齐）、主机端 `glslangValidator` 及 3 项无 GPU 宿主单测，移除主仓外部 overlay。
 
 ### `3rdparty/gfxstream`（6 个提交）
 
