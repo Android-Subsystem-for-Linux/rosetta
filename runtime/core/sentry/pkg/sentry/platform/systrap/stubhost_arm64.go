@@ -19,6 +19,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
@@ -455,7 +456,13 @@ func (p *Systrap) newHostedSubprocess(disablePatching bool) (result *subprocess,
 	if err != nil {
 		return nil, err
 	}
-	t := &syscallThread{subproc: s, stackRange: fr, stubAddr: stubSysmsgStack + sysmsg.PerThreadMemSize*uintptr(id), thread: &thread{sysmsgStackID: id, host: h}}
+	t := &syscallThread{
+		subproc:       s,
+		stackRange:    fr,
+		stubAddr:      stubSysmsgStack + sysmsg.PerThreadMemSize*uintptr(id),
+		thread:        &thread{sysmsgStackID: id, host: h},
+		seccompNotify: atomicbitops.FromInt32(-1),
+	}
 	s.syscallThread = t
 	sentry, errno := hostsyscall.RawSyscall6(unix.SYS_MMAP, 0, syscallThreadMessageSize,
 		unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED, uintptr(s.memoryFile.FD()), uintptr(fr.Start))

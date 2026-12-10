@@ -13,6 +13,7 @@ import (
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
@@ -32,7 +33,7 @@ func TestLostBootstrapReplyDoesNotRecycleItsMessage(t *testing.T) {
 	// This test has no remote holder; release the retained allocation at cleanup.
 	defer memory.DecRef(message)
 	owner := &stubHost{}
-	s := &subprocess{memoryFile: memory, syscallThread: &syscallThread{stackRange: message}}
+	s := &subprocess{memoryFile: memory, syscallThread: &syscallThread{stackRange: message, seccompNotify: atomicbitops.FromInt32(-1)}}
 	s.host = &stubSession{owner: owner, subprocess: s, bootstrapUnconfirmed: true}
 	s.disposeHosted()
 	platform := &Systrap{memoryFile: memory, stubHost: owner}
@@ -53,7 +54,7 @@ func TestLostBootstrapReplyDoesNotRecycleItsMessage(t *testing.T) {
 func TestHostedSyscallUpstreamWire(t *testing.T) {
 	s := &subprocess{}
 	s.host = &stubSession{subprocess: s}
-	thread := &syscallThread{subproc: s, sentryMessage: &syscallSentryMessage{}, stubMessage: &syscallStubMessage{}}
+	thread := &syscallThread{subproc: s, seccompNotify: atomicbitops.FromInt32(-1), sentryMessage: &syscallSentryMessage{}, stubMessage: &syscallStubMessage{}}
 	for _, test := range []struct {
 		name  string
 		args  []arch.SyscallArgument
@@ -107,7 +108,7 @@ func TestHostedSyscallDeathCancelsWait(t *testing.T) {
 		t.Run(map[bool]string{false: "before wait", true: "during wait"}[alreadyWaiting], func(t *testing.T) {
 			s := &subprocess{}
 			s.host = &stubSession{subprocess: s}
-			s.syscallThread = &syscallThread{subproc: s, sentryMessage: &syscallSentryMessage{state: 1}}
+			s.syscallThread = &syscallThread{subproc: s, seccompNotify: atomicbitops.FromInt32(-1), sentryMessage: &syscallSentryMessage{state: 1}}
 			message := s.syscallThread.sentryMessage
 			if !alreadyWaiting {
 				s.host.markDead()
