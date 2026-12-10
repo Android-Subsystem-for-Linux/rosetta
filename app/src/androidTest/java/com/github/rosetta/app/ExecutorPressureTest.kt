@@ -11,13 +11,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
-import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.sys.core.ExecutorRole
 import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.IExecSessionListener
 import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.SentryClient
 import com.github.rosetta.sys.core.SentryRole
-import com.github.rosetta.sys.core.parcel.Envelope
 import com.github.rosetta.sys.core.parcel.SentryState
 import com.github.rosetta.worker.RoleFactoryRegistry
 import com.github.rosetta.worker.SupervisorDatabase
@@ -344,8 +343,8 @@ class ExecutorPressureTest {
 
         /** The container's executors in phase, by the Sentry's own report. */
         suspend fun executors(container: Container, phase: ExecutorPhase): List<WorkerInfo> {
-            val phases = call { container.executorUsage() }
-                .parse(ExecutorUsageSnapshot.parser()).executorsList
+            val phases = call { SentryClient(container).executorUsage() }
+                .executorsList
                 .associate { it.workerId to it.phase }
             return tree.list().filter {
                 it.parent == container.worker && phases[it.id.value] == phase
@@ -365,9 +364,8 @@ class ExecutorPressureTest {
                         ParcelFileDescriptor.MODE_READ_WRITE,
                     )
                         .use { fd ->
-                            AsyncReply.await(container, IExecSession.Stub::asInterface) {
-                                exec(container.id, request, arrayOf(fd, fd, fd), it)
-                            }
+                            SentryClient(container)
+                                .exec(container.id, request, arrayOf(fd, fd, fd))
                         }
                 }
             }
@@ -402,9 +400,8 @@ class ExecutorPressureTest {
             val session = call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
                     .use { fd ->
-                        AsyncReply.await(container, IExecSession.Stub::asInterface) {
-                            exec(container.id, execRequest(*argv), arrayOf(fd, fd, fd), it)
-                        }
+                        SentryClient(container)
+                            .exec(container.id, execRequest(*argv), arrayOf(fd, fd, fd))
                     }
             }
             awaitExit(session)
@@ -420,14 +417,11 @@ class ExecutorPressureTest {
                             ParcelFileDescriptor.MODE_READ_WRITE,
                         )
                             .use { output ->
-                                AsyncReply.await(container, IExecSession.Stub::asInterface) {
-                                    exec(
-                                        container.id,
-                                        execRequest("/bin/busybox", "cat"),
-                                        arrayOf(input, output, output),
-                                        it,
-                                    )
-                                }
+                                SentryClient(container).exec(
+                                    container.id,
+                                    execRequest("/bin/busybox", "cat"),
+                                    arrayOf(input, output, output),
+                                )
                             }
                     }
                 }
@@ -438,11 +432,9 @@ class ExecutorPressureTest {
             }
         }
 
-        private fun execRequest(vararg argv: String) = Envelope.of(
-            ExecRequest.newBuilder()
-                .setOverrides(ExecOverrides.newBuilder().addAllArgv(argv.asList()))
-                .build(),
-        )
+        private fun execRequest(vararg argv: String): ExecRequest = ExecRequest.newBuilder()
+            .setOverrides(ExecOverrides.newBuilder().addAllArgv(argv.asList()))
+            .build()
 
         suspend fun awaitExit(session: IExecSession) {
             val exited = CompletableDeferred<Int>()
@@ -459,8 +451,8 @@ class ExecutorPressureTest {
         suspend fun awaitIdle(container: Container, count: Int = 1, active: Int? = null) =
             withTimeout(TEST_TIMEOUT) {
                 while (true) {
-                    val phases = call { container.executorUsage() }
-                        .parse(ExecutorUsageSnapshot.parser()).executorsList
+                    val phases = call { SentryClient(container).executorUsage() }
+                        .executorsList
                         .map { it.phase }
                     val activeReady = active?.let { expected ->
                         phases.size == count + expected &&

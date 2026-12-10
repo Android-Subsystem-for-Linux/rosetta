@@ -104,7 +104,7 @@ flowchart TB
 | `AddRouteAsync` / `RemoveRouteAsync` | `containerID`、`route`（编码的 hosted `Route`） |
 | `ConnectAsync` | `containerID`、`network`、`address`，转发 [`ISentry.connect`](../kernel/capabilities.md#连接与转发)；返回的 socket FD 由 Kotlin `detachFd` 交给 Go |
 | `RedirectAsync` | `containerID`、`network`、`guestAddress`、`hostAddress`，转发 `ISentry.redirect` |
-| `ExecAsync` | `containerID`、`processJSON`（OCI runtime-spec Process）、三个 stdio FD（归 Kotlin）与 Go 实现的 `ExecSessionListener`；以 `process_json` 调用 `ISentry.exec`，返回 Kotlin 实现的 `ExecSession`（`Signal`、`SignalForeground`），退出码经监听者的 `OnExit` 回到 Go |
+| `ExecAsync` | `containerID`、`request`（编码的 hosted `ExecRequest`）、三个 stdio FD（归 Kotlin）与 Go 实现的 `ExecSessionListener`；直传 `ISentry.exec`，返回 Kotlin 实现的 `ExecSession`（`Signal`、`SignalForeground`），退出码经监听者的 `OnExit` 回到 Go |
 | `ProcessesAsync` / `StatsAsync` | `containerID`；返回 `ISentry.processes()` 的 `ProcessList` 与 `stats()` 的 `ContainerStats` 编码 |
 | `StatPathAsync` / `ArchivePathAsync` / `ExtractToDirAsync` | `containerID`、容器内路径；`ArchivePathAsync` 传输出管道 FD、`ExtractToDirAsync` 传编码 `ExtractOptions` 与输入管道 FD（均归 Kotlin，用 `adoptFd` 同步接管）；转发 `ISentry.statPath`/`archivePath`/`extractToDir`，返回编码 `PathStat` 或 `FileOpResult` |
 
@@ -145,7 +145,7 @@ flowchart TB
 | `ExecutorUsageSnapshot` | `executors` | `repeated ExecutorUsageEntry` | 一次管理快照；空列表合法 |
 | `ExecutorUsageEntry` | `worker_id`、`phase` | `string`、`ExecutorPhase` enum | `ACTIVE`、`CLEANING`、`IDLE`、`RETIRING`；`UNSPECIFIED`/未知值报错 |
 
-`Exec` 的 gRPC 与 `ISentry.exec` 共用 `ExecRequest`，Binder 用 `Envelope<ExecRequest>` 交付。`Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest，持 Runtime 控制锁取得独立快照后释放锁再编码。
+`Exec` 的 gRPC、Engine `Host.ExecAsync` 与 `ISentry.exec` 共用 `ExecRequest`，Binder 以原始 `byte[]` 直传（Kotlin 调用方经 `SentryClient.exec` 封装）。`Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest，持 Runtime 控制锁取得独立快照后释放锁再编码。
 
 ### 日志与 JSON 保留边界
 

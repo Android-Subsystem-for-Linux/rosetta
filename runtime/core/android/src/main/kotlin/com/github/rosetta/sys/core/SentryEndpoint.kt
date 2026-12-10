@@ -1,22 +1,6 @@
 package com.github.rosetta.sys.core
 
 import android.os.ParcelFileDescriptor
-import com.github.rosetta.proto.hosted.ContainerStats
-import com.github.rosetta.proto.hosted.CpuFeatures
-import com.github.rosetta.proto.hosted.ExecRequest
-import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
-import com.github.rosetta.proto.hosted.ExtractOptions
-import com.github.rosetta.proto.hosted.FileOpResult
-import com.github.rosetta.proto.hosted.MemoryUsage
-import com.github.rosetta.proto.hosted.NetworkInterface
-import com.github.rosetta.proto.hosted.PathStat
-import com.github.rosetta.proto.hosted.ProcessList
-import com.github.rosetta.proto.hosted.ProfileRequest
-import com.github.rosetta.proto.hosted.Rootfs
-import com.github.rosetta.proto.hosted.Route
-import com.github.rosetta.proto.hosted.SyscallCompatibility
-import com.github.rosetta.proto.hosted.TraceCreateRequest
-import com.github.rosetta.proto.hosted.TraceSessionList
 import com.github.rosetta.sys.core.gobind.sentry.archivePath
 import com.github.rosetta.sys.core.gobind.sentry.checkpoint
 import com.github.rosetta.sys.core.gobind.sentry.connect
@@ -35,7 +19,6 @@ import com.github.rosetta.sys.core.gobind.sentry.statPath
 import com.github.rosetta.sys.core.gobind.sentry.stats
 import com.github.rosetta.sys.core.gobind.sentry.waitExit
 import com.github.rosetta.sys.core.gobind.sentry.waitSubcontainer
-import com.github.rosetta.sys.core.parcel.Envelope
 import com.github.rosetta.sys.core.parcel.SentryState
 import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.SharedByteStream
@@ -60,7 +43,7 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
     override fun createSubcontainer(
         containerId: String,
         specJson: String,
-        rootfs: Envelope<Rootfs>,
+        rootfs: ByteArray,
         pidTargetId: String,
         ipcTargetId: String,
         reply: AsyncReply<Unit>,
@@ -71,7 +54,7 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         role.requireNative().createSubcontainer(
             containerId,
             specJson,
-            rootfs.bytes,
+            rootfs,
             pidTargetId,
             ipcTargetId,
         )
@@ -136,24 +119,22 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
 
     override fun state(): SentryState = role.runSync { role.currentState() }
 
-    override fun executorUsage(): Envelope<ExecutorUsageSnapshot> = role.runSync {
-        Envelope.raw(role.requireNative().executorUsage())
+    override fun executorUsage(): ByteArray = role.runSync {
+        role.requireNative().executorUsage() ?: EMPTY_BYTES
     }
 
-    override fun processes(containerId: String, reply: AsyncReply<Envelope<ProcessList>>) =
+    override fun processes(containerId: String, reply: AsyncReply<ByteArray>) =
         role.runAsync(reply) {
-            Envelope.raw(role.requireNative().processes(containerId))
+            role.requireNative().processes(containerId)
         }
 
-    override fun memoryUsage(full: Boolean, reply: AsyncReply<Envelope<MemoryUsage>>) =
-        role.runAsync(reply) {
-            Envelope.raw(role.requireNative().memoryUsage(full))
-        }
+    override fun memoryUsage(full: Boolean, reply: AsyncReply<ByteArray>) = role.runAsync(reply) {
+        role.requireNative().memoryUsage(full)
+    }
 
-    override fun stats(containerId: String, reply: AsyncReply<Envelope<ContainerStats>>) =
-        role.runAsync(reply) {
-            Envelope.raw(role.requireNative().stats(containerId))
-        }
+    override fun stats(containerId: String, reply: AsyncReply<ByteArray>) = role.runAsync(reply) {
+        role.requireNative().stats(containerId)
+    }
 
     override fun readCgroupControl(
         controller: String,
@@ -186,8 +167,8 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         role.adoptStream(role.requireNative().dumpStacks())
     }
 
-    override fun profile(request: Envelope<ProfileRequest>): SharedByteStream = role.runSync {
-        role.adoptStream(role.requireNative().profile(request.bytes))
+    override fun profile(request: ByteArray): SharedByteStream = role.runSync {
+        role.adoptStream(role.requireNative().profile(request))
     }
 
     override fun metricMetadata(): SharedByteStream = role.runSync {
@@ -198,15 +179,15 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         role.adoptStream(role.requireNative().exportMetrics(prefix, filter))
     }
 
-    override fun createTrace(request: Envelope<TraceCreateRequest>) = role.runSync {
-        role.requireNative().createTrace(request.bytes)
+    override fun createTrace(request: ByteArray) = role.runSync {
+        role.requireNative().createTrace(request)
     }
 
     override fun deleteTrace(name: String) = role.runSync { role.requireNative().deleteTrace(name) }
 
-    override fun listTrace(): Envelope<TraceSessionList> = role.runSync {
-        // gomobile delivers a zero-byte Protobuf as null.
-        Envelope.raw(role.requireNative().listTrace())
+    override fun listTrace(): ByteArray = role.runSync {
+        // gomobile delivers a zero-byte Protobuf slice as null.
+        role.requireNative().listTrace() ?: EMPTY_BYTES
     }
 
     override fun traceMetadata(): SharedByteStream = role.runSync {
@@ -217,51 +198,45 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         role.adoptStream(role.requireNative().streamTrace())
     }
 
-    override fun cpuFeatures(): Envelope<CpuFeatures> = role.runSync {
-        Envelope.raw(role.requireNative().cpuFeatures())
+    override fun cpuFeatures(): ByteArray = role.runSync {
+        role.requireNative().cpuFeatures() ?: EMPTY_BYTES
     }
 
-    override fun syscallCompatibility(os: String, arch: String): Envelope<SyscallCompatibility> =
-        role.runSync {
-            Envelope.raw(role.requireNative().syscallCompatibility(os, arch))
-        }
+    override fun syscallCompatibility(os: String, arch: String): ByteArray = role.runSync {
+        role.requireNative().syscallCompatibility(os, arch) ?: EMPTY_BYTES
+    }
 
     override fun setLogLevel(level: Int) = role.runSync {
         role.requireNative().setLogLevel(level.toLong())
     }
 
-    override fun statPath(
-        containerId: String,
-        path: String,
-        reply: AsyncReply<Envelope<PathStat>>,
-    ) = role.runAsync(reply) {
-        Envelope.raw(role.requireNative().statPath(containerId, path))
-    }
+    override fun statPath(containerId: String, path: String, reply: AsyncReply<ByteArray>) =
+        role.runAsync(reply) {
+            role.requireNative().statPath(containerId, path)
+        }
 
     override fun archivePath(
         containerId: String,
         path: String,
         output: ParcelFileDescriptor,
-        reply: AsyncReply<Envelope<FileOpResult>>,
+        reply: AsyncReply<ByteArray>,
     ) = withFdBinder(output, reply) { pfd ->
-        val raw = role.requireNative().archivePath(containerId, path, pfd.detachFd().toLong())
-        Envelope.raw(raw)
+        role.requireNative().archivePath(containerId, path, pfd.detachFd().toLong())
     }
 
     override fun extractToDir(
         containerId: String,
         path: String,
-        options: Envelope<ExtractOptions>,
+        options: ByteArray,
         input: ParcelFileDescriptor,
-        reply: AsyncReply<Envelope<FileOpResult>>,
+        reply: AsyncReply<ByteArray>,
     ) = withFdBinder(input, reply) { pfd ->
-        val raw = role.requireNative().extractToDir(
+        role.requireNative().extractToDir(
             containerId,
             path,
-            options.bytes,
+            options,
             pfd.detachFd().toLong(),
         )
-        Envelope.raw(raw)
     }
 
     override fun connect(
@@ -281,11 +256,11 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
 
     override fun addNetworkInterface(
         link: ParcelFileDescriptor,
-        config: Envelope<NetworkInterface>,
+        config: ByteArray,
         reply: AsyncReply<Unit>,
     ) = withFdBinder(link, reply) { pfd ->
         role.requireNative().addNetworkInterface(
-            config.bytes,
+            config,
             pfd.detachFd().toLong(),
         )
     }
@@ -293,22 +268,22 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
     override fun removeNetworkInterface(name: String, reply: AsyncReply<Unit>) =
         role.runAsync(reply) { role.requireNative().removeNetworkInterface(name) }
 
-    override fun addRoute(route: Envelope<Route>, reply: AsyncReply<Unit>) = role.runAsync(reply) {
-        role.requireNative().addRoute(route.bytes)
+    override fun addRoute(route: ByteArray, reply: AsyncReply<Unit>) = role.runAsync(reply) {
+        role.requireNative().addRoute(route)
     }
 
-    override fun removeRoute(route: Envelope<Route>, reply: AsyncReply<Unit>) =
-        role.runAsync(reply) { role.requireNative().removeRoute(route.bytes) }
+    override fun removeRoute(route: ByteArray, reply: AsyncReply<Unit>) =
+        role.runAsync(reply) { role.requireNative().removeRoute(route) }
 
     override fun exec(
         containerId: String,
-        request: Envelope<ExecRequest>,
+        request: ByteArray,
         stdio: Array<ParcelFileDescriptor?>,
         reply: AsyncReply<IExecSession>,
     ) = withStdioBinder(stdio, reply) {
         val session = role.requireNative().exec(
             containerId,
-            request.bytes,
+            request,
             fdOf(stdio, 0),
             fdOf(stdio, 1),
             fdOf(stdio, 2),
@@ -366,5 +341,9 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         action: suspend (ParcelFileDescriptor) -> Result,
     ) = role.runAsync(reply, onRejected = { runCatching { fd.close() }.onFailure {} }) {
         fd.use { action(it) }
+    }
+
+    private companion object {
+        val EMPTY_BYTES = ByteArray(0)
     }
 }

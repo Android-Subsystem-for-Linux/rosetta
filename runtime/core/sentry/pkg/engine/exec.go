@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	eventstypes "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/core/runtime"
@@ -15,6 +16,7 @@ import (
 	"github.com/containerd/errdefs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 )
 
 // execProcess is a process that docker exec adds to a task. As a shim does,
@@ -182,11 +184,21 @@ func (p *execProcess) Start(ctx context.Context) error {
 			closeAll(stdio)
 		}
 	}()
+	request, err := proto.Marshal(&hostedpb.ExecRequest{
+		Process: &hostedpb.ExecRequest_ProcessJson{ProcessJson: string(p.process)},
+	})
+	if err != nil {
+		if pty != nil {
+			pty.close()
+		}
+		p.setStatus(runtime.StoppedStatus)
+		return fmt.Errorf("task %s: encoding exec %s request: %w", p.task.id, p.id, err)
+	}
 	session, err := goasync.Await(ctx, func(resolve func(ExecSession), reject func(string, bool)) goasync.CancelHandle {
 		started = true
 		return p.task.runtime.host.ExecAsync(
 			p.task.container,
-			string(p.process),
+			request,
 			int64(stdio[0]),
 			int64(stdio[1]),
 			int64(stdio[2]),

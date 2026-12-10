@@ -13,7 +13,6 @@ import com.github.rosetta.sys.core.ExecutorRole
 import com.github.rosetta.sys.core.IEngine
 import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.IExecSessionListener
-import com.github.rosetta.sys.core.parcel.Envelope
 import com.github.rosetta.worker.parcel.AssetFileResult
 import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.SharedByteStream
@@ -105,9 +104,11 @@ class AsyncReplyTest {
             val ready = ExecutorReady.newBuilder().setPid(1234).build()
             assertEquals(
                 1234,
-                AsyncReply.await(target) { reply: AsyncReply<Envelope<ExecutorReady>> ->
-                    unparcel(reply).serve(serverScope) { Envelope.of(ready) }
-                }.parse(ExecutorReady.parser()).pid,
+                ExecutorReady.parseFrom(
+                    AsyncReply.await(target) { reply: AsyncReply<ByteArray> ->
+                        unparcel(reply).serve(serverScope) { ready.toByteArray() }
+                    },
+                ).pid,
             )
             assertNull(
                 AsyncReply.awaitOrNull(target) { reply: AsyncReply<WorkerId?> ->

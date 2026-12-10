@@ -75,11 +75,14 @@ OCI root/bind 由 Sentry 内的 decorfs 直接固定和挂载，不经过 Binder
 
 ## 消息传输
 
-AIDL 用 `Envelope<T>` 传递跨 Binder 的载荷，当前实际载荷都是生成的 Protobuf 消息。例如 `memoryUsage(full)` 返回 `Envelope<MemoryUsage>`，调用方通过 record 生成的 `payload()` 读取消息字段。类型上界只到 `Serializable`，`Envelope` 不含业务语义：消息的真实类型由 AIDL 的类型参数规定，结构与默认值由 `contracts/proto/` 中的 schema 定义，共用的 `CREATOR` 通过 `readSerializable()` 读回实际类型。跨 Binder 的载荷统一走这条通道，不为单次调用另加 parcelable 或手写 `Parcel` 读写。
+跨 Binder 的 Protobuf 载荷（均由 `contracts/proto/` 单源 schema 定义）在 `ISentry` 与 `IExecutor` 线协议上统一以原始 `byte[]`（同步返回/入参或 `AsyncReply<byte[]>` `TAG_BYTES`）直传，不使用泛型 `Parcelable` 包装类、伪 `.aidl` 消息声明或 Java `Serializable` 反射：
 
-`ISentry.cpuFeatures()` 和 `syscallCompatibility()` 返回 `Envelope<CpuFeatures>` 与 `Envelope<SyscallCompatibility>`，两项都可以在容器启动前查询，数据口径见 [CPU 特征与 syscall 表](../devtools/overview.md#cpu-特征与-syscall-表)。
+- **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 直接透传 `ByteArray`，引擎进程与 Sentry 进程之间的 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult` 在 Kotlin 桥接层零次 Protobuf 编解码（`SentryRole.Arguments.rootfs` 在跨 `WorkerRequest` 传输时亦由 `RootfsParceler` 直接读写 `byte[]`）。
+- **Kotlin 调用方强类型门面**：DevTools、App UI 与测试通过零堆分配的 `@JvmInline value class SentryClient(val binder: ISentry)` 调用挂起与同步方法，直接读写生成的强类型 Protobuf 消息（如 `SentryClient.memoryUsage(full)` 返回 `MemoryUsage`）。
 
-`ISentry.createTrace()` 接收 `Envelope<TraceCreateRequest>`，`listTrace()` 返回 `Envelope<TraceSessionList>`；`traceMetadata()` 和 `streamTrace()` 返回由调用方关闭的 `SharedByteStream`。关闭流不删除会话，`deleteTrace()` 才结束会话，事件格式与丢弃规则见 [trace](../devtools/overview.md#trace)。
+`ISentry.cpuFeatures()` 和 `syscallCompatibility()` 返回编码的 `CpuFeatures` 与 `SyscallCompatibility`（`SentryClient` 直接还原为对应消息），两项都可以在容器启动前查询，数据口径见 [CPU 特征与 syscall 表](../devtools/overview.md#cpu-特征与-syscall-表)。
+
+`ISentry.createTrace()` 接收编码 `TraceCreateRequest`，`listTrace()` 返回编码 `TraceSessionList`；`traceMetadata()` 和 `streamTrace()` 返回由调用方关闭的 `SharedByteStream`。关闭流不删除会话，`deleteTrace()` 才结束会话，事件格式与丢弃规则见 [trace](../devtools/overview.md#trace)。
 
 ## 共享内存字节流（`SharedByteStream`）
 
@@ -155,8 +158,8 @@ Role 从 Android `Context` 取得 `dataDir`；`ISentry.initialize` 不另传目�
 | `ExecutorBootstrap` | `contracts/proto/rosetta/hosted/executor.proto` 单源 PB 消息；以 `byte[]` 直传 `IExecutor.attach`，无 Java `Parcelable` 包装；[全部字段与类型](executor-channel.md#引导消息与就绪握手) |
 | `ExecutorReady` | `contracts/proto/rosetta/hosted/executor.proto` 单源 PB 消息；以 `byte[]` 从 `IExecutor.attach` 直接返回，容量、PID/TID 在同源 schema 定义 |
 | `SentryState` | `state`：`CREATING`/`CREATED`/`RUNNING`/`PAUSED`/`STOPPED`；`exitCode`；`pid`：Sentry 进程 PID |
-| `ProcessList` | `snapshot`：原生成 `ProcessList` PB 对象，包含 guest 进程快照；[字段与生命周期](native-bindings.md#批量方法) |
-| `ExecutorUsageSnapshot` | 每个 executor 的 `WorkerId` 与阶段：`Active`/`Cleaning`/`Idle`/`Retiring` |
+| `ProcessList` | `contracts/proto/rosetta/hosted/bindings.proto` 单源 PB 消息；以 `AsyncReply<byte[]>` 传输 guest 进程快照；[字段与生命周期](native-bindings.md#批量方法) |
+| `ExecutorUsageSnapshot` | `contracts/proto/rosetta/hosted/bindings.proto` 单源 PB 消息；以 `byte[]` 返回每个 executor 的 `WorkerId` 与阶段：`Active`/`Cleaning`/`Idle`/`Retiring` |
 | `AssetFileResult` | `file`：APK 资源 FD 的副本，或 errno |
 
 `ExecutorRole` 从 `Context` 读取 `codeCacheDir`，在构造 NDK Binder 服务端时经 JNA（`NdkBinderInterop.createExecutorEndpoint` → `rosetta_executor_create_binder` + `AIBinder_toJavaBinder`）直接传给执行端；它不进入 `WorkerLaunch`、`ExecutorBootstrap` PB 或 Binder 资源参数。

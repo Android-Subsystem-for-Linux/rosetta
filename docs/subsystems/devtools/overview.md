@@ -165,6 +165,6 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源和 guest
 
 #### `events`
 
-每次采样经 `ISentry.stats().payload()` 取得 `ContainerStats`，沿用上游 `type: "stats"` JSON：`data.cpu.usage.total`（guest CPU 累计纳秒）、`data.memory.usage.usage`（同默认 `usage`）、`data.pids.current`（含线程的 guest 任务数）与 `data.network_interfaces`（初始网络命名空间收发计数）。
+每次采样经 `SentryClient.stats(containerId)`（`ISentry.stats`）取得 `ContainerStats`，沿用上游 `type: "stats"` JSON：`data.cpu.usage.total`（guest CPU 累计纳秒）、`data.memory.usage.usage`（同默认 `usage`）、`data.pids.current`（含线程的 guest 任务数）与 `data.network_interfaces`（初始网络命名空间收发计数）。
 
 相关验证见[测试体系 — 宿主 runsc 集成测试](../../testing/overview.md#宿主-runsc-集成测试)与[验收结果](../../results/acceptance.md)。

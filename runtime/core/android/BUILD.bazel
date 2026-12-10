@@ -37,7 +37,6 @@ kt_android_module(
         "//framework/worker/runtime:runtime_aidl",
     ],
     idl_parcelables = glob([
-        "src/main/aidl/com/github/rosetta/proto/hosted/*.aidl",
         "src/main/aidl/com/github/rosetta/sys/core/parcel/*.aidl",
     ]),
     idl_srcs = [

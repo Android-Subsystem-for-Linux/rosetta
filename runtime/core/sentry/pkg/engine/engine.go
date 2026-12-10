@@ -94,9 +94,9 @@ type Host interface {
 	// RedirectAsync makes what the initial network namespace sends to
 	// guestAddress over network reach hostAddress on Android.
 	RedirectAsync(containerID, network, guestAddress, hostAddress string, cb goasync.VoidCompletion) goasync.CancelHandle
-	// ExecAsync starts a process in a running container from an OCI runtime-spec
-	// Process in JSON with the given stdio. listener receives its exit code.
-	ExecAsync(containerID, processJSON string, stdin, stdout, stderr int64, listener ExecSessionListener, cb ExecSessionCompletion) goasync.CancelHandle
+	// ExecAsync starts a process in a running container from an encoded hosted
+	// ExecRequest with the given stdio. listener receives its exit code.
+	ExecAsync(containerID string, request []byte, stdin, stdout, stderr int64, listener ExecSessionListener, cb ExecSessionCompletion) goasync.CancelHandle
 	// ProcessesAsync resolves with an encoded hosted ProcessList of the container.
 	ProcessesAsync(containerID string, cb goasync.BytesCompletion) goasync.CancelHandle
 	// StatsAsync resolves with an encoded hosted ContainerStats of the container.

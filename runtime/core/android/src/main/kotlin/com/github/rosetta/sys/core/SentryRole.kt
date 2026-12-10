@@ -1,6 +1,7 @@
 package com.github.rosetta.sys.core
 
 import android.os.IBinder
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import android.os.Process
@@ -39,7 +40,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.parcelize.Parceler
 import kotlinx.parcelize.Parcelize
+import kotlinx.parcelize.TypeParceler
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
@@ -52,6 +55,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     Role<SentryRole.Arguments, ISentry>(arguments, environment) {
     // A rootfs without mounts uses the spec's root path.
     @Parcelize
+    @TypeParceler<Rootfs, Arguments.RootfsParceler>
     @Serializable
     data class Arguments(
         val containerId: String,
@@ -61,6 +65,15 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         /** The OCI bundle that `runsc state` reports; null for containers of the engine. */
         val bundlePath: String? = null,
     ) : Parcelable {
+        /** Writes raw protobuf bytes into Parcel instead of Java Serializable reflection. */
+        object RootfsParceler : Parceler<Rootfs> {
+            override fun create(parcel: Parcel): Rootfs =
+                Rootfs.parseFrom(parcel.createByteArray() ?: ByteArray(0))
+
+            override fun Rootfs.write(parcel: Parcel, flags: Int) =
+                parcel.writeByteArray(toByteArray())
+        }
+
         /** Stores the protobuf encoding as Base64 in the persisted arguments. */
         object RootfsSerializer : KSerializer<Rootfs> {
             override val descriptor =

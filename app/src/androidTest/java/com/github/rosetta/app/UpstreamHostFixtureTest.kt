@@ -10,10 +10,9 @@ import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
-import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.SentryClient
 import com.github.rosetta.sys.core.SentryRole
-import com.github.rosetta.sys.core.parcel.Envelope
 import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.WorkerRequest
 import com.sun.jna.Library
@@ -96,6 +95,7 @@ class UpstreamHostFixtureTest {
     }
 
     private suspend fun rejectStdio(container: ISentry) {
+        val client = SentryClient(container)
         for (operation in listOf("start", "exec")) {
             val directory = File(outputRoot, "stdio-rejected/$operation").also { it.mkdirs() }
             coroutineScope {
@@ -108,15 +108,13 @@ class UpstreamHostFixtureTest {
                         val stdio = arrayOf(input, output.stdout[1], output.stderr[1])
                         val error = runCatching {
                             if (operation == "start") {
-                                AsyncReply.awaitUnit(container) { start(stdio, it) }
+                                client.start(stdio)
                             } else {
                                 val command = ExecOverrides.newBuilder().addArgv("/bin/true")
                                 val request = ExecRequest.newBuilder()
                                     .setOverrides(command)
                                     .build()
-                                AsyncReply.await(container, IExecSession.Stub::asInterface) {
-                                    exec("", Envelope.of(request), stdio, it)
-                                }
+                                client.exec("", request, stdio)
                             }
                         }.exceptionOrNull()
                         assertTrue(
