@@ -125,3 +125,6 @@ async def exec_file(
     finally:
         if cancel_task is not None and not cancel_task.done():
             cancel_task.cancel()
+        transport = getattr(proc, "_transport", None)
+        if isinstance(transport, asyncio.BaseTransport):
+            transport.close()

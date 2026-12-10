@@ -324,6 +324,7 @@ class SessionMetricsTest(unittest.TestCase):
                                 supervisor_connected=runsc_pb2.SupervisorConnected()
                             )
                         )
+                        await stream.end()
                         await stream.recv_message()
                 self.assertEqual(ctx_err.exception.status, Status.INVALID_ARGUMENT)
                 self.assertEqual(await session.wait_finished(cancel), 1)

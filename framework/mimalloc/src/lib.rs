@@ -4,6 +4,9 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_void;
 
+// GNU ld drops `--as-needed` libraries named before their first user; binding the library to this
+// block makes rustc emit `-lmimalloc` after every rlib that references these symbols.
+#[link(name = "mimalloc")]
 unsafe extern "C" {
     fn mi_malloc_aligned(size: usize, alignment: usize) -> *mut c_void;
     fn mi_zalloc_aligned(size: usize, alignment: usize) -> *mut c_void;
