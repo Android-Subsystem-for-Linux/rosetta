@@ -15,13 +15,19 @@ import com.github.rosetta.sys.core.IEngine
 import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.IExecSessionListener
 import com.github.rosetta.sys.core.parcel.ExecSessionRef
+import com.github.rosetta.sys.core.socketPath
+import com.github.rosetta.worker.connect
+import com.github.rosetta.worker.find
+import com.github.rosetta.worker.listWorkers
 import com.github.rosetta.worker.parcel.AssetFileResult
 import com.github.rosetta.worker.parcel.AsyncReply
-import com.github.rosetta.worker.parcel.ParcelBytes
-import com.github.rosetta.worker.parcel.ParcelString
+import com.github.rosetta.worker.parcel.ParcelableList
+import com.github.rosetta.worker.parcel.ParcelableSlz
 import com.github.rosetta.worker.parcel.SharedByteStream
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerRequest
+import com.github.rosetta.worker.spawn
+import com.github.rosetta.worker.stopWorker
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -64,15 +70,15 @@ class AsyncReplyTest {
             }
             assertEquals(
                 "rosetta",
-                AsyncReply.await(target) { reply: AsyncReply<ParcelString> ->
-                    unparcel(reply).serve(serverScope) { ParcelString("rosetta") }
-                }.value,
+                AsyncReply.await(target) { reply: AsyncReply<ParcelableSlz<String>> ->
+                    unparcel(reply).serve(serverScope) { ParcelableSlz("rosetta") }
+                }.payload,
             )
             assertArrayEquals(
                 byteArrayOf(1, 2, 3, 4),
-                AsyncReply.await(target) { reply: AsyncReply<ParcelBytes> ->
-                    unparcel(reply).serve(serverScope) { ParcelBytes(byteArrayOf(1, 2, 3, 4)) }
-                }.value,
+                AsyncReply.await(target) { reply: AsyncReply<ParcelableSlz<ByteArray>> ->
+                    unparcel(reply).serve(serverScope) { ParcelableSlz(byteArrayOf(1, 2, 3, 4)) }
+                }.payload,
             )
             val id = WorkerId("worker-codec-1")
             assertEquals(
@@ -81,13 +87,20 @@ class AsyncReplyTest {
                     unparcel(reply).serve(serverScope) { id }
                 },
             )
+            val idList = listOf(WorkerId("worker-codec-1"), WorkerId("worker-codec-2"))
+            assertEquals(
+                idList,
+                AsyncReply.await(target) { reply: AsyncReply<ParcelableList<WorkerId>> ->
+                    unparcel(reply).serve(serverScope) { ParcelableList(idList) }
+                }.items,
+            )
             val ready = ExecutorReady.newBuilder().setPid(1234).build()
             assertEquals(
                 1234,
                 ExecutorReady.parseFrom(
-                    AsyncReply.await(target) { reply: AsyncReply<ParcelBytes> ->
-                        unparcel(reply).serve(serverScope) { ParcelBytes(ready.toByteArray()) }
-                    }.value,
+                    AsyncReply.await(target) { reply: AsyncReply<ParcelableSlz<ByteArray>> ->
+                        unparcel(reply).serve(serverScope) { ParcelableSlz(ready.toByteArray()) }
+                    }.payload,
                 ).pid,
             )
             assertNull(
@@ -231,26 +244,7 @@ class AsyncReplyTest {
             assertTrue(timedOut is TimeoutCancellationException)
             withTimeout(3.seconds) { serverCancelled.await() }
 
-            // 2. Rejected validation invokes onRejected once without entering block.
-            val rejectedCount = AtomicInteger(0)
-            val blockCount = AtomicInteger(0)
-            val denied = runCatching {
-                AsyncReply.awaitUnit(target) { reply ->
-                    AsyncReply.serveUnit(
-                        unparcel(reply),
-                        serverScope,
-                        validateCaller = { throw SecurityException("wrong uid") },
-                        onRejected = { rejectedCount.incrementAndGet() },
-                    ) {
-                        blockCount.incrementAndGet()
-                    }
-                }
-            }.exceptionOrNull()
-            assertTrue(denied is SecurityException)
-            assertEquals(1, rejectedCount.get())
-            assertEquals(0, blockCount.get())
-
-            // 3. Closed server scope invokes onRejected once without entering block.
+            // 2. Closed server scope invokes onRejected once without entering block.
             val closedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO).apply { cancel() }
             val closedRejected = AtomicInteger(0)
             val closedBlock = AtomicInteger(0)
@@ -269,7 +263,7 @@ class AsyncReplyTest {
             assertEquals(1, closedRejected.get())
             assertEquals(0, closedBlock.get())
 
-            // 4. Late AssetFileResult produced after client cancellation closes its FD on server.
+            // 3. Late AssetFileResult produced after client cancellation closes its FD on server.
             val pipe = ParcelFileDescriptor.createPipe()
             val releaseGate = CompletableDeferred<Unit>()
             val serverProduced = CompletableDeferred<Unit>()
@@ -307,60 +301,52 @@ class AsyncReplyTest {
         UpstreamGuest.withSupervisor(context) { guest ->
             val supervisor = guest.supervisor
             val missing = "missing-async-${UUID.randomUUID()}"
-            val missingWorker = AsyncReply.awaitOrNull(supervisor) { find(missing, it) }
+            val missingWorker = supervisor.find(missing)
             assertNull(missingWorker)
 
             val name = "async-exec-${UUID.randomUUID()}"
-            val spawned = AsyncReply.await(supervisor) {
-                spawn(
-                    WorkerRequest(ExecutorRole.Factory().key, ExecutorRole.Arguments(2), name),
-                    it,
-                )
-            }
+            val spawned = supervisor.spawn(
+                WorkerRequest(ExecutorRole.Factory().key, ExecutorRole.Arguments(2), name),
+            )
             try {
                 // Duplicate top-level worker name propagates IllegalStateException across IPC.
                 val duplicate = runCatching {
-                    AsyncReply.await(supervisor) {
-                        spawn(
-                            WorkerRequest(
-                                ExecutorRole.Factory().key,
-                                ExecutorRole.Arguments(2),
-                                name,
-                            ),
-                            it,
-                        )
-                    }
+                    supervisor.spawn(
+                        WorkerRequest(
+                            ExecutorRole.Factory().key,
+                            ExecutorRole.Arguments(2),
+                            name,
+                        ),
+                    )
                 }.exceptionOrNull()
                 assertTrue(
                     "Expected IllegalStateException, got $duplicate",
                     duplicate is IllegalStateException,
                 )
 
-                val found = AsyncReply.awaitOrNull(supervisor) { find(name, it) }
+                val found = supervisor.find(name)
                 assertNotNull(found)
                 assertEquals(spawned.id, requireNotNull(found).info.id)
                 assertTrue(
-                    AsyncReply.await(supervisor) { listWorkers(it) }.items.any {
-                        it.id == spawned.id
-                    },
+                    supervisor.listWorkers().items.any { it.id == spawned.id },
                 )
 
                 // Verify persistent IEngine async calls across processes when engine is ready.
-                val engineWorker = AsyncReply.awaitOrNull(supervisor) { find("engine", it) }
+                val engineWorker = supervisor.find("engine")
                 val engineEndpoint = engineWorker?.endpoint
                 if (engineEndpoint != null) {
                     val engine = IEngine.Stub.asInterface(engineEndpoint)
-                    assertTrue(AsyncReply.await(engine) { socketPath(it) }.value.isNotEmpty())
+                    assertTrue(engine.socketPath().payload.isNotEmpty())
                 }
             } finally {
-                AsyncReply.awaitUnit(supervisor) { stopWorker(spawned.id, it) }
+                supervisor.stopWorker(spawned.id)
             }
 
-            val gone = AsyncReply.awaitOrNull(supervisor) { find(name, it) }
+            val gone = supervisor.find(name)
             assertNull(gone)
             // A stopped worker's IWorker Binder immediately fails with DeadObjectException.
             val deadError = runCatching {
-                AsyncReply.await(spawned.worker.service) { connect(it) }
+                spawned.worker.service.connect()
             }.exceptionOrNull()
             assertTrue(
                 "Expected DeadObjectException, got $deadError",

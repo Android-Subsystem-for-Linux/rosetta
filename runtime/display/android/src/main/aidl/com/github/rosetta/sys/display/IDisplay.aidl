@@ -6,6 +6,7 @@ import com.github.rosetta.sys.display.IDisplayListener;
 import com.github.rosetta.worker.parcel.AsyncReply;
 import com.github.rosetta.worker.parcel.ParcelUnit;
 
+@JavaPassthrough(annotation="@com.github.rosetta.worker.annotations.AsyncBinder")
 interface IDisplay {
     String socketDirectory();
     DisplayState state();

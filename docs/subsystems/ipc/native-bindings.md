@@ -145,7 +145,7 @@ flowchart TB
 | `ExecutorUsageSnapshot` | `executors` | `repeated ExecutorUsageEntry` | 一次管理快照；空列表合法 |
 | `ExecutorUsageEntry` | `worker_id`、`phase` | `string`、`ExecutorPhase` enum | `ACTIVE`、`CLEANING`、`IDLE`、`RETIRING`；`UNSPECIFIED`/未知值报错 |
 
-`Exec` 的 gRPC、Engine `Host.ExecAsync` 与 `ISentry.exec` 共用 `ExecRequest`，Binder 以原始 `byte[]` 直传（Kotlin 调用方经 `SentryClient.exec` 封装）。`Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest，持 Runtime 控制锁取得独立快照后释放锁再编码。
+`Exec` 的 gRPC、Engine `Host.ExecAsync` 与 `ISentry.exec` 共用 `ExecRequest`，Binder 以原始 `byte[]` 直传。`Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest，持 Runtime 控制锁取得独立快照后释放锁再编码。
 
 ### 日志与 JSON 保留边界
 

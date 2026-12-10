@@ -1,7 +1,7 @@
 package com.github.rosetta.app
 
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.find
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
@@ -34,9 +34,7 @@ class UpstreamGuestTest {
                 assertNull(result.error)
                 assertEquals("output", File(directory, "stdout.log").readText())
                 assertEquals("error", File(directory, "stderr.log").readText())
-                val remaining = AsyncReply.awaitOrNull(guest.supervisor) {
-                    find(result.containerId, it)
-                }
+                val remaining = guest.supervisor.find(result.containerId)
                 assertNull(remaining)
             }
         } finally {
@@ -54,9 +52,7 @@ class UpstreamGuestTest {
                     System.nanoTime() + 4.seconds.inWholeNanoseconds,
                 )
                 assertEquals(124, result.rc)
-                val remaining = AsyncReply.awaitOrNull(guest.supervisor) {
-                    find(result.containerId, it)
-                }
+                val remaining = guest.supervisor.find(result.containerId)
                 assertNull(remaining)
             }
         } finally {

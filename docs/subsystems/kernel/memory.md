@@ -42,6 +42,6 @@ gVisor 上游 pgalloc/memutil 的通用实现保留，包括回收、清零能�
 
 ## 容器内存用量
 
-CLI 和 UI 都通过容器 Sentry 的 `ISentry.memoryUsage(full)`（Kotlin 侧经 `SentryClient.memoryUsage(full)` 解码为 `MemoryUsage`）查询内存。Sentry 为运行或暂停中的容器调用 gVisor 的 `control.Usage.Collect`，`MemoryUsage.total` 是总用量的字节数。容器尚未启动或已经退出时，查询返回错误。
+CLI 和 UI 都通过容器 Sentry 的 `ISentry.memoryUsage(full)`（解码为 `MemoryUsage`）查询内存。Sentry 为运行或暂停中的容器调用 gVisor 的 `control.Usage.Collect`，`MemoryUsage.total` 是总用量的字节数。容器尚未启动或已经退出时，查询返回错误。
 
 默认查询读取 MemoryFile 已分配的字节数 `Unknown` 和 gVisor 记账的 `Mapped`。详细查询按 gVisor 类别拆分内存，沿用上游扫描限频。这个口径涵盖 gVisor 记账的内存，Android 进程 RSS 和 executor 的 JIT 容量另有各自的口径。

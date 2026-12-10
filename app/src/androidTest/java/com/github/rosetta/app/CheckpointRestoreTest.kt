@@ -2,8 +2,12 @@ package com.github.rosetta.app
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.sys.core.checkpoint
 import com.github.rosetta.sys.core.parcel.SentryState
-import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.sys.core.pause
+import com.github.rosetta.sys.core.restore
+import com.github.rosetta.sys.core.resume
+import com.github.rosetta.worker.listWorkers
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
@@ -34,7 +38,7 @@ class CheckpointRestoreTest {
                 val spec = spec(COUNTER)
                 val first = guest.run(spec, saved, deadline(), onStarted = { container ->
                     awaitLine(File(saved, "stdout.log"), "5")
-                    AsyncReply.await(container) { checkpoint(image.absolutePath, false, it) }
+                    container.checkpoint(image.absolutePath, false)
                 })
                 // Without leave-running, the saved container exits normally.
                 assertEquals(0, first.rc)
@@ -62,11 +66,11 @@ class CheckpointRestoreTest {
                 var savedAt = emptyList<String>()
                 val first = guest.run(spec, original, deadline(), onStarted = { container ->
                     awaitLine(File(original, "stdout.log"), "5")
-                    AsyncReply.await(container) { pause(it) }
+                    container.pause()
                     savedAt = lines(original)
-                    AsyncReply.await(container) { checkpoint(image.absolutePath, true, it) }
+                    container.checkpoint(image.absolutePath, true)
                     assertEquals(SentryState.STATE_PAUSED, container.state().state)
-                    AsyncReply.await(container) { resume(it) }
+                    container.resume()
                     assertEquals(SentryState.STATE_RUNNING, container.state().state)
                 })
                 assertEquals(0, first.rc)
@@ -96,9 +100,7 @@ class CheckpointRestoreTest {
                     onStarted = { container ->
                         awaitLine(File(original, "stdout.log"), "5")
                         val failure = runCatching {
-                            AsyncReply.await(container) {
-                                checkpoint(image.absolutePath, false, it)
-                            }
+                            container.checkpoint(image.absolutePath, false)
                         }.exceptionOrNull()
                         assertTrue(
                             "Expected IllegalStateException, got $failure",
@@ -129,7 +131,7 @@ class CheckpointRestoreTest {
                 val spec = spec(COUNTER)
                 val saved = guest.run(spec, original, deadline(), onStarted = { container ->
                     awaitLine(File(original, "stdout.log"), "5")
-                    AsyncReply.await(container) { checkpoint(image.absolutePath, false, it) }
+                    container.checkpoint(image.absolutePath, false)
                 })
                 assertEquals(0, saved.rc)
                 val truncated = File(image, "checkpoint.img")
@@ -146,17 +148,13 @@ class CheckpointRestoreTest {
                         ParcelFileDescriptor.MODE_READ_WRITE,
                     ).use { fd ->
                         val failure = runCatching {
-                            AsyncReply.await(container) {
-                                restore(damaged.absolutePath, arrayOf(fd, fd, fd), it)
-                            }
+                            container.restore(damaged.absolutePath, arrayOf(fd, fd, fd))
                         }.exceptionOrNull()
                         assertTrue("Expected failure on truncated image", failure is Exception)
                     }
                     withTimeout(30.seconds) {
                         while (container.state().state != SentryState.STATE_STOPPED ||
-                            AsyncReply.await(guest.supervisor) {
-                                listWorkers(it)
-                            }.items.isNotEmpty()
+                            guest.supervisor.listWorkers().items.isNotEmpty()
                         ) {
                             delay(20.milliseconds)
                         }
@@ -177,7 +175,7 @@ class CheckpointRestoreTest {
     private fun restoreFrom(
         image: File,
     ): suspend (GuestContainer, Array<ParcelFileDescriptor>) -> Unit = { container, stdio ->
-        AsyncReply.await(container) { restore(image.absolutePath, stdio, it) }
+        container.restore(image.absolutePath, Array(stdio.size) { stdio[it] })
     }
 
     private suspend fun awaitLine(file: File, line: String) = withTimeout(30.seconds) {

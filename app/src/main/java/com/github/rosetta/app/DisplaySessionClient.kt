@@ -16,9 +16,11 @@ import android.view.Surface
 import com.github.rosetta.sys.display.DisplayState
 import com.github.rosetta.sys.display.IDisplay
 import com.github.rosetta.sys.display.IDisplayListener
+import com.github.rosetta.sys.display.attachSurface
+import com.github.rosetta.sys.display.detachSurface
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
-import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.find
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
@@ -162,7 +164,7 @@ internal class DisplaySessionClient(
             runBlocking {
                 try {
                     withTimeoutOrNull(DETACH_TIMEOUT) {
-                        AsyncReply.awaitUnit(target) { detachSurface(gen, it) }
+                        target.detachSurface(gen)
                     }
                 } catch (error: RemoteException) {
                     Log.w(TAG, "detachSurface failed on surfaceDestroyed", error)
@@ -248,7 +250,7 @@ internal class DisplaySessionClient(
         repeat(DISCOVERY_ATTEMPTS) {
             for (name in candidates) {
                 val worker = runCatching {
-                    AsyncReply.awaitOrNull(sup) { find(name, it) }
+                    sup.find(name)
                 }.getOrNull()
                 if (worker?.endpoint != null) {
                     return IDisplay.Stub.asInterface(worker.endpoint)
@@ -269,7 +271,7 @@ internal class DisplaySessionClient(
             if (gen >= 0L) {
                 scope.launch {
                     runCatching {
-                        AsyncReply.await(current) { detachSurface(gen, it) }
+                        current.detachSurface(gen)
                     }.onFailure {}
                 }
             }
@@ -289,19 +291,16 @@ internal class DisplaySessionClient(
         val (physW, physH) = physicalSizeMm(width, height)
         scope.launch {
             try {
-                AsyncReply.awaitUnit(target) {
-                    attachSurface(
-                        surface,
-                        width,
-                        height,
-                        refreshMhz,
-                        scale,
-                        physW,
-                        physH,
-                        gen,
-                        it,
-                    )
-                }
+                target.attachSurface(
+                    surface,
+                    width,
+                    height,
+                    refreshMhz,
+                    scale,
+                    physW,
+                    physH,
+                    gen,
+                )
             } catch (error: RemoteException) {
                 Log.w(TAG, "attachSurface failed", error)
             }

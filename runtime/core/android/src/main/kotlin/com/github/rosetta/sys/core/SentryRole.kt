@@ -22,14 +22,15 @@ import com.github.rosetta.worker.IWorkerHost
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
-import com.github.rosetta.worker.parcel.AsyncReply
-import com.github.rosetta.worker.parcel.ParcelUnit
+import com.github.rosetta.worker.exited
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.SharedByteStream
 import com.github.rosetta.worker.parcel.StringArgument
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
+import com.github.rosetta.worker.spawn
+import com.github.rosetta.worker.stop
 import com.google.auto.service.AutoService
 import go.Seq
 import java.util.Base64
@@ -121,18 +122,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     internal val roleScope: CoroutineScope get() = scope
 
-    internal fun <Result : Parcelable?> runAsync(
-        reply: AsyncReply<Result>,
-        onRejected: () -> Unit = {},
-        action: suspend () -> Result,
-    ) = asyncBinder(reply, onRejected, action)
-
-    internal fun runAsyncUnit(
-        reply: AsyncReply<ParcelUnit>,
-        onRejected: () -> Unit = {},
-        action: suspend () -> Unit,
-    ) = asyncUnit(reply, onRejected, action)
-
     internal fun <Result> runSync(action: () -> Result): Result = syncBinder(action)
 
     override suspend fun close() {
@@ -207,16 +196,13 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                 val displayFactory = checkNotNull(
                     environment.roles.find(DISPLAY_ROLE),
                 ) { "Display role unavailable for dev.rosetta.display=true" }
-                val spawned = AsyncReply.await(supervisor) {
-                    spawn(
-                        WorkerRequest(
-                            displayFactory.key,
-                            displayArg,
-                            name = "display:${arguments.containerId}",
-                        ),
-                        it,
-                    )
-                }
+                val spawned = supervisor.spawn(
+                    WorkerRequest(
+                        displayFactory.key,
+                        displayArg,
+                        name = "display:${arguments.containerId}",
+                    ),
+                )
                 displayWorkerId = spawned.id
                 children.retainAuxiliary(spawned.worker)
             }
@@ -243,7 +229,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             withContext(NonCancellable) {
                 runCatching { created?.stop() }.onFailure {}
                 displayWorkerId?.let { id ->
-                    runCatching { AsyncReply.await(supervisor) { stop(id, it) } }.onFailure {}
+                    runCatching { supervisor.stop(id) }.onFailure {}
                 }
             }
         }.getOrThrow()
@@ -269,7 +255,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         exitReportJob = scope.launch {
             // Supervisor keeps the code for runsc state after this process dies.
             if (currentHost != null) {
-                runCatching { AsyncReply.await(currentHost) { exited(code, it) } }
+                runCatching { currentHost.exited(code) }
                     .onFailure { error -> Log.w(TAG, "Reporting exit code $code failed", error) }
             }
             targets.forEach { runCatching { it.onExit(code) }.onFailure {} }

@@ -12,10 +12,12 @@ import com.github.rosetta.sys.core.gobind.proxy.SuspendSentryHostProxy
 import com.github.rosetta.sys.core.gobind.proxy.SuspendSpawnedExecutor
 import com.github.rosetta.sys.core.gobind.proxy.toGobind
 import com.github.rosetta.worker.IWorkerHost
-import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.openAssetFd
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
+import com.github.rosetta.worker.spawn
+import com.github.rosetta.worker.stop
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
@@ -59,17 +61,14 @@ class SentryHostBinderAdapter(
     }
 
     override suspend fun openAssetFD(name: String): Long {
-        val result = AsyncReply.await(host) { openAssetFd(name, it) }
+        val result = host.openAssetFd(name)
         return (result.file?.use { it.detachFd() } ?: -result.errno).toLong()
     }
 
     override suspend fun spawnExecutor(nativeThreads: Long): SpawnedExecutor {
-        val spawned = AsyncReply.await(host) {
-            spawn(
-                WorkerRequest(executorRole, ExecutorRole.Arguments(nativeThreads.toInt())),
-                it,
-            )
-        }
+        val spawned = host.spawn(
+            WorkerRequest(executorRole, ExecutorRole.Arguments(nativeThreads.toInt())),
+        )
         var retained = false
         try {
             children.retainExecutor(spawned.worker)
@@ -80,7 +79,7 @@ class SentryHostBinderAdapter(
         } finally {
             if (!retained) {
                 withContext(NonCancellable) {
-                    runCatching { AsyncReply.await(host) { stop(spawned.id, it) } }.onFailure {}
+                    runCatching { host.stop(spawned.id) }.onFailure {}
                 }
             }
         }
@@ -109,7 +108,7 @@ class SentryHostBinderAdapter(
 
         override suspend fun abort() {
             withContext(NonCancellable) {
-                runCatching { AsyncReply.await(host) { stop(worker.id, it) } }.onFailure {}
+                runCatching { host.stop(worker.id) }.onFailure {}
                 children.awaitExecutorDeath(worker)
             }
         }

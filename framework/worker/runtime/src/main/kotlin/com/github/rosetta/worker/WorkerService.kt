@@ -4,9 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Binder
 import android.os.IBinder
-import android.os.Parcelable
 import android.os.Process
 import android.system.Os
 import android.system.OsConstants
@@ -15,13 +13,13 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.worker.annotations.RosettaProcess
 import com.github.rosetta.worker.di.WorkerEntryPoint
-import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.ParcelUnit
+import com.github.rosetta.worker.parcel.ParcelableList
 import com.github.rosetta.worker.parcel.WorkerConnection
 import com.github.rosetta.worker.parcel.WorkerDescription
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerLaunch
-import com.github.rosetta.worker.parcel.WorkerRefList
+import com.github.rosetta.worker.parcel.WorkerRef
 import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -123,49 +121,38 @@ open class WorkerService : ComponentService() {
         return connection
     }
 
-    private val management = object : IWorker.Stub() {
-        override fun connect(reply: AsyncReply<WorkerConnection>) =
-            reply.serve(scope, ::checkCaller) {
-                val selected = roleResult.await()
-                check(!ending.get()) { "Worker is stopping" }
-                WorkerConnection(
-                    WorkerDescription(launch, instanceToken, Process.myPid(), Process.myUid()),
-                    selected.endpoint.asBinder(),
-                )
-            }
+    private val management = object : AbstractWorkerStub(scope) {
+        override suspend fun connect(): WorkerConnection {
+            val selected = activeRole()
+            return WorkerConnection(
+                WorkerDescription(launch, instanceToken, Process.myPid(), Process.myUid()),
+                selected.endpoint.asBinder(),
+            )
+        }
 
-        override fun attachHost(host: IWorkerHost, reply: AsyncReply<ParcelUnit>) =
-            fromSupervisor(reply) {
-                it.attachHost(host)
-                ParcelUnit
-            }
+        override suspend fun attachHost(host: IWorkerHost): ParcelUnit {
+            activeRole().attachHost(host)
+            return ParcelUnit
+        }
 
-        override fun children(reply: AsyncReply<WorkerRefList>) =
-            fromSupervisor(reply) { WorkerRefList(it.children()) }
+        override suspend fun children(): ParcelableList<WorkerRef> =
+            ParcelableList(activeRole().children())
 
-        override fun trim(reply: AsyncReply<ParcelUnit>) = fromSupervisor(reply) {
-            it.trim()
-            ParcelUnit
+        override suspend fun trim(): ParcelUnit {
+            activeRole().trim()
+            return ParcelUnit
         }
 
         override fun stop(expectedId: WorkerId) {
-            check(getCallingUid() == applicationInfo.uid)
             if (!::launch.isInitialized || launch.id != expectedId) return
             terminate()
         }
     }
 
-    private fun checkCaller() {
-        check(Binder.getCallingUid() == applicationInfo.uid)
-    }
-
-    private fun <Result : Parcelable?> fromSupervisor(
-        reply: AsyncReply<Result>,
-        action: suspend (Role<*, *>) -> Result,
-    ) = reply.serve(scope, ::checkCaller) {
+    private suspend fun activeRole(): Role<*, *> {
         val selected = roleResult.await()
         check(!ending.get()) { "Worker is stopping" }
-        action(selected)
+        return selected
     }
 
     private fun terminate() {

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.Process
-import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.WorkerConnection
 import com.github.rosetta.worker.parcel.WorkerId
@@ -116,7 +115,7 @@ class WorkerManager(
             check(it.launch == record.launch && it.component == record.component)
             check(it.binder == remote.asBinder()) { "Replacement cannot be adopted" }
         }
-        val value = binding.call { AsyncReply.await(remote) { connect(it) } }
+        val value = binding.call { remote.connect() }
         val description = value.description
         check(
             description.launch == record.launch && description.pid > 0 &&

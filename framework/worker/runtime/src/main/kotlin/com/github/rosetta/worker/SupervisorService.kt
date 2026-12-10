@@ -5,18 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.os.Binder
 import android.os.IBinder
-import android.os.Process
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.startup.StartupEngine
-import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.NamedWorker
 import com.github.rosetta.worker.parcel.ParcelUnit
+import com.github.rosetta.worker.parcel.ParcelableList
 import com.github.rosetta.worker.parcel.SpawnedWorker
 import com.github.rosetta.worker.parcel.WorkerId
-import com.github.rosetta.worker.parcel.WorkerInfoList
+import com.github.rosetta.worker.parcel.WorkerInfo
 import com.github.rosetta.worker.parcel.WorkerRequest
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -155,18 +153,19 @@ class SupervisorService : ComponentService() {
 
     override fun onBind(intent: Intent?): IBinder = rootBinder
 
-    private val rootBinder = object : ISupervisor.Stub() {
-        override fun spawn(request: WorkerRequest, reply: AsyncReply<SpawnedWorker>) =
-            reply.serve(scope, ::checkCaller) { requireTree().spawn(request, null) }
+    private val rootBinder = object : AbstractSupervisorStub(scope) {
+        override suspend fun spawn(request: WorkerRequest): SpawnedWorker =
+            requireTree().spawn(request, null)
 
-        override fun find(name: String, reply: AsyncReply<NamedWorker?>) =
-            reply.serve(scope, ::checkCaller) { requireTree().find(name) }
+        override suspend fun find(name: String): NamedWorker? = requireTree().find(name)
 
-        override fun listWorkers(reply: AsyncReply<WorkerInfoList>) =
-            reply.serve(scope, ::checkCaller) { WorkerInfoList(requireTree().list()) }
+        override suspend fun listWorkers(): ParcelableList<WorkerInfo> =
+            ParcelableList(requireTree().list())
 
-        override fun stopWorker(id: WorkerId, reply: AsyncReply<ParcelUnit>) =
-            AsyncReply.serveUnit(reply, scope, ::checkCaller) { requireTree().stop(id) }
+        override suspend fun stopWorker(id: WorkerId): ParcelUnit {
+            requireTree().stop(id)
+            return ParcelUnit
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -197,12 +196,6 @@ class SupervisorService : ComponentService() {
     }
 
     companion object {
-        /** Supervisor 的 Binder 入口只接受本应用、adb shell 与 root。须在 Binder 线程调用。 */
-        internal fun checkCaller() {
-            val uid = Binder.getCallingUid()
-            check(uid == Process.myUid() || uid == Process.SHELL_UID || uid == 0)
-        }
-
         private val SHUTDOWN_TIMEOUT = 30.seconds
         private const val TAG = "SupervisorService"
         private const val ID = 0x7201

@@ -11,19 +11,23 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
+import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.sys.core.ExecutorRole
 import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.IExecSessionListener
 import com.github.rosetta.sys.core.ISentry
-import com.github.rosetta.sys.core.SentryClient
 import com.github.rosetta.sys.core.SentryRole
+import com.github.rosetta.sys.core.exec
+import com.github.rosetta.sys.core.initialize
 import com.github.rosetta.sys.core.parcel.SentryState
+import com.github.rosetta.sys.core.pause
+import com.github.rosetta.sys.core.resume
+import com.github.rosetta.sys.core.start
 import com.github.rosetta.worker.RoleFactoryRegistry
 import com.github.rosetta.worker.SupervisorDatabase
 import com.github.rosetta.worker.WorkerManager
 import com.github.rosetta.worker.WorkerServiceGroup
 import com.github.rosetta.worker.WorkerTree
-import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerInfo
@@ -179,8 +183,8 @@ class ExecutorPressureTest {
             assertTrue(replacement.id !in original)
             assertTrue(replacement.component != null)
             assertEquals(SentryState.STATE_RUNNING, fixture.call { first.state().state })
-            fixture.call { AsyncReply.await(first) { pause(it) } }
-            fixture.call { AsyncReply.await(first) { resume(it) } }
+            fixture.call { first.pause() }
+            fixture.call { first.resume() }
 
             fixture.delete(second)
             fixture.exec(first)
@@ -328,7 +332,7 @@ class ExecutorPressureTest {
             val spawned = tree.spawn(WorkerRequest(SENTRY, arguments, id), null)
             val container = Container(id, spawned.id, ISentry.Stub.asInterface(spawned.endpoint))
             containers.add(container)
-            call { AsyncReply.await(container) { initialize(it) } }
+            call { container.initialize() }
             if (run) run(container)
             return container
         }
@@ -336,14 +340,14 @@ class ExecutorPressureTest {
         suspend fun run(container: Container) {
             call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
-                    .use { fd -> AsyncReply.await(container) { start(arrayOf(fd, fd, fd), it) } }
+                    .use { fd -> container.start(arrayOf(fd, fd, fd)) }
             }
             assertEquals(SentryState.STATE_RUNNING, call { container.state().state })
         }
 
         /** The container's executors in phase, by the Sentry's own report. */
         suspend fun executors(container: Container, phase: ExecutorPhase): List<WorkerInfo> {
-            val phases = call { SentryClient(container).executorUsage() }
+            val phases = call { ExecutorUsageSnapshot.parseFrom(container.executorUsage()) }
                 .executorsList
                 .associate { it.workerId to it.phase }
             return tree.list().filter {
@@ -364,8 +368,7 @@ class ExecutorPressureTest {
                         ParcelFileDescriptor.MODE_READ_WRITE,
                     )
                         .use { fd ->
-                            SentryClient(container)
-                                .exec(container.id, request, arrayOf(fd, fd, fd))
+                            container.exec(container.id, request.toByteArray(), arrayOf(fd, fd, fd))
                         }
                 }
             }
@@ -400,8 +403,11 @@ class ExecutorPressureTest {
             val session = call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
                     .use { fd ->
-                        SentryClient(container)
-                            .exec(container.id, execRequest(*argv), arrayOf(fd, fd, fd))
+                        container.exec(
+                            container.id,
+                            execRequest(*argv).toByteArray(),
+                            arrayOf(fd, fd, fd),
+                        ).asSession()
                     }
             }
             awaitExit(session)
@@ -417,11 +423,11 @@ class ExecutorPressureTest {
                             ParcelFileDescriptor.MODE_READ_WRITE,
                         )
                             .use { output ->
-                                SentryClient(container).exec(
+                                container.exec(
                                     container.id,
-                                    execRequest("/bin/busybox", "cat"),
+                                    execRequest("/bin/busybox", "cat").toByteArray(),
                                     arrayOf(input, output, output),
-                                )
+                                ).asSession()
                             }
                     }
                 }
@@ -451,7 +457,7 @@ class ExecutorPressureTest {
         suspend fun awaitIdle(container: Container, count: Int = 1, active: Int? = null) =
             withTimeout(TEST_TIMEOUT) {
                 while (true) {
-                    val phases = call { SentryClient(container).executorUsage() }
+                    val phases = call { ExecutorUsageSnapshot.parseFrom(container.executorUsage()) }
                         .executorsList
                         .map { it.phase }
                     val activeReady = active?.let { expected ->

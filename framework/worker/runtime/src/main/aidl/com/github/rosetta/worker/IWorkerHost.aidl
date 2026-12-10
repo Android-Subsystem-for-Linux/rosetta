@@ -6,6 +6,7 @@ import com.github.rosetta.worker.parcel.SpawnedWorker;
 import com.github.rosetta.worker.parcel.WorkerId;
 import com.github.rosetta.worker.parcel.WorkerRequest;
 /* Supervisor 交给每个 Worker 的一个对象，对象本身确定调用方。 */
+@JavaPassthrough(annotation="@com.github.rosetta.worker.annotations.AsyncBinder")
 interface IWorkerHost {
     /* 创建这个 Worker 的子 Worker。 */
     oneway void spawn(in WorkerRequest request, in AsyncReply<SpawnedWorker> reply);

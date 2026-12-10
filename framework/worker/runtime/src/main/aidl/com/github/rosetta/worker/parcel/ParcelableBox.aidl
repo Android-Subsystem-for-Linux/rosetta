@@ -1,2 +1,3 @@
 package com.github.rosetta.worker.parcel;
-parcelable WorkerRefList;
+
+parcelable ParcelableBox;

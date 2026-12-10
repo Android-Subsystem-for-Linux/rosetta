@@ -9,12 +9,13 @@ import com.github.rosetta.sys.core.gobind.engine.ExecSession
 import com.github.rosetta.sys.core.gobind.engine.ExecSessionListener
 import com.github.rosetta.sys.core.gobind.engine.SuspendHost
 import com.github.rosetta.worker.IWorkerHost
-import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.SpawnedWorker
 import com.github.rosetta.worker.parcel.WorkerInfo
 import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
+import com.github.rosetta.worker.spawn
+import com.github.rosetta.worker.stop
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.NonCancellable
@@ -73,7 +74,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             )
         }
         val arguments = SentryRole.Arguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
-        val spawned = AsyncReply.await(host) { spawn(WorkerRequest(sentryRole, arguments), it) }
+        val spawned = host.spawn(WorkerRequest(sentryRole, arguments))
         val sandbox = Sandbox(containerID, spawned)
         var created = false
         try {
@@ -89,7 +90,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
                     override fun onExit(code: Int) = daemon.containerExited(containerID, code)
                 },
             )
-            val pid = AsyncReply.await(sandbox.sentry) { initialize(it) }.pid.toLong()
+            val pid = sandbox.sentry.initialize().pid.toLong()
             sandbox.pid = pid
             created = true
             return pid
@@ -118,16 +119,13 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             check(!containers.containsKey(containerID)) {
                 "Container $containerID already exists"
             }
-            AsyncReply.awaitUnit(sandbox.sentry) {
-                createSubcontainer(
-                    containerID,
-                    specJSON,
-                    rootfs,
-                    pidTargetID,
-                    ipcTargetID,
-                    it,
-                )
-            }
+            sandbox.sentry.createSubcontainer(
+                containerID,
+                specJSON,
+                rootfs,
+                pidTargetID,
+                ipcTargetID,
+            )
             sandbox.members.add(containerID)
             containers[containerID] = sandbox
             sandbox.pid
@@ -137,29 +135,25 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     override suspend fun start(containerID: String, stdin: Long, stdout: Long, stderr: Long): Long {
         // Adopt transferred FDs synchronously before suspending so cancellation always closes them.
         val stdio = longArrayOf(stdin, stdout, stderr)
-            .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
+            .map<ParcelFileDescriptor?> { ParcelFileDescriptor.adoptFd(it.toInt()) }
             .toTypedArray()
         try {
             val sandbox = sandbox(containerID)
             if (containerID == sandbox.rootID) {
-                AsyncReply.awaitUnit(sandbox.sentry) { start(stdio, it) }
+                sandbox.sentry.start(stdio)
             } else {
-                AsyncReply.awaitUnit(sandbox.sentry) {
-                    startSubcontainer(
-                        containerID,
-                        stdio,
-                        object : ISentryListener.Stub() {
-                            override fun onExit(code: Int) =
-                                daemon.containerExited(containerID, code)
-                        },
-                        it,
-                    )
-                }
+                sandbox.sentry.startSubcontainer(
+                    containerID,
+                    stdio,
+                    object : ISentryListener.Stub() {
+                        override fun onExit(code: Int) = daemon.containerExited(containerID, code)
+                    },
+                )
             }
             return sandbox.pid
         } finally {
             // Binder hands copies to the Sentry; these are this side's.
-            stdio.forEach(ParcelFileDescriptor::close)
+            stdio.forEach { it?.close() }
         }
     }
 
@@ -169,14 +163,21 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     override fun signalForeground(containerID: String, signal: Int) =
         sentry(containerID).signalForeground(containerID, signal)
 
-    override suspend fun pause(containerID: String) =
-        AsyncReply.awaitUnit(sentry(containerID)) { pause(it) }
+    override suspend fun pause(containerID: String) {
+        sentry(containerID).pause()
+    }
 
-    override suspend fun resume(containerID: String) =
-        AsyncReply.awaitUnit(sentry(containerID)) { resume(it) }
+    override suspend fun resume(containerID: String) {
+        sentry(containerID).resume()
+    }
 
-    override suspend fun checkpoint(containerID: String, imagePath: String, leaveRunning: Boolean) =
-        AsyncReply.awaitUnit(sentry(containerID)) { checkpoint(imagePath, leaveRunning, it) }
+    override suspend fun checkpoint(
+        containerID: String,
+        imagePath: String,
+        leaveRunning: Boolean,
+    ) {
+        sentry(containerID).checkpoint(imagePath, leaveRunning)
+    }
 
     override suspend fun restore(
         containerID: String,
@@ -186,15 +187,15 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         stderr: Long,
     ): Long {
         val stdio = longArrayOf(stdin, stdout, stderr)
-            .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
+            .map<ParcelFileDescriptor?> { ParcelFileDescriptor.adoptFd(it.toInt()) }
             .toTypedArray()
         try {
             val sandbox = sandbox(containerID)
-            AsyncReply.awaitUnit(sandbox.sentry) { restore(imagePath, stdio, it) }
+            sandbox.sentry.restore(imagePath, stdio)
             return sandbox.pid
         } finally {
             // Binder hands copies to the Sentry; these are this side's.
-            stdio.forEach(ParcelFileDescriptor::close)
+            stdio.forEach { it?.close() }
         }
     }
 
@@ -204,8 +205,8 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         groupPath: String,
         name: String,
         value: String,
-    ) = AsyncReply.awaitUnit(sentry(containerID)) {
-        writeCgroupControl(controller, groupPath, name, value, it)
+    ) {
+        sentry(containerID).writeCgroupControl(controller, groupPath, name, value)
     }
 
     override suspend fun delete(containerID: String) {
@@ -225,7 +226,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             stop(sandbox)
         } else if (isSub) {
             try {
-                AsyncReply.awaitUnit(sandbox.sentry) { destroySubcontainer(containerID, it) }
+                sandbox.sentry.destroySubcontainer(containerID)
             } catch (_: DeadObjectException) {
                 // The Sentry process already exited; no subcontainer cleanup remains.
             }
@@ -235,37 +236,38 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     private suspend fun stop(sandbox: Sandbox) {
         // A deleted task has no exit to report. The link is gone if the Sentry already died.
         runCatching { sandbox.spawned.endpoint.unlinkToDeath(sandbox, 0) }.onFailure {}
-        AsyncReply.awaitUnit(host) { stop(sandbox.spawned.id, it) }
+        host.stop(sandbox.spawned.id)
     }
 
     override suspend fun addNetworkInterface(containerID: String, link: Long, config: ByteArray) {
         val pfd = ParcelFileDescriptor.adoptFd(link.toInt())
         pfd.use {
-            AsyncReply.awaitUnit(sentry(containerID)) {
-                addNetworkInterface(pfd, config, it)
-            }
+            sentry(containerID).addNetworkInterface(pfd, config)
         }
     }
 
-    override suspend fun removeNetworkInterface(containerID: String, name: String) =
-        AsyncReply.awaitUnit(sentry(containerID)) { removeNetworkInterface(name, it) }
+    override suspend fun removeNetworkInterface(containerID: String, name: String) {
+        sentry(containerID).removeNetworkInterface(name)
+    }
 
-    override suspend fun addRoute(containerID: String, route: ByteArray) =
-        AsyncReply.awaitUnit(sentry(containerID)) { addRoute(route, it) }
+    override suspend fun addRoute(containerID: String, route: ByteArray) {
+        sentry(containerID).addRoute(route)
+    }
 
-    override suspend fun removeRoute(containerID: String, route: ByteArray) =
-        AsyncReply.awaitUnit(sentry(containerID)) { removeRoute(route, it) }
+    override suspend fun removeRoute(containerID: String, route: ByteArray) {
+        sentry(containerID).removeRoute(route)
+    }
 
     override suspend fun connect(containerID: String, network: String, address: String): Long =
-        AsyncReply.await(sentry(containerID)) { connect(network, address, it) }.detachFd().toLong()
+        sentry(containerID).connect(network, address).detachFd().toLong()
 
     override suspend fun redirect(
         containerID: String,
         network: String,
         guestAddress: String,
         hostAddress: String,
-    ) = AsyncReply.awaitUnit(sentry(containerID)) {
-        redirect(network, guestAddress, hostAddress, it)
+    ) {
+        sentry(containerID).redirect(network, guestAddress, hostAddress)
     }
 
     override suspend fun exec(
@@ -277,12 +279,10 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         listener: ExecSessionListener,
     ): ExecSession {
         val stdio = longArrayOf(stdin, stdout, stderr)
-            .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
+            .map<ParcelFileDescriptor?> { ParcelFileDescriptor.adoptFd(it.toInt()) }
             .toTypedArray()
         try {
-            val session = AsyncReply.await(sentry(containerID)) {
-                exec(containerID, request, stdio, it)
-            }.asSession()
+            val session = sentry(containerID).exec(containerID, request, stdio).asSession()
             session.addListener(
                 object : IExecSessionListener.Stub() {
                     override fun onExit(code: Int) = listener.onExit(code)
@@ -295,23 +295,23 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             }
         } finally {
             // Binder hands copies to the Sentry; these are this side's.
-            stdio.forEach(ParcelFileDescriptor::close)
+            stdio.forEach { it?.close() }
         }
     }
 
     override suspend fun processes(containerID: String): ByteArray =
-        AsyncReply.await(sentry(containerID)) { processes(containerID, it) }.value
+        sentry(containerID).processes(containerID).payload
 
     override suspend fun stats(containerID: String): ByteArray =
-        AsyncReply.await(sentry(containerID)) { stats(containerID, it) }.value
+        sentry(containerID).stats(containerID).payload
 
     override suspend fun statPath(containerID: String, path: String): ByteArray =
-        AsyncReply.await(sentry(containerID)) { statPath(containerID, path, it) }.value
+        sentry(containerID).statPath(containerID, path).payload
 
     override suspend fun archivePath(containerID: String, path: String, outputFD: Long): ByteArray {
         val pfd = ParcelFileDescriptor.adoptFd(outputFD.toInt())
         return pfd.use {
-            AsyncReply.await(sentry(containerID)) { archivePath(containerID, path, pfd, it) }.value
+            sentry(containerID).archivePath(containerID, path, pfd).payload
         }
     }
 
@@ -323,9 +323,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     ): ByteArray {
         val pfd = ParcelFileDescriptor.adoptFd(inputFD.toInt())
         return pfd.use {
-            AsyncReply.await(sentry(containerID)) {
-                extractToDir(containerID, path, options, pfd, it)
-            }.value
+            sentry(containerID).extractToDir(containerID, path, options, pfd).payload
         }
     }
 

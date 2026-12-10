@@ -1,7 +1,6 @@
 package com.github.rosetta.worker
 
 import android.content.Context
-import android.os.Binder
 import android.os.IInterface
 import android.os.Parcelable
 import android.os.RemoteException
@@ -40,18 +39,17 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
         reply: AsyncReply<Result>,
         onRejected: () -> Unit = {},
         action: suspend () -> Result,
-    ) = reply.serve(scope, ::checkCaller, onRejected, action)
+    ) = reply.serve(scope, onRejected, action)
 
     protected fun asyncUnit(
         reply: AsyncReply<ParcelUnit>,
         onRejected: () -> Unit = {},
         action: suspend () -> Unit,
-    ) = AsyncReply.serveUnit(reply, scope, ::checkCaller, onRejected, action)
+    ) = AsyncReply.serveUnit(reply, scope, onRejected, action)
 
     @Suppress("TooGenericExceptionCaught") // Wraps non-RuntimeExceptions for synchronous Binder.
-    protected fun <Result> syncBinder(action: () -> Result): Result {
-        checkCaller()
-        return try {
+    protected fun <Result> syncBinder(action: () -> Result): Result =
+        try {
             action()
         } catch (error: Throwable) {
             // Binder carries RuntimeException/RemoteException, not checked Exceptions from FFI.
@@ -60,9 +58,4 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
                 else -> throw IllegalStateException(error.message, error)
             }
         }
-    }
-
-    private fun checkCaller() {
-        check(Binder.getCallingUid() == context.applicationInfo.uid)
-    }
 }

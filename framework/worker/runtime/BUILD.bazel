@@ -10,16 +10,22 @@ kt_android_module(
     enable_parcelize = True,
     enable_serialization = True,
     exports = [
+        "//framework/worker/annotations",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
         "@android_maven//:androidx_room_room_runtime",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
-    idl_parcelables = glob(["src/main/aidl/com/github/rosetta/worker/parcel/*.aidl"]),
+    idl_parcelables = glob(
+        ["src/main/aidl/com/github/rosetta/worker/parcel/*.aidl"],
+        exclude = ["src/main/aidl/com/github/rosetta/worker/parcel/I*.aidl"],
+    ),
     idl_srcs = [
         "src/main/aidl/com/github/rosetta/worker/ISupervisor.aidl",
         "src/main/aidl/com/github/rosetta/worker/IWorker.aidl",
         "src/main/aidl/com/github/rosetta/worker/IWorkerHost.aidl",
+        "src/main/aidl/com/github/rosetta/worker/parcel/IAsyncCancel.aidl",
+        "src/main/aidl/com/github/rosetta/worker/parcel/IAsyncReplyChannel.aidl",
     ],
     ksp_extra_manifest_option = "manifest.out",
     ksp_plugins = [

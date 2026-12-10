@@ -11,7 +11,7 @@ import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.RoleFactoryRegistry
 import com.github.rosetta.worker.SupervisorDatabase
 import com.github.rosetta.worker.WorkerManager
-import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.connect
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerId
@@ -91,7 +91,7 @@ class RoleFactoryTest {
             reference.service.stop(WorkerId(UUID.randomUUID().toString()))
             assertEquals(
                 connected.description,
-                AsyncReply.await(reference.service) { connect(it) }.description,
+                reference.service.connect().description,
             )
             manager.stop(launch.id)
             manager.awaitDeath(launch.id)
@@ -131,7 +131,7 @@ class RoleFactoryTest {
             assertEquals(reference.binder, adopted.binder)
             assertEquals(
                 connected.description,
-                AsyncReply.await(adopted.service) { connect(it) }.description,
+                adopted.service.connect().description,
             )
             replacement.stop(launch.id)
             replacement.awaitDeath(launch.id)

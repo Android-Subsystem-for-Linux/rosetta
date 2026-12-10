@@ -13,12 +13,14 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.sys.core.ExecutorRole
 import com.github.rosetta.sys.core.ISentryListener
 import com.github.rosetta.sys.core.SentryRole
+import com.github.rosetta.sys.core.start
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.RoleFactoryRegistry
 import com.github.rosetta.worker.SupervisorDatabase
 import com.github.rosetta.worker.SupervisorService
 import com.github.rosetta.worker.WorkerStore
-import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.find
+import com.github.rosetta.worker.listWorkers
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerDescription
@@ -158,7 +160,7 @@ class ProcessDatabaseTest {
                         exit.complete(code)
                     }
                 })
-                val stdio = mutableListOf<ParcelFileDescriptor>()
+                val stdio = mutableListOf<ParcelFileDescriptor?>()
                 try {
                     repeat(3) {
                         stdio +=
@@ -167,12 +169,12 @@ class ProcessDatabaseTest {
                                 ParcelFileDescriptor.MODE_READ_WRITE,
                             )
                     }
-                    AsyncReply.await(container) { start(stdio.toTypedArray(), it) }
+                    container.start(stdio.toTypedArray())
                 } finally {
-                    stdio.forEach { it.close() }
+                    stdio.forEach { it?.close() }
                 }
                 assertEquals(0, withTimeout(60.seconds) { exit.await() })
-                val found = AsyncReply.awaitOrNull(supervisor) { find(id, it) }
+                val found = supervisor.find(id)
                 assertNotNull(found)
                 assertNoGoRuntime(Process.myPid())
                 assertNoGoRuntime(supervisorPid)
@@ -213,7 +215,7 @@ class ProcessDatabaseTest {
         )
         try {
             val supervisor = withTimeout(30.seconds) { ready.await() }
-            AsyncReply.await(supervisor) { listWorkers(it) }
+            supervisor.listWorkers()
             return action(supervisor)
         } finally {
             context.unbindService(connection)

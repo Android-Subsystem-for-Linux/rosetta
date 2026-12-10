@@ -29,6 +29,7 @@ kt_android_module(
         "src/main/aidl/com/github/rosetta/sys/display/IDisplayListener.aidl",
     ],
     ksp_plugins = [
+        "//framework/worker/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),

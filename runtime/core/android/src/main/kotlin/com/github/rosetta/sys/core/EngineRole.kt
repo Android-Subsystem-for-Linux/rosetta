@@ -13,9 +13,8 @@ import com.github.rosetta.worker.IWorkerHost
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
-import com.github.rosetta.worker.parcel.AsyncReply
-import com.github.rosetta.worker.parcel.ParcelString
 import com.github.rosetta.worker.parcel.ParcelUnit
+import com.github.rosetta.worker.parcel.ParcelableSlz
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerRef
 import com.google.auto.service.AutoService
@@ -58,24 +57,20 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
     // Keeps dockerd and its containers running while Supervisor restarts.
     override val retainSelf: Boolean = true
 
-    override val endpoint: IEngine = object : IEngine.Stub() {
-        override fun socketPath(reply: AsyncReply<ParcelString>) = asyncBinder(reply) {
-            ParcelString(daemonReady.await().socketPath())
+    override val endpoint: IEngine = object : AbstractEngineStub(scope) {
+        override suspend fun socketPath(): ParcelableSlz<String> =
+            ParcelableSlz(daemonReady.await().socketPath())
+
+        override suspend fun readConfig(): ParcelableSlz<String> =
+            ParcelableSlz(daemonReady.await().readConfig())
+
+        override suspend fun updateConfig(configJson: String): ParcelUnit {
+            daemonReady.await().updateConfig(configJson)
+            return ParcelUnit
         }
 
-        override fun readConfig(reply: AsyncReply<ParcelString>) = asyncBinder(reply) {
-            ParcelString(daemonReady.await().readConfig())
-        }
-
-        override fun updateConfig(configJson: String, reply: AsyncReply<ParcelUnit>) =
-            asyncUnit(reply) {
-                daemonReady.await().updateConfig(configJson)
-            }
-
-        override fun probeRegistry(target: String, reply: AsyncReply<ParcelString>) =
-            asyncBinder(reply) {
-                ParcelString(daemonReady.await().probeRegistry(target))
-            }
+        override suspend fun probeRegistry(target: String): ParcelableSlz<String> =
+            ParcelableSlz(daemonReady.await().probeRegistry(target))
     }
 
     override suspend fun attachHost(host: IWorkerHost) {

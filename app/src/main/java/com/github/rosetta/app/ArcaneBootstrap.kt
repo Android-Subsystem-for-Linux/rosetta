@@ -8,9 +8,12 @@ import android.net.Uri
 import android.os.IBinder
 import android.webkit.CookieManager
 import com.github.rosetta.sys.core.IEngine
+import com.github.rosetta.sys.core.readConfig
+import com.github.rosetta.sys.core.socketPath
+import com.github.rosetta.sys.core.updateConfig
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
-import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.find
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FilterInputStream
@@ -170,7 +173,7 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         val (supervisor, unbind) = bindSupervisor()
         return try {
             val engine = awaitEngine(supervisor)
-            val socketPath = AsyncReply.await(engine) { socketPath(it) }.value
+            val socketPath = engine.socketPath().payload
             EngineConnection(
                 supervisor = supervisor,
                 engine = engine,
@@ -185,14 +188,14 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
     }
 
     suspend fun ensureLoopbackDefaultIp(engine: IEngine) {
-        val raw = AsyncReply.await(engine) { readConfig(it) }.value.trim()
+        val raw = engine.readConfig().payload.trim()
         val parsed = JSON.parseToJsonElement(raw.ifEmpty { "{}" }).jsonObject
         if (parsed.containsKey("ip")) return
         val updated = buildJsonObject {
             for ((k, v) in parsed) put(k, v)
             put("ip", JsonPrimitive("127.0.0.1"))
         }
-        AsyncReply.awaitUnit(engine) { updateConfig(updated.toString(), it) }
+        engine.updateConfig(updated.toString())
     }
 
     suspend fun ensureContainerReady(
@@ -258,9 +261,7 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
     private suspend fun awaitEngine(supervisor: ISupervisor): IEngine =
         withTimeout(ENGINE_TIMEOUT) {
             while (true) {
-                val endpoint = AsyncReply.awaitOrNull(supervisor) {
-                    find(ENGINE_ROLE_NAME, it)
-                }?.endpoint
+                val endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
                 if (endpoint != null) return@withTimeout IEngine.Stub.asInterface(endpoint)
                 delay(POLL_INTERVAL)
             }

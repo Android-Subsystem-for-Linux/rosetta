@@ -1,2 +1,2 @@
 package com.github.rosetta.worker.parcel;
-parcelable WorkerInfoList;
+parcelable ParcelableList<T>;

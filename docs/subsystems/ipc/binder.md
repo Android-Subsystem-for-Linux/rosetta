@@ -26,9 +26,9 @@ flowchart TB
 
 | 接口 | 调用方向 | 方法与职责 |
 |---|---|---|
-| `ISupervisor` | App / Provider / 测试 → Supervisor | 全部经 `oneway + AsyncReply<T>` 异步交接：`spawn(WorkerRequest)` → `SpawnedWorker`，创建顶层 Worker；`find(name)` → 可空 `NamedWorker`；`listWorkers()` → `WorkerInfoList`；`stopWorker(WorkerId)` 停止 Worker 及其后代并等待死亡后删除记录 |
+| `ISupervisor` | App / Provider / 测试 → Supervisor | 全部经 `oneway + AsyncReply<T>` 异步交接：`spawn(WorkerRequest)` → `SpawnedWorker`，创建顶层 Worker；`find(name)` → 可空 `NamedWorker`；`listWorkers()` → `ParcelableList<WorkerInfo>`；`stopWorker(WorkerId)` 停止 Worker 及其后代并等待死亡后删除记录 |
 | `IWorkerHost` | Worker → Supervisor | 全部经 `oneway + AsyncReply<T>` 异步交接：`spawn(WorkerRequest)` 创建本 Worker 的子进程（支持命名子 Worker，如 `display:<containerId>`）；`stop(child)` 停止子进程树；`exited(code)` 记录退出码；`openAssetFd(name)` → `AssetFileResult` |
-| `IWorker` | Supervisor → `WorkerService` | `connect()` → `WorkerConnection`、`attachHost(IWorkerHost)`（创建后与 Supervisor 重启后各一次）、`children()` → `WorkerRefList`、`trim()` 均经 `oneway + AsyncReply<T>` 异步交接；`oneway stop(expectedId)` 匹配出生 ID 后自终止，不等待回复 |
+| `IWorker` | Supervisor → `WorkerService` | `connect()` → `WorkerConnection`、`attachHost(IWorkerHost)`（创建后与 Supervisor 重启后各一次）、`children()` → `ParcelableList<WorkerRef>`、`trim()` 均经 `oneway + AsyncReply<T>` 异步交接；`oneway stop(expectedId)` 匹配出生 ID 后自终止，不等待回复 |
 | `ISentry` | 父进程 / DevTools → sentry | 阻塞/I/O/网络/cgroup/生命周期方法经 `oneway + AsyncReply<T>` 异步交接：`initialize()` → `SentryState`、`start`、`createSubcontainer`/`startSubcontainer`/`destroySubcontainer`、`pause`/`resume`、`checkpoint`/`restore`、`processes`/`memoryUsage`/`stats`、`readCgroupControl`/`writeCgroupControl`/`updatePidsLimit`、`connect`/`redirect`/`addNetworkInterface`/`removeNetworkInterface`/`addRoute`/`removeRoute`、`statPath`/`archivePath`/`extractToDir`、`exec` → `ExecSessionRef`。瞬时内存查询、信号、trace 控制、监听订阅与非阻塞 `SharedByteStream` 建链保持同步（`Role.syncBinder`，零 `runBlocking`） |
 | `ISentryListener` | sentry → 订阅者，oneway | `onExit(code)`，init 退出；订阅时已退出则立即通知 |
 | `IEngine` | App / 测试 → engine | 全部经 `oneway + AsyncReply<T>` 异步交接：`socketPath()` 返回 `docker.sock` 路径；`readConfig()` / `updateConfig(json)` 读写 `daemon.json` 并经 `SIGHUP` 触发 dockerd 热重载；`probeRegistry(target)` 由 engine 进程执行镜像源连通性探测（DNS/TCP/TLS/v2/auth/manifest 分步耗时 JSON）。Docker API 仍走 `docker.sock`，不经过 Binder |
@@ -66,21 +66,22 @@ OCI root/bind 由 Sentry 内的 decorfs 直接固定和挂载，不经过 Binder
 
 ## 协程异步交接（`AsyncReply<T>`）
 
-阻塞、I/O、持锁或跨进程级联的 AIDL 方法不在 Binder 线程池内调用 `runBlocking`，统一通过 `framework/worker/runtime` 提供的纯 `Parcelable` 泛型通道 —— `com.github.rosetta.worker.parcel.AsyncReply<T : Parcelable?>`（无返回值、字符串与字节数组分别使用 `@Parcelize` 具体值类型 `ParcelUnit`、`ParcelString`、`ParcelBytes`，零手工类型分发与反射）以 `oneway` 方法完成 Kotlin 协程跨进程交接：
+阻塞、I/O、持锁或跨进程级联的 AIDL 方法不在 Binder 线程池内调用 `runBlocking`，统一通过 `framework/worker/runtime` 提供的纯 AIDL 泛型通道 —— `com.github.rosetta.worker.parcel.AsyncReply<T : Parcelable?>`（内部回调与取消通道均由 `IAsyncReplyChannel.aidl` / `IAsyncCancel.aidl` 定义，配合通用包装类型 `ParcelUnit`、`ParcelableSlz<T>`、`ParcelableList<T>`）以 `oneway` 方法完成 Kotlin 协程跨进程交接：
 
-- **调用方零阻塞**：通过 `AsyncReply.await(target) { ... }`、`AsyncReply.awaitOrNull(target) { ... }`、`AsyncReply.awaitUnit(target) { ... }` 传入 `AsyncReply<T>`。`FLAG_ONEWAY` 将 Parcel 写入内核缓冲后即刻挂起协程，无需切 `Dispatchers.IO`，并在调用前对目标 `IBinder` 挂接 `DeathRecipient`（远端死亡立即以 `DeadObjectException` 唤醒）。
-- **服务端零 Binder 线程占用**：Stub 在 Binder 线程经 `reply.serve(scope, validateCaller, onRejected) { ... }` / `AsyncReply.serveUnit(...)`（Role 子类用 `Role.asyncBinder` / `Role.asyncUnit`）同步校验 `Binder.getCallingUid()`、对客户端回执通道挂接 `DeathRecipient`，随后派发至 `scope`（`Dispatchers.IO`）并向客户端回传轻量取消令牌 `IBinder`；Binder 线程在微秒级释放。
-- **双向取消与资源零泄漏**：调用方协程取消或客户端崩溃会触发远端 `Job.cancel()` 穿透至 Room / `ServiceBinding` / `goasync.CancelHandle`。传入的 FD/`Surface` 由 `serve` 保证“要么进入协程体由其 `finally` 释放，要么执行一次 `onRejected` 立即释放”；返回的 `Parcelable` 统一经 `Parcel.writeParcelable(..., Parcelable.PARCELABLE_WRITE_RETURN_VALUE)` 写出（自动关闭服务端副本），并在服务端取消前、客户端迟到交付与 `continuation.resume(..., onCancellation)` 三处兜底关闭 `Closeable`（含 `ParcelFileDescriptor`、`SharedByteStream`、`AssetFileResult`）。
-- **异常保真与协程树隔离**：线协议还原常见运行时与 Binder 异常类型（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`DeadObjectException`、`RemoteException`）；服务端自身退出引发的 `CancellationException` 映射为 `IllegalStateException`，不静默中止调用方的结构化并发作用域。同进程调用直通内存交付。
+- **KSP2 零样板生成（`@AsyncBinder`）**：AIDL 接口通过 `@JavaPassthrough` 标注 `@AsyncBinder`（可空载荷方法标注标准 `@androidx.annotation.Nullable`），由 `framework/worker/ksp` 的 `AsyncBinderProcessor` 在同包 1:1 透传载荷类型 `T`，统一生成客户端同名 `suspend` 扩展函数与服务端 `Abstract<Stem>Stub(scope)` 基类。
+- **调用方零阻塞**：生成的扩展函数内部调用 `AsyncReply.await` / `awaitOrNull` / `awaitUnit`。`FLAG_ONEWAY` 将 Parcel 写入内核缓冲后即刻挂起协程，无需切 `Dispatchers.IO`，并在调用前对目标 `IBinder` 挂接 `DeathRecipient`（远端死亡立即以 `DeadObjectException` 唤醒）。
+- **服务端零 Binder 线程占用**：`Abstract<Stem>Stub` 在 Binder 线程经 `reply.serve(scope) { ... }` 对远程回执通道挂接 `DeathRecipient`，随后派发至 `scope` 并向客户端回传 `IAsyncCancel` 取消令牌；Binder 线程在微秒级释放。
+- **双向取消与资源零泄漏**：调用方协程取消或客户端崩溃会触发远端 `Job.cancel()` 穿透至 Room / `ServiceBinding` / `goasync.CancelHandle`。跨进程返回的 `Closeable`（含 `ParcelFileDescriptor`、`SharedByteStream`、`AssetFileResult`）在写出后由服务端关闭，并在服务端取消前、客户端迟到交付与 `continuation.resume(..., onCancellation)` 三处兜底释放。
+- **异常保真与协程树隔离**：线协议还原常见运行时与 Binder 异常类型（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`DeadObjectException`、`RemoteException`）；服务端自身退出引发的 `CancellationException` 映射为 `IllegalStateException`，不静默中止调用方的结构化并发作用域。同进程调用经 AIDL `Stub.asInterface` 自动直通内存交付。
 
 ## 消息传输
 
-跨 Binder 的 Protobuf 载荷（均由 `contracts/proto/` 单源 schema 定义）在 `ISentry` 与 `IExecutor` 线协议上统一以原始 `byte[]`（同步返回/入参直接传 `byte[]`，异步返回经非泛型 `@Parcelize` `ParcelBytes` 传输）直传，不使用泛型 `Parcelable` 包装类、伪 `.aidl` 消息声明或 Java `Serializable` 反射：
+跨 Binder 的 Protobuf 载荷（均由 `contracts/proto/` 单源 schema 定义）在 `ISentry` 与 `IExecutor` 线协议上统一以原始 `byte[]`（同步返回/入参直接传 `byte[]`，异步返回经 `ParcelableSlz<byte[]>` 传输）直传，不使用伪 `.aidl` 消息声明：
 
 - **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 直接透传 `ByteArray`，引擎进程与 Sentry 进程之间的 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult` 在 Kotlin 桥接层零次 Protobuf 编解码（`SentryRole.Arguments.rootfs` 在跨 `WorkerRequest` 传输时亦由 `RootfsParceler` 直接读写 `byte[]`）。
-- **Kotlin 调用方强类型门面**：DevTools、App UI 与测试通过零堆分配的 `@JvmInline value class SentryClient(val binder: ISentry)` 调用挂起与同步方法，直接读写生成的强类型 Protobuf 消息（如 `SentryClient.memoryUsage(full)` 返回 `MemoryUsage`）。
+- **Kotlin 调用方直调 `ISentry`**：DevTools 与测试直接调用 `ISentry` 及其 KSP 生成的同名 `suspend` 扩展函数，按需使用 Protobuf `toByteArray()` / `parseFrom(...)`。
 
-`ISentry.cpuFeatures()` 和 `syscallCompatibility()` 返回编码的 `CpuFeatures` 与 `SyscallCompatibility`（`SentryClient` 直接还原为对应消息），两项都可以在容器启动前查询，数据口径见 [CPU 特征与 syscall 表](../devtools/overview.md#cpu-特征与-syscall-表)。
+`ISentry.cpuFeatures()` 和 `syscallCompatibility()` 返回编码的 `CpuFeatures` 与 `SyscallCompatibility`，两项都可以在容器启动前查询，数据口径见 [CPU 特征与 syscall 表](../devtools/overview.md#cpu-特征与-syscall-表)。
 
 `ISentry.createTrace()` 接收编码 `TraceCreateRequest`，`listTrace()` 返回编码 `TraceSessionList`；`traceMetadata()` 和 `streamTrace()` 返回由调用方关闭的 `SharedByteStream`。关闭流不删除会话，`deleteTrace()` 才结束会话，事件格式与丢弃规则见 [trace](../devtools/overview.md#trace)。
 
@@ -158,7 +159,7 @@ Role 从 Android `Context` 取得 `dataDir`；`ISentry.initialize` 不另传目�
 | `ExecutorBootstrap` | `contracts/proto/rosetta/hosted/executor.proto` 单源 PB 消息；以 `byte[]` 直传 `IExecutor.attach`，无 Java `Parcelable` 包装；[全部字段与类型](executor-channel.md#引导消息与就绪握手) |
 | `ExecutorReady` | `contracts/proto/rosetta/hosted/executor.proto` 单源 PB 消息；以 `byte[]` 从 `IExecutor.attach` 直接返回，容量、PID/TID 在同源 schema 定义 |
 | `SentryState` | `state`：`CREATING`/`CREATED`/`RUNNING`/`PAUSED`/`STOPPED`；`exitCode`；`pid`：Sentry 进程 PID |
-| `ProcessList` | `contracts/proto/rosetta/hosted/bindings.proto` 单源 PB 消息；以 `AsyncReply<ParcelBytes>` 传输 guest 进程快照；[字段与生命周期](native-bindings.md#批量方法) |
+| `ProcessList` | `contracts/proto/rosetta/hosted/bindings.proto` 单源 PB 消息；以 `AsyncReply<ParcelableSlz<byte[]>>` 传输 guest 进程快照；[字段与生命周期](native-bindings.md#批量方法) |
 | `ExecutorUsageSnapshot` | `contracts/proto/rosetta/hosted/bindings.proto` 单源 PB 消息；以 `byte[]` 返回每个 executor 的 `WorkerId` 与阶段：`Active`/`Cleaning`/`Idle`/`Retiring` |
 | `AssetFileResult` | `file`：APK 资源 FD 的副本，或 errno |
 

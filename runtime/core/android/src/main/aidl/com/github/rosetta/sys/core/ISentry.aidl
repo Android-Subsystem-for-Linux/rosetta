@@ -4,13 +4,13 @@ import com.github.rosetta.sys.core.ISentryListener;
 import com.github.rosetta.sys.core.parcel.ExecSessionRef;
 import com.github.rosetta.sys.core.parcel.SentryState;
 import com.github.rosetta.worker.parcel.AsyncReply;
-import com.github.rosetta.worker.parcel.ParcelBytes;
-import com.github.rosetta.worker.parcel.ParcelString;
+import com.github.rosetta.worker.parcel.ParcelableSlz;
 import com.github.rosetta.worker.parcel.ParcelUnit;
 import com.github.rosetta.worker.parcel.SharedByteStream;
 /* 一个容器的 gVisor 内核。init 退出后 Sentry 通知监听者、经 IWorkerHost.exited 报告退出码，然后结束进程。
- * 跨 Binder 的 Protobuf 载荷统一以原始 byte[]（异步返回用 ParcelBytes）传输（契约见 contracts/proto/rosetta/hosted/），
- * Go ↔ Go 路径零解包直通，Kotlin 调用方通过零分配值类 SentryClient 读写强类型消息。 */
+ * 跨 Binder 的 Protobuf 载荷统一以原始 byte[]（异步返回用 ParcelableSlz<byte[]>）传输（契约见 contracts/proto/rosetta/hosted/），
+ * Go ↔ Go 路径零解包直通。 */
+@JavaPassthrough(annotation="@com.github.rosetta.worker.annotations.AsyncBinder")
 interface ISentry {
     /* 按出生参数启动内核，只调用一次。 */
     oneway void initialize(in AsyncReply<SentryState> reply);
@@ -30,7 +30,7 @@ interface ISentry {
     oneway void startSubcontainer(
         String containerId,
         in ParcelFileDescriptor[] stdio,
-        ISentryListener listener,
+        @JavaPassthrough(annotation="@androidx.annotation.Nullable") ISentryListener listener,
         in AsyncReply<ParcelUnit> reply
     );
     oneway void destroySubcontainer(String containerId, in AsyncReply<ParcelUnit> reply);
@@ -48,16 +48,16 @@ interface ISentry {
     /* 返回 rosetta.hosted.ExecutorUsageSnapshot：各 executor 子 Worker 所在阶段。 */
     byte[] executorUsage();
     /* reply: rosetta.hosted.ProcessList */
-    oneway void processes(String containerId, in AsyncReply<ParcelBytes> reply);
+    oneway void processes(String containerId, in AsyncReply<ParcelableSlz<byte[]>> reply);
     /* reply: rosetta.hosted.MemoryUsage */
-    oneway void memoryUsage(boolean full, in AsyncReply<ParcelBytes> reply);
+    oneway void memoryUsage(boolean full, in AsyncReply<ParcelableSlz<byte[]>> reply);
     /* reply: rosetta.hosted.ContainerStats */
-    oneway void stats(String containerId, in AsyncReply<ParcelBytes> reply);
+    oneway void stats(String containerId, in AsyncReply<ParcelableSlz<byte[]>> reply);
     oneway void readCgroupControl(
         String controller,
         String groupPath,
         String name,
-        in AsyncReply<ParcelString> reply
+        in AsyncReply<ParcelableSlz<String>> reply
     );
     oneway void writeCgroupControl(
         String controller,
@@ -106,14 +106,14 @@ interface ISentry {
     oneway void statPath(
         String containerId,
         String path,
-        in AsyncReply<ParcelBytes> reply
+        in AsyncReply<ParcelableSlz<byte[]>> reply
     );
     /* reply: rosetta.hosted.FileOpResult */
     oneway void archivePath(
         String containerId,
         String path,
         in ParcelFileDescriptor output,
-        in AsyncReply<ParcelBytes> reply
+        in AsyncReply<ParcelableSlz<byte[]>> reply
     );
     /* options: rosetta.hosted.ExtractOptions; reply: rosetta.hosted.FileOpResult */
     oneway void extractToDir(
@@ -121,7 +121,7 @@ interface ISentry {
         String path,
         in byte[] options,
         in ParcelFileDescriptor input,
-        in AsyncReply<ParcelBytes> reply
+        in AsyncReply<ParcelableSlz<byte[]>> reply
     );
     /* request: rosetta.hosted.ExecRequest */
     oneway void exec(

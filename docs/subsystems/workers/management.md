@@ -126,7 +126,7 @@ ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UND
 
 ```mermaid
 flowchart TB
-    Binder["oneway Binder + AsyncReply&lt;T&gt;<br/>先在 Binder 线程同步捕获 UID/PID"] --> Dispatch["派发至所属 Scope（Dispatchers.IO）<br/>零 runBlocking · 微秒级释放 Binder 线程"]
+    Binder["oneway Binder + AsyncReply&lt;T&gt;<br/>KSP 生成 Abstract*Stub 派发"] --> Dispatch["派发至所属 Scope（Dispatchers.IO）<br/>零 runBlocking · 微秒级释放 Binder 线程"]
     Dispatch --> Suspend["挂起管理函数 · 协程 Mutex<br/>goasync · Tokio UniFFI"]
     Local["框架内部协程调用"] --> Suspend
     Suspend --> DAO["Room 挂起 DAO"]

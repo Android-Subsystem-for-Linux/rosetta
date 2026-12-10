@@ -53,6 +53,7 @@ kt_android_module(
         "src/main/aidl/com/github/rosetta/sys/core/ISentryListener.aidl",
     ],
     ksp_plugins = [
+        "//framework/worker/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     manifest = "src/main/AndroidManifest.xml",

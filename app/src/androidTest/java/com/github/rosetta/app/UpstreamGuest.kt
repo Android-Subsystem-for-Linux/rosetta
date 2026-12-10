@@ -7,9 +7,9 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.sys.core.start
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
-import com.github.rosetta.worker.parcel.AsyncReply
 import java.io.File
 import java.io.IOException
 import java.nio.Buffer
@@ -76,7 +76,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
             GuestContainer,
             Array<ParcelFileDescriptor>,
         ) -> Unit = { container, stdio ->
-            AsyncReply.await(container) { start(stdio, it) }
+            container.start(Array(stdio.size) { stdio[it] })
         },
         onStarted: suspend (GuestContainer) -> Unit = {},
     ): Result = coroutineScope {

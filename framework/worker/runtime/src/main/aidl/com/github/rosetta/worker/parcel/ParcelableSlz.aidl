@@ -1,2 +1,2 @@
 package com.github.rosetta.worker.parcel;
-parcelable ParcelString;
+parcelable ParcelableSlz<T>;

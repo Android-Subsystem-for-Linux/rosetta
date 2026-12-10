@@ -11,10 +11,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.sys.core.ISentry
-import com.github.rosetta.sys.core.SentryClient
 import com.github.rosetta.sys.core.SentryRole
-import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.sys.core.exec
+import com.github.rosetta.sys.core.start
 import com.github.rosetta.worker.parcel.WorkerRequest
+import com.github.rosetta.worker.spawn
+import com.github.rosetta.worker.stopWorker
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -79,23 +81,19 @@ class UpstreamHostFixtureTest {
                 "stdio-rejected-${UUID.randomUUID()}",
                 Json.encodeToString(baseSpec("connect_external_test")),
             )
-            val spawned = AsyncReply.await(guest.supervisor) {
-                spawn(
-                    WorkerRequest(SentryRole.Factory().key, arguments, arguments.containerId),
-                    it,
-                )
-            }
+            val spawned = guest.supervisor.spawn(
+                WorkerRequest(SentryRole.Factory().key, arguments, arguments.containerId),
+            )
             val container = ISentry.Stub.asInterface(spawned.endpoint)
             try {
                 rejectStdio(container)
             } finally {
-                AsyncReply.await(guest.supervisor) { stopWorker(spawned.id, it) }
+                guest.supervisor.stopWorker(spawned.id)
             }
         }
     }
 
     private suspend fun rejectStdio(container: ISentry) {
-        val client = SentryClient(container)
         for (operation in listOf("start", "exec")) {
             val directory = File(outputRoot, "stdio-rejected/$operation").also { it.mkdirs() }
             coroutineScope {
@@ -108,13 +106,13 @@ class UpstreamHostFixtureTest {
                         val stdio = arrayOf(input, output.stdout[1], output.stderr[1])
                         val error = runCatching {
                             if (operation == "start") {
-                                client.start(stdio)
+                                container.start(stdio)
                             } else {
                                 val command = ExecOverrides.newBuilder().addArgv("/bin/true")
                                 val request = ExecRequest.newBuilder()
                                     .setOverrides(command)
                                     .build()
-                                client.exec("", request, stdio)
+                                container.exec("", request.toByteArray(), stdio)
                             }
                         }.exceptionOrNull()
                         assertTrue(

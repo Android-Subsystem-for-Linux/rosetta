@@ -10,7 +10,6 @@ import android.view.Surface
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
-import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.StringArgument
@@ -82,7 +81,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     // Keeps the container's display worker alive across Supervisor restarts while SentryRole owns it.
     override val retainSelf: Boolean = true
 
-    override val endpoint: IDisplay = object : IDisplay.Stub() {
+    override val endpoint: IDisplay = object : AbstractDisplayStub(scope) {
         override fun socketDirectory(): String = syncBinder {
             check(nativeSession != null) { "Display session unavailable for $containerId" }
             socketDir.absolutePath
@@ -90,7 +89,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
 
         override fun state(): DisplayState = stateRef.get()
 
-        override fun attachSurface(
+        override suspend fun attachSurface(
             surface: Surface,
             width: Int,
             height: Int,
@@ -99,8 +98,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             physWidthMm: Int,
             physHeightMm: Int,
             generation: Long,
-            reply: AsyncReply<ParcelUnit>,
-        ) = asyncUnit(reply, onRejected = { surface.release() }) {
+        ): ParcelUnit {
             try {
                 surfaceMutex.withLock {
                     val session = checkNotNull(nativeSession) {
@@ -136,22 +134,23 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             } finally {
                 surface.release()
             }
+            return ParcelUnit
         }
 
-        override fun detachSurface(generation: Long, reply: AsyncReply<ParcelUnit>) =
-            asyncUnit(reply) {
-                surfaceMutex.withLock {
-                    if (generation != surfaceGeneration) {
-                        Log.i(
-                            TAG,
-                            "Ignoring stale detachSurface(gen=$generation != $surfaceGeneration)",
-                        )
-                        return@withLock
-                    }
-                    nativeSession?.detachWindow()
-                    updateState { copy(surfaceAttached = false) }
+        override suspend fun detachSurface(generation: Long): ParcelUnit {
+            surfaceMutex.withLock {
+                if (generation != surfaceGeneration) {
+                    Log.i(
+                        TAG,
+                        "Ignoring stale detachSurface(gen=$generation != $surfaceGeneration)",
+                    )
+                    return@withLock
                 }
+                nativeSession?.detachWindow()
+                updateState { copy(surfaceAttached = false) }
             }
+            return ParcelUnit
+        }
 
         override fun updateScale(scale: Float) {
             nativeSession?.updateScale(scale)
