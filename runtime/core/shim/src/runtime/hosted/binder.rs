@@ -1,17 +1,15 @@
-//! NDK Binder (`libbinder_ndk.so`, API 29) 服务端与 C ABI 构造入口。
+//! NDK Binder (`libbinder_ndk.so`, API 29) 服务端与 UniFFI 构造入口。
 //!
 //! 传输层与 Parcel 编解码完全由 `IExecutor.aidl` 经 `aidl --lang=ndk --min_sdk_version=29`
 //! 生成的 C++ `BnExecutor` 承载；本模块通过 `cxx` 提供类型安全的 Rust 实现，
-//! Kotlin `ExecutorRole` 经 JNA 调用 `rosetta_executor_create_binder` 获取 `AIBinder*` 后翻转为 `IBinder`。
+//! Kotlin `ExecutorRole` 经 UniFFI 调用 `create_executor_binder` 获取 `AIBinder*` 后再经 `libbinder_ndk.so` 翻转为 `IBinder`。
 
 use super::{Executor, descriptors};
 use crate::bootstrap::Bootstrap;
 use prost::Message;
 use std::{
-    ffi::{CStr, c_char, c_void},
     io,
     path::PathBuf,
-    ptr,
     sync::{Arc, Mutex},
 };
 
@@ -314,34 +312,19 @@ impl EndpointState {
     }
 }
 
-/// 由 Kotlin `NdkBinderInterop` 经 JNA 调用。
+/// 通过 UniFFI 暴露给 Kotlin `ExecutorRole`。
 ///
-/// 通过 AIDL 生成的 `BnExecutor` 创建 NDK `AIBinder*`，返回拥有 +1 强引用的裸指针；
-/// 调用方经 `AIBinder_toJavaBinder` 翻转为 `IBinder` 后释放该强引用。
-///
-/// # Safety
-/// `cache_dir` 必须为非空、以 NUL 结尾的有效 UTF-8 C 字符串指针，且在本次调用返回前保持有效。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rosetta_executor_create_binder(
-    max_threads: i32,
-    trusted_uid: i32,
-    cache_dir: *const c_char,
-) -> *mut c_void {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if max_threads <= 0 || trusted_uid < 0 || cache_dir.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: 调用方（JNA String 编组）保证 `cache_dir` 为以 NUL 结尾的有效只读 C 字符串。
-        let Ok(cache_dir_str) = unsafe { CStr::from_ptr(cache_dir) }.to_str() else {
-            return ptr::null_mut();
-        };
-        let state = Box::new(EndpointState::new(
-            max_threads as u32,
-            trusted_uid as u32,
-            PathBuf::from(cache_dir_str),
-        ));
-        ffi::create_executor_binder(state) as *mut c_void
-    }));
-
-    result.unwrap_or(ptr::null_mut())
+/// 通过 AIDL 生成的 `BnExecutor` 创建 NDK `AIBinder*`，返回拥有 +1 强引用的原生指针值；
+/// 调用方经 `libbinder_ndk.so` `AIBinder_toJavaBinder` 翻转为 `IBinder` 后释放该强引用。
+#[uniffi::export]
+pub fn create_executor_binder(max_threads: u32, trusted_uid: u32, cache_dir: String) -> u64 {
+    if max_threads == 0 {
+        return 0;
+    }
+    let state = Box::new(EndpointState::new(
+        max_threads,
+        trusted_uid,
+        PathBuf::from(cache_dir),
+    ));
+    ffi::create_executor_binder(state) as u64
 }

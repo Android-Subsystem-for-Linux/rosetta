@@ -3,6 +3,7 @@ package com.github.rosetta.sys.core
 import android.os.IBinder
 import android.os.IInterface
 import android.os.Parcelable
+import com.github.rosetta.sys.core.shim.createExecutorBinder
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
@@ -45,11 +46,13 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
     }
 
     override val endpoint: IInterface = run {
-        val binder = NdkBinderInterop.createExecutorEndpoint(
-            arguments.nativeThreads + 1,
-            context.applicationInfo.uid,
+        val nativeBinder = createExecutorBinder(
+            (arguments.nativeThreads + 1).toUInt(),
+            context.applicationInfo.uid.toUInt(),
             File(context.codeCacheDir, CODE_CACHE).path,
         )
+        check(nativeBinder != 0UL) { "createExecutorBinder returned null AIBinder" }
+        val binder = NdkBinderInterop.toJavaBinder(nativeBinder)
         IInterface { binder }
     }
 

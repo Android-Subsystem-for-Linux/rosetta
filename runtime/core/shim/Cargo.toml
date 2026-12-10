@@ -45,6 +45,7 @@ linux-raw-sys = { version = "0.12", features = ["ptrace", "elf_uapi"] }
 android_logger = { version = "0.15", default-features = false }
 cxx = "1.0"
 ndk-sys = "0.6"
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
 
 [build-dependencies]
 cxx-build = "1.0"

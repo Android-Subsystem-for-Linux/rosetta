@@ -1551,6 +1551,7 @@ dependencies = [
  "serde",
  "shim-abi",
  "thiserror 2.0.21",
+ "uniffi",
  "xxhash-rust",
  "yaxpeax-arch",
  "yaxpeax-arm",

@@ -51,7 +51,7 @@ flowchart TB
 | NDK Binder `IExecutor.attach` | Go cgo 客户端经 `aidl --lang=ndk` 生成的 `BpExecutor` 直发 `ExecutorBootstrap` PB bytes + `BorrowedScopedFd` 借用 `memory/control/kill` FD（调用侧零 `dup`）；服务端 `BnExecutor` 经 `cxx.rs` 桥接进入 Rust，对 `ScopedFileDescriptor` 执行 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，回复 `ExecutorReady` PB bytes |
 | NDK Binder `IExecutor.createThread` / `startThread` | Go cgo 客户端经 `BpExecutor` 直传 `sysmsgId`（`long` 无损承载 `uint32`）与借用 `interrupt` FD；服务端 `BnExecutor` + `cxx.rs` 接管 FD 并返回 `tid` 或空成功状态 |
 
-缓存目录只来自 Kotlin 的 `Context.codeCacheDir`，在 `ExecutorRole` 构造 `endpoint` 时经 JNA `NdkBinderInterop.createExecutorEndpoint`（调用 `libshim.so` 的 `rosetta_executor_create_binder` 与 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`）传入 Rust，不进入 Go 构造的 PB；执行端在其下按 group 建子目录，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。缓存身份由源码与编译条件决定，不进入 Worker 出生参数。
+缓存目录只来自 Kotlin 的 `Context.codeCacheDir`，在 `ExecutorRole` 构造 `endpoint` 时经 UniFFI `createExecutorBinder` 传入 Rust 取得 `+1` `AIBinder*`，再由 JNA `NdkBinderInterop.toJavaBinder`（调用 `libbinder_ndk.so` `AIBinder_toJavaBinder`）翻转为 `IBinder`，不进入 Go 构造的 PB；执行端在其下按 group 建子目录，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。缓存身份由源码与编译条件决定，不进入 Worker 出生参数。
 
 PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执行热路径。服务端在 `BnExecutor` 回调内通过 `dup_borrowed`（`fcntl_dupfd_cloexec`）从 `ScopedFileDescriptor` 复制出独立 `FD_CLOEXEC` `OwnedFd` 后再解码和验证；解码失败、重复 attach、无效布局均自动释放全部 FD。`attach` 完成前（`openTransport` 或 `transport.Attach` 失败，终止 pipe 尚未确认武装）走 `AbortAsync` 经 `IWorkerHost.stop` 主动终止并等待原 `IWorker` Binder 死亡；`attach` 成功后若就绪消息解析或后续建链失败，直接关闭终止 pipe 并经 `DetachAsync` 等待原 Binder 死亡。
 
@@ -64,8 +64,8 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 | `runtime/core/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go` | 定义 hosted stub 静态布局常量并构造 `ExecutorBootstrap` |
 | `tools/hosted-abi/main.go` | 在编译期从 Go 源码向 Rust 导出上游 systrap 与 hosted stub 布局常量 |
 | `runtime/core/sentry/pkg/hosted/host/host.go`、`binder_android_arm64.go`、`binder_bridge_android_arm64.cc` | 经 `SentryHostProxy.SpawnExecutorAsync` 取得并接管 `AIBinder*`，通过生成 `BpExecutor` 直连交付 `ExecutorBootstrap` / `createThread` / `startThread` 并核对 `ExecutorReady` 容量 |
-| `runtime/core/android/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt`、`NdkBinderInterop.kt` | 仅负责 Worker 生命周期绑定及经 JNA 直调 `libbinder_ndk.so` / `libshim.so` 完成 `IBinder` ↔ `AIBinder*` 端点桥接；零自定义 JNI 导出，不参与 PB 编解码与热路径转发 |
-| `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、校验运行时引导参数并派生各协议区地址；经 `cxx.rs` 对接生成 `BnExecutor` 服务端并导出纯 C ABI `rosetta_executor_create_binder` |
+| `runtime/core/android/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt`、`NdkBinderInterop.kt` | 仅负责 Worker 生命周期绑定、经 UniFFI 调用 `shim` `createExecutorBinder` 及经 JNA 直调 `libbinder_ndk.so` 完成 `IBinder` ↔ `AIBinder*` 端点桥接；零自定义 JNI 导出，不参与 PB 编解码与热路径转发 |
+| `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、校验运行时引导参数并派生各协议区地址；经 `cxx.rs` 对接生成 `BnExecutor` 服务端并经 UniFFI 导出 `create_executor_binder` |
 
 ### 同类结构的取舍
 

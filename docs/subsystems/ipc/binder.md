@@ -162,7 +162,7 @@ Role 从 Android `Context` 取得 `dataDir`；`ISentry.initialize` 不另传目�
 | `ExecutorUsageSnapshot` | `contracts/proto/rosetta/hosted/bindings.proto` 单源 PB 消息；以 `byte[]` 返回每个 executor 的 `WorkerId` 与阶段：`Active`/`Cleaning`/`Idle`/`Retiring` |
 | `AssetFileResult` | `file`：APK 资源 FD 的副本，或 errno |
 
-`ExecutorRole` 从 `Context` 读取 `codeCacheDir`，在构造 NDK Binder 服务端时经 JNA（`NdkBinderInterop.createExecutorEndpoint` → `rosetta_executor_create_binder` + `AIBinder_toJavaBinder`）直接传给执行端；它不进入 `WorkerLaunch`、`ExecutorBootstrap` PB 或 Binder 资源参数。
+`ExecutorRole` 从 `Context` 读取 `codeCacheDir`，在构造 NDK Binder 服务端时经 UniFFI `createExecutorBinder` 直接传给执行端，再经 JNA `NdkBinderInterop.toJavaBinder`（`AIBinder_toJavaBinder`）翻转为 `IBinder`；它不进入 `WorkerLaunch`、`ExecutorBootstrap` PB 或 Binder 资源参数。
 
 出生线程配置固定，专属 Bootstrap 不重配。`IExecutor` 由单一 `IExecutor.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `BpExecutor`/`BnExecutor` 在 Go 与 Rust 之间直连：`createThread`/`startThread` 的 `sysmsgId` 以 AIDL `long`（`int64_t`）无损传输无符号 32 位共享栈 ID；`createThread` 返回有符号 32 位 TID，`startThread` 返回空状态。`memoryFile`/`control`/`kill`/`interrupt` 均经生成代码的 `ndk::ScopedFileDescriptor`（底层 `AParcel_{write,read}ParcelFileDescriptor`）传递。信号 FD 的绑定和所有权见[执行端信号 pipe](executor-channel.md#执行端信号-pipe)。
 

@@ -21,6 +21,9 @@ pub(crate) mod abi {
     pub const SYSTRAP_SYSCALL_THREAD_MESSAGE_SIZE: i64 = 2 * SYSTRAP_SYSCALL_STUB_MESSAGE_OFFSET;
 }
 
+#[cfg(target_os = "android")]
+uniffi::setup_scaffolding!();
+
 #[global_allocator]
 static GLOBAL_ALLOCATOR: rosetta_mimalloc::MiMalloc = rosetta_mimalloc::MiMalloc;
 

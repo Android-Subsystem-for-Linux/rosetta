@@ -15,6 +15,11 @@ dir_to_srcjar(
     src_dir = "//runtime/core/sentry:gobind_java",
 )
 
+dir_to_srcjar(
+    name = "shim_uniffi_srcjar",
+    src_dir = "//runtime/core/shim:uniffi_kotlin",
+)
+
 android_arm64_artifact(
     name = "gobind_proguard",
     src = "//runtime/core/sentry:gobind_proguard",
@@ -32,6 +37,7 @@ kt_android_module(
     ],
     extra_srcjars = [
         ":gobind_srcjar",
+        ":shim_uniffi_srcjar",
     ],
     idl_deps = [
         "//framework/worker/runtime:runtime_aidl",
