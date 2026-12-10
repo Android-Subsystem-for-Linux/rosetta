@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -42,6 +43,7 @@ class ServiceBinding(
     private val released = AtomicBoolean(false)
 
     private val registered = AtomicBoolean(false)
+    private val reaping = AtomicBoolean(false)
 
     @Volatile var endpoint: IWorker? = null
         private set
@@ -107,8 +109,32 @@ class ServiceBinding(
                     runCatching { context.stopService(intent) }.onFailure {}
                     if (flags and Context.BIND_AUTO_CREATE == 0 && originalServiceAbsent()) {
                         finish()
+                    } else {
+                        reapUnconnectedService()
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Ensures an unbound pre-connection binding still reports death once AMS confirms
+     * the target service/process is gone, preventing permanent component-slot leaks while
+     * avoiding premature slot reuse during an in-flight BIND_AUTO_CREATE process spawn.
+     */
+    private fun reapUnconnectedService() {
+        if (!reaping.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.Default) {
+            if (flags and Context.BIND_AUTO_CREATE != 0) {
+                delay(UNCONNECTED_SETTLE_DELAY)
+            }
+            while (!deathReported.get() && !released.get() && endpoint == null) {
+                if (originalServiceAbsent()) {
+                    finish()
+                    return@launch
+                }
+                runCatching { context.stopService(intent) }.onFailure {}
+                delay(UNCONNECTED_POLL_INTERVAL)
             }
         }
     }
@@ -218,5 +244,7 @@ class ServiceBinding(
         val CONNECT_TIMEOUT = 15.seconds
         val CALL_TIMEOUT = 30.seconds
         val DEATH_TIMEOUT = 20.seconds
+        val UNCONNECTED_SETTLE_DELAY = 0.5.seconds
+        val UNCONNECTED_POLL_INTERVAL = 0.2.seconds
     }
 }
