@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
 import android.os.IBinder
+import android.os.Parcelable
 import android.os.Process
 import android.system.Os
 import android.system.OsConstants
@@ -15,11 +16,12 @@ import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.worker.annotations.RosettaProcess
 import com.github.rosetta.worker.di.WorkerEntryPoint
 import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.WorkerConnection
 import com.github.rosetta.worker.parcel.WorkerDescription
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerLaunch
-import com.github.rosetta.worker.parcel.WorkerRef
+import com.github.rosetta.worker.parcel.WorkerRefList
 import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -132,13 +134,19 @@ open class WorkerService : ComponentService() {
                 )
             }
 
-        override fun attachHost(host: IWorkerHost, reply: AsyncReply<Unit>) =
-            fromSupervisor(reply) { it.attachHost(host) }
+        override fun attachHost(host: IWorkerHost, reply: AsyncReply<ParcelUnit>) =
+            fromSupervisor(reply) {
+                it.attachHost(host)
+                ParcelUnit
+            }
 
-        override fun children(reply: AsyncReply<List<WorkerRef>>) =
-            fromSupervisor(reply) { it.children() }
+        override fun children(reply: AsyncReply<WorkerRefList>) =
+            fromSupervisor(reply) { WorkerRefList(it.children()) }
 
-        override fun trim(reply: AsyncReply<Unit>) = fromSupervisor(reply) { it.trim() }
+        override fun trim(reply: AsyncReply<ParcelUnit>) = fromSupervisor(reply) {
+            it.trim()
+            ParcelUnit
+        }
 
         override fun stop(expectedId: WorkerId) {
             check(getCallingUid() == applicationInfo.uid)
@@ -151,7 +159,7 @@ open class WorkerService : ComponentService() {
         check(Binder.getCallingUid() == applicationInfo.uid)
     }
 
-    private fun <Result> fromSupervisor(
+    private fun <Result : Parcelable?> fromSupervisor(
         reply: AsyncReply<Result>,
         action: suspend (Role<*, *>) -> Result,
     ) = reply.serve(scope, ::checkCaller) {

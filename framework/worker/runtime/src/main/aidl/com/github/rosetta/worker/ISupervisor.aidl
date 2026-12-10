@@ -1,11 +1,11 @@
 package com.github.rosetta.worker;
 import com.github.rosetta.worker.parcel.AsyncReply;
 import com.github.rosetta.worker.parcel.NamedWorker;
+import com.github.rosetta.worker.parcel.ParcelUnit;
 import com.github.rosetta.worker.parcel.SpawnedWorker;
 import com.github.rosetta.worker.parcel.WorkerId;
-import com.github.rosetta.worker.parcel.WorkerInfo;
+import com.github.rosetta.worker.parcel.WorkerInfoList;
 import com.github.rosetta.worker.parcel.WorkerRequest;
-import kotlin.Unit;
 /* Supervisor 只管理 Worker 进程树：创建、查询与停止顶层 Worker。子 Worker 由父进程经
  * IWorkerHost 创建，父进程死亡或停止时一并停止。 */
 interface ISupervisor {
@@ -13,7 +13,7 @@ interface ISupervisor {
     oneway void spawn(in WorkerRequest request, in AsyncReply<SpawnedWorker> reply);
     /* 名为 name 的顶层 Worker，没有时为 null。意外死亡的仍在，endpoint 为 null，直到 stopWorker。 */
     oneway void find(String name, in AsyncReply<NamedWorker> reply);
-    oneway void listWorkers(in AsyncReply<List<WorkerInfo>> reply);
+    oneway void listWorkers(in AsyncReply<WorkerInfoList> reply);
     /* 停止 Worker 与它的后代并等待它们死亡，然后删除记录。 */
-    oneway void stopWorker(in WorkerId id, in AsyncReply<Unit> reply);
+    oneway void stopWorker(in WorkerId id, in AsyncReply<ParcelUnit> reply);
 }

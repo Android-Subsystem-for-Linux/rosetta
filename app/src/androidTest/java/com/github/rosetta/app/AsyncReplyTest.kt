@@ -6,6 +6,7 @@ import android.os.IBinder
 import android.os.IInterface
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import android.os.Parcelable
 import android.os.RemoteException
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.proto.hosted.ExecutorReady
@@ -13,8 +14,11 @@ import com.github.rosetta.sys.core.ExecutorRole
 import com.github.rosetta.sys.core.IEngine
 import com.github.rosetta.sys.core.IExecSession
 import com.github.rosetta.sys.core.IExecSessionListener
+import com.github.rosetta.sys.core.parcel.ExecSessionRef
 import com.github.rosetta.worker.parcel.AssetFileResult
 import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.parcel.ParcelBytes
+import com.github.rosetta.worker.parcel.ParcelString
 import com.github.rosetta.worker.parcel.SharedByteStream
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerRequest
@@ -50,43 +54,25 @@ class AsyncReplyTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
-    fun wireCodecRoundTripsEverySupportedType() = runBlocking(Dispatchers.IO) {
+    fun wireCodecRoundTripsParcelablePayloads() = runBlocking(Dispatchers.IO) {
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val target = DummyTarget()
 
             AsyncReply.awaitUnit(target) { reply ->
-                unparcel(reply).serve(serverScope) {}
+                AsyncReply.serveUnit(unparcel(reply), serverScope) {}
             }
             assertEquals(
                 "rosetta",
-                AsyncReply.await(target) { reply: AsyncReply<String> ->
-                    unparcel(reply).serve(serverScope) { "rosetta" }
-                },
-            )
-            assertEquals(
-                42,
-                AsyncReply.await(target) { reply: AsyncReply<Int> ->
-                    unparcel(reply).serve(serverScope) { 42 }
-                },
-            )
-            assertEquals(
-                9_876_543_210L,
-                AsyncReply.await(target) { reply: AsyncReply<Long> ->
-                    unparcel(reply).serve(serverScope) { 9_876_543_210L }
-                },
-            )
-            assertEquals(
-                true,
-                AsyncReply.await(target) { reply: AsyncReply<Boolean> ->
-                    unparcel(reply).serve(serverScope) { true }
-                },
+                AsyncReply.await(target) { reply: AsyncReply<ParcelString> ->
+                    unparcel(reply).serve(serverScope) { ParcelString("rosetta") }
+                }.value,
             )
             assertArrayEquals(
                 byteArrayOf(1, 2, 3, 4),
-                AsyncReply.await(target) { reply: AsyncReply<ByteArray> ->
-                    unparcel(reply).serve(serverScope) { byteArrayOf(1, 2, 3, 4) }
-                },
+                AsyncReply.await(target) { reply: AsyncReply<ParcelBytes> ->
+                    unparcel(reply).serve(serverScope) { ParcelBytes(byteArrayOf(1, 2, 3, 4)) }
+                }.value,
             )
             val id = WorkerId("worker-codec-1")
             assertEquals(
@@ -95,19 +81,13 @@ class AsyncReplyTest {
                     unparcel(reply).serve(serverScope) { id }
                 },
             )
-            assertEquals(
-                listOf(WorkerId("a"), WorkerId("b")),
-                AsyncReply.await(target) { reply: AsyncReply<List<WorkerId>> ->
-                    unparcel(reply).serve(serverScope) { listOf(WorkerId("a"), WorkerId("b")) }
-                },
-            )
             val ready = ExecutorReady.newBuilder().setPid(1234).build()
             assertEquals(
                 1234,
                 ExecutorReady.parseFrom(
-                    AsyncReply.await(target) { reply: AsyncReply<ByteArray> ->
-                        unparcel(reply).serve(serverScope) { ready.toByteArray() }
-                    },
+                    AsyncReply.await(target) { reply: AsyncReply<ParcelBytes> ->
+                        unparcel(reply).serve(serverScope) { ParcelBytes(ready.toByteArray()) }
+                    }.value,
                 ).pid,
             )
             assertNull(
@@ -123,13 +103,6 @@ class AsyncReplyTest {
             }.exceptionOrNull()
             assertTrue(nullRejection is IllegalStateException)
 
-            val unsupportedPayload = runCatching {
-                AsyncReply.await(target) { reply: AsyncReply<Any> ->
-                    unparcel(reply).serve(serverScope) { Any() }
-                }
-            }.exceptionOrNull()
-            assertTrue(unsupportedPayload is IllegalArgumentException)
-
             val receivedSignal = AtomicInteger(0)
             val sessionStub = object : IExecSession.Stub() {
                 override fun signal(signo: Int) {
@@ -140,12 +113,9 @@ class AsyncReplyTest {
 
                 override fun addListener(l: IExecSessionListener?) = Unit
             }
-            val session = AsyncReply.await(
-                target,
-                IExecSession.Stub::asInterface,
-            ) { reply: AsyncReply<IExecSession> ->
-                unparcel(reply).serve(serverScope) { sessionStub }
-            }
+            val session = AsyncReply.await(target) { reply: AsyncReply<ExecSessionRef> ->
+                unparcel(reply).serve(serverScope) { ExecSessionRef(sessionStub) }
+            }.asSession()
             session.signal(15)
             assertEquals(15, receivedSignal.get())
 
@@ -206,7 +176,7 @@ class AsyncReplyTest {
             for ((thrown, expectedClass) in cases) {
                 val error = runCatching {
                     AsyncReply.awaitUnit(target) { reply ->
-                        unparcel(reply).serve(serverScope) { throw thrown }
+                        AsyncReply.serveUnit(unparcel(reply), serverScope) { throw thrown }
                     }
                 }.exceptionOrNull()
                 assertNotNull("Expected error for $thrown", error)
@@ -223,7 +193,7 @@ class AsyncReplyTest {
                 }
                 val error = runCatching {
                     AsyncReply.awaitUnit(target) { reply ->
-                        unparcel(reply).serve(serverScope) {
+                        AsyncReply.serveUnit(unparcel(reply), serverScope) {
                             throw CancellationException("remote cancelled")
                         }
                     }
@@ -248,7 +218,7 @@ class AsyncReplyTest {
             val timedOut = runCatching {
                 withTimeout(100.milliseconds) {
                     AsyncReply.awaitUnit(target) { reply ->
-                        unparcel(reply).serve(serverScope) {
+                        AsyncReply.serveUnit(unparcel(reply), serverScope) {
                             try {
                                 awaitCancellation()
                             } finally {
@@ -266,7 +236,8 @@ class AsyncReplyTest {
             val blockCount = AtomicInteger(0)
             val denied = runCatching {
                 AsyncReply.awaitUnit(target) { reply ->
-                    unparcel(reply).serve(
+                    AsyncReply.serveUnit(
+                        unparcel(reply),
                         serverScope,
                         validateCaller = { throw SecurityException("wrong uid") },
                         onRejected = { rejectedCount.incrementAndGet() },
@@ -285,7 +256,8 @@ class AsyncReplyTest {
             val closedBlock = AtomicInteger(0)
             val closedError = runCatching {
                 AsyncReply.awaitUnit(target) { reply ->
-                    unparcel(reply).serve(
+                    AsyncReply.serveUnit(
+                        unparcel(reply),
                         closedScope,
                         onRejected = { closedRejected.incrementAndGet() },
                     ) {
@@ -368,7 +340,9 @@ class AsyncReplyTest {
                 assertNotNull(found)
                 assertEquals(spawned.id, requireNotNull(found).info.id)
                 assertTrue(
-                    AsyncReply.await(supervisor) { listWorkers(it) }.any { it.id == spawned.id },
+                    AsyncReply.await(supervisor) { listWorkers(it) }.items.any {
+                        it.id == spawned.id
+                    },
                 )
 
                 // Verify persistent IEngine async calls across processes when engine is ready.
@@ -376,7 +350,7 @@ class AsyncReplyTest {
                 val engineEndpoint = engineWorker?.endpoint
                 if (engineEndpoint != null) {
                     val engine = IEngine.Stub.asInterface(engineEndpoint)
-                    assertTrue(AsyncReply.await(engine) { socketPath(it) }.isNotEmpty())
+                    assertTrue(AsyncReply.await(engine) { socketPath(it) }.value.isNotEmpty())
                 }
             } finally {
                 AsyncReply.awaitUnit(supervisor) { stopWorker(spawned.id, it) }
@@ -403,7 +377,7 @@ class AsyncReplyTest {
 
     /** Round-trips [reply] through a real Android Parcel so serve() takes the wire Binder path. */
     @Suppress("UNCHECKED_CAST") // Preserves the test's compile-time type T across Parcel erasure.
-    private fun <T> unparcel(reply: AsyncReply<T>): AsyncReply<T> {
+    private fun <T : Parcelable?> unparcel(reply: AsyncReply<T>): AsyncReply<T> {
         val parcel = Parcel.obtain()
         return try {
             reply.writeToParcel(parcel, 0)

@@ -15,9 +15,7 @@ kt_android_module(
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
-    idl_parcelables = [
-        "src/main/aidl/kotlin/Unit.aidl",
-    ] + glob(["src/main/aidl/com/github/rosetta/worker/parcel/*.aidl"]),
+    idl_parcelables = glob(["src/main/aidl/com/github/rosetta/worker/parcel/*.aidl"]),
     idl_srcs = [
         "src/main/aidl/com/github/rosetta/worker/ISupervisor.aidl",
         "src/main/aidl/com/github/rosetta/worker/IWorker.aidl",

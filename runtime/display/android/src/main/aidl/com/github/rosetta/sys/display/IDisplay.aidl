@@ -4,7 +4,7 @@ import android.view.Surface;
 import com.github.rosetta.sys.display.DisplayState;
 import com.github.rosetta.sys.display.IDisplayListener;
 import com.github.rosetta.worker.parcel.AsyncReply;
-import kotlin.Unit;
+import com.github.rosetta.worker.parcel.ParcelUnit;
 
 interface IDisplay {
     String socketDirectory();
@@ -18,9 +18,9 @@ interface IDisplay {
         int physWidthMm,
         int physHeightMm,
         long generation,
-        in AsyncReply<Unit> reply
+        in AsyncReply<ParcelUnit> reply
     );
-    oneway void detachSurface(long generation, in AsyncReply<Unit> reply);
+    oneway void detachSurface(long generation, in AsyncReply<ParcelUnit> reply);
     oneway void updateScale(float scale);
     oneway void updateDisplayMetrics(int refreshMhz, int physWidthMm, int physHeightMm);
     oneway void setViewport(float zoom, float panX, float panY);

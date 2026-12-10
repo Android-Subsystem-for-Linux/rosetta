@@ -170,7 +170,7 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         val (supervisor, unbind) = bindSupervisor()
         return try {
             val engine = awaitEngine(supervisor)
-            val socketPath = AsyncReply.await(engine) { socketPath(it) }
+            val socketPath = AsyncReply.await(engine) { socketPath(it) }.value
             EngineConnection(
                 supervisor = supervisor,
                 engine = engine,
@@ -185,14 +185,14 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
     }
 
     suspend fun ensureLoopbackDefaultIp(engine: IEngine) {
-        val raw = AsyncReply.await(engine) { readConfig(it) }.trim()
+        val raw = AsyncReply.await(engine) { readConfig(it) }.value.trim()
         val parsed = JSON.parseToJsonElement(raw.ifEmpty { "{}" }).jsonObject
         if (parsed.containsKey("ip")) return
         val updated = buildJsonObject {
             for ((k, v) in parsed) put(k, v)
             put("ip", JsonPrimitive("127.0.0.1"))
         }
-        AsyncReply.await(engine) { updateConfig(updated.toString(), it) }
+        AsyncReply.awaitUnit(engine) { updateConfig(updated.toString(), it) }
     }
 
     suspend fun ensureContainerReady(

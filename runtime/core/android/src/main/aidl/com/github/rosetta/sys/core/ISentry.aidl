@@ -1,13 +1,15 @@
 package com.github.rosetta.sys.core;
 import android.os.ParcelFileDescriptor;
-import com.github.rosetta.sys.core.IExecSession;
 import com.github.rosetta.sys.core.ISentryListener;
+import com.github.rosetta.sys.core.parcel.ExecSessionRef;
 import com.github.rosetta.sys.core.parcel.SentryState;
 import com.github.rosetta.worker.parcel.AsyncReply;
+import com.github.rosetta.worker.parcel.ParcelBytes;
+import com.github.rosetta.worker.parcel.ParcelString;
+import com.github.rosetta.worker.parcel.ParcelUnit;
 import com.github.rosetta.worker.parcel.SharedByteStream;
-import kotlin.Unit;
 /* 一个容器的 gVisor 内核。init 退出后 Sentry 通知监听者、经 IWorkerHost.exited 报告退出码，然后结束进程。
- * 跨 Binder 的 Protobuf 载荷统一以原始 byte[] 帧传输（契约见 contracts/proto/rosetta/hosted/），
+ * 跨 Binder 的 Protobuf 载荷统一以原始 byte[]（异步返回用 ParcelBytes）传输（契约见 contracts/proto/rosetta/hosted/），
  * Go ↔ Go 路径零解包直通，Kotlin 调用方通过零分配值类 SentryClient 读写强类型消息。 */
 interface ISentry {
     /* 按出生参数启动内核，只调用一次。 */
@@ -15,7 +17,7 @@ interface ISentry {
     /* 订阅 init 的退出；已退出时立即通知。 */
     void addListener(ISentryListener listener);
     void removeListener(ISentryListener listener);
-    oneway void start(in ParcelFileDescriptor[] stdio, in AsyncReply<Unit> reply);
+    oneway void start(in ParcelFileDescriptor[] stdio, in AsyncReply<ParcelUnit> reply);
     /* rootfs: rosetta.hosted.Rootfs */
     oneway void createSubcontainer(
         String containerId,
@@ -23,22 +25,22 @@ interface ISentry {
         in byte[] rootfs,
         String pidTargetId,
         String ipcTargetId,
-        in AsyncReply<Unit> reply
+        in AsyncReply<ParcelUnit> reply
     );
     oneway void startSubcontainer(
         String containerId,
         in ParcelFileDescriptor[] stdio,
         ISentryListener listener,
-        in AsyncReply<Unit> reply
+        in AsyncReply<ParcelUnit> reply
     );
-    oneway void destroySubcontainer(String containerId, in AsyncReply<Unit> reply);
-    oneway void pause(in AsyncReply<Unit> reply);
-    oneway void resume(in AsyncReply<Unit> reply);
-    oneway void checkpoint(String imagePath, boolean leaveRunning, in AsyncReply<Unit> reply);
+    oneway void destroySubcontainer(String containerId, in AsyncReply<ParcelUnit> reply);
+    oneway void pause(in AsyncReply<ParcelUnit> reply);
+    oneway void resume(in AsyncReply<ParcelUnit> reply);
+    oneway void checkpoint(String imagePath, boolean leaveRunning, in AsyncReply<ParcelUnit> reply);
     oneway void restore(
         String imagePath,
         in ParcelFileDescriptor[] stdio,
-        in AsyncReply<Unit> reply
+        in AsyncReply<ParcelUnit> reply
     );
     void signal(String containerId, int signo, boolean all);
     void signalForeground(String containerId, int signo);
@@ -46,25 +48,25 @@ interface ISentry {
     /* 返回 rosetta.hosted.ExecutorUsageSnapshot：各 executor 子 Worker 所在阶段。 */
     byte[] executorUsage();
     /* reply: rosetta.hosted.ProcessList */
-    oneway void processes(String containerId, in AsyncReply<byte[]> reply);
+    oneway void processes(String containerId, in AsyncReply<ParcelBytes> reply);
     /* reply: rosetta.hosted.MemoryUsage */
-    oneway void memoryUsage(boolean full, in AsyncReply<byte[]> reply);
+    oneway void memoryUsage(boolean full, in AsyncReply<ParcelBytes> reply);
     /* reply: rosetta.hosted.ContainerStats */
-    oneway void stats(String containerId, in AsyncReply<byte[]> reply);
+    oneway void stats(String containerId, in AsyncReply<ParcelBytes> reply);
     oneway void readCgroupControl(
         String controller,
         String groupPath,
         String name,
-        in AsyncReply<String> reply
+        in AsyncReply<ParcelString> reply
     );
     oneway void writeCgroupControl(
         String controller,
         String groupPath,
         String name,
         String value,
-        in AsyncReply<Unit> reply
+        in AsyncReply<ParcelUnit> reply
     );
-    oneway void updatePidsLimit(long limit, in AsyncReply<Unit> reply);
+    oneway void updatePidsLimit(long limit, in AsyncReply<ParcelUnit> reply);
     SharedByteStream readFile(String path, long offset, long size);
     SharedByteStream dumpStacks();
     /* request: rosetta.hosted.ProfileRequest */
@@ -87,31 +89,31 @@ interface ISentry {
         String network,
         String guestAddress,
         String hostAddress,
-        in AsyncReply<Unit> reply
+        in AsyncReply<ParcelUnit> reply
     );
     /* config: rosetta.hosted.NetworkInterface */
     oneway void addNetworkInterface(
         in ParcelFileDescriptor link,
         in byte[] config,
-        in AsyncReply<Unit> reply
+        in AsyncReply<ParcelUnit> reply
     );
-    oneway void removeNetworkInterface(String name, in AsyncReply<Unit> reply);
+    oneway void removeNetworkInterface(String name, in AsyncReply<ParcelUnit> reply);
     /* route: rosetta.hosted.Route */
-    oneway void addRoute(in byte[] route, in AsyncReply<Unit> reply);
-    oneway void removeRoute(in byte[] route, in AsyncReply<Unit> reply);
+    oneway void addRoute(in byte[] route, in AsyncReply<ParcelUnit> reply);
+    oneway void removeRoute(in byte[] route, in AsyncReply<ParcelUnit> reply);
     void setLogLevel(int level);
     /* reply: rosetta.hosted.PathStat */
     oneway void statPath(
         String containerId,
         String path,
-        in AsyncReply<byte[]> reply
+        in AsyncReply<ParcelBytes> reply
     );
     /* reply: rosetta.hosted.FileOpResult */
     oneway void archivePath(
         String containerId,
         String path,
         in ParcelFileDescriptor output,
-        in AsyncReply<byte[]> reply
+        in AsyncReply<ParcelBytes> reply
     );
     /* options: rosetta.hosted.ExtractOptions; reply: rosetta.hosted.FileOpResult */
     oneway void extractToDir(
@@ -119,13 +121,13 @@ interface ISentry {
         String path,
         in byte[] options,
         in ParcelFileDescriptor input,
-        in AsyncReply<byte[]> reply
+        in AsyncReply<ParcelBytes> reply
     );
     /* request: rosetta.hosted.ExecRequest */
     oneway void exec(
         String containerId,
         in byte[] request,
         in ParcelFileDescriptor[] stdio,
-        in AsyncReply<IExecSession> reply
+        in AsyncReply<ExecSessionRef> reply
     );
 }

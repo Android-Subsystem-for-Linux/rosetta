@@ -13,9 +13,10 @@ import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.startup.StartupEngine
 import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.NamedWorker
+import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.SpawnedWorker
 import com.github.rosetta.worker.parcel.WorkerId
-import com.github.rosetta.worker.parcel.WorkerInfo
+import com.github.rosetta.worker.parcel.WorkerInfoList
 import com.github.rosetta.worker.parcel.WorkerRequest
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -161,11 +162,11 @@ class SupervisorService : ComponentService() {
         override fun find(name: String, reply: AsyncReply<NamedWorker?>) =
             reply.serve(scope, ::checkCaller) { requireTree().find(name) }
 
-        override fun listWorkers(reply: AsyncReply<List<WorkerInfo>>) =
-            reply.serve(scope, ::checkCaller) { requireTree().list() }
+        override fun listWorkers(reply: AsyncReply<WorkerInfoList>) =
+            reply.serve(scope, ::checkCaller) { WorkerInfoList(requireTree().list()) }
 
-        override fun stopWorker(id: WorkerId, reply: AsyncReply<Unit>) =
-            reply.serve(scope, ::checkCaller) { requireTree().stop(id) }
+        override fun stopWorker(id: WorkerId, reply: AsyncReply<ParcelUnit>) =
+            AsyncReply.serveUnit(reply, scope, ::checkCaller) { requireTree().stop(id) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

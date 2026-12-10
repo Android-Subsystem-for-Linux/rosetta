@@ -20,6 +20,7 @@ import com.github.rosetta.proto.hosted.TraceCreateRequest
 import com.github.rosetta.proto.hosted.TraceSessionList
 import com.github.rosetta.sys.core.parcel.SentryState
 import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.parcel.ParcelBytes
 import com.github.rosetta.worker.parcel.SharedByteStream
 
 /**
@@ -100,7 +101,7 @@ value class SentryClient(val binder: ISentry) {
         ContainerStats.parseFrom(awaitBytes { stats(containerId, it) })
 
     suspend fun readCgroupControl(controller: String, groupPath: String, name: String): String =
-        AsyncReply.await(binder) { readCgroupControl(controller, groupPath, name, it) }
+        AsyncReply.await(binder) { readCgroupControl(controller, groupPath, name, it) }.value
 
     suspend fun writeCgroupControl(
         controller: String,
@@ -183,10 +184,10 @@ value class SentryClient(val binder: ISentry) {
         containerId: String,
         request: ExecRequest,
         stdio: Array<ParcelFileDescriptor?>,
-    ): IExecSession = AsyncReply.await(binder, IExecSession.Stub::asInterface) {
+    ): IExecSession = AsyncReply.await(binder) {
         exec(containerId, request.toByteArray(), stdio, it)
-    }
+    }.asSession()
 
-    private suspend fun awaitBytes(call: ISentry.(AsyncReply<ByteArray>) -> Unit): ByteArray =
-        AsyncReply.await(binder, call)
+    private suspend fun awaitBytes(call: ISentry.(AsyncReply<ParcelBytes>) -> Unit): ByteArray =
+        AsyncReply.await(binder, call).value
 }

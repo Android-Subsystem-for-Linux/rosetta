@@ -8,6 +8,7 @@ import android.util.Log
 import com.github.rosetta.worker.parcel.AssetFileResult
 import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.NamedWorker
+import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.SpawnedWorker
@@ -110,7 +111,7 @@ class WorkerTree(
         workers.ready(launch.id)
         claimed += launch.id
         val children = workers.callWorker(launch.id) { worker ->
-            AsyncReply.await(worker) { children(it) }
+            AsyncReply.await(worker) { children(it) }.items
         }
         // A child that died, for example while Supervisor was gone, is retired as an orphan
         // without failing its parent.
@@ -287,22 +288,27 @@ class WorkerTree(
             check(Binder.getCallingUid() == Process.myUid())
         }
 
-        private fun <Result> fromWorker(reply: AsyncReply<Result>, action: suspend () -> Result) =
-            reply.serve(scope, ::checkWorkerCaller, block = action)
+        private fun <Result : Parcelable?> fromWorker(
+            reply: AsyncReply<Result>,
+            action: suspend () -> Result,
+        ) = reply.serve(scope, ::checkWorkerCaller, block = action)
 
         override fun spawn(request: WorkerRequest, reply: AsyncReply<SpawnedWorker>) =
             fromWorker(reply) { this@WorkerTree.spawn(request, owner) }
 
-        override fun stop(child: WorkerId, reply: AsyncReply<Unit>) = fromWorker(reply) {
-            val record = store.get(child) ?: return@fromWorker
+        override fun stop(child: WorkerId, reply: AsyncReply<ParcelUnit>) = fromWorker(reply) {
+            val record = store.get(child) ?: return@fromWorker ParcelUnit
             check(record.parent == owner) {
                 "Worker ${child.value} is not a child of ${owner.value}"
             }
             this@WorkerTree.stop(child)
+            ParcelUnit
         }
 
-        override fun exited(code: Int, reply: AsyncReply<Unit>) =
-            fromWorker(reply) { store.reportExit(owner, code) }
+        override fun exited(code: Int, reply: AsyncReply<ParcelUnit>) = fromWorker(reply) {
+            store.reportExit(owner, code)
+            ParcelUnit
+        }
 
         override fun openAssetFd(name: String, reply: AsyncReply<AssetFileResult>) =
             fromWorker(reply) { assets.open(name) }

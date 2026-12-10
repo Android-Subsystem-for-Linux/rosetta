@@ -280,9 +280,9 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             .map { ParcelFileDescriptor.adoptFd(it.toInt()) }
             .toTypedArray()
         try {
-            val session = AsyncReply.await(sentry(containerID), IExecSession.Stub::asInterface) {
+            val session = AsyncReply.await(sentry(containerID)) {
                 exec(containerID, request, stdio, it)
-            }
+            }.asSession()
             session.addListener(
                 object : IExecSessionListener.Stub() {
                     override fun onExit(code: Int) = listener.onExit(code)
@@ -300,18 +300,18 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     }
 
     override suspend fun processes(containerID: String): ByteArray =
-        AsyncReply.await(sentry(containerID)) { processes(containerID, it) }
+        AsyncReply.await(sentry(containerID)) { processes(containerID, it) }.value
 
     override suspend fun stats(containerID: String): ByteArray =
-        AsyncReply.await(sentry(containerID)) { stats(containerID, it) }
+        AsyncReply.await(sentry(containerID)) { stats(containerID, it) }.value
 
     override suspend fun statPath(containerID: String, path: String): ByteArray =
-        AsyncReply.await(sentry(containerID)) { statPath(containerID, path, it) }
+        AsyncReply.await(sentry(containerID)) { statPath(containerID, path, it) }.value
 
     override suspend fun archivePath(containerID: String, path: String, outputFD: Long): ByteArray {
         val pfd = ParcelFileDescriptor.adoptFd(outputFD.toInt())
         return pfd.use {
-            AsyncReply.await(sentry(containerID)) { archivePath(containerID, path, pfd, it) }
+            AsyncReply.await(sentry(containerID)) { archivePath(containerID, path, pfd, it) }.value
         }
     }
 
@@ -325,7 +325,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         return pfd.use {
             AsyncReply.await(sentry(containerID)) {
                 extractToDir(containerID, path, options, pfd, it)
-            }
+            }.value
         }
     }
 

@@ -16,7 +16,7 @@ internal class GuestContainer private constructor(
     val worker: WorkerId,
     private val sentry: ISentry,
 ) : ISentry by sentry {
-    suspend fun delete() = AsyncReply.await(supervisor) { stopWorker(worker, it) }
+    suspend fun delete() = AsyncReply.awaitUnit(supervisor) { stopWorker(worker, it) }
 
     companion object {
         suspend fun create(supervisor: ISupervisor, id: String, specJson: String): GuestContainer {
@@ -43,7 +43,7 @@ internal class GuestContainer private constructor(
 
         /** The names of the runsc-style containers, live or dead. */
         suspend fun names(supervisor: ISupervisor): List<String> =
-            AsyncReply.await(supervisor) { listWorkers(it) }
+            AsyncReply.await(supervisor) { listWorkers(it) }.items
                 .filter { it.role == SentryRole.Factory().key && it.parent == null }
                 .mapNotNull { it.name }
     }

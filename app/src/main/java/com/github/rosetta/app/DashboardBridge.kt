@@ -265,7 +265,7 @@ class DashboardBridge(
         "getStatus" -> buildStatus()
 
         "readConfig" -> {
-            val config = AsyncReply.await(engine) { readConfig(it) }
+            val config = AsyncReply.await(engine) { readConfig(it) }.value
             JsonPrimitive(config)
         }
 
@@ -278,7 +278,7 @@ class DashboardBridge(
 
         "probeRegistry" -> {
             val target = params?.get("target")?.jsonPrimitive?.content.orEmpty()
-            val result = AsyncReply.await(engine) { probeRegistry(target, it) }
+            val result = AsyncReply.await(engine) { probeRegistry(target, it) }.value
             JsonPrimitive(result)
         }
 
@@ -320,7 +320,7 @@ class DashboardBridge(
 
     private suspend fun listDisplayStates(): JsonElement = buildJsonArray {
         val workers = runCatching {
-            AsyncReply.await(supervisor) { listWorkers(it) }
+            AsyncReply.await(supervisor) { listWorkers(it) }.items
         }.getOrDefault(emptyList())
         for (info in workers) {
             if (info.role != DisplayRole.KEY) continue
@@ -357,7 +357,7 @@ class DashboardBridge(
         }
 
     private suspend fun buildStatus(): JsonObject {
-        val socketPath = AsyncReply.await(engine) { socketPath(it) }
+        val socketPath = AsyncReply.await(engine) { socketPath(it) }.value
         val info = documentOrNull("/info")
         val version = documentOrNull("/version")
         return buildJsonObject {

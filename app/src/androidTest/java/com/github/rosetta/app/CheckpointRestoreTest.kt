@@ -154,7 +154,9 @@ class CheckpointRestoreTest {
                     }
                     withTimeout(30.seconds) {
                         while (container.state().state != SentryState.STATE_STOPPED ||
-                            AsyncReply.await(guest.supervisor) { listWorkers(it) }.isNotEmpty()
+                            AsyncReply.await(guest.supervisor) {
+                                listWorkers(it)
+                            }.items.isNotEmpty()
                         ) {
                             delay(20.milliseconds)
                         }

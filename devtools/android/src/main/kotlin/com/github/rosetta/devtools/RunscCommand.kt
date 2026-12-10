@@ -293,7 +293,7 @@ internal class RunscCommand(
     }
 
     private suspend fun listContainers(request: RunscEdgeProto.ListContainers) {
-        val workers = AsyncReply.await(supervisor) { listWorkers(it) }
+        val workers = AsyncReply.await(supervisor) { listWorkers(it) }.items
         val containers = workers
             .filter { it.role == SENTRY && it.parent == null && it.name != null }
             .map { summary(requireNotNull(it.name)) }

@@ -1,6 +1,7 @@
 package com.github.rosetta.sys.core
 
 import android.os.ParcelFileDescriptor
+import android.os.Parcelable
 import com.github.rosetta.sys.core.gobind.sentry.archivePath
 import com.github.rosetta.sys.core.gobind.sentry.checkpoint
 import com.github.rosetta.sys.core.gobind.sentry.connect
@@ -19,8 +20,12 @@ import com.github.rosetta.sys.core.gobind.sentry.statPath
 import com.github.rosetta.sys.core.gobind.sentry.stats
 import com.github.rosetta.sys.core.gobind.sentry.waitExit
 import com.github.rosetta.sys.core.gobind.sentry.waitSubcontainer
+import com.github.rosetta.sys.core.parcel.ExecSessionRef
 import com.github.rosetta.sys.core.parcel.SentryState
 import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.parcel.ParcelBytes
+import com.github.rosetta.worker.parcel.ParcelString
+import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.SharedByteStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -35,8 +40,8 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
 
     override fun removeListener(listener: ISentryListener) = role.removeExitListener(listener)
 
-    override fun start(stdio: Array<ParcelFileDescriptor?>, reply: AsyncReply<Unit>) =
-        withStdioBinder(stdio, reply) {
+    override fun start(stdio: Array<ParcelFileDescriptor?>, reply: AsyncReply<ParcelUnit>) =
+        withStdioUnitBinder(stdio, reply) {
             role.requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
         }
 
@@ -46,8 +51,8 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         rootfs: ByteArray,
         pidTargetId: String,
         ipcTargetId: String,
-        reply: AsyncReply<Unit>,
-    ) = role.runAsync(reply) {
+        reply: AsyncReply<ParcelUnit>,
+    ) = role.runAsyncUnit(reply) {
         require(SentryRole.resolveDisplayArgument(containerId, specJson) == null) {
             "Subcontainers cannot enable ${SentryRole.DISPLAY_ANNOTATION}"
         }
@@ -64,8 +69,8 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         containerId: String,
         stdio: Array<ParcelFileDescriptor?>,
         listener: ISentryListener?,
-        reply: AsyncReply<Unit>,
-    ) = withStdioBinder(stdio, reply) {
+        reply: AsyncReply<ParcelUnit>,
+    ) = withStdioUnitBinder(stdio, reply) {
         val runtime = role.requireNative()
         runtime.startSubcontainer(
             containerId,
@@ -87,25 +92,28 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         }
     }
 
-    override fun destroySubcontainer(containerId: String, reply: AsyncReply<Unit>) =
-        role.runAsync(reply) { role.requireNative().destroySubcontainer(containerId) }
+    override fun destroySubcontainer(containerId: String, reply: AsyncReply<ParcelUnit>) =
+        role.runAsyncUnit(reply) { role.requireNative().destroySubcontainer(containerId) }
 
-    override fun pause(reply: AsyncReply<Unit>) = role.runAsync(reply) {
+    override fun pause(reply: AsyncReply<ParcelUnit>) = role.runAsyncUnit(reply) {
         role.requireNative().pause()
     }
 
-    override fun resume(reply: AsyncReply<Unit>) = role.runAsync(reply) {
+    override fun resume(reply: AsyncReply<ParcelUnit>) = role.runAsyncUnit(reply) {
         role.requireNative().resume()
     }
 
-    override fun checkpoint(imagePath: String, leaveRunning: Boolean, reply: AsyncReply<Unit>) =
-        role.runAsync(reply) { role.requireNative().checkpoint(imagePath, leaveRunning) }
+    override fun checkpoint(
+        imagePath: String,
+        leaveRunning: Boolean,
+        reply: AsyncReply<ParcelUnit>,
+    ) = role.runAsyncUnit(reply) { role.requireNative().checkpoint(imagePath, leaveRunning) }
 
     override fun restore(
         imagePath: String,
         stdio: Array<ParcelFileDescriptor?>,
-        reply: AsyncReply<Unit>,
-    ) = withStdioBinder(stdio, reply) {
+        reply: AsyncReply<ParcelUnit>,
+    ) = withStdioUnitBinder(stdio, reply) {
         role.requireNative().restore(imagePath, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
     }
 
@@ -123,26 +131,26 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         role.requireNative().executorUsage() ?: EMPTY_BYTES
     }
 
-    override fun processes(containerId: String, reply: AsyncReply<ByteArray>) =
+    override fun processes(containerId: String, reply: AsyncReply<ParcelBytes>) =
         role.runAsync(reply) {
-            role.requireNative().processes(containerId)
+            ParcelBytes(role.requireNative().processes(containerId))
         }
 
-    override fun memoryUsage(full: Boolean, reply: AsyncReply<ByteArray>) = role.runAsync(reply) {
-        role.requireNative().memoryUsage(full)
+    override fun memoryUsage(full: Boolean, reply: AsyncReply<ParcelBytes>) = role.runAsync(reply) {
+        ParcelBytes(role.requireNative().memoryUsage(full))
     }
 
-    override fun stats(containerId: String, reply: AsyncReply<ByteArray>) = role.runAsync(reply) {
-        role.requireNative().stats(containerId)
+    override fun stats(containerId: String, reply: AsyncReply<ParcelBytes>) = role.runAsync(reply) {
+        ParcelBytes(role.requireNative().stats(containerId))
     }
 
     override fun readCgroupControl(
         controller: String,
         groupPath: String,
         name: String,
-        reply: AsyncReply<String>,
+        reply: AsyncReply<ParcelString>,
     ) = role.runAsync(reply) {
-        role.requireNative().readCgroupControl(controller, groupPath, name)
+        ParcelString(role.requireNative().readCgroupControl(controller, groupPath, name))
     }
 
     override fun writeCgroupControl(
@@ -150,14 +158,15 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         groupPath: String,
         name: String,
         value: String,
-        reply: AsyncReply<Unit>,
-    ) = role.runAsync(reply) {
+        reply: AsyncReply<ParcelUnit>,
+    ) = role.runAsyncUnit(reply) {
         role.requireNative().writeCgroupControl(controller, groupPath, name, value)
     }
 
-    override fun updatePidsLimit(limit: Long, reply: AsyncReply<Unit>) = role.runAsync(reply) {
-        role.requireNative().updatePidsLimit(limit)
-    }
+    override fun updatePidsLimit(limit: Long, reply: AsyncReply<ParcelUnit>) =
+        role.runAsyncUnit(reply) {
+            role.requireNative().updatePidsLimit(limit)
+        }
 
     override fun readFile(path: String, offset: Long, size: Long): SharedByteStream = role.runSync {
         role.adoptStream(role.requireNative().readFile(path, offset, size))
@@ -210,18 +219,18 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         role.requireNative().setLogLevel(level.toLong())
     }
 
-    override fun statPath(containerId: String, path: String, reply: AsyncReply<ByteArray>) =
+    override fun statPath(containerId: String, path: String, reply: AsyncReply<ParcelBytes>) =
         role.runAsync(reply) {
-            role.requireNative().statPath(containerId, path)
+            ParcelBytes(role.requireNative().statPath(containerId, path))
         }
 
     override fun archivePath(
         containerId: String,
         path: String,
         output: ParcelFileDescriptor,
-        reply: AsyncReply<ByteArray>,
+        reply: AsyncReply<ParcelBytes>,
     ) = withFdBinder(output, reply) { pfd ->
-        role.requireNative().archivePath(containerId, path, pfd.detachFd().toLong())
+        ParcelBytes(role.requireNative().archivePath(containerId, path, pfd.detachFd().toLong()))
     }
 
     override fun extractToDir(
@@ -229,13 +238,15 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         path: String,
         options: ByteArray,
         input: ParcelFileDescriptor,
-        reply: AsyncReply<ByteArray>,
+        reply: AsyncReply<ParcelBytes>,
     ) = withFdBinder(input, reply) { pfd ->
-        role.requireNative().extractToDir(
-            containerId,
-            path,
-            options,
-            pfd.detachFd().toLong(),
+        ParcelBytes(
+            role.requireNative().extractToDir(
+                containerId,
+                path,
+                options,
+                pfd.detachFd().toLong(),
+            ),
         )
     }
 
@@ -251,35 +262,38 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         network: String,
         guestAddress: String,
         hostAddress: String,
-        reply: AsyncReply<Unit>,
-    ) = role.runAsync(reply) { role.requireNative().redirect(network, guestAddress, hostAddress) }
+        reply: AsyncReply<ParcelUnit>,
+    ) = role.runAsyncUnit(reply) {
+        role.requireNative().redirect(network, guestAddress, hostAddress)
+    }
 
     override fun addNetworkInterface(
         link: ParcelFileDescriptor,
         config: ByteArray,
-        reply: AsyncReply<Unit>,
-    ) = withFdBinder(link, reply) { pfd ->
+        reply: AsyncReply<ParcelUnit>,
+    ) = withFdUnitBinder(link, reply) { pfd ->
         role.requireNative().addNetworkInterface(
             config,
             pfd.detachFd().toLong(),
         )
     }
 
-    override fun removeNetworkInterface(name: String, reply: AsyncReply<Unit>) =
-        role.runAsync(reply) { role.requireNative().removeNetworkInterface(name) }
+    override fun removeNetworkInterface(name: String, reply: AsyncReply<ParcelUnit>) =
+        role.runAsyncUnit(reply) { role.requireNative().removeNetworkInterface(name) }
 
-    override fun addRoute(route: ByteArray, reply: AsyncReply<Unit>) = role.runAsync(reply) {
-        role.requireNative().addRoute(route)
-    }
+    override fun addRoute(route: ByteArray, reply: AsyncReply<ParcelUnit>) =
+        role.runAsyncUnit(reply) {
+            role.requireNative().addRoute(route)
+        }
 
-    override fun removeRoute(route: ByteArray, reply: AsyncReply<Unit>) =
-        role.runAsync(reply) { role.requireNative().removeRoute(route) }
+    override fun removeRoute(route: ByteArray, reply: AsyncReply<ParcelUnit>) =
+        role.runAsyncUnit(reply) { role.requireNative().removeRoute(route) }
 
     override fun exec(
         containerId: String,
         request: ByteArray,
         stdio: Array<ParcelFileDescriptor?>,
-        reply: AsyncReply<IExecSession>,
+        reply: AsyncReply<ExecSessionRef>,
     ) = withStdioBinder(stdio, reply) {
         val session = role.requireNative().exec(
             containerId,
@@ -288,38 +302,40 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
             fdOf(stdio, 1),
             fdOf(stdio, 2),
         )
-        object : IExecSession.Stub() {
-            override fun signal(signo: Int) = role.runSync {
-                runCatching { session.signal(signo.toLong()) }.onFailure {}
-                Unit
-            }
-
-            override fun signalForeground(signo: Int) = role.runSync {
-                runCatching { session.signalForeground(signo.toLong()) }.onFailure {}
-                Unit
-            }
-
-            override fun addListener(listener: IExecSessionListener) = role.runSync {
-                role.roleScope.launch {
-                    val code = try {
-                        session.waitExit()
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (_: Throwable) {
-                        -1L
-                    }
-                    runCatching { listener.onExit(code.toInt()) }.onFailure {}
+        ExecSessionRef(
+            object : IExecSession.Stub() {
+                override fun signal(signo: Int) = role.runSync {
+                    runCatching { session.signal(signo.toLong()) }.onFailure {}
+                    Unit
                 }
-                Unit
-            }
-        }
+
+                override fun signalForeground(signo: Int) = role.runSync {
+                    runCatching { session.signalForeground(signo.toLong()) }.onFailure {}
+                    Unit
+                }
+
+                override fun addListener(listener: IExecSessionListener) = role.runSync {
+                    role.roleScope.launch {
+                        val code = try {
+                            session.waitExit()
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Throwable) {
+                            -1L
+                        }
+                        runCatching { listener.onExit(code.toInt()) }.onFailure {}
+                    }
+                    Unit
+                }
+            },
+        )
     }
 
     private fun fdOf(files: Array<ParcelFileDescriptor?>, index: Int): Long =
         files.getOrNull(index)?.detachFd()?.toLong() ?: -1L
 
     /** Go owns the FDs that it took; a rejected call closes the rest at once. */
-    private fun <Result> withStdioBinder(
+    private fun <Result : Parcelable?> withStdioBinder(
         stdio: Array<ParcelFileDescriptor?>,
         reply: AsyncReply<Result>,
         action: suspend () -> Result,
@@ -331,16 +347,34 @@ internal class SentryEndpoint(private val role: SentryRole) : ISentry.Stub() {
         }
     }
 
+    private fun withStdioUnitBinder(
+        stdio: Array<ParcelFileDescriptor?>,
+        reply: AsyncReply<ParcelUnit>,
+        action: suspend () -> Unit,
+    ) = withStdioBinder(stdio, reply) {
+        action()
+        ParcelUnit
+    }
+
     private fun closeStdio(files: Array<ParcelFileDescriptor?>) {
         files.forEach { runCatching { it?.close() }.onFailure {} }
     }
 
-    private fun <Result> withFdBinder(
+    private fun <Result : Parcelable?> withFdBinder(
         fd: ParcelFileDescriptor,
         reply: AsyncReply<Result>,
         action: suspend (ParcelFileDescriptor) -> Result,
     ) = role.runAsync(reply, onRejected = { runCatching { fd.close() }.onFailure {} }) {
         fd.use { action(it) }
+    }
+
+    private fun withFdUnitBinder(
+        fd: ParcelFileDescriptor,
+        reply: AsyncReply<ParcelUnit>,
+        action: suspend (ParcelFileDescriptor) -> Unit,
+    ) = withFdBinder(fd, reply) { pfd ->
+        action(pfd)
+        ParcelUnit
     }
 
     private companion object {

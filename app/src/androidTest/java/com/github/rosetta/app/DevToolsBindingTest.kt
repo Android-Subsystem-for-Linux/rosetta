@@ -17,9 +17,10 @@ import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
 import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.NamedWorker
+import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.SpawnedWorker
 import com.github.rosetta.worker.parcel.WorkerId
-import com.github.rosetta.worker.parcel.WorkerInfo
+import com.github.rosetta.worker.parcel.WorkerInfoList
 import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicInteger
@@ -263,8 +264,8 @@ class DevToolsBindingTest {
     }
 
     private class FakeSupervisor : ISupervisor.Stub() {
-        override fun listWorkers(reply: AsyncReply<List<WorkerInfo>>) = reply.completeWith {
-            emptyList()
+        override fun listWorkers(reply: AsyncReply<WorkerInfoList>) = reply.completeWith {
+            WorkerInfoList(emptyList())
         }
 
         override fun spawn(request: WorkerRequest, reply: AsyncReply<SpawnedWorker>) =
@@ -273,7 +274,7 @@ class DevToolsBindingTest {
         override fun find(name: String, reply: AsyncReply<NamedWorker?>) =
             reply.completeWith { error("Unexpected find") }
 
-        override fun stopWorker(id: WorkerId, reply: AsyncReply<Unit>) =
+        override fun stopWorker(id: WorkerId, reply: AsyncReply<ParcelUnit>) =
             reply.completeWith { error("Unexpected stopWorker") }
     }
 }

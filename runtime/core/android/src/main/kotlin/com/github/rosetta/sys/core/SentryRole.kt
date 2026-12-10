@@ -23,6 +23,7 @@ import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
 import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.SharedByteStream
 import com.github.rosetta.worker.parcel.StringArgument
@@ -120,11 +121,17 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     internal val roleScope: CoroutineScope get() = scope
 
-    internal fun <Result> runAsync(
+    internal fun <Result : Parcelable?> runAsync(
         reply: AsyncReply<Result>,
         onRejected: () -> Unit = {},
         action: suspend () -> Result,
     ) = asyncBinder(reply, onRejected, action)
+
+    internal fun runAsyncUnit(
+        reply: AsyncReply<ParcelUnit>,
+        onRejected: () -> Unit = {},
+        action: suspend () -> Unit,
+    ) = asyncUnit(reply, onRejected, action)
 
     internal fun <Result> runSync(action: () -> Result): Result = syncBinder(action)
 

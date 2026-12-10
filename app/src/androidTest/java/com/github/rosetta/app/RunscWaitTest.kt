@@ -47,7 +47,7 @@ class RunscWaitTest {
                 val sentryDeath = start(guest.supervisor, sentryDeathID, root, "sleep", "120")
                     .also { containers += it }
                 val sentryPID = requireNotNull(
-                    AsyncReply.await(guest.supervisor) { listWorkers(it) }
+                    AsyncReply.await(guest.supervisor) { listWorkers(it) }.items
                         .single { it.id == sentryDeath.worker }.pid,
                 )
                 assertEquals(37, awaitStoppedExitCode(guest.supervisor, stoppedID))

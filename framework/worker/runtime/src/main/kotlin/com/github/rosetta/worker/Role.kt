@@ -6,6 +6,7 @@ import android.os.IInterface
 import android.os.Parcelable
 import android.os.RemoteException
 import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.WorkerRef
 import kotlinx.coroutines.CoroutineScope
 
@@ -35,11 +36,17 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 
     abstract suspend fun close()
 
-    protected fun <Result> asyncBinder(
+    protected fun <Result : Parcelable?> asyncBinder(
         reply: AsyncReply<Result>,
         onRejected: () -> Unit = {},
         action: suspend () -> Result,
     ) = reply.serve(scope, ::checkCaller, onRejected, action)
+
+    protected fun asyncUnit(
+        reply: AsyncReply<ParcelUnit>,
+        onRejected: () -> Unit = {},
+        action: suspend () -> Unit,
+    ) = AsyncReply.serveUnit(reply, scope, ::checkCaller, onRejected, action)
 
     @Suppress("TooGenericExceptionCaught") // Wraps non-RuntimeExceptions for synchronous Binder.
     protected fun <Result> syncBinder(action: () -> Result): Result {

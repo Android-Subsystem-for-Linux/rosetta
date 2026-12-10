@@ -11,6 +11,7 @@ import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
 import com.github.rosetta.worker.parcel.AsyncReply
+import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.StringArgument
 import com.google.auto.service.AutoService
@@ -98,8 +99,8 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             physWidthMm: Int,
             physHeightMm: Int,
             generation: Long,
-            reply: AsyncReply<Unit>,
-        ) = asyncBinder(reply, onRejected = { surface.release() }) {
+            reply: AsyncReply<ParcelUnit>,
+        ) = asyncUnit(reply, onRejected = { surface.release() }) {
             try {
                 surfaceMutex.withLock {
                     val session = checkNotNull(nativeSession) {
@@ -137,19 +138,20 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             }
         }
 
-        override fun detachSurface(generation: Long, reply: AsyncReply<Unit>) = asyncBinder(reply) {
-            surfaceMutex.withLock {
-                if (generation != surfaceGeneration) {
-                    Log.i(
-                        TAG,
-                        "Ignoring stale detachSurface(gen=$generation != $surfaceGeneration)",
-                    )
-                    return@withLock
+        override fun detachSurface(generation: Long, reply: AsyncReply<ParcelUnit>) =
+            asyncUnit(reply) {
+                surfaceMutex.withLock {
+                    if (generation != surfaceGeneration) {
+                        Log.i(
+                            TAG,
+                            "Ignoring stale detachSurface(gen=$generation != $surfaceGeneration)",
+                        )
+                        return@withLock
+                    }
+                    nativeSession?.detachWindow()
+                    updateState { copy(surfaceAttached = false) }
                 }
-                nativeSession?.detachWindow()
-                updateState { copy(surfaceAttached = false) }
             }
-        }
 
         override fun updateScale(scale: Float) {
             nativeSession?.updateScale(scale)
