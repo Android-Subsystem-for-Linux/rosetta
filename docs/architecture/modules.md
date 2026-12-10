@@ -18,7 +18,7 @@ flowchart TB
         S["runtime/core/shim（Rust）<br/>executor DBT · libshim.so"]
         K -->|"gobind-bazel"| G
         G -->|"NDK Binder"| S
-        K -->|"薄 JNI 构造"| S
+        K -->|"JNA 构造 NDK Binder"| S
     end
     K --> Worker["framework/worker/runtime<br/>Supervisor · WorkerService · Role SPI"]
     Audio --> Worker

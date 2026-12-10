@@ -4,11 +4,10 @@
 use std::ffi::{CString, c_int, c_uint};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 
-use super::ahb_2d::{
-    AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM, AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
-    AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
-    AHardwareBufferDesc, OwnedAhb,
-};
+use ndk::hardware_buffer::{HardwareBufferDesc, HardwareBufferUsage};
+use ndk::hardware_buffer_format::HardwareBufferFormat;
+
+use super::ahb_2d::OwnedAhb;
 use super::egl_api::*;
 
 const OFFSCREEN_RING_LEN: usize = 3;
@@ -59,21 +58,19 @@ impl OffscreenRing {
             self.clear(api, display, true);
             let mut targets = Vec::with_capacity(OFFSCREEN_RING_LEN);
             for _ in 0..OFFSCREEN_RING_LEN {
-                let mut desc = AHardwareBufferDesc {
+                let mut desc = HardwareBufferDesc {
                     width: width as u32,
                     height: height as u32,
                     layers: 1,
-                    format: AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-                    usage: AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER
-                        | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
-                        | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
+                    format: HardwareBufferFormat::R8G8B8A8_UNORM,
+                    usage: HardwareBufferUsage::GPU_FRAMEBUFFER
+                        | HardwareBufferUsage::GPU_SAMPLED_IMAGE
+                        | HardwareBufferUsage::COMPOSER_OVERLAY,
                     stride: 0,
-                    rfu0: 0,
-                    rfu1: 0,
                 };
                 let ahb = OwnedAhb::allocate(desc)
                     .or_else(|| {
-                        desc.usage &= !AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+                        desc.usage.remove(HardwareBufferUsage::COMPOSER_OVERLAY);
                         OwnedAhb::allocate(desc)
                     })
                     .ok_or_else(|| {

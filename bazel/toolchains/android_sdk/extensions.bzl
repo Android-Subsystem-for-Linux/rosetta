@@ -93,6 +93,11 @@ filegroup(
     srcs = ["platforms/android-{api}/framework.aidl"],
 )
 
+filegroup(
+    name = "libbinder_ndk_cpp_hdrs",
+    srcs = glob(["platforms/android-{api}/optional/libbinder_ndk_cpp/android/*.h"]),
+)
+
 java_import(
     name = "core-for-system-modules-jar",
     jars = ["platforms/android-{api}/core-for-system-modules.jar"],

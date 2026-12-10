@@ -114,8 +114,8 @@ go_binary(
 android_elf_audit(
     name = "libgojni_so",
     elf = ":libgojni_raw",
-    required_exports = [
-        "Java_com_github_rosetta_sys_core_ExecutorBinder_nativeAdopt",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )

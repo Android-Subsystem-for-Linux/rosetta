@@ -2,11 +2,12 @@
 //! server, Tokio async `VideoServer`, pure-Rust `WaylandServer`, and `AChoreographer` VSYNC
 //! presenter via coroutine-friendly async streams and methods.
 
-use std::ffi::c_void;
 use std::path::PathBuf;
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, RwLock};
 
 use log::info;
+use ndk::native_window::NativeWindow;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task;
 
@@ -513,24 +514,19 @@ impl NativeDisplaySession {
         phys_width_mm: i32,
         phys_height_mm: i32,
     ) -> Result<(), DisplayError> {
+        let window =
+            NonNull::new(native_window as usize as *mut ndk_sys::ANativeWindow).map(|ptr| {
+                // SAFETY: `native_window` is an owned +1 `ANativeWindow*` from `ANativeWindow_fromSurface`.
+                unsafe { NativeWindow::from_ptr(ptr) }
+            });
         let Some(running) = self.running() else {
-            let win_ptr = native_window as usize as *mut c_void;
-            if !win_ptr.is_null() {
-                // SAFETY: Releasing caller-owned ANativeWindow ref when session is already closed.
-                unsafe { ndk_sys::ANativeWindow_release(win_ptr.cast()) };
-            }
             return Err(DisplayError::msg("display session is closed"));
         };
-        let attach_fut = {
-            let win_ptr = native_window as usize as *mut c_void;
-            // SAFETY: `native_window` is an owned ANativeWindow* from JNI `ANativeWindow_fromSurface`.
-            unsafe {
-                running
-                    .presenter
-                    .attach_window_async(win_ptr, width, height)
-            }
-        };
-        attach_fut.await.map_err(DisplayError::msg)?;
+        running
+            .presenter
+            .attach_window_async(window, width, height)
+            .await
+            .map_err(DisplayError::msg)?;
         running.with_wayland(|wayland| {
             wayland.update_configure(DisplayConfig {
                 width: width.max(1) as u32,

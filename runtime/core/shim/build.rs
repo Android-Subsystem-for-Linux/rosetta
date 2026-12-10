@@ -50,6 +50,9 @@ fn main() {
         .expect("generate shared executor messages");
 
     let hosted_abi = stage_hosted_abi();
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        build_android_binder_bridge(&root);
+    }
 
     // 文件内容和相对路径均属于身份；目录登记保证新增/删除职责文件不会漏算。
     // 测试不决定机器码或执行 ABI，不能因测试拆分使真实编译产物失效。
@@ -147,6 +150,50 @@ fn collect_sources(directory: &Path, paths: &mut Vec<PathBuf>) {
             paths.push(path);
         }
     }
+}
+
+fn build_android_binder_bridge(root: &Path) {
+    println!("cargo:rerun-if-env-changed=EXECUTOR_AIDL_INCLUDE_DIR");
+    let aidl_inc = resolve_path(PathBuf::from(
+        env::var_os("EXECUTOR_AIDL_INCLUDE_DIR")
+            .expect("EXECUTOR_AIDL_INCLUDE_DIR must point to generated AIDL include directory"),
+    ));
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"));
+    let binder_rs = manifest_dir.join("src/runtime/hosted/binder.rs");
+    let binder_hpp = root.join("src/runtime/hosted/executor_binder.hpp");
+    let binder_cc = root.join("src/runtime/hosted/executor_binder.cc");
+    println!("cargo:rerun-if-changed={}", binder_hpp.display());
+    println!("cargo:rerun-if-changed={}", binder_cc.display());
+
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let mut cxx = cxx_build::bridge(&binder_rs);
+    let generated_hdr = find_named_file(&out_dir.join("cxxbridge"), "binder.rs.h")
+        .expect("cxx_build did not emit binder.rs.h");
+    fs::copy(&generated_hdr, out_dir.join("binder_cxxbridge.h")).expect("stage binder_cxxbridge.h");
+    cxx.file(&binder_cc)
+        .include(&out_dir)
+        .include(root.join("src/runtime/hosted"))
+        .include(&aidl_inc)
+        .std("c++20");
+    cxx.compile("shim-executor-binder");
+    // cxx-build 在 OUT_DIR/cxxbridge 下创建的符号链接指向构建沙盒临时输入，
+    // 静态库归档完成后移除，避免 Bazel 退出 action 后留下悬空链接。
+    let _ = fs::remove_dir_all(out_dir.join("cxxbridge"));
+}
+
+fn find_named_file(dir: &Path, target_name: &str) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if path.file_name().and_then(|n| n.to_str()) == Some(target_name) {
+            return Some(path);
+        }
+        if path.is_dir()
+            && let Some(found) = find_named_file(&path, target_name)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn hash_field(compiler: &mut xxhash_rust::xxh3::Xxh3, value: &[u8]) {

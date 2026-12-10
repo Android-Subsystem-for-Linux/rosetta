@@ -44,10 +44,9 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 
 Android 音频输出使用子模块 `3rdparty/oboe-rs`（组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)），通过 `MODULE.bazel` 原生 Bzlmod 模块 `@oboe_rs` 直接编译 `sys/oboe`（[Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)）为独立 16 KB 对齐的 `liboboe.so`。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。
 
-宿主 Wayland 协议状态机直接引用上游 [Smithay](https://github.com/Smithay/smithay)（固定提交 `18f064c3`，仅启用 `wayland_frontend`、`default-features = false`，不 fork 至 `3rdparty/`）与 `xkbcommon 0.9`，在 `MODULE.bazel` 中以最小 `crate.annotation(patches = [...])` 挂载三处隔离补丁（待上游合入后移除）：
+宿主 Wayland 协议状态机直接引用上游 [Smithay](https://github.com/Smithay/smithay)（固定提交 `18f064c3`，仅启用 `wayland_frontend`、`default-features = false`，不 fork 至 `3rdparty/`）与 `xkbcommon 0.9`。`xkbcommon` crate 保留上游 `#[link(name = "xkbcommon")]`，`MODULE.bazel` 的 `link_deps` 只提供 Bazel 编译的 `@libxkbcommon` 搜索路径；rustc 把该声明的 `-l` 放在引用它的 rlib 之后，GNU ld `--as-needed` 才不会丢弃这个库。另以最小 `crate.annotation(patches = [...])` 挂载两处隔离补丁（待上游合入后移除）：
 
 - `bazel/overlays/smithay_android.patch`（上游 PR 跟进项）：新增 `Seat::add_keyboard_from_string`（免磁盘 `xkeyboard-config`）、Android `<v7` `KeymapFile` `memfd_create` 匿名回退、`TextInputActivation::cursor_rectangle_changed` 与 `compositor_input_method` 绑定期自动 `enter`、`Output::set_physical_size` 实时物理尺寸更新、`SelectionSource::client` 剪贴板属主识别、macOS `security_context` `socket_type` 兼容，以及修复上游 `impl Source for WlDataSource` 缺失的 `accepted -> wl_data_source.target` 转发；
-- `bazel/overlays/xkbcommon_crate.patch`：移除 `src/xkb/ffi.rs` 中硬编码的 `#[link(name = "xkbcommon")]`，避免裸 `-lxkbcommon` 污染宿主/RBE 查找路径，改为在编译为独立共享库 `libxkbcommon.so` / `libxkbcommon.dylib` 的前提下，由 `MODULE.bazel` 的 `link_deps` 显式动态链接 Bazel 编译的 `@libxkbcommon`；
 - `bazel/overlays/reis_macos.patch`（上游 PR 跟进项）：在 `target_vendor = "apple"` 上将 `reis/src/util.rs` 中 Linux 专有的 `SendFlags::NOSIGNAL` / `RecvFlags::CMSG_CLOEXEC` 替换为 `empty()` 并在 `recvmsg` 后通过 `fcntl_setfd` 补设 `FD_CLOEXEC`，使其通过 macOS 宿主测试编译。
 
 ## Android 音频发布材料

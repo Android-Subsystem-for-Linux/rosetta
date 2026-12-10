@@ -22,7 +22,7 @@ tokio = { version = "1", default-features = false, features = ["rt", "sync"], op
 num-derive = "0.4"
 num-traits = "0.2"
 libc = { version = "0.2", optional = true }
-uniffi = { version = "=0.33.0", default-features = false, features = ["tokio"], optional = true }
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync"] }

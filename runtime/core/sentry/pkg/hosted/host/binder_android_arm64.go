@@ -8,9 +8,13 @@ package host
 #include <stdint.h>
 #include <stdlib.h>
 
-int rosetta_binder_associate(uintptr_t handle, char* err_buf, size_t err_cap);
+int rosetta_binder_open(
+    uintptr_t raw_binder,
+    uintptr_t* out_client,
+    char* err_buf,
+    size_t err_cap);
 int rosetta_binder_attach(
-    uintptr_t handle,
+    uintptr_t client,
     const uint8_t* config,
     int32_t config_len,
     int memory_fd,
@@ -21,18 +25,18 @@ int rosetta_binder_attach(
     char* err_buf,
     size_t err_cap);
 int rosetta_binder_create_thread(
-    uintptr_t handle,
+    uintptr_t client,
     uint32_t sysmsg_id,
     int interrupt_fd,
     int32_t* out_tid,
     char* err_buf,
     size_t err_cap);
 int rosetta_binder_start_thread(
-    uintptr_t handle,
+    uintptr_t client,
     uint32_t sysmsg_id,
     char* err_buf,
     size_t err_cap);
-void rosetta_binder_release(uintptr_t handle);
+void rosetta_binder_close(uintptr_t client);
 */
 import "C"
 
@@ -55,7 +59,7 @@ type executorTransport interface {
 
 type ndkBinderClient struct {
 	mu     sync.RWMutex
-	handle uintptr
+	client uintptr
 }
 
 func openBinderTransport(worker proxy.SpawnedExecutor) (executorTransport, error) {
@@ -63,13 +67,12 @@ func openBinderTransport(worker proxy.SpawnedExecutor) (executorTransport, error
 	if raw == 0 {
 		return nil, errors.New("host: executor worker returned null AIBinder")
 	}
-	handle := uintptr(raw)
+	var client C.uintptr_t
 	var errBuf [256]C.char
-	if C.rosetta_binder_associate(C.uintptr_t(handle), &errBuf[0], C.size_t(len(errBuf))) != 0 {
-		C.rosetta_binder_release(C.uintptr_t(handle))
+	if C.rosetta_binder_open(C.uintptr_t(raw), &client, &errBuf[0], C.size_t(len(errBuf))) != 0 {
 		return nil, fmt.Errorf("host: %s", C.GoString(&errBuf[0]))
 	}
-	return &ndkBinderClient{handle: handle}, nil
+	return &ndkBinderClient{client: uintptr(client)}, nil
 }
 
 func (c *ndkBinderClient) Attach(config []byte, memoryFD, controlFD, killFD int) ([]byte, error) {
@@ -78,7 +81,7 @@ func (c *ndkBinderClient) Attach(config []byte, memoryFD, controlFD, killFD int)
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.handle == 0 {
+	if c.client == 0 {
 		return nil, errors.New("host: executor binder is closed")
 	}
 	var configPtr *C.uint8_t
@@ -89,7 +92,7 @@ func (c *ndkBinderClient) Attach(config []byte, memoryFD, controlFD, killFD int)
 	var readyLen C.int32_t
 	var errBuf [256]C.char
 	rc := C.rosetta_binder_attach(
-		C.uintptr_t(c.handle),
+		C.uintptr_t(c.client),
 		configPtr,
 		C.int32_t(len(config)),
 		C.int(memoryFD),
@@ -113,13 +116,13 @@ func (c *ndkBinderClient) Attach(config []byte, memoryFD, controlFD, killFD int)
 func (c *ndkBinderClient) CreateThread(sysmsgID uint32, interruptFD int) (int32, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.handle == 0 {
+	if c.client == 0 {
 		return 0, errors.New("host: executor binder is closed")
 	}
 	var tid C.int32_t
 	var errBuf [256]C.char
 	rc := C.rosetta_binder_create_thread(
-		C.uintptr_t(c.handle),
+		C.uintptr_t(c.client),
 		C.uint32_t(sysmsgID),
 		C.int(interruptFD),
 		&tid,
@@ -135,12 +138,12 @@ func (c *ndkBinderClient) CreateThread(sysmsgID uint32, interruptFD int) (int32,
 func (c *ndkBinderClient) StartThread(sysmsgID uint32) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.handle == 0 {
+	if c.client == 0 {
 		return errors.New("host: executor binder is closed")
 	}
 	var errBuf [256]C.char
 	rc := C.rosetta_binder_start_thread(
-		C.uintptr_t(c.handle),
+		C.uintptr_t(c.client),
 		C.uint32_t(sysmsgID),
 		&errBuf[0],
 		C.size_t(len(errBuf)),
@@ -153,10 +156,10 @@ func (c *ndkBinderClient) StartThread(sysmsgID uint32) error {
 
 func (c *ndkBinderClient) Close() {
 	c.mu.Lock()
-	handle := c.handle
-	c.handle = 0
+	client := c.client
+	c.client = 0
 	c.mu.Unlock()
-	if handle != 0 {
-		C.rosetta_binder_release(C.uintptr_t(handle))
+	if client != 0 {
+		C.rosetta_binder_close(C.uintptr_t(client))
 	}
 }

@@ -48,6 +48,7 @@ cargo_build_script(
     name = "shim_build_script",
     srcs = ["build.rs"],
     build_script_env = {
+        "EXECUTOR_AIDL_INCLUDE_DIR": "$(execpath //runtime/core/android:executor_ndk_aidl_include_dir)",
         "HOSTED_ABI_RS": "$(execpath :hosted_arm64_rs)",
         "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ROSETTA_EXECUTOR_PROTO": "$(execpath //contracts/proto:rosetta/hosted/executor.proto)",
@@ -58,11 +59,14 @@ cargo_build_script(
     data = [
         "Cargo.toml",
         "build.rs",
+        "src/runtime/hosted/executor_binder.cc",
+        "src/runtime/hosted/executor_binder.hpp",
         ":hosted_arm64_rs",
         "//:Cargo.lock",
         "//contracts/proto:rosetta/hosted/executor.proto",
         "//contracts/shim-abi:Cargo.toml",
         "//contracts/shim-abi:sources",
+        "//runtime/core/android:executor_ndk_aidl_include_dir",
     ] + _SHIM_FINGERPRINT_SRCS,
     edition = "2024",
     rundir = ".",
@@ -70,6 +74,7 @@ cargo_build_script(
         "//bazel/rules:protoc",
     ],
     deps = [
+        "@crates//:cxx-build",
         "@crates//:prost-build",
         "@crates//:xxhash-rust",
     ],
@@ -104,11 +109,21 @@ _AARCH64_LINUX_ANDROID_DEPS = [
 
 _ANDROID_ONLY_DEPS = [
     "@crates//:android_logger",
+    "@crates//:cxx",
     "@crates//:ndk-sys",
+]
+
+_ANDROID_ONLY_LINK_DEPS = [
+    "//runtime/core/android:executor_ndk_aidl",
 ]
 
 _PLATFORM_DEPS = select({
     "@platforms//os:android": _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
+    "//conditions:default": [],
+})
+
+_PLATFORM_LINK_DEPS = select({
+    "@platforms//os:android": _ANDROID_ONLY_LINK_DEPS,
     "//conditions:default": [],
 })
 
@@ -122,6 +137,7 @@ rust_shared_library(
     compile_data = ["Cargo.toml"] + _SHIM_ASM,
     crate_name = "shim",
     edition = "2024",
+    link_deps = _ANDROID_ONLY_LINK_DEPS,
     proc_macro_deps = _PROC_MACRO_DEPS,
     target_compatible_with = _ANDROID_ARM64,
     deps = _COMMON_DEPS + _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
@@ -130,9 +146,12 @@ rust_shared_library(
 android_elf_audit(
     name = "libshim_so",
     elf = ":shim_so_raw",
-    extra_providers = ["//framework/mimalloc:libmimalloc_so"],
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+        "//framework/mimalloc:libmimalloc_so",
+    ],
     required_exports = [
-        "Java_com_github_rosetta_sys_core_ExecutorNative_nativeCreateEndpoint",
+        "rosetta_executor_create_binder",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )
@@ -143,6 +162,7 @@ rust_library(
     compile_data = ["Cargo.toml"] + _SHIM_ASM,
     crate_name = "shim",
     edition = "2024",
+    link_deps = _PLATFORM_LINK_DEPS,
     proc_macro_deps = _PROC_MACRO_DEPS,
     deps = _COMMON_DEPS + _PLATFORM_DEPS,
 )
@@ -192,6 +212,7 @@ rust_library(
     crate_features = ["emission"],
     crate_name = "shim",
     edition = "2024",
+    link_deps = _ANDROID_ONLY_LINK_DEPS,
     proc_macro_deps = _PROC_MACRO_DEPS,
     tags = ["manual"],
     target_compatible_with = _ANDROID_ARM64,

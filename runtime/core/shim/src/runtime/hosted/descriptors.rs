@@ -13,7 +13,7 @@ pub(super) fn take(raw: Vec<i32>) -> io::Result<Vec<OwnedFd>> {
         if fd < 0 || !seen.insert(fd) {
             invalid = true;
         } else {
-            // SAFETY: UniFFI 按约定移交 FD 所有权；seen 排除本批重复，不会双重关闭。
+            // SAFETY: 调用方按契约移交 FD 所有权；seen 排除本批重复，不会双重关闭。
             let descriptor = unsafe { OwnedFd::from_raw_fd(fd) };
             rustix::io::fcntl_setfd(&descriptor, rustix::io::FdFlags::CLOEXEC)?;
             owned.push(descriptor);
@@ -24,6 +24,18 @@ pub(super) fn take(raw: Vec<i32>) -> io::Result<Vec<OwnedFd>> {
     } else {
         Ok(owned)
     }
+}
+
+/// 从同步 Binder 事务借用的合法 FD 复制出独立 `CLOEXEC` 句柄，不夺取 `ScopedFileDescriptor` 的所有权。
+#[cfg(target_os = "android")]
+pub(super) fn dup_borrowed(raw: i32) -> io::Result<OwnedFd> {
+    if raw < 0 {
+        return Err(io::Error::from_raw_os_error(libc::EBADF));
+    }
+    // SAFETY: `raw` 来自当前同步 `BnExecutor::onTransact` 栈帧持有的 `ScopedFileDescriptor`，
+    // 在本次调用返回前始终有效且不会被并发关闭。
+    let borrowed = unsafe { std::os::fd::BorrowedFd::borrow_raw(raw) };
+    rustix::io::fcntl_dupfd_cloexec(borrowed, 0).map_err(Into::into)
 }
 
 #[cfg(test)]

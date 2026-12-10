@@ -8,6 +8,10 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use ndk::hardware_buffer::{
+    HardwareBuffer, HardwareBufferDesc, HardwareBufferRef, HardwareBufferUsage, Rect,
+};
+use ndk::hardware_buffer_format::HardwareBufferFormat;
 use rustix::io::pread;
 
 use crate::bridge::{self, ShmSource, ShmUploadError};
@@ -20,73 +24,28 @@ use crate::video::store::{VIDEO_FRAME_ID_BASE, VideoFrameStore, is_video_frame_h
 /// Disjoint handle space above Kumquat 3D resource IDs (`0x4000_0000..0x7fff_ffff`).
 pub const NATIVE_2D_ID_BASE: u32 = 0x8000_0000;
 
-pub const AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM: u32 = 1;
-pub const AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM: u32 = 2;
-pub const AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM: u32 = 5;
+/// Android `HAL_PIXEL_FORMAT_BGRA_8888` (`system/graphics.h`), supported by gralloc on many SoCs
+/// though omitted from NDK's public `AHardwareBuffer_Format` enum.
+pub const HAL_PIXEL_FORMAT_BGRA_8888: i32 = 5;
 
-pub const AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN: u64 = 3 << 4;
-pub const AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE: u64 = 1 << 8;
-pub const AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER: u64 = 1 << 9;
-pub const AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY: u64 = 1 << 11;
+pub type ARect = Rect;
 
 const UNSEALED_STRIP_BYTES: usize = 64 * 1024;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AHardwareBufferDesc {
-    pub width: u32,
-    pub height: u32,
-    pub layers: u32,
-    pub format: u32,
-    pub usage: u64,
-    pub stride: u32,
-    pub rfu0: u32,
-    pub rfu1: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ARect {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
-
-unsafe extern "C" {
-    fn AHardwareBuffer_allocate(
-        desc: *const AHardwareBufferDesc,
-        out_buffer: *mut *mut c_void,
-    ) -> libc::c_int;
-    fn AHardwareBuffer_acquire(buffer: *mut c_void);
-    fn AHardwareBuffer_release(buffer: *mut c_void);
-    fn AHardwareBuffer_describe(buffer: *const c_void, out_desc: *mut AHardwareBufferDesc);
-    fn AHardwareBuffer_lock(
-        buffer: *mut c_void,
-        usage: u64,
-        fence: i32,
-        rect: *const ARect,
-        out_virtual_address: *mut *mut c_void,
-    ) -> libc::c_int;
-    fn AHardwareBuffer_unlock(buffer: *mut c_void, fence: *mut i32) -> libc::c_int;
-}
 
 /// Probes once whether Android's gralloc/HAL accepts `HAL_PIXEL_FORMAT_BGRA_8888` (`5`)
 /// for direct overlay & GPU-sampled `AHardwareBuffer`s without CPU channel swizzling.
 pub fn supports_bgra_ahb() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(|| {
-        let desc = AHardwareBufferDesc {
+        let desc = HardwareBufferDesc {
             width: 16,
             height: 16,
             layers: 1,
-            format: AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM,
-            usage: AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN
-                | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
-                | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
+            format: HardwareBufferFormat::from(HAL_PIXEL_FORMAT_BGRA_8888),
+            usage: HardwareBufferUsage::CPU_WRITE_OFTEN
+                | HardwareBufferUsage::GPU_SAMPLED_IMAGE
+                | HardwareBufferUsage::COMPOSER_OVERLAY,
             stride: 0,
-            rfu0: 0,
-            rfu1: 0,
         };
         let ok = OwnedAhb::allocate(desc).is_some();
         log::info!("Native2dStore: native BGRA_8888 AHB overlay supported={ok}");
@@ -94,8 +53,8 @@ pub fn supports_bgra_ahb() -> bool {
     })
 }
 
-/// RAII wrapper around one owned `AHardwareBuffer*` reference.
-pub struct OwnedAhb(NonNull<c_void>);
+/// Thread-safe RAII wrapper around `ndk::hardware_buffer::HardwareBufferRef`.
+pub struct OwnedAhb(HardwareBufferRef);
 
 // SAFETY: Android `AHardwareBuffer` refcounting and immutable descriptor metadata are thread-safe.
 unsafe impl Send for OwnedAhb {}
@@ -108,42 +67,36 @@ impl OwnedAhb {
     /// # Safety
     /// Caller transfers ownership of one `AHardwareBuffer` reference to `OwnedAhb`.
     pub unsafe fn from_raw(ptr: NonNull<c_void>) -> Self {
-        Self(ptr)
+        // SAFETY: Caller guarantees `ptr` is a valid +1 acquired `AHardwareBuffer*`.
+        Self(unsafe { HardwareBufferRef::from_ptr(ptr.cast()) })
     }
 
-    pub fn allocate(desc: AHardwareBufferDesc) -> Option<Self> {
-        let mut out: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `desc` and `out` are valid stack pointers for `AHardwareBuffer_allocate`.
-        let rc = unsafe { AHardwareBuffer_allocate(&desc, &mut out) };
-        if rc == 0 {
-            NonNull::new(out).map(Self)
-        } else {
-            None
-        }
+    pub fn from_ref(ahb: HardwareBufferRef) -> Self {
+        Self(ahb)
+    }
+
+    pub fn allocate(desc: HardwareBufferDesc) -> Option<Self> {
+        HardwareBuffer::allocate(desc).ok().map(Self)
     }
 
     pub fn as_ptr(&self) -> *mut c_void {
+        self.0.as_ptr().cast()
+    }
+
+    pub fn as_ndk_ptr(&self) -> *mut ndk_sys::AHardwareBuffer {
         self.0.as_ptr()
     }
 
     pub fn clone_ref(&self) -> Self {
-        // SAFETY: `self.0` is a live `AHardwareBuffer*`; acquiring one extra ref for the clone.
-        unsafe { AHardwareBuffer_acquire(self.0.as_ptr()) };
-        Self(self.0)
+        Self(self.0.clone())
     }
 
-    pub fn describe(&self) -> AHardwareBufferDesc {
-        let mut desc = AHardwareBufferDesc::default();
-        // SAFETY: `self.0` is a live `AHardwareBuffer*` and `desc` is writable stack storage.
-        unsafe { AHardwareBuffer_describe(self.0.as_ptr(), &mut desc) };
-        desc
+    pub fn describe(&self) -> HardwareBufferDesc {
+        self.0.describe()
     }
-}
 
-impl Drop for OwnedAhb {
-    fn drop(&mut self) {
-        // SAFETY: Matching the owned `AHardwareBuffer` reference held by `self`.
-        unsafe { AHardwareBuffer_release(self.0.as_ptr()) };
+    pub fn inner(&self) -> &HardwareBufferRef {
+        &self.0
     }
 }
 
@@ -231,30 +184,28 @@ impl Native2dStore {
         };
         let use_native_bgra = bgra && supports_bgra_ahb();
         let format = if use_native_bgra {
-            AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM
+            HardwareBufferFormat::from(HAL_PIXEL_FORMAT_BGRA_8888)
         } else if is_opaque_fourcc(drm_fourcc) {
-            AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM
+            HardwareBufferFormat::R8G8B8X8_UNORM
         } else {
-            AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+            HardwareBufferFormat::R8G8B8A8_UNORM
         };
         let gpu_swizzle_rb =
             bgra && !use_native_bgra && self.allow_gpu_swizzle.load(Ordering::Acquire);
         let cpu_swizzle_rb = bgra && !use_native_bgra && !gpu_swizzle_rb;
 
-        let mut desc = AHardwareBufferDesc {
+        let mut desc = HardwareBufferDesc {
             width: width as u32,
             height: height as u32,
             layers: 1,
             format,
-            usage: AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN
-                | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
-                | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
+            usage: HardwareBufferUsage::CPU_WRITE_OFTEN
+                | HardwareBufferUsage::GPU_SAMPLED_IMAGE
+                | HardwareBufferUsage::COMPOSER_OVERLAY,
             stride: 0,
-            rfu0: 0,
-            rfu1: 0,
         };
         let ahb = OwnedAhb::allocate(desc).or_else(|| {
-            desc.usage &= !AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+            desc.usage.remove(HardwareBufferUsage::COMPOSER_OVERLAY);
             OwnedAhb::allocate(desc)
         })?;
         let actual = ahb.describe();
@@ -321,21 +272,30 @@ impl Native2dStore {
             right: (rect.x + rect.width) as i32,
             bottom: (rect.y + rect.height) as i32,
         };
+        // ndk 0.9 `HardwareBuffer::lock(.., Some(rect))` passes a pointer to a match-arm local
+        // that is already dead at the FFI call, so the locked region goes through ndk-sys directly.
         let mut vaddr: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `ahb` is a live owned `AHardwareBuffer` allocated with `CPU_WRITE_OFTEN`.
+        // SAFETY: `ahb` is a live owned `AHardwareBuffer` allocated with `CPU_WRITE_OFTEN`;
+        // `lock_rect` and `vaddr` outlive the call.
         let rc = unsafe {
-            AHardwareBuffer_lock(
-                ahb.as_ptr(),
-                AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
+            ndk_sys::AHardwareBuffer_lock(
+                ahb.as_ndk_ptr(),
+                HardwareBufferUsage::CPU_WRITE_OFTEN.bits(),
                 -1,
                 &lock_rect,
                 &mut vaddr,
             )
         };
-        if rc != 0 || vaddr.is_null() {
+        if rc != 0 {
             return Err(ShmUploadError::Backend(format!(
                 "AHardwareBuffer_lock(handle={handle}, {},{} {}x{}) failed (rc={rc})",
                 rect.x, rect.y, rect.width, rect.height
+            )));
+        }
+        if vaddr.is_null() {
+            let _ = ahb.inner().unlock();
+            return Err(ShmUploadError::Backend(format!(
+                "AHardwareBuffer_lock(handle={handle}) returned null pointer"
             )));
         }
 
@@ -375,12 +335,11 @@ impl Native2dStore {
             }
         };
 
-        // SAFETY: Always balances the successful `AHardwareBuffer_lock` even on upload error.
-        let unlock_rc = unsafe { AHardwareBuffer_unlock(ahb.as_ptr(), std::ptr::null_mut()) };
+        let unlock_res = ahb.inner().unlock();
         write_res?;
-        if unlock_rc != 0 {
+        if let Err(err) = unlock_res {
             return Err(ShmUploadError::Backend(format!(
-                "AHardwareBuffer_unlock(handle={handle}) failed (rc={unlock_rc})"
+                "AHardwareBuffer_unlock(handle={handle}) failed: {err}"
             )));
         }
         Ok(())

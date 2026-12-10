@@ -2,7 +2,7 @@
 //! (`3rdparty/gfxstream/host/include/gfxstream/virtio-gpu-gfxstream-renderer.h`).
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 use magma_gpu::util::{
     Handle as MagmaHandle, MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF, MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
@@ -189,8 +189,6 @@ unsafe extern "C" {
         handle: *const StreamHandle,
     ) -> c_int;
     fn stream_renderer_export_blob(res_handle: u32, handle: *mut StreamHandle) -> c_int;
-    fn AHardwareBuffer_sendHandleToUnixSocket(buffer: *const c_void, socket_fd: c_int) -> c_int;
-    fn AHardwareBuffer_release(buffer: *mut c_void);
 }
 
 pub struct GfxstreamRenderer {
@@ -470,22 +468,13 @@ impl GfxstreamRenderer {
     }
 }
 
-struct OwnedAhb(*mut c_void);
-impl Drop for OwnedAhb {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: Every `STREAM_HANDLE_TYPE_PLATFORM_AHB` returned by `stream_renderer_export_blob`
-            // transfers one owned `AHardwareBuffer` reference to the VMM.
-            unsafe { AHardwareBuffer_release(self.0) };
-        }
-    }
-}
-
 fn ahb_to_dmabuf_fd(ahb: *mut c_void) -> Result<OwnedFd, String> {
-    if ahb.is_null() {
+    let Some(ahb_ptr) = std::ptr::NonNull::new(ahb.cast::<ndk_sys::AHardwareBuffer>()) else {
         return Err("exported AHardwareBuffer pointer is null".into());
-    }
-    let _ahb_guard = OwnedAhb(ahb);
+    };
+    // SAFETY: Every `STREAM_HANDLE_TYPE_PLATFORM_AHB` returned by `stream_renderer_export_blob`
+    // transfers one owned `AHardwareBuffer` reference to the VMM.
+    let ahb_guard = unsafe { ndk::hardware_buffer::HardwareBufferRef::from_ptr(ahb_ptr) };
 
     let mut sv = [-1 as c_int; 2];
     // SAFETY: `sv` is a valid 2-element array for `socketpair`.
@@ -508,13 +497,9 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void) -> Result<OwnedFd, String> {
     // SAFETY: Both descriptors are newly created by `socketpair`.
     let recv_fd = unsafe { OwnedFd::from_raw_fd(sv[1]) };
 
-    // SAFETY: `ahb` is a valid `AHardwareBuffer*` and `send_fd` is an `AF_UNIX` socket.
-    let rc = unsafe { AHardwareBuffer_sendHandleToUnixSocket(ahb, send_fd.as_raw_fd()) };
-    if rc != 0 {
-        return Err(format!(
-            "AHardwareBuffer_sendHandleToUnixSocket failed (rc={rc})"
-        ));
-    }
+    ahb_guard
+        .send_handle_to_unix_socket(send_fd.as_fd())
+        .map_err(|err| format!("AHardwareBuffer_sendHandleToUnixSocket failed: {err}"))?;
 
     let mut payload = [0u8; 512];
     let mut iov = libc::iovec {

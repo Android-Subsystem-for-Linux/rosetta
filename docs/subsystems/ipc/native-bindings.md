@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [Binder 协议](binder.md) · [Protobuf 生成](../../development/protobuf.md) · [术语表](../../guide/glossary.md)
 
-Rosetta 在 Android 进程内部存在两类跨语言原生边界：**Kotlin ↔ Go**（`gomobile` + `goasync`，服务 `SentryRole` 与 `EngineRole`）与 **Kotlin ↔ Rust**（`UniFFI`，服务 `AudioRole` 与 `DisplayRole`；`ExecutorRole` 仅保留极薄的 JNI 构造入口，运行时 `IExecutor` RPC 由 Sentry Go 与 Executor Rust 经 NDK `libbinder_ndk.so` 直连）。共同原则是：
+Rosetta 在 Android 进程内部存在两类跨语言原生边界：**Kotlin ↔ Go**（`gomobile` + `goasync`，服务 `SentryRole` 与 `EngineRole`）与 **Kotlin ↔ Rust**（`UniFFI` 服务 `AudioRole` 与 `DisplayRole`；`ExecutorRole` 与 `SentryHostBinderAdapter` 经 JNA 直调 `libshim.so` C ABI 与 `libbinder_ndk.so` 完成 `AIBinder*` ↔ `IBinder` 端点桥接，运行时 `IExecutor` RPC 由 Sentry Go 与 Executor Rust 经单源 `IExecutor.aidl` 生成的 NDK `BpExecutor`/`BnExecutor` 直连）。共同原则是：
 
 - 普通标量与固定小对象直接传强类型；
 - 集合及跨 Go / Kotlin / Rust 三语言共享的结构使用 `contracts/proto/` 同源 Protobuf；
@@ -11,13 +11,13 @@ Rosetta 在 Android 进程内部存在两类跨语言原生边界：**Kotlin ↔
 
 ```mermaid
 flowchart TB
-    Call["Kotlin 跨原生语言边界"] --> Go["Kotlin ↔ Go（gomobile）"] & Rust["Kotlin ↔ Rust（UniFFI 0.33 / NDK Binder）"]
+    Call["Kotlin 跨原生语言边界"] --> Go["Kotlin ↔ Go（gomobile）"] & Rust["Kotlin ↔ Rust（UniFFI 0.33 / JNA + NDK Binder）"]
     subgraph GoSide["Go 边界契约（SentryRole · EngineRole）"]
         GoDirect["标量与不可变快照对象<br/>+ OCI JSON 原文"]
         GoPB["contracts/proto 单源 PB bytes<br/>+ goasync 双向 suspend 协程"]
     end
     subgraph RustSide["Rust 边界契约（Executor · Audio · Display）"]
-        NdkB["薄 JNI + NDK Binder（shim）<br/>ExecutorRole 构造 IBinder；Go ↔ Rust 直连"]
+        NdkB["JNA + AIDL NDK Binder（shim）<br/>ExecutorRole 构造 IBinder；BpExecutor ↔ cxx.rs BnExecutor 直连"]
         AsyncU["Tokio 异步 UniFFI（audio / display）<br/>suspend 控制与事件流"]
     end
     Go --> GoDirect & GoPB
@@ -162,14 +162,14 @@ rootfs 是调用方事先准备的[执行输入](../kernel/assets-and-rootfs.md)
 
 ---
 
-## Kotlin ↔ Rust（`UniFFI` 与 `ExecutorRole` 薄 JNI）
+## Kotlin ↔ Rust（`UniFFI` 与 `ExecutorRole` JNA + NDK Binder）
 
-音频与显示两个原生 Rust 运行时库通过 Bazel 统一驱动 `uniffi-bindgen` 在输出树生成 Kotlin JNA 绑定；`runtime/core/shim` 不使用 UniFFI 或 JNA，仅导出一个 JNI 函数构造 NDK Binder 端点，运行时 `IExecutor` RPC 由 Sentry Go（cgo `libbinder_ndk.so`）与 Executor Rust 直连：
+音频与显示两个原生 Rust 运行时库通过 Bazel 统一驱动 `uniffi-bindgen` 在输出树生成 Kotlin JNA 绑定；`runtime/core/shim` 不使用 UniFFI，也不在 Go 或 Rust 中导出自定义 JNI 符号，而是由 `runtime/core/android` 的 `NdkBinderInterop` 经 JNA（`Library.OPTION_ALLOW_OBJECTS` + `JNIEnv.CURRENT`）直接调用 `libshim.so` 的纯 C ABI 入口 `rosetta_executor_create_binder` 与系统 `libbinder_ndk.so`（`AIBinder_toJavaBinder` / `AIBinder_fromJavaBinder` / `AIBinder_decStrong`），运行时 `IExecutor` RPC 由 Sentry Go（cgo `BpExecutor`）与 Executor Rust（`cxx.rs` `BnExecutor`）直连：
 
 | 原生库与所属角色 | 导出模式 | 主要对象与方法 | 所有权与线程模型 |
 |---|---|---|---|
-| `runtime/core/shim`（`ExecutorRole`） | 薄 JNI + NDK Binder（`libbinder_ndk.so`） | `ExecutorNative.nativeCreateEndpoint(maxThreads, trustedUid, cacheDir)` → `IBinder`；NDK 服务端直接承载 `attach` / `createThread` / `startThread` | Kotlin 仅在 `ExecutorRole` 构造 `endpoint` 时返回 `IBinder`；Sentry 侧 `ExecutorBinder.nativeAdopt(IBinder)` 转 `AIBinder*` 交由 Go 接管。Rust 在读取 Parcel FD 后立刻封装为 `OwnedFd` 并补 `FD_CLOEXEC`，任何失败路径均关闭；`createThread`/`startThread` 经 NDK Binder 同步直达 |
-| `runtime/audio/native`（`AudioRole`） | Tokio 异步 UniFFI（`#[uniffi::export(async_runtime = "tokio")]`） | `AudioServer`：`open(path)`、`nextActivity()`、`setFocus(FocusMode)`、`close()` | `open`/`setFocus`/`close` 经 `tokio::task::spawn_blocking` 与 `tokio::sync::Mutex` 串行进入 PulseAudio 主循环，不阻塞 Kotlin 协程；`AudioSession` 协程循环拉取 `nextActivity()` 驱动 Android AudioFocus 状态机，详见[音频子系统](../media/audio.md) |
-| `runtime/display/native`（`DisplayRole`） | Tokio 异步 UniFFI + 少量同步/单向推送 | `NativeDisplaySession`：`start(...)`、`attachWindow(surfacePtr, w, h)`、`detachWindow()`、`nextEvent()`、`nextVideoCommand()`、`pushInput*`、`setViewport`、`close()` | 窗口附着/分离异步投递到 `rosetta-vsync` 线程并挂起等待 `oneshot` 回执；Wayland 事件（就绪、窗口数、剪贴板、指针锁定、IME、防休眠）与视频解码命令经 `mpsc` 通道以 `suspend` 拉取回传 Kotlin；输入与视口变更走非阻塞无锁/短锁入队，详见[显示与图形架构](../media/architecture.md) |
+| `runtime/core/shim`（`ExecutorRole`） | JNA + AIDL NDK Binder（`libbinder_ndk.so` + `cxx.rs`） | `rosetta_executor_create_binder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`；`BnExecutor` 承载 `attach` / `createThread` / `startThread` | Kotlin 仅在 `ExecutorRole` 构造 `endpoint` 时经 JNA `AIBinder_toJavaBinder` 转 `IBinder` 并 `AIBinder_decStrong`；Sentry 侧经 JNA `AIBinder_fromJavaBinder` 转 `+1` `AIBinder*` 交由 Go `BpExecutor` 独占接管。Rust 经 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，任何失败路径均确定性关闭；`createThread`/`startThread` 经 NDK Binder 同步直达 |
+| `runtime/audio/native`（`AudioRole`） | Tokio 异步 UniFFI（`#[uniffi::export(async_runtime = "tokio")]`） | `AudioServer`：`open(path)`、`nextActivity()`、`setFocus(FocusMode)`、`shutdown()` | `open`/`setFocus`/`shutdown` 经 `tokio::task::spawn_blocking` 与 `tokio::sync::Mutex` 串行进入 PulseAudio 主循环，不阻塞 Kotlin 协程；`AudioSession` 协程循环拉取 `nextActivity()` 驱动 Android AudioFocus 状态机，详见[音频子系统](../media/audio.md) |
+| `runtime/display/native`（`DisplayRole`） | Tokio 异步 UniFFI + 少量同步/单向推送 | `NativeDisplaySession`：`open(...)`、`attachWindow(nativeWindow, w, h, ...)`、`detachWindow()`、`nextEvent()`、`nextVideoCommand()`、`pushInput*`、`setViewport`、`close()` | 窗口附着/分离异步投递到 `rosetta-vsync` 线程并挂起等待 `oneshot` 回执；Wayland 事件（就绪、窗口数、剪贴板、指针锁定、IME、防休眠）与视频解码命令经 `mpsc` 通道以 `suspend` 拉取回传 Kotlin；输入与视口变更走非阻塞无锁/短锁入队，详见[显示与图形架构](../media/architecture.md) |
 
-Rust 原生库在加载时均初始化 Android logcat 后端，日志直接写 logcat，不经回调回传 Kotlin。UniFFI 边界错误通过 `#[derive(uniffi::Error)]` 映射为强类型 Kotlin 异常，NDK Binder 边界通过 `AStatus`（`EX_SECURITY` / `EX_ILLEGAL_ARGUMENT` / `EX_ILLEGAL_STATE`）回传明确状态与消息。
+Rust 原生库在加载时均初始化 Android logcat 后端，日志直接写 logcat，不经回调回传 Kotlin。UniFFI 边界错误通过 `#[derive(uniffi::Error)]` 映射为强类型 Kotlin 异常，NDK Binder 边界通过 `ndk::ScopedAStatus`（`EX_SECURITY` / `EX_ILLEGAL_ARGUMENT` / `EX_ILLEGAL_STATE`）回传明确状态与消息。

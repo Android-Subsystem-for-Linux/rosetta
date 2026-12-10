@@ -608,8 +608,6 @@ crate.annotation(
 crate.annotation(
     crate = "xkbcommon",
     link_deps = ["@@//bazel/overlays:libxkbcommon"],
-    patch_args = ["-p1"],
-    patches = ["//bazel/overlays:xkbcommon_crate.patch"],
 )
 crate.from_cargo(
     name = "crates",
@@ -813,6 +811,8 @@ register_toolchains(
     "//bazel/toolchains/android_sdk:toolchain_local_android_sdk",
     "//bazel/toolchains/android_sdk:toolchain_rbe_android",
     "//bazel/toolchains/android_sdk:toolchain_local_android",
+    "//bazel/toolchains/android_sdk:toolchain_rbe_android_sdk_extras",
+    "//bazel/toolchains/android_sdk:toolchain_local_android_sdk_extras",
 )
 
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")

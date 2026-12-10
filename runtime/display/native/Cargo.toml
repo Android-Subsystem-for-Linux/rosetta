@@ -14,7 +14,9 @@ default = ["android-display"]
 android-display = [
     "dep:android_logger",
     "dep:ash",
+    "dep:bindgen",
     "dep:magma-gpu",
+    "dep:ndk",
     "dep:ndk-sys",
     "dep:uniffi",
 ]
@@ -41,8 +43,12 @@ xkbcommon = { version = "0.9", default-features = false, features = ["wayland"] 
 android_logger = { version = "0.15", default-features = false, optional = true }
 ash = { version = "0.38", default-features = false, features = ["loaded"], optional = true }
 magma-gpu = { version = "=0.1.91", optional = true }
-ndk-sys = { version = "0.6", optional = true }
-uniffi = { version = "=0.33.0", default-features = false, features = ["tokio"], optional = true }
+ndk = { version = "0.9", default-features = false, features = ["api-level-29", "media", "nativewindow"], optional = true }
+ndk-sys = { version = "0.6", features = ["media", "nativewindow"], optional = true }
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"], optional = true }
+
+[build-dependencies]
+bindgen = { version = "0.73", optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 wayland-client = "0.31"

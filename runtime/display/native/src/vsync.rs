@@ -7,12 +7,13 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use log::error;
+use ndk::looper::{ForeignLooper, ThreadLooper};
+use ndk::native_window::NativeWindow;
 use tokio::sync::oneshot;
 
 use crate::bridge::{
@@ -33,7 +34,7 @@ type RedrawFn = Arc<dyn Fn() + Send + Sync>;
 
 enum ControlCmd {
     Attach {
-        window: SendWindowPtr,
+        window: NativeWindow,
         width: i32,
         height: i32,
         reply: oneshot::Sender<Result<(), String>>,
@@ -49,11 +50,6 @@ enum ControlCmd {
     },
 }
 
-struct SendWindowPtr(NonNull<c_void>);
-// SAFETY: `ANativeWindow*` is an NDK thread-safe reference-counted handle; ownership of one
-// acquired reference transfers strictly across the command channel to the VSYNC thread.
-unsafe impl Send for SendWindowPtr {}
-
 struct SharedState {
     commands: Mutex<VecDeque<ControlCmd>>,
     pending: Mutex<Option<PendingScene>>,
@@ -65,15 +61,10 @@ struct SharedState {
     on_redraw_needed: RedrawFn,
 }
 
-struct LooperPtr(NonNull<ndk_sys::ALooper>);
-// SAFETY: `ALooper_wake` and `ALooper_release` are explicitly thread-safe in the Android NDK.
-unsafe impl Send for LooperPtr {}
-unsafe impl Sync for LooperPtr {}
-
 struct ThreadState {
     shared: Arc<SharedState>,
     presenter: Box<dyn FramePresenter>,
-    window: Option<NonNull<c_void>>,
+    window: Option<NativeWindow>,
     width: i32,
     height: i32,
     viewport: DisplayViewport,
@@ -81,7 +72,7 @@ struct ThreadState {
 
 pub struct VsyncPresenter {
     shared: Arc<SharedState>,
-    looper: LooperPtr,
+    looper: ForeignLooper,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -102,7 +93,7 @@ impl VsyncPresenter {
             on_redraw_needed,
         });
 
-        let (tx, rx) = mpsc::sync_channel::<Result<LooperPtr, String>>(1);
+        let (tx, rx) = mpsc::sync_channel::<Result<ForeignLooper, String>>(1);
         let loop_shared = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("rosetta-vsync".into())
@@ -120,37 +111,31 @@ impl VsyncPresenter {
         })
     }
 
-    /// Takes ownership of one `ANativeWindow` reference (from `ANativeWindow_fromSurface`) and
-    /// attaches it asynchronously on the `rosetta-vsync` thread without blocking the caller.
-    ///
-    /// # Safety
-    /// `native_window` must be a valid non-null `ANativeWindow*` with an owned reference.
-    pub unsafe fn attach_window_async(
+    /// Takes ownership of a `NativeWindow` (from `ANativeWindow_fromSurface`) and attaches it
+    /// asynchronously on the `rosetta-vsync` thread without blocking the caller.
+    pub async fn attach_window_async(
         &self,
-        native_window: *mut c_void,
+        window: Option<NativeWindow>,
         width: i32,
         height: i32,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send + '_ {
-        let window = NonNull::new(native_window).map(SendWindowPtr);
-        async move {
-            let Some(window) = window else {
-                return Err("attach_window called with null ANativeWindow".into());
-            };
-            let (reply_tx, reply_rx) = oneshot::channel();
-            self.push_command(ControlCmd::Attach {
-                window,
-                width,
-                height,
-                reply: reply_tx,
-            });
-            let res = reply_rx
-                .await
-                .map_err(|_| "vsync thread terminated during attach_window".to_string())?;
-            if res.is_ok() {
-                (self.shared.on_redraw_needed)();
-            }
-            res
+    ) -> Result<(), String> {
+        let Some(window) = window else {
+            return Err("attach_window called with null ANativeWindow".into());
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.push_command(ControlCmd::Attach {
+            window,
+            width,
+            height,
+            reply: reply_tx,
+        });
+        let res = reply_rx
+            .await
+            .map_err(|_| "vsync thread terminated during attach_window".to_string())?;
+        if res.is_ok() {
+            (self.shared.on_redraw_needed)();
         }
+        res
     }
 
     /// Asynchronously detaches any attached `ANativeWindow` on the `rosetta-vsync` thread.
@@ -240,40 +225,26 @@ impl VsyncPresenter {
     }
 
     fn wake_looper(&self) {
-        // SAFETY: `self.looper.0` is an acquired ALooper kept alive until `Drop`.
-        unsafe { ndk_sys::ALooper_wake(self.looper.0.as_ptr()) };
+        self.looper.wake();
     }
 }
 
 impl Drop for VsyncPresenter {
     fn drop(&mut self) {
         self.stop();
-        // SAFETY: Matching `ALooper_acquire` from `vsync_thread_main`; thread already joined.
-        unsafe { ndk_sys::ALooper_release(self.looper.0.as_ptr()) };
     }
 }
 
 fn vsync_thread_main(
     shared: Arc<SharedState>,
     ahb_2d: Arc<Native2dStore>,
-    ready: mpsc::SyncSender<Result<LooperPtr, String>>,
+    ready: mpsc::SyncSender<Result<ForeignLooper, String>>,
 ) {
-    // SAFETY: Preparing this dedicated thread's ALooper for AChoreographer callbacks.
-    let looper = unsafe {
-        ndk_sys::ALooper_prepare(ndk_sys::ALOOPER_PREPARE_ALLOW_NON_CALLBACKS as libc::c_int)
-    };
-    let Some(looper_nn) = NonNull::new(looper) else {
-        let _ = ready.send(Err("ALooper_prepare returned null".into()));
-        return;
-    };
-    // SAFETY: Acquiring a ref for `VsyncPresenter` to call `ALooper_wake` safely from other threads.
-    unsafe { ndk_sys::ALooper_acquire(looper_nn.as_ptr()) };
+    let thread_looper = ThreadLooper::prepare();
 
     // SAFETY: Thread has a prepared ALooper, so `AChoreographer_getInstance` returns its instance.
     let choreographer = unsafe { ndk_sys::AChoreographer_getInstance() };
     if choreographer.is_null() {
-        // SAFETY: Release the extra ref before exiting on init failure.
-        unsafe { ndk_sys::ALooper_release(looper_nn.as_ptr()) };
         let _ = ready.send(Err("AChoreographer_getInstance returned null".into()));
         return;
     }
@@ -281,15 +252,13 @@ fn vsync_thread_main(
     let presenter = match create_presenter(Arc::clone(&ahb_2d)) {
         Ok(p) => p,
         Err(err) => {
-            // SAFETY: Release the extra ref before exiting on init failure.
-            unsafe { ndk_sys::ALooper_release(looper_nn.as_ptr()) };
             let _ = ready.send(Err(format!("create display presenter failed: {err}")));
             return;
         }
     };
     ahb_2d.set_allow_gpu_swizzle(presenter.tier() == PresenterTier::NativeEgl);
 
-    if ready.send(Ok(LooperPtr(looper_nn))).is_err() {
+    if ready.send(Ok(thread_looper.as_foreign().clone())).is_err() {
         return;
     }
 
@@ -316,7 +285,7 @@ fn vsync_thread_main(
             .is_some();
         if has_work && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
             // SAFETY: `choreographer` belongs to this thread's ALooper and `state` lives
-            // until after this thread exits (no further `ALooper_pollOnce` runs after break).
+            // until after this thread exits (no further `poll_once` runs after break).
             unsafe {
                 ndk_sys::AChoreographer_postFrameCallback(
                     choreographer,
@@ -325,15 +294,7 @@ fn vsync_thread_main(
                 );
             }
         }
-        // SAFETY: Polling this thread's prepared ALooper until woken or VSYNC fires.
-        unsafe {
-            ndk_sys::ALooper_pollOnce(
-                -1,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-        }
+        let _ = thread_looper.poll_once();
     }
 
     detach_state(&mut state);
@@ -358,7 +319,7 @@ fn process_control_commands(state: &mut ThreadState) -> bool {
                 height,
                 reply,
             } => {
-                let res = attach_state(state, window.0, width, height);
+                let res = attach_state(state, window, width, height);
                 let _ = reply.send(res);
             }
             ControlCmd::Detach { reply } => {
@@ -386,24 +347,17 @@ fn process_control_commands(state: &mut ThreadState) -> bool {
 
 fn attach_state(
     state: &mut ThreadState,
-    new_win: NonNull<c_void>,
+    new_win: NativeWindow,
     width: i32,
     height: i32,
 ) -> Result<(), String> {
     if width <= 0 || height <= 0 {
-        // SAFETY: Releasing caller-owned ANativeWindow ref on invalid dimensions.
-        unsafe { ndk_sys::ANativeWindow_release(new_win.as_ptr().cast()) };
         return Err(format!("attach_window invalid dimensions {width}x{height}"));
     }
-    if let Err(err) = state.presenter.attach(new_win, width, height) {
-        // SAFETY: Releasing caller-owned ANativeWindow ref on attach failure.
-        unsafe { ndk_sys::ANativeWindow_release(new_win.as_ptr().cast()) };
-        return Err(err);
-    }
-    if let Some(prev) = state.window.replace(new_win) {
-        // SAFETY: Presenter detached `prev` inside `attach()`; releasing our old owned ref.
-        unsafe { ndk_sys::ANativeWindow_release(prev.as_ptr().cast()) };
-    }
+    state
+        .presenter
+        .attach(new_win.ptr().cast::<c_void>(), width, height)?;
+    let _prev = state.window.replace(new_win);
     if state.width != width || state.height != height {
         state.viewport = DisplayViewport::default();
     }
@@ -416,10 +370,7 @@ fn attach_state(
 fn detach_state(state: &mut ThreadState) {
     state.shared.attached.store(false, Ordering::Release);
     state.presenter.detach();
-    if let Some(prev) = state.window.take() {
-        // SAFETY: Presenter synchronously unbound `prev` inside `detach()`; safe to release.
-        unsafe { ndk_sys::ANativeWindow_release(prev.as_ptr().cast()) };
-    }
+    drop(state.window.take());
     state.width = 0;
     state.height = 0;
 }

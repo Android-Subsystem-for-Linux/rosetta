@@ -26,7 +26,6 @@ exports_files([
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",
     "xkbcommon.BUILD.bazel",
-    "xkbcommon_crate.patch",
     "xwayland_satellite.BUILD.bazel",
 ])
 

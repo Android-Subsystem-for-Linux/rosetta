@@ -45,13 +45,11 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
     }
 
     override val endpoint: IInterface = run {
-        val binder = checkNotNull(
-            ExecutorNative.nativeCreateEndpoint(
-                arguments.nativeThreads + 1,
-                context.applicationInfo.uid,
-                File(context.codeCacheDir, CODE_CACHE).path,
-            ),
-        ) { "Failed to create native executor Binder endpoint" }
+        val binder = NdkBinderInterop.createExecutorEndpoint(
+            arguments.nativeThreads + 1,
+            context.applicationInfo.uid,
+            File(context.codeCacheDir, CODE_CACHE).path,
+        )
         IInterface { binder }
     }
 

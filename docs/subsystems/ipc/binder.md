@@ -32,7 +32,7 @@ flowchart TB
 | `ISentry` | 父进程 / DevTools → sentry | 阻塞/I/O/网络/cgroup/生命周期方法经 `oneway + AsyncReply<T>` 异步交接：`initialize()` → `SentryState`、`start`、`createSubcontainer`/`startSubcontainer`/`destroySubcontainer`、`pause`/`resume`、`checkpoint`/`restore`、`processes`/`memoryUsage`/`stats`、`readCgroupControl`/`writeCgroupControl`/`updatePidsLimit`、`connect`/`redirect`/`addNetworkInterface`/`removeNetworkInterface`/`addRoute`/`removeRoute`、`statPath`/`archivePath`/`extractToDir`、`exec` → `IExecSession`。瞬时内存查询、信号、trace 控制、监听订阅与非阻塞 `SharedByteStream` 建链保持同步（`Role.syncBinder`，零 `runBlocking`） |
 | `ISentryListener` | sentry → 订阅者，oneway | `onExit(code)`，init 退出；订阅时已退出则立即通知 |
 | `IEngine` | App / 测试 → engine | 全部经 `oneway + AsyncReply<T>` 异步交接：`socketPath()` 返回 `docker.sock` 路径；`readConfig()` / `updateConfig(json)` 读写 `daemon.json` 并经 `SIGHUP` 触发 dockerd 热重载；`probeRegistry(target)` 由 engine 进程执行镜像源连通性探测（DNS/TCP/TLS/v2/auth/manifest 分步耗时 JSON）。Docker API 仍走 `docker.sock`，不经过 Binder |
-| `IExecutor`（NDK Binder） | sentry (Go) → executor (Rust) | 经 `libbinder_ndk.so`（API 29）直连，不经 Java Binder Stub 或 UniFFI/JNA：`attach(ExecutorBootstrap bytes, memoryFD, controlFD, killFD)` → `ExecutorReady bytes`；`createThread(sysmsgId, interruptFD)` → tid；`startThread(sysmsgId)` |
+| `IExecutor`（NDK Binder） | sentry (Go) → executor (Rust) | 单源 `IExecutor.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `BpExecutor`/`BnExecutor`（`libbinder_ndk.so`），不生成 Java Binder Stub、不经 UniFFI：`attach(ExecutorBootstrap bytes, memoryFile, control, kill)` → `ExecutorReady bytes`；`createThread(sysmsgId, interrupt)` → tid；`startThread(sysmsgId)` |
 | `IDisplay` | App / Engine → `DisplayRole` | `attachSurface`、`detachSurface` 经 `oneway + AsyncReply<Unit>` 异步交接；`socketDirectory`、`state`、`registerListener`/`unregisterListener` 保持同步；缩放、视口、输入、剪贴板与 IME 保持 `oneway` 单向推送 |
 | `IAudio` | App / Engine → `AudioRole` | `socketPath()` 保持瞬时同步（`Role.syncBinder`） |
 
@@ -152,15 +152,15 @@ Role 从 Android `Context` 取得 `dataDir`；`ISentry.initialize` 不另传目�
 
 | 类型 | 字段 / 用途 |
 |---|---|
-| `ExecutorBootstrap` | `configuration`：原生成 `ExecutorBootstrap` PB 对象；只作 Parcelable 包装，不镜像消息字段；[全部字段与类型](executor-channel.md#引导消息与就绪握手) |
-| `ExecutorReady` | `metadata`：原生成 `ExecutorReady` PB 对象；容量、PID/TID 在同源 schema 定义 |
+| `ExecutorBootstrap` | `contracts/proto/rosetta/hosted/executor.proto` 单源 PB 消息；以 `byte[]` 直传 `IExecutor.attach`，无 Java `Parcelable` 包装；[全部字段与类型](executor-channel.md#引导消息与就绪握手) |
+| `ExecutorReady` | `contracts/proto/rosetta/hosted/executor.proto` 单源 PB 消息；以 `byte[]` 从 `IExecutor.attach` 直接返回，容量、PID/TID 在同源 schema 定义 |
 | `SentryState` | `state`：`CREATING`/`CREATED`/`RUNNING`/`PAUSED`/`STOPPED`；`exitCode`；`pid`：Sentry 进程 PID |
 | `ProcessList` | `snapshot`：原生成 `ProcessList` PB 对象，包含 guest 进程快照；[字段与生命周期](native-bindings.md#批量方法) |
 | `ExecutorUsageSnapshot` | 每个 executor 的 `WorkerId` 与阶段：`Active`/`Cleaning`/`Idle`/`Retiring` |
 | `AssetFileResult` | `file`：APK 资源 FD 的副本，或 errno |
 
-`ExecutorRole` 从 `Context` 读取 `codeCacheDir`，在构造 NDK Binder 服务端时经 JNI 直接传给执行端；它不进入 `WorkerLaunch`、`ExecutorBootstrap` PB 或 Binder 资源参数。
+`ExecutorRole` 从 `Context` 读取 `codeCacheDir`，在构造 NDK Binder 服务端时经 JNA（`NdkBinderInterop.createExecutorEndpoint` → `rosetta_executor_create_binder` + `AIBinder_toJavaBinder`）直接传给执行端；它不进入 `WorkerLaunch`、`ExecutorBootstrap` PB 或 Binder 资源参数。
 
-出生线程配置固定，专属 Bootstrap 不重配。`IExecutor` 在 Go 与 Rust 之间经 `libbinder_ndk` 直连：`createThread`/`startThread` 的 `sysmsgId` 传输为无符号 32 位共享栈 ID；`createThread` 返回有符号 32 位 TID，`startThread` 返回空状态。`memory`/`control`/`kill`/`interrupt` 均经 `AParcel_{write,read}ParcelFileDescriptor` 传递。信号 FD 的绑定和所有权见[执行端信号 pipe](executor-channel.md#执行端信号-pipe)。
+出生线程配置固定，专属 Bootstrap 不重配。`IExecutor` 由单一 `IExecutor.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `BpExecutor`/`BnExecutor` 在 Go 与 Rust 之间直连：`createThread`/`startThread` 的 `sysmsgId` 以 AIDL `long`（`int64_t`）无损传输无符号 32 位共享栈 ID；`createThread` 返回有符号 32 位 TID，`startThread` 返回空状态。`memoryFile`/`control`/`kill`/`interrupt` 均经生成代码的 `ndk::ScopedFileDescriptor`（底层 `AParcel_{write,read}ParcelFileDescriptor`）传递。信号 FD 的绑定和所有权见[执行端信号 pipe](executor-channel.md#执行端信号-pipe)。
 
 地址窗口容量只在 Sentry 的 Go 进程内协商：第一个 executor 报告的容量成为容器的逻辑上限，之后的 executor 必须覆盖它。executor 用量按需查询，不写 Room，不参加出生与认养授权。FD/Binder 不入启动快照或 DB，不传原生堆指针。

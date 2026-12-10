@@ -45,7 +45,7 @@
 
 ## Go
 
-- `runtime/core/sentry`（Go 模块）与 `runtime/core/android`（合并了 shim 绑定的 Android 壳）共同构成核心执行层；原生库（`libgojni.so`、`libshim.so`）、Java/Kotlin 绑定与拍平资产均由 Bazel 在同仓库依赖图中直接组装进 APK。`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用，不 fork 该库。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
+- `runtime/core/sentry`（Go 模块）与 `runtime/core/android`（合并了 shim 绑定的 Android 壳）共同构成核心执行层；原生库（`libgojni.so`、`libshim.so`）、Java/Kotlin 绑定与拍平资产均由 Bazel 在同仓库依赖图中直接组装进 APK。`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用，不 fork 该库。`IExecutor` NDK Binder 客户端使用单一 `IExecutor.aidl` 经 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成的 C++ `BpExecutor`，由薄 cgo C++ 桥接调用。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
 - 跨 gomobile 边界的阻塞/I/O/可取消调用统一采用 `runtime/core/sentry/pkg/hosted/goasync` 模板接口（`*Async(..., cb *Completion) goasync.CancelHandle`）并由 `tools/gobind-bazel` 自动生成 Kotlin 协程绑定（`GoAsync.kt`、`<Pkg>Async.kt`、`Suspend<Iface>.kt`）。遵守两条 gomobile 内存/映射铁律：① 所有 Java → Go 的 `[]byte` 入参（含 `*Async` 方法与 `BytesCompletion.Resolve`）均为 `modeTransient` 借用，跨返回边界传递前必须同步 `bytes.Clone`；② 跨 JNI 的 `CancelHandle` / `*Completion` 实现必须使用指针接收者以供 `seq.ToRefNum` 哈希索引。
 
 ## Kotlin

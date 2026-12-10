@@ -100,7 +100,7 @@ class SentryHostBinderAdapter(
 
         override fun takeBinder(): Long {
             val binder = pendingEndpoint.getAndSet(null) ?: return 0L
-            return ExecutorBinder.nativeAdopt(binder)
+            return NdkBinderInterop.fromJavaBinder(binder)
         }
 
         override suspend fun detach() {

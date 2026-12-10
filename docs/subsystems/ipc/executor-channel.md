@@ -20,7 +20,7 @@ guest syscall 与上下文切换热路径仍走原 systrap 共享内存与 futex
 flowchart TB
     Schema["顶层 proto<br/>contracts/proto/rosetta/hosted/executor.proto"] --> Go["Go 生成类型"]
     Schema --> Rust["prost 生成类型"]
-    Go -->|"一次 PB 编码 + 借用 FD<br/>cgo libbinder_ndk.so"| Engine["Rust libbinder_ndk<br/>直接解码并接管 OwnedFd"]
+    Go -->|"一次 PB 编码 + 借用 FD<br/>cgo + AIDL NDK BpExecutor"| Engine["cxx.rs + AIDL NDK BnExecutor<br/>dup_borrowed 接管 OwnedFd"]
     Rust -.-> Engine
 ```
 
@@ -46,25 +46,26 @@ flowchart TB
 
 | 边界 | 输入 / 返回 |
 |---|---|
-| Go → Kotlin `SpawnExecutorAsync` | 请求 `nativeThreads` 规格的 executor Worker；Kotlin 绑定并保留 `WorkerRef`，返回 `SpawnedExecutor` |
-| Kotlin → Go `SpawnedExecutor.TakeBinder` | 一次性将 `SpawnedWorker.endpoint`（`ExecutorRole.endpoint` 的 `IExecutor` NDK Binder）经 `ExecutorBinder.nativeAdopt`（`AIBinder_fromJavaBinder`）转为 `AIBinder*` 裸指针移交 Go 独占所有权 |
-| NDK Binder `IExecutor`（`TX_ATTACH=1`） | Go cgo 客户端直写 `ExecutorBootstrap` PB bytes + 借用 `memory/control/kill` FD（无 `dup`）；Rust `libbinder_ndk` 服务端直接解包并接管为 `OwnedFd`，回复 `ExecutorReady` PB bytes |
-| NDK Binder `IExecutor`（`TX_CREATE_THREAD=2` / `TX_START_THREAD=3`） | Go cgo 客户端直传 `sysmsgId` 与借用 `interruptFd`；Rust 服务端直接返回 `tid` 或空成功状态 |
+| Go → Kotlin `SpawnExecutorAsync` | 请求 `nativeThreads` 规格的 executor Worker；Kotlin 建立 `SentryChildBindings.retainExecutor` 重要绑定并保留 `WorkerRef`，返回 `SpawnedExecutor` |
+| Kotlin → Go `SpawnedExecutor.TakeBinder` | 一次性将 `SpawnedWorker.endpoint`（`ExecutorRole.endpoint` 的 `IExecutor` Binder）经 JNA `NdkBinderInterop.fromJavaBinder`（直调 `libbinder_ndk.so` `AIBinder_fromJavaBinder`，零自定义 JNI 导出）转为 `+1` 强引用 `AIBinder*` 裸指针移交 Go 独占所有权 |
+| NDK Binder `IExecutor.attach` | Go cgo 客户端经 `aidl --lang=ndk` 生成的 `BpExecutor` 直发 `ExecutorBootstrap` PB bytes + `BorrowedScopedFd` 借用 `memory/control/kill` FD（调用侧零 `dup`）；服务端 `BnExecutor` 经 `cxx.rs` 桥接进入 Rust，对 `ScopedFileDescriptor` 执行 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，回复 `ExecutorReady` PB bytes |
+| NDK Binder `IExecutor.createThread` / `startThread` | Go cgo 客户端经 `BpExecutor` 直传 `sysmsgId`（`long` 无损承载 `uint32`）与借用 `interrupt` FD；服务端 `BnExecutor` + `cxx.rs` 接管 FD 并返回 `tid` 或空成功状态 |
 
-缓存目录只来自 Kotlin 的 `Context.codeCacheDir`，在 `ExecutorRole` 构造 `endpoint` 时经 `ExecutorNative.nativeCreateEndpoint` 传入 Rust，不进入 Go 构造的 PB；执行端在其下按 group 建子目录，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。缓存身份由源码与编译条件决定，不进入 Worker 出生参数。
+缓存目录只来自 Kotlin 的 `Context.codeCacheDir`，在 `ExecutorRole` 构造 `endpoint` 时经 JNA `NdkBinderInterop.createExecutorEndpoint`（调用 `libshim.so` 的 `rosetta_executor_create_binder` 与 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`）传入 Rust，不进入 Go 构造的 PB；执行端在其下按 group 建子目录，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。缓存身份由源码与编译条件决定，不进入 Worker 出生参数。
 
-PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执行热路径。Rust 在读取 Parcel FD 后立刻接管为 `OwnedFd` 并设置 `FD_CLOEXEC`，再解码和验证；解码失败、重复 attach、无效布局均关闭本次传入 FD。`attach` 完成前（`openTransport` 或 `transport.Attach` 失败，终止 pipe 尚未确认武装）走 `AbortAsync` 经 `IWorkerHost.stop` 主动终止并等待原 `IWorker` Binder 死亡；`attach` 成功后若就绪消息解析或后续建链失败，直接关闭终止 pipe 并经 `DetachAsync` 等待原 Binder 死亡。
+PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执行热路径。服务端在 `BnExecutor` 回调内通过 `dup_borrowed`（`fcntl_dupfd_cloexec`）从 `ScopedFileDescriptor` 复制出独立 `FD_CLOEXEC` `OwnedFd` 后再解码和验证；解码失败、重复 attach、无效布局均自动释放全部 FD。`attach` 完成前（`openTransport` 或 `transport.Attach` 失败，终止 pipe 尚未确认武装）走 `AbortAsync` 经 `IWorkerHost.stop` 主动终止并等待原 `IWorker` Binder 死亡；`attach` 成功后若就绪消息解析或后续建链失败，直接关闭终止 pipe 并经 `DetachAsync` 等待原 Binder 死亡。
 
 ### 引导实现位置
 
 | 文件 | 职责 |
 |---|---|
-| `contracts/proto/rosetta/hosted/executor.proto` | 唯一 schema；Go 由 `//runtime/core/sentry/api:hosted` 在 Bazel 输出树生成，Rust 由 `runtime/core/shim/build.rs` 经 `prost-build` 生成到 `OUT_DIR` |
+| `contracts/proto/rosetta/hosted/executor.proto` | 唯一 PB schema；Go 由 `//runtime/core/sentry/api:hosted` 在 Bazel 输出树生成，Rust 由 `runtime/core/shim/build.rs` 经 `prost-build` 生成到 `OUT_DIR` |
+| `runtime/core/android/src/main/aidl/.../IExecutor.aidl` | 唯一 Binder 接口契约；由 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ `IExecutor` / `BpExecutor` / `BnExecutor` 供 Go 与 Rust 共用 |
 | `runtime/core/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go` | 定义 hosted stub 静态布局常量并构造 `ExecutorBootstrap` |
 | `tools/hosted-abi/main.go` | 在编译期从 Go 源码向 Rust 导出上游 systrap 与 hosted stub 布局常量 |
-| `runtime/core/sentry/pkg/hosted/host/host.go`、`binder_android_arm64.go`、`binder_jni_android_arm64.c` | 经 `SentryHostProxy.SpawnExecutorAsync` 取得并接管 `AIBinder*`，直连 NDK Binder 交付 `ExecutorBootstrap` / `createThread` / `startThread` 并核对 `ExecutorReady` 容量 |
-| `runtime/core/android/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt`、`ExecutorNative.kt`、`ExecutorBinder.kt` | 仅负责 Worker 生命周期绑定与 Java `IBinder` ↔ NDK `AIBinder*` 端点桥接；不参与 `ExecutorBootstrap`/`ExecutorReady` 编解码与热路径转发 |
-| `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/binder.rs` | 编译期核对 Go ABI 布局、校验运行时引导参数并派生各协议区地址；承载 NDK `libbinder_ndk` 服务端与 `nativeCreateEndpoint` JNI 入口 |
+| `runtime/core/sentry/pkg/hosted/host/host.go`、`binder_android_arm64.go`、`binder_bridge_android_arm64.cc` | 经 `SentryHostProxy.SpawnExecutorAsync` 取得并接管 `AIBinder*`，通过生成 `BpExecutor` 直连交付 `ExecutorBootstrap` / `createThread` / `startThread` 并核对 `ExecutorReady` 容量 |
+| `runtime/core/android/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt`、`NdkBinderInterop.kt` | 仅负责 Worker 生命周期绑定及经 JNA 直调 `libbinder_ndk.so` / `libshim.so` 完成 `IBinder` ↔ `AIBinder*` 端点桥接；零自定义 JNI 导出，不参与 PB 编解码与热路径转发 |
+| `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、校验运行时引导参数并派生各协议区地址；经 `cxx.rs` 对接生成 `BnExecutor` 服务端并导出纯 C ABI `rosetta_executor_create_binder` |
 
 ### 同类结构的取舍
 
@@ -193,7 +194,7 @@ sequenceDiagram
 | 执行线程中断 | 每次 `createThread` 交付读端，由新 `a64-exec` 线程绑定自己 | `SIGCHLD` | 原生线程退出时释放读端；Sentry 地址空间回收时释放写端 |
 | 强制终止 | `attach` 交付读端，由执行端绑定 executor 自身进程（`F_OWNER_PID`） | `SIGKILL`，终结整个 executor 进程 | 执行端对象回收时释放读端，`stop` 不提前关闭；Sentry 地址空间回收时释放写端 |
 
-Sentry 创建 pipe，保留写端；Go 侧通过 NDK Binder `AParcel_writeParcelFileDescriptor` 直接借用读端 FD 写入事务（不 `dup`、不经过 Kotlin `ParcelFileDescriptor`），Binder 驱动复制到接收进程后，Rust 在读取 Parcel 后立刻用 `OwnedFd` 接管并补齐 `FD_CLOEXEC`。启动失败不发布 TID，不降级为数字 `tgkill` 或远程代发。地址空间最终退役关闭终止端点，再通过[原 Worker Binder 死亡确认](../workers/executor-pool.md#最终退役)完成回收；空闲借出/归还保留端点。
+Sentry 创建 pipe，保留写端；Go 侧通过 `BpExecutor`（`BorrowedScopedFd` 封装裸 FD 并在析构时 `release()`）直接借用读端 FD 写入事务（调用侧不 `dup`、不经过 Kotlin `ParcelFileDescriptor`），Binder 驱动复制到接收进程后，`BnExecutor` 经 `cxx.rs` 将借用句柄传入 Rust，Rust 立刻用 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`。启动失败不发布 TID，不降级为数字 `tgkill` 或远程代发。地址空间最终退役关闭终止端点，再通过[原 Worker Binder 死亡确认](../workers/executor-pool.md#最终退役)完成回收；空闲借出/归还保留端点。
 
 内核的 `F_SETOWN_EX` 保存 `struct pid` 引用，而非在发送时重新按数字查找目标。中断绑定发生在接收线程本身，终止端点绑定当前进程本身，不存在先取得 PID/TID、待对象退出后再绑定到新对象的窗口。终止端点的目标和 FD 均不跟随辅助线程退出，保证执行线程收尾卡住时仍可强制终止整个进程。Supervisor 继续管理启动身份和生命周期，不参与每次中断。
 

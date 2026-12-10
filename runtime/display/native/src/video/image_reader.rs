@@ -8,81 +8,18 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use ndk::hardware_buffer::{HardwareBuffer, HardwareBufferUsage};
+use ndk::media::image_reader::ImageFormat;
+use ndk_sys::{
+    AImage, AImage_delete, AImage_deleteAsync, AImage_getCropRect, AImage_getHardwareBuffer,
+    AImage_getHeight, AImage_getNumberOfPlanes, AImage_getPlaneData, AImage_getPlanePixelStride,
+    AImage_getPlaneRowStride, AImage_getWidth, AImageReader, AImageReader_ImageListener,
+    AImageReader_acquireNextImageAsync, AImageReader_delete, AImageReader_getWindow,
+    AImageReader_newWithUsage, AImageReader_setImageListener, media_status_t,
+};
 use rustix::io::{dup, pwrite};
 
-use crate::presenter::ahb_2d::{
-    AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, ARect,
-    OwnedAhb,
-};
-
-pub const AIMAGE_FORMAT_PRIVATE: i32 = 0x22;
-pub const AIMAGE_FORMAT_YUV_420_888: i32 = 0x23;
-
-const AHARDWAREBUFFER_USAGE_CPU_READ_RARELY: u64 = 2;
-const AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN: u64 = 3;
-const AMEDIA_OK: i32 = 0;
-const AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE: i32 = -30001;
-
-#[repr(C)]
-pub struct AImageReader {
-    _opaque: [u8; 0],
-}
-
-#[repr(C)]
-pub struct AImage {
-    _opaque: [u8; 0],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct AImageReaderImageListener {
-    context: *mut c_void,
-    on_image_available: Option<unsafe extern "C" fn(*mut c_void, *mut AImageReader)>,
-}
-
-unsafe extern "C" {
-    fn AImageReader_newWithUsage(
-        width: i32,
-        height: i32,
-        format: i32,
-        usage: u64,
-        max_images: i32,
-        reader: *mut *mut AImageReader,
-    ) -> i32;
-    fn AImageReader_delete(reader: *mut AImageReader);
-    fn AImageReader_getWindow(reader: *mut AImageReader, window: *mut *mut c_void) -> i32;
-    fn AImageReader_setImageListener(
-        reader: *mut AImageReader,
-        listener: *mut AImageReaderImageListener,
-    ) -> i32;
-    fn AImageReader_acquireNextImageAsync(
-        reader: *mut AImageReader,
-        image: *mut *mut AImage,
-        acquire_fence_fd: *mut i32,
-    ) -> i32;
-
-    fn AImage_delete(image: *mut AImage);
-    fn AImage_deleteAsync(image: *mut AImage, release_fence_fd: i32);
-    fn AImage_getWidth(image: *const AImage, width: *mut i32) -> i32;
-    fn AImage_getHeight(image: *const AImage, height: *mut i32) -> i32;
-    fn AImage_getCropRect(image: *const AImage, out_rect: *mut ARect) -> i32;
-    fn AImage_getHardwareBuffer(image: *const AImage, buffer: *mut *mut c_void) -> i32;
-    fn AImage_getNumberOfPlanes(image: *const AImage, num_planes: *mut i32) -> i32;
-    fn AImage_getPlaneData(
-        image: *const AImage,
-        plane_idx: i32,
-        data: *mut *mut u8,
-        data_length: *mut i32,
-    ) -> i32;
-    fn AImage_getPlaneRowStride(image: *const AImage, plane_idx: i32, row_stride: *mut i32) -> i32;
-    fn AImage_getPlanePixelStride(
-        image: *const AImage,
-        plane_idx: i32,
-        pixel_stride: *mut i32,
-    ) -> i32;
-
-    fn AHardwareBuffer_acquire(buffer: *mut c_void);
-}
+use crate::presenter::ahb_2d::{ARect, OwnedAhb};
 
 struct ListenerBox {
     on_available: Box<dyn Fn() + Send + Sync>,
@@ -130,20 +67,20 @@ impl VideoImageReader {
         let clamped_pool = max_images.clamp(4, 32) as i32;
         let (format, usage) = if ten_bit {
             (
-                AIMAGE_FORMAT_PRIVATE,
-                AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
+                ImageFormat::PRIVATE,
+                HardwareBufferUsage::GPU_SAMPLED_IMAGE | HardwareBufferUsage::COMPOSER_OVERLAY,
             )
         } else {
             let cpu_flag = if cpu_readable {
-                AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN
+                HardwareBufferUsage::CPU_READ_OFTEN
             } else {
-                AHARDWAREBUFFER_USAGE_CPU_READ_RARELY
+                HardwareBufferUsage::CPU_READ_RARELY
             };
             (
-                AIMAGE_FORMAT_YUV_420_888,
+                ImageFormat::YUV_420_888,
                 cpu_flag
-                    | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
-                    | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
+                    | HardwareBufferUsage::GPU_SAMPLED_IMAGE
+                    | HardwareBufferUsage::COMPOSER_OVERLAY,
             )
         };
 
@@ -152,71 +89,81 @@ impl VideoImageReader {
         let mut raw: *mut AImageReader = std::ptr::null_mut();
         // SAFETY: Valid output pointer and `AImageReader_newWithUsage` arguments.
         let mut rc = unsafe {
-            AImageReader_newWithUsage(clamped_w, clamped_h, format, usage, actual_pool, &mut raw)
+            AImageReader_newWithUsage(
+                clamped_w,
+                clamped_h,
+                i32::from(format),
+                usage.bits(),
+                actual_pool,
+                &mut raw,
+            )
         };
-        if rc != AMEDIA_OK && actual_pool > 16 {
+        if rc != media_status_t::AMEDIA_OK && actual_pool > 16 {
             actual_pool = 16;
             // SAFETY: Valid output pointer and `AImageReader_newWithUsage` arguments.
             rc = unsafe {
                 AImageReader_newWithUsage(
                     clamped_w,
                     clamped_h,
-                    format,
-                    usage,
+                    i32::from(format),
+                    usage.bits(),
                     actual_pool,
                     &mut raw,
                 )
             };
         }
-        if rc != AMEDIA_OK && !ten_bit {
+        if rc != media_status_t::AMEDIA_OK && !ten_bit {
             let fallback_fmt = if cpu_readable {
-                AIMAGE_FORMAT_YUV_420_888
+                ImageFormat::YUV_420_888
             } else {
-                AIMAGE_FORMAT_PRIVATE
+                ImageFormat::PRIVATE
             };
             let fallback_usage = if cpu_readable {
-                AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
+                HardwareBufferUsage::CPU_READ_OFTEN | HardwareBufferUsage::GPU_SAMPLED_IMAGE
             } else {
-                AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY
+                HardwareBufferUsage::GPU_SAMPLED_IMAGE | HardwareBufferUsage::COMPOSER_OVERLAY
             };
             // SAFETY: Valid output pointer and `AImageReader_newWithUsage` arguments.
             rc = unsafe {
                 AImageReader_newWithUsage(
                     clamped_w,
                     clamped_h,
-                    fallback_fmt,
-                    fallback_usage,
+                    i32::from(fallback_fmt),
+                    fallback_usage.bits(),
                     actual_pool,
                     &mut raw,
                 )
             };
-            if rc == AMEDIA_OK {
+            if rc == media_status_t::AMEDIA_OK {
                 actual_format = fallback_fmt;
             }
         }
         let reader = NonNull::new(raw).ok_or_else(|| {
             format!(
-                "AImageReader_newWithUsage({clamped_w}x{clamped_h}, fmt={actual_format:#x}, pool={actual_pool}) failed (rc={rc})"
+                "AImageReader_newWithUsage({clamped_w}x{clamped_h}, fmt={:#x}, pool={actual_pool}) failed (rc={})",
+                i32::from(actual_format),
+                rc.0
             )
         })?;
 
         let listener_ctx = Box::into_raw(Box::new(ListenerBox {
             on_available: Box::new(on_available),
         }));
-        let mut listener = AImageReaderImageListener {
+        let mut listener = AImageReader_ImageListener {
             context: listener_ctx.cast(),
-            on_image_available: Some(image_available_trampoline),
+            onImageAvailable: Some(image_available_trampoline),
         };
         // SAFETY: `reader` is live and `listener_ctx` remains valid until unregistered in Drop.
         let set_rc = unsafe { AImageReader_setImageListener(reader.as_ptr(), &mut listener) };
-        if set_rc != AMEDIA_OK {
+        if set_rc != media_status_t::AMEDIA_OK {
             // SAFETY: Cleaning up on error before returning.
             unsafe {
                 AImageReader_delete(reader.as_ptr());
                 drop(Box::from_raw(listener_ctx));
             }
             return Err(format!(
-                "AImageReader_setImageListener failed (rc={set_rc})"
+                "AImageReader_setImageListener failed (rc={})",
+                set_rc.0
             ));
         }
 
@@ -224,17 +171,17 @@ impl VideoImageReader {
             reader,
             listener_ctx,
             max_images: actual_pool as usize,
-            cpu_readable: actual_format == AIMAGE_FORMAT_YUV_420_888,
+            cpu_readable: actual_format == ImageFormat::YUV_420_888,
         })
     }
 
     /// Returns the unowned `ANativeWindow*` handle for `ANativeWindow_toSurface` (owned by reader).
     pub fn native_window_handle(&self) -> Result<u64, String> {
-        let mut win: *mut c_void = std::ptr::null_mut();
+        let mut win: *mut ndk_sys::ANativeWindow = std::ptr::null_mut();
         // SAFETY: `self.reader` is live and `win` is valid stack output storage.
         let rc = unsafe { AImageReader_getWindow(self.reader.as_ptr(), &mut win) };
-        if rc != AMEDIA_OK || win.is_null() {
-            return Err(format!("AImageReader_getWindow failed (rc={rc})"));
+        if rc != media_status_t::AMEDIA_OK || win.is_null() {
+            return Err(format!("AImageReader_getWindow failed (rc={})", rc.0));
         }
         Ok(win as usize as u64)
     }
@@ -252,16 +199,17 @@ impl VideoImageReader {
         let rc = unsafe {
             AImageReader_acquireNextImageAsync(self.reader.as_ptr(), &mut raw_img, &mut fence_fd)
         };
-        if rc == AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE {
+        if rc == media_status_t::AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE {
             return Ok(None);
         }
-        if rc != AMEDIA_OK {
+        if rc != media_status_t::AMEDIA_OK {
             if fence_fd >= 0 {
                 // SAFETY: Closing leaked fence FD on error.
                 unsafe { libc::close(fence_fd) };
             }
             return Err(format!(
-                "AImageReader_acquireNextImageAsync failed (rc={rc})"
+                "AImageReader_acquireNextImageAsync failed (rc={})",
+                rc.0
             ));
         }
         let image = NonNull::new(raw_img)
@@ -273,38 +221,49 @@ impl VideoImageReader {
             None
         };
 
-        let mut ahb_ptr: *mut c_void = std::ptr::null_mut();
+        let mut ahb_ptr: *mut ndk_sys::AHardwareBuffer = std::ptr::null_mut();
         // SAFETY: `image` is live; `AImage_getHardwareBuffer` returns a borrowed AHB pointer.
         let ahb_rc = unsafe { AImage_getHardwareBuffer(image.as_ptr(), &mut ahb_ptr) };
-        let Some(ahb_nn) = NonNull::new(ahb_ptr).filter(|_| ahb_rc == AMEDIA_OK) else {
+        let Some(ahb_nn) = NonNull::new(ahb_ptr).filter(|_| ahb_rc == media_status_t::AMEDIA_OK)
+        else {
             // SAFETY: Closing acquired image on error.
             unsafe { AImage_delete(image.as_ptr()) };
-            return Err(format!("AImage_getHardwareBuffer failed (rc={ahb_rc})"));
+            return Err(format!("AImage_getHardwareBuffer failed (rc={})", ahb_rc.0));
         };
-        // SAFETY: Taking an owned ref on the AHB so `OwnedAhb` clones remain valid safely.
-        unsafe { AHardwareBuffer_acquire(ahb_nn.as_ptr()) };
-        // SAFETY: `ahb_nn` now has an owned ref from `AHardwareBuffer_acquire` above.
-        let ahb = unsafe { OwnedAhb::from_raw(ahb_nn) };
+        // SAFETY: `ahb_nn` is borrowed from the live `image`; `acquire()` creates an owned ref.
+        let ahb = OwnedAhb::from_ref(unsafe { HardwareBuffer::from_ptr(ahb_nn) }.acquire());
 
         let mut w = 0i32;
         let mut h = 0i32;
-        let mut crop = ARect::default();
+        let mut crop = ndk_sys::AImageCropRect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         // SAFETY: Querying immutable image geometry while `image` is live.
-        unsafe {
+        let resolved_crop = unsafe {
             let _ = AImage_getWidth(image.as_ptr(), &mut w);
             let _ = AImage_getHeight(image.as_ptr(), &mut h);
-            if AImage_getCropRect(image.as_ptr(), &mut crop) != AMEDIA_OK
-                || crop.right <= crop.left
-                || crop.bottom <= crop.top
+            if AImage_getCropRect(image.as_ptr(), &mut crop) == media_status_t::AMEDIA_OK
+                && crop.right > crop.left
+                && crop.bottom > crop.top
             {
-                crop = ARect {
+                ARect {
+                    left: crop.left,
+                    top: crop.top,
+                    right: crop.right,
+                    bottom: crop.bottom,
+                }
+            } else {
+                ARect {
                     left: 0,
                     top: 0,
                     right: w.max(1),
                     bottom: h.max(1),
-                };
+                }
             }
-        }
+        };
 
         in_flight.fetch_add(1, Ordering::AcqRel);
         Ok(Some(OwnedVideoImage {
@@ -314,7 +273,7 @@ impl VideoImageReader {
             release_fence: Mutex::new(None),
             width: w.max(1),
             height: h.max(1),
-            crop,
+            crop: resolved_crop,
             dataspace,
             cpu_readable: self.cpu_readable,
             in_flight,
@@ -325,9 +284,9 @@ impl VideoImageReader {
 
 impl Drop for VideoImageReader {
     fn drop(&mut self) {
-        let mut null_listener = AImageReaderImageListener {
+        let mut null_listener = AImageReader_ImageListener {
             context: std::ptr::null_mut(),
-            on_image_available: None,
+            onImageAvailable: None,
         };
         // SAFETY: Clearing listener before deleting reader guarantees callback never runs on freed box.
         unsafe {
@@ -391,9 +350,10 @@ impl OwnedVideoImage {
         let mut num_planes = 0i32;
         // SAFETY: `self.image` is live for the entire `&self` borrow.
         let rc = unsafe { AImage_getNumberOfPlanes(self.image.as_ptr(), &mut num_planes) };
-        if rc != AMEDIA_OK || num_planes < 3 {
+        if rc != media_status_t::AMEDIA_OK || num_planes < 3 {
             return Err(format!(
-                "AImage_getNumberOfPlanes failed (rc={rc}, planes={num_planes})"
+                "AImage_getNumberOfPlanes failed (rc={}, planes={num_planes})",
+                rc.0
             ));
         }
 
@@ -477,16 +437,17 @@ impl OwnedVideoImage {
         let rc_row = unsafe { AImage_getPlaneRowStride(self.image.as_ptr(), idx, &mut row_stride) };
         // SAFETY: `self.image` is live and output pointers are valid stack storage.
         let rc_px = unsafe { AImage_getPlanePixelStride(self.image.as_ptr(), idx, &mut px_stride) };
-        if rc_data != AMEDIA_OK
-            || rc_row != AMEDIA_OK
-            || rc_px != AMEDIA_OK
+        if rc_data != media_status_t::AMEDIA_OK
+            || rc_row != media_status_t::AMEDIA_OK
+            || rc_px != media_status_t::AMEDIA_OK
             || ptr.is_null()
             || len <= 0
             || row_stride <= 0
             || px_stride <= 0
         {
             return Err(format!(
-                "AImage plane[{idx}] query failed (rc={rc_data}/{rc_row}/{rc_px}, len={len})"
+                "AImage plane[{idx}] query failed (rc={}/{}/{}, len={len})",
+                rc_data.0, rc_row.0, rc_px.0
             ));
         }
         Ok((

@@ -1,12 +1,16 @@
 load("@rules_android//toolchains/android:toolchain.bzl", "android_toolchain")
 load("//bazel/rules:mockable_jar.bzl", "mockable_android_jar")
+load(":sdk_extras.bzl", "android_sdk_extras_toolchain")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "extensions.bzl",
     "extract_linux_sdk.py",
+    "sdk_extras.bzl",
 ])
+
+toolchain_type(name = "extras_toolchain_type")
 
 _RBE_EXEC_COMPAT = [
     "@platforms//os:linux",
@@ -81,4 +85,28 @@ toolchain(
 
 mockable_android_jar(
     name = "mockable_android_jar",
+)
+
+android_sdk_extras_toolchain(
+    name = "rbe_android_sdk_extras_impl",
+    libbinder_ndk_cpp_hdrs = "@android_sdk_linux_x86_64//:libbinder_ndk_cpp_hdrs",
+)
+
+toolchain(
+    name = "toolchain_rbe_android_sdk_extras",
+    exec_compatible_with = _RBE_EXEC_COMPAT,
+    toolchain = ":rbe_android_sdk_extras_impl",
+    toolchain_type = ":extras_toolchain_type",
+)
+
+android_sdk_extras_toolchain(
+    name = "local_android_sdk_extras_impl",
+    libbinder_ndk_cpp_hdrs = "@android_sdk_tools//:libbinder_ndk_cpp_hdrs",
+)
+
+toolchain(
+    name = "toolchain_local_android_sdk_extras",
+    exec_compatible_with = ["//bazel/platforms:local"],
+    toolchain = ":local_android_sdk_extras_impl",
+    toolchain_type = ":extras_toolchain_type",
 )

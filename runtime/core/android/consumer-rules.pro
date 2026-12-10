@@ -1,7 +1,6 @@
-# 保留 NDK Binder JNI 入口类与方法名，避免 R8 混淆导致动态符号查找失败。
--keep class com.github.rosetta.sys.core.ExecutorNative {
-    public static native android.os.IBinder nativeCreateEndpoint(int, int, java.lang.String);
-}
--keep class com.github.rosetta.sys.core.ExecutorBinder {
-    public static native long nativeAdopt(android.os.IBinder);
-}
+# JNA 的 Android 规则保留 NDK Binder / libshim 原生调用所需的 JNI 查找与反射访问成员。
+# https://github.com/java-native-access/jna/blob/master/www/FrequentlyAskedQuestions.md#jna-on-android
+-dontwarn java.awt.*
+-keep class com.sun.jna.* { *; }
+-keep class * extends com.sun.jna.* { *; }
+-keepclassmembers class * extends com.sun.jna.* { public *; }

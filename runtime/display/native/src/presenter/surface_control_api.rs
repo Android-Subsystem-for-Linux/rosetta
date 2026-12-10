@@ -1,148 +1,49 @@
-//! Direct NDK API 29 `ASurfaceControl` / `ASurfaceTransaction` bindings, optional API 31+
-//! color-layer bounds helpers, and Android system property utilities.
+//! NDK API 29 `ASurfaceControl` / `ASurfaceTransaction` bindings generated from NDK headers via
+//! `bindgen`, optional API 31+ color-layer bounds helpers, and Android system property utilities.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_void};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::OnceLock;
 
-use crate::bridge::{
-    ADATASPACE_SRGB, FrameResult, HdrMetadataCta8613, HdrMetadataSmpte2086, ROSETTA_BLEND_NONE,
-    RosettaComposeLayer,
-};
+use crate::bridge::{ADATASPACE_SRGB, FrameResult, ROSETTA_BLEND_NONE, RosettaComposeLayer};
 use crate::viewport::{LayerGeometry, clip_layer_to_bounds};
 
 use super::FrameResultFn;
 use super::ahb_2d::{ARect, OwnedAhb};
 
-pub type ASurfaceControl = c_void;
-pub type ASurfaceTransaction = c_void;
-pub type ASurfaceTransactionStats = c_void;
-
-pub const ASURFACE_TRANSACTION_VISIBILITY_SHOW: i8 = 1;
-
-pub const ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT: i8 = 1;
-pub const ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE: i8 = 2;
-
-pub type OnCompleteFn =
-    unsafe extern "C" fn(context: *mut c_void, stats: *mut ASurfaceTransactionStats);
-
-unsafe extern "C" {
-    fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
-    fn android_get_device_api_level() -> c_int;
-
-    pub(super) fn ASurfaceControl_createFromWindow(
-        window: *mut c_void,
-        debug_name: *const c_char,
-    ) -> *mut ASurfaceControl;
-    pub(super) fn ASurfaceControl_create(
-        parent: *mut ASurfaceControl,
-        debug_name: *const c_char,
-    ) -> *mut ASurfaceControl;
-    pub(super) fn ASurfaceControl_release(surface_control: *mut ASurfaceControl);
-
-    pub(super) fn ASurfaceTransaction_create() -> *mut ASurfaceTransaction;
-    pub(super) fn ASurfaceTransaction_delete(transaction: *mut ASurfaceTransaction);
-    pub(super) fn ASurfaceTransaction_apply(transaction: *mut ASurfaceTransaction);
-    pub(super) fn ASurfaceTransaction_setOnComplete(
-        transaction: *mut ASurfaceTransaction,
-        context: *mut c_void,
-        func: OnCompleteFn,
-    );
-    pub(super) fn ASurfaceTransaction_reparent(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        new_parent: *mut ASurfaceControl,
-    );
-    pub(super) fn ASurfaceTransaction_setVisibility(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        visibility: i8,
-    );
-    pub(super) fn ASurfaceTransaction_setZOrder(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        z_order: i32,
-    );
-    pub(super) fn ASurfaceTransaction_setBuffer(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        buffer: *mut c_void,
-        acquire_fence_fd: c_int,
-    );
-    pub(super) fn ASurfaceTransaction_setColor(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        r: f32,
-        g: f32,
-        b: f32,
-        alpha: f32,
-        dataspace: i32,
-    );
-    pub(super) fn ASurfaceTransaction_setGeometry(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        source: *const ARect,
-        destination: *const ARect,
-        transform: i32,
-    );
-    pub(super) fn ASurfaceTransaction_setBufferTransparency(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        transparency: i8,
-    );
-    pub(super) fn ASurfaceTransaction_setBufferAlpha(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        alpha: f32,
-    );
-    pub(super) fn ASurfaceTransaction_setBufferDataSpace(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        dataspace: i32,
-    );
-    pub(super) fn ASurfaceTransaction_setDamageRegion(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        rects: *const ARect,
-        count: u32,
-    );
-    pub(super) fn ASurfaceTransaction_setHdrMetadata_smpte2086(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        metadata: *const HdrMetadataSmpte2086,
-    );
-    pub(super) fn ASurfaceTransaction_setHdrMetadata_cta861_3(
-        transaction: *mut ASurfaceTransaction,
-        surface_control: *mut ASurfaceControl,
-        metadata: *const HdrMetadataCta8613,
-    );
-
-    pub(super) fn ASurfaceTransactionStats_getLatchTime(
-        stats: *mut ASurfaceTransactionStats,
-    ) -> i64;
-    pub(super) fn ASurfaceTransactionStats_getPresentFenceFd(
-        stats: *mut ASurfaceTransactionStats,
-    ) -> c_int;
-    pub(super) fn ASurfaceTransactionStats_getASurfaceControls(
-        stats: *mut ASurfaceTransactionStats,
-        out_controls: *mut *mut *mut ASurfaceControl,
-        out_size: *mut usize,
-    );
-    pub(super) fn ASurfaceTransactionStats_releaseASurfaceControls(
-        controls: *mut *mut ASurfaceControl,
-    );
-    pub(super) fn ASurfaceTransactionStats_getPreviousReleaseFenceFd(
-        stats: *mut ASurfaceTransactionStats,
-        surface_control: *mut ASurfaceControl,
-    ) -> c_int;
+#[allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code
+)]
+mod sys {
+    include!(concat!(env!("OUT_DIR"), "/surface_control_sys.rs"));
 }
 
-/// Reads an Android system property via libc `__system_property_get`.
+pub(super) use sys::{
+    ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE, ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT,
+    ASURFACE_TRANSACTION_VISIBILITY_SHOW, ASurfaceControl, ASurfaceControl_create,
+    ASurfaceControl_createFromWindow, ASurfaceControl_release, ASurfaceTransaction,
+    ASurfaceTransaction_apply, ASurfaceTransaction_create, ASurfaceTransaction_delete,
+    ASurfaceTransaction_reparent, ASurfaceTransaction_setBuffer,
+    ASurfaceTransaction_setBufferAlpha, ASurfaceTransaction_setBufferDataSpace,
+    ASurfaceTransaction_setBufferTransparency, ASurfaceTransaction_setColor,
+    ASurfaceTransaction_setDamageRegion, ASurfaceTransaction_setGeometry,
+    ASurfaceTransaction_setHdrMetadata_cta861_3, ASurfaceTransaction_setHdrMetadata_smpte2086,
+    ASurfaceTransaction_setOnComplete, ASurfaceTransaction_setVisibility,
+    ASurfaceTransaction_setZOrder, ASurfaceTransactionStats,
+    ASurfaceTransactionStats_getASurfaceControls, ASurfaceTransactionStats_getLatchTime,
+    ASurfaceTransactionStats_getPresentFenceFd, ASurfaceTransactionStats_getPreviousReleaseFenceFd,
+    ASurfaceTransactionStats_releaseASurfaceControls,
+};
+
+/// Reads an Android system property via `libc::__system_property_get`.
 pub fn read_system_property(name: &CStr) -> Option<String> {
     let mut buf = [0u8; 92];
     // SAFETY: `name` is NUL-terminated and `buf` has PROP_VALUE_MAX (92) writable bytes.
-    let len = unsafe { __system_property_get(name.as_ptr(), buf.as_mut_ptr().cast()) };
+    let len = unsafe { libc::__system_property_get(name.as_ptr(), buf.as_mut_ptr().cast()) };
     if len <= 0 {
         return None;
     }
@@ -158,7 +59,7 @@ pub fn read_system_property(name: &CStr) -> Option<String> {
 /// Returns the running Android device's SDK API level via Bionic `android_get_device_api_level`.
 pub fn device_api_level() -> i32 {
     // SAFETY: `android_get_device_api_level` is a thread-safe Bionic API 29+ libc function.
-    unsafe { android_get_device_api_level() }
+    unsafe { sys::android_get_device_api_level() }
 }
 
 /// Optional Android API 31+ helpers for crisp color-layer bounds and root clipping.
@@ -415,20 +316,24 @@ pub(super) unsafe fn apply_buffer_layer_tx(
         .hdr_metadata
         .smpte2086
         .as_ref()
-        .map_or(std::ptr::null(), std::ptr::from_ref);
+        .map_or(std::ptr::null_mut(), |m| {
+            std::ptr::from_ref(m).cast_mut().cast()
+        });
     let cta_ptr = layer
         .hdr_metadata
         .cta861_3
         .as_ref()
-        .map_or(std::ptr::null(), std::ptr::from_ref);
+        .map_or(std::ptr::null_mut(), |m| {
+            std::ptr::from_ref(m).cast_mut().cast()
+        });
     // SAFETY: Caller guarantees `tx`, `sc`, and `ahb` are valid; `setBuffer` takes ownership of `acq_fd`.
     unsafe {
-        ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ptr(), acq_fd);
+        ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ndk_ptr(), acq_fd);
         ASurfaceTransaction_setGeometry(tx, sc, src_rect, dst_rect, layer.transform as i32);
         ASurfaceTransaction_setZOrder(tx, sc, z_order);
         ASurfaceTransaction_setBufferAlpha(tx, sc, layer.alpha.clamp(0.0, 1.0));
         ASurfaceTransaction_setBufferTransparency(tx, sc, transparency);
-        ASurfaceTransaction_setBufferDataSpace(tx, sc, dataspace);
+        ASurfaceTransaction_setBufferDataSpace(tx, sc, dataspace as _);
         match damage_arect {
             Some(ref dmg) => ASurfaceTransaction_setDamageRegion(tx, sc, dmg, 1),
             None => ASurfaceTransaction_setDamageRegion(tx, sc, std::ptr::null(), 0),
@@ -462,7 +367,7 @@ pub(super) unsafe fn apply_color_layer_tx(
     };
     // SAFETY: Caller guarantees `tx` and `sc` are live.
     unsafe {
-        ASurfaceTransaction_setColor(tx, sc, r, g, b, a_norm, ADATASPACE_SRGB);
+        ASurfaceTransaction_setColor(tx, sc, r, g, b, a_norm, ADATASPACE_SRGB as _);
         if let Some(bounds) = api31_color_bounds() {
             let crop = ARect {
                 left: 0,

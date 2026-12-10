@@ -4,6 +4,7 @@ load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_sha
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:transitions.bzl", "android_gfxstream_so")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -157,9 +158,24 @@ cc_import(
 cargo_build_script(
     name = "rosetta_display_build_script",
     srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "DISPLAY_ANDROID_API": str(ANDROID_MIN_SDK),
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+    },
     crate_features = ["android-display"],
     crate_name = "build_script_build",
+    data = [
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
+    ],
     edition = "2024",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        "@crates//:bindgen",
+    ],
 )
 
 rust_shared_library(
@@ -179,6 +195,7 @@ rust_shared_library(
         "@crates//:android_logger",
         "@crates//:ash",
         "@crates//:magma-gpu",
+        "@crates//:ndk",
         "@crates//:ndk-sys",
         "@crates//:uniffi",
     ],

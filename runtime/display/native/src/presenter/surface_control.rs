@@ -26,6 +26,10 @@ struct BufferSlot {
     last_geometry: Option<(ARect, ARect, u32)>,
 }
 
+fn arect_eq(a: ARect, b: ARect) -> bool {
+    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+}
+
 struct ColorSlot {
     sc: NonNull<ASurfaceControl>,
     in_tree: bool,
@@ -264,8 +268,11 @@ impl SurfaceControlPresenter {
                         replaced_by_sc.insert(sc as usize, prev);
                     }
                     let geom = (src_rect, dst_rect, layer.transform);
-                    let can_partial_damage =
-                        was_in_tree && prev_cb.is_some() && slot.last_geometry == Some(geom);
+                    let can_partial_damage = was_in_tree
+                        && prev_cb.is_some()
+                        && slot.last_geometry.is_some_and(|(s, d, t)| {
+                            arect_eq(s, src_rect) && arect_eq(d, dst_rect) && t == layer.transform
+                        });
                     slot.last_geometry = Some(geom);
                     if !can_partial_damage {
                         layer.damage_rect = None;
@@ -378,7 +385,7 @@ impl SurfaceControlPresenter {
         let acq_fd = acq_fence.map(IntoRawFd::into_raw_fd).unwrap_or(-1);
         // SAFETY: Submitting composed AHB and its GPU completion fence on `fallback_slot`.
         unsafe {
-            ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ptr(), acq_fd);
+            ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ndk_ptr(), acq_fd);
             ASurfaceTransaction_setGeometry(tx, sc, &full, &full, 0);
             ASurfaceTransaction_setZOrder(tx, sc, 0);
             ASurfaceTransaction_setBufferAlpha(tx, sc, 1.0);
@@ -387,10 +394,10 @@ impl SurfaceControlPresenter {
                 sc,
                 ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE,
             );
-            ASurfaceTransaction_setBufferDataSpace(tx, sc, ADATASPACE_SRGB);
+            ASurfaceTransaction_setBufferDataSpace(tx, sc, ADATASPACE_SRGB as _);
             ASurfaceTransaction_setDamageRegion(tx, sc, std::ptr::null(), 0);
-            ASurfaceTransaction_setHdrMetadata_smpte2086(tx, sc, std::ptr::null());
-            ASurfaceTransaction_setHdrMetadata_cta861_3(tx, sc, std::ptr::null());
+            ASurfaceTransaction_setHdrMetadata_smpte2086(tx, sc, std::ptr::null_mut());
+            ASurfaceTransaction_setHdrMetadata_cta861_3(tx, sc, std::ptr::null_mut());
             ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
         }
 
@@ -426,7 +433,7 @@ impl SurfaceControlPresenter {
         // SAFETY: `raw_ctx` transfers ownership to `on_surface_tx_complete`, which SurfaceFlinger
         // invokes exactly once per applied transaction and reclaims via `Box::from_raw`.
         unsafe {
-            ASurfaceTransaction_setOnComplete(tx, raw_ctx, on_surface_tx_complete);
+            ASurfaceTransaction_setOnComplete(tx, raw_ctx, Some(on_surface_tx_complete));
             ASurfaceTransaction_apply(tx);
             ASurfaceTransaction_delete(tx);
         }
@@ -442,7 +449,7 @@ impl FramePresenter for SurfaceControlPresenter {
         self.detach();
         // SAFETY: `window` is a valid live `ANativeWindow*` kept alive until `detach()`.
         let Some(root) = NonNull::new(unsafe {
-            ASurfaceControl_createFromWindow(window.as_ptr(), c"RosettaRoot".as_ptr())
+            ASurfaceControl_createFromWindow(window.as_ptr().cast(), c"RosettaRoot".as_ptr())
         }) else {
             // Non-SurfaceFlinger windows (e.g. app-side SurfaceTexture) have no parent SurfaceControl.
             warn!(
