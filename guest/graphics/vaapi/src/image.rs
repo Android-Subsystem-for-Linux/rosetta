@@ -1,8 +1,8 @@
 //! VABuffer and VAImage management plus on-demand CPU NV12/P010 readback via dma-buf mmap.
 
 use crate::{
-    driver::{Buffer, DriverState, Image, get_driver},
-    picture::{DEFAULT_SYNC_TIMEOUT, sync_surface_locked},
+    driver::{Buffer, Driver, Image, get_driver, lock_decoder},
+    picture::{DEFAULT_SYNC_TIMEOUT, sync_surface},
     sys,
     v4l2::{V4l2Frame, dmabuf_sync},
 };
@@ -11,7 +11,10 @@ use rustix::{
     io::Errno,
     mm::{MapFlags, ProtFlags, mmap, munmap},
 };
-use std::ffi::{c_int, c_short, c_uchar, c_uint, c_ushort, c_void};
+use std::{
+    ffi::{c_int, c_short, c_uchar, c_uint, c_ushort, c_void},
+    sync::Arc,
+};
 
 const MAX_VA_BUFFER_BYTES: usize = 256 * 1024 * 1024;
 
@@ -292,6 +295,7 @@ pub(crate) unsafe extern "C" fn va_destroy_image(
 }
 
 struct ReadbackTarget {
+    owner_ctx: sys::VAContextID,
     dmabuf_fd: OwnedFd,
     frame: V4l2Frame,
     img_w: u32,
@@ -299,50 +303,81 @@ struct ReadbackTarget {
     dst_buf_id: sys::VABufferID,
 }
 
+struct CapturePinGuard<'a> {
+    driver: &'a Driver,
+    ctx_id: sys::VAContextID,
+    cap_index: u32,
+}
+
+impl Drop for CapturePinGuard<'_> {
+    fn drop(&mut self) {
+        self.driver
+            .lock_state()
+            .unpin_capture(self.ctx_id, self.cap_index);
+    }
+}
+
 fn prepare_image_readback(
-    st: &mut DriverState,
+    d: &Driver,
     surface: sys::VASurfaceID,
     image_id: sys::VAImageID,
 ) -> Result<ReadbackTarget, sys::VAStatus> {
-    if !st.surfaces.contains_key(&surface) {
-        return Err(sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus);
+    {
+        let st = d.lock_state();
+        if !st.surfaces.contains_key(&surface) {
+            return Err(sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus);
+        }
+        if !st.images.contains_key(&image_id) {
+            return Err(sys::VA_STATUS_ERROR_INVALID_IMAGE as sys::VAStatus);
+        }
     }
-    if !st.images.contains_key(&image_id) {
-        return Err(sys::VA_STATUS_ERROR_INVALID_IMAGE as sys::VAStatus);
-    }
-    let sync_st = sync_surface_locked(st, surface, Some(DEFAULT_SYNC_TIMEOUT));
+    let sync_st = sync_surface(d, surface, Some(DEFAULT_SYNC_TIMEOUT));
     if sync_st != sys::VA_STATUS_SUCCESS as sys::VAStatus {
         return Err(sync_st);
     }
-    let Some((frame, owner_ctx)) = st
-        .surfaces
-        .get(&surface)
-        .and_then(|s| Some((s.frame?, s.owner_ctx?)))
-    else {
-        return Err(sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus);
+    let (frame, owner_ctx, img_w, img_h, dst_buf_id, dec) = {
+        let mut st = d.lock_state();
+        let Some((frame, owner_ctx)) = st
+            .surfaces
+            .get(&surface)
+            .and_then(|s| Some((s.frame?, s.owner_ctx?)))
+        else {
+            return Err(sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus);
+        };
+        let Some(img) = st.images.get(&image_id) else {
+            return Err(sys::VA_STATUS_ERROR_INVALID_IMAGE as sys::VAStatus);
+        };
+        let expected_va_fourcc = if frame.fourcc == sys::ASL_V4L2_PIX_FMT_P010 {
+            sys::VA_FOURCC_P010
+        } else {
+            sys::VA_FOURCC_NV12
+        };
+        if img.format.fourcc != expected_va_fourcc {
+            return Err(sys::VA_STATUS_ERROR_INVALID_IMAGE_FORMAT as sys::VAStatus);
+        }
+        let (img_w, img_h, dst_buf_id) = (img.width, img.height, img.buf_id);
+        if !st.buffers.contains_key(&dst_buf_id) {
+            return Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus);
+        }
+        let Some(dec) = st
+            .contexts
+            .get(&owner_ctx)
+            .and_then(|c| c.dec.as_ref().map(Arc::clone))
+        else {
+            return Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus);
+        };
+        st.pin_capture(owner_ctx, frame.cap_index);
+        (frame, owner_ctx, img_w, img_h, dst_buf_id, dec)
     };
-    let Some(img) = st.images.get(&image_id) else {
-        return Err(sys::VA_STATUS_ERROR_INVALID_IMAGE as sys::VAStatus);
+    let dmabuf_fd = match lock_decoder(&dec).export_capture_dmabuf(frame.cap_index) {
+        Ok(fd) => fd,
+        Err(_) => {
+            d.lock_state().unpin_capture(owner_ctx, frame.cap_index);
+            return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
+        }
     };
-    let expected_va_fourcc = if frame.fourcc == sys::ASL_V4L2_PIX_FMT_P010 {
-        sys::VA_FOURCC_P010
-    } else {
-        sys::VA_FOURCC_NV12
-    };
-    if img.format.fourcc != expected_va_fourcc {
-        return Err(sys::VA_STATUS_ERROR_INVALID_IMAGE_FORMAT as sys::VAStatus);
-    }
-    let (img_w, img_h, dst_buf_id) = (img.width, img.height, img.buf_id);
-    if !st.buffers.contains_key(&dst_buf_id) {
-        return Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus);
-    }
-    let Some(dec) = st.contexts.get(&owner_ctx).and_then(|c| c.dec.as_ref()) else {
-        return Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus);
-    };
-    let dmabuf_fd = dec
-        .export_capture_dmabuf(frame.cap_index)
-        .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
     Ok(ReadbackTarget {
+        owner_ctx,
         dmabuf_fd,
         frame,
         img_w,
@@ -404,12 +439,14 @@ pub(crate) unsafe extern "C" fn va_get_image(
     }
     // SAFETY: Caller passes valid `ctx`.
     let d = unsafe { get_driver(ctx) };
-    let target = {
-        let mut st = d.lock_state();
-        match prepare_image_readback(&mut st, surface, image_id) {
-            Ok(t) => t,
-            Err(status) => return status,
-        }
+    let target = match prepare_image_readback(d, surface, image_id) {
+        Ok(t) => t,
+        Err(status) => return status,
+    };
+    let _pin_guard = CapturePinGuard {
+        driver: d,
+        ctx_id: target.owner_ctx,
+        cap_index: target.frame.cap_index,
     };
 
     let map_len = (target.frame.uv_offset as usize)

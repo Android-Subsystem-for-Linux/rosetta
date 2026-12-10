@@ -7,7 +7,7 @@ use crate::{
 use std::{
     collections::HashMap,
     ffi::{c_int, c_uint, c_void},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,7 +53,7 @@ pub(crate) struct Context {
     pub height: u32,
     pub rt_format: u32,
     pub num_targets: u32,
-    pub dec: Option<V4l2Decoder>,
+    pub dec: Option<Arc<Mutex<V4l2Decoder>>>,
     pub submit_gen: u32,
     pub cur_target: Option<sys::VASurfaceID>,
     pub pic_bufs: Vec<sys::VABufferID>,
@@ -63,6 +63,12 @@ pub(crate) struct Context {
     pub last_def_l0: u8,
     pub last_def_l1: u8,
     pub staging: Vec<u8>,
+    pub pinned_captures: HashMap<u32, u32>,
+    pub deferred_requeues: Vec<u32>,
+}
+
+pub(crate) fn lock_decoder(dec: &Mutex<V4l2Decoder>) -> MutexGuard<'_, V4l2Decoder> {
+    dec.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub(crate) struct DriverState {
@@ -88,10 +94,51 @@ impl DriverState {
             return;
         };
         if let Some(ctx_id) = s.owner_ctx
-            && let Some(c) = self.contexts.get(&ctx_id)
-            && let Some(dec) = c.dec.as_ref()
+            && let Some(c) = self.contexts.get_mut(&ctx_id)
         {
-            let _ = dec.requeue_capture(frame.cap_index);
+            if c.pinned_captures
+                .get(&frame.cap_index)
+                .copied()
+                .unwrap_or(0)
+                > 0
+            {
+                if !c.deferred_requeues.contains(&frame.cap_index) {
+                    c.deferred_requeues.push(frame.cap_index);
+                }
+            } else if let Some(dec) = c.dec.as_ref() {
+                let _ = lock_decoder(dec).requeue_capture(frame.cap_index);
+            }
+        }
+    }
+
+    pub(crate) fn pin_capture(&mut self, ctx_id: sys::VAContextID, cap_index: u32) {
+        if let Some(c) = self.contexts.get_mut(&ctx_id) {
+            *c.pinned_captures.entry(cap_index).or_insert(0) += 1;
+        }
+    }
+
+    pub(crate) fn unpin_capture(&mut self, ctx_id: sys::VAContextID, cap_index: u32) {
+        let Some(c) = self.contexts.get_mut(&ctx_id) else {
+            return;
+        };
+        let remaining = match c.pinned_captures.get_mut(&cap_index) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                *count
+            }
+            Some(_) => {
+                c.pinned_captures.remove(&cap_index);
+                0
+            }
+            None => 0,
+        };
+        if remaining == 0
+            && let Some(pos) = c.deferred_requeues.iter().position(|&idx| idx == cap_index)
+        {
+            c.deferred_requeues.swap_remove(pos);
+            if let Some(dec) = c.dec.as_ref() {
+                let _ = lock_decoder(dec).requeue_capture(cap_index);
+            }
         }
     }
 }
@@ -259,6 +306,8 @@ unsafe extern "C" fn va_create_context(
             last_def_l0: 0,
             last_def_l1: 0,
             staging: Vec::new(),
+            pinned_captures: HashMap::new(),
+            deferred_requeues: Vec::new(),
         },
     );
     // SAFETY: `context` was checked non-null.
@@ -280,6 +329,8 @@ unsafe extern "C" fn va_destroy_context(
         if s.owner_ctx == Some(context_id) {
             s.frame = None;
             s.owner_ctx = None;
+            s.state = SurfState::Idle;
+            s.pending_pts = 0;
         }
     }
     sys::VA_STATUS_SUCCESS as sys::VAStatus
