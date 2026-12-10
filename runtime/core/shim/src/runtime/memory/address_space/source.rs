@@ -145,27 +145,34 @@ impl AddressSpace {
     }
 
     /// 比对 guest 源码字节是否与 `expected` 完全一致（只要求可读）。
-    /// 当前线程已登记信号 fixup 时走零分配 `asm::source_matches`，否则回退内核读取。
+    /// 当前线程信号 fixup 可用且放行同步故障信号时走零分配 `asm::source_matches`，否则回退内核读取。
     pub(in crate::runtime) fn source_bytes_match(&self, start: u64, expected: &[u8]) -> bool {
         if crate::runtime::signal::Registration::has_source_fixup() {
-            // SAFETY: 当前线程已登记 runtime 信号处置（SIGSEGV/SIGBUS fixup 已就绪），
+            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
             // 映射在调用期间由调用方持有的 AS 锁或执行许可保持有效。
             unsafe { self.matches_data(start, expected) }
         } else {
-            self.read_source_bytes(start, expected.len())
-                .is_ok_and(|bytes| bytes == expected)
+            self.source_range(start, expected.len(), libc::PROT_READ)
+                .and_then(|(address, length)| self.read_source_kernel(address, length))
+                .is_ok_and(|bytes| bytes.as_slice() == expected)
         }
     }
 
     /// 检查 `pc` 处四字节指令是否完整可读（要求可读且有 guest EXEC）。
-    /// 当前线程已登记信号 fixup 时走零分配 `asm::source_readable`，否则回退内核读取。
+    /// 当前线程信号 fixup 可用且放行同步故障信号时走零分配 `asm::source_readable`，否则回退内核读取。
     pub(in crate::runtime) fn is_code_readable(&self, pc: u64) -> bool {
         if crate::runtime::signal::Registration::has_source_fixup() {
-            // SAFETY: 当前线程已登记 runtime 信号处置（SIGSEGV/SIGBUS fixup 已就绪），
+            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
             // 映射在调用期间由调用方持有的 AS 锁或执行许可保持有效。
             unsafe { self.code_readable(pc) }
         } else {
-            self.read_code(pc, 4).is_ok_and(|bytes| bytes.len() == 4)
+            self.source_range(pc, 4, libc::PROT_READ | libc::PROT_EXEC)
+                .ok()
+                .filter(|&(_, length)| length == 4)
+                .is_some_and(|(address, _)| {
+                    self.read_source_kernel(address, 4)
+                        .is_ok_and(|bytes| bytes.len() == 4)
+                })
         }
     }
 
@@ -211,9 +218,9 @@ impl AddressSpace {
 
     fn read_source(&self, start: u64, maximum: usize, required: i32) -> io::Result<Vec<u8>> {
         let (address, length) = self.source_range(start, maximum, required)?;
-        let mut bytes = Vec::<u8>::with_capacity(length);
         if crate::runtime::signal::Registration::has_source_fixup() {
-            // SAFETY: 当前线程已登记 runtime 信号处置（SIGSEGV/SIGBUS fixup 已就绪），
+            let mut bytes = Vec::<u8>::with_capacity(length);
+            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
             // `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
             if unsafe {
                 crate::runtime::asm::source_copy_uninit(
@@ -228,6 +235,11 @@ impl AddressSpace {
                 return Ok(bytes);
             }
         }
+        self.read_source_kernel(address, length)
+    }
+
+    fn read_source_kernel(&self, address: u64, length: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::<u8>::with_capacity(length);
         let local = libc::iovec {
             iov_base: bytes.as_mut_ptr().cast(),
             iov_len: length,

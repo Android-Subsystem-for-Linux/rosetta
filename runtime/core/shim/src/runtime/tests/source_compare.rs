@@ -243,20 +243,34 @@ fn safe_cold_read_works_without_registration_and_with_sync_signals_blocked() {
     ) {
         return;
     }
-    // 此子进程没有创建 ExecutionThread；public API 保持原内核读取语义。
-    let _mask = SyncMask::new(true);
+    // 此子进程先在无 ExecutionThread 下验证，再在登记 ExecutionThread 但屏蔽同步故障信号时验证。
+    let mask = SyncMask::new(true);
+    assert!(!crate::runtime::signal::Registration::has_source_fixup());
     let memory = Memory::new();
     let mut space = memory.space();
     memory.map(&mut space, 0x1000, true);
     unsafe { space.protect(0x1000, 4096, libc::PROT_READ | libc::PROT_EXEC) }.unwrap();
-    assert_eq!(space.read_code(0x1000, 32).unwrap(), pattern(0, 32));
+    let expected = pattern(0, 32);
+    assert_eq!(space.read_code(0x1000, 32).unwrap(), expected);
+    // 即使当前线程已登记 ExecutionThread，只要 SIGSEGV/SIGBUS 处于屏蔽态，
+    // 也必须禁用用户态直接解引用 fixup，避免截断 backing 上的同步 SIGBUS 被内核重置为 SIG_DFL。
+    let execution = ExecutionThread::new().unwrap();
+    assert!(!crate::runtime::signal::Registration::has_source_fixup());
+    assert!(space.source_bytes_match(0x1000, &expected));
+    assert!(space.is_code_readable(0x1000));
     rustix::fs::ftruncate(&memory.fd, 0).unwrap();
     assert_eq!(
         space.read_code(0x1000, 32).unwrap_err().raw_os_error(),
         Some(libc::EFAULT)
     );
+    assert!(!space.source_bytes_match(0x1000, &expected));
+    assert!(!space.is_code_readable(0x1000));
+    drop(mask);
+    assert!(crate::runtime::signal::Registration::has_source_fixup());
+    drop(execution);
+    assert!(!crate::runtime::signal::Registration::has_source_fixup());
     eprintln!(
-        "safe cold PV: no Registration, SEGV/BUS blocked, readable bytes correct and truncated backing returned EFAULT"
+        "safe cold PV: unregistered and registered-with-SEGV/BUS-blocked paths both fall back safely on truncated backing"
     );
     complete();
 }

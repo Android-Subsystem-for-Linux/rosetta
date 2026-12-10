@@ -105,7 +105,9 @@ class ServiceBinding(
                 if (!deathReported.get() && endpoint == null) {
                     unbind()
                     runCatching { context.stopService(intent) }.onFailure {}
-                    if (originalServiceAbsent()) finish()
+                    if (flags and Context.BIND_AUTO_CREATE == 0 && originalServiceAbsent()) {
+                        finish()
+                    }
                 }
             }
         }

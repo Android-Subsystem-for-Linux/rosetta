@@ -598,7 +598,6 @@ func (h *stubSession) wakeReclaim() {
 	}
 	if !h.reclaimTimerArmed {
 		if _, pending := h.attachment.ReclaimDelay(); pending {
-			h.reclaimTimerArmed = true
 			select {
 			case h.reclaimWake <- struct{}{}:
 			default:

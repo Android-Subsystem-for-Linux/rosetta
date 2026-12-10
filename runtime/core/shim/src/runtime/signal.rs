@@ -29,6 +29,7 @@ use std::{
 
 struct Slot {
     active: AtomicPtr<Active>,
+    live: AtomicBool,
     receiver: UnsafeCell<Option<pipe::ThreadReceiver>>,
     local: UnsafeCell<Option<pipe::ThreadReceiver>>,
     atomic_receiver: UnsafeCell<Option<pipe::ThreadReceiver>>,
@@ -144,6 +145,7 @@ impl Registration {
         // Deref/可变借用，detach 成功后才还原 Box 并释放。
         let slot = Box::into_raw(Box::new(Slot {
             active: AtomicPtr::new(std::ptr::null_mut()),
+            live: AtomicBool::new(true),
             receiver: UnsafeCell::new(None),
             local: UnsafeCell::new(None),
             atomic_receiver: UnsafeCell::new(None),
@@ -173,17 +175,31 @@ impl Registration {
         self.recovery_cache.clear();
     }
 
-    /// 当前线程是否已登记执行端信号处置（已安装进程级 SIGSEGV/SIGBUS fixup
-    /// 处理器与本线程 sigaltstack）。未登记线程（如宿主机单测、D-Bus 线程）
-    /// 返回 false，避免在缺少 fixup 处理器时直接解引用 guest 映射。
+    /// 当前线程是否处于活跃的执行端信号处置期（已安装进程级 SIGSEGV/SIGBUS fixup
+    /// 处理器、本线程 sigaltstack 仍在役，且当前线程信号掩码放行了同步 SIGSEGV/SIGBUS）。
+    /// 未登记线程、退役残留 TLS 槽位或屏蔽了同步故障信号的上下文返回 false，回退内核安全读取。
     #[inline]
     pub(in crate::runtime) fn has_source_fixup() -> bool {
-        !Self::current().is_null()
+        // SAFETY: current() 只读当前线程 TLS；节点在 detach 前保持有效，退役后 live 已置 false。
+        let Some(slot) = (unsafe { Self::current().as_ref() }) else {
+            return false;
+        };
+        if !slot.live.load(Ordering::Acquire) {
+            return false;
+        }
+        // SAFETY: sigset_t 为纯位图，零初始化合法；set 为空指针时 pthread_sigmask 仅查询当前掩码。
+        unsafe {
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask) == 0
+                && libc::sigismember(&mask, libc::SIGSEGV) == 0
+                && libc::sigismember(&mask, libc::SIGBUS) == 0
+        }
     }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
+        self.slot().live.store(false, Ordering::Release);
         self.slot()
             .active
             .store(std::ptr::null_mut(), Ordering::Release);
