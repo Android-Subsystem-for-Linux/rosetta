@@ -149,6 +149,24 @@ pub fn skip_start_code(p: &[u8]) -> usize {
     }
 }
 
+/// Appends a slice NALU to `dst`, prepending an Annex-B 4-byte start code if absent.
+pub fn append_annexb_slice(dst: &mut Vec<u8>, src: &[u8]) {
+    if skip_start_code(src) == 0 {
+        dst.extend_from_slice(&[0, 0, 0, 1]);
+    }
+    dst.extend_from_slice(src);
+}
+
+/// Reads an unaligned POD value from the prefix of `data` when enough bytes are present.
+#[cfg(any(all(target_os = "linux", not(test)), test))]
+pub(crate) fn read_pod<T: Copy>(data: &[u8]) -> Option<T> {
+    if data.len() < std::mem::size_of::<T>() {
+        return None;
+    }
+    // SAFETY: `data` has at least `size_of::<T>()` bytes and `T` is a plain-old-data C struct.
+    Some(unsafe { std::ptr::read_unaligned(data.as_ptr().cast::<T>()) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +211,17 @@ mod tests {
         assert_eq!(skip_start_code(&[0, 0, 1, 0x65]), 3);
         assert_eq!(skip_start_code(&[0x65, 0x88]), 0);
         assert_eq!(skip_start_code(&[]), 0);
+
+        let mut annexb = Vec::new();
+        append_annexb_slice(&mut annexb, &[0x65, 0x88]);
+        assert_eq!(annexb, &[0, 0, 0, 1, 0x65, 0x88]);
+        append_annexb_slice(&mut annexb, &[0, 0, 1, 0x41]);
+        assert_eq!(annexb, &[0, 0, 0, 1, 0x65, 0x88, 0, 0, 1, 0x41]);
+
+        assert_eq!(
+            read_pod::<u32>(&[0x78, 0x56, 0x34, 0x12, 0xff]),
+            Some(0x1234_5678u32.to_le())
+        );
+        assert_eq!(read_pod::<u32>(&[0x78, 0x56, 0x34]), None);
     }
 }

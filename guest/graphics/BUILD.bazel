@@ -85,6 +85,7 @@ linux_guest_opt_artifact(
 
 linux_guest_opt_artifact(
     name = "asl_vaapi_so",
+    extra_rustc_flags = ["-Cpanic=abort"],
     out = "asl_drv_video.so",
     src = "//guest/graphics/vaapi:asl-vaapi",
 )

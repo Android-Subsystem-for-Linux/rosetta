@@ -1,13 +1,13 @@
 //! ASL VA-API hardware video decoder driver (`asl_drv_video.so`) over `/dev/video0` V4L2 M2M.
 
 pub mod bitstream;
+mod h264;
+mod hevc;
 
 #[cfg(all(target_os = "linux", not(test)))]
+mod config;
+#[cfg(all(target_os = "linux", not(test)))]
 mod driver;
-#[cfg(all(target_os = "linux", not(test)))]
-mod h264;
-#[cfg(all(target_os = "linux", not(test)))]
-mod hevc;
 #[cfg(all(target_os = "linux", not(test)))]
 mod image;
 #[cfg(all(target_os = "linux", not(test)))]

@@ -1,16 +1,98 @@
-//! Picture submission, V4L2 sync, and zero-copy DRM PRIME 2 surface export.
+//! Picture submission, V4L2 sync (`vaSyncSurface` / `vaSyncSurface2`), and DRM PRIME 2 export.
 
+pub(crate) use crate::bitstream::read_pod;
 use crate::{
-    bitstream::skip_start_code,
-    driver::{DriverState, SurfState, get_driver, profile_to_v4l2_fourcc},
+    bitstream::append_annexb_slice,
+    config::profile_to_v4l2_fourcc,
+    driver::{Driver, DriverState, SurfState, get_driver},
     h264, hevc, sys,
     v4l2::{DequeueResult, V4l2Decoder, V4l2Frame},
 };
 use rustix::{
-    fd::IntoRawFd,
+    fd::{IntoRawFd, OwnedFd},
     fs::{MemfdFlags, ftruncate, memfd_create},
 };
-use std::ffi::{c_int, c_void};
+use std::{
+    ffi::{c_int, c_void},
+    time::{Duration, Instant},
+};
+
+pub(crate) const DEFAULT_SYNC_TIMEOUT: Duration = Duration::from_secs(3);
+const VA_TIMEOUT_INFINITE: u64 = u64::MAX;
+const POLL_SLICE: Duration = Duration::from_millis(50);
+const DRAIN_IDLE_THRESHOLD: Duration = Duration::from_millis(400);
+
+pub(crate) fn probe_first_slice(
+    st: &DriverState,
+    first_slice_id: sys::VABufferID,
+    span: Option<(u32, u32)>,
+) -> Result<&[u8], sys::VAStatus> {
+    let first_buf = st
+        .buffers
+        .get(&first_slice_id)
+        .ok_or(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)?;
+    let first_len = (first_buf.elem_size as usize).saturating_mul(first_buf.num_elements as usize);
+    let first_slice = first_buf.data.get(..first_len).unwrap_or(&[]);
+    if first_slice.is_empty() {
+        return Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus);
+    }
+    if let Some((offset, size)) = span
+        && (offset as usize) < first_slice.len()
+    {
+        let start = offset as usize;
+        let end = if size > 0 {
+            start.saturating_add(size as usize).min(first_slice.len())
+        } else {
+            first_slice.len()
+        };
+        Ok(&first_slice[start..end])
+    } else {
+        Ok(first_slice)
+    }
+}
+
+pub(crate) fn append_coded_slices<S: Copy>(
+    st: &DriverState,
+    pic_bufs: &[sys::VABufferID],
+    staging: &mut Vec<u8>,
+    slice_span: fn(&S) -> (u32, u32),
+) {
+    let mut pending_sp_id: Option<sys::VABufferID> = None;
+    for &bid in pic_bufs {
+        let Some(b) = st.buffers.get(&bid) else {
+            continue;
+        };
+        if b.buf_type == sys::VASliceParameterBufferType {
+            pending_sp_id = Some(bid);
+        } else if b.buf_type == sys::VASliceDataBufferType {
+            let total = (b.elem_size as usize).saturating_mul(b.num_elements as usize);
+            let slice_data = b.data.get(..total).unwrap_or(&[]);
+            if let Some(sp_buf) = pending_sp_id.take().and_then(|id| st.buffers.get(&id))
+                && (sp_buf.elem_size as usize) >= std::mem::size_of::<S>()
+            {
+                let stride = sp_buf.elem_size as usize;
+                for j in 0..(sp_buf.num_elements as usize) {
+                    if let Some(sp) = j
+                        .checked_mul(stride)
+                        .and_then(|off| sp_buf.data.get(off..))
+                        .and_then(read_pod::<S>)
+                    {
+                        let (off, sz) = slice_span(&sp);
+                        let (off, sz) = (off as usize, sz as usize);
+                        if sz > 0
+                            && let Some(end) = off.checked_add(sz)
+                            && end <= slice_data.len()
+                        {
+                            append_annexb_slice(staging, &slice_data[off..end]);
+                        }
+                    }
+                }
+            } else if !slice_data.is_empty() {
+                append_annexb_slice(staging, slice_data);
+            }
+        }
+    }
+}
 
 fn bind_dequeued_frame(st: &mut DriverState, ctx_id: sys::VAContextID, f: V4l2Frame) -> bool {
     let matched_id = st
@@ -44,330 +126,15 @@ fn bind_dequeued_frame(st: &mut DriverState, ctx_id: sys::VAContextID, f: V4l2Fr
     false
 }
 
-fn poll_ready_captures(st: &mut DriverState, ctx_id: sys::VAContextID, mut timeout_ms: u64) {
-    loop {
-        let res = match st.contexts.get_mut(&ctx_id).and_then(|c| c.dec.as_mut()) {
-            Some(dec) => dec.dequeue_frame(timeout_ms),
-            None => break,
-        };
-        match res {
+fn poll_ready_captures(st: &mut DriverState, ctx_id: sys::VAContextID, mut timeout: Duration) {
+    while let Some(dec) = st.contexts.get_mut(&ctx_id).and_then(|c| c.dec.as_mut()) {
+        match dec.dequeue_frame(timeout) {
             DequeueResult::Frame(f) => {
                 bind_dequeued_frame(st, ctx_id, f);
-                timeout_ms = 0;
+                timeout = Duration::ZERO;
             }
             _ => break,
         }
-    }
-}
-
-fn append_annexb_slice(dst: &mut Vec<u8>, src: &[u8]) {
-    if skip_start_code(src) == 0 {
-        dst.extend_from_slice(&[0, 0, 0, 1]);
-    }
-    dst.extend_from_slice(src);
-}
-
-fn read_pod<T: Copy>(data: &[u8]) -> Option<T> {
-    if data.len() < std::mem::size_of::<T>() {
-        return None;
-    }
-    // SAFETY: `data` has at least `size_of::<T>()` bytes and `T` is a plain-old-data libva C struct.
-    Some(unsafe { std::ptr::read_unaligned(data.as_ptr().cast::<T>()) })
-}
-
-fn pack_h264_frame(st: &mut DriverState, ctx_id: sys::VAContextID) -> Result<bool, sys::VAStatus> {
-    let (profile, width, height, pic_bufs) = {
-        let c = st
-            .contexts
-            .get(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        (c.profile, c.width, c.height, c.pic_bufs.clone())
-    };
-
-    let mut pic: Option<sys::VAPictureParameterBufferH264> = None;
-    let mut iq: Option<sys::VAIQMatrixBufferH264> = None;
-    let mut first_sp: Option<sys::VASliceParameterBufferH264> = None;
-    let mut first_slice_id: Option<sys::VABufferID> = None;
-
-    for &bid in &pic_bufs {
-        let Some(b) = st.buffers.get(&bid) else {
-            continue;
-        };
-        match b.buf_type {
-            sys::VAPictureParameterBufferType
-                if (b.elem_size as usize)
-                    >= std::mem::size_of::<sys::VAPictureParameterBufferH264>() =>
-            {
-                pic = read_pod(&b.data);
-            }
-            sys::VAIQMatrixBufferType
-                if (b.elem_size as usize) >= std::mem::size_of::<sys::VAIQMatrixBufferH264>() =>
-            {
-                iq = read_pod(&b.data);
-            }
-            sys::VASliceParameterBufferType
-                if first_sp.is_none()
-                    && (b.elem_size as usize)
-                        >= std::mem::size_of::<sys::VASliceParameterBufferH264>() =>
-            {
-                first_sp = read_pod(&b.data);
-            }
-            sys::VASliceDataBufferType if first_slice_id.is_none() => {
-                first_slice_id = Some(bid);
-            }
-            _ => {}
-        }
-    }
-
-    let pic = pic.ok_or(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)?;
-    let first_buf = first_slice_id
-        .and_then(|id| st.buffers.get(&id))
-        .ok_or(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)?;
-    let first_len = (first_buf.elem_size as usize).saturating_mul(first_buf.num_elements as usize);
-    let first_slice = first_buf.data.get(..first_len).unwrap_or(&[]);
-    if first_slice.is_empty() {
-        return Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus);
-    }
-
-    let probe = if let Some(sp) = first_sp
-        && (sp.slice_data_offset as usize) < first_slice.len()
-    {
-        let start = sp.slice_data_offset as usize;
-        let end = if sp.slice_data_size > 0 {
-            (start + sp.slice_data_size as usize).min(first_slice.len())
-        } else {
-            first_slice.len()
-        };
-        &first_slice[start..end]
-    } else {
-        first_slice
-    };
-
-    let (pps_id, nal_type) = h264::parse_slice_pps_id(probe);
-    let keyframe = nal_type == 5;
-
-    let (def_l0, def_l1) = {
-        let c = st
-            .contexts
-            .get_mut(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        if let Some(sp) = first_sp {
-            let stype = sp.slice_type % 5;
-            if stype == 0 || stype == 3 {
-                c.last_def_l0 = sp.num_ref_idx_l0_active_minus1;
-            } else if stype == 1 {
-                c.last_def_l0 = sp.num_ref_idx_l0_active_minus1;
-                c.last_def_l1 = sp.num_ref_idx_l1_active_minus1;
-            }
-        }
-        (c.last_def_l0, c.last_def_l1)
-    };
-
-    let sps = h264::build_sps(profile, &pic, width, height);
-    let pps = h264::build_pps(profile, &pic, iq.as_ref(), pps_id, def_l0, def_l1);
-    if sps.is_empty() || pps.is_empty() {
-        return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
-    }
-
-    let mut staging = {
-        let c = st
-            .contexts
-            .get_mut(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        let mut s = std::mem::take(&mut c.staging);
-        s.clear();
-        let emit_sps = sps != c.last_sps || keyframe;
-        if emit_sps {
-            s.extend_from_slice(&sps);
-            c.last_sps = sps;
-        }
-        if emit_sps || pps != c.last_pps {
-            s.extend_from_slice(&pps);
-            c.last_pps = pps;
-        }
-        s
-    };
-
-    let mut pending_sp_id: Option<sys::VABufferID> = None;
-    for &bid in &pic_bufs {
-        let Some(b) = st.buffers.get(&bid) else {
-            continue;
-        };
-        if b.buf_type == sys::VASliceParameterBufferType {
-            pending_sp_id = Some(bid);
-        } else if b.buf_type == sys::VASliceDataBufferType {
-            let total = (b.elem_size as usize).saturating_mul(b.num_elements as usize);
-            let slice_data = b.data.get(..total).unwrap_or(&[]);
-            if let Some(sp_buf) = pending_sp_id.take().and_then(|id| st.buffers.get(&id))
-                && (sp_buf.elem_size as usize)
-                    >= std::mem::size_of::<sys::VASliceParameterBufferH264>()
-            {
-                let stride = sp_buf.elem_size as usize;
-                for j in 0..(sp_buf.num_elements as usize) {
-                    if let Some(sp) = sp_buf
-                        .data
-                        .get(j * stride..)
-                        .and_then(read_pod::<sys::VASliceParameterBufferH264>)
-                    {
-                        let off = sp.slice_data_offset as usize;
-                        let sz = sp.slice_data_size as usize;
-                        if sz > 0 && off.saturating_add(sz) <= slice_data.len() {
-                            append_annexb_slice(&mut staging, &slice_data[off..off + sz]);
-                        }
-                    }
-                }
-            } else if !slice_data.is_empty() {
-                append_annexb_slice(&mut staging, slice_data);
-            }
-        }
-    }
-
-    let ok = !staging.is_empty();
-    if let Some(c) = st.contexts.get_mut(&ctx_id) {
-        c.staging = staging;
-    }
-    if ok {
-        Ok(keyframe)
-    } else {
-        Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)
-    }
-}
-
-fn pack_hevc_frame(st: &mut DriverState, ctx_id: sys::VAContextID) -> Result<bool, sys::VAStatus> {
-    let (profile, width, height, pic_bufs) = {
-        let c = st
-            .contexts
-            .get(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        (c.profile, c.width, c.height, c.pic_bufs.clone())
-    };
-
-    let mut pic: Option<sys::VAPictureParameterBufferHEVC> = None;
-    let mut first_sp: Option<sys::VASliceParameterBufferHEVC> = None;
-    let mut first_slice_id: Option<sys::VABufferID> = None;
-
-    for &bid in &pic_bufs {
-        let Some(b) = st.buffers.get(&bid) else {
-            continue;
-        };
-        match b.buf_type {
-            sys::VAPictureParameterBufferType
-                if (b.elem_size as usize)
-                    >= std::mem::size_of::<sys::VAPictureParameterBufferHEVC>() =>
-            {
-                pic = read_pod(&b.data);
-            }
-            sys::VASliceParameterBufferType
-                if first_sp.is_none()
-                    && (b.elem_size as usize)
-                        >= std::mem::size_of::<sys::VASliceParameterBufferHEVC>() =>
-            {
-                first_sp = read_pod(&b.data);
-            }
-            sys::VASliceDataBufferType if first_slice_id.is_none() => {
-                first_slice_id = Some(bid);
-            }
-            _ => {}
-        }
-    }
-
-    let pic = pic.ok_or(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)?;
-    let first_buf = first_slice_id
-        .and_then(|id| st.buffers.get(&id))
-        .ok_or(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)?;
-    let first_len = (first_buf.elem_size as usize).saturating_mul(first_buf.num_elements as usize);
-    let first_slice = first_buf.data.get(..first_len).unwrap_or(&[]);
-    if first_slice.is_empty() {
-        return Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus);
-    }
-
-    let probe = if let Some(sp) = first_sp
-        && (sp.slice_data_offset as usize) < first_slice.len()
-    {
-        let start = sp.slice_data_offset as usize;
-        let end = if sp.slice_data_size > 0 {
-            (start + sp.slice_data_size as usize).min(first_slice.len())
-        } else {
-            first_slice.len()
-        };
-        &first_slice[start..end]
-    } else {
-        first_slice
-    };
-
-    let (pps_id, nut) = hevc::parse_slice_pps_id(probe);
-    let keyframe = (16..=21).contains(&nut);
-
-    let vps = hevc::build_vps(profile, &pic);
-    let sps = hevc::build_sps(profile, &pic, width, height);
-    let pps = hevc::build_pps(&pic, pps_id);
-    if vps.is_empty() || sps.is_empty() || pps.is_empty() {
-        return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
-    }
-
-    let mut staging = {
-        let c = st
-            .contexts
-            .get_mut(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        let mut s = std::mem::take(&mut c.staging);
-        s.clear();
-        let emit_vsps = vps != c.last_vps || sps != c.last_sps || keyframe;
-        if emit_vsps {
-            s.extend_from_slice(&vps);
-            s.extend_from_slice(&sps);
-            c.last_vps = vps;
-            c.last_sps = sps;
-        }
-        if emit_vsps || pps != c.last_pps {
-            s.extend_from_slice(&pps);
-            c.last_pps = pps;
-        }
-        s
-    };
-
-    let mut pending_sp_id: Option<sys::VABufferID> = None;
-    for &bid in &pic_bufs {
-        let Some(b) = st.buffers.get(&bid) else {
-            continue;
-        };
-        if b.buf_type == sys::VASliceParameterBufferType {
-            pending_sp_id = Some(bid);
-        } else if b.buf_type == sys::VASliceDataBufferType {
-            let total = (b.elem_size as usize).saturating_mul(b.num_elements as usize);
-            let slice_data = b.data.get(..total).unwrap_or(&[]);
-            if let Some(sp_buf) = pending_sp_id.take().and_then(|id| st.buffers.get(&id))
-                && (sp_buf.elem_size as usize)
-                    >= std::mem::size_of::<sys::VASliceParameterBufferHEVC>()
-            {
-                let stride = sp_buf.elem_size as usize;
-                for j in 0..(sp_buf.num_elements as usize) {
-                    if let Some(sp) = sp_buf
-                        .data
-                        .get(j * stride..)
-                        .and_then(read_pod::<sys::VASliceParameterBufferHEVC>)
-                    {
-                        let off = sp.slice_data_offset as usize;
-                        let sz = sp.slice_data_size as usize;
-                        if sz > 0 && off.saturating_add(sz) <= slice_data.len() {
-                            append_annexb_slice(&mut staging, &slice_data[off..off + sz]);
-                        }
-                    }
-                }
-            } else if !slice_data.is_empty() {
-                append_annexb_slice(&mut staging, slice_data);
-            }
-        }
-    }
-
-    let ok = !staging.is_empty();
-    if let Some(c) = st.contexts.get_mut(&ctx_id) {
-        c.staging = staging;
-    }
-    if ok {
-        Ok(keyframe)
-    } else {
-        Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)
     }
 }
 
@@ -405,14 +172,14 @@ fn pack_passthrough_frame(
     }
 }
 
-pub unsafe extern "C" fn va_begin_picture(
+pub(crate) unsafe extern "C" fn va_begin_picture(
     ctx: sys::VADriverContextP,
     context: sys::VAContextID,
     target: sys::VASurfaceID,
 ) -> sys::VAStatus {
     // SAFETY: Caller passes valid `ctx`.
     let d = unsafe { get_driver(ctx) };
-    let mut st = d.state.lock().unwrap();
+    let mut st = d.lock_state();
     if !st.contexts.contains_key(&context) {
         return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
     }
@@ -431,15 +198,15 @@ pub unsafe extern "C" fn va_begin_picture(
     sys::VA_STATUS_SUCCESS as sys::VAStatus
 }
 
-pub unsafe extern "C" fn va_render_picture(
+pub(crate) unsafe extern "C" fn va_render_picture(
     ctx: sys::VADriverContextP,
     context: sys::VAContextID,
     buffers: *mut sys::VABufferID,
     num_buffers: c_int,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx` and `buffers` array of length `num_buffers`.
+    // SAFETY: Caller passes valid `ctx`.
     let d = unsafe { get_driver(ctx) };
-    let mut st = d.state.lock().unwrap();
+    let mut st = d.lock_state();
     let Some(c) = st.contexts.get_mut(&context) else {
         return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
     };
@@ -451,13 +218,13 @@ pub unsafe extern "C" fn va_render_picture(
     sys::VA_STATUS_SUCCESS as sys::VAStatus
 }
 
-pub unsafe extern "C" fn va_end_picture(
+pub(crate) unsafe extern "C" fn va_end_picture(
     ctx: sys::VADriverContextP,
     context: sys::VAContextID,
 ) -> sys::VAStatus {
     // SAFETY: Caller passes valid `ctx`.
     let d = unsafe { get_driver(ctx) };
-    let mut st = d.state.lock().unwrap();
+    let mut st = d.lock_state();
     let (target_id, out_fcc) = {
         let Some(c) = st.contexts.get_mut(&context) else {
             return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
@@ -485,9 +252,9 @@ pub unsafe extern "C" fn va_end_picture(
     }
 
     let pack_res = if out_fcc == sys::ASL_V4L2_PIX_FMT_H264 {
-        pack_h264_frame(&mut st, context)
+        h264::pack_frame(&mut st, context)
     } else if out_fcc == sys::ASL_V4L2_PIX_FMT_HEVC {
-        pack_hevc_frame(&mut st, context)
+        hevc::pack_frame(&mut st, context)
     } else {
         pack_passthrough_frame(&mut st, context)
     };
@@ -500,7 +267,9 @@ pub unsafe extern "C" fn va_end_picture(
     };
 
     let pts = {
-        let c = st.contexts.get_mut(&context).unwrap();
+        let Some(c) = st.contexts.get_mut(&context) else {
+            return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+        };
         c.submit_gen = c.submit_gen.wrapping_add(1);
         (i64::from(c.submit_gen) << 24) | i64::from(target_id & 0xff_ffff)
     };
@@ -510,7 +279,9 @@ pub unsafe extern "C" fn va_end_picture(
     }
 
     let submit_ok = {
-        let c = st.contexts.get_mut(&context).unwrap();
+        let Some(c) = st.contexts.get_mut(&context) else {
+            return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+        };
         let data = &c.staging;
         c.dec
             .as_mut()
@@ -523,11 +294,15 @@ pub unsafe extern "C" fn va_end_picture(
         return sys::VA_STATUS_ERROR_DECODING_ERROR as sys::VAStatus;
     }
 
-    poll_ready_captures(&mut st, context, 0);
+    poll_ready_captures(&mut st, context, Duration::ZERO);
     sys::VA_STATUS_SUCCESS as sys::VAStatus
 }
 
-pub fn sync_surface_locked(st: &mut DriverState, surface_id: sys::VASurfaceID) -> sys::VAStatus {
+pub(crate) fn sync_surface_locked(
+    st: &mut DriverState,
+    surface_id: sys::VASurfaceID,
+    timeout: Option<Duration>,
+) -> sys::VAStatus {
     let ctx_id = {
         let Some(s) = st.surfaces.get(&surface_id) else {
             return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
@@ -544,32 +319,53 @@ pub fn sync_surface_locked(st: &mut DriverState, surface_id: sys::VASurfaceID) -
         cid
     };
 
-    let mut idle_polls = 0u32;
+    if timeout == Some(Duration::ZERO) {
+        poll_ready_captures(st, ctx_id, Duration::ZERO);
+        return match st.surfaces.get(&surface_id).map(|s| s.state) {
+            Some(SurfState::Ready | SurfState::Idle) => sys::VA_STATUS_SUCCESS as sys::VAStatus,
+            Some(SurfState::Decoding) => sys::VA_STATUS_ERROR_TIMEDOUT as sys::VAStatus,
+            None => sys::VA_STATUS_ERROR_DECODING_ERROR as sys::VAStatus,
+        };
+    }
+
+    let start = Instant::now();
+    let mut idle_since = start;
     let mut drained = false;
     while st
         .surfaces
         .get(&surface_id)
         .is_some_and(|s| s.state == SurfState::Decoding)
     {
+        let poll_wait = match timeout {
+            Some(budget) => {
+                let elapsed = start.elapsed();
+                if elapsed >= budget {
+                    return sys::VA_STATUS_ERROR_TIMEDOUT as sys::VAStatus;
+                }
+                (budget - elapsed).min(POLL_SLICE)
+            }
+            None => POLL_SLICE,
+        };
         let res = match st.contexts.get_mut(&ctx_id).and_then(|c| c.dec.as_mut()) {
-            Some(dec) => dec.dequeue_frame(50),
+            Some(dec) => dec.dequeue_frame(poll_wait),
             None => break,
         };
         match res {
             DequeueResult::Frame(f) => {
                 bind_dequeued_frame(st, ctx_id, f);
-                idle_polls = 0;
+                idle_since = Instant::now();
             }
             DequeueResult::EosOrError => break,
             DequeueResult::WouldBlock => {
-                idle_polls += 1;
-                if !drained && idle_polls >= 8 {
+                if !drained && idle_since.elapsed() >= DRAIN_IDLE_THRESHOLD {
                     if let Some(dec) = st.contexts.get_mut(&ctx_id).and_then(|c| c.dec.as_mut()) {
                         let _ = dec.drain();
                     }
                     drained = true;
                 }
-                if idle_polls >= 60 {
+                if let Some(budget) = timeout
+                    && start.elapsed() >= budget
+                {
                     return sys::VA_STATUS_ERROR_TIMEDOUT as sys::VAStatus;
                 }
             }
@@ -587,46 +383,52 @@ pub fn sync_surface_locked(st: &mut DriverState, surface_id: sys::VASurfaceID) -
     }
 }
 
-pub unsafe extern "C" fn va_sync_surface(
+pub(crate) unsafe extern "C" fn va_sync_surface(
     ctx: sys::VADriverContextP,
     target: sys::VASurfaceID,
 ) -> sys::VAStatus {
     // SAFETY: Caller passes valid `ctx`.
     let d = unsafe { get_driver(ctx) };
-    let mut st = d.state.lock().unwrap();
-    sync_surface_locked(&mut st, target)
+    let mut st = d.lock_state();
+    sync_surface_locked(&mut st, target, Some(DEFAULT_SYNC_TIMEOUT))
 }
 
-pub unsafe extern "C" fn va_sync_surface2(
+pub(crate) unsafe extern "C" fn va_sync_surface2(
     ctx: sys::VADriverContextP,
     target: sys::VASurfaceID,
-    _timeout_ns: u64,
+    timeout_ns: u64,
 ) -> sys::VAStatus {
-    // SAFETY: Forwarding to `va_sync_surface`.
-    unsafe { va_sync_surface(ctx, target) }
+    // SAFETY: Caller passes valid `ctx`.
+    let d = unsafe { get_driver(ctx) };
+    let mut st = d.lock_state();
+    let budget = (timeout_ns != VA_TIMEOUT_INFINITE).then(|| Duration::from_nanos(timeout_ns));
+    sync_surface_locked(&mut st, target, budget)
 }
 
-pub unsafe extern "C" fn va_query_surface_status(
+pub(crate) unsafe extern "C" fn va_query_surface_status(
     ctx: sys::VADriverContextP,
     target: sys::VASurfaceID,
     status: *mut sys::VASurfaceStatus,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx` and `status`.
+    if status.is_null() {
+        return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
+    }
+    // SAFETY: Caller passes valid `ctx`.
     let d = unsafe { get_driver(ctx) };
-    let mut st = d.state.lock().unwrap();
+    let mut st = d.lock_state();
     let Some((state, owner_ctx)) = st.surfaces.get(&target).map(|s| (s.state, s.owner_ctx)) else {
         return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
     };
     if state == SurfState::Decoding
         && let Some(cid) = owner_ctx
     {
-        poll_ready_captures(&mut st, cid, 0);
+        poll_ready_captures(&mut st, cid, Duration::ZERO);
     }
     let decoding = st
         .surfaces
         .get(&target)
         .is_some_and(|s| s.state == SurfState::Decoding);
-    // SAFETY: `status` is a valid out-pointer from libva.
+    // SAFETY: `status` was checked non-null.
     unsafe {
         *status = if decoding {
             sys::VASurfaceRendering
@@ -637,42 +439,39 @@ pub unsafe extern "C" fn va_query_surface_status(
     sys::VA_STATUS_SUCCESS as sys::VAStatus
 }
 
-pub unsafe extern "C" fn va_export_surface_handle(
-    ctx: sys::VADriverContextP,
+fn export_surface_dmabuf(
+    d: &Driver,
     surface_id: sys::VASurfaceID,
-    mem_type: u32,
-    flags: u32,
-    descriptor: *mut c_void,
-) -> sys::VAStatus {
-    if mem_type != sys::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 || descriptor.is_null() {
-        return sys::VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE as sys::VAStatus;
-    }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+) -> Result<(OwnedFd, V4l2Frame), sys::VAStatus> {
+    let mut st = d.lock_state();
+    let Some(s) = st.surfaces.get(&surface_id) else {
+        return Err(sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus);
+    };
+    if s.state == SurfState::Idle && s.frame.is_none() {
+        // Format-probing clients (e.g. mpv --vo=dmabuf-wayland) export freshly created
+        // idle surfaces before decoding any frame to inspect DRM_PRIME_2 plane layouts.
+        let p010 = s.rt_format == sys::VA_RT_FORMAT_YUV420_10;
+        let w = s.width.max(16);
+        let h = s.height.max(16);
+        let stride = w
+            .checked_mul(if p010 { 2 } else { 1 })
+            .ok_or(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus)?;
+        let uv_off = stride
+            .checked_mul(h)
+            .ok_or(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus)?;
+        let sz = stride
+            .checked_mul(h.div_ceil(2))
+            .and_then(|uv| uv_off.checked_add(uv))
+            .ok_or(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus)?;
+        drop(st);
 
-    let (dmabuf_fd, f) = {
-        let mut st = d.state.lock().unwrap();
-        let Some(s) = st.surfaces.get(&surface_id) else {
-            return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
-        };
-        if s.state == SurfState::Idle && s.frame.is_none() {
-            // Format-probing clients (e.g. mpv --vo=dmabuf-wayland) export freshly created
-            // idle surfaces before decoding any frame to inspect DRM_PRIME_2 plane layouts.
-            let p010 = s.rt_format == sys::VA_RT_FORMAT_YUV420_10;
-            let w = s.width.max(16);
-            let h = s.height.max(16);
-            let stride = if p010 { w * 2 } else { w };
-            let uv_off = stride * h;
-            let sz = uv_off + stride * h.div_ceil(2);
-            drop(st);
-
-            let Ok(fd) = memfd_create(c"asl-va-probe", MemfdFlags::CLOEXEC) else {
-                return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
-            };
-            if ftruncate(&fd, u64::from(sz)).is_err() {
-                return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
-            }
-            let f = V4l2Frame {
+        let fd = memfd_create(c"asl-va-probe", MemfdFlags::CLOEXEC)
+            .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
+        ftruncate(&fd, u64::from(sz))
+            .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
+        return Ok((
+            fd,
+            V4l2Frame {
                 cap_index: 0,
                 pts_us: 0,
                 width: w,
@@ -688,33 +487,37 @@ pub unsafe extern "C" fn va_export_surface_handle(
                 } else {
                     sys::ASL_V4L2_PIX_FMT_NV12
                 },
-            };
-            (fd, f)
-        } else {
-            let sync_st = sync_surface_locked(&mut st, surface_id);
-            if sync_st != sys::VA_STATUS_SUCCESS as sys::VAStatus {
-                return sync_st;
-            }
-            let Some((f, owner_ctx)) = st
-                .surfaces
-                .get(&surface_id)
-                .and_then(|s| Some((s.frame?, s.owner_ctx?)))
-            else {
-                return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
-            };
-            let Some(dec) = st.contexts.get(&owner_ctx).and_then(|c| c.dec.as_ref()) else {
-                return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
-            };
-            let Ok(fd) = dec.export_capture_dmabuf(f.cap_index) else {
-                return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
-            };
-            (fd, f)
-        }
-    };
+            },
+        ));
+    }
 
+    let sync_st = sync_surface_locked(&mut st, surface_id, Some(DEFAULT_SYNC_TIMEOUT));
+    if sync_st != sys::VA_STATUS_SUCCESS as sys::VAStatus {
+        return Err(sync_st);
+    }
+    let Some((f, owner_ctx)) = st
+        .surfaces
+        .get(&surface_id)
+        .and_then(|s| Some((s.frame?, s.owner_ctx?)))
+    else {
+        return Err(sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus);
+    };
+    let Some(dec) = st.contexts.get(&owner_ctx).and_then(|c| c.dec.as_ref()) else {
+        return Err(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus);
+    };
+    let fd = dec
+        .export_capture_dmabuf(f.cap_index)
+        .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
+    Ok((fd, f))
+}
+
+fn fill_drm_prime_descriptor(
+    desc: &mut sys::VADRMPRIMESurfaceDescriptor,
+    dmabuf_fd: OwnedFd,
+    f: &V4l2Frame,
+    flags: u32,
+) {
     let is_p010 = f.fourcc == sys::ASL_V4L2_PIX_FMT_P010;
-    // SAFETY: `descriptor` is non-null and points to a `VADRMPRIMESurfaceDescriptor` per `VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2`.
-    let desc = unsafe { &mut *descriptor.cast::<sys::VADRMPRIMESurfaceDescriptor>() };
     // SAFETY: `VADRMPRIMESurfaceDescriptor` is a POD struct where all-zero is valid.
     *desc = unsafe { std::mem::zeroed() };
     desc.fourcc = if is_p010 {
@@ -765,5 +568,26 @@ pub unsafe extern "C" fn va_export_surface_handle(
         desc.layers[0].offset[1] = f.uv_offset;
         desc.layers[0].pitch[1] = f.stride_uv;
     }
+}
+
+pub(crate) unsafe extern "C" fn va_export_surface_handle(
+    ctx: sys::VADriverContextP,
+    surface_id: sys::VASurfaceID,
+    mem_type: u32,
+    flags: u32,
+    descriptor: *mut c_void,
+) -> sys::VAStatus {
+    if mem_type != sys::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 || descriptor.is_null() {
+        return sys::VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE as sys::VAStatus;
+    }
+    // SAFETY: Caller passes valid `ctx`.
+    let d = unsafe { get_driver(ctx) };
+    let (dmabuf_fd, f) = match export_surface_dmabuf(d, surface_id) {
+        Ok(pair) => pair,
+        Err(status) => return status,
+    };
+    // SAFETY: `descriptor` is non-null and points to a `VADRMPRIMESurfaceDescriptor` per `VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2`.
+    let desc = unsafe { &mut *descriptor.cast::<sys::VADRMPRIMESurfaceDescriptor>() };
+    fill_drm_prime_descriptor(desc, dmabuf_fd, &f, flags);
     sys::VA_STATUS_SUCCESS as sys::VAStatus
 }

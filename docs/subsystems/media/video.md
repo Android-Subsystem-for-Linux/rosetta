@@ -71,7 +71,7 @@ Android `BufferQueue` 在消费者尚未 `acquireNextImage` 时，如果 `MediaC
 
 ### 4. VA-API 驱动（`guest/graphics/vaapi/`，`asl_drv_video.so`）
 
-`asl_drv_video.so` 是纯 C11 轻量 VA-API 驱动，将 `vaRenderPicture` 的 slice-level 参数按编解码器重建为完整访问单元后送入 `/dev/video0` V4L2 M2M 状态解码器：
+`asl_drv_video.so` 是纯 Rust 轻量 VA-API 驱动（`-Cpanic=abort` `cdylib`），将 `vaRenderPicture` 的 slice-level 参数按编解码器重建为完整访问单元后送入 `/dev/video0` V4L2 M2M 状态解码器：
 
 - **H.264 / HEVC 参数集与重排控制**：分别锁存最近一次 `VPS`/`SPS`/`PPS` 与按片类型区分的参考列表，避免 GOP 中间重复发送 SPS 触发高通 Venus 解码器重置；对 H.264 High 码流按 ITU-T Annex E 在 SPS VUI 中注入 `bitstream_restriction_flag`（`max_num_reorder_frames`），消除播放器不必要的 16 帧首帧排队延迟；
 - **播放器探测面支持**：`mpv --vo=dmabuf-wayland` 在解码首帧前会对刚创建的空闲 `VASurfaceID` 调用 `vaExportSurfaceHandle(DRM_PRIME_2)` 探测通路；驱动对空闲探测面返回占位密封 `memfd`，已解码面返回真实 `VideoFrameStore` DMA-BUF FD。

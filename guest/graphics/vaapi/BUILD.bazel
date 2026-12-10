@@ -1,5 +1,5 @@
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_shared_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -38,7 +38,10 @@ rust_shared_library(
     srcs = glob(["src/**/*.rs"]),
     crate_name = "asl_vaapi",
     edition = "2024",
-    rustc_flags = ["-Crelocation-model=pic"],
+    rustc_flags = [
+        "-Crelocation-model=pic",
+        "-Cpanic=abort",
+    ],
     tags = ["manual"],
     deps = [
         ":build_script",
@@ -53,4 +56,15 @@ rust_test(
     crate_name = "asl_vaapi",
     edition = "2024",
     deps = ["@crates//:libc"],
+)
+
+rust_clippy_test(
+    name = "vaapi_clippy_host_test",
+    targets = [":host_test"],
+)
+
+rust_clippy_test(
+    name = "vaapi_clippy_linux_test",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    targets = [":asl-vaapi"],
 )
