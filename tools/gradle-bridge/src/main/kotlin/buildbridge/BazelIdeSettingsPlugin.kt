@@ -162,7 +162,6 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
     ) {
         project.extensions.configure<ApplicationExtension> {
             namespace = mod.namespace
-            compileSdk = versions.compileSdk
             defaultConfig {
                 if (ext.applicationId.isNotEmpty()) applicationId = ext.applicationId
                 minSdk = versions.minSdk
@@ -174,6 +173,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
             configureCommonAndroid(
                 this,
                 workspaceDir,
+                versions,
                 mod,
                 mainDirs,
                 unitTestDirs,
@@ -196,13 +196,13 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
     ) {
         project.extensions.configure<LibraryExtension> {
             namespace = mod.namespace
-            compileSdk = versions.compileSdk
             defaultConfig {
                 minSdk = versions.minSdk
             }
             configureCommonAndroid(
                 this,
                 workspaceDir,
+                versions,
                 mod,
                 mainDirs,
                 unitTestDirs,
@@ -215,12 +215,17 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
     private fun configureCommonAndroid(
         ext: CommonExtension,
         workspaceDir: File,
+        versions: AndroidVersions,
         mod: BazelIdeSync.ModuleModel,
         mainDirs: List<File>,
         unitTestDirs: List<File>,
         androidTestDirs: List<File>,
         resDirs: List<File>,
     ) {
+        ext.compileSdk = versions.compileSdk
+        if (versions.compileSdkMinor != null) {
+            ext.compileSdkMinor = versions.compileSdkMinor
+        }
         ext.compileOptions.apply {
             sourceCompatibility = JavaVersion.VERSION_17
             targetCompatibility = JavaVersion.VERSION_17

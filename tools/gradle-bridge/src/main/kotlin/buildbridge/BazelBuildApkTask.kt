@@ -6,9 +6,11 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
 import org.gradle.work.DisableCachingByDefault
 
@@ -70,6 +72,9 @@ abstract class BazelBuildApkTask : DefaultTask() {
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
+    @get:OutputFile
+    abstract val ideModelFile: RegularFileProperty
+
     @TaskAction
     fun buildApk() {
         val workspaceDir = File(workspaceDirPath.get())
@@ -105,6 +110,14 @@ abstract class BazelBuildApkTask : DefaultTask() {
         }
 
         val metadataFile = writeOutputMetadata(outDirFile, destApk.name)
+        val modelOut = ideModelFile.orNull?.asFile
+        if (modelOut != null && modelOut.canonicalPath != metadataFile.canonicalPath) {
+            modelOut.parentFile?.mkdirs()
+            val relToApk = runCatching {
+                modelOut.parentFile.toPath().relativize(destApk.toPath()).toString()
+            }.getOrElse { destApk.canonicalPath }.replace('\\', '/')
+            writeOutputMetadataFile(modelOut, relToApk)
+        }
         val exportDirPath = ideExportDirPath.get()
         val effectiveMetadata = if (exportDirPath.isNotBlank()) {
             val exportDir = File(exportDirPath).apply { mkdirs() }
@@ -127,7 +140,10 @@ abstract class BazelBuildApkTask : DefaultTask() {
         logger.lifecycle("Materialized Bazel APK ($target) -> $mirroredApk")
     }
 
-    private fun writeOutputMetadata(outDirFile: File, fileName: String): File {
+    private fun writeOutputMetadata(outDirFile: File, fileName: String): File =
+        writeOutputMetadataFile(File(outDirFile, "output-metadata.json"), fileName)
+
+    private fun writeOutputMetadataFile(metadataFile: File, outputFile: String): File {
         val metadata = linkedMapOf(
             "version" to 3,
             "artifactType" to linkedMapOf("type" to "APK", "kind" to "Directory"),
@@ -140,14 +156,13 @@ abstract class BazelBuildApkTask : DefaultTask() {
                     "attributes" to emptyList<Any>(),
                     "versionCode" to 1,
                     "versionName" to "1.0",
-                    "outputFile" to fileName,
+                    "outputFile" to outputFile,
                 ),
             ),
             "elementType" to "File",
             "minSdkVersionForDexing" to minSdk.get(),
         )
         val json = GsonBuilder().setPrettyPrinting().create().toJson(metadata) + "\n"
-        val metadataFile = File(outDirFile, "output-metadata.json")
         metadataFile.writeText(json, Charsets.UTF_8)
         return metadataFile
     }

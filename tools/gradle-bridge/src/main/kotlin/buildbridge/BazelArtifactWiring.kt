@@ -1,13 +1,19 @@
 package buildbridge
 
+import com.android.build.api.artifact.Artifacts
 import com.android.build.api.artifact.SingleArtifact
+import com.android.build.api.artifact.impl.ArtifactsImpl
+import com.android.build.api.artifact.impl.OutOperationRequestImpl
+import com.android.build.api.component.analytics.AnalyticsEnabledArtifacts
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
+import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.tasks.BundleIdeModelProducerTask
 import com.android.build.gradle.internal.tasks.FinalizeBundleTask
 import com.android.build.gradle.internal.tasks.ListingFileRedirectTask
 import com.android.build.gradle.internal.tasks.RedirectIdeBundleOutputsTask
 import java.io.File
 import org.gradle.api.Project
+import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.kotlin.dsl.register
@@ -48,6 +54,12 @@ internal object BazelArtifactWiring {
                     .use(taskProvider)
                     .wiredWith(BazelBuildApkTask::outputDir)
                     .toCreate(SingleArtifact.APK)
+                (
+                    unwrapArtifacts(variant.artifacts)
+                        .use(taskProvider)
+                        .wiredWith(BazelBuildApkTask::ideModelFile) as
+                        OutOperationRequestImpl<*, RegularFile>
+                    ).toCreate(InternalArtifactType.APK_IDE_MODEL)
                 rewireAssemble(project, cap, taskProvider)
             }
 
@@ -65,6 +77,12 @@ internal object BazelArtifactWiring {
                     signing,
                     ideExportDir,
                 )
+                (
+                    unwrapArtifacts(variant.artifacts)
+                        .use(taskProvider)
+                        .wiredWith(BazelBuildBundleTask::ideModelFile) as
+                        OutOperationRequestImpl<*, RegularFile>
+                    ).toCreate(InternalArtifactType.BUNDLE_IDE_MODEL)
                 rewireBundle(project, cap, taskProvider)
             }
 
@@ -88,6 +106,12 @@ internal object BazelArtifactWiring {
                     .use(taskProvider)
                     .wiredWith(BazelBuildApkTask::outputDir)
                     .toCreate(SingleArtifact.APK)
+                (
+                    unwrapArtifacts(androidTest.artifacts)
+                        .use(taskProvider)
+                        .wiredWith(BazelBuildApkTask::ideModelFile) as
+                        OutOperationRequestImpl<*, RegularFile>
+                    ).toCreate(InternalArtifactType.APK_IDE_MODEL)
                 rewireAssemble(project, cap, taskProvider)
             }
         }
@@ -166,6 +190,8 @@ internal object BazelArtifactWiring {
         taskProvider: TaskProvider<BazelBuildApkTask>,
     ) {
         project.gradle.projectsEvaluated {
+            val bazelTask = taskProvider.get()
+            bazelTask.setFinalizedBy(emptyList<Any>())
             val redirectName = "create${cap}ApkListingFileRedirect"
             if (project.tasks.names.contains(redirectName)) {
                 val redirectTask = project.tasks
@@ -173,13 +199,11 @@ internal object BazelArtifactWiring {
                     .get()
                 val redirectTargetPath = redirectTask.redirectFile.get().asFile.absolutePath
                 taskProvider.configure { redirectFilePath.set(redirectTargetPath) }
-                redirectTask.setDependsOn(listOf(taskProvider.get()))
+                redirectTask.setDependsOn(listOf(bazelTask))
                 redirectTask.onlyIf { false }
             }
             val assembleName = "assemble$cap"
             if (project.tasks.names.contains(assembleName)) {
-                val bazelTask = taskProvider.get()
-                bazelTask.setFinalizedBy(emptyList<Any>())
                 val assembleTask = project.tasks.named(assembleName).get()
                 assembleTask.setDependsOn(listOf(bazelTask))
             }
@@ -231,5 +255,11 @@ internal object BazelArtifactWiring {
                 onlyIf { false }
             }
         }
+    }
+
+    private tailrec fun unwrapArtifacts(artifacts: Artifacts): ArtifactsImpl = when (artifacts) {
+        is ArtifactsImpl -> artifacts
+        is AnalyticsEnabledArtifacts -> unwrapArtifacts(artifacts.delegate)
+        else -> error("Unsupported Artifacts wrapper: ${artifacts.javaClass.name}")
     }
 }

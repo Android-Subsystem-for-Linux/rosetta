@@ -5,8 +5,10 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import org.gradle.api.DefaultTask
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
 import org.gradle.work.DisableCachingByDefault
 
@@ -69,6 +71,9 @@ abstract class BazelBuildBundleTask : DefaultTask() {
     @get:Input
     abstract val signingStoreType: Property<String>
 
+    @get:OutputFile
+    abstract val ideModelFile: RegularFileProperty
+
     @TaskAction
     fun buildBundle() {
         val workspaceDir = File(workspaceDirPath.get())
@@ -118,8 +123,15 @@ abstract class BazelBuildBundleTask : DefaultTask() {
             fallbackRelPath = "bundle/${variantName.get()}/${destAab.name}",
         )
         val modelPath = bundleIdeModelPath.get()
-        if (modelPath.isNotBlank()) {
-            val modelFile = writeBundleIdeModel(File(modelPath), effectiveAab)
+        val resolvedModelFile = ideModelFile.orNull?.asFile
+            ?: modelPath.takeIf(String::isNotBlank)?.let(::File)
+        if (resolvedModelFile != null) {
+            val modelFile = writeBundleIdeModel(resolvedModelFile, effectiveAab)
+            if (modelPath.isNotBlank() &&
+                File(modelPath).canonicalPath != modelFile.canonicalPath
+            ) {
+                writeBundleIdeModel(File(modelPath), effectiveAab)
+            }
             IdeSigningHelper.writeListingRedirect(modelFile, File(redirectFilePath.get()))
         }
 
