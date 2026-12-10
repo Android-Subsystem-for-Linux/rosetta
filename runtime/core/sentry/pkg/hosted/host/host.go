@@ -44,9 +44,10 @@ func NativeThreadPoolSize() int {
 type Host struct {
 	descriptorIDs atomic.Uint64
 
-	mu      sync.Mutex
-	session hostSession
-	limit   uint64
+	mu            sync.Mutex
+	session       hostSession
+	limit         uint64
+	openTransport func(proxy.SpawnedExecutor) (executorTransport, error)
 }
 
 type hostSession struct {
@@ -118,7 +119,8 @@ func (h *Host) LogicalCapacity() uint64 {
 
 type Attachment struct {
 	ID         string
-	proxy      proxy.AddressSpaceProxy
+	worker     proxy.SpawnedExecutor
+	transport  executorTransport
 	control    *control.Client
 	files      *files.Table
 	GuestLo    uint64
@@ -135,54 +137,86 @@ type Attachment struct {
 	closeErr  error
 }
 
-type addressSpaceCompletion struct {
-	resolve func(proxy.AddressSpaceProxy)
+type spawnedExecutorCompletion struct {
+	resolve func(proxy.SpawnedExecutor)
 	reject  func(string, bool)
 }
 
-func (c *addressSpaceCompletion) Resolve(value proxy.AddressSpaceProxy) { c.resolve(value) }
-func (c *addressSpaceCompletion) Reject(msg string, canceled bool)      { c.reject(msg, canceled) }
+func (c *spawnedExecutorCompletion) Resolve(value proxy.SpawnedExecutor) { c.resolve(value) }
+func (c *spawnedExecutorCompletion) Reject(msg string, canceled bool)    { c.reject(msg, canceled) }
 
 func (a *Attachment) Close() error {
 	a.closeOnce.Do(func() {
 		// Revoking the last kill writer terminates the original kernel process.
-		// Transport closure cancels requests; only DetachAsync confirms Binder death.
+		// Transport closure releases the native AIBinder handle; only DetachAsync
+		// confirms original IWorker Binder death.
 		a.Revoke()
-		a.closeErr = goasync.AwaitVoid(context.Background(), a.proxy.DetachAsync)
+		if a.transport != nil {
+			a.transport.Close()
+		}
+		if a.worker != nil {
+			a.closeErr = goasync.AwaitVoid(context.Background(), a.worker.DetachAsync)
+		}
 	})
 	return a.closeErr
 }
 
-// Attach 引导共享页与 native D-Bus。首个实例的实际容量成为
-// 逻辑上限;后续实例的物理窗口可以更大,但须覆盖同一上限。
+// abort terminates an executor whose kill pipe may not yet be armed (e.g., when
+// openTransport or transport.Attach fails before KillReceiver::bind), requesting
+// supervisor stop and waiting for original IWorker Binder death.
+func (a *Attachment) abort() error {
+	a.closeOnce.Do(func() {
+		a.Revoke()
+		if a.transport != nil {
+			a.transport.Close()
+		}
+		if a.worker != nil {
+			a.closeErr = goasync.AwaitVoid(context.Background(), a.worker.AbortAsync)
+		}
+	})
+	return a.closeErr
+}
+
+// Attach 拉起 executor Worker 并经 NDK Binder 直接引导共享页与 native D-Bus。
+// 首个实例的实际容量成为逻辑上限;后续实例的物理窗口可以更大,但须覆盖同一上限。
 func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, memory *pgalloc.MemoryFile) (*Attachment, error) {
+	if config.MaximumThreads < 2 {
+		return nil, fmt.Errorf("host: 非法的 maximum_threads=%d", config.MaximumThreads)
+	}
 	config.MemoryDescriptorId = h.descriptorIDs.Add(1)
 	encoded, err := proto.Marshal(config)
 	if err != nil {
 		return nil, err
 	}
-	// 超时由 supervisor 侧看门狗承担(session 同步调用)。
 	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
 	clientFD := sockets[0]
+	serverFD := sockets[1]
 	defer func() {
 		if clientFD >= 0 {
 			_ = unix.Close(clientFD)
 		}
+		if serverFD >= 0 {
+			_ = unix.Close(serverFD)
+		}
 	}()
 	kill := &signalPipe{}
 	if err := kill.init(); err != nil {
-		_ = unix.Close(sockets[1])
 		return nil, err
 	}
 	attachment := &Attachment{kill: kill, interrupts: make(map[uint64]*signalPipe), control: &control.Client{}}
 	retained := false
+	killArmed := false
 	defer func() {
 		if !retained {
-			if attachment.proxy == nil {
+			if attachment.worker == nil {
 				attachment.Revoke()
+			} else if !killArmed {
+				if err := attachment.abort(); err != nil {
+					panic(fmt.Sprintf("executor bootstrap death was not confirmed: %v", err))
+				}
 			} else if err := attachment.Close(); err != nil {
 				// The caller owns shared allocations supplied to this failed attach.
 				// Never let it reuse them while the original executor may still run.
@@ -190,29 +224,39 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 			}
 		}
 	}()
-	spawnStarted := false
-	space, err := goasync.Await(ctx, func(resolve func(proxy.AddressSpaceProxy), reject func(string, bool)) goasync.CancelHandle {
-		spawnStarted = true
-		return h.sessionSnapshot().process.SpawnAddressSpaceAsync(
-			encoded,
-			int64(memory.FD()),
-			int64(sockets[1]),
-			int64(kill.read),
-			&addressSpaceCompletion{resolve: resolve, reject: reject},
+	// 先创建并建立重要绑定（尚未交付任何共享内存 FD，失败时可直接回收）。
+	worker, err := goasync.Await(ctx, func(resolve func(proxy.SpawnedExecutor), reject func(string, bool)) goasync.CancelHandle {
+		return h.sessionSnapshot().process.SpawnExecutorAsync(
+			int64(config.MaximumThreads-1),
+			&spawnedExecutorCompletion{resolve: resolve, reject: reject},
 		)
 	})
+	if err != nil {
+		return nil, err
+	}
+	attachment.ID, attachment.worker = worker.ID(), worker
+
+	opener := h.openTransport
+	if opener == nil {
+		opener = openBinderTransport
+	}
+	transport, err := opener(worker)
+	if err != nil {
+		return nil, err
+	}
+	attachment.transport = transport
+
+	readyBytes, err := transport.Attach(encoded, memory.FD(), serverFD, kill.read)
 	_ = unix.Close(kill.read)
 	kill.read = -1
-	_ = unix.Close(sockets[1])
+	_ = unix.Close(serverFD)
+	serverFD = -1
 	if err != nil {
-		if !spawnStarted {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %w", ErrUnconfirmedBootstrap, err)
+		return nil, err
 	}
-	attachment.ID, attachment.proxy = space.ID(), space
+	killArmed = true
 	var ready hostedpb.ExecutorReady
-	if err := proto.Unmarshal(space.Ready(), &ready); err != nil {
+	if err := proto.Unmarshal(readyBytes, &ready); err != nil {
 		return nil, fmt.Errorf("host: executor ready: %w", err)
 	}
 	capacity := ready.Capacity
@@ -314,13 +358,16 @@ func (a *Attachment) CreateThread(sysmsgID uint64) (int32, error) {
 			pipe.close()
 		}
 	}()
-	tid, err := a.proxy.CreateThread(int64(sysmsgID), int64(pipe.read))
+	if sysmsgID > 1<<32-1 {
+		return 0, errors.New("host: sysmsg ID 超出 32 位范围")
+	}
+	tid, err := a.transport.CreateThread(uint32(sysmsgID), pipe.read)
 	_ = unix.Close(pipe.read)
 	pipe.read = -1
 	if err != nil {
 		return 0, err
 	}
-	if tid <= 0 || tid > 1<<31-1 {
+	if tid <= 0 {
 		return 0, errors.New("host: 执行端返回了无效的线程 TID")
 	}
 	a.signalsMu.Lock()
@@ -333,9 +380,14 @@ func (a *Attachment) CreateThread(sysmsgID uint64) (int32, error) {
 	}
 	a.interrupts[sysmsgID] = pipe
 	retained = true
-	return int32(tid), nil
+	return tid, nil
 }
-func (a *Attachment) StartThread(sysmsgID uint64) error { return a.proxy.StartThread(int64(sysmsgID)) }
+func (a *Attachment) StartThread(sysmsgID uint64) error {
+	if sysmsgID > 1<<32-1 {
+		return errors.New("host: sysmsg ID 超出 32 位范围")
+	}
+	return a.transport.StartThread(uint32(sysmsgID))
+}
 
 func (a *Attachment) Interrupt(sysmsgID uint64) error {
 	a.signalsMu.RLock()

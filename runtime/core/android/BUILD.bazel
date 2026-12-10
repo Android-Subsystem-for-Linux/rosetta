@@ -9,11 +9,6 @@ dir_to_srcjar(
     src_dir = "//runtime/core/sentry:gobind_java",
 )
 
-dir_to_srcjar(
-    name = "shim_uniffi_srcjar",
-    src_dir = "//runtime/core/shim:uniffi_kotlin",
-)
-
 android_arm64_artifact(
     name = "gobind_proguard",
     src = "//runtime/core/sentry:gobind_proguard",
@@ -31,7 +26,6 @@ kt_android_module(
     ],
     extra_srcjars = [
         ":gobind_srcjar",
-        ":shim_uniffi_srcjar",
     ],
     idl_deps = [
         "//framework/worker/runtime:runtime_aidl",
@@ -44,7 +38,6 @@ kt_android_module(
         "src/main/aidl/com/github/rosetta/sys/core/IEngine.aidl",
         "src/main/aidl/com/github/rosetta/sys/core/IExecSession.aidl",
         "src/main/aidl/com/github/rosetta/sys/core/IExecSessionListener.aidl",
-        "src/main/aidl/com/github/rosetta/sys/core/IExecutor.aidl",
         "src/main/aidl/com/github/rosetta/sys/core/ISentry.aidl",
         "src/main/aidl/com/github/rosetta/sys/core/ISentryListener.aidl",
     ],
@@ -61,7 +54,6 @@ kt_android_module(
         "//contracts/proto:proto_jvm",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
-        "@android_maven//:net_java_dev_jna_jna",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",

@@ -16,9 +16,9 @@
 
 ## 运行能力与依赖
 
-- shim 承担完整框架运行能力：mimalloc 分配器、android_logger/log 日志、zbus 控制通信、UniFFI 语言接口、NDK/Linux 基础 API、Artifact 序列化与持久复用。
+- shim 承担完整框架运行能力：mimalloc 分配器、android_logger/log 日志、zbus 控制通信、NDK Binder（`libbinder_ndk` API 29）`IExecutor` 服务端、NDK/Linux 基础 API、Artifact 序列化与持久复用。
 - 全局分配器通过 `//framework/mimalloc` 统一动态链接独立 `libmimalloc.so`（macOS/Linux 单测同步走 `.dylib`/`.so`，与其他宿主 Rust `.so` 共用同一份分配器库），不限定 Android；日志和 NDK 等确有平台语义的能力才按目标平台配置。架构专属指令族归对应前端，运行时测试通过统一入口组织；不为外观统一增加无职责层级。
-- 原生基础 API 优先复用 libc/rustix，NDK API 优先 ndk/ndk-sys；只有缺失的声明才扩展现有 bindgen，不重复生成已有定义。Rust/C 的跨语言绑定由 bindgen/cbindgen 生成，对宿主语言的接口由 UniFFI 生成。Binder 传代理引用，不传原生堆指针。
+- 原生基础 API 优先复用 libc/rustix，NDK API 优先 ndk/ndk-sys；只有缺失的声明才扩展现有 bindgen 或最小 C ABI 声明，不重复生成已有定义。Rust/C 的跨语言绑定由 bindgen/cbindgen 生成，对宿主 `ExecutorRole` 仅暴露薄 JNI 构造入口与 NDK `libbinder_ndk` 服务端。Binder 传代理引用，不传原生堆指针。
 - 源码、操作、解码、发射与恢复层禁止 `unsafe`；原生效果只在 `runtime`。
 
 ## DBT 持久缓存

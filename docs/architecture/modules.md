@@ -17,7 +17,8 @@ flowchart TB
         G["runtime/core/sentry（Go）<br/>Sentry · decorfs · engine · libgojni.so"]
         S["runtime/core/shim（Rust）<br/>executor DBT · libshim.so"]
         K -->|"gobind-bazel"| G
-        K -->|"UniFFI"| S
+        G -->|"NDK Binder"| S
+        K -->|"薄 JNI 构造"| S
     end
     K --> Worker["framework/worker/runtime<br/>Supervisor · WorkerService · Role SPI"]
     Audio --> Worker
@@ -48,7 +49,7 @@ flowchart TB
 | 目录 | 语言 | 职责 |
 |---|---|---|
 | `contracts/` | Protobuf、Rust | 跨语言单一契约：`contracts/proto/`（Go / JVM / Python / Rust 同源生成）与 `contracts/shim-abi/`（`/dev/shim` 执行接口） |
-| `runtime/core/{android,sentry,shim}/` | Kotlin/AIDL、Go、Rust | 核心执行域：`sentry`（gVisor 内核接入、decorfs、Resources、hosted 接缝与[容器引擎](../subsystems/engine/overview.md)，产出 `libgojni.so`）、`shim`（executor 内 DBT 执行端与持久缓存，产出 `libshim.so`，见[执行引擎概览](../subsystems/execution/overview.md)）与 `android`（`EngineRole`、`SentryRole`、`ExecutorRole` 及 gobind/UniFFI 绑定） |
+| `runtime/core/{android,sentry,shim}/` | Kotlin/AIDL、Go、Rust | 核心执行域：`sentry`（gVisor 内核接入、decorfs、Resources、hosted 接缝与[容器引擎](../subsystems/engine/overview.md)，产出 `libgojni.so`）、`shim`（executor 内 DBT 执行端与持久缓存，产出 `libshim.so`，见[执行引擎概览](../subsystems/execution/overview.md)）与 `android`（`EngineRole`、`SentryRole`、`ExecutorRole`、gobind 绑定及 NDK Binder 端点桥接） |
 | `runtime/audio/{android,native}/` | Kotlin、Rust + C | 可选的宿主全局音频域：`native` 编译嵌入式 PulseAudio 17.0（4 个 `.so`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `librosetta_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻顶层 `AudioRole`（`RoleKey("audio")`），见[音频子系统](../subsystems/media/audio.md) |
 | `runtime/display/{android,native}/` | Kotlin、Rust + C++ | 可选的宿主显示与媒体域：`native` 承载纯 Rust 标准 Wayland Server、多线程 Kumquat GPU 服务、`VideoServer` 硬件视频解码、`ASurfaceControl`（Tier 1）/ `NativeEglPresenter`（Tier 2）分层呈现与 16 KB 对齐的 `libgfxstream_backend.so` / `librosetta_display.so`；`android` 只依赖 `//framework/worker/runtime`，注册命名子角色 `DisplayRole`（`RoleKey("display")`）与 `VideoDecoderHost`，见[图形与媒体架构](../subsystems/media/architecture.md) |
 | `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体标准图形与硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so` 与 Box64 x64 隔离包装），见[渲染栈](../subsystems/media/rendering.md)与[硬件视频解码](../subsystems/media/video.md) |

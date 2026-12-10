@@ -1,5 +1,7 @@
 //! 一次 Hosted 附着的生命周期；外部对象拥有线程，线程只持有执行状态。
 mod attach;
+#[cfg(target_os = "android")]
+mod binder;
 mod code;
 mod descriptors;
 mod native;
@@ -19,8 +21,7 @@ use std::{
     thread::JoinHandle,
 };
 
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("shim: {0}")]
     Runtime(String),
@@ -32,7 +33,6 @@ impl From<io::Error> for Error {
     }
 }
 
-#[derive(uniffi::Object)]
 pub struct Executor {
     state: Arc<State>,
     ready: Ready,
@@ -54,9 +54,7 @@ struct Start {
     reply: SyncSender<io::Result<()>>,
 }
 
-#[uniffi::export]
 impl Executor {
-    #[uniffi::constructor]
     pub fn new(
         config: Vec<u8>,
         fds: Vec<i32>,

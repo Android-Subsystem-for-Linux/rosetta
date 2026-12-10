@@ -4,13 +4,11 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_libr
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:hosted_abi.bzl", "hosted_abi_rs")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
-load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "Cargo.toml",
-    "uniffi.toml",
 ])
 
 filegroup(
@@ -87,7 +85,6 @@ _COMMON_DEPS = [
     "@crates//:prost",
     "@crates//:serde",
     "@crates//:thiserror",
-    "@crates//:uniffi",
     "@crates//:xxhash-rust",
     "@crates//:yaxpeax-arch",
     "@crates//:yaxpeax-arm",
@@ -134,15 +131,10 @@ android_elf_audit(
     name = "libshim_so",
     elf = ":shim_so_raw",
     extra_providers = ["//framework/mimalloc:libmimalloc_so"],
+    required_exports = [
+        "Java_com_github_rosetta_sys_core_ExecutorNative_nativeCreateEndpoint",
+    ],
     target_compatible_with = _ANDROID_ARM64,
-)
-
-uniffi_kotlin_bindings(
-    name = "uniffi_kotlin",
-    config = ":uniffi.toml",
-    library = ":libshim_so",
-    target_compatible_with = _ANDROID_ARM64,
-    visibility = ["//runtime/core/android:__pkg__"],
 )
 
 rust_library(

@@ -64,7 +64,7 @@ flowchart TB
 
 ## 最终退役
 
-空闲借出/归还沿上游引用计数和 available 列表；关闭、压力回收或失败时才最终退役。最后一个地址空间/Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-channel.md#执行端信号-pipe)的最后写端，内核以 SIGKILL 终止绑定的原进程，同时关闭控制连接取消在途等待。随后 `AddressSpaceProxy.Detach` 复用 Sentry 所持 `ServiceBinding` 等待原 IWorker Binder 死亡；重要绑定与死亡观察保留到这一时刻。已被死亡回调移除的实例仍须核对原 Binder 已死亡。
+空闲借出/归还沿上游引用计数和 available 列表；关闭、压力回收或失败时才最终退役。最后一个地址空间/Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-channel.md#执行端信号-pipe)的最后写端，内核以 SIGKILL 终止绑定的原进程，同时关闭控制连接取消在途等待并释放持有的 NDK `AIBinder*`。随后 `SpawnedExecutor.DetachAsync` 复用 Sentry 所持 `ServiceBinding` 等待原 IWorker Binder 死亡；重要绑定与死亡观察保留到这一时刻。已被死亡回调移除的实例仍须核对原 Binder 已死亡。
 
 Binder 死亡确认后，Go 等控制连接观察者与文件回收 goroutine 退出，再释放映射文件引用、共享栈、context queue、ThreadContext 区和 syscall 消息的 MemoryFile 分配。控制连接断开只表示会话不可继续，不能作为共享页可复用的证明；发送 SIGKILL、关闭 FD、超时或解绑也不能代替死亡确认。确认失败时 Sentry 终止，禁止继续复用这些分配。
 

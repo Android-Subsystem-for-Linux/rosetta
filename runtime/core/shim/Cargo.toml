@@ -14,7 +14,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 shim-abi = { path = "../../../contracts/shim-abi" }
 yaxpeax-x86 = { version = "=2.2.1", default-features = false, features = ["std", "behavior"] }
-uniffi = "=0.33.0"
 thiserror = "2"
 # 宿主 Rust 库统一动态链接独立的 libmimalloc.so（本地动态 TLS，兼容 Android API 29+ dlopen）。
 rosetta-mimalloc = { path = "../../../framework/mimalloc" }

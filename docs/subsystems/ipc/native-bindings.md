@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [Binder 协议](binder.md) · [Protobuf 生成](../../development/protobuf.md) · [术语表](../../guide/glossary.md)
 
-Rosetta 在 Android 进程内部存在两类跨语言原生边界：**Kotlin ↔ Go**（`gomobile` + `goasync`，服务 `SentryRole` 与 `EngineRole`）与 **Kotlin ↔ Rust**（`UniFFI`，服务 `ExecutorRole`、`AudioRole` 与 `DisplayRole`）。共同原则是：
+Rosetta 在 Android 进程内部存在两类跨语言原生边界：**Kotlin ↔ Go**（`gomobile` + `goasync`，服务 `SentryRole` 与 `EngineRole`）与 **Kotlin ↔ Rust**（`UniFFI`，服务 `AudioRole` 与 `DisplayRole`；`ExecutorRole` 仅保留极薄的 JNI 构造入口，运行时 `IExecutor` RPC 由 Sentry Go 与 Executor Rust 经 NDK `libbinder_ndk.so` 直连）。共同原则是：
 
 - 普通标量与固定小对象直接传强类型；
 - 集合及跨 Go / Kotlin / Rust 三语言共享的结构使用 `contracts/proto/` 同源 Protobuf；
@@ -11,17 +11,17 @@ Rosetta 在 Android 进程内部存在两类跨语言原生边界：**Kotlin ↔
 
 ```mermaid
 flowchart TB
-    Call["Kotlin 跨原生语言边界"] --> Go["Kotlin ↔ Go（gomobile）"] & Rust["Kotlin ↔ Rust（UniFFI 0.33）"]
+    Call["Kotlin 跨原生语言边界"] --> Go["Kotlin ↔ Go（gomobile）"] & Rust["Kotlin ↔ Rust（UniFFI 0.33 / NDK Binder）"]
     subgraph GoSide["Go 边界契约（SentryRole · EngineRole）"]
         GoDirect["标量与不可变快照对象<br/>+ OCI JSON 原文"]
         GoPB["contracts/proto 单源 PB bytes<br/>+ goasync 双向 suspend 协程"]
     end
     subgraph RustSide["Rust 边界契约（Executor · Audio · Display）"]
-        SyncU["同步 UniFFI（shim）<br/>Executor 引导 PB + OwnedFd"]
+        NdkB["薄 JNI + NDK Binder（shim）<br/>ExecutorRole 构造 IBinder；Go ↔ Rust 直连"]
         AsyncU["Tokio 异步 UniFFI（audio / display）<br/>suspend 控制与事件流"]
     end
     Go --> GoDirect & GoPB
-    Rust --> SyncU & AsyncU
+    Rust --> NdkB & AsyncU
 ```
 
 ---
@@ -37,13 +37,13 @@ flowchart TB
 | 方向 | Go 侧原语（`runtime/core/sentry/pkg/hosted/goasync`） | `gobind-bazel` 生成的 Kotlin 侧产物 | 取消与异常语义 |
 |---|---|---|---|
 | Kotlin → Go | `Run` / `RunVoid` / `RunInt64` / `RunString` / `RunBytes` 派生 `context.Context` 并在 goroutine 内执行（带 panic 恢复） | `<Pkg>Async.kt` 去掉 `Async` 后缀与 `cb` 生成 `suspend fun`（如 `sentryBoot`、`engineStart`、`Sentry_.waitDone`、`Daemon.probeRegistry`、`ExecSession.waitExit`） | 协程取消触发 `CancelHandle.cancel()` 取消 Go `ctx`；`canceled=true` 映射 `CancellationException`，业务错误映射 `GoException`（由 `AsyncReply` / `Role.syncBinder` 转为 Binder 可序列化的 `IllegalStateException`） |
-| Go → Kotlin | `Await` / `AwaitVoid` / `AwaitInt64` / `AwaitString` / `AwaitBytes` 等待回调；`ctx` 取消时调用 `CancelHandle.Cancel()` 并等待宿主回调结束 | `Suspend<Iface>.kt` 生成 `interface Suspend<Iface>` 与 `toGobind(scope)` 适配器（如 `SuspendSentryHostProxy`、`SuspendAddressSpaceProxy`、`SuspendHost`） | `launchGobindProxy` 以 `CoroutineStart.UNDISPATCHED` 启动，保证 `ParcelFileDescriptor.adoptFd` 与 `try/finally` 在即时取消时仍确定性关闭 FD；`Await` 等 Kotlin `finally` 完成后再返回以防借用 FD 提前关闭 |
+| Go → Kotlin | `Await` / `AwaitVoid` / `AwaitInt64` / `AwaitString` / `AwaitBytes` 等待回调；`ctx` 取消时调用 `CancelHandle.Cancel()` 并等待宿主回调结束 | `Suspend<Iface>.kt` 生成 `interface Suspend<Iface>` 与 `toGobind(scope)` 适配器（如 `SuspendSentryHostProxy`、`SuspendSpawnedExecutor`、`SuspendHost`） | `launchGobindProxy` 以 `CoroutineStart.UNDISPATCHED` 启动，保证 `ParcelFileDescriptor.adoptFd` 与 `try/finally` 在即时取消时仍确定性关闭 FD；`Await` 等 Kotlin `finally` 完成后再返回以防借用 FD 提前关闭 |
 
 安全不变量（由 `goasync_test` 回归守护）：
 
 - **`[]byte` 临时借用防 UAF**：gomobile 对所有 Java → Go 的 `[]byte` 入参采用 `modeTransient`（`GetByteArrayElements` 零拷贝），Go 方法一旦返回 C 侧立即 `ReleaseByteArrayElements`。因此所有 Kotlin → Go 的 `*Async(..., data []byte, ...)` 必须在起 goroutine 前同步 `bytes.Clone(data)`，`goasync` 的 `BytesCompletion.Resolve(value []byte)` 同样在发往 channel 前先 `bytes.Clone(value)`。
 - **跨 JNI 接口值必须可哈希**：gomobile 的 `seq.ToRefNum` 以 `map[any]int32` 索引所有跨边界 Go 对象，含函数字段的 `CancelHandle` 与 `*Completion` 实现一律使用指针接收者。
-- **热路径与瞬时操作保持同步**：`CreateThread` / `StartThread`、`State` / `SwapHost` / `ExecutorUsage` / `SetLogLevel`、`Signal` / `SignalForeground`、`SocketPath` / `ContainerExited`、`ReadDir` 以及仅做非阻塞通道建链的 `SharedByteStream` 启动方法保持同步。`OpenAssetFDAsync` 经 `goasync.AwaitInt64` 接入 `IWorkerHost.openAssetFd` 的 `AsyncReply`，避免冷打开 APK 资产时阻塞 `:supervisor` Binder 线程。
+- **热路径与瞬时操作保持同步**：`State` / `SwapHost` / `ExecutorUsage` / `SetLogLevel`、`Signal` / `SignalForeground`、`SocketPath` / `ContainerExited`、`ReadDir` 以及仅做非阻塞通道建链的 `SharedByteStream` 启动方法保持同步（`CreateThread` / `StartThread` 由 Sentry Go 经 NDK `libbinder_ndk.so` 直连 Executor Rust，不再经过 Kotlin/gomobile）。`OpenAssetFDAsync` 经 `goasync.AwaitInt64` 接入 `IWorkerHost.openAssetFd` 的 `AsyncReply`，避免冷打开 APK 资产时阻塞 `:supervisor` Binder 线程。
 
 ### 直接类型化的方法
 
@@ -55,7 +55,7 @@ flowchart TB
 | `dataDir` | `string` / `String` | Role 从 `Context` 取得的 App 数据目录；decorfs 在其下定位 `filesystem/` |
 | `specJSON` | `string` / `String` | 原始 OCI 配置；保留 JSON |
 | `rootfs` | `[]byte` / `ByteArray` | 编码的 hosted `Rootfs`（Go 入口同步 `bytes.Clone` 后进入异步引导） |
-| `session` | `proxy.SentryHostProxy` / `SuspendSentryHostProxy.toGobind(scope)` | 包装本 Worker 的 `IWorkerHost`：`SpawnAddressSpaceAsync`（异步创建 executor）、`DetachAsync`（异步等待原 executor 进程 Binder 死亡）、APK 资源 FD、报告 init 退出；Supervisor 重启认养后经 `SwapHost` 换成新的 host |
+| `session` | `proxy.SentryHostProxy` / `SuspendSentryHostProxy.toGobind(scope)` | 包装本 Worker 的 `IWorkerHost`：`SpawnExecutorAsync`（异步创建 executor 并保留 `WorkerRef` 绑定，返回的 `SpawnedExecutor` 提供 `TakeBinder` 一次性移交 NDK `AIBinder*` 指针、`DetachAsync` 异步等待原 executor 进程 Binder 死亡、`AbortAsync` 在 `KillReceiver` 未武装前先调 `IWorkerHost.stop` 再等待死亡）、APK 资源 FD、报告 init 退出；Supervisor 重启认养后经 `SwapHost` 换成新的 host |
 | 返回结果 | `*sentry.Sentry`（经 `SentryCompletion`）/ `suspend fun sentryBoot(...): Sentry_` | 已创建的 Go 角色对象 |
 
 一次调用传入以上参数，不包一层 JSON 或 PB。OCI root/bind 由 Sentry 在 `boot.New` 和 `Runtime.Stage` 内转换为 decorfs `MountOptions`、`PreparedMount` 并固定宿主引用；没有 GoferBoot、`attachMounts`、mount socketpair 或跨语言挂载 FD 批次。目录契约见 [decorfs](../storage/overview.md)。
@@ -162,14 +162,14 @@ rootfs 是调用方事先准备的[执行输入](../kernel/assets-and-rootfs.md)
 
 ---
 
-## Kotlin ↔ Rust（`UniFFI`）
+## Kotlin ↔ Rust（`UniFFI` 与 `ExecutorRole` 薄 JNI）
 
-三个原生 Rust 运行时库通过 Bazel 统一驱动 `uniffi-bindgen` 在输出树生成 Kotlin JNA 绑定，各自按负载特性选择同步或 Tokio 异步导出：
+音频与显示两个原生 Rust 运行时库通过 Bazel 统一驱动 `uniffi-bindgen` 在输出树生成 Kotlin JNA 绑定；`runtime/core/shim` 不使用 UniFFI 或 JNA，仅导出一个 JNI 函数构造 NDK Binder 端点，运行时 `IExecutor` RPC 由 Sentry Go（cgo `libbinder_ndk.so`）与 Executor Rust 直连：
 
 | 原生库与所属角色 | 导出模式 | 主要对象与方法 | 所有权与线程模型 |
 |---|---|---|---|
-| `runtime/core/shim`（`ExecutorRole`） | 同步 UniFFI | `Executor`：`attach(bootstrapBytes, memoryFd, controlFd, killFd, trustedUid, cacheDir)` → `readyBytes`、`createThread(sysmsgId, interruptFd)` → `tid`、`startThread(sysmsgId)` | FD 由 Kotlin `ParcelFileDescriptor.detachFd()` 移交整数后，Rust 在校验前立刻接管为 `OwnedFd`，任何失败路径均关闭；`createThread`/`startThread` 位于执行热路径保持同步 |
+| `runtime/core/shim`（`ExecutorRole`） | 薄 JNI + NDK Binder（`libbinder_ndk.so`） | `ExecutorNative.nativeCreateEndpoint(maxThreads, trustedUid, cacheDir)` → `IBinder`；NDK 服务端直接承载 `attach` / `createThread` / `startThread` | Kotlin 仅在 `ExecutorRole` 构造 `endpoint` 时返回 `IBinder`；Sentry 侧 `ExecutorBinder.nativeAdopt(IBinder)` 转 `AIBinder*` 交由 Go 接管。Rust 在读取 Parcel FD 后立刻封装为 `OwnedFd` 并补 `FD_CLOEXEC`，任何失败路径均关闭；`createThread`/`startThread` 经 NDK Binder 同步直达 |
 | `runtime/audio/native`（`AudioRole`） | Tokio 异步 UniFFI（`#[uniffi::export(async_runtime = "tokio")]`） | `AudioServer`：`open(path)`、`nextActivity()`、`setFocus(FocusMode)`、`close()` | `open`/`setFocus`/`close` 经 `tokio::task::spawn_blocking` 与 `tokio::sync::Mutex` 串行进入 PulseAudio 主循环，不阻塞 Kotlin 协程；`AudioSession` 协程循环拉取 `nextActivity()` 驱动 Android AudioFocus 状态机，详见[音频子系统](../media/audio.md) |
 | `runtime/display/native`（`DisplayRole`） | Tokio 异步 UniFFI + 少量同步/单向推送 | `NativeDisplaySession`：`start(...)`、`attachWindow(surfacePtr, w, h)`、`detachWindow()`、`nextEvent()`、`nextVideoCommand()`、`pushInput*`、`setViewport`、`close()` | 窗口附着/分离异步投递到 `rosetta-vsync` 线程并挂起等待 `oneshot` 回执；Wayland 事件（就绪、窗口数、剪贴板、指针锁定、IME、防休眠）与视频解码命令经 `mpsc` 通道以 `suspend` 拉取回传 Kotlin；输入与视口变更走非阻塞无锁/短锁入队，详见[显示与图形架构](../media/architecture.md) |
 
-Rust 原生库在加载时均初始化 Android logcat 后端，日志直接写 logcat，不经 UniFFI 回调回传 Kotlin。所有 Rust 边界错误均通过 `#[derive(uniffi::Error)]` 映射为强类型 Kotlin 异常，禁止吞掉或以魔法整数返回错误。
+Rust 原生库在加载时均初始化 Android logcat 后端，日志直接写 logcat，不经回调回传 Kotlin。UniFFI 边界错误通过 `#[derive(uniffi::Error)]` 映射为强类型 Kotlin 异常，NDK Binder 边界通过 `AStatus`（`EX_SECURITY` / `EX_ILLEGAL_ARGUMENT` / `EX_ILLEGAL_STATE`）回传明确状态与消息。

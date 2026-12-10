@@ -9,7 +9,6 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.sys.core.ExecutorBinding
 import com.github.rosetta.sys.core.ExecutorRole
 import com.github.rosetta.sys.core.SentryChildBindings
 import com.github.rosetta.worker.ComponentService
@@ -59,19 +58,14 @@ class ComponentServiceTest {
         )
         try {
             manager.reserve(launch, null, null)
-            val connected = manager.connect(launch)
+            manager.connect(launch)
             val reference = manager.reference(launch.id)
             context.original = reference.binder
-            val value = ExecutorBinding(
-                reference,
-                factory.asInterface(connected.roleEndpoint),
-                ByteArray(0),
-            )
-            children.retainExecutor(value)
+            children.retainExecutor(reference)
             val entered = CompletableDeferred<Unit>()
             val waiting = async {
                 entered.complete(Unit)
-                children.awaitExecutorDeath(value)
+                children.awaitExecutorDeath(reference)
             }
             entered.await()
             assertFalse(waiting.isCompleted)
@@ -83,7 +77,7 @@ class ComponentServiceTest {
             assertFalse("Sentry unbound its live executor", context.unboundWhileAlive.get())
             // A late duplicate retirement must use the same dead Binder, even
             // after its entry has already been removed by the death callback.
-            children.awaitExecutorDeath(value)
+            children.awaitExecutorDeath(reference)
             assertTrue(children.adoptable(emptySet()).isEmpty())
         } finally {
             manager.stop(launch.id)

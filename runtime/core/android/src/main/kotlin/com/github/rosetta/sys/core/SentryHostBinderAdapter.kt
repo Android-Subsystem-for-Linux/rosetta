@@ -1,25 +1,24 @@
-/* sentry 进程的反向绑定实现：IWorkerHost 与 IExecutor 的包装，供 Go 经 gomobile 反向调用。
- * fd 以 Long 穿越（边界 fromFd=dup/detachFd=移交 交接所有权）。
- * host 死亡即 Supervisor 死亡，等待它重启后经 attachHost 换上新的 host。
- * executor 的故障交给地址空间的原生死亡哨兵。 */
+/* sentry 进程的反向绑定实现：IWorkerHost 与 executor 生命周期包装，供 Go 经 gomobile 反向调用。
+ * IExecutor 通信由 Go 侧直走 libbinder_ndk；Kotlin 仅负责 spawn、重要绑定与原 IWorker Binder 死亡确认。
+ * host 死亡即 Supervisor 死亡，等待它重启后经 attachHost 换上新的 host。 */
 package com.github.rosetta.sys.core
 
 import android.content.res.AssetManager
-import android.os.ParcelFileDescriptor
+import android.os.IBinder
 import android.util.Log
 import com.github.rosetta.proto.hosted.AssetDirectory
-import com.github.rosetta.proto.hosted.ExecutorBootstrap
-import com.github.rosetta.sys.core.gobind.proxy.AddressSpaceProxy
-import com.github.rosetta.sys.core.gobind.proxy.SuspendAddressSpaceProxy
+import com.github.rosetta.sys.core.gobind.proxy.SpawnedExecutor
 import com.github.rosetta.sys.core.gobind.proxy.SuspendSentryHostProxy
+import com.github.rosetta.sys.core.gobind.proxy.SuspendSpawnedExecutor
 import com.github.rosetta.sys.core.gobind.proxy.toGobind
-import com.github.rosetta.sys.core.parcel.Envelope
 import com.github.rosetta.worker.IWorkerHost
 import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.RoleKey
+import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -64,38 +63,20 @@ class SentryHostBinderAdapter(
         return (result.file?.use { it.detachFd() } ?: -result.errno).toLong()
     }
 
-    override suspend fun spawnAddressSpace(
-        config: ByteArray,
-        memoryFileFD: Long,
-        controlFD: Long,
-        killFD: Long,
-    ): AddressSpaceProxy {
-        val bootstrap = ExecutorBootstrap.parseFrom(config)
+    override suspend fun spawnExecutor(nativeThreads: Long): SpawnedExecutor {
         val spawned = AsyncReply.await(host) {
             spawn(
-                WorkerRequest(executorRole, ExecutorRole.Arguments(bootstrap.maximumThreads - 1)),
+                WorkerRequest(executorRole, ExecutorRole.Arguments(nativeThreads.toInt())),
                 it,
             )
         }
         var retained = false
         try {
-            val service = IExecutor.Stub.asInterface(spawned.endpoint)
-            /* systrap 原 fd 归 Go 的数据面所有，必须 dup 而非 adopt：adopt 会让 Kotlin PFD
-             * 与 Go shared.close 成为双主（fdsan 崩进程）。transact 再 dup 进 executor。 */
-            val fds = listOf(memoryFileFD, controlFD, killFD).map {
-                ParcelFileDescriptor.fromFd(it.toInt())
-            }
-            val ready = try {
-                AsyncReply.await(service) {
-                    attach(Envelope.raw(config), fds[0], fds[1], fds[2], it)
-                }.bytes
-            } finally {
-                fds.forEach { runCatching { it.close() }.onFailure {} }
-            }
-            val info = ExecutorBinding(spawned.worker, service, ready)
-            children.retainExecutor(info)
+            children.retainExecutor(spawned.worker)
             retained = true
-            return AddressSpaceProxyImpl(info, children).toGobind(scope)
+            return SpawnedExecutorImpl(spawned.worker, spawned.endpoint, host, children).toGobind(
+                scope,
+            )
         } finally {
             if (!retained) {
                 withContext(NonCancellable) {
@@ -107,24 +88,31 @@ class SentryHostBinderAdapter(
 
     override fun containerExited(code: Long) = onExit(code.toInt())
 
-    private class AddressSpaceProxyImpl(
-        private val info: ExecutorBinding,
+    private class SpawnedExecutorImpl(
+        private val worker: WorkerRef,
+        endpoint: IBinder,
+        private val host: IWorkerHost,
         private val children: SentryChildBindings,
-    ) : SuspendAddressSpaceProxy {
-        override fun id(): String = info.id.value
+    ) : SuspendSpawnedExecutor {
+        private val pendingEndpoint = AtomicReference<IBinder?>(endpoint)
 
-        override suspend fun detach() {
-            children.awaitExecutorDeath(info)
+        override fun id(): String = worker.id.value
+
+        override fun takeBinder(): Long {
+            val binder = pendingEndpoint.getAndSet(null) ?: return 0L
+            return ExecutorBinder.nativeAdopt(binder)
         }
 
-        override fun ready(): ByteArray = info.ready
+        override suspend fun detach() {
+            children.awaitExecutorDeath(worker)
+        }
 
-        override fun createThread(sysmsgID: Long, interruptFD: Long): Long =
-            ParcelFileDescriptor.fromFd(interruptFD.toInt()).use { interrupt ->
-                info.service.createThread(sysmsgID, interrupt).toLong()
+        override suspend fun abort() {
+            withContext(NonCancellable) {
+                runCatching { AsyncReply.await(host) { stop(worker.id, it) } }.onFailure {}
+                children.awaitExecutorDeath(worker)
             }
-
-        override fun startThread(sysmsgID: Long) = info.service.startThread(sysmsgID)
+        }
     }
 
     private companion object {

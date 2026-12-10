@@ -75,6 +75,7 @@ go_binary(
     srcs = [":gobind"],
     cgo = True,
     clinkopts = [
+        "-lbinder_ndk",
         "-llog",
         "-lm",
         "-ldl",
@@ -102,6 +103,7 @@ go_binary(
         "//runtime/core/sentry/bind",
         "//runtime/core/sentry/pkg/engine",
         "//runtime/core/sentry/pkg/hosted/goasync",
+        "//runtime/core/sentry/pkg/hosted/host",
         "//runtime/core/sentry/pkg/hosted/proxy",
         "//runtime/core/sentry/pkg/roles/sentry",
         "@org_golang_x_mobile//bind/java",
@@ -112,6 +114,9 @@ go_binary(
 android_elf_audit(
     name = "libgojni_so",
     elf = ":libgojni_raw",
+    required_exports = [
+        "Java_com_github_rosetta_sys_core_ExecutorBinder_nativeAdopt",
+    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 

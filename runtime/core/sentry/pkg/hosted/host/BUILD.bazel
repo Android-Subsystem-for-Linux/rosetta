@@ -2,11 +2,17 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "host",
+    cgo = True,
+    clinkopts = ["-lbinder_ndk"],
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
     ],
-    srcs = ["host.go"],
+    srcs = [
+        "binder_android_arm64.go",
+        "binder_jni_android_arm64.c",
+        "host.go",
+    ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host",
     visibility = ["//visibility:public"],
     deps = select({

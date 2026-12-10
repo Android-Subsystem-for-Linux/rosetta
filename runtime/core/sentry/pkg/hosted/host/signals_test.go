@@ -17,65 +17,146 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type retirementProxy struct {
-	proxy.AddressSpaceProxy
+type retirementWorker struct {
+	proxy.SpawnedExecutor
 	wait  func() error
-	ready []byte
+	abort func() error
 }
 
-func (p *retirementProxy) DetachAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error { return p.wait() })
+func (w *retirementWorker) DetachAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error { return w.wait() })
 }
-func (p *retirementProxy) Ready() []byte { return p.ready }
-func (p *retirementProxy) ID() string    { return "original-executor" }
+func (w *retirementWorker) AbortAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		if w.abort != nil {
+			return w.abort()
+		}
+		return w.wait()
+	})
+}
+func (w *retirementWorker) ID() string        { return "original-executor" }
+func (w *retirementWorker) TakeBinder() int64 { return 0 }
+
+type fakeTransport struct {
+	attach func(config []byte, memoryFD, controlFD, killFD int) ([]byte, error)
+	closed atomic.Bool
+}
+
+func (t *fakeTransport) Attach(config []byte, memoryFD, controlFD, killFD int) ([]byte, error) {
+	return t.attach(config, memoryFD, controlFD, killFD)
+}
+func (t *fakeTransport) CreateThread(uint32, int) (int32, error) { return 0, errors.New("unused") }
+func (t *fakeTransport) StartThread(uint32) error                { return errors.New("unused") }
+func (t *fakeTransport) Close()                                  { t.closed.Store(true) }
 
 type bootstrapProxy struct {
 	proxy.ProcessHost
-	spawn func(int64) (proxy.AddressSpaceProxy, error)
+	spawn func(int64) (proxy.SpawnedExecutor, error)
 }
 
-func (p *bootstrapProxy) SpawnAddressSpaceAsync(_ []byte, _, _, killFD int64, cb proxy.AddressSpaceCompletion) goasync.CancelHandle {
-	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (proxy.AddressSpaceProxy, error) {
-		return p.spawn(killFD)
+func (p *bootstrapProxy) SpawnExecutorAsync(nativeThreads int64, cb proxy.SpawnedExecutorCompletion) goasync.CancelHandle {
+	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (proxy.SpawnedExecutor, error) {
+		return p.spawn(nativeThreads)
 	})
 }
 
-func TestBootstrapErrorDistinguishesUnconfirmedHolder(t *testing.T) {
-	for _, unknown := range []bool{false, true} {
-		t.Run(map[bool]string{false: "confirmed cleanup", true: "lost spawn reply"}[unknown], func(t *testing.T) {
-			injected := errors.New("spawn reply lost")
-			waited := false
-			host := New(&bootstrapProxy{spawn: func(killFD int64) (proxy.AddressSpaceProxy, error) {
-				receiver, err := unix.Dup(int(killFD))
+func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
+	tests := []struct {
+		name        string
+		spawnErr    error
+		openErr     error
+		attachErr   error
+		wantAbort   bool
+		wantDetach  bool
+		wantClosedT bool
+	}{
+		{
+			name:     "spawn failure needs no detach or abort",
+			spawnErr: errors.New("spawn failed"),
+		},
+		{
+			name:      "openTransport failure aborts without transport",
+			openErr:   errors.New("open binder failed"),
+			wantAbort: true,
+		},
+		{
+			name:        "transport attach failure revokes, closes transport, and aborts",
+			attachErr:   errors.New("attach rejected before kill pipe armed"),
+			wantAbort:   true,
+			wantClosedT: true,
+		},
+		{
+			name:        "ready unmarshal failure after attach revokes, closes transport, and detaches",
+			wantDetach:  true,
+			wantClosedT: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var detached, aborted bool
+			receiver := -1
+			transport := &fakeTransport{attach: func(_ []byte, _, _, killFD int) ([]byte, error) {
+				if tc.attachErr != nil {
+					return nil, tc.attachErr
+				}
+				var err error
+				receiver, err = unix.Dup(killFD)
 				if err != nil {
 					return nil, err
 				}
 				t.Cleanup(func() { _ = unix.Close(receiver) })
-				if unknown {
-					return nil, injected
+				return []byte{0xff}, nil
+			}}
+			checkCleanup := func() {
+				if tc.wantClosedT && !transport.closed.Load() {
+					t.Error("bootstrap cleanup did not release AIBinder transport before waiting")
 				}
-				return &retirementProxy{ready: []byte{0xff}, wait: func() error {
+				if receiver >= 0 {
 					if n, err := unix.Read(receiver, make([]byte, 1)); n != 0 || err != nil {
 						t.Errorf("bootstrap cleanup did not revoke kill writer: n=%d err=%v", n, err)
 					}
-					waited = true
-					return nil
-				}}, nil
+				}
+			}
+			host := New(&bootstrapProxy{spawn: func(int64) (proxy.SpawnedExecutor, error) {
+				if tc.spawnErr != nil {
+					return nil, tc.spawnErr
+				}
+				return &retirementWorker{
+					wait: func() error {
+						checkCleanup()
+						detached = true
+						return nil
+					},
+					abort: func() error {
+						checkCleanup()
+						aborted = true
+						return nil
+					},
+				}, nil
 			}}, nil)
+			host.openTransport = func(proxy.SpawnedExecutor) (executorTransport, error) {
+				if tc.openErr != nil {
+					return nil, tc.openErr
+				}
+				return transport, nil
+			}
 			memory, err := host.NewMemoryFile("bootstrap-error-test")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer memory.Destroy()
-			attachment, err := host.Attach(context.Background(), &hostedpb.ExecutorBootstrap{}, memory)
+			attachment, err := host.Attach(context.Background(), &hostedpb.ExecutorBootstrap{MaximumThreads: 3}, memory)
 			if attachment != nil || err == nil {
 				t.Fatalf("failed bootstrap returned (%v, %v)", attachment, err)
 			}
-			if errors.Is(err, ErrUnconfirmedBootstrap) != unknown || waited == unknown {
-				t.Fatalf("bootstrap ownership: err=%v waited=%t unknown=%t", err, waited, unknown)
+			if aborted != tc.wantAbort || detached != tc.wantDetach {
+				t.Fatalf("cleanup path mismatch: aborted=%t (want %t), detached=%t (want %t), err=%v",
+					aborted, tc.wantAbort, detached, tc.wantDetach, err)
 			}
-			if unknown && !strings.Contains(err.Error(), injected.Error()) {
-				t.Fatalf("lost original spawn error: %v", err)
+			for _, want := range []error{tc.spawnErr, tc.openErr, tc.attachErr} {
+				if want != nil && !strings.Contains(err.Error(), want.Error()) {
+					t.Fatalf("lost original error %q: %v", want, err)
+				}
 			}
 		})
 	}
@@ -98,9 +179,13 @@ func TestRetirementRevokesBeforeWaitingForBinderDeath(t *testing.T) {
 			kill.read = -1
 			entered, died := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
-			attachment := &Attachment{control: &control.Client{}, kill: kill,
-				proxy: &retirementProxy{wait: func() error {
+			transport := &fakeTransport{}
+			attachment := &Attachment{control: &control.Client{}, kill: kill, transport: transport,
+				worker: &retirementWorker{wait: func() error {
 					calls.Add(1)
+					if !transport.closed.Load() {
+						t.Error("AIBinder transport was not closed before waiting for death")
+					}
 					if n, err := unix.Read(receiver, make([]byte, 1)); n != 0 || err != nil {
 						t.Errorf("kill writer was not revoked before waiting: n=%d err=%v", n, err)
 					}
