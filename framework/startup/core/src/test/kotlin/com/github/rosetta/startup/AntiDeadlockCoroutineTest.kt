@@ -58,7 +58,7 @@ class AntiDeadlockCoroutineTest {
             val resolvedDispatcher = combined[ContinuationInterceptor]
             assertTrue(
                 "Expected BlockingMainCoroutineDispatcher, got $resolvedDispatcher",
-                resolvedDispatcher is BlockingMainCoroutineDispatcher<*>,
+                resolvedDispatcher is BlockingMainCoroutineDispatcher,
             )
             withContext(interceptor + trapMain) {
                 assertSame(mainThread, Thread.currentThread())

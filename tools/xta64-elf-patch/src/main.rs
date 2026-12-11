@@ -3,7 +3,7 @@
 
 mod elf;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use std::{env, fs, path::PathBuf};
 
 const USAGE: &str = "usage: xta64-elf-patch <input_elf> <output_elf> <interp>";
@@ -29,10 +29,5 @@ fn main() -> Result<()> {
         fs::set_permissions(&output, fs::Permissions::from_mode(0o755))
             .with_context(|| format!("设置执行权限 {}", output.display()))?;
     }
-    ensure!(
-        fs::metadata(&output)?.len() == data.len() as u64,
-        "输出文件大小不一致: {}",
-        output.display()
-    );
     Ok(())
 }

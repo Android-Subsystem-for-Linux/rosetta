@@ -129,23 +129,18 @@ internal object BazelArtifactWiring {
         signing: IdeSigningHelper.InjectedSigning,
         ideExportDir: String,
     ) = project.tasks.register<BazelBuildApkTask>(taskName) {
-        group = "bazel"
         description = "Builds $variantName APK via Bazel ($bazelTarget)."
-        bazelExecutable.set(bazelExe.absolutePath)
-        workspaceDirPath.set(workspaceDir.absolutePath)
-        this.bazelTarget.set(bazelTarget)
-        applicationId.set(appId)
-        this.variantName.set(variantName)
+        configureCommon(
+            workspaceDir,
+            bazelExe,
+            versions,
+            bazelTarget,
+            appId,
+            variantName,
+            signing,
+            ideExportDir,
+        )
         apkFileName.set("${project.name}-$variantName.apk")
-        ndkVersion.set(versions.ndkVersion)
-        minSdk.set(versions.minSdk)
-        redirectFilePath.set("")
-        ideExportDirPath.set(ideExportDir)
-        signingStoreFile.set(signing.storeFile)
-        signingStorePassword.set(signing.storePassword)
-        signingKeyAlias.set(signing.keyAlias)
-        signingKeyPassword.set(signing.keyPassword)
-        signingStoreType.set(signing.storeType)
     }
 
     private fun registerBundleTask(
@@ -160,8 +155,36 @@ internal object BazelArtifactWiring {
         signing: IdeSigningHelper.InjectedSigning,
         ideExportDir: String,
     ) = project.tasks.register<BazelBuildBundleTask>(taskName) {
-        group = "bazel"
         description = "Builds $variantName App Bundle via Bazel ($bazelTarget)."
+        configureCommon(
+            workspaceDir,
+            bazelExe,
+            versions,
+            bazelTarget,
+            appId,
+            variantName,
+            signing,
+            ideExportDir,
+        )
+        finalBundleFilePath.set(
+            project.layout.buildDirectory
+                .file("outputs/bundle/$variantName/${project.name}-$variantName.aab")
+                .map { it.asFile.absolutePath },
+        )
+        bundleIdeModelPath.set("")
+    }
+
+    private fun BazelArtifactTask.configureCommon(
+        workspaceDir: File,
+        bazelExe: File,
+        versions: AndroidVersions,
+        bazelTarget: String,
+        appId: Provider<String>,
+        variantName: String,
+        signing: IdeSigningHelper.InjectedSigning,
+        ideExportDir: String,
+    ) {
+        group = "bazel"
         bazelExecutable.set(bazelExe.absolutePath)
         workspaceDirPath.set(workspaceDir.absolutePath)
         this.bazelTarget.set(bazelTarget)
@@ -169,12 +192,6 @@ internal object BazelArtifactWiring {
         this.variantName.set(variantName)
         ndkVersion.set(versions.ndkVersion)
         minSdk.set(versions.minSdk)
-        finalBundleFilePath.set(
-            project.layout.buildDirectory
-                .file("outputs/bundle/$variantName/${project.name}-$variantName.aab")
-                .map { it.asFile.absolutePath },
-        )
-        bundleIdeModelPath.set("")
         redirectFilePath.set("")
         ideExportDirPath.set(ideExportDir)
         signingStoreFile.set(signing.storeFile)

@@ -16,8 +16,8 @@ use crate::pixel::{
     validate_zink_capable,
 };
 
-#[derive(Clone, Debug)]
-pub struct CustomVulkanDriver {
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct NativeVulkanDriver {
     pub driver_path: String,
     pub hook_lib_dir: String,
 }
@@ -48,7 +48,7 @@ impl Drop for InstanceGuard {
 ///   into `libgfxstream_backend.so`, and returns `Err` on any failure so broken drivers never
 ///   silently fall back to the vendor driver.
 pub fn probe_hardware_vulkan(
-    custom: Option<&CustomVulkanDriver>,
+    custom: Option<&NativeVulkanDriver>,
 ) -> Result<Option<VulkanDeviceInfo>, String> {
     if let Some(cfg) = custom {
         let (loader, dev_id, ino) = open_custom_vulkan_loader(cfg)?;
@@ -90,7 +90,7 @@ pub fn probe_hardware_vulkan(
 }
 
 fn open_custom_vulkan_loader(
-    cfg: &CustomVulkanDriver,
+    cfg: &NativeVulkanDriver,
 ) -> Result<(AdrenotoolsVulkanLoader, u64, u64), String> {
     if cfg.hook_lib_dir.is_empty() {
         return Err("custom Vulkan driver requires non-empty hook_lib_dir".into());

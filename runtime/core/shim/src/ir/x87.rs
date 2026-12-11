@@ -1,7 +1,7 @@
 //! x87 寄存器栈、80 位内存格式与常量装载的共享描述。
 use super::{Address, Width};
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X87Operation {
     Load {
         source: X87Source,
@@ -39,7 +39,7 @@ pub enum X87Operation {
     Wait,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X87Binary {
     Add,
     Subtract,
@@ -49,13 +49,13 @@ pub enum X87Binary {
     ReverseDivide,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X87CompareResult {
     Rflags,
     Status,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X87Source {
     Stack(u8),
     Memory { address: Address, width: X87Width },
@@ -63,20 +63,20 @@ pub enum X87Source {
     Constant(X87Constant),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X87Destination {
     Stack(u8),
     Memory { address: Address, width: X87Width },
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X87Width {
     Single,
     Double,
     Extended,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X87Constant {
     One,
     Log2Ten,

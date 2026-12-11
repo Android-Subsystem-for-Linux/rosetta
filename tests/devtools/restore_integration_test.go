@@ -2,11 +2,8 @@ package devtools
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,8 +37,8 @@ func (f *androidFixture) checkpointForRestore(t *testing.T, detach bool) (string
 	t.Helper()
 	script := "printf saved > /tmp/marker; while [ ! -f /tmp/continue ]; do /bin/busybox sleep 0.1; done; " +
 		"if read ignored; then exit 71; fi; /bin/busybox head -c 262144 /dev/zero; printf resumed; printf resumed-error >&2; exit 37"
-	command := f.command(t, []string{"sh", "-c", script})
-	id, bundle := command.Args[len(command.Args)-1], command.Args[len(command.Args)-2]
+	b := f.newBundle(t, []string{"sh", "-c", script})
+	id, bundle := b.id, b.dir
 	image := filepath.Dir(f.root) + "/" + id + "-checkpoint"
 	f.cleanupContainer(t, id)
 	t.Cleanup(func() {
@@ -51,8 +48,11 @@ func (f *androidFixture) checkpointForRestore(t *testing.T, detach bool) (string
 			t.Errorf("checkpoint cleanup: %v", err)
 		}
 	})
+	var command *exec.Cmd
 	if detach {
-		command.Args = slices.Insert(command.Args, len(command.Args)-1, "--detach")
+		command = b.runDetached(t)
+	} else {
+		command = b.runCmd(t)
 	}
 	client := startCLI(t, command)
 	if detach {
@@ -74,22 +74,8 @@ func (f *androidFixture) checkpointForRestore(t *testing.T, detach bool) (string
 	f.waitAbsent(t, id)
 
 	// Restore must continue saved tasks instead of executing the new argv.
-	data, err := os.ReadFile(filepath.Join(bundle, "config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var spec specs.Spec
-	if err := json.Unmarshal(data, &spec); err != nil {
-		t.Fatal(err)
-	}
-	spec.Process.Args = []string{"/missing-program-that-must-not-run"}
-	data, err = json.Marshal(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bundle, "config.json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	b.spec.Process.Args = []string{"/missing-program-that-must-not-run"}
+	b.writeSpec(t)
 	return bundle, image, id
 }
 

@@ -1,9 +1,8 @@
-use std::sync::Mutex;
 use tokio::sync::watch;
 
 /// Latest-state playback demand sender owned by the PA sink thread.
 pub(crate) struct ActivitySender {
-    tx: Mutex<Option<watch::Sender<bool>>>,
+    tx: Option<watch::Sender<bool>>,
 }
 
 /// Async receiver delivering coalesced playback demand edges and draining the final edge before
@@ -16,9 +15,7 @@ pub(crate) struct ActivityReceiver {
 pub(crate) fn channel() -> (ActivitySender, ActivityReceiver) {
     let (tx, rx) = watch::channel(false);
     (
-        ActivitySender {
-            tx: Mutex::new(Some(tx)),
-        },
+        ActivitySender { tx: Some(tx) },
         ActivityReceiver {
             rx,
             delivered: false,
@@ -27,12 +24,8 @@ pub(crate) fn channel() -> (ActivitySender, ActivityReceiver) {
 }
 
 impl ActivitySender {
-    pub(crate) fn set(&self, active: bool) {
-        let guard = self
-            .tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(tx) = guard.as_ref() {
+    pub(crate) fn set(&mut self, active: bool) {
+        if let Some(tx) = &self.tx {
             tx.send_if_modified(|current| {
                 if *current == active {
                     false
@@ -44,12 +37,8 @@ impl ActivitySender {
         }
     }
 
-    pub(crate) fn close(&self) {
-        let mut guard = self
-            .tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.take();
+    pub(crate) fn close(&mut self) {
+        self.tx.take();
     }
 }
 
@@ -76,7 +65,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn delivers_transitions_coalesces_and_drains_before_close() {
-        let (tx, mut rx) = channel();
+        let (mut tx, mut rx) = channel();
 
         // Pending before any state change.
         {
@@ -107,7 +96,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn close_without_pending_transition_ends_immediately() {
-        let (tx, mut rx) = channel();
+        let (mut tx, mut rx) = channel();
         tx.close();
         assert_eq!(rx.next().await, None);
     }

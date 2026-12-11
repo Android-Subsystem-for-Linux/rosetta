@@ -525,14 +525,22 @@ func isOpaqueDir(dir *decorfs.HostFile) bool {
 }
 
 func readDirSorted(dir *decorfs.HostFile) ([]decorfs.HostDirent, error) {
-	fd, err := dir.Open(unix.O_RDONLY | unix.O_DIRECTORY)
+	entries, err := readDirSortedRaw(dir)
 	if err != nil {
 		return nil, mapHostErr(err)
+	}
+	return entries, nil
+}
+
+func readDirSortedRaw(dir *decorfs.HostFile) ([]decorfs.HostDirent, error) {
+	fd, err := dir.Open(unix.O_RDONLY | unix.O_DIRECTORY)
+	if err != nil {
+		return nil, err
 	}
 	entries, err := dir.ReadDir(fd)
 	_ = unix.Close(fd)
 	if err != nil {
-		return nil, mapHostErr(err)
+		return nil, err
 	}
 	slices.SortFunc(entries, func(a, b decorfs.HostDirent) int {
 		return cmp.Compare(a.Name, b.Name)

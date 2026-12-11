@@ -13,8 +13,6 @@ import com.github.rosetta.worker.IOUtils
 import io.grpc.Status
 import java.io.ByteArrayInputStream
 import java.io.FileNotFoundException
-import java.io.PrintWriter
-import java.io.StringWriter
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -85,7 +83,7 @@ class DevToolsProvider : ContentProvider() {
                 .setAccepted(RunscEdgeProto.AttachAccepted.getDefaultInstance())
                 .build()
         } catch (error: Exception) {
-            RunscEdgeProto.AttachResult.newBuilder().setError(errorText(error)).build()
+            RunscEdgeProto.AttachResult.newBuilder().setError(error.stackTraceToString()).build()
         }
         return IOUtils.openPipe(ByteArrayInputStream(result.toByteArray()))
     }
@@ -120,12 +118,6 @@ class DevToolsProvider : ContentProvider() {
         val authority = "${application.packageName}.devtools"
         val text = application.getString(R.string.devtools_provider_help, authority)
         return IOUtils.openPipe(text.toByteArray().inputStream())
-    }
-
-    private fun errorText(error: Exception): String {
-        val writer = StringWriter()
-        PrintWriter(writer).use { error.printStackTrace(it) }
-        return writer.toString()
     }
 
     private fun attach(port: Int, token: String) {

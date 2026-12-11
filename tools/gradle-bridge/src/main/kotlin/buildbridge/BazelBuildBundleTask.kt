@@ -4,11 +4,8 @@ import com.google.gson.GsonBuilder
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import org.gradle.api.DefaultTask
-import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
-import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
 import org.gradle.work.DisableCachingByDefault
 
@@ -18,87 +15,31 @@ import org.gradle.work.DisableCachingByDefault
  * standard bundle listing model and redirect file for IDE locate/analyze support.
  */
 @DisableCachingByDefault(because = "Delegates incremental compilation and remote caching to Bazel")
-abstract class BazelBuildBundleTask : DefaultTask() {
-    init {
-        outputs.upToDateWhen { false }
-    }
-
-    @get:Input
-    abstract val bazelExecutable: Property<String>
-
-    @get:Input
-    abstract val workspaceDirPath: Property<String>
-
-    @get:Input
-    abstract val bazelTarget: Property<String>
-
-    @get:Input
-    abstract val applicationId: Property<String>
-
-    @get:Input
-    abstract val variantName: Property<String>
-
-    @get:Input
-    abstract val ndkVersion: Property<String>
-
-    @get:Input
-    abstract val minSdk: Property<Int>
-
+abstract class BazelBuildBundleTask : BazelArtifactTask() {
     @get:Input
     abstract val finalBundleFilePath: Property<String>
 
     @get:Input
     abstract val bundleIdeModelPath: Property<String>
 
-    @get:Input
-    abstract val redirectFilePath: Property<String>
-
-    @get:Input
-    abstract val ideExportDirPath: Property<String>
-
-    @get:Input
-    abstract val signingStoreFile: Property<String>
-
-    @get:Input
-    abstract val signingStorePassword: Property<String>
-
-    @get:Input
-    abstract val signingKeyAlias: Property<String>
-
-    @get:Input
-    abstract val signingKeyPassword: Property<String>
-
-    @get:Input
-    abstract val signingStoreType: Property<String>
-
-    @get:OutputFile
-    abstract val ideModelFile: RegularFileProperty
-
     @TaskAction
     fun buildBundle() {
         val workspaceDir = File(workspaceDirPath.get())
         val target = bazelTarget.get()
-        val builtAab = IdeSigningHelper.buildBazelArtifact(
-            workspaceDir = workspaceDir,
-            ndkVersion = ndkVersion.get(),
-            bazel = bazelExecutable.get(),
-            target = target,
-            extension = ".aab",
-            logger = logger,
-        )
+        val builtAab = buildBazelArtifact(workspaceDir, ".aab")
 
         val destAab = File(finalBundleFilePath.get())
         destAab.parentFile?.mkdirs()
 
-        val signing = IdeSigningHelper.InjectedSigning(
-            storeFile = signingStoreFile.get(),
-            storePassword = signingStorePassword.get(),
-            keyAlias = signingKeyAlias.get(),
-            keyPassword = signingKeyPassword.get(),
-            storeType = signingStoreType.get(),
-        )
+        val signing = injectedSigning()
         if (signing.isConfigured) {
-            IdeSigningHelper.reSignAab(builtAab, destAab.toPath(), signing, minSdk.get())
+            IdeSigningHelper.reSign(
+                builtAab,
+                destAab.toPath(),
+                signing,
+                minSdk.get(),
+                isApk = false,
+            )
             logger.lifecycle("Re-signed AAB with IDE keystore (${signing.keyAlias})")
         } else {
             Files.deleteIfExists(destAab.toPath())

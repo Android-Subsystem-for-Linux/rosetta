@@ -7,7 +7,7 @@ use sink::Sink;
 use std::{
     ffi::{CStr, c_void},
     io, ptr,
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
 };
 
 #[allow(
@@ -53,7 +53,7 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub(crate) fn start(path: &CStr, activity: Arc<ActivitySender>) -> Result<Box<Self>, i32> {
+    pub(crate) fn start(path: &CStr, activity: ActivitySender) -> Result<Box<Self>, i32> {
         // SAFETY: Setup is exclusive until the mainloop starts. The boxed Server stays
         // at the same address while its listener points into protocol. Drop also unwinds
         // partially constructed instances in reverse dependency order.

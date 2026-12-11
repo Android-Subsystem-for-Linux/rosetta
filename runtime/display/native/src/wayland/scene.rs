@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::os::fd::{AsFd, OwnedFd};
 
 use smithay::wayland::compositor::{
-    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, get_parent,
+    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction,
     with_surface_tree_upward,
 };
 use smithay::wayland::shell::wlr_layer::Layer;
@@ -27,7 +27,7 @@ use crate::viewport::{cull_occluded_layers, map_dest_uv_to_source};
 use super::color_management::ColorSurfaceCachedState;
 use super::cursor::append_cursor_layer;
 use super::layout::{layer_surface_rect, surface_origin, toplevel_surface_origin};
-use super::shell::{PopupId, ShellSurfaceTag, ToplevelId, shell_tag};
+use super::shell::{PopupId, SurfaceRoot, ToplevelId, surface_root, surface_root_toplevel};
 use super::state::CompositorState;
 use super::surface_state::{
     SurfaceContent, surface_logical_size_from_data, surface_opaque_covers_all,
@@ -161,36 +161,15 @@ pub(super) fn active_fullscreen_toplevel(state: &CompositorState) -> Option<Topl
 }
 
 pub(super) fn popup_root_layer(state: &CompositorState, pid: PopupId) -> Option<Layer> {
-    let mut cur = state
-        .shell
-        .popups
-        .get(&pid)
-        .and_then(|p| p.surface.get_parent_surface());
-    for _ in 0..16 {
-        let surf = cur?;
-        if let Some(parent) = get_parent(&surf) {
-            cur = Some(parent);
-            continue;
-        }
-        match shell_tag(&surf) {
-            Some(ShellSurfaceTag::Layer(lid)) => {
-                return state
-                    .shell
-                    .layer_surfaces
-                    .get(&lid)
-                    .map(|ls| ls.surface.with_cached_state(|c| c.layer));
-            }
-            Some(ShellSurfaceTag::Popup(parent_pid)) => {
-                cur = state
-                    .shell
-                    .popups
-                    .get(&parent_pid)
-                    .and_then(|p| p.surface.get_parent_surface());
-            }
-            _ => return None,
-        }
+    let parent = state.shell.popups.get(&pid)?.surface.get_parent_surface()?;
+    match surface_root(state, &parent) {
+        Some(SurfaceRoot::Layer(lid, _)) => state
+            .shell
+            .layer_surfaces
+            .get(&lid)
+            .map(|ls| ls.surface.with_cached_state(|c| c.layer)),
+        _ => None,
     }
-    None
 }
 
 pub(super) fn popup_belongs_to_toplevel(
@@ -198,32 +177,13 @@ pub(super) fn popup_belongs_to_toplevel(
     pid: PopupId,
     target: ToplevelId,
 ) -> bool {
-    let mut cur = state
+    state
         .shell
         .popups
         .get(&pid)
-        .and_then(|p| p.surface.get_parent_surface());
-    for _ in 0..16 {
-        let Some(surf) = cur else {
-            return false;
-        };
-        if let Some(parent) = get_parent(&surf) {
-            cur = Some(parent);
-            continue;
-        }
-        match shell_tag(&surf) {
-            Some(ShellSurfaceTag::Toplevel(tid)) => return tid == target,
-            Some(ShellSurfaceTag::Popup(parent_pid)) => {
-                cur = state
-                    .shell
-                    .popups
-                    .get(&parent_pid)
-                    .and_then(|p| p.surface.get_parent_surface());
-            }
-            _ => return false,
-        }
-    }
-    false
+        .and_then(|p| p.surface.get_parent_surface())
+        .and_then(|parent| surface_root_toplevel(state, &parent))
+        == Some(target)
 }
 
 fn collect_toplevel_window(

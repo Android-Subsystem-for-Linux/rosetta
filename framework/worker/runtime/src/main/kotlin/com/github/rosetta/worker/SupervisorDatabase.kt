@@ -83,6 +83,9 @@ abstract class SupervisorDatabase : RoomDatabase() {
         @Query("SELECT * FROM workers ORDER BY rowid")
         suspend fun all(): List<WorkerRow>
 
+        @Query("SELECT worker_id FROM workers WHERE state='READY' ORDER BY rowid")
+        suspend fun readyIds(): List<WorkerId>
+
         @Query("SELECT * FROM workers WHERE parent=:parent ORDER BY rowid")
         suspend fun children(parent: WorkerId): List<WorkerRow>
 

@@ -37,7 +37,9 @@ pub use session::{
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub use video::bridge::NativeVideoCommand;
 #[cfg(all(target_os = "android", feature = "android-display"))]
-pub use video::server::{NativeVideoCodecCap, NativeVideoInputMeta};
+pub use video::protocol::NativeVideoCodecCap;
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub use video::server::NativeVideoInputMeta;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: rosetta_mimalloc::MiMalloc = rosetta_mimalloc::MiMalloc;

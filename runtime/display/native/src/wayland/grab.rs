@@ -10,8 +10,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::SurfaceCachedState;
 
 use super::grab_handlers::{
-    MovePointerGrab, MoveTouchGrab, ResizePointerGrab, ResizeTouchGrab, pointer_grab_toplevel,
-    touch_grab_toplevel,
+    WmGrabKind, WmPointerGrab, WmTouchGrab, pointer_grab_toplevel, touch_grab_toplevel,
 };
 use super::layout::{clamp_floating_pos, toplevel_geometry_rect, usable_rect};
 use super::shell::{self, ToplevelId};
@@ -66,13 +65,13 @@ pub fn start_pointer_move(
         return;
     };
     let pointer = state.seat.pointer.clone();
-    let grab = MovePointerGrab {
+    let grab = WmPointerGrab {
         start_data: PointerGrabStartData {
             focus: None,
             button,
             location: Point::from((start_x, start_y)),
         },
-        state: move_data,
+        kind: WmGrabKind::Move(move_data),
     };
     pointer.set_grab(state, grab, serial, Focus::Clear);
 }
@@ -90,13 +89,13 @@ pub fn start_pointer_resize(
         return;
     };
     let pointer = state.seat.pointer.clone();
-    let grab = ResizePointerGrab {
+    let grab = WmPointerGrab {
         start_data: PointerGrabStartData {
             focus: None,
             button,
             location: Point::from((start_x, start_y)),
         },
-        state: resize_data,
+        kind: WmGrabKind::Resize(resize_data),
     };
     pointer.set_grab(state, grab, serial, Focus::Clear);
 }
@@ -113,13 +112,13 @@ pub fn start_touch_move(
         return;
     };
     let touch = state.seat.touch.clone();
-    let grab = MoveTouchGrab {
+    let grab = WmTouchGrab {
         start_data: TouchGrabStartData {
             focus: None,
             slot,
             location: Point::from((start_x, start_y)),
         },
-        state: move_data,
+        kind: WmGrabKind::Move(move_data),
     };
     touch.set_grab(state, grab, serial);
 }
@@ -137,13 +136,13 @@ pub fn start_touch_resize(
         return;
     };
     let touch = state.seat.touch.clone();
-    let grab = ResizeTouchGrab {
+    let grab = WmTouchGrab {
         start_data: TouchGrabStartData {
             focus: None,
             slot,
             location: Point::from((start_x, start_y)),
         },
-        state: resize_data,
+        kind: WmGrabKind::Resize(resize_data),
     };
     touch.set_grab(state, grab, serial);
 }

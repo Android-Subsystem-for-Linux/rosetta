@@ -1,21 +1,13 @@
 """Bzlmod extension to provision pinned Cosmopolitan Libc (cosmocc) C/C++ toolchains."""
 
-def _wrapper_script(target_rel, use_sh_for_ape = False):
-    if use_sh_for_ape:
-        return """#!/bin/sh
-set -eu
-WRAP_DIR=$(dirname -- "$0")
-DIR=$(dirname -- "$WRAP_DIR")
-exec /bin/sh "$DIR/{target}" "$@"
-""".format(target = target_rel)
+_APE_BINUTILS = ("ld", "ar", "ranlib", "nm", "objcopy", "objdump", "strip")
+
+def _ape_wrapper_script(target_rel):
     return """#!/bin/sh
 set -eu
 WRAP_DIR=$(dirname -- "$0")
 DIR=$(dirname -- "$WRAP_DIR")
-ABS_DIR=$(CDPATH= cd -P -- "$DIR" && pwd)
-# Ensure cosmocc resolves its sibling binaries regardless of Bazel sandbox PATH.
-export PATH="$ABS_DIR/bin:/usr/bin:/bin"
-exec "$DIR/{target}" "$@"
+exec /bin/sh "$DIR/{target}" "$@"
 """.format(target = target_rel)
 
 def _cc_wrapper_script(arch, is_cxx):
@@ -26,34 +18,7 @@ def _cc_wrapper_script(arch, is_cxx):
     # sandboxes and remote RBE containers (e.g. `/buildbuddy-execroot/...`).
     # For the primary `gcc` tool_path, dispatch `.c`/`.s`/`.S` compile actions to cosmo-cc and
     # C++ compile or executable link actions to cosmo-c++ so C compiles cleanly and C++ links libcxx.
-    if is_cxx:
-        return """#!/bin/sh
-set -eu
-WRAP_DIR=$(dirname -- "$0")
-DIR=$(dirname -- "$WRAP_DIR")
-ABS_DIR=$(CDPATH= cd -P -- "$DIR" && pwd)
-LOGICAL_PWD=$(pwd -L)
-PHYSICAL_PWD=$(pwd -P)
-export PATH="$ABS_DIR/bin:/usr/bin:/bin"
-depfile=""
-next_mf=0
-for arg in "$@"; do
-  if [ "$next_mf" = "1" ]; then
-    depfile="$arg"
-    next_mf=0
-  else
-    case "$arg" in
-      -MF) next_mf=1 ;;
-      -MF*) depfile=${{arg#-MF}} ;;
-    esac
-  fi
-done
-"$DIR/bin/{arch}-unknown-cosmo-c++" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc -ffile-prefix-map="$ABS_DIR"=/cosmocc -fdebug-prefix-map="$ABS_DIR"=/cosmocc "$@"
-if [ -n "$depfile" ] && [ -f "$depfile" ]; then
-  sed -e "s|$ABS_DIR/|$DIR/|g" -e "s|$LOGICAL_PWD/||g" -e "s|$PHYSICAL_PWD/||g" "$depfile" > "$depfile.tmp" && mv "$depfile.tmp" "$depfile"
-fi
-""".format(arch = arch)
-    return """#!/bin/sh
+    header = """#!/bin/sh
 set -eu
 WRAP_DIR=$(dirname -- "$0")
 DIR=$(dirname -- "$WRAP_DIR")
@@ -62,12 +27,28 @@ LOGICAL_PWD=$(pwd -L)
 PHYSICAL_PWD=$(pwd -P)
 export PATH="$ABS_DIR/bin:/usr/bin:/bin"
 TOOL="bin/{arch}-unknown-cosmo-c++"
-is_compile=0
+depfile=""
+next_mf=0
+""".format(arch = arch)
+    if is_cxx:
+        body = """for arg in "$@"; do
+  if [ "$next_mf" = "1" ]; then
+    depfile="$arg"
+    next_mf=0
+  else
+    case "$arg" in
+      -MF) next_mf=1 ;;
+      -MF*) depfile=${arg#-MF} ;;
+    esac
+  fi
+done
+"""
+        post = ""
+    else:
+        body = """is_compile=0
 has_c_src=0
 has_cxx_src=0
 param_out=""
-depfile=""
-next_mf=0
 for arg in "$@"; do
   if [ "$next_mf" = "1" ]; then
     depfile="$arg"
@@ -105,14 +86,17 @@ done
 if [ "$is_compile" = "1" ] && [ "$has_c_src" = "1" ] && [ "$has_cxx_src" = "0" ]; then
   TOOL="bin/{arch}-unknown-cosmo-cc"
 fi
-"$DIR/$TOOL" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc -ffile-prefix-map="$ABS_DIR"=/cosmocc -fdebug-prefix-map="$ABS_DIR"=/cosmocc "$@"
+""".format(arch = arch)
+        post = """if [ "$is_compile" = "0" ] && [ -n "$param_out" ] && [ -f "$param_out" ]; then
+  /bin/sh "$DIR/bin/fixupobj" "$param_out"
+fi
+"""
+    footer = """"$DIR/$TOOL" -ffile-prefix-map="$DIR"=/cosmocc -fdebug-prefix-map="$DIR"=/cosmocc -ffile-prefix-map="$ABS_DIR"=/cosmocc -fdebug-prefix-map="$ABS_DIR"=/cosmocc "$@"
 if [ -n "$depfile" ] && [ -f "$depfile" ]; then
   sed -e "s|$ABS_DIR/|$DIR/|g" -e "s|$LOGICAL_PWD/||g" -e "s|$PHYSICAL_PWD/||g" "$depfile" > "$depfile.tmp" && mv "$depfile.tmp" "$depfile"
 fi
-if [ "$is_compile" = "0" ] && [ -n "$param_out" ] && [ -f "$param_out" ]; then
-  /bin/sh "$DIR/bin/fixupobj" "$param_out"
-fi
-""".format(arch = arch)
+"""
+    return header + body + footer + post
 
 def _cosmocc_repo_impl(rctx):
     rctx.download_and_extract(
@@ -124,13 +108,12 @@ def _cosmocc_repo_impl(rctx):
         rctx.file("wrappers/{}-cc".format(arch), _cc_wrapper_script(arch, False), executable = True)
         rctx.file("wrappers/{}-c++".format(arch), _cc_wrapper_script(arch, True), executable = True)
         # Underlying binutils tools in cosmocc are APE binaries; invoke via /bin/sh on POSIX hosts.
-        rctx.file("wrappers/{}-ld".format(arch), _wrapper_script("bin/{}-linux-cosmo-ld".format(arch), True), executable = True)
-        rctx.file("wrappers/{}-ar".format(arch), _wrapper_script("bin/{}-linux-cosmo-ar".format(arch), True), executable = True)
-        rctx.file("wrappers/{}-ranlib".format(arch), _wrapper_script("bin/{}-linux-cosmo-ranlib".format(arch), True), executable = True)
-        rctx.file("wrappers/{}-nm".format(arch), _wrapper_script("bin/{}-linux-cosmo-nm".format(arch), True), executable = True)
-        rctx.file("wrappers/{}-objcopy".format(arch), _wrapper_script("bin/{}-linux-cosmo-objcopy".format(arch), True), executable = True)
-        rctx.file("wrappers/{}-objdump".format(arch), _wrapper_script("bin/{}-linux-cosmo-objdump".format(arch), True), executable = True)
-        rctx.file("wrappers/{}-strip".format(arch), _wrapper_script("bin/{}-linux-cosmo-strip".format(arch), True), executable = True)
+        for tool in _APE_BINUTILS:
+            rctx.file(
+                "wrappers/{}-{}".format(arch, tool),
+                _ape_wrapper_script("bin/{}-linux-cosmo-{}".format(arch, tool)),
+                executable = True,
+            )
 
     rctx.file(
         "BUILD.bazel",

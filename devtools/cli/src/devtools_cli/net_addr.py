@@ -2,86 +2,41 @@
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import os
-import re
 import socket
 import stat
-
-_IPV4_PART_RE = re.compile(r"^(?:0|[1-9]\d*)$")
-_IPV6_HEX_RE = re.compile(r"^[0-9a-fA-F]{1,4}$")
+from typing import Protocol
 
 
-def _parse_ipv4(host: str) -> list[int] | None:
-    parts = host.split(".")
-    if len(parts) != 4:
+def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if "%" in host:
         return None
-    out: list[int] = []
-    for part in parts:
-        if not _IPV4_PART_RE.match(part):
-            return None
-        val = int(part, 10)
-        if val < 0 or val > 255:
-            return None
-        out.append(val)
-    return out
-
-
-def _parse_ipv6_part(text: str) -> list[int] | None:
-    if text == "":
-        return []
-    groups = text.split(":")
-    nums: list[int] = []
-    for idx, seg in enumerate(groups):
-        if idx == len(groups) - 1 and "." in seg:
-            v4 = _parse_ipv4(seg)
-            if v4 is None:
-                return None
-            nums.append((v4[0] << 8) | v4[1])
-            nums.append((v4[2] << 8) | v4[3])
-            continue
-        if not _IPV6_HEX_RE.match(seg):
-            return None
-        nums.append(int(seg, 16))
-    return nums
-
-
-def _parse_ipv6(host: str) -> list[int] | None:
-    if ":" not in host:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
         return None
-    halves = host.split("::")
-    if len(halves) > 2:
-        return None
-    left = _parse_ipv6_part(halves[0])
-    if left is None:
-        return None
-    if len(halves) == 1:
-        return left if len(left) == 8 else None
-    right = _parse_ipv6_part(halves[1])
-    if right is None:
-        return None
-    missing = 8 - len(left) - len(right)
-    if missing < 1:
-        return None
-    return [*left, *([0] * missing), *right]
 
 
 def is_ip(host: str) -> int:
-    if _parse_ipv4(host) is not None:
-        return 4
-    if _parse_ipv6(host) is not None:
-        return 6
-    return 0
+    addr = _parse_ip(host)
+    return addr.version if addr is not None else 0
 
 
 def is_loopback_ip(host: str) -> bool:
     """Check whether literal IP is 127.0.0.0/8 or ::1; rejects hostnames."""
-    v4 = _parse_ipv4(host)
-    if v4 is not None:
-        return v4[0] == 127
-    v6 = _parse_ipv6(host)
-    if v6 is not None:
-        return all(x == 0 for x in v6[:7]) and v6[7] == 1
-    return False
+    addr = _parse_ip(host)
+    return addr is not None and addr.is_loopback
+
+
+def parse_port(text: str, *, allow_zero: bool = False) -> int | None:
+    """Parse an ASCII base-10 port in [1, 65535] (or [0, 65535] when allow_zero=True)."""
+    if not text.isascii() or not text.isdigit():
+        return None
+    port = int(text, 10)
+    min_port = 0 if allow_zero else 1
+    return port if min_port <= port <= 65535 else None
 
 
 def split_host_port(address: str) -> tuple[str, str] | None:
@@ -154,3 +109,37 @@ def remove_unix_socket(target: str) -> None:
             os.unlink(target)
     except OSError:
         pass
+
+
+class _ClosableServer(Protocol):
+    def close(self) -> None: ...
+    async def wait_closed(self) -> None: ...
+
+
+async def close_server(
+    server: _ClosableServer,
+    *,
+    timeout: float = 0.5,
+    raw_server: object | None = None,
+    wait_after_close_clients: float = 0.0,
+) -> None:
+    """Close an asyncio or grpclib server with bounded wait and client-close fallback."""
+    server.close()
+    try:
+        await asyncio.wait_for(server.wait_closed(), timeout=timeout)
+        return
+    except TimeoutError:
+        pass
+    target = server if raw_server is None else raw_server
+    if target is None:
+        return
+    close_clients = getattr(target, "close_clients", None)
+    if callable(close_clients):
+        close_clients()
+    if wait_after_close_clients > 0:
+        try:
+            await asyncio.wait_for(server.wait_closed(), timeout=wait_after_close_clients)
+        except TimeoutError:
+            abort_clients = getattr(target, "abort_clients", None)
+            if callable(abort_clients):
+                abort_clients()

@@ -7,14 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn env_dir(dir_var: &str, marker_var: &str) -> Result<PathBuf> {
-    println!("cargo:rerun-if-env-changed={dir_var}");
+fn marker_dir(marker_var: &str) -> Result<PathBuf> {
     println!("cargo:rerun-if-env-changed={marker_var}");
-    if let Some(d) = env::var_os(dir_var) {
-        return Ok(PathBuf::from(d));
-    }
-    let marker =
-        env::var_os(marker_var).with_context(|| format!("missing {dir_var} or {marker_var}"))?;
+    let marker = env::var_os(marker_var).with_context(|| format!("missing {marker_var}"))?;
     PathBuf::from(marker)
         .parent()
         .map(PathBuf::from)
@@ -63,9 +58,9 @@ fn main() -> Result<()> {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").context("CARGO_MANIFEST_DIR")?);
     let out = PathBuf::from(env::var_os("OUT_DIR").context("OUT_DIR")?);
     let target = env::var("TARGET").context("TARGET")?;
-    let sysroot = env_dir("XTA64_SYSROOT", "XTA64_SYSROOT_MARKER")?;
-    let box64_src = env_dir("BOX64_SRC_DIR", "BOX64_SRC_MARKER")?;
-    let box64_gen = env_dir("BOX64_GEN_DIR", "BOX64_GEN_MARKER")?;
+    let sysroot = marker_dir("XTA64_SYSROOT_MARKER")?;
+    let box64_src = marker_dir("BOX64_SRC_MARKER")?;
+    let box64_gen = marker_dir("BOX64_GEN_MARKER")?;
 
     let api_builder = base_builder(&target, &sysroot, &box64_src, &box64_gen)
         .header_contents(
@@ -121,7 +116,6 @@ fn main() -> Result<()> {
             "xta64_renamed_signals.h",
             &format!("#include \"{}\"", signals_tu.display()),
         )
-        .allowlist_type("bridge_t")
         .allowlist_function("xta64_box64_signal_handler")
         .allowlist_function("xta64_x64_signal_handler");
     write(

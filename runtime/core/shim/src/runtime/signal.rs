@@ -16,7 +16,7 @@ pub use info::{Fault, SignalInfo};
 use super::{Executable, asm};
 use crate::state::Frame;
 use std::{
-    cell::UnsafeCell,
+    cell::{Cell, UnsafeCell},
     io,
     marker::PhantomData,
     ptr::NonNull,
@@ -95,6 +95,23 @@ static OLD: [AtomicPtr<Previous>; 6] = [const { AtomicPtr::new(std::ptr::null_mu
 static INSTALLED: OnceLock<Result<(), i32>> = OnceLock::new();
 // handler 只 get，不初始化。进程级 handler 存活期间不能删除或复用 key。
 static OWNER: OnceLock<Result<libc::pthread_key_t, i32>> = OnceLock::new();
+
+thread_local! {
+    // 仅由已完成 BirthMask::execution() 的专用执行线程置位；Mask::block() 期间暂清，
+    // 仅在放行同步信号恢复成功后还原。其余线程始终保持 false 并走内核 pthread_sigmask。
+    static MANAGED_EXECUTION_MASK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 当前线程在本调用期间是否已确认具备同步信号 fixup 条件。
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct SourceFixup(bool);
+
+impl SourceFixup {
+    #[inline]
+    pub(in crate::runtime) fn available(self) -> bool {
+        self.0
+    }
+}
 
 /// 绑定当前原生线程；guest Frame 可以在不同执行线程之间交接。
 pub struct Registration {
@@ -175,6 +192,21 @@ impl Registration {
         self.recovery_cache.clear();
     }
 
+    #[inline]
+    pub(in crate::runtime) fn set_managed_execution_mask(managed: bool) {
+        MANAGED_EXECUTION_MASK.with(|flag| flag.set(managed));
+    }
+
+    #[inline]
+    pub(super) fn swap_managed_execution_mask(managed: bool) -> bool {
+        MANAGED_EXECUTION_MASK.with(|flag| flag.replace(managed))
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn source_fixup() -> SourceFixup {
+        SourceFixup(Self::has_source_fixup())
+    }
+
     /// 当前线程是否处于活跃的执行端信号处置期（已安装进程级 SIGSEGV/SIGBUS fixup
     /// 处理器、本线程 sigaltstack 仍在役，且当前线程信号掩码放行了同步 SIGSEGV/SIGBUS）。
     /// 未登记线程、退役残留 TLS 槽位或屏蔽了同步故障信号的上下文返回 false，回退内核安全读取。
@@ -186,6 +218,9 @@ impl Registration {
         };
         if !slot.live.load(Ordering::Acquire) {
             return false;
+        }
+        if MANAGED_EXECUTION_MASK.with(Cell::get) {
+            return true;
         }
         // SAFETY: sigset_t 为纯位图，零初始化合法；set 为空指针时 pthread_sigmask 仅查询当前掩码。
         unsafe {

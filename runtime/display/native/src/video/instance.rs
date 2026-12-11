@@ -64,13 +64,29 @@ pub(super) struct DecoderState {
     pub(super) eos_sent: bool,
 }
 
+impl DecoderState {
+    /// Marks EOS as sent and returns `true` once all queued and in-flight outputs have drained.
+    pub(super) fn take_ready_eos(&mut self) -> bool {
+        if self.eos_pending
+            && self.awaiting_images.is_empty()
+            && self.ready_mc_outputs.is_empty()
+            && self.sending_outputs == 0
+            && !self.eos_sent
+        {
+            self.eos_sent = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub(super) struct DecoderInstance {
     pub(super) id: u64,
     pub(super) reader: VideoImageReader,
     pub(super) in_flight_images: Arc<AtomicUsize>,
     pub(super) conn_fd: OwnedFd,
     pub(super) send_lock: Mutex<()>,
-    pub(super) release_lock: Mutex<()>,
     pub(super) state: Mutex<DecoderState>,
     pub(super) bridge: Arc<VideoCommandBridge>,
     pub(super) frame_store: Arc<VideoFrameStore>,
@@ -114,10 +130,6 @@ impl DecoderInstance {
     }
 
     pub(super) fn dispatch_ready_outputs(&self) {
-        let _rel_guard = self
-            .release_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let to_release: Option<(u64, i32)> = {
             let mut st = self
                 .state
@@ -293,15 +305,7 @@ impl DecoderInstance {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 st.sending_outputs = st.sending_outputs.saturating_sub(1);
-                let ready_eos = st.eos_pending
-                    && st.awaiting_images.is_empty()
-                    && st.ready_mc_outputs.is_empty()
-                    && st.sending_outputs == 0
-                    && !st.eos_sent;
-                if ready_eos {
-                    st.eos_sent = true;
-                }
-                ready_eos
+                st.take_ready_eos()
             };
             if emit_eos {
                 self.send_msg(&encode_evt_eos(), &[]);

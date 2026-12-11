@@ -67,11 +67,7 @@ func runUpstreamCompare(t *tool, arguments []string) error {
 		return exitCode(1)
 	}
 	var sets map[string][]string
-	data, err := os.ReadFile(t.path(*passSets))
-	if err == nil {
-		err = json.Unmarshal(data, &sets)
-	}
-	if err != nil {
+	if err := readJSON(t.path(*passSets), &sets); err != nil {
 		return err
 	}
 	if !compareRuns(policy, previous, current, sets, *reference) {
@@ -206,11 +202,7 @@ func (p *upstreamPolicy) verifyTarget(directory string, report targetReport, pol
 		return fmt.Errorf("result policy differs from the frozen input")
 	}
 	var plan upstreamPlan
-	data, err := os.ReadFile(filepath.Join(directory, "logs", report.Target, "plan.json"))
-	if err == nil {
-		err = json.Unmarshal(data, &plan)
-	}
-	if err != nil {
+	if err := readJSON(filepath.Join(directory, "logs", report.Target, "plan.json"), &plan); err != nil {
 		return err
 	}
 	resolved := planShards(report.Target, policy, plan.Discovered, "")

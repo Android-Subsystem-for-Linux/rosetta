@@ -123,20 +123,12 @@ impl Queue {
     /// 控制者重复调用直至所有线程真实退出并 join，再释放协议区。
     pub fn wake_for_shutdown(&self, control: &RunControl) -> io::Result<()> {
         control.request_stop()?;
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_futex,
-                self.word(CONTEXT_QUEUE_NUM_THREADS_TO_WAKEUP_OFFSET)
-                    .as_ptr(),
-                libc::FUTEX_WAKE,
-                i32::MAX as u32,
-            )
-        };
-        if result < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
+        super::futex::wake(
+            self.word(CONTEXT_QUEUE_NUM_THREADS_TO_WAKEUP_OFFSET),
+            i32::MAX as u32,
+            super::futex::Scope::Shared,
+        )?;
+        Ok(())
     }
 }
 

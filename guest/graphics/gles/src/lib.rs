@@ -33,32 +33,29 @@ use std::{
     sync::{LazyLock, Mutex, OnceLock},
 };
 
-const SYNTHESIZED_EXTS: &[&str] = &["GL_EXT_unpack_subimage"];
+const SYNTHESIZED_EXT: &str = "GL_EXT_unpack_subimage";
+#[cfg(target_os = "linux")]
+const SYNTHESIZED_EXT_C: &CStr = c"GL_EXT_unpack_subimage";
 
 fn is_gles3_version(version: &str) -> bool {
     version.starts_with("OpenGL ES 3.")
 }
 
-fn missing_synthesized_exts(raw_exts: &str) -> Vec<&'static str> {
-    SYNTHESIZED_EXTS
-        .iter()
-        .copied()
-        .filter(|ext| !raw_exts.split_ascii_whitespace().any(|tok| tok == *ext))
-        .collect()
+fn needs_synthesized_ext(raw_exts: &str) -> bool {
+    !raw_exts
+        .split_ascii_whitespace()
+        .any(|tok| tok == SYNTHESIZED_EXT)
 }
 
 fn augment_extensions(raw_exts: &str) -> Option<Box<CStr>> {
-    let missing = missing_synthesized_exts(raw_exts);
-    if missing.is_empty() {
+    if !needs_synthesized_ext(raw_exts) {
         return None;
     }
     let mut merged = raw_exts.to_owned();
-    for ext in missing {
-        if !merged.is_empty() && !merged.ends_with(' ') {
-            merged.push(' ');
-        }
-        merged.push_str(ext);
+    if !merged.is_empty() && !merged.ends_with(' ') {
+        merged.push(' ');
     }
+    merged.push_str(SYNTHESIZED_EXT);
     Some(
         CString::new(merged)
             .expect("GL extension names contain no interior NUL")
@@ -151,21 +148,21 @@ fn current_context_is_gles3(b: &Backend) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn missing_for_current_context(b: &Backend) -> Vec<&'static str> {
+fn needs_for_current_context(b: &Backend) -> bool {
     if !current_context_is_gles3(b) {
-        return Vec::new();
+        return false;
     }
     let Some(get_str) = b.f.GetString else {
-        return Vec::new();
+        return false;
     };
     // SAFETY: querying `GL_EXTENSIONS` returns either null or a NUL-terminated string.
     let ptr = unsafe { get_str(gles::EXTENSIONS) };
     if ptr.is_null() {
-        return Vec::new();
+        return false;
     }
     // SAFETY: non-null GL string is NUL-terminated.
     let raw = unsafe { CStr::from_ptr(ptr.cast()) }.to_string_lossy();
-    missing_synthesized_exts(&raw)
+    needs_synthesized_ext(&raw)
 }
 
 #[cfg(target_os = "linux")]
@@ -213,10 +210,9 @@ pub(crate) unsafe fn override_GetIntegerv(pname: GLenum, data: *mut GLint) {
     // SAFETY: forwards caller's GLenum and output pointer to `libGLESv2_emulation.so`.
     unsafe { get_int(pname, data) };
     if pname == gles::NUM_EXTENSIONS && !data.is_null() {
-        let extra = missing_for_current_context(b).len() as GLint;
-        if extra > 0 {
+        if needs_for_current_context(b) {
             // SAFETY: `data` was written by `glGetIntegerv(GL_NUM_EXTENSIONS)` above.
-            unsafe { *data += extra };
+            unsafe { *data += 1 };
         }
     }
 }
@@ -236,14 +232,8 @@ pub(crate) unsafe fn override_GetStringi(name: GLenum, index: GLuint) -> *const 
         let mut base_count: GLint = 0;
         // SAFETY: stack local `base_count` receives `GL_NUM_EXTENSIONS`.
         unsafe { get_int(gles::NUM_EXTENSIONS, &mut base_count) };
-        if base_count >= 0 && index >= base_count as GLuint {
-            let extra_idx = (index - base_count as GLuint) as usize;
-            let missing = missing_for_current_context(b);
-            if let Some(&ext) = missing.get(extra_idx)
-                && ext == "GL_EXT_unpack_subimage"
-            {
-                return c"GL_EXT_unpack_subimage".as_ptr().cast();
-            }
+        if base_count >= 0 && index == base_count as GLuint && needs_for_current_context(b) {
+            return SYNTHESIZED_EXT_C.as_ptr().cast();
         }
     }
     // SAFETY: forwards caller's query to `libGLESv2_emulation.so`.

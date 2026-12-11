@@ -237,37 +237,24 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
             if (mod.manifest.isNotEmpty()) {
                 manifest.srcFile(File(workspaceDir, mod.manifest))
             }
-            if (mainDirs.isNotEmpty()) {
-                java.directories.clear()
-                kotlin.directories.clear()
-                mainDirs.forEach { dir ->
-                    java.directories.add(dir.absolutePath)
-                    kotlin.directories.add(dir.absolutePath)
-                }
-            }
             if (resDirs.isNotEmpty()) {
                 res.directories.clear()
                 resDirs.forEach { dir -> res.directories.add(dir.absolutePath) }
             }
         }
-        if (unitTestDirs.isNotEmpty()) {
-            ext.sourceSets.named("test") {
-                java.directories.clear()
-                kotlin.directories.clear()
-                unitTestDirs.forEach { dir ->
-                    java.directories.add(dir.absolutePath)
-                    kotlin.directories.add(dir.absolutePath)
-                }
-            }
-        }
-        if (androidTestDirs.isNotEmpty()) {
-            ext.sourceSets.named("androidTest") {
-                java.directories.clear()
-                kotlin.directories.clear()
-                androidTestDirs.forEach { dir ->
-                    java.directories.add(dir.absolutePath)
-                    kotlin.directories.add(dir.absolutePath)
-                }
+        resetSourceSet(ext, "main", mainDirs)
+        resetSourceSet(ext, "test", unitTestDirs)
+        resetSourceSet(ext, "androidTest", androidTestDirs)
+    }
+
+    private fun resetSourceSet(ext: CommonExtension, name: String, dirs: List<File>) {
+        if (dirs.isEmpty()) return
+        ext.sourceSets.named(name) {
+            java.directories.clear()
+            kotlin.directories.clear()
+            dirs.forEach { dir ->
+                java.directories.add(dir.absolutePath)
+                kotlin.directories.add(dir.absolutePath)
             }
         }
     }

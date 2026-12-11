@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-import re
 import secrets
 from collections.abc import Sequence
 
 from rosetta.runsc import runsc_pb2
 
 from .io_util import DevToolsError, trim_space
+from .net_addr import parse_port
 from .platform_util import CancelToken
 from .subprocess_util import exec_file
 
 _AUTHORITY = "com.github.rosetta.app.devtools"
 _SUPERVISOR_COMPONENT = "com.github.rosetta.app/com.github.rosetta.worker.SupervisorService"
 _ADB_TIMEOUT_MS = 30_000
-_DIGITS_RE = re.compile(r"^\d+$")
 
 
 def token_hex() -> str:
@@ -41,10 +40,8 @@ def parse_attach_result(data: bytes) -> None:
 
 def _parse_port_line(text: str, kind: str) -> int:
     trimmed = trim_space(text)
-    if not _DIGITS_RE.match(trimmed):
-        raise DevToolsError(f'adb {kind} 返回非法端口 "{trimmed}"')
-    port = int(trimmed, 10)
-    if port < 1 or port > 65535:
+    port = parse_port(trimmed)
+    if port is None:
         raise DevToolsError(f'adb {kind} 返回非法端口 "{trimmed}"')
     return port
 
@@ -73,18 +70,8 @@ class Device:
             cancel=cancel,
             merge_stderr=True,
         )
-        if result.spawn_error or result.timed_out or result.aborted or result.exit_code != 0:
-            if result.spawn_error:
-                reason = result.spawn_error
-            elif result.aborted:
-                reason = "context canceled"
-            elif result.timed_out:
-                reason = "context deadline exceeded"
-            else:
-                reason = f"exit status {result.exit_code}"
-            detail = trim_space(result.stdout.decode("utf-8", errors="replace"))
-            suffix = f": {detail}" if detail else ""
-            raise DevToolsError(f"adb {' '.join(args)}: {reason}{suffix}")
+        if (err := result.format_error(f"adb {' '.join(args)}")) is not None:
+            raise DevToolsError(err)
         return result.stdout
 
     async def start_supervisor(self, cancel: CancelToken | None = None) -> None:
@@ -157,20 +144,8 @@ class ReverseBridge:
             cancel=cancel,
             merge_stderr=False,
         )
-        if result.spawn_error or result.timed_out or result.aborted or result.exit_code != 0:
-            if result.spawn_error:
-                reason = result.spawn_error
-            elif result.aborted:
-                reason = "context canceled"
-            elif result.timed_out:
-                reason = "context deadline exceeded"
-            else:
-                reason = f"exit status {result.exit_code}"
-            detail = trim_space(
-                (result.stderr or result.stdout).decode("utf-8", errors="replace")
-            )
-            suffix = f": {detail}" if detail else ""
-            raise DevToolsError(f"adb content attach: {reason}{suffix}")
+        if (err := result.format_error("adb content attach", prefer_stderr=True)) is not None:
+            raise DevToolsError(err)
         parse_attach_result(result.stdout)
 
     async def close(self) -> None:

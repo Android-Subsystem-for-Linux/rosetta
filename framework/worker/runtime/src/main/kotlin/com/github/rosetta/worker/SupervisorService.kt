@@ -38,16 +38,8 @@ class SupervisorService : ComponentService() {
     @Inject lateinit var roles: RoleFactoryRegistry
 
     private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
-    private val readyGate = CompletableDeferred<Unit>()
-
-    @Volatile
-    private var tree: WorkerTree? = null
+    private val tree = CompletableDeferred<WorkerTree>()
     private lateinit var workers: WorkerManager
-
-    private suspend fun requireTree(): WorkerTree {
-        readyGate.await()
-        return requireNotNull(tree)
-    }
 
     // Startup owns partially created managers and must report failure to every waiter.
     @Suppress("TooGenericExceptionCaught")
@@ -74,7 +66,6 @@ class SupervisorService : ComponentService() {
                     this@SupervisorService,
                     opened.workerStore(roles),
                     scope,
-                    roles,
                 )
                 val created = WorkerTree(
                     applicationContext,
@@ -84,12 +75,11 @@ class SupervisorService : ComponentService() {
                     roles,
                 )
                 created.recover()
-                tree = created
-                readyGate.complete(Unit)
+                tree.complete(created)
                 Log.i(TAG, "Kotlin supervisor 就绪")
                 created.startPersistent()
             } catch (error: Throwable) {
-                readyGate.completeExceptionally(error)
+                tree.completeExceptionally(error)
                 Log.e(TAG, "supervisor 启动失败", error)
                 try {
                     withContext(NonCancellable) {
@@ -155,15 +145,15 @@ class SupervisorService : ComponentService() {
 
     private val rootBinder = object : AbstractSupervisorStub(scope) {
         override suspend fun spawn(request: WorkerRequest): SpawnedWorker =
-            requireTree().spawn(request, null)
+            tree.await().spawn(request, null)
 
-        override suspend fun find(name: String): NamedWorker? = requireTree().find(name)
+        override suspend fun find(name: String): NamedWorker? = tree.await().find(name)
 
         override suspend fun listWorkers(): ParcelableList<WorkerInfo> =
-            ParcelableList(requireTree().list())
+            ParcelableList(tree.await().list())
 
         override suspend fun stopWorker(id: WorkerId): ParcelUnit {
-            requireTree().stop(id)
+            tree.await().stop(id)
             return ParcelUnit
         }
     }
@@ -184,7 +174,8 @@ class SupervisorService : ComponentService() {
     private suspend fun closeManagers() {
         runCatching {
             withTimeout(SHUTDOWN_TIMEOUT) {
-                tree.use { _ ->
+                val currentTree = if (tree.isCompleted && !tree.isCancelled) tree.await() else null
+                currentTree.use { _ ->
                     if (::workers.isInitialized) workers.close()
                 }
             }

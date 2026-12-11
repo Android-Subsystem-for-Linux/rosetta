@@ -229,13 +229,17 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	restoredPIDNS := leader.PIDNamespace()
 	restoredPIDNS.IncRef()
 	r := &Runtime{
-		ID: id, Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
+		containerState: containerState{
+			ID: id, Spec: spec, TaskCreds: taskCreds,
+			rootMount: leader.GetMountNamespace(),
+			pidNS:     restoredPIDNS,
+			utsNS:     leader.GetUTSNamespace(),
+			ipcNS:     leader.GetIPCNamespace(),
+			initTG:    initTG, initTTY: initTG.TTY(),
+		},
+		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer, decorfs: decorfsType, sources: sources,
-		rootMount: leader.GetMountNamespace(),
-		pidNS:     restoredPIDNS,
-		utsNS:     leader.GetUTSNamespace(),
-		ipcNS:     leader.GetIPCNamespace(),
-		initTG:    initTG, initTTY: initTG.TTY(), staged: true, restored: true,
+		staged: true, restored: true,
 		gateway: opts.network.gateway,
 	}
 	if r.limits, err = r.processLimits(); err != nil {

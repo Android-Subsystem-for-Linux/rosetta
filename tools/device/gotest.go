@@ -59,7 +59,8 @@ func runGoTests(t *tool, arguments []string) error {
 	if len(targets) == 0 {
 		return fmt.Errorf("no go_test targets found under //runtime/core/sentry/...")
 	}
-	if _, err := t.bazelBuild("android_debug", targets...); err != nil {
+	outputs, _, err := t.bazelBuildOutputs("android_debug", targets...)
+	if err != nil {
 		return err
 	}
 	d, err := t.open()
@@ -69,12 +70,13 @@ func runGoTests(t *tool, arguments []string) error {
 	defer d.close()
 	failed := 0
 	for _, target := range targets {
-		binary, err := t.bazelBuildSingle("android_debug", target)
-		if err != nil {
-			fmt.Printf("BUILD FAIL %s: %v\n", target, err)
+		files := outputs[target]
+		if len(files) == 0 {
+			fmt.Printf("BUILD FAIL %s: no output binary\n", target)
 			failed++
 			continue
 		}
+		binary := files[0]
 		name := strings.NewReplacer("//runtime/core/sentry/", "", "/", "_", ":", "_").Replace(target) + ".test"
 		code, err := t.runGoTest(d, binary, name, *filter, *root)
 		if err != nil {

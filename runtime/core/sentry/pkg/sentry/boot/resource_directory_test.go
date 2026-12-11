@@ -68,7 +68,7 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 	if _, err := os.Stat(resourcePath); !os.IsNotExist(err) {
 		t.Fatalf("host resource mountpoint exists: %v", err)
 	}
-	dir, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, resourcePath), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
+	dir, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, resourcePath), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,12 +84,12 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 		t.Fatalf("listing %s: example=%t err=%v", resourcePath, listed, err)
 	}
 	target := decorFSProbePath(root, resourcePath+"/example/new.dir/empty-extension")
-	stat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, target, &vfs.StatOptions{})
+	stat, err := vfsObj.StatAt(ctx, runtime.RootCreds, target, &vfs.StatOptions{})
 	if err != nil || stat.Size != 3 || stat.Mode != linux.ModeRegular|0o444 || r.opens != 0 {
 		t.Fatalf("resource stat size=%d mode=%#o opens=%d err=%v", stat.Size, stat.Mode, r.opens, err)
 	}
 	for range 2 {
-		file, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{})
+		file, err := vfsObj.OpenAt(ctx, runtime.RootCreds, target, &vfs.OpenOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +107,7 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 	}
 	guest := runtime.rootMount.Root(ctx)
 	defer guest.DecRef(ctx)
-	file, err := vfsObj.OpenAt(ctx, runtime.SetupCreds,
+	file, err := vfsObj.OpenAt(ctx, runtime.RootCreds,
 		decorFSProbePath(guest, assets.MountPath+"/example/new.dir/empty-extension"), &vfs.OpenOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -136,11 +136,11 @@ func TestResourceBindMount(t *testing.T) {
 		defer sourceRoot.DecRef(ctx)
 		guestRoot := runtime.rootMount.Root(ctx)
 		defer guestRoot.DecRef(ctx)
-		srcStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(sourceRoot, initSource), &vfs.StatOptions{})
+		srcStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(sourceRoot, initSource), &vfs.StatOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		dstStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(guestRoot, "/sbin/docker-init"), &vfs.StatOptions{})
+		dstStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guestRoot, "/sbin/docker-init"), &vfs.StatOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,11 +152,11 @@ func TestResourceBindMount(t *testing.T) {
 		}
 		// Legacy /mnt/asl/init and /mnt/asl/docker paths must not exist.
 		for _, legacy := range []string{"/mnt/asl/init", "/mnt/asl/docker"} {
-			if _, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(guestRoot, legacy), &vfs.StatOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
+			if _, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guestRoot, legacy), &vfs.StatOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
 				t.Fatalf("legacy init path %s visible in container: err=%v", legacy, err)
 			}
 		}
-		file, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(guestRoot, "/sbin/docker-init"), &vfs.OpenOptions{Flags: linux.O_RDONLY})
+		file, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guestRoot, "/sbin/docker-init"), &vfs.OpenOptions{Flags: linux.O_RDONLY})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestResourceBindMount(t *testing.T) {
 		if err != nil || n != 4 || string(magic[:]) != "\x7fELF" {
 			t.Fatalf("docker-init header=%x n=%d err=%v", magic, n, err)
 		}
-		if _, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(guestRoot, "/sbin/docker-init"), &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
+		if _, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guestRoot, "/sbin/docker-init"), &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
 			t.Fatalf("writable open err=%v, want EROFS", err)
 		}
 	}, bind)
@@ -313,17 +313,17 @@ func TestResourceMetadataAndSymlinks(t *testing.T) {
 
 	// .metadata must be completely invisible to stat, open, readlink, and readdir.
 	metaPath := decorFSProbePath(guest, assets.MountPath+"/bin/.metadata")
-	if _, err := vfsObj.StatAt(ctx, runtime.SetupCreds, metaPath, &vfs.StatOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
+	if _, err := vfsObj.StatAt(ctx, runtime.RootCreds, metaPath, &vfs.StatOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
 		t.Fatalf("stat .metadata err=%v, want ENOENT", err)
 	}
-	if _, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, metaPath, &vfs.OpenOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
+	if _, err := vfsObj.OpenAt(ctx, runtime.RootCreds, metaPath, &vfs.OpenOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
 		t.Fatalf("open .metadata err=%v, want ENOENT", err)
 	}
-	if _, err := vfsObj.ReadlinkAt(ctx, runtime.SetupCreds, metaPath); !linuxerr.Equals(linuxerr.ENOENT, err) {
+	if _, err := vfsObj.ReadlinkAt(ctx, runtime.RootCreds, metaPath); !linuxerr.Equals(linuxerr.ENOENT, err) {
 		t.Fatalf("readlink .metadata err=%v, want ENOENT", err)
 	}
 
-	dir, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, assets.MountPath+"/bin"), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
+	dir, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guest, assets.MountPath+"/bin"), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,28 +350,28 @@ func TestResourceMetadataAndSymlinks(t *testing.T) {
 		}
 	}
 
-	toolStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, assets.MountPath+"/bin/tool"), &vfs.StatOptions{})
+	toolStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, assets.MountPath+"/bin/tool"), &vfs.StatOptions{})
 	if err != nil || toolStat.Mode != linux.ModeRegular|0o555 {
 		t.Fatalf("tool stat mode=%#o err=%v, want regular 0555", toolStat.Mode, err)
 	}
-	plainStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, assets.MountPath+"/bin/plain"), &vfs.StatOptions{})
+	plainStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, assets.MountPath+"/bin/plain"), &vfs.StatOptions{})
 	if err != nil || plainStat.Mode != linux.ModeRegular|0o444 {
 		t.Fatalf("plain stat mode=%#o err=%v, want regular 0444", plainStat.Mode, err)
 	}
 
 	aliasNoFollow := decorFSProbePath(guest, assets.MountPath+"/bin/tool-alias")
-	aliasStat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, aliasNoFollow, &vfs.StatOptions{})
+	aliasStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, aliasNoFollow, &vfs.StatOptions{})
 	if err != nil || aliasStat.Mode != linux.ModeSymlink|0o777 || aliasStat.Size != uint64(len("tool")) {
 		t.Fatalf("lstat tool-alias mode=%#o size=%d err=%v", aliasStat.Mode, aliasStat.Size, err)
 	}
-	target, err := vfsObj.ReadlinkAt(ctx, runtime.SetupCreds, aliasNoFollow)
+	target, err := vfsObj.ReadlinkAt(ctx, runtime.RootCreds, aliasNoFollow)
 	if err != nil || target != "tool" {
 		t.Fatalf("readlink tool-alias=%q err=%v", target, err)
 	}
 
 	aliasFollow := decorFSProbePath(guest, assets.MountPath+"/bin/tool-alias")
 	aliasFollow.FollowFinalSymlink = true
-	f, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, aliasFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	f, err := vfsObj.OpenAt(ctx, runtime.RootCreds, aliasFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestResourceMetadataAndSymlinks(t *testing.T) {
 
 	nestedFollow := decorFSProbePath(guest, assets.MountPath+"/bin/nested")
 	nestedFollow.FollowFinalSymlink = true
-	f, err = vfsObj.OpenAt(ctx, runtime.SetupCreds, nestedFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	f, err = vfsObj.OpenAt(ctx, runtime.RootCreds, nestedFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,12 +394,12 @@ func TestResourceMetadataAndSymlinks(t *testing.T) {
 	if err != nil || n != 8 || string(libBuf[:]) != "so-bytes" {
 		t.Fatalf("read via relative symlink=%q n=%d err=%v", libBuf, n, err)
 	}
-	if _, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, aliasFollow, &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
+	if _, err := vfsObj.OpenAt(ctx, runtime.RootCreds, aliasFollow, &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
 		t.Fatalf("writable open via symlink err=%v, want EROFS", err)
 	}
 
 	// A directory containing only an empty {} .metadata materializes as a 0555 read-only empty dir.
-	assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.SetupCreds, guest, assets.MountPath+"/empty")
+	assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, assets.MountPath+"/empty")
 }
 
 func TestResourceMetadataValidationErrors(t *testing.T) {
@@ -460,10 +460,10 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 		guest := runtime.rootMount.Root(ctx)
 		defer guest.DecRef(ctx)
 
-		if err := vfsObj.MkdirAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, "/mnt/asl/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
+		if err := vfsObj.MkdirAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
 			t.Fatalf("mkdir under read-only /mnt/asl err=%v, want EROFS", err)
 		}
-		if err := vfsObj.MkdirAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, "/mnt/asl/run/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
+		if err := vfsObj.MkdirAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/run/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
 			t.Fatalf("mkdir under read-only /mnt/asl/run err=%v, want EROFS", err)
 		}
 		for _, dirPath := range []string{
@@ -471,7 +471,7 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 			assets.WaylandRunMount,
 			assets.XDGRuntimeMount,
 		} {
-			assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.SetupCreds, guest, dirPath)
+			assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, dirPath)
 		}
 	})
 
@@ -485,10 +485,10 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 		guest := runtime.rootMount.Root(ctx)
 		defer guest.DecRef(ctx)
 
-		if err := vfsObj.MkdirAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, "/mnt/asl/run/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
+		if err := vfsObj.MkdirAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/run/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
 			t.Fatalf("mkdir under read-only /mnt/asl/run err=%v, want EROFS", err)
 		}
-		tmpFile, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, "/mnt/asl/run/xdg/probe"), &vfs.OpenOptions{
+		tmpFile, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/run/xdg/probe"), &vfs.OpenOptions{
 			Flags: linux.O_RDWR | linux.O_CREAT,
 			Mode:  0o600,
 		})
@@ -497,14 +497,14 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 		}
 		tmpFile.DecRef(ctx)
 
-		target, err := vfsObj.ReadlinkAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, "/mnt/asl/run/xdg/wayland-0"))
+		target, err := vfsObj.ReadlinkAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/run/xdg/wayland-0"))
 		if err != nil || target != "../wayland/wayland-0" {
 			t.Fatalf("readlink wayland-0 = (%q, %v), want ../wayland/wayland-0", target, err)
 		}
 
 		// A guest compositor (libwayland-server) attempting flock(LOCK_EX|LOCK_NB) on
 		// wayland-0.lock must get EWOULDBLOCK so it skips to wayland-1 without unlinking.
-		secondFD, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(guest, "/mnt/asl/run/xdg/wayland-0.lock"), &vfs.OpenOptions{
+		secondFD, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/run/xdg/wayland-0.lock"), &vfs.OpenOptions{
 			Flags: linux.O_RDWR | linux.O_CREAT,
 			Mode:  0o600,
 		})

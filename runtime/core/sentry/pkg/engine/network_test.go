@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	"github.com/containerd/errdefs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -98,11 +99,11 @@ func TestSentrySpecAudioAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("audio enabled spec: %v", err)
 	}
-	if !hasMountDestination(spec.Mounts, guestAudioPulseMount) {
-		t.Fatalf("expected %s mount in %+v", guestAudioPulseMount, spec.Mounts)
+	if !hasMountDestination(spec.Mounts, assets.PulseRunMount) {
+		t.Fatalf("expected %s mount in %+v", assets.PulseRunMount, spec.Mounts)
 	}
-	if !hasMountDestination(spec.Mounts, guestXDGRuntimeMount) {
-		t.Fatalf("expected %s tmpfs mount in %+v", guestXDGRuntimeMount, spec.Mounts)
+	if !hasMountDestination(spec.Mounts, assets.XDGRuntimeMount) {
+		t.Fatalf("expected %s tmpfs mount in %+v", assets.XDGRuntimeMount, spec.Mounts)
 	}
 	if !hasEnvKey(spec.Process.Env, "PULSE_SERVER") {
 		t.Fatalf("expected PULSE_SERVER in %v", spec.Process.Env)
@@ -141,11 +142,11 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("display enabled spec: %v", err)
 	}
-	if !hasMountDestination(spec.Mounts, guestWaylandMount) {
-		t.Fatalf("expected %s mount in %+v", guestWaylandMount, spec.Mounts)
+	if !hasMountDestination(spec.Mounts, assets.WaylandRunMount) {
+		t.Fatalf("expected %s mount in %+v", assets.WaylandRunMount, spec.Mounts)
 	}
-	if !hasMountDestination(spec.Mounts, guestXDGRuntimeMount) {
-		t.Fatalf("expected %s tmpfs mount in %+v", guestXDGRuntimeMount, spec.Mounts)
+	if !hasMountDestination(spec.Mounts, assets.XDGRuntimeMount) {
+		t.Fatalf("expected %s tmpfs mount in %+v", assets.XDGRuntimeMount, spec.Mounts)
 	}
 	if got := spec.Annotations[virtgpuSocketAnnotation]; !strings.HasSuffix(got, "/gpu") {
 		t.Fatalf("%s = %q, want .../gpu", virtgpuSocketAnnotation, got)

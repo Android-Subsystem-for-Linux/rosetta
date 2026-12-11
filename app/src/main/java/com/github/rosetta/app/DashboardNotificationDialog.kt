@@ -1,10 +1,7 @@
 package com.github.rosetta.app
 
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,10 +18,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -39,7 +34,6 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.github.rosetta.app.RosettaTheme.elevatedSurface
-import com.github.rosetta.app.RosettaTheme.scaleOf
 
 /** Running-status notification permission explainer matching the active dashboard color scheme. */
 internal object DashboardNotificationDialog {
@@ -81,10 +75,6 @@ internal object DashboardNotificationDialog {
             val tokens = RosettaTheme.tokens
             val cardShape = RosettaTheme.Shapes.xxl
             val buttonShape = RosettaTheme.Shapes.lg
-            val skipInteraction = remember { MutableInteractionSource() }
-            val allowInteraction = remember { MutableInteractionSource() }
-            val skipScale = RosettaTheme.rememberPressScale(skipInteraction)
-            val allowScale = RosettaTheme.rememberPressScale(allowInteraction)
 
             Dialog(onDismissRequest = onSkip) {
                 Column(
@@ -142,19 +132,15 @@ internal object DashboardNotificationDialog {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .scaleOf(skipScale)
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clip(buttonShape)
-                                .background(tokens.surfaceSubtle)
-                                .border(1.dp, tokens.border, buttonShape)
-                                .clickable(
-                                    interactionSource = skipInteraction,
-                                    indication = LocalIndication.current,
-                                    onClick = onSkip,
-                                )
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = RosettaTheme.pressableSurface(
+                                shape = buttonShape,
+                                backgroundColor = tokens.surfaceSubtle,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 44.dp),
+                                borderColor = tokens.border,
+                                onClick = onSkip,
+                            ).padding(horizontal = 12.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -167,18 +153,14 @@ internal object DashboardNotificationDialog {
                         }
                         Spacer(Modifier.width(10.dp))
                         Box(
-                            modifier = Modifier
-                                .weight(1.45f)
-                                .scaleOf(allowScale)
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clip(buttonShape)
-                                .background(tokens.primary)
-                                .clickable(
-                                    interactionSource = allowInteraction,
-                                    indication = LocalIndication.current,
-                                    onClick = onAllow,
-                                )
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = RosettaTheme.pressableSurface(
+                                shape = buttonShape,
+                                backgroundColor = tokens.primary,
+                                modifier = Modifier
+                                    .weight(1.45f)
+                                    .defaultMinSize(minHeight = 44.dp),
+                                onClick = onAllow,
+                            ).padding(horizontal = 12.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(

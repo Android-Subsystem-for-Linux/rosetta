@@ -21,13 +21,6 @@ import com.squareup.kotlinpoet.WildcardTypeName
 import com.squareup.kotlinpoet.ksp.toClassName
 import com.squareup.kotlinpoet.ksp.writeTo
 import java.io.File
-import java.io.StringWriter
-import javax.xml.XMLConstants
-import javax.xml.parsers.DocumentBuilderFactory
-import javax.xml.transform.OutputKeys
-import javax.xml.transform.TransformerFactory
-import javax.xml.transform.dom.DOMSource
-import javax.xml.transform.stream.StreamResult
 
 class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
     private val cg: CodeGenerator = env.codeGenerator
@@ -149,7 +142,6 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
                 ClassName("java.lang", "Class")
                     .parameterizedBy(WildcardTypeName.producerOf(baseClass)),
             )
-            .addStatement("require(index in 0 until Count)")
             .beginControlFlow("return when (index)")
         // 每子类一行,编译期全量绑定(零反射)
         for (i in 0 until count) {
@@ -201,29 +193,23 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
 
         internal fun processManifest(groups: List<ProcessGroup>): String {
             require(processGroupConflict(groups) == null)
-            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument()
-            val manifest = doc.createElement("manifest")
-            manifest.setAttribute("xmlns:android", "http://schemas.android.com/apk/res/android")
-            doc.appendChild(manifest)
-            val application = doc.createElement("application")
-            manifest.appendChild(application)
-            for (group in groups.sortedBy { "${it.packageName}.${it.group}" }) {
-                for (index in 0 until group.count) {
-                    val service = doc.createElement("service")
-                    service.setAttribute("android:name", group.component(index))
-                    service.setAttribute("android:process", group.process(index))
-                    service.setAttribute("android:exported", "false")
-                    application.appendChild(service)
+            return buildString {
+                appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+                appendLine(
+                    """<manifest xmlns:android="http://schemas.android.com/apk/res/android">""",
+                )
+                appendLine("    <application>")
+                for (group in groups.sortedBy { "${it.packageName}.${it.group}" }) {
+                    for (index in 0 until group.count) {
+                        append("        <service ")
+                        append("""android:name="${group.component(index)}" """)
+                        append("""android:process="${group.process(index)}" """)
+                        appendLine("""android:exported="false"/>""")
+                    }
                 }
+                appendLine("    </application>")
+                appendLine("</manifest>")
             }
-            val output = StringWriter()
-            val factory = TransformerFactory.newInstance()
-            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
-            factory.newTransformer().apply {
-                setOutputProperty(OutputKeys.INDENT, "yes")
-                transform(DOMSource(doc), StreamResult(output))
-            }
-            return output.toString()
         }
     }
 }

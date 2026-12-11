@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import com.github.rosetta.sys.display.DisplaySockets
 import com.github.rosetta.sys.display.DisplayState
 import com.github.rosetta.sys.display.IDisplay
 import com.github.rosetta.sys.display.IDisplayListener
@@ -50,14 +51,9 @@ internal class DisplaySessionClient(
         fun onUnavailable(unavailable: Boolean)
 
         fun onClipboardChanged(mimeType: String, data: ByteArray)
-
-        fun onPointerLockChanged(locked: Boolean)
-
-        fun onImeStateChanged(active: Boolean)
-
-        fun onIdleInhibitChanged(inhibited: Boolean)
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val displayManager = context.getSystemService(DisplayManager::class.java)
     private var displayListenerRegistered = false
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -68,13 +64,9 @@ internal class DisplaySessionClient(
         override fun onDisplayChanged(displayId: Int) {
             if (displayId != Display.DEFAULT_DISPLAY) return
             if (lastWidth <= 0 || lastHeight <= 0) return
-            val target = endpoint ?: return
             val refreshMhz = refreshMhzProvider()
             val (physW, physH) = physicalSizeMm(lastWidth, lastHeight)
-            try {
-                target.updateDisplayMetrics(refreshMhz, physW, physH)
-            } catch (_: RemoteException) {
-            }
+            send { it.updateDisplayMetrics(refreshMhz, physW, physH) }
         }
     }
 
@@ -104,29 +96,17 @@ internal class DisplaySessionClient(
     }
 
     private val listener = object : IDisplayListener.Stub() {
-        override fun onStateChanged(state: DisplayState) = callbacks.onStateChanged(state)
+        override fun onStateChanged(state: DisplayState) =
+            dispatchMain { callbacks.onStateChanged(state) }
 
         override fun onClipboardChanged(mimeType: String, data: ByteArray) =
-            callbacks.onClipboardChanged(mimeType, data)
-
-        override fun onPointerLockChanged(locked: Boolean) = callbacks.onPointerLockChanged(locked)
-
-        override fun onImeStateChanged(
-            active: Boolean,
-            cursorX: Int,
-            cursorY: Int,
-            cursorWidth: Int,
-            cursorHeight: Int,
-        ) = callbacks.onImeStateChanged(active)
-
-        override fun onIdleInhibitChanged(inhibited: Boolean) =
-            callbacks.onIdleInhibitChanged(inhibited)
+            dispatchMain { callbacks.onClipboardChanged(mimeType, data) }
     }
 
     fun start(initialScale: Float) {
         currentScale = initialScale
         if (!displayListenerRegistered && displayManager != null) {
-            displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+            displayManager.registerDisplayListener(displayListener, mainHandler)
             displayListenerRegistered = true
         }
         bindSupervisor()
@@ -181,11 +161,7 @@ internal class DisplaySessionClient(
 
     fun updateScale(scale: Float) {
         currentScale = scale
-        try {
-            endpoint?.updateScale(scale)
-        } catch (error: RemoteException) {
-            Log.w(TAG, "updateScale failed", error)
-        }
+        send { it.updateScale(scale) }
     }
 
     inline fun send(block: (IDisplay) -> Unit) {
@@ -246,7 +222,7 @@ internal class DisplaySessionClient(
 
     private suspend fun findDisplayWithRetry(): IDisplay? {
         val sup = supervisor ?: return null
-        val candidates = listOf("display:moby:$containerId", "display:$containerId")
+        val candidates = DisplaySockets.workerNameCandidates(containerId)
         repeat(DISCOVERY_ATTEMPTS) {
             for (name in candidates) {
                 val worker = runCatching {
@@ -315,6 +291,14 @@ internal class DisplaySessionClient(
         val wMm = (widthPx / xdpi * 25.4f).roundToInt().coerceAtLeast(1)
         val hMm = (heightPx / ydpi * 25.4f).roundToInt().coerceAtLeast(1)
         return wMm to hMm
+    }
+
+    private fun dispatchMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
     }
 
     private companion object {

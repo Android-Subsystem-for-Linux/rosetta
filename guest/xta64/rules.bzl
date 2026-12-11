@@ -1,4 +1,4 @@
-"""Starlark rules for guest/xta64 simple_wrappers codegen and payload tree packing."""
+"""Starlark rule for guest/xta64 simple_wrappers codegen."""
 
 def _xta64_simple_wrappers_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
@@ -49,35 +49,4 @@ xta64_simple_wrappers = rule(
         "@rules_python//python:toolchain_type",
         "//bazel/toolchains/ndk:tools_toolchain_type",
     ],
-)
-
-def _xta64_payload_impl(ctx):
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
-    out_dir = ctx.actions.declare_directory(ctx.label.name)
-    args = ctx.actions.args()
-    args.add(ctx.file._script)
-    args.add(ctx.file.boot)
-    args.add(ctx.file.box64rc)
-    args.add(ctx.file.license)
-    args.add_all([out_dir], expand_directories = False)
-
-    ctx.actions.run(
-        executable = py_exe,
-        arguments = [args],
-        inputs = depset([ctx.file._script, ctx.file.boot, ctx.file.box64rc, ctx.file.license]),
-        outputs = [out_dir],
-        mnemonic = "PackXta64Payload",
-        progress_message = "Packing xta64 guest payload",
-    )
-    return [DefaultInfo(files = depset([out_dir]))]
-
-xta64_payload = rule(
-    implementation = _xta64_payload_impl,
-    attrs = {
-        "boot": attr.label(mandatory = True, allow_single_file = True),
-        "box64rc": attr.label(mandatory = True, allow_single_file = True),
-        "license": attr.label(mandatory = True, allow_single_file = True),
-        "_script": attr.label(default = Label("//guest/xta64:pack_payload.py"), allow_single_file = True),
-    },
-    toolchains = ["@rules_python//python:toolchain_type"],
 )

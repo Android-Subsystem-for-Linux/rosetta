@@ -147,14 +147,7 @@ pub unsafe extern "C" fn gbm_surface_needs_free_buffers(surface: *mut gbm_surfac
         return 0;
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
-    let surf = unsafe { &*surface };
-    let inner = surf.inner.lock().unwrap_or_else(|e| e.into_inner());
-    let free_count = inner
-        .slots
-        .iter()
-        .filter(|s| s.state == SlotState::Free)
-        .count();
-    i32::from(inner.slots.len() >= SURFACE_RING_CAPACITY && free_count == 0)
+    i32::from(unsafe { gbm_surface_has_free_buffers(surface) } == 0)
 }
 
 #[unsafe(no_mangle)]

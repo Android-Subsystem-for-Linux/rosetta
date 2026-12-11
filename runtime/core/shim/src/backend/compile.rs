@@ -50,7 +50,7 @@ impl Compiler {
         let Artifact {
             source, deferred, ..
         } = artifact;
-        let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
+        let aliases = aliases::Aliases::default();
         let input = (
             &source,
             entry_pc,

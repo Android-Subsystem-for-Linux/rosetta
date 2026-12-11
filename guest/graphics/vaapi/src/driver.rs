@@ -10,11 +10,19 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(crate) enum SurfState {
-    Idle,
-    Decoding,
-    Ready,
+    Idle {
+        owner_ctx: Option<sys::VAContextID>,
+    },
+    Decoding {
+        owner_ctx: sys::VAContextID,
+        pts: i64,
+    },
+    Ready {
+        owner_ctx: sys::VAContextID,
+        frame: V4l2Frame,
+    },
 }
 
 pub(crate) struct Config {
@@ -28,9 +36,22 @@ pub(crate) struct Surface {
     pub height: u32,
     pub rt_format: u32,
     pub state: SurfState,
-    pub owner_ctx: Option<sys::VAContextID>,
-    pub pending_pts: i64,
-    pub frame: Option<V4l2Frame>,
+}
+
+impl Surface {
+    pub(crate) fn owner_ctx(&self) -> Option<sys::VAContextID> {
+        match self.state {
+            SurfState::Idle { owner_ctx } => owner_ctx,
+            SurfState::Decoding { owner_ctx, .. } | SurfState::Ready { owner_ctx, .. } => {
+                Some(owner_ctx)
+            }
+        }
+    }
+}
+
+pub(crate) struct CapturePin {
+    pub count: u32,
+    pub deferred_requeue: bool,
 }
 
 pub(crate) struct Buffer {
@@ -63,8 +84,7 @@ pub(crate) struct Context {
     pub last_def_l0: u8,
     pub last_def_l1: u8,
     pub staging: Vec<u8>,
-    pub pinned_captures: HashMap<u32, u32>,
-    pub deferred_requeues: Vec<u32>,
+    pub pinned_captures: HashMap<u32, CapturePin>,
 }
 
 pub(crate) fn lock_decoder(dec: &Mutex<V4l2Decoder>) -> MutexGuard<'_, V4l2Decoder> {
@@ -91,21 +111,15 @@ impl DriverState {
         let Some(s) = self.surfaces.get_mut(&surface_id) else {
             return;
         };
-        let Some(frame) = s.frame.take() else {
+        let SurfState::Ready { owner_ctx, frame } = s.state else {
             return;
         };
-        if let Some(ctx_id) = s.owner_ctx
-            && let Some(c) = self.contexts.get_mut(&ctx_id)
-        {
-            if c.pinned_captures
-                .get(&frame.cap_index)
-                .copied()
-                .unwrap_or(0)
-                > 0
-            {
-                if !c.deferred_requeues.contains(&frame.cap_index) {
-                    c.deferred_requeues.push(frame.cap_index);
-                }
+        s.state = SurfState::Idle {
+            owner_ctx: Some(owner_ctx),
+        };
+        if let Some(c) = self.contexts.get_mut(&owner_ctx) {
+            if let Some(pin) = c.pinned_captures.get_mut(&frame.cap_index) {
+                pin.deferred_requeue = true;
             } else if let Some(dec) = c.dec.as_ref() {
                 let _ = lock_decoder(dec).requeue_capture(frame.cap_index);
             }
@@ -114,7 +128,13 @@ impl DriverState {
 
     pub(crate) fn pin_capture(&mut self, ctx_id: sys::VAContextID, cap_index: u32) {
         if let Some(c) = self.contexts.get_mut(&ctx_id) {
-            *c.pinned_captures.entry(cap_index).or_insert(0) += 1;
+            c.pinned_captures
+                .entry(cap_index)
+                .or_insert(CapturePin {
+                    count: 0,
+                    deferred_requeue: false,
+                })
+                .count += 1;
         }
     }
 
@@ -122,24 +142,19 @@ impl DriverState {
         let Some(c) = self.contexts.get_mut(&ctx_id) else {
             return;
         };
-        let remaining = match c.pinned_captures.get_mut(&cap_index) {
-            Some(count) if *count > 1 => {
-                *count -= 1;
-                *count
+        let should_requeue = match c.pinned_captures.get_mut(&cap_index) {
+            Some(pin) if pin.count > 1 => {
+                pin.count -= 1;
+                false
             }
-            Some(_) => {
-                c.pinned_captures.remove(&cap_index);
-                0
-            }
-            None => 0,
+            Some(_) => c
+                .pinned_captures
+                .remove(&cap_index)
+                .is_some_and(|pin| pin.deferred_requeue),
+            None => false,
         };
-        if remaining == 0
-            && let Some(pos) = c.deferred_requeues.iter().position(|&idx| idx == cap_index)
-        {
-            c.deferred_requeues.swap_remove(pos);
-            if let Some(dec) = c.dec.as_ref() {
-                let _ = lock_decoder(dec).requeue_capture(cap_index);
-            }
+        if should_requeue && let Some(dec) = c.dec.as_ref() {
+            let _ = lock_decoder(dec).requeue_capture(cap_index);
         }
     }
 }
@@ -207,10 +222,7 @@ unsafe extern "C" fn va_create_surfaces2(
                 width,
                 height,
                 rt_format: format,
-                state: SurfState::Idle,
-                owner_ctx: None,
-                pending_pts: 0,
-                frame: None,
+                state: SurfState::Idle { owner_ctx: None },
             },
         );
         *slot = id;
@@ -308,7 +320,6 @@ unsafe extern "C" fn va_create_context(
             last_def_l1: 0,
             staging: Vec::new(),
             pinned_captures: HashMap::new(),
-            deferred_requeues: Vec::new(),
         },
     );
     // SAFETY: `context` was checked non-null.
@@ -327,11 +338,8 @@ unsafe extern "C" fn va_destroy_context(
         return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
     }
     for s in st.surfaces.values_mut() {
-        if s.owner_ctx == Some(context_id) {
-            s.frame = None;
-            s.owner_ctx = None;
-            s.state = SurfState::Idle;
-            s.pending_pts = 0;
+        if s.owner_ctx() == Some(context_id) {
+            s.state = SurfState::Idle { owner_ctx: None };
         }
     }
     sys::VA_STATUS_SUCCESS as sys::VAStatus

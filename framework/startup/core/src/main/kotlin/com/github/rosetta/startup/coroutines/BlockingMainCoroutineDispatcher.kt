@@ -13,18 +13,33 @@ import kotlinx.coroutines.Runnable
  * loop so synchronous main-thread startup never deadlocks waiting for a blocked Main Looper.
  */
 @OptIn(InternalCoroutinesApi::class)
-internal class BlockingMainCoroutineDispatcher<T>(
-    private val dispatcher: T,
+internal class BlockingMainCoroutineDispatcher private constructor(
+    private val dispatcher: CoroutineDispatcher,
+    private val delay: Delay,
     private val isMainThread: () -> Boolean,
     private val invokeImmediately: Boolean = false,
 ) : MainCoroutineDispatcher(),
-    Delay by dispatcher
-    where T : CoroutineDispatcher, T : Delay {
+    Delay by delay {
+    constructor(
+        dispatcher: CoroutineDispatcher,
+        isMainThread: () -> Boolean,
+        invokeImmediately: Boolean = false,
+    ) : this(
+        dispatcher = dispatcher,
+        delay = dispatcher as? Delay
+            ?: throw IllegalArgumentException(
+                "Blocking event loop dispatcher '$dispatcher' does not implement Delay",
+            ),
+        isMainThread = isMainThread,
+        invokeImmediately = invokeImmediately,
+    )
+
     override val immediate: MainCoroutineDispatcher = if (invokeImmediately) {
         this
     } else {
         BlockingMainCoroutineDispatcher(
             dispatcher = dispatcher,
+            delay = delay,
             isMainThread = isMainThread,
             invokeImmediately = true,
         )
@@ -42,7 +57,7 @@ internal class BlockingMainCoroutineDispatcher<T>(
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is BlockingMainCoroutineDispatcher<*>) return false
+        if (other !is BlockingMainCoroutineDispatcher) return false
         return invokeImmediately == other.invokeImmediately && dispatcher == other.dispatcher
     }
 
@@ -50,17 +65,5 @@ internal class BlockingMainCoroutineDispatcher<T>(
         var result = invokeImmediately.hashCode()
         result = 31 * result + dispatcher.hashCode()
         return result
-    }
-
-    companion object {
-        fun <T> asDelayable(
-            dispatcher: CoroutineDispatcher,
-        ): T where T : CoroutineDispatcher, T : Delay {
-            require(dispatcher is Delay) {
-                "Blocking event loop dispatcher '$dispatcher' does not implement Delay"
-            }
-            @Suppress("UNCHECKED_CAST")
-            return dispatcher as T
-        }
     }
 }

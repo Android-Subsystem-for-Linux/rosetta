@@ -25,7 +25,7 @@ py_test(
 
 _RUST_2024_TARGETS = [
     "//bazel/overlays:rust_srcs",
-    "//contracts/shim-abi:rust_srcs",
+    "//contracts/shim-abi:sources",
     "//framework/mimalloc:rust_srcs",
     "//guest/graphics/egl:rust_srcs",
     "//guest/graphics/gbm:rust_srcs",

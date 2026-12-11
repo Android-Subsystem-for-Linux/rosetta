@@ -139,7 +139,7 @@ func (r *Runtime) initCgroups(spec *specs.Spec) error {
 			Data: string(ctrl), InternalMount: true,
 			InternalData: &cgroupfs.InternalData{DefaultControlValues: defaults},
 		}}
-		fs, root, err := fsObj.NewFilesystem(ctx, r.SetupCreds, "cgroup", cgroupfs.Name, opts)
+		fs, root, err := fsObj.NewFilesystem(ctx, r.RootCreds, "cgroup", cgroupfs.Name, opts)
 		if err != nil {
 			return fmt.Errorf("boot: initialize cgroup %s: %w", ctrl, err)
 		}
@@ -215,7 +215,7 @@ func (r *Runtime) writeCgroupV1FileLocked(cm *kernel.CgroupMount, controller, gr
 		Start: root,
 		Path:  fspath.Parse(path.Join("/", groupPath, name)),
 	}
-	fd, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, pop, &vfs.OpenOptions{Flags: linux.O_WRONLY})
+	fd, err := r.Kernel.VFS().OpenAt(ctx, r.RootCreds, pop, &vfs.OpenOptions{Flags: linux.O_WRONLY})
 	if err != nil {
 		return fmt.Errorf("boot: 写入容器 %q 的 cgroup %q %q %q: %w", r.ID, controller, groupPath, name, err)
 	}

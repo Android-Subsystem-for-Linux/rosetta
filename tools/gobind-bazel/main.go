@@ -9,28 +9,19 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/goexport"
 	"golang.org/x/mobile/bind"
 )
-
-type stringList []string
-
-func (s *stringList) String() string { return strings.Join(*s, ",") }
-func (s *stringList) Set(v string) error {
-	*s = append(*s, v)
-	return nil
-}
 
 func main() {
 	javaPkg := flag.String("javapkg", "", "Java package prefix for generated classes")
@@ -43,8 +34,8 @@ func main() {
 	seqAndroidC := flag.String("seq-android-c", "", "path to x/mobile/bind/java/seq_android.c.support")
 	seqAndroidGo := flag.String("seq-android-go", "", "path to x/mobile/bind/java/seq_android.go.support")
 	seqAndroidH := flag.String("seq-android-h", "", "path to x/mobile/bind/java/seq_android.h")
-	var exportFlags stringList
-	var pkgFlags stringList
+	var exportFlags goexport.StringList
+	var pkgFlags goexport.StringList
 	flag.Var(&exportFlags, "export", "importpath=path.x mapping from rules_go GoArchive")
 	flag.Var(&pkgFlags, "pkg", "importpath=src1.go,src2.go,... package to bind (in order)")
 	flag.Parse()
@@ -56,31 +47,11 @@ func main() {
 		fail(fmt.Errorf("at least one -pkg must be specified"))
 	}
 
-	exports := make(map[string]string, len(exportFlags))
-	for _, entry := range exportFlags {
-		impPath, filePath, ok := strings.Cut(entry, "=")
-		if !ok || impPath == "" || filePath == "" {
-			fail(fmt.Errorf("invalid -export %q (expected importpath=file)", entry))
-		}
-		exports[impPath] = filePath
-	}
-
-	stdlibArchives, err := indexStdlib(*stdlibPkgDir)
+	fset := token.NewFileSet()
+	imp, err := goexport.NewImporter(fset, exportFlags, *stdlibPkgDir)
 	if err != nil {
 		fail(err)
 	}
-
-	fset := token.NewFileSet()
-	lookup := func(impPath string) (io.ReadCloser, error) {
-		if f, ok := exports[impPath]; ok {
-			return os.Open(f)
-		}
-		if f, ok := stdlibArchives[impPath]; ok {
-			return os.Open(f)
-		}
-		return nil, fmt.Errorf("no export archive for %s", impPath)
-	}
-	imp := importer.ForCompiler(fset, "gc", lookup)
 
 	buildCtx := build.Default
 	buildCtx.GOOS = "android"
@@ -166,39 +137,6 @@ func main() {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "gobind-bazel:", err)
 	os.Exit(1)
-}
-
-func indexStdlib(pkgRoot string) (map[string]string, error) {
-	entries, err := os.ReadDir(pkgRoot)
-	if err != nil {
-		return nil, fmt.Errorf("read stdlib pkg dir %s: %w", pkgRoot, err)
-	}
-	archives := map[string]string{}
-	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == "include" || entry.Name() == "tool" {
-			continue
-		}
-		targetRoot := filepath.Join(pkgRoot, entry.Name())
-		err := filepath.WalkDir(targetRoot, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if d.IsDir() || !strings.HasSuffix(p, ".a") {
-				return nil
-			}
-			rel, err := filepath.Rel(targetRoot, p)
-			if err != nil {
-				return err
-			}
-			impPath := strings.TrimSuffix(filepath.ToSlash(rel), ".a")
-			archives[impPath] = p
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	return archives, nil
 }
 
 func emitPackage(

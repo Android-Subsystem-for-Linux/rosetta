@@ -278,7 +278,7 @@ func (v *videoFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error 
 	defer v.mu.Unlock()
 	for _, s := range v.outSlots {
 		if opts.Offset == s.mmapOffset {
-			if opts.Length == 0 || opts.Length > s.obj.aligned {
+			if opts.Length == 0 || opts.Length > s.obj.Aligned {
 				return linuxerr.EINVAL
 			}
 			s.mapped = true
@@ -292,7 +292,7 @@ func (v *videoFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error 
 	}
 	for _, s := range v.capSlots {
 		if opts.Offset == s.mmapOffset {
-			if opts.Length == 0 || opts.Length > s.obj.aligned {
+			if opts.Length == 0 || opts.Length > s.obj.Aligned {
 				return linuxerr.EINVAL
 			}
 			s.mapped = true

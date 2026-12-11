@@ -31,7 +31,9 @@ impl BirthMask {
         }
         Self::result(unsafe {
             libc::pthread_sigmask(libc::SIG_SETMASK, &signals, std::ptr::null_mut())
-        })
+        })?;
+        crate::runtime::signal::Registration::set_managed_execution_mask(true);
+        Ok(())
     }
 
     fn result(error: i32) -> io::Result<()> {

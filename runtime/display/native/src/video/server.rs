@@ -27,14 +27,6 @@ const MC_FLAG_CODEC_CONFIG: i32 = 2;
 const MC_FLAG_END_OF_STREAM: i32 = 4;
 
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct NativeVideoCodecCap {
-    pub codec_id: u32,
-    pub max_width: u32,
-    pub max_height: u32,
-    pub flags: u32,
-}
-
-#[derive(Clone, Debug, uniffi::Record)]
 pub struct NativeVideoInputMeta {
     pub size: i32,
     pub pts_us: i64,
@@ -47,14 +39,13 @@ pub struct VideoServer {
     accept_task: AsyncMutex<Option<JoinHandle<()>>>,
     decoders: Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
     bridge: Arc<VideoCommandBridge>,
-    frame_store: Arc<VideoFrameStore>,
 }
 
 impl VideoServer {
     /// Starts the async `SOCK_SEQPACKET` listener on the active Tokio runtime.
     pub fn start(
         socket_path: PathBuf,
-        caps: Vec<CodecCap>,
+        caps: Vec<NativeVideoCodecCap>,
         frame_store: Arc<VideoFrameStore>,
         bridge: Arc<VideoCommandBridge>,
     ) -> Result<Self, String> {
@@ -84,7 +75,7 @@ impl VideoServer {
             caps,
             next_id,
             Arc::clone(&decoders),
-            Arc::clone(&frame_store),
+            frame_store,
             Arc::clone(&bridge),
         ));
 
@@ -95,8 +86,15 @@ impl VideoServer {
             accept_task: AsyncMutex::new(Some(accept_task)),
             decoders,
             bridge,
-            frame_store,
         })
+    }
+
+    fn get_decoder(&self, decoder_id: u64) -> Option<Arc<DecoderInstance>> {
+        self.decoders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&decoder_id)
+            .cloned()
     }
 
     pub fn fill_input_buffer(
@@ -105,13 +103,7 @@ impl VideoServer {
         mc_index: i32,
         dst: &mut [u8],
     ) -> Option<NativeVideoInputMeta> {
-        let inst = {
-            let map = self
-                .decoders
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.get(&decoder_id).cloned()?
-        };
+        let inst = self.get_decoder(decoder_id)?;
         let input = {
             let mut st = inst
                 .state
@@ -172,13 +164,7 @@ impl VideoServer {
     }
 
     pub fn on_input_available(&self, decoder_id: u64, generation: u64, mc_index: i32) {
-        let Some(inst) = self
-            .decoders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&decoder_id)
-            .cloned()
-        else {
+        let Some(inst) = self.get_decoder(decoder_id) else {
             return;
         };
         {
@@ -203,13 +189,7 @@ impl VideoServer {
         pts_us: i64,
         flags: i32,
     ) {
-        let Some(inst) = self
-            .decoders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&decoder_id)
-            .cloned()
-        else {
+        let Some(inst) = self.get_decoder(decoder_id) else {
             return;
         };
         let is_eos = (flags & MC_FLAG_END_OF_STREAM) != 0;
@@ -229,16 +209,7 @@ impl VideoServer {
                     return;
                 }
                 st.eos_pending = true;
-                if st.awaiting_images.is_empty()
-                    && st.ready_mc_outputs.is_empty()
-                    && st.sending_outputs == 0
-                    && !st.eos_sent
-                {
-                    st.eos_sent = true;
-                    true
-                } else {
-                    false
-                }
+                st.take_ready_eos()
             };
             if emit_now {
                 inst.send_msg(&encode_evt_eos(), &[]);
@@ -284,13 +255,7 @@ impl VideoServer {
         color_transfer: i32,
         color_range: i32,
     ) {
-        let Some(inst) = self
-            .decoders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&decoder_id)
-            .cloned()
-        else {
+        let Some(inst) = self.get_decoder(decoder_id) else {
             return;
         };
         let payload = {
@@ -332,13 +297,7 @@ impl VideoServer {
     }
 
     pub fn on_error(&self, decoder_id: u64, generation: u64, reason: &str) {
-        let Some(inst) = self
-            .decoders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&decoder_id)
-            .cloned()
-        else {
+        let Some(inst) = self.get_decoder(decoder_id) else {
             return;
         };
         let stale = inst
@@ -355,13 +314,7 @@ impl VideoServer {
     }
 
     pub fn on_feed_input_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
-        let Some(inst) = self
-            .decoders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&decoder_id)
-            .cloned()
-        else {
+        let Some(inst) = self.get_decoder(decoder_id) else {
             return;
         };
         let removed_buf_idx = {
@@ -383,13 +336,7 @@ impl VideoServer {
     }
 
     pub fn on_release_output_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
-        let Some(inst) = self
-            .decoders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&decoder_id)
-            .cloned()
-        else {
+        let Some(inst) = self.get_decoder(decoder_id) else {
             return;
         };
         let emit_eos = {
@@ -411,15 +358,7 @@ impl VideoServer {
                     cpu_memfd: aw.cpu_memfd,
                 });
             }
-            let ready_eos = st.eos_pending
-                && st.awaiting_images.is_empty()
-                && st.ready_mc_outputs.is_empty()
-                && st.sending_outputs == 0
-                && !st.eos_sent;
-            if ready_eos {
-                st.eos_sent = true;
-            }
-            ready_eos
+            st.take_ready_eos()
         };
         if emit_eos {
             inst.send_msg(&encode_evt_eos(), &[]);
@@ -451,7 +390,6 @@ impl VideoServer {
         }
         self.bridge.close();
         let _ = std::fs::remove_file(&self.socket_path);
-        let _ = &self.frame_store;
     }
 }
 

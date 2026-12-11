@@ -505,7 +505,7 @@ internal object BazelIdeSync {
         return null
     }
 
-    private fun runCapture(dir: File, env: Map<String, String>, cmd: List<String>): String {
+    internal fun runCapture(dir: File, env: Map<String, String>, cmd: List<String>): String {
         val proc = ProcessBuilder(cmd)
             .directory(dir)
             .apply { environment().putAll(env) }

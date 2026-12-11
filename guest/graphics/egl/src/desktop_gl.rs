@@ -94,8 +94,8 @@ unsafe fn query_handle(handle: *mut c_void) -> Option<&'static MgEglDispatch> {
     Some(table)
 }
 
-/// Returns MobileGlues's EGL dispatch table if `libmobileglues.so` is already loaded in this
-/// process and finished `proc_init()`, and the current thread is not already re-entering from it.
+/// Fast-path check for the already-cached MobileGlues EGL dispatch table (zero syscalls).
+/// Returns `None` if not yet cached or if the current thread is already re-entering from it.
 pub(crate) fn active() -> Option<&'static MgEglDispatch> {
     if IN_MG.get() {
         return None;
@@ -104,6 +104,20 @@ pub(crate) fn active() -> Option<&'static MgEglDispatch> {
     if !cached.is_null() {
         // SAFETY: `CACHED` only stores validated static `MgEglDispatch` pointers.
         return Some(unsafe { &*cached });
+    }
+    None
+}
+
+/// Returns MobileGlues's EGL dispatch table if `libmobileglues.so` is already loaded in this
+/// process and finished `proc_init()`, caching the non-null dispatch pointer on success.
+/// Negative results are never cached because `proc_init()` or a deferred `dlopen("libGL.so")`
+/// may publish the dispatch table later.
+pub(crate) fn probe() -> Option<&'static MgEglDispatch> {
+    if IN_MG.get() {
+        return None;
+    }
+    if let Some(d) = active() {
+        return Some(d);
     }
     // SAFETY: `RTLD_NOLOAD` queries already-loaded shared objects without loading or unloading.
     let handle = unsafe {
@@ -128,11 +142,11 @@ pub(crate) fn ensure() -> Option<&'static MgEglDispatch> {
     if IN_MG.get() {
         return None;
     }
-    if let Some(d) = active() {
+    if let Some(d) = probe() {
         return Some(d);
     }
     let _lock = LOAD_LOCK.lock().unwrap();
-    if let Some(d) = active() {
+    if let Some(d) = probe() {
         return Some(d);
     }
     let path = backend::library_path("libmobileglues.so").ok()?;

@@ -10,19 +10,19 @@ pub use hash::VectorHash;
 pub use multiply::VectorMultiply;
 pub use shift::{VectorCount, VectorShift};
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorSource {
     Register(u8),
     Memory { address: Address, aligned: bool },
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorDestination {
     Register(u8),
     Memory(Address),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorPackedConvert {
     DwordsToSingles,
     SinglesToDoubles,
@@ -30,7 +30,7 @@ pub enum VectorPackedConvert {
     DoublesToSingles,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorDuplicate {
     LowDoubles,
     EvenWords,
@@ -87,7 +87,7 @@ pub enum VectorUnary {
     Abs(Width),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorFpUnary {
     SquareRoot(Width),
     ScalarSquareRoot(Width),
@@ -139,7 +139,7 @@ impl VectorFpUnary {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorFpBinary {
     Add,
     Sub,
@@ -212,7 +212,7 @@ pub enum VectorCompare {
     Ordered,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VectorPredicate {
     categories: u8,
     signaling: bool,
@@ -260,7 +260,7 @@ impl VectorPredicate {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorOp {
     Shift {
         kind: VectorShift,

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
@@ -396,9 +397,9 @@ func (sf *syncFileFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args 
 		return 0, linuxerr.EINVAL
 	}
 	switch args[1].Uint() {
-	case syncIocFileInfo:
+	case hostdev.SyncIocFileInfo:
 		return 0, sf.ioctlFileInfo(ctx, io, args[2].Pointer())
-	case syncIocMerge:
+	case hostdev.SyncIocMerge:
 		return 0, sf.ioctlMerge(t, io, args[2].Pointer())
 	default:
 		return 0, linuxerr.ENOTTY
@@ -406,8 +407,8 @@ func (sf *syncFileFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args 
 }
 
 func (sf *syncFileFD) ioctlFileInfo(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
-	var buf [sizeSyncFileInfo]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], sizeSyncFileInfo); err != nil {
+	var buf [hostdev.SizeSyncFileInfo]byte
+	if err := copyInStruct(ctx, io, addr, buf[:], hostdev.SizeSyncFileInfo); err != nil {
 		return err
 	}
 	if u32At(buf[:], 36) != 0 || u32At(buf[:], 44) != 0 {
@@ -424,13 +425,13 @@ func (sf *syncFileFD) ioctlFileInfo(ctx context.Context, io usermem.IO, addr hos
 		if requested < numFences {
 			return linuxerr.EINVAL
 		}
-		out := make([]byte, int(numFences)*sizeSyncFenceInfo)
+		out := make([]byte, int(numFences)*hostdev.SizeSyncFenceInfo)
 		if len(sf.fences) == 0 {
-			fillFenceInfo(out[0:sizeSyncFenceInfo], sf.name, true, 0)
+			fillFenceInfo(out[0:hostdev.SizeSyncFenceInfo], sf.name, true, 0)
 		} else {
 			for i, f := range sf.fences {
 				sig := f.isSignaled()
-				fillFenceInfo(out[i*sizeSyncFenceInfo:(i+1)*sizeSyncFenceInfo], sf.name, sig, uint64(f.timestamp.Load()))
+				fillFenceInfo(out[i*hostdev.SizeSyncFenceInfo:(i+1)*hostdev.SizeSyncFenceInfo], sf.name, sig, uint64(f.timestamp.Load()))
 			}
 		}
 		if _, err := io.CopyOut(ctx, fencePtr, out, usermem.IOOpts{}); err != nil {
@@ -447,7 +448,7 @@ func (sf *syncFileFD) ioctlFileInfo(ctx context.Context, io usermem.IO, addr hos
 	put32(buf[:], 32, status)
 	put32(buf[:], 36, 0)
 	put32(buf[:], 40, numFences)
-	return copyOutStruct(ctx, io, addr, buf[:], sizeSyncFileInfo)
+	return copyOutStruct(ctx, io, addr, buf[:], hostdev.SizeSyncFileInfo)
 }
 
 func fillFenceInfo(dst []byte, name string, signaled bool, ts uint64) {

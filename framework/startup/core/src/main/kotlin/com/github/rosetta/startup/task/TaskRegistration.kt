@@ -19,11 +19,11 @@ class TaskRegistration(
     val timeoutMs: Long = 0L,
     private val provider: () -> TaskCompute<*>,
 ) {
-    @Volatile
-    private var cached: TaskCompute<*>? = null
+    private val computeLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { provider() }
 
     /** Obtains (lazily constructing on first call) the singleton [TaskCompute] for this task. */
-    fun getCompute(): TaskCompute<*> = cached ?: provider().also { cached = it }
+    fun getCompute(): TaskCompute<*> = computeLazy.value
 
-    internal fun getComputeIfInitialized(): TaskCompute<*>? = cached
+    internal fun getComputeIfInitialized(): TaskCompute<*>? =
+        if (computeLazy.isInitialized()) computeLazy.value else null
 }

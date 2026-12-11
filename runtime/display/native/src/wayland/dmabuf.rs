@@ -29,9 +29,8 @@ pub struct DmabufGlobalData;
 
 pub struct DmabufFeedbackUserData;
 
-#[derive(Default)]
 struct DmabufPlane {
-    fd: Option<OwnedFd>,
+    fd: OwnedFd,
     offset: u32,
     stride: u32,
     modifier: u64,
@@ -370,7 +369,7 @@ fn handle_add_plane(
         return;
     }
     params.planes[idx] = Some(DmabufPlane {
-        fd: Some(fd),
+        fd,
         offset,
         stride,
         modifier,
@@ -424,7 +423,7 @@ fn validate_and_import_dmabuf(
         return Err(DmabufImportError::Failed);
     }
     let modifier = plane0.modifier;
-    let fd0 = plane0.fd.ok_or(DmabufImportError::Failed)?;
+    let fd0 = plane0.fd;
     let cb_handle = state
         .gpu_registry
         .lookup_fd(fd0.as_fd())
@@ -434,7 +433,7 @@ fn validate_and_import_dmabuf(
             if p.modifier != modifier {
                 return Err(DmabufImportError::Failed);
             }
-            let extra_fd = p.fd.ok_or(DmabufImportError::Failed)?;
+            let extra_fd = p.fd;
             let extra_cb = state
                 .gpu_registry
                 .lookup_fd(extra_fd.as_fd())

@@ -3,8 +3,10 @@
 package virtgpu
 
 import (
+	"errors"
 	"fmt"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 )
@@ -24,12 +26,8 @@ type kumquatConn struct {
 }
 
 func dialKumquat(socketPath string) (*kumquatConn, error) {
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	fd, err := hostdev.DialSeqpacket(socketPath)
 	if err != nil {
-		return nil, err
-	}
-	if err := unix.Connect(fd, &unix.SockaddrUnix{Name: socketPath}); err != nil {
-		_ = unix.Close(fd)
 		return nil, err
 	}
 	c := &kumquatConn{
@@ -54,17 +52,7 @@ func (c *kumquatConn) close() error {
 }
 
 func (c *kumquatConn) send(payload []byte, fds ...int) error {
-	var oob []byte
-	if len(fds) > 0 {
-		oob = unix.UnixRights(fds...)
-	}
-	for {
-		err := unix.Sendmsg(c.fd, payload, oob, nil, 0)
-		if err == unix.EINTR {
-			continue
-		}
-		return err
-	}
+	return hostdev.SendMsgRights(c.fd, payload, 0, fds...)
 }
 
 // recv reads one SEQPACKET response into the connection's reusable scratch
@@ -73,7 +61,7 @@ func (c *kumquatConn) send(payload []byte, fds ...int) error {
 func (c *kumquatConn) recv() ([]byte, []int, error) {
 	for {
 		n, oobn, _, _, err := unix.Recvmsg(c.fd, c.recvBuf[:], c.oobBuf, unix.MSG_CMSG_CLOEXEC)
-		if err == unix.EINTR {
+		if errors.Is(err, unix.EINTR) {
 			continue
 		}
 		if err != nil {
@@ -82,33 +70,15 @@ func (c *kumquatConn) recv() ([]byte, []int, error) {
 		if n == 0 {
 			return nil, nil, linuxerr.EPIPE
 		}
-		var fds []int
-		if oobn > 0 {
-			fds = c.fdsBuf[:0]
-			cmsgs, err := unix.ParseSocketControlMessage(c.oobBuf[:oobn])
-			if err != nil {
-				return nil, nil, err
-			}
-			for _, cm := range cmsgs {
-				rfds, err := unix.ParseUnixRights(&cm)
-				if err != nil {
-					closeFDs(fds)
-					return nil, nil, err
-				}
-				fds = append(fds, rfds...)
-			}
+		fds, err := hostdev.ParseUnixRights(c.oobBuf[:oobn], c.fdsBuf[:0])
+		if err != nil {
+			return nil, nil, err
 		}
 		return c.recvBuf[:n], fds, nil
 	}
 }
 
-func closeFDs(fds []int) {
-	for _, fd := range fds {
-		if fd >= 0 {
-			_ = unix.Close(fd)
-		}
-	}
-}
+func closeFDs(fds []int) { hostdev.CloseFDs(fds) }
 
 func (c *kumquatConn) queryCapsets() error {
 	var req [8]byte
@@ -442,14 +412,11 @@ func sendOneShotSyncDestroy(socketPath string, syncobjID uint32) {
 	if socketPath == "" || syncobjID == 0 {
 		return
 	}
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	fd, err := hostdev.DialSeqpacket(socketPath)
 	if err != nil {
 		return
 	}
 	defer func() { _ = unix.Close(fd) }()
-	if err := unix.Connect(fd, &unix.SockaddrUnix{Name: socketPath}); err != nil {
-		return
-	}
 	var req [8]byte
 	put32(req[:], 0, kumquatCmdSyncDestroy)
 	put32(req[:], 4, syncobjID)

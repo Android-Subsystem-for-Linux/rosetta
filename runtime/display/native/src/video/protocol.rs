@@ -67,7 +67,11 @@ const RANGE_FULL: i32 = 1 << 27;
 const RANGE_LIMITED: i32 = 2 << 27;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CodecCap {
+#[cfg_attr(
+    all(target_os = "android", feature = "android-display"),
+    derive(uniffi::Record)
+)]
+pub struct NativeVideoCodecCap {
     pub codec_id: u32,
     pub max_width: u32,
     pub max_height: u32,
@@ -125,7 +129,7 @@ pub fn encode_resp_ok(seq: u32, status: i32) -> [u8; 16] {
     out
 }
 
-pub fn encode_resp_caps(seq: u32, caps: &[CodecCap]) -> Vec<u8> {
+pub fn encode_resp_caps(seq: u32, caps: &[NativeVideoCodecCap]) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + caps.len() * 16);
     out.extend_from_slice(&VIDEO_RESP_CAPS.to_le_bytes());
     out.extend_from_slice(&seq.to_le_bytes());
@@ -273,13 +277,13 @@ mod tests {
     #[test]
     fn encodes_caps_and_output_ready_layout() {
         let caps = [
-            CodecCap {
+            NativeVideoCodecCap {
                 codec_id: CODEC_H264,
                 max_width: 3840,
                 max_height: 2160,
                 flags: CODEC_FLAG_LOW_LATENCY,
             },
-            CodecCap {
+            NativeVideoCodecCap {
                 codec_id: CODEC_HEVC,
                 max_width: 3840,
                 max_height: 2160,

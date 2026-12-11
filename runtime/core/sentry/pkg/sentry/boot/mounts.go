@@ -96,7 +96,7 @@ func (r *Runtime) ensureMountTarget(mns *vfs.MountNamespace, destination string)
 	ctx := r.Kernel.SupervisorContext()
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
-	return r.Kernel.VFS().MakeSyntheticMountpoint(ctx, destination, root, r.SetupCreds)
+	return r.Kernel.VFS().MakeSyntheticMountpoint(ctx, destination, root, r.RootCreds)
 }
 
 func mountType(name string) (string, error) {
@@ -179,14 +179,14 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		}
 		options.GetFilesystemOptions.Data = mountData(mount)
 	}
-	if _, err := r.Kernel.VFS().MountAt(ctx, r.SetupCreds, "", target, name, options); err != nil {
+	if _, err := r.Kernel.VFS().MountAt(ctx, r.RootCreds, "", target, name, options); err != nil {
 		return fmt.Errorf("boot: 挂载 %s 到 %s: %w", mount.Type, mount.Destination, err)
 	}
 	if mount.Type == "proc" {
 		binfmtTarget := &vfs.PathOperation{
 			Root: root, Start: root, Path: fspath.Parse("/proc/sys/fs/binfmt_misc"),
 		}
-		if _, err := r.Kernel.VFS().MountAt(ctx, r.SetupCreds, "", binfmtTarget, binfmt.Name,
+		if _, err := r.Kernel.VFS().MountAt(ctx, r.RootCreds, "", binfmtTarget, binfmt.Name,
 			&vfs.MountOptions{}); err != nil {
 			return fmt.Errorf("boot: 挂载 binfmt_misc: %w", err)
 		}
@@ -196,11 +196,11 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		if r.videoEnabled {
 			extraChar = v4l2.PopulateCharSysfs
 		}
-		if err := virtgpu.MountSysfs(ctx, r.Kernel.VFS(), r.SetupCreds, root, extraChar); err != nil {
+		if err := virtgpu.MountSysfs(ctx, r.Kernel.VFS(), r.RootCreds, root, extraChar); err != nil {
 			return fmt.Errorf("boot: 挂载 virtgpu sysfs: %w", err)
 		}
 		if r.videoEnabled {
-			if err := v4l2.MountClassSysfs(ctx, r.Kernel.VFS(), r.SetupCreds, root); err != nil {
+			if err := v4l2.MountClassSysfs(ctx, r.Kernel.VFS(), r.RootCreds, root); err != nil {
 				return fmt.Errorf("boot: 挂载 v4l2 sysfs: %w", err)
 			}
 		}
@@ -219,7 +219,7 @@ func (r *Runtime) bindResource(namespace *vfs.MountNamespace, sourcePath, destin
 	fs := r.Kernel.VFS()
 	sourceRoot := r.decorfs.SourceRoot(ctx)
 	defer sourceRoot.DecRef(ctx)
-	source, err := fs.GetDentryAt(ctx, r.SetupCreds, &vfs.PathOperation{
+	source, err := fs.GetDentryAt(ctx, r.RootCreds, &vfs.PathOperation{
 		Root: sourceRoot, Start: sourceRoot, Path: fspath.Parse(sourcePath),
 	}, &vfs.GetDentryOptions{})
 	if err != nil {
@@ -230,7 +230,7 @@ func (r *Runtime) bindResource(namespace *vfs.MountNamespace, sourcePath, destin
 	defer mount.DecRef(ctx)
 	namespaceRoot := namespace.Root(ctx)
 	defer namespaceRoot.DecRef(ctx)
-	return fs.ConnectMountAt(ctx, r.SetupCreds, mount, &vfs.PathOperation{
+	return fs.ConnectMountAt(ctx, r.RootCreds, mount, &vfs.PathOperation{
 		Root: namespaceRoot, Start: namespaceRoot, Path: fspath.Parse(destination),
 	})
 }
@@ -380,7 +380,7 @@ func (r *Runtime) mountRootFor(
 		cwd = "/"
 	}
 	root := mns.Root(ctx)
-	err = r.Kernel.VFS().MkdirAllAt(ctx, cwd, root, r.SetupCreds, &vfs.MkdirOptions{Mode: 0o755}, true /* mustBeDir */)
+	err = r.Kernel.VFS().MkdirAllAt(ctx, cwd, root, r.RootCreds, &vfs.MkdirOptions{Mode: 0o755}, true /* mustBeDir */)
 	root.DecRef(ctx)
 	if err != nil {
 		mns.DecRef(ctx)
@@ -424,7 +424,7 @@ func (r *Runtime) setupWaylandRuntime(ctx context.Context, mns *vfs.MountNamespa
 		Start: root,
 		Path:  fspath.Parse(path.Join(assets.XDGRuntimeMount, "wayland-0")),
 	}
-	if err := vfsObj.SymlinkAt(ctx, r.SetupCreds, sockLink, "../wayland/wayland-0"); err != nil {
+	if err := vfsObj.SymlinkAt(ctx, r.RootCreds, sockLink, "../wayland/wayland-0"); err != nil {
 		return nil, fmt.Errorf("boot: 创建 wayland-0 符号链接: %w", err)
 	}
 
@@ -433,7 +433,7 @@ func (r *Runtime) setupWaylandRuntime(ctx context.Context, mns *vfs.MountNamespa
 		Start: root,
 		Path:  fspath.Parse(path.Join(assets.XDGRuntimeMount, "wayland-0.lock")),
 	}
-	lockFD, err := vfsObj.OpenAt(ctx, r.SetupCreds, lockPath, &vfs.OpenOptions{
+	lockFD, err := vfsObj.OpenAt(ctx, r.RootCreds, lockPath, &vfs.OpenOptions{
 		Flags: linux.O_RDWR | linux.O_CREAT,
 		Mode:  0o666,
 	})
@@ -462,7 +462,7 @@ func (r *Runtime) mountCgroupsFor(mns *vfs.MountNamespace, mount specs.Mount, id
 	ctx = vfs.WithRoot(vfs.WithMountNamespace(ctx, mns), root)
 	fs := r.Kernel.VFS()
 	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(mount.Destination)}
-	parent, err := fs.MountAt(ctx, r.SetupCreds, "cgroup", target, tmpfs.Name,
+	parent, err := fs.MountAt(ctx, r.RootCreds, "cgroup", target, tmpfs.Name,
 		&vfs.MountOptions{GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true}})
 	if err != nil {
 		return err
@@ -481,7 +481,7 @@ func (r *Runtime) mountCgroupsFor(mns *vfs.MountNamespace, mount specs.Mount, id
 		}
 		controllerRoot := vfs.MakeVirtualDentry(controller.Mount, controller.Root)
 		source := &vfs.PathOperation{Root: controllerRoot, Start: controllerRoot, Path: fspath.Parse(id)}
-		if err := fs.MkdirAt(ctx, r.SetupCreds, source, &vfs.MkdirOptions{Mode: 0o755}); err != nil && !linuxerr.Equals(linuxerr.EEXIST, err) {
+		if err := fs.MkdirAt(ctx, r.RootCreds, source, &vfs.MkdirOptions{Mode: 0o755}); err != nil && !linuxerr.Equals(linuxerr.EEXIST, err) {
 			return fmt.Errorf("boot: create container cgroup %s: %w", ctrl, err)
 		}
 		destination := path.Join(mount.Destination, string(ctrl))
@@ -489,7 +489,7 @@ func (r *Runtime) mountCgroupsFor(mns *vfs.MountNamespace, mount specs.Mount, id
 			return err
 		}
 		target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(destination)}
-		if err := fs.BindAt(ctx, r.SetupCreds, source, target, false); err != nil {
+		if err := fs.BindAt(ctx, r.RootCreds, source, target, false); err != nil {
 			return fmt.Errorf("boot: bind cgroup %s: %w", ctrl, err)
 		}
 	}

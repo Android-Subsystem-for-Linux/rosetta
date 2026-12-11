@@ -132,9 +132,7 @@ pub struct Layout {
     pub x64_flags: Option<Box<X64FlagsResult>>,
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, thiserror::Error,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RecoveryError {
     #[error("恢复现场与产物的 ISA 不一致")]
     Isa,

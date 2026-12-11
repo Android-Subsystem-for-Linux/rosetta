@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -107,11 +106,7 @@ func (t *tool) retrieveEmission(d *device, inspect bool) error {
 	if err != nil {
 		return err
 	}
-	encoded, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(t.report, "emission-inspection.json"), append(encoded, '\n'), 0o644)
+	return writeJSON(filepath.Join(t.report, "emission-inspection.json"), report)
 }
 
 var decodedWord = regexp.MustCompile(`(?m)^\s*[0-9a-f]+:\s+[0-9a-f]{8}\s+`)

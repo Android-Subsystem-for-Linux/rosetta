@@ -80,8 +80,6 @@ pub(super) fn configure_popup(
     if let Some(p) = state.shell.popups.get_mut(&pid) {
         p.rel_x = rect.loc.x;
         p.rel_y = rect.loc.y;
-        p.width = rect.size.w;
-        p.height = rect.size.h;
     }
     if popup.alive() {
         popup.with_pending_state(|s| {
@@ -140,13 +138,10 @@ impl XdgShellHandler for CompositorState {
         self.shell.popups.insert(
             pid,
             PopupRecord {
-                id: pid,
                 surface,
                 positioner,
                 rel_x: rect.loc.x,
                 rel_y: rect.loc.y,
-                width: rect.size.w,
-                height: rect.size.h,
             },
         );
         self.shell.popup_order.push(pid);
@@ -338,7 +333,6 @@ impl WlrLayerShellHandler for CompositorState {
         self.shell.layer_surfaces.insert(
             lid,
             LayerRecord {
-                id: lid,
                 surface,
                 configured_w: cfg.logical_width(),
                 configured_h: cfg.logical_height(),
@@ -354,8 +348,6 @@ impl WlrLayerShellHandler for CompositorState {
             if let Some(p) = self.shell.popups.get_mut(&pid) {
                 p.rel_x = rect.loc.x;
                 p.rel_y = rect.loc.y;
-                p.width = rect.size.w;
-                p.height = rect.size.h;
             }
             popup.with_pending_state(|s| s.geometry = rect);
         }

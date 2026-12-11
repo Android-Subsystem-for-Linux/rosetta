@@ -61,10 +61,6 @@ struct DmabufAttrs {
     height: i32,
     fourcc: u32,
     fd: i32,
-    offset: i32,
-    pitch: i32,
-    mod_lo: Option<u32>,
-    mod_hi: Option<u32>,
 }
 
 fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
@@ -152,10 +148,6 @@ fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
         height,
         fourcc,
         fd,
-        offset,
-        pitch,
-        mod_lo,
-        mod_hi,
     })
 }
 
@@ -198,7 +190,6 @@ fn import_dmabuf_image(d: EGLDisplay, raw: EGLDisplay, pairs: &[(u32, i64)]) -> 
         backend::error(e::BAD_ALLOC);
         return ptr::null();
     }
-    let _ = (attrs.offset, attrs.pitch, attrs.mod_lo, attrs.mod_hi);
     let mut ahb = ffi::new_buffer(
         attrs.width as u32,
         attrs.height as u32,
@@ -222,24 +213,21 @@ fn import_dmabuf_image(d: EGLDisplay, raw: EGLDisplay, pairs: &[(u32, i64)]) -> 
     img
 }
 
-unsafe fn collect_int_pairs(mut attrs: *const EGLint) -> Vec<(u32, i64)> {
+unsafe fn collect_pairs<T: Copy + TryInto<i64>>(mut attrs: *const T) -> Vec<(u32, i64)> {
     let mut pairs = Vec::new();
     // SAFETY: EGL attribute lists are key-value pairs terminated by EGL_NONE.
     unsafe {
-        while !attrs.is_null() && *attrs != e::NONE as i32 {
-            pairs.push((*attrs as u32, i64::from(*attrs.add(1))));
-            attrs = attrs.add(2);
-        }
-    }
-    pairs
-}
-
-unsafe fn collect_attrib_pairs(mut attrs: *const EGLAttrib) -> Vec<(u32, i64)> {
-    let mut pairs = Vec::new();
-    // SAFETY: EGL 1.5 attribute lists are key-value pairs terminated by EGL_NONE.
-    unsafe {
-        while !attrs.is_null() && *attrs != e::NONE as isize {
-            pairs.push((*attrs as u32, *attrs.add(1) as i64));
+        while !attrs.is_null() {
+            let Ok(k) = (*attrs).try_into() else {
+                break;
+            };
+            if k == i64::from(e::NONE) {
+                break;
+            }
+            let Ok(v) = (*attrs.add(1)).try_into() else {
+                break;
+            };
+            pairs.push((k as u32, v));
             attrs = attrs.add(2);
         }
     }
@@ -294,7 +282,7 @@ pub unsafe fn CreateImage(
     attrs: *const EGLAttrib,
 ) -> EGLImage {
     // SAFETY: caller supplies a valid EGL_NONE-terminated EGLAttrib list (or null).
-    let pairs = unsafe { collect_attrib_pairs(attrs) };
+    let pairs = unsafe { collect_pairs(attrs) };
     create_image_common(d, ctx, target_kind, buffer, &pairs)
 }
 
@@ -306,7 +294,7 @@ pub unsafe fn CreateImageKHR(
     attrs: *const EGLint,
 ) -> EGLImageKHR {
     // SAFETY: caller supplies a valid EGL_NONE-terminated EGLint list (or null).
-    let pairs = unsafe { collect_int_pairs(attrs) };
+    let pairs = unsafe { collect_pairs(attrs) };
     create_image_common(d, ctx, target_kind, buffer, &pairs)
 }
 

@@ -2,7 +2,6 @@ package main
 
 import (
 	"archive/tar"
-	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -55,12 +54,8 @@ func runBox64(t *tool, arguments []string) error {
 	if err != nil {
 		return err
 	}
-	encoded, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
 	statePath := filepath.Join(t.report, "state.json")
-	if err := os.WriteFile(statePath, encoded, 0o644); err != nil {
+	if err := writeJSON(statePath, state); err != nil {
 		return err
 	}
 	junit := filepath.Join(t.report, "junit.xml")
@@ -246,12 +241,8 @@ func tarFiles(archive, root, prefix string, files []string, uid, gid int) error 
 // box64Guest is the CTest launcher: one container per test through runsc, with the
 // declared BOX64_* environment rewritten from host paths to /box64.
 func box64Guest(arguments []string) error {
-	encoded, err := os.ReadFile(os.Getenv(box64State))
-	if err != nil {
-		return err
-	}
 	var state box64Run
-	if err := json.Unmarshal(encoded, &state); err != nil {
+	if err := readJSON(os.Getenv(box64State), &state); err != nil {
 		return err
 	}
 	name := state.Tests[arguments[0]]
@@ -279,43 +270,27 @@ func box64Guest(arguments []string) error {
 		"mounts": []map[string]string{{"destination": "/proc", "type": "proc"}, {"destination": "/sys", "type": "sysfs"},
 			{"destination": "/dev", "type": "devtmpfs"}, {"destination": "/tmp", "type": "tmpfs"}},
 	}
-	bundle, err := json.MarshalIndent(spec, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(logs, "config.json"), bundle, 0o644); err != nil {
+	if err := writeJSON(filepath.Join(logs, "config.json"), spec); err != nil {
 		return err
 	}
 	id := state.ID + "-" + strings.ToLower(strings.ReplaceAll(name, "_", "-"))
-	runsc := func(arguments ...string) *exec.Cmd {
-		argv := runscArgv(state.CLI, state.Serial, arguments...)
-		command := exec.Command(argv[0], argv[1:]...)
-		command.Env = box64Environment()
-		return command
-	}
-	run := runsc("run", "--bundle", logs, id)
+	argv := runscArgv(state.CLI, state.Serial, "run", "--bundle", logs, id)
+	run := exec.Command(argv[0], argv[1:]...)
+	run.Env = box64Environment()
 	run.Stdout, run.Stderr = os.Stdout, os.Stderr
 	if err := run.Start(); err != nil {
 		return err
 	}
-	done := make(chan error, 1)
-	go func() { done <- run.Wait() }()
-	select {
-	case err = <-done:
-	case <-time.After(10 * time.Minute):
-		_ = run.Process.Kill()
-		<-done
-		err = exitCode(124)
+	rc, timedOut := waitUntil(run, time.Now().Add(10*time.Minute))
+	if timedOut {
+		rc = 124
 	}
-	if err != nil {
+	if rc != 0 {
 		// runsc run deletes its container on return; only failed runs need cleanup.
-		_ = runsc("kill", "--all", id, "9").Run()
-		_ = runsc("delete", id).Run()
-		if exit, ok := err.(*exec.ExitError); ok {
-			return exitCode(exit.ExitCode())
-		}
+		cleanupRunsc(state.CLI, state.Serial, id, box64Environment(), nil)
+		return exitCode(rc)
 	}
-	return err
+	return nil
 }
 
 type junitCase struct {
@@ -361,11 +336,7 @@ func (t *tool) summarizeBox64(state *box64Run, tests []box64Test, junit string, 
 		}
 		results = append(results, result{test.Name, ok})
 	}
-	summary, err := json.MarshalIndent(map[string]any{"passed": total, "total": len(tests), "tests": results}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(t.report, "summary.json"), append(summary, '\n'), 0o644); err != nil {
+	if err := writeJSON(filepath.Join(t.report, "summary.json"), map[string]any{"passed": total, "total": len(tests), "tests": results}); err != nil {
 		return err
 	}
 	fmt.Printf("Box64: %d/%d passed; results: %s\n", total, len(tests), t.report)

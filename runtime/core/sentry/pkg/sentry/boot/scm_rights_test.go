@@ -236,7 +236,7 @@ func TestDecorfsHostUDSSCMRightsAllKinds(t *testing.T) {
 
 	// 2. 3D dmabufFD & explicit syncFileFD (single + merged).
 	renderPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/dri/renderD128")}
-	drmFD, err := vfsObj.OpenAt(ctx, r.SetupCreds, renderPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
+	drmFD, err := vfsObj.OpenAt(ctx, r.RootCreds, renderPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
 	if err != nil {
 		t.Fatalf("open renderD128: %v", err)
 	}

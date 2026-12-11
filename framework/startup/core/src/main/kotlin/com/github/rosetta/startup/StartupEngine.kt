@@ -75,46 +75,39 @@ class StartupEngine(
             "triggerBlocking('$key') must be called on the main thread, was " +
                 "'${Thread.currentThread().name}'"
         }
-
-        val runId = runIdGenerator.incrementAndGet()
-        val startNanos = System.nanoTime()
-        val session = RunSession(
-            trigger = key,
-            runId = runId,
-            triggerStartNanos = startNanos,
-            listeners = listeners,
-        )
-        val rootContext = RootContext(trigger = key, runId = runId, session = session)
-
-        runBlocking(context = rootContext) {
-            val eventLoopDispatcher = checkNotNull(
-                coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher,
-            ) {
-                "Blocking event loop CoroutineDispatcher missing from runBlocking context"
-            }
-            val interceptor = MainDispatcherInterceptor(
-                mainEventLoopDispatcher = eventLoopDispatcher,
-                isMainThread = mainThreadChecker,
-            )
-            withContext(interceptor + interceptor.main.immediate) {
-                executeBatch(key = key, runId = runId, session = session)
+        return executeTrigger(key) { runId, session, rootContext ->
+            runBlocking(context = rootContext) {
+                val eventLoopDispatcher = checkNotNull(
+                    coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher,
+                ) {
+                    "Blocking event loop CoroutineDispatcher missing from runBlocking context"
+                }
+                val interceptor = MainDispatcherInterceptor(
+                    mainEventLoopDispatcher = eventLoopDispatcher,
+                    isMainThread = mainThreadChecker,
+                )
+                withContext(interceptor + interceptor.main.immediate) {
+                    executeBatch(key = key, runId = runId, session = session)
+                }
             }
         }
-
-        val totalNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
-        return StartupStats(
-            trigger = key,
-            processName = currentProcess,
-            totalDuration = totalNanos.nanoseconds,
-            tasks = session.snapshotRecords(),
-        ).also(session::notifyTriggerComplete)
     }
 
     /**
      * Non-blocking suspending trigger sharing the singleton [com.github.rosetta.startup.task.TaskCompute]
      * cache with [triggerBlocking] and [awaitTask].
      */
-    suspend fun trigger(key: String = Triggers.STARTUP): StartupStats {
+    suspend fun trigger(key: String = Triggers.STARTUP): StartupStats =
+        executeTrigger(key) { runId, session, rootContext ->
+            withContext(rootContext) {
+                executeBatch(key = key, runId = runId, session = session)
+            }
+        }
+
+    private inline fun executeTrigger(
+        key: String,
+        body: (runId: Long, session: RunSession, rootContext: RootContext) -> Unit,
+    ): StartupStats {
         val runId = runIdGenerator.incrementAndGet()
         val startNanos = System.nanoTime()
         val session = RunSession(
@@ -124,11 +117,7 @@ class StartupEngine(
             listeners = listeners,
         )
         val rootContext = RootContext(trigger = key, runId = runId, session = session)
-
-        withContext(rootContext) {
-            executeBatch(key = key, runId = runId, session = session)
-        }
-
+        body(runId, session, rootContext)
         val totalNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
         return StartupStats(
             trigger = key,

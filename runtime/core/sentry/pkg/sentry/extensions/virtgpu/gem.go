@@ -3,19 +3,17 @@
 package virtgpu
 
 import (
-	"errors"
 	"sync"
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/safemem"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
-	"gvisor.dev/gvisor/pkg/sentry/fsutil"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
@@ -23,85 +21,6 @@ import (
 	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
-
-// gemBacking owns the host memfd or kernel dma-buf FD received from Kumquat for one GEM object.
-//
-// +stateify savable
-type gemBacking struct {
-	fsutil.MmapFileRefs
-	memmap.NoBufferedIOFallback
-
-	size     uint64
-	isDmaBuf bool
-	mu       sync.Mutex   `state:"nosave"`
-	fd       atomic.Int32 `state:"nosave"`
-	bytes    []byte       `state:"nosave"`
-}
-
-func newGemBacking(fd int, size uint64, isDmaBuf bool) *gemBacking {
-	b := &gemBacking{size: size, isDmaBuf: isDmaBuf}
-	b.fd.Store(int32(fd))
-	b.Closer = b
-	return b
-}
-
-func (b *gemBacking) Close() error {
-	b.mu.Lock()
-	fd := int(b.fd.Swap(-1))
-	bytes := b.bytes
-	b.bytes = nil
-	b.mu.Unlock()
-	var err error
-	if bytes != nil {
-		err = errors.Join(err, unix.Munmap(bytes))
-	}
-	if fd >= 0 {
-		err = errors.Join(err, unix.Close(fd))
-	}
-	return err
-}
-
-func (b *gemBacking) MapInternal(fr memmap.FileRange, _ hostarch.AccessType) (safemem.BlockSeq, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	fd := int(b.fd.Load())
-	if fd < 0 {
-		return safemem.BlockSeq{}, linuxerr.EIO
-	}
-	if b.bytes == nil {
-		aligned, ok := pageRoundUp(b.size)
-		if !ok {
-			return safemem.BlockSeq{}, linuxerr.ENOMEM
-		}
-		mapped, err := unix.Mmap(fd, 0, int(aligned), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
-		if err != nil {
-			return safemem.BlockSeq{}, err
-		}
-		b.bytes = mapped
-	}
-	if fr.End > uint64(len(b.bytes)) {
-		return safemem.BlockSeq{}, linuxerr.EFAULT
-	}
-	return safemem.BlockSeqOf(safemem.BlockFromSafeSlice(b.bytes[fr.Start:fr.End])), nil
-}
-
-func (b *gemBacking) FD() int { return int(b.fd.Load()) }
-func (b *gemBacking) DataFD(memmap.FileRange) (int, error) {
-	fd := int(b.fd.Load())
-	if fd < 0 {
-		return -1, linuxerr.EIO
-	}
-	return fd, nil
-}
-func (*gemBacking) MemoryType() hostarch.MemoryType { return hostarch.MemoryTypeWriteBack }
-
-// RequiresSharedMapping forces MAP_SHARED even on read-only mappings because
-// Linux's dma_buf_mmap_internal rejects MAP_PRIVATE with EINVAL.
-func (b *gemBacking) RequiresSharedMapping() bool { return b.isDmaBuf }
-
-// NoIdleCache immediately retires unmapped kernel dma-buf FDs from the executor
-// descriptor table so freed GPU/gralloc memory is not pinned in the LRU cache.
-func (b *gemBacking) NoIdleCache() bool { return b.isDmaBuf }
 
 type dmabufFenceHook struct {
 	fence *hostFence
@@ -113,23 +32,18 @@ type dmabufFenceHook struct {
 //
 // +stateify savable
 type gemObject struct {
-	memmap.MappableNoHugepages
+	hostdev.MappableBase
 
 	refs      atomic.Int32 `state:"nosave"`
 	resHandle uint32
 	size      uint64
-	aligned   uint64
 	blobMem   uint32
-	backing   *gemBacking
 
 	mu             sync.Mutex         `state:"nosave"`
 	attachedFences []*hostFence       `state:"nosave"`
 	writeFences    []*dmabufFenceHook `state:"nosave"`
 	readFences     []*dmabufFenceHook `state:"nosave"`
 	wq             waiter.Queue       `state:"nosave"`
-
-	mapsMu   sync.Mutex        `state:"nosave"`
-	mappings memmap.MappingSet `state:"nosave"`
 }
 
 var (
@@ -137,44 +51,10 @@ var (
 	_ memmap.MappingIdentity = (*gemObject)(nil)
 )
 
-func (o *gemObject) IncRef()                                         { o.incRef() }
-func (o *gemObject) DecRef(context.Context)                          { o.decRef() }
-func (*gemObject) MappedName(context.Context) string                 { return "dmabuf" }
-func (*gemObject) DeviceID() uint64                                  { return 0 }
-func (o *gemObject) InodeID() uint64                                 { return uint64(o.resHandle) }
-func (*gemObject) Msync(context.Context, memmap.MappableRange) error { return nil }
-
-func (o *gemObject) AddMapping(_ context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) error {
-	o.mapsMu.Lock()
-	defer o.mapsMu.Unlock()
-	o.mappings.AddMapping(ms, ar, offset, writable)
-	return nil
-}
-
-func (o *gemObject) RemoveMapping(_ context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) {
-	o.mapsMu.Lock()
-	defer o.mapsMu.Unlock()
-	o.mappings.RemoveMapping(ms, ar, offset, writable)
-}
-
-func (o *gemObject) CopyMapping(ctx context.Context, ms memmap.MappingSpace, _, dstAR hostarch.AddrRange, offset uint64, writable bool) error {
-	return o.AddMapping(ctx, ms, dstAR, offset, writable)
-}
-
-func (o *gemObject) InvalidateUnsavable(context.Context) error {
-	o.mapsMu.Lock()
-	defer o.mapsMu.Unlock()
-	o.mappings.InvalidateAll(memmap.InvalidateOpts{})
-	return nil
-}
-
-func (o *gemObject) Translate(_ context.Context, required, optional memmap.MappableRange, _ hostarch.AccessType) ([]memmap.Translation, error) {
-	if required.End > o.aligned {
-		return nil, &memmap.BusError{Err: linuxerr.EFAULT}
-	}
-	source := optional.Intersect(memmap.MappableRange{Start: 0, End: o.aligned})
-	return []memmap.Translation{{Source: source, File: o.backing, Offset: source.Start, Perms: hostarch.ReadWrite}}, nil
-}
+func (o *gemObject) IncRef()                         { o.incRef() }
+func (o *gemObject) DecRef(context.Context)          { o.decRef() }
+func (*gemObject) MappedName(context.Context) string { return "dmabuf" }
+func (o *gemObject) InodeID() uint64                 { return uint64(o.resHandle) }
 
 func newGemObject(resHandle uint32, size uint64, blobMem uint32, hostFD int, isDmaBuf bool) (*gemObject, error) {
 	aligned, ok := pageRoundUp(size)
@@ -183,11 +63,13 @@ func newGemObject(resHandle uint32, size uint64, blobMem uint32, hostFD int, isD
 		return nil, linuxerr.EINVAL
 	}
 	obj := &gemObject{
+		MappableBase: hostdev.MappableBase{
+			Aligned: aligned,
+			Backing: hostdev.NewFDBacking(hostFD, size, isDmaBuf),
+		},
 		resHandle: resHandle,
 		size:      size,
-		aligned:   aligned,
 		blobMem:   blobMem,
-		backing:   newGemBacking(hostFD, size, isDmaBuf),
 	}
 	obj.refs.Store(1)
 	return obj, nil
@@ -220,7 +102,7 @@ func (o *gemObject) decRef() {
 		h.fence.unregister(&h.entry)
 		h.fence.decRef()
 	}
-	o.backing.MappableRelease()
+	o.Backing.MappableRelease()
 }
 
 func (o *gemObject) addAttachedFence(f *hostFence) {
@@ -401,10 +283,10 @@ func (d *dmabufFD) Release(context.Context) {
 // ExportHostFD returns the underlying host memfd for cross-boundary SCM_RIGHTS.
 // The caller borrows the FD while RightsFiles keeps this FileDescription alive.
 func (d *dmabufFD) ExportHostFD() (int, func(bool), error) {
-	if d.obj == nil || d.obj.backing == nil {
+	if d.obj == nil || d.obj.Backing == nil {
 		return -1, nil, linuxerr.EBADF
 	}
-	fd := d.obj.backing.FD()
+	fd := d.obj.Backing.FD()
 	if fd < 0 {
 		return -1, nil, linuxerr.EBADF
 	}
@@ -412,31 +294,14 @@ func (d *dmabufFD) ExportHostFD() (int, func(bool), error) {
 }
 
 func (d *dmabufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
-	vd := d.file.VirtualDentry()
-	stat, err := vd.Mount().Filesystem().VirtualFilesystem().StatAt(ctx, auth.CredentialsFromContext(ctx), &vfs.PathOperation{Root: vd, Start: vd}, &opts)
-	if err == nil {
-		stat.Mode = linux.S_IFREG | 0o600
-		stat.Size = d.obj.size
-		stat.Mask |= linux.STATX_TYPE | linux.STATX_MODE | linux.STATX_SIZE
-	}
-	return stat, err
+	return hostdev.StatDmaBuf(ctx, &d.file, d.obj.size, opts)
 }
 
 func (*dmabufFD) SetStat(context.Context, vfs.SetStatOptions) error { return linuxerr.EPERM }
 
 // Seek implements Linux dma_buf_llseek semantics (SEEK_SET 0 and SEEK_END 0 for size probing).
 func (d *dmabufFD) Seek(_ context.Context, offset int64, whence int32) (int64, error) {
-	if offset != 0 {
-		return 0, linuxerr.EINVAL
-	}
-	switch whence {
-	case linux.SEEK_SET:
-		return 0, nil
-	case linux.SEEK_END:
-		return int64(d.obj.size), nil
-	default:
-		return 0, linuxerr.EINVAL
-	}
+	return hostdev.SeekDmaBuf(d.obj.size, offset, whence)
 }
 
 func (d *dmabufFD) Readiness(mask waiter.EventMask) waiter.EventMask {
@@ -456,7 +321,7 @@ func (d *dmabufFD) EventUnregister(e *waiter.Entry) {
 }
 
 func (d *dmabufFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
-	if opts.Length == 0 || opts.Offset >= d.obj.aligned || opts.Length > d.obj.aligned-opts.Offset {
+	if opts.Length == 0 || opts.Offset >= d.obj.Aligned || opts.Length > d.obj.Aligned-opts.Offset {
 		return linuxerr.EINVAL
 	}
 	d.obj.incRef()
@@ -472,23 +337,23 @@ func (d *dmabufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arc
 		return 0, linuxerr.EINVAL
 	}
 	switch args[1].Uint() {
-	case dmaBufIoctlSync:
+	case hostdev.DmaBufIoctlSync:
 		var buf [8]byte
 		if err := copyInStruct(ctx, io, args[2].Pointer(), buf[:], 8); err != nil {
 			return 0, err
 		}
 		flags := u64At(buf[:], 0)
-		if flags&^uint64(dmaBufSyncValidMask) != 0 {
+		if flags&^uint64(hostdev.DmaBufSyncValidMask) != 0 {
 			return 0, linuxerr.EINVAL
 		}
-		if d.obj != nil && d.obj.backing != nil && d.obj.backing.isDmaBuf {
-			fd := d.obj.backing.FD()
+		if d.obj != nil && d.obj.Backing != nil && d.obj.Backing.IsDmaBuf() {
+			fd := d.obj.Backing.FD()
 			if fd < 0 {
 				return 0, linuxerr.EBADF
 			}
 			syncArg := flags
 			for {
-				_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(dmaBufIoctlSync), uintptr(unsafe.Pointer(&syncArg)))
+				_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(hostdev.DmaBufIoctlSync), uintptr(unsafe.Pointer(&syncArg)))
 				if errno == unix.EINTR {
 					continue
 				}
@@ -499,11 +364,11 @@ func (d *dmabufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arc
 			}
 		}
 		return 0, nil
-	case dmaBufSetNameA, dmaBufSetNameB:
+	case hostdev.DmaBufSetNameA, hostdev.DmaBufSetNameB:
 		return 0, nil
-	case dmaBufIoctlImportSyncFile:
+	case hostdev.DmaBufIoctlImportSyncFile:
 		return 0, d.ioctlImportSyncFile(t, io, args[2].Pointer())
-	case dmaBufIoctlExportSyncFile:
+	case hostdev.DmaBufIoctlExportSyncFile:
 		return 0, d.ioctlExportSyncFile(t, io, args[2].Pointer())
 	default:
 		return 0, linuxerr.ENOTTY
@@ -516,7 +381,7 @@ func (d *dmabufFD) ioctlImportSyncFile(t *kernel.Task, io usermem.IO, addr hosta
 		return err
 	}
 	flags := u32At(buf[:], 0)
-	if flags == 0 || flags&^uint32(dmaBufSyncRW) != 0 {
+	if flags == 0 || flags&^uint32(hostdev.DmaBufSyncRW) != 0 {
 		return linuxerr.EINVAL
 	}
 	fdNum := int32(u32At(buf[:], 4))
@@ -529,7 +394,7 @@ func (d *dmabufFD) ioctlImportSyncFile(t *kernel.Task, io usermem.IO, addr hosta
 	if !ok {
 		return linuxerr.EINVAL
 	}
-	d.obj.importSyncFile(sf.fences, flags&dmaBufSyncWrite != 0)
+	d.obj.importSyncFile(sf.fences, flags&hostdev.DmaBufSyncWrite != 0)
 	return nil
 }
 
@@ -539,10 +404,10 @@ func (d *dmabufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr hosta
 		return err
 	}
 	flags := u32At(buf[:], 0)
-	if flags == 0 || flags&^uint32(dmaBufSyncRW) != 0 {
+	if flags == 0 || flags&^uint32(hostdev.DmaBufSyncRW) != 0 {
 		return linuxerr.EINVAL
 	}
-	fences := d.obj.snapshotFences(flags&dmaBufSyncWrite != 0)
+	fences := d.obj.snapshotFences(flags&hostdev.DmaBufSyncWrite != 0)
 	desc, err := newSyncFileFD(t, "dmabuf", fences)
 	if err != nil {
 		return err

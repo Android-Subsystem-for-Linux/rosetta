@@ -5,6 +5,7 @@ package(default_visibility = ["//visibility:public"])
 go_binary(
     name = "hosted-abi",
     srcs = ["main.go"],
+    deps = ["//tools/goexport"],
 )
 
 go_reset_target(

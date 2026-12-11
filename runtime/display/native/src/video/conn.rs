@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, IoSlice};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -30,7 +30,7 @@ use super::store::VideoFrameStore;
 pub(super) async fn accept_loop(
     listener: OwnedFd,
     mut stop_rx: watch::Receiver<bool>,
-    caps: Arc<Vec<CodecCap>>,
+    caps: Arc<Vec<NativeVideoCodecCap>>,
     next_id: Arc<AtomicU64>,
     decoders: Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
     frame_store: Arc<VideoFrameStore>,
@@ -97,7 +97,7 @@ fn accept_nonblocking(listener: &OwnedFd) -> io::Result<OwnedFd> {
 async fn serve_client(
     conn: OwnedFd,
     mut stop_rx: watch::Receiver<bool>,
-    caps: Arc<Vec<CodecCap>>,
+    caps: Arc<Vec<NativeVideoCodecCap>>,
     next_id: Arc<AtomicU64>,
     decoders: Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
     frame_store: Arc<VideoFrameStore>,
@@ -186,7 +186,7 @@ async fn dispatch_command(
     data: &[u8],
     fds: Vec<OwnedFd>,
     conn: &OwnedFd,
-    caps: &[CodecCap],
+    caps: &[NativeVideoCodecCap],
     next_id: &AtomicU64,
     decoders: &Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
     frame_store: &Arc<VideoFrameStore>,
@@ -316,7 +316,7 @@ fn release_capture_slot(inst: &DecoderInstance, frame_store: &VideoFrameStore, c
 async fn handle_create_cmd(
     data: &[u8],
     conn: &OwnedFd,
-    caps: &[CodecCap],
+    caps: &[NativeVideoCodecCap],
     next_id: &AtomicU64,
     decoders: &Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>>,
     frame_store: &Arc<VideoFrameStore>,
@@ -382,7 +382,6 @@ async fn handle_create_cmd(
         in_flight_images: Arc::new(AtomicUsize::new(0)),
         conn_fd: conn_dup,
         send_lock: Mutex::new(()),
-        release_lock: Mutex::new(()),
         state: Mutex::new(DecoderState {
             generation: 1,
             width: w,
@@ -595,18 +594,18 @@ pub(super) fn send_seqpacket(
             Err(rustix::io::Errno::INTR) => {}
             Err(rustix::io::Errno::AGAIN) if retries < 10 => {
                 retries += 1;
-                let mut pfd = libc::pollfd {
-                    fd: sock.as_raw_fd(),
-                    events: libc::POLLOUT,
-                    revents: 0,
+                let mut pfds = [rustix::event::PollFd::new(
+                    &sock,
+                    rustix::event::PollFlags::OUT,
+                )];
+                let timeout = rustix::event::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 100_000_000,
                 };
-                // SAFETY: `pfd` is a valid stack pollfd referencing `sock` for a single fd.
-                let rc = unsafe { libc::poll(&mut pfd, 1, 100) };
-                if rc < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                    return Err(format!(
-                        "video poll(POLLOUT): {}",
-                        io::Error::last_os_error()
-                    ));
+                if let Err(err) = rustix::event::poll(&mut pfds, Some(&timeout))
+                    && err != rustix::io::Errno::INTR
+                {
+                    return Err(format!("video poll(POLLOUT): {err}"));
                 }
             }
             Err(err) => return Err(format!("video sendmsg: {err}")),

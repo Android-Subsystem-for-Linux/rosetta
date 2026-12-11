@@ -36,7 +36,7 @@ func (g *guestFS) path(name string) *vfs.PathOperation {
 
 func (g *guestFS) read(name string) (string, error) {
 	ctx := g.r.Kernel.SupervisorContext()
-	file, err := g.r.Kernel.VFS().OpenAt(ctx, g.r.SetupCreds, g.path(name), &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	file, err := g.r.Kernel.VFS().OpenAt(ctx, g.r.RootCreds, g.path(name), &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		return "", err
 	}
@@ -49,7 +49,7 @@ func (g *guestFS) read(name string) (string, error) {
 func (g *guestFS) write(name, content string) {
 	g.t.Helper()
 	ctx := g.r.Kernel.SupervisorContext()
-	file, err := g.r.Kernel.VFS().OpenAt(ctx, g.r.SetupCreds, g.path(name), &vfs.OpenOptions{Flags: linux.O_WRONLY | linux.O_TRUNC})
+	file, err := g.r.Kernel.VFS().OpenAt(ctx, g.r.RootCreds, g.path(name), &vfs.OpenOptions{Flags: linux.O_WRONLY | linux.O_TRUNC})
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func (g *guestFS) write(name, content string) {
 func (g *guestFS) list(name string) []string {
 	g.t.Helper()
 	ctx := g.r.Kernel.SupervisorContext()
-	file, err := g.r.Kernel.VFS().OpenAt(ctx, g.r.SetupCreds, g.path(name), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_DIRECTORY})
+	file, err := g.r.Kernel.VFS().OpenAt(ctx, g.r.RootCreds, g.path(name), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_DIRECTORY})
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestStageOverlayRootfs(t *testing.T) {
 	opaque := &vfs.SetXattrOptions{Name: linux.XATTR_TRUSTED_PREFIX + "overlay.opaque", Value: "y"}
 	topMount := layerMount(t, runtime, top)
 	topRoot := vfs.MakeVirtualDentry(topMount, topMount.Root())
-	err = vfsObj.SetXattrAt(runtime.Kernel.SupervisorContext(), runtime.SetupCreds,
+	err = vfsObj.SetXattrAt(runtime.Kernel.SupervisorContext(), runtime.RootCreds,
 		&vfs.PathOperation{Root: topRoot, Start: topRoot, Path: fspath.Parse("opq")}, opaque)
 	topMount.DecRef(runtime.Kernel.SupervisorContext())
 	if err != nil {
@@ -174,28 +174,28 @@ func TestStageOverlayRootfs(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(top, "etc/a")); string(data) != "a2" {
 		t.Fatalf("lower layer modified: %q", data)
 	}
-	if err := vfsObj.UnlinkAt(ctx, runtime.SetupCreds, g.path("/dir/x")); err != nil {
+	if err := vfsObj.UnlinkAt(ctx, runtime.RootCreds, g.path("/dir/x")); err != nil {
 		t.Fatal(err)
 	}
 	if !hostExists(t, filepath.Join(upper, "dir/.wh.x")) || hostExists(t, filepath.Join(upper, "dir/x")) {
 		t.Fatal("unlink of a lower file did not write .wh.x")
 	}
-	if err := vfsObj.RenameAt(ctx, runtime.SetupCreds, g.path("/etc/a"), g.path("/dir/x"), &vfs.RenameOptions{}); err != nil {
+	if err := vfsObj.RenameAt(ctx, runtime.RootCreds, g.path("/etc/a"), g.path("/dir/x"), &vfs.RenameOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if !hostExists(t, filepath.Join(upper, "dir/x")) || hostExists(t, filepath.Join(upper, "dir/.wh.x")) {
 		t.Fatal("rename over a whiteout left .wh.x")
 	}
-	if _, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, g.path("/.wh.new"), &vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_WRONLY, Mode: 0o644}); !linuxerr.Equals(linuxerr.EINVAL, err) {
+	if _, err := vfsObj.OpenAt(ctx, runtime.RootCreds, g.path("/.wh.new"), &vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_WRONLY, Mode: 0o644}); !linuxerr.Equals(linuxerr.EINVAL, err) {
 		t.Fatalf("created a reserved .wh. name: %v", err)
 	}
-	if err := vfsObj.UnlinkAt(ctx, runtime.SetupCreds, g.path("/opq/z")); err != nil {
+	if err := vfsObj.UnlinkAt(ctx, runtime.RootCreds, g.path("/opq/z")); err != nil {
 		t.Fatal(err)
 	}
-	if err := vfsObj.RmdirAt(ctx, runtime.SetupCreds, g.path("/opq")); err != nil {
+	if err := vfsObj.RmdirAt(ctx, runtime.RootCreds, g.path("/opq")); err != nil {
 		t.Fatal(err)
 	}
-	if err := vfsObj.MkdirAt(ctx, runtime.SetupCreds, g.path("/opq"), &vfs.MkdirOptions{Mode: 0o755}); err != nil {
+	if err := vfsObj.MkdirAt(ctx, runtime.RootCreds, g.path("/opq"), &vfs.MkdirOptions{Mode: 0o755}); err != nil {
 		t.Fatal(err)
 	}
 	if names := g.list("/opq"); len(names) != 0 {
@@ -203,7 +203,7 @@ func TestStageOverlayRootfs(t *testing.T) {
 	}
 	// The overlay creates upper files with its own credentials and only the
 	// caller's fsuid and fsgid; a sticky /tmp lets only that owner remove them.
-	if err := vfsObj.MkdirAt(ctx, runtime.SetupCreds, g.path("/tmp"), &vfs.MkdirOptions{Mode: 0o1777}); err != nil {
+	if err := vfsObj.MkdirAt(ctx, runtime.RootCreds, g.path("/tmp"), &vfs.MkdirOptions{Mode: 0o1777}); err != nil {
 		t.Fatal(err)
 	}
 	nobody := auth.NewUserCredentials(65534, 65534, nil, nil, runtime.UserNS)
@@ -227,7 +227,7 @@ func TestStageOverlayRootfs(t *testing.T) {
 	upperMount := layerMount(t, runtime, upper)
 	defer upperMount.DecRef(ctx)
 	upperRoot := vfs.MakeVirtualDentry(upperMount, upperMount.Root())
-	value, err := vfsObj.GetXattrAt(ctx, runtime.SetupCreds,
+	value, err := vfsObj.GetXattrAt(ctx, runtime.RootCreds,
 		&vfs.PathOperation{Root: upperRoot, Start: upperRoot, Path: fspath.Parse("opq")},
 		&vfs.GetXattrOptions{Name: opaque.Name, Size: 1})
 	if err != nil || value != "y" {
@@ -276,7 +276,7 @@ func readTranslatedPrefix(t *testing.T, ctx context.Context, mappable memmap.Map
 
 func mapOverlayFile(t *testing.T, ctx context.Context, g *guestFS, name string, ar hostarch.AddrRange) (memmap.Mappable, func()) {
 	t.Helper()
-	file, err := g.r.Kernel.VFS().OpenAt(ctx, g.r.SetupCreds, g.path(name), &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	file, err := g.r.Kernel.VFS().OpenAt(ctx, g.r.RootCreds, g.path(name), &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestCopyUpMappedLowerFile(t *testing.T) {
 	if got != ldData {
 		t.Fatalf("lower ld.so data: %q", got)
 	}
-	if err := vfsObj.LinkAt(ctx, runtime.SetupCreds, g.path("/lib/ld.so"), g.path("/lib/ld.so.dpkg-tmp")); err != nil {
+	if err := vfsObj.LinkAt(ctx, runtime.RootCreds, g.path("/lib/ld.so"), g.path("/lib/ld.so.dpkg-tmp")); err != nil {
 		t.Fatalf("LinkAt mapped lower file failed: %v", err)
 	}
 	if content, err := g.read("/lib/ld.so.dpkg-tmp"); err != nil || content != ldData {
@@ -368,7 +368,7 @@ func TestCopyUpMappedLowerFile(t *testing.T) {
 	if got != libcData {
 		t.Fatalf("lower libc.so data: %q", got)
 	}
-	if err := vfsObj.SetStatAt(ctx, runtime.SetupCreds, g.path("/lib/libc.so"), &vfs.SetStatOptions{
+	if err := vfsObj.SetStatAt(ctx, runtime.RootCreds, g.path("/lib/libc.so"), &vfs.SetStatOptions{
 		Stat: linux.Statx{Mask: linux.STATX_MODE, Mode: 0o644},
 	}); err != nil {
 		t.Fatalf("SetStatAt mapped lower file failed: %v", err)

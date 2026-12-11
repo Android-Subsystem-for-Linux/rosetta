@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -207,7 +208,7 @@ func (r *upstreamRun) run() (int, error) {
 	}
 	var remaining []upstreamPlan
 	for _, plan := range plans {
-		if !contains(external, plan.Target) {
+		if !slices.Contains(external, plan.Target) {
 			remaining = append(remaining, plan)
 		}
 	}
@@ -236,15 +237,6 @@ func parallel(count, jobs int, work func(int) error) error {
 	close(next)
 	group.Wait()
 	return errors.Join(errs...)
-}
-
-func contains(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
 }
 
 // baseSpec is the OCI configuration upstream's runner gives the target, plus the fixture
@@ -294,11 +286,8 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 		return nil, fmt.Errorf("%s exists: frozen runs are not overwritten; use a new -report", path)
 	}
 	shell := func(argv ...string) string {
-		out, err := r.d.output(append([]string{"shell"}, quote(argv))...)
-		if err != nil {
-			return ""
-		}
-		return strings.TrimSpace(out)
+		out, _ := r.d.shell(argv...)
+		return out
 	}
 	if !regexp.MustCompile(`(?m)^KernelPageSize:\s+4 kB$`).MatchString(shell("cat", "/proc/self/smaps")) {
 		return nil, fmt.Errorf("the baseline requires a device with 4 KiB pages")
@@ -340,7 +329,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cli: %w; build it with bazel build //devtools/cli:devtools", err)
 	}
-	apk, err := r.installed(appPackage)
+	apk, err := r.d.installed(appPackage)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +355,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 		"cpus": cpus, "cpu_online": online, "page_size": 4096, "source": strings.TrimSpace(string(source)),
 		"source_diff": hex.EncodeToString(diffSum[:])}
 	if len(r.fixtureTargets()) > 0 {
-		if record["test_apk"], err = r.installed(testPackage); err != nil {
+		if record["test_apk"], err = r.d.installed(testPackage); err != nil {
 			return nil, err
 		}
 	}
@@ -384,7 +373,7 @@ func (r *upstreamRun) dexopt() (string, error) {
 	if match := base.FindStringSubmatch(dump); match != nil {
 		return match[1], nil
 	}
-	apk, err := r.apkPath(appPackage)
+	apk, err := r.d.apkPath(appPackage)
 	if err != nil {
 		return "", err
 	}
@@ -400,33 +389,12 @@ func (r *upstreamRun) dexopt() (string, error) {
 	return filter[1], nil
 }
 
-func (r *upstreamRun) apkPath(pkg string) (string, error) {
-	out, err := r.d.output("shell", "pm", "path", pkg)
-	paths := strings.Fields(out)
-	if err != nil || len(paths) != 1 || !strings.HasPrefix(paths[0], "package:") {
-		return "", fmt.Errorf("%s must be installed as exactly one APK: %q %v", pkg, out, err)
-	}
-	return strings.TrimPrefix(paths[0], "package:"), nil
-}
-
-func (r *upstreamRun) installed(pkg string) (string, error) {
-	path, err := r.apkPath(pkg)
-	if err != nil {
-		return "", err
-	}
-	sum, err := r.d.output("shell", "sha256sum", path)
-	if err != nil {
-		return "", err
-	}
-	return strings.Fields(sum)[0], nil
-}
-
 func (r *upstreamRun) checkUnchanged(frozen map[string]any) error {
-	if apk, err := r.installed(appPackage); err != nil || apk != frozen["apk"] {
+	if apk, err := r.d.installed(appPackage); err != nil || apk != frozen["apk"] {
 		return fmt.Errorf("the installed APK changed during the run: %v", err)
 	}
 	if test, ok := frozen["test_apk"]; ok {
-		if apk, err := r.installed(testPackage); err != nil || apk != test {
+		if apk, err := r.d.installed(testPackage); err != nil || apk != test {
 			return fmt.Errorf("the installed test APK changed during the run: %v", err)
 		}
 	}

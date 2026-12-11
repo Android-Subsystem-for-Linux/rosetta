@@ -114,9 +114,7 @@ impl X64FastRound {
     }
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, thiserror::Error,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TargetError {
     #[error("guest DIT 要求目标提供原生 DIT")]
     GuestDitRequiresNative,

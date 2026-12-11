@@ -134,7 +134,7 @@ func (r *Runtime) newRootMountNamespaceFor(specSources Sources, sources []*decor
 	fs := r.Kernel.VFS()
 	// As in runsc, the immutable namespace root only anchors the actual root
 	// mount. Connecting the real root accounts for it in the mount limit.
-	mns, err := fs.NewMountNamespace(ctx, r.SetupCreds, "rootfs", tmpfs.Name,
+	mns, err := fs.NewMountNamespace(ctx, r.RootCreds, "rootfs", tmpfs.Name,
 		&vfs.MountOptions{ReadOnly: true, Locked: true}, r.Kernel)
 	if err != nil {
 		return nil, err
@@ -154,7 +154,7 @@ func (r *Runtime) newRootMountNamespaceFor(specSources Sources, sources []*decor
 	defer mount.DecRef(ctx)
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
-	if err := fs.ConnectMountAt(ctx, r.SetupCreds, mount, &vfs.PathOperation{Root: root, Start: root}); err != nil {
+	if err := fs.ConnectMountAt(ctx, r.RootCreds, mount, &vfs.PathOperation{Root: root, Start: root}); err != nil {
 		return nil, fmt.Errorf("connect root: %w", err)
 	}
 	mns.IncRef()
@@ -162,7 +162,7 @@ func (r *Runtime) newRootMountNamespaceFor(specSources Sources, sources []*decor
 }
 
 func (r *Runtime) mountDecorFS(source *decorfs.PreparedMount, readonly bool) (*vfs.Mount, error) {
-	mount, err := r.Kernel.VFS().MountDisconnected(r.Kernel.SupervisorContext(), r.SetupCreds, "root", decorfs.Name, &vfs.MountOptions{
+	mount, err := r.Kernel.VFS().MountDisconnected(r.Kernel.SupervisorContext(), r.RootCreds, "root", decorfs.Name, &vfs.MountOptions{
 		ReadOnly: readonly,
 		GetFilesystemOptions: vfs.GetFilesystemOptions{
 			InternalMount: true, InternalData: source,
@@ -204,7 +204,7 @@ func (r *Runtime) mountLayersFor(specSources Sources, sources []*decorfs.Prepare
 			opts.LowerRoots = append(opts.LowerRoots, root)
 		}
 	}
-	mount, err := r.Kernel.VFS().MountDisconnected(ctx, r.SetupCreds, "rootfs", overlay.Name, &vfs.MountOptions{
+	mount, err := r.Kernel.VFS().MountDisconnected(ctx, r.RootCreds, "rootfs", overlay.Name, &vfs.MountOptions{
 		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true, InternalData: opts},
 	})
 	if err != nil {

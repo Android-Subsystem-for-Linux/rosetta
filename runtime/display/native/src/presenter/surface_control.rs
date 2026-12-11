@@ -38,8 +38,6 @@ struct ColorSlot {
 pub struct SurfaceControlPresenter {
     ahb_2d: Arc<Native2dStore>,
     root_sc: Option<NonNull<ASurfaceControl>>,
-    width: i32,
-    height: i32,
     buffer_slots: Vec<BufferSlot>,
     color_slots: Vec<ColorSlot>,
     fallback_slot: Option<BufferSlot>,
@@ -52,8 +50,6 @@ impl SurfaceControlPresenter {
         Self {
             ahb_2d,
             root_sc: None,
-            width: 0,
-            height: 0,
             buffer_slots: Vec::new(),
             color_slots: Vec::new(),
             fallback_slot: None,
@@ -457,8 +453,6 @@ impl FramePresenter for SurfaceControlPresenter {
             );
             self.ensure_fallback_egl()?.attach(window, width, height)?;
             self.window_egl_mode = true;
-            self.width = width;
-            self.height = height;
             return Ok(());
         };
 
@@ -485,8 +479,6 @@ impl FramePresenter for SurfaceControlPresenter {
             }
         }
         self.root_sc = Some(root);
-        self.width = width;
-        self.height = height;
         Ok(())
     }
 
@@ -532,8 +524,6 @@ impl FramePresenter for SurfaceControlPresenter {
         if let Some(egl) = self.fallback_egl.as_mut() {
             egl.detach();
         }
-        self.width = 0;
-        self.height = 0;
     }
 
     fn present(

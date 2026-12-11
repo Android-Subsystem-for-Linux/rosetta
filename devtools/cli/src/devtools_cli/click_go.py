@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import override
 
 import click
 
@@ -32,12 +31,12 @@ def _collect_option_specs(cmd: click.Command) -> tuple[dict[str, bool], set[str]
 
 
 def normalize_go_args(cmd: click.Command, args: Sequence[str]) -> list[str]:
-    """Normalize Go-style single-dash long flags before the first positional arg or `--`.
+    """Normalize Go-style single-dash long flags and `--bool=true|false` before the first positional arg or `--`.
 
     Examples:
       - `-device foo runsc -version` -> `--device foo runsc -version`
       - `-network=none run -detach demo` -> `--network=none run -detach demo`
-      - `-detach=false demo` -> `--detach=false` (validated by GoBoolFlag)
+      - `-detach=false demo` -> `demo`
       - Stops immediately at `--` or at the first non-option positional token so guest args are untouched.
     """
     long_opts, short_chars = _collect_option_specs(cmd)
@@ -47,28 +46,27 @@ def normalize_go_args(cmd: click.Command, args: Sequence[str]) -> list[str]:
 
     while i < n:
         tok = args[i]
-        if tok == "--":
-            out_args.extend(args[i:])
-            return out_args
-        if not tok.startswith("-") or tok == "-":
-            # First positional argument: stop normalizing options completely.
+        if tok == "--" or not tok.startswith("-") or tok == "-":
+            # First positional argument or `--`: stop normalizing options completely.
             out_args.extend(args[i:])
             return out_args
 
         if tok.startswith("--"):
-            name_part, has_eq, _ = tok[2:].partition("=")
-            out_args.append(tok)
-            i += 1
-            if not has_eq and name_part in long_opts and not long_opts[name_part] and i < n:
-                out_args.append(args[i])
+            name_part, has_eq, val_part = tok[2:].partition("=")
+        else:
+            # Single-dash token (`-x` or `-flag` or `-flag=val`).
+            name_part, has_eq, val_part = tok[1:].partition("=")
+            if len(name_part) == 1 and name_part in short_chars:
+                out_args.append(tok)
                 i += 1
-            continue
+                continue
 
-        # Single-dash token (`-x` or `-flag` or `-flag=val`).
-        body = tok[1:]
-        name_part, has_eq, val_part = body.partition("=")
-        if len(name_part) == 1 and name_part in short_chars:
-            out_args.append(tok)
+        if has_eq and long_opts.get(name_part):
+            low = val_part.lower()
+            if low in ("1", "t", "true"):
+                out_args.append(f"--{name_part}")
+            elif low not in ("0", "f", "false"):
+                raise UsageError(f'invalid boolean value "{val_part}" for -{name_part}')
             i += 1
             continue
 
@@ -93,41 +91,8 @@ class GoBoolFlag(click.Option):
         super().__init__(param_decls, **attrs)  # type: ignore[arg-type]
 
 
-def _rewrite_bool_equals(cmd: click.Command, args: list[str]) -> list[str]:
-    """Handle Go-style `--boolflag=true|false` syntax before Click's parser rejects `=value` on flags."""
-    long_opts, _ = _collect_option_specs(cmd)
-    result: list[str] = []
-    i = 0
-    n = len(args)
-    while i < n:
-        tok = args[i]
-        if tok == "--" or not tok.startswith("-") or tok == "-":
-            result.extend(args[i:])
-            return result
-        if tok.startswith("--") and "=" in tok:
-            name, _, raw_val = tok[2:].partition("=")
-            if name in long_opts and long_opts[name]:
-                low = raw_val.lower()
-                if low in ("1", "t", "true"):
-                    result.append(f"--{name}")
-                    i += 1
-                    continue
-                if low in ("0", "f", "false"):
-                    i += 1
-                    continue
-                raise UsageError(f'invalid boolean value "{raw_val}" for -{name}')
-        result.append(tok)
-        i += 1
-        if tok.startswith("--") and "=" not in tok:
-            name = tok[2:]
-            if name in long_opts and not long_opts[name] and i < n:
-                result.append(args[i])
-                i += 1
-    return result
-
-
-class GoFlagCommand(click.Command):
-    """Click Command with Go flag stop-at-first-positional and single-dash long flag compatibility."""
+class _GoFlagMixin:
+    """Shared Go flag context settings and argument normalization for Click Command/Group."""
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         ctx_settings = dict(GO_CONTEXT_SETTINGS)
@@ -135,31 +100,21 @@ class GoFlagCommand(click.Command):
         if isinstance(extra, dict):
             ctx_settings.update(extra)
         kwargs["context_settings"] = ctx_settings
-        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        super().__init__(*args, **kwargs)
 
-    @override
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
-        normalized = _rewrite_bool_equals(self, normalize_go_args(self, args))
-        return super().parse_args(ctx, normalized)
+        assert isinstance(self, click.Command)
+        return super().parse_args(ctx, normalize_go_args(self, args))  # type: ignore[misc,no-any-return]
 
 
-class GoFlagGroup(click.Group):
+class GoFlagCommand(_GoFlagMixin, click.Command):
+    """Click Command with Go flag stop-at-first-positional and single-dash long flag compatibility."""
+
+
+class GoFlagGroup(_GoFlagMixin, click.Group):
     """Click Group with Go flag stop-at-first-positional and single-dash long flag compatibility."""
 
     command_class = GoFlagCommand
-
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        ctx_settings = dict(GO_CONTEXT_SETTINGS)
-        extra = kwargs.get("context_settings")
-        if isinstance(extra, dict):
-            ctx_settings.update(extra)
-        kwargs["context_settings"] = ctx_settings
-        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
-
-    @override
-    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
-        normalized = _rewrite_bool_equals(self, normalize_go_args(self, args))
-        return super().parse_args(ctx, normalized)
 
 
 def invoke_click(

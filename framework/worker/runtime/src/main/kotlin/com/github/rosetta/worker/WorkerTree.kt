@@ -51,7 +51,7 @@ class WorkerTree(
     parentScope: CoroutineScope,
     private val factories: RoleFactoryRegistry,
 ) : AutoCloseable {
-    private val store = database.workerStore(factories)
+    private val store = workers.store
     private val scope = CoroutineScope(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job) +
             Dispatchers.IO,
@@ -173,7 +173,6 @@ class WorkerTree(
     }
 
     suspend fun spawn(request: WorkerRequest, parent: WorkerId?): SpawnedWorker {
-        factories.get(request.role)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             request.role,
@@ -233,18 +232,20 @@ class WorkerTree(
         val record = store.get(id) ?: return
         for (child in store.children(id)) stop(child.id)
         val requested = mutex.withLock { reaping.remove(id) }
-        val persistent = record.parent == null &&
-            factories.get(record.launch.role).persistentArguments != null
-        if (!requested && record.parent == null && record.name != null && !persistent) {
+        val persistentArgs = if (record.parent == null) {
+            factories.get(record.launch.role).persistentArguments
+        } else {
+            null
+        }
+        if (!requested && record.parent == null && record.name != null && persistentArgs == null) {
             store.killed(id, WorkerInfo.KILLED_EXIT_CODE)
             return
         }
         store.retire(id)
-        if (persistent && !requested && !closed) {
+        if (persistentArgs != null && !requested && !closed) {
             Log.w(TAG, "Persistent role ${record.launch.role.value} died; restarting")
             restarted(record.launch.role)
-            val arguments = requireNotNull(factories.get(record.launch.role).persistentArguments)
-            scope.launch { keep(record.launch.role, arguments) }
+            scope.launch { keep(record.launch.role, persistentArgs) }
         }
     }
 
@@ -253,12 +254,12 @@ class WorkerTree(
             action()
             return
         } catch (_: WorkerStore.ComponentsExhausted) {}
-        val ready = store.all().filter { it.state == ProcessState.READY }
+        val ready = store.readyIds()
         coroutineScope {
-            ready.map { record ->
+            ready.map { id ->
                 async {
                     runCatching {
-                        workers.callWorker(record.id) { worker -> worker.trim() }
+                        workers.callWorker(id) { worker -> worker.trim() }
                     }.onFailure { currentCoroutineContext().ensureActive() }
                 }
             }.awaitAll()

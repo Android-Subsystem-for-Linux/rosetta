@@ -1,5 +1,15 @@
 """Starlark rule packing the guest graphics runtime bundle and Android assets tree."""
 
+def _collect_single_files(attr_dict, inputs):
+    mapping = {}
+    for target, dst_name in attr_dict.items():
+        files = target.files.to_list()
+        if len(files) != 1:
+            fail("expected 1 file from {}, got {}".format(target.label, len(files)))
+        mapping[dst_name] = files[0].path
+        inputs.append(files[0])
+    return mapping
+
 def _graphics_assets_bundle_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
@@ -14,44 +24,24 @@ def _graphics_assets_bundle_impl(ctx):
             fail("static asset {} does not start with {}".format(p, prefix))
         static_map[p[len(prefix):]] = f.path
 
-    private_map = {}
-    for target, dst_name in ctx.attr.private_libs.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("expected 1 file from {}, got {}".format(target.label, len(files)))
-        private_map[dst_name] = files[0].path
+    inputs = [
+        ctx.file._packer,
+        spec_file,
+        ndk.llvm_strip,
+        ndk.llvm_readelf,
+        ctx.file._sysroot_marker,
+        ctx.file.mobileglues,
+        ctx.file.config_json,
+    ] + ctx.files._sysroot + ctx.files.static_assets + ctx.files.fonts
+    if ctx.file.font_license:
+        inputs.append(ctx.file.font_license)
 
-    zink_map = {}
-    for target, dst_name in ctx.attr.zink_libs.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("expected 1 file from {}, got {}".format(target.label, len(files)))
-        zink_map[dst_name] = files[0].path
-
-    dri_map = {}
-    for target, dst_name in ctx.attr.dri_libs.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("expected 1 file from {}, got {}".format(target.label, len(files)))
-        dri_map[dst_name] = files[0].path
-
-    bin_map = {}
-    for target, dst_name in ctx.attr.bin_exes.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("expected 1 file from {}, got {}".format(target.label, len(files)))
-        bin_map[dst_name] = files[0].path
-
-    license_map = {}
-    for target, dst_name in ctx.attr.licenses.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("expected 1 file from {}, got {}".format(target.label, len(files)))
-        license_map[dst_name] = files[0].path
-
-    font_map = {}
-    for f in ctx.files.fonts:
-        font_map[f.basename] = f.path
+    private_map = _collect_single_files(ctx.attr.private_libs, inputs)
+    zink_map = _collect_single_files(ctx.attr.zink_libs, inputs)
+    dri_map = _collect_single_files(ctx.attr.dri_libs, inputs)
+    bin_map = _collect_single_files(ctx.attr.bin_exes, inputs)
+    license_map = _collect_single_files(ctx.attr.licenses, inputs)
+    font_map = {f.basename: f.path for f in ctx.files.fonts}
 
     ctx.actions.write(
         output = spec_file,
@@ -76,28 +66,6 @@ def _graphics_assets_bundle_impl(ctx):
     args.add(ctx.file._packer)
     args.add(spec_file)
     args.add_all([out_dir], expand_directories = False)
-
-    inputs = [
-        ctx.file._packer,
-        spec_file,
-        ndk.llvm_strip,
-        ndk.llvm_readelf,
-        ctx.file._sysroot_marker,
-        ctx.file.mobileglues,
-        ctx.file.config_json,
-    ] + ctx.files._sysroot + ctx.files.static_assets + ctx.files.fonts
-    if ctx.file.font_license:
-        inputs.append(ctx.file.font_license)
-    for t in ctx.attr.private_libs:
-        inputs.extend(t.files.to_list())
-    for t in ctx.attr.zink_libs:
-        inputs.extend(t.files.to_list())
-    for t in ctx.attr.dri_libs:
-        inputs.extend(t.files.to_list())
-    for t in ctx.attr.bin_exes:
-        inputs.extend(t.files.to_list())
-    for t in ctx.attr.licenses:
-        inputs.extend(t.files.to_list())
 
     ctx.actions.run(
         executable = py_exe,

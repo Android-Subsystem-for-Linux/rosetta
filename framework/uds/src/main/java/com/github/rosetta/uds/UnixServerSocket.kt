@@ -71,6 +71,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
 
     private val closed = AtomicBoolean(false)
     private val acceptLock = Any()
+    private val stateLock = Any()
 
     override fun bind(endpoint: SocketAddress?) = bind(endpoint, DEFAULT_BACKLOG)
 
@@ -81,29 +82,31 @@ class UnixServerSocket private constructor() : ServerSocket() {
         if (endpoint !is UnixAddress) {
             throw IllegalArgumentException("Unsupported address type: $endpoint")
         }
-        if (closed.get()) throw SocketException("Socket is closed")
-        if (bound) throw SocketException("Socket is already bound")
+        synchronized(stateLock) {
+            if (closed.get()) throw SocketException("Socket is closed")
+            if (bound) throw SocketException("Socket is already bound")
 
-        val holder = LocalSocket()
-        try {
-            holder.bind(endpoint.address)
-            val fd = holder.fileDescriptor
-                ?: throw SocketException("bind 后无 fd")
-            // 内部 listen(50);Linux 重复 listen 以后一次为准 → 真实 backlog。
-            val server = LocalServerSocket(fd)
-            val effective = if (backlog <= 0) DEFAULT_BACKLOG else backlog
-            if (effective != DEFAULT_BACKLOG) {
-                fd.listen(effective)
+            val holder = LocalSocket()
+            try {
+                holder.bind(endpoint.address)
+                val fd = holder.fileDescriptor
+                    ?: throw SocketException("bind 后无 fd")
+                // 内部 listen(50);Linux 重复 listen 以后一次为准 → 真实 backlog。
+                val server = LocalServerSocket(fd)
+                val effective = if (backlog <= 0) DEFAULT_BACKLOG else backlog
+                if (effective != DEFAULT_BACKLOG) {
+                    fd.listen(effective)
+                }
+                // SO_RCVBUF 设在监听 socket 上,且逐个应用到 accept 产物(见 accept)。
+                receiveBufferSize?.let { holder.receiveBufferSize = it }
+                if (reuseAddress) fd.setSockOpt(OsConstants.SO_REUSEADDR, 1)
+                pair = holder to server
+                local = endpoint
+                bound = true
+            } catch (t: Throwable) {
+                runQuietly { holder.close() }
+                throw t
             }
-            // SO_RCVBUF 设在监听 socket 上,且逐个应用到 accept 产物(见 accept)。
-            receiveBufferSize?.let { holder.receiveBufferSize = it }
-            if (reuseAddress) fd.setSockOpt(OsConstants.SO_REUSEADDR, 1)
-            pair = holder to server
-            local = endpoint
-            bound = true
-        } catch (t: Throwable) {
-            runCatching { holder.close() }.onFailure {}
-            throw t
         }
     }
 
@@ -131,7 +134,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
                     false
                 }
                 if (!trusted) {
-                    runCatching { c.close() }.onFailure {}
+                    runQuietly { c.close() }
                     continue
                 }
                 val accepted = UnixSocket.accepted(
@@ -139,7 +142,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
                     local ?: throw SocketException("Socket is not bound"),
                 )
                 receiveBufferSize?.let {
-                    runCatching { accepted.receiveBufferSize = it }.onFailure {}
+                    runQuietly { accepted.receiveBufferSize = it }
                 }
                 return accepted
             }
@@ -178,7 +181,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
                 if (closed.get()) {
                     throw SocketException("Socket is closed").also { it.initCause(e) }
                 }
-                e.rethrowAsIOExceptionCompat()
+                throw e.rethrowAsIOException()
             }
             if (n == 0) {
                 if (timeout > 0 && System.nanoTime() >= deadline) {
@@ -195,11 +198,13 @@ class UnixServerSocket private constructor() : ServerSocket() {
     }
 
     override fun close() {
-        if (!closed.compareAndSet(false, true)) return
+        val toClose = synchronized(stateLock) {
+            if (!closed.compareAndSet(false, true)) return
+            pair?.first.also { pair = null }
+        }
         // LocalServerSocket(fd) 不持有 fd,关 holder 即关监听 fd;
         // 阻塞中的 accept 经 POLLNVAL/EBADF 感知。
-        pair?.first?.close()
-        pair = null
+        toClose?.close()
     }
 
     override fun isClosed(): Boolean = closed.get()
@@ -226,8 +231,10 @@ class UnixServerSocket private constructor() : ServerSocket() {
     /** 设于监听 socket,并逐个应用到 accept 产物。 */
     override fun setReceiveBufferSize(size: Int) {
         if (size <= 0) throw IllegalArgumentException("size 须为正: $size")
-        receiveBufferSize = size
-        pair?.first?.receiveBufferSize = size
+        synchronized(stateLock) {
+            receiveBufferSize = size
+            pair?.first?.receiveBufferSize = size
+        }
     }
 
     override fun getReceiveBufferSize(): Int =
@@ -235,11 +242,13 @@ class UnixServerSocket private constructor() : ServerSocket() {
 
     /** 真实 setsockopt,但 SO_REUSEADDR 对 AF_UNIX 无实际效果(内核忽略)。 */
     override fun setReuseAddress(on: Boolean) {
-        reuseAddress = on
-        pair?.first?.fileDescriptor?.setSockOpt(
-            OsConstants.SO_REUSEADDR,
-            if (on) 1 else 0,
-        )
+        synchronized(stateLock) {
+            reuseAddress = on
+            pair?.first?.fileDescriptor?.setSockOpt(
+                OsConstants.SO_REUSEADDR,
+                if (on) 1 else 0,
+            )
+        }
     }
 
     override fun getReuseAddress(): Boolean = reuseAddress

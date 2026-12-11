@@ -33,8 +33,8 @@ impl OffscreenRing {
             for t in self.targets.drain(..) {
                 // SAFETY: Context is current; destroying offscreen FBO, texture, and EGLImage.
                 unsafe {
-                    (api.gl_delete_framebuffers)(1, &t.fbo);
-                    (api.gl_delete_textures)(1, &t.gl_tex);
+                    glDeleteFramebuffers(1, &t.fbo);
+                    glDeleteTextures(1, &t.gl_tex);
                     (api.egl_destroy_image_khr)(display, t.egl_image);
                 }
             }
@@ -81,28 +81,28 @@ impl OffscreenRing {
                 let mut fbo: c_uint = 0;
                 // SAFETY: Context is current; binding target AHB EGLImage to GL_TEXTURE_2D + FBO.
                 unsafe {
-                    (api.gl_gen_textures)(1, &mut gl_tex);
-                    (api.gl_bind_texture)(GL_TEXTURE_2D, gl_tex);
-                    (api.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                    (api.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                    (api.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                    (api.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                    glGenTextures(1, &mut gl_tex);
+                    glBindTexture(GL_TEXTURE_2D, gl_tex);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                     (api.gl_egl_image_target_texture_2d_oes)(GL_TEXTURE_2D, egl_image);
-                    (api.gl_gen_framebuffers)(1, &mut fbo);
-                    (api.gl_bind_framebuffer)(GL_FRAMEBUFFER, fbo);
-                    (api.gl_framebuffer_texture_2d)(
+                    glGenFramebuffers(1, &mut fbo);
+                    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                    glFramebufferTexture2D(
                         GL_FRAMEBUFFER,
                         GL_COLOR_ATTACHMENT0,
                         GL_TEXTURE_2D,
                         gl_tex,
                         0,
                     );
-                    let status = (api.gl_check_framebuffer_status)(GL_FRAMEBUFFER);
-                    (api.gl_bind_framebuffer)(GL_FRAMEBUFFER, 0);
-                    (api.gl_bind_texture)(GL_TEXTURE_2D, 0);
+                    let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                    glBindTexture(GL_TEXTURE_2D, 0);
                     if status != GL_FRAMEBUFFER_COMPLETE {
-                        (api.gl_delete_framebuffers)(1, &fbo);
-                        (api.gl_delete_textures)(1, &gl_tex);
+                        glDeleteFramebuffers(1, &fbo);
+                        glDeleteTextures(1, &gl_tex);
                         (api.egl_destroy_image_khr)(display, egl_image);
                         return Err(format!(
                             "offscreen AHB FBO incomplete (status=0x{status:x}) for {width}x{height}"
@@ -175,14 +175,14 @@ pub struct ShaderProgram {
     pub u_color: c_int,
 }
 
-pub fn egl_err(api: &EglApi) -> EglInt {
+pub fn egl_err() -> EglInt {
     // SAFETY: `eglGetError` has no preconditions.
-    unsafe { (api.egl_get_error)() }
+    unsafe { eglGetError() }
 }
 
-pub fn has_egl_extension(api: &EglApi, display: EglDisplay, ext: &str) -> bool {
+pub fn has_egl_extension(display: EglDisplay, ext: &str) -> bool {
     // SAFETY: `display` is initialized.
-    let ptr = unsafe { (api.egl_query_string)(display, EGL_EXTENSIONS) };
+    let ptr = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
     if ptr.is_null() {
         return false;
     }
@@ -191,8 +191,8 @@ pub fn has_egl_extension(api: &EglApi, display: EglDisplay, ext: &str) -> bool {
     s.split_whitespace().any(|tok| tok == ext)
 }
 
-pub fn choose_egl_config(api: &EglApi, display: EglDisplay) -> Result<EglConfig, String> {
-    let attrs_es3 = [
+pub fn choose_egl_config(display: EglDisplay) -> Result<EglConfig, String> {
+    let attrs = [
         EGL_RED_SIZE,
         8,
         EGL_GREEN_SIZE,
@@ -210,55 +210,26 @@ pub fn choose_egl_config(api: &EglApi, display: EglDisplay) -> Result<EglConfig,
     let mut cfg: EglConfig = std::ptr::null_mut();
     let mut count: EglInt = 0;
     // SAFETY: Querying 1 matching EGL config.
-    if unsafe { (api.egl_choose_config)(display, attrs_es3.as_ptr(), &mut cfg, 1, &mut count) }
-        != EGL_FALSE
+    if unsafe { eglChooseConfig(display, attrs.as_ptr(), &mut cfg, 1, &mut count) } != EGL_FALSE
         && count > 0
     {
         return Ok(cfg);
     }
-    let attrs_es2 = [
-        EGL_RED_SIZE,
-        8,
-        EGL_GREEN_SIZE,
-        8,
-        EGL_BLUE_SIZE,
-        8,
-        EGL_ALPHA_SIZE,
-        8,
-        EGL_SURFACE_TYPE,
-        EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
-        EGL_RENDERABLE_TYPE,
-        EGL_OPENGL_ES2_BIT,
-        EGL_NONE,
-    ];
-    // SAFETY: Fallback to ES2-renderable config.
-    if unsafe { (api.egl_choose_config)(display, attrs_es2.as_ptr(), &mut cfg, 1, &mut count) }
-        != EGL_FALSE
-        && count > 0
-    {
-        return Ok(cfg);
-    }
-    Err(format!("eglChooseConfig failed (err=0x{:x})", egl_err(api)))
+    Err(format!("eglChooseConfig failed (err=0x{:x})", egl_err()))
 }
 
-pub fn create_egl_context(
-    api: &EglApi,
-    display: EglDisplay,
-    config: EglConfig,
-) -> Result<EglContext, String> {
-    for ver in [3, 2] {
-        let attrs = [EGL_CONTEXT_CLIENT_VERSION, ver, EGL_NONE];
-        // SAFETY: Creating standalone GLES context on initialized `display`.
-        let ctx =
-            unsafe { (api.egl_create_context)(display, config, EGL_NO_CONTEXT, attrs.as_ptr()) };
-        if ctx != EGL_NO_CONTEXT {
-            return Ok(ctx);
-        }
+pub fn create_egl_context(display: EglDisplay, config: EglConfig) -> Result<EglContext, String> {
+    let attrs = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
+    // SAFETY: Creating standalone GLES 3 context on initialized `display`.
+    let ctx = unsafe { eglCreateContext(display, config, EGL_NO_CONTEXT, attrs.as_ptr()) };
+    if ctx != EGL_NO_CONTEXT {
+        Ok(ctx)
+    } else {
+        Err(format!(
+            "eglCreateContext(ES3) failed (err=0x{:x})",
+            egl_err()
+        ))
     }
-    Err(format!(
-        "eglCreateContext failed (err=0x{:x})",
-        egl_err(api)
-    ))
 }
 
 pub fn create_egl_image_for_ahb(
@@ -285,7 +256,7 @@ pub fn create_egl_image_for_ahb(
     if img == EGL_NO_IMAGE_KHR {
         return Err(format!(
             "eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID) failed (err=0x{:x})",
-            egl_err(api)
+            egl_err()
         ));
     }
     Ok(img)
@@ -330,7 +301,7 @@ pub fn create_draw_done_fence(
 ) -> Option<OwnedFd> {
     if !has_native_fence {
         // SAFETY: Context is current; ensuring commands are submitted.
-        unsafe { (api.gl_flush)() };
+        unsafe { glFlush() };
         return None;
     }
     let create_sync = api.egl_create_sync_khr?;
@@ -341,11 +312,11 @@ pub fn create_draw_done_fence(
     let sync = unsafe { create_sync(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs.as_ptr()) };
     if sync == EGL_NO_SYNC_KHR {
         // SAFETY: Context is current.
-        unsafe { (api.gl_flush)() };
+        unsafe { glFlush() };
         return None;
     }
     // SAFETY: Flushing before duping native fence fd as required by EGL_ANDROID_native_fence_sync.
-    unsafe { (api.gl_flush)() };
+    unsafe { glFlush() };
     // SAFETY: `sync` is a valid native fence EGLSyncKHR.
     let raw_fd = unsafe { dup_fd(display, sync) };
     // SAFETY: Releasing EGLSync handle; duplicated fd remains independent.
@@ -358,34 +329,34 @@ pub fn create_draw_done_fence(
     }
 }
 
-fn compile_shader(api: &EglApi, kind: c_uint, src: &str) -> Result<c_uint, String> {
+fn compile_shader(kind: c_uint, src: &str) -> Result<c_uint, String> {
     let c_src = CString::new(src).map_err(|_| "shader source contains NUL")?;
     let ptr = c_src.as_ptr();
     // SAFETY: Context is current; compiling GLSL shader from NUL-terminated string.
-    let shader = unsafe { (api.gl_create_shader)(kind) };
+    let shader = unsafe { glCreateShader(kind) };
     if shader == 0 {
         return Err("glCreateShader returned 0".into());
     }
     // SAFETY: `ptr` points to a NUL-terminated shader string.
     unsafe {
-        (api.gl_shader_source)(shader, 1, &ptr, std::ptr::null());
-        (api.gl_compile_shader)(shader);
+        glShaderSource(shader, 1, &ptr, std::ptr::null());
+        glCompileShader(shader);
     }
     let mut ok: c_int = 0;
     // SAFETY: Querying compile status on valid shader object.
-    unsafe { (api.gl_get_shaderiv)(shader, GL_COMPILE_STATUS, &mut ok) };
+    unsafe { glGetShaderiv(shader, GL_COMPILE_STATUS, &mut ok) };
     if ok == 0 {
         let mut log = [0u8; 512];
         let mut len: c_int = 0;
         // SAFETY: Reading shader info log into stack buffer.
         unsafe {
-            (api.gl_get_shader_info_log)(
+            glGetShaderInfoLog(
                 shader,
                 log.len() as c_int,
                 &mut len,
                 log.as_mut_ptr().cast(),
             );
-            (api.gl_delete_shader)(shader);
+            glDeleteShader(shader);
         }
         let msg = String::from_utf8_lossy(&log[..len.max(0) as usize]).into_owned();
         return Err(format!("shader compile failed: {msg}"));
@@ -393,49 +364,49 @@ fn compile_shader(api: &EglApi, kind: c_uint, src: &str) -> Result<c_uint, Strin
     Ok(shader)
 }
 
-pub fn compile_program(api: &EglApi) -> Result<ShaderProgram, String> {
-    let vs = compile_shader(api, GL_VERTEX_SHADER, VERTEX_SHADER_SRC)?;
-    let fs = match compile_shader(api, GL_FRAGMENT_SHADER, FRAGMENT_SHADER_SRC) {
+pub fn compile_program() -> Result<ShaderProgram, String> {
+    let vs = compile_shader(GL_VERTEX_SHADER, VERTEX_SHADER_SRC)?;
+    let fs = match compile_shader(GL_FRAGMENT_SHADER, FRAGMENT_SHADER_SRC) {
         Ok(s) => s,
         Err(err) => {
             // SAFETY: Releasing vertex shader on fragment compile failure.
-            unsafe { (api.gl_delete_shader)(vs) };
+            unsafe { glDeleteShader(vs) };
             return Err(err);
         }
     };
     // SAFETY: Context is current; linking shader program.
-    let program = unsafe { (api.gl_create_program)() };
+    let program = unsafe { glCreateProgram() };
     if program == 0 {
         // SAFETY: Cleaning up compiled shaders.
         unsafe {
-            (api.gl_delete_shader)(vs);
-            (api.gl_delete_shader)(fs);
+            glDeleteShader(vs);
+            glDeleteShader(fs);
         }
         return Err("glCreateProgram returned 0".into());
     }
     // SAFETY: Attaching and linking valid shader objects.
     unsafe {
-        (api.gl_attach_shader)(program, vs);
-        (api.gl_attach_shader)(program, fs);
-        (api.gl_link_program)(program);
-        (api.gl_delete_shader)(vs);
-        (api.gl_delete_shader)(fs);
+        glAttachShader(program, vs);
+        glAttachShader(program, fs);
+        glLinkProgram(program);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
     }
     let mut linked: c_int = 0;
     // SAFETY: Querying link status on valid program object.
-    unsafe { (api.gl_get_programiv)(program, GL_LINK_STATUS, &mut linked) };
+    unsafe { glGetProgramiv(program, GL_LINK_STATUS, &mut linked) };
     if linked == 0 {
         let mut log = [0u8; 512];
         let mut len: c_int = 0;
         // SAFETY: Reading program info log and freeing program on error.
         unsafe {
-            (api.gl_get_program_info_log)(
+            glGetProgramInfoLog(
                 program,
                 log.len() as c_int,
                 &mut len,
                 log.as_mut_ptr().cast(),
             );
-            (api.gl_delete_program)(program);
+            glDeleteProgram(program);
         }
         let msg = String::from_utf8_lossy(&log[..len.max(0) as usize]).into_owned();
         return Err(format!("program link failed: {msg}"));
@@ -443,22 +414,22 @@ pub fn compile_program(api: &EglApi) -> Result<ShaderProgram, String> {
 
     // SAFETY: Querying attribute and uniform locations on linked program.
     unsafe {
-        let a_pos = (api.gl_get_attrib_location)(program, c"aPos".as_ptr());
-        let a_tex = (api.gl_get_attrib_location)(program, c"aTex".as_ptr());
+        let a_pos = glGetAttribLocation(program, c"aPos".as_ptr());
+        let a_tex = glGetAttribLocation(program, c"aTex".as_ptr());
         if a_pos < 0 || a_tex < 0 {
-            (api.gl_delete_program)(program);
+            glDeleteProgram(program);
             return Err("missing required shader attributes aPos/aTex".into());
         }
         Ok(ShaderProgram {
             program,
             a_pos: a_pos as c_uint,
             a_tex: a_tex as c_uint,
-            u_tex: (api.gl_get_uniform_location)(program, c"uTex".as_ptr()),
-            u_mode: (api.gl_get_uniform_location)(program, c"uMode".as_ptr()),
-            u_force_opaque: (api.gl_get_uniform_location)(program, c"uForceOpaque".as_ptr()),
-            u_swizzle_rb: (api.gl_get_uniform_location)(program, c"uSwizzleRb".as_ptr()),
-            u_alpha: (api.gl_get_uniform_location)(program, c"uAlpha".as_ptr()),
-            u_color: (api.gl_get_uniform_location)(program, c"uColor".as_ptr()),
+            u_tex: glGetUniformLocation(program, c"uTex".as_ptr()),
+            u_mode: glGetUniformLocation(program, c"uMode".as_ptr()),
+            u_force_opaque: glGetUniformLocation(program, c"uForceOpaque".as_ptr()),
+            u_swizzle_rb: glGetUniformLocation(program, c"uSwizzleRb".as_ptr()),
+            u_alpha: glGetUniformLocation(program, c"uAlpha".as_ptr()),
+            u_color: glGetUniformLocation(program, c"uColor".as_ptr()),
         })
     }
 }

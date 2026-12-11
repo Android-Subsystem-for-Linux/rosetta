@@ -39,7 +39,35 @@ func (g *Gateway) publish(ports []Port) error {
 				return fmt.Errorf("gateway: 发布 %v: %w", port, err)
 			}
 			g.listeners = append(g.listeners, conn)
-			published := &udpPort{g: g, conn: conn.(*net.UDPConn), target: target, clients: make(map[netip.AddrPort]*udpClient)}
+			udpConn := conn.(*net.UDPConn)
+			published := newUDPForwarder(
+				g.epoch,
+				g.now,
+				g.spawn,
+				func(buf []byte) (int, netip.AddrPort, error) {
+					size, from, err := udpConn.ReadFromUDPAddrPort(buf)
+					if err != nil && !errors.Is(err, net.ErrClosed) {
+						log.Warningf("gateway: 发布端口 %v 停止: %v", udpConn.LocalAddr(), err)
+					}
+					return size, from, err
+				},
+				func(buf []byte, key netip.AddrPort) {
+					if _, err := udpConn.WriteToUDPAddrPort(buf, key); err != nil {
+						log.Debugf("gateway: 应答 %v: %v", key, err)
+					}
+				},
+				func(from netip.AddrPort) (net.Conn, error) {
+					guest, err := gonet.DialUDP(g.stack, nil, &target, ipv4.ProtocolNumber)
+					if err != nil {
+						log.Warningf("gateway: 为 %v 创建到 guest %v:%d 的端点: %v", from, target.Addr, target.Port, err)
+						return nil, err
+					}
+					return guest, nil
+				},
+				func(err error) {
+					log.Debugf("gateway: 发往 guest %v:%d: %v", target.Addr, target.Port, err)
+				},
+			)
 			if !g.spawn(published.serve) {
 				return errClosing
 			}
@@ -95,79 +123,99 @@ func (g *Gateway) relayToGuest(host *net.TCPConn, target tcpip.FullAddress) {
 	}
 }
 
-// udpPort 是一个发布的 UDP 端口：每个 Android 客户端对应网关栈上一个
-// 连到 guest 服务的 UDP 端点，老化规则与 NAT 映射相同。
-type udpPort struct {
-	g      *Gateway
-	conn   *net.UDPConn
-	target tcpip.FullAddress
+// udpForwarder 在监听端与对端之间按来源地址建立 1:1 连接并按流老化回收，
+// 供发布端口（Android → guest）与转发规则（guest → Android）共用。
+type udpForwarder struct {
+	epoch  time.Time
+	now    func() time.Duration
+	spawn  func(func()) bool
+	read   func([]byte) (int, netip.AddrPort, error)
+	write  func([]byte, netip.AddrPort)
+	dial   func(netip.AddrPort) (net.Conn, error)
+	onSend func(error)
 
 	mu      sync.Mutex
-	clients map[netip.AddrPort]*udpClient
+	clients map[netip.AddrPort]*udpForwardClient
 }
 
-type udpClient struct {
-	address netip.AddrPort
-	guest   *gonet.UDPConn
-	age     flowAge
+type udpForwardClient struct {
+	key  netip.AddrPort
+	peer net.Conn
+	age  flowAge
 }
 
-func (u *udpPort) serve() {
+func newUDPForwarder(
+	epoch time.Time,
+	now func() time.Duration,
+	spawn func(func()) bool,
+	read func([]byte) (int, netip.AddrPort, error),
+	write func([]byte, netip.AddrPort),
+	dial func(netip.AddrPort) (net.Conn, error),
+	onSend func(error),
+) *udpForwarder {
+	return &udpForwarder{
+		epoch:   epoch,
+		now:     now,
+		spawn:   spawn,
+		read:    read,
+		write:   write,
+		dial:    dial,
+		onSend:  onSend,
+		clients: make(map[netip.AddrPort]*udpForwardClient),
+	}
+}
+
+func (u *udpForwarder) serve() {
 	defer u.closeAll()
 	buf := make([]byte, maxDatagram)
 	for {
-		size, from, err := u.conn.ReadFromUDPAddrPort(buf)
+		size, from, err := u.read(buf)
 		if err != nil {
-			// 未连接的 UDP socket 只在关闭时出错。
-			if !errors.Is(err, net.ErrClosed) {
-				log.Warningf("gateway: 发布端口 %v 停止: %v", u.conn.LocalAddr(), err)
-			}
 			return
 		}
 		client := u.client(from)
 		if client == nil {
 			continue
 		}
-		client.age.touch(u.g.now())
-		if _, err := client.guest.Write(buf[:size]); err != nil {
-			log.Debugf("gateway: 发往 guest %v:%d: %v", u.target.Addr, u.target.Port, err)
+		client.age.touch(u.now())
+		if _, err := client.peer.Write(buf[:size]); err != nil {
+			u.onSend(err)
 		}
 	}
 }
 
-func (u *udpPort) client(from netip.AddrPort) *udpClient {
+func (u *udpForwarder) client(from netip.AddrPort) *udpForwardClient {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if client := u.clients[from]; client != nil {
 		return client
 	}
-	guest, err := gonet.DialUDP(u.g.stack, nil, &u.target, ipv4.ProtocolNumber)
+	peer, err := u.dial(from)
 	if err != nil {
-		log.Warningf("gateway: 为 %v 创建到 guest %v:%d 的端点: %v", from, u.target.Addr, u.target.Port, err)
 		return nil
 	}
-	client := &udpClient{address: from, guest: guest}
-	client.age.touch(u.g.now())
-	if !u.g.spawn(func() { u.reply(client) }) {
-		_ = guest.Close() // 网关关闭，端点未使用。
+	client := &udpForwardClient{key: from, peer: peer}
+	client.age.touch(u.now())
+	if !u.spawn(func() { u.reply(client) }) {
+		_ = peer.Close() // 网关关闭，端点未使用。
 		return nil
 	}
 	u.clients[from] = client
 	return client
 }
 
-// reply 把 guest 服务的应答发回客户端，并在映射老化后删除客户端。
-func (u *udpPort) reply(client *udpClient) {
+// reply 把对端应答发回来源地址，并在映射老化后删除客户端。
+func (u *udpForwarder) reply(client *udpForwardClient) {
 	defer u.remove(client)
 	buf := make([]byte, maxDatagram)
 	for {
-		if client.guest.SetReadDeadline(u.g.epoch.Add(client.age.expiry(true))) != nil {
+		if client.peer.SetReadDeadline(u.epoch.Add(client.age.expiry(true))) != nil {
 			return
 		}
-		size, err := client.guest.Read(buf)
+		size, err := client.peer.Read(buf)
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {
-			if u.g.now() >= client.age.expiry(true) {
+			if u.now() >= client.age.expiry(true) {
 				return
 			}
 			continue
@@ -175,27 +223,25 @@ func (u *udpPort) reply(client *udpClient) {
 		if err != nil {
 			return
 		}
-		client.age.reply(u.g.now())
-		if _, err := u.conn.WriteToUDPAddrPort(buf[:size], client.address); err != nil {
-			log.Debugf("gateway: 应答 %v: %v", client.address, err)
-		}
+		client.age.reply(u.now())
+		u.write(buf[:size], client.key)
 	}
 }
 
-func (u *udpPort) remove(client *udpClient) {
+func (u *udpForwarder) remove(client *udpForwardClient) {
 	u.mu.Lock()
-	if u.clients[client.address] == client {
-		delete(u.clients, client.address)
+	if u.clients[client.key] == client {
+		delete(u.clients, client.key)
 	}
 	u.mu.Unlock()
-	_ = client.guest.Close() // 唤醒或结束 reply；端点没有待发数据。
+	_ = client.peer.Close() // 唤醒或结束 reply；端点没有待发数据。
 }
 
-func (u *udpPort) closeAll() {
+func (u *udpForwarder) closeAll() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for address, client := range u.clients {
 		delete(u.clients, address)
-		_ = client.guest.Close() // 唤醒 reply。
+		_ = client.peer.Close() // 唤醒 reply。
 	}
 }

@@ -122,16 +122,8 @@ def write_spec_file(bundle_dir: str, spec: JsonDict) -> None:
     file_path = os.path.join(absolute_path(bundle_dir), "config.json")
     payload = (json.dumps(spec, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     try:
-        fd = os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(payload)
-        except Exception:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
+        with open(file_path, "xb") as f:
+            f.write(payload)
     except OSError as exc:
         raise DevToolsError(f'runsc spec: 创建 "{file_path}": {message_of(exc)}') from exc
 

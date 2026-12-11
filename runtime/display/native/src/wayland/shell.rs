@@ -87,17 +87,13 @@ impl ToplevelRecord {
 }
 
 pub struct PopupRecord {
-    pub id: PopupId,
     pub surface: PopupSurface,
     pub positioner: PositionerState,
     pub rel_x: i32,
     pub rel_y: i32,
-    pub width: i32,
-    pub height: i32,
 }
 
 pub struct LayerRecord {
-    pub id: LayerSurfaceId,
     pub surface: LayerSurface,
     pub configured_w: i32,
     pub configured_h: i32,
@@ -403,7 +399,13 @@ pub fn close_focused(state: &mut CompositorState) {
     }
 }
 
-pub fn surface_root_toplevel(state: &CompositorState, surface: &WlSurface) -> Option<ToplevelId> {
+pub enum SurfaceRoot {
+    Toplevel(ToplevelId),
+    Layer(LayerSurfaceId, WlSurface),
+}
+
+/// Walks subsurface and popup parent links up to 16 hops to find the owning toplevel or layer.
+pub fn surface_root(state: &CompositorState, surface: &WlSurface) -> Option<SurfaceRoot> {
     let mut cur = surface.clone();
     for _ in 0..16 {
         if let Some(parent) = get_parent(&cur) {
@@ -411,46 +413,29 @@ pub fn surface_root_toplevel(state: &CompositorState, surface: &WlSurface) -> Op
             continue;
         }
         match shell_tag(&cur) {
-            Some(ShellSurfaceTag::Toplevel(tid)) => return Some(tid),
+            Some(ShellSurfaceTag::Toplevel(tid)) => return Some(SurfaceRoot::Toplevel(tid)),
+            Some(ShellSurfaceTag::Layer(lid)) => return Some(SurfaceRoot::Layer(lid, cur)),
             Some(ShellSurfaceTag::Popup(pid)) => {
                 cur = state.shell.popups.get(&pid)?.surface.get_parent_surface()?;
             }
-            _ => return None,
+            None => return None,
         }
     }
     None
 }
 
+pub fn surface_root_toplevel(state: &CompositorState, surface: &WlSurface) -> Option<ToplevelId> {
+    match surface_root(state, surface) {
+        Some(SurfaceRoot::Toplevel(tid)) => Some(tid),
+        _ => None,
+    }
+}
+
 pub fn focus_surface_root_toplevel(state: &mut CompositorState, surface: &WlSurface) {
-    let mut cur = surface.clone();
-    for _ in 0..16 {
-        if let Some(parent) = get_parent(&cur) {
-            cur = parent;
-            continue;
-        }
-        match shell_tag(&cur) {
-            Some(ShellSurfaceTag::Toplevel(tid)) => {
-                focus_toplevel(state, tid);
-                return;
-            }
-            Some(ShellSurfaceTag::Popup(pid)) => {
-                if let Some(ps) = state
-                    .shell
-                    .popups
-                    .get(&pid)
-                    .and_then(|p| p.surface.get_parent_surface())
-                {
-                    cur = ps;
-                } else {
-                    return;
-                }
-            }
-            Some(ShellSurfaceTag::Layer(_)) => {
-                super::seat::set_keyboard_focus(state, Some(cur));
-                return;
-            }
-            None => return,
-        }
+    match surface_root(state, surface) {
+        Some(SurfaceRoot::Toplevel(tid)) => focus_toplevel(state, tid),
+        Some(SurfaceRoot::Layer(_, surf)) => super::seat::set_keyboard_focus(state, Some(surf)),
+        None => {}
     }
 }
 

@@ -104,11 +104,7 @@ impl Code {
     /// 调用方持 RunControl 写许可，已排空所有执行者；`entries` 之外没有
     /// 会被执行的 Executable 句柄。
     pub(super) unsafe fn flush(&mut self) -> io::Result<()> {
-        self.entries.clear();
-        self.retired.clear();
-        self.retired.shrink_to_fit();
-        self.readers.clear();
-        self.admitted.clear();
+        self.clear_entries();
         // 跳转表随之清空；新代码覆盖旧地址，每个执行线程重新入场时先执行 ISB。
         unsafe { self.arena.rewind(self.reusable) }?;
         self.arena_epoch += 1;
@@ -124,11 +120,7 @@ impl Code {
     /// 会被执行的 Executable 句柄。
     pub(super) unsafe fn release_address_space(&mut self) -> io::Result<bool> {
         let flushed = if !self.is_empty() {
-            self.entries.clear();
-            self.retired.clear();
-            self.retired.shrink_to_fit();
-            self.readers.clear();
-            self.admitted.clear();
+            self.clear_entries();
             unsafe { self.arena.rewind_releasing_leaves(self.reusable) }?;
             self.arena_epoch += 1;
             true
@@ -138,6 +130,14 @@ impl Code {
         };
         self.rewritten.clear();
         Ok(flushed)
+    }
+
+    fn clear_entries(&mut self) {
+        self.entries.clear();
+        self.retired.clear();
+        self.retired.shrink_to_fit();
+        self.readers.clear();
+        self.admitted.clear();
     }
 
     pub(super) fn target_for(&self, isa: Isa) -> Target {

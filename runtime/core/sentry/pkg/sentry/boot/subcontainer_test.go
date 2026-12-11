@@ -142,7 +142,7 @@ func TestMultiContainerSubcontainerNamespacesAndMounts(t *testing.T) {
 		root := mns.Root(ctx)
 		defer root.DecRef(ctx)
 		pop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/marker")}
-		fd, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, pop, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+		fd, err := r.Kernel.VFS().OpenAt(ctx, r.RootCreds, pop, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 		if err != nil {
 			t.Fatalf("open /marker: %v", err)
 		}

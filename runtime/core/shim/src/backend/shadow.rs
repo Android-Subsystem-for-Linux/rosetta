@@ -471,16 +471,11 @@ impl Compiler {
     /// 指令开头：装入本指令要用、此刻可能过期的影子。位于指令开头的恢复点内，
     /// 被打断时整条指令重做。
     pub(super) fn shadow_load(&mut self, position: usize) {
-        self.shadows.position = position;
-        let load = self.shadows.load.get(position).copied().unwrap_or(0);
-        let words: Vec<u32> = self
-            .shadows
-            .pairs()
-            .filter(|(k, _, _)| load & (1 << k) != 0)
-            .map(|(_, base, register)| Shadows::load_word(base, register))
-            .collect();
-        for word in words {
-            self.code.push_u32(word);
+        let Self { shadows, code, .. } = self;
+        shadows.position = position;
+        let load = shadows.load.get(position).copied().unwrap_or(0);
+        for (_, base, register) in shadows.pairs().filter(|(k, _, _)| load & (1 << k) != 0) {
+            code.push_u32(Shadows::load_word(base, register));
         }
     }
 }

@@ -1,7 +1,7 @@
 //! VABuffer and VAImage management plus on-demand CPU NV12/P010 readback via dma-buf mmap.
 
 use crate::{
-    driver::{Buffer, Driver, Image, get_driver, lock_decoder},
+    driver::{Buffer, Driver, Image, SurfState, get_driver, lock_decoder},
     picture::{DEFAULT_SYNC_TIMEOUT, sync_surface},
     sys,
     v4l2::{V4l2Frame, dmabuf_sync},
@@ -294,8 +294,8 @@ pub(crate) unsafe extern "C" fn va_destroy_image(
     sys::VA_STATUS_SUCCESS as sys::VAStatus
 }
 
-struct ReadbackTarget {
-    owner_ctx: sys::VAContextID,
+struct ReadbackTarget<'a> {
+    _pin_guard: CapturePinGuard<'a>,
     dmabuf_fd: OwnedFd,
     frame: V4l2Frame,
     img_w: u32,
@@ -317,11 +317,11 @@ impl Drop for CapturePinGuard<'_> {
     }
 }
 
-fn prepare_image_readback(
-    d: &Driver,
+fn prepare_image_readback<'a>(
+    d: &'a Driver,
     surface: sys::VASurfaceID,
     image_id: sys::VAImageID,
-) -> Result<ReadbackTarget, sys::VAStatus> {
+) -> Result<ReadbackTarget<'a>, sys::VAStatus> {
     {
         let st = d.lock_state();
         if !st.surfaces.contains_key(&surface) {
@@ -337,11 +337,10 @@ fn prepare_image_readback(
     }
     let (frame, owner_ctx, img_w, img_h, dst_buf_id, dec) = {
         let mut st = d.lock_state();
-        let Some((frame, owner_ctx)) = st
-            .surfaces
-            .get(&surface)
-            .and_then(|s| Some((s.frame?, s.owner_ctx?)))
-        else {
+        let Some((frame, owner_ctx)) = st.surfaces.get(&surface).and_then(|s| match s.state {
+            SurfState::Ready { owner_ctx, frame } => Some((frame, owner_ctx)),
+            _ => None,
+        }) else {
             return Err(sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus);
         };
         let Some(img) = st.images.get(&image_id) else {
@@ -369,12 +368,16 @@ fn prepare_image_readback(
         st.pin_capture(owner_ctx, frame.cap_index);
         (frame, owner_ctx, img_w, img_h, dst_buf_id, dec)
     };
+    let pin_guard = CapturePinGuard {
+        driver: d,
+        ctx_id: owner_ctx,
+        cap_index: frame.cap_index,
+    };
     let Ok(dmabuf_fd) = lock_decoder(&dec).export_capture_dmabuf(frame.cap_index) else {
-        d.lock_state().unpin_capture(owner_ctx, frame.cap_index);
         return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
     };
     Ok(ReadbackTarget {
-        owner_ctx,
+        _pin_guard: pin_guard,
         dmabuf_fd,
         frame,
         img_w,
@@ -439,11 +442,6 @@ pub(crate) unsafe extern "C" fn va_get_image(
     let target = match prepare_image_readback(d, surface, image_id) {
         Ok(t) => t,
         Err(status) => return status,
-    };
-    let _pin_guard = CapturePinGuard {
-        driver: d,
-        ctx_id: target.owner_ctx,
-        cap_index: target.frame.cap_index,
     };
 
     let map_len = (target.frame.uv_offset as usize)

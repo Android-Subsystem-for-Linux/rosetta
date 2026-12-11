@@ -17,12 +17,10 @@ func TestAndroidMetricServer(t *testing.T) {
 	f := newAndroidFixture(t)
 	var ids []string
 	for range 2 {
-		command := f.command(t, []string{"sleep", "120"})
-		id := command.Args[len(command.Args)-1]
-		f.cleanupContainer(t, id)
-		command.Args = slices.Insert(command.Args, len(command.Args)-1, "--detach")
-		startCLI(t, command).success(t)
-		ids = append(ids, id)
+		b := f.newBundle(t, []string{"sleep", "120"})
+		f.cleanupContainer(t, b.id)
+		startCLI(t, b.runDetached(t)).success(t)
+		ids = append(ids, b.id)
 	}
 	f.controlOutput(t, "pause", ids[1])
 	command := f.runsc(t.Context(), "metric-server", "--listen", "127.0.0.1:0", "--exporter-prefix", "test_")

@@ -13,24 +13,29 @@ use std::{ffi::c_void, mem::MaybeUninit, ptr::NonNull, time::Duration};
 const MAX_OUT_BUFS: u32 = 6;
 const MAX_CAP_BUFS: u32 = 32;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Codec {
+    H264 = 0,
+    Hevc = 1,
+    Vp8 = 2,
+    Vp9 = 3,
+    Av1 = 4,
+}
+
 #[derive(Default, Clone, Copy)]
 pub(crate) struct V4l2Caps {
-    pub has_h264: bool,
-    pub has_hevc: bool,
-    pub has_vp8: bool,
-    pub has_vp9: bool,
-    pub has_av1: bool,
+    pub codecs: [Option<(u32, u32)>; 5],
     pub has_p010: bool,
-    pub max_w_h264: u32,
-    pub max_h_h264: u32,
-    pub max_w_hevc: u32,
-    pub max_h_hevc: u32,
-    pub max_w_vp8: u32,
-    pub max_h_vp8: u32,
-    pub max_w_vp9: u32,
-    pub max_h_vp9: u32,
-    pub max_w_av1: u32,
-    pub max_h_av1: u32,
+}
+
+impl V4l2Caps {
+    pub(crate) fn has(&self, codec: Codec) -> bool {
+        self.codecs[codec as usize].is_some()
+    }
+
+    pub(crate) fn max_dims(&self, codec: Codec) -> (u32, u32) {
+        self.codecs[codec as usize].unwrap_or((3840, 2160))
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -73,7 +78,6 @@ impl Drop for OutBuf {
 
 pub(crate) struct V4l2Decoder {
     fd: OwnedFd,
-    started: bool,
     draining: bool,
     cap_fourcc: u32,
     cap_width: u32,
@@ -156,28 +160,16 @@ pub(crate) fn probe_caps() -> Option<V4l2Caps> {
         if xioctl(&fd, sys::ASL_VIDIOC_ENUM_FMT, &mut fm).is_err() {
             break;
         }
-        match fm.pixelformat {
-            f if f == sys::ASL_V4L2_PIX_FMT_H264 => {
-                out.has_h264 = true;
-                (out.max_w_h264, out.max_h_h264) = query_max_size(&fd, f);
-            }
-            f if f == sys::ASL_V4L2_PIX_FMT_HEVC => {
-                out.has_hevc = true;
-                (out.max_w_hevc, out.max_h_hevc) = query_max_size(&fd, f);
-            }
-            f if f == sys::ASL_V4L2_PIX_FMT_VP8 => {
-                out.has_vp8 = true;
-                (out.max_w_vp8, out.max_h_vp8) = query_max_size(&fd, f);
-            }
-            f if f == sys::ASL_V4L2_PIX_FMT_VP9 => {
-                out.has_vp9 = true;
-                (out.max_w_vp9, out.max_h_vp9) = query_max_size(&fd, f);
-            }
-            f if f == sys::ASL_V4L2_PIX_FMT_AV1 => {
-                out.has_av1 = true;
-                (out.max_w_av1, out.max_h_av1) = query_max_size(&fd, f);
-            }
-            _ => {}
+        let codec = match fm.pixelformat {
+            f if f == sys::ASL_V4L2_PIX_FMT_H264 => Some(Codec::H264),
+            f if f == sys::ASL_V4L2_PIX_FMT_HEVC => Some(Codec::Hevc),
+            f if f == sys::ASL_V4L2_PIX_FMT_VP8 => Some(Codec::Vp8),
+            f if f == sys::ASL_V4L2_PIX_FMT_VP9 => Some(Codec::Vp9),
+            f if f == sys::ASL_V4L2_PIX_FMT_AV1 => Some(Codec::Av1),
+            _ => None,
+        };
+        if let Some(c) = codec {
+            out.codecs[c as usize] = Some(query_max_size(&fd, fm.pixelformat));
         }
     }
 
@@ -193,7 +185,18 @@ pub(crate) fn probe_caps() -> Option<V4l2Caps> {
         }
     }
 
-    (out.has_h264 || out.has_hevc || out.has_vp8 || out.has_vp9 || out.has_av1).then_some(out)
+    out.codecs.iter().any(Option::is_some).then_some(out)
+}
+
+fn requeue_capture_fd(fd: &OwnedFd, cap_index: u32) -> Result<(), Errno> {
+    let mut pl: sys::v4l2_plane = zeroed();
+    let mut buf: sys::v4l2_buffer = zeroed();
+    buf.index = cap_index;
+    buf.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+    buf.memory = sys::V4L2_MEMORY_MMAP;
+    buf.length = 1;
+    buf.m.planes = &mut pl;
+    xioctl(fd, sys::ASL_VIDIOC_QBUF, &mut buf)
 }
 
 impl V4l2Decoder {
@@ -234,9 +237,9 @@ impl V4l2Decoder {
         cfmt.fmt.pix_mp.num_planes = 1;
         xioctl(&fd, sys::ASL_VIDIOC_S_FMT, &mut cfmt)?;
 
+        let out_bufs = Self::setup_queues(&fd, cap_slots)?;
         let mut dec = Self {
             fd,
-            started: false,
             draining: false,
             cap_fourcc,
             cap_width: width,
@@ -245,23 +248,23 @@ impl V4l2Decoder {
             cap_sizeimage: 0,
             crop_w: width,
             crop_h: height,
-            out_bufs: Vec::new(),
+            out_bufs,
         };
         dec.refresh_capture_geometry();
-        dec.setup_queues(cap_slots)?;
         Ok(dec)
     }
 
-    fn setup_queues(&mut self, cap_slots: u32) -> Result<(), Errno> {
+    fn setup_queues(fd: &OwnedFd, cap_slots: u32) -> Result<Vec<OutBuf>, Errno> {
         let mut req: sys::v4l2_requestbuffers = zeroed();
         req.count = MAX_OUT_BUFS;
         req.type_ = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
         req.memory = sys::V4L2_MEMORY_MMAP;
-        xioctl(&self.fd, sys::ASL_VIDIOC_REQBUFS, &mut req)?;
+        xioctl(fd, sys::ASL_VIDIOC_REQBUFS, &mut req)?;
         if req.count == 0 {
             return Err(Errno::NOMEM);
         }
         let out_count = req.count.min(MAX_OUT_BUFS);
+        let mut out_bufs = Vec::with_capacity(out_count as usize);
         for i in 0..out_count {
             let mut pl: sys::v4l2_plane = zeroed();
             let mut q: sys::v4l2_buffer = zeroed();
@@ -270,7 +273,7 @@ impl V4l2Decoder {
             q.index = i;
             q.length = 1;
             q.m.planes = &mut pl;
-            xioctl(&self.fd, sys::ASL_VIDIOC_QUERYBUF, &mut q)?;
+            xioctl(fd, sys::ASL_VIDIOC_QUERYBUF, &mut q)?;
             // SAFETY: `pl` was populated by `VIDIOC_QUERYBUF` for `V4L2_MEMORY_MMAP`,
             // so `pl.m.mem_offset` and `pl.length` describe a valid mmap region on `self.fd`.
             let offset = unsafe { pl.m.mem_offset };
@@ -280,12 +283,12 @@ impl V4l2Decoder {
                     pl.length as usize,
                     ProtFlags::READ | ProtFlags::WRITE,
                     MapFlags::SHARED,
-                    &self.fd,
+                    fd,
                     u64::from(offset),
                 )?
             };
             let ptr = NonNull::new(ptr.cast::<u8>()).ok_or(Errno::NOMEM)?;
-            self.out_bufs.push(OutBuf {
+            out_bufs.push(OutBuf {
                 ptr,
                 length: pl.length as usize,
                 in_use: false,
@@ -296,20 +299,19 @@ impl V4l2Decoder {
         creq.count = cap_slots.clamp(8, MAX_CAP_BUFS);
         creq.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
         creq.memory = sys::V4L2_MEMORY_MMAP;
-        xioctl(&self.fd, sys::ASL_VIDIOC_REQBUFS, &mut creq)?;
+        xioctl(fd, sys::ASL_VIDIOC_REQBUFS, &mut creq)?;
         if creq.count == 0 {
             return Err(Errno::NOMEM);
         }
         for i in 0..creq.count {
-            self.requeue_capture(i)?;
+            requeue_capture_fd(fd, i)?;
         }
 
         let mut out_type = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
         let mut cap_type = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-        xioctl(&self.fd, sys::ASL_VIDIOC_STREAMON, &mut out_type)?;
-        xioctl(&self.fd, sys::ASL_VIDIOC_STREAMON, &mut cap_type)?;
-        self.started = true;
-        Ok(())
+        xioctl(fd, sys::ASL_VIDIOC_STREAMON, &mut out_type)?;
+        xioctl(fd, sys::ASL_VIDIOC_STREAMON, &mut cap_type)?;
+        Ok(out_bufs)
     }
 
     fn refresh_capture_geometry(&mut self) {
@@ -375,9 +377,6 @@ impl V4l2Decoder {
         pts_us: i64,
         keyframe: bool,
     ) -> Result<(), Errno> {
-        if !self.started {
-            return Err(Errno::INVAL);
-        }
         if self.draining {
             let mut cmd: sys::v4l2_decoder_cmd = zeroed();
             cmd.cmd = sys::V4L2_DEC_CMD_START;
@@ -432,9 +431,6 @@ impl V4l2Decoder {
     }
 
     pub(crate) fn dequeue_frame(&mut self, mut timeout: Duration) -> DequeueResult {
-        if !self.started {
-            return DequeueResult::EosOrError;
-        }
         self.drain_events();
         self.reclaim_done_outputs();
 
@@ -494,14 +490,7 @@ impl V4l2Decoder {
     }
 
     pub(crate) fn requeue_capture(&self, cap_index: u32) -> Result<(), Errno> {
-        let mut pl: sys::v4l2_plane = zeroed();
-        let mut buf: sys::v4l2_buffer = zeroed();
-        buf.index = cap_index;
-        buf.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-        buf.memory = sys::V4L2_MEMORY_MMAP;
-        buf.length = 1;
-        buf.m.planes = &mut pl;
-        xioctl(&self.fd, sys::ASL_VIDIOC_QBUF, &mut buf)
+        requeue_capture_fd(&self.fd, cap_index)
     }
 
     pub(crate) fn export_capture_dmabuf(&self, cap_index: u32) -> Result<OwnedFd, Errno> {
@@ -516,7 +505,7 @@ impl V4l2Decoder {
     }
 
     pub(crate) fn drain(&mut self) -> Result<(), Errno> {
-        if !self.started || self.draining {
+        if self.draining {
             return Ok(());
         }
         let mut cmd: sys::v4l2_decoder_cmd = zeroed();
@@ -529,12 +518,9 @@ impl V4l2Decoder {
 
 impl Drop for V4l2Decoder {
     fn drop(&mut self) {
-        if self.started {
-            let mut out_type = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
-            let mut cap_type = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-            let _ = xioctl(&self.fd, sys::ASL_VIDIOC_STREAMOFF, &mut out_type);
-            let _ = xioctl(&self.fd, sys::ASL_VIDIOC_STREAMOFF, &mut cap_type);
-            self.started = false;
-        }
+        let mut out_type = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+        let mut cap_type = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        let _ = xioctl(&self.fd, sys::ASL_VIDIOC_STREAMOFF, &mut out_type);
+        let _ = xioctl(&self.fd, sys::ASL_VIDIOC_STREAMOFF, &mut cap_type);
     }
 }

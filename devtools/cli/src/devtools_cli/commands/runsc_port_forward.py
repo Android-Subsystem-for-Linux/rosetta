@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 
 import click
 from rosetta.runsc import runsc_pb2
@@ -11,19 +10,10 @@ from rosetta.runsc import runsc_pb2
 from ..adb import Device
 from ..click_go import GoFlagCommand
 from ..io_util import UsageError, err_bytes, err_line, message_of, out_line
-from ..net_addr import format_host_port, listen_tcp_socket
+from ..net_addr import close_server, format_host_port, listen_tcp_socket, parse_port
 from ..platform_util import CancelToken
 from ..session import EdgeSession, EdgeSessionOptions
 from .runsc_types import ParsedCommand, PortForwardConfig
-
-_DIGITS_RE = re.compile(r"^\d+$")
-
-
-def _parse_port(text: str) -> int:
-    if not _DIGITS_RE.match(text):
-        return -1
-    val = int(text, 10)
-    return val if 0 <= val <= 65535 else -1
 
 
 @click.command(
@@ -53,14 +43,15 @@ def port_forward_cmd(stream: str | None, pos: tuple[str, ...]) -> ParsedCommand:
         raise UsageError("runsc port-forward: --stream 只接受 guest 端口")
     local_text = spec[:colon] if has_local else ""
     remote_text = spec[colon + 1 :] if has_local else spec
-    guest = _parse_port(remote_text)
-    if guest <= 0:
+    guest = parse_port(remote_text)
+    if guest is None:
         raise UsageError(f'runsc port-forward: 无效的 guest 端口 "{remote_text}"')
     local_port = guest
     if has_local:
-        local_port = _parse_port(local_text)
-        if local_port < 0:
+        parsed_local = parse_port(local_text, allow_zero=True)
+        if parsed_local is None:
             raise UsageError(f'runsc port-forward: 无效的本机端口 "{local_text}"')
+        local_port = parsed_local
 
     return ParsedCommand(
         start=runsc_pb2.Start(port_forward=runsc_pb2.PortForward(container_id=pos[0], port=guest)),
@@ -101,13 +92,12 @@ async def _relay_stream(
         writer.write(data)
         await writer.drain()
 
-    def _close_stdout() -> bool:
+    def _close_stdout() -> None:
         try:
             if writer.can_write_eof():
                 writer.write_eof()
         except OSError:
             pass
-        return True
 
     session = EdgeSession(
         EdgeSessionOptions(
@@ -156,8 +146,6 @@ async def run_port_forward(
             return 1
         return await _relay_stream(start, device.serial, reader, writer, cancel)
 
-    if start.WhichOneof("command") != "port_forward":
-        return 1
     pf = start.port_forward
 
     try:
@@ -220,11 +208,6 @@ async def run_port_forward(
             task.cancel()
         if active_tasks:
             await asyncio.gather(*active_tasks, return_exceptions=True)
-        try:
-            await asyncio.wait_for(server.wait_closed(), timeout=0.5)
-        except TimeoutError:
-            close_clients = getattr(server, "close_clients", None)
-            if callable(close_clients):
-                close_clients()
+        await close_server(server)
 
     return 0 if cancel.cancelled else wait_code

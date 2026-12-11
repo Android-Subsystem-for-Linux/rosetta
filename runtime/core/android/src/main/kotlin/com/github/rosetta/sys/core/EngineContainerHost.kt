@@ -28,7 +28,6 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     @Volatile lateinit var host: IWorkerHost
 
     @Volatile lateinit var daemon: Daemon
-    private val sandboxes = ConcurrentHashMap<String, Sandbox>()
     private val containers = ConcurrentHashMap<String, Sandbox>()
 
     // A Sentry that dies without reporting init's exit was killed. The task keeps the first
@@ -53,7 +52,8 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         }
     }
 
-    fun workers(): List<WorkerRef> = sandboxes.values.map { it.spawned.worker }
+    fun workers(): List<WorkerRef> =
+        containers.values.distinctBy { it.rootID }.map { it.spawned.worker }
 
     override suspend fun create(
         containerID: String,
@@ -78,9 +78,6 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         val sandbox = Sandbox(containerID, spawned)
         var created = false
         try {
-            check(sandboxes.putIfAbsent(containerID, sandbox) == null) {
-                "Container $containerID already exists"
-            }
             check(containers.putIfAbsent(containerID, sandbox) == null) {
                 "Container $containerID already exists"
             }
@@ -97,7 +94,6 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         } finally {
             if (!created) {
                 containers.remove(containerID, sandbox)
-                sandboxes.remove(containerID, sandbox)
                 withContext(NonCancellable) {
                     runCatching { stop(sandbox) }.onFailure {}
                 }
@@ -132,12 +128,8 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         }
     }
 
-    override suspend fun start(containerID: String, stdin: Long, stdout: Long, stderr: Long): Long {
-        // Adopt transferred FDs synchronously before suspending so cancellation always closes them.
-        val stdio = longArrayOf(stdin, stdout, stderr)
-            .map<ParcelFileDescriptor?> { ParcelFileDescriptor.adoptFd(it.toInt()) }
-            .toTypedArray()
-        try {
+    override suspend fun start(containerID: String, stdin: Long, stdout: Long, stderr: Long): Long =
+        withAdoptedStdio(stdin, stdout, stderr) { stdio ->
             val sandbox = sandbox(containerID)
             if (containerID == sandbox.rootID) {
                 sandbox.sentry.start(stdio)
@@ -150,12 +142,8 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
                     },
                 )
             }
-            return sandbox.pid
-        } finally {
-            // Binder hands copies to the Sentry; these are this side's.
-            stdio.forEach { it?.close() }
+            sandbox.pid
         }
-    }
 
     override fun signal(containerID: String, signal: Int, all: Boolean) =
         sentry(containerID).signal(containerID, signal, all)
@@ -185,18 +173,10 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         stdin: Long,
         stdout: Long,
         stderr: Long,
-    ): Long {
-        val stdio = longArrayOf(stdin, stdout, stderr)
-            .map<ParcelFileDescriptor?> { ParcelFileDescriptor.adoptFd(it.toInt()) }
-            .toTypedArray()
-        try {
-            val sandbox = sandbox(containerID)
-            sandbox.sentry.restore(imagePath, stdio)
-            return sandbox.pid
-        } finally {
-            // Binder hands copies to the Sentry; these are this side's.
-            stdio.forEach { it?.close() }
-        }
+    ): Long = withAdoptedStdio(stdin, stdout, stderr) { stdio ->
+        val sandbox = sandbox(containerID)
+        sandbox.sentry.restore(imagePath, stdio)
+        sandbox.pid
     }
 
     override suspend fun writeCgroupControl(
@@ -218,7 +198,6 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             sandbox.members.isEmpty().also { empty ->
                 if (empty) {
                     sandbox.closed = true
-                    sandboxes.remove(sandbox.rootID, sandbox)
                 }
             }
         }
@@ -277,25 +256,17 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         stdout: Long,
         stderr: Long,
         listener: ExecSessionListener,
-    ): ExecSession {
-        val stdio = longArrayOf(stdin, stdout, stderr)
-            .map<ParcelFileDescriptor?> { ParcelFileDescriptor.adoptFd(it.toInt()) }
-            .toTypedArray()
-        try {
-            val session = sentry(containerID).exec(containerID, request, stdio).asSession()
-            session.addListener(
-                object : IExecSessionListener.Stub() {
-                    override fun onExit(code: Int) = listener.onExit(code)
-                },
-            )
-            return object : ExecSession {
-                override fun signal(signal: Int) = session.signal(signal)
+    ): ExecSession = withAdoptedStdio(stdin, stdout, stderr) { stdio ->
+        val session = sentry(containerID).exec(containerID, request, stdio).asSession()
+        session.addListener(
+            object : IExecSessionListener.Stub() {
+                override fun onExit(code: Int) = listener.onExit(code)
+            },
+        )
+        object : ExecSession {
+            override fun signal(signal: Int) = session.signal(signal)
 
-                override fun signalForeground(signal: Int) = session.signalForeground(signal)
-            }
-        } finally {
-            // Binder hands copies to the Sentry; these are this side's.
-            stdio.forEach { it?.close() }
+            override fun signalForeground(signal: Int) = session.signalForeground(signal)
         }
     }
 
@@ -329,6 +300,26 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
 
     private fun sandbox(containerID: String): Sandbox =
         containers[containerID] ?: error("No container $containerID")
+
+    private inline fun <T> withAdoptedStdio(
+        stdin: Long,
+        stdout: Long,
+        stderr: Long,
+        block: (Array<ParcelFileDescriptor?>) -> T,
+    ): T {
+        // Adopt transferred FDs synchronously before suspending so cancellation always closes them.
+        val stdio = arrayOf<ParcelFileDescriptor?>(
+            ParcelFileDescriptor.adoptFd(stdin.toInt()),
+            ParcelFileDescriptor.adoptFd(stdout.toInt()),
+            ParcelFileDescriptor.adoptFd(stderr.toInt()),
+        )
+        return try {
+            block(stdio)
+        } finally {
+            // Binder hands copies to the Sentry; these are this side's.
+            stdio.forEach { it?.close() }
+        }
+    }
 
     private fun sentry(containerID: String): ISentry = sandbox(containerID).sentry
 }

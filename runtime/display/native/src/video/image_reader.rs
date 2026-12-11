@@ -3,7 +3,7 @@
 //! plane extraction when CPU readback is explicitly requested).
 
 use std::ffi::c_void;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -269,7 +269,7 @@ impl VideoImageReader {
         Ok(Some(OwnedVideoImage {
             image,
             ahb,
-            acquire_fence: Mutex::new(acquire_fence),
+            acquire_fence,
             release_fence: Mutex::new(None),
             width: w.max(1),
             height: h.max(1),
@@ -302,7 +302,7 @@ impl Drop for VideoImageReader {
 pub struct OwnedVideoImage {
     image: NonNull<AImage>,
     ahb: OwnedAhb,
-    acquire_fence: Mutex<Option<OwnedFd>>,
+    acquire_fence: Option<OwnedFd>,
     release_fence: Mutex<Option<OwnedFd>>,
     pub width: i32,
     pub height: i32,
@@ -325,11 +325,7 @@ impl OwnedVideoImage {
     }
 
     pub fn dup_acquire_fence(&self) -> Option<OwnedFd> {
-        let guard = self
-            .acquire_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.as_ref().and_then(|fd| dup(fd).ok())
+        self.acquire_fence.as_ref().and_then(|fd| dup(fd).ok())
     }
 
     pub fn record_release_fence(&self, fence: OwnedFd) {
@@ -350,7 +346,7 @@ impl OwnedVideoImage {
             );
         }
         if let Some(fence) = self.dup_acquire_fence() {
-            wait_sync_fd(fence.as_raw_fd(), 2_000);
+            wait_sync_fd(fence.as_fd(), 2_000);
         }
 
         let mut num_planes = 0i32;
@@ -484,14 +480,14 @@ impl Drop for OwnedVideoImage {
     }
 }
 
-fn wait_sync_fd(fd: i32, timeout_ms: i32) {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
+fn wait_sync_fd(fd: BorrowedFd<'_>, timeout_ms: u64) {
+    let mut pfds = [rustix::event::PollFd::new(
+        &fd,
+        rustix::event::PollFlags::IN,
+    )];
+    let timeout = rustix::event::Timespec {
+        tv_sec: (timeout_ms / 1_000) as _,
+        tv_nsec: ((timeout_ms % 1_000) * 1_000_000) as _,
     };
-    // SAFETY: Valid single-element `pollfd` on stack.
-    unsafe {
-        let _ = libc::poll(&mut pfd, 1, timeout_ms);
-    }
+    let _ = rustix::event::poll(&mut pfds, Some(&timeout));
 }

@@ -1,16 +1,15 @@
 use super::*;
-use crate::window::Window;
+use crate::{display::Display, window::Window};
+use std::sync::{Arc, Mutex};
 
-pub unsafe fn CreateWindowSurface(
+fn create_window_surface_for(
     d: EGLDisplay,
+    logical: &Display,
     c: EGLConfig,
     win: EGLNativeWindowType,
     a: *const i32,
 ) -> EGLSurface {
-    let Some(logical) = display::get(d) else {
-        return call!(CreateWindowSurface, ptr::null(), d, c, win, a);
-    };
-    let raw = target!(d, ptr::null(), &[], ptr::null());
+    let raw = logical.raw as EGLDisplay;
     if win.is_null() {
         backend::error(e::BAD_NATIVE_WINDOW);
         return ptr::null();
@@ -62,15 +61,33 @@ pub unsafe fn CreateWindowSurface(
     surface
 }
 
+pub unsafe fn CreateWindowSurface(
+    d: EGLDisplay,
+    c: EGLConfig,
+    win: EGLNativeWindowType,
+    a: *const i32,
+) -> EGLSurface {
+    let Ok(logical) = display::logical_target(d) else {
+        return ptr::null();
+    };
+    let Some(logical) = logical else {
+        return call!(CreateWindowSurface, ptr::null(), d, c, win, a);
+    };
+    create_window_surface_for(d, &logical, c, win, a)
+}
+
 pub unsafe fn CreatePlatformWindowSurface(
     d: EGLDisplay,
     c: EGLConfig,
     win: *mut c_void,
     mut a: *const EGLAttrib,
 ) -> EGLSurface {
-    if display::get(d).is_none() {
+    let Ok(logical) = display::logical_target(d) else {
+        return ptr::null();
+    };
+    let Some(logical) = logical else {
         return call!(CreatePlatformWindowSurface, ptr::null(), d, c, win, a);
-    }
+    };
     if win.is_null() {
         backend::error(e::BAD_NATIVE_WINDOW);
         return ptr::null();
@@ -89,8 +106,8 @@ pub unsafe fn CreatePlatformWindowSurface(
             a = a.add(2);
         }
         attrs.push(e::NONE as _);
-        CreateWindowSurface(d, c, win, attrs.as_ptr())
     }
+    create_window_surface_for(d, &logical, c, win, attrs.as_ptr())
 }
 
 pub unsafe fn CreatePlatformWindowSurfaceEXT(
@@ -99,15 +116,17 @@ pub unsafe fn CreatePlatformWindowSurfaceEXT(
     win: *mut c_void,
     a: *const i32,
 ) -> EGLSurface {
-    if display::get(d).is_none() {
+    let Ok(logical) = display::logical_target(d) else {
+        return ptr::null();
+    };
+    let Some(logical) = logical else {
         return call!(CreatePlatformWindowSurfaceEXT, ptr::null(), d, c, win, a);
-    }
+    };
     if win.is_null() {
         backend::error(e::BAD_NATIVE_WINDOW);
         return ptr::null();
     }
-    // SAFETY: EGL_EXT_platform_wayland passes struct wl_egl_window* directly and EGLint attributes.
-    unsafe { CreateWindowSurface(d, c, win, a) }
+    create_window_surface_for(d, &logical, c, win, a)
 }
 
 macro_rules! pixmap {
@@ -170,9 +189,13 @@ pub unsafe fn DestroySurface(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
     r
 }
 
-fn swap_buffers_inner(d: EGLDisplay, s: EGLSurface, damage: Option<&[i32]>) -> EGLBoolean {
-    let raw = target!(d, ptr::null(), &[s], e::FALSE);
-    let Some(window) = display::window(s).or_else(|| {
+fn swap_buffers_resolved(
+    raw: EGLDisplay,
+    window: Option<Arc<Mutex<Window>>>,
+    s: EGLSurface,
+    damage: Option<&[i32]>,
+) -> EGLBoolean {
+    let Some(window) = window.or_else(|| {
         display::current(|c| {
             let f = backend::get()?.f.GetCurrentSurface?;
             // SAFETY: querying the thread's retained draw surface needs no writable output.
@@ -208,7 +231,10 @@ pub unsafe fn SwapBuffers(d: EGLDisplay, s: EGLSurface) -> EGLBoolean {
             unsafe { (mg.swap_buffers)(d, s) }
         });
     }
-    swap_buffers_inner(d, s, None)
+    let Some((raw, _, window)) = display::target_with_window(d, s) else {
+        return e::FALSE;
+    };
+    swap_buffers_resolved(raw, window, s, None)
 }
 
 macro_rules! damage {
@@ -220,7 +246,10 @@ macro_rules! damage {
                     unsafe { (mg.$mg_field)(d, s, r, n) }
                 });
             }
-            if display::get(d).is_none() {
+            let Some((raw, is_logical, window)) = display::target_with_window(d, s) else {
+                return e::FALSE;
+            };
+            if !is_logical {
                 return call!($name, e::FALSE, d, s, r, n);
             }
             if n < 0 || (n > 0 && r.is_null()) {
@@ -233,7 +262,7 @@ macro_rules! damage {
             } else {
                 None
             };
-            swap_buffers_inner(d, s, rects)
+            swap_buffers_resolved(raw, window, s, rects)
         }
     };
 }
@@ -241,8 +270,11 @@ damage!(SwapBuffersWithDamageEXT, swap_buffers_with_damage_ext);
 damage!(SwapBuffersWithDamageKHR, swap_buffers_with_damage_khr);
 
 pub unsafe fn SwapInterval(d: EGLDisplay, n: i32) -> EGLBoolean {
-    let raw = target!(d, ptr::null(), &[], e::FALSE);
-    if display::get(d).is_some() {
+    let Ok(logical) = display::logical_target(d) else {
+        return e::FALSE;
+    };
+    let raw = logical.as_ref().map_or(d, |l| l.raw as _);
+    if logical.is_some() {
         let (bound, window) = display::current(|c| (c.display, c.draw.clone()));
         if bound != d as usize {
             backend::error(e::BAD_SURFACE);

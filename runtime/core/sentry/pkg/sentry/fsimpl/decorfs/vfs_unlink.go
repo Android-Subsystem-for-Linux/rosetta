@@ -88,14 +88,9 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 	// deletion is allowed.
 	var child *dentry
 	if parent.inode.mode.Load()&linux.ModeSticky == 0 {
-		var ok bool
 		parent.childrenMu.Lock()
-		child, ok = parent.children[name]
+		child = parent.children[name]
 		parent.childrenMu.Unlock()
-		if ok && child == nil {
-			// Hit a negative cached entry, child doesn't exist.
-			return linuxerr.ENOENT
-		}
 	} else {
 		child, err = fs.getChildLocked(ctx, parent, name, &ds)
 		if err != nil {

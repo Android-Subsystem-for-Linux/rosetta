@@ -3,27 +3,7 @@
 load("@rules_java//java:defs.bzl", "java_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 
-def _jvm_grpc_kotlin_codegen_impl(ctx):
-    java_srcjar = ctx.actions.declare_file(ctx.attr.name + "_java.srcjar")
-    kt_srcjar = ctx.actions.declare_file(ctx.attr.name + "_kt.srcjar")
-
-    proto_files = ctx.files.srcs
-    proto_import_root = ctx.attr.import_root or ctx.label.package
-
-    # Include protobuf well-known types directory from @protobuf
-    wkt_roots = []
-    seen = {}
-    for f in ctx.files._wkt_protos:
-        # e.g. external/protobuf+/src/google/protobuf/empty.proto -> external/protobuf+/src
-        idx = f.path.find("/google/protobuf/")
-        if idx > 0:
-            root = f.path[:idx]
-            if root not in seen:
-                seen[root] = True
-                wkt_roots.append(root)
-
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
-    script = """
+_CODEGEN_SCRIPT = """
 import os, subprocess, sys, tempfile, zipfile
 
 protoc, grpc_java, grpc_kt, java_out, kt_out = sys.argv[1:6]
@@ -48,94 +28,41 @@ def pack_zip(src_dir, dest_zip):
 
 with tempfile.TemporaryDirectory() as td:
     jdir = os.path.join(td, "java")
-    kdir = os.path.join(td, "kt")
     os.makedirs(jdir)
-    os.makedirs(kdir)
     cmd = [protoc]
     for inc in includes:
         cmd.append("-I" + inc)
-    cmd.extend([
-        "--plugin=protoc-gen-grpc-java=" + os.path.abspath(grpc_java),
-        "--plugin=protoc-gen-grpc-kt=" + os.path.abspath(grpc_kt),
-        "--java_out=" + jdir,
-        "--grpc-java_out=" + jdir,
-        "--grpc-kt_out=" + kdir,
-    ])
+    cmd.append("--java_out=" + jdir)
+    kdir = ""
+    if kt_out:
+        kdir = os.path.join(td, "kt")
+        os.makedirs(kdir)
+        cmd.extend([
+            "--plugin=protoc-gen-grpc-java=" + os.path.abspath(grpc_java),
+            "--plugin=protoc-gen-grpc-kt=" + os.path.abspath(grpc_kt),
+            "--grpc-java_out=" + jdir,
+            "--grpc-kt_out=" + kdir,
+        ])
     cmd.extend(protos)
     subprocess.run(cmd, check=True)
     pack_zip(jdir, java_out)
-    pack_zip(kdir, kt_out)
+    if kt_out:
+        pack_zip(kdir, kt_out)
 """
-    cmd_args = [
-        "-c",
-        script,
-        ctx.executable._protoc.path,
-        ctx.executable._grpc_java.path,
-        ctx.executable._grpc_kt.path,
-        java_srcjar.path,
-        kt_srcjar.path,
-        proto_import_root,
-    ] + wkt_roots + ["--"] + [f.path for f in proto_files]
 
-    ctx.actions.run(
-        mnemonic = "JvmGrpcKotlinProto",
-        progress_message = "Generating Java + gRPC Kotlin protos for %{label}",
-        executable = py_exe,
-        arguments = cmd_args,
-        inputs = depset(proto_files + ctx.files._wkt_protos),
-        tools = [
-            ctx.attr._protoc[DefaultInfo].files_to_run,
-            ctx.attr._grpc_java[DefaultInfo].files_to_run,
-            ctx.attr._grpc_kt[DefaultInfo].files_to_run,
-        ],
-        outputs = [java_srcjar, kt_srcjar],
-    )
-
-    return [
-        DefaultInfo(files = depset([java_srcjar, kt_srcjar])),
-        OutputGroupInfo(
-            java_srcjar = depset([java_srcjar]),
-            kt_srcjar = depset([kt_srcjar]),
-        ),
-    ]
-
-_jvm_grpc_kotlin_codegen = rule(
-    implementation = _jvm_grpc_kotlin_codegen_impl,
-    attrs = {
-        "srcs": attr.label_list(allow_files = [".proto"], mandatory = True),
-        "import_root": attr.string(default = ""),
-        "_protoc": attr.label(
-            default = Label("//bazel/rules:protoc"),
-            executable = True,
-            cfg = "exec",
-        ),
-        "_grpc_java": attr.label(
-            default = Label("//bazel/toolchains/grpc:protoc_gen_grpc_java"),
-            executable = True,
-            cfg = "exec",
-        ),
-        "_grpc_kt": attr.label(
-            default = Label("//bazel/toolchains/grpc:protoc_gen_grpc_kotlin"),
-            executable = True,
-            cfg = "exec",
-        ),
-        "_wkt_protos": attr.label(
-            default = Label("@protobuf//:well_known_type_protos"),
-            allow_files = True,
-        ),
-    },
-    toolchains = ["@rules_python//python:toolchain_type"],
-)
-
-def _jvm_java_proto_codegen_impl(ctx):
+def _jvm_proto_codegen_impl(ctx):
+    with_grpc = ctx.attr.grpc
     java_srcjar = ctx.actions.declare_file(ctx.attr.name + "_java.srcjar")
+    kt_srcjar = ctx.actions.declare_file(ctx.attr.name + "_kt.srcjar") if with_grpc else None
 
     proto_files = ctx.files.srcs
     proto_import_root = ctx.attr.import_root or ctx.label.package
 
+    # Include protobuf well-known types directory from @protobuf
     wkt_roots = []
     seen = {}
     for f in ctx.files._wkt_protos:
+        # e.g. external/protobuf+/src/google/protobuf/empty.proto -> external/protobuf+/src
         idx = f.path.find("/google/protobuf/")
         if idx > 0:
             root = f.path[:idx]
@@ -144,60 +71,54 @@ def _jvm_java_proto_codegen_impl(ctx):
                 wkt_roots.append(root)
 
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
-    script = """
-import os, subprocess, sys, tempfile, zipfile
+    tools = [ctx.attr._protoc[DefaultInfo].files_to_run]
+    outputs = [java_srcjar]
+    if with_grpc:
+        tools.extend([
+            ctx.attr.grpc_java[DefaultInfo].files_to_run,
+            ctx.attr.grpc_kt[DefaultInfo].files_to_run,
+        ])
+        outputs.append(kt_srcjar)
 
-protoc, java_out = sys.argv[1:3]
-rest = sys.argv[3:]
-sep = rest.index("--")
-includes = rest[:sep]
-protos = rest[sep + 1:]
-
-with tempfile.TemporaryDirectory() as td:
-    cmd = [protoc]
-    for inc in includes:
-        cmd.append("-I" + inc)
-    cmd.append("--java_out=" + td)
-    cmd.extend(protos)
-    subprocess.run(cmd, check=True)
-    entries = []
-    for root, _, files in os.walk(td):
-        for fn in files:
-            full = os.path.join(root, fn)
-            rel = os.path.relpath(full, td).replace(os.sep, "/")
-            entries.append((rel, full))
-    entries.sort()
-    with zipfile.ZipFile(java_out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for rel, full in entries:
-            zi = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
-            with open(full, "rb") as f:
-                zf.writestr(zi, f.read())
-"""
     cmd_args = [
         "-c",
-        script,
+        _CODEGEN_SCRIPT,
         ctx.executable._protoc.path,
+        ctx.executable.grpc_java.path if with_grpc else "",
+        ctx.executable.grpc_kt.path if with_grpc else "",
         java_srcjar.path,
+        kt_srcjar.path if with_grpc else "",
         proto_import_root,
     ] + wkt_roots + ["--"] + [f.path for f in proto_files]
 
     ctx.actions.run(
-        mnemonic = "JvmJavaProto",
-        progress_message = "Generating Java protos for %{label}",
+        mnemonic = "JvmGrpcKotlinProto" if with_grpc else "JvmJavaProto",
+        progress_message = ("Generating Java + gRPC Kotlin protos for %{label}" if with_grpc else "Generating Java protos for %{label}"),
         executable = py_exe,
         arguments = cmd_args,
         inputs = depset(proto_files + ctx.files._wkt_protos),
-        tools = [ctx.attr._protoc[DefaultInfo].files_to_run],
-        outputs = [java_srcjar],
+        tools = tools,
+        outputs = outputs,
     )
 
-    return [DefaultInfo(files = depset([java_srcjar]))]
+    if with_grpc:
+        return [
+            DefaultInfo(files = depset(outputs)),
+            OutputGroupInfo(
+                java_srcjar = depset([java_srcjar]),
+                kt_srcjar = depset([kt_srcjar]),
+            ),
+        ]
+    return [DefaultInfo(files = depset(outputs))]
 
-_jvm_java_proto_codegen = rule(
-    implementation = _jvm_java_proto_codegen_impl,
+_jvm_proto_codegen = rule(
+    implementation = _jvm_proto_codegen_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = [".proto"], mandatory = True),
         "import_root": attr.string(default = ""),
+        "grpc": attr.bool(default = False),
+        "grpc_java": attr.label(executable = True, cfg = "exec"),
+        "grpc_kt": attr.label(executable = True, cfg = "exec"),
         "_protoc": attr.label(
             default = Label("//bazel/rules:protoc"),
             executable = True,
@@ -214,7 +135,7 @@ _jvm_java_proto_codegen = rule(
 def jvm_proto_library(name, srcs, import_root = "", visibility = None):
     """Generates and compiles plain Java Protobuf messages without gRPC dependencies."""
     gen = name + "_gen"
-    _jvm_java_proto_codegen(
+    _jvm_proto_codegen(
         name = gen,
         srcs = srcs,
         import_root = import_root,
@@ -235,10 +156,13 @@ def jvm_grpc_kotlin_proto_library(name, srcs, import_root = "", deps = [], expor
     kt_src = name + "_kt_srcjar"
     java_lib = name + "_java"
 
-    _jvm_grpc_kotlin_codegen(
+    _jvm_proto_codegen(
         name = gen,
         srcs = srcs,
         import_root = import_root,
+        grpc = True,
+        grpc_java = Label("//bazel/toolchains/grpc:protoc_gen_grpc_java"),
+        grpc_kt = Label("//bazel/toolchains/grpc:protoc_gen_grpc_kotlin"),
     )
     native.filegroup(name = java_src, srcs = [":" + gen], output_group = "java_srcjar")
     native.filegroup(name = kt_src, srcs = [":" + gen], output_group = "kt_srcjar")

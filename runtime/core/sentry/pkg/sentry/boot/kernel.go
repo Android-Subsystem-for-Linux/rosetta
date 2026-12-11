@@ -27,7 +27,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
-	"gvisor.dev/gvisor/pkg/sentry/limits"
 	"gvisor.dev/gvisor/pkg/sentry/loader"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
@@ -92,42 +91,28 @@ func configureTotalMemory(spec *specs.Spec) error {
 }
 
 type Runtime struct {
-	ID             string
+	containerState
 	Kernel         *kernel.Kernel
-	Spec           *specs.Spec
 	RootCreds      *auth.Credentials
-	SetupCreds     *auth.Credentials
-	TaskCreds      *auth.Credentials
 	UserNS         *auth.UserNamespace
 	multiContainer bool
 	virtgpuEnabled bool
 	videoEnabled   bool
-	virtgpuSocket  string
 	graphicsCaps   virtgpu.HostCaps
 	closed         atomic.Bool
 	closeMu        sync.Mutex
 	mu             sync.Mutex
 	staged         bool
 	restored       bool
-	started        bool
 	paused         bool
-	exited         bool
-	exitCode       int32
-	rootMount      *vfs.MountNamespace
 	waylandLockFD  *vfs.FileDescription
-	pidNS          *kernel.PIDNamespace
-	utsNS          *kernel.UTSNamespace
-	ipcNS          *kernel.IPCNamespace
-	subs           map[string]*subcontainer // protected by mu
+	subs           map[string]*containerState // protected by mu
 	kernelIO       kernelIO
 	blockProfile   sync.Mutex
 	mutexProfile   sync.Mutex
 	fdTable        *kernel.FDTable
-	limits         *limits.LimitSet
 	sources        Sources
 	decorfs        *decorfs.FilesystemType
-	initTG         *kernel.ThreadGroup
-	initTTY        *kernel.TTY
 	gateway        *gateway.Gateway
 	links          map[string]hostLink               // protected by mu
 	redirects      map[redirectKey]*gateway.Redirect // protected by mu
@@ -160,26 +145,33 @@ func containerCredentials(spec *specs.Spec, userNS *auth.UserNamespace) (root, t
 			}
 		}
 	}
-	root = auth.NewRootCredentials(userNS)
-	user := spec.Process.User
+	task, err = processCredentials(spec.Process, userNS)
+	if err != nil {
+		return nil, nil, err
+	}
+	return auth.NewRootCredentials(userNS), task, nil
+}
+
+func processCredentials(process *specs.Process, userNS *auth.UserNamespace) (*auth.Credentials, error) {
+	user := process.User
 	kuid := userNS.MapToKUID(auth.UID(user.UID))
 	kgid := userNS.MapToKGID(auth.GID(user.GID))
 	if !kuid.Ok() || !kgid.Ok() {
-		return nil, nil, fmt.Errorf("boot: OCI UID/GID 无效")
+		return nil, fmt.Errorf("boot: OCI UID/GID 无效")
 	}
 	extra := make([]auth.KGID, 0, len(user.AdditionalGids))
 	for _, id := range user.AdditionalGids {
 		mapped := userNS.MapToKGID(auth.GID(id))
 		if !mapped.Ok() {
-			return nil, nil, fmt.Errorf("boot: OCI 附加组无效: %d", id)
+			return nil, fmt.Errorf("boot: OCI 附加组无效: %d", id)
 		}
 		extra = append(extra, mapped)
 	}
-	caps, err := specutils.Capabilities(true, spec.Process.Capabilities)
+	caps, err := specutils.Capabilities(true, process.Capabilities)
 	if err != nil {
-		return nil, nil, fmt.Errorf("boot: OCI 能力: %w", err)
+		return nil, fmt.Errorf("boot: OCI 能力: %w", err)
 	}
-	return root, auth.NewUserCredentials(kuid, kgid, extra, caps, userNS), nil
+	return auth.NewUserCredentials(kuid, kgid, extra, caps, userNS), nil
 }
 
 // kernelOptions are the OCI annotations that configure kernel objects.
@@ -348,12 +340,15 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	ipcNS := k.RootIPCNamespace()
 	ipcNS.IncRef()
 	r = &Runtime{
-		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
+		containerState: containerState{
+			Spec: spec, TaskCreds: taskCreds,
+			pidNS: pidNS, utsNS: utsNS, ipcNS: ipcNS,
+		},
+		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
 		virtgpuEnabled: opts.virtgpuSocket != "", videoEnabled: videoSocket != "",
-		virtgpuSocket: opts.virtgpuSocket, graphicsCaps: hostCaps,
-		pidNS: pidNS, utsNS: utsNS, ipcNS: ipcNS,
-		decorfs: decorfsType, sources: sources, gateway: opts.network.gateway,
+		graphicsCaps: hostCaps,
+		decorfs:      decorfsType, sources: sources, gateway: opts.network.gateway,
 	}
 	defer func() {
 		if resultErr != nil {
@@ -422,18 +417,7 @@ func (r *Runtime) Close() {
 			r.waylandLockFD.DecRef(ctx)
 			r.waylandLockFD = nil
 		}
-		if r.rootMount != nil {
-			r.rootMount.DecRef(ctx)
-		}
-		if r.pidNS != nil {
-			r.pidNS.DecRef(ctx)
-		}
-		if r.utsNS != nil {
-			r.utsNS.DecRef(ctx)
-		}
-		if r.ipcNS != nil {
-			r.ipcNS.DecRef(ctx)
-		}
+		r.release(ctx)
 		r.Kernel.Release()
 	}
 }

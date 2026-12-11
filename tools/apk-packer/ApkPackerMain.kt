@@ -1,5 +1,6 @@
 package buildtools.apk
 
+import buildtools.common.BridgeSupport
 import com.android.apksig.ApkSigner
 import com.android.apksig.KeyConfig
 import com.android.tools.profgen.Apk
@@ -17,7 +18,6 @@ import java.nio.file.Path
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
-import java.time.LocalDateTime
 import java.util.TreeMap
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -33,8 +33,6 @@ import java.util.zip.ZipOutputStream
  *  5. APK Signature Scheme v2/v3 via apksig preserving 16 KB alignment
  */
 object ApkPackerMain {
-    private val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
-
     private class EntryData(val bytes: ByteArray, val stored: Boolean)
 
     private data class CliConfig(
@@ -57,7 +55,7 @@ object ApkPackerMain {
 
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val cfg = parseArgs(expandArgs(rawArgs))
+        val cfg = parseArgs(BridgeSupport.expandArgs(rawArgs))
         val entries = TreeMap<String, EntryData>()
         val services = TreeMap<String, LinkedHashSet<String>>()
         val replaceDex = cfg.dexZip != null
@@ -299,7 +297,7 @@ object ApkPackerMain {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip.toFile()))).use { zos ->
             for ((name, ed) in entries) {
                 val ze = ZipEntry(name).apply {
-                    timeLocal = FIXED_ZIP_TIME
+                    timeLocal = BridgeSupport.FIXED_ZIP_TIME
                     if (ed.stored) {
                         method = ZipEntry.STORED
                         size = ed.bytes.size.toLong()
@@ -364,18 +362,5 @@ object ApkPackerMain {
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") }
             .forEach(set::add)
-    }
-
-    private fun expandArgs(rawArgs: Array<String>): List<String> = buildList {
-        for (arg in rawArgs) {
-            if (arg.startsWith("@")) {
-                Files.readAllLines(Path.of(arg.substring(1)), StandardCharsets.UTF_8)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .forEach(::add)
-            } else {
-                add(arg)
-            }
-        }
     }
 }

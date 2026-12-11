@@ -1,6 +1,5 @@
 package com.github.rosetta.app
 
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,7 +26,6 @@ import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -39,10 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.github.rosetta.app.RosettaTheme.elevatedSurface
-import com.github.rosetta.app.RosettaTheme.scaleOf
 import com.github.rosetta.sys.display.DisplayInputBridge
-import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * Thumb-reachable remote-desktop control hub anchored to the bottom safe area:
@@ -101,7 +96,7 @@ internal object DisplayControlHub {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 HubHeader(state, actions)
                 Spacer(Modifier.height(14.dp))
-                ModeSwitcher(state.touchMode, actions::onSelectTouchMode)
+                ModeSwitcher(state.prefs.touchMode, actions::onSelectTouchMode)
                 Spacer(Modifier.height(12.dp))
                 ActionGrid(state, zoomState, actions)
             }
@@ -111,20 +106,7 @@ internal object DisplayControlHub {
     @Composable
     private fun HubHeader(state: DisplayUiState, actions: DisplayUiState.Actions) {
         val tokens = RosettaTheme.tokens
-        val ds = state.displayState
-        val hz = if (ds.refreshMhz > 0) ds.refreshMhz / 1000 else 60
-        val logicalW = (ds.width / state.resolvedScale.coerceAtLeast(1f)).roundToInt()
-        val logicalH = (ds.height / state.resolvedScale.coerceAtLeast(1f)).roundToInt()
-        val statusLine = if (logicalW > 0 && logicalH > 0) {
-            val scaleStr = String.format(Locale.US, "%.1f×", state.resolvedScale)
-            stringResource(R.string.display_status_logical, logicalW, logicalH, scaleStr, hz)
-        } else {
-            stringResource(R.string.display_status_hz, hz)
-        }
-        val exitInteraction = remember { MutableInteractionSource() }
-        val closeInteraction = remember { MutableInteractionSource() }
-        val exitScale = RosettaTheme.rememberPressScale(exitInteraction)
-        val closeScale = RosettaTheme.rememberPressScale(closeInteraction)
+        val statusLine = state.logicalStatusText()
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -160,17 +142,12 @@ internal object DisplayControlHub {
             }
             Spacer(Modifier.width(8.dp))
             Row(
-                modifier = Modifier
-                    .scaleOf(exitScale)
-                    .clip(RosettaTheme.Shapes.pill)
-                    .background(tokens.dangerBg)
-                    .border(1.dp, tokens.dangerInk.copy(alpha = 0.24f), RosettaTheme.Shapes.pill)
-                    .clickable(
-                        interactionSource = exitInteraction,
-                        indication = LocalIndication.current,
-                        onClick = actions::onExit,
-                    )
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                modifier = RosettaTheme.pressableSurface(
+                    shape = RosettaTheme.Shapes.pill,
+                    backgroundColor = tokens.dangerBg,
+                    borderColor = tokens.dangerInk.copy(alpha = 0.24f),
+                    onClick = actions::onExit,
+                ).padding(horizontal = 11.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -189,17 +166,13 @@ internal object DisplayControlHub {
             }
             Spacer(Modifier.width(6.dp))
             Box(
-                modifier = Modifier
-                    .scaleOf(closeScale)
-                    .size(32.dp)
-                    .clip(RosettaTheme.Shapes.md)
-                    .background(tokens.surfaceSubtle)
-                    .border(1.dp, tokens.border, RosettaTheme.Shapes.md)
-                    .clickable(
-                        interactionSource = closeInteraction,
-                        indication = LocalIndication.current,
-                        onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                    ),
+                modifier = RosettaTheme.pressableSurface(
+                    shape = RosettaTheme.Shapes.md,
+                    backgroundColor = tokens.surfaceSubtle,
+                    modifier = Modifier.size(32.dp),
+                    borderColor = tokens.border,
+                    onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -229,22 +202,16 @@ internal object DisplayControlHub {
         ) {
             for ((mode, icon, labelRes) in MODES) {
                 val active = mode == current
-                val interaction = remember(mode) { MutableInteractionSource() }
-                val scale = RosettaTheme.rememberPressScale(interaction)
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .scaleOf(scale)
-                        .clip(RosettaTheme.Shapes.lg)
-                        .background(if (active) tokens.primary else tokens.surfaceSubtle)
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = LocalIndication.current,
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(mode)
-                        }
-                        .padding(vertical = 9.dp, horizontal = 6.dp),
+                    modifier = RosettaTheme.pressableSurface(
+                        shape = RosettaTheme.Shapes.lg,
+                        backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
+                        modifier = Modifier.weight(1f),
+                        key = mode,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelect(mode)
+                    }.padding(vertical = 9.dp, horizontal = 6.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -274,7 +241,7 @@ internal object DisplayControlHub {
         zoomState: FloatState,
         actions: DisplayUiState.Actions,
     ) {
-        val orientLabel = when (state.orientation) {
+        val orientLabel = when (state.prefs.orientation) {
             DisplayPreferences.OrientationMode.AUTO -> stringResource(R.string.display_orient_auto)
 
             DisplayPreferences.OrientationMode.LANDSCAPE ->
@@ -303,7 +270,7 @@ internal object DisplayControlHub {
                 ActionTile(
                     icon = DisplayIcons.Mouse,
                     label = stringResource(R.string.display_action_mouse),
-                    active = state.showVirtualMouse,
+                    active = state.prefs.showVirtualMouse,
                     onClick = {
                         actions.onToggleVirtualMouse()
                         actions.onOpenPanel(DisplayUiState.ActivePanel.NONE)
@@ -320,7 +287,7 @@ internal object DisplayControlHub {
                 ActionTile(
                     icon = DisplayIcons.Rotate,
                     label = orientLabel,
-                    active = state.orientation != DisplayPreferences.OrientationMode.AUTO,
+                    active = state.prefs.orientation != DisplayPreferences.OrientationMode.AUTO,
                     onClick = actions::onCycleOrientation,
                     modifier = Modifier.weight(1f),
                 )
@@ -385,26 +352,17 @@ internal object DisplayControlHub {
     ) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
-        val interaction = remember { MutableInteractionSource() }
-        val scale = RosettaTheme.rememberPressScale(interaction, pressedScale = 0.96f)
         Column(
-            modifier = modifier
-                .scaleOf(scale)
-                .clip(RosettaTheme.Shapes.xl)
-                .background(if (active) tokens.primary else tokens.surfaceSubtle)
-                .border(
-                    1.dp,
-                    if (active) tokens.primary else tokens.border,
-                    RosettaTheme.Shapes.xl,
-                )
-                .clickable(
-                    interactionSource = interaction,
-                    indication = LocalIndication.current,
-                ) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
-                .padding(vertical = 11.dp, horizontal = 4.dp),
+            modifier = RosettaTheme.pressableSurface(
+                shape = RosettaTheme.Shapes.xl,
+                backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
+                modifier = modifier,
+                borderColor = if (active) tokens.primary else tokens.border,
+                pressedScale = 0.96f,
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }.padding(vertical = 11.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(

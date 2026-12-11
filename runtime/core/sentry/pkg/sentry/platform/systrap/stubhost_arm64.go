@@ -330,13 +330,10 @@ type stubSession struct {
 	disposeOnce sync.Once
 	subprocess  *subprocess
 	attachment  *hostedhost.Attachment
-	// A failed bootstrap can lose its reply after handing the message to an
-	// executor. Without its Binder, retain that allocation until Sentry exits.
-	bootstrapUnconfirmed bool
-	done                 chan struct{}
-	initialized          atomic.Bool
-	deadOnce             sync.Once
-	shared               []sharedRegion
+	done        chan struct{}
+	initialized atomic.Bool
+	deadOnce    sync.Once
+	shared      []sharedRegion
 	// counted 表示本次借出已计入 owner.active；idleAt 是归还进池的时刻。
 	// 两者都受 owner.pool.mu 保护。
 	counted           bool
@@ -484,7 +481,6 @@ func (p *Systrap) newHostedSubprocess(disablePatching bool) (result *subprocess,
 	}
 	attachment, err := p.stubHost.host.Attach(context.Background(), config, s.memoryFile)
 	if err != nil {
-		h.bootstrapUnconfirmed = errors.Is(err, hostedhost.ErrUnconfirmedBootstrap)
 		return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
 	}
 	h.attachment = attachment
@@ -763,11 +759,7 @@ func (s *subprocess) disposeHosted() {
 			if t.sentryAddr != 0 {
 				hostsyscall.RawSyscallErrno(unix.SYS_MUNMAP, t.sentryAddr, syscallThreadMessageSize, 0)
 			}
-			if h.bootstrapUnconfirmed {
-				h.owner.retainMemoryFile.Store(true)
-			} else {
-				s.memoryFile.DecRef(t.stackRange)
-			}
+			s.memoryFile.DecRef(t.stackRange)
 		}
 	})
 }

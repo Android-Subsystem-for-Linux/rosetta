@@ -45,13 +45,13 @@ func mountDecorFSProbePolicies(t *testing.T, source string, readonly, requireDir
 		beforeMount()
 	}
 	ctx := runtime.Kernel.SupervisorContext()
-	mns, err := fs.NewMountNamespace(ctx, runtime.SetupCreds, "rootfs", tmpfs.Name,
+	mns, err := fs.NewMountNamespace(ctx, runtime.RootCreds, "rootfs", tmpfs.Name,
 		&vfs.MountOptions{ReadOnly: true, Locked: true}, runtime.Kernel)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mns.DecRef(ctx)
-	mount, err := fs.MountDisconnected(ctx, runtime.SetupCreds, "root", decorfs.Name, &vfs.MountOptions{
+	mount, err := fs.MountDisconnected(ctx, runtime.RootCreds, "root", decorfs.Name, &vfs.MountOptions{
 		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true, InternalData: prepared},
 	})
 	if err != nil {
@@ -60,7 +60,7 @@ func mountDecorFSProbePolicies(t *testing.T, source string, readonly, requireDir
 	defer mount.DecRef(ctx)
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
-	if err := fs.ConnectMountAt(ctx, runtime.SetupCreds, mount, &vfs.PathOperation{Root: root, Start: root}); err != nil {
+	if err := fs.ConnectMountAt(ctx, runtime.RootCreds, mount, &vfs.PathOperation{Root: root, Start: root}); err != nil {
 		t.Fatal(err)
 	}
 	mns.IncRef()
@@ -88,7 +88,7 @@ func TestDecorFSRegularFiles(t *testing.T) {
 		ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
 		fs := runtime.Kernel.VFS()
 		root := decorFSProbeRoot(t, runtime)
-		file, err := fs.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/hello"), &vfs.OpenOptions{Flags: linux.O_RDONLY})
+		file, err := fs.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/hello"), &vfs.OpenOptions{Flags: linux.O_RDONLY})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +98,7 @@ func TestDecorFSRegularFiles(t *testing.T) {
 		}
 		file.DecRef(ctx)
 
-		file, err = fs.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/new"), &vfs.OpenOptions{
+		file, err = fs.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/new"), &vfs.OpenOptions{
 			Flags: linux.O_CREAT | linux.O_EXCL | linux.O_RDWR, Mode: 0o640,
 		})
 		if err != nil {
@@ -111,38 +111,38 @@ func TestDecorFSRegularFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		file.DecRef(ctx)
-		if err := fs.SetXattrAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/new"), &vfs.SetXattrOptions{
+		if err := fs.SetXattrAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/new"), &vfs.SetXattrOptions{
 			Name: "user.decorfs", Value: "shared",
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := fs.LinkAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/new"), decorFSProbePath(root, "/link")); err != nil {
+		if err := fs.LinkAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/new"), decorFSProbePath(root, "/link")); err != nil {
 			t.Fatal(err)
 		}
-		stat, err := fs.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/link"), &vfs.StatOptions{})
+		stat, err := fs.StatAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/link"), &vfs.StatOptions{})
 		if err != nil || stat.Nlink != 2 || stat.Size != 7 || stat.Mode&0o777 != 0o640 {
 			t.Fatalf("stat after link: %+v err=%v", stat, err)
 		}
-		if err := fs.RenameAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/link"), decorFSProbePath(root, "/renamed"), &vfs.RenameOptions{}); err != nil {
+		if err := fs.RenameAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/link"), decorFSProbePath(root, "/renamed"), &vfs.RenameOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		value, err := fs.GetXattrAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/renamed"), &vfs.GetXattrOptions{Name: "user.decorfs"})
+		value, err := fs.GetXattrAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/renamed"), &vfs.GetXattrOptions{Name: "user.decorfs"})
 		if err != nil || value != "shared" {
 			t.Fatalf("xattr after rename: %q err=%v", value, err)
 		}
-		if err := fs.SetStatAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/renamed"), &vfs.SetStatOptions{
+		if err := fs.SetStatAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/renamed"), &vfs.SetStatOptions{
 			Stat: linux.Statx{Mask: linux.STATX_MODE, Mode: 0o600},
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := fs.UnlinkAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/new")); err != nil {
+		if err := fs.UnlinkAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/new")); err != nil {
 			t.Fatal(err)
 		}
-		stat, err = fs.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/renamed"), &vfs.StatOptions{})
+		stat, err = fs.StatAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/renamed"), &vfs.StatOptions{})
 		if err != nil || stat.Nlink != 1 || stat.Mode&0o777 != 0o600 {
 			t.Fatalf("stat after unlink/chmod: %+v err=%v", stat, err)
 		}
-		if err := fs.UnlinkAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/renamed")); err != nil {
+		if err := fs.UnlinkAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/renamed")); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(hostRoot + "/renamed"); !os.IsNotExist(err) {
@@ -165,7 +165,7 @@ func TestDecorFSDirectorySnapshotsAreIndependent(t *testing.T) {
 		root := decorFSProbeRoot(t, runtime)
 		var directories [2]*vfs.FileDescription
 		for index := range directories {
-			file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/"), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_DIRECTORY})
+			file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/"), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_DIRECTORY})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -211,12 +211,12 @@ func TestDecorFSUnlinkedFileAndMmap(t *testing.T) {
 		ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
 		fs := runtime.Kernel.VFS()
 		root := decorFSProbeRoot(t, runtime)
-		file, err := fs.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/hello"), &vfs.OpenOptions{Flags: linux.O_RDWR})
+		file, err := fs.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/hello"), &vfs.OpenOptions{Flags: linux.O_RDWR})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer file.DecRef(ctx)
-		if err := fs.UnlinkAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/hello")); err != nil {
+		if err := fs.UnlinkAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/hello")); err != nil {
 			t.Fatal(err)
 		}
 		stat, err := file.Stat(ctx, vfs.StatOptions{})
@@ -270,13 +270,13 @@ func TestDecorFSRenameNoReplace(t *testing.T) {
 		fs := runtime.Kernel.VFS()
 		root := decorFSProbeRoot(t, runtime)
 		opts := &vfs.RenameOptions{Flags: linux.RENAME_NOREPLACE}
-		if err := fs.RenameAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/source"), decorFSProbePath(root, "/target"), opts); !linuxerr.Equals(linuxerr.EEXIST, err) {
+		if err := fs.RenameAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/source"), decorFSProbePath(root, "/target"), opts); !linuxerr.Equals(linuxerr.EEXIST, err) {
 			t.Fatalf("rename over existing target: %v", err)
 		}
 		if value, err := os.ReadFile(hostRoot + "/target"); err != nil || string(value) != "target" {
 			t.Fatalf("existing target changed: %q %v", value, err)
 		}
-		if err := fs.RenameAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/source"), decorFSProbePath(root, "/new"), opts); err != nil {
+		if err := fs.RenameAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/source"), decorFSProbePath(root, "/new"), opts); err != nil {
 			t.Fatal(err)
 		}
 		if value, err := os.ReadFile(hostRoot + "/new"); err != nil || string(value) != "source" {
@@ -297,7 +297,7 @@ func TestDecorFSMountSourceSurvivesRename(t *testing.T) {
 	}, func(runtime *Runtime) {
 		ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
 		root := decorFSProbeRoot(t, runtime)
-		file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/hello"), &vfs.OpenOptions{Flags: linux.O_RDONLY})
+		file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/hello"), &vfs.OpenOptions{Flags: linux.O_RDONLY})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -315,16 +315,16 @@ func TestDecorFSSyntheticMountpoint(t *testing.T) {
 		ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
 		fs := runtime.Kernel.VFS()
 		root := decorFSProbeRoot(t, runtime)
-		if err := fs.MkdirAllAt(ctx, "/synthetic", root, runtime.SetupCreds, &vfs.MkdirOptions{
+		if err := fs.MkdirAllAt(ctx, "/synthetic", root, runtime.RootCreds, &vfs.MkdirOptions{
 			Mode: 0o755, ForSyntheticMountpoint: true,
 		}, false); err != nil {
 			t.Fatal(err)
 		}
-		stat, err := fs.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/synthetic"), &vfs.StatOptions{})
+		stat, err := fs.StatAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/synthetic"), &vfs.StatOptions{})
 		if err != nil || stat.Mode&linux.FileTypeMask != linux.ModeDirectory {
 			t.Fatalf("synthetic mountpoint: %+v err=%v", stat, err)
 		}
-		file, err := fs.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/"), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_DIRECTORY})
+		file, err := fs.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/"), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_DIRECTORY})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +347,7 @@ func newDecorFSUDSListener(t *testing.T, runtime *Runtime, path string) transpor
 	ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
 	endpoint := transport.NewConnectioned(ctx, linux.SOCK_STREAM, runtime.Kernel)
 	root := decorFSProbeRoot(t, runtime)
-	if err := runtime.Kernel.VFS().MknodAt(ctx, runtime.SetupCreds, decorFSProbePath(root, path), &vfs.MknodOptions{
+	if err := runtime.Kernel.VFS().MknodAt(ctx, runtime.RootCreds, decorFSProbePath(root, path), &vfs.MknodOptions{
 		Mode: linux.ModeSocket | 0o600, Endpoint: endpoint.(transport.BoundEndpoint),
 	}); err != nil {
 		t.Fatal(err)
@@ -366,7 +366,7 @@ func connectDecorFSUDS(t *testing.T, runtime *Runtime, path string) transport.En
 	ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
 	client := transport.NewConnectioned(ctx, linux.SOCK_STREAM, runtime.Kernel)
 	root := decorFSProbeRoot(t, runtime)
-	bound, err := runtime.Kernel.VFS().BoundEndpointAt(ctx, runtime.SetupCreds, decorFSProbePath(root, path), &vfs.BoundEndpointOptions{Addr: path})
+	bound, err := runtime.Kernel.VFS().BoundEndpointAt(ctx, runtime.RootCreds, decorFSProbePath(root, path), &vfs.BoundEndpointOptions{Addr: path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func exerciseDecorFSUDS(t *testing.T, runtime *Runtime, hostRoot string, expectH
 		t.Fatalf("synthetic socket has a host node: info=%v err=%v", hostInfo, hostErr)
 	}
 	root := decorFSProbeRoot(t, runtime)
-	if err := runtime.Kernel.VFS().UnlinkAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/sock")); err != nil {
+	if err := runtime.Kernel.VFS().UnlinkAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/sock")); err != nil {
 		t.Fatal(err)
 	}
 	accepted, err := listener.Accept(ctx, nil)
@@ -438,15 +438,15 @@ func TestDecorFSHostFIFO(t *testing.T) {
 		ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
 		fs := runtime.Kernel.VFS()
 		root := decorFSProbeRoot(t, runtime)
-		if err := fs.MknodAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/fifo"), &vfs.MknodOptions{Mode: linux.ModeNamedPipe | 0o600}); err != nil {
+		if err := fs.MknodAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/fifo"), &vfs.MknodOptions{Mode: linux.ModeNamedPipe | 0o600}); err != nil {
 			t.Fatal(err)
 		}
-		reader, err := fs.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/fifo"), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_NONBLOCK})
+		reader, err := fs.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/fifo"), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_NONBLOCK})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer reader.DecRef(ctx)
-		writer, err := fs.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/fifo"), &vfs.OpenOptions{Flags: linux.O_WRONLY | linux.O_NONBLOCK})
+		writer, err := fs.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/fifo"), &vfs.OpenOptions{Flags: linux.O_WRONLY | linux.O_NONBLOCK})
 		if err != nil {
 			t.Fatal(err)
 		}

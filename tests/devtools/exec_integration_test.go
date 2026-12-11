@@ -48,9 +48,9 @@ done < /proc/self/status`},
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			test.process.Args = []string{"/bin/busybox", "sleep", "120"}
-			command := f.commandForProcess(t, test.process)
-			parent := startCLI(t, command)
-			id := command.Args[len(command.Args)-1]
+			bundle := f.newBundleForProcess(t, test.process)
+			parent := startCLI(t, bundle.runCmd(t))
+			id := bundle.id
 			f.waitForProcesses(t, id, 1)
 			args := append([]string{"exec", id, "--"}, test.argv...)
 			child := startCLI(t, f.runsc(t.Context(), args...))

@@ -60,15 +60,11 @@ class DisplayActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var darkTheme = true
     private var oledTheme = false
-    private var resolvedScale = 2.0f
 
     private var longPressJob: Job? = null
     private var toastJob: Job? = null
     private var lastImeVisible = false
     private var lastBackPressMs = 0L
-
-    @Volatile
-    private var guestImeActive = false
 
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) =
@@ -101,7 +97,7 @@ class DisplayActivity : ComponentActivity() {
         oledTheme = intent.getBooleanExtra(EXTRA_OLED, false)
         val cached = prefs.current
         val initial = cached ?: DisplayPreferences.Snapshot()
-        resolvedScale = initial.resolvedScale(resources.displayMetrics.density)
+        val density = resources.displayMetrics.density
         if (cached != null) applyOrientation(initial.orientation)
 
         val barStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -119,7 +115,7 @@ class DisplayActivity : ComponentActivity() {
             emit = { payload -> sessionClient.send { it.sendInputEvents(payload) } },
             callbacks = createInputCallbacks(),
         ).apply {
-            density = resources.displayMetrics.density
+            this.density = density
             touchMode = initial.touchMode
             touchpadSensitivity = initial.sensitivity
             naturalScroll = initial.naturalScroll
@@ -129,19 +125,8 @@ class DisplayActivity : ComponentActivity() {
         }
         uiState = DisplayUiState(
             containerName = containerName,
-            touchMode = initial.touchMode,
-            scaleChoice = initial.scaleChoice,
-            resolvedScale = resolvedScale,
-            sensitivity = initial.sensitivity,
-            naturalScroll = initial.naturalScroll,
-            showVirtualMouse = initial.showVirtualMouse,
-            autoShowKeyboard = initial.autoShowKeyboard,
-            edgePeekHandle = initial.edgePeekHandle,
-            orientation = initial.orientation,
-            orbOnRight = initial.orbOnRight,
-            orbYFraction = initial.orbYFraction,
-            mousePodXFraction = initial.mousePodXFraction,
-            mousePodYFraction = initial.mousePodYFraction,
+            prefs = initial,
+            displayDensity = density,
         )
 
         val imeSink = createImeSink()
@@ -167,31 +152,16 @@ class DisplayActivity : ComponentActivity() {
             },
         )
         if (cached != null) {
-            sessionClient.start(resolvedScale)
+            sessionClient.start(uiState.resolvedScale)
         } else {
             lifecycleScope.launch {
                 val loaded = prefs.load()
-                resolvedScale = loaded.resolvedScale(resources.displayMetrics.density)
                 applyOrientation(loaded.orientation)
                 inputBridge.touchMode = loaded.touchMode
                 inputBridge.touchpadSensitivity = loaded.sensitivity
                 inputBridge.naturalScroll = loaded.naturalScroll
-                uiState = uiState.copy(
-                    touchMode = loaded.touchMode,
-                    scaleChoice = loaded.scaleChoice,
-                    resolvedScale = resolvedScale,
-                    sensitivity = loaded.sensitivity,
-                    naturalScroll = loaded.naturalScroll,
-                    showVirtualMouse = loaded.showVirtualMouse,
-                    autoShowKeyboard = loaded.autoShowKeyboard,
-                    edgePeekHandle = loaded.edgePeekHandle,
-                    orientation = loaded.orientation,
-                    orbOnRight = loaded.orbOnRight,
-                    orbYFraction = loaded.orbYFraction,
-                    mousePodXFraction = loaded.mousePodXFraction,
-                    mousePodYFraction = loaded.mousePodYFraction,
-                )
-                sessionClient.start(resolvedScale)
+                uiState = uiState.copy(prefs = loaded)
+                sessionClient.start(uiState.resolvedScale)
             }
         }
     }
@@ -328,50 +298,30 @@ class DisplayActivity : ComponentActivity() {
 
     private fun createSessionCallbacks() = object : DisplaySessionClient.Callbacks {
         override fun onEndpointConnected() {
-            runOnUiThread { clipboardSync.pushAndroidClipboardToGuest(force = true) }
+            clipboardSync.pushAndroidClipboardToGuest(force = true)
         }
 
         override fun onStateChanged(state: DisplayState) {
-            runOnUiThread {
-                if (!state.ready) guestImeActive = false
-                applyKeepScreenOn(state.idleInhibited)
-                uiState = uiState.copy(
-                    displayState = state,
-                    hasAttachedOnce = uiState.hasAttachedOnce ||
-                        (state.ready && state.surfaceAttached),
-                    pointerLocked = state.pointerLocked,
-                )
-            }
+            val becameImeActive = state.imeActive && !uiState.displayState.imeActive
+            val autoOpenKeyboard = becameImeActive &&
+                uiState.prefs.autoShowKeyboard &&
+                !hasHardwareKeyboard()
+            applyKeepScreenOn(state.idleInhibited)
+            uiState = uiState.copy(
+                displayState = state,
+                hasAttachedOnce = uiState.hasAttachedOnce ||
+                    (state.ready && state.surfaceAttached),
+                pointerLocked = state.pointerLocked,
+                keyboardOpen = uiState.keyboardOpen || autoOpenKeyboard,
+            )
         }
 
         override fun onUnavailable(unavailable: Boolean) {
-            runOnUiThread { uiState = uiState.copy(unavailable = unavailable) }
+            uiState = uiState.copy(unavailable = unavailable)
         }
 
         override fun onClipboardChanged(mimeType: String, data: ByteArray) {
-            runOnUiThread { clipboardSync.onGuestClipboardChanged(mimeType, data) }
-        }
-
-        override fun onPointerLockChanged(locked: Boolean) {
-            runOnUiThread { uiState = uiState.copy(pointerLocked = locked) }
-        }
-
-        override fun onImeStateChanged(active: Boolean) {
-            runOnUiThread {
-                val becameActive = active && !guestImeActive
-                guestImeActive = active
-                if (becameActive &&
-                    uiState.autoShowKeyboard &&
-                    !hasHardwareKeyboard() &&
-                    !uiState.keyboardOpen
-                ) {
-                    uiState = uiState.copy(keyboardOpen = true)
-                }
-            }
-        }
-
-        override fun onIdleInhibitChanged(inhibited: Boolean) {
-            runOnUiThread { applyKeepScreenOn(inhibited) }
+            clipboardSync.onGuestClipboardChanged(mimeType, data)
         }
     }
 
@@ -431,7 +381,7 @@ class DisplayActivity : ComponentActivity() {
     }
 
     private fun createImeSink() = object : DisplayInputConnection.Sink {
-        override val isGuestImeActive: Boolean get() = guestImeActive
+        override val isGuestImeActive: Boolean get() = uiState.displayState.imeActive
         override val hasStickyModifiers: Boolean get() = inputBridge.hasStickyModifiers
 
         override fun sendImeCommit(
@@ -455,10 +405,10 @@ class DisplayActivity : ComponentActivity() {
         }
 
         override fun onSelectTouchMode(mode: DisplayInputBridge.TouchMode) {
-            if (uiState.touchMode == mode) return
+            if (uiState.prefs.touchMode == mode) return
             inputBridge.touchMode = mode
             prefs.setTouchMode(mode)
-            uiState = uiState.copy(touchMode = mode)
+            updatePrefs { copy(touchMode = mode) }
             val (nameRes, descRes) = when (mode) {
                 DisplayInputBridge.TouchMode.TOUCHPAD ->
                     R.string.display_mode_pad to R.string.display_mode_pad_desc
@@ -494,18 +444,18 @@ class DisplayActivity : ComponentActivity() {
             }
         }
 
-        override fun onToggleVirtualMouse() = onSetVirtualMouse(!uiState.showVirtualMouse)
+        override fun onToggleVirtualMouse() = onSetVirtualMouse(!uiState.prefs.showVirtualMouse)
 
         override fun onSetVirtualMouse(enabled: Boolean) {
             prefs.setShowVirtualMouse(enabled)
-            uiState = uiState.copy(showVirtualMouse = enabled)
+            updatePrefs { copy(showVirtualMouse = enabled) }
         }
 
-        override fun onCycleOrientation() = onSelectOrientation(uiState.orientation.next())
+        override fun onCycleOrientation() = onSelectOrientation(uiState.prefs.orientation.next())
 
         override fun onSelectOrientation(mode: DisplayPreferences.OrientationMode) {
             prefs.setOrientation(mode)
-            uiState = uiState.copy(orientation = mode)
+            updatePrefs { copy(orientation = mode) }
             applyOrientation(mode)
         }
 
@@ -533,35 +483,30 @@ class DisplayActivity : ComponentActivity() {
 
         override fun onSelectScale(scaleChoice: Float) {
             prefs.setScaleChoice(scaleChoice)
-            resolvedScale = if (scaleChoice > 0f) {
-                scaleChoice
-            } else {
-                DisplayPreferences.autoScaleForDensity(resources.displayMetrics.density)
-            }
-            uiState = uiState.copy(scaleChoice = scaleChoice, resolvedScale = resolvedScale)
-            sessionClient.updateScale(resolvedScale)
+            updatePrefs { copy(scaleChoice = scaleChoice) }
+            sessionClient.updateScale(uiState.resolvedScale)
         }
 
         override fun onSetSensitivity(sensitivity: Float) {
             prefs.setSensitivity(sensitivity)
             inputBridge.touchpadSensitivity = sensitivity
-            uiState = uiState.copy(sensitivity = sensitivity)
+            updatePrefs { copy(sensitivity = sensitivity) }
         }
 
         override fun onSetNaturalScroll(enabled: Boolean) {
             prefs.setNaturalScroll(enabled)
             inputBridge.naturalScroll = enabled
-            uiState = uiState.copy(naturalScroll = enabled)
+            updatePrefs { copy(naturalScroll = enabled) }
         }
 
         override fun onSetAutoShowKeyboard(enabled: Boolean) {
             prefs.setAutoShowKeyboard(enabled)
-            uiState = uiState.copy(autoShowKeyboard = enabled)
+            updatePrefs { copy(autoShowKeyboard = enabled) }
         }
 
         override fun onSetEdgePeekHandle(enabled: Boolean) {
             prefs.setEdgePeekHandle(enabled)
-            uiState = uiState.copy(edgePeekHandle = enabled)
+            updatePrefs { copy(edgePeekHandle = enabled) }
         }
 
         override fun onMouseButton(evdevButton: Int, pressed: Boolean) =
@@ -579,17 +524,23 @@ class DisplayActivity : ComponentActivity() {
 
         override fun onOrbPositionChanged(onRight: Boolean, yFraction: Float) {
             prefs.setOrbPosition(onRight, yFraction)
-            uiState = uiState.copy(orbOnRight = onRight, orbYFraction = yFraction)
+            updatePrefs { copy(orbOnRight = onRight, orbYFraction = yFraction) }
         }
 
         override fun onMousePodPositionChanged(xFraction: Float, yFraction: Float) {
             prefs.setMousePodPosition(xFraction, yFraction)
-            uiState = uiState.copy(mousePodXFraction = xFraction, mousePodYFraction = yFraction)
+            updatePrefs { copy(mousePodXFraction = xFraction, mousePodYFraction = yFraction) }
         }
 
         override fun onRetryConnect() = sessionClient.retry()
 
         override fun onExit() = finish()
+    }
+
+    private inline fun updatePrefs(
+        transform: DisplayPreferences.Snapshot.() -> DisplayPreferences.Snapshot,
+    ) {
+        uiState = uiState.copy(prefs = uiState.prefs.transform())
     }
 
     companion object {

@@ -68,26 +68,31 @@ impl Aliases {
     /// 入口可能来自跳转表衔接，载体的 guest 值先存回 Frame；没有空闲 GPR 或使用表
     /// 无法覆盖的操作时保持 Frame 访问。
     fn resident(instructions: &[Instruction]) -> Self {
-        let Ok((gprs, _, slots)) = Self::usage(instructions) else {
-            return Self::default();
-        };
-        let mut counts: Vec<(Slot, usize)> = slots.into_iter().map(|slot| (slot, 0)).collect();
+        let mut gprs = 0u32;
+        let mut vectors = 0u32;
+        let mut counts: Vec<(Slot, usize)> = Vec::new();
+        let mut seen: Vec<Slot> = Vec::new();
         // PLT 入口只经 x16/x17 临时值与 Frame 原位各提交一次，不为它驻留。
         let mut plt = 0;
         for (position, instruction) in instructions.iter().enumerate() {
             if Compiler::a64_plt(instructions, position).is_some() {
                 plt = 4;
             }
-            if plt > 0 {
+            let in_plt = plt > 0;
+            if in_plt {
                 plt -= 1;
-                continue;
             }
-            let Ok((_, _, used)) = Self::usage(std::slice::from_ref(instruction)) else {
+            seen.clear();
+            if Self::usage_instruction(instruction, &mut gprs, &mut vectors, &mut seen).is_err() {
                 return Self::default();
-            };
-            for slot in used {
+            }
+            for &slot in &seen {
                 if let Some(entry) = counts.iter_mut().find(|(current, _)| *current == slot) {
-                    entry.1 += 1;
+                    if !in_plt {
+                        entry.1 += 1;
+                    }
+                } else {
+                    counts.push((slot, usize::from(!in_plt)));
                 }
             }
         }

@@ -208,11 +208,10 @@ impl State {
             for segment in prepared.source().segments() {
                 space.watch_code(segment.start()..segment.end())?;
             }
-            let unchanged = prepared
-                .source()
-                .segments()
-                .iter()
-                .all(|segment| space.source_bytes_match(segment.start(), segment.bytes()));
+            let fixup = crate::runtime::signal::Registration::source_fixup();
+            let unchanged = prepared.source().segments().iter().all(|segment| {
+                space.source_bytes_match_with(segment.start(), segment.bytes(), fixup)
+            });
             if !unchanged {
                 return Ok(Entry::Retry);
             }

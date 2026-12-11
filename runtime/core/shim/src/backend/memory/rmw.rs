@@ -5,8 +5,6 @@ use crate::{
     recovery::{Binding, Layout, Location, Pc},
     source::Isa,
 };
-use dynasmrt::DynasmApi;
-
 impl Compiler {
     #[expect(
         clippy::too_many_arguments,
@@ -48,17 +46,7 @@ impl Compiler {
             0
         };
         self.checkpoint(Pc::Guest(instruction.pc), before, true);
-        let size = width.bits().trailing_zeros() - 3;
-        self.code.push_u32(
-            0x3820_0000
-                | (size << 30)
-                | (u32::from(acquire) << 23)
-                | (u32::from(release) << 22)
-                | (u32::from(data) << 16)
-                | ((kind as u32) << 12)
-                | (rn << 5)
-                | u32::from(result),
-        );
+        self.emit_ldop(kind, width, acquire, release, data, rn as u8, result);
         let bindings = if result == 17 {
             vec![Binding {
                 register: destination,

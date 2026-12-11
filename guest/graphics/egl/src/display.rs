@@ -118,7 +118,7 @@ pub fn get(handle: EGLDisplay) -> Option<Arc<Display>> {
         .map(|e| Arc::clone(&e.display))
 }
 
-pub fn raw(handle: EGLDisplay) -> EGLDisplay {
+fn raw(handle: EGLDisplay) -> EGLDisplay {
     get(handle).map_or(handle, |d| d.raw as _)
 }
 
@@ -160,18 +160,50 @@ pub fn target(d: EGLDisplay, ctx: EGLContext, surfaces: &[EGLSurface]) -> Option
         .ok()
 }
 
+pub fn logical_target(d: EGLDisplay) -> Result<Option<Arc<Display>>, ()> {
+    let reg = REG.lock().unwrap();
+    let Some(entry) = reg.by_handle.get(&(d as usize)) else {
+        return Ok(None);
+    };
+    if !entry.initialized {
+        drop(reg);
+        backend::error(e::NOT_INITIALIZED);
+        return Err(());
+    }
+    Ok(Some(Arc::clone(&entry.display)))
+}
+
+pub fn target_with_window(
+    d: EGLDisplay,
+    s: EGLSurface,
+) -> Option<(EGLDisplay, bool, Option<Arc<Mutex<Window>>>)> {
+    let reg = REG.lock().unwrap();
+    let is_logical = reg.by_handle.contains_key(&(d as usize));
+    let raw_dpy = match reg.target(d, ptr::null(), &[s]) {
+        Ok(raw_dpy) => raw_dpy,
+        Err(err) => {
+            drop(reg);
+            backend::error(err);
+            return None;
+        }
+    };
+    let window = reg.windows.get(&(s as usize)).cloned();
+    Some((raw_dpy, is_logical, window))
+}
+
 impl Binding {
     pub fn prepare(
         d: EGLDisplay,
         ctx: EGLContext,
         draw: EGLSurface,
         read: EGLSurface,
-    ) -> Option<Self> {
+    ) -> Option<(EGLDisplay, Self)> {
         if ctx.is_null() {
-            return Some(Self::default());
+            return Some((raw(d), Self::default()));
         }
         let reg = REG.lock().unwrap();
-        reg.target(d, ctx, &[draw, read])
+        let raw_dpy = reg
+            .target(d, ctx, &[draw, read])
             .inspect_err(|&e| backend::error(e))
             .ok()?;
         let retained = |s: EGLSurface| {
@@ -190,13 +222,16 @@ impl Binding {
                 })
             })
         };
-        Some(Self {
-            display: d as _,
-            context: ctx as _,
-            surfaces: [draw as _, read as _],
-            draw: retained(draw),
-            read: retained(read),
-        })
+        Some((
+            raw_dpy,
+            Self {
+                display: d as _,
+                context: ctx as _,
+                surfaces: [draw as _, read as _],
+                draw: retained(draw),
+                read: retained(read),
+            },
+        ))
     }
 }
 
@@ -353,8 +388,4 @@ pub fn remove(d: EGLDisplay, s: EGLSurface) {
         entry.surfaces.remove(&(s as usize));
     }
     reg.windows.remove(&(s as usize));
-}
-
-pub fn window(s: EGLSurface) -> Option<Arc<Mutex<Window>>> {
-    REG.lock().unwrap().windows.get(&(s as usize)).cloned()
 }

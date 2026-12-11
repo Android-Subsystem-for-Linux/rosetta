@@ -3,70 +3,19 @@
 
 mod vulkan;
 
-pub use vulkan::{CustomVulkanDriver, VulkanDeviceInfo, probe_hardware_vulkan};
+pub use vulkan::{NativeVulkanDriver, VulkanDeviceInfo, probe_hardware_vulkan};
 
-use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, c_int, c_uint};
 
 use crate::bridge::GpuDeviceInfo;
 use crate::pixel::{is_software_renderer, parse_gles_version};
-
-type EglDisplay = *mut c_void;
-type EglConfig = *mut c_void;
-type EglSurface = *mut c_void;
-type EglContext = *mut c_void;
-type EglInt = i32;
-type EglBoolean = u32;
-
-const EGL_FALSE: EglBoolean = 0;
-const EGL_NONE: EglInt = 0x3038;
-const EGL_RED_SIZE: EglInt = 0x3024;
-const EGL_GREEN_SIZE: EglInt = 0x3023;
-const EGL_BLUE_SIZE: EglInt = 0x3022;
-const EGL_ALPHA_SIZE: EglInt = 0x3021;
-const EGL_SURFACE_TYPE: EglInt = 0x3033;
-const EGL_PBUFFER_BIT: EglInt = 0x0001;
-const EGL_RENDERABLE_TYPE: EglInt = 0x3040;
-const EGL_OPENGL_ES3_BIT: EglInt = 0x0040;
-const EGL_WIDTH: EglInt = 0x3057;
-const EGL_HEIGHT: EglInt = 0x3056;
-const EGL_CONTEXT_CLIENT_VERSION: EglInt = 0x3098;
-
-const GL_VENDOR: c_uint = 0x1F00;
-const GL_RENDERER: c_uint = 0x1F01;
-const GL_VERSION: c_uint = 0x1F02;
-
-unsafe extern "C" {
-    fn eglGetDisplay(display_id: *mut c_void) -> EglDisplay;
-    fn eglInitialize(dpy: EglDisplay, major: *mut EglInt, minor: *mut EglInt) -> EglBoolean;
-    fn eglChooseConfig(
-        dpy: EglDisplay,
-        attrib_list: *const EglInt,
-        configs: *mut EglConfig,
-        config_size: EglInt,
-        num_config: *mut EglInt,
-    ) -> EglBoolean;
-    fn eglCreatePbufferSurface(
-        dpy: EglDisplay,
-        config: EglConfig,
-        attrib_list: *const EglInt,
-    ) -> EglSurface;
-    fn eglCreateContext(
-        dpy: EglDisplay,
-        config: EglConfig,
-        share_context: EglContext,
-        attrib_list: *const EglInt,
-    ) -> EglContext;
-    fn eglMakeCurrent(
-        dpy: EglDisplay,
-        draw: EglSurface,
-        read: EglSurface,
-        ctx: EglContext,
-    ) -> EglBoolean;
-    fn eglDestroySurface(dpy: EglDisplay, surface: EglSurface) -> EglBoolean;
-    fn eglDestroyContext(dpy: EglDisplay, ctx: EglContext) -> EglBoolean;
-    fn eglGetError() -> EglInt;
-    fn glGetString(name: c_uint) -> *const c_char;
-}
+use crate::presenter::egl_api::{
+    EGL_ALPHA_SIZE, EGL_BLUE_SIZE, EGL_CONTEXT_CLIENT_VERSION, EGL_FALSE, EGL_GREEN_SIZE,
+    EGL_HEIGHT, EGL_NONE, EGL_OPENGL_ES3_BIT, EGL_PBUFFER_BIT, EGL_RED_SIZE, EGL_RENDERABLE_TYPE,
+    EGL_SURFACE_TYPE, EGL_WIDTH, EglConfig, EglInt, GL_RENDERER, GL_VENDOR, GL_VERSION,
+    eglChooseConfig, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext,
+    eglDestroySurface, eglGetDisplay, eglGetError, eglInitialize, eglMakeCurrent, glGetString,
+};
 
 fn read_gl_string(name: c_uint) -> String {
     // SAFETY: Caller has a current EGL/GLES context on this thread.

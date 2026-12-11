@@ -260,13 +260,12 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
 
     private suspend fun awaitEngine(supervisor: ISupervisor): IEngine =
         withTimeout(ENGINE_TIMEOUT) {
-            while (true) {
-                val endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
-                if (endpoint != null) return@withTimeout IEngine.Stub.asInterface(endpoint)
+            var endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
+            while (endpoint == null) {
                 delay(POLL_INTERVAL)
+                endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
             }
-            @Suppress("UNREACHABLE_CODE")
-            error("Engine did not become ready")
+            IEngine.Stub.asInterface(endpoint)
         }
 
     /**
@@ -277,17 +276,16 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
     private suspend fun awaitContainerInspect(
         docker: DockerSocketClient,
     ): DockerSocketClient.Response = withTimeout(ENGINE_TIMEOUT) {
-        while (true) {
-            val response = try {
+        var response: DockerSocketClient.Response? = null
+        while (response == null) {
+            response = try {
                 docker.get("/containers/$CONTAINER_NAME/json")
             } catch (_: IOException) {
                 null
             }
-            if (response != null) return@withTimeout response
-            delay(POLL_INTERVAL)
+            if (response == null) delay(POLL_INTERVAL)
         }
-        @Suppress("UNREACHABLE_CODE")
-        error("Docker engine did not become ready")
+        response
     }
 
     private fun containerMatchesImage(

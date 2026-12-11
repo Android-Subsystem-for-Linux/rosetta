@@ -3,11 +3,11 @@ package main
 import (
 	"archive/tar"
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -16,11 +16,7 @@ import (
 // Kernel per case, all in one instrumentation of the test APK: AMS kills the package whenever
 // an instrumentation starts or ends, so none may run between CLI targets.
 func (r *upstreamRun) fixtures(targets []string, plans map[string]upstreamPlan) ([]targetReport, error) {
-	app := func(argv ...string) error {
-		_, err := r.d.output("shell", quote(append([]string{"run-as", appPackage}, argv...)))
-		return err
-	}
-	if err := app("mkdir", "-p", "files/upstream-inputs"); err != nil {
+	if _, err := r.d.runAs(appPackage, "mkdir", "-p", "files/upstream-inputs"); err != nil {
 		return nil, err
 	}
 	var external, isolated []string
@@ -34,7 +30,7 @@ func (r *upstreamRun) fixtures(targets []string, plans map[string]upstreamPlan) 
 		if _, err := r.d.output("push", local, r.d.path(name)); err != nil {
 			return nil, err
 		}
-		if err := app("cp", r.d.path(name), "files/upstream-inputs/"+target+".json"); err != nil {
+		if _, err := r.d.runAs(appPackage, "cp", r.d.path(name), "files/upstream-inputs/"+target+".json"); err != nil {
 			return nil, err
 		}
 		if externalTargets[target] {
@@ -45,7 +41,7 @@ func (r *upstreamRun) fixtures(targets []string, plans map[string]upstreamPlan) 
 		policy := r.policies[target]
 		budget += time.Duration(policy.TimeoutSeconds*policy.ShardCount) * time.Second
 	}
-	if err := app("rm", "-rf", "files/upstream-fixtures"); err != nil {
+	if _, err := r.d.runAs(appPackage, "rm", "-rf", "files/upstream-fixtures"); err != nil {
 		return nil, err
 	}
 	var classes []string
@@ -109,7 +105,7 @@ func (r *upstreamRun) retrieveFixtures(targets []string) error {
 		}
 		parts := strings.Split(filepath.Clean(header.Name), "/")
 		if header.Typeflag != tar.TypeReg || len(parts) < 3 || parts[0] != "upstream-fixtures" ||
-			!contains(targets, parts[1]) || contains(parts, "..") {
+			!slices.Contains(targets, parts[1]) || slices.Contains(parts, "..") {
 			continue
 		}
 		destination := filepath.Join(append([]string{r.t.report, "logs"}, parts[1:]...)...)
@@ -134,13 +130,11 @@ func (r *upstreamRun) fixtureReport(target string, plan upstreamPlan, failure st
 	if missing.Error == "" {
 		missing.Error = "missing instrumentation target result"
 	}
-	data, err := os.ReadFile(filepath.Join(r.t.report, "logs", target, "result.json"))
-	if err != nil {
-		return missing
-	}
 	var report targetReport
-	if err := json.Unmarshal(data, &report); err != nil {
-		missing.Error = err.Error()
+	if err := readJSON(filepath.Join(r.t.report, "logs", target, "result.json"), &report); err != nil {
+		if !os.IsNotExist(err) {
+			missing.Error = err.Error()
+		}
 		return missing
 	}
 	if len(report.Expected) == 0 || !sameSet(report.Expected, report.Completed) {

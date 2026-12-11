@@ -43,7 +43,6 @@ class ServiceBinding(
     private val released = AtomicBoolean(false)
 
     private val registered = AtomicBoolean(false)
-    private val reaping = AtomicBoolean(false)
 
     @Volatile var endpoint: IWorker? = null
         private set
@@ -123,7 +122,6 @@ class ServiceBinding(
      * avoiding premature slot reuse during an in-flight BIND_AUTO_CREATE process spawn.
      */
     private fun reapUnconnectedService() {
-        if (!reaping.compareAndSet(false, true)) return
         scope.launch(Dispatchers.Default) {
             if (flags and Context.BIND_AUTO_CREATE != 0) {
                 delay(UNCONNECTED_SETTLE_DELAY)

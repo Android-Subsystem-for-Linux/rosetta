@@ -87,38 +87,12 @@ impl RunControl {
     }
 
     fn wait(&self, expected: u32) -> io::Result<()> {
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_futex,
-                self.command.as_ptr(),
-                libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
-                expected,
-                std::ptr::null::<libc::timespec>(),
-            )
-        };
-        if result < 0 {
-            let error = io::Error::last_os_error();
-            if !matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) {
-                return Err(error);
-            }
-        }
-        Ok(())
+        super::futex::wait(&self.command, expected, super::futex::Scope::Private)
     }
 
     fn wake(&self) -> io::Result<()> {
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_futex,
-                self.command.as_ptr(),
-                libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
-                i32::MAX as u32,
-            )
-        };
-        if result < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
+        super::futex::wake(&self.command, i32::MAX as u32, super::futex::Scope::Private)?;
+        Ok(())
     }
 
     fn clear_pause(&self) -> io::Result<()> {

@@ -7,10 +7,9 @@ package virtgpu
 
 import (
 	"encoding/binary"
-	"math"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
-	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
@@ -116,23 +115,6 @@ const (
 	// VIRTGPU_WAIT_NOWAIT flag.
 	virtgpuWaitNoWait = 0x01
 
-	// DMA-BUF ioctl commands.
-	dmaBufIoctlSync           = 0x40086200
-	dmaBufSetNameA            = 0x40046201
-	dmaBufSetNameB            = 0x40086201
-	dmaBufIoctlExportSyncFile = 0xc0086202
-	dmaBufIoctlImportSyncFile = 0x40086203
-
-	dmaBufSyncRead      = 1 << 0
-	dmaBufSyncWrite     = 2 << 0
-	dmaBufSyncRW        = dmaBufSyncRead | dmaBufSyncWrite
-	dmaBufSyncEnd       = 1 << 2
-	dmaBufSyncValidMask = dmaBufSyncRW | dmaBufSyncEnd
-
-	// sync_file ioctl commands.
-	syncIocMerge    = 0xc0303e03
-	syncIocFileInfo = 0xc0383e04
-
 	// Linux UAPI struct sizes (64-bit little-endian).
 	sizeDrmVersion                = 64
 	sizeDrmGemClose               = 8
@@ -150,8 +132,6 @@ const (
 	sizeVirtgpuContextInit        = 16
 	sizeVirtgpuCtxSetParam        = 16
 	sizeSyncMergeData             = 48
-	sizeSyncFileInfo              = 56
-	sizeSyncFenceInfo             = 80
 	sizeDrmSyncobjCreate          = 8
 	sizeDrmSyncobjDestroy         = 8
 	sizeDrmSyncobjHandle          = 16
@@ -217,35 +197,12 @@ func iocSize(cmd uint32) int    { return int((cmd >> iocSizeShift) & iocSizeMask
 
 // copyInStruct copies min(userSize, len(dst)) bytes from addr into zeroed dst.
 func copyInStruct(ctx context.Context, io usermem.IO, addr hostarch.Addr, dst []byte, userSize int) error {
-	clear(dst)
-	n := min(userSize, len(dst))
-	if n <= 0 {
-		return nil
-	}
-	got, err := io.CopyIn(ctx, addr, dst[:n], usermem.IOOpts{})
-	if err != nil {
-		return err
-	}
-	if got != n {
-		return linuxerr.EFAULT
-	}
-	return nil
+	return hostdev.CopyInStruct(ctx, io, addr, dst, userSize)
 }
 
 // copyOutStruct copies min(userSize, len(src)) bytes to addr.
 func copyOutStruct(ctx context.Context, io usermem.IO, addr hostarch.Addr, src []byte, userSize int) error {
-	n := min(userSize, len(src))
-	if n <= 0 {
-		return nil
-	}
-	put, err := io.CopyOut(ctx, addr, src[:n], usermem.IOOpts{})
-	if err != nil {
-		return err
-	}
-	if put != n {
-		return linuxerr.EFAULT
-	}
-	return nil
+	return hostdev.CopyOutStruct(ctx, io, addr, src, userSize)
 }
 
 func u32At(b []byte, off int) uint32 { return binary.LittleEndian.Uint32(b[off : off+4]) }
@@ -257,10 +214,4 @@ func put64(b []byte, off int, v uint64) {
 	binary.LittleEndian.PutUint64(b[off:off+8], v)
 }
 
-func pageRoundUp(size uint64) (uint64, bool) {
-	pageSize := uint64(hostarch.PageSize)
-	if size == 0 || size > math.MaxUint64-pageSize {
-		return 0, false
-	}
-	return (size + pageSize - 1) &^ (pageSize - 1), true
-}
+func pageRoundUp(size uint64) (uint64, bool) { return hostdev.PageRoundUp(size) }

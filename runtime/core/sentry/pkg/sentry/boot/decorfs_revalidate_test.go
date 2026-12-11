@@ -26,12 +26,12 @@ func TestDecorFSRevalidationInvalidatesReplacedAncestors(t *testing.T) {
 		fs := runtime.Kernel.VFS()
 		root := decorFSProbeRoot(t, runtime)
 		path := decorFSProbePath(root, "/directory/file")
-		if err := fs.SetStatAt(ctx, runtime.SetupCreds, path, &vfs.SetStatOptions{
+		if err := fs.SetStatAt(ctx, runtime.RootCreds, path, &vfs.SetStatOptions{
 			Stat: linux.Statx{Mask: linux.STATX_UID | linux.STATX_GID, UID: 42, GID: 43},
 		}); err != nil {
 			t.Fatal(err)
 		}
-		before, err := fs.StatAt(ctx, runtime.SetupCreds, path, &vfs.StatOptions{})
+		before, err := fs.StatAt(ctx, runtime.RootCreds, path, &vfs.StatOptions{})
 		if err != nil || before.UID != 42 || before.GID != 43 {
 			t.Fatalf("initial attributes: %+v, %v", before, err)
 		}
@@ -46,7 +46,7 @@ func TestDecorFSRevalidationInvalidatesReplacedAncestors(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 3 {
-			after, err := fs.StatAt(ctx, runtime.SetupCreds, path, &vfs.StatOptions{})
+			after, err := fs.StatAt(ctx, runtime.RootCreds, path, &vfs.StatOptions{})
 			if err != nil || after.Ino == before.Ino || after.Size != uint64(len(content)) ||
 				after.UID != 0 || after.GID != 0 || after.Mode&0o777 != 0o640 {
 				t.Fatalf("replacement reused stale attributes: before=%+v after=%+v err=%v", before, after, err)
@@ -67,7 +67,7 @@ func TestDecorFSRevalidationDetectsSymlinkReplacement(t *testing.T) {
 		fs := runtime.Kernel.VFS()
 		root := decorFSProbeRoot(t, runtime)
 		path := decorFSProbePath(root, "/file")
-		if _, err := fs.StatAt(ctx, runtime.SetupCreds, path, &vfs.StatOptions{}); err != nil {
+		if _, err := fs.StatAt(ctx, runtime.RootCreds, path, &vfs.StatOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Remove(filepath.Join(hostRoot, "file")); err != nil {
@@ -76,12 +76,12 @@ func TestDecorFSRevalidationDetectsSymlinkReplacement(t *testing.T) {
 		if err := os.Symlink("target", filepath.Join(hostRoot, "file")); err != nil {
 			t.Fatal(err)
 		}
-		stat, err := fs.StatAt(ctx, runtime.SetupCreds, path, &vfs.StatOptions{})
+		stat, err := fs.StatAt(ctx, runtime.RootCreds, path, &vfs.StatOptions{})
 		if err != nil || stat.Mode&linux.FileTypeMask != linux.ModeSymlink {
 			t.Fatalf("replacement symlink: %+v, %v", stat, err)
 		}
 		path.FollowFinalSymlink = true
-		stat, err = fs.StatAt(ctx, runtime.SetupCreds, path, &vfs.StatOptions{})
+		stat, err = fs.StatAt(ctx, runtime.RootCreds, path, &vfs.StatOptions{})
 		if err != nil || stat.Mode&linux.FileTypeMask != linux.ModeRegular || stat.Size != uint64(len("target")) {
 			t.Fatalf("symlink target: %+v, %v", stat, err)
 		}
@@ -97,7 +97,7 @@ func TestDecorFSAppendTracksHostEndAndStatusFlags(t *testing.T) {
 	mountDecorFSProbe(t, hostRoot, false, true, nil, func(runtime *Runtime) {
 		ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
 		root := decorFSProbeRoot(t, runtime)
-		file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, "/file"), &vfs.OpenOptions{Flags: linux.O_RDWR | linux.O_APPEND})
+		file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/file"), &vfs.OpenOptions{Flags: linux.O_RDWR | linux.O_APPEND})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,14 +129,14 @@ func TestDecorFSAppendTracksHostEndAndStatusFlags(t *testing.T) {
 			t.Fatal(err)
 		}
 		write("D", 10)
-		if err := file.SetStatusFlags(ctx, runtime.SetupCreds, linux.O_RDWR); err != nil {
+		if err := file.SetStatusFlags(ctx, runtime.RootCreds, linux.O_RDWR); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := file.Seek(ctx, 0, linux.SEEK_SET); err != nil {
 			t.Fatal(err)
 		}
 		write("Z", 1)
-		if err := file.SetStatusFlags(ctx, runtime.SetupCreds, linux.O_RDWR|linux.O_APPEND); err != nil {
+		if err := file.SetStatusFlags(ctx, runtime.RootCreds, linux.O_RDWR|linux.O_APPEND); err != nil {
 			t.Fatal(err)
 		}
 		write("E", 11)

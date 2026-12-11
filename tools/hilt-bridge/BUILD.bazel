@@ -14,6 +14,7 @@ kt_jvm_binary(
         "@build_tools_maven//:org_slf4j_slf4j_simple",
     ],
     deps = [
+        "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
         "@build_tools_maven//:com_squareup_javapoet",
         "@build_tools_maven//:org_ow2_asm_asm",
@@ -27,6 +28,7 @@ kt_jvm_binary(
     main_class = "buildtools.hilt.HiltTransformMain",
     deps = [
         # Required only at compile time for overloaded constructor resolution; unused at runtime.
+        "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_android_tools_build_gradle_api",
         "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
         "@build_tools_maven//:org_ow2_asm_asm",

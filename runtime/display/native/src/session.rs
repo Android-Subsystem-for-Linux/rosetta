@@ -20,8 +20,8 @@ use crate::presenter::formats::probe_dmabuf_formats;
 use crate::probe;
 use crate::syncobj_registry::SyncobjRegistry;
 use crate::video::bridge::{NativeVideoCommand, VideoCommandBridge};
-use crate::video::protocol::CodecCap;
-use crate::video::server::{NativeVideoCodecCap, NativeVideoInputMeta, VideoServer};
+use crate::video::protocol::NativeVideoCodecCap;
+use crate::video::server::{NativeVideoInputMeta, VideoServer};
 use crate::video::store::{VideoFrameStore, is_video_frame_handle};
 use crate::vsync::{PendingScene, VsyncPresenter};
 use crate::wayland::{
@@ -35,11 +35,7 @@ pub struct NativeFontSlice {
     pub length: u64,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct NativeVulkanDriver {
-    pub driver_path: String,
-    pub hook_lib_dir: String,
-}
+pub use crate::probe::NativeVulkanDriver;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum DisplayError {
@@ -227,7 +223,7 @@ struct DisplayStackConfig {
     video_frames: Arc<VideoFrameStore>,
     video_decode_supported: bool,
     titlebar_fonts: TitlebarFontConfig,
-    vulkan_driver: Option<probe::CustomVulkanDriver>,
+    vulkan_driver: Option<NativeVulkanDriver>,
     events_tx: mpsc::UnboundedSender<NativeDisplayEvent>,
 }
 
@@ -406,19 +402,10 @@ impl NativeDisplaySession {
         let syncobj_registry = Arc::new(SyncobjRegistry::new());
         let video_frames = Arc::new(VideoFrameStore::new(Arc::clone(&gpu_registry)));
         let video_bridge = Arc::new(VideoCommandBridge::new());
-        let codec_caps: Vec<CodecCap> = video_caps
-            .into_iter()
-            .map(|c| CodecCap {
-                codec_id: c.codec_id,
-                max_width: c.max_width,
-                max_height: c.max_height,
-                flags: c.flags,
-            })
-            .collect();
-        let video_server = if !codec_caps.is_empty() {
+        let video_server = if !video_caps.is_empty() {
             match VideoServer::start(
                 dir.join("video"),
-                codec_caps,
+                video_caps,
                 Arc::clone(&video_frames),
                 Arc::clone(&video_bridge),
             ) {
@@ -436,10 +423,6 @@ impl NativeDisplaySession {
             video_bridge.close();
         }
 
-        let custom_vulkan = vulkan_driver.map(|d| probe::CustomVulkanDriver {
-            driver_path: d.driver_path,
-            hook_lib_dir: d.hook_lib_dir,
-        });
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let stack_result = task::spawn_blocking(move || {
             start_display_stack(DisplayStackConfig {
@@ -449,7 +432,7 @@ impl NativeDisplaySession {
                 video_frames,
                 video_decode_supported,
                 titlebar_fonts: font_config,
-                vulkan_driver: custom_vulkan,
+                vulkan_driver,
                 events_tx,
             })
         })

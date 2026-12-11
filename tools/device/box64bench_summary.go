@@ -62,7 +62,7 @@ func (b *box64Bench) run(apk string) error {
 	if strings.Contains(string(remaining), "box64bench-") {
 		return fmt.Errorf("benchmark containers remain")
 	}
-	if installed, err := (&upstreamRun{d: b.d}).installed(appPackage); err != nil || installed != apk {
+	if installed, err := b.d.installed(appPackage); err != nil || installed != apk {
 		return fmt.Errorf("the installed APK changed during the measurement: %v", err)
 	}
 	return nil

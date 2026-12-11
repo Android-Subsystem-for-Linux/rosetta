@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 
 
@@ -47,7 +46,7 @@ def err_bytes(data: bytes) -> None:
 
 
 def trim_space(value: str) -> str:
-    return re.sub(r"^[ \t\r\n]+|[ \t\r\n]+$", "", value)
+    return value.strip(" \t\r\n")
 
 
 def message_of(error: BaseException) -> str:

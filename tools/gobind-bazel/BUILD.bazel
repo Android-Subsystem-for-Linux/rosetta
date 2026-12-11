@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/gobind-bazel",
     visibility = ["//visibility:private"],
     deps = [
+        "//tools/goexport",
         "@org_golang_x_mobile//bind",
     ],
 )

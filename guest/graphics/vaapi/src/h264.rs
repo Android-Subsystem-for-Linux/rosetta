@@ -4,10 +4,12 @@ use crate::bitstream::{BitReader, BitWriter, skip_start_code};
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::{
     bitstream::emit_annexb_nalu,
-    driver::DriverState,
+    driver::{Buffer, Context},
     picture::{append_coded_slices, probe_first_slice, read_pod},
     sys,
 };
+#[cfg(all(target_os = "linux", not(test)))]
+use std::collections::HashMap;
 
 #[cfg(any(all(target_os = "linux", not(test)), test))]
 const ZIGZAG_4X4: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
@@ -252,7 +254,7 @@ struct H264PictureInputs {
 
 #[cfg(all(target_os = "linux", not(test)))]
 fn collect_h264_buffers(
-    st: &DriverState,
+    buffers: &HashMap<sys::VABufferID, Buffer>,
     pic_bufs: &[sys::VABufferID],
 ) -> Result<H264PictureInputs, sys::VAStatus> {
     let mut pic = None;
@@ -261,7 +263,7 @@ fn collect_h264_buffers(
     let mut first_slice_id = None;
 
     for &bid in pic_bufs {
-        let Some(b) = st.buffers.get(&bid) else {
+        let Some(b) = buffers.get(&bid) else {
             continue;
         };
         match b.buf_type {
@@ -300,19 +302,12 @@ fn collect_h264_buffers(
 
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) fn pack_frame(
-    st: &mut DriverState,
-    ctx_id: sys::VAContextID,
+    c: &mut Context,
+    buffers: &HashMap<sys::VABufferID, Buffer>,
 ) -> Result<bool, sys::VAStatus> {
-    let (profile, width, height, pic_bufs) = {
-        let c = st
-            .contexts
-            .get(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        (c.profile, c.width, c.height, c.pic_bufs.clone())
-    };
-    let inputs = collect_h264_buffers(st, &pic_bufs)?;
+    let inputs = collect_h264_buffers(buffers, &c.pic_bufs)?;
     let probe = probe_first_slice(
-        st,
+        buffers,
         inputs.first_slice_id,
         inputs
             .first_sp
@@ -321,64 +316,48 @@ pub(crate) fn pack_frame(
     let (pps_id, nal_type) = parse_slice_pps_id(probe);
     let keyframe = nal_type == 5;
 
-    let (def_l0, def_l1) = {
-        let c = st
-            .contexts
-            .get_mut(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        if let Some(sp) = inputs.first_sp {
-            let stype = sp.slice_type % 5;
-            if stype == 0 || stype == 3 {
-                c.last_def_l0 = sp.num_ref_idx_l0_active_minus1;
-            } else if stype == 1 {
-                c.last_def_l0 = sp.num_ref_idx_l0_active_minus1;
-                c.last_def_l1 = sp.num_ref_idx_l1_active_minus1;
-            }
+    if let Some(sp) = inputs.first_sp {
+        let stype = sp.slice_type % 5;
+        if stype == 0 || stype == 3 {
+            c.last_def_l0 = sp.num_ref_idx_l0_active_minus1;
+        } else if stype == 1 {
+            c.last_def_l0 = sp.num_ref_idx_l0_active_minus1;
+            c.last_def_l1 = sp.num_ref_idx_l1_active_minus1;
         }
-        (c.last_def_l0, c.last_def_l1)
-    };
+    }
 
-    let sps = build_sps(profile, &inputs.pic, width, height);
+    let sps = build_sps(c.profile, &inputs.pic, c.width, c.height);
     let pps = build_pps(
-        profile,
+        c.profile,
         &inputs.pic,
         inputs.iq.as_ref(),
         pps_id,
-        def_l0,
-        def_l1,
+        c.last_def_l0,
+        c.last_def_l1,
     );
     if sps.is_empty() || pps.is_empty() {
         return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
     }
 
-    let mut staging = {
-        let c = st
-            .contexts
-            .get_mut(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        let mut s = std::mem::take(&mut c.staging);
-        s.clear();
-        let emit_sps = sps != c.last_sps || keyframe;
-        if emit_sps {
-            s.extend_from_slice(&sps);
-            c.last_sps = sps;
-        }
-        if emit_sps || pps != c.last_pps {
-            s.extend_from_slice(&pps);
-            c.last_pps = pps;
-        }
-        s
-    };
-
-    append_coded_slices::<sys::VASliceParameterBufferH264>(st, &pic_bufs, &mut staging, |sp| {
-        (sp.slice_data_offset, sp.slice_data_size)
-    });
-
-    let ok = !staging.is_empty();
-    if let Some(c) = st.contexts.get_mut(&ctx_id) {
-        c.staging = staging;
+    c.staging.clear();
+    let emit_sps = sps != c.last_sps || keyframe;
+    if emit_sps {
+        c.staging.extend_from_slice(&sps);
+        c.last_sps = sps;
     }
-    if ok {
+    if emit_sps || pps != c.last_pps {
+        c.staging.extend_from_slice(&pps);
+        c.last_pps = pps;
+    }
+
+    append_coded_slices::<sys::VASliceParameterBufferH264>(
+        buffers,
+        &c.pic_bufs,
+        &mut c.staging,
+        |sp| (sp.slice_data_offset, sp.slice_data_size),
+    );
+
+    if !c.staging.is_empty() {
         Ok(keyframe)
     } else {
         Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)

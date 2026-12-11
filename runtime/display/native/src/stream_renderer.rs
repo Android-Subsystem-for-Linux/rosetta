@@ -2,11 +2,17 @@
 //! (`3rdparty/gfxstream/host/include/gfxstream/virtio-gpu-gfxstream-renderer.h`).
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
+use std::io::IoSliceMut;
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 use magma_gpu::util::{
     Handle as MagmaHandle, MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF, MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
     OwnedDescriptor,
+};
+use rustix::net::{
+    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SocketFlags, SocketType,
+    recvmsg, socketpair,
 };
 
 // Exact capset IDs from 3rdparty/gfxstream/host/virtgpu_gfxstream_protocol.h.
@@ -465,86 +471,30 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void) -> Result<OwnedFd, String> {
     // transfers one owned `AHardwareBuffer` reference to the VMM.
     let ahb_guard = unsafe { ndk::hardware_buffer::HardwareBufferRef::from_ptr(ahb_ptr) };
 
-    let mut sv = [-1 as c_int; 2];
-    // SAFETY: `sv` is a valid 2-element array for `socketpair`.
-    if unsafe {
-        libc::socketpair(
-            libc::AF_UNIX,
-            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
-            0,
-            sv.as_mut_ptr(),
-        )
-    } != 0
-    {
-        return Err(format!(
-            "socketpair for AHB export failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: Both descriptors are newly created by `socketpair`.
-    let send_fd = unsafe { OwnedFd::from_raw_fd(sv[0]) };
-    // SAFETY: Both descriptors are newly created by `socketpair`.
-    let recv_fd = unsafe { OwnedFd::from_raw_fd(sv[1]) };
+    let (send_fd, recv_fd) = socketpair(
+        AddressFamily::UNIX,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(|err| format!("socketpair for AHB export failed: {err}"))?;
 
     ahb_guard
         .send_handle_to_unix_socket(send_fd.as_fd())
         .map_err(|err| format!("AHardwareBuffer_sendHandleToUnixSocket failed: {err}"))?;
 
     let mut payload = [0u8; 512];
-    let mut iov = libc::iovec {
-        iov_base: payload.as_mut_ptr().cast(),
-        iov_len: payload.len(),
-    };
-    // SAFETY: `CMSG_SPACE` is a pure size calculation.
-    let cmsg_len = unsafe { libc::CMSG_SPACE((16 * std::mem::size_of::<c_int>()) as u32) } as usize;
-    let mut cmsg_buf = vec![0u64; cmsg_len.div_ceil(std::mem::size_of::<u64>())];
-    // SAFETY: Zero-initialized `msghdr` populated with valid `iov` and `cmsg_buf`.
-    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-    msg.msg_iov = &mut iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = cmsg_buf.as_mut_ptr().cast();
-    msg.msg_controllen = cmsg_len;
-
-    // SAFETY: `recv_fd` is valid and `msg` buffers stay live across `recvmsg`.
-    let n = unsafe { libc::recvmsg(recv_fd.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
-    if n < 0 {
-        return Err(format!(
-            "recvmsg for AHB native handle failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    let mut iov = [IoSliceMut::new(&mut payload)];
+    let mut cmsg_buf = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(16))];
+    let mut anc = RecvAncillaryBuffer::new(&mut cmsg_buf);
+    recvmsg(&recv_fd, &mut iov, &mut anc, RecvFlags::CMSG_CLOEXEC)
+        .map_err(|err| format!("recvmsg for AHB native handle failed: {err}"))?;
 
     let mut received: Vec<OwnedFd> = Vec::new();
-    // SAFETY: Standard POSIX `CMSG_FIRSTHDR` / `CMSG_NXTHDR` iteration over `msg`.
-    let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
-    while !cmsg.is_null() {
-        // SAFETY: `cmsg` is valid inside `msg_control`.
-        let hdr = unsafe { &*cmsg };
-        if hdr.cmsg_level == libc::SOL_SOCKET && hdr.cmsg_type == libc::SCM_RIGHTS {
-            // SAFETY: `CMSG_DATA` points to the packed `c_int` FD payload.
-            let data = unsafe { libc::CMSG_DATA(cmsg) };
-            // SAFETY: Computing header overhead via `CMSG_LEN(0)`.
-            let base_len = unsafe { libc::CMSG_LEN(0) } as usize;
-            let payload_bytes = hdr.cmsg_len.saturating_sub(base_len);
-            let fd_count = payload_bytes / std::mem::size_of::<c_int>();
-            for i in 0..fd_count {
-                let mut raw_fd: c_int = -1;
-                // SAFETY: Reading aligned `c_int` via `copy_nonoverlapping` from `SCM_RIGHTS`.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        data.add(i * std::mem::size_of::<c_int>()),
-                        (&mut raw_fd as *mut c_int).cast::<u8>(),
-                        std::mem::size_of::<c_int>(),
-                    );
-                }
-                if raw_fd >= 0 {
-                    // SAFETY: `raw_fd` was newly installed in this process by `recvmsg(SCM_RIGHTS)`.
-                    received.push(unsafe { OwnedFd::from_raw_fd(raw_fd) });
-                }
-            }
+    for msg in anc.drain() {
+        if let RecvAncillaryMessage::ScmRights(fds) = msg {
+            received.extend(fds);
         }
-        // SAFETY: Advancing to next control message header.
-        cmsg = unsafe { libc::CMSG_NXTHDR(&msg, cmsg) };
     }
 
     let mut best: Option<(OwnedFd, u64)> = None;

@@ -53,7 +53,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				// 字面路径就是 guest 契约：常量跟着实现一起漂移时，这里必须失败。
 				target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/mnt/asl/" + name)}
 				if entry.Mode.IsDir() {
-					stat, err := fs.StatAt(ctx, runtime.SetupCreds, target, &vfs.StatOptions{})
+					stat, err := fs.StatAt(ctx, runtime.RootCreds, target, &vfs.StatOptions{})
 					if err != nil || stat.Mode != linux.ModeDirectory|0o555 {
 						t.Fatalf("resource dir %s: mode=%#o err=%v, want dir 0555", name, stat.Mode, err)
 					}
@@ -61,13 +61,13 @@ func TestRuntimeResourceMounts(t *testing.T) {
 					continue
 				}
 				if entry.Name == ".metadata" {
-					if _, err := fs.StatAt(ctx, runtime.SetupCreds, target, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
+					if _, err := fs.StatAt(ctx, runtime.RootCreds, target, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
 						t.Fatalf("hidden metadata %s visible: err=%v", name, err)
 					}
 					continue
 				}
 				original := readResource(t, resources, name)
-				file, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+				file, err := fs.OpenAt(ctx, runtime.RootCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 				if err != nil {
 					t.Fatalf("resource %s: %v", name, err)
 				}
@@ -81,7 +81,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 		}
 		walk(".")
 		for _, legacy := range []string{"/mnt/asl/init", "/mnt/asl/docker"} {
-			if _, err := fs.StatAt(ctx, runtime.SetupCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(legacy)}, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
+			if _, err := fs.StatAt(ctx, runtime.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(legacy)}, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
 				t.Fatalf("unexpected legacy entry %s in container: err=%v", legacy, err)
 			}
 		}
@@ -94,13 +94,13 @@ func TestRuntimeResourceMounts(t *testing.T) {
 			{path: "/mnt/asl/opt/glibc/lib/libc.so.6", mode: linux.ModeRegular | 0o555},
 			{path: "/mnt/asl/opt/glibc/SHA256SUMS", mode: linux.ModeRegular | 0o444},
 		} {
-			stat, err := fs.StatAt(ctx, runtime.SetupCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(check.path)}, &vfs.StatOptions{})
+			stat, err := fs.StatAt(ctx, runtime.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(check.path)}, &vfs.StatOptions{})
 			if err != nil || stat.Mode != check.mode {
 				t.Fatalf("%s stat mode=%#o err=%v, want %#o", check.path, stat.Mode, err, check.mode)
 			}
 		}
 		target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/mnt/asl/opt/xta64/boot")}
-		if _, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_WRONLY}); !errors.Is(err, linuxerr.EROFS) {
+		if _, err := fs.OpenAt(ctx, runtime.RootCreds, target, &vfs.OpenOptions{Flags: linux.O_WRONLY}); !errors.Is(err, linuxerr.EROFS) {
 			t.Fatalf("resource write: %v", err)
 		}
 	})

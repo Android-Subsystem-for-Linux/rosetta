@@ -137,7 +137,7 @@ func TestAndroidProvider(t *testing.T) {
 	t.Run("parallel_clients", func(t *testing.T) {
 		results := make(chan error, 2)
 		for i := 0; i < 2; i++ {
-			command := fixture.command(t, []string{"sh", "-c", "/bin/busybox sleep 1; printf parallel"})
+			command := fixture.newBundle(t, []string{"sh", "-c", "/bin/busybox sleep 1; printf parallel"}).runCmd(t)
 			go func() {
 				var output, errors bytes.Buffer
 				command.Stdout, command.Stderr = &output, &errors
@@ -194,15 +194,49 @@ func (f *androidFixture) runsc(ctx context.Context, args ...string) *exec.Cmd {
 	return command
 }
 
-func (f *androidFixture) command(t *testing.T, args []string) *exec.Cmd {
-	t.Helper()
-	return f.commandForProcess(t, specs.Process{
-		Args: append([]string{"/bin/busybox"}, args...),
-		Env:  []string{"PATH=/bin"}, Cwd: "/",
-	})
+type containerBundle struct {
+	f    *androidFixture
+	id   string
+	dir  string
+	spec specs.Spec
 }
 
-func (f *androidFixture) commandForProcess(t *testing.T, process specs.Process) *exec.Cmd {
+func (b *containerBundle) writeSpec(t *testing.T) {
+	t.Helper()
+	data, err := json.Marshal(b.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b.dir, "config.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (b *containerBundle) runCmd(t *testing.T, extraArgs ...string) *exec.Cmd {
+	t.Helper()
+	args := append([]string{"run", "--bundle", b.dir}, extraArgs...)
+	return b.f.runsc(t.Context(), append(args, b.id)...)
+}
+
+func (b *containerBundle) runDetached(t *testing.T) *exec.Cmd {
+	t.Helper()
+	return b.runCmd(t, "--detach")
+}
+
+func (b *containerBundle) createCmd(t *testing.T) *exec.Cmd {
+	t.Helper()
+	return b.f.runsc(t.Context(), "create", "--bundle", b.dir, b.id)
+}
+
+func (f *androidFixture) newBundle(t *testing.T, args []string, opts ...func(*specs.Spec)) *containerBundle {
+	t.Helper()
+	return f.newBundleForProcess(t, specs.Process{
+		Args: append([]string{"/bin/busybox"}, args...),
+		Env:  []string{"PATH=/bin"}, Cwd: "/",
+	}, opts...)
+}
+
+func (f *androidFixture) newBundleForProcess(t *testing.T, process specs.Process, opts ...func(*specs.Spec)) *containerBundle {
 	t.Helper()
 	id, err := token()
 	if err != nil {
@@ -221,19 +255,17 @@ func (f *androidFixture) commandForProcess(t *testing.T, process specs.Process) 
 			{Destination: "/tmp", Type: "tmpfs"},
 		},
 	}
-	data, err := json.Marshal(spec)
-	if err != nil {
-		t.Fatal(err)
+	for _, opt := range opts {
+		opt(&spec)
 	}
-	if err := os.WriteFile(filepath.Join(directory, "config.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	return f.runsc(t.Context(), "run", "--bundle", directory, "runsc-test-"+id)
+	bundle := &containerBundle{f: f, id: "runsc-test-" + id, dir: directory, spec: spec}
+	bundle.writeSpec(t)
+	return bundle
 }
 
 func (f *androidFixture) run(t *testing.T, args []string, input []byte) ([]byte, []byte, int) {
 	t.Helper()
-	command := f.command(t, args)
+	command := f.newBundle(t, args).runCmd(t)
 	command.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
@@ -251,8 +283,9 @@ func (f *androidFixture) run(t *testing.T, args []string, input []byte) ([]byte,
 
 func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 	t.Helper()
-	command := f.command(t, []string{"sleep", "60"})
-	id := command.Args[len(command.Args)-1]
+	bundle := f.newBundle(t, []string{"sleep", "60"})
+	command := bundle.runCmd(t)
+	id := bundle.id
 	if cancelInput {
 		command.Stdin = bytes.NewReader(bytes.Repeat([]byte("x"), 8*1024*1024))
 	}
@@ -333,8 +366,9 @@ func (f *androidFixture) waitAbsent(t *testing.T, id string) {
 
 func (f *androidFixture) supervisorDeath(t *testing.T) {
 	t.Helper()
-	command := f.command(t, []string{"sleep", "60"})
-	id := command.Args[len(command.Args)-1]
+	bundle := f.newBundle(t, []string{"sleep", "60"})
+	command := bundle.runCmd(t)
+	id := bundle.id
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}

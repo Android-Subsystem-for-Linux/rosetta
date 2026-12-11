@@ -13,52 +13,13 @@ load(
     "ANDROID_COMPILE_SDK_FULL",
     "ANDROID_NDK_VERSION",
 )
-
-_ANDROID_SDK_REPO_XML = "https://dl.google.com/android/repository/repository2-3.xml"
-_ANDROID_SDK_REPO_BASE = "https://dl.google.com/android/repository/"
-
-def _parse_properties(content):
-    props = {}
-    for raw in content.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or line.startswith("!"):
-            continue
-        sep = line.find("=")
-        if sep < 0:
-            continue
-        key = line[:sep].strip()
-        val = line[sep + 1:].strip().replace("\\:", ":").replace("\\\\", "\\")
-        props[key] = val
-    return props
-
-def _resolve_sdk_dir(rctx, ws_root):
-    env_sdk = rctx.os.environ.get("ANDROID_HOME", "").strip() or rctx.os.environ.get("ANDROID_SDK_ROOT", "").strip()
-    if env_sdk:
-        p = rctx.path(env_sdk)
-        if p.exists:
-            return str(p)
-    for rel in ("local.properties",):
-        p = ws_root.get_child(rel)
-        rctx.watch(p)
-        if p.exists:
-            sdk_dir = _parse_properties(rctx.read(p)).get("sdk.dir", "").strip()
-            if sdk_dir and rctx.path(sdk_dir).exists:
-                return str(rctx.path(sdk_dir))
-    return ""
-
-def _find_python(rctx, ws_root):
-    sdk_dir = _resolve_sdk_dir(rctx, ws_root)
-    if sdk_dir:
-        ndk_root = rctx.path(sdk_dir).get_child("ndk").get_child(ANDROID_NDK_VERSION).get_child("toolchains/llvm/prebuilt")
-        if ndk_root.exists:
-            for tag in ("darwin-x86_64", "linux-x86_64", "windows-x86_64"):
-                cand = ndk_root.get_child(tag).get_child("python3/bin/python3")
-                if cand.exists:
-                    return str(cand)
-    py = rctx.which("python3") or rctx.which("python")
-    if py:
-        return str(py)
-    fail("Unable to locate python3 to extract Linux x86_64 Android SDK for RBE.")
+load(
+    "//bazel/toolchains:android_repo_common.bzl",
+    "ANDROID_SDK_REPO_XML",
+    "find_host_python_for_extract",
+    "resolve_sdk_dir",
+    "resolve_sdk_xml_archive",
+)
 
 def _render_sdk_build(repo_name, api_level, build_tools_version):
     return """load("@rules_android//rules:rules.bzl", "android_sdk")
@@ -245,7 +206,7 @@ exec "${{SDK}}/build-tools/{bt}/{tool}" "$@"
 
 def _local_android_sdk_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
-    sdk_dir = _resolve_sdk_dir(rctx, ws_root)
+    sdk_dir = resolve_sdk_dir(rctx, ws_root)
     if not sdk_dir:
         fail("Unable to locate Android SDK. Set ANDROID_HOME or sdk.dir in local.properties.")
 
@@ -277,7 +238,7 @@ def _linux_rbe_android_sdk_impl(rctx):
     bt = rctx.attr.build_tools_version
 
     # Fast path on Linux x86_64 hosts that already have matching local SDK installed.
-    sdk_dir = _resolve_sdk_dir(rctx, ws_root)
+    sdk_dir = resolve_sdk_dir(rctx, ws_root)
     on_linux_x64 = rctx.os.name.lower().startswith("linux") and rctx.os.arch in ("amd64", "x86_64")
     if on_linux_x64 and sdk_dir:
         plat_src = rctx.path(sdk_dir).get_child("platforms").get_child("android-" + api)
@@ -297,7 +258,12 @@ def _linux_rbe_android_sdk_impl(rctx):
     rctx.download(url = rctx.attr.platform_url, output = "_platform.zip")
     rctx.download(url = rctx.attr.build_tools_url, output = "_build_tools_linux.zip")
 
-    python = _find_python(rctx, ws_root)
+    python = find_host_python_for_extract(
+        rctx,
+        ws_root,
+        ANDROID_NDK_VERSION,
+        "Linux x86_64 Android SDK for RBE",
+    )
     script = rctx.path(rctx.attr._extract_script)
     rctx.watch(script)
     res = rctx.execute(
@@ -347,42 +313,6 @@ _linux_rbe_android_sdk = repository_rule(
     environ = ["ANDROID_HOME", "ANDROID_SDK_ROOT"],
 )
 
-def _extract_xml_tag(block, tag_prefix, end_tag):
-    start = block.find(tag_prefix)
-    if start < 0:
-        return ""
-    gt = block.find(">", start)
-    if gt < 0:
-        return ""
-    end = block.find(end_tag, gt + 1)
-    if end < 0:
-        return ""
-    return block[gt + 1:end].strip()
-
-def _resolve_archive(xml_txt, pkg_path, want_host_os):
-    needle = 'path="{}"'.format(pkg_path)
-    pkg_start = xml_txt.find(needle)
-    if pkg_start < 0:
-        fail("Android SDK repository2-3.xml missing package {}".format(pkg_path))
-    pkg_end = xml_txt.find("</remotePackage>", pkg_start)
-    if pkg_end < 0:
-        fail("Malformed remotePackage for {} in repository2-3.xml".format(pkg_path))
-    pkg_block = xml_txt[pkg_start:pkg_end]
-    for chunk in pkg_block.split("<archive>")[1:]:
-        arch = chunk.split("</archive>")[0]
-        host_os = _extract_xml_tag(arch, "<host-os", "</host-os>")
-        if want_host_os and host_os != want_host_os:
-            continue
-        if not want_host_os and host_os:
-            continue
-        rel_url = _extract_xml_tag(arch, "<url", "</url>")
-        sha1 = _extract_xml_tag(arch, "<checksum", "</checksum>")
-        if not rel_url or not sha1:
-            fail("Malformed archive for {} in repository2-3.xml".format(pkg_path))
-        full_url = rel_url if rel_url.startswith("http") else (_ANDROID_SDK_REPO_BASE + rel_url)
-        return {"url": full_url, "sha1": sha1.lower()}
-    fail("Android SDK repository2-3.xml missing {} archive for {}".format(want_host_os or "any", pkg_path))
-
 def _android_sdk_tools_impl(mctx):
     api = ANDROID_COMPILE_SDK_FULL
     bt = ANDROID_BUILD_TOOLS_VERSION
@@ -390,11 +320,11 @@ def _android_sdk_tools_impl(mctx):
 
     meta = mctx.facts.get(fact_key)
     if not meta:
-        mctx.download(url = _ANDROID_SDK_REPO_XML, output = "_android_sdk_repo.xml")
+        mctx.download(url = ANDROID_SDK_REPO_XML, output = "_android_sdk_repo.xml")
         xml_txt = mctx.read("_android_sdk_repo.xml")
         meta = {
-            "platform": _resolve_archive(xml_txt, "platforms;android-" + api, ""),
-            "build_tools": _resolve_archive(xml_txt, "build-tools;" + bt, "linux"),
+            "platform": resolve_sdk_xml_archive(xml_txt, "platforms;android-" + api, ""),
+            "build_tools": resolve_sdk_xml_archive(xml_txt, "build-tools;" + bt, "linux"),
         }
 
     _local_android_sdk(

@@ -51,6 +51,7 @@ def _bundle_tree_impl(ctx):
             "executable_prefixes": list(ctx.attr.executable_prefixes),
             "symlinks": dict(ctx.attr.symlinks),
             "empty_dirs": list(ctx.attr.empty_dirs),
+            "sha256sums": ctx.attr.sha256sums,
         }),
     )
 
@@ -79,6 +80,7 @@ bundle_tree = rule(
         "executable_prefixes": attr.string_list(),
         "symlinks": attr.string_dict(),
         "empty_dirs": attr.string_list(),
+        "sha256sums": attr.bool(default = False),
         "_script": attr.label(
             default = Label("//bazel/rules:stage_bundle.py"),
             allow_single_file = True,

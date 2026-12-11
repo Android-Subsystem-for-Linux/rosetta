@@ -59,11 +59,16 @@ func bazelBin() string {
 	return "bazel"
 }
 
-// bazelBuild builds one or more Bazel targets and returns their absolute output file paths.
-func (t *tool) bazelBuild(config string, targets ...string) ([]string, error) {
+// bazelBuildOutputs builds one or more Bazel targets in a single invocation and returns their
+// absolute output paths both grouped by normalized target label and as a flat list.
+func (t *tool) bazelBuildOutputs(config string, targets ...string) (map[string][]string, []string, error) {
 	bin := bazelBin()
 	buildArgs := []string{"build", "--remote_download_toplevel"}
-	cqueryArgs := []string{"cquery", "--output=files"}
+	cqueryArgs := []string{
+		"cquery",
+		"--output=starlark",
+		`--starlark:expr=str(target.label) + "\t" + "\t".join([f.path for f in target.files.to_list()])`,
+	}
 	if config != "" {
 		buildArgs = append(buildArgs, "--config="+config)
 		cqueryArgs = append(cqueryArgs, "--config="+config)
@@ -74,29 +79,45 @@ func (t *tool) bazelBuild(config string, targets ...string) ([]string, error) {
 	build := t.command("", bin, buildArgs...)
 	build.Stdout = os.Stderr
 	if err := run(build); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	query := t.command("", bin, cqueryArgs...)
 	out, err := query.Output()
 	if err != nil {
-		return nil, fmt.Errorf("bazel cquery %s: %w", strings.Join(targets, " "), err)
+		return nil, nil, fmt.Errorf("bazel cquery %s: %w", strings.Join(targets, " "), err)
 	}
+	byTarget := make(map[string][]string, len(targets))
 	var paths []string
 	for _, line := range strings.Split(string(out), "\n") {
-		rel := strings.TrimSpace(line)
-		if rel == "" {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
-		full := filepath.Join(t.root, rel)
-		if _, err := os.Stat(full); err != nil {
-			return nil, fmt.Errorf("bazel output missing: %s: %w", full, err)
+		fields := strings.Split(line, "\t")
+		label := strings.TrimLeft(fields[0], "@")
+		for _, rel := range fields[1:] {
+			rel = strings.TrimSpace(rel)
+			if rel == "" {
+				continue
+			}
+			full := filepath.Join(t.root, rel)
+			if _, err := os.Stat(full); err != nil {
+				return nil, nil, fmt.Errorf("bazel output missing: %s: %w", full, err)
+			}
+			byTarget[label] = append(byTarget[label], full)
+			paths = append(paths, full)
 		}
-		paths = append(paths, full)
 	}
 	if len(paths) == 0 {
-		return nil, fmt.Errorf("bazel build %s produced no output files", strings.Join(targets, " "))
+		return nil, nil, fmt.Errorf("bazel build %s produced no output files", strings.Join(targets, " "))
 	}
-	return paths, nil
+	return byTarget, paths, nil
+}
+
+// bazelBuild builds one or more Bazel targets and returns their absolute output file paths.
+func (t *tool) bazelBuild(config string, targets ...string) ([]string, error) {
+	_, paths, err := t.bazelBuildOutputs(config, targets...)
+	return paths, err
 }
 
 func (t *tool) bazelBuildSingle(config, target string) (string, error) {

@@ -144,20 +144,7 @@ impl<'a, 'q> Context<'a, 'q> {
             .load(Ordering::Acquire)
             == 0
         {
-            let result = unsafe {
-                libc::syscall(
-                    libc::SYS_futex,
-                    state_word.as_ptr(),
-                    libc::FUTEX_WAKE,
-                    1,
-                    0,
-                    0,
-                    0,
-                )
-            };
-            if result < 0 {
-                return Err(io::Error::last_os_error());
-            }
+            crate::runtime::futex::wake(state_word, 1, crate::runtime::futex::Scope::Shared)?;
         }
         Ok(())
     }

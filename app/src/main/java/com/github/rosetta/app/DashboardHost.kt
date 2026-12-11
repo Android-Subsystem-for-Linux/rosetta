@@ -8,6 +8,9 @@ import android.util.Log
 import android.view.Window
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import com.github.rosetta.app.di.ProcessScope
 import com.github.rosetta.startup.StartupEngine
@@ -36,11 +39,11 @@ class DashboardHost @Inject constructor(
     class UiHost(
         val activity: ComponentActivity,
         val prompts: DashboardPrompts,
-        val onBackStack: (canGoBack: Boolean) -> Unit,
+        val onBackStack: () -> Unit,
         val onPageFailed: (Exception) -> Unit,
         val onRestoring: () -> Unit,
         val onPainted: () -> Unit,
-        val onScheme: (dark: Boolean, oled: Boolean) -> Unit,
+        val onScheme: (dark: Boolean) -> Unit,
         val onOpenDisplay: (
             containerId: String,
             containerName: String,
@@ -66,10 +69,10 @@ class DashboardHost @Inject constructor(
     var page: DashboardBridge.Frame? = null
         private set
 
-    var pageDark: Boolean = false
+    var pageDark by mutableStateOf(false)
         private set
 
-    var pageOled: Boolean = false
+    var pageOled by mutableStateOf(false)
         private set
 
     private var handedOver = false
@@ -91,7 +94,7 @@ class DashboardHost @Inject constructor(
         systemDark = isNightMode(ui?.activity ?: context)
         val created = DashboardBrowser(
             context = context,
-            onBackStack = ::onBackStack,
+            onBackStack = { ui?.onBackStack?.invoke() },
             onFailed = ::onBrowserFailure,
             onRestoring = ::onRestoring,
             onPainted = ::onPainted,
@@ -254,10 +257,6 @@ class DashboardHost @Inject constructor(
         }
     }
 
-    private fun onBackStack(value: Boolean) {
-        ui?.onBackStack?.invoke(value)
-    }
-
     private fun onBrowserFailure(error: Exception) {
         Log.e(TAG, "Dashboard page failed", error)
         if (bridge?.fail(error) == true) return
@@ -282,7 +281,7 @@ class DashboardHost @Inject constructor(
         pageDark = dark
         pageOled = oled
         browser?.setPageScheme(dark, oled)
-        ui?.onScheme?.invoke(dark, oled)
+        ui?.onScheme?.invoke(dark)
     }
 
     private fun onDownload(name: String, data: ByteArray) {

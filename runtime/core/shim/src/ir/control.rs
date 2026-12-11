@@ -2,7 +2,7 @@
 
 use super::Register;
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Condition {
     A64(u8),
     Zero {
@@ -18,7 +18,7 @@ pub enum Condition {
     X64(u8),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExitKind {
     Fallthrough,
     Jump,
@@ -63,9 +63,7 @@ pub enum ExitKind {
     ExecutionReturn,
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, thiserror::Error,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("非法的执行出口描述")]
 pub struct InvalidExit;
 
@@ -102,10 +100,7 @@ impl ExitKind {
 
     #[inline]
     pub fn decode(value: u64) -> Result<(Self, u8), InvalidExit> {
-        if (value & 255 == 24 && value >> 24 != 0)
-            || (value & 255 != 24 && value >> 21 != 0)
-            || (value & 255 != 24 && value >> 16 != 0)
-        {
+        if (value & 255 == 24 && value >> 24 != 0) || (value & 255 != 24 && value >> 16 != 0) {
             return Err(InvalidExit);
         }
         let kind = match value & 255 {

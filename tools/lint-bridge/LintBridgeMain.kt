@@ -1,5 +1,6 @@
 package buildtools.lint
 
+import buildtools.common.BridgeSupport
 import com.android.tools.lint.Main as LintMain
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -13,7 +14,7 @@ import kotlin.system.exitProcess
 object LintBridgeMain {
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val cfg = parseArgs(expandArgs(rawArgs))
+        val cfg = parseArgs(BridgeSupport.expandArgs(rawArgs))
         val workDir = Files.createTempDirectory("android-lint-bridge-")
         val exitCode = try {
             val projectXml = workDir.resolve("project.xml")
@@ -229,17 +230,4 @@ object LintBridgeMain {
 
     private fun escape(s: String): String =
         s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
-
-    private fun expandArgs(rawArgs: Array<String>): List<String> = buildList {
-        for (arg in rawArgs) {
-            if (arg.startsWith("@")) {
-                Files.readAllLines(Path.of(arg.substring(1)), StandardCharsets.UTF_8)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .forEach(::add)
-            } else {
-                add(arg)
-            }
-        }
-    }
 }

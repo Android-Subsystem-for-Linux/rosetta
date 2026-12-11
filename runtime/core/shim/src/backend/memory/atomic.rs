@@ -9,6 +9,94 @@ use crate::{
 use dynasmrt::DynasmApi;
 
 impl Compiler {
+    fn atomic_size(width: Width) -> u32 {
+        width.bits().trailing_zeros() - 3
+    }
+
+    pub(in crate::backend) fn emit_ldxr(
+        &mut self,
+        width: Width,
+        acquire: bool,
+        base: u8,
+        destination: u8,
+    ) {
+        let size = Self::atomic_size(width);
+        self.code.push_u32(
+            0x085f_7c00
+                | (size << 30)
+                | (u32::from(acquire) << 15)
+                | (u32::from(base) << 5)
+                | u32::from(destination),
+        );
+    }
+
+    pub(in crate::backend) fn emit_stxr(
+        &mut self,
+        width: Width,
+        release: bool,
+        status: u8,
+        base: u8,
+        data: u8,
+    ) {
+        let size = Self::atomic_size(width);
+        self.code.push_u32(
+            0x0800_7c00
+                | (size << 30)
+                | (u32::from(release) << 15)
+                | (u32::from(status) << 16)
+                | (u32::from(base) << 5)
+                | u32::from(data),
+        );
+    }
+
+    pub(in crate::backend) fn emit_cas(
+        &mut self,
+        width: Width,
+        acquire: bool,
+        release: bool,
+        expected: u8,
+        base: u8,
+        desired: u8,
+    ) {
+        let size = Self::atomic_size(width);
+        self.code.push_u32(
+            0x08a0_7c00
+                | (size << 30)
+                | (u32::from(acquire) << 22)
+                | (u32::from(expected) << 16)
+                | (u32::from(release) << 15)
+                | (u32::from(base) << 5)
+                | u32::from(desired),
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "A64 LSE atomic RMW encoding takes kind, width, A/R bits, and three registers"
+    )]
+    pub(in crate::backend) fn emit_ldop(
+        &mut self,
+        kind: Rmw,
+        width: Width,
+        acquire: bool,
+        release: bool,
+        source: u8,
+        base: u8,
+        destination: u8,
+    ) {
+        let size = Self::atomic_size(width);
+        self.code.push_u32(
+            0x3820_0000
+                | (size << 30)
+                | (u32::from(acquire) << 23)
+                | (u32::from(release) << 22)
+                | (u32::from(source) << 16)
+                | ((kind as u32) << 12)
+                | (u32::from(base) << 5)
+                | u32::from(destination),
+        );
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "CAS keeps its three architectural registers, width, and independent A/R bits explicit"
@@ -71,17 +159,8 @@ impl Compiler {
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), before, true);
-        let size = width.bits().trailing_zeros() - 3;
         // Rs/Rt=31 保留原生 ZR 编码，A/R 也保留；不在软件中重解释 acquire。
-        self.code.push_u32(
-            0x08a0_7c00
-                | (size << 30)
-                | (u32::from(acquire) << 22)
-                | (u32::from(result) << 16)
-                | (u32::from(release) << 15)
-                | (rn << 5)
-                | u32::from(data),
-        );
+        self.emit_cas(width, acquire, release, result, rn as u8, data);
         if direct.is_none() {
             bindings.push(Binding {
                 register: expected,

@@ -13,6 +13,7 @@ import com.github.rosetta.sys.core.readConfig
 import com.github.rosetta.sys.core.socketPath
 import com.github.rosetta.sys.core.updateConfig
 import com.github.rosetta.sys.display.DisplayRole
+import com.github.rosetta.sys.display.DisplaySockets
 import com.github.rosetta.sys.display.DisplayState
 import com.github.rosetta.sys.display.IDisplay
 import com.github.rosetta.worker.ISupervisor
@@ -312,7 +313,7 @@ class DashboardBridge(
     }
 
     private suspend fun queryDisplayState(containerId: String): JsonObject? {
-        for (name in listOf("display:moby:$containerId", "display:$containerId")) {
+        for (name in DisplaySockets.workerNameCandidates(containerId)) {
             val endpoint = runCatching {
                 supervisor.find(name)?.endpoint
             }.getOrNull() ?: continue
@@ -335,7 +336,7 @@ class DashboardBridge(
             }.getOrNull() ?: continue
             val state = runCatching { IDisplay.Stub.asInterface(endpoint).state() }.getOrNull()
                 ?: continue
-            val containerId = name.removePrefix("display:moby:").removePrefix("display:")
+            val containerId = DisplaySockets.containerIdFromWorkerName(name)
             add(displayStateJson(containerId, state))
         }
     }

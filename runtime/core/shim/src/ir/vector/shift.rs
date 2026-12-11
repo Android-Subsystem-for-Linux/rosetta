@@ -2,7 +2,7 @@
 use super::{VectorSource, Width};
 use crate::ir::ShiftKind;
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorCount {
     Immediate(u8),
     Source(VectorSource),

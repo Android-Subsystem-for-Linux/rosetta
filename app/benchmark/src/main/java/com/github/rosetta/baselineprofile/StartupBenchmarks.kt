@@ -19,7 +19,8 @@ import org.junit.runner.RunWith
  * pre-compilation versus with the shipped Baseline Profile.
  *
  * Run on a physical arm64 device with:
- * `android/gradlew -p android :baselineprofile:connectedBenchmarkReleaseAndroidTest`
+ * `bazel build //app:rosetta_release //app/benchmark:benchmark_apk` (install both APKs, then run
+ * `adb shell am instrument -w -e class com.github.rosetta.baselineprofile.StartupBenchmarks com.github.rosetta.baselineprofile/androidx.test.runner.AndroidJUnitRunner`)
  */
 @RunWith(AndroidJUnit4::class)
 @LargeTest

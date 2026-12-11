@@ -43,8 +43,6 @@ pub struct NativeEglPresenter {
     context: EglContext,
     pbuffer: EglSurface,
     window_surface: EglSurface,
-    width: i32,
-    height: i32,
     shader: ShaderProgram,
     has_native_fence: bool,
     image_cache: HashMap<u32, CachedImage>,
@@ -57,60 +55,59 @@ impl NativeEglPresenter {
     pub fn new(ahb_2d: Arc<Native2dStore>) -> Result<Self, String> {
         let api = EglApi::load()?;
         // SAFETY: Querying Android's default EGL display; never terminated during process lifetime.
-        let display = unsafe { (api.egl_get_display)(EGL_DEFAULT_DISPLAY) };
+        let display = unsafe { eglGetDisplay(EGL_DEFAULT_DISPLAY) };
         if display == EGL_NO_DISPLAY {
             return Err("eglGetDisplay(EGL_DEFAULT_DISPLAY) failed".into());
         }
         let mut major: EglInt = 0;
         let mut minor: EglInt = 0;
         // SAFETY: `display` is valid and `major`/`minor` are stack outputs.
-        if unsafe { (api.egl_initialize)(display, &mut major, &mut minor) } == EGL_FALSE {
-            return Err(format!("eglInitialize failed (err=0x{:x})", egl_err(api)));
+        if unsafe { eglInitialize(display, &mut major, &mut minor) } == EGL_FALSE {
+            return Err(format!("eglInitialize failed (err=0x{:x})", egl_err()));
         }
 
-        let config = choose_egl_config(api, display)?;
-        let context = create_egl_context(api, display, config)?;
+        let config = choose_egl_config(display)?;
+        let context = create_egl_context(display, config)?;
 
         let pbuf_attrs = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
         // SAFETY: Creating a 1x1 pbuffer so GL resources can be created and destroyed off-window.
-        let pbuffer =
-            unsafe { (api.egl_create_pbuffer_surface)(display, config, pbuf_attrs.as_ptr()) };
+        let pbuffer = unsafe { eglCreatePbufferSurface(display, config, pbuf_attrs.as_ptr()) };
         if pbuffer == EGL_NO_SURFACE {
             // SAFETY: Cleaning up freshly created context on failure.
-            unsafe { (api.egl_destroy_context)(display, context) };
+            unsafe { eglDestroyContext(display, context) };
             return Err(format!(
                 "eglCreatePbufferSurface failed (err=0x{:x})",
-                egl_err(api)
+                egl_err()
             ));
         }
 
         // SAFETY: Making our thread-private context current on `pbuffer` for shader compilation.
-        if unsafe { (api.egl_make_current)(display, pbuffer, pbuffer, context) } == EGL_FALSE {
+        if unsafe { eglMakeCurrent(display, pbuffer, pbuffer, context) } == EGL_FALSE {
             // SAFETY: Cleaning up on init failure.
             unsafe {
-                (api.egl_destroy_surface)(display, pbuffer);
-                (api.egl_destroy_context)(display, context);
+                eglDestroySurface(display, pbuffer);
+                eglDestroyContext(display, context);
             }
             return Err(format!(
                 "eglMakeCurrent(pbuffer) failed (err=0x{:x})",
-                egl_err(api)
+                egl_err()
             ));
         }
 
-        let shader = match compile_program(api) {
+        let shader = match compile_program() {
             Ok(s) => s,
             Err(err) => {
                 // SAFETY: Releasing context and pbuffer on shader compile error.
                 unsafe {
-                    (api.egl_make_current)(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-                    (api.egl_destroy_surface)(display, pbuffer);
-                    (api.egl_destroy_context)(display, context);
+                    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                    eglDestroySurface(display, pbuffer);
+                    eglDestroyContext(display, context);
                 }
                 return Err(err);
             }
         };
 
-        let has_native_fence = has_egl_extension(api, display, "EGL_ANDROID_native_fence_sync")
+        let has_native_fence = has_egl_extension(display, "EGL_ANDROID_native_fence_sync")
             && api.egl_create_sync_khr.is_some()
             && api.egl_destroy_sync_khr.is_some()
             && api.egl_wait_sync_khr.is_some()
@@ -124,8 +121,6 @@ impl NativeEglPresenter {
             context,
             pbuffer,
             window_surface: EGL_NO_SURFACE,
-            width: 0,
-            height: 0,
             shader,
             has_native_fence,
             image_cache: HashMap::new(),
@@ -142,13 +137,8 @@ impl NativeEglPresenter {
             self.pbuffer
         };
         // SAFETY: `self.context` and `target` belong to `self.display` on the VSYNC thread.
-        if unsafe { (self.api.egl_make_current)(self.display, target, target, self.context) }
-            == EGL_FALSE
-        {
-            return Err(format!(
-                "eglMakeCurrent failed (err=0x{:x})",
-                egl_err(self.api)
-            ));
+        if unsafe { eglMakeCurrent(self.display, target, target, self.context) } == EGL_FALSE {
+            return Err(format!("eglMakeCurrent failed (err=0x{:x})", egl_err()));
         }
         Ok(())
     }
@@ -156,7 +146,7 @@ impl NativeEglPresenter {
     fn destroy_cached_image(&self, img: &CachedImage) {
         // SAFETY: Context is current; destroying GL texture and EGLImage owned by cache entry.
         unsafe {
-            (self.api.gl_delete_textures)(1, &img.gl_tex);
+            glDeleteTextures(1, &img.gl_tex);
             (self.api.egl_destroy_image_khr)(self.display, img.egl_image);
         }
     }
@@ -218,22 +208,14 @@ impl NativeEglPresenter {
         let mut gl_tex: c_uint = 0;
         // SAFETY: Context is current; binding external AHB EGLImage to GL_TEXTURE_EXTERNAL_OES.
         unsafe {
-            (self.api.gl_gen_textures)(1, &mut gl_tex);
-            (self.api.gl_bind_texture)(GL_TEXTURE_EXTERNAL_OES, gl_tex);
-            (self.api.gl_tex_parameteri)(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            (self.api.gl_tex_parameteri)(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            (self.api.gl_tex_parameteri)(
-                GL_TEXTURE_EXTERNAL_OES,
-                GL_TEXTURE_WRAP_S,
-                GL_CLAMP_TO_EDGE,
-            );
-            (self.api.gl_tex_parameteri)(
-                GL_TEXTURE_EXTERNAL_OES,
-                GL_TEXTURE_WRAP_T,
-                GL_CLAMP_TO_EDGE,
-            );
+            glGenTextures(1, &mut gl_tex);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, gl_tex);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             (self.api.gl_egl_image_target_texture_2d_oes)(GL_TEXTURE_EXTERNAL_OES, egl_image);
-            (self.api.gl_bind_texture)(GL_TEXTURE_EXTERNAL_OES, 0);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
         }
 
         self.image_cache.insert(
@@ -275,19 +257,19 @@ impl NativeEglPresenter {
                 let swizzle_rb = i32::from(self.ahb_2d.needs_rb_swizzle(layer.cb_handle));
                 // SAFETY: Binding layer external texture and uniforms on current context.
                 unsafe {
-                    (self.api.gl_active_texture)(GL_TEXTURE0);
-                    (self.api.gl_bind_texture)(GL_TEXTURE_EXTERNAL_OES, gl_tex);
-                    (self.api.gl_uniform1i)(self.shader.u_mode, 0);
-                    (self.api.gl_uniform1i)(self.shader.u_force_opaque, force_opaque);
-                    (self.api.gl_uniform1i)(self.shader.u_swizzle_rb, swizzle_rb);
+                    glActiveTexture(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_EXTERNAL_OES, gl_tex);
+                    glUniform1i(self.shader.u_mode, 0);
+                    glUniform1i(self.shader.u_force_opaque, force_opaque);
+                    glUniform1i(self.shader.u_swizzle_rb, swizzle_rb);
                 }
                 Some(layer_quad_uvs(u0, v0, u1, v1, layer.transform))
             }
             ROSETTA_COMPOSE_SOLID_COLOR => {
                 // SAFETY: Setting solid color uniforms on current context.
                 unsafe {
-                    (self.api.gl_uniform1i)(self.shader.u_mode, 1);
-                    (self.api.gl_uniform4f)(
+                    glUniform1i(self.shader.u_mode, 1);
+                    glUniform4f(
                         self.shader.u_color,
                         f32::from(layer.color_r) / 255.0,
                         f32::from(layer.color_g) / 255.0,
@@ -312,13 +294,13 @@ impl NativeEglPresenter {
         let mut used_cbs = Vec::with_capacity(layers.len());
         // SAFETY: Context and target framebuffer are bound on the VSYNC thread.
         unsafe {
-            (self.api.gl_viewport)(0, 0, fb_w, fb_h);
-            (self.api.gl_clear_color)(0.0, 0.0, 0.0, 1.0);
-            (self.api.gl_clear)(GL_COLOR_BUFFER_BIT);
-            (self.api.gl_use_program)(self.shader.program);
-            (self.api.gl_uniform1i)(self.shader.u_tex, 0);
-            (self.api.gl_enable_vertex_attrib_array)(self.shader.a_pos);
-            (self.api.gl_enable_vertex_attrib_array)(self.shader.a_tex);
+            glViewport(0, 0, fb_w, fb_h);
+            glClearColor(0.0, 0.0, 0.0, 1.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glUseProgram(self.shader.program);
+            glUniform1i(self.shader.u_tex, 0);
+            glEnableVertexAttribArray(self.shader.a_pos);
+            glEnableVertexAttribArray(self.shader.a_tex);
         }
 
         let fw = fb_w as f32;
@@ -367,12 +349,12 @@ impl NativeEglPresenter {
             // SAFETY: Setting GL blend state for this layer.
             unsafe {
                 if blend {
-                    (self.api.gl_enable)(GL_BLEND);
-                    (self.api.gl_blend_func)(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                    glEnable(GL_BLEND);
+                    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 } else {
-                    (self.api.gl_disable)(GL_BLEND);
+                    glDisable(GL_BLEND);
                 }
-                (self.api.gl_uniform1f)(self.shader.u_alpha, layer.alpha.clamp(0.0, 1.0));
+                glUniform1f(self.shader.u_alpha, layer.alpha.clamp(0.0, 1.0));
             }
 
             let Some(uvs) =
@@ -388,7 +370,7 @@ impl NativeEglPresenter {
             let stride = (4 * std::mem::size_of::<f32>()) as c_int;
             // SAFETY: `verts` stays live across `glDrawArrays`; offsets 0 and 2 floats are in bounds.
             unsafe {
-                (self.api.gl_vertex_attrib_pointer)(
+                glVertexAttribPointer(
                     self.shader.a_pos,
                     2,
                     GL_FLOAT,
@@ -396,7 +378,7 @@ impl NativeEglPresenter {
                     stride,
                     verts.as_ptr().cast(),
                 );
-                (self.api.gl_vertex_attrib_pointer)(
+                glVertexAttribPointer(
                     self.shader.a_tex,
                     2,
                     GL_FLOAT,
@@ -404,16 +386,16 @@ impl NativeEglPresenter {
                     stride,
                     verts.as_ptr().add(2).cast(),
                 );
-                (self.api.gl_draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }
         }
 
         // SAFETY: Restoring clean vertex attrib and texture state before creating release fence.
         unsafe {
-            (self.api.gl_disable_vertex_attrib_array)(self.shader.a_pos);
-            (self.api.gl_disable_vertex_attrib_array)(self.shader.a_tex);
-            (self.api.gl_bind_texture)(GL_TEXTURE_EXTERNAL_OES, 0);
-            (self.api.gl_use_program)(0);
+            glDisableVertexAttribArray(self.shader.a_pos);
+            glDisableVertexAttribArray(self.shader.a_tex);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+            glUseProgram(0);
         }
 
         let fence = create_draw_done_fence(self.api, self.display, self.has_native_fence);
@@ -463,10 +445,10 @@ impl NativeEglPresenter {
             .acquire_next(self.api, self.display, width, height)?;
 
         // SAFETY: Binding our offscreen FBO on current context.
-        unsafe { (self.api.gl_bind_framebuffer)(GL_FRAMEBUFFER, fbo) };
+        unsafe { glBindFramebuffer(GL_FRAMEBUFFER, fbo) };
         let (draw_fence, used_cbs) = self.draw_layers(seq, layers, width, height, true);
         // SAFETY: Unbinding offscreen FBO.
-        unsafe { (self.api.gl_bind_framebuffer)(GL_FRAMEBUFFER, 0) };
+        unsafe { glBindFramebuffer(GL_FRAMEBUFFER, 0) };
 
         let acquire_fence = draw_fence.as_ref().and_then(|f| f.try_clone().ok());
         let release_fences = self.collect_replaced_fences(&used_cbs, draw_fence);
@@ -494,30 +476,23 @@ impl FramePresenter for NativeEglPresenter {
         let attrs = [EGL_NONE];
         // SAFETY: `window` is a live `ANativeWindow*` kept alive by `VsyncPresenter` until `detach()`.
         let surf = unsafe {
-            (self.api.egl_create_window_surface)(
-                self.display,
-                self.config,
-                window.as_ptr(),
-                attrs.as_ptr(),
-            )
+            eglCreateWindowSurface(self.display, self.config, window.as_ptr(), attrs.as_ptr())
         };
         if surf == EGL_NO_SURFACE {
             return Err(format!(
                 "eglCreateWindowSurface({width}x{height}) failed (err=0x{:x})",
-                egl_err(self.api)
+                egl_err()
             ));
         }
         if let Err(err) = self.make_current(surf) {
             // SAFETY: Destroying freshly created surface on failure.
-            unsafe { (self.api.egl_destroy_surface)(self.display, surf) };
+            unsafe { eglDestroySurface(self.display, surf) };
             return Err(err);
         }
         // AChoreographer already paces frames to VSYNC; avoid redundant swap blocking.
         // SAFETY: `surf` is current on `self.display`.
-        unsafe { (self.api.egl_swap_interval)(self.display, 0) };
+        unsafe { eglSwapInterval(self.display, 0) };
         self.window_surface = surf;
-        self.width = width;
-        self.height = height;
         Ok(())
     }
 
@@ -525,11 +500,9 @@ impl FramePresenter for NativeEglPresenter {
         if self.window_surface != EGL_NO_SURFACE {
             let _ = self.make_current(self.pbuffer);
             // SAFETY: Window surface is no longer current; destroying before ANativeWindow release.
-            unsafe { (self.api.egl_destroy_surface)(self.display, self.window_surface) };
+            unsafe { eglDestroySurface(self.display, self.window_surface) };
             self.window_surface = EGL_NO_SURFACE;
         }
-        self.width = 0;
-        self.height = 0;
         self.displayed_cbs.clear();
         self.last_read_fences.clear();
         self.clear_image_cache();
@@ -553,7 +526,7 @@ impl FramePresenter for NativeEglPresenter {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
         // SAFETY: Rendering to default window FBO 0.
-        unsafe { (self.api.gl_bind_framebuffer)(GL_FRAMEBUFFER, 0) };
+        unsafe { glBindFramebuffer(GL_FRAMEBUFFER, 0) };
         let (draw_fence, used_cbs) = self.draw_layers(seq, layers, width, height, false);
 
         let swap_ok = if let Some(swap_dmg) = self.api.egl_swap_buffers_with_damage_khr {
@@ -563,13 +536,13 @@ impl FramePresenter for NativeEglPresenter {
             res != EGL_FALSE
         } else {
             // SAFETY: `self.window_surface` is current.
-            let res = unsafe { (self.api.egl_swap_buffers)(self.display, self.window_surface) };
+            let res = unsafe { eglSwapBuffers(self.display, self.window_surface) };
             res != EGL_FALSE
         };
         if !swap_ok {
             error!(
                 "NativeEglPresenter swap failed (seq={seq}, err=0x{:x})",
-                egl_err(self.api)
+                egl_err()
             );
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
@@ -606,18 +579,13 @@ impl Drop for NativeEglPresenter {
         self.detach();
         if self.make_current(self.pbuffer).is_ok() {
             // SAFETY: Deleting shader program while context is current.
-            unsafe { (self.api.gl_delete_program)(self.shader.program) };
+            unsafe { glDeleteProgram(self.shader.program) };
         }
         // SAFETY: Unbinding and destroying our private context and pbuffer (never eglTerminate!).
         unsafe {
-            (self.api.egl_make_current)(
-                self.display,
-                EGL_NO_SURFACE,
-                EGL_NO_SURFACE,
-                EGL_NO_CONTEXT,
-            );
-            (self.api.egl_destroy_surface)(self.display, self.pbuffer);
-            (self.api.egl_destroy_context)(self.display, self.context);
+            eglMakeCurrent(self.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroySurface(self.display, self.pbuffer);
+            eglDestroyContext(self.display, self.context);
         }
     }
 }

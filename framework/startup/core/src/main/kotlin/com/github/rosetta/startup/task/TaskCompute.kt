@@ -30,15 +30,7 @@ class TaskCompute<T>(
 
         data class Completed<T>(val outcome: TaskOutcome<T>) : State<T>
 
-        data class Failed(
-            val error: Throwable,
-            val scheduleNanos: Long,
-            val execStartNanos: Long,
-            val endNanos: Long,
-            val threadName: String,
-            val threadId: Long,
-            val executedInRunId: Long,
-        ) : State<Nothing>
+        data class Failed(val error: Throwable) : State<Nothing>
     }
 
     private val state = AtomicReference<State<T>>(State.Idle)
@@ -140,33 +132,33 @@ class TaskCompute<T>(
             running.deferred.cancel(ce)
             throw ce
         } catch (t: Throwable) {
-            val endNanos = System.nanoTime()
-            val currentThread = Thread.currentThread()
-            val execStartNanos = if (scope.hasStartedExecution) scope.execStartNanos else endNanos
-            val threadName = if (scope.hasStartedExecution) scope.threadName else currentThread.name
-            val threadId = if (scope.hasStartedExecution) scope.threadId else currentThread.id
-
-            val failed = State.Failed(
-                error = t,
-                scheduleNanos = scheduleNanos,
-                execStartNanos = execStartNanos,
-                endNanos = endNanos,
-                threadName = threadName,
-                threadId = threadId,
-                executedInRunId = runId,
-            )
-            state.set(failed)
-            session?.recordFailure(
-                name = name,
-                dependencies = dependencies,
-                failurePolicy = failurePolicy,
-                scheduleNanos = scheduleNanos,
-                execStartNanos = execStartNanos,
-                endNanos = endNanos,
-                threadName = threadName,
-                threadId = threadId,
-                error = t,
-            )
+            state.set(State.Failed(t))
+            session?.let { activeSession ->
+                val endNanos = System.nanoTime()
+                val currentThread = Thread.currentThread()
+                val execStartNanos = if (scope.hasStartedExecution) {
+                    scope.execStartNanos
+                } else {
+                    endNanos
+                }
+                val threadName = if (scope.hasStartedExecution) {
+                    scope.threadName
+                } else {
+                    currentThread.name
+                }
+                val threadId = if (scope.hasStartedExecution) scope.threadId else currentThread.id
+                activeSession.recordFailure(
+                    name = name,
+                    dependencies = dependencies,
+                    failurePolicy = failurePolicy,
+                    scheduleNanos = scheduleNanos,
+                    execStartNanos = execStartNanos,
+                    endNanos = endNanos,
+                    threadName = threadName,
+                    threadId = threadId,
+                    error = t,
+                )
+            }
             running.deferred.completeExceptionally(t)
             throw t
         }

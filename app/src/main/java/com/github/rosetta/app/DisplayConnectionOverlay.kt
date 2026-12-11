@@ -1,10 +1,7 @@
 package com.github.rosetta.app
 
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,10 +18,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
@@ -35,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.github.rosetta.app.RosettaTheme.elevatedSurface
-import com.github.rosetta.app.RosettaTheme.scaleOf
 
 /**
  * Connecting and session-unavailable overlay for [DisplayActivity]. Always renders as a dark glass
@@ -57,10 +51,6 @@ internal object DisplayConnectionOverlay {
         val tokens = RosettaTheme.tokens
         val cardShape = RosettaTheme.Shapes.xxl
         val buttonShape = RosettaTheme.Shapes.lg
-        val backInteraction = remember { MutableInteractionSource() }
-        val retryInteraction = remember { MutableInteractionSource() }
-        val backScale = RosettaTheme.rememberPressScale(backInteraction)
-        val retryScale = RosettaTheme.rememberPressScale(retryInteraction)
 
         Box(
             modifier = modifier
@@ -142,18 +132,13 @@ internal object DisplayConnectionOverlay {
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
-                        modifier = Modifier
-                            .scaleOf(backScale)
-                            .defaultMinSize(minHeight = 40.dp)
-                            .clip(buttonShape)
-                            .background(SubtleActionBg)
-                            .border(1.dp, tokens.glassDarkBorder, buttonShape)
-                            .clickable(
-                                interactionSource = backInteraction,
-                                indication = LocalIndication.current,
-                                onClick = onExit,
-                            )
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = RosettaTheme.pressableSurface(
+                            shape = buttonShape,
+                            backgroundColor = SubtleActionBg,
+                            modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                            borderColor = tokens.glassDarkBorder,
+                            onClick = onExit,
+                        ).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
@@ -172,16 +157,12 @@ internal object DisplayConnectionOverlay {
                     }
                     if (unavailable) {
                         Row(
-                            modifier = Modifier
-                                .scaleOf(retryScale)
-                                .defaultMinSize(minHeight = 40.dp)
-                                .clip(buttonShape)
-                                .background(Color(0xFFFB639B))
-                                .clickable(
-                                    interactionSource = retryInteraction,
-                                    indication = LocalIndication.current,
-                                    onClick = onRetry,
-                                )
+                            modifier = RosettaTheme.pressableSurface(
+                                shape = buttonShape,
+                                backgroundColor = Color(0xFFFB639B),
+                                modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                onClick = onRetry,
+                            )
                                 .padding(horizontal = 18.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

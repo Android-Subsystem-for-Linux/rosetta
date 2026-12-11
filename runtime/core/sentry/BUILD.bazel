@@ -138,6 +138,7 @@ _LINT_TARGETS = [
     "//runtime/core/sentry/pkg/roles/sentry",
     "//runtime/core/sentry/pkg/sentry/boot",
     "//runtime/core/sentry/pkg/sentry/extensions/binfmt",
+    "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
     "//runtime/core/sentry/pkg/sentry/extensions/ntsync",
     "//runtime/core/sentry/pkg/sentry/extensions/shim",
     "//runtime/core/sentry/pkg/sentry/extensions/v4l2",

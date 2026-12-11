@@ -7,6 +7,7 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from .io_util import trim_space
 from .platform_util import CancelToken
 
 
@@ -18,6 +19,22 @@ class ExecResult:
     timed_out: bool
     aborted: bool
     spawn_error: str
+
+    def format_error(self, prefix: str, *, prefer_stderr: bool = False) -> str | None:
+        if not (self.spawn_error or self.timed_out or self.aborted or self.exit_code != 0):
+            return None
+        if self.spawn_error:
+            reason = self.spawn_error
+        elif self.aborted:
+            reason = "context canceled"
+        elif self.timed_out:
+            reason = "context deadline exceeded"
+        else:
+            reason = f"exit status {self.exit_code}"
+        raw = (self.stderr or self.stdout) if prefer_stderr else self.stdout
+        detail = trim_space(raw.decode("utf-8", errors="replace"))
+        suffix = f": {detail}" if detail else ""
+        return f"{prefix}: {reason}{suffix}"
 
 
 async def _terminate_and_reap(proc: asyncio.subprocess.Process) -> None:

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 )
@@ -84,12 +85,8 @@ type videoClient struct {
 }
 
 func dialVideoClient(socketPath string, sink videoEventSink) (*videoClient, error) {
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	fd, err := hostdev.DialSeqpacket(socketPath)
 	if err != nil {
-		return nil, err
-	}
-	if err := unix.Connect(fd, &unix.SockaddrUnix{Name: socketPath}); err != nil {
-		_ = unix.Close(fd)
 		return nil, err
 	}
 	c := &videoClient{
@@ -119,17 +116,7 @@ func (c *videoClient) sendRaw(payload []byte, fds ...int) error {
 	if fd < 0 {
 		return linuxerr.EPIPE
 	}
-	var oob []byte
-	if len(fds) > 0 {
-		oob = unix.UnixRights(fds...)
-	}
-	for {
-		err := unix.Sendmsg(fd, payload, oob, nil, unix.MSG_NOSIGNAL)
-		if err == unix.EINTR {
-			continue
-		}
-		return err
-	}
+	return hostdev.SendMsgRights(fd, payload, unix.MSG_NOSIGNAL, fds...)
 }
 
 func (c *videoClient) call(payload []byte, fds ...int) (videoReply, error) {
@@ -155,7 +142,7 @@ func (c *videoClient) call(payload []byte, fds ...int) (videoReply, error) {
 		return videoReply{}, linuxerr.EPIPE
 	}
 	if rep.err != nil {
-		closeFDs(rep.fds)
+		hostdev.CloseFDs(rep.fds)
 		return videoReply{}, rep.err
 	}
 	return rep, nil
@@ -177,12 +164,12 @@ func (c *videoClient) readLoop(fd int) {
 			}
 			return
 		}
-		fds, parseErr := parseRights(oob[:oobn])
+		fds, parseErr := hostdev.ParseUnixRights(oob[:oobn], nil)
 		if parseErr != nil {
 			continue
 		}
 		if n < 8 {
-			closeFDs(fds)
+			hostdev.CloseFDs(fds)
 			continue
 		}
 		msg := make([]byte, n)
@@ -203,17 +190,17 @@ func (c *videoClient) dispatchMessage(msg []byte, fds []int) {
 		if ch != nil {
 			ch <- videoReply{opcode: opcode, data: msg, fds: fds}
 		} else {
-			closeFDs(fds)
+			hostdev.CloseFDs(fds)
 		}
 	case videoEvtInputDone:
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		if c.sink != nil && len(msg) >= 16 {
 			c.sink.onInputDone(u32At(msg, 8), int32(u32At(msg, 12)))
 		}
 	case videoEvtOutputReady:
 		c.dispatchOutputReady(msg, fds)
 	case videoEvtSourceChange:
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		if c.sink != nil && len(msg) >= 52 {
 			c.sink.onSourceChange(sourceChangeEvent{
 				width:          u32At(msg, 8),
@@ -230,12 +217,12 @@ func (c *videoClient) dispatchMessage(msg []byte, fds []int) {
 			})
 		}
 	case videoEvtEOS:
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		if c.sink != nil {
 			c.sink.onEOS()
 		}
 	case videoEvtError:
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		if c.sink != nil && len(msg) >= 12 {
 			err := errnoToError(int32(u32At(msg, 8)))
 			if err == nil {
@@ -244,13 +231,13 @@ func (c *videoClient) dispatchMessage(msg []byte, fds []int) {
 			c.sink.onFatalError(err)
 		}
 	default:
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 	}
 }
 
 func (c *videoClient) dispatchOutputReady(msg []byte, fds []int) {
 	if c.sink == nil || len(msg) < 84 || len(fds) < 1 {
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return
 	}
 	tokenFD := fds[0]
@@ -258,9 +245,9 @@ func (c *videoClient) dispatchOutputReady(msg []byte, fds []int) {
 	hasFence := u32At(msg, 80) != 0
 	if hasFence && len(fds) >= 2 {
 		fenceFD = fds[1]
-		closeFDs(fds[2:])
+		hostdev.CloseFDs(fds[2:])
 	} else {
-		closeFDs(fds[1:])
+		hostdev.CloseFDs(fds[1:])
 	}
 	c.sink.onOutputReady(outputReadyEvent{
 		capIndex:    u32At(msg, 8),
@@ -302,7 +289,7 @@ func (c *videoClient) queryCaps() ([]codecCap, error) {
 	if err != nil {
 		return nil, err
 	}
-	closeFDs(rep.fds)
+	hostdev.CloseFDs(rep.fds)
 	if rep.opcode != videoRespCaps || len(rep.data) < 16 {
 		return nil, linuxerr.EIO
 	}
@@ -395,37 +382,9 @@ func (c *videoClient) callOK(req []byte, fds ...int) error {
 	if err != nil {
 		return err
 	}
-	closeFDs(rep.fds)
+	hostdev.CloseFDs(rep.fds)
 	if rep.opcode != videoRespOK || len(rep.data) < 12 {
 		return linuxerr.EIO
 	}
 	return errnoToError(int32(u32At(rep.data, 8)))
-}
-
-func parseRights(oob []byte) ([]int, error) {
-	if len(oob) == 0 {
-		return nil, nil
-	}
-	cmsgs, err := unix.ParseSocketControlMessage(oob)
-	if err != nil {
-		return nil, err
-	}
-	var fds []int
-	for _, cm := range cmsgs {
-		rfds, err := unix.ParseUnixRights(&cm)
-		if err != nil {
-			closeFDs(fds)
-			return nil, err
-		}
-		fds = append(fds, rfds...)
-	}
-	return fds, nil
-}
-
-func closeFDs(fds []int) {
-	for _, fd := range fds {
-		if fd >= 0 {
-			_ = unix.Close(fd)
-		}
-	}
 }

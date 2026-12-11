@@ -15,70 +15,17 @@ load(
     "ANDROID_CMAKE_VERSION",
     "ANDROID_NDK_VERSION",
 )
-
-_ANDROID_SDK_REPO_XML = "https://dl.google.com/android/repository/repository2-3.xml"
-_ANDROID_SDK_REPO_BASE = "https://dl.google.com/android/repository/"
-
-def _parse_properties(content):
-    props = {}
-    for raw in content.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or line.startswith("!"):
-            continue
-        sep = line.find("=")
-        if sep < 0:
-            continue
-        key = line[:sep].strip()
-        val = line[sep + 1:].strip().replace("\\:", ":").replace("\\\\", "\\")
-        props[key] = val
-    return props
-
-def _read_optional_file(rctx, ws_root, rel_paths):
-    for rel in rel_paths:
-        p = ws_root.get_child(rel)
-        rctx.watch(p)
-        if p.exists:
-            return rctx.read(p)
-    return None
-
-def _resolve_sdk_dir(rctx, ws_root):
-    env_sdk = rctx.os.environ.get("ANDROID_HOME", "").strip() or rctx.os.environ.get("ANDROID_SDK_ROOT", "").strip()
-    if env_sdk:
-        p = rctx.path(env_sdk)
-        if p.exists:
-            return str(p)
-
-    local_props_txt = _read_optional_file(rctx, ws_root, ["local.properties"])
-    if local_props_txt:
-        sdk_dir = _parse_properties(local_props_txt).get("sdk.dir", "").strip()
-        if sdk_dir:
-            p = rctx.path(sdk_dir)
-            if p.exists:
-                return str(p)
-    return ""
-
-def _try_resolve_ndk_dir(rctx, sdk_dir, ndk_version):
-    env_ndk = rctx.os.environ.get("ANDROID_NDK_HOME", "").strip()
-    if env_ndk:
-        p = rctx.path(env_ndk)
-        if p.exists:
-            sp = p.get_child("source.properties")
-            if sp.exists:
-                props = _parse_properties(rctx.read(sp))
-                rev = props.get("Pkg.Revision", "")
-                if not rev or rev == ndk_version:
-                    return str(p)
-            else:
-                return str(p)
-
-    if sdk_dir:
-        cand = rctx.path(sdk_dir).get_child("ndk").get_child(ndk_version)
-        if cand.exists:
-            return str(cand)
-    return ""
+load(
+    "//bazel/toolchains:android_repo_common.bzl",
+    "ANDROID_SDK_REPO_XML",
+    "find_host_python_for_extract",
+    "resolve_sdk_dir",
+    "resolve_sdk_xml_archive",
+    "try_resolve_ndk_dir",
+)
 
 def _resolve_ndk_dir(rctx, sdk_dir, ndk_version):
-    found = _try_resolve_ndk_dir(rctx, sdk_dir, ndk_version)
+    found = try_resolve_ndk_dir(rctx, sdk_dir, ndk_version)
     if found:
         return found
     fail(
@@ -132,8 +79,7 @@ load("{tools_bzl}", "ndk_tools_toolchain")
 
 package(default_visibility = ["//visibility:public"])
 
-_LLVM_RUNTIME_LIB_EXCLUDES = [
-    "prebuilt/lib/clang/**",
+_CROSS_TRIPLE_EXCLUDES = [
     "prebuilt/lib/aarch64-unknown-linux-musl/**",
     "prebuilt/lib/arm-unknown-linux-musleabihf/**",
     "prebuilt/lib/i386-unknown-linux-gnu/**",
@@ -141,27 +87,53 @@ _LLVM_RUNTIME_LIB_EXCLUDES = [
     "prebuilt/lib/i686-w64-windows-gnu/**",
     "prebuilt/lib/x86_64-unknown-linux-musl/**",
     "prebuilt/lib/x86_64-w64-windows-gnu/**",
-    "prebuilt/lib/libear/**",
-    "prebuilt/lib/libscanbuild/**",
-    "prebuilt/lib/python3/**",
-    "prebuilt/lib/python3.*/**",
-    "prebuilt/lib/liblldb*",
-    "prebuilt/lib/libclang*",
-    "prebuilt/lib/libClangd*",
-    "prebuilt/lib/libpython*",
-    "prebuilt/lib/LLVMPolly*",
-    "prebuilt/lib/libsimpleperf*",
-    "prebuilt/lib64/clang/**",
-    "prebuilt/lib64/libear/**",
-    "prebuilt/lib64/libscanbuild/**",
-    "prebuilt/lib64/python3/**",
-    "prebuilt/lib64/python3.*/**",
-    "prebuilt/lib64/liblldb*",
-    "prebuilt/lib64/libclang*",
-    "prebuilt/lib64/libClangd*",
-    "prebuilt/lib64/libpython*",
-    "prebuilt/lib64/LLVMPolly*",
-    "prebuilt/lib64/libsimpleperf*",
+]
+
+_COMMON_LIB_EXCLUDES = [
+    "libear/**",
+    "libscanbuild/**",
+    "python3/**",
+    "python3.*/**",
+    "liblldb*",
+    "libclang*",
+    "libClangd*",
+    "libpython*",
+    "LLVMPolly*",
+    "libsimpleperf*",
+]
+
+_CLANG_RT_EXCLUDES = [
+    "clang/*/lib/linux/arm/**",
+    "clang/*/lib/linux/i386/**",
+    "clang/*/lib/linux/riscv64/**",
+    "clang/*/lib/linux/*-arm-*",
+    "clang/*/lib/linux/*-i686-*",
+    "clang/*/lib/linux/*-riscv64-*",
+    "clang/*/lib/linux/**/libclang_rt.asan*",
+    "clang/*/lib/linux/**/libclang_rt.tsan*",
+    "clang/*/lib/linux/**/libclang_rt.hwasan*",
+    "clang/*/lib/linux/**/libclang_rt.lsan*",
+    "clang/*/lib/linux/**/libclang_rt.ubsan*",
+    "clang/*/lib/linux/**/libclang_rt.fuzzer*",
+    "clang/*/lib/linux/**/libclang_rt.profile*",
+    "clang/*/lib/linux/**/libclang_rt.xray*",
+    "clang/*/lib/linux/**/libclang_rt.orc*",
+    "clang/*/lib/linux/**/libclang_rt.scudo*",
+    "clang/*/lib/linux/**/libclang_rt.cfi*",
+    "clang/*/lib/linux/**/libclang_rt.stats*",
+    "clang/*/lib/linux/**/libclang_rt.safestack*",
+    "clang/*/lib/linux/**/libclang_rt.dd*",
+    "clang/*/lib/linux/**/libclang_rt.memprof*",
+    "clang/*/lib/linux/**/libclang_rt.ctx_profile*",
+    "clang/*/lib/linux/**/lldb-server*",
+    "clang/*/lib/linux/**/libFuzzer*",
+    "clang/*/lib/linux/**/libomp*",
+]
+
+_LLVM_RUNTIME_LIB_EXCLUDES = _CROSS_TRIPLE_EXCLUDES + [
+    "prebuilt/" + d + "/" + p
+    for d in ("lib", "lib64")
+    for p in ["clang/**"] + _COMMON_LIB_EXCLUDES
 ]
 
 _UNUSED_SYSROOT_EXCLUDES = [
@@ -223,83 +195,10 @@ _UNUSED_LLVM_TOOL_EXCLUDES = [
     "prebuilt/bin/scan-view*",
     "prebuilt/bin/*-linux-android*-clang*",
     "prebuilt/bin/*-linux-androideabi*-clang*",
-    "prebuilt/lib/aarch64-unknown-linux-musl/**",
-    "prebuilt/lib/arm-unknown-linux-musleabihf/**",
-    "prebuilt/lib/i386-unknown-linux-gnu/**",
-    "prebuilt/lib/i686-unknown-linux-musl/**",
-    "prebuilt/lib/i686-w64-windows-gnu/**",
-    "prebuilt/lib/x86_64-unknown-linux-musl/**",
-    "prebuilt/lib/x86_64-w64-windows-gnu/**",
-    "prebuilt/lib/libear/**",
-    "prebuilt/lib/libscanbuild/**",
-    "prebuilt/lib/python3/**",
-    "prebuilt/lib/python3.*/**",
-    "prebuilt/lib/liblldb*",
-    "prebuilt/lib/libclang*",
-    "prebuilt/lib/libClangd*",
-    "prebuilt/lib/libpython*",
-    "prebuilt/lib/LLVMPolly*",
-    "prebuilt/lib/libsimpleperf*",
-    "prebuilt/lib64/libear/**",
-    "prebuilt/lib64/libscanbuild/**",
-    "prebuilt/lib64/python3/**",
-    "prebuilt/lib64/python3.*/**",
-    "prebuilt/lib64/liblldb*",
-    "prebuilt/lib64/libclang*",
-    "prebuilt/lib64/libClangd*",
-    "prebuilt/lib64/libpython*",
-    "prebuilt/lib64/LLVMPolly*",
-    "prebuilt/lib64/libsimpleperf*",
-    "prebuilt/lib/clang/*/lib/linux/arm/**",
-    "prebuilt/lib/clang/*/lib/linux/i386/**",
-    "prebuilt/lib/clang/*/lib/linux/riscv64/**",
-    "prebuilt/lib/clang/*/lib/linux/*-arm-*",
-    "prebuilt/lib/clang/*/lib/linux/*-i686-*",
-    "prebuilt/lib/clang/*/lib/linux/*-riscv64-*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.asan*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.tsan*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.hwasan*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.lsan*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.ubsan*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.fuzzer*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.profile*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.xray*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.orc*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.scudo*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.cfi*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.stats*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.safestack*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.dd*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.memprof*",
-    "prebuilt/lib/clang/*/lib/linux/**/libclang_rt.ctx_profile*",
-    "prebuilt/lib/clang/*/lib/linux/**/lldb-server*",
-    "prebuilt/lib/clang/*/lib/linux/**/libFuzzer*",
-    "prebuilt/lib/clang/*/lib/linux/**/libomp*",
-    "prebuilt/lib64/clang/*/lib/linux/arm/**",
-    "prebuilt/lib64/clang/*/lib/linux/i386/**",
-    "prebuilt/lib64/clang/*/lib/linux/riscv64/**",
-    "prebuilt/lib64/clang/*/lib/linux/*-arm-*",
-    "prebuilt/lib64/clang/*/lib/linux/*-i686-*",
-    "prebuilt/lib64/clang/*/lib/linux/*-riscv64-*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.asan*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.tsan*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.hwasan*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.lsan*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.ubsan*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.fuzzer*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.profile*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.xray*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.orc*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.scudo*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.cfi*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.stats*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.safestack*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.dd*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.memprof*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libclang_rt.ctx_profile*",
-    "prebuilt/lib64/clang/*/lib/linux/**/lldb-server*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libFuzzer*",
-    "prebuilt/lib64/clang/*/lib/linux/**/libomp*",
+] + _CROSS_TRIPLE_EXCLUDES + [
+    "prebuilt/" + d + "/" + p
+    for d in ("lib", "lib64")
+    for p in _COMMON_LIB_EXCLUDES + _CLANG_RT_EXCLUDES
 ]
 
 filegroup(name = "clang", srcs = ["prebuilt/bin/clang{exe}"])
@@ -498,7 +397,7 @@ def _ndk_tools_repo_impl(rctx):
     ndk_version = ANDROID_NDK_VERSION
     cmake_version = ANDROID_CMAKE_VERSION
 
-    sdk_dir = _resolve_sdk_dir(rctx, ws_root)
+    sdk_dir = resolve_sdk_dir(rctx, ws_root)
     ndk_root = rctx.path(_resolve_ndk_dir(rctx, sdk_dir, ndk_version)).realpath
     prebuilt_parent = ndk_root.get_child("toolchains/llvm/prebuilt")
     prebuilt = None
@@ -597,24 +496,6 @@ py_runtime_pair(
         executable = False,
     )
 
-def _find_host_python_for_extract(rctx, ws_root, ndk_version):
-    py = rctx.which("python3") or rctx.which("python")
-    if py:
-        return str(py)
-    sdk_dir = _resolve_sdk_dir(rctx, ws_root)
-    local_ndk = _try_resolve_ndk_dir(rctx, sdk_dir, ndk_version)
-    if local_ndk:
-        prebuilt_parent = rctx.path(local_ndk).realpath.get_child("toolchains/llvm/prebuilt")
-        if prebuilt_parent.exists:
-            is_win = rctx.os.name.startswith("windows")
-            rel = "python3/python.exe" if is_win else "python3/bin/python3"
-            for e in prebuilt_parent.readdir():
-                if e.is_dir:
-                    cand = e.get_child(rel)
-                    if cand.exists:
-                        return str(cand)
-    fail("python3 is required to extract the Linux x86_64 Android NDK archive for RBE")
-
 def _ndk_linux_x86_64_repo_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
     is_linux_x64 = ("linux" in rctx.os.name.lower()) and (rctx.os.arch.lower() in ("amd64", "x86_64"))
@@ -622,8 +503,8 @@ def _ndk_linux_x86_64_repo_impl(rctx):
 
     # Reuse locally installed Linux x86_64 NDK (e.g. Linux CI / workstation) with zero extra download.
     if is_linux_x64:
-        sdk_dir = _resolve_sdk_dir(rctx, ws_root)
-        local_ndk = _try_resolve_ndk_dir(rctx, sdk_dir, rctx.attr.ndk_version)
+        sdk_dir = resolve_sdk_dir(rctx, ws_root)
+        local_ndk = try_resolve_ndk_dir(rctx, sdk_dir, rctx.attr.ndk_version)
         if local_ndk:
             cand = rctx.path(local_ndk).realpath.get_child("toolchains/llvm/prebuilt/linux-x86_64")
             if cand.exists:
@@ -636,7 +517,12 @@ def _ndk_linux_x86_64_repo_impl(rctx):
             url = rctx.attr.url,
             output = "_ndk_linux.zip",
         )
-        python = _find_host_python_for_extract(rctx, ws_root, rctx.attr.ndk_version)
+        python = find_host_python_for_extract(
+            rctx,
+            ws_root,
+            rctx.attr.ndk_version,
+            "the Linux x86_64 Android NDK archive for RBE",
+        )
         script = rctx.path(rctx.attr._extract_script)
         rctx.watch(script)
         rctx.report_progress("Extracting slim Linux x86_64 NDK LLVM toolchain")
@@ -702,40 +588,10 @@ _ndk_linux_x86_64_repo = repository_rule(
     ],
 )
 
-def _extract_xml_tag(block, tag_prefix, end_tag):
-    start = block.find(tag_prefix)
-    if start < 0:
-        return ""
-    gt = block.find(">", start)
-    if gt < 0:
-        return ""
-    end = block.find(end_tag, gt + 1)
-    if end < 0:
-        return ""
-    return block[gt + 1:end].strip()
-
 def _resolve_linux_ndk_from_sdk_xml(mctx, ndk_version):
-    mctx.download(url = _ANDROID_SDK_REPO_XML, output = "_android_sdk_repo.xml")
+    mctx.download(url = ANDROID_SDK_REPO_XML, output = "_android_sdk_repo.xml")
     xml_txt = mctx.read("_android_sdk_repo.xml")
-    needle = 'path="ndk;{}"'.format(ndk_version)
-    pkg_start = xml_txt.find(needle)
-    if pkg_start < 0:
-        fail("Android SDK repository2-3.xml missing package ndk;{}".format(ndk_version))
-    pkg_end = xml_txt.find("</remotePackage>", pkg_start)
-    if pkg_end < 0:
-        fail("Malformed remotePackage for ndk;{} in repository2-3.xml".format(ndk_version))
-    pkg_block = xml_txt[pkg_start:pkg_end]
-    for chunk in pkg_block.split("<archive>")[1:]:
-        arch = chunk.split("</archive>")[0]
-        if _extract_xml_tag(arch, "<host-os", "</host-os>") != "linux":
-            continue
-        rel_url = _extract_xml_tag(arch, "<url", "</url>")
-        sha1 = _extract_xml_tag(arch, "<checksum", "</checksum>")
-        if not rel_url or not sha1:
-            fail("Malformed linux archive for ndk;{} in repository2-3.xml".format(ndk_version))
-        full_url = rel_url if rel_url.startswith("http") else (_ANDROID_SDK_REPO_BASE + rel_url)
-        return {"url": full_url, "sha1": sha1.lower()}
-    fail("Android SDK repository2-3.xml missing linux archive for ndk;{}".format(ndk_version))
+    return resolve_sdk_xml_archive(xml_txt, "ndk;" + ndk_version, "linux")
 
 def _ndk_tools_impl(mctx):
     ndk_version = ANDROID_NDK_VERSION

@@ -102,41 +102,67 @@ func (a *applier) entry(hdr *tar.Header, r io.Reader) error {
 		return err
 	}
 	uid, gid := auth.KUID(hdr.Uid), auth.KGID(hdr.Gid)
-	perm := linux.FileMode(hdr.Mode & 0o7777)
-	var file *decorfs.HostFile
 	switch hdr.Typeflag {
 	case tar.TypeDir:
 		// Mode and times are applied after the directory's contents.
-		if file, err = parent.Mkdir(base, 0o700, uid, gid); err != nil {
+		file, err := parent.Mkdir(base, 0o700, uid, gid)
+		if err != nil {
 			return err
 		}
 		a.dirs[name] = file
 		a.headers = append(a.headers, hdr)
 		return setXattrs(file, hdr)
+	case tar.TypeLink:
+		target, err := a.lookup(clean(hdr.Linkname))
+		if err != nil {
+			return err
+		}
+		file, err := parent.Link(target, base)
+		target.Close()
+		if err != nil {
+			return err
+		}
+		// A hardlink shares the inode, whose attributes came with its first name.
+		file.Close()
+		return nil
+	default:
+		return createNonDirEntry(parent, base, name, hdr, uid, gid, r, nil)
+	}
+}
+
+func createNonDirEntry(
+	parent *decorfs.HostFile,
+	base, displayName string,
+	hdr *tar.Header,
+	uid auth.KUID,
+	gid auth.KGID,
+	r io.Reader,
+	mapErr func(error) error,
+) error {
+	wrap := func(err error) error {
+		if err != nil && mapErr != nil {
+			return mapErr(err)
+		}
+		return err
+	}
+	var (
+		file *decorfs.HostFile
+		err  error
+	)
+	switch hdr.Typeflag {
 	case tar.TypeReg:
 		var fd int
-		if file, fd, err = parent.Create(base, unix.O_WRONLY, 0o600, uid, gid); err != nil {
-			return err
+		file, fd, err = parent.Create(base, unix.O_WRONLY, 0o600, uid, gid)
+		if err != nil {
+			return wrap(err)
 		}
-		data := os.NewFile(uintptr(fd), name)
-		_, err = io.Copy(data, r)
-		err = errors.Join(err, data.Close())
+		data := os.NewFile(uintptr(fd), displayName)
+		_, copyErr := io.Copy(data, r)
+		err = errors.Join(copyErr, data.Close())
 	case tar.TypeSymlink:
 		file, err = parent.Symlink(base, hdr.Linkname, uid, gid)
-	case tar.TypeLink:
-		var target *decorfs.HostFile
-		if target, err = a.lookup(clean(hdr.Linkname)); err != nil {
-			return err
-		}
-		file, err = parent.Link(target, base)
-		target.Close()
-		if err == nil {
-			// A hardlink shares the inode, whose attributes came with its
-			// first name.
-			file.Close()
-			return nil
-		}
 	case tar.TypeFifo:
+		perm := linux.FileMode(hdr.Mode & 0o7777)
 		file, err = parent.Mknod(base, linux.ModeNamedPipe|perm, uid, gid, 0, 0)
 	default:
 		return fmt.Errorf("unsupported tar type %q", hdr.Typeflag)
@@ -145,7 +171,7 @@ func (a *applier) entry(hdr *tar.Header, r io.Reader) error {
 		defer file.Close()
 	}
 	if err != nil {
-		return err
+		return wrap(err)
 	}
 	if err := setXattrs(file, hdr); err != nil {
 		return err

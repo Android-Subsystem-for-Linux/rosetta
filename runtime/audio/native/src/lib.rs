@@ -80,7 +80,7 @@ mod api {
                 let endpoint = Endpoint::reserve(&path).map_err(|error| {
                     AudioError::Os(format!("{}: {error}", path.to_string_lossy()))
                 })?;
-                let server = Server::start(&path, Arc::new(activity_tx)).map_err(|errno| {
+                let server = Server::start(&path, activity_tx).map_err(|errno| {
                     AudioError::Os(format!(
                         "{}: {} (errno {errno})",
                         path.to_string_lossy(),

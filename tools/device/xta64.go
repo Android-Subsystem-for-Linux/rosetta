@@ -108,14 +108,10 @@ func (b box64Test) environment() []string {
 }
 
 func readManifest(path string) ([]box64Test, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
 	var manifest struct {
 		Tests []box64Test `json:"tests"`
 	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
+	if err := readJSON(path, &manifest); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return manifest.Tests, nil
@@ -187,11 +183,7 @@ func runBox64Suite(t *tool, arguments []string) error {
 		results = append(results, suiteResult{test.Name, code, match, time.Since(started).Seconds(), test.environment()})
 		fmt.Printf("%s: exit=%d reference=%v\n", test.Name, code, match)
 	}
-	summary, err := json.MarshalIndent(map[string]any{"passed": passed, "total": len(results), "tests": results}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(t.report, "summary.json"), append(summary, '\n'), 0o644); err != nil {
+	if err := writeJSON(filepath.Join(t.report, "summary.json"), map[string]any{"passed": passed, "total": len(results), "tests": results}); err != nil {
 		return err
 	}
 	fmt.Printf("Box64 hosted: %d/%d passed\n", passed, len(results))

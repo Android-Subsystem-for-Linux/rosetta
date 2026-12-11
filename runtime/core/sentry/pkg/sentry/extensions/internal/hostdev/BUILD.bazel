@@ -1,0 +1,45 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//bazel/rules:go_stateify.bzl", "go_stateify")
+
+_HOSTDEV_SRCS = [
+    "abi.go",
+    "backing.go",
+    "seqpacket.go",
+    "sysfs.go",
+]
+
+go_stateify(
+    name = "hostdev_state_autogen",
+    srcs = _HOSTDEV_SRCS,
+    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
+    out = "hostdev_state_autogen.go",
+)
+
+go_library(
+    name = "hostdev",
+    srcs = _HOSTDEV_SRCS + [
+        ":hostdev_state_autogen",  # keep
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    visibility = ["//runtime/core/sentry:__subpackages__"],
+    deps = [
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/fspath",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/safemem",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/tmpfs",
+        "@dev_gvisor_gvisor//pkg/sentry/fsutil",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
+        "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/state",  # keep
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@org_golang_x_sys//unix",
+    ],
+)

@@ -3,6 +3,7 @@ use std::io;
 
 pub(super) struct Mask {
     blocked: [bool; super::SIGNALS.len()],
+    previous_managed: bool,
     restore: bool,
 }
 
@@ -21,13 +22,16 @@ impl Mask {
     pub fn block() -> io::Result<Self> {
         let mut previous = unsafe { std::mem::zeroed() };
         let members = Self::members(super::SIGNALS);
+        let previous_managed = super::Registration::swap_managed_execution_mask(false);
         let error = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &members, &mut previous) };
         if error != 0 {
+            super::Registration::set_managed_execution_mask(previous_managed);
             return Err(io::Error::from_raw_os_error(error));
         }
         Ok(Self {
             blocked: super::SIGNALS
                 .map(|signal| unsafe { libc::sigismember(&previous, signal) } != 0),
+            previous_managed,
             restore: true,
         })
     }
@@ -62,7 +66,11 @@ impl Mask {
                 .filter_map(|(signal, blocked)| {
                     (!blocked || (!failed && signal == libc::SIGCHLD)).then_some(signal)
                 });
-        Self::apply(libc::SIG_UNBLOCK, &Self::members(unblock))
+        Self::apply(libc::SIG_UNBLOCK, &Self::members(unblock))?;
+        if self.previous_managed {
+            super::Registration::set_managed_execution_mask(true);
+        }
+        Ok(())
     }
 
     fn apply(action: i32, members: &libc::sigset_t) -> io::Result<()> {

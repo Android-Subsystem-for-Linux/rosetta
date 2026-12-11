@@ -3,14 +3,11 @@ package com.github.rosetta.app
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -188,25 +185,17 @@ internal object DisplayVirtualMousePod {
 
             // Drag Lock toggle
             val haptic = LocalHapticFeedback.current
-            val dragLockInteraction = remember { MutableInteractionSource() }
-            val dragLockScale = RosettaTheme.rememberPressScale(
-                dragLockInteraction,
-                pressedScale = 0.94f,
-            )
             Box(
-                modifier = Modifier
-                    .scaleOf(dragLockScale)
-                    .size(width = 36.dp, height = 44.dp)
-                    .clip(ButtonShape)
-                    .background(if (dragLocked) tokens.primary else tokens.surfaceSubtle)
-                    .border(1.dp, if (dragLocked) tokens.primary else tokens.border, ButtonShape)
-                    .clickable(
-                        interactionSource = dragLockInteraction,
-                        indication = LocalIndication.current,
-                    ) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleDragLock()
-                    },
+                modifier = RosettaTheme.pressableSurface(
+                    shape = ButtonShape,
+                    backgroundColor = if (dragLocked) tokens.primary else tokens.surfaceSubtle,
+                    modifier = Modifier.size(width = 36.dp, height = 44.dp),
+                    borderColor = if (dragLocked) tokens.primary else tokens.border,
+                    pressedScale = 0.94f,
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleDragLock()
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

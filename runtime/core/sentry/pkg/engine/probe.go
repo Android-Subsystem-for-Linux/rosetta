@@ -214,24 +214,9 @@ func (p *probeTimings) trace() *httptrace.ClientTrace {
 			}
 			p.tlsErr = err
 			if err == nil {
-				p.tlsInfo = tlsVersionName(state.Version)
+				p.tlsInfo = tls.VersionName(state.Version)
 			}
 		},
-	}
-}
-
-func tlsVersionName(v uint16) string {
-	switch v {
-	case tls.VersionTLS13:
-		return "TLS 1.3"
-	case tls.VersionTLS12:
-		return "TLS 1.2"
-	case tls.VersionTLS11:
-		return "TLS 1.1"
-	case tls.VersionTLS10:
-		return "TLS 1.0"
-	default:
-		return fmt.Sprintf("0x%04x", v)
 	}
 }
 

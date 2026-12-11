@@ -3,19 +3,17 @@
 package v4l2
 
 import (
-	"errors"
 	"sync"
 	"sync/atomic"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fdnotifier"
 	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/safemem"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
-	"gvisor.dev/gvisor/pkg/sentry/fsutil"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
@@ -24,106 +22,15 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// memfdBacking owns one host memfd backing a V4L2 MMAP slot or exported dma-buf.
-//
-// +stateify savable
-type memfdBacking struct {
-	fsutil.MmapFileRefs
-	memmap.NoBufferedIOFallback
-
-	size  uint64
-	mu    sync.Mutex   `state:"nosave"`
-	fd    atomic.Int32 `state:"nosave"`
-	bytes []byte       `state:"nosave"`
-}
-
-func newMemfdBacking(fd int, size uint64) *memfdBacking {
-	b := &memfdBacking{size: size}
-	b.fd.Store(int32(fd))
-	b.Closer = b
-	return b
-}
-
-func createMemfdBacking(name string, size uint64) (*memfdBacking, error) {
-	aligned, ok := pageRoundUp(size)
-	if !ok {
-		return nil, linuxerr.EINVAL
-	}
-	fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC)
-	if err != nil {
-		return nil, err
-	}
-	if err := unix.Ftruncate(fd, int64(aligned)); err != nil {
-		_ = unix.Close(fd)
-		return nil, err
-	}
-	return newMemfdBacking(fd, aligned), nil
-}
-
-func (b *memfdBacking) Close() error {
-	b.mu.Lock()
-	fd := int(b.fd.Swap(-1))
-	bytes := b.bytes
-	b.bytes = nil
-	b.mu.Unlock()
-	var err error
-	if bytes != nil {
-		err = errors.Join(err, unix.Munmap(bytes))
-	}
-	if fd >= 0 {
-		err = errors.Join(err, unix.Close(fd))
-	}
-	return err
-}
-
-func (b *memfdBacking) MapInternal(fr memmap.FileRange, _ hostarch.AccessType) (safemem.BlockSeq, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	fd := int(b.fd.Load())
-	if fd < 0 {
-		return safemem.BlockSeq{}, linuxerr.EIO
-	}
-	if b.bytes == nil {
-		aligned, ok := pageRoundUp(b.size)
-		if !ok {
-			return safemem.BlockSeq{}, linuxerr.ENOMEM
-		}
-		mapped, err := unix.Mmap(fd, 0, int(aligned), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
-		if err != nil {
-			return safemem.BlockSeq{}, err
-		}
-		b.bytes = mapped
-	}
-	if fr.End > uint64(len(b.bytes)) {
-		return safemem.BlockSeq{}, linuxerr.EFAULT
-	}
-	return safemem.BlockSeqOf(safemem.BlockFromSafeSlice(b.bytes[fr.Start:fr.End])), nil
-}
-
-func (b *memfdBacking) FD() int { return int(b.fd.Load()) }
-func (b *memfdBacking) DataFD(memmap.FileRange) (int, error) {
-	fd := int(b.fd.Load())
-	if fd < 0 {
-		return -1, linuxerr.EIO
-	}
-	return fd, nil
-}
-func (*memfdBacking) MemoryType() hostarch.MemoryType { return hostarch.MemoryTypeWriteBack }
-
-// mmapObject exposes a memfdBacking as a gVisor memmap.Mappable + MappingIdentity.
+// mmapObject exposes a hostdev.FDBacking as a gVisor memmap.Mappable + MappingIdentity.
 //
 // +stateify savable
 type mmapObject struct {
-	memmap.MappableNoHugepages
+	hostdev.MappableBase
 
 	refs    atomic.Int32 `state:"nosave"`
 	inodeID uint64
 	size    uint64
-	aligned uint64
-	backing *memfdBacking
-
-	mapsMu   sync.Mutex        `state:"nosave"`
-	mappings memmap.MappingSet `state:"nosave"`
 }
 
 var (
@@ -131,16 +38,18 @@ var (
 	_ memmap.MappingIdentity = (*mmapObject)(nil)
 )
 
-func newMmapObject(inodeID, size uint64, backing *memfdBacking) (*mmapObject, error) {
+func newMmapObject(inodeID, size uint64, backing *hostdev.FDBacking) (*mmapObject, error) {
 	aligned, ok := pageRoundUp(size)
 	if !ok {
 		return nil, linuxerr.EINVAL
 	}
 	obj := &mmapObject{
+		MappableBase: hostdev.MappableBase{
+			Aligned: aligned,
+			Backing: backing,
+		},
 		inodeID: inodeID,
 		size:    size,
-		aligned: aligned,
-		backing: backing,
 	}
 	obj.refs.Store(1)
 	return obj, nil
@@ -148,46 +57,12 @@ func newMmapObject(inodeID, size uint64, backing *memfdBacking) (*mmapObject, er
 
 func (o *mmapObject) IncRef() { o.refs.Add(1) }
 func (o *mmapObject) DecRef(context.Context) {
-	if o.refs.Add(-1) == 0 && o.backing != nil {
-		_ = o.backing.Close()
+	if o.refs.Add(-1) == 0 && o.Backing != nil {
+		_ = o.Backing.Close()
 	}
 }
-func (*mmapObject) MappedName(context.Context) string                 { return "v4l2-buffer" }
-func (*mmapObject) DeviceID() uint64                                  { return 0 }
-func (o *mmapObject) InodeID() uint64                                 { return o.inodeID }
-func (*mmapObject) Msync(context.Context, memmap.MappableRange) error { return nil }
-
-func (o *mmapObject) AddMapping(_ context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) error {
-	o.mapsMu.Lock()
-	defer o.mapsMu.Unlock()
-	o.mappings.AddMapping(ms, ar, offset, writable)
-	return nil
-}
-
-func (o *mmapObject) RemoveMapping(_ context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) {
-	o.mapsMu.Lock()
-	defer o.mapsMu.Unlock()
-	o.mappings.RemoveMapping(ms, ar, offset, writable)
-}
-
-func (o *mmapObject) CopyMapping(ctx context.Context, ms memmap.MappingSpace, _, dstAR hostarch.AddrRange, offset uint64, writable bool) error {
-	return o.AddMapping(ctx, ms, dstAR, offset, writable)
-}
-
-func (o *mmapObject) InvalidateUnsavable(context.Context) error {
-	o.mapsMu.Lock()
-	defer o.mapsMu.Unlock()
-	o.mappings.InvalidateAll(memmap.InvalidateOpts{})
-	return nil
-}
-
-func (o *mmapObject) Translate(_ context.Context, required, optional memmap.MappableRange, _ hostarch.AccessType) ([]memmap.Translation, error) {
-	if required.End > o.aligned {
-		return nil, &memmap.BusError{Err: linuxerr.EFAULT}
-	}
-	source := optional.Intersect(memmap.MappableRange{Start: 0, End: o.aligned})
-	return []memmap.Translation{{Source: source, File: o.backing, Offset: source.Start, Perms: hostarch.ReadWrite}}, nil
-}
+func (*mmapObject) MappedName(context.Context) string { return "v4l2-buffer" }
+func (o *mmapObject) InodeID() uint64                 { return o.inodeID }
 
 // videoDmaBufFD implements a Linux dma-buf guest FD exported by VIDIOC_EXPBUF.
 // ExportHostFD always returns the VideoFrameStore token FD so Wayland
@@ -281,8 +156,8 @@ func (d *videoDmaBufFD) ExportHostFD() (int, func(bool), error) {
 	if d.tokenFD >= 0 {
 		return d.tokenFD, nil, nil
 	}
-	if d.fallbackObj != nil && d.fallbackObj.backing != nil {
-		fd := d.fallbackObj.backing.FD()
+	if d.fallbackObj != nil && d.fallbackObj.Backing != nil {
+		fd := d.fallbackObj.Backing.FD()
 		if fd >= 0 {
 			return fd, nil, nil
 		}
@@ -291,30 +166,13 @@ func (d *videoDmaBufFD) ExportHostFD() (int, func(bool), error) {
 }
 
 func (d *videoDmaBufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
-	vd := d.file.VirtualDentry()
-	stat, err := vd.Mount().Filesystem().VirtualFilesystem().StatAt(ctx, auth.CredentialsFromContext(ctx), &vfs.PathOperation{Root: vd, Start: vd}, &opts)
-	if err == nil {
-		stat.Mode = linux.S_IFREG | 0o600
-		stat.Size = d.size
-		stat.Mask |= linux.STATX_TYPE | linux.STATX_MODE | linux.STATX_SIZE
-	}
-	return stat, err
+	return hostdev.StatDmaBuf(ctx, &d.file, d.size, opts)
 }
 
 func (*videoDmaBufFD) SetStat(context.Context, vfs.SetStatOptions) error { return linuxerr.EPERM }
 
 func (d *videoDmaBufFD) Seek(_ context.Context, offset int64, whence int32) (int64, error) {
-	if offset != 0 {
-		return 0, linuxerr.EINVAL
-	}
-	switch whence {
-	case linux.SEEK_SET:
-		return 0, nil
-	case linux.SEEK_END:
-		return int64(d.size), nil
-	default:
-		return 0, linuxerr.EINVAL
-	}
+	return hostdev.SeekDmaBuf(d.size, offset, whence)
 }
 
 func (d *videoDmaBufFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
@@ -322,7 +180,7 @@ func (d *videoDmaBufFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) 
 	if err != nil {
 		return err
 	}
-	if opts.Length == 0 || opts.Offset >= obj.aligned || opts.Length > obj.aligned-opts.Offset {
+	if opts.Length == 0 || opts.Offset >= obj.Aligned || opts.Length > obj.Aligned-opts.Offset {
 		return linuxerr.EINVAL
 	}
 	obj.IncRef()
@@ -342,7 +200,7 @@ func (d *videoDmaBufFD) ensureCPUMmapObject() (*mmapObject, error) {
 		return d.fallbackObj, nil
 	}
 	if d.frameHandle != 0 && d.client != nil && d.size > 0 {
-		backing, err := createMemfdBacking("asl-video-readback", d.size)
+		backing, err := hostdev.CreateMemfdBacking("asl-video-readback", d.size)
 		if err != nil {
 			return nil, err
 		}
@@ -370,18 +228,18 @@ func (d *videoDmaBufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, arg
 		return 0, linuxerr.EINVAL
 	}
 	switch args[1].Uint() {
-	case dmaBufIoctlSync:
+	case hostdev.DmaBufIoctlSync:
 		var buf [8]byte
 		if err := copyInStruct(ctx, io, args[2].Pointer(), buf[:]); err != nil {
 			return 0, err
 		}
-		if u64At(buf[:], 0)&^uint64(dmaBufSyncValidMask) != 0 {
+		if u64At(buf[:], 0)&^uint64(hostdev.DmaBufSyncValidMask) != 0 {
 			return 0, linuxerr.EINVAL
 		}
 		return 0, nil
-	case dmaBufSetNameA, dmaBufSetNameB:
+	case hostdev.DmaBufSetNameA, hostdev.DmaBufSetNameB:
 		return 0, nil
-	case dmaBufIoctlExportSyncFile:
+	case hostdev.DmaBufIoctlExportSyncFile:
 		return 0, d.ioctlExportSyncFile(t, io, args[2].Pointer())
 	default:
 		return 0, linuxerr.ENOTTY
@@ -394,7 +252,7 @@ func (d *videoDmaBufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr 
 		return err
 	}
 	flags := u32At(buf[:], 0)
-	if flags == 0 || flags&^uint32(dmaBufSyncRW) != 0 {
+	if flags == 0 || flags&^uint32(hostdev.DmaBufSyncRW) != 0 {
 		return linuxerr.EINVAL
 	}
 	d.mu.Lock()
@@ -510,10 +368,10 @@ func (sf *videoSyncFileFD) EventUnregister(e *waiter.Entry) {
 }
 
 func (sf *videoSyncFileFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.SyscallArguments) (uintptr, error) {
-	if args[1].Uint() != syncIocFileInfo {
+	if args[1].Uint() != hostdev.SyncIocFileInfo {
 		return 0, linuxerr.ENOTTY
 	}
-	var info [sizeSyncFileInfo]byte
+	var info [hostdev.SizeSyncFileInfo]byte
 	if err := copyInStruct(ctx, io, args[2].Pointer(), info[:]); err != nil {
 		return 0, err
 	}
@@ -528,7 +386,7 @@ func (sf *videoSyncFileFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, 
 		return 0, copyOutStruct(ctx, io, args[2].Pointer(), info[:])
 	}
 	fencePtr := hostarch.Addr(u64At(info[:], 48))
-	var fence [sizeSyncFenceInfo]byte
+	var fence [hostdev.SizeSyncFenceInfo]byte
 	copy(fence[0:32], "asl-video")
 	copy(fence[32:64], "mediacodec")
 	if signaled {

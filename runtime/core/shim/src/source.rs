@@ -88,9 +88,7 @@ pub(crate) mod bytes {
     }
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, thiserror::Error,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SourceError {
     #[error("源码为空")]
     Empty,
@@ -218,17 +216,38 @@ impl Reads {
         let mut reads = reads;
         reads.sort_unstable_by_key(|(start, _)| *start);
         let mut segments: Vec<Segment> = Vec::with_capacity(reads.len());
+        let mut merged: Option<(u64, Vec<u8>)> = None;
+        let flush = |merged: &mut Option<(u64, Vec<u8>)>, segments: &mut Vec<Segment>| {
+            if let Some((start, bytes)) = merged.take() {
+                segments.push(Segment {
+                    start,
+                    bytes: bytes.into(),
+                });
+            }
+        };
         for (start, bytes) in reads {
             // 数据没有指令对齐要求。
             let segment = Segment::new(Isa::X64, start, bytes)?;
-            match segments.last_mut() {
-                Some(last) if last.end() > segment.start => return Err(SourceError::Order),
-                Some(last) if last.end() == segment.start => {
-                    last.bytes = [&last.bytes[..], &segment.bytes[..]].concat().into();
+            let last_end = merged
+                .as_ref()
+                .map(|(s, b)| *s + b.len() as u64)
+                .or_else(|| segments.last().map(Segment::end));
+            match last_end {
+                Some(end) if end > segment.start => return Err(SourceError::Order),
+                Some(end) if end == segment.start => {
+                    let (_, buffer) = merged.get_or_insert_with(|| {
+                        let previous = segments.pop().expect("adjacent segment");
+                        (previous.start, previous.bytes.to_vec())
+                    });
+                    buffer.extend_from_slice(&segment.bytes);
                 }
-                _ => segments.push(segment),
+                _ => {
+                    flush(&mut merged, &mut segments);
+                    segments.push(segment);
+                }
             }
         }
+        flush(&mut merged, &mut segments);
         Ok(Self { segments, bridge })
     }
 

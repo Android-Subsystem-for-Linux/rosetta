@@ -11,12 +11,9 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
-	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -25,6 +22,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/goexport"
 )
 
 const systrap = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap"
@@ -66,20 +65,12 @@ var rustTypes = map[string]string{
 	"uintptr": "usize", "int": "isize", "uint": "usize", "untyped int": "i64",
 }
 
-type stringList []string
-
-func (s *stringList) String() string { return strings.Join(*s, ",") }
-func (s *stringList) Set(v string) error {
-	*s = append(*s, v)
-	return nil
-}
-
 func main() {
 	systrapDir := flag.String("systrap-dir", "", "directory containing systrap package Go sources")
 	sysmsgDir := flag.String("sysmsg-dir", "", "directory containing systrap/sysmsg Go sources")
 	stdlibPkgDir := flag.String("stdlib-pkg-dir", "", "rules_go GoStdLib pkg directory")
 	outputPath := flag.String("out", "", "output Rust file path")
-	var exportFlags stringList
+	var exportFlags goexport.StringList
 	flag.Var(&exportFlags, "export", "importpath=path.x mapping from rules_go GoArchive")
 	flag.Parse()
 
@@ -87,24 +78,11 @@ func main() {
 		fail(fmt.Errorf("usage: hosted-abi -systrap-dir DIR -sysmsg-dir DIR -stdlib-pkg-dir DIR -out FILE [-export pkg=file.x]..."))
 	}
 
-	exports := make(map[string]string, len(exportFlags))
-	for _, entry := range exportFlags {
-		impPath, filePath, ok := strings.Cut(entry, "=")
-		if !ok || impPath == "" || filePath == "" {
-			fail(fmt.Errorf("invalid -export %q (expected importpath=file)", entry))
-		}
-		exports[impPath] = filePath
-	}
-	stdlibArchives, err := indexStdlib(*stdlibPkgDir)
-	if err != nil {
-		fail(err)
-	}
-
 	dirs := map[string]string{
 		systrap:             *systrapDir,
 		systrap + "/sysmsg": *sysmsgDir,
 	}
-	output, err := generate(dirs, exports, stdlibArchives)
+	output, err := generate(dirs, exportFlags, *stdlibPkgDir)
 	if err != nil {
 		fail(err)
 	}
@@ -119,39 +97,6 @@ func main() {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "hosted-abi:", err)
 	os.Exit(1)
-}
-
-func indexStdlib(pkgRoot string) (map[string]string, error) {
-	entries, err := os.ReadDir(pkgRoot)
-	if err != nil {
-		return nil, fmt.Errorf("read stdlib pkg dir %s: %w", pkgRoot, err)
-	}
-	archives := map[string]string{}
-	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == "include" || entry.Name() == "tool" {
-			continue
-		}
-		targetRoot := filepath.Join(pkgRoot, entry.Name())
-		err := filepath.WalkDir(targetRoot, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if d.IsDir() || !strings.HasSuffix(p, ".a") {
-				return nil
-			}
-			rel, err := filepath.Rel(targetRoot, p)
-			if err != nil {
-				return err
-			}
-			impPath := strings.TrimSuffix(filepath.ToSlash(rel), ".a")
-			archives[impPath] = p
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	return archives, nil
 }
 
 type declaration struct {
@@ -454,8 +399,12 @@ type measure struct {
 	value int64
 }
 
-func generate(dirs, exports, stdlibArchives map[string]string) ([]byte, error) {
+func generate(dirs map[string]string, exportFlags []string, stdlibPkgDir string) ([]byte, error) {
 	fset := token.NewFileSet()
+	imp, err := goexport.NewImporter(fset, exportFlags, stdlibPkgDir)
+	if err != nil {
+		return nil, err
+	}
 	inputs := make([][]*ast.File, len(specs))
 	for i, spec := range specs {
 		source, err := readSource(fset, dirs[spec.importPath])
@@ -469,17 +418,8 @@ func generate(dirs, exports, stdlibArchives map[string]string) ([]byte, error) {
 		}
 		inputs[i] = files
 	}
-	lookup := func(impPath string) (io.ReadCloser, error) {
-		if f, ok := exports[impPath]; ok {
-			return os.Open(f)
-		}
-		if f, ok := stdlibArchives[impPath]; ok {
-			return os.Open(f)
-		}
-		return nil, fmt.Errorf("no export data for %s", impPath)
-	}
 	sizes := types.SizesFor("gc", "arm64")
-	config := types.Config{Importer: importer.ForCompiler(fset, "gc", lookup), Sizes: sizes}
+	config := types.Config{Importer: imp, Sizes: sizes}
 	var lines []line
 	for i, spec := range specs {
 		pkg, err := config.Check(spec.importPath, fset, inputs[i], nil)

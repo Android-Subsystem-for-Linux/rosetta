@@ -120,19 +120,19 @@ pub enum VectorCompletion {
 }
 
 impl VectorCompletion {
+    fn write_q(result: &mut Frame, destination: u8, value: [u8; 16]) -> Result<(), RecoveryError> {
+        *result
+            .q
+            .get_mut(usize::from(destination))
+            .ok_or(RecoveryError::Register)? = value;
+        Ok(())
+    }
+
     pub(super) fn recover(
         self,
         native: &NativeState,
         result: &mut Frame,
     ) -> Result<(), RecoveryError> {
-        if let Self::Mask {
-            destination,
-            source,
-            width,
-        } = self
-        {
-            return Self::recover_mask(native, result, destination, source, width);
-        }
         let read = |index: u8| {
             native
                 .q
@@ -140,209 +140,169 @@ impl VectorCompletion {
                 .copied()
                 .ok_or(RecoveryError::Register)
         };
-        if let Self::Reciprocal {
-            destination,
-            source,
-        } = self
-        {
-            *result
-                .q
-                .get_mut(usize::from(destination))
-                .ok_or(RecoveryError::Register)? = VectorFpUnary::reciprocal(read(source)?);
-            return Ok(());
-        }
-        if let Self::Broadcast {
-            destination,
-            source,
-            width,
-        } = self
-        {
-            let bytes = usize::from(width.bytes());
-            if !matches!(bytes, 1 | 2 | 4 | 8 | 16) {
-                return Err(RecoveryError::Operation);
+        match self {
+            Self::Mask {
+                destination,
+                source,
+                width,
+            } => Self::recover_mask(native, result, destination, source, width),
+            Self::Compare {
+                kind,
+                left,
+                right,
+                width,
+            } => Self::recover_compare(result, kind, read(left)?, read(right)?, width),
+            Self::ToInteger {
+                destination,
+                value,
+                status,
+                width,
+            } => {
+                let converted = value.read(native, result)?;
+                let status = status.read(native, result)?;
+                Layout::write(destination, converted, width, result)?;
+                result.mxcsr |= status;
+                Ok(())
             }
-            let source = read(source)?;
-            let value = core::array::from_fn(|index| source[index % bytes]);
-            *result
-                .q
-                .get_mut(usize::from(destination))
-                .ok_or(RecoveryError::Register)? = value;
-            return Ok(());
-        }
-        if let Self::InsertGeneral {
-            destination,
-            left,
-            value,
-            width,
-            lane,
-        } = self
-        {
-            let bytes = usize::from(width.bits() / 8);
-            if usize::from(lane) >= 16 / bytes {
-                return Err(RecoveryError::Operation);
+            Self::Test { left, right } => {
+                let (left, right) = (read(left)?, read(right)?);
+                let zero = |invert| {
+                    (0..16).all(|index| {
+                        let left = if invert { !left[index] } else { left[index] };
+                        left & right[index] == 0
+                    })
+                };
+                result.flags =
+                    (result.flags & !0x8d5) | u64::from(zero(true)) | (u64::from(zero(false)) << 6);
+                result.deferred = [0; 4];
+                Ok(())
             }
-            let start = usize::from(lane) * bytes;
-            let mut output = read(left)?;
-            output[start..start + bytes]
-                .copy_from_slice(&value.read(native, result)?.to_le_bytes()[..bytes]);
-            *result
-                .q
-                .get_mut(usize::from(destination))
-                .ok_or(RecoveryError::Register)? = output;
-            return Ok(());
-        }
-        if let Self::Compare {
-            kind,
-            left,
-            right,
-            width,
-        } = self
-        {
-            return Self::recover_compare(result, kind, read(left)?, read(right)?, width);
-        }
-        if let Self::Convert {
-            destination,
-            left,
-            source,
-            from,
-            to,
-        } = self
-        {
-            let value = Self::recover_convert(result, read(left)?, read(source)?, from, to)?;
-            *result
-                .q
-                .get_mut(usize::from(destination))
-                .ok_or(RecoveryError::Register)? = value;
-            return Ok(());
-        }
-        if let Self::ScalarResult {
-            destination,
-            left,
-            source,
-            width,
-            invalid,
-        } = self
-        {
-            let bytes = usize::from(width.bits() / 8);
-            if !matches!(width, Width::Word | Width::Double) {
-                return Err(RecoveryError::Operation);
-            }
-            let mut value = read(left)?;
-            value[..bytes].copy_from_slice(&read(source)?[..bytes]);
-            if invalid.read(native, result)? & 1 != 0 {
-                result.mxcsr |= 1;
-            }
-            *result
-                .q
-                .get_mut(usize::from(destination))
-                .ok_or(RecoveryError::Register)? = value;
-            return Ok(());
-        }
-        if let Self::ToInteger {
-            destination,
-            value,
-            status,
-            width,
-        } = self
-        {
-            let converted = value.read(native, result)?;
-            let status = status.read(native, result)?;
-            Layout::write(destination, converted, width, result)?;
-            result.mxcsr |= status;
-            return Ok(());
-        }
-        if let Self::Select {
-            destination,
-            left,
-            right,
-            mask,
-            width,
-        } = self
-        {
-            let bytes = usize::from(width.bits() / 8);
-            if !matches!(width, Width::Byte | Width::Word | Width::Double) {
-                return Err(RecoveryError::Operation);
-            }
-            let mut value = read(left)?;
-            let source = read(right)?;
-            let mask = read(mask)?;
-            for start in (0..16).step_by(bytes) {
-                if mask[start + bytes - 1] & 0x80 != 0 {
-                    value[start..start + bytes].copy_from_slice(&source[start..start + bytes]);
+            Self::Reciprocal {
+                destination,
+                source,
+            } => Self::write_q(
+                result,
+                destination,
+                VectorFpUnary::reciprocal(read(source)?),
+            ),
+            Self::Broadcast {
+                destination,
+                source,
+                width,
+            } => {
+                let bytes = usize::from(width.bytes());
+                if !matches!(bytes, 1 | 2 | 4 | 8 | 16) {
+                    return Err(RecoveryError::Operation);
                 }
+                let source = read(source)?;
+                let value = core::array::from_fn(|index| source[index % bytes]);
+                Self::write_q(result, destination, value)
             }
-            *result
-                .q
-                .get_mut(usize::from(destination))
-                .ok_or(RecoveryError::Register)? = value;
-            return Ok(());
-        }
-        if let Self::Widen {
-            destination,
-            source,
-            from,
-            to,
-            signed,
-        } = self
-        {
-            let value = Self::recover_widen(read(source)?, from, to, signed)?;
-            *result
-                .q
-                .get_mut(usize::from(destination))
-                .ok_or(RecoveryError::Register)? = value;
-            return Ok(());
-        }
-        if let Self::FpResult {
-            destination,
-            source,
-            status,
-        } = self
-        {
-            let status = status.read(native, result)?;
-            *result
-                .q
-                .get_mut(usize::from(destination))
-                .ok_or(RecoveryError::Register)? = read(source)?;
-            result.mxcsr |= status & 0x3f;
-            return Ok(());
-        }
-        if let Self::Test { left, right } = self {
-            let (left, right) = (read(left)?, read(right)?);
-            let zero = |invert| {
-                (0..16).all(|index| {
-                    let left = if invert { !left[index] } else { left[index] };
-                    left & right[index] == 0
-                })
-            };
-            result.flags =
-                (result.flags & !0x8d5) | u64::from(zero(true)) | (u64::from(zero(false)) << 6);
-            result.deferred = [0; 4];
-            return Ok(());
-        }
-        if let Self::Insert {
-            destination,
-            left,
-            source,
-            high,
-        } = self
-        {
-            let mut value = read(left)?;
-            let source = read(source)?;
-            let start = if high { 8 } else { 0 };
-            value[start..start + 8].copy_from_slice(&source[..8]);
-            *result
-                .q
-                .get_mut(usize::from(destination))
-                .ok_or(RecoveryError::Register)? = value;
-            return Ok(());
-        }
-        let (destination, value) = match self {
+            Self::InsertGeneral {
+                destination,
+                left,
+                value,
+                width,
+                lane,
+            } => {
+                let bytes = usize::from(width.bits() / 8);
+                if usize::from(lane) >= 16 / bytes {
+                    return Err(RecoveryError::Operation);
+                }
+                let start = usize::from(lane) * bytes;
+                let mut output = read(left)?;
+                output[start..start + bytes]
+                    .copy_from_slice(&value.read(native, result)?.to_le_bytes()[..bytes]);
+                Self::write_q(result, destination, output)
+            }
+            Self::Convert {
+                destination,
+                left,
+                source,
+                from,
+                to,
+            } => {
+                let value = Self::recover_convert(result, read(left)?, read(source)?, from, to)?;
+                Self::write_q(result, destination, value)
+            }
+            Self::ScalarResult {
+                destination,
+                left,
+                source,
+                width,
+                invalid,
+            } => {
+                let bytes = usize::from(width.bits() / 8);
+                if !matches!(width, Width::Word | Width::Double) {
+                    return Err(RecoveryError::Operation);
+                }
+                let mut value = read(left)?;
+                value[..bytes].copy_from_slice(&read(source)?[..bytes]);
+                if invalid.read(native, result)? & 1 != 0 {
+                    result.mxcsr |= 1;
+                }
+                Self::write_q(result, destination, value)
+            }
+            Self::Select {
+                destination,
+                left,
+                right,
+                mask,
+                width,
+            } => {
+                let bytes = usize::from(width.bits() / 8);
+                if !matches!(width, Width::Byte | Width::Word | Width::Double) {
+                    return Err(RecoveryError::Operation);
+                }
+                let mut value = read(left)?;
+                let source = read(right)?;
+                let mask = read(mask)?;
+                for start in (0..16).step_by(bytes) {
+                    if mask[start + bytes - 1] & 0x80 != 0 {
+                        value[start..start + bytes].copy_from_slice(&source[start..start + bytes]);
+                    }
+                }
+                Self::write_q(result, destination, value)
+            }
+            Self::Widen {
+                destination,
+                source,
+                from,
+                to,
+                signed,
+            } => {
+                let value = Self::recover_widen(read(source)?, from, to, signed)?;
+                Self::write_q(result, destination, value)
+            }
+            Self::FpResult {
+                destination,
+                source,
+                status,
+            } => {
+                let status = status.read(native, result)?;
+                Self::write_q(result, destination, read(source)?)?;
+                result.mxcsr |= status & 0x3f;
+                Ok(())
+            }
+            Self::Insert {
+                destination,
+                left,
+                source,
+                high,
+            } => {
+                let mut value = read(left)?;
+                let source = read(source)?;
+                let start = if high { 8 } else { 0 };
+                value[start..start + 8].copy_from_slice(&source[..8]);
+                Self::write_q(result, destination, value)
+            }
             Self::Shift {
                 kind,
                 destination,
                 left,
                 count,
-            } => (
+            } => Self::write_q(
+                result,
                 destination,
                 kind.evaluate(read(left)?, count.read(native, result)?),
             ),
@@ -351,53 +311,42 @@ impl VectorCompletion {
                 destination,
                 left,
                 count,
-            } => (destination, kind.evaluate_lanes(read(left)?, read(count)?)),
-            Self::Mask { .. } => unreachable!("scalar result handled above"),
-            Self::Compare { .. } => unreachable!("comparison handled above"),
-            Self::Convert { .. } => unreachable!("conversion handled above"),
-            Self::ScalarResult { .. } => unreachable!("predicate handled above"),
-            Self::ToInteger { .. } => unreachable!("integer conversion handled above"),
+            } => Self::write_q(
+                result,
+                destination,
+                kind.evaluate_lanes(read(left)?, read(count)?),
+            ),
             Self::Shuffle {
                 kind,
                 destination,
                 left,
                 source,
                 control,
-            } => (
+            } => Self::write_q(
+                result,
                 destination,
                 kind.evaluate(read(left)?, read(source)?, control),
             ),
             Self::Move {
                 destination,
                 source,
-            } => (destination, read(source)?),
+            } => Self::write_q(result, destination, read(source)?),
             Self::Binary {
                 kind,
                 destination,
                 left,
                 right,
-            } => (destination, kind.evaluate(read(left)?, read(right)?)),
+            } => Self::write_q(
+                result,
+                destination,
+                kind.evaluate(read(left)?, read(right)?),
+            ),
             Self::Unary {
                 kind,
                 destination,
                 source,
-            } => (destination, kind.evaluate(read(source)?)),
-            Self::Select { .. }
-            | Self::Widen { .. }
-            | Self::FpResult { .. }
-            | Self::Reciprocal { .. }
-            | Self::Broadcast { .. }
-            | Self::InsertGeneral { .. }
-            | Self::Test { .. } => {
-                unreachable!("dedicated vector recovery handled above")
-            }
-            Self::Insert { .. } => unreachable!("partial vector handled above"),
-        };
-        *result
-            .q
-            .get_mut(usize::from(destination))
-            .ok_or(RecoveryError::Register)? = value;
-        Ok(())
+            } => Self::write_q(result, destination, kind.evaluate(read(source)?)),
+        }
     }
 
     fn recover_compare(

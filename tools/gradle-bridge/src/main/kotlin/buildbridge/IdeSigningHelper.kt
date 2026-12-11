@@ -2,7 +2,6 @@ package buildbridge
 
 import com.android.apksig.ApkSigner
 import com.android.apksig.KeyConfig
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -65,46 +64,26 @@ internal object IdeSigningHelper {
         }
     }
 
-    fun reSignApk(srcApk: Path, destApk: Path, signing: InjectedSigning, minSdk: Int) {
+    fun reSign(src: Path, dest: Path, signing: InjectedSigning, minSdk: Int, isApk: Boolean) {
         val key = loadKey(signing)
-        Files.createDirectories(destApk.toAbsolutePath().parent)
-        Files.deleteIfExists(destApk)
+        Files.createDirectories(dest.toAbsolutePath().parent)
+        Files.deleteIfExists(dest)
         val signerConfig = ApkSigner.SignerConfig.Builder(
             signing.keyAlias,
             KeyConfig.Jca(key.privateKey),
             key.certs,
         ).build()
-        ApkSigner.Builder(listOf(signerConfig))
-            .setInputApk(srcApk.toFile())
-            .setOutputApk(destApk.toFile())
+        val builder = ApkSigner.Builder(listOf(signerConfig))
+            .setInputApk(src.toFile())
+            .setOutputApk(dest.toFile())
             .setMinSdkVersion(minSdk)
-            .setV1SigningEnabled(false)
-            .setV2SigningEnabled(true)
-            .setV3SigningEnabled(true)
-            .setAlignmentPreserved(true)
-            .setLibraryPageAlignmentBytes(16384)
-            .build()
-            .sign()
-    }
-
-    fun reSignAab(srcAab: Path, destAab: Path, signing: InjectedSigning, minSdk: Int) {
-        val key = loadKey(signing)
-        Files.createDirectories(destAab.toAbsolutePath().parent)
-        Files.deleteIfExists(destAab)
-        val signerConfig = ApkSigner.SignerConfig.Builder(
-            signing.keyAlias,
-            KeyConfig.Jca(key.privateKey),
-            key.certs,
-        ).build()
-        ApkSigner.Builder(listOf(signerConfig))
-            .setInputApk(srcAab.toFile())
-            .setOutputApk(destAab.toFile())
-            .setMinSdkVersion(minSdk)
-            .setV1SigningEnabled(true)
-            .setV2SigningEnabled(false)
-            .setV3SigningEnabled(false)
-            .build()
-            .sign()
+            .setV1SigningEnabled(!isApk)
+            .setV2SigningEnabled(isApk)
+            .setV3SigningEnabled(isApk)
+        if (isApk) {
+            builder.setAlignmentPreserved(true).setLibraryPageAlignmentBytes(16384)
+        }
+        builder.build().sign()
     }
 
     fun writeListingRedirect(metadataFile: File, redirectFile: File) {
@@ -200,9 +179,12 @@ internal object IdeSigningHelper {
         extension: String,
         logger: Logger,
     ): Path {
-        val execRoot = Path.of(
-            captureStdout(workspaceDir, env, listOf(bazel, "info", "execution_root")).trim(),
-        )
+        val execRootStr = BazelIdeSync.runCapture(
+            workspaceDir,
+            env,
+            listOf(bazel, "info", "execution_root"),
+        ).trim()
+        val execRoot = Path.of(execRootStr)
         val bepFile = Files.createTempFile("bazel-artifact-bep-", ".json")
         try {
             val cmd = listOf(
@@ -232,24 +214,5 @@ internal object IdeSigningHelper {
         } finally {
             Files.deleteIfExists(bepFile)
         }
-    }
-
-    private fun captureStdout(dir: File, env: Map<String, String>, cmd: List<String>): String {
-        val proc = ProcessBuilder(cmd)
-            .directory(dir)
-            .apply { environment().putAll(env) }
-            .redirectErrorStream(false)
-            .start()
-        val out = ByteArrayOutputStream()
-        val err = ByteArrayOutputStream()
-        val tOut = Thread { proc.inputStream.copyTo(out) }.apply { start() }
-        val tErr = Thread { proc.errorStream.copyTo(err) }.apply { start() }
-        val rc = proc.waitFor()
-        tOut.join()
-        tErr.join()
-        if (rc != 0) {
-            throw GradleException("Command failed ($rc): ${err.toString(Charsets.UTF_8)}")
-        }
-        return out.toString(Charsets.UTF_8)
     }
 }

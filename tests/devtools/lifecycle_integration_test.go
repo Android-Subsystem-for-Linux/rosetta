@@ -28,16 +28,13 @@ func TestAndroidLifecycle(t *testing.T) {
 }
 
 func (f *androidFixture) splitLifecycle(t *testing.T) {
-	command := f.command(t, []string{"sleep", "60"})
-	command.Args[slices.Index(command.Args, "run")] = "create"
-	id := command.Args[len(command.Args)-1]
-	bundle := command.Args[len(command.Args)-2]
+	b := f.newBundle(t, []string{"sleep", "60"})
+	id, bundle := b.id, b.dir
 	f.cleanupContainer(t, id)
-	startCLI(t, command).success(t)
+	startCLI(t, b.createCmd(t)).success(t)
 	created := f.checkState(t, id, specs.StateCreated, 0)
 	f.checkCreatedSnapshot(t, created, bundle)
-	duplicate := exec.CommandContext(t.Context(), command.Path, command.Args[1:]...)
-	if output, err := duplicate.CombinedOutput(); err == nil {
+	if output, err := b.createCmd(t).CombinedOutput(); err == nil {
 		t.Fatalf("duplicate create succeeded: %s", output)
 	}
 	if err := os.Remove(filepath.Join(bundle, "config.json")); err != nil {
@@ -77,10 +74,10 @@ func (f *androidFixture) detachedLifecycle(t *testing.T) {
 		"/bin/busybox head -c 262144 /dev/zero >&2; " +
 		"printf discarded-error >&2; printf done > /tmp/lifecycle-done; " +
 		"exec /bin/busybox sleep 60"
-	command := f.command(t, []string{"sh", "-c", script})
-	command.Args = slices.Insert(command.Args, len(command.Args)-1, "--detach")
+	b := f.newBundle(t, []string{"sh", "-c", script})
+	command := b.runDetached(t)
 	command.Stdin = strings.NewReader("must-not-reach-guest\n")
-	id := command.Args[len(command.Args)-1]
+	id := b.id
 	f.cleanupContainer(t, id)
 	startCLI(t, command).success(t)
 	f.checkState(t, id, specs.StateRunning, 0)
@@ -108,11 +105,10 @@ func (f *androidFixture) detachedLifecycle(t *testing.T) {
 // Supervisor dies are outside this test.
 func (f *androidFixture) detachedSupervisorDeath(t *testing.T) {
 	script := "i=0; while echo $i; do i=$((i+1)); echo $i > /tmp/count; done; exit 9"
-	command := f.command(t, []string{"sh", "-c", script})
-	command.Args = slices.Insert(command.Args, len(command.Args)-1, "--detach")
-	id := command.Args[len(command.Args)-1]
+	b := f.newBundle(t, []string{"sh", "-c", script})
+	id := b.id
 	f.cleanupContainer(t, id)
-	startCLI(t, command).success(t)
+	startCLI(t, b.runDetached(t)).success(t)
 	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.rosetta.app:supervisor"))
 	if strings.ContainsAny(pid, " \n\r") || pid == "" {
 		t.Fatalf("ambiguous Supervisor PID %q", pid)
@@ -138,7 +134,7 @@ func (f *androidFixture) detachedSupervisorDeath(t *testing.T) {
 			t.Fatalf("guest output stalled after Supervisor death: %s", f.controlOutput(t, "state", id))
 		}
 	}
-	if state := f.checkState(t, id, specs.StateRunning, 0); state.Bundle != command.Args[len(command.Args)-3] {
+	if state := f.checkState(t, id, specs.StateRunning, 0); state.Bundle != b.dir {
 		t.Fatalf("Supervisor recovery lost the bundle: %+v", state)
 	}
 	f.controlOutput(t, "kill", id, "KILL")
@@ -148,11 +144,10 @@ func (f *androidFixture) detachedSupervisorDeath(t *testing.T) {
 }
 
 func (f *androidFixture) detachedExit(t *testing.T) {
-	command := f.command(t, []string{"sh", "-c", "exit 37"})
-	command.Args = slices.Insert(command.Args, len(command.Args)-1, "--detach")
-	id := command.Args[len(command.Args)-1]
+	b := f.newBundle(t, []string{"sh", "-c", "exit 37"})
+	id := b.id
 	f.cleanupContainer(t, id)
-	startCLI(t, command).success(t)
+	startCLI(t, b.runDetached(t)).success(t)
 	f.startWait(t, id, false).result(t, id, 37)
 	f.checkState(t, id, specs.StateStopped, 37)
 	if ids := f.controlOutput(t, "list", "--format=json", "--quiet"); !slices.Contains(strings.Split(ids, "\n"), id) {
@@ -177,15 +172,15 @@ func (f *androidFixture) lifecycleFailure(t *testing.T) {
 			name = "create_start"
 		}
 		t.Run(name, func(t *testing.T) {
-			command := f.commandForProcess(t, specs.Process{Args: []string{"/missing-init"}, Cwd: "/"})
-			id := command.Args[len(command.Args)-1]
+			b := f.newBundleForProcess(t, specs.Process{Args: []string{"/missing-init"}, Cwd: "/"})
+			id := b.id
 			f.cleanupContainer(t, id)
+			var command *exec.Cmd
 			if split {
-				command.Args[slices.Index(command.Args, "run")] = "create"
-				startCLI(t, command).success(t)
+				startCLI(t, b.createCmd(t)).success(t)
 				command = f.runsc(t.Context(), "start", id)
 			} else {
-				command.Args = slices.Insert(command.Args, len(command.Args)-1, "--detach")
+				command = b.runDetached(t)
 			}
 			client := startCLI(t, command)
 			client.finished(t)

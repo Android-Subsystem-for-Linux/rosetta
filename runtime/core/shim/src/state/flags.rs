@@ -225,12 +225,7 @@ impl Frame {
         }
         if tag & 0x100 != 0 {
             let kind = (tag >> 5) & 7;
-            if tag >> 9 != 0
-                || tag & 7 != 0
-                || tag & 0x1f == 0
-                || kind > 7
-                || kind >= 5 && tag & 0x18 == 0x08
-            {
+            if tag >> 9 != 0 || tag & 7 != 0 || tag & 0x1f == 0 || kind >= 5 && tag & 0x18 == 0x08 {
                 return Err(InvalidFlags { tag });
             }
             let bits = 8u32 << ((tag >> 3) & 3);

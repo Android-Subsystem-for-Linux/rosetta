@@ -3,9 +3,14 @@ use crate::runtime::memory::AddressSpace;
 use std::ops::Range;
 
 impl Code {
-    pub(in super::super) fn deferred_ready(space: &AddressSpace, deferred: &[u64]) -> bool {
+    fn deferred_ready_with(
+        space: &AddressSpace,
+        deferred: &[u64],
+        fixup: crate::runtime::signal::SourceFixup,
+    ) -> bool {
         deferred.iter().any(|&pc| {
-            !space.is_execution_mapping(pc).unwrap_or(false) && space.is_code_readable(pc)
+            !space.is_execution_mapping(pc).unwrap_or(false)
+                && space.is_code_readable_with(pc, fixup)
         })
     }
 
@@ -85,10 +90,11 @@ impl Code {
     /// Sentry 经自己的映射写入监视页，不经过写保护：来源与 range 相交的产物撤下准入，
     /// 折叠了 range 内数据的产物只在读到的字节确已改变时撤下。
     pub(in super::super) fn unadmit_written(&mut self, space: &AddressSpace, range: Range<u64>) {
+        let fixup = crate::runtime::signal::Registration::source_fixup();
         let changed = |code: &Arc<Executable>| {
-            code.source_reads()
-                .iter()
-                .any(|segment| !space.source_bytes_match(segment.start(), segment.bytes()))
+            code.source_reads().iter().any(|segment| {
+                !space.source_bytes_match_with(segment.start(), segment.bytes(), fixup)
+            })
         };
         let withdrawn: Vec<_> = self
             .admitted_overlapping(range.clone())
@@ -203,12 +209,13 @@ impl Code {
         space: &AddressSpace,
         range: Range<u64>,
     ) -> Vec<(u64, Isa)> {
+        let fixup = crate::runtime::signal::Registration::source_fixup();
         Self::overlapping(&self.entries, range)
             .filter(|(_, code)| {
                 !code
                     .source_segments()
-                    .all(|(start, expected)| space.source_bytes_match(start, expected))
-                    || Self::deferred_ready(space, code.deferred())
+                    .all(|(start, expected)| space.source_bytes_match_with(start, expected, fixup))
+                    || Self::deferred_ready_with(space, code.deferred(), fixup)
             })
             .map(|(&key, _)| key)
             .collect()

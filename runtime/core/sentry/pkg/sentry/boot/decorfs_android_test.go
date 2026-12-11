@@ -49,7 +49,7 @@ func TestStageDecorFS(t *testing.T) {
 	rootDentry := runtime.rootMount.Root(kctx)
 	defer rootDentry.DecRef(kctx)
 	for _, path := range []string{"/hello", "/bound-hello"} {
-		file, err := runtime.Kernel.VFS().OpenAt(kctx, runtime.SetupCreds,
+		file, err := runtime.Kernel.VFS().OpenAt(kctx, runtime.RootCreds,
 			&vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse(path)},
 			&vfs.OpenOptions{Flags: linux.O_RDONLY})
 		if err != nil {
@@ -63,28 +63,28 @@ func TestStageDecorFS(t *testing.T) {
 		}
 	}
 	xattrPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/bound-hello")}
-	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, xattrPath,
+	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.RootCreds, xattrPath,
 		&vfs.SetXattrOptions{Name: "user.rosetta", Value: "through-decorfs"}); err != nil {
 		t.Fatalf("树外 xattr 写入失败: %v", err)
 	}
-	value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.SetupCreds, xattrPath,
+	value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.RootCreds, xattrPath,
 		&vfs.GetXattrOptions{Name: "user.rosetta", Size: 128})
 	if err != nil || value != "through-decorfs" {
 		t.Fatalf("树外 xattr 读回失败: %q %v", value, err)
 	}
 	maximum := strings.Repeat("x", linux.XATTR_SIZE_MAX)
-	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, xattrPath, &vfs.SetXattrOptions{Name: "user.maximum", Value: maximum}); err != nil {
+	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.RootCreds, xattrPath, &vfs.SetXattrOptions{Name: "user.maximum", Value: maximum}); err != nil {
 		t.Fatal(err)
 	}
-	if value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.SetupCreds, xattrPath, &vfs.GetXattrOptions{Name: "user.maximum", Size: linux.XATTR_SIZE_MAX}); err != nil || value != maximum {
+	if value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.RootCreds, xattrPath, &vfs.GetXattrOptions{Name: "user.maximum", Size: linux.XATTR_SIZE_MAX}); err != nil || value != maximum {
 		t.Fatalf("64KiB local xattr: %d %v", len(value), err)
 	}
-	if err := runtime.Kernel.VFS().SetStatAt(kctx, runtime.SetupCreds, xattrPath, &vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID, Mode: 0o400, UID: 42, GID: 43}, ClearPrivs: true}); err != nil {
+	if err := runtime.Kernel.VFS().SetStatAt(kctx, runtime.RootCreds, xattrPath, &vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID, Mode: 0o400, UID: 42, GID: 43}, ClearPrivs: true}); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"/hello", "/bound-hello"} {
 		target := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse(name)}
-		stat, err := runtime.Kernel.VFS().StatAt(kctx, runtime.SetupCreds, target, &vfs.StatOptions{})
+		stat, err := runtime.Kernel.VFS().StatAt(kctx, runtime.RootCreds, target, &vfs.StatOptions{})
 		if err != nil || stat.UID != 42 || stat.GID != 43 || stat.Mode&0o7777 != 0o400 {
 			t.Fatalf("virtual alias %s: %+v %v", name, stat, err)
 		}
@@ -103,16 +103,16 @@ func TestStageDecorFS(t *testing.T) {
 	}
 	mask := vfs.MayRead
 	acl := &vfs.PosixACL{UGOPerms: 0o400, Mask: &mask, Users: []vfs.ACLUser{{UID: 1234, Perms: vfs.MayRead}}}
-	if _, _, err := runtime.Kernel.VFS().SetPosixACLAt(kctx, runtime.SetupCreds, xattrPath, vfs.AccessACL, acl, true); !linuxerr.Equals(linuxerr.EOPNOTSUPP, err) {
+	if _, _, err := runtime.Kernel.VFS().SetPosixACLAt(kctx, runtime.RootCreds, xattrPath, vfs.AccessACL, acl, true); !linuxerr.Equals(linuxerr.EOPNOTSUPP, err) {
 		t.Fatalf("host ACL boundary: %v", err)
 	}
 	// Restore ordinary guest ownership for the remaining direct-write probe.
-	if err := runtime.Kernel.VFS().SetStatAt(kctx, runtime.SetupCreds, xattrPath, &vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID, Mode: 0o644, UID: 0, GID: 0}, ClearPrivs: true}); err != nil {
+	if err := runtime.Kernel.VFS().SetStatAt(kctx, runtime.RootCreds, xattrPath, &vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID, Mode: 0o644, UID: 0, GID: 0}, ClearPrivs: true}); err != nil {
 		t.Fatal(err)
 	}
 	guestOnly := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
 		Path: fspath.Parse("/host-created")}
-	created, err := runtime.Kernel.VFS().OpenAt(kctx, runtime.SetupCreds, guestOnly,
+	created, err := runtime.Kernel.VFS().OpenAt(kctx, runtime.RootCreds, guestOnly,
 		&vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_RDWR, Mode: 0o644})
 	if err != nil {
 		t.Fatal(err)
@@ -152,10 +152,10 @@ func TestStageDecorFS(t *testing.T) {
 		}
 	}
 	replacement := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/renamed")}
-	if err := runtime.Kernel.VFS().RenameAt(kctx, runtime.SetupCreds, guestOnly, replacement, &vfs.RenameOptions{}); err != nil {
+	if err := runtime.Kernel.VFS().RenameAt(kctx, runtime.RootCreds, guestOnly, replacement, &vfs.RenameOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, replacement, &vfs.SetXattrOptions{Name: "user.open", Value: "retained"}); err != nil {
+	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.RootCreds, replacement, &vfs.SetXattrOptions{Name: "user.open", Value: "retained"}); err != nil {
 		t.Fatal(err)
 	}
 	// Another decorfs Kernel changes names without touching this Sentry's cache.
@@ -174,29 +174,29 @@ func TestStageDecorFS(t *testing.T) {
 	otherVFS := other.Kernel.VFS()
 	otherOriginal := &vfs.PathOperation{Root: otherRoot, Start: otherRoot, Path: fspath.Parse("/renamed")}
 	otherExternal := &vfs.PathOperation{Root: otherRoot, Start: otherRoot, Path: fspath.Parse("/external-hardlink")}
-	if err := otherVFS.LinkAt(otherCtx, other.SetupCreds, otherOriginal, otherExternal); err != nil {
+	if err := otherVFS.LinkAt(otherCtx, other.RootCreds, otherOriginal, otherExternal); err != nil {
 		t.Fatal(err)
 	}
 	if stat, err := created.Stat(kctx, vfs.StatOptions{Mask: linux.STATX_NLINK}); err != nil || stat.Nlink != 2 {
 		t.Fatalf("NLINK-only stat did not refresh external link: %+v %v", stat, err)
 	}
-	if err := otherVFS.UnlinkAt(otherCtx, other.SetupCreds, otherExternal); err != nil {
+	if err := otherVFS.UnlinkAt(otherCtx, other.RootCreds, otherExternal); err != nil {
 		t.Fatal(err)
 	}
 	if stat, err := created.Stat(kctx, vfs.StatOptions{Mask: linux.STATX_NLINK}); err != nil || stat.Nlink != 1 {
 		t.Fatalf("NLINK-only stat did not refresh external unlink: %+v %v", stat, err)
 	}
 	aliasPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hardlink")}
-	if err := runtime.Kernel.VFS().LinkAt(kctx, runtime.SetupCreds, replacement, aliasPath); err != nil {
+	if err := runtime.Kernel.VFS().LinkAt(kctx, runtime.RootCreds, replacement, aliasPath); err != nil {
 		t.Fatalf("hardlink: %v", err)
 	}
-	if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.SetupCreds, replacement); err != nil {
+	if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.RootCreds, replacement); err != nil {
 		t.Fatal(err)
 	}
-	if value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.SetupCreds, aliasPath, &vfs.GetXattrOptions{Name: "user.open", Size: 100}); err != nil || value != "retained" {
+	if value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.RootCreds, aliasPath, &vfs.GetXattrOptions{Name: "user.open", Size: 100}); err != nil || value != "retained" {
 		t.Fatalf("hardlink metadata retired early: %q %v", value, err)
 	}
-	if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.SetupCreds, aliasPath); err != nil {
+	if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.RootCreds, aliasPath); err != nil {
 		t.Fatal(err)
 	}
 	if value, err := created.GetXattr(kctx, &vfs.GetXattrOptions{Name: "user.open", Size: 100}); err != nil || value != "retained" {

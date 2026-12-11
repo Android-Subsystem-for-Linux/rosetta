@@ -194,12 +194,9 @@ func (e *viewExtractor) createEntry(parentDir *decorfs.HostFile, parentMount *Mo
 		}
 	}
 
-	perm := linux.FileMode(hdr.Mode & 0o7777)
-	var file *decorfs.HostFile
-	var err error
 	switch hdr.Typeflag {
 	case tar.TypeDir:
-		file, err = parentDir.Mkdir(base, 0o700, uid, gid)
+		file, err := parentDir.Mkdir(base, 0o700, uid, gid)
 		if err != nil {
 			return mapHostErr(err)
 		}
@@ -215,44 +212,22 @@ func (e *viewExtractor) createEntry(parentDir *decorfs.HostFile, parentMount *Mo
 		h := *hdr
 		e.dirs = append(e.dirs, deferredDir{targetPath: fullTarget, hdr: &h})
 		return nil
-	case tar.TypeReg:
-		var fd int
-		file, fd, err = parentDir.Create(base, unix.O_WRONLY, 0o600, uid, gid)
-		if err != nil {
-			return mapHostErr(err)
-		}
-		data := os.NewFile(uintptr(fd), fullTarget)
-		_, copyErr := io.Copy(data, r)
-		err = errors.Join(copyErr, data.Close())
-	case tar.TypeSymlink:
-		file, err = parentDir.Symlink(base, hdr.Linkname, uid, gid)
 	case tar.TypeLink:
 		linkTargetPath := path.Join(e.destPath, clean(hdr.Linkname))
 		targetFile, linkErr := e.openWritableFile(linkTargetPath)
 		if linkErr != nil {
 			return linkErr
 		}
-		file, err = parentDir.Link(targetFile, base)
+		file, err := parentDir.Link(targetFile, base)
 		targetFile.Close()
-		if err == nil {
-			file.Close()
-			return nil
+		if err != nil {
+			return mapHostErr(err)
 		}
-	case tar.TypeFifo:
-		file, err = parentDir.Mknod(base, linux.ModeNamedPipe|perm, uid, gid, 0, 0)
+		file.Close()
+		return nil
 	default:
-		return fmt.Errorf("unsupported tar type %q", hdr.Typeflag)
+		return createNonDirEntry(parentDir, base, fullTarget, hdr, uid, gid, r, mapHostErr)
 	}
-	if file != nil {
-		defer file.Close()
-	}
-	if err != nil {
-		return mapHostErr(err)
-	}
-	if err := setXattrs(file, hdr); err != nil {
-		return err
-	}
-	return setModeAndTimes(file, hdr)
 }
 
 func (e *viewExtractor) openWritableFile(containerPath string) (*decorfs.HostFile, error) {

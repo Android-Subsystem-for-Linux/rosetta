@@ -98,9 +98,7 @@ impl Compiler {
         destination: u8,
     ) {
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        let size = width.bits().trailing_zeros() - 3;
-        self.code
-            .push_u32(0x085f_7c00 | (size << 30) | (1 << 15) | (23 << 5) | u32::from(destination));
+        self.emit_ldxr(width, true, 23, destination);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
     }
 
@@ -112,41 +110,14 @@ impl Compiler {
         destination: u8,
         base: u8,
     ) {
-        let size = width.bits().trailing_zeros() - 3;
-        self.code.push_u32(
-            0x3820_0000
-                | (size << 30)
-                | (1 << 23)
-                | (1 << 22)
-                | ((kind as u32) << 12)
-                | (u32::from(source) << 16)
-                | (u32::from(base) << 5)
-                | u32::from(destination),
-        );
+        self.emit_ldop(kind, width, true, true, source, base, destination);
     }
 
     pub(super) fn x64_cas(&mut self, width: Width, expected: u8, desired: u8, base: u8) {
-        let size = width.bits().trailing_zeros() - 3;
-        self.code.push_u32(
-            0x08a0_7c00
-                | (size << 30)
-                | (1 << 22)
-                | (1 << 15)
-                | (u32::from(expected) << 16)
-                | (u32::from(base) << 5)
-                | u32::from(desired),
-        );
+        self.emit_cas(width, true, true, expected, base, desired);
     }
 
     pub(super) fn x64_exclusive_store(&mut self, width: Width, status: u8, data: u8, base: u8) {
-        let size = width.bits().trailing_zeros() - 3;
-        self.code.push_u32(
-            0x0800_7c00
-                | (size << 30)
-                | (1 << 15)
-                | (u32::from(status) << 16)
-                | (u32::from(base) << 5)
-                | u32::from(data),
-        );
+        self.emit_stxr(width, true, status, base, data);
     }
 }

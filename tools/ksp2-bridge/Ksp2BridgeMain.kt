@@ -1,41 +1,42 @@
 package buildtools.ksp2
 
+import buildtools.common.BridgeSupport
 import com.google.devtools.ksp.impl.KotlinSymbolProcessing
 import com.google.devtools.ksp.processing.KSPJvmConfig
 import com.google.devtools.ksp.processing.KspGradleLogger
 import com.google.devtools.ksp.processing.SymbolProcessorProvider
-import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.PrintStream
 import java.net.URLClassLoader
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.time.LocalDateTime
 import java.util.ServiceLoader
-import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 import kotlin.system.exitProcess
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /**
  * Hermetic KSP2 runner supporting multi-round processing, declared extra outputs (e.g. manifest.out),
  * single-shot execution, and Bazel JSON Persistent Worker mode (--persistent_worker).
  */
 object Ksp2BridgeMain {
-    private val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
-
     @JvmStatic
     fun main(rawArgs: Array<String>) {
         if (rawArgs.size == 1 && rawArgs[0] == "--persistent_worker") {
             runPersistentWorker()
             exitProcess(0)
         }
-        runOnce(expandArgs(rawArgs.toList()))
+        runOnce(BridgeSupport.expandArgs(rawArgs))
         // KSP2 Analysis API spawns a non-daemon IntelliJ pooled thread with a 60s idle timeout.
         exitProcess(0)
     }
@@ -46,8 +47,9 @@ object Ksp2BridgeMain {
         while (true) {
             val line = reader.readLine()?.trim() ?: break
             if (line.isEmpty()) continue
-            val requestId = parseJsonInt(line, "requestId")
-            val reqArgs = parseJsonStringArray(line, "arguments")
+            val req = Json.parseToJsonElement(line).jsonObject
+            val requestId = req["requestId"]?.jsonPrimitive?.intOrNull ?: 0
+            val reqArgs = req["arguments"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
             val captured = ByteArrayOutputStream()
             val captureStream = PrintStream(captured, true, StandardCharsets.UTF_8)
             var exitCode = 0
@@ -55,7 +57,7 @@ object Ksp2BridgeMain {
             System.setOut(captureStream)
             System.setErr(captureStream)
             try {
-                runOnce(expandArgs(reqArgs))
+                runOnce(BridgeSupport.expandArgs(reqArgs))
             } catch (t: Throwable) {
                 t.printStackTrace(captureStream)
                 exitCode = 1
@@ -65,8 +67,12 @@ object Ksp2BridgeMain {
                 System.setErr(prevErr)
             }
             val output = captured.toString(StandardCharsets.UTF_8)
-            val idField = if (requestId != 0) ",\"requestId\":$requestId" else ""
-            realOut.println("{\"exitCode\":$exitCode,\"output\":\"${jsonEscape(output)}\"$idField}")
+            val resp = buildJsonObject {
+                put("exitCode", exitCode)
+                put("output", output)
+                if (requestId != 0) put("requestId", requestId)
+            }
+            realOut.println(resp.toString())
             realOut.flush()
         }
     }
@@ -121,9 +127,9 @@ object Ksp2BridgeMain {
                 }
             }
 
-            cfg.outKtSrcJar?.let { zipDeterministic(ktOut, it) }
-            cfg.outJavaSrcJar?.let { zipDeterministic(javaOut, it) }
-            cfg.outResJar?.let { zipDeterministic(resOut, it) }
+            cfg.outKtSrcJar?.let { BridgeSupport.zipDeterministic(ktOut, it) }
+            cfg.outJavaSrcJar?.let { BridgeSupport.zipDeterministic(javaOut, it) }
+            cfg.outResJar?.let { BridgeSupport.zipDeterministic(resOut, it) }
         } finally {
             workDir.toFile().deleteRecursively()
         }
@@ -237,104 +243,6 @@ object Ksp2BridgeMain {
                         Files.write(target, zis.readAllBytes())
                     }
                 }
-            }
-        }
-    }
-
-    private fun expandArgs(rawArgs: List<String>): List<String> = buildList {
-        for (arg in rawArgs) {
-            if (arg.startsWith("@")) {
-                Files.readAllLines(Path.of(arg.substring(1)), StandardCharsets.UTF_8)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .forEach(::add)
-            } else {
-                add(arg)
-            }
-        }
-    }
-
-    private fun zipDeterministic(dir: Path, outZip: Path) {
-        Files.createDirectories(outZip.toAbsolutePath().parent)
-        val files = Files.walk(dir).use { stream ->
-            stream.filter(Files::isRegularFile)
-                .sorted(compareBy { dir.relativize(it).toString().replace('\\', '/') })
-                .toList()
-        }
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip.toFile()))).use { zos ->
-            for (f in files) {
-                val rel = dir.relativize(f).toString().replace('\\', '/')
-                zos.putNextEntry(ZipEntry(rel).apply { timeLocal = FIXED_ZIP_TIME })
-                zos.write(Files.readAllBytes(f))
-                zos.closeEntry()
-            }
-        }
-    }
-
-    private fun parseJsonInt(json: String, key: String): Int {
-        val needle = "\"$key\""
-        val k = json.indexOf(needle)
-        if (k < 0) return 0
-        val c = json.indexOf(':', k + needle.length)
-        if (c < 0) return 0
-        var i = c + 1
-        while (i < json.length && json[i].isWhitespace()) i++
-        val start = i
-        while (i < json.length && (json[i].isDigit() || json[i] == '-')) i++
-        return if (i > start) json.substring(start, i).toInt() else 0
-    }
-
-    private fun parseJsonStringArray(json: String, key: String): List<String> {
-        val out = mutableListOf<String>()
-        val needle = "\"$key\""
-        val k = json.indexOf(needle)
-        if (k < 0) return out
-        val arrStart = json.indexOf('[', k + needle.length)
-        if (arrStart < 0) return out
-        var i = arrStart + 1
-        while (i < json.length) {
-            while (i < json.length && (json[i].isWhitespace() || json[i] == ',')) i++
-            if (i >= json.length || json[i] == ']' || json[i] != '"') break
-            i++
-            val sb = StringBuilder()
-            while (i < json.length && json[i] != '"') {
-                val ch = json[i++]
-                if (ch == '\\' && i < json.length) {
-                    when (val esc = json[i++]) {
-                        'n' -> sb.append('\n')
-
-                        'r' -> sb.append('\r')
-
-                        't' -> sb.append('\t')
-
-                        '"', '\\', '/' -> sb.append(esc)
-
-                        'u' -> {
-                            sb.append(json.substring(i, i + 4).toInt(16).toChar())
-                            i += 4
-                        }
-
-                        else -> sb.append(esc)
-                    }
-                } else {
-                    sb.append(ch)
-                }
-            }
-            if (i < json.length && json[i] == '"') i++
-            out += sb.toString()
-        }
-        return out
-    }
-
-    private fun jsonEscape(s: String): String = buildString(s.length + 16) {
-        for (c in s) {
-            when (c) {
-                '"' -> append("\\\"")
-                '\\' -> append("\\\\")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> if (c.code < 0x20) append("\\u%04x".format(c.code)) else append(c)
             }
         }
     }

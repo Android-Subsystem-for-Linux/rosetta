@@ -103,12 +103,8 @@ class MainActivity : ComponentActivity() {
     private var launchScreen by mutableStateOf<DashboardLaunchScreen?>(null)
     private var restoreScreen by mutableStateOf<DashboardRestoreScreen?>(null)
     private var showNotificationDialog by mutableStateOf(false)
-    private var pageDark by mutableStateOf(false)
-    private var pageOled by mutableStateOf(false)
-    private lateinit var page: DashboardBridge.Frame
     private var snapshot: PendingSnapshot? = null
     private var lateFailure: Exception? = null
-    private var canGoBack = false
     private var systemInsets = Insets.NONE
     private var separatingHinge: Rect? = null
     private var suppressRestoreCapture = false
@@ -143,12 +139,7 @@ class MainActivity : ComponentActivity() {
 
         val alreadyReady = host.isReady
         if (alreadyReady) {
-            val livePage = checkNotNull(host.page)
-            page = livePage
-            pageDark = host.pageDark
-            pageOled = host.pageOled
-            canGoBack = host.canGoBack
-            updateBars(!pageDark, !pageDark)
+            updateBars(!host.pageDark, !host.pageDark)
             splash.setOnExitAnimationListener { it.remove() }
             markFullyDrawn()
         } else {
@@ -160,7 +151,7 @@ class MainActivity : ComponentActivity() {
             DashboardHost.UiHost(
                 activity = this,
                 prompts = prompts,
-                onBackStack = ::onBackStack,
+                onBackStack = ::updateBack,
                 onPageFailed = ::onPageFailed,
                 onRestoring = { cover(consumeSnapshot()) },
                 onPainted = { restoreScreen?.reveal(::uncover) },
@@ -218,8 +209,8 @@ class MainActivity : ComponentActivity() {
     private fun MainContent() {
         SystemInsetsObserver()
         val pageInteractive = launchScreen == null && restoreScreen == null
-        val activeDark = if (launchScreen == null) pageDark else isSystemInDarkTheme()
-        val activeOled = if (launchScreen == null) pageOled else false
+        val activeDark = if (launchScreen == null) host.pageDark else isSystemInDarkTheme()
+        val activeOled = if (launchScreen == null) host.pageOled else false
         RosettaTheme(dark = activeDark, oled = activeOled) {
             Box(
                 modifier = Modifier
@@ -244,8 +235,8 @@ class MainActivity : ComponentActivity() {
         }
         if (showNotificationDialog && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             DashboardNotificationDialog.Content(
-                dark = pageDark,
-                oled = pageOled,
+                dark = host.pageDark,
+                oled = host.pageOled,
                 onAllow = {
                     showNotificationDialog = false
                     notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -355,7 +346,7 @@ class MainActivity : ComponentActivity() {
         host.setInteractive(false)
         notificationOffer?.cancel()
         notificationOffer = null
-        val screen = DashboardRestoreScreen(this, lifecycleScope, picture, page)
+        val screen = DashboardRestoreScreen(this, lifecycleScope, picture, checkNotNull(host.page))
         screen.setSafeArea(systemInsets)
         restoreScreen = screen
         updateBack()
@@ -399,9 +390,6 @@ class MainActivity : ComponentActivity() {
             opening.dispose()
             launchScreen = null
         }
-        page = frame
-        pageDark = frame.dark
-        pageOled = frame.oled
         host.markHandedOver(frame)
         markFullyDrawn()
         updateBack()
@@ -447,13 +435,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun onBackStack(value: Boolean) {
-        canGoBack = value
-        updateBack()
-    }
-
     private fun updateBack() {
-        back.isEnabled = canGoBack && launchScreen == null && restoreScreen == null
+        back.isEnabled = host.canGoBack && launchScreen == null && restoreScreen == null
     }
 
     /** A page that fails after the hand-off gets the launch screen back, with the error shown. */
@@ -475,9 +458,7 @@ class MainActivity : ComponentActivity() {
         restoreScreen?.dismiss(::uncover)
     }
 
-    private fun onPageScheme(dark: Boolean, oled: Boolean) {
-        pageDark = dark
-        pageOled = oled
+    private fun onPageScheme(dark: Boolean) {
         if (launchScreen == null) updateBars(!dark, !dark)
     }
 

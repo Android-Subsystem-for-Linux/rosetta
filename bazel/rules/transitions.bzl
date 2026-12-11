@@ -1,70 +1,37 @@
 """Reusable Starlark platform & flag transitions for cross-compilation targets."""
 
-def _android_gfxstream_transition_impl(settings, attr):
-    return {
-        "//command_line_option:platforms": "//bazel/platforms:android_arm64_api29",
-        "//command_line_option:compilation_mode": "opt",
-        "//command_line_option:stamp": False,
-        "@rules_rust//rust/settings:extra_rustc_flags": [],
-    }
+_OPT_TRANSITION_OUTPUTS = [
+    "//command_line_option:platforms",
+    "//command_line_option:compilation_mode",
+    "//command_line_option:stamp",
+    "@rules_rust//rust/settings:extra_rustc_flags",
+]
 
-_android_gfxstream_transition = transition(
-    implementation = _android_gfxstream_transition_impl,
-    inputs = [],
-    outputs = [
-        "//command_line_option:platforms",
-        "//command_line_option:compilation_mode",
-        "//command_line_option:stamp",
-        "@rules_rust//rust/settings:extra_rustc_flags",
-    ],
-)
+_LINUX_GUEST_CXX_LINKOPT = [
+    "-lc++",
+    "-lc++abi",
+    "-lunwind",
+    "-lm",
+    "-Wl,--disable-new-dtags",
+    "-Wl,-rpath,$ORIGIN:$ORIGIN/private:$ORIGIN/..:$ORIGIN/../private:$ORIGIN/../xta64:$ORIGIN/../../private:$ORIGIN/../../xta64",
+]
 
-def _linux_guest_cxx_transition_impl(settings, attr):
-    return {
-        "//command_line_option:platforms": "//bazel/platforms:linux_arm64_gnu",
-        "//command_line_option:compilation_mode": "opt",
-        "//command_line_option:stamp": False,
-        "@rules_rust//rust/settings:extra_rustc_flags": [],
-        "//command_line_option:linkopt": [
-            "-lc++",
-            "-lc++abi",
-            "-lunwind",
-            "-lm",
-            "-Wl,--disable-new-dtags",
-            "-Wl,-rpath,$ORIGIN:$ORIGIN/private:$ORIGIN/..:$ORIGIN/../private:$ORIGIN/../xta64:$ORIGIN/../../private:$ORIGIN/../../xta64",
-        ],
-    }
+def _make_opt_transition(platform, linkopt = None, use_attr_rustc_flags = False):
+    def _impl(settings, attr):
+        res = {
+            "//command_line_option:platforms": platform,
+            "//command_line_option:compilation_mode": "opt",
+            "//command_line_option:stamp": False,
+            "@rules_rust//rust/settings:extra_rustc_flags": list(attr.extra_rustc_flags) if use_attr_rustc_flags else [],
+        }
+        if linkopt != None:
+            res["//command_line_option:linkopt"] = linkopt
+        return res
 
-_linux_guest_cxx_transition = transition(
-    implementation = _linux_guest_cxx_transition_impl,
-    inputs = [],
-    outputs = [
-        "//command_line_option:platforms",
-        "//command_line_option:compilation_mode",
-        "//command_line_option:stamp",
-        "@rules_rust//rust/settings:extra_rustc_flags",
-        "//command_line_option:linkopt",
-    ],
-)
-
-def _linux_guest_opt_transition_impl(settings, attr):
-    return {
-        "//command_line_option:platforms": "//bazel/platforms:linux_arm64_gnu",
-        "//command_line_option:compilation_mode": "opt",
-        "//command_line_option:stamp": False,
-        "@rules_rust//rust/settings:extra_rustc_flags": list(attr.extra_rustc_flags),
-    }
-
-_linux_guest_opt_transition = transition(
-    implementation = _linux_guest_opt_transition_impl,
-    inputs = [],
-    outputs = [
-        "//command_line_option:platforms",
-        "//command_line_option:compilation_mode",
-        "//command_line_option:stamp",
-        "@rules_rust//rust/settings:extra_rustc_flags",
-    ],
-)
+    outputs = list(_OPT_TRANSITION_OUTPUTS)
+    if linkopt != None:
+        outputs.append("//command_line_option:linkopt")
+    return transition(implementation = _impl, inputs = [], outputs = outputs)
 
 def _single_file_wrapper_impl(ctx):
     src = ctx.attr.src[0]
@@ -84,41 +51,29 @@ def _single_file_wrapper_impl(ctx):
         providers.append(OutputGroupInfo(_validation = src[OutputGroupInfo]._validation))
     return providers
 
-android_gfxstream_so = rule(
-    implementation = _single_file_wrapper_impl,
+def _make_single_file_rule(cfg, extra_attrs = {}):
     attrs = {
-        "src": attr.label(mandatory = True, cfg = _android_gfxstream_transition),
+        "src": attr.label(mandatory = True, cfg = cfg),
         "out": attr.string(default = ""),
         "executable": attr.bool(default = True),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
-    },
+    }
+    attrs.update(extra_attrs)
+    return rule(implementation = _single_file_wrapper_impl, attrs = attrs)
+
+android_gfxstream_so = _make_single_file_rule(
+    _make_opt_transition("//bazel/platforms:android_arm64_api29"),
 )
 
-linux_guest_cxx_so = rule(
-    implementation = _single_file_wrapper_impl,
-    attrs = {
-        "src": attr.label(mandatory = True, cfg = _linux_guest_cxx_transition),
-        "out": attr.string(default = ""),
-        "executable": attr.bool(default = True),
-        "_allowlist_function_transition": attr.label(
-            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
-        ),
-    },
+linux_guest_cxx_so = _make_single_file_rule(
+    _make_opt_transition("//bazel/platforms:linux_arm64_gnu", linkopt = _LINUX_GUEST_CXX_LINKOPT),
 )
 
-linux_guest_opt_artifact = rule(
-    implementation = _single_file_wrapper_impl,
-    attrs = {
-        "src": attr.label(mandatory = True, cfg = _linux_guest_opt_transition),
-        "out": attr.string(default = ""),
-        "executable": attr.bool(default = True),
-        "extra_rustc_flags": attr.string_list(),
-        "_allowlist_function_transition": attr.label(
-            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
-        ),
-    },
+linux_guest_opt_artifact = _make_single_file_rule(
+    _make_opt_transition("//bazel/platforms:linux_arm64_gnu", use_attr_rustc_flags = True),
+    extra_attrs = {"extra_rustc_flags": attr.string_list()},
 )
 
 def _android_arm64_build_transition_impl(settings, attr):

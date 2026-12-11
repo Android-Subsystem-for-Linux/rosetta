@@ -4,12 +4,10 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
-	"os"
 	"sync"
 	"time"
 
@@ -66,7 +64,35 @@ func NewRedirect(s *stack.Stack, network string, guest tcpip.FullAddress, protoc
 			return nil, fmt.Errorf("gateway: 监听 %v:%d: %w", guest.Addr, guest.Port, err)
 		}
 		r.listener = conn
-		forward := &udpRedirect{redirect: r, conn: conn, host: host, epoch: time.Now(), clients: make(map[netip.AddrPort]*udpRedirectClient)}
+		epoch := time.Now()
+		forward := newUDPForwarder(
+			epoch,
+			func() time.Duration { return time.Since(epoch) },
+			func(fn func()) bool { r.active.Go(fn); return true },
+			func(buf []byte) (int, netip.AddrPort, error) {
+				size, from, err := conn.ReadFrom(buf)
+				if err != nil {
+					return 0, netip.AddrPort{}, err
+				}
+				return size, from.(*net.UDPAddr).AddrPort(), nil
+			},
+			func(buf []byte, key netip.AddrPort) {
+				if _, err := conn.WriteTo(buf, net.UDPAddrFromAddrPort(key)); err != nil {
+					log.Debugf("gateway: 应答 guest %v: %v", key, err)
+				}
+			},
+			func(from netip.AddrPort) (net.Conn, error) {
+				peer, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(host))
+				if err != nil {
+					log.Warningf("gateway: 为 guest %v 打开到 %v 的 socket: %v", from, host, err)
+					return nil, err
+				}
+				return peer, nil
+			},
+			func(err error) {
+				log.Debugf("gateway: 发往 %v: %v", host, err)
+			},
+		)
 		r.active.Go(forward.serve)
 	default:
 		cancel()
@@ -121,109 +147,5 @@ func relayToHost(ctx context.Context, guest *gonet.TCPConn, endpoint tcpip.Endpo
 	}
 	if err := Relay(ctx, conn.(*net.TCPConn), guest, endpoint); err != nil {
 		log.Debugf("gateway: 转发到 %v: %v", host, err)
-	}
-}
-
-// udpRedirect 是 UDP 的转发：guest 的每个来源地址一个连到 host 的 Android
-// socket，应答以原目的地址为源发回 guest。
-type udpRedirect struct {
-	redirect *Redirect
-	conn     *gonet.UDPConn
-	host     netip.AddrPort
-	epoch    time.Time
-
-	mu      sync.Mutex
-	clients map[netip.AddrPort]*udpRedirectClient
-}
-
-type udpRedirectClient struct {
-	address *net.UDPAddr
-	conn    *net.UDPConn
-	age     flowAge
-}
-
-func (u *udpRedirect) now() time.Duration {
-	return time.Since(u.epoch)
-}
-
-func (u *udpRedirect) serve() {
-	defer u.closeAll()
-	buf := make([]byte, maxDatagram)
-	for {
-		size, from, err := u.conn.ReadFrom(buf)
-		if err != nil {
-			// 未连接的端点只在关闭时出错。
-			return
-		}
-		client := u.client(from.(*net.UDPAddr))
-		if client == nil {
-			continue
-		}
-		client.age.touch(u.now())
-		if _, err := client.conn.Write(buf[:size]); err != nil {
-			log.Debugf("gateway: 发往 %v: %v", u.host, err)
-		}
-	}
-}
-
-func (u *udpRedirect) client(from *net.UDPAddr) *udpRedirectClient {
-	key := from.AddrPort()
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if client := u.clients[key]; client != nil {
-		return client
-	}
-	conn, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(u.host))
-	if err != nil {
-		log.Warningf("gateway: 为 guest %v 打开到 %v 的 socket: %v", from, u.host, err)
-		return nil
-	}
-	client := &udpRedirectClient{address: from, conn: conn}
-	client.age.touch(u.now())
-	u.clients[key] = client
-	u.redirect.active.Go(func() { u.reply(client) })
-	return client
-}
-
-// reply 把 host 的应答发回 guest，并在流老化后删除客户端。
-func (u *udpRedirect) reply(client *udpRedirectClient) {
-	defer u.remove(client)
-	buf := make([]byte, maxDatagram)
-	for {
-		if client.conn.SetReadDeadline(u.epoch.Add(client.age.expiry(true))) != nil {
-			return
-		}
-		size, err := client.conn.Read(buf)
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			if u.now() >= client.age.expiry(true) {
-				return
-			}
-			continue
-		}
-		if err != nil {
-			return
-		}
-		client.age.reply(u.now())
-		if _, err := u.conn.WriteTo(buf[:size], client.address); err != nil {
-			log.Debugf("gateway: 应答 guest %v: %v", client.address, err)
-		}
-	}
-}
-
-func (u *udpRedirect) remove(client *udpRedirectClient) {
-	u.mu.Lock()
-	if u.clients[client.address.AddrPort()] == client {
-		delete(u.clients, client.address.AddrPort())
-	}
-	u.mu.Unlock()
-	_ = client.conn.Close() // 结束或唤醒 reply。
-}
-
-func (u *udpRedirect) closeAll() {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	for key, client := range u.clients {
-		delete(u.clients, key)
-		_ = client.conn.Close() // 唤醒 reply。
 	}
 }

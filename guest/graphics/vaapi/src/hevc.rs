@@ -4,10 +4,12 @@ use crate::bitstream::{BitReader, BitWriter, skip_start_code};
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::{
     bitstream::emit_annexb_nalu,
-    driver::DriverState,
+    driver::{Buffer, Context},
     picture::{append_coded_slices, probe_first_slice, read_pod},
     sys,
 };
+#[cfg(all(target_os = "linux", not(test)))]
+use std::collections::HashMap;
 
 #[cfg(any(all(target_os = "linux", not(test)), test))]
 fn write_profile_tier_level(w: &mut BitWriter, profile_idc: u32, level_idc: u32) {
@@ -305,7 +307,7 @@ struct HevcPictureInputs {
 
 #[cfg(all(target_os = "linux", not(test)))]
 fn collect_hevc_buffers(
-    st: &DriverState,
+    buffers: &HashMap<sys::VABufferID, Buffer>,
     pic_bufs: &[sys::VABufferID],
 ) -> Result<HevcPictureInputs, sys::VAStatus> {
     let mut pic = None;
@@ -313,7 +315,7 @@ fn collect_hevc_buffers(
     let mut first_slice_id = None;
 
     for &bid in pic_bufs {
-        let Some(b) = st.buffers.get(&bid) else {
+        let Some(b) = buffers.get(&bid) else {
             continue;
         };
         match b.buf_type {
@@ -346,19 +348,12 @@ fn collect_hevc_buffers(
 
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) fn pack_frame(
-    st: &mut DriverState,
-    ctx_id: sys::VAContextID,
+    c: &mut Context,
+    buffers: &HashMap<sys::VABufferID, Buffer>,
 ) -> Result<bool, sys::VAStatus> {
-    let (profile, width, height, pic_bufs) = {
-        let c = st
-            .contexts
-            .get(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        (c.profile, c.width, c.height, c.pic_bufs.clone())
-    };
-    let inputs = collect_hevc_buffers(st, &pic_bufs)?;
+    let inputs = collect_hevc_buffers(buffers, &c.pic_bufs)?;
     let probe = probe_first_slice(
-        st,
+        buffers,
         inputs.first_slice_id,
         inputs
             .first_sp
@@ -367,43 +362,34 @@ pub(crate) fn pack_frame(
     let (pps_id, nut) = parse_slice_pps_id(probe);
     let keyframe = (16..=21).contains(&nut);
 
-    let vps = build_vps(profile, &inputs.pic);
-    let sps = build_sps(profile, &inputs.pic, width, height);
+    let vps = build_vps(c.profile, &inputs.pic);
+    let sps = build_sps(c.profile, &inputs.pic, c.width, c.height);
     let pps = build_pps(&inputs.pic, pps_id);
     if vps.is_empty() || sps.is_empty() || pps.is_empty() {
         return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
     }
 
-    let mut staging = {
-        let c = st
-            .contexts
-            .get_mut(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        let mut s = std::mem::take(&mut c.staging);
-        s.clear();
-        let emit_vsps = vps != c.last_vps || sps != c.last_sps || keyframe;
-        if emit_vsps {
-            s.extend_from_slice(&vps);
-            s.extend_from_slice(&sps);
-            c.last_vps = vps;
-            c.last_sps = sps;
-        }
-        if emit_vsps || pps != c.last_pps {
-            s.extend_from_slice(&pps);
-            c.last_pps = pps;
-        }
-        s
-    };
-
-    append_coded_slices::<sys::VASliceParameterBufferHEVC>(st, &pic_bufs, &mut staging, |sp| {
-        (sp.slice_data_offset, sp.slice_data_size)
-    });
-
-    let ok = !staging.is_empty();
-    if let Some(c) = st.contexts.get_mut(&ctx_id) {
-        c.staging = staging;
+    c.staging.clear();
+    let emit_vsps = vps != c.last_vps || sps != c.last_sps || keyframe;
+    if emit_vsps {
+        c.staging.extend_from_slice(&vps);
+        c.staging.extend_from_slice(&sps);
+        c.last_vps = vps;
+        c.last_sps = sps;
     }
-    if ok {
+    if emit_vsps || pps != c.last_pps {
+        c.staging.extend_from_slice(&pps);
+        c.last_pps = pps;
+    }
+
+    append_coded_slices::<sys::VASliceParameterBufferHEVC>(
+        buffers,
+        &c.pic_bufs,
+        &mut c.staging,
+        |sp| (sp.slice_data_offset, sp.slice_data_size),
+    );
+
+    if !c.staging.is_empty() {
         Ok(keyframe)
     } else {
         Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)

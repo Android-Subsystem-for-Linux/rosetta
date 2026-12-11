@@ -257,11 +257,11 @@ async def _run_session_to_file(
     retained_id: str | None,
 ) -> int:
     try:
-        fd = os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        fp = open(file_path, "wb")
     except OSError as exc:
         raise DevToolsError(f"runsc: {message_of(exc)}") from exc
 
-    with os.fdopen(fd, "wb") as fp:
+    with fp:
 
         def _write(data: bytes) -> None:
             fp.write(data)

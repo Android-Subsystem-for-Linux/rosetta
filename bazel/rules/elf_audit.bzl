@@ -11,7 +11,6 @@ def _android_elf_audit_impl(ctx):
     ctx.actions.write(
         output = spec,
         content = json.encode({
-            "mode": "android_api",
             "api_level": ctx.attr.api_level,
             "elf": ctx.file.elf.path,
             "stubs_dir": ndk.android_api29_libc_stub.dirname,

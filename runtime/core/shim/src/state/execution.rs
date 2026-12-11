@@ -189,11 +189,6 @@ impl Frame {
     /// x19–x22 按 AAPCS64 保持了 x64 的延迟标志记录。外层调用仍在 Frame 中时原样
     /// 保留，否则从记录恢复。
     pub(crate) fn finish_execution_bridge(&mut self, record: &ExecutionBridgeRecord) {
-        let (call, floating) = if self.execution.state.registers != 0 {
-            (self.execution.clone(), self.execution_floating_point())
-        } else {
-            (record.call.clone(), record.floating.clone())
-        };
         self.deferred.copy_from_slice(&self.gpr[19..23]);
         for (slot, &index) in ExecutionBridgeRecord::CALLEE_SAVED.iter().enumerate() {
             self.gpr[index] = record.gpr[slot];
@@ -203,11 +198,17 @@ impl Frame {
         self.flags = record.flags;
         self.fpcr = record.fpcr;
         self.tls[2..4].copy_from_slice(&record.segments);
-        self.set_execution_floating_point(&floating);
-        self.execution = ExecutionCall {
-            stack_record: 0,
-            ..call
-        };
+        if self.execution.state.registers != 0 {
+            self.x87_selectors = u64::from(self.x87_selectors as u32);
+            self.mxcsr = u64::from(self.mxcsr as u32);
+            self.execution.stack_record = 0;
+        } else {
+            self.set_execution_floating_point(&record.floating);
+            self.execution = ExecutionCall {
+                stack_record: 0,
+                ..record.call.clone()
+            };
+        }
         self.isa = Self::isa_index(Isa::X64) as u64;
     }
 }

@@ -176,7 +176,6 @@ impl Generation {
 /// 一组编译条件的当前代与上一代。
 struct Store {
     directory: PathBuf,
-    lock: File,
     current: Generation,
     previous: Option<Generation>,
 }
@@ -184,12 +183,6 @@ struct Store {
 impl Store {
     fn open(directory: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join("lock"))?;
         let mut numbers = Vec::new();
         let mut data = Vec::new();
         for entry in fs::read_dir(&directory)? {
@@ -222,10 +215,18 @@ impl Store {
         };
         Ok(Self {
             directory,
-            lock,
             current,
             previous,
         })
+    }
+
+    fn open_lock(directory: &std::path::Path) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join("lock"))
     }
 
     fn refresh(&mut self) -> io::Result<()> {
@@ -277,11 +278,15 @@ impl Store {
     }
 }
 
-pub(crate) struct Cache {
+struct ActiveCache {
     target: Target,
     store: Arc<Mutex<Option<Store>>>,
     sender: mpsc::SyncSender<Command>,
     join: Mutex<Option<JoinHandle<()>>>,
+}
+
+pub(crate) struct Cache {
+    active: Option<ActiveCache>,
 }
 
 impl Cache {
@@ -305,18 +310,23 @@ impl Cache {
         directory: Option<PathBuf>,
         budget: Budget,
     ) -> io::Result<Self> {
+        let Some(directory) = directory else {
+            return Ok(Self { active: None });
+        };
         let store = Arc::new(Mutex::new(None));
         let (sender, receiver) = mpsc::sync_channel(PENDING_COMMANDS);
         let shared = Arc::clone(&store);
-        let directory = directory.map(|directory| directory.join(Self::group(target)));
+        let directory = directory.join(Self::group(target));
         let join = std::thread::Builder::new()
             .name("shim-cache".into())
-            .spawn(move || Self::run(directory.as_deref(), budget, &shared, &receiver))?;
+            .spawn(move || Self::run(&directory, budget, &shared, &receiver))?;
         Ok(Self {
-            target,
-            store,
-            sender,
-            join: Mutex::new(Some(join)),
+            active: Some(ActiveCache {
+                target,
+                store,
+                sender,
+                join: Mutex::new(Some(join)),
+            }),
         })
     }
 
@@ -334,12 +344,13 @@ impl Cache {
         source: &Source,
         deferred: &[u64],
     ) -> Option<Artifact> {
+        let active = self.active.as_ref()?;
         if source.execution_entry().is_some() {
             return None;
         }
         let key = Self::key(entry, source, deferred);
         let (payload, old) = {
-            let mut guard = self.store.try_lock().ok()?;
+            let mut guard = active.store.try_lock().ok()?;
             let store = guard.as_mut()?;
             if let Some(found) = store.find(key) {
                 found
@@ -349,9 +360,9 @@ impl Cache {
                 store.find(key)?
             }
         };
-        let artifact = Artifact::decode(&payload, self.target).ok()?;
+        let artifact = Artifact::decode(&payload, active.target).ok()?;
         if old {
-            self.sender.try_send(Command::Promote(key, payload)).ok();
+            active.sender.try_send(Command::Promote(key, payload)).ok();
         }
         let artifact = if artifact.entry() == entry
             && artifact.source() == source
@@ -374,46 +385,59 @@ impl Cache {
     }
 
     pub(super) fn store(&self, artifact: Artifact) {
+        let Some(active) = &self.active else {
+            return;
+        };
         if artifact.source().execution_entry().is_some()
             || !Self::holds(artifact.instruction_count())
         {
             return;
         }
         // 键与编码都在缓存线程计算，发布者通常持着 Code 锁。
-        self.sender
+        active
+            .sender
             .try_send(Command::Store(Box::new(artifact)))
             .ok();
     }
 
     fn run(
-        directory: Option<&std::path::Path>,
+        directory: &std::path::Path,
         budget: Budget,
         store: &Mutex<Option<Store>>,
         receiver: &mpsc::Receiver<Command>,
     ) {
-        if let Some(directory) = directory {
-            match Store::open(directory.to_path_buf()) {
-                Ok(opened) => *store.lock().expect("cache store poisoned") = Some(opened),
-                Err(error) => {
-                    log::warn!(
-                        "persistent cache {} unavailable: {error}",
-                        directory.display()
-                    )
-                }
+        let lock = match Store::open(directory.to_path_buf())
+            .and_then(|opened| Ok((opened, Store::open_lock(directory)?)))
+        {
+            Ok((opened, lock)) => {
+                *store.lock().expect("cache store poisoned") = Some(opened);
+                Some(lock)
             }
-        }
+            Err(error) => {
+                log::warn!(
+                    "persistent cache {} unavailable: {error}",
+                    directory.display()
+                );
+                None
+            }
+        };
         while let Ok(command) = receiver.recv() {
             let (key, payload) = match command {
-                Command::Store(artifact) => match artifact.encode() {
-                    Ok(payload) => (
-                        Self::key(artifact.entry(), artifact.source(), artifact.deferred()),
-                        payload,
-                    ),
-                    Err(error) => {
-                        log::debug!("persistent cache encode skipped: {error}");
+                Command::Store(artifact) => {
+                    if lock.is_none() {
                         continue;
                     }
-                },
+                    match artifact.encode() {
+                        Ok(payload) => (
+                            Self::key(artifact.entry(), artifact.source(), artifact.deferred()),
+                            payload,
+                        ),
+                        Err(error) => {
+                            log::debug!("persistent cache encode skipped: {error}");
+                            continue;
+                        }
+                    }
+                }
                 Command::Promote(key, payload) => (key, payload),
                 #[cfg(test)]
                 Command::Flush(done) => {
@@ -422,10 +446,13 @@ impl Cache {
                 }
                 Command::Stop => break,
             };
+            let Some(lock) = lock.as_ref() else {
+                continue;
+            };
             if payload.len() > MAX_PACKAGE {
                 continue;
             }
-            if let Err(error) = Self::append(store, key, &payload, budget) {
+            if let Err(error) = Self::append(lock, store, key, &payload, budget) {
                 log::debug!("persistent cache store skipped: key={key:032x} {error}");
             }
         }
@@ -433,29 +460,29 @@ impl Cache {
 
     /// 先取目录锁再取进程内锁：等待其他进程的写者时，执行线程仍能查询。
     fn append(
+        lock: &File,
         store: &Mutex<Option<Store>>,
         key: u128,
         payload: &[u8],
         budget: Budget,
     ) -> io::Result<()> {
-        let lock = match store.lock().expect("cache store poisoned").as_ref() {
-            Some(opened) => opened.lock.try_clone()?,
-            None => return Ok(()),
-        };
-        flock(&lock, FlockOperation::LockExclusive)?;
+        flock(lock, FlockOperation::LockExclusive)?;
         let result = store
             .lock()
             .expect("cache store poisoned")
             .as_mut()
             .map_or(Ok(()), |opened| opened.append(key, payload, budget));
-        flock(&lock, FlockOperation::Unlock)?;
+        flock(lock, FlockOperation::Unlock)?;
         result
     }
 
     #[cfg(test)]
     pub(super) fn flush(&self) {
+        let Some(active) = &self.active else {
+            return;
+        };
         let (sender, receiver) = mpsc::sync_channel(0);
-        if self.sender.send(Command::Flush(sender)).is_ok() {
+        if active.sender.send(Command::Flush(sender)).is_ok() {
             let _ = receiver.recv();
         }
     }
@@ -463,7 +490,10 @@ impl Cache {
     /// 两代里的包数。
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        let mut guard = self.store.lock().expect("cache store poisoned");
+        let Some(active) = &self.active else {
+            return 0;
+        };
+        let mut guard = active.store.lock().expect("cache store poisoned");
         guard.as_mut().map_or(0, |store| {
             store.refresh().expect("cache refresh");
             store.current.keys.len() + store.previous.as_ref().map_or(0, |it| it.keys.len())
@@ -471,7 +501,7 @@ impl Cache {
     }
 }
 
-impl Drop for Cache {
+impl Drop for ActiveCache {
     fn drop(&mut self) {
         let _ = self.sender.send(Command::Stop);
         if let Some(join) = self.join.lock().expect("cache worker").take() {

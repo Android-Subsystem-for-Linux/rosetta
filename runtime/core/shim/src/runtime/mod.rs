@@ -18,6 +18,7 @@ pub mod control;
 mod execution;
 pub mod files;
 pub mod filter;
+mod futex;
 mod gate;
 pub mod hosted;
 pub mod memory;

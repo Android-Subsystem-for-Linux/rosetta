@@ -594,32 +594,6 @@ internal class DashboardLaunchScreen(
         if (next != null) next() else shimmering = true
     }
 
-    private suspend fun animateDuration(durationMs: Long, onFrame: (ms: Float) -> Unit) {
-        if (durationMs <= 0L) {
-            onFrame(0f)
-            return
-        }
-        val target = durationMs.toFloat()
-        onFrame(0f)
-        var startNanos = Long.MIN_VALUE
-        while (true) {
-            val elapsedMs = withFrameNanos { frameNanos ->
-                if (startNanos == Long.MIN_VALUE) {
-                    startNanos = frameNanos
-                    0f
-                } else {
-                    (frameNanos - startNanos) / 1_000_000f
-                }
-            }
-            val clamped = elapsedMs.coerceAtMost(target)
-            onFrame(clamped)
-            if (clamped >= target) break
-        }
-    }
-
-    private fun phase(value: Float, from: Float, to: Float): Float =
-        ((value - from) / (to - from)).coerceIn(0f, 1f)
-
     companion object {
         const val TAG_OVERLAY = "rosetta_dashboard_overlay"
         private const val PORTRAIT_DP = 288f
@@ -632,5 +606,31 @@ internal class DashboardLaunchScreen(
         const val FAILED_DIM = 0.4f
         val STANDARD = CubicBezierEasing(0.2f, 0f, 0f, 1f)
         val EMPHASIZED_DECELERATE = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+
+        suspend fun animateDuration(durationMs: Long, onFrame: (ms: Float) -> Unit) {
+            if (durationMs <= 0L) {
+                onFrame(0f)
+                return
+            }
+            val target = durationMs.toFloat()
+            onFrame(0f)
+            var startNanos = Long.MIN_VALUE
+            while (true) {
+                val elapsedMs = withFrameNanos { frameNanos ->
+                    if (startNanos == Long.MIN_VALUE) {
+                        startNanos = frameNanos
+                        0f
+                    } else {
+                        (frameNanos - startNanos) / 1_000_000f
+                    }
+                }
+                val clamped = elapsedMs.coerceAtMost(target)
+                onFrame(clamped)
+                if (clamped >= target) break
+            }
+        }
+
+        fun phase(value: Float, from: Float, to: Float): Float =
+            ((value - from) / (to - from)).coerceIn(0f, 1f)
     }
 }

@@ -41,13 +41,7 @@ pub enum SsdHitPart {
 
 struct SsdTitlebarCache {
     cb_handle: u32,
-    phys_w: i32,
-    phys_h: i32,
-    title: String,
-    active: bool,
-    maximized: bool,
-    floating: bool,
-    hover: SsdButton,
+    spec: TitlebarSpec,
 }
 
 #[derive(Default)]
@@ -293,10 +287,10 @@ pub fn build_titlebar_layer(
     let cb_handle = ensure_titlebar_cb(
         state,
         tid,
+        scale,
         TitlebarSpec {
             phys_w,
             phys_h,
-            scale,
             title,
             active,
             maximized,
@@ -336,25 +330,15 @@ pub fn build_titlebar_layer(
     })
 }
 
+#[derive(PartialEq, Eq)]
 struct TitlebarSpec {
     phys_w: i32,
     phys_h: i32,
-    scale: f32,
     title: String,
     active: bool,
     maximized: bool,
     floating: bool,
     hover: SsdButton,
-}
-
-fn titlebar_matches(c: &SsdTitlebarCache, spec: &TitlebarSpec) -> bool {
-    c.phys_w == spec.phys_w
-        && c.phys_h == spec.phys_h
-        && c.title == spec.title
-        && c.active == spec.active
-        && c.maximized == spec.maximized
-        && c.floating == spec.floating
-        && c.hover == spec.hover
 }
 
 fn acquire_titlebar_cb(
@@ -367,7 +351,9 @@ fn acquire_titlebar_cb(
         .ssd
         .caches
         .get(&tid)
-        .filter(|c| c.phys_w == w && c.phys_h == h && !state.is_cb_busy_on_display(c.cb_handle))
+        .filter(|c| {
+            c.spec.phys_w == w && c.spec.phys_h == h && !state.is_cb_busy_on_display(c.cb_handle)
+        })
         .map(|c| c.cb_handle);
     if let Some(cb) = reuse {
         return Some((cb, true));
@@ -382,10 +368,11 @@ fn acquire_titlebar_cb(
 fn ensure_titlebar_cb(
     state: &mut CompositorState,
     tid: ToplevelId,
+    scale: f32,
     spec: TitlebarSpec,
 ) -> Option<u32> {
     if let Some(c) = state.ssd.caches.get(&tid)
-        && titlebar_matches(c, &spec)
+        && c.spec == spec
     {
         return Some(c.cb_handle);
     }
@@ -394,7 +381,7 @@ fn ensure_titlebar_cb(
         &TitlebarRenderParams {
             phys_w: spec.phys_w as u32,
             phys_h: spec.phys_h as u32,
-            scale: spec.scale,
+            scale,
             title: &spec.title,
             active: spec.active,
             maximized: spec.maximized,
@@ -426,19 +413,10 @@ fn ensure_titlebar_cb(
         }
         return None;
     }
-    state.ssd.caches.insert(
-        tid,
-        SsdTitlebarCache {
-            cb_handle,
-            phys_w: spec.phys_w,
-            phys_h: spec.phys_h,
-            title: spec.title,
-            active: spec.active,
-            maximized: spec.maximized,
-            floating: spec.floating,
-            hover: spec.hover,
-        },
-    );
+    state
+        .ssd
+        .caches
+        .insert(tid, SsdTitlebarCache { cb_handle, spec });
     Some(cb_handle)
 }
 

@@ -98,33 +98,24 @@ func (b *a64bench) buildELF() (string, error) {
 	return b.t.bazelBuildSingle("", "//tests/bench/a64bench:a64bench")
 }
 
-func (b *a64bench) shell(argv ...string) (string, error) {
-	out, err := b.d.output("shell", quote(argv))
-	return strings.TrimSpace(out), err
-}
-
 func (b *a64bench) prepare(apk string, install, staged bool) (map[string]any, error) {
-	app := func(argv ...string) error {
-		_, err := b.shell(append([]string{"run-as", appPackage}, argv...)...)
-		return err
-	}
 	if install {
 		// Every given APK starts from empty data, so an A/B never reuses the other product's
 		// persistent cache. Some ROMs refuse pm clear from the shell; a debug app may clear itself.
-		if packages, _ := b.shell("pm", "list", "packages", appPackage); slices.Contains(strings.Fields(packages), "package:"+appPackage) {
-			if err := app("pm", "clear", appPackage); err != nil {
+		if packages, _ := b.d.shell("pm", "list", "packages", appPackage); slices.Contains(strings.Fields(packages), "package:"+appPackage) {
+			if _, err := b.d.runAs(appPackage, "pm", "clear", appPackage); err != nil {
 				return nil, err
 			}
 		}
 		if _, err := b.d.output("install", "-r", apk); err != nil {
 			return nil, err
 		}
-		if _, err := b.shell("cmd", "package", "compile", "-m", "speed", "-f", appPackage); err != nil {
+		if _, err := b.d.shell("cmd", "package", "compile", "-m", "speed", "-f", appPackage); err != nil {
 			return nil, err
 		}
 	}
 	// Some ROMs refuse to start services of an app that has not been opened since installing.
-	if _, err := b.shell("am", "start", "-W", "-n", appPackage+"/"+appPackage+".MainActivity"); err != nil {
+	if _, err := b.d.shell("am", "start", "-W", "-n", appPackage+"/"+appPackage+".MainActivity"); err != nil {
 		return nil, err
 	}
 	if err := b.d.push(b.elf, "a64bench"); err != nil {
@@ -136,12 +127,12 @@ func (b *a64bench) prepare(apk string, install, staged bool) (map[string]any, er
 			{"cp", b.d.path("a64bench"), a64benchRootfs + "/bin/a64bench"},
 			{"chmod", "755", a64benchRootfs + "/bin/a64bench"},
 		} {
-			if err := app(step...); err != nil {
+			if _, err := b.d.runAs(appPackage, step...); err != nil {
 				return nil, err
 			}
 		}
 	}
-	installed, err := (&upstreamRun{d: b.d}).installed(appPackage)
+	installed, err := b.d.installed(appPackage)
 	if err != nil {
 		return nil, err
 	}
@@ -150,10 +141,10 @@ func (b *a64bench) prepare(apk string, install, staged bool) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	model, _ := b.shell("getprop", "ro.product.model")
-	soc, _ := b.shell("getprop", "ro.soc.model")
-	sdk, _ := b.shell("getprop", "ro.build.version.sdk")
-	dump, _ := b.shell("dumpsys", "package", appPackage)
+	model, _ := b.d.shell("getprop", "ro.product.model")
+	soc, _ := b.d.shell("getprop", "ro.soc.model")
+	sdk, _ := b.d.shell("getprop", "ro.build.version.sdk")
+	dump, _ := b.d.shell("dumpsys", "package", appPackage)
 	return map[string]any{"device": b.t.serial, "model": model, "soc": soc, "sdk": sdk, "apk_sha256": installed,
 		"debuggable": strings.Contains(dump, "DEBUGGABLE"), "rootfs_staged_earlier": staged,
 		"elf_sha256": elf, "cli_sha256": cli}, nil

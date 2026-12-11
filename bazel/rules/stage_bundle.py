@@ -1,5 +1,6 @@
 """Stages declared files and directories into a single deterministic Bazel tree artifact."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -75,6 +76,34 @@ def write_declared_metadata(root, executables, executable_prefixes, symlinks, em
         os.chmod(meta_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 16)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_sha256sums(root):
+    entries = []
+    for dirpath, _, filenames in os.walk(root):
+        for name in sorted(filenames):
+            if name in (".metadata", "SHA256SUMS"):
+                continue
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            entries.append((rel, full))
+    entries.sort()
+    sums_path = os.path.join(root, "SHA256SUMS")
+    with open(sums_path, "w", encoding="utf-8", newline="\n") as f:
+        for rel, full in entries:
+            f.write(f"{sha256_file(full)}  {rel}\n")
+    os.chmod(sums_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+
+
 def main():
     spec_path = sys.argv[1]
     out_dir = sys.argv[2]
@@ -103,6 +132,9 @@ def main():
     empty_dirs = spec.get("empty_dirs", [])
     if executables or executable_prefixes or symlinks or empty_dirs:
         write_declared_metadata(out_dir, executables, executable_prefixes, symlinks, empty_dirs)
+
+    if spec.get("sha256sums", False):
+        write_sha256sums(out_dir)
 
 
 if __name__ == "__main__":

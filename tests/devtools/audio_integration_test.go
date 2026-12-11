@@ -1,10 +1,7 @@
 package devtools
 
 import (
-	"encoding/json"
-	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,9 +20,11 @@ test -r /mnt/asl/opt/audio/pipewire/pulse-tunnel.conf
 pactl info
 paplay /tone.wav
 ALSA_CONFIG_PATH=/mnt/asl/opt/audio/alsa/pulse.conf aplay -q -D default /tone.wav
-dd if=/dev/zero bs=192000 count=5 2>/dev/null | pacat --playback --raw --format=s16le --channels=2 --rate=48000
-echo playback-drained`
-	cmd := f.commandForProcess(t, specs.Process{
+	dd if=/dev/zero bs=192000 count=5 2>/dev/null | pacat --playback --raw --format=s16le --channels=2 --rate=48000
+	echo playback-drained`
+	dataDir := strings.TrimSpace(f.adb(t, "shell", "run-as", "com.github.rosetta.app", "pwd"))
+	socketDir := path.Join(dataDir, "files", "audio", "pulse")
+	b := f.newBundleForProcess(t, specs.Process{
 		Args: []string{"/bin/sh", "-ec", script},
 		Cwd:  "/",
 		User: specs.User{UID: 1000, GID: 1000},
@@ -35,41 +34,22 @@ echo playback-drained`
 			"PATH=/usr/bin:/bin",
 			"PULSE_SERVER=unix:/mnt/asl/run/pulse/native",
 		},
-	})
-	id := cmd.Args[len(cmd.Args)-1]
-	f.cleanupContainer(t, id)
-	dataDir := strings.TrimSpace(f.adb(t, "shell", "run-as", "com.github.rosetta.app", "pwd"))
-	socketDir := path.Join(dataDir, "files", "audio", "pulse")
-
-	name := filepath.Join(cmd.Args[len(cmd.Args)-2], "config.json")
-	data, err := os.ReadFile(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var spec specs.Spec
-	if err := json.Unmarshal(data, &spec); err != nil {
-		t.Fatal(err)
-	}
-	spec.Annotations["dev.gvisor.flag.host-uds"] = "open"
-	spec.Mounts = append(spec.Mounts, specs.Mount{
-		Destination: "/mnt/asl/run/pulse",
-		Type:        "bind",
-		Source:      socketDir,
-		Options:     []string{"bind", "ro"},
-	})
-	for i := range spec.Mounts {
-		if spec.Mounts[i].Destination == "/tmp" {
-			spec.Mounts[i].Options = []string{"mode=1777"}
+	}, func(spec *specs.Spec) {
+		spec.Annotations["dev.gvisor.flag.host-uds"] = "open"
+		spec.Mounts = append(spec.Mounts, specs.Mount{
+			Destination: "/mnt/asl/run/pulse",
+			Type:        "bind",
+			Source:      socketDir,
+			Options:     []string{"bind", "ro"},
+		})
+		for i := range spec.Mounts {
+			if spec.Mounts[i].Destination == "/tmp" {
+				spec.Mounts[i].Options = []string{"mode=1777"}
+			}
 		}
-	}
-	data, err = json.Marshal(&spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(name, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	output, err := cmd.CombinedOutput()
+	})
+	f.cleanupContainer(t, b.id)
+	output, err := b.runCmd(t).CombinedOutput()
 	if err != nil || !strings.Contains(string(output), "Default Sink: asl_output") ||
 		!strings.Contains(string(output), "playback-drained") {
 		t.Fatalf("guest PulseAudio playback: %v\n%s", err, output)

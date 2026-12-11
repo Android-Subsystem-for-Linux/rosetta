@@ -9,24 +9,31 @@ import com.github.rosetta.worker.parcel.WorkerConnection
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerLaunch
 import com.github.rosetta.worker.parcel.WorkerRef
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.completeWith
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Common lifecycle only. Role business and database details stay outside this class. */
 class WorkerManager(
     private val context: Context,
-    private val store: WorkerStore,
+    internal val store: WorkerStore,
     private val scope: CoroutineScope,
-    private val factories: RoleFactoryRegistry,
 ) {
+    // Preserves the public 4-argument constructor signature for external callers and tests.
+    constructor(
+        context: Context,
+        store: WorkerStore,
+        scope: CoroutineScope,
+        @Suppress("UNUSED_PARAMETER") factories: RoleFactoryRegistry,
+    ) : this(context, store, scope)
+
     private class Connection(
         val launch: WorkerLaunch,
         val component: String,
@@ -34,22 +41,25 @@ class WorkerManager(
         scope: CoroutineScope,
         connect: suspend () -> WorkerConnection,
     ) {
-        val ready = CompletableDeferred<WorkerConnection>()
-        val operation = scope.launch(start = CoroutineStart.LAZY) {
-            val result = runCatching { connect() }
-            ready.completeWith(result)
-            if (result.isFailure) binding.stop()
-        }.also { task ->
-            task.invokeOnCompletion { error ->
-                if (error != null) ready.completeExceptionally(error)
+        private val job = SupervisorJob(scope.coroutineContext.job)
+        val ready: Deferred<WorkerConnection> =
+            CoroutineScope(scope.coroutineContext + job).async(start = CoroutineStart.LAZY) {
+                try {
+                    connect()
+                } catch (error: Throwable) {
+                    binding.stop()
+                    throw error
+                }
+            }.also { deferred ->
+                deferred.invokeOnCompletion { job.complete() }
             }
-        }
 
         suspend fun close() {
             if (!ready.isCompleted || ready.isCancelled) binding.stop()
             ready.cancel()
             binding.close()
-            operation.cancelAndJoin()
+            ready.join()
+            job.cancel()
         }
     }
 
@@ -67,8 +77,6 @@ class WorkerManager(
 
     suspend fun reserve(launch: WorkerLaunch, parent: WorkerId?, name: String?): String {
         check(!closed)
-        val factory = factories.get(launch.role)
-        require(factory.argumentsType.isInstance(launch.arguments))
         return store.reserve(launch, components, parent, name)
     }
 
@@ -101,7 +109,7 @@ class WorkerManager(
         } finally {
             if (!retained) candidate.close()
         }
-        if (retained) selected.operation.start()
+        if (retained) selected.ready.start()
         return selected.ready.await()
     }
 

@@ -8,11 +8,10 @@ package v4l2
 
 import (
 	"encoding/binary"
-	"math"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
-	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
@@ -50,19 +49,6 @@ const (
 	vidiocDecoderCmd       = 0xc0485660
 	vidiocTryDecoderCmd    = 0xc0485661
 
-	// DMA-BUF and sync_file ioctl commands (shared Linux UAPI).
-	dmaBufIoctlSync           = 0x40086200
-	dmaBufSetNameA            = 0x40046201
-	dmaBufSetNameB            = 0x40086201
-	dmaBufIoctlExportSyncFile = 0xc0086202
-	syncIocFileInfo           = 0xc0383e04
-
-	dmaBufSyncRead      = 1 << 0
-	dmaBufSyncWrite     = 2 << 0
-	dmaBufSyncRW        = dmaBufSyncRead | dmaBufSyncWrite
-	dmaBufSyncEnd       = 1 << 2
-	dmaBufSyncValidMask = dmaBufSyncRW | dmaBufSyncEnd
-
 	// Linux ARM64 V4L2 struct sizes.
 	sizeCapability        = 104
 	sizeFmtDesc           = 64
@@ -81,8 +67,6 @@ const (
 	sizeExtControls       = 32
 	sizeExtControl        = 20
 	sizeStreamParm        = 204
-	sizeSyncFileInfo      = 56
-	sizeSyncFenceInfo     = 80
 
 	// Field offsets inside Linux ARM64 V4L2 structs.
 	offFormatFmt          = 8
@@ -335,26 +319,11 @@ func colorMetaToV4L2(std, xfer, rng, width, height uint32) v4l2Color {
 }
 
 func copyInStruct(ctx context.Context, io usermem.IO, addr hostarch.Addr, dst []byte) error {
-	clear(dst)
-	got, err := io.CopyIn(ctx, addr, dst, usermem.IOOpts{})
-	if err != nil {
-		return err
-	}
-	if got != len(dst) {
-		return linuxerr.EFAULT
-	}
-	return nil
+	return hostdev.CopyInStruct(ctx, io, addr, dst, len(dst))
 }
 
 func copyOutStruct(ctx context.Context, io usermem.IO, addr hostarch.Addr, src []byte) error {
-	put, err := io.CopyOut(ctx, addr, src, usermem.IOOpts{})
-	if err != nil {
-		return err
-	}
-	if put != len(src) {
-		return linuxerr.EFAULT
-	}
-	return nil
+	return hostdev.CopyOutStruct(ctx, io, addr, src, len(src))
 }
 
 func u32At(b []byte, off int) uint32    { return binary.LittleEndian.Uint32(b[off : off+4]) }
@@ -363,13 +332,7 @@ func i64At(b []byte, off int) int64     { return int64(binary.LittleEndian.Uint6
 func put32(b []byte, off int, v uint32) { binary.LittleEndian.PutUint32(b[off:off+4], v) }
 func putI64(b []byte, off int, v int64) { binary.LittleEndian.PutUint64(b[off:off+8], uint64(v)) }
 
-func pageRoundUp(size uint64) (uint64, bool) {
-	pageSize := uint64(hostarch.PageSize)
-	if size == 0 || size > math.MaxUint64-pageSize {
-		return 0, false
-	}
-	return (size + pageSize - 1) &^ (pageSize - 1), true
-}
+func pageRoundUp(size uint64) (uint64, bool) { return hostdev.PageRoundUp(size) }
 
 func errnoToError(status int32) error {
 	if status >= 0 {

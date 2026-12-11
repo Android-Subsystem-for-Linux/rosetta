@@ -1,5 +1,6 @@
 package com.github.rosetta.app
 
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -43,6 +44,7 @@ class DisplayPreferences @Inject constructor(
         }
     }
 
+    @Immutable
     data class Snapshot(
         val scaleChoice: Float = SCALE_AUTO,
         val touchMode: DisplayInputBridge.TouchMode = DisplayInputBridge.TouchMode.TOUCHPAD,

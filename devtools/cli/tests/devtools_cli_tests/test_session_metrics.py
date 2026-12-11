@@ -93,10 +93,9 @@ class SessionMetricsTest(unittest.TestCase):
             async def _fake_start(_c: CancelToken) -> None:
                 start_calls.append(1)
 
-            def _close_stdout() -> bool:
+            def _close_stdout() -> None:
                 nonlocal stdout_closed
                 stdout_closed = True
-                return True
 
             start = runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="demo"))
             session = EdgeSession(

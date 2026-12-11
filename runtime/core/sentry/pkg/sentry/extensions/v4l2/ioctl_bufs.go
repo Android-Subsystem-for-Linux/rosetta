@@ -3,6 +3,7 @@
 package v4l2
 
 import (
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -92,7 +93,7 @@ func (v *videoFD) allocOutputSlotsLocked(count uint32) error {
 	slots := make([]*outputSlot, 0, count)
 	offset := outputMmapBase
 	for i := range count {
-		backing, err := createMemfdBacking("asl-video-in", aligned)
+		backing, err := hostdev.CreateMemfdBacking("asl-video-in", aligned)
 		if err != nil {
 			freePartialOut(slots)
 			return err
@@ -124,7 +125,7 @@ func (v *videoFD) allocCaptureSlotsLocked(count uint32) error {
 	slots := make([]*captureSlot, 0, count)
 	offset := captureMmapBase
 	for i := range count {
-		backing, err := createMemfdBacking("asl-video-cap", aligned)
+		backing, err := hostdev.CreateMemfdBacking("asl-video-cap", aligned)
 		if err != nil {
 			freePartialCap(slots)
 			return err
@@ -151,16 +152,16 @@ func (v *videoFD) allocCaptureSlotsLocked(count uint32) error {
 
 func freePartialOut(slots []*outputSlot) {
 	for _, s := range slots {
-		if s.obj != nil && s.obj.backing != nil {
-			_ = s.obj.backing.Close()
+		if s.obj != nil && s.obj.Backing != nil {
+			_ = s.obj.Backing.Close()
 		}
 	}
 }
 
 func freePartialCap(slots []*captureSlot) {
 	for _, s := range slots {
-		if s.obj != nil && s.obj.backing != nil {
-			_ = s.obj.backing.Close()
+		if s.obj != nil && s.obj.Backing != nil {
+			_ = s.obj.Backing.Close()
 		}
 	}
 }
@@ -293,7 +294,7 @@ func (v *videoFD) sendOutputToHostLocked(s *outputSlot, dataOffset uint32) error
 	if s.sentHost || v.client == nil {
 		return nil
 	}
-	fd := s.obj.backing.FD()
+	fd := s.obj.Backing.FD()
 	client := v.client
 	idx, length, flags, ptsUs := s.index, s.bytesUsed, s.flags, s.ptsUs
 	s.sentHost = true
@@ -311,8 +312,8 @@ func (v *videoFD) sendCaptureToHostLocked(s *captureSlot) error {
 		return nil
 	}
 	cpuFD := -1
-	if s.mapped && s.obj != nil && s.obj.backing != nil {
-		cpuFD = s.obj.backing.FD()
+	if s.mapped && s.obj != nil && s.obj.Backing != nil {
+		cpuFD = s.obj.Backing.FD()
 	}
 	client := v.client
 	idx := s.index

@@ -21,7 +21,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/limits"
 	"gvisor.dev/gvisor/runsc/boot/sentryapi"
-	"gvisor.dev/gvisor/runsc/specutils"
 )
 
 func defaultLimits() (*limits.LimitSet, error) {
@@ -146,25 +145,7 @@ func processUmask(process *specs.Process) uint {
 }
 
 func (r *Runtime) credentialsFor(process *specs.Process) (*auth.Credentials, error) {
-	user := process.User
-	kuid := r.UserNS.MapToKUID(auth.UID(user.UID))
-	kgid := r.UserNS.MapToKGID(auth.GID(user.GID))
-	if !kuid.Ok() || !kgid.Ok() {
-		return nil, fmt.Errorf("boot: exec 用户未映射")
-	}
-	extra := make([]auth.KGID, 0, len(user.AdditionalGids))
-	for _, id := range user.AdditionalGids {
-		mapped := r.UserNS.MapToKGID(auth.GID(id))
-		if !mapped.Ok() {
-			return nil, fmt.Errorf("boot: exec 附加组未映射: %d", id)
-		}
-		extra = append(extra, mapped)
-	}
-	caps, err := specutils.Capabilities(true, process.Capabilities)
-	if err != nil {
-		return nil, err
-	}
-	return auth.NewUserCredentials(kuid, kgid, extra, caps, r.UserNS), nil
+	return processCredentials(process, r.UserNS)
 }
 
 // Stage 在 Sentry 内准备并挂载 decorfs root/bind，再导入三路 stdio。
@@ -246,9 +227,9 @@ func (r *Runtime) Start() (int32, error) {
 		FDTable:          r.fdTable,
 		Umask:            processUmask(process),
 		Limits:           r.limits,
-		UTSNamespace:     r.rootUTSNS(),
-		IPCNamespace:     r.rootIPCNS(),
-		PIDNamespace:     r.rootPIDNS(),
+		UTSNamespace:     r.utsNS,
+		IPCNamespace:     r.ipcNS,
+		PIDNamespace:     r.pidNS,
 		MountNamespace:   r.rootMount,
 		CgroupNamespace:  cgroupNS,
 		InitialCgroups:   groups,
@@ -317,7 +298,7 @@ func (r *Runtime) ProcessesFor(cid string) ([]*controlapi.Process, error) {
 		return nil, err
 	}
 	var processes []*controlapi.Process
-	if err := control.Processes(r.Kernel, view.id, &processes); err != nil {
+	if err := control.Processes(r.Kernel, view.ID, &processes); err != nil {
 		return nil, err
 	}
 	return processes, nil
@@ -358,14 +339,14 @@ func (r *Runtime) StatsFor(cid string) (sentryapi.Stats, error) {
 	}
 	var stats sentryapi.Stats
 	stats.Memory.Usage.Usage = memory.Total
-	stats.CPU.Usage.Total = control.ContainerUsage(r.Kernel)[view.id]
-	stats.Pids.Current = uint64(r.Kernel.RootPIDNamespace().NumTasksPerContainer(view.id))
+	stats.CPU.Usage.Total = control.ContainerUsage(r.Kernel)[view.ID]
+	stats.Pids.Current = uint64(r.Kernel.RootPIDNamespace().NumTasksPerContainer(view.ID))
 	network := r.Kernel.RootNetworkNamespace().Stack()
 	for _, nic := range network.Interfaces() {
 		// StatDev holds the columns of /proc/net/dev: RX starts at 0, TX at 8.
 		var counters inet.StatDev
 		if err := network.Statistics(&counters, nic.Name); err != nil {
-			return sentryapi.Stats{}, fmt.Errorf("boot: 容器 %q 采集网卡 %q: %w", view.id, nic.Name, err)
+			return sentryapi.Stats{}, fmt.Errorf("boot: 容器 %q 采集网卡 %q: %w", view.ID, nic.Name, err)
 		}
 		stats.NetworkInterfaces = append(stats.NetworkInterfaces, &sentryapi.NetworkInterface{
 			Name:    nic.Name,
@@ -399,7 +380,7 @@ func (r *Runtime) SignalFor(cid string, signo int32, all bool) error {
 	}
 	r.Kernel.Pause()
 	defer r.Kernel.Unpause()
-	return r.Kernel.SendContainerSignal(view.id, info)
+	return r.Kernel.SendContainerSignal(view.ID, info)
 }
 
 func (r *Runtime) SignalForeground(signo int32) error {
@@ -454,13 +435,13 @@ func (r *Runtime) ExecStartFor(cid string, process *specs.Process, stdio [3]int)
 	if err != nil {
 		return nil, err
 	}
-	fdTable, tty, err := r.importStdioFor(view.id, stdio, credentials, process.Terminal, false)
+	fdTable, tty, err := r.importStdioFor(view.ID, stdio, credentials, process.Terminal, false)
 	if err != nil {
 		return nil, err
 	}
 	ctx := r.Kernel.SupervisorContext()
 	defer fdTable.DecRef(ctx)
-	initial := view.spec.Process
+	initial := view.Spec.Process
 	workingDirectory := process.Cwd
 	if workingDirectory == "" {
 		workingDirectory = initial.Cwd
@@ -476,7 +457,7 @@ func (r *Runtime) ExecStartFor(cid string, process *specs.Process, stdio [3]int)
 	if environment, err = user.MaybeAddExecUserHome(ctx, view.rootMount, credentials.RealKUID, environment); err != nil {
 		return nil, fmt.Errorf("boot: exec 的 HOME: %w", err)
 	}
-	groups, err := r.initialCgroupsFor(view.id, view.spec)
+	groups, err := r.initialCgroupsFor(view.ID, view.Spec)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +477,7 @@ func (r *Runtime) ExecStartFor(cid string, process *specs.Process, stdio [3]int)
 		MountNamespace:   view.rootMount,
 		CgroupNamespace:  cgroupNS,
 		InitialCgroups:   groups,
-		ContainerID:      view.id,
+		ContainerID:      view.ID,
 		Origin:           kernel.OriginExec,
 		TTY:              tty,
 	}

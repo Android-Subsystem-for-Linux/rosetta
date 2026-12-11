@@ -18,6 +18,7 @@ kt_jvm_binary(
     srcs = ["LintBridgeMain.kt"],
     main_class = "buildtools.lint.LintBridgeMain",
     deps = [
+        "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_android_tools_lint_lint",
         "@build_tools_maven//:org_jetbrains_kotlin_kotlin_reflect",
     ],

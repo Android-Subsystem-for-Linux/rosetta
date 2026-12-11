@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,7 +13,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -91,8 +89,8 @@ internal class DashboardRestoreScreen(
         val nav = navigation()?.takeIf { status && !page.reduceMotion }
         val duration = when {
             page.reduceMotion -> 80L
-            nav != null -> DOCK_MS
-            status -> FADE_MS
+            nav != null -> DashboardLaunchScreen.DOCK_MS
+            status -> DashboardLaunchScreen.FADE_MS
             else -> PICTURE_FADE_MS
         }
         if (nav != null) {
@@ -102,10 +100,12 @@ internal class DashboardRestoreScreen(
             if (nav == null) {
                 rootAlpha = 1f - ms / duration
             } else {
-                morphProgress = STANDARD.transform(phase(ms, 0f, 120f))
-                capsuleContentAlpha = 1f - phase(ms, 0f, 100f)
+                morphProgress = DashboardLaunchScreen.STANDARD.transform(
+                    DashboardLaunchScreen.phase(ms, 0f, 120f),
+                )
+                capsuleContentAlpha = 1f - DashboardLaunchScreen.phase(ms, 0f, 100f)
                 capsuleAvatarAlpha = capsuleContentAlpha
-                rootAlpha = 1f - phase(ms, 60f, 260f)
+                rootAlpha = 1f - DashboardLaunchScreen.phase(ms, 60f, 260f)
             }
         }
     }
@@ -115,7 +115,9 @@ internal class DashboardRestoreScreen(
         statusDelayJob?.cancel()
         afterEnter = null
         if (leaveJob != null || disposed) return
-        leave(FADE_MS, done) { ms -> rootAlpha = 1f - ms / FADE_MS }
+        leave(DashboardLaunchScreen.FADE_MS, done) { ms ->
+            rootAlpha = 1f - ms / DashboardLaunchScreen.FADE_MS
+        }
     }
 
     fun dispose() {
@@ -213,17 +215,19 @@ internal class DashboardRestoreScreen(
         }
         capsuleVisible = true
         enterJob = scope.launch(AndroidUiDispatcher.Main) {
-            animateDuration(ENTER_MS.toLong()) { ms ->
-                scrim = SCRIM * phase(ms, 0f, 200f)
-                val settle = STANDARD.transform(phase(ms, 0f, ENTER_MS))
+            DashboardLaunchScreen.animateDuration(ENTER_MS.toLong()) { ms ->
+                scrim = SCRIM * DashboardLaunchScreen.phase(ms, 0f, 200f)
+                val settle = DashboardLaunchScreen.STANDARD.transform(
+                    DashboardLaunchScreen.phase(ms, 0f, ENTER_MS),
+                )
                 if (nav != null) {
-                    capsuleAlpha = phase(ms, 0f, 80f)
+                    capsuleAlpha = DashboardLaunchScreen.phase(ms, 0f, 80f)
                     morphProgress = 1f - settle
                 } else {
-                    capsuleAlpha = phase(ms, 0f, 120f)
+                    capsuleAlpha = DashboardLaunchScreen.phase(ms, 0f, 120f)
                     if (!page.reduceMotion) capsuleReveal = settle
                 }
-                capsuleContentAlpha = phase(ms, 120f, ENTER_MS)
+                capsuleContentAlpha = DashboardLaunchScreen.phase(ms, 120f, ENTER_MS)
                 capsuleAvatarAlpha = capsuleContentAlpha
             }
             enterJob = null
@@ -236,45 +240,16 @@ internal class DashboardRestoreScreen(
     private fun leave(duration: Long, done: () -> Unit, update: (ms: Float) -> Unit) {
         if (!ValueAnimator.areAnimatorsEnabled()) return done()
         leaveJob = scope.launch(AndroidUiDispatcher.Main) {
-            animateDuration(duration, update)
+            DashboardLaunchScreen.animateDuration(duration, update)
             leaveJob = null
             done()
         }
     }
 
-    private suspend fun animateDuration(durationMs: Long, onFrame: (ms: Float) -> Unit) {
-        if (durationMs <= 0L) {
-            onFrame(0f)
-            return
-        }
-        val target = durationMs.toFloat()
-        onFrame(0f)
-        var startNanos = Long.MIN_VALUE
-        while (true) {
-            val elapsedMs = withFrameNanos { frameNanos ->
-                if (startNanos == Long.MIN_VALUE) {
-                    startNanos = frameNanos
-                    0f
-                } else {
-                    (frameNanos - startNanos) / 1_000_000f
-                }
-            }
-            val clamped = elapsedMs.coerceAtMost(target)
-            onFrame(clamped)
-            if (clamped >= target) break
-        }
-    }
-
-    private fun phase(value: Float, from: Float, to: Float): Float =
-        ((value - from) / (to - from)).coerceIn(0f, 1f)
-
     private companion object {
         const val STATUS_DELAY = 300L
         const val ENTER_MS = 240f
-        const val DOCK_MS = 320L
-        const val FADE_MS = 260L
         const val PICTURE_FADE_MS = 120L
         const val SCRIM = 0.12f
-        val STANDARD = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     }
 }

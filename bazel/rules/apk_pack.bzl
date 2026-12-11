@@ -178,6 +178,7 @@ def _apk_audit_test_impl(ctx):
 
     args = [
         ctx.file._audit_script.path,
+        "apk",
         "--apk",
         ctx.file.apk.path,
         "--zipalign",
@@ -189,21 +190,7 @@ def _apk_audit_test_impl(ctx):
         "--out-report",
         report.path,
     ]
-    extra_inputs = []
-    if ApkPackInfo in ctx.attr.apk:
-        info = ctx.attr.apk[ApkPackInfo]
-        for so in info.native_lib_paths:
-            args.extend(["--expected-so", so])
-        for asset in info.stored_asset_paths:
-            args.extend(["--expected-stored-asset", asset])
-        for prefix, dir_file in info.stored_asset_dir_specs:
-            args.extend(["--expected-stored-asset-dir", "%s=%s" % (prefix, dir_file.path)])
-            extra_inputs.append(dir_file)
-        if info.has_baseline_profile:
-            args.append("--require-baseline-profile")
-
-    for entry in ctx.attr.required_nonempty_entries:
-        args.extend(["--required-nonempty-entry", entry])
+    extra_inputs = _append_pack_audit_args(args, ctx.attr.apk, ctx.attr.required_nonempty_entries)
     for prefix, min_count in ctx.attr.min_process_prefix_counts.items():
         args.extend(["--min-process-prefix", "%s=%s" % (prefix, min_count)])
 
@@ -216,7 +203,26 @@ def _apk_audit_test_impl(ctx):
         tools = [android_sdk.zip_align, android_sdk.apk_signer, android_sdk.aapt2],
         outputs = [report],
     )
+    return _audit_runner_providers(ctx, report)
 
+def _append_pack_audit_args(args, target, required_nonempty_entries):
+    extra_inputs = []
+    if ApkPackInfo in target:
+        info = target[ApkPackInfo]
+        for so in info.native_lib_paths:
+            args.extend(["--expected-so", so])
+        for asset in info.stored_asset_paths:
+            args.extend(["--expected-stored-asset", asset])
+        for prefix, dir_file in info.stored_asset_dir_specs:
+            args.extend(["--expected-stored-asset-dir", "%s=%s" % (prefix, dir_file.path)])
+            extra_inputs.append(dir_file)
+        if info.has_baseline_profile:
+            args.append("--require-baseline-profile")
+    for entry in required_nonempty_entries:
+        args.extend(["--required-nonempty-entry", entry])
+    return extra_inputs
+
+def _audit_runner_providers(ctx, report):
     runner = ctx.actions.declare_file(ctx.attr.name + "_runner.sh")
     ctx.actions.write(
         runner,
@@ -305,6 +311,7 @@ def _aab_audit_test_impl(ctx):
 
     args = [
         ctx.file._audit_script.path,
+        "aab",
         "--aab",
         ctx.file.aab.path,
         "--bundletool",
@@ -315,21 +322,7 @@ def _aab_audit_test_impl(ctx):
     if ctx.attr.require_signature:
         args.extend(["--jarsigner", jarsigner])
 
-    extra_inputs = []
-    if ApkPackInfo in ctx.attr.aab:
-        info = ctx.attr.aab[ApkPackInfo]
-        for so in info.native_lib_paths:
-            args.extend(["--expected-so", so])
-        for asset in info.stored_asset_paths:
-            args.extend(["--expected-stored-asset", asset])
-        for prefix, dir_file in info.stored_asset_dir_specs:
-            args.extend(["--expected-stored-asset-dir", "%s=%s" % (prefix, dir_file.path)])
-            extra_inputs.append(dir_file)
-        if info.has_baseline_profile:
-            args.append("--require-baseline-profile")
-
-    for entry in ctx.attr.required_nonempty_entries:
-        args.extend(["--required-nonempty-entry", entry])
+    extra_inputs = _append_pack_audit_args(args, ctx.attr.aab, ctx.attr.required_nonempty_entries)
 
     ctx.actions.run(
         mnemonic = "AabAudit",
@@ -343,14 +336,7 @@ def _aab_audit_test_impl(ctx):
         tools = [ctx.attr._bundletool[DefaultInfo].files_to_run],
         outputs = [report],
     )
-
-    runner = ctx.actions.declare_file(ctx.attr.name + "_runner.sh")
-    ctx.actions.write(
-        runner,
-        '#!/usr/bin/env bash\nset -euo pipefail\ncat "%s"\n' % report.short_path,
-        is_executable = True,
-    )
-    return [DefaultInfo(executable = runner, runfiles = ctx.runfiles(files = [report]))]
+    return _audit_runner_providers(ctx, report)
 
 aab_audit_test = rule(
     implementation = _aab_audit_test_impl,
@@ -360,7 +346,7 @@ aab_audit_test = rule(
         "require_signature": attr.bool(default = True),
         "required_nonempty_entries": attr.string_list(),
         "_audit_script": attr.label(
-            default = Label("//bazel/rules:aab_audit.py"),
+            default = Label("//bazel/rules:apk_audit.py"),
             allow_single_file = True,
         ),
         "_bundletool": attr.label(

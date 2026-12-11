@@ -13,9 +13,9 @@ import (
 
 func TestAndroidPS(t *testing.T) {
 	f := newAndroidFixture(t)
-	command := f.command(t, []string{"sh", "-c", `/bin/busybox sleep 120 & printf '%s %s\n' "$$" "$!"; wait`})
-	client := startCLI(t, command)
-	id := command.Args[len(command.Args)-1]
+	b := f.newBundle(t, []string{"sh", "-c", `/bin/busybox sleep 120 & printf '%s %s\n' "$$" "$!"; wait`})
+	client := startCLI(t, b.runCmd(t))
+	id := b.id
 	pids := f.waitForProcesses(t, id, 2)
 	table := f.processOutput(t, "ps", id)
 	for _, operation := range []string{"pause", "resume"} {

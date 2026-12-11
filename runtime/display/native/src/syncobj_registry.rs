@@ -13,11 +13,14 @@
 //!   materialization waiters required by `wp_linux_drm_syncobj_v1`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use std::os::fd::FromRawFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::fcntl_dupfd_cloexec;
 
 use crate::gpu_registry::fd_identity;
@@ -54,16 +57,9 @@ impl NotifyChannel {
     fn new() -> Result<(Self, OwnedFd), String> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            // SAFETY: Standard Linux/Android `eventfd` syscall with CLOEXEC|NONBLOCK.
-            let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-            if raw < 0 {
-                return Err(format!(
-                    "eventfd failed: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            // SAFETY: `raw` is a newly created eventfd owned by us.
-            let write_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            use rustix::event::{EventfdFlags, eventfd};
+            let write_fd = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+                .map_err(|e| format!("eventfd failed: {e}"))?;
             let peer_fd = dup_cloexec(write_fd.as_fd())?;
             Ok((Self { write_fd }, peer_fd))
         }
@@ -102,27 +98,11 @@ impl NotifyChannel {
     fn wake(&self) {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            let val: u64 = 1;
-            // SAFETY: Writing an 8-byte counter increment to a live non-blocking eventfd.
-            let _ = unsafe {
-                libc::write(
-                    self.write_fd.as_raw_fd(),
-                    (&val as *const u64).cast::<libc::c_void>(),
-                    std::mem::size_of::<u64>(),
-                )
-            };
+            let _ = rustix::io::write(&self.write_fd, &1u64.to_ne_bytes());
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
-            let byte: u8 = 1;
-            // SAFETY: Writing 1 byte to a live non-blocking pipe write end.
-            let _ = unsafe {
-                libc::write(
-                    self.write_fd.as_raw_fd(),
-                    (&byte as *const u8).cast::<libc::c_void>(),
-                    1,
-                )
-            };
+            let _ = rustix::io::write(&self.write_fd, &[1u8]);
             let _ = &self.read_fd;
         }
     }
@@ -341,30 +321,8 @@ impl TimelineSyncobj {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.recompute_signaled_locked(&mut guard);
-        if self.signaled_point() >= point {
-            return Ok(None);
-        }
-        if let Some((&k, entry)) = guard.points.range(point..).next() {
-            match entry {
-                None => {
-                    self.page().signaled_point.fetch_max(k, Ordering::Release);
-                    return Ok(None);
-                }
-                Some(fd) => {
-                    if poll_fd_ready(fd.as_fd()) {
-                        if let Some(slot) = guard.points.get_mut(&k) {
-                            *slot = None;
-                        }
-                        self.recompute_signaled_locked(&mut guard);
-                        return Ok(None);
-                    }
-                    if let Ok(duped) = dup_cloexec(fd.as_fd()) {
-                        return Ok(Some(duped));
-                    }
-                    return Ok(None);
-                }
-            }
+        if let Some(res) = self.query_timeline_point_locked(&mut guard, point) {
+            return Ok(res.ok().flatten());
         }
         let waiter_id = guard.next_waiter_id;
         guard.next_waiter_id += 1;
@@ -408,27 +366,34 @@ impl TimelineSyncobj {
                 Some(fd) => dup_cloexec(fd.as_fd()).map(Some),
             };
         }
-        self.recompute_signaled_locked(&mut guard);
+        self.query_timeline_point_locked(&mut guard, point)
+            .unwrap_or_else(|| Err(format!("timeline point {point} not materialized")))
+    }
+
+    /// Queries materialized timeline state for `point` while holding `guard`.
+    /// Returns `None` when `point` is not yet materialized.
+    fn query_timeline_point_locked(
+        &self,
+        guard: &mut TimelineInner,
+        point: u64,
+    ) -> Option<Result<Option<OwnedFd>, String>> {
+        self.recompute_signaled_locked(guard);
         if self.signaled_point() >= point {
-            return Ok(None);
+            return Some(Ok(None));
         }
-        let Some((&k, entry)) = guard.points.range(point..).next() else {
-            return Err(format!("timeline point {point} not materialized"));
-        };
+        let (&k, entry) = guard.points.range_mut(point..).next()?;
         match entry {
             None => {
                 self.page().signaled_point.fetch_max(k, Ordering::Release);
-                Ok(None)
+                Some(Ok(None))
             }
             Some(fd) => {
                 if poll_fd_ready(fd.as_fd()) {
-                    if let Some(slot) = guard.points.get_mut(&k) {
-                        *slot = None;
-                    }
-                    self.recompute_signaled_locked(&mut guard);
-                    Ok(None)
+                    *entry = None;
+                    self.recompute_signaled_locked(guard);
+                    Some(Ok(None))
                 } else {
-                    dup_cloexec(fd.as_fd()).map(Some)
+                    Some(dup_cloexec(fd.as_fd()).map(Some))
                 }
             }
         }
@@ -436,8 +401,7 @@ impl TimelineSyncobj {
 
     fn recompute_signaled_locked(&self, guard: &mut TimelineInner) {
         let mut max_signaled = self.page().signaled_point.load(Ordering::Acquire);
-        let mut newly_signaled_keys = Vec::new();
-        for (&k, entry) in &guard.points {
+        for (&k, entry) in &mut guard.points {
             if k == 0 {
                 continue;
             }
@@ -449,7 +413,7 @@ impl TimelineSyncobj {
                 }
                 Some(fd) => {
                     if poll_fd_ready(fd.as_fd()) {
-                        newly_signaled_keys.push(k);
+                        *entry = None;
                         if k > max_signaled {
                             max_signaled = k;
                         }
@@ -457,11 +421,6 @@ impl TimelineSyncobj {
                         break;
                     }
                 }
-            }
-        }
-        for k in newly_signaled_keys {
-            if let Some(slot) = guard.points.get_mut(&k) {
-                *slot = None;
             }
         }
         if max_signaled > 0 {
@@ -573,21 +532,22 @@ impl SyncobjRegistry {
 }
 
 pub fn poll_fd_ready(fd: BorrowedFd<'_>) -> bool {
-    let mut pfd = libc::pollfd {
-        fd: fd.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
+    let mut pfds = [PollFd::new(&fd, PollFlags::IN)];
+    let zero = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
     };
     loop {
-        // SAFETY: `pfd` is a valid stack `pollfd` referencing a live descriptor.
-        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
-        if rc < 0 {
-            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                continue;
+        match poll(&mut pfds, Some(&zero)) {
+            Ok(n) => {
+                return n > 0
+                    && pfds[0]
+                        .revents()
+                        .intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP);
             }
-            return false;
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return false,
         }
-        return rc > 0 && (pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0;
     }
 }
 

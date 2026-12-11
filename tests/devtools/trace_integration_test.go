@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,11 +17,10 @@ import (
 
 func TestAndroidTrace(t *testing.T) {
 	f := newAndroidFixture(t)
-	command := f.command(t, []string{"sleep", "120"})
-	id := command.Args[len(command.Args)-1]
+	b := f.newBundle(t, []string{"sleep", "120"})
+	id := b.id
 	f.cleanupContainer(t, id)
-	command.Args = slices.Insert(command.Args, len(command.Args)-1, "--detach")
-	startCLI(t, command).success(t)
+	startCLI(t, b.runDetached(t)).success(t)
 
 	const point = "syscall/sysno/64/enter" // ARM64 write.
 	if got := f.controlOutput(t, "trace", "metadata", id); !strings.Contains(got, point) {

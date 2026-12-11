@@ -46,11 +46,17 @@ class ParcelCancellableContinuation<T : Parcelable?> private constructor(
     }
 
     fun invokeOnCancellation(handler: () -> Unit) {
+        if (resumed.get()) return
         val binder = channel.asBinder()
         val death = IBinder.DeathRecipient { handler() }
         clientDeath = death
         try {
             binder.linkToDeath(death, 0)
+            if (resumed.get()) {
+                unlink(binder, death)
+                clientDeath = null
+                return
+            }
             channel.onCancelToken(
                 object : IAsyncCancel.Stub() {
                     override fun cancel() {

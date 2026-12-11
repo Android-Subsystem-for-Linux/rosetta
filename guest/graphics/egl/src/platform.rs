@@ -110,7 +110,8 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
         return e::exported(name.to_bytes()).cast();
     }
     if name.to_bytes().starts_with(b"gl") {
-        if let Some(mg) = desktop_gl::active() {
+        let mg = desktop_gl::probe();
+        if let Some(mg) = mg {
             let api = desktop_gl::enter(mg, |d| {
                 // SAFETY: `mg_egl_dispatch::query_api` takes no pointers.
                 unsafe { (d.query_api)() }
@@ -134,7 +135,7 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
         if let Some(gles) = backend::get().and_then(|b| b.gles_proc(name)) {
             return gles.cast();
         }
-        if let Some(mg) = desktop_gl::active() {
+        if let Some(mg) = mg {
             // SAFETY: fallback for desktop-GL loaders probing GL procs before eglBindAPI(OPENGL).
             return unsafe { (mg.glx_get_proc_address)(p) }.cast();
         }
@@ -174,7 +175,7 @@ pub unsafe fn QueryString(d: EGLDisplay, k: EGLint) -> *const c_char {
 }
 
 pub unsafe fn Initialize(d: EGLDisplay, major: *mut i32, minor: *mut i32) -> EGLBoolean {
-    if let Some(mg) = desktop_gl::active() {
+    if let Some(mg) = desktop_gl::probe() {
         return desktop_gl::enter(mg, |mg| {
             // SAFETY: caller supplies valid output pointers; MobileGlues re-enters with `IN_MG`.
             unsafe { (mg.initialize)(d, major, minor) }
@@ -204,7 +205,7 @@ pub unsafe fn BindAPI(api: EGLenum) -> EGLBoolean {
             unsafe { (mg.bind_api)(api) }
         });
     }
-    if let Some(mg) = desktop_gl::active() {
+    if let Some(mg) = desktop_gl::probe() {
         return desktop_gl::enter(mg, |mg| {
             // SAFETY: `mg_egl_dispatch::bind_api` takes a value enum.
             unsafe { (mg.bind_api)(api) }
@@ -305,7 +306,7 @@ pub unsafe fn CreateContext(
     share: EGLContext,
     a: *const i32,
 ) -> EGLContext {
-    if let Some(mg) = desktop_gl::active() {
+    if let Some(mg) = desktop_gl::probe() {
         return desktop_gl::enter(mg, |mg| {
             // SAFETY: MobileGlues translates desktop GL context attrs and re-enters with `IN_MG`.
             unsafe { (mg.create_context)(d, c, share, a) }
@@ -372,10 +373,10 @@ pub unsafe fn MakeCurrent(
             unsafe { (mg.make_current)(d, draw, read, c) }
         });
     }
-    let Some(binding) = display::Binding::prepare(d, c, draw, read) else {
+    let Some((raw, binding)) = display::Binding::prepare(d, c, draw, read) else {
         return e::FALSE;
     };
-    let r = call!(MakeCurrent, e::FALSE, display::raw(d), draw, read, c);
+    let r = call!(MakeCurrent, e::FALSE, raw, draw, read, c);
     if r != e::FALSE {
         display::set_current(binding);
     }

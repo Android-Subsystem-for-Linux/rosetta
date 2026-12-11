@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
@@ -94,55 +94,28 @@ func MountSysfs(
 	root vfs.VirtualDentry,
 	populateExtra func(context.Context, *vfs.VirtualFilesystem, *auth.Credentials, vfs.VirtualDentry) error,
 ) error {
-	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/sys/dev/char")}
-	mnt, err := vfsObj.MountAt(ctx, creds, "tmpfs", target, tmpfs.Name, &vfs.MountOptions{
-		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true},
-	})
-	if err != nil {
-		return fmt.Errorf("virtgpu: mount /sys/dev/char: %w", err)
-	}
-	devDir := fmt.Sprintf("/sys/dev/char/%d:%d", CharMajor, RenderMinor)
-	if err := vfsObj.MkdirAllAt(ctx, devDir+"/device/drm/renderD128", root, creds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
-		return fmt.Errorf("virtgpu: mkdir sysfs drm node: %w", err)
-	}
-	if err := writeSysfsFile(ctx, vfsObj, creds, root, devDir+"/uevent",
-		fmt.Sprintf("MAJOR=%d\nMINOR=%d\nDEVNAME=dri/renderD128\n", CharMajor, RenderMinor)); err != nil {
-		return err
-	}
-	if err := writeSysfsFile(ctx, vfsObj, creds, root, devDir+"/device/uevent",
-		"MODALIAS=platform:virtio_gpu\n"); err != nil {
-		return err
-	}
-	subsysPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(devDir + "/device/subsystem")}
-	if err := vfsObj.SymlinkAt(ctx, creds, subsysPop, "../../../../bus/platform"); err != nil {
-		return fmt.Errorf("virtgpu: symlink sysfs subsystem: %w", err)
-	}
-	if populateExtra != nil {
-		if err := populateExtra(ctx, vfsObj, creds, root); err != nil {
+	return hostdev.MountReadOnlyTmpfs(ctx, vfsObj, creds, root, "/sys/dev/char", "virtgpu", func() error {
+		devDir := fmt.Sprintf("/sys/dev/char/%d:%d", CharMajor, RenderMinor)
+		if err := vfsObj.MkdirAllAt(ctx, devDir+"/device/drm/renderD128", root, creds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
+			return fmt.Errorf("virtgpu: mkdir sysfs drm node: %w", err)
+		}
+		if err := hostdev.WriteSysfsFile(ctx, vfsObj, creds, root, "virtgpu", devDir+"/uevent",
+			fmt.Sprintf("MAJOR=%d\nMINOR=%d\nDEVNAME=dri/renderD128\n", CharMajor, RenderMinor)); err != nil {
 			return err
 		}
-	}
-	return vfsObj.SetMountReadOnly(mnt, true)
-}
-
-func writeSysfsFile(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds *auth.Credentials, root vfs.VirtualDentry, filePath, content string) error {
-	pop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(filePath)}
-	fd, err := vfsObj.OpenAt(ctx, creds, pop, &vfs.OpenOptions{
-		Flags: linux.O_WRONLY | linux.O_CREAT | linux.O_TRUNC,
-		Mode:  0o444,
+		if err := hostdev.WriteSysfsFile(ctx, vfsObj, creds, root, "virtgpu", devDir+"/device/uevent",
+			"MODALIAS=platform:virtio_gpu\n"); err != nil {
+			return err
+		}
+		subsysPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(devDir + "/device/subsystem")}
+		if err := vfsObj.SymlinkAt(ctx, creds, subsysPop, "../../../../bus/platform"); err != nil {
+			return fmt.Errorf("virtgpu: symlink sysfs subsystem: %w", err)
+		}
+		if populateExtra != nil {
+			return populateExtra(ctx, vfsObj, creds, root)
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("virtgpu: create %s: %w", filePath, err)
-	}
-	defer fd.DecRef(ctx)
-	n, err := fd.Write(ctx, usermem.BytesIOSequence([]byte(content)), vfs.WriteOptions{})
-	if err != nil {
-		return fmt.Errorf("virtgpu: write %s: %w", filePath, err)
-	}
-	if n != int64(len(content)) {
-		return fmt.Errorf("virtgpu: short write %s (%d/%d)", filePath, n, len(content))
-	}
-	return nil
 }
 
 // Open creates a per-open DRM client file description.
@@ -242,7 +215,7 @@ func (c *drmFD) allocHandleLocked(obj *gemObject, attached bool, attachedCtx uin
 	}
 	h := c.nextHandle
 	off := c.nextMmap
-	c.nextMmap += obj.aligned
+	c.nextMmap += obj.Aligned
 	c.handles[h] = &handleEntry{obj: obj, mmapOffset: off, attached: attached, attachedCtx: attachedCtx, refCount: 1}
 	return h
 }
@@ -279,7 +252,7 @@ func (c *drmFD) Release(context.Context) {
 
 func (c *drmFD) findByMmapRangeLocked(start, end uint64) (*gemObject, uint64) {
 	for _, entry := range c.handles {
-		objEnd := entry.mmapOffset + entry.obj.aligned
+		objEnd := entry.mmapOffset + entry.obj.Aligned
 		if start >= entry.mmapOffset && end <= objEnd {
 			return entry.obj, entry.mmapOffset
 		}

@@ -1,13 +1,12 @@
 package buildtools.hilt
 
+import buildtools.common.BridgeSupport
 import dagger.hilt.android.plugin.transform.AndroidEntryPointClassVisitor
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.time.LocalDateTime
 import java.util.TreeMap
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
@@ -25,11 +24,9 @@ import org.objectweb.asm.Type
  * overlapping generated injector/root classes across KSP and component-generation JARs.
  */
 object HiltTransformMain {
-    private val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
-
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val args = expandArgs(rawArgs)
+        val args = BridgeSupport.expandArgs(rawArgs)
         val inputJars = mutableListOf<File>()
         val classpathJars = mutableListOf<File>()
         var outJar: Path? = null
@@ -154,22 +151,12 @@ object HiltTransformMain {
                 } else {
                     raw
                 }
-                jos.putNextEntry(JarEntry(entryPath).apply { timeLocal = FIXED_ZIP_TIME })
+                val outEntry = JarEntry(entryPath).apply {
+                    timeLocal = BridgeSupport.FIXED_ZIP_TIME
+                }
+                jos.putNextEntry(outEntry)
                 jos.write(outBytes)
                 jos.closeEntry()
-            }
-        }
-    }
-
-    private fun expandArgs(rawArgs: Array<String>): List<String> = buildList {
-        for (arg in rawArgs) {
-            if (arg.startsWith("@")) {
-                Files.readAllLines(Path.of(arg.substring(1)), StandardCharsets.UTF_8)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .forEach(::add)
-            } else {
-                add(arg)
             }
         }
     }

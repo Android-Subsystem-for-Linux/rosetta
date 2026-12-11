@@ -192,7 +192,7 @@ pub unsafe extern "C" fn gbm_bo_import(
             let data = unsafe { &*(buffer as *const gbm_import_fd_modifier_data) };
             let expected_planes = drm::format_plane_count(data.format);
             if data.num_fds == 0
-                || data.num_fds > expected_planes.max(4)
+                || data.num_fds > expected_planes.min(4)
                 || data.strides[0] <= 0
                 || data.offsets[0] < 0
             {
@@ -200,7 +200,7 @@ pub unsafe extern "C" fn gbm_bo_import(
             }
             let mut strides = [0u32; 4];
             let mut offsets = [0u32; 4];
-            for i in 0..(data.num_fds as usize).min(4) {
+            for i in 0..data.num_fds as usize {
                 if data.fds[i] < 0 || data.strides[i] <= 0 || data.offsets[i] < 0 {
                     return ptr::null_mut();
                 }

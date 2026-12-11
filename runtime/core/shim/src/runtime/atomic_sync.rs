@@ -130,40 +130,13 @@ impl AtomicSlot {
     }
 
     fn wait(word: &AtomicU32, expected: u32) -> io::Result<()> {
-        // SAFETY: 静态对齐原子字在整个进程生命周期内有效；没有超时指针。
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_futex,
-                word.as_ptr(),
-                libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
-                expected,
-                std::ptr::null::<libc::timespec>(),
-            )
-        };
-        if result < 0 {
-            let error = io::Error::last_os_error();
-            if !matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) {
-                return Err(error);
-            }
-        }
-        Ok(())
+        super::futex::wait(word, expected, super::futex::Scope::Private)
     }
 
     fn wake(word: &AtomicU32) {
-        // SAFETY: 静态原子字始终存活，唤醒不读取guest内存。
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_futex,
-                word.as_ptr(),
-                libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
-                i32::MAX as u32,
-            )
-        };
-        if result < 0 {
-            log::error!(
-                "failed to wake native execution waiters: {}",
-                io::Error::last_os_error()
-            );
+        if let Err(error) = super::futex::wake(word, i32::MAX as u32, super::futex::Scope::Private)
+        {
+            log::error!("failed to wake native execution waiters: {error}");
             std::process::abort();
         }
     }

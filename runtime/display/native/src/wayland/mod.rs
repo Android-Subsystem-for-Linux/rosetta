@@ -156,7 +156,6 @@ pub struct WaylandChannelReceivers {
 pub struct WaylandServer {
     socket_path: PathBuf,
     ui_tx: channel::Sender<UiCommand>,
-    frame_tx: channel::Sender<FrameResult>,
     events: Arc<dyn WaylandEvents>,
     thread: Option<JoinHandle<()>>,
 }
@@ -222,7 +221,7 @@ impl WaylandServer {
             .set_nonblocking(true)
             .map_err(|e| format!("set_nonblocking wayland socket: {e}"))?;
 
-        let WaylandChannelSenders { ui_tx, frame_tx } = senders;
+        let WaylandChannelSenders { ui_tx, frame_tx: _ } = senders;
         let WaylandChannelReceivers { ui_rx, frame_rx } = receivers;
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
@@ -257,23 +256,8 @@ impl WaylandServer {
         Ok(Self {
             socket_path,
             ui_tx,
-            frame_tx,
             events,
             thread: Some(thread),
-        })
-    }
-
-    pub fn frame_result_sender(&self) -> Arc<dyn Fn(FrameResult) + Send + Sync> {
-        let tx = self.frame_tx.clone();
-        Arc::new(move |res| {
-            let _ = tx.send(res);
-        })
-    }
-
-    pub fn redraw_notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
-        let tx = self.ui_tx.clone();
-        Arc::new(move || {
-            let _ = tx.send(UiCommand::Redraw);
         })
     }
 

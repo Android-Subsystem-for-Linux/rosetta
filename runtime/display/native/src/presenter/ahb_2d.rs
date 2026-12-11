@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::mem::MaybeUninit;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -449,20 +450,27 @@ unsafe fn upload_fd_into_locked(
     {
         let total = rect.height * dst_stride_bytes;
         // SAFETY: Contiguous band lies strictly inside locked AHB bounds.
-        let dst =
-            unsafe { std::slice::from_raw_parts_mut(base.add(rect.y * dst_stride_bytes), total) };
-        return pread_exact(fd, dst, first_row_off as u64);
+        let dst = unsafe {
+            std::slice::from_raw_parts_mut(
+                base.add(rect.y * dst_stride_bytes)
+                    .cast::<MaybeUninit<u8>>(),
+                total,
+            )
+        };
+        pread_exact(fd, dst, first_row_off as u64)?;
+        return Ok(());
     }
 
     // Stream through a small L2-resident strip buffer so we never read back from write-combining
     // gralloc memory when swizzling or repacking strided partial damage.
     let rows_per_strip = (UNSEALED_STRIP_BYTES / src_stride).max(1).min(rect.height);
-    let mut stack_strip = [0u8; UNSEALED_STRIP_BYTES];
-    let mut heap_strip: Vec<u8> = Vec::new();
-    let strip: &mut [u8] = if rows_per_strip * src_stride <= UNSEALED_STRIP_BYTES {
-        &mut stack_strip[..rows_per_strip * src_stride]
+    let strip_bytes = rows_per_strip * src_stride;
+    let mut stack_strip = [MaybeUninit::<u8>::uninit(); UNSEALED_STRIP_BYTES];
+    let mut heap_strip: Vec<MaybeUninit<u8>> = Vec::new();
+    let strip: &mut [MaybeUninit<u8>] = if strip_bytes <= UNSEALED_STRIP_BYTES {
+        &mut stack_strip[..strip_bytes]
     } else {
-        heap_strip.resize(rows_per_strip * src_stride, 0);
+        heap_strip.resize_with(strip_bytes, MaybeUninit::uninit);
         heap_strip.as_mut_slice()
     };
 
@@ -471,10 +479,11 @@ unsafe fn upload_fd_into_locked(
         let chunk_rows = (rect.height - row_start).min(rows_per_strip);
         let chunk_bytes = chunk_rows * src_stride;
         let file_off = first_row_off + row_start * src_stride;
-        pread_exact(fd, &mut strip[..chunk_bytes], file_off as u64)?;
+        let initialized = pread_exact(fd, &mut strip[..chunk_bytes], file_off as u64)?;
         for r in 0..chunk_rows {
             let y = rect.y + row_start + r;
-            let src_row = &strip[r * src_stride + x_bytes..r * src_stride + x_bytes + row_bytes];
+            let src_row =
+                &initialized[r * src_stride + x_bytes..r * src_stride + x_bytes + row_bytes];
             // SAFETY: Destination row lies strictly within locked AHB bounds.
             let dst_row = unsafe {
                 std::slice::from_raw_parts_mut(base.add(y * dst_stride_bytes + x_bytes), row_bytes)
@@ -490,23 +499,26 @@ unsafe fn upload_fd_into_locked(
     Ok(())
 }
 
-fn pread_exact(
+fn pread_exact<'a>(
     fd: BorrowedFd<'_>,
-    mut dst: &mut [u8],
+    dst: &'a mut [MaybeUninit<u8>],
     mut offset: u64,
-) -> Result<(), ShmUploadError> {
-    while !dst.is_empty() {
-        let n = pread(fd, &mut *dst, offset)
+) -> Result<&'a [u8], ShmUploadError> {
+    let mut rem = &mut dst[..];
+    while !rem.is_empty() {
+        let (init, rest) = pread(fd, rem, offset)
             .map_err(|_| ShmUploadError::InvalidSource("shm pread failed"))?;
-        if n == 0 {
+        if init.is_empty() {
             return Err(ShmUploadError::InvalidSource(
                 "shm fd truncated below declared pool size",
             ));
         }
-        dst = &mut dst[n..];
-        offset += n as u64;
+        offset += init.len() as u64;
+        rem = rest;
     }
-    Ok(())
+    // SAFETY: The loop exited only when `rem.is_empty()`, so every byte in `dst` was written by
+    // `rustix::io::pread`.
+    Ok(unsafe { std::slice::from_raw_parts(dst.as_ptr().cast::<u8>(), dst.len()) })
 }
 
 fn alloc_2d_id(inner: &mut StoreInner) -> u32 {

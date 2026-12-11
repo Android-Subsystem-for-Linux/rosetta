@@ -170,13 +170,31 @@ class UnixSocket private constructor(
                         done.countDown()
                     }
                 }
-                if (!done.await(timeout.toLong(), TimeUnit.MILLISECONDS)) {
-                    runCatching { c.close() }.onFailure {}
+                val finished = try {
+                    done.await(timeout.toLong(), TimeUnit.MILLISECONDS)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    discardConn(c)
+                    throw SocketException("Connect interrupted").also { it.initCause(e) }
+                }
+                if (!finished) {
+                    discardConn(c)
                     throw SocketTimeoutException("Connect timed out after ${timeout}ms")
                 }
-                failure.get()?.let { throw it }
+                if (closed.get()) {
+                    discardConn(c)
+                    throw SocketException("Socket is closed")
+                }
+                failure.get()?.let {
+                    discardConn(c)
+                    throw it
+                }
             } else {
                 c.connect(address.address)
+                if (closed.get()) {
+                    discardConn(c)
+                    throw SocketException("Socket is closed")
+                }
             }
             remote = address
             connected = true
@@ -216,46 +234,46 @@ class UnixSocket private constructor(
         if (keepAlive) fd.setSockOpt(OsConstants.SO_KEEPALIVE, 1)
     }
 
+    private fun requireConnected(): LocalSocket {
+        if (closed.get()) throw SocketException("Socket is closed")
+        if (!connected) throw SocketException("Socket is not connected")
+        return conn ?: throw SocketException("Socket is not connected")
+    }
+
+    private fun discardConn(c: LocalSocket) {
+        runQuietly { c.close() }
+        conn = null
+    }
+
     // ── 流面 ──
 
     override fun getInputStream(): InputStream {
-        if (closed.get()) throw SocketException("Socket is closed")
-        if (!connected) throw SocketException("Socket is not connected")
-        val c = conn ?: throw SocketException("Socket is not connected")
+        val c = requireConnected()
         return inStream ?: synchronized(this) {
             inStream ?: UnixInputStream(c.inputStream).also { inStream = it }
         }
     }
 
     override fun getOutputStream(): OutputStream {
-        if (closed.get()) throw SocketException("Socket is closed")
-        if (!connected) throw SocketException("Socket is not connected")
-        val c = conn ?: throw SocketException("Socket is not connected")
+        val c = requireConnected()
         return outStream ?: synchronized(this) {
             outStream ?: UnixOutputStream(c.outputStream).also { outStream = it }
         }
     }
 
     /**
-     * 读侧错误翻译:close 竞态 → SocketException("Socket is closed");
-     * SO_RCVTIMEO 到期(EAGAIN)→ SocketTimeoutException(java.net.Socket 契约)。
+     * 读/写侧错误翻译:close 竞态 → SocketException("Socket is closed");
+     * SO_RCVTIMEO/SO_SNDTIMEO 到期(EAGAIN)→ SocketTimeoutException(java.net.Socket 契约)。
      */
-    private fun translateRead(e: IOException): IOException = when {
+    private fun translateIo(e: IOException, isWrite: Boolean): IOException = when {
         closed.get() -> SocketException("Socket is closed").also { it.initCause(e) }
 
-        soTimeout > 0 && e.message?.contains("Try again") == true ->
-            SocketTimeoutException("Read timed out").also { it.initCause(e) }
-
-        else -> e
-    }
-
-    private fun translateWrite(e: IOException): IOException = when {
-        closed.get() -> SocketException("Socket is closed").also { it.initCause(e) }
-
-        outputShutdown -> SocketException("Socket output is shutdown").also { it.initCause(e) }
+        isWrite && outputShutdown ->
+            SocketException("Socket output is shutdown").also { it.initCause(e) }
 
         soTimeout > 0 && e.message?.contains("Try again") == true ->
-            SocketTimeoutException("Write timed out").also { it.initCause(e) }
+            SocketTimeoutException(if (isWrite) "Write timed out" else "Read timed out")
+                .also { it.initCause(e) }
 
         else -> e
     }
@@ -267,7 +285,7 @@ class UnixSocket private constructor(
             return try {
                 raw.read()
             } catch (e: IOException) {
-                throw translateRead(e)
+                throw translateIo(e, isWrite = false)
             }
         }
 
@@ -279,7 +297,7 @@ class UnixSocket private constructor(
             return try {
                 raw.read(b, off, len)
             } catch (e: IOException) {
-                throw translateRead(e)
+                throw translateIo(e, isWrite = false)
             }
         }
 
@@ -290,7 +308,7 @@ class UnixSocket private constructor(
             return try {
                 raw.available()
             } catch (e: IOException) {
-                throw translateRead(e)
+                throw translateIo(e, isWrite = false)
             }
         }
 
@@ -310,7 +328,7 @@ class UnixSocket private constructor(
             try {
                 raw.write(b)
             } catch (e: IOException) {
-                throw translateWrite(e)
+                throw translateIo(e, isWrite = true)
             }
         }
 
@@ -319,7 +337,7 @@ class UnixSocket private constructor(
             try {
                 raw.write(b, off, len)
             } catch (e: IOException) {
-                throw translateWrite(e)
+                throw translateIo(e, isWrite = true)
             }
         }
 
@@ -330,7 +348,7 @@ class UnixSocket private constructor(
             try {
                 raw.flush()
             } catch (e: IOException) {
-                throw translateWrite(e)
+                throw translateIo(e, isWrite = true)
             }
         }
 
@@ -341,18 +359,14 @@ class UnixSocket private constructor(
     // ── 半关闭面(真实实现:Os.shutdown SHUT_RD/SHUT_WR) ──
 
     override fun shutdownInput() {
-        if (closed.get()) throw SocketException("Socket is closed")
-        val c = conn ?: throw SocketException("Socket is not connected")
-        if (!connected) throw SocketException("Socket is not connected")
+        val c = requireConnected()
         if (inputShutdown) return
         c.shutdownInput()
         inputShutdown = true
     }
 
     override fun shutdownOutput() {
-        if (closed.get()) throw SocketException("Socket is closed")
-        val c = conn ?: throw SocketException("Socket is not connected")
-        if (!connected) throw SocketException("Socket is not connected")
+        val c = requireConnected()
         if (outputShutdown) return
         c.shutdownOutput()
         outputShutdown = true
@@ -490,8 +504,7 @@ class UnixSocket private constructor(
      */
     @Throws(IOException::class)
     fun setFileDescriptorsForSend(fds: Array<FileDescriptor>?) {
-        val c = conn ?: throw SocketException("Socket is not connected")
-        c.setFileDescriptorsForSend(fds)
+        requireConnected().setFileDescriptorsForSend(fds)
     }
 
     /**
@@ -499,17 +512,12 @@ class UnixSocket private constructor(
      * 仅能在读到普通数据之后返回非 null。
      */
     @Throws(IOException::class)
-    fun getAncillaryFileDescriptors(): Array<FileDescriptor>? {
-        val c = conn ?: throw SocketException("Socket is not connected")
-        return c.ancillaryFileDescriptors
-    }
+    fun getAncillaryFileDescriptors(): Array<FileDescriptor>? =
+        requireConnected().ancillaryFileDescriptors
 
     /** 对端进程凭据(pid/uid/gid;SO_PEERCRED),仅已连接 socket 有效。 */
     @Throws(IOException::class)
-    fun getPeerCredentials(): Credentials {
-        val c = conn ?: throw SocketException("Socket is not connected")
-        return c.peerCredentials
-    }
+    fun getPeerCredentials(): Credentials = requireConnected().peerCredentials
 
     // ── 关闭面 ──
 
@@ -519,8 +527,8 @@ class UnixSocket private constructor(
         if (connected) {
             // 直接关闭底层半通道；公开 shutdown 方法在 closed=true
             // 后会拒绝执行，不能用于这里的收口。
-            runCatching { c.shutdownInput() }.onFailure {}
-            runCatching { c.shutdownOutput() }.onFailure {}
+            runQuietly { c.shutdownInput() }
+            runQuietly { c.shutdownOutput() }
         }
         c.close()
     }

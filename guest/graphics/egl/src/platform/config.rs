@@ -36,16 +36,13 @@ pub unsafe fn GetConfigAttrib(d: EGLDisplay, c: EGLConfig, k: i32, out: *mut i32
             unsafe { (mg.get_config_attrib)(d, c, k, out) }
         });
     }
-    let r = call!(
-        GetConfigAttrib,
-        e::FALSE,
-        target!(d, ptr::null(), &[], e::FALSE),
-        c,
-        k,
-        out
-    );
+    let Ok(logical) = display::logical_target(d) else {
+        return e::FALSE;
+    };
+    let raw = logical.as_ref().map_or(d, |l| l.raw as _);
+    let r = call!(GetConfigAttrib, e::FALSE, raw, c, k, out);
     if r != e::FALSE
-        && let Some(d) = display::get(d)
+        && let Some(d) = logical
     {
         // SAFETY: the driver successfully wrote this EGLint above.
         unsafe {
@@ -75,7 +72,7 @@ pub unsafe fn ChooseConfig(
     let mg = if requests_desktop_gl(a) {
         desktop_gl::ensure()
     } else {
-        desktop_gl::active()
+        desktop_gl::probe()
     };
     if let Some(mg) = mg {
         return desktop_gl::enter(mg, |mg| {
@@ -83,10 +80,13 @@ pub unsafe fn ChooseConfig(
             unsafe { (mg.choose_config)(d, a, out, capacity, count) }
         });
     }
-    let Some(display) = display::get(d) else {
+    let Ok(logical) = display::logical_target(d) else {
+        return e::FALSE;
+    };
+    let Some(display) = logical else {
         return call!(ChooseConfig, e::FALSE, d, a, out, capacity, count);
     };
-    let raw = target!(d, ptr::null(), &[], e::FALSE);
+    let raw = display.raw as EGLDisplay;
     let mut attrs = Vec::new();
     let mut surface = e::WINDOW_BIT as i32;
     let mut at = a;

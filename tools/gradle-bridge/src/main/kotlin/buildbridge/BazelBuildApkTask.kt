@@ -4,13 +4,10 @@ import com.google.gson.GsonBuilder
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.OutputDirectory
-import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
 import org.gradle.work.DisableCachingByDefault
 
@@ -19,74 +16,18 @@ import org.gradle.work.DisableCachingByDefault
  * Generate Signed APK wizard keystore locally, and emits standard AGP `output-metadata.json`.
  */
 @DisableCachingByDefault(because = "Delegates incremental compilation and remote caching to Bazel")
-abstract class BazelBuildApkTask : DefaultTask() {
-    init {
-        outputs.upToDateWhen { false }
-    }
-
-    @get:Input
-    abstract val bazelExecutable: Property<String>
-
-    @get:Input
-    abstract val workspaceDirPath: Property<String>
-
-    @get:Input
-    abstract val bazelTarget: Property<String>
-
-    @get:Input
-    abstract val applicationId: Property<String>
-
-    @get:Input
-    abstract val variantName: Property<String>
-
+abstract class BazelBuildApkTask : BazelArtifactTask() {
     @get:Input
     abstract val apkFileName: Property<String>
 
-    @get:Input
-    abstract val ndkVersion: Property<String>
-
-    @get:Input
-    abstract val minSdk: Property<Int>
-
-    @get:Input
-    abstract val redirectFilePath: Property<String>
-
-    @get:Input
-    abstract val ideExportDirPath: Property<String>
-
-    @get:Input
-    abstract val signingStoreFile: Property<String>
-
-    @get:Input
-    abstract val signingStorePassword: Property<String>
-
-    @get:Input
-    abstract val signingKeyAlias: Property<String>
-
-    @get:Input
-    abstract val signingKeyPassword: Property<String>
-
-    @get:Input
-    abstract val signingStoreType: Property<String>
-
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
-
-    @get:OutputFile
-    abstract val ideModelFile: RegularFileProperty
 
     @TaskAction
     fun buildApk() {
         val workspaceDir = File(workspaceDirPath.get())
         val target = bazelTarget.get()
-        val builtApk = IdeSigningHelper.buildBazelArtifact(
-            workspaceDir = workspaceDir,
-            ndkVersion = ndkVersion.get(),
-            bazel = bazelExecutable.get(),
-            target = target,
-            extension = ".apk",
-            logger = logger,
-        )
+        val builtApk = buildBazelArtifact(workspaceDir, ".apk")
 
         val outDirFile = outputDir.get().asFile
         if (outDirFile.exists()) {
@@ -95,15 +36,9 @@ abstract class BazelBuildApkTask : DefaultTask() {
         outDirFile.mkdirs()
 
         val destApk = File(outDirFile, apkFileName.get())
-        val signing = IdeSigningHelper.InjectedSigning(
-            storeFile = signingStoreFile.get(),
-            storePassword = signingStorePassword.get(),
-            keyAlias = signingKeyAlias.get(),
-            keyPassword = signingKeyPassword.get(),
-            storeType = signingStoreType.get(),
-        )
+        val signing = injectedSigning()
         if (signing.isConfigured) {
-            IdeSigningHelper.reSignApk(builtApk, destApk.toPath(), signing, minSdk.get())
+            IdeSigningHelper.reSign(builtApk, destApk.toPath(), signing, minSdk.get(), isApk = true)
             logger.lifecycle("Re-signed APK with IDE keystore (${signing.keyAlias})")
         } else {
             Files.copy(builtApk, destApk.toPath(), StandardCopyOption.REPLACE_EXISTING)

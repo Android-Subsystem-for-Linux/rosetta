@@ -59,6 +59,40 @@ func (d *device) output(arguments ...string) (string, error) {
 	return string(out), nil
 }
 
+// shell runs argv through `adb shell` with proper quoting and returns trimmed stdout.
+func (d *device) shell(argv ...string) (string, error) {
+	out, err := d.output("shell", quote(argv))
+	return strings.TrimSpace(out), err
+}
+
+// runAs executes argv inside pkg's Android sandbox via `adb shell run-as`.
+func (d *device) runAs(pkg string, argv ...string) (string, error) {
+	return d.shell(append([]string{"run-as", pkg}, argv...)...)
+}
+
+// apkPath returns the on-device base APK path of an installed package.
+func (d *device) apkPath(pkg string) (string, error) {
+	out, err := d.output("shell", "pm", "path", pkg)
+	paths := strings.Fields(out)
+	if err != nil || len(paths) != 1 || !strings.HasPrefix(paths[0], "package:") {
+		return "", fmt.Errorf("%s must be installed as exactly one APK: %q %v", pkg, out, err)
+	}
+	return strings.TrimPrefix(paths[0], "package:"), nil
+}
+
+// installed returns the SHA-256 digest of pkg's installed base APK on the device.
+func (d *device) installed(pkg string) (string, error) {
+	path, err := d.apkPath(pkg)
+	if err != nil {
+		return "", err
+	}
+	sum, err := d.output("shell", "sha256sum", path)
+	if err != nil {
+		return "", err
+	}
+	return strings.Fields(sum)[0], nil
+}
+
 // path names a file inside the device working directory.
 func (d *device) path(name string) string { return d.dir + "/" + name }
 

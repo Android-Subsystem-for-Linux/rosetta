@@ -123,7 +123,10 @@ internal class HiltTaskModuleEmitter(
         add("return %T(\n", TASK_COMPUTE)
         indent()
         add("name = %S,\n", model.taskName)
-        add("dependencies = %L,\n", formatStringListLiteral(model.dependencyNames))
+        add(
+            "dependencies = %L,\n",
+            formatStringCollectionLiteral(model.dependencyNames, "emptyList", "listOf"),
+        )
         add("failurePolicy = %T.%L,\n", FAILURE_POLICY, model.failurePolicy.name)
         add("timeoutMs = %LL,\n", model.timeoutMs)
         add("retryOnFailure = %L,\n", model.retryOnFailure)
@@ -227,9 +230,18 @@ internal class HiltTaskModuleEmitter(
                     add("return %T(\n", TASK_REGISTRATION)
                     indent()
                     add("name = %S,\n", model.taskName)
-                    add("triggers = %L,\n", formatStringSetLiteral(model.triggers))
-                    add("processes = %L,\n", formatStringSetLiteral(model.processes))
-                    add("dependencies = %L,\n", formatStringListLiteral(model.dependencyNames))
+                    add(
+                        "triggers = %L,\n",
+                        formatStringCollectionLiteral(model.triggers, "emptySet", "setOf"),
+                    )
+                    add(
+                        "processes = %L,\n",
+                        formatStringCollectionLiteral(model.processes, "emptySet", "setOf"),
+                    )
+                    add(
+                        "dependencies = %L,\n",
+                        formatStringCollectionLiteral(model.dependencyNames, "emptyList", "listOf"),
+                    )
                     add("failurePolicy = %T.%L,\n", FAILURE_POLICY, model.failurePolicy.name)
                     add("timeoutMs = %LL,\n", model.timeoutMs)
                     add("provider = { task.get() },\n")
@@ -240,22 +252,14 @@ internal class HiltTaskModuleEmitter(
             .build()
     }
 
-    private fun formatStringListLiteral(values: List<String>): CodeBlock {
-        if (values.isEmpty()) return CodeBlock.of("emptyList()")
+    private fun formatStringCollectionLiteral(
+        values: List<String>,
+        emptyFn: String,
+        factoryFn: String,
+    ): CodeBlock {
+        if (values.isEmpty()) return CodeBlock.of("%L()", emptyFn)
         return buildCodeBlock {
-            add("listOf(")
-            values.forEachIndexed { idx, v ->
-                if (idx > 0) add(", ")
-                add("%S", v)
-            }
-            add(")")
-        }
-    }
-
-    private fun formatStringSetLiteral(values: List<String>): CodeBlock {
-        if (values.isEmpty()) return CodeBlock.of("emptySet()")
-        return buildCodeBlock {
-            add("setOf(")
+            add("%L(", factoryFn)
             values.forEachIndexed { idx, v ->
                 if (idx > 0) add(", ")
                 add("%S", v)

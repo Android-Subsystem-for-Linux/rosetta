@@ -1,9 +1,13 @@
 package com.github.rosetta.app
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.ui.res.stringResource
 import com.github.rosetta.sys.display.DisplayInputBridge
 import com.github.rosetta.sys.display.DisplayState
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Unidirectional UI state and action contract for [DisplayActivity]'s Compose remote overlay. */
 @Immutable
@@ -13,19 +17,8 @@ internal data class DisplayUiState(
     val hasAttachedOnce: Boolean = false,
     val unavailable: Boolean = false,
     val activePanel: ActivePanel = ActivePanel.NONE,
-    val touchMode: DisplayInputBridge.TouchMode = DisplayInputBridge.TouchMode.TOUCHPAD,
-    val scaleChoice: Float = DisplayPreferences.SCALE_AUTO,
-    val resolvedScale: Float = 2.0f,
-    val sensitivity: Float = 1.0f,
-    val naturalScroll: Boolean = true,
-    val showVirtualMouse: Boolean = false,
-    val autoShowKeyboard: Boolean = false,
-    val edgePeekHandle: Boolean = true,
-    val orientation: DisplayPreferences.OrientationMode = DisplayPreferences.OrientationMode.AUTO,
-    val orbOnRight: Boolean = true,
-    val orbYFraction: Float = 0.38f,
-    val mousePodXFraction: Float = 0.05f,
-    val mousePodYFraction: Float = 0.85f,
+    val prefs: DisplayPreferences.Snapshot = DisplayPreferences.Snapshot(),
+    val displayDensity: Float = 2.0f,
     val dragLocked: Boolean = false,
     val keyboardOpen: Boolean = false,
     val imeVisible: Boolean = false,
@@ -107,8 +100,25 @@ internal data class DisplayUiState(
         fun onExit()
     }
 
+    val resolvedScale: Float
+        get() = prefs.resolvedScale(displayDensity)
+
     val isConnectedAndReady: Boolean
         get() = !unavailable &&
             displayState.ready &&
             (displayState.surfaceAttached || hasAttachedOnce)
+
+    @Composable
+    fun logicalStatusText(): String {
+        val scale = resolvedScale
+        val hz = if (displayState.refreshMhz > 0) displayState.refreshMhz / 1000 else 60
+        val logicalW = (displayState.width / scale.coerceAtLeast(1f)).roundToInt()
+        val logicalH = (displayState.height / scale.coerceAtLeast(1f)).roundToInt()
+        return if (logicalW > 0 && logicalH > 0) {
+            val scaleStr = String.format(Locale.US, "%.1f×", scale)
+            stringResource(R.string.display_status_logical, logicalW, logicalH, scaleStr, hz)
+        } else {
+            stringResource(R.string.display_status_hz, hz)
+        }
+    }
 }

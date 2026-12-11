@@ -42,7 +42,7 @@ impl ShiftKind {
 }
 
 /// x64 旋转方向；Carry 形式把旧 CF 作为环的一位。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RotateKind {
     Left,
     Right,
@@ -71,7 +71,7 @@ impl CarryBinaryKind {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DoubleShiftKind {
     Left,
     Right,
@@ -84,7 +84,7 @@ impl DoubleShiftKind {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BitTestKind {
     Test,
     Set,
@@ -92,7 +92,7 @@ pub enum BitTestKind {
     Complement,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MultiplyKind {
     Unsigned,
     Signed,
@@ -104,7 +104,7 @@ impl MultiplyKind {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DivideKind {
     Unsigned,
     Signed,
@@ -118,7 +118,7 @@ pub enum UnaryKind {
     Dec,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BitCountKind {
     Popcount,
     LeadingZero,
@@ -133,7 +133,7 @@ impl BitCountKind {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BmiKind {
     Andn,
     Blsi,
@@ -141,13 +141,13 @@ pub enum BmiKind {
     BlsReset,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BitPermuteKind {
     Deposit,
     Extract,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShiftXKind {
     Left,
     Right,

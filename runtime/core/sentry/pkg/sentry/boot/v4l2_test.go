@@ -233,16 +233,16 @@ func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 	task := newVirtgpuTestTask(t, r, ctx, root)
 
 	devPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/video0")}
-	st, err := vfsObj.StatAt(ctx, r.SetupCreds, devPop, &vfs.StatOptions{})
+	st, err := vfsObj.StatAt(ctx, r.RootCreds, devPop, &vfs.StatOptions{})
 	if err != nil || st.Mode&linux.S_IFMT != linux.S_IFCHR || st.RdevMajor != 81 || st.RdevMinor != 0 {
 		t.Fatalf("stat /dev/video0: st=%+v err=%v", st, err)
 	}
-	sysDev, err := readGuestTextFile(ctx, vfsObj, r.SetupCreds, root, "/sys/class/video4linux/video0/dev")
+	sysDev, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/class/video4linux/video0/dev")
 	if err != nil || sysDev != "81:0\n" {
 		t.Fatalf("/sys/class/video4linux/video0/dev = %q, err=%v", sysDev, err)
 	}
 
-	vfd, err := vfsObj.OpenAt(ctx, r.SetupCreds, devPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
+	vfd, err := vfsObj.OpenAt(ctx, r.RootCreds, devPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
 	if err != nil {
 		t.Fatalf("open /dev/video0: %v", err)
 	}

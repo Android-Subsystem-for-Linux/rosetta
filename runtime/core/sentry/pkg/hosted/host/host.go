@@ -55,11 +55,6 @@ type hostSession struct {
 	apk     proxy.AssetFiles
 }
 
-// ErrUnconfirmedBootstrap marks a failed Spawn call whose executor may already
-// hold the syscall message. Other Attach errors either precede delivery or have
-// confirmed the original Binder's death before returning.
-var ErrUnconfirmedBootstrap = errors.New("executor bootstrap outcome is unknown")
-
 func New(process proxy.ProcessHost, apk proxy.AssetFiles) *Host {
 	return &Host{session: hostSession{process: process, apk: apk}}
 }
@@ -123,7 +118,6 @@ type Attachment struct {
 	transport  executorTransport
 	control    *control.Client
 	files      *files.Table
-	GuestLo    uint64
 	GuestHi    uint64
 	PID        int32
 	SyscallTID int32
@@ -146,32 +140,31 @@ func (c *spawnedExecutorCompletion) Resolve(value proxy.SpawnedExecutor) { c.res
 func (c *spawnedExecutorCompletion) Reject(msg string, canceled bool)    { c.reject(msg, canceled) }
 
 func (a *Attachment) Close() error {
-	a.closeOnce.Do(func() {
-		// Revoking the last kill writer terminates the original kernel process.
-		// Transport closure releases the native AIBinder handle; only DetachAsync
-		// confirms original IWorker Binder death.
-		a.Revoke()
-		if a.transport != nil {
-			a.transport.Close()
-		}
-		if a.worker != nil {
-			a.closeErr = goasync.AwaitVoid(context.Background(), a.worker.DetachAsync)
-		}
-	})
-	return a.closeErr
+	return a.closeWith(false)
 }
 
 // abort terminates an executor whose kill pipe may not yet be armed (e.g., when
 // openTransport or transport.Attach fails before KillReceiver::bind), requesting
 // supervisor stop and waiting for original IWorker Binder death.
 func (a *Attachment) abort() error {
+	return a.closeWith(true)
+}
+
+func (a *Attachment) closeWith(abort bool) error {
 	a.closeOnce.Do(func() {
+		// Revoking the last kill writer terminates the original kernel process.
+		// Transport closure releases the native AIBinder handle; only DetachAsync
+		// (or AbortAsync before killArmed) confirms original IWorker Binder death.
 		a.Revoke()
 		if a.transport != nil {
 			a.transport.Close()
 		}
 		if a.worker != nil {
-			a.closeErr = goasync.AwaitVoid(context.Background(), a.worker.AbortAsync)
+			if abort {
+				a.closeErr = goasync.AwaitVoid(context.Background(), a.worker.AbortAsync)
+			} else {
+				a.closeErr = goasync.AwaitVoid(context.Background(), a.worker.DetachAsync)
+			}
 		}
 	})
 	return a.closeErr

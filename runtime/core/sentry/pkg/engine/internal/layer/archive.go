@@ -35,7 +35,7 @@ func (v *View) ExportDirContents(containerDir string, w io.Writer) (retErr error
 			retErr = closeErr
 		}
 	}()
-	arch := &viewArchiver{v: v, tw: tw, links: make(map[inodeID]string)}
+	arch := &viewArchiver{v: v, tarPacker: newTarPacker(tw, nil, mapHostErr)}
 	return arch.walkMergedDir(node, "")
 }
 
@@ -57,7 +57,7 @@ func (v *View) ArchivePath(containerPath string, w io.Writer) (retErr error) {
 			retErr = closeErr
 		}
 	}()
-	arch := &viewArchiver{v: v, tw: tw, links: make(map[inodeID]string)}
+	arch := &viewArchiver{v: v, tarPacker: newTarPacker(tw, nil, mapHostErr)}
 
 	base := path.Base(containerPath)
 	if !node.isDir() {
@@ -66,16 +66,15 @@ func (v *View) ArchivePath(containerPath string, w io.Writer) (retErr error) {
 	if base == "/" || base == "." {
 		return arch.walkMergedDir(node, "")
 	}
-	if err := arch.writeHeader(node, base+"/", tar.TypeDir, "", 0); err != nil {
+	if _, err := arch.writeDirHeader(node.file, &node.stat, base+"/"); err != nil {
 		return err
 	}
 	return arch.walkMergedDir(node, base)
 }
 
 type viewArchiver struct {
-	v     *View
-	tw    *tar.Writer
-	links map[inodeID]string
+	v *View
+	tarPacker
 }
 
 func (a *viewArchiver) walkMergedDir(dirNode *resolvedNode, prefix string) error {
@@ -106,111 +105,9 @@ func (a *viewArchiver) walkMergedDir(dirNode *resolvedNode, prefix string) error
 }
 
 func (a *viewArchiver) writeNode(node *resolvedNode, rel string) error {
-	fileType := uint32(node.stat.Mode) & unix.S_IFMT
-	switch fileType {
-	case unix.S_IFSOCK:
-		return nil
-	case unix.S_IFDIR:
-		if err := a.writeHeader(node, rel+"/", tar.TypeDir, "", 0); err != nil {
-			return err
-		}
+	return a.writeEntry(node.file, &node.stat, rel, func(bool) error {
 		return a.walkMergedDir(node, rel)
-	case unix.S_IFLNK:
-		target, err := node.file.Readlink()
-		if err != nil {
-			return mapHostErr(err)
-		}
-		return a.writeHeader(node, rel, tar.TypeSymlink, target, 0)
-	case unix.S_IFREG:
-		if linked, err := a.writeHardlinkIfSeen(node, rel); linked || err != nil {
-			return err
-		}
-		return a.writeRegular(node, rel)
-	case unix.S_IFIFO:
-		if linked, err := a.writeHardlinkIfSeen(node, rel); linked || err != nil {
-			return err
-		}
-		return a.writeHeader(node, rel, tar.TypeFifo, "", 0)
-	case unix.S_IFCHR, unix.S_IFBLK:
-		if linked, err := a.writeHardlinkIfSeen(node, rel); linked || err != nil {
-			return err
-		}
-		tf := byte(tar.TypeChar)
-		if fileType == unix.S_IFBLK {
-			tf = tar.TypeBlock
-		}
-		return a.writeHeader(node, rel, tf, "", 0)
-	default:
-		return fmt.Errorf("unsupported file mode %#o", node.stat.Mode)
-	}
-}
-
-func (a *viewArchiver) writeHeader(node *resolvedNode, name string, typeflag byte, linkname string, size int64) error {
-	_, paxRecords, err := readXattrs(node.file)
-	if err != nil {
-		return err
-	}
-	mode := int64(node.stat.Mode & 0o7777)
-	if typeflag == tar.TypeSymlink {
-		mode = 0o777
-	}
-	hdr := &tar.Header{
-		Name:       name,
-		Typeflag:   typeflag,
-		Linkname:   linkname,
-		Size:       size,
-		Mode:       mode,
-		Uid:        int(node.stat.Uid),
-		Gid:        int(node.stat.Gid),
-		ModTime:    statTime(node.stat.Mtime),
-		AccessTime: statTime(node.stat.Atime),
-		Devmajor:   int64(node.stat.Rdev_major),
-		Devminor:   int64(node.stat.Rdev_minor),
-		Format:     tar.FormatPAX,
-		PAXRecords: paxRecords,
-	}
-	return a.tw.WriteHeader(hdr)
-}
-
-func (a *viewArchiver) writeRegular(node *resolvedNode, rel string) error {
-	size := int64(node.stat.Size)
-	if size == 0 {
-		return a.writeHeader(node, rel, tar.TypeReg, "", 0)
-	}
-	fd, err := node.file.Open(unix.O_RDONLY)
-	if err != nil {
-		return mapHostErr(err)
-	}
-	data := os.NewFile(uintptr(fd), rel)
-	defer func() { _ = data.Close() }()
-	if err := a.writeHeader(node, rel, tar.TypeReg, "", size); err != nil {
-		return err
-	}
-	_, err = io.CopyN(a.tw, data, size)
-	return err
-}
-
-func (a *viewArchiver) writeHardlinkIfSeen(node *resolvedNode, rel string) (bool, error) {
-	if node.stat.Nlink <= 1 {
-		return false, nil
-	}
-	id := inodeID{dev: unix.Mkdev(node.stat.Dev_major, node.stat.Dev_minor), ino: node.stat.Ino}
-	if first, seen := a.links[id]; seen {
-		hdr := &tar.Header{
-			Name:       rel,
-			Typeflag:   tar.TypeLink,
-			Linkname:   first,
-			Mode:       int64(node.stat.Mode & 0o7777),
-			Uid:        int(node.stat.Uid),
-			Gid:        int(node.stat.Gid),
-			ModTime:    statTime(node.stat.Mtime),
-			AccessTime: statTime(node.stat.Atime),
-			Format:     tar.FormatPAX,
-		}
-		return true, a.tw.WriteHeader(hdr)
-	}
-	a.links[id] = rel
-	return false, nil
+	})
 }
 
 func (v *View) mergedDirNames(dirNode *resolvedNode) ([]string, error) {

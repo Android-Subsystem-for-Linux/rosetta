@@ -61,6 +61,8 @@ class WorkerStore internal constructor(
 
     suspend fun all(): List<Record> = dao.all().map(::record)
 
+    suspend fun readyIds(): List<WorkerId> = dao.readyIds()
+
     suspend fun children(parent: WorkerId): List<Record> = dao.children(parent).map(::record)
 
     suspend fun named(name: String): Record? = dao.named(name)?.let(::record)

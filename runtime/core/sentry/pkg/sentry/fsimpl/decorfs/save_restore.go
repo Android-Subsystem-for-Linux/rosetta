@@ -227,14 +227,7 @@ func (d *dentry) prepareSaveRecursive(ctx context.Context) error {
 	d.saveHandleRW()
 	d.childrenMu.Lock()
 	defer d.childrenMu.Unlock()
-	for childName, child := range d.children {
-		if child == nil {
-			// Unsaved filesystem state may change across save/restore. Remove
-			// negative entries from d.children to ensure that files created
-			// after save are visible after restore.
-			delete(d.children, childName)
-			continue
-		}
+	for _, child := range d.children {
 		if err := child.prepareSaveRecursive(ctx); err != nil {
 			return err
 		}

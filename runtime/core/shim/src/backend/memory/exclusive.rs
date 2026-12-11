@@ -5,8 +5,6 @@ use crate::{
     recovery::{Binding, Layout, Location, Pc},
     source::Isa,
 };
-use dynasmrt::DynasmApi;
-
 impl Compiler {
     pub(in crate::backend) fn exclusive_load(
         &mut self,
@@ -21,9 +19,7 @@ impl Compiler {
         }
         let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        let size = width.bits().trailing_zeros() - 3;
-        self.code
-            .push_u32(0x085f_7c00 | (size << 30) | (u32::from(acquire) << 15) | (rn << 5) | 17);
+        self.emit_ldxr(width, acquire, rn as u8, 17);
         // 固定 scratch 目的使 guest Rn/Rt 别名在真实 Data Abort 时仍有原值。
         // 已完成的 load 从硬件结果恢复，不重新读取可能变化的 guest 内存。
         let bindings = if destination == Register::Zero {
@@ -89,15 +85,7 @@ impl Compiler {
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-        let size = width.bits().trailing_zeros() - 3;
-        self.code.push_u32(
-            0x0800_7c00
-                | (size << 30)
-                | (u32::from(release) << 15)
-                | (u32::from(result) << 16)
-                | (rn << 5)
-                | u32::from(data),
-        );
+        self.emit_stxr(width, release, result, rn as u8, data);
         let mut after = before.clone();
         if direct.is_none() {
             after.push(Binding {

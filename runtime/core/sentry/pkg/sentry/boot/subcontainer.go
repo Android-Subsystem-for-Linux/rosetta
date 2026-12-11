@@ -32,10 +32,10 @@ type SubcontainerOptions struct {
 	ShareIPC string
 }
 
-type subcontainer struct {
-	id        string
-	spec      *specs.Spec
-	creds     *auth.Credentials
+type containerState struct {
+	ID        string
+	Spec      *specs.Spec
+	TaskCreds *auth.Credentials
 	limits    *limits.LimitSet
 	rootMount *vfs.MountNamespace
 	pidNS     *kernel.PIDNamespace
@@ -48,7 +48,7 @@ type subcontainer struct {
 	exitCode  int32
 }
 
-func (s *subcontainer) release(ctx context.Context) {
+func (s *containerState) release(ctx context.Context) {
 	if s.rootMount != nil {
 		s.rootMount.DecRef(ctx)
 		s.rootMount = nil
@@ -67,50 +67,6 @@ func (s *subcontainer) release(ctx context.Context) {
 	}
 }
 
-type containerView struct {
-	id        string
-	spec      *specs.Spec
-	rootMount *vfs.MountNamespace
-	limits    *limits.LimitSet
-	pidNS     *kernel.PIDNamespace
-	utsNS     *kernel.UTSNamespace
-	ipcNS     *kernel.IPCNamespace
-	initTG    *kernel.ThreadGroup
-	initTTY   *kernel.TTY
-	started   bool
-	exited    bool
-}
-
-func (r *Runtime) rootPIDNS() *kernel.PIDNamespace {
-	if r.pidNS != nil {
-		return r.pidNS
-	}
-	if r.Kernel == nil {
-		return nil
-	}
-	return r.Kernel.RootPIDNamespace()
-}
-
-func (r *Runtime) rootUTSNS() *kernel.UTSNamespace {
-	if r.utsNS != nil {
-		return r.utsNS
-	}
-	if r.Kernel == nil {
-		return nil
-	}
-	return r.Kernel.RootUTSNamespace()
-}
-
-func (r *Runtime) rootIPCNS() *kernel.IPCNamespace {
-	if r.ipcNS != nil {
-		return r.ipcNS
-	}
-	if r.Kernel == nil {
-		return nil
-	}
-	return r.Kernel.RootIPCNamespace()
-}
-
 func (r *Runtime) requireKernelLocked() error {
 	if !r.started || r.closed.Load() {
 		return fmt.Errorf("boot: 容器 %q 未运行", r.ID)
@@ -123,51 +79,27 @@ func (r *Runtime) requireRunningLocked() error {
 	return err
 }
 
-func (r *Runtime) containerLocked(cid string) (containerView, error) {
+func (r *Runtime) containerLocked(cid string) (*containerState, error) {
 	if cid == "" || cid == r.ID {
-		return containerView{
-			id:        r.ID,
-			spec:      r.Spec,
-			rootMount: r.rootMount,
-			limits:    r.limits,
-			pidNS:     r.rootPIDNS(),
-			utsNS:     r.rootUTSNS(),
-			ipcNS:     r.rootIPCNS(),
-			initTG:    r.initTG,
-			initTTY:   r.initTTY,
-			started:   r.started,
-			exited:    r.exited,
-		}, nil
+		return &r.containerState, nil
 	}
 	sub := r.subs[cid]
 	if sub == nil {
-		return containerView{}, fmt.Errorf("boot: 容器 %q 不存在", cid)
+		return nil, fmt.Errorf("boot: 容器 %q 不存在", cid)
 	}
-	return containerView{
-		id:        sub.id,
-		spec:      sub.spec,
-		rootMount: sub.rootMount,
-		limits:    sub.limits,
-		pidNS:     sub.pidNS,
-		utsNS:     sub.utsNS,
-		ipcNS:     sub.ipcNS,
-		initTG:    sub.initTG,
-		initTTY:   sub.initTTY,
-		started:   sub.started,
-		exited:    sub.exited,
-	}, nil
+	return sub, nil
 }
 
-func (r *Runtime) requireContainerRunningLocked(cid string) (containerView, error) {
+func (r *Runtime) requireContainerRunningLocked(cid string) (*containerState, error) {
 	if err := r.requireKernelLocked(); err != nil {
-		return containerView{}, err
+		return nil, err
 	}
 	view, err := r.containerLocked(cid)
 	if err != nil {
-		return containerView{}, err
+		return nil, err
 	}
 	if !view.started || view.exited {
-		return containerView{}, fmt.Errorf("boot: 容器 %q 未运行", view.id)
+		return nil, fmt.Errorf("boot: 容器 %q 未运行", view.ID)
 	}
 	return view, nil
 }
@@ -181,7 +113,7 @@ func (r *Runtime) containerMountNamespace(cid string) (*vfs.MountNamespace, erro
 	}
 	mounts := view.initTG.Leader().GetMountNamespace()
 	if mounts == nil {
-		return nil, fmt.Errorf("boot: 容器 %q 的挂载命名空间已退出", view.id)
+		return nil, fmt.Errorf("boot: 容器 %q 的挂载命名空间已退出", view.ID)
 	}
 	return mounts, nil
 }
@@ -229,14 +161,14 @@ func (r *Runtime) CreateSubcontainer(id string, spec *specs.Spec, sources Source
 	if err != nil {
 		return err
 	}
-	sub := &subcontainer{
-		id:     id,
-		spec:   spec,
-		creds:  taskCreds,
-		limits: limitSet,
-		pidNS:  pidNS,
-		utsNS:  utsNS,
-		ipcNS:  ipcNS,
+	sub := &containerState{
+		ID:        id,
+		Spec:      spec,
+		TaskCreds: taskCreds,
+		limits:    limitSet,
+		pidNS:     pidNS,
+		utsNS:     utsNS,
+		ipcNS:     ipcNS,
 	}
 	mns, err := r.mountRootFor(id, spec, sources, pidNS, utsNS, ipcNS)
 	if err != nil {
@@ -245,7 +177,7 @@ func (r *Runtime) CreateSubcontainer(id string, spec *specs.Spec, sources Source
 	}
 	sub.rootMount = mns
 	if r.subs == nil {
-		r.subs = make(map[string]*subcontainer)
+		r.subs = make(map[string]*containerState)
 	}
 	r.subs[id] = sub
 	return nil
@@ -277,7 +209,7 @@ func (r *Runtime) subcontainerNamespacesLocked(
 		utsNS = kernel.NewUTSNamespace(spec.Hostname, domainname, r.UserNS)
 		utsNS.SetInode(r.Kernel.GetNamespaceInode(ctx, utsNS).(*nsfs.Inode))
 	} else {
-		utsNS = r.rootUTSNS()
+		utsNS = r.utsNS
 		utsNS.IncRef()
 	}
 
@@ -301,7 +233,7 @@ func (r *Runtime) subcontainerNamespacesLocked(
 		}
 		ipcNS.SetInode(r.Kernel.GetNamespaceInode(ctx, ipcNS).(*nsfs.Inode))
 	default:
-		ipcNS = r.rootIPCNS()
+		ipcNS = r.ipcNS
 		ipcNS.IncRef()
 	}
 	return pidNS, utsNS, ipcNS, nil
@@ -323,17 +255,17 @@ func (r *Runtime) StartSubcontainer(id string, stdio [3]int) (int32, error) {
 		return 0, fmt.Errorf("boot: 子容器 %q 已启动", id)
 	}
 	ctx := r.Kernel.SupervisorContext()
-	fdTable, tty, err := r.importStdioFor(id, stdio, sub.creds, sub.spec.Process.Terminal, false)
+	fdTable, tty, err := r.importStdioFor(id, stdio, sub.TaskCreds, sub.Spec.Process.Terminal, false)
 	if err != nil {
 		return 0, err
 	}
 	defer fdTable.DecRef(ctx)
-	groups, err := r.initialCgroupsFor(id, sub.spec)
+	groups, err := r.initialCgroupsFor(id, sub.Spec)
 	if err != nil {
 		return 0, err
 	}
-	process := sub.spec.Process
-	environment, err := user.MaybeAddExecUserHome(ctx, sub.rootMount, sub.creds.RealKUID, process.Env)
+	process := sub.Spec.Process
+	environment, err := user.MaybeAddExecUserHome(ctx, sub.rootMount, sub.TaskCreds.RealKUID, process.Env)
 	if err != nil {
 		return 0, fmt.Errorf("boot: 子容器 %q 的 HOME: %w", id, err)
 	}
@@ -347,7 +279,7 @@ func (r *Runtime) StartSubcontainer(id string, stdio [3]int) (int32, error) {
 		Argv:             process.Args,
 		Envv:             environment,
 		WorkingDirectory: cwd,
-		Credentials:      sub.creds,
+		Credentials:      sub.TaskCreds,
 		FDTable:          fdTable,
 		Umask:            processUmask(process),
 		Limits:           sub.limits,
@@ -462,7 +394,7 @@ func (r *Runtime) removeContainerCgroups(ctx context.Context, id string) {
 		}
 		controllerRoot := vfs.MakeVirtualDentry(controller.Mount, controller.Root)
 		pop := &vfs.PathOperation{Root: controllerRoot, Start: controllerRoot, Path: fspath.Parse(id)}
-		err := fs.RmdirAt(ctx, r.SetupCreds, pop)
+		err := fs.RmdirAt(ctx, r.RootCreds, pop)
 		if err != nil && !linuxerr.Equals(linuxerr.ENOENT, err) {
 			// Best-effort cleanup of empty cgroup directories on subcontainer destroy.
 			continue

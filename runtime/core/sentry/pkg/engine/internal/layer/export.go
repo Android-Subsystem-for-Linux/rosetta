@@ -2,13 +2,11 @@ package layer
 
 import (
 	"archive/tar"
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
@@ -39,11 +37,7 @@ func Export(host *decorfs.Host, dir string, w io.Writer, sourceDateEpoch *time.T
 		}
 	}()
 
-	e := &exporter{
-		tw:    tw,
-		epoch: sourceDateEpoch,
-		links: make(map[inodeID]string),
-	}
+	e := &exporter{tarPacker: newTarPacker(tw, sourceDateEpoch, nil)}
 	opaque, _, err := readXattrs(root)
 	if err != nil {
 		return fmt.Errorf("layer root %s: %w", dir, err)
@@ -61,24 +55,14 @@ func Export(host *decorfs.Host, dir string, w io.Writer, sourceDateEpoch *time.T
 }
 
 type exporter struct {
-	tw    *tar.Writer
-	epoch *time.Time
-	links map[inodeID]string
+	tarPacker
 }
 
 func (e *exporter) walkDir(dir *decorfs.HostFile, prefix string) error {
-	fd, err := dir.Open(unix.O_RDONLY | unix.O_DIRECTORY)
+	entries, err := readDirSortedRaw(dir)
 	if err != nil {
 		return err
 	}
-	entries, err := dir.ReadDir(fd)
-	_ = unix.Close(fd)
-	if err != nil {
-		return err
-	}
-	slices.SortFunc(entries, func(a, b decorfs.HostDirent) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
 	for _, entry := range entries {
 		child, err := dir.Lookup(entry.Name)
 		if errors.Is(err, unix.ENOENT) {
@@ -105,111 +89,14 @@ func (e *exporter) exportEntry(file *decorfs.HostFile, rel string) error {
 	if err := file.Stat(file.FD(), &stat); err != nil {
 		return err
 	}
-	fileType := uint32(stat.Mode) & unix.S_IFMT
-	if fileType == unix.S_IFSOCK {
-		// Tar archives cannot represent sockets, matching containerd/moby archive.
-		return nil
-	}
-
-	opaque, paxRecords, err := readXattrs(file)
-	if err != nil {
-		return err
-	}
-	hdr := &tar.Header{
-		Name:       rel,
-		Mode:       int64(stat.Mode & 0o7777),
-		Uid:        int(stat.Uid),
-		Gid:        int(stat.Gid),
-		ModTime:    e.clampTime(statTime(stat.Mtime)),
-		AccessTime: e.clampTime(statTime(stat.Atime)),
-		Format:     tar.FormatPAX,
-		PAXRecords: paxRecords,
-	}
-
-	switch fileType {
-	case unix.S_IFDIR:
-		hdr.Typeflag = tar.TypeDir
-		hdr.Name = rel + "/"
-		if err := e.tw.WriteHeader(hdr); err != nil {
-			return err
-		}
+	return e.writeEntry(file, &stat, rel, func(opaque bool) error {
 		if opaque {
 			if err := e.writeOpaque(rel, statTime(stat.Mtime)); err != nil {
 				return err
 			}
 		}
 		return e.walkDir(file, rel)
-	case unix.S_IFLNK:
-		target, err := file.Readlink()
-		if err != nil {
-			return err
-		}
-		hdr.Typeflag = tar.TypeSymlink
-		hdr.Linkname = target
-		hdr.Mode = 0o777
-		return e.tw.WriteHeader(hdr)
-	case unix.S_IFREG:
-		if linked, err := e.writeHardlinkIfSeen(&stat, hdr, rel); linked || err != nil {
-			return err
-		}
-		return e.writeRegular(file, hdr, int64(stat.Size))
-	case unix.S_IFIFO:
-		if linked, err := e.writeHardlinkIfSeen(&stat, hdr, rel); linked || err != nil {
-			return err
-		}
-		hdr.Typeflag = tar.TypeFifo
-		return e.tw.WriteHeader(hdr)
-	case unix.S_IFCHR, unix.S_IFBLK:
-		if linked, err := e.writeHardlinkIfSeen(&stat, hdr, rel); linked || err != nil {
-			return err
-		}
-		if fileType == unix.S_IFCHR {
-			hdr.Typeflag = tar.TypeChar
-		} else {
-			hdr.Typeflag = tar.TypeBlock
-		}
-		hdr.Devmajor = int64(stat.Rdev_major)
-		hdr.Devminor = int64(stat.Rdev_minor)
-		return e.tw.WriteHeader(hdr)
-	default:
-		return fmt.Errorf("unsupported file mode %#o", stat.Mode)
-	}
-}
-
-func (e *exporter) writeRegular(file *decorfs.HostFile, hdr *tar.Header, size int64) error {
-	hdr.Typeflag = tar.TypeReg
-	hdr.Size = size
-	if size == 0 {
-		// Empty files (including 0000-mode .wh.* markers) need no data FD open.
-		return e.tw.WriteHeader(hdr)
-	}
-	fd, err := file.Open(unix.O_RDONLY)
-	if err != nil {
-		return err
-	}
-	data := os.NewFile(uintptr(fd), hdr.Name)
-	defer func() { _ = data.Close() }()
-	if err := e.tw.WriteHeader(hdr); err != nil {
-		return err
-	}
-	_, err = io.CopyN(e.tw, data, size)
-	return err
-}
-
-func (e *exporter) writeHardlinkIfSeen(stat *unix.Statx_t, hdr *tar.Header, rel string) (bool, error) {
-	if stat.Nlink <= 1 {
-		return false, nil
-	}
-	id := inodeID{dev: unix.Mkdev(stat.Dev_major, stat.Dev_minor), ino: stat.Ino}
-	if first, seen := e.links[id]; seen {
-		hdr.Typeflag = tar.TypeLink
-		hdr.Linkname = first
-		hdr.Size = 0
-		hdr.PAXRecords = nil
-		return true, e.tw.WriteHeader(hdr)
-	}
-	e.links[id] = rel
-	return false, nil
+	})
 }
 
 func (e *exporter) writeOpaque(dir string, mtime time.Time) error {
@@ -226,9 +113,150 @@ func (e *exporter) writeOpaque(dir string, mtime time.Time) error {
 	})
 }
 
-func (e *exporter) clampTime(t time.Time) time.Time {
-	if e.epoch != nil && t.After(*e.epoch) {
-		return *e.epoch
+// tarPacker writes decorfs entries into a tar stream with hardlink
+// deduplication, optional timestamp clamping (Export), and optional host error
+// mapping (Archive).
+type tarPacker struct {
+	tw     *tar.Writer
+	epoch  *time.Time
+	links  map[inodeID]string
+	mapErr func(error) error
+}
+
+func newTarPacker(tw *tar.Writer, epoch *time.Time, mapErr func(error) error) tarPacker {
+	return tarPacker{
+		tw:     tw,
+		epoch:  epoch,
+		links:  make(map[inodeID]string),
+		mapErr: mapErr,
+	}
+}
+
+func (p *tarPacker) wrapErr(err error) error {
+	if err != nil && p.mapErr != nil {
+		return p.mapErr(err)
+	}
+	return err
+}
+
+func (p *tarPacker) writeDirHeader(file *decorfs.HostFile, stat *unix.Statx_t, name string) (bool, error) {
+	opaque, paxRecords, err := readXattrs(file)
+	if err != nil {
+		return false, err
+	}
+	hdr := p.baseHeader(stat, name, paxRecords)
+	hdr.Typeflag = tar.TypeDir
+	return opaque, p.tw.WriteHeader(hdr)
+}
+
+func (p *tarPacker) writeEntry(file *decorfs.HostFile, stat *unix.Statx_t, rel string, onDir func(opaque bool) error) error {
+	fileType := uint32(stat.Mode) & unix.S_IFMT
+	if fileType == unix.S_IFSOCK {
+		// Tar archives cannot represent sockets, matching containerd/moby archive.
+		return nil
+	}
+	opaque, paxRecords, err := readXattrs(file)
+	if err != nil {
+		return err
+	}
+	hdr := p.baseHeader(stat, rel, paxRecords)
+	switch fileType {
+	case unix.S_IFDIR:
+		hdr.Typeflag = tar.TypeDir
+		hdr.Name = rel + "/"
+		if err := p.tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		return onDir(opaque)
+	case unix.S_IFLNK:
+		target, err := file.Readlink()
+		if err != nil {
+			return p.wrapErr(err)
+		}
+		hdr.Typeflag = tar.TypeSymlink
+		hdr.Linkname = target
+		hdr.Mode = 0o777
+		return p.tw.WriteHeader(hdr)
+	case unix.S_IFREG:
+		if linked, err := p.writeHardlinkIfSeen(stat, hdr, rel); linked || err != nil {
+			return err
+		}
+		return p.writeRegular(file, hdr, int64(stat.Size))
+	case unix.S_IFIFO:
+		if linked, err := p.writeHardlinkIfSeen(stat, hdr, rel); linked || err != nil {
+			return err
+		}
+		hdr.Typeflag = tar.TypeFifo
+		return p.tw.WriteHeader(hdr)
+	case unix.S_IFCHR, unix.S_IFBLK:
+		if linked, err := p.writeHardlinkIfSeen(stat, hdr, rel); linked || err != nil {
+			return err
+		}
+		if fileType == unix.S_IFCHR {
+			hdr.Typeflag = tar.TypeChar
+		} else {
+			hdr.Typeflag = tar.TypeBlock
+		}
+		hdr.Devmajor = int64(stat.Rdev_major)
+		hdr.Devminor = int64(stat.Rdev_minor)
+		return p.tw.WriteHeader(hdr)
+	default:
+		return fmt.Errorf("unsupported file mode %#o", stat.Mode)
+	}
+}
+
+func (p *tarPacker) baseHeader(stat *unix.Statx_t, name string, paxRecords map[string]string) *tar.Header {
+	return &tar.Header{
+		Name:       name,
+		Mode:       int64(stat.Mode & 0o7777),
+		Uid:        int(stat.Uid),
+		Gid:        int(stat.Gid),
+		ModTime:    p.clampTime(statTime(stat.Mtime)),
+		AccessTime: p.clampTime(statTime(stat.Atime)),
+		Format:     tar.FormatPAX,
+		PAXRecords: paxRecords,
+	}
+}
+
+func (p *tarPacker) writeRegular(file *decorfs.HostFile, hdr *tar.Header, size int64) error {
+	hdr.Typeflag = tar.TypeReg
+	hdr.Size = size
+	if size == 0 {
+		// Empty files (including 0000-mode .wh.* markers) need no data FD open.
+		return p.tw.WriteHeader(hdr)
+	}
+	fd, err := file.Open(unix.O_RDONLY)
+	if err != nil {
+		return p.wrapErr(err)
+	}
+	data := os.NewFile(uintptr(fd), hdr.Name)
+	defer func() { _ = data.Close() }()
+	if err := p.tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err = io.CopyN(p.tw, data, size)
+	return err
+}
+
+func (p *tarPacker) writeHardlinkIfSeen(stat *unix.Statx_t, hdr *tar.Header, rel string) (bool, error) {
+	if stat.Nlink <= 1 {
+		return false, nil
+	}
+	id := inodeID{dev: unix.Mkdev(stat.Dev_major, stat.Dev_minor), ino: stat.Ino}
+	if first, seen := p.links[id]; seen {
+		hdr.Typeflag = tar.TypeLink
+		hdr.Linkname = first
+		hdr.Size = 0
+		hdr.PAXRecords = nil
+		return true, p.tw.WriteHeader(hdr)
+	}
+	p.links[id] = rel
+	return false, nil
+}
+
+func (p *tarPacker) clampTime(t time.Time) time.Time {
+	if p.epoch != nil && t.After(*p.epoch) {
+		return *p.epoch
 	}
 	return t
 }

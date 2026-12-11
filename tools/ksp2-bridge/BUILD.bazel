@@ -8,6 +8,8 @@ kt_jvm_binary(
     srcs = ["Ksp2BridgeMain.kt"],
     main_class = "buildtools.ksp2.Ksp2BridgeMain",
     deps = [
+        "//tools/bridge-common:bridge_common",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
         "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_aa_embeddable",
         "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_api",
         "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_common_deps",

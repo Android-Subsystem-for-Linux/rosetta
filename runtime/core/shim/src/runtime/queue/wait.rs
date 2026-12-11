@@ -137,23 +137,11 @@ impl<'q> Thread<'q> {
                 }
                 continue;
             }
-            let result = unsafe {
-                libc::syscall(
-                    libc::SYS_futex,
-                    self.queue
-                        .word(CONTEXT_QUEUE_NUM_THREADS_TO_WAKEUP_OFFSET)
-                        .as_ptr(),
-                    libc::FUTEX_WAIT,
-                    0u32,
-                    std::ptr::null::<libc::timespec>(),
-                )
-            };
-            if result < 0 {
-                let error = io::Error::last_os_error();
-                if !matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) {
-                    return Err(error);
-                }
-            }
+            crate::runtime::futex::wait(
+                self.queue.word(CONTEXT_QUEUE_NUM_THREADS_TO_WAKEUP_OFFSET),
+                0,
+                crate::runtime::futex::Scope::Shared,
+            )?;
         }
     }
 }

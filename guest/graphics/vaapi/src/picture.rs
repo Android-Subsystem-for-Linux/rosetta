@@ -4,7 +4,7 @@ pub(crate) use crate::bitstream::read_pod;
 use crate::{
     bitstream::append_annexb_slice,
     config::profile_to_v4l2_fourcc,
-    driver::{Driver, DriverState, SurfState, get_driver, lock_decoder},
+    driver::{Buffer, Context, Driver, DriverState, SurfState, get_driver, lock_decoder},
     h264, hevc, sys,
     v4l2::{DequeueResult, V4l2Decoder, V4l2Frame},
 };
@@ -13,6 +13,7 @@ use rustix::{
     fs::{MemfdFlags, ftruncate, memfd_create},
 };
 use std::{
+    collections::HashMap,
     ffi::{c_int, c_void},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -24,12 +25,11 @@ const POLL_SLICE: Duration = Duration::from_millis(20);
 const DRAIN_IDLE_THRESHOLD: Duration = Duration::from_millis(400);
 
 pub(crate) fn probe_first_slice(
-    st: &DriverState,
+    buffers: &HashMap<sys::VABufferID, Buffer>,
     first_slice_id: sys::VABufferID,
     span: Option<(u32, u32)>,
 ) -> Result<&[u8], sys::VAStatus> {
-    let first_buf = st
-        .buffers
+    let first_buf = buffers
         .get(&first_slice_id)
         .ok_or(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)?;
     let first_len = (first_buf.elem_size as usize).saturating_mul(first_buf.num_elements as usize);
@@ -53,14 +53,14 @@ pub(crate) fn probe_first_slice(
 }
 
 pub(crate) fn append_coded_slices<S: Copy>(
-    st: &DriverState,
+    buffers: &HashMap<sys::VABufferID, Buffer>,
     pic_bufs: &[sys::VABufferID],
     staging: &mut Vec<u8>,
     slice_span: fn(&S) -> (u32, u32),
 ) {
     let mut pending_sp_id: Option<sys::VABufferID> = None;
     for &bid in pic_bufs {
-        let Some(b) = st.buffers.get(&bid) else {
+        let Some(b) = buffers.get(&bid) else {
             continue;
         };
         if b.buf_type == sys::VASliceParameterBufferType {
@@ -68,7 +68,7 @@ pub(crate) fn append_coded_slices<S: Copy>(
         } else if b.buf_type == sys::VASliceDataBufferType {
             let total = (b.elem_size as usize).saturating_mul(b.num_elements as usize);
             let slice_data = b.data.get(..total).unwrap_or(&[]);
-            if let Some(sp_buf) = pending_sp_id.take().and_then(|id| st.buffers.get(&id))
+            if let Some(sp_buf) = pending_sp_id.take().and_then(|id| buffers.get(&id))
                 && (sp_buf.elem_size as usize) >= std::mem::size_of::<S>()
             {
                 let stride = sp_buf.elem_size as usize;
@@ -100,24 +100,27 @@ fn bind_dequeued_frame(st: &mut DriverState, ctx_id: sys::VAContextID, f: V4l2Fr
         .surfaces
         .iter()
         .find(|(_, s)| {
-            s.owner_ctx == Some(ctx_id)
-                && s.state == SurfState::Decoding
-                && s.pending_pts == f.pts_us
+            matches!(
+                s.state,
+                SurfState::Decoding { owner_ctx, pts } if owner_ctx == ctx_id && pts == f.pts_us
+            )
         })
         .map(|(&id, _)| id)
         .or_else(|| {
             let sid = (f.pts_us & 0xff_ffff) as sys::VASurfaceID;
             st.surfaces
                 .get(&sid)
-                .filter(|s| s.owner_ctx == Some(ctx_id))
+                .filter(|s| s.owner_ctx() == Some(ctx_id))
                 .map(|_| sid)
         });
 
     if let Some(sid) = matched_id {
         st.release_surface_capture(sid);
         if let Some(s) = st.surfaces.get_mut(&sid) {
-            s.frame = Some(f);
-            s.state = SurfState::Ready;
+            s.state = SurfState::Ready {
+                owner_ctx: ctx_id,
+                frame: f,
+            };
             return true;
         }
     }
@@ -150,33 +153,21 @@ fn poll_ready_captures(d: &Driver, ctx_id: sys::VAContextID, mut timeout: Durati
 }
 
 fn pack_passthrough_frame(
-    st: &mut DriverState,
-    ctx_id: sys::VAContextID,
+    c: &mut Context,
+    buffers: &HashMap<sys::VABufferID, Buffer>,
 ) -> Result<bool, sys::VAStatus> {
-    let (pic_bufs, mut staging) = {
-        let c = st
-            .contexts
-            .get_mut(&ctx_id)
-            .ok_or(sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus)?;
-        let mut s = std::mem::take(&mut c.staging);
-        s.clear();
-        (c.pic_bufs.clone(), s)
-    };
-    for &bid in &pic_bufs {
-        if let Some(b) = st.buffers.get(&bid)
+    c.staging.clear();
+    for &bid in &c.pic_bufs {
+        if let Some(b) = buffers.get(&bid)
             && b.buf_type == sys::VASliceDataBufferType
         {
             let total = (b.elem_size as usize).saturating_mul(b.num_elements as usize);
             if let Some(slice) = b.data.get(..total) {
-                staging.extend_from_slice(slice);
+                c.staging.extend_from_slice(slice);
             }
         }
     }
-    let ok = !staging.is_empty();
-    if let Some(c) = st.contexts.get_mut(&ctx_id) {
-        c.staging = staging;
-    }
-    if ok {
+    if !c.staging.is_empty() {
         Ok(false)
     } else {
         Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)
@@ -199,8 +190,9 @@ pub(crate) unsafe extern "C" fn va_begin_picture(
     }
     st.release_surface_capture(target);
     if let Some(s) = st.surfaces.get_mut(&target) {
-        s.owner_ctx = Some(context);
-        s.state = SurfState::Idle;
+        s.state = SurfState::Idle {
+            owner_ctx: Some(context),
+        };
     }
     if let Some(c) = st.contexts.get_mut(&context) {
         c.cur_target = Some(target);
@@ -236,62 +228,58 @@ pub(crate) unsafe extern "C" fn va_end_picture(
     // SAFETY: Caller passes valid `ctx`.
     let d = unsafe { get_driver(ctx) };
     let mut st = d.lock_state();
-    let (target_id, out_fcc, dec) = {
-        let Some(c) = st.contexts.get_mut(&context) else {
-            return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    let DriverState {
+        contexts,
+        surfaces,
+        buffers,
+        ..
+    } = &mut *st;
+    let Some(c) = contexts.get_mut(&context) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
+    let Some(target_id) = c.cur_target else {
+        return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
+    };
+    let out_fcc = profile_to_v4l2_fourcc(c.profile);
+    if c.dec.is_none() {
+        let cap_fcc = if c.rt_format == sys::VA_RT_FORMAT_YUV420_10 {
+            sys::ASL_V4L2_PIX_FMT_P010
+        } else {
+            sys::ASL_V4L2_PIX_FMT_NV12
         };
-        let Some(target) = c.cur_target else {
-            return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
-        };
-        let out_fcc = profile_to_v4l2_fourcc(c.profile);
-        if c.dec.is_none() {
-            let cap_fcc = if c.rt_format == sys::VA_RT_FORMAT_YUV420_10 {
-                sys::ASL_V4L2_PIX_FMT_P010
-            } else {
-                sys::ASL_V4L2_PIX_FMT_NV12
-            };
-            let Ok(dec) = V4l2Decoder::open(out_fcc, cap_fcc, c.width, c.height, c.num_targets + 8)
-            else {
-                return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
-            };
-            c.dec = Some(Arc::new(Mutex::new(dec)));
-        }
-        let Some(dec) = c.dec.as_ref().map(Arc::clone) else {
+        let Ok(dec) = V4l2Decoder::open(out_fcc, cap_fcc, c.width, c.height, c.num_targets + 8)
+        else {
             return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
         };
-        (target, out_fcc, dec)
-    };
-    if !st.surfaces.contains_key(&target_id) {
-        return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
+        c.dec = Some(Arc::new(Mutex::new(dec)));
     }
+    let Some(dec) = c.dec.as_ref().map(Arc::clone) else {
+        return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
+    };
+    let Some(surface) = surfaces.get_mut(&target_id) else {
+        return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
+    };
 
     let pack_res = if out_fcc == sys::ASL_V4L2_PIX_FMT_H264 {
-        h264::pack_frame(&mut st, context)
+        h264::pack_frame(c, buffers)
     } else if out_fcc == sys::ASL_V4L2_PIX_FMT_HEVC {
-        hevc::pack_frame(&mut st, context)
+        hevc::pack_frame(c, buffers)
     } else {
-        pack_passthrough_frame(&mut st, context)
+        pack_passthrough_frame(c, buffers)
     };
-    if let Some(c) = st.contexts.get_mut(&context) {
-        c.pic_bufs.clear();
-    }
+    c.pic_bufs.clear();
     let keyframe = match pack_res {
         Ok(k) => k,
         Err(status) => return status,
     };
 
-    let (pts, data) = {
-        let Some(c) = st.contexts.get_mut(&context) else {
-            return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
-        };
-        c.submit_gen = c.submit_gen.wrapping_add(1);
-        let pts = (i64::from(c.submit_gen) << 24) | i64::from(target_id & 0xff_ffff);
-        (pts, std::mem::take(&mut c.staging))
+    c.submit_gen = c.submit_gen.wrapping_add(1);
+    let pts = (i64::from(c.submit_gen) << 24) | i64::from(target_id & 0xff_ffff);
+    let data = std::mem::take(&mut c.staging);
+    surface.state = SurfState::Decoding {
+        owner_ctx: context,
+        pts,
     };
-    if let Some(s) = st.surfaces.get_mut(&target_id) {
-        s.pending_pts = pts;
-        s.state = SurfState::Decoding;
-    }
     drop(st);
 
     let submit_ok = lock_decoder(&dec)
@@ -306,9 +294,11 @@ pub(crate) unsafe extern "C" fn va_end_picture(
         }
         if !submit_ok
             && let Some(s) = st.surfaces.get_mut(&target_id)
-            && s.pending_pts == pts
+            && matches!(s.state, SurfState::Decoding { pts: p, .. } if p == pts)
         {
-            s.state = SurfState::Idle;
+            s.state = SurfState::Idle {
+                owner_ctx: Some(context),
+            };
         }
     }
     if !submit_ok {
@@ -329,11 +319,11 @@ pub(crate) fn sync_surface(
         let Some(s) = st.surfaces.get(&surface_id) else {
             return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
         };
-        if s.state == SurfState::Ready || s.state == SurfState::Idle {
-            return sys::VA_STATUS_SUCCESS as sys::VAStatus;
-        }
-        let Some(cid) = s.owner_ctx else {
-            return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
+        let cid = match s.state {
+            SurfState::Ready { .. } | SurfState::Idle { .. } => {
+                return sys::VA_STATUS_SUCCESS as sys::VAStatus;
+            }
+            SurfState::Decoding { owner_ctx, .. } => owner_ctx,
         };
         if st.contexts.get(&cid).and_then(|c| c.dec.as_ref()).is_none() {
             return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
@@ -344,8 +334,10 @@ pub(crate) fn sync_surface(
     if timeout == Some(Duration::ZERO) {
         poll_ready_captures(d, ctx_id, Duration::ZERO);
         return match d.lock_state().surfaces.get(&surface_id).map(|s| s.state) {
-            Some(SurfState::Ready | SurfState::Idle) => sys::VA_STATUS_SUCCESS as sys::VAStatus,
-            Some(SurfState::Decoding) => sys::VA_STATUS_ERROR_TIMEDOUT as sys::VAStatus,
+            Some(SurfState::Ready { .. } | SurfState::Idle { .. }) => {
+                sys::VA_STATUS_SUCCESS as sys::VAStatus
+            }
+            Some(SurfState::Decoding { .. }) => sys::VA_STATUS_ERROR_TIMEDOUT as sys::VAStatus,
             None => sys::VA_STATUS_ERROR_DECODING_ERROR as sys::VAStatus,
         };
     }
@@ -359,7 +351,7 @@ pub(crate) fn sync_surface(
             if !st
                 .surfaces
                 .get(&surface_id)
-                .is_some_and(|s| s.state == SurfState::Decoding)
+                .is_some_and(|s| matches!(s.state, SurfState::Decoding { .. }))
             {
                 break;
             }
@@ -404,7 +396,7 @@ pub(crate) fn sync_surface(
     if d.lock_state()
         .surfaces
         .get(&surface_id)
-        .is_some_and(|s| s.state == SurfState::Ready)
+        .is_some_and(|s| matches!(s.state, SurfState::Ready { .. }))
     {
         sys::VA_STATUS_SUCCESS as sys::VAStatus
     } else {
@@ -442,24 +434,17 @@ pub(crate) unsafe extern "C" fn va_query_surface_status(
     }
     // SAFETY: Caller passes valid `ctx`.
     let d = unsafe { get_driver(ctx) };
-    let Some((state, owner_ctx)) = d
-        .lock_state()
-        .surfaces
-        .get(&target)
-        .map(|s| (s.state, s.owner_ctx))
-    else {
+    let Some(state) = d.lock_state().surfaces.get(&target).map(|s| s.state) else {
         return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
     };
-    if state == SurfState::Decoding
-        && let Some(cid) = owner_ctx
-    {
+    if let SurfState::Decoding { owner_ctx: cid, .. } = state {
         poll_ready_captures(d, cid, Duration::ZERO);
     }
     let decoding = d
         .lock_state()
         .surfaces
         .get(&target)
-        .is_some_and(|s| s.state == SurfState::Decoding);
+        .is_some_and(|s| matches!(s.state, SurfState::Decoding { .. }));
     // SAFETY: `status` was checked non-null.
     unsafe {
         *status = if decoding {
@@ -480,7 +465,7 @@ fn export_surface_dmabuf(
         let Some(s) = st.surfaces.get(&surface_id) else {
             return Err(sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus);
         };
-        if s.state == SurfState::Idle && s.frame.is_none() {
+        if matches!(s.state, SurfState::Idle { .. }) {
             Some((s.rt_format, s.width, s.height))
         } else {
             None
@@ -535,11 +520,10 @@ fn export_surface_dmabuf(
     }
     let (f, dec) = {
         let st = d.lock_state();
-        let Some((f, owner_ctx)) = st
-            .surfaces
-            .get(&surface_id)
-            .and_then(|s| Some((s.frame?, s.owner_ctx?)))
-        else {
+        let Some((f, owner_ctx)) = st.surfaces.get(&surface_id).and_then(|s| match s.state {
+            SurfState::Ready { owner_ctx, frame } => Some((frame, owner_ctx)),
+            _ => None,
+        }) else {
             return Err(sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus);
         };
         let Some(dec) = st.contexts.get(&owner_ctx).and_then(|c| c.dec.as_ref()) else {

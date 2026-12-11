@@ -12,11 +12,6 @@ filegroup(
     srcs = glob(["src/**/*.rs"]),
 )
 
-filegroup(
-    name = "rust_srcs",
-    srcs = glob(["**/*.rs"]),
-)
-
 rust_library(
     name = "shim_abi",
     srcs = glob(["src/**/*.rs"]),

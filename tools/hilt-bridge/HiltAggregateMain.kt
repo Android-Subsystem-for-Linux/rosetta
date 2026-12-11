@@ -1,5 +1,6 @@
 package buildtools.hilt
 
+import buildtools.common.BridgeSupport
 import com.squareup.javapoet.ClassName
 import dagger.hilt.processor.internal.root.ir.AggregatedDepsIr
 import dagger.hilt.processor.internal.root.ir.AggregatedEarlyEntryPointIr
@@ -12,15 +13,9 @@ import dagger.hilt.processor.internal.root.ir.ComponentTreeDepsIr
 import dagger.hilt.processor.internal.root.ir.ComponentTreeDepsIrCreator
 import dagger.hilt.processor.internal.root.ir.DefineComponentClassesIr
 import dagger.hilt.processor.internal.root.ir.ProcessedRootSentinelIr
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileOutputStream
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.time.LocalDateTime
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import org.objectweb.asm.Opcodes
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -30,11 +25,9 @@ import org.slf4j.LoggerFactory
  * Scans transitive runtime JARs via ASM and emits ComponentTreeDeps, proxy, and root sentinel sources.
  */
 object HiltAggregateMain {
-    private val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
-
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val args = expandArgs(rawArgs)
+        val args = BridgeSupport.expandArgs(rawArgs)
         val inputJars = mutableListOf<File>()
         var outSrcJar: Path? = null
         var disableCrossCompilationRootValidation = false
@@ -86,7 +79,7 @@ object HiltAggregateMain {
                 generateProcessedRootSentinels(workDir.toFile(), rootsToProcess.map { it.root })
             }
 
-            zipDeterministic(workDir, targetJar)
+            BridgeSupport.zipDeterministic(workDir, targetJar)
         } finally {
             workDir.toFile().deleteRecursively()
         }
@@ -162,36 +155,6 @@ object HiltAggregateMain {
         val method = cls.getMethod("generate", ClassName::class.java)
         for (root in roots) {
             method.invoke(gen, root)
-        }
-    }
-
-    private fun expandArgs(rawArgs: Array<String>): List<String> = buildList {
-        for (arg in rawArgs) {
-            if (arg.startsWith("@")) {
-                Files.readAllLines(Path.of(arg.substring(1)), StandardCharsets.UTF_8)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .forEach(::add)
-            } else {
-                add(arg)
-            }
-        }
-    }
-
-    private fun zipDeterministic(dir: Path, outZip: Path) {
-        Files.createDirectories(outZip.toAbsolutePath().parent)
-        val files = Files.walk(dir).use { stream ->
-            stream.filter(Files::isRegularFile)
-                .sorted(compareBy { dir.relativize(it).toString().replace('\\', '/') })
-                .toList()
-        }
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip.toFile()))).use { zos ->
-            for (f in files) {
-                val rel = dir.relativize(f).toString().replace('\\', '/')
-                zos.putNextEntry(ZipEntry(rel).apply { timeLocal = FIXED_ZIP_TIME })
-                zos.write(Files.readAllBytes(f))
-                zos.closeEntry()
-            }
         }
     }
 }

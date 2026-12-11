@@ -137,7 +137,6 @@ impl Gate {
         let window = (frame.window_base, frame.window_size);
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe {
-            Self::resident(window, frame.sp, bytes.len(), false)?;
             Self::read(window, frame.sp, &mut bytes)?;
         }
         let record = ExecutionBridgeRecord::read_from_bytes(&bytes).expect("record size");

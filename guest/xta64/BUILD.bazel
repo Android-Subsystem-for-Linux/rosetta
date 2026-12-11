@@ -1,15 +1,15 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library")
+load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
 load("//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
-load(":rules.bzl", "xta64_payload", "xta64_simple_wrappers")
+load(":rules.bzl", "xta64_simple_wrappers")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "Cargo.toml",
     "gen_simple_wrappers.py",
-    "pack_payload.py",
     "src/execution.rs",
 ])
 
@@ -218,11 +218,15 @@ genrule(
     tools = ["//tools/xta64-elf-patch:xta64-elf-patch"],
 )
 
-xta64_payload(
+bundle_tree(
     name = "payload",
-    boot = ":boot",
-    box64rc = "@box64_src//:system/box64.box64rc",
-    license = "@box64_src//:LICENSE",
+    executables = ["boot"],
+    files = {
+        ":boot": "boot",
+        "@box64_src//:system/box64.box64rc": "etc/box64rc",
+        "@box64_src//:LICENSE": "licenses/box64",
+    },
+    sha256sums = True,
 )
 
 # Standalone x87/MMX conversion probe run in a hosted guest rootfs (`bazel run //tools/device -- floating`).

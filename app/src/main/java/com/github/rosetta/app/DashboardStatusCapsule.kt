@@ -20,11 +20,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,7 +86,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
-import com.github.rosetta.app.RosettaTheme.scaleOf
 import java.text.NumberFormat
 import kotlin.math.abs
 import kotlin.math.max
@@ -636,37 +632,28 @@ internal object DashboardStatusCapsule {
                 )
             }
             Spacer(Modifier.height(14.dp))
-            val copyInteraction = remember { MutableInteractionSource() }
-            val retryInteraction = remember { MutableInteractionSource() }
-            val copyScale = RosettaTheme.rememberPressScale(copyInteraction)
-            val retryScale = RosettaTheme.rememberPressScale(retryInteraction)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
                 Box(
-                    modifier = Modifier
-                        .scaleOf(copyScale)
-                        .defaultMinSize(minHeight = 40.dp)
-                        .clip(ActionShape)
-                        .background(tokens.surfaceSubtle)
-                        .border(1.dp, tokens.border, ActionShape)
-                        .clickable(
-                            interactionSource = copyInteraction,
-                            indication = LocalIndication.current,
-                        ) {
-                            val full = "${failure.stageText}\n${failure.detail}"
-                            context.getSystemService(ClipboardManager::class.java)
-                                .setPrimaryClip(ClipData.newPlainText(statusLabel, full))
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                                Toast.makeText(
-                                    context,
-                                    R.string.details_copied,
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
+                    modifier = RosettaTheme.pressableSurface(
+                        shape = ActionShape,
+                        backgroundColor = tokens.surfaceSubtle,
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                        borderColor = tokens.border,
+                    ) {
+                        val full = "${failure.stageText}\n${failure.detail}"
+                        context.getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(ClipData.newPlainText(statusLabel, full))
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                            Toast.makeText(
+                                context,
+                                R.string.details_copied,
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
-                        .padding(horizontal = 16.dp),
+                    }.padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -678,16 +665,12 @@ internal object DashboardStatusCapsule {
                 }
                 Spacer(Modifier.width(8.dp))
                 Box(
-                    modifier = Modifier
-                        .scaleOf(retryScale)
-                        .defaultMinSize(minHeight = 40.dp)
-                        .clip(ActionShape)
-                        .background(tokens.primary)
-                        .clickable(
-                            interactionSource = retryInteraction,
-                            indication = LocalIndication.current,
-                            onClick = onRetry,
-                        )
+                    modifier = RosettaTheme.pressableSurface(
+                        shape = ActionShape,
+                        backgroundColor = tokens.primary,
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                        onClick = onRetry,
+                    )
                         .padding(horizontal = 18.dp)
                         .semantics { testTag = TAG_RETRY_BUTTON },
                     contentAlignment = Alignment.Center,

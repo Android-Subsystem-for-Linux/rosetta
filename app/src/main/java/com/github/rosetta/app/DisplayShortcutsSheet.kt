@@ -1,6 +1,5 @@
 package com.github.rosetta.app
 
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,7 +28,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -39,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.github.rosetta.app.RosettaTheme.elevatedSurface
-import com.github.rosetta.app.RosettaTheme.scaleOf
 import com.github.rosetta.sys.display.LinuxInputCodec
 
 /**
@@ -186,27 +183,19 @@ internal object DisplayShortcutsSheet {
     @Composable
     private fun HeaderRow(onBack: () -> Unit, onClose: () -> Unit) {
         val tokens = RosettaTheme.tokens
-        val backInteraction = remember { MutableInteractionSource() }
-        val closeInteraction = remember { MutableInteractionSource() }
-        val backScale = RosettaTheme.rememberPressScale(backInteraction)
-        val closeScale = RosettaTheme.rememberPressScale(closeInteraction)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                modifier = Modifier
-                    .scaleOf(backScale)
-                    .size(32.dp)
-                    .clip(RosettaTheme.Shapes.md)
-                    .background(tokens.surfaceSubtle)
-                    .border(1.dp, tokens.border, RosettaTheme.Shapes.md)
-                    .clickable(
-                        interactionSource = backInteraction,
-                        indication = LocalIndication.current,
-                        onClick = onBack,
-                    ),
+                modifier = RosettaTheme.pressableSurface(
+                    shape = RosettaTheme.Shapes.md,
+                    backgroundColor = tokens.surfaceSubtle,
+                    modifier = Modifier.size(32.dp),
+                    borderColor = tokens.border,
+                    onClick = onBack,
+                ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -226,17 +215,13 @@ internal object DisplayShortcutsSheet {
                 modifier = Modifier.weight(1f),
             )
             Box(
-                modifier = Modifier
-                    .scaleOf(closeScale)
-                    .size(32.dp)
-                    .clip(RosettaTheme.Shapes.md)
-                    .background(tokens.surfaceSubtle)
-                    .border(1.dp, tokens.border, RosettaTheme.Shapes.md)
-                    .clickable(
-                        interactionSource = closeInteraction,
-                        indication = LocalIndication.current,
-                        onClick = onClose,
-                    ),
+                modifier = RosettaTheme.pressableSurface(
+                    shape = RosettaTheme.Shapes.md,
+                    backgroundColor = tokens.surfaceSubtle,
+                    modifier = Modifier.size(32.dp),
+                    borderColor = tokens.border,
+                    onClick = onClose,
+                ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -262,19 +247,14 @@ internal object DisplayShortcutsSheet {
         ) {
             TAB_LABELS.forEachIndexed { idx, res ->
                 val active = idx == selected
-                val interaction = remember(idx) { MutableInteractionSource() }
-                val scale = RosettaTheme.rememberPressScale(interaction)
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .scaleOf(scale)
-                        .clip(RosettaTheme.Shapes.md)
-                        .background(if (active) tokens.primary else tokens.surfaceSubtle)
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = LocalIndication.current,
-                        ) { onSelect(idx) }
-                        .padding(vertical = 7.dp),
+                    modifier = RosettaTheme.pressableSurface(
+                        shape = RosettaTheme.Shapes.md,
+                        backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
+                        modifier = Modifier.weight(1f),
+                        key = idx,
+                        onClick = { onSelect(idx) },
+                    ).padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -301,26 +281,18 @@ internal object DisplayShortcutsSheet {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     for (spec in rowItems) {
-                        val interaction = remember(spec.keys) { MutableInteractionSource() }
-                        val scale = RosettaTheme.rememberPressScale(
-                            interaction,
-                            pressedScale = 0.96f,
-                        )
                         Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .scaleOf(scale)
-                                .clip(RosettaTheme.Shapes.lg)
-                                .background(tokens.surfaceSubtle)
-                                .border(1.dp, tokens.border, RosettaTheme.Shapes.lg)
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = LocalIndication.current,
-                                ) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    actions.onSendCombo(*spec.codes)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            modifier = RosettaTheme.pressableSurface(
+                                shape = RosettaTheme.Shapes.lg,
+                                backgroundColor = tokens.surfaceSubtle,
+                                modifier = Modifier.weight(1f),
+                                borderColor = tokens.border,
+                                pressedScale = 0.96f,
+                                key = spec.keys,
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                actions.onSendCombo(*spec.codes)
+                            }.padding(horizontal = 8.dp, vertical = 9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
@@ -461,27 +433,18 @@ internal object DisplayShortcutsSheet {
     ) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
-        val interaction = remember(label) { MutableInteractionSource() }
-        val scale = RosettaTheme.rememberPressScale(interaction, pressedScale = 0.95f)
         Box(
-            modifier = modifier
-                .scaleOf(scale)
-                .defaultMinSize(minHeight = 40.dp)
-                .clip(RosettaTheme.Shapes.md)
-                .background(if (active) tokens.primary else tokens.surfaceSubtle)
-                .border(
-                    1.dp,
-                    if (active) tokens.primary else tokens.border,
-                    RosettaTheme.Shapes.md,
-                )
-                .clickable(
-                    interactionSource = interaction,
-                    indication = LocalIndication.current,
-                ) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
-                .padding(horizontal = 6.dp, vertical = 8.dp),
+            modifier = RosettaTheme.pressableSurface(
+                shape = RosettaTheme.Shapes.md,
+                backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
+                modifier = modifier.defaultMinSize(minHeight = 40.dp),
+                borderColor = if (active) tokens.primary else tokens.border,
+                pressedScale = 0.95f,
+                key = label,
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }.padding(horizontal = 6.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(

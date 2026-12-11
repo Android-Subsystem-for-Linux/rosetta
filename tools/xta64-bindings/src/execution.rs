@@ -1,5 +1,5 @@
 //! 从同一份 UAPI 生成 C 类型与 Go 的字节布局常量，Go 不声明第二份结构体。
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use std::{
     fs,
     mem::{offset_of, size_of},
@@ -89,26 +89,15 @@ pub(super) fn go(output: &Path) -> Result<()> {
         "// Code generated from shim/abi/src/lib.rs by xta64-bindings; DO NOT EDIT.\n\n\
          package shim\n\nconst (\n",
     );
+    let width = constants.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
     for (name, value) in constants {
-        text.push_str(&format!("\t{name} = {value}\n"));
+        text.push_str(&format!("\t{name:<width$} = {value}\n"));
     }
     text.push_str(")\n");
-    let gofmt_bin = std::env::var_os("GOFMT").unwrap_or_else(|| "gofmt".into());
-    let mut gofmt = std::process::Command::new(&gofmt_bin)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .context("spawn gofmt")?;
-    std::io::Write::write_all(
-        &mut gofmt.stdin.take().context("gofmt stdin")?,
-        text.as_bytes(),
-    )?;
-    let formatted = gofmt.wait_with_output()?;
-    ensure!(formatted.status.success(), "format generated Go binding");
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(output, formatted.stdout).with_context(|| format!("write {}", output.display()))
+    fs::write(output, text).with_context(|| format!("write {}", output.display()))
 }
 
 pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Path) -> Result<()> {

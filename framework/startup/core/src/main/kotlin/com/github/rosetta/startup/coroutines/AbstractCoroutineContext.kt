@@ -6,7 +6,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * Base [CoroutineContext] that builds our interceptor-aware [CombinedContext] whenever combined
- * with another context, executing registered [ContextElementInterceptor]s immediately.
+ * with another context, applying [MainDispatcherInterceptor] immediately.
  */
 internal abstract class AbstractCoroutineContext : CoroutineContext {
     internal fun combine(context: CoroutineContext): CoroutineContext {
@@ -40,19 +40,10 @@ internal abstract class AbstractCoroutineContext : CoroutineContext {
     internal companion object {
         fun applyInterceptors(combined: CoroutineContext): CoroutineContext {
             if (combined !is CombinedContext) return combined
-            return combined.fold(combined as CoroutineContext) { acc, element ->
-                if (acc is CombinedContext && element is ContextElementInterceptor<*>) {
-                    val currentTarget = acc[element.key.target]
-                    val intercepted = element.intercept(acc)
-                    if (intercepted != null && intercepted !== currentTarget) {
-                        acc.combine(intercepted)
-                    } else {
-                        acc
-                    }
-                } else {
-                    acc
-                }
-            }
+            val interceptor = combined[MainDispatcherInterceptor] ?: return combined
+            val current = combined[ContinuationInterceptor] ?: return combined
+            val intercepted = interceptor.intercept(current)
+            return if (intercepted !== current) combined.combine(intercepted) else combined
         }
     }
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -124,11 +123,7 @@ func runUpstreamBuild(t *tool, arguments []string) error {
 	if err := policy.verifyBazel(filepath.Join(out, "upstream-rules.xml"), filepath.Join(out, "targets.txt")); err != nil {
 		return err
 	}
-	encoded, err := json.MarshalIndent(policy.freeze(), "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(out, "policy.json"), append(encoded, '\n'), 0o644); err != nil {
+	if err := writeJSON(filepath.Join(out, "policy.json"), policy.freeze()); err != nil {
 		return err
 	}
 	fmt.Printf("Bazel policy verified: %d targets; %d original binaries\n", len(policy.targets), len(policy.binaries))

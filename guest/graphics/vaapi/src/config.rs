@@ -3,48 +3,52 @@
 use crate::{
     driver::{Config, get_driver},
     sys,
-    v4l2::V4l2Caps,
+    v4l2::{Codec, V4l2Caps},
 };
 use std::ffi::{c_float, c_int, c_short, c_uint, c_ushort};
+
+fn profile_codec(p: sys::VAProfile) -> Option<Codec> {
+    match p {
+        sys::VAProfileH264ConstrainedBaseline
+        | sys::VAProfileH264Baseline
+        | sys::VAProfileH264Main
+        | sys::VAProfileH264High => Some(Codec::H264),
+        sys::VAProfileHEVCMain | sys::VAProfileHEVCMain10 => Some(Codec::Hevc),
+        sys::VAProfileVP8Version0_3 => Some(Codec::Vp8),
+        sys::VAProfileVP9Profile0 | sys::VAProfileVP9Profile2 => Some(Codec::Vp9),
+        sys::VAProfileAV1Profile0 => Some(Codec::Av1),
+        _ => None,
+    }
+}
 
 pub(crate) fn profile_supported(c: &V4l2Caps, p: sys::VAProfile) -> bool {
     match p {
         sys::VAProfileH264ConstrainedBaseline | sys::VAProfileH264Main | sys::VAProfileH264High => {
-            c.has_h264
+            c.has(Codec::H264)
         }
-        sys::VAProfileHEVCMain => c.has_hevc,
-        sys::VAProfileHEVCMain10 => c.has_hevc && c.has_p010,
-        sys::VAProfileVP8Version0_3 => c.has_vp8,
-        sys::VAProfileVP9Profile0 => c.has_vp9,
-        sys::VAProfileVP9Profile2 => c.has_vp9 && c.has_p010,
-        sys::VAProfileAV1Profile0 => c.has_av1,
+        sys::VAProfileHEVCMain => c.has(Codec::Hevc),
+        sys::VAProfileHEVCMain10 => c.has(Codec::Hevc) && c.has_p010,
+        sys::VAProfileVP8Version0_3 => c.has(Codec::Vp8),
+        sys::VAProfileVP9Profile0 => c.has(Codec::Vp9),
+        sys::VAProfileVP9Profile2 => c.has(Codec::Vp9) && c.has_p010,
+        sys::VAProfileAV1Profile0 => c.has(Codec::Av1),
         _ => false,
     }
 }
 
 pub(crate) fn profile_to_v4l2_fourcc(p: sys::VAProfile) -> u32 {
-    match p {
-        sys::VAProfileH264ConstrainedBaseline
-        | sys::VAProfileH264Baseline
-        | sys::VAProfileH264Main
-        | sys::VAProfileH264High => sys::ASL_V4L2_PIX_FMT_H264,
-        sys::VAProfileHEVCMain | sys::VAProfileHEVCMain10 => sys::ASL_V4L2_PIX_FMT_HEVC,
-        sys::VAProfileVP8Version0_3 => sys::ASL_V4L2_PIX_FMT_VP8,
-        sys::VAProfileVP9Profile0 | sys::VAProfileVP9Profile2 => sys::ASL_V4L2_PIX_FMT_VP9,
-        sys::VAProfileAV1Profile0 => sys::ASL_V4L2_PIX_FMT_AV1,
-        _ => 0,
+    match profile_codec(p) {
+        Some(Codec::H264) => sys::ASL_V4L2_PIX_FMT_H264,
+        Some(Codec::Hevc) => sys::ASL_V4L2_PIX_FMT_HEVC,
+        Some(Codec::Vp8) => sys::ASL_V4L2_PIX_FMT_VP8,
+        Some(Codec::Vp9) => sys::ASL_V4L2_PIX_FMT_VP9,
+        Some(Codec::Av1) => sys::ASL_V4L2_PIX_FMT_AV1,
+        None => 0,
     }
 }
 
 fn profile_max_dims(c: &V4l2Caps, p: sys::VAProfile) -> (u32, u32) {
-    match profile_to_v4l2_fourcc(p) {
-        f if f == sys::ASL_V4L2_PIX_FMT_H264 => (c.max_w_h264, c.max_h_h264),
-        f if f == sys::ASL_V4L2_PIX_FMT_HEVC => (c.max_w_hevc, c.max_h_hevc),
-        f if f == sys::ASL_V4L2_PIX_FMT_VP8 => (c.max_w_vp8, c.max_h_vp8),
-        f if f == sys::ASL_V4L2_PIX_FMT_VP9 => (c.max_w_vp9, c.max_h_vp9),
-        f if f == sys::ASL_V4L2_PIX_FMT_AV1 => (c.max_w_av1, c.max_h_av1),
-        _ => (3840, 2160),
-    }
+    profile_codec(p).map_or((3840, 2160), |codec| c.max_dims(codec))
 }
 
 pub(crate) unsafe extern "C" fn va_query_config_profiles(

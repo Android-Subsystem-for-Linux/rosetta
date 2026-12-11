@@ -380,28 +380,28 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 
 	// 1. Verify /dev/dri/renderD128, /dev/char/226:128, and read-only /sys/dev/char/226:128 metadata.
 	renderPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/dri/renderD128")}
-	st, err := vfsObj.StatAt(ctx, r.SetupCreds, renderPop, &vfs.StatOptions{})
+	st, err := vfsObj.StatAt(ctx, r.RootCreds, renderPop, &vfs.StatOptions{})
 	if err != nil || st.Mode&linux.S_IFMT != linux.S_IFCHR || st.RdevMajor != 226 || st.RdevMinor != 128 {
 		t.Fatalf("stat /dev/dri/renderD128: st=%+v err=%v", st, err)
 	}
-	subsysTarget, err := vfsObj.ReadlinkAt(ctx, r.SetupCreds, &vfs.PathOperation{
+	subsysTarget, err := vfsObj.ReadlinkAt(ctx, r.RootCreds, &vfs.PathOperation{
 		Root: root, Start: root, Path: fspath.Parse("/sys/dev/char/226:128/device/subsystem"),
 	})
 	if err != nil || subsysTarget != "../../../../bus/platform" {
 		t.Fatalf("readlink subsystem = %q, err=%v", subsysTarget, err)
 	}
-	modalias, err := readGuestTextFile(ctx, vfsObj, r.SetupCreds, root, "/sys/dev/char/226:128/device/uevent")
+	modalias, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/dev/char/226:128/device/uevent")
 	if err != nil || modalias != "MODALIAS=platform:virtio_gpu\n" {
 		t.Fatalf("device/uevent = %q, err=%v", modalias, err)
 	}
-	if _, err := vfsObj.OpenAt(ctx, r.SetupCreds, &vfs.PathOperation{
+	if _, err := vfsObj.OpenAt(ctx, r.RootCreds, &vfs.PathOperation{
 		Root: root, Start: root, Path: fspath.Parse("/sys/dev/char/ro-probe"),
 	}, &vfs.OpenOptions{Flags: linux.O_WRONLY | linux.O_CREAT, Mode: 0o600}); !linuxerr.Equals(linuxerr.EROFS, err) {
 		t.Fatalf("expected EROFS on /sys/dev/char write, got %v", err)
 	}
 
 	// 2. Open /dev/dri/renderD128 and exercise DRM + virtio-gpu ioctls.
-	drm1, err := vfsObj.OpenAt(ctx, r.SetupCreds, renderPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
+	drm1, err := vfsObj.OpenAt(ctx, r.RootCreds, renderPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
 	if err != nil {
 		t.Fatalf("open renderD128: %v", err)
 	}
@@ -611,7 +611,7 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 	invokeIoctl(t, task, syncFile, mem, testIocSyncMerge, testAddr(argOff))
 
 	// 6. Second /dev/dri/renderD128 client (no CONTEXT_INIT) imports dma-buf twice (refcounted) & queries RESOURCE_INFO.
-	drm2, err := vfsObj.OpenAt(ctx, r.SetupCreds, renderPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
+	drm2, err := vfsObj.OpenAt(ctx, r.RootCreds, renderPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
 	if err != nil {
 		t.Fatalf("open second renderD128: %v", err)
 	}

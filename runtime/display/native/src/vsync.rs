@@ -213,8 +213,6 @@ impl VsyncPresenter {
             let (reply_tx, reply_rx) = oneshot::channel();
             self.push_command(ControlCmd::Stop { reply: reply_tx });
             let _ = reply_rx.blocking_recv();
-            self.shared.stop.store(true, Ordering::Release);
-            self.wake_looper();
             let _ = handle.join();
         }
     }
@@ -507,14 +505,7 @@ fn apply_viewport(
 }
 
 fn monotonic_time_ns() -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `ts` is a valid writable `timespec`.
-    unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
-    }
+    let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     (ts.tv_sec as u64)
         .saturating_mul(1_000_000_000)
         .saturating_add(ts.tv_nsec as u64)

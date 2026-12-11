@@ -1,4 +1,4 @@
-"""Audits Android and Linux guest ELF dynamic imports, exports, RPATH, and glibc ceiling."""
+"""Audits Android ELF 16 KB alignment, static TLS absence, dynamic imports, and required exports."""
 
 import json
 import os
@@ -119,11 +119,7 @@ def main():
     with open(spec_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
 
-    mode = spec["mode"]
-    if mode == "android_api":
-        audit_android_api(readelf_bin, nm_bin, spec)
-    else:
-        raise RuntimeError(f"unsupported elf_audit mode: {mode}")
+    audit_android_api(readelf_bin, nm_bin, spec)
 
     with open(stamp_path, "w", encoding="utf-8") as f:
         f.write("OK\n")

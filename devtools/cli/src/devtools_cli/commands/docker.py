@@ -14,7 +14,7 @@ from ..adb import Device
 from ..click_go import GoFlagCommand
 from ..h2_connect import H2ConnectPool, H2ConnectStream, H2StreamError
 from ..io_util import DevToolsError, UsageError, err_line, message_of, out_line, trim_space
-from ..net_addr import listen_unix_socket, remove_unix_socket
+from ..net_addr import close_server, listen_unix_socket, remove_unix_socket
 from ..npipe_win import NamedPipeConn, NamedPipeServer
 from ..platform_util import CancelToken, is_windows
 from ..subprocess_util import exec_file
@@ -187,13 +187,7 @@ async def _start_local_listener(
         raise
 
     async def _close_unix() -> None:
-        server.close()
-        try:
-            await asyncio.wait_for(server.wait_closed(), timeout=0.5)
-        except TimeoutError:
-            close_clients = getattr(server, "close_clients", None)
-            if callable(close_clients):
-                close_clients()
+        await close_server(server)
         remove_unix_socket(abs_path)
 
     return f"unix://{abs_path}", _close_unix
@@ -357,17 +351,8 @@ async def _configure_docker_context(
         cancel=cancel,
         merge_stderr=True,
     )
-    if result.spawn_error or result.timed_out or result.aborted or result.exit_code != 0:
-        if result.spawn_error:
-            reason = result.spawn_error
-        elif result.aborted:
-            reason = "context canceled"
-        elif result.timed_out:
-            reason = "context deadline exceeded"
-        else:
-            reason = f"exit status {result.exit_code}"
-        detail = trim_space(result.stdout.decode("utf-8", errors="replace"))
-        raise DevToolsError(f"docker context {action} {name}: {reason}: {detail}")
+    if (err := result.format_error(f"docker context {action} {name}")) is not None:
+        raise DevToolsError(err)
 
 
 async def _safe_remove_forward(device: Device, port: int) -> None:

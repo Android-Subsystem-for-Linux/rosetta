@@ -93,7 +93,7 @@ func (r *upstreamRun) stage() error {
 		{"mkdir", "-p", r.private},
 		{"tar", "xf", r.d.path("rootfs.tar"), "-C", r.private},
 	} {
-		if _, err := r.d.output("shell", quote(append([]string{"run-as", appPackage}, step...))); err != nil {
+		if _, err := r.d.runAs(appPackage, step...); err != nil {
 			return err
 		}
 	}
@@ -105,7 +105,7 @@ func (r *upstreamRun) stage() error {
 	for i, target := range r.targets {
 		binaries[i] = r.private + "/bin/" + target
 	}
-	out, err := r.d.output("shell", quote(append([]string{"run-as", appPackage, "sha256sum"}, binaries...)))
+	out, err := r.d.runAs(appPackage, append([]string{"sha256sum"}, binaries...)...)
 	if err != nil {
 		return err
 	}

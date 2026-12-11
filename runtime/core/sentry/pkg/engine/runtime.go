@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	eventstypes "github.com/containerd/containerd/api/events"
@@ -149,16 +150,13 @@ const (
 	// package builds without importing linux-only boot code.
 	multiContainerAnnotation      = "dev.rosetta.sandbox.multi-container"
 	audioAnnotation               = "dev.rosetta.audio"
-	guestAudioPulseMount          = "/mnt/asl/run/pulse"
-	guestPulseServerEnv           = "PULSE_SERVER=unix:/mnt/asl/run/pulse/native"
+	guestPulseServerEnv           = "PULSE_SERVER=unix:" + assets.PulseRunMount + "/native"
 	displayAnnotation             = "dev.rosetta.display"
 	displayVulkanDriverAnnotation = "dev.rosetta.display.vulkan-driver"
 	virtgpuSocketAnnotation       = "dev.rosetta.virtgpu.socket"
-	guestWaylandMount             = "/mnt/asl/run/wayland"
-	guestXDGRuntimeMount          = "/mnt/asl/run/xdg"
 	guestWaylandDisplayEnv        = "WAYLAND_DISPLAY=wayland-0"
-	guestXdgRuntimeDirEnv         = "XDG_RUNTIME_DIR=/mnt/asl/run/xdg"
-	guestGraphicsLibraryDir       = "/mnt/asl/opt/graphics/lib"
+	guestXdgRuntimeDirEnv         = "XDG_RUNTIME_DIR=" + assets.XDGRuntimeMount
+	guestGraphicsLibraryDir       = assets.OptMountPath + "/graphics/lib"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
@@ -230,9 +228,9 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 	if err := os.Chmod(pulseDir, 0o755); err != nil {
 		return fmt.Errorf("setting permissions on %s: %w", pulseDir, err)
 	}
-	if !hasMountDestination(spec.Mounts, guestAudioPulseMount) {
+	if !hasMountDestination(spec.Mounts, assets.PulseRunMount) {
 		spec.Mounts = append(spec.Mounts, specs.Mount{
-			Destination: guestAudioPulseMount,
+			Destination: assets.PulseRunMount,
 			Type:        "bind",
 			Source:      pulseDir,
 			Options:     []string{"bind", "ro"},
@@ -257,7 +255,7 @@ func applyAudioEnv(proc *specs.Process) {
 }
 
 func ensureXDGRuntimeMount(spec *specs.Spec) {
-	if hasMountDestination(spec.Mounts, guestXDGRuntimeMount) {
+	if hasMountDestination(spec.Mounts, assets.XDGRuntimeMount) {
 		return
 	}
 	var uid, gid uint32
@@ -266,7 +264,7 @@ func ensureXDGRuntimeMount(spec *specs.Spec) {
 		gid = spec.Process.User.GID
 	}
 	spec.Mounts = append(spec.Mounts, specs.Mount{
-		Destination: guestXDGRuntimeMount,
+		Destination: assets.XDGRuntimeMount,
 		Type:        "tmpfs",
 		Source:      "tmpfs",
 		Options: []string{
@@ -328,9 +326,9 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	if _, ok := spec.Annotations[virtgpuSocketAnnotation]; !ok {
 		spec.Annotations[virtgpuSocketAnnotation] = filepath.Join(dir, "gpu")
 	}
-	if !hasMountDestination(spec.Mounts, guestWaylandMount) {
+	if !hasMountDestination(spec.Mounts, assets.WaylandRunMount) {
 		spec.Mounts = append(spec.Mounts, specs.Mount{
-			Destination: guestWaylandMount,
+			Destination: assets.WaylandRunMount,
 			Type:        "bind",
 			Source:      sockDir,
 			Options:     []string{"bind", "ro"},

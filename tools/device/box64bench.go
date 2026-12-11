@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +21,6 @@ import (
 const (
 	box64Deb    = "box64_0.4.3-3+dfsg-1_arm64.deb"
 	box64DebSHA = "136cf47a54345d180cdcdb61ac320717d50047d6c0d13ca5e3f6335cd7e1bdbf"
-	benchFlags  = "-O3 -mcpu=baseline -ffp-contract=off"
 )
 
 var box64Libraries = []string{"ld-linux-aarch64.so.1", "libc.so.6", "libm.so.6", "libdl.so.2",
@@ -170,7 +170,7 @@ func runBox64Bench(t *tool, arguments []string) error {
 		return nil
 	})
 	set.Func("mode", "compute, syscall, business or startup; repeatable", func(value string) error {
-		if !contains([]string{"compute", "syscall", "business", "startup"}, value) {
+		if !slices.Contains([]string{"compute", "syscall", "business", "startup"}, value) {
 			return fmt.Errorf("unknown mode")
 		}
 		b.modes = append(b.modes, value)
@@ -210,7 +210,7 @@ func runBox64Bench(t *tool, arguments []string) error {
 	b.private = "files/" + filepath.Base(b.d.dir)
 	b.root = "/data/user/0/" + appPackage + "/" + b.private
 	if !b.nativeOnly {
-		defer b.d.output("shell", quote([]string{"run-as", appPackage, "rm", "-rf", b.private}))
+		defer b.d.runAs(appPackage, "rm", "-rf", b.private)
 	}
 	apk, err := b.prepare()
 	if err != nil {
@@ -220,13 +220,12 @@ func runBox64Bench(t *tool, arguments []string) error {
 }
 
 func (b *box64Bench) app(argv ...string) (string, error) {
-	out, err := b.d.output("shell", quote(append([]string{"run-as", appPackage}, argv...)))
-	return strings.TrimSpace(out), err
+	return b.d.runAs(appPackage, argv...)
 }
 
 func (b *box64Bench) shell(argv ...string) string {
-	out, _ := b.d.output("shell", quote(argv))
-	return strings.TrimSpace(out)
+	out, _ := b.d.shell(argv...)
+	return out
 }
 
 func (b *box64Bench) prepare() (string, error) {
@@ -271,11 +270,7 @@ func (b *box64Bench) prepare() (string, error) {
 		"cache":           "fresh native Box64 cache folder per run, reused across repetitions; App shared DBT cache retained when included; first pass is not guaranteed disk-cold"}
 	for key, path := range map[string]string{"build": "bin/build.json", "native_reference": "native-reference/identity.json"} {
 		var value any
-		data, err := os.ReadFile(filepath.Join(b.build, path))
-		if err == nil {
-			err = json.Unmarshal(data, &value)
-		}
-		if err != nil {
+		if err := readJSON(filepath.Join(b.build, path), &value); err != nil {
 			return "", fmt.Errorf("%s: %w; run bazel run //tools/device -- box64bench-build ...", path, err)
 		}
 		identity[key] = value
@@ -285,7 +280,7 @@ func (b *box64Bench) prepare() (string, error) {
 	var apk string
 	if !b.nativeOnly {
 		var err error
-		if apk, err = (&upstreamRun{d: b.d}).installed(appPackage); err != nil {
+		if apk, err = b.d.installed(appPackage); err != nil {
 			return "", err
 		}
 		if identity["cli"], err = fileDigest(b.cli); err != nil {
@@ -450,12 +445,7 @@ func (b *box64Bench) measure(side, mode string, cpu, repetition int) ([]map[stri
 	}
 	if err != nil {
 		if strings.HasPrefix(side, "guest") {
-			for _, operation := range [][]string{{"kill", "--all", id, "9"}, {"delete", id}} {
-				argv := runscArgv(b.cli, b.t.serial, operation...)
-				stop := exec.Command(argv[0], argv[1:]...)
-				stop.Stdout, stop.Stderr = stderr, stderr
-				_ = stop.Run()
-			}
+			cleanupRunsc(b.cli, b.t.serial, id, nil, stderr)
 		}
 		return nil, err
 	}

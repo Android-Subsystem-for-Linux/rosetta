@@ -26,18 +26,14 @@ pub struct RunState {
     pub outer: *mut RunState,
 }
 
-// Cell<*mut RunState> 无析构，const 初始化不注册析构器；信号处理器经 try_with
+// Cell<*mut RunState> 无析构，const 初始化不注册析构器；信号处理器经 get/set
 // 访问它不会分配或加锁。
 thread_local! {
     static CURRENT_RUN: Cell<*mut RunState> = const { Cell::new(ptr::null_mut()) };
 }
 
 pub(crate) fn with_current_run<R>(f: impl FnOnce(*mut RunState) -> R) -> R {
-    let mut f = Some(f);
-    match CURRENT_RUN.try_with(|current| (f.take().expect("current run"))(current.get())) {
-        Ok(value) => value,
-        Err(_) => (f.take().expect("current run"))(ptr::null_mut()),
-    }
+    f(CURRENT_RUN.get())
 }
 
 /// 在 `siglongjmp(jmpbuf, ..)` 跳过一个或多个 `run()` 栈帧前，将 `CURRENT_RUN`
@@ -47,24 +43,22 @@ pub(crate) fn unwind_to_jmpbuf(jmpbuf: *const c_void) {
     if jmpbuf.is_null() {
         return;
     }
-    let _ = CURRENT_RUN.try_with(|current| {
-        let mut cursor = current.get();
-        let mut last_match: *mut RunState = ptr::null_mut();
-        while !cursor.is_null() {
-            // SAFETY: `CURRENT_RUN` 链上的节点均为当前线程仍在栈上的活动 `RunState`。
-            let (node_jmpbuf, outer) = unsafe { ((*cursor).jmpbuf, (*cursor).outer) };
-            if node_jmpbuf == jmpbuf {
-                last_match = cursor;
-            }
-            cursor = outer;
+    let mut cursor = CURRENT_RUN.get();
+    let mut last_match: *mut RunState = ptr::null_mut();
+    while !cursor.is_null() {
+        // SAFETY: `CURRENT_RUN` 链上的节点均为当前线程仍在栈上的活动 `RunState`。
+        let (node_jmpbuf, outer) = unsafe { ((*cursor).jmpbuf, (*cursor).outer) };
+        if node_jmpbuf == jmpbuf {
+            last_match = cursor;
         }
-        if !last_match.is_null() {
-            // SAFETY: `last_match` 来自上面的链表遍历，有效且仍在栈上。
-            let restored = unsafe { (*last_match).outer };
-            current.set(restored);
-            compiler_fence(Ordering::SeqCst);
-        }
-    });
+        cursor = outer;
+    }
+    if !last_match.is_null() {
+        // SAFETY: `last_match` 来自上面的链表遍历，有效且仍在栈上。
+        let restored = unsafe { (*last_match).outer };
+        CURRENT_RUN.set(restored);
+        compiler_fence(Ordering::SeqCst);
+    }
 }
 
 /// Box64 的执行入口。
@@ -82,7 +76,7 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
         ffi::box64::CheckExec(emu, ffi::rip(emu) as usize);
         let enter = execution::entry();
         let mut current_emu = emu;
-        let outer = with_current_run(|current| current);
+        let outer = CURRENT_RUN.get();
         let mut state = RunState {
             emu,
             jmpbuf: ptr::null(),
@@ -92,7 +86,7 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
             outer,
         };
         bind(&mut state, current_emu);
-        CURRENT_RUN.with(|current| current.set(&mut state));
+        CURRENT_RUN.set(&mut state);
         while (*current_emu).quit == 0 {
             if ffi::single_step(current_emu) {
                 fatal_single_step(current_emu);
@@ -121,7 +115,7 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
                 bind(&mut state, current_emu);
             }
         }
-        CURRENT_RUN.with(|current| current.set(state.outer));
+        CURRENT_RUN.set(state.outer);
         0
     }
 }

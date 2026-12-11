@@ -18,7 +18,7 @@ from rosetta.runsc import runsc_grpc, runsc_pb2
 
 from .adb import Device, ReverseBridge, token_hex
 from .io_util import err_line, message_of
-from .net_addr import listen_tcp_socket
+from .net_addr import close_server, listen_tcp_socket
 from .platform_util import CancelToken
 
 _BOOTSTRAP_DEADLINE_SEC = 90.0
@@ -44,7 +44,7 @@ class EdgeSessionOptions:
     input_source: AsyncReadableInput | None
     write_stdout: Callable[[bytes], None | Awaitable[None]]
     write_stderr: Callable[[bytes], None | Awaitable[None]]
-    close_stdout: Callable[[], bool | Awaitable[bool]] | None = None
+    close_stdout: Callable[[], None] | None = None
     start_supervisor: Callable[[CancelToken], Awaitable[None]] | None = None
     token: str | None = None
 
@@ -52,12 +52,6 @@ class EdgeSessionOptions:
 async def _maybe_await_none(res: None | Awaitable[None]) -> None:
     if res is not None:
         await res
-
-
-async def _maybe_await_bool(res: bool | Awaitable[bool]) -> bool:
-    if isinstance(res, bool):
-        return res
-    return await res
 
 
 class _RunscEdgeService(runsc_grpc.RunscEdgeBase):
@@ -136,25 +130,16 @@ class EdgeSession:
         self._server = None
         self._listen_sock = None
         if server is not None:
-            server.close()
             # When finishing gracefully, let Android's OkHttp client finish reading OK trailers
             # and execute channel.shutdownNow() before removing `adb reverse`; otherwise a
             # reconnect packet arriving after `adb reverse --remove` crashes host adb (adb.cpp:526).
             wait_budget = 2.0 if graceful else 0.2
-            try:
-                await asyncio.wait_for(server.wait_closed(), timeout=wait_budget)
-            except TimeoutError:
-                raw_srv = server._server
-                if raw_srv is not None:
-                    close_clients = getattr(raw_srv, "close_clients", None)
-                    if callable(close_clients):
-                        close_clients()
-                    abort_clients = getattr(raw_srv, "abort_clients", None)
-                    try:
-                        await asyncio.wait_for(server.wait_closed(), timeout=0.25)
-                    except TimeoutError:
-                        if callable(abort_clients):
-                            abort_clients()
+            await close_server(
+                server,
+                timeout=wait_budget,
+                raw_server=server._server,
+                wait_after_close_clients=0.25,
+            )
         if sock is not None:
             try:
                 sock.close()
@@ -438,10 +423,7 @@ class EdgeSession:
                         return
                     stdout_closed = True
                     try:
-                        if not await _maybe_await_bool(self._options.close_stdout()):
-                            release_error = "runsc 关闭输出失败"
-                            await _finish_and_release(Status.INTERNAL, release_error)
-                            return
+                        self._options.close_stdout()
                     except Exception as exc:
                         release_error = message_of(exc)
                         await _finish_and_release(Status.INTERNAL, release_error)

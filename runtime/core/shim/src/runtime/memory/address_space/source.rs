@@ -146,9 +146,26 @@ impl AddressSpace {
 
     /// 比对 guest 源码字节是否与 `expected` 完全一致（只要求可读）。
     /// 当前线程信号 fixup 可用且放行同步故障信号时走零分配 `asm::source_matches`，否则回退内核读取。
+    #[cfg(test)]
     pub(in crate::runtime) fn source_bytes_match(&self, start: u64, expected: &[u8]) -> bool {
-        if crate::runtime::signal::Registration::has_source_fixup() {
-            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
+        self.source_bytes_match_with(
+            start,
+            expected,
+            crate::runtime::signal::Registration::source_fixup(),
+        )
+    }
+
+    /// 比对 guest 源码字节是否与 `expected` 完全一致（只要求可读），
+    /// 复用循环外已判定的信号 fixup 状态。
+    pub(in crate::runtime) fn source_bytes_match_with(
+        &self,
+        start: u64,
+        expected: &[u8],
+        fixup: crate::runtime::signal::SourceFixup,
+    ) -> bool {
+        if fixup.available() {
+            // SAFETY: SourceFixup 由 Registration::source_fixup 在当前线程判定，
+            // 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
             // 映射在调用期间由调用方持有的 AS 锁或执行许可保持有效。
             unsafe { self.matches_data(start, expected) }
         } else {
@@ -160,9 +177,21 @@ impl AddressSpace {
 
     /// 检查 `pc` 处四字节指令是否完整可读（要求可读且有 guest EXEC）。
     /// 当前线程信号 fixup 可用且放行同步故障信号时走零分配 `asm::source_readable`，否则回退内核读取。
+    #[cfg(test)]
     pub(in crate::runtime) fn is_code_readable(&self, pc: u64) -> bool {
-        if crate::runtime::signal::Registration::has_source_fixup() {
-            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
+        self.is_code_readable_with(pc, crate::runtime::signal::Registration::source_fixup())
+    }
+
+    /// 检查 `pc` 处四字节指令是否完整可读（要求可读且有 guest EXEC），
+    /// 复用循环外已判定的信号 fixup 状态。
+    pub(in crate::runtime) fn is_code_readable_with(
+        &self,
+        pc: u64,
+        fixup: crate::runtime::signal::SourceFixup,
+    ) -> bool {
+        if fixup.available() {
+            // SAFETY: SourceFixup 由 Registration::source_fixup 在当前线程判定，
+            // 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
             // 映射在调用期间由调用方持有的 AS 锁或执行许可保持有效。
             unsafe { self.code_readable(pc) }
         } else {

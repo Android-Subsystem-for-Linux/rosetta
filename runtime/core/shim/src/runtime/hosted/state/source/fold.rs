@@ -23,12 +23,10 @@ impl State {
         bridge_cache: u64,
         block: Block,
     ) -> io::Result<Block> {
-        let [instruction] = block.instructions() else {
-            return Ok(block);
-        };
         if !Self::may_fold(&block) {
             return Ok(block);
         }
+        let instruction = &block.instructions()[0];
         let reads = match instruction.operation {
             Operation::X64Jump {
                 target: Operand::Memory(address),

@@ -24,12 +24,19 @@ interface RoleFactory<Arguments : Parcelable, Endpoint : IInterface> {
 
     /** The checked bridge keeps type erasure confined to the creation boundary. */
     fun instantiate(arguments: Parcelable, environment: WorkerEnvironment): Role<*, *> =
-        create(requireNotNull(argumentsType.cast(arguments)), environment)
+        create(requireArguments(arguments), environment)
 
     fun encodeArguments(arguments: Parcelable): String = Json.encodeToString(
         argumentsSerializer,
-        requireNotNull(argumentsType.cast(arguments)),
+        requireArguments(arguments),
     )
 
     fun decodeArguments(json: String): Arguments = Json.decodeFromString(argumentsSerializer, json)
+
+    private fun requireArguments(arguments: Parcelable): Arguments {
+        require(argumentsType.isInstance(arguments)) {
+            "Expected ${argumentsType.name} for role ${key.value}, got ${arguments::class.java.name}"
+        }
+        return requireNotNull(argumentsType.cast(arguments))
+    }
 }

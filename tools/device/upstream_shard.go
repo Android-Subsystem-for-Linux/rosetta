@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,14 +183,7 @@ func (r *upstreamRun) runCLI(target, label string, arguments []string, deadline 
 		if err != nil {
 			return runReport{}, "", err
 		}
-		for _, operation := range [][]string{{"kill", "--all", id, "9"}, {"delete", id}} {
-			argv := runscArgv(r.cli, r.t.serial, operation...)
-			stop := exec.Command(argv[0], argv[1:]...)
-			stop.Stdout, stop.Stderr = cleanup, cleanup
-			if err := stop.Start(); err == nil {
-				waitUntil(stop, time.Now().Add(20*time.Second))
-			}
-		}
+		cleanupRunsc(r.cli, r.t.serial, id, nil, cleanup)
 		cleanup.Close()
 	}
 	text, _ := os.ReadFile(log)
@@ -252,6 +246,21 @@ func waitUntil(command *exec.Cmd, deadline time.Time) (rc int, timedOut bool) {
 		return 1, timedOut
 	}
 	return 0, timedOut
+}
+
+// cleanupRunsc best-effort kills and deletes a container after a failed runsc invocation.
+func cleanupRunsc(cli, serial, id string, env []string, out io.Writer) {
+	for _, operation := range [][]string{{"kill", "--all", id, "9"}, {"delete", id}} {
+		argv := runscArgv(cli, serial, operation...)
+		stop := exec.Command(argv[0], argv[1:]...)
+		if len(env) > 0 {
+			stop.Env = env
+		}
+		stop.Stdout, stop.Stderr = out, out
+		if err := stop.Start(); err == nil {
+			waitUntil(stop, time.Now().Add(20*time.Second))
+		}
+	}
 }
 
 // prepare freezes the target's discovered cases and shard membership before scheduling.

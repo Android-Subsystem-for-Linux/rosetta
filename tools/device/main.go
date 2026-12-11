@@ -22,7 +22,7 @@ type command struct {
 }
 
 var commands = map[string]command{
-	"audio-oboe":       {"the Android Oboe output tests", audioTests("rosetta-audio")},
+	"audio-oboe":       {"the Android Oboe output tests", runAudioTests},
 	"shim":             {"shim library tests on the device", runShim},
 	"hosted":           {"an ordinary rootfs program through Go Sentry and the shim executor", runHosted},
 	"queue":            {"the Go context queue against the Rust queue peer", runQueue},

@@ -289,28 +289,14 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                 it.onClipboardChanged(event.mimeType, event.data)
             }
 
-            is NativeDisplayEvent.PointerLock -> {
+            is NativeDisplayEvent.PointerLock ->
                 updateState { copy(pointerLocked = event.locked) }
-                broadcast { it.onPointerLockChanged(event.locked) }
-            }
 
-            is NativeDisplayEvent.ImeState -> {
+            is NativeDisplayEvent.ImeState ->
                 updateState { copy(imeActive = event.active) }
-                broadcast {
-                    it.onImeStateChanged(
-                        event.active,
-                        event.cursorX,
-                        event.cursorY,
-                        event.width,
-                        event.height,
-                    )
-                }
-            }
 
-            is NativeDisplayEvent.IdleInhibit -> {
+            is NativeDisplayEvent.IdleInhibit ->
                 updateState { copy(idleInhibited = event.inhibited) }
-                broadcast { it.onIdleInhibitChanged(event.inhibited) }
-            }
         }
     }
 

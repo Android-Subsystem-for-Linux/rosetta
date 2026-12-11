@@ -468,9 +468,10 @@ impl Display {
         slots: &mut [Slot],
         current: usize,
     ) -> Result<usize> {
-        let mut wait_indices = Vec::with_capacity(slots.len());
-        let mut wait_handles = Vec::with_capacity(slots.len());
-        let mut wait_points = Vec::with_capacity(slots.len());
+        let mut wait_indices = [0usize; MAX_SWAPCHAIN_SLOTS];
+        let mut wait_handles = [0u32; MAX_SWAPCHAIN_SLOTS];
+        let mut wait_points = [0u64; MAX_SWAPCHAIN_SLOTS];
+        let mut wait_len = 0usize;
         for (i, slot) in slots.iter_mut().enumerate() {
             if i == current {
                 continue;
@@ -488,17 +489,25 @@ impl Display {
                 sync.pending_release = false;
                 return Ok(i);
             }
-            wait_indices.push(i);
-            wait_handles.push(sync.release_handle);
-            wait_points.push(sync.release_point);
+            if wait_len < MAX_SWAPCHAIN_SLOTS {
+                wait_indices[wait_len] = i;
+                wait_handles[wait_len] = sync.release_handle;
+                wait_points[wait_len] = sync.release_point;
+                wait_len += 1;
+            }
         }
         if slots.len() < MAX_SWAPCHAIN_SLOTS {
             return Ok(slots.len());
         }
-        if wait_handles.is_empty() {
+        if wait_len == 0 {
             return Ok(0);
         }
-        if let Some(first) = timeline_wait(drm_fd, &wait_handles, &wait_points, i64::MAX)? {
+        if let Some(first) = timeline_wait(
+            drm_fd,
+            &wait_handles[..wait_len],
+            &wait_points[..wait_len],
+            i64::MAX,
+        )? {
             let idx = wait_indices[first];
             if let Some(sync) = slots[idx].sync.as_mut() {
                 sync.pending_release = false;

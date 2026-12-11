@@ -3,9 +3,12 @@ package com.github.rosetta.app
 import android.content.res.AssetManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -24,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -325,7 +329,7 @@ internal object RosettaTheme {
      * Pair with [scaleOf] so animation ticks stay in the graphics-layer phase without recomposing.
      */
     @Composable
-    fun rememberPressScale(
+    private fun rememberPressScale(
         interactionSource: InteractionSource,
         pressedScale: Float = 0.975f,
     ): State<Float> {
@@ -342,6 +346,39 @@ internal object RosettaTheme {
         val s = scale.value
         scaleX = s
         scaleY = s
+    }
+
+    /**
+     * Tactile press-scale + ripple clickable modifier for a clipped surface.
+     * Keeps animated scale reads strictly inside [scaleOf]'s `graphicsLayer` draw phase.
+     */
+    @Composable
+    fun pressableSurface(
+        shape: Shape,
+        backgroundColor: Color,
+        modifier: Modifier = Modifier,
+        borderColor: Color? = null,
+        pressedScale: Float = 0.975f,
+        key: Any? = Unit,
+        onClick: () -> Unit,
+    ): Modifier {
+        val interaction = remember(key) { MutableInteractionSource() }
+        val scale = rememberPressScale(interaction, pressedScale)
+        val bordered = if (borderColor != null) {
+            Modifier.border(1.dp, borderColor, shape)
+        } else {
+            Modifier
+        }
+        return modifier
+            .scaleOf(scale)
+            .clip(shape)
+            .background(backgroundColor)
+            .then(bordered)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
     }
 
     /** Crisp 4dp × 40dp bottom-sheet drag handle matching Arcane `drawer-content.svelte`. */
@@ -362,63 +399,34 @@ internal object RosettaTheme {
         content: @Composable () -> Unit,
     ) {
         val current = tokensFor(dark, oled)
-        val colorScheme = if (dark || oled) {
-            darkColorScheme(
-                primary = current.primary,
-                onPrimary = current.onPrimary,
-                primaryContainer = current.surfaceSubtle,
-                onPrimaryContainer = current.ink,
-                secondary = current.primary,
-                onSecondary = current.onPrimary,
-                secondaryContainer = current.surfaceSubtle,
-                onSecondaryContainer = current.ink,
-                background = current.page,
-                onBackground = current.ink,
-                surface = current.card,
-                onSurface = current.ink,
-                surfaceVariant = current.surfaceSubtle,
-                onSurfaceVariant = current.inkMuted,
-                outline = current.borderStrong,
-                outlineVariant = current.border,
-                error = current.dangerInk,
-                onError = current.onPrimary,
-                errorContainer = current.dangerBg,
-                onErrorContainer = current.dangerInk,
-                surfaceContainerHighest = current.surfaceSubtle,
-                surfaceContainerHigh = current.card,
-                surfaceContainer = current.card,
-                surfaceContainerLow = current.page,
-                surfaceContainerLowest = current.page,
-            )
-        } else {
-            lightColorScheme(
-                primary = current.primary,
-                onPrimary = current.onPrimary,
-                primaryContainer = current.surfaceSubtle,
-                onPrimaryContainer = current.ink,
-                secondary = current.primary,
-                onSecondary = current.onPrimary,
-                secondaryContainer = current.surfaceSubtle,
-                onSecondaryContainer = current.ink,
-                background = current.page,
-                onBackground = current.ink,
-                surface = current.card,
-                onSurface = current.ink,
-                surfaceVariant = current.surfaceSubtle,
-                onSurfaceVariant = current.inkMuted,
-                outline = current.borderStrong,
-                outlineVariant = current.border,
-                error = current.dangerInk,
-                onError = Color.White,
-                errorContainer = current.dangerBg,
-                onErrorContainer = current.dangerInk,
-                surfaceContainerHighest = current.surfaceSubtle,
-                surfaceContainerHigh = current.card,
-                surfaceContainer = current.card,
-                surfaceContainerLow = current.page,
-                surfaceContainerLowest = current.page,
-            )
-        }
+        val baseScheme = if (dark || oled) darkColorScheme() else lightColorScheme()
+        val colorScheme = baseScheme.copy(
+            primary = current.primary,
+            onPrimary = current.onPrimary,
+            primaryContainer = current.surfaceSubtle,
+            onPrimaryContainer = current.ink,
+            secondary = current.primary,
+            onSecondary = current.onPrimary,
+            secondaryContainer = current.surfaceSubtle,
+            onSecondaryContainer = current.ink,
+            background = current.page,
+            onBackground = current.ink,
+            surface = current.card,
+            onSurface = current.ink,
+            surfaceVariant = current.surfaceSubtle,
+            onSurfaceVariant = current.inkMuted,
+            outline = current.borderStrong,
+            outlineVariant = current.border,
+            error = current.dangerInk,
+            onError = current.onPrimary,
+            errorContainer = current.dangerBg,
+            onErrorContainer = current.dangerInk,
+            surfaceContainerHighest = current.surfaceSubtle,
+            surfaceContainerHigh = current.card,
+            surfaceContainer = current.card,
+            surfaceContainerLow = current.page,
+            surfaceContainerLowest = current.page,
+        )
         val assets = LocalContext.current.applicationContext.assets
         val sans = remember(assets) { sansFontFamily(assets) }
         val typography = remember(sans) { buildTypography(sans) }

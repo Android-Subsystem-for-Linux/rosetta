@@ -13,7 +13,14 @@ from rosetta.runsc import runsc_pb2
 
 from .adb import Device
 from .io_util import UsageError, message_of, out_line, trim_space
-from .net_addr import format_host_port, is_loopback_ip, listen_tcp_socket, split_host_port
+from .net_addr import (
+    close_server,
+    format_host_port,
+    is_loopback_ip,
+    listen_tcp_socket,
+    parse_port,
+    split_host_port,
+)
 from .platform_util import CancelToken
 from .prometheus import (
     MetricFamilyMap,
@@ -27,7 +34,6 @@ from .session import EdgeSession, EdgeSessionOptions
 _PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 _SCRAPE_TIMEOUT_SEC = 30.0
 _MAX_SCRAPE_CONCURRENCY = 4
-_DIGITS_RE = re.compile(r"^\d+$")
 _HTTP_REASON = {
     200: "OK",
     400: "Bad Request",
@@ -53,10 +59,8 @@ def validate_metric_server_config(config: MetricServerConfig) -> tuple[str, int]
             f'runsc metric-server: --listen 须为 Mac 回环 IP 和端口，收到 "{config.address}"'
         )
     host, port_text = split
-    if not _DIGITS_RE.match(port_text):
-        raise UsageError(f'runsc metric-server: 无效的监听端口 "{port_text}"')
-    port = int(port_text, 10)
-    if port < 0 or port > 65535:
+    port = parse_port(port_text, allow_zero=True)
+    if port is None:
         raise UsageError(f'runsc metric-server: 无效的监听端口 "{port_text}"')
     if not is_valid_exporter_prefix(config.prefix):
         raise UsageError(f'runsc metric-server: 无效的指标前缀 "{config.prefix}"')
@@ -130,17 +134,7 @@ class MetricServer:
         self._server = None
         if server is None:
             return
-        server.close()
-        try:
-            await asyncio.wait_for(server.wait_closed(), timeout=0.5)
-        except TimeoutError:
-            close_clients = getattr(server, "close_clients", None)
-            if callable(close_clients):
-                close_clients()
-            try:
-                await asyncio.wait_for(server.wait_closed(), timeout=0.25)
-            except TimeoutError:
-                pass
+        await close_server(server, wait_after_close_clients=0.25)
 
     async def run(self, cancel: CancelToken, write_url: Callable[[str], None] = out_line) -> int:
         url = await self.start(cancel)

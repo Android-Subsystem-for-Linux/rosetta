@@ -64,12 +64,13 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         return Err(DecodeError::Invalid { isa: Isa::X64, pc });
     }
     let vector = avx::VectorEncoding::new(&instruction);
+    let opcode = instruction.opcode();
     let decoder = X64 {
         instruction,
         pc,
         length,
-        int3: is_int3(bytes),
-        pause: is_pause(bytes),
+        int3: opcode == Opcode::INT && is_int3(bytes),
+        pause: opcode == Opcode::NOP && is_pause(bytes),
         vector,
     };
     decoder.validate_prefixes()?;
@@ -81,9 +82,8 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
     })
 }
 
-/// 第一个非前缀字节是 `0x90` 且前缀里有 `F3`：`F3 90` 即 PAUSE。
-fn is_pause(bytes: &[u8]) -> bool {
-    let index = bytes
+fn prefix_end(bytes: &[u8]) -> usize {
+    bytes
         .iter()
         .position(|byte| {
             !matches!(
@@ -92,21 +92,17 @@ fn is_pause(bytes: &[u8]) -> bool {
                     ..=0x4f
             )
         })
-        .unwrap_or(bytes.len());
+        .unwrap_or(bytes.len())
+}
+
+/// 第一个非前缀字节是 `0x90` 且前缀里有 `F3`：`F3 90` 即 PAUSE。
+fn is_pause(bytes: &[u8]) -> bool {
+    let index = prefix_end(bytes);
     bytes.get(index) == Some(&0x90) && bytes[..index].contains(&0xf3)
 }
 
 fn is_int3(bytes: &[u8]) -> bool {
-    let index = bytes
-        .iter()
-        .position(|byte| {
-            !matches!(
-                byte,
-                0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf0 | 0xf2 | 0xf3 | 0x40
-                    ..=0x4f
-            )
-        })
-        .unwrap_or(bytes.len());
+    let index = prefix_end(bytes);
     bytes.get(index) == Some(&0xcc)
 }
 

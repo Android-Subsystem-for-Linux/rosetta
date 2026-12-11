@@ -10,10 +10,7 @@ use std::{
     io::Write,
     mem::{MaybeUninit, size_of_val},
     ptr,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 const RATE: u32 = 48_000;
@@ -35,16 +32,13 @@ struct SinkIo {
     latency: AtomicU64,
     drain_on_shutdown: AtomicBool,
     focus: Cell<FocusMode>,
-    activity: Arc<ActivitySender>,
+    activity: Cell<Option<ActivitySender>>,
 }
 
 impl Sink {
     /// # Safety
     /// The caller owns the Core's mainloop lock and the Core outlives the sink.
-    pub(super) unsafe fn new(
-        core: *mut pa_core,
-        activity: Arc<ActivitySender>,
-    ) -> Result<Self, i32> {
+    pub(super) unsafe fn new(core: *mut pa_core, activity: ActivitySender) -> Result<Self, i32> {
         // SAFETY: the queue is allocated at its final address before its events capture it.
         unsafe {
             let poll = pa_rtpoll_new();
@@ -61,7 +55,7 @@ impl Sink {
                     latency: AtomicU64::new(0),
                     drain_on_shutdown: AtomicBool::new(false),
                     focus: Cell::new(FocusMode::Suspend),
-                    activity,
+                    activity: Cell::new(Some(activity)),
                 }),
                 thread: ptr::null_mut(),
             };
@@ -221,9 +215,10 @@ impl SinkIo {
         let io = unsafe { &*userdata.cast::<Self>() };
         // SAFETY: install stores this queue in thread-local state until the PA thread exits.
         unsafe { pa_thread_mq_install(ptr::from_ref(io.mq.as_ref()).cast_mut()) };
+        let mut activity = io.activity.take();
         let mut playback = Playback::new(RATE);
         let mut demand = false;
-        let result = io.run(&mut playback, &mut demand);
+        let result = io.run(&mut playback, &mut demand, activity.as_mut());
         if result.is_ok()
             && io.drain_on_shutdown.load(Ordering::Acquire)
             && io.focus.get() != FocusMode::Suspend
@@ -235,10 +230,12 @@ impl SinkIo {
             }
         }
         drop(playback);
-        if demand {
-            io.activity.set(false);
+        if let Some(mut activity) = activity {
+            if demand {
+                activity.set(false);
+            }
+            activity.close();
         }
-        io.activity.close();
         if let Err(error) = result {
             let _ = writeln!(std::io::stderr().lock(), "rosetta audio output: {error}");
             io.latency.store(0, Ordering::Relaxed);
@@ -259,7 +256,12 @@ impl SinkIo {
         }
     }
 
-    fn run(&self, playback: &mut Playback, demand: &mut bool) -> Result<(), String> {
+    fn run(
+        &self,
+        playback: &mut Playback,
+        demand: &mut bool,
+        mut activity: Option<&mut ActivitySender>,
+    ) -> Result<(), String> {
         loop {
             // SAFETY: only this PA I/O thread reads thread_info and services rewind requests.
             let state = unsafe {
@@ -285,7 +287,9 @@ impl SinkIo {
             let needed = active || (!paused && interval.is_some());
             if *demand != needed {
                 *demand = needed;
-                self.activity.set(needed);
+                if let Some(activity) = activity.as_deref_mut() {
+                    activity.set(needed);
+                }
             }
             self.latency
                 .store(playback.latency_micros(), Ordering::Relaxed);

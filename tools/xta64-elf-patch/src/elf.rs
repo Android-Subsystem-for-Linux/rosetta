@@ -30,6 +30,7 @@ struct LoadSegment {
     vaddr: u64,
     paddr: u64,
     filesz: usize,
+    writable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -49,84 +50,6 @@ struct InterpSlot {
 
 /// 就地更新 ELF64 字节流的 `PT_INTERP` 与 `DT_RPATH`，并验证零 `libc++.so` 依赖。
 pub fn patch_bytes_and_audit(data: &mut [u8], interpreter: &str) -> Result<()> {
-    patch_bytes(data, interpreter)?;
-    verify_no_libcxx(data)
-}
-
-fn verify_no_libcxx(data: &[u8]) -> Result<()> {
-    let e_phoff = read_u64(data, 32)? as usize;
-    let e_phentsize = read_u16(data, 54)? as usize;
-    let e_phnum = read_u16(data, 56)? as usize;
-
-    let mut loads = Vec::new();
-    let mut dynamic = None;
-    for i in 0..e_phnum {
-        let base = e_phoff + i * e_phentsize;
-        let p_type = read_u32(data, base)?;
-        let p_offset = read_u64(data, base + 8)? as usize;
-        let p_vaddr = read_u64(data, base + 16)?;
-        let p_filesz = read_u64(data, base + 32)? as usize;
-        match p_type {
-            PT_LOAD => loads.push((p_vaddr, p_offset, p_filesz)),
-            PT_DYNAMIC => dynamic = Some((p_offset, p_filesz)),
-            _ => {}
-        }
-    }
-    let (dyn_off, dyn_size) = dynamic.context("ELF 缺少 PT_DYNAMIC 段")?;
-    let end = dyn_off
-        .checked_add(dyn_size)
-        .filter(|&end| end <= data.len())
-        .context("PT_DYNAMIC 范围越界")?;
-
-    let mut strtab_vaddr = None;
-    let mut strsz = None;
-    let mut needed = Vec::new();
-    let mut off = dyn_off;
-    while off + 16 <= end {
-        let tag = i64::from_le_bytes(data[off..off + 8].try_into()?);
-        let val = read_u64(data, off + 8)?;
-        if tag == DT_NULL {
-            break;
-        }
-        match tag {
-            DT_STRTAB => strtab_vaddr = Some(val),
-            DT_STRSZ => strsz = Some(val as usize),
-            DT_NEEDED => needed.push(val as usize),
-            _ => {}
-        }
-        off += 16;
-    }
-    let Some(strtab_vaddr) = strtab_vaddr else {
-        return Ok(());
-    };
-    let strtab_off = loads
-        .iter()
-        .find_map(|&(vaddr, file_off, filesz)| {
-            if strtab_vaddr >= vaddr && (strtab_vaddr - vaddr) < filesz as u64 {
-                Some(file_off + (strtab_vaddr - vaddr) as usize)
-            } else {
-                None
-            }
-        })
-        .context("无法映射 DT_STRTAB 虚拟地址到文件偏移")?;
-    let strtab_end = strsz
-        .and_then(|sz| strtab_off.checked_add(sz))
-        .filter(|&e| e <= data.len())
-        .unwrap_or(data.len());
-    let strtab = &data[strtab_off..strtab_end];
-    for idx in needed {
-        let tail = strtab.get(idx..).context("DT_NEEDED 字符串偏移越界")?;
-        let nul = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-        let lib = std::str::from_utf8(&tail[..nul]).context("DT_NEEDED 含非 UTF-8 字节")?;
-        ensure!(
-            !lib.starts_with("libc++.so") && !lib.starts_with("libc++abi.so"),
-            "xta64 loader 禁止动态依赖 C++ 运行库: {lib}"
-        );
-    }
-    Ok(())
-}
-
-fn patch_bytes(data: &mut [u8], interpreter: &str) -> Result<()> {
     let interp_bytes = interpreter.as_bytes();
     ensure!(
         !interp_bytes.is_empty() && !interp_bytes.contains(&0),
@@ -145,8 +68,8 @@ fn patch_bytes(data: &mut [u8], interpreter: &str) -> Result<()> {
         "目标文件不是 64 位小端 ELF"
     );
 
-    let (interp_phdr, dynamic_range, ro_loads) = parse_program_headers(data)?;
-    let slot = find_interp_slot(data, &ro_loads)?;
+    let (interp_phdr, dynamic_range, loads) = parse_program_headers(data)?;
+    let slot = find_interp_slot(data, &loads)?;
 
     data[slot.offset..slot.offset + INTERP_SLOT_SIZE].fill(0);
     data[slot.offset..slot.offset + interp_bytes.len()].copy_from_slice(interp_bytes);
@@ -172,7 +95,7 @@ fn patch_bytes(data: &mut [u8], interpreter: &str) -> Result<()> {
     }
 
     let (dyn_off, dyn_size) = dynamic_range;
-    convert_runpath_to_rpath(data, dyn_off, dyn_size)
+    patch_and_audit_dynamic(data, dyn_off, dyn_size, &loads)
 }
 
 fn parse_program_headers(data: &[u8]) -> Result<(usize, (usize, usize), Vec<LoadSegment>)> {
@@ -186,7 +109,7 @@ fn parse_program_headers(data: &[u8]) -> Result<(usize, (usize, usize), Vec<Load
 
     let mut interp_phdr = None;
     let mut dynamic_range = None;
-    let mut ro_loads = Vec::new();
+    let mut loads = Vec::new();
     for i in 0..e_phnum {
         let base = e_phoff
             .checked_add(i * e_phentsize)
@@ -200,11 +123,12 @@ fn parse_program_headers(data: &[u8]) -> Result<(usize, (usize, usize), Vec<Load
         match p_type {
             PT_INTERP => interp_phdr = Some(base),
             PT_DYNAMIC => dynamic_range = Some((p_offset, p_filesz)),
-            PT_LOAD if (p_flags & PF_W) == 0 => ro_loads.push(LoadSegment {
+            PT_LOAD => loads.push(LoadSegment {
                 offset: p_offset,
                 vaddr: p_vaddr,
                 paddr: p_paddr,
                 filesz: p_filesz,
+                writable: (p_flags & PF_W) != 0,
             }),
             _ => {}
         }
@@ -212,13 +136,13 @@ fn parse_program_headers(data: &[u8]) -> Result<(usize, (usize, usize), Vec<Load
     Ok((
         interp_phdr.context("ELF 缺少 PT_INTERP 段")?,
         dynamic_range.context("ELF 缺少 PT_DYNAMIC 段")?,
-        ro_loads,
+        loads,
     ))
 }
 
-fn find_interp_slot(data: &[u8], ro_loads: &[LoadSegment]) -> Result<InterpSlot> {
+fn find_interp_slot(data: &[u8], loads: &[LoadSegment]) -> Result<InterpSlot> {
     let mut found = None;
-    for seg in ro_loads {
+    for seg in loads.iter().filter(|seg| !seg.writable) {
         let end = seg
             .offset
             .checked_add(seg.filesz)
@@ -277,28 +201,68 @@ fn update_interp_section(
     Ok(())
 }
 
-fn convert_runpath_to_rpath(data: &mut [u8], dyn_off: usize, dyn_size: usize) -> Result<()> {
+fn patch_and_audit_dynamic(
+    data: &mut [u8],
+    dyn_off: usize,
+    dyn_size: usize,
+    loads: &[LoadSegment],
+) -> Result<()> {
     let end = dyn_off
         .checked_add(dyn_size)
         .filter(|&end| end <= data.len())
         .context("PT_DYNAMIC 范围越界")?;
     let mut has_rpath = false;
+    let mut strtab_vaddr = None;
+    let mut strsz = None;
+    let mut needed = Vec::new();
     let mut off = dyn_off;
     while off + 16 <= end {
         let tag = i64::from_le_bytes(data[off..off + 8].try_into()?);
         if tag == DT_NULL {
             break;
         }
-        if tag == DT_RUNPATH {
-            data[off..off + 8].copy_from_slice(&DT_RPATH.to_le_bytes());
-            has_rpath = true;
-        } else if tag == DT_RPATH {
-            has_rpath = true;
+        match tag {
+            DT_RUNPATH => {
+                data[off..off + 8].copy_from_slice(&DT_RPATH.to_le_bytes());
+                has_rpath = true;
+            }
+            DT_RPATH => has_rpath = true,
+            DT_STRTAB => strtab_vaddr = Some(read_u64(data, off + 8)?),
+            DT_STRSZ => strsz = Some(read_u64(data, off + 8)? as usize),
+            DT_NEEDED => needed.push(read_u64(data, off + 8)? as usize),
+            _ => {}
         }
         off += 16;
     }
     if !has_rpath {
         bail!("PT_DYNAMIC 中缺少 DT_RUNPATH/DT_RPATH 条目");
+    }
+    let Some(strtab_vaddr) = strtab_vaddr else {
+        return Ok(());
+    };
+    let strtab_off = loads
+        .iter()
+        .find_map(|seg| {
+            if strtab_vaddr >= seg.vaddr && (strtab_vaddr - seg.vaddr) < seg.filesz as u64 {
+                Some(seg.offset + (strtab_vaddr - seg.vaddr) as usize)
+            } else {
+                None
+            }
+        })
+        .context("无法映射 DT_STRTAB 虚拟地址到文件偏移")?;
+    let strtab_end = strsz
+        .and_then(|sz| strtab_off.checked_add(sz))
+        .filter(|&e| e <= data.len())
+        .unwrap_or(data.len());
+    let strtab = &data[strtab_off..strtab_end];
+    for idx in needed {
+        let tail = strtab.get(idx..).context("DT_NEEDED 字符串偏移越界")?;
+        let nul = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+        let lib = std::str::from_utf8(&tail[..nul]).context("DT_NEEDED 含非 UTF-8 字节")?;
+        ensure!(
+            !lib.starts_with("libc++.so") && !lib.starts_with("libc++abi.so"),
+            "xta64 loader 禁止动态依赖 C++ 运行库: {lib}"
+        );
     }
     Ok(())
 }
@@ -369,7 +333,7 @@ mod tests {
         elf[0x708..0x710].copy_from_slice(&0x42u64.to_le_bytes());
 
         let target = "/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1";
-        patch_bytes(&mut elf, target).unwrap();
+        patch_bytes_and_audit(&mut elf, target).unwrap();
 
         assert_eq!(read_u64(&elf, p0 + 8).unwrap(), 0x280);
         assert_eq!(read_u64(&elf, p0 + 16).unwrap(), 0x1000280);

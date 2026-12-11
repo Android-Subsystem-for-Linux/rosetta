@@ -134,7 +134,7 @@ func TestStageCgroupControllers(t *testing.T) {
 		for _, ctrl := range kernel.CgroupCtrls {
 			operation := &vfs.PathOperation{Root: root, Start: root,
 				Path: fspath.Parse("/sys/fs/cgroup/" + string(ctrl) + "/cgroup.procs")}
-			file, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, operation, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+			file, err := r.Kernel.VFS().OpenAt(ctx, r.RootCreds, operation, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 			if err != nil {
 				t.Fatalf("controller %s is not mounted: %v", ctrl, err)
 			}
@@ -225,7 +225,7 @@ func (p bootProbePlatform) stageDecorFSRootWithDataDir(t *testing.T, dataDir str
 	rootDentry := runtime.rootMount.Root(ctx)
 	defer rootDentry.DecRef(ctx)
 	operation := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hello")}
-	file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, operation, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.RootCreds, operation, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func (p bootProbePlatform) stageDecorFSRootWithDataDir(t *testing.T, dataDir str
 		t.Fatalf("decorfs 根文件读取失败: %q n=%d err=%v", contents, n, err)
 	}
 	statusPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/proc/sys/fs/binfmt_misc/status")}
-	status, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, statusPath, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	status, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.RootCreds, statusPath, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		t.Fatalf("binfmt_misc 管理文件未挂载: %v", err)
 	}
@@ -271,11 +271,11 @@ func TestDevHasDevicesAndStdioLinks(t *testing.T) {
 		at := func(name string) *vfs.PathOperation {
 			return &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(name)}
 		}
-		target, err := r.Kernel.VFS().ReadlinkAt(ctx, r.SetupCreds, at("/dev/stdout"))
+		target, err := r.Kernel.VFS().ReadlinkAt(ctx, r.RootCreds, at("/dev/stdout"))
 		if err != nil || target != "/proc/self/fd/1" {
 			t.Fatalf("/dev/stdout links to %q: %v", target, err)
 		}
-		stat, err := r.Kernel.VFS().StatAt(ctx, r.SetupCreds, at("/dev/null"), &vfs.StatOptions{Mask: linux.STATX_MODE})
+		stat, err := r.Kernel.VFS().StatAt(ctx, r.RootCreds, at("/dev/null"), &vfs.StatOptions{Mask: linux.STATX_MODE})
 		if err != nil || stat.Mode&linux.S_IFMT != linux.S_IFCHR {
 			t.Fatalf("/dev/null: %+v %v", stat, err)
 		}
@@ -288,12 +288,12 @@ func TestNTSyncDeviceInDevtmpfs(t *testing.T) {
 		root := r.rootMount.Root(ctx)
 		defer root.DecRef(ctx)
 		path := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/ntsync")}
-		first, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, path, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+		first, err := r.Kernel.VFS().OpenAt(ctx, r.RootCreds, path, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer first.DecRef(ctx)
-		second, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, path, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+		second, err := r.Kernel.VFS().OpenAt(ctx, r.RootCreds, path, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -312,7 +312,7 @@ func readMeminfoFirstLine(t *testing.T, r *Runtime, root vfs.VirtualDentry) stri
 	t.Helper()
 	ctx := r.Kernel.SupervisorContext()
 	pop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/proc/meminfo")}
-	file, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, pop, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	file, err := r.Kernel.VFS().OpenAt(ctx, r.RootCreds, pop, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestTotalMemoryReporting(t *testing.T) {
 			}
 			if tc.checkTmp {
 				tmpPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/tmp")}
-				statfs, err := r.Kernel.VFS().StatFSAt(ctx, r.SetupCreds, tmpPop)
+				statfs, err := r.Kernel.VFS().StatFSAt(ctx, r.RootCreds, tmpPop)
 				if err != nil {
 					t.Fatal(err)
 				}

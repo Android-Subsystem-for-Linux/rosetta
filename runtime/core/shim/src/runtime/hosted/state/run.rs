@@ -82,9 +82,10 @@ impl State {
                 // 任何返回 Rust 的出口都先交付本次原生调用暂存的 IC 行。
                 let pending = (context.frame().ic_count as usize).min(Frame::IC_LINES);
                 if pending != 0 {
-                    let lines = context.frame().ic_lines[..pending].to_vec();
+                    let mut lines = [0u64; Frame::IC_LINES];
+                    lines[..pending].copy_from_slice(&context.frame().ic_lines[..pending]);
                     context.frame_mut().ic_count = 0;
-                    self.invalidate_lines(&lines)?;
+                    self.invalidate_lines(&lines[..pending])?;
                 }
                 if context.frame().isa() == Isa::X64
                     && let Some(event) = Self::execution_boundary(stop)

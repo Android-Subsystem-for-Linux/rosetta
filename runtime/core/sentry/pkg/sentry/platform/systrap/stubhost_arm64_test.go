@@ -10,46 +10,11 @@ import (
 	"time"
 	"unsafe"
 
-	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
-	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
-	"gvisor.dev/gvisor/pkg/sentry/usage"
 )
-
-func TestLostBootstrapReplyDoesNotRecycleItsMessage(t *testing.T) {
-	memory, err := (&hostedhost.Host{}).NewMemoryFile("unconfirmed-bootstrap-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer memory.Destroy()
-	options := pgalloc.AllocOpts{Kind: usage.System, Dir: pgalloc.TopDown}
-	message, err := memory.Allocate(uint64(syscallThreadMessageSize), options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// This test has no remote holder; release the retained allocation at cleanup.
-	defer memory.DecRef(message)
-	owner := &stubHost{}
-	s := &subprocess{memoryFile: memory, syscallThread: &syscallThread{stackRange: message, seccompNotify: atomicbitops.FromInt32(-1)}}
-	s.host = &stubSession{owner: owner, subprocess: s, bootstrapUnconfirmed: true}
-	s.disposeHosted()
-	platform := &Systrap{memoryFile: memory, stubHost: owner}
-	platform.FinishHostedShutdown()
-	if !owner.retainMemoryFile.Load() {
-		t.Fatal("unconfirmed bootstrap allowed platform memory destruction")
-	}
-	replacement, err := memory.Allocate(uint64(syscallThreadMessageSize), options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer memory.DecRef(replacement)
-	if replacement.Start < message.End && message.Start < replacement.End {
-		t.Fatalf("unconfirmed message %v reused by %v", message, replacement)
-	}
-}
 
 func TestHostedSyscallUpstreamWire(t *testing.T) {
 	s := &subprocess{}

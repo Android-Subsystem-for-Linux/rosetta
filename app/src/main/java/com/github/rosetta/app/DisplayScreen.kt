@@ -195,15 +195,15 @@ internal object DisplayScreen {
                 )
 
                 val imeActive = state.keyboardOpen || imeBottomPx > 0
-                if (state.isConnectedAndReady && state.showVirtualMouse && !imeActive) {
+                if (state.isConnectedAndReady && state.prefs.showVirtualMouse && !imeActive) {
                     DisplayVirtualMousePod.Content(
                         parentWidthPx = rootWidth,
                         parentHeightPx = rootHeight,
                         safeInsets = safeInsets,
-                        xFraction = state.mousePodXFraction,
-                        yFraction = state.mousePodYFraction,
+                        xFraction = state.prefs.mousePodXFraction,
+                        yFraction = state.prefs.mousePodYFraction,
                         dragLocked = state.dragLocked,
-                        naturalScroll = state.naturalScroll,
+                        naturalScroll = state.prefs.naturalScroll,
                         onMouseButton = actions::onMouseButton,
                         onToggleDragLock = actions::onToggleDragLock,
                         onVirtualScroll = actions::onVirtualScroll,
@@ -218,9 +218,9 @@ internal object DisplayScreen {
                         parentWidthPx = rootWidth,
                         parentHeightPx = rootHeight,
                         safeInsets = safeInsets,
-                        dockedRight = state.orbOnRight,
-                        yFraction = state.orbYFraction,
-                        edgePeekEnabled = state.edgePeekHandle,
+                        dockedRight = state.prefs.orbOnRight,
+                        yFraction = state.prefs.orbYFraction,
+                        edgePeekEnabled = state.prefs.edgePeekHandle,
                         hasActiveIndicator = state.dragLocked || state.stickyModifiers.isNotEmpty(),
                         onTap = { actions.onOpenPanel(DisplayUiState.ActivePanel.HUB) },
                         onPositionSettled = actions::onOrbPositionChanged,
