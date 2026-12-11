@@ -67,7 +67,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [Binder 与共享字节流](subsystems/ipc/binder.md) | `ISupervisor`/`IWorker`/`ISentry`/`IDisplay`/`AsyncReply` 异步挂起与 `SharedByteStream` 零拷贝流 |
+| [Binder 与共享字节流](subsystems/ipc/binder.md) | `ISupervisor`/`IWorker`/`ISentry`/`IDisplay`/`ParcelCancellableContinuation` 异步挂起与 `SharedByteStream` 零拷贝流 |
 | [跨语言原生绑定](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（`gobind` + `goasync`）与 Kotlin ↔ Rust（UniFFI `0.33.0` Tokio 异步绑定） |
 | [Executor 通道](subsystems/ipc/executor-channel.md) | Executor 三 FD 引导、D-Bus（`ExecutorControl`）控制调用与中断/终止信号 pipe |
 | [映射文件协议与闲置缓存](subsystems/ipc/mapping-files.md) | Sentry ↔ Executor 映射 FD 交付协议、闲置 FD 缓存与安全回收 |

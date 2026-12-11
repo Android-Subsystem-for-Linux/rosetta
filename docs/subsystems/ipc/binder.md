@@ -26,14 +26,14 @@ flowchart TB
 
 | 接口 | 调用方向 | 方法与职责 |
 |---|---|---|
-| `ISupervisor` | App / Provider / 测试 → Supervisor | 全部经 `oneway + AsyncReply<T>` 异步交接：`spawn(WorkerRequest)` → `SpawnedWorker`，创建顶层 Worker；`find(name)` → 可空 `NamedWorker`；`listWorkers()` → `ParcelableList<WorkerInfo>`；`stopWorker(WorkerId)` 停止 Worker 及其后代并等待死亡后删除记录 |
-| `IWorkerHost` | Worker → Supervisor | 全部经 `oneway + AsyncReply<T>` 异步交接：`spawn(WorkerRequest)` 创建本 Worker 的子进程（支持命名子 Worker，如 `display:<containerId>`）；`stop(child)` 停止子进程树；`exited(code)` 记录退出码；`openAssetFd(name)` → `AssetFileResult` |
-| `IWorker` | Supervisor → `WorkerService` | `connect()` → `WorkerConnection`、`attachHost(IWorkerHost)`（创建后与 Supervisor 重启后各一次）、`children()` → `ParcelableList<WorkerRef>`、`trim()` 均经 `oneway + AsyncReply<T>` 异步交接；`oneway stop(expectedId)` 匹配出生 ID 后自终止，不等待回复 |
-| `ISentry` | 父进程 / DevTools → sentry | 阻塞/I/O/网络/cgroup/生命周期方法经 `oneway + AsyncReply<T>` 异步交接：`initialize()` → `SentryState`、`start`、`createSubcontainer`/`startSubcontainer`/`destroySubcontainer`、`pause`/`resume`、`checkpoint`/`restore`、`processes`/`memoryUsage`/`stats`、`readCgroupControl`/`writeCgroupControl`/`updatePidsLimit`、`connect`/`redirect`/`addNetworkInterface`/`removeNetworkInterface`/`addRoute`/`removeRoute`、`statPath`/`archivePath`/`extractToDir`、`exec` → `ExecSessionRef`。瞬时内存查询、信号、trace 控制、监听订阅与非阻塞 `SharedByteStream` 建链保持同步（`Role.syncBinder`，零 `runBlocking`） |
+| `ISupervisor` | App / Provider / 测试 → Supervisor | 全部经 `oneway + ParcelCancellableContinuation<T>` 异步交接：`spawn(WorkerRequest)` → `SpawnedWorker`，创建顶层 Worker；`find(name)` → 可空 `NamedWorker`；`listWorkers()` → `ParcelableList<WorkerInfo>`；`stopWorker(WorkerId)` 停止 Worker 及其后代并等待死亡后删除记录 |
+| `IWorkerHost` | Worker → Supervisor | 全部经 `oneway + ParcelCancellableContinuation<T>` 异步交接：`spawn(WorkerRequest)` 创建本 Worker 的子进程（支持命名子 Worker，如 `display:<containerId>`）；`stop(child)` 停止子进程树；`exited(code)` 记录退出码；`openAssetFd(name)` → `AssetFileResult` |
+| `IWorker` | Supervisor → `WorkerService` | `connect()` → `WorkerConnection`、`attachHost(IWorkerHost)`（创建后与 Supervisor 重启后各一次）、`children()` → `ParcelableList<WorkerRef>`、`trim()` 均经 `oneway + ParcelCancellableContinuation<T>` 异步交接；`oneway stop(expectedId)` 匹配出生 ID 后自终止，不等待回复 |
+| `ISentry` | 父进程 / DevTools → sentry | 阻塞/I/O/网络/cgroup/生命周期方法经 `oneway + ParcelCancellableContinuation<T>` 异步交接：`initialize()` → `SentryState`、`start`、`createSubcontainer`/`startSubcontainer`/`destroySubcontainer`、`pause`/`resume`、`checkpoint`/`restore`、`processes`/`memoryUsage`/`stats`、`readCgroupControl`/`writeCgroupControl`/`updatePidsLimit`、`connect`/`redirect`/`addNetworkInterface`/`removeNetworkInterface`/`addRoute`/`removeRoute`、`statPath`/`archivePath`/`extractToDir`、`exec` → `ExecSessionRef`。瞬时内存查询、信号、trace 控制、监听订阅与非阻塞 `SharedByteStream` 建链保持同步（`Role.syncBinder`，零 `runBlocking`） |
 | `ISentryListener` | sentry → 订阅者，oneway | `onExit(code)`，init 退出；订阅时已退出则立即通知 |
-| `IEngine` | App / 测试 → engine | 全部经 `oneway + AsyncReply<T>` 异步交接：`socketPath()` 返回 `docker.sock` 路径；`readConfig()` / `updateConfig(json)` 读写 `daemon.json` 并经 `SIGHUP` 触发 dockerd 热重载；`probeRegistry(target)` 由 engine 进程执行镜像源连通性探测（DNS/TCP/TLS/v2/auth/manifest 分步耗时 JSON）。Docker API 仍走 `docker.sock`，不经过 Binder |
+| `IEngine` | App / 测试 → engine | 全部经 `oneway + ParcelCancellableContinuation<T>` 异步交接：`socketPath()` 返回 `docker.sock` 路径；`readConfig()` / `updateConfig(json)` 读写 `daemon.json` 并经 `SIGHUP` 触发 dockerd 热重载；`probeRegistry(target)` 由 engine 进程执行镜像源连通性探测（DNS/TCP/TLS/v2/auth/manifest 分步耗时 JSON）。Docker API 仍走 `docker.sock`，不经过 Binder |
 | `IExecutor`（NDK Binder） | sentry (Go) → executor (Rust) | 单源 `IExecutor.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `BpExecutor`/`BnExecutor`（`libbinder_ndk.so`），不生成 Java Binder Stub、不经 UniFFI：`attach(ExecutorBootstrap bytes, memoryFile, control, kill)` → `ExecutorReady bytes`；`createThread(sysmsgId, interrupt)` → tid；`startThread(sysmsgId)` |
-| `IDisplay` | App / Engine → `DisplayRole` | `attachSurface`、`detachSurface` 经 `oneway + AsyncReply<ParcelUnit>` 异步交接；`socketDirectory`、`state`、`registerListener`/`unregisterListener` 保持同步；缩放、视口、输入、剪贴板与 IME 保持 `oneway` 单向推送 |
+| `IDisplay` | App / Engine → `DisplayRole` | `attachSurface`、`detachSurface` 经 `oneway + ParcelCancellableContinuation<ParcelUnit>` 异步交接；`socketDirectory`、`state`、`registerListener`/`unregisterListener` 保持同步；缩放、视口、输入、剪贴板与 IME 保持 `oneway` 单向推送 |
 | `IAudio` | App / Engine → `AudioRole` | `socketPath()` 保持瞬时同步（`Role.syncBinder`） |
 
 `IWorker` 只承载进程层的共同动作，不接受任意 role 字符串、JSON 命令或通用 execute。角色业务不堆入 `IWorker`；AIDL 不要求角色接口继承 `IWorker`。`WorkerConnection` 用共同传输结构携带业务 Binder，再由该 `RoleFactory.asInterface` 适配专属接口；没有中央 endpoint 联合分支。
@@ -64,15 +64,15 @@ OCI root/bind 由 Sentry 内的 decorfs 直接固定和挂载，不经过 Binder
 
 `DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期，通过 `SupervisorConnector` 维护共享 `ISupervisor` 绑定并在失效时按 SDK 规则重绑，冷启动经 gRPC `StartSupervisor` 通知宿主机 CLI 启动 FGS，见[协议与启动握手](../devtools/protocol.md)。`RunscEdge` 的 gRPC 方向与全部命令见[宿主 DevTools CLI](../devtools/overview.md)。跨语言直接参数、批量 PB 与 UniFFI 边界见[原生绑定](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 `ParcelFileDescriptor`。
 
-## 协程异步交接（`AsyncReply<T>`）
+## 协程异步交接（`ParcelCancellableContinuation<T>`）
 
-阻塞、I/O、持锁或跨进程级联的 AIDL 方法不在 Binder 线程池内调用 `runBlocking`，统一通过 `framework/worker/runtime` 提供的纯 AIDL 泛型通道 —— `com.github.rosetta.worker.parcel.AsyncReply<T : Parcelable?>`（内部回调与取消通道均由 `IAsyncReplyChannel.aidl` / `IAsyncCancel.aidl` 定义，配合通用包装类型 `ParcelUnit`、`ParcelableSlz<T>`、`ParcelableList<T>`）以 `oneway` 方法完成 Kotlin 协程跨进程交接：
+阻塞、I/O、持锁或跨进程级联的 AIDL 方法不在 Binder 线程池内调用 `runBlocking`，统一通过 `framework/worker/runtime` 提供的纯 AIDL 协程续体包装 —— `com.github.rosetta.worker.parcel.ParcelCancellableContinuation<T : Parcelable?>`（实现标准 `Continuation<T>` 与 `Parcelable`，内部回调、结果载体与取消通道由 `IParcelContinuation.aidl`、`ParcelResult.aidl` 与 `IAsyncCancel.aidl` 定义，配合通用载荷类型 `ParcelUnit`、`ParcelableSlz<T>`、`ParcelableList<T>`）以 `oneway` 方法完成跨进程交接：
 
 - **KSP2 零样板生成（`@AsyncBinder`）**：AIDL 接口通过 `@JavaPassthrough` 标注 `@AsyncBinder`（可空载荷方法标注标准 `@androidx.annotation.Nullable`），由 `framework/worker/ksp` 的 `AsyncBinderProcessor` 在同包 1:1 透传载荷类型 `T`，统一生成客户端同名 `suspend` 扩展函数与服务端 `Abstract<Stem>Stub(scope)` 基类。
-- **调用方零阻塞**：生成的扩展函数内部调用 `AsyncReply.await` / `awaitOrNull` / `awaitUnit`。`FLAG_ONEWAY` 将 Parcel 写入内核缓冲后即刻挂起协程，无需切 `Dispatchers.IO`，并在调用前对目标 `IBinder` 挂接 `DeathRecipient`（远端死亡立即以 `DeadObjectException` 唤醒）。
-- **服务端零 Binder 线程占用**：`Abstract<Stem>Stub` 在 Binder 线程经 `reply.serve(scope) { ... }` 对远程回执通道挂接 `DeathRecipient`，随后派发至 `scope` 并向客户端回传 `IAsyncCancel` 取消令牌；Binder 线程在微秒级释放。
-- **双向取消与资源零泄漏**：调用方协程取消或客户端崩溃会触发远端 `Job.cancel()` 穿透至 Room / `ServiceBinding` / `goasync.CancelHandle`。跨进程返回的 `Closeable`（含 `ParcelFileDescriptor`、`SharedByteStream`、`AssetFileResult`）在写出后由服务端关闭，并在服务端取消前、客户端迟到交付与 `continuation.resume(..., onCancellation)` 三处兜底释放。
-- **异常保真与协程树隔离**：线协议还原常见运行时与 Binder 异常类型（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`DeadObjectException`、`RemoteException`）；服务端自身退出引发的 `CancellationException` 映射为 `IllegalStateException`，不静默中止调用方的结构化并发作用域。同进程调用经 AIDL `Stub.asInterface` 自动直通内存交付。
+- **调用方零阻塞**：生成的扩展函数直接使用标准 `suspendCancellableCoroutine { cont -> foo(..., ParcelCancellableContinuation(cont, this)) }`。`FLAG_ONEWAY` 将 Parcel 写入内核缓冲后即刻挂起协程，无需切 `Dispatchers.IO`，并对目标 `IBinder` 挂接 `DeathRecipient`（远端死亡立即以 `DeadObjectException` 唤醒）。
+- **服务端零 Binder 线程占用**：`Abstract<Stem>Stub` 在 `scope` 上启动协程执行挂起实现并将结果交给 `cont.resumeWith(...)`，同时通过 `cont.invokeOnCancellation { job.cancel() }` 挂接客户端死亡监听与 `IAsyncCancel` 取消令牌；Binder 线程在微秒级释放。
+- **双向取消与 FD 自动移交**：调用方协程取消或客户端崩溃会触发远端 `Job.cancel()` 穿透至 Room / `ServiceBinding` / `goasync.CancelHandle`。`ParcelResult.writeToParcel` 传递 `Parcelable.PARCELABLE_WRITE_RETURN_VALUE`，使携带 FD 的 `Parcelable`（如 `ParcelFileDescriptor`、`AssetFileResult`、`SharedByteStream`）在写出后由 Android 框架自动关闭发送端 FD。
+- **原生异常编码与协程树隔离**：`ParcelResult` 直接复用 `Parcel.writeNoException()` / `Parcel.writeException()` / `Parcel.readException()` 还原标准运行时异常（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`BadParcelableException`）；其余异常（含服务端自身退出引发的 `CancellationException`）统一映射为 `IllegalStateException`，不静默中止调用方的结构化并发作用域。
 
 ## 消息传输
 
@@ -159,7 +159,7 @@ Role 从 Android `Context` 取得 `dataDir`；`ISentry.initialize` 不另传目�
 | `ExecutorBootstrap` | `contracts/proto/rosetta/hosted/executor.proto` 单源 PB 消息；以 `byte[]` 直传 `IExecutor.attach`，无 Java `Parcelable` 包装；[全部字段与类型](executor-channel.md#引导消息与就绪握手) |
 | `ExecutorReady` | `contracts/proto/rosetta/hosted/executor.proto` 单源 PB 消息；以 `byte[]` 从 `IExecutor.attach` 直接返回，容量、PID/TID 在同源 schema 定义 |
 | `SentryState` | `state`：`CREATING`/`CREATED`/`RUNNING`/`PAUSED`/`STOPPED`；`exitCode`；`pid`：Sentry 进程 PID |
-| `ProcessList` | `contracts/proto/rosetta/hosted/bindings.proto` 单源 PB 消息；以 `AsyncReply<ParcelableSlz<byte[]>>` 传输 guest 进程快照；[字段与生命周期](native-bindings.md#批量方法) |
+| `ProcessList` | `contracts/proto/rosetta/hosted/bindings.proto` 单源 PB 消息；以 `ParcelCancellableContinuation<ParcelableSlz<byte[]>>` 传输 guest 进程快照；[字段与生命周期](native-bindings.md#批量方法) |
 | `ExecutorUsageSnapshot` | `contracts/proto/rosetta/hosted/bindings.proto` 单源 PB 消息；以 `byte[]` 返回每个 executor 的 `WorkerId` 与阶段：`Active`/`Cleaning`/`Idle`/`Retiring` |
 | `AssetFileResult` | `file`：APK 资源 FD 的副本，或 errno |
 

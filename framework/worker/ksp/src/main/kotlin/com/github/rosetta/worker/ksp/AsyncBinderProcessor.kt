@@ -18,6 +18,7 @@ import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
+import com.squareup.kotlinpoet.MemberName
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
@@ -28,8 +29,8 @@ import com.squareup.kotlinpoet.ksp.writeTo
 
 /**
  * 扫描带有 `@AsyncBinder` 的 AIDL 生成接口，在同包产出：
- * 1. `<Interface>Async.kt`：客户端同名 `suspend` 扩展函数（1:1 透传 `AsyncReply<T>` 的载荷类型 `T`）；
- * 2. `Abstract<Stem>Stub.kt`：服务端异步派发基类（统一通过 `reply.serve(scope)` 转发给 `protected abstract suspend fun`）。
+ * 1. `<Interface>Async.kt`：客户端同名 `suspend` 扩展函数（1:1 透传 `ParcelCancellableContinuation<T>` 的载荷类型 `T`）；
+ * 2. `Abstract<Stem>Stub.kt`：服务端异步派发基类（在 `scope` 上启动协程并转发给 `protected abstract suspend fun`）。
  */
 class AsyncBinderProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
     private val codeGenerator: CodeGenerator = env.codeGenerator
@@ -54,7 +55,7 @@ class AsyncBinderProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
     private fun processInterface(decl: KSClassDeclaration) {
         val asyncMethods = parseAsyncMethods(decl) ?: return
         if (asyncMethods.isEmpty()) {
-            logger.error("@AsyncBinder 接口未声明任何 AsyncReply 异步方法", decl)
+            logger.error("@AsyncBinder 接口未声明任何 ParcelCancellableContinuation 异步方法", decl)
             return
         }
         val pkg = decl.packageName.asString()
@@ -74,7 +75,7 @@ class AsyncBinderProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
             if (name in IGNORED_METHODS) continue
             val allParams = fn.parameters
             val lastType = allParams.lastOrNull()?.type?.resolve() ?: continue
-            if (lastType.declaration.qualifiedName?.asString() != ASYNC_REPLY_FQCN) continue
+            if (lastType.declaration.qualifiedName?.asString() != CONTINUATION_FQCN) continue
 
             val params = allParams.dropLast(1).map { parseParam(it) }
             val reply = parseReply(fn, lastType) ?: return null
@@ -93,12 +94,12 @@ class AsyncBinderProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
     private fun parseReply(fn: KSFunctionDeclaration, replyType: KSType): ReplySpec? {
         val typeArg = replyType.arguments.firstOrNull()?.type?.resolve()
         if (typeArg == null) {
-            logger.error("AsyncReply 缺少泛型载荷类型", fn)
+            logger.error("ParcelCancellableContinuation 缺少泛型载荷类型", fn)
             return null
         }
         val nullable = fn.hasNullableAnnotation()
         val returnType = javaTypeToKotlin(typeArg, nullable)
-        return ReplySpec(returnType = returnType, nullable = nullable)
+        return ReplySpec(returnType = returnType)
     }
 
     private fun emitClientExtensions(
@@ -113,8 +114,7 @@ class AsyncBinderProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
 
         for (method in methods) {
             val argsList = method.params.joinToString(", ") { it.name }
-            val callArgs = if (argsList.isEmpty()) "it" else "$argsList, it"
-            val awaitFn = if (method.reply.nullable) "awaitOrNull" else "await"
+            val callArgs = if (argsList.isEmpty()) "" else "$argsList, "
 
             val funBuilder = FunSpec.builder(method.name)
                 .addModifiers(KModifier.SUSPEND)
@@ -122,11 +122,11 @@ class AsyncBinderProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
                 .returns(method.reply.returnType)
             method.params.forEach { p -> funBuilder.addParameter(p.name, p.type) }
             funBuilder.addStatement(
-                "return %T.%L(this) { %L(%L) }",
-                ASYNC_REPLY_CLASS,
-                awaitFn,
+                "return %M { cont -> %L(%L%T(cont, this)) }",
+                SUSPEND_CANCELLABLE_COROUTINE,
                 method.name,
                 callArgs,
+                CONTINUATION_CLASS,
             )
             file.addFunction(funBuilder.build())
         }
@@ -168,7 +168,7 @@ class AsyncBinderProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
             val overrideFun = FunSpec.builder(method.name)
                 .addModifiers(KModifier.OVERRIDE)
             method.params.forEach { p -> overrideFun.addParameter(p.name, p.type) }
-            overrideFun.addParameter("reply", method.reply.aidlReplyType)
+            overrideFun.addParameter("cont", method.reply.aidlContinuationType)
             overrideFun.addCode(buildStubDispatch(method))
             typeBuilder.addFunction(overrideFun.build())
         }
@@ -185,7 +185,13 @@ class AsyncBinderProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
     private fun buildStubDispatch(method: AsyncMethod): CodeBlock {
         val callArgs = method.params.joinToString(", ") { it.name }
         return CodeBlock.builder()
-            .add("reply.serve(scope) { %L(%L) }\n", method.name, callArgs)
+            .beginControlFlow("val job = scope.%M", LAUNCH)
+            .addStatement("cont.resumeWith(runCatching { %L(%L) })", method.name, callArgs)
+            .endControlFlow()
+            .beginControlFlow("job.invokeOnCompletion { cause ->")
+            .addStatement("if (cause != null) cont.%M(cause)", RESUME_WITH_EXCEPTION)
+            .endControlFlow()
+            .addStatement("cont.invokeOnCancellation { job.cancel() }")
             .build()
     }
 
@@ -228,14 +234,21 @@ class AsyncBinderProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
 
     private data class BinderParam(val name: String, val type: TypeName)
 
-    private data class ReplySpec(val returnType: TypeName, val nullable: Boolean) {
-        val aidlReplyType: TypeName = ASYNC_REPLY_CLASS.parameterizedBy(returnType)
+    private data class ReplySpec(val returnType: TypeName) {
+        val aidlContinuationType: TypeName = CONTINUATION_CLASS.parameterizedBy(returnType)
     }
 
     companion object {
-        private const val ASYNC_REPLY_FQCN = "com.github.rosetta.worker.parcel.AsyncReply"
-        private val ASYNC_REPLY_CLASS = ClassName("com.github.rosetta.worker.parcel", "AsyncReply")
+        private const val CONTINUATION_FQCN =
+            "com.github.rosetta.worker.parcel.ParcelCancellableContinuation"
+        private val CONTINUATION_CLASS =
+            ClassName("com.github.rosetta.worker.parcel", "ParcelCancellableContinuation")
         private val COROUTINE_SCOPE_CLASS = ClassName("kotlinx.coroutines", "CoroutineScope")
+        private val SUSPEND_CANCELLABLE_COROUTINE =
+            MemberName("kotlinx.coroutines", "suspendCancellableCoroutine")
+        private val LAUNCH = MemberName("kotlinx.coroutines", "launch")
+        private val RESUME_WITH_EXCEPTION =
+            MemberName("kotlin.coroutines", "resumeWithException")
 
         private val IGNORED_METHODS = setOf("asBinder", "equals", "hashCode", "toString")
         private val NULLABLE_ANNOTATIONS = setOf(

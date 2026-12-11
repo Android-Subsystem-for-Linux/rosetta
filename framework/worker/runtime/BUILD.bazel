@@ -25,7 +25,7 @@ kt_android_module(
         "src/main/aidl/com/github/rosetta/worker/IWorker.aidl",
         "src/main/aidl/com/github/rosetta/worker/IWorkerHost.aidl",
         "src/main/aidl/com/github/rosetta/worker/parcel/IAsyncCancel.aidl",
-        "src/main/aidl/com/github/rosetta/worker/parcel/IAsyncReplyChannel.aidl",
+        "src/main/aidl/com/github/rosetta/worker/parcel/IParcelContinuation.aidl",
     ],
     ksp_extra_manifest_option = "manifest.out",
     ksp_plugins = [

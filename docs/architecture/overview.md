@@ -77,7 +77,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 边界 | 机制 | 契约 |
 |---|---|---|
 | 宿主机 CLI ↔ Android | `devtools runsc` 走 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
-| 进程之间（AIDL） | 阻塞/I/O/级联方法走 `oneway + AsyncReply<T>` 零阻塞协程交接；大块输出走 `SharedByteStream`；仅瞬时操作与 `createThread`/`startThread` 同步 | [Binder 协议与共享内存字节流](../subsystems/ipc/binder.md) |
+| 进程之间（AIDL） | 阻塞/I/O/级联方法走 `oneway + ParcelCancellableContinuation<T>` 零阻塞协程交接；大块输出走 `SharedByteStream`；仅瞬时操作与 `createThread`/`startThread` 同步 | [Binder 协议与共享内存字节流](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | `gomobile` + `goasync` 双向协程化；集合类与三语言结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogomobile--goasync) |
 | Kotlin ↔ Rust | `UniFFI`：shim 为同步导出（PB bytes + FD 列表 + `Context.codeCacheDir`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
 | sentry ↔ executor | 上游 systrap 共享内存与 futex；映射 FD / 进程名 / 压力通知走 D-Bus P2P；中断与终止走内核信号 pipe | [Executor 通道](../subsystems/ipc/executor-channel.md) · [映射文件协议](../subsystems/ipc/mapping-files.md) |

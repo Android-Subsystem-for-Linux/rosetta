@@ -83,7 +83,7 @@ engine 意外死亡时，它的全部 Sentry 随之停止。Supervisor 按退避
 
 ## 错误与停止请求
 
-- 普通业务错误经 Binder 返回调用方，不终止整个 Worker；调用超时或取消才请求停止，避免遗留未完成的资源操作。`goasync` 产出的 `GoException` 与 gomobile checked exception 经 `AsyncReply` / `Role.syncBinder` 在 Binder 边界转为可序列化的 `IllegalStateException`。
+- 普通业务错误经 Binder 返回调用方，不终止整个 Worker；调用超时或取消才请求停止，避免遗留未完成的资源操作。`goasync` 产出的 `GoException` 与 gomobile checked exception 经 `ParcelResult` / `Role.syncBinder` 在 Binder 边界转为可序列化的 `IllegalStateException`。
 - 停止请求携带原 WorkerId，WorkerService 只终止出生 ID 匹配的实例；迟到的 ServiceConnection 即使交付同组件的新 Binder，也不能停止另一个 Worker。
 - 不同出生参数的重复绑定返回空绑定，不让原实例崩溃。
 

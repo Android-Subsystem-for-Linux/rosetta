@@ -126,14 +126,14 @@ ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UND
 
 ```mermaid
 flowchart TB
-    Binder["oneway Binder + AsyncReply&lt;T&gt;<br/>KSP 生成 Abstract*Stub 派发"] --> Dispatch["派发至所属 Scope（Dispatchers.IO）<br/>零 runBlocking · 微秒级释放 Binder 线程"]
+    Binder["oneway Binder + ParcelCancellableContinuation&lt;T&gt;<br/>KSP 生成 Abstract*Stub 派发"] --> Dispatch["派发至所属 Scope（Dispatchers.IO）<br/>零 runBlocking · 微秒级释放 Binder 线程"]
     Dispatch --> Suspend["挂起管理函数 · 协程 Mutex<br/>goasync · Tokio UniFFI"]
     Local["框架内部协程调用"] --> Suspend
     Suspend --> DAO["Room 挂起 DAO"]
     DAO --> Tx["useWriterConnection<br/>Transactor.withTransaction"]
 ```
 
-阻塞、I/O、持锁或跨进程级联的 AIDL 方法统一通过 [`AsyncReply<T>`](../ipc/binder.md#协程异步交接asyncreplyt) 异步交接，不占用 Binder 线程也不嵌套 `runBlocking`；仅瞬时内存查询、事件订阅与热路径 `createThread`/`startThread` 走同步 `Role.syncBinder`。跨 Kotlin/Go 的阻塞调用通过 [`goasync`](../ipc/native-bindings.md#双向异步与协程契约) 双向协程化，跨 Kotlin/Rust 的 `audio`/`display` 走 Tokio 异步 UniFFI。Room 使用 `sqlite-framework` 的 `AndroidSQLiteDriver` 和挂起写事务，不使用 `runInTransaction`。主线程只处理轻量 Service 生命周期，原生装载和资源引导在后台。
+阻塞、I/O、持锁或跨进程级联的 AIDL 方法统一通过 [`ParcelCancellableContinuation<T>`](../ipc/binder.md#协程异步交接parcelcancellablecontinuationt) 异步交接，不占用 Binder 线程也不嵌套 `runBlocking`；仅瞬时内存查询、事件订阅与热路径 `createThread`/`startThread` 走同步 `Role.syncBinder`。跨 Kotlin/Go 的阻塞调用通过 [`goasync`](../ipc/native-bindings.md#双向异步与协程契约) 双向协程化，跨 Kotlin/Rust 的 `audio`/`display` 走 Tokio 异步 UniFFI。Room 使用 `sqlite-framework` 的 `AndroidSQLiteDriver` 和挂起写事务，不使用 `runInTransaction`。主线程只处理轻量 Service 生命周期，原生装载和资源引导在后台。
 
 恢复只认养原实例，不重复角色的首次初始化；顺序见[生命周期](lifecycle.md#认养存活实例)。stub 高频借出/归还留在 Sentry，查询 usage 按需取快照；Worker 管理不把热路径变成 Binder 或 SQL 操作。
 

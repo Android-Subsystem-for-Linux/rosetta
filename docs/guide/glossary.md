@@ -39,7 +39,7 @@ flowchart TB
 | `IWorkerHost` | Supervisor 交给每个 Worker 的对象；Worker 凭它创建和停止自己的子进程、报告退出码、取得 APK 资源 FD |
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
-| Binder / AIDL / `AsyncReply<T>` | Android IPC 机制 / 接口定义语言 / 阻塞类 AIDL 经 `oneway` 实现零阻塞协程交接与双向取消的通用原语 |
+| Binder / AIDL / `ParcelCancellableContinuation<T>` | Android IPC 机制 / 接口定义语言 / 阻塞类 AIDL 经 `oneway` 实现零阻塞协程交接与双向取消的通用原语 |
 | `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（shim 同步，audio 与 display 走 Tokio 异步） |
 | gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/` |
 | D-Bus | 执行端控制连接采用的消息协议；这里是两个进程间的直接连接，不依赖系统总线服务 |

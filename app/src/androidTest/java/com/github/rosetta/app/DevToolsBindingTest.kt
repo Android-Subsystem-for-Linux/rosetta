@@ -15,8 +15,8 @@ import com.github.rosetta.devtools.RunscEdgeProto
 import com.github.rosetta.devtools.SupervisorConnector
 import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
-import com.github.rosetta.worker.parcel.AsyncReply
 import com.github.rosetta.worker.parcel.NamedWorker
+import com.github.rosetta.worker.parcel.ParcelCancellableContinuation
 import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.ParcelableList
 import com.github.rosetta.worker.parcel.SpawnedWorker
@@ -25,6 +25,8 @@ import com.github.rosetta.worker.parcel.WorkerInfo
 import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -265,18 +267,18 @@ class DevToolsBindingTest {
     }
 
     private class FakeSupervisor : ISupervisor.Stub() {
-        override fun listWorkers(reply: AsyncReply<ParcelableList<WorkerInfo>>) =
-            reply.completeWith {
-                ParcelableList(emptyList())
-            }
+        override fun listWorkers(cont: ParcelCancellableContinuation<ParcelableList<WorkerInfo>>) =
+            cont.resume(ParcelableList(emptyList()))
 
-        override fun spawn(request: WorkerRequest, reply: AsyncReply<SpawnedWorker>) =
-            reply.completeWith { error("Unexpected spawn") }
+        override fun spawn(
+            request: WorkerRequest,
+            cont: ParcelCancellableContinuation<SpawnedWorker>,
+        ) = cont.resumeWithException(IllegalStateException("Unexpected spawn"))
 
-        override fun find(name: String, reply: AsyncReply<NamedWorker?>) =
-            reply.completeWith { error("Unexpected find") }
+        override fun find(name: String, cont: ParcelCancellableContinuation<NamedWorker?>) =
+            cont.resumeWithException(IllegalStateException("Unexpected find"))
 
-        override fun stopWorker(id: WorkerId, reply: AsyncReply<ParcelUnit>) =
-            reply.completeWith { error("Unexpected stopWorker") }
+        override fun stopWorker(id: WorkerId, cont: ParcelCancellableContinuation<ParcelUnit>) =
+            cont.resumeWithException(IllegalStateException("Unexpected stopWorker"))
     }
 }

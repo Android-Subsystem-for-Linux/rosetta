@@ -147,6 +147,6 @@ flowchart TB
 ### 期限、背压与故障处理
 
 - **总引导期限**：`content` 引导、FGS 启动重试与 gRPC 建连共用 90 秒总期限（`BOOTSTRAP_DEADLINE_MS`），重试不重新计时。业务 `Start` 首次尝试发送前瞬时断线允许重新接入；首次尝试发送 `Start` 后拒绝替代流，不重放命令。
-- **流量与取消**：前台 stdio 使用 16 KiB 分块、有界队列和挂起背压，经 `FileChannel` 在 `runInterruptible` 中读写以确保取消能及时中断。TCP 转发发完 `stdout_eof` 后通过 `:supervisor` 进程 `QueuedWork` `MessageQueue` 监听挂断事件。阻塞/I/O 类 Binder 调用统一走 `AsyncReply` 穿透取消，会话登记用短时 `synchronized` 保护，不嵌套 `runBlocking`。
+- **流量与取消**：前台 stdio 使用 16 KiB 分块、有界队列和挂起背压，经 `FileChannel` 在 `runInterruptible` 中读写以确保取消能及时中断。TCP 转发发完 `stdout_eof` 后通过 `:supervisor` 进程 `QueuedWork` `MessageQueue` 监听挂断事件。阻塞/I/O 类 Binder 调用统一走 `ParcelCancellableContinuation` 穿透取消，会话登记用短时 `synchronized` 保护，不嵌套 `runBlocking`。
 - **退出排空与退出码**：命令退出后，stdout/stderr 各最多排空 2 秒（防止后代持写端永久卡住），已入队输出先于 `Exit` 发送。CLI 仅在收到合法 `Exit` 时使用其中退出码；缺失 `Exit`、提前 EOF、协议错误或 ADB 断连均非零退出。
 - **隧道清理**：每次 CLI 只建立并清理自己创建的 `adb reverse`，不使用 `remove-all`，不重启 ADB server。测试运行器超时先发 `SIGTERM` 让 CLI 清理流和隧道，有界收尾仍未退出才 `SIGKILL`（结果仍记为超时）。
