@@ -22,7 +22,7 @@ internal fun FileDescriptor.setSockOpt(opt: Int, value: Int) {
     try {
         Os.setsockoptInt(this, OsConstants.SOL_SOCKET, opt, value)
     } catch (e: ErrnoException) {
-        throw e.rethrowAsIOException()
+        throw IOException(e.message, e)
     }
 }
 
@@ -30,6 +30,6 @@ internal fun FileDescriptor.listen(backlog: Int) {
     try {
         Os.listen(this, backlog)
     } catch (e: ErrnoException) {
-        throw e.rethrowAsIOException()
+        throw IOException(e.message, e)
     }
 }

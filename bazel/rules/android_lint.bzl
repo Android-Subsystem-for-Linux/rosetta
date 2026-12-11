@@ -20,6 +20,7 @@ _DEFAULT_ENABLED_ISSUES = [
 
 def _android_lint_test_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
+    sdk_extras = ctx.toolchains["//bazel/toolchains/android_sdk:extras_toolchain_type"].extras
     cp_sets = [depset([android_sdk.android_jar]), depset(ctx.files._kotlin_stdlib)]
     lint_jar_sets = []
     for d in ctx.attr.deps:
@@ -87,7 +88,7 @@ def _android_lint_test_impl(ctx):
 
     runfiles = ctx.runfiles(
         files = direct_files,
-        transitive_files = depset(transitive = [cp_files, lint_jars]),
+        transitive_files = depset(transitive = [cp_files, lint_jars, sdk_extras.lint_platform_data]),
     ).merge(ctx.attr._lint_bridge[DefaultInfo].default_runfiles)
 
     return [DefaultInfo(executable = runner, runfiles = runfiles)]
@@ -119,7 +120,10 @@ android_lint_test = rule(
             cfg = "exec",
         ),
     },
-    toolchains = ["@rules_android//toolchains/android_sdk:toolchain_type"],
+    toolchains = [
+        "@rules_android//toolchains/android_sdk:toolchain_type",
+        "//bazel/toolchains/android_sdk:extras_toolchain_type",
+    ],
 )
 
 def _ktlint_test_impl(ctx):

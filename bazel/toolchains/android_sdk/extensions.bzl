@@ -55,6 +55,14 @@ filegroup(
 )
 
 filegroup(
+    name = "lint_platform_data",
+    srcs = [
+        "platforms/android-{api}/data/api-versions.xml",
+        "platforms/android-{api}/source.properties",
+    ],
+)
+
+filegroup(
     name = "libbinder_ndk_cpp_hdrs",
     srcs = glob(["platforms/android-{api}/optional/libbinder_ndk_cpp/android/*.h"]),
 )

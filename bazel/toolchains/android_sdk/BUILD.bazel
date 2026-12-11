@@ -90,6 +90,7 @@ mockable_android_jar(
 android_sdk_extras_toolchain(
     name = "rbe_android_sdk_extras_impl",
     libbinder_ndk_cpp_hdrs = "@android_sdk_linux_x86_64//:libbinder_ndk_cpp_hdrs",
+    lint_platform_data = "@android_sdk_linux_x86_64//:lint_platform_data",
 )
 
 toolchain(
@@ -102,6 +103,7 @@ toolchain(
 android_sdk_extras_toolchain(
     name = "local_android_sdk_extras_impl",
     libbinder_ndk_cpp_hdrs = "@android_sdk_tools//:libbinder_ndk_cpp_hdrs",
+    lint_platform_data = "@android_sdk_tools//:lint_platform_data",
 )
 
 toolchain(

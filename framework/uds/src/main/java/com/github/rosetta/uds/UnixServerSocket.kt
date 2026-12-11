@@ -181,7 +181,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
                 if (closed.get()) {
                     throw SocketException("Socket is closed").also { it.initCause(e) }
                 }
-                throw e.rethrowAsIOException()
+                throw IOException(e.message, e)
             }
             if (n == 0) {
                 if (timeout > 0 && System.nanoTime() >= deadline) {
