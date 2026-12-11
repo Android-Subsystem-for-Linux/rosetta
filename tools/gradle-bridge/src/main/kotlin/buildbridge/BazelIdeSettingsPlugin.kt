@@ -123,7 +123,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
             else -> configureJvmLibrary(project, mainDirs, unitTestDirs)
         }
 
-        configureDependencies(project, execRoot, mod)
+        configureDependencies(project, execRoot, genRoot, mod)
     }
 
     private fun applyPlugins(project: Project, mod: BazelIdeSync.ModuleModel) {
@@ -301,9 +301,14 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
     private fun configureDependencies(
         project: Project,
         execRoot: File,
+        genRoot: File,
         mod: BazelIdeSync.ModuleModel,
     ) {
         val depConfig = if (mod.isApp) "implementation" else "api"
+        val aidlJar = File(genRoot, "aidl.jar")
+        if (aidlJar.isFile) {
+            project.dependencies.add(depConfig, project.files(aidlJar))
+        }
         mod.projectDeps.forEach { depPath ->
             project.dependencies.add(
                 depConfig,
