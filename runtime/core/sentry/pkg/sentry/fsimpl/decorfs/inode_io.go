@@ -11,7 +11,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 )
 
-func (d *dentry) doAllocate(ctx context.Context, offset, length uint64, allocate func() error) error {
+func (d *dentry) doAllocate(_ context.Context, offset, length uint64, allocate func() error) error {
 	d.inode.metadataMu.Lock()
 	defer d.inode.metadataMu.Unlock()
 
@@ -183,7 +183,7 @@ func (d *dentry) syncHostFile(ctx context.Context, dataOnly bool) error {
 }
 
 // Preconditions: d.inode.handleMu must be locked.
-func (d *dentry) syncHostFileLocked(ctx context.Context, dataOnly bool) error {
+func (d *dentry) syncHostFileLocked(_ context.Context, dataOnly bool) error {
 	if d.inode.fs.resourceMount {
 		return nil
 	}

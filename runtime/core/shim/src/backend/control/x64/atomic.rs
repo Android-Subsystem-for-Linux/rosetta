@@ -77,7 +77,7 @@ impl Compiler {
         width: Width,
         preserve: u32,
         destination: u8,
-    ) -> Result<(), CompileError> {
+    ) {
         dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         match width {
@@ -88,7 +88,6 @@ impl Compiler {
         }
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         dynasm!(self.code; .arch aarch64; dmb ish);
-        Ok(())
     }
 
     pub(super) fn x64_exclusive_read(
@@ -97,13 +96,12 @@ impl Compiler {
         width: Width,
         preserve: u32,
         destination: u8,
-    ) -> Result<(), CompileError> {
+    ) {
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         let size = width.bits().trailing_zeros() - 3;
         self.code
             .push_u32(0x085f_7c00 | (size << 30) | (1 << 15) | (23 << 5) | u32::from(destination));
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        Ok(())
     }
 
     pub(super) fn x64_locked_rmw(

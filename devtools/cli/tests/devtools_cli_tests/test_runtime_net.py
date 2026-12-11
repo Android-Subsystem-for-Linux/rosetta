@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import os
-import signal
 import socket
 import tempfile
 import threading
@@ -94,10 +93,7 @@ class _MiniH2ConnectEchoServer:
                 for ev in conn.receive_data(data):
                     if isinstance(ev, RequestReceived):
                         hdrs: HeaderList = [
-                            (
-                                k.decode("utf-8") if isinstance(k, bytes) else str(k),
-                                v.decode("utf-8") if isinstance(v, bytes) else str(v),
-                            )
+                            (str(k), str(v))
                             for k, v in ev.headers
                         ]
                         self.seen_headers.append(hdrs)

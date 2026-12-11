@@ -75,7 +75,10 @@ impl ClientTracker {
     }
 
     fn register(&self, conn_id: u64, raw_fd: i32) -> bool {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if st.shutting_down {
             return false;
         }
@@ -84,7 +87,10 @@ impl ClientTracker {
     }
 
     fn remove_unspawned(&self, conn_id: u64) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         st.fds.remove(&conn_id);
         if st.fds.is_empty() {
             self.drained.notify_all();
@@ -92,7 +98,10 @@ impl ClientTracker {
     }
 
     fn unregister_and_close(&self, conn_id: u64, client: ClientConnection) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         st.fds.remove(&conn_id);
         drop(client);
         if st.fds.is_empty() {
@@ -103,12 +112,15 @@ impl ClientTracker {
     fn is_shutting_down(&self) -> bool {
         self.state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .shutting_down
     }
 
     fn shutdown_and_wait(&self) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         st.shutting_down = true;
         for &fd in st.fds.values() {
             // SAFETY: `fd` belongs to a live `ClientConnection` that cannot drop its socket
@@ -116,7 +128,10 @@ impl ClientTracker {
             unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
         }
         while !st.fds.is_empty() {
-            st = self.drained.wait(st).unwrap_or_else(|e| e.into_inner());
+            st = self
+                .drained
+                .wait(st)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 }
@@ -308,7 +323,7 @@ impl KumquatRunner {
                 let tracker = Arc::clone(&self.tracker);
                 let spawn_res = thread::Builder::new()
                     .name(format!("rosetta-kq-{conn_id}"))
-                    .spawn(move || run_client_loop(conn_id, client, gpu, tracker));
+                    .spawn(move || run_client_loop(conn_id, client, gpu, &tracker));
                 if let Err(err) = spawn_res {
                     warn!("kumquat spawn client {conn_id} thread failed: {err}");
                     self.tracker.remove_unspawned(conn_id);
@@ -323,7 +338,7 @@ fn run_client_loop(
     conn_id: u64,
     mut client: ClientConnection,
     gpu: Arc<GpuState>,
-    tracker: Arc<ClientTracker>,
+    tracker: &Arc<ClientTracker>,
 ) {
     let mut read_buf = [0u8; crate::kumquat_client::MAX_COMMAND_SIZE];
     let mut cmd_buf = [0u8; crate::kumquat_client::MAX_COMMAND_SIZE];
@@ -357,7 +372,7 @@ unsafe extern "C" fn on_gfxstream_fence(user_data: *mut c_void, fence_data: *mut
     if let Some(signaler) = table
         .pending
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&fence_id)
     {
         let _ = signaler.signal();
@@ -411,7 +426,7 @@ impl GpuState {
     pub(crate) fn lock_renderer(&self) -> MutexGuard<'_, RendererState> {
         self.renderer_state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn allocate_id(&self) -> u32 {
@@ -435,7 +450,7 @@ impl GpuState {
         self.fences
             .pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(fence_id, signaler);
     }
 
@@ -443,7 +458,7 @@ impl GpuState {
         self.fences
             .pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&fence_id);
     }
 
@@ -472,7 +487,7 @@ impl GpuState {
             for res_id in attached_ids {
                 let _ = detach_and_maybe_unref_locked(&mut st, &self.registry, ctx_id, res_id);
             }
-            st.renderer.destroy_context(ctx_id);
+            GfxstreamRenderer::destroy_context(ctx_id);
         }
     }
 }
@@ -483,7 +498,7 @@ fn detach_and_maybe_unref_locked(
     ctx_id: u32,
     resource_id: u32,
 ) -> Result<(), String> {
-    st.renderer.ctx_detach_resource(ctx_id, resource_id);
+    GfxstreamRenderer::ctx_detach_resource(ctx_id, resource_id);
     let Some(mut res) = st.resources.remove(&resource_id) else {
         return Err(format!("unknown kumquat resource {resource_id}"));
     };
@@ -491,9 +506,9 @@ fn detach_and_maybe_unref_locked(
     if res.attached_contexts.is_empty() {
         registry.remove_handle(resource_id);
         if res._mapping.is_some() {
-            st.renderer.detach_backing(resource_id);
+            GfxstreamRenderer::detach_backing(resource_id);
         }
-        st.renderer.unref_resource(resource_id);
+        GfxstreamRenderer::unref_resource(resource_id);
     } else {
         st.resources.insert(resource_id, res);
     }

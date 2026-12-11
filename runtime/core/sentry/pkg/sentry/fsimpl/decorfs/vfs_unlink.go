@@ -44,10 +44,8 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 		if name == ".." {
 			return linuxerr.ENOTEMPTY
 		}
-	} else {
-		if name == "." || name == ".." {
-			return linuxerr.EISDIR
-		}
+	} else if name == "." || name == ".." {
+		return linuxerr.EISDIR
 	}
 
 	vfsObj := rp.VirtualFilesystem()
@@ -377,18 +375,19 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 			return err
 		}
 		replacedVFSD = &replaced.vfsd
-		if exchange {
+		switch {
+		case exchange:
 			if oldParent != newParent && replaced.isDir() {
 				// Writability is needed to change replaced's "..".
 				if err := replaced.checkPermissions(creds, vfs.MayWrite); err != nil {
 					return err
 				}
 			}
-		} else if replaced.isDir() {
+		case replaced.isDir():
 			if !renamed.isDir() {
 				return linuxerr.EISDIR
 			}
-		} else {
+		default:
 			if rp.MustBeDir() || renamed.isDir() {
 				return linuxerr.ENOTDIR
 			}

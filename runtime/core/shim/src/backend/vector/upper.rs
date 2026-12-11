@@ -65,16 +65,18 @@ impl VectorState {
             (used & ((1 << destination) - 1)).count_ones() as u8
         });
         let memory_offset = match operation {
-            VectorOp::MaskMemory { .. } => 16,
             // 16 × 源位宽可超过 u8；按 u16 计算，结果最多 8 字节。
             VectorOp::Widen { from, to, .. } => {
                 (16 * u16::from(from.bits()) / u16::from(to.bits())) as u8
             }
-            VectorOp::PackedConvert {
-                kind: VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DoublesToSingles,
-                ..
-            } => 16,
-            VectorOp::PackedConvert { .. } => 8,
+            VectorOp::PackedConvert { kind, .. }
+                if !matches!(
+                    kind,
+                    VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DoublesToSingles
+                ) =>
+            {
+                8
+            }
             VectorOp::Broadcast { .. } => 0,
             _ => 16,
         };
@@ -321,11 +323,7 @@ impl Compiler {
         Ok(())
     }
 
-    pub(in crate::backend) fn x64_zero_upper(
-        &mut self,
-        instruction: &Instruction,
-        all: bool,
-    ) -> Result<(), CompileError> {
+    pub(in crate::backend) fn x64_zero_upper(&mut self, instruction: &Instruction, all: bool) {
         self.vector_state = VectorState::zero_upper(instruction, all);
         for index in 0..16u8 {
             if all {
@@ -336,7 +334,6 @@ impl Compiler {
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         self.vector_state = VectorState::default();
-        Ok(())
     }
 
     pub(in crate::backend) fn vector_frame_access(&mut self, register: u8, slot: u8, load: bool) {
@@ -408,30 +405,30 @@ fn vector_destination(operation: VectorOp) -> Option<u8> {
         | VectorOp::FpBinary { destination, .. }
         | VectorOp::DotProduct { destination, .. }
         | VectorOp::Select { destination, .. }
-        | VectorOp::Widen { destination, .. } => Some(destination),
+        | VectorOp::Widen { destination, .. }
+        | VectorOp::Extract128 {
+            destination: VectorDestination::Register(destination),
+            ..
+        } => Some(destination),
         VectorOp::PartialMemory {
             direction: MemoryDirection::Load,
             register,
             ..
-        } => Some(register),
-        VectorOp::MaskMemory {
+        }
+        | VectorOp::MaskMemory {
             direction: MemoryDirection::Load,
             register,
             ..
         } => Some(register),
         VectorOp::Extract128 {
-            destination: VectorDestination::Register(destination),
-            ..
-        } => Some(destination),
-        VectorOp::Extract128 {
             destination: VectorDestination::Memory(_),
             ..
-        } => None,
-        VectorOp::MaskMemory {
+        }
+        | VectorOp::MaskMemory {
             direction: MemoryDirection::Store,
             ..
-        } => None,
-        VectorOp::ToInteger { .. }
+        }
+        | VectorOp::ToInteger { .. }
         | VectorOp::ToGeneral { .. }
         | VectorOp::ExtractGeneral { .. }
         | VectorOp::Mask { .. }

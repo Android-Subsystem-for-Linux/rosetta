@@ -66,3 +66,28 @@ py_test(
 workspace_formatter(
     name = "format",
 )
+
+_PY_LINT_TARGETS = [
+    "//bazel/rules:py_srcs",
+    "//devtools/cli:py_srcs",
+]
+
+py_test(
+    name = "py_lint_test",
+    size = "small",
+    srcs = ["py_lint.py"],
+    args = [
+        "$(location :format.py)",
+        "$(location :no_duplicate_deps.py)",
+        "$(location :py_lint.py)",
+    ] + [
+        "$(locations %s)" % t
+        for t in _PY_LINT_TARGETS
+    ],
+    data = [
+        ":format.py",
+        ":no_duplicate_deps.py",
+        ":py_lint.py",
+    ] + _PY_LINT_TARGETS,
+    main = "py_lint.py",
+)

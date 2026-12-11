@@ -106,11 +106,17 @@ impl VideoServer {
         dst: &mut [u8],
     ) -> Option<NativeVideoInputMeta> {
         let inst = {
-            let map = self.decoders.lock().unwrap_or_else(|e| e.into_inner());
+            let map = self
+                .decoders
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             map.get(&decoder_id).cloned()?
         };
         let input = {
-            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = inst
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.in_flight_fills.remove(&mc_index)?
         };
         if (input.flags & VIDEO_INPUT_FLAG_EOS) != 0 && input.len == 0 {
@@ -169,14 +175,17 @@ impl VideoServer {
         let Some(inst) = self
             .decoders
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&decoder_id)
             .cloned()
         else {
             return;
         };
         {
-            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = inst
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if st.generation != generation {
                 return;
             }
@@ -197,7 +206,7 @@ impl VideoServer {
         let Some(inst) = self
             .decoders
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&decoder_id)
             .cloned()
         else {
@@ -212,7 +221,10 @@ impl VideoServer {
                 render: false,
             });
             let emit_now = {
-                let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut st = inst
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if st.generation != generation {
                     return;
                 }
@@ -234,7 +246,10 @@ impl VideoServer {
             return;
         }
         {
-            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = inst
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if st.generation != generation {
                 return;
             }
@@ -272,14 +287,17 @@ impl VideoServer {
         let Some(inst) = self
             .decoders
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&decoder_id)
             .cloned()
         else {
             return;
         };
         let payload = {
-            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = inst
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if st.generation != generation {
                 return;
             }
@@ -313,11 +331,11 @@ impl VideoServer {
         inst.send_msg(&payload, &[]);
     }
 
-    pub fn on_error(&self, decoder_id: u64, generation: u64, reason: String) {
+    pub fn on_error(&self, decoder_id: u64, generation: u64, reason: &str) {
         let Some(inst) = self
             .decoders
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&decoder_id)
             .cloned()
         else {
@@ -326,7 +344,7 @@ impl VideoServer {
         let stale = inst
             .state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .generation
             != generation;
         if stale {
@@ -340,14 +358,17 @@ impl VideoServer {
         let Some(inst) = self
             .decoders
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&decoder_id)
             .cloned()
         else {
             return;
         };
         let removed_buf_idx = {
-            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = inst
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if st.generation != generation {
                 return;
             }
@@ -365,14 +386,17 @@ impl VideoServer {
         let Some(inst) = self
             .decoders
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&decoder_id)
             .cloned()
         else {
             return;
         };
         let emit_eos = {
-            let mut st = inst.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = inst
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if st.generation != generation {
                 return;
             }
@@ -409,7 +433,10 @@ impl VideoServer {
             let _ = handle.await;
         }
         let active: Vec<Arc<DecoderInstance>> = {
-            let mut map = self.decoders.lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = self
+                .decoders
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             map.drain().map(|(_, v)| v).collect()
         };
         for inst in active {

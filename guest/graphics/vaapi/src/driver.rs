@@ -68,7 +68,8 @@ pub(crate) struct Context {
 }
 
 pub(crate) fn lock_decoder(dec: &Mutex<V4l2Decoder>) -> MutexGuard<'_, V4l2Decoder> {
-    dec.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    dec.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(crate) struct DriverState {
@@ -152,7 +153,7 @@ impl Driver {
     pub(crate) fn lock_state(&self) -> MutexGuard<'_, DriverState> {
         self.state
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

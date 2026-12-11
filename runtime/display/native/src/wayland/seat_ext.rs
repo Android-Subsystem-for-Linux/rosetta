@@ -22,8 +22,8 @@ use super::surface_state::{IRect, surface_is_mapped, surface_logical_size};
 
 pub fn handle_ime_commit(
     state: &mut CompositorState,
-    preedit_text: String,
-    commit_text: String,
+    preedit_text: &str,
+    commit_text: &str,
     clear_preedit: bool,
     delete_before: i32,
     delete_after: i32,
@@ -38,10 +38,10 @@ pub fn handle_ime_commit(
             ti.preedit_string(None, 0, 0);
         } else {
             let len = preedit_text.len().min(i32::MAX as usize) as i32;
-            ti.preedit_string(Some(preedit_text.clone()), len, len);
+            ti.preedit_string(Some(preedit_text.to_string()), len, len);
         }
         if !commit_text.is_empty() {
-            ti.commit_string(Some(commit_text.clone()));
+            ti.commit_string(Some(commit_text.to_string()));
         }
         sent = true;
     });
@@ -51,7 +51,10 @@ pub fn handle_ime_commit(
 }
 
 pub fn refresh_idle_inhibit(state: &mut CompositorState) {
-    state.seat.idle_inhibited_surfaces.retain(|s| s.is_alive());
+    state
+        .seat
+        .idle_inhibited_surfaces
+        .retain(Resource::is_alive);
     let inhibited = state
         .seat
         .idle_inhibited_surfaces

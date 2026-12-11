@@ -249,11 +249,12 @@ func (r *Runtime) archivePath(ctx context.Context, cid, rawPath string, w io.Wri
 
 	base := path.Base(rawPath)
 	var writeErr error
-	if st.Mode&linux.S_IFMT != linux.S_IFDIR {
+	switch {
+	case st.Mode&linux.S_IFMT != linux.S_IFDIR:
 		writeErr = arch.writeEntry(clean, base, &st, assertDir)
-	} else if base == "/" || base == "." {
+	case base == "/" || base == ".":
 		writeErr = arch.walkDir(clean, "")
-	} else {
+	default:
 		if writeErr = arch.writeHeader(clean, base+"/", &st, tar.TypeDir, "", 0, assertDir); writeErr == nil {
 			writeErr = arch.walkDir(clean, base)
 		}

@@ -92,7 +92,7 @@ func (c *networkConfig) configureLinks(stackImpl *stack.Stack) error {
 			stackImpl.AddRoute(tcpip.Route{Destination: address.AddressWithPrefix.Masked(), NIC: nic})
 		}
 	}
-	for index := 0; index < c.extraNICs; index++ {
+	for index := range c.extraNICs {
 		id := stackImpl.NextNICID()
 		address := tcpip.LinkAddress([]byte{0x02, 0, byte(id >> 24), byte(id >> 16), byte(id >> 8), byte(id)})
 		endpoint := ethernet.New(channel.New(0, 1514, address))

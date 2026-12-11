@@ -144,17 +144,17 @@ type directoryFD struct {
 }
 
 // Release implements vfs.FileDescriptionImpl.Release.
-func (fd *directoryFD) Release(context.Context) {
+func (*directoryFD) Release(context.Context) {
 }
 
 // IterDirents implements vfs.FileDescriptionImpl.IterDirents.
-func (fd *directoryFD) IterDirents(ctx context.Context, cb vfs.IterDirentsCallback) error {
+func (fd *directoryFD) IterDirents(_ context.Context, cb vfs.IterDirentsCallback) error {
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
 	d := fd.dentry()
 	if fd.dirents == nil {
-		ds, err := d.getDirents(ctx)
+		ds, err := d.getDirents()
 		if err != nil {
 			return err
 		}
@@ -177,7 +177,7 @@ func (fd *directoryFD) IterDirents(ctx context.Context, cb vfs.IterDirentsCallba
 // Preconditions:
 //   - d.isDir().
 //   - There exists at least one directoryFD representing d.
-func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
+func (d *dentry) getDirents() ([]vfs.Dirent, error) {
 	// Each directory description iterates a snapshot. opMu stabilizes synthetic
 	// children; HostFile.ReadDir holds the host directory's bucket lease.
 	// filesystem.renameMu is needed for d.parent, and must be locked before
@@ -205,13 +205,13 @@ func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
 		{
 			Name:    ".",
 			Type:    linux.DT_DIR,
-			Ino:     uint64(d.inode.ino),
+			Ino:     d.inode.ino,
 			NextOff: 1,
 		},
 		{
 			Name:    "..",
 			Type:    uint8(parent.inode.mode.Load() >> 12),
-			Ino:     uint64(parent.inode.ino),
+			Ino:     parent.inode.ino,
 			NextOff: 2,
 		},
 	}
@@ -258,7 +258,7 @@ func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
 			dirents = append(dirents, vfs.Dirent{
 				Name:    child.name,
 				Type:    uint8(child.inode.mode.Load() >> 12),
-				Ino:     uint64(child.inode.ino),
+				Ino:     child.inode.ino,
 				NextOff: int64(len(dirents) + 1),
 			})
 		}
@@ -275,7 +275,7 @@ func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
 }
 
 // Seek implements vfs.FileDescriptionImpl.Seek.
-func (fd *directoryFD) Seek(ctx context.Context, offset int64, whence int32) (int64, error) {
+func (fd *directoryFD) Seek(_ context.Context, offset int64, whence int32) (int64, error) {
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 

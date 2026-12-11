@@ -19,8 +19,9 @@ use magma_gpu::util::{
 use crate::kumquat::{GpuState, TrackedResource};
 use crate::kumquat_sync::dispatch_extension_opcode;
 use crate::stream_renderer::{
-    FLAG_FENCE, FLAG_FENCE_SHAREABLE, ResourceCreateArgs, STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD,
-    StreamBox, StreamCreateBlob, StreamFence, StreamHandle, TransferRequest,
+    FLAG_FENCE, FLAG_FENCE_SHAREABLE, GfxstreamRenderer, ResourceCreateArgs,
+    STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD, StreamBox, StreamCreateBlob, StreamFence, StreamHandle,
+    TransferRequest,
 };
 
 pub(crate) const MAX_COMMAND_SIZE: usize = 4096;
@@ -148,7 +149,7 @@ impl ClientConnection {
                 let cmd: kumquat_gpu_protocol_ctx_resource = reader
                     .read_obj()
                     .map_err(|e| format!("kumquat ctx_attach: {e}"))?;
-                self.handle_ctx_attach(gpu, cmd.ctx_id, cmd.resource_id);
+                Self::handle_ctx_attach(gpu, cmd.ctx_id, cmd.resource_id);
                 Ok(())
             }
             KUMQUAT_GPU_PROTOCOL_CTX_DETACH_RESOURCE => {
@@ -170,10 +171,10 @@ impl ClientConnection {
                 self.handle_resource_create_blob(gpu, cmd)
             }
             KUMQUAT_GPU_PROTOCOL_TRANSFER_TO_HOST_3D => {
-                self.handle_transfer_3d(gpu, reader, descriptors, true)
+                Self::handle_transfer_3d(gpu, reader, descriptors, true)
             }
             KUMQUAT_GPU_PROTOCOL_TRANSFER_FROM_HOST_3D => {
-                self.handle_transfer_3d(gpu, reader, descriptors, false)
+                Self::handle_transfer_3d(gpu, reader, descriptors, false)
             }
             KUMQUAT_GPU_PROTOCOL_SUBMIT_3D => {
                 self.handle_submit_3d_packet(gpu, reader, descriptors, cmd_buf)
@@ -189,7 +190,6 @@ impl ClientConnection {
     }
 
     fn handle_transfer_3d(
-        &self,
         gpu: &GpuState,
         reader: &mut Reader<'_>,
         descriptors: &mut VecDeque<OwnedDescriptor>,
@@ -203,11 +203,11 @@ impl ClientConnection {
             .ok_or_else(|| "transfer_3d missing fence fd".to_string())?;
         let req = to_transfer_request(&cmd);
         {
-            let st = gpu.lock_renderer();
+            let _st = gpu.lock_renderer();
             if to_host {
-                st.renderer.transfer_write(req)?;
+                GfxstreamRenderer::transfer_write(req)?;
             } else {
-                st.renderer.transfer_read(req)?;
+                GfxstreamRenderer::transfer_read(req)?;
             }
         }
         signal_fence_handle(MagmaHandle {
@@ -296,9 +296,10 @@ impl ClientConnection {
         cmd: kumquat_gpu_protocol_ctx_create,
     ) -> Result<(), String> {
         let ctx_id = gpu.allocate_id();
-        gpu.lock_renderer()
-            .renderer
-            .create_context(ctx_id, cmd.context_init, &cmd.debug_name)?;
+        {
+            let _st = gpu.lock_renderer();
+            GfxstreamRenderer::create_context(ctx_id, cmd.context_init, &cmd.debug_name)?;
+        }
         self.contexts.insert(ctx_id);
         self.send_ctrl(KUMQUAT_GPU_PROTOCOL_RESP_CONTEXT_CREATE, ctx_id, Vec::new())
     }
@@ -308,9 +309,9 @@ impl ClientConnection {
         gpu.cleanup_contexts(&BTreeSet::from([ctx_id]));
     }
 
-    fn handle_ctx_attach(&self, gpu: &GpuState, ctx_id: u32, resource_id: u32) {
+    fn handle_ctx_attach(gpu: &GpuState, ctx_id: u32, resource_id: u32) {
         let mut st = gpu.lock_renderer();
-        st.renderer.ctx_attach_resource(ctx_id, resource_id);
+        GfxstreamRenderer::ctx_attach_resource(ctx_id, resource_id);
         if let Some(res) = st.resources.get_mut(&resource_id) {
             res.attached_contexts.insert(ctx_id);
         }
@@ -340,7 +341,7 @@ impl ClientConnection {
         gpu.registry.register_fd(descriptor.as_fd(), resource_id)?;
         {
             let mut st = gpu.lock_renderer();
-            if let Err(err) = st.renderer.resource_create_3d(ResourceCreateArgs {
+            if let Err(err) = GfxstreamRenderer::resource_create_3d(ResourceCreateArgs {
                 handle: resource_id,
                 target: cmd.target,
                 format: cmd.format,
@@ -356,15 +357,14 @@ impl ClientConnection {
                 gpu.registry.remove_handle(resource_id);
                 return Err(err);
             }
-            if let Err(err) = st
-                .renderer
-                .attach_backing(resource_id, raw.ptr as *mut c_void, size)
+            if let Err(err) =
+                GfxstreamRenderer::attach_backing(resource_id, raw.ptr as *mut c_void, size)
             {
                 gpu.registry.remove_handle(resource_id);
-                st.renderer.unref_resource(resource_id);
+                GfxstreamRenderer::unref_resource(resource_id);
                 return Err(err);
             }
-            st.renderer.ctx_attach_resource(cmd.ctx_id, resource_id);
+            GfxstreamRenderer::ctx_attach_resource(cmd.ctx_id, resource_id);
             st.resources.insert(
                 resource_id,
                 TrackedResource {
@@ -400,13 +400,13 @@ impl ClientConnection {
         };
         let magma_handle = {
             let mut st = gpu.lock_renderer();
-            st.renderer.create_blob(cmd.ctx_id, resource_id, &blob)?;
-            st.renderer.ctx_attach_resource(cmd.ctx_id, resource_id);
-            let h = match st.renderer.export_blob(resource_id) {
+            GfxstreamRenderer::create_blob(cmd.ctx_id, resource_id, &blob)?;
+            GfxstreamRenderer::ctx_attach_resource(cmd.ctx_id, resource_id);
+            let h = match GfxstreamRenderer::export_blob(resource_id) {
                 Ok(h) => h,
                 Err(err) => {
-                    st.renderer.ctx_detach_resource(cmd.ctx_id, resource_id);
-                    st.renderer.unref_resource(resource_id);
+                    GfxstreamRenderer::ctx_detach_resource(cmd.ctx_id, resource_id);
+                    GfxstreamRenderer::unref_resource(resource_id);
                     return Err(err);
                 }
             };
@@ -468,9 +468,8 @@ impl ClientConnection {
         };
 
         let fence_handle: Option<MagmaHandle> = {
-            let st = gpu.lock_renderer();
-            st.renderer
-                .submit_command(cmd.ctx_id, cmd_buf, &mut in_handles)?;
+            let _st = gpu.lock_renderer();
+            GfxstreamRenderer::submit_command(cmd.ctx_id, cmd_buf, &mut in_handles)?;
             if !need_fence {
                 None
             } else {
@@ -482,14 +481,14 @@ impl ClientConnection {
                 };
                 if let Some((signaler, waiter)) = emulated_waiter {
                     gpu.insert_pending_fence(fence_id, signaler);
-                    if let Err(err) = st.renderer.create_fence(&fence) {
+                    if let Err(err) = GfxstreamRenderer::create_fence(&fence) {
                         gpu.remove_pending_fence(fence_id);
                         return Err(err);
                     }
                     Some(waiter.into())
                 } else {
-                    st.renderer.create_fence(&fence)?;
-                    Some(st.renderer.export_fence(fence_id)?)
+                    GfxstreamRenderer::create_fence(&fence)?;
+                    Some(GfxstreamRenderer::export_fence(fence_id)?)
                 }
             }
         };

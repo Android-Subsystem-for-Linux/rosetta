@@ -24,8 +24,8 @@ func (s *Sentry) ProcessesAsync(containerID string, cb goasync.BytesCompletion) 
 		snapshot := &hostedpb.ProcessList{}
 		for _, process := range processes {
 			snapshot.Processes = append(snapshot.Processes, &hostedpb.ProcessInfo{
-				Uid: uint32(process.UID), Pid: int32(process.PID), Ppid: int32(process.PPID),
-				Pgid: int32(process.PGID), C: process.C, Tty: process.TTY,
+				Uid: uint32(process.UID), Pid: process.PID, Ppid: process.PPID,
+				Pgid: process.PGID, C: process.C, Tty: process.TTY,
 				Stime: process.STime, Time: process.Time, Cmd: process.Cmd,
 			})
 		}

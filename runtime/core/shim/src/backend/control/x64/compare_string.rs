@@ -98,16 +98,13 @@ impl Compiler {
             if accumulator != 23 {
                 dynasm!(self.code; .arch aarch64; mov x23, X(accumulator));
             }
-            if !self.x64_string_read(instruction, destination, width, recovery, 24)? {
-                return Ok(());
-            }
         } else {
             if !self.x64_string_read(instruction, source, width, recovery, 23)? {
                 return Ok(());
             }
-            if !self.x64_string_read(instruction, destination, width, recovery, 24)? {
-                return Ok(());
-            }
+        }
+        if !self.x64_string_read(instruction, destination, width, recovery, 24)? {
+            return Ok(());
         }
         self.x64_compare_string_value(width);
         self.checkpoint(Pc::Guest(instruction.pc), recovery, false);

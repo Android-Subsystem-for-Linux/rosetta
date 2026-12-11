@@ -74,21 +74,21 @@ func (l *portLink) MTU() uint32 { return l.mtu }
 
 // SetMTU implements stack.LinkEndpoint. The MTU of a link pair is fixed when
 // it is created.
-func (l *portLink) SetMTU(uint32) {}
+func (*portLink) SetMTU(uint32) {}
 
 // MaxHeaderLength implements stack.LinkEndpoint.
-func (l *portLink) MaxHeaderLength() uint16 { return header.EthernetMinimumSize }
+func (*portLink) MaxHeaderLength() uint16 { return header.EthernetMinimumSize }
 
 // LinkAddress implements stack.LinkEndpoint.
 func (l *portLink) LinkAddress() tcpip.LinkAddress { return l.addr }
 
 // SetLinkAddress implements stack.LinkEndpoint. Only bridges address the
 // ports, and they never change the address.
-func (l *portLink) SetLinkAddress(tcpip.LinkAddress) {}
+func (*portLink) SetLinkAddress(tcpip.LinkAddress) {}
 
 // Capabilities implements stack.LinkEndpoint. The peer is the netstack of a
 // Sentry, which computes the checksums of what it sends.
-func (l *portLink) Capabilities() stack.LinkEndpointCapabilities {
+func (*portLink) Capabilities() stack.LinkEndpointCapabilities {
 	return stack.CapabilityResolutionRequired | stack.CapabilityRXChecksumOffload
 }
 
@@ -185,10 +185,10 @@ func (l *portLink) write() {
 func (l *portLink) Wait() { l.wg.Wait() }
 
 // ARPHardwareType implements stack.LinkEndpoint.
-func (l *portLink) ARPHardwareType() header.ARPHardwareType { return header.ARPHardwareEther }
+func (*portLink) ARPHardwareType() header.ARPHardwareType { return header.ARPHardwareEther }
 
 // AddHeader implements stack.LinkEndpoint.
-func (l *portLink) AddHeader(pkt *stack.PacketBuffer) {
+func (*portLink) AddHeader(pkt *stack.PacketBuffer) {
 	header.Ethernet(pkt.LinkHeader().Push(header.EthernetMinimumSize)).Encode(&header.EthernetFields{
 		SrcAddr: pkt.EgressRoute.LocalLinkAddress,
 		DstAddr: pkt.EgressRoute.RemoteLinkAddress,
@@ -197,7 +197,7 @@ func (l *portLink) AddHeader(pkt *stack.PacketBuffer) {
 }
 
 // ParseHeader implements stack.LinkEndpoint.
-func (l *portLink) ParseHeader(pkt *stack.PacketBuffer) bool {
+func (*portLink) ParseHeader(pkt *stack.PacketBuffer) bool {
 	_, ok := pkt.LinkHeader().Consume(header.EthernetMinimumSize)
 	return ok
 }
@@ -240,4 +240,4 @@ func (l *portLink) Close() {
 }
 
 // SetOnCloseAction implements stack.LinkEndpoint.
-func (l *portLink) SetOnCloseAction(func()) {}
+func (*portLink) SetOnCloseAction(func()) {}

@@ -14,14 +14,15 @@ impl Compiler {
         }
         match self.known_flags {
             Some(KnownFlags::Arithmetic(kind)) => self.x64_known_condition(kind, condition, taken),
-            Some(KnownFlags::FpCompare) => match Self::x64_fp_compare_condition(condition) {
-                Some(native) => self.native_condition(native, taken),
-                // NZCV 未被比较后的提交改写；其余条件直接读已提交的 RFLAGS。
-                None => {
+            Some(KnownFlags::FpCompare) => {
+                if let Some(native) = Self::x64_fp_compare_condition(condition) {
+                    self.native_condition(native, taken);
+                } else {
+                    // NZCV 未被比较后的提交改写；其余条件直接读已提交的 RFLAGS。
                     self.load64(16, Frame::FLAGS);
                     self.x64_materialized_condition(condition, taken);
                 }
-            },
+            }
             None => {
                 let deferred = self.code.new_dynamic_label();
                 let done = self.code.new_dynamic_label();

@@ -73,7 +73,7 @@ class _AsyncStdinInput:
                     if any(key.data == "wake" for key, _ in ready):
                         break
                 self._slots.acquire()
-                if self._closed:
+                if self._is_closed():
                     break
                 try:
                     chunk = os.read(self._fd, 16 * 1024)
@@ -102,6 +102,9 @@ class _AsyncStdinInput:
                 os.close(r_fd)
             except OSError:
                 pass
+
+    def _is_closed(self) -> bool:
+        return self._closed
 
     async def read(self, _size: int) -> bytes:
         if self._closed and self._queue.empty():

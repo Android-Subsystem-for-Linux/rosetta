@@ -63,7 +63,7 @@ fn argv_area() -> io::Result<(u64, u64)> {
         .rposition(|byte| *byte == b')')
         .map_or(&[][..], |end| &stat[end + 1..]);
     let fields: Vec<&[u8]> = tail
-        .split(|byte| byte.is_ascii_whitespace())
+        .split(u8::is_ascii_whitespace)
         .filter(|field| !field.is_empty())
         .collect();
     if fields.len() <= ARG_END {

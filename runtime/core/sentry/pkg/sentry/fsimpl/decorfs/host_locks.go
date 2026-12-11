@@ -3,6 +3,7 @@
 package decorfs
 
 import (
+	"errors"
 	"os"
 	"slices"
 
@@ -80,7 +81,7 @@ func (b *bucket) tryLock() (bool, error) {
 	}
 	if err := b.flock(unix.LOCK_EX | unix.LOCK_NB); err != nil {
 		b.gate.Unlock()
-		if err == unix.EWOULDBLOCK {
+		if errors.Is(err, unix.EWOULDBLOCK) {
 			return false, nil
 		}
 		return false, err

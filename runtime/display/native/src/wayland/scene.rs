@@ -570,7 +570,6 @@ fn solid_color_layer(
 
 fn map_transform(transform: Transform, y_invert: bool) -> u32 {
     let base = match transform {
-        Transform::Normal => ROSETTA_TRANSFORM_NONE,
         Transform::_90 => ROSETTA_TRANSFORM_ROT_90,
         Transform::_180 => ROSETTA_TRANSFORM_ROT_180,
         Transform::_270 => ROSETTA_TRANSFORM_ROT_270,

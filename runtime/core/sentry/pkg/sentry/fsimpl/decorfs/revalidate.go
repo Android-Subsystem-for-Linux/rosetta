@@ -17,6 +17,8 @@
 package decorfs
 
 import (
+	"errors"
+
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -60,7 +62,7 @@ func (fs *filesystem) revalidatePath(ctx context.Context, rpOrig resolvingPath, 
 // Preconditions:
 //   - fs.renameMu must be locked.
 //   - parent must have up to date metadata.
-func (fs *filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFilesystem, parent *dentry, name string, ds **[]*dentry) error {
+func (*filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFilesystem, parent *dentry, name string, ds **[]*dentry) error {
 	// Synthetic children cannot be replaced without replacing their parent.
 	if parent.inode.isSynthetic() {
 		return nil
@@ -94,8 +96,10 @@ done:
 		var err error
 		cur, err = fs.revalidateStep(ctx, rp, cur, state)
 		if err != nil {
-			switch err.(type) {
-			case errPartialRevalidation:
+			var partial errPartialRevalidation
+			var stepDone errRevalidationStepDone
+			switch {
+			case errors.As(err, &partial):
 				if err := state.doRevalidation(ctx, rp.VirtualFilesystem(), ds); err != nil {
 					return err
 				}
@@ -104,7 +108,7 @@ done:
 				// stepping stopped.
 				state.reset(cur /* start */, true /* refreshStart */)
 
-			case errRevalidationStepDone:
+			case errors.As(err, &stepDone):
 				break done
 
 			default:
@@ -134,7 +138,7 @@ done:
 // Preconditions:
 //   - fs.renameMu must be locked.
 //   - !rp.Done().
-func (fs *filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *dentry, state *revalidateState) (*dentry, error) {
+func (*filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *dentry, state *revalidateState) (*dentry, error) {
 	switch name := rp.Component(); name {
 	case ".":
 		// Do nothing.
@@ -264,7 +268,7 @@ func (d *dentry) deleteSynthetic(parent *dentry, ds **[]*dentry) {
 // dentry.invalidate(), removed synthetic dentries are marked deleted.
 //
 // Precondition: fs.renameMu must be locked.
-func (d *dentry) disownAllChildrenForInvalidation(ctx context.Context, vfsObj *vfs.VirtualFilesystem, children []*dentry, ds **[]*dentry) []*dentry {
+func (d *dentry) disownAllChildrenForInvalidation(_ context.Context, _ *vfs.VirtualFilesystem, children []*dentry, ds **[]*dentry) []*dentry {
 	d.opMu.RLock()
 	defer d.opMu.RUnlock()
 	d.childrenMu.Lock()
@@ -353,7 +357,7 @@ func (r *revalidateState) doRevalidation(ctx context.Context, vfsObj *vfs.Virtua
 		// Lock metadata *before* getting attributes for d.
 		d.inode.metadataMu.Lock()
 		err := parent.file.revalidateChild(d.name, d.inode.hostFile(), &stat)
-		if err != nil && err != unix.ENOENT {
+		if err != nil && !errors.Is(err, unix.ENOENT) {
 			d.inode.metadataMu.Unlock()
 			return err
 		}

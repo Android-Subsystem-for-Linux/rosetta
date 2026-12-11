@@ -228,7 +228,7 @@ impl CompositorState {
 
     pub fn queue_presentation_feedbacks(
         &mut self,
-        surface_id: ObjectId,
+        surface_id: &ObjectId,
         feedbacks: Vec<PresentationFeedbackCallback>,
     ) {
         if feedbacks.is_empty() {
@@ -347,7 +347,8 @@ impl CompositorState {
         self.output.broadcast_config(next);
         let frac = f64::from(next.scale);
         let int_scale = next.integer_scale();
-        self.live_surfaces.retain(|s| s.is_alive());
+        self.live_surfaces
+            .retain(wayland_server::Resource::is_alive);
         for surface in &self.live_surfaces {
             with_states(surface, |states| {
                 send_surface_state(surface, states, int_scale, Transform::Normal);
@@ -420,8 +421,7 @@ impl CompositorState {
 
     pub fn handle_frame_result(&mut self, result: FrameResult) {
         if let FrameResult::Submitted { seq } = result {
-            let mut barriers = Vec::new();
-            if let Some(frame) = self.in_flight.iter_mut().find(|f| f.seq == seq) {
+            let barriers = if let Some(frame) = self.in_flight.iter_mut().find(|f| f.seq == seq) {
                 frame.submitted = true;
                 let ms = self.start_instant.elapsed().as_millis() as u32;
                 for cb in frame.frame_callbacks.drain(..) {
@@ -429,8 +429,10 @@ impl CompositorState {
                         cb.done(ms);
                     }
                 }
-                barriers = std::mem::take(&mut frame.fifo_barriers);
-            }
+                std::mem::take(&mut frame.fifo_barriers)
+            } else {
+                Vec::new()
+            };
             super::tearing::signal_fifo_barriers_and_drain(self, barriers);
             if self.scene_dirty {
                 self.maybe_submit_scene();
@@ -534,10 +536,11 @@ impl CompositorState {
             .any(|s| s.is_alive() && surface_has_2d_cb(s, cb))
     }
 
-    pub fn handle_client_disconnected(&mut self, client_id: ClientId) {
-        self.live_surfaces.retain(|s| s.is_alive());
-        super::foreign_toplevel::cleanup_client(self, &client_id);
-        super::clipboard::on_client_disconnected(self, &client_id);
+    pub fn handle_client_disconnected(&mut self, client_id: &ClientId) {
+        self.live_surfaces
+            .retain(wayland_server::Resource::is_alive);
+        super::foreign_toplevel::cleanup_client(self, client_id);
+        super::clipboard::on_client_disconnected(self, client_id);
         super::seat_ext::refresh_idle_inhibit(self);
         shell::notify_active_windows(self);
         self.drain_deferred_close_cbs();

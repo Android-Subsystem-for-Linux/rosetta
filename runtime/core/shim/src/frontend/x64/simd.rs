@@ -9,11 +9,11 @@ impl X64 {
                 kind: ShiftKind::Left,
                 width: Width::Half,
             },
-            Opcode::PSLLD => VectorShift::Lanes {
+            Opcode::PSLLD | Opcode::VPSLLVD => VectorShift::Lanes {
                 kind: ShiftKind::Left,
                 width: Width::Word,
             },
-            Opcode::PSLLQ => VectorShift::Lanes {
+            Opcode::PSLLQ | Opcode::VPSLLVQ => VectorShift::Lanes {
                 kind: ShiftKind::Left,
                 width: Width::Double,
             },
@@ -21,11 +21,11 @@ impl X64 {
                 kind: ShiftKind::Right,
                 width: Width::Half,
             },
-            Opcode::PSRLD => VectorShift::Lanes {
+            Opcode::PSRLD | Opcode::VPSRLVD => VectorShift::Lanes {
                 kind: ShiftKind::Right,
                 width: Width::Word,
             },
-            Opcode::PSRLQ => VectorShift::Lanes {
+            Opcode::PSRLQ | Opcode::VPSRLVQ => VectorShift::Lanes {
                 kind: ShiftKind::Right,
                 width: Width::Double,
             },
@@ -33,32 +33,12 @@ impl X64 {
                 kind: ShiftKind::Arithmetic,
                 width: Width::Half,
             },
-            Opcode::PSRAD => VectorShift::Lanes {
+            Opcode::PSRAD | Opcode::VPSRAVD => VectorShift::Lanes {
                 kind: ShiftKind::Arithmetic,
                 width: Width::Word,
             },
             Opcode::PSLLDQ => VectorShift::Bytes { left: true },
             Opcode::PSRLDQ => VectorShift::Bytes { left: false },
-            Opcode::VPSLLVD => VectorShift::Lanes {
-                kind: ShiftKind::Left,
-                width: Width::Word,
-            },
-            Opcode::VPSLLVQ => VectorShift::Lanes {
-                kind: ShiftKind::Left,
-                width: Width::Double,
-            },
-            Opcode::VPSRLVD => VectorShift::Lanes {
-                kind: ShiftKind::Right,
-                width: Width::Word,
-            },
-            Opcode::VPSRLVQ => VectorShift::Lanes {
-                kind: ShiftKind::Right,
-                width: Width::Double,
-            },
-            Opcode::VPSRAVD => VectorShift::Lanes {
-                kind: ShiftKind::Arithmetic,
-                width: Width::Word,
-            },
             _ => return Err(self.unsupported()),
         };
         let count = match self.vector.immediate {
@@ -786,19 +766,19 @@ impl X64 {
             Opcode::PAVGB => VectorBinary::RoundedAverage(Width::Byte),
             Opcode::PAVGW => VectorBinary::RoundedAverage(Width::Half),
             Opcode::PSADBW => VectorBinary::SumAbsoluteDifference,
-            Opcode::UNPCKLPS => VectorBinary::Interleave {
+            Opcode::UNPCKLPS | Opcode::PUNPCKLDQ => VectorBinary::Interleave {
                 width: Width::Word,
                 high: false,
             },
-            Opcode::UNPCKHPS => VectorBinary::Interleave {
+            Opcode::UNPCKHPS | Opcode::PUNPCKHDQ => VectorBinary::Interleave {
                 width: Width::Word,
                 high: true,
             },
-            Opcode::UNPCKLPD => VectorBinary::Interleave {
+            Opcode::UNPCKLPD | Opcode::PUNPCKLQDQ => VectorBinary::Interleave {
                 width: Width::Double,
                 high: false,
             },
-            Opcode::UNPCKHPD => VectorBinary::Interleave {
+            Opcode::UNPCKHPD | Opcode::PUNPCKHQDQ => VectorBinary::Interleave {
                 width: Width::Double,
                 high: true,
             },
@@ -930,28 +910,12 @@ impl X64 {
                 width: Width::Half,
                 high: false,
             },
-            Opcode::PUNPCKLDQ => VectorBinary::Interleave {
-                width: Width::Word,
-                high: false,
-            },
-            Opcode::PUNPCKLQDQ => VectorBinary::Interleave {
-                width: Width::Double,
-                high: false,
-            },
             Opcode::PUNPCKHBW => VectorBinary::Interleave {
                 width: Width::Byte,
                 high: true,
             },
             Opcode::PUNPCKHWD => VectorBinary::Interleave {
                 width: Width::Half,
-                high: true,
-            },
-            Opcode::PUNPCKHDQ => VectorBinary::Interleave {
-                width: Width::Word,
-                high: true,
-            },
-            Opcode::PUNPCKHQDQ => VectorBinary::Interleave {
-                width: Width::Double,
                 high: true,
             },
             _ => return Err(self.unsupported()),

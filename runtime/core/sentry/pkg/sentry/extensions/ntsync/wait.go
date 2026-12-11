@@ -65,7 +65,7 @@ func (q *waitRequest) releaseObjects(ctx context.Context) {
 func (q *waitRequest) enqueue() {
 	if q.all {
 		q.instance.allMu.Lock()
-		for i := 0; i < q.count; i++ {
+		for i := range q.count {
 			entry := &q.entries[i]
 			entry.object.allHint.Add(1)
 			entry.object.allWaiters.append(entry)
@@ -102,28 +102,28 @@ func (q *waitRequest) enqueue() {
 
 // tryAll runs with instance.allMu held; triggering is already owned by allMu.
 func (q *waitRequest) tryAll(triggering *objectFD) {
-	for i := 0; i < q.count; i++ {
+	for i := range q.count {
 		object := q.entries[i].object
 		if object != triggering {
 			object.lockForAll()
 		}
 	}
 	ready := true
-	for i := 0; i < q.count; i++ {
+	for i := range q.count {
 		if !q.entries[i].object.ready(q.owner) {
 			ready = false
 			break
 		}
 	}
 	if ready && q.index.CompareAndSwap(-1, 0) {
-		for i := 0; i < q.count; i++ {
+		for i := range q.count {
 			if q.entries[i].object.acquire(q.owner) {
 				q.abandoned = true
 			}
 		}
 		q.wake <- struct{}{}
 	}
-	for i := 0; i < q.count; i++ {
+	for i := range q.count {
 		object := q.entries[i].object
 		if object != triggering {
 			object.unlockForAll()
@@ -135,7 +135,7 @@ func (q *waitRequest) dequeue() {
 	start := 0
 	if q.all {
 		q.instance.allMu.Lock()
-		for i := 0; i < q.count; i++ {
+		for i := range q.count {
 			entry := &q.entries[i]
 			entry.object.allWaiters.remove(entry)
 			entry.object.allHint.Add(-1)

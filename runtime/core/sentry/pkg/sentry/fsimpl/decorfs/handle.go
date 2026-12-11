@@ -36,7 +36,7 @@ type handle struct {
 	fd int32 // -1 if unavailable
 }
 
-func (h *handle) close(ctx context.Context) {
+func (h *handle) close(_ context.Context) {
 	if h.fd >= 0 {
 		_ = unix.Close(int(h.fd))
 		h.fd = -1
@@ -97,13 +97,13 @@ func putHandleReadWriter(rw *handleReadWriter) {
 // Read implements io.Reader.Read.
 func (rw *handleReadWriter) Read(dst []byte) (int, error) {
 	n, err := fd.NewReadWriter(int(rw.h.fd)).Read(dst)
-	return int(n), err
+	return n, err
 }
 
 // Write implements io.Writer.Write.
 func (rw *handleReadWriter) Write(src []byte) (int, error) {
 	n, err := fd.NewReadWriter(int(rw.h.fd)).Write(src)
-	return int(n), err
+	return n, err
 }
 
 // ReadToBlocks implements safemem.Reader.ReadToBlocks.

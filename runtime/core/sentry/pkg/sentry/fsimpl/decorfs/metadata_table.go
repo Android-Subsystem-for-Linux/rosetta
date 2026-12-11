@@ -275,7 +275,7 @@ func (m *tableMapping) probe(id fileID) (uint64, bool) {
 	mask := m.capacity - 1
 	tomb := uint64(0)
 	hasTomb := false
-	for step := uint64(0); step < m.capacity; step++ {
+	for step := range m.capacity {
 		index := (metaHash(id) + step) & mask
 		slot, state := m.readSlot(index)
 		switch state {

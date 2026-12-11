@@ -260,7 +260,6 @@ impl Dispatch2<WpColorManagerV1, CompositorState> for ColorManagerGlobalData {
                     ImageDescriptionData::scrgb_linear(),
                 );
             }
-            wp_color_manager_v1::Request::Destroy => {}
             _ => {}
         }
     }
@@ -361,7 +360,6 @@ impl Dispatch2<WpColorManagementSurfaceV1, CompositorState> for ColorSurfaceUser
                         .pending() = ColorSurfaceCachedState::default();
                 });
             }
-            wp_color_management_surface_v1::Request::Destroy => {}
             _ => {}
         }
     }

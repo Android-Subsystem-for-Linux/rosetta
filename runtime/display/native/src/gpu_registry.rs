@@ -27,7 +27,10 @@ impl GpuRegistry {
 
     pub fn register_fd(&self, fd: BorrowedFd<'_>, cb_handle: u32) -> Result<(u64, u64), String> {
         let key = fd_identity(fd)?;
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(old_key) = guard.by_handle.insert(cb_handle, key)
             && old_key != key
         {
@@ -41,14 +44,17 @@ impl GpuRegistry {
         let key = fd_identity(fd).ok()?;
         self.inner
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .by_inode
             .get(&key)
             .copied()
     }
 
     pub fn remove_handle(&self, cb_handle: u32) {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(key) = guard.by_handle.remove(&cb_handle) {
             guard.by_inode.remove(&key);
         }

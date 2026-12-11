@@ -3,6 +3,7 @@
 package decorfs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -64,7 +65,7 @@ func (f *HostFile) locator() string {
 	// denied. Held-directory operations do not require that search; recovery
 	// verifies the recorded inode when opening the locator or using its FD.
 	if err := f.rawStatPath(path, &stat); err != nil {
-		if err != unix.EACCES && err != unix.EPERM {
+		if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
 			return ""
 		}
 		// A live name may itself end in " (deleted)". If an ancestor blocks
@@ -153,7 +154,7 @@ func (f *HostFile) observeAccess(permissions uint32, observation func() error) e
 }
 
 func (f *HostFile) widen(permissions uint32, operation func() error, err error) error {
-	if (err != unix.EACCES && err != unix.EPERM) || f.readonly || permissions == 0 {
+	if (!errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM)) || f.readonly || permissions == 0 {
 		return err
 	}
 	unlock, lockErr := f.fs.lockFiles(true, f)
@@ -166,7 +167,7 @@ func (f *HostFile) widen(permissions uint32, operation func() error, err error) 
 
 func (f *HostFile) tryAccessLocked(permissions uint32, operation func() error) error {
 	err := operation()
-	if err != unix.EACCES && err != unix.EPERM {
+	if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
 		return err
 	}
 	return f.retryAccessLocked(permissions, err, operation)
@@ -276,7 +277,7 @@ func (f *HostFile) Chmod(mode uint32) error {
 	return f.chmodLocked(mode)
 }
 
-func (f *HostFile) readlinkFD(fd int) (string, error) {
+func (*HostFile) readlinkFD(fd int) (string, error) {
 	for size := 128; size <= linux.PATH_MAX; size *= 2 {
 		buf := make([]byte, size)
 		n, err := unix.Readlinkat(fd, "", buf)

@@ -97,7 +97,7 @@ impl VsyncPresenter {
         let loop_shared = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("rosetta-vsync".into())
-            .spawn(move || vsync_thread_main(loop_shared, ahb_2d, tx))
+            .spawn(move || vsync_thread_main(&loop_shared, &ahb_2d, &tx))
             .map_err(|e| format!("spawn vsync thread: {e}"))?;
 
         let looper = rx
@@ -147,7 +147,7 @@ impl VsyncPresenter {
             .shared
             .pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
         {
             (self.shared.on_frame_result)(FrameResult::Discarded {
@@ -168,7 +168,7 @@ impl VsyncPresenter {
         self.shared
             .evictions
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(cb_handle);
     }
 
@@ -188,7 +188,7 @@ impl VsyncPresenter {
                 .shared
                 .pending
                 .lock()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.is_some() {
                 // Coalesced frames drop earlier partial damage; present full layers so HWC stays exact.
                 for layer in &mut scene.layers {
@@ -204,7 +204,11 @@ impl VsyncPresenter {
     }
 
     pub fn stop(&self) {
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let handle = self
+            .thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(handle) = handle {
             let (reply_tx, reply_rx) = oneshot::channel();
             self.push_command(ControlCmd::Stop { reply: reply_tx });
@@ -219,7 +223,7 @@ impl VsyncPresenter {
         self.shared
             .commands
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push_back(cmd);
         self.wake_looper();
     }
@@ -236,9 +240,9 @@ impl Drop for VsyncPresenter {
 }
 
 fn vsync_thread_main(
-    shared: Arc<SharedState>,
-    ahb_2d: Arc<Native2dStore>,
-    ready: mpsc::SyncSender<Result<ForeignLooper, String>>,
+    shared: &Arc<SharedState>,
+    ahb_2d: &Arc<Native2dStore>,
+    ready: &mpsc::SyncSender<Result<ForeignLooper, String>>,
 ) {
     let thread_looper = ThreadLooper::prepare();
 
@@ -249,7 +253,7 @@ fn vsync_thread_main(
         return;
     }
 
-    let presenter = match create_presenter(Arc::clone(&ahb_2d)) {
+    let presenter = match create_presenter(Arc::clone(ahb_2d)) {
         Ok(p) => p,
         Err(err) => {
             let _ = ready.send(Err(format!("create display presenter failed: {err}")));
@@ -263,7 +267,7 @@ fn vsync_thread_main(
     }
 
     let mut state = Box::new(ThreadState {
-        shared: Arc::clone(&shared),
+        shared: Arc::clone(shared),
         presenter,
         window: None,
         width: 0,
@@ -281,7 +285,7 @@ fn vsync_thread_main(
         let has_work = shared
             .pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some();
         if has_work && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
             // SAFETY: `choreographer` belongs to this thread's ALooper and `state` lives
@@ -307,7 +311,7 @@ fn process_control_commands(state: &mut ThreadState) -> bool {
             .shared
             .commands
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pop_front();
         let Some(cmd) = cmd else {
             break;
@@ -381,7 +385,7 @@ fn drain_evictions(state: &mut ThreadState) {
             .shared
             .evictions
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.is_empty() {
             return;
         }
@@ -416,7 +420,7 @@ unsafe extern "C" fn choreographer_frame_callback(
         .shared
         .pending
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
     else {
         return;

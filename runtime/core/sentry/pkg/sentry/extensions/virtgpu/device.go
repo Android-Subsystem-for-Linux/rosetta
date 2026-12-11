@@ -321,9 +321,9 @@ func (c *drmFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.S
 	usize := iocSize(cmd)
 	switch iocNR(cmd) {
 	case drmNRVersion:
-		return 0, c.ioctlVersion(ctx, io, addr, usize)
+		return 0, ioctlVersion(ctx, io, addr, usize)
 	case drmNRGetCap:
-		return 0, c.ioctlGetCap(ctx, io, addr, usize)
+		return 0, ioctlGetCap(ctx, io, addr, usize)
 	case drmNRGemClose:
 		return 0, c.ioctlGemClose(ctx, io, addr, usize)
 	case drmNRPrimeHandleToFD:
@@ -381,7 +381,7 @@ func (c *drmFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.S
 	}
 }
 
-func (c *drmFD) ioctlVersion(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
+func ioctlVersion(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmVersion]byte
 	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
@@ -415,7 +415,7 @@ func copyDRMString(ctx context.Context, io usermem.IO, buf []byte, lenOff, ptrOf
 	return nil
 }
 
-func (c *drmFD) ioctlGetCap(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
+func ioctlGetCap(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmGetCap]byte
 	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err

@@ -3,6 +3,8 @@
 package decorfs
 
 import (
+	"errors"
+
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/fsutil"
 	"gvisor.dev/gvisor/pkg/hostcompat"
@@ -40,7 +42,7 @@ func (f *HostFile) ReadDir(fd int) ([]HostDirent, error) {
 			}
 			var stat unix.Statx_t
 			err := hostcompat.Statx(fd, name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
-			if err == unix.ENOENT {
+			if errors.Is(err, unix.ENOENT) {
 				continue // Directory enumeration is a snapshot, not a namespace lock.
 			}
 			if err != nil {
@@ -50,7 +52,7 @@ func (f *HostFile) ReadDir(fd int) ([]HostDirent, error) {
 			fileType := uint32(stat.Mode) & unix.S_IFMT
 			if fileType == unix.S_IFLNK {
 				child, err := f.lookupLocked(name, nil)
-				if err == unix.ENOENT {
+				if errors.Is(err, unix.ENOENT) {
 					continue
 				}
 				if err != nil {
@@ -141,7 +143,7 @@ func (f *HostFile) Unlink(name string, flags uint32) error {
 // those objects behind. A missing name is not an error.
 func (f *HostFile) RemoveAll(name string) error {
 	child, err := f.Lookup(name)
-	if err == unix.ENOENT {
+	if errors.Is(err, unix.ENOENT) {
 		return nil
 	}
 	if err != nil {
@@ -156,7 +158,7 @@ func (f *HostFile) RemoveAll(name string) error {
 	if err != nil {
 		return err
 	}
-	if err := f.Unlink(name, flags); err != nil && err != unix.ENOENT {
+	if err := f.Unlink(name, flags); err != nil && !errors.Is(err, unix.ENOENT) {
 		return err
 	}
 	return nil

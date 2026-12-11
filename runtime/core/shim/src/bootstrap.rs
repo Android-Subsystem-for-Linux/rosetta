@@ -5,6 +5,7 @@
 use crate::abi::*;
 use std::ops::Range;
 
+#[allow(clippy::all, clippy::pedantic, clippy::nursery)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/rosetta.hosted.rs"));
 }

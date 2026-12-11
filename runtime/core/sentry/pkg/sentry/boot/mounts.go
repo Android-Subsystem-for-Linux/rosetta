@@ -15,7 +15,7 @@ import (
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
-	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/dev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devtmpfs"
@@ -157,7 +157,8 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true},
 	}
 	name := ""
-	if source != nil {
+	switch {
+	case source != nil:
 		if mount.Source == "" {
 			return fmt.Errorf("boot: bind 挂载缺源路径")
 		}
@@ -165,12 +166,12 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		options.GetFilesystemOptions = vfs.GetFilesystemOptions{
 			InternalMount: true, InternalData: source,
 		}
-	} else if path.Clean(mount.Destination) == "/dev" {
+	case path.Clean(mount.Destination) == "/dev":
 		// As in runsc, /dev is gVisor's device filesystem whatever the type:
 		// runc fills the tmpfs that Docker mounts there with the devices and
 		// the fd, stdin, stdout and stderr links, which this one has.
 		name = dev.Name
-	} else {
+	default:
 		var err error
 		name, err = mountType(mount.Type)
 		if err != nil {

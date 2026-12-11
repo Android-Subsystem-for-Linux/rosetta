@@ -136,7 +136,7 @@ func (e *buildkitExecutor) runStep(
 	if !ok {
 		return fmt.Errorf("unknown buildkit network mode %s", meta.NetMode)
 	}
-	rootMounts, rootLayers, releaseRoot, err := e.mountRoot(ctx, root, meta.ReadonlyRootFS)
+	rootMounts, rootLayers, releaseRoot, err := mountRoot(ctx, root, meta.ReadonlyRootFS)
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func (e *buildkitExecutor) runStep(
 	return e.runContainer(ctx, id, spec, rootMounts, ns, process, onStarted)
 }
 
-func (e *buildkitExecutor) mountRoot(ctx context.Context, root executor.Mount, readonly bool) ([]mount.Mount, []string, func(), error) {
+func mountRoot(ctx context.Context, root executor.Mount, readonly bool) ([]mount.Mount, []string, func(), error) {
 	if root.Src == nil {
 		return nil, nil, nil, errors.New("buildkit root mount has no source")
 	}

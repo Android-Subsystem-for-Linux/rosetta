@@ -133,20 +133,20 @@ impl Compiler {
         instruction: &Instruction,
         operation: VectorOp,
     ) -> Result<(), CompileError> {
-        let destination = match operation {
-            VectorOp::Shift { destination, .. }
-            | VectorOp::Shuffle { destination, .. }
-            | VectorOp::Binary { destination, .. }
-            | VectorOp::Unary { destination, .. } => destination,
-            _ => return Err(CompileError::Unsupported("MMX vector operation")),
+        let (VectorOp::Shift { destination, .. }
+        | VectorOp::Shuffle { destination, .. }
+        | VectorOp::Binary { destination, .. }
+        | VectorOp::Unary { destination, .. }) = operation
+        else {
+            return Err(CompileError::Unsupported("MMX vector operation"));
         };
         let mut registers = 1 << destination;
         match operation {
             VectorOp::Shift {
                 count: VectorCount::Source(VectorSource::Register(index)),
                 ..
-            } => registers |= 1 << index,
-            VectorOp::Shuffle {
+            }
+            | VectorOp::Shuffle {
                 source: VectorSource::Register(index),
                 ..
             }
@@ -163,7 +163,7 @@ impl Compiler {
             _ => {}
         }
         self.mmx_load_registers(registers);
-        let operation = self.mmx_map_operation(operation)?;
+        let operation = Self::mmx_map_operation(operation)?;
         if let VectorOp::Binary {
             kind: VectorBinary::Interleave { width, high: true },
             destination: mapped_destination,
@@ -244,7 +244,7 @@ impl Compiler {
         }))
     }
 
-    fn mmx_map_operation(&self, operation: VectorOp) -> Result<VectorOp, CompileError> {
+    fn mmx_map_operation(operation: VectorOp) -> Result<VectorOp, CompileError> {
         fn register(index: u8) -> u8 {
             24 + index
         }

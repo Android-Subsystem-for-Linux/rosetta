@@ -386,18 +386,15 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, CompositorState> for WlrHandleUserDa
             zwlr_foreign_toplevel_handle_v1::Request::SetFullscreen { .. } => {
                 wm::set_window_mode(state, tid, WindowMode::Fullscreen);
             }
-            zwlr_foreign_toplevel_handle_v1::Request::UnsetFullscreen => {
+            zwlr_foreign_toplevel_handle_v1::Request::UnsetFullscreen
                 if state
                     .shell
                     .toplevels
                     .get(&tid)
-                    .is_some_and(|t| t.mode == WindowMode::Fullscreen)
-                {
-                    wm::set_window_mode(state, tid, WindowMode::Floating);
-                }
+                    .is_some_and(|t| t.mode == WindowMode::Fullscreen) =>
+            {
+                wm::set_window_mode(state, tid, WindowMode::Floating);
             }
-            zwlr_foreign_toplevel_handle_v1::Request::SetRectangle { .. }
-            | zwlr_foreign_toplevel_handle_v1::Request::Destroy => {}
             _ => {}
         }
     }

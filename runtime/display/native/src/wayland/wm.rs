@@ -172,12 +172,9 @@ fn restore_floating_origin_and_size(
     tid: ToplevelId,
     wl_surface: &wayland_server::protocol::wl_surface::WlSurface,
 ) -> Option<(i32, i32)> {
-    let (saved, th) = state
-        .shell
-        .toplevels
-        .get(&tid)
-        .map(|tl| (tl.saved_floating_rect, toplevel_titlebar_height(tl)))
-        .unwrap_or((None, 0));
+    let (saved, th) = state.shell.toplevels.get(&tid).map_or((None, 0), |tl| {
+        (tl.saved_floating_rect, toplevel_titlebar_height(tl))
+    });
     let (raw_pos, size, restore_size) = if let Some(sr) = saved {
         (
             (sr.x, sr.y),

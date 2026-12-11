@@ -67,7 +67,7 @@ func containerID(namespace, taskID string) string {
 	return namespace + ":" + taskID
 }
 
-func (rt *taskRuntime) ID() string {
+func (*taskRuntime) ID() string {
 	return plugins.RuntimePluginV2.String() + ".task"
 }
 

@@ -462,7 +462,7 @@ func releaseExecSyncobjs(specs []execSyncobjSpec) {
 	}
 }
 
-func (c *drmFD) waitExecInSyncobjs(t *kernel.Task, inSyncs []execSyncobjSpec) error {
+func waitExecInSyncobjs(t *kernel.Task, inSyncs []execSyncobjSpec) error {
 	if len(inSyncs) == 0 {
 		return nil
 	}
@@ -541,7 +541,7 @@ func (c *drmFD) ioctlExecbuffer(t *kernel.Task, io usermem.IO, addr hostarch.Add
 			return err
 		}
 	}
-	if err := c.waitExecInSyncobjs(t, inSyncs); err != nil {
+	if err := waitExecInSyncobjs(t, inSyncs); err != nil {
 		return err
 	}
 	cmd, boHandles, err := readExecInputs(t, io, hostarch.Addr(u64At(buf[:], 8)), cmdSize, hostarch.Addr(u64At(buf[:], 16)), numBOs)

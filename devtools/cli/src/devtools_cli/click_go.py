@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import override
 
 import click
 
@@ -136,6 +137,7 @@ class GoFlagCommand(click.Command):
         kwargs["context_settings"] = ctx_settings
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
 
+    @override
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         normalized = _rewrite_bool_equals(self, normalize_go_args(self, args))
         return super().parse_args(ctx, normalized)
@@ -154,6 +156,7 @@ class GoFlagGroup(click.Group):
         kwargs["context_settings"] = ctx_settings
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
 
+    @override
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         normalized = _rewrite_bool_equals(self, normalize_go_args(self, args))
         return super().parse_args(ctx, normalized)

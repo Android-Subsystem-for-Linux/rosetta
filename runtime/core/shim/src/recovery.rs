@@ -167,19 +167,18 @@ impl Layout {
             operation.recover(native, &mut result)?;
         }
         if let Some(operation) = self.complete_mmx {
-            self.complete_mmx_state(native, &mut result, operation)?;
+            Self::complete_mmx_state(native, &mut result, operation)?;
         }
         if self.complete_atomic.is_none() {
             self.complete_operation(native, saved, &mut result)?;
         }
         result.pc = match pc {
-            Pc::Guest(pc) => pc,
+            Pc::Guest(pc) | Pc::TargetConstant(pc) => pc,
             Pc::Target => saved.pc,
             Pc::TargetRegister(register) => *native
                 .gpr
                 .get(usize::from(register))
                 .ok_or(RecoveryError::Register)?,
-            Pc::TargetConstant(pc) => pc,
             // 别名写回原位之前，布局把该寄存器绑定在别名载体上；result 已按布局恢复。
             Pc::TargetHome(register) => *result
                 .gpr
@@ -244,7 +243,6 @@ impl Layout {
     }
 
     fn complete_mmx_state(
-        &self,
         native: &NativeState,
         result: &mut Frame,
         operation: MmxCompletion,

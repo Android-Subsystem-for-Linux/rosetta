@@ -156,11 +156,11 @@ func (g *Gateway) answer(query []byte, udp bool) []byte {
 	}
 	switch {
 	case err != nil:
-		reply.Header.RCode = dnsmessage.RCodeFormatError
+		reply.RCode = dnsmessage.RCodeFormatError
 	case h.OpCode != 0 || question.Class != dnsmessage.ClassINET:
-		reply.Header.RCode = dnsmessage.RCodeNotImplemented
+		reply.RCode = dnsmessage.RCodeNotImplemented
 	default:
-		reply.Answers, reply.Header.RCode = g.resolve(question)
+		reply.Answers, reply.RCode = g.resolve(question)
 	}
 	if edns {
 		// OPT 的 Class 是本端的 UDP 负载上限；TTL 中的扩展 RCODE、版本与
@@ -175,7 +175,7 @@ func (g *Gateway) answer(query []byte, udp bool) []byte {
 	}
 	packed, err := reply.Pack()
 	if err == nil && len(packed) > limit {
-		reply.Header.Truncated = true
+		reply.Truncated = true
 		reply.Answers = nil
 		packed, err = reply.Pack()
 	}

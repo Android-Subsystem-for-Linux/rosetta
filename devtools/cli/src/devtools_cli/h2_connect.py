@@ -366,13 +366,16 @@ class H2ConnectPool:
         self._closed = False
         self._dial_lock = asyncio.Lock()
 
+    def _is_closed(self) -> bool:
+        return self._closed
+
     async def open_connect(
         self,
         authority: str,
         cancel: CancelToken | None = None,
     ) -> OpenConnectResult:
         for _ in range(2):
-            if self._closed or (cancel is not None and cancel.cancelled):
+            if self._is_closed() or (cancel is not None and cancel.cancelled):
                 raise RuntimeError("cancelled")
             conn, reused = await self._acquire(cancel)
             try:
@@ -389,7 +392,7 @@ class H2ConnectPool:
                     status = 0
                 return OpenConnectResult(stream=stream, status=status)
             except Exception:
-                if not reused or self._closed or (cancel is not None and cancel.cancelled):
+                if not reused or self._is_closed() or (cancel is not None and cancel.cancelled):
                     raise
                 if self._active is conn:
                     self._active = None
@@ -400,7 +403,7 @@ class H2ConnectPool:
         if self._active is not None and not self._active.closed:
             return self._active, True
         async with self._dial_lock:
-            if self._closed or (cancel is not None and cancel.cancelled):
+            if self._is_closed() or (cancel is not None and cancel.cancelled):
                 raise RuntimeError("cancelled")
             if self._active is not None and not self._active.closed:
                 return self._active, True
@@ -423,7 +426,7 @@ class H2ConnectPool:
                 if can is not None and not can.done():
                     can.cancel()
             conn = _H2ClientConnection(reader, writer, self._on_conn_closed)
-            if self._closed:
+            if self._is_closed():
                 conn.close()
                 raise RuntimeError("cancelled")
             self._active = conn

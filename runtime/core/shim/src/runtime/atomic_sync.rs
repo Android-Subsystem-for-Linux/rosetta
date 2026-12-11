@@ -116,7 +116,7 @@ impl AtomicSlot {
             let fd = unsafe { BorrowedFd::borrow_raw(fd) };
             loop {
                 match Wake::notify_descriptor(fd) {
-                    Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
+                    Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
                     Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => break Ok(()),
                     result => break result,
                 }

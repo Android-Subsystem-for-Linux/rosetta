@@ -52,7 +52,10 @@ impl VideoFrameStore {
         token_fd: BorrowedFd<'_>,
     ) -> Result<u32, String> {
         let id = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let id = alloc_video_id(&mut guard);
             guard.entries.insert(id, VideoFrameEntry { image, refs: 1 });
             id
@@ -65,7 +68,10 @@ impl VideoFrameStore {
     }
 
     pub fn inc_ref(&self, handle: u32) -> bool {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = guard.entries.get_mut(&handle) else {
             return false;
         };
@@ -75,7 +81,10 @@ impl VideoFrameStore {
 
     pub fn release(&self, handle: u32, release_fence: Option<OwnedFd>) {
         let dropped = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(entry) = guard.entries.get_mut(&handle) else {
                 return;
             };
@@ -102,7 +111,10 @@ impl VideoFrameStore {
     }
 
     pub fn get_image(&self, handle: u32) -> Option<Arc<OwnedVideoImage>> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.entries.get(&handle).map(|e| Arc::clone(&e.image))
     }
 

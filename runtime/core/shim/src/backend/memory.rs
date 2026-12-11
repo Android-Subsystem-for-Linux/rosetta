@@ -109,9 +109,10 @@ impl Access {
     fn index_scratch(self) -> bool {
         match self {
             Self::Write(Value::Register(Register::Gpr(index))) => !Compiler::reserved(index),
-            Self::Write(Value::Register(Register::Zero) | Value::Immediate(0)) => true,
+            Self::Write(Value::Register(Register::Zero) | Value::Immediate(0))
+            | Self::Read
+            | Self::Prefetch => true,
             Self::Write(_) => false,
-            Self::Read | Self::Prefetch => true,
         }
     }
 }

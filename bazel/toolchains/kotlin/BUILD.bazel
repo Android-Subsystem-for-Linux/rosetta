@@ -5,7 +5,20 @@ package(default_visibility = ["//visibility:public"])
 
 kt_kotlinc_options(
     name = "strict_kotlinc_options",
+    progressive = True,
     warn = "error",
+    x_consistent_data_class_copy_visibility = True,
+    x_report_all_warnings = True,
+    x_warning_level = {
+        "ASSIGNED_VALUE_IS_NEVER_READ": "error",
+        "CAN_BE_VAL": "error",
+        "REDUNDANT_MODALITY_MODIFIER": "error",
+        "REDUNDANT_RETURN_UNIT_TYPE": "error",
+        "REDUNDANT_SINGLE_EXPRESSION_STRING_TEMPLATE": "error",
+        "REDUNDANT_VISIBILITY_MODIFIER": "error",
+        "UNUSED_ANONYMOUS_PARAMETER": "error",
+        "UNUSED_EXPRESSION": "error",
+    },
 )
 
 # Single-source kotlin-stdlib pinned from @android_maven to prevent duplicate stdlib classes in D8/R8.

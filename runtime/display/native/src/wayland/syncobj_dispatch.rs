@@ -105,7 +105,6 @@ impl Dispatch2<WpLinuxDrmSyncobjManagerV1, CompositorState> for SyncobjManagerDa
                 };
                 data_init.init(id, SyncobjTimelineUserData(Some(timeline)));
             }
-            wp_linux_drm_syncobj_manager_v1::Request::Destroy => {}
             _ => {}
         }
     }
@@ -148,7 +147,6 @@ impl Dispatch2<WpLinuxDrmSyncobjSurfaceV1, CompositorState> for SyncobjSurfaceUs
                 point_hi,
                 point_lo,
             } => set_sync_point(resource, weak_surface, &timeline, point_hi, point_lo, false),
-            wp_linux_drm_syncobj_surface_v1::Request::Destroy => {}
             _ => {}
         }
     }

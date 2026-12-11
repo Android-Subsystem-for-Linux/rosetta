@@ -274,7 +274,7 @@ impl Playback {
             });
             match device {
                 Ok(device) => self.device = Some(device),
-                Err(error) => return self.retry(error),
+                Err(error) => return self.retry(&error),
             }
         }
         let device = self.device.as_mut().expect("opened above");
@@ -286,11 +286,11 @@ impl Playback {
                 }
                 Ok(Some(wait))
             }
-            Err(error) => self.retry(error),
+            Err(error) => self.retry(&error),
         }
     }
 
-    fn retry(&mut self, reason: String) -> Result<Option<Duration>, String> {
+    fn retry(&mut self, reason: &str) -> Result<Option<Duration>, String> {
         self.device = None;
         if self.retries >= 5 {
             return Err(format!("Oboe output recovery exhausted: {reason}"));

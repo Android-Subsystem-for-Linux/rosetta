@@ -429,7 +429,7 @@ func (c *viewCopier) copyNode(srcNode *resolvedNode, dstPath string) error {
 	}
 	mtime := c.entryMtime(srcNode)
 
-	dstFile, err := c.createCopiedNode(srcNode, fileType, parentDir, base, fullPath, perm, uid, gid)
+	dstFile, err := createCopiedNode(srcNode, fileType, parentDir, base, fullPath, perm, uid, gid)
 	if dstFile != nil {
 		defer dstFile.Close()
 	}
@@ -468,7 +468,7 @@ func (c *viewCopier) tryHardlink(srcNode *resolvedNode, fileType uint32, parentD
 	return true
 }
 
-func (c *viewCopier) createCopiedNode(
+func createCopiedNode(
 	srcNode *resolvedNode,
 	fileType uint32,
 	parentDir *decorfs.HostFile,

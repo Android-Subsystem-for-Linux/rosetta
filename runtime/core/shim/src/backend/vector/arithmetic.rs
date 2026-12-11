@@ -204,20 +204,22 @@ impl Compiler {
         scalar: bool,
     ) -> Result<u32, CompileError> {
         Ok(match (kind, width, scalar) {
-            (VectorFpBinary::Add, Width::Word, false) => 0x4e20_d400,
-            (VectorFpBinary::Add, Width::Double, false) => 0x4e60_d400,
+            (VectorFpBinary::Add | VectorFpBinary::AddSub, Width::Word, false) => 0x4e20_d400,
+            (VectorFpBinary::Add | VectorFpBinary::AddSub, Width::Double, false) => 0x4e60_d400,
             (VectorFpBinary::Sub, Width::Word, false) => 0x4ea0_d400,
             (VectorFpBinary::Sub, Width::Double, false) => 0x4ee0_d400,
             (VectorFpBinary::Mul, Width::Word, false) => 0x6e20_dc00,
             (VectorFpBinary::Mul, Width::Double, false) => 0x6e60_dc00,
             (VectorFpBinary::Div, Width::Word, false) => 0x6e20_fc00,
             (VectorFpBinary::Div, Width::Double, false) => 0x6e60_fc00,
-            (VectorFpBinary::HorizontalAdd, Width::Word, false) => 0x6e20_d400,
-            (VectorFpBinary::HorizontalAdd, Width::Double, false) => 0x6e60_d400,
-            (VectorFpBinary::HorizontalSub, Width::Word, false) => 0x6e20_d400,
-            (VectorFpBinary::HorizontalSub, Width::Double, false) => 0x6e60_d400,
-            (VectorFpBinary::AddSub, Width::Word, false) => 0x4e20_d400,
-            (VectorFpBinary::AddSub, Width::Double, false) => 0x4e60_d400,
+            (VectorFpBinary::HorizontalAdd | VectorFpBinary::HorizontalSub, Width::Word, false) => {
+                0x6e20_d400
+            }
+            (
+                VectorFpBinary::HorizontalAdd | VectorFpBinary::HorizontalSub,
+                Width::Double,
+                false,
+            ) => 0x6e60_d400,
             (VectorFpBinary::Add, Width::Word, true) => 0x1e20_2800,
             (VectorFpBinary::Add, Width::Double, true) => 0x1e60_2800,
             (VectorFpBinary::Sub, Width::Word, true) => 0x1e20_3800,
@@ -357,9 +359,9 @@ impl Compiler {
         if kind == VectorFpUnary::Reciprocal {
             return self.vector_reciprocal(instruction, destination, source, memory);
         }
-        let width = match kind {
-            VectorFpUnary::SquareRoot(width) | VectorFpUnary::ScalarSquareRoot(width) => width,
-            _ => unreachable!("validated SQRT width"),
+        let (VectorFpUnary::SquareRoot(width) | VectorFpUnary::ScalarSquareRoot(width)) = kind
+        else {
+            unreachable!("validated SQRT width")
         };
         self.vector_fp_environment();
         let word = match kind {

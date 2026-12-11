@@ -120,7 +120,7 @@ func (fs *filesystem) newRoot(ctx context.Context, owner *auth.Credentials) *roo
 	status.Init(ctx, owner, linux.UNNAMED_MAJOR, fs.minor, fs.NextIno(), status, 0o644)
 	register := &registerFile{registry: fs.registry}
 	register.Init(ctx, owner, linux.UNNAMED_MAJOR, fs.minor, fs.NextIno(), register, 0o200)
-	root.IncLinks(root.OrderedChildren.Populate(map[string]kernfs.Inode{
+	root.IncLinks(root.Populate(map[string]kernfs.Inode{
 		"status": status, "register": register,
 	}))
 	return root

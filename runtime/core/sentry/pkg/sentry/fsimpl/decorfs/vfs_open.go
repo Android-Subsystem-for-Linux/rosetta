@@ -108,7 +108,8 @@ afterTrailingSymlink:
 		// a few lines ago. We must handle that case.
 		parent.opMu.Lock()
 		fd, landlockDenied, createErr := parent.createAndOpenChildLocked(ctx, rp, &opts, &ds)
-		if landlockDenied {
+		switch {
+		case landlockDenied:
 			// Landlock denies creating the file, but the file may exist on
 			// the host although the lookup above did not find it. Look it up
 			// again: if it exists, open it as an existing file, which needs no
@@ -118,12 +119,12 @@ afterTrailingSymlink:
 			if linuxerr.Equals(linuxerr.ENOENT, err) {
 				return nil, createErr
 			}
-		} else if !linuxerr.Equals(linuxerr.EEXIST, createErr) {
+		case !linuxerr.Equals(linuxerr.EEXIST, createErr):
 			// Either the creation was a success, or we got an
 			// unexpected error. Either way we can return here.
 			parent.opMu.Unlock()
 			return fd, createErr
-		} else {
+		default:
 			// We raced, and now the file exists.
 			if mustCreate {
 				parent.opMu.Unlock()
@@ -225,7 +226,7 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 			}
 		}
 		fd := &directoryFD{}
-		fd.LockFD.Init(&d.inode.locks)
+		fd.Init(&d.inode.locks)
 		if err := fd.vfsfd.Init(fd, opts.Flags, rp.Credentials(), mnt, &d.vfsd, &vfs.FileDescriptionOptions{
 			UseDentryMetadata: d.inode.fs.resourceMount,
 		}); err != nil {

@@ -28,7 +28,10 @@ pub(crate) fn channel() -> (ActivitySender, ActivityReceiver) {
 
 impl ActivitySender {
     pub(crate) fn set(&self, active: bool) {
-        let guard = self.tx.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = self
+            .tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(tx) = guard.as_ref() {
             tx.send_if_modified(|current| {
                 if *current == active {
@@ -42,7 +45,10 @@ impl ActivitySender {
     }
 
     pub(crate) fn close(&self) {
-        let mut guard = self.tx.lock().unwrap_or_else(|error| error.into_inner());
+        let mut guard = self
+            .tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.take();
     }
 }

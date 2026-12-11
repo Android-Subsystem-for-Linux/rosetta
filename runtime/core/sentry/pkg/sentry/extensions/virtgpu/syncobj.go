@@ -298,7 +298,8 @@ func (s *drmSyncobj) pointStatus(point uint64) (materialized, signaled bool) {
 	}
 	s.mu.Lock()
 	droppedHooks, droppedFences := s.refreshLocalLocked()
-	if point == 0 {
+	switch {
+	case point == 0:
 		if s.binarySet {
 			materialized = true
 			signaled = allFencesSignaled(s.binaryFences)
@@ -306,10 +307,10 @@ func (s *drmSyncobj) pointStatus(point uint64) (materialized, signaled bool) {
 			materialized = true
 			signaled = s.sharedSignaled() >= 1
 		}
-	} else if s.sharedSignaled() >= point {
+	case s.sharedSignaled() >= point:
 		materialized = true
 		signaled = true
-	} else {
+	default:
 		foundLocal := false
 		for _, pt := range s.points {
 			if pt.point >= point {
@@ -474,16 +475,17 @@ func (s *drmSyncobj) extractPointFencesLockedConn(conn *kumquatConn, point uint6
 	droppedHooks, droppedFences := s.refreshLocalLocked()
 	var local []*hostFence
 	found := false
-	if point == 0 {
+	switch {
+	case point == 0:
 		if s.binarySet {
 			found = true
 			local = filterPendingFences(s.binaryFences)
 		} else if s.sharedSignaled() >= 1 {
 			found = true
 		}
-	} else if s.sharedSignaled() >= point {
+	case s.sharedSignaled() >= point:
 		found = true
-	} else {
+	default:
 		for _, pt := range s.points {
 			if pt.point >= point {
 				found = true

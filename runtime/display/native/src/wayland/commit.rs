@@ -73,7 +73,7 @@ impl CompositorHandler for CompositorState {
         if commit.buffer.is_some() {
             self.discard_surface_presentation_feedbacks(&surface.id());
         }
-        self.queue_presentation_feedbacks(surface.id(), commit.presentation_feedbacks);
+        self.queue_presentation_feedbacks(&surface.id(), commit.presentation_feedbacks);
 
         match commit.buffer {
             None => {
@@ -118,7 +118,8 @@ impl CompositorHandler for CompositorState {
     fn destroyed(&mut self, surface: &WlSurface) {
         self.live_surfaces.retain(|s| s.id() != surface.id());
         self.discard_surface_presentation_feedbacks(&surface.id());
-        self.pending_frame_callbacks.retain(|cb| cb.is_alive());
+        self.pending_frame_callbacks
+            .retain(wayland_server::Resource::is_alive);
         self.output.output.leave(surface);
         super::syncobj::clear_surface_syncobj(self, surface);
         cleanup_surface_render_state(self, surface);

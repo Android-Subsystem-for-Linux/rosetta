@@ -164,39 +164,36 @@ impl Compiler {
         let pc = self.exit_pc(target);
         self.lookup_slot(pc);
         dynasm!(self.code; .arch aarch64; ldp x16, x17, [x17]);
-        match target {
-            ExitTarget::Register(register) => {
-                dynasm!(self.code; .arch aarch64; eon x16, x16, X(register));
-                self.cold_exit(
-                    walk,
-                    ConditionalBranch::Zero {
-                        register: 16,
-                        wide: true,
-                        nonzero: true,
-                    },
-                    target,
-                    pending,
-                    (kind, length),
-                );
-            }
-            _ => {
-                let scratch = Frame::LOOKUP_SCRATCH + 8;
-                dynasm!(self.code; .arch aarch64; str x17, [x28, scratch]);
-                self.load64(17, Self::target_offset(target));
-                dynasm!(self.code; .arch aarch64; eon x16, x16, x17);
-                self.cold_exit(
-                    walk,
-                    ConditionalBranch::Zero {
-                        register: 16,
-                        wide: true,
-                        nonzero: true,
-                    },
-                    target,
-                    pending,
-                    (kind, length),
-                );
-                self.load64(17, scratch);
-            }
+        if let ExitTarget::Register(register) = target {
+            dynasm!(self.code; .arch aarch64; eon x16, x16, X(register));
+            self.cold_exit(
+                walk,
+                ConditionalBranch::Zero {
+                    register: 16,
+                    wide: true,
+                    nonzero: true,
+                },
+                target,
+                pending,
+                (kind, length),
+            );
+        } else {
+            let scratch = Frame::LOOKUP_SCRATCH + 8;
+            dynasm!(self.code; .arch aarch64; str x17, [x28, scratch]);
+            self.load64(17, Self::target_offset(target));
+            dynasm!(self.code; .arch aarch64; eon x16, x16, x17);
+            self.cold_exit(
+                walk,
+                ConditionalBranch::Zero {
+                    register: 16,
+                    wide: true,
+                    nonzero: true,
+                },
+                target,
+                pending,
+                (kind, length),
+            );
+            self.load64(17, scratch);
         }
         if let Some(pending) = pending {
             self.commit_transfer(target, pending);
@@ -256,12 +253,11 @@ impl Compiler {
 
     /// 出口目标所在的原生寄存器；Frame 目标先读入 x16。
     fn exit_pc(&mut self, target: ExitTarget) -> u8 {
-        match target {
-            ExitTarget::Register(register) => register,
-            _ => {
-                self.load64(16, Self::target_offset(target));
-                16
-            }
+        if let ExitTarget::Register(register) = target {
+            register
+        } else {
+            self.load64(16, Self::target_offset(target));
+            16
         }
     }
 

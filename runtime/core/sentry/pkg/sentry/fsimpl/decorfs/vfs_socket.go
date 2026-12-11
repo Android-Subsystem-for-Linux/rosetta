@@ -142,7 +142,7 @@ func (e *endpoint) newSender(ctx context.Context, sockType linux.SockType, queue
 }
 
 // PrepareRights implements transport.RightsPreparer for connectionless sends.
-func (e *endpoint) PrepareRights(ctx context.Context, rights transport.RightsControlMessage) error {
+func (*endpoint) PrepareRights(ctx context.Context, rights transport.RightsControlMessage) error {
 	return (hostRightsExporter{}).PrepareRights(ctx, rights)
 }
 
@@ -152,7 +152,7 @@ func (e *endpoint) Release(ctx context.Context) {
 }
 
 // Passcred implements transport.BoundEndpoint.Passcred.
-func (e *endpoint) Passcred() bool {
+func (*endpoint) Passcred() bool {
 	return false
 }
 
@@ -161,7 +161,7 @@ type hostBoundSocket struct {
 	file *HostFile
 }
 
-func (s *hostBoundSocket) Close(ctx context.Context) {
+func (s *hostBoundSocket) Close(_ context.Context) {
 	if s.fd >= 0 {
 		_ = unix.Close(s.fd)
 		s.fd = -1
@@ -174,11 +174,11 @@ func (s *hostBoundSocket) Close(ctx context.Context) {
 
 func (s *hostBoundSocket) NotificationFD() int32 { return int32(s.fd) }
 
-func (s *hostBoundSocket) Listen(ctx context.Context, backlog int32) error {
+func (s *hostBoundSocket) Listen(_ context.Context, backlog int32) error {
 	return unix.Listen(s.fd, int(backlog))
 }
 
-func (s *hostBoundSocket) Accept(ctx context.Context) (int, error) {
+func (s *hostBoundSocket) Accept(_ context.Context) (int, error) {
 	fd, _, err := unix.Accept4(s.fd, unix.O_NONBLOCK|unix.O_CLOEXEC)
 	return fd, err
 }

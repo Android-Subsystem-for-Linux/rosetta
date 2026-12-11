@@ -108,13 +108,13 @@ impl ClipboardBridgeState {
     }
 }
 
-pub fn set_host_clipboard(state: &mut CompositorState, mime_type: String, data: Vec<u8>) {
+pub fn set_host_clipboard(state: &mut CompositorState, mime_type: &str, data: Vec<u8>) {
     state.clipboard.selection_gen = state.clipboard.selection_gen.wrapping_add(1);
     state.clipboard.host_owned = true;
     state.clipboard.owner_client = None;
-    state.clipboard.cached_fallback = Some((mime_type.clone(), data.clone()));
+    state.clipboard.cached_fallback = Some((mime_type.to_string(), data.clone()));
 
-    let mut mimes = vec![mime_type.clone()];
+    let mut mimes = vec![mime_type.to_string()];
     if mime_type == TEXT_MIME_UTF8 {
         mimes.push(TEXT_MIME_PLAIN.to_string());
         mimes.push("UTF8_STRING".to_string());
@@ -132,7 +132,7 @@ pub fn on_client_disconnected(state: &mut CompositorState, client_id: &ClientId)
     }
     state.clipboard.owner_client = None;
     if let Some((mime_type, data)) = state.clipboard.cached_fallback.clone() {
-        set_host_clipboard(state, mime_type, data);
+        set_host_clipboard(state, &mime_type, data);
     }
 }
 
@@ -247,7 +247,7 @@ fn read_client_selection_async(
                             if !comp_state.clipboard.host_owned
                                 && comp_state.clipboard.owner_client.is_none()
                             {
-                                set_host_clipboard(comp_state, mime.clone(), data);
+                                set_host_clipboard(comp_state, &mime, data);
                             }
                         }
                         return Ok(PostAction::Remove);

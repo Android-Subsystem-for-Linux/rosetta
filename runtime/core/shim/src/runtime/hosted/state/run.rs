@@ -24,7 +24,7 @@ impl State {
                 crate::runtime::purge_thread_heap();
             }
             if self.take_sentry_write(context.id()) {
-                self.sentry_writes()?;
+                self.sentry_writes();
             }
             let Some(mut context) = self.resume_writeback(context)? else {
                 continue;
@@ -46,15 +46,14 @@ impl State {
                 }
                 let stop = match entry {
                     Ok(entry @ (Entry::Retry | Entry::Full(_))) => {
-                        match context.poll_interrupt(execution, &self.control)? {
-                            Some(stop) => stop,
-                            None => {
-                                drop(permit);
-                                if let Entry::Full(epoch) = entry {
-                                    self.flush_code(epoch)?;
-                                }
-                                continue;
+                        if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
+                            stop
+                        } else {
+                            drop(permit);
+                            if let Entry::Full(epoch) = entry {
+                                self.flush_code(epoch)?;
                             }
+                            continue;
                         }
                     }
                     Ok(Entry::Code(code, base, tables)) => {
@@ -65,9 +64,10 @@ impl State {
                     Ok(Entry::Event(stop)) => context
                         .poll_interrupt(execution, &self.control)?
                         .unwrap_or(stop),
-                    Err(error) => match context.poll_interrupt(execution, &self.control)? {
-                        Some(stop) => stop,
-                        None => {
+                    Err(error) => {
+                        if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
+                            stop
+                        } else {
                             log::error!(
                                 "hosted source failed before context release: cid={} pc={:#x} syscall={} error={error:?}",
                                 context.id(),
@@ -76,7 +76,7 @@ impl State {
                             );
                             return Err(error);
                         }
-                    },
+                    }
                 };
                 drop(permit);
                 // 任何返回 Rust 的出口都先交付本次原生调用暂存的 IC 行。
@@ -100,7 +100,7 @@ impl State {
                         kind @ (ExitKind::ExecutionEnter | ExitKind::ExecutionReturn),
                     ) => {
                         if let Some(fault) = self.execution_transition(context.frame_mut(), kind)? {
-                            self.execution_park(context.frame_mut())?;
+                            Self::execution_park(context.frame_mut())?;
                             context.complete(Stop::Fault(fault))?;
                             break;
                         }
@@ -120,7 +120,7 @@ impl State {
                         if Self::writes_user_buffers(context.frame().gpr[8]) {
                             self.mark_sentry_write(context.id());
                         }
-                        self.execution_park(context.frame_mut())?;
+                        Self::execution_park(context.frame_mut())?;
                         context.complete(stop)?;
                         break;
                     }
@@ -204,7 +204,7 @@ impl State {
                 Some(fault),
             );
         }
-        self.execution_park(context.frame_mut())?;
+        Self::execution_park(context.frame_mut())?;
         context.complete(Stop::Fault(fault))?;
         Ok(None)
     }

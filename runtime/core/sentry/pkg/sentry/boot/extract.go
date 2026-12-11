@@ -145,14 +145,14 @@ func (e *vfsExtractor) extractEntry(hdr *tar.Header, r io.Reader) (*hostedpb.Fil
 	targetPath := path.Join(e.destPath, rel)
 	parentPath := path.Dir(targetPath)
 	if err := e.vfsObj.MkdirAllAt(e.ctx, parentPath, e.root, e.r.RootCreds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
-		return e.classifyErr(hdr.Name, err)
+		return classifyExtractErr(hdr.Name, err)
 	}
 
 	pop := &vfs.PathOperation{Root: e.root, Start: e.root, Path: fspath.Parse(targetPath)}
 	existing, statErr := e.vfsObj.StatAt(e.ctx, e.r.RootCreds, pop, &vfs.StatOptions{Mask: linux.STATX_TYPE})
 	existed := statErr == nil
 	if statErr != nil && !linuxerr.Equals(linuxerr.ENOENT, statErr) {
-		return e.classifyErr(hdr.Name, statErr)
+		return classifyExtractErr(hdr.Name, statErr)
 	}
 	existingIsDir := existed && existing.Mode&linux.S_IFMT == linux.S_IFDIR
 	isNewDir := hdr.Typeflag == tar.TypeDir
@@ -167,7 +167,7 @@ func (e *vfsExtractor) extractEntry(hdr *tar.Header, r io.Reader) (*hostedpb.Fil
 	uid, gid := e.resolveOwner(hdr)
 	if isNewDir && existed && existingIsDir {
 		if err := e.setOwnerAndXattrs(pop, hdr, uid, gid); err != nil {
-			return e.classifyErr(hdr.Name, err)
+			return classifyExtractErr(hdr.Name, err)
 		}
 		h := *hdr
 		e.dirs = append(e.dirs, deferredVFSDir{guestPath: targetPath, hdr: &h})
@@ -176,11 +176,11 @@ func (e *vfsExtractor) extractEntry(hdr *tar.Header, r io.Reader) (*hostedpb.Fil
 
 	if existed {
 		if err := e.removeAll(targetPath, existingIsDir); err != nil {
-			return e.classifyErr(hdr.Name, err)
+			return classifyExtractErr(hdr.Name, err)
 		}
 	}
 	if err := e.createEntry(pop, targetPath, hdr, uid, gid, r); err != nil {
-		return e.classifyErr(hdr.Name, err)
+		return classifyExtractErr(hdr.Name, err)
 	}
 	return nil, nil
 }
@@ -319,7 +319,7 @@ func (e *vfsExtractor) finishDirs() error {
 	return nil
 }
 
-func (e *vfsExtractor) classifyErr(name string, err error) (*hostedpb.FileOpResult, error) {
+func classifyExtractErr(name string, err error) (*hostedpb.FileOpResult, error) {
 	if status := fileStatusFromVFSErr(err); status != hostedpb.FileStatus_FILE_STATUS_UNSPECIFIED {
 		return &hostedpb.FileOpResult{Status: status, Error: fmt.Sprintf("%s: %s", name, err.Error())}, nil
 	}

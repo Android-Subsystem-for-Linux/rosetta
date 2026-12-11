@@ -137,7 +137,7 @@ func setArenaString(dst []byte, offset int, start, length uint64) {
 // an empty slot rather than as a half record.
 func (m *tableMapping) writeRecordSlot(record decisionRecord, arena *uint64) (int, error) {
 	index := -1
-	for candidate := 0; candidate < metaRecordMax; candidate++ {
+	for candidate := range metaRecordMax {
 		if binary.LittleEndian.Uint32(m.recordAt(candidate)[recordOffCRC:]) == 0 {
 			index = candidate
 			break
@@ -183,7 +183,7 @@ func (m *tableMapping) readRecord(index int) (decisionRecord, bool) {
 
 func (m *tableMapping) records() []decisionRecord {
 	var result []decisionRecord
-	for index := 0; index < metaRecordMax; index++ {
+	for index := range metaRecordMax {
 		if record, ok := m.readRecord(index); ok {
 			result = append(result, record)
 		}
@@ -252,7 +252,7 @@ func (t *bucketTable) clearRecordCopies(id uint64, keep int) error {
 	if m == nil {
 		return nil
 	}
-	for index := 0; index < metaRecordMax; index++ {
+	for index := range metaRecordMax {
 		if record, ok := m.readRecord(index); ok && index != keep && record.id == id {
 			t.retireRecord(m, index)
 		}
@@ -277,7 +277,7 @@ func (t *bucketTable) retireRecord(m *tableMapping, index int) {
 }
 
 func (m *tableMapping) indexOfRecord(id uint64) (int, bool) {
-	for index := 0; index < metaRecordMax; index++ {
+	for index := range metaRecordMax {
 		if record, ok := m.readRecord(index); ok && record.id == id {
 			return index, true
 		}
@@ -302,7 +302,7 @@ func (t *bucketTable) recount() {
 		return
 	}
 	var live uint16
-	for index := 0; index < metaRecordMax; index++ {
+	for index := range metaRecordMax {
 		if _, ok := m.readRecord(index); ok {
 			live++
 		}

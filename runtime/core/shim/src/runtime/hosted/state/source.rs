@@ -80,7 +80,7 @@ impl State {
                 || code.get(pc, isa).is_some_and(|current| {
                     Code::depends_on(&current, written..written + AddressSpace::PAGE_SIZE)
                 }))
-            && let Some(step) = self.single_step(&space, &mut code, pc)?
+            && let Some(step) = Self::single_step(&space, &mut code, pc)?
         {
             return Ok(match step {
                 Some(executable) => Entry::Code(executable, base, code.tables()),
@@ -102,7 +102,7 @@ impl State {
             Ok(source) => source,
             Err(stop) => return Ok(Entry::Event(stop)),
         };
-        self.compile_source(source, pc, conditions, base)
+        self.compile_source(source, pc, &conditions, base)
     }
 
     fn initial_source(
@@ -156,7 +156,7 @@ impl State {
         &self,
         source: Source,
         pc: u64,
-        conditions: Conditions,
+        conditions: &Conditions,
         base: u64,
     ) -> io::Result<Entry> {
         let isa = source.isa();
@@ -269,7 +269,6 @@ impl State {
     /// 当前块时退出到解释器执行。返回 None 表示无法完整取得这条指令，交给
     /// 普通取码路径报告故障；Some(None) 表示代码区满。
     fn single_step(
-        &self,
         space: &AddressSpace,
         code: &mut Code,
         pc: u64,

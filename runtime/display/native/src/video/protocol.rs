@@ -97,12 +97,10 @@ impl ColorMeta {
             COLOR_TRANSFER_LINEAR => TRANSFER_LINEAR,
             COLOR_TRANSFER_ST2084 => TRANSFER_ST2084,
             COLOR_TRANSFER_HLG => TRANSFER_HLG,
-            COLOR_TRANSFER_SDR_VIDEO => TRANSFER_SMPTE_170M,
             _ => TRANSFER_SMPTE_170M,
         };
         let range_bits = match self.range {
             COLOR_RANGE_FULL => RANGE_FULL,
-            COLOR_RANGE_LIMITED => RANGE_LIMITED,
             _ => RANGE_LIMITED,
         };
         std_bits | xfer_bits | range_bits

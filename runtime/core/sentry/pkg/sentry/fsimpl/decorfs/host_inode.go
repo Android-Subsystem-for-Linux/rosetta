@@ -112,7 +112,7 @@ func (i *hostInode) initHost(fs *filesystem, file *HostFile, stat *unix.Statx_t,
 		},
 		file: file,
 	}
-	i.inode.init(i)
+	i.init(i)
 	inode := &i.inode
 	if stat.Mask&linux.STATX_SIZE != 0 {
 		inode.size = atomicbitops.FromUint64(stat.Size)
@@ -202,38 +202,38 @@ func (i *hostInode) updateMetadataLocked(h handle) error {
 // from the host filesystem.
 // +checklocks:i.inode.metadataMu
 func (i *hostInode) updateMetadataFromStatxLocked(stat *unix.Statx_t) {
-	if got, want := uint32(stat.Mode)&unix.S_IFMT, i.inode.fileType(); got != want {
+	if got, want := uint32(stat.Mode)&unix.S_IFMT, i.fileType(); got != want {
 		panic(fmt.Sprintf("hostInode file type changed from %#o to %#o", want, got))
 	}
 	if stat.Mask&linux.STATX_MODE != 0 {
-		i.inode.mode.Store(uint32(stat.Mode))
+		i.mode.Store(uint32(stat.Mode))
 	}
 	if stat.Mask&linux.STATX_UID != 0 {
-		i.inode.uid.Store(stat.Uid)
+		i.uid.Store(stat.Uid)
 	}
 	if stat.Mask&linux.STATX_GID != 0 {
-		i.inode.gid.Store(stat.Gid)
+		i.gid.Store(stat.Gid)
 	}
 	if stat.Blksize != 0 {
-		i.inode.blockSize.Store(stat.Blksize)
+		i.blockSize.Store(stat.Blksize)
 	}
 	if stat.Mask&linux.STATX_ATIME != 0 {
-		i.inode.atime.Store(dentryTimestamp(stat.Atime))
+		i.atime.Store(dentryTimestamp(stat.Atime))
 	}
 	if stat.Mask&linux.STATX_MTIME != 0 {
-		i.inode.mtime.Store(dentryTimestamp(stat.Mtime))
+		i.mtime.Store(dentryTimestamp(stat.Mtime))
 	}
 	if stat.Mask&linux.STATX_CTIME != 0 {
-		i.inode.ctime.Store(dentryTimestamp(stat.Ctime))
+		i.ctime.Store(dentryTimestamp(stat.Ctime))
 	}
 	if stat.Mask&linux.STATX_BTIME != 0 {
-		i.inode.btime.Store(dentryTimestamp(stat.Btime))
-		i.inode.btimeValid.Store(true)
+		i.btime.Store(dentryTimestamp(stat.Btime))
+		i.btimeValid.Store(true)
 	} else {
-		i.inode.btimeValid.Store(false)
+		i.btimeValid.Store(false)
 	}
 	if stat.Mask&linux.STATX_NLINK != 0 {
-		i.inode.nlink.Store(stat.Nlink)
+		i.nlink.Store(stat.Nlink)
 	}
 	if stat.Mask&linux.STATX_SIZE != 0 {
 		i.updateSizeLocked(stat.Size)

@@ -372,7 +372,7 @@ pub(super) fn latest_scene(backend: &MockBackend) -> Vec<LayerSnap> {
         .lock()
         .unwrap()
         .last()
-        .map(|(_, layers)| {
+        .map_or_default(|(_, layers)| {
             layers
                 .iter()
                 .map(|l| LayerSnap {
@@ -386,7 +386,6 @@ pub(super) fn latest_scene(backend: &MockBackend) -> Vec<LayerSnap> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub(super) fn layer_w(l: &LayerSnap) -> i32 {

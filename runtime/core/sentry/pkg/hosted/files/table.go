@@ -107,7 +107,7 @@ func New(seed memmap.File, fd int, id uint64, nextID func() uint64, idleCeiling 
 		return nil, err
 	}
 	t.idle = idle
-	file, mode, err := t.capture(fd)
+	file, mode, err := capture(fd)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func New(seed memmap.File, fd int, id uint64, nextID func() uint64, idleCeiling 
 
 // capture queries permissions on the owned duplicate, never on a borrowed FD
 // that could have been replaced between the permission query and duplication.
-func (t *Table) capture(fd int) (*os.File, int, error) {
+func capture(fd int) (*os.File, int, error) {
 	owned, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		return nil, 0, err
@@ -148,7 +148,7 @@ func (t *Table) Prepare(file memmap.File, fd int, writable bool) (*Update, error
 	if r == nil || (writable && r.mode != unix.O_RDWR) {
 		var mode int
 		var err error
-		captured, mode, err = t.capture(fd)
+		captured, mode, err = capture(fd)
 		if err != nil {
 			return nil, err
 		}
@@ -737,7 +737,7 @@ func (s *shadow) score(sequence uint64, window int) (int, int) {
 	requests, hits := 0, 0
 	// Large candidates need a longer observation span to collect evidence;
 	// retaining only 8192 global references would make high capacities blind.
-	for offset := 0; offset < min(128, max(2, (window+interval-1)/interval)); offset++ {
+	for offset := range min(128, max(2, (window+interval-1)/interval)) {
 		index := (epoch - uint64(offset)) % 128
 		requests += int(s.requests[index])
 		hits += int(s.hits[index])

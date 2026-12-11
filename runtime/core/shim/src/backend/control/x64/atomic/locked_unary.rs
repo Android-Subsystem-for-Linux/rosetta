@@ -32,9 +32,9 @@ impl Compiler {
             self.zero_condition(17, true, true, unaligned);
         }
         if self.native_lse {
-            self.x64_locked_unary_lse(instruction, kind, width, preserve)?;
+            self.x64_locked_unary_lse(instruction, kind, width, preserve);
         } else {
-            self.x64_locked_unary_exclusive(instruction, kind, width, preserve)?;
+            self.x64_locked_unary_exclusive(instruction, kind, width, preserve);
         }
         if width != Width::Byte {
             dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
@@ -47,7 +47,7 @@ impl Compiler {
             self.x64_atomic_begin_exclusive(instruction, preserve)?;
             dynasm!(self.code; .arch aarch64; mov x16, x23);
             self.x64_write_probe(instruction, width.bits() / 8, true);
-            self.x64_atomic_read(instruction, width, preserve, 25)?;
+            self.x64_atomic_read(instruction, width, preserve, 25);
             self.x64_locked_unary_value(kind, width, 22);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
             self.x64_atomic_store(width, 26, 23);
@@ -71,9 +71,9 @@ impl Compiler {
         kind: UnaryKind,
         width: Width,
         preserve: u32,
-    ) -> Result<(), CompileError> {
+    ) {
         if kind == UnaryKind::Neg {
-            self.x64_atomic_read(instruction, width, preserve, 25)?;
+            self.x64_atomic_read(instruction, width, preserve, 25);
             dynasm!(self.code; .arch aarch64; mov x17, x25);
             let attempt = self.code.new_dynamic_label();
             let retry = self.code.new_dynamic_label();
@@ -100,7 +100,6 @@ impl Compiler {
             self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             dynasm!(self.code; .arch aarch64; mov x17, x25; b =>attempt);
             self.code.dynamic_label(done);
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         } else {
             if matches!(kind, UnaryKind::Inc | UnaryKind::Dec) {
                 dynasm!(self.code; .arch aarch64; mov x16, x22);
@@ -121,11 +120,8 @@ impl Compiler {
             );
             self.x64_atomic_fence(true);
             self.x64_locked_unary_value(kind, width, 16);
-
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
-
-        Ok(())
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
     }
 
     fn x64_locked_unary_exclusive(
@@ -134,7 +130,7 @@ impl Compiler {
         kind: UnaryKind,
         width: Width,
         preserve: u32,
-    ) -> Result<(), CompileError> {
+    ) {
         if matches!(kind, UnaryKind::Inc | UnaryKind::Dec) {
             dynasm!(self.code; .arch aarch64; mov x16, x22);
         }
@@ -142,7 +138,7 @@ impl Compiler {
         let success = self.code.new_dynamic_label();
         self.code.dynamic_label(attempt);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        self.x64_exclusive_read(instruction, width, preserve, 25)?;
+        self.x64_exclusive_read(instruction, width, preserve, 25);
         self.x64_locked_unary_value(kind, width, 16);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         self.x64_exclusive_store(width, 17, 26, 23);
@@ -164,8 +160,6 @@ impl Compiler {
         );
 
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-
-        Ok(())
     }
 
     fn x64_locked_unary_lse_operand(&mut self, kind: UnaryKind, width: Width) {

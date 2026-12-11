@@ -25,7 +25,7 @@ type probe struct {
 	performance bool
 }
 
-func (p probe) mappingReply(input io.Writer, output <-chan string, command, expected string) error {
+func (probe) mappingReply(input io.Writer, output <-chan string, command, expected string) error {
 	if _, err := fmt.Fprintln(input, command); err != nil {
 		return err
 	}

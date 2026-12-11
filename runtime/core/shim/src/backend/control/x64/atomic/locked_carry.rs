@@ -34,7 +34,7 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; and x17, x23, mask);
             self.zero_condition(17, true, true, unaligned);
         }
-        self.x64_locked_carry_aligned(instruction, kind, right, width, preserve)?;
+        self.x64_locked_carry_aligned(instruction, kind, right, width, preserve);
         if width != Width::Byte {
             dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
@@ -46,7 +46,7 @@ impl Compiler {
             self.x64_atomic_begin_exclusive(instruction, preserve)?;
             dynasm!(self.code; .arch aarch64; mov x16, x23);
             self.x64_write_probe(instruction, width.bits() / 8, true);
-            self.x64_atomic_read(instruction, width, preserve, 25)?;
+            self.x64_atomic_read(instruction, width, preserve, 25);
             self.x64_locked_carry_value(kind, width);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
             self.x64_atomic_store(width, 26, 23);
@@ -75,7 +75,7 @@ impl Compiler {
         right: Value,
         width: Width,
         preserve: u32,
-    ) -> Result<(), CompileError> {
+    ) {
         if self.native_lse {
             self.x64_locked_carry_lse_operand(kind, width);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
@@ -92,8 +92,6 @@ impl Compiler {
             );
             self.x64_atomic_fence(true);
             self.x64_locked_carry_value(kind, width);
-
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         } else {
             let attempt = self.code.new_dynamic_label();
             let success = self.code.new_dynamic_label();
@@ -102,7 +100,7 @@ impl Compiler {
             self.code.dynamic_label(attempt);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             dynasm!(self.code; .arch aarch64; mov x22, x16);
-            self.x64_exclusive_read(instruction, width, preserve, 25)?;
+            self.x64_exclusive_read(instruction, width, preserve, 25);
             self.x64_locked_carry_value(kind, width);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
             self.x64_exclusive_store(width, 17, 26, 23);
@@ -130,10 +128,8 @@ impl Compiler {
                 X64AtomicOutcome::Store { status: 17 },
                 width,
             );
-
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
-        Ok(())
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
     }
 
     fn x64_locked_carry_lse_operand(&mut self, kind: CarryBinaryKind, width: Width) {

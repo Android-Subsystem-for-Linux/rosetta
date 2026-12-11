@@ -466,7 +466,6 @@ impl V4l2Decoder {
                         fourcc: self.cap_fourcc,
                     });
                 }
-                Err(Errno::PIPE) => return DequeueResult::EosOrError,
                 Err(Errno::AGAIN) if timeout.is_zero() => return DequeueResult::WouldBlock,
                 Err(Errno::AGAIN) => {
                     let mut pfd = [PollFd::new(&self.fd, PollFlags::IN | PollFlags::PRI)];
@@ -488,6 +487,7 @@ impl V4l2Decoder {
                         _ => return DequeueResult::WouldBlock,
                     }
                 }
+                // Includes `Errno::PIPE` (EOS) and other fatal errors.
                 Err(_) => return DequeueResult::EosOrError,
             }
         }

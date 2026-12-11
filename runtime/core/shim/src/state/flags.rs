@@ -239,7 +239,7 @@ impl Frame {
             let result = result & mask;
             let (carry, zero, sign, parity) = match kind {
                 0 => (false, source == 0, false, false),
-                1 | 2 => (
+                1 | 2 | 7 => (
                     source == 0,
                     result == 0,
                     result & (1u64 << (bits - 1)) != 0,
@@ -259,12 +259,6 @@ impl Frame {
                 ),
                 6 => (
                     source != 0,
-                    result == 0,
-                    result & (1u64 << (bits - 1)) != 0,
-                    (result as u8).count_ones().is_multiple_of(2),
-                ),
-                7 => (
-                    source == 0,
                     result == 0,
                     result & (1u64 << (bits - 1)) != 0,
                     (result as u8).count_ones().is_multiple_of(2),

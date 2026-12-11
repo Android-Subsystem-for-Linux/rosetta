@@ -153,7 +153,7 @@ func (fs *Host) Close() error {
 	return fs.closeError
 }
 
-func (fs *Host) procPath(fd int) string {
+func (*Host) procPath(fd int) string {
 	return "/proc/self/fd/" + strconv.Itoa(fd)
 }
 
@@ -257,7 +257,7 @@ func (fs *Host) body(row linkCount) string {
 
 // failure preserves cleanup diagnostics while returning the concrete errno
 // required by the VFS and host syscall error boundaries.
-func (fs *Host) failure(failures ...error) error {
+func (*Host) failure(failures ...error) error {
 	err := errors.Join(failures...)
 	if err == nil {
 		return nil
@@ -320,7 +320,7 @@ func (fs *Host) pendingRecords(ids ...fileID) ([]pendingDecision, error) {
 	position := make(map[uint64]int)
 	var buckets []uint8
 	if len(ids) == 0 {
-		for index := 0; index < bucketCount; index++ {
+		for index := range bucketCount {
 			if fs.store.pending(uint8(index)) != 0 {
 				buckets = append(buckets, uint8(index))
 			}
@@ -344,7 +344,7 @@ func (fs *Host) pendingRecords(ids ...fileID) ([]pendingDecision, error) {
 		if err := table.attach(); err != nil {
 			return nil, err
 		}
-		for slot := 0; slot < metaRecordMax; slot++ {
+		for slot := range metaRecordMax {
 			record, ok := table.record(slot)
 			if !ok {
 				continue
@@ -412,7 +412,7 @@ func (fs *Host) openRecoveryPath(path string, wait bool) (*HostFile, error) {
 			return err
 		}
 		err = open()
-		if err == unix.EACCES || err == unix.EPERM {
+		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
 			err = fs.searchAncestor(current, wait, err, open)
 		}
 		current.Close()
@@ -473,7 +473,7 @@ func (fs *Host) lockNames(moveDirs bool, extra []*HostFile, names ...*nameRef) (
 				n.file, n.entry, err = n.parent.lookupEntryLocked(n.name, nil)
 				return err
 			})
-			if err != nil && err != unix.ENOENT {
+			if err != nil && !errors.Is(err, unix.ENOENT) {
 				closeNames()
 				return nil, err
 			}
@@ -507,7 +507,7 @@ func (fs *Host) lockNames(moveDirs bool, extra []*HostFile, names ...*nameRef) (
 				current.file, current.entry, err = n.parent.lookupEntryLocked(n.name, nil)
 				return err
 			})
-			if err != nil && err != unix.ENOENT {
+			if err != nil && !errors.Is(err, unix.ENOENT) {
 				current.close()
 				release()
 				return nil, err

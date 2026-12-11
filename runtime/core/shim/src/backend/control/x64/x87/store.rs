@@ -22,7 +22,8 @@ impl Compiler {
                 self.x87_read_stack(0);
                 self.x87_narrow_value(width);
                 self.x87_apply_exceptions(instruction);
-                return self.x87_store_narrow(instruction, width, pop);
+                self.x87_store_narrow(instruction, width, pop);
+                return Ok(());
             }
         }
         self.x87_read_stack(0);

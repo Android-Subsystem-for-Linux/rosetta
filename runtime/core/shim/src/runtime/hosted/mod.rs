@@ -56,7 +56,7 @@ struct Start {
 
 impl Executor {
     pub fn new(
-        config: Vec<u8>,
+        config: &[u8],
         fds: Vec<i32>,
         trusted_uid: u32,
         cache_directory: Option<String>,

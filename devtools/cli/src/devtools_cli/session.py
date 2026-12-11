@@ -8,7 +8,7 @@ import socket
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, override
 
 from grpclib.config import Configuration
 from grpclib.const import Status
@@ -66,6 +66,7 @@ class _RunscEdgeService(runsc_grpc.RunscEdgeBase):
     def __init__(self, session: EdgeSession) -> None:
         self._session = session
 
+    @override
     async def Attach(
         self,
         stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame],
@@ -173,7 +174,7 @@ class EdgeSession:
             for t in (fin_task, can_task):
                 if not t.done():
                     t.cancel()
-        return self._finished_code if self._finished else 1
+        return self._finished_code if self._finished_event.is_set() else 1
 
     async def run(self, cancel: CancelToken) -> int:
         self._session_cancel = cancel
@@ -231,7 +232,7 @@ class EdgeSession:
                         self._retry_pending = False
                         if not await bootstrap_cancel.sleep(_RETRY_DELAY_SEC):
                             continue
-                        if self._committed or self._finished:
+                        if self._is_settled():
                             continue
                         try:
                             await self._bridge.attach(self.token, bootstrap_cancel)
@@ -261,6 +262,9 @@ class EdgeSession:
             await _maybe_await_none(self._options.write_stderr((message + "\n").encode("utf-8")))
         except Exception:
             pass
+
+    def _is_settled(self) -> bool:
+        return self._committed or self._finished
 
     def _claim(self, stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame]) -> None:
         raw_tokens: list[str] = []

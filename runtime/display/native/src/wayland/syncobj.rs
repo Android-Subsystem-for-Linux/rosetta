@@ -193,8 +193,7 @@ pub fn clear_surface_syncobj(state: &mut CompositorState, surface: &WlSurface) {
         states
             .data_map
             .get::<SyncobjSurfaceMarker>()
-            .map(|m| std::mem::take(&mut m.0.lock().unwrap().pending_tokens))
-            .unwrap_or_default()
+            .map_or_default(|m| std::mem::take(&mut m.0.lock().unwrap().pending_tokens))
     });
     for token in tokens {
         state.loop_handle.remove(token);
@@ -212,7 +211,7 @@ pub fn on_sync_point_materialized(state: &mut CompositorState, msg: SyncWakeMsg)
                 *msg.sync_fd_slot.lock().unwrap() = Some(fd);
                 release_sync_blocker(state, &msg.surface, &msg.ready);
             } else {
-                arm_acquire_eventfd(state, msg.surface, fd, msg.acquire, msg.ready);
+                arm_acquire_eventfd(state, &msg.surface, fd, msg.acquire, &msg.ready);
             }
         }
     }
@@ -236,14 +235,14 @@ fn release_sync_blocker(
 
 fn arm_acquire_eventfd(
     state: &mut CompositorState,
-    weak_surface: Weak<WlSurface>,
+    weak_surface: &Weak<WlSurface>,
     fd: OwnedFd,
     acquire: SyncPoint,
-    ready: Arc<AtomicBool>,
+    ready: &Arc<AtomicBool>,
 ) {
     let source = Generic::new(fd, Interest::READ, Mode::OneShot);
     let weak_cb = weak_surface.clone();
-    let ready_cb = Arc::clone(&ready);
+    let ready_cb = Arc::clone(ready);
     let token_slot: Arc<Mutex<Option<RegistrationToken>>> = Arc::new(Mutex::new(None));
     let token_cb = Arc::clone(&token_slot);
     let res = state
@@ -283,7 +282,7 @@ fn arm_acquire_eventfd(
         }
         Err(err) => {
             warn!("failed to arm syncobj acquire fence on calloop: {err}");
-            release_sync_blocker(state, &weak_surface, &ready);
+            release_sync_blocker(state, weak_surface, ready);
         }
     }
 }
@@ -438,7 +437,7 @@ fn arm_or_attach_acquire_point(state: &mut CompositorState, surface: &WlSurface,
                         waiter: waiter_slot,
                     },
                 );
-                arm_acquire_eventfd(state, surface.downgrade(), fd, acq, ready);
+                arm_acquire_eventfd(state, &surface.downgrade(), fd, acq, &ready);
             }
         }
         Err(waiter_id) => {

@@ -203,7 +203,7 @@ func (i *inode) isSynthetic() bool {
 	return i.host == nil
 }
 
-func (i *inode) destroy(ctx context.Context, d *dentry) {
+func (i *inode) destroy(ctx context.Context, _ *dentry) {
 	i.handleMu.Lock()
 	defer i.handleMu.Unlock()
 	i.dataMu.Lock()
@@ -227,7 +227,7 @@ func (i *inode) destroy(ctx context.Context, d *dentry) {
 	i.closeHostFDs()
 }
 
-func (d *dentry) refreshSizeLocked(ctx context.Context) error {
+func (d *dentry) refreshSizeLocked(_ context.Context) error {
 	d.inode.handleMu.RLock()
 
 	// Can use RacyLoad() because handleMu is locked.
@@ -250,7 +250,7 @@ func (d *dentry) refreshSizeLocked(ctx context.Context) error {
 }
 
 // Preconditions: !i.isSynthetic().
-func (i *inode) updateMetadata(ctx context.Context) error {
+func (i *inode) updateMetadata(_ context.Context) error {
 	// d.inode.metadataMu must be locked *before* we stat so that we do not end up
 	// updating stale attributes in d.updateMetadataFromStatxLocked().
 	i.metadataMu.Lock()
@@ -286,7 +286,7 @@ func (d *dentry) statTo(stat *linux.Statx) {
 	stat.UID = d.inode.uid.Load()
 	stat.GID = d.inode.gid.Load()
 	stat.Mode = uint16(d.inode.mode.Load())
-	stat.Ino = uint64(d.inode.ino)
+	stat.Ino = d.inode.ino
 	stat.Size = d.inode.size.Load()
 	// This is consistent with regularFileFD.Seek(), which treats regular files
 	// as having no holes.

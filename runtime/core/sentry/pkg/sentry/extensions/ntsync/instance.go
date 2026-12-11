@@ -121,7 +121,7 @@ func (fd *instanceFD) wait(t *kernel.Task, io usermem.IO, addr hostarch.Addr, b 
 			return linuxerr.EINVAL
 		}
 		if all {
-			for j := 0; j < i; j++ {
+			for j := range i {
 				if request.entries[j].object == object {
 					file.DecRef(t)
 					return linuxerr.EINVAL

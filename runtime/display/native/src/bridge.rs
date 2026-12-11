@@ -132,6 +132,7 @@ pub enum FrameResult {
 
 /// Direct 2D `wl_shm` upload source streamed straight into a locked `AHardwareBuffer` without
 /// intermediate full-frame staging buffers.
+#[derive(Clone, Copy)]
 pub enum ShmSource<'a> {
     /// Read-only slice starting at byte offset 0 of the logical buffer (`pool_offset` applied).
     Slice { data: &'a [u8], src_stride: usize },

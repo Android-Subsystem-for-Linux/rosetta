@@ -156,7 +156,7 @@ func (f *HostFile) Mkdir(name string, mode linux.FileMode, uid auth.KUID, gid au
 }
 
 func (f *HostFile) Mknod(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, minor, major uint32) (*HostFile, error) {
-	if mode.FileType() != linux.S_IFREG && mode.FileType() != linux.S_IFIFO && !(mode.FileType() == linux.S_IFCHR && minor == 0 && major == 0) {
+	if mode.FileType() != linux.S_IFREG && mode.FileType() != linux.S_IFIFO && (mode.FileType() != linux.S_IFCHR || minor != 0 || major != 0) {
 		return nil, unix.EPERM
 	}
 	return f.makeNode(name, mode, uid, gid, func(staged string) error {

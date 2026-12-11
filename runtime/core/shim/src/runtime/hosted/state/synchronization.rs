@@ -111,17 +111,16 @@ impl State {
     /// Sentry 可能写过监视页：撤下来源在这些页上的产物的准入，下次入场按实际字节
     /// 重验；折叠了这些页数据的产物按字节当场核对。A64 程序按架构规则会对写入的代码
     /// 执行 IC。
-    pub(super) fn sentry_writes(&self) -> io::Result<()> {
+    pub(super) fn sentry_writes(&self) {
         let space = self.space.lock().expect("hosted address space poisoned");
         let pages = space.watched_pages();
         if pages.is_empty() {
-            return Ok(());
+            return;
         }
         let mut code = self.code.lock().expect("hosted code poisoned");
         for page in pages {
             code.unadmit_written(&space, page..page + AddressSpace::PAGE_SIZE);
         }
-        Ok(())
     }
 
     /// Guest 与宿主使用相同 cache 几何；页对齐平移须保留所有行/清零块边界。

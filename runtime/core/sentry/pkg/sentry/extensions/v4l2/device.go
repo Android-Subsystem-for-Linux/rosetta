@@ -466,17 +466,17 @@ func (v *videoFD) findCodecCap(fourcc uint32) (codecCap, bool) {
 	if !ok {
 		return codecCap{}, false
 	}
-	for _, cap := range v.caps {
-		if cap.codecID == cid {
-			return cap, true
+	for _, c := range v.caps {
+		if c.codecID == cid {
+			return c, true
 		}
 	}
 	return codecCap{}, false
 }
 
 func (v *videoFD) supportsP010() bool {
-	for _, cap := range v.caps {
-		if cap.flags&codecFlag10BitP010 != 0 {
+	for _, c := range v.caps {
+		if c.flags&codecFlag10BitP010 != 0 {
 			return true
 		}
 	}
@@ -500,7 +500,7 @@ func (v *videoFD) ensureDecoderLocked() error {
 	if v.decoderCreated {
 		return nil
 	}
-	cap, ok := v.findCodecCap(v.outFourCC)
+	codec, ok := v.findCodecCap(v.outFourCC)
 	if !ok {
 		return linuxerr.EINVAL
 	}
@@ -524,7 +524,7 @@ func (v *videoFD) ensureDecoderLocked() error {
 		return linuxerr.EPIPE
 	}
 	v.mu.Unlock()
-	err := client.createDecoder(cap.codecID, w, h, poolSize, flags)
+	err := client.createDecoder(codec.codecID, w, h, poolSize, flags)
 	v.mu.Lock()
 	if err != nil {
 		return err

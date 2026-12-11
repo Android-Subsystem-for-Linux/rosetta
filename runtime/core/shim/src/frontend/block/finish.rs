@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 impl Block {
     pub(super) fn from_nodes(
-        input: Source,
+        input: &Source,
         entry: u64,
         instructions: Vec<Instruction>,
         deferred: Vec<u64>,

@@ -61,7 +61,7 @@ impl Registration {
     /// `pending.executable` 指向本次调用期间仍由 `Code` 持有的不可变 `Executable`。
     pub(super) unsafe fn finish_recovery(
         &mut self,
-        pending: PendingRecovery,
+        pending: &PendingRecovery,
         saved: &mut Frame,
     ) -> Result<Option<Fault>, SignalFailure> {
         // SAFETY: 调用方持有与原生执行相同的执行许可，产物尚未回收。

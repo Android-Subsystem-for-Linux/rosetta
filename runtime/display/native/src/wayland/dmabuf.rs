@@ -172,7 +172,6 @@ impl Dispatch2<ZwpLinuxDmabufV1, CompositorState> for DmabufGlobalData {
                 let fb = data_init.init(id, DmabufFeedbackUserData);
                 send_dmabuf_feedback(&fb, &state.dmabuf_formats);
             }
-            zwp_linux_dmabuf_v1::Request::Destroy => {}
             _ => {}
         }
     }
@@ -235,7 +234,6 @@ impl Dispatch2<ZwpLinuxBufferParamsV1, CompositorState> for DmabufParamsUserData
             } => handle_create_immed_dmabuf(
                 state, resource, &self.0, new_buf, width, height, format, flags, data_init,
             ),
-            zwp_linux_buffer_params_v1::Request::Destroy => {}
             _ => {}
         }
     }

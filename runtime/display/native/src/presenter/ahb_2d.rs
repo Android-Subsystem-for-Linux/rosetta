@@ -167,7 +167,7 @@ impl Native2dStore {
         }
         self.inner
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entries
             .get(&handle)
             .is_some_and(|e| e.gpu_swizzle_rb)
@@ -211,7 +211,10 @@ impl Native2dStore {
         let actual = ahb.describe();
         let stride_px = (actual.stride as usize).max(width as usize);
 
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let id = alloc_2d_id(&mut guard);
         guard.entries.insert(
             id,
@@ -243,7 +246,10 @@ impl Native2dStore {
             )));
         }
         let (ahb, stride_px, cpu_swizzle_rb) = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(entry) = guard.entries.get(&handle) else {
                 return Err(ShmUploadError::Backend(format!(
                     "unknown 2D AHB handle {handle}"
@@ -346,12 +352,18 @@ impl Native2dStore {
     }
 
     pub fn acquire_ahb(&self, handle: u32) -> Option<OwnedAhb> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.entries.get(&handle).map(|e| e.ahb.clone_ref())
     }
 
     pub fn destroy(&self, handle: u32) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.entries.remove(&handle);
     }
 }

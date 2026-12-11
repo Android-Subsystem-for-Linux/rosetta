@@ -19,6 +19,8 @@ use std::{
     unnecessary_transmutes,
     unused_imports,
     clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
     reason = "bindgen output from the pinned PulseAudio internal C headers"
 )]
 mod ffi {

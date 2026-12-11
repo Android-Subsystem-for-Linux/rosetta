@@ -9,9 +9,40 @@ linters:
     - ineffassign
     - unused
     - errcheck
+    - unparam
+    - unconvert
+    - gocritic
+    - revive
+    - nilerr
+    - errorlint
+    - predeclared
+    - copyloopvar
+    - intrange
+    - usestdlibvars
   settings:
     staticcheck:
-      checks: ["all", "-QF*"]
+      checks: ["all"]
+    gocritic:
+      enabled-checks:
+        - boolExprSimplify
+        - emptyFallthrough
+        - redundantSprint
+        - unnecessaryBlock
+        - unnecessaryDefer
+    revive:
+      rules:
+        - name: bool-literal-in-expr
+        - name: early-return
+        - name: empty-block
+        - name: identical-branches
+        - name: redundant-import-alias
+        - name: superfluous-else
+        - name: unconditional-recursion
+        - name: unnecessary-stmt
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: unused-receiver
+        - name: useless-break
   exclusions:
     generated: strict
     presets: []
@@ -35,6 +66,12 @@ linters:
       - path: runtime/core/sentry/pkg/sentry/platform/systrap/(stub_defs|subprocess).go
         linters: [staticcheck]
         text: 'ST1003: should not use ALL_CAPS'
+      # Preserve upstream systrap code style/signatures without unnecessary churn.
+      - path: runtime/core/sentry/pkg/sentry/platform/systrap/
+        linters: [revive, unparam, unconvert, gocritic, errorlint, predeclared, copyloopvar, intrange, usestdlibvars]
+      - path: runtime/core/sentry/pkg/sentry/platform/systrap/
+        linters: [staticcheck]
+        text: '^QF'
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

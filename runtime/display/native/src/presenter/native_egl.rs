@@ -153,7 +153,7 @@ impl NativeEglPresenter {
         Ok(())
     }
 
-    fn destroy_cached_image(&self, img: CachedImage) {
+    fn destroy_cached_image(&self, img: &CachedImage) {
         // SAFETY: Context is current; destroying GL texture and EGLImage owned by cache entry.
         unsafe {
             (self.api.gl_delete_textures)(1, &img.gl_tex);
@@ -165,7 +165,7 @@ impl NativeEglPresenter {
         if self.make_current(self.pbuffer).is_ok() {
             let entries: Vec<CachedImage> = self.image_cache.drain().map(|(_, v)| v).collect();
             for img in entries {
-                self.destroy_cached_image(img);
+                self.destroy_cached_image(&img);
             }
         } else {
             self.image_cache.clear();
@@ -192,7 +192,7 @@ impl NativeEglPresenter {
             return Some((entry.gl_tex, entry.width, entry.height));
         }
         if let Some(stale) = self.image_cache.remove(&cb_handle) {
-            self.destroy_cached_image(stale);
+            self.destroy_cached_image(&stale);
         }
 
         if self.image_cache.len() >= MAX_IMAGE_CACHE
@@ -203,7 +203,7 @@ impl NativeEglPresenter {
                 .map(|(&k, _)| k)
             && let Some(evicted) = self.image_cache.remove(&oldest_key)
         {
-            self.destroy_cached_image(evicted);
+            self.destroy_cached_image(&evicted);
         }
 
         let desc = ahb.describe();
@@ -595,7 +595,7 @@ impl FramePresenter for NativeEglPresenter {
         }
         if !to_destroy.is_empty() && self.make_current(self.pbuffer).is_ok() {
             for img in to_destroy {
-                self.destroy_cached_image(img);
+                self.destroy_cached_image(&img);
             }
         }
     }

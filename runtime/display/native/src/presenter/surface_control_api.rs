@@ -286,10 +286,7 @@ pub(super) unsafe fn apply_buffer_layer_tx(
     layer: RosettaComposeLayer,
 ) {
     let (src_rect, dst_rect) = rects;
-    let acq_fd = layer
-        .acquire_fence
-        .map(IntoRawFd::into_raw_fd)
-        .unwrap_or(-1);
+    let acq_fd = layer.acquire_fence.map_or(-1, IntoRawFd::into_raw_fd);
     let transparency = if layer.blend_mode == ROSETTA_BLEND_NONE {
         ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE
     } else {

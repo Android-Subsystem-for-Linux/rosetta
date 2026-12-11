@@ -59,7 +59,7 @@ impl Fixture {
             kill.into_raw_fd(),
         ];
         let executor = Executor::new(
-            config.encode_to_vec(),
+            &config.encode_to_vec(),
             descriptors,
             rustix::process::getuid().as_raw(),
             None,

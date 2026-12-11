@@ -2,11 +2,7 @@
 use super::*;
 
 impl Compiler {
-    pub(super) fn x87_sign(
-        &mut self,
-        instruction: &Instruction,
-        absolute: bool,
-    ) -> Result<(), CompileError> {
+    pub(super) fn x87_sign(&mut self, instruction: &Instruction, absolute: bool) {
         self.x87_read_stack(0);
         self.x87_apply_exceptions(instruction);
         if absolute {
@@ -16,14 +12,9 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; eor x18, x18, x25);
         }
         self.x87_write_stack(instruction, 0, false);
-        Ok(())
     }
 
-    pub(super) fn x87_exchange(
-        &mut self,
-        instruction: &Instruction,
-        other: u8,
-    ) -> Result<(), CompileError> {
+    pub(super) fn x87_exchange(&mut self, instruction: &Instruction, other: u8) {
         self.x87_read_stack(0);
         dynasm!(self.code; .arch aarch64;
             fmov d16, x17;
@@ -61,6 +52,5 @@ impl Compiler {
         self.x87_set_tag();
         self.x87_write_data();
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        Ok(())
     }
 }

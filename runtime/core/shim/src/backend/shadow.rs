@@ -326,7 +326,12 @@ impl Shadows {
             | Operation::X64Bmi { destination, .. }
             | Operation::X64ShiftX { destination, .. }
             | Operation::X64Byteswap { destination, .. }
-            | Operation::X64BitPermute { destination, .. } => register(destination),
+            | Operation::X64BitPermute { destination, .. }
+            | Operation::Vector(
+                VectorOp::ToInteger { destination, .. }
+                | VectorOp::ToGeneral { destination, .. }
+                | VectorOp::Mask { destination, .. },
+            ) => register(destination),
             Operation::Binary { destination, .. } => match destination {
                 Some(BinaryDestination::Register(destination)) => register(destination),
                 _ => 0,
@@ -338,7 +343,10 @@ impl Shadows {
             | Operation::X64CarryBinary { destination, .. }
             | Operation::X64DoubleShift { destination, .. }
             | Operation::X64BitTest { destination, .. }
-            | Operation::X64Movbe { destination, .. } => operand(destination),
+            | Operation::X64Movbe { destination, .. }
+            | Operation::Vector(VectorOp::ExtractGeneral { destination, .. }) => {
+                operand(destination)
+            }
             Operation::X64Xadd {
                 destination,
                 source,
@@ -361,13 +369,6 @@ impl Shadows {
             | Operation::X64Cmpxchg8b { .. }
             | Operation::X64Cmpxchg16b { .. } => RAX | RDX,
             Operation::X64Cpuid => RAX | RBX | RCX | RDX,
-            Operation::Vector(
-                VectorOp::ToInteger { destination, .. }
-                | VectorOp::ToGeneral { destination, .. }
-                | VectorOp::Mask { destination, .. },
-            ) => register(destination),
-            Operation::Vector(VectorOp::ExtractGeneral { destination, .. }) => operand(destination),
-            Operation::Vector(_) => 0,
             Operation::X64Pop { destination, .. } => RSP | operand(destination),
             Operation::X64Push { .. }
             | Operation::X64PushFlags { .. }
@@ -384,6 +385,7 @@ impl Shadows {
             | Operation::X64LockedBinary { .. }
             | Operation::X64DirectionFlag { .. }
             | Operation::X64ZeroUpper { .. }
+            | Operation::Vector(_)
             | Operation::Vex { .. }
             | Operation::VexMemory { .. }
             | Operation::SimdMemory { .. }

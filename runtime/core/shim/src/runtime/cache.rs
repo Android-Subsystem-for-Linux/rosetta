@@ -311,7 +311,7 @@ impl Cache {
         let directory = directory.map(|directory| directory.join(Self::group(target)));
         let join = std::thread::Builder::new()
             .name("shim-cache".into())
-            .spawn(move || Self::run(directory, budget, shared, receiver))?;
+            .spawn(move || Self::run(directory.as_deref(), budget, &shared, &receiver))?;
         Ok(Self {
             target,
             store,
@@ -341,13 +341,12 @@ impl Cache {
         let (payload, old) = {
             let mut guard = self.store.try_lock().ok()?;
             let store = guard.as_mut()?;
-            match store.find(key) {
-                Some(found) => found,
+            if let Some(found) = store.find(key) {
+                found
+            } else {
                 // 其他 executor 可能刚发布了这个包。
-                None => {
-                    store.refresh().ok()?;
-                    store.find(key)?
-                }
+                store.refresh().ok()?;
+                store.find(key)?
             }
         };
         let artifact = Artifact::decode(&payload, self.target).ok()?;
@@ -387,13 +386,13 @@ impl Cache {
     }
 
     fn run(
-        directory: Option<PathBuf>,
+        directory: Option<&std::path::Path>,
         budget: Budget,
-        store: Arc<Mutex<Option<Store>>>,
-        receiver: mpsc::Receiver<Command>,
+        store: &Mutex<Option<Store>>,
+        receiver: &mpsc::Receiver<Command>,
     ) {
-        if let Some(directory) = &directory {
-            match Store::open(directory.clone()) {
+        if let Some(directory) = directory {
+            match Store::open(directory.to_path_buf()) {
                 Ok(opened) => *store.lock().expect("cache store poisoned") = Some(opened),
                 Err(error) => {
                     log::warn!(
@@ -426,7 +425,7 @@ impl Cache {
             if payload.len() > MAX_PACKAGE {
                 continue;
             }
-            if let Err(error) = Self::append(&store, key, &payload, budget) {
+            if let Err(error) = Self::append(store, key, &payload, budget) {
                 log::debug!("persistent cache store skipped: key={key:032x} {error}");
             }
         }

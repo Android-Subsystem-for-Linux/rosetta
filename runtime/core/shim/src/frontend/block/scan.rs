@@ -62,7 +62,7 @@ impl Scanner {
         }
     }
 
-    pub(super) fn decode_failure(pc: u64, error: DecodeError) -> Instruction {
+    pub(super) fn decode_failure(pc: u64, error: &DecodeError) -> Instruction {
         Instruction {
             pc,
             length: 4,
@@ -137,7 +137,7 @@ impl Scanner {
                         }
                         return Err(error);
                     }
-                    Err(error) => Self::decode_failure(pc, error),
+                    Err(error) => Self::decode_failure(pc, &error),
                 }
             };
             self.seen.insert((pc, active));
@@ -169,7 +169,7 @@ impl Scanner {
         self.nodes.retain(|instruction| seen(instruction.pc));
         self.nodes.sort_by_cached_key(|instruction| instruction.pc);
         Block::from_nodes(
-            self.source,
+            &self.source,
             self.entry,
             self.nodes,
             self.deferred.into_iter().collect(),

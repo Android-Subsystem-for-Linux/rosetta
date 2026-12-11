@@ -78,7 +78,10 @@ pub(super) struct DecoderInstance {
 
 impl DecoderInstance {
     pub(super) fn send_msg(&self, payload: &[u8], fds: &[BorrowedFd<'_>]) {
-        let _guard = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .send_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Err(err) = send_seqpacket(self.conn_fd.as_fd(), payload, fds) {
             warn!("video decoder {}: send_msg failed: {err}", self.id);
         }
@@ -87,7 +90,10 @@ impl DecoderInstance {
     pub(super) fn dispatch_ready_inputs(&self) {
         let mut to_feed: Vec<(u64, i32)> = Vec::new();
         {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             while !st.idle_mc_inputs.is_empty() && !st.pending_v4l2_inputs.is_empty() {
                 let mc_idx = st.idle_mc_inputs.pop_front().expect("checked non-empty");
                 let input = st
@@ -108,9 +114,15 @@ impl DecoderInstance {
     }
 
     pub(super) fn dispatch_ready_outputs(&self) {
-        let _rel_guard = self.release_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _rel_guard = self
+            .release_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let to_release: Option<(u64, i32)> = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let max_imgs = self.reader.max_images;
             // Keep at most one unacquired frame in flight between MediaCodec.releaseOutputBuffer
             // and AImageReader_acquireNextImageAsync; Android's BufferQueue drops/replaces
@@ -150,7 +162,10 @@ impl DecoderInstance {
                 break;
             }
             let dataspace = {
-                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let st = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 st.color.to_android_dataspace(st.width, st.height)
             };
             let weak = Arc::downgrade(self);
@@ -176,7 +191,10 @@ impl DecoderInstance {
             };
 
             let (awaiting, fourcc, color, crop_meta) = {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut st = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(aw) = st.awaiting_images.pop_front() else {
                     drop(st);
                     drop(img);
@@ -214,7 +232,10 @@ impl DecoderInstance {
                 }) {
                     Ok((fd, handle)) => {
                         let prev_handle = {
-                            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut st = self
+                                .state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                             st.active_handles.insert(awaiting.cap_index, handle)
                         };
                         if let Some(old) = prev_handle {
@@ -267,7 +288,10 @@ impl DecoderInstance {
             }
 
             let emit_eos = {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut st = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 st.sending_outputs = st.sending_outputs.saturating_sub(1);
                 let ready_eos = st.eos_pending
                     && st.awaiting_images.is_empty()
@@ -288,7 +312,10 @@ impl DecoderInstance {
 
     pub(super) async fn flush(&self) -> u64 {
         let (new_gen, drained_inputs) = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.generation = st.generation.wrapping_add(1);
             st.idle_mc_inputs.clear();
             st.ready_mc_outputs.clear();
@@ -327,7 +354,10 @@ impl DecoderInstance {
 
     pub(super) fn release_all_captures(&self) {
         let handles: Vec<u32> = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.ready_mc_outputs.clear();
             st.queued_captures.clear();
             st.awaiting_images.clear();

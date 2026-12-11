@@ -87,7 +87,7 @@ impl BinderOutcome {
         }
     }
 
-    fn from_io_error(error: io::Error) -> Self {
+    fn from_io_error(error: &io::Error) -> Self {
         let kind = match error.kind() {
             io::ErrorKind::InvalidInput => BinderErrorKind::IllegalArgument,
             _ => BinderErrorKind::IllegalState,
@@ -228,7 +228,7 @@ impl EndpointState {
             let control = descriptors::dup_borrowed(control_fd)?;
             let kill = descriptors::dup_borrowed(kill_fd)?;
             Executor::attach(
-                config.to_vec(),
+                config,
                 vec![memory, control, kill],
                 self.trusted_uid,
                 Some(self.cache_directory.clone()),
@@ -245,7 +245,7 @@ impl EndpointState {
             Err(error) => {
                 let mut phase = self.phase.lock().expect("executor endpoint state poisoned");
                 *phase = EndpointPhase::Failed;
-                Err(BinderOutcome::from_io_error(error))
+                Err(BinderOutcome::from_io_error(&error))
             }
         }
     }
@@ -262,10 +262,10 @@ impl EndpointState {
                 let sysmsg_id = Self::parse_sysmsg_id(sysmsg_id)?;
                 let executor = self.executor()?;
                 let interrupt = descriptors::dup_borrowed(interrupt_fd)
-                    .map_err(BinderOutcome::from_io_error)?;
+                    .map_err(|error| BinderOutcome::from_io_error(&error))?;
                 executor
                     .create(sysmsg_id, interrupt)
-                    .map_err(BinderOutcome::from_io_error)
+                    .map_err(|error| BinderOutcome::from_io_error(&error))
             },
         ));
         match result {
@@ -295,7 +295,7 @@ impl EndpointState {
                 let executor = self.executor()?;
                 executor
                     .start(sysmsg_id)
-                    .map_err(BinderOutcome::from_io_error)
+                    .map_err(|error| BinderOutcome::from_io_error(&error))
             },
         ));
         match result {

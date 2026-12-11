@@ -84,7 +84,7 @@ impl State {
         for wake in wakes.iter().filter_map(Weak::upgrade) {
             let result = loop {
                 match wake.notify() {
-                    Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
+                    Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
                     result => break result,
                 }
             };

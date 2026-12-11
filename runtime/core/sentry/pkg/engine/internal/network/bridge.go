@@ -266,7 +266,7 @@ func (d *driver) EndpointOperInfo(nid, eid string) (map[string]any, error) {
 	if endpoint.ports != nil {
 		bindings := make([]types.PortBinding, 0, len(endpoint.ports))
 		for _, port := range endpoint.ports {
-			bindings = append(bindings, port.PortBinding.Copy())
+			bindings = append(bindings, port.Copy())
 		}
 		info[netlabel.PortMap] = bindings
 	}
@@ -322,7 +322,7 @@ func (d *driver) Leave(nid, eid string) error {
 	return err
 }
 
-func (d *driver) IsBuiltIn() bool {
+func (*driver) IsBuiltIn() bool {
 	return true
 }
 

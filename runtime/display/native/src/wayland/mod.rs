@@ -242,7 +242,7 @@ impl WaylandServer {
                     titlebar_fonts,
                     ui_rx,
                     frame_rx,
-                    ready_tx,
+                    &ready_tx,
                 );
             })
             .map_err(|e| format!("spawn wayland thread: {e}"))?;
@@ -358,7 +358,7 @@ fn wayland_thread_main(
     titlebar_fonts: TitlebarFontConfig,
     ui_rx: channel::Channel<UiCommand>,
     frame_rx: channel::Channel<FrameResult>,
-    ready_tx: mpsc::SyncSender<Result<(), String>>,
+    ready_tx: &mpsc::SyncSender<Result<(), String>>,
 ) {
     let mut event_loop: EventLoop<'static, state::CompositorState> = match EventLoop::try_new() {
         Ok(el) => el,
@@ -511,7 +511,7 @@ fn register_sources(
     loop_handle
         .insert_source(disconnect_rx, |event, _, st| {
             if let ChannelEvent::Msg(cid) = event {
-                st.handle_client_disconnected(cid);
+                st.handle_client_disconnected(&cid);
             }
         })
         .map_err(|e| format!("insert disconnect_rx source: {e}"))?;
@@ -539,7 +539,7 @@ fn handle_ui_command(
         }
         UiCommand::InputEvents(bytes) => seat::handle_input_batch(st, &bytes),
         UiCommand::SetClipboard { mime_type, data } => {
-            clipboard::set_host_clipboard(st, mime_type, data);
+            clipboard::set_host_clipboard(st, &mime_type, data);
         }
         UiCommand::ImeCommit {
             preedit_text,
@@ -550,8 +550,8 @@ fn handle_ui_command(
         } => {
             seat_ext::handle_ime_commit(
                 st,
-                preedit_text,
-                commit_text,
+                &preedit_text,
+                &commit_text,
                 clear_preedit,
                 delete_before,
                 delete_after,

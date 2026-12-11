@@ -191,8 +191,7 @@ fn main() {
         Some("dbt-normal") => {
             let passes = std::env::args()
                 .nth(2)
-                .map(|value| value.parse().expect("轮次须为整数"))
-                .unwrap_or(5);
+                .map_or(5, |value| value.parse().expect("轮次须为整数"));
             assert!(passes > 0, "轮次须为正数");
             let only = std::env::args().nth(3).unwrap_or_else(|| "all".into());
             workloads::run(passes, &only);
@@ -201,24 +200,20 @@ fn main() {
         Some("dbt-cold") => {
             let blocks = std::env::args()
                 .nth(2)
-                .map(|s| s.parse().expect("块数须为整数"))
-                .unwrap_or(64);
+                .map_or(64, |s| s.parse().expect("块数须为整数"));
             let repeats = std::env::args()
                 .nth(3)
-                .map(|s| s.parse().expect("重复数须为整数"))
-                .unwrap_or(1000);
+                .map_or(1000, |s| s.parse().expect("重复数须为整数"));
             dbt_kernels::run_cold(blocks, repeats);
             return;
         }
         Some("dbt") => {
             let iterations = std::env::args()
                 .nth(2)
-                .map(|s| s.parse().expect("迭代数须为整数"))
-                .unwrap_or(10_000_000);
+                .map_or(10_000_000, |s| s.parse().expect("迭代数须为整数"));
             let blocks = std::env::args()
                 .nth(3)
-                .map(|s| s.parse().expect("块数须为整数"))
-                .unwrap_or(4096);
+                .map_or(4096, |s| s.parse().expect("块数须为整数"));
             dbt_kernels::run(iterations, blocks);
             return;
         }
@@ -233,8 +228,7 @@ fn main() {
         Some("forkloop") => {
             let count: usize = std::env::args()
                 .nth(2)
-                .map(|s| s.parse().expect("次数须为整数"))
-                .unwrap_or(200);
+                .map_or(200, |s| s.parse().expect("次数须为整数"));
             let mut samples = Vec::with_capacity(count);
             for _ in 0..count {
                 let t = Instant::now();
@@ -483,12 +477,11 @@ fn main() {
             let n = unsafe { libc::readlink(cpath.as_ptr(), buf.as_mut_ptr().cast(), 255) };
             let errno = unsafe { *libc::__errno_location() };
             let target = std::ffi::CStr::from_bytes_until_nul(&buf[..255.min(buf.len())])
-                .map(|c| c.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|c| c.to_string_lossy().into_owned());
             eprintln!("procexe: readlink {path} => {n} errno={errno} target={target}");
             /* stat 与 cwd 一并验证 */
             let statp = std::format!("/proc/{pid}/stat");
-            let cstat = std::ffi::CString::new(statp.clone()).unwrap();
+            let cstat = std::ffi::CString::new(statp).unwrap();
             let fd = unsafe { libc::open(cstat.as_ptr(), libc::O_RDONLY) };
             let mut sb = [0u8; 512];
             let rn = if fd >= 0 {
@@ -499,9 +492,10 @@ fn main() {
                 -1
             };
             let st = if rn > 0 {
-                std::ffi::CStr::from_bytes_until_nul(&sb[..rn as usize])
-                    .map(|c| c.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| String::from_utf8_lossy(&sb[..rn as usize]).into_owned())
+                std::ffi::CStr::from_bytes_until_nul(&sb[..rn as usize]).map_or_else(
+                    |_| String::from_utf8_lossy(&sb[..rn as usize]).into_owned(),
+                    |c| c.to_string_lossy().into_owned(),
+                )
             } else {
                 String::new()
             };
@@ -515,8 +509,7 @@ fn main() {
                 let e = unsafe { *libc::__errno_location() };
                 let t = if rn > 0 {
                     std::ffi::CStr::from_bytes_until_nul(&buf[..rn as usize])
-                        .map(|c| c.to_string_lossy().into_owned())
-                        .unwrap_or_default()
+                        .map_or_default(|c| c.to_string_lossy().into_owned())
                 } else {
                     String::new()
                 };
@@ -528,11 +521,10 @@ fn main() {
             let sn = unsafe { libc::readlink(selfpath.as_ptr(), buf.as_mut_ptr().cast(), 255) };
             let serrno = unsafe { *libc::__errno_location() };
             let starget = std::ffi::CStr::from_bytes_until_nul(&buf[..255.min(buf.len())])
-                .map(|c| c.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|c| c.to_string_lossy().into_owned());
             eprintln!("procexe: self/exe => {sn} errno={serrno} target={starget}");
             let cwdp = std::format!("/proc/{pid}/cwd");
-            let ccwd = std::ffi::CString::new(cwdp.clone()).unwrap();
+            let ccwd = std::ffi::CString::new(cwdp).unwrap();
             let cn = unsafe { libc::readlink(ccwd.as_ptr(), buf.as_mut_ptr().cast(), 255) };
             eprintln!("procexe: stat fd={fd} read={rn} [{st}]");
             eprintln!("procexe: cwd => {cn}");

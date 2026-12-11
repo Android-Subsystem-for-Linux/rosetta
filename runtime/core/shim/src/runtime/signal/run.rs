@@ -71,7 +71,7 @@ impl Registration {
         }
         // SAFETY: 本线程仍处于外层调用的执行许可内，pending.executable 指向活产物。
         let fault = if let Some(pending) = unsafe { (*active.pending.get()).take() } {
-            unsafe { self.finish_recovery(pending, frame) }.map_err(io::Error::other)?
+            unsafe { self.finish_recovery(&pending, frame) }.map_err(io::Error::other)?
         } else {
             None
         };

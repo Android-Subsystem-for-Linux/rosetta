@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
+from typing import override
 
 import click
 from google.protobuf import empty_pb2, json_format
@@ -56,6 +57,7 @@ def parse_go_duration_nanos(raw: str) -> int:
 
 
 class _CaseInsensitiveProfileGroup(GoFlagGroup):
+    @override
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         return super().get_command(ctx, cmd_name.lower())
 
@@ -313,6 +315,7 @@ def make_help_group(parent_group: click.Group) -> click.Group:
     """Build `runsc help` handling `platforms`, `syscalls`, and `<subcommand>` help."""
 
     class _RunscHelpGroup(GoFlagGroup):
+        @override
         def resolve_command(
             self,
             ctx: click.Context,

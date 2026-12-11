@@ -39,6 +39,11 @@ _PY_SRCS = glob(["src/devtools_cli/**/*.py"])
 
 _TEST_SRCS = glob(["tests/devtools_cli_tests/**/*.py"])
 
+filegroup(
+    name = "py_srcs",
+    srcs = _PY_SRCS + _TEST_SRCS + glob(["scripts/*.py"]),
+)
+
 cosmo_python_binary(
     name = "devtools",
     out = "devtools",

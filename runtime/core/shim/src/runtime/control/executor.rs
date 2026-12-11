@@ -23,11 +23,12 @@ impl ExecutorControl {
 
 #[zbus::interface(name = "com.github.rosetta.ExecutorControl")]
 impl ExecutorControl {
-    fn set_process_name(&self, name: Vec<u8>) -> zbus::fdo::Result<()> {
+    #[allow(clippy::unused_self)] // zbus::interface 宏要求方法带接收者。
+    fn set_process_name(&self, name: &[u8]) -> zbus::fdo::Result<()> {
         if name.len() > MAX_COMM_LEN || name.contains(&0) {
             return Err(zbus::fdo::Error::InvalidArgs("invalid Linux comm".into()));
         }
-        title::set(&name).map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
+        title::set(name).map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
     }
 
     #[allow(clippy::too_many_arguments)] // 既定 D-Bus 方法固定为七个参数。

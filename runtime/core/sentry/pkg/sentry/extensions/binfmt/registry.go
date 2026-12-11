@@ -62,14 +62,14 @@ var _ loader.BinaryFormatHandler = (*Registry)(nil)
 func NewRegistry() *Registry { return &Registry{enabled: true} }
 
 func validRule(rule Rule, fixedFile *vfs.FileDescription) bool {
-	return !(rule.Name == "" || rule.Name == "." || rule.Name == ".." || strings.ContainsAny(rule.Name, "/\x00") ||
-		rule.Interpreter == "" || len(rule.Pattern) == 0 ||
-		(rule.Kind != Extension && rule.Kind != Magic) ||
-		(rule.Kind == Magic && (rule.Offset < 0 || len(rule.Pattern) > 256 || rule.Offset > 256-len(rule.Pattern))) ||
-		(rule.Kind == Extension && strings.ContainsAny(string(rule.Pattern), "/\x00")) ||
-		(rule.Kind == Magic && rule.Mask != nil && len(rule.Mask) != len(rule.Pattern)) ||
-		(rule.FixedInterpreter != (fixedFile != nil)) ||
-		(rule.Credentials && !rule.OpenBinary))
+	return rule.Name != "" && rule.Name != "." && rule.Name != ".." && !strings.ContainsAny(rule.Name, "/\x00") &&
+		rule.Interpreter != "" && len(rule.Pattern) != 0 &&
+		(rule.Kind == Extension || rule.Kind == Magic) &&
+		(rule.Kind != Magic || (rule.Offset >= 0 && len(rule.Pattern) <= 256 && rule.Offset <= 256-len(rule.Pattern))) &&
+		(rule.Kind != Extension || !strings.ContainsAny(string(rule.Pattern), "/\x00")) &&
+		(rule.Kind != Magic || rule.Mask == nil || len(rule.Mask) == len(rule.Pattern)) &&
+		rule.FixedInterpreter == (fixedFile != nil) &&
+		(!rule.Credentials || rule.OpenBinary)
 }
 
 func cloneRule(rule Rule) Rule {
@@ -150,11 +150,12 @@ func (e *entry) rewrite(filename string, argv []string) *loader.BinaryFormatMatc
 		CredentialsFromBinary: rule.Credentials,
 		EnvAdd:                append([]string(nil), e.envAdd...),
 	}
-	if rule.PreserveArgv0 {
+	switch {
+	case rule.PreserveArgv0:
 		out.Argv = append([]string{rule.Interpreter, filename}, argv...)
-	} else if len(argv) > 0 {
+	case len(argv) > 0:
 		out.Argv = append([]string{rule.Interpreter, filename}, argv[1:]...)
-	} else {
+	default:
 		out.Argv = []string{rule.Interpreter, filename}
 	}
 	if e.file != nil {

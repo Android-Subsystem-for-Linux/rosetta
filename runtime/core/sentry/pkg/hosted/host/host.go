@@ -64,7 +64,7 @@ func New(process proxy.ProcessHost, apk proxy.AssetFiles) *Host {
 	return &Host{session: hostSession{process: process, apk: apk}}
 }
 
-func (h *Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
+func (*Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
 	fd, err := memutil.CreateMemFD(name, linux.MFD_CLOEXEC)
 	if err != nil {
 		return nil, err

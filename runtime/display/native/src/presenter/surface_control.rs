@@ -69,7 +69,7 @@ impl SurfaceControlPresenter {
         Ok(self.fallback_egl.as_mut().expect("initialized above"))
     }
 
-    fn can_present_directly(&self, layers: &[RosettaComposeLayer], fb_w: i32, fb_h: i32) -> bool {
+    fn can_present_directly(layers: &[RosettaComposeLayer], fb_w: i32, fb_h: i32) -> bool {
         if layers.len() > MAX_HW_OVERLAY_LAYERS {
             return false;
         }
@@ -315,7 +315,7 @@ impl SurfaceControlPresenter {
         }
 
         self.detach_unused_slots(tx, buf_idx, color_idx, false, &mut replaced_by_sc);
-        self.apply_transaction(
+        Self::apply_transaction(
             tx,
             seq,
             vsync_time_ns,
@@ -382,7 +382,7 @@ impl SurfaceControlPresenter {
             right: fb_w,
             bottom: fb_h,
         };
-        let acq_fd = acq_fence.map(IntoRawFd::into_raw_fd).unwrap_or(-1);
+        let acq_fd = acq_fence.map_or(-1, IntoRawFd::into_raw_fd);
         // SAFETY: Submitting composed AHB and its GPU completion fence on `fallback_slot`.
         unsafe {
             ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ndk_ptr(), acq_fd);
@@ -401,7 +401,7 @@ impl SurfaceControlPresenter {
             ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
         }
 
-        self.apply_transaction(
+        Self::apply_transaction(
             tx,
             seq,
             vsync_time_ns,
@@ -414,7 +414,6 @@ impl SurfaceControlPresenter {
     }
 
     fn apply_transaction(
-        &self,
         tx: *mut ASurfaceTransaction,
         seq: u64,
         fallback_time_ns: u64,
@@ -560,7 +559,7 @@ impl FramePresenter for SurfaceControlPresenter {
         if width <= 0 || height <= 0 {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
-        if self.can_present_directly(&layers, width, height) {
+        if Self::can_present_directly(&layers, width, height) {
             self.present_direct(
                 root,
                 seq,

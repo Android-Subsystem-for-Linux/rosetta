@@ -3,6 +3,7 @@
 package decorfs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -30,7 +31,7 @@ func (f *HostFile) sourceName() (*nameRef, error) {
 		}
 		fd, err := unix.Open(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
-			if err == unix.ENOENT || err == unix.ESTALE {
+			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESTALE) {
 				current, readErr := os.Readlink(f.fs.procPath(f.FD()))
 				if readErr == nil && current != path {
 					continue
@@ -54,7 +55,7 @@ func (f *HostFile) sourceName() (*nameRef, error) {
 			return &nameRef{parent: parent, name: name}, nil
 		}
 		parent.Close()
-		if err == unix.ENOENT || err == unix.ESTALE {
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESTALE) {
 			current, readErr := os.Readlink(f.fs.procPath(f.FD()))
 			if readErr == nil && current != path {
 				continue // A rename/conversion changed the observed source name.
@@ -94,7 +95,7 @@ func (f *HostFile) linkAttempt(source *HostFile, name string, origin *nameRef) (
 		child, err := f.linkResultLocked(name)
 		return child, err, false
 	}
-	if err != unix.EPERM && err != unix.EACCES && err != unix.EOPNOTSUPP {
+	if !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EOPNOTSUPP) {
 		return nil, err, false
 	}
 	if source.readonly {

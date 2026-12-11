@@ -152,7 +152,7 @@ func (fs *filesystem) LinkAt(ctx context.Context, rp *vfs.ResolvingPath, vd vfs.
 			return err
 		}
 		return rp.CheckLandlockLink(ctx, &parent.vfsd, d.inode.landlockFileType(), d.parent.Load() == parent)
-	}, func(parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
+	}, func(parent *dentry, name string, _ **[]*dentry) (*dentry, error) {
 		if rp.Mount() != vd.Mount() {
 			return nil, linuxerr.EXDEV
 		}
@@ -185,7 +185,7 @@ func (fs *filesystem) MkdirAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 	creds := rp.Credentials()
 	return fs.doCreateAt(ctx, rp, true /* dir */, func(parent *dentry) error {
 		return rp.CheckLandlockCreate(ctx, &parent.vfsd, linux.ModeDirectory)
-	}, func(parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
+	}, func(parent *dentry, name string, _ **[]*dentry) (*dentry, error) {
 		// If the parent is a setgid directory, use the parent's GID
 		// rather than the caller's and enable setgid.
 		kgid := creds.FilesystemKGID
@@ -282,7 +282,7 @@ func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 func (fs *filesystem) SymlinkAt(ctx context.Context, rp *vfs.ResolvingPath, target string) error {
 	return fs.doCreateAt(ctx, rp, false /* dir */, func(parent *dentry) error {
 		return rp.CheckLandlockCreate(ctx, &parent.vfsd, linux.ModeSymlink)
-	}, func(parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
+	}, func(parent *dentry, name string, _ **[]*dentry) (*dentry, error) {
 		return parent.inode.host.symlink(name, target, rp.Credentials())
 	}, nil)
 }

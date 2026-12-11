@@ -11,7 +11,7 @@ import (
 //go:embed all:mnt
 var packagedResources embed.FS
 
-func (m *ResourceManager) readDir(name string) ([]Entry, error) {
+func (*ResourceManager) readDir(name string) ([]Entry, error) {
 	children, err := packagedResources.ReadDir(name)
 	if err != nil {
 		return nil, err

@@ -34,6 +34,10 @@ object LintBridgeMain {
                     add("--disable")
                     add(cfg.disabledIssues.joinToString(","))
                 }
+                if (cfg.enabledIssues.isNotEmpty()) {
+                    add("--enable")
+                    add(cfg.enabledIssues.joinToString(","))
+                }
                 if (cfg.werror) add("-Werror")
                 cfg.lintConfig?.let {
                     add("--config")
@@ -75,6 +79,7 @@ object LintBridgeMain {
         val lintConfig: Path?,
         val outReport: Path?,
         val disabledIssues: List<String>,
+        val enabledIssues: List<String>,
         val srcs: List<Path>,
         val testSrcs: List<Path>,
         val resDirs: List<Path>,
@@ -95,6 +100,7 @@ object LintBridgeMain {
         var lintConfig: Path? = null
         var outReport: Path? = null
         val disabledIssues = mutableListOf<String>()
+        val enabledIssues = mutableListOf<String>()
         val srcs = mutableListOf<Path>()
         val testSrcs = mutableListOf<Path>()
         val resDirs = mutableListOf<Path>()
@@ -115,6 +121,7 @@ object LintBridgeMain {
                 "--android-jar" -> androidJar = Path.of(args[++i]).toAbsolutePath()
                 "--lint-config" -> lintConfig = Path.of(args[++i]).toAbsolutePath()
                 "--disable" -> disabledIssues += args[++i]
+                "--enable" -> enabledIssues += args[++i]
                 "--src" -> srcs.add(Path.of(args[++i]).toAbsolutePath())
                 "--test-src" -> testSrcs.add(Path.of(args[++i]).toAbsolutePath())
                 "--res-dir" -> resDirs.add(Path.of(args[++i]).toAbsolutePath())
@@ -138,6 +145,7 @@ object LintBridgeMain {
             lintConfig = lintConfig,
             outReport = outReport,
             disabledIssues = disabledIssues,
+            enabledIssues = enabledIssues,
             srcs = srcs,
             testSrcs = testSrcs,
             resDirs = resDirs,

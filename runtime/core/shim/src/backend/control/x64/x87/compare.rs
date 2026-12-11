@@ -9,7 +9,7 @@ impl Compiler {
         ordered: bool,
         result: X87CompareResult,
         pop: u8,
-    ) -> Result<(), CompileError> {
+    ) {
         self.known_flags = None;
         self.x87_read_stack(0);
         dynasm!(self.code; .arch aarch64;
@@ -37,7 +37,6 @@ impl Compiler {
         if pop == 0 {
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
-        Ok(())
     }
 
     fn x87_compare_condition(&mut self, ordered: bool) {

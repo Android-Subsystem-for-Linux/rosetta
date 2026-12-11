@@ -85,10 +85,7 @@ impl Compiler {
         Ok(())
     }
 
-    pub(in crate::backend) fn x64_fp_init(
-        &mut self,
-        instruction: &Instruction,
-    ) -> Result<(), CompileError> {
+    pub(in crate::backend) fn x64_fp_init(&mut self, instruction: &Instruction) {
         self.constant(16, 0x037f | (0xffff_u64 << 32));
         self.store64(16, Frame::X87_STATUS);
         self.constant(16, 0);
@@ -96,7 +93,6 @@ impl Compiler {
             self.store64(16, offset);
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        Ok(())
     }
 
     fn fp_store_environment(&mut self, instruction: &Instruction) {

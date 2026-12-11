@@ -9,7 +9,7 @@ impl X64 {
         Ok(match self.vector.opcode {
             // `F3 90` 是 PAUSE：自旋等待提示，映射为 A64 的 YIELD。
             Opcode::NOP if self.pause => Operation::Pause,
-            Opcode::NOP | Opcode::ENDBR64 => Operation::Nop,
+            Opcode::NOP | Opcode::ENDBR64 | Opcode::FNOP => Operation::Nop,
             Opcode::PREFETCHNTA | Opcode::PREFETCH0 | Opcode::PREFETCH1 | Opcode::PREFETCH2 => {
                 if self.instruction.operand(0).is_memory() {
                     Operation::Prefetch {
@@ -103,8 +103,7 @@ impl X64 {
             Opcode::FLD => self.x87_load()?,
             Opcode::FILD => self.x87_load_integer()?,
             Opcode::FST | Opcode::FSTP => self.x87_store()?,
-            Opcode::FISTTP => self.x87_store_integer()?,
-            Opcode::FISTP => self.x87_store_integer()?,
+            Opcode::FISTTP | Opcode::FISTP => self.x87_store_integer()?,
             Opcode::FLD1 => Operation::X87(X87Operation::Load {
                 source: X87Source::Constant(X87Constant::One),
             }),
@@ -146,7 +145,6 @@ impl X64 {
             Opcode::FSQRT => Operation::X87(X87Operation::SquareRoot),
             Opcode::FRNDINT => Operation::X87(X87Operation::RoundIntegral),
             Opcode::FXCH => self.x87_exchange()?,
-            Opcode::FNOP => Operation::Nop,
             Opcode::WAIT => Operation::X87(X87Operation::Wait),
             Opcode::CLD => Operation::X64DirectionFlag { set: false },
             Opcode::STD => Operation::X64DirectionFlag { set: true },

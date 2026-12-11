@@ -34,22 +34,37 @@ impl Compiler {
                 pop,
                 truncate,
             } => self.x87_store_integer(instruction, address, width, pop, truncate),
-            X87Operation::Sign { absolute } => self.x87_sign(instruction, absolute),
+            X87Operation::Sign { absolute } => {
+                self.x87_sign(instruction, absolute);
+                Ok(())
+            }
             X87Operation::Compare {
                 other,
                 ordered,
                 result,
                 pop,
-            } => self.x87_compare(instruction, other, ordered, result, pop),
+            } => {
+                self.x87_compare(instruction, other, ordered, result, pop);
+                Ok(())
+            }
             X87Operation::Binary {
                 kind,
                 destination,
                 source,
                 pop,
             } => self.x87_binary(instruction, kind, destination, source, pop),
-            X87Operation::SquareRoot => self.x87_sqrt(instruction),
-            X87Operation::RoundIntegral => self.x87_round_integral(instruction),
-            X87Operation::Exchange { other } => self.x87_exchange(instruction, other),
+            X87Operation::SquareRoot => {
+                self.x87_sqrt(instruction);
+                Ok(())
+            }
+            X87Operation::RoundIntegral => {
+                self.x87_round_integral(instruction);
+                Ok(())
+            }
+            X87Operation::Exchange { other } => {
+                self.x87_exchange(instruction, other);
+                Ok(())
+            }
             X87Operation::Wait => {
                 self.x87_wait(instruction);
                 Ok(())

@@ -31,8 +31,7 @@ pub(super) fn append_cursor_layer(
                 states
                     .data_map
                     .get::<CursorImageSurfaceData>()
-                    .map(|m| m.lock().unwrap().hotspot)
-                    .unwrap_or_default()
+                    .map_or_default(|m| m.lock().unwrap().hotspot)
             });
             collect_surface_tree(&surf, px - hotspot.x, py - hotspot.y, scale, layers);
         }

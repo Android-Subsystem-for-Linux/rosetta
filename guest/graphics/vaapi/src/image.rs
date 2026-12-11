@@ -369,12 +369,9 @@ fn prepare_image_readback(
         st.pin_capture(owner_ctx, frame.cap_index);
         (frame, owner_ctx, img_w, img_h, dst_buf_id, dec)
     };
-    let dmabuf_fd = match lock_decoder(&dec).export_capture_dmabuf(frame.cap_index) {
-        Ok(fd) => fd,
-        Err(_) => {
-            d.lock_state().unpin_capture(owner_ctx, frame.cap_index);
-            return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
-        }
+    let Ok(dmabuf_fd) = lock_decoder(&dec).export_capture_dmabuf(frame.cap_index) else {
+        d.lock_state().unpin_capture(owner_ctx, frame.cap_index);
+        return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
     };
     Ok(ReadbackTarget {
         owner_ctx,

@@ -199,7 +199,7 @@ impl Compiler {
         let done = self.code.new_dynamic_label();
         self.code.dynamic_label(attempt);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        self.x64_exclusive_read(instruction, width, preserve, 25)?;
+        self.x64_exclusive_read(instruction, width, preserve, 25);
         self.x64_atomic_sub_pair(26, 25, width);
         dynasm!(self.code; .arch aarch64;
             cmp x19, x20;
@@ -259,7 +259,7 @@ impl Compiler {
         self.x64_atomic_begin_exclusive(instruction, preserve)?;
         dynasm!(self.code; .arch aarch64; mov x16, x23);
         self.x64_write_probe(instruction, width.bits() / 8, true);
-        self.x64_atomic_read(instruction, width, preserve, 25)?;
+        self.x64_atomic_read(instruction, width, preserve, 25);
         self.x64_atomic_sub_pair(26, 25, width);
         dynasm!(self.code; .arch aarch64;
             cmp x19, x20;

@@ -251,8 +251,7 @@ pub fn xdg_geometry_origin(state: &CompositorState, surface: &WlSurface) -> (i32
                 let (px, py) = p
                     .surface
                     .get_parent_surface()
-                    .map(|ps| xdg_geometry_origin(state, &ps))
-                    .unwrap_or((0, 0));
+                    .map_or((0, 0), |ps| xdg_geometry_origin(state, &ps));
                 (px + p.rel_x, py + p.rel_y)
             } else {
                 (0, 0)
@@ -286,8 +285,7 @@ pub fn surface_origin(state: &CompositorState, surface: &WlSurface) -> (i32, i32
                 let (px, py) = p
                     .surface
                     .get_parent_surface()
-                    .map(|ps| xdg_geometry_origin(state, &ps))
-                    .unwrap_or((0, 0));
+                    .map_or((0, 0), |ps| xdg_geometry_origin(state, &ps));
                 let geom = with_states(surface, |states| {
                     states
                         .cached_state

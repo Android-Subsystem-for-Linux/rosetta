@@ -68,9 +68,7 @@ impl Compiler {
                 self.code
                     .push_u32(0x4e28_7800 | (u32::from(source) << 5) | 18);
             }
-            VectorCryptoUnary::KeyGenAssist(control) => {
-                self.vector_crypto_keygen(source, control)?
-            }
+            VectorCryptoUnary::KeyGenAssist(control) => self.vector_crypto_keygen(source, control),
         }
         self.vector_move(destination, 18, SimdWidth::Quad)
     }
@@ -119,7 +117,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn vector_crypto_keygen(&mut self, source: u8, control: u8) -> Result<(), CompileError> {
+    fn vector_crypto_keygen(&mut self, source: u8, control: u8) {
         self.vector_crypto_zero(18);
         self.code
             .push_u32(0x4e28_4800 | (u32::from(source) << 5) | 18);
@@ -134,7 +132,6 @@ impl Compiler {
         self.vector_insert_general_lane(19, 4, Width::Byte, 23);
         self.vector_insert_general_lane(19, 12, Width::Byte, 23);
         self.vector_crypto_xor(18, 20, 19);
-        Ok(())
     }
 
     fn vector_crypto_zero(&mut self, register: u8) {

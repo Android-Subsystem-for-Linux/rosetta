@@ -35,7 +35,7 @@ impl Compiler {
                 count,
                 width,
             } => self.x64_double_shift(instruction, kind, destination, source, count, width)?,
-            Operation::X64DirectionFlag { set } => self.x64_direction_flag(instruction, set)?,
+            Operation::X64DirectionFlag { set } => self.x64_direction_flag(instruction, set),
             Operation::X64CompareString {
                 kind,
                 repeat,
@@ -98,8 +98,8 @@ impl Compiler {
                 source,
                 width,
             } => self.x64_divide(instruction, kind, source, width)?,
-            Operation::X64Cpuid => self.x64_cpuid(instruction)?,
-            Operation::X64Rdtsc => self.x64_rdtsc(instruction)?,
+            Operation::X64Cpuid => self.x64_cpuid(instruction),
+            Operation::X64Rdtsc => self.x64_rdtsc(instruction),
             Operation::X87(operation) => self.x64_x87(instruction, operation)?,
             Operation::X64FxState {
                 restore,
@@ -124,7 +124,7 @@ impl Compiler {
                 destination,
                 address,
             } => self.x64_fp_status(instruction, destination, address)?,
-            Operation::X64FpInit => self.x64_fp_init(instruction)?,
+            Operation::X64FpInit => self.x64_fp_init(instruction),
             Operation::X64SignFill { width } => self.x64_sign_fill(instruction, width)?,
             Operation::X64BitTest {
                 kind,
@@ -356,7 +356,7 @@ impl Compiler {
             } => self.x64_string_compare(instruction, implicit, result, left, right, control)?,
             Operation::Vector(operation) => self.vector(instruction, operation)?,
             Operation::Vex { operation, wide } => self.vector_vex(instruction, operation, wide)?,
-            Operation::X64ZeroUpper { all } => self.x64_zero_upper(instruction, all)?,
+            Operation::X64ZeroUpper { all } => self.x64_zero_upper(instruction, all),
             Operation::VexMemory { .. } => {
                 self.x64_vex_memory(instruction, &instruction.operation)?
             }

@@ -116,7 +116,7 @@ impl Block {
             let instruction = match decode(Isa::A64, bytes, pc, features) {
                 Ok(instruction) => instruction,
                 Err(error) if instructions.is_empty() => return Err(error),
-                Err(error) => Scanner::decode_failure(pc, error),
+                Err(error) => Scanner::decode_failure(pc, &error),
             };
             pc = instruction.next_pc();
             let opens = Scanner::opens(&instruction);

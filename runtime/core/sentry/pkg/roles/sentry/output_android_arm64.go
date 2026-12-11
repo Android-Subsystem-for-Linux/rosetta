@@ -79,7 +79,7 @@ func (s *Sentry) Profile(data []byte) (*StreamDescriptors, error) {
 	})
 }
 
-func (s *Sentry) SetLogLevel(level int64) error {
+func (*Sentry) SetLogLevel(level int64) error {
 	if level < int64(log.Warning) || level > int64(log.Debug) {
 		return fmt.Errorf("sentry: 无效的日志级别 %d", level)
 	}

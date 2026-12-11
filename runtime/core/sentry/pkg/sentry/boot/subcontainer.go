@@ -282,7 +282,8 @@ func (r *Runtime) subcontainerNamespacesLocked(
 	}
 
 	var ipcNS *kernel.IPCNamespace
-	if opts.ShareIPC != "" {
+	switch {
+	case opts.ShareIPC != "":
 		target, err := r.containerLocked(opts.ShareIPC)
 		if err != nil {
 			utsNS.DecRef(ctx)
@@ -291,7 +292,7 @@ func (r *Runtime) subcontainerNamespacesLocked(
 		}
 		ipcNS = target.ipcNS
 		ipcNS.IncRef()
-	} else if hasNamespaceType(spec, specs.IPCNamespace) {
+	case hasNamespaceType(spec, specs.IPCNamespace):
 		ipcNS = kernel.NewIPCNamespace(r.UserNS)
 		if err := ipcNS.InitPosixQueues(ctx, r.Kernel.VFS(), r.RootCreds); err != nil {
 			utsNS.DecRef(ctx)
@@ -299,7 +300,7 @@ func (r *Runtime) subcontainerNamespacesLocked(
 			return nil, nil, nil, fmt.Errorf("boot: 初始化子容器 IPC 命名空间: %w", err)
 		}
 		ipcNS.SetInode(r.Kernel.GetNamespaceInode(ctx, ipcNS).(*nsfs.Inode))
-	} else {
+	default:
 		ipcNS = r.rootIPCNS()
 		ipcNS.IncRef()
 	}

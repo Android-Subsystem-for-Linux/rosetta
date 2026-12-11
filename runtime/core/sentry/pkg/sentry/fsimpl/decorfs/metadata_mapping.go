@@ -255,7 +255,7 @@ func (t *bucketTable) buildReplacement(path string, capacity uint64, size int64)
 
 func (m *tableMapping) copyTo(next *tableMapping) error {
 	arena := next.arena()
-	for i := uint64(0); i < m.capacity; i++ {
+	for i := range m.capacity {
 		slot, state := m.readSlot(i)
 		if state != slotLive {
 			continue

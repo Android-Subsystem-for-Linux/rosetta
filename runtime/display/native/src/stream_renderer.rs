@@ -286,12 +286,7 @@ impl GfxstreamRenderer {
         Ok(buf)
     }
 
-    pub fn create_context(
-        &self,
-        ctx_id: u32,
-        context_init: u32,
-        name: &[u8],
-    ) -> Result<(), String> {
+    pub fn create_context(ctx_id: u32, context_init: u32, name: &[u8]) -> Result<(), String> {
         let name_len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
         let ptr = if name_len == 0 {
             std::ptr::null()
@@ -304,28 +299,28 @@ impl GfxstreamRenderer {
         check_rc("stream_renderer_context_create", rc)
     }
 
-    pub fn destroy_context(&self, ctx_id: u32) {
+    pub fn destroy_context(ctx_id: u32) {
         // SAFETY: `ctx_id` was created by `create_context`.
         unsafe { stream_renderer_context_destroy(ctx_id) };
     }
 
-    pub fn ctx_attach_resource(&self, ctx_id: u32, res_id: u32) {
+    pub fn ctx_attach_resource(ctx_id: u32, res_id: u32) {
         // SAFETY: Valid renderer context and resource handles.
         unsafe { stream_renderer_ctx_attach_resource(ctx_id as c_int, res_id as c_int) };
     }
 
-    pub fn ctx_detach_resource(&self, ctx_id: u32, res_id: u32) {
+    pub fn ctx_detach_resource(ctx_id: u32, res_id: u32) {
         // SAFETY: Valid renderer context and resource handles.
         unsafe { stream_renderer_ctx_detach_resource(ctx_id as c_int, res_id as c_int) };
     }
 
-    pub fn resource_create_3d(&self, mut args: ResourceCreateArgs) -> Result<(), String> {
+    pub fn resource_create_3d(mut args: ResourceCreateArgs) -> Result<(), String> {
         // SAFETY: `args` is a valid stack struct; passing null iovecs with count 0.
         let rc = unsafe { stream_renderer_resource_create(&mut args, std::ptr::null_mut(), 0) };
         check_rc("stream_renderer_resource_create", rc)
     }
 
-    pub fn attach_backing(&self, res_id: u32, base: *mut c_void, len: usize) -> Result<(), String> {
+    pub fn attach_backing(res_id: u32, base: *mut c_void, len: usize) -> Result<(), String> {
         let mut iov = libc::iovec {
             iov_base: base,
             iov_len: len,
@@ -335,7 +330,7 @@ impl GfxstreamRenderer {
         check_rc("stream_renderer_resource_attach_iov", rc)
     }
 
-    pub fn detach_backing(&self, res_id: u32) {
+    pub fn detach_backing(res_id: u32) {
         // SAFETY: Detaching previously attached iovecs before unmapping backing memory.
         unsafe {
             stream_renderer_resource_detach_iov(
@@ -346,12 +341,12 @@ impl GfxstreamRenderer {
         };
     }
 
-    pub fn unref_resource(&self, res_id: u32) {
+    pub fn unref_resource(res_id: u32) {
         // SAFETY: Releasing a renderer resource created via `resource_create_3d`.
         unsafe { stream_renderer_resource_unref(res_id) };
     }
 
-    pub fn transfer_write(&self, mut req: TransferRequest) -> Result<(), String> {
+    pub fn transfer_write(mut req: TransferRequest) -> Result<(), String> {
         // SAFETY: `req.region` is a valid stack struct; null iovecs instruct gfxstream to use attached backing.
         let rc = unsafe {
             stream_renderer_transfer_write_iov(
@@ -369,7 +364,7 @@ impl GfxstreamRenderer {
         check_rc("stream_renderer_transfer_write_iov", rc)
     }
 
-    pub fn transfer_read(&self, mut req: TransferRequest) -> Result<(), String> {
+    pub fn transfer_read(mut req: TransferRequest) -> Result<(), String> {
         // SAFETY: `req.region` is a valid stack struct; null iovecs instruct gfxstream to use attached backing.
         let rc = unsafe {
             stream_renderer_transfer_read_iov(
@@ -388,7 +383,6 @@ impl GfxstreamRenderer {
     }
 
     pub fn submit_command(
-        &self,
         ctx_id: u32,
         cmd_buf: &mut [u8],
         in_fences: &mut [StreamHandle],
@@ -410,13 +404,13 @@ impl GfxstreamRenderer {
         check_rc("stream_renderer_submit_cmd", rc)
     }
 
-    pub fn create_fence(&self, fence: &StreamFence) -> Result<(), String> {
+    pub fn create_fence(fence: &StreamFence) -> Result<(), String> {
         // SAFETY: `fence` is a valid reference.
         let rc = unsafe { stream_renderer_create_fence(fence) };
         check_rc("stream_renderer_create_fence", rc)
     }
 
-    pub fn export_fence(&self, fence_id: u64) -> Result<MagmaHandle, String> {
+    pub fn export_fence(fence_id: u64) -> Result<MagmaHandle, String> {
         let mut handle = StreamHandle::default();
         // SAFETY: `handle` is a valid output struct.
         let rc = unsafe { stream_renderer_export_fence(fence_id, &mut handle) };
@@ -424,12 +418,7 @@ impl GfxstreamRenderer {
         stream_handle_to_magma(handle)
     }
 
-    pub fn create_blob(
-        &self,
-        ctx_id: u32,
-        res_id: u32,
-        blob: &StreamCreateBlob,
-    ) -> Result<(), String> {
+    pub fn create_blob(ctx_id: u32, res_id: u32, blob: &StreamCreateBlob) -> Result<(), String> {
         // SAFETY: `blob` is a valid reference; null iovecs/handle for HOST3D and ring blobs.
         let rc = unsafe {
             stream_renderer_create_blob(ctx_id, res_id, blob, std::ptr::null(), 0, std::ptr::null())
@@ -437,7 +426,7 @@ impl GfxstreamRenderer {
         check_rc("stream_renderer_create_blob", rc)
     }
 
-    pub fn export_blob(&self, res_id: u32) -> Result<MagmaHandle, String> {
+    pub fn export_blob(res_id: u32) -> Result<MagmaHandle, String> {
         let mut handle = StreamHandle::default();
         // SAFETY: `handle` is a valid output struct.
         let rc = unsafe { stream_renderer_export_blob(res_id, &mut handle) };

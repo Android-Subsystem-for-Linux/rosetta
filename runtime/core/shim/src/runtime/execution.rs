@@ -218,13 +218,14 @@ impl ExecutionThread {
             )));
         }
         let fp_fault = match kind {
-            ExitKind::X64InvalidOperation => Some(linux_raw_sys::general::FPE_FLTINV as i32),
+            // Linux 没有独立的 FPE_FLTDEN，denormal 操作数按无效操作交付。
+            ExitKind::X64InvalidOperation | ExitKind::X64DenormalOperand => {
+                Some(linux_raw_sys::general::FPE_FLTINV as i32)
+            }
             ExitKind::X64InexactResult => Some(linux_raw_sys::general::FPE_FLTRES as i32),
             ExitKind::X64DivideByZero => Some(linux_raw_sys::general::FPE_FLTDIV as i32),
             ExitKind::X64Overflow => Some(linux_raw_sys::general::FPE_FLTOVF as i32),
             ExitKind::X64Underflow => Some(linux_raw_sys::general::FPE_FLTUND as i32),
-            // Linux 没有独立的 FPE_FLTDEN，denormal 操作数按无效操作交付。
-            ExitKind::X64DenormalOperand => Some(linux_raw_sys::general::FPE_FLTINV as i32),
             _ => None,
         };
         if let Some(code) = fp_fault {

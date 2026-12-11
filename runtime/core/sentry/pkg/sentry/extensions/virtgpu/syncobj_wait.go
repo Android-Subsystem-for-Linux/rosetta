@@ -3,6 +3,7 @@
 package virtgpu
 
 import (
+	"errors"
 	"math"
 
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -157,7 +158,7 @@ func waitSyncobjSlice(t *kernel.Task, sobjs []*drmSyncobj, points []uint64, flag
 			return first, err
 		}
 		if err := t.BlockWithDeadline(ch, haveDeadline, deadline); err != nil {
-			if err == linuxerr.ETIMEDOUT {
+			if errors.Is(err, linuxerr.ETIMEDOUT) {
 				return 0, linuxerr.ETIME
 			}
 			return 0, linuxerr.ConvertIntr(err, linuxerr.ERESTARTSYS)

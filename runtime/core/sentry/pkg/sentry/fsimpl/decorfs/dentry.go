@@ -191,7 +191,7 @@ func (d *dentry) decRefNoCaching() int64 {
 }
 
 // RefType implements refs.CheckedObject.Type.
-func (d *dentry) RefType() string {
+func (*dentry) RefType() string {
 	return "decorfs.dentry"
 }
 
@@ -204,7 +204,7 @@ func (d *dentry) LeakMessage() string {
 //
 // This should only be set to true for debugging purposes, as it can generate an
 // extremely large amount of output and drastically degrade performance.
-func (d *dentry) LogRefs() bool {
+func (*dentry) LogRefs() bool {
 	return false
 }
 

@@ -325,12 +325,18 @@ impl OwnedVideoImage {
     }
 
     pub fn dup_acquire_fence(&self) -> Option<OwnedFd> {
-        let guard = self.acquire_fence.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .acquire_fence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.as_ref().and_then(|fd| dup(fd).ok())
     }
 
     pub fn record_release_fence(&self, fence: OwnedFd) {
-        let mut guard = self.release_fence.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .release_fence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = Some(fence);
     }
 
@@ -464,7 +470,7 @@ impl Drop for OwnedVideoImage {
         let rel = self
             .release_fence
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         // SAFETY: Releasing the sole owned `AImage*`, optionally passing an owned release fence FD.
         unsafe {

@@ -210,7 +210,7 @@ func (s *store) get(id fileID, name string, size uint64) (string, error) {
 
 func (s *store) has(id fileID, name string) (bool, error) {
 	_, err := s.get(id, name, 0)
-	if err == unix.ENODATA {
+	if errors.Is(err, unix.ENODATA) {
 		return false, nil
 	}
 	return err == nil, err
@@ -348,7 +348,7 @@ func decodeAttributes(blob []byte) ([]attribute, error) {
 	count := binary.LittleEndian.Uint32(blob)
 	offset := 4
 	attrs := make([]attribute, 0, count)
-	for index := uint32(0); index < count; index++ {
+	for range count {
 		if offset+6 > len(blob) {
 			return nil, unix.EIO
 		}

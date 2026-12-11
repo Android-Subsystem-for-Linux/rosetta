@@ -83,21 +83,15 @@ impl Aliases {
                         }
                     }
                 }
-                Operation::X64PushFlags { .. } | Operation::X64PopFlags { .. } => {
+                Operation::X64PushFlags { .. }
+                | Operation::X64PopFlags { .. }
+                | Operation::X64Return { .. } => {
                     Self::use_register(Register::Gpr(4), &mut gpr, &mut slots)?;
                 }
                 Operation::X64Shift {
                     destination, count, ..
-                } => {
-                    match destination {
-                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
-                        Operand::Memory(address) => {
-                            Self::use_address(address, &mut gpr, &mut slots)?
-                        }
-                    }
-                    Self::use_value(count, &mut gpr, &mut slots)?;
                 }
-                Operation::X64Rotate {
+                | Operation::X64Rotate {
                     destination, count, ..
                 } => {
                     match destination {
@@ -153,7 +147,13 @@ impl Aliases {
                         }
                     }
                 }
-                Operation::X64DirectionFlag { .. } => {}
+                Operation::X64DirectionFlag { .. }
+                | Operation::X64FpInit
+                | Operation::ClearExclusive { .. }
+                | Operation::Barrier { .. }
+                | Operation::X64ZeroUpper { .. }
+                | Operation::Pause
+                | Operation::Nop => {}
                 Operation::X64String { kind, repeat, .. } => {
                     Self::use_register(Register::Gpr(1), &mut gpr, &mut slots)?;
                     match kind {
@@ -175,6 +175,11 @@ impl Aliases {
                     }
                 }
                 Operation::X64Xadd {
+                    destination,
+                    source,
+                    ..
+                }
+                | Operation::X64Xchg {
                     destination,
                     source,
                     ..
@@ -201,26 +206,10 @@ impl Aliases {
                     Self::use_register(source, &mut gpr, &mut slots)?;
                     Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
                 }
-                Operation::X64LockedCarry { address, right, .. } => {
+                Operation::X64LockedCarry { address, right, .. }
+                | Operation::X64LockedBinary { address, right, .. } => {
                     Self::use_address(address, &mut gpr, &mut slots)?;
                     Self::use_value(right, &mut gpr, &mut slots)?;
-                }
-                Operation::X64LockedBinary { address, right, .. } => {
-                    Self::use_address(address, &mut gpr, &mut slots)?;
-                    Self::use_value(right, &mut gpr, &mut slots)?;
-                }
-                Operation::X64Xchg {
-                    destination,
-                    source,
-                    ..
-                } => {
-                    match destination {
-                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
-                        Operand::Memory(address) => {
-                            Self::use_address(address, &mut gpr, &mut slots)?
-                        }
-                    }
-                    Self::use_register(source, &mut gpr, &mut slots)?;
                 }
                 Operation::X64Multiply {
                     destination,
@@ -250,11 +239,7 @@ impl Aliases {
                         }
                     }
                 }
-                Operation::X64SignFill { .. } => {
-                    Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
-                    Self::use_register(Register::Gpr(2), &mut gpr, &mut slots)?;
-                }
-                Operation::X64Rdtsc => {
+                Operation::X64SignFill { .. } | Operation::X64Rdtsc => {
                     Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
                     Self::use_register(Register::Gpr(2), &mut gpr, &mut slots)?;
                 }
@@ -297,7 +282,10 @@ impl Aliases {
                         Self::use_register(Register::Gpr(index), &mut gpr, &mut slots)?;
                     }
                 }
-                Operation::X64FpControl { address, .. } | Operation::X64Mxcsr { address, .. } => {
+                Operation::X64FpControl { address, .. }
+                | Operation::X64Mxcsr { address, .. }
+                | Operation::X64LockedUnary { address, .. }
+                | Operation::Prefetch { address, .. } => {
                     Self::use_address(address, &mut gpr, &mut slots)?;
                 }
                 Operation::X64FpStatus {
@@ -310,7 +298,6 @@ impl Aliases {
                         Self::use_register(destination, &mut gpr, &mut slots)?;
                     }
                 }
-                Operation::X64FpInit => {}
                 Operation::X64BitTest {
                     destination,
                     offset,
@@ -331,13 +318,14 @@ impl Aliases {
                         Self::use_register(Register::Gpr(index), &mut gpr, &mut slots)?;
                     }
                 }
-                Operation::X64LockedUnary { address, .. } => {
-                    Self::use_address(address, &mut gpr, &mut slots)?;
+                Operation::X64Unary { destination, .. } | Operation::X64Set { destination, .. } => {
+                    match destination {
+                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                        Operand::Memory(address) => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
+                        }
+                    }
                 }
-                Operation::X64Unary { destination, .. } => match destination {
-                    Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
-                    Operand::Memory(address) => Self::use_address(address, &mut gpr, &mut slots)?,
-                },
                 Operation::X64Byteswap { destination, .. } => {
                     Self::use_register(destination, &mut gpr, &mut slots)?;
                 }
@@ -359,16 +347,13 @@ impl Aliases {
                     destination,
                     source,
                     ..
-                } => {
-                    Self::use_register(destination, &mut gpr, &mut slots)?;
-                    match source {
-                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
-                        Operand::Memory(address) => {
-                            Self::use_address(address, &mut gpr, &mut slots)?
-                        }
-                    }
                 }
-                Operation::X64BitCount {
+                | Operation::X64BitCount {
+                    destination,
+                    source,
+                    ..
+                }
+                | Operation::X64Cmov {
                     destination,
                     source,
                     ..
@@ -441,28 +426,16 @@ impl Aliases {
                         }
                     }
                 }
-                Operation::X64Set { destination, .. } => match destination {
-                    Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
-                    Operand::Memory(address) => Self::use_address(address, &mut gpr, &mut slots)?,
-                },
-                Operation::X64Cmov {
-                    destination,
-                    source,
-                    ..
-                } => {
-                    Self::use_register(destination, &mut gpr, &mut slots)?;
-                    match source {
-                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
-                        Operand::Memory(address) => {
-                            Self::use_address(address, &mut gpr, &mut slots)?
-                        }
-                    }
-                }
                 Operation::X64Leave { .. } => {
                     Self::use_register(Register::Gpr(4), &mut gpr, &mut slots)?;
                     Self::use_register(Register::Gpr(5), &mut gpr, &mut slots)?;
                 }
                 Operation::Extend {
+                    destination,
+                    source,
+                    ..
+                }
+                | Operation::Move {
                     destination,
                     source,
                     ..
@@ -481,9 +454,6 @@ impl Aliases {
                         }
                     }
                 }
-                Operation::X64Return { .. } => {
-                    Self::use_register(Register::Gpr(4), &mut gpr, &mut slots)?;
-                }
                 Operation::A64 {
                     word, registers, ..
                 } => {
@@ -491,14 +461,6 @@ impl Aliases {
                         Self::use_register(register, &mut gpr, &mut slots)?;
                     }
                     vectors |= Self::instruction_vectors(word, instruction.pc)?;
-                }
-                Operation::Move {
-                    destination,
-                    source,
-                    ..
-                } => {
-                    Self::use_register(destination, &mut gpr, &mut slots)?;
-                    Self::use_value(source, &mut gpr, &mut slots)?;
                 }
                 Operation::Binary {
                     destination,
@@ -614,9 +576,6 @@ impl Aliases {
                         Self::use_value(advance, &mut gpr, &mut slots)?;
                     }
                 }
-                Operation::Prefetch { address, .. } => {
-                    Self::use_address(address, &mut gpr, &mut slots)?;
-                }
                 Operation::Cache { address, .. } => {
                     Self::use_register(address, &mut gpr, &mut slots)?;
                 }
@@ -644,11 +603,6 @@ impl Aliases {
                         Self::use_register(register, &mut gpr, &mut slots)?;
                     }
                 }
-                Operation::ClearExclusive { .. }
-                | Operation::Barrier { .. }
-                | Operation::X64ZeroUpper { .. }
-                | Operation::Pause
-                | Operation::Nop => {}
             }
         }
         Ok((gpr, vectors, slots))

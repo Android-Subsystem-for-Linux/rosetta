@@ -3,6 +3,7 @@
 package decorfs
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 
@@ -10,7 +11,7 @@ import (
 	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
-func (f *HostFile) validName(name string) bool {
+func (*HostFile) validName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }
 
@@ -135,7 +136,7 @@ func (f *HostFile) revalidateChild(name string, cached *HostFile, stat *unix.Sta
 			}
 			return err
 		}, f, cached)
-		if err != unix.EACCES && err != unix.EPERM {
+		if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
 			return err
 		}
 	}

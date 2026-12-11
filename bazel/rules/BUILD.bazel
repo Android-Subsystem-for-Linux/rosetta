@@ -75,3 +75,8 @@ exports_files([
     "unpack_deb.py",
     "uv_lock.bzl",
 ])
+
+filegroup(
+    name = "py_srcs",
+    srcs = glob(["*.py"]),
+)

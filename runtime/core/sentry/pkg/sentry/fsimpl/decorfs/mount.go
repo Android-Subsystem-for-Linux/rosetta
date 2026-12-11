@@ -107,7 +107,7 @@ func (m *PreparedMount) take() *HostFile {
 }
 
 // Name implements vfs.FilesystemType.Name.
-func (ft *FilesystemType) Name() string { return Name }
+func (*FilesystemType) Name() string { return Name }
 
 // Release implements vfs.FilesystemType.Release.
 func (ft *FilesystemType) Release(ctx context.Context) {
@@ -122,7 +122,7 @@ func (ft *FilesystemType) Release(ctx context.Context) {
 }
 
 // GetFilesystem implements vfs.FilesystemType.GetFilesystem.
-func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds *auth.Credentials, source string, opts vfs.GetFilesystemOptions) (*vfs.Filesystem, *vfs.Dentry, error) {
+func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.VirtualFilesystem, _ *auth.Credentials, _ string, opts vfs.GetFilesystemOptions) (*vfs.Filesystem, *vfs.Dentry, error) {
 	m, ok := opts.InternalData.(*PreparedMount)
 	if !opts.InternalMount || !ok || m == nil || m.fs != ft || (m.file == nil && !m.resource) {
 		return nil, nil, linuxerr.EINVAL

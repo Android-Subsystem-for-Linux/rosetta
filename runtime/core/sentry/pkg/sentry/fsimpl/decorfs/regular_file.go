@@ -31,7 +31,7 @@ type regularFileFD struct {
 
 func newRegularFileFD(mnt *vfs.Mount, d *dentry, flags uint32, creds *auth.Credentials) (*regularFileFD, error) {
 	fd := &regularFileFD{}
-	fd.LockFD.Init(&d.inode.locks)
+	fd.Init(&d.inode.locks)
 	if err := fd.vfsfd.Init(fd, flags, creds, mnt, &d.vfsd, &vfs.FileDescriptionOptions{
 		AllowDirectIO:     true,
 		UseDentryMetadata: d.inode.fs.resourceMount,
@@ -45,7 +45,7 @@ func newRegularFileFD(mnt *vfs.Mount, d *dentry, flags uint32, creds *auth.Crede
 }
 
 // Release implements vfs.FileDescriptionImpl.Release.
-func (fd *regularFileFD) Release(context.Context) {
+func (*regularFileFD) Release(context.Context) {
 }
 
 // Allocate implements vfs.FileDescriptionImpl.Allocate.
@@ -162,7 +162,7 @@ func (fd *regularFileFD) finishWrite(ctx context.Context, flags uint32, offset, 
 	return nil
 }
 
-func (fd *regularFileFD) writeCache(ctx context.Context, d *dentry, offset int64, src usermem.IOSequence) error {
+func (*regularFileFD) writeCache(ctx context.Context, d *dentry, offset int64, src usermem.IOSequence) error {
 	// Write dirty cached pages that will be touched by the write back to
 	// the host file.
 	if err := d.writeback(ctx, offset, src.NumBytes()); err != nil {
@@ -263,7 +263,7 @@ func (fd *regularFileFD) Sync(ctx context.Context, opts vfs.SyncOptions) error {
 }
 
 // ConfigureMMap implements vfs.FileDescriptionImpl.ConfigureMMap.
-func (fd *regularFileFD) ConfigureMMap(ctx context.Context, opts *memmap.MMapOpts) error {
+func (fd *regularFileFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
 	d := fd.dentry()
 	if d.inode.mmapFD.Load() < 0 {
 		return linuxerr.ENODEV

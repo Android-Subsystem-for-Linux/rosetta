@@ -225,7 +225,10 @@ impl TimelineSyncobj {
 
     /// Resets a binary syncobj back to unsignaled (`DRM_IOCTL_SYNCOBJ_RESET`).
     pub fn reset(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.points.clear();
         self.page().materialized_point.store(0, Ordering::Release);
         self.page().signaled_point.store(0, Ordering::Release);
@@ -246,7 +249,10 @@ impl TimelineSyncobj {
         };
 
         let ready_callbacks: Vec<(MaterializeCallback, Option<OwnedFd>)> = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let effective_point = if point == 0 { 1 } else { point };
 
             if point == 0 {
@@ -290,7 +296,10 @@ impl TimelineSyncobj {
     /// advancing the shared-page `signaled_point` and waking Sentry waiters.
     pub fn mark_point_signaled(&self, point: u64) {
         let changed = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if point == 0 {
                 if let Some(entry) = guard.points.get_mut(&0) {
                     *entry = None;
@@ -328,7 +337,10 @@ impl TimelineSyncobj {
         if self.signaled_point() >= point {
             return Ok(None);
         }
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.recompute_signaled_locked(&mut guard);
         if self.signaled_point() >= point {
             return Ok(None);
@@ -365,7 +377,10 @@ impl TimelineSyncobj {
     }
 
     pub fn cancel_waiter(&self, waiter_id: u64) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.waiters.retain(|w| w.waiter_id != waiter_id);
     }
 
@@ -375,7 +390,10 @@ impl TimelineSyncobj {
         if point > 0 && self.signaled_point() >= point {
             return Ok(None);
         }
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if point == 0 {
             let Some(entry) = guard.points.get_mut(&0) else {
                 return Err("binary syncobj has no fence".into());
@@ -515,7 +533,10 @@ impl SyncobjRegistry {
         let (syncobj, carrier_peer, notify_peer) = TimelineSyncobj::new(id, initial_signaled)?;
         let key = fd_identity(carrier_peer.as_fd())?;
         let arc = Arc::new(syncobj);
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.by_id.insert(id, (Arc::clone(&arc), key));
         guard.by_inode.insert(key, arc);
         Ok((id, carrier_peer, notify_peer))
@@ -524,7 +545,7 @@ impl SyncobjRegistry {
     pub fn lookup_id(&self, id: u32) -> Option<Arc<TimelineSyncobj>> {
         self.inner
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .by_id
             .get(&id)
             .map(|(arc, _)| Arc::clone(arc))
@@ -534,14 +555,17 @@ impl SyncobjRegistry {
         let key = fd_identity(fd).ok()?;
         self.inner
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .by_inode
             .get(&key)
             .map(Arc::clone)
     }
 
     pub fn remove(&self, id: u32) {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((_, key)) = guard.by_id.remove(&id) {
             guard.by_inode.remove(&key);
         }

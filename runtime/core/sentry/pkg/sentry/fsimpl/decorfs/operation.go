@@ -282,7 +282,7 @@ func (op *operation) done(b *Host) error {
 	return failure
 }
 
-func (op *operation) parent(b *Host, n operationName, files ...*HostFile) (*HostFile, error) {
+func (*operation) parent(b *Host, n operationName, files ...*HostFile) (*HostFile, error) {
 	for _, f := range files {
 		if f.id == n.Parent {
 			fd, err := unix.FcntlInt(uintptr(f.FD()), unix.F_DUPFD_CLOEXEC, 0)
@@ -303,7 +303,7 @@ func (op *operation) parent(b *Host, n operationName, files ...*HostFile) (*Host
 	return f, nil
 }
 
-func (op *operation) entry(parent *HostFile, name string) (*HostFile, error) {
+func (*operation) entry(parent *HostFile, name string) (*HostFile, error) {
 	var result *HostFile
 	err := parent.tryAccessLocked(unix.S_IXUSR, func() error {
 		fd, err := unix.Openat(parent.FD(), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -319,7 +319,7 @@ func (op *operation) entry(parent *HostFile, name string) (*HostFile, error) {
 // nameAt reports the identity behind name, treating a missing entry as absent.
 func (op *operation) nameAt(parent *HostFile, name string) (fileID, bool, error) {
 	entry, err := op.entry(parent, name)
-	if err == unix.ENOENT {
+	if errors.Is(err, unix.ENOENT) {
 		return fileID{}, false, nil
 	}
 	if err != nil {
@@ -349,7 +349,7 @@ func (op *operation) alias(parent *HostFile, name string, create bool) error {
 		}
 		return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Unlinkat(parent.FD(), name, 0) })
 	}
-	if err != unix.ENOENT {
+	if !errors.Is(err, unix.ENOENT) {
 		return err
 	}
 	if !create {
@@ -388,13 +388,13 @@ func (op *operation) cleanupBody(b *Host) error {
 		return nil
 	}
 	if err := op.checkBody(b); err != nil {
-		if err == unix.ENOENT {
+		if errors.Is(err, unix.ENOENT) {
 			return nil
 		}
 		return err
 	}
 	err := unix.Unlink(b.body(op.row()))
-	if err == unix.ENOENT {
+	if errors.Is(err, unix.ENOENT) {
 		return nil
 	}
 	if err == nil {
@@ -488,7 +488,7 @@ func (op *operation) recoverDAC(b *Host, files ...*HostFile) error {
 		}
 		f, err := b.openRecoveryPath(op.Path, false)
 		if err != nil {
-			if err == unix.ENOENT {
+			if errors.Is(err, unix.ENOENT) {
 				return errUnlocated
 			}
 			return err
@@ -518,7 +518,7 @@ func (op *operation) recoverDAC(b *Host, files ...*HostFile) error {
 // inode number must not be reusable while we still write to its slot.
 func (op *operation) recoverCreate(b *Host, parent *HostFile) error {
 	staged, err := op.entry(parent, op.staged())
-	if err == unix.ENOENT {
+	if errors.Is(err, unix.ENOENT) {
 		if op.Created.ino == 0 {
 			return nil
 		}
@@ -554,7 +554,7 @@ func (op *operation) recoverCreate(b *Host, parent *HostFile) error {
 // opened without following, so its identity is the symlink and not the body.
 func (op *operation) aliasState(parent *HostFile, name string) (bool, error) {
 	entry, err := op.entry(parent, name)
-	if err == unix.ENOENT {
+	if errors.Is(err, unix.ENOENT) {
 		return false, nil
 	}
 	if err != nil {
@@ -604,7 +604,7 @@ func (op *operation) recoverRemove(b *Host, parent *HostFile) error {
 
 func (op *operation) recoverConvert(b *Host, source, target *HostFile) error {
 	body, err := op.openBody(b)
-	if err == unix.ENOENT {
+	if errors.Is(err, unix.ENOENT) {
 		// Nothing moved: the source name must still denote the original inode.
 		id, exists, nameErr := op.nameAt(source, op.Source.Name)
 		if nameErr != nil {

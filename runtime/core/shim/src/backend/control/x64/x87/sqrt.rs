@@ -3,7 +3,7 @@ use super::arithmetic::ArithmeticLabels;
 use super::*;
 
 impl Compiler {
-    pub(super) fn x87_sqrt(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
+    pub(super) fn x87_sqrt(&mut self, instruction: &Instruction) {
         let labels = ArithmeticLabels {
             finite: self.code.new_dynamic_label(),
             finish: self.code.new_dynamic_label(),
@@ -37,7 +37,6 @@ impl Compiler {
         self.x87_apply_exceptions(instruction);
         self.x87_arithmetic_condition();
         self.x87_write_stack(instruction, 0, false);
-        Ok(())
     }
 
     fn x87_sqrt_special(&mut self, labels: &ArithmeticLabels) {

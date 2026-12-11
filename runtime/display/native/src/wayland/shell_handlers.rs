@@ -42,8 +42,7 @@ pub(super) fn compute_popup_rect(
     let out_h = state.output.config.logical_height();
     let parent_origin = popup
         .get_parent_surface()
-        .map(|ps| xdg_geometry_origin(state, &ps))
-        .unwrap_or((0, 0));
+        .map_or((0, 0), |ps| xdg_geometry_origin(state, &ps));
 
     let mut rect = if positioner.constraint_adjustment.is_empty() {
         positioner.get_geometry()
@@ -350,12 +349,7 @@ impl WlrLayerShellHandler for CompositorState {
 
     fn new_popup(&mut self, _parent: LayerSurface, popup: PopupSurface) {
         if let Some(ShellSurfaceTag::Popup(pid)) = shell_tag(popup.wl_surface()) {
-            let pos = self
-                .shell
-                .popups
-                .get(&pid)
-                .map(|p| p.positioner)
-                .unwrap_or_default();
+            let pos = self.shell.popups.get(&pid).map_or_default(|p| p.positioner);
             let rect = compute_popup_rect(self, &popup, pos);
             if let Some(p) = self.shell.popups.get_mut(&pid) {
                 p.rel_x = rect.loc.x;

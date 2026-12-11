@@ -64,7 +64,11 @@ impl Compiler {
         });
         let mut bindings: Vec<_> = operand.committed_bindings().collect();
         if target == 17 {
-            bindings.push(self.load_result_binding(destination, destination_width, partial)?);
+            bindings.push(Self::load_result_binding(
+                destination,
+                destination_width,
+                partial,
+            )?);
         }
         self.memory_checkpoint(instruction, &bindings);
         self.commit_base(instruction, &operand, &mut bindings)?;
@@ -150,7 +154,6 @@ impl Compiler {
     }
 
     fn load_result_binding(
-        &self,
         destination: Register,
         width: Width,
         partial: bool,

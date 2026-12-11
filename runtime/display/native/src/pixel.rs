@@ -237,7 +237,7 @@ pub fn parse_gles_version(version: &str) -> Option<(u32, u32)> {
     let token = rest.split_whitespace().next()?;
     let (maj, min) = token.split_once('.')?;
     let major = maj.parse::<u32>().ok()?;
-    let minor_digits: String = min.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let minor_digits: String = min.chars().take_while(char::is_ascii_digit).collect();
     let minor = minor_digits.parse::<u32>().ok()?;
     Some((major, minor))
 }

@@ -6,10 +6,7 @@ use super::*;
     reason = "dynasm dynamic register operands generate conversions"
 )]
 impl Compiler {
-    pub(in crate::backend) fn x64_cpuid(
-        &mut self,
-        instruction: &Instruction,
-    ) -> Result<(), CompileError> {
+    pub(in crate::backend) fn x64_cpuid(&mut self, instruction: &Instruction) {
         const BASIC_ECX: u32 =
             (1 << 0) | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 22) | (1 << 23);
         const BASIC_EDX: u32 = (1 << 0)
@@ -71,7 +68,6 @@ impl Compiler {
         self.code.dynamic_label(end);
         self.code.push_u32(0xd51b_4200 | 17);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        Ok(())
     }
 
     fn x64_cpuid_result(&mut self, values: [u32; 4]) {

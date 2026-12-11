@@ -134,6 +134,12 @@ impl Aliases {
                 left,
                 source,
                 ..
+            }
+            | VectorOp::InsertLane {
+                destination,
+                left,
+                source,
+                ..
             } => {
                 *vectors |= Self::vector_mask(destination.into(), 1)?
                     | Self::vector_mask(left.into(), 1)?
@@ -276,16 +282,6 @@ impl Aliases {
                 *vectors |=
                     Self::vector_mask(register.into(), 1)? | Self::vector_mask(left.into(), 1)?;
                 Self::use_address(address, gpr, slots)?;
-            }
-            VectorOp::InsertLane {
-                destination,
-                left,
-                source,
-                ..
-            } => {
-                *vectors |= Self::vector_mask(destination.into(), 1)?
-                    | Self::vector_mask(left.into(), 1)?
-                    | Self::vector_mask(source.into(), 1)?;
             }
             VectorOp::FpBinary {
                 destination,

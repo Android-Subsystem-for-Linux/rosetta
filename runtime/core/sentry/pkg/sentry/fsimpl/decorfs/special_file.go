@@ -50,7 +50,7 @@ type specialFileFD struct {
 
 func newSpecialFileFD(h handle, mnt *vfs.Mount, d *dentry, flags uint32, creds *auth.Credentials) (*specialFileFD, error) {
 	fd := &specialFileFD{handle: h}
-	fd.LockFD.Init(&d.inode.locks)
+	fd.Init(&d.inode.locks)
 	if err := fdnotifier.AddFD(h.fd, &fd.queue); err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (fd *specialFileFD) EventUnregister(e *waiter.Entry) {
 	}
 }
 
-func (fd *specialFileFD) Epollable() bool { return true }
+func (*specialFileFD) Epollable() bool { return true }
 
 func (fd *specialFileFD) Read(ctx context.Context, dst usermem.IOSequence, opts vfs.ReadOptions) (int64, error) {
 	if opts.Flags&^linux.RWF_HIPRI != 0 {
@@ -145,7 +145,7 @@ func (fd *specialFileFD) Write(ctx context.Context, src usermem.IOSequence, opts
 	return n, err
 }
 
-func (fd *specialFileFD) updateMetadata(ctx context.Context) error {
+func (fd *specialFileFD) updateMetadata(_ context.Context) error {
 	d := fd.dentry()
 	d.inode.metadataMu.Lock()
 	defer d.inode.metadataMu.Unlock()

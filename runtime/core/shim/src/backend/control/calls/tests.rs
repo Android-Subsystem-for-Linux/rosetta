@@ -30,14 +30,13 @@ fn linear_calls_keep_the_existing_cold_capture() {
             .iter()
             .any(|point| point.pc == Pc::TargetConstant(0x1000))
     );
-    let words: Vec<_> = code
+    let has_guard = code
         .code()
         .as_chunks::<4>()
         .0
         .iter()
-        .map(|word| u32::from_le_bytes(*word))
-        .collect();
-    assert!(!words.contains(&0xca11_03d1)); // no RET LR equality guard.
+        .any(|word| u32::from_le_bytes(*word) == 0xca11_03d1);
+    assert!(!has_guard); // no RET LR equality guard.
 }
 
 #[test]

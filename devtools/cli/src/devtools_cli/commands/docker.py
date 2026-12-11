@@ -211,7 +211,9 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
 
     def _on_conn(conn: AsyncLocalConn) -> None:
         if cancel.cancelled:
-            asyncio.create_task(conn.close())
+            close_task = asyncio.create_task(conn.close())
+            active_tasks.add(close_task)
+            close_task.add_done_callback(active_tasks.discard)
             return
 
         async def _worker() -> None:

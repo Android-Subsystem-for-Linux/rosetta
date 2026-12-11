@@ -108,7 +108,7 @@ impl Compiler {
         preserve: u32,
     ) -> Result<(), CompileError> {
         if self.native_lse {
-            self.x64_atomic_read(instruction, width, preserve, 25)?;
+            self.x64_atomic_read(instruction, width, preserve, 25);
             dynasm!(self.code; .arch aarch64; mov x17, x25);
             let attempt = self.code.new_dynamic_label();
             let retry = self.code.new_dynamic_label();
@@ -136,13 +136,12 @@ impl Compiler {
             self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             dynasm!(self.code; .arch aarch64; mov x17, x25; b =>attempt);
             self.code.dynamic_label(done);
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         } else {
             let attempt = self.code.new_dynamic_label();
             let success = self.code.new_dynamic_label();
             self.code.dynamic_label(attempt);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            self.x64_exclusive_read(instruction, width, preserve, 25)?;
+            self.x64_exclusive_read(instruction, width, preserve, 25);
             self.x64_atomic_add_value(width);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
             self.x64_exclusive_store(width, 17, 26, 23);
@@ -164,8 +163,8 @@ impl Compiler {
             );
 
             self.write(source, 25, width)?;
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
 
@@ -186,7 +185,7 @@ impl Compiler {
         self.x64_atomic_begin_exclusive(instruction, preserve)?;
         dynasm!(self.code; .arch aarch64; mov x16, x23);
         self.x64_write_probe(instruction, width.bits() / 8, true);
-        self.x64_atomic_read(instruction, width, preserve, 25)?;
+        self.x64_atomic_read(instruction, width, preserve, 25);
         self.x64_atomic_add_value(width);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         self.x64_atomic_store(width, 26, 23);

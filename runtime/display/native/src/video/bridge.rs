@@ -66,7 +66,7 @@ impl Drop for PendingGuard {
         if self.armed {
             self.pending
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&self.request_id);
         }
     }
@@ -90,7 +90,10 @@ impl VideoCommandBridge {
     }
 
     pub fn send(&self, cmd: NativeVideoCommand) {
-        let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(tx) = guard.as_ref() {
             let _ = tx.send(cmd);
         }
@@ -103,18 +106,21 @@ impl VideoCommandBridge {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let (reply_tx, reply_rx) = oneshot::channel();
         {
-            let tx_guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+            let tx_guard = self
+                .tx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(tx) = tx_guard.as_ref() else {
                 return Err("video command bridge closed".into());
             };
             self.pending
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(request_id, reply_tx);
             if tx.send(make_cmd(request_id)).is_err() {
                 self.pending
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&request_id);
                 return Err("video command receiver dropped".into());
             }
@@ -133,7 +139,7 @@ impl VideoCommandBridge {
         let waiter = self
             .pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&request_id);
         if let Some(tx) = waiter {
             let _ = tx.send(match error {
@@ -148,10 +154,13 @@ impl VideoCommandBridge {
     }
 
     pub fn close(&self) {
-        self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
     }
 }

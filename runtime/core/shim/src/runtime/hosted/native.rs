@@ -31,14 +31,13 @@ impl Executor {
         let join = thread::Builder::new()
             .name(format!("a64-exec-{id}"))
             .spawn(move || {
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    service.native(id, message_address, interrupt, sender, gate)
+                if let Ok(result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    service.native(id, message_address, interrupt, &sender, &gate)
                 })) {
-                    Ok(result) => result,
-                    Err(_) => {
-                        log::error!("hosted native thread panicked: id={id}");
-                        std::process::abort()
-                    }
+                    result
+                } else {
+                    log::error!("hosted native thread panicked: id={id}");
+                    std::process::abort()
                 }
             });
         drop(mask);
@@ -109,8 +108,8 @@ impl State {
         id: u32,
         message_address: u64,
         interrupt: OwnedFd,
-        ready: mpsc::SyncSender<io::Result<(i32, Arc<Wake>)>>,
-        start: mpsc::Receiver<Start>,
+        ready: &mpsc::SyncSender<io::Result<(i32, Arc<Wake>)>>,
+        start: &mpsc::Receiver<Start>,
     ) -> io::Result<()> {
         let execution = (|| {
             mask::BirthMask::execution()?;

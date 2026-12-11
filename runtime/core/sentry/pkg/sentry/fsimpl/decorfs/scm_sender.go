@@ -4,6 +4,7 @@ package decorfs
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"time"
@@ -278,11 +279,11 @@ func writeAllToGuestPipe(ctx context.Context, guestPipe *pipe.VFSPipeFD, pending
 			if len(pending) == 0 {
 				return true
 			}
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				continue
 			}
 		}
-		if err == linuxerr.ErrWouldBlock {
+		if errors.Is(err, linuxerr.ErrWouldBlock) {
 			if !registered {
 				writeEntry, writeCh = waiter.NewChannelEntry(waiter.WritableEvents | waiter.EventErr)
 				_ = guestPipe.EventRegister(&writeEntry)
@@ -340,10 +341,10 @@ func pumpGuestToHostPipe(ctx context.Context, hostWriteFD int, guestFile *vfs.Fi
 			}
 			continue
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return
 		}
-		if err != linuxerr.ErrWouldBlock {
+		if !errors.Is(err, linuxerr.ErrWouldBlock) {
 			return
 		}
 		if fdnotifier.NonBlockingPoll(int32(hostWriteFD), waiter.EventErr|waiter.EventHUp) != 0 {

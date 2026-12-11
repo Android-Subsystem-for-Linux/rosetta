@@ -18,6 +18,7 @@ package decorfs
 
 import (
 	goContext "context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -128,7 +129,7 @@ func (fd *specialFileFD) savePipeData(ctx context.Context) error {
 			fd.buf = append(fd.buf, buf[:n]...)
 		}
 		if err != nil {
-			if err == io.EOF || linuxerr.Equals(linuxerr.EAGAIN, err) {
+			if errors.Is(err, io.EOF) || linuxerr.Equals(linuxerr.EAGAIN, err) {
 				break
 			}
 			return err
@@ -203,7 +204,7 @@ func (d *dentry) prepareSaveDeletedRegularFile(ctx context.Context) error {
 		n, err := h.readToBlocksAt(ctx, safemem.BlockSeqOf(safemem.BlockFromSafeSlice(d.inode.savedDeletedData[done:])), done)
 		done += n
 		if err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				break
 			}
 			return fmt.Errorf("failed to read deleted file %q: %w", genericDebugPathname(d.inode.fs, d), err)
@@ -251,7 +252,7 @@ func (d *dentry) beforeSave() {
 }
 
 // BeforeResume implements vfs.FilesystemImplSaveRestoreExtension.BeforeResume.
-func (fs *filesystem) BeforeResume(ctx context.Context) {
+func (fs *filesystem) BeforeResume(_ context.Context) {
 	for d := range fs.savedDeletedOpenDentries {
 		d.inode.savedDeletedData = nil
 	}
@@ -356,7 +357,7 @@ func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRest
 
 	for leafD, name := range filesToDelete {
 		if err := leafD.parent.Load().inode.host.file.Unlink(name, 0 /* flags */); err != nil {
-			return fmt.Errorf("failed to clean up recreated deleted file %q: %v", genericDebugPathname(fs, leafD), err)
+			return fmt.Errorf("failed to clean up recreated deleted file %q: %w", genericDebugPathname(fs, leafD), err)
 		}
 	}
 	for len(dirsToDelete) > 0 {
@@ -373,7 +374,7 @@ func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRest
 			// The name in dirsToDelete is the one used to create the temporary
 			// directory, which may differ from leafD.name.
 			if err := leafD.parent.Load().inode.host.file.Unlink(dirsToDelete[leafD], linux.AT_REMOVEDIR); err != nil {
-				return fmt.Errorf("failed to clean up recreated deleted directory %q: %v", genericDebugPathname(fs, leafD), err)
+				return fmt.Errorf("failed to clean up recreated deleted directory %q: %w", genericDebugPathname(fs, leafD), err)
 			}
 			delete(dirsToDelete, leafD)
 		}
@@ -414,7 +415,7 @@ func (d *dentry) restoreFile(ctx context.Context, opts *vfs.CompleteRestoreOptio
 	file, err := parent.Lookup(d.name)
 	if err != nil {
 		if !d.isDir() || !d.forMountpoint {
-			return fmt.Errorf("failed to walk %q of type %#o in mount %q: %w", genericDebugPathname(it.fs, d), linux.FileMode(it.inode.fileType()), it.fs.source, err)
+			return fmt.Errorf("failed to walk %q of type %#o in mount %q: %w", genericDebugPathname(it.fs, d), linux.FileMode(it.fileType()), it.fs.source, err)
 		}
 		// Recreate directories that were created for mount points, since a
 		// restore does not mount again.
@@ -458,7 +459,7 @@ func (i *hostInode) restoreFile(ctx context.Context, file *HostFile, opts *vfs.C
 	defer i.metadataMu.Unlock()
 	if i.isRegularFile() {
 		if opts.ValidateFileSizes {
-			if i.size.RacyLoad() != uint64(stat.Size) {
+			if i.size.RacyLoad() != stat.Size {
 				return vfs.ErrCorruption{Err: fmt.Errorf("decorfs.dentry(%q in mount %q).restoreFile: file size validation failed: size changed from %d to %d", genericDebugPathname(i.fs, d), i.fs.source, i.size.Load(), stat.Size)}
 			}
 		}

@@ -22,10 +22,10 @@ func (d *dentry) listXattr(ctx context.Context, size uint64) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return d.visibleHostXattrs(ctx, names, size)
+	return visibleHostXattrs(ctx, names, size)
 }
 
-func (d *dentry) visibleHostXattrs(ctx context.Context, names []string, size uint64) ([]string, error) {
+func visibleHostXattrs(ctx context.Context, names []string, size uint64) ([]string, error) {
 	kept := make([]string, 0, len(names))
 	var length uint64
 	for _, name := range names {
@@ -41,7 +41,7 @@ func (d *dentry) visibleHostXattrs(ctx context.Context, names []string, size uin
 	return kept, nil
 }
 
-func (d *dentry) fixupHostXattr(creds *auth.Credentials, opts *vfs.GetXattrOptions, value string) (string, error) {
+func fixupHostXattr(creds *auth.Credentials, opts *vfs.GetXattrOptions, value string) (string, error) {
 	if opts.Name == linux.XATTR_SECURITY_CAPABILITY {
 		var err error
 		value, err = auth.FixupVfsCapDataOnGet(creds, value)
@@ -55,7 +55,7 @@ func (d *dentry) fixupHostXattr(creds *auth.Credentials, opts *vfs.GetXattrOptio
 	return value, nil
 }
 
-func (d *dentry) getXattr(ctx context.Context, creds *auth.Credentials, opts *vfs.GetXattrOptions) (string, error) {
+func (d *dentry) getXattr(_ context.Context, creds *auth.Credentials, opts *vfs.GetXattrOptions) (string, error) {
 	if d.inode.isSynthetic() {
 		return "", linuxerr.ENODATA
 	}
@@ -75,10 +75,10 @@ func (d *dentry) getXattr(ctx context.Context, creds *auth.Credentials, opts *vf
 	if err != nil {
 		return "", err
 	}
-	return d.fixupHostXattr(creds, opts, value)
+	return fixupHostXattr(creds, opts, value)
 }
 
-func (d *dentry) setXattr(ctx context.Context, creds *auth.Credentials, opts *vfs.SetXattrOptions) error {
+func (d *dentry) setXattr(_ context.Context, creds *auth.Credentials, opts *vfs.SetXattrOptions) error {
 	if d.inode.isSynthetic() {
 		return linuxerr.EPERM
 	}
@@ -91,18 +91,18 @@ func (d *dentry) setXattr(ctx context.Context, creds *auth.Credentials, opts *vf
 		return err
 	}
 	if opts.Name == linux.XATTR_SECURITY_CAPABILITY {
-		copy := *opts
+		adjusted := *opts
 		var err error
-		copy.Value, err = auth.FixupVfsCapDataOnSet(creds, opts.Value, auth.KUID(d.inode.uid.RacyLoad()), auth.KGID(d.inode.gid.RacyLoad()))
+		adjusted.Value, err = auth.FixupVfsCapDataOnSet(creds, opts.Value, auth.KUID(d.inode.uid.RacyLoad()), auth.KGID(d.inode.gid.RacyLoad()))
 		if err != nil {
 			return err
 		}
-		opts = &copy
+		opts = &adjusted
 	}
 	return d.inode.host.file.SetXattr(opts.Name, opts.Value, opts.Flags)
 }
 
-func (d *dentry) removeXattr(ctx context.Context, creds *auth.Credentials, name string) error {
+func (d *dentry) removeXattr(_ context.Context, creds *auth.Credentials, name string) error {
 	if d.inode.isSynthetic() {
 		return linuxerr.EPERM
 	}

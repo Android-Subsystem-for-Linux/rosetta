@@ -77,7 +77,7 @@ func (d *layerDiffer) Apply(ctx context.Context, desc ocispec.Descriptor, mounts
 	}
 	// Closing a read-only blob or the processors after a read has nothing to report.
 	defer func() { _ = ra.Close() }()
-	r := io.Reader(content.NewReader(ra))
+	r := content.NewReader(ra)
 	if config.Progress != nil {
 		r = &progressReader{r: r, progress: config.Progress}
 	}
@@ -165,7 +165,7 @@ func (d *layerDiffer) writeLayerBlob(ctx context.Context, dir string, empty bool
 		}
 		return layer.Export(d.host, dir, w, config.SourceDateEpoch)
 	}
-	uncompressed, errOpen := d.streamTar(cw, writeTar, config, compressionType)
+	uncompressed, errOpen := streamTar(cw, writeTar, config, compressionType)
 	if errOpen != nil {
 		return ocispec.Descriptor{}, errOpen
 	}
@@ -198,7 +198,7 @@ func (d *layerDiffer) writeLayerBlob(ctx context.Context, dir string, empty bool
 	return ocispec.Descriptor{MediaType: config.MediaType, Size: info.Size, Digest: info.Digest}, nil
 }
 
-func (d *layerDiffer) streamTar(cw content.Writer, writeTar func(io.Writer) error, config *diff.Config, compressionType compression.Compression) (digest.Digest, error) {
+func streamTar(cw content.Writer, writeTar func(io.Writer) error, config *diff.Config, compressionType compression.Compression) (digest.Digest, error) {
 	if compressionType == compression.Uncompressed {
 		if err := writeTar(cw); err != nil {
 			return "", fmt.Errorf("writing layer diff: %w", err)

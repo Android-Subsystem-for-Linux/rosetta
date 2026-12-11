@@ -2,11 +2,7 @@
 use super::*;
 
 impl Compiler {
-    pub(in crate::backend) fn x64_direction_flag(
-        &mut self,
-        instruction: &Instruction,
-        set: bool,
-    ) -> Result<(), CompileError> {
+    pub(in crate::backend) fn x64_direction_flag(&mut self, instruction: &Instruction, set: bool) {
         let preserve = self.layout(Layout {
             preserve_deferred: true,
             ..Layout::default()
@@ -21,6 +17,5 @@ impl Compiler {
         }
         self.store64(16, Frame::FLAGS);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        Ok(())
     }
 }

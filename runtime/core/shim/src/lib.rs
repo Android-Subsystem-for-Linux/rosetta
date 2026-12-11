@@ -13,6 +13,7 @@ pub mod target;
 
 // 只读生成的共享布局含尚未接入的 sysmsg/queue 常量，不手写第二份字段。
 #[allow(dead_code)]
+#[allow(clippy::all, clippy::pedantic, clippy::nursery)]
 pub(crate) mod abi {
     include!(concat!(env!("OUT_DIR"), "/hosted_arm64.rs"));
 

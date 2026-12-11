@@ -46,7 +46,7 @@ func (r *Runtime) Connect(caller context.Context, network string, address netip.
 	case "tcp":
 		fd, relay, err = r.connectTCP(ctx, s, remote)
 	case "udp":
-		fd, relay, err = r.connectUDP(ctx, s, remote, address.Addr())
+		fd, relay, err = connectUDP(ctx, s, remote, address.Addr())
 	default:
 		err = fmt.Errorf("不支持 %q 网络", network)
 	}
@@ -81,7 +81,7 @@ func (r *Runtime) connectTCP(ctx context.Context, s *stack.Stack, remote tcpip.F
 	}, nil
 }
 
-func (r *Runtime) connectUDP(ctx context.Context, s *stack.Stack, remote tcpip.FullAddress, address netip.Addr) (int, func(), error) {
+func connectUDP(ctx context.Context, s *stack.Stack, remote tcpip.FullAddress, address netip.Addr) (int, func(), error) {
 	guest, err := gonet.DialUDP(s, nil, &remote, protocolOf(address))
 	if err != nil {
 		return -1, nil, err

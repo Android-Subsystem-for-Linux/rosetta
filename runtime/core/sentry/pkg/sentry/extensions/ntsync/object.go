@@ -1,6 +1,7 @@
 package ntsync
 
 import (
+	"errors"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -198,7 +199,7 @@ func (o *objectFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arc
 	all := o.lockOperation()
 	err := o.operate(command, &b, all)
 	o.unlockOperation(all)
-	if err != nil && err != linuxerr.EOWNERDEAD {
+	if err != nil && !errors.Is(err, linuxerr.EOWNERDEAD) {
 		return 0, err
 	}
 	if output != 0 {

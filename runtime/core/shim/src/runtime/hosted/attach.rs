@@ -14,7 +14,7 @@ const _: () = assert!(DEFAULT_CAPACITY <= MAXIMUM_CAPACITY);
 
 impl Executor {
     pub(super) fn attach(
-        config: Vec<u8>,
+        config: &[u8],
         mut fds: Vec<OwnedFd>,
         trusted_uid: u32,
         cache_directory: Option<std::path::PathBuf>,
@@ -23,7 +23,7 @@ impl Executor {
         if *attached || fds.len() != 3 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        let config = Bootstrap::decode(config.as_slice())
+        let config = Bootstrap::decode(config)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         Self::attach_stage(
             "validate hosted bootstrap",

@@ -41,7 +41,7 @@ pub(super) fn run() -> io::Result<()> {
         Bootstrap::decode(config.as_slice())
     );
     let executor = match Executor::new(
-        config,
+        &config,
         descriptors
             .into_iter()
             .map(IntoRawFd::into_raw_fd)

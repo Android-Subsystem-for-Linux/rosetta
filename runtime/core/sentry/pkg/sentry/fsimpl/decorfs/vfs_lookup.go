@@ -385,7 +385,7 @@ func (fs *filesystem) GetParentDentryAt(ctx context.Context, rp *vfs.ResolvingPa
 }
 
 // PrependPath implements vfs.FilesystemImpl.PrependPath.
-func (fs *filesystem) PrependPath(ctx context.Context, vfsroot, vd vfs.VirtualDentry, b *fspath.Builder) error {
+func (fs *filesystem) PrependPath(_ context.Context, vfsroot, vd vfs.VirtualDentry, b *fspath.Builder) error {
 	return genericPrependPath(fs, vfsroot, vd.Mount(), vd.Dentry().Impl().(*dentry), b)
 }
 
@@ -426,7 +426,7 @@ func (fs *filesystem) WalkAncestors(d *vfs.Dentry, visit func(*vfs.Dentry) bool)
 }
 
 // CachedChild implements vfs.FilesystemImpl.CachedChild.
-func (fs *filesystem) CachedChild(d *vfs.Dentry, name string) *vfs.Dentry {
+func (*filesystem) CachedChild(d *vfs.Dentry, name string) *vfs.Dentry {
 	parent := d.Impl().(*dentry)
 	parent.childrenMu.Lock()
 	defer parent.childrenMu.Unlock()

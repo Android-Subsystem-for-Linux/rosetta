@@ -21,7 +21,7 @@ func (v *videoFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch
 	addr := args[2].Pointer()
 	switch cmd {
 	case vidiocQueryCap:
-		return 0, v.ioctlQueryCap(ctx, io, addr)
+		return 0, ioctlQueryCap(ctx, io, addr)
 	case vidiocEnumFmt:
 		return 0, v.ioctlEnumFmt(ctx, io, addr)
 	case vidiocEnumFrameSizes:
@@ -67,13 +67,13 @@ func (v *videoFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch
 	case vidiocGExtCtrls:
 		return 0, v.ioctlGExtCtrls(ctx, io, addr)
 	case vidiocGParm, vidiocSParm:
-		return 0, v.ioctlStreamParm(ctx, io, addr)
+		return 0, ioctlStreamParm(ctx, io, addr)
 	default:
 		return 0, linuxerr.ENOTTY
 	}
 }
 
-func (v *videoFD) ioctlQueryCap(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
+func ioctlQueryCap(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeCapability]byte
 	copy(buf[0:16], driverName)
 	copy(buf[16:48], cardName)
@@ -142,8 +142,8 @@ func (v *videoFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr h
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	var maxW, maxH uint32
-	if cap, ok := v.findCodecCap(fourcc); ok {
-		maxW, maxH = cap.maxWidth, cap.maxHeight
+	if codec, ok := v.findCodecCap(fourcc); ok {
+		maxW, maxH = codec.maxWidth, codec.maxHeight
 	} else if fourcc == pixFmtNV12 || (fourcc == pixFmtP010 && v.supportsP010()) {
 		for _, c := range v.caps {
 			maxW = max(maxW, c.maxWidth)
@@ -204,14 +204,14 @@ func (v *videoFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr host
 		if commit && v.streamingOutput {
 			return linuxerr.EBUSY
 		}
-		cap, ok := v.findCodecCap(reqFourCC)
+		codec, ok := v.findCodecCap(reqFourCC)
 		if !ok {
-			cap = v.caps[0]
-			if fourcc, _, fOK := codecIDToFourCC(cap.codecID); fOK {
+			codec = v.caps[0]
+			if fourcc, _, fOK := codecIDToFourCC(codec.codecID); fOK {
 				reqFourCC = fourcc
 			}
 		}
-		w, h := clampDims(reqW, reqH, cap.maxWidth, cap.maxHeight)
+		w, h := clampDims(reqW, reqH, codec.maxWidth, codec.maxHeight)
 		sz := min(max(reqSize, defaultOutBufSz), maxOutBufSz)
 		if commit {
 			if v.decoderCreated && !v.streamingOutput && !v.streamingCap {
@@ -512,7 +512,7 @@ func (v *videoFD) ioctlGExtCtrls(ctx context.Context, io usermem.IO, addr hostar
 	return nil
 }
 
-func (v *videoFD) ioctlStreamParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
+func ioctlStreamParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeStreamParm]byte
 	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
 		return err

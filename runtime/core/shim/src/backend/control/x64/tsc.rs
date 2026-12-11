@@ -2,10 +2,7 @@
 use super::*;
 
 impl Compiler {
-    pub(in crate::backend) fn x64_rdtsc(
-        &mut self,
-        instruction: &Instruction,
-    ) -> Result<(), CompileError> {
+    pub(in crate::backend) fn x64_rdtsc(&mut self, instruction: &Instruction) {
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         // MRS X16,CNTVCT_EL0；x16/x17只作本次读取的临时值。
         self.code.push_u32(0xd53b_e040 | 16);
@@ -15,6 +12,5 @@ impl Compiler {
             mov w2, w17
         );
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        Ok(())
     }
 }

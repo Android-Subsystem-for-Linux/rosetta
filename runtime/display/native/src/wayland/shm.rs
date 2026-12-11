@@ -349,7 +349,6 @@ impl Dispatch2<WlShmPool, CompositorState> for ShmPoolUserData {
                 }
                 pool.resize(size as usize);
             }
-            wl_shm_pool::Request::Destroy => {}
             _ => {}
         }
     }

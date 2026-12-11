@@ -13,6 +13,11 @@ _DEFAULT_DISABLED_ISSUES = [
     "MissingVersion",
 ]
 
+_DEFAULT_ENABLED_ISSUES = [
+    "StopShip",
+    "UnusedIds",
+]
+
 def _android_lint_test_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     cp_sets = [depset([android_sdk.android_jar]), depset(ctx.files._kotlin_stdlib)]
@@ -54,6 +59,8 @@ def _android_lint_test_impl(ctx):
     ]
     for issue in _DEFAULT_DISABLED_ISSUES + ctx.attr.disabled_issues:
         lines.append('  --disable "%s" \\' % issue)
+    for issue in _DEFAULT_ENABLED_ISSUES + ctx.attr.enabled_issues:
+        lines.append('  --enable "%s" \\' % issue)
     if ctx.file.manifest:
         lines.append('  --manifest "%s" \\' % ctx.file.manifest.short_path)
     if ctx.file.lint_config:
@@ -95,6 +102,7 @@ android_lint_test = rule(
         "manifest": attr.label(allow_single_file = [".xml"]),
         "lint_config": attr.label(allow_single_file = [".xml"]),
         "disabled_issues": attr.string_list(),
+        "enabled_issues": attr.string_list(),
         "deps": attr.label_list(providers = [JavaInfo]),
         "compile_sdk": attr.int(default = ANDROID_COMPILE_SDK),
         "min_sdk": attr.int(default = ANDROID_MIN_SDK),

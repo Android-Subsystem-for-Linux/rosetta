@@ -52,7 +52,7 @@ func (r *inodeRefs) InitRefs() {
 }
 
 // RefType implements refs.CheckedObject.RefType.
-func (r *inodeRefs) RefType() string {
+func (*inodeRefs) RefType() string {
 	return fmt.Sprintf("%T", inodeobj)[1:]
 }
 
@@ -62,7 +62,7 @@ func (r *inodeRefs) LeakMessage() string {
 }
 
 // LogRefs implements refs.CheckedObject.LogRefs.
-func (r *inodeRefs) LogRefs() bool {
+func (*inodeRefs) LogRefs() bool {
 	return inodeenableLogging
 }
 

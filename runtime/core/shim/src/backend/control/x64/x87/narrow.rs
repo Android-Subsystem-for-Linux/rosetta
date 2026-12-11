@@ -7,7 +7,7 @@ impl Compiler {
         instruction: &Instruction,
         width: X87Width,
         pop: bool,
-    ) -> Result<(), CompileError> {
+    ) {
         dynasm!(self.code; .arch aarch64; fmov x16, d16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         if width == X87Width::Single {
@@ -21,7 +21,6 @@ impl Compiler {
         } else {
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
-        Ok(())
     }
 
     pub(super) fn x87_narrow_value(&mut self, width: X87Width) {

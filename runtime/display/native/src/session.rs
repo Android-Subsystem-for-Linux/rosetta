@@ -187,7 +187,10 @@ struct RunningSession {
 
 impl RunningSession {
     fn with_wayland(&self, f: impl FnOnce(&WaylandServer)) {
-        let guard = self.wayland.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .wayland
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(wayland) = guard.as_ref() {
             f(wayland);
         }
@@ -199,7 +202,7 @@ impl RunningSession {
         let wayland = self
             .wayland
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(mut wl) = wayland {
             wl.stop();
@@ -209,7 +212,7 @@ impl RunningSession {
         let kumquat = self
             .kumquat
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(mut kq) = kumquat {
             kq.stop();
@@ -277,12 +280,10 @@ fn start_display_stack(
         vulkan_supported: probed_vulkan.is_some(),
         vulkan_device: probed_vulkan
             .as_ref()
-            .map(|v| v.device_name.clone())
-            .unwrap_or_default(),
+            .map_or_default(|v| v.device_name.clone()),
         vulkan_version: probed_vulkan
             .as_ref()
-            .map(|v| v.api_version_string.clone())
-            .unwrap_or_default(),
+            .map_or_default(|v| v.api_version_string.clone()),
         zink_capable: probed_vulkan.as_ref().is_some_and(|v| v.zink_capable),
         video_decode_supported,
     };
@@ -359,7 +360,7 @@ impl NativeDisplaySession {
     fn running(&self) -> Option<Arc<RunningSession>> {
         self.inner
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .cloned()
     }
@@ -367,7 +368,7 @@ impl NativeDisplaySession {
     fn video_server(&self) -> Option<Arc<VideoServer>> {
         self.video
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .cloned()
     }
@@ -677,9 +678,10 @@ impl NativeDisplaySession {
         }
     }
 
+    #[allow(clippy::needless_pass_by_value)] // UniFFI exported signature
     pub fn video_on_error(&self, decoder_id: u64, generation: u64, reason: String) {
         if let Some(srv) = self.video_server() {
-            srv.on_error(decoder_id, generation, reason);
+            srv.on_error(decoder_id, generation, &reason);
         }
     }
 
@@ -696,13 +698,21 @@ impl NativeDisplaySession {
     }
 
     pub async fn shutdown(&self) {
-        let video_srv = self.video.write().unwrap_or_else(|e| e.into_inner()).take();
+        let video_srv = self
+            .video
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(srv) = video_srv {
             srv.shutdown().await;
         }
         self.video_bridge.close();
 
-        let running = self.inner.write().unwrap_or_else(|e| e.into_inner()).take();
+        let running = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(running) = running {
             let _ = task::spawn_blocking(move || running.stop_blocking()).await;
         }

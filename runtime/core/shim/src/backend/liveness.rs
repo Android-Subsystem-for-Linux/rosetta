@@ -372,12 +372,8 @@ impl Compiler {
                 destination: Operand::Value(_),
                 ..
             } => Effect::writes(CF),
-            X64Set { condition, .. } => Effect {
-                writes: 0,
-                kills: 0,
-                reads: Self::x64_flag_mask_for(*condition),
-            },
-            X64Cmov {
+            X64Set { condition, .. }
+            | X64Cmov {
                 condition,
                 source: Operand::Value(_),
                 ..
@@ -428,8 +424,8 @@ impl Compiler {
             | X64ZeroUpper { .. }
             | X64DirectionFlag { .. }
             | Vector(_)
-            | Vex { .. } => Effect::NONE,
-            X64ShiftX {
+            | Vex { .. }
+            | X64ShiftX {
                 source: Operand::Value(_),
                 ..
             }
@@ -493,8 +489,8 @@ impl Compiler {
             Operation::X64Unary {
                 destination: Operand::Value(Value::Register(register)),
                 ..
-            } => plain(register),
-            Operation::X64Multiply {
+            }
+            | Operation::X64Multiply {
                 destination: Some(register),
                 left: Operand::Value(_),
                 right: Operand::Value(_),

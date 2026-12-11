@@ -40,7 +40,7 @@ impl Compiler {
             &targets,
             &continuations[..],
         );
-        let compiler = Self::assemble_fitting(input, target, aliases, chainable, shadows.clone())?;
+        let compiler = Self::assemble_fitting(input, target, aliases, chainable, &shadows)?;
         let artifact =
             compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)?;
         if shadows.is_empty() || shadows.verify(artifact.code(), &artifact.native_entries()) {
@@ -63,7 +63,7 @@ impl Compiler {
             target,
             aliases,
             chainable,
-            shadow::Shadows::default(),
+            &shadow::Shadows::default(),
         )?;
         compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)
     }
@@ -80,7 +80,7 @@ impl Compiler {
         target: Target,
         aliases: aliases::Aliases,
         chainable: bool,
-        shadows: shadow::Shadows,
+        shadows: &shadow::Shadows,
     ) -> Result<Self, CompileError> {
         let assemble = |aliases, layout| {
             Self::assemble(

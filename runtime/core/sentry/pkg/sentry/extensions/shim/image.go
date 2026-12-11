@@ -135,7 +135,7 @@ func (fd *imageFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx,
 
 func (*imageFD) SetStat(context.Context, vfs.SetStatOptions) error { return linuxerr.EPERM }
 
-func (fd *imageFD) ConfigureMMap(ctx context.Context, opts *memmap.MMapOpts) error {
+func (fd *imageFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
 	if opts.Offset >= ImageSize || opts.Length > ImageSize-opts.Offset {
 		return linuxerr.EINVAL
 	}
