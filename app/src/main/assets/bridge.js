@@ -65,21 +65,42 @@
 	}
 	if (!bridge) return;
 
-	// Stock Android 10 WebView (Chromium 74-75) lacks prefers-color-scheme, causing
-	// mode-watcher's `(prefers-color-scheme: light)` check to stay false and lock to dark.
+	// Android WebView's native prefers-color-scheme is inconsistent across API 29-32 and
+	// older Chromium builds (74-75 lack it; 76-104 with FORCE_DARK_OFF or API 29-32 with
+	// algorithmic darkening disabled stay locked to light). Always drive it from host uiMode.
 	var systemScheme = null;
-	if (
-		typeof window.matchMedia === 'function' &&
-		!window.matchMedia('(prefers-color-scheme: light)').matches &&
-		!window.matchMedia('(prefers-color-scheme: dark)').matches
-	) {
+	if (typeof window.matchMedia === 'function') {
 		(function installColorSchemeShim() {
 			var nativeMatchMedia = window.matchMedia.bind(window);
-			var currentDark = false;
+			var currentDark = !!nativeMatchMedia('(prefers-color-scheme: dark)').matches;
 			var queries = [];
 			function parseScheme(query) {
 				var m = /^\s*\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)\s*$/i.exec(String(query || ''));
 				return m ? m[1].toLowerCase() : null;
+			}
+			function createChangeEvent(mql) {
+				return {
+					type: 'change',
+					media: mql.media,
+					matches: mql.matches,
+					target: mql,
+					currentTarget: mql,
+					bubbles: false,
+					cancelable: false,
+					cancelBubble: false,
+					defaultPrevented: false,
+					timeStamp: Date.now(),
+					composedPath: function () {
+						return [mql];
+					},
+					preventDefault: function () {},
+					stopPropagation: function () {
+						this.cancelBubble = true;
+					},
+					stopImmediatePropagation: function () {
+						this.cancelBubble = true;
+					}
+				};
 			}
 			window.matchMedia = function (query) {
 				var target = parseScheme(query);
@@ -117,10 +138,11 @@
 				currentDark = darkVal;
 				for (var i = 0; i < queries.length; i++) {
 					var entry = queries[i];
-					var evt = { matches: entry.mql.matches, media: entry.mql.media };
-					if (typeof entry.mql.onchange === 'function') entry.mql.onchange(evt);
+					var mql = entry.mql;
+					var evt = createChangeEvent(mql);
+					if (typeof mql.onchange === 'function') mql.onchange.call(mql, evt);
 					var copy = entry.listeners.slice();
-					for (var j = 0; j < copy.length; j++) copy[j](evt);
+					for (var j = 0; j < copy.length; j++) copy[j].call(mql, evt);
 				}
 			};
 		})();

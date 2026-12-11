@@ -88,7 +88,7 @@ class DashboardHost @Inject constructor(
     /** Called on the main thread by [DashboardStartupTasks.warmDashboardBrowser]. */
     internal fun createBrowser(context: Context): DashboardBrowser {
         browser?.let { return it }
-        systemDark = isNightMode(context)
+        systemDark = isNightMode(ui?.activity ?: context)
         val created = DashboardBrowser(
             context = context,
             onBackStack = ::onBackStack,
