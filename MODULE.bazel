@@ -59,11 +59,6 @@ bazel_dep(name = "rules_flex", version = "0.4.1")
 # ---------------------------------------------------------------------------
 remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_deps")
 
-remote_deps.gradle_api(
-    name = "gradle_api",
-    wrapper = "//:gradle/wrapper/gradle-wrapper.properties",
-)
-
 remote_deps.file(
     name = "tini",
     downloaded_file_path = "tini",
@@ -238,7 +233,6 @@ use_repo(
     "detekt_cli_all",
     "detekt_core_src",
     "expat",
-    "gradle_api",
     "harmonyos_sans",
     "ktlint_cli_all",
     "libadrenotools",

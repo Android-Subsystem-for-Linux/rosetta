@@ -2,9 +2,9 @@
 
 [文档目录](../README.md) · [图形与媒体架构](../subsystems/media/architecture.md) · [Wayland 与桌面](../subsystems/media/wayland.md) · [渲染栈](../subsystems/media/rendering.md) · [硬件视频解码](../subsystems/media/video.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
-**本页汇总 `DisplayRole` 在真机上的完整实测性能与资源开销，覆盖空闲常驻成本、前台 `DisplayActivity` 实屏渲染（Tier 1 `ASurfaceControl` vs Tier 2 `NativeEglPresenter` 受控对比）、直连 Wayland 与嵌套 `labwc` 桌面、无头极限吞吐、硬件视频解码以及离屏 GPU 相对原生对照。**
+**本页汇总 `DisplayRole` 在真机上的完整实测性能与资源开销，覆盖空闲常驻成本、前台实屏渲染（Tier 1 `ASurfaceControl` vs Tier 2 `NativeEglPresenter` 受控对比）、直连 Wayland 与嵌套 `labwc` 桌面、无头极限吞吐、硬件视频解码以及离屏 GPU 相对原生对照。**
 
-核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，ARM64 多核 `top-app`；第 1–4 节基于合入单 Activity 前的 `DisplayActivity` 版本与 `rosetta_debug.apk`，源码 `867d03a8`、初版基线 `53924785`；第 2.4 节基于 `rosetta_release.apk`，源码 `0c32f579`）：
+核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，ARM64 多核 `top-app`；第 1–4 节样本采于单 Activity 重构前的历史提交 `867d03a8` 与 `rosetta_debug.apk`、初版基线 `53924785`；第 2.4 节基于 `rosetta_release.apk`，源码 `0c32f579`）：
 
 - **空闲常驻成本极低**：无头空闲 `DisplayRole` 占 **58.4 MiB PSS**（Graphics 2.1 MiB，38 线程，124 FD，CPU ~0.4%）；前台直连静态应用（`foot`）时 `rosetta-vsync` 与 `rosetta-wayland` 均为 **0.00% CPU**（零空闲 VSYNC 唤醒）。完整嵌套桌面（`labwc` + `swaybg` + `waybar` + `foot` + `mako`）静置时 `DisplayRole` 仅占 **3.4% CPU**（108.7 MiB PSS），主要待机 CPU 来自容器内 `waybar` 轮询触发的 Sentry（57.4%）与客体合成器（35.0%）。
 - **Tier 1（`ASurfaceControl` HWC `DEVICE` 零拷贝直出）全面领先且内存/App CPU 更低**：
@@ -19,13 +19,13 @@
 
 ## 1. 空闲与桌面待机开销（Adreno 619，实屏前台）
 
-下列前台样本采于独立 `DisplayActivity` 版本。现行单 Activity 的显示入口见[应用界面](../architecture/app-ui.md)。
+下列前台样本采于单 Activity 重构前的历史提交 `867d03a8`（当时显示页为独立 Activity；现行单 Activity 的显示入口为 `MainActivity` 内的 `DisplayScreen`，见[应用界面](../architecture/app-ui.md)）。
 
-条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），源码 `867d03a8`，`rosetta_debug.apk`（Rust `-Copt-level=2`、C++ gfxstream `opt`、Go `fastbuild`），ARM64 8 核，前台测试均在 `DisplayActivity` 可见（`top-app`）下通过 `/proc/<pid>/stat`、`/proc/<pid>/task/*/stat` 与 `dumpsys meminfo` 采样 5–10 秒；CPU% 以 `100% = 1 物理核` 计，PSS 单位为 MiB（`KiB / 1024`）。
+条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），源码 `867d03a8`，`rosetta_debug.apk`（Rust `-Copt-level=2`、C++ gfxstream `opt`、Go `fastbuild`），ARM64 8 核，前台测试均在显示界面可见（`top-app`）下通过 `/proc/<pid>/stat`、`/proc/<pid>/task/*/stat` 与 `dumpsys meminfo` 采样 5–10 秒；CPU% 以 `100% = 1 物理核` 计，PSS 单位为 MiB（`KiB / 1024`）。
 
 | 场景 | `DisplayRole` CPU%（核心线程） | `Sentry` CPU% | `SurfaceFlinger` CPU% | `App` CPU% | `DisplayRole` 总 PSS / Graphics / Native | 线程 / FD |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 无头空闲（容器已启动，未附着 `DisplayActivity`） | **0.4%**（`vsync` 0.0% / `wayland` 0.0%） | — | — | — | **58.4** / 2.1 / 10.4 MiB | 38 / 124 |
+| 无头空闲（容器已启动，未附着显示界面） | **0.4%**（`vsync` 0.0% / `wayland` 0.0%） | — | — | — | **58.4** / 2.1 / 10.4 MiB | 38 / 124 |
 | 前台静态直连（Tier 1，仅打开 `foot` 终端静置） | **0.6%**（`vsync` **0.0%** / `wayland` **0.0%**） | 5.6% | 0.6% | — | — | — |
 | 嵌套桌面静态（Tier 1，`labwc`+`swaybg`+`waybar`+`foot`+`mako`） | **3.4%**（`kumquat/kq` 2.7% / `vsync` 0.1%） | **57.4%** | **2.8%** | **0.3%** | **108.7** / **17.4** / 45.4 MiB | — / 151 |
 | 嵌套桌面静态（Tier 2，`debug.rosetta.presenter=egl`，同上桌面） | **3.2%**（`kumquat/kq` 1.0% / `vsync` 0.1%） | **54.2%** | **12.4%** | **0.8%** | **174.8** / **73.6** / 54.6 MiB | — / 162 |
@@ -37,7 +37,7 @@
 
 ## 2. 实屏渲染：Tier 1（`ASurfaceControl`）vs Tier 2（`NativeEglPresenter`）对比
 
-条件：同第 1 节（22101317C，1080×2400 @ 120 Hz，源码 `867d03a8`，`rosetta_debug.apk`，`DisplayActivity` 前台 `top-app`）。`debug.rosetta.presenter` 为空时走 Tier 1 默认 `ASurfaceControl`（`dumpsys SurfaceFlinger` 确认 2D/3D 均以 `RosettaLayer-0` 命中 HWC **`DEVICE`** 直接扫描输出），设为 `egl` 时走 Tier 2 `NativeEglPresenter`（`SurfaceView`，即 `DisplayActivity` 的 BLAST BufferQueue）。
+条件：同第 1 节（22101317C，1080×2400 @ 120 Hz，源码 `867d03a8`，`rosetta_debug.apk`，显示界面前台 `top-app`）。`debug.rosetta.presenter` 为空时走 Tier 1 默认 `ASurfaceControl`（`dumpsys SurfaceFlinger` 确认 2D/3D 均以 `RosettaLayer-0` 命中 HWC **`DEVICE`** 直接扫描输出），设为 `egl` 时走 Tier 2 `NativeEglPresenter`（宿主 `SurfaceView` 的 BLAST BufferQueue）。
 
 ### 2.1 实屏 2D `wl_shm` 吞吐与延迟
 
@@ -52,7 +52,7 @@
 
 ### 2.2 实屏 3D 与桌面合成 FPS、CPU 与内存完整对比
 
-直连 `xdg_toplevel` 窗口由 `DisplayActivity` 撑满全屏 **1080×2400**（高于下节无头 800×600）；嵌套 `labwc` 内 `glmark2` 运行于 **800×600** 窗口并合成至 1080×2400 桌面。基准均为 `glmark2 -b build:duration=8.0`。
+直连 `xdg_toplevel` 窗口由显示界面撑满全屏 **1080×2400**（高于下节无头 800×600）；嵌套 `labwc` 内 `glmark2` 运行于 **800×600** 窗口并合成至 1080×2400 桌面。基准均为 `glmark2 -b build:duration=8.0`。
 
 | 场景 | 呈现层 | FPS（帧时） | `DisplayRole` CPU%（`vsync` 线程） | `Sentry` CPU% | `SurfaceFlinger` CPU% | `App` CPU% | 总 PSS / Graphics / Native（MiB） | FD |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -94,7 +94,7 @@
 
 ## 3. 无头极限吞吐与功能并发（Adreno 619，无屏幕限帧）
 
-条件：22101317C（Android 14 / API 34，Adreno 619，Vulkan `1.1.128`），源码 `867d03a8`，`rosetta_debug.apk`，ARM64 多核，无 `DisplayActivity` 附加限帧，用于测量客体库、Kumquat、Wayland Server 与 `Native2dStore` 自身上限（不含 SurfaceFlinger 扫描等待）。
+条件：22101317C（Android 14 / API 34，Adreno 619，Vulkan `1.1.128`），源码 `867d03a8`，`rosetta_debug.apk`，ARM64 多核，无前台显示界面附加限帧，用于测量客体库、Kumquat、Wayland Server 与 `Native2dStore` 自身上限（不含 SurfaceFlinger 扫描等待）。
 
 | 类别与测试项 | 结果 | 实测指标 / 说明 |
 | --- | ---: | --- |

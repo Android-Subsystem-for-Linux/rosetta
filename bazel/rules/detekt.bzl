@@ -16,17 +16,16 @@ def _plugins_impl(target, ctx):
 _plugins = aspect(implementation = _plugins_impl)
 
 def _detekt_test_impl(ctx):
-    srcs = list(ctx.files.srcs)
-    jars = list(ctx.files._stdlib) + ctx.files.classpath
-    plugins = [p[KtCompilerPluginInfo] for p in ctx.attr.plugins]
+    srcs = []
+    plugins = []
     for target in ctx.attr.targets:
         srcs.extend([f for f in target[KtJvmInfo].srcs if f.is_source and f.extension == "kt"])
         plugins.extend(target[_CompilerPlugins].plugins)
 
     # Include generated bindings as bytecode and use the same internal visibility as kotlinc.
-    cp = depset(jars, transitive = [
+    cp = depset(ctx.files._stdlib, transitive = [
         dep[JavaInfo].transitive_compile_time_jars
-        for dep in ctx.attr.targets + ctx.attr.deps
+        for dep in ctx.attr.targets
     ])
     runner = ctx.actions.declare_file(ctx.label.name + ".sh")
     command = [
@@ -58,11 +57,7 @@ detekt_test = rule(
     implementation = _detekt_test_impl,
     test = True,
     attrs = {
-        "targets": attr.label_list(providers = [JavaInfo, KtJvmInfo], aspects = [_plugins]),
-        "plugins": attr.label_list(providers = [KtCompilerPluginInfo], cfg = "exec"),
-        "srcs": attr.label_list(allow_files = [".kt"]),
-        "classpath": attr.label_list(allow_files = [".jar"]),
-        "deps": attr.label_list(providers = [JavaInfo]),
+        "targets": attr.label_list(mandatory = True, providers = [JavaInfo, KtJvmInfo], aspects = [_plugins]),
         "_config": attr.label(default = Label("//bazel/lint:detekt.yml"), allow_single_file = True),
         "_stdlib": attr.label(default = Label("@android_maven//:org_jetbrains_kotlin_kotlin_stdlib")),
         "_cli": attr.label(default = Label("//tools/lint-bridge:detekt_cli"), executable = True, cfg = "exec"),

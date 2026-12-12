@@ -115,7 +115,9 @@ internal class DashboardScreen(
                 host.setInteractive(false)
                 host.detachUi(activity)
                 launchScreen?.dispose()
+                launchScreen = null
                 restoreScreen?.dispose()
+                restoreScreen = null
             }
         }
         if (interactive) {

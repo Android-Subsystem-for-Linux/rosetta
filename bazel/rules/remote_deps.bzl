@@ -34,22 +34,6 @@ def _remote_deps_impl(mctx):
     for mod in mctx.modules:
         if not mod.is_root:
             continue
-        for tag in mod.tags.gradle_api:
-            idx += 1
-            properties = dict([line.split("=", 1) for line in mctx.read(tag.wrapper).splitlines() if "=" in line])
-            url = properties["distributionUrl"].replace("\\:", ":")
-            http_archive(
-                name = tag.name,
-                urls = [url],
-                sha256 = _resolve_sha256(mctx, facts, url, url + ".sha256", idx),
-                build_file_content = """
-filegroup(
-    name = "api",
-    srcs = glob(["*/lib/gradle-*.jar", "*/lib/plugins/gradle-*.jar"]),
-    visibility = ["//visibility:public"],
-)
-""",
-            )
         for tag in mod.tags.archive:
             idx += 1
             sha256 = _resolve_sha256(mctx, facts, tag.url, tag.sha256_url, idx)
@@ -77,10 +61,6 @@ filegroup(
 remote_deps = module_extension(
     implementation = _remote_deps_impl,
     tag_classes = {
-        "gradle_api": tag_class(attrs = {
-            "name": attr.string(mandatory = True),
-            "wrapper": attr.label(mandatory = True),
-        }),
         "archive": tag_class(attrs = {
             "name": attr.string(mandatory = True),
             "url": attr.string(mandatory = True),

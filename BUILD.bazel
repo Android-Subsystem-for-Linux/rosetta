@@ -8,7 +8,6 @@ exports_files([
     "Cargo.toml",
     "Cargo.lock",
     "go.work",
-    "gradle/wrapper/gradle-wrapper.properties",
     "LICENSE",
     ".clang-format",
     ".editorconfig",

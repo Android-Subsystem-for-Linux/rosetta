@@ -9369,8 +9369,7 @@
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-linux-x86_64.exe": "d3371fe26b3682a8c6b4d740e8db512e43cb5e80efdb7efe91b6b191bb1ce07e",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-aarch_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-x86_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
-      "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-windows-x86_64.exe": "2c7c122fe69e75786d580325c0399827b8e15c974b3162a26b82a7e8094e7ed5",
-      "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip": "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
+      "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-windows-x86_64.exe": "2c7c122fe69e75786d580325c0399827b8e15c974b3162a26b82a7e8094e7ed5"
     },
     "//bazel/toolchains/android_sdk:extensions.bzl%android_sdk_tools": {
       "37.2:37.0.0": {

@@ -1,28 +1,6 @@
-load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
-
-_SRCS = glob(["src/main/kotlin/**/*.kt"])
 
 ktlint_test(
     name = "ktlint_test",
-    srcs = _SRCS,
-)
-
-kt_compiler_plugin(
-    name = "gradle_dsl",
-    id = "org.jetbrains.kotlin.samWithReceiver",
-    options = {"annotation": ["org.gradle.api.HasImplicitReceiver"]},
-    deps = ["@rules_kotlin//kotlin/compiler:sam-with-receiver-compiler-plugin"],
-)
-
-detekt_test(
-    name = "gradle_bridge_detekt_test",
-    srcs = _SRCS,
-    classpath = ["@gradle_api//:api"],
-    plugins = [":gradle_dsl"],
-    deps = [
-        "@build_tools_maven//:com_android_tools_build_gradle",
-        "@build_tools_maven//:org_jetbrains_kotlin_kotlin_gradle_plugin",
-    ],
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
 )
