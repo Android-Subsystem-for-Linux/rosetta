@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [上游子模块分支](../../development/forks.md#docker-engine-系列与-arcane-补丁) · [Worker 进程树](../workers/management.md#进程树) · [术语表](../../guide/glossary.md)
 
-**engine 是常驻的 Worker 角色，在自己的进程里运行移植的 dockerd（Docker 29.10），containerd 用上游的 embedded 模式跑在同一进程。Docker API、CLI 与 compose 看到的是原版 dockerd；每个 containerd task 是一个 Rosetta 容器，即 engine 的一个 Sentry 子进程。** 宿主不能 mount、chown 或起 shim 进程，这些位置由 engine 注册的 containerd 插件和 [moby 分支](../../development/forks.md#3rdpartymoby7-个提交)的补丁替代。
+**engine 是常驻的 Worker 角色，在自己的进程里运行移植的 dockerd（Docker 29.10），containerd 用上游的 embedded 模式跑在同一进程。Docker API、CLI 与 compose 看到的是原版 dockerd；每个 containerd task 是一个 Rosetta 容器，即 engine 的一个 Sentry 子进程。** 宿主不能 mount、chown 或起 shim 进程，这些位置由 engine 注册的 containerd 插件和 [moby 分支](../../development/forks.md#3rdpartymoby)的补丁替代。
 
 ```mermaid
 flowchart TB
@@ -112,13 +112,13 @@ Rosetta 容器 ID 是 `<containerd namespace>:<task ID>`，task ID 只在 namesp
 | 退出 | 主容器与子容器各自的 `ISentryListener.onExit` 经 `Daemon.containerExited` 独立记录退出码并唤醒 Wait；主容器先退出时，只要仍有子容器未销毁，Sentry 保持运行 |
 | engine 重启 | task 只在 engine 进程的内存中。engine 死亡时它的 Sentry 被 Supervisor 级联停止；重启后的 dockerd 看到 task 都不在，把容器记为已退出并按重启策略处理，与没有 live-restore 的 dockerd 重启相同，见 [Worker 生命周期](../workers/lifecycle.md#engine-重启) |
 | Exec | 加入进程时打开 stdio FIFO（`-t` 时同样分配宿主 PTY），Start 时把 dockerd 给的 OCI Process 按目标容器 ID 交给 `ISentry.exec`，在对应容器的 Mount/PID/UTS/IPC/cgroup 命名空间内启动，用户、附加组、capabilities、环境、工作目录与控制终端按 OCI 设置；退出码经 `IExecSessionListener` 回来，`ResizePty` 与 `ISIG` 信号经 `IExecSession.signalForeground` 送达 exec 终端的前台进程组。容器 init 退出时仍在运行的 exec 进程按 SIGKILL（137）结束，与内核随 init 杀掉它们相同，Sentry 意外死亡时也不会让 `docker exec` 挂住。exec 的 PID 报告 Sentry 的 PID |
-| Pids | `ISentry.processes(containerId)` 的 guest 进程（按容器 ID 过滤），每个进程的 info 是带 `ps -ef` 各列的 `google.protobuf.Struct`；Android 上 dockerd 的 `docker top` 按它输出（见 [moby 补丁](../../development/forks.md#3rdpartymoby7-个提交)），只接受缺省的 `-ef` |
+| Pids | `ISentry.processes(containerId)` 的 guest 进程（按容器 ID 过滤），每个进程的 info 是带 `ps -ef` 各列的 `google.protobuf.Struct`；Android 上 dockerd 的 `docker top` 按它输出（见 [moby 补丁](../../development/forks.md#3rdpartymoby)），只接受缺省的 `-ef` |
 | Stats | `ISentry.stats(containerId)` 转为 cgroup v2 的 Metrics：按容器采集 CPU 时间与任务数、按 Sentry 采集内存用量与共享网络栈网卡计数，内存与任务数上限取 spec 的资源限制，没有限制时与 cgroup 的 `max` 相同；网卡计数由 osl 的 Statistics 取同一份采样 |
 | 事件 | 按 shim 的语义发布 TaskCreate、TaskStart、TaskExit、TaskDelete、TaskPaused、TaskResumed、TaskExecAdded 与 TaskExecStarted |
 
 ## 容器网络
 
-**engine 进程里有一个 gVisor netstack，角色是 RootlessKit 为 rootless Docker 创建的网络命名空间：每个 bridge 网络是其中的一个 bridge 设备，每个 endpoint 是一对链路，一端接 bridge，另一端加入容器的 Sentry；它的 eth0 经 NAT 网关出网，即 rootless Docker 的 tap0 与 slirp4netns。** 驱动与 osl 的接缝见 [moby 补丁](../../development/forks.md#3rdpartymoby7-个提交)，代码在 `runtime/core/sentry/pkg/engine/internal/network`。
+**engine 进程里有一个 gVisor netstack，角色是 RootlessKit 为 rootless Docker 创建的网络命名空间：每个 bridge 网络是其中的一个 bridge 设备，每个 endpoint 是一对链路，一端接 bridge，另一端加入容器的 Sentry；它的 eth0 经 NAT 网关出网，即 rootless Docker 的 tap0 与 slirp4netns。** 驱动与 osl 的接缝见 [moby 补丁](../../development/forks.md#3rdpartymoby)，代码在 `runtime/core/sentry/pkg/engine/internal/network`。
 
 ```mermaid
 flowchart TB
@@ -178,7 +178,7 @@ engine 网络里的 bridge 是 gVisor 的 `BridgeEndpoint`，它在二层转发�
 
 ### 内嵌 DNS
 
-Android 没有 `/etc/resolv.conf`。engine 每次启动把 engine 网络的 resolv.conf 写到 `run/resolv.conf`，内容是 NAT 网关的 DNS `10.0.2.3` 与 `fd00::3`，并经 [moby 补丁](../../development/forks.md#3rdpartymoby7-个提交)的 `resolvconf.SetPath` 交给 dockerd，与 RootlessKit 为 rootless Docker 提供它的命名空间里的 resolv.conf 相同。网关 DNS 经 Android 的解析器应答，私有 DNS 与 VPN 照常生效，记录类型的限制见[网关 DNS](../kernel/network.md#dns)。
+Android 没有 `/etc/resolv.conf`。engine 每次启动把 engine 网络的 resolv.conf 写到 `run/resolv.conf`，内容是 NAT 网关的 DNS `10.0.2.3` 与 `fd00::3`，并经 [moby 补丁](../../development/forks.md#3rdpartymoby)的 `resolvconf.SetPath` 交给 dockerd，与 RootlessKit 为 rootless Docker 提供它的命名空间里的 resolv.conf 相同。网关 DNS 经 Android 的解析器应答，私有 DNS 与 VPN 照常生效，记录类型的限制见[网关 DNS](../kernel/network.md#dns)。
 
 | 网络 | 容器的 resolv.conf 与解析路径 |
 |---|---|

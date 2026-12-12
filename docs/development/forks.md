@@ -16,15 +16,15 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁概览 |
 |---|---|---|
-| `3rdparty/gvisor` | `release-20261207.0`（`go` 分支合并点 `477588b4b`，master `78acc7ac`） | 13 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、UDS/tmpfs/eventfd 跨边界零拷贝协作等） |
-| `3rdparty/moby` | `docker-v29.10.1`（`54cd494`；含 containerd 2.4.2） | 7 个提交（App UID/GID、Linux 容器 OS、嵌入式运行时与 BuildKit/checkpoint、合并 FS、netstack、进程/cgroup 与标签转发） |
+| `3rdparty/gvisor` | `release-20261207.0`（`go` 分支合并点 `477588b4b`，master `78acc7ac`） | 11 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、UDS/tmpfs/eventfd 跨边界零拷贝协作等） |
+| `3rdparty/moby` | `docker-v29.10.1`（`54cd494`；含 containerd 2.4.2） | 6 个提交（App UID/GID、Linux 容器 OS、嵌入式运行时与 BuildKit/checkpoint、合并 FS、netstack、进程/cgroup 与标签转发） |
 | `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 2 个提交（无宿主 mount 分层访问与导出、Android 平台探测与资源采样适配） |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
-| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 3 个提交（后端品牌与启动加速、前端 Rosetta 定制与 UI 视觉统一、离线构建与 API 29 WebView 兼容） |
-| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`，`rosetta` 分支 `68506e4`） | 7 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块） |
-| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`，`rosetta` 分支 `cd57ff3`） | 6 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐） |
-| `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`，`rosetta` 分支 `c2c2935`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
+| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 2 个提交（后端启动与品牌、前端离线构建及 WebView 兼容） |
+| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 6 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块） |
+| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 4 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐） |
+| `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
 
 ---
 
@@ -43,9 +43,7 @@ flowchart TB
 | `overlay: support OCI whiteouts and dentry caching` | `OCIWhiteouts`（`.wh.X`）与 `MaxCachedDentries`（4096 项 LRU） | App UID 不能建 0:0 字符设备；多层镜像查路径按层数放大 |
 | `tcpip/bridge: use FDB for outbound unicast` | `BridgeEndpoint` 出站 `WritePackets` 按 FDB 单播转发，不再向所有容器端口泛洪已知目标帧 | 消除空闲容器被无关出站流量唤醒与多倍 `PacketBuffer` 复制 |
 | `kernel: expose optional address space process naming notifications` | 可选 `ProcessNameObserver` 在 task 创建/恢复/exec/leader 改名/组退出时通知地址空间名 | 生命周期状态在树内，树外只负责交付宿主 `SetProcessName` |
-| `unix: add HostRightsExporter hook for HostSender.Send and preserve rights on EWOULDBLOCK` | 为 `HostSender` 增加 `HostRightsExporter`/`RightsPreparer` 钩子并修复 `EWOULDBLOCK` 重试丢 `Control.Rights` | 供树外跨宿主 UDS 零拷贝导出 `dmabuf`/`sync_file`/`tmpfs` memfd 与管道 |
-| `tmpfs: lazily promote regular files to a host memfd on PrepareHostMemFD` | 为 `tmpfs` 常规文件提供 `PrepareHostMemFD` 惰性提升（撤回共享执行器 PTE、迁移内容与 seal 到宿主 memfd 并拒绝 checkpoint） | 为 Wayland `wl_shm` 经 `SCM_RIGHTS` 零拷贝导出提供支撑，普通 tmpfs 文件零开销 |
-| `fsutil/host: map read-only cached files privately and enforce write seals` | `MmapCachedFile` 只读映射改用 `MAP_PRIVATE`；`hostfs` 对写封存文件拒绝可写 `MAP_SHARED` | 对齐 Linux 封存 memfd 语义（Wayland XKB keymap 与 dma-buf 格式表） |
+| `unix: export host file descriptors and promote sealed tmpfs files on demand` | 通过 `HostRightsExporter` 和 `RightsPreparer` 在锁外按需将 tmpfs 文件提升为宿主 memfd，保留 `EWOULDBLOCK` 重试时的 `Control.Rights`，对只读缓存使用 `MAP_PRIVATE` 并执行写封存约束 | 通过 `SCM_RIGHTS` 导出 Wayland 共享内存、dma-buf 与同步文件，未导出的 tmpfs 文件沿用原有路径 |
 | `eventfd: poll imported host eventfds before blocking reads and writes` | 对外部导入的宿主 eventfd（`!sentryOwnedHostfd`）在 `hostReadLocked`/`Signal` 读写前用 `fdnotifier.NonBlockingPoll` 探测就绪，未就绪返回 `ErrWouldBlock` | 避免持 `efd.mu` 阻塞宿主线程且不篡改共享给宿主对端（如 PulseAudio `srbchannel` `fdsem`）的 `O_NONBLOCK` 标志 |
 
 ### 升级 gVisor
@@ -65,12 +63,11 @@ flowchart TB
 
 Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，且 Android seccomp 对 `mount(2)`/`umount2(2)` 直接终止进程。Go 的 `android` 目标同时匹配 `_linux.go`，因此补丁给替换的 Linux 文件加 `!android`，Android 版本放在 `_android.go` 中，Linux 上游行为保持原样。
 
-### `3rdparty/moby`（7 个提交）
+### `3rdparty/moby`
 
 | 提交 | 内容与原因 |
 |---|---|
-| `daemon: run as the app identity and listen on an app-owned socket on android` | `daemon/internal/rootids.Pair` 返回 App UID/GID，socket 权限 0660（App 不能 `chown 0:0` 或 chgrp `docker`） |
-| `daemon: report linux as the container OS on android` | `daemon/internal/platform.OS` 在 Android 返回 `linux`（容器与镜像为 Linux 而非 `android`） |
+| `daemon: use the app identity and Linux container platform on Android` | `daemon/internal/rootids.Pair` 在 Android 上返回 App UID/GID，套接字使用 0660。`daemon/internal/platform.OS` 将 Linux 作为镜像和容器平台。 |
 | `daemon: embed containerd runtime, buildkit executor, and checkpoint support on android` | 嵌入 containerd 运行时、BuildKit 执行器与 checkpoint；禁用宿主 `mount`/`runc`/`docker-init` 与 `os/exec`（避免 Android 10 `pidfd_open` seccomp 终止）；刷新 checkpoint GC 根复用 blob |
 | `daemon: access merged container filesystems through embedder on android` | `daemon/snapshotter.SetContainerFS` 让用户解析、导出、`Changes`、卷初始化与 `docker cp` 通过嵌入方访问合并文件系统 |
 | `libnetwork: run container networks through the embedder on android` | 经 `libnetwork.SetDrivers` 与 `osl.SetNetwork` 接入 Sentry netstack；禁用 netlink（避免 SELinux 拒绝 `bind(2)` 后 `vishvananda/netlink` GC finalizer 误关复用 FD） |
@@ -83,32 +80,28 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`platforms`（1 个提交）**：`Use linux as the default OS on android`。
 - **`sys`（1 个提交）**：`mount: do not call mount(2) or umount2(2) on android`（`Unmount`/`RecursiveUnmount` 返回 nil，`Mount` 返回 `EPERM`）。
 
-### `3rdparty/arcane`（3 个提交）
+### `3rdparty/arcane`
 
 - **`backend: brand as Rosetta, clear stale actor leases, and start faster`**：品牌化与默认管理员名；确认 UDP 未占用后清理本地 SQLite 过期 Francis 租约（消除被强杀后 150 秒阻塞）；提前 HTTP 监听并精简冷启动 I/O 与 Argon2id 占位哈希。
-- **`frontend: customize the web UI for Rosetta`**：与 Android Compose 1:1 对应的暖色 Light/Dark/OLED 表面、同心圆角、三键导航净距与 `html.no-blur`；保留 `en`/`zh-CN`/`zh-TW`（首屏 JS 由 2.36 MB 降至 1.78 MB）；新增 `/settings/rosetta`（`daemon.json` 与镜像源探活）、本地容器 Wayland 显示/音频状态卡与首屏可交互桥接。
-- **`frontend: support offline builds and Android API 29 WebView (Chromium 74+)`**：离线锁定 `@inlang/*` 插件（满足断网 RBE）；面向 Chromium 74+ 的单束原生 ESM 兼容管线（现代 WebView 125+ 零额外开销，旧 WebView 按版本按需加载 `compat-polyfills.js`/`*.legacy.css`/`legacy-theme.js`）。
+- **`frontend: integrate the Rosetta dashboard with offline WebView support`** 整合 Rosetta 的 Light/Dark/OLED 主题、三键导航安全区、中英文、本地配置与镜像源探活、Wayland 显示和音频控制以及首屏交接。锁定 `@inlang/*` 插件，在离线环境构建支持 Android API 29 起的 WebView 前端。
 
-### `3rdparty/mobileglues`（7 个提交）
+### `3rdparty/mobileglues`
 
 - **`shader: pass the converted source to glShaderSource as one string`**：合并转换后的着色器源码为单字符串传给驱动；
 - **`build: remove the perfetto submodule`**：移除不必要的嵌套子模块以适配单仓 Bazel 构建；
-- **`egl: support hidden EGL symbols with mg_egl_dispatch table`**：支持隐藏内部 EGL 符号并通过 `mg_egl_dispatch` 分发；
-- **`glx: support RTLD_LOCAL lookup and export GLX and ARB compatibility symbols`**：支持 `RTLD_LOCAL` 查找并导出 GLX/ARB 兼容符号；
+- **`egl: isolate EGL dispatch and export GLX and ARB entry points`** 通过 `mg_egl_dispatch` 分发隐藏的 EGL 符号，支持 `RTLD_LOCAL` 查找并导出 GLX 和 ARB 兼容符号。
 - **`config: resolve default config directory relative to library $ORIGIN`**：按共享库 `$ORIGIN` 解析默认配置目录（`/mnt/asl/opt/graphics/share/mobileglues`）；
 - **`gl: support GL_OES_EGL_image, legacy GLSL lowering, and original shader source queries`**：补全 `GL_OES_EGL_image`（`glEGLImageTargetTexture2DOES` / `glEGLImageTargetRenderbufferStorageOES` 及纹理状态同步）、修复 `replace_line_starting_with` 并将 GLSL `< 140`/compatibility 降级到 `#version 330` 核心配合 SPIRV-Cross 清除自动分配的阶段 I/O location（保留 `glBindAttribLocation` 与按名 varying 链接）、记录原始着色器源码供 `glGetShaderiv(GL_SHADER_SOURCE_LENGTH)` / `glGetShaderSource` 查询，使 `Xwayland` glamor 与旧版桌面 GL 程序在 MobileGlues 上正常硬件加速；
-- **`build: add native Bazel module support`**：新增原生 Bzlmod 定义（`MODULE.bazel`、`BUILD.bazel`），直接由自带头文件与子模块构建 Linux/Android `libmobileglues.so`（Linux 隐藏公共 EGL 符号与 `local-dynamic` TLS，Android 16 KB 页对齐）、主机端 `glslangValidator` 及 3 项无 GPU 宿主单测，移除主仓外部 overlay。
+- **`build: add native Bazel targets with portable TLS linking`** 使用 Bzlmod 构建 Linux 和 Android 的 `libmobileglues.so`、宿主 `glslangValidator` 和三项无 GPU 单测。Linux 隐藏公共 EGL 符号，由编译器按可见性选择 TLS 模型。Android 库保持 16 KB 页对齐。
 
-### `3rdparty/gfxstream`（6 个提交）
+### `3rdparty/gfxstream`
 
 - **`host/native_window: scope xcb dependency to Linux in BUILD.bazel`**：将 `//third_party/xcb` 限定在 `@platforms//os:linux`，使无头 Android 构建直接编译 `native_sub_window_stub.cpp` 且不拉入 X11/xcb；
 - **`host/gl: allow stencil-free EGL configs and clone no-stencil variants`**：在 `EglDisplay::addConfig` 放行 `stencil_size == 0` 并为 8-bit 深度配置克隆无 stencil 条目，兼容原版 `glmark2` 等标准 Linux 客户端；
-- **`host: fix GL+VK buffer creation, ColorBuffer cleanup, and Android AHB refcounting`**：修复 GL+VK 共存下 `BufferVk::create` 传入 `vulkanOnly=false` 必败、修复 `cleanupProcGLObjects_locked` 在 `guestManagedColorBufferLifetime=true` 时跳过 `m_procOwnedColorBuffers` 回收导致的 ColorBuffer 泄漏，并补齐 `VirtioGpuResource` 与 `acquireColorBufferExtMemoryHandle` 的对称 `AHardwareBuffer_acquire`/`release`；
-- **`host: enable Android AHB-to-EGLImage interop, headless GLES AHB export, and overlay usage`**：在 Android 宿主通过 `EGL_ANDROID_image_native_buffer` + `ColorBufferGl::importAndroidHardwareBuffer`（含 `eglSetImageInfoANDROID` 与 blit 后 `glFlush`）打通 GL-VK 零拷贝互操作，为无 Vulkan 设备的纯 GLES `ColorBuffer` 分配导出 `COMPOSER_OVERLAY` AHB，并为 Vulkan 彩色格式 AHB 附加 `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY`（带回退重试）；
-- **`host/vulkan: guard unmapped memory range sync and fall back vkQueueSubmit2 to vkQueueSubmit`**：在 `vkFlushMappedMemoryRanges`/`vkInvalidateMappedMemoryRanges` 过滤宿主未映射的直接映射 blob 范围，并在缺少 `vkQueueSubmit2`/`vkQueueSubmit2KHR` 的 Vulkan 1.1 宿主上自动降级到 `vkQueueSubmit`；
-- **`host/vulkan: allow injected libvulkan handle and handle size=0 deferred AHB layouts`**：在 `VulkanDispatchImpl` 增加 `setVulkanLibraryHandle(void*)` 接受 `libadrenotools` 返回的 memfd 隔离 `libvulkan.so` 句柄，并在 `on_vkGetImageSubresourceLayout{,2}` 将 deferred AHB stride 补齐条件扩至 `rowPitch == 0 || size == 0`（修复 Mesa Turnip `fdl_pitch` 对未绑定 AHB 图像返回 `rowPitch=1, size=0` 导致 Wayland dmabuf 导入失败的问题）。
+- **`host: share Android hardware buffers across GL and Vulkan with balanced lifetimes`** 处理 GL 和 Vulkan 共存时的 `BufferVk` 创建、清理 `ColorBuffer` 并配对硬件缓冲区引用。通过 `EGL_ANDROID_image_native_buffer` 导入 Android 硬件缓冲区，实现 GL/VK 共享，并为无头 GLES 和合成器输出提供 `COMPOSER_OVERLAY` 缓冲区。
+- **`host/vulkan: support injected drivers, deferred AHB layouts and Vulkan 1.1`** 跳过未映射的同步范围，在 Vulkan 1.1 宿主上将 `vkQueueSubmit2` 降为 `vkQueueSubmit`。允许注入预先打开的 Vulkan 驱动句柄，并为 `rowPitch == 0` 或 `size == 0` 的延迟绑定硬件缓冲区补齐布局。
 
-### `3rdparty/oboe-rs`（2 个提交）
+### `3rdparty/oboe-rs`
 
 - **`Support Oboe 1.11.2 with thread-safe callback contexts`**：将内嵌 `sys/oboe` 升级至 Google Oboe 1.11.2、重新生成 Android 绑定并修正回调上下文所有权；
 - **`build: add native Bazel module building standalone liboboe.so`**：新增原生 Bzlmod 定义（`MODULE.bazel`、`BUILD.bazel`、`defs.bzl`、`sys/BUILD.bazel`），直接以 Bazel 并行编译上游 Google Oboe 1.11.2 为独立 16 KB 对齐的 `liboboe.so`（动态链接 `libc++_shared.so`），取代 Cargo `build.rs` 静态编入。
