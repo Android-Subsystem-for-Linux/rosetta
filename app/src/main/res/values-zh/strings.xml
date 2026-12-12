@@ -55,7 +55,6 @@
     <string name="display_shortcuts_tab_nav">方向与控制</string>
     <string name="display_shortcuts_tab_fn">F1–F12</string>
     <string name="display_shortcut_copy">复制</string>
-    <string name="display_shortcut_paste">粘贴</string>
     <string name="display_shortcut_cut">剪切</string>
     <string name="display_shortcut_undo">撤销</string>
     <string name="display_shortcut_select_all">全选</string>
@@ -70,9 +69,8 @@
     <string name="display_section_gestures">手势速查</string>
     <string name="display_section_session">会话与图形</string>
     <string name="display_scale_label">画面缩放（DPI）</string>
-    <string name="display_scale_auto">自动</string>
+    <string name="display_auto">自动</string>
     <string name="display_zoom_label">视口放大</string>
-    <string name="display_reset_zoom">重置 1:1</string>
     <string name="display_zoom_badge">%1$s · 1:1</string>
     <string name="display_input_label">操控方式</string>
     <string name="display_sensitivity_label">指针灵敏度</string>
@@ -85,7 +83,6 @@
     <string name="display_edge_peek">悬浮球闲置自动贴边</string>
     <string name="display_edge_peek_desc">无操作 2.5 秒后自动淡化并缩进屏幕边缘</string>
     <string name="display_orientation_label">屏幕方向</string>
-    <string name="display_orient_auto">自动</string>
     <string name="display_orient_land">横屏</string>
     <string name="display_orient_port">竖屏</string>
     <string name="display_gesture_move_k">单指滑动</string>

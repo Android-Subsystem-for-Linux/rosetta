@@ -19,6 +19,8 @@
 
 ## 1. 空闲与桌面待机开销（Adreno 619，实屏前台）
 
+下列前台样本采于独立 `DisplayActivity` 版本。现行单 Activity 的显示入口见[应用界面](../architecture/app-ui.md)。
+
 条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），`rosetta_debug.apk`（Rust `-Copt-level=2`、C++ gfxstream `opt`、Go `fastbuild`），ARM64 8 核，前台测试均在 `DisplayActivity` 可见（`top-app`）下通过 `/proc/<pid>/stat`、`/proc/<pid>/task/*/stat` 与 `dumpsys meminfo` 采样 5–10 秒；CPU% 以 `100% = 1 物理核` 计，PSS 单位为 MiB（`KiB / 1024`）。
 
 | 场景 | `DisplayRole` CPU%（核心线程） | `Sentry` CPU% | `SurfaceFlinger` CPU% | `App` CPU% | `DisplayRole` 总 PSS / Graphics / Native | 线程 / FD |

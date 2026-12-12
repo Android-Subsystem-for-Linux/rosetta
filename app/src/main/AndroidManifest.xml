@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
-        android:name=".RosettaApplication"
+        android:name="com.github.rosetta.app.RosettaApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:extractNativeLibs="false"
@@ -22,23 +22,17 @@
             android:name="com.github.rosetta.display.TITLEBAR_FALLBACK_FONT_ASSET"
             android:value="mnt/opt/graphics/share/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf" />
         <activity
-            android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:name="com.github.rosetta.app.MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="true"
-            android:theme="@style/Theme.Rosetta.Starting">
+            android:theme="@style/Theme.Rosetta.Starting"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity
-            android:name=".DisplayActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:theme="@style/Theme.Rosetta"
-            android:windowSoftInputMode="adjustResize" />
     </application>
 
 </manifest>

@@ -12,6 +12,7 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import androidx.core.graphics.set
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.app.dashboard.launch.BitmapBlur
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

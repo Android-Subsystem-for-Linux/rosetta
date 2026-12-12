@@ -90,7 +90,7 @@ docker --context rosetta run -d --name desktop \
   ubuntu:24.04 sleep infinity
 ```
 
-开启 `dev.rosetta.display=true` 后可在 App 容器列表中点击「打开显示」进入全屏 `DisplayActivity`；开启 `dev.rosetta.audio=true` 后容器内 `PULSE_SERVER` 已自动就绪。细节见[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
+开启 `dev.rosetta.display=true` 后可在 App 容器列表中点击「打开显示」进入全屏显示页，退出后返回同一仪表盘；开启 `dev.rosetta.audio=true` 后容器内 `PULSE_SERVER` 已自动就绪。细节见[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
 
 ## 2. 使用底层 `devtools runsc`：准备 rootfs
 

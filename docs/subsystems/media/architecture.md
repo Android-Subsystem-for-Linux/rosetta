@@ -33,7 +33,7 @@ flowchart TB
     SCM --> WL
     VirtGPU --> KQ
     V4L2 --> VS
-    PRES --> Surface["DisplayActivity / SurfaceFlinger HWC"]
+    PRES --> Surface["DisplayScreen / SurfaceFlinger HWC"]
 ```
 
 图形、显示与媒体专题按职责分为五篇：
@@ -112,4 +112,4 @@ flowchart TB
 
 引擎按宿主 Kumquat `QUERY_HOST_CAPS`（`0x404`/`0x3404`）能力位为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：始终注入 `WAYLAND_DISPLAY=wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`、`LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`；按能力位条件注入 `VK_DRIVER_FILES`（`HOST_CAP_VULKAN`）、Zink 覆盖（仅当容器显式设置 `ASL_GL_BACKEND=zink`，且要求 `HOST_CAP_ZINK`，否则报错）与 `LIBVA_DRIVER_NAME=asl` / `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`（`HOST_CAP_VIDEO_DECODE`）。未声明 `dev.rosetta.display=true` 的容器完全隔离，不暴露任何图形/视频设备节点或环境变量。
 
-Android 侧由 `runtime/display/android` 提供 `DisplayRole`、`DisplayInputBridge`、`DisplayInputConnection` 与 `DisplayClipboardSync`，由 `app/` 的全屏 [DisplayActivity](../../../app/src/main/java/com/github/rosetta/app/DisplayActivity.kt) 提供 1.0×–4.0× 视口缩放平移与远控套件（详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时窗口状态。
+Android 侧由 `runtime/display/android` 提供 `DisplayRole`、`DisplayInputBridge`、`DisplayInputConnection` 与 `DisplayClipboardSync`，由 `app/` 的全屏 [DisplayScreen](../../../app/src/main/java/com/github/rosetta/app/display/DisplayScreen.kt) 提供 1.0×–4.0× 视口缩放平移与远控套件（详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时窗口状态。

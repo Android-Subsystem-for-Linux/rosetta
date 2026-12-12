@@ -55,7 +55,6 @@
     <string name="display_shortcuts_tab_nav">Nav &amp; Keys</string>
     <string name="display_shortcuts_tab_fn">F1–F12</string>
     <string name="display_shortcut_copy">Copy</string>
-    <string name="display_shortcut_paste">Paste</string>
     <string name="display_shortcut_cut">Cut</string>
     <string name="display_shortcut_undo">Undo</string>
     <string name="display_shortcut_select_all">Select All</string>
@@ -70,9 +69,8 @@
     <string name="display_section_gestures">Gesture Guide</string>
     <string name="display_section_session">Session &amp; Graphics</string>
     <string name="display_scale_label">DPI Scale</string>
-    <string name="display_scale_auto">Auto</string>
+    <string name="display_auto">Auto</string>
     <string name="display_zoom_label">Viewport Zoom</string>
-    <string name="display_reset_zoom">Reset 1:1</string>
     <string name="display_zoom_badge">%1$s · 1:1</string>
     <string name="display_input_label">Control Mode</string>
     <string name="display_sensitivity_label">Pointer Speed</string>
@@ -85,7 +83,6 @@
     <string name="display_edge_peek">Auto-hide control handle</string>
     <string name="display_edge_peek_desc">Dim and tuck the handle into the edge when idle</string>
     <string name="display_orientation_label">Orientation</string>
-    <string name="display_orient_auto">Auto</string>
     <string name="display_orient_land">Landscape</string>
     <string name="display_orient_port">Portrait</string>
     <string name="display_gesture_move_k">1-finger slide</string>

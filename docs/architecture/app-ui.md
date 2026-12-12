@@ -2,17 +2,40 @@
 
 [文档目录](../README.md) · [总体架构](overview.md) · [模块职责](modules.md) · [构建指南](../development/building.md) · [运行指南](../guide/running.md)
 
-**`app/` 是建立在通用框架之上的原生 Android 客户端，基于 Jetpack Compose + Hilt + DataStore，集成内嵌 Arcane 管理界面（`rosetta/ui` OCI 镜像）、全屏 Wayland 容器显示界面（`DisplayActivity`）以及基于 `StartupEngine` 的并发冷启动 DAG 与 Baseline/Startup Profile 预热体系。**
+**`app/` 是建立在通用框架之上的原生 Android 客户端，基于 Jetpack Compose + Hilt + DataStore，集成内嵌 Arcane 管理界面（`rosetta/ui` OCI 镜像）、全屏 Wayland 容器显示界面（`DisplayScreen`）以及基于 `StartupEngine` 的并发冷启动 DAG 与 Baseline/Startup Profile 预热体系。**
 
 ---
 
 ## 界面结构与设计一致性
 
+`MainActivity` 是唯一的应用 Activity，负责安装启动画面、设置窗口和分发系统输入。它通过 `collectAsStateWithLifecycle` 观察 `MainViewModel` 的页面状态。显示目标的容器 ID、名称和主题存进 `SavedStateHandle`，重建界面时按目标重新连接。窗口、Surface、Binder 连接和 WebView 各自由对应的界面或进程组件持有。
+
+```mermaid
+flowchart LR
+    VM["MainViewModel<br/>显示目标"] -->|无目标| D["DashboardScreen"]
+    D -->|openDisplay| VM
+    VM -->|有目标且启动完成| S["DisplayScreen"]
+    S -->|退出显示| VM
+    D --> H["DashboardHost<br/>进程级 WebView"]
+    S --> C["DisplayController<br/>输入、剪贴板和显示会话"]
+```
+
+| Kotlin 包 | 职责 |
+|---|---|
+| `app`、`app.di` | 进程与 Activity 入口、页面状态、依赖注入 |
+| `app.arcane` | 容器引导、登录凭据和 Docker API 通信 |
+| `app.dashboard`、`app.dashboard.launch` | 仪表盘、网页桥、启动任务、启动与恢复覆盖层 |
+| `app.display`、`app.display.controls` | 显示会话、输入、远控面板和浮动控件 |
+| `app.preferences`、`app.ui.theme` | DataStore 偏好与共享 Compose 主题 |
+
+切换到显示页时，仪表盘解除 WebView 与视图树的关联，浏览历史保留在进程内。退出显示页会解除 Surface 和服务绑定、停止剪贴板同步、释放按键、取消页面协程，恢复屏幕方向和系统栏。返回键优先关闭面板、键盘，再按连接状态退出显示，回到仪表盘后交给网页历史处理。
+
 - **原生与 WebUI 统一视觉**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、同心圆角阶梯（`6/8/10/12/16/20/26/32 px`）与三键导航栏底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。
-- **主界面（`MainActivity`）**：托管 `DashboardBrowser`（进程级系统 WebView，经 Compose `AndroidView(FrameLayout)` 轻量附着），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与实时窗口计数，并支持拉起 `DisplayActivity`）。
-- **全屏显示界面（`DisplayActivity`）**：通过 `IDisplay` 绑定目标容器的 `DisplayRole`，以 `SurfaceView` 将宿主 `ANativeWindow` 交给 `ASurfaceControl`（Tier 1）呈现，提供：
+- **主界面（`DashboardScreen`）**：托管 `DashboardBrowser`（进程级系统 WebView，经 Compose `AndroidView(FrameLayout)` 轻量附着），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与实时窗口计数，并支持切换到 `DisplayScreen`）。
+- **全屏显示界面（`DisplayScreen`）**：通过 `IDisplay` 绑定目标容器的 `DisplayRole`，以 `SurfaceView` 将宿主 `ANativeWindow` 交给 `ASurfaceControl`（Tier 1）呈现，提供：
   - 1.0×–4.0× 视口缩放与双指平移（直接下发 `VsyncPresenter.set_viewport` 零拷贝硬件裁剪/缩放）；
   - 触控板模式 / 直触模式切换、软键盘与双向 `zwp_text_input_v3` IME（支持中文/Emoji 预编辑与光标定位）、硬件外设鼠标捕获（`requestPointerCapture` → `zwp_relative_pointer_v1`）、Android ↔ Wayland 系统剪贴板双向同步，以及由 `zwp_idle_inhibit_v1` 驱动的防休眠（`KEEP_SCREEN_ON`）。
+- **窗口与权限**：`DashboardViewport` 把系统栏、安全区和折叠铰链统一传给原生覆盖层与网页。通知权限提示只在仪表盘可交互且处于前台时计时，由 Compose 的 Activity Result 接口请求。
 - **配置持久化**：全部界面与显示偏好经 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）持久化于 `<dataDir>/files/datastore/`。
 
 ---
@@ -49,7 +72,7 @@ flowchart TB
 
 正常退后台再返回时若渲染进程存活则直接恢复画面；若后台被系统回收（`onRenderProcessGone(didCrash = false)`）：
 
-- 离开前台时（`onTopResumedActivityChanged(false)` / `onPause`）经 `PixelCopy.request` 截取页面并在后台用 OpenGL ES 3.0（`BitmapBlur`）高斯模糊；
+- 仪表盘离开前台时由 `DashboardSnapshot`（`onTopResumedActivityChanged(false)` / `onPause`）经 `PixelCopy.request` 截取页面并在后台用 OpenGL ES 3.0（`BitmapBlur`）高斯模糊；
 - 回到前台先铺模糊截图，同时新建 WebView 并 `restoreState`；300 ms 内完成 `postVisualStateCallback` 则 120 ms 无缝淡出，超过 300 ms 显示“正在恢复页面”状态胶囊，失败才退回错误卡。
 
 ---

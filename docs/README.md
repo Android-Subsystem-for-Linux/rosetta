@@ -44,7 +44,7 @@ flowchart TB
 |---|---|
 | [总体架构](architecture/overview.md) | 五大 Worker 角色、进程树、ARM64/x64 执行链路、跨语言边界、命名约定与已知限制 |
 | [模块职责](architecture/modules.md) | 顶层目录与 Bazel 包分工、依赖方向、KSP2/UniFFI/gobind 代码生成归属 |
-| [App 与启动架构](architecture/app-ui.md) | `StartupEngine` DAG、Arcane WebView、`DisplayActivity` 桌面交互、启动页与 Baseline Profile |
+| [App 与启动架构](architecture/app-ui.md) | `StartupEngine` DAG、Arcane WebView、`DisplayScreen` 桌面交互、启动页与 Baseline Profile |
 | [应用数据目录与存储布局](architecture/storage-layout.md) | `<filesDir>`、`<cacheDir>`、`<codeCacheDir>`、`supervisor.db` 与各子系统目录所有权 |
 | [安全模型](architecture/security.md) | 同 UID 信任边界、轻量 seccomp 策略、网络与挂载隔离边界 |
 

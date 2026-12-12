@@ -8,10 +8,13 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.SurfaceView
 import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebView
 import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.app.dashboard.launch.DashboardLaunchScreen
+import com.github.rosetta.app.dashboard.launch.DashboardStatusCapsule
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -22,6 +25,32 @@ import org.junit.Assert.assertNotSame
 import org.junit.Test
 
 class DashboardLaunchTest {
+    @Test
+    fun displayReturnsToTheSameDashboard() = runBlocking {
+        val activity = start(InstrumentationRegistry.getInstrumentation())
+        try {
+            awaitUi { activity.host.isReady && page(activity) != null }
+            val dashboard = withContext(Dispatchers.Main) {
+                checkNotNull(page(activity)).also {
+                    it.evaluateJavascript(
+                        """window.rosettaBridge.postMessage(JSON.stringify({
+                            id: "display-test", method: "openDisplay", params: {containerId: "missing"}
+                        }))""",
+                        null,
+                    )
+                }
+            }
+            awaitUi { activity.window.decorView.allViews.any { it is SurfaceView } }
+            withContext(Dispatchers.Main) { activity.onBackPressedDispatcher.onBackPressed() }
+            awaitUi {
+                page(activity) === dashboard &&
+                    activity.window.decorView.allViews.none { it is SurfaceView }
+            }
+        } finally {
+            withContext(Dispatchers.Main) { activity.finish() }
+        }
+    }
+
     @Test
     fun killedPageRestoresWhereItWas() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

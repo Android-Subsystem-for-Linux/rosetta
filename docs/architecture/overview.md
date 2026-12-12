@@ -13,7 +13,7 @@ flowchart TB
     CLI["宿主机 devtools runsc"] -->|"content read /attach"| Edge["DevToolsProvider<br/>（:supervisor 进程）"]
     CLI <-->|"h2c gRPC"| Edge
     Docker["宿主机 docker CLI"] -->|"devtools docker 隧道"| Eng["engine Worker<br/>dockerd + containerd"]
-    UI["App 界面<br/>MainActivity · DisplayActivity"] --> Sup["Supervisor<br/>Worker 进程树"]
+    UI["App 界面<br/>MainActivity · Compose"] --> Sup["Supervisor<br/>Worker 进程树"]
     Edge -->|"ISupervisor"| Sup
     Sup -.->|"常驻角色"| Eng
     Sup -.->|"可选常驻"| Aud["audio Worker<br/>PulseAudio + Oboe"]

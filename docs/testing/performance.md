@@ -32,7 +32,7 @@ flowchart TB
 | 系统调用 | 工作量明确的 `getpid`、`futex`、`pipe`、`socket`、`fork` stress | 桥接、Sentry 处理、等待与唤醒的完整往返成本 |
 | 端到端 | 完整容器与真实程序，保留分配、系统调用与各阶段交互 | 用户实际等待多久、整体是否回退 |
 | x64 对照 | 同一源码编译为 ARM64 与 x64；分别测原生 ARM64、原版 Box64 和 shim x64 前端 | Box64 自身成本，以及 shim 相对同机原版 Box64 的成本；Box64 的结果不能当作 shim 的结果 |
-| 图形、桌面与音频 | 真机 `DisplayActivity` 前台（`top-app`）与 `AudioRole` 独立进程：分别记录空闲态与负载态的 FPS、帧时间分位、硬件延迟、分进程/分线程 CPU%、PSS/Graphics 内存、FD 与 HWC 图层状态，并做 Tier 1/2 受控 A/B | 图形/桌面呈现与音频服务的端到端延迟、CPU/内存常驻开销与真实瓶颈归因 |
+| 图形、桌面与音频 | 真机 `MainActivity` 中的 `DisplayScreen` 前台（`top-app`）与 `AudioRole` 独立进程：分别记录空闲态与负载态的 FPS、帧时间分位、硬件延迟、分进程/分线程 CPU%、PSS/Graphics 内存、FD 与 HWC 图层状态，并做 Tier 1/2 受控 A/B | 图形/桌面呈现与音频服务的端到端延迟、CPU/内存常驻开销与真实瓶颈归因 |
 
 各层输入、布局和计时边界不同：不能跨层相加、相减或相乘倍数，也不能把一次 syscall 的总往返全归给 Sentry。
 
