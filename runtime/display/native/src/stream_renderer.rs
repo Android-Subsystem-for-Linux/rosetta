@@ -1,7 +1,7 @@
 //! Direct C FFI wrapper over unmodified libgfxstream_backend.so's `stream_renderer_*` API
 //! (`3rdparty/gfxstream/host/include/gfxstream/virtio-gpu-gfxstream-renderer.h`).
 
-use std::ffi::{c_char, c_int, c_uint, c_void};
+use std::ffi::{c_char, c_int, c_void};
 use std::io::IoSliceMut;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -15,30 +15,51 @@ use rustix::net::{
     recvmsg, socketpair,
 };
 
+#[allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code
+)]
+mod sys {
+    include!(concat!(env!("OUT_DIR"), "/stream_renderer_sys.rs"));
+}
+
+use sys::{
+    stream_renderer_context_create, stream_renderer_context_destroy, stream_renderer_create_blob,
+    stream_renderer_create_fence, stream_renderer_ctx_attach_resource,
+    stream_renderer_ctx_detach_resource, stream_renderer_export_blob, stream_renderer_export_fence,
+    stream_renderer_fill_caps, stream_renderer_get_cap_set, stream_renderer_init,
+    stream_renderer_resource_attach_iov, stream_renderer_resource_create,
+    stream_renderer_resource_detach_iov, stream_renderer_resource_unref,
+    stream_renderer_submit_cmd, stream_renderer_teardown, stream_renderer_transfer_read_iov,
+    stream_renderer_transfer_write_iov,
+};
+
 // Exact capset IDs from 3rdparty/gfxstream/host/virtgpu_gfxstream_protocol.h.
 pub const CAPSET_GFXSTREAM_VULKAN: u32 = 3;
 pub const CAPSET_GFXSTREAM_GLES: u32 = 8;
 
-pub const FLAG_FENCE: u32 = 1 << 0;
-pub const FLAG_FENCE_SHAREABLE: u32 = 1 << 2;
+pub const FLAG_FENCE: u32 = sys::STREAM_RENDERER_FLAG_FENCE;
+pub const FLAG_FENCE_SHAREABLE: u32 = sys::STREAM_RENDERER_FLAG_FENCE_SHAREABLE;
 
-const PARAM_USER_DATA: u64 = 1;
-const PARAM_RENDERER_FLAGS: u64 = 2;
-const PARAM_FENCE_CALLBACK: u64 = 3;
-const PARAM_WIN0_WIDTH: u64 = 4;
-const PARAM_WIN0_HEIGHT: u64 = 5;
+const PARAM_USER_DATA: u64 = sys::STREAM_RENDERER_PARAM_USER_DATA as u64;
+const PARAM_RENDERER_FLAGS: u64 = sys::STREAM_RENDERER_PARAM_RENDERER_FLAGS as u64;
+const PARAM_FENCE_CALLBACK: u64 = sys::STREAM_RENDERER_PARAM_FENCE_CALLBACK as u64;
+const PARAM_WIN0_WIDTH: u64 = sys::STREAM_RENDERER_PARAM_WIN0_WIDTH as u64;
+const PARAM_WIN0_HEIGHT: u64 = sys::STREAM_RENDERER_PARAM_WIN0_HEIGHT as u64;
 
-const RENDERER_FLAG_USE_EGL: u64 = 1 << 0;
-const RENDERER_FLAG_USE_SURFACELESS: u64 = 1 << 3;
-const RENDERER_FLAG_USE_GLES: u64 = 1 << 4;
-const RENDERER_FLAG_USE_VK: u64 = 1 << 5;
-const RENDERER_FLAG_USE_EXTERNAL_BLOB: u64 = 1 << 6;
+const RENDERER_FLAG_USE_EGL: u64 = sys::STREAM_RENDERER_FLAGS_USE_EGL_BIT as u64;
+const RENDERER_FLAG_USE_SURFACELESS: u64 = sys::STREAM_RENDERER_FLAGS_USE_SURFACELESS_BIT as u64;
+const RENDERER_FLAG_USE_GLES: u64 = sys::STREAM_RENDERER_FLAGS_USE_GLES_BIT as u64;
+const RENDERER_FLAG_USE_VK: u64 = sys::STREAM_RENDERER_FLAGS_USE_VK_BIT as u64;
+const RENDERER_FLAG_USE_EXTERNAL_BLOB: u64 = sys::STREAM_RENDERER_FLAGS_USE_EXTERNAL_BLOB as u64;
 
-const STREAM_HANDLE_TYPE_MEM_OPAQUE_FD: u32 = 0x1;
-const STREAM_HANDLE_TYPE_MEM_DMABUF: u32 = 0x2;
-const STREAM_HANDLE_TYPE_MEM_SHM: u32 = 0x4;
-pub const STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD: u32 = 0x20;
-const STREAM_HANDLE_TYPE_PLATFORM_AHB: u32 = 0x0300_0000;
+const STREAM_HANDLE_TYPE_MEM_OPAQUE_FD: u32 = sys::STREAM_HANDLE_TYPE_MEM_OPAQUE_FD;
+const STREAM_HANDLE_TYPE_MEM_DMABUF: u32 = sys::STREAM_HANDLE_TYPE_MEM_DMABUF;
+const STREAM_HANDLE_TYPE_MEM_SHM: u32 = sys::STREAM_HANDLE_TYPE_MEM_SHM;
+pub const STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD: u32 = sys::STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD;
+const STREAM_HANDLE_TYPE_PLATFORM_AHB: u32 = sys::STREAM_HANDLE_TYPE_PLATFORM_AHB;
 
 const DMA_BUF_IOCTL_SYNC: u32 = 0x4008_6200;
 const DMA_BUF_SYNC_READ: u64 = 1 << 0;
@@ -50,73 +71,13 @@ struct DmaBufSync {
     flags: u64,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct StreamBox {
-    pub x: u32,
-    pub y: u32,
-    pub z: u32,
-    pub w: u32,
-    pub h: u32,
-    pub d: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ResourceCreateArgs {
-    pub handle: u32,
-    pub target: u32,
-    pub format: u32,
-    pub bind: u32,
-    pub width: u32,
-    pub height: u32,
-    pub depth: u32,
-    pub array_size: u32,
-    pub last_level: u32,
-    pub nr_samples: u32,
-    pub flags: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StreamCreateBlob {
-    pub blob_mem: u32,
-    pub blob_flags: u32,
-    pub blob_id: u64,
-    pub size: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StreamFence {
-    pub flags: u32,
-    pub fence_id: u64,
-    pub ctx_id: u32,
-    pub ring_idx: u8,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct StreamHandle {
-    pub os_handle: i64,
-    pub handle_type: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StreamParam {
-    key: u64,
-    value: u64,
-}
-
-#[repr(C)]
-struct StreamCommand {
-    ctx_id: u32,
-    cmd_size: u32,
-    cmd: *mut u8,
-    num_in_fences: u32,
-    fences: *mut StreamHandle,
-}
+pub type StreamBox = sys::stream_renderer_box;
+pub type ResourceCreateArgs = sys::stream_renderer_resource_create_args;
+pub type StreamCreateBlob = sys::stream_renderer_create_blob;
+pub type StreamFence = sys::stream_renderer_fence;
+pub type StreamHandle = sys::stream_renderer_handle;
+type StreamParam = sys::stream_renderer_param;
+type StreamCommand = sys::stream_renderer_command;
 
 #[derive(Clone, Copy)]
 pub struct TransferRequest {
@@ -130,72 +91,6 @@ pub struct TransferRequest {
 }
 
 type FenceCallback = unsafe extern "C" fn(user_data: *mut c_void, fence_data: *mut StreamFence);
-
-unsafe extern "C" {
-    fn stream_renderer_init(params: *mut StreamParam, num_params: u64) -> c_int;
-    fn stream_renderer_teardown();
-    fn stream_renderer_get_cap_set(set: u32, max_ver: *mut u32, max_size: *mut u32);
-    fn stream_renderer_fill_caps(set: u32, version: u32, caps: *mut c_void);
-    fn stream_renderer_context_create(
-        ctx_id: u32,
-        nlen: u32,
-        name: *const c_char,
-        context_init: u32,
-    ) -> c_int;
-    fn stream_renderer_context_destroy(handle: u32);
-    fn stream_renderer_ctx_attach_resource(ctx_id: c_int, res_handle: c_int);
-    fn stream_renderer_ctx_detach_resource(ctx_id: c_int, res_handle: c_int);
-    fn stream_renderer_resource_create(
-        args: *mut ResourceCreateArgs,
-        iov: *mut libc::iovec,
-        num_iovs: u32,
-    ) -> c_int;
-    fn stream_renderer_resource_attach_iov(
-        res_handle: c_int,
-        iov: *mut libc::iovec,
-        num_iovs: c_int,
-    ) -> c_int;
-    fn stream_renderer_resource_detach_iov(
-        res_handle: c_int,
-        iov: *mut *mut libc::iovec,
-        num_iovs: *mut c_int,
-    );
-    fn stream_renderer_resource_unref(res_handle: u32);
-    fn stream_renderer_transfer_write_iov(
-        handle: u32,
-        ctx_id: u32,
-        level: c_int,
-        stride: u32,
-        layer_stride: u32,
-        box_: *mut StreamBox,
-        offset: u64,
-        iov: *mut libc::iovec,
-        iovec_cnt: c_uint,
-    ) -> c_int;
-    fn stream_renderer_transfer_read_iov(
-        handle: u32,
-        ctx_id: u32,
-        level: u32,
-        stride: u32,
-        layer_stride: u32,
-        box_: *mut StreamBox,
-        offset: u64,
-        iov: *mut libc::iovec,
-        iovec_cnt: c_int,
-    ) -> c_int;
-    fn stream_renderer_submit_cmd(cmd: *mut StreamCommand) -> c_int;
-    fn stream_renderer_create_fence(fence: *const StreamFence) -> c_int;
-    fn stream_renderer_export_fence(fence_id: u64, handle: *mut StreamHandle) -> c_int;
-    fn stream_renderer_create_blob(
-        ctx_id: u32,
-        res_handle: u32,
-        create_blob: *const StreamCreateBlob,
-        iovecs: *const libc::iovec,
-        num_iovs: u32,
-        handle: *const StreamHandle,
-    ) -> c_int;
-    fn stream_renderer_export_blob(res_handle: u32, handle: *mut StreamHandle) -> c_int;
-}
 
 pub struct GfxstreamRenderer {
     vulkan_enabled: bool,

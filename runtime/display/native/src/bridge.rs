@@ -169,34 +169,26 @@ pub trait DisplayBackend: Send + Sync + 'static {
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
-unsafe extern "C" {
-    fn rosetta_gfxstream_open_color_buffer(cb_handle: u32) -> i32;
-    fn rosetta_gfxstream_close_color_buffer(cb_handle: u32);
-    fn rosetta_gfxstream_acquire_ahb(cb_handle: u32) -> *mut c_void;
-    fn rosetta_gfxstream_get_device_info(
-        vendor: *mut *const c_char,
-        renderer: *mut *const c_char,
-        version: *mut *const c_char,
-    ) -> i32;
-    fn rosetta_gfxstream_set_vulkan_loader(dlopen_handle: *mut c_void);
-    fn rosetta_adrenotools_open_libvulkan(
-        hook_lib_dir: *const c_char,
-        custom_driver_dir: *const c_char,
-        custom_driver_name: *const c_char,
-        out_get_instance_proc_addr: *mut *mut c_void,
-    ) -> *mut c_void;
+#[allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code
+)]
+mod sys {
+    include!(concat!(env!("OUT_DIR"), "/android_window_bridge_sys.rs"));
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn open_color_buffer(cb_handle: u32) -> bool {
     // SAFETY: Pure value parameter forwarded to FrameBuffer::openColorBuffer.
-    unsafe { rosetta_gfxstream_open_color_buffer(cb_handle) == 0 }
+    unsafe { sys::rosetta_gfxstream_open_color_buffer(cb_handle) == 0 }
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn close_color_buffer(cb_handle: u32) {
     // SAFETY: Safe for any valid handle (0 is ignored in C++).
-    unsafe { rosetta_gfxstream_close_color_buffer(cb_handle) };
+    unsafe { sys::rosetta_gfxstream_close_color_buffer(cb_handle) };
 }
 
 /// Acquires one owned `AHardwareBuffer*` reference from gfxstream for `cb_handle`.
@@ -204,7 +196,7 @@ pub fn close_color_buffer(cb_handle: u32) {
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn acquire_ahb(cb_handle: u32) -> Option<NonNull<c_void>> {
     // SAFETY: Pure value parameter; C++ returns an acquired AHardwareBuffer* or null.
-    NonNull::new(unsafe { rosetta_gfxstream_acquire_ahb(cb_handle) })
+    NonNull::new(unsafe { sys::rosetta_gfxstream_acquire_ahb(cb_handle) })
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -213,7 +205,8 @@ pub fn device_info() -> Option<GpuDeviceInfo> {
     let mut renderer: *const c_char = std::ptr::null();
     let mut version: *const c_char = std::ptr::null();
     // SAFETY: Output pointers are valid stack addresses; returned strings are owned by FrameBuffer.
-    let rc = unsafe { rosetta_gfxstream_get_device_info(&mut vendor, &mut renderer, &mut version) };
+    let rc =
+        unsafe { sys::rosetta_gfxstream_get_device_info(&mut vendor, &mut renderer, &mut version) };
     if rc != 0 {
         return None;
     }
@@ -236,7 +229,7 @@ pub fn device_info() -> Option<GpuDeviceInfo> {
 pub fn set_vulkan_loader(handle: Option<NonNull<c_void>>) {
     let raw = handle.map_or(std::ptr::null_mut(), NonNull::as_ptr);
     // SAFETY: Caller keeps `handle` alive for gfxstream's process lifetime (or passes null).
-    unsafe { rosetta_gfxstream_set_vulkan_loader(raw) };
+    unsafe { sys::rosetta_gfxstream_set_vulkan_loader(raw) };
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -254,7 +247,7 @@ pub fn open_adrenotools_vulkan(
     let mut gipa: *mut c_void = std::ptr::null_mut();
     // SAFETY: All three string arguments are valid NUL-terminated C strings and `gipa` is a valid stack slot.
     let ptr = unsafe {
-        rosetta_adrenotools_open_libvulkan(
+        sys::rosetta_adrenotools_open_libvulkan(
             hook_lib_dir.as_ptr(),
             custom_driver_dir.as_ptr(),
             custom_driver_name.as_ptr(),

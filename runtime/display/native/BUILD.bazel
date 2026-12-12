@@ -1,6 +1,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
+load("//bazel/rules:cc_headers.bzl", "cc_header_files")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:transitions.bzl", "android_gfxstream_so")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
@@ -155,23 +156,34 @@ cc_import(
 # ---------------------------------------------------------------------------
 # 2. librosetta_display.so (Android host display service + UniFFI + host test)
 # ---------------------------------------------------------------------------
+cc_header_files(
+    name = "gfxstream_backend_header_files",
+    deps = ["@gfxstream//host:gfxstream_backend_headers"],
+)
+
 cargo_build_script(
     name = "rosetta_display_build_script",
     srcs = ["build.rs"],
     build_script_env = {
+        "ANDROID_WINDOW_BRIDGE_H": "$(execpath bridge/android_window_bridge.h)",
         "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
         "DISPLAY_ANDROID_API": str(ANDROID_MIN_SDK),
+        "GFXSTREAM_MARKER": "$(execpath @gfxstream//:LICENSE)",
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
     },
     crate_features = ["android-display"],
     crate_name = "build_script_build",
     data = [
+        "bridge/android_window_bridge.h",
+        ":gfxstream_backend_header_files",
+        "@gfxstream//:LICENSE",
         "//bazel/toolchains/ndk:clang",
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "//bazel/toolchains/ndk:sysroot_files",
     ],
     edition = "2024",
+    rundir = ".",
     target_compatible_with = _ANDROID_ARM64,
     deps = [
         "@crates//:bindgen",

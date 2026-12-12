@@ -476,7 +476,12 @@ impl FramePresenter for NativeEglPresenter {
         let attrs = [EGL_NONE];
         // SAFETY: `window` is a live `ANativeWindow*` kept alive by `VsyncPresenter` until `detach()`.
         let surf = unsafe {
-            eglCreateWindowSurface(self.display, self.config, window.as_ptr(), attrs.as_ptr())
+            eglCreateWindowSurface(
+                self.display,
+                self.config,
+                window.as_ptr().cast(),
+                attrs.as_ptr(),
+            )
         };
         if surf == EGL_NO_SURFACE {
             return Err(format!(

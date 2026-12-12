@@ -24,7 +24,7 @@ fn read_gl_string(name: c_uint) -> String {
         String::new()
     } else {
         // SAFETY: `glGetString` returns a static null-terminated UTF-8/ASCII string.
-        unsafe { CStr::from_ptr(ptr) }
+        unsafe { CStr::from_ptr(ptr.cast()) }
             .to_string_lossy()
             .into_owned()
     }

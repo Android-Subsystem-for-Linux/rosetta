@@ -18,6 +18,11 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
+filegroup(
+    name = "asm_srcs",
+    srcs = glob(["src/**/*.S"]),
+)
+
 _ANDROID_ARM64 = [
     "@platforms//os:android",
     "@platforms//cpu:aarch64",

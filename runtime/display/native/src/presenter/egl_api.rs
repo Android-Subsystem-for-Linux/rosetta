@@ -1,183 +1,76 @@
-//! Direct API 29 `libEGL.so` / `libGLESv2.so` FFI declarations shared by `probe` and
-//! `NativeEglPresenter`, plus `eglGetProcAddress`-resolved extension entry points.
+//! API 29 `libEGL.so` / `libGLESv2.so` bindings generated from NDK headers via `bindgen`,
+//! shared by `probe` and `NativeEglPresenter`, plus `eglGetProcAddress`-resolved extension
+//! entry points.
 
-use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, c_int, c_uint, c_void};
 use std::sync::OnceLock;
 
-pub type EglDisplay = *mut c_void;
-pub type EglConfig = *mut c_void;
-pub type EglContext = *mut c_void;
-pub type EglSurface = *mut c_void;
-pub type EglImageKhr = *mut c_void;
-pub type EglSyncKhr = *mut c_void;
-pub type EglClientBuffer = *mut c_void;
-pub type EglBoolean = c_uint;
-pub type EglInt = i32;
+#[allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code
+)]
+mod sys {
+    include!(concat!(env!("OUT_DIR"), "/egl_gles_sys.rs"));
+}
 
-pub const EGL_FALSE: EglBoolean = 0;
-pub const EGL_TRUE: EglBoolean = 1;
+pub use sys::{
+    EGL_FALSE, EGL_NATIVE_BUFFER_ANDROID, EGL_SYNC_NATIVE_FENCE_ANDROID, EGL_TRUE, GL_BLEND,
+    GL_COLOR_ATTACHMENT0, GL_COLOR_BUFFER_BIT, GL_COMPILE_STATUS, GL_FLOAT, GL_FRAGMENT_SHADER,
+    GL_FRAMEBUFFER, GL_FRAMEBUFFER_COMPLETE, GL_LINK_STATUS, GL_ONE, GL_ONE_MINUS_SRC_ALPHA,
+    GL_RENDERER, GL_TEXTURE_2D, GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER,
+    GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE0, GL_TRIANGLE_STRIP,
+    GL_VENDOR, GL_VERSION, GL_VERTEX_SHADER, eglChooseConfig, eglCreateContext,
+    eglCreatePbufferSurface, eglCreateWindowSurface, eglDestroyContext, eglDestroySurface,
+    eglGetDisplay, eglGetError, eglGetProcAddress, eglInitialize, eglMakeCurrent, eglQueryString,
+    eglSwapBuffers, eglSwapInterval, glActiveTexture, glAttachShader, glBindFramebuffer,
+    glBindTexture, glBlendFunc, glCheckFramebufferStatus, glClear, glClearColor, glCompileShader,
+    glCreateProgram, glCreateShader, glDeleteFramebuffers, glDeleteProgram, glDeleteShader,
+    glDeleteTextures, glDisable, glDisableVertexAttribArray, glDrawArrays, glEnable,
+    glEnableVertexAttribArray, glFlush, glFramebufferTexture2D, glGenFramebuffers, glGenTextures,
+    glGetAttribLocation, glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog, glGetShaderiv,
+    glGetString, glGetUniformLocation, glLinkProgram, glShaderSource, glTexParameteri, glUniform1f,
+    glUniform1i, glUniform4f, glUseProgram, glVertexAttribPointer, glViewport,
+};
+
+pub type EglDisplay = sys::EGLDisplay;
+pub type EglConfig = sys::EGLConfig;
+pub type EglContext = sys::EGLContext;
+pub type EglSurface = sys::EGLSurface;
+pub type EglImageKhr = sys::EGLImageKHR;
+pub type EglSyncKhr = sys::EGLSyncKHR;
+pub type EglClientBuffer = sys::EGLClientBuffer;
+pub type EglBoolean = sys::EGLBoolean;
+pub type EglInt = sys::EGLint;
+
 pub const EGL_NO_DISPLAY: EglDisplay = std::ptr::null_mut();
 pub const EGL_NO_CONTEXT: EglContext = std::ptr::null_mut();
 pub const EGL_NO_SURFACE: EglSurface = std::ptr::null_mut();
 pub const EGL_NO_IMAGE_KHR: EglImageKhr = std::ptr::null_mut();
 pub const EGL_NO_SYNC_KHR: EglSyncKhr = std::ptr::null_mut();
-pub const EGL_DEFAULT_DISPLAY: *mut c_void = std::ptr::null_mut();
+pub const EGL_DEFAULT_DISPLAY: sys::EGLNativeDisplayType = std::ptr::null_mut();
 
-pub const EGL_NONE: EglInt = 0x3038;
-pub const EGL_RED_SIZE: EglInt = 0x3024;
-pub const EGL_GREEN_SIZE: EglInt = 0x3023;
-pub const EGL_BLUE_SIZE: EglInt = 0x3022;
-pub const EGL_ALPHA_SIZE: EglInt = 0x3021;
-pub const EGL_SURFACE_TYPE: EglInt = 0x3033;
-pub const EGL_RENDERABLE_TYPE: EglInt = 0x3040;
-pub const EGL_PBUFFER_BIT: EglInt = 0x0001;
-pub const EGL_WINDOW_BIT: EglInt = 0x0004;
-pub const EGL_OPENGL_ES3_BIT: EglInt = 0x0040;
-pub const EGL_CONTEXT_CLIENT_VERSION: EglInt = 0x3098;
-pub const EGL_WIDTH: EglInt = 0x3057;
-pub const EGL_HEIGHT: EglInt = 0x3056;
-pub const EGL_EXTENSIONS: EglInt = 0x3055;
-pub const EGL_IMAGE_PRESERVED_KHR: EglInt = 0x30D2;
-pub const EGL_NATIVE_BUFFER_ANDROID: c_uint = 0x3140;
-pub const EGL_SYNC_NATIVE_FENCE_ANDROID: c_uint = 0x3144;
-pub const EGL_SYNC_NATIVE_FENCE_FD_ANDROID: EglInt = 0x3145;
+pub const EGL_NONE: EglInt = sys::EGL_NONE as EglInt;
+pub const EGL_RED_SIZE: EglInt = sys::EGL_RED_SIZE as EglInt;
+pub const EGL_GREEN_SIZE: EglInt = sys::EGL_GREEN_SIZE as EglInt;
+pub const EGL_BLUE_SIZE: EglInt = sys::EGL_BLUE_SIZE as EglInt;
+pub const EGL_ALPHA_SIZE: EglInt = sys::EGL_ALPHA_SIZE as EglInt;
+pub const EGL_SURFACE_TYPE: EglInt = sys::EGL_SURFACE_TYPE as EglInt;
+pub const EGL_RENDERABLE_TYPE: EglInt = sys::EGL_RENDERABLE_TYPE as EglInt;
+pub const EGL_PBUFFER_BIT: EglInt = sys::EGL_PBUFFER_BIT as EglInt;
+pub const EGL_WINDOW_BIT: EglInt = sys::EGL_WINDOW_BIT as EglInt;
+pub const EGL_OPENGL_ES3_BIT: EglInt = sys::EGL_OPENGL_ES3_BIT as EglInt;
+pub const EGL_CONTEXT_CLIENT_VERSION: EglInt = sys::EGL_CONTEXT_CLIENT_VERSION as EglInt;
+pub const EGL_WIDTH: EglInt = sys::EGL_WIDTH as EglInt;
+pub const EGL_HEIGHT: EglInt = sys::EGL_HEIGHT as EglInt;
+pub const EGL_EXTENSIONS: EglInt = sys::EGL_EXTENSIONS as EglInt;
+pub const EGL_IMAGE_PRESERVED_KHR: EglInt = sys::EGL_IMAGE_PRESERVED_KHR as EglInt;
+pub const EGL_SYNC_NATIVE_FENCE_FD_ANDROID: EglInt =
+    sys::EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EglInt;
 
-pub const GL_VENDOR: c_uint = 0x1F00;
-pub const GL_RENDERER: c_uint = 0x1F01;
-pub const GL_VERSION: c_uint = 0x1F02;
-pub const GL_COLOR_BUFFER_BIT: c_uint = 0x4000;
-pub const GL_TRIANGLE_STRIP: c_uint = 0x0005;
-pub const GL_FLOAT: c_uint = 0x1406;
-pub const GL_BLEND: c_uint = 0x0BE2;
-pub const GL_ONE: c_uint = 1;
-pub const GL_ONE_MINUS_SRC_ALPHA: c_uint = 0x0303;
-pub const GL_TEXTURE0: c_uint = 0x84C0;
-pub const GL_TEXTURE_2D: c_uint = 0x0DE1;
-pub const GL_TEXTURE_EXTERNAL_OES: c_uint = 0x8D65;
-pub const GL_TEXTURE_MAG_FILTER: c_uint = 0x2800;
-pub const GL_TEXTURE_MIN_FILTER: c_uint = 0x2801;
-pub const GL_TEXTURE_WRAP_S: c_uint = 0x2802;
-pub const GL_TEXTURE_WRAP_T: c_uint = 0x2803;
-pub const GL_LINEAR: c_int = 0x2601;
-pub const GL_CLAMP_TO_EDGE: c_int = 0x812F;
-pub const GL_VERTEX_SHADER: c_uint = 0x8B31;
-pub const GL_FRAGMENT_SHADER: c_uint = 0x8B30;
-pub const GL_COMPILE_STATUS: c_uint = 0x8B81;
-pub const GL_LINK_STATUS: c_uint = 0x8B82;
-pub const GL_FRAMEBUFFER: c_uint = 0x8D40;
-pub const GL_COLOR_ATTACHMENT0: c_uint = 0x8CE0;
-pub const GL_FRAMEBUFFER_COMPLETE: c_uint = 0x8CD5;
-
-unsafe extern "C" {
-    pub fn eglGetDisplay(display_id: *mut c_void) -> EglDisplay;
-    pub fn eglInitialize(dpy: EglDisplay, major: *mut EglInt, minor: *mut EglInt) -> EglBoolean;
-    pub fn eglQueryString(dpy: EglDisplay, name: EglInt) -> *const c_char;
-    pub fn eglChooseConfig(
-        dpy: EglDisplay,
-        attrib_list: *const EglInt,
-        configs: *mut EglConfig,
-        config_size: EglInt,
-        num_config: *mut EglInt,
-    ) -> EglBoolean;
-    pub fn eglCreateContext(
-        dpy: EglDisplay,
-        config: EglConfig,
-        share_context: EglContext,
-        attrib_list: *const EglInt,
-    ) -> EglContext;
-    pub fn eglDestroyContext(dpy: EglDisplay, ctx: EglContext) -> EglBoolean;
-    pub fn eglCreateWindowSurface(
-        dpy: EglDisplay,
-        config: EglConfig,
-        win: *mut c_void,
-        attrib_list: *const EglInt,
-    ) -> EglSurface;
-    pub fn eglCreatePbufferSurface(
-        dpy: EglDisplay,
-        config: EglConfig,
-        attrib_list: *const EglInt,
-    ) -> EglSurface;
-    pub fn eglDestroySurface(dpy: EglDisplay, surface: EglSurface) -> EglBoolean;
-    pub fn eglMakeCurrent(
-        dpy: EglDisplay,
-        draw: EglSurface,
-        read: EglSurface,
-        ctx: EglContext,
-    ) -> EglBoolean;
-    pub fn eglSwapBuffers(dpy: EglDisplay, surface: EglSurface) -> EglBoolean;
-    pub fn eglSwapInterval(dpy: EglDisplay, interval: EglInt) -> EglBoolean;
-    pub fn eglGetError() -> EglInt;
-    pub fn eglGetProcAddress(procname: *const c_char) -> *mut c_void;
-
-    pub fn glGetString(name: c_uint) -> *const c_char;
-    pub fn glViewport(x: c_int, y: c_int, width: c_int, height: c_int);
-    pub fn glClearColor(red: f32, green: f32, blue: f32, alpha: f32);
-    pub fn glClear(mask: c_uint);
-    pub fn glEnable(cap: c_uint);
-    pub fn glDisable(cap: c_uint);
-    pub fn glBlendFunc(sfactor: c_uint, dfactor: c_uint);
-    pub fn glCreateShader(shader_type: c_uint) -> c_uint;
-    pub fn glShaderSource(
-        shader: c_uint,
-        count: c_int,
-        string: *const *const c_char,
-        length: *const c_int,
-    );
-    pub fn glCompileShader(shader: c_uint);
-    pub fn glGetShaderiv(shader: c_uint, pname: c_uint, params: *mut c_int);
-    pub fn glGetShaderInfoLog(
-        shader: c_uint,
-        max_length: c_int,
-        length: *mut c_int,
-        info_log: *mut c_char,
-    );
-    pub fn glDeleteShader(shader: c_uint);
-    pub fn glCreateProgram() -> c_uint;
-    pub fn glAttachShader(program: c_uint, shader: c_uint);
-    pub fn glLinkProgram(program: c_uint);
-    pub fn glGetProgramiv(program: c_uint, pname: c_uint, params: *mut c_int);
-    pub fn glGetProgramInfoLog(
-        program: c_uint,
-        max_length: c_int,
-        length: *mut c_int,
-        info_log: *mut c_char,
-    );
-    pub fn glDeleteProgram(program: c_uint);
-    pub fn glUseProgram(program: c_uint);
-    pub fn glGetUniformLocation(program: c_uint, name: *const c_char) -> c_int;
-    pub fn glGetAttribLocation(program: c_uint, name: *const c_char) -> c_int;
-    pub fn glUniform1i(location: c_int, v0: c_int);
-    pub fn glUniform1f(location: c_int, v0: f32);
-    pub fn glUniform4f(location: c_int, v0: f32, v1: f32, v2: f32, v3: f32);
-    pub fn glEnableVertexAttribArray(index: c_uint);
-    pub fn glDisableVertexAttribArray(index: c_uint);
-    pub fn glVertexAttribPointer(
-        index: c_uint,
-        size: c_int,
-        ty: c_uint,
-        normalized: u8,
-        stride: c_int,
-        pointer: *const c_void,
-    );
-    pub fn glActiveTexture(texture: c_uint);
-    pub fn glGenTextures(n: c_int, textures: *mut c_uint);
-    pub fn glBindTexture(target: c_uint, texture: c_uint);
-    pub fn glDeleteTextures(n: c_int, textures: *const c_uint);
-    pub fn glTexParameteri(target: c_uint, pname: c_uint, param: c_int);
-    pub fn glDrawArrays(mode: c_uint, first: c_int, count: c_int);
-    pub fn glFlush();
-    pub fn glGenFramebuffers(n: c_int, framebuffers: *mut c_uint);
-    pub fn glBindFramebuffer(target: c_uint, framebuffer: c_uint);
-    pub fn glFramebufferTexture2D(
-        target: c_uint,
-        attachment: c_uint,
-        textarget: c_uint,
-        texture: c_uint,
-        level: c_int,
-    );
-    pub fn glCheckFramebufferStatus(target: c_uint) -> c_uint;
-    pub fn glDeleteFramebuffers(n: c_int, framebuffers: *const c_uint);
-}
+pub const GL_LINEAR: c_int = sys::GL_LINEAR as c_int;
+pub const GL_CLAMP_TO_EDGE: c_int = sys::GL_CLAMP_TO_EDGE as c_int;
 
 pub struct EglApi {
     pub egl_create_image_khr: unsafe extern "C" fn(
@@ -216,6 +109,7 @@ impl EglApi {
         let opt_ext = |name: &CStr| -> *mut c_void {
             // SAFETY: `name` is NUL-terminated; `eglGetProcAddress` is linked from `libEGL.so`.
             unsafe { eglGetProcAddress(name.as_ptr()) }
+                .map_or(std::ptr::null_mut(), |f| f as *mut c_void)
         };
         let req_ext = |name: &CStr| -> Result<*mut c_void, String> {
             let p = opt_ext(name);

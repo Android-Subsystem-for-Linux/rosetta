@@ -63,6 +63,25 @@ py_test(
     main = "format.py",
 )
 
+py_test(
+    name = "no_handwritten_c_ffi",
+    size = "small",
+    srcs = ["no_handwritten_c_ffi.py"],
+    args = [
+        "--allow-file=framework/mimalloc/src/lib.rs",
+    ] + [
+        "$(locations %s)" % t
+        for t in _RUST_2024_TARGETS
+    ] + [
+        "$(locations //tests/bench/a64bench:rust_srcs)",
+    ],
+    data = _RUST_2024_TARGETS + [
+        "//runtime/core/shim:asm_srcs",
+        "//tests/bench/a64bench:rust_srcs",
+    ],
+    main = "no_handwritten_c_ffi.py",
+)
+
 workspace_formatter(
     name = "format",
 )
@@ -79,6 +98,7 @@ py_test(
     args = [
         "$(location :format.py)",
         "$(location :no_duplicate_deps.py)",
+        "$(location :no_handwritten_c_ffi.py)",
         "$(location :py_lint.py)",
     ] + [
         "$(locations %s)" % t
@@ -87,6 +107,7 @@ py_test(
     data = [
         ":format.py",
         ":no_duplicate_deps.py",
+        ":no_handwritten_c_ffi.py",
         ":py_lint.py",
     ] + _PY_LINT_TARGETS,
     main = "py_lint.py",
