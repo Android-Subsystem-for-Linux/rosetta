@@ -14,6 +14,7 @@ import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.api.initialization.Settings
 import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.kotlin.dsl.configure
+import org.gradle.plugins.ide.idea.model.IdeaModel
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 
@@ -50,11 +51,32 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
             layout.buildDirectory.set(File(workspaceDir, ".ide/build/$buildSubDir"))
 
             if (path == ":") {
+                configureRootExcludes(this, workspaceDir)
                 registerRootTasks(this, workspaceDir, bazelExe, versions, ext)
                 return@beforeProject
             }
             val mod = modulesByPath[path] ?: return@beforeProject
             configureModule(this, workspaceDir, execRoot, bazelExe, versions, ext, mod)
+        }
+    }
+
+    private fun configureRootExcludes(rootProject: Project, workspaceDir: File) {
+        rootProject.pluginManager.apply("idea")
+        rootProject.extensions.configure<IdeaModel> {
+            module {
+                val extraExcludes = buildSet {
+                    add(File(workspaceDir, "bazel-bin"))
+                    add(File(workspaceDir, "bazel-out"))
+                    add(File(workspaceDir, "bazel-testlogs"))
+                    add(File(workspaceDir, "bazel-${workspaceDir.name}"))
+                    workspaceDir.listFiles { f -> f.name.startsWith("bazel-") }
+                        ?.let(::addAll)
+                    for (rel in ROOT_EXCLUDED_DIRS) {
+                        add(File(workspaceDir, rel))
+                    }
+                }
+                excludeDirs = excludeDirs + extraExcludes
+            }
         }
     }
 
@@ -369,5 +391,20 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
             dep.isTransitive = false
             project.dependencies.add(configName, dep)
         }
+    }
+
+    private companion object {
+        val ROOT_EXCLUDED_DIRS = listOf(
+            ".buildcache",
+            ".cargo-home",
+            ".gopath",
+            ".ide/build",
+            ".kotlin",
+            ".tools",
+            "3rdparty",
+            "build",
+            "target",
+            "tests/build",
+        )
     }
 }
