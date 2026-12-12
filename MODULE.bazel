@@ -59,6 +59,11 @@ bazel_dep(name = "rules_flex", version = "0.4.1")
 # ---------------------------------------------------------------------------
 remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_deps")
 
+remote_deps.gradle_api(
+    name = "gradle_api",
+    wrapper = "//:gradle/wrapper/gradle-wrapper.properties",
+)
+
 remote_deps.file(
     name = "tini",
     downloaded_file_path = "tini",
@@ -204,7 +209,23 @@ remote_deps.file(
     url = _GRPC_JAVA_BASE + "-windows-x86_64.exe",
 )
 
-# Standalone shaded ktlint CLI uber-jar (isolated from Kotlin 2.5.0 compiler classpath).
+# Keep the standalone CLI distributions off the Kotlin compiler and APK classpaths.
+_DETEKT_VERSION = "2.0.0-alpha.8"
+_DETEKT_BASE = "https://repo1.maven.org/maven2/dev/detekt/"
+
+remote_deps.file(
+    name = "detekt_cli_all",
+    downloaded_file_path = "detekt-cli-all.jar",
+    url = _DETEKT_BASE + "detekt-cli/{0}/detekt-cli-{0}-all.jar".format(_DETEKT_VERSION),
+)
+
+remote_deps.archive(
+    name = "detekt_core_src",
+    build_file = "//bazel/overlays:detekt_core.BUILD.bazel",
+    patches = ["//bazel/patches:detekt_analysis.patch"],
+    url = _DETEKT_BASE + "detekt-core/{0}/detekt-core-{0}-sources.jar".format(_DETEKT_VERSION),
+)
+
 remote_deps.file(
     name = "ktlint_cli_all",
     downloaded_file_path = "ktlint-cli-all.jar",
@@ -214,7 +235,10 @@ remote_deps.file(
 use_repo(
     remote_deps,
     "cosmo_python",
+    "detekt_cli_all",
+    "detekt_core_src",
     "expat",
+    "gradle_api",
     "harmonyos_sans",
     "ktlint_cli_all",
     "libadrenotools",

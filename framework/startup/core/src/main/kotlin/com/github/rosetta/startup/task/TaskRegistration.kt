@@ -17,9 +17,9 @@ class TaskRegistration(
     val dependencies: List<String> = emptyList(),
     val failurePolicy: FailurePolicy = FailurePolicy.FAIL_FAST,
     val timeoutMs: Long = 0L,
-    private val provider: () -> TaskCompute<*>,
+    provider: () -> TaskCompute<*>,
 ) {
-    private val computeLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { provider() }
+    private val computeLazy = lazy(provider)
 
     /** Obtains (lazily constructing on first call) the singleton [TaskCompute] for this task. */
     fun getCompute(): TaskCompute<*> = computeLazy.value

@@ -1,13 +1,15 @@
 load("@rules_java//java:defs.bzl", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
-load("//bazel/rules:srcjar.bzl", "dir_to_srcjar")
+load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
 
 package(default_visibility = ["//visibility:public"])
 
-dir_to_srcjar(
-    name = "display_uniffi_srcjar",
+uniffi_android_library(
+    name = "display_uniffi",
+    custom_package = "com.github.rosetta.sys.display.bindings",
     src_dir = "//runtime/display/native:uniffi_kotlin",
 )
 
@@ -17,7 +19,6 @@ kt_android_module(
     custom_package = "com.github.rosetta.sys.display",
     enable_parcelize = True,
     enable_serialization = True,
-    extra_srcjars = [":display_uniffi_srcjar"],
     idl_deps = [
         "//framework/worker/runtime:runtime_aidl",
     ],
@@ -36,6 +37,7 @@ kt_android_module(
     manifest = "src/main/AndroidManifest.xml",
     proguard_specs = ["consumer-rules.pro"],
     deps = [
+        ":display_uniffi",
         "//framework/worker/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
@@ -96,4 +98,14 @@ kt_jvm_library(
 alias(
     name = "android",
     actual = ":display",
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
+)
+
+detekt_test(
+    name = "android_test_lib_detekt_test",
+    targets = [":android_test_lib"],
 )

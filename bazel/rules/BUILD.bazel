@@ -42,6 +42,7 @@ exports_files([
     "bundle_tree.bzl",
     "cosmo_python.bzl",
     "deb_packages.bzl",
+    "detekt.bzl",
     "dex_r8.bzl",
     "elf_audit.bzl",
     "elf_audit.py",

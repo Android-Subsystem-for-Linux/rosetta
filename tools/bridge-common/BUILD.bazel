@@ -1,5 +1,6 @@
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -11,4 +12,9 @@ kt_jvm_library(
 ktlint_test(
     name = "ktlint_test",
     srcs = ["BridgeSupport.kt"],
+)
+
+detekt_test(
+    name = "bridge_common_detekt_test",
+    targets = [":bridge_common"],
 )

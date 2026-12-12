@@ -3,6 +3,7 @@ load("@rules_java//java:defs.bzl", "java_import")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:apk_pack.bzl", "aab_audit_test", "apk_audit_test", "pack_aab", "pack_apk")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
 load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
@@ -448,4 +449,14 @@ android_lint_test(
 ktlint_test(
     name = "app_ktlint_test",
     srcs = _MAIN_SRCS + _ANDROID_TEST_SRCS,
+)
+
+detekt_test(
+    name = "app_detekt_test",
+    targets = [":app_impl"],
+)
+
+detekt_test(
+    name = "app_android_test_lib_detekt_test",
+    targets = [":app_android_test_lib"],
 )

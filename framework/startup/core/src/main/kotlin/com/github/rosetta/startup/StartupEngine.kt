@@ -112,7 +112,6 @@ class StartupEngine(
         val startNanos = System.nanoTime()
         val session = RunSession(
             trigger = key,
-            runId = runId,
             triggerStartNanos = startNanos,
             listeners = listeners,
         )

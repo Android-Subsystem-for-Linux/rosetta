@@ -50,7 +50,9 @@ object ApkServiceLoader {
 
                 else -> throw error
             }
-            Log.d(TAG, "openNonAsset failed for $path. Using ServiceLoader.", cause)
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "openNonAsset failed for $path. Using ServiceLoader.", cause)
+            }
             return ServiceLoader.load(service, classLoader).toList()
         }
 

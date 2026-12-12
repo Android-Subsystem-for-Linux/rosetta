@@ -30,7 +30,7 @@ object BridgeSupport {
         }
     }
 
-    fun zipDeterministic(dir: Path, outZip: Path) {
+    fun zipDeterministic(dir: Path, outZip: Path, header: ((String) -> String)? = null) {
         Files.createDirectories(outZip.toAbsolutePath().parent)
         val files = Files.walk(dir).use { stream ->
             stream.filter(Files::isRegularFile)
@@ -41,6 +41,7 @@ object BridgeSupport {
             for (f in files) {
                 val rel = dir.relativize(f).toString().replace('\\', '/')
                 zos.putNextEntry(ZipEntry(rel).apply { timeLocal = FIXED_ZIP_TIME })
+                if (header != null) zos.write(header(rel).toByteArray())
                 zos.write(Files.readAllBytes(f))
                 zos.closeEntry()
             }

@@ -1,6 +1,7 @@
 load("//bazel/rules:aidl.bzl", "aidl_ndk_library")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 load("//bazel/rules:srcjar.bzl", "dir_to_srcjar")
+load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
 load("//bazel/rules:transitions.bzl", "android_arm64_artifact")
 
 package(default_visibility = ["//visibility:public"])
@@ -15,8 +16,9 @@ dir_to_srcjar(
     src_dir = "//runtime/core/sentry:gobind_java",
 )
 
-dir_to_srcjar(
-    name = "shim_uniffi_srcjar",
+uniffi_android_library(
+    name = "shim_uniffi",
+    custom_package = "com.github.rosetta.sys.core.bindings",
     src_dir = "//runtime/core/shim:uniffi_kotlin",
 )
 
@@ -35,10 +37,7 @@ kt_android_module(
         "//framework/worker/runtime",
         "//contracts/proto:proto_jvm",
     ],
-    extra_srcjars = [
-        ":gobind_srcjar",
-        ":shim_uniffi_srcjar",
-    ],
+    extra_srcjars = [":gobind_srcjar"],
     idl_deps = [
         "//framework/worker/runtime:runtime_aidl",
     ],
@@ -62,6 +61,7 @@ kt_android_module(
         ":gobind_proguard",
     ],
     deps = [
+        ":shim_uniffi",
         "//framework/worker/runtime",
         "//contracts/proto:proto_jvm",
         "@android_maven//:androidx_annotation_annotation",

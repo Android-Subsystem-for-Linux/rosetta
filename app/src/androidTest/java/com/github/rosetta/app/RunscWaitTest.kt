@@ -99,23 +99,25 @@ class RunscWaitTest {
     }
 
     private suspend fun awaitStoppedExitCode(supervisor: ISupervisor, id: String): Int =
-        withTimeout<Int>(30.seconds) {
-            while (true) {
-                val found = supervisor.find(id)
-                val named = checkNotNull(found) { "Container missing: $id" }
+        withTimeout(30.seconds) {
+            var exitCode: Int?
+            do {
+                val named = checkNotNull(supervisor.find(id)) { "Container missing: $id" }
                 val endpoint = named.endpoint
-                if (endpoint == null) {
-                    named.info.exitCode?.let { return@withTimeout it }
+                exitCode = if (endpoint == null) {
+                    named.info.exitCode
                 } else {
-                    val state = runCatching { ISentry.Stub.asInterface(endpoint).state() }
-                        .getOrNull()
-                    if (state != null && state.state == SentryState.STATE_STOPPED) {
-                        return@withTimeout state.exitCode
+                    try {
+                        ISentry.Stub.asInterface(endpoint).state()
+                            .takeIf { it.state == SentryState.STATE_STOPPED }?.exitCode
+                    } catch (_: android.os.DeadObjectException) {
+                        // The supervisor publishes the exit code after Binder death.
+                        null
                     }
                 }
-                delay(50.milliseconds)
-            }
-            error("unreachable")
+                if (exitCode == null) delay(50.milliseconds)
+            } while (exitCode == null)
+            exitCode
         }
 
     @Serializable

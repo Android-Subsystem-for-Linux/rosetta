@@ -11,9 +11,8 @@ import kotlin.time.Duration.Companion.nanoseconds
  * Captures both explicitly triggered and transitive upstream tasks, recording each at most once.
  */
 internal class RunSession(
-    val trigger: String,
-    val runId: Long,
-    val triggerStartNanos: Long,
+    private val trigger: String,
+    private val triggerStartNanos: Long,
     private val listeners: Set<StartupListener>,
 ) {
     private val records = ConcurrentHashMap<String, TaskRecord>()

@@ -1,10 +1,17 @@
 load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain", "kt_compiler_plugin", "kt_kotlinc_options")
-load("//bazel/toolchains:android_versions.bzl", "KOTLIN_LANGUAGE_VERSION")
+load("//bazel/toolchains:android_versions.bzl", "KOTLIN_JVM_TARGET", "KOTLIN_LANGUAGE_VERSION")
 
 package(default_visibility = ["//visibility:public"])
 
+# Source-only generators own their API spelling. Keep ordinary compiler diagnostics fatal.
+kt_kotlinc_options(
+    name = "generated_kotlinc_options",
+    warn = "error",
+)
+
 kt_kotlinc_options(
     name = "strict_kotlinc_options",
+    extra_warnings = True,
     progressive = True,
     warn = "error",
     x_consistent_data_class_copy_visibility = True,
@@ -32,7 +39,7 @@ define_kt_toolchain(
         "@android_maven//:org_jetbrains_annotations",
         "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
     ],
-    jvm_target = "17",
+    jvm_target = KOTLIN_JVM_TARGET,
     kotlinc_options = ":strict_kotlinc_options",
     language_version = KOTLIN_LANGUAGE_VERSION,
 )

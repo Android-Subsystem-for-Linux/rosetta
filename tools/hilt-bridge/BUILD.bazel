@@ -1,5 +1,6 @@
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -42,4 +43,14 @@ ktlint_test(
         "HiltAggregateMain.kt",
         "HiltTransformMain.kt",
     ],
+)
+
+detekt_test(
+    name = "hilt_aggregate_detekt_test",
+    targets = [":hilt_aggregate"],
+)
+
+detekt_test(
+    name = "hilt_transform_detekt_test",
+    targets = [":hilt_transform"],
 )

@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [质量检查](quality.md) · [第三方依赖](third-party.md) · [上游测试](../testing/upstream-tests.md) · [术语表](../guide/glossary.md)
 
-**本仓库采用全仓库单一 Bazel（Bzlmod + BuildBuddy RBE）构建：仓库根的 Bazel 直接构建全部跨平台原生与客体产物、Kotlin/KSP2/Room/Hilt/Android Lint/ktlint/D8/R8/Baseline Profile 与最终 APK，各业务模块无手工 `build.gradle.kts`。** 仓库根提供极薄的 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`）：直接用 Android Studio 打开仓库根目录即可开箱同步全部模块（无本机 Bazel 时自动按 `.bazelversion` 下载并校验 SHA-256），且在 AS 中点击 Run/Debug 实际 100% 由 Bazel 编译出包；宿主命令行 `devtools` 由 Bazel 独立构建为跨平台 Fat APE，连接设备使用。
+**本仓库采用全仓库单一 Bazel（Bzlmod + BuildBuddy RBE）构建：仓库根的 Bazel 直接构建全部跨平台原生与客体产物、Kotlin/KSP2/Room/Hilt/Android Lint/Detekt/ktlint/D8/R8/Baseline Profile 与最终 APK，各业务模块无手工 `build.gradle.kts`。** 仓库根提供极薄的 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`）：直接用 Android Studio 打开仓库根目录即可开箱同步全部模块（无本机 Bazel 时自动按 `.bazelversion` 下载并校验 SHA-256），且在 AS 中点击 Run/Debug 实际 100% 由 Bazel 编译出包；宿主命令行 `devtools` 由 Bazel 独立构建为跨平台 Fat APE，连接设备使用。
 
 ## 环境
 
@@ -51,7 +51,7 @@ git lfs pull
 ## 常用命令
 
 ```sh
-# 统一质量门（提交前运行，含 Go/Rust/Python/Kotlin/KSP2/Hilt/ktlint/Android Lint/ELF 与 APK 审计）
+# 统一质量门（提交前运行，含 Go/Rust/Python/Kotlin/KSP2/Hilt/Detekt/ktlint/Android Lint/ELF 与 APK 审计）
 bazel test --build_tests_only //...
 
 # 构建 Debug / Release / AndroidTest / Benchmark APK 与 App Bundle (.aab)

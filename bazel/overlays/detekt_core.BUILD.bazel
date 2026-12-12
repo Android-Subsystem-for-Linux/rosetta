@@ -1,0 +1,9 @@
+filegroup(
+    name = "analysis_sources",
+    srcs = [
+        "dev/detekt/core/parser/DetektMessageCollector.kt",
+        "dev/detekt/core/parser/KotlinEnvironmentUtils.kt",
+        "dev/detekt/core/settings/EnvironmentAware.kt",
+    ],
+    visibility = ["//visibility:public"],
+)

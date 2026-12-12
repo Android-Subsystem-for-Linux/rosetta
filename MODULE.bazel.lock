@@ -9362,12 +9362,15 @@
       "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.3.tar.gz": "b50339154ec5351fe985cfa874cd3367e1e656b2688a1f23f3ed856fbb94d6f2",
       "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz": "4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5",
       "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz": "64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3",
+      "https://repo1.maven.org/maven2/dev/detekt/detekt-cli/2.0.0-alpha.8/detekt-cli-2.0.0-alpha.8-all.jar": "ccd64e300167dea08270c51b67d5aee0cf1d5f89b1be9f03da8a9dfd4f7dcc4c",
+      "https://repo1.maven.org/maven2/dev/detekt/detekt-core/2.0.0-alpha.8/detekt-core-2.0.0-alpha.8-sources.jar": "78f55b0b86cbdaeba25195b326cb36e9dbb7ca099d199a6815bac47029028a35",
       "https://repo1.maven.org/maven2/io/github/ktlint/core/ktlint-cli/2.0.0/ktlint-cli-2.0.0-all.jar": "e1c8a7ca9432485887e9f788e272a949f08b3a0c26fb5f3cef49697cb46e4b1f",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-linux-aarch_64.exe": "29f42e37d1929a646cc1ee8fba41ebb1d03c97e2fa6f322ff986caa7e0c7dd74",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-linux-x86_64.exe": "d3371fe26b3682a8c6b4d740e8db512e43cb5e80efdb7efe91b6b191bb1ce07e",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-aarch_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-x86_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
-      "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-windows-x86_64.exe": "2c7c122fe69e75786d580325c0399827b8e15c974b3162a26b82a7e8094e7ed5"
+      "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-windows-x86_64.exe": "2c7c122fe69e75786d580325c0399827b8e15c974b3162a26b82a7e8094e7ed5",
+      "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip": "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
     },
     "//bazel/toolchains/android_sdk:extensions.bzl%android_sdk_tools": {
       "37.2:37.0.0": {

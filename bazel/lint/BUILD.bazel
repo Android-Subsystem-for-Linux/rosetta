@@ -3,7 +3,7 @@ load(":format.bzl", "workspace_formatter")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["format.py"])
+exports_files(["detekt.yml", "format.py"])
 
 py_test(
     name = "no_duplicate_deps",

@@ -16,3 +16,19 @@
              ],
          ),
          "supports_path_mapping": attr.bool(
+diff --git a/src/main/starlark/core/options/opts.kotlinc.bzl b/src/main/starlark/core/options/opts.kotlinc.bzl
+--- a/src/main/starlark/core/options/opts.kotlinc.bzl
++++ b/src/main/starlark/core/options/opts.kotlinc.bzl
+@@ -199,6 +199,12 @@
+             "report": None,
+         },
+     ),
++    "extra_warnings": struct(
++        flag = "-Wextra",
++        args = dict(default = False, doc = "Enable extra compiler checks."),
++        type = attr.bool,
++        value_to_flag = {True: ["-Wextra"]},
++    ),
+     "x_allow_kotlin_package": struct(
+         flag = "-Xallow-kotlin-package",
+         args = dict(

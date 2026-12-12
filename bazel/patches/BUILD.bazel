@@ -1,6 +1,7 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "detekt_analysis.patch",
     "rules_android_bootclasspath.patch",
     "rules_jvm_external_android.patch",
     "rules_kotlin_2_5.patch",

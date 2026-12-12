@@ -33,7 +33,6 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
     suspend fun retainAuxiliary(worker: WorkerRef) = retain(auxiliary, worker)
 
     private suspend fun retain(target: MutableMap<WorkerId, BoundChild>, worker: WorkerRef) {
-        lateinit var candidate: BoundChild
         val intent = Intent().setClassName(context, worker.component)
             .putExtra(WorkerManager.EXTRA_LAUNCH, worker.launch)
         val binding = ServiceBinding(
@@ -41,14 +40,14 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
             intent,
             Context.BIND_IMPORTANT or Context.BIND_AUTO_CREATE,
             worker.id,
-            {
+            { dead ->
                 mutex.withLock {
-                    if (target[worker.id] === candidate) target.remove(worker.id) else null
+                    if (target[worker.id]?.connection === dead) target.remove(worker.id) else null
                 }?.connection?.close()
             },
             scope,
         )
-        candidate = BoundChild(worker, binding)
+        val candidate = BoundChild(worker, binding)
         val child = mutex.withLock {
             check(!closed)
             target.getOrPut(worker.id) { candidate }

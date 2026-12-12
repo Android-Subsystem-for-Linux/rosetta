@@ -48,7 +48,7 @@ class ComponentServiceTest {
         val roles = RoleFactoryRegistry.discover(app)
         val context = RecordingBindingContext(app, directory)
         val database = SupervisorDatabase.open(context)
-        val manager = WorkerManager(context, database.workerStore(roles), this, roles)
+        val manager = WorkerManager(context, database.workerStore(roles), this)
         val children = SentryChildBindings(context, this)
         val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
@@ -101,7 +101,7 @@ class ComponentServiceTest {
             CoroutineScope(service.lifecycleScope.coroutineContext + Dispatchers.IO)
         }
         val roles = RoleFactoryRegistry.discover(app)
-        val manager = WorkerManager(context, database.workerStore(roles), root, roles)
+        val manager = WorkerManager(context, database.workerStore(roles), root)
         val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
@@ -140,7 +140,7 @@ class ComponentServiceTest {
         val context = RecordingBindingContext(app, directory)
         val database = SupervisorDatabase.open(context)
         val store = database.workerStore(roles)
-        val manager = WorkerManager(context, store, this, roles)
+        val manager = WorkerManager(context, store, this)
         val factory = roles.get(ExecutorRole.Factory::class.java)
         val births = mutableSetOf<String>()
         val components = mutableSetOf<String>()

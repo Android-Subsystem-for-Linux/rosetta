@@ -282,9 +282,7 @@ object ApkPackerMain {
             ),
         ) { "Failed to parse baseline profile: $baselineProf" }
         val profApk = Apk(dexSource.toFile(), "base.apk")
-        val profile = requireNotNull(ArtProfile(hrp, ObfuscationMap.Empty, profApk)) {
-            "Failed to compile ART baseline profile against $dexSource"
-        }
+        val profile = ArtProfile(hrp, ObfuscationMap.Empty, profApk)
         val profOut = workDir.resolve("baseline.prof")
         val profmOut = workDir.resolve("baseline.profm")
         profile.save(profOut.toFile(), ArtProfileSerializer.V0_1_5_S)

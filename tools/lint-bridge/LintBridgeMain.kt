@@ -31,6 +31,7 @@ object LintBridgeMain {
                 add(projectXml.toString())
                 add("--offline")
                 add("--exitcode")
+                add("-Wall")
                 if (cfg.disabledIssues.isNotEmpty()) {
                     add("--disable")
                     add(cfg.disabledIssues.joinToString(","))

@@ -73,7 +73,7 @@ class RoleFactoryTest {
         val roles = RoleFactoryRegistry.discover(app)
         val database = SupervisorDatabase.open(context)
         val store = database.workerStore(roles)
-        val manager = WorkerManager(context, store, this, roles)
+        val manager = WorkerManager(context, store, this)
         val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
@@ -112,8 +112,8 @@ class RoleFactoryTest {
         val roles = RoleFactoryRegistry.discover(app)
         val database = SupervisorDatabase.open(DatabaseContext(app, directory))
         val store = database.workerStore(roles)
-        val original = WorkerManager(app, store, this, roles)
-        val replacement = WorkerManager(app, store, this, roles)
+        val original = WorkerManager(app, store, this)
+        val replacement = WorkerManager(app, store, this)
         val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
@@ -154,7 +154,7 @@ class RoleFactoryTest {
         val roles = RoleFactoryRegistry.discover(app)
         val database = SupervisorDatabase.open(context)
         val store = database.workerStore(roles)
-        val manager = WorkerManager(context, store, this, roles)
+        val manager = WorkerManager(context, store, this)
         val factory = roles.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),

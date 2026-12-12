@@ -5,6 +5,9 @@ load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_COMPILE_SDK", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
 
 _DEFAULT_DISABLED_ISSUES = [
+    # Nested Kotlin callbacks intentionally access private members. Widening their
+    # visibility to avoid synthetic accessors breaks encapsulation.
+    "SyntheticAccessor",
     "ChromeOsAbiSupport",
     "GradleDependency",
     "NewerVersionAvailable",

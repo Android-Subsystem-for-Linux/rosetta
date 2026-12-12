@@ -1,6 +1,8 @@
 load("@rules_java//java:defs.bzl", "java_binary", "java_import")
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
+load("@rules_java//java:java_single_jar.bzl", "java_single_jar")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -24,6 +26,31 @@ kt_jvm_binary(
     ],
 )
 
+# Remove the three recompiled source files' classes so runtime behavior is independent of classpath order.
+java_single_jar(
+    name = "detekt_distribution",
+    exclude_pattern = "dev/detekt/core/(parser/.*|settings/(EnvironmentAware|EnvironmentFacade|NullPrintStream).*)[.]class",
+    deps = ["@detekt_cli_all//file"],
+)
+
+java_import(
+    name = "detekt_runtime",
+    jars = [":detekt_distribution"],
+)
+
+# Detekt's standalone analysis session needs the same FIR plugins as kotlinc.
+kt_jvm_library(
+    name = "detekt_analysis",
+    srcs = ["@detekt_core_src//:analysis_sources"],
+    deps = [":detekt_runtime"],
+)
+
+java_binary(
+    name = "detekt_cli",
+    main_class = "dev.detekt.cli.Main",
+    runtime_deps = [":detekt_analysis"],
+)
+
 java_import(
     name = "ktlint_all_jar",
     jars = ["@ktlint_cli_all//file"],
@@ -41,4 +68,14 @@ ktlint_test(
         "LintBridgeMain.kt",
         "MockableJarMain.kt",
     ],
+)
+
+detekt_test(
+    name = "lint_bridge_detekt_test",
+    targets = [":lint_bridge"],
+)
+
+detekt_test(
+    name = "mockable_jar_detekt_test",
+    targets = [":mockable_jar"],
 )

@@ -1,7 +1,7 @@
 """Hermetic KSP2 bridge rule supporting multi-round processing, extra outputs, and persistent workers."""
 
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
-load("//bazel/toolchains:android_versions.bzl", "KOTLIN_LANGUAGE_VERSION")
+load("//bazel/toolchains:android_versions.bzl", "KOTLIN_JVM_TARGET", "KOTLIN_LANGUAGE_VERSION")
 
 def _ksp2_generate_impl(ctx):
     kt_srcjar = ctx.actions.declare_file(ctx.attr.name + "_kt.srcjar")
@@ -96,7 +96,7 @@ ksp2_generate = rule(
         "options": attr.string_dict(),
         "extra_outputs": attr.string_dict(),
         "module_name": attr.string(),
-        "jvm_target": attr.string(default = "17"),
+        "jvm_target": attr.string(default = KOTLIN_JVM_TARGET),
         "language_version": attr.string(default = KOTLIN_LANGUAGE_VERSION),
         "api_version": attr.string(default = KOTLIN_LANGUAGE_VERSION),
         "android": attr.bool(default = True),

@@ -29,7 +29,7 @@ class ServiceBinding(
     private val intent: Intent,
     private val flags: Int,
     private val expectedId: WorkerId,
-    private val onDeath: suspend () -> Unit,
+    private val onDeath: suspend (ServiceBinding) -> Unit,
     parentScope: CoroutineScope,
 ) : AutoCloseable {
     private val scope =
@@ -212,7 +212,7 @@ class ServiceBinding(
         connected.completeExceptionally(IllegalStateException("Service died"))
         scope.launch {
             try {
-                onDeath()
+                onDeath(this@ServiceBinding)
             } finally {
                 departed.complete(Unit)
                 close()

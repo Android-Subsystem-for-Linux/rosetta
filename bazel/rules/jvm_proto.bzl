@@ -184,6 +184,7 @@ def jvm_grpc_kotlin_proto_library(name, srcs, import_root = "", deps = [], expor
     kt_jvm_library(
         name = name,
         srcs = [":" + kt_src],
+        kotlinc_opts = "//bazel/toolchains/kotlin:generated_kotlinc_options",
         exports = [
             ":" + java_lib,
             "@android_maven//:com_google_protobuf_protobuf_java",

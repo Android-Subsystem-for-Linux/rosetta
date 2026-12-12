@@ -364,7 +364,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
             val repos = settings.dependencyResolutionManagement.repositories
             val existing = repos
                 .filterIsInstance<MavenArtifactRepository>()
-                .mapNotNull { it.url?.toString()?.trimEnd('/') }
+                .map { it.url.toString().trimEnd('/') }
                 .toSet()
             val hasGoogle = existing.any {
                 it == "https://dl.google.com/dl/android/maven2" ||

@@ -71,16 +71,17 @@ internal class VideoDecoderHost {
                 codecsById[codecId] = CodecBinding(codecId, type, info.name, cap)
             }
         }
-        val discovered = codecsById.values.sortedBy { it.codecId }.map { it.cap }
-        Log.i(
-            TAG,
-            "Hardware video decoders discovered (${discovered.size}): " +
-                codecsById.values.sortedBy { it.codecId }
-                    .joinToString {
+        val discovered = codecsById.values.sortedBy { it.codecId }
+        if (Log.isLoggable(TAG, Log.INFO)) {
+            Log.i(
+                TAG,
+                "Hardware video decoders discovered (${discovered.size}): " +
+                    discovered.joinToString {
                         "${it.mimeType}=${it.codecName}(${it.cap.maxWidth}x${it.cap.maxHeight})"
                     },
-        )
-        return discovered
+            )
+        }
+        return discovered.map { it.cap }
     }
 
     /**

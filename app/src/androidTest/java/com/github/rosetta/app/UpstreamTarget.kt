@@ -74,7 +74,7 @@ internal class UpstreamTarget(
         rc == 0
     }
 
-    private inner class Shard(private val shard: UpstreamInput.Shard) {
+    private inner class Shard(shard: UpstreamInput.Shard) {
         private val started = System.nanoTime()
         private val seconds = policy.timeoutSeconds
         private val deadline = started + seconds.seconds.inWholeNanoseconds

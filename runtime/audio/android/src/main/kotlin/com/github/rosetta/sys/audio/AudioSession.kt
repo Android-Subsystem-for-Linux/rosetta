@@ -75,10 +75,7 @@ internal class AudioSession private constructor(
                                 manager.abandonAudioFocusRequest(current)
                             }
                         } else if (request == null) {
-                            lateinit var next: AudioFocusRequest
-                            next = buildFocusRequest { change ->
-                                events.trySend(Event.FocusChange(next, change))
-                            }
+                            val next = FocusListener().request
                             request = next
                             when (manager.requestAudioFocus(next)) {
                                 AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
@@ -125,8 +122,8 @@ internal class AudioSession private constructor(
         }
     }
 
-    private fun buildFocusRequest(onChange: (Int) -> Unit): AudioFocusRequest =
-        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+    private inner class FocusListener : AudioManager.OnAudioFocusChangeListener {
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -134,8 +131,13 @@ internal class AudioSession private constructor(
                     .build(),
             )
             .setAcceptsDelayedFocusGain(true)
-            .setOnAudioFocusChangeListener(onChange, QueuedWork.handler)
+            .setOnAudioFocusChangeListener(this, QueuedWork.handler)
             .build()
+
+        override fun onAudioFocusChange(focusChange: Int) {
+            events.trySend(Event.FocusChange(request, focusChange))
+        }
+    }
 
     suspend fun close() = withContext(NonCancellable) {
         server.shutdown()

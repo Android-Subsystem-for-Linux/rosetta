@@ -26,14 +26,6 @@ class WorkerManager(
     internal val store: WorkerStore,
     private val scope: CoroutineScope,
 ) {
-    // Preserves the public 4-argument constructor signature for external callers and tests.
-    constructor(
-        context: Context,
-        store: WorkerStore,
-        scope: CoroutineScope,
-        @Suppress("UNUSED_PARAMETER") factories: RoleFactoryRegistry,
-    ) : this(context, store, scope)
-
     private class Connection(
         val launch: WorkerLaunch,
         val component: String,

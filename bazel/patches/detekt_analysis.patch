@@ -1,0 +1,97 @@
+diff --git a/dev/detekt/core/parser/KotlinEnvironmentUtils.kt b/dev/detekt/core/parser/KotlinEnvironmentUtils.kt
+--- a/dev/detekt/core/parser/KotlinEnvironmentUtils.kt
++++ b/dev/detekt/core/parser/KotlinEnvironmentUtils.kt
+@@ -1,4 +1,7 @@
+ package dev.detekt.core.parser
+
++import com.intellij.openapi.Disposable
++import org.jetbrains.kotlin.cli.common.ExitCode
++import org.jetbrains.kotlin.cli.jvm.plugins.PluginCliParser
+ import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
+ import org.jetbrains.kotlin.cli.common.arguments.parseCommandLineArguments
+@@ -36,4 +39,5 @@
+     freeCompilerArgs: List<String>,
+     printStream: PrintStream,
++    disposable: Disposable,
+ ): CompilerConfiguration {
+     val javaFiles = pathsToAnalyze.flatMap { path ->
+@@ -84,4 +88,14 @@
+         setupJvmSpecificArguments(jvmCompilerArguments)
+         configureAdvancedJvmOptions(jvmCompilerArguments)
++        val result = PluginCliParser.loadPluginsSafe(
++            jvmCompilerArguments.pluginClasspaths,
++            jvmCompilerArguments.pluginOptions,
++            jvmCompilerArguments.pluginConfigurations,
++            jvmCompilerArguments.pluginOrderConstraints,
++            this,
++            disposable,
++            pluginsLoader = null,
++        )
++        check(result == ExitCode.OK) { "Cannot load Kotlin compiler plugins: $result" }
+
+         if (jdkHome != null) {
+diff --git a/dev/detekt/core/settings/EnvironmentAware.kt b/dev/detekt/core/settings/EnvironmentAware.kt
+--- a/dev/detekt/core/settings/EnvironmentAware.kt
++++ b/dev/detekt/core/settings/EnvironmentAware.kt
+@@ -11,4 +11,8 @@
+ import dev.detekt.tooling.api.spec.ProjectSpec
+ import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
++import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
++import org.jetbrains.kotlin.analysis.api.KaPlatformInterface
++import org.jetbrains.kotlin.analysis.api.platform.projectStructure.KotlinCompilerPluginsProvider
++import org.jetbrains.kotlin.analysis.api.standalone.base.declarations.KotlinStandaloneFirCompilerPluginsProvider
+ import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
+ import org.jetbrains.kotlin.analysis.api.standalone.buildStandaloneAnalysisAPISession
+@@ -44,4 +48,6 @@
+     private var sourceModule: KaSourceModule
+
++    private val disposable: Disposable = Disposer.newDisposable()
++
+     private val configuration: CompilerConfiguration = createCompilerConfiguration(
+         projectSpec.inputPaths.toList(),
+@@ -53,7 +59,6 @@
+         compilerSpec.freeCompilerArgs,
+         printStream,
++        disposable,
+     )
+-
+-    private val disposable: Disposable = Disposer.newDisposable()
+
+     override val languageVersionSettings: LanguageVersionSettings
+@@ -66,4 +71,9 @@
+     init {
+         buildStandaloneAnalysisAPISession(disposable) {
++            @OptIn(KaPlatformInterface::class, KaImplementationDetail::class)
++            registerProjectService(
++                KotlinCompilerPluginsProvider::class.java,
++                KotlinStandaloneFirCompilerPluginsProvider(configuration),
++            )
+             // Required for autocorrect support
+             registerProjectService(TreeAspect::class.java)
+diff --git a/dev/detekt/core/parser/DetektMessageCollector.kt b/dev/detekt/core/parser/DetektMessageCollector.kt
+--- a/dev/detekt/core/parser/DetektMessageCollector.kt
++++ b/dev/detekt/core/parser/DetektMessageCollector.kt
+@@ -16,5 +16,6 @@
+     override fun report(severity: CompilerMessageSeverity, message: String, location: CompilerMessageSourceLocation?) {
+         if (severity.ordinal <= minSeverity.ordinal) {
+-            debugPrinter { DetektMessageRenderer.render(severity, message, location) }
++            val rendered = DetektMessageRenderer.render(severity, message, location)
++            if (isDebugEnabled) debugPrinter { rendered } else warningPrinter(rendered)
+             messages++
+         }
+@@ -22,14 +23,5 @@
+
+     fun printIssuesCountIfAny() {
+-        if (messages > 0) {
+-            val header =
+-                "There were $messages compiler errors found during analysis. This affects accuracy of reporting."
+-            val suggestion = if (!isDebugEnabled) {
+-                "\nRun detekt CLI with --debug or set `detekt { debug = true }` in Gradle to see the error messages."
+-            } else {
+-                ""
+-            }
+-            warningPrinter(header + suggestion)
+-        }
++        check(messages == 0) { "Kotlin analysis failed with $messages compiler errors" }
+     }
+ }

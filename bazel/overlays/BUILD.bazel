@@ -8,6 +8,7 @@ exports_files([
     "box64.BUILD.bazel",
     "box64_codegen.bzl",
     "box64_codegen.py",
+    "detekt_core.BUILD.bazel",
     "expat.BUILD.bazel",
     "gfxstream.MODULE.bazel",
     "harmonyos_sans.BUILD.bazel",

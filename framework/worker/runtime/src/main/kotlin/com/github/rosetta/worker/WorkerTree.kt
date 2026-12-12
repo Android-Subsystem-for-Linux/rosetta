@@ -45,7 +45,7 @@ import kotlinx.coroutines.withTimeout
  * record until it is stopped, and the persistent roles are kept running.
  */
 class WorkerTree(
-    private val context: Context,
+    context: Context,
     private val workers: WorkerManager,
     private val database: SupervisorDatabase,
     parentScope: CoroutineScope,

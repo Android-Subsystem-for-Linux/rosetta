@@ -5,6 +5,7 @@ load("@rules_java//java:defs.bzl", "java_import")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load(":aidl.bzl", "aidl_srcjar")
 load(":android_lint.bzl", "android_lint_test", "ktlint_test")
+load(":detekt.bzl", "detekt_test")
 load(":hilt.bzl", "hilt_transform")
 load(":ksp2.bzl", "ksp2_generate")
 
@@ -187,6 +188,11 @@ def kt_android_module(
         )
 
     kt_srcs = [s for s in srcs if s.endswith(".kt")]
+    if kt_srcs:
+        detekt_test(
+            name = name + "_detekt_test",
+            targets = [":" + (impl_name if enable_hilt else name)],
+        )
     if enable_ktlint and kt_srcs:
         ktlint_test(
             name = name + "_ktlint_test",

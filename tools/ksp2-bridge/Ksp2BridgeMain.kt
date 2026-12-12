@@ -127,7 +127,14 @@ object Ksp2BridgeMain {
                 }
             }
 
-            cfg.outKtSrcJar?.let { BridgeSupport.zipDeterministic(ktOut, it) }
+            cfg.outKtSrcJar?.let { output ->
+                // KotlinPoet emits explicit public API. Room also emits mutable SQL bind indices
+                // for single-parameter statements, where the index never advances.
+                BridgeSupport.zipDeterministic(ktOut, output) { file ->
+                    val room = if (file.endsWith("_Impl.kt")) ", \"CAN_BE_VAL\"" else ""
+                    "@file:Suppress(\"REDUNDANT_VISIBILITY_MODIFIER\"$room)\n"
+                }
+            }
             cfg.outJavaSrcJar?.let { BridgeSupport.zipDeterministic(javaOut, it) }
             cfg.outResJar?.let { BridgeSupport.zipDeterministic(resOut, it) }
         } finally {

@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TB
-    Source["手写源码（Go / Rust / Python / C++ / Kotlin）"] --> BazelGate["统一质量门：bazel test --build_tests_only //...<br/>格式 · Clippy/Lint/mypy/ktlint · 宿主单测<br/>16KB 页对齐 · API 29 符号 · 依赖单一来源审计"]
+    Source["手写源码（Go / Rust / Python / C++ / Kotlin）"] --> BazelGate["统一质量门：bazel test --build_tests_only //...<br/>格式 · Clippy/Lint/mypy/ktlint/Detekt · 宿主单测<br/>16KB 页对齐 · API 29 符号 · 依赖单一来源审计"]
     BazelGate --> Apk["出包与产物审计<br/>//app:rosetta_debug · //app:rosetta_release"]
 ```
 
@@ -15,7 +15,7 @@ flowchart TB
 | Go | `golangci-lint`（`govet`、`staticcheck`、`ineffassign`、`unused`、`errcheck`）覆盖 `runtime/core/sentry` 全部包；宿主单元测试覆盖 `tools/device`、`tools/gobind-bazel`、`tools/hosted-abi`、`tools/systrap-sync`、`tests/devtools` 以及 Linux 兼容的 `runtime/core/sentry` 包（`hosted/{files,control,bytestream}`、`sentry/gateway`、`sentry/extensions/{binfmt,ntsync}`、`engine/internal/layer`；`decorfs` 在非 root Linux 宿主运行） |
 | Rust | `//bazel/lint:rustfmt_test`、全量 Clippy（`-Dwarnings`）与宿主 `rust_test`，覆盖 `contracts/shim-abi`、`runtime/core/shim`、`runtime/audio/native`、`runtime/display/native`、`guest/xta64`、`guest/graphics`（`egl`、`gbm`、`gles`）、`tools/xta64-*` 与 `tests/bench/a64bench` |
 | Python（`devtools/cli`） | `//devtools/cli:typecheck_test`（`mypy --strict`，含 `*_pb2.pyi` 与 `types-protobuf` 离线校验）与 `//devtools/cli:devtools_host_test`（`devtools-tests` Fat APE 宿主测试套件） |
-| Kotlin 与 Android | 全仓手写 Kotlin 零警告编译（`-Werror`）、KSP2/Hilt/Room 编译期检查、ktlint（`ktlint_test`）、Android Lint 警告即错误（`android_lint_test`）与全部 JVM 单元测试（`framework/startup/*`、`framework/worker/*`、`runtime/display/android`） |
+| Kotlin 与 Android | 全仓手写 Kotlin 零警告编译（`-Wextra -Werror`）、KSP2/Hilt/Room 编译期检查、ktlint（`ktlint_test`）、带类型解析的 Detekt（`detekt_test`）、Android Lint 警告即错误（`android_lint_test`）与全部 JVM 单元测试（`framework/startup/*`、`framework/worker/*`、`runtime/display/android`） |
 | 二进制、APK 与依赖审计 | 全部 Android 原生库的 16 KB 页对齐（`PT_LOAD` `p_align >= 0x4000`）与 API 29 动态符号审计（`elf_audit_test`），`guest/graphics` 全量客体共享库的 GLIBC ≤ 2.38 / 无 `DF_STATIC_TLS` / `DT_RPATH` 与符号隔离审计（含 `asl_drv_video.so`），`xta64` `boot` 零 `libc++.so.1` 断言，Debug/Release APK 全量 `.so` 16 KB 对齐、构建派生存储资产、签名/16 KB `zipalign`、512 `:worker` 服务、`RoleFactory` SPI 与 `baseline.prof{,m}` 不变量审计（`//app:rosetta_*_audit_test`），以及 `//bazel/lint:no_duplicate_deps` 外部依赖单一来源检查 |
 
 ```sh
@@ -29,7 +29,7 @@ bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test
 # 定点子集
 bazel test //devtools/cli/...                  # devtools CLI 类型检查与 Fat APE 宿主测试
 bazel test //runtime/core/shim/...             # shim 宿主单测与 Clippy
-bazel test //app:all                           # App Lint、ktlint、Debug/Release APK 审计
+bazel test //app:all                           # App Lint、Detekt、ktlint、Debug/Release APK 审计
 bazel test //bazel/lint/...                    # rustfmt 与依赖单一来源门禁
 ```
 
@@ -41,13 +41,23 @@ GitHub Actions（`.github/workflows/ci.yml`）在主分支推送、拉取请求�
 
 1. 释放 GitHub 托管 runner 磁盘空间并拉取 `3rdparty/moby` 版本标签；检测是否配置了 `secrets.BUILDBUDDY_API_KEY`；
 2. 恢复 Bazel 仓库缓存并生成临时 `.bazelrc.user`：配置了密钥时启用 BuildBuddy RBE（`--config=rbe` 与 `--remote_download_minimal`，附带 CI 元数据与 BES 链接；仅 `main` 推送允许 `--remote_upload_local_results=true`），**直接跳过** runner 本地 `sdkmanager` 安装；外部 fork PR 或未配置密钥时安装 `bazel/toolchains/android_versions.bzl` 声明的 Android SDK/NDK/CMake 并回退到 GitHub runner 本地执行（保留通过仓库变量 `BAZEL_REMOTE_CACHE` 共享远程缓存的能力）；
-3. 运行 `bazel test --build_tests_only --test_output=errors //...`（含全部跨语言格式、静态分析、宿主单测、Android Lint `-Werror`、ktlint 以及 `//app:rosetta_debug_audit_test` / `//app:rosetta_release_audit_test` 完整 APK 审计）与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_debug_aab //app:rosetta_release_aab //app:rosetta_android_test //app/benchmark:benchmark_apk`。
+3. 运行 `bazel test --build_tests_only --test_output=errors //...`（含全部跨语言格式、静态分析、宿主单测、Android Lint `-Wall -Werror`、Detekt、ktlint 以及 `//app:rosetta_debug_audit_test` / `//app:rosetta_release_audit_test` 完整 APK 审计）与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_debug_aab //app:rosetta_release_aab //app:rosetta_android_test //app/benchmark:benchmark_apk`。
 
 同一拉取请求有新提交时，GitHub 会取消旧检查；主分支已启动的检查会跑完，期间多次推送只保留最新一次排队。
 
 ## 例外与覆盖边界
 
-质量规则本身在 [AGENTS.md](../../AGENTS.md#4-质量) 维护。Android Lint 口径由 `//bazel/rules:android_lint.bzl` 与 `//tools/lint-bridge` 统一配置：警告即错误，SDK/依赖升级提示保留为信息级报告，不自动改变目标 SDK 或工具链。
+质量规则本身在 [AGENTS.md](../../AGENTS.md#4-质量) 维护。Kotlin 的各项检查按输入划分。
+
+| 检查 | 输入与范围 |
+|---|---|
+| Kotlin 编译器 | 共享工具链用 `-Wextra -Werror` 编译手写源码。纯 UniFFI 和 gRPC 绑定独立编译，仅启用常规 `-Werror`，不参与源码检查。KSP 必须与引用它的 Kotlin 源码一起编译，KotlinPoet 的显式可见性与 Room 的 SQL 参数索引例外只写入生成文件。 |
+| Detekt | [规则集](../../bazel/lint/detekt.yml)按编译目标检查手写 Kotlin，使用完整类型解析、目标的传递编译类路径和生成类型，警告即失败。IDE 桥接插件从 Gradle Wrapper 指定的发行包读取 API。覆盖私有成员、参数和变量的使用、不可达代码、空值、类型转换及协程等检查。跨模块 `internal`、`public` 符号的可达性不在检查范围内。 |
+| Android Lint | 由 [Bazel 规则](../../bazel/rules/android_lint.bzl) 和 [Lint 桥接](../../tools/lint-bridge/LintBridgeMain.kt) 统一传入 `-Wall -Werror --exitcode`。排除与 Bazel 无关的 Gradle 版本、ChromeOS 等提示和要求放宽私有成员可见性的 `SyntheticAccessor`。 |
+
+Detekt 通过 `KtJvmInfo.module_jars` 还原测试目标的 `internal` 访问权限。Bazel 从实际 Kotlin 目标读取编译器插件及其选项，Gradle 桥接单独声明隐式接收者插件。针对[上游独立分析器未加载编译器插件的问题](https://github.com/detekt/detekt/issues/7531)，[Detekt 补丁](../../bazel/patches/detekt_analysis.patch)在 Kotlin 分析会话中注册这些插件，使 Parcelize 方法、序列化器和 Gradle DSL 接收者参与类型解析。解析错误直接报告源码位置并使门禁失败。
+
+CLI 与补丁源码取自 `MODULE.bazel` 中同一 Detekt 版本。Bazel 从发行包移除补丁覆盖的类，仅编译对应的三个源文件。升级 Kotlin 或 Detekt 时需一起核对分析 API 和插件兼容性。
 
 - 原版 systrap 的汇编入口、序列化钩子和特定宿主指针转换按 `.golangci.yml` 的具体规则保留；Rust 的局部例外就地写明原因，例如保持发布后节点地址稳定的 Box、dynasm 生成的寄存器转换。
 - `rosetta_mobile_assets` 资源后端要求 APK 进程里的 JVM，宿主上只做编译与打包校验，由设备测试实测覆盖。

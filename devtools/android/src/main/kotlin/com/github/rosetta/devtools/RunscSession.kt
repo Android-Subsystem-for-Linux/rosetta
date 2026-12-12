@@ -34,7 +34,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -316,7 +315,7 @@ internal class RunscSession(
         val state = channel.getState(false)
         if (state != ConnectivityState.READY) {
             close()
-            owner.cancel("runsc 回拨连接断开: $state")
+            owner.cancel(CancellationException("runsc 回拨连接断开: $state"))
             return
         }
         channel.notifyWhenStateChanged(state) { monitorTransport(channel) }
@@ -337,7 +336,9 @@ internal class RunscSession(
                         if (commandStarted && (!status.isOk || !exitQueued.get())) {
                             Log.w(TAG, "runsc 接入流终止: $status")
                             this@RunscSession.close()
-                            owner.cancel("runsc 接入流终止", status.asRuntimeException())
+                            owner.cancel(
+                                CancellationException("runsc 接入流终止", status.asRuntimeException()),
+                            )
                         }
                     }
                 }

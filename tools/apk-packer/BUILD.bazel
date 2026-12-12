@@ -1,6 +1,7 @@
 load("@rules_java//java:defs.bzl", "java_binary")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -65,4 +66,19 @@ ktlint_test(
         "ApkPackerMain.kt",
         "SplashPortraitsMain.kt",
     ],
+)
+
+detekt_test(
+    name = "apk_packer_detekt_test",
+    targets = [":apk_packer"],
+)
+
+detekt_test(
+    name = "aab_packer_detekt_test",
+    targets = [":aab_packer"],
+)
+
+detekt_test(
+    name = "splash_portraits_detekt_test",
+    targets = [":splash_portraits"],
 )

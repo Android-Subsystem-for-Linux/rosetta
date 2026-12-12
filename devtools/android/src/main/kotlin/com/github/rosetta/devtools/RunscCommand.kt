@@ -250,10 +250,14 @@ internal class RunscCommand(
         suspend fun await(): Int = select {
             exit.onAwait { it }
             died.onAwait {
-                val recorded = runCatching {
+                val recorded = try {
                     supervisor.find(id)?.info?.exitCode
-                }.onFailure { error -> Log.w(TAG, "Reading the exit code of $id failed", error) }
-                    .getOrNull()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w(TAG, "Reading the exit code of $id failed", error)
+                    null
+                }
                 recorded ?: WorkerInfo.KILLED_EXIT_CODE
             }
         }
