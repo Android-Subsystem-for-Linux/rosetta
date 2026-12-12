@@ -9369,16 +9369,6 @@
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-x86_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-windows-x86_64.exe": "2c7c122fe69e75786d580325c0399827b8e15c974b3162a26b82a7e8094e7ed5"
     },
-    "//bazel/rules:submodules.bzl%submodules": {
-      "pnpm:12.25.1": {
-        "darwin-arm64": "sha512-NXG2kaXA7ui3T7aznhAmG8AwWZ/BmKkxqT9DIIQJ0jU1jLKkRhGce1gbyJ+RAeGKx0HcRHAJbRi38lcHgpCteA==",
-        "darwin-x64": "sha512-cDnnUeocsg6ESvgjxTs9az5SUt9MEaINaMKGzAEqrfFMCRvaYgkC+0Ct7eYb/41i9WYPvd9DFv8H29LHECwcVA==",
-        "linux-arm64": "sha512-55Ni6+zebnL2zdvKq23tZCEWbtPSMKeQ1MwJAwqDqS/VjD/Z6hT0BlJSTFvHKUgrWOBxnH501iTIyQgLVD+Cfw==",
-        "linux-x64": "sha512-Db2T6CtSNO8hjG6FISkOaZ2PW/OpynoXcT+jWEh44xDgSBt68rgbjGIbzjXSKJ+vH2mkoUxaUZCcLLusBVqelw==",
-        "win32-arm64": "sha512-v7YduE+TgEid1AiIThVBmYBnF0dj6vtk3ymcCkcM5FvanAM8MXoZhSiQYayQruh8xDwTXf5n8Zgn1OOi8WtqDg==",
-        "win32-x64": "sha512-cMfLsOE4zxSYBZYWyK1tr6BvCKVDyC81CnZg953t/6MEL592D8gk0eGdHQilEcd+yO+o6Ey1W9LLQdjl7pglsQ=="
-      }
-    },
     "//bazel/toolchains/android_sdk:extensions.bzl%android_sdk_tools": {
       "37.2:37.0.0": {
         "build_tools": {
@@ -9418,6 +9408,16 @@
       "30.0.16248370": {
         "sha1": "5107f898313790e449e87eee2183d9a20602dee9",
         "url": "https://dl.google.com/android/repository/android-ndk-r30-linux.zip"
+      }
+    },
+    "@@arcane+//bazel:pnpm.bzl%pnpm": {
+      "pnpm:12.25.1": {
+        "darwin-arm64": "sha512-NXG2kaXA7ui3T7aznhAmG8AwWZ/BmKkxqT9DIIQJ0jU1jLKkRhGce1gbyJ+RAeGKx0HcRHAJbRi38lcHgpCteA==",
+        "darwin-x64": "sha512-cDnnUeocsg6ESvgjxTs9az5SUt9MEaINaMKGzAEqrfFMCRvaYgkC+0Ct7eYb/41i9WYPvd9DFv8H29LHECwcVA==",
+        "linux-arm64": "sha512-55Ni6+zebnL2zdvKq23tZCEWbtPSMKeQ1MwJAwqDqS/VjD/Z6hT0BlJSTFvHKUgrWOBxnH501iTIyQgLVD+Cfw==",
+        "linux-x64": "sha512-Db2T6CtSNO8hjG6FISkOaZ2PW/OpynoXcT+jWEh44xDgSBt68rgbjGIbzjXSKJ+vH2mkoUxaUZCcLLusBVqelw==",
+        "win32-arm64": "sha512-v7YduE+TgEid1AiIThVBmYBnF0dj6vtk3ymcCkcM5FvanAM8MXoZhSiQYayQruh8xDwTXf5n8Zgn1OOi8WtqDg==",
+        "win32-x64": "sha512-cMfLsOE4zxSYBZYWyK1tr6BvCKVDyC81CnZg953t/6MEL592D8gk0eGdHQilEcd+yO+o6Ey1W9LLQdjl7pglsQ=="
       }
     },
     "@@rules_go+//go:extensions.bzl%go_sdk": {

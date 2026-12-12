@@ -1,49 +1,7 @@
 load("//bazel/rules:oci_image.bzl", "oci_image")
-load(":rules.bzl", "arcane_backend", "arcane_frontend", "arcane_image")
+load(":rules.bzl", "arcane_image")
 
 package(default_visibility = ["//visibility:public"])
-
-exports_files([
-    "build_backend.py",
-    "build_frontend.py",
-])
-
-toolchain_type(name = "pnpm_store_toolchain_type")
-
-# Linux x86_64 store (shared by both Linux x86_64 local and BuildBuddy RBE; lazy on macOS/Windows).
-toolchain(
-    name = "toolchain_pnpm_store_linux_x64",
-    exec_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:x86_64",
-    ],
-    toolchain = "@arcane_pnpm_store_linux_x64//:store_toolchain",
-    toolchain_type = ":pnpm_store_toolchain_type",
-)
-
-# Host-local fallback store for macOS, Windows, and Linux arm64 local builds.
-toolchain(
-    name = "toolchain_pnpm_store_local",
-    exec_compatible_with = ["//bazel/platforms:local"],
-    toolchain = "@arcane_pnpm_store//:store_toolchain",
-    toolchain_type = ":pnpm_store_toolchain_type",
-)
-
-arcane_frontend(
-    name = "frontend_dist",
-    srcs = ["@arcane_src//:frontend_srcs"],
-    tags = ["manual"],
-)
-
-arcane_backend(
-    name = "arcane_bin",
-    frontend_dist = ":frontend_dist",
-    frontend_pkg_json = "@arcane_src//:frontend/package.json",
-    modcache_tar = "@arcane_go_modcache//:gomodcache.tar",
-    out = "arcane",
-    srcs = ["@arcane_src//:backend_srcs"],
-    tags = ["manual"],
-)
 
 oci_image(
     name = "ui_image_raw",
@@ -75,7 +33,7 @@ oci_image(
     },
     image_name = "rosetta/ui",
     json_out = "ui-image.json",
-    program = ":arcane_bin",
+    program = "@arcane//backend/cmd:arcane",
     program_path = "app/arcane",
     tags = ["manual"],
     tar_out = "ui-image.tar",

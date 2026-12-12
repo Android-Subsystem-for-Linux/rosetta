@@ -21,7 +21,7 @@ flowchart TB
 | `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 2 个提交（无宿主 mount 分层访问与导出、Android 平台探测与资源采样适配） |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
-| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 2 个提交（后端启动与品牌、前端离线构建及 WebView 兼容） |
+| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 3 个提交（后端启动与品牌、前端离线构建及 WebView 兼容、原生 Bazel 构建） |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 6 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块） |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 4 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐） |
 | `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
@@ -84,6 +84,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 
 - **`backend: brand as Rosetta, clear stale actor leases, and start faster`**：品牌化与默认管理员名；确认 UDP 未占用后清理本地 SQLite 过期 Francis 租约（消除被强杀后 150 秒阻塞）；提前 HTTP 监听并精简冷启动 I/O 与 Argon2id 占位哈希。
 - **`frontend: integrate the Rosetta dashboard with offline WebView support`** 整合 Rosetta 的 Light/Dark/OLED 主题、三键导航安全区、中英文、本地配置与镜像源探活、Wayland 显示和音频控制以及首屏交接。锁定 `@inlang/*` 插件，在离线环境构建支持 Android API 29 起的 WebView 前端。
+- **`build: add native Bazel targets for the server, frontend and CLI`** 定义服务端、前端与 CLI 的 [Bazel 构建](#arcane-构建)。
 
 ### `3rdparty/mobileglues`
 
@@ -105,6 +106,16 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 
 - **`Support Oboe 1.11.2 with thread-safe callback contexts`**：将内嵌 `sys/oboe` 升级至 Google Oboe 1.11.2、重新生成 Android 绑定并修正回调上下文所有权；
 - **`build: add native Bazel module building standalone liboboe.so`**：新增原生 Bzlmod 定义（`MODULE.bazel`、`BUILD.bazel`、`defs.bzl`、`sys/BUILD.bazel`），直接以 Bazel 并行编译上游 Google Oboe 1.11.2 为独立 16 KB 对齐的 `liboboe.so`（动态链接 `libc++_shared.so`），取代 Cargo `build.rs` 静态编入。
+
+### Arcane 构建
+
+[Arcane 的 Bzlmod 模块](../../3rdparty/arcane/MODULE.bazel) 通过 `local_path_override` 接入。执行 `bazel build //guest/arcane:ui_image` 直接依赖 `@arcane//backend/cmd:arcane`。
+
+| 所有者 | 构建职责 |
+|---|---|
+| Arcane 前端 | 从 `package.json` 选择 pnpm，按执行平台和锁文件准备离线依赖，在独立目录构建 SvelteKit。输出 `backend/frontend/dist` 作为 Go 的 `embedsrcs`。 |
+| Arcane 后端 | Gazelle 按 `go.work` 解析三个 Go 模块。单独的依赖图保留上游 Docker 依赖和 quic-go 替换，复用统一 Go 工具链与 Protobuf。每个包由 `rules_go` 独立编译，链接时写入版本与修订号。 |
+| 主仓 | [guest/arcane](../../guest/arcane/BUILD.bazel) 选择 Linux ARM64 优化配置，组装 OCI 目录、证书、环境变量和入口。Debug 和 Release 共用同一镜像。 |
 
 ### 升级 Docker Engine 系列与 Arcane
 

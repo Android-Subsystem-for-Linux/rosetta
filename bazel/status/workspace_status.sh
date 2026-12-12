@@ -14,6 +14,8 @@ fi
 if [[ -d 3rdparty/arcane/.git || -f 3rdparty/arcane/.git ]]; then
   arcane_rev=$(git -C 3rdparty/arcane rev-parse HEAD 2>/dev/null || echo "unknown")
   arcane_created=$(git -C 3rdparty/arcane log -1 --format=%cI 2>/dev/null || echo "1970-01-01T00:00:00Z")
+  arcane_version=$(awk -F'"' '/^[[:space:]]*"version":/ { print $4; exit }' 3rdparty/arcane/frontend/package.json)
+  echo "STABLE_ARCANE_VERSION ${arcane_version}"
   echo "STABLE_ARCANE_REVISION ${arcane_rev}"
   echo "STABLE_ARCANE_CREATED ${arcane_created}"
 fi

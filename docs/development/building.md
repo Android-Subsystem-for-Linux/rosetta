@@ -156,7 +156,7 @@ flowchart TB
 | 通用框架 | `framework/{bionic-compat,startup,uds,worker}/` | 共享 Android Bionic API 29+ 兼容静态库、并发启动 DAG 框架与 KSP 生成器、AF_UNIX Socket 适配、通用多进程 Worker 框架及 512 槽位 KSP 处理器 |
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libshim.so` 与 UniFFI 绑定）与核心角色 Kotlin/AIDL 适配层 |
 | 宿主音频与显示 | `runtime/{audio,display}/{native,android}/` | 嵌入式 PulseAudio 17.0 / `libsndfile` / `speexdsp` / Oboe（5 个 `.so`）与宿主 Wayland Server / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（16 KB `libgfxstream_backend.so`），及对应可选角色 Kotlin 适配层 |
-| 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形与视频硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-desktop-session` 与 Box64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 Arcane `linux/arm64` OCI 镜像 |
+| 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形与视频硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-desktop-session` 与 Box64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
 | 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + `uv` Fat APE CLI 与 `:supervisor` 进程 `DevToolsProvider` 接入层 |
 | 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与宿主/设备测试套件 |
 

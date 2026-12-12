@@ -750,24 +750,15 @@ use_repo(uv_lock, "devtools_py")
 submodules = use_extension("//bazel/rules:submodules.bzl", "submodules")
 use_repo(
     submodules,
-    "arcane_go_modcache",
-    "arcane_pnpm_store",
-    "arcane_pnpm_store_linux_x64",
-    "arcane_src",
     "box64_src",
     "gfxstream",
     "gvisor_sandbox_options",
-    "pnpm_darwin_arm64",
-    "pnpm_darwin_x64",
-    "pnpm_linux_arm64",
-    "pnpm_linux_x64",
-    "pnpm_win32_arm64",
-    "pnpm_win32_x64",
 )
-register_toolchains(
-    "//bazel/toolchains/pnpm:all",
-    "//guest/arcane:toolchain_pnpm_store_linux_x64",
-    "//guest/arcane:toolchain_pnpm_store_local",
+
+bazel_dep(name = "arcane", version = "3.2.1")
+local_path_override(
+    module_name = "arcane",
+    path = "3rdparty/arcane",
 )
 
 include("//bazel/overlays:gfxstream.MODULE.bazel")
