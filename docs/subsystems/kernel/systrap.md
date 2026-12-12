@@ -22,10 +22,10 @@ flowchart TB
 
 | 差异 | 上游 stub | executor Worker |
 |---|---|---|
-| 出生 | clone 一个 stub 进程 | Supervisor 按需分配一个 executor；空闲实例沿 [available 策略](../workers/executor-pool.md)在本平台复用 |
+| 出生 | clone 一个 stub 进程 | Supervisor 按需分配一个 executor；空闲实例沿 [available 策略](../workers/lifecycle.md#空闲-executor-复用池)在本平台复用 |
 | 线程 | ptrace 注入 clone 创建共享地址空间的任务，不设置 CLONE_THREAD；初始化后 detach | 经 attachment 请求 executor 创建同一 Worker 内的原生线程 |
 | stub syscall | 初始化时 ptrace 注入；常规映射使用 syscall 线程的原共享消息与 futex | 共用原版 Go 消息填充、发送和返回值解析；执行端处理地址投影与 DBT 失效，Go 只补充文件引用管理和死亡取消等待 |
-| 映射 | 直接 mmap Sentry 的 FD | 文件 FD 先经 FilesUpdated 交付并确认，再提交原 mmap，见[映射文件](../ipc/mapping-files.md) |
+| 映射 | 直接 mmap Sentry 的 FD | 文件 FD 先经 FilesUpdated 交付并确认，再提交原 mmap，见[映射文件](../ipc/executor-channel.md#映射文件协议与闲置缓存) |
 | 中断 | Sentry 直接 tgkill | 线程创建时交付绑定原身份的 pipe，写入触发内核 SIGCHLD；独立 pipe 触发 SIGKILL，见[执行端信号](../ipc/executor-channel.md#执行端信号-pipe) |
 | 存活与回收 | 父子关系与 wait4 | 会话断开取消执行等待；复用沿原引用计数；最终退役等原 Worker Binder 死亡后才回收共享分配 |
 
@@ -43,7 +43,7 @@ Hosted 的固定高位 stub 地址是独立投影的逻辑标签。初始化和�
 
 Go 的 syscall 消息发送与返回值解析只有原版一套实现。hosted 只在外围维护已确认映射对应的 FD 引用，并在等待时观察 executor 死亡。死亡路径同时设置 dead、改变请求序号并唤醒 futex，覆盖死亡发生在检查与 FUTEX_WAIT 之间的窗口。
 
-`dead` 表示这个 subprocess 不能继续执行，不代表所有原生线程已经停止。共享页复用必须经过[最终退役](../workers/executor-pool.md#最终退役)的原 Binder 死亡确认，不用临时 ptrace 关系或控制连接 EOF 代替。
+`dead` 表示这个 subprocess 不能继续执行，不代表所有原生线程已经停止。共享页复用必须经过[空闲 executor 复用池](../workers/lifecycle.md#空闲-executor-复用池)中的原 Binder 死亡确认，不用临时 ptrace 关系或控制连接 EOF 代替。
 
 ## 进程名称同步
 
@@ -64,7 +64,7 @@ gVisor 的可选 ProcessNameObserver 只发布 task 生命周期和 leader comm 
 ## 审计
 
 ```sh
-bazel run //tools/systrap-sync -- diff
+bazel run --config=local //tools/systrap-sync -- diff
 ```
 
 把子模块当前提交的上游 systrap 目录（导入路径改写为副本的模块路径）与副本做 diff。正常情况下只看到：
@@ -81,7 +81,7 @@ bazel run //tools/systrap-sync -- diff
 ## 升级
 
 ```sh
-bazel run //tools/systrap-sync -- merge <旧合并点> <新合并点>
+bazel run --config=local //tools/systrap-sync -- merge <旧合并点> <新合并点>
 ```
 
 逐文件把上游 OLD→NEW 的变化三方合并进副本：副本未改动的文件直接取上游新版本；两侧都改动的文本文件经 `git merge-file` 合并，冲突以标记形式留在文件里并以非零退出码报告；两侧都改动的二进制文件、上游新增或删除的文件单独列出，由人工处理。完整流程见 [gVisor 升级](../../development/forks.md#升级-gvisor)。

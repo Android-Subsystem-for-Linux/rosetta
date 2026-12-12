@@ -1,6 +1,6 @@
 # NT 同步设备测试
 
-[文档目录](../README.md) · [设备契约](../subsystems/kernel/ntsync.md) · [统一验收](validation.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [设备契约](../subsystems/kernel/capabilities.md#nt-同步设备) · [统一验收](validation.md) · [术语表](../guide/glossary.md)
 
 **NT 同步设备使用三层测试：Go 中的状态与竞态测试、真实 guest ioctl 下的 Linux 官方 selftests，以及补充契约测试。** 官方测试保持原源码、参数、判定和 skip 行为，核对上游行为；契约测试核对本项目的对象、取消和关闭契约。这些专用测试不计入 gVisor syscall baseline。
 

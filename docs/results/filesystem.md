@@ -1,6 +1,6 @@
 # 宿主文件系统的性能与成本
 
-[文档目录](../README.md) · [decorfs](../subsystems/storage/overview.md) · [原生实现](../subsystems/storage/implementation.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [decorfs](../subsystems/storage/overview.md) · [原生实现](../subsystems/storage/internals.md#原生-vfs-实现与热路径) · [术语表](../guide/glossary.md)
 
 **`9c7e988c` 的真机包级测量中，创建普通文件、写入 15 字节并删除的中位数为 139.5 µs，同轮原生为 42.8 µs，约为原生的 3.3 倍。** 逐项操作和完整 BusyBox 程序的数据取自更早的独立 Hosted 产物，那时属性还存在 SQLite 中，只能作为该产物的成本参考。
 
@@ -27,7 +27,7 @@ flowchart TB
 
 两侧在同一宿主目录中独占创建同名文件，通过取得的数据 FD 写入相同内容，关闭 FD 后删除。原生使用 `openat/unlinkat`，decorfs 使用宿主文件层的创建与删除入口。该测量覆盖名字操作和稀疏属性处理，完整 guest 程序还包含 VFS、执行和调度成本。
 
-## 较早 Hosted 产物的逐项成本
+## 历史参考：较早 Hosted 产物的逐项成本（SQLite 时期）
 
 | 测量条件 | 值 |
 |---|---|
@@ -50,7 +50,7 @@ flowchart TB
 
 原生侧以 shell 身份运行，创建硬链接返回 Permission denied，程序以 1 退出，后续 unlink 没有执行，所以没有完整 fsbench 的原生倍数。Hosted 全部操作完成，驱动与 guest 均退出 0；驱动内完整时间为 **10.75 s**，进程外墙钟为 **10.83 s**。目录枚举在每个进程内只有六次完整遍历。
 
-## 较早 Hosted 产物的完整程序成本
+## 历史参考：较早 Hosted 产物的完整程序成本（SQLite 时期）
 
 条件：同一设备、源码、release 独立 Hosted 和 `c0` 配置；同一个静态 A64 BusyBox 在 32 个目录、2048 个文件上执行 `find tree -type f -exec ./bin/busybox stat -c %s {} +`。原生和 guest 都从各自 rootfs 根使用相同相对参数；每次 Hosted 使用新 dataDir，五次进程取中位数。全部退出 0，2048 个文件大小按输入集合逐项核对。
 

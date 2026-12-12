@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [内核装配](capabilities.md) · [checkpoint](checkpoint.md) · [术语表](../../guide/glossary.md)
 
-**容器默认有一张 eth0，经 Sentry 进程内的用户态 NAT 网关访问外网：guest 的 TCP、UDP 与 ping 由 App UID 的普通 Android socket 发出，DNS 交给 Android 解析器，不需要 root、TUN 或 VpnService。IPv4 与 IPv6 同时可用，IPv6 的可达性跟随 Android 当前网络。发布端口把 Android 上的监听转给 guest 服务，guest 里的 root 照常绑定 80 等低端口。**
+**容器默认有一张 `eth0`，经 Sentry 进程内的用户态 NAT 网关访问外网：guest 的 TCP、UDP 与 ping 由 App UID 的普通 Android socket 发出，DNS 交给 Android 解析器，不需要 root、TUN 或 VpnService。IPv4 与 IPv6 同时可用，IPv6 的可达性跟随 Android 当前网络。在 `none` 模式下，容器引擎还可通过 `ISentry` 动态加入网卡（接入 Docker bridge）或建立宿主与容器之间的连接与转发。**
 
 ```mermaid
 flowchart TB
@@ -23,25 +23,25 @@ flowchart TB
 
 | 输入 | 取值 |
 |---|---|
-| OCI annotation `dev.gvisor.flag.network` | `sandbox`（缺省）：lo 加经网关出网的 eth0；`none`：只有 lo，运行时可以再[加入网卡](capabilities.md#加入的网卡)。`host` 报错，App UID 不能接管 Android 网卡 |
+| OCI annotation `dev.gvisor.flag.network` | `sandbox`（缺省）：lo 加经网关出网的 eth0；`none`：只有 lo，运行时可以再[加入网卡](#加入的网卡)。`host` 报错，App UID 不能接管 Android 网卡 |
 | 宿主 CLI 全局 `--network sandbox\|none` | 写入新容器的这个 annotation；与配置中的不同值冲突时报错，见 [DevTools CLI](../devtools/overview.md#runsc-命令参考) |
-| `dev.rosetta.network.extra-nics` | 只能与 `none` 一起使用，eth0 的名字归网关，见[虚拟网卡](capabilities.md#虚拟网卡) |
+| `dev.rosetta.network.extra-nics` | 只能与 `none` 一起使用，`eth0` 的名字归网关，见[额外测试网卡](#额外测试网卡) |
 | `dev.rosetta.network.ports` | 只能与 `sandbox` 一起使用，见[发布端口](#发布端口) |
 
-只有初始网络命名空间有 eth0；guest 新建的网络命名空间仍只有 lo。[gVisor 上游测试](../../testing/upstream-tests.md)与上游 runner 一样用 `none` 运行。
+只有初始网络命名空间有 `eth0`；guest 新建的网络命名空间仍只有 `lo`。[gVisor 上游测试](../../testing/upstream-tests.md)与上游 runner 一样用 `none` 运行。
 
 ## 地址
 
-地址沿用 slirp4netns 的约定，两个地址族各一套，静态配置在 eth0 上，不经 DHCP、SLAAC 或路由通告。
+地址沿用 slirp4netns 的约定，两个地址族各一套，静态配置在 `eth0` 上，不经 DHCP、SLAAC 或路由通告。
 
 | IPv4 | IPv6 | 用途 |
 |---|---|---|
-| `10.0.2.100/24` | `fd00::100/64` | guest 的 eth0；默认路由经网关 |
+| `10.0.2.100/24` | `fd00::100/64` | guest 的 `eth0`；默认路由经网关 |
 | `10.0.2.2` | `fd00::2` | 网关自己：回应 ping；`10.0.2.2` 也是发布端口连接在 guest 里的来源 |
 | `10.0.2.3` | `fd00::3` | DNS 服务器。rootfs 的 `/etc/resolv.conf` 由调用方提供，写 `nameserver 10.0.2.3`，见 [rootfs](assets-and-rootfs.md) |
 | `0/8`、`127/8`、`169.254/16`、`224/4` 及以上、子网内的其他地址 | `::`、`::1`、`fe80::/10`、`ff00::/8`、`::ffff:0:0/96`、子网内的其他地址 | 不转发，像路由器那样静默丢弃 |
 
-eth0 的 MTU 是 1500，没有链路本地地址。`10.0.2.2` 与 `fd00::2` 不映射到 Android 的回环地址，guest 访问不到只监听 Android `127.0.0.1` 或 `::1` 的服务；与 Podman 对 slirp4netns 的缺省设置相同。Android 的局域网地址按普通外部地址转发；Android 模拟器的网络也是 `10.0.2.0/24`，与 guest 子网重叠，模拟器自己的 IPv4 地址因此不可达。
+`eth0` 的 MTU 是 1500，没有链路本地地址。`10.0.2.2` 与 `fd00::2` 不映射到 Android 的回环地址，guest 访问不到只监听 Android `127.0.0.1` 或 `::1` 的服务；与 Podman 对 slirp4netns 的缺省设置相同。Android 的局域网地址按普通外部地址转发；Android 模拟器的网络也是 `10.0.2.0/24`，与 guest 子网重叠，模拟器自己的 IPv4 地址因此不可达。
 
 guest 的 IPv6 地址是唯一本地地址（ULA）。glibc、musl 按 RFC 6724 选择目的地址，名字同时有 A 与 AAAA 时先连 IPv4；只有 AAAA 的名字走 IPv6。Android 没有 IPv6 网络时，guest 的 IPv6 连接立即以 `ENETUNREACH` 失败，见下文的转发规则。
 
@@ -63,11 +63,11 @@ Android socket 的不可达错误换成路由器的 ICMP 错误，源地址是�
 
 上游 gVisor 的 IPv6 只处理收到的代码 0 与 4，[gVisor 分支](../../development/forks.md#gvisor-补丁系列)补上代码 1 与 3，guest 的连接才会立即失败，而不是等到重传超时。
 
-UDP 与 ping 的映射按 Linux nf_conntrack 的缺省值老化：没有应答的流和 ping 为 30 秒；收到应答 2 秒后仍有往来的 UDP 流视为数据流，为 120 秒。
+UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答的流和 ping 为 30 秒；收到应答 2 秒后仍有往来的 UDP 流视为数据流，为 120 秒。
 
 ## DNS
 
-网关在 `10.0.2.3` 与 `fd00::3` 的 53 端口上以 UDP 与 TCP 应答查询，名字经 Android 的 getaddrinfo/getnameinfo 由 netd 解析，Android 的私有 DNS、VPN 与 hosts 设置照常生效。
+网关在 `10.0.2.3` 与 `fd00::3` 的 53 端口上以 UDP 与 TCP 应答查询，名字经 Android 的 `getaddrinfo`/`getnameinfo` 由 `netd` 解析，Android 的私有 DNS、VPN 与 hosts 设置照常生效。
 
 | 项目 | 行为 |
 |---|---|
@@ -90,13 +90,50 @@ UDP 与 ping 的映射按 Linux nf_conntrack 的缺省值老化：没有应答�
 
 `runsc sandboxexec` 把上游 `networking_options` 换成这两个 annotation：`enable_external_networking` 选择 `sandbox` 或 `none`，`port_mappings` 发布在 Android 的 `127.0.0.1` 上，域名规则报错，见 [sandboxexec](../devtools/overview.md#spec-与-sandboxexec)。
 
+## 额外测试网卡、加入的网卡与连接转发
+
+### 额外测试网卡
+
+| 输入 | 契约 |
+|---|---|
+| OCI annotation `dev.rosetta.network.extra-nics` | 非负整数；缺省为 0。大于 0 时要求 `dev.gvisor.flag.network=none` |
+| 值为 N | 在初始 guest network namespace 创建 `eth0`…`eth(N-1)` |
+| 需要额外网卡的测试 | 设置为 5，提供 `eth0`…`eth4`；sequence 最多同时需要 `eth1`…`eth4` |
+
+额外网卡只服务需要多张网卡的测试，由原 netstack 的 NIC/link endpoint API 在 Sentry 内创建，不使用 Android 真实网卡、宿主 TUN、root 或额外服务。额外接口不配置外部地址/路由；`lo` 的 IPv4/IPv6 地址、路由和正常收发保持原行为。绑定到额外接口的 socket 不应收到经 `lo` 到达的数据。
+
+### 加入的网卡
+
+运行时可以把网卡加入容器的初始网络命名空间，对应 runc 运行时把 veth 的一端移入新建的网络命名空间。[容器引擎](../engine/overview.md#容器网络)用它接入 Docker 的 bridge 网络。
+
+| `ISentry` 方法 | 行为 |
+|---|---|
+| `addNetworkInterface(link, NetworkInterface)` | `link` 是已连接 `SOCK_DGRAM` socket 的一端，每个数据报是一个以太网帧，调用后归容器所有。Sentry 以 gVisor 的 fdbased 端点创建网卡，按消息设置名字、MAC、MTU 与地址，并为每个地址的子网加路由，与 Linux 添加地址时相同。名字已存在时返回 `EEXIST` |
+| `removeNetworkInterface(name)` | 移除加入的网卡及经它的路由，关闭 `link`；不能移除 `lo` 或 annotation 创建的网卡 |
+| `addRoute(Route)` / `removeRoute(Route)` | 经指定网卡的路由，网关可选；已有相同路由时返回 `EEXIST`，网卡不存在时返回 `ENODEV` |
+
+容器启动前的变更由 Sentry 记下，内核创建后、init 运行前按调用顺序生效，因为 Sentry 的内核在 start 时才创建，而 dockerd 在 task 创建后、启动前配置网络。用数据报 socket 是因为对端关闭时它不会变为可读；`SOCK_SEQPACKET` 在对端关闭后一直读到 EOF，fdbased 会空转且不能停止。
+
+初始网络命名空间的 `lo` 已启用。guest 创建的新网络命名空间只有一个尚未启用的 `lo`，应用通过 Netlink 设置 `IFF_UP` 时，由 netstack 配置 `127.0.0.1/8`、`::1/128` 和路由。回环网卡的 MTU 使用网络层字节数。恢复非初始网络命名空间时沿用上游策略，重建已启用、带默认地址的 `lo`。
+
+### 连接与转发
+
+宿主可以代容器的初始网络命名空间连出，也可以把 guest 发往某个地址的流量转给 Android 上的服务，分别对应在容器的网络命名空间里 connect 与设一条 DNAT 到宿主的规则。[容器引擎](../engine/overview.md#内嵌-dns)用这两项接入 libnetwork 的内嵌 DNS，`runsc port-forward` 用前者连接 guest 回环端口。
+
+| `ISentry` 方法 | 行为 |
+|---|---|
+| `connect(network, address)` | Sentry 用 netstack 从初始网络命名空间连接 `address`，连上后交付 Unix socket 的一端：`tcp` 是流 socket，Unix socket 与 guest TCP 各方向的 EOF 独立传递，与网关的发布端口共用同一套双向复制；`udp` 是 `SOCK_SEQPACKET`，每条消息一个报文，调用方关闭 FD 时结束，发不出的报文像网络上一样丢失。TCP 连接被拒或 5 秒内未完成时返回错误；只接受运行或暂停中的容器 |
+| `redirect(network, guestAddress, hostAddress)` | Sentry 在初始网络命名空间监听 `guestAddress`，每条 TCP 连接各自连接 Android 上的 `hostAddress` 后双向复制，Android 侧连不上时 guest 收到 RST；UDP 的每个 guest 来源对应一个 Android socket，应答以 `guestAddress` 为源发回，按 conntrack 的缺省时长老化（见[转发规则](#转发规则)）。相同协议与 guest 地址的转发被替换；容器启动前的设置与加入的网卡一样在内核创建时生效 |
+
+转发与连接的端点在 checkpoint 或内核关闭前回收。Android 上的服务看到的客户端是 Sentry 的 socket，同一设备上的其他 App 也能连接 Android 回环地址上的服务。
+
 ## 资源与生命周期
 
 | 项目 | 规则 |
 |---|---|
 | Android socket 上限 | Sentry 描述符软限制的一半；达到时丢弃新的连接与映射，按分钟限频告警，guest 流量不能耗尽 Sentry 自己的描述符 |
 | 创建与关闭 | 网关随初始网络命名空间创建，容器关闭时关闭发布端口与全部 Android socket，等网关的 goroutine 退出后销毁网关栈 |
-| checkpoint | 网关不进入镜像。经 eth0 的 TCP 连接在恢复时终止，与上游的 fdbased 网卡相同；恢复的 Sentry 重建网关与发布端口，UDP 映射从空表开始。网关栈以 gVisor 分支的 `ExcludeFromSave` 创建，它关闭的端点不进入随内核保存的全局集合，见 [gVisor 分支](../../development/forks.md#gvisor-补丁系列) |
+| checkpoint | 网关不进入镜像。经 `eth0` 的 TCP 连接在恢复时终止，与上游的 fdbased 网卡相同；恢复的 Sentry 重建网关与发布端口，UDP 映射从空表开始。网关栈以 gVisor 分支的 `ExcludeFromSave` 创建，它关闭的端点不进入随内核保存的全局集合，见 [gVisor 分支](../../development/forks.md#gvisor-补丁系列) |
 
 ## 限制
 
@@ -110,6 +147,6 @@ UDP 与 ping 的映射按 Linux nf_conntrack 的缺省值老化：没有应答�
 
 | 位置 | 职责 |
 |---|---|
-| `runtime/core/sentry/pkg/sentry/gateway` | 网关：地址与转发（`gateway.go`、`tcp.go`、`datagram.go`、`packet.go`）、DNS（`dns.go`）、发布端口（`publish.go`）、TCP 双向转发（`relay.go`，port-forward 共用）、guest 到 Android 服务的转发（`redirect.go`，见[连接与转发](capabilities.md#连接与转发)）、annotation 解析（`config.go`） |
-| `runtime/core/sentry/pkg/sentry/boot/network.go` | 为初始网络命名空间创建 lo 与网关；restore 时重建 |
+| `runtime/core/sentry/pkg/sentry/gateway` | 网关：地址与转发（`gateway.go`、`tcp.go`、`datagram.go`、`packet.go`）、DNS（`dns.go`）、发布端口（`publish.go`）、TCP 双向转发（`relay.go`，port-forward 共用）、guest 到 Android 服务的转发（`redirect.go`，见[连接与转发](#连接与转发)）、annotation 解析（`config.go`） |
+| `runtime/core/sentry/pkg/sentry/boot/{network,network_interfaces,connect,redirect}.go` | 为初始网络命名空间创建 lo、额外网卡、网关、动态加入网卡与连接/转发；restore 时重建 |
 | `devtools/cli/src/devtools_cli/` | `--network` 与 `sandboxexec` 的网络选项解析与 annotation 写入 |

@@ -1,6 +1,6 @@
 # hostcompat：Android / Linux 宿主兼容
 
-[文档目录](../../README.md) · [gVisor 分支](../../development/forks.md#gvisor-补丁系列) · [decorfs](../storage/implementation.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [gVisor 分支](../../development/forks.md#gvisor-补丁系列) · [decorfs](../storage/internals.md#原生-vfs-实现与热路径) · [术语表](../../guide/glossary.md)
 
 **gVisor 树内用 `pkg/hostcompat` 统一处理宿主 syscall 的兼容。调用处只把包前缀换成 hostcompat，参数、结果和错误形式不变；平台许可、内核能力和参数范围的判断留在包内，Android 与 Linux 共用经过确认的回退实现。**
 
@@ -82,6 +82,6 @@ decorfs 直接调用宿主 FD 操作和 hostcompat，不使用 Connection、Back
 | Rust seccomp 安装 | 原生边界内 SPEC_ALLOW 返回 EINVAL/ENOSYS 时用 prctl 安装同一策略，见[安全模型](../../architecture/security.md#安装) |
 | 源码读取故障 | 执行端保留只限同 PID 的 process_vm_readv 回退 |
 | TTY | [真实 PTY FD](capabilities.md#真实-pty-fd) 使用原 host TTY 导入与 ioctl；不做降级，保留真实宿主错误 |
-| memfd | 固定原生路径，创建失败报错，见[内存文件](memory.md) |
+| memfd | 固定原生路径，创建失败报错，见[内存文件与用量](capabilities.md#内存文件与用量) |
 
 不以 EPERM/EACCES、只读或 I/O 错误触发功能替代，不用 SIGSYS 模拟，不改 systrap 的协议与共享布局，也不为 decorfs 新增宿主专用 RPC。

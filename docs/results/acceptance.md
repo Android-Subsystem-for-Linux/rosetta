@@ -78,7 +78,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 
 ## x64 gVisor 诊断
 
-完整诊断使用 `1e30cbca8ce75292d921d0473c3a4b196738a84e` 的 debug APK，SHA-256 `29e608967e90acda50f351de4fd284246777ba45aab024a670ed7cc7ae637cf7`。API36.1 ARM64 模拟器，8 vCPU，4 KiB，dexopt `verify`，Jobs2，沿用原版 ELF、辅助输入、分片及上游时限。[执行口径](../testing/upstream-tests.md#x86_64-诊断)
+完整诊断使用 `1e30cbca8ce75292d921d0473c3a4b196738a84e` 的 debug APK，SHA-256 `29e608967e90acda50f351de4fd284246777ba45aab024a670ed7cc7ae637cf7`。API36.1 ARM64 模拟器，8 vCPU，4 KiB，dexopt `verify`，Jobs2，沿用原版 ELF、辅助输入、分片及上游时限。[执行口径](../testing/upstream-tests.md#x64-诊断)
 
 | 层次 | 结果 |
 |---|---|
@@ -114,6 +114,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 
 | 范围 | 限制 |
 |---|---|
+| 上游基线版本 | `3rdparty/gvisor` 与 `tools/device/upstream_policy.go` 已升级至 `release-20261207.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
 | 平台与构建 | 产品完整结果覆盖 API 36 模拟器的 debug APK，不能替代 API 29 真机或 release APK 的完整验收（最低支持版本已收敛至 API 29，见[构建](../development/building.md)） |
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |

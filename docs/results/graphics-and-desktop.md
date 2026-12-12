@@ -4,7 +4,7 @@
 
 **本页汇总 `DisplayRole` 在真机上的完整实测性能与资源开销，覆盖空闲常驻成本、前台 `DisplayActivity` 实屏渲染（Tier 1 `ASurfaceControl` vs Tier 2 `NativeEglPresenter` 受控对比）、直连 Wayland 与嵌套 `labwc` 桌面、无头极限吞吐、硬件视频解码以及离屏 GPU 相对原生对照。**
 
-核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，`rosetta_debug.apk`，ARM64 多核 `top-app`）：
+核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，ARM64 多核 `top-app`；第 1–4 节基于合入单 Activity 前的 `DisplayActivity` 版本与 `rosetta_debug.apk`，源码 `867d03a8`、初版基线 `53924785`；第 2.4 节基于 `rosetta_release.apk`，源码 `0c32f579`）：
 
 - **空闲常驻成本极低**：无头空闲 `DisplayRole` 占 **58.4 MiB PSS**（Graphics 2.1 MiB，38 线程，124 FD，CPU ~0.4%）；前台直连静态应用（`foot`）时 `rosetta-vsync` 与 `rosetta-wayland` 均为 **0.00% CPU**（零空闲 VSYNC 唤醒）。完整嵌套桌面（`labwc` + `swaybg` + `waybar` + `foot` + `mako`）静置时 `DisplayRole` 仅占 **3.4% CPU**（108.7 MiB PSS），主要待机 CPU 来自容器内 `waybar` 轮询触发的 Sentry（57.4%）与客体合成器（35.0%）。
 - **Tier 1（`ASurfaceControl` HWC `DEVICE` 零拷贝直出）全面领先且内存/App CPU 更低**：
@@ -21,7 +21,7 @@
 
 下列前台样本采于独立 `DisplayActivity` 版本。现行单 Activity 的显示入口见[应用界面](../architecture/app-ui.md)。
 
-条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），`rosetta_debug.apk`（Rust `-Copt-level=2`、C++ gfxstream `opt`、Go `fastbuild`），ARM64 8 核，前台测试均在 `DisplayActivity` 可见（`top-app`）下通过 `/proc/<pid>/stat`、`/proc/<pid>/task/*/stat` 与 `dumpsys meminfo` 采样 5–10 秒；CPU% 以 `100% = 1 物理核` 计，PSS 单位为 MiB（`KiB / 1024`）。
+条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），源码 `867d03a8`，`rosetta_debug.apk`（Rust `-Copt-level=2`、C++ gfxstream `opt`、Go `fastbuild`），ARM64 8 核，前台测试均在 `DisplayActivity` 可见（`top-app`）下通过 `/proc/<pid>/stat`、`/proc/<pid>/task/*/stat` 与 `dumpsys meminfo` 采样 5–10 秒；CPU% 以 `100% = 1 物理核` 计，PSS 单位为 MiB（`KiB / 1024`）。
 
 | 场景 | `DisplayRole` CPU%（核心线程） | `Sentry` CPU% | `SurfaceFlinger` CPU% | `App` CPU% | `DisplayRole` 总 PSS / Graphics / Native | 线程 / FD |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -37,7 +37,7 @@
 
 ## 2. 实屏渲染：Tier 1（`ASurfaceControl`）vs Tier 2（`NativeEglPresenter`）对比
 
-条件：同第 1 节（22101317C，1080×2400 @ 120 Hz，`rosetta_debug.apk`，`DisplayActivity` 前台 `top-app`）。`debug.rosetta.presenter` 为空时走 Tier 1 默认 `ASurfaceControl`（`dumpsys SurfaceFlinger` 确认 2D/3D 均以 `RosettaLayer-0` 命中 HWC **`DEVICE`** 直接扫描输出），设为 `egl` 时走 Tier 2 `NativeEglPresenter`（`SurfaceView[DisplayActivity](BLAST)`）。
+条件：同第 1 节（22101317C，1080×2400 @ 120 Hz，源码 `867d03a8`，`rosetta_debug.apk`，`DisplayActivity` 前台 `top-app`）。`debug.rosetta.presenter` 为空时走 Tier 1 默认 `ASurfaceControl`（`dumpsys SurfaceFlinger` 确认 2D/3D 均以 `RosettaLayer-0` 命中 HWC **`DEVICE`** 直接扫描输出），设为 `egl` 时走 Tier 2 `NativeEglPresenter`（`SurfaceView`，即 `DisplayActivity` 的 BLAST BufferQueue）。
 
 ### 2.1 实屏 2D `wl_shm` 吞吐与延迟
 
@@ -81,7 +81,7 @@
 
 ### 2.4 直连多窗口桌面与无根 X11 实机验收（Release APK）
 
-条件：22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，540×1200 @ 2.0×），`rosetta_release.apk`，ARM64 多核，直连宿主 `wayland-0`（零嵌套合成器）。
+条件：22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，540×1200 @ 2.0×），源码 `0c32f579`，`rosetta_release.apk`，ARM64 多核，直连宿主 `wayland-0`（零嵌套合成器）。
 
 | 验收场景 | HWC 合成层级（`dumpsys SurfaceFlinger`） | 实测结果 |
 | --- | --- | --- |
@@ -94,7 +94,7 @@
 
 ## 3. 无头极限吞吐与功能并发（Adreno 619，无屏幕限帧）
 
-条件：22101317C（Android 14 / API 34，Adreno 619，Vulkan `1.1.128`），`rosetta_debug.apk`，ARM64 多核，无 `DisplayActivity` 附加限帧，用于测量客体库、Kumquat、Wayland Server 与 `Native2dStore` 自身上限（不含 SurfaceFlinger 扫描等待）。
+条件：22101317C（Android 14 / API 34，Adreno 619，Vulkan `1.1.128`），源码 `867d03a8`，`rosetta_debug.apk`，ARM64 多核，无 `DisplayActivity` 附加限帧，用于测量客体库、Kumquat、Wayland Server 与 `Native2dStore` 自身上限（不含 SurfaceFlinger 扫描等待）。
 
 | 类别与测试项 | 结果 | 实测指标 / 说明 |
 | --- | ---: | --- |
@@ -114,7 +114,7 @@
 
 ## 4. 硬件视频解码（V4L2 M2M / VA-API，Qualcomm Venus）
 
-条件：22101317C（Android 14 / API 34，Qualcomm Venus `c2.qti.{avc,hevc,vp9}.decoder`），`rosetta_debug.apk`，ARM64 多核，1920×1080 60 fps 码流（H.264 Main/High 含 B 帧、HEVC Main、VP9 Profile 0）。
+条件：22101317C（Android 14 / API 34，Qualcomm Venus `c2.qti.{avc,hevc,vp9}.decoder`），源码 `867d03a8`，`rosetta_debug.apk`，ARM64 多核，1920×1080 60 fps 码流（H.264 Main/High 含 B 帧、HEVC Main、VP9 Profile 0）。
 
 | 测试项 | 结果 | 实测指标 / 说明 |
 | --- | ---: | --- |

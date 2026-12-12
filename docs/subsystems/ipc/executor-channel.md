@@ -1,87 +1,64 @@
-# Executor 引导、控制与信号通道
+# Executor 通道与映射文件协议
 
-[文档目录](../../README.md) · [Binder 协议](binder.md) · [映射文件协议](mapping-files.md) · [systrap 接缝](../kernel/systrap.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [Binder 协议](binder.md) · [原生绑定](native-bindings.md) · [systrap 接缝](../kernel/systrap.md) · [术语表](../../guide/glossary.md)
 
-Sentry 与 executor 位于不同 Android 进程，两者之间有三条分工明确的专用通道：
+**Sentry 与 executor 位于不同 Android 进程，两者之间有三条分工明确的专用通道，而 guest syscall 与上下文切换热路径仍走原 systrap 共享内存与 futex：**
 
-1. **Binder 引导与线程创建**：一次性交付 `ExecutorBootstrap` / `ExecutorReady` 与三条原生通道 FD，后续只承载 `createThread` / `startThread`。
-2. **预连接 D-Bus P2P 控制通道**：承载映射 FD 同步（`FilesUpdated`）、宿主进程名更新（`SetProcessName`）与反向 FD 资源压力通知（`FdSnapshot`）。
-3. **非阻塞内核信号 pipe**：承载执行线程中断（`SIGCHLD`）与整进程强制终止（`SIGKILL`），内核直接绑定原线程/进程 `struct pid`，不经过 Binder 或 D-Bus 往返。
-
-guest syscall 与上下文切换热路径仍走原 systrap 共享内存与 futex，不经过上述三条通道。
+1. **NDK Binder 引导与线程创建**：一次性交付 `ExecutorBootstrap` / `ExecutorReady` 与三条原生通道 FD，后续只承载 `createThread` / `startThread`。
+2. **预连接 D-Bus P2P 控制通道**：承载映射 FD 同步与闲置回收（`FilesUpdated`）、宿主进程名更新（`SetProcessName`）与反向 FD 资源压力通知（`FdSnapshot`）。
+3. **非阻塞内核信号 pipe**：承载执行线程中断（`SIGCHLD`）与整进程强制终止（`SIGKILL`），内核直接绑定原线程/进程 `struct pid`，不经 Binder 或 D-Bus 往返。
 
 ---
 
 ## 引导消息与就绪握手
 
-**引导配置和就绪结果各只有一份 proto 定义。Go 与 Rust 直接使用生成类型，没有手写字段镜像，也不再经 Kotlin 编解码。FD 与 Binder 代理随 NDK Binder 事务直传。**
+**引导配置和就绪结果各只有一份 proto 定义（`contracts/proto/rosetta/hosted/executor.proto`）。Go 与 Rust 直接使用生成类型，不经 Kotlin 编解码；FD 与 `IExecutor` 端点随 NDK Binder 事务直传。**
 
 ```mermaid
 flowchart TB
-    Schema["顶层 proto<br/>contracts/proto/rosetta/hosted/executor.proto"] --> Go["Go 生成类型"]
+    Schema["contracts/proto/rosetta/hosted/executor.proto"] --> Go["Go 生成类型"]
     Schema --> Rust["prost 生成类型"]
     Go -->|"一次 PB 编码 + 借用 FD<br/>cgo + AIDL NDK BpExecutor"| Engine["cxx.rs + AIDL NDK BnExecutor<br/>dup_borrowed 接管 OwnedFd"]
     Rust -.-> Engine
 ```
 
-唯一 schema 为 `contracts/proto/rosetta/hosted/executor.proto`（package `rosetta.hosted`）。`ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端选定的实际基址；静态 stub 逻辑布局与上游 systrap 常量由 `tools/hosted-abi` 在编译期从 Go 源码直接生成给 Rust。
+`ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端选定的实际基址；静态 stub 逻辑布局与上游 systrap 常量由 `tools/hosted-abi` 在编译期从 Go 源码直接生成给 Rust。缓存目录来自 Kotlin 的 `Context.codeCacheDir`，由 `ExecutorRole` 在构造 `IExecutor` 端点时传入 Rust（桥接机制见[原生绑定 — Kotlin ↔ Rust](native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder)），不进入 Go 构造的 PB，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。
 
-| `ExecutorBootstrap` 字段 | Protobuf 类型 | 含义 |
+| `ExecutorBootstrap` 字段 | 类型 | 含义 |
 |---|---|---|
 | `minimum_capacity` | `uint64` | 已承诺的最小 guest 窗口容量 |
 | `syscall_file_offset` | `uint64` | 原 syscall 共享页的文件偏移 |
 | `syscall_sysmsg_id` | `uint32` | 分配给 syscall 线程的 sysmsg 槽号（与 `createThread`/`startThread` 同域） |
 | `memory_file_id` | `int32` | Sentry 的引导 MemoryFile FD 数字，作为源关联键 |
-| `memory_descriptor_id` | `uint64` | 本次引导资源编号 |
+| `memory_descriptor_id` | `uint64` | 本次引导资源编号（建立序号 0 的引导关联） |
 | `deep_sleep_ticks` | `uint64` | 原 systrap 深睡阈值 |
 | `maximum_threads` | `uint32` | 原生线程总数，包含 syscall 线程 |
 | `hwcap1` | `uint64` | 既有宿主指令能力位 |
-| `thread_priority` | `int32` | 原生执行线程的宿主 nice：沿用上游 systrap 初始化线程 nice+1 的规则，执行端在线程出生时设置；guest 的 nice 由虚拟内核维护 |
+| `thread_priority` | `int32` | 原生执行线程的宿主 nice（沿用上游初始化线程 nice+1 规则；guest nice 由虚拟内核维护） |
 
-| `ExecutorReady` 字段 | Protobuf 类型 | 含义 |
+| `ExecutorReady` 字段 | 类型 | 含义 |
 |---|---|---|
 | `capacity` | `uint64` | 原生窗口容量 |
 | `pid` | `int32` | Executor PID |
 | `syscall_tid` | `int32` | syscall 辅助线程 TID |
 
-| 边界 | 输入 / 返回 |
+- **连接交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `WorkerRef` 重要绑定，再通过 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`。`IExecutor.attach` 借用 `memory`/`control`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 立即以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后再解码校验；任何失败路径均确定性关闭全部 FD。
+- **失败收尾**：`attach` 完成前（终止 pipe 尚未确认武装）走 `AbortAsync` 经 `IWorkerHost.stop` 主动终止并等待原 `IWorker` Binder 死亡；`attach` 成功后若就绪消息解析或建链失败，直接关闭终止 pipe 并经 `DetachAsync` 等待原 Binder 死亡。
+- **同类结构取舍**：`StateSnapshot`/`SentryState`/`WorkerInfo` 分别是内核运行态、容器 Binder 态与 Supervisor 记录，需要转换而非同一消息镜像；systrap 共享结构与 `FilesUpdated` 保持原生协议参数；`WorkerLaunch` 继续 JSON 持久化。
+
+| 关键实现文件 | 职责 |
 |---|---|
-| Go → Kotlin `SpawnExecutorAsync` | 请求 `nativeThreads` 规格的 executor Worker；Kotlin 建立 `SentryChildBindings.retainExecutor` 重要绑定并保留 `WorkerRef`，返回 `SpawnedExecutor` |
-| Kotlin → Go `SpawnedExecutor.TakeBinder` | 一次性将 `SpawnedWorker.endpoint`（`ExecutorRole.endpoint` 的 `IExecutor` Binder）经 JNA `NdkBinderInterop.fromJavaBinder`（直调 `libbinder_ndk.so` `AIBinder_fromJavaBinder`，零自定义 JNI 导出）转为 `+1` 强引用 `AIBinder*` 裸指针移交 Go 独占所有权 |
-| NDK Binder `IExecutor.attach` | Go cgo 客户端经 `aidl --lang=ndk` 生成的 `BpExecutor` 直发 `ExecutorBootstrap` PB bytes + `BorrowedScopedFd` 借用 `memory/control/kill` FD（调用侧零 `dup`）；服务端 `BnExecutor` 经 `cxx.rs` 桥接进入 Rust，对 `ScopedFileDescriptor` 执行 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，回复 `ExecutorReady` PB bytes |
-| NDK Binder `IExecutor.createThread` / `startThread` | Go cgo 客户端经 `BpExecutor` 直传 `sysmsgId`（`long` 无损承载 `uint32`）与借用 `interrupt` FD；服务端 `BnExecutor` + `cxx.rs` 接管 FD 并返回 `tid` 或空成功状态 |
-
-缓存目录只来自 Kotlin 的 `Context.codeCacheDir`，在 `ExecutorRole` 构造 `endpoint` 时经 UniFFI `createExecutorBinder` 传入 Rust 取得 `+1` `AIBinder*`，再由 JNA `NdkBinderInterop.toJavaBinder`（调用 `libbinder_ndk.so` `AIBinder_toJavaBinder`）翻转为 `IBinder`，不进入 Go 构造的 PB；执行端在其下按 group 建子目录，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。缓存身份由源码与编译条件决定，不进入 Worker 出生参数。
-
-PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执行热路径。服务端在 `BnExecutor` 回调内通过 `dup_borrowed`（`fcntl_dupfd_cloexec`）从 `ScopedFileDescriptor` 复制出独立 `FD_CLOEXEC` `OwnedFd` 后再解码和验证；解码失败、重复 attach、无效布局均自动释放全部 FD。`attach` 完成前（`openTransport` 或 `transport.Attach` 失败，终止 pipe 尚未确认武装）走 `AbortAsync` 经 `IWorkerHost.stop` 主动终止并等待原 `IWorker` Binder 死亡；`attach` 成功后若就绪消息解析或后续建链失败，直接关闭终止 pipe 并经 `DetachAsync` 等待原 Binder 死亡。
-
-### 引导实现位置
-
-| 文件 | 职责 |
-|---|---|
-| `contracts/proto/rosetta/hosted/executor.proto` | 唯一 PB schema；Go 由 `//runtime/core/sentry/api:hosted` 在 Bazel 输出树生成，Rust 由 `runtime/core/shim/build.rs` 经 `prost-build` 生成到 `OUT_DIR` |
-| `runtime/core/android/src/main/aidl/.../IExecutor.aidl` | 唯一 Binder 接口契约；由 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ `IExecutor` / `BpExecutor` / `BnExecutor` 供 Go 与 Rust 共用 |
-| `runtime/core/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go` | 定义 hosted stub 静态布局常量并构造 `ExecutorBootstrap` |
-| `tools/hosted-abi/main.go` | 在编译期从 Go 源码向 Rust 导出上游 systrap 与 hosted stub 布局常量 |
-| `runtime/core/sentry/pkg/hosted/host/host.go`、`binder_android_arm64.go`、`binder_bridge_android_arm64.cc` | 经 `SentryHostProxy.SpawnExecutorAsync` 取得并接管 `AIBinder*`，通过生成 `BpExecutor` 直连交付 `ExecutorBootstrap` / `createThread` / `startThread` 并核对 `ExecutorReady` 容量 |
-| `runtime/core/android/.../SentryHostBinderAdapter.kt`、`ExecutorRole.kt`、`NdkBinderInterop.kt` | 仅负责 Worker 生命周期绑定、经 UniFFI 调用 `shim` `createExecutorBinder` 及经 JNA 直调 `libbinder_ndk.so` 完成 `IBinder` ↔ `AIBinder*` 端点桥接；零自定义 JNI 导出，不参与 PB 编解码与热路径转发 |
-| `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、校验运行时引导参数并派生各协议区地址；经 `cxx.rs` 对接生成 `BnExecutor` 服务端并经 UniFFI 导出 `create_executor_binder` |
-
-### 同类结构的取舍
-
-| 结构 | 处理 |
-|---|---|
-| 引导配置与就绪结果 | 各只有一份生成类型 `ExecutorBootstrap` / `ExecutorReady` |
-| `ExecutorUsage` / `ExecRequest` | 使用单源 PB；OCI root/bind 没有挂载批次消息 |
-| `StateSnapshot` / `SentryState` / `WorkerInfo` | 分别是 Go 内核运行状态、Sentry 经 Binder 报告的容器状态和 Supervisor 的 Worker 记录；状态需要转换，不是同一消息的镜像 |
-| systrap 共享结构与 `FilesUpdated` 参数 | 保持原协议与类型化参数，不改为 PB 字节容器 |
-| `WorkerLaunch` 与角色参数 | Kotlin 管理模型；数据库继续 JSON，不因引导消息调整持久化 |
+| `contracts/proto/rosetta/hosted/executor.proto` | 唯一 PB schema（Go 在输出树生成，Rust 由 `shim/build.rs` 生成到 `OUT_DIR`） |
+| `runtime/core/android/src/main/aidl/.../IExecutor.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 `BpExecutor`/`BnExecutor`） |
+| `runtime/core/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go`、`tools/hosted-abi/main.go` | 定义 hosted stub 静态布局、导出常量给 Rust 并构造 `ExecutorBootstrap` |
+| `runtime/core/sentry/pkg/hosted/host/{host.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`，经 `BpExecutor` 直连发起 `attach`/`createThread`/`startThread` 并核对 `ExecutorReady` |
+| `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、派生协议区地址，经 `cxx.rs` 对接 `BnExecutor` 并经 UniFFI 导出 `create_executor_binder` |
 
 ---
 
 ## D-Bus 双向控制
 
-同一条预连接 D-Bus P2P 连接承载双向控制：Sentry 通过 `ExecutorControl` 的 `FilesUpdated` 交付映射资源、`SetProcessName` 更新宿主进程名，执行端反向调用 `FdSnapshot` 通知进程资源压力。
+同一条预连接 D-Bus P2P 连接（复用原 Unix socketpair、EXTERNAL 认证与 `UNIX_FD` 协商，不依赖总线 daemon）承载双向控制；同一 Sentry 内借出/归还不重新 attach，资源压力反馈不会自行删除 Sentry 仍认为存在的 FD 关联。
 
 ```mermaid
 flowchart TB
@@ -94,49 +71,33 @@ flowchart TB
 
 | 方向 | 对象路径 | 接口 / 方法 |
 |---|---|---|
-| Sentry → 执行端 | `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl.FilesUpdated` |
+| Sentry → 执行端 | `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl.FilesUpdated`（见[下文参数与顺序](#filesupdated-参数与顺序)） |
 | Sentry → 执行端 | `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl.SetProcessName` |
 | 执行端 → Sentry | `/com/github/rosetta/Sentry` | `com.github.rosetta.SentryControl.FdSnapshot` |
 
-两端复用原 Unix socketpair、EXTERNAL 认证与 `UNIX_FD` 协商，不依赖总线 daemon。接口生命周期与原控制连接一致，同一 Sentry 内借出/归还不重新 attach。资源压力反馈不会自行删除 Sentry 仍认为存在的 FD 关联。
-
-### `FilesUpdated`
-
-原子应用源 FD 关联增删与打开描述导入/退役；参数、顺序与引用回收见[映射文件协议](mapping-files.md#filesupdated-参数与顺序)。
-
 ### `SetProcessName`
 
-Sentry → executor，原生签名 `ay → 空回复`。输入为最多 15 字节的 Linux `comm`，不含 NUL；允许非 UTF-8。Rust 控制服务直接写本进程线程组 leader 的 `comm` 与原始 argv 区，不经过 JVM，不改宿主辅助线程名、FD 表或共享协议。
+Sentry → executor，原生签名 `ay → 空回复`（最多 15 字节 Linux `comm`，不含 NUL，允许非 UTF-8）。Rust 控制服务直接写本进程线程组 leader 的 `comm` 与原始 argv 区，不经过 JVM，不改辅助线程名或 FD 表。
 
-Sentry 仅在 task 创建/恢复、exec 成功、代表进程改名/离开及实际归还 idle 时更新名称。每个地址空间只保留最新待发布名称，原回收协程串行发送；不持 task、池或映射锁等待 RPC。方法错误记日志，不撤销文件控制连接或改变 guest syscall 的结果。原连接死亡仍走既有回收链。名称是异步诊断信息，快速复用时可合并中间变化。
+Sentry 仅在 task 创建/恢复、exec 成功、代表进程改名/离开及实际归还 idle 时更新名称；每个地址空间只保留最新待发布名称，由回收协程串行发送，不持 task、池或映射锁等待 RPC。方法错误只记日志，不影响控制连接或 guest syscall 结果。
 
 ### `FdSnapshot`
 
-执行端主动调用，D-Bus 原生签名为 `uuu → 空回复`。三个 `UINT32` 输入依次为软上限、实际打开数和保留余量。普通成功回复仅确认快照已收件；预算应用及资源退役由原映射回收协程执行。
+执行端主动调用，原生签名 `uuu → 空回复`，三个 `UINT32` 依次为当前 `RLIMIT_NOFILE` 软上限（`fd_soft_limit`，截到 `INT32_MAX`，允许 0）、`/proc/self/fd` 实际打开数（`open_fd_count`，含监测器持有的目录 FD）与声明的保留余量（`fd_reserve`，当前为 64）。普通成功回复只确认收件，预算应用与资源退役由 Sentry 回收协程执行。
 
-| 字段 | 含义 |
-|---|---|
-| `fd_soft_limit` | 当前进程 `RLIMIT_NOFILE` 软上限，按 FD 整数域截到 `INT32_MAX`；支持合法的 0 软上限 |
-| `open_fd_count` | `/proc/self/fd` 的实际打开数，包括监测器长期持有的目录 FD；降低软上限后允许超过软上限 |
-| `fd_reserve` | 执行端声明的交付与其他原生打开操作余量，当前为 64；Sentry 使用消息中的值 |
+Sentry 在认证前注册接收端并在连接就绪后等待首次推送初始化预算，此后只在显著变化时通知。上限/数量超出 `INT32_MAX` 或 `fd_reserve` 为 0 时拒绝收件；方法失败、超时或断连沿原失败路径终止连接，不原地重连。
 
-Sentry 在认证前注册接收端。连接就绪后，执行端首先推送快照；Sentry 等待该推送初始化预算。此后只在显著变化时通知，Sentry 不定时查询。D-Bus 负责类型检查及请求与回复匹配。上限或数量超出 `INT32_MAX`、保留余量为 0 或超出 `INT32_MAX` 时拒绝收件；方法失败、通知超时或连接关闭沿现有失败路径终止原连接，不原地重连或猜测状态。通知不携带或转移 FD。
+#### 压力检测、合并与锁顺序
 
-#### 压力检测与合并
+监测运行在现有 `a64-control` 线程的 `zruntime::block_on` 中，不新增线程或反应器。已提交的 FD 导入/退役唤醒监测器；ART、Binder、SQLite 等外部 FD 活动由自适应采样补足。采样器预持一个 `CLOEXEC` 目录 FD 做原地 rewind/getdents，后续不再申请 FD，达到 `EMFILE` 或软上限降为 0 时仍可报告。
 
-监测在现有 `a64-control` 生命周期内运行，不创建额外 Worker 或同步回调链。`a64-control` 线程以 `zruntime::block_on` 驱动 zbus 连接、定时器和监测器，执行端不为控制面另起反应器或执行器线程。已提交的 FD 导入/退役唤醒监测器；ART、Binder、SQLite 等外部 FD 活动由进程内自适应采样补足。采样器预先持有一个 `CLOEXEC` 目录 FD，使用原地 rewind/getdents，后续采样不再申请 FD，因此达到 `EMFILE` 或软上限降为 0 时仍可报告。
-
-| 压力档位 | 进入条件（以空余 FD 数计） | 恢复门槛 | 本地采样间隔 |
+| 压力档位 | 进入条件（空余 FD 数） | 恢复门槛 | 本地采样间隔 |
 |---|---|---|---|
 | 紧急 | ≤ 保留余量 | ≥ 2 倍余量 | 50 ms |
 | 紧张 | ≤ `max(2 倍余量, 软上限 / 8)` | ≥ `max(4 倍余量, 软上限 / 4)` | 250 ms |
 | 正常 | 超过上述门槛 | — | 活动后 250 ms；稳定时倍增退避至 30 s |
 
-已知事件合并在 50 ms 窗口内；目录扫描的墙钟耗时还会施加 32 倍的最小重采样间隔，限制大 FD 表或连续事件的检测开销。软上限变化、跨压力档位、紧急状态进一步收紧，或空余数相对上次通知变化达到 `max(16, 上次空余数 / 8)` 时才发布。滞后区间防止临界点来回震荡。正常稳定状态的退避不是实时保证，实际检测还受扫描节流、调度和通知往返影响。
-
-进程内事件只设置一个待检测标记；通知在途时继续合并事件。发送方同一时刻最多一个反向调用，收到普通成功回复后才发送下一次通知。接收方只有一份最新快照和一个唤醒标记，后到快照覆盖尚未应用的旧快照，队列不随变化次数增长。
-
-#### 锁顺序与结束
+已知事件在 50 ms 窗口内合并，目录扫描墙钟耗时额外施加 32 倍最小重采样间隔。软上限变化、跨档位、紧急状态收紧或空余数相对上次变化达到 `max(16, 上次空余数 / 8)` 时才发布。发送方同一时刻最多一个反向调用，接收方只保留最新一份快照与唤醒标记。
 
 ```mermaid
 sequenceDiagram
@@ -156,58 +117,130 @@ sequenceDiagram
     C->>E: 必要的 FilesUpdated 退役批次
 ```
 
-通知可以与文件更新并行到达。原生文件更新处理器不等待反向调用；监测器不持文件表锁等待收件确认；Sentry 接收端不获取 `syscallThreadMu`、不发送 `FilesUpdated`，也不等待预算应用。原生事件锁内不唤醒或销毁任务 Waker。由这些锁边界避免双向调用互等。
+通知可与文件更新并行到达：原生文件更新处理器不等待反向调用，监测器不持文件表锁等待收件，Sentry 接收端不获取 `syscallThreadMu`、不发 `FilesUpdated`、不等待预算应用，原生事件锁内不唤醒或销毁 Waker，从而杜绝双向互等。接收端回复前刷新写超时，防止长时间闲置沿用过期截止时间。
 
-接收端在回复前刷新写超时，避免长时间闲置后沿用旧 `FilesUpdated` 的过期截止时间。采样、通知和等待均随原连接结束取消；监测器释放其目录 FD，原资源回收与死亡确认顺序不变。
+控制连接关闭会唤醒等待路径但并不确认原生线程已停；最终退役先关闭终止 pipe，再等待[原 Worker Binder 死亡](../workers/lifecycle.md#最终退役)，随后回收共享分配与长期文件引用。持久缓存不导出控制方法，也不与映射关联共用状态。
 
-控制连接关闭使 subprocess 不可继续执行并唤醒原等待路径，但不确认原生线程已经停止。最终退役先撤销终止 pipe，再等待[原 Worker Binder 死亡](../workers/executor-pool.md#最终退役)，随后回收共享分配与长期文件引用。使用上游公开 godbus/zbus API，不 fork 库；systrap 边界见 [systrap 规则](../kernel/systrap.md#规则)。持久缓存不导出控制方法、不传内容 FD，也不与映射关联共用状态。
+---
+
+## 映射文件协议与闲置缓存
+
+Sentry 与 executor 位于不同进程，FD 数字只在当前进程有意义。映射文件前，Sentry 经 `FilesUpdated` 先交付实际文件引用，再让原 systrap `mmap` 消息引用它，并在映射结束后基于自适应模型保留少量已交付 FD，避免重复传递。
+
+```mermaid
+flowchart TB
+    Data["原 MapFile 输入<br/>File 对象 / DataFD / 映射权限"] --> S["Sentry hosted<br/>FileKey → 已交付资源"]
+    S -->|"首次 / 能力升级"| Update["FilesUpdated + 必要 FD"]
+    Update --> E["executor<br/>source_fd → descriptor_id → FD 引用"]
+    S -->|"已确认且能力足够"| M["原 mmap 消息 / futex"]
+    M --> E
+    E --> Native["本地查表 / 宿主 mmap"]
+```
+
+| 概念 | 含义与边界 |
+|---|---|
+| `FileKey` | Sentry 内的 `(memmap.File 对象, DataFD 数字)`（`files.fileKey`）；持有 Go 对象引用防止身份复用，**不保证源 FD 仍打开**，不跨进程传指针 |
+| `source_fd` | 原 `DataFD` 数字，保留原 `mmap` 参数；不能单独作为永久身份 |
+| `descriptor_id` | 已交付 FD 引用的单调编号，不复用，不代表每次宿主 `open`/`dup3` 版本 |
+| `access_mode` | 冷路径对固定 FD 调一次 `F_GETFL` 得到的访问模式，仅在 Sentry 内使用（打开描述的访问模式不可被 `F_SETFL` 改写，实际映射仍由宿主内核检查权限与 seal） |
+| 底层内容身份 | 普通文件按 dev/inode 与偏移做 DBT 别名关联；不用于合并不同打开描述的 FD |
+
+### 复用为什么成立与边界
+
+[上游 `AddressSpace.MapFile` 约定](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/platform.go#L365)要求调用方在映射期间持续持有页引用，`DataFD` 就绪等待原样保留。同 `FileKey` 下：
+- **访问能力足够**：直接发原 `mmap` 消息，无 `dup`、`F_GETFL`、`fstat` 或 FD RPC；
+- **只读引用遇可写映射**（参照[上游 Gofer 共享句柄升级](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/fsimpl/gofer/gofer.go#L2194)）：冷路径重新固定当前 FD，升级后交付新引用并确认；若当前 FD 仍不可写，直接让实际 `mmap` 返回真实 errno；
+- **FD 复用或不同数字**：新 `File` 对象或新数字形成新 `FileKey`，先替换关联，不误用旧 FD；写内容、扩容、打洞或换偏移共用同一底层文件，无 FD 更新。
+
+成立边界：
+- 当前 decorfs 装配未启用 `overlayfs_stale_read`，沿用上游默认文件一致性假设；
+- 活连接不跨 checkpoint/restore 存续，恢复后的地址空间由新 executor 经本协议重新取得映射 FD，见 [checkpoint 与 restore](../kernel/checkpoint.md)；
+- executor 固定映射前检查文件块大小：仅当块大小超过宿主页时才调用 `fstatfs` 识别并拒绝 hugetlbfs（防止映射越出预留区间），普通页大小的 AppFuse 文件即使未实现 `FUSE_STATFS` 也可直接映射。
+
+### `FilesUpdated` 参数与顺序
+
+| 输入参数 | 类型 | 含义 |
+|---|---|---|
+| `base_revision` / `revision` | `uint64` | 上次确认序号 / 应用本批后的新序号 |
+| `descriptors` | `DescriptorImport[]` | 首次导入的 FD 引用（`descriptor_id: uint64`、`fd_index: uint32`） |
+| `upsert` | `Binding[]` | 新增或更换关联（`source_fd: uint64` → `descriptor_id: uint64`） |
+| `removed` / `retired` | `uint64[]` | 删除关联的 `source_fd` / 退役的 `descriptor_id`（不撤销已有映射） |
+| `fds` | Unix FD 数组 | 实际交付 FD；每批最多 64 个，不限制活跃资源总数 |
+
+返回值 `applied_revision: uint64`。接收端先准备所有 FD 与内容身份再原子提交；重复批次关闭重复 FD，缺口或格式错误保留原状态；关联不得指向缺失或本批退役的资源。仅本批包含退役时才遍历检查现有关联，纯导入跳过。FD 更新与相关 `mmap` 经原 `syscallThreadMu` 串行化，不持目录锁等待 RPC。
+
+```mermaid
+sequenceDiagram
+    participant S as Sentry hosted
+    participant E as executor
+    S->>E: 原 attach + 引导关联（序号 0）
+    S->>S: 原 DataFD 就绪等待 + syscallThreadMu 内查 FileKey / 访问能力
+    opt 首次或能力不足且获得新引用
+        S->>S: dup 当前 FD + 一次 F_GETFL
+        S->>E: FilesUpdated
+        E-->>S: applied_revision
+    end
+    S->>E: 原 mmap 消息 / 原 futex
+    E->>E: 本地查表 / 实际 mmap
+    E-->>S: 原回复 / 真实 errno
+    S->>S: 仅成功后更新资源使用量
+```
+
+### 引用跟踪与自适应闲置缓存
+
+```mermaid
+flowchart TB
+    Reply["mmap / munmap 成功回复"] --> Track["hosted 私有区间索引<br/>映射范围 → descriptor_id"]
+    Track --> Used{"仍有映射 / 在途请求？"}
+    Used -->|有| Keep["保留引用"]
+    Used -->|无| Idle["闲置引用集合<br/>自适应容量与策略（LRU / LIRS）"]
+    Usage["executor FdSnapshot 余量"] --> Budget["资源上限"]
+    Budget --> Idle
+    Idle --> Pending["超预算 / 已被替代<br/>登记待退役 ID"]
+    Pending --> Batch["FilesUpdated 合批确认<br/>数量 / 年龄 / Release / 压力触发"]
+    Batch --> Last{"最后一个 Arc 引用？"}
+    Last -->|是| Close["关闭 FD"]
+    Last -->|否| Wait["等待映射或 DBT 读取者释放"]
+```
+
+- **区间跟踪**：hosted 私有区间索引（`google/btree`，`O(log N + 受影响区间数)`）只记录成功的映射与使用量；`MAP_FIXED`、部分 `unmap`、匿名覆盖按受影响区间更新，失败不变。活跃、在途与引导引用不参与淘汰。Sentry 管理身份与确认状态，实际 FD 只由 executor 的 `OwnedFd`/`Arc` 持有；退役仅从资源表移除引用，底层文件若仍被映射或 DBT 持有则延迟至最后引用释放时关闭。
+- **自适应预算与策略**：初始目标 64 份闲置引用，真实上限取自 [`FdSnapshot`](#fdsnapshot)：
+
+$$\text{limit} = \max(0,\; \text{current\_idle} + \text{fd\_soft\_limit} - \text{open\_fd\_count} - \text{fd\_reserve})$$
+
+  实际闲置顺序由 `simplelru` 维护；模型层在固定 LRU 与 LIRS 之间切换，影子模型以倍数容量展开至资源上限（每候选最多 256 个采样驻留键与同规模非驻留历史，空间采样参考[多候选模型研究](https://www.usenix.org/conference/atc17/technical-sessions/presentation/waldspurger)），配合 8192 长度的有界统计指纹历史（64 位带随机种子，不持有已退役 Go `File` 对象，实际身份仍严格按 `FileKey` 与 `descriptor_id` 区分）。每 64 个影响闲置复用的请求复核一次，收益相近且当前命中覆盖 ≥ 90% 才允许主动缩容；原生硬压力立即下调上限最低至 0，退役索引通过堆按最老优先淘汰。
+- **批量退役触发**：闲置淘汰只登记待退役 ID，由下一次必要导入合并发送，或待退役数达到 `min(64, max(1, 目标容量 / 8))`、最老候选满 100 ms 时由回收协程安排独立批次；资源压力更新上限后立即合批确认；同 `source_fd` 权限升级时不再将其放入 `removed`；批次冻结前若再次借出则取消待退役。`Release` 时只确认已登记的待退役资源，其余闲置引用随空闲 executor 保留以获得与上游共享 FD 表相同的复用效果。
+
+映射只有这一条交付路径（无逐 `mmap` 单次 FD 交付或逐映射 `fstat`），实现局限在 hosted 接入与执行端，不改动 gVisor 公共接口、decorfs 或 systrap ABI（见 [systrap 规则](../kernel/systrap.md#规则)）。
 
 ---
 
 ## 执行端信号 pipe
 
-Sentry 通过非阻塞 pipe 触发 Linux 向原执行线程发送信号。发送只需一次 `write`，不等待 Binder 或 D-Bus 回复；内核保存原线程身份，线程或进程退出后，旧 pipe 不会向复用同一 PID/TID 的新对象发送信号。
+Sentry 通过非阻塞 pipe 触发 Linux 向原执行线程或进程发信号。发送只需一次 `write`，不等待 Binder 或 D-Bus 回复；内核 `F_SETOWN_EX` 保存 `struct pid` 引用，线程或进程退出后旧 pipe 不会误发给复用同一 PID/TID 的新对象。
 
 ```mermaid
 sequenceDiagram
     participant S as Sentry
-    participant B as Binder
+    participant B as NDK Binder (IExecutor)
     participant E as executor 原生线程
     participant K as Linux
     S->>S: pipe2(O_NONBLOCK | O_CLOEXEC)
     S->>B: createThread(sysmsgId, pipe 读端)
-    B->>E: 移交读端 FD
-    E->>K: F_SETOWN_EX(F_OWNER_TID, 自己的 TID)
-    E->>K: F_SETSIG(SIGCHLD) + O_ASYNC
-    E-->>S: TID，已完成信号登记与 seccomp 安装
+    B->>E: 移交读端 FD（dup_borrowed）
+    E->>K: F_SETOWN_EX(F_OWNER_TID, 自身 TID) + F_SETSIG(SIGCHLD) + O_ASYNC
+    E-->>S: TID（已完成信号登记与 seccomp 安装）
     S->>B: startThread(sysmsgId)
     S->>S: 原版 Context.Interrupt = 1，选择 ThreadID
-    S->>K: write(该线程的 pipe 写端, 一个字节)
+    S->>K: write(pipe 写端, 1 字节)
     K->>E: SIGCHLD
-    E->>E: 清空 pipe，设置原有 pending 标记
+    E->>E: 排空 pipe，设置原有 pending 标记
 ```
-
-### 端点与所有权
 
 | 端点 | 建立时机与接收者 | 信号 | 释放 |
 |---|---|---|---|
-| 执行线程中断 | 每次 `createThread` 交付读端，由新 `a64-exec` 线程绑定自己 | `SIGCHLD` | 原生线程退出时释放读端；Sentry 地址空间回收时释放写端 |
-| 强制终止 | `attach` 交付读端，由执行端绑定 executor 自身进程（`F_OWNER_PID`） | `SIGKILL`，终结整个 executor 进程 | 执行端对象回收时释放读端，`stop` 不提前关闭；Sentry 地址空间回收时释放写端 |
+| 执行线程中断 | 每次 `createThread` 交付读端，新 `a64-exec` 线程绑定自身（`F_OWNER_TID`） | `SIGCHLD` | 原生线程退出时释放读端；Sentry 地址空间回收时释放写端 |
+| 强制终止 | `attach` 交付读端，执行端绑定自身进程（`F_OWNER_PID`） | `SIGKILL`，终结整个 executor 进程 | 执行端对象回收时释放读端（`stop` 不提前关闭）；Sentry 地址空间回收时释放写端 |
 
-Sentry 创建 pipe，保留写端；Go 侧通过 `BpExecutor`（`BorrowedScopedFd` 封装裸 FD 并在析构时 `release()`）直接借用读端 FD 写入事务（调用侧不 `dup`、不经过 Kotlin `ParcelFileDescriptor`），Binder 驱动复制到接收进程后，`BnExecutor` 经 `cxx.rs` 将借用句柄传入 Rust，Rust 立刻用 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`。启动失败不发布 TID，不降级为数字 `tgkill` 或远程代发。地址空间最终退役关闭终止端点，再通过[原 Worker Binder 死亡确认](../workers/executor-pool.md#最终退役)完成回收；空闲借出/归还保留端点。
-
-内核的 `F_SETOWN_EX` 保存 `struct pid` 引用，而非在发送时重新按数字查找目标。中断绑定发生在接收线程本身，终止端点绑定当前进程本身，不存在先取得 PID/TID、待对象退出后再绑定到新对象的窗口。终止端点的目标和 FD 均不跟随辅助线程退出，保证执行线程收尾卡住时仍可强制终止整个进程。Supervisor 继续管理启动身份和生命周期，不参与每次中断。
-
-### 中断合并与错误
-
-pipe 容量在交付前设为 4096 字节（内核按页面大小取整），交付后不调整。接收线程在登记时读取实际容量，一次性分配同容量缓冲区。`SIGCHLD` handler 仅执行一次覆盖容量的非阻塞 `read`（`EINTR` 重试），再执行已有的代码同步确认与 pending 标记；不分配内存、不增加辅助转发线程。内核 pipe 锁保证本次 `read` 排空已写入内容，后续 `write` 会再次通知。
-
-`SIGCHLD` 会合并，因此每次收到它都排空 pipe，包括执行端自身发起的缓存同步或停止信号。是否向 guest 报告中断仍由原版 `Context.Interrupt` 决定。消息、寄存器、共享队列、futex、线程选择和映射顺序均保持上游。
-
-写端 `EAGAIN` 表示 pipe 已满、已有待处理通知，按成功合并；`EINTR` 重试。读端关闭时写端 `EPIPE` 映射为上游 `ESRCH`；其他错误保留。写入成功表示提交通知，不承诺 guest 已处理。读端发生非预期错误时执行端终止，沿现有控制连接断开与死亡唤醒路径收尾。
-
-关闭 `SIGKILL` pipe 的写端也会因 `POLL_HUP` 触发 `SIGKILL`，因此关闭该端点表示撤销整个执行端，只用于地址空间退役或失败路径。
-
-同 UID 的信号权限不依赖 ptrace、dumpable 或父子关系。本方案选择 pipe 是为了绑定原内核身份和提供所有者消失时的终止联动；相较直接 `tgkill`，它增加 FD、缓冲区和 handler 排空操作，不将普通算法的性能结果作为信号成本对照。
-
-Sentry 的读锁覆盖写入，关闭端点取得写锁，避免并发关闭后 FD 编号复用而误写其他文件。空闲 executor 保留全部端点，借出/归还不重建或重新绑定。执行端内部针对自己仍登记的线程使用原有 `tgkill`；登记生命周期锁和控制读者计数维持其退出同步。
+- **身份与所有权**：绑定发生在目标线程/进程自身，不存在“先取 PID/TID 再绑定”的窗口；终止端点不随辅助线程退出，保证执行线程卡死时仍可强制终结进程。启动失败不发布 TID、不降级数字 `tgkill`。地址空间最终退役先关闭终止端点，再经[原 Worker Binder 死亡确认](../workers/lifecycle.md#最终退役)完成回收；空闲借出/归还保留全部端点。
+- **合并与错误处理**：pipe 容量交付前设为 4096 字节（按页取整），接收线程登记时一次性分配同容量缓冲；`SIGCHLD` handler 做一次覆盖容量的非阻塞 `read`（`EINTR` 重试）排空 pipe 后置 pending 标记，不分配内存。写端 `EAGAIN` 按已合并成功处理，`EPIPE` 映射为上游 `ESRCH`；关闭 `SIGKILL` pipe 写端会经 `POLL_HUP` 触发 `SIGKILL`，仅用于最终退役或失败路径。Sentry 用读写锁保护写入与关闭，防止并发关闭后 FD 编号复用误写。

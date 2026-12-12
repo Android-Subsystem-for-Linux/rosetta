@@ -30,7 +30,7 @@ flowchart TB
 
 ## gVisor 补丁系列
 
-文件系统全部在树外 [decorfs](../subsystems/storage/implementation.md)，systrap 平台副本在 `runtime/core/sentry/`（见 [systrap 副本](../subsystems/kernel/systrap.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
+文件系统全部在树外 [decorfs](../subsystems/storage/internals.md#原生-vfs-实现与热路径)，systrap 平台副本在 `runtime/core/sentry/`（见 [systrap 副本](../subsystems/kernel/systrap.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|

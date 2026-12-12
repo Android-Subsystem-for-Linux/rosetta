@@ -2,7 +2,24 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [渲染栈](rendering.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**宿主 `DisplayRole` 内置基于上游 Smithay（仅启用 `wayland_frontend`，不拉入 `drm`/`gbm`/`libinput`/`libseat`/`glow`/`ash` 等桌面 Linux 后端）的标准 Wayland Server 与轻量级浮动/平铺窗口管理器（`runtime/display/native/src/wayland/`，配合 Bazel 独立共享库 `libxkbcommon.so`（1.13.3）、`calloop`、`tiny-skia` 与 `fontdue`，无宿主 C `libwayland` 或 `wlroots` 依赖），对外发布 32 项现代 Wayland 全局协议、零废弃协议，支持零嵌套合成器直连多窗口桌面、原版 `xwayland-satellite` 无根 X11 与未修改第三方嵌套合成器。** 整体分层与硬件呈现见 [图形与媒体架构](architecture.md)。
+**宿主 `DisplayRole` 内置基于上游 Smithay `wayland_frontend` 的标准 Wayland Server 与轻量级浮动/平铺窗口管理器（`runtime/display/native/src/wayland/`），对外发布 32 项现代 Wayland 全局协议且零废弃协议。** 服务端仅启用 Smithay 协议前端（不拉入 `drm`/`gbm`/`libinput`/`libseat`/`glow`/`ash` 等桌面 Linux 后端），搭配独立共享库 `libxkbcommon.so`（1.13.3）、`calloop`、`tiny-skia` 与 `fontdue`，无宿主 C `libwayland` 或 `wlroots` 依赖，支持直连多窗口桌面、无根 X11 与第三方嵌套合成器三种形态。整体分层与硬件呈现见 [图形与媒体架构](architecture.md)。
+
+```mermaid
+flowchart TB
+    subgraph Modes["容器内三种桌面接入形态"]
+        M1["1. 直连多窗口桌面（默认）<br/>swaybg · waybar · 原生 Wayland 应用"]
+        M2["2. 无根 X11（--xwayland）<br/>xwayland-satellite v0.8.3 + Xwayland"]
+        M3["3. 第三方嵌套合成器（可选）<br/>labwc / weston / sway（顺延 wayland-1）"]
+    end
+    subgraph Server["宿主 Wayland Server（wayland-0，32 项现代协议）"]
+        SM["Smithay wayland_frontend（26 项通用协议）<br/>合成 · xdg-shell · layer-shell · 输入/IME · 剪贴板"]
+        CU["Android 自研数据面（6 项 Dispatch2）<br/>wl_shm · linux-dmabuf · drm-syncobj · tearing · color · wlr-foreign-toplevel"]
+        WM["内置浮动/平铺 WM · 纯 Rust SSD 标题栏 · 全屏遮挡剔除"]
+        SM & CU --> WM
+    end
+    M1 & M2 & M3 -->|"AF_UNIX wayland-0"| SM & CU
+    WM --> PRES["Tier 1 ASurfaceControl（≤8 层 HWC）<br/>Tier 2 NativeEglPresenter"]
+```
 
 ## 已发布协议清单
 
@@ -68,8 +85,12 @@
 
 - **初始放置与显示适配**：新顶层窗口首次映射按默认浮动模式启动（`configure(0, 0, [Activated])`），首窗在可用区（扣除 `zwlr_layer_shell_v1` 独占边距）居中，后续浮动窗口按 `(+32, +32)` 步进层叠，子窗口居中对齐父窗口；显示分辨率或横竖屏切换时自动将浮动窗口拉回可用区内，窗口移出屏幕边界由呈现层按源裁剪比例裁切（覆盖全部 8 种 `ROSETTA_TRANSFORM_*`）。
 - **交互移动、缩放与快捷键**：支持 `xdg_toplevel.{move,resize}` 鼠标/单指触控拖拽、SSD 标题栏拖拽/双击最大化/8 dp 隐形外缘缩放、拖离最大化自动恢复、以及 `ack_configure` 对边锚定（上/左边缩放零抖动）。内置全局快捷键：`Alt+F4` 关闭、`Alt+Tab` 轮换焦点并唤醒最小化窗口、`Super+Left/Right` 左右分屏、`Super+Up`/`Alt+F10` 最大化切换、`Super+Down` 还原/最小化、`F11`/`Alt+F11` 全屏切换、`Alt+左键拖拽` 移动、`Alt+右键拖拽` 四象限缩放。
-- **三态 SSD 标题栏与单一来源 HarmonyOS Sans 字体**：仅对绑定 `zxdg_decoration_manager_v1` 且非显式 `ClientSide` 的非全屏窗口绘制 32 dp 宿主 SSD 标题栏（`tiny-skia 0.12` 矢量圆角与按钮 + `fontdue 0.9` 惰性字形栅格化），GTK4/Firefox/Electron 等 CSD 应用零双重标题栏。每窗口仅分配 1 个缓存的 `Native2dStore` AHB 层（标题/尺寸/焦点/悬停未变时 0% CPU 重绘）。字库统一采用官方原版 **HarmonyOS Sans**（单份打包于 APK `assets/mnt/opt/graphics/share/fonts/harmonyos-sans/`），同步复用给 Android Compose UI、Arcane WebUI（`/__rosetta_fonts/`）、宿主 SSD 标题栏（通过通用 Manifest `<meta-data>` 向框架传入 APK 文件偏移切片，惰性先载入 143 KB 拉丁字库、仅遇到缺字时按需加载 CJK 字库）与客体桌面（`asl-desktop-session` 自动软链至 `~/.local/share/fonts/asl-harmonyos-sans` 供 Fontconfig 发现）。
-- **全屏 Z-Order 与遮挡剔除**：活动全屏窗口置于 `Layer::Top`（如 `waybar`）之上、`Layer::Overlay` 之下并附带规范要求的黑色底板；场景提交前自顶向下执行精确不透明矩形遮挡剔除（`viewport::cull_occluded_layers`），当桌面壁纸、状态栏与多个窗口在后台存活时，不透明全屏 3D/视频应用仍自动坍缩为单层 Tier 1 `RosettaLayer-0`（`ROSETTA_LAYER_FLAG_DIRECT_SCANOUT`），带 alpha 通道的全屏 3D 应用（如未设 `opaque_region` 的 `ABGR8888` EGL 窗口）也停留在 Tier 1 HWC `DEVICE` 直接扫描输出，不落回 `RosettaFallback` GPU 合成。
+- **三态 SSD 标题栏**：仅对绑定 `zxdg_decoration_manager_v1` 且非显式 `ClientSide` 的非全屏窗口绘制 32 dp 宿主标题栏（`tiny-skia 0.12` 矢量绘制 + `fontdue 0.9` 惰性字形栅格化），GTK4/Firefox/Electron 等 CSD 应用零双重标题栏。每窗口缓存 1 个 `Native2dStore` AHB 层，标题/尺寸/焦点/悬停未变时 0% CPU 重绘。
+- **单一来源 HarmonyOS Sans 字体**：官方原版字体单份打包于 APK `assets/mnt/opt/graphics/share/fonts/harmonyos-sans/`，四端共享：
+  - Android Compose UI 与 Arcane WebUI（`/__rosetta_fonts/`）；
+  - 宿主 SSD 标题栏经通用 Manifest `<meta-data>` 接收 APK 文件偏移切片，先惰性载入 143 KB 拉丁字库，遇缺字再按需加载 CJK 字库；
+  - 客体桌面由 `asl-desktop-session` 自动软链至 `~/.local/share/fonts/asl-harmonyos-sans` 供 Fontconfig 发现。
+- **全屏 Z-Order 与遮挡剔除**：活动全屏窗口置于 `Layer::Top`（如 `waybar`）之上、`Layer::Overlay` 之下并附黑色底板。场景提交前由 `viewport::cull_occluded_layers` 自顶向下执行不透明矩形遮挡剔除：即便壁纸、状态栏与后台窗口存活，不透明全屏 3D/视频应用仍坍缩为单层 Tier 1 `RosettaLayer-0`（`ROSETTA_LAYER_FLAG_DIRECT_SCANOUT`）；带 alpha 的全屏 3D 应用（如未设 `opaque_region` 的 `ABGR8888` EGL 窗口）同样停留在 Tier 1 HWC `DEVICE` 直出，不回落 `RosettaFallback` GPU 合成。
 
 ## 三种运行形态
 

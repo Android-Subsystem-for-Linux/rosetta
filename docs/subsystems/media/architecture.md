@@ -2,7 +2,9 @@
 
 [文档目录](../../README.md) · [Wayland 与桌面](wayland.md) · [渲染栈](rendering.md) · [硬件视频解码](video.md) · [音频子系统](audio.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内提供基于上游 Smithay（仅启用 `wayland_frontend`）的标准 Wayland Server 与内置多窗口管理器（支持浮动/最大化/全屏/左右分屏平铺、纯 Rust SSD 标题栏与全屏遮挡剔除）、多线程 Kumquat GPU 服务、硬件视频解码服务与原生分层呈现管线；`libgfxstream_backend.so` 仅以无头渲染引擎运行，窗口生命周期与屏幕合成完全由 Android 原生 `ASurfaceControl`（Tier 1 默认主路径）及超层数/离屏降级 `NativeEglPresenter`（Tier 2）承担。** 容器声明 `--label dev.rosetta.display=true` 后，客体既可在不运行嵌套合成器的情况下直接组建多窗口桌面（`swaybg` + `waybar` + 原生 Wayland 应用 + `xwayland-satellite` 无根 X11 应用），也可通过标准 Linux 接口（Wayland、`DMA-BUF`、Linux DRM `drm_syncobj`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）直接驱动宿主 GPU 与硬件视频解码器，不引入废弃协议或软件渲染回退。
+**宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内，集中提供标准 Wayland Server（基于 Smithay `wayland_frontend`）与内置多窗口管理器、多线程 Kumquat GPU 服务、硬件视频解码服务和原生分层呈现管线。** `libgfxstream_backend.so` 仅作为无头渲染引擎运行；窗口生命周期与屏幕合成由 Android 原生 `ASurfaceControl`（Tier 1 默认主路径）和超层数/离屏降级 `NativeEglPresenter`（Tier 2）承担。
+
+容器声明 `--label dev.rosetta.display=true` 后，客体无需嵌套合成器即可直接组建多窗口桌面（`swaybg` + `waybar` + 原生 Wayland 应用 + `xwayland-satellite` 无根 X11），并通过标准 Linux 接口（Wayland、`DMA-BUF`、`drm_syncobj`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）驱动宿主 GPU 与硬件视频解码器，不引入废弃协议或软件渲染回退。
 
 ```mermaid
 flowchart TB
@@ -110,6 +112,10 @@ flowchart TB
 | 容器可写 `tmpfs`（`0700`，覆盖预建空挂载点） | `/mnt/asl/run/xdg`（预建 `wayland-0 -> ../wayland/wayland-0` 与 `flock` 锁定的 `wayland-0.lock`） | `XDG_RUNTIME_DIR`，确保嵌套合成器自动顺延到 `wayland-1` |
 | APK `assets/mnt/opt/graphics/`（随 `assets/mnt/` 1:1 只读挂载） | `/mnt/asl/opt/graphics/` | 客体图形运行库、ICD、VA-API 驱动、无根 X11 桥 `bin/xwayland-satellite`、会话脚本 `bin/asl-desktop-session` 与单一来源 `share/fonts/harmonyos-sans/` 字体包（供 App Compose/WebUI、宿主 SSD 标题栏与客体桌面共享） |
 
-引擎按宿主 Kumquat `QUERY_HOST_CAPS`（`0x404`/`0x3404`）能力位为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：始终注入 `WAYLAND_DISPLAY=wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`、`LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`；按能力位条件注入 `VK_DRIVER_FILES`（`HOST_CAP_VULKAN`）、Zink 覆盖（仅当容器显式设置 `ASL_GL_BACKEND=zink`，且要求 `HOST_CAP_ZINK`，否则报错）与 `LIBVA_DRIVER_NAME=asl` / `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`（`HOST_CAP_VIDEO_DECODE`）。未声明 `dev.rosetta.display=true` 的容器完全隔离，不暴露任何图形/视频设备节点或环境变量。
+引擎按宿主 Kumquat `QUERY_HOST_CAPS`（`0x404`/`0x3404`）能力位为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：
+
+- **始终注入**：`WAYLAND_DISPLAY=wayland-0`、`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`，并在 `LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`。
+- **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当容器显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖（不满足直接报错）；`HOST_CAP_VIDEO_DECODE` 注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`。
+- **隔离保证**：未声明 `dev.rosetta.display=true` 的容器不暴露任何图形/视频设备节点或环境变量。
 
 Android 侧由 `runtime/display/android` 提供 `DisplayRole`、`DisplayInputBridge`、`DisplayInputConnection` 与 `DisplayClipboardSync`，由 `app/` 的全屏 [DisplayScreen](../../../app/src/main/java/com/github/rosetta/app/display/DisplayScreen.kt) 提供 1.0×–4.0× 视口缩放平移与远控套件（详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时窗口状态。

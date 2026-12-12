@@ -34,22 +34,7 @@
 
 ---
 
-## 3. 16 KiB 系统页大小内核运行期支持（`shim` & Sentry）
-
-### 现状与缺口
-- 目前所有 Android 原生 `.so`（包括 `libgfxstream_backend.so`、`librosetta_display.so`、`librosetta_audio.so`、PulseAudio 系列等）均已通过 Bazel `elf_audit_test` 满足 ELF `PT_LOAD` 16 KiB 页对齐要求，可安装到 16 KiB 页 Android 15+ 设备。
-- 但运行期内核侧（`runtime/core/sentry/` 与 `runtime/core/shim/`）仍有多处以 4 KiB 宿主页为假设的硬编码或对齐假设：
-  - gVisor `hostarch.PageSize` 默认 4096 字节，涉及 `mmap`/`mprotect`/`munmap` 映射粒度、systrap stub 共享内存页布局、`decorfs` 文件页映射与 `memfd` 对齐；
-  - `runtime/core/shim/` 中的 DBT 代码缓存页分配、信号栈、guard page、只读/可执行切换（`mprotect`）与持久缓存块对齐需核对 `sysconf(_SC_PAGESIZE)` == 16384 时的行为。
-
-### 调研与落地方向
-- 审计 `runtime/core/shim/` 与 `runtime/core/sentry/` 中全部 `4096` / `0x1000` / `PageSize` 依赖，区分“Linux 客体逻辑页（4 KiB，x86_64/arm64 ABI 与 ELF 段映射要求）”与“Android 宿主内核页（16 KiB，`mmap`/`mprotect` 硬件粒度）”。
-- 针对客体 4 KiB 页映射在 16 KiB 宿主内核上的不匹配（例如 ELF `p_vaddr` 与 `p_offset` 4 KiB 对齐但非 16 KiB 对齐），制定清晰策略：宿主侧匿名拷贝或对齐切片映射 + 精细权限合集，并核对 gVisor 上游 ARM64 16 KiB 页支持进展与 systrap stub 布局调整。
-- 在 Android 15+ 16 KiB 页模拟器（`android-35` / `android-36` `16k` system image）或 16 KiB 真机上跑通 `boot_test`、核心容器启动与 ARM64 upstream syscall baseline 验收。
-
----
-
-## 4. GLES 大纹理上传与嵌套桌面 `virtio-gpu-pipe` 1 MiB 分片瓶颈
+## 3. GLES 大纹理上传与嵌套桌面 `virtio-gpu-pipe` 1 MiB 分片瓶颈
 
 ### 现状与实测数据
 - 真机离屏对照（Kirin 980 / Mali-G76）：纹理常驻时客体 GLES/MobileGlues 仅为原生 1.8–2.1×，但每批重传 4 MiB RGBA8 纹理时跃升至 **9.90×**（28.49 ms vs 原生 2.88 ms）。
@@ -64,10 +49,10 @@
 
 ---
 
-## 5. Android 平板 / 桌面多窗口映射（WSLg 风格按 `xdg_toplevel` 拆分窗口）
+## 4. Android 平板 / 桌面多窗口映射（WSLg 风格按 `xdg_toplevel` 拆分窗口）
 
 ### 现状与缺口
-- 当前 `DisplayActivity` 是单一全屏 Activity，承载容器的整块虚拟屏幕（`ASL-1`）；直连多窗口或完整桌面只能在单屏内平铺或通过嵌套合成器（`labwc`）管理窗口，尚未利用 Android 平板/折叠屏/桌面模式（Freeform / Multi-Window）的原生多窗口能力。
+- 当前仅通过单 Activity（`MainActivity`）内的全屏 `DisplayScreen` 承载容器的整块虚拟屏幕（`ASL-1`）；直连多窗口或完整桌面只能在单屏内平铺或通过嵌套合成器（`labwc`）管理窗口，尚未利用 Android 平板/折叠屏/桌面模式（Freeform / Multi-Window）的原生多窗口能力。
 
 ### 目标与设计要点
 - **模式共存**：保留现有“单屏虚拟桌面”模式（手机与嵌套 `labwc` 桌面主路径），在平板/桌面模式（或显式开关）下提供“无根多窗口模式（WSLg / ChromeOS Sommelier 风格）”。
@@ -79,7 +64,7 @@
 
 ---
 
-## 6. 剩余真机验证盲区
+## 5. 剩余真机验证盲区
 
 下列实测覆盖缺口在当前 `22101317C`（Adreno 619，Vulkan 1.1.128，`rosetta_debug.apk`）环境下尚未覆盖，后续具备条件时应补测并回填 `docs/results/`：
 

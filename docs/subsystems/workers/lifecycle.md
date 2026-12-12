@@ -1,32 +1,34 @@
-# Worker 启动、认养与回收
+# Worker 生命周期与空闲 executor 复用
 
-[文档目录](../../README.md) · [管理链](management.md) · [空闲 executor](executor-pool.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [进程树与角色架构](architecture.md) · [systrap 接缝](../kernel/systrap.md) · [术语表](../../guide/glossary.md)
 
-**Supervisor 持有每个 Worker 的启动记录，并以 `BIND_IMPORTANT` 绑定每个 Worker；Sentry 另外持有 `executor`（及可选 `display`）的绑定，用于共享页回收前的死亡确认；`engine`、`audio`、`sentry` 与 `display` 持有自身保活（`retainSelf = true`），Supervisor 重启期间继续运行。一个 Worker 只有在原 `IWorker` Binder 确认死亡后才释放组件；Supervisor 重启时沿进程树认养仍存活的原实例，不创建替代进程。** 角色没有自己的 FGS，这些连接不能因 Supervisor 更替而丢失。
+**Supervisor 以 `BIND_IMPORTANT` 绑定每个 Worker 并持有其出生记录；`engine`、`audio`、`sentry` 与 `display` 声明 `retainSelf = true` 自行保活以跨越 Supervisor 重启；Sentry 另持有 `executor`（及可选 `display`）的重要绑定用于共享页回收前的死亡确认。任何 Worker 都只在原 `IWorker` Binder 确认死亡后才释放组件槽位；Supervisor 重启时沿进程树认养存活原实例，不创建替代进程。**
 
 ```mermaid
 flowchart TB
     Sup["Supervisor：WorkerTree"] --> Eng["engine（常驻）"]
     Sup --> RS["sentry（runsc 容器，命名）"]
     Eng --> S["sentry（docker 容器）"]
-    S --> E["executor"]
+    S --> Pool["stub available 列表 / 空闲复用"]
+    Pool --> E["executor"]
     RS --> E2["executor"]
-    S --> Pool["原 stub available 列表 / 空闲复用"]
-    Pool --> E
     E --> Stop["关闭角色 / 原实例自终止"]
-    Stop --> Keep["清理期间<br/>保持重要绑定"]
+    Stop --> Keep["清理期间保持重要绑定"]
     Keep --> Death["原 IWorker Binder 死亡"]
     Death --> Unbind["立即解绑"]
     Unbind --> Free["释放组件、停止后代"]
 ```
 
+---
+
 ## 启动
 
-- Supervisor 在创建时立即确认前台状态，每次 `onStartCommand` 也同步调用同一前台确认逻辑，再返回 `START_STICKY`。已有绑定实例收到新的前台启动请求时不一定再次执行 `onCreate`，所以不能只在创建时调用 `startForeground`，见 [Android 前台服务启动约定](https://developer.android.com/develop/background-work/services/fgs/launch)。初始化由原就绪门协调，不新增启动状态接口。
-- WorkerService 在 `onCreate` 中、角色加载 Go 之前用 `PR_SET_DUMPABLE` 把进程设为可转储。zygote 把既不 debuggable 也不 profileable 的 App 进程设为不可转储，`/proc/self/auxv` 随之无法打开；以库方式加载的 Go 运行时只能从这里取得 vDSO 与 CPU 特性，gVisor 也从这里读取交给 guest 的 HWCAP。读不到时 guest 的 AT_HWCAP 为 0，`/proc/cpuinfo` 没有特性：glibc、V8 等用 LDXR/STXR 循环代替 LSE 原子指令，这些[独占区域](../execution/codegen.md#独占访问)不进跳转表，每次进出都回 Rust，加密与校验也不用 AES、CRC 指令。可转储是 profileable App 的进程状态，安全影响见[安全模型](../../architecture/security.md)。
-- 新建使用 [BIND_AUTO_CREATE](https://developer.android.com/reference/android/content/Context#BIND_AUTO_CREATE) 与 BIND_IMPORTANT（Android API 29+ 通过后台 `Executor` 重载异步回调，不阻塞主线程）；Sentry 对 executor 的保活连接同样使用 BIND_IMPORTANT，建立后必须匹配同一 IWorker/角色 Binder。
-- 连接建立后 Supervisor 调用 `IWorker.attachHost`，交付绑定到该 Worker 的 `IWorkerHost`，然后才把记录提交为 READY 并把 endpoint 交给调用方。角色的首次业务初始化（`ISentry.initialize`、engine 启动 dockerd）在拿到 host 之后进行。
-- `engine`、`audio`、`sentry` 与 `display` 在 Role 上声明 `retainSelf = true`，由 `WorkerService` 在 `bound` 前建立自身保活绑定；关停时先关闭 `Role`，最后才释放自身保活，否则没有其他客户端时 AMS 会在关停途中销毁 Service。协程与 Service 销毁顺序见[协程树](management.md#service-的协程树)。
+- **前台服务确认**：Supervisor 在 `onCreate` 与每次 `onStartCommand` 中都同步调用同一前台确认逻辑再返回 `START_STICKY`（已有绑定实例收到新的前台启动请求时不一定重跑 `onCreate`，见 [Android FGS 启动约定](https://developer.android.com/develop/background-work/services/fgs/launch)）。初始化由原就绪门协调，不新增状态接口。
+- **可转储状态（`PR_SET_DUMPABLE`）**：`WorkerService` 在 `onCreate` 中、角色加载 Go 之前将进程设为可转储。zygote 对既非 debuggable 也非 profileable 的进程默认关闭 dumpable，导致 `/proc/self/auxv` 不可读，Go 运行时与 gVisor 均无法取得 vDSO 与 `AT_HWCAP`（缺失时 glibc/V8 退化为 `LDXR`/`STXR` 独占循环，无法进跳转表且失去 AES/CRC 指令）。安全影响见[安全模型](../../architecture/security.md)。
+- **重要绑定与交付顺序**：新建使用 `BIND_AUTO_CREATE | BIND_IMPORTANT`（API 29+ 经后台 `Executor` 回调，不阻塞主线程）；Sentry 对 `executor` 的保活连接同样使用 `BIND_IMPORTANT` 并核对原 `IWorker`/角色 Binder。连接建立后 Supervisor 先调用 `IWorker.attachHost` 交付专属 `IWorkerHost`，再把记录提交为 `READY` 并返回 endpoint；角色的首次业务初始化（`ISentry.initialize`、engine 启动 `dockerd`）均在拿到 host 之后进行。
+- **自身保活（`retainSelf`）**：`engine`、`audio`、`sentry`、`display` 由 `WorkerService` 在 `bound()` 前建立自身保活绑定；关停时先完成 `Role.close()`，最后才释放自身保活，防止无其他客户端时 AMS 在关停途中销毁 Service。
+
+---
 
 ## 认养存活实例
 
@@ -35,76 +37,91 @@ sequenceDiagram
     participant T as 新 Supervisor
     participant P as 存活的顶层 Worker
     participant C as 它的子进程
-    T->>P: IWorker.connect，匹配固定描述与出生令牌
-    T->>P: attachHost(新 IWorkerHost)
+    T->>P: 无 AUTO_CREATE 观察绑定 + IWorker.connect 核对描述与令牌
+    T->>P: 补充 AUTO_CREATE 保活 + attachHost(新 IWorkerHost)
     T->>P: children()
     P-->>T: 原 WorkerRef[]
     T->>C: 逐个 connect + attachHost，再递归 children()
-    T->>T: 退役未被认养的记录，保留命名的死亡记录
-    T->>T: 启动未认养到的常驻角色，打开就绪门
+    T->>T: 退役未认养记录，保留命名 DEAD 记录
+    T->>T: 启动未认养的常驻角色，打开就绪门
 ```
 
-| 规则 | 内容 |
+| 规则 | 契约 |
 |---|---|
-| 只接回原实例 | 先用不含 AUTO_CREATE 的绑定观察已有实例，核对原 Binder 及出生描述后，再在原 ServiceConnection 上补充 AUTO_CREATE 保活。旧管理端解绑时新管理端已有保活，观察阶段不创建替代进程 |
-| 沿树认养 | 只从 READY 的顶层记录开始；子进程必须出现在父进程 `children()` 的返回里，且记录的父进程与状态一致。Sentry 不列出正在退役的 executor |
-| 新 host 与首次初始化分开 | 认养时再次调用 `attachHost` 交付新的 `IWorkerHost`；角色据此替换旧 host（Sentry 交给 Go 侧的 executor 创建通道，engine 换给 task 运行时），不重复 `initialize` 或启动 dockerd |
-| 其余记录 | STARTING 的不完整引导、父进程已不在或未被列出的记录都停止并退役；命名的 DEAD 记录保留 |
-| 没有原 Binder | 只有公开 AMS 信息同时确认原 Service 与对应组件进程都不存在时才退役；查询不确定或进程仍在时保留原占用。连接失效结果先于死亡回调发布，回收依赖实例时可以读取它，避免互相等待 |
-| 身份 | instanceToken 区别进程出生，不替代原 Binder 与父进程匹配，也不是恶意 executor 的授权凭证 |
+| 只接回原实例 | 先以不含 `AUTO_CREATE` 的绑定观察已有实例，核对原 Binder 与出生描述后，再在同一 `ServiceConnection` 上补充 `AUTO_CREATE` 保活；观察阶段不创建替代进程 |
+| 沿树认养 | 只从 `READY` 顶层记录出发；子进程必须出现在父进程 `children()` 返回中且父进程与状态匹配。Sentry 不列出正在退役的 executor |
+| 新 host 与初始化分离 | 认养时再次调用 `attachHost` 替换旧 host（Sentry 切给 Go 的 executor 通道，engine 换给 task 运行时），不重复 `initialize` 或启动 `dockerd` |
+| 其余记录 | `STARTING` 残缺引导、父进程已死或未被列出的记录一律停止并退役；命名顶层 `DEAD` 记录保留 |
+| 无原 Binder 时的退役条件 | 仅当公开 AMS 信息同时确认原 Service 与对应进程均不存在时才退役；查询不确定或进程仍在时保留占用。连接失效先于死亡回调发布，避免回收链互等 |
 
-Supervisor 死亡期间，存活的 Sentry 观察到旧 host 的 Binder 死亡，等待认养；它不能创建新的 executor，已有地址空间继续运行。这段时间里结束的 runsc 容器无法报告退出码，恢复时它的记录随认养失败一起删除。
+Supervisor 死亡期间，存活的 Sentry 感知旧 host Binder 死亡并等待认养：此时无法创建新 executor，已有地址空间继续运行；期间结束的 runsc 容器无法上报退出码，恢复时随认养失败一并清理。
+
+---
 
 ## 停止与级联
 
 ```mermaid
 flowchart TB
-    Stop["stopWorker / IWorkerHost.stop / 父进程死亡"] --> Children["先停止全部后代"]
-    Children --> Self["请求原实例自终止<br/>保留重要绑定"]
+    Stop["stopWorker / IWorkerHost.stop / 父进程死亡"] --> Children["先递归停止全部后代"]
+    Children --> Self["持原 IWorker 发起自终止<br/>保持重要绑定"]
     Self --> Death["原 IWorker Binder 死亡"]
-    Death --> Retire["解绑、释放组件"]
+    Death --> Retire["立即解绑、释放组件"]
     Retire --> Record{"请求停止？"}
     Record -->|是| Delete["删除记录"]
-    Record -->|"否，且为命名的非常驻顶层 Worker"| Dead["保留 DEAD 记录与退出码"]
+    Record -->|"否，命名非常驻顶层 Worker"| Dead["保留 DEAD 记录与退出码"]
     Record -->|"否，常驻角色"| Restart["按退避重启"]
 ```
 
-1. 停止先停止后代，再由管理端持原 IWorker 引用发起自终止，并保留重要绑定。`IWorker.stop` 是异步请求，原 Binder 确认死亡前释放全部重要绑定，可能让 Android 冻结仍在清理的 Worker。
-2. executor 的 Sentry 绑定保持到原 Binder 死亡，用于[最终退役](executor-pool.md#最终退役)的共享页回收确认。Sentry 关闭子绑定集合时，先封闭新绑定并请求全部原 executor 自终止，等各自原 Binder 死亡后才结束观察作用域；集合项由死亡回调移除。
-3. 死亡处理先立即解绑，再执行记录退役与组件释放，避免 AUTO_CREATE 重建进程；自身保活在角色关闭时释放。关闭和解绑幂等，先到的死亡与迟到的连接统一归入原操作。
+1. **先停后代、保活至死亡**：`IWorker.stop(expectedId)` 是异步请求，原 Binder 确认死亡前不得释放重要绑定，否则 Android 可能冻结仍在清理的 Worker。
+2. **Sentry 子绑定回收**：Sentry 关闭子绑定集合时先封闭新绑定并请求全部原 executor 自终止，等各自原 Binder 死亡后才结束观察作用域；死亡回调负责移除与解绑。
+3. **先解绑再退役**：死亡回调先立即 `unbindService` 再执行记录退役与槽位释放，防止 `AUTO_CREATE` 拉起新进程。关闭与解绑均幂等；`stopSelf`、解绑、空闲或超时都不算死亡，未确认终结时保留组件占用。
+4. **身份隔离**：`IWorker.stop` 校验 `expectedId` 仅终止出生 ID 匹配的实例；`IWorkerHost.stop` 仅允许停止调用者自己的子进程；绝不依据 executor 自报 PID 查杀其他进程。
 
-stopSelf、解绑、空闲或超时都不算死亡。尚未取得 Binder 的绑定失败也要取消创建并处理晚到连接；未确认终结时保留组件占用。不根据 executor 自报的 PID 杀其他进程，语义见 [ServiceConnection](https://developer.android.com/reference/android/content/ServiceConnection)。
+### 错误、engine 重启与设备重启
 
-`IWorkerHost.stop` 只接受调用者自己的子进程。旧回调与 endpoint 固定属于原 WorkerId，不能操作同名的新 Worker。
+- **错误边界**：普通业务错误经 Binder 返回，不终止 Worker；调用超时或取消才请求停止。`goasync` 的 `GoException` 与 gomobile checked exception 经 `ParcelResult` / `Role.syncBinder` 转为可序列化的 `IllegalStateException`。不同出生参数的重复绑定返回空绑定，不令原实例崩溃。
+- **engine 重启**：`engine` 意外死亡时其全部 Sentry 级联停止；Supervisor 按退避重启 `engine`，`dockerd` 启动后按无 live-restore 语义将容器记为退出并执行重启策略，宿主文件与数据目录不受影响。
+- **设备重启**：Supervisor 通过公开 SDK [`Settings.Global.BOOT_COUNT`](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT) 区分设备重启与同次启动内重连。值变化时在同一 Room 事务中清空 `workers` 表（保留宿主文件元数据），登记新 `BOOT_COUNT` 并启动常驻角色；读取失败直接报错。
+- **停止后的 runsc 容器**：容器 init 退出时 Sentry 经 `IWorkerHost.exited` 上报退出码、通知 `ISentryListener`，待 executor 停止后自终止；runsc 容器保留命名 `DEAD` 记录供 `state`/`list`/`wait` 查询（未上报前死亡记 `137`），`runsc delete` 删除记录（不清除共享宿主文件属性）。memfd 在最后 FD/映射释放后由内核回收。
 
-## engine 重启
+---
 
-engine 意外死亡时，它的全部 Sentry 随之停止。Supervisor 按退避重启 engine，dockerd 启动后看到 task 都不在，按上游流程把容器记为退出并执行重启策略，与没有 live-restore 的 dockerd 重启相同。容器的宿主文件与 dockerd 的数据目录不受影响。
+## 空闲 executor 复用池
 
-## 错误与停止请求
-
-- 普通业务错误经 Binder 返回调用方，不终止整个 Worker；调用超时或取消才请求停止，避免遗留未完成的资源操作。`goasync` 产出的 `GoException` 与 gomobile checked exception 经 `ParcelResult` / `Role.syncBinder` 在 Binder 边界转为可序列化的 `IllegalStateException`。
-- 停止请求携带原 WorkerId，WorkerService 只终止出生 ID 匹配的实例；迟到的 ServiceConnection 即使交付同组件的新 Binder，也不能停止另一个 Worker。
-- 不同出生参数的重复绑定返回空绑定，不让原实例崩溃。
-
-## 设备重启
-
-Supervisor 用公开 SDK 的 [BOOT_COUNT](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT) 区分设备重启与同次启动内的服务重连。
+**stub 是 systrap 的原 subprocess 承载空间，在 Android 中由一个 `executor` Worker 承载，并非新角色。** 上游 `Release` 撤销非 stub 映射，最后一个 Context 引用释放后将存活 subprocess 放入 `available` 列表供 `newSubprocess` 复用；Android 接入在此基础上增加自适应容量控制与两级空闲淘汰，不预启动实例（参照上游 [subprocess.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess.go) 与 [subprocess_pool.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess_pool.go)）。
 
 ```mermaid
-flowchart TB
-    Start["Supervisor 启动"] --> Boot["读取 BOOT_COUNT"]
-    Boot --> Same{"与 DB 相同？"}
-    Same -->|是| Adopt["沿树认养原 Worker"]
-    Same -->|否| Tx["同一 Room 事务<br/>清空 workers 表"]
-    Tx --> Keep["保留宿主文件元数据"]
-    Keep --> Ready["登记当前 BOOT_COUNT，启动常驻角色"]
+stateDiagram-v2
+    [*] --> Active: 按需出生
+    Active --> Cleaning: 原 Release
+    Cleaning --> Idle: 全部 Context 释放且清理成功
+    Idle --> Active: 同 Sentry 再次借出
+    Cleaning --> Retiring: 清理失败 / 死亡 / 关闭
+    Idle --> Retiring: 超目标 / 空闲超时 / 组件压力 / 容器停止
+    Active --> Retiring: 死亡 / 停止
+    Retiring --> Dead: 原 IWorker Binder 死亡与资源释放
+    Dead --> [*]
 ```
 
-设备重启使旧进程全部终结，不需要再等旧 Binder；runsc 容器的死亡记录也随之清除。空库首次登记当前次数；读取失败明确报错，不把超时当作重启。
+### 池策略与清理边界
 
-## 停止后的容器
+| 维度 | 契约与参数（`runtime/core/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go`） |
+|---|---|
+| 所有权 | 每个 Sentry 独立池；空闲 `executor` 仍活着、仍占 512 槽位之一与重要绑定，不跨容器、不改角色复用 |
+| 自适应目标 | 保留目标为 `clamp(ceil(peak / 2), 1, 4)`（单父进程串行 `fork+exec` 时 `peak=3` 保留 2 个，避免每次退池重建）；归还时若已达目标则立即退役 |
+| 两级超时淘汰 | 池非空时挂 `45 s` 单次定时器（任意借出即取消，无常驻扫描）：到期退役空闲满 `45 s` 的实例，最近归还的最热实例保留至 `90 s`；池清空后 `peak` 归零 |
+| 保留与清理 | 保留 `WorkerId`、窗口、线程与已装 seccomp、共享区、D-Bus 及已交付映射文件的闲置引用（见[映射文件协议](../ipc/executor-channel.md#映射文件协议与闲置缓存)）；清理 guest 映射、翻译入口、寄存器/TLS/信号。整窗 `unmap`（`addr=0, len>=capacity`）同步清空 L1 代码区（打洞释放物理页）、清冷恢复 LRU 并调用 `mi_collect(true)` 归还堆页，热代码按需从共享 L2 持久缓存回填 |
+| 热路径零管理开销 | `Active`/`Cleaning`/`Idle`/`Retiring` 仅维护在 Sentry 内存，借出/归还不调 Supervisor、不写 Room、不重新 `attach`；`ISentry.executorUsage()` 按需返回快照 |
+| 压力与关闭 | 槽位耗尽时 Supervisor 调 `IWorker.trim()`，Sentry 在池锁内取出全部 `Idle` 实例并于锁外走正常退役；容器关闭先封池再退役全部实例，最后销毁平台 MemoryFile |
+| 进程显示名 | 清理期保留最后 guest 名，进入 `available` 时异步发布 `swapper`，再承载 guest 后按注册顺序选代表 ThreadGroup 发布新名（`vfork`/`CLONE_VM` 子进程不抢占存活代表） |
 
-容器的 init 退出时，Sentry 经 `IWorkerHost.exited` 报告退出码、通知 `ISentryListener`，等 executor 停止后结束自己的进程。runsc 容器因此只剩命名的死亡记录：`runsc state`、`list` 与 `wait` 从记录回答 stopped、bundle 与退出码，start、exec、pause、resume 和 checkpoint 报错，`runsc delete` 删除记录。Sentry 进程在报告退出码之前死亡时，记录的退出码为 137。restore 代替 start，把 created 容器转为 running；checkpoint 不改变状态，未带 `--leave-running` 时容器随 init 以 0 退出进入 stopped。删除不清除共享宿主文件的所有权、xattr 或 l2s 对象。
+### 最终退役
 
-memfd 在最后的 FD 或映射释放后回收；只关闭界面或重启 Supervisor 不保证回收存活 Worker 持有的内存。
+空闲借出/归还沿上游引用计数与 `available` 列表；关闭、组件压力、超目标/超时或清理失败才进入最终退役：
+
+1. **终止对端**：最后一个 Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-channel.md#执行端信号-pipe) 的最后写端触发内核向绑定进程发 `SIGKILL`，同时关闭 D-Bus 控制连接取消在途等待并释放持有的 NDK `AIBinder*`。
+2. **确认原 Binder 死亡**：`SpawnedExecutor.DetachAsync` 复用 Sentry 持有的 `ServiceBinding` 等待原 `IWorker` Binder 死亡（若 `attach` 完成前失败、终止 pipe 尚未武装，则走 `AbortAsync` 先调 `IWorkerHost.stop` 再等死亡）。控制连接断开、发 `SIGKILL`、关闭 FD、解绑或超时均不能代替 Binder 死亡确认；确认失败时 Sentry 自行终止，禁止复用共享分配。
+3. **释放共享页**：Binder 死亡确认后，Go 等待控制观察者与文件回收协程退出，再释放映射文件引用、共享栈、context queue、ThreadContext 区与 syscall 消息的 MemoryFile 分配。`executor` 整进程退出不等待执行线程 join，持久缓存仅发布完整事务。
+4. **不确定引导保护**：若 `Spawn` 结果不确定、未取得可确认死亡的原 Binder，Sentry 将已可能交付的 8 KiB syscall 引导分配保留至自身进程终结，且不提前销毁仍有未确认持有者的私有 MemoryFile。
+
+验收项见[测试](../../testing/overview.md#worker-与空闲-stub)。

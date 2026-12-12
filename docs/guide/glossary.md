@@ -16,10 +16,10 @@ flowchart TB
 
 | 术语 | 含义 | 继续阅读 |
 |---|---|---|
-| Rosetta / ASL | 同一系统的宿主与客体两面：面向 App 用户、宿主机 CLI 与 Docker/OCI 宿主页签称 Rosetta；guest 容器内所有可见路径、环境变量、协议与设备名只呈现缩写 `asl`（Android Subsystem for Linux） | [设计原则](../architecture/overview.md#设计原则) |
+| Rosetta / ASL | 宿主/App 侧称 Rosetta，guest 容器内可见表面统一称 `asl`（Android Subsystem for Linux） | [设计原则](../architecture/overview.md#设计原则) |
 | guest / host | guest 是容器里的 Linux 程序及其视图；host 是实际承载它的 Android 系统 | [运行](running.md) |
 | rootfs | 程序看到的根目录内容，例如 `/bin`、`lib`、`etc`；实际输入是设备上的目录或容器引擎的镜像层 | [运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
-| OCI bundle | 启动配置目录，核心文件是 `config.json`，描述命令、根目录和挂载 | [配置示例](running.md#3-写-oci-bundle) |
+| OCI bundle | 启动配置目录，核心文件是 `config.json`，描述命令、根目录和挂载 | [配置示例](running.md#写-oci-bundle) |
 | ELF | Linux 可执行文件和共享库的常用格式 | [x86_64 兼容层](../subsystems/execution/x64-compat.md) |
 | ISA / A64 / x64 | ISA 是指令集；本文 A64 指 AArch64/arm64，x64 指 x86_64 | [执行引擎概览](../subsystems/execution/overview.md) |
 | syscall | 系统调用，例如打开文件、创建线程；由 Sentry 提供 Linux 语义 | [总体架构](../architecture/overview.md) |
@@ -40,8 +40,8 @@ flowchart TB
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
 | Binder / AIDL / `ParcelCancellableContinuation<T>` | Android IPC 机制 / 接口定义语言 / 阻塞类 AIDL 经 `oneway` 实现零阻塞协程交接与双向取消的通用原语 |
-| `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（shim 同步，audio 与 display 走 Tokio 异步） |
-| gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/` |
+| `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（shim 导出同步 `create_executor_binder`，audio 与 display 走 Tokio 异步） |
+| gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/`，见 [Protobuf 契约](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成) |
 | D-Bus | 执行端控制连接采用的消息协议；这里是两个进程间的直接连接，不依赖系统总线服务 |
 | FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | systrap / stub | systrap 是 gVisor 的执行平台；stub 是它承载用户态执行的地址空间。本项目由 executor 承担该角色 |

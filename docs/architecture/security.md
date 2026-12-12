@@ -71,8 +71,8 @@ sequenceDiagram
 - 每个执行线程自己安装，不用 TSYNC 扩散到 ART；线程复用时不叠加过滤。上游 stub 的过滤与 systrap ABI 不改。
 - 安装失败返回真实错误并回收未就绪的实例，不当作性能降级静默继续。已安装的过滤不可撤销，策略调整只作用于新建的 Worker 或线程，语义见 [seccomp(2)](https://man7.org/linux/man-pages/man2/seccomp.2.html)。
 - 安装使用 `SECCOMP_FILTER_FLAG_SPEC_ALLOW`，避免额外触发推测存储绕过缓解及其性能成本，不改变系统已有缓解。旧内核返回 EINVAL/ENOSYS 时用 prctl 安装同一份 BPF，这条路径没有 SPEC_ALLOW。
-- 过滤器与 BPF 构造只在 shim 的 `runtime::filter`，结构与常量来自 libc 的 prctl、sock_filter、sock_fprog、seccomp_data。
+- 过滤器与 BPF 构造只在 shim 的 `runtime::filter`，结构与常量来自 `linux_raw_sys::ptrace` 与 `libc`（`prctl`、`sock_filter`、`sock_fprog`、`seccomp_data`）。
 
 ## 性能取舍
 
-过滤策略按性能测量决定，可以减弱或取消，但必须明确报告安全下降，且不能改变 guest 结果或掩盖 baseline 回归。成本用开关对照测量，覆盖热计算、futex 与迁移、冷翻译、源码故障和最慢用例；零 syscall 的热循环测不出过滤成本。探针可以单独关闭过滤做对照，产品策略没有运行时回退。
+过滤策略按性能测量决定，可以减弱或取消，但必须明确报告安全下降，且不能改变 guest 结果或掩盖 baseline 回归。成本在基准对照中测量，覆盖热计算、futex 与迁移、冷翻译、源码故障和最慢用例；零 syscall 的热循环测不出过滤成本。产品策略没有运行时回退。

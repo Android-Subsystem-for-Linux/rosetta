@@ -35,9 +35,9 @@ flowchart TB
 | `audio` | 可选常驻角色（`retainSelf=true`），运行全局嵌入式 PulseAudio 17.0 与 Oboe AAudio 输出，见[音频子系统](../subsystems/media/audio.md) |
 | `sentry` | 一个容器（或共享网络栈的多容器沙箱）的 gVisor Kernel（`retainSelf=true`）；同进程运行 decorfs 原生 VFS，派生 `executor` 与可选 `display` 子进程 |
 | `display` | 可选具名子角色（`display:<containerId>`，`retainSelf=true`），运行纯 Rust Wayland Server、多线程 Kumquat GPU、`VideoServer` 硬解与 `ASurfaceControl` VSYNC 呈现，见[图形与媒体架构](../subsystems/media/architecture.md) |
-| `executor` | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；空闲时按[池化策略](../subsystems/workers/executor-pool.md)留在所属 sentry 复用 |
+| `executor` | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；空闲时按[池化策略](../subsystems/workers/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
 
-所有 Worker 都是普通应用 UID 的 Service 进程，每个进程固定一个角色。宿主 Linux 显示名分别是 `dockerd`、`runsc-sandbox`、guest leader comm 与 `swapper`；AMS 组件名及 Supervisor 身份保持不变，见[进程显示名](../subsystems/workers/roles.md#linux-进程显示名)。新角色实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可自动接入，见[角色与 Factory](../subsystems/workers/roles.md)。
+所有 Worker 都是普通应用 UID 的 Service 进程，每个进程固定一个角色。宿主 Linux 显示名分别是 `dockerd`、`runsc-sandbox`、guest leader comm 与 `swapper`；AMS 组件名及 Supervisor 身份保持不变，见[进程显示名](../subsystems/workers/architecture.md#linux-进程显示名)。新角色实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可自动接入，见[角色、进程树与管理链](../subsystems/workers/architecture.md)。
 
 ## 指令怎样执行
 
@@ -77,12 +77,12 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 边界 | 机制 | 契约 |
 |---|---|---|
 | 宿主机 CLI ↔ Android | `devtools runsc` 走 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
-| 进程之间（AIDL） | 阻塞/I/O/级联方法走 `oneway + ParcelCancellableContinuation<T>` 零阻塞协程交接；大块输出走 `SharedByteStream`；仅瞬时操作与 `createThread`/`startThread` 同步 | [Binder 协议与共享内存字节流](../subsystems/ipc/binder.md) |
+| 进程之间（Java AIDL） | 阻塞/I/O/级联方法走 `oneway + ParcelCancellableContinuation<T>` 零阻塞协程交接；大块输出走 `SharedByteStream`；仅纯内存瞬时热路径同步 | [Binder 协议与共享内存字节流](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | `gomobile` + `goasync` 双向协程化；集合类与三语言结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogomobile--goasync) |
-| Kotlin ↔ Rust | `UniFFI`：shim 为同步导出（PB bytes + FD 列表 + `Context.codeCacheDir`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
-| sentry ↔ executor | 上游 systrap 共享内存与 futex；映射 FD / 进程名 / 压力通知走 D-Bus P2P；中断与终止走内核信号 pipe | [Executor 通道](../subsystems/ipc/executor-channel.md) · [映射文件协议](../subsystems/ipc/mapping-files.md) |
+| Kotlin ↔ Rust | `UniFFI`：`shim` 仅同步导出 `create_executor_binder`（返回 `AIBinder*` 再经 JNA `libbinder_ndk.so` 转为 `IBinder`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
+| sentry ↔ executor | 引导与线程控制（`attach`/`createThread`/`startThread`）走 `IExecutor` NDK Binder（Go/cgo `BpExecutor` ↔ Rust/cxx `BnExecutor`）；共享现场与队列沿用上游 systrap；映射 FD / 进程名 / 压力通知走 D-Bus P2P；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
 
-Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python（`devtools/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 生成](../development/protobuf.md)。
+Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python（`devtools/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)。
 
 ## 设计原则
 

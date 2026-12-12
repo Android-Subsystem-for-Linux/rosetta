@@ -8,7 +8,7 @@
 flowchart TB
     subgraph Guest["1. Linux 容器"]
         Player["ffmpeg · mpv · GStreamer · Chromium"]
-        VA["asl_drv_video.so<br/>VA-API 驱动（H.264 / HEVC / VP9 / AV1）"]
+        VA["asl_drv_video.so<br/>VA-API 驱动（H.264 / HEVC / VP8 / VP9 / AV1）"]
         DevNode["/dev/video0（字符设备 81:0）"]
         Player -->|"VA-API"| VA
         VA -->|"V4L2 M2M ioctl"| DevNode
@@ -41,6 +41,7 @@ flowchart TB
 | --- | --- | --- | --- | --- |
 | H.264 / AVC | `H264` | Constrained Baseline / Main / High | `NV12`（8-bit） | 含 B 帧重排与 Annex B 打包 |
 | H.265 / HEVC | `HEVC` | Main / Main10 | `NV12`、`P010`（10-bit） | 10-bit 需硬件解码器支持 Main10 |
+| VP8 | `VP80` | Version 0–3 | `NV12`（8-bit） | `asl_drv_video.so` 直送帧缓冲 |
 | VP9 | `VP90` | Profile 0 / Profile 2 | `NV12`、`P010`（10-bit） | `asl_drv_video.so` 直送帧缓冲 |
 | AV1 | `AV01` | Profile 0（Main） | `NV12`、`P010` | 仅当设备存在硬件 AV1 解码器时暴露 |
 
@@ -74,6 +75,7 @@ Android `BufferQueue` 在消费者尚未 `acquireNextImage` 时，如果 `MediaC
 `asl_drv_video.so` 是纯 Rust 轻量 VA-API 驱动（`-Cpanic=abort` `cdylib`），将 `vaRenderPicture` 的 slice-level 参数按编解码器重建为完整访问单元后送入 `/dev/video0` V4L2 M2M 状态解码器：
 
 - **H.264 / HEVC 参数集与重排控制**：分别锁存最近一次 `VPS`/`SPS`/`PPS` 与按片类型区分的参考列表，避免 GOP 中间重复发送 SPS 触发高通 Venus 解码器重置；对 H.264 High 码流按 ITU-T Annex E 在 SPS VUI 中注入 `bitstream_restriction_flag`（`max_num_reorder_frames`），消除播放器不必要的 16 帧首帧排队延迟；
+- **上下文独立解码器锁粒度**：每个 `Context` 持有独立的 `Arc<Mutex<V4l2Decoder>>`（`guest/graphics/vaapi/src/driver.rs`），`vaSyncSurface`/读回等阻塞轮询先释放全局驱动锁再锁定对应解码器，避免跨阻塞持全局锁导致并发调用卡顿，并在上下文销毁时清理残留表面状态与固定捕获槽，消除读回竞态；
 - **播放器探测面支持**：`mpv --vo=dmabuf-wayland` 在解码首帧前会对刚创建的空闲 `VASurfaceID` 调用 `vaExportSurfaceHandle(DRM_PRIME_2)` 探测通路；驱动对空闲探测面返回占位密封 `memfd`，已解码面返回真实 `VideoFrameStore` DMA-BUF FD。
 
 ## 容器内使用示例

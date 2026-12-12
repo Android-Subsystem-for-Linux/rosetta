@@ -8,7 +8,20 @@ bazel run --config=local //tools/device -- hosted -serial SERIAL -mask 80 -rootf
 
 `-checkpoint 1500ms` 在 `Start` 后等待给定时长，把内核保存到设备目录 `checkpoint/`（容器随后以 0 退出），再用新的驱动进程从镜像恢复并等待 guest 结束。两阶段的输出分别保存为 `guest.stdout` 与 `restore-guest.stdout`，各阶段退出码见 `adb.log` 与 `restore-adb.log` 末尾的 `exit=`。guest 的文件偏移随内核保存，恢复后从原偏移写入新文件，所以 `restore-guest.stdout` 开头是与第一阶段输出等长的零字节空洞；同一机制经 APK 的入口见 [checkpoint 与 restore](../../../docs/subsystems/kernel/checkpoint.md)。
 
-需要设备可执行的 A64 Android Rust peer、Go/NDK 工具链，以及 rootfs 中真实存在的 A64 ELF。rootfs 的解释器和依赖库由调用者提供，工具不静默补装或替换。`-mask 80` 是设备 CPU 亲和性掩码，可省略。需要给定 guest 环境时，在 `--` 前重复传 `-env NAME=VALUE`；它只构造进程环境，不替换程序参数。`-remote-dir /data/local/tmp/rosetta-hosted.NAME` 保留 Sentry 数据，由调用者最终回收。独立 peer 使用进程内 Artifact 缓存。跨进程持久缓存走 [APK 验证](../../../docs/testing/overview.md#dbt-缓存)。默认 60 秒控制 child 取消及 guest 等待，完整程序需要更久时在 `--` 前传 `-timeout 10m` 等 Go 时长；诊断 Sentry 自身 CPU 时直接调用设备上的 `hosted-probe -cpuprofile PATH`（`go tool pprof` 读取，只覆盖 Go 进程）；同步的 Sentry Start/WaitDone/Stop 和外层 adb 没有单独的硬期限，因此不保证整次工具调用在 60 秒内返回。这是**诊断**配置，不是 gVisor baseline 的上游超时。本工具不安装 APK，也不是 APK 接入、完整 baseline 或性能验收的替代。
+## 前置条件与常用参数
+
+运行需要设备可执行的 A64 Android Rust peer、Go/NDK 工具链，以及 rootfs 中真实存在的 A64 ELF；rootfs 解释器与依赖库由调用者自备，工具不静默补装或替换。
+
+| 参数 | 作用与约束 |
+|---|---|
+| `-mask <十六进制>` | 设备 CPU 亲和性掩码（如 `80`），可省略 |
+| `-env NAME=VALUE` | 在 `--` 前重复传入以构造 guest 进程环境，不替换程序参数 |
+| `-remote-dir <路径>` | 如 `/data/local/tmp/rosetta-hosted.NAME`，保留设备端 Sentry 数据，由调用者最终回收 |
+| `-timeout <时长>` | 在 `--` 前传入 Go 时长（默认 `60s`，如 `10m`），控制 child 取消与 guest 等待；同步的 Sentry Start/WaitDone/Stop 与外层 adb 无单独硬期限 |
+| `-checkpoint <时长>` | 在 `Start` 后等待指定时长保存内核镜像并重启驱动恢复执行 |
+| `-cpuprofile <路径>` | 直接在设备上调用 `hosted-probe -cpuprofile PATH` 采样 Sentry 自身 Go CPU（供 `go tool pprof` 读取） |
+
+> 诊断边界：独立 peer 仅使用进程内 Artifact 缓存，跨进程持久缓存请走 [APK 验证](../../../docs/testing/overview.md#dbt-缓存)。本工具的超时与配置仅用于**诊断**，不安装 APK，也不替代 APK 接入、gVisor baseline 或性能验收。
 
 rootfs 先打成标准 tar 归档，再传输并在设备解包，保留原符号链接及文件权限；不会把链接替换成普通文件。归档的属主写成设备上解包的用户：toybox tar 总按归档恢复属主，普通用户无权 chown 成其他用户。运行结束删除归档和驱动二进制副本。
 

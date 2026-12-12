@@ -34,7 +34,7 @@ flowchart TB
 
 ## `/dev/shim` 执行接口
 
-普通 A64 Linux 程序通过 `open`、`ioctl` 与 `mmap` 从 `/dev/shim` 取得可直接调用的 `enter(state)` 函数。准备阶段走一次 `ioctl` 和一次 `mmap`；之后进入、返回都是普通函数调用，不经过 Sentry 或 D-Bus。映像通过现有[映射文件通道](../ipc/mapping-files.md)以 `EXECUTION_RESOURCE_IMAGE` 资源种类交付给 executor。
+普通 A64 Linux 程序通过 `open`、`ioctl` 与 `mmap` 从 `/dev/shim` 取得可直接调用的 `enter(state)` 函数。准备阶段走一次 `ioctl` 和一次 `mmap`；之后进入、返回都是普通函数调用，不经过 Sentry 或 D-Bus。映像通过现有[映射文件通道](../ipc/executor-channel.md#映射文件协议与闲置缓存)以 `EXECUTION_RESOURCE_IMAGE` 资源种类交付给 executor。
 
 ```mermaid
 sequenceDiagram
@@ -101,7 +101,7 @@ flowchart TB
 
 `enter` 入口、x64 `SYSCALL` 与 x64 `INT3` 三类切换出口不回 Rust 运行循环：生成码经 `shim_gate_leave` 在宿主栈调用 `Gate::native`，读写公开状态（经窗口直接读/写叶，无系统调用、不取 AS 锁），切换 `Frame` ISA 与现场并经跳转表原路入场。若目标未准入、有暂存 IC 行或状态页缺页，才回 Rust 走常规路径。
 
-### bridge 直接调用（`shim_bridge`）
+### bridge 直接调用
 
 xta64 在 `INT3` 慢路径首次遇到 `isSimpleWrapper(w) != 0` 的 bridge 时（日志未打开）将其登记到 `bridge_cache`。此后 x64 执行到该单字节 `INT3` 时不经过 `Gate` 或 Box64 wrapper，直接经 `shim_bridge` 切换至 A64 目标函数并返回：
 

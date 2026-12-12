@@ -2,13 +2,13 @@
 
 [文档目录](../README.md) · [音频子系统架构](../subsystems/media/audio.md) · [图形与桌面渲染实测](graphics-and-desktop.md) · [性能测量方法](../testing/performance.md) · [术语表](../guide/glossary.md)
 
-**在真机 22101317C（Snapdragon 695，Android 14 / API 34，`rosetta_debug.apk`，ARM64 多核 `top-app`）上，常驻 `AudioRole` 空闲时占 35.3 MiB PSS、0.00% CPU 与 0 条 AudioFlinger 活跃音轨；播放时自动启用 `memfd` SHM + `srbchannel` 与 AAudio Fast Track（`AUDIO_OUTPUT_FLAG_FAST`，4.0 ms 周期，零欠载）。在 4 路并发低延迟（`--latency-msec=40`，1.54 MB/s）混音下，`memfd` SHM + `srbchannel` 将 Sentry CPU 从 103.9% 压低至 44.9%（-56.8%，2.31× 降低）、4 路 `pacat` 合计从 62.3% 降至 24.0%（-61.5%）、`AudioRole` 从 21.4% 降至 15.2%（-29.0%），整体 CPU（不含 `audioserver`）降低 2.23×，而 `AudioRole` PSS 仅增加 +1.2 MiB 且客户端断连后全部 memfd 自动归零回收。**
+**在真机 22101317C（Snapdragon 695，Android 14 / API 34，源码 `867d03a8`，`rosetta_debug.apk`，ARM64 多核 `top-app`）上，常驻 `AudioRole` 空闲时占 35.3 MiB PSS、0.00% CPU 与 0 条 AudioFlinger 活跃音轨；播放时自动启用 `memfd` SHM + `srbchannel` 与 AAudio Fast Track（`AUDIO_OUTPUT_FLAG_FAST`，4.0 ms 周期，零欠载）。在 4 路并发低延迟（`--latency-msec=40`，1.54 MB/s）混音下，`memfd` SHM + `srbchannel` 将 Sentry CPU 从 103.9% 压低至 44.9%（-56.8%，2.31× 降低）、4 路 `pacat` 合计从 62.3% 降至 24.0%（-61.5%）、`AudioRole` 从 21.4% 降至 15.2%（-29.0%），整体 CPU（不含 `audioserver`）降低 2.23×，而 `AudioRole` PSS 仅增加 +1.2 MiB 且客户端断连后全部 memfd 自动归零回收。**
 
 ---
 
 ## 1. 空闲态常驻成本与断连回收
 
-条件：Redmi 22101317C（Snapdragon 695，Android 14 / API 34），`rosetta_debug.apk`（Rust `-Copt-level=2`、PulseAudio 17.0 `fastbuild`、Go `fastbuild`），ARM64 8 核，开启 `memfd` SHM + `srbchannel`。通过 `dumpsys meminfo`、`/proc/<pid>/stat`、`/proc/<pid>/fd`、`/proc/<pid>/maps`、`dumpsys media.audio_flinger` 与容器内 `pactl` 采样。
+条件：Redmi 22101317C（Snapdragon 695，Android 14 / API 34），源码 `867d03a8`，`rosetta_debug.apk`（Rust `-Copt-level=2`、PulseAudio 17.0 `fastbuild`、Go `fastbuild`），ARM64 8 核，开启 `memfd` SHM + `srbchannel`。通过 `dumpsys meminfo`、`/proc/<pid>/stat`、`/proc/<pid>/fd`、`/proc/<pid>/maps`、`dumpsys media.audio_flinger` 与容器内 `pactl` 采样。
 
 | 状态 | `AudioRole` CPU% | 总 PSS / Native | 线程 / FD | 进程内 PA `memfd` 映射 | AudioFlinger 音轨 |
 | --- | ---: | ---: | ---: | --- | --- |

@@ -4,13 +4,15 @@
 
 `runtime/core/shim/` 是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按上游 systrap 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../../architecture/overview.md#指令怎样执行)。
 
-| 问题 | 去哪里看 |
-|---|---|
-| 能运行什么、验收到什么程度 | 原版 arm64 Linux 程序，以及经 xta64 运行的 x86_64 程序；结果见[验收结果](../../results/acceptance.md)，不支持的指令与机制见下文[能力边界](#能力边界) |
-| 多快 | [分层成本](../../results/shim.md)：普通程序、系统调用与端到端，分别与原生和原版 Box64 对照 |
-| 生成的代码长什么样 | [代码生成](codegen.md) · [故障与中断恢复](recovery.md) · [缓存、跳转表与代码一致性](cache-and-coherence.md) |
-| 怎样在 executor 里运行 | [Hosted 执行](hosted.md) · [取码与持久缓存](cache-and-coherence.md#取码l1-arena-与-l2-持久缓存) |
-| x86_64 怎样执行 | [x64 前端](x64-frontend.md)直接译码并生成 A64；装载、`/dev/shim` 与库兼容见 [x86_64 兼容层](x64-compat.md) |
+## 阅读导引
+
+按你的关注视角选择阅读顺序：
+
+| 视角 | 推荐顺序 | 回答的问题 |
+|---|---|---|
+| **系统集成视角**（Worker / Sentry / x64 接入） | 本文 → [Hosted 执行](hosted.md) → [x86_64 兼容层](x64-compat.md) | executor 怎样经 NDK Binder / systrap 接入 Sentry、地址窗口与暂停关闭、xta64 怎样经 `/dev/shim` 切换 ISA |
+| **DBT 编译器视角**（翻译 / 恢复 / 缓存） | [代码生成](codegen.md) → [x64 前端](x64-frontend.md) → [故障与中断恢复](recovery.md) → [缓存与代码一致性](cache-and-coherence.md) | 寄存器契约与访存翻译、x64 指令与内存序语义、信号精确恢复与延迟标志、L1 Arena / L2 持久缓存与跳转表 |
+| **能力与实测** | 下文[能力边界](#能力边界) · [验收结果](../../results/acceptance.md) · [分层成本](../../results/shim.md) | 当前支持与不支持的边界、ARM64 / Box64 验收结果、与原生和原版 Box64 的性能对照 |
 
 ```mermaid
 flowchart TB
@@ -37,8 +39,9 @@ Artifact 是一次编译的产物：机器码、来源字节、逐原生 PC 的�
 | `backend` | `Compiler::compile_block(block, target)` 消费已译码区域，生成机器码、恢复记录与衔接偏移，产出 `Artifact`；`compile` 接收显式线性 Source |
 | `recovery` | 纯 Rust 的位置解释：从原生信号现场与入口 Frame 重建 guest 架构状态，不读宿主内存、不分配 |
 | `state` | guest `Frame`（GPR、SP、PC、PSTATE/RFLAGS、Q、TLS，以及 x64 的 x87/MXCSR 状态）与一次原生调用的 `NativeControl` |
+| `execution` | 执行映像在 shim 内的入口身份（`ExecutionEntry` / `ExecutionBinding`），按显式交付映像的偏移绑定 `EXECUTION_ENTER` / `EXECUTION_RETURN` 与 `ExecutionConfig` |
 | `bootstrap` | 由 `contracts/proto/` 生成的引导与就绪消息 |
-| `runtime` | 唯一允许 `unsafe` 的层：Arena、执行线程登记、信号、跳转表、地址空间、systrap 协议视图、Hosted Executor；`runtime::abi` 是从 Go systrap 声明生成的共享布局常量（`tools/hosted-abi`） |
+| `runtime` | 唯一允许 `unsafe` 的层：Arena、执行线程登记、信号、跳转表、地址空间、systrap 协议视图、Hosted `Executor` 与 `IExecutor` NDK Binder 服务端；共享 systrap 布局常量由 `tools/hosted-abi` 生成并挂载于根模块 `crate::abi` |
 
 ## x86_64 前端
 
@@ -76,11 +79,11 @@ flowchart TB
 
 | 依赖 | 职责与状态 |
 |---|---|
-| `mimalloc` | 全局分配器，宿主与 Android 统一 |
+| `rosetta-mimalloc` | 全局分配器（经 `//framework/mimalloc` 动态链接共享 `libmimalloc.so`，宿主与 Android 统一） |
 | `log`、`android_logger` | 执行线程冷路径初始化 Android 日志后端 |
 | `zbus`、`zruntime`、`futures-lite` | 执行端控制服务（认证、首报、映射 FD 交付、取消），见[执行端 D-Bus 控制](../ipc/executor-channel.md#d-bus-双向控制) |
-| `uniffi`、`prost` | 向 Worker 的 Kotlin 导出 Executor 对象；引导与回执消息只来自 `contracts/proto/` |
-| `libc`、`rustix`、`ndk`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
+| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorRole` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor` 与 Rust `EndpointState`；引导与回执消息只来自 `contracts/proto/` |
+| `libc`、`rustix`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |
 | `serde`、`postcard`、`xxhash-rust` | Artifact 的序列化、内容校验和缓存身份。持久存储是 executor 直接读写的 [`code_cache/shim` 文件](cache-and-coherence.md#持久缓存的文件)，不经过 Kotlin |
 | `foldhash` | 编译期恢复布局去重的散列 |

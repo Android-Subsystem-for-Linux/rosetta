@@ -30,7 +30,7 @@ devtools --device "$DEVICE_SERIAL" runsc restore --bundle ./bundle --image-path 
 | `checkpoint --image-path <目录> <ID>` | 目录是 Android 上的绝对路径，由 sentry 以应用 UID 创建；镜像写成目录下的 `checkpoint.img`。成功落盘后容器内全部进程以退出码 0 结束，等待中的 `runsc run` 随之返回 0 并删除容器 |
 | `checkpoint --leave-running` | 保存后保持原运行/暂停状态 |
 | `restore [--bundle <目录>] --image-path <目录> <ID>` | 用 bundle 的 `config.json` 创建新容器并从镜像恢复，像 `run` 一样转发 stdio、等待 init 退出、返回退出码并删除容器。ID 可以与保存时不同 |
-| `restore --detach` | 恢复成功返回 0，不等待 init；容器与最终退出码保留到 `delete`，可用 `wait` 查询。分离 stdio 规则见 [CLI 命令](../devtools/overview.md#分离模式)；失败时删除本次新建的容器 |
+| `restore --detach` | 恢复成功返回 0，不等待 init；容器与最终退出码保留到 `delete`，可用 `wait` 查询。分离 stdio 规则见 [CLI 命令](../devtools/overview.md#分离模式exec-与-wait)；失败时删除本次新建的容器 |
 
 同一镜像可以恢复多次，每次都从保存时的状态开始。checkpoint 写入失败时容器保持原运行/暂停状态；镜像先写临时文件，`rename` 后才替换已有的 `checkpoint.img`。
 
@@ -59,13 +59,13 @@ devtools runsc statefile --get rosetta.logical-capacity ./checkpoint.img
 | 已删除但仍被打开的 decorfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
 | decorfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |
 | 共享属性映射 `filesystem/`、l2s 目录 | 不进镜像；恢复的 sentry 重新映射同一 dataDir 下的 `state` 与各桶表，属性按重开后的真实 dev/ino 查找 |
-| init 的 stdio | 保存为可替换的宿主 FD；前台是 CLI 转发的管道，分离模式是 Sentry 自建的管道，跨模式恢复时 FD 类型不变。规则见 [CLI 命令](../devtools/overview.md#分离模式) |
+| init 的 stdio | 保存为可替换的宿主 FD；前台是 CLI 转发的管道，分离模式是 Sentry 自建的管道，跨模式恢复时 FD 类型不变。规则见 [CLI 命令](../devtools/overview.md#分离模式exec-与-wait) |
 | exec 会话 | 原调用方已不存在；恢复后由 SIGKILL 终止 |
 | 网络栈 | guest socket 端点随内核保存，网卡按 restore bundle 的配置重建。保存前会结束 [宿主 TCP 转发](../devtools/overview.md#port-forward) 并回收外部端点。恢复后可以重新建立转发连接 |
 | [NAT 网关](network.md#资源与生命周期) | 不保存；经 eth0 的 TCP 连接在恢复时终止，网关与发布端口按 restore bundle 重建，UDP 映射从空表开始 |
 | binfmt_misc 注册表、ntsync 对象 | 随内核保存；binfmt 处理器在启动内核前重新接入 |
 | `/dev/shim` 执行映像 | 保存配置字节；保存前撤销指向宿主 memfd 的映射，恢复时用同一配置重建 memfd |
-| executor 进程、DBT 翻译结果 | 不保存；恢复的地址空间按需启动新 executor，[持久翻译缓存](../execution/cache-and-coherence.md#持久缓存的文件)照常复用。x64 的 A64 库调用按 [bridge 返回契约](../execution/x64-compat.md#bridge-直接调用shim_bridge)重建公开状态页的映射 |
+| executor 进程、DBT 翻译结果 | 不保存；恢复的地址空间按需启动新 executor，[持久翻译缓存](../execution/cache-and-coherence.md#持久缓存的文件)照常复用。x64 的 A64 库调用按 [bridge 返回契约](../execution/x64-compat.md#bridge-直接调用)重建公开状态页的映射 |
 
 ## 契约与限制
 
@@ -75,6 +75,8 @@ devtools runsc statefile --get rosetta.logical-capacity ./checkpoint.img
 | 宿主文件 | 保存后不能改名、删除或换成其他类型；内容与大小的变化不做核对，guest 看到恢复时的宿主内容 |
 | 地址容量 | 恢复前承诺镜像记录的逻辑地址上限；新 executor 的容量不足时 restore 失败 |
 | 宿主 socket | `dev.gvisor.flag.host-uds` 允许 guest 在 decorfs 中绑定宿主 UNIX socket；这种 socket 没有可保存的状态，存在时 checkpoint 报 `Cannot save endpoint with bound host socket`，容器继续运行。未开启该策略时 guest 的 UNIX socket 只在内核内，可以保存 |
+| 多容器沙箱 | 沙箱内存在子容器（`len(r.subs) > 0`）时不支持 checkpoint，直接报错返回 |
+| 显示与 virtgpu | 开启 `dev.rosetta.display=true` 或 `dev.rosetta.virtgpu.socket` 的容器不支持 checkpoint，直接报错返回 |
 | 构建版本 | 镜像按类型字段表编码，只能由同一构建恢复；字段变化时 restore 报 `contains different fields` |
 | 页大小 | gVisor 只支持 4 KiB 页的保存与恢复，与本项目的运行条件相同 |
 | 容器 ID | 内核内部沿用保存时的 ID（任务归属、cgroup 路径、stdio 恢复键），Supervisor 侧的容器 ID 可以不同 |

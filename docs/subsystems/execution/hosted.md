@@ -6,6 +6,26 @@ Hosted 是 shim 在 executor 进程中承接 gVisor systrap 的方式：经既�
 
 ## 所有权与生命周期
 
+### 跨语言接入与控制面
+
+```mermaid
+flowchart LR
+    K["ExecutorRole（Kotlin）"] -->|"UniFFI: create_executor_binder()"| U["shim（Rust）"]
+    U -->|"cxx::bridge 构造"| C["BnExecutor（C++ NDK Binder）<br/>IExecutor.aidl"]
+    C -->|"+1 AIBinder*"| K
+    K -->|"JNA libbinder_ndk.so<br/>toJavaBinder()"| IB["IBinder → 返回 Sentry"]
+    S["Sentry（Go + cgo BpExecutor）"] -->|"IExecutor Binder RPC"| C
+    C -->|"cxx 转发"| ES["EndpointState（Rust）"]
+    ES --> EX["Executor（Rust 内部生命周期）"]
+    S <-->|"D-Bus ExecutorControl &amp; 信号 pipe"| EX
+    S <-->|"systrap 共享消息页 &amp; Context Queue"| EX
+```
+
+- **跨语言边界**：`shim` 仅经 UniFFI 向 `ExecutorRole` 导出单个函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`（返回 `+1` 引用计数的 `AIBinder*` 地址）。Kotlin 侧经 JNA 调用 `libbinder_ndk.so` 将其翻转为 `IBinder` 交回 Sentry；`IExecutor` NDK Binder 服务端由单一 `IExecutor.aidl`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ `BnExecutor`，经 `cxx` 桥接至 Rust `EndpointState`（Go 与 Rust 均不导出手工 JNI 函数）。
+- **Rust 内部生命周期**：`Executor` 的 `new`、`ready`、`create_thread`、`start_thread` 与 `close` 为 crate 内部 API，由 `EndpointState` 承接 Binder RPC 调用，`close` 与 `Drop` 共用停止与线程 join 逻辑。
+
+### 进程内对象所有权
+
 ```mermaid
 flowchart TB
     E["Executor：对外生命周期"] --> J["线程句柄与一次性 Start 闸"]
@@ -20,7 +40,7 @@ flowchart TB
     B --> N["JumpTables<br/>每 ISA 非拥有两级入口表"]
 ```
 
-`Executor` 持有原生线程的 join、一次性 Start sender、Wake 强引用和两个服务线程；线程只持 `Arc<State>`，不反向持有 Executor。UniFFI 导出 Executor 与四个方法，close 与 Drop 共用停止/join。
+`Executor` 持有原生线程的 join、一次性 Start sender、Wake 强引用和两个服务线程；线程只持 `Arc<State>`，不反向持有 `Executor`。
 
 | 对象 | 发布、活期与失败 |
 |---|---|

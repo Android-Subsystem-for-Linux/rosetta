@@ -6,13 +6,13 @@
 
 ```mermaid
 flowchart TD
-    Start["命令没有得到预期结果"] --> Connect{"adb 能看到指定设备？"}
+    Start["命令或界面未得到预期结果"] --> Connect{"adb 能看到设备 / App 能打开？"}
     Connect -->|否| Device["检查序列号、USB 调试与授权"]
-    Connect -->|是| Service{"能连接管理服务？"}
-    Service -->|否| UI["打开已安装 App，查看 CLI 错误"]
-    Service -->|是| Load{"程序开始执行？"}
-    Load -->|否| Input["检查设备上的 rootfs、命令和依赖库"]
-    Load -->|是| Result["核对退出码、错误输出及兼容范围"]
+    Connect -->|是| Service{"Supervisor / Engine 已就绪？"}
+    Service -->|否| UI["打开已安装 App，查看启动错误卡或 logcat"]
+    Service -->|是| Domain{"问题在容器运行、图形还是音频？"}
+    Domain -->|"运行/文件"| Input["检查 rootfs、权限、依赖库与兼容范围"]
+    Domain -->|"图形/音频"| Media["核对 dev.rosetta.* 标签、驱动探测与焦点状态"]
 ```
 
 ## 连接与启动
@@ -25,6 +25,31 @@ flowchart TD
 | 安装 APK 后容器消失 | 包管理器会重启应用。部署前先结束容器；不要在测试或运行期间安装 |
 | 命令中途断线 | 首次业务 Start 发送后不会自动重放。先用 `list`/`state` 核对状态，再决定下一次操作，见[故障与提交边界](../subsystems/devtools/protocol.md#期限背压与故障处理) |
 
+## Docker Engine 与 Arcane 管理界面
+
+| 现象 | 检查与处理 |
+|---|---|
+| 启动页超时（45 秒）或弹出错误卡 | 展开错误卡复制原始异常：常见原因包括 `engine` Worker 启动失败、内置 `rosetta/ui` 镜像导入中断或 `rosetta-ui` 容器未在 `127.0.0.1:3552` 监听。先点「重试」，持续失败时抓取 `adb logcat` 并检查 `/data` 剩余空间 |
+| 镜像拉取失败或超时 | 在仪表盘底部引擎状态栏点「Rosetta」检查 `daemon.json` 镜像源并运行连通性探测；注意 Android 对本 App 的联网权限、VPN 与防火墙规则同样作用于容器引擎 |
+| `docker --context rosetta` 连不上 | 确认宿主机 `devtools docker` 进程仍在运行且对应设备未断开 USB；`adb forward` 隧道异常时重启 `devtools docker` |
+| 切回 App 后 WebView 短暂模糊或重新加载 | Android 在后台回收了 WebView 渲染进程，App 会自动铺模糊截图并恢复状态；恢复失败时点击错误卡重试即可，不影响后台运行中的容器 |
+
+## 图形显示与渲染
+
+| 现象 | 检查与处理 |
+|---|---|
+| 容器列表没有「打开显示」入口 | 创建容器时须带有 `--label dev.rosetta.display=true`；未带该标签的容器不会派生 `display:<containerId>` Worker 或挂载 `/mnt/asl/run/wayland` |
+| 进入显示页黑屏或窗口未出现 | 先确认容器内已有 Wayland/X11 应用或桌面会话正在运行（`WAYLAND_DISPLAY=wayland-0`）；若怀疑特定设备 HWC Overlay 异常，可设置系统属性 `adb shell setprop debug.rosetta.presenter egl` 强制回落 Tier 2 单 Pass GLES 合成进行对照（恢复默认用空值清空） |
+| 3D 渲染未走 Zink 或自定义 Vulkan 驱动未生效 | Zink 需要宿主硬件 Vulkan ≥ 1.1 且满足 Zink 必需特性，并在容器内设置 `ASL_GL_BACKEND=zink`；不满足条件或仅有软件 Vulkan（SwiftShader/Lavapipe）时自动回落 MobileGlues（GL 4.0 over GLES 3.2）。使用 `dev.rosetta.display.vulkan-driver` 指定自定义驱动时，若文件路径无效或未被实际加载会报错拒绝静默回退，见[客体渲染栈](../subsystems/media/rendering.md) |
+| 硬件视频解码回落软解 | 宿主启动探测拒绝软件 `MediaCodec`（`c2.android.*` / `OMX.google.*`），仅硬件解码器可用时开启 `/dev/video0` 与 VA-API 硬解，见[硬件视频解码](../subsystems/media/video.md) |
+
+## 音频与焦点
+
+| 现象 | 检查与处理 |
+|---|---|
+| 容器内播放无声 | 确认容器创建时带有 `--label dev.rosetta.audio=true`，且容器内环境变量 `PULSE_SERVER` 指向 `/mnt/asl/run/pulse/native`；可在宿主检查 `adb logcat` 是否有 `AudioRole` 启动错误 |
+| 播放被系统静音或切后台后中断 | `AudioRole` 全局持有一份 Android 音频焦点：来电、导航播报或其他媒体应用抢占焦点时，焦点状态机会按 Android 音频焦点回调暂停/降低输出并在焦点归还后恢复；若系统拒绝焦点（logcat 出现 `Android denied audio focus`），关闭占用焦点的其他应用后重试，见[音频子系统](../subsystems/media/audio.md) |
+
 ## 文件和程序
 
 | 现象 | 检查与处理 |
@@ -34,7 +59,7 @@ flowchart TD
 | 文件显示 root 属主，但仍被拒绝 | guest 的 UID 0 不是 Android root。宿主身份、只读挂载和系统策略仍然生效，见 [decorfs 所有权与权限](../subsystems/storage/overview.md#所有权权限扩展属性与-inode-生命周期) |
 | App 的 cache 目录内容消失 | 缓存目录可能被 Android 回收。持久输入放在 `files/` 等调用方管理的目录，并检查 `/data` 空间；不存在适用于所有设备的固定剩余空间阈值 |
 | 终端 ioctl 或窗口控制失败 | 当前保留真实宿主错误，不提供 TTY 降级，见[终端边界](../subsystems/kernel/capabilities.md#真实-pty-fd) |
-| App 不在前台时容器明显变慢 | 系统按进程状态把进程放进调度组（cpuset 与 cpu cgroup），见 [Worker 的调度组](../subsystems/workers/management.md#调度组)。App 界面在前台时整棵 Worker 树在 `top-app`；不在前台时退回 `foreground` 或更低，容器线程多数时间只在小核上运行。华为 YAL-AL10（Android 10）上 App 不可见时所有 Rosetta 进程都在 `background` cpuset，只能用 2 个小核。`adb shell cat /proc/<PID>/cpuset` 查看当前分组。性能测量要注明这一点 |
+| App 不在前台时容器明显变慢 | 系统按进程状态把进程放进调度组（cpuset 与 cpu cgroup），见 [Worker 的调度组](../subsystems/workers/architecture.md#调度组)。App 界面在前台时整棵 Worker 树在 `top-app`；不在前台时退回 `foreground` 或更低，容器线程多数时间只在小核上运行。华为 YAL-AL10（Android 10）上 App 不可见时所有 Rosetta 进程都在 `background` cpuset，只能用 2 个小核。`adb shell cat /proc/<PID>/cpuset` 查看当前分组。性能测量要注明这一点 |
 | 未支持指令、信号或系统调用差异 | 先核对[当前限制](../architecture/overview.md#已知限制)与 [x86_64 兼容层](../subsystems/execution/x64-compat.md)，不要根据一次失败直接判断是哪一层的问题 |
 
 ## 提交问题时带上什么

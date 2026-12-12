@@ -61,27 +61,24 @@ bazel run //tools/device -- runsc -serial "$DEVICE_SERIAL" -rootfs "$ANDROID_ROO
 
 可用 `-run` 选取定点用例，例如 `-run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
-`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tools/device -- instrument -serial "$DEVICE_SERIAL" com.github.rosetta.app.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/cli:devtools` 构建，黑盒集成测试位于 `tests/devtools/`，宿主环回/解析测试由 `//devtools/cli:devtools-tests` 提供（含在 `bazel test //devtools/cli/...`），设备端黑盒回归由 `bazel run --config=local //tools/device -- runsc ...` 调度，入口以 `devtools --device` 前缀调用 `runsc`。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时同进程的 `DevToolsProvider` 会话立即中断、`run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
+`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tools/device -- instrument -serial "$DEVICE_SERIAL" com.github.rosetta.app.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/cli:devtools` 构建，宿主环回/解析测试由 `//devtools/cli:devtools-tests` 提供（含在 `bazel test //devtools/cli/...`）；`tests/devtools/` 下的设备端黑盒回归以 `devtools --device` 前缀调用 `runsc`，执行前须结束其他容器任务（部分用例会主动终止自己的容器与 Supervisor）：
 
-`TestAndroidPS` 用普通 shell/fork 产生父子进程，将 `ps` 返回的 PID 与 guest 自报的 `$$`、`$!` 对照，核对表格中的 UID、父 PID、进程组和无 TTY 状态，并验证暂停/恢复时仍可查询以及容器删除后的错误。
-
-`TestAndroidExecDefaults` 验证 exec 继承非默认 OCI process、没有配置 PATH 时不会擅自添加，以及 `--cwd` 和重复 `--env` 只影响当前调用。
-
-`TestAndroidMetricServer` 启动真实的宿主机 HTTP 服务，用 Prometheus 文本解析器验证运行与暂停容器的同名指标可合并、前缀和过滤表达式生效、停止的容器不再出现在抓取结果中。
-
-`TestAndroidSandboxExec` 从上游 textproto 启动分离容器，核对 Android bind、guest tmpfs、选择性传入的宿主机环境，以及返回的容器 ID 可用于 `exec` 和 `wait`。
-
-`TestAndroidBwrap` 经前台容器核对 Android 根与 bind、guest tmpfs/procfs、工作目录、按顺序修改环境以及原样传递 guest 参数。
-
-`TestAndroidTrace` 创建 ARM64 `write` 事件会话，在未接读者时填充套接字，以 `trace list` 核对上游丢弃计数；随后在宿主机解码原始事件，并验证删除会话后正常 EOF。
-
-`TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、Supervisor 进程死亡后分离容器继续写出、短 init 退出后的 `state/list`，以及启动失败时的所有权和清理。它还核对 `state` 的实际 Android Worker PID、暂停标记，以及宿主机配置文件删除后仍从保存的 OCI 配置返回 annotations。容器均经公开 CLI 创建和删除。
-
-`TestAndroidRestore` 分别保存前台和分离容器，再各自恢复为两种模式：保留 tmpfs 内容、从原执行位置继续而非重跑 argv，验证 stdio 的文件类型、stdin EOF、超过管道容量的 stdout、stderr、最终退出码和删除语义，并检查镜像不存在时的新容器清理。
+| 用例（`tests/devtools/`） | 覆盖范围 |
+|---|---|
+| `TestAndroidWait` | 保留容器的退出码、JSON 转义、无 bundle 状态、并发等待、取消与 Sentry 进程死亡 |
+| `TestAndroidProvider` | Supervisor 进程死亡时同进程 `DevToolsProvider` 会话立即中断、`run` 与 `wait` 均报错退出 |
+| `TestAndroidPS` | shell/fork 父子进程 PID 对照 `$$`/`$!`、UID/PPID/PGID/无 TTY、暂停/恢复查询及删除后报错 |
+| `TestAndroidExecDefaults` | exec 继承非默认 OCI process、不擅自注入 PATH，`--cwd` 与重复 `--env` 仅作用于当次调用 |
+| `TestAndroidMetricServer` | 真实宿主机 HTTP 服务，Prometheus 文本解析合并运行/暂停容器同名指标、前缀/过滤与停止容器剔除 |
+| `TestAndroidSandboxExec` | 从上游 textproto 启动分离容器，核对 Android bind、guest tmpfs、选择性宿主环境及容器 ID 供 `exec`/`wait` |
+| `TestAndroidTrace` | ARM64 `write` 事件会话、无读者填充丢弃计数（`trace list`）、宿主机解码原始事件与删除会话后正常 EOF |
+| `TestAndroidLifecycle` | create/start 分步、重复命令、`run --detach`、stdin EOF 与大块输出、Supervisor 死亡后分离容器继续写出、短 init 退出后 `state/list`、启动失败清理、Worker PID/暂停标记与已删宿主配置的 annotations 保留 |
+| `TestAndroidRestore` | 前台/分离容器保存与双模式恢复：保留 tmpfs、从原执行位置继续、stdio 类型/EOF/超管容量 stdout/stderr、退出码、删除语义与缺失镜像清理 |
+| `TestGuestPulsePlayback` | UID 1000 客体 PulseAudio/ALSA 播放验证（见上节[Guest 音频播放](#guest-音频播放)） |
 
 ### Worker 与空闲 stub
 
-[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 验证并发 exec 下的原 Worker ID/Binder 复用、组件槽位压力触发 `IWorker.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 4，见[空闲 executor 复用](../subsystems/workers/executor-pool.md)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
+[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 验证并发 exec 下的原 Worker ID/Binder 复用、组件槽位压力触发 `IWorker.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 4，见[空闲 executor 复用](../subsystems/workers/lifecycle.md#空闲-executor-复用池)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
 
 角色框架的验收：新增不使用 DB 的测试 Role 及其 Factory 后即可发现、启动、停止、恢复；另验证使用 Context/业务 DB 的角色、公开嵌套 Factory、重复 ID、参数错配、并发初始化、角色不共享、枚举不装 native、取消/关闭、release SPI 打包与冷启动成本。
 

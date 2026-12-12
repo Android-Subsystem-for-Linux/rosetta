@@ -1,6 +1,6 @@
 # decorfs：容器的宿主文件系统
 
-[文档目录](../../README.md) · [存储布局、并发与恢复](internals.md) · [原生 VFS 实现](implementation.md) · [实测性能](../../results/filesystem.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [存储布局、并发、恢复与实现](internals.md) · [实测性能](../../results/filesystem.md) · [术语表](../../guide/glossary.md)
 
 **容器的 rootfs 和宿主 bind 挂载由 decorfs 提供。文件内容直接保存在宿主文件中；容器删除不会删除这些文件，也不会清除仍属于原文件的 guest 所有权和扩展属性。** 调用方通过标准 OCI root/bind 指定来源，普通程序使用 Linux 文件调用，没有专用文件接口。准备 rootfs 的方法见[运行期资产与 rootfs](../kernel/assets-and-rootfs.md)。
 
@@ -141,4 +141,4 @@ flowchart TB
 - 不支持 `O_TMPFILE` 匿名 inode 发布与 guest POSIX ACL；`SEEK_DATA`/`SEEK_HOLE` 视普通文件为连续数据，`stat` 占用块数按逻辑大小估算。
 - guest `flock`/`fcntl` 文件锁属于单实例 VFS 锁表，跨独立挂载实例或 Sentry 不共享。
 - 进程崩溃由[操作恢复](internals.md#操作恢复)兜底；掉电或内核崩溃无跨属性表与宿主目录的原子落盘保证。
-- 不要绕过 decorfs 直接编辑 `filesystem/` 下的属性表、`state` 页或 l2s 承载对象；Sentry 之外读写 guest 文件（如镜像解层与删除）须走[宿主侧调用方](implementation.md#宿主侧调用方)接口。guest root 仍受 Android App UID 安全边界约束，见[安全模型](../../architecture/security.md)。
+- 不要绕过 decorfs 直接编辑 `filesystem/` 下的属性表、`state` 页或 l2s 承载对象；Sentry 之外读写 guest 文件（如镜像解层与删除）须走[宿主侧调用方](internals.md#宿主侧调用方)接口。guest root 仍受 Android App UID 安全边界约束，见[安全模型](../../architecture/security.md)。

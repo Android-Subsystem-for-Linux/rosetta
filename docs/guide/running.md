@@ -2,22 +2,24 @@
 
 [文档目录](../README.md) · [术语](glossary.md) · [排查问题](troubleshooting.md)
 
-本页带你从源码构建调试 APK，通过 Docker CLI 或 `devtools runsc` 在 Android 上运行 Linux 容器（含图形桌面与音频）。除 `adb shell` 后的设备命令外，示例均在**宿主机（macOS / Linux / Windows）仓库根目录**执行。
+本页带你从源码构建调试 APK，通过手机 App、主机 Docker CLI 或底层 `devtools runsc` 在 Android 上运行 Linux 容器（含图形桌面与音频）。除 `adb shell` 后的设备命令外，示例均在**宿主机（macOS / Linux / Windows）仓库根目录**执行。
 
 ```mermaid
 flowchart TB
-    Build["1. 构建并安装 Rosetta APK"] --> Choice{"2. 选择运行方式"}
-    Choice -->|"推荐"| Docker["devtools docker + docker CLI<br/>直接拉取镜像 · 启用显示与音频"]
-    Choice -->|"底层 OCI"| Runsc["准备设备 rootfs + config.json<br/>经 devtools runsc 直接运行"]
+    Build["1. 环境与安装<br/>检查设备 · 安装 Rosetta APK"] --> Choice{"2. 选择运行方式"}
+    Choice -->|"推荐"| Docker["手机 App 或主机 devtools docker<br/>拉取镜像 · 启用显示与音频"]
+    Choice -->|"进阶 OCI"| Runsc["3. 直接使用 devtools runsc<br/>准备 rootfs + config.json"]
 ```
 
-## 需要什么
+## 1. 环境与安装
+
+### 需要什么
 
 | 项目 | 要求 |
 |---|---|
 | 设备 | arm64 Android 10.0（API 29）以上，宿主页大小为 4 KiB。支持的环境与已测试范围是两回事，见[验收结果](../results/acceptance.md) |
 | 宿主机 | macOS、Linux 或 Windows（x86_64 / arm64），已安装 `adb`，构建源码另需[构建工具链](../development/building.md#环境) |
-| 程序输入 | Docker 镜像（经 `devtools docker`）或自行准备的 Linux rootfs 目录（经 `devtools runsc`） |
+| 程序输入 | Docker 镜像（经手机 App 或 `devtools docker`）或自行准备的 Linux rootfs 目录（经 `devtools runsc`） |
 
 先选择设备并检查页大小：
 
@@ -31,7 +33,7 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 
 `DEVICE_SERIAL` 是本页示例的 shell 变量；每次 `devtools` 调用都显式传入 `--device`，不需要修改环境变量。设备选择规则见 [DevTools CLI 概览](../subsystems/devtools/overview.md#runsc-命令参考)。
 
-## 1. 构建与安装
+### 构建与安装
 
 首次获取源码时带上子模块；已有源码可跳过前两条：
 
@@ -51,7 +53,7 @@ App 的「后台运行」通知说明 Linux 容器与内置管理界面所需的
 
 Android 13 及以上在管理界面首次打开并在前台稳定停留 3 秒后介绍通知权限。点击「开启通知」再显示系统授权框；「暂时不用」或关闭说明后不再主动提示。拒绝通知权限不阻止启动前台服务，之后可从系统的应用通知设置开启。
 
-`devtools` 是 **宿主程序**，通过 adb 连接设备，不需要推送到 Android：`devtools runsc` 操作设备上的容器，`devtools docker` 让本机的 `docker` CLI 使用设备的 Docker Engine，见[容器引擎](../subsystems/engine/overview.md#docker-api)。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建与-16-kb-对齐)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
+`devtools` 是 **宿主程序**，通过 adb 连接设备，不需要推送到 Android：`devtools docker` 让本机的 `docker` CLI 使用设备的 Docker Engine，`devtools runsc` 操作设备上的底层 OCI 容器。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建与-16-kb-对齐)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
 
 ### 直接下载宿主 CLI
 
@@ -72,9 +74,20 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
   --uri content://com.github.rosetta.app.devtools/help
 ```
 
-## 使用 Docker CLI（含显示与音频）
+## 2. 在手机 App 与主机 Docker CLI 中运行
 
-大多数场景直接通过内置 Docker Engine 启动标准容器即可：
+### 在手机 App 中使用
+
+打开 Rosetta 后，App 自动连接内置 `engine` Worker，按需从 APK 导入 `rosetta/ui` 镜像并启动 `rosetta-ui` 容器、自动登录管理界面：
+
+- 在「镜像」中拉取镜像，在「容器」中创建并管理容器（查看状态、日志与交互终端）；
+- 给容器启用 `dev.rosetta.display=true` 后，可在容器列表中点击「打开显示」进入全屏 Wayland 显示页，退出后返回同一仪表盘；
+- 给容器启用 `dev.rosetta.audio=true` 后，容器内 `PULSE_SERVER` 自动就绪，播放音频直通宿主 Oboe 混音输出；
+- 点击底部引擎状态栏的「Rosetta」可查看本机引擎信息、配置 `daemon.json` 镜像源并诊断连通性。
+
+### 使用 Docker CLI（含显示与音频）
+
+大多数场景可在宿主机上直接通过标准 Docker CLI 与 Compose 操作手机上的引擎：
 
 ```sh
 # 1. 启动 Docker API 隧道（保持前台或在后台运行，自动创建 rosetta context）
@@ -90,9 +103,13 @@ docker --context rosetta run -d --name desktop \
   ubuntu:24.04 sleep infinity
 ```
 
-开启 `dev.rosetta.display=true` 后可在 App 容器列表中点击「打开显示」进入全屏显示页，退出后返回同一仪表盘；开启 `dev.rosetta.audio=true` 后容器内 `PULSE_SERVER` 已自动就绪。细节见[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
+开启图形显示与音频的底层机制见[容器引擎](../subsystems/engine/overview.md#docker-api)、[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
 
-## 2. 使用底层 `devtools runsc`：准备 rootfs
+## 3. 进阶：直接使用 `devtools runsc`
+
+如需脱离 Docker Engine 直接运行自备 Linux rootfs 与 OCI bundle，可使用 `devtools runsc`。
+
+### 准备 rootfs
 
 rootfs 是普通目录，不是 APK 运行资源，也不是 OCI 配置。以下示例假定宿主机上的 `rootfs.tar` 解包后直接得到 `bin/`、`lib/` 等内容，而不是多包一层目录。
 
@@ -106,7 +123,7 @@ adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 
 框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见[decorfs 所有权与权限](../subsystems/storage/overview.md#所有权权限扩展属性与-inode-生命周期)。
 
-## 3. 写 OCI bundle
+### 写 OCI bundle
 
 **bundle** 是宿主机上的配置目录；**rootfs** 是设备上的程序目录。先创建 `bundle/`，在其中保存以下 `config.json`：
 
@@ -136,7 +153,7 @@ flowchart TB
 
 示例路径假定 App 位于 Android 主用户（user 0）。其他 Android 用户应填写实际 App 数据目录。`process.args`、`cwd` 和挂载的 `destination` 都是 guest 路径；bind 挂载的 `source` 是 Android 路径。
 
-## 4. 运行与管理
+### 运行与管理
 
 ```sh
 "$devtools" --device "$DEVICE_SERIAL" runsc run --bundle ./bundle demo
@@ -170,9 +187,9 @@ flowchart TB
 
 本项目的 CLI 提供上述子集；未实现的上游选项会明确报错，见 [DevTools CLI 概览](../subsystems/devtools/overview.md#runsc-命令参考)。
 
-## x86_64 程序
+## 4. 运行 x86_64 程序
 
-把 x86_64 ELF 放进 rootfs 后，以相同命令运行。Sentry 根据 ELF 格式选择 APK 中的 xta64 加载器；Box64 兼容层负责装载和库接口，shim 翻译 x64 指令。
+把 x86_64 ELF 放进 rootfs（或经 Docker 拉取 `linux/amd64` 镜像）后，以相同命令运行。Sentry 根据 ELF 格式选择 APK 中的 xta64 加载器；Box64 兼容层负责装载和库接口，shim 翻译 x64 指令。
 
 | 输入 | 怎么提供 |
 |---|---|

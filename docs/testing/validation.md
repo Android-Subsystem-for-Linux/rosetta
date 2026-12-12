@@ -31,7 +31,7 @@ flowchart TB
 
 x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 binfmt、APK assets API、Sentry 与执行端执行。测试输入、参数、所需库、环境变量及参考输出以固定上游提交为准；退出成功且 stdout 按上游规则匹配参考输出才通过。范围与运行方法见 [Box64 官方测试](x64-validation.md)，失败归属见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)。
 
-**gVisor 的 syscall 测试不作为 x64 验收标准，不纳入默认验收或自动队列。** 保留 `upstream -arch x86_64` 的主动诊断能力，已有结果只作诊断资料，不要求达到 ARM64 的通过率、通过集合或 229 项下限，入口见 [x86_64 诊断](upstream-tests.md#x86_64-诊断)。每份新产物仍须满足 ARM64 零回退。原生 DBT 探针和性能报告独立记录，不折算为 Box64 测试通过。
+**gVisor 的 syscall 测试不作为 x64 验收标准，不纳入默认验收或自动队列。** 保留 `upstream -arch x86_64` 的主动诊断能力，已有结果只作诊断资料，不要求达到 ARM64 的通过率、通过集合或 229 项下限，入口见 [x64 诊断](upstream-tests.md#x64-诊断)。每份新产物仍须满足 ARM64 零回退。原生 DBT 探针和性能报告独立记录，不折算为 Box64 测试通过。
 
 ## 定点验证清单
 
@@ -49,7 +49,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收；创建失败直接报错 |
 | 执行端信号 | API 29 / API 36 的 Binder FD 交接；目标线程自绑定、进程强杀绑定；写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀；见[信号端点契约](../subsystems/ipc/executor-channel.md#执行端信号-pipe) |
 | 进程显示名 | ARM64/x64 的 fork、成功/失败 exec、leader PR_SET_NAME 与 procfs comm 写入；普通线程、vfork/CLONE_VM 不夺取代表名；idle/同 PID 复用、恢复与 Supervisor 认养。真机比较 host comm/cmdline 与原 AMS 组件身份 |
-| executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../subsystems/workers/executor-pool.md#最终退役) |
+| executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../subsystems/workers/lifecycle.md#空闲-executor-复用池) |
 | seccomp | 选定策略安装成功后才发布 TID；复用不叠加；ART/Binder 与辅助线程不安装；实际规则与拒绝行为记录在报告里 |
 | DBT 缓存 | 格式、预算与崩溃处理只由[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件)定义。shim 库测试 `runtime::cache::` 验证跨实例可见、半个索引项截断、两代轮换与上一代命中的前移、坏包按未命中处理、目录不可用与清空后重建、按相对身份重定位。APK 验证跨 executor 和容器复用、`code_cache` 清理后持久包可读。进程退出后只复用已提交的完整包 |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |

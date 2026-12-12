@@ -31,7 +31,7 @@ flowchart LR
 切换到显示页时，仪表盘解除 WebView 与视图树的关联，浏览历史保留在进程内。退出显示页会解除 Surface 和服务绑定、停止剪贴板同步、释放按键、取消页面协程，恢复屏幕方向和系统栏。返回键优先关闭面板、键盘，再按连接状态退出显示，回到仪表盘后交给网页历史处理。
 
 - **原生与 WebUI 统一视觉**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、同心圆角阶梯（`6/8/10/12/16/20/26/32 px`）与三键导航栏底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。
-- **主界面（`DashboardScreen`）**：托管 `DashboardBrowser`（进程级系统 WebView，经 Compose `AndroidView(FrameLayout)` 轻量附着），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与实时窗口计数，并支持切换到 `DisplayScreen`）。
+- **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，经 Compose `AndroidView(FrameLayout)` 轻量附着），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与实时窗口计数，并支持切换到 `DisplayScreen`）。
 - **全屏显示界面（`DisplayScreen`）**：通过 `IDisplay` 绑定目标容器的 `DisplayRole`，以 `SurfaceView` 将宿主 `ANativeWindow` 交给 `ASurfaceControl`（Tier 1）呈现，提供：
   - 1.0×–4.0× 视口缩放与双指平移（直接下发 `VsyncPresenter.set_viewport` 零拷贝硬件裁剪/缩放）；
   - 触控板模式 / 直触模式切换、软键盘与双向 `zwp_text_input_v3` IME（支持中文/Emoji 预编辑与光标定位）、硬件外设鼠标捕获（`requestPointerCapture` → `zwp_relative_pointer_v1`）、Android ↔ Wayland 系统剪贴板双向同步，以及由 `zwp_idle_inhibit_v1` 驱动的防休眠（`KEEP_SCREEN_ON`）。
@@ -47,11 +47,14 @@ flowchart LR
 ```mermaid
 flowchart TB
     A["RosettaApplication<br/>StartupEngine 按进程路由"] --> B["MainActivity 启动页<br/>角色动画 → 静帧 → 状态胶囊与骨架"]
-    A --> C["IO 并行任务链<br/>preferences / arcane_config / supervisor_engine<br/>→ arcane_container → arcane_sign_in"]
-    A --> W["Main 预热节点<br/>dashboard_browser（WebView + CookieManager）"]
-    W --> C
-    C --> D["dashboard_load<br/>复用已预热 WebView 打开 /containers"]
-    W --> D
+    A --> P["preferences（隔离预热）"]
+    A --> CFG["arcane_config"]
+    A --> ENG["supervisor_engine"]
+    ENG --> LP["loopback_default_ip（隔离）"]
+    ENG & CFG --> CONT["arcane_container"]
+    A --> W["dashboard_browser<br/>（Main 预热 WebView + CookieManager）"]
+    CONT & W --> SIGN["arcane_sign_in"]
+    SIGN & W --> D["dashboard_load<br/>复用已预热 WebView 打开 /containers"]
     D --> E["Svelte 挂载当前环境列表或空状态"]
     E --> F["网页桥通知并测量导航<br/>postVisualStateCallback"]
     F --> G["启动界面原位淡出<br/>调用 reportFullyDrawn()"]
@@ -77,23 +80,8 @@ flowchart TB
 
 ---
 
-## 启动页素材与 Bazel 构建管线
+## 启动页素材管线
 
-静态肖像取自 AVD 在 570 ms 的画面（手臂回弹结束、左眼闭合、右眼金色钥匙瞳高光）。角色原图归档在 `docs/design/`（经 Git LFS 托管，规则见 [`.gitattributes`](../../.gitattributes)），供 Bazel 规则直接引用：
-
-| 仓库资源 | 用途 | 大小（未编译） |
-|---|---|---|
-| `docs/design/mascot-splash-still.png` | 2048 × 2048 像素透明静帧，由 `//app:splash_portraits` 采样 | 约 1.25 MiB |
-| `docs/design/mascot-{character-sheet,avatar,portrait}.png` | 三视图设定表、头像与肖像归档 | — |
-| `app/src/main/res/drawable-v31/mascot_splash_vector.xml` | API 31+ 动画矢量（6,008 条绘制路径，1,311 种平涂色） | 约 1.21 MiB |
-| `app/src/main/res/{drawable-anydpi-v31,animator-v31,interpolator-v31}/` | 动画入口、109 目标、106 份 animator 与回弹曲线 | 合计约 96.5 KiB |
-| `app/src/main/res/color/mascot_splash_gradient_*.xml` | 164 份动画渐变定义 | 合计约 62.2 KiB |
-
-Bazel（`//app:splash_portraits`，定义于 `app/BUILD.bazel`）在构建期按完整 288 dp 画布以预乘透明度逐级缩小 `docs/design/mascot-splash-still.png`，生成 ldpi 至 xxxhdpi 六种标准密度的 `mascot_splash_still.png`（API 29–30 系统启动图标与全版本同位接续静帧共用）。[App Lint 配置](../../app/lint.xml)仅对动画矢量底图豁免 `VectorPath` 与 `VectorRaster` 提示。
-
-### 原生 AVD 绘制实测参考
-
-- **HONOR YAL-AL10（Android 10，debug，基点 `5dacf7c`）**：864 × 864 硬件表面 240 帧采样单帧 p50 69.9 ms、p95 73.0 ms；新进程加载就绪中位数 309 ms；产品构建在 API 29–30 显示静态肖像。
-- **Pixel 9a 模拟器（Android 15 / API 35）**：冷启动窗口 Perfetto 实测首秒有效呈现中位数 32 帧（范围 27–33 帧）。
+角色原图归档在 `docs/design/`（经 Git LFS 托管，规则见 [`.gitattributes`](../../.gitattributes)）。Bazel（`//app:splash_portraits`）在构建期按 288 dp 画布将 `docs/design/mascot-splash-still.png` 逐级采样为 ldpi～xxxhdpi 六种密度的 `mascot_splash_still.png`；受早期设备硬件矢量绘制开销限制，API 29–30 直接显示静态肖像，API 31+ 播放原生 AVD。[App Lint 配置](../../app/lint.xml)仅对动画矢量底图豁免 `VectorPath` 与 `VectorRaster`。
 
 官方参考：[AndroidX SplashScreen](https://developer.android.com/reference/kotlin/androidx/core/splashscreen/SplashScreen) · [迁移与启动主题](https://developer.android.com/develop/ui/views/launch/splash-screen/migrate)。

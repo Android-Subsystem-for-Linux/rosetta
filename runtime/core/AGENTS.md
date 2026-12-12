@@ -17,7 +17,11 @@
 - content 触发连接：`DevToolsProvider.openFile` 同步登记会话并立即返回 `AttachResult.accepted`，随后建立唯一一条认证 gRPC 流；Provider 用 Application Context 维护唯一共享 `flags=0` 绑定（不使用 BIND_AUTO_CREATE，死绑定先解除后重绑），Supervisor 未就绪时经 gRPC `StartSupervisor` 通知宿主机执行 `adb shell am start-foreground-service`。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
 - Supervisor 内部初始化沿用原管理调用的等待，不新增状态 AIDL。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
 - 组件选择只在 Kotlin 里做；Go/Rust 不理解 Worker 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
-- 两层进程架构（Worker / Role）：`framework/worker/`（`//framework/worker/annotations`、`//framework/worker/ksp`、`//framework/worker/runtime`，包 `com.github.rosetta.worker`）承载通用进程架构层，包含 `SupervisorService`、`WorkerService`、组件池（KSP）、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`（`supervisor.db`）、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`、`ParcelCancellableContinuation`/`ParcelResult`/`SharedByteStream`/`WorkerId`/`WorkerLaunch`/`ISupervisor`/`IWorker`/`IWorkerHost` 契约以及 `Role`/`RoleFactory`/`WorkerEnvironment`；`//runtime/core/android`（`com.github.rosetta.sys.core`）只保留角色实现类（engine、sentry、executor）及其辅助类与 Go/资产。外挂可选角色模块（如 `//runtime/audio/android`、`//runtime/display/android`）同样只依赖 `//framework/worker/runtime`、通过 `@AutoService(RoleFactory::class)` 注册，由 `ApkServiceLoader` 发现并经 Hilt `WorkerModule` 以 `@Singleton RoleFactoryRegistry` 注入（保留 SPI 发现，不维护静态单例）；`WorkerService` 作为 512 个 KSP 子类的基类使用 Hilt `@EntryPoint`（`WorkerEntryPoint`）而非 `@AndroidEntryPoint`。子 Worker 可携带全局唯一 `name` 供 `ISupervisor.find` 查找，死亡时直接退役（仅顶层非持久化命名 Worker 保留 `DEAD` 退出码记录）；Role 持有 Context、参数与作用域，业务可以自行使用 DB，框架不强制 Room/DAO。
+- 两层进程架构（Worker / Role）：
+  - **通用框架层**（`framework/worker/{annotations,ksp,runtime}`，包 `com.github.rosetta.worker`）：承载 `SupervisorService`、`WorkerService`、组件池（KSP）、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`（`supervisor.db`）、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`、`Role`/`RoleFactory`/`WorkerEnvironment` 及全部通用 AIDL/Parcel 契约（`ParcelCancellableContinuation`/`ParcelResult`/`SharedByteStream`/`WorkerId`/`WorkerLaunch`/`ISupervisor`/`IWorker`/`IWorkerHost`）。
+  - **业务角色层**（`//runtime/core/android`，包 `com.github.rosetta.sys.core`）：只保留核心角色实现（`engine`、`sentry`、`executor`）及其辅助类与 Go/资产；外挂可选角色模块（`//runtime/audio/android`、`//runtime/display/android`）同样只依赖 `//framework/worker/runtime`。
+  - **SPI 与 DI 接入**：所有角色通过 `@AutoService(RoleFactory::class)` 注册，由 `ApkServiceLoader` 发现并经 Hilt `WorkerModule` 以 `@Singleton RoleFactoryRegistry` 注入（不维护静态单例）；`WorkerService` 作为 512 个 KSP 子类的基类使用 Hilt `@EntryPoint`（`WorkerEntryPoint`）而非 `@AndroidEntryPoint`。
+  - **命名与状态**：子 Worker 可携带全局唯一 `name` 供 `ISupervisor.find` 查找，死亡时直接退役（仅顶层非持久化命名 Worker 保留 `DEAD` 退出码记录）；Role 持有 Context、参数与作用域，业务可自行使用 DB，框架不强制 Room/DAO。
 - Worker 使用普通应用 UID，每个活进程只装一个固定角色（核心有 `engine`、`sentry`、`executor`，外挂可选角色有 `audio`、`display`），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
 - KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。
 - 允许 Worker 进程的预创建、预热与复用池，用于降低 fork 等热路径上的进程出生等待。进程池与补位策略归框架的进程管理，Android 生命周期、AMS 绑定与 Service 细节隔离在读端适配层，业务 Role 不感知池的存在；池的深度、淘汰与上限须有依据并可在压力下回收。
@@ -27,7 +31,10 @@
 ## 资源
 
 - assets 资源统一由 `runtime/core/sentry/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
-- Go mobile 产品只经 APK assets API 读取拍平的运行时载荷（`assets/mnt/` 1:1 整树只读挂入容器 `/mnt/asl/`，包含静态 `opt/{audio,glibc,graphics,init,xta64}` 与构建期以隐身 `{}` `.metadata` 占位的只读纯空挂载点目录 `run/{pulse,wayland,xdg}`，不建 `/mnt/asl` 骨架 `tmpfs`），禁止解包整棵资源树、禁止把副本目录当作资源来源。可挂载资源来自未压缩的 APK 子树，decorfs 单次整树只读挂载，并消费各目录内对外完全隐身的 `.metadata`（声明 `executables` 与 `symlinks`，前者赋予 `0555`、后者物化为 `S_IFLNK | 0777` 符号链接，空对象 `{}` 物化为 `0555` 只读纯空目录，其余普通文件一律 `0444`，不再做文件头魔数嗅探）。`.metadata` 经进程内 `ReadFile` 读取，不走 AppFuse；普通可映射文件由 Supervisor 按规范路径持有成功打开的 FD 直到进程退出，并通过 AIDL 向 Sentry 交付副本：AppFuse 可用且允许只读共享映射时保留代理 FD，否则把该文件复制到 cache 后立即 unlink，只交出这个匿名文件的 FD。映射能力在 Supervisor 判定，Go 侧不探测；必要的宿主挂载点与文件操作不受此限。
+- Go mobile 产品的 APK 资产读取与挂载：
+  - **整树只读挂载**：只经 APK assets API 读取未压缩的 `assets/mnt/`，由 decorfs 单次 1:1 整树只读挂入容器 `/mnt/asl/`（含静态 `opt/{audio,glibc,graphics,init,xta64}` 与 `{}` `.metadata` 占位的只读纯空挂载点 `run/{pulse,wayland,xdg}`，不建 `/mnt/asl` 骨架 `tmpfs`）；禁止解包整棵资源树或把副本目录当作资源来源。
+  - **隐身 `.metadata` 权限判定**：各目录消费对外完全隐身的 `.metadata`（`executables` 赋予 `0555`、`symlinks` 物化为 `S_IFLNK | 0777`、空对象 `{}` 物化为 `0555` 只读纯空目录、其余普通文件一律 `0444`，不做文件头魔数嗅探）；`.metadata` 经进程内 `ReadFile` 读取，不走 AppFuse。
+  - **FD 交付与回退**：普通可映射文件由 Supervisor 按规范路径缓存 FD 至进程退出并经 AIDL 交付副本——AppFuse 可用且允许只读共享映射时保留代理 FD，否则复制到 cache 后立即 `unlink` 仅交出匿名 FD；映射能力在 Supervisor 判定，Go 侧不探测。
 - 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源，挂载的普通文件按需生成 memfd；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
 - systrap 生成的执行代码保留上游形态，不纳入 Resources 改造。资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
@@ -45,7 +52,7 @@
 
 ## Go
 
-- `runtime/core/sentry`（Go 模块）与 `runtime/core/android`（合并了 shim 绑定的 Android 壳）共同构成核心执行层；原生库（`libgojni.so`、`libshim.so`）、Java/Kotlin 绑定与拍平资产均由 Bazel 在同仓库依赖图中直接组装进 APK。`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用，不 fork 该库。`IExecutor` NDK Binder 客户端使用单一 `IExecutor.aidl` 经 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成的 C++ `BpExecutor`，由薄 cgo C++ 桥接调用。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
+- `runtime/core/sentry`（Go 模块）与 `runtime/core/android`（合并了 shim 绑定的 Android 壳）共同构成核心执行层；原生库（`libgojni.so`、`libshim.so`）、Java/Kotlin 绑定与拍平资产均由 Bazel 在同仓库依赖图中直接组装进 APK。`IExecutor` NDK Binder 客户端使用单一 `IExecutor.aidl` 经 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成的 C++ `BpExecutor`，由薄 cgo C++ 桥接调用。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
 - 跨 gomobile 边界的阻塞/I/O/可取消调用统一采用 `runtime/core/sentry/pkg/hosted/goasync` 模板接口（`*Async(..., cb *Completion) goasync.CancelHandle`）并由 `tools/gobind-bazel` 自动生成 Kotlin 协程绑定（`GoAsync.kt`、`<Pkg>Async.kt`、`Suspend<Iface>.kt`）。遵守两条 gomobile 内存/映射铁律：① 所有 Java → Go 的 `[]byte` 入参（含 `*Async` 方法与 `BytesCompletion.Resolve`）均为 `modeTransient` 借用，跨返回边界传递前必须同步 `bytes.Clone`；② 跨 JNI 的 `CancelHandle` / `*Completion` 实现必须使用指针接收者以供 `seq.ToRefNum` 哈希索引。
 
 ## Kotlin

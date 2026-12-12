@@ -51,4 +51,4 @@ bazel run //tools/device -- box64 -serial <设备序列号>
 
 ## 失败归属
 
-见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)。gVisor 的 x64 测试只作主动诊断，入口见[上游测试](upstream-tests.md#x86_64-诊断)。
+见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)。gVisor 的 x64 测试只作主动诊断，入口见[上游测试](upstream-tests.md#x64-诊断)。

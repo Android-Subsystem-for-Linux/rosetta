@@ -2,7 +2,27 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [Wayland 与桌面](wayland.md) · [硬件视频解码](video.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux 动态库 SONAME 暴露完整的硬件加速渲染栈：硬件 Vulkan 1.1–1.4（Mesa gfxstream ICD）、桌面 OpenGL 双后端（默认 MobileGlues GL 4.0，经 gfxstream 转发到宿主原厂驱动；按容器显式启用的 Mesa 26.3 Zink GL 4.6）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5 与 GBM，并为 Box64 x86_64 客体提供独立的符号与库路径隔离。** 宿主分层呈现与同步契约见 [图形与媒体架构](architecture.md)。
+**客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux 动态库 SONAME 提供完整的硬件加速渲染栈，包括硬件 Vulkan 1.1–1.4、桌面 OpenGL 双后端（默认 MobileGlues GL 4.0 与按需启用的 Mesa 26.3 Zink GL 4.6）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5 与 GBM。** 同时为 Box64 x86_64 客体提供独立的符号与库路径隔离；宿主分层呈现与同步契约见 [图形与媒体架构](architecture.md)。
+
+```mermaid
+flowchart LR
+    subgraph Guest["容器客体渲染路径（/mnt/asl/opt/graphics/）"]
+        X64["5. Box64 x86_64 应用<br/>lib/xta64/ 隔离桥接"] -.->|"ARM64 库 wrapping"| GLES & MG & ZINK & VK
+        GLES["1. GLES 应用（默认）<br/>libasl-{egl,gbm,gles}.so"]
+        MG["2. 桌面 GL 应用（默认）<br/>MobileGlues GL 4.0"]
+        ZINK["3. 桌面 GL / GLES（ASL_GL_BACKEND=zink）<br/>Mesa 26.3 Zink GL 4.6"]
+        VK["4. Vulkan 1.1–1.4 应用<br/>libasl-vulkan.so（Mesa ICD）"]
+        MG -->|"GL→GLES"| GLES
+        ZINK -->|"GL→VK"| VK
+    end
+    subgraph Host["宿主 DisplayRole（无头 libgfxstream_backend.so）"]
+        PIPE["virtio-gpu-pipe<br/>宿主 GLES 转译器"]
+        ASG["Vulkan ASG 共享环<br/>宿主 Vulkan 驱动（系统 / Turnip）"]
+        AHB["AHardwareBuffer<br/>COMPOSER_OVERLAY 零拷贝导出"]
+    end
+    GLES --> PIPE --> AHB
+    VK --> ASG --> AHB
+```
 
 ## 客体图形 API 与库映射
 
@@ -22,7 +42,10 @@
 宿主 `probe::probe_hardware_vulkan()`（`runtime/display/native/src/probe/vulkan.rs`，基于 `ash` 动态装载，不手写裸 Vulkan FFI 符号绑定）在 `DisplayRole` 启动时探测硬件物理设备（拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动名称）：
 
 1. **默认路径**：调用 `ash::Entry::load()` 加载系统 `libvulkan.so`，完全不加载 `libadrenotools.so`；
-2. **自定义宿主 Vulkan 驱动（`dev.rosetta.display.vulkan-driver`）**：当容器同时声明 `dev.rosetta.display=true` 与 `dev.rosetta.display.vulkan-driver=<宿主 .so 绝对路径>`（如开源 Mesa Turnip 的 `vulkan.ad07xx.so`）时，`DisplayRole` 解析 `libmain_hook.so` 所在目录（同时支持传统解压的 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），由 `rosetta_adrenotools_open_libvulkan()` 按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并经 `ash::Entry::from_static_fn` 绑定；完成设备枚举后校验 `/proc/self/maps` 确已映射目标驱动文件的 `(dev_major, dev_minor, ino)`（杜绝上游 `libadrenotools` 静默回退到系统驱动），再经 `rosetta_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。目标文件缺失、损坏或探测未通过时直接失败报错；
+2. **自定义宿主 Vulkan 驱动（`dev.rosetta.display.vulkan-driver`）**：容器额外声明 `dev.rosetta.display.vulkan-driver=<宿主 .so 绝对路径>`（如 Mesa Turnip `vulkan.ad07xx.so`）时，按三步加载并核验（文件缺失、损坏或探测失败均直接报错）：
+   - 定位 `libmain_hook.so` 目录（兼容传统 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），经 `rosetta_adrenotools_open_libvulkan()` 按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并由 `ash::Entry::from_static_fn` 绑定；
+   - 枚举设备后核对 `/proc/self/maps` 确已映射目标驱动文件的 `(dev_major, dev_minor, ino)`，杜绝上游 `libadrenotools` 静默回退到系统驱动；
+   - 经 `rosetta_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。
 3. **硬件准入与导出**：要求物理设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`，API 版本 ≥ **1.1**，存在 `VK_QUEUE_GRAPHICS_BIT` 队列，且支持全部 5 项 Android AHB 零拷贝扩展（`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`）；探测通过后以 `ANDROID_EMU_VK_GPU_SELECT` 固定物理设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB`，并在 Kumquat 暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。
 
 客体 `libasl-vulkan.so` 通过仓外补丁 [mesa_guest_vulkan.patch](../../../bazel/overlays/mesa_guest_vulkan.patch) 落地四项关键契约：
@@ -71,5 +94,9 @@ bazel build //runtime/display/native:libgfxstream_backend_so //runtime/display/n
 bazel test //guest/graphics/... //runtime/display/...                                # 单测、Clippy、符号与 16 KB 对齐审计
 ```
 
-- **客体包校核（`guest/graphics/pack_bundle.py`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制断言 AArch64 ELF64、GLIBC 符号上限（≤ `2.38`）、无 `DF_STATIC_TLS`（按最终 ELF 的动态标志检查，确保 `dlopen` 与 Box64 可动态装载）、`DT_RPATH`（禁用 `DT_RUNPATH`）、各库符号隔离（`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`）、Zink 各库零动态 C11 线程符号（`mtx_*`/`cnd_*`/`thrd_*`/`tss_*`；Mesa 在 glibc 上自带的 C11 线程仿真与 glibc `<threads.h>` 同名但返回码不同，`libgbm`/`libGL`/`dri_gbm` 因此按上游 `gbm-symbols.txt`/`libgl-symbols.txt` 生成版本脚本，只导出公开 ABI）、`libgallium_zink.so` 带 `NT_GNU_BUILD_ID`（Zink 着色器磁盘缓存以它作为缓存键）以及零重复静态嵌入（`libdrm.so.2` 与 `libz.so.1` 为全包唯一提供方）；
+- **客体包校核（`guest/graphics/pack_bundle.py`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制校验四类不变量：
+  - **二进制与装载兼容**：AArch64 ELF64、GLIBC 符号上限 ≤ `2.38`、无 `DF_STATIC_TLS`（保证 `dlopen` 与 Box64 动态装载）、只用 `DT_RPATH`（禁用 `DT_RUNPATH`）；
+  - **符号隔离**：`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`；
+  - **Zink 专项**：零动态 C11 线程符号（`mtx_*`/`cnd_*`/`thrd_*`/`tss_*`——Mesa 自带仿真与 glibc `<threads.h>` 返回码不同，`libgbm`/`libGL`/`dri_gbm` 按上游 `gbm-symbols.txt`/`libgl-symbols.txt` 裁剪只导出公开 ABI），且 `libgallium_zink.so` 必带 `NT_GNU_BUILD_ID`（供着色器磁盘缓存作键）；
+  - **零重复静态嵌入**：`libdrm.so.2` 与 `libz.so.1` 为全包唯一提供方。
 - **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：强制校验 `libgfxstream_backend.so`、`librosetta_display.so`、`libxkbcommon.so`、`liblinkernsbypass.so` 与 `libadrenotools` 三件套（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、动态导入符号全部落在 Android API 29 stub 或同包声明库内，且共享库符号在整包 APK 中无重复定义。

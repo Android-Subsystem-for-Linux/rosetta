@@ -1,11 +1,11 @@
 # 运行期资产、`/mnt/asl/` 与 rootfs
 
-[文档目录](../../README.md) · [总体架构](../../architecture/overview.md) · [decorfs](../storage/overview.md) · [映射文件](../ipc/mapping-files.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [总体架构](../../architecture/overview.md) · [decorfs](../storage/overview.md) · [映射文件](../ipc/executor-channel.md#映射文件协议与闲置缓存) · [术语表](../../guide/glossary.md)
 
-容器内看见的文件系统由两部分组成：
+**容器内看见的文件系统由调用方提供的 rootfs 与随 APK 打包的只读运行期资产（`assets/mnt/` → `/mnt/asl/`）两部分组成：core 不为普通程序内置安装逻辑，全部运行期静态载荷与空挂载点由 Bazel 统一打包并单次整树只读挂入容器。**
 
 1. **调用方提供的 rootfs**：由 App、容器引擎（OCI 镜像层）或测试工具显式准备；core 不安装软件、不识别示例目录，也不为普通程序提供专用接口。
-2. **随 APK 打包的只读运行期资产（`assets/mnt/` → `/mnt/asl/`）**：提供客体初始化程序、私有 glibc、`xta64` 兼容层、图形运行库闭包、音频客户端配置模板以及运行期空挂载点目录。另有平级的 `assets/host/devtools` 供宿主机拉取 CLI。
+2. **随 APK 打包的只读运行期资产（`assets/mnt/` → `/mnt/asl/`）**：提供客体初始化程序、私有 glibc、`xta64` 兼容层、图形与桌面载荷、音频客户端配置模板以及运行期空挂载点目录。另有平级的 `assets/host/devtools` 供宿主机拉取 CLI。
 
 ---
 
@@ -63,12 +63,14 @@ flowchart TB
 
 全部客体载荷统一由 Bazel 打包并汇入 APK（与 standalone `go:embed` 同源）：
 
-- `opt/init/`：经 SHA-256 校验的 `krallin/tini` 静态 ARM64 可执行文件 `tini` 与许可证（`--init` 只读 bind 到 `/sbin/docker-init`）；
-- `opt/glibc/`：供 `xta64` 使用的私有 AArch64 glibc、`ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS`；
-- `opt/xta64/`：`guest/xta64` 构建的 `boot`、Box64 配置、许可证与 `SHA256SUMS`；
-- `opt/graphics/`（随 `runtime/display/android` 引入）：`guest/graphics` 交叉编译的 Linux ARM64 图形载荷（`lib/` 仅含 `.metadata` 物化的标准 SONAME 符号链接；`lib/private/` 隔离 `libasl-egl.so`/`libasl-gbm.so`/`libasl-gles.so`/`libasl-vulkan.so`/`libmobileglues.so`/7 个 gfxstream 客体库/`libdrm.so.2`/`libc++.so.1` 与回退 `libz.so.1`/`libwayland-client.so.0`/`libffi.so.8`；`lib/zink/`、`lib/dri/` 与 `lib/xta64/` 承载 Mesa Zink、`asl_drv_video.so` 与 Box64 图形闭包；`bin/asl-desktop-session`、Vulkan ICD JSON、MobileGlues 配置与 `SHA256SUMS`）；
-- `opt/audio/`（随 `runtime/audio/android` 引入）：ALSA 与 PipeWire 客户端只读配置模板；
-- `run/{pulse,wayland,xdg}/`（由 `//runtime/core/sentry/assets:mnt` 通过 `bundle_tree.empty_dirs` 生成）：仅含 `{}` 隐身 `.metadata`，由 `decorfs` 物化为 `0555` 只读纯空挂载点目录。
+| 路径 | 来源模块 | 内容与职责 |
+|---|---|---|
+| `opt/init/` | `//guest/init` | 经 SHA-256 校验的静态 ARM64 `krallin/tini` 与许可证（`--init` 只读 bind 到 `/sbin/docker-init`） |
+| `opt/glibc/` | `//guest/glibc` | 供 `xta64` 使用的私有 AArch64 glibc、`ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS` |
+| `opt/xta64/` | `//guest/xta64` | `boot`、Box64 配置、许可证与 `SHA256SUMS` |
+| `opt/graphics/` | `//guest/graphics`（随 `runtime/display/android` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-desktop-session`、`xwayland-satellite`）、`lib/`（标准 SONAME 符号链接）、`lib/private/`（`libasl-*`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 图形闭包）、字体资产（`@harmonyos_sans`）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
+| `opt/audio/` | `//runtime/audio/android` | ALSA 与 PipeWire 客户端只读配置模板 |
+| `run/{pulse,wayland,xdg}/` | `//runtime/core/sentry/assets:mnt`（`bundle_tree.empty_dirs`） | 仅含 `{}` 隐身 `.metadata`，由 `decorfs` 物化为 `0555` 只读纯空挂载点目录 |
 
 最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP `STORED`（不压缩）存储。由于 APK assets 与 `embed.FS` 均不保留 POSIX 权限位或符号链接，每个需要声明可执行位、符号链接或空挂载点的目录在构建期自动生成隐身 `.metadata`（UTF-8 JSON，支持 `executables` 数组与 `symlinks` 映射）：
 

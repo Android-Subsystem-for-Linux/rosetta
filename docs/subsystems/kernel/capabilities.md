@@ -1,8 +1,19 @@
-# 容器内核装配
+# 容器内核装配、设备与内存
 
-[文档目录](../../README.md) · [上游测试接入](../../testing/upstream-tests.md) · [运行期资产与 rootfs](assets-and-rootfs.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [容器网络](network.md) · [运行期资产与 rootfs](assets-and-rootfs.md) · [checkpoint](checkpoint.md) · [上游测试接入](../../testing/upstream-tests.md) · [术语表](../../guide/glossary.md)
 
-**Sentry 使用上游 VFS、cgroupfs、netstack 和 host TTY 装配容器内核；本页说明根挂载、宿主 UDS 身份、虚拟 cgroup、虚拟网卡和真实 PTY 的接入方式。**
+**Sentry 使用上游 VFS、cgroupfs、netstack、host TTY 与 memfd 装配容器内核，并按需注册扩展字符设备。本页说明根挂载、宿主 UDS 身份、虚拟 cgroup、PTY、多容器沙箱、扩展设备（含 `/dev/ntsync`）以及内存文件与用量统计；网络栈、网卡接入与端口转发见[容器网络](network.md)。**
+
+```mermaid
+flowchart TB
+    Spec["OCI Spec · Annotations · rootfs / assets"] --> Boot["boot.New / Runtime 装配"]
+    Boot --> MNS["MountNamespace<br/>decorfs 根 · /mnt/asl · /dev · /proc · /sys"]
+    Boot --> CG["虚拟 cgroup v1/v2<br/>/sys/fs/cgroup"]
+    Boot --> Net["初始 NetworkNamespace<br/>lo · NAT 网关 / 加入网卡（见 network.md）"]
+    Boot --> NS["多容器隔离<br/>独立子 PID / Mount / UTS / IPC NS"]
+    Boot --> Mem["动态内存文件<br/>memfd_create + pgalloc MemoryFile"]
+    Boot --> Dev["内核扩展字符设备<br/>/dev/shim · /dev/ntsync · renderD128 · video0"]
+```
 
 ## 根挂载
 
@@ -20,7 +31,7 @@ flowchart TB
 
 装配顺序复用固定[上游 runsc/boot/vfs.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/runsc/boot/vfs.go#L687)：创建 namespace，创建断开的 decorfs mount，连接到根。
 
-PreparedMount 把固定宿主引用直接交给根 inode，没有独立文件进程或挂载 socketpair。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 decorfs 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
+`PreparedMount` 把固定宿主引用直接交给根 inode，没有独立文件进程或挂载 socketpair。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 decorfs 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
 
 OCI 挂载在 `/dev` 的文件系统不论声明什么类型，都换成 gVisor 的设备文件系统 `dev`，与 runsc 相同：其中有 Sentry 注册的全部设备节点、`fd`/`stdin`/`stdout`/`stderr`/`ptmx` 链接与 `shm`、`pts` 目录，挂载选项不使用。Docker 在 `/dev` 挂的是 tmpfs，设备与链接由 runc 填入；Sentry 不执行 spec 的 `linux.devices`，所以这里必须是设备文件系统。
 
@@ -33,7 +44,7 @@ flowchart TB
     DecorFS --> Host["按真实 App 身份 connect / bind / accept<br/>原样保留真实宿主 errno"]
 ```
 
-在[宿主文件系统](../storage/overview.md)中，guest DAC 仍在 Sentry 判断；decorfs 使用真实 App 身份直接执行宿主 socket 操作。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。HostUDS=all 使用宿主 endpoint；禁用或创建受限时使用 synthetic endpoint，listener 与已接受连接沿各自 FD 生命周期存活。
+在[宿主文件系统](../storage/overview.md)中，guest DAC 仍在 Sentry 判断；decorfs 使用真实 App 身份直接执行宿主 socket 操作。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。`HostUDS=all` 使用宿主 endpoint；禁用或创建受限时使用 synthetic endpoint，listener 与已接受连接沿各自 FD 生命周期存活。
 
 ## 虚拟 cgroup v1
 
@@ -54,46 +65,9 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 ### cgroup 控制
 
-`ISentry.readCgroupControl(controller, groupPath, name)` 与 `writeCgroupControl(controller, groupPath, name, value)` 复用 gVisor 的 cgroup 控制接口。运行和暂停状态均可调用。路径是虚拟 cgroup 层级内的绝对路径，文件名是组中的控制文件。v1 用控制器选择层级，例如 `cpu /<容器 ID> cpu.shares`。v2 用统一层级路径，例如 `memory / memory.current`。
+`ISentry.readCgroupControl(controller, groupPath, name)` 与 `writeCgroupControl(controller, groupPath, name, value)` 复用 gVisor 的 cgroup 控制接口；未挂载 cgroup2 时，因上游 `cgroupInode.WriteControl` 拒绝 `pids.max`、`cpuset.cpus` 等控制文件，`writeCgroupControl` 直接经对应内部 controller mount 的 VFS 路径（`writeCgroupV1FileLocked`）写入。运行和暂停状态均可调用。路径是虚拟 cgroup 层级内的绝对路径，文件名是组中的控制文件。v1 用控制器选择层级，例如 `cpu /<容器 ID> cpu.shares`。v2 用统一层级路径，例如 `memory / memory.current`。
 
 `ISentry.updatePidsLimit(limit)` 将正整数写入 guest init 所在的 cgroup v2 子组的 `pids.max`，要求该子组已启用 pids 控制器。gVisor 在 guest fork 和 clone 时执行上限，现有任务保留。当前 `runsc update` 接受 `--pids-limit`。
-
-## 虚拟网卡
-
-| 输入 | 契约 |
-|---|---|
-| OCI annotation `dev.rosetta.network.extra-nics` | 非负整数；缺省为 0。大于 0 时要求 `dev.gvisor.flag.network=none` |
-| 值为 N | 在初始 guest network namespace 创建 eth0…eth(N-1) |
-| 需要额外网卡的测试 | 设置为 5，提供 eth0…eth4；sequence 最多同时需要 eth1…eth4 |
-
-缺省的 `sandbox` 网络在初始网络命名空间创建经 NAT 网关出网的 eth0，地址、转发与发布端口见[容器网络](network.md)。本节的额外网卡只服务需要多张网卡的测试。
-
-网卡由原 netstack 的 NIC/link endpoint API 在 Sentry 内创建，不使用 Android 真实网卡、宿主 TUN、root 或额外服务。额外接口不配置外部地址/路由；lo 的 IPv4/IPv6 地址、路由和正常收发保持原行为。绑定到额外接口的 socket 不应收到经 lo 到达的数据。
-
-### 加入的网卡
-
-运行时可以把网卡加入容器的初始网络命名空间，对应 runc 运行时把 veth 的一端移入新建的网络命名空间。[容器引擎](../engine/overview.md#容器网络)用它接入 Docker 的 bridge 网络。
-
-| `ISentry` 方法 | 行为 |
-|---|---|
-| `addNetworkInterface(link, NetworkInterface)` | `link` 是已连接 `SOCK_DGRAM` socket 的一端，每个数据报是一个以太网帧，调用后归容器所有。Sentry 以 gVisor 的 fdbased 端点创建网卡，按消息设置名字、MAC、MTU 与地址，并为每个地址的子网加路由，与 Linux 添加地址时相同。名字已存在时返回 `EEXIST` |
-| `removeNetworkInterface(name)` | 移除加入的网卡及经它的路由，关闭 `link`；不能移除 lo 或 annotation 创建的网卡 |
-| `addRoute(Route)` / `removeRoute(Route)` | 经指定网卡的路由，网关可选；已有相同路由时返回 `EEXIST`，网卡不存在时返回 `ENODEV` |
-
-容器启动前的变更由 Sentry 记下，内核创建后、init 运行前按调用顺序生效，因为 Sentry 的内核在 start 时才创建，而 dockerd 在 task 创建后、启动前配置网络。用数据报 socket 是因为对端关闭时它不会变为可读；`SOCK_SEQPACKET` 在对端关闭后一直读到 EOF，fdbased 会空转且不能停止。
-
-初始网络命名空间的 `lo` 已启用。guest 创建的新网络命名空间只有一个尚未启用的 `lo`，应用通过 Netlink 设置 `IFF_UP` 时，由 netstack 配置 `127.0.0.1/8`、`::1/128` 和路由。回环网卡的 MTU 使用网络层字节数。恢复非初始网络命名空间时沿用上游策略，重建已启用、带默认地址的 `lo`。
-
-### 连接与转发
-
-宿主可以代容器的初始网络命名空间连出，也可以把 guest 发往某个地址的流量转给 Android 上的服务，分别对应在容器的网络命名空间里 connect 与设一条 DNAT 到宿主的规则。[容器引擎](../engine/overview.md#内嵌-dns)用这两项接入 libnetwork 的内嵌 DNS，`runsc port-forward` 用前者连接 guest 回环端口。
-
-| `ISentry` 方法 | 行为 |
-|---|---|
-| `connect(network, address)` | Sentry 用 netstack 从初始网络命名空间连接 `address`，连上后交付 Unix socket 的一端：`tcp` 是流 socket，Unix socket 与 guest TCP 各方向的 EOF 独立传递，与网关的发布端口共用同一套双向复制；`udp` 是 `SOCK_SEQPACKET`，每条消息一个报文，调用方关闭 FD 时结束，发不出的报文像网络上一样丢失。TCP 连接被拒或 5 秒内未完成时返回错误；只接受运行或暂停中的容器 |
-| `redirect(network, guestAddress, hostAddress)` | Sentry 在初始网络命名空间监听 `guestAddress`，每条 TCP 连接各自连接 Android 上的 `hostAddress` 后双向复制，Android 侧连不上时 guest 收到 RST；UDP 的每个 guest 来源对应一个 Android socket，应答以 `guestAddress` 为源发回，按 conntrack 的缺省时长老化（见[转发规则](network.md#转发规则)）。相同协议与 guest 地址的转发被替换；容器启动前的设置与加入的网卡一样在内核创建时生效 |
-
-转发与连接的端点在 checkpoint 或内核关闭前回收。Android 上的服务看到的客户端是 Sentry 的 socket，同一设备上的其他 App 也能连接 Android 回环地址上的服务。
 
 ## 容器内的虚拟 PTY
 
@@ -125,11 +99,93 @@ OCI annotation `dev.rosetta.sandbox.multi-container=true` 为单个 Sentry 启�
 
 ## 虚拟设备节点
 
-Sentry 在挂载设备文件系统（`devtmpfs`）前按需注册以下内核扩展设备（位于 `runtime/core/sentry/pkg/sentry/extensions/`）：
+Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备（位于 `runtime/core/sentry/pkg/sentry/extensions/`）：
 
 | 节点 | 用途与开启条件 | 详细文档 |
 |---|---|---|
 | `/dev/shim` | A64 → x64 执行映像设备（始终注册） | [`/dev/shim` 执行接口](../execution/x64-compat.md#devshim-执行接口) |
-| `/dev/ntsync` | Linux NT 同步原语设备（始终注册，供 Wine/Proton 等使用） | [NT 同步设备](ntsync.md) |
+| `/dev/ntsync` | Linux NT 同步原语设备（始终注册，供 Wine/Proton 等使用） | [NT 同步设备](#nt-同步设备) |
 | `/dev/dri/renderD128` | VirtIO-GPU DRM 渲染节点（字符设备 `226:128` 及只读 `/sys/dev/char/226:128` 拓扑，按 `dev.rosetta.virtgpu.socket` 注解启用） | [显示与图形架构](../media/architecture.md) |
-| `/dev/video0` | V4L2 M2M 硬件视频解码设备（字符设备 `81:0` 及 `/sys/class/video4linux/video0`，按 `dev.rosetta.video.socket` 注解启用） | [硬件视频解码](../media/video.md) |
+| `/dev/video0` | V4L2 M2M 硬件视频解码设备（字符设备 `81:0`、`/sys/dev/char/81:0` 及 `/sys/class/video4linux/video0`；当 `dev.rosetta.virtgpu.socket` 非空且 `virtgpu.QueryHostCaps` 探测到宿主具备 `HasVideoDecode` 能力时，自动派生同目录 `video` socket 路径启用） | [硬件视频解码](../media/video.md) |
+
+## NT 同步设备
+
+**无需 Android 宿主内核模块，Sentry 内置提供标准 `/dev/ntsync` 字符设备（`runtime/core/sentry/pkg/sentry/extensions/ntsync`），供 Wine/Proton 等程序以原版 Linux ioctl 实现 Windows NT 信号量、递归互斥量和事件同步原语。** 测试与验证见[测试与复现](../../testing/ntsync-validation.md)。
+
+### 接入与生命周期
+
+```mermaid
+flowchart TB
+    Guest["guest open(/dev/ntsync) 与 ioctl"] --> VFS["gVisor VFS / FDTable"]
+    VFS --> Instance["每次 open 创建独立 ntsync 实例"]
+    Instance --> Objects["派生同步对象匿名 FD<br/>信号量 · 互斥量 · 事件"]
+    Objects --> Wait["等待队列登记与原子状态获取"]
+    Wait --> Task["gVisor Task 阻塞等待<br/>（绑定 guest 时钟 · 信号中断 · 取消）"]
+```
+
+`boot.registerFilesystems` 在挂载 `/dev` 设备文件系统前注册该设备，权限为 `0666`；主设备号由当前 VFS 动态分配，不依赖 Android 的设备号。
+
+| 对象 | 生命周期与作用域 |
+|---|---|
+| 设备实例 | 每次 `open` 独立创建；`dup`、`fork` 和 `SCM_RIGHTS` 传递保留原实例 |
+| 同步对象 | 创建 ioctl 返回带 `FD_CLOEXEC` 的可读写匿名 FD；对象持有实例引用 |
+| 等待 | 为全部输入 FD 保持引用，其他线程关闭 FD 不会撤销已登记的等待 |
+| 释放 | 最后一个 FD 或在途操作引用释放后回收；不写数据库或宿主文件 |
+
+一次等待只能使用同一设备实例创建的对象。重新打开 `/dev/ntsync` 得到的新实例不能等待旧实例的对象，即使调用者属于同一进程。对象可以经 guest FD 传递机制在进程间共享。
+
+### 同步语义
+
+实现以 Linux 官方 `drivers/misc/ntsync.c`、UAPI 和原版 selftests 为依据；固定来源见[测试输入来源](../../testing/ntsync-validation.md#测试输入来源)。
+
+| 接口 | 行为 |
+|---|---|
+| 信号量创建、释放、读取 | 32 位计数与上限；溢出返回 `EOVERFLOW` 且不改状态 |
+| 互斥量创建、解锁、读取 | 调用者指定 owner 标识，同 owner 可递归获取；错误 owner 返回 `EPERM` |
+| `MUTEX_KILL` | 显式标记 owner 死亡；不根据 guest 线程退出自动推断；后续获取完成但返回 `EOWNERDEAD` |
+| 事件创建、set、reset、pulse、读取 | 自动重置事件一次唤醒一个等待；手动重置事件保持有信号状态；pulse 原子完成唤醒并恢复无信号状态 |
+| `WAIT_ANY` | 最多 64 个普通对象，原子获取一个；允许重复对象，初始检查按索引顺序 |
+| `WAIT_ALL` | 全部对象同时可获取时才一起获取；否则一个也不获取；包含 alert 在内的重复对象返回 `EINVAL` |
+| alert | 可独立结束等待，输出索引等于普通对象数量；初始检查优先普通对象 |
+| 超时 | guest MONOTONIC 或 REALTIME 的绝对纳秒期限；`UINT64_MAX` 无限等待；超时返回 `ETIMEDOUT` |
+| 信号 | 通过 Task 阻塞机制保留 Linux 的中断与 `SA_RESTART` 语义；已完成的获取优先于并发信号或超时 |
+
+未知 ioctl 返回 `ENOTTY`，非法等待标志、非零 pad、零 owner、非法对象或跨实例对象返回 `EINVAL`。输入复制失败不执行操作；已提交操作的输出复制失败返回 `EFAULT`，不回滚对象获取或状态修改。等待成功只写回 `index`，互斥量解锁只写回旧递归计数，遵循 Linux UAPI 的输入输出字段范围。
+
+### 并发与边界
+
+普通对象操作仅取得对象锁。对象上存在 `WAIT_ALL` 时，相关操作进入实例的多对象协调锁；协调者通过对象锁交接取得状态访问权，按原子获胜标记确保一次等待只能完成一次。唤醒方在锁内直接取得对象并提交状态，再通知 Task；因此 pulse 后的 reset 不会让已经完成的获取丢失。所有 guest 内存复制和 Task 睡眠均在同步锁外进行。
+
+扩展只使用 gVisor 公开的 VFS、匿名 FD、Task、时钟和用户内存接口，不修改 gVisor 子模块。时间命名空间仍取决于 gVisor（当前上游没有 `CLONE_NEWTIME` 和 `/proc/self/ns/time`），官方时间命名空间子项会按原测试规则跳过；其余超时使用当前 guest 时钟。设备实例与同步对象均标注 `// +stateify savable`，随 Sentry [checkpoint 与 restore](checkpoint.md) 一起保存和恢复，不写独立数据库或宿主文件。
+
+## 内存文件与用量
+
+**动态内存文件直接创建普通 `memfd`，创建失败直接返回真实错误；没有普通文件降级、`ASharedMemory_create` 或磁盘后端。**
+
+```mermaid
+flowchart TB
+    S["sentry"] --> MF["memfd_create / CLOEXEC<br/>原 pgalloc MemoryFile"]
+    MF --> Shared["systrap 共享区"]
+    MF --> Guest["guest / 独立 tmpfs 页面"]
+    Shared --> E["Worker / executor"]
+    Guest --> E
+    E --> JIT["JIT arena<br/>memfd / 原 W^X 发布"]
+```
+
+| 对象 | 创建 / 传递 | 生命周期 |
+|---|---|---|
+| systrap 共享区 | Sentry `CreateMemFD`，原共享布局，经 Binder 一次交付 executor，作为同一关联表的引导条目 | 引用归零并完成[空闲 executor 复用池](../workers/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后回收，可增长，不加内容 seal |
+| guest/tmpfs `MemoryFile` | 普通 memfd，原 pgalloc；通过[映射文件协议与闲置缓存](../ipc/executor-channel.md#映射文件协议与闲置缓存)按需批量交付，稳定映射复用 | 扩容、打洞、清零与复用沿上游，不启用 `DiskBackedFile` |
+| sentry 内部 `MemoryFile` | 普通 memfd | 原本地生命周期 |
+| JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 翻译代码发布与执行引用由原机制管理 |
+| [共享内存字节流](../ipc/binder.md#共享内存字节流sharedbytestream) | Sentry 创建固定大小的 memfd，随流的控制 FD 一次交付 Android 消费方 | 一次输出一个环，结束或取消后随 FD 和映射释放 |
+| DBT 持久缓存 | 普通文件，`code_cache/shim/<group>/` 下按代追加的数据与索引，由 executor 的 Rust 缓存线程读写，见[持久缓存的文件](../execution/cache-and-coherence.md#持久缓存的文件) | 不是 memfd：进程内只留键表，包内容留在页缓存由各 executor 共享；命中后在本进程 Arena 发布再执行 |
+| decorfs / stdio | 真实普通文件 / 流 FD | 保留真实文件语义，不视为内存降级 |
+
+动态内存文件通过 `memfd_create` 创建、`ftruncate` 扩缩并经 `MAP_SHARED` 跨进程共享；各方解除映射并关闭所持 FD 后由内核立即回收。仅重启界面或 Supervisor 不保证释放存活 Worker 的引用，动态内存也没有宿主临时目录或残留扫描。静态资源的只读 FD 及其回收遵循[运行期资产与 rootfs](assets-and-rootfs.md)，Android 的 `statx`/`membarrier`/I/O 兼容见 [hostcompat](hostcompat.md)。
+
+### 容器内存用量
+
+CLI 和 UI 都通过容器 Sentry 的 `ISentry.memoryUsage(full)`（解码为 `MemoryUsage`）查询内存。Sentry 为运行或暂停中的容器调用 gVisor 的 `control.Usage.Collect`，`MemoryUsage.total` 是总用量的字节数。容器尚未启动或已经退出时，查询返回错误。
+
+默认查询读取 `MemoryFile` 已分配的字节数 `Unknown` 和 gVisor 记账的 `Mapped`。详细查询按 gVisor 类别拆分内存，沿用上游扫描限频。这个口径涵盖 gVisor 记账的内存，Android 进程 RSS 和 executor 的 JIT 容量另有各自的口径。
