@@ -124,6 +124,7 @@ func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir
 	}
 	parent.childrenMu.Lock()
 	parent.cacheNewChildLocked(child, name)
+	parent.clearDirentsLocked()
 	if child.inode.isSynthetic() {
 		parent.syntheticChildren++
 		ds = appendDentry(ds, parent)
@@ -132,6 +133,12 @@ func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir
 	}
 
 	parent.childrenMu.Unlock()
+	if parent.inode.fs.exclusive {
+		parent.touchCMtime()
+		if dir {
+			parent.incLinks()
+		}
+	}
 	ev := linux.IN_CREATE
 	if dir {
 		ev |= linux.IN_ISDIR
@@ -174,7 +181,11 @@ func (fs *filesystem) LinkAt(ctx context.Context, rp *vfs.ResolvingPath, vd vfs.
 
 	if err == nil {
 		// Success!
-		vd.Dentry().Impl().(*dentry).incLinks()
+		target := vd.Dentry().Impl().(*dentry)
+		target.incLinks()
+		if fs.exclusive {
+			target.touchCtime()
+		}
 	}
 
 	return err

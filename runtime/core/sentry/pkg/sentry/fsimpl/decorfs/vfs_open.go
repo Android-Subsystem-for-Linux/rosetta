@@ -47,7 +47,7 @@ func (fs *filesystem) OpenAt(ctx context.Context, rp *vfs.ResolvingPath, opts vf
 		}
 		if !start.inode.isSynthetic() {
 			// Refresh dentry's attributes before opening.
-			if err := start.inode.updateMetadata(ctx); err != nil {
+			if err := start.inode.refreshIfNeeded(ctx); err != nil {
 				return nil, err
 			}
 		}
@@ -145,6 +145,11 @@ afterTrailingSymlink:
 	}
 	if rp.MustBeDir() && !child.isDir() {
 		return nil, linuxerr.ENOTDIR
+	}
+	if fs.exclusive {
+		if err := child.inode.refreshIfNeeded(ctx); err != nil {
+			return nil, err
+		}
 	}
 	child.IncRef()
 	defer child.DecRef(ctx)
@@ -283,7 +288,7 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 		// d.metadataMu has already been acquired if trunc == true.
 		d.inode.updateSizeLocked(0)
 
-		if d.inode.isSynthetic() {
+		if d.inode.isSynthetic() || d.inode.fs.exclusive {
 			d.touchCMtimeLocked()
 		}
 	}
@@ -386,10 +391,14 @@ func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.Resolving
 	// Insert the dentry into the tree.
 	d.childrenMu.Lock()
 	// We have d.opMu for writing, so there can not be a cached child with
-	// this name.  We could not have raced.
+	// this name. We could not have raced.
 	d.cacheNewChildLocked(child, name)
+	d.clearDirentsLocked()
 	appendNewChildDentry(ds, d, child)
 	d.childrenMu.Unlock()
+	if d.inode.fs.exclusive {
+		d.touchCMtime()
+	}
 
 	d.inode.watches.Notify(withCheckCachingList(ctx, ds), name, linux.IN_CREATE, 0, vfs.PathEvent, false /* unlinked */)
 	if err := child.ensureSharedHandle(ctx, vfs.MayReadFileWithOpenFlags(opts.Flags), vfs.MayWriteFileWithOpenFlags(opts.Flags), false, h); err != nil {

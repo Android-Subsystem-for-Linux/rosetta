@@ -103,6 +103,11 @@ func (fs *filesystem) stepLocked(ctx context.Context, rp resolvingPath, d *dentr
 	if !d.isDir() {
 		return nil, false, linuxerr.ENOTDIR
 	}
+	if fs.exclusive {
+		if err := d.inode.refreshIfNeeded(ctx); err != nil {
+			return nil, false, err
+		}
+	}
 	if err := d.checkPermissions(rp.Credentials(), vfs.MayExec); err != nil {
 		return nil, false, err
 	}
@@ -185,7 +190,7 @@ func (fs *filesystem) loadChildLocked(ctx context.Context, parent *dentry, name 
 		if linuxerr.Equals(linuxerr.ENOENT, err) {
 			parent.childrenMu.Lock()
 			defer parent.childrenMu.Unlock()
-			delete(parent.children, name)
+			parent.cacheNegativeChildLocked(name)
 		}
 		return nil, err
 	}
@@ -338,6 +343,11 @@ func (fs *filesystem) AccessAt(ctx context.Context, rp *vfs.ResolvingPath, creds
 	d, err := fs.resolveLocked(ctx, rp, &ds)
 	if err != nil {
 		return err
+	}
+	if fs.exclusive {
+		if err := d.inode.refreshIfNeeded(ctx); err != nil {
+			return err
+		}
 	}
 	if err := d.checkPermissions(creds, ats); err != nil {
 		return err

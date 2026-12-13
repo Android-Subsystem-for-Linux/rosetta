@@ -23,7 +23,7 @@ func (d *dentry) setStat(ctx context.Context, creds *auth.Credentials, opts *vfs
 		return linuxerr.EPERM
 	}
 	if !d.inode.isSynthetic() {
-		if err := d.inode.updateMetadata(ctx); err != nil {
+		if err := d.inode.refreshIfNeeded(ctx); err != nil {
 			return err
 		}
 	}

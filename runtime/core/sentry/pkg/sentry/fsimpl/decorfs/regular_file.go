@@ -106,8 +106,10 @@ func (fd *regularFileFD) pwrite(ctx context.Context, src usermem.IOSequence, off
 	// As in Gofer Shared mode, the inode lock serializes local appenders.
 	// External writers can still change EOF between this stat and the write.
 	if flags&linux.O_APPEND != 0 {
-		if err := d.refreshSizeLocked(ctx); err != nil {
-			return 0, offset, err
+		if d.inode.needsHostRefresh() {
+			if err := d.refreshSizeLocked(ctx); err != nil {
+				return 0, offset, err
+			}
 		}
 		offset = int64(d.inode.size.RacyLoad())
 	}
@@ -144,6 +146,12 @@ func (fd *regularFileFD) finishWrite(ctx context.Context, flags uint32, offset, 
 		return nil
 	}
 	d := fd.dentry()
+	if d.inode.fs.exclusive {
+		d.touchCMtimeLocked()
+	} else if !d.inode.isSynthetic() {
+		// Notify any Exclusive mount aliasing this host inode that size/mtime changed.
+		d.inode.host.file.bumpAttr()
+	}
 	if flags&(linux.O_DSYNC|linux.O_SYNC) != 0 {
 		if err := d.writeback(ctx, offset, length); err != nil {
 			return err
@@ -227,7 +235,7 @@ func regularFileSeekLocked(ctx context.Context, d *dentry, fdOffset, offset int6
 	case linux.SEEK_END, linux.SEEK_DATA, linux.SEEK_HOLE:
 		// Ensure file size is up to date.
 		if !d.inode.isSynthetic() {
-			if err := d.inode.updateMetadata(ctx); err != nil {
+			if err := d.inode.refreshIfNeeded(ctx); err != nil {
 				return 0, err
 			}
 		}

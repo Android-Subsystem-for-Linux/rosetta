@@ -56,10 +56,42 @@ func (d *dentry) cacheNewChildLocked(child *dentry, name string) {
 	genericSetParentAndName(d.inode.fs, child, d, name)
 	if d.children == nil {
 		d.children = make(map[string]*dentry)
-	} else if _, ok := d.children[name]; ok {
-		panic(fmt.Sprintf("cacheNewChildLocked collision; child with name=%q already cached", name))
+	} else if existing, ok := d.children[name]; ok {
+		if existing != nil {
+			panic(fmt.Sprintf("cacheNewChildLocked collision; child with name=%q already cached", name))
+		}
+		d.negChildren--
 	}
 	d.children[name] = child
+}
+
+// +checklocks:d.childrenMu
+func (d *dentry) cacheNegativeChildLocked(name string) {
+	if !d.inode.fs.exclusive {
+		delete(d.children, name)
+		return
+	}
+	if _, ok := d.children[name]; ok {
+		return
+	}
+	if d.negChildren >= maxNegChildrenPerDir {
+		return
+	}
+	if d.children == nil {
+		d.children = make(map[string]*dentry)
+	}
+	d.children[name] = nil
+	d.negChildren++
+}
+
+// +checklocks:d.childrenMu
+func (d *dentry) removeChildEntryLocked(name string) {
+	if child, ok := d.children[name]; ok {
+		if child == nil {
+			d.negChildren--
+		}
+		delete(d.children, name)
+	}
 }
 
 type createSyntheticOpts struct {
@@ -264,7 +296,7 @@ func (d *dentry) getDirents() ([]vfs.Dirent, error) {
 		}
 	}
 	// Cache dirents for future directoryFDs if permitted.
-	if d.inode.isSynthetic() {
+	if d.inode.isSynthetic() || d.inode.fs.exclusive {
 		d.dirents = dirents
 		d.childrenSet = make(map[string]struct{}, len(dirents))
 		for _, dirent := range d.dirents {

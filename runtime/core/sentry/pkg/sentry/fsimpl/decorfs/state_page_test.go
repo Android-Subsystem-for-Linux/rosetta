@@ -30,14 +30,35 @@ func TestStateFileSharedAcrossHandles(t *testing.T) {
 	if second.created(4) {
 		t.Fatal("created bit leaked to a neighbouring bucket")
 	}
-	first.setPending(200, 5)
-	if pending := second.pending(200); pending != 5 {
-		t.Fatalf("pending=%d, want 5", pending)
+	first.setDACPending(9, true)
+	if !second.anyDACPending() || !second.dacPending(9) || second.dacPending(10) {
+		t.Fatal("dacPending bit mismatch")
+	}
+	first.setDACPending(9, false)
+	if second.anyDACPending() {
+		t.Fatal("dacPending bit not cleared")
+	}
+	first.addCap(200, 1)
+	if second.capTotal() != 1 || second.bucketCap(200) != 1 {
+		t.Fatalf("cap total=%d bucket=%d, want 1/1", second.capTotal(), second.bucketCap(200))
+	}
+	first.addCap(200, -1)
+	if second.capTotal() != 0 || second.bucketCap(200) != 0 {
+		t.Fatalf("cap after dec total=%d bucket=%d, want 0/0", second.capTotal(), second.bucketCap(200))
 	}
 	before := second.generation(9)
 	first.bumpGeneration(9)
 	if after := second.generation(9); after != before+1 {
 		t.Fatalf("generation=%d, want %d", after, before+1)
+	}
+	epoch := second.attrEpoch(9)
+	first.bumpAttr(9)
+	if after := second.attrEpoch(9); after != epoch+1 {
+		t.Fatalf("attrEpoch=%d, want %d", after, epoch+1)
+	}
+	first.setLastScrub(1700000000)
+	if got := second.lastScrub(); got != 1700000000 {
+		t.Fatalf("lastScrub=%d, want 1700000000", got)
 	}
 	first.enterWrite(9)
 	if lease := second.lease(9); lease != 1 {
@@ -70,26 +91,26 @@ func TestLeaseSequenceAfterDeadWriter(t *testing.T) {
 	}
 }
 
-func TestStatePendingPackingKeepsNeighbours(t *testing.T) {
+func TestStateBucketCapPackingKeepsNeighbours(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state")
 	state, err := openStateFile(path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = state.close() }()
-	state.setPending(4, 1)
-	state.setPending(5, 2)
-	state.setPending(6, 3)
+	state.setBucketCap(4, 1)
+	state.setBucketCap(5, 2)
+	state.setBucketCap(6, 3)
 	for bucket, want := range map[uint8]uint16{4: 1, 5: 2, 6: 3} {
-		if got := state.pending(bucket); got != want {
-			t.Fatalf("pending[%d]=%d, want %d", bucket, got, want)
+		if got := state.bucketCap(bucket); got != want {
+			t.Fatalf("bucketCap[%d]=%d, want %d", bucket, got, want)
 		}
 	}
-	state.setPending(5, 65535)
-	if got := state.pending(4); got != 1 {
+	state.setBucketCap(5, 65535)
+	if got := state.bucketCap(4); got != 1 {
 		t.Fatalf("odd write disturbed the even neighbour: %d", got)
 	}
-	if got := state.pending(6); got != 3 {
+	if got := state.bucketCap(6); got != 3 {
 		t.Fatalf("odd write disturbed the next word: %d", got)
 	}
 }

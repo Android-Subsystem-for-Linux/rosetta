@@ -76,6 +76,14 @@ type inode struct {
 	// other metadata fields.
 	nlink atomicbitops.Uint32
 
+	// attrEpoch is the bucket's state.attrEpoch observed when cached metadata
+	// and xattrs were last synchronized from the host.
+	attrEpoch atomicbitops.Uint32 `state:"nosave"`
+
+	// Cached host xattrs for Exclusive mounts; protected by metadataMu.
+	xattrsLoaded bool              `state:"nosave"`
+	xattrs       map[string]string `state:"nosave"`
+
 	mapsMu sync.Mutex `state:"nosave"`
 
 	// If this inode represents a regular file, mappings tracks mappings of
@@ -247,6 +255,34 @@ func (d *dentry) refreshSizeLocked(_ context.Context) error {
 	}
 	d.inode.updateSizeLocked(stat.Size)
 	return nil
+}
+
+// needsHostRefresh reports whether cached host metadata or xattrs must be
+// reloaded from the host. Exclusive mounts skip host statx unless another
+// mount or process bumped the inode bucket's attrEpoch.
+func (i *inode) needsHostRefresh() bool {
+	if i.isSynthetic() {
+		return false
+	}
+	if !i.fs.exclusive {
+		return true
+	}
+	return i.attrEpoch.Load() != i.host.file.attrEpoch()
+}
+
+func (i *inode) refreshIfNeeded(ctx context.Context) error {
+	if !i.needsHostRefresh() {
+		return nil
+	}
+	return i.updateMetadata(ctx)
+}
+
+// +checklocks:i.metadataMu
+func (i *inode) refreshIfNeededLocked() error {
+	if !i.needsHostRefresh() {
+		return nil
+	}
+	return i.host.updateMetadataLocked(noHandle)
 }
 
 // Preconditions: !i.isSynthetic().

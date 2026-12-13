@@ -390,15 +390,16 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 }
 
 func (f *fixture) convert(original *HostFile, oldName, newName string) (*HostFile, error) {
-	origin := nameRef{parent: f.root, name: oldName}
-	dest := nameRef{parent: f.root, name: newName}
-	unlock, err := f.fs.lockNames(false, []*HostFile{original}, &origin, &dest)
+	releaseConvert, err := f.fs.lockL2SConvert()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseConvert()
+	unlock, err := f.fs.lockFiles(true, f.root, original)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	if dest.file != nil {
-		return nil, unix.EEXIST
-	}
+	origin := nameRef{parent: f.root, name: oldName}
 	return f.root.convertLinkLocked(original, &origin, newName)
 }

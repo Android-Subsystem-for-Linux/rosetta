@@ -89,8 +89,12 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 	var child *dentry
 	if parent.inode.mode.Load()&linux.ModeSticky == 0 {
 		parent.childrenMu.Lock()
-		child = parent.children[name]
+		var cached bool
+		child, cached = parent.children[name]
 		parent.childrenMu.Unlock()
+		if cached && child == nil && fs.exclusive {
+			return linuxerr.ENOENT
+		}
 	} else {
 		child, err = fs.getChildLocked(ctx, parent, name, &ds)
 		if err != nil {
@@ -187,7 +191,14 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 	if child != nil {
 		toDecRef = vfsObj.CommitDeleteDentry(ctx, &child.vfsd) // +checklocksforce: see above.
 		child.setDeleted()
-		child.decLinks()
+		if dir {
+			child.inode.nlink.Store(0)
+		} else {
+			child.decLinks()
+			if fs.exclusive && !child.inode.isSynthetic() {
+				child.touchCtime()
+			}
+		}
 		// If an extra reference is held on child as described by the comment
 		// for dentry.refs, drop that reference now. We can't race with another
 		// fs.unlinkAt() or invalidation since parent.opMu has been locked for
@@ -213,8 +224,11 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 	if dir {
 		parent.inode.watches.Notify(nctx, name, linux.IN_DELETE|linux.IN_ISDIR, 0, vfs.InodeEvent, true /* unlinked */)
 	}
-	delete(parent.children, name)
-	if parent.inode.isSynthetic() {
+	parent.removeChildEntryLocked(name)
+	if fs.exclusive && !parent.inode.isSynthetic() {
+		parent.cacheNegativeChildLocked(name)
+	}
+	if parent.inode.isSynthetic() || fs.exclusive {
 		parent.clearDirentsLocked()
 		parent.touchCMtime()
 		if dir {
@@ -269,7 +283,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 
 	oldParent := oldParentVD.Dentry().Impl().(*dentry)
 	if !oldParent.inode.isSynthetic() {
-		if err := oldParent.inode.updateMetadata(ctx); err != nil {
+		if err := oldParent.inode.refreshIfNeeded(ctx); err != nil {
 			return err
 		}
 	}
@@ -447,35 +461,35 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 		vfsObj.CommitRenameExchangeDentry(&handle, &renamed.vfsd, replacedVFSD)
 
 		// Update metadata.
-		if renamed.inode.isSynthetic() {
+		if renamed.inode.isSynthetic() || fs.exclusive {
 			renamed.touchCtime()
 		}
-		if replaced.inode.isSynthetic() {
+		if replaced.inode.isSynthetic() || fs.exclusive {
 			replaced.touchCtime()
 		}
-		if oldParent.inode.isSynthetic() {
+		if oldParent.inode.isSynthetic() || fs.exclusive {
 			oldParent.clearDirentsLocked()
 			oldParent.touchCMtime()
 		}
 		if oldParent != newParent {
-			if newParent.inode.isSynthetic() {
+			if newParent.inode.isSynthetic() || fs.exclusive {
 				newParent.clearDirentsLocked()
 				newParent.touchCMtime()
 			}
 			// If exactly one of the exchanged files is a directory, its ".."
 			// entry moves from one parent directory to the other.
 			if renamed.isDir() && !replaced.isDir() {
-				if oldParent.inode.isSynthetic() {
+				if oldParent.inode.isSynthetic() || fs.exclusive {
 					oldParent.decLinks()
 				}
-				if newParent.inode.isSynthetic() {
+				if newParent.inode.isSynthetic() || fs.exclusive {
 					newParent.incLinks()
 				}
 			} else if !renamed.isDir() && replaced.isDir() {
-				if newParent.inode.isSynthetic() {
+				if newParent.inode.isSynthetic() || fs.exclusive {
 					newParent.decLinks()
 				}
-				if oldParent.inode.isSynthetic() {
+				if oldParent.inode.isSynthetic() || fs.exclusive {
 					oldParent.incLinks()
 				}
 			}
@@ -488,6 +502,14 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	}
 	if replaced != nil {
 		replaced.setDeleted()
+		if replaced.isDir() {
+			replaced.inode.nlink.Store(0)
+		} else if replaced.inode != renamed.inode {
+			replaced.decLinks()
+			if fs.exclusive && !replaced.inode.isSynthetic() {
+				replaced.touchCtime()
+			}
+		}
 		// If an extra reference is held on replaced as described by the
 		// comment for dentry.refs, drop that reference now. We can't race with
 		// fs.unlinkAt() or invalidation since fs.renameMu has been locked for
@@ -500,9 +522,9 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 		}
 		ds = appendDentry(ds, replaced)
 		// Remove the replaced entry from its parent's cache.
-		delete(newParent.children, newName)
+		newParent.removeChildEntryLocked(newName)
 	}
-	delete(oldParent.children, oldName) // +checklocksforce: oldParent.childrenMu is held if oldParent != newParent.
+	oldParent.removeChildEntryLocked(oldName) // +checklocksforce: oldParent.childrenMu is held if oldParent != newParent.
 	if renamed.inode.isSynthetic() {
 		oldParent.syntheticChildren--
 		newParent.syntheticChildren++
@@ -518,17 +540,17 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	toDecRef = vfsObj.CommitRenameReplaceDentry(ctx, &handle, &renamed.vfsd, replacedVFSD)
 
 	// Update metadata.
-	if renamed.inode.isSynthetic() {
+	if renamed.inode.isSynthetic() || fs.exclusive {
 		renamed.touchCtime()
 	}
-	if oldParent.inode.isSynthetic() {
+	if oldParent.inode.isSynthetic() || fs.exclusive {
 		oldParent.clearDirentsLocked()
 		oldParent.touchCMtime()
 		if renamed.isDir() {
 			oldParent.decLinks()
 		}
 	}
-	if newParent.inode.isSynthetic() {
+	if newParent.inode.isSynthetic() || fs.exclusive {
 		newParent.clearDirentsLocked()
 		newParent.touchCMtime()
 		if renamed.isDir() && (replaced == nil || !replaced.isDir()) {

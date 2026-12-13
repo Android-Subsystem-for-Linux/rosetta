@@ -55,38 +55,29 @@ func (f *HostFile) Close() {
 	}
 }
 
+func (f *HostFile) attrEpoch() uint32 {
+	return f.fs.store.state.attrEpoch(f.id.bucket())
+}
+
+func (f *HostFile) bumpAttr() {
+	f.fs.store.state.bumpAttr(f.id.bucket())
+}
+
 func (f *HostFile) locator() string {
 	path, err := os.Readlink(f.fs.procPath(f.FD()))
 	if err != nil || !filepath.IsAbs(path) {
 		return ""
 	}
 	var stat unix.Statx_t
-	// The kernel's FD path remains a locator when searching an ancestor is
-	// denied. Held-directory operations do not require that search; recovery
-	// verifies the recorded inode when opening the locator or using its FD.
 	if err := f.rawStatPath(path, &stat); err != nil {
 		if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
 			return ""
 		}
-		// A live name may itself end in " (deleted)". If an ancestor blocks
-		// path verification, reject an unlinked inode by its held FD instead
-		// of treating the kernel's textual suffix as proof of deletion.
 		if err := f.rawStat(f.FD(), &stat); err != nil || stat.Nlink == 0 {
 			return ""
 		}
 	}
 	return filepath.Clean(path)
-}
-
-func (f *HostFile) operationName(name string, entry *HostFile) (operationName, error) {
-	result := operationName{Path: f.locator(), Parent: f.id, Name: name}
-	if entry != nil {
-		result.Entry = entry.id
-	}
-	if !result.valid() {
-		return operationName{}, unix.ENOENT
-	}
-	return result, nil
 }
 
 func (f *HostFile) rawStat(fd int, stat *unix.Statx_t) error {
@@ -100,27 +91,40 @@ func (f *HostFile) rawStat(fd int, stat *unix.Statx_t) error {
 }
 
 func (f *HostFile) Stat(fd int, stat *unix.Statx_t) error {
-	return f.fs.observe(func() error {
+	_, _, err := f.statWithHint(fd, stat)
+	return err
+}
+
+// statWithHint returns host+virtual metadata along with whether the inode has
+// any xattrs stored and the bucket's attrEpoch observed during the stat.
+func (f *HostFile) statWithHint(fd int, stat *unix.Statx_t) (bool, uint32, error) {
+	var hasXattrs bool
+	var epoch uint32
+	err := f.fs.observe(func() error {
+		epoch = f.attrEpoch()
 		if err := f.rawStat(fd, stat); err != nil {
 			return err
 		}
-		return f.applyStatAttributes(stat)
+		var err error
+		hasXattrs, err = f.applyStatAttributes(stat)
+		return err
 	}, f)
+	return hasXattrs, epoch, err
 }
 
 // applyStatAttributes runs in an observation or lease of the inode's bucket
 // together with a host stat of that same pinned inode, so temporary modes and
 // unrelated owners cannot leak.
-func (f *HostFile) applyStatAttributes(stat *unix.Statx_t) error {
+func (f *HostFile) applyStatAttributes(stat *unix.Statx_t) (bool, error) {
 	if stat.Uid == f.fs.hostUID {
 		stat.Uid = 0
 	}
 	if stat.Gid == f.fs.hostGID {
 		stat.Gid = 0
 	}
-	owner, row, linked, err := f.fs.store.attributes(f.id)
+	owner, row, linked, hasXattrs, err := f.fs.store.attributes(f.id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if owner.hasUID {
 		stat.Uid = owner.uid
@@ -129,16 +133,16 @@ func (f *HostFile) applyStatAttributes(stat *unix.Statx_t) error {
 		stat.Gid = owner.gid
 	}
 	if stat.Nlink == 0 {
-		return nil
+		return hasXattrs, nil
 	}
 	if linked {
 		n := uint64(stat.Nlink) - 1 + uint64(row.count)
 		if n > uint64(^uint32(0)) {
-			return unix.EOVERFLOW
+			return false, unix.EOVERFLOW
 		}
 		stat.Nlink = uint32(n)
 	}
-	return nil
+	return hasXattrs, nil
 }
 
 // access runs a host operation that reads no decorfs state. If the host
@@ -146,6 +150,29 @@ func (f *HostFile) applyStatAttributes(stat *unix.Statx_t) error {
 // added under the inode's exclusive lease.
 func (f *HostFile) access(permissions uint32, operation func() error) error {
 	return f.widen(permissions, operation, operation())
+}
+
+// accessTwo runs a host operation involving two directories without locking in
+// the common case, widening both under sorted bucket locks only on EACCES/EPERM.
+func (f *HostFile) accessTwo(other *HostFile, permissions uint32, operation func() error) error {
+	err := operation()
+	if (!errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM)) || permissions == 0 {
+		return err
+	}
+	if f == other {
+		return f.widen(permissions, operation, err)
+	}
+	if f.readonly && other.readonly {
+		return err
+	}
+	unlock, lockErr := f.fs.lockFiles(true, f, other)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
+	return f.tryAccessLocked(permissions, func() error {
+		return other.tryAccessLocked(permissions, operation)
+	})
 }
 
 // observeAccess is access for an observation of decorfs state; see observe.
@@ -182,14 +209,14 @@ func (f *HostFile) retryAccessLocked(permissions uint32, denied error, action fu
 	if f.readonly || before.Uid != f.fs.hostUID || added == 0 || f.fileType == unix.S_IFLNK {
 		return denied
 	}
-	op := &operation{Kind: operationDAC, Original: f.id, Added: added, Path: f.locator()}
-	if err := op.start(f.fs); err != nil {
+	bucket := f.id.bucket()
+	if err := f.fs.writeDAC(bucket, f.id, added, f.locator()); err != nil {
 		return err
 	}
 	if err := f.chmodLocked(uint32(before.Mode)&0o7777 | added); err != nil {
-		return f.fs.failure(err, op.done(f.fs))
+		return f.fs.failure(err, f.fs.clearDAC(bucket))
 	}
-	f.fs.step("mode-added", op)
+	f.fs.dacHook("mode-added", f.id)
 	err := action()
 	var after unix.Statx_t
 	if restoreErr := f.rawStat(f.FD(), &after); restoreErr != nil {
@@ -199,9 +226,9 @@ func (f *HostFile) retryAccessLocked(permissions uint32, denied error, action fu
 	if restoreErr := f.chmodLocked(uint32(after.Mode) & 0o7777 &^ added); restoreErr != nil {
 		return f.fs.failure(err, restoreErr)
 	}
-	f.fs.step("mode-restored", op)
-	if finishErr := op.done(f.fs); finishErr != nil {
-		return f.fs.failure(err, finishErr)
+	f.fs.dacHook("mode-restored", f.id)
+	if clearErr := f.fs.clearDAC(bucket); clearErr != nil {
+		return f.fs.failure(err, clearErr)
 	}
 	return err
 }
@@ -253,6 +280,9 @@ func (f *HostFile) Open(flags uint32) (int, error) {
 		}
 		return -1, err
 	}
+	if flags&unix.O_TRUNC != 0 {
+		f.bumpAttr()
+	}
 	return fd, nil
 }
 
@@ -274,13 +304,25 @@ func (f *HostFile) Chmod(mode uint32) error {
 		return err
 	}
 	defer unlock()
-	return f.chmodLocked(mode)
+	if err := f.chmodLocked(mode); err != nil {
+		return err
+	}
+	f.bumpAttr()
+	return nil
 }
 
-func (*HostFile) readlinkFD(fd int) (string, error) {
-	for size := 128; size <= linux.PATH_MAX; size *= 2 {
+func readlinkAt(dirFD int, name string) (string, error) {
+	var small [256]byte
+	n, err := unix.Readlinkat(dirFD, name, small[:])
+	if err != nil {
+		return "", err
+	}
+	if n < len(small) {
+		return string(small[:n]), nil
+	}
+	for size := 512; size <= linux.PATH_MAX; size *= 2 {
 		buf := make([]byte, size)
-		n, err := unix.Readlinkat(fd, "", buf)
+		n, err := unix.Readlinkat(dirFD, name, buf)
 		if err != nil {
 			return "", err
 		}
@@ -289,6 +331,10 @@ func (*HostFile) readlinkFD(fd int) (string, error) {
 		}
 	}
 	return "", unix.ENAMETOOLONG
+}
+
+func (*HostFile) readlinkFD(fd int) (string, error) {
+	return readlinkAt(fd, "")
 }
 
 func (f *HostFile) Readlink() (string, error) { return f.readlinkFD(f.FD()) }

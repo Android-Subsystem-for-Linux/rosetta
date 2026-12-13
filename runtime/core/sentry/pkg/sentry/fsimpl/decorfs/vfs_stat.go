@@ -71,7 +71,17 @@ func (fs *filesystem) StatAt(ctx context.Context, rp *vfs.ResolvingPath, opts vf
 	if err != nil {
 		return linux.Statx{}, err
 	}
-	// The path walk has refreshed every traversed inode, including d.
+	if !d.inode.isSynthetic() && opts.Sync != linux.AT_STATX_DONT_SYNC {
+		if opts.Sync == linux.AT_STATX_FORCE_SYNC {
+			if err := d.inode.updateMetadata(ctx); err != nil {
+				return linux.Statx{}, err
+			}
+		} else if fs.exclusive {
+			if err := d.inode.refreshIfNeeded(ctx); err != nil {
+				return linux.Statx{}, err
+			}
+		}
+	}
 	var stat linux.Statx
 	d.statTo(&stat)
 	rp.AddMountRootAttr(&d.vfsd, &stat)

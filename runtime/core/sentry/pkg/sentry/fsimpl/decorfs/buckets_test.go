@@ -418,17 +418,3 @@ func TestBucketCloseWaitsForActiveLeaseAndClosesDescriptors(t *testing.T) {
 		t.Fatalf("closed Host accepted a new lease: %v", err)
 	}
 }
-
-func (fs *Host) lockBuckets(write bool, indices ...uint8) (func(), error) {
-	fs.lifetime.RLock()
-	if fs.closed {
-		fs.lifetime.RUnlock()
-		return nil, unix.EBADF
-	}
-	release, err := fs.acquireBuckets(write, indices...)
-	if err != nil {
-		fs.lifetime.RUnlock()
-		return nil, err
-	}
-	return func() { release(); fs.lifetime.RUnlock() }, nil
-}

@@ -10,24 +10,19 @@ import (
 )
 
 // Guest metadata lives in one mapped file per bucket. Ownership, guest xattrs
-// and the emulated link count share a slot because they share a lease: one
-// bucket lock already serializes every writer that can change any of them.
+// and the emulated link count share a slot because one bucket lock serializes
+// every writer that can change any of them.
 //
-// All slot access happens under that lease. The two copies inside a slot and
-// their sequence numbers exist for the one case the lease cannot cover: a
-// writer that dies in the middle of an update. Readers then fall back to the
-// copy that was complete instead of losing a value that was already committed.
+// Two 64-byte copies per slot with monotonic sequence numbers and CRC32C guard
+// against a writer killed mid-update: readers fall back to the intact copy.
 const (
-	metaPageSize   = 4096
-	metaSlotSize   = 128
-	metaMagic      = 0x314d4641 // "AFM1"
-	metaVersion    = 1
-	metaRecordMax  = 8
-	metaRecordSize = 160
-	metaRecordBase = 64
-	metaMinSlots   = 64
-	metaMaxSlots   = 1 << 24
-	metaMaxFile    = 1 << 31
+	metaPageSize = 4096
+	metaSlotSize = 128
+	metaMagic    = 0x324d4641 // "AFM2"
+	metaVersion  = 2
+	metaMinSlots = 64
+	metaMaxSlots = 1 << 24
+	metaMaxFile  = 1 << 31
 
 	metaOffMagic    = 0
 	metaOffVersion  = 4
@@ -51,27 +46,17 @@ const (
 	copySize       = 64
 
 	// Guest uid/gid overrides exist only when the value differs from what the
-	// host inode already reports, so a file owned by the app has no slot at all.
-	metaFlagUID  uint16 = 1 << 0
-	metaFlagGID  uint16 = 1 << 1
-	metaFlagTomb uint16 = 1 << 15
+	// host inode already reports, so an ordinary root-owned file needs no slot.
+	metaFlagUID   uint16 = 1 << 0
+	metaFlagGID   uint16 = 1 << 1
+	metaFlagCap   uint16 = 1 << 2
+	metaFlagXattr uint16 = 1 << 3
+	metaFlagTomb  uint16 = 1 << 15
 
-	// The arena holds guest xattr values and the strings a decision record
-	// needs, so a record never has to truncate a locator.
 	arenaHeadroom = 1 << 20
 )
 
 var tableCRC = crc32.MakeTable(crc32.Castagnoli)
-
-// tableFault injects storage failures in tests; production leaves it nil.
-var tableFault func(point string) error
-
-func faultAt(point string) error {
-	if tableFault == nil {
-		return nil
-	}
-	return tableFault(point)
-}
 
 type metaSlot struct {
 	dev, ino uint64
@@ -255,8 +240,8 @@ func (m *tableMapping) storeSlot(index uint64, slot metaSlot) {
 }
 
 func (m *tableMapping) clearSlot(index uint64) {
-	// A tombstone keeps the probe sequence intact; the space is reclaimed by the
-	// next rewrite instead of by shifting neighbours.
+	// A tombstone keeps the probe sequence intact; Scrub or the next rewrite
+	// reclaims it.
 	m.storeSlot(index, metaSlot{flags: metaFlagTomb})
 }
 
@@ -269,8 +254,7 @@ func metaHash(id fileID) uint64 {
 }
 
 // probe follows the probe sequence for id and reports the index that holds it,
-// or the reusable index where it belongs. Every insertion must use this path:
-// placing a key anywhere else hides it behind an unused slot.
+// or the reusable index where it belongs.
 func (m *tableMapping) probe(id fileID) (uint64, bool) {
 	mask := m.capacity - 1
 	tomb := uint64(0)
@@ -297,7 +281,18 @@ func (m *tableMapping) probe(id fileID) (uint64, bool) {
 	return tomb, false
 }
 
-// slot returns the live slot for id. The caller holds the bucket lease.
+func (m *tableMapping) tombstones() uint64 {
+	var count uint64
+	for i := range m.capacity {
+		if _, state := m.readSlot(i); state == slotTomb {
+			count++
+		}
+	}
+	return count
+}
+
+// slot returns the live slot for id. The caller holds the bucket lease or an
+// active observation.
 func (t *bucketTable) slot(id fileID) (metaSlot, bool, error) {
 	if err := t.attach(); err != nil {
 		return metaSlot{}, false, err
@@ -317,47 +312,49 @@ func (t *bucketTable) slot(id fileID) (metaSlot, bool, error) {
 	return slot, true, nil
 }
 
-// put stores slot under id. A nil blob keeps the current value, an empty non-nil
-// blob removes it, and remove tombstones the slot. The caller holds the bucket
-// lease exclusively.
-func (t *bucketTable) put(id fileID, slot metaSlot, blob []byte, remove bool) error {
-	if err := faultAt("slot-write"); err != nil {
-		return err
-	}
+// put stores slot under id and reports the previous live slot if any. A nil
+// blob keeps the current value, an empty non-nil blob removes it, and remove
+// tombstones the slot. The caller holds the bucket lease exclusively.
+func (t *bucketTable) put(id fileID, slot metaSlot, blob []byte, remove bool) (metaSlot, bool, error) {
 	if remove {
 		if err := t.attach(); err != nil {
-			return err
+			return metaSlot{}, false, err
 		}
 		m := t.current()
 		if m == nil {
-			return nil
+			return metaSlot{}, false, nil
 		}
 		index, exists := m.probe(id)
 		if !exists {
-			return nil
+			return metaSlot{}, false, nil
 		}
-		if live, state := m.readSlot(index); state == slotLive {
-			m.setWaste(m.waste() + uint64(live.blobLen))
+		prev, state := m.readSlot(index)
+		if state == slotLive {
+			m.setWaste(m.waste() + uint64(prev.blobLen))
 		}
 		m.clearSlot(index)
 		if used := m.used(); used > 0 {
 			m.setUsed(used - 1)
 		}
-		return nil
+		return prev, state == slotLive, nil
 	}
 	if err := t.ensure(len(blob)); err != nil {
-		return err
+		return metaSlot{}, false, err
 	}
 	m := t.current()
 	index, exists := m.probe(id)
+	var prev metaSlot
 	if !exists {
 		if _, state := m.readSlot(index); state == slotLive {
-			return unix.ENOSPC
+			return metaSlot{}, false, unix.ENOSPC
 		}
-	}
-	if exists {
-		if live, state := m.readSlot(index); state == slotLive {
-			m.setWaste(m.waste() + uint64(live.blobLen))
+	} else {
+		var state slotState
+		prev, state = m.readSlot(index)
+		if state == slotLive {
+			m.setWaste(m.waste() + uint64(prev.blobLen))
+		} else {
+			exists = false
 		}
 	}
 	if blob != nil {
@@ -366,7 +363,7 @@ func (t *bucketTable) put(id fileID, slot metaSlot, blob []byte, remove bool) er
 		} else {
 			off, err := t.appendBlob(blob)
 			if err != nil {
-				return err
+				return metaSlot{}, false, err
 			}
 			slot.blobOff, slot.blobLen = off, uint32(len(blob))
 		}
@@ -376,7 +373,7 @@ func (t *bucketTable) put(id fileID, slot metaSlot, blob []byte, remove bool) er
 	if !exists {
 		m.setUsed(m.used() + 1)
 	}
-	return nil
+	return prev, exists, nil
 }
 
 func (t *bucketTable) appendBlob(blob []byte) (uint32, error) {

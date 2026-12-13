@@ -21,6 +21,7 @@ import (
 type MountOptions struct {
 	Source           string
 	ReadOnly         bool
+	Exclusive        bool
 	HostUDS          string
 	HostFIFO         string
 	RequireDirectory bool
@@ -28,13 +29,14 @@ type MountOptions struct {
 
 // PreparedMount owns one pinned host inode until GetFilesystem consumes it.
 type PreparedMount struct {
-	fs       *FilesystemType
-	source   string
-	file     *HostFile
-	resource bool
-	readonly bool
-	hostUDS  config.HostUDS
-	hostFIFO config.HostFifo
+	fs        *FilesystemType
+	source    string
+	file      *HostFile
+	resource  bool
+	readonly  bool
+	exclusive bool
+	hostUDS   config.HostUDS
+	hostFIFO  config.HostFifo
 }
 
 // NewFilesystemType creates the decorfs instance shared by all mounts in a Kernel.
@@ -66,7 +68,7 @@ func (ft *FilesystemType) PrepareMount(opts MountOptions) (*PreparedMount, error
 	if err != nil {
 		return nil, fmt.Errorf("decorfs: resolve mount %q: %w", opts.Source, err)
 	}
-	m := &PreparedMount{fs: ft, source: opts.Source, file: file, readonly: opts.ReadOnly, hostUDS: hostUDS, hostFIFO: hostFIFO}
+	m := &PreparedMount{fs: ft, source: opts.Source, file: file, readonly: opts.ReadOnly, exclusive: opts.Exclusive, hostUDS: hostUDS, hostFIFO: hostFIFO}
 	if err := m.validate(opts.RequireDirectory); err != nil {
 		m.Close()
 		return nil, err
@@ -145,9 +147,14 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 		hostFIFO:      m.hostFIFO,
 		source:        m.source,
 		readonly:      m.readonly,
+		exclusive:     m.exclusive,
 		resourceMount: m.resource,
 	}
-	fs.dentryCache = &dentryCache{maxCachedDentries: defaultMaxCachedDentries}
+	maxDentries := uint64(defaultMaxCachedDentries)
+	if m.exclusive && !m.readonly {
+		maxDentries = exclusiveMaxCachedDentries
+	}
+	fs.dentryCache = &dentryCache{maxCachedDentries: maxDentries}
 	fs.vfsfs.Init(vfsObj, ft, fs)
 	var root *dentry
 	if m.file != nil {

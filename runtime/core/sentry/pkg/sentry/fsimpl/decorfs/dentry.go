@@ -76,10 +76,16 @@ type dentry struct {
 	// childrenMu protects the cached children data for this dentry.
 	childrenMu sync.Mutex `state:"nosave"`
 
-	// children contains only known entries; absent names are never cached.
+	// children contains cached child dentries; in Exclusive mode a nil value
+	// caches a negative lookup (ENOENT).
 	//
 	// +checklocks:childrenMu
 	children map[string]*dentry
+
+	// negChildren counts nil (negative) entries currently in children.
+	//
+	// +checklocks:childrenMu
+	negChildren int `state:"nosave"`
 
 	// If this dentry represents a directory, syntheticChildren is the number
 	// of child dentries for which dentry.isSynthetic() == true.
@@ -87,12 +93,10 @@ type dentry struct {
 	// +checklocks:childrenMu
 	syntheticChildren int
 
-	// If this dentry represents a directory,
-	// dentry.inode.isSynthetic() == true, and dirents is not
-	// nil, then dirents is a cache of all entries in the directory, in the
-	// order they were returned by the server. childrenSet just stores the
-	// `Name` field of all dirents in a set for fast query. dirents and
-	// childrenSet share the same lifecycle.
+	// If this dentry represents a directory and dirents is not nil (synthetic
+	// or Exclusive directories), then dirents is a cache of all entries in the
+	// directory. childrenSet stores the `Name` field of all dirents for O(1)
+	// negative checks. dirents and childrenSet share the same lifecycle.
 	//
 	// +checklocks:childrenMu
 	dirents []vfs.Dirent `state:"nosave"`

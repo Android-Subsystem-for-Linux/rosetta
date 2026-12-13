@@ -87,9 +87,7 @@ func (f *HostFile) lookupLocked(name string, stat *unix.Statx_t) (*HostFile, err
 
 // Lookup pins the entry in an observation of its parent's bucket. It does not
 // expose mutable child attributes: Stat/Open and the other inode operations
-// coordinate that inode before using them. A managed alias stays counted while
-// no writer holds its parent, so a name operation cannot retire its backing
-// entry unseen.
+// coordinate that inode before using them.
 func (f *HostFile) Lookup(name string) (*HostFile, error) {
 	if !f.validName(name) {
 		return nil, unix.EINVAL
@@ -114,8 +112,7 @@ func (f *HostFile) Lookup(name string) (*HostFile, error) {
 
 // revalidateChild borrows the cached inode's pinned identity. A matching
 // ordinary name needs one statx in an observation of the parent and child
-// buckets. Replacement identities are only used to invalidate the VFS cache,
-// never to return attrs.
+// buckets.
 func (f *HostFile) revalidateChild(name string, cached *HostFile, stat *unix.Statx_t) error {
 	if f.hidden(name) {
 		return unix.ENOENT
@@ -132,7 +129,7 @@ func (f *HostFile) revalidateChild(name string, cached *HostFile, stat *unix.Sta
 				}
 			}
 			if err == nil && cached.id == (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
-				err = cached.applyStatAttributes(stat)
+				_, err = cached.applyStatAttributes(stat)
 			}
 			return err
 		}, f, cached)
@@ -140,8 +137,6 @@ func (f *HostFile) revalidateChild(name string, cached *HostFile, stat *unix.Sta
 			return err
 		}
 	}
-	// An unpinned child is stat'ed in its own observation after lookup, and a
-	// denied search goes through Lookup's temporary permissions.
 	file, err := f.Lookup(name)
 	if err != nil {
 		return err

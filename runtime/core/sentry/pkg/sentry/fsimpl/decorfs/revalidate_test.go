@@ -227,20 +227,3 @@ func TestRevalidationWaitsForChildAttributes(t *testing.T) {
 		t.Fatal("revalidation did not finish after child lease release")
 	}
 }
-
-func TestRevalidationRecoversIncompleteConversion(t *testing.T) {
-	c := crashCase{t: t, data: t.TempDir(), path: t.TempDir()}
-	if err := os.WriteFile(filepath.Join(c.path, "a"), []byte("original"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var f fixture
-	f.open(t, c.data, c.path)
-	cached := f.lookup("a")
-	c.kill("convert", operationConvert, "body-moved")
-	// The body already moved, so recovery completes the conversion instead of
-	// undoing it: the source name becomes an alias of the same inode.
-	if stat := f.revalidate("a", cached); stat.Ino != cached.id.ino || stat.Nlink != 2 || stat.Size != 8 {
-		t.Fatalf("revalidation did not complete the conversion: %+v", stat)
-	}
-	c.clean(&f)
-}

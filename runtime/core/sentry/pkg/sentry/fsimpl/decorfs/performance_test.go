@@ -3,6 +3,7 @@
 package decorfs
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -90,8 +91,7 @@ func BenchmarkDecorFSBucketWait(b *testing.B) {
 	b.ReportMetric(float64(waiting.Load())/float64(b.N), "acquire-ns/op")
 }
 
-// BenchmarkDecorFSCreateUnlink covers the whole birth/publish/remove sequence,
-// including the decision records and the child bucket phase.
+// BenchmarkDecorFSCreateUnlink covers non-default owner creation and unlink.
 func BenchmarkDecorFSCreateUnlink(b *testing.B) {
 	var f fixture
 	f.open(b, b.TempDir(), b.TempDir())
@@ -107,6 +107,48 @@ func BenchmarkDecorFSCreateUnlink(b *testing.B) {
 		file.Close()
 		if err := f.root.Unlink("fresh", 0); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkDecorFSCreateUnlinkDefaultOwner covers the zero-lock 0:0 fast path.
+func BenchmarkDecorFSCreateUnlinkDefaultOwner(b *testing.B) {
+	var f fixture
+	f.open(b, b.TempDir(), b.TempDir())
+	b.ResetTimer()
+	for range b.N {
+		file, dataFD, err := f.root.Create("fresh", unix.O_RDWR, 0o600, 0, 0)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if dataFD >= 0 {
+			_ = unix.Close(dataFD)
+		}
+		file.Close()
+		if err := f.root.Unlink("fresh", 0); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDecorFSReadDir(b *testing.B) {
+	var f fixture
+	f.open(b, b.TempDir(), b.TempDir())
+	for i := range 100 {
+		if err := os.WriteFile(filepath.Join(f.path, fmt.Sprintf("entry-%03d", i)), nil, 0o600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	fd, err := f.root.Open(unix.O_RDONLY | unix.O_DIRECTORY)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	b.ResetTimer()
+	for range b.N {
+		entries, err := f.root.ReadDir(fd)
+		if err != nil || len(entries) != 100 {
+			b.Fatalf("readdir: len=%d err=%v", len(entries), err)
 		}
 	}
 }

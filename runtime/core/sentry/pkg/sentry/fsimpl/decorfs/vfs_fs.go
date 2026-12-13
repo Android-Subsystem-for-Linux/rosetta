@@ -19,7 +19,11 @@ import (
 
 const Name = "decorfs"
 
-const defaultMaxCachedDentries = 1000
+const (
+	defaultMaxCachedDentries   = 1000
+	exclusiveMaxCachedDentries = 2048
+	maxNegChildrenPerDir       = 1024
+)
 
 // +stateify savable
 type dentryCache struct {
@@ -64,10 +68,11 @@ type filesystem struct {
 	hostUDS  config.HostUDS
 	hostFIFO config.HostFifo
 
-	// source and readonly locate the pinned host root; a restore resolves them
-	// again. Both are immutable.
+	// source, readonly and exclusive locate and configure the pinned host root;
+	// a restore resolves them again. All are immutable.
 	source        string
 	readonly      bool
+	exclusive     bool
 	resourceMount bool
 
 	// clock is a realtime clock used to set timestamps in file operations.
@@ -232,7 +237,9 @@ func (d *dentry) releaseExtraRefsRecursiveLocked(ctx context.Context) {
 		var children []*dentry
 		d.childrenMu.Lock()
 		for _, child := range d.children {
-			children = append(children, child)
+			if child != nil {
+				children = append(children, child)
+			}
 		}
 		d.childrenMu.Unlock()
 		for _, child := range children {

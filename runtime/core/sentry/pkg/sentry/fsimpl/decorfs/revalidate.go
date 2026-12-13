@@ -50,6 +50,9 @@ func (errRevalidationStepDone) Error() string {
 // Preconditions:
 //   - fs.renameMu must be locked.
 func (fs *filesystem) revalidatePath(ctx context.Context, rpOrig resolvingPath, start *dentry, ds **[]*dentry) error {
+	if fs.exclusive {
+		return nil
+	}
 	// Copy resolving path to walk the path for revalidation.
 	rp := rpOrig.copy()
 	err := fs.revalidate(ctx, rp, start, ds)
@@ -62,16 +65,16 @@ func (fs *filesystem) revalidatePath(ctx context.Context, rpOrig resolvingPath, 
 // Preconditions:
 //   - fs.renameMu must be locked.
 //   - parent must have up to date metadata.
-func (*filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFilesystem, parent *dentry, name string, ds **[]*dentry) error {
-	// Synthetic children cannot be replaced without replacing their parent.
-	if parent.inode.isSynthetic() {
+func (fs *filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFilesystem, parent *dentry, name string, ds **[]*dentry) error {
+	// Exclusive mounts and synthetic children are not modified externally.
+	if fs.exclusive || parent.inode.isSynthetic() {
 		return nil
 	}
 
 	parent.childrenMu.Lock()
 	child, ok := parent.children[name]
 	parent.childrenMu.Unlock()
-	if !ok {
+	if !ok || child == nil {
 		return nil
 	}
 
@@ -170,7 +173,7 @@ func (*filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *dent
 		d.childrenMu.Lock()
 		child, ok := d.children[name]
 		d.childrenMu.Unlock()
-		if !ok {
+		if !ok || child == nil {
 			// child is not cached, no need to validate any further.
 			return nil, errRevalidationStepDone{}
 		}
@@ -274,8 +277,12 @@ func (d *dentry) disownAllChildrenForInvalidation(_ context.Context, _ *vfs.Virt
 	d.childrenMu.Lock()
 	defer d.childrenMu.Unlock()
 	for name, child := range d.children {
-		children = append(children, child)
 		delete(d.children, name)
+		if child == nil {
+			d.negChildren--
+			continue
+		}
+		children = append(children, child)
 		if child.inode.isSynthetic() {
 			child.deleteSynthetic(d, ds)
 		}

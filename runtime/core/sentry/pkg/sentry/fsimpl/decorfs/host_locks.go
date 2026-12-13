@@ -19,7 +19,7 @@ import (
 // readers share the single kernel SH taken by the first of them.
 type bucket struct {
 	path    string
-	table   *bucketTable // nil for the name barrier
+	table   *bucketTable
 	file    *os.File
 	openMu  sync.Mutex
 	gate    sync.RWMutex
@@ -51,7 +51,7 @@ func (b *bucket) lock(write bool) error {
 			b.gate.Unlock()
 			return err
 		}
-		b.enter()
+		b.table.enter()
 		return nil
 	}
 	b.gate.RLock()
@@ -64,10 +64,8 @@ func (b *bucket) lock(write bool) error {
 		}
 	}
 	b.readers++
-	if b.table != nil {
-		b.table.read()
-		b.table.state.settle(b.table.index)
-	}
+	b.table.read()
+	b.table.state.settle(b.table.index)
 	return nil
 }
 
@@ -81,33 +79,23 @@ func (b *bucket) tryLock() (bool, error) {
 	}
 	if err := b.flock(unix.LOCK_EX | unix.LOCK_NB); err != nil {
 		b.gate.Unlock()
-		if errors.Is(err, unix.EWOULDBLOCK) {
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
 			return false, nil
 		}
 		return false, err
 	}
-	b.enter()
+	b.table.enter()
 	return true, nil
-}
-
-func (b *bucket) enter() {
-	if b.table != nil {
-		b.table.enter()
-	}
 }
 
 func (b *bucket) unlock(write bool) {
 	if write {
-		if b.table != nil {
-			b.table.leave()
-		}
+		b.table.leave()
 		_ = b.flock(unix.LOCK_UN)
 		b.gate.Unlock()
 		return
 	}
-	if b.table != nil {
-		b.table.done()
-	}
+	b.table.done()
 	b.readMu.Lock()
 	b.readers--
 	if b.readers == 0 {
@@ -126,92 +114,39 @@ func (b *bucket) flock(operation int) error {
 	}
 }
 
-// A create keeps the name barrier while switching from parent to child
-// buckets. Other operations release both together.
-type fileLease struct {
-	fs             *Host
-	namespace      bool
-	exclusive      bool
-	releaseBuckets func()
-}
-
-func (l fileLease) releaseNamespace() {
-	if l.namespace {
-		l.fs.namespace.unlock(l.exclusive)
-	}
-	l.fs.lifetime.RUnlock()
-}
-
-func (l fileLease) release() {
-	l.releaseBuckets()
-	l.releaseNamespace()
-}
-
 func (fs *Host) lockFiles(write bool, files ...*HostFile) (func(), error) {
-	lease, err := fs.lockSet(write, false, files...)
-	if err != nil {
-		return nil, err
-	}
-	return lease.release, nil
-}
-
-// lockSet takes the buckets of files. Writers also hold the name barrier SH,
-// so recovery and directory moves drain them by taking it EX. Readers skip the
-// barrier unless a pending decision sends them to recovery.
-func (fs *Host) lockSet(write, exclusive bool, files ...*HostFile) (fileLease, error) {
-	indices := make([]uint8, 0, len(files))
-	ids := make([]fileID, 0, len(files))
+	var buf [4]uint8
+	indices := buf[:0]
 	for _, f := range files {
 		if f.fs != fs {
-			return fileLease{}, unix.EXDEV
+			return nil, unix.EXDEV
 		}
 		indices = append(indices, f.id.bucket())
-		ids = append(ids, f.id)
 	}
-	if exclusive {
-		ids = nil // Directory moves must settle every recorded locator.
-	}
+	return fs.lockBuckets(write, indices...)
+}
+
+func (fs *Host) lockBuckets(write bool, indices ...uint8) (func(), error) {
 	fs.lifetime.RLock()
 	if fs.closed {
 		fs.lifetime.RUnlock()
-		return fileLease{}, unix.EBADF
+		return nil, unix.EBADF
 	}
-	for {
-		lease := fileLease{fs: fs, namespace: write || exclusive, exclusive: exclusive}
-		if lease.namespace {
-			if err := fs.namespace.lock(exclusive); err != nil {
-				fs.lifetime.RUnlock()
-				return fileLease{}, err
-			}
-		}
-		if exclusive {
-			if err := fs.recoverLocked(ids, files...); err != nil {
-				lease.releaseNamespace()
-				return fileLease{}, err
-			}
-		}
-		release, err := fs.acquireBuckets(write, indices...)
-		if err != nil {
-			lease.releaseNamespace()
-			return fileLease{}, err
-		}
-		lease.releaseBuckets = release
-		if exclusive || !slices.ContainsFunc(indices, func(i uint8) bool { return fs.store.pending(i) != 0 }) {
-			return lease, nil
-		}
-		// Recovery needs EX. Release all buckets before the barrier, and keep
-		// EX for this access so a new decision cannot race the handoff.
+	release, err := fs.acquireBuckets(write, indices...)
+	if err != nil {
+		fs.lifetime.RUnlock()
+		return nil, err
+	}
+	return func() {
 		release()
-		if lease.namespace {
-			fs.namespace.unlock(false)
-		}
-		exclusive = true
-	}
+		fs.lifetime.RUnlock()
+	}, nil
 }
 
 func (fs *Host) acquireBuckets(write bool, indices ...uint8) (func(), error) {
 	slices.Sort(indices)
-	var ordered []*bucket
+	var buf [4]*bucket
+	ordered := buf[:0]
 	for i, index := range indices {
 		if i == 0 || index != indices[i-1] {
 			ordered = append(ordered, &fs.buckets[index])
@@ -233,11 +168,65 @@ func (fs *Host) acquireBuckets(write bool, indices ...uint8) (func(), error) {
 	return unlock, nil
 }
 
+// lockL2SConvert serializes first-time l2s hardlink conversions across
+// processes via the state page file descriptor, ahead of any bucket lock.
+func (fs *Host) lockL2SConvert() (func(), error) {
+	fs.lifetime.RLock()
+	if fs.closed {
+		fs.lifetime.RUnlock()
+		return nil, unix.EBADF
+	}
+	fs.l2sMu.Lock()
+	if err := fs.store.state.flock(unix.LOCK_EX); err != nil {
+		fs.l2sMu.Unlock()
+		fs.lifetime.RUnlock()
+		return nil, err
+	}
+	fs.store.state.bumpL2SConvertSeq()
+	fs.store.state.setL2SConverting(1)
+	return func() {
+		fs.store.state.setL2SConverting(0)
+		_ = fs.store.state.flock(unix.LOCK_UN)
+		fs.l2sMu.Unlock()
+		fs.lifetime.RUnlock()
+	}, nil
+}
+
+// waitL2SConvert waits for any in-flight first-time l2s conversion to finish,
+// or clears the flag immediately if the previous converter died.
+func (fs *Host) waitL2SConvert() error {
+	if fs.store.state.l2sConverting() == 0 {
+		return nil
+	}
+	fs.lifetime.RLock()
+	if fs.closed {
+		fs.lifetime.RUnlock()
+		return unix.EBADF
+	}
+	defer fs.lifetime.RUnlock()
+	fs.l2sMu.Lock()
+	defer fs.l2sMu.Unlock()
+	err := fs.store.state.flock(unix.LOCK_EX | unix.LOCK_NB)
+	if err == nil {
+		fs.store.state.setL2SConverting(0)
+		_ = fs.store.state.flock(unix.LOCK_UN)
+		return nil
+	}
+	if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+		return err
+	}
+	if err := fs.store.state.flock(unix.LOCK_SH); err != nil {
+		return err
+	}
+	_ = fs.store.state.flock(unix.LOCK_UN)
+	return nil
+}
+
 // observe runs a read-only observation of files without kernel leases. Writers
 // move the lease sequence of their buckets on entry and exit, so a run that saw
-// the same even value before and after, with no pending decision, read a state
-// no writer touched. Otherwise observe repeats it under shared leases: fn may
-// run twice and must release what an earlier run produced.
+// the same even value before and after read a state no writer touched.
+// Otherwise observe repeats it under shared leases: fn may run twice and must
+// release what an earlier run produced.
 func (fs *Host) observe(fn func() error, files ...*HostFile) error {
 	var buffer [2]uint8
 	indices := buffer[:0]
@@ -259,12 +248,11 @@ func (fs *Host) observe(fn func() error, files ...*HostFile) error {
 	state := fs.store.state
 	stable := true
 	for _, index := range indices {
-		// The gate keeps this process's writers out of the run.
 		fs.buckets[index].gate.RLock()
 		fs.store.tables[index].read()
 		lease := state.lease(index)
 		leases = append(leases, lease)
-		stable = stable && lease&1 == 0 && state.pending(index) == 0
+		stable = stable && lease&1 == 0
 	}
 	var err error
 	if stable {

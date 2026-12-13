@@ -41,8 +41,9 @@
 
 ## 文件元数据
 
-- 宿主文件由 Sentry 进程内的 decorfs 原生 VFS 实现；宿主 FD 保存真实内容、inode、mode、大小和时间，稀疏 owner、guest xattr、l2s 与恢复信息由 decorfs 存在与 `files/` 同级的 `filesystem/`。没有独立 FileBackend、Gofer 文件进程、LISAFS 文件通道或树内可选后端回退。
-- 虚拟所有权/xattr 以真实 dev/ino 关联，不含 container_id；跨容器 hardlink/bind/l2s 共享，容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效；确认新 inode 创建时重置同 ID 旧记录。宿主绕过 decorfs 的删除重建保留同类限制；不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
+- 宿主文件由 Sentry 进程内的 decorfs 原生 VFS 实现；宿主 FD 保存真实内容、inode、mode、大小和时间，稀疏 owner、guest xattr 与 l2s 计数由 decorfs 存在与 `files/` 同级的 `filesystem/`（`AFS2`/`AFM2` 最终一致性布局，不写跨步待办事务日志，由启动 Quick Scrub 与定期/崩溃后全量 `Scrub` 校准修复并回收死槽）。没有独立 FileBackend、Gofer 文件进程、LISAFS 文件通道或树内可选后端回退。
+- 容器 rootfs 与 overlay 镜像层使用 `Exclusive` VFS 缓存（正/负 dentry、元数据、dirents 与 xattr，借每桶 `attrEpoch` 检测跨挂载变更）；OCI bind 挂载使用 `Shared` 重验证模式。
+- 虚拟所有权/xattr 以真实 dev/ino 关联，不含 container_id；跨容器 hardlink/bind/l2s 共享，容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效；确认新 inode 创建时仅在存在旧槽或非默认 owner 时才取子桶 EX 重置。宿主绕过 decorfs 的删除重建保留同类限制；不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
 
 ## 内存
 

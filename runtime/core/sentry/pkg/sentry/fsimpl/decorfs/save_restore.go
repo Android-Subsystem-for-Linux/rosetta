@@ -227,7 +227,12 @@ func (d *dentry) prepareSaveRecursive(ctx context.Context) error {
 	d.saveHandleRW()
 	d.childrenMu.Lock()
 	defer d.childrenMu.Unlock()
-	for _, child := range d.children {
+	for name, child := range d.children {
+		if child == nil {
+			delete(d.children, name)
+			d.negChildren--
+			continue
+		}
 		if err := child.prepareSaveRecursive(ctx); err != nil {
 			return err
 		}
@@ -425,7 +430,8 @@ func (d *dentry) restoreFile(ctx context.Context, opts *vfs.CompleteRestoreOptio
 // restoreFile takes ownership of file.
 func (i *hostInode) restoreFile(ctx context.Context, file *HostFile, opts *vfs.CompleteRestoreOptions, d *dentry) error {
 	var stat unix.Statx_t
-	if err := file.Stat(file.FD(), &stat); err != nil {
+	hasXattrs, epoch, err := file.statWithHint(file.FD(), &stat)
+	if err != nil {
 		file.Close()
 		return fmt.Errorf("failed to stat %q in mount %q: %w", genericDebugPathname(i.fs, d), i.fs.source, err)
 	}
@@ -464,6 +470,9 @@ func (i *hostInode) restoreFile(ctx context.Context, file *HostFile, opts *vfs.C
 	}
 	if !i.isSynthetic() {
 		i.updateMetadataFromStatxLocked(&stat)
+		i.attrEpoch.Store(epoch)
+		i.xattrsLoaded = !hasXattrs
+		i.xattrs = nil
 	}
 
 	if rw, ok := i.fs.savedDentryRW[d]; ok {

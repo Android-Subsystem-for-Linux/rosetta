@@ -269,6 +269,7 @@ go_test(
     srcs = [
         "connect_test.go",
         "decorfs_android_test.go",
+        "decorfs_exclusive_test.go",
         "decorfs_revalidate_test.go",
         "decorfs_test.go",
         "kernel_test.go",

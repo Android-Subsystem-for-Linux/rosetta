@@ -160,7 +160,7 @@ func TestFailedInitKeepsRuntimeMountReference(t *testing.T) {
 	})
 }
 
-func newBootProbeRuntime(t *testing.T, p platform.Platform, root string, readonly bool, resources assets.Resources, dataDir string, extraMounts ...specs.Mount) *Runtime {
+func newBootProbeRuntime(t testing.TB, p platform.Platform, root string, readonly bool, resources assets.Resources, dataDir string, extraMounts ...specs.Mount) *Runtime {
 	t.Helper()
 	spec := &specs.Spec{
 		Version: "1.0.2",

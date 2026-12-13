@@ -113,9 +113,8 @@ func (t *bucketTable) close() error {
 // attach maps the table's current generation. Without a lease, an observation
 // can attach while a peer rewrites the table, which bumps the generation before
 // the rename: a lease that is odd or moves during the open means the generation
-// may not name the file opened. attach then maps nothing and fails, and the
-// observation is repeated under a shared lease, which also settles a writer
-// that died.
+// may not name the file opened. attach then fails with EAGAIN so observe retries
+// under a shared lease.
 func (t *bucketTable) attach() error {
 	generation := t.state.generation(t.index)
 	m := t.current()
@@ -125,7 +124,6 @@ func (t *bucketTable) attach() error {
 	if m == nil && t.absent.Load() && generation == 0 && !t.state.created(t.index) {
 		return nil
 	}
-	// Readers can be the first to attach to the same generation.
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	lease := t.state.lease(t.index)
@@ -189,15 +187,9 @@ func (t *bucketTable) rewrite(capacity uint64, size int64) error {
 		_ = os.Remove(temp)
 		return err
 	}
-	// Lease holders cannot remap until rename succeeds or the writer exits, and
-	// an observation that maps meanwhile sees the lease move and discards it.
-	// Either way readers reopen the authoritative path.
 	t.state.bumpGeneration(t.index)
 	next.generation = t.state.generation(t.index)
-	if err = faultAt("rewrite"); err == nil {
-		err = os.Rename(temp, t.path)
-	}
-	if err != nil {
+	if err := os.Rename(temp, t.path); err != nil {
 		_ = unix.Munmap(next.data)
 		_ = os.Remove(temp)
 		return err
@@ -205,13 +197,25 @@ func (t *bucketTable) rewrite(capacity uint64, size int64) error {
 	t.mu.Lock()
 	err = t.replace(next)
 	t.mu.Unlock()
-	return errors.Join(err, syncDir(t.dir))
+	return err
 }
 
-// sync persists the current mapping. It also covers what this process wrote
-// through an earlier one: a peer that replaced it copied those writes and
-// synced the new file before the rename. The caller holds a lease or the
-// lifetime lock, so no writer of this process runs meanwhile.
+// compact rewrites the bucket table to eliminate tombstones and arena waste and
+// shrink capacity back toward metaMinSlots when mostly empty. Caller holds EX.
+func (t *bucketTable) compact() error {
+	m := t.current()
+	if m == nil {
+		return nil
+	}
+	capacity := uint64(metaMinSlots)
+	for capacity < metaMaxSlots && (m.used()+1)*4 > capacity*3 {
+		capacity *= 2
+	}
+	return t.rewrite(capacity, tableSize(capacity, m.liveBytes()+arenaHeadroom))
+}
+
+// sync persists the current mapping. The caller holds a lease or the lifetime
+// lock, so no writer of this process runs meanwhile.
 func (t *bucketTable) sync() error {
 	if m := t.current(); m != nil {
 		if err := unix.Msync(m.data, unix.MS_SYNC); err != nil {
@@ -282,20 +286,6 @@ func (m *tableMapping) copyTo(next *tableMapping) error {
 		next.storeSlot(index, slot)
 		next.setUsed(next.used() + 1)
 	}
-	for _, record := range m.records() {
-		if _, err := next.writeRecordSlot(record, &arena); err != nil {
-			return err
-		}
-	}
 	next.setArena(arena)
 	return nil
-}
-
-func syncDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dir.Close() }()
-	return dir.Sync()
 }

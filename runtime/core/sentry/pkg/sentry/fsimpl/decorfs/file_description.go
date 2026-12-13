@@ -36,7 +36,8 @@ func (fd *fileDescription) Stat(ctx context.Context, opts vfs.StatOptions) (linu
 	if d.inode.hostFile() != nil {
 		validMask |= linux.STATX_NLINK
 	}
-	if !d.inode.isSynthetic() && opts.Mask&validMask != 0 && opts.Sync != linux.AT_STATX_DONT_SYNC {
+	if !d.inode.isSynthetic() && opts.Mask&validMask != 0 && opts.Sync != linux.AT_STATX_DONT_SYNC &&
+		(opts.Sync == linux.AT_STATX_FORCE_SYNC || d.inode.needsHostRefresh()) {
 		// Prefer a stream's opened FD when refreshing its host metadata.
 		var err error
 		if sffd, ok := fd.vfsfd.Impl().(*specialFileFD); ok {

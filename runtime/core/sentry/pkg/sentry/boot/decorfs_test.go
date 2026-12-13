@@ -28,6 +28,10 @@ func mountDecorFSProbe(t *testing.T, source string, readonly, requireDirectory b
 }
 
 func mountDecorFSProbePolicies(t *testing.T, source string, readonly, requireDirectory bool, hostUDS, hostFIFO string, beforeMount func(), verify func(*Runtime)) {
+	mountDecorFSProbeOptions(t, source, readonly, false, requireDirectory, hostUDS, hostFIFO, beforeMount, verify)
+}
+
+func mountDecorFSProbeOptions(t testing.TB, source string, readonly, exclusive, requireDirectory bool, hostUDS, hostFIFO string, beforeMount func(), verify func(*Runtime)) {
 	t.Helper()
 	resources := assets.New(nil)
 	runtime := newBootProbeRuntime(t, bootProbePlatform{}, source, readonly, resources, t.TempDir())
@@ -35,7 +39,7 @@ func mountDecorFSProbePolicies(t *testing.T, source string, readonly, requireDir
 	fs := runtime.Kernel.VFS()
 	ft := runtime.decorfs
 	prepared, err := ft.PrepareMount(decorfs.MountOptions{
-		Source: source, ReadOnly: readonly, RequireDirectory: requireDirectory,
+		Source: source, ReadOnly: readonly, Exclusive: exclusive, RequireDirectory: requireDirectory,
 		HostUDS: hostUDS, HostFIFO: hostFIFO,
 	})
 	if err != nil {
@@ -72,7 +76,7 @@ func decorFSProbePath(root vfs.VirtualDentry, path string) *vfs.PathOperation {
 	return &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(path)}
 }
 
-func decorFSProbeRoot(t *testing.T, runtime *Runtime) vfs.VirtualDentry {
+func decorFSProbeRoot(t testing.TB, runtime *Runtime) vfs.VirtualDentry {
 	t.Helper()
 	root := runtime.rootMount.Root(runtime.Kernel.SupervisorContext())
 	t.Cleanup(func() { root.DecRef(runtime.Kernel.SupervisorContext()) })

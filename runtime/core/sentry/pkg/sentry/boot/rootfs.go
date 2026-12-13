@@ -32,9 +32,9 @@ func SourcesForSpec(spec *specs.Spec, rootfs *hostedpb.Rootfs) (Sources, error) 
 	if spec == nil || spec.Root == nil {
 		return Sources{}, fmt.Errorf("boot: OCI root missing")
 	}
-	source := func(path string, readonly, directory bool) decorfs.MountOptions {
+	source := func(path string, readonly, directory, exclusive bool) decorfs.MountOptions {
 		return decorfs.MountOptions{
-			Source: path, ReadOnly: readonly, RequireDirectory: directory,
+			Source: path, ReadOnly: readonly, Exclusive: exclusive, RequireDirectory: directory,
 			HostUDS:  spec.Annotations["dev.gvisor.flag.host-uds"],
 			HostFIFO: spec.Annotations["dev.gvisor.flag.host-fifo"],
 		}
@@ -45,14 +45,14 @@ func SourcesForSpec(spec *specs.Spec, rootfs *hostedpb.Rootfs) (Sources, error) 
 		if !path.IsAbs(spec.Root.Path) {
 			return Sources{}, fmt.Errorf("boot: OCI root path must be absolute: %q", spec.Root.Path)
 		}
-		result.Root = []decorfs.MountOptions{source(spec.Root.Path, spec.Root.Readonly, true)}
+		result.Root = []decorfs.MountOptions{source(spec.Root.Path, spec.Root.Readonly, true, true)}
 	case 1:
 		layers, overlay, err := rootLayers(mounts[0])
 		if err != nil {
 			return Sources{}, err
 		}
 		for _, layer := range layers {
-			result.Root = append(result.Root, source(layer.path, layer.readonly, true))
+			result.Root = append(result.Root, source(layer.path, layer.readonly, true, true))
 		}
 		result.Overlay = overlay
 	default:
@@ -65,7 +65,7 @@ func SourcesForSpec(spec *specs.Spec, rootfs *hostedpb.Rootfs) (Sources, error) 
 		if !path.IsAbs(mount.Source) {
 			return Sources{}, fmt.Errorf("boot: bind source must be absolute: %q", mount.Source)
 		}
-		result.Binds = append(result.Binds, source(mount.Source, readOnly(mount.Options), false))
+		result.Binds = append(result.Binds, source(mount.Source, readOnly(mount.Options), false, false))
 	}
 	return result, nil
 }

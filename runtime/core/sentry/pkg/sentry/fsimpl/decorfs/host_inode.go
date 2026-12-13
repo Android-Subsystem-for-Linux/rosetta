@@ -52,7 +52,8 @@ type hostInode struct {
 // newHostDentry consumes file.
 func (fs *filesystem) newHostDentry(file *HostFile) (*dentry, error) {
 	var stat unix.Statx_t
-	if err := file.Stat(file.FD(), &stat); err != nil {
+	hasXattrs, epoch, err := file.statWithHint(file.FD(), &stat)
+	if err != nil {
 		log.Warningf("failed to stat FD %d: %v", file.FD(), err)
 		file.Close()
 		return nil, err
@@ -80,7 +81,7 @@ func (fs *filesystem) newHostDentry(file *HostFile) (*dentry, error) {
 	// can return the same device ID and inode number from a stat call.
 	temp.d.inode = fs.getOrCreateInode(inoKey /* dontCache = */, isDir,
 		file.Close,
-		func() *inode { return temp.i.initHost(fs, file, &stat, inoKey) })
+		func() *inode { return temp.i.initHost(fs, file, &stat, inoKey, hasXattrs, epoch) })
 
 	temp.d.init()
 	// If this dentry adopted a cached inode that already carries a bound-socket
@@ -97,18 +98,20 @@ func (fs *filesystem) newHostDentry(file *HostFile) (*dentry, error) {
 }
 
 // initHost runs before the inode is published.
-func (i *hostInode) initHost(fs *filesystem, file *HostFile, stat *unix.Statx_t, key inoKey) *inode {
+func (i *hostInode) initHost(fs *filesystem, file *HostFile, stat *unix.Statx_t, key inoKey, hasXattrs bool, epoch uint32) *inode {
 	*i = hostInode{
 		inode: inode{
-			fs:        fs,
-			inoKey:    key,
-			ino:       fs.inoFromKey(key),
-			rdevMajor: stat.Rdev_major,
-			rdevMinor: stat.Rdev_minor,
-			mode:      atomicbitops.FromUint32(uint32(stat.Mode)),
-			uid:       atomicbitops.FromUint32(stat.Uid),
-			gid:       atomicbitops.FromUint32(stat.Gid),
-			blockSize: atomicbitops.FromUint32(uint32(hostarch.PageSize)),
+			fs:           fs,
+			inoKey:       key,
+			ino:          fs.inoFromKey(key),
+			rdevMajor:    stat.Rdev_major,
+			rdevMinor:    stat.Rdev_minor,
+			mode:         atomicbitops.FromUint32(uint32(stat.Mode)),
+			uid:          atomicbitops.FromUint32(stat.Uid),
+			gid:          atomicbitops.FromUint32(stat.Gid),
+			blockSize:    atomicbitops.FromUint32(uint32(hostarch.PageSize)),
+			attrEpoch:    atomicbitops.FromUint32(epoch),
+			xattrsLoaded: !hasXattrs,
 		},
 		file: file,
 	}
@@ -186,7 +189,7 @@ func (i *hostInode) updateMetadataLocked(h handle) error {
 	}
 
 	var stat unix.Statx_t
-	err := i.file.Stat(int(h.fd), &stat)
+	hasXattrs, epoch, err := i.file.statWithHint(int(h.fd), &stat)
 	if handleMuRLocked {
 		// handleMu must be released before updateMetadataFromStatxLocked().
 		i.handleMu.RUnlock() // +checklocksforce: complex case.
@@ -195,6 +198,9 @@ func (i *hostInode) updateMetadataLocked(h handle) error {
 		return err
 	}
 	i.updateMetadataFromStatxLocked(&stat)
+	i.attrEpoch.Store(epoch)
+	i.xattrsLoaded = !hasXattrs
+	i.xattrs = nil
 	return nil
 }
 

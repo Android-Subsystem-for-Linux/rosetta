@@ -90,30 +90,53 @@ func (s *store) close() error {
 
 func (s *store) table(id fileID) *bucketTable { return s.tables[id.bucket()] }
 
-func (s *store) pending(bucket uint8) uint16 { return s.state.pending(bucket) }
+// hasSlot reports whether id currently has a metadata slot. When the bucket has
+// never been created, this returns false with a single bitmap test.
+func (s *store) hasSlot(id fileID) (bool, error) {
+	if !s.state.created(id.bucket()) {
+		return false, nil
+	}
+	_, found, err := s.table(id).slot(id)
+	return found, err
+}
 
-func (s *store) attributes(id fileID) (ownership, linkCount, bool, error) {
+func (s *store) hasCap(id fileID) (bool, error) {
+	bucket := id.bucket()
+	if s.state.capTotal() == 0 || s.state.bucketCap(bucket) == 0 {
+		return false, nil
+	}
+	slot, found, err := s.table(id).slot(id)
+	if err != nil || !found {
+		return false, err
+	}
+	return slot.has(metaFlagCap), nil
+}
+
+func (s *store) attributes(id fileID) (ownership, linkCount, bool, bool, error) {
 	row := linkCount{id: id}
+	if !s.state.created(id.bucket()) {
+		return ownership{}, row, false, false, nil
+	}
 	slot, found, err := s.table(id).slot(id)
 	if err != nil {
-		return ownership{}, row, false, err
+		return ownership{}, row, false, false, err
 	}
 	if !found {
-		return ownership{}, row, false, nil
+		return ownership{}, row, false, false, nil
 	}
 	owner := ownership{uid: slot.uid, gid: slot.gid, hasUID: slot.has(metaFlagUID), hasGID: slot.has(metaFlagGID)}
 	if slot.links != 0 {
 		row.count = int64(slot.links)
 		row.object = hex.EncodeToString(slot.object[:])
 		if row.count <= 0 || row.count >= int64(^uint32(0)) {
-			return ownership{}, linkCount{}, false, unix.EIO
+			return ownership{}, linkCount{}, false, false, unix.EIO
 		}
 	}
-	return owner, row, slot.links != 0, nil
+	return owner, row, slot.links != 0, slot.has(metaFlagXattr), nil
 }
 
 func (s *store) findLink(id fileID) (linkCount, bool, error) {
-	_, row, linked, err := s.attributes(id)
+	_, row, linked, _, err := s.attributes(id)
 	if err != nil || !linked {
 		return row, false, err
 	}
@@ -121,6 +144,9 @@ func (s *store) findLink(id fileID) (linkCount, bool, error) {
 }
 
 func (s *store) current(id fileID) (metaSlot, []attribute, error) {
+	if !s.state.created(id.bucket()) {
+		return metaSlot{}, nil, nil
+	}
 	table := s.table(id)
 	slot, found, err := table.slot(id)
 	if err != nil {
@@ -140,11 +166,37 @@ func (s *store) current(id fileID) (metaSlot, []attribute, error) {
 	return slot, attrs, nil
 }
 
-func (s *store) write(id fileID, slot metaSlot, attrs []attribute) error {
-	if len(attrs) == 0 {
-		return s.table(id).put(id, slot, []byte{}, slot.flags == 0 && slot.links == 0)
+func (s *store) putSlot(id fileID, slot metaSlot, blob []byte, remove bool) error {
+	prev, existed, err := s.table(id).put(id, slot, blob, remove)
+	if err != nil {
+		return err
 	}
-	return s.table(id).put(id, slot, encodeAttributes(attrs), false)
+	hadCap := existed && prev.has(metaFlagCap)
+	hasCap := !remove && slot.has(metaFlagCap)
+	bucket := id.bucket()
+	switch {
+	case !hadCap && hasCap:
+		s.state.addCap(bucket, +1)
+	case hadCap && !hasCap:
+		s.state.addCap(bucket, -1)
+	}
+	s.state.bumpAttr(bucket)
+	return nil
+}
+
+func (s *store) write(id fileID, slot metaSlot, attrs []attribute) error {
+	slot.flags &^= metaFlagCap | metaFlagXattr
+	if len(attrs) == 0 {
+		return s.putSlot(id, slot, []byte{}, slot.flags == 0 && slot.links == 0)
+	}
+	slot.flags |= metaFlagXattr
+	for _, item := range attrs {
+		if item.name == linux.XATTR_SECURITY_CAPABILITY {
+			slot.flags |= metaFlagCap
+			break
+		}
+	}
+	return s.putSlot(id, slot, encodeAttributes(attrs), false)
 }
 
 func (s *store) setOwner(id fileID, uid, gid, defaultUID, defaultGID uint32) error {
@@ -183,12 +235,7 @@ func (s *store) birth(id fileID, uid, gid, defaultUID, defaultGID uint32) error 
 		slot.gid = gid
 		slot.flags |= metaFlagGID
 	}
-	if slot.flags == 0 {
-		// Nothing to remember: a proven new inode must not inherit the previous
-		// occupant's slot, and it must not reserve one of its own.
-		return s.table(id).put(id, metaSlot{}, nil, true)
-	}
-	return s.table(id).put(id, slot, nil, false)
+	return s.putSlot(id, slot, nil, slot.flags == 0)
 }
 
 func (s *store) get(id fileID, name string, size uint64) (string, error) {
@@ -208,12 +255,16 @@ func (s *store) get(id fileID, name string, size uint64) (string, error) {
 	return "", unix.ENODATA
 }
 
-func (s *store) has(id fileID, name string) (bool, error) {
-	_, err := s.get(id, name, 0)
-	if errors.Is(err, unix.ENODATA) {
-		return false, nil
+func (s *store) allXattrs(id fileID) (map[string]string, error) {
+	_, attrs, err := s.current(id)
+	if err != nil || len(attrs) == 0 {
+		return nil, err
 	}
-	return err == nil, err
+	out := make(map[string]string, len(attrs))
+	for _, item := range attrs {
+		out[item.name] = item.value
+	}
+	return out, nil
 }
 
 func (s *store) set(id fileID, name, value string, flags uint32) error {
@@ -299,8 +350,6 @@ func (s *store) changeLink(id fileID, row linkCount, count int64) error {
 }
 
 func (s *store) insertLink(id fileID, row linkCount) error { return s.changeLink(id, row, row.count) }
-
-func hexObject(object [16]byte) string { return hex.EncodeToString(object[:]) }
 
 func decodeObject(object string) []byte {
 	decoded, err := hex.DecodeString(object)

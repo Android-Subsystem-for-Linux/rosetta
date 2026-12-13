@@ -30,6 +30,19 @@ func (f *HostFile) GetXattr(name string, size uint64) (string, error) {
 	return value, err
 }
 
+func (f *HostFile) allXattrs() (map[string]string, error) {
+	if !f.fs.store.state.created(f.id.bucket()) {
+		return nil, nil
+	}
+	var attrs map[string]string
+	err := f.fs.observe(func() error {
+		var err error
+		attrs, err = f.fs.store.allXattrs(f.id)
+		return err
+	}, f)
+	return attrs, err
+}
+
 func (f *HostFile) manageable() error {
 	if f.readonly {
 		return unix.EROFS
@@ -94,14 +107,18 @@ func (f *HostFile) RemoveXattr(name string) error {
 	return f.fs.store.remove(f.id, name, false)
 }
 
-// DropCapability clears the capability xattr before a data write that holds no
-// lease. Almost no file carries one, so an observation decides whether the
-// exclusive lease is needed at all.
+// DropCapability clears the capability xattr before a data write. When no
+// inode in the host or bucket carries security.capability (the 99.99% case),
+// a single atomic load returns immediately without locking or observing.
 func (f *HostFile) DropCapability() error {
+	state := f.fs.store.state
+	if state.capTotal() == 0 || state.bucketCap(f.id.bucket()) == 0 {
+		return nil
+	}
 	var present bool
 	if err := f.fs.observe(func() error {
 		var err error
-		present, err = f.fs.store.has(f.id, linux.XATTR_SECURITY_CAPABILITY)
+		present, err = f.fs.store.hasCap(f.id)
 		return err
 	}, f); err != nil || !present {
 		return err
@@ -116,6 +133,10 @@ func (f *HostFile) DropCapability() error {
 
 // dropCapabilityLocked requires the inode bucket lease.
 func (f *HostFile) dropCapabilityLocked() error {
+	state := f.fs.store.state
+	if state.capTotal() == 0 || state.bucketCap(f.id.bucket()) == 0 {
+		return nil
+	}
 	return f.fs.store.remove(f.id, linux.XATTR_SECURITY_CAPABILITY, true)
 }
 
@@ -192,6 +213,7 @@ func (f *HostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 			failed |= stat.Mask
 		}
 	}
+	f.bumpAttr()
 	return failed, failure
 }
 
@@ -238,6 +260,9 @@ func (f *HostFile) clearModePrivileges() (uint32, error) {
 	defer unlock()
 	var stat linux.Statx
 	err = f.setModeLocked(&stat, true)
+	if err == nil {
+		f.bumpAttr()
+	}
 	return uint32(stat.Mode), err
 }
 

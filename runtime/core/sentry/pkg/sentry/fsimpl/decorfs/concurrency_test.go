@@ -13,40 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestLiveCreateSurvivesPeerRecovery(t *testing.T) {
-	data, path := t.TempDir(), t.TempDir()
-	var writer, peer fixture
-	writer.open(t, data, path)
-	peer.open(t, data, path)
-	writer.fs.onStep = func(point string, _ *operation) {
-		if point != "created" {
-			return
-		}
-		// A peer can run recovery precisely when its independent directory FD gets EX.
-		switch err := peer.fs.namespace.flock(unix.LOCK_EX | unix.LOCK_NB); err {
-		case unix.EWOULDBLOCK:
-		case nil:
-			if err := peer.fs.recoverLocked(nil); err != nil {
-				t.Error(err)
-			}
-			if err := peer.fs.namespace.flock(unix.LOCK_UN); err != nil {
-				t.Error(err)
-			}
-		default:
-			t.Error(err)
-		}
-	}
-	file, fd, err := writer.root.Create("new", unix.O_RDWR, 0o600, 42, 43)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file.Close()
-	_ = unix.Close(fd)
-	if stat := peer.stat(peer.lookup("new")); stat.Uid != 42 || stat.Gid != 43 {
-		t.Fatalf("published owner: %d:%d", stat.Uid, stat.Gid)
-	}
-}
-
 func TestObservationOverlappingPeerWriterRunsUnderLease(t *testing.T) {
 	data, path := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(path, "file"), nil, 0o600); err != nil {
@@ -85,7 +51,7 @@ func TestObservationOverlappingPeerWriterRunsUnderLease(t *testing.T) {
 	}
 }
 
-func TestRecoveryWaitsForAncestorMetadataReaders(t *testing.T) {
+func TestRestrictedPathWaitsForAncestorMetadataReaders(t *testing.T) {
 	data, path := t.TempDir(), t.TempDir()
 	directory := filepath.Join(path, "restricted")
 	if err := os.Mkdir(directory, 0o700); err != nil {
@@ -94,9 +60,9 @@ func TestRecoveryWaitsForAncestorMetadataReaders(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "file"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var reader, recovery fixture
+	var reader, walker fixture
 	reader.open(t, data, path)
-	recovery.open(t, data, path)
+	walker.open(t, data, path)
 	ancestor := reader.lookup("restricted")
 	t.Cleanup(func() {
 		if err := os.Chmod(directory, 0o700); err != nil {
@@ -111,19 +77,14 @@ func TestRecoveryWaitsForAncestorMetadataReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	added := make(chan struct{}, 1)
-	recovery.fs.onStep = func(point string, op *operation) {
-		if point == "mode-added" && op.Original == ancestor.id {
+	walker.fs.onDAC = func(point string, id fileID) {
+		if point == "mode-added" && id == ancestor.id {
 			added <- struct{}{}
 		}
 	}
 	done := make(chan error, 1)
 	go func() {
-		if err := recovery.fs.namespace.lock(true); err != nil {
-			done <- err
-			return
-		}
-		defer recovery.fs.namespace.unlock(true)
-		file, err := recovery.fs.openRecoveryPath(filepath.Join(directory, "file"), true)
+		file, err := walker.fs.openRestrictedPath(filepath.Join(directory, "file"), -1)
 		if file != nil {
 			file.Close()
 		}
@@ -142,15 +103,15 @@ func TestRecoveryWaitsForAncestorMetadataReaders(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("recovery did not finish after reader released")
+		t.Fatal("restricted path walk did not finish after reader released")
 	}
 	if premature {
-		t.Fatal("recovery changed ancestor mode while its metadata reader was active")
+		t.Fatal("restricted path walk changed ancestor mode while its metadata reader was active")
 	}
 	select {
 	case <-added:
 	default:
-		t.Fatal("recovery did not exercise temporary ancestor permissions")
+		t.Fatal("restricted path walk did not exercise temporary ancestor permissions")
 	}
 	if stat := reader.stat(ancestor); uint32(stat.Mode)&0o7777 != 0 {
 		t.Fatalf("ancestor mode not restored: %#o", stat.Mode)
@@ -186,8 +147,8 @@ func TestLookupPinsIdentityWhileChildAttributesRemainCoordinated(t *testing.T) {
 	var resumed sync.Once
 	release := func() { resumed.Do(func() { close(resume) }) }
 	defer release()
-	writer.fs.onStep = func(point string, op *operation) {
-		if point == "mode-added" && op.Original == original.id {
+	writer.fs.onDAC = func(point string, id fileID) {
+		if point == "mode-added" && id == original.id {
 			close(added)
 			<-resume
 		}
@@ -296,7 +257,6 @@ func TestCreateThroughDirectoryFDWithUnsearchableAncestor(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	// Native dirfd operations do not search the ancestors of the held directory.
 	probe, err := unix.Openat(parent.FD(), "native-probe", unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -338,8 +298,6 @@ func TestDirectoryLocatorDistinguishesDeletedSuffixFromUnlinkedInode(t *testing.
 					if err := os.Remove(parentPath); err != nil {
 						t.Fatal(err)
 					}
-					// This live directory has exactly the text reported for the
-					// unlinked FD. A matching path must still match the inode.
 					if err := os.Mkdir(parentPath+" (deleted)", 0o700); err != nil {
 						t.Fatal(err)
 					}
@@ -378,11 +336,6 @@ func TestDirectoryLocatorDistinguishesDeletedSuffixFromUnlinkedInode(t *testing.
 					}
 					if stat := f.stat(child); stat.Uid != 42 || stat.Gid != 43 {
 						t.Fatalf("incomplete birth attributes: %+v", stat)
-					}
-				}
-				for bucket := 0; bucket < bucketCount; bucket++ {
-					if pending := f.fs.store.pending(uint8(bucket)); pending != 0 {
-						t.Fatalf("pending operations in bucket %d: %d", bucket, pending)
 					}
 				}
 			})

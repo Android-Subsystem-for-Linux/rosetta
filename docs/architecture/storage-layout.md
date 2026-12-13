@@ -22,7 +22,7 @@
 |---|---|---|---|
 | `databases/supervisor.db` | `workers`、`supervisor_state` | `:supervisor`（Kotlin / Room） | `AndroidSQLiteDriver`（系统 SQLite）、WAL、`synchronous=NORMAL`、busy timeout 5 s |
 | `code_cache/shim/` | 按代追加的翻译包与索引 | executor 缓存线程（Rust shim） | Bitcask 追加写文件 + 目录 `flock`，见[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
-| `filesystem/` | guest owner、xattr、l2s 计数、待办记录与承载对象 | Go decorfs（Sentry 与 Engine 宿主 API 共用） | 共享 `mmap` + `state` seqcount + 256 桶目录 `flock`，见[decorfs 内部实现](../subsystems/storage/internals.md) |
+| `filesystem/` | guest owner、xattr、l2s 计数、冷路径 DAC 撤销记录与承载对象 | Go decorfs（Sentry 与 Engine 宿主 API 共用） | `AFS2`/`AFM2` 共享 `mmap` + `state` seqcount/attrEpoch + 256 桶目录 `flock` + Scrub 修复，见[decorfs 内部实现](../subsystems/storage/internals.md) |
 | `engine/` | `daemon.json`、containerd content/snapshot、`run/docker.sock` | `EngineRole`（dockerd + embedded containerd） | 上游 boltdb + decorfs 宿主 API 清理与解层，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
 | `files/datastore/` | 通知权限提示标记（`AppPreferences`）、显示缩放与触控偏好（`DisplayPreferences`） | App 主进程（Jetpack DataStore） | Preferences DataStore 原子写回 |
 | `files/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioRole` | 永久保留目录 inode，重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |

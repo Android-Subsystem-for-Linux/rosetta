@@ -40,9 +40,7 @@ func (d *dentry) touchAtime(mnt *vfs.Mount) {
 	mnt.EndWrite()
 }
 
-// Preconditions:
-//   - d.isSynthetic() == true.
-//   - The caller has successfully called vfs.Mount.CheckBeginWrite().
+// Preconditions: The caller has successfully called vfs.Mount.CheckBeginWrite().
 func (d *dentry) touchCtime() {
 	now := d.inode.fs.clock.Now().Nanoseconds()
 	d.inode.metadataMu.Lock()
@@ -50,9 +48,7 @@ func (d *dentry) touchCtime() {
 	d.inode.metadataMu.Unlock()
 }
 
-// Preconditions:
-//   - d.isSynthetic() == true.
-//   - The caller has successfully called vfs.Mount.CheckBeginWrite().
+// Preconditions: The caller has successfully called vfs.Mount.CheckBeginWrite().
 func (d *dentry) touchCMtime() {
 	now := d.inode.fs.clock.Now().Nanoseconds()
 	d.inode.metadataMu.Lock()
@@ -61,9 +57,7 @@ func (d *dentry) touchCMtime() {
 	d.inode.metadataMu.Unlock()
 }
 
-// Preconditions:
-//   - d.isSynthetic() == true.
-//   - The caller has locked d.inode.metadataMu.
+// Preconditions: The caller has locked d.inode.metadataMu.
 func (d *dentry) touchCMtimeLocked() {
 	now := d.inode.fs.clock.Now().Nanoseconds()
 	d.inode.mtime.Store(now)

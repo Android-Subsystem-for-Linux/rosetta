@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/network"
@@ -176,6 +177,15 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	files, err := decorfs.OpenHost(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("engine: opening decorfs state in %s: %w", dataDir, err)
+	}
+	// Run full Scrub before starting containers when recovering from an
+	// interrupted writer or once every 24 hours to reclaim dead metadata slots.
+	if files.NeedsScrub(24 * time.Hour) {
+		if report, scrubErr := files.Scrub(dataDir); scrubErr != nil {
+			daemonLog.Write(logcat.Warn, fmt.Sprintf("decorfs scrub: %v", scrubErr))
+		} else if report.Repaired() {
+			daemonLog.Write(logcat.Info, fmt.Sprintf("decorfs scrub repaired: %+v", report))
+		}
 	}
 	runner, err := command.NewDaemonRunner(io.Discard, io.Discard)
 	if err != nil {
