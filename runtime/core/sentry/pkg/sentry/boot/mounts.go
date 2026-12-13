@@ -19,18 +19,18 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/dev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devtmpfs"
-	fslock "gvisor.dev/gvisor/pkg/sentry/fsimpl/lock"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/mqfs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/proc"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/ipc"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/usermem"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/v4l2"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vinput"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 )
 
@@ -178,6 +178,11 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 			return err
 		}
 		options.GetFilesystemOptions.Data = mountData(mount)
+		if name == sys.Name {
+			if custom := r.buildCustomSysfs(); custom != nil {
+				options.GetFilesystemOptions.InternalData = &sys.InternalData{Custom: custom}
+			}
+		}
 	}
 	if _, err := r.Kernel.VFS().MountAt(ctx, r.RootCreds, "", target, name, options); err != nil {
 		return fmt.Errorf("boot: 挂载 %s 到 %s: %w", mount.Type, mount.Destination, err)
@@ -191,21 +196,20 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 			return fmt.Errorf("boot: 挂载 binfmt_misc: %w", err)
 		}
 	}
-	if mount.Type == "sysfs" && r.virtgpuEnabled {
-		var extraChar func(context.Context, *vfs.VirtualFilesystem, *auth.Credentials, vfs.VirtualDentry) error
-		if r.videoEnabled {
-			extraChar = v4l2.PopulateCharSysfs
-		}
-		if err := virtgpu.MountSysfs(ctx, r.Kernel.VFS(), r.RootCreds, root, extraChar); err != nil {
-			return fmt.Errorf("boot: 挂载 virtgpu sysfs: %w", err)
-		}
-		if r.videoEnabled {
-			if err := v4l2.MountClassSysfs(ctx, r.Kernel.VFS(), r.RootCreds, root); err != nil {
-				return fmt.Errorf("boot: 挂载 v4l2 sysfs: %w", err)
-			}
-		}
-	}
 	return nil
+}
+
+func (r *Runtime) buildCustomSysfs() *sys.CustomSysfs {
+	if !r.virtgpuEnabled || r.virtgpuDev == nil {
+		return nil
+	}
+	custom := &sys.CustomSysfs{}
+	r.virtgpuDev.PopulateSysfs(custom)
+	vinput.PopulateSysfs(custom)
+	if r.videoEnabled {
+		v4l2.PopulateSysfs(custom)
+	}
+	return custom
 }
 
 func (r *Runtime) isResourceSource(source string) bool {
@@ -361,17 +365,14 @@ func (r *Runtime) mountRootFor(
 			return nil, mountErr
 		}
 	}
-	if hasSpecMount(spec.Mounts, assets.WaylandRunMount) && hasSpecMount(spec.Mounts, assets.XDGRuntimeMount) {
-		lockFD, err := r.setupWaylandRuntime(ctx, mns)
-		if err != nil {
+	// Mount /run/udev/data AFTER spec.Mounts so container `--tmpfs /run` cannot
+	// shadow the pre-populated libudev device database entries.
+	if r.virtgpuEnabled {
+		if err := r.mountUdevData(ctx, mns); err != nil {
 			mns.DecRef(ctx)
 			closePreparedMounts(sources)
 			return nil, err
 		}
-		if r.waylandLockFD != nil {
-			r.waylandLockFD.DecRef(ctx)
-		}
-		r.waylandLockFD = lockFD
 	}
 	// As in runsc, a missing working directory is created, before the root
 	// becomes read-only.
@@ -400,51 +401,114 @@ func (r *Runtime) mountRootFor(
 	return mns, nil
 }
 
-func hasSpecMount(mounts []specs.Mount, destination string) bool {
-	target := path.Clean(destination)
-	for _, m := range mounts {
-		if path.Clean(m.Destination) == target {
-			return true
-		}
+func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) error {
+	const udevDir = "/run/udev"
+	const udevDataDir = "/run/udev/data"
+	const udevTagsDir = "/run/udev/tags"
+	if err := r.ensureMountTarget(mns, udevDir); err != nil {
+		return fmt.Errorf("boot: 准备 udev 目录: %w", err)
 	}
-	return false
-}
-
-// setupWaylandRuntime exposes the host Wayland socket at $XDG_RUNTIME_DIR/wayland-0
-// via a relative symlink to ../wayland/wayland-0 and holds an exclusive BSD flock on
-// wayland-0.lock so nested Wayland compositors (libwayland-server) skip wayland-0 and
-// bind wayland-1 without unlinking the host bridge symlink.
-func (r *Runtime) setupWaylandRuntime(ctx context.Context, mns *vfs.MountNamespace) (*vfs.FileDescription, error) {
 	vfsObj := r.Kernel.VFS()
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
 
-	sockLink := &vfs.PathOperation{
-		Root:  root,
-		Start: root,
-		Path:  fspath.Parse(path.Join(assets.XDGRuntimeMount, "wayland-0")),
-	}
-	if err := vfsObj.SymlinkAt(ctx, r.RootCreds, sockLink, "../wayland/wayland-0"); err != nil {
-		return nil, fmt.Errorf("boot: 创建 wayland-0 符号链接: %w", err)
-	}
-
-	lockPath := &vfs.PathOperation{
-		Root:  root,
-		Start: root,
-		Path:  fspath.Parse(path.Join(assets.XDGRuntimeMount, "wayland-0.lock")),
-	}
-	lockFD, err := vfsObj.OpenAt(ctx, r.RootCreds, lockPath, &vfs.OpenOptions{
-		Flags: linux.O_RDWR | linux.O_CREAT,
-		Mode:  0o666,
+	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(udevDir)}
+	mnt, err := vfsObj.MountAt(ctx, r.RootCreds, "tmpfs", target, tmpfs.Name, &vfs.MountOptions{
+		GetFilesystemOptions: vfs.GetFilesystemOptions{
+			InternalMount: true,
+			Data:          "mode=0755",
+		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("boot: 创建 wayland-0.lock: %w", err)
+		return fmt.Errorf("boot: 挂载 %s: %w", udevDir, err)
 	}
-	if err := lockFD.LockBSD(ctx, 0, fslock.WriteLock, false); err != nil {
-		lockFD.DecRef(ctx)
-		return nil, fmt.Errorf("boot: 锁定 wayland-0.lock: %w", err)
+	// libudev checks access("/run/udev/control", F_OK) before binding
+	// NETLINK_KOBJECT_UEVENT group 2 (MONITOR_GROUP_UDEV).
+	if err := r.writeVFSFile(ctx, root, path.Join(udevDir, "control"), ""); err != nil {
+		return fmt.Errorf("boot: 写入 /run/udev/control: %w", err)
 	}
-	return lockFD, nil
+	if err := vfsObj.MkdirAllAt(ctx, udevDataDir, root, r.RootCreds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
+		return fmt.Errorf("boot: 创建 %s: %w", udevDataDir, err)
+	}
+	createdTags := map[string]struct{}{}
+	for name, content := range udevDataEntries(r.videoEnabled) {
+		if err := r.writeVFSFile(ctx, root, path.Join(udevDataDir, name), content); err != nil {
+			return fmt.Errorf("boot: 写入 udev 条目 %s: %w", name, err)
+		}
+		// libudev tag-match enumeration (e.g. Mutter's g_udev_enumerator_add_match_tag("seat"))
+		// scans /run/udev/tags/<tag>/<dev-id> and resolves each dev-id through /sys/dev/char/.
+		for line := range strings.SplitSeq(content, "\n") {
+			tag, ok := strings.CutPrefix(line, "G:")
+			if !ok || tag == "" {
+				continue
+			}
+			tagDir := path.Join(udevTagsDir, tag)
+			if _, seen := createdTags[tag]; !seen {
+				if err := vfsObj.MkdirAllAt(ctx, tagDir, root, r.RootCreds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
+					return fmt.Errorf("boot: 创建 udev 标签目录 %s: %w", tagDir, err)
+				}
+				createdTags[tag] = struct{}{}
+			}
+			if err := r.writeVFSFile(ctx, root, path.Join(tagDir, name), ""); err != nil {
+				return fmt.Errorf("boot: 写入 udev 标签 %s/%s: %w", tag, name, err)
+			}
+		}
+	}
+	if err := vfsObj.SetMountReadOnly(mnt, true); err != nil {
+		return fmt.Errorf("boot: 只读化 %s: %w", udevDir, err)
+	}
+	return nil
+}
+
+func udevDataEntries(videoEnabled bool) map[string]string {
+	entries := map[string]string{
+		fmt.Sprintf("c%d:%d", virtgpu.CharMajor, virtgpu.CardMinor): "I:1000000\n" +
+			"E:ID_SEAT=seat0\n" +
+			"E:ID_FOR_SEAT=drm-platform-virtio_gpu\n" +
+			"E:ID_PATH=platform-virtio_gpu\n" +
+			"E:ID_PATH_TAG=platform-virtio_gpu\n" +
+			"E:DEVTYPE=drm_minor\n" +
+			"G:seat\nG:master-of-seat\nG:uaccess\n" +
+			"Q:seat\nQ:master-of-seat\nQ:uaccess\n",
+		fmt.Sprintf("c%d:%d", virtgpu.CharMajor, virtgpu.RenderMinor): "I:1000000\n" +
+			"E:ID_SEAT=seat0\n" +
+			"E:ID_PATH=platform-virtio_gpu\n" +
+			"E:ID_PATH_TAG=platform-virtio_gpu\n" +
+			"E:DEVTYPE=drm_minor\n" +
+			"G:uaccess\nQ:uaccess\n",
+		fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevTouch): "I:1000000\n" +
+			"E:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\nE:ID_SEAT=seat0\n" +
+			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n",
+		fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevKeyboard): "I:1000000\n" +
+			"E:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_KEY=1\nE:ID_SEAT=seat0\n" +
+			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n",
+		fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevRelMouse): "I:1000000\n" +
+			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
+			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n",
+		fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevAbsMouse): "I:1000000\n" +
+			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
+			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n",
+	}
+	if videoEnabled {
+		entries[fmt.Sprintf("c%d:%d", v4l2.CharMajor, v4l2.VideoMinor)] = "I:1000000\n" +
+			"E:ID_V4L_VERSION=2\nE:ID_V4L_PRODUCT=ASL Video Decoder\n" +
+			"G:uaccess\nQ:uaccess\n"
+	}
+	return entries
+}
+
+func (r *Runtime) writeVFSFile(ctx context.Context, root vfs.VirtualDentry, filePath, content string) error {
+	pop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(filePath)}
+	fd, err := r.Kernel.VFS().OpenAt(ctx, r.RootCreds, pop, &vfs.OpenOptions{
+		Flags: linux.O_WRONLY | linux.O_CREAT | linux.O_TRUNC,
+		Mode:  0o644,
+	})
+	if err != nil {
+		return err
+	}
+	defer fd.DecRef(ctx)
+	_, err = fd.Write(ctx, usermem.BytesIOSequence([]byte(content)), vfs.WriteOptions{})
+	return err
 }
 
 func (r *Runtime) mountCgroupsFor(mns *vfs.MountNamespace, mount specs.Mount, id string, spec *specs.Spec) (resultErr error) {

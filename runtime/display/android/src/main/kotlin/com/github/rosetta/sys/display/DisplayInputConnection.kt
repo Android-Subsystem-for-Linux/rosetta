@@ -104,9 +104,36 @@ class DisplayInputConnection(targetView: View, private val sink: Sink) :
         sink.sendKeyEvent(event) || super.sendKeyEvent(event)
 
     companion object {
-        fun configureEditorInfo(outAttrs: EditorInfo) {
-            outAttrs.inputType =
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        // Wayland zwp_text_input_v3 content_purpose values.
+        private const val PURPOSE_DIGITS = 2
+        private const val PURPOSE_NUMBER = 3
+        private const val PURPOSE_PHONE = 4
+        private const val PURPOSE_URL = 5
+        private const val PURPOSE_EMAIL = 6
+        private const val PURPOSE_PASSWORD = 9
+        private const val PURPOSE_PIN = 10
+
+        fun configureEditorInfo(outAttrs: EditorInfo, contentPurpose: Int = 0) {
+            outAttrs.inputType = when (contentPurpose) {
+                PURPOSE_DIGITS -> InputType.TYPE_CLASS_NUMBER
+
+                PURPOSE_NUMBER -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+
+                PURPOSE_PHONE -> InputType.TYPE_CLASS_PHONE
+
+                PURPOSE_URL -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+
+                PURPOSE_EMAIL ->
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+
+                PURPOSE_PASSWORD ->
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+
+                PURPOSE_PIN ->
+                    InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+
+                else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            }
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or
                 EditorInfo.IME_FLAG_NO_EXTRACT_UI or
                 EditorInfo.IME_ACTION_NONE

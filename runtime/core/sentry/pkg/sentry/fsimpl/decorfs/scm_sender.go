@@ -13,6 +13,7 @@ import (
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fdnotifier"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/eventfd"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
@@ -31,12 +32,6 @@ const (
 	pipeBridgeWriteCount = 64 * 1024
 	pipeBridgeIdleLimit  = 30 * time.Second
 )
-
-// hostFDExporter is implemented by guest FileDescriptions backed by a host FD
-// (such as virtgpu dmabufFD and syncFileFD) that can cross a host Unix socket.
-type hostFDExporter interface {
-	ExportHostFD() (fd int, finish func(sent bool), err error)
-}
 
 type nativeHostFD interface {
 	HostFD() int
@@ -105,6 +100,11 @@ func (hostRightsExporter) PrepareRights(_ context.Context, rights transport.Righ
 		if _, err := tmpfs.PrepareHostMemFD(file); err != nil {
 			return err
 		}
+		if efd, ok := file.Impl().(*eventfd.EventFileDescription); ok {
+			if _, err := efd.HostFD(); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -148,10 +148,14 @@ func (hostRightsExporter) ExportRights(ctx context.Context, rights transport.Rig
 }
 
 func exportGuestFileFD(ctx context.Context, file *vfs.FileDescription) (int, func(bool), error) {
-	if exp, ok := file.Impl().(hostFDExporter); ok {
-		return exp.ExportHostFD()
-	}
 	if hostFD, ok := tmpfs.HostMemFD(file); ok {
+		return hostFD, nil, nil
+	}
+	if efd, ok := file.Impl().(*eventfd.EventFileDescription); ok {
+		hostFD, err := efd.HostFD()
+		if err != nil {
+			return -1, nil, err
+		}
 		return hostFD, nil, nil
 	}
 	if native, ok := file.Impl().(nativeHostFD); ok {

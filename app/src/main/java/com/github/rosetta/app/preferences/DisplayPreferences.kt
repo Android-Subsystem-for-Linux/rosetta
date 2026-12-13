@@ -47,11 +47,11 @@ class DisplayPreferences @Inject constructor(
     @Immutable
     data class Snapshot(
         val scaleChoice: Float = SCALE_AUTO,
-        val touchMode: DisplayInputBridge.TouchMode = DisplayInputBridge.TouchMode.TOUCHPAD,
+        val touchMode: DisplayInputBridge.TouchMode = DisplayInputBridge.TouchMode.MULTITOUCH,
         val sensitivity: Float = 1.0f,
         val naturalScroll: Boolean = true,
         val showVirtualMouse: Boolean = false,
-        val autoShowKeyboard: Boolean = false,
+        val autoShowKeyboard: Boolean = true,
         val edgePeekHandle: Boolean = true,
         val orientation: OrientationMode = OrientationMode.AUTO,
         val orbOnRight: Boolean = true,
@@ -104,18 +104,18 @@ class DisplayPreferences @Inject constructor(
     private fun toSnapshot(prefs: Preferences): Snapshot = Snapshot(
         scaleChoice = prefs[KEY_SCALE] ?: SCALE_AUTO,
         touchMode = when (prefs[KEY_TOUCH_MODE]) {
+            DisplayInputBridge.TouchMode.TOUCHPAD.name ->
+                DisplayInputBridge.TouchMode.TOUCHPAD
+
             DisplayInputBridge.TouchMode.TOUCH_POINTER.name ->
                 DisplayInputBridge.TouchMode.TOUCH_POINTER
 
-            DisplayInputBridge.TouchMode.MULTITOUCH.name ->
-                DisplayInputBridge.TouchMode.MULTITOUCH
-
-            else -> DisplayInputBridge.TouchMode.TOUCHPAD
+            else -> DisplayInputBridge.TouchMode.MULTITOUCH
         },
         sensitivity = (prefs[KEY_SENSITIVITY] ?: 1.0f).coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY),
         naturalScroll = prefs[KEY_NATURAL_SCROLL] ?: true,
         showVirtualMouse = prefs[KEY_VIRTUAL_MOUSE] ?: false,
-        autoShowKeyboard = prefs[KEY_AUTO_KEYBOARD] ?: false,
+        autoShowKeyboard = prefs[KEY_AUTO_KEYBOARD] ?: true,
         edgePeekHandle = prefs[KEY_EDGE_PEEK] ?: true,
         orientation = when (prefs[KEY_ORIENTATION]) {
             OrientationMode.LANDSCAPE.name -> OrientationMode.LANDSCAPE

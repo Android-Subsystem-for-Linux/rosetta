@@ -11,7 +11,6 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
-	"gvisor.dev/gvisor/pkg/fdnotifier"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
@@ -19,7 +18,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
-	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 // mmapObject exposes a hostdev.FDBacking as a gVisor memmap.Mappable + MappingIdentity.
@@ -65,8 +63,9 @@ func (*mmapObject) MappedName(context.Context) string { return "v4l2-buffer" }
 func (o *mmapObject) InodeID() uint64                 { return o.inodeID }
 
 // videoDmaBufFD implements a Linux dma-buf guest FD exported by VIDIOC_EXPBUF.
-// ExportHostFD always returns the VideoFrameStore token FD so Wayland
-// zwp_linux_dmabuf_v1 resolves the zero-copy AHardwareBuffer on the host.
+// It implements hostdev.ExternalDmaBuf so virtgpu's DRM_IOCTL_PRIME_FD_TO_HANDLE
+// imports hardware-decoded frames for zero-copy KMS overlay scanout or GLES
+// compositing.
 //
 // +stateify savable
 type videoDmaBufFD struct {
@@ -86,7 +85,10 @@ type videoDmaBufFD struct {
 	fallbackObj *mmapObject `state:"nosave"`
 }
 
-var _ vfs.FileDescriptionImpl = (*videoDmaBufFD)(nil)
+var (
+	_ vfs.FileDescriptionImpl = (*videoDmaBufFD)(nil)
+	_ hostdev.ExternalDmaBuf  = (*videoDmaBufFD)(nil)
+)
 
 func newVideoDmaBufFD(
 	t *kernel.Task,
@@ -148,21 +150,24 @@ func (d *videoDmaBufFD) Release(ctx context.Context) {
 	}
 }
 
-// ExportHostFD returns the host token memfd for cross-boundary SCM_RIGHTS so
-// WaylandServer resolves the zero-copy AHardwareBuffer handle in GpuRegistry.
-func (d *videoDmaBufFD) ExportHostFD() (int, func(bool), error) {
+func (d *videoDmaBufFD) ExternalResHandle() uint32 { return d.frameHandle }
+func (d *videoDmaBufFD) ExternalSize() uint64      { return d.size }
+
+func (d *videoDmaBufFD) DupAcquireFenceFD() (int, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.tokenFD >= 0 {
-		return d.tokenFD, nil, nil
+	srcFence := d.fenceFD
+	d.mu.Unlock()
+	if srcFence < 0 {
+		return -1, nil
 	}
-	if d.fallbackObj != nil && d.fallbackObj.Backing != nil {
-		fd := d.fallbackObj.Backing.FD()
-		if fd >= 0 {
-			return fd, nil, nil
-		}
+	return unix.FcntlInt(uintptr(srcFence), unix.F_DUPFD_CLOEXEC, 0)
+}
+
+func (d *videoDmaBufFD) RetainBacking() func() {
+	d.file.IncRef()
+	return func() {
+		d.file.DecRef(context.Background())
 	}
-	return -1, nil, linuxerr.EBADF
 }
 
 func (d *videoDmaBufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
@@ -222,6 +227,8 @@ func (d *videoDmaBufFD) ensureCPUMmapObject() (*mmapObject, error) {
 	return nil, linuxerr.ENODEV
 }
 
+func (*videoDmaBufFD) Epollable() bool { return true }
+
 func (d *videoDmaBufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.SyscallArguments) (uintptr, error) {
 	t := kernel.TaskFromContext(ctx)
 	if t == nil {
@@ -255,22 +262,21 @@ func (d *videoDmaBufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr 
 	if flags == 0 || flags&^uint32(hostdev.DmaBufSyncRW) != 0 {
 		return linuxerr.EINVAL
 	}
-	d.mu.Lock()
-	srcFence := d.fenceFD
-	d.mu.Unlock()
-	dupFence := -1
-	if srcFence >= 0 {
-		var err error
-		dupFence, err = unix.FcntlInt(uintptr(srcFence), unix.F_DUPFD_CLOEXEC, 0)
+	dupFence, err := d.DupAcquireFenceFD()
+	if err != nil {
+		return err
+	}
+	var fences []*hostdev.HostFence
+	if dupFence >= 0 {
+		hf, err := hostdev.NewHostFence(dupFence)
 		if err != nil {
 			return err
 		}
+		defer hf.DecRef()
+		fences = []*hostdev.HostFence{hf}
 	}
-	desc, err := newVideoSyncFileFD(t, dupFence)
+	desc, err := hostdev.NewSyncFileFD(t, "asl-video", "mediacodec", fences)
 	if err != nil {
-		if dupFence >= 0 {
-			_ = unix.Close(dupFence)
-		}
 		return err
 	}
 	defer desc.DecRef(t)
@@ -286,115 +292,4 @@ func (d *videoDmaBufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr 
 		return err
 	}
 	return nil
-}
-
-// videoSyncFileFD wraps a single host acquire sync_file FD (or an already-signaled
-// fence when hostFD < 0) as a Linux sync_file guest FD.
-//
-// +stateify savable
-type videoSyncFileFD struct {
-	vfs.FileDescriptionDefaultImpl
-	vfs.DentryMetadataFileDescriptionImpl
-	vfs.NoLockFD
-	file vfs.FileDescription
-
-	mu     sync.Mutex   `state:"nosave"`
-	hostFD int          `state:"nosave"`
-	wq     waiter.Queue `state:"nosave"`
-}
-
-var _ vfs.FileDescriptionImpl = (*videoSyncFileFD)(nil)
-
-func newVideoSyncFileFD(t *kernel.Task, hostFD int) (*vfs.FileDescription, error) {
-	sf := &videoSyncFileFD{hostFD: hostFD}
-	if hostFD >= 0 {
-		if err := fdnotifier.AddFD(int32(hostFD), &sf.wq); err != nil {
-			return nil, err
-		}
-	}
-	vd := t.Kernel().VFS().NewAnonVirtualDentry("sync_file")
-	defer vd.DecRef(t)
-	if err := sf.file.Init(sf, linux.O_RDONLY, auth.CredentialsFromContext(t), vd.Mount(), vd.Dentry(), &vfs.FileDescriptionOptions{
-		UseDentryMetadata: true, DenyPRead: true, DenyPWrite: true,
-	}); err != nil {
-		if hostFD >= 0 {
-			fdnotifier.RemoveFD(int32(hostFD))
-		}
-		return nil, err
-	}
-	return &sf.file, nil
-}
-
-func (sf *videoSyncFileFD) Release(context.Context) {
-	sf.mu.Lock()
-	fd := sf.hostFD
-	sf.hostFD = -1
-	sf.mu.Unlock()
-	if fd >= 0 {
-		fdnotifier.RemoveFD(int32(fd))
-		_ = unix.Close(fd)
-	}
-}
-
-func (sf *videoSyncFileFD) Readiness(mask waiter.EventMask) waiter.EventMask {
-	sf.mu.Lock()
-	fd := sf.hostFD
-	sf.mu.Unlock()
-	if fd < 0 {
-		return waiter.ReadableEvents & mask
-	}
-	pfd := [1]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	if n, err := unix.Poll(pfd[:], 0); err == nil && n > 0 && pfd[0].Revents&(unix.POLLIN|unix.POLLERR|unix.POLLHUP) != 0 {
-		return waiter.ReadableEvents & mask
-	}
-	return 0
-}
-
-func (sf *videoSyncFileFD) EventRegister(e *waiter.Entry) error {
-	sf.wq.EventRegister(e)
-	sf.mu.Lock()
-	fd := sf.hostFD
-	sf.mu.Unlock()
-	if fd >= 0 {
-		_ = fdnotifier.UpdateFD(int32(fd))
-	} else {
-		sf.wq.Notify(waiter.ReadableEvents)
-	}
-	return nil
-}
-
-func (sf *videoSyncFileFD) EventUnregister(e *waiter.Entry) {
-	sf.wq.EventUnregister(e)
-}
-
-func (sf *videoSyncFileFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.SyscallArguments) (uintptr, error) {
-	if args[1].Uint() != hostdev.SyncIocFileInfo {
-		return 0, linuxerr.ENOTTY
-	}
-	var info [hostdev.SizeSyncFileInfo]byte
-	if err := copyInStruct(ctx, io, args[2].Pointer(), info[:]); err != nil {
-		return 0, err
-	}
-	signaled := sf.Readiness(waiter.ReadableEvents) != 0
-	copy(info[0:32], "asl-video")
-	if signaled {
-		put32(info[:], 32, 1)
-	}
-	numFences := u32At(info[:], 40)
-	if numFences == 0 {
-		put32(info[:], 40, 1)
-		return 0, copyOutStruct(ctx, io, args[2].Pointer(), info[:])
-	}
-	fencePtr := hostarch.Addr(u64At(info[:], 48))
-	var fence [hostdev.SizeSyncFenceInfo]byte
-	copy(fence[0:32], "asl-video")
-	copy(fence[32:64], "mediacodec")
-	if signaled {
-		put32(fence[:], 64, 1)
-	}
-	if err := copyOutStruct(ctx, io, fencePtr, fence[:]); err != nil {
-		return 0, err
-	}
-	put32(info[:], 40, 1)
-	return 0, copyOutStruct(ctx, io, args[2].Pointer(), info[:])
 }

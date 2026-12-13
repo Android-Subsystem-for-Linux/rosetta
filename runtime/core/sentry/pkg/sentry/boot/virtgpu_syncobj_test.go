@@ -210,7 +210,7 @@ func TestVirtGPUSyncobjTimelineAndExecbuf(t *testing.T) {
 		}
 	}
 
-	// 2. Create timeline syncobj, export as syncobj FD, verify ExportHostFD & cross-handle import.
+	// 2. Create timeline syncobj, export as syncobj FD, and verify cross-handle import.
 	clear(buf[argOff : argOff+64])
 	invokeIoctl(t, task, drm, mem, testIocSyncobjCreate, testAddr(argOff))
 	timelineH := binary.LittleEndian.Uint32(buf[argOff : argOff+4])
@@ -227,16 +227,6 @@ func TestVirtGPUSyncobjTimelineAndExecbuf(t *testing.T) {
 		t.Fatalf("missing exported syncobj fd %d", syncobjFDNum)
 	}
 	defer syncobjFile.DecRef(task)
-	exporter, ok := syncobjFile.Impl().(interface {
-		ExportHostFD() (int, func(bool), error)
-	})
-	if !ok {
-		t.Fatal("syncobjFD does not implement ExportHostFD")
-	}
-	hostCarrierFD, _, err := exporter.ExportHostFD()
-	if err != nil || hostCarrierFD < 0 {
-		t.Fatalf("ExportHostFD = (%d, %v), want valid carrier memfd", hostCarrierFD, err)
-	}
 
 	// Import into a second handle on the same DRM FD (must share the same timeline).
 	clear(buf[argOff : argOff+64])

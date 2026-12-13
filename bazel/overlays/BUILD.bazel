@@ -1,5 +1,4 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
-load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -21,19 +20,10 @@ exports_files([
     "mesa_linux_zink.BUILD.frag",
     "mimalloc.BUILD.bazel",
     "pulseaudio.BUILD.bazel",
-    "reis_macos.patch",
-    "smithay_android.patch",
     "speexdsp.BUILD.bazel",
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",
-    "xkbcommon.BUILD.bazel",
-    "xwayland_satellite.BUILD.bazel",
 ])
-
-alias(
-    name = "libxkbcommon",
-    actual = "@libxkbcommon//:xkbcommon",
-)
 
 cc_library(
     name = "guest_zlib",
@@ -41,35 +31,4 @@ cc_library(
         "@platforms//os:linux": ["-lz"],
         "//conditions:default": [],
     }),
-)
-
-filegroup(
-    name = "rust_srcs",
-    srcs = glob(["*.rs"]),
-)
-
-cargo_build_script(
-    name = "xcb_util_cursor_sys_build_script",
-    srcs = ["xcb_util_cursor_sys_build.rs"],
-    build_script_env = {
-        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
-        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
-        "XCB_SYSROOT_MARKER": "$(execpath @linux_arm64_gnu_sysroot//:sysroot_marker)",
-    },
-    crate_name = "build_script_build",
-    data = [
-        "//bazel/toolchains/ndk:clang",
-        "//bazel/toolchains/ndk:libclang_files",
-        "//bazel/toolchains/ndk:libclang_runtime_files",
-        "@linux_arm64_gnu_sysroot//:sysroot",
-        "@linux_arm64_gnu_sysroot//:sysroot_marker",
-    ],
-    edition = "2024",
-    links = "xcb-cursor",
-    pkg_name = "xcb-util-cursor-sys",
-    rundir = ".",
-    tags = ["manual"],
-    deps = [
-        "@crates//:bindgen",
-    ],
 )

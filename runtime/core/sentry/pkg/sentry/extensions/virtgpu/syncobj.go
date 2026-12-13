@@ -8,10 +8,10 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
-	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fdnotifier"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
@@ -23,11 +23,11 @@ const syncobjPageSize = 4096
 
 type syncobjPoint struct {
 	point  uint64
-	fences []*hostFence
+	fences []*hostdev.HostFence
 }
 
 type syncobjFenceHook struct {
-	fence *hostFence
+	fence *hostdev.HostFence
 	entry waiter.Entry
 }
 
@@ -46,7 +46,7 @@ type drmSyncobj struct {
 	mu           sync.Mutex
 	closed       bool
 	binarySet    bool
-	binaryFences []*hostFence
+	binaryFences []*hostdev.HostFence
 	points       []syncobjPoint
 	fenceHooks   []*syncobjFenceHook
 	wq           waiter.Queue
@@ -136,15 +136,15 @@ func (s *drmSyncobj) decRef(conn *kumquatConn) {
 
 	s.wq.Notify(waiter.ReadableEvents)
 	for _, h := range hooks {
-		h.fence.unregister(&h.entry)
-		h.fence.decRef()
+		h.fence.Unregister(&h.entry)
+		h.fence.DecRef()
 	}
 	for _, f := range binFences {
-		f.decRef()
+		f.DecRef()
 	}
 	for _, pt := range pts {
 		for _, f := range pt.fences {
-			f.decRef()
+			f.DecRef()
 		}
 	}
 	if notifyFD >= 0 {
@@ -208,13 +208,13 @@ func (s *drmSyncobj) unregisterWaiter(e *waiter.Entry) {
 	s.wq.EventUnregister(e)
 }
 
-func (s *drmSyncobj) hookFences(fences []*hostFence) []*syncobjFenceHook {
+func (s *drmSyncobj) hookFences(fences []*hostdev.HostFence) []*syncobjFenceHook {
 	hooks := make([]*syncobjFenceHook, 0, len(fences))
 	for _, f := range fences {
-		if f.isSignaled() {
+		if f.IsSignaled() {
 			continue
 		}
-		f.incRef()
+		f.IncRef()
 		h := &syncobjFenceHook{fence: f}
 		h.entry.Init(syncobjFenceCB{sobj: s}, waiter.ReadableEvents)
 		hooks = append(hooks, h)
@@ -224,36 +224,36 @@ func (s *drmSyncobj) hookFences(fences []*hostFence) []*syncobjFenceHook {
 
 func unregisterHooks(hooks []*syncobjFenceHook) {
 	for _, h := range hooks {
-		h.fence.unregister(&h.entry)
-		h.fence.decRef()
+		h.fence.Unregister(&h.entry)
+		h.fence.DecRef()
 	}
 }
 
-func filterPendingFences(fences []*hostFence) []*hostFence {
-	var out []*hostFence
+func filterPendingFences(fences []*hostdev.HostFence) []*hostdev.HostFence {
+	var out []*hostdev.HostFence
 	for _, f := range fences {
-		if !f.isSignaled() {
-			f.incRef()
+		if !f.IsSignaled() {
+			f.IncRef()
 			out = append(out, f)
 		}
 	}
 	return out
 }
 
-func allFencesSignaled(fences []*hostFence) bool {
+func allFencesSignaled(fences []*hostdev.HostFence) bool {
 	for _, f := range fences {
-		if !f.isSignaled() {
+		if !f.IsSignaled() {
 			return false
 		}
 	}
 	return true
 }
 
-func (s *drmSyncobj) refreshLocalLocked() (droppedHooks []*syncobjFenceHook, droppedFences []*hostFence) {
+func (s *drmSyncobj) refreshLocalLocked() (droppedHooks []*syncobjFenceHook, droppedFences []*hostdev.HostFence) {
 	// Prune signaled fence hooks.
 	keptHooks := s.fenceHooks[:0]
 	for _, h := range s.fenceHooks {
-		if h.fence.isSignaled() {
+		if h.fence.IsSignaled() {
 			droppedHooks = append(droppedHooks, h)
 		} else {
 			keptHooks = append(keptHooks, h)
@@ -337,7 +337,7 @@ func (s *drmSyncobj) pointStatus(point uint64) (materialized, signaled bool) {
 	s.mu.Unlock()
 	unregisterHooks(droppedHooks)
 	for _, f := range droppedFences {
-		f.decRef()
+		f.DecRef()
 	}
 	return materialized, signaled
 }
@@ -358,7 +358,7 @@ func (s *drmSyncobj) query(lastSubmitted bool) uint64 {
 	s.mu.Unlock()
 	unregisterHooks(droppedHooks)
 	for _, f := range droppedFences {
-		f.decRef()
+		f.DecRef()
 	}
 	return sig
 }
@@ -379,11 +379,11 @@ func (s *drmSyncobj) resetLockedConn(conn *kumquatConn) error {
 
 	unregisterHooks(oldHooks)
 	for _, f := range oldBin {
-		f.decRef()
+		f.DecRef()
 	}
 	for _, pt := range oldPts {
 		for _, f := range pt.fences {
-			f.decRef()
+			f.DecRef()
 		}
 	}
 	s.wq.Notify(waiter.ReadableEvents)
@@ -392,20 +392,20 @@ func (s *drmSyncobj) resetLockedConn(conn *kumquatConn) error {
 
 // setPoint sets binary (point == 0) or timeline (point > 0) fences and forwards
 // the materialization + optional host fence FD to Kumquat (caller holds drmFD.mu).
-func (s *drmSyncobj) setPointLockedConn(conn *kumquatConn, point uint64, fences []*hostFence) error {
+func (s *drmSyncobj) setPointLockedConn(conn *kumquatConn, point uint64, fences []*hostdev.HostFence) error {
 	pending := filterPendingFences(fences)
-	hostFD, finish, err := exportFencesHostFD(pending, false)
+	hostFD, finish, err := hostdev.ExportFencesHostFD(pending, false)
 	if err != nil {
 		for _, f := range pending {
-			f.decRef()
+			f.DecRef()
 		}
 		return err
 	}
 	newHooks := s.hookFences(pending)
 
 	s.mu.Lock()
-	var oldBin []*hostFence
-	var oldReplaced []*hostFence
+	var oldBin []*hostdev.HostFence
+	var oldReplaced []*hostdev.HostFence
 	if point == 0 {
 		oldBin = s.binaryFences
 		s.binaryFences = pending
@@ -447,13 +447,13 @@ func (s *drmSyncobj) setPointLockedConn(conn *kumquatConn, point uint64, fences 
 
 afterUpdate:
 	for _, h := range newHooks {
-		h.fence.register(&h.entry)
+		h.fence.Register(&h.entry)
 	}
 	for _, f := range oldBin {
-		f.decRef()
+		f.DecRef()
 	}
 	for _, f := range oldReplaced {
-		f.decRef()
+		f.DecRef()
 	}
 	err = conn.syncSignalPoint(s.hostID, point, 0, hostFD)
 	if finish != nil {
@@ -466,14 +466,14 @@ afterUpdate:
 // extractPointFencesLockedConn extracts the fences backing `point` (`0` = binary,
 // `> 0` = timeline), returning (fences, true, nil) on success (empty fences =
 // already signaled) or (nil, false, nil) if `point` is not materialized yet.
-// Caller must hold drmFD.mu and owns one ref on every returned *hostFence.
-func (s *drmSyncobj) extractPointFencesLockedConn(conn *kumquatConn, point uint64) ([]*hostFence, bool, error) {
+// Caller must hold drmFD.mu and owns one ref on every returned *hostdev.HostFence.
+func (s *drmSyncobj) extractPointFencesLockedConn(conn *kumquatConn, point uint64) ([]*hostdev.HostFence, bool, error) {
 	if point > 0 && s.sharedSignaled() >= point {
 		return nil, true, nil
 	}
 	s.mu.Lock()
 	droppedHooks, droppedFences := s.refreshLocalLocked()
-	var local []*hostFence
+	var local []*hostdev.HostFence
 	found := false
 	switch {
 	case point == 0:
@@ -502,7 +502,7 @@ func (s *drmSyncobj) extractPointFencesLockedConn(conn *kumquatConn, point uint6
 	s.mu.Unlock()
 	unregisterHooks(droppedHooks)
 	for _, f := range droppedFences {
-		f.decRef()
+		f.DecRef()
 	}
 	if found {
 		return local, true, nil
@@ -520,18 +520,16 @@ func (s *drmSyncobj) extractPointFencesLockedConn(conn *kumquatConn, point uint6
 	if hostFD < 0 {
 		return nil, true, nil
 	}
-	hf, err := newHostFence(hostFD)
+	hf, err := hostdev.NewHostFence(hostFD)
 	if err != nil {
 		return nil, false, err
 	}
-	return []*hostFence{hf}, true, nil
+	return []*hostdev.HostFence{hf}, true, nil
 }
 
 // syncobjFD implements a Linux DRM syncobj guest FD exported via
-// DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD(flags=0). Guest userspace cannot read, write,
-// or mmap it; passing it over a host Unix socket (Wayland
-// wp_linux_drm_syncobj_manager_v1.import_timeline) exports the underlying host
-// carrier memfd whose (st_dev, st_ino) resolves in DisplayRole's SyncobjRegistry.
+// DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD(flags=0) and passed between guest processes
+// over Unix socket SCM_RIGHTS.
 //
 // +stateify savable
 type syncobjFD struct {
@@ -564,19 +562,4 @@ func (sf *syncobjFD) Release(context.Context) {
 		sf.sobj.decRef(nil)
 		sf.sobj = nil
 	}
-}
-
-// ExportHostFD returns the host carrier memfd so Wayland's import_timeline
-// resolves this syncobj directly in DisplayRole's SyncobjRegistry.
-func (sf *syncobjFD) ExportHostFD() (int, func(bool), error) {
-	if sf.sobj == nil {
-		return -1, nil, linuxerr.EBADF
-	}
-	sf.sobj.mu.Lock()
-	fd := sf.sobj.carrierFD
-	sf.sobj.mu.Unlock()
-	if fd < 0 {
-		return -1, nil, linuxerr.EBADF
-	}
-	return fd, nil, nil
 }

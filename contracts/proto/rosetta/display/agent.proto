@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package rosetta.display;
+
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/display;displaypb";
+
+message GuestToHost {
+  oneof payload {
+    ImeState ime_state = 1;
+    ClipboardChanged clipboard_changed = 2;
+    IdleInhibit idle_inhibit = 3;
+    ManualImeToggle manual_ime_toggle = 4;
+  }
+}
+
+message HostToGuest {
+  oneof payload {
+    ImeUpdate ime_update = 1;
+    ClipboardSet clipboard_set = 2;
+  }
+}
+
+message ImeState {
+  bool active = 1;
+  int32 cursor_x = 2;
+  int32 cursor_y = 3;
+  int32 cursor_w = 4;
+  int32 cursor_h = 5;
+  uint32 content_purpose = 6;
+  uint32 content_hint = 7;
+}
+
+message ClipboardChanged {
+  string mime_type = 1;
+  bytes data = 2;
+}
+
+message IdleInhibit {
+  bool inhibited = 1;
+}
+
+message ManualImeToggle {
+  bool show = 1;
+}
+
+message ImeUpdate {
+  string preedit_text = 1;
+  string commit_text = 2;
+  bool clear_preedit = 3;
+  uint32 delete_before_utf16 = 4;
+  uint32 delete_after_utf16 = 5;
+}
+
+message ClipboardSet {
+  string mime_type = 1;
+  bytes data = 2;
+}

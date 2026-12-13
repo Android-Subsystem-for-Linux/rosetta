@@ -9,7 +9,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DisplayInputBridgeTest {
-    private data class DecodedEvent(val type: Int, val code: Int, val value: Int)
+    private data class DecodedEvent(
+        val deviceIdx: Int,
+        val type: Int,
+        val code: Int,
+        val value: Int,
+    )
 
     private class Harness(
         mode: DisplayInputBridge.TouchMode = DisplayInputBridge.TouchMode.TOUCHPAD,
@@ -23,19 +28,7 @@ class DisplayInputBridgeTest {
         var pendingLongPress: (() -> Unit)? = null
 
         val bridge = DisplayInputBridge(
-            emit = { raw ->
-                val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-                while (buf.remaining() >= LinuxInputCodec.EVENT_SIZE_BYTES) {
-                    buf.long
-                    buf.long
-                    val type = buf.short.toInt() and 0xffff
-                    val code = buf.short.toInt() and 0xffff
-                    val value = buf.int
-                    if (type != LinuxInputCodec.EV_SYN) {
-                        emitted += DecodedEvent(type, code, value)
-                    }
-                }
-            },
+            emit = { raw -> decodePacket(raw, emitted) },
             callbacks = object : DisplayInputBridge.Callbacks {
                 override fun onViewportChanged(zoom: Float, panX: Float, panY: Float) {
                     lastZoom = zoom
@@ -75,6 +68,63 @@ class DisplayInputBridgeTest {
         }
     }
 
+    private companion object {
+        fun decodePacket(raw: ByteArray, out: MutableList<DecodedEvent>) {
+            assertTrue(
+                "packet too short: ${raw.size}",
+                raw.size >= LinuxInputCodec.PACKET_HEADER_BYTES,
+            )
+            val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            val devIdx = buf.get().toInt() and 0xff
+            val count = buf.get().toInt() and 0xff
+            buf.short
+            assertEquals(
+                LinuxInputCodec.PACKET_HEADER_BYTES + count * LinuxInputCodec.EVENT_SIZE_BYTES,
+                raw.size,
+            )
+            repeat(count) {
+                buf.long
+                buf.long
+                val type = buf.short.toInt() and 0xffff
+                val code = buf.short.toInt() and 0xffff
+                val value = buf.int
+                if (type != LinuxInputCodec.EV_SYN) {
+                    out += DecodedEvent(devIdx, type, code, value)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun defaultTouchModeIsMultitouchAndEmitsTypeBAndSingleTouchFallback() {
+        val emitted = mutableListOf<DecodedEvent>()
+        val bridge = DisplayInputBridge(
+            emit = { raw -> decodePacket(raw, emitted) },
+            clockMs = { 1_000L },
+        ).apply {
+            viewWidth = 1000
+            viewHeight = 2000
+        }
+        assertEquals(DisplayInputBridge.TouchMode.MULTITOUCH, bridge.touchMode)
+
+        bridge.processTouchFrame(
+            MotionEvent.ACTION_DOWN,
+            0,
+            100L,
+            arrayOf(DisplayPointerGestureRecognizer.TouchPoint(0, 500f, 1000f)),
+        )
+        assertTrue(emitted.all { it.deviceIdx == LinuxInputCodec.DEV_TOUCH })
+        assertTrue(emitted.any { it.code == LinuxInputCodec.ABS_MT_TRACKING_ID && it.value > 0 })
+        assertTrue(emitted.any { it.code == LinuxInputCodec.BTN_TOUCH && it.value == 1 })
+        assertTrue(emitted.any { it.code == LinuxInputCodec.ABS_X })
+        assertTrue(emitted.any { it.code == LinuxInputCodec.ABS_Y })
+
+        emitted.clear()
+        bridge.processTouchFrame(MotionEvent.ACTION_CANCEL, 0, 120L, emptyArray())
+        assertTrue(emitted.any { it.code == LinuxInputCodec.ABS_MT_TRACKING_ID && it.value == -1 })
+        assertTrue(emitted.any { it.code == LinuxInputCodec.BTN_TOUCH && it.value == 0 })
+    }
+
     @Test
     fun tapFreezesCursorInsideSlopAndEmitsCleanLeftClick() {
         val h = Harness()
@@ -85,8 +135,18 @@ class DisplayInputBridgeTest {
         h.frame(MotionEvent.ACTION_UP, 160L, 512f to 506f)
         assertEquals(
             listOf(
-                DecodedEvent(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_LEFT, 1),
-                DecodedEvent(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_LEFT, 0),
+                DecodedEvent(
+                    LinuxInputCodec.DEV_REL_MOUSE,
+                    LinuxInputCodec.EV_KEY,
+                    LinuxInputCodec.BTN_LEFT,
+                    1,
+                ),
+                DecodedEvent(
+                    LinuxInputCodec.DEV_REL_MOUSE,
+                    LinuxInputCodec.EV_KEY,
+                    LinuxInputCodec.BTN_LEFT,
+                    0,
+                ),
             ),
             h.emitted,
         )
@@ -99,7 +159,7 @@ class DisplayInputBridgeTest {
         // Exit 10dp slop (20px).
         h.frame(MotionEvent.ACTION_MOVE, 120L, 130f to 100f)
         h.emitted.clear()
-        // Five tiny 0.5px steps accumulate into at least one emitted REL_X step.
+        // Eight tiny 0.5px steps accumulate into at least one emitted REL_X step.
         var x = 130f
         var t = 140L
         repeat(8) {
@@ -108,7 +168,11 @@ class DisplayInputBridgeTest {
             h.frame(MotionEvent.ACTION_MOVE, t, x to 100f)
         }
         val totalRelX = h.emitted
-            .filter { it.type == LinuxInputCodec.EV_REL && it.code == LinuxInputCodec.REL_X }
+            .filter {
+                it.deviceIdx == LinuxInputCodec.DEV_REL_MOUSE &&
+                    it.type == LinuxInputCodec.EV_REL &&
+                    it.code == LinuxInputCodec.REL_X
+            }
             .sumOf { it.value }
         assertTrue("Expected positive accumulated REL_X, got $totalRelX", totalRelX >= 2)
     }
@@ -123,7 +187,8 @@ class DisplayInputBridgeTest {
         h.frame(MotionEvent.ACTION_MOVE, 170L, 400f to 700f, 600f to 700f)
         assertTrue(
             h.emitted.any {
-                it.type == LinuxInputCodec.EV_REL &&
+                it.deviceIdx == LinuxInputCodec.DEV_REL_MOUSE &&
+                    it.type == LinuxInputCodec.EV_REL &&
                     it.code == LinuxInputCodec.REL_WHEEL_HI_RES
             },
         )
@@ -148,8 +213,18 @@ class DisplayInputBridgeTest {
         h.frame(MotionEvent.ACTION_UP, 200L, 400f to 800f)
         assertEquals(
             listOf(
-                DecodedEvent(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_RIGHT, 1),
-                DecodedEvent(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_RIGHT, 0),
+                DecodedEvent(
+                    LinuxInputCodec.DEV_REL_MOUSE,
+                    LinuxInputCodec.EV_KEY,
+                    LinuxInputCodec.BTN_RIGHT,
+                    1,
+                ),
+                DecodedEvent(
+                    LinuxInputCodec.DEV_REL_MOUSE,
+                    LinuxInputCodec.EV_KEY,
+                    LinuxInputCodec.BTN_RIGHT,
+                    0,
+                ),
             ),
             h.emitted,
         )
@@ -180,12 +255,13 @@ class DisplayInputBridgeTest {
             h.lastPanX in 0.20f..0.30f,
         )
 
-        // Tap top-left corner (0, 0) while zoomed: desktop ABS_X must map to viewportPanX, not 0!
+        // Tap top-left corner (0, 0) while zoomed: desktop ABS_X must map to viewportPanX on DEV_ABS_MOUSE.
         h.emitted.clear()
         h.frame(MotionEvent.ACTION_DOWN, 400L, 0f to 0f)
         h.frame(MotionEvent.ACTION_UP, 450L, 0f to 0f)
         val absX = h.emitted.first {
-            it.type == LinuxInputCodec.EV_ABS &&
+            it.deviceIdx == LinuxInputCodec.DEV_ABS_MOUSE &&
+                it.type == LinuxInputCodec.EV_ABS &&
                 it.code == LinuxInputCodec.ABS_X
         }.value
         val expectedX = (h.lastPanX * LinuxInputCodec.ABS_MAX).toInt()
@@ -198,11 +274,9 @@ class DisplayInputBridgeTest {
     @Test
     fun distantSecondTapDoesNotTriggerDoubleTapDrag() {
         val h = Harness()
-        // Tap at (100, 100)
         h.frame(MotionEvent.ACTION_DOWN, 100L, 100f to 100f)
         h.frame(MotionEvent.ACTION_UP, 150L, 100f to 100f)
         h.emitted.clear()
-        // Quickly touch far away at (600, 600) within 300ms: must NOT lock BTN_LEFT down.
         h.frame(MotionEvent.ACTION_DOWN, 250L, 600f to 600f)
         assertTrue(h.emitted.isEmpty())
         assertFalse(h.bridge.isDragLocked)
@@ -235,24 +309,14 @@ class DisplayInputBridgeTest {
     }
 
     @Test
-    fun sendScrollAndSetViewportZoomAndStickyAsciiRelease() {
+    fun sendScrollEmitsHiResAndLegacyTicksAndStickyAsciiReleasesCleanly() {
         val stickyHistory = mutableListOf<Set<Int>>()
         val emitted = mutableListOf<DecodedEvent>()
         var lastZoom = 1.0f
         var lastPanX = 0.0f
         var lastPanY = 0.0f
         val bridge = DisplayInputBridge(
-            emit = { raw ->
-                val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-                while (buf.remaining() >= LinuxInputCodec.EVENT_SIZE_BYTES) {
-                    buf.long
-                    buf.long
-                    val type = buf.short.toInt() and 0xffff
-                    val code = buf.short.toInt() and 0xffff
-                    val value = buf.int
-                    if (type != LinuxInputCodec.EV_SYN) emitted += DecodedEvent(type, code, value)
-                }
-            },
+            emit = { raw -> decodePacket(raw, emitted) },
             callbacks = object : DisplayInputBridge.Callbacks {
                 override fun onViewportChanged(zoom: Float, panX: Float, panY: Float) {
                     lastZoom = zoom
@@ -269,7 +333,20 @@ class DisplayInputBridgeTest {
 
         bridge.sendScroll(deltaVHiRes = -120)
         assertEquals(
-            listOf(DecodedEvent(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_WHEEL_HI_RES, -120)),
+            listOf(
+                DecodedEvent(
+                    LinuxInputCodec.DEV_REL_MOUSE,
+                    LinuxInputCodec.EV_REL,
+                    LinuxInputCodec.REL_WHEEL_HI_RES,
+                    -120,
+                ),
+                DecodedEvent(
+                    LinuxInputCodec.DEV_REL_MOUSE,
+                    LinuxInputCodec.EV_REL,
+                    LinuxInputCodec.REL_WHEEL,
+                    -1,
+                ),
+            ),
             emitted,
         )
 
@@ -281,10 +358,20 @@ class DisplayInputBridgeTest {
         assertEquals(listOf(setOf(LinuxInputCodec.KEY_LEFTCTRL), emptySet()), stickyHistory)
         assertEquals(
             listOf(
-                DecodedEvent(LinuxInputCodec.EV_KEY, LinuxInputCodec.KEY_LEFTCTRL, 1),
-                DecodedEvent(LinuxInputCodec.EV_KEY, 46, 1),
-                DecodedEvent(LinuxInputCodec.EV_KEY, 46, 0),
-                DecodedEvent(LinuxInputCodec.EV_KEY, LinuxInputCodec.KEY_LEFTCTRL, 0),
+                DecodedEvent(
+                    LinuxInputCodec.DEV_KEYBOARD,
+                    LinuxInputCodec.EV_KEY,
+                    LinuxInputCodec.KEY_LEFTCTRL,
+                    1,
+                ),
+                DecodedEvent(LinuxInputCodec.DEV_KEYBOARD, LinuxInputCodec.EV_KEY, 46, 1),
+                DecodedEvent(LinuxInputCodec.DEV_KEYBOARD, LinuxInputCodec.EV_KEY, 46, 0),
+                DecodedEvent(
+                    LinuxInputCodec.DEV_KEYBOARD,
+                    LinuxInputCodec.EV_KEY,
+                    LinuxInputCodec.KEY_LEFTCTRL,
+                    0,
+                ),
             ),
             emitted,
         )
@@ -297,5 +384,29 @@ class DisplayInputBridgeTest {
         assertEquals(1.0f, lastZoom, 1e-4f)
         assertEquals(0.0f, lastPanX, 1e-4f)
         assertEquals(0.0f, lastPanY, 1e-4f)
+    }
+
+    @Test
+    fun releaseAllReleasesActiveTouchAndButtonsPerDevice() {
+        val h = Harness(DisplayInputBridge.TouchMode.MULTITOUCH)
+        h.frame(MotionEvent.ACTION_DOWN, 100L, 400f to 600f)
+        h.bridge.setVirtualMouseButton(LinuxInputCodec.BTN_LEFT, true)
+        h.emitted.clear()
+
+        h.bridge.releaseAll()
+        assertTrue(
+            h.emitted.any {
+                it.deviceIdx == LinuxInputCodec.DEV_TOUCH &&
+                    it.code == LinuxInputCodec.ABS_MT_TRACKING_ID &&
+                    it.value == -1
+            },
+        )
+        assertTrue(
+            h.emitted.any {
+                it.deviceIdx == LinuxInputCodec.DEV_REL_MOUSE &&
+                    it.code == LinuxInputCodec.BTN_LEFT &&
+                    it.value == 0
+            },
+        )
     }
 }

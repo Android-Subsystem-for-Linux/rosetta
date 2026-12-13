@@ -10,7 +10,7 @@ flowchart TB
     App --> DevTools["devtools/android<br/>DevToolsProvider（:supervisor）"]
     App --> Startup["framework/startup<br/>并发启动 DAG 框架"]
     App -. "可选" .-> Audio["runtime/audio/{android,native}<br/>AudioRole · PulseAudio 17.0 · Oboe"]
-    App -. "可选" .-> Display["runtime/display + guest/graphics<br/>DisplayRole · Wayland · Kumquat · 硬解"]
+    App -. "可选" .-> Display["runtime/display + guest/graphics<br/>DisplayRole · KMS · evdev · Kumquat · 硬解"]
     DevTools --> Core
     subgraph Core["runtime/core/{android,sentry,shim}"]
         K["runtime/core/android（Kotlin/AIDL）<br/>EngineRole · SentryRole · ExecutorRole"]
@@ -52,8 +52,8 @@ flowchart TB
 | `contracts/` | Protobuf、Rust | 跨语言单一契约源：`contracts/proto/`（Go / JVM / Python / Rust 同源生成）与 `contracts/shim-abi/`（`/dev/shim` 接口） |
 | `runtime/core/` | Kotlin/AIDL、Go、Rust | 核心执行域：`sentry`（gVisor 内核、decorfs、Resources、hosted 接缝与容器引擎，产出 `libgojni.so`）、`shim`（DBT 执行端与持久缓存，产出 `libshim.so`）与 `android`（`EngineRole`/`SentryRole`/`ExecutorRole` 与绑定桥接） |
 | `runtime/audio/` | Kotlin、Rust + C | 可选宿主音频域：`native` 编译嵌入式 PulseAudio 17.0（4 个 `.so`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `librosetta_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻 `AudioRole` |
-| `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示与媒体域：`native` 承载纯 Rust Wayland Server、多线程 Kumquat GPU、`VideoServer` 硬解、Tier 1/2 分层呈现与 `libgfxstream_backend.so`/`librosetta_display.so`；`android` 只依赖 `//framework/worker/runtime`，注册命名子角色 `DisplayRole` |
-| `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体图形与硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so` 与 Box64 x64 隔离包装） |
+| `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示与媒体域：`native` 承载虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解、Tier 1/2 分层呈现与 `libgfxstream_backend.so`/`librosetta_display.so`；`android` 只依赖 `//framework/worker/runtime`，注册命名子角色 `DisplayRole` |
+| `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体图形、会话代理与硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 x64 隔离包装） |
 | `guest/xta64/` | Rust + Box64 C | x64 兼容层：Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑，经 `//tools/xta64-elf-patch` 产出 `boot` |
 | `guest/{glibc,init}/` | Bazel 打包 | 客体只读运行载荷：固定 Debian ARM64 glibc/libgcc（`@guest_glibc`）与静态 `tini`（`--init`） |
 | `guest/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |

@@ -1,9 +1,12 @@
-//! Android host display service library: hardware EGL probe, embedded Kumquat GPU server,
-//! pure-Rust Wayland server (Smithay `wayland_frontend` + `calloop`), and `AChoreographer` VSYNC presenter.
+//! Android host display service library: hardware EGL/Vulkan probe, embedded Kumquat GPU server,
+//! virtual DRM/KMS server (`<dir>/kms`), evdev input hub (`<dir>/input`), guest agent bridge
+//! (`<dir>/s/agent`), hardware video decoder server, and `AChoreographer` VSYNC presenter.
 
 pub mod bridge;
 #[cfg(unix)]
 pub mod gpu_registry;
+#[cfg(unix)]
+pub mod kms;
 pub mod pixel;
 pub mod presenter;
 #[cfg(unix)]
@@ -11,8 +14,6 @@ pub mod syncobj_registry;
 #[cfg(unix)]
 pub mod video;
 pub mod viewport;
-#[cfg(unix)]
-pub mod wayland;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 mod kumquat;
@@ -31,8 +32,7 @@ mod vsync;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub use session::{
-    DisplayError, NativeDisplayEvent, NativeDisplaySession, NativeFontSlice, NativeGpuInfo,
-    NativeVulkanDriver,
+    DisplayError, NativeDisplayEvent, NativeDisplaySession, NativeGpuInfo, NativeVulkanDriver,
 };
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub use video::bridge::NativeVideoCommand;

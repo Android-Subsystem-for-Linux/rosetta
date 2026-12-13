@@ -4,8 +4,9 @@ load("//bazel/rules:go_stateify.bzl", "go_stateify")
 _HOSTDEV_SRCS = [
     "abi.go",
     "backing.go",
+    "dmabuf.go",
     "seqpacket.go",
-    "sysfs.go",
+    "syncfile.go",
 ]
 
 go_stateify(
@@ -30,16 +31,18 @@ go_library(
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
-        "@dev_gvisor_gvisor//pkg/fspath",
+        "@dev_gvisor_gvisor//pkg/fdnotifier",
         "@dev_gvisor_gvisor//pkg/hostarch",
         "@dev_gvisor_gvisor//pkg/safemem",
-        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/tmpfs",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
         "@dev_gvisor_gvisor//pkg/sentry/fsutil",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel",
         "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
         "@dev_gvisor_gvisor//pkg/sentry/memmap",
         "@dev_gvisor_gvisor//pkg/sentry/vfs",
         "@dev_gvisor_gvisor//pkg/state",  # keep
         "@dev_gvisor_gvisor//pkg/usermem",
+        "@dev_gvisor_gvisor//pkg/waiter",
         "@org_golang_x_sys//unix",
     ],
 )

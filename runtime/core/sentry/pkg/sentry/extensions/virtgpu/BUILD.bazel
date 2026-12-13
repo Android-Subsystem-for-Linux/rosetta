@@ -4,13 +4,18 @@ load("//bazel/rules:go_stateify.bzl", "go_stateify")
 _VIRTGPU_SRCS = [
     "abi.go",
     "device.go",
-    "fence.go",
     "gem.go",
     "ioctl.go",
+    "kms_abi.go",
+    "kms_atomic.go",
+    "kms_client.go",
+    "kms_ioctl.go",
+    "kms_state.go",
     "kumquat.go",
     "syncobj.go",
     "syncobj_ioctl.go",
     "syncobj_wait.go",
+    "uevent.go",
 ]
 
 go_stateify(
@@ -37,13 +42,15 @@ go_library(
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
         "@dev_gvisor_gvisor//pkg/fdnotifier",
-        "@dev_gvisor_gvisor//pkg/fspath",
         "@dev_gvisor_gvisor//pkg/hostarch",
         "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/inet",
         "@dev_gvisor_gvisor//pkg/sentry/kernel",
         "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
         "@dev_gvisor_gvisor//pkg/sentry/ktime",
         "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/socket/netlink",
         "@dev_gvisor_gvisor//pkg/sentry/vfs",
         "@dev_gvisor_gvisor//pkg/state",  # keep
         "@dev_gvisor_gvisor//pkg/usermem",

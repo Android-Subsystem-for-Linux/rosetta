@@ -1,0 +1,555 @@
+//go:build linux || android
+
+package boot
+
+import (
+	"bytes"
+	"encoding/binary"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/sentry/arch"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/usermem"
+	"gvisor.dev/gvisor/pkg/waiter"
+)
+
+const (
+	testIocSetClientCap       = 0x4010640d
+	testIocModeGetResources   = 0xc04064a0
+	testIocModeGetConnector   = 0xc05064a7
+	testIocModeGetPropBlob    = 0xc01064ac
+	testIocModeCreateDumb     = 0xc02064b2
+	testIocModeGetPlaneRes    = 0xc01064b5
+	testIocModeGetPlane       = 0xc02064b6
+	testIocModeAddFB2         = 0xc06864b8
+	testIocModeObjGetProps    = 0xc02064b9
+	testIocModeAtomic         = 0xc03864bc
+	testIocModeCreatePropBlob = 0xc01064bd
+	testIocModeRmFB           = 0xc00464af
+	testIocEviocGName64       = 0x80404506
+	testIocEviocGId           = 0x80084502
+	testIocEviocGMTSlots      = 0x802c450a
+	testIocEviocSClockID      = 0x400445a0
+)
+
+type mockKmsServer struct {
+	sockPath string
+	mu       sync.Mutex
+	connFD   int
+	lastFB   uint32
+	commits  chan uint64
+	stop     chan struct{}
+}
+
+func startMockKmsServer(t *testing.T, sockPath string) *mockKmsServer {
+	t.Helper()
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("mock kms socket: %v", err)
+	}
+	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
+		_ = unix.Close(fd)
+		t.Fatalf("mock kms bind: %v", err)
+	}
+	if err := unix.Listen(fd, 4); err != nil {
+		_ = unix.Close(fd)
+		t.Fatalf("mock kms listen: %v", err)
+	}
+	srv := &mockKmsServer{
+		sockPath: sockPath,
+		connFD:   -1,
+		commits:  make(chan uint64, 8),
+		stop:     make(chan struct{}),
+	}
+	go srv.acceptLoop(fd)
+	t.Cleanup(func() {
+		close(srv.stop)
+		_ = unix.Shutdown(fd, unix.SHUT_RDWR)
+		_ = unix.Close(fd)
+		srv.mu.Lock()
+		if srv.connFD >= 0 {
+			_ = unix.Close(srv.connFD)
+			srv.connFD = -1
+		}
+		srv.mu.Unlock()
+	})
+	return srv
+}
+
+func (s *mockKmsServer) acceptLoop(listenFD int) {
+	for {
+		cfd, _, err := unix.Accept4(listenFD, unix.SOCK_CLOEXEC)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		s.connFD = cfd
+		s.mu.Unlock()
+		go s.serveConn(cfd)
+	}
+}
+
+func (s *mockKmsServer) serveConn(fd int) {
+	buf := make([]byte, 8192)
+	oob := make([]byte, unix.CmsgSpace(8*4))
+	for {
+		n, oobn, _, _, err := unix.Recvmsg(fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		if err != nil || n < 16 {
+			return
+		}
+		if oobn > 0 {
+			if scms, err := unix.ParseSocketControlMessage(oob[:oobn]); err == nil {
+				for _, m := range scms {
+					if fds, err := unix.ParseUnixRights(&m); err == nil {
+						for _, f := range fds {
+							_ = unix.Close(f)
+						}
+					}
+				}
+			}
+		}
+		op := binary.LittleEndian.Uint32(buf[0:4])
+		reqID := binary.LittleEndian.Uint32(buf[4:8])
+		switch op {
+		case 1: // GET_DISPLAY_INFO
+			resp := make([]byte, 16+32+8)
+			binary.LittleEndian.PutUint32(resp[0:4], op)
+			binary.LittleEndian.PutUint32(resp[4:8], reqID)
+			binary.LittleEndian.PutUint32(resp[12:16], 40)
+			binary.LittleEndian.PutUint32(resp[16:20], 1080)
+			binary.LittleEndian.PutUint32(resp[20:24], 2400)
+			binary.LittleEndian.PutUint32(resp[24:28], 120000)
+			binary.LittleEndian.PutUint32(resp[28:32], 68)
+			binary.LittleEndian.PutUint32(resp[32:36], 152)
+			binary.LittleEndian.PutUint32(resp[36:40], 1)
+			binary.LittleEndian.PutUint32(resp[40:44], 1)
+			binary.LittleEndian.PutUint32(resp[44:48], 2)
+			binary.LittleEndian.PutUint32(resp[48:52], 0x34325258) // XR24
+			binary.LittleEndian.PutUint32(resp[52:56], 0x34325241) // AR24
+			_ = unix.Sendmsg(fd, resp, nil, nil, 0)
+		case 2: // ADD_FB
+			s.mu.Lock()
+			s.lastFB = binary.LittleEndian.Uint32(buf[16:20])
+			s.mu.Unlock()
+			var resp [16]byte
+			binary.LittleEndian.PutUint32(resp[0:4], op)
+			binary.LittleEndian.PutUint32(resp[4:8], reqID)
+			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+		case 3, 5, 6: // RM_FB, WAIT_VBLANK, DIRTY_FB
+			var resp [16]byte
+			binary.LittleEndian.PutUint32(resp[0:4], op)
+			binary.LittleEndian.PutUint32(resp[4:8], reqID)
+			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+		case 4: // ATOMIC_COMMIT
+			commitID := binary.LittleEndian.Uint64(buf[16:24])
+			var resp [16]byte
+			binary.LittleEndian.PutUint32(resp[0:4], op)
+			binary.LittleEndian.PutUint32(resp[4:8], reqID)
+			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+			s.commits <- commitID
+		}
+	}
+}
+
+func (s *mockKmsServer) sendFlipComplete(t *testing.T, commitID, seq uint64, presentFenceFD int) {
+	t.Helper()
+	s.mu.Lock()
+	fd := s.connFD
+	s.mu.Unlock()
+	var msg [16 + 24]byte
+	binary.LittleEndian.PutUint32(msg[0:4], 102) // kmsEventFlipComplete
+	binary.LittleEndian.PutUint32(msg[12:16], 24)
+	binary.LittleEndian.PutUint64(msg[16:24], commitID)
+	binary.LittleEndian.PutUint64(msg[24:32], seq)
+	binary.LittleEndian.PutUint64(msg[32:40], uint64(time.Now().UnixNano()))
+	var oob []byte
+	if presentFenceFD >= 0 {
+		oob = unix.UnixRights(presentFenceFD)
+	}
+	if err := unix.Sendmsg(fd, msg[:], oob, nil, 0); err != nil {
+		t.Fatalf("sendFlipComplete: %v", err)
+	}
+}
+
+func (s *mockKmsServer) sendHotplug(t *testing.T, w, h uint32) {
+	t.Helper()
+	s.mu.Lock()
+	fd := s.connFD
+	s.mu.Unlock()
+	msg := make([]byte, 16+32+4)
+	binary.LittleEndian.PutUint32(msg[0:4], 101) // kmsEventDisplayChanged
+	binary.LittleEndian.PutUint32(msg[12:16], 36)
+	binary.LittleEndian.PutUint32(msg[16:20], w)
+	binary.LittleEndian.PutUint32(msg[20:24], h)
+	binary.LittleEndian.PutUint32(msg[24:28], 120000)
+	binary.LittleEndian.PutUint32(msg[28:32], 152)
+	binary.LittleEndian.PutUint32(msg[32:36], 68)
+	binary.LittleEndian.PutUint32(msg[36:40], 2)
+	binary.LittleEndian.PutUint32(msg[40:44], 1)
+	binary.LittleEndian.PutUint32(msg[44:48], 1)
+	binary.LittleEndian.PutUint32(msg[48:52], 0x34325258)
+	if err := unix.Sendmsg(fd, msg, nil, nil, 0); err != nil {
+		t.Fatalf("sendHotplug: %v", err)
+	}
+}
+
+func startMockInputServer(t *testing.T, sockPath string) chan int {
+	t.Helper()
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("mock input socket: %v", err)
+	}
+	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
+		_ = unix.Close(fd)
+		t.Fatalf("mock input bind: %v", err)
+	}
+	if err := unix.Listen(fd, 4); err != nil {
+		_ = unix.Close(fd)
+		t.Fatalf("mock input listen: %v", err)
+	}
+	accepted := make(chan int, 1)
+	go func() {
+		cfd, _, err := unix.Accept4(fd, unix.SOCK_CLOEXEC)
+		if err == nil {
+			accepted <- cfd
+		}
+	}()
+	t.Cleanup(func() {
+		_ = unix.Shutdown(fd, unix.SHUT_RDWR)
+		_ = unix.Close(fd)
+		select {
+		case cfd := <-accepted:
+			_ = unix.Close(cfd)
+		default:
+		}
+	})
+	return accepted
+}
+
+func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
+	srv := startMockKumquatServer(t)
+	dir := filepath.Dir(srv.sockPath)
+	kmsSrv := startMockKmsServer(t, filepath.Join(dir, "kms"))
+	inputCh := startMockInputServer(t, filepath.Join(dir, "input"))
+
+	rootfs := t.TempDir()
+	spec := &specs.Spec{
+		Version: "1.0.2",
+		Root:    &specs.Root{Path: rootfs},
+		Process: &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
+		Annotations: map[string]string{
+			"dev.rosetta.virtgpu.socket": srv.sockPath,
+		},
+		Mounts: []specs.Mount{
+			{Destination: "/dev", Type: "tmpfs"},
+			// Explicit /run tmpfs must NOT shadow post-mounted /run/udev/data.
+			{Destination: "/run", Type: "tmpfs"},
+		},
+	}
+	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), Sources{
+		Root: []decorfs.MountOptions{{Source: rootfs}},
+	})
+	if err != nil {
+		t.Fatalf("boot.New: %v", err)
+	}
+	defer r.Close()
+	if err := r.Stage("kms-vinput-probe", bootProbeStdio(t)); err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+
+	ctx := r.Kernel.SupervisorContext()
+	vfsObj := r.Kernel.VFS()
+	root := r.rootMount.Root(ctx)
+	defer root.DecRef(ctx)
+	task := newVirtgpuTestTask(t, r, ctx, root)
+
+	// 1. Verify /run/udev/{control,data,tags} survived `--tmpfs /run`
+	// and sysfs reports live 1080x2400 mode.
+	for _, p := range []string{
+		"/run/udev/control",
+		"/run/udev/tags/seat/c226:0",
+		"/run/udev/tags/master-of-seat/c226:0",
+		"/run/udev/tags/seat/c13:64",
+	} {
+		if _, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, p); err != nil {
+			t.Fatalf("%s missing: %v", p, err)
+		}
+	}
+	modes, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/devices/platform/virtio_gpu/drm/card0/card0-DSI-1/modes")
+	if err != nil || modes != "1080x2400\n" {
+		t.Fatalf("initial sysfs modes = %q, err=%v", modes, err)
+	}
+	udevKbd, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/run/udev/data/c13:65")
+	if err != nil || !strings.Contains(udevKbd, "E:ID_INPUT_KEY=1\n") {
+		t.Fatalf("/run/udev/data/c13:65 = %q, err=%v", udevKbd, err)
+	}
+
+	// 2. Open /dev/dri/card0, enable ATOMIC + CURSOR_PLANE_HOTSPOT, enumerate connector + EDID.
+	cardFD, err := vfsObj.OpenAt(task, r.TaskCreds, &vfs.PathOperation{
+		Root: root, Start: root, Path: fspath.Parse("/dev/dri/card0"),
+	}, &vfs.OpenOptions{Flags: linux.O_RDWR | linux.O_NONBLOCK})
+	if err != nil {
+		t.Fatalf("open /dev/dri/card0: %v", err)
+	}
+	defer cardFD.DecRef(task)
+
+	buf := make([]byte, 8192)
+	mem := &usermem.BytesIO{Bytes: buf}
+	const argOff = 64
+
+	for _, capID := range []uint64{3, 6} { // ATOMIC, CURSOR_PLANE_HOTSPOT
+		clear(buf[argOff : argOff+16])
+		binary.LittleEndian.PutUint64(buf[argOff:argOff+8], capID)
+		binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], 1)
+		invokeIoctl(t, task, cardFD, mem, testIocSetClientCap, testAddr(argOff))
+	}
+
+	// GETPLANERESOURCES -> 4 planes.
+	clear(buf[argOff : argOff+16])
+	binary.LittleEndian.PutUint64(buf[argOff:argOff+8], uint64(testAddr(512)))
+	binary.LittleEndian.PutUint32(buf[argOff+8:argOff+12], 8)
+	invokeIoctl(t, task, cardFD, mem, testIocModeGetPlaneRes, testAddr(argOff))
+	if got := binary.LittleEndian.Uint32(buf[argOff+8 : argOff+12]); got != 4 {
+		t.Fatalf("count_planes = %d, want 4", got)
+	}
+	primaryPlaneID := binary.LittleEndian.Uint32(buf[512:516])
+
+	// GETCONNECTOR -> 1 mode (1080x2400) and valid 128-byte EDID blob.
+	clear(buf[argOff : argOff+80])
+	binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], uint64(testAddr(1024)))  // modes_ptr
+	binary.LittleEndian.PutUint64(buf[argOff+16:argOff+24], uint64(testAddr(1536))) // props_ptr
+	binary.LittleEndian.PutUint64(buf[argOff+24:argOff+32], uint64(testAddr(2048))) // prop_values_ptr
+	binary.LittleEndian.PutUint32(buf[argOff+32:argOff+36], 1)                      // count_modes
+	binary.LittleEndian.PutUint32(buf[argOff+36:argOff+40], 16)                     // count_props
+	binary.LittleEndian.PutUint32(buf[argOff+48:argOff+52], 31)                     // connector_id
+	invokeIoctl(t, task, cardFD, mem, testIocModeGetConnector, testAddr(argOff))
+	modeW := binary.LittleEndian.Uint16(buf[1024+4 : 1024+6])
+	modeH := binary.LittleEndian.Uint16(buf[1024+14 : 1024+16])
+	if modeW != 1080 || modeH != 2400 {
+		t.Fatalf("connector mode = %dx%d, want 1080x2400", modeW, modeH)
+	}
+	edidRaw, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/devices/platform/virtio_gpu/drm/card0/card0-DSI-1/edid")
+	if err != nil || len(edidRaw) != 128 {
+		t.Fatalf("sysfs edid len=%d err=%v", len(edidRaw), err)
+	}
+	var edidSum byte
+	for i := range 128 {
+		edidSum += edidRaw[i]
+	}
+	if edidSum != 0 {
+		t.Fatalf("EDID checksum sum = %d, want 0", edidSum)
+	}
+
+	// 3. Create dumb buffer -> ADDFB2 -> CREATEPROPBLOB(mode) -> MODE_ATOMIC(NONBLOCK|ALLOW_MODESET|PAGE_FLIP_EVENT + OUT_FENCE_PTR).
+	clear(buf[argOff : argOff+32])
+	binary.LittleEndian.PutUint32(buf[argOff+0:argOff+4], 2400)
+	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 1080)
+	binary.LittleEndian.PutUint32(buf[argOff+8:argOff+12], 32)
+	invokeIoctl(t, task, cardFD, mem, testIocModeCreateDumb, testAddr(argOff))
+	dumbHandle := binary.LittleEndian.Uint32(buf[argOff+16 : argOff+20])
+	dumbPitch := binary.LittleEndian.Uint32(buf[argOff+20 : argOff+24])
+
+	clear(buf[argOff : argOff+104])
+	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 1080)
+	binary.LittleEndian.PutUint32(buf[argOff+8:argOff+12], 2400)
+	binary.LittleEndian.PutUint32(buf[argOff+12:argOff+16], 0x34325258) // XR24
+	binary.LittleEndian.PutUint32(buf[argOff+20:argOff+24], dumbHandle)
+	binary.LittleEndian.PutUint32(buf[argOff+36:argOff+40], dumbPitch)
+	invokeIoctl(t, task, cardFD, mem, testIocModeAddFB2, testAddr(argOff))
+	fbID := binary.LittleEndian.Uint32(buf[argOff : argOff+4])
+	if fbID == 0 {
+		t.Fatal("ADDFB2 returned fb_id 0")
+	}
+
+	// Create MODE_ID blob from connector mode at buf[1024..1024+68].
+	clear(buf[argOff : argOff+16])
+	binary.LittleEndian.PutUint64(buf[argOff+0:argOff+8], uint64(testAddr(1024)))
+	binary.LittleEndian.PutUint32(buf[argOff+8:argOff+12], 68)
+	invokeIoctl(t, task, cardFD, mem, testIocModeCreatePropBlob, testAddr(argOff))
+	modeBlobID := binary.LittleEndian.Uint32(buf[argOff+12 : argOff+16])
+
+	// Pack MODE_ATOMIC arrays at buf[3072..].
+	const outFenceOff = 4000
+	binary.LittleEndian.PutUint32(buf[outFenceOff:outFenceOff+4], 0xffffffff)
+	objsOff := 3072
+	countsOff := 3136
+	propsOff := 3200
+	valsOff := 3456
+	putU32 := func(off int, v uint32) { binary.LittleEndian.PutUint32(buf[off:off+4], v) }
+	putU64 := func(off int, v uint64) { binary.LittleEndian.PutUint64(buf[off:off+8], v) }
+
+	// Objects: Connector(31), CRTC(33), PrimaryPlane(40).
+	putU32(objsOff+0, 31)
+	putU32(objsOff+4, 33)
+	putU32(objsOff+8, primaryPlaneID)
+	putU32(countsOff+0, 1)
+	putU32(countsOff+4, 3)
+	putU32(countsOff+8, 10)
+	// Props & values.
+	propList := []struct {
+		id  uint32
+		val uint64
+	}{
+		{1, 33},                            // Conn CRTC_ID
+		{7, 1},                             // CRTC ACTIVE
+		{8, uint64(modeBlobID)},            // CRTC MODE_ID
+		{9, uint64(testAddr(outFenceOff))}, // CRTC OUT_FENCE_PTR
+		{11, uint64(fbID)},                 // Plane FB_ID
+		{12, 33},                           // Plane CRTC_ID
+		{13, 0},                            // SRC_X
+		{14, 0},                            // SRC_Y
+		{15, 1080 << 16},                   // SRC_W
+		{16, 2400 << 16},                   // SRC_H
+		{17, 0},                            // CRTC_X
+		{18, 0},                            // CRTC_Y
+		{19, 1080},                         // CRTC_W
+		{20, 2400},                         // CRTC_H
+	}
+	for i, p := range propList {
+		putU32(propsOff+i*4, p.id)
+		putU64(valsOff+i*8, p.val)
+	}
+	clear(buf[argOff : argOff+56])
+	putU32(argOff+0, 0x0001|0x0200|0x0400) // PAGE_FLIP_EVENT | NONBLOCK | ALLOW_MODESET
+	putU32(argOff+4, 3)
+	putU64(argOff+8, uint64(testAddr(objsOff)))
+	putU64(argOff+16, uint64(testAddr(countsOff)))
+	putU64(argOff+24, uint64(testAddr(propsOff)))
+	putU64(argOff+32, uint64(testAddr(valsOff)))
+	putU64(argOff+48, 0xdeadbeef1234)
+	invokeIoctl(t, task, cardFD, mem, testIocModeAtomic, testAddr(argOff))
+
+	outFenceFDNum := int32(binary.LittleEndian.Uint32(buf[outFenceOff : outFenceOff+4]))
+	outFenceFile := task.GetFile(outFenceFDNum)
+	if outFenceFile == nil {
+		t.Fatalf("OUT_FENCE_PTR did not install sync_file fd %d", outFenceFDNum)
+	}
+	defer outFenceFile.DecRef(task)
+	if outFenceFile.Readiness(waiter.ReadableEvents) != 0 {
+		t.Fatal("OUT_FENCE_PTR must start unsignaled before host present")
+	}
+
+	// Overlapping NONBLOCK commit must fail with EBUSY.
+	var overlapArgs arch.SyscallArguments
+	overlapArgs[1].Value = testIocModeAtomic
+	overlapArgs[2].Value = uintptr(testAddr(argOff))
+	if _, err := cardFD.Ioctl(task, mem, 0, overlapArgs); !linuxerr.Equals(linuxerr.EBUSY, err) {
+		t.Fatalf("overlapping NONBLOCK atomic err = %v, want EBUSY", err)
+	}
+
+	// Host completes flip with a mock presentFence eventfd.
+	commitID := <-kmsSrv.commits
+	presentEfd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	if err != nil {
+		t.Fatalf("eventfd: %v", err)
+	}
+	kmsSrv.sendFlipComplete(t, commitID, 42, presentEfd)
+	// Signal presentEfd and verify OUT_FENCE_PTR becomes readable.
+	var one [8]byte
+	binary.LittleEndian.PutUint64(one[:], 1)
+	_, _ = unix.Write(presentEfd, one[:])
+	_ = unix.Close(presentEfd)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for cardFD.Readiness(waiter.ReadableEvents) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	var evBuf [64]byte
+	n, err := cardFD.Read(task, usermem.BytesIOSequence(evBuf[:]), vfs.ReadOptions{})
+	if err != nil || n != 32 {
+		t.Fatalf("cardFD.Read = (%d, %v), want (32, nil)", n, err)
+	}
+	if evType := binary.LittleEndian.Uint32(evBuf[0:4]); evType != 2 {
+		t.Fatalf("drm event type = %d, want 2 (FLIP_COMPLETE)", evType)
+	}
+	if ud := binary.LittleEndian.Uint64(evBuf[8:16]); ud != 0xdeadbeef1234 {
+		t.Fatalf("drm event user_data = %#x, want 0xdeadbeef1234", ud)
+	}
+	for outFenceFile.Readiness(waiter.ReadableEvents) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if outFenceFile.Readiness(waiter.ReadableEvents) == 0 {
+		t.Fatal("OUT_FENCE_PTR did not signal after presentFence became ready")
+	}
+
+	// 4. Hotplug display rotation -> dynamic sysfs modes updates immediately.
+	kmsSrv.sendHotplug(t, 2400, 1080)
+	for time.Now().Before(deadline) {
+		m, _ := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/devices/platform/virtio_gpu/drm/card0/card0-DSI-1/modes")
+		if m == "2400x1080\n" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	modes, _ = readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/devices/platform/virtio_gpu/drm/card0/card0-DSI-1/modes")
+	if modes != "2400x1080\n" {
+		t.Fatalf("post-hotplug sysfs modes = %q, want 2400x1080", modes)
+	}
+
+	// 5. Verify vinput /dev/input/event0..3 + real SYSFS_MAGIC + host packet injection.
+	for i := range 4 {
+		p := filepath.Join("/dev/input", "event"+string(rune('0'+i)))
+		st, err := vfsObj.StatAt(ctx, r.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(p)}, &vfs.StatOptions{})
+		if err != nil || st.RdevMajor != 13 || st.RdevMinor != uint32(64+i) {
+			t.Fatalf("stat %s: st=%+v err=%v", p, st, err)
+		}
+	}
+	sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{
+		Root: root, Start: root, Path: fspath.Parse("/sys/devices/virtual/input/input0/event0"),
+	})
+	if err != nil || sfs.Type != linux.SYSFS_MAGIC {
+		t.Fatalf("vinput StatFS = %#x, %v; want SYSFS_MAGIC", sfs.Type, err)
+	}
+
+	ev0, err := vfsObj.OpenAt(task, r.TaskCreds, &vfs.PathOperation{
+		Root: root, Start: root, Path: fspath.Parse("/dev/input/event0"),
+	}, &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_NONBLOCK})
+	if err != nil {
+		t.Fatalf("open /dev/input/event0: %v", err)
+	}
+	defer ev0.DecRef(task)
+
+	clear(buf[argOff : argOff+64])
+	invokeIoctl(t, task, ev0, mem, testIocEviocGName64, testAddr(argOff))
+	if !bytes.HasPrefix(buf[argOff:], []byte("asl-touchscreen\x00")) {
+		t.Fatalf("EVIOCGNAME(event0) = %q", string(bytes.TrimRight(buf[argOff:argOff+32], "\x00")))
+	}
+
+	// Inject a touch SYN packet from host mock input server and verify read(24B).
+	select {
+	case hostInputFD := <-inputCh:
+		var pkt [4 + 24]byte
+		pkt[0] = 0                                         // DevTouch
+		pkt[1] = 1                                         // 1 event
+		binary.LittleEndian.PutUint16(pkt[4+16:4+18], 1)   // EV_KEY
+		binary.LittleEndian.PutUint16(pkt[4+18:4+20], 330) // BTN_TOUCH
+		binary.LittleEndian.PutUint32(pkt[4+20:4+24], 1)   // pressed
+		if err := unix.Sendmsg(hostInputFD, pkt[:], nil, nil, 0); err != nil {
+			t.Fatalf("send input packet: %v", err)
+		}
+		for ev0.Readiness(waiter.ReadableEvents) == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		var rawEv [24]byte
+		rn, err := ev0.Read(task, usermem.BytesIOSequence(rawEv[:]), vfs.ReadOptions{})
+		if err != nil || rn != 24 {
+			t.Fatalf("ev0.Read = (%d, %v), want (24, nil)", rn, err)
+		}
+		if binary.LittleEndian.Uint16(rawEv[18:20]) != 330 || binary.LittleEndian.Uint32(rawEv[20:24]) != 1 {
+			t.Fatalf("unexpected input_event bytes: %x", rawEv)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for vinput hub to connect to mock input server")
+	}
+}

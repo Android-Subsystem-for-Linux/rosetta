@@ -96,6 +96,37 @@ ROSETTA_EXPORT void rosetta_gfxstream_set_vulkan_loader(void* dlopen_handle) {
   gfxstream::host::vk::setVulkanLibraryHandle(dlopen_handle);
 }
 
+namespace {
+RosettaExternalAhbResolver gExternalAhbResolver = nullptr;
+void* gExternalAhbOpaque = nullptr;
+
+bool dispatchExternalAhbResolver(void* /*opaque*/, uint32_t handle,
+                                 gfxstream::host::ExternalAhbInfo* out) {
+  auto resolver = gExternalAhbResolver;
+  if (!resolver || !out) {
+    return false;
+  }
+  RosettaExternalAhbInfo info = {nullptr, 0, 0, 0, -1};
+  if (!resolver(gExternalAhbOpaque, handle, &info) || !info.ahb) {
+    return false;
+  }
+  out->ahb = info.ahb;
+  out->width = info.width;
+  out->height = info.height;
+  out->drmFourcc = info.drm_fourcc;
+  out->acquireFenceFd = info.acquire_fence_fd;
+  return true;
+}
+}  // namespace
+
+ROSETTA_EXPORT void rosetta_gfxstream_set_external_ahb_resolver(RosettaExternalAhbResolver resolver,
+                                                                void* opaque) {
+  gExternalAhbResolver = resolver;
+  gExternalAhbOpaque = opaque;
+  gfxstream::host::ExternalObjectManager::get()->setExternalAhbResolver(
+      resolver ? &dispatchExternalAhbResolver : nullptr, nullptr);
+}
+
 ROSETTA_EXPORT void* rosetta_adrenotools_open_libvulkan(const char* hook_lib_dir,
                                                         const char* custom_driver_dir,
                                                         const char* custom_driver_name,

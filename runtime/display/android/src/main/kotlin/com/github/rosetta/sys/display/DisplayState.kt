@@ -6,7 +6,7 @@ import kotlinx.parcelize.Parcelize
 @Parcelize
 data class DisplayState(
     val ready: Boolean = false,
-    val activeWindows: Int = 0,
+    val kmsActive: Boolean = false,
     val surfaceAttached: Boolean = false,
     val width: Int = 0,
     val height: Int = 0,
@@ -19,7 +19,7 @@ data class DisplayState(
     val vulkanVersion: String = "",
     val zinkCapable: Boolean = false,
     val videoDecodeSupported: Boolean = false,
-    val pointerLocked: Boolean = false,
     val imeActive: Boolean = false,
+    val imeContentPurpose: Int = 0,
     val idleInhibited: Boolean = false,
 ) : Parcelable

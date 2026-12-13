@@ -20,7 +20,7 @@ flowchart TB
     Edge -->|"ISentry（顶层）"| S["Sentry Worker<br/>Linux 内核语义"]
     Eng -->|"ISentry（子进程）"| S
     S -->|"IWorkerHost.spawn"| E["executor Worker<br/>指令执行"]
-    S -.->|"可选具名子进程"| Disp["display:&lt;id&gt; Worker<br/>Wayland · GPU · Video"]
+    S -.->|"可选具名子进程"| Disp["display:&lt;id&gt; Worker<br/>KMS · evdev · GPU · Video"]
     S <-->|"systrap 共享现场"| E
     S --> F["同进程 decorfs<br/>宿主文件与虚拟属性"]
     E --> Shim["shim<br/>A64 / x64 翻译与恢复"]
@@ -34,7 +34,7 @@ flowchart TB
 | `engine` | 常驻角色（`retainSelf=true`），运行 dockerd 与内嵌 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../subsystems/engine/overview.md) |
 | `audio` | 可选常驻角色（`retainSelf=true`），运行全局嵌入式 PulseAudio 17.0 与 Oboe AAudio 输出，见[音频子系统](../subsystems/media/audio.md) |
 | `sentry` | 一个容器（或共享网络栈的多容器沙箱）的 gVisor Kernel（`retainSelf=true`）；同进程运行 decorfs 原生 VFS，派生 `executor` 与可选 `display` 子进程 |
-| `display` | 可选具名子角色（`display:<containerId>`，`retainSelf=true`），运行纯 Rust Wayland Server、多线程 Kumquat GPU、`VideoServer` 硬解与 `ASurfaceControl` VSYNC 呈现，见[图形与媒体架构](../subsystems/media/architecture.md) |
+| `display` | 可选具名子角色（`display:<containerId>`，`retainSelf=true`），运行独占虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解与 `ASurfaceControl` VSYNC 呈现，见[图形与媒体架构](../subsystems/media/architecture.md) |
 | `executor` | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；空闲时按[池化策略](../subsystems/workers/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
 
 所有 Worker 都是普通应用 UID 的 Service 进程，每个进程固定一个角色。宿主 Linux 显示名分别是 `dockerd`、`runsc-sandbox`、guest leader comm 与 `swapper`；AMS 组件名及 Supervisor 身份保持不变，见[进程显示名](../subsystems/workers/architecture.md#linux-进程显示名)。新角色实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可自动接入，见[角色、进程树与管理链](../subsystems/workers/architecture.md)。
@@ -109,4 +109,4 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | fork 成本 | 无空闲 executor 时要等 Android 创建进程；复用仍有映射与页管理成本。并发 fork 结果见[验收结果](../results/acceptance.md#arm64-baseline) |
 | 文件元数据操作 | `stat`/`open` 逐级重验宿主路径并合成共享属性，名字操作需取跨进程桶锁；创建加删除约原生 3.3 倍，见[宿主文件系统性能](../results/filesystem.md) |
 | x86_64 | 能力边界取决于 Box64 兼容层与 shim x64 前端，见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)与 [shim 能力边界](../subsystems/execution/overview.md#能力边界) |
-| 图形与桌面 | 宿主硬件 Vulkan 探测要求 Vulkan ≥ 1.1（仅 Vulkan 1.0 或无硬件 Vulkan 的设备自动回落 GLES 3.2 + MobileGlues GL 4.0，均已支持 `Xwayland` glamor 硬件加速）；嵌套 Wayland 合成器会叠加一次 IPC 与 `wl_shm` 纹理上传，见[图形与桌面渲染实测](../results/graphics-and-desktop.md) |
+| 图形与桌面 | 宿主硬件 Vulkan 探测要求 Vulkan ≥ 1.1（仅 Vulkan 1.0 或无硬件 Vulkan 的设备自动回落 GLES 3.2 + MobileGlues GL 4.0，均已支持 `Xwayland` glamor 硬件加速）；客体桌面直接独占虚拟 DRM/KMS（`/dev/dri/card0`）运行，纯 2D `wl_shm` 经 32 MiB 共享暂存环加速纹理上传，见[图形与桌面渲染实测](../results/graphics-and-desktop.md) |

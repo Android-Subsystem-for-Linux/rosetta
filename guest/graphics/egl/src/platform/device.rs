@@ -6,6 +6,7 @@ use std::{
 };
 
 const EGL_DRM_RENDER_NODE_FILE_EXT: u32 = 0x3377;
+const PRIMARY_NODE_PATH: &CStr = c"/dev/dri/card0";
 const RENDER_NODE_PATH: &CStr = c"/dev/dri/renderD128";
 const DEVICE_EXTENSIONS: &CStr = c"EGL_EXT_device_drm EGL_EXT_device_drm_render_node";
 const EXTRA_DISPLAY_EXTENSIONS: &[&str] = &[
@@ -90,7 +91,8 @@ pub unsafe fn QueryDeviceStringEXT(device: EGLDeviceEXT, name: EGLint) -> *const
     }
     match name as u32 {
         e::EXTENSIONS => DEVICE_EXTENSIONS.as_ptr(),
-        e::DRM_DEVICE_FILE_EXT | EGL_DRM_RENDER_NODE_FILE_EXT => RENDER_NODE_PATH.as_ptr(),
+        e::DRM_DEVICE_FILE_EXT => PRIMARY_NODE_PATH.as_ptr(),
+        EGL_DRM_RENDER_NODE_FILE_EXT => RENDER_NODE_PATH.as_ptr(),
         _ => {
             backend::error(e::BAD_PARAMETER);
             ptr::null()

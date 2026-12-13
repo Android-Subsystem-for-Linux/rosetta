@@ -15,12 +15,6 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Rosetta">
-        <meta-data
-            android:name="com.github.rosetta.display.TITLEBAR_FONT_ASSET"
-            android:value="mnt/opt/graphics/share/fonts/harmonyos-sans/HarmonyOS_Sans_Medium.ttf" />
-        <meta-data
-            android:name="com.github.rosetta.display.TITLEBAR_FALLBACK_FONT_ASSET"
-            android:value="mnt/opt/graphics/share/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf" />
         <activity
             android:name="com.github.rosetta.app.MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"

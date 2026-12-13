@@ -5,6 +5,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "buf.yaml",
+    "rosetta/display/agent.proto",
     "rosetta/hosted/bindings.proto",
     "rosetta/hosted/executor.proto",
     "rosetta/hosted/stream.proto",
@@ -15,6 +16,12 @@ exports_files([
 filegroup(
     name = "all_protos",
     srcs = glob(["rosetta/**/*.proto"]) + ["buf.yaml"],
+)
+
+proto_library(
+    name = "display_agent_proto",
+    srcs = ["rosetta/display/agent.proto"],
+    strip_import_prefix = "",
 )
 
 proto_library(

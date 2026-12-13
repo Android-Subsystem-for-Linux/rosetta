@@ -16,14 +16,14 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁概览 |
 |---|---|---|
-| `3rdparty/gvisor` | `release-20261207.0`（`go` 分支合并点 `477588b4b`，master `78acc7ac`） | 11 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、UDS/tmpfs/eventfd 跨边界零拷贝协作等） |
+| `3rdparty/gvisor` | `release-20261207.0`（`go` 分支合并点 `477588b4b`，master `78acc7ac`） | 12 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、UDS/tmpfs/eventfd 跨边界零拷贝、sysfs 动态节点与 `NETLINK_KOBJECT_UEVENT` 组播广播等） |
 | `3rdparty/moby` | `docker-v29.10.1`（`54cd494`；含 containerd 2.4.2） | 6 个提交（App UID/GID、Linux 容器 OS、嵌入式运行时与 BuildKit/checkpoint、合并 FS、netstack、进程/cgroup 与标签转发） |
 | `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 2 个提交（无宿主 mount 分层访问与导出、Android 平台探测与资源采样适配） |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
-| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 3 个提交（后端启动与品牌、前端离线构建及 WebView 兼容、原生 Bazel 构建） |
-| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 6 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块） |
-| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 6 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐、`EGL_KHR_no_config_context` 端到端透传、基于 Mesa `glcpp` 的 GLSL 预处理及 `samplerExternalOES`/Adreno struct varying 规避） |
+| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 4 个提交（后端启动与品牌、前端离线构建及 WebView 兼容、原生 Bazel 构建、独占 KMS 显示状态栏适配） |
+| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 7 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、标准 GLX 1.0–1.4 桩导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块） |
+| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 7 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐、`EGL_KHR_no_config_context` 端到端透传、基于 Mesa `glcpp` 的 GLSL 预处理及 `samplerExternalOES`/Adreno struct varying 规避、32 MiB 共享环形纹理上传通道与 `eglDupNativeFenceFDANDROID`/`eglWaitSyncKHR` 符号表导出） |
 | `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
 
 ---
@@ -45,6 +45,7 @@ flowchart TB
 | `kernel: expose optional address space process naming notifications` | 可选 `ProcessNameObserver` 在 task 创建/恢复/exec/leader 改名/组退出时通知地址空间名 | 生命周期状态在树内，树外只负责交付宿主 `SetProcessName` |
 | `unix: export host file descriptors and promote sealed tmpfs files on demand` | 通过 `HostRightsExporter` 和 `RightsPreparer` 在锁外按需将 tmpfs 文件提升为宿主 memfd，保留 `EWOULDBLOCK` 重试时的 `Control.Rights`，对只读缓存使用 `MAP_PRIVATE` 并执行写封存约束 | 通过 `SCM_RIGHTS` 导出 Wayland 共享内存、dma-buf 与同步文件，未导出的 tmpfs 文件沿用原有路径 |
 | `eventfd: poll imported host eventfds before blocking reads and writes` | 对外部导入的宿主 eventfd（`!sentryOwnedHostfd`）在 `hostReadLocked`/`Signal` 读写前用 `fdnotifier.NonBlockingPoll` 探测就绪，未就绪返回 `ErrWouldBlock` | 避免持 `efd.mu` 阻塞宿主线程且不篡改共享给宿主对端（如 PulseAudio `srbchannel` `fdsem`）的 `O_NONBLOCK` 标志 |
+| `sysfs/netlink: support dynamic sysfs files and NETLINK_KOBJECT_UEVENT multicast` | 在 `fsimpl/sys` 为 `CustomDir` 增补 `Dynamic` 只读动态文件回调；在 `socket/netlink` 放行 `NETLINK_KOBJECT_UEVENT` 组 1/2 组播订阅、保留 `GetSockName`/`RecvMsg` 多播组掩码并导出 `BroadcastMulticast` | 支撑树外 `virtgpu`/`vinput` 实时暴露 `/sys/class/drm/card0-DSI-1/{modes,edid,enabled}` 并向未修改 `libudev` 投递 DRM 热插拔 uevent |
 
 ### 升级 gVisor
 
@@ -85,6 +86,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`backend: brand as Rosetta, clear stale actor leases, and start faster`**：品牌化与默认管理员名；确认 UDP 未占用后清理本地 SQLite 过期 Francis 租约（消除被强杀后 150 秒阻塞）；提前 HTTP 监听并精简冷启动 I/O 与 Argon2id 占位哈希。
 - **`frontend: integrate the Rosetta dashboard with offline WebView support`** 整合 Rosetta 的 Light/Dark/OLED 主题、三键导航安全区、中英文、本地配置与镜像源探活、Wayland 显示和音频控制以及首屏交接。锁定 `@inlang/*` 插件，在离线环境构建支持 Android API 29 起的 WebView 前端。
 - **`build: add native Bazel targets for the server, frontend and CLI`** 定义服务端、前端与 CLI 的 [Bazel 构建](#arcane-构建)。
+- **`frontend: adapt display status badge to exclusive virtual KMS state`** 将容器详情页的显示状态卡片从 `activeWindows`/`pointerLocked` 切换为 `kmsActive`（`Active` / `Ready · Idle`）。
 
 ### `3rdparty/mobileglues`
 
@@ -94,6 +96,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`config: resolve default config directory relative to library $ORIGIN`**：按共享库 `$ORIGIN` 解析默认配置目录（`/mnt/asl/opt/graphics/share/mobileglues`）；
 - **`gl: support GL_OES_EGL_image, legacy GLSL lowering, and original shader source queries`**：补全 `GL_OES_EGL_image`（`glEGLImageTargetTexture2DOES` / `glEGLImageTargetRenderbufferStorageOES` 及纹理状态同步）、修复 `replace_line_starting_with` 并将 GLSL `< 140`/compatibility 降级到 `#version 330` 核心配合 SPIRV-Cross 清除自动分配的阶段 I/O location（保留 `glBindAttribLocation` 与按名 varying 链接）、记录原始着色器源码供 `glGetShaderiv(GL_SHADER_SOURCE_LENGTH)` / `glGetShaderSource` 查询，使 `Xwayland` glamor 与旧版桌面 GL 程序在 MobileGlues 上正常硬件加速；
 - **`build: add native Bazel targets with portable TLS linking`** 使用 Bzlmod 构建 Linux 和 Android 的 `libmobileglues.so`、宿主 `glslangValidator` 和三项无 GPU 单测。Linux 隐藏公共 EGL 符号，由编译器按可见性选择 TLS 模型。Android 库保持 16 KB 页对齐。
+- **`glx: export standard GLX 1.0-1.4 no-op stubs`** 按 `glXQueryExtension() == 0` 语义补全标准 GLX 1.0–1.4 入口（`glXChooseFBConfig`、`glXMakeCurrent`、`glXChooseVisual` 等），使链接 `libGL.so.1`/`libGLX.so.0` 的二进制（如 Qt6 `libQt6Gui.so.6`/KWin 6、GStreamer `libgstgl`）在纯 Wayland/DRM 环境下零 `LD_PRELOAD` 直接装载。
 
 ### `3rdparty/gfxstream`
 
@@ -103,6 +106,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`host/vulkan: support injected drivers, deferred AHB layouts and Vulkan 1.1`** 跳过未映射的同步范围，在 Vulkan 1.1 宿主上将 `vkQueueSubmit2` 降为 `vkQueueSubmit`。允许注入预先打开的 Vulkan 驱动句柄，并为 `rowPitch == 0` 或 `size == 0` 的延迟绑定硬件缓冲区补齐布局。
 - **`egl: pass through EGL_KHR_no_config_context end-to-end`** 在宿主 EGL 支持 `EGL_KHR_no_config_context` 时打通 guest EGL、宿主 EGL translator 与 `EmulationGl` 的 `EGL_NO_CONFIG_KHR` 透传，供 GTK4 等无配置上下文客户端直接创建 GLES 上下文。
 - **`gl: preprocess GLSL via Mesa glcpp for samplerExternalOES and Adreno struct varyings`** 通过主仓暴露的 `@mesa//:mesa_glcpp_standalone` 在 `common/utils` 提供标准 GLSL ES 预处理（`gfxstream::PreprocessGlsl`）；将 `GL2Encoder` 的 `samplerExternalOES` 改写切换为预处理后识别，避免未生效 `#ifdef` 分支误把普通 `sampler2D` uniform 标为外部纹理；在宿主 `GLESv2Context` 识别 Adreno 驱动后对 GLES→GLES 片段着色器的结构体 `in` varying 自动插入局部拷贝辅助函数（同时保留 `m_originalSrc` 供 `glGetShaderSource` 查询），规避 Adreno GLES 编译器将 struct varying 直接传参读零的缺陷。
+- **`gles: add 32 MiB shared staging ring texture upload and export EGL native fence entries`** 在 `VirtioGpuPipeStream`/`GL2Encoder` 与宿主 `gles2_dec`/`ExternalObjectManager` 间新增 32 MiB 共享内存环形暂存区（`glTexImage2DSharedData` / `glTexSubImage2DSharedData`），绕开 `virtio-gpu-pipe` 1 MiB 分片拷贝加速客体合成器 2D `wl_shm` 纹理上传；修正 `GL2Encoder::s_glMapBufferOES` 将 `GL_WRITE_ONLY_OES` 映射为 `GL_MAP_WRITE_BIT`；并在 `egl_ftable.h`/`egl.cpp` 补全 `eglDupNativeFenceFDANDROID` 与 `eglWaitSyncKHR` 导出及 FD `>= 0` 判定，同时为宿主 `ColorBufferGl` 补全跨 EGL 纹理外部上传同步。
 
 ### `3rdparty/oboe-rs`
 

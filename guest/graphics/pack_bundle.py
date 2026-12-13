@@ -75,6 +75,8 @@ def verify_symbol_isolation(readelf_bin, private_dir):
         "glActiveTextureARB",
         "glEGLImageTargetTexture2DOES",
         "glEGLImageTargetRenderbufferStorageOES",
+        "glXChooseFBConfig",
+        "glXMakeCurrent",
     ):
         if req not in mg_syms:
             raise RuntimeError(f"libmobileglues.so missing required {req} symbol")

@@ -13,8 +13,8 @@ config_setting(
 bundle_tree(
     name = "mnt",
     empty_dirs = [
+        "run/display",
         "run/pulse",
-        "run/wayland",
         "run/xdg",
     ],
     trees = {

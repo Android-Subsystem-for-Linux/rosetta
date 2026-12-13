@@ -7,8 +7,9 @@ import android.view.MotionEvent
 import kotlin.math.roundToInt
 
 /**
- * Translates Android touch gestures (remote-desktop trackpad, touch-pointer, raw multitouch),
- * hardware mouse (hover + captured relative), and keyboards into Linux `input_event` batches.
+ * Translates Android touch gestures (native 10-point multitouch, trackpad, touch-pointer),
+ * hardware mouse (absolute hover + captured relative), and keyboards into per-device Linux
+ * `input_event` SEQPACKET packets targeting `/dev/input/event0..3`.
  */
 class DisplayInputBridge(
     private val emit: (ByteArray) -> Unit,
@@ -39,14 +40,20 @@ class DisplayInputBridge(
         fun onCancelLongPress() {}
     }
 
-    private val pointerGestures = DisplayPointerGestureRecognizer(::send, callbacks, clockMs)
+    private val pointerGestures =
+        DisplayPointerGestureRecognizer(::send, ::emitWheelEvents, callbacks, clockMs)
     private val touchSlots = IntArray(LinuxInputCodec.MAX_TOUCH_SLOTS) { -1 }
     private val pressedKeys = mutableSetOf<Int>()
     private val stickyModifiers = mutableSetOf<Int>()
     private val virtualButtons = mutableSetOf<Int>()
-    private var lastMouseButtons = 0
+    private var lastRelMouseButtons = 0
+    private var lastAbsMouseButtons = 0
+    private var wheelRemV = 0
+    private var wheelRemH = 0
+    private var nextTrackingId = 1
+    private var primaryTouchSlot = -1
 
-    var touchMode: TouchMode = TouchMode.TOUCHPAD
+    var touchMode: TouchMode = TouchMode.MULTITOUCH
         set(value) {
             if (field != value) {
                 cancelActiveGestures(clockMs())
@@ -132,21 +139,12 @@ class DisplayInputBridge(
 
     fun sendScroll(deltaVHiRes: Int, deltaHHiRes: Int = 0) {
         if (deltaVHiRes == 0 && deltaHHiRes == 0) return
-        val ts = clockMs()
-        val batch = LinuxInputCodec.Batch(4)
-        if (deltaVHiRes != 0) {
-            batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_WHEEL_HI_RES, deltaVHiRes, ts)
-        }
-        if (deltaHHiRes != 0) {
-            batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_HWHEEL_HI_RES, deltaHHiRes, ts)
-        }
-        batch.syn(ts)
-        send(batch)
+        emitWheelEvents(deltaVHiRes, deltaHHiRes, clockMs())
     }
 
     fun setVirtualMouseButton(evdevButton: Int, pressed: Boolean) {
         val ts = clockMs()
-        val batch = LinuxInputCodec.Batch(4)
+        val batch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_REL_MOUSE, 4)
         if (pressed) {
             if (evdevButton == LinuxInputCodec.BTN_LEFT && pointerGestures.virtualDragLocked) {
                 pointerGestures.virtualDragLocked = false
@@ -164,7 +162,7 @@ class DisplayInputBridge(
     fun setDragLock(locked: Boolean) {
         if (pointerGestures.virtualDragLocked == locked) return
         val ts = clockMs()
-        val batch = LinuxInputCodec.Batch(4)
+        val batch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_REL_MOUSE, 4)
         pointerGestures.virtualDragLocked = locked
         if (locked) {
             if (virtualButtons.add(LinuxInputCodec.BTN_LEFT)) {
@@ -192,7 +190,7 @@ class DisplayInputBridge(
         val action = event.action
         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
         if (action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) return true
-        val batch = LinuxInputCodec.Batch(4)
+        val batch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_KEYBOARD, 4)
         val ts = event.eventTime
         if (action == KeyEvent.ACTION_DOWN) {
             pressedKeys.add(code)
@@ -211,7 +209,7 @@ class DisplayInputBridge(
     fun sendKeyTap(evdevCode: Int) {
         if (evdevCode <= 0) return
         val ts = clockMs()
-        val batch = LinuxInputCodec.Batch(8)
+        val batch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_KEYBOARD, 8)
         batch.add(LinuxInputCodec.EV_KEY, evdevCode, 1, ts).syn(ts)
         batch.add(LinuxInputCodec.EV_KEY, evdevCode, 0, ts).syn(ts)
         if (evdevCode !in stickyModifiers && stickyModifiers.isNotEmpty()) {
@@ -222,7 +220,7 @@ class DisplayInputBridge(
 
     fun toggleStickyModifier(evdevCode: Int): Boolean {
         val ts = clockMs()
-        val batch = LinuxInputCodec.Batch(2)
+        val batch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_KEYBOARD, 2)
         val active = if (stickyModifiers.remove(evdevCode)) {
             pressedKeys.remove(evdevCode)
             batch.add(LinuxInputCodec.EV_KEY, evdevCode, 0, ts).syn(ts)
@@ -242,9 +240,15 @@ class DisplayInputBridge(
 
     fun sendAsciiText(text: CharSequence) {
         val ts = clockMs()
-        val batch = LinuxInputCodec.Batch(text.length * 4 + stickyModifiers.size + 2)
+        val batch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_KEYBOARD, 32)
         for (ch in text) {
             val (code, shift) = LinuxInputCodec.asciiToEvdev(ch) ?: continue
+            // Flush before appending if close to the 255-event SEQPACKET limit.
+            if (batch.eventCount + stickyModifiers.size + 10 >
+                LinuxInputCodec.MAX_EVENTS_PER_PACKET
+            ) {
+                send(batch)
+            }
             val needShift = shift && LinuxInputCodec.KEY_LEFTSHIFT !in stickyModifiers
             if (needShift) {
                 batch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.KEY_LEFTSHIFT, 1, ts).syn(ts)
@@ -263,28 +267,58 @@ class DisplayInputBridge(
 
     fun releaseAll() {
         val ts = clockMs()
-        val batch = LinuxInputCodec.Batch(16)
-        for (code in pressedKeys) batch.add(LinuxInputCodec.EV_KEY, code, 0, ts)
-        pressedKeys.clear()
-        val hadSticky = stickyModifiers.isNotEmpty()
-        stickyModifiers.clear()
-        if (hadSticky) callbacks.onStickyModifiersChanged(emptySet())
-        if (lastMouseButtons != 0) {
-            emitButtonDelta(batch, lastMouseButtons, 0, ts)
-            lastMouseButtons = 0
+        // 1. Keyboard device
+        if (pressedKeys.isNotEmpty() || stickyModifiers.isNotEmpty()) {
+            val kbdBatch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_KEYBOARD, pressedKeys.size + 2)
+            for (code in pressedKeys) kbdBatch.add(LinuxInputCodec.EV_KEY, code, 0, ts)
+            pressedKeys.clear()
+            val hadSticky = stickyModifiers.isNotEmpty()
+            stickyModifiers.clear()
+            if (hadSticky) callbacks.onStickyModifiersChanged(emptySet())
+            if (!kbdBatch.isEmpty) {
+                kbdBatch.syn(ts)
+                send(kbdBatch)
+            }
         }
-        for (btn in virtualButtons) batch.add(LinuxInputCodec.EV_KEY, btn, 0, ts)
+
+        // 2. Relative mouse device
+        val relBatch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_REL_MOUSE, 8)
+        if (lastRelMouseButtons != 0) {
+            emitButtonDelta(relBatch, lastRelMouseButtons, 0, ts)
+            lastRelMouseButtons = 0
+        }
+        for (btn in virtualButtons) relBatch.add(LinuxInputCodec.EV_KEY, btn, 0, ts)
         virtualButtons.clear()
         if (pointerGestures.virtualDragLocked) {
             pointerGestures.virtualDragLocked = false
             callbacks.onDragLockChanged(false)
         }
-        pointerGestures.releaseActive(batch, ts)
-        appendCancelTouches(batch, ts)
-        if (!batch.isEmpty) {
-            batch.syn(ts)
-            send(batch)
+        if (!relBatch.isEmpty) {
+            relBatch.syn(ts)
+            send(relBatch)
         }
+
+        // 3. Absolute mouse device
+        if (lastAbsMouseButtons != 0) {
+            val absBatch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_ABS_MOUSE, 8)
+            emitButtonDelta(absBatch, lastAbsMouseButtons, 0, ts)
+            lastAbsMouseButtons = 0
+            if (!absBatch.isEmpty) {
+                absBatch.syn(ts)
+                send(absBatch)
+            }
+        }
+
+        // 4. Active pointer gestures (sends on its own owning device) & Touchscreen
+        pointerGestures.releaseActive(ts)
+        val touchBatch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_TOUCH, 24)
+        appendCancelTouches(touchBatch, ts)
+        if (!touchBatch.isEmpty) {
+            touchBatch.syn(ts)
+            send(touchBatch)
+        }
+        wheelRemV = 0
+        wheelRemH = 0
     }
 
     private fun handleMultitouch(
@@ -293,47 +327,49 @@ class DisplayInputBridge(
         ts: Long,
         points: Array<DisplayPointerGestureRecognizer.TouchPoint>,
     ): Boolean {
-        val batch = LinuxInputCodec.Batch(points.size * 4 + 2)
+        val batch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_TOUCH, points.size * 4 + 6)
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val p = points[actionIndex]
+                val wasEmpty = activeTouchCount() == 0
                 val slot = allocateTouchSlot(p.id)
                 if (slot >= 0) {
+                    val nx = pointerGestures.normX(p.x)
+                    val ny = pointerGestures.normY(p.y)
+                    val tid = allocTrackingId()
                     batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_SLOT, slot, ts)
-                    batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_TRACKING_ID, p.id, ts)
-                    batch.add(
-                        LinuxInputCodec.EV_ABS,
-                        LinuxInputCodec.ABS_MT_POSITION_X,
-                        pointerGestures.normX(p.x),
-                        ts,
-                    )
-                    batch.add(
-                        LinuxInputCodec.EV_ABS,
-                        LinuxInputCodec.ABS_MT_POSITION_Y,
-                        pointerGestures.normY(p.y),
-                        ts,
-                    )
+                    batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_TRACKING_ID, tid, ts)
+                    batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_POSITION_X, nx, ts)
+                    batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_POSITION_Y, ny, ts)
+                    if (wasEmpty) {
+                        primaryTouchSlot = slot
+                        batch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_TOUCH, 1, ts)
+                        batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_X, nx, ts)
+                        batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_Y, ny, ts)
+                    }
                 }
             }
 
             MotionEvent.ACTION_MOVE -> {
+                var primaryX = -1
+                var primaryY = -1
                 for (p in points) {
                     val slot = findTouchSlot(p.id)
                     if (slot >= 0) {
+                        val nx = pointerGestures.normX(p.x)
+                        val ny = pointerGestures.normY(p.y)
                         batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_SLOT, slot, ts)
-                        batch.add(
-                            LinuxInputCodec.EV_ABS,
-                            LinuxInputCodec.ABS_MT_POSITION_X,
-                            pointerGestures.normX(p.x),
-                            ts,
-                        )
-                        batch.add(
-                            LinuxInputCodec.EV_ABS,
-                            LinuxInputCodec.ABS_MT_POSITION_Y,
-                            pointerGestures.normY(p.y),
-                            ts,
-                        )
+                        batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_POSITION_X, nx, ts)
+                        batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_POSITION_Y, ny, ts)
+                        if (slot == primaryTouchSlot) {
+                            primaryX = nx
+                            primaryY = ny
+                        }
                     }
+                }
+                if (primaryX >= 0) {
+                    batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_X, primaryX, ts)
+                    batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_Y, primaryY, ts)
                 }
             }
 
@@ -343,6 +379,12 @@ class DisplayInputBridge(
                     batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_SLOT, slot, ts)
                     batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_TRACKING_ID, -1, ts)
                     touchSlots[slot] = -1
+                    if (activeTouchCount() == 0) {
+                        primaryTouchSlot = -1
+                        batch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_TOUCH, 0, ts)
+                    } else if (slot == primaryTouchSlot) {
+                        primaryTouchSlot = touchSlots.indexOfFirst { it != -1 }
+                    }
                 }
             }
 
@@ -359,30 +401,23 @@ class DisplayInputBridge(
 
     private fun handleMouseEvent(event: MotionEvent, captured: Boolean): Boolean {
         val ts = event.eventTime
-        val batch = LinuxInputCodec.Batch(8)
-        val relative = captured || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_SCROLL -> {
-                val v = (
-                    event.getAxisValue(MotionEvent.AXIS_VSCROLL) *
-                        LinuxInputCodec.WHEEL_HI_RES_STEP
-                    ).roundToInt()
-                val h = (
-                    event.getAxisValue(MotionEvent.AXIS_HSCROLL) *
-                        LinuxInputCodec.WHEEL_HI_RES_STEP
-                    ).roundToInt()
-                if (v !=
-                    0
-                ) {
-                    batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_WHEEL_HI_RES, v, ts)
-                }
-                if (h !=
-                    0
-                ) {
-                    batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_HWHEEL_HI_RES, h, ts)
-                }
-            }
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            val v = (
+                event.getAxisValue(MotionEvent.AXIS_VSCROLL) *
+                    LinuxInputCodec.WHEEL_HI_RES_STEP
+                ).roundToInt()
+            val h = (
+                event.getAxisValue(MotionEvent.AXIS_HSCROLL) *
+                    LinuxInputCodec.WHEEL_HI_RES_STEP
+                ).roundToInt()
+            if (v != 0 || h != 0) emitWheelEvents(v, h, ts)
+            return true
+        }
 
+        val relative = captured || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+        val devIdx = if (relative) LinuxInputCodec.DEV_REL_MOUSE else LinuxInputCodec.DEV_ABS_MOUSE
+        val batch = LinuxInputCodec.Batch(devIdx, 8)
+        when (event.actionMasked) {
             MotionEvent.ACTION_MOVE,
             MotionEvent.ACTION_HOVER_MOVE,
             MotionEvent.ACTION_HOVER_ENTER,
@@ -426,9 +461,14 @@ class DisplayInputBridge(
             }
         }
         val buttons = event.buttonState
-        if (buttons != lastMouseButtons) {
-            emitButtonDelta(batch, lastMouseButtons, buttons, ts)
-            lastMouseButtons = buttons
+        if (relative) {
+            if (buttons != lastRelMouseButtons) {
+                emitButtonDelta(batch, lastRelMouseButtons, buttons, ts)
+                lastRelMouseButtons = buttons
+            }
+        } else if (buttons != lastAbsMouseButtons) {
+            emitButtonDelta(batch, lastAbsMouseButtons, buttons, ts)
+            lastAbsMouseButtons = buttons
         }
         if (!batch.isEmpty) {
             batch.syn(ts)
@@ -437,13 +477,39 @@ class DisplayInputBridge(
         return true
     }
 
-    private fun cancelActiveGestures(ts: Long) {
-        val batch = LinuxInputCodec.Batch(16)
-        pointerGestures.releaseActive(batch, ts)
-        appendCancelTouches(batch, ts)
+    private fun emitWheelEvents(deltaVHiRes: Int, deltaHHiRes: Int, ts: Long) {
+        val batch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_REL_MOUSE, 6)
+        if (deltaVHiRes != 0) {
+            batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_WHEEL_HI_RES, deltaVHiRes, ts)
+            wheelRemV += deltaVHiRes
+            val ticks = wheelRemV / LinuxInputCodec.WHEEL_HI_RES_STEP
+            if (ticks != 0) {
+                wheelRemV -= ticks * LinuxInputCodec.WHEEL_HI_RES_STEP
+                batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_WHEEL, ticks, ts)
+            }
+        }
+        if (deltaHHiRes != 0) {
+            batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_HWHEEL_HI_RES, deltaHHiRes, ts)
+            wheelRemH += deltaHHiRes
+            val ticks = wheelRemH / LinuxInputCodec.WHEEL_HI_RES_STEP
+            if (ticks != 0) {
+                wheelRemH -= ticks * LinuxInputCodec.WHEEL_HI_RES_STEP
+                batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_HWHEEL, ticks, ts)
+            }
+        }
         if (!batch.isEmpty) {
             batch.syn(ts)
             send(batch)
+        }
+    }
+
+    private fun cancelActiveGestures(ts: Long) {
+        pointerGestures.releaseActive(ts)
+        val touchBatch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_TOUCH, 24)
+        appendCancelTouches(touchBatch, ts)
+        if (!touchBatch.isEmpty) {
+            touchBatch.syn(ts)
+            send(touchBatch)
         }
     }
 
@@ -466,13 +532,33 @@ class DisplayInputBridge(
     }
 
     private fun appendCancelTouches(batch: LinuxInputCodec.Batch, ts: Long) {
+        var hadAny = false
         for (slot in touchSlots.indices) {
             if (touchSlots[slot] != -1) {
                 batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_SLOT, slot, ts)
-                batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_TRACKING_ID, -2, ts)
+                batch.add(LinuxInputCodec.EV_ABS, LinuxInputCodec.ABS_MT_TRACKING_ID, -1, ts)
                 touchSlots[slot] = -1
+                hadAny = true
             }
         }
+        if (hadAny) {
+            primaryTouchSlot = -1
+            batch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_TOUCH, 0, ts)
+        }
+    }
+
+    private fun activeTouchCount(): Int {
+        var count = 0
+        for (slot in touchSlots) {
+            if (slot != -1) count++
+        }
+        return count
+    }
+
+    private fun allocTrackingId(): Int {
+        val id = nextTrackingId
+        nextTrackingId = if (nextTrackingId >= 65535) 1 else nextTrackingId + 1
+        return id
     }
 
     private fun allocateTouchSlot(pointerId: Int): Int {

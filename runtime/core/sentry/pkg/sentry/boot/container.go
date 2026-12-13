@@ -591,6 +591,9 @@ func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
 	}
 	if useZink {
 		out = upsertEnvPath(out, "LD_LIBRARY_PATH", []string{guestGraphicsZinkLibDir}, []string{guestGraphicsLibDir})
+		if !hasEnvVar(out, "MESA_LOADER_DRIVER_OVERRIDE") {
+			out = append(out, "MESA_LOADER_DRIVER_OVERRIDE=zink")
+		}
 	}
 	return out, nil
 }

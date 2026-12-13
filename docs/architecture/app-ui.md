@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [总体架构](overview.md) · [模块职责](modules.md) · [构建指南](../development/building.md) · [运行指南](../guide/running.md)
 
-**`app/` 是建立在通用框架之上的原生 Android 客户端，基于 Jetpack Compose + Hilt + DataStore，集成内嵌 Arcane 管理界面（`rosetta/ui` OCI 镜像）、全屏 Wayland 容器显示界面（`DisplayScreen`）以及基于 `StartupEngine` 的并发冷启动 DAG 与 Baseline/Startup Profile 预热体系。**
+**`app/` 是建立在通用框架之上的原生 Android 客户端，基于 Jetpack Compose + Hilt + DataStore，集成内嵌 Arcane 管理界面（`rosetta/ui` OCI 镜像）、全屏虚拟显示界面（`DisplayScreen`）以及基于 `StartupEngine` 的并发冷启动 DAG 与 Baseline/Startup Profile 预热体系。**
 
 ---
 
@@ -31,10 +31,10 @@ flowchart LR
 切换到显示页时，仪表盘解除 WebView 与视图树的关联，浏览历史保留在进程内。退出显示页会解除 Surface 和服务绑定、停止剪贴板同步、释放按键、取消页面协程，恢复屏幕方向和系统栏。返回键优先关闭面板、键盘，再按连接状态退出显示，回到仪表盘后交给网页历史处理。
 
 - **原生与 WebUI 统一视觉**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、同心圆角阶梯（`6/8/10/12/16/20/26/32 px`）与三键导航栏底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。
-- **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，经 Compose `AndroidView(FrameLayout)` 轻量附着），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与实时窗口计数，并支持切换到 `DisplayScreen`）。
+- **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，经 Compose `AndroidView(FrameLayout)` 轻量附着），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与 KMS 活跃状态，并支持切换到 `DisplayScreen`）。
 - **全屏显示界面（`DisplayScreen`）**：通过 `IDisplay` 绑定目标容器的 `DisplayRole`，以 `SurfaceView` 将宿主 `ANativeWindow` 交给 `ASurfaceControl`（Tier 1）呈现，提供：
   - 1.0×–4.0× 视口缩放与双指平移（直接下发 `VsyncPresenter.set_viewport` 零拷贝硬件裁剪/缩放）；
-  - 触控板模式 / 直触模式切换、软键盘与双向 `zwp_text_input_v3` IME（支持中文/Emoji 预编辑与光标定位）、硬件外设鼠标捕获（`requestPointerCapture` → `zwp_relative_pointer_v1`）、Android ↔ Wayland 系统剪贴板双向同步，以及由 `zwp_idle_inhibit_v1` 驱动的防休眠（`KEEP_SCREEN_ON`）。
+  - 多点直触（默认）/ 触控板 / 触控指针模式切换、标准 Linux `evdev` 键鼠/10 点触控事件下发、软键盘与双向原生 Android IME（经 `AgentBridge` + `asl-guest-agent` 接入 Wayland `input-method-v2`/`v1`、IBus 与 Xwayland XIM `@im=asl`，支持中文/Emoji 预编辑与 UTF-16→UTF-8 删字）、Android ↔ 客体剪贴板双向同步，以及防休眠抑制（`KEEP_SCREEN_ON`）。
 - **窗口与权限**：`DashboardViewport` 把系统栏、安全区和折叠铰链统一传给原生覆盖层与网页。通知权限提示只在仪表盘可交互且处于前台时计时，由 Compose 的 Activity Result 接口请求。
 - **配置持久化**：全部界面与显示偏好经 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）持久化于 `<dataDir>/files/datastore/`。
 

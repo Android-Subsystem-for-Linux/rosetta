@@ -41,6 +41,23 @@ void* rosetta_adrenotools_open_libvulkan(const char* hook_lib_dir, const char* c
                                          const char* custom_driver_name,
                                          void** out_get_instance_proc_addr);
 
+typedef struct RosettaExternalAhbInfo {
+  void* ahb;
+  uint32_t width;
+  uint32_t height;
+  uint32_t drm_fourcc;
+  int32_t acquire_fence_fd;
+} RosettaExternalAhbInfo;
+
+typedef int32_t (*RosettaExternalAhbResolver)(void* opaque, uint32_t cb_handle,
+                                              RosettaExternalAhbInfo* out);
+
+/*
+ * Registers a lazy resolver for external AHardwareBuffer handles (such as hardware-decoded video
+ * frames in VideoFrameStore) when sampled by guest GLES via EGLImage. Passing NULL clears it.
+ */
+void rosetta_gfxstream_set_external_ahb_resolver(RosettaExternalAhbResolver resolver, void* opaque);
+
 #ifdef __cplusplus
 }
 #endif

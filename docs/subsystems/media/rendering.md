@@ -16,7 +16,7 @@ flowchart LR
         ZINK -->|"GL→VK"| VK
     end
     subgraph Host["宿主 DisplayRole（无头 libgfxstream_backend.so）"]
-        PIPE["virtio-gpu-pipe<br/>宿主 GLES 转译器"]
+        PIPE["virtio-gpu-pipe + 32 MiB 共享环<br/>宿主 GLES 转译器"]
         ASG["Vulkan ASG 共享环<br/>宿主 Vulkan 驱动（系统 / Turnip）"]
         AHB["AHardwareBuffer<br/>COMPOSER_OVERLAY 零拷贝导出"]
     end
@@ -33,7 +33,7 @@ flowchart LR
 | Vulkan 1.1–1.4 | `libasl-vulkan.so`（ICD） | `@mesa` gfxstream Vulkan ICD + Wayland / X11 DRI3 WSI | 由 `asl_icd.aarch64.json` 声明 `api_version = "1.4.0"`，仅在宿主探测到真实硬件 Vulkan ≥ 1.1 时启用 |
 | 桌面 OpenGL（默认） | `libGL.so{,.1}` / `libOpenGL.so{,.0}` | `3rdparty/mobileglues`（`rosetta` fork，`libmobileglues.so`） | 提供 OpenGL 4.0（经 `mg_egl_dispatch()` 路由），GL 命令翻译为 GLES 后经 gfxstream 转发到宿主原厂 GLES 驱动 |
 | 桌面 OpenGL（显式启用） | `libGL.so.1` / `libOpenGL.so.0` / `libEGL.so.1` / `libGLESv2.so.2` / `libgbm.so.1` | 无 LLVM 编译的 Mesa 26.3 Zink（`lib/zink/`：`libgallium_zink.so`、`libEGL_zink.so`、`libGL_zink.so` 等） | 容器设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时启用，提供 OpenGL 4.6 Core/Compat、Wayland EGL 与 X11/XCB DRI3 GLX；同进程 GLES 也随 Mesa EGL 走 Zink |
-| EGL 1.5 | `libEGL.so{,.1}` | `guest/graphics/egl`（`libasl-egl.so`） | `wayland` / `gbm` / `device` / `surfaceless` 平台、惰性 6 槽 Wayland 交换链、`EGL_EXT_image_dma_buf_import{,_modifiers}`、原生 `glmark2` 配置兼容 |
+| EGL 1.5 | `libEGL.so{,.1}` | `guest/graphics/egl`（`libasl-egl.so`） | `wayland` / `gbm` / `device` / `surfaceless` 平台、惰性 6 槽 Wayland 交换链、`EGL_EXT_image_dma_buf_import{,_modifiers}`、`EGL_ANDROID_native_fence_sync`（`eglDupNativeFenceFDANDROID`/`eglWaitSyncKHR`）、原生 `glmark2` 配置兼容 |
 | GBM | `libgbm.so{,.1}` | `guest/graphics/gbm`（`libasl-gbm.so`） | 4-slot `gbm_surface`、9 种 AHB 探测格式、`EGL_PLATFORM_GBM_KHR` 零拷贝 DMA-BUF 导出 |
 | OpenGL ES 3.x / 2.0 / 1.1 | `libGLESv2.so{,.2}`、`libGLESv1_CM.so{,.1}` | `guest/graphics/gles`（`libasl-gles.so`）+ `3rdparty/gfxstream` 客体库 | 直通硬件 GLES 3.2，支持 `GL_OES_EGL_image` / `GL_EXT_unpack_subimage` |
 
@@ -99,4 +99,4 @@ bazel test //guest/graphics/... //runtime/display/...                           
   - **符号隔离**：`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`；
   - **Zink 专项**：零动态 C11 线程符号（`mtx_*`/`cnd_*`/`thrd_*`/`tss_*`——Mesa 自带仿真与 glibc `<threads.h>` 返回码不同，`libgbm`/`libGL`/`dri_gbm` 按上游 `gbm-symbols.txt`/`libgl-symbols.txt` 裁剪只导出公开 ABI），且 `libgallium_zink.so` 必带 `NT_GNU_BUILD_ID`（供着色器磁盘缓存作键）；
   - **零重复静态嵌入**：`libdrm.so.2` 与 `libz.so.1` 为全包唯一提供方。
-- **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：强制校验 `libgfxstream_backend.so`、`librosetta_display.so`、`libxkbcommon.so`、`liblinkernsbypass.so` 与 `libadrenotools` 三件套（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、动态导入符号全部落在 Android API 29 stub 或同包声明库内，且共享库符号在整包 APK 中无重复定义。
+- **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：强制校验 `libgfxstream_backend.so`、`librosetta_display.so`、`liblinkernsbypass.so` 与 `libadrenotools` 三件套（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、动态导入符号全部落在 Android API 29 stub 或同包声明库内，且共享库符号在整包 APK 中无重复定义。

@@ -154,7 +154,6 @@ const (
 	displayAnnotation             = "dev.rosetta.display"
 	displayVulkanDriverAnnotation = "dev.rosetta.display.vulkan-driver"
 	virtgpuSocketAnnotation       = "dev.rosetta.virtgpu.socket"
-	guestWaylandDisplayEnv        = "WAYLAND_DISPLAY=wayland-0"
 	guestXdgRuntimeDirEnv         = "XDG_RUNTIME_DIR=" + assets.XDGRuntimeMount
 	guestGraphicsLibraryDir       = assets.OptMountPath + "/graphics/lib"
 )
@@ -169,9 +168,10 @@ const (
 //     to. Sockets that the container binds stay inside its Sentry;
 //   - dev.rosetta.audio=true: bind-mounts the global AudioRole socket directory
 //     and sets PULSE_SERVER when not explicitly overridden;
-//   - dev.rosetta.display=true: bind-mounts the per-container DisplayRole socket
-//     directory, configures Sentry's virtual /dev/dri/renderD128 Kumquat bridge,
-//     and injects default display environment variables.
+//   - dev.rosetta.display=true: bind-mounts the per-container DisplayRole agent
+//     socket directory, configures Sentry's virtual /dev/dri/card0 + renderD128
+//     KMS/Kumquat and /dev/input/event0..3 bridges, and injects default display
+//     environment variables.
 func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNamespaces, error) {
 	var spec specs.Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
@@ -278,8 +278,8 @@ func ensureXDGRuntimeMount(spec *specs.Spec) {
 }
 
 // displaySocketDir derives the deterministic short host directory matching
-// sys.display.DisplaySockets.socketDirectory so `<dir>/s/wayland-0` and
-// `<dir>/gpu` stay well below Linux's 108-byte sockaddr_un.sun_path limit.
+// sys.display.DisplaySockets.socketDirectory so `<dir>/s/agent`, `<dir>/gpu`,
+// `<dir>/kms`, and `<dir>/input` stay well below Linux's 108-byte sun_path limit.
 func displaySocketDir(dataDir, container string) string {
 	sum := sha256.Sum256([]byte(container))
 	return filepath.Join(dataDir, "files", "d", hex.EncodeToString(sum[:8]))
@@ -326,9 +326,9 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	if _, ok := spec.Annotations[virtgpuSocketAnnotation]; !ok {
 		spec.Annotations[virtgpuSocketAnnotation] = filepath.Join(dir, "gpu")
 	}
-	if !hasMountDestination(spec.Mounts, assets.WaylandRunMount) {
+	if !hasMountDestination(spec.Mounts, assets.DisplayRunMount) {
 		spec.Mounts = append(spec.Mounts, specs.Mount{
-			Destination: assets.WaylandRunMount,
+			Destination: assets.DisplayRunMount,
 			Type:        "bind",
 			Source:      sockDir,
 			Options:     []string{"bind", "ro"},
@@ -362,13 +362,8 @@ func validateVulkanDriverPath(path string) error {
 }
 
 func applyDisplayEnv(proc *specs.Process) {
-	for _, pair := range [][2]string{
-		{"WAYLAND_DISPLAY", guestWaylandDisplayEnv},
-		{"XDG_RUNTIME_DIR", guestXdgRuntimeDirEnv},
-	} {
-		if !hasEnvKey(proc.Env, pair[0]) {
-			proc.Env = append(proc.Env, pair[1])
-		}
+	if !hasEnvKey(proc.Env, "XDG_RUNTIME_DIR") {
+		proc.Env = append(proc.Env, guestXdgRuntimeDirEnv)
 	}
 	appendEnvPath(proc, "LD_LIBRARY_PATH", guestGraphicsLibraryDir)
 }

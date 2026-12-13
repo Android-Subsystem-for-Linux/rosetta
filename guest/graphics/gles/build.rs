@@ -51,8 +51,13 @@ fn generate_gles_dispatch(out: &Path) -> io::Result<()> {
         let ret = &cmd.proto.ty;
         let sig = format!("unsafe extern \"system\" fn({args})->{ret}");
         fields.push_str(&format!("pub {n}: Option<{sig}>,"));
+        let lookup = if n == "GetBufferPointervOES" {
+            "get(c\"glGetBufferPointervOES\").or_else(|| get(c\"glGetBufferPointerv\"))".to_owned()
+        } else {
+            format!("get(c\"gl{n}\")")
+        };
         init.push_str(&format!(
-            "{n}: get(c\"gl{n}\").map(|p| unsafe {{ std::mem::transmute::<*mut std::ffi::c_void, {sig}>(p) }}),"
+            "{n}: {lookup}.map(|p| unsafe {{ std::mem::transmute::<*mut std::ffi::c_void, {sig}>(p) }}),"
         ));
         let custom = matches!(n.as_str(), "GetString" | "GetStringi" | "GetIntegerv");
         writeln!(

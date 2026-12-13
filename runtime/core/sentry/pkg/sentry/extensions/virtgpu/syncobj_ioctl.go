@@ -3,6 +3,7 @@
 package virtgpu
 
 import (
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -130,9 +131,9 @@ func (c *drmFD) ioctlSyncobjHandleToFD(t *kernel.Task, io usermem.IO, addr hosta
 		if !avail {
 			return linuxerr.EINVAL
 		}
-		desc, err = newSyncFileFD(t, "drm_syncobj", fences)
+		desc, err = hostdev.NewSyncFileFD(t, "drm_syncobj", "virtio_gpu", fences)
 		for _, f := range fences {
-			f.decRef()
+			f.DecRef()
 		}
 		if err != nil {
 			return err
@@ -191,7 +192,7 @@ func (c *drmFD) ioctlSyncobjFDToHandle(t *kernel.Task, io usermem.IO, addr hosta
 	defer file.DecRef(t)
 
 	if flags&drmSyncobjFDToHandleImportSyncFile != 0 {
-		sf, ok := file.Impl().(*syncFileFD)
+		sf, ok := file.Impl().(*hostdev.SyncFileFD)
 		if !ok {
 			return linuxerr.EINVAL
 		}
@@ -205,7 +206,7 @@ func (c *drmFD) ioctlSyncobjFDToHandle(t *kernel.Task, io usermem.IO, addr hosta
 		if err != nil {
 			return err
 		}
-		return sobj.setPointLockedConn(conn, 0, sf.fences)
+		return sobj.setPointLockedConn(conn, 0, sf.Fences())
 	}
 
 	sfd, ok := file.Impl().(*syncobjFD)
@@ -445,7 +446,7 @@ func (c *drmFD) ioctlSyncobjTransfer(ctx context.Context, io usermem.IO, addr ho
 	}
 	defer func() {
 		for _, f := range fences {
-			f.decRef()
+			f.DecRef()
 		}
 	}()
 	return dst.setPointLockedConn(conn, dstPoint, fences)

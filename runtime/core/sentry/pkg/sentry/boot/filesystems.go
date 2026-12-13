@@ -12,6 +12,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/ntsync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/shim"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/v4l2"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vinput"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -40,7 +41,7 @@ import (
 	"gvisor.dev/gvisor/pkg/usermem"
 )
 
-func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType *decorfs.FilesystemType, virtgpuSocket, videoSocket string) (*binfmt.Registry, error) {
+func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType *decorfs.FilesystemType, virtgpuSocket, kmsSocket, inputSocket, videoSocket string) (*binfmt.Registry, *virtgpu.Device, *vinput.Hub, error) {
 	vfsObj := k.VFS()
 	userMount := &vfs.RegisterFilesystemTypeOptions{AllowUserMount: true, AllowUserList: true}
 	vfsObj.MustRegisterFilesystemType(cgroupfs.Name, &cgroupfs.FilesystemType{}, userMount)
@@ -56,44 +57,72 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 	vfsObj.MustRegisterFilesystemType(sys.Name, &sys.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(tmpfs.Name, &tmpfs.FilesystemType{}, userMount)
 	if err := memdev.Register(vfsObj); err != nil {
-		return nil, fmt.Errorf("boot: 注册内存设备: %w", err)
+		return nil, nil, nil, fmt.Errorf("boot: 注册内存设备: %w", err)
 	}
 	if err := ttydev.Register(vfsObj); err != nil {
-		return nil, fmt.Errorf("boot: 注册终端设备: %w", err)
+		return nil, nil, nil, fmt.Errorf("boot: 注册终端设备: %w", err)
 	}
 	if err := tundev.Register(vfsObj); err != nil {
-		return nil, fmt.Errorf("boot: 注册虚拟 TUN: %w", err)
+		return nil, nil, nil, fmt.Errorf("boot: 注册虚拟 TUN: %w", err)
 	}
 	if err := fuse.Register(vfsObj); err != nil {
-		return nil, fmt.Errorf("boot: 注册虚拟 FUSE: %w", err)
+		return nil, nil, nil, fmt.Errorf("boot: 注册虚拟 FUSE: %w", err)
 	}
 	if err := (ntsync.Device{}).Register(vfsObj); err != nil {
-		return nil, fmt.Errorf("boot: 注册 NT 同步设备: %w", err)
+		return nil, nil, nil, fmt.Errorf("boot: 注册 NT 同步设备: %w", err)
 	}
 	if err := (shim.Device{}).Register(vfsObj); err != nil {
-		return nil, fmt.Errorf("boot: 注册执行设备: %w", err)
+		return nil, nil, nil, fmt.Errorf("boot: 注册执行设备: %w", err)
 	}
+	var gpuDev *virtgpu.Device
+	var inputHub *vinput.Hub
 	if virtgpuSocket != "" {
-		if err := virtgpu.NewDevice(virtgpuSocket).Register(vfsObj); err != nil {
-			return nil, fmt.Errorf("boot: 注册虚拟 DRM 渲染节点: %w", err)
+		gpuDev = virtgpu.NewDevice(k.SupervisorContext(), k.RootNetworkNamespace(), virtgpuSocket, kmsSocket)
+		if err := gpuDev.Register(vfsObj); err != nil {
+			gpuDev.Close()
+			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟 DRM 设备: %w", err)
+		}
+		inputHub = vinput.NewHub(inputSocket)
+		if err := inputHub.Register(vfsObj); err != nil {
+			inputHub.Close()
+			gpuDev.Close()
+			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟输入设备: %w", err)
 		}
 	}
 	if videoSocket != "" {
 		if err := v4l2.NewDevice(videoSocket).Register(vfsObj); err != nil {
-			return nil, fmt.Errorf("boot: 注册虚拟 V4L2 视频解码节点: %w", err)
+			if inputHub != nil {
+				inputHub.Close()
+			}
+			if gpuDev != nil {
+				gpuDev.Close()
+			}
+			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟 V4L2 视频解码节点: %w", err)
 		}
 	}
 	formats, err := binfmt.Install(k, vfsObj, owner)
 	if err != nil {
-		return nil, fmt.Errorf("boot: 注册 binfmt_misc: %w", err)
+		if inputHub != nil {
+			inputHub.Close()
+		}
+		if gpuDev != nil {
+			gpuDev.Close()
+		}
+		return nil, nil, nil, fmt.Errorf("boot: 注册 binfmt_misc: %w", err)
 	}
 	hostFS, err := host.NewFilesystem(vfsObj)
 	if err != nil {
-		return nil, fmt.Errorf("boot: 创建 host FD 文件系统: %w", err)
+		if inputHub != nil {
+			inputHub.Close()
+		}
+		if gpuDev != nil {
+			gpuDev.Close()
+		}
+		return nil, nil, nil, fmt.Errorf("boot: 创建 host FD 文件系统: %w", err)
 	}
 	defer hostFS.DecRef(k.SupervisorContext())
 	k.SetHostMount(vfsObj.NewDisconnectedMount(hostFS, nil, &vfs.MountOptions{}))
-	return formats, nil
+	return formats, gpuDev, inputHub, nil
 }
 
 // initCgroups uses runsc's per-controller internal mounts. Only an OCI v1

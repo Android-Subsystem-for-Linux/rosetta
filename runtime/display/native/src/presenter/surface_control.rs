@@ -147,13 +147,13 @@ impl SurfaceControlPresenter {
     fn detach_unused_slots(
         &mut self,
         tx: *mut ASurfaceTransaction,
-        used_bufs: usize,
+        used_buf_slots: &[bool; MAX_HW_OVERLAY_LAYERS],
         used_colors: usize,
         keep_fallback: bool,
         replaced_by_sc: &mut HashMap<usize, u32>,
     ) {
-        for slot in self.buffer_slots.iter_mut().skip(used_bufs) {
-            if slot.in_tree {
+        for (idx, slot) in self.buffer_slots.iter_mut().enumerate() {
+            if !used_buf_slots.get(idx).copied().unwrap_or(false) && slot.in_tree {
                 // SAFETY: Clearing buffer and reparenting unused child out of tree guarantees
                 // immediate AHB drop and release fence delivery in OnComplete.
                 unsafe {
@@ -207,7 +207,7 @@ impl SurfaceControlPresenter {
 
         let mut held_ahbs: Vec<OwnedAhb> = Vec::with_capacity(layers.len());
         let mut replaced_by_sc: HashMap<usize, u32> = HashMap::new();
-        let mut buf_idx = 0usize;
+        let mut used_buf_slots = [false; MAX_HW_OVERLAY_LAYERS];
         let mut color_idx = 0usize;
 
         for (z_order, layer) in layers.into_iter().enumerate() {
@@ -244,11 +244,19 @@ impl SurfaceControlPresenter {
                     if was_clipped {
                         layer.damage_rect = None;
                     }
-                    let Some(slot) = self.ensure_buffer_slot(buf_idx, root) else {
-                        error!("ASurfaceControl_create failed for buffer slot {buf_idx}");
+                    let preferred_slot = (layer.plane_id as usize).min(MAX_HW_OVERLAY_LAYERS - 1);
+                    let slot_idx = if !used_buf_slots[preferred_slot] {
+                        preferred_slot
+                    } else if let Some(free) = used_buf_slots.iter().position(|&u| !u) {
+                        free
+                    } else {
                         continue;
                     };
-                    buf_idx += 1;
+                    let Some(slot) = self.ensure_buffer_slot(slot_idx, root) else {
+                        error!("ASurfaceControl_create failed for buffer slot {slot_idx}");
+                        continue;
+                    };
+                    used_buf_slots[slot_idx] = true;
 
                     let sc = slot.sc.as_ptr();
                     let was_in_tree = slot.in_tree;
@@ -310,7 +318,7 @@ impl SurfaceControlPresenter {
             }
         }
 
-        self.detach_unused_slots(tx, buf_idx, color_idx, false, &mut replaced_by_sc);
+        self.detach_unused_slots(tx, &used_buf_slots, color_idx, false, &mut replaced_by_sc);
         Self::apply_transaction(
             tx,
             seq,
@@ -359,7 +367,13 @@ impl SurfaceControlPresenter {
         }
 
         let mut replaced_by_sc = HashMap::new();
-        self.detach_unused_slots(tx, 0, 0, true, &mut replaced_by_sc);
+        self.detach_unused_slots(
+            tx,
+            &[false; MAX_HW_OVERLAY_LAYERS],
+            0,
+            true,
+            &mut replaced_by_sc,
+        );
 
         let Some(slot) = self.ensure_fallback_slot(root) else {
             // SAFETY: Deleting unused transaction on error.

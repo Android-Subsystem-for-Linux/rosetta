@@ -1,7 +1,9 @@
 //! UniFFI-exported `NativeDisplaySession` orchestrating hardware EGL/Vulkan probes, Kumquat GPU
-//! server, Tokio async `VideoServer`, pure-Rust `WaylandServer`, and `AChoreographer` VSYNC
-//! presenter via coroutine-friendly async streams and methods.
+//! server, Tokio async `VideoServer`, virtual DRM/KMS server (`<dir>/kms`), evdev `InputHub`
+//! (`<dir>/input`), guest `AgentBridge` (`<dir>/s/agent`), and `AChoreographer` VSYNC presenter.
 
+use std::ffi::c_void;
+use std::os::fd::IntoRawFd;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, RwLock};
@@ -13,6 +15,7 @@ use tokio::task;
 
 use crate::bridge::{self, DisplayBackend, RosettaComposeLayer, ShmSource, ShmUploadError};
 use crate::gpu_registry::GpuRegistry;
+use crate::kms::{AgentBridge, InputHub, KmsDisplayConfig, KmsEvents, KmsServer};
 use crate::kumquat::KumquatServer;
 use crate::pixel::PixelRect;
 use crate::presenter::ahb_2d::{Native2dStore, is_native_2d_handle};
@@ -24,16 +27,6 @@ use crate::video::protocol::NativeVideoCodecCap;
 use crate::video::server::{NativeVideoInputMeta, VideoServer};
 use crate::video::store::{VideoFrameStore, is_video_frame_handle};
 use crate::vsync::{PendingScene, VsyncPresenter};
-use crate::wayland::{
-    DisplayConfig, TitlebarFontConfig, TitlebarFontSource, WaylandEvents, WaylandServer,
-};
-
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct NativeFontSlice {
-    pub path: String,
-    pub offset: u64,
-    pub length: u64,
-}
 
 pub use crate::probe::NativeVulkanDriver;
 
@@ -47,6 +40,54 @@ impl DisplayError {
     fn msg(reason: impl Into<String>) -> Self {
         Self::Failed {
             reason: reason.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct NativeDisplayConfig {
+    pub width: i32,
+    pub height: i32,
+    pub refresh_mhz: i32,
+    pub scale: f32,
+    pub phys_width_mm: i32,
+    pub phys_height_mm: i32,
+}
+
+impl NativeDisplayConfig {
+    fn to_kms_config(&self) -> KmsDisplayConfig {
+        let def = KmsDisplayConfig::default();
+        KmsDisplayConfig {
+            width: if self.width > 0 {
+                self.width as u32
+            } else {
+                def.width
+            },
+            height: if self.height > 0 {
+                self.height as u32
+            } else {
+                def.height
+            },
+            refresh_mhz: if self.refresh_mhz >= 1_000 {
+                self.refresh_mhz as u32
+            } else {
+                def.refresh_mhz
+            },
+            scale: if self.scale > 0.0 {
+                self.scale
+            } else {
+                def.scale
+            },
+            phys_width_mm: if self.phys_width_mm > 0 {
+                self.phys_width_mm as u32
+            } else {
+                def.phys_width_mm
+            },
+            phys_height_mm: if self.phys_height_mm > 0 {
+                self.phys_height_mm as u32
+            } else {
+                def.phys_height_mm
+            },
         }
     }
 }
@@ -68,15 +109,12 @@ pub enum NativeDisplayEvent {
     Ready {
         ready: bool,
     },
-    ActiveWindows {
-        count: i32,
+    KmsActive {
+        active: bool,
     },
     Clipboard {
         mime_type: String,
         data: Vec<u8>,
-    },
-    PointerLock {
-        locked: bool,
     },
     ImeState {
         active: bool,
@@ -84,21 +122,26 @@ pub enum NativeDisplayEvent {
         cursor_y: i32,
         width: i32,
         height: i32,
+        content_purpose: i32,
+        content_hint: i32,
     },
     IdleInhibit {
         inhibited: bool,
     },
+    ManualImeToggle {
+        show: bool,
+    },
 }
 
-struct WaylandEventChannel(mpsc::UnboundedSender<NativeDisplayEvent>);
+struct KmsEventChannel(mpsc::UnboundedSender<NativeDisplayEvent>);
 
-impl WaylandEvents for WaylandEventChannel {
+impl KmsEvents for KmsEventChannel {
     fn on_ready(&self, ready: bool) {
         let _ = self.0.send(NativeDisplayEvent::Ready { ready });
     }
 
-    fn on_active_windows(&self, count: i32) {
-        let _ = self.0.send(NativeDisplayEvent::ActiveWindows { count });
+    fn on_kms_active(&self, active: bool) {
+        let _ = self.0.send(NativeDisplayEvent::KmsActive { active });
     }
 
     fn on_clipboard(&self, mime_type: String, data: Vec<u8>) {
@@ -107,23 +150,65 @@ impl WaylandEvents for WaylandEventChannel {
             .send(NativeDisplayEvent::Clipboard { mime_type, data });
     }
 
-    fn on_pointer_lock(&self, locked: bool) {
-        let _ = self.0.send(NativeDisplayEvent::PointerLock { locked });
-    }
-
-    fn on_ime_state(&self, active: bool, x: i32, y: i32, width: i32, height: i32) {
+    fn on_ime_state(
+        &self,
+        active: bool,
+        cursor_x: i32,
+        cursor_y: i32,
+        width: i32,
+        height: i32,
+        content_purpose: i32,
+        content_hint: i32,
+    ) {
         let _ = self.0.send(NativeDisplayEvent::ImeState {
             active,
-            cursor_x: x,
-            cursor_y: y,
+            cursor_x,
+            cursor_y,
             width,
             height,
+            content_purpose,
+            content_hint,
         });
     }
 
     fn on_idle_inhibit(&self, inhibited: bool) {
         let _ = self.0.send(NativeDisplayEvent::IdleInhibit { inhibited });
     }
+
+    fn on_manual_ime_toggle(&self, show: bool) {
+        let _ = self.0.send(NativeDisplayEvent::ManualImeToggle { show });
+    }
+}
+
+/// Callback invoked by gfxstream when a guest GLES context imports a hardware-decoded `v4l2`
+/// video dmabuf (`0xC000_xxxx`) as an `EGLImage`.
+///
+/// # Safety
+/// `opaque` must be a valid `*const VideoFrameStore` kept alive until `set_external_ahb_resolver(None, null)`.
+unsafe extern "C" fn resolve_external_video_ahb(
+    opaque: *mut c_void,
+    cb_handle: u32,
+    out: *mut bridge::RosettaExternalAhbInfo,
+) -> i32 {
+    if opaque.is_null() || out.is_null() || !is_video_frame_handle(cb_handle) {
+        return 0;
+    }
+    // SAFETY: `opaque` is an owned `Arc::into_raw` pointer released only after `KumquatServer::stop`.
+    let store = unsafe { &*opaque.cast::<VideoFrameStore>() };
+    let Some((ahb, acquire_fence, width, height, drm_fourcc)) =
+        store.resolve_for_gfxstream(cb_handle)
+    else {
+        return 0;
+    };
+    // SAFETY: `out` is a valid non-null output struct pointer provided by gfxstream.
+    unsafe {
+        (*out).ahb = ahb.into_raw();
+        (*out).width = width;
+        (*out).height = height;
+        (*out).drm_fourcc = drm_fourcc;
+        (*out).acquire_fence_fd = acquire_fence.map_or(-1, IntoRawFd::into_raw_fd);
+    }
+    1
 }
 
 struct AndroidDisplayBackend {
@@ -173,58 +258,112 @@ impl DisplayBackend for AndroidDisplayBackend {
             layers,
         });
     }
+
+    fn request_vblank(&self) {
+        self.presenter.request_vblank();
+    }
 }
 
 struct RunningSession {
-    wayland: RwLock<Option<WaylandServer>>,
+    kms: RwLock<Option<KmsServer>>,
+    input: RwLock<Option<InputHub>>,
+    agent: RwLock<Option<AgentBridge>>,
     presenter: Arc<VsyncPresenter>,
     kumquat: Mutex<Option<KumquatServer>>,
+    resolver_owner: Mutex<Option<usize>>,
 }
 
 impl RunningSession {
-    fn with_wayland(&self, f: impl FnOnce(&WaylandServer)) {
+    fn with_kms(&self, f: impl FnOnce(&KmsServer)) {
         let guard = self
-            .wayland
+            .kms
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(wayland) = guard.as_ref() {
-            f(wayland);
+        if let Some(kms) = guard.as_ref() {
+            f(kms);
+        }
+    }
+
+    fn with_input(&self, f: impl FnOnce(&InputHub)) {
+        let guard = self
+            .input
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(input) = guard.as_ref() {
+            f(input);
+        }
+    }
+
+    fn with_agent(&self, f: impl FnOnce(&AgentBridge)) {
+        let guard = self
+            .agent
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(agent) = guard.as_ref() {
+            f(agent);
         }
     }
 
     fn stop_blocking(&self) {
-        // Strict teardown order: stop & drop WaylandServer first so its `Arc<VsyncPresenter>`
-        // and `WaylandEventChannel` references are released before stopping VSYNC and Kumquat.
-        let wayland = self
-            .wayland
+        // Strict teardown order: stop KMS/Input/Agent first so all frame references and channels
+        // release before stopping VSYNC, Kumquat, and finally unregistering the external AHB resolver.
+        if let Some(kms) = self
+            .kms
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(mut wl) = wayland {
-            wl.stop();
-            drop(wl);
+            .take()
+        {
+            kms.stop();
+        }
+        if let Some(input) = self
+            .input
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            input.stop();
+        }
+        if let Some(agent) = self
+            .agent
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            agent.stop();
         }
         self.presenter.stop();
-        let kumquat = self
+        if let Some(mut kq) = self
             .kumquat
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(mut kq) = kumquat {
+            .take()
+        {
             kq.stop();
+        }
+        // SAFETY: Clearing the resolver with `None` and null pointer is always valid.
+        unsafe { bridge::set_external_ahb_resolver(None, std::ptr::null_mut()) };
+        if let Some(raw_ptr) = self
+            .resolver_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            // SAFETY: Reclaims the single `Arc::into_raw` reference registered during startup.
+            unsafe { drop(Arc::from_raw(raw_ptr as *const VideoFrameStore)) };
         }
     }
 }
 
 struct DisplayStackConfig {
     dir: PathBuf,
+    initial_config: KmsDisplayConfig,
     gpu_registry: Arc<GpuRegistry>,
     syncobj_registry: Arc<SyncobjRegistry>,
     video_frames: Arc<VideoFrameStore>,
     video_decode_supported: bool,
-    titlebar_fonts: TitlebarFontConfig,
     vulkan_driver: Option<NativeVulkanDriver>,
     events_tx: mpsc::UnboundedSender<NativeDisplayEvent>,
+    rt_handle: tokio::runtime::Handle,
 }
 
 fn start_display_stack(
@@ -232,13 +371,14 @@ fn start_display_stack(
 ) -> Result<(NativeGpuInfo, RunningSession), DisplayError> {
     let DisplayStackConfig {
         dir,
+        initial_config,
         gpu_registry,
         syncobj_registry,
         video_frames,
         video_decode_supported,
-        titlebar_fonts,
         vulkan_driver,
         events_tx,
+        rt_handle,
     } = cfg;
     let probed = probe::probe_hardware_gles32().map_err(DisplayError::msg)?;
     info!(
@@ -248,14 +388,31 @@ fn start_display_stack(
     let probed_vulkan =
         probe::probe_hardware_vulkan(vulkan_driver.as_ref()).map_err(DisplayError::msg)?;
 
-    let kumquat = KumquatServer::start(
+    let resolver_ptr = Arc::into_raw(Arc::clone(&video_frames));
+    // SAFETY: `resolver_ptr` stays alive via `RunningSession::resolver_owner` until cleared on teardown.
+    unsafe {
+        bridge::set_external_ahb_resolver(
+            Some(resolve_external_video_ahb),
+            resolver_ptr.cast_mut().cast(),
+        );
+    }
+
+    let kumquat = match KumquatServer::start(
         dir.join("gpu"),
         Arc::clone(&gpu_registry),
         Arc::clone(&syncobj_registry),
         probed_vulkan.clone(),
         video_decode_supported,
-    )
-    .map_err(DisplayError::msg)?;
+    ) {
+        Ok(k) => k,
+        Err(err) => {
+            // SAFETY: Clearing the resolver before reclaiming `resolver_ptr`.
+            unsafe { bridge::set_external_ahb_resolver(None, std::ptr::null_mut()) };
+            // SAFETY: Reclaiming resolver Arc on startup error.
+            unsafe { drop(Arc::from_raw(resolver_ptr)) };
+            return Err(DisplayError::msg(err));
+        }
+    };
     let gpu_info = kumquat.gpu_info().clone();
     let resolved_info = NativeGpuInfo {
         vendor: if gpu_info.vendor.is_empty() {
@@ -285,8 +442,8 @@ fn start_display_stack(
     };
 
     let ahb_2d = Arc::new(Native2dStore::with_video_frames(Arc::clone(&video_frames)));
-    let (wl_senders, wl_receivers) = WaylandServer::prepare_channels();
-    let raw_frame_result = wl_senders.frame_result_sender();
+    let (kms_senders, kms_receivers) = KmsServer::prepare_channels();
+    let raw_frame_result = kms_senders.frame_result_sender();
     let video_frames_for_rel = Arc::clone(&video_frames);
     let wrapped_frame_result: crate::presenter::FrameResultFn = Arc::new(move |res| {
         if let crate::bridge::FrameResult::Presented {
@@ -303,14 +460,18 @@ fn start_display_stack(
         }
         raw_frame_result(res);
     });
-    let presenter = Arc::new(
-        VsyncPresenter::start(
-            Arc::clone(&ahb_2d),
-            wrapped_frame_result,
-            wl_senders.redraw_notifier(),
-        )
-        .map_err(DisplayError::msg)?,
-    );
+    let presenter = match VsyncPresenter::start(
+        Arc::clone(&ahb_2d),
+        wrapped_frame_result,
+        kms_senders.vblank_notifier(),
+        kms_senders.redraw_notifier(),
+    ) {
+        Ok(p) => Arc::new(p),
+        Err(err) => {
+            cleanup_failed_stack(kumquat, resolver_ptr);
+            return Err(DisplayError::msg(err));
+        }
+    };
 
     let backend: Arc<dyn DisplayBackend> = Arc::new(AndroidDisplayBackend {
         ahb_2d,
@@ -318,29 +479,44 @@ fn start_display_stack(
         presenter: Arc::clone(&presenter),
     });
     let dmabuf_formats = probe_dmabuf_formats();
-    let events: Arc<dyn WaylandEvents> = Arc::new(WaylandEventChannel(events_tx));
-    let wayland = WaylandServer::start_with_channels(
-        dir.join("s").join("wayland-0"),
+    let events: Arc<dyn KmsEvents> = Arc::new(KmsEventChannel(events_tx));
+
+    let (touch_w_mm, touch_h_mm) = initial_config.touch_geometry_mm();
+    let kms = KmsServer::start(
+        dir.join("kms"),
         backend,
-        gpu_registry,
-        syncobj_registry,
-        events,
-        DisplayConfig::default(),
-        dmabuf_formats,
-        titlebar_fonts,
-        wl_senders,
-        wl_receivers,
+        Arc::clone(&events),
+        initial_config,
+        &dmabuf_formats,
+        kms_receivers,
+        &rt_handle,
     )
     .map_err(DisplayError::msg)?;
+
+    let input = InputHub::start(dir.join("input"), &rt_handle).map_err(DisplayError::msg)?;
+    input.update_geometry_mm(touch_w_mm, touch_h_mm);
+    let agent = AgentBridge::start(dir.join("s").join("agent"), events, &rt_handle)
+        .map_err(DisplayError::msg)?;
 
     Ok((
         resolved_info,
         RunningSession {
-            wayland: RwLock::new(Some(wayland)),
+            kms: RwLock::new(Some(kms)),
+            input: RwLock::new(Some(input)),
+            agent: RwLock::new(Some(agent)),
             presenter,
             kumquat: Mutex::new(Some(kumquat)),
+            resolver_owner: Mutex::new(Some(resolver_ptr as usize)),
         },
     ))
+}
+
+fn cleanup_failed_stack(mut kumquat: KumquatServer, resolver_ptr: *const VideoFrameStore) {
+    kumquat.stop();
+    // SAFETY: Clearing the resolver before reclaiming `resolver_ptr`.
+    unsafe { bridge::set_external_ahb_resolver(None, std::ptr::null_mut()) };
+    // SAFETY: Reclaiming resolver Arc after stopping Kumquat on startup error.
+    unsafe { drop(Arc::from_raw(resolver_ptr)) };
 }
 
 #[derive(uniffi::Object)]
@@ -375,23 +551,11 @@ impl NativeDisplaySession {
     #[uniffi::constructor]
     pub async fn open(
         socket_dir: String,
+        initial_config: NativeDisplayConfig,
         video_caps: Vec<NativeVideoCodecCap>,
-        titlebar_fonts: Vec<NativeFontSlice>,
         vulkan_driver: Option<NativeVulkanDriver>,
     ) -> Result<Arc<Self>, DisplayError> {
         crate::init_android_logger();
-
-        let mut font_iter = titlebar_fonts
-            .into_iter()
-            .map(|f| TitlebarFontSource::FileSlice {
-                path: PathBuf::from(f.path),
-                offset: f.offset,
-                length: f.length,
-            });
-        let font_config = TitlebarFontConfig {
-            primary: font_iter.next(),
-            fallback: font_iter.next(),
-        };
 
         let dir = PathBuf::from(&socket_dir);
         std::fs::create_dir_all(&dir).map_err(|e| {
@@ -423,17 +587,20 @@ impl NativeDisplaySession {
             video_bridge.close();
         }
 
+        let rt_handle = tokio::runtime::Handle::current();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let initial_kms_config = initial_config.to_kms_config();
         let stack_result = task::spawn_blocking(move || {
             start_display_stack(DisplayStackConfig {
                 dir,
+                initial_config: initial_kms_config,
                 gpu_registry,
                 syncobj_registry,
                 video_frames,
                 video_decode_supported,
-                titlebar_fonts: font_config,
                 vulkan_driver,
                 events_tx,
+                rt_handle,
             })
         })
         .await
@@ -463,7 +630,7 @@ impl NativeDisplaySession {
         self.gpu_info.clone()
     }
 
-    /// Suspends until the Wayland compositor emits the next event, or returns `None` after
+    /// Suspends until the KMS server or guest agent emits the next event, or returns `None` after
     /// shutdown drains all pending events.
     pub async fn next_display_event(&self) -> Option<NativeDisplayEvent> {
         self.display_events.lock().await.recv().await
@@ -511,24 +678,24 @@ impl NativeDisplaySession {
             .attach_window_async(window, width, height)
             .await
             .map_err(DisplayError::msg)?;
-        running.with_wayland(|wayland| {
-            wayland.update_configure(DisplayConfig {
-                width: width.max(1) as u32,
-                height: height.max(1) as u32,
-                refresh_mhz: refresh_mhz.max(1_000) as u32,
-                scale: if scale > 0.0 { scale } else { 1.0 },
-                phys_width_mm: phys_width_mm.max(0) as u32,
-                phys_height_mm: phys_height_mm.max(0) as u32,
-            });
-            wayland.set_visibility(true);
-        });
+        let cfg = KmsDisplayConfig {
+            width: width.max(1) as u32,
+            height: height.max(1) as u32,
+            refresh_mhz: refresh_mhz.max(1_000) as u32,
+            scale: if scale > 0.0 { scale } else { 1.0 },
+            phys_width_mm: phys_width_mm.max(0) as u32,
+            phys_height_mm: phys_height_mm.max(0) as u32,
+        };
+        let (touch_w_mm, touch_h_mm) = cfg.touch_geometry_mm();
+        running.with_kms(|kms| kms.update_configure(cfg, true));
+        running.with_input(|input| input.update_geometry_mm(touch_w_mm, touch_h_mm));
         Ok(())
     }
 
     pub fn update_scale(&self, scale: f32) {
         if let Some(running) = self.running() {
-            running.with_wayland(|wayland| {
-                wayland.update_scale(if scale > 0.0 { scale } else { 1.0 });
+            running.with_kms(|kms| {
+                kms.update_scale(if scale > 0.0 { scale } else { 1.0 });
             });
         }
     }
@@ -540,13 +707,11 @@ impl NativeDisplaySession {
         phys_height_mm: i32,
     ) {
         if let Some(running) = self.running() {
-            running.with_wayland(|wayland| {
-                wayland.update_display_metrics(
-                    refresh_mhz.max(0) as u32,
-                    phys_width_mm.max(0) as u32,
-                    phys_height_mm.max(0) as u32,
-                );
-            });
+            let rmhz = refresh_mhz.max(0) as u32;
+            let w_mm = phys_width_mm.max(0) as u32;
+            let h_mm = phys_height_mm.max(0) as u32;
+            running.with_kms(|kms| kms.update_display_metrics(rmhz, w_mm, h_mm));
+            running.with_input(|input| input.update_geometry_mm(w_mm, h_mm));
         }
     }
 
@@ -561,19 +726,19 @@ impl NativeDisplaySession {
         let Some(running) = self.running() else {
             return;
         };
-        running.with_wayland(|wayland| wayland.set_visibility(false));
+        running.with_kms(|kms| kms.set_attached(false));
         running.presenter.detach_window_async().await;
     }
 
     pub fn send_input_events(&self, events: Vec<u8>) {
         if let Some(running) = self.running() {
-            running.with_wayland(|wayland| wayland.send_input_events(events));
+            running.with_input(|input| input.send_packet(events));
         }
     }
 
     pub fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
         if let Some(running) = self.running() {
-            running.with_wayland(|wayland| wayland.set_clipboard(mime_type, data));
+            running.with_agent(|agent| agent.set_clipboard(mime_type, data));
         }
     }
 
@@ -586,8 +751,8 @@ impl NativeDisplaySession {
         delete_after: i32,
     ) {
         if let Some(running) = self.running() {
-            running.with_wayland(|wayland| {
-                wayland.send_ime_commit(
+            running.with_agent(|agent| {
+                agent.send_ime_commit(
                     preedit_text,
                     commit_text,
                     clear_preedit,

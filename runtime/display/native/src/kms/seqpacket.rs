@@ -1,0 +1,337 @@
+//! Async `AF_UNIX` message-framed socket helpers (`SOCK_SEQPACKET` on Linux/Android,
+//! length-prefixed `SOCK_STREAM` fallback on macOS host unit tests) with `SCM_RIGHTS` support.
+
+use std::io::{self, IoSlice, IoSliceMut};
+use std::os::fd::{BorrowedFd, OwnedFd};
+use std::path::Path;
+
+use rustix::net::{
+    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketType, bind, listen, recvmsg, sendmsg,
+};
+use tokio::io::unix::AsyncFd;
+use tokio::sync::watch;
+
+pub fn bind_listener(path: &Path) -> Result<OwnedFd, String> {
+    let _ = std::fs::remove_file(path);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let fd = {
+        use rustix::net::{SocketFlags, socket_with};
+        socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .map_err(|e| format!("socket(SEQPACKET): {e}"))?
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let fd = {
+        use rustix::net::socket;
+        let sock = socket(AddressFamily::UNIX, SocketType::STREAM, None)
+            .map_err(|e| format!("socket(STREAM): {e}"))?;
+        configure_nonblock_cloexec(&sock)?;
+        sock
+    };
+
+    let addr =
+        SocketAddrUnix::new(path).map_err(|e| format!("unix addr {}: {e}", path.display()))?;
+    bind(&fd, &addr).map_err(|e| format!("bind({}): {e}", path.display()))?;
+    listen(&fd, 8).map_err(|e| format!("listen({}): {e}", path.display()))?;
+    Ok(fd)
+}
+
+pub fn accept_nonblocking(listener: &OwnedFd) -> io::Result<OwnedFd> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use rustix::net::{SocketFlags, accept_with};
+        accept_with(listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK).map_err(io::Error::from)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        use rustix::net::accept;
+        let conn = accept(listener).map_err(io::Error::from)?;
+        configure_nonblock_cloexec(&conn).map_err(io::Error::other)?;
+        Ok(conn)
+    }
+}
+
+pub async fn recv_packet_async(
+    async_conn: &AsyncFd<OwnedFd>,
+    stop_rx: &mut watch::Receiver<bool>,
+    buf: &mut [u8],
+) -> Option<(usize, Vec<OwnedFd>)> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        loop {
+            if *stop_rx.borrow() {
+                return None;
+            }
+            let mut guard = tokio::select! {
+                biased;
+                _ = stop_rx.changed() => return None,
+                ready = async_conn.readable() => ready.ok()?,
+            };
+            match guard.try_io(|inner| recv_seqpacket_nonblocking(inner.get_ref(), buf)) {
+                Ok(Ok((0, _)) | Err(_)) => return None,
+                Ok(Ok(pkt)) => return Some(pkt),
+                Err(_would_block) => {}
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let mut len_buf = [0u8; 4];
+        let mut fds = Vec::new();
+        read_stream_exact(async_conn, stop_rx, &mut len_buf, &mut fds).await?;
+        let pkt_len = u32::from_le_bytes(len_buf) as usize;
+        if pkt_len == 0 || pkt_len > buf.len() {
+            return None;
+        }
+        read_stream_exact(async_conn, stop_rx, &mut buf[..pkt_len], &mut fds).await?;
+        Some((pkt_len, fds))
+    }
+}
+
+pub fn send_packet(
+    sock: BorrowedFd<'_>,
+    payload: &[u8],
+    fds: &[BorrowedFd<'_>],
+) -> Result<(), String> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let iov = [IoSlice::new(payload)];
+        sendmsg_with_retry(sock, &iov, fds)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let len_hdr = (payload.len() as u32).to_le_bytes();
+        let mut framed = Vec::with_capacity(4 + payload.len());
+        framed.extend_from_slice(&len_hdr);
+        framed.extend_from_slice(payload);
+        let mut sent = 0usize;
+        while sent < framed.len() {
+            let chunk_fds = if sent == 0 { fds } else { &[] };
+            let iov = [IoSlice::new(&framed[sent..])];
+            let n = sendmsg_once_retry(sock, &iov, chunk_fds)?;
+            if n == 0 {
+                return Err("short unix sendmsg".into());
+            }
+            sent += n;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn recv_seqpacket_nonblocking(conn: &OwnedFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+    let mut cmsg_space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
+    let mut iov = [IoSliceMut::new(buf)];
+    let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
+    let msg =
+        recvmsg(conn, &mut iov, &mut anc, RecvFlags::CMSG_CLOEXEC).map_err(io::Error::from)?;
+    let mut fds = Vec::new();
+    for cmsg in anc.drain() {
+        if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
+            fds.extend(iter);
+        }
+    }
+    Ok((msg.bytes, fds))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn sendmsg_with_retry(
+    sock: BorrowedFd<'_>,
+    iov: &[IoSlice<'_>],
+    fds: &[BorrowedFd<'_>],
+) -> Result<(), String> {
+    let _ = sendmsg_once_retry(sock, iov, fds)?;
+    Ok(())
+}
+
+fn sendmsg_once_retry(
+    sock: BorrowedFd<'_>,
+    iov: &[IoSlice<'_>],
+    fds: &[BorrowedFd<'_>],
+) -> Result<usize, String> {
+    let mut cmsg_buf = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
+    let mut retries = 0u32;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let flags = SendFlags::NOSIGNAL;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let flags = SendFlags::empty();
+
+    loop {
+        let mut anc = SendAncillaryBuffer::new(&mut cmsg_buf);
+        if !fds.is_empty() {
+            anc.push(SendAncillaryMessage::ScmRights(fds));
+        }
+        match sendmsg(sock, iov, &mut anc, flags) {
+            Ok(n) => return Ok(n),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(rustix::io::Errno::AGAIN) if retries < 10 => {
+                retries += 1;
+                let mut pfds = [rustix::event::PollFd::new(
+                    &sock,
+                    rustix::event::PollFlags::OUT,
+                )];
+                let timeout = rustix::event::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 100_000_000,
+                };
+                if let Err(err) = rustix::event::poll(&mut pfds, Some(&timeout))
+                    && err != rustix::io::Errno::INTR
+                {
+                    return Err(format!("seqpacket poll(POLLOUT): {err}"));
+                }
+            }
+            Err(err) => return Err(format!("seqpacket sendmsg: {err}")),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn configure_nonblock_cloexec(fd: &OwnedFd) -> Result<(), String> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use rustix::io::ioctl_fioclex;
+    use rustix::net::sockopt::set_socket_nosigpipe;
+
+    ioctl_fioclex(fd).map_err(|e| format!("FIOCLEX: {e}"))?;
+    let cur = fcntl_getfl(fd).map_err(|e| format!("F_GETFL: {e}"))?;
+    fcntl_setfl(fd, cur | OFlags::NONBLOCK).map_err(|e| format!("F_SETFL: {e}"))?;
+    let _ = set_socket_nosigpipe(fd, true);
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+async fn read_stream_exact(
+    async_conn: &AsyncFd<OwnedFd>,
+    stop_rx: &mut watch::Receiver<bool>,
+    dst: &mut [u8],
+    fds_out: &mut Vec<OwnedFd>,
+) -> Option<()> {
+    let mut off = 0usize;
+    while off < dst.len() {
+        if *stop_rx.borrow() {
+            return None;
+        }
+        let mut guard = tokio::select! {
+            biased;
+            _ = stop_rx.changed() => return None,
+            ready = async_conn.readable() => ready.ok()?,
+        };
+        let slice = &mut dst[off..];
+        match guard.try_io(|inner| recv_stream_chunk(inner.get_ref(), slice)) {
+            Ok(Ok((0, _)) | Err(_)) => return None,
+            Ok(Ok((n, chunk_fds))) => {
+                off += n;
+                fds_out.extend(chunk_fds);
+            }
+            Err(_would_block) => {}
+        }
+    }
+    Some(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn recv_stream_chunk(conn: &OwnedFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+    let mut cmsg_space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
+    let mut iov = [IoSliceMut::new(buf)];
+    let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
+    let msg = recvmsg(conn, &mut iov, &mut anc, RecvFlags::empty()).map_err(io::Error::from)?;
+    let mut fds = Vec::new();
+    for cmsg in anc.drain() {
+        if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
+            fds.extend(iter);
+        }
+    }
+    Ok((msg.bytes, fds))
+}
+
+#[cfg(test)]
+pub fn connect_client(path: &Path) -> Result<OwnedFd, String> {
+    use rustix::net::connect;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let fd = {
+        use rustix::net::{SocketFlags, socket_with};
+        socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .map_err(|e| format!("client socket: {e}"))?
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let fd = {
+        use rustix::net::socket;
+        let sock = socket(AddressFamily::UNIX, SocketType::STREAM, None)
+            .map_err(|e| format!("client socket: {e}"))?;
+        let _ = rustix::io::ioctl_fioclex(&sock);
+        let _ = rustix::net::sockopt::set_socket_nosigpipe(&sock, true);
+        sock
+    };
+    let addr = SocketAddrUnix::new(path).map_err(|e| format!("client addr: {e}"))?;
+    connect(&fd, &addr).map_err(|e| format!("client connect: {e}"))?;
+    Ok(fd)
+}
+
+#[cfg(test)]
+pub fn recv_packet_blocking(
+    sock: BorrowedFd<'_>,
+    buf: &mut [u8],
+) -> Result<(usize, Vec<OwnedFd>), String> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut cmsg_space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
+        let mut iov = [IoSliceMut::new(buf)];
+        let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
+        let msg = recvmsg(sock, &mut iov, &mut anc, RecvFlags::CMSG_CLOEXEC)
+            .map_err(|e| format!("client recvmsg: {e}"))?;
+        let mut fds = Vec::new();
+        for cmsg in anc.drain() {
+            if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
+                fds.extend(iter);
+            }
+        }
+        Ok((msg.bytes, fds))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let mut len_buf = [0u8; 4];
+        let mut fds = Vec::new();
+        read_blocking_exact(sock, &mut len_buf, &mut fds)?;
+        let n = u32::from_le_bytes(len_buf) as usize;
+        if n > buf.len() {
+            return Err(format!("packet length {n} exceeds buffer {}", buf.len()));
+        }
+        read_blocking_exact(sock, &mut buf[..n], &mut fds)?;
+        Ok((n, fds))
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "linux", target_os = "android"))))]
+fn read_blocking_exact(
+    sock: BorrowedFd<'_>,
+    dst: &mut [u8],
+    fds_out: &mut Vec<OwnedFd>,
+) -> Result<(), String> {
+    let mut off = 0usize;
+    while off < dst.len() {
+        let mut cmsg_space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
+        let mut iov = [IoSliceMut::new(&mut dst[off..])];
+        let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
+        let msg = recvmsg(sock, &mut iov, &mut anc, RecvFlags::empty())
+            .map_err(|e| format!("client recvmsg: {e}"))?;
+        if msg.bytes == 0 {
+            return Err("unexpected EOF".into());
+        }
+        off += msg.bytes;
+        for cmsg in anc.drain() {
+            if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
+                fds_out.extend(iter);
+            }
+        }
+    }
+    Ok(())
+}

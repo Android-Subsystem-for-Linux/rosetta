@@ -91,9 +91,9 @@ linux_guest_opt_artifact(
 )
 
 linux_guest_opt_artifact(
-    name = "xwayland_satellite_bin",
-    out = "xwayland-satellite",
-    src = "@xwayland_satellite//:xwayland-satellite",
+    name = "asl_guest_agent_bin",
+    out = "asl-guest-agent",
+    src = "//guest/graphics/agent:asl-guest-agent",
 )
 
 # 4. Linux ARM64 guest Vulkan ICD (`libasl-vulkan.so`, Mesa gfxstream + Wayland/X11 WSI)
@@ -174,10 +174,9 @@ graphics_assets_bundle(
         "@linux_arm64_gnu_sysroot//:x11_license": "x11-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:zlib_license": "zlib-LICENSE.txt",
         "@harmonyos_sans//:license": "harmonyos-sans-LICENSE.txt",
-        "@xwayland_satellite//:LICENSE": "xwayland-satellite-LICENSE.txt",
     },
     bin_exes = {
-        ":xwayland_satellite_bin": "xwayland-satellite",
+        ":asl_guest_agent_bin": "asl-guest-agent",
     },
     font_license = "@harmonyos_sans//:license",
     fonts = ["@harmonyos_sans//:font_files"],

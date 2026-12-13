@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -378,26 +379,40 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 	defer root.DecRef(ctx)
 	task := newVirtgpuTestTask(t, r, ctx, root)
 
-	// 1. Verify /dev/dri/renderD128, /dev/char/226:128, and read-only /sys/dev/char/226:128 metadata.
+	// 1. Verify /dev/dri/card0, /dev/dri/renderD128, and real SYSFS_MAGIC hierarchy.
+	cardPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/dri/card0")}
+	cardSt, err := vfsObj.StatAt(ctx, r.RootCreds, cardPop, &vfs.StatOptions{})
+	if err != nil || cardSt.Mode&linux.S_IFMT != linux.S_IFCHR || cardSt.RdevMajor != 226 || cardSt.RdevMinor != 0 {
+		t.Fatalf("stat /dev/dri/card0: st=%+v err=%v", cardSt, err)
+	}
 	renderPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/dri/renderD128")}
 	st, err := vfsObj.StatAt(ctx, r.RootCreds, renderPop, &vfs.StatOptions{})
 	if err != nil || st.Mode&linux.S_IFMT != linux.S_IFCHR || st.RdevMajor != 226 || st.RdevMinor != 128 {
 		t.Fatalf("stat /dev/dri/renderD128: st=%+v err=%v", st, err)
 	}
+	for _, sysPath := range []string{
+		"/sys/dev/char/226:0",
+		"/sys/dev/char/226:128",
+		"/sys/devices/platform/virtio_gpu/drm/card0/card0-DSI-1/modes",
+	} {
+		sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(sysPath)})
+		if err != nil || sfs.Type != linux.SYSFS_MAGIC {
+			t.Fatalf("StatFSAt(%s) = %#x, %v; want SYSFS_MAGIC (%#x)", sysPath, sfs.Type, err, uint64(linux.SYSFS_MAGIC))
+		}
+	}
 	subsysTarget, err := vfsObj.ReadlinkAt(ctx, r.RootCreds, &vfs.PathOperation{
 		Root: root, Start: root, Path: fspath.Parse("/sys/dev/char/226:128/device/subsystem"),
 	})
-	if err != nil || subsysTarget != "../../../../bus/platform" {
+	if err != nil || subsysTarget != "../../../bus/platform" {
 		t.Fatalf("readlink subsystem = %q, err=%v", subsysTarget, err)
 	}
 	modalias, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/dev/char/226:128/device/uevent")
-	if err != nil || modalias != "MODALIAS=platform:virtio_gpu\n" {
+	if err != nil || modalias != "DRIVER=virtio_gpu\nMODALIAS=platform:virtio_gpu\n" {
 		t.Fatalf("device/uevent = %q, err=%v", modalias, err)
 	}
-	if _, err := vfsObj.OpenAt(ctx, r.RootCreds, &vfs.PathOperation{
-		Root: root, Start: root, Path: fspath.Parse("/sys/dev/char/ro-probe"),
-	}, &vfs.OpenOptions{Flags: linux.O_WRONLY | linux.O_CREAT, Mode: 0o600}); !linuxerr.Equals(linuxerr.EROFS, err) {
-		t.Fatalf("expected EROFS on /sys/dev/char write, got %v", err)
+	udevCard, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/run/udev/data/c226:0")
+	if err != nil || !strings.Contains(udevCard, "I:1000000\n") || !strings.Contains(udevCard, "G:master-of-seat\n") {
+		t.Fatalf("/run/udev/data/c226:0 = %q, err=%v", udevCard, err)
 	}
 
 	// 2. Open /dev/dri/renderD128 and exercise DRM + virtio-gpu ioctls.
@@ -767,6 +782,9 @@ func TestVirtGPUResourceCreateBlobAndVulkanEnv(t *testing.T) {
 	}
 	if got := envValue(override, "LD_LIBRARY_PATH"); got != guestGraphicsZinkLibDir+":"+guestGraphicsLibDir {
 		t.Fatalf("ASL_GL_BACKEND=zink LD_LIBRARY_PATH = %q", got)
+	}
+	if got := envValue(override, "MESA_LOADER_DRIVER_OVERRIDE"); got != "zink" {
+		t.Fatalf("ASL_GL_BACKEND=zink MESA_LOADER_DRIVER_OVERRIDE = %q, want zink", got)
 	}
 	for _, bad := range []string{"ASL_GL_BACKEND=mobileglues", "ASL_GL_BACKEND=bogus"} {
 		if _, err := r.applyGraphicsEnv([]string{bad}); err == nil {

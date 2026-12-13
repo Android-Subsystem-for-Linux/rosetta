@@ -1,5 +1,8 @@
 use super::*;
-use crate::display::Display;
+use crate::{
+    bridge::sys,
+    display::{Display, Platform},
+};
 
 fn attribute(d: &Display, c: EGLConfig, key: u32) -> Option<i32> {
     let mut out = 0;
@@ -13,6 +16,48 @@ fn supports_wayland_window(d: &Display, c: EGLConfig) -> bool {
         .iter()
         .all(|&key| attribute(d, c, key) == Some(8))
         && matches!(attribute(d, c, e::ALPHA_SIZE), Some(0 | 8))
+}
+
+fn gbm_visual_id(d: &Display, c: EGLConfig) -> Option<u32> {
+    let r = attribute(d, c, e::RED_SIZE)?;
+    let g = attribute(d, c, e::GREEN_SIZE)?;
+    let b = attribute(d, c, e::BLUE_SIZE)?;
+    let a = attribute(d, c, e::ALPHA_SIZE)?;
+    match (r, g, b, a) {
+        (8, 8, 8, 8) => Some(sys::ASL_DRM_BGRA),
+        (8, 8, 8, 0) => Some(sys::ASL_DRM_XRGB),
+        (10, 10, 10, 2) => Some(sys::ASL_DRM_ABGR2101010),
+        (10, 10, 10, 0) => Some(sys::ASL_DRM_XBGR2101010),
+        (16, 16, 16, 16) => Some(sys::ASL_DRM_ABGR16161616F),
+        _ => None,
+    }
+}
+
+fn gbm_config_matches_visual(d: &Display, c: EGLConfig, visual: u32) -> bool {
+    let (Some(r), Some(g), Some(b), Some(a)) = (
+        attribute(d, c, e::RED_SIZE),
+        attribute(d, c, e::GREEN_SIZE),
+        attribute(d, c, e::BLUE_SIZE),
+        attribute(d, c, e::ALPHA_SIZE),
+    ) else {
+        return false;
+    };
+    match visual {
+        sys::ASL_DRM_BGRA | sys::ASL_DRM_RGBA => (r, g, b, a) == (8, 8, 8, 8),
+        sys::ASL_DRM_XRGB | sys::ASL_DRM_XBGR => (r, g, b, a) == (8, 8, 8, 0),
+        sys::ASL_DRM_ABGR2101010 => (r, g, b, a) == (10, 10, 10, 2),
+        sys::ASL_DRM_XBGR2101010 => (r, g, b, a) == (10, 10, 10, 0),
+        sys::ASL_DRM_ABGR16161616F => (r, g, b, a) == (16, 16, 16, 16),
+        _ => false,
+    }
+}
+
+fn supports_window(d: &Display, c: EGLConfig) -> bool {
+    if d.platform == Platform::Gbm {
+        gbm_visual_id(d, c).is_some()
+    } else {
+        supports_wayland_window(d, c)
+    }
 }
 
 fn requests_desktop_gl(mut a: *const i32) -> bool {
@@ -47,11 +92,17 @@ pub unsafe fn GetConfigAttrib(d: EGLDisplay, c: EGLConfig, k: i32, out: *mut i32
         // SAFETY: the driver successfully wrote this EGLint above.
         unsafe {
             match k as u32 {
-                e::NATIVE_VISUAL_ID => *out = 0,
+                e::NATIVE_VISUAL_ID => {
+                    *out = if d.platform == Platform::Gbm {
+                        gbm_visual_id(&d, c).unwrap_or(0) as i32
+                    } else {
+                        0
+                    };
+                }
                 e::MIN_SWAP_INTERVAL => *out = 0,
                 e::SURFACE_TYPE => {
                     *out &= !(e::PIXMAP_BIT as i32);
-                    if !supports_wayland_window(&d, c) {
+                    if !supports_window(&d, c) {
                         *out &= !(e::WINDOW_BIT as i32);
                     }
                 }
@@ -89,6 +140,7 @@ pub unsafe fn ChooseConfig(
     let raw = display.raw as EGLDisplay;
     let mut attrs = Vec::new();
     let mut surface = e::WINDOW_BIT as i32;
+    let mut requested_visual: Option<u32> = None;
     let mut at = a;
     // SAFETY: eglChooseConfig takes pairs terminated by EGL_NONE.
     unsafe {
@@ -96,6 +148,9 @@ pub unsafe fn ChooseConfig(
             let (k, v) = (*at, *at.add(1));
             at = at.add(2);
             if k == e::NATIVE_VISUAL_ID as i32 {
+                if v != 0 && v != e::DONT_CARE {
+                    requested_visual = Some(v as u32);
+                }
                 continue;
             }
             if k == e::SURFACE_TYPE as i32 {
@@ -138,9 +193,14 @@ pub unsafe fn ChooseConfig(
     }
     configs.truncate(n as usize);
     configs.retain(|&c| {
-        surface == e::DONT_CARE
-            || (surface & e::PIXMAP_BIT as i32 == 0
-                && (surface & e::WINDOW_BIT as i32 == 0 || supports_wayland_window(&display, c)))
+        let visual_ok = match (display.platform, requested_visual) {
+            (Platform::Gbm, Some(vis)) => gbm_config_matches_visual(&display, c, vis),
+            _ => true,
+        };
+        visual_ok
+            && (surface == e::DONT_CARE
+                || (surface & e::PIXMAP_BIT as i32 == 0
+                    && (surface & e::WINDOW_BIT as i32 == 0 || supports_window(&display, c))))
     });
     // SAFETY: EGL guarantees room for capacity entries when configs is non-null.
     unsafe {

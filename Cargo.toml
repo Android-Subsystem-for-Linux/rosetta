@@ -8,6 +8,7 @@ members = [
     "tools/uniffi-bindgen",
     "tools/xta64-bindings",
     "tools/xta64-elf-patch",
+    "guest/graphics/agent",
     "guest/graphics/egl",
     "guest/graphics/gbm",
     "guest/graphics/gles",

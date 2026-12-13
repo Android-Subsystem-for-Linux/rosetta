@@ -1,11 +1,11 @@
 package com.github.rosetta.sys.display
 
-import android.content.pm.PackageManager
-import android.os.Build
+import android.hardware.display.DisplayManager
 import android.os.IBinder
 import android.os.RemoteCallbackList
 import android.os.RemoteException
 import android.util.Log
+import android.view.Display
 import android.view.Surface
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
@@ -22,6 +22,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -37,9 +38,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Per-container host display worker running hardware EGL/GLES probing, embedded Kumquat GPU
- * hosting, native pure-Rust Wayland server (`<dir>/s/wayland-0`), Tokio async hardware video
- * decoding, and AChoreographer VSYNC presentation inside an isolated Worker process.
+ * Per-container host display worker running hardware EGL/Vulkan probing, embedded Kumquat GPU
+ * hosting, virtual DRM/KMS server (`<dir>/kms`), evdev input hub (`<dir>/input`), guest agent
+ * bridge (`<dir>/s/agent`), Tokio async hardware video decoding, and AChoreographer VSYNC
+ * presentation inside an isolated Worker process.
  */
 class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     Role<StringArgument, IDisplay>(arguments, environment) {
@@ -207,17 +209,17 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     override suspend fun bound() {
         socketDir.mkdirs()
         val videoCaps = videoHost.discoverHardwareCodecs()
-        val titlebarFonts = resolveTitlebarFonts()
         val vulkanDriver = launchConfig.vulkanDriverPath?.let { driverPath ->
             NativeVulkanDriver(
                 driverPath = driverPath,
                 hookLibDir = resolveVulkanHookLibDir(),
             )
         }
+        val initialConfig = resolveInitialDisplayConfig()
         val opened = NativeDisplaySession.open(
             socketDir.absolutePath,
+            initialConfig,
             videoCaps,
-            titlebarFonts,
             vulkanDriver,
         )
         try {
@@ -274,70 +276,63 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             is NativeDisplayEvent.Ready -> updateState {
                 copy(
                     ready = event.ready,
-                    activeWindows = if (event.ready) activeWindows else 0,
-                    pointerLocked = if (event.ready) pointerLocked else false,
+                    kmsActive = if (event.ready) kmsActive else false,
                     imeActive = if (event.ready) imeActive else false,
+                    imeContentPurpose = if (event.ready) imeContentPurpose else 0,
                     idleInhibited = if (event.ready) idleInhibited else false,
                 )
             }
 
-            is NativeDisplayEvent.ActiveWindows -> updateState {
-                copy(activeWindows = event.count.coerceAtLeast(0))
+            is NativeDisplayEvent.KmsActive -> updateState {
+                copy(kmsActive = event.active)
             }
 
             is NativeDisplayEvent.Clipboard -> broadcast {
                 it.onClipboardChanged(event.mimeType, event.data)
             }
 
-            is NativeDisplayEvent.PointerLock ->
-                updateState { copy(pointerLocked = event.locked) }
-
-            is NativeDisplayEvent.ImeState ->
-                updateState { copy(imeActive = event.active) }
+            is NativeDisplayEvent.ImeState -> updateState {
+                copy(
+                    imeActive = event.active,
+                    imeContentPurpose = event.contentPurpose,
+                )
+            }
 
             is NativeDisplayEvent.IdleInhibit ->
                 updateState { copy(idleInhibited = event.inhibited) }
+
+            is NativeDisplayEvent.ManualImeToggle -> broadcast {
+                it.onManualImeToggle(event.show)
+            }
         }
     }
 
-    private fun resolveTitlebarFonts(): List<NativeFontSlice> {
-        val apkPath = applicationContext.applicationInfo.sourceDir ?: return emptyList()
-        val meta = runCatching {
-            val pm = applicationContext.packageManager
-            val pkg = applicationContext.packageName
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getApplicationInfo(
-                    pkg,
-                    PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
-                )
-            } else {
-                // Required on API 29-32 before ApplicationInfoFlags existed.
-                @Suppress("DEPRECATION")
-                pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
-            }
-            info.metaData
-        }.getOrNull() ?: return emptyList()
-
-        val result = ArrayList<NativeFontSlice>(2)
-        for (key in listOf(META_TITLEBAR_FONT_ASSET, META_TITLEBAR_FALLBACK_FONT_ASSET)) {
-            val assetPath = meta.getString(key)?.takeIf { it.isNotBlank() } ?: continue
-            try {
-                applicationContext.assets.openFd(assetPath).use { afd ->
-                    if (afd.length > 0L) {
-                        result.add(
-                            NativeFontSlice(
-                                path = apkPath,
-                                offset = afd.startOffset.toULong(),
-                                length = afd.length.toULong(),
-                            ),
-                        )
-                    }
-                }
-            } catch (error: IOException) {
-                Log.w(TAG, "Unable to open titlebar font asset '$assetPath'", error)
-            }
+    private fun resolveInitialDisplayConfig(): NativeDisplayConfig {
+        val dm = applicationContext.resources.displayMetrics
+        val display = applicationContext.getSystemService(DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+        val mode = display?.mode
+        val width = (mode?.physicalWidth ?: dm.widthPixels).coerceAtLeast(1)
+        val height = (mode?.physicalHeight ?: dm.heightPixels).coerceAtLeast(1)
+        val refreshMhz = ((mode?.refreshRate ?: 60f) * 1000f).roundToInt().coerceIn(30_000, 240_000)
+        val fallbackDpi = dm.densityDpi.toFloat().coerceAtLeast(120f)
+        val xdpi = if (dm.xdpi >= 30f && dm.xdpi.isFinite()) dm.xdpi else fallbackDpi
+        val ydpi = if (dm.ydpi >= 30f && dm.ydpi.isFinite()) dm.ydpi else fallbackDpi
+        val physWidthMm = (width / xdpi * 25.4f).roundToInt().coerceAtLeast(1)
+        val physHeightMm = (height / ydpi * 25.4f).roundToInt().coerceAtLeast(1)
+        val scale = when {
+            dm.density >= 2.25f -> 2.0f
+            dm.density >= 1.5f -> 1.5f
+            else -> 1.0f
         }
-        return result
+        return NativeDisplayConfig(
+            width = width,
+            height = height,
+            refreshMhz = refreshMhz,
+            scale = scale,
+            physWidthMm = physWidthMm,
+            physHeightMm = physHeightMm,
+        )
     }
 
     private fun resolveVulkanHookLibDir(): String {
@@ -388,10 +383,6 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         internal const val TAG = "RosettaDisplay"
         private const val HOOK_LIB_ABI = "arm64-v8a"
         private const val HOOK_LIB_NAME = "libmain_hook.so"
-        private const val META_TITLEBAR_FONT_ASSET =
-            "com.github.rosetta.display.TITLEBAR_FONT_ASSET"
-        private const val META_TITLEBAR_FALLBACK_FONT_ASSET =
-            "com.github.rosetta.display.TITLEBAR_FALLBACK_FONT_ASSET"
         val KEY = RoleKey("display")
 
         internal fun parseLaunchConfig(raw: String): LaunchConfig {

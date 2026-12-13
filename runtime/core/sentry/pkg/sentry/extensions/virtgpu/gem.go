@@ -23,27 +23,37 @@ import (
 )
 
 type dmabufFenceHook struct {
-	fence *hostFence
+	fence *hostdev.HostFence
 	entry waiter.Entry
 }
 
-// gemObject is one refcounted virtio-gpu buffer shared across GEM handles,
-// exported PRIME dma-buf FDs, and active guest VMA mappings.
+type gemKind uint8
+
+const (
+	gemKindVirtgpu gemKind = iota
+	gemKindDumb
+	gemKindExternal
+)
+
+// gemObject is one refcounted buffer shared across GEM handles, KMS
+// framebuffers, exported PRIME dma-buf FDs, and active guest VMA mappings.
 //
 // +stateify savable
 type gemObject struct {
 	hostdev.MappableBase
 
-	refs      atomic.Int32 `state:"nosave"`
-	resHandle uint32
-	size      uint64
-	blobMem   uint32
+	refs            atomic.Int32 `state:"nosave"`
+	kind            gemKind
+	resHandle       uint32
+	size            uint64
+	blobMem         uint32
+	externalRelease func() `state:"nosave"`
 
-	mu             sync.Mutex         `state:"nosave"`
-	attachedFences []*hostFence       `state:"nosave"`
-	writeFences    []*dmabufFenceHook `state:"nosave"`
-	readFences     []*dmabufFenceHook `state:"nosave"`
-	wq             waiter.Queue       `state:"nosave"`
+	mu             sync.Mutex           `state:"nosave"`
+	attachedFences []*hostdev.HostFence `state:"nosave"`
+	writeFences    []*dmabufFenceHook   `state:"nosave"`
+	readFences     []*dmabufFenceHook   `state:"nosave"`
+	wq             waiter.Queue         `state:"nosave"`
 }
 
 var (
@@ -67,11 +77,67 @@ func newGemObject(resHandle uint32, size uint64, blobMem uint32, hostFD int, isD
 			Aligned: aligned,
 			Backing: hostdev.NewFDBacking(hostFD, size, isDmaBuf),
 		},
+		kind:      gemKindVirtgpu,
 		resHandle: resHandle,
 		size:      size,
 		blobMem:   blobMem,
 	}
 	obj.refs.Store(1)
+	return obj, nil
+}
+
+func newDumbGemObject(size uint64) (*gemObject, error) {
+	aligned, ok := pageRoundUp(size)
+	if !ok {
+		return nil, linuxerr.EINVAL
+	}
+	backing, err := hostdev.CreateMemfdBacking("asl-kms-dumb", aligned)
+	if err != nil {
+		return nil, err
+	}
+	obj := &gemObject{
+		MappableBase: hostdev.MappableBase{
+			Aligned: aligned,
+			Backing: backing,
+		},
+		kind: gemKindDumb,
+		size: aligned,
+	}
+	obj.refs.Store(1)
+	return obj, nil
+}
+
+func newExternalGemObject(ext hostdev.ExternalDmaBuf) (*gemObject, error) {
+	size := ext.ExternalSize()
+	aligned, ok := pageRoundUp(size)
+	if !ok {
+		return nil, linuxerr.EINVAL
+	}
+	acquireFD, err := ext.DupAcquireFenceFD()
+	if err != nil {
+		return nil, err
+	}
+	var initFence *hostdev.HostFence
+	if acquireFD >= 0 {
+		initFence, err = hostdev.NewHostFence(acquireFD)
+		if err != nil {
+			return nil, err
+		}
+	}
+	obj := &gemObject{
+		MappableBase: hostdev.MappableBase{
+			Aligned: aligned,
+		},
+		kind:            gemKindExternal,
+		resHandle:       ext.ExternalResHandle(),
+		size:            size,
+		externalRelease: ext.RetainBacking(),
+	}
+	obj.refs.Store(1)
+	if initFence != nil {
+		obj.importSyncFile([]*hostdev.HostFence{initFence}, true)
+		initFence.DecRef()
+	}
 	return obj, nil
 }
 
@@ -90,23 +156,30 @@ func (o *gemObject) decRef() {
 	o.writeFences = nil
 	reads := o.readFences
 	o.readFences = nil
+	extRel := o.externalRelease
+	o.externalRelease = nil
 	o.mu.Unlock()
 	for _, f := range attached {
-		f.decRef()
+		f.DecRef()
 	}
 	for _, h := range writes {
-		h.fence.unregister(&h.entry)
-		h.fence.decRef()
+		h.fence.Unregister(&h.entry)
+		h.fence.DecRef()
 	}
 	for _, h := range reads {
-		h.fence.unregister(&h.entry)
-		h.fence.decRef()
+		h.fence.Unregister(&h.entry)
+		h.fence.DecRef()
 	}
-	o.Backing.MappableRelease()
+	if o.Backing != nil {
+		o.Backing.MappableRelease()
+	}
+	if extRel != nil {
+		extRel()
+	}
 }
 
-func (o *gemObject) addAttachedFence(f *hostFence) {
-	f.incRef()
+func (o *gemObject) addAttachedFence(f *hostdev.HostFence) {
+	f.IncRef()
 	o.mu.Lock()
 	o.attachedFences = append(o.attachedFences, f)
 	o.mu.Unlock()
@@ -122,8 +195,8 @@ func (o *gemObject) waitAttached(t *kernel.Task, noWait bool) error {
 		return nil
 	}
 	for i, f := range pending {
-		if f.isSignaled() {
-			f.decRef()
+		if f.IsSignaled() {
+			f.DecRef()
 			continue
 		}
 		if noWait {
@@ -132,13 +205,13 @@ func (o *gemObject) waitAttached(t *kernel.Task, noWait bool) error {
 			o.mu.Unlock()
 			return linuxerr.EBUSY
 		}
-		if err := f.waitTask(t); err != nil {
+		if err := f.WaitTask(t); err != nil {
 			o.mu.Lock()
 			o.attachedFences = append(pending[i:], o.attachedFences...)
 			o.mu.Unlock()
 			return err
 		}
-		f.decRef()
+		f.DecRef()
 	}
 	return nil
 }
@@ -154,17 +227,17 @@ func (cb dmabufNotify) NotifyEvent(waiter.EventMask) {
 	}
 }
 
-func (o *gemObject) importSyncFile(fences []*hostFence, isWrite bool) {
+func (o *gemObject) importSyncFile(fences []*hostdev.HostFence, isWrite bool) {
 	var added []*dmabufFenceHook
 	var dropped []*dmabufFenceHook
 	o.mu.Lock()
 	o.writeFences, dropped = pruneHooks(o.writeFences, dropped)
 	o.readFences, dropped = pruneHooks(o.readFences, dropped)
 	for _, f := range fences {
-		if f.isSignaled() {
+		if f.IsSignaled() {
 			continue
 		}
-		f.incRef()
+		f.IncRef()
 		h := &dmabufFenceHook{fence: f}
 		h.entry.Init(dmabufNotify{obj: o}, waiter.ReadableEvents)
 		if isWrite {
@@ -176,26 +249,26 @@ func (o *gemObject) importSyncFile(fences []*hostFence, isWrite bool) {
 	}
 	o.mu.Unlock()
 	for _, h := range dropped {
-		h.fence.unregister(&h.entry)
-		h.fence.decRef()
+		h.fence.Unregister(&h.entry)
+		h.fence.DecRef()
 	}
 	for _, h := range added {
-		h.fence.register(&h.entry)
+		h.fence.Register(&h.entry)
 	}
 }
 
-func (o *gemObject) snapshotFences(includeReads bool) []*hostFence {
+func (o *gemObject) snapshotFences(includeReads bool) []*hostdev.HostFence {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	var out []*hostFence
+	var out []*hostdev.HostFence
 	for _, h := range o.writeFences {
-		if !h.fence.isSignaled() {
+		if !h.fence.IsSignaled() {
 			out = append(out, h.fence)
 		}
 	}
 	if includeReads {
 		for _, h := range o.readFences {
-			if !h.fence.isSignaled() {
+			if !h.fence.IsSignaled() {
 				out = append(out, h.fence)
 			}
 		}
@@ -203,10 +276,41 @@ func (o *gemObject) snapshotFences(includeReads bool) []*hostFence {
 	return out
 }
 
+// snapshotImplicitWriteFences returns refcounted references to all unsignaled
+// write/execbuffer fences attached to o so KMS scanout waits for rendering or
+// video decode even when userspace omits explicit IN_FENCE_FD.
+func (o *gemObject) snapshotImplicitWriteFences() []*hostdev.HostFence {
+	o.mu.Lock()
+	var out []*hostdev.HostFence
+	var dropped []*hostdev.HostFence
+	kept := o.attachedFences[:0]
+	for _, f := range o.attachedFences {
+		if f.IsSignaled() {
+			dropped = append(dropped, f)
+			continue
+		}
+		f.IncRef()
+		out = append(out, f)
+		kept = append(kept, f)
+	}
+	o.attachedFences = kept
+	for _, h := range o.writeFences {
+		if !h.fence.IsSignaled() {
+			h.fence.IncRef()
+			out = append(out, h.fence)
+		}
+	}
+	o.mu.Unlock()
+	for _, f := range dropped {
+		f.DecRef()
+	}
+	return out
+}
+
 func pruneHooks(hooks, dropped []*dmabufFenceHook) (kept, outDropped []*dmabufFenceHook) {
 	kept = hooks[:0]
 	for _, h := range hooks {
-		if h.fence.isSignaled() {
+		if h.fence.IsSignaled() {
 			dropped = append(dropped, h)
 			continue
 		}
@@ -219,7 +323,7 @@ func (o *gemObject) dmabufReadiness(mask waiter.EventMask) waiter.EventMask {
 	o.mu.Lock()
 	writeReady := true
 	for _, h := range o.writeFences {
-		if !h.fence.isSignaled() {
+		if !h.fence.IsSignaled() {
 			writeReady = false
 			break
 		}
@@ -227,7 +331,7 @@ func (o *gemObject) dmabufReadiness(mask waiter.EventMask) waiter.EventMask {
 	readReady := true
 	if mask&waiter.WritableEvents != 0 && writeReady {
 		for _, h := range o.readFences {
-			if !h.fence.isSignaled() {
+			if !h.fence.IsSignaled() {
 				readReady = false
 				break
 			}
@@ -280,19 +384,6 @@ func (d *dmabufFD) Release(context.Context) {
 	}
 }
 
-// ExportHostFD returns the underlying host memfd for cross-boundary SCM_RIGHTS.
-// The caller borrows the FD while RightsFiles keeps this FileDescription alive.
-func (d *dmabufFD) ExportHostFD() (int, func(bool), error) {
-	if d.obj == nil || d.obj.Backing == nil {
-		return -1, nil, linuxerr.EBADF
-	}
-	fd := d.obj.Backing.FD()
-	if fd < 0 {
-		return -1, nil, linuxerr.EBADF
-	}
-	return fd, nil, nil
-}
-
 func (d *dmabufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
 	return hostdev.StatDmaBuf(ctx, &d.file, d.obj.size, opts)
 }
@@ -303,6 +394,8 @@ func (*dmabufFD) SetStat(context.Context, vfs.SetStatOptions) error { return lin
 func (d *dmabufFD) Seek(_ context.Context, offset int64, whence int32) (int64, error) {
 	return hostdev.SeekDmaBuf(d.obj.size, offset, whence)
 }
+
+func (*dmabufFD) Epollable() bool { return true }
 
 func (d *dmabufFD) Readiness(mask waiter.EventMask) waiter.EventMask {
 	return d.obj.dmabufReadiness(mask)
@@ -321,6 +414,9 @@ func (d *dmabufFD) EventUnregister(e *waiter.Entry) {
 }
 
 func (d *dmabufFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
+	if d.obj.Backing == nil {
+		return linuxerr.ENODEV
+	}
 	if opts.Length == 0 || opts.Offset >= d.obj.Aligned || opts.Length > d.obj.Aligned-opts.Offset {
 		return linuxerr.EINVAL
 	}
@@ -390,11 +486,11 @@ func (d *dmabufFD) ioctlImportSyncFile(t *kernel.Task, io usermem.IO, addr hosta
 		return linuxerr.EINVAL
 	}
 	defer file.DecRef(t)
-	sf, ok := file.Impl().(*syncFileFD)
+	sf, ok := file.Impl().(*hostdev.SyncFileFD)
 	if !ok {
 		return linuxerr.EINVAL
 	}
-	d.obj.importSyncFile(sf.fences, flags&hostdev.DmaBufSyncWrite != 0)
+	d.obj.importSyncFile(sf.Fences(), flags&hostdev.DmaBufSyncWrite != 0)
 	return nil
 }
 
@@ -408,7 +504,7 @@ func (d *dmabufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr hosta
 		return linuxerr.EINVAL
 	}
 	fences := d.obj.snapshotFences(flags&hostdev.DmaBufSyncWrite != 0)
-	desc, err := newSyncFileFD(t, "dmabuf", fences)
+	desc, err := hostdev.NewSyncFileFD(t, "dmabuf", "virtio_gpu", fences)
 	if err != nil {
 		return err
 	}

@@ -28,10 +28,10 @@ func TestResourceRawModesAndMetadata(t *testing.T) {
 		{directory: "opt/xta64", name: "boot", mode: 0o444},
 		{directory: "opt/xta64", name: ".metadata", mode: 0o444},
 		{directory: "run", name: "pulse", mode: fs.ModeDir | 0o555},
-		{directory: "run", name: "wayland", mode: fs.ModeDir | 0o555},
+		{directory: "run", name: "display", mode: fs.ModeDir | 0o555},
 		{directory: "run", name: "xdg", mode: fs.ModeDir | 0o555},
 		{directory: "run/pulse", name: ".metadata", mode: 0o444},
-		{directory: "run/wayland", name: ".metadata", mode: 0o444},
+		{directory: "run/display", name: ".metadata", mode: 0o444},
 		{directory: "run/xdg", name: ".metadata", mode: 0o444},
 	} {
 		entries, err := resources.ReadDir(test.directory)
@@ -79,7 +79,7 @@ func TestResourceRawModesAndMetadata(t *testing.T) {
 
 	for _, metaPath := range []string{
 		"run/pulse/.metadata",
-		"run/wayland/.metadata",
+		"run/display/.metadata",
 		"run/xdg/.metadata",
 	} {
 		raw, err := resources.ReadFile(metaPath)

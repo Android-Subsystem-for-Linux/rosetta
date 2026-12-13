@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Mutex};
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
-const SUPPORTED_DMABUF_FORMATS: [u32; 8] = [
+const SUPPORTED_DMABUF_FORMATS: [u32; 9] = [
     sys::ASL_DRM_RGBA,
     sys::ASL_DRM_XBGR,
     sys::ASL_DRM_BGRA,
@@ -18,6 +18,7 @@ const SUPPORTED_DMABUF_FORMATS: [u32; 8] = [
     sys::ASL_DRM_XBGR2101010,
     sys::ASL_DRM_ABGR16161616F,
     sys::ASL_DRM_NV12,
+    sys::ASL_DRM_P010,
 ];
 
 struct ImportDevice(UniquePtr<ffi::VirtGpuDevice>);
@@ -36,7 +37,9 @@ fn map_fourcc_to_ahb_drm(fourcc: u32) -> Option<u32> {
         sys::ASL_DRM_BGRA | sys::ASL_DRM_XRGB => Some(sys::ASL_DRM_BGRA),
         sys::ASL_DRM_ABGR2101010 | sys::ASL_DRM_XBGR2101010 => Some(sys::ASL_DRM_ABGR2101010),
         sys::ASL_DRM_ABGR16161616F => Some(sys::ASL_DRM_ABGR16161616F),
-        sys::ASL_DRM_NV12 => Some(sys::ASL_DRM_NV12),
+        // EmulatedAHardwareBuffer maps NV12 to HAL_PIXEL_FORMAT_YCBCR_420_888; for external v4l2
+        // frames (both NV12 and 10-bit P010), the host resolver binds the real MediaCodec AHB.
+        sys::ASL_DRM_NV12 | sys::ASL_DRM_P010 => Some(sys::ASL_DRM_NV12),
         _ => None,
     }
 }
@@ -44,6 +47,7 @@ fn map_fourcc_to_ahb_drm(fourcc: u32) -> Option<u32> {
 fn plane0_bytes_per_pixel(fourcc: u32) -> i32 {
     match fourcc {
         sys::ASL_DRM_ABGR16161616F => 8,
+        sys::ASL_DRM_P010 => 2,
         sys::ASL_DRM_NV12 => 1,
         _ => 4,
     }
@@ -51,7 +55,7 @@ fn plane0_bytes_per_pixel(fourcc: u32) -> i32 {
 
 fn max_planes_for_fourcc(fourcc: u32) -> usize {
     match fourcc {
-        sys::ASL_DRM_NV12 => 2,
+        sys::ASL_DRM_NV12 | sys::ASL_DRM_P010 => 2,
         _ => 1,
     }
 }

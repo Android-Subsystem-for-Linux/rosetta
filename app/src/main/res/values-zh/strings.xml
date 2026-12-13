@@ -19,8 +19,8 @@
     <string name="action_copy_details">复制详情</string>
     <string name="details_copied">已复制详情</string>
     <string name="download_failed">未能保存 %1$s</string>
-    <string name="display_connecting">正在连接 Wayland 显示…</string>
-    <string name="display_idle_hint">Wayland 显示已就绪，请在容器内启动 Wayland 应用或桌面。</string>
+    <string name="display_connecting">正在连接显示会话…</string>
+    <string name="display_idle_hint">虚拟显示器已就绪，请在容器内启动 Linux 桌面会话。</string>
     <string name="display_unavailable">显示会话不可用</string>
     <string name="display_back">返回</string>
     <string name="display_controls_cd">显示控制悬浮球</string>
@@ -99,8 +99,7 @@
     <string name="display_gesture_zoom_v">放大或缩小画面（1×–4×）</string>
     <string name="display_gesture_ime_k">三指轻点</string>
     <string name="display_gesture_ime_v">快速开关软键盘</string>
-    <string name="display_hud_format">零读回 Wayland · 2D Shm · %1$s</string>
-    <string name="display_hud_locked_format">零读回 Wayland · 2D Shm · %1$s · 指针已锁定</string>
+    <string name="display_hud_format">零读回 KMS · %1$s</string>
     <string name="display_status_logical">%1$d×%2$d @ %3$s · %4$dHz</string>
     <string name="display_status_hz">%1$dHz</string>
     <string name="display_fonts_notice">字体：HarmonyOS Sans Fonts（Copyright Huawei Device Co., Ltd.）</string>

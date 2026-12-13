@@ -1,0 +1,383 @@
+//! Host bridge to guest `asl-guest-agent` processes over `<socketDir>/s/agent` (`AF_UNIX` +
+//! `SOCK_STREAM`), exchanging 4-byte little-endian length-prefixed `rosetta.display` protobuf
+//! frames for native Android IME, bidirectional clipboard, idle-inhibit wakelock, and manual OSK
+//! toggle. Supports multiple concurrent guest connections (e.g. primary clipboard/XIM agent alongside
+//! KWin's `--kwin-im` or IBus's `--ibus` subprocess).
+
+use std::collections::HashMap;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use log::{info, warn};
+use prost::Message;
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use super::KmsEvents;
+
+pub mod pb {
+    include!(concat!(env!("OUT_DIR"), "/rosetta.display.rs"));
+}
+
+const MAX_AGENT_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct AgentState {
+    clients: HashMap<u64, mpsc::UnboundedSender<Vec<u8>>>,
+    ime_owner: Option<u64>,
+    inhibit_owner: Option<u64>,
+}
+
+pub struct AgentBridge {
+    socket_path: PathBuf,
+    state: Arc<Mutex<AgentState>>,
+    stop_tx: watch::Sender<bool>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl AgentBridge {
+    pub fn start(
+        socket_path: PathBuf,
+        events: Arc<dyn KmsEvents>,
+        handle: &tokio::runtime::Handle,
+    ) -> Result<Self, String> {
+        if let Some(parent) = socket_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create agent socket dir {}: {e}", parent.display()))?;
+        }
+        let _ = std::fs::remove_file(&socket_path);
+        let listener = {
+            let _guard = handle.enter();
+            UnixListener::bind(&socket_path)
+                .map_err(|e| format!("bind agent socket {}: {e}", socket_path.display()))?
+        };
+        // Allow non-root guest desktop users inside the container to connect via bind-mounted `/mnt/asl/run/display/agent`.
+        let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o666));
+
+        let state = Arc::new(Mutex::new(AgentState::default()));
+        let (stop_tx, stop_rx) = watch::channel(false);
+
+        let state_task = Arc::clone(&state);
+        let task = handle.spawn(run_agent_listener(listener, state_task, events, stop_rx));
+        info!("AgentBridge listening on {}", socket_path.display());
+
+        Ok(Self {
+            socket_path,
+            state,
+            stop_tx,
+            task: Mutex::new(Some(task)),
+        })
+    }
+
+    pub fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
+        let msg = pb::HostToGuest {
+            payload: Some(pb::host_to_guest::Payload::ClipboardSet(pb::ClipboardSet {
+                mime_type,
+                data,
+            })),
+        };
+        self.broadcast(&msg);
+    }
+
+    pub fn send_ime_commit(
+        &self,
+        preedit_text: String,
+        commit_text: String,
+        clear_preedit: bool,
+        delete_before: i32,
+        delete_after: i32,
+    ) {
+        let msg = pb::HostToGuest {
+            payload: Some(pb::host_to_guest::Payload::ImeUpdate(pb::ImeUpdate {
+                preedit_text,
+                commit_text,
+                clear_preedit,
+                delete_before_utf16: delete_before.max(0) as u32,
+                delete_after_utf16: delete_after.max(0) as u32,
+            })),
+        };
+        self.broadcast(&msg);
+    }
+
+    fn broadcast(&self, msg: &pb::HostToGuest) {
+        let frame = encode_frame(msg);
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.clients.retain(|_, tx| tx.send(frame.clone()).is_ok());
+    }
+
+    pub fn stop(&self) {
+        let _ = self.stop_tx.send(true);
+        if let Some(handle) = self
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clients
+            .clear();
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+}
+
+impl Drop for AgentBridge {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub fn encode_frame<M: Message>(msg: &M) -> Vec<u8> {
+    let body_len = msg.encoded_len();
+    let mut buf = Vec::with_capacity(4 + body_len);
+    buf.extend_from_slice(&(body_len as u32).to_le_bytes());
+    msg.encode(&mut buf).expect("encoding to Vec cannot fail");
+    buf
+}
+
+async fn run_agent_listener(
+    listener: UnixListener,
+    state: Arc<Mutex<AgentState>>,
+    events: Arc<dyn KmsEvents>,
+    mut stop_rx: watch::Receiver<bool>,
+) {
+    let next_id = AtomicU64::new(1);
+    let mut client_tasks: Vec<JoinHandle<()>> = Vec::new();
+    while !*stop_rx.borrow() {
+        tokio::select! {
+            biased;
+            _ = stop_rx.changed() => break,
+            res = listener.accept() => {
+                match res {
+                    Ok((stream, _)) => {
+                        client_tasks.retain(|h| !h.is_finished());
+                        let client_id = next_id.fetch_add(1, Ordering::Relaxed);
+                        let state_c = Arc::clone(&state);
+                        let ev_c = Arc::clone(&events);
+                        let stop_c = stop_rx.clone();
+                        client_tasks.push(tokio::spawn(serve_agent(
+                            client_id, stream, state_c, ev_c, stop_c,
+                        )));
+                    }
+                    Err(err) => {
+                        warn!("AgentBridge accept failed: {err}");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    for task in client_tasks {
+        task.abort();
+    }
+}
+
+async fn serve_agent(
+    client_id: u64,
+    stream: UnixStream,
+    state: Arc<Mutex<AgentState>>,
+    events: Arc<dyn KmsEvents>,
+    mut stop_rx: watch::Receiver<bool>,
+) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clients
+        .insert(client_id, tx);
+
+    let mut pending_write: Option<(Vec<u8>, usize)> = None;
+    let mut read_len = [0u8; 4];
+    let mut read_len_off = 0usize;
+    let mut read_body: Option<(Vec<u8>, usize)> = None;
+
+    while !*stop_rx.borrow() {
+        let want_write = pending_write.is_some();
+        tokio::select! {
+            biased;
+            _ = stop_rx.changed() => break,
+            next = rx.recv(), if !want_write => {
+                match next {
+                    Some(frame) => pending_write = Some((frame, 0)),
+                    None => break,
+                }
+            }
+            w = stream.writable(), if want_write => {
+                if w.is_err() {
+                    break;
+                }
+                if let Some((buf, off)) = pending_write.as_mut() {
+                    match stream.try_write(&buf[*off..]) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            *off += n;
+                            if *off >= buf.len() {
+                                pending_write = None;
+                            }
+                        }
+                        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+            r = stream.readable() => {
+                if r.is_err() {
+                    break;
+                }
+                if !pump_reads(
+                    client_id,
+                    &stream,
+                    &mut read_len,
+                    &mut read_len_off,
+                    &mut read_body,
+                    &state,
+                    &events,
+                ) {
+                    break;
+                }
+            }
+        }
+    }
+
+    let (clear_ime, clear_inhibit) = {
+        let mut guard = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.clients.remove(&client_id);
+        let clear_ime = if guard.ime_owner == Some(client_id) {
+            guard.ime_owner = None;
+            true
+        } else {
+            false
+        };
+        let clear_inhibit = if guard.inhibit_owner == Some(client_id) {
+            guard.inhibit_owner = None;
+            true
+        } else {
+            false
+        };
+        (clear_ime, clear_inhibit)
+    };
+    if clear_ime {
+        events.on_ime_state(false, 0, 0, 0, 0, 0, 0);
+    }
+    if clear_inhibit {
+        events.on_idle_inhibit(false);
+    }
+}
+
+fn pump_reads(
+    client_id: u64,
+    stream: &UnixStream,
+    read_len: &mut [u8; 4],
+    read_len_off: &mut usize,
+    read_body: &mut Option<(Vec<u8>, usize)>,
+    state: &Arc<Mutex<AgentState>>,
+    events: &Arc<dyn KmsEvents>,
+) -> bool {
+    loop {
+        if let Some((buf, off)) = read_body.as_mut() {
+            match stream.try_read(&mut buf[*off..]) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    *off += n;
+                    if *off >= buf.len() {
+                        let (frame, _) = read_body.take().expect("checked Some");
+                        dispatch_guest_frame(client_id, &frame, state, events);
+                    }
+                }
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(_) => return false,
+            }
+        } else {
+            match stream.try_read(&mut read_len[*read_len_off..]) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    *read_len_off += n;
+                    if *read_len_off >= 4 {
+                        *read_len_off = 0;
+                        let body_len = u32::from_le_bytes(*read_len) as usize;
+                        if body_len > MAX_AGENT_FRAME_BYTES {
+                            warn!("AgentBridge rejecting oversized frame ({body_len} bytes)");
+                            return false;
+                        }
+                        if body_len == 0 {
+                            continue;
+                        }
+                        *read_body = Some((vec![0u8; body_len], 0));
+                    }
+                }
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
+fn dispatch_guest_frame(
+    client_id: u64,
+    bytes: &[u8],
+    state: &Arc<Mutex<AgentState>>,
+    events: &Arc<dyn KmsEvents>,
+) {
+    let Ok(msg) = pb::GuestToHost::decode(bytes) else {
+        warn!(
+            "AgentBridge received malformed protobuf frame ({} bytes)",
+            bytes.len()
+        );
+        return;
+    };
+    let Some(payload) = msg.payload else {
+        return;
+    };
+    match payload {
+        pb::guest_to_host::Payload::ImeState(st) => {
+            let mut guard = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if st.active {
+                guard.ime_owner = Some(client_id);
+            } else if guard.ime_owner == Some(client_id) {
+                guard.ime_owner = None;
+            }
+            drop(guard);
+            events.on_ime_state(
+                st.active,
+                st.cursor_x,
+                st.cursor_y,
+                st.cursor_w,
+                st.cursor_h,
+                st.content_purpose as i32,
+                st.content_hint as i32,
+            );
+        }
+        pb::guest_to_host::Payload::ClipboardChanged(cb) => {
+            events.on_clipboard(cb.mime_type, cb.data);
+        }
+        pb::guest_to_host::Payload::IdleInhibit(idle) => {
+            let mut guard = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if idle.inhibited {
+                guard.inhibit_owner = Some(client_id);
+            } else if guard.inhibit_owner == Some(client_id) {
+                guard.inhibit_owner = None;
+            }
+            drop(guard);
+            events.on_idle_inhibit(idle.inhibited);
+        }
+        pb::guest_to_host::Payload::ManualImeToggle(toggle) => {
+            events.on_manual_ime_toggle(toggle.show);
+        }
+    }
+}

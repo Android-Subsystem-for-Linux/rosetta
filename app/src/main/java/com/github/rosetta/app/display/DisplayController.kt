@@ -122,7 +122,6 @@ internal class DisplayController(
         DisplayScreen.Content(
             dark = target.dark,
             oled = target.oled,
-            resumed = resumed,
             surfaceCallback = surfaceCallback,
             inputBridge = inputBridge,
             imeSink = imeSink,
@@ -250,7 +249,7 @@ internal class DisplayController(
     }
 
     private fun sendCombo(vararg evdevCodes: Int) {
-        val batch = LinuxInputCodec.Batch(evdevCodes.size * 2 + 2)
+        val batch = LinuxInputCodec.Batch(LinuxInputCodec.DEV_KEYBOARD, evdevCodes.size * 2 + 2)
         for (code in evdevCodes) batch.add(LinuxInputCodec.EV_KEY, code, 1).syn()
         for (code in evdevCodes.reversed()) batch.add(LinuxInputCodec.EV_KEY, code, 0).syn()
         sessionClient.send { it.sendInputEvents(batch.toByteArray()) }
@@ -264,16 +263,21 @@ internal class DisplayController(
 
             override fun onStateChanged(state: DisplayState) {
                 val becameImeActive = state.imeActive && !uiState.displayState.imeActive
-                val autoOpenKeyboard = becameImeActive &&
-                    uiState.prefs.autoShowKeyboard &&
-                    !hasHardwareKeyboard()
+                val becameImeInactive = !state.imeActive && uiState.displayState.imeActive
+                val nextKeyboardOpen = when {
+                    becameImeActive && uiState.prefs.autoShowKeyboard && !hasHardwareKeyboard() ->
+                        true
+
+                    becameImeInactive && uiState.prefs.autoShowKeyboard -> false
+
+                    else -> uiState.keyboardOpen
+                }
                 applyKeepScreenOn(state.idleInhibited)
                 uiState = uiState.copy(
                     displayState = state,
                     hasAttachedOnce = uiState.hasAttachedOnce ||
                         (state.ready && state.surfaceAttached),
-                    pointerLocked = state.pointerLocked,
-                    keyboardOpen = uiState.keyboardOpen || autoOpenKeyboard,
+                    keyboardOpen = nextKeyboardOpen,
                 )
             }
 
@@ -283,6 +287,10 @@ internal class DisplayController(
 
             override fun onClipboardChanged(mimeType: String, data: ByteArray) {
                 clipboardSync.onGuestClipboardChanged(mimeType, data)
+            }
+
+            override fun onManualImeToggle(show: Boolean) {
+                uiState = uiState.copy(keyboardOpen = show)
             }
         }
 

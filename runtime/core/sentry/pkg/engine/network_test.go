@@ -142,8 +142,8 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("display enabled spec: %v", err)
 	}
-	if !hasMountDestination(spec.Mounts, assets.WaylandRunMount) {
-		t.Fatalf("expected %s mount in %+v", assets.WaylandRunMount, spec.Mounts)
+	if !hasMountDestination(spec.Mounts, assets.DisplayRunMount) {
+		t.Fatalf("expected %s mount in %+v", assets.DisplayRunMount, spec.Mounts)
 	}
 	if !hasMountDestination(spec.Mounts, assets.XDGRuntimeMount) {
 		t.Fatalf("expected %s tmpfs mount in %+v", assets.XDGRuntimeMount, spec.Mounts)
@@ -151,18 +151,18 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if got := spec.Annotations[virtgpuSocketAnnotation]; !strings.HasSuffix(got, "/gpu") {
 		t.Fatalf("%s = %q, want .../gpu", virtgpuSocketAnnotation, got)
 	}
-	for _, key := range []string{"WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "LD_LIBRARY_PATH"} {
+	for _, key := range []string{"XDG_RUNTIME_DIR", "LD_LIBRARY_PATH"} {
 		if !hasEnvKey(spec.Process.Env, key) {
 			t.Fatalf("expected %s in %v", key, spec.Process.Env)
 		}
+	}
+	if hasEnvKey(spec.Process.Env, "WAYLAND_DISPLAY") {
+		t.Fatalf("WAYLAND_DISPLAY must not be pre-injected in KMS mode: %v", spec.Process.Env)
 	}
 	for _, forbidden := range []string{"GFXSTREAM_TRANSPORT", "GFXSTREAM_TESTDATA_PATH", "MG_DIR_PATH"} {
 		if hasEnvKey(spec.Process.Env, forbidden) {
 			t.Fatalf("private env %s must not be injected into %v", forbidden, spec.Process.Env)
 		}
-	}
-	if !slices.Contains(spec.Process.Env, "WAYLAND_DISPLAY=wayland-0") {
-		t.Fatalf("expected relative WAYLAND_DISPLAY=wayland-0 in %v", spec.Process.Env)
 	}
 	var gotLD string
 	for _, entry := range spec.Process.Env {

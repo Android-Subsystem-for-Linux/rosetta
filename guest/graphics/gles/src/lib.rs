@@ -33,29 +33,35 @@ use std::{
     sync::{LazyLock, Mutex, OnceLock},
 };
 
-const SYNTHESIZED_EXT: &str = "GL_EXT_unpack_subimage";
-#[cfg(target_os = "linux")]
-const SYNTHESIZED_EXT_C: &CStr = c"GL_EXT_unpack_subimage";
+const SYNTHESIZED_EXTS: &[&CStr] = &[c"GL_EXT_unpack_subimage", c"GL_OES_mapbuffer"];
 
 fn is_gles3_version(version: &str) -> bool {
     version.starts_with("OpenGL ES 3.")
 }
 
-fn needs_synthesized_ext(raw_exts: &str) -> bool {
-    !raw_exts
-        .split_ascii_whitespace()
-        .any(|tok| tok == SYNTHESIZED_EXT)
+fn missing_synthesized_exts(raw_exts: &str) -> Vec<&'static CStr> {
+    SYNTHESIZED_EXTS
+        .iter()
+        .copied()
+        .filter(|ext| {
+            let ext_str = ext.to_str().expect("static ASCII extension name");
+            !raw_exts.split_ascii_whitespace().any(|tok| tok == ext_str)
+        })
+        .collect()
 }
 
 fn augment_extensions(raw_exts: &str) -> Option<Box<CStr>> {
-    if !needs_synthesized_ext(raw_exts) {
+    let missing = missing_synthesized_exts(raw_exts);
+    if missing.is_empty() {
         return None;
     }
     let mut merged = raw_exts.to_owned();
-    if !merged.is_empty() && !merged.ends_with(' ') {
-        merged.push(' ');
+    for ext in missing {
+        if !merged.is_empty() && !merged.ends_with(' ') {
+            merged.push(' ');
+        }
+        merged.push_str(ext.to_str().expect("static ASCII extension name"));
     }
-    merged.push_str(SYNTHESIZED_EXT);
     Some(
         CString::new(merged)
             .expect("GL extension names contain no interior NUL")
@@ -148,21 +154,21 @@ fn current_context_is_gles3(b: &Backend) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn needs_for_current_context(b: &Backend) -> bool {
+fn missing_for_current_context(b: &Backend) -> Vec<&'static CStr> {
     if !current_context_is_gles3(b) {
-        return false;
+        return Vec::new();
     }
     let Some(get_str) = b.f.GetString else {
-        return false;
+        return Vec::new();
     };
     // SAFETY: querying `GL_EXTENSIONS` returns either null or a NUL-terminated string.
     let ptr = unsafe { get_str(gles::EXTENSIONS) };
     if ptr.is_null() {
-        return false;
+        return Vec::new();
     }
     // SAFETY: non-null GL string is NUL-terminated.
     let raw = unsafe { CStr::from_ptr(ptr.cast()) }.to_string_lossy();
-    needs_synthesized_ext(&raw)
+    missing_synthesized_exts(&raw)
 }
 
 #[cfg(target_os = "linux")]
@@ -210,9 +216,10 @@ pub(crate) unsafe fn override_GetIntegerv(pname: GLenum, data: *mut GLint) {
     // SAFETY: forwards caller's GLenum and output pointer to `libGLESv2_emulation.so`.
     unsafe { get_int(pname, data) };
     if pname == gles::NUM_EXTENSIONS && !data.is_null() {
-        if needs_for_current_context(b) {
+        let extra = missing_for_current_context(b).len() as GLint;
+        if extra > 0 {
             // SAFETY: `data` was written by `glGetIntegerv(GL_NUM_EXTENSIONS)` above.
-            unsafe { *data += 1 };
+            unsafe { *data += extra };
         }
     }
 }
@@ -232,8 +239,11 @@ pub(crate) unsafe fn override_GetStringi(name: GLenum, index: GLuint) -> *const 
         let mut base_count: GLint = 0;
         // SAFETY: stack local `base_count` receives `GL_NUM_EXTENSIONS`.
         unsafe { get_int(gles::NUM_EXTENSIONS, &mut base_count) };
-        if base_count >= 0 && index == base_count as GLuint && needs_for_current_context(b) {
-            return SYNTHESIZED_EXT_C.as_ptr().cast();
+        if base_count >= 0 && index >= base_count as GLuint {
+            let missing = missing_for_current_context(b);
+            if let Some(ext) = missing.get((index - base_count as GLuint) as usize) {
+                return ext.as_ptr().cast();
+            }
         }
     }
     // SAFETY: forwards caller's query to `libGLESv2_emulation.so`.
@@ -245,16 +255,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn synthesizes_unpack_subimage_on_gles3_only_when_missing() {
+    fn synthesizes_gles3_core_extensions_only_when_missing() {
         assert!(is_gles3_version("OpenGL ES 3.1 (OpenGL ES 3.2 Adreno)"));
         assert!(!is_gles3_version("OpenGL ES 2.0"));
 
         let added = augment_extensions("GL_OES_EGL_image GL_EXT_texture_format_BGRA8888")
-            .expect("must append missing extension");
+            .expect("must append missing extensions");
         assert_eq!(
             added.to_str().unwrap(),
-            "GL_OES_EGL_image GL_EXT_texture_format_BGRA8888 GL_EXT_unpack_subimage"
+            "GL_OES_EGL_image GL_EXT_texture_format_BGRA8888 GL_EXT_unpack_subimage GL_OES_mapbuffer"
         );
-        assert!(augment_extensions("GL_OES_EGL_image GL_EXT_unpack_subimage").is_none());
+        assert!(
+            augment_extensions("GL_OES_EGL_image GL_EXT_unpack_subimage GL_OES_mapbuffer")
+                .is_none()
+        );
     }
 }

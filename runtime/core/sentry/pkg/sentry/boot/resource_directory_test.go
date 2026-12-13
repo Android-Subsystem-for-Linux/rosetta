@@ -15,7 +15,6 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
-	fslock "gvisor.dev/gvisor/pkg/sentry/fsimpl/lock"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
@@ -452,7 +451,7 @@ func newDecorFSBootError(t *testing.T, r assets.Resources) (*Runtime, error) {
 
 func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 	// 1. Default container without audio/display mounts has read-only /mnt/asl and
-	// pre-created empty read-only mountpoints at /mnt/asl/run/{pulse,wayland,xdg}.
+	// pre-created empty read-only mountpoints at /mnt/asl/run/{display,pulse,xdg}.
 	dataDir := t.TempDir()
 	bootProbePlatform{}.stageDecorFSRootWithDataDir(t, dataDir, true, func(runtime *Runtime, _ string) {
 		ctx := runtime.Kernel.SupervisorContext()
@@ -468,16 +467,15 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 		}
 		for _, dirPath := range []string{
 			assets.PulseRunMount,
-			assets.WaylandRunMount,
+			assets.DisplayRunMount,
 			assets.XDGRuntimeMount,
 		} {
 			assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, dirPath)
 		}
 	})
 
-	// 2. Display container overlays /mnt/asl/run/wayland (ro bind) and /mnt/asl/run/xdg
-	// (writable tmpfs) while /mnt/asl/run stays read-only, with relative wayland-0 ->
-	// ../wayland/wayland-0 symlink and a BSD-locked wayland-0.lock.
+	// 2. Display container overlays /mnt/asl/run/display (ro bind) and /mnt/asl/run/xdg
+	// (writable tmpfs) while /mnt/asl/run stays read-only.
 	hostSockDir := t.TempDir()
 	bootProbePlatform{}.stageDecorFSRootWithDataDir(t, t.TempDir(), true, func(runtime *Runtime, _ string) {
 		ctx := runtime.Kernel.SupervisorContext()
@@ -496,28 +494,9 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 			t.Fatalf("create file in writable XDG_RUNTIME_DIR: %v", err)
 		}
 		tmpFile.DecRef(ctx)
-
-		target, err := vfsObj.ReadlinkAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/run/xdg/wayland-0"))
-		if err != nil || target != "../wayland/wayland-0" {
-			t.Fatalf("readlink wayland-0 = (%q, %v), want ../wayland/wayland-0", target, err)
-		}
-
-		// A guest compositor (libwayland-server) attempting flock(LOCK_EX|LOCK_NB) on
-		// wayland-0.lock must get EWOULDBLOCK so it skips to wayland-1 without unlinking.
-		secondFD, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/run/xdg/wayland-0.lock"), &vfs.OpenOptions{
-			Flags: linux.O_RDWR | linux.O_CREAT,
-			Mode:  0o600,
-		})
-		if err != nil {
-			t.Fatalf("open wayland-0.lock: %v", err)
-		}
-		defer secondFD.DecRef(ctx)
-		if err := secondFD.LockBSD(ctx, 42, fslock.WriteLock, false); err != linuxerr.ErrWouldBlock {
-			t.Fatalf("second LockBSD on wayland-0.lock err=%v, want ErrWouldBlock", err)
-		}
 	},
 		specs.Mount{
-			Destination: assets.WaylandRunMount,
+			Destination: assets.DisplayRunMount,
 			Type:        "bind",
 			Source:      hostSockDir,
 			Options:     []string{"bind", "ro"},

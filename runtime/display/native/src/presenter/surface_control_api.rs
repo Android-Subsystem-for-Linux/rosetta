@@ -130,14 +130,15 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
     let mut ctx = unsafe { Box::from_raw(context.cast::<OnCompleteContext>()) };
 
     let mut release_fences = std::mem::take(&mut ctx.extra_release_fences);
+    let mut present_fence: Option<OwnedFd> = None;
     let vsync_time_ns = if !stats.is_null() {
         // SAFETY: `stats` is valid for the duration of this OnComplete callback.
         let latch = unsafe { ASurfaceTransactionStats_getLatchTime(stats) };
         // SAFETY: Caller owns the returned present fence FD when >= 0.
         let present_fd = unsafe { ASurfaceTransactionStats_getPresentFenceFd(stats) };
         if present_fd >= 0 {
-            // SAFETY: Closing freshly owned present fence FD.
-            unsafe { libc::close(present_fd) };
+            // SAFETY: Wrapping freshly owned kernel `sync_file` present fence FD.
+            present_fence = Some(unsafe { OwnedFd::from_raw_fd(present_fd) });
         }
 
         let mut controls: *mut *mut ASurfaceControl = std::ptr::null_mut();
@@ -179,6 +180,7 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
     (ctx.on_frame_result)(FrameResult::Presented {
         seq: ctx.seq,
         vsync_time_ns,
+        present_fence,
         release_fences,
     });
 }

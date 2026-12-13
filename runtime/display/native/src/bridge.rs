@@ -77,6 +77,7 @@ pub struct HdrStaticMetadata {
 
 #[derive(Debug)]
 pub struct RosettaComposeLayer {
+    pub plane_id: u32,
     pub cb_handle: u32,
     pub compose_mode: u32,
     pub dst_left: i32,
@@ -121,6 +122,9 @@ pub enum FrameResult {
     Presented {
         seq: u64,
         vsync_time_ns: u64,
+        /// Hardware display present fence (`ASurfaceTransactionStats_getPresentFenceFd` or GLES draw fence).
+        #[cfg(unix)]
+        present_fence: Option<OwnedFd>,
         /// Per-`cb_handle` hardware `sync_file` release fences for buffers replaced in this frame.
         #[cfg(unix)]
         release_fences: HashMap<u32, OwnedFd>,
@@ -152,7 +156,7 @@ pub enum ShmUploadError {
     Backend(String),
 }
 
-/// Host graphics backend abstraction consumed by `WaylandServer`.
+/// Host graphics backend abstraction consumed by `KmsServer`.
 /// Implemented by native `AHardwareBuffer` 2D store + headless `libgfxstream_backend.so` +
 /// `VsyncPresenter` on Android and by a mock in host tests.
 pub trait DisplayBackend: Send + Sync + 'static {
@@ -166,6 +170,7 @@ pub trait DisplayBackend: Send + Sync + 'static {
     fn open_color_buffer(&self, cb_handle: u32) -> bool;
     fn close_color_buffer(&self, cb_handle: u32);
     fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>);
+    fn request_vblank(&self);
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -223,6 +228,20 @@ pub fn device_info() -> Option<GpuDeviceInfo> {
         renderer: read_str(renderer),
         version: read_str(version),
     })
+}
+
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub use sys::{RosettaExternalAhbInfo, RosettaExternalAhbResolver};
+
+/// Registers or clears the external `AHardwareBuffer` resolver callback invoked by gfxstream.
+///
+/// # Safety
+/// `opaque` must remain valid for any concurrent `resolver` invocation until cleared via
+/// `set_external_ahb_resolver(None, std::ptr::null_mut())`.
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub unsafe fn set_external_ahb_resolver(resolver: RosettaExternalAhbResolver, opaque: *mut c_void) {
+    // SAFETY: Caller upholds the `# Safety` contract for `resolver` and `opaque`.
+    unsafe { sys::rosetta_gfxstream_set_external_ahb_resolver(resolver, opaque) };
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]

@@ -19,8 +19,8 @@
     <string name="action_copy_details">Copy details</string>
     <string name="details_copied">Details copied</string>
     <string name="download_failed">Couldn’t save %1$s</string>
-    <string name="display_connecting">Connecting to Wayland display…</string>
-    <string name="display_idle_hint">Wayland display ready. Launch any Wayland app or desktop inside the container.</string>
+    <string name="display_connecting">Connecting to display…</string>
+    <string name="display_idle_hint">Virtual display ready. Start a Linux desktop session inside the container.</string>
     <string name="display_unavailable">Display session unavailable</string>
     <string name="display_back">Back</string>
     <string name="display_controls_cd">Display controls</string>
@@ -99,8 +99,7 @@
     <string name="display_gesture_zoom_v">Zoom viewport (1×–4×)</string>
     <string name="display_gesture_ime_k">3-finger tap</string>
     <string name="display_gesture_ime_v">Toggle keyboard</string>
-    <string name="display_hud_format">Zero-readback Wayland · 2D Shm · %1$s</string>
-    <string name="display_hud_locked_format">Zero-readback Wayland · 2D Shm · %1$s · Pointer Locked</string>
+    <string name="display_hud_format">Zero-readback KMS · %1$s</string>
     <string name="display_fonts_notice">Typography: HarmonyOS Sans Fonts (Copyright Huawei Device Co., Ltd.)</string>
     <string name="display_status_logical">%1$d×%2$d @ %3$s · %4$dHz</string>
     <string name="display_status_hz">%1$dHz</string>

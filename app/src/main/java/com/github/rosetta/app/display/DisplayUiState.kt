@@ -24,7 +24,6 @@ internal data class DisplayUiState(
     val dragLocked: Boolean = false,
     val keyboardOpen: Boolean = false,
     val imeVisible: Boolean = false,
-    val pointerLocked: Boolean = false,
     val stickyModifiers: Set<Int> = emptySet(),
     val toast: ToastMessage? = null,
 ) {

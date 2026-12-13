@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vinput"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
@@ -32,7 +33,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	sentrytime "gvisor.dev/gvisor/pkg/sentry/time"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
-	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/runsc/specutils"
 
 	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink"
@@ -105,7 +105,8 @@ type Runtime struct {
 	staged         bool
 	restored       bool
 	paused         bool
-	waylandLockFD  *vfs.FileDescription
+	virtgpuDev     *virtgpu.Device
+	vinputHub      *vinput.Hub
 	subs           map[string]*containerState // protected by mu
 	kernelIO       kernelIO
 	blockProfile   sync.Mutex
@@ -313,14 +314,19 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		return nil, fmt.Errorf("boot: 创建 decorfs: %w", err)
 	}
 	var hostCaps virtgpu.HostCaps
+	kmsSocket := ""
+	inputSocket := ""
 	videoSocket := ""
 	if opts.virtgpuSocket != "" {
+		dir := filepath.Dir(opts.virtgpuSocket)
+		kmsSocket = filepath.Join(dir, "kms")
+		inputSocket = filepath.Join(dir, "input")
 		hostCaps = virtgpu.QueryHostCaps(opts.virtgpuSocket)
 		if hostCaps.HasVideoDecode {
-			videoSocket = filepath.Join(filepath.Dir(opts.virtgpuSocket), "video")
+			videoSocket = filepath.Join(dir, "video")
 		}
 	}
-	formats, err := registerFilesystems(k, taskCreds, decorfsType, opts.virtgpuSocket, videoSocket)
+	formats, gpuDev, inputHub, err := registerFilesystems(k, taskCreds, decorfsType, opts.virtgpuSocket, kmsSocket, inputSocket, videoSocket)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
@@ -348,6 +354,8 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		UserNS: userNS, multiContainer: opts.multiContainer,
 		virtgpuEnabled: opts.virtgpuSocket != "", videoEnabled: videoSocket != "",
 		graphicsCaps: hostCaps,
+		virtgpuDev:   gpuDev,
+		vinputHub:    inputHub,
 		decorfs:      decorfsType, sources: sources, gateway: opts.network.gateway,
 	}
 	defer func() {
@@ -413,9 +421,13 @@ func (r *Runtime) Close() {
 		if r.fdTable != nil {
 			r.fdTable.DecRef(ctx)
 		}
-		if r.waylandLockFD != nil {
-			r.waylandLockFD.DecRef(ctx)
-			r.waylandLockFD = nil
+		if r.vinputHub != nil {
+			r.vinputHub.Close()
+			r.vinputHub = nil
+		}
+		if r.virtgpuDev != nil {
+			r.virtgpuDev.Close()
+			r.virtgpuDev = nil
 		}
 		r.release(ctx)
 		r.Kernel.Release()

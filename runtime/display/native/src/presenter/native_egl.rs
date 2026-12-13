@@ -552,10 +552,12 @@ impl FramePresenter for NativeEglPresenter {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
 
+        let present_fence = draw_fence.as_ref().and_then(|f| f.try_clone().ok());
         let release_fences = self.collect_replaced_fences(&used_cbs, draw_fence);
         PresentOutcome::Immediate(FrameResult::Presented {
             seq,
             vsync_time_ns,
+            present_fence,
             release_fences,
         })
     }

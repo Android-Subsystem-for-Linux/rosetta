@@ -1,4 +1,5 @@
 use super::*;
+use std::os::fd::FromRawFd;
 use std::sync::mpsc;
 use std::time::Duration;
 

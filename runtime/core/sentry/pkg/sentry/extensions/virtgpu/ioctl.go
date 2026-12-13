@@ -5,6 +5,7 @@ package virtgpu
 import (
 	"math"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -321,11 +322,11 @@ func (c *drmFD) ioctlTransfer(ctx context.Context, io usermem.IO, addr hostarch.
 	if err != nil {
 		return err
 	}
-	fence, err := newHostFence(efd)
+	fence, err := hostdev.NewHostFence(efd)
 	if err != nil {
 		return err
 	}
-	defer fence.decRef()
+	defer fence.DecRef()
 
 	args := transfer3DArgs{
 		x:           u32At(buf[:], 4),
@@ -373,12 +374,12 @@ func waitExecInFence(t *kernel.Task, fdNum int32) error {
 	if file == nil {
 		return linuxerr.EBADF
 	}
-	sf, ok := file.Impl().(*syncFileFD)
+	sf, ok := file.Impl().(*hostdev.SyncFileFD)
 	if !ok {
 		file.DecRef(t)
 		return linuxerr.EINVAL
 	}
-	err := sf.waitTask(t)
+	err := sf.WaitTask(t)
 	file.DecRef(t)
 	return err
 }
@@ -493,7 +494,7 @@ func (c *drmFD) resetExecInSyncobjs(inSyncs []execSyncobjSpec) {
 	}
 }
 
-func (c *drmFD) signalExecOutSyncobjs(outSyncs []execSyncobjSpec, fence *hostFence) error {
+func (c *drmFD) signalExecOutSyncobjs(outSyncs []execSyncobjSpec, fence *hostdev.HostFence) error {
 	if len(outSyncs) == 0 {
 		return nil
 	}
@@ -503,7 +504,7 @@ func (c *drmFD) signalExecOutSyncobjs(outSyncs []execSyncobjSpec, fence *hostFen
 	if err != nil {
 		return err
 	}
-	fences := []*hostFence{fence}
+	fences := []*hostdev.HostFence{fence}
 	for _, s := range outSyncs {
 		if err := s.sobj.setPointLockedConn(conn, s.point, fences); err != nil {
 			return err
@@ -562,11 +563,11 @@ func (c *drmFD) ioctlExecbuffer(t *kernel.Task, io usermem.IO, addr hostarch.Add
 	if !needFence {
 		return nil
 	}
-	fence, err := newHostFence(hostFenceFD)
+	fence, err := hostdev.NewHostFence(hostFenceFD)
 	if err != nil {
 		return err
 	}
-	defer fence.decRef()
+	defer fence.DecRef()
 	for _, obj := range objs {
 		obj.addAttachedFence(fence)
 	}
@@ -579,8 +580,8 @@ func (c *drmFD) ioctlExecbuffer(t *kernel.Task, io usermem.IO, addr hostarch.Add
 	return installExecOutFenceFD(t, io, addr, usize, buf[:], fence)
 }
 
-func installExecOutFenceFD(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int, buf []byte, fence *hostFence) error {
-	desc, err := newSyncFileFD(t, "virtio_gpu", []*hostFence{fence})
+func installExecOutFenceFD(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int, buf []byte, fence *hostdev.HostFence) error {
+	desc, err := hostdev.NewSyncFileFD(t, "virtio_gpu", "virtio_gpu", []*hostdev.HostFence{fence})
 	if err != nil {
 		return err
 	}

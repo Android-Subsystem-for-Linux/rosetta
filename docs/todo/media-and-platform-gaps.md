@@ -34,44 +34,13 @@
 
 ---
 
-## 3. GLES 大纹理上传与嵌套桌面 `virtio-gpu-pipe` 1 MiB 分片瓶颈
+## 3. 剩余真机验证盲区
 
-### 现状与实测数据
-- 真机离屏对照（Kirin 980 / Mali-G76）：纹理常驻时客体 GLES/MobileGlues 仅为原生 1.8–2.1×，但每批重传 4 MiB RGBA8 纹理时跃升至 **9.90×**（28.49 ms vs 原生 2.88 ms）。
-- 真机嵌套桌面实测（Redmi 22101317C / Adreno 619）：直连 2D `wl_shm` 1080p VSYNC 达 **117.0 FPS**，而在嵌套 `labwc 0.7.1` 下仅 **56.6–58.1 FPS**（p50 ~17.1–17.5 ms），瓶颈在于 `wlroots` 每帧经 `glTexSubImage2D` 通过 `virtio-gpu-pipe` 上传 ~8 MiB 像素（单次提交受限于 pipe 1 MiB 分片 + 客体拷贝 + 多次 `SOCK_SEQPACKET` Kumquat 往返）。
-- 已知约束（见 `docs/subsystems/media/architecture.md`）：直接把 GLES 切到上游 `virtio-gpu-asg` 存在同步回读（`glReadPixels`/`glFinish`）竞态、频繁 `eglMakeCurrent` 停顿与 Android EGL-on-EGL 刷出顺序假设风险；而 Vulkan/Zink 已在 `libasl-vulkan.so` 内使用 Vulkan ASG。
-
-### 候选优化方向（需按 `docs/testing/performance.md` 同层归因后择优）
-1. **PBO / 共享内存零拷贝上传通道（首选低风险方向）**：评估在 `gfxstream` GLES 客体编码器中对大尺寸 `glTexImage2D`/`glTexSubImage2D` 启用共享 blob / `DMA-BUF` / PBO 映射传输，避开 `virtio-gpu-pipe` 1 MiB 串行切片拷贝，同时保留命令流同步语义不变。
-2. **增大或流水线化 `virtio-gpu-pipe` 传输块**：剖析 `3rdparty/gfxstream` 客体 `VirtioGpuPipeStream` 写缓冲大小与 Sentry `virtgpu` `EXECBUFFER` 单次拷贝/分片开销，量化增大单次写入 chunk（如 4–8 MiB 或共享 memfd 承载大 payload）的端到端收益。
-3. **修复并验证 GLES ASG（高收益但需深改上游）**：仅在明确复现并根治多线程 `labwc` + `glReadPixels`/`eglMakeCurrent` 死锁与刷出边界后才考虑切换。
-4. **嵌套合成器侧 DMA-BUF 零拷贝**：确认 `wlroots`/GTK/Qt 客户端在可能时走 `zwp_linux_dmabuf_v1` 而非 `wl_shm`（3D/视频客户端已零拷贝；仅纯 CPU 渲染 2D 客户端走 `glTexSubImage2D`）。
-
----
-
-## 4. Android 平板 / 桌面多窗口映射（WSLg 风格按 `xdg_toplevel` 拆分窗口）
-
-### 现状与缺口
-- 当前仅通过单 Activity（`MainActivity`）内的全屏 `DisplayScreen` 承载容器的整块虚拟屏幕（`ASL-1`）；直连多窗口或完整桌面只能在单屏内平铺或通过嵌套合成器（`labwc`）管理窗口，尚未利用 Android 平板/折叠屏/桌面模式（Freeform / Multi-Window）的原生多窗口能力。
-
-### 目标与设计要点
-- **模式共存**：保留现有“单屏虚拟桌面”模式（手机与嵌套 `labwc` 桌面主路径），在平板/桌面模式（或显式开关）下提供“无根多窗口模式（WSLg / ChromeOS Sommelier 风格）”。
-- **按 `xdg_toplevel` 映射 Android Activity / Surface**：
-  - 在 `runtime/display/native/src/wayland/` 扩展多输出或每 `xdg_toplevel` 独立 `Presenter` / `Surface` 绑定（而非只绑定单一 `ANativeWindow`）；
-  - `DisplayRole` 通过 UniFFI 通知 Android 侧每个 `xdg_toplevel` 的创建/标题/几何/最小化/最大化/关闭事件，由 `app` 侧拉起对应 `FLAG_ACTIVITY_LAUNCH_ADJACENT` / Freeform `DisplayWindowActivity` 并附着各自的 `SurfaceControl` 子树；
-  - `xdg_popup`（菜单/下拉框/Tooltip）需正确映射为父窗口相对坐标上的 Android `PopupWindow` 或同窗口 Overlay 层，避免被系统裁剪。
-- **输入焦点与剪贴板/IME**：焦点切换由 Android `onWindowFocusChanged` 驱动 `wl_keyboard.enter`/`leave` 与 `xdg_toplevel.configure(activated)`，多窗口共享同一 `wl_seat`、剪贴板与 `DisplayInputConnection` IME。
-
----
-
-## 5. 剩余真机验证盲区
-
-下列实测覆盖缺口在当前 `22101317C`（Adreno 619，Vulkan 1.1.128，`rosetta_debug.apk`）环境下尚未覆盖，后续具备条件时应补测并回填 `docs/results/`：
+下列实测覆盖缺口在当前 `22101317C`（Adreno 619，Vulkan 1.1.128）环境下尚未覆盖，后续具备条件时应补测并回填 `docs/results/`：
 
 | 盲区项 | 需要验证的内容与验收指标 | 所需条件 |
 | --- | --- | --- |
-| **Release APK 完整实屏基线** | 同机同负载对比 `rosetta_release.apk`（全量 `-c opt` + R8 + Baseline Profile）与 `rosetta_debug.apk`：图形 2D/3D FPS、Sentry / `DisplayRole` / `AudioRole` CPU%、冷启动耗时与内存（当前 `docs/results/graphics-and-desktop.md` 与 `docs/results/audio.md` 均注明为 debug APK） | 当前 22101317C 即可复测（装 `rosetta_release.apk`） |
-| **Vulkan 1.2+ / Mesa Zink 真机实测** | 验证 `HOST_CAP_ZINK=1` 路径：Mesa 26.3 Zink OpenGL 4.6（Core & Compat）、Vulkan ASG 吞吐、`glmark2-wayland`、`Xwayland` glamor + GLX DRI3、桌面合成器与复杂 3D 应用的实屏 FPS/CPU/PSS | 具备 Vulkan ≥ 1.2 且支持 `robustness2` / `timeline_semaphore` / `scalar_block_layout` / `transform_feedback` / `logicOp` 的 Android 真机（如 Adreno 7xx / Immortalis） |
+| **Vulkan 1.2+ / Mesa Zink 真机实测** | 验证 `HOST_CAP_ZINK=1` 路径：Mesa 26.3 Zink OpenGL 4.6（Core & Compat）、Vulkan ASG 吞吐、`glmark2-wayland`、`Xwayland` glamor + GLX DRI3、独占 KMS 桌面与复杂 3D 应用的实屏 FPS/CPU/PSS | 具备 Vulkan ≥ 1.2 且支持 `robustness2` / `timeline_semaphore` / `scalar_block_layout` / `transform_feedback` / `logicOp` 的 Android 真机（如 Adreno 7xx / Immortalis） |
 | **蓝牙 / USB DAC 与闭环声学延迟** | 蓝牙 A2DP / LE Audio 与 USB-C DAC 路由切换、断连恢复、欠载计数、声学环回端到端延迟 | 蓝牙耳机 / USB DAC 设备 |
 | **Guest PipeWire / ALSA 插件路径开销** | 对比原生 `libpulse`（`pacat`）、ALSA `pulse.conf` 与 Guest PipeWire `pulse-tunnel` 在 `memfd + srbchannel` 下的额外 CPU 与延迟 | 当前 22101317C 即可补测 |
 | **重负载真实桌面应用与 Box64 x64 3D 压力** | Firefox / Chromium / VS Code / LibreOffice 长时间交互帧率、PSS 峰值、OOM/FD 稳定性；Box64 x86_64 3D 应用（GL/GLES/Vulkan）经 `/mnt/asl/opt/graphics/lib/xta64/` 隔离后的端到端帧率与正确性基线 | 含浏览器/x64 3D 测试件的桌面镜像 + 真机长稳测试 |

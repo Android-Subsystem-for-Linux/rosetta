@@ -24,21 +24,14 @@ _ANDROID_ARM64 = [
     "@platforms//cpu:aarch64",
 ]
 
-_WAYLAND_DEPS = [
+_KMS_DEPS = [
     "//framework/mimalloc:rosetta_mimalloc",
-    "@crates//:calloop",
-    "@crates//:fontdue",
     "@crates//:libc",
     "@crates//:log",
+    "@crates//:prost",
     "@crates//:rustix",
-    "@crates//:smithay",
     "@crates//:thiserror",
-    "@crates//:tiny-skia",
     "@crates//:tokio",
-    "@crates//:wayland-protocols",
-    "@crates//:wayland-protocols-wlr",
-    "@crates//:wayland-server",
-    "@crates//:xkbcommon",
 ]
 
 # ---------------------------------------------------------------------------
@@ -142,6 +135,7 @@ android_elf_audit(
         "rosetta_gfxstream_acquire_ahb",
         "rosetta_gfxstream_get_device_info",
         "rosetta_gfxstream_set_vulkan_loader",
+        "rosetta_gfxstream_set_external_ahb_resolver",
         "rosetta_adrenotools_open_libvulkan",
     ],
     target_compatible_with = _ANDROID_ARM64,
@@ -170,6 +164,9 @@ cargo_build_script(
         "DISPLAY_ANDROID_API": str(ANDROID_MIN_SDK),
         "GFXSTREAM_MARKER": "$(execpath @gfxstream//:LICENSE)",
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "PROTOC": "$(execpath //bazel/rules:protoc)",
+        "ROSETTA_AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
+        "ROSETTA_PROTO_ROOT": "contracts/proto",
     },
     crate_features = ["android-display"],
     crate_name = "build_script_build",
@@ -181,12 +178,39 @@ cargo_build_script(
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "//bazel/toolchains/ndk:sysroot_files",
+        "//contracts/proto:rosetta/display/agent.proto",
     ],
     edition = "2024",
     rundir = ".",
     target_compatible_with = _ANDROID_ARM64,
+    tools = [
+        "//bazel/rules:protoc",
+    ],
     deps = [
         "@crates//:bindgen",
+        "@crates//:prost-build",
+    ],
+)
+
+cargo_build_script(
+    name = "rosetta_display_host_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "PROTOC": "$(execpath //bazel/rules:protoc)",
+        "ROSETTA_AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
+        "ROSETTA_PROTO_ROOT": "contracts/proto",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "//contracts/proto:rosetta/display/agent.proto",
+    ],
+    edition = "2024",
+    rundir = ".",
+    tools = [
+        "//bazel/rules:protoc",
+    ],
+    deps = [
+        "@crates//:prost-build",
     ],
 )
 
@@ -195,14 +219,13 @@ rust_shared_library(
     srcs = glob(["src/**/*.rs"]),
     compile_data = [
         "Cargo.toml",
-        "src/wayland/keymap_us.xkb",
     ],
     crate_features = ["android-display"],
     crate_name = "rosetta_display",
     edition = "2024",
     link_deps = [":gfxstream_backend_import"],
     target_compatible_with = _ANDROID_ARM64,
-    deps = _WAYLAND_DEPS + [
+    deps = _KMS_DEPS + [
         ":rosetta_display_build_script",
         "@crates//:android_logger",
         "@crates//:ash",
@@ -214,22 +237,10 @@ rust_shared_library(
 )
 
 android_elf_audit(
-    name = "libxkbcommon_so",
-    elf = "@libxkbcommon//:libxkbcommon.so",
-    required_exports = [
-        "xkb_context_new",
-        "xkb_keymap_new_from_string",
-        "xkb_state_new",
-    ],
-    target_compatible_with = _ANDROID_ARM64,
-)
-
-android_elf_audit(
     name = "rosetta_display_so",
     elf = ":rosetta_display",
     extra_providers = [
         ":libgfxstream_backend_so",
-        ":libxkbcommon_so",
         "//framework/mimalloc:libmimalloc_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
@@ -246,18 +257,16 @@ uniffi_kotlin_bindings(
 rust_library(
     name = "rosetta_display_host",
     srcs = glob(["src/**/*.rs"]),
-    compile_data = ["src/wayland/keymap_us.xkb"],
     crate_name = "rosetta_display",
     edition = "2024",
-    deps = _WAYLAND_DEPS,
+    deps = _KMS_DEPS + [
+        ":rosetta_display_host_build_script",
+    ],
 )
 
 rust_test(
     name = "host_test",
     crate = ":rosetta_display_host",
-    deps = [
-        "@crates//:wayland-client",
-    ],
 )
 
 rust_clippy_test(

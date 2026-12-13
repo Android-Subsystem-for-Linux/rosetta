@@ -51,6 +51,8 @@ internal class DisplaySessionClient(
         fun onUnavailable(unavailable: Boolean)
 
         fun onClipboardChanged(mimeType: String, data: ByteArray)
+
+        fun onManualImeToggle(show: Boolean)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -102,6 +104,10 @@ internal class DisplaySessionClient(
 
         override fun onClipboardChanged(mimeType: String, data: ByteArray) {
             scope.launch { callbacks.onClipboardChanged(mimeType, data) }
+        }
+
+        override fun onManualImeToggle(show: Boolean) {
+            scope.launch { callbacks.onManualImeToggle(show) }
         }
     }
 

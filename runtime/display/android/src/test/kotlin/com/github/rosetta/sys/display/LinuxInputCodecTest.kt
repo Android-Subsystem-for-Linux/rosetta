@@ -10,13 +10,19 @@ import org.junit.Test
 class LinuxInputCodecTest {
     @Test
     fun batchEncodesLittleEndian24ByteInputEvent() {
-        val raw = LinuxInputCodec.Batch(2)
+        val raw = LinuxInputCodec.Batch(LinuxInputCodec.DEV_KEYBOARD, 2)
             .add(LinuxInputCodec.EV_KEY, LinuxInputCodec.KEY_ENTER, 1, timeMs = 12_345L)
             .syn(timeMs = 12_345L)
             .toByteArray()
 
-        assertEquals(LinuxInputCodec.EVENT_SIZE_BYTES * 2, raw.size)
+        assertEquals(
+            LinuxInputCodec.PACKET_HEADER_BYTES + LinuxInputCodec.EVENT_SIZE_BYTES * 2,
+            raw.size,
+        )
         val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(LinuxInputCodec.DEV_KEYBOARD.toByte(), buf.get())
+        assertEquals(2.toByte(), buf.get())
+        assertEquals(0.toShort(), buf.short)
         assertEquals(12L, buf.long)
         assertEquals(345_000L, buf.long)
         assertEquals(LinuxInputCodec.EV_KEY.toShort(), buf.short)

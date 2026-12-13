@@ -46,9 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.Insets
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.github.rosetta.app.MainViewModel
 import com.github.rosetta.app.R
 import com.github.rosetta.app.display.DisplayImeInput.bind
@@ -97,7 +94,6 @@ internal object DisplayScreen {
     fun Content(
         dark: Boolean,
         oled: Boolean,
-        resumed: Boolean,
         surfaceCallback: SurfaceHolder.Callback,
         inputBridge: DisplayInputBridge,
         imeSink: DisplayInputConnection.Sink,
@@ -110,7 +106,6 @@ internal object DisplayScreen {
             val tokens = RosettaTheme.tokens
             val density = LocalDensity.current
             val layoutDirection = LocalLayoutDirection.current
-            val lifecycleOwner = LocalLifecycleOwner.current
 
             val cutout = WindowInsets.displayCutout
             val cutoutInsets = Insets.of(
@@ -132,25 +127,16 @@ internal object DisplayScreen {
 
             var rootWidth by remember { mutableIntStateOf(0) }
             var rootHeight by remember { mutableIntStateOf(0) }
-            var attachedSurface by remember { mutableStateOf<SurfaceView?>(null) }
-
-            DisposableEffect(lifecycleOwner, attachedSurface) {
-                val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_PAUSE) {
-                        attachedSurface?.releasePointerCapture()
-                    }
-                }
-                lifecycleOwner.lifecycle.addObserver(observer)
-                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-            }
-
-            val wantCapture = state.pointerLocked && resumed && !state.keyboardOpen
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(tokens.canvasBackdrop)
-                    .bind(active = state.keyboardOpen, sink = imeSink)
+                    .bind(
+                        active = state.keyboardOpen,
+                        contentPurpose = state.displayState.imeContentPurpose,
+                        sink = imeSink,
+                    )
                     .onSizeChanged {
                         rootWidth = it.width
                         rootHeight = it.height
@@ -159,8 +145,10 @@ internal object DisplayScreen {
                 AndroidView(
                     factory = { context ->
                         SurfaceView(context).apply {
-                            isFocusable = true
-                            isFocusableInTouchMode = true
+                            // Keep Android view focus on AndroidComposeView so PlatformTextInputModifierNode
+                            // serves DisplayInputConnection instead of SurfaceView's empty fallback.
+                            isFocusable = false
+                            isFocusableInTouchMode = false
                             holder.addCallback(surfaceCallback)
                             setOnTouchListener { _, event -> inputBridge.onTouchEvent(event) }
                             setOnGenericMotionListener { _, event ->
@@ -169,31 +157,18 @@ internal object DisplayScreen {
                             setOnCapturedPointerListener { _, event ->
                                 inputBridge.onCapturedPointerEvent(event)
                             }
-                            attachedSurface = this
-                        }
-                    },
-                    update = { view ->
-                        if (wantCapture) {
-                            if (!view.hasPointerCapture()) {
-                                view.requestFocus()
-                                view.requestPointerCapture()
-                            }
-                        } else if (view.hasPointerCapture()) {
-                            view.releasePointerCapture()
                         }
                     },
                     onRelease = { view ->
-                        if (attachedSurface === view) attachedSurface = null
                         view.holder.removeCallback(surfaceCallback)
                         view.setOnTouchListener(null)
                         view.setOnGenericMotionListener(null)
                         view.setOnCapturedPointerListener(null)
-                        if (view.hasPointerCapture()) view.releasePointerCapture()
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                if (state.isConnectedAndReady && state.displayState.activeWindows == 0) {
+                if (state.isConnectedAndReady && !state.displayState.kmsActive) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)

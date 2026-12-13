@@ -396,11 +396,7 @@ internal object DisplaySettingsSheet {
         val tokens = RosettaTheme.tokens
         val ds = state.displayState
         val renderer = ds.gpuRenderer.ifBlank { "GPU" }
-        val hudText = if (ds.pointerLocked) {
-            stringResource(R.string.display_hud_locked_format, renderer)
-        } else {
-            stringResource(R.string.display_hud_format, renderer)
-        }
+        val hudText = stringResource(R.string.display_hud_format, renderer)
         SectionCard(title = stringResource(R.string.display_section_session)) {
             if (state.containerName.isNotBlank()) {
                 Text(

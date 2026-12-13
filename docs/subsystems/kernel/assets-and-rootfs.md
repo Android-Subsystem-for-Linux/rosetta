@@ -68,7 +68,7 @@ flowchart TB
 | `opt/init/` | `//guest/init` | 经 SHA-256 校验的静态 ARM64 `krallin/tini` 与许可证（`--init` 只读 bind 到 `/sbin/docker-init`） |
 | `opt/glibc/` | `//guest/glibc` | 供 `xta64` 使用的私有 AArch64 glibc、`ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS` |
 | `opt/xta64/` | `//guest/xta64` | `boot`、Box64 配置、许可证与 `SHA256SUMS` |
-| `opt/graphics/` | `//guest/graphics`（随 `runtime/display/android` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-desktop-session`、`xwayland-satellite`）、`lib/`（标准 SONAME 符号链接）、`lib/private/`（`libasl-*`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 图形闭包）、字体资产（`@harmonyos_sans`）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
+| `opt/graphics/` | `//guest/graphics`（随 `runtime/display/android` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`（标准 SONAME 符号链接）、`lib/private/`（`libasl-*`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 图形闭包）、`share/`（`@harmonyos_sans` 字库、KWin/IBus/GNOME Shell 桥接资产）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
 | `opt/audio/` | `//runtime/audio/android` | ALSA 与 PipeWire 客户端只读配置模板 |
 | `run/{pulse,wayland,xdg}/` | `//runtime/core/sentry/assets:mnt`（`bundle_tree.empty_dirs`） | 仅含 `{}` 隐身 `.metadata`，由 `decorfs` 物化为 `0555` 只读纯空挂载点目录 |
 

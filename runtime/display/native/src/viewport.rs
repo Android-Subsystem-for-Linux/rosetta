@@ -581,6 +581,7 @@ mod tests {
             ROSETTA_COMPOSE_DEVICE, ROSETTA_TRANSFORM_NONE,
         };
         let make = |cb: u32, l: i32, t: i32, r: i32, b: i32, opaque: bool| RosettaComposeLayer {
+            plane_id: cb,
             cb_handle: cb,
             compose_mode: ROSETTA_COMPOSE_DEVICE,
             dst_left: l,

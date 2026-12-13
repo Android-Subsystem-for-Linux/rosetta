@@ -31,6 +31,7 @@ pub struct PendingScene {
 }
 
 type RedrawFn = Arc<dyn Fn() + Send + Sync>;
+type VblankFn = Arc<dyn Fn(u64) + Send + Sync>;
 
 enum ControlCmd {
     Attach {
@@ -56,8 +57,10 @@ struct SharedState {
     evictions: Mutex<Vec<u32>>,
     attached: AtomicBool,
     choreographer_scheduled: AtomicBool,
+    vblank_requested: AtomicBool,
     stop: AtomicBool,
     on_frame_result: FrameResultFn,
+    on_vblank: VblankFn,
     on_redraw_needed: RedrawFn,
 }
 
@@ -80,6 +83,7 @@ impl VsyncPresenter {
     pub fn start(
         ahb_2d: Arc<Native2dStore>,
         on_frame_result: FrameResultFn,
+        on_vblank: VblankFn,
         on_redraw_needed: RedrawFn,
     ) -> Result<Self, String> {
         let shared = Arc::new(SharedState {
@@ -88,8 +92,10 @@ impl VsyncPresenter {
             evictions: Mutex::new(Vec::new()),
             attached: AtomicBool::new(false),
             choreographer_scheduled: AtomicBool::new(false),
+            vblank_requested: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             on_frame_result,
+            on_vblank,
             on_redraw_needed,
         });
 
@@ -174,6 +180,15 @@ impl VsyncPresenter {
 
     pub fn is_attached(&self) -> bool {
         self.shared.attached.load(Ordering::Acquire)
+    }
+
+    /// Requests a one-shot `AChoreographer` VSYNC timestamp callback for idle `DRM_IOCTL_WAIT_VBLANK`.
+    pub fn request_vblank(&self) {
+        if !self.is_attached() {
+            return;
+        }
+        self.shared.vblank_requested.store(true, Ordering::Release);
+        self.wake_looper();
     }
 
     pub fn submit_scene(&self, mut scene: PendingScene) {
@@ -284,7 +299,8 @@ fn vsync_thread_main(
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some();
+            .is_some()
+            || shared.vblank_requested.load(Ordering::Acquire);
         if has_work && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
             // SAFETY: `choreographer` belongs to this thread's ALooper and `state` lives
             // until after this thread exits (no further `poll_once` runs after break).
@@ -414,6 +430,16 @@ unsafe extern "C" fn choreographer_frame_callback(
     }
     drain_evictions(state);
 
+    let vsync_ts = if frame_time_nanos > 0 {
+        frame_time_nanos as u64
+    } else {
+        monotonic_time_ns()
+    };
+
+    if state.shared.vblank_requested.swap(false, Ordering::AcqRel) {
+        (state.shared.on_vblank)(vsync_ts);
+    }
+
     let Some(scene) = state
         .shared
         .pending
@@ -430,12 +456,6 @@ unsafe extern "C" fn choreographer_frame_callback(
         });
         return;
     }
-
-    let vsync_ts = if frame_time_nanos > 0 {
-        frame_time_nanos as u64
-    } else {
-        monotonic_time_ns()
-    };
 
     let layers = apply_viewport(scene.layers, state.width, state.height, state.viewport);
     match state.presenter.present(

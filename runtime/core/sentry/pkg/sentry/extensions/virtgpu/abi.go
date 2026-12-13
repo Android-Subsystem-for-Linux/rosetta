@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	// CharMajor and RenderMinor identify /dev/dri/renderD128 per Linux DRM ABI.
+	// CharMajor, CardMinor, and RenderMinor identify /dev/dri/card0 and
+	// /dev/dri/renderD128 per Linux DRM ABI.
 	CharMajor   = 226
+	CardMinor   = 0
 	RenderMinor = 128
 
 	// Linux ioctl bitfield constants (arm64/x86_64 generic).
@@ -131,7 +133,6 @@ const (
 	sizeVirtgpuResourceCreateBlob = 48
 	sizeVirtgpuContextInit        = 16
 	sizeVirtgpuCtxSetParam        = 16
-	sizeSyncMergeData             = 48
 	sizeDrmSyncobjCreate          = 8
 	sizeDrmSyncobjDestroy         = 8
 	sizeDrmSyncobjHandle          = 16

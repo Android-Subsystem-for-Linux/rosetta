@@ -1,0 +1,7 @@
+{
+  "uuid": "asl-bridge@asl.local",
+  "name": "ASL Display Bridge",
+  "description": "Bridges GNOME Shell clipboard and touch keyboard events with the ASL host display",
+  "shell-version": ["45", "46", "47", "48", "49"],
+  "version": 1
+}

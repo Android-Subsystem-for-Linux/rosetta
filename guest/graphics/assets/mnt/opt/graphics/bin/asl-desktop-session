@@ -1,58 +1,49 @@
 #!/bin/sh
 set -eu
 
-USE_XWAYLAND=0
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --xwayland)
-            USE_XWAYLAND=1
-            shift
-            ;;
-        --)
-            shift
-            break
-            ;;
-        -*)
-            echo "asl-desktop-session: unknown option: $1" >&2
-            echo "usage: asl-desktop-session [--xwayland] [--] <command> [args...]" >&2
-            exit 2
-            ;;
-        *)
-            break
-            ;;
-    esac
-done
+# Exclusive virtual DRM/KMS desktop session launcher for Phosh, Plasma Mobile, GNOME Shell, or any
+# KMS/Wayland compositor. Boots a container-local system D-Bus + minimal org.freedesktop.login1
+# session broker (TakeDevice/TakeControl) and the asl-guest-agent IME/clipboard bridge.
 
-XDG_DIR="${XDG_RUNTIME_DIR:-/mnt/asl/run/xdg}"
-WAYLAND_NAME="${WAYLAND_DISPLAY:-wayland-0}"
-case "${WAYLAND_NAME}" in
-    /*) WAYLAND_SOCK="${WAYLAND_NAME}" ;;
-    *) WAYLAND_SOCK="${XDG_DIR}/${WAYLAND_NAME}" ;;
-esac
+AGENT_BIN="/mnt/asl/opt/graphics/bin/asl-guest-agent"
+GRAPHICS_SHARE="/mnt/asl/opt/graphics/share"
+AGENT_SOCK="/mnt/asl/run/display/agent"
 
-if [ ! -S "${WAYLAND_SOCK}" ]; then
-    echo "asl-desktop-session: missing Wayland display socket at ${WAYLAND_SOCK}" >&2
+if [ ! -c /dev/dri/card0 ]; then
+    echo "asl-desktop-session: missing virtual DRM/KMS device at /dev/dri/card0" >&2
     exit 1
 fi
-if [ ! -c /dev/dri/renderD128 ]; then
-    echo "asl-desktop-session: missing virtual DRM render node at /dev/dri/renderD128" >&2
+if [ ! -x "${AGENT_BIN}" ]; then
+    echo "asl-desktop-session: missing guest agent binary at ${AGENT_BIN}" >&2
     exit 1
 fi
 
-export WAYLAND_DISPLAY="${WAYLAND_NAME}"
-export XDG_RUNTIME_DIR="${XDG_DIR}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "${XDG_RUNTIME_DIR}" /tmp/.X11-unix
+chmod 700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+
+export XDG_SESSION_ID="${XDG_SESSION_ID:-1}"
+export XDG_SEAT="${XDG_SEAT:-seat0}"
+export XDG_VTNR="${XDG_VTNR:-1}"
 export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_CLASS=user
+export XDG_DATA_DIRS="${GRAPHICS_SHARE}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export LANG="${LANG:-C.UTF-8}"
 export GDK_BACKEND=wayland
 export QT_QPA_PLATFORM=wayland
 export SDL_VIDEODRIVER=wayland
 export MOZ_ENABLE_WAYLAND=1
+export WLR_DRM_DEVICES=/dev/dri/card0
+export KWIN_DRM_DEVICES=/dev/dri/card0
+export MUTTER_DEBUG_KMS_THREAD_TYPE=user
 
 if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/run/pulse/native ]; then
     export PULSE_SERVER="unix:/mnt/asl/run/pulse/native"
 fi
 
-ASL_FONTS_DIR="/mnt/asl/opt/graphics/share/fonts/harmonyos-sans"
+# Expose bundled HarmonyOS Sans fonts to fontconfig.
+ASL_FONTS_DIR="${GRAPHICS_SHARE}/fonts/harmonyos-sans"
 if [ -d "${ASL_FONTS_DIR}" ]; then
     USER_FONTS_DIR="${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/fonts"
     if [ ! -e "${USER_FONTS_DIR}/asl-harmonyos-sans" ] && mkdir -p "${USER_FONTS_DIR}" 2>/dev/null; then
@@ -60,61 +51,183 @@ if [ -d "${ASL_FONTS_DIR}" ]; then
     fi
 fi
 
+# Select desktop compositor automatically when no explicit command is given.
 if [ "$#" -eq 0 ]; then
-    echo "usage: asl-desktop-session [--xwayland] [--] <command> [args...]" >&2
-    exit 2
+    if command -v phosh-session >/dev/null 2>&1; then
+        set -- phosh-session
+    elif command -v phoc >/dev/null 2>&1; then
+        set -- phoc
+    elif command -v startplasma-mobile >/dev/null 2>&1; then
+        set -- startplasma-mobile
+    elif command -v kwin_wayland >/dev/null 2>&1; then
+        set -- kwin_wayland --drm --xwayland
+    elif command -v gnome-shell >/dev/null 2>&1; then
+        set -- gnome-shell --wayland --display-server
+    else
+        echo "asl-desktop-session: no desktop compositor found; pass an explicit command" >&2
+        exit 1
+    fi
 fi
 
-XSAT_PID=""
-cleanup() {
-    if [ -n "${XSAT_PID}" ]; then
-        kill "${XSAT_PID}" 2>/dev/null || true
-        wait "${XSAT_PID}" 2>/dev/null || true
-    fi
-}
+DESKTOP_KIND="generic"
+case "$1" in
+    *gnome-shell*|*gnome-session*)
+        DESKTOP_KIND="gnome"
+        export COGL_DRIVER="${COGL_DRIVER:-gles2}"
+        export IBUS_COMPONENT_PATH="${GRAPHICS_SHARE}/ibus/component:/usr/share/ibus/component"
+        export GTK_IM_MODULE=ibus
+        export QT_IM_MODULE=ibus
+        export XMODIFIERS="@im=ibus"
+        ;;
+    *plasma*|*kwin*)
+        DESKTOP_KIND="plasma"
+        export KWIN_COMPOSE="${KWIN_COMPOSE:-O2ES}"
+        export XMODIFIERS="@im=asl"
+        ;;
+    *phosh*|*phoc*)
+        DESKTOP_KIND="phosh"
+        export XMODIFIERS="@im=asl"
+        ;;
+    *)
+        export XMODIFIERS="@im=asl"
+        ;;
+esac
 
-if [ "${USE_XWAYLAND}" -eq 1 ] && [ -z "${DISPLAY:-}" ]; then
-    XSAT_BIN="/mnt/asl/opt/graphics/bin/xwayland-satellite"
-    if [ ! -x "${XSAT_BIN}" ]; then
-        echo "asl-desktop-session: missing ${XSAT_BIN}" >&2
-        exit 1
-    fi
-    if ! command -v Xwayland >/dev/null 2>&1; then
-        echo "asl-desktop-session: --xwayland requested but Xwayland is not installed in container" >&2
-        exit 1
-    fi
-    XDISP_NUM=0
-    while [ -S "/tmp/.X11-unix/X${XDISP_NUM}" ] && [ "${XDISP_NUM}" -lt 32 ]; do
-        XDISP_NUM=$((XDISP_NUM + 1))
+DBUS_SYS_PID=""
+BROKER_PID=""
+AGENT_PID=""
+IBUS_PID=""
+
+cleanup() {
+    for pid in "${IBUS_PID}" "${AGENT_PID}" "${BROKER_PID}" "${DBUS_SYS_PID}"; do
+        if [ -n "${pid}" ]; then
+            kill "${pid}" 2>/dev/null || true
+            wait "${pid}" 2>/dev/null || true
+        fi
     done
-    trap cleanup EXIT INT TERM
-    "${XSAT_BIN}" ":${XDISP_NUM}" &
-    XSAT_PID=$!
+    if [ -n "${DBUS_SYS_PID}" ]; then
+        rm -f /run/dbus/system_bus_socket /run/dbus/pid
+    fi
+    rm -f /run/asl/login1.ready
+}
+trap cleanup EXIT INT TERM
+
+# 1. Start container-local system D-Bus if no live daemon is listening on the system socket.
+mkdir -p /run/dbus /run/asl
+dbus_alive=0
+if [ -S /run/dbus/system_bus_socket ]; then
+    if command -v dbus-send >/dev/null 2>&1; then
+        if dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply \
+            /org/freedesktop/DBus org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
+            dbus_alive=1
+        fi
+    elif [ -f /run/dbus/pid ] && kill -0 "$(cat /run/dbus/pid 2>/dev/null)" 2>/dev/null; then
+        dbus_alive=1
+    fi
+fi
+if [ "${dbus_alive}" -eq 0 ]; then
+    if ! command -v dbus-daemon >/dev/null 2>&1; then
+        echo "asl-desktop-session: dbus-daemon is required for logind/seat session startup" >&2
+        exit 1
+    fi
+    rm -f /run/dbus/system_bus_socket /run/dbus/pid /var/run/dbus/pid 2>/dev/null || true
+    dbus-daemon --system --nofork --nopidfile --address=unix:path=/run/dbus/system_bus_socket &
+    DBUS_SYS_PID=$!
     i=0
-    while [ ! -S "/tmp/.X11-unix/X${XDISP_NUM}" ]; do
-        if ! kill -0 "${XSAT_PID}" 2>/dev/null; then
-            echo "asl-desktop-session: xwayland-satellite exited before :${XDISP_NUM} became ready" >&2
+    while [ ! -S /run/dbus/system_bus_socket ]; do
+        if ! kill -0 "${DBUS_SYS_PID}" 2>/dev/null; then
+            echo "asl-desktop-session: system dbus-daemon exited early" >&2
             exit 1
         fi
         i=$((i + 1))
         if [ "${i}" -ge 100 ]; then
-            echo "asl-desktop-session: timed out waiting for /tmp/.X11-unix/X${XDISP_NUM}" >&2
+            echo "asl-desktop-session: timed out waiting for /run/dbus/system_bus_socket" >&2
             exit 1
         fi
         sleep 0.05 2>/dev/null || sleep 1
     done
-    export DISPLAY=":${XDISP_NUM}"
-    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-        dbus-run-session -- "$@"
-    else
-        "$@"
-    fi
-    rc=$?
-    exit "${rc}"
 fi
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=/run/dbus/system_bus_socket"
+
+# 2. Start minimal org.freedesktop.login1 session broker and wait for readiness.
+rm -f /run/asl/login1.ready
+"${AGENT_BIN}" --session-broker &
+BROKER_PID=$!
+i=0
+while [ ! -f /run/asl/login1.ready ]; do
+    if ! kill -0 "${BROKER_PID}" 2>/dev/null; then
+        echo "asl-desktop-session: login1 session broker exited early" >&2
+        exit 1
+    fi
+    i=$((i + 1))
+    if [ "${i}" -ge 100 ]; then
+        echo "asl-desktop-session: timed out waiting for org.freedesktop.login1" >&2
+        exit 1
+    fi
+    sleep 0.05 2>/dev/null || sleep 1
+done
+
+# 3. For Plasma Mobile, preconfigure KWin to use asl-ime.desktop as its virtual keyboard.
+if [ "${DESKTOP_KIND}" = "plasma" ]; then
+    KWIN_CFG_DIR="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}"
+    mkdir -p "${KWIN_CFG_DIR}"
+    if [ ! -f "${KWIN_CFG_DIR}/kwinrc" ] || ! grep -q 'asl-ime\.desktop' "${KWIN_CFG_DIR}/kwinrc" 2>/dev/null; then
+        printf '\n[Wayland]\nInputMethod=%s/applications/asl-ime.desktop\n' "${GRAPHICS_SHARE}" >> "${KWIN_CFG_DIR}/kwinrc"
+    fi
+fi
+
+# 4. Run the desktop compositor inside a session D-Bus along with asl-guest-agent.
+run_session() {
+    if [ -S "${AGENT_SOCK}" ]; then
+        "${AGENT_BIN}" --desktop="${DESKTOP_KIND}" &
+        AGENT_PID=$!
+    fi
+
+    if [ "${DESKTOP_KIND}" = "gnome" ]; then
+        EXT_DST="${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/gnome-shell/extensions/asl-bridge@asl.local"
+        if [ ! -e "${EXT_DST}" ]; then
+            mkdir -p "$(dirname "${EXT_DST}")"
+            ln -s "${GRAPHICS_SHARE}/gnome-shell/extensions/asl-bridge@asl.local" "${EXT_DST}" 2>/dev/null || true
+        fi
+        if command -v ibus-daemon >/dev/null 2>&1; then
+            ibus-daemon -drx &
+            IBUS_PID=$!
+        fi
+        if command -v gsettings >/dev/null 2>&1; then
+            gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'asl-ime')]" 2>/dev/null || true
+            gsettings set org.gnome.shell enabled-extensions "['asl-bridge@asl.local']" 2>/dev/null || true
+        fi
+    fi
+
+    "$@"
+}
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    exec dbus-run-session -- "$@"
+    dbus-run-session -- sh -c '
+        AGENT_BIN="$1"; DESKTOP_KIND="$2"; AGENT_SOCK="$3"; GRAPHICS_SHARE="$4"; shift 4
+        AGENT_PID=""; IBUS_PID=""
+        trap '\''kill "${IBUS_PID}" "${AGENT_PID}" 2>/dev/null || true'\'' EXIT INT TERM
+        if [ -S "${AGENT_SOCK}" ]; then
+            "${AGENT_BIN}" --desktop="${DESKTOP_KIND}" &
+            AGENT_PID=$!
+        fi
+        if [ "${DESKTOP_KIND}" = "gnome" ]; then
+            EXT_DST="${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/gnome-shell/extensions/asl-bridge@asl.local"
+            if [ ! -e "${EXT_DST}" ]; then
+                mkdir -p "$(dirname "${EXT_DST}")"
+                ln -s "${GRAPHICS_SHARE}/gnome-shell/extensions/asl-bridge@asl.local" "${EXT_DST}" 2>/dev/null || true
+            fi
+            if command -v ibus-daemon >/dev/null 2>&1; then
+                ibus-daemon -drx &
+                IBUS_PID=$!
+            fi
+            if command -v gsettings >/dev/null 2>&1; then
+                gsettings set org.gnome.desktop.input-sources sources "[('\''ibus'\'', '\''asl-ime'\'')]" 2>/dev/null || true
+                gsettings set org.gnome.shell enabled-extensions "['\''asl-bridge@asl.local'\'']" 2>/dev/null || true
+            fi
+        fi
+        "$@"
+    ' asl-session "${AGENT_BIN}" "${DESKTOP_KIND}" "${AGENT_SOCK}" "${GRAPHICS_SHARE}" "$@"
+else
+    run_session "$@"
 fi
-
-exec "$@"

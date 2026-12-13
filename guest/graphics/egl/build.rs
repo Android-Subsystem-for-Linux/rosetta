@@ -138,6 +138,8 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
         }
         let fail = if ret == "()" {
             "()".to_owned()
+        } else if n == "DupNativeFenceFDANDROID" {
+            "-1".to_owned()
         } else {
             "unsafe { std::mem::zeroed() }".to_owned()
         };

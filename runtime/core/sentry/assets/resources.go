@@ -21,12 +21,12 @@ const (
 	MountPath = "/mnt/asl"
 	// OptMountPath holds read-only static payloads (audio, glibc, graphics, init, xta64).
 	OptMountPath = MountPath + "/opt"
-	// RunMountPath holds pre-created empty runtime mountpoints (pulse, wayland, xdg).
+	// RunMountPath holds pre-created empty runtime mountpoints (display, pulse, xdg).
 	RunMountPath = MountPath + "/run"
 	// PulseRunMount is the read-only bind target for the host PulseAudio socket dir.
 	PulseRunMount = RunMountPath + "/pulse"
-	// WaylandRunMount is the read-only bind target for the host Wayland socket dir.
-	WaylandRunMount = RunMountPath + "/wayland"
+	// DisplayRunMount is the read-only bind target for the host DisplayRole agent socket dir.
+	DisplayRunMount = RunMountPath + "/display"
 	// XDGRuntimeMount is the writable tmpfs XDG_RUNTIME_DIR mountpoint.
 	XDGRuntimeMount = RunMountPath + "/xdg"
 	// GlibcLibraryPath holds the private AArch64 glibc and dynamic loader for xta64.

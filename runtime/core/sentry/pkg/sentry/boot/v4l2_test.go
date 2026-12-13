@@ -241,6 +241,12 @@ func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 	if err != nil || sysDev != "81:0\n" {
 		t.Fatalf("/sys/class/video4linux/video0/dev = %q, err=%v", sysDev, err)
 	}
+	for _, sysPath := range []string{"/sys/class/video4linux/video0", "/sys/dev/char/81:0"} {
+		sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(sysPath)})
+		if err != nil || sfs.Type != linux.SYSFS_MAGIC {
+			t.Fatalf("StatFSAt(%s) = %#x, %v; want SYSFS_MAGIC", sysPath, sfs.Type, err)
+		}
+	}
 
 	vfd, err := vfsObj.OpenAt(ctx, r.RootCreds, devPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
 	if err != nil {
@@ -343,7 +349,7 @@ func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 		t.Fatalf("MIN_BUFFERS_FOR_CAPTURE = %d, want 6", minBufs)
 	}
 
-	// 9. EXPBUF CAPTURE[0] -> dma-buf FD with ExportHostFD
+	// 9. EXPBUF CAPTURE[0] -> cross-node PRIME import into /dev/dri/card0 + RESOURCE_INFO
 	clear(buf[argOff : argOff+64])
 	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], 9)
 	binary.LittleEndian.PutUint32(buf[argOff+12:argOff+16], linux.O_CLOEXEC)
@@ -354,14 +360,27 @@ func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 		t.Fatalf("exported dmabuf fd %d missing", expFDNum)
 	}
 	defer expFile.DecRef(task)
-	exporter, ok := expFile.Impl().(interface {
-		ExportHostFD() (int, func(bool), error)
-	})
-	if !ok {
-		t.Fatalf("exported dmabuf does not implement ExportHostFD")
+
+	cardFD, err := vfsObj.OpenAt(task, r.TaskCreds, &vfs.PathOperation{
+		Root: root, Start: root, Path: fspath.Parse("/dev/dri/card0"),
+	}, &vfs.OpenOptions{Flags: linux.O_RDWR})
+	if err != nil {
+		t.Fatalf("open /dev/dri/card0: %v", err)
 	}
-	if hostFD, _, err := exporter.ExportHostFD(); err != nil || hostFD < 0 {
-		t.Fatalf("ExportHostFD: fd=%d err=%v", hostFD, err)
+	defer cardFD.DecRef(task)
+
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint32(buf[argOff+8:argOff+12], uint32(expFDNum))
+	invokeIoctl(t, task, cardFD, mem, testIocPrimeFDToHandle, testAddr(argOff))
+	gemHandle := binary.LittleEndian.Uint32(buf[argOff : argOff+4])
+	if gemHandle == 0 {
+		t.Fatalf("PRIME_FD_TO_HANDLE on v4l2 dmabuf returned handle 0")
+	}
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], gemHandle)
+	invokeIoctl(t, task, cardFD, mem, testIocVirtgpuResInfo, testAddr(argOff))
+	if resHandle := binary.LittleEndian.Uint32(buf[argOff+4 : argOff+8]); resHandle != 0xC0000001 {
+		t.Fatalf("RESOURCE_INFO res_handle = %#x, want 0xC0000001", resHandle)
 	}
 
 	// 10. DECODER_CMD(STOP) -> EOS -> DQBUF returns EPIPE

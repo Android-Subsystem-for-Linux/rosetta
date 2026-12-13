@@ -347,7 +347,7 @@ class DashboardBridge(
         buildJsonObject {
             put("containerId", containerId)
             put("ready", state.ready)
-            put("activeWindows", state.activeWindows)
+            put("kmsActive", state.kmsActive)
             put("surfaceAttached", state.surfaceAttached)
             put("width", state.width)
             put("height", state.height)
@@ -360,7 +360,6 @@ class DashboardBridge(
             put("vulkanVersion", state.vulkanVersion)
             put("zinkCapable", state.zinkCapable)
             put("videoDecodeSupported", state.videoDecodeSupported)
-            put("pointerLocked", state.pointerLocked)
             put("imeActive", state.imeActive)
         }
 

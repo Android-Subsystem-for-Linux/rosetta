@@ -1,12 +1,17 @@
 //! `EGL_PLATFORM_GBM_KHR` window surface backed by `libasl-gbm.so` `gbm_surface` ring slots.
 
-use crate::{bridge::sys, native};
+use crate::{
+    bridge::sys,
+    native,
+    wayland_client::{DMA_BUF_IOCTL_IMPORT_SYNC_FILE, DMA_BUF_SYNC_WRITE, DmaBufImportSyncFile},
+};
 use libloading::{Library, os::unix::Library as UnixLibrary};
 use std::{
     collections::HashMap,
     error::Error,
     ffi::{c_int, c_void},
-    os::fd::{FromRawFd, OwnedFd},
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::OnceLock,
 };
 
@@ -201,7 +206,28 @@ impl GbmWindow {
             .slots
             .get_mut(&submitted_idx)
             .expect("current slot exists");
-        let _fence = self.native.take(submitted)?;
+        if let Some(fence) = self.native.take(submitted)? {
+            let mut import = DmaBufImportSyncFile {
+                flags: DMA_BUF_SYNC_WRITE,
+                fd: fence.as_raw_fd(),
+            };
+            // SAFETY: `submitted.dmabuf_fd()` is a live PRIME dma-buf FD and `import` matches
+            // Linux's `dma_buf_import_sync_file` ABI for `DMA_BUF_IOCTL_IMPORT_SYNC_FILE`.
+            let ret = unsafe {
+                libc::ioctl(
+                    submitted.dmabuf_fd().as_raw_fd(),
+                    DMA_BUF_IOCTL_IMPORT_SYNC_FILE as _,
+                    &raw mut import,
+                )
+            };
+            if ret < 0 {
+                return Err(format!(
+                    "DMA_BUF_IOCTL_IMPORT_SYNC_FILE on GBM surface failed: {}",
+                    io::Error::last_os_error()
+                )
+                .into());
+            }
+        }
         self.current = next;
         // SAFETY: marks `submitted_idx` ready for `gbm_surface_lock_front_buffer`.
         let rc = unsafe { (self.bridge.present_slot)(self.surface, submitted_idx) };

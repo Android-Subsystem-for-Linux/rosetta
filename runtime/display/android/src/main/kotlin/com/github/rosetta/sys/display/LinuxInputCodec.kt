@@ -5,14 +5,23 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Encodes Linux 64-bit `struct input_event` records (24 bytes, little-endian) and maps Android
- * key events to Linux evdev keycodes, preferring hardware `KeyEvent.getScanCode()`.
+ * Encodes device-tagged SEQPACKET packets (`[dev_idx: u8, count: u8, reserved: u16]` followed by
+ * `count` 24-byte little-endian Linux 64-bit `struct input_event` records) and maps Android key
+ * events to Linux evdev keycodes, preferring hardware `KeyEvent.getScanCode()`.
  */
 object LinuxInputCodec {
+    const val PACKET_HEADER_BYTES = 4
     const val EVENT_SIZE_BYTES = 24
+    const val MAX_EVENTS_PER_PACKET = 255
     const val ABS_MAX = 65535
     const val MAX_TOUCH_SLOTS = 10
     const val WHEEL_HI_RES_STEP = 120
+
+    // Virtual evdev device indices matching Sentry `vinput` (`/dev/input/event0..3`).
+    const val DEV_TOUCH = 0
+    const val DEV_KEYBOARD = 1
+    const val DEV_REL_MOUSE = 2
+    const val DEV_ABS_MOUSE = 3
 
     const val EV_SYN = 0x00
     const val EV_KEY = 0x01
@@ -40,6 +49,7 @@ object LinuxInputCodec {
     const val BTN_MIDDLE = 0x112
     const val BTN_SIDE = 0x113
     const val BTN_EXTRA = 0x114
+    const val BTN_TOUCH = 0x14a
 
     const val KEY_ESC = 1
     const val KEY_BACKSPACE = 14
@@ -60,16 +70,25 @@ object LinuxInputCodec {
     const val KEY_DELETE = 111
     const val KEY_LEFTMETA = 125
 
-    /** Builder that accumulates 24-byte Linux `input_event` records into a single SEQPACKET batch. */
-    class Batch(initialEvents: Int = 8) {
+    /** Builder accumulating 24-byte Linux `input_event` records for one virtual evdev device. */
+    class Batch(val deviceIdx: Int, initialEvents: Int = 8) {
         private var buffer = ByteBuffer
-            .allocate(initialEvents.coerceAtLeast(1) * EVENT_SIZE_BYTES)
+            .allocate(PACKET_HEADER_BYTES + initialEvents.coerceAtLeast(1) * EVENT_SIZE_BYTES)
             .order(ByteOrder.LITTLE_ENDIAN)
+        var eventCount: Int = 0
+            private set
+
+        init {
+            writeHeader()
+        }
 
         val isEmpty: Boolean
-            get() = buffer.position() == 0
+            get() = eventCount == 0
 
         fun add(type: Int, code: Int, value: Int, timeMs: Long = 0L): Batch {
+            check(eventCount < MAX_EVENTS_PER_PACKET) {
+                "Input batch exceeded $MAX_EVENTS_PER_PACKET events for device $deviceIdx"
+            }
             ensureCapacity(EVENT_SIZE_BYTES)
             val sec = if (timeMs > 0L) timeMs / 1000L else 0L
             val usec = if (timeMs > 0L) (timeMs % 1000L) * 1000L else 0L
@@ -78,17 +97,27 @@ object LinuxInputCodec {
             buffer.putShort(type.toShort())
             buffer.putShort(code.toShort())
             buffer.putInt(value)
+            eventCount++
             return this
         }
 
         fun syn(timeMs: Long = 0L): Batch = add(EV_SYN, SYN_REPORT, 0, timeMs)
 
         fun toByteArray(): ByteArray {
+            buffer.put(1, eventCount.toByte())
             val out = ByteArray(buffer.position())
             buffer.flip()
             buffer.get(out)
             buffer.clear()
+            eventCount = 0
+            writeHeader()
             return out
+        }
+
+        private fun writeHeader() {
+            buffer.put(deviceIdx.toByte())
+            buffer.put(0)
+            buffer.putShort(0)
         }
 
         private fun ensureCapacity(needed: Int) {

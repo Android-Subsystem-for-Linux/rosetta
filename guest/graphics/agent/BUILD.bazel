@@ -1,0 +1,104 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_LINUX_ARM64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:aarch64",
+]
+
+_COMMON_DEPS = [
+    ":agent_build_script",
+    "@crates//:libc",
+    "@crates//:log",
+    "@crates//:prost",
+    "@crates//:rustix",
+    "@crates//:tokio",
+]
+
+_LINUX_DEPS = [
+    "@crates//:wayland-client",
+    "@crates//:wayland-protocols",
+    "@crates//:wayland-protocols-misc",
+    "@crates//:wayland-protocols-wlr",
+    "@crates//:x11rb",
+    "@crates//:xim",
+    "@crates//:zbus",
+]
+
+cargo_build_script(
+    name = "agent_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "PROTOC": "$(execpath //bazel/rules:protoc)",
+        "ROSETTA_AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
+        "ROSETTA_PROTO_ROOT": "contracts/proto",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "//contracts/proto:rosetta/display/agent.proto",
+    ],
+    edition = "2024",
+    rundir = ".",
+    tools = [
+        "//bazel/rules:protoc",
+    ],
+    deps = [
+        "@crates//:prost-build",
+    ],
+)
+
+rust_binary(
+    name = "asl-guest-agent",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_guest_agent",
+    edition = "2024",
+    rustc_flags = [
+        "-C",
+        "link-arg=-Wl,--disable-new-dtags",
+        "-C",
+        "link-arg=-Wl,-rpath,$$ORIGIN/../lib/private:$$ORIGIN/../lib/xta64",
+    ],
+    target_compatible_with = _LINUX_ARM64,
+    deps = _COMMON_DEPS + _LINUX_DEPS,
+)
+
+rust_binary(
+    name = "asl-guest-agent-host",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_guest_agent",
+    edition = "2024",
+    deps = _COMMON_DEPS + select({
+        "@platforms//os:linux": _LINUX_DEPS,
+        "//conditions:default": [],
+    }),
+)
+
+rust_test(
+    name = "agent_test",
+    crate = ":asl-guest-agent-host",
+)
+
+rust_clippy_test(
+    name = "agent_clippy_host_test",
+    targets = [
+        ":asl-guest-agent-host",
+        ":agent_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "agent_clippy_linux_test",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    targets = [":asl-guest-agent"],
+)

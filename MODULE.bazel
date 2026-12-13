@@ -89,13 +89,6 @@ remote_deps.archive(
 )
 
 remote_deps.archive(
-    name = "libxkbcommon",
-    build_file = "//bazel/overlays:xkbcommon.BUILD.bazel",
-    strip_prefix = "libxkbcommon-xkbcommon-1.13.3",
-    url = "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.3.tar.gz",
-)
-
-remote_deps.archive(
     name = "libsndfile",
     build_file = "//bazel/overlays:libsndfile.BUILD.bazel",
     strip_prefix = "libsndfile-1.2.2",
@@ -149,13 +142,6 @@ remote_deps.archive(
     build_file = "//bazel/overlays:harmonyos_sans.BUILD.bazel",
     strip_prefix = "HarmonyOS Sans",
     url = "https://developer.huawei.com/images/download/general/HarmonyOS-Sans.zip",
-)
-
-remote_deps.archive(
-    name = "xwayland_satellite",
-    build_file = "//bazel/overlays:xwayland_satellite.BUILD.bazel",
-    strip_prefix = "xwayland-satellite-0.8.3",
-    url = "https://github.com/Supreeeme/xwayland-satellite/archive/refs/tags/v0.8.3.tar.gz",
 )
 
 remote_deps.file(
@@ -238,7 +224,6 @@ use_repo(
     "libadrenotools",
     "liblinkernsbypass",
     "libsndfile",
-    "libxkbcommon",
     "mimalloc",
     "mozilla_cacerts",
     "protoc_gen_grpc_java_linux_arm64",
@@ -251,7 +236,6 @@ use_repo(
     "tini",
     "wayland",
     "wayland_protocols",
-    "xwayland_satellite",
 )
 
 # ---------------------------------------------------------------------------
@@ -595,10 +579,6 @@ crate.annotation(
 )
 crate.annotation(
     compile_data_glob = ["wayland.xml"],
-    crate = "wayland-server",
-)
-crate.annotation(
-    compile_data_glob = ["wayland.xml"],
     crate = "wayland-client",
 )
 crate.annotation(
@@ -614,18 +594,8 @@ crate.annotation(
     crate = "wayland-protocols-wlr",
 )
 crate.annotation(
-    crate = "reis",
-    patch_args = ["-p1"],
-    patches = ["//bazel/overlays:reis_macos.patch"],
-)
-crate.annotation(
-    crate = "smithay",
-    patch_args = ["-p1"],
-    patches = ["//bazel/overlays:smithay_android.patch"],
-)
-crate.annotation(
-    crate = "xkbcommon",
-    link_deps = ["@@//bazel/overlays:libxkbcommon"],
+    compile_data_glob = ["src/all_locales.txt"],
+    crate = "xim",
 )
 crate.from_cargo(
     name = "crates",
@@ -635,6 +605,7 @@ crate.from_cargo(
         "//:Cargo.toml",
         "//contracts/shim-abi:Cargo.toml",
         "//framework/mimalloc:Cargo.toml",
+        "//guest/graphics/agent:Cargo.toml",
         "//guest/graphics/egl:Cargo.toml",
         "//guest/graphics/gbm:Cargo.toml",
         "//guest/graphics/gles:Cargo.toml",
@@ -674,62 +645,6 @@ a64bench_crate.from_cargo(
     ],
 )
 use_repo(a64bench_crate, "a64bench_crates")
-
-# Isolated crate universe for upstream xwayland-satellite v0.8.3 (Linux ARM64 guest XWM bridge).
-xsat_crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
-xsat_crate.render_config(
-    generate_target_compatible_with = False,
-)
-xsat_crate.annotation(
-    compile_data_glob = ["wayland.xml"],
-    crate = "wayland-server",
-)
-xsat_crate.annotation(
-    compile_data_glob = ["wayland.xml"],
-    crate = "wayland-client",
-)
-xsat_crate.annotation(
-    compile_data_glob = ["protocols/**/*.xml"],
-    crate = "wayland-protocols",
-)
-xsat_crate.annotation(
-    compile_data_glob = ["wlr-protocols/**/*.xml"],
-    crate = "wayland-protocols-wlr",
-)
-xsat_crate.annotation(
-    compile_data_glob = ["protocols/**/*.xml"],
-    crate = "wayland-protocols-misc",
-)
-xsat_crate.annotation(
-    compile_data_glob = ["protocols/**/*.xml"],
-    crate = "wayland-protocols-experimental",
-)
-xsat_crate.annotation(
-    build_script_data_glob = ["xml/**"],
-    crate = "xcb",
-)
-xsat_crate.annotation(
-    crate = "xcb-util-cursor-sys",
-    override_target_build_script = "//bazel/overlays:xcb_util_cursor_sys_build_script",
-)
-xsat_crate.from_cargo(
-    name = "xwayland_satellite_crates",
-    cargo_config = "//bazel/toolchains/rust:cargo_config.toml",
-    cargo_lockfile = "@xwayland_satellite//:Cargo.lock",
-    manifests = [
-        "@xwayland_satellite//:Cargo.toml",
-        "@xwayland_satellite//:macros/Cargo.toml",
-        "@xwayland_satellite//:wl_drm/Cargo.toml",
-        "@xwayland_satellite//:testwl/Cargo.toml",
-    ],
-    supported_platform_triples = [
-        "aarch64-apple-darwin",
-        "aarch64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
-        "x86_64-unknown-linux-gnu",
-    ],
-)
-use_repo(xsat_crate, "xwayland_satellite_crates")
 
 # ---------------------------------------------------------------------------
 # 5. Single Node.js 26.15.0 hermetic toolchain (digests locked in MODULE.bazel.lock)

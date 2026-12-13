@@ -88,6 +88,13 @@ impl OwnedAhb {
         self.0.as_ptr()
     }
 
+    /// Consumes this wrapper and transfers ownership of its `+1` `AHardwareBuffer*` ref to C/C++.
+    pub fn into_raw(self) -> *mut c_void {
+        let ptr = self.0.as_ptr().cast();
+        std::mem::forget(self);
+        ptr
+    }
+
     pub fn clone_ref(&self) -> Self {
         Self(self.0.clone())
     }

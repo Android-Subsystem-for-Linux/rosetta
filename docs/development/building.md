@@ -121,7 +121,7 @@ flowchart TB
     subgraph CoreNative["2. 核心内核、DBT 与媒体原生层"]
         Sentry["runtime/core/sentry<br/>rules_go · stateify · gobind-bazel<br/>libgojni.so"]
         Shim["runtime/core/shim<br/>hosted-abi · rules_rust · UniFFI<br/>libshim.so"]
-        MediaNative["runtime/{audio,display}/native<br/>PulseAudio 17.0 · Oboe<br/>Wayland · Kumquat · 16KB gfxstream"]
+        MediaNative["runtime/{audio,display}/native<br/>PulseAudio 17.0 · Oboe<br/>KMS · evdev · Kumquat · 16KB gfxstream"]
         Proto & Abi --> Sentry
         Sentry -->|"GoArchive .x"| Shim
         Proto --> Shim
@@ -149,8 +149,8 @@ flowchart TB
 | 应用与基准 | `app/`、`app/benchmark/` | 应用界面、启动页位图派生（`//app:splash_portraits`）、Baseline/Startup Profile（`app/profiles/`）、Debug（分布式 D8）与 Release（全程序 R8 + `profgen`）APK 打包及产物审计门禁（`//app:rosetta_*_audit_test`） |
 | 通用框架 | `framework/{bionic-compat,startup,uds,worker}/` | 共享 Android Bionic API 29+ 兼容静态库、并发启动 DAG 框架与 KSP 生成器、AF_UNIX Socket 适配、通用多进程 Worker 框架及 512 槽位 KSP 处理器 |
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libshim.so` 与 UniFFI 绑定）与核心角色 Kotlin/AIDL 适配层 |
-| 宿主音频与显示 | `runtime/{audio,display}/{native,android}/` | 嵌入式 PulseAudio 17.0 / `libsndfile` / `speexdsp` / Oboe / `librosetta_audio.so`（8 个 `.so`）与宿主 Wayland Server / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（含 `librosetta_display.so`、`libgfxstream_backend.so`、`libxkbcommon.so` 与按需加载的 adrenotools 套件，共 7 个 `.so`），及对应可选角色 Kotlin 适配层 |
-| 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形与视频硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-desktop-session` 与 Box64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
+| 宿主音频与显示 | `runtime/{audio,display}/{native,android}/` | 嵌入式 PulseAudio 17.0 / `libsndfile` / `speexdsp` / Oboe / `librosetta_audio.so`（8 个 `.so`）与宿主虚拟 DRM/KMS / `evdev` 输入集线器 / `AgentBridge` / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（含 `librosetta_display.so`、`libgfxstream_backend.so` 与按需加载的 adrenotools 套件，共 6 个 `.so`），及对应可选角色 Kotlin 适配层 |
+| 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形、会话代理与视频硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
 | 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + `uv` Fat APE CLI 与 `:supervisor` 进程 `DevToolsProvider` 接入层 |
 | 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与宿主/设备测试套件 |
 
@@ -163,7 +163,7 @@ flowchart TB
 | `libshim.so` / `librosetta_audio.so` / `librosetta_display.so` | `fastbuild` + Rust `-Copt-level=2` | `opt`，LTO + `strip=debuginfo`（保留 UniFFI 符号表） |
 | `libgfxstream_backend.so` 与 4 个 PulseAudio `.so` | `android_arm64_api29` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-APK `lib/arm64-v8a/` 中全部 **19 个原生库**（核心与运行时：`libgojni.so`、`libshim.so`、`libmimalloc.so`、`libc++_shared.so`；音频 8 个：`librosetta_audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so`；显示与图形 7 个：`librosetta_display.so`、`libgfxstream_backend.so`、`libxkbcommon.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so`）均按 Android arm64 API 29 构建，并在 `bazel test //...` 与 `//app:rosetta_*_audit_test` 中强制校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、APK 16 KB `zipalign` 与无超 API 29 动态符号。
+APK `lib/arm64-v8a/` 中全部 **18 个原生库**（核心与运行时：`libgojni.so`、`libshim.so`、`libmimalloc.so`、`libc++_shared.so`；音频 8 个：`librosetta_audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so`；显示与图形 6 个：`librosetta_display.so`、`libgfxstream_backend.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so`）均按 Android arm64 API 29 构建，并在 `bazel test //...` 与 `//app:rosetta_*_audit_test` 中强制校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、APK 16 KB `zipalign` 与无超 API 29 动态符号。
 
 debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时必须注明 APK 变体和实际 dexopt 状态；当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KB ELF 对齐不表示支持 16 KB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
 

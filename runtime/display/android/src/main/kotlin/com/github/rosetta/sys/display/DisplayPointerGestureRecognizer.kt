@@ -9,13 +9,16 @@ import kotlin.math.sqrt
 /**
  * Mobile remote-desktop gesture recognizer for [DisplayInputBridge].
  *
- * Handles both relative trackpad (`TOUCHPAD`) and direct touch-as-mouse (`TOUCH_POINTER`) modes:
+ * Handles relative trackpad (`TOUCHPAD` -> `DEV_REL_MOUSE`) and direct touch-as-mouse
+ * (`TOUCH_POINTER` -> `DEV_ABS_MOUSE` for cursor/buttons, `DEV_REL_MOUSE` for scroll):
  * tap-slop cursor freeze, sub-pixel relative accumulation with velocity acceleration,
- * double-tap-and-hold drag, long-press and 2-finger tap right-click, 2-finger scroll and
- * focal-point pinch-to-zoom/pan, and 3-finger keyboard toggle.
+ * double-tap-and-hold drag, long-press and 2-finger tap right-click, 2-finger scroll
+ * (emitting both hi-res and legacy wheel ticks) and focal-point pinch-to-zoom/pan,
+ * and 3-finger keyboard toggle.
  */
 internal class DisplayPointerGestureRecognizer(
     private val sendBatch: (LinuxInputCodec.Batch) -> Unit,
+    private val emitWheel: (deltaVHiRes: Int, deltaHHiRes: Int, ts: Long) -> Unit,
     private val callbacks: DisplayInputBridge.Callbacks,
     private val clockMs: () -> Long,
 ) {
@@ -51,6 +54,7 @@ internal class DisplayPointerGestureRecognizer(
     private var phase = Phase.IDLE
     private var longPressScheduled = false
     private var gestureLeftDown = false
+    private var gestureLeftDevice = LinuxInputCodec.DEV_REL_MOUSE
     private var downTime = 0L
     private var startX = 0f
     private var startY = 0f
@@ -81,11 +85,12 @@ internal class DisplayPointerGestureRecognizer(
         ts: Long,
         points: Array<TouchPoint>,
     ): Boolean {
-        val batch = LinuxInputCodec.Batch(8)
+        val devIdx = pointerDeviceFor(mode)
+        val batch = LinuxInputCodec.Batch(devIdx, 8)
         when (action) {
             MotionEvent.ACTION_DOWN -> handlePrimaryDown(mode, points[0], ts, batch)
 
-            MotionEvent.ACTION_POINTER_DOWN -> handleSecondaryDown(points, ts, batch)
+            MotionEvent.ACTION_POINTER_DOWN -> handleSecondaryDown(points, ts)
 
             MotionEvent.ACTION_MOVE -> handleMove(mode, points, ts, batch)
 
@@ -95,7 +100,7 @@ internal class DisplayPointerGestureRecognizer(
 
             MotionEvent.ACTION_CANCEL -> {
                 cancelLongPress()
-                releaseGestureLeftIfHeld(batch, ts)
+                releaseGestureLeftIfHeld(ts)
                 resetState()
             }
 
@@ -120,9 +125,9 @@ internal class DisplayPointerGestureRecognizer(
         updateViewport(target, centerX - 0.5f / target, centerY - 0.5f / target)
     }
 
-    fun releaseActive(batch: LinuxInputCodec.Batch, ts: Long) {
+    fun releaseActive(ts: Long) {
         cancelLongPress()
-        releaseGestureLeftIfHeld(batch, ts)
+        releaseGestureLeftIfHeld(ts)
         resetState()
     }
 
@@ -134,6 +139,13 @@ internal class DisplayPointerGestureRecognizer(
     fun normY(y: Float): Int {
         val norm = viewportPanY + (y / viewHeight.coerceAtLeast(1)) / viewportZoom
         return (norm * LinuxInputCodec.ABS_MAX).roundToInt().coerceIn(0, LinuxInputCodec.ABS_MAX)
+    }
+
+    private fun pointerDeviceFor(mode: DisplayInputBridge.TouchMode): Int = when (mode) {
+        DisplayInputBridge.TouchMode.TOUCH_POINTER -> LinuxInputCodec.DEV_ABS_MOUSE
+
+        DisplayInputBridge.TouchMode.TOUCHPAD, DisplayInputBridge.TouchMode.MULTITOUCH ->
+            LinuxInputCodec.DEV_REL_MOUSE
     }
 
     private fun handlePrimaryDown(
@@ -186,7 +198,7 @@ internal class DisplayPointerGestureRecognizer(
     private fun fireLongPressRightClick(mode: DisplayInputBridge.TouchMode, x: Float, y: Float) {
         phase = Phase.LONG_PRESSED
         val ts = clockMs()
-        val batch = LinuxInputCodec.Batch(8)
+        val batch = LinuxInputCodec.Batch(pointerDeviceFor(mode), 8)
         if (mode == DisplayInputBridge.TouchMode.TOUCH_POINTER) {
             emitAbsoluteMove(batch, x, y, ts)
         }
@@ -196,11 +208,7 @@ internal class DisplayPointerGestureRecognizer(
         callbacks.onGestureFeedback(DisplayInputBridge.GestureFeedback.RIGHT_CLICK)
     }
 
-    private fun handleSecondaryDown(
-        points: Array<TouchPoint>,
-        ts: Long,
-        batch: LinuxInputCodec.Batch,
-    ) {
+    private fun handleSecondaryDown(points: Array<TouchPoint>, ts: Long) {
         cancelLongPress()
         if (phase == Phase.ONE_DOUBLE_DRAG || phase == Phase.LONG_PRESSED) return
         if (points.size >= 3) {
@@ -214,7 +222,7 @@ internal class DisplayPointerGestureRecognizer(
             }
             return
         }
-        releaseGestureLeftIfHeld(batch, ts)
+        releaseGestureLeftIfHeld(ts)
         phase = Phase.TWO_PENDING
         multiDownTime = ts
         val cx = centroidX(points)
@@ -244,7 +252,7 @@ internal class DisplayPointerGestureRecognizer(
 
             Phase.TWO_PENDING -> handleTwoFingerPendingMove(points)
 
-            Phase.TWO_SCROLLING -> if (points.size >= 2) handleTwoFingerScroll(points, ts, batch)
+            Phase.TWO_SCROLLING -> if (points.size >= 2) handleTwoFingerScroll(points, ts)
 
             Phase.TWO_ZOOMING -> if (points.size >= 2) handleTwoFingerZoom(points)
 
@@ -349,11 +357,7 @@ internal class DisplayPointerGestureRecognizer(
         }
     }
 
-    private fun handleTwoFingerScroll(
-        points: Array<TouchPoint>,
-        ts: Long,
-        batch: LinuxInputCodec.Batch,
-    ) {
+    private fun handleTwoFingerScroll(points: Array<TouchPoint>, ts: Long) {
         val cx = centroidX(points)
         val cy = centroidY(points)
         val dx = cx - twoLastCx
@@ -367,15 +371,11 @@ internal class DisplayPointerGestureRecognizer(
         val hiResPerPx = LinuxInputCodec.WHEEL_HI_RES_STEP / (SCROLL_DP_PER_NOTCH * pxPerDp())
         val stepV = (scrollAccumY * hiResPerPx).toInt()
         val stepH = (-scrollAccumX * hiResPerPx).toInt()
-        if (stepV != 0) {
-            scrollAccumY -= stepV / hiResPerPx
-            batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_WHEEL_HI_RES, stepV, ts)
+        if (stepV != 0) scrollAccumY -= stepV / hiResPerPx
+        if (stepH != 0) scrollAccumX += stepH / hiResPerPx
+        if (stepV != 0 || stepH != 0) {
+            emitWheel(stepV, stepH, ts)
         }
-        if (stepH != 0) {
-            scrollAccumX += stepH / hiResPerPx
-            batch.add(LinuxInputCodec.EV_REL, LinuxInputCodec.REL_HWHEEL_HI_RES, stepH, ts)
-        }
-        if (!batch.isEmpty) batch.syn(ts)
     }
 
     private fun handleTwoFingerZoom(points: Array<TouchPoint>) {
@@ -433,11 +433,11 @@ internal class DisplayPointerGestureRecognizer(
             }
 
             Phase.ONE_DOUBLE_DRAG -> {
-                releaseGestureLeftIfHeld(batch, ts)
+                releaseGestureLeftIfHeld(ts)
                 lastLeftTapTime = 0L
             }
 
-            Phase.ONE_MOVING -> releaseGestureLeftIfHeld(batch, ts)
+            Phase.ONE_MOVING -> releaseGestureLeftIfHeld(ts)
 
             Phase.TWO_PENDING -> {
                 if ((ts - multiDownTime) <= TWO_FINGER_TAP_TIMEOUT_MS) {
@@ -493,14 +493,17 @@ internal class DisplayPointerGestureRecognizer(
     private fun pressGestureLeft(batch: LinuxInputCodec.Batch, ts: Long) {
         if (!gestureLeftDown) {
             gestureLeftDown = true
+            gestureLeftDevice = batch.deviceIdx
             batch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_LEFT, 1, ts).syn(ts)
         }
     }
 
-    private fun releaseGestureLeftIfHeld(batch: LinuxInputCodec.Batch, ts: Long) {
+    private fun releaseGestureLeftIfHeld(ts: Long) {
         if (gestureLeftDown) {
             gestureLeftDown = false
-            batch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_LEFT, 0, ts).syn(ts)
+            val relBatch = LinuxInputCodec.Batch(gestureLeftDevice, 2)
+            relBatch.add(LinuxInputCodec.EV_KEY, LinuxInputCodec.BTN_LEFT, 0, ts).syn(ts)
+            sendBatch(relBatch)
         }
     }
 

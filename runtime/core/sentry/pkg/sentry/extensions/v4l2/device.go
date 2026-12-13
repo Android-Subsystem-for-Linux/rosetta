@@ -242,6 +242,8 @@ func (v *videoFD) Release(ctx context.Context) {
 	}
 }
 
+func (*videoFD) Epollable() bool { return true }
+
 func (v *videoFD) Readiness(mask waiter.EventMask) waiter.EventMask {
 	v.mu.Lock()
 	defer v.mu.Unlock()

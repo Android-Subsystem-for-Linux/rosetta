@@ -1,0 +1,29 @@
+[package]
+name = "asl-guest-agent"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "asl-guest-agent"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+log = "0.4"
+prost = "=0.14.6"
+rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "thread"] }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb = { version = "0.14", default-features = false }
+xim = { version = "0.6", default-features = false, features = ["x11rb-server"] }
+zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "service"] }
+
+[build-dependencies]
+prost-build = "=0.14.6"

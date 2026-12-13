@@ -6,7 +6,11 @@ use std::collections::HashMap;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 
+use ndk::hardware_buffer_format::HardwareBufferFormat;
+
+use crate::bridge;
 use crate::gpu_registry::GpuRegistry;
+use crate::pixel::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
 use crate::presenter::ahb_2d::{ARect, OwnedAhb};
 
 use super::image_reader::OwnedVideoImage;
@@ -21,6 +25,7 @@ pub fn is_video_frame_handle(cb_handle: u32) -> bool {
 struct VideoFrameEntry {
     image: Arc<OwnedVideoImage>,
     refs: usize,
+    imported_to_gl: bool,
 }
 
 struct StoreInner {
@@ -57,7 +62,14 @@ impl VideoFrameStore {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let id = alloc_video_id(&mut guard);
-            guard.entries.insert(id, VideoFrameEntry { image, refs: 1 });
+            guard.entries.insert(
+                id,
+                VideoFrameEntry {
+                    image,
+                    refs: 1,
+                    imported_to_gl: false,
+                },
+            );
             id
         };
         if let Err(err) = self.gpu_registry.register_fd(token_fd, id) {
@@ -95,13 +107,49 @@ impl VideoFrameStore {
                 entry.refs -= 1;
                 None
             } else {
-                guard.entries.remove(&handle).map(|e| e.image)
+                guard
+                    .entries
+                    .remove(&handle)
+                    .map(|e| (e.image, e.imported_to_gl))
             }
         };
-        if dropped.is_some() {
+        if let Some((img, imported_to_gl)) = dropped {
             self.gpu_registry.remove_handle(handle);
+            if imported_to_gl {
+                bridge::close_color_buffer(handle);
+            }
+            drop(img);
         }
-        drop(dropped);
+    }
+
+    /// Resolves a live video frame handle for lazy import into gfxstream (`ExternalAhbResolver`).
+    pub fn resolve_for_gfxstream(
+        &self,
+        handle: u32,
+    ) -> Option<(OwnedAhb, Option<OwnedFd>, u32, u32, u32)> {
+        let img = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = guard.entries.get_mut(&handle)?;
+            entry.imported_to_gl = true;
+            Arc::clone(&entry.image)
+        };
+        let ahb = img.clone_ahb();
+        let desc = ahb.describe();
+        let fourcc = if desc.format == HardwareBufferFormat::YCbCr_P010 {
+            DRM_FORMAT_P010
+        } else {
+            DRM_FORMAT_NV12
+        };
+        Some((
+            ahb,
+            img.dup_acquire_fence(),
+            (img.width.max(1)) as u32,
+            (img.height.max(1)) as u32,
+            fourcc,
+        ))
     }
 
     pub fn record_release_fence(&self, handle: u32, fence: OwnedFd) {
