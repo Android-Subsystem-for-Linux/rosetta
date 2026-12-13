@@ -273,3 +273,12 @@ rust_clippy_test(
     platform = "//bazel/platforms:android_arm64_api29",
     targets = [":rosetta_display"],
 )
+
+test_suite(
+    name = "gfxstream_glsl_tests",
+    tests = [
+        "@gfxstream//common/utils:glsl_preprocess_test",
+        "@gfxstream//guest/GLESv2_enc:sampler_external_rewrite_test",
+        "@gfxstream//host/gl/glestranslator/gles_v2:adreno_shader_workaround_test",
+    ],
+)

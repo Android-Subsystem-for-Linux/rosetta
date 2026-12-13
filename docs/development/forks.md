@@ -23,7 +23,7 @@ flowchart TB
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
 | `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 3 个提交（后端启动与品牌、前端离线构建及 WebView 兼容、原生 Bazel 构建） |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 6 个提交（`$ORIGIN` 配置目录解析、`RTLD_LOCAL` GLX/ARB 符号导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块） |
-| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 4 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐） |
+| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 6 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 引用计数及 ColorBuffer 清理修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步保护与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 句柄注入与 deferred AHB layout 判定补齐、`EGL_KHR_no_config_context` 端到端透传、基于 Mesa `glcpp` 的 GLSL 预处理及 `samplerExternalOES`/Adreno struct varying 规避） |
 | `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
 
 ---
@@ -101,6 +101,8 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`host/gl: allow stencil-free EGL configs and clone no-stencil variants`**：在 `EglDisplay::addConfig` 放行 `stencil_size == 0` 并为 8-bit 深度配置克隆无 stencil 条目，兼容原版 `glmark2` 等标准 Linux 客户端；
 - **`host: share Android hardware buffers across GL and Vulkan with balanced lifetimes`** 处理 GL 和 Vulkan 共存时的 `BufferVk` 创建、清理 `ColorBuffer` 并配对硬件缓冲区引用。通过 `EGL_ANDROID_image_native_buffer` 导入 Android 硬件缓冲区，实现 GL/VK 共享，并为无头 GLES 和合成器输出提供 `COMPOSER_OVERLAY` 缓冲区。
 - **`host/vulkan: support injected drivers, deferred AHB layouts and Vulkan 1.1`** 跳过未映射的同步范围，在 Vulkan 1.1 宿主上将 `vkQueueSubmit2` 降为 `vkQueueSubmit`。允许注入预先打开的 Vulkan 驱动句柄，并为 `rowPitch == 0` 或 `size == 0` 的延迟绑定硬件缓冲区补齐布局。
+- **`egl: pass through EGL_KHR_no_config_context end-to-end`** 在宿主 EGL 支持 `EGL_KHR_no_config_context` 时打通 guest EGL、宿主 EGL translator 与 `EmulationGl` 的 `EGL_NO_CONFIG_KHR` 透传，供 GTK4 等无配置上下文客户端直接创建 GLES 上下文。
+- **`gl: preprocess GLSL via Mesa glcpp for samplerExternalOES and Adreno struct varyings`** 通过主仓暴露的 `@mesa//:mesa_glcpp_standalone` 在 `common/utils` 提供标准 GLSL ES 预处理（`gfxstream::PreprocessGlsl`）；将 `GL2Encoder` 的 `samplerExternalOES` 改写切换为预处理后识别，避免未生效 `#ifdef` 分支误把普通 `sampler2D` uniform 标为外部纹理；在宿主 `GLESv2Context` 识别 Adreno 驱动后对 GLES→GLES 片段着色器的结构体 `in` varying 自动插入局部拷贝辅助函数（同时保留 `m_originalSrc` 供 `glGetShaderSource` 查询），规避 Adreno GLES 编译器将 struct varying 直接传参读零的缺陷。
 
 ### `3rdparty/oboe-rs`
 
