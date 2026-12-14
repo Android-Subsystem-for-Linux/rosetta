@@ -39,7 +39,12 @@ mod image;
 pub use image::*;
 
 pub unsafe fn GetDisplay(id: EGLNativeDisplayType) -> EGLDisplay {
-    display::acquire(Platform::Default, id).unwrap_or_else(|error| {
+    let platform = if desktop_gl::in_init() {
+        Platform::Probe
+    } else {
+        Platform::Default
+    };
+    display::acquire(platform, id).unwrap_or_else(|error| {
         backend::error(error);
         ptr::null()
     })
@@ -110,7 +115,7 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
         return e::exported(name.to_bytes()).cast();
     }
     if name.to_bytes().starts_with(b"gl") {
-        let mg = desktop_gl::probe();
+        let mg = desktop_gl::active();
         if let Some(mg) = mg {
             let api = desktop_gl::enter(mg, |d| {
                 // SAFETY: `mg_egl_dispatch::query_api` takes no pointers.
@@ -167,6 +172,9 @@ pub unsafe fn QueryString(d: EGLDisplay, k: EGLint) -> *const c_char {
         });
     }
     let raw_dpy = target!(d, ptr::null(), &[], ptr::null());
+    if k == e::CLIENT_APIS as i32 && desktop_gl::is_available() {
+        return c"OpenGL OpenGL_ES".as_ptr();
+    }
     let raw_str = call!(QueryString, ptr::null(), raw_dpy, k);
     if k == e::EXTENSIONS as i32 {
         return device::augmented_display_extensions(d, raw_str);
@@ -175,7 +183,7 @@ pub unsafe fn QueryString(d: EGLDisplay, k: EGLint) -> *const c_char {
 }
 
 pub unsafe fn Initialize(d: EGLDisplay, major: *mut i32, minor: *mut i32) -> EGLBoolean {
-    if let Some(mg) = desktop_gl::probe() {
+    if let Some(mg) = desktop_gl::active() {
         return desktop_gl::enter(mg, |mg| {
             // SAFETY: caller supplies valid output pointers; MobileGlues re-enters with `IN_MG`.
             unsafe { (mg.initialize)(d, major, minor) }
@@ -205,7 +213,7 @@ pub unsafe fn BindAPI(api: EGLenum) -> EGLBoolean {
             unsafe { (mg.bind_api)(api) }
         });
     }
-    if let Some(mg) = desktop_gl::probe() {
+    if let Some(mg) = desktop_gl::active() {
         return desktop_gl::enter(mg, |mg| {
             // SAFETY: `mg_egl_dispatch::bind_api` takes a value enum.
             unsafe { (mg.bind_api)(api) }
@@ -306,7 +314,7 @@ pub unsafe fn CreateContext(
     share: EGLContext,
     a: *const i32,
 ) -> EGLContext {
-    if let Some(mg) = desktop_gl::probe() {
+    if let Some(mg) = desktop_gl::active() {
         return desktop_gl::enter(mg, |mg| {
             // SAFETY: MobileGlues translates desktop GL context attrs and re-enters with `IN_MG`.
             unsafe { (mg.create_context)(d, c, share, a) }

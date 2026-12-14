@@ -69,7 +69,7 @@ flowchart LR
 
 `ASL_GL_BACKEND` 只接受 `zink`，其他值与宿主未置位 `HOST_CAP_ZINK` 时的 `zink` 都在容器启动或 `docker exec` 时报错。`HOST_CAP_ZINK` 由 `pixel::validate_zink_capable` 判定：Vulkan ≥ 1.1；`VK_EXT/KHR_robustness2(nullDescriptor)`；`VK_KHR_timeline_semaphore(timelineSemaphore)`（或 Vulkan ≥ 1.2）；`VK_EXT_scalar_block_layout(scalarBlockLayout)`（或 Vulkan ≥ 1.2）；`VK_KHR_create_renderpass2`（或 Vulkan ≥ 1.2）；`VK_EXT_transform_feedback`；`VkPhysicalDeviceFeatures.logicOp`。Adreno 619 原厂 Vulkan `1.1.128` 不满足；换装 Turnip（`dev.rosetta.display.vulkan-driver`）后满足。Zink 的 GL 调用要先展开为 Vulkan 再逐条编码转发，GLES 场景明显慢于 GLES 直通，因此只作为需要 GL 4.1+ 的程序的显式选项。
 
-`libmobileglues.so` 以 `-DMG_NO_PUBLIC_EGL` 编译，避免与 `libasl-egl.so` 发生 `egl*` 符号冲突；配置目录默认指向 `/mnt/asl/opt/graphics/share/mobileglues`。
+`libmobileglues.so` 以 `-DMG_NO_PUBLIC_EGL` 编译，避免与 `libasl-egl.so` 发生 `egl*` 符号冲突；配置目录默认指向 `/mnt/asl/opt/graphics/share/mobileglues`。在 `libasl-egl.so` 与 `libmobileglues.so` 两侧均按需惰性激活：仅当应用显式调用 `eglBindAPI(EGL_OPENGL_API)`、请求 `EGL_OPENGL_BIT` 配置或调用 `glXGetProcAddress` 时才初始化 MobileGlues，被动通过 `DT_NEEDED: libGL.so.1` 链接它的纯 GLES/Vulkan 程序（如经 GStreamer 间接链接 `libGL.so.1` 的 GTK4 应用）保持零 MobileGlues 开销并直走 GLES 通路。
 
 ## EGL / GBM / GLES 关键设计
 

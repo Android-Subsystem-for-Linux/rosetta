@@ -14,6 +14,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/inet"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/ktime"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
@@ -52,9 +53,10 @@ type primaryDevice struct {
 var _ vfs.Device = (*primaryDevice)(nil)
 
 // NewDevice creates a virtual DRM virtio-gpu device bridging Kumquat
-// (socketPath) and host KMS (kmsSocket).
-func NewDevice(ctx context.Context, netns *inet.Namespace, socketPath, kmsSocket string) *Device {
-	kms := newKmsState(ctx, netns)
+// (socketPath) and host KMS (kmsSocket). monoClock provides the guest kernel's
+// CLOCK_MONOTONIC domain for DRM vblank and page-flip event timestamps.
+func NewDevice(ctx context.Context, netns *inet.Namespace, monoClock ktime.Clock, socketPath, kmsSocket string) *Device {
+	kms := newKmsState(ctx, netns, monoClock)
 	d := &Device{
 		socketPath: socketPath,
 		kmsSocket:  kmsSocket,

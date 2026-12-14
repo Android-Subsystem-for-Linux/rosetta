@@ -8,7 +8,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     ptr,
     sync::{
-        Mutex,
+        Mutex, OnceLock,
         atomic::{AtomicPtr, Ordering},
     },
 };
@@ -53,6 +53,7 @@ static LOAD_LOCK: Mutex<()> = Mutex::new(());
 
 thread_local! {
     static IN_MG: Cell<bool> = const { Cell::new(false) };
+    static IN_MG_INIT: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Guard(bool);
@@ -61,6 +62,18 @@ impl Drop for Guard {
     fn drop(&mut self) {
         IN_MG.set(self.0);
     }
+}
+
+struct InitGuard(bool);
+
+impl Drop for InitGuard {
+    fn drop(&mut self) {
+        IN_MG_INIT.set(self.0);
+    }
+}
+
+pub(crate) fn in_init() -> bool {
+    IN_MG_INIT.get()
 }
 
 pub(crate) fn enter<R>(
@@ -83,6 +96,13 @@ unsafe fn query_handle(handle: *mut c_void) -> Option<&'static MgEglDispatch> {
     }
     // SAFETY: `mg_egl_dispatch` in `libmobileglues.so` matches `DispatchQueryFn`.
     let query: DispatchQueryFn = unsafe { std::mem::transmute(sym) };
+    // Run `mg_egl_dispatch()` (which triggers lazy `mg_ensure_init()` -> `init_target_egl()`)
+    // with `IN_MG` and `IN_MG_INIT` active so internal bootstrap EGL calls go straight to the
+    // native provider on an isolated probe display handle without terminating the app's display.
+    let prev = IN_MG.replace(true);
+    let _guard = Guard(prev);
+    let prev_init = IN_MG_INIT.replace(true);
+    let _init_guard = InitGuard(prev_init);
     // SAFETY: `mg_egl_dispatch` returns either null (still initializing) or a static table.
     let ptr = unsafe { query() };
     if ptr.is_null() {
@@ -94,8 +114,17 @@ unsafe fn query_handle(handle: *mut c_void) -> Option<&'static MgEglDispatch> {
     Some(table)
 }
 
-/// Fast-path check for the already-cached MobileGlues EGL dispatch table (zero syscalls).
-/// Returns `None` if not yet cached or if the current thread is already re-entering from it.
+/// Reports whether the packaged `libmobileglues.so` desktop OpenGL layer is present on disk
+/// without loading or initializing it.
+pub(crate) fn is_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE
+        .get_or_init(|| backend::library_path("libmobileglues.so").is_ok_and(|path| path.exists()))
+}
+
+/// Fast-path check for the already-activated MobileGlues EGL dispatch table (zero syscalls).
+/// Returns `None` until an application explicitly requests Desktop OpenGL (`EGL_OPENGL_API`
+/// or `EGL_OPENGL_BIT`), or when the current thread is already re-entering from MobileGlues.
 pub(crate) fn active() -> Option<&'static MgEglDispatch> {
     if IN_MG.get() {
         return None;
@@ -108,45 +137,19 @@ pub(crate) fn active() -> Option<&'static MgEglDispatch> {
     None
 }
 
-/// Returns MobileGlues's EGL dispatch table if `libmobileglues.so` is already loaded in this
-/// process and finished `proc_init()`, caching the non-null dispatch pointer on success.
-/// Negative results are never cached because `proc_init()` or a deferred `dlopen("libGL.so")`
-/// may publish the dispatch table later.
-pub(crate) fn probe() -> Option<&'static MgEglDispatch> {
+/// Lazily loads and initializes `libmobileglues.so` (with `RTLD_LOCAL` to keep global `gl*`
+/// symbols isolated) when an application explicitly requests Desktop OpenGL
+/// (`EGL_OPENGL_API` / `EGL_OPENGL_BIT`). Passive `DT_NEEDED: libGL.so.1` dependencies in
+/// pure-GLES applications never activate this path.
+pub(crate) fn ensure() -> Option<&'static MgEglDispatch> {
     if IN_MG.get() {
         return None;
     }
     if let Some(d) = active() {
         return Some(d);
     }
-    // SAFETY: `RTLD_NOLOAD` queries already-loaded shared objects without loading or unloading.
-    let handle = unsafe {
-        libc::dlopen(
-            c"libmobileglues.so".as_ptr(),
-            libc::RTLD_NOLOAD | libc::RTLD_LAZY,
-        )
-    };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: `handle` is valid; decrement the refcount added by `RTLD_NOLOAD` after querying.
-    let result = unsafe { query_handle(handle) };
-    // SAFETY: balances the `RTLD_NOLOAD` reference while the library remains loaded by its owner.
-    unsafe { libc::dlclose(handle) };
-    result
-}
-
-/// Lazily loads `libmobileglues.so` (with `RTLD_LOCAL` to keep global `gl*` symbols isolated)
-/// when an application explicitly requests Desktop OpenGL (`EGL_OPENGL_API` / `EGL_OPENGL_BIT`).
-pub(crate) fn ensure() -> Option<&'static MgEglDispatch> {
-    if IN_MG.get() {
-        return None;
-    }
-    if let Some(d) = probe() {
-        return Some(d);
-    }
     let _lock = LOAD_LOCK.lock().unwrap();
-    if let Some(d) = probe() {
+    if let Some(d) = active() {
         return Some(d);
     }
     let path = backend::library_path("libmobileglues.so").ok()?;

@@ -82,7 +82,7 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 	var gpuDev *virtgpu.Device
 	var inputHub *vinput.Hub
 	if virtgpuSocket != "" {
-		gpuDev = virtgpu.NewDevice(k.SupervisorContext(), k.RootNetworkNamespace(), virtgpuSocket, kmsSocket)
+		gpuDev = virtgpu.NewDevice(k.SupervisorContext(), k.RootNetworkNamespace(), k.MonotonicClock(), virtgpuSocket, kmsSocket)
 		if err := gpuDev.Register(vfsObj); err != nil {
 			gpuDev.Close()
 			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟 DRM 设备: %w", err)

@@ -123,7 +123,7 @@ pub unsafe fn ChooseConfig(
     let mg = if requests_desktop_gl(a) {
         desktop_gl::ensure()
     } else {
-        desktop_gl::probe()
+        desktop_gl::active()
     };
     if let Some(mg) = mg {
         return desktop_gl::enter(mg, |mg| {

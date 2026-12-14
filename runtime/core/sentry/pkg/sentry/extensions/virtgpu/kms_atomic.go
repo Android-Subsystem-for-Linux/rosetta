@@ -4,7 +4,6 @@ package virtgpu
 
 import (
 	"slices"
-	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -439,7 +438,7 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 
 	// Offline fallback (no host KMS server, e.g. Sentry unit tests).
 	if host == nil {
-		kms.onFlipComplete(commitID, 0, time.Now().UnixNano(), -1)
+		kms.onFlipComplete(commitID, 0, 0, -1)
 	}
 
 	if !opts.nonblock {

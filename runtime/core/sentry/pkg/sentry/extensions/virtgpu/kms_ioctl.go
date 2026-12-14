@@ -4,7 +4,6 @@ package virtgpu
 
 import (
 	"slices"
-	"time"
 
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -923,7 +922,7 @@ func (c *drmFD) ioctlWaitVBlank(t *kernel.Task, io usermem.IO, addr hostarch.Add
 		if host != nil {
 			_ = host.waitVBlank(target)
 		} else {
-			kms.onVBlank(target, time.Now().UnixNano())
+			kms.onVBlank(target, 0)
 		}
 		fillWaitVBlankReply(buf[:], target, curNs)
 		return copyOutStruct(t, io, addr, buf[:], usize)
@@ -937,7 +936,7 @@ func (c *drmFD) ioctlWaitVBlank(t *kernel.Task, io usermem.IO, addr hostarch.Add
 	if host != nil {
 		_ = host.waitVBlank(target)
 	} else {
-		kms.onVBlank(target, time.Now().UnixNano())
+		kms.onVBlank(target, 0)
 	}
 
 	select {
@@ -1035,7 +1034,7 @@ func (c *drmFD) ioctlCrtcQueueSequence(ctx context.Context, io usermem.IO, addr 
 	if host != nil {
 		_ = host.waitVBlank(target)
 	} else {
-		kms.onVBlank(target, time.Now().UnixNano())
+		kms.onVBlank(target, 0)
 	}
 	put64(buf[:], 8, target)
 	return copyOutStruct(ctx, io, addr, buf[:], usize)

@@ -1,5 +1,7 @@
 {
   "enableANGLE": 2,
   "enableNoError": 1,
+  "enableExtTimerQuery": 1,
+  "enableExtDirectStateAccess": 1,
   "customGLVersion": 40
 }

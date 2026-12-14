@@ -20,6 +20,7 @@ pub enum Platform {
     Device,
     Gbm,
     Surfaceless,
+    Probe,
 }
 
 pub struct ImportedImage {
@@ -248,7 +249,7 @@ pub fn acquire(platform: Platform, native_id: *mut c_void) -> Result<EGLDisplay,
     let key = (platform, id_key);
     let wl_display = match platform {
         Platform::Default | Platform::Wayland => id_key,
-        Platform::Device | Platform::Gbm | Platform::Surfaceless => 0,
+        Platform::Device | Platform::Gbm | Platform::Surfaceless | Platform::Probe => 0,
     };
     let mut reg = REG.lock().unwrap();
     if let Some(&h) = reg.by_native.get(&key) {

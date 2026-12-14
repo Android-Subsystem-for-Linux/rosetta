@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/sentry/inet"
+	"gvisor.dev/gvisor/pkg/sentry/ktime"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
@@ -92,10 +94,11 @@ type kmsVBlankWaiter struct {
 type kmsState struct {
 	mu sync.Mutex
 
-	client *kmsClient
-	ctx    context.Context
-	netns  *inet.Namespace
-	seqNum atomic.Uint64
+	client    *kmsClient
+	ctx       context.Context
+	netns     *inet.Namespace
+	monoClock ktime.Clock
+	seqNum    atomic.Uint64
 
 	// Display geometry & EDID.
 	display    kmsDisplayInfo
@@ -132,17 +135,46 @@ type kmsState struct {
 	vblankWaiters []*kmsVBlankWaiter
 }
 
-func newKmsState(ctx context.Context, netns *inet.Namespace) *kmsState {
+func hostMonotonicNow() int64 {
+	var ts unix.Timespec
+	_ = unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts)
+	return ts.Nano()
+}
+
+func (s *kmsState) guestMonotonicNow() int64 {
+	if s.monoClock != nil {
+		return max(int64(0), s.monoClock.Now().Nanoseconds())
+	}
+	return hostMonotonicNow()
+}
+
+// hostToGuestMonotonic translates a host CLOCK_MONOTONIC timestamp (such as
+// SurfaceFlinger latch time) into the guest kernel's CLOCK_MONOTONIC domain
+// while preserving sub-millisecond hardware VSYNC timing.
+func (s *kmsState) hostToGuestMonotonic(hostTSNs int64) int64 {
+	guestNow := s.guestMonotonicNow()
+	if hostTSNs <= 0 {
+		return guestNow
+	}
+	delta := hostTSNs - hostMonotonicNow()
+	if delta < -int64(time.Second) || delta > int64(time.Second) {
+		return guestNow
+	}
+	return max(int64(0), guestNow+delta)
+}
+
+func newKmsState(ctx context.Context, netns *inet.Namespace, monoClock ktime.Clock) *kmsState {
 	s := &kmsState{
 		ctx:       ctx,
 		netns:     netns,
+		monoClock: monoClock,
 		nextObjID: 100,
 		blobs:     make(map[uint32]*kmsBlob),
 		fbs:       make(map[uint32]*kmsFB),
 		magics:    make(map[uint32]*drmFD),
 		vblankSeq: 1,
-		vblankNs:  time.Now().UnixNano(),
 	}
+	s.vblankNs = s.guestMonotonicNow()
 	s.initPlanesLocked()
 	s.applyDisplayLocked(kmsDisplayInfo{
 		width:      1080,
@@ -329,12 +361,8 @@ func (s *kmsState) onFlipComplete(commitID, seq uint64, tsNs int64, presentFence
 		s.vblankSeq++
 		seq = s.vblankSeq
 	}
-	if tsNs > 0 {
-		s.vblankNs = tsNs
-	} else {
-		s.vblankNs = time.Now().UnixNano()
-		tsNs = s.vblankNs
-	}
+	tsNs = max(s.vblankNs, s.hostToGuestMonotonic(tsNs))
+	s.vblankNs = tsNs
 	pf := s.pendingFlip
 	if pf != nil && (commitID == 0 || pf.commitID == commitID) {
 		s.pendingFlip = nil
@@ -375,12 +403,8 @@ func (s *kmsState) onVBlank(seq uint64, tsNs int64) {
 		s.vblankSeq++
 		seq = s.vblankSeq
 	}
-	if tsNs > 0 {
-		s.vblankNs = tsNs
-	} else {
-		s.vblankNs = time.Now().UnixNano()
-		tsNs = s.vblankNs
-	}
+	tsNs = max(s.vblankNs, s.hostToGuestMonotonic(tsNs))
+	s.vblankNs = tsNs
 	readyWaiters := s.popReadyVBlankWaitersLocked(seq)
 	s.mu.Unlock()
 	deliverVBlankWaiters(readyWaiters, seq, tsNs)
@@ -398,7 +422,7 @@ func (s *kmsState) onHostDisconnected() {
 	s.vblankWaiters = nil
 	seq := s.vblankSeq + 1
 	s.vblankSeq = seq
-	tsNs := time.Now().UnixNano()
+	tsNs := max(s.vblankNs, s.guestMonotonicNow())
 	s.vblankNs = tsNs
 	s.mu.Unlock()
 
