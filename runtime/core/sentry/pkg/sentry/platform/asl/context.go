@@ -266,7 +266,7 @@ func (c *Context) submit(as *AddressSpace, sc *contextSlot, ac *arch.Context64) 
 	}
 
 	atomic.StoreUint32(&raw.Doorbell, wire.DoorbellRunQueued)
-	if err := as.queue.push(sc.cid); err != nil {
+	if err := as.queue.push(sc.cid, &as.dead); err != nil {
 		return 0, err
 	}
 	return wire.DoorbellRunQueued, nil

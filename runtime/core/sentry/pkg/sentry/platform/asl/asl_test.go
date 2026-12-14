@@ -3,6 +3,8 @@
 package asl
 
 import (
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,10 +24,10 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 		t.Fatal("fresh dispatch queue must be empty")
 	}
 
-	// Push across uint32 wrap-around boundary while consuming.
+	// Push across uint32 wrap-around boundary while consuming and releasing slots.
 	for i := range uint32(wire.MaxContextSlots * 6) {
 		cid := i % wire.MaxContexts
-		if err := q.push(cid); err != nil {
+		if err := q.push(cid, nil); err != nil {
 			t.Fatalf("push %d failed: %v", i, err)
 		}
 		head := atomic.LoadUint32(&raw.Head)
@@ -38,21 +40,118 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 		if entry != want {
 			t.Fatalf("iter %d: ring entry = %#x, want %#x", i, entry, want)
 		}
+		nextTicket := head + wire.MaxContextSlots
+		atomic.StoreUint64(
+			&raw.Ring[head%wire.MaxContextSlots],
+			(uint64(nextTicket)<<wire.RingIndexShift)|uint64(wire.InvalidContextID),
+		)
 		atomic.StoreUint32(&raw.Head, head+1)
 	}
 	if !q.isEmpty() {
 		t.Fatal("queue must be empty after draining all entries")
 	}
 
-	// Filling all MaxContextSlots-1 entries succeeds; the next detects corruption.
+	// Filling all MaxContextSlots-1 entries succeeds; the next detects overflow.
 	for i := range wire.MaxContexts {
-		if err := q.push(i); err != nil {
+		if err := q.push(i, nil); err != nil {
 			t.Fatalf("fill push %d failed: %v", i, err)
 		}
 	}
-	err := q.push(0)
+	err := q.push(0, nil)
 	if err == nil || err.Errno != unix.EPERM {
 		t.Fatalf("full push error = %v, want EPERM", err)
+	}
+}
+
+func TestDispatchQueueConcurrentProducersAndConsumers(t *testing.T) {
+	var raw wire.DispatchQueue
+	var q dispatchQueue
+	q.init(&raw, false)
+
+	// Each context slot has at most one in-flight push at a time (matching
+	// Context.Switch's Doorbell lifecycle). With 64 concurrent contexts and 8
+	// consumers, Head constantly catches up to Tail (exercising head == next)
+	// across uint32 wrap-around and multiple 4096-slot ring laps.
+	const (
+		contexts  = 64
+		consumers = 8
+		rounds    = 1024 // 65536 total pushes: 16 full ring laps across uint32 wrap
+		total     = contexts * rounds
+	)
+	var ready [contexts]atomic.Uint32 // 1 = queued/in-flight, 0 = completed
+	var consumed atomic.Uint64
+	var prodErr atomic.Pointer[platform.ContextError]
+	var dead atomic.Bool
+
+	var cwg sync.WaitGroup
+	for range consumers {
+		cwg.Add(1)
+		go func() {
+			defer cwg.Done()
+			for {
+				if consumed.Load() >= total || dead.Load() {
+					return
+				}
+				head := atomic.LoadUint32(&raw.Head)
+				tail := atomic.LoadUint32(&raw.Tail)
+				if head == tail {
+					runtime.Gosched()
+					continue
+				}
+				if !atomic.CompareAndSwapUint32(&raw.Head, head, head+1) {
+					continue
+				}
+				slot := &raw.Ring[head%wire.MaxContextSlots]
+				for {
+					entry := atomic.LoadUint64(slot)
+					cid := uint32(entry)
+					if uint32(entry>>wire.RingIndexShift) == head && cid != wire.InvalidContextID {
+						nextTicket := head + wire.MaxContextSlots
+						atomic.StoreUint64(slot, (uint64(nextTicket)<<wire.RingIndexShift)|uint64(wire.InvalidContextID))
+						ready[cid].Store(0)
+						consumed.Add(1)
+						break
+					}
+					if dead.Load() {
+						return
+					}
+					runtime.Gosched()
+				}
+			}
+		}()
+	}
+
+	var pwg sync.WaitGroup
+	for cid := range uint32(contexts) {
+		pwg.Add(1)
+		go func(id uint32) {
+			defer pwg.Done()
+			for range rounds {
+				ready[id].Store(1)
+				if err := q.push(id, &dead); err != nil {
+					prodErr.CompareAndSwap(nil, err)
+					dead.Store(true)
+					return
+				}
+				for ready[id].Load() != 0 {
+					if dead.Load() {
+						return
+					}
+					runtime.Gosched()
+				}
+			}
+		}(cid)
+	}
+	pwg.Wait()
+	cwg.Wait()
+	if err := prodErr.Load(); err != nil {
+		t.Fatalf("concurrent push failed: %v", err)
+	}
+	if got := consumed.Load(); got != total {
+		t.Fatalf("consumed = %d, want %d", got, total)
+	}
+	if !q.isEmpty() {
+		t.Fatal("queue not empty after concurrent stress")
 	}
 }
 
@@ -64,7 +163,7 @@ func TestDispatchQueueWakesSleepingThread(t *testing.T) {
 		t.Fatal("FastPathDisabled not propagated")
 	}
 	atomic.StoreUint32(&raw.SleepingThreads, 1)
-	if err := q.push(7); err != nil {
+	if err := q.push(7, nil); err != nil {
 		t.Fatalf("push failed: %v", err)
 	}
 	if got := atomic.LoadUint32(&raw.WakeSeq); got != 1 {

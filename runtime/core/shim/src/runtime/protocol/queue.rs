@@ -163,6 +163,10 @@ impl DispatchQueue {
                 return Ok(None);
             }
             if tail.wrapping_sub(head) > MAX_CONTEXTS {
+                // 若在读 head 与 tail 之间被抢占导致二者共同推进，重读 head 区分抢占与真损坏。
+                if head_word.load(Ordering::Acquire) != head {
+                    continue;
+                }
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("corrupted dispatch queue counters: head={head} tail={tail}"),
@@ -184,6 +188,11 @@ impl DispatchQueue {
             let ticket = (entry >> RING_INDEX_SHIFT) as u32;
             let id = entry as u32;
             if ticket == index && id != INVALID_CONTEXT_ID {
+                // 释放本环槽给下一圈生产者（index + SLOTS），杜绝慢生产者/慢消费者覆盖。
+                let next_ticket = index.wrapping_add(SLOTS);
+                let empty =
+                    (u64::from(next_ticket) << RING_INDEX_SHIFT) | u64::from(INVALID_CONTEXT_ID);
+                entry_word.store(empty, Ordering::Release);
                 break id;
             }
             if control.is_stopping() {
