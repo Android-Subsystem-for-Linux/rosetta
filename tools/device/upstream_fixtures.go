@@ -137,6 +137,13 @@ func (r *upstreamRun) fixtureReport(target string, plan upstreamPlan, failure st
 		}
 		return missing
 	}
+	if plan.EmptyCompiled {
+		if len(report.Expected) != 0 || !sameSet(report.Expected, report.Completed) {
+			report.RC = max(report.RC, 1)
+		}
+		report.EmptyCompiled = &plan.EmptyCompiled
+		return report
+	}
 	if len(report.Expected) == 0 || !sameSet(report.Expected, report.Completed) {
 		report.RC = max(report.RC, 1)
 	}
